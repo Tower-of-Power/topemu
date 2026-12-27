@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Dreamcast sound debugger. Both views are snapshots at the session's cut.
-//! Reading a slot leaves the guest's monitor selection and loop flag intact.
+//! Dreamcast sound and graphics inspection at the session's current cut.
+//! Graphics addresses are byte offsets on the 32-bit texture memory path
+//! before mirroring, except where explicitly given in words.
+
+use alloc::{boxed::Box, vec::Vec};
 
 use crate::{AddressSpace, DebugError, Probe, SourceId};
 
@@ -92,7 +95,157 @@ pub struct DcAicaSlotView {
     pub filter_bypassed: bool,
 }
 
-/// Passive views of the Dreamcast sound hardware.
+/// In the order of the region pointers and the TA completion bits.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum DcList {
+    Opaque,
+    OpaqueVolume,
+    Translucent,
+    TranslucentVolume,
+    PunchThrough,
+}
+
+impl DcList {
+    pub const ALL: [Self; 5] = [
+        Self::Opaque,
+        Self::OpaqueVolume,
+        Self::Translucent,
+        Self::TranslucentVolume,
+        Self::PunchThrough,
+    ];
+}
+
+/// Input in flight and the programmed output areas of the tile accelerator.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DcTaView {
+    pub open: Option<DcList>,
+    pub lists_done: u8,
+    /// Last polygon or sprite parameter control word.
+    pub global_pcw: u32,
+    /// First eight words while a two-unit parameter awaits its second half.
+    pub pending: Option<[u32; 8]>,
+    /// Inclusive `[left, top, right, bottom]` in tiles.
+    pub user_clip: [u32; 4],
+    pub global_tile_clip: u32,
+    pub allocation_control: u32,
+    pub list_base: u32,
+    pub list_limit: u32,
+    /// `TA_NEXT_OPB` counts words.
+    pub next_block_words: u32,
+    pub isp_base: u32,
+    pub isp_limit: u32,
+    pub isp_current: u32,
+    /// Render inputs can differ from the TA write pointers.
+    pub param_base: u32,
+    pub region_base: u32,
+    pub type_two: bool,
+    pub two_volumes: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DcTranslucentOrder {
+    List,
+    Depth,
+}
+
+/// One pass over a 32 by 32 tile, in region array order.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DcRegionView {
+    pub address: u32,
+    pub control: u32,
+    /// Column and row in tiles.
+    pub tile: [u32; 2],
+    pub last: bool,
+    pub keep_z: bool,
+    pub no_flush: bool,
+    /// Effective order, including the global setting for five-word entries.
+    pub translucent: DcTranslucentOrder,
+    /// First block by [`DcList`]. Empty lists and absent pointers give `None`.
+    pub lists: [Option<u32>; 5],
+}
+
+/// One object pointer block word, including words skipped when drawing.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DcListWord {
+    pub address: u32,
+    pub raw: u32,
+    pub entry: DcObject,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DcObject {
+    Polygons {
+        shape: DcShape,
+        /// Word offset from the parameter base.
+        offset: u32,
+        skip: u32,
+        shadow: bool,
+    },
+    Link(u32),
+    End,
+    Undocumented,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DcShape {
+    /// Bit 5 selects the first triangle, bit 0 the sixth.
+    Strip {
+        mask: u32,
+    },
+    Triangles {
+        count: u32,
+    },
+    Quads {
+        count: u32,
+    },
+}
+
+/// Zero-based positions in the current cut's region, list and object.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DcPolygonId {
+    pub region: usize,
+    pub list: DcList,
+    /// Includes links and undocumented words.
+    pub word: usize,
+    /// Drawing order within the word, counting only enabled strip triangles.
+    pub polygon: usize,
+}
+
+/// Decoded position and the two modifier areas. Floating-point values
+/// are renderer binary32 bits. A single set of attributes appears twice.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DcVertex {
+    pub position: [u32; 3],
+    pub uv: [[u32; 2]; 2],
+    pub base: [u32; 2],
+    pub offset: [u32; 2],
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DcPolygonView {
+    /// Parameter tag in the renderer's background-tag layout.
+    pub tag: u32,
+    pub quad: bool,
+    pub odd: bool,
+    pub shadow: bool,
+    pub isp: u32,
+    pub tsp: [u32; 2],
+    pub texture: [u32; 2],
+    /// The fourth vertex is zero for a triangle.
+    pub vertices: [DcVertex; 4],
+}
+
+/// One nonempty part of a polygon highlight in render target pixels.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DcTileMask {
+    /// Top left pixel `[x, y]` before scaling or scan-out.
+    pub origin: [u32; 2],
+    /// One word per row, bit 0 at the left.
+    pub rows: [u32; 32],
+}
+
+/// Passive views of the Dreamcast hardware.
 pub trait DcProbeExt: Probe {
     fn dc_arm(&self) -> DcArmView;
 
@@ -101,9 +254,40 @@ pub trait DcProbeExt: Probe {
     /// # Errors
     /// Returns [`DebugError::InvalidTarget`] outside `0..DC_AICA_SLOTS`.
     fn dc_aica_slot(&self, slot: usize) -> Result<DcAicaSlotView, DebugError>;
+
+    fn dc_ta(&self) -> DcTaView;
+
+    /// Walk live render inputs, including the last region. An unterminated
+    /// array stops after at most one texture memory's worth of words.
+    fn dc_regions(&self) -> Box<dyn Iterator<Item = DcRegionView> + '_>;
+
+    /// Follow a region's list, including links and the end word. An empty
+    /// pointer gives an empty iterator. The same walk limit applies.
+    ///
+    /// # Errors
+    /// Returns [`DebugError::InvalidTarget`] for an absent region.
+    fn dc_objects(
+        &self,
+        region: usize,
+        list: DcList,
+    ) -> Result<Box<dyn Iterator<Item = DcListWord> + '_>, DebugError>;
+
+    /// # Errors
+    /// Returns [`DebugError::InvalidTarget`] for a missing polygon.
+    fn dc_polygon(&self, id: DcPolygonId) -> Result<DcPolygonView, DebugError>;
+
+    /// Highlight matching submissions in the same list across all tiles.
+    /// Includes occluded geometry. Culling and sampling follow the renderer,
+    /// before depth, alpha and blending. Repeated passes share one mask.
+    ///
+    /// # Errors
+    /// Returns [`DebugError::InvalidTarget`] for a missing polygon and
+    /// [`DebugError::Unavailable`] for an invalid floating-point environment,
+    /// an unterminated array or a search exceeding 2²¹ list words in total.
+    fn dc_highlight(&self, id: DcPolygonId) -> Result<Vec<DcTileMask>, DebugError>;
 }
 
-/// Sound inspection has no mutating commands.
+/// Inspection has no mutating commands.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DcCommand {}
 

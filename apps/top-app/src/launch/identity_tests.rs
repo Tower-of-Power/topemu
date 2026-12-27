@@ -204,6 +204,7 @@ fn a_cartridge_keeps_its_key_and_its_state_file() {
         ("sixteen.ngc", neo_geo_pocket(), "ngp-@.slot1.state"),
         ("seventeen.o", lynx(), "lynx-@.slot1.state"),
         ("eighteen.vb", vec![0; 0x400], "vb-@.slot1.state"),
+        ("xegs.car", xegs_cartridge(), "a8-@.slot1.state"),
     ] {
         let source = player.file(name, &bytes);
         let key = game_key(&bytes);
@@ -237,13 +238,7 @@ fn xegs_cartridge() -> Vec<u8> {
 fn a_cartridge_without_its_firmware_keeps_its_key_and_its_state_file() {
     type Files = fn(&Folders, &Config, &str) -> crate::folders::GameFiles;
     let player = Player::new();
-    let rows: [(&str, Vec<u8>, Files, &str); 7] = [
-        (
-            "xegs.car",
-            xegs_cartridge(),
-            a8::save_files,
-            "a8-@.slot1.state",
-        ),
+    let rows: [(&str, Vec<u8>, Files, &str); 6] = [
         (
             "one.a52",
             vec![0xea; 0x4000],

@@ -48,6 +48,7 @@ mod pce;
 mod pcfx;
 mod pokey;
 mod psx;
+mod pyuta;
 mod sms;
 mod snes;
 mod tdo;
@@ -91,6 +92,7 @@ macro_rules! with_families {
             pcfx, Pcfx, pcfx_ext, pcfx_ext_mut, PcfxProbeExt, PcfxCommand;
             pokey, Pokey, pokey_ext, pokey_ext_mut, PokeyProbeExt, PokeyCommand;
             psx, Psx, psx_ext, psx_ext_mut, PsxProbeExt, PsxCommand;
+            pyuta, Pyuta, pyuta_ext, pyuta_ext_mut, PyutaProbeExt, PyutaCommand;
             sms, Sms, sms_ext, sms_ext_mut, SmsProbeExt, SmsCommand;
             snes, Snes, snes_ext, snes_ext_mut, SnesProbeExt, SnesCommand;
             tdo, Tdo, tdo_ext, tdo_ext_mut, TdoProbeExt, TdoCommand;

@@ -82,6 +82,14 @@ impl Inputs {
         set_contact(&mut self.pads[player as usize], button as u8, closed);
     }
 
+    /// Test a contact using the same wiring as a panel transition.
+    #[must_use]
+    pub fn key_down(mut self, key: Key) -> bool {
+        let held = self;
+        self.set_key(key, false);
+        self != held
+    }
+
     pub fn set_key(&mut self, key: Key, closed: bool) {
         let (row, mask) = match key {
             Key::Enter => (&mut self.functions, 0x04),

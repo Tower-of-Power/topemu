@@ -425,9 +425,20 @@ fn cold_cpu(power: PowerOn) -> Cpu<M6507> {
     cpu
 }
 
+/// Identity of a powered host that selects this board's outputs exclusively.
+/// The assembly owns the host. Its fingerprint includes the connector and
+/// wiring revision. The host ROM follows the cartridge in the File manifest.
+#[derive(Clone, Copy)]
+pub struct CartridgeHost {
+    pub fingerprint: [u8; 16],
+    pub firmware_hash: [u8; 32],
+    pub firmware_len: u64,
+}
+
 pub struct Machine {
     parameters: state::Parameters,
     medium: top_state::file::Medium,
+    host: Option<CartridgeHost>,
     cpu: Cpu<M6507>,
     tia: Tia,
     sound: audio::TiaSound,
@@ -549,6 +560,7 @@ impl A2600StateExt for System<A2600> {
         let (bound, chunks) = with_identity(
             self.machine().parameters.config,
             self.machine().medium(),
+            self.machine().host,
             |id| file::buffer_requirements(self.state(), id, &mut scratch),
         )?;
         Ok(A2600FileTools {
@@ -562,6 +574,7 @@ impl A2600StateExt for System<A2600> {
         with_identity(
             self.machine().parameters.config,
             self.machine().medium(),
+            self.machine().host,
             |id| file::encode(self.state(), id, out, &mut tools.scratch),
         )
     }
@@ -574,7 +587,7 @@ impl A2600StateExt for System<A2600> {
         self.access(&owner::KEY).replace_state(|machine| {
             let config = machine.sys.parameters.config;
             let medium = machine.sys.medium();
-            with_identity(config, medium, |id| {
+            with_identity(config, medium, machine.sys.host, |id| {
                 file::decode(
                     machine,
                     id,
@@ -890,6 +903,30 @@ impl A2600 {
         image: Option<Box<[u8]>>,
         instance: NonZeroU64,
     ) -> Result<System<Self>, PowerOnError> {
+        Self::cartridge(config, rom, image, None, instance)
+    }
+
+    /// Power a cartridge board selected by a host's A/V switch. Only this
+    /// board has a running clock. All state forms must agree on the host.
+    ///
+    /// # Errors
+    /// As for [`Self::power_on`].
+    pub fn power_on_hosted(
+        config: Config,
+        rom: Box<[u8]>,
+        host: CartridgeHost,
+        instance: NonZeroU64,
+    ) -> Result<System<Self>, PowerOnError> {
+        Self::cartridge(config, rom, None, Some(host), instance)
+    }
+
+    fn cartridge(
+        config: Config,
+        rom: Box<[u8]>,
+        image: Option<Box<[u8]>>,
+        host: Option<CartridgeHost>,
+        instance: NonZeroU64,
+    ) -> Result<System<Self>, PowerOnError> {
         Self::check_config(config, image.as_deref())?;
         let medium = top_state::file::Medium {
             hash: Sha256::digest(&rom).into(),
@@ -914,7 +951,7 @@ impl A2600 {
             },
         )
         .map_err(PowerOnError::Mapper)?;
-        Self::assemble(config, cart, medium, image, instance)
+        Self::assemble(config, cart, medium, image, host, instance)
     }
 
     /// Power on a Supercharger console: the cassette in the deck, stopped,
@@ -954,7 +991,7 @@ impl A2600 {
         };
         let cart =
             Mapper::supercharger(waveform, bios, CART_PATH, power).map_err(PowerOnError::Mapper)?;
-        Self::assemble(config, cart, medium, None, instance)
+        Self::assemble(config, cart, medium, None, None, instance)
     }
 
     fn check_config(config: Config, image: Option<&[u8]>) -> Result<(), PowerOnError> {
@@ -979,6 +1016,7 @@ impl A2600 {
         cart: Mapper,
         medium: top_state::file::Medium,
         image: Option<Box<[u8]>>,
+        host: Option<CartridgeHost>,
         instance: NonZeroU64,
     ) -> Result<System<Self>, PowerOnError> {
         let power = PowerOn {
@@ -992,6 +1030,7 @@ impl A2600 {
                 ram_banks: cart.ram_bank_count(),
             },
             medium,
+            host,
             cpu: cold_cpu(power),
             ports: Ports::new(config, image),
             tia: Tia::COLD,
@@ -1020,6 +1059,12 @@ impl A2600 {
         // Absent when off, so a console without the option keeps its fingerprint.
         if config.elf_fast {
             digest.update(state::ELF_FAST_IDENTITY);
+        }
+        if let Some(host) = host {
+            digest.update(b"A2600 cartridge host v1");
+            digest.update(host.fingerprint);
+            digest.update(host.firmware_len.to_le_bytes());
+            digest.update(host.firmware_hash);
         }
         let mut fingerprint = [0; 16];
         fingerprint.copy_from_slice(&digest.finalize()[..16]);
@@ -1503,6 +1548,18 @@ fn transfer(
 }
 
 impl Machine {
+    /// Directions (up, down, left, right) and pin 6 of a plain stick at
+    /// the cut, before RIOT output masking and the TIA trigger latch.
+    #[must_use]
+    pub fn joystick(&self, port: usize) -> Option<(u8, bool)> {
+        let jack = self.ports.jacks.as_slice().get(port)?;
+        if jack.device != Controller::Joystick {
+            return None;
+        }
+        let mate = io::mates(&self.ports.jacks)[port];
+        Some((!jack.pins(mate) & 15, !jack.trigger_high(15, mate)))
+    }
+
     /// One writable view, read directly from storage.
     fn memory(&self, space: A2600Memory) -> &[u8] {
         match space {

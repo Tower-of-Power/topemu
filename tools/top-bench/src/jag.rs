@@ -16,7 +16,7 @@ use serde::Serialize;
 use sha1::{Digest, Sha1};
 use top_core::{
     Inspect, Play, RunOutcome, System, TableKind,
-    jag::{BUS_MASTERS, BusOccupancy, Firmware, Jag},
+    jag::{BUS_MASTERS, BusOccupancy, ExecutionProfile, Firmware, Jag, JagOptions},
 };
 use top_runtime::performance::{self, Stage};
 
@@ -432,9 +432,22 @@ struct Machine {
 
 impl Machine {
     fn new(console: &[u8]) -> Result<Self, String> {
-        let system =
-            System::<Jag>::jag_power_on(Firmware::synthetic(console), None, 0, NonZeroU64::MIN)
-                .map_err(|error| error.to_string())?;
+        Self::with_execution(console, ExecutionProfile::Exact)
+    }
+
+    fn with_execution(console: &[u8], execution: ExecutionProfile) -> Result<Self, String> {
+        let system = System::<Jag>::jag_power_on_with_options(
+            Firmware::synthetic(console),
+            None,
+            std::sync::Arc::from([]),
+            0,
+            NonZeroU64::MIN,
+            JagOptions {
+                execution,
+                ..Default::default()
+            },
+        )
+        .map_err(|error| error.to_string())?;
         // One NTSC field period in reference ticks.
         let field = system.jag_timebase().ticks_per_second() * 1001 / 60_000;
         Ok(Self { system, field })
@@ -664,6 +677,67 @@ fn publish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sampled_scenes_attribute_active_components_and_reach_the_plain_state() {
+        // Exact accepts the requested tick. Play publishes on the next
+        // turn boundary, including for the warmup field.
+        let next_cut = |machine: &Machine| {
+            let mut requested = machine.system.cut();
+            requested.edge += machine.field;
+            machine.system.jag_turn_cut(requested).unwrap()
+        };
+        for (scene, component) in [
+            (Workload::Arbiter, Stage::M68000),
+            (Workload::GpuSram, Stage::JagGpu),
+            (Workload::ObjectList, Stage::JagObjects),
+            (Workload::Blitter, Stage::JagBlitter),
+            (Workload::Fifo, Stage::JagDsp),
+        ] {
+            let program = scene.program();
+            for execution in [ExecutionProfile::Exact, ExecutionProfile::Play] {
+                let mut machine = Machine::with_execution(&program.console, execution).unwrap();
+                let mut slot = machine.system.slot();
+                let warmup = next_cut(&machine);
+                assert_eq!(
+                    machine.system.run_until(&mut Play, warmup, &mut slot),
+                    RunOutcome::Reached(warmup),
+                    "{scene:?} {execution:?}"
+                );
+                let mut start = machine.system.slot();
+                machine.system.save(&mut start).unwrap();
+                let target = next_cut(&machine);
+                assert_eq!(
+                    machine
+                        .system
+                        .jag_run_until_av(&mut Play, target, &mut slot, &mut (), &mut ()),
+                    RunOutcome::Reached(target)
+                );
+                let expected = machine.state().unwrap();
+                machine.system.load(&mut start).unwrap();
+                let (outcome, sample) =
+                    performance::measure_sampled(Stage::Presentation, |hooks| {
+                        machine.system.jag_run_profiled_until_av(
+                            hooks,
+                            target,
+                            &mut slot,
+                            &mut (),
+                            &mut (),
+                        )
+                    });
+                assert_eq!(outcome, RunOutcome::Reached(target));
+                assert_eq!(
+                    machine.state().unwrap(),
+                    expected,
+                    "{scene:?} {execution:?}"
+                );
+                assert!(
+                    sample.work[component as usize] > 0,
+                    "{scene:?} {execution:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn synthetic_workloads_progress_and_replay_under_observation() {

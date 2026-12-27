@@ -14,7 +14,8 @@ use top_tms9995::{Access, Boundary, Cycle, Lines, Phase, Tms9995};
 use crate::{Board, CPU_TICKS, Machine, PSG_TICKS};
 
 const MEMORY: u16 = 1;
-const CRU: u16 = 2;
+/// The target of external CRU strobes in the observer's apply stream.
+pub const CRU: u16 = 2;
 const CONTROL: u16 = 3;
 const VIDEO_INT: u16 = 4;
 const MASTER: u8 = 0;

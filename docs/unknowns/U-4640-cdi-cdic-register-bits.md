@@ -37,9 +37,21 @@ sector (`cdicdic.cpp:819-837`) and CMD to choose where to store it
 (`:1016-1036`). UPDATE leaves the active read in place (`:1131-1134`,
 `:1274-1328`). A second source has yet to confirm this distinction.
 
+The same reference checks for a reset command twice. At the DBUF write
+it starts an unfiltered read only if idle (`:1292-1307`). After storing
+a sector it checks CMD again and stops for either reset code (`:1044-1051`).
+Thus a program can end an existing read after its next accepted sector
+just by writing CMD. It can also keep a reset read going by changing CMD.
+CD-DA pack words follow both buffer bits, even when CMD has changed to
+Mode 2 by then (`:1037-1043`). These are single-source behaviours.
+
 ## How to resolve
 
 Trace register accesses on a real board. In particular, write UPDATE
 during a Mode 2 audio read. Compare DBUF bit 2,
 the data and ADPCM buffers and the sound with a run that leaves CMD alone.
 Repeat with and without starting UPDATE through DBUF bit 15.
+Also try both reset codes during a filtered read with a rejected sector
+before the next match. Count sector interrupts, then try changing CMD
+between starting a reset read and its first sector. For CD-DA with R–W
+subcode, inspect both buffer banks after staging Mode 2.

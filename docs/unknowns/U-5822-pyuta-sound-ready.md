@@ -3,7 +3,7 @@ system: pyuta
 component: "PSG READY"
 question: "Does the SN76489AN stall the TMS9995, and on which edges does the processor see READY?"
 impact: high
-filed_from: "[Pyūta Jr. board](../../crates/top-pyuta/src/lib.rs) ([Q3](../research/pyuta-jr/README.md#9-open-hardware-questions))"
+filed_from: "[Pyūta Jr. board](../../crates/top-pyuta/src/lib.rs) ([Q3](../research/pyuta/README.md#9-open-hardware-questions))"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-5822 — Pyūta Jr. sound write handshake

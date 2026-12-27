@@ -50,21 +50,26 @@ impl Machine {
     ///
     /// # Errors
     ///
-    /// Refuses a missing firmware image and one of the wrong size.
+    /// Refuses missing or wrong-sized firmware and a missing external board.
     pub fn new(
         config: Config,
         firmware: Option<Firmware>,
         cartridge: Cartridge,
     ) -> Result<Self, LaunchError> {
         let params = Parameters::new(config, firmware.as_deref(), &cartridge);
-        Ok(Self {
+        let board = Board::new(config, firmware, cartridge)?;
+        Ok(Self::from_board(params, board))
+    }
+
+    pub(crate) fn from_board(params: Parameters, board: Board) -> Self {
+        Self {
             params,
             cpu: Z80::new(CPU_CONFIG, Registers::power_on(), 0),
-            board: Board::new(config, firmware, cartridge)?,
+            board,
             wires: Wires::cold(),
             inputs: Inputs::COLD,
             reset: ResetLine::cold(),
-        })
+        }
     }
 
     /// Everything on the board except the processor.

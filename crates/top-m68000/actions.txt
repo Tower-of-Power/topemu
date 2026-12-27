@@ -1,6 +1,6 @@
 # Action name, continuation revision, comma-separated Cond values
 # behaviour_rev <revision> [<new digest> <same-continuation reason>]
-behaviour_rev 2 57686bf5ec7eaa04 Debugger instruction edits are validated before storage changes. No execution phase or saved continuation changes.
+behaviour_rev 2 0cc86e54265c3359 Two read-only accessors expose existing reset latches for board validation. Execution and saved continuations are unchanged.
 AbcdPreStep1Idle 2 Next
 AbcdPreStep2ReadByte 2 Next
 AbcdPreStep3ReadByte 2 Next

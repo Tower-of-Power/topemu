@@ -870,6 +870,14 @@ impl ObjectProcessor {
         None
     }
 
+    /// A pixel edge can consume a cooldown, plot a phrase or start writeback.
+    /// While waiting for the first or next phrase none of these can happen.
+    #[must_use]
+    pub fn pixels_due(&self) -> bool {
+        self.phase == Phase::Pixels
+            && (self.row.cooldown || self.row.plot.is_some() || self.row.finished())
+    }
+
     pub fn tick_pixels(&mut self, raster: &mut Raster, at: u64) {
         self.tick_pixels_observed(raster, at, &mut |_, _| {});
     }

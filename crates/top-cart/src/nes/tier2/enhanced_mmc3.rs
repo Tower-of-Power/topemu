@@ -132,6 +132,15 @@ const RAM_LAYOUT: u8 = 0x20;
 const OUTER_ENABLE: u8 = 0x40;
 
 impl Tier2State {
+    /// Jncota wires the FS005 controller to a different CHR pinout.
+    const fn variant_8025(&self) -> u8 {
+        if self.mapper == 523 {
+            2
+        } else {
+            self.submapper
+        }
+    }
+
     /// Power-on values of the registers that an `MMC3` does not have.
     pub(super) const fn cold_8025(&mut self) {
         self.mmc3.banks = COLD_BANKS;
@@ -141,8 +150,9 @@ impl Tier2State {
 
     pub(super) fn valid_8025(&self) -> bool {
         let regs = &self.regs;
-        let extended = matches!(self.submapper, 1 | 2);
-        let (high_prg, high_chr) = match self.submapper {
+        let variant = self.variant_8025();
+        let extended = matches!(variant, 1 | 2);
+        let (high_prg, high_chr) = match variant {
             3 => (15, 15),
             5 => (63, 0),
             _ => (0, 0),
@@ -160,6 +170,16 @@ impl Tier2State {
             rest.prg = cold.regs.prg;
             rest.chr = cold.regs.chr;
         }
+        if self.mapper == 523 {
+            if regs.mode != 0
+                || regs.mirroring != self.mmc3.mirroring
+                || self.mmc3.mirroring == Mirroring::FourScreen as u8
+                || regs.ram_control & 0xc0 != self.mmc3.ram_protect
+            {
+                return false;
+            }
+            cold.regs.mirroring = regs.mirroring;
+        }
         rest == cold.regs
             && regs.chr[1] <= 0x7f
             && (regs.chr[3] == 0 || (extended && regs.chr[3] == EXTENDED))
@@ -168,7 +188,7 @@ impl Tier2State {
             && regs.outer <= 0x3f
             && regs.select & !8 == 0
             && regs.mode <= 3
-            && (regs.ram_control == 0 || self.submapper == 2)
+            && (regs.ram_control == 0 || variant == 2)
             && self.mmc3.valid_tier2()
     }
 }
@@ -189,7 +209,7 @@ impl Tier2Board {
     }
 
     pub(super) fn write_8025(&mut self, addr: u16, value: u8) {
-        let submapper = self.config.submapper;
+        let submapper = self.state.variant_8025();
         if addr >= 0x8000 {
             self.state.regs.prg[2] = value;
             if addr & 2 == 0 {
@@ -220,11 +240,15 @@ impl Tier2Board {
     }
 
     fn write_8025_mmc3(&mut self, addr: u16, value: u8) {
+        if addr == 0xa000 && self.config.mapper == 523 {
+            return;
+        }
         let extended = self.extended_8025();
+        let variant = self.state.variant_8025();
         let regs = &mut self.state.regs;
         match addr {
             0x8000 => {
-                let value = match (self.config.submapper, value) {
+                let value = match (variant, value) {
                     (2, 0x46) => 0x47,
                     (2, 0x47) => 0x46,
                     _ => value,
@@ -256,7 +280,7 @@ impl Tier2Board {
                 if addr == 0xa000 {
                     regs.mode = value & 3;
                 }
-                if addr == 0xa001 && self.config.submapper == 2 {
+                if addr == 0xa001 && variant == 2 {
                     regs.ram_control = value;
                 }
                 self.state.mmc3.write_tier2(false, addr, value);
@@ -299,7 +323,7 @@ impl Tier2Board {
     /// an 8 KiB bank number.
     fn upper_prg_8025(&self) -> usize {
         let chr = self.state.regs.chr.map(usize::from);
-        match self.config.submapper {
+        match self.state.variant_8025() {
             2 => {
                 (((chr[0] >> 3) & 1) << 8)
                     | ((chr[0] >> 7) << 9)
@@ -340,7 +364,7 @@ impl Tier2Board {
 
     pub(super) fn prg_offset_8025(&self, addr: u16) -> usize {
         let regs = &self.state.regs;
-        let submapper = self.config.submapper;
+        let submapper = self.state.variant_8025();
         let slot = usize::from((addr >> 13) & 3);
         let base = usize::from(regs.chr[1] & if submapper == 5 { 0x1f } else { 0x7f });
         let mmc3 = |mask: usize| ((base * 2) & !mask) | (self.inner_prg_8025(slot) & mask);
@@ -378,12 +402,19 @@ impl Tier2Board {
     /// CHR chip (`true` for RAM) and offset behind a 1 KiB pattern-table slot.
     pub(super) fn chr_location_8025(&self, slot: usize) -> Option<(bool, usize)> {
         let regs = &self.state.regs;
-        let submapper = self.config.submapper;
+        let submapper = self.state.variant_8025();
         let mode = regs.chr[0];
         let base = usize::from(regs.chr[2]);
+        // Jncota grounds the chip's A10 input. The ROM sees PPU A10
+        // directly, with all eight chip outputs shifted up one pin.
+        let chip_slot = if self.config.mapper == 523 {
+            slot & !1
+        } else {
+            slot
+        };
         let small = mode & 0x10 != 0;
         let bank = if mode & 0x40 == 0 {
-            let inner = usize::from(self.inner_chr_8025(slot));
+            let inner = usize::from(self.inner_chr_8025(chip_slot));
             let mask = if small { 0x7f } else { 0xff };
             ((base * 8) & !mask) | (inner & mask)
         } else {
@@ -392,8 +423,12 @@ impl Tier2Board {
                 (true, false) => 3,
                 (true, true) => 1,
             };
-            ((base & !mask) | (usize::from(regs.prg[2]) & mask)) * 8 + slot
+            ((base & !mask) | (usize::from(regs.prg[2]) & mask)) * 8 + chip_slot
         };
+        if self.config.mapper == 523 {
+            let page = ((bank & 0xff) << 1) | (slot & 1);
+            return Some((false, page * KIB));
+        }
         let bank = bank | (usize::from(regs.chr[5]) << 11);
         let ram = self.chr.is_empty()
             || (self.config.chr_ram != 0

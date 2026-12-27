@@ -28,7 +28,8 @@ use crate::{
     drive::{Drive, contents, msf},
     machine_tests::{Player, hash, launch, load_file, run_to, save_file},
     tests::{
-        Asm, CDIC, CLOCK, HZ50, LINE, SLAVE, Seen, read_byte, script, settled, write, write_byte,
+        Asm, CDIC, CLOCK, HZ50, LINE, SLAVE, Seen, read, read_byte, script, settled, write,
+        write_byte,
     },
 };
 
@@ -167,6 +168,120 @@ fn a_seek_latched_on_a_sector_edge_misses_that_edge() {
         assert_eq!(board.cdic.memory_word(DATA_BUFFER_1), 0x0002);
         assert_eq!((board.wires.ipl.level, board.wires.ipl.since), (4, edge));
     }
+}
+
+#[test]
+fn a_reset_code_written_on_the_sector_edge_stops_after_the_next_sector() {
+    let disc = disc(0x5a, 3, 0);
+    let edge = FIRST * SECTOR;
+    for lead in [CLOCK, 0] {
+        let mut board = settled(HZ50);
+        board.load_discs(set(&[&disc]));
+        let setup = [
+            write(CDIC + 0x3c02, 0x0002),
+            write(CDIC + 0x3c00, command::SEEK.into()),
+            write(CDIC + 0x3ffe, 0xc000),
+        ];
+        let from = edge - lead - 4 * CLOCK;
+        script(&mut board, LINE, from, &setup, &mut Seen::default());
+        // A byte write to CMD alone. The disc runs before the ending bus
+        // cycle on a tie (ADR-0054 §4), so that sector still sees SEEK.
+        let reset = [write_byte(CDIC + 0x3c01, command::RESET_MODE_2.into())];
+        let after = edge + CLOCK;
+        let done = script(&mut board, from, after, &reset, &mut Seen::default());
+        assert_eq!(done[0].end, edge - lead);
+        assert_eq!(board.cdic.memory_word(DATA_BUFFER_1 + 2), 0x0002);
+        assert_eq!(board.cdic.next_request().is_some(), lead == 0);
+        let ack = [read(CDIC + 0x3ff6)];
+        let end = edge + 2 * SECTOR + 1;
+        let done = script(&mut board, after, end, &ack, &mut Seen::default());
+        assert_eq!(done[0].data, 0x8000);
+        assert_eq!(board.cdic.next_request(), None);
+        assert_eq!(board.cdic.interrupt(), lead == 0);
+        let second = if lead == 0 { 0x0102 } else { 0 };
+        assert_eq!(board.cdic.memory_word(DATA_BUFFER_0 + 2), second);
+    }
+}
+
+#[test]
+fn play_replaces_the_table_of_contents_and_stop_keeps_the_last_interrupt() {
+    let disc = disc(0, 2, 3);
+    let mut board = settled(HZ50);
+    board.load_discs(set(&[&disc]));
+    let toc = [
+        write(CDIC + 0x3c00, command::READ_CONTENTS.into()),
+        write(CDIC + 0x3ffe, 0xc000),
+    ];
+    let first = FIRST * SECTOR + CLOCK;
+    script(&mut board, LINE, first, &toc, &mut Seen::default());
+    // The lead-in lists track 2, starting at 00:02:02.
+    let q = DATA_BUFFER_1 + Q;
+    assert_eq!(board.cdic.memory_word(q + 4), 2);
+    assert_eq!(board.cdic.memory_word(q + 16), 2);
+    assert_eq!(board.cdic.memory_word(q + 18), 2);
+    let play = [
+        read(CDIC + 0x3ff6),
+        write(CDIC + 0x3c02, 0x0002),
+        write(CDIC + 0x3c04, 0x0200),
+        write(CDIC + 0x3c00, command::PLAY_CDDA.into()),
+        write(CDIC + 0x3ffe, 0xc001),
+    ];
+    let edge = 2 * FIRST * SECTOR;
+    let done = script(&mut board, first, edge, &play, &mut Seen::default());
+    assert_eq!(done[0].data, 0x8000);
+    assert!(!board.cdic.interrupt());
+    assert_eq!(board.cdic.memory_word(DATA_BUFFER_0), 0);
+    let stop = [
+        write(CDIC + 0x3c00, command::STOP.into()),
+        write(CDIC + 0x3ffe, 0xc000),
+    ];
+    let end = edge + 2 * SECTOR;
+    script(&mut board, edge, end, &stop, &mut Seen::default());
+    assert_eq!(board.cdic.memory_word(DATA_BUFFER_0), 0x1234);
+    assert_eq!(board.cdic.memory_word(q + 4), 2);
+    assert_eq!(board.cdic.next_request(), None);
+    assert_eq!((board.wires.ipl.level, board.wires.ipl.since), (4, edge));
+    assert_eq!(board.cdic.peek(0x3ff6), 0x8000);
+    assert_eq!(board.sound.state.played, 588);
+}
+
+#[test]
+fn a_saved_cdda_read_delivers_packs_and_sound_before_reset_stops_it() {
+    let disc = changed(&disc(0, 2, 3), |sector| {
+        sector.subcode.iter_mut().for_each(|symbol| *symbol |= 9);
+    });
+    let rom = Asm::default()
+        .move_long(0x0002_0200, CDIC + 0x3c02)
+        .move_word(command::PLAY_CDDA.into(), CDIC + 0x3c00)
+        .move_word(0xc000, CDIC + 0x3ffe)
+        .move_word(command::RESET_MODE_1.into(), CDIC + 0x3c00)
+        .words(&[0x4e72, 0x2700])
+        .rom();
+    let boot = |id| player(id, rom.clone(), set(&[&disc]));
+    let mut source = boot(1);
+    let edge = FIRST * SECTOR;
+    run_to(&mut source, edge);
+    let mut slot = source.slot();
+    source.save(&mut slot).unwrap();
+    let mut from_slot = boot(2);
+    from_slot.load(&mut slot).unwrap();
+    let mut from_file = boot(3);
+    assert!(load_file(&mut from_file, &save_file(&source)));
+    for player in [&mut source, &mut from_slot, &mut from_file] {
+        run_to(player, edge + 1);
+        let board = player.machine().board();
+        assert_eq!(board.cdic.next_request(), None);
+        assert_eq!(board.cdic.peek(0x3ff6), 0x8000);
+        assert_eq!(words(player, DATA_BUFFER_1, 96), [9; 96]);
+        assert_eq!(board.sound.state.frames, 588);
+        assert_eq!(&board.sound.samples.bytes()[..4], &[0x34, 0x12, 0x34, 0x12]);
+        run_to(player, edge + SECTOR + 1);
+        assert_eq!(data_buffer(player), DBUF_READING | DBUF_BUFFER);
+        assert_eq!(words(player, DATA_BUFFER_0, 1), [0]);
+    }
+    let expected = hash(&mut source);
+    assert_eq!(hash(&mut from_slot), expected);
+    assert_eq!(hash(&mut from_file), expected);
 }
 
 #[test]

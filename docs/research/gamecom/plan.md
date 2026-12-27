@@ -16,7 +16,7 @@
 | D2 | The processor core is its own chip crate, `top-sm85`. The on-chip peripherals are a second chip crate, `top-sm8521`. | One crate for the whole microcontroller. The core is common to a Sharp series and is testable alone; the peripherals are specific to this part. |
 | D3 | The general registers are not CPU state. The core reads and writes them through its bus, at `RP * 8 + n`, on every use. | A cached copy in the CPU with write-through. It goes stale when the program changes the register pointer or writes the same RAM by address, and both are normal on this core. |
 | D4 | The core runs one instruction per step and reports each memory access to the board in order, with the instruction's cycle count. | A per-cycle proposal machine as in `top-sm83`. No document gives bus-level timing inside an instruction, so there is nothing exact to model. Revisit if the DMA unit turns out to steal cycles mid-instruction (U-4433). |
-| D5 | One tick of the family clock domain is one period of the main oscillator. A system-clock cycle is 2, 4, 8, 16 or 32 ticks, chosen at run time by the clock register. The 32,768 Hz sub-clock is a rational against the main clock. | Tick = system-clock cycle. The divider changes while the program runs, so the tick would change length. |
+| D5 | [ADR-0052 §2](../../adr/0052-gamecom-family.md) sets one tick to half a main period. A system-clock cycle takes 4, 8, 16, 32 or 64 ticks on the main clock, or 1,350 ticks on the sub-clock. | A whole main period would put every other sub-clock edge between ticks. A system-clock tick would change length with the divider. |
 | D6 | The main crystal is one named constant, taken from the reference until U-4420 is measured. | Hard-code a frequency in several places. |
 | D7 | The decode table starts from the community first-byte map, marked `single-source`. A form whose operands are not established decodes to an explicit `Undocumented` entry, which stops with a diagnostic. It is never guessed. | Fill the gaps by analogy with other rows. |
 | D8 | An opcode with no instruction raises the illegal-instruction non-maskable interrupt, as the data book says the core does. | Treat it as a no-operation. |
@@ -38,14 +38,14 @@
 |---|---|---|---|
 | `top-sm85` | chip | SM85CPU: state, register window access, addressing modes, decode table, execution, interrupts, standby, disassembler. | `top-state` |
 | `top-sm8521` | chip | Register file `0010h..007Fh`, clock control and prescalers, interrupt controller, MMU, timers, clock timer, watchdog, LCD controller, DMA, sound generator, UART, ports. | `top-state` |
-| `top-gamecom` | family | Board: memory map and bus decode, internal and external ROM, slots and cartridges, keys, touch grid, battery RAM, serial connector, model profiles, `MACHINE_TAG`. | `top-sm85`, `top-sm8521`, `top-cart`, `top-state` |
-| `top-machine-gamecom` | machine | Assembly: run loop, video and audio out, state chunks, session hooks. | the three above, `top-core`, `top-audio`, `top-bus`, `top-time`, `top-state` |
+| `top-gamecom` | family | Board: memory map and bus decode, internal and external ROM, slots and cartridges, keys, touch grid, battery RAM, serial connector, model profiles, `MACHINE_TAG`. | `top-sm85`, `top-sm8521`, `top-state` |
+| `top-machine-gamecom` | machine | Assembly: run loop, video and audio out, state chunks, session hooks. | the three above, `top-core`, `top-time`, `top-state` |
 
-The pattern is the newest family: `top-a8` (family) and `top-machine-a8` (machine), with
-`[package.metadata.top-arch]` at the end of each `Cargo.toml` and consumers importing through
-`top-systems` (kernel public API plan, ADR-0041 for typed connectors). The three
-chip and family crates are workspace members. Integration (`DomainId`, schema
-lock, facade, locales, lint table) is one later ticket with numbers the guardian assigns.
+All four crates enter the workspace through `crates/*`. The architecture lint reads
+`[package.metadata.top-arch]` from each manifest. Consumers use `top_systems::gamecom`
+for both models. The facade exposes `GamecomTimebase` (domain 19), the LCD source
+(24), the panel dimensions and the nominal picture duration. The machine tag is
+`GCOM` and the family layouts live in `schemas/gamecom.lock`.
 
 ## 3. Unknown numbers
 
@@ -159,9 +159,9 @@ the tickets that must be merged first.
 
 ## 6. Execution profiles
 
-Exact only (D18). The time base is the main oscillator (D5). The picture rate is whatever the
-LCD controller is programmed to, not 60 Hz; pacing follows the emitted frames as the other
-handhelds do.
+Exact only (D18). The LCD follows its programmed timing on the grid of D5. The host
+cuts a frame every 264,960 ticks (1,920/23 Hz), taking the last complete picture.
+Each interval holds 575 samples at 48 kHz.
 
 ## 7. Debugger and desktop
 
@@ -189,17 +189,24 @@ handhelds do.
 The eleven measurements in §17 of the research note. The first three in value: the crystal
 (U-4420), instruction timing by a timer-based program (U-4421), and the LCD frame rate (U-4430).
 
-## 10. State (2026-12-24)
+## 10. State (2026-12-27)
 
-Four crates are workspace members. Each one compiles and passes Clippy and its unit tests. The
-core runs synthetic programs through the board bus. No firmware or cartridge code has run yet.
+Synthetic programs exercise both models through the public facade. Boot to the
+firmware menu (MAC3) remains unverified.
+
+SES0 uses the cartridge address of the header (board quirks 2 and 12) for
+loose images and archive members. An unmarked image can be selected by
+`.tgc`, a catalogue declaration or an explicit family choice. The runtime
+checks each slot's length and SHA-256 against the supplied image before
+firmware lookup (ADR-0066 §3.3). Recognition makes no claim about the
+firmware's own validation (U-4450).
 
 | Crate | Content | Missing |
 |---|---|---|
 | `top-sm85` | The whole instruction set except `2D` and `3D`, which stop with a diagnostic. Flags, cycle counts, interrupt entry, illegal-instruction entry, disassembler. | Generated tests (CPU7). |
 | `top-sm8521` | Everything in the data sheet: register file, clocks and standby, interrupts, timers, clock timer, watchdog, MMU, LCD controller, DMA copy, wave channels, D/A register, UART, ports. | The sound of the noise channel (U-4441), the port interrupt (U-4428), the duration of a copy (U-4433). |
-| `top-gamecom` | The bus with the core, peripherals and memories, cartridge slots, keys and touch on the ports, models, firmware by SHA-1. | Saving the extended RAM to the host. |
-| `top-machine-gamecom` | The console on the kernel: the time grid of ADR-0052, a picture and a sound stream, saved states. | Input at a chosen tick, debugger stops and bus events, 48 kHz sound, launch by digest. |
+| `top-gamecom` | The bus with the core, peripherals and memories, cartridge slots, keys and touch on the ports, models, firmware by SHA-1. | Confirmation of the extent of battery RAM (U-4451). |
+| `top-machine-gamecom` | The console on the kernel, time grid of ADR-0052, picture and sound streams, saved states. The session and runtime handle firmware checks, 48 kHz sound and console memory. | Input at a chosen tick, debugger stops and bus events. |
 
 
 ### What the reference read (R-REF) settled
@@ -233,6 +240,6 @@ U-4425. U-4428 (port interrupt) and U-4429 (timer 1 output on P37) came from the
 
 ### The next steps
 
-1. Session, content identification and input mapping for `top-machine-gamecom`.
+1. MAC3: verify the firmware menu with both required images, identified by hash.
 2. R-DS: find the SM8500 series instruction manual. It would settle U-4421, U-4422 and U-4423.
 3. CPU7, the generated instruction tests.

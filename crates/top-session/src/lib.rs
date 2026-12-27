@@ -136,6 +136,8 @@ pub mod pippin;
 pub use pippin::PippinSession;
 pub mod psx;
 pub use psx::PsxSession;
+pub mod pyuta;
+pub use pyuta::PyutaSession;
 pub mod saturn;
 pub mod tvboy;
 pub use tvboy::TvBoySession;

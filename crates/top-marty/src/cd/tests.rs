@@ -13,6 +13,7 @@ use crate::memory::{Memory, Windows, tests::memory};
 
 mod audio;
 mod drive_times;
+mod inspect;
 mod subcode;
 
 const US: u64 = MICROSECOND;

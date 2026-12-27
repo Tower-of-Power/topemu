@@ -1,0 +1,8 @@
+family pyuta "Pyūta Jr." frame-cut=1
+picker pyuta "Pyūta Jr."
+firmware pyuta-jr 16384
+mark pyuta 8192 0:55
+detect game.pyuta auto - | pyuta plain varied | pyuta Extension
+detect game.pyuta auto - | nes | nes Header conflict
+detect game.bin pyuta - | pyuta plain varied | pyuta Explicit
+detect game.bin pyuta - | zip | refused Foreign(Archive("ZIP"))

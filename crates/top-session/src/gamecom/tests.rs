@@ -213,6 +213,64 @@ fn a_second_cartridge_makes_another_machine() {
     );
 }
 
+/// A session sees the header through the selected cartridge window. Two
+/// images with the same header can still be different state and movie media.
+#[test]
+fn gamecom_session_reads_the_mapped_header_but_identifies_the_whole_image() {
+    let boot = |model, len, offset: usize, tail| {
+        let code = [
+            set(0x23, 0x80).as_slice(), // P37 and P36 are outputs.
+            &set(0x17, 0x40),           // Slot one.
+            &set(0x27, 0x20),           // Cartridge 40000h at CPU 6000h.
+            &[0x38, 0x88, 0x60, 0x1b],  // MOV R1, @601Bh (low byte of program number).
+            &[0x39, 0x88, 0xe0, 0x00],  // MOV @E000h, R1.
+            &[0xf1, 0xd8, 0xfd],        // HALT loop.
+        ]
+        .concat();
+        let firmware = program(&code);
+        let mut image = vec![0; len];
+        image[offset + 5..offset + 14].copy_from_slice(b"TigerDMGC");
+        image[offset + 27] = 0x5a;
+        image[len - 1] = tail;
+        GamecomSession::boot(
+            model,
+            GamecomFirmware {
+                internal: firmware.internal_rom,
+                system: firmware.system_rom,
+            },
+            [Some(image.into()), None],
+            GamecomPalette::Grey,
+            NonZeroU64::MIN,
+        )
+        .unwrap()
+    };
+    for model in [Model::Original, Model::PocketPro] {
+        for (len, offset) in [(0x8000, 0), (0x1c_0000, 0), (0x20_0000, 0x4_0000)] {
+            let mut first = boot(model, len, offset, 1);
+            first.begin_movie().unwrap();
+            run(&mut first, 3);
+            assert_eq!(first.extended_ram()[0], 0x5a);
+            let movie = Arc::new(first.finish_movie().unwrap());
+            let state = file(&first);
+            let mut same = boot(model, len, offset, 1);
+            same.play_movie(movie.clone()).unwrap();
+            run(&mut same, 3);
+            assert!(same.movie_finished());
+            assert_eq!(file(&same), state);
+
+            let mut other = boot(model, len, offset, 2);
+            let before = file(&other);
+            assert_eq!(other.play_movie(movie), Err(StateError::Incompatible));
+            assert!(
+                other
+                    .load_state(StateContext::File, StateSource::Bytes(&state))
+                    .is_err()
+            );
+            assert_eq!(file(&other), before);
+        }
+    }
+}
+
 /// Notes 1 to 3.
 #[test]
 fn frames_have_a_picture_and_575_samples() {
@@ -320,6 +378,100 @@ fn sound_does_not_depend_on_the_cuts() {
     assert_eq!(play(&[4_000, 8_999, 9_000, 20_000]), whole);
 }
 
+/// A state can place a cut anywhere on the public grid, including where
+/// multiplying an absolute tick by five would overflow.
+#[test]
+fn gamecom_audio_keeps_sample_indices_and_phase_near_the_horizon() {
+    let play = |start: u64| {
+        let mut audio = present::Audio::new();
+        let mut video = present::Picture::new(GamecomPalette::Grey);
+        audio.restore(start, 15);
+        audio.begin(start + GAMECOM_FIELD_TICKS);
+        let mut output = present::Output {
+            video: &mut video,
+            audio: &mut audio,
+        };
+        output.sound(start + 1, 200);
+        output.sound(start + 923, 0);
+        audio.finish(start + GAMECOM_FIELD_TICKS);
+        (audio.first, audio.frames)
+    };
+    let fields = GamecomTimebase::HORIZON / GAMECOM_FIELD_TICKS - 2;
+    let (early, expected) = play(675);
+    let (late, actual) = play(fields * GAMECOM_FIELD_TICKS + 675);
+    assert_eq!(early, 1);
+    assert_eq!(late, 575 * fields + 1);
+    assert_eq!(actual.len(), 575);
+    assert!(actual.iter().any(|&sample| sample != [0; 2]));
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn gamecom_session_reports_the_facade_grid_for_both_models() {
+    for model in [Model::Original, Model::PocketPro] {
+        let mut session = GamecomSession::boot_media(
+            model,
+            show_and_play(0x27),
+            GamecomPalette::Grey,
+            NonZeroU64::MIN,
+        )
+        .unwrap();
+        let av = session.av_info();
+        assert_eq!((av.width, av.height), (200, 160));
+        assert_eq!(av.aspect, ratio(5, 4));
+        assert_eq!(av.fps, ratio(1_920, 23));
+        assert_eq!(av.sample_rate, ratio(48_000, 1));
+        assert_eq!(GamecomSession::ticks_per_second().get(), 22_118_400);
+        assert_eq!(GamecomSession::gun_geometry().beam, [200, 160]);
+        let pcm = run(&mut session, 2);
+        assert_eq!(session.cut(), Time::gamecom(529_920));
+        assert_eq!(pcm.first, [0, 575]);
+        assert_eq!(pcm.frames.len(), 1_150);
+    }
+}
+
+/// A finished movie and a refused deadline both stop before audio setup.
+/// Retrying must not send the last frame again, even if it was muted.
+#[test]
+fn gamecom_stopped_frames_never_replay_the_last_audio_batch() {
+    let mut source = session(show_and_play(0x27));
+    source.begin_movie().unwrap();
+    run(&mut source, 1);
+    let movie = Arc::new(source.finish_movie().unwrap());
+    for audible in [true, false] {
+        let mut player = session(show_and_play(0x27));
+        player.play_movie(Arc::clone(&movie)).unwrap();
+        let mut pcm = Pcm::default();
+        let mut out = FrameOutputs {
+            video: VideoOut::None,
+            audio: &mut pcm,
+            effects: &mut NoEffects,
+        };
+        let control = RunControl {
+            audio: audible,
+            ..RETAINED
+        };
+        assert_eq!(player.run_frame(control, &mut out), RunOutcome::FrameDone);
+        assert!(player.movie_finished());
+        assert_eq!(pcm.frames.len(), if audible { 575 } else { 0 });
+        assert!(player.audio.frames.is_empty());
+        let end = player.cut();
+        let mut retry = Pcm::default();
+        for _ in 0..2 {
+            assert_eq!(
+                frame(&mut player, &mut retry),
+                RunOutcome::Stopped(stopped(end, end))
+            );
+            assert_eq!(player.cut(), end);
+            assert!(retry.first.is_empty() && retry.frames.is_empty());
+        }
+        player.stop_movie();
+        assert_eq!(frame(&mut player, &mut retry), RunOutcome::FrameDone);
+        assert_eq!(retry.first, [575]);
+        assert_eq!(retry.frames.len(), 575);
+    }
+}
+
 /// Note 5.
 #[test]
 fn an_unknown_instruction_stops_until_a_reset() {
@@ -337,6 +489,7 @@ fn an_unknown_instruction_stops_until_a_reset() {
         ));
     }
     assert_eq!(pcm.frames.len() as u64, WARM_UP * 5 / 2_304);
+    assert_eq!(pcm.first, [0, 575]);
     session.reset(ResetKind::Soft).unwrap();
     // The warm-up runs again, and the cuts are on the grid again.
     assert_eq!(frame(&mut session, &mut pcm), RunOutcome::FrameDone);

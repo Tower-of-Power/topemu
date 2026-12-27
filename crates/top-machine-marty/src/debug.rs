@@ -19,7 +19,13 @@ use top_i386::regs::ADDRESS_MASK;
 use top_i386::translate::{PeekTranslation, peek_translate};
 use top_i386::{Cpu, Event, Purpose};
 pub use top_i386::{descriptor, paging};
+use top_marty::cd::Cd;
+use top_marty::dma::Dma;
+pub use top_marty::dma::translate as dma_address;
+use top_marty::floppy::Floppy;
+pub use top_marty::floppy::Medium;
 use top_marty::fm::Fm;
+use top_marty::interrupt::Interrupts;
 use top_marty::map::Region;
 use top_marty::pcm::Pcm;
 use top_marty::port::{self, Device};
@@ -61,6 +67,18 @@ pub struct SoundPeek<'a> {
 pub struct VolumePeek {
     pub state: VolumeState,
     pub gains: [u16; 4],
+}
+
+/// Devices on the two drive paths and the lines they share with the board.
+pub struct IoPeek<'a> {
+    pub now: u64,
+    pub cd: &'a Cd,
+    pub floppy: &'a Floppy,
+    pub channels: &'a timers::ChannelTimers,
+    pub interval: &'a timers::IntervalTimer,
+    pub dma: &'a Dma,
+    pub next_dma_unit: Option<u64>,
+    pub interrupts: &'a Interrupts,
 }
 
 /// One completed bus cycle reported to a [`DebugObserver`].
@@ -296,6 +314,22 @@ impl Machine {
                     gains: Channel::ALL.map(|channel| chip.gain(channel)),
                 }
             }),
+        }
+    }
+
+    /// Borrow the devices at the last board tick, including inside a step.
+    #[must_use]
+    pub fn peek_io(&self) -> IoPeek<'_> {
+        let board = &self.board;
+        IoPeek {
+            now: self.board_now(),
+            cd: &board.cd,
+            floppy: &board.floppy,
+            channels: &board.channels,
+            interval: &board.interval,
+            dma: &board.dma,
+            next_dma_unit: board.bus.next_unit(),
+            interrupts: &board.interrupts,
         }
     }
 

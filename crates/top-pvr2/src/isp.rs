@@ -136,6 +136,19 @@ impl Tile {
     }
 }
 
+impl Snapshot<'_> {
+    /// Geometric coverage in one tile, after culling and before any tests
+    /// against other polygons. Bit 0 is the leftmost sample in each row.
+    #[must_use]
+    pub fn coverage(&self, corner: [u32; 2], primitive: &Primitive) -> [u32; TILE_PIXELS as usize] {
+        let mut rows = [0; TILE_PIXELS as usize];
+        covered(self, corner, primitive, |place, _| {
+            rows[place / TILE_PIXELS as usize] |= 1 << (place % TILE_PIXELS as usize);
+        });
+        rows
+    }
+}
+
 /// Calls `visit` with the place and the depth of every pixel of the tile at
 /// `corner` that `primitive` covers.
 pub(crate) fn covered(

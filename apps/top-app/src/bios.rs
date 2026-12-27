@@ -1236,6 +1236,10 @@ pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
             "Dreamcast boot ROM",
             "Needed to run Sega Dreamcast discs (2 MiB, revision 1.01d).",
         ),
+        Slot::PyutaJr => (
+            "Pyūta Jr. system ROM",
+            "The 16 KiB system ROM is required with or without a cartridge.",
+        ),
         Slot::GbaBios => (
             "Game Boy Advance BIOS",
             "Optional 16 KiB dump of the Game Boy Advance BIOS. The built-in open BIOS is used by default.",
@@ -1362,6 +1366,7 @@ fn slot_rows(config: &Config, folder: &Folder, slots: &[Slot]) -> Vec<BiosRow> {
                     Cow::Owned(top_i18n::t!("settings-bios-detail-a8-xegs-combined"))
                 }
                 Slot::IntvSpeech => Cow::Owned(top_i18n::t!("settings-bios-detail-intv-speech")),
+                Slot::PyutaJr => Cow::Owned(t!("settings-bios-detail-pyuta-jr")),
                 _ => Cow::Borrowed(detail),
             };
             let key = slot.key();

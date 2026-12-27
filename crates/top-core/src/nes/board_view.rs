@@ -339,6 +339,12 @@ const fn tier2_name(mapper: u16, submapper: u8) -> &'static str {
         (262, _) => "Sachen SHERO",
         (263, _) => "Rex Soft KOF97",
         (512, _) => "Sachen MMC3 with cartridge VRAM",
+        (158, _) => "Tengen 800037",
+        (298, _) => "TF1201",
+        (516, _) => "EduBank Cocoma Pack",
+        (523, _) => "Jncota FS005 variant",
+        (542, _) => "VRC4 variant with CIRAM banking",
+        (544, _) => "Waixing FS306",
         (126, _) => "TEC9719",
         (422, _) => "ING003C",
         (534, _) => "ING-022",
@@ -633,13 +639,13 @@ impl NesBoardIrqState {
         }
     }
 
-    /// Latched `A12` pin level on `MMC3`-family or `A12`-clocked Tier-2 boards (`48`, `64`).
+    /// Latched `A12` pin level on `MMC3`-family or `A12`-clocked Tier-2 boards (`48`, `64`, `158`).
     #[must_use]
     pub const fn mmc3_a12_high(self) -> Option<bool> {
         match self {
             Self::Mmc3 { signals, .. } => Some((signals & MMC3_A12_HIGH) != 0),
             Self::Tier2 {
-                mapper: 48 | 64,
+                mapper: 48 | 64 | 158,
                 flags,
                 ..
             } => Some((flags & TIER2_IRQ_A12_HIGH) != 0),
@@ -653,7 +659,7 @@ impl NesBoardIrqState {
         match self {
             Self::Mmc3 { a12_low_edges, .. } => Some(a12_low_edges),
             Self::Tier2 {
-                mapper: 48 | 64,
+                mapper: 48 | 64 | 158,
                 low_edges,
                 ..
             } => Some(low_edges),
@@ -677,7 +683,12 @@ impl NesBoardIrqState {
         match self {
             Self::Vrc4 { control, .. }
             | Self::Vrc6 { control, .. }
-            | Self::Vrc7 { control, .. } => Some((control & VRC_IRQ_CYCLE_MODE) != 0),
+            | Self::Vrc7 { control, .. }
+            | Self::Tier2 {
+                mapper: 298 | 542 | 544,
+                width: control,
+                ..
+            } => Some((control & VRC_IRQ_CYCLE_MODE) != 0),
             _ => None,
         }
     }
@@ -688,7 +699,12 @@ impl NesBoardIrqState {
         match self {
             Self::Vrc4 { control, .. }
             | Self::Vrc6 { control, .. }
-            | Self::Vrc7 { control, .. } => Some((control & VRC_IRQ_AFTER_ACK) != 0),
+            | Self::Vrc7 { control, .. }
+            | Self::Tier2 {
+                mapper: 542 | 544,
+                width: control,
+                ..
+            } => Some((control & VRC_IRQ_AFTER_ACK) != 0),
             _ => None,
         }
     }
@@ -723,11 +739,13 @@ impl NesBoardIrqState {
         }
     }
 
-    /// Whether `RAMBO-1` (mapper 64) is in CPU `M2 ÷ 4` mode (`true`) vs `A12` mode (`false`).
+    /// Whether `RAMBO-1` (64 and 158) is in CPU `M2 ÷ 4` mode (`true`) vs `A12` mode (`false`).
     #[must_use]
     pub const fn tier2_cpu_mode(self) -> Option<bool> {
         if let Self::Tier2 {
-            mapper: 64, flags, ..
+            mapper: 64 | 158,
+            flags,
+            ..
         } = self
         {
             Some((flags & TIER2_IRQ_CPU_MODE) != 0)
@@ -1473,6 +1491,7 @@ fn capture_tier2(board: &Tier2Board) -> BoardParts {
     let info = board.debug_snapshot();
     let w6000 = match info.wram {
         Tier2WramStatus::OpenBus => open_window(0x6000, false),
+        Tier2WramStatus::FixedRom => rom_window(board, 0x6000, true),
         Tier2WramStatus::KaraokeMicrophone => NesPrgWindow {
             cpu_start: 0x6000,
             size_bytes: 0x2000,

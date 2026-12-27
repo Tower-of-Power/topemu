@@ -7,7 +7,7 @@
 //! refused and names what is missing. The model is read when the game starts,
 //! the colours apply at once.
 
-use std::{io, num::NonZeroU64, sync::Arc};
+use std::{fmt, io, num::NonZeroU64, sync::Arc};
 
 use top_content::{Family, firmware::gamecom::IMAGES};
 use top_core::gamecom::{EXTENDED_RAM_LEN, Media};
@@ -26,12 +26,13 @@ use top_session::{
 use super::{DeviceDecl, FamilyRuntime, PortDecl};
 use crate::{
     BoxClock, FrameReceiver, Runtime, RuntimeOptions,
+    attachment::image_medium,
     config::Config,
     save_media::{Attached, FileSize, SaveFolder, SaveStore},
     save_names::{Holder, SaveFiles, save_files},
     session::{RuntimeRewind, RuntimeSession, no_integrity_gate, runtime_rewind},
     start::{
-        FamilyStart, FirmwareError, FirmwareFault, Image, ImageInUse, Medium, StartError,
+        Content, FamilyStart, FirmwareError, FirmwareFault, Image, ImageInUse, Medium, StartError,
         StartFacts, StartRequest,
     },
 };
@@ -42,6 +43,61 @@ struct Gamecom;
 
 /// The places of the cartridges. The Pocket Pro has the first alone.
 const SLOTS: [&str; 2] = ["cartridge", "cartridge.2"];
+
+#[derive(Debug)]
+enum ContentError {
+    Manifest,
+    Image(&'static str),
+}
+
+impl fmt::Display for ContentError {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Manifest => out.write_str("Invalid Game.com cartridge list"),
+            Self::Image(role) => write!(out, "The image does not match the identity of {role}"),
+        }
+    }
+}
+
+impl std::error::Error for ContentError {}
+
+type Cartridges = [Option<Arc<[u8]>>; 2];
+
+fn checked_slot(model: Model, role: &str, image: &[u8]) -> Result<usize, StartError> {
+    let index = SLOTS[..usize::from(model.slots())]
+        .iter()
+        .position(|&slot| slot == role)
+        .ok_or_else(|| StartError::NoSlot { role: role.into() })?;
+    Cartridge::check_len(image.len())
+        .map_err(|error| StartError::Content(Box::new(GamecomBootError::Cartridge(error))))?;
+    Ok(index)
+}
+
+/// Keep the slots in structural order (ADR-0066 §3.3). The digest covers
+/// the exact image before mirroring, as in the machine's state manifest.
+fn cartridges(model: Model, content: &Content) -> Result<Cartridges, StartError> {
+    let invalid = || StartError::Content(Box::new(ContentError::Manifest));
+    if content.id.profile.key() != Family::Gamecom.system().info().key
+        || content.id.media.len() != content.media.len()
+    {
+        return Err(invalid());
+    }
+    let mut slots = [None, None];
+    let mut next = 0;
+    for (id, Medium::Bytes(image)) in content.id.media.iter().zip(&content.media) {
+        let index = checked_slot(model, &id.role, image)?;
+        if index < next {
+            return Err(invalid());
+        }
+        let role = SLOTS[index];
+        if image_medium(role, image) != *id {
+            return Err(StartError::Content(Box::new(ContentError::Image(role))));
+        }
+        slots[index] = Some(image.clone());
+        next = index + 1;
+    }
+    Ok(slots)
+}
 
 /// The RAM that the lithium cell keeps (U-4451). Its place in the list is that
 /// of [`EXTENDED_RAM`].
@@ -125,28 +181,14 @@ impl FamilyRuntime for Gamecom {
         true
     }
 
-    fn check_medium(&self, _role: &str, Medium::Bytes(image): &Medium) -> Result<(), StartError> {
-        match Cartridge::new((**image).into()) {
-            Ok(_) => Ok(()),
-            Err(error) => Err(StartError::Content(Box::new(GamecomBootError::Cartridge(
-                error,
-            )))),
-        }
+    fn check_medium(&self, role: &str, Medium::Bytes(image): &Medium) -> Result<(), StartError> {
+        // An attachment can be chosen before the model is known.
+        checked_slot(Model::Original, role, image).map(drop)
     }
 
     fn prepare(&self, start: &StartRequest<'_>) -> Result<Box<dyn FamilyStart>, StartError> {
         let model = model(start.config, start.key);
-        let mut cartridges = [None, None];
-        for (index, role) in SLOTS.into_iter().enumerate() {
-            let Some(medium @ Medium::Bytes(image)) = start.content.medium(role) else {
-                continue;
-            };
-            if index >= usize::from(model.slots()) {
-                return Err(StartError::NoSlot { role: role.into() });
-            }
-            self.check_medium(role, medium)?;
-            cartridges[index] = Some(image.clone());
-        }
+        let cartridges = cartridges(model, start.content)?;
         let (firmware, paths) = firmware(start)?;
         Ok(Box::new(Start {
             model,
@@ -217,7 +259,7 @@ struct Start {
     firmware: GamecomFirmware,
     /// The files of the internal ROM and the system ROM.
     paths: Vec<ImageInUse>,
-    cartridges: [Option<Arc<[u8]>>; 2],
+    cartridges: Cartridges,
 }
 
 impl Start {
@@ -337,10 +379,7 @@ mod tests {
         super::{check_ports, check_saves},
         *,
     };
-    use crate::{
-        HostPointer, PortStatus, attachment::image_medium, config::Config, save_media,
-        start::Content, tests::Scratch,
-    };
+    use crate::{HostPointer, PortStatus, config::Config, save_media, tests::Scratch};
 
     static IMAGE: [u8; 0x8000] = [0xa1; 0x8000];
 
@@ -413,6 +452,125 @@ mod tests {
             panic!("{error}");
         };
         error.fault
+    }
+
+    #[test]
+    fn gamecom_names_headers_and_catalogue_entries_keep_one_image_identity() {
+        use crate::{attachment::digest_text, content::cartridge_system, content_key, tool};
+        use top_content::{DeclaredSystem, FamilyProvenance as By};
+
+        let family = Family::Gamecom;
+        let declared = DeclaredSystem::Supported(family);
+        let resolve = |path: &str, image: &[u8], choice, database| {
+            cartridge_system(Path::new(path), image, image.len() as u64, choice, database)
+                .map(|launch| launch.payload)
+        };
+        assert!(!resolve("game.bin", &IMAGE, None, None).is_ok_and(|found| found.family == family));
+        let expected_id = content(&SLOTS[..1]).id;
+        let key = content_key::image(&IMAGE);
+        for (path, choice, database, expected) in [
+            ("game.TgC", None, None, By::Extension),
+            ("game.bin", Some("gamecom"), None, By::Explicit),
+            ("game.bin", None, Some(declared), By::Declaration),
+        ] {
+            let found = resolve(path, &IMAGE, choice, database).unwrap();
+            assert_eq!(found.family, family);
+            assert_eq!(found.provenance, expected);
+            let id = tool::cartridge(found.family, &IMAGE).id;
+            assert_eq!(id, expected_id);
+            assert_eq!(digest_text(&id.media[0]), key);
+        }
+        let mut image = vec![0; 0x10_0000];
+        image[0x4_0005..0x4_000e].copy_from_slice(b"TigerDMGC");
+        let marked = resolve("game.bin", &image, None, None).unwrap();
+        assert_eq!(marked.family, family);
+        assert_eq!(marked.provenance, By::Header);
+        let original = tool::cartridge(family, &image);
+        image[0xf_ffff] ^= 1;
+        let changed = tool::cartridge(family, &image);
+        assert_ne!(original.id, changed.id);
+        assert_eq!(resolve("game.tgc", &image, None, None).unwrap(), marked);
+    }
+
+    #[test]
+    fn gamecom_verifies_each_image_before_looking_for_firmware() {
+        use top_content::MediumScheme;
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config::default();
+        let check = |input: &Content| refused(&config, input, dir.path());
+        let valid = content(&SLOTS);
+        assert!(matches!(check(&valid), StartError::Firmware(_)));
+        for (index, role) in SLOTS.into_iter().enumerate() {
+            for change in 0..4 {
+                let mut input = valid.clone();
+                let id = &mut input.id.media[index];
+                match change {
+                    0 => id.size += 1,
+                    1 => id.digest[31] ^= 1,
+                    2 => id.scheme = MediumScheme::Fingerprint,
+                    _ => {
+                        let Medium::Bytes(bytes) = &mut input.media[index];
+                        Arc::make_mut(bytes)[IMAGE.len() - 1] ^= 1;
+                    }
+                }
+                let StartError::Content(error) = check(&input) else {
+                    panic!("accepted change {change} in {role}");
+                };
+                assert!(matches!(
+                    error.downcast_ref::<ContentError>(),
+                    Some(ContentError::Image(slot)) if *slot == role
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn gamecom_slots_reject_missing_duplicate_or_unplaced_media() {
+        let model = Model::Original;
+        let bad_list = |input: &Content| {
+            assert!(matches!(
+                cartridges(model, input),
+                Err(StartError::Content(_))
+            ));
+        };
+        bad_list(&content(&[SLOTS[0], SLOTS[0]]));
+        bad_list(&content(&[SLOTS[1], SLOTS[0]]));
+        let mut missing = content(&SLOTS);
+        missing.media.pop();
+        bad_list(&missing);
+        let mut extra = content(&SLOTS);
+        extra.id.media.pop();
+        bad_list(&extra);
+        bad_list(&crate::tool::cartridge(Family::Odyssey2, &IMAGE));
+        let unknown = content(&["cartridge.3"]);
+        assert!(matches!(
+            cartridges(model, &unknown),
+            Err(StartError::NoSlot { role }) if role == "cartridge.3"
+        ));
+        assert!(matches!(
+            Gamecom.check_medium("cartridge.3", &unknown.media[0]),
+            Err(StartError::NoSlot { .. })
+        ));
+        for len in [0, 3, 0x20_0001] {
+            let invalid = crate::tool::cartridge(Family::Gamecom, &vec![0; len]);
+            let Err(StartError::Content(error)) = cartridges(model, &invalid) else {
+                panic!("accepted {len} bytes");
+            };
+            assert!(matches!(
+                error.downcast_ref::<GamecomBootError>(),
+                Some(GamecomBootError::Cartridge(_))
+            ));
+        }
+        assert_eq!(cartridges(model, &content(&[])).unwrap(), [None, None]);
+        let second = content(&SLOTS[1..]);
+        let slots = cartridges(model, &second).unwrap();
+        assert!(slots[0].is_none());
+        assert_eq!(slots[1].as_deref(), Some(IMAGE.as_slice()));
+        assert!(matches!(
+            cartridges(Model::PocketPro, &second),
+            Err(StartError::NoSlot { role }) if role == SLOTS[1]
+        ));
     }
 
     #[test]

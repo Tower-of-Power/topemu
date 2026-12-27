@@ -3,7 +3,7 @@
 
 use alloc::vec::Vec;
 
-use top_bus::Master;
+use top_bus::{CycleKind, Master};
 use top_saturn::bus::{Access, Width};
 use top_smpc::Command;
 use top_state::Stateful;
@@ -58,6 +58,240 @@ fn samples(machine: &mut Machine, count: u64) {
     let length = count * machine.devices.time.sound_sample();
     let target = Time::saturn(machine.now().edge + length);
     machine.run_until(target).unwrap();
+}
+
+/// Run just the audio pair to a sound clock, including sub-sample cuts.
+fn sound_to(machine: &mut Machine, clocks: u64) {
+    let time = machine.devices.time;
+    let hw = &mut machine.devices.hw;
+    sound::run(
+        &mut hw.sound_cpu,
+        &mut hw.board.sound,
+        &mut hw.scsp,
+        time,
+        clocks * time.sound_cpu_clock(),
+    );
+}
+
+/// Program the manual interrupt with byte writes through the main bus.
+pub(super) fn request_level(machine: &mut Machine, level: u16) {
+    let devices = &mut machine.devices;
+    for (bit, port) in [0x05B0_0425, 0x05B0_0427, 0x05B0_0429]
+        .into_iter()
+        .enumerate()
+    {
+        let value = if level & (1 << bit) != 0 { 0x20 } else { 0 };
+        devices.transact(Access::write(port, Width::Byte), value);
+    }
+    devices.transact(Access::write(0x05B0_0421, Width::Byte), 0x20);
+    devices.transact(Access::write(0x05B0_041F, Width::Byte), 0x20);
+}
+
+#[test]
+fn each_programmed_level_wakes_stop_only_at_its_own_autovector() {
+    let image = rom(false, |_| {});
+    for level in 0..=7 {
+        let mut machine = held(&image, &[0x4E72, 0x2000, STAY]);
+        put(&mut machine, 4 * (24 + u32::from(level)), &[0, 0x0600]);
+        let mut handler = set(0x0422, 0x20).to_vec();
+        handler.extend([0x52B8, 0x1008, 0x4E73]);
+        put(&mut machine, 0x600, &handler);
+        command(&mut machine, Command::Sndon);
+        samples(&mut machine, 3);
+        request_level(&mut machine, level);
+        assert_eq!(machine.devices.hw.scsp.sound_interrupt(), level);
+        samples(&mut machine, 5);
+        assert_eq!(
+            count(&machine, INTERRUPTS),
+            u32::from(level != 0),
+            "level {level}"
+        );
+        let pending = machine.devices.hw.scsp.read(0x420).unwrap();
+        assert_eq!(pending & 0x20 != 0, level == 0);
+    }
+}
+
+#[test]
+fn sndon_consumes_a_held_seven_but_the_next_edge_interrupts_at_mask_seven() {
+    let mut machine = held(&rom(false, |_| {}), &LOOP);
+    put(&mut machine, 4 * 31, &[0, 0x0600]);
+    put(&mut machine, 0x600, &[0x52B8, 0x1008, 0x4E73]);
+    request_level(&mut machine, 7);
+    samples(&mut machine, 1);
+    assert_eq!(machine.devices.hw.board.sound.received().edge_id, 1);
+    command(&mut machine, Command::Sndon);
+    samples(&mut machine, 3);
+    assert!(count(&machine, LOOPS) > 0);
+    assert_eq!(count(&machine, INTERRUPTS), 0);
+    // Neither the reset entry nor the loop lowers the interrupt mask.
+    machine
+        .devices
+        .transact(Access::write(0x05B0_0423, Width::Byte), 0x20);
+    samples(&mut machine, 1);
+    request_level(&mut machine, 7);
+    samples(&mut machine, 3);
+    assert_eq!(machine.devices.hw.board.sound.received().edge_id, 2);
+    assert_eq!(count(&machine, INTERRUPTS), 1);
+}
+
+#[test]
+fn a_masked_request_can_be_promoted_and_the_next_level_survives_acknowledge() {
+    // STOP at mask 3. Software is level 3 and DMA is level 4. Acknowledge
+    // must pick 4, not the bitwise union 7, and leave both sources set.
+    let mut machine = held(&rom(false, |_| {}), &[0x4E72, 0x2300, STAY]);
+    put(&mut machine, 4 * 28, &[0, 0x0600]);
+    put(&mut machine, 4 * 29, &[0, 0x0700]);
+    // Copy SCIPD to RAM before explicitly clearing DMA.
+    let mut first = [0x31F9, 0x0010, 0x0420, 0x1010].to_vec();
+    first.extend(set(0x422, 0x10));
+    first.push(0x4E73);
+    put(&mut machine, 0x600, &first);
+    let mut second = set(0x422, 0x20).to_vec();
+    second.extend([0x52B8, 0x1008, 0x4E73]);
+    put(&mut machine, 0x700, &second);
+    command(&mut machine, Command::Sndon);
+    samples(&mut machine, 3);
+    request_level(&mut machine, 3);
+    samples(&mut machine, 3);
+    let write = |address| Access::write(address, Width::Word);
+    machine.devices.transact(write(0x05B0_0428), 0x10);
+    machine.devices.transact(write(0x05B0_041E), 0x30);
+    machine.devices.transact(write(0x05B0_0416), 0x1000);
+    samples(&mut machine, 5);
+    assert_eq!(count(&machine, 0x1010) >> 16 & 0x30, 0x30);
+    assert_eq!(machine.devices.hw.scsp.sound_interrupt(), 3);
+    assert_eq!(count(&machine, INTERRUPTS), 0);
+    // Change the pending software source from 3 to 5.
+    machine.devices.transact(write(0x05B0_0426), 0);
+    machine.devices.transact(write(0x05B0_0428), 0x30);
+    samples(&mut machine, 5);
+    assert_eq!(count(&machine, INTERRUPTS), 1);
+    assert_eq!(machine.devices.hw.scsp.sound_interrupt(), 0);
+}
+
+#[test]
+fn a_one_clock_pulse_cannot_wake_stop_but_two_matching_samples_can() {
+    for width in [1, 2] {
+        let mut machine = held(&rom(false, |_| {}), &[0x4E72, 0x2000, STAY]);
+        put(&mut machine, 4 * 30, &[0, 0x0600]);
+        put(&mut machine, 0x600, &[0x52B8, 0x1008, 0x4E73]);
+        let time = machine.devices.time;
+        machine.devices.hw.board.sound.reset(time, true, 0);
+        sound_to(&mut machine, 512);
+        assert_eq!(count(&machine, STARTS), 1);
+        let chip = &mut machine.devices.hw.scsp;
+        chip.write(0x426, 0x20);
+        chip.write(0x428, 0x20);
+        chip.write(0x41E, 0x20);
+        chip.write(0x420, 0x20);
+        sound_to(&mut machine, 512 + width);
+        machine.devices.hw.scsp.write(0x422, 0x20);
+        sound_to(&mut machine, 1024);
+        assert_eq!(count(&machine, INTERRUPTS), u32::from(width == 2));
+    }
+}
+
+#[test]
+fn a_level_seven_gap_inside_a_bus_cycle_rearms_only_after_two_clocks() {
+    for gap in [1, 2] {
+        let mut machine = held(&rom(false, |_| {}), &LOOP);
+        put(&mut machine, 4 * 31, &[0, 0x0600]);
+        put(&mut machine, 0x600, &[0x52B8, 0x1008, 0x4E73]);
+        let time = machine.devices.time;
+        let period = time.sound_cpu_clock();
+        machine.devices.hw.board.sound.reset(time, true, 0);
+        sound_to(&mut machine, 512);
+        let hw = &mut machine.devices.hw;
+        for offset in [0x424, 0x426, 0x428, 0x41E, 0x420] {
+            hw.scsp.write(offset, 0x20);
+        }
+        sound_to(&mut machine, 1024);
+        assert_eq!(count(&machine, INTERRUPTS), 1);
+        // Find an access with enough clocks remaining for both changes.
+        // The CPU cannot poll in between, but the receiver keeps running.
+        let start = (1024..1100)
+            .find(|&clock| {
+                sound_to(&mut machine, clock);
+                machine.devices.hw.sound_cpu.now() >= (clock + 4) * period
+            })
+            .unwrap();
+        let hw = &mut machine.devices.hw;
+        hw.scsp.write(0x422, 0x20);
+        hw.board.sound.drive(time, &hw.scsp, start * period);
+        hw.scsp.write(0x420, 0x20);
+        hw.board.sound.drive(time, &hw.scsp, (start + gap) * period);
+        sound_to(&mut machine, 1536);
+        assert_eq!(count(&machine, INTERRUPTS), 1 + u32::from(gap == 2));
+    }
+}
+
+#[test]
+fn sndoff_during_a_reset_instruction_keeps_the_processor_held() {
+    let mut machine = held(&rom(false, |_| {}), &[0x4E70, STAY]);
+    let time = machine.devices.time;
+    let hw = &mut machine.devices.hw;
+    hw.board.sound.reset(time, true, 0);
+    let mut asserted = false;
+    for clock in 1..=256 {
+        let tick = time.sound_cpu_clock() * clock;
+        sound::run_seen(
+            &mut hw.sound_cpu,
+            &mut hw.board.sound,
+            &mut hw.scsp,
+            time,
+            tick,
+            &mut |req| asserted |= req.kind == CycleKind::Pin && req.data != 0,
+        );
+        if asserted {
+            hw.board.sound.reset(time, false, tick);
+            break;
+        }
+    }
+    assert!(asserted);
+    sound_to(&mut machine, 1024);
+    assert!(machine.devices.hw.board.sound.is_held());
+    assert!(machine.devices.hw.sound_cpu.held_in_reset());
+    assert_eq!(count(&machine, STARTS), 1);
+    put(&mut machine, ENTRY + 4, &[STAY]);
+    machine
+        .devices
+        .hw
+        .board
+        .sound
+        .reset(time, true, time.sound_cpu_clock() * 1024);
+    sound_to(&mut machine, 1536);
+    assert_eq!(count(&machine, STARTS), 2);
+}
+
+#[test]
+fn the_ram_limit_splits_a_long_and_the_last_scsp_page_keeps_its_byte_lanes() {
+    let program = [
+        // move.l #$abcd5678, $7fffe; move.l $7fffe, $1010.w
+        0x23FC, 0xABCD, 0x5678, 0x0007, 0xFFFE, 0x21F9, 0x0007, 0xFFFE, 0x1010,
+        // move.w #$052a, $1ff41e; move.b #$39, $10041f
+        0x33FC, 0x052A, 0x001F, 0xF41E, 0x13FC, 0x0039, 0x0010, 0x041F,
+        // move.w $1ff41e, $1014.w; move.w $1ffffe, $1016.w
+        0x31F9, 0x001F, 0xF41E, 0x1014, 0x31F9, 0x001F, 0xFFFE, 0x1016, STAY,
+    ];
+    let mut machine = held(&rom(false, |_| {}), &program);
+    put(&mut machine, 0x1016, &[0xFFFF]);
+    command(&mut machine, Command::Sndon);
+    samples(&mut machine, 5);
+    assert_eq!(count(&machine, 0x1010), 0xABCD_0000);
+    assert_eq!(count(&machine, 0x1014), 0x0539_0000);
+    assert_eq!(count(&machine, 0), 0x8000);
+    let read = Access::read(0x05AF_FFFE, Width::Word);
+    assert_eq!(machine.devices.transact(read, 0), 0xABCD);
+    command(&mut machine, Command::Sndoff);
+    // Replace the PC through the main bus while reset is held.
+    let write = Access::write(0x05A0_0004, Width::Long);
+    machine.devices.transact(write, 0x600);
+    put(&mut machine, 0x600, &LOOP);
+    command(&mut machine, Command::Sndon);
+    samples(&mut machine, 5);
+    assert!(count(&machine, LOOPS) > 0);
+    assert_eq!(count(&machine, STARTS), 1);
+    assert_eq!(machine.devices.hw.scsp.read(0x41E), Some(0x539));
 }
 
 #[test]
@@ -341,6 +575,87 @@ fn bytes_have_lanes_and_the_gap_is_empty() {
     assert_eq!(count(&machine, 0x1014), 0x7756_0000);
     let scsp = &machine.devices.hw.scsp;
     assert_eq!(scsp.state().common_at(0x41E), 0x0234);
+}
+
+#[test]
+fn a_cpu_behind_ipl_requires_an_unseen_reset_outside_its_own_pulse() {
+    let image = rom(false, |_| {});
+    let mut board = machine(&image);
+    let time = board.devices.time;
+    let at = crate::processor::LocalTime::from_clocks(1024);
+    assert!(board.devices.reach(at, false));
+    request_level(&mut board, 7);
+    let tick = board.devices.hw.board.clock.origin().time_of(at).edge;
+
+    for pulse in [false, true] {
+        // Capture the CPU after reset 1, either running a branch or
+        // between the two pin writes of a RESET instruction.
+        let program = if pulse { [0x4E70, STAY] } else { [STAY; 2] };
+        let mut earlier = held(&image, &program);
+        earlier.devices.hw.board.sound.reset(time, true, 0);
+        let mut state = board.scalars();
+        for clock in 1..=256 {
+            sound_to(&mut earlier, clock);
+            let cpu = &earlier.devices.hw.sound_cpu;
+            cpu.save_scalars(&mut state.sound_cpu);
+            if pulse && state.sound_cpu.reset_output() {
+                break;
+            }
+        }
+        let now = earlier.devices.hw.sound_cpu.now();
+        assert!(now < tick);
+        assert_eq!(state.sound_cpu.reset_output(), pulse);
+        assert_eq!(state.sound_cpu.reset_seen(), 1);
+        // Moving the timestamp of an already seen reset does not move
+        // the CPU. A new capture can bridge the gap only if unmasked.
+        state.board.sound.reset(time, true, tick);
+        assert!(state.board.sound.fits(time, now, tick));
+        assert!(Machine::validate(&state, &board.params).is_err());
+        state.board.sound.reset(time, true, tick);
+        assert_eq!(Machine::validate(&state, &board.params).is_ok(), !pulse);
+    }
+}
+
+#[test]
+fn a_change_on_reset_after_an_unanswered_access_cannot_rewind_ipl() {
+    // tst.w $200000 waits until the next reset.
+    let mut machine = held(&rom(false, |_| {}), &[0x4A79, 0x0020, 0]);
+    let time = machine.devices.time;
+    let period = time.sound_cpu_clock();
+    machine.devices.hw.board.sound.reset(time, true, 0);
+    sound_to(&mut machine, 512);
+    let hw = &mut machine.devices.hw;
+    let stalled = hw.sound_cpu.now();
+    assert!(stalled < 512 * period);
+    for offset in [0x424, 0x426, 0x428, 0x41E, 0x420] {
+        hw.scsp.write(offset, 0x20);
+    }
+    hw.board.sound.drive(time, &hw.scsp, 600 * period);
+    sound_to(&mut machine, 768);
+    let hw = &mut machine.devices.hw;
+    assert_eq!(hw.sound_cpu.now(), stalled);
+    let high = hw.board.sound.received();
+    assert_eq!((high.level, high.since), (7, 602 * period));
+
+    // Change the SCSP between audio runs. The reset edge is excluded
+    // from the first run, and the next two samples must qualify zero.
+    hw.board.sound.reset(time, true, 1024 * period);
+    hw.scsp.write(0x422, 0x20);
+    for clock in [1024, 1025] {
+        sound_to(&mut machine, clock);
+        let hw = &machine.devices.hw;
+        assert_eq!(hw.board.sound.received(), high);
+        assert!(
+            hw.board
+                .sound
+                .fits(time, hw.sound_cpu.now(), clock * period)
+        );
+    }
+    sound_to(&mut machine, 1026);
+    let hw = &machine.devices.hw;
+    let low = hw.board.sound.received();
+    assert_eq!((low.level, low.since, low.edge_id), (0, 1026 * period, 1));
+    assert!(hw.board.sound.fits(time, hw.sound_cpu.now(), 1026 * period));
 }
 
 #[test]

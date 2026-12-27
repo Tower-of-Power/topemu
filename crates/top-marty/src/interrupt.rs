@@ -2,7 +2,7 @@
 //! Interrupt lines \[1, section 6]: two 8259 controllers in cascade and the
 //! latch of the vertical interrupt.
 
-use top_i8259::{Acknowledge, I8259, Role, first_cascade_pulse, second_cascade_pulse};
+use top_i8259::{Acknowledge, I8259, PicSnapshot, Role, first_cascade_pulse, second_cascade_pulse};
 use top_state::Pod;
 
 use crate::timers::{ChannelTimers, IntervalTimer};
@@ -81,6 +81,12 @@ impl Interrupts {
     #[must_use]
     pub fn request(&self) -> bool {
         self.master.int_output()
+    }
+
+    /// Master and slave at the same tick, even between acknowledge cycles.
+    #[must_use]
+    pub fn controllers(&self) -> [PicSnapshot; 2] {
+        [self.master.snapshot(), self.slave.snapshot()]
     }
 
     /// First acknowledge cycle of the processor: freezes the request. The

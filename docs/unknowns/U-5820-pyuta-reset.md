@@ -3,7 +3,7 @@ system: pyuta
 component: "CPU bus"
 question: "How are CLKOUT, the video clock and READY phased at reset, and does MEMEN pulse for internal words?"
 impact: high
-filed_from: "[Pyūta Jr. board](../../crates/top-pyuta/src/lib.rs) ([Q1](../research/pyuta-jr/README.md#9-open-hardware-questions))"
+filed_from: "[Pyūta Jr. board](../../crates/top-pyuta/src/lib.rs) ([Q1](../research/pyuta/README.md#9-open-hardware-questions))"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-5820 — Pyūta Jr. clock phase and reset strap

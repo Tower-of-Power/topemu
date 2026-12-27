@@ -3,7 +3,7 @@ system: pyuta
 component: "Interrupts"
 question: "Does the TMS9918A INT output reach a processor request or serial sense input?"
 impact: high
-filed_from: "[Pyūta Jr. board](../../crates/top-pyuta/src/lib.rs) ([Q2](../research/pyuta-jr/README.md#9-open-hardware-questions))"
+filed_from: "[Pyūta Jr. board](../../crates/top-pyuta/src/lib.rs) ([Q2](../research/pyuta/README.md#9-open-hardware-questions))"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-5821 — Pyūta Jr. VDP interrupt routing

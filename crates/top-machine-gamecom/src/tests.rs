@@ -100,6 +100,14 @@ fn time_grid() {
 }
 
 #[test]
+#[should_panic(expected = "level <= 4")]
+fn gamecom_native_column_refuses_a_level_above_black() {
+    let mut levels = [0; ROWS];
+    levels[ROWS - 1] = 5;
+    let _ = lcd_pixels(&levels);
+}
+
+#[test]
 fn launch_refusals() {
     let refused = |model, media| Machine::new(model, media).map(|_| ()).unwrap_err();
     let mut short = media(&[], &[]);

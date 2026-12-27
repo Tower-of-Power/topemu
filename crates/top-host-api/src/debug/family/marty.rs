@@ -5,7 +5,8 @@
 //! registers, side-effect-free linear-to-physical translation, segmented/linear/
 //! physical breakpoints and memory/port watchpoints), DBG2 (descriptor
 //! tables, interrupt vectors, saved task state and page tables), DBG3
-//! (display controller, layers, palettes and sprites) and DBG4 (sound).
+//! (display controller, layers, palettes and sprites), DBG4 (sound) and
+//! DBG5 (drives, timers, DMA and interrupts).
 //!
 //! All snapshot views and address translations are pure reads at the current
 //! cut: they never advance time, modify the TLB, update page-table accessed or
@@ -799,6 +800,220 @@ pub struct MartyVolumeView {
     pub gains: [u16; 4],
 }
 
+/// Board I/O at one cut. All times are absolute grid ticks unless noted.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MartyIoView {
+    /// Last tick included in the cut, zero at power-on.
+    pub board_tick: u64,
+    pub cd: MartyCdView,
+    pub floppy: MartyFloppyView,
+    pub timers: MartyTimersView,
+    pub dma: MartyDmaView,
+    /// IRQ 0–7. Input 7 carries the slave. A request here drives CPU INTR.
+    pub master: MartyPicView,
+    /// IRQ 8–15. Inputs 1, 3 and 5 carry CD, vertical sync and sound.
+    pub slave: MartyPicView,
+    pub nmi_masked: bool,
+}
+
+/// CD controller, including the write side of the command and data ports.
+/// Frame numbers are absolute (150 is 00:02:00).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MartyCdView {
+    /// Port `04C0h`, including answer request and DMA end in bits 7 and 6.
+    pub status: u8,
+    /// Enables for answer and DMA end interrupts in bits 1 and 0.
+    pub enables: u8,
+    pub irq: bool,
+    /// A command byte still waiting for parameters.
+    pub pending_command: Option<u8>,
+    /// Pending parameter window, oldest first, even before the command byte.
+    pub parameters: Vec<u8>,
+    /// Last accepted command and its parameter latches. Reset clears both.
+    /// The table-of-contents command ignores the parameter latches.
+    pub active_command: u8,
+    pub active_parameters: [u8; 8],
+    pub answer_at: Option<u64>,
+    /// Unread bytes in FIFO order, including a partial first packet.
+    pub answers: Vec<u8>,
+    /// Last read, seek or table-of-contents command. A status query can
+    /// replace the active command while this operation continues.
+    pub drive_command: u8,
+    /// Retained transfer cursor and inclusive end of the read.
+    pub frame: u32,
+    pub last_frame: u32,
+    pub sector: Option<MartyCdSectorView>,
+    /// Controller's read-ahead reference frame and its completion tick.
+    /// The model updates this pair when a buffer slot is released.
+    pub pickup: u32,
+    pub pickup_at: u64,
+    /// Origin for the next seek. During a seek this is already its target.
+    pub place: u32,
+    pub seek_arrival: Option<u64>,
+    pub audio: Option<MartyCdAudioView>,
+    /// Status and symbol at `04CCh` and `04CDh`.
+    pub subcode: [u8; 2],
+    pub next_event: Option<u64>,
+}
+
+/// Currently offered sector. Status bit 4 selects DMA, bit 5 the processor.
+/// With both clear the sector is ready and the transfer has yet to start.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MartyCdSectorView {
+    /// Offset from the start of the header, excluding sync.
+    pub offset: u16,
+    /// Only the bytes still available to the guest, in transfer order.
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MartyCdAudioView {
+    /// Playback range, end exclusive.
+    pub first: u32,
+    pub end: u32,
+    /// Current frame, or the target while the pickup is moving.
+    pub frame: u32,
+    pub loaded: bool,
+    pub paused: bool,
+    pub repeat: bool,
+}
+
+/// MB8877 registers and requests. The controller buffers one byte at a time.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MartyFloppyView {
+    pub command: u8,
+    pub status: u8,
+    /// Controller track register. A step can move the head without updating it.
+    pub track: u8,
+    pub sector: u8,
+    /// Data latch, also the target of a seek.
+    pub data: u8,
+    /// Controller interrupt pin before the board enable.
+    pub intrq: bool,
+    /// IRQ 6 after the board enable.
+    pub irq: bool,
+    /// Data request to DMA channel 0.
+    pub drq: bool,
+    pub drive: MartyFloppyDriveView,
+    pub next_event: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MartyFloppyMedium {
+    Empty,
+    DoubleDensity,
+    HighDensity,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MartyFloppyDriveView {
+    pub medium: MartyFloppyMedium,
+    /// Write protection of the mounted disk.
+    pub protected: bool,
+    /// Last writes to `0208h`, `020Ch` and the exchange bit at `020Eh`.
+    pub control: u8,
+    pub select: u8,
+    pub exchange: u8,
+    pub selected: bool,
+    /// Readback at `0208h`. Bit 1 is ready and bit 0 is disk changed.
+    pub status: u8,
+    /// Rotational speed while turning.
+    pub rpm: Option<u16>,
+    pub cylinder: u8,
+    pub side: u8,
+    /// Tick from which the head is engaged, or None while lifted.
+    pub head_at: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MartyTimersView {
+    /// Microseconds since power-on modulo 65536.
+    pub free_run: u16,
+    /// Channels 0 and 1 time IRQ 0, 2 drives the buzzer, 4 runs at four
+    /// times the rate of 0–2, and 3 and 5 have no clock.
+    pub channels: [MartyCounterView; 6],
+    /// Port `0060h`. Timeouts in bits 1–0, enables in 3–2, buzzer in 4.
+    pub control: u8,
+    pub buzzer_switch: bool,
+    /// Second interval timer at `0068h`. Disable, request and overrun
+    /// in bits 7, 6 and 5 respectively.
+    pub interval_status: u8,
+    /// Next period in microseconds, with zero encoding 65536.
+    pub period: u16,
+    /// Start and end ticks of the current interval. None while disabled.
+    pub interval: Option<(u64, u64)>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MartyCounterView {
+    /// Access, normalised mode and BCD in bits 5–0. Zero before programming.
+    pub control: u8,
+    /// Numeric counts, with programmed zero reloads expanded to 65536 or 10000.
+    pub count: u32,
+    pub reload: u32,
+    pub active_reload: u32,
+    pub output: bool,
+    /// Unread count latch in register encoding.
+    pub latch: Option<u16>,
+    /// Pending low byte of a two-byte write.
+    pub low_byte: Option<u8>,
+    /// A two-byte read is halfway through.
+    pub read_high: bool,
+    pub next_byte: u8,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MartyDmaView {
+    pub word_bus: bool,
+    /// Port `00A1h`, one-hot channel in bits 3–0, base bank in bit 4.
+    pub selection: u8,
+    pub control: u16,
+    /// External requests in bits 7–4 and latched end flags in 3–0.
+    pub status: u8,
+    pub temporary: u16,
+    pub software_requests: u8,
+    pub mask: u8,
+    /// Arbitration result before the board grants the bus.
+    pub next_channel: Option<u8>,
+    /// Next granted unit, assuming no intervening changes.
+    pub next_unit: Option<u64>,
+    /// Floppy on 0, CD on 3.
+    pub channels: [MartyDmaChannelView; 4],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MartyDmaChannelView {
+    pub mode: u8,
+    /// Raw 24-bit registers and their common board extension at `00A7h`.
+    pub base_address: u32,
+    pub current_address: u32,
+    pub high: u8,
+    /// Current address after word alignment and console window translation.
+    pub bus_address: u32,
+    /// Raw counts. Zero means one unit remains before terminal count.
+    pub base_count: u16,
+    pub current_count: u16,
+}
+
+/// One 8259A. Input numbers are local to the controller (0–7).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MartyPicView {
+    pub initialized: bool,
+    pub vector_base: u8,
+    pub levels: u8,
+    pub irr: u8,
+    pub imr: u8,
+    pub isr: u8,
+    pub lowest_priority: u8,
+    /// Input currently driving INT, after masking and priority resolution.
+    pub request: Option<u8>,
+    /// Next poll response, including an empty poll.
+    pub poll: Option<u8>,
+    /// Line frozen between acknowledge cycles. A spurious cycle gives line 7.
+    pub acknowledge: Option<u8>,
+    pub spurious: bool,
+}
+
 /// Memory address form accepted by Marty debugger breakpoints and watchpoints.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MartyAddress {
@@ -950,6 +1165,13 @@ pub trait MartyProbeExt: Probe {
     /// # Errors
     /// `Unavailable` when the session cannot be inspected.
     fn marty_sound(&self) -> Result<MartySoundView, DebugError>;
+
+    /// Inspect both drives, timers, DMA and interrupts at one cut without
+    /// consuming data, acknowledging requests or changing register selections.
+    ///
+    /// # Errors
+    /// `Unavailable` when the session cannot be inspected.
+    fn marty_io(&self) -> Result<MartyIoView, DebugError>;
 
     /// List all installed host breakpoints and port watchpoints.
     ///

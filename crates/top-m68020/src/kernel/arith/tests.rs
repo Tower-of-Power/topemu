@@ -105,8 +105,7 @@ fn byte_extend_and_neg_match_wide_model_exhaustively() {
             );
         }
     }
-    // Representative full-grid sweep for addx/subx across X and Z states.
-    for lhs in (0u8..=255).step_by(5) {
+    for lhs in 0u8..=255 {
         for rhs in 0u8..=255 {
             for ccr in [0, Z, X, X | Z] {
                 let x_in = u8::from(ccr & X != 0);

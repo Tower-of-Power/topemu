@@ -3,21 +3,57 @@
 
 use alloc::boxed::Box;
 
+use top_core::av::{PixelCode, SourceId};
 use top_gamecom::{
     board::{Board, FirmwareError, SerialPins, Unsupported},
     cartridge::Cartridge,
     input::Inputs,
     profile::Model,
 };
-use top_sm8521::lcd::{COLUMNS, ROWS};
-use top_time::Time;
+use top_sm8521::{
+    clock::{MAIN_CLOCK_HZ, SUB_CLOCK_HZ},
+    lcd::{COLUMNS, LcdControl, ROWS},
+};
+use top_time::{GamecomTimebase, Time};
 
 use crate::state::Parameters;
 
 /// Ticks of the machine in one main-oscillator period.
-pub const TICKS_PER_PERIOD: u64 = 2;
+pub const TICKS_PER_PERIOD: u64 = GamecomTimebase::MAIN_PERIOD;
 /// Ticks in one second: twice the main oscillator (U-4420).
-pub const TICKS_PER_SECOND: u64 = 22_118_400;
+pub const TICKS_PER_SECOND: u64 = GamecomTimebase::TICKS_PER_SECOND;
+
+// The board's input surface and the chip's scanout must agree, as must
+// the reference clock and both oscillators.
+const _: () = {
+    assert!(COLUMNS == crate::SCREEN_WIDTH as usize && ROWS == crate::SCREEN_HEIGHT as usize);
+    assert!(TICKS_PER_SECOND == MAIN_CLOCK_HZ as u64 * TICKS_PER_PERIOD);
+    assert!(TICKS_PER_SECOND == SUB_CLOCK_HZ as u64 * GamecomTimebase::SUB_PERIOD);
+};
+
+/// Host pacing at the usual LCD settings (note 14), in reference ticks.
+pub const NOMINAL_FIELD_TICKS: u64 = {
+    let mut lcd = LcdControl::RESET;
+    lcd.horizontal = 0x07;
+    lcd.vertical = 0x27;
+    lcd.line_ticks() as u64 * (lcd.lines() + lcd.blank_lines()) as u64 * TICKS_PER_PERIOD
+};
+
+/// Native source of every column on either model (note 14).
+pub const LCD_SOURCE: SourceId = SourceId::GamecomLcd;
+
+/// Tag a column from [`Sink::column`] for a native video consumer, in
+/// top-to-bottom order. All five levels are driven, including white.
+///
+/// # Panics
+/// Panics if a level is outside the panel's range of 0 through 4.
+#[must_use]
+pub fn lcd_pixels(levels: &[u8; ROWS]) -> [PixelCode; ROWS] {
+    levels.map(|level| {
+        assert!(level <= 4);
+        PixelCode(LCD_SOURCE.pixel_tag() | u32::from(level))
+    })
+}
 
 /// What the user supplies. A console starts only with both firmware
 /// images; their digests are the caller's to check
@@ -47,7 +83,8 @@ pub enum LaunchError {
 /// The calls of one kind come in time order.
 pub trait Sink {
     /// The panel drives one column, 0..=199, top to bottom, in grey levels
-    /// from 0, the lightest, to 4, the darkest (notes 2 and 3).
+    /// from 0, the lightest, to 4, the darkest (notes 2 and 3). Use
+    /// [`lcd_pixels`] for the tagged [`LCD_SOURCE`] samples.
     fn column(&mut self, tick: u64, column: usize, levels: &[u8; ROWS]);
 
     /// The picture is complete (note 2).

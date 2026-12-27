@@ -7,13 +7,13 @@ use alloc::{boxed::Box, vec, vec::Vec};
 use top_core::gamecom::{ROWS, Sink};
 use top_host_api::{FrameRef, PixelFormat, Ratio};
 
-use super::ratio;
+use super::{PCM_RATE, TICKS_PER_SECOND, ratio};
 use crate::HostedRewindPicture;
 
-const WIDTH: usize = 200;
+const WIDTH: usize = super::WIDTH as usize;
 const HEIGHT: usize = ROWS;
 /// Square pixels.
-pub(super) const ASPECT: Ratio = ratio(5, 4);
+pub(super) const ASPECT: Ratio = ratio(WIDTH as u64, HEIGHT as u64);
 
 /// The colours of the five levels of the panel. Both sets are a product
 /// choice, not a measurement.
@@ -148,14 +148,22 @@ impl Picture {
     }
 }
 
-/// Ticks of one sample, times five: 48,000 in 22,118,400.
-const SAMPLE: u64 = 2_304;
-const SCALE: u64 = 5;
+/// One host sample lasts 2,304 fifths of a reference tick.
+const PERIOD: Ratio = ratio(TICKS_PER_SECOND, PCM_RATE.numerator);
+const SAMPLE: u64 = PERIOD.numerator;
+const SCALE: u64 = PERIOD.denominator.get();
 /// Level units, summed over a sample, in one step of the output.
 const STEP: i64 = 48;
 /// The high-pass filter forgets 1/1024 of the constant part per sample.
 const FORGET: u32 = 10;
 const FRACTION: u32 = 16;
+
+/// Complete samples and the phase inside the next one. Scale only the
+/// remainder so even the last live cut fits in a machine word.
+fn sample_position(tick: u64) -> (u64, u64) {
+    let part = tick % SAMPLE * SCALE;
+    (tick / SAMPLE * SCALE + part / SAMPLE, part % SAMPLE)
+}
 
 /// The 48 kHz sound of the last run.
 pub(super) struct Audio {
@@ -194,9 +202,10 @@ impl Audio {
         self.now = cut;
         self.target = cut;
         self.level = level;
-        self.sum = u64::from(level) * (cut * SCALE % SAMPLE);
+        let (first, phase) = sample_position(cut);
+        self.sum = u64::from(level) * phase;
         self.constant = Self::output(u64::from(level) * SAMPLE) << FRACTION;
-        self.first = cut * SCALE / SAMPLE;
+        self.first = first;
     }
 
     fn output(sum: u64) -> i64 {
@@ -205,7 +214,7 @@ impl Audio {
 
     pub(super) fn begin(&mut self, target: u64) {
         self.frames.clear();
-        self.first = self.now * SCALE / SAMPLE;
+        self.first = sample_position(self.now).0;
         self.target = target;
         for (tick, level) in core::mem::take(&mut self.late) {
             self.change(tick, level);
@@ -226,13 +235,16 @@ impl Audio {
     }
 
     fn advance(&mut self, tick: u64) {
-        let mut at = self.now * SCALE;
-        let end = tick.max(self.now) * SCALE;
-        while at < end {
-            let next = (at / SAMPLE + 1) * SAMPLE;
-            self.sum += u64::from(self.level) * (next.min(end) - at);
-            at = next.min(end);
-            if at == next {
+        let mut phase = sample_position(self.now).1;
+        // Only the interval since the last change (at most one frame).
+        let mut remaining = tick.saturating_sub(self.now) * SCALE;
+        while remaining != 0 {
+            let take = remaining.min(SAMPLE - phase);
+            self.sum += u64::from(self.level) * take;
+            remaining -= take;
+            phase += take;
+            if phase == SAMPLE {
+                phase = 0;
                 let value = Self::output(core::mem::take(&mut self.sum));
                 self.constant += ((value << FRACTION) - self.constant) >> FORGET;
                 let value = value - (self.constant >> FRACTION);

@@ -159,7 +159,8 @@
 //!    TRIG2 and uses PORTB to select the built-in window. Option can reach
 //!    self-test. (Official \[10], consensus \[3]\[6]\[11].)
 //!
-//!    Require an identified standalone or combined OS before execution.
+//!    An external cartridge can also start on the project's open OS
+//!    when neither stock OS image is present (ADR-0039 §5, #1843).
 //!    A requested built-in boot requires its BASIC or game slice. The
 //!    default profile has 64 KiB, the keyboard detached and BASIC disabled
 //!    at boot. Hold Option during the firmware sample. Subsequent PORTB
@@ -254,6 +255,7 @@ pub use top_a8::{
     controller_peripherals::xg1::Xg1Levels,
     keyboard::{Key as MatrixKey, Modifier as KeyboardModifier},
     mmu::{Io, Region, RomImages},
+    open_os::OPEN_OS,
     profile::{BoardProfile, Boot, LaunchError, Model, VideoStandard},
     xegs::MissingGameRom,
 };

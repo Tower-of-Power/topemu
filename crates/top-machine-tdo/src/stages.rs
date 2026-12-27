@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Marks where a field spends its host time, for the performance panel.
 //!
-//! The ARM60, the CEL engine and the DSPP each have a stage. The rest stays in
-//! the enclosing `Scheduler` stage: deadlines, CLIO, scanout, the matrix engine,
-//! the other DMA channels, XBUS, the drive and PBUS.
+//! ARM60 and MADAM CEL have separate stages. DSPP includes CLIO audio DMA
+//! transfers and active DAC edges. Only awake clocks count as DSPP work.
+//! Video includes VDL/SAM fetches and CLIO scanout. The session counts
+//! displayed dots once, when it renders the field. Deadlines, timers, the
+//! matrix engine, bus arbitration, XBUS, the drive and PBUS stay in Scheduler.
 //!
 //! The schedule asks the CEL engine and the DSPP on almost every edge, mostly to
 //! find nothing due. A mark on such a visit would cost more than the visit, so a

@@ -1,0 +1,9 @@
+family pyuta tomy.pyuta_jr layout=Declared recording=pyuta disc=pyuta
+files pyuta data/Saves/pyuta-<key>.sav data/States/pyuta-<key>.slot1.state
+system tomy.pyuta_jr "Tomy - Pyūta Jr." "Pyūta Jr." PJ d05e40 catalog
+page tomy.pyuta_jr shader.tomy.pyuta_jr layout=Declared console=- controls=- enhanced-psg=false
+options tomy.pyuta_jr shader=off
+bios tomy.pyuta_jr pyuta-jr
+bios-row pyuta-jr "Pyūta Jr. system ROM"
+play pyuta cheats=None advance=field
+sample pyuta a.pyuta 8192 00

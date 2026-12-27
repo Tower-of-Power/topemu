@@ -82,14 +82,8 @@ impl Cpu {
             self.write_operand(self.sequencer.address, size, value);
             return;
         }
-        let value = match self.target(op) {
-            Effective::DataRegister(reg) => self.registers.d[usize::from(reg)],
-            Effective::AddressRegister(reg) => self.registers.a[usize::from(reg)],
-            Effective::Memory(address) if self.sequencer.mode_field == EXECUTE => {
-                self.read_operand(address, size, self.operand_space(op), READ_OPERAND);
-                return;
-            }
-            Effective::Memory(_) | Effective::Immediate(_) => self.sequencer.operand,
+        let Some(value) = self.read_effective(op, size) else {
+            return;
         };
         match destination {
             Mode::AddressRegister(reg) => {

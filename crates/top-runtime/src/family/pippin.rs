@@ -13,10 +13,10 @@
 use std::{io, num::NonZeroU64};
 
 use top_content::firmware::pippin::{CATALOG, Revision};
-use top_core::pippin::{DiscSet, Kept, Launch, Model, PippinExt};
+use top_core::pippin::{DiscSet, Kept, PippinExt};
 use top_host_api::{
-    CoreSession, DevicePath, FrameRef, SaveDecl, SaveId, Time,
-    clock::{self, CivilTime, ClockChoice, ClockDecl, ClockKind, ClockOrigin, ClockSource},
+    CoreSession, DevicePath, FrameRef, SaveDecl, SaveId, StateError, Time,
+    clock::{self, CivilTime, ClockChoice, ClockDecl, ClockKind, ClockOrigin},
     saves::{ClockPart, FirstImage, SaveForm, SaveOwner, SaveSize},
 };
 use top_session::{
@@ -27,6 +27,7 @@ use top_session::{
     },
     save_set::{DetachReason, SaveSet},
 };
+use top_workbench::{Console as Row, ReplayLaw};
 
 use super::{DeviceDecl, FamilyRuntime, PortDecl};
 use crate::{
@@ -40,6 +41,9 @@ use crate::{
 // Callers of Console::open can query the launch options directly. Publishing
 // them through FamilyRuntime::options also adds them to desktop settings (P-2).
 pub use top_session::pippin::{EXPANSION_KEY, option_schema};
+
+#[path = "pippin/replay.rs"]
+mod replay;
 
 pub static RUNTIME: &dyn FamilyRuntime = &Pippin;
 
@@ -194,6 +198,7 @@ fn read_clock(bytes: &[u8]) -> io::Result<(u32, Option<u64>)> {
 /// A running Atmark and its console-owned files.
 pub struct Console {
     session: PippinSession,
+    start: replay::Start,
     files: Option<SaveStore>,
     origin: ClockOrigin,
     /// Only one RAM offer can be in flight. Its clock and UTC stamp must
@@ -215,11 +220,13 @@ impl Console {
         folder: Option<SaveFolder>,
     ) -> io::Result<Self> {
         let module = module_mib(start)?;
-        let rom = revision(start)?.load(start.firmware)?;
-        Self::open_rom(rom, module, discs, choice, folder)
+        let revision = revision(start)?;
+        let rom = revision.load(start.firmware)?;
+        Self::open_rom(revision, rom, module, discs, choice, folder)
     }
 
     fn open_rom(
+        revision: Revision,
         rom: Box<[u8]>,
         module_mib: usize,
         discs: DiscSet,
@@ -252,21 +259,18 @@ impl Console {
         if let Some(bytes) = ram.memory {
             kept.parameters.copy_from_slice(&bytes);
         }
-        let mut launch = Launch::new(Model::Atmark, rom, start.now);
-        launch.module_mib = module_mib;
-        launch.discs = discs;
-        launch.flash = flash.memory.as_deref();
-        launch.kept = Some(&kept);
+        let start = replay::Start {
+            revision,
+            clock: start,
+            kept,
+            flash: flash.memory,
+        };
         let utc = match choice {
-            ClockChoice::Host(host) => {
-                launch.away = start.away(&role);
-                Some(host.utc)
-            }
+            ClockChoice::Host(host) => Some(host.utc),
             ClockChoice::Fixed(_) => None,
             ClockChoice::Entered(_) => Some(crate::save_media::utc()),
         };
-        let mut session = PippinSession::boot(launch, NonZeroU64::MIN, SaveSet::new())
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let mut session = start.boot(rom, module_mib, discs, SaveSet::new())?;
         for (id, detached) in [(FLASH, flash.detached), (PARAMETER_RAM, ram.detached)] {
             if let Some(why) = detached {
                 session.saves().detach(id, why);
@@ -277,6 +281,7 @@ impl Console {
         }
         Ok(Self {
             session,
+            start,
             files,
             origin,
             offered_clock: None,
@@ -295,6 +300,26 @@ impl RuntimeSession for Console {
 
     fn ticks_per_second(&self) -> NonZeroU64 {
         PippinSession::ticks_per_second()
+    }
+
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        self.session.state_hash()
+    }
+
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        let system = self.session.system();
+        Some(ReplayLaw {
+            core: top_content::Family::Pippin.key().into(),
+            profile: "exact".into(),
+            epoch: system.behaviour_epoch(),
+            schema: system.state().schema_digest(),
+            // Physical raster end, bounded by the session's no-signal policy.
+            field_cut: top_content::Family::Pippin.frame_cut(),
+        })
+    }
+
+    fn manifest_consoles(&mut self) -> Option<Vec<Row>> {
+        Some(vec![self.start.row(&self.session)?])
     }
 
     fn core_shutdown_requested(&self) -> bool {
@@ -323,7 +348,7 @@ impl RuntimeSession for Console {
     }
 
     fn finish_field(&mut self) {
-        if self.origin.source != ClockSource::Fixed {
+        if self.session.follows_clock() {
             self.session.follow_clock(crate::save_media::utc());
         }
     }
@@ -384,7 +409,7 @@ mod tests {
         save_media::SaveMedia,
         tests::Scratch,
     };
-    use top_core::pippin::ROM_BYTES;
+    use top_core::pippin::{Launch, Model, ROM_BYTES};
     use top_host_api::{StateContext, clock::HostInstant};
 
     const HOST: ClockChoice = ClockChoice::Host(HostInstant {
@@ -479,6 +504,7 @@ mod tests {
             let module = selected(&config);
             assert_eq!(module, mib);
             let mut console = Console::open_rom(
+                CATALOG[2],
                 vec![0; ROM_BYTES].into(),
                 module,
                 DiscSet::default(),
@@ -576,6 +602,7 @@ mod tests {
 
     fn start(dir: &Scratch, choice: ClockChoice) -> io::Result<Console> {
         Console::open_rom(
+            CATALOG[2],
             vec![0; ROM_BYTES].into(),
             0,
             DiscSet::default(),
@@ -800,6 +827,7 @@ mod tests {
             io::ErrorKind::InvalidData
         );
         let mut detached = Console::open_rom(
+            CATALOG[2],
             vec![0; ROM_BYTES].into(),
             0,
             DiscSet::default(),

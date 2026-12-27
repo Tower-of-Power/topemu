@@ -14,6 +14,8 @@ use top_core::a8::{Boot, PowerOnError, RomImages};
 use top_session::a8::{A8Boot, A8FirmwareOrigin, A8Seed, A8Session};
 
 mod desktop;
+#[cfg(test)]
+mod open_os_tests;
 mod symbols;
 mod tools;
 
@@ -142,7 +144,8 @@ fn read_firmware(
 
 /// Boot using inventory matches by content hash. Automatic OS selection
 /// prefers the recognized combined image, which supplies the built-in game
-/// and BASIC together with the OS.
+/// and BASIC together with the OS. An unpinned cartridge start can use
+/// the bundled OS when neither stock image was found.
 ///
 /// # Errors
 /// Returns the role and reason for missing, wrong or unreadable firmware.
@@ -184,7 +187,7 @@ pub fn boot_session(
     )
 }
 
-/// Verify explicitly supplied stock bytes using the same launch path.
+/// Verify supplied stock bytes or use the bundled OS for a cartridge.
 ///
 /// # Errors
 /// Returns typed firmware, cartridge or machine errors.
@@ -194,23 +197,28 @@ pub fn boot_with_firmware(
     cartridge: Option<Cartridge<'_>>,
     instance: NonZeroU64,
 ) -> Result<A8Session, LaunchError> {
-    let (mapped, origin) = stock_firmware(boot, images)?;
+    let (mapped, origin) = resolve_firmware(boot, images, cartridge.is_some())?;
     boot_resolved(boot, mapped, origin, cartridge, instance)
 }
 
-/// Verify stock bytes and record where each mapped image came from.
-fn stock_firmware(
+/// Keep the bundled OS out of the verified stock provenance chain.
+fn resolve_firmware(
     boot: A8Boot,
     images: Images<'_>,
+    cartridge: bool,
 ) -> Result<(firmware::MappedFirmware<'_>, A8FirmwareOrigin), LaunchError> {
     let choice = match boot.config.boot {
+        Boot::BasicOff if cartridge => firmware::Boot::Cartridge,
         Boot::BasicOff => firmware::Boot::Normal,
         Boot::Basic => firmware::Boot::Basic,
         Boot::Game => firmware::Boot::BuiltInGame,
     };
     let mapped = firmware::resolve(firmware::OsProfile::Xegs, choice, images)
         .map_err(LaunchError::Firmware)?;
-    let os = images.os.map(|bytes| Sha256::digest(bytes).into());
+    let Some(bytes) = images.os else {
+        return Ok((mapped, A8FirmwareOrigin::Open));
+    };
+    let os = Some(Sha256::digest(bytes).into());
     let source = |explicit: Option<&[u8]>, mapped: Option<&[u8]>| {
         explicit
             .map(|bytes| Sha256::digest(bytes).into())

@@ -13,7 +13,7 @@ impl Tier2Board {
             return;
         }
         match self.config.mapper {
-            64 => self.write_rambo(addr, value),
+            64 | 158 => self.write_rambo(addr, value),
             88 | 154 => self.write_namco108(addr, value),
             76 => self.write_namco108(addr, value),
             95 => self.write_namco108(addr, value),
@@ -39,7 +39,7 @@ impl Tier2Board {
                 15 => regs.prg[2] = value,
                 _ => {}
             },
-            0xa000 => self.set_mirroring(hv(value & 1 != 0)),
+            0xa000 if self.config.mapper == 64 => self.set_mirroring(hv(value & 1 != 0)),
             _ => self.state.irq.write_rambo(reg, value),
         }
     }

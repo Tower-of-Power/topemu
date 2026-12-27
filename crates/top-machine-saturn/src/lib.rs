@@ -19,7 +19,7 @@
 //!
 //! # Behaviour and quirks
 //!
-//! The headers of [`processor`], [`machine`] and [`video`] have the rules.
+//! The headers of [`processor`], [`machine`], [`sound`] and [`video`] have the rules.
 //! Both digital pads drive the SMPC pins from power-on. Changing a switch
 //! changes the selected pins without waiting for software to write the port
 //! again (see `top-smpc` rule 9 and `top_saturn::controller::ControlPad`).
@@ -40,6 +40,7 @@
 //! - U-4831: the time of SCU transfers.
 //! - U-4833: when the SCU drops an accepted request.
 //! - U-4844: the waits of the 68EC000 and what its bus does off the map.
+//! - U-4847: the 68EC000 interrupt sampling phase and overlapping resets.
 //! - U-4850: the time of the SMPC commands.
 //! - U-4851: what the processors see while the clock settles after a change.
 //! - U-4852: how long the SMPC holds the NMI line low.
@@ -61,8 +62,8 @@ pub use top_saturn::profile::{BOOT_ROMS, BootRom, FirmwareError, FirmwareGroup, 
 pub use top_smpc::Area;
 pub use top_smpc::rtc::{Battery, Start};
 
-/// Epoch 7 executes SCSP sound RAM DMA and signals transfer completion.
-pub const BEHAVIOUR_EPOCH: u16 = 7;
+/// Epoch 8 qualifies SCSP interrupt levels on the 68EC000 clock.
+pub const BEHAVIOUR_EPOCH: u16 = 8;
 
 mod devices;
 pub mod machine;

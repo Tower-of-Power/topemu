@@ -27,3 +27,5 @@
 53415350 5 63d4c9bcd426d3f4
 # SASP narrows the stored DMA fields. DEXE is a strobe in the same word array.
 53415350 6 63d4c9bcd426d3f4
+# SABD saves the 68EC000 interrupt receiver, including an unconfirmed sample.
+53414244 7 8b52f57de566cdfb

@@ -40,7 +40,7 @@
 //!             PsxJapan, PsxAmerica, PsxEurope,
 //!             ChannelfFirst, ChannelfSecond,
 //!             N64PifNtsc, N64PifPal, N64PifMpal,
-//!             DcBoot
+//!             DcBoot, PyutaJr
 //! CD BIOS     131072 bytes, SHA-1 catalogued below (28 entries)
 //! BRAM file   <Saves>/mega-cd-<usa|europe|japan>.brm (8192 bytes raw);
 //!             libretro: scd_U.brm / scd_E.brm / scd_J.brm
@@ -430,6 +430,8 @@ pub enum Slot {
     N64PifMpal,
     /// The 2 MiB boot ROM of the Sega Dreamcast.
     DcBoot,
+    /// The Japanese Pyūta Jr. system ROM, also used with an empty slot.
+    PyutaJr,
 }
 
 impl Slot {
@@ -503,6 +505,7 @@ impl Slot {
         Self::N64PifPal,
         Self::N64PifMpal,
         Self::DcBoot,
+        Self::PyutaJr,
     ];
 
     #[must_use]
@@ -558,6 +561,7 @@ impl Slot {
             Self::N64PifPal => "n64-pif-pal",
             Self::N64PifMpal => "n64-pif-mpal",
             Self::DcBoot => "dc-boot",
+            Self::PyutaJr => "pyuta-jr",
         }
     }
 
@@ -602,6 +606,7 @@ impl Slot {
             Self::PsxJapan | Self::PsxAmerica | Self::PsxEurope => psx::LEN,
             Self::N64PifNtsc | Self::N64PifPal | Self::N64PifMpal => n64::BOOT_ROM_LEN,
             Self::DcBoot => dc::LEN,
+            Self::PyutaJr => top_core::pyuta::FIRMWARE_LEN as u64,
             Self::CdUsa | Self::CdEurope | Self::CdJapan => 131_072,
         }
     }
@@ -752,6 +757,13 @@ const C2_MARS: &[Known] = &[
 // Digest and length metadata only. Each row cites its dump catalog.
 // Confidence: single-source (catalog identification).
 const CATALOG: &[Known] = &[
+    // Single-source (MAME), docs/research/pyuta/README.md §6, M6.
+    Known {
+        slot: Slot::PyutaJr,
+        sha1: crate::pyuta::SYSTEM_SHA1,
+        revision: "Tomy Pyūta Jr. (Japan)",
+        cd: None,
+    },
     // Consensus of MAME and openMSX: docs/research/coleco/README.md, firmware.
     Known {
         slot: Slot::ColecoBios,
@@ -1180,6 +1192,7 @@ impl Dump {
                     | Slot::A5200Open
                     | Slot::ColecoBios
                     | Slot::ColecoPalBios
+                    | Slot::PyutaJr
                     | Slot::GamecomInternal
                     | Slot::GamecomSystem
             ))
@@ -1351,6 +1364,7 @@ impl Folder {
                                 | Slot::A5200Open
                                 | Slot::ColecoBios
                                 | Slot::ColecoPalBios
+                                | Slot::PyutaJr
                                 | Slot::GamecomInternal
                                 | Slot::GamecomSystem
                         ),
@@ -1690,6 +1704,28 @@ mod tests {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.0).unwrap();
         }
+    }
+
+    #[test]
+    fn pyuta_discovery_binds_the_catalogue_to_size_and_digest_not_filename() {
+        let slot = Slot::PyutaJr;
+        let known = CATALOG.iter().find(|row| row.slot == slot).unwrap();
+        assert_eq!(known.sha1, crate::pyuta::SYSTEM_SHA1);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("unrelated.dat");
+        let bytes = vec![0x36; top_core::pyuta::FIRMWARE_LEN];
+        fs::write(&path, &bytes).unwrap();
+        let digest = format!("{:x}", Sha1::digest(&bytes));
+        let fixture = Known {
+            sha1: Box::leak(digest.into_boxed_str()),
+            ..*known
+        };
+        let folder = Folder::scan_with(dir.path(), &[fixture]).unwrap();
+        let selected = folder.detected(slot).unwrap();
+        assert_eq!(selected.path, path);
+        selected.validate_slot(slot).unwrap();
+        assert!(folder.detected(Slot::GbaBios).is_none());
+        assert!(Folder::scan(dir.path()).unwrap().detected(slot).is_none());
     }
 
     #[test]

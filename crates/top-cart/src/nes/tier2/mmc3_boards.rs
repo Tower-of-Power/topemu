@@ -115,12 +115,16 @@ use super::{KIB, Tier2Board, Tier2State};
 
 /// Contents of the read-back array of mapper `121`.
 const READ_BACK: [u8; 4] = [0x83, 0x83, 0x42, 0x00];
-/// Significant bits of the CHR bank number that mapper `195` latches.
+/// Significant bits of the CHR bank number latched on FS303 and FS306.
 const SELECT_MASK: u8 = 0xda;
 const ROM_ONLY: u8 = 0x10;
-/// Power-on latch of mapper `195`.
+pub(super) const fn valid_ram_selector(value: u8) -> bool {
+    value & !SELECT_MASK == 0 && value & 0x80 != 0
+}
+
+/// Power-on latch of mappers 195 and 544.
 #[cfg(any(feature = "board-exceptions", feature = "identify"))]
-pub(super) const FS303_POWER_ON: u8 = 0x80;
+pub(super) const WAIXING_POWER_ON: u8 = 0x80;
 
 const fn reverse6(value: u8) -> u8 {
     value.reverse_bits() >> 2
@@ -148,7 +152,7 @@ impl Tier2State {
                     && regs.ram_control <= 7
                     && regs.outer <= 1
             }
-            195 => self.regs.outer & !SELECT_MASK == 0 && self.regs.outer & 0x80 != 0,
+            195 => valid_ram_selector(self.regs.outer),
             _ => self.regs.outer <= 3,
         };
         own && self.mmc3.valid_tier2() && rest == Self::cold().regs
@@ -274,12 +278,13 @@ impl Tier2Board {
         }
     }
 
-    /// Whether mapper `195` maps a CHR bank number to CHR-RAM.
-    pub(super) fn fs303_chr_ram(&self, bank: usize) -> bool {
+    /// FS303 and FS306 share a selector, with different $C8 decoding.
+    pub(super) fn waixing_pattern_ram(&self, bank: usize) -> bool {
         let latch = self.state.regs.outer;
-        if self.config.mapper != 195 || latch & ROM_ONLY != 0 {
+        if !matches!(self.config.mapper, 195 | 544) || latch & ROM_ONLY != 0 {
             return false;
         }
+        let bank = bank & 0xff;
         match latch & 0x4a {
             0x00 => (0x28..0x2c).contains(&bank),
             0x02 => (0x00..0x04).contains(&bank),
@@ -287,18 +292,25 @@ impl Tier2Board {
             0x0a => (0x64..0x68).contains(&bank),
             0x40 => (0x46..0x48).contains(&bank),
             0x42 => (0x7c..0x7e).contains(&bank),
+            0x48 if self.config.mapper == 544 => (4..6).contains(&bank),
             0x48 => (0x0a..0x0c).contains(&bank),
             _ => false,
         }
     }
 
-    /// Mapper `195`: a PPU write to a CHR bank with bit 7 set moves the RAM.
-    pub(super) fn observe_fs303_write(&mut self, addr14: u16) {
-        if self.config.mapper == 195 && addr14 < 0x2000 {
-            let bank = self.state.mmc3.chr_bank(usize::from(addr14 >> 10));
-            if bank & 0x80 != 0 {
-                self.state.regs.outer = bank & SELECT_MASK;
-            }
+    /// A pattern write clocks the GAL from the ROM address, ignoring data.
+    pub(super) fn observe_waixing_write(&mut self, addr14: u16) {
+        if addr14 >= 0x2000 {
+            return;
+        }
+        let slot = usize::from(addr14 >> 10);
+        let bank = match self.config.mapper {
+            195 => self.state.mmc3.chr_bank(slot),
+            544 => self.state.regs.chr[slot],
+            _ => return,
+        };
+        if bank & 0x80 != 0 {
+            self.state.regs.outer = bank & SELECT_MASK;
         }
     }
 

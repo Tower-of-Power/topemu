@@ -3,7 +3,7 @@ system: pyuta
 component: "Slot peripherals"
 question: "How do the TP 2501, RAM boards and banked cartridges decode the Jr. connector?"
 impact: medium
-filed_from: "[Pyūta Jr. board](../../crates/top-pyuta/src/lib.rs) ([Q8](../research/pyuta-jr/README.md#9-open-hardware-questions))"
+filed_from: "[Pyūta Jr. board](../../crates/top-pyuta/src/lib.rs) ([Q8](../research/pyuta/README.md#9-open-hardware-questions))"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-5827 — Pyūta Jr. recorder and nonstandard cartridges

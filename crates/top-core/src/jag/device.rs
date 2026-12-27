@@ -7,6 +7,7 @@ use super::{
     SaveImage, SaveKind,
     bus::{Arbiter, Beat},
 };
+use crate::profile::Hooks;
 
 /// Edges staged before INT1 clear and enable writes are resolved.
 #[derive(Default)]
@@ -46,5 +47,6 @@ pub(super) trait Device {
     }
     fn sample(&mut self, _at: u64, _signals: &mut Signals) {}
     fn effects(&mut self, _at: u64, _signals: &mut Signals) {}
-    fn post(&mut self, _at: u64, _bus: &mut Arbiter) {}
+    /// Only a new request or local deadline opens a component scope.
+    fn post(&mut self, _at: u64, _bus: &mut Arbiter, _hooks: impl Hooks) {}
 }

@@ -40,71 +40,93 @@ fn hashes(machine: &Machine) -> Vec<u64> {
     hashes
 }
 
-/// Save after Chip RAM has taken three bytes of the first long. Both
-/// the ungranted byte and the second register must survive the file.
-#[test]
-fn a_split_movem_resumes_in_chip_ram_across_a_state_file() {
-    let boot = |standard| {
+/// Cut after the first three bytes of an unaligned Chip RAM long,
+/// then compare execution from a fresh machine loaded from the file.
+fn resume_split_long(standard: Standard, code: &[u16], write: bool) -> System<Cd32> {
+    let boot = || {
         let mut image = launch(standard);
-        program(
-            &mut image,
-            0x100,
-            &[
-                0x207C, 0x0010, 0x0101, // MOVEA.L #$100101,A0
-                0x203C, 0x89AB, 0xCDEF, // MOVE.L #$89ABCDEF,D0
-                0x72FE, // MOVEQ #-2,D1
-                0x48D0, 3, // MOVEM.L D0-D1,(A0)
-                0x4CD8, 12, // MOVEM.L (A0)+,D2-D3
-                0x4E72, 0x2700, // STOP #$2700
-            ],
-        );
+        program(&mut image, 0x100, code);
         Cd32::power_on(image, INSTANCE).unwrap()
     };
-    for standard in [Standard::Pal, Standard::Ntsc] {
-        let mut first = boot(standard);
-        let clock = first.machine().time().colour_clock();
-        let mut recovery = first.slot();
-        for step in 1..=128 {
-            let target = Time::cd32(step * clock);
-            assert_eq!(
-                first.run_until(&mut Play, target, &mut recovery),
-                RunOutcome::Reached(target)
-            );
-            if first
-                .machine()
-                .cpu()
-                .bus
-                .transfer
-                .is_some_and(|t| t.write && t.address == 0x0010_0104 && t.bytes_left == 1)
-            {
-                break;
-            }
-        }
-        let transfer = first.machine().cpu().bus.transfer.unwrap();
-        assert_eq!((transfer.address, transfer.bytes_left), (0x0010_0104, 1));
-        assert!(transfer.write);
+    let mut first = boot();
+    let clock = first.machine().time().colour_clock();
+    let mut recovery = first.slot();
+    for step in 1..=128 {
+        let target = Time::cd32(step * clock);
         assert_eq!(
-            &first.machine().chip_ram()[0x10_0101..0x10_0104],
-            &[0x89, 0xAB, 0xCD]
+            first.run_until(&mut Play, target, &mut recovery),
+            RunOutcome::Reached(target)
         );
+        if first
+            .machine()
+            .cpu()
+            .bus
+            .transfer
+            .is_some_and(|t| t.write == write && t.address == 0x0010_0104 && t.bytes_left == 1)
+        {
+            break;
+        }
+    }
+    let transfer = first.machine().cpu().bus.transfer.unwrap();
+    assert_eq!((transfer.address, transfer.bytes_left), (0x0010_0104, 1));
+    assert_eq!(transfer.write, write);
+    assert_eq!(
+        &first.machine().chip_ram()[0x10_0101..0x10_0104],
+        &[0x89, 0xAB, 0xCD]
+    );
 
-        let mut scratch = first.state_scratch();
-        let (bytes, entries) = first.cd32_file_requirements(&mut scratch).unwrap();
-        let mut file = vec![0; bytes];
-        let length = first.cd32_save_file(&mut file, &mut scratch).unwrap();
-        let mut second = boot(standard);
-        second
-            .cd32_load_file(&file[..length], &mut scratch, &mut Directory::new(entries))
-            .unwrap();
-        assert_eq!(second.machine().cpu(), first.machine().cpu());
-        let end = Time::cd32(256 * clock);
-        run(&mut first, end);
-        run(&mut second, end);
-        assert_eq!(hashes(first.machine()), hashes(second.machine()));
+    let mut scratch = first.state_scratch();
+    let (bytes, entries) = first.cd32_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; bytes];
+    let length = first.cd32_save_file(&mut file, &mut scratch).unwrap();
+    let mut second = boot();
+    second
+        .cd32_load_file(&file[..length], &mut scratch, &mut Directory::new(entries))
+        .unwrap();
+    assert_eq!(second.machine().cpu(), first.machine().cpu());
+    let end = Time::cd32(256 * clock);
+    run(&mut first, end);
+    run(&mut second, end);
+    assert_eq!(hashes(first.machine()), hashes(second.machine()));
+    assert!(second.machine().cpu().registers.stopped);
+    second
+}
+
+#[test]
+fn a_split_movem_resumes_in_chip_ram_across_a_state_file() {
+    let code = [
+        0x207C, 0x0010, 0x0101, // MOVEA.L #$100101,A0
+        0x203C, 0x89AB, 0xCDEF, // MOVE.L #$89ABCDEF,D0
+        0x72FE, // MOVEQ #-2,D1
+        0x48D0, 3, // MOVEM.L D0-D1,(A0)
+        0x4CD8, 12, // MOVEM.L (A0)+,D2-D3
+        0x4E72, 0x2700, // STOP #$2700
+    ];
+    for standard in [Standard::Pal, Standard::Ntsc] {
+        let second = resume_split_long(standard, &code, true);
         let regs = &second.machine().cpu().registers;
-        assert!(regs.stopped);
         assert_eq!(regs.a[0], 0x0010_0109);
         assert_eq!(regs.d[2..4], [0x89AB_CDEF, 0xFFFF_FFFE]);
+    }
+}
+
+#[test]
+fn arithmetic_resumes_a_split_read_and_propagates_the_carry_in_chip_ram() {
+    let code = [
+        0x207C, 0x0010, 0x0101, // MOVEA.L #$100101,A0
+        0x20BC, 0x89AB, 0xCDEF, // MOVE.L #$89ABCDEF,(A0)
+        0x0698, 0x7654, 0x3211, // ADDI.L #$76543211,(A0)+
+        0x42C1, // MOVE CCR,D1
+        0x9783, // SUBX.L D3,D3
+        0x4E72, 0x2700, // STOP #$2700
+    ];
+    for standard in [Standard::Pal, Standard::Ntsc] {
+        let second = resume_split_long(standard, &code, false);
+        let regs = &second.machine().cpu().registers;
+        assert_eq!(regs.a[0], 0x0010_0105);
+        assert_eq!(regs.d[1], 0x15); // X, Z and C
+        assert_eq!(regs.d[3], u32::MAX);
+        assert_eq!(&second.machine().chip_ram()[0x10_0101..0x10_0105], &[0; 4]);
     }
 }
 

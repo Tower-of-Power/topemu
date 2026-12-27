@@ -46,13 +46,13 @@
 //!
 //! # References
 //!
-//! 1. `docs/research/pyuta-jr/README.md:44–66,154–254,438–503`, including
+//! 1. `docs/research/pyuta/README.md:44–66,154–254,438–503`, including
 //!    TI manuals and pinned board comparisons with confidence by claim.
 //! 2. `crates/top-pyuta/src/lib.rs:10–119`, board wiring and evidence.
 //! 3. `crates/top-tms9995/src/bus.rs:59–119,196–259`, CLKOUT handshake.
 //! 4. `crates/top-vdp/src/ti.rs:85–118`, quarter-dot windows.
-//! 5. `docs/research/pyuta-jr/README.md:371–413` and
-//!    `docs/research/pyuta-jr/plan.md:102–108,139–165`, assembly contract.
+//! 5. `docs/research/pyuta/README.md:371–413` and
+//!    `docs/research/pyuta/plan.md:102–108,139–165`, assembly contract.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -68,6 +68,7 @@ mod state;
 #[cfg(test)]
 mod tests;
 
+pub use bus::CRU as CRU_TARGET;
 pub use input::{Contact, INPUT_CAPACITY, InputError};
 pub use output::FieldTarget;
 pub use run::{Pyuta, PyutaExt};
@@ -78,6 +79,7 @@ pub use top_pyuta::{
     TICKS_PER_SECOND,
 };
 pub use top_tms9995::Width;
+pub use top_vdp::ti::{ACTIVE_LINES, PICTURE_DOTS};
 
 use top_audio::PsgMixer;
 use top_bus::Transaction;
