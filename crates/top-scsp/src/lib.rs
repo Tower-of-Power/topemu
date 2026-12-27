@@ -93,10 +93,22 @@
 //!    two neighbouring samples. Reading of \[3].
 //! 3. **Envelope.** Attack, first decay, second decay and release, with a
 //!    10-bit attenuation, a decay level DL and key rate scaling KRS. A rate
-//!    of 0 never moves. KRS = Fh turns scaling off; otherwise KRS + OCT,
-//!    limited to 0..Fh, is added to the rate. The attack falls by a share of
-//!    the level, the other stages rise by a fixed step. Fields official \[1];
-//!    the step times are a reading of \[3], U-4840.
+//!    of 0 never moves. KRS = Fh turns scaling off. EGHOLD presents zero
+//!    attenuation during attack. LPSLNK ends attack at loop entry even
+//!    if the attack finished early or has yet to reach full volume. Decay 1
+//!    ends on equality of the upper five bits with DL. A linked attack can
+//!    miss DL altogether. Official \[1] pp. 35, 40–45, 73.
+//!    - Exact timing follows \[18] (single-source, Mednafen, U-4840).
+//!      Scaling adds KRS + signed OCT clamped to 0..Fh and ignores FNS.
+//!      Key-on starts at 280h, or zero for a scaled attack rate of 32 or
+//!      more. Crossing 32 during attack stops further steps. All slots
+//!      share the sample clock. For a decay increment g the attack removes
+//!      ceil((level + 1) × g / 16). Test the old level and loop flag for
+//!      segment changes, then apply keys and detect loops (rule 11).
+//!    - At 3FFh the slot no longer fetches waveform data (\[1] p. 21).
+//!      The model cuts off earlier. With the envelope enabled, 3BFh is
+//!      the last starting level that allows a fetch, even with SDIR set.
+//!      The envelope keeps running after fetches stop \[18].
 //! 4. **Low-frequency oscillator.** Each slot has one periodic phase for
 //!    pitch and amplitude, with independent waveforms and depths. Noise
 //!    ignores LFOF and LFORE. Official \[1] pp. 76–79. The following
@@ -268,7 +280,7 @@
 //!
 //! ## Known unknowns
 //!
-//! - U-4840: envelope rate tables and key rate scaling.
+//! - U-4840: envelope timing, key rate scaling and waveform fetch cutoff.
 //! - U-4841: divider timing across reset and frequency writes, noise polarity.
 //! - U-4842: FM rounding and the reverse-loop carry from slot 0 into slot 31.
 //! - U-4843: DSP bus arbitration, RAM collisions and unused exponent codes.
@@ -316,6 +328,9 @@
 //!     `src/ss/sound.cpp:257–263` and `src/ss/scsp.inc:938–943,1275,1452,1666–1699`.
 //! 17. Ymir at the revision of \[5],
 //!     `libs/ymir-core/src/ymir/hw/scsp/scsp.cpp:989–1058`.
+//! 18. Tower of Power, `docs/research/saturn/scsp.md` (R-08, Envelope).
+//!     Mednafen at the revision of \[4], `src/ss/scsp.inc:1006–1065,1415–1416,`
+//!     `1464–1506,1549,1629–1644,1677`.
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
