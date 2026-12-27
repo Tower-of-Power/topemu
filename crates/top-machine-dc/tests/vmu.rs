@@ -780,7 +780,7 @@ fn savestate_file_load_enforces_vmu_unit_identity() {
     let mut dir = Directory::try_new(chunks).unwrap();
     assert_eq!(
         sys_b.dc_load_file(&file_a, &mut scratch, &mut dir),
-        Err(file::Error::State(StateError::IncompatibleOption(
+        Err(file::Error::Scalar(StateError::IncompatibleOption(
             OTHER_VMU
         )))
     );
@@ -795,7 +795,7 @@ fn savestate_file_load_enforces_vmu_unit_identity() {
     let mut scratch_e = sys_empty.state_scratch();
     assert_eq!(
         sys_empty.dc_load_file(&file_a, &mut scratch_e, &mut dir),
-        Err(file::Error::State(StateError::IncompatibleOption(
+        Err(file::Error::Scalar(StateError::IncompatibleOption(
             OTHER_VMU
         )))
     );
@@ -805,7 +805,7 @@ fn savestate_file_load_enforces_vmu_unit_identity() {
     let (file_empty, _) = save_file_bytes(&sys_empty);
     assert_eq!(
         sys_b.dc_load_file(&file_empty, &mut scratch, &mut dir),
-        Err(file::Error::State(StateError::IncompatibleOption(
+        Err(file::Error::Scalar(StateError::IncompatibleOption(
             OTHER_VMU
         )))
     );
@@ -1008,8 +1008,8 @@ fn build_maple_then_disc_read_program() -> Program {
 }
 
 fn make_loose_system(program: &Program, lost: bool) -> (System<Dc>, Arc<AtomicBool>) {
-    let list = b"4\n1 0 4 2352 a 0\n2 4 0 2352 b 0\n3 45000 4 2048 c 0\n4 45008 0 2352 d 0\n";
-    let base = open_gdi(list, |name| {
+    let gdi = b"4\n1 0 4 2352 a 0\n2 4 0 2352 b 0\n3 45000 4 2048 c 0\n4 45008 0 2352 d 0\n";
+    let base = open_gdi(gdi, |name| {
         let (frames, size) = match name {
             "a" | "b" => (4, 2352),
             "c" => (8, 2048),
