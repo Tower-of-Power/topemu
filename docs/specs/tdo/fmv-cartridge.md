@@ -75,14 +75,15 @@ Word registers from `0x0340_C000` (claims 2, 5). Field layouts are in the survey
 | `30` | `FMVSTAT` | R/W | bit 0: interrupt pending, write to clear |
 | `34` / `38` | `DITHER1` / `DITHER2` | R/W | matrices for 16-bit pixels |
 
-A set and clear pair writes ones: `10` sets the bits written as 1, `14` clears them, and both
-offsets read back the current control word (claim 17). For indirect accesses, Portfolio writes
-`(reg >> 1) | (1 << 10)` to `ADDRREG` before reading or writing a CL450 internal register through
-`VIDREG` (low 16 bits), writes `byte_addr >> 1` with bit 10 clear to read low CL450 DRAM through
-`VIDREG`, writes the register index before accessing `AUDREG` (low 8 bits), and writes the ROM byte
-address (plus `byte_addr >> 1` to `LFSRREG`) before reading one ROM byte from `ROMREG` (claim 17).
-Window repetition, unmapped `ADDRREG` bits, `LFSRREG` side effects and most `FMVCNTL` hardware
-effects remain open (U-1077, U-3740, U-3743).
+A set and clear pair writes ones: `10` sets the bits written as 1, `14` clears them, and Portfolio
+reads both offsets (notably `GPIO1` and register dumps; full readback and pin-input behaviour remain
+open in U-3743). For indirect accesses, Portfolio writes `(reg >> 1) | (1 << 10)` to `ADDRREG`
+before reading or writing a CL450 internal register through `VIDREG` (low 16 bits), writes
+`byte_addr >> 1` with bit 10 clear to read low CL450 DRAM through `VIDREG`, writes the register
+index before accessing `AUDREG` (low 8 bits), and writes the ROM byte address (plus
+`byte_addr >> 1` to `LFSRREG`) before reading one ROM byte from `ROMREG` (claim 17). Window
+repetition, unmapped `ADDRREG` bits, `LFSRREG` side effects, `UNC_SYSBITS` write behaviour and most
+`FMVCNTL` hardware effects remain open (U-1077, U-3740, U-3743).
 
 ### 4. DMA and interrupts
 
@@ -102,8 +103,9 @@ audio: 16 bytes each way, claim 3). The thresholds at which it raises a request 
 
 The CL450 interrupt reaches the CPU through Woody, `UNCINT-` and CLIO secondary interrupt 2.
 Portfolio services CL450 video interrupts on that line without setting `FMVCNTL` bit 0, clearing
-the chip pin and host word 10 (section 6) and CLIO; `FMVSTAT` bit 0 and `FMVCNTL` bit 0 govern
-Woody's separate vertical sync interrupt (claim 17).
+the chip pin and host word 10 (section 6) and CLIO; `FMVSTAT` bit 0 and `FMVCNTL` bit 0 are
+Woody's vertical sync interrupt status/clear and enable bits (claim 17; latching while masked,
+write-0 behaviour and gating of CL450 interrupts remain open in U-3743).
 
 ### 5. How the console's system software uses it
 
@@ -268,7 +270,7 @@ CPD9310013G0 (<https://3dodev.com/documentation/manuals_and_schematics>).
 | 14 | Error recovery | CL450 §12.3 (ERR), §15.2 | `official` |
 | 15 | Video payload count, presentation time and command acceptance before DMA | Portfolio OS, [CL450 reference 6](../../../crates/top-cl450/src/lib.rs) | `official (vendor source)` |
 | 16 | MADAM length minus four, independent first and last halfword skips and video input enable | Portfolio OS, [Woody references 1–2](../../../crates/top-tdo/src/fmv.rs) | `official (vendor source)` |
-| 17 | `FMVCNTL_S`/`C` readback, `ADDRREG` encoding for CL450/ROM/audio indirect ports and `FMVSTAT` vertical sync status | Portfolio OS, [Woody references 2, 6, 8–9](../../../crates/top-tdo/src/fmv.rs) | `official (vendor source)` |
+| 17 | `ADDRREG` encoding for CL450/ROM/audio indirect ports, `FMVCNTL_S`/`C` driver reads and `SBOF` reset state, and `FMVSTAT` vertical sync status/clear accesses | Portfolio OS, [Woody references 2, 6, 8–9](../../../crates/top-tdo/src/fmv.rs) | `official (vendor source)` |
 
 The CL450 manual covers program versions 2.00 to 2.FF. The version in the cartridge ROM is not
 known, so claims 10 and 12 to 14 describe the chip vendor's program and may not match it (U-3741).

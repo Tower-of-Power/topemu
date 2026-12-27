@@ -1,10 +1,31 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Portfolio write protocol (note 1) and explicit transfer events (U-3752).
+//! Portfolio write protocol (note 1), Woody register window (notes 6–9) and
+//! explicit transfer events (U-3752).
+
+use alloc::vec;
 
 use super::{BridgeError, MAX_ROM_BYTES, VIDEO_INTERRUPT_STATUS, VideoInput, Woody};
 use top_cl450::{Acceptance, CodedInput, Host, HostError, PacketTiming, ReferenceClock, Service};
 use top_clio::{Clio, ClioRevision, ClioStandard, ClioWriteOutcome};
 use top_mpeg1::{PictureKind, Reference, Step, Video};
+
+// Synthetic MPEG-1, 16 × 16 at 25 Hz. The second packet contains just the
+// first two bytes of the I picture's start code. Nonzero bytes outside the
+// payload would break the code or shift its offset.
+const SPLIT_HEADER: &[u8] = &[
+    0xaa, 0xbb, 0, 0, 1, 0xb3, 1, 0, 0x10, 0x13, 0xff, 0xff, 0xe0, 0xa0, 0xcc, 0xdd,
+];
+const SPLIT_PREFIX: &[u8] = &[0xaa, 0xbb, 0, 0];
+const SPLIT_REST: &[u8] = &[
+    1, 0, 0, 0x0f, 0xff, 0xf8, // Rest of picture header.
+    0, 0, 1, 1, 0x0b, 0x34, 0xa5, 0x22, 0x20, // One macroblock.
+    0, 0, 0, 0, 0, 1, 0xb7, 0xcc, 0xdd, // Stuffing, sequence end and DMA padding.
+];
+const SPLIT_PACKETS: [(u16, u16, u32, &[u8]); 3] = [
+    (12, 0, 0x0060_0080, SPLIT_HEADER),
+    (2, 9000, 0x0040_0080, SPLIT_PREFIX),
+    (22, 0, 0x0020_0080, SPLIT_REST),
+];
 
 #[test]
 fn video_skip_bits_select_only_the_outer_halfwords_before_cmem_swap() {
@@ -132,30 +153,13 @@ fn service_video_interrupt(host: &mut Host<1>, clio: &mut Clio, expected: u16) {
 
 #[test]
 fn aligned_video_packets_preserve_a_split_picture_start_and_its_target() {
-    // Synthetic MPEG-1, 16 × 16 at 25 Hz. The second packet contains
-    // just the first two bytes of the I picture's start code. Nonzero
-    // bytes outside the payload would break the code or shift its offset.
-    let header: &[u8] = &[
-        0xaa, 0xbb, 0, 0, 1, 0xb3, 1, 0, 0x10, 0x13, 0xff, 0xff, 0xe0, 0xa0, 0xcc, 0xdd,
-    ];
-    let prefix: &[u8] = &[0xaa, 0xbb, 0, 0];
-    let rest: &[u8] = &[
-        1, 0, 0, 0x0f, 0xff, 0xf8, // Rest of picture header.
-        0, 0, 1, 1, 0x0b, 0x34, 0xa5, 0x22, 0x20, // One macroblock.
-        0, 0, 0, 0, 0, 1, 0xb7, 0xcc, 0xdd, // Stuffing, sequence end and DMA padding.
-    ];
-    let packets = [
-        (12, 0, 0x0060_0080, header),
-        (2, 9000, 0x0040_0080, prefix),
-        (22, 0, 0x0020_0080, rest),
-    ];
     let mut bridge = VideoInput::default();
     let mut host = Host::<1>::after_load([0; 16], VIDEO_INTERRUPT_STATUS, 0x42).unwrap();
     host.program_ready();
     let mut timing = PacketTiming::<1>::default();
     let mut chip = CodedInput::new(0);
     let mut video = Video::new();
-    for (length, pts, control, bytes) in packets {
+    for (length, pts, control, bytes) in SPLIT_PACKETS {
         host.write(0x88, 0).unwrap();
         let flags = if pts == 0 { 0 } else { 0x8000 };
         for word in [0x0408, length, flags, 0, pts] {
@@ -329,6 +333,17 @@ fn woody_rom_port_reads_bytes_without_auto_increment_and_honors_norom() {
         assert_eq!(with_rom.read_word(0x0c, &host, &rom), Ok(0));
     }
 
+    // Even when a larger slice is passed, ROMREG stops at the 2 MiB limit.
+    let oversized = vec![0x5a_u8; MAX_ROM_BYTES + 1];
+    with_rom
+        .write_word(0x08, u32::try_from(MAX_ROM_BYTES - 1).unwrap(), &mut host)
+        .unwrap();
+    assert_eq!(with_rom.read_word(0x0c, &host, &oversized), Ok(0x5a));
+    with_rom
+        .write_word(0x08, u32::try_from(MAX_ROM_BYTES).unwrap(), &mut host)
+        .unwrap();
+    assert_eq!(with_rom.read_word(0x0c, &host, &oversized), Ok(0));
+
     let mut no_rom = Woody::new(0x0380_0001, 0).unwrap();
     no_rom.write_word(0x08, 0, &mut host).unwrap();
     assert_eq!(no_rom.read_word(0x0c, &host, &rom), Ok(0));
@@ -361,6 +376,10 @@ fn woody_vidreg_decodes_cl450_register_addresses_and_rejects_dram_and_upper_bits
     // Valid CL450 register bank offsets forward Host diagnostics intact.
     assert_eq!(
         woody_read_cl450(&mut woody, &mut host, 0x80),
+        Err(BridgeError::Host(HostError::UnsupportedAccess))
+    );
+    assert_eq!(
+        woody_read_cl450(&mut woody, &mut host, 0x8c),
         Err(BridgeError::Host(HostError::UnsupportedAccess))
     );
     assert_eq!(
@@ -443,23 +462,28 @@ fn woody_vsync_interrupt_and_cl450_pin_share_clio_pdint_independently() {
     assert!(!clio.fiq_asserted());
 }
 
+fn service_woody_video_interrupt(
+    woody: &mut Woody,
+    host: &mut Host<1>,
+    clio: &mut Clio,
+    expected: u32,
+) {
+    host.publish_interrupt();
+    clio.set_pdint(woody.interrupt_asserted(host));
+    assert_eq!(clio.write_word(0x64, 1 << 2), ClioWriteOutcome::Done);
+    assert!(clio.fiq_asserted());
+    woody_write_cl450(woody, host, 0x88, u32::from(VIDEO_INTERRUPT_STATUS)).unwrap();
+    assert_eq!(woody_read_cl450(woody, host, 0x8c), Ok(expected));
+    let ctrl = woody_read_cl450(woody, host, 0x90).unwrap();
+    assert_eq!(ctrl & 0x80, 0);
+    woody_write_cl450(woody, host, 0x90, ctrl | 0x80).unwrap();
+    clio.set_pdint(woody.interrupt_asserted(host));
+    assert!(!clio.fiq_asserted());
+    woody_write_cl450(woody, host, 0x8c, 0).unwrap();
+}
+
 #[test]
 fn woody_register_window_drives_packet_dma_decode_display_and_clio_interrupts() {
-    let header: &[u8] = &[
-        0xaa, 0xbb, 0, 0, 1, 0xb3, 1, 0, 0x10, 0x13, 0xff, 0xff, 0xe0, 0xa0, 0xcc, 0xdd,
-    ];
-    let prefix: &[u8] = &[0xaa, 0xbb, 0, 0];
-    let rest: &[u8] = &[
-        1, 0, 0, 0x0f, 0xff, 0xf8, // Rest of picture header.
-        0, 0, 1, 1, 0x0b, 0x34, 0xa5, 0x22, 0x20, // One macroblock.
-        0, 0, 0, 0, 0, 1, 0xb7, 0xcc, 0xdd, // Stuffing, sequence end and DMA padding.
-    ];
-    let packets = [
-        (12_u32, 0_u32, 0x0060_0080_u32, header),
-        (2, 9000, 0x0040_0080, prefix),
-        (22, 0, 0x0020_0080, rest),
-    ];
-
     let mut woody = Woody::new(0x0300_0001, 1 << 20).unwrap();
     let mut video_in = VideoInput::default();
     let mut host = Host::<1>::after_load([0; 16], VIDEO_INTERRUPT_STATUS, 0x42).unwrap();
@@ -473,11 +497,11 @@ fn woody_register_window_drives_packet_dma_decode_display_and_clio_interrupts() 
     woody.write_word(0x04, 0, &mut host).unwrap();
     woody.write_word(0x14, 1 << 20, &mut host).unwrap();
 
-    for (length, pts, control, bytes) in packets {
+    for (length, pts, control, bytes) in SPLIT_PACKETS {
         assert_eq!(woody_read_cl450(&mut woody, &mut host, 0x56), Ok(0));
         woody_write_cl450(&mut woody, &mut host, 0x88, 0).unwrap();
         let flags = if pts == 0 { 0 } else { 0x8000 };
-        for word in [0x0408, length, flags, 0, pts] {
+        for word in [0x0408, u32::from(length), flags, 0, u32::from(pts)] {
             woody_write_cl450(&mut woody, &mut host, 0x8c, word).unwrap();
         }
         woody_write_cl450(&mut woody, &mut host, 0x56, 1).unwrap();
@@ -494,6 +518,8 @@ fn woody_register_window_drives_packet_dma_decode_display_and_clio_interrupts() 
             woody.start_video_input(&mut video_in, register),
             Some(u32::from(command.words[1]))
         );
+        // Starting DMA does not mutate FMVCNTL readback (U-3752).
+        assert_eq!(woody.control(), control);
         for word in bytes.chunks_exact(4) {
             assert!(video_in.push(word.try_into().unwrap()));
             while video_in.transfer(&mut chip) {
@@ -519,21 +545,7 @@ fn woody_register_window_drives_packet_dma_decode_display_and_clio_interrupts() 
 
     let mut clio = Clio::power_on(ClioRevision::Green, ClioStandard::Ntsc);
     assert_eq!(clio.write_word(0x68, 1 << 2), ClioWriteOutcome::Done);
-    let service = |woody: &mut Woody, host: &mut Host<1>, clio: &mut Clio, expected: u32| {
-        host.publish_interrupt();
-        clio.set_pdint(woody.interrupt_asserted(host));
-        assert_eq!(clio.write_word(0x64, 1 << 2), ClioWriteOutcome::Done);
-        assert!(clio.fiq_asserted());
-        woody_write_cl450(woody, host, 0x88, u32::from(VIDEO_INTERRUPT_STATUS)).unwrap();
-        assert_eq!(woody_read_cl450(woody, host, 0x8c), Ok(expected));
-        let ctrl = woody_read_cl450(woody, host, 0x90).unwrap();
-        assert_eq!(ctrl & 0x80, 0);
-        woody_write_cl450(woody, host, 0x90, ctrl | 0x80).unwrap();
-        clio.set_pdint(woody.interrupt_asserted(host));
-        assert!(!clio.fiq_asserted());
-        woody_write_cl450(woody, host, 0x8c, 0).unwrap();
-    };
-    service(&mut woody, &mut host, &mut clio, 1 << 6);
+    service_woody_video_interrupt(&mut woody, &mut host, &mut clio, 1 << 6);
 
     assert_eq!(
         host.decode_with_packets(&mut video, Reference::Earlier, &clock, &mut timing),
@@ -544,7 +556,7 @@ fn woody_register_window_drives_packet_dma_decode_display_and_clio_interrupts() 
     assert_eq!(frame.luma, [129; 256]);
     assert_eq!(frame.cb, [128; 64]);
     assert_eq!(frame.cr, [128; 64]);
-    service(&mut woody, &mut host, &mut clio, 1 << 1);
+    service_woody_video_interrupt(&mut woody, &mut host, &mut clio, 1 << 1);
     assert_eq!(
         host.decode_with_packets(&mut video, Reference::Earlier, &clock, &mut timing),
         Step::End

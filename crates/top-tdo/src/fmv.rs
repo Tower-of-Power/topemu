@@ -57,13 +57,16 @@
 //!    clearing that word \[6]. CLIO sees a level on `INT1` bit 2 \[7].
 //!    Confidence: `official (vendor source)` for the driver accesses.
 //! 6. `FMVID` carries `0x03` in bits `31:24`, `UNC_NOROM` in bit 23 and the
-//!    audio decoder vendor in bit 0; `UNC_SYSBITS` reads 0 and accepts boot
-//!    writes \[2, 8]. Both `FMVCNTL_S` (`0x10`) and `FMVCNTL_C` (`0x14`)
-//!    read back the current control word while writes set or clear ones
-//!    respectively \[2, 6, 8]. Confidence: `official (vendor source)`.
-//!    Reset defaults beyond Portfolio clearing `SBOF` (bit 20) and hardware
-//!    side effects of reset, GPIO, resampling and dither bits remain open
-//!    (U-3742, U-3743); the caller supplies the initial control word.
+//!    audio decoder vendor in bit 0; `UNC_SYSBITS` reads 0 and Portfolio
+//!    writes 0 to it during boot \[2, 8]. `FMVCNTL_S` (`0x10`) sets and
+//!    `FMVCNTL_C` (`0x14`) clears written 1-bits; Portfolio reads both
+//!    offsets (observing `GPIO1` in driver checks and dumping both words)
+//!    and clears `SBOF` (bit 20, set after reset) at init \[2, 6, 8].
+//!    Confidence: `official (vendor source)` for the driver accesses and
+//!    `SBOF` reset state. Model contracts (U-3742, U-3743): the caller
+//!    supplies the initial control word, both `FMVCNTL` offsets return the
+//!    latched word, `UNC_SYSBITS` discards writes, and reset, GPIO,
+//!    resampling and dither side effects remain unmodelled.
 //! 7. To read cartridge ROM (up to 2 MiB when `UNC_NOROM` is clear),
 //!    Portfolio writes the byte address to `ADDRREG`, writes `address >> 1`
 //!    to `LFSRREG` and reads `ROMREG` bits `7:0` without auto-increment
@@ -80,13 +83,14 @@
 //!    `AUDREG`, offset `0x3c` and offsets `>= 0x40` return
 //!    [`BridgeError::UnsupportedAccess`] rather than assuming window
 //!    aliasing.
-//! 9. `FMVSTAT` bit 0 latches Woody's vertical sync interrupt and clears on
-//!    a write with bit 0 set; `FMVCNTL` bit 0 enables it \[2, 6]. Portfolio
-//!    services CL450 video interrupts on `INT1` bit 2 without setting
-//!    `FMVCNTL` bit 0 \[6], so the standalone bridge asserts its peripheral
-//!    interrupt line when either the CL450 pin or an enabled vertical sync
-//!    status is active. Confidence: `official (vendor source)` for the
-//!    register fields and driver sequence.
+//! 9. `FMVSTAT` bit 0 is Woody's vertical sync interrupt status/clear bit
+//!    and `FMVCNTL` bit 0 is its enable; Portfolio clears bit 0 by writing
+//!    1 and services CL450 video interrupts on `INT1` bit 2 without setting
+//!    `FMVCNTL` bit 0 \[2, 6]. Confidence: `official (vendor source)` for
+//!    those driver accesses. Model contracts (U-3743): `FMVSTAT` bit 0
+//!    latches while masked and clears only on a write with bit 0 set, and
+//!    the standalone bridge asserts its peripheral interrupt line when
+//!    either the CL450 pin or an enabled vertical sync status is active.
 //!
 //! # Known unknowns
 //!
