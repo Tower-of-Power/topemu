@@ -30,6 +30,8 @@ def pair(args, row, warmup, fields, directory):
                            validate=validate, exact=exact, pmu=not validate)
 
     base, head = replay(args.base), replay(args.head)
+    if base["profile"] != head["profile"]:
+        raise ValueError(f"{row}: different 32X execution profiles")
     profile.equivalent(base, head)
     # The outer counter rejects multiplexing. It also includes the small
     # amount of work between fields. Keep the inner counts for the distribution
@@ -55,8 +57,9 @@ def pair(args, row, warmup, fields, directory):
             if not exact and profile.work(left) != profile.work(base):
                 raise ValueError(f"{row}: validation changed the measured guest work")
     delta = [b - a for a, b in zip(*counts)]
-    print(json.dumps(dict(row=row, warmup=warmup, fields=fields,
+    print(json.dumps(dict(row=row, profile=base["profile"], warmup=warmup, fields=fields,
                           verified=args.verify, final_hash=base["final_hash"],
+                          wall_ms=[r["wall"] * 1000 / fields for r in (base, head)],
                           mean=[n / fields for n in totals],
                           mean_delta=(totals[1] - totals[0]) / fields,
                           outside_fields=[n - sum(c) for n, c in zip(totals, counts)],
@@ -87,6 +90,7 @@ def main():
     with tempfile.TemporaryDirectory() as directory:
         for row in ("quiet-mul", "quiet-alu", "quiet-exit"):
             pair(args, row, 4, 30, directory)
+        pair(args, "synthetic", 60, 30, directory)
         if args.corpus:
             for row in ("after-burner", "virtua-racing"):
                 pair(args, row, 720, 200, directory)
