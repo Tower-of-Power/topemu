@@ -289,6 +289,57 @@ tested against Exact before being offered. Exact remains the reference
 engine and the required profile for Hardcore, Ranked, and Verify integrity
 claims.
 
+## Sony PlayStation
+
+`psx` runs a synthetic 512 KiB firmware image on an NTSC PU-18 PlayStation
+(`MainBoard::Pu18`, `ConsoleRegion::NorthAmerica`, GPU-2). It requires no
+retail BIOS, disc image or memory card image.
+
+The reset stub (`0xBFC0_0000`) initializes the nine memory-control registers
+and RAM size (`0x0B88`), enables coprocessor 2 (`SR.CU2`), copies the main
+program into Main RAM (`0x8001_0000`), enables the 4 KiB instruction cache
+(`0xFFFE_0130 = 0x0001_E988`), and drives all major subsystems simultaneously:
+
+- **R3000A cached interpreter:** runs continuously from cached `KSEG0` Main
+  RAM without halting, executing 16-word ALU, rotate and `MULTU` work slices
+  across a 4 KiB Main RAM buffer paired with the zero-wait scratchpad
+  (`0x9F80_0000`) between vertical blank edges (`I_STAT` bit 0).
+- **GTE (`COP2`):** transforms 16 3D triangles per field via `RTPT`, `NCLIP`,
+  `AVSZ3` and `NCDT` with per-field `TRX` oscillation (`-16..+15`), writing
+  screen coordinates directly into a Main RAM `DMA` channel 2 linked list.
+- **GPU rasterizer and blending:** 320 × 240 progressive NTSC scanout (263
+  lines/field) with dithering enabled. Each field executes a 19-node `DMA`
+  channel 2 linked list clearing VRAM (`GP0(02h)`), drawing eight opaque
+  Gouraud-shaded triangles (`GP0(30h)`), eight overlapping textured
+  Gouraud-modulated semi-transparent triangles (`GP0(36h)`, 4-bit `CLUT`,
+  50/50 average blend), and two 16 × 16 raw textured sprites (opaque `GP0(7Dh)`
+  and semi-transparent `GP0(7Fh)`).
+- **SPU audio and reverb:** plays a looping 16-byte PS-ADPCM square-wave
+  block across four stereo-panned voices routed through the 39-tap reverb
+  filter with sustained ADSR envelopes and per-field pitch modulation on voice
+  0, resampled from 44.1 kHz to 48 kHz stereo PCM.
+
+```sh
+taskset -c 3 target/release/top-bench psx --warmup 120 --fields 600 --json psx.json
+taskset -c 3 target/release/top-bench psx --warmup 120 --fields 600 --compare psx.json --json psx-repeat.json
+```
+
+Each Exact row measures one pass through `PsxSession` with 320 × 240 software
+video, 48 kHz stereo PCM (~802 frames/field) and canonical `VID2`/`AUD1`
+digests. Each progressive NTSC field spans 263 lines, or 8,845,636,800 ticks
+at 529,200,000,000 Hz (nominal 16.715 ms/field, 59.826 Hz; 600 fields =
+~5,307,382,080,000 ticks or 10.029 emulated seconds). Field cuts land at the
+end of the instruction or DMA stop part that crosses the field boundary, so
+`instructions_per_second` normalizes by actual elapsed ticks. The report
+records the synthetic firmware SHA-1 in both `sha1` and `firmware_sha1`,
+counts elapsed ticks as work and hashes the machine at the last measured cut,
+outside the timed interval.
+
+Divide the nominal field budget (16.715 ms) by `plain_ms_per_field` for the
+multiple of real time. Divide the row's `host_instructions` by `fields` for
+instructions per field. `--wall-only` skips the hardware counters that
+`--compare` needs.
+
 ## Neo Geo Pocket
 
 `top-bench ngpc` and `top-bench ngp` run the synthetic Pocket fixture on the Color and monochrome boards (ADR-0019). They go through `NgpSession::run_frame` with video and PCM delivery, as the desktop does, and use the same protocol, report layout, `--json`, `--compare` and `--threshold` as the Mega Drive rows. Two things differ. Each pass boots a fresh machine and warms it up, instead of restoring a saved slot, so the plain, instruction-counted and timed passes cover the same interval. The field is the Pocket's: the cut at each entry into line 152, 199 lines of 1,030 ticks at the 12.288 MHz board grid. The report's `vdp_columns` is `0` and `firmware_sha1` is the SHA-1 of the synthetic BIOS image.
