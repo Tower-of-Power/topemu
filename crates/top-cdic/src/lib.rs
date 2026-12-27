@@ -184,15 +184,18 @@
 //!     bit is invented in `DBUF`, `XBUF` or `DSEL` (`choice`, [U-4649],
 //!     [U-4678], [U-4685]). When the drive reports an unreadable/missing
 //!     sector or a lid-open / disc-absent condition via [`Cdic::abort_read`],
-//!     the active drive command stops and `DBUF` bit 14 clears without
+//!     an active drive command stops and `DBUF` bit 14 clears without
 //!     flipping `DBUF` bit 0, writing chip RAM, raising `XBUF`, or disturbing
-//!     pending `XBUF`/`ABUF` flags or an independent memory sound map. If
-//!     disc-sourced audio (`!map_playing && audio_periods != 0`) occupied the
-//!     audio timer, that timer clears so `AUDCTL` reports finished and the
-//!     board can mute disc playback cleanly. Unsynced audio frames delivered
-//!     during a data command via [`Cdic::deliver_unsynced`] land in the data
-//!     buffer without Mode 2 subheader interpretation or `ADPCM_BUFFER`
-//!     splitting.
+//!     pending `XBUF`/`ABUF` flags or an independent memory sound map. When
+//!     the drive is already idle (for example after a reset-mode completion,
+//!     quirk 15), `DBUF` bit 14 is left alone. On [`SectorError::NoDisc`], a
+//!     disc-sourced audio timer (`!map_playing && audio_periods != 0`) also
+//!     clears immediately so `AUDCTL` reports finished; on
+//!     [`SectorError::Unreadable`], the timer finishes its normal countdown
+//!     (preserving quirk 17's busy window at end of disc). Unsynced audio
+//!     frames delivered during a data command via [`Cdic::deliver_unsynced`]
+//!     land in the data buffer without Mode 2 subheader interpretation or
+//!     `ADPCM_BUFFER` splitting.
 //!
 //! ## Known unknowns
 //!
@@ -926,21 +929,27 @@ impl Cdic {
     /// Aborts an active drive read or seek due to a missing/unreadable sector
     /// or an open tray / absent disc (quirk 19, [U-4649]).
     ///
-    /// Clears [`DBUF_READING`] and stops further requests without flipping
-    /// [`DBUF_BUFFER`], modifying chip RAM, raising [`Register::ExtraBuffer`],
-    /// or disturbing pending interrupts or an active memory sound map.
-    /// Returns `true` if disc-sourced audio (CD-DA or direct ADPCM, not a
-    /// memory sound map) occupied the audio timer, clearing that timer so the
-    /// board can mute disc playback cleanly.
+    /// When a read is active, clears [`DBUF_READING`] and stops further
+    /// requests without flipping [`DBUF_BUFFER`], modifying chip RAM, raising
+    /// [`Register::ExtraBuffer`], or disturbing pending interrupts or an
+    /// active memory sound map. When the drive is already idle, `DBUF` is
+    /// left alone. On [`SectorError::NoDisc`], clears a disc-sourced audio
+    /// timer (`!map_playing && audio_periods != 0`); on
+    /// [`SectorError::Unreadable`], leaves that timer to finish its normal
+    /// countdown. Returns `true` when disc-sourced audio should be muted by
+    /// the board.
     pub fn abort_read(&mut self, error: SectorError) -> bool {
-        let _ = error;
+        let active = self.state.reading != 0;
         let disc_audio = !self.state.map_playing && self.state.audio_periods != 0;
-        self.state.stop_drive();
-        self.state.data_buffer &= !DBUF_READING;
-        if disc_audio {
+        if active {
+            self.state.stop_drive();
+            self.state.data_buffer &= !DBUF_READING;
+        }
+        let mute_disc = disc_audio && (active || error == SectorError::NoDisc);
+        if disc_audio && error == SectorError::NoDisc {
             self.state.audio_periods = 0;
         }
-        disc_audio
+        mute_disc
     }
 
     /// The sector that the next [`Self::tick`] asks for, so that the machine

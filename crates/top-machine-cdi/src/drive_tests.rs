@@ -1380,9 +1380,86 @@ fn form_one_ecc_repairs_correctable_damage_and_aborts_uncorrectable_or_sync_loss
         &recover_five,
         &mut Seen::default(),
     );
-    assert_eq!(board.cdic.peek(0x3ffe), DBUF_READING);
+    assert_eq!(board.cdic.peek(0x3ffe), DBUF_READING | DBUF_BUFFER);
     assert_eq!(board.cdic.peek(0x3ff6), FLAG);
-    assert_eq!(board.cdic.memory_word(DATA_BUFFER_0 + 2), 0x0502);
+    assert_eq!(board.cdic.memory_word(DATA_BUFFER_1 + 2), 0x0502);
+}
+
+#[test]
+fn subheader_copy_mismatch_unsealed_and_realtime_form_one_ecc() {
+    // 4 data frames:
+    //   +0: unsealed Form 1 (all-zero EDC/ECC 2072..2352) with sparse payload
+    //   +1: subheader copy 1 = Form 2, copy 2 = Form 1 (sealed, then burst-damaged)
+    //   +2: subheader copy 1 = Form 1, copy 2 = Form 2 (nonzero tail bytes)
+    //   +3: real-time Form 1 (submode 0x48), tested repairable then uncorrectable
+    let base = disc(0x5a, 4, 0);
+    let mut sectors: Vec<_> = base.sectors().into();
+
+    // +0: unsealed Form 1 with sparse label bytes and all-zero EDC/ECC.
+    let unsealed = &mut sectors[PROGRAM as usize].raw;
+    unsealed.fill(0);
+    unsealed[..12].copy_from_slice(&mode2::SYNC);
+    unsealed[12..16].copy_from_slice(&[0, 2, 0, mode2::MODE]);
+    unsealed[16..24].copy_from_slice(&[0, 0, 8, 0, 0, 0, 8, 0]);
+    unsealed[24..31].copy_from_slice(b"\x01CD-I \x01");
+
+    // +1: copy 1 says Form 2 (0x28), copy 2 says Form 1 (0x08); sealed then damaged.
+    let damaged_form1 = &mut sectors[(PROGRAM + 1) as usize].raw;
+    damaged_form1[16..20].copy_from_slice(&[1, 0, 0x28, 0]);
+    damaged_form1[20..24].copy_from_slice(&[1, 0, 0x08, 0]);
+    mode2::seal_form1(damaged_form1);
+    for byte in &mut damaged_form1[24..260] {
+        *byte ^= 0xaa;
+    }
+
+    // +2: copy 1 says Form 1 (0x08), copy 2 says Form 2 (0x24); nonzero tail bytes.
+    let tagged_form2 = &mut sectors[(PROGRAM + 2) as usize].raw;
+    tagged_form2[16..20].copy_from_slice(&[1, 0, 0x08, 0]);
+    tagged_form2[20..24].copy_from_slice(&[1, 0, 0x24, 0x11]);
+    tagged_form2[2072..2352].fill(0x55);
+
+    // +3: real-time Form 1 (submode 0x48) with a single-byte scratch.
+    let rt_clean = {
+        let mut raw = data_sector(PROGRAM + 3, 0x3c);
+        raw[16..24].copy_from_slice(&[1, 0, 0x48, 0, 1, 0, 0x48, 0]);
+        mode2::seal_form1(&mut raw);
+        raw
+    };
+    sectors[(PROGRAM + 3) as usize].raw = rt_clean;
+    sectors[(PROGRAM + 3) as usize].raw[120] ^= 0xff;
+
+    let media = pressed(base.tracks(), sectors.clone().into());
+    let drive = Drive::new(set(&[&media]));
+    let req = |offset| SectorRequest {
+        kind: ReadKind::Mode2,
+        frame: PROGRAM + offset,
+    };
+
+    // Unsealed Form 1 keeps its sparse payload untouched.
+    let got_unsealed = drive.read(req(0)).unwrap().into_sector().unwrap();
+    assert_eq!(&got_unsealed.sector().raw[24..31], b"\x01CD-I \x01");
+
+    // Copy 2 = Form 1 with uncorrectable damage is rejected as Unreadable.
+    assert!(matches!(drive.read(req(1)).unwrap(), DriveRead::Unreadable));
+
+    // Copy 2 = Form 2 bypasses Form 1 ECC even with nonzero tail bytes.
+    let got_form2 = drive.read(req(2)).unwrap().into_sector().unwrap();
+    assert_eq!(got_form2.sector().raw[22], 0x24);
+
+    // Real-time Form 1 single-byte scratch is repaired in place.
+    let got_rt = drive.read(req(3)).unwrap().into_sector().unwrap();
+    assert_eq!(*got_rt.sector().raw, rt_clean);
+
+    // Real-time Form 1 with uncorrectable burst damage returns Unreadable.
+    for byte in &mut sectors[(PROGRAM + 3) as usize].raw[24..260] {
+        *byte ^= 0xaa;
+    }
+    let broken_rt = pressed(base.tracks(), sectors.into());
+    let broken_drive = Drive::new(set(&[&broken_rt]));
+    assert!(matches!(
+        broken_drive.read(req(3)).unwrap(),
+        DriveRead::Unreadable
+    ));
 }
 
 #[test]

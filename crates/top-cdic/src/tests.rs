@@ -1105,6 +1105,45 @@ fn abort_read_clears_reading_and_disc_audio_without_disturbing_xbuf_or_maps() {
     let next = chip.tick().audio.expect("RAM map continues after abort");
     assert_eq!(next.address, ADPCM_BUFFER_1 + 12);
     assert_eq!(chip.read(ABUF), FLAG);
+
+    // When the drive is already idle after a reset-mode read (quirk 15),
+    // abort_read preserves DBUF_READING. After STOP during CD-DA, NoDisc
+    // still clears the remaining disc audio timer.
+    let mut chip = Cdic::new();
+    run(&mut chip, command::RESET_MODE_1, 0x0002_0000);
+    assert!(first_request(&mut chip).is_some());
+    deliver(&mut chip, &mode_2(1, 0, DATA, 0));
+    assert_eq!(chip.reading_kind(), None);
+    assert_eq!(chip.peek(DBUF), DBUF_READING | DBUF_BUFFER);
+    assert!(!chip.abort_read(SectorError::NoDisc));
+    assert_eq!(chip.peek(DBUF), DBUF_READING | DBUF_BUFFER);
+
+    let mut chip = Cdic::new();
+    run(&mut chip, command::PLAY_CDDA, 0x0002_0000);
+    assert!(first_request(&mut chip).is_some());
+    assert_eq!(deliver(&mut chip, &mode_2(1, 0, DATA, 0)), Playback::Cdda);
+    // Unreadable at end of disc stops the read but preserves quirk 17's
+    // remaining busy countdown (tick decrements 2 -> 1, then 1 -> 0).
+    assert!(chip.tick().request.is_some());
+    assert!(chip.abort_read(SectorError::Unreadable));
+    assert_eq!(chip.peek(DBUF), DBUF_BUFFER);
+    put(&mut chip, AUDCTL, AUDCTL_PLAYING);
+    assert_eq!(chip.read(AUDCTL), 0);
+    assert_eq!(chip.tick().request, None);
+    put(&mut chip, AUDCTL, AUDCTL_PLAYING);
+    assert_eq!(chip.read(AUDCTL), AUDCTL_FINISHED);
+
+    // After STOP while CD-DA is draining, NoDisc immediately clears the timer.
+    let mut chip = Cdic::new();
+    run(&mut chip, command::PLAY_CDDA, 0x0002_0000);
+    assert!(first_request(&mut chip).is_some());
+    assert_eq!(deliver(&mut chip, &mode_2(1, 0, DATA, 0)), Playback::Cdda);
+    run(&mut chip, command::STOP, 0);
+    assert_eq!(chip.reading_kind(), None);
+    assert!(chip.abort_read(SectorError::NoDisc));
+    assert_eq!(chip.peek(DBUF), DBUF_READING);
+    put(&mut chip, AUDCTL, AUDCTL_PLAYING);
+    assert_eq!(chip.read(AUDCTL), AUDCTL_FINISHED);
 }
 
 #[test]

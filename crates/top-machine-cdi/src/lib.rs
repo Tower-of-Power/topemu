@@ -229,20 +229,24 @@
 //!     §2.5 and figure II.3, \[6]). The same packet supplies emphasis
 //!     and the buffer words, independently of P and R–W.
 //! 27. **Error paths.** On data reads, data-track sectors without CD-ROM
-//!     sync, Mode 2 Form 1 sectors (second subheader copy, U-4696) whose
-//!     P/Q ECC repair (`top_disc::mode2::correct_form1`) fails, missing
-//!     frames outside `CdMedia::contains_frame` (past lead-out or inside a
-//!     density-map gap), and reads with no loaded disc abort the active CDIC
-//!     read via `Cdic::abort_read` without writing corrupt bytes, flipping
-//!     `DBUF` bit 0, or raising `XBUF`. Correctable Form 1 sectors are
-//!     repaired in place (`official` \[4] §4.7). Aborts mute active
-//!     disc-sourced audio cleanly while leaving pending `XBUF`, chip RAM,
-//!     DMA and RAM sound maps untouched (`choice`, U-4649). Mode 1 sectors
-//!     during `READ_MODE_2` and unsynced audio frames during data commands
-//!     land in `DATA_BUFFER` without Mode 2 subheader parsing or
-//!     `ADPCM_BUFFER` splitting. `PLAY_CDDA` on a data track delivers Q and
-//!     `XBUF` while muting audio output (`official` Red Book / \[4] §2.5;
-//!     CDIC register detail U-4649).
+//!     sync, Mode 2 Form 1 sectors (second subheader copy, U-4696) with a
+//!     recorded EDC/ECC field (`2072..2352` nonzero, format `official`
+//!     \[4] §4.7) whose P/Q ECC repair (`top_disc::mode2::correct_form1`)
+//!     fails, missing frames outside `CdMedia::contains_frame` (past
+//!     lead-out or inside a density-map gap), and reads with no loaded disc
+//!     abort an active CDIC read via `Cdic::abort_read` without writing
+//!     corrupt bytes, flipping `DBUF` bit 0, or raising `XBUF` (`choice`,
+//!     U-4649). Correctable sealed Form 1 sectors (including real-time Form
+//!     1) are repaired in place; Form 1 sectors with an all-zero EDC/ECC
+//!     field bypass P/Q repair so stripped-ECC images are not zeroed out.
+//!     Aborts mute active disc-sourced audio while leaving pending `XBUF`,
+//!     chip RAM, DMA and RAM sound maps untouched (`choice`, U-4649). Mode 1
+//!     sectors during `READ_MODE_2` and unsynced audio frames during data
+//!     commands land in `DATA_BUFFER` without Mode 2 subheader parsing or
+//!     `ADPCM_BUFFER` splitting. `PLAY_CDDA` on a data track (`CdTrack::data`;
+//!     track type `official` \[4] §2.5) still runs `Cdic::deliver` (delivering
+//!     Q and `XBUF`, dropping any RAM map and pacing `AUDCTL`'s busy timer)
+//!     while muting the audio output path (`choice`, U-4649).
 //!
 //! ## Known unknowns
 //!

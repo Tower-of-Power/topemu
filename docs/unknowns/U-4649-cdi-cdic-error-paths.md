@@ -70,20 +70,29 @@ in `DBUF`, `XBUF` or `DSEL`. See also [U-4640](U-4640-cdi-cdic-register-bits.md)
 No undocumented status or error bit is invented:
 
 - **Unreadable and missing sectors:** On data reads, data-track sectors missing
-  the 12-byte CD-ROM sync pattern, Mode 2 Form 1 sectors (classified by the
-  second subheader copy, [U-4696](U-4696-cdi-subheader-copies.md)) whose P/Q
-  ECC repair (`top_disc::mode2::correct_form1`) fails, frames outside
+  the 12-byte CD-ROM sync pattern, sealed Mode 2 Form 1 sectors (classified by
+  the second subheader copy, [U-4696](U-4696-cdi-subheader-copies.md), with a
+  nonzero EDC/ECC field in bytes `2072..2352`) whose P/Q ECC repair
+  (`top_disc::mode2::correct_form1`) fails, frames outside
   `CdMedia::contains_frame` (past lead-out or inside a density-map gap), and
-  reads with no disc loaded abort the active CDIC read via
-  `Cdic::abort_read`. Correctable Form 1 sectors are repaired in place and
-  delivered. Form 2 sectors are delivered without requiring optional EDC.
-  Aborting clears `DBUF` bit 14 (`DBUF_READING`) and stops further sector
-  requests without flipping `DBUF` bit 0, writing chip RAM, raising `XBUF`, or
-  disturbing pending `XBUF`/`ABUF` flags, active RAM DMA or independent RAM
-  sound maps. If disc-sourced audio occupied the audio timer (`!map_playing &&
-  audio_periods != 0`) or CD-DA was playing, the audio timer clears and the
-  sound path skips remaining unplayed disc samples so the resampler drains
-  smoothly to silence.
+  reads with no disc loaded abort an active CDIC read via `Cdic::abort_read`.
+  Real-time Form 1 sectors (`submode & 0x40`) follow the same sealed-ECC rule,
+  and Form 1 sectors whose entire EDC/ECC field (`2072..2352`) is all zero
+  bypass P/Q repair so stripped-ECC or unsealed images are not zeroed out by
+  empty parity columns. Correctable sealed Form 1 sectors are repaired in place
+  and delivered; Form 2 sectors are delivered without requiring optional EDC.
+  Aborting an active read clears `DBUF` bit 14 (`DBUF_READING`) and stops
+  further sector requests without flipping `DBUF` bit 0, writing chip RAM,
+  raising `XBUF`, or disturbing pending `XBUF`/`ABUF` flags, active RAM DMA or
+  independent RAM sound maps (a driver polling only `XBUF` instead of
+  `DBUF_READING` would wait until its own timeout). When the drive is already
+  idle (for example after a reset-mode completion), `DBUF` bit 14 is left
+  alone. On `SectorError::NoDisc`, a disc-sourced audio timer (`!map_playing &&
+  audio_periods != 0`) clears immediately; on `SectorError::Unreadable`, it
+  finishes its normal countdown (preserving quirk 17's busy window at end of
+  disc). When disc playback is muted, the sound path stops feeding remaining
+  unplayed samples of the current sector while leaving converter and resampler
+  history intact to drain to silence.
 - **Mode and coding mismatches:** Mode 1 sectors (`mode == 1`) delivered during
   `READ_MODE_2` never trigger Mode 2 filtering, `ADPCM_BUFFER` splitting,
   `DBUF_AUDIO` or ADPCM playback; they land intact in `DATA_BUFFER` and advance
@@ -93,8 +102,9 @@ No undocumented status or error bit is invented:
   illegal `AUDIO` submode bit never route to ADPCM. Form 2 audio sectors with
   unsupported coding bytes cancel any sound map, pace the timer when defined,
   and emit no ADPCM so prior sound drains cleanly. `PLAY_CDDA` on a data track
-  still delivers Q and `XBUF` so software does not wedge, while muting CD-DA
-  audio output cleanly.
+  (`CdTrack::data`) still runs `Cdic::deliver` (delivering Q and `XBUF`,
+  dropping any RAM map and pacing `AUDCTL`'s two-period busy timer) while
+  muting the CD-DA audio output path so raw data bytes are never played.
 - **Lid open / disc removal:** Opening the tray or removing/swapping the disc
   via `Board::set_tray` immediately invokes `Cdic::abort_read(NoDisc)` and
   mutes disc-sourced audio while preserving pending `XBUF`, chip RAM, active

@@ -170,9 +170,9 @@ impl Sound {
         self.state.emphasis = sector.cdda_emphasis();
     }
 
-    /// Mutes the remaining unplayed samples of the current sector while keeping
-    /// the converter and resampler history intact so the output drains cleanly
-    /// to silence without a click (note 27).
+    /// Stops feeding the remaining unplayed samples of the current sector
+    /// (`choice`, note 27, U-4649), leaving the converter and resampler
+    /// history intact so the tail drains to silence.
     pub(crate) const fn stop_playback(&mut self) {
         self.state.played = self.state.frames;
     }

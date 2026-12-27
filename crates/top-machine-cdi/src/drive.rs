@@ -55,7 +55,7 @@ pub(crate) struct Loaded {
     /// True when the frame carries CD-ROM data (data track, lead-in, or
     /// recovered CD-i Ready pregap); false for raw audio samples.
     pub(crate) synced: bool,
-    /// True when the requested frame lies in a data track (Q CONTROL bit 2).
+    /// True when the requested frame lies in a data track (`CdTrack::data`).
     pub(crate) data_track: bool,
 }
 
@@ -179,8 +179,16 @@ impl Drive {
             if frame.raw[..mode2::SYNC_BYTES] != mode2::SYNC {
                 return Ok(DriveRead::Unreadable);
             }
+            // Repair and verify Mode 2 Form 1 sectors (second subheader copy,
+            // U-4696) when an EDC/ECC field is present. Sectors with all-zero
+            // EDC/ECC bytes bypass P/Q repair so stripped-ECC or unsealed
+            // fixtures are not zeroed out by empty parity columns (U-4649).
+            let has_ecc = frame.raw[mode2::FORM1_EDC_OFFSET..]
+                .iter()
+                .any(|&byte| byte != 0);
             if frame.raw[mode2::HEADER_OFFSET + 3] == mode2::MODE
                 && frame.raw[mode2::SUBHEADER_COPY_OFFSET + 2] & mode2::SUBMODE_FORM2 == 0
+                && has_ecc
                 && mode2::correct_form1(&mut frame.raw) == mode2::Repair::Failed
             {
                 return Ok(DriveRead::Unreadable);
