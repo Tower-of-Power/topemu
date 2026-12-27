@@ -13,7 +13,8 @@
 //! | `durable` `nvram` | initial Bank-1 / `LNX2` persistent RAM bytes when supplied at boot |
 //! | `boot` `model` | 1 byte: `0` Lynx I, `1` Lynx II |
 //! | `boot` `format` | 1 byte: `0` `lnx`, `1` `lnx2`, `2` `lyx`, `3` `bll` |
-//! | `boot` `stock_boot` | 1 byte: `0` synthetic or BLL, `1` verified stock boot ROM |
+//! | `boot` `stock_boot` | 1 byte: `0` synthetic, BLL, or HLE, `1` verified stock boot ROM |
+//! | `boot` `hle_boot` | optional 1 byte: `1` when optional clean-room HLE boot is active |
 //! | `boot` `bll_direct_load` | 1 byte: `0` strict, `1` `HACK-0029` enabled |
 //! | `boot` `eeprom` | 1 byte: `0` none, otherwise `chip.lnx_code() \| org.lnx_code()` |
 //! | `boot` `nvram_blank_fill` | 1 byte: `$00` legacy or `$FF` `LNX2` |
@@ -70,6 +71,8 @@ pub const LYNX_FOLLOW_FLIP_KEY: &str = "lynx.lcd.follow_flip";
 pub const LYNX_BACKLIGHT_KEY: &str = "lynx.lcd.backlight";
 /// BLL `.o` (`BS93`) direct DRAM load toggle (`HACK-0029`, refused under claims) (`on`, `off`).
 pub const LYNX_BLL_DIRECT_LOAD_KEY: &str = "lynx.bll_direct_load";
+/// Optional clean-room HLE boot alternative for users without `lynx-boot` (`off`, `on`).
+pub const LYNX_HLE_BOOT_KEY: &str = top_session::LYNX_HLE_BOOT_KEY;
 /// Per-game explicit geometry override stored after resolving `AmbiguousRawGeometry`.
 pub const LYNX_GEOMETRY_KEY: &str = "lynx.geometry";
 
@@ -194,6 +197,7 @@ fn hex_sha1(bytes: &[u8]) -> String {
 pub struct LynxLaunchParams {
     pub model: LynxModel,
     pub bll_direct_load: bool,
+    pub hle_boot: bool,
     pub boot_bytes: Option<[u8; 512]>,
     pub geometry: Option<Geometry>,
     pub presentation: LynxPresentation,
@@ -246,6 +250,7 @@ pub fn boot_session(
     let config = LynxConfig {
         model: params.model,
         bll_direct_load: params.bll_direct_load,
+        hle_boot: params.hle_boot,
         ..LynxConfig::default()
     };
     let mut session = LynxSession::boot(&resolved, config, boot, initial, None, NonZeroU64::MIN)
@@ -333,6 +338,7 @@ pub fn boot_link_session(
                 config: LynxConfig {
                     model: launch.params.model,
                     bll_direct_load: launch.params.bll_direct_load,
+                    hle_boot: launch.params.hle_boot,
                     ..LynxConfig::default()
                 },
                 boot,
@@ -362,6 +368,7 @@ pub const NVRAM: &str = "nvram";
 pub const MODEL: &str = "model";
 pub const FORMAT: &str = "format";
 pub const STOCK_BOOT: &str = "stock_boot";
+pub const HLE_BOOT: &str = "hle_boot";
 pub const BLL_DIRECT_LOAD: &str = "bll_direct_load";
 pub const EEPROM_CODE: &str = "eeprom";
 pub const NVRAM_BLANK_FILL: &str = "nvram_blank_fill";
@@ -478,6 +485,9 @@ pub(crate) fn console_row(data: &LynxManifestData, ports: Vec<u32>, anchor: Opti
         ),
         (SEED.into(), data.config.seed.to_be_bytes().to_vec()),
     ];
+    if data.hle_boot {
+        boot.push((HLE_BOOT.into(), vec![1]));
+    }
     if let Some((load_addr, payload_len)) = data.bll_load {
         let mut bll = Vec::with_capacity(4);
         bll.extend_from_slice(&load_addr.to_be_bytes());
@@ -663,6 +673,11 @@ fn parse_console_recipe<'a>(
         Some(1) => true,
         _ => return Err(ReplayLaunchError::Unsupported),
     };
+    let hle_boot = match boot_byte(console, HLE_BOOT) {
+        None | Some(0) => false,
+        Some(1) => true,
+        _ => return Err(ReplayLaunchError::Unsupported),
+    };
     let bll_direct_load = match boot_byte(console, BLL_DIRECT_LOAD) {
         Some(0) => false,
         Some(1) => true,
@@ -719,6 +734,7 @@ fn parse_console_recipe<'a>(
             model,
             seed,
             bll_direct_load,
+            hle_boot,
         },
         boot,
         eeprom_save,
@@ -932,6 +948,13 @@ pub fn bll_direct_load_enabled(choice: Option<&str>) -> bool {
     choice != Some("off")
 }
 
+/// Whether the optional clean-room HLE boot alternative (`lynx.hle_boot`) is
+/// explicitly enabled by the user. Defaults to `false`.
+#[must_use]
+pub fn hle_boot_enabled(choice: Option<&str>) -> bool {
+    choice == Some("on")
+}
+
 /// Resolve desktop presentation options for a Lynx session.
 #[must_use]
 pub fn resolve_presentation<'a>(
@@ -1130,6 +1153,16 @@ pub fn lynx_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
             enhancement: Some(EnhancementClass::MachineAltering),
         },
         OptionDef {
+            key: LYNX_HLE_BOOT_KEY.into(),
+            label: "HLE boot".into(),
+            description: "Boot cartridges without a stock 512-byte Atari Lynx boot ROM by initializing Mikey and loading the cartridge directory entry directly. Off by default. Known limits: skips the boot ROM screen and RSA loader, so titles with custom boot loaders may require the stock boot ROM. Refused under Hardcore, Ranked and Verify.".into(),
+            category: Some("general".into()),
+            values: vec![val("off", "Off"), val("on", "On")],
+            default: "off".into(),
+            takes_effect_on_load: true,
+            enhancement: Some(EnhancementClass::MachineAltering),
+        },
+        OptionDef {
             key: LYNX_ROTATION_KEY.into(),
             label: "Display rotation".into(),
             description: "Auto follows the cartridge header or catalogue orientation.".into(),
@@ -1283,6 +1316,7 @@ mod tests {
             [
                 LYNX_MODEL_KEY,
                 LYNX_BLL_DIRECT_LOAD_KEY,
+                LYNX_HLE_BOOT_KEY,
                 LYNX_ROTATION_KEY,
                 LYNX_GHOSTING_KEY,
                 LYNX_DAC_PROFILE_KEY,
@@ -1290,6 +1324,14 @@ mod tests {
                 LYNX_BACKLIGHT_KEY,
             ]
         );
+        let hle = rows
+            .iter()
+            .find(|row| row.key == LYNX_HLE_BOOT_KEY)
+            .expect("lynx.hle_boot is present");
+        assert_eq!(hle.default, "off");
+        assert!(hle.takes_effect_on_load);
+        assert_eq!(hle.enhancement, Some(EnhancementClass::MachineAltering));
+        assert!(!hle.allowed_in_integrity_mode());
     }
 
     fn bll_image() -> Vec<u8> {
@@ -1306,6 +1348,7 @@ mod tests {
         let params = LynxLaunchParams {
             model: LynxModel::LynxI,
             bll_direct_load: true,
+            hle_boot: false,
             boot_bytes: None,
             geometry: None,
             presentation: LynxPresentation::default(),
@@ -1400,5 +1443,77 @@ mod tests {
         let encoded = encode_geometry_boot(geometry, [0, 1024, 0, 0]);
         assert_eq!(encoded.len(), 36);
         assert_eq!(decode_geometry_boot(&encoded), Some(geometry));
+    }
+
+    fn cc65_hle_lnx() -> Vec<u8> {
+        let code = [0xa9u8, 0x42, 0x85, 0x80, 0x80, 0xfe];
+        let mut header = [0u8; 64];
+        header[0..4].copy_from_slice(b"LYNX");
+        header[4..6].copy_from_slice(&1024u16.to_le_bytes());
+        header[8..10].copy_from_slice(&1u16.to_le_bytes());
+        let mut bank0 = vec![0u8; 1024];
+        bank0[0] = 0xff;
+        bank0[0x00cb] = 0;
+        bank0[0x00cc..0x00ce].copy_from_slice(&0x00d3u16.to_le_bytes());
+        bank0[0x00ce] = 0x88;
+        bank0[0x00cf..0x00d1].copy_from_slice(&0x0200u16.to_le_bytes());
+        let len = u16::try_from(code.len()).unwrap();
+        bank0[0x00d1..0x00d3].copy_from_slice(&len.to_le_bytes());
+        bank0[0x00d3..0x00d3 + code.len()].copy_from_slice(&code);
+        let mut image = header.to_vec();
+        image.extend_from_slice(&bank0);
+        image
+    }
+
+    #[test]
+    fn manifest_roundtrips_hle_boot_and_refuses_mismatch() {
+        let image = cc65_hle_lnx();
+        assert!(!hle_boot_enabled(None));
+        assert!(!hle_boot_enabled(Some("off")));
+        assert!(hle_boot_enabled(Some("on")));
+
+        let params = LynxLaunchParams {
+            model: LynxModel::LynxII,
+            bll_direct_load: true,
+            hle_boot: true,
+            boot_bytes: None,
+            geometry: None,
+            presentation: LynxPresentation::default(),
+        };
+        let mut session = boot_session(&params, &image, LynxInitialSaves::default()).unwrap();
+        let row = movie::seat_manifest(&mut session, "lynx", &[]).unwrap();
+        let console = &row.consoles[0];
+        assert!(console.firmware.is_empty());
+        assert_eq!(boot_byte(console, STOCK_BOOT), Some(0));
+        assert_eq!(boot_byte(console, HLE_BOOT), Some(1));
+
+        let rebuilt = from_manifest(
+            &row,
+            LynxMedia {
+                cartridge: &image,
+                boot: None,
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(rebuilt.manifest_data(), session.manifest_data());
+        assert!(rebuilt.manifest_data().hle_boot);
+
+        // Clearing the HLE_BOOT flag without firmware must fail to launch.
+        let mut no_hle_row = row;
+        no_hle_row.consoles[0]
+            .boot
+            .retain(|(key, _)| key != HLE_BOOT);
+        assert!(matches!(
+            from_manifest(
+                &no_hle_row,
+                LynxMedia {
+                    cartridge: &image,
+                    boot: None,
+                },
+                None,
+            ),
+            Err(ReplayLaunchError::Launch(LynxLaunchError::Machine(_)))
+        ));
     }
 }

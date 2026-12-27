@@ -11,10 +11,10 @@
 //! given to the bus: these levels have no bus cycle model (ADR-0072 §2.5).
 
 use super::decode::{Added, lookup_arm};
-use super::{bits, mul, psr, sat};
-use crate::bus::{Bus, Kind, Size};
+use super::{bits, mul, psr, sat, simd};
+use crate::bus::{Bus, Kind};
 use crate::coprocessor::CoprocessorCall;
-use crate::cpu::{ArmCore, BIT_T, Mode};
+use crate::cpu::{ArmCore, BIT_F, BIT_I, BIT_T, Mode};
 use crate::level::{Arch, Level};
 
 /// The register whose number sits at bit `at`.
@@ -57,8 +57,49 @@ impl<L: Level> ArmCore<L> {
             Added::MulHalf => self.mul_half(bus, op),
             Added::Double if op & (1 << 12) == 0 => self.double(bus, op),
             Added::CoprocessorPair => self.coprocessor_pair(bus, op),
-            // What is left is a reserved field, or an `ARMv6` instruction: step 5 of ADR-0072
-            // brings those.
+            Added::Umaal => {
+                let (rd_hi, rd_lo) = (field(op, 16), field(op, 12));
+                let (rm, rs) = (self.state.r[field(op, 0)], self.state.r[field(op, 8)]);
+                let (lo, hi) = bits::umaal(rm, rs, self.state.r[rd_lo], self.state.r[rd_hi]);
+                self.advance(bus, Kind::S);
+                self.write_pc_or_reg(bus, rd_lo, lo);
+                self.write_pc_or_reg(bus, rd_hi, hi);
+            }
+            Added::Reverse => self.reverse_op(bus, op),
+            Added::SaturateHalves if op & 0x0FB0_0FF0 == 0x06A0_0F30 => {
+                let sat_imm = (op >> 16) & 0xF;
+                let rm = self.state.r[field(op, 0)];
+                let (value, q) = if op & (1 << 22) != 0 {
+                    sat::usat16(rm, sat_imm)
+                } else {
+                    sat::ssat16(rm, sat_imm)
+                };
+                self.advance(bus, Kind::S);
+                self.saturated(q);
+                self.write_pc_or_reg(bus, field(op, 12), value);
+            }
+            Added::Select if op & 0x0FF0_0FF0 == 0x0680_0FB0 => {
+                let (rn, rm) = (self.state.r[field(op, 16)], self.state.r[field(op, 0)]);
+                let value = bits::sel(psr::ge(self.state.cpsr), rn, rm);
+                self.advance(bus, Kind::S);
+                self.write_pc_or_reg(bus, field(op, 12), value);
+            }
+            Added::Extend if op & 0x0000_0300 == 0 => self.extend_op(bus, op),
+            Added::Pack => self.pack_op(bus, op),
+            Added::Saturate => self.saturate_op(bus, op),
+            Added::Parallel => self.parallel_op(bus, op),
+            Added::MulDual => self.mul_dual(bus, op),
+            Added::MulHigh => self.mul_high(bus, op),
+            Added::Differences => {
+                let (rd, ra) = (field(op, 16), field(op, 12));
+                let (rm, rs) = (self.state.r[field(op, 0)], self.state.r[field(op, 8)]);
+                let acc = if ra == 15 { 0 } else { self.state.r[ra] };
+                let value = bits::usada8(rm, rs, acc);
+                self.advance(bus, Kind::S);
+                self.write_pc_or_reg(bus, rd, value);
+            }
+            // What is left is a reserved field, `Added::Exclusive` (step 6 of ADR-0072), or
+            // `Added::CoprocessorMemory` (undefined per ADR-0072 §3 C3).
             _ => self.undefined(bus),
         }
     }
@@ -78,6 +119,12 @@ impl<L: Level> ArmCore<L> {
             Some(Added::Preload) => self.advance(bus, Kind::S),
             Some(Added::Coprocessor) => self.arm_coprocessor(bus, op),
             Some(Added::CoprocessorPair) => self.coprocessor_pair(bus, op),
+            Some(Added::Endian) => {
+                self.advance(bus, Kind::S);
+                self.set_flag(psr::E, op & (1 << 9) != 0);
+            }
+            Some(Added::ProcessorState) => self.processor_state(bus, op),
+            Some(Added::ReturnState) => self.return_state(bus, op),
             _ => self.undefined(bus),
         }
     }
@@ -95,6 +142,188 @@ impl<L: Level> ArmCore<L> {
     fn saturated(&mut self, q: bool) {
         if q {
             self.state.cpsr |= psr::Q;
+        }
+    }
+
+    /// Byte reversal (`REV`, `REV16`, `REVSH`).
+    fn reverse_op<B: Bus>(&mut self, bus: &mut B, op: u32) {
+        let rm = self.state.r[field(op, 0)];
+        let value = match op & 0x0FFF_0FF0 {
+            0x06BF_0F30 => bits::rev(rm),
+            0x06BF_0FB0 => bits::rev16(rm),
+            0x06FF_0FB0 => bits::revsh(rm),
+            _ => {
+                self.undefined(bus);
+                return;
+            }
+        };
+        self.advance(bus, Kind::S);
+        self.write_pc_or_reg(bus, field(op, 12), value);
+    }
+
+    /// Halfword packing (`PKHBT`, `PKHTB`).
+    fn pack_op<B: Bus>(&mut self, bus: &mut B, op: u32) {
+        let (rn, rm) = (self.state.r[field(op, 16)], self.state.r[field(op, 0)]);
+        let imm = (op >> 7) & 0x1F;
+        let value = if op & (1 << 6) != 0 {
+            bits::pkhtb(rn, rm, imm)
+        } else {
+            bits::pkhbt(rn, rm, imm)
+        };
+        self.advance(bus, Kind::S);
+        self.write_pc_or_reg(bus, field(op, 12), value);
+    }
+
+    /// Word saturation (`SSAT`, `USAT`).
+    fn saturate_op<B: Bus>(&mut self, bus: &mut B, op: u32) {
+        let sat_imm = (op >> 16) & 0x1F;
+        let shift_imm = (op >> 7) & 0x1F;
+        let asr = op & (1 << 6) != 0;
+        let operand = sat::sat_operand(self.state.r[field(op, 0)], asr, shift_imm);
+        let (value, q) = if op & (1 << 22) != 0 {
+            sat::usat(operand, sat_imm)
+        } else {
+            sat::ssat(operand, sat_imm)
+        };
+        self.advance(bus, Kind::S);
+        self.saturated(q);
+        self.write_pc_or_reg(bus, field(op, 12), value);
+    }
+
+    /// Sign and zero extension with optional byte rotation and accumulate.
+    fn extend_op<B: Bus>(&mut self, bus: &mut B, op: u32) {
+        let Some(kind) = bits::Extend::from_bits(op >> 20) else {
+            self.undefined(bus);
+            return;
+        };
+        let rn = field(op, 16);
+        let acc = (rn != 15).then_some(self.state.r[rn]);
+        let rot = (op >> 10) & 3;
+        let value = bits::extend(kind, self.state.r[field(op, 0)], rot, acc);
+        self.advance(bus, Kind::S);
+        self.write_pc_or_reg(bus, field(op, 12), value);
+    }
+
+    /// The 36 parallel additions and subtractions.
+    fn parallel_op<B: Bus>(&mut self, bus: &mut B, op: u32) {
+        let (Some(prefix), Some(kind)) = (
+            simd::Prefix::from_bits(op >> 20),
+            simd::Op::from_bits(op >> 5),
+        ) else {
+            self.undefined(bus);
+            return;
+        };
+        let (value, ge) = simd::parallel(
+            prefix,
+            kind,
+            self.state.r[field(op, 16)],
+            self.state.r[field(op, 0)],
+        );
+        self.advance(bus, Kind::S);
+        if let Some(ge) = ge {
+            self.state.cpsr = psr::with_ge(self.state.cpsr, ge);
+        }
+        self.write_pc_or_reg(bus, field(op, 12), value);
+    }
+
+    /// Dual 16-bit multiplies (`SMUAD`, `SMLAD`, `SMUSD`, `SMLSD`, `SMLALD`, `SMLSLD`).
+    fn mul_dual<B: Bus>(&mut self, bus: &mut B, op: u32) {
+        let (rd, ra) = (field(op, 16), field(op, 12));
+        let (rm, rs) = (self.state.r[field(op, 0)], self.state.r[field(op, 8)]);
+        let long = op & (1 << 22) != 0;
+        let subtract = op & (1 << 6) != 0;
+        let swap = op & (1 << 5) != 0;
+        self.advance(bus, Kind::S);
+        if long {
+            let (lo, hi) =
+                mul::smlald(rm, rs, (self.state.r[ra], self.state.r[rd]), swap, subtract);
+            self.write_pc_or_reg(bus, ra, lo);
+            self.write_pc_or_reg(bus, rd, hi);
+        } else {
+            let acc = if ra == 15 { 0 } else { self.state.r[ra] };
+            let (value, q) = mul::smlad(rm, rs, acc, swap, subtract);
+            self.saturated(q);
+            self.write_pc_or_reg(bus, rd, value);
+        }
+    }
+
+    /// Most-significant-word multiplies (`SMMUL`, `SMMLA`, `SMMLS`).
+    fn mul_high<B: Bus>(&mut self, bus: &mut B, op: u32) {
+        let (rd, ra) = (field(op, 16), field(op, 12));
+        let (rm, rs) = (self.state.r[field(op, 0)], self.state.r[field(op, 8)]);
+        let subtract = op & (1 << 6) != 0;
+        let round = op & (1 << 5) != 0;
+        let acc = if !subtract && ra == 15 {
+            None
+        } else {
+            Some(self.state.r[ra])
+        };
+        let value = bits::smm(rm, rs, acc, subtract, round);
+        self.advance(bus, Kind::S);
+        self.write_pc_or_reg(bus, rd, value);
+    }
+
+    /// `CPS`: change interrupt masks and/or processor mode. Executes as a NOP in User mode.
+    fn processor_state<B: Bus>(&mut self, bus: &mut B, op: u32) {
+        self.advance(bus, Kind::S);
+        if self.mode() != Some(Mode::User) {
+            let masks = op & (psr::A | BIT_I | BIT_F);
+            match (op >> 18) & 3 {
+                2 => self.state.cpsr &= !masks,
+                3 => self.state.cpsr |= masks,
+                _ => {}
+            }
+            if op & (1 << 17) != 0 {
+                self.switch_mode(op & 0x1F);
+            }
+        }
+    }
+
+    /// `SRS` and `RFE`: save or restore return state (`LR` and `SPSR`) using a stack address.
+    fn return_state<B: Bus>(&mut self, bus: &mut B, op: u32) {
+        let pre = op & (1 << 24) != 0;
+        let up = op & (1 << 23) != 0;
+        let writeback = op & (1 << 21) != 0;
+        let load = op & (1 << 20) != 0;
+        let span = 8_u32;
+        let pair_addrs = |base: u32| match (up, pre) {
+            (true, false) => (base, base.wrapping_add(span)),
+            (true, true) => (base.wrapping_add(4), base.wrapping_add(span)),
+            (false, false) => (base.wrapping_sub(4), base.wrapping_sub(span)),
+            (false, true) => (base.wrapping_sub(span), base.wrapping_sub(span)),
+        };
+        if load {
+            // RFE
+            let rn = field(op, 16);
+            let base = self.state.r[rn];
+            self.advance(bus, Kind::S);
+            if self.mode() == Some(Mode::User) {
+                return;
+            }
+            let (addr, final_base) = pair_addrs(base);
+            let pc = self.read_word_data(bus, Kind::N, addr);
+            let new_cpsr = self.read_word_data(bus, Kind::S, addr.wrapping_add(4));
+            if writeback {
+                self.state.r[rn] = final_base;
+            }
+            self.set_cpsr(new_cpsr);
+            self.branch(bus, pc);
+        } else {
+            // SRS
+            self.advance(bus, Kind::N);
+            if self.mode() == Some(Mode::User) {
+                return;
+            }
+            if let (Some(target_mode), Some(spsr)) = (Mode::from_bits(op & 0x1F), self.spsr()) {
+                let base = self.reg_in(target_mode, 13);
+                let (addr, final_base) = pair_addrs(base);
+                let lr = self.state.r[14];
+                self.write_word_data(bus, Kind::N, addr, lr);
+                self.write_word_data(bus, Kind::S, addr.wrapping_add(4), spsr);
+                if writeback {
+                    self.set_reg_in(target_mode, 13, final_base);
+                }
+            }
         }
     }
 
@@ -142,8 +371,8 @@ impl<L: Level> ArmCore<L> {
         let next = addr.wrapping_add(4);
         if op & (1 << 5) == 0 {
             self.advance(bus, Kind::S);
-            let low = self.read(bus, Kind::N, addr, Size::Word, false);
-            let high = self.read(bus, Kind::S, next, Size::Word, false);
+            let low = self.read_word_data(bus, Kind::N, addr);
+            let high = self.read_word_data(bus, Kind::S, next);
             if writeback {
                 self.writeback(bus, rn, moved);
             }
@@ -152,8 +381,8 @@ impl<L: Level> ArmCore<L> {
         } else {
             let (low, high) = (self.state.r[rd], self.state.r[rd + 1]);
             self.advance(bus, Kind::N);
-            self.write(bus, Kind::N, addr, Size::Word, low, false);
-            self.write(bus, Kind::S, next, Size::Word, high, false);
+            self.write_word_data(bus, Kind::N, addr, low);
+            self.write_word_data(bus, Kind::S, next, high);
             if writeback {
                 self.writeback(bus, rn, moved);
             }

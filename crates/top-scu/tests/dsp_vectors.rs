@@ -178,7 +178,8 @@ fn alu_commands() {
             },
             |d| {
                 d.ac = 0x1234_FFFF_FFFF;
-                d.flags = control::EXECUTE | S | C;
+                // R-07 consensus (M5/Y3/F3): V latches until PPAF read.
+                d.flags = control::EXECUTE | S | C | V;
             },
         ),
         // AD2 adds all 48 bits.
@@ -773,7 +774,8 @@ fn jump_loop_and_end_commands() {
             154,
             "1110 0 000000000000000000000000000",
             |d| d.lop = 0,
-            nothing,
+            // R-07 consensus (M6/Y4/F4): BTM decrements 0 to FFFh without branching.
+            |d| d.lop = 0x0FFF,
         ),
         vector(155, "1110 1 000000000000000000000000000", nothing, |d| {
             d.repeat = true;

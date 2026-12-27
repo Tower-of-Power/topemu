@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Host session for one local GBA cable and its ordered seats (ADR-0034).
+//! Host session for one local GBA cable or wireless pair (ADR-0034).
 
 use alloc::vec::Vec;
 use core::num::NonZeroU64;
@@ -140,7 +140,7 @@ impl GbaLinkSession {
     /// or incompatible state layouts.
     pub fn from_config(config: GbaLinkConfig) -> Result<Self, GbaLinkSessionError> {
         let topology = config.topology;
-        if !(2..=MAX_SEATS).contains(&config.seats.len()) {
+        if !topology.accepts(config.seats.len()) {
             return Err(GbaLinkSessionError::Launch(GbaLinkError::Topology));
         }
         let mut clocks = Vec::new();

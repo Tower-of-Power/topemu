@@ -413,3 +413,68 @@ fn rewind_replaces_the_battery_image_and_keeps_saving_without_a_notice() {
         assert_eq!(battery[0], 1);
     });
 }
+
+#[test]
+fn rfu_session_movie_and_file_require_the_same_pair() {
+    on_large_stack(|| {
+        let wireless = || {
+            GbaLinkSession::launch(
+                NonZeroU64::MIN,
+                GbaLinkTopology::Wireless,
+                vec![boot(1), boot(2)],
+            )
+            .unwrap()
+        };
+        let mut session = wireless();
+        session.start_recording().unwrap();
+        session
+            .push_input(SeatId(1), GbaCut::new(3750), GbaInput::Reset)
+            .unwrap();
+        session.run_slice().unwrap().unwrap();
+        let movie = session.finish_recording().unwrap();
+        let decoded = GbaLinkMovie::decode(&movie.encode().unwrap()).unwrap();
+        assert_eq!(decoded, movie);
+        let mut old = movie.encode().unwrap();
+        old[7] = 1;
+        assert_eq!(
+            GbaLinkMovie::decode(&old),
+            Err(GbaLinkSessionError::InvalidMovie)
+        );
+        let file = session.save_bytes(StateContext::File).unwrap();
+        let mut replay = wireless();
+        replay.start_playback(decoded.clone()).unwrap();
+        replay.run_slice().unwrap().unwrap();
+        assert_eq!(session.state_hash().unwrap(), replay.state_hash().unwrap());
+        let mut cable = launch(&[1, 2]);
+        assert_eq!(
+            cable.start_playback(decoded),
+            Err(GbaLinkSessionError::IncompatibleMovie)
+        );
+        let cable_file = cable.save_bytes(StateContext::File).unwrap();
+        let cable_hash = cable.state_hash().unwrap();
+        let wireless_hash = session.state_hash().unwrap();
+        assert_eq!(
+            cable.load_bytes(StateContext::File, &file),
+            Err(StateError::Incompatible)
+        );
+        assert_eq!(cable.state_hash().unwrap(), cable_hash);
+        assert_eq!(
+            session.load_bytes(StateContext::File, &cable_file),
+            Err(StateError::Incompatible)
+        );
+        assert_eq!(session.state_hash().unwrap(), wireless_hash);
+        cable.load_bytes(StateContext::File, &cable_file).unwrap();
+        session.load_bytes(StateContext::File, &file).unwrap();
+        let mut invalid = movie;
+        invalid.manifest.cold.push(boot(3).cold);
+        assert_eq!(invalid.encode(), Err(GbaLinkSessionError::InvalidMovie));
+        assert!(matches!(
+            GbaLinkSession::launch(
+                NonZeroU64::MIN,
+                GbaLinkTopology::Wireless,
+                vec![boot(1), boot(2), boot(3)],
+            ),
+            Err(GbaLinkSessionError::Launch(GbaLinkError::Topology))
+        ));
+    });
+}

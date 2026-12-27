@@ -14,6 +14,7 @@ use top_host_api::{AudioSink, Effect, EffectSink, Parity, PcmBatch};
 use super::*;
 use crate::WriteAck;
 
+mod enhance;
 mod live_debug;
 
 const SRAM_BYTE: usize = 0x100;
@@ -557,8 +558,10 @@ fn stock_claims_refuse_synthetic_firmware_and_foreign_input_times() {
 #[test]
 fn option_schema_reflects_board_cd_speed_ceilings_and_live_values() {
     let (cats, defs) = tdo_option_schema(TdoProfile::Fz1Usa, TdoFirmwareClass::Stock);
-    assert_eq!(cats.len(), 1);
-    assert_eq!(defs.len(), 3);
+    assert_eq!(cats.len(), 2);
+    assert_eq!(cats[0].key, "general");
+    assert_eq!(cats[1].key, "video");
+    assert_eq!(defs.len(), 4);
     assert_eq!(defs[0].key, TDO_CD_SPEED_KEY);
     assert_eq!(defs[0].values.len(), 5);
     assert_eq!(defs[0].default, "native");
@@ -568,6 +571,15 @@ fn option_schema_reflects_board_cd_speed_ceilings_and_live_values() {
     assert_eq!(defs[2].key, TDO_CEL_SPEED_KEY);
     assert_eq!(defs[2].values.len(), 2);
     assert_eq!(defs[2].default, "exact");
+    assert_eq!(defs[3].key, TDO_CEL_RESOLUTION_KEY);
+    assert_eq!(defs[3].values.len(), 3);
+    assert_eq!(defs[3].default, "off");
+    assert!(!defs[3].takes_effect_on_load);
+    assert_eq!(
+        defs[3].enhancement,
+        Some(EnhancementClass::InformedPresentation)
+    );
+    assert!(!defs[3].allowed_in_integrity_mode());
 
     // GoldStar GDO-101M exposes Native..=8x only; Anvil/Sanyo/FZ-1E expose Native only.
     let gs_cd = tdo_cd_speed_option(TdoProfile::GoldStarGdo101mUsa, TdoFirmwareClass::Stock);
@@ -590,11 +602,13 @@ fn option_schema_reflects_board_cd_speed_ceilings_and_live_values() {
     assert_eq!(stock.options().value(TDO_CD_SPEED_KEY), Some("native"));
     assert_eq!(stock.options().value(TDO_ARM_CLOCK_KEY), Some("1x"));
     assert_eq!(stock.options().value(TDO_CEL_SPEED_KEY), Some("exact"));
+    assert_eq!(stock.options().value(TDO_CEL_RESOLUTION_KEY), Some("off"));
     assert!(
         stock
             .options()
             .schema()
             .iter()
+            .filter(|d| d.key != TDO_CEL_RESOLUTION_KEY)
             .all(|d| d.enhancement == Some(EnhancementClass::Configuration))
     );
 
@@ -614,11 +628,16 @@ fn option_schema_reflects_board_cd_speed_ceilings_and_live_values() {
     assert_eq!(enhanced.options().value(TDO_CD_SPEED_KEY), Some("8x"));
     assert_eq!(enhanced.options().value(TDO_ARM_CLOCK_KEY), Some("2x"));
     assert_eq!(enhanced.options().value(TDO_CEL_SPEED_KEY), Some("fast"));
+    assert_eq!(
+        enhanced.options().value(TDO_CEL_RESOLUTION_KEY),
+        Some("off")
+    );
     assert!(
         enhanced
             .options()
             .schema()
             .iter()
+            .filter(|d| d.key != TDO_CEL_RESOLUTION_KEY)
             .all(|d| d.enhancement == Some(EnhancementClass::MachineAltering))
     );
 }
@@ -1085,7 +1104,7 @@ fn the_picture_is_the_active_area_without_the_reference_line() {
             assert_eq!(gun.active, [left, top, 640, 240]);
             assert_eq!(gun.beam, [320, 240]);
             let info = session.av_info();
-            assert_eq!([info.max_width, info.max_height], [768, 288]);
+            assert_eq!([info.max_width, info.max_height], [768 * 4, 288 * 4]);
         }
     }
 }

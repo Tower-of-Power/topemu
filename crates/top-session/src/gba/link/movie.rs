@@ -96,6 +96,7 @@ impl GbaLinkMovie {
         let topology = match reader.byte().map_err(map)? {
             0 => GbaLinkTopology::Crossed,
             1 => GbaLinkTopology::Chain,
+            2 if tagged => GbaLinkTopology::Wireless,
             _ => return Err(Error::InvalidMovie),
         };
         let count = usize::from(reader.byte().map_err(map)?);
@@ -147,8 +148,7 @@ impl GbaLinkMovie {
 
     fn validate(&self) -> Result<(), Error> {
         let count = self.manifest.cold.len();
-        if !(2..=MAX_SEATS).contains(&count)
-            || (self.manifest.topology == GbaLinkTopology::Crossed && count != 2)
+        if !self.manifest.topology.accepts(count)
             || !self.manifest.cold.iter().all(valid_cold)
             || self.end.edge() == u64::MAX
         {

@@ -9,7 +9,7 @@ use core::num::NonZeroU64;
 
 use sha2::{Digest, Sha256};
 use top_bus::Observer;
-use top_cdi::firmware::SYSTEM_ROM_BYTES;
+use top_cdi::{dvc, firmware::SYSTEM_ROM_BYTES};
 use top_core::{
     Composition, Exec, Execution, MachineOwner, ResourceTable, Rewind, RunFault, RunOutcome,
     System, TableKind,
@@ -53,6 +53,10 @@ pub struct Launch<'a> {
     pub config: Config,
     /// The user's image. There is no substitute for it.
     pub system_rom: Option<Arc<[u8]>>,
+    /// Optional 128 KiB Digital Video Cartridge ROM image. When `Some`, the
+    /// cartridge (1 MiB system RAM, 128 KiB ROM, 512 KiB decoder DRAM and
+    /// register windows) is fitted in the expansion slot.
+    pub cartridge_rom: Option<Arc<[u8]>>,
     /// Contents of the battery RAM. A new one is clear.
     pub battery: Option<&'a [u8; BATTERY_BYTES]>,
     /// Date and time at tick zero, for a clock that does not go on from the
@@ -72,31 +76,43 @@ pub struct Launch<'a> {
 #[derive(Clone)]
 pub struct Parameters {
     pub(crate) config: Config,
+    pub(crate) cartridge: bool,
     pub(crate) discs: usize,
-    /// The system ROM, then every disc of the set in its order. An empty
-    /// drive is a row of zeros (ADR-0066 §2.9).
+    /// The system ROM, optional cartridge ROM, then every disc of the set in
+    /// its order. An empty drive is a row of zeros (ADR-0066 §2.9).
     media: Arc<[Medium]>,
     fingerprint: [u8; 16],
 }
 
-const fn geometry(config: Config) -> [u8; 1] {
-    [match config.standard {
-        CdiStandard::Hz50 => 0,
-        CdiStandard::Hz60 => 1,
-    }]
+fn geometry(config: Config, cartridge: bool) -> [u8; 2] {
+    [
+        match config.standard {
+            CdiStandard::Hz50 => 0,
+            CdiStandard::Hz60 => 1,
+        },
+        u8::from(cartridge),
+    ]
 }
 
 impl Parameters {
     fn new(
         config: Config,
         system_rom: &[u8],
+        cartridge_rom: Option<&[u8]>,
         discs: &[CdMedia],
         processor: [u8; 4],
     ) -> Result<Self, LaunchError> {
+        let cartridge = cartridge_rom.is_some();
         let mut media = vec![Medium {
             hash: Sha256::digest(system_rom).into(),
             len: SYSTEM_ROM_BYTES as u64,
         }];
+        if let Some(cart_rom) = cartridge_rom {
+            media.push(Medium {
+                hash: Sha256::digest(cart_rom).into(),
+                len: dvc::ROM_BYTES as u64,
+            });
+        }
         for (position, disc) in discs.iter().enumerate() {
             media.push(medium(disc).ok_or(LaunchError::Disc(position))?);
         }
@@ -110,7 +126,7 @@ impl Parameters {
         hash.update(MACHINE_TAG);
         hash.update(WIRING);
         hash.update(processor);
-        hash.update(geometry(config));
+        hash.update(geometry(config, cartridge));
         hash.update(CdiTimebase::TICKS_PER_SECOND.to_be_bytes());
         hash.update(resource_table().fingerprint().to_be_bytes());
         hash.update(BEHAVIOUR_EPOCH.to_be_bytes());
@@ -123,6 +139,7 @@ impl Parameters {
         fingerprint.copy_from_slice(&hash.finalize()[..16]);
         Ok(Self {
             config,
+            cartridge,
             discs: discs.len(),
             media: media.into(),
             fingerprint,
@@ -142,7 +159,7 @@ impl Parameters {
                 },
                 IdentityField {
                     name: "geometry",
-                    bytes: &geometry(self.config),
+                    bytes: &geometry(self.config, self.cartridge),
                 },
                 IdentityField {
                     name: "Exact table",
@@ -207,7 +224,7 @@ impl Machine {
     /// no state could be told by.
     pub fn new(launch: Launch<'_>) -> Result<Self, LaunchError> {
         let config = launch.config;
-        let mut board = Board::new(config, launch.system_rom)?;
+        let mut board = Board::with_cartridge(config, launch.system_rom, launch.cartridge_rom)?;
         let battery = board.battery_mut();
         match (launch.battery, launch.away) {
             (Some(contents), Some(away)) => {
@@ -232,6 +249,7 @@ impl Machine {
         let params = Parameters::new(
             config,
             board.system_rom(),
+            board.cartridge_rom(),
             launch.discs.discs(),
             Processor::CHUNK,
         )?;

@@ -252,6 +252,8 @@
 //! 7. Nintendo, [AGB Programming Manual](https://mutantstargoat.com/~nuclear/tmp/gba_prog_manual.pdf),
 //!    AGB-06-0001-002B6 pp. 137–154, Multiplayer, UART and JOY Bus.
 
+pub mod rfu;
+
 use top_agb_ppu::ports::{Mmio, MmioReply};
 use top_bus::Size;
 use top_state::Pod;

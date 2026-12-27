@@ -18,6 +18,10 @@ const LEFT: DevicePath = DevicePath::port(1);
 /// palette column 126 of row 5, which gives that row a light grey background.
 /// Then it copies ports 0, 1 and 4 to registers 0 to 2 for ever.
 fn session() -> ChannelFSession {
+    console(Model::FirstNtsc, None)
+}
+
+fn console(model: Model, cartridge: Option<Image>) -> ChannelFSession {
     let program = [
         0x43, 0x1f, 0x53, // LR A,3; INC; LR 3,A
         0x20, 0x40, 0xb1, // LI $40; OUTS 1: red
@@ -31,9 +35,9 @@ fn session() -> ChannelFSession {
     ];
     ChannelFSession::boot(
         ChannelFBoot {
-            model: Model::FirstNtsc,
+            model,
             firmware: Firmware::authored(&program),
-            cartridge: None,
+            cartridge,
         },
         NonZeroU64::MIN,
     )
@@ -278,6 +282,170 @@ fn the_reset_button_keeps_the_registers_and_the_power_switch_does_not() {
     assert_eq!(register(&session, 3), count);
 }
 
+#[test]
+fn pal_keeps_five_lines_per_row_and_restores_the_pcm_phase() {
+    for model in [Model::FirstPal, Model::SecondPal] {
+        let mut session = console(model, None);
+        let info = session.av_info();
+        assert_eq!(info.fps.numerator, 16_000_000);
+        assert_eq!(info.fps.denominator.get(), 319_488);
+        let start = session.cut();
+        let (size, _, first) = run(&mut session);
+        assert_eq!(size, [102, 290]);
+        let field = session.capture.field().unwrap();
+        assert_eq!(field.info.start, start);
+        assert_eq!(field.info.end, session.cut());
+        assert_eq!(field.lines.len(), 312);
+        for (index, line) in field.lines.iter().enumerate() {
+            assert_eq!(line.origin.domain, start.domain);
+            assert_eq!(line.origin.edge, index as u64 * 1024);
+        }
+        assert!((958..=959).contains(&first.frames.len()));
+        let saved = session.save_bytes(StateContext::File).unwrap();
+        let (_, pixels, sound) = run(&mut session);
+        for (line, row) in pixels.chunks_exact(102).enumerate() {
+            let colour = if line / 5 == 1 {
+                0x00e0_e0e0
+            } else {
+                0x0010_1010
+            };
+            assert!(row.iter().all(|pixel| *pixel == colour));
+        }
+        let expected = session.state_hash().unwrap();
+        session.load_bytes(StateContext::File, &saved).unwrap();
+        let (_, again, audio) = run(&mut session);
+        assert!(pixels == again && sound.frames == audio.frames);
+        assert_eq!(session.state_hash().unwrap(), expected);
+        assert!(session.digests().is_some());
+    }
+}
+
+fn codes(texts: &[&str]) -> top_cheats::Patches {
+    use top_cheats::{Kind, Patches, System, decode};
+
+    Patches::from_patches(
+        texts
+            .iter()
+            .map(|text| decode(System::ChannelF, Kind::Ram, text).unwrap()),
+    )
+}
+
+#[test]
+fn achievements_follow_the_bus_and_cheats_only_write_mounted_ram() {
+    use top_core::channelf::CartridgeBoard;
+    use top_host_api::{AchievementConsole, AchievementMemory, EnhancementClass};
+
+    let image = Image {
+        board: CartridgeBoard::RomRam {
+            ram_base: 0x2800,
+            ram_len: 0x800,
+            light: true,
+        },
+        rom: vec![0x5a; 0x800],
+    };
+    let mut session = console(Model::SecondNtsc, Some(image));
+    assert_eq!(session.cartridge_ram_codes(), Some(0x3040..0x3840));
+    let clean = session.save_bytes(StateContext::File).unwrap();
+    assert_eq!(
+        session.achievement_console(),
+        Some(AchievementConsole::ChannelF)
+    );
+    session
+        .set_patches(codes(&["3f:12", "3040:34", "383f:56"]))
+        .unwrap();
+    for invalid in ["1040:ab", "3840:01", "10840:01", "40:01"] {
+        assert!(session.set_patches(codes(&["3f:78", invalid])).is_err());
+    }
+    assert!(
+        session
+            .integrity()
+            .enhancements
+            .contains(&EnhancementClass::MachineAltering)
+    );
+    assert_eq!(session.read_achievement_byte(0x3f), Some(0));
+    run(&mut session);
+    let before = (session.cut(), session.state_hash().unwrap());
+    let mut seam = [0; 2];
+    assert_eq!(session.read_achievement_memory(0x3f, &mut seam), 2);
+    assert_eq!(seam, [0x12, 0]);
+    assert_eq!(session.read_achievement_byte(0x40 + 5 * 128 + 126), Some(2));
+    assert_eq!(session.read_achievement_byte(0x840), Some(0x43));
+    assert_eq!(session.read_achievement_byte(0x1040), Some(0x5a));
+    assert_eq!(session.read_achievement_byte(0x3040), Some(0x34));
+    assert_eq!(session.read_achievement_byte(0x383f), Some(0x56));
+    assert_eq!(session.read_achievement_byte(0x1_0840), None);
+    assert_eq!(session.read_achievement_byte(u32::MAX), None);
+    assert_eq!(session.view(0).unwrap()[63], 0x12);
+    assert_eq!(session.view(1).unwrap()[0], 0x34);
+    assert_eq!((session.cut(), session.state_hash().unwrap()), before);
+    session.load_bytes(StateContext::File, &clean).unwrap();
+    assert_eq!(session.read_achievement_byte(0x3040), Some(0));
+    run(&mut session);
+    assert_eq!(session.read_achievement_byte(0x3040), Some(0x34));
+    session.set_patches(codes(&[])).unwrap();
+    assert!(session.integrity().enhancements.is_empty());
+}
+
+#[test]
+fn channel_f_achievement_reads_follow_the_selected_multi_cartridge_bank() {
+    use top_core::channelf::CartridgeBoard;
+    use top_host_api::AchievementMemory;
+
+    let firmware = Firmware::authored(&[
+        0x2a, 0x30, 0x00, // DCI 3000, the bank latch
+        0x71, 0x17, // LIS 1, ST
+        0x90, 0xff, // branch to itself
+    ]);
+    let mut rom = vec![0x11; 0x4000];
+    rom[0x2000..].fill(0x22);
+    let boot = ChannelFBoot {
+        model: Model::FirstNtsc,
+        firmware,
+        cartridge: Some(Image {
+            board: CartridgeBoard::Multi,
+            rom,
+        }),
+    };
+    let mut session = ChannelFSession::boot(boot, NonZeroU64::MIN).unwrap();
+    assert_eq!(session.read_achievement_byte(0x1040), Some(0x11));
+    assert_eq!(session.cartridge_ram_codes(), Some(0x3040..0x3840));
+    run(&mut session);
+    assert_eq!(session.read_achievement_byte(0x1040), Some(0x22));
+    assert_eq!(session.read_achievement_byte(0x303f), Some(0x22));
+    assert_eq!(session.read_achievement_byte(0x3040), Some(0));
+}
+
+#[test]
+fn both_2102_boards_expose_one_byte_per_bit_and_stop_at_the_last_bit() {
+    use top_core::channelf::CartridgeBoard;
+    use top_host_api::AchievementMemory;
+
+    let mut empty = session();
+    assert!(empty.set_patches(codes(&["10840:01"])).is_err());
+    assert_eq!(empty.descriptors().len(), 1);
+    assert_eq!(empty.cartridge_ram_codes(), None);
+    for board in [CartridgeBoard::RamAt20, CartridgeBoard::RamAt24] {
+        let mut session = console(
+            Model::FirstPal,
+            Some(Image {
+                board,
+                rom: vec![0; 1024],
+            }),
+        );
+        assert_eq!(session.cartridge_ram_codes(), Some(0x1_0840..0x1_0c40));
+        session
+            .set_patches(codes(&["10840:01", "10c3f:01"]))
+            .unwrap();
+        assert!(session.set_patches(codes(&["10840:02"])).is_err());
+        assert!(session.set_patches(codes(&["3040:ff"])).is_err());
+        run(&mut session);
+        assert_eq!(session.read_achievement_byte(0x1_0840), Some(1));
+        let mut tail = [9; 3];
+        assert_eq!(session.read_achievement_memory(0x1_0c3e, &mut tail), 2);
+        assert_eq!(tail, [0, 1, 9]);
+    }
+}
+
 mod debugger {
     use top_core::cartridge::channelf::Board;
     use top_host_api::{
@@ -476,6 +644,35 @@ mod debugger {
             Err(DebugError::InvalidTarget)
         );
         assert_eq!(refused, [0x55; 2]);
+    }
+
+    #[test]
+    fn channelf_pal_breakpoint_resumes_on_the_same_clock_without_reapplying_cheats() {
+        for model in [Model::FirstPal, Model::SecondPal] {
+            let start = || {
+                let mut session = console(model, None);
+                session.set_patches(codes(&["03:12"])).unwrap();
+                session
+            };
+            let mut plain = start();
+            let mut observed = start();
+            trace(&mut observed, ChannelFCommand::Record(true));
+            let id = observed.set_rule(breakpoint(17)).unwrap();
+            let reason = stop(&mut observed);
+            let at = reason.stops[0].at;
+            assert_eq!(at.domain, plain.cut().domain);
+            assert_eq!(reason.cut, Time::lynx(at.edge + 8));
+            assert_eq!(observed.channelf_video().rows, 4..62);
+            // The program has already incremented the patched register.
+            assert_eq!(register(&observed, 3), 0x13);
+            observed.clear_rule(id).unwrap();
+            let (_, pixels, sound) = run(&mut plain);
+            let (_, resumed, audio) = run(&mut observed);
+            assert_eq!(observed.cut(), Time::lynx(319_488));
+            assert!(pixels == resumed && sound.frames == audio.frames);
+            assert_eq!(observed.digests(), plain.digests());
+            assert_eq!(observed.state_hash().unwrap(), plain.state_hash().unwrap());
+        }
     }
 
     #[test]

@@ -89,3 +89,23 @@ debug-channelf-strobe = ストローブがハイ · シーケンサーはリセ�
 debug-channelf-pending = 次の水平帰線で書き込み予定
 # Context: Channel F debugger. No write was requested.
 debug-channelf-idle = 書き込み待機中
+
+# Context: Channel F General tab, board and television standard. Room: ~24 characters.
+option-channelf-model = 本体
+    .help = System II には SL90025 が必要です。
+# Context: Original console, product name. Room: ~32 characters.
+option-channelf-model-ntsc = Channel F (NTSC)
+# Context: Second console, product name. Room: ~32 characters.
+option-channelf-model-system2 = Channel F System II (NTSC)
+# Context: First PAL model. Room: ~32 characters.
+option-channelf-model-pal = 第1世代 (PAL)
+# Context: Second PAL model. Room: ~32 characters.
+option-channelf-model-pal2 = 第2世代 (PAL)
+# Context: BIOS page, accepted first firmware chip. Room: a line.
+settings-bios-detail-channelf-1 = SL31253 または SL90025 を使用します。System II には SL90025 が必要です。
+# Context: BIOS page, shared second firmware chip. Room: a line.
+settings-bios-detail-channelf-2 = すべてのモデルで SL31254 が必要です。
+# Context: BIOS page, incompatible first chip selected. Room: a line.
+settings-bios-channelf-system2 = System II には SL90025 が必要です。
+# Context: Reason a RAM cheat cannot be enabled on this Channel F cartridge. Room: two lines.
+cheats-channelf-unmounted = このカートリッジの指定したアドレスには書き込み可能な RAM がありません。

@@ -42,7 +42,7 @@ use crate::blocks::{Decoded, DecodedBlocks};
 use crate::bus::{Bus, Port};
 use crate::cache::{DataCache, InstructionCache, Place};
 use crate::cp0::{Register, status};
-use crate::decode::Unit;
+use crate::decode::{AccessRule, Unit};
 use crate::interlock::Interlock;
 use crate::segment::{Cache, Mode, Segment, segment};
 use crate::{
@@ -208,40 +208,6 @@ pod_struct!(Cpu {
     4 => instructions: InstructionCache, 5 => data: DataCache, 6 => interlock: Interlock,
     7 => pending: Pending,
 });
-
-/// The integer instructions that need 64-bit addressing outside kernel mode.
-const fn is_double(op: Op) -> bool {
-    matches!(
-        op,
-        Op::Dadd
-            | Op::Daddi
-            | Op::Daddiu
-            | Op::Daddu
-            | Op::Ddiv
-            | Op::Ddivu
-            | Op::Dmult
-            | Op::Dmultu
-            | Op::Dsll
-            | Op::Dsll32
-            | Op::Dsllv
-            | Op::Dsra
-            | Op::Dsra32
-            | Op::Dsrav
-            | Op::Dsrl
-            | Op::Dsrl32
-            | Op::Dsrlv
-            | Op::Dsub
-            | Op::Dsubu
-            | Op::Ld
-            | Op::Ldl
-            | Op::Ldr
-            | Op::Lld
-            | Op::Scd
-            | Op::Sd
-            | Op::Sdl
-            | Op::Sdr
-    )
-}
 
 impl Cpu {
     /// Power-on state: cold reset, at the reset vector.
@@ -437,8 +403,7 @@ impl Cpu {
         };
         own += u32::from(self.interlock.stored && port.data_cache);
         self.interlock = Interlock::after(word, full, port.stored);
-        let clocks = decoded
-            .clocks
+        let clocks = u32::from(decoded.info.clocks)
             .saturating_add(own)
             .saturating_add(port.clocks);
         self.cp0.step_random();
@@ -619,18 +584,24 @@ impl Cpu {
 
     /// Raises the exceptions that depend on the mode and on the enabled
     /// coprocessors.
-    fn check_access(&self, op: Op, word: u32) -> Result<(), Fault> {
-        let kernel = Mode::from_status(self.cp0.status) == Mode::Kernel;
-        let (unit, enable) = match opcode(word) {
-            16 | 47 => (0, status::CU0),
-            17 | 49 | 53 | 57 | 61 => (1, status::CU1),
-            18 | 50 | 54 | 58 | 62 => (2, status::CU2),
-            _ if !kernel && is_double(op) && !self.is_wide() => {
-                return Err(Exception::ReservedInstruction.into());
+    fn check_access(&self, rule: AccessRule) -> Result<(), Fault> {
+        let status = self.cp0.status;
+        let (unit, enable) = match rule {
+            AccessRule::Any => return Ok(()),
+            AccessRule::Double => {
+                let mode = Mode::from_status(status);
+                return if mode == Mode::Kernel || mode.is_wide(status) {
+                    Ok(())
+                } else {
+                    Err(Exception::ReservedInstruction.into())
+                };
             }
-            _ => return Ok(()),
+            AccessRule::Cop0 if Mode::from_status(status) == Mode::Kernel => return Ok(()),
+            AccessRule::Cop0 => (0, status::CU0),
+            AccessRule::Cop1 => (1, status::CU1),
+            AccessRule::Cop2 => (2, status::CU2),
         };
-        if self.cp0.status & enable != 0 || (unit == 0 && kernel) {
+        if status & enable != 0 {
             return Ok(());
         }
         Err(Fault {
@@ -645,12 +616,13 @@ impl Cpu {
         decoded: Decoded,
         next: u64,
     ) -> Result<Flow, Stop> {
-        let Decoded { word, op, unit, .. } = decoded;
-        self.check_access(op, word)?;
+        let Decoded { word, info } = decoded;
+        self.check_access(info.access)?;
+        let op = info.op;
         let full = self.full();
         // The branch module counts from the address before the delay slot.
         let origin = next.wrapping_sub(4);
-        let known = match unit {
+        let known = match info.unit {
             Unit::Branch => {
                 let Some(outcome) = branch::evaluate(&self.registers, op, word, origin) else {
                     return Err(Stop::Unsupported);
@@ -844,6 +816,53 @@ impl Cpu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Use the same decoded words across every combination of exception
+    /// level, mode, address width and CU0..2. Only Status changes.
+    #[test]
+    fn decoded_access_rules_follow_live_status() {
+        let mut cpu = Cpu::default();
+        let words = [
+            0x0022_1821, // ADDU
+            0x0022_182d, // DADDU
+            0xdc23_0000, // LD
+            0x4003_4800, // MFC0
+            0xbc20_0000, // CACHE
+            0x4504_0000, // reserved COP1 branch
+            0xc423_0000, // LWC1
+            0xf823_0000, // SDC2
+        ];
+        let rules = words.map(|word| Decoded::new(word).info.access);
+        for bits in 0..1024 {
+            let value = (bits & 127) << 1 | (bits >> 7) << 28;
+            cpu.cp0.status = value;
+            let mode = Mode::from_status(value);
+            let kernel = mode == Mode::Kernel;
+            let narrow =
+                (!kernel && !mode.is_wide(value)).then_some((Exception::ReservedInstruction, 0));
+            let disabled = |unit| {
+                let allowed = value & (status::CU0 << unit) != 0 || (unit == 0 && kernel);
+                (!allowed).then_some((Exception::CoprocessorUnusable, unit))
+            };
+            let expected = [
+                None,
+                narrow,
+                narrow,
+                disabled(0),
+                disabled(0),
+                disabled(1),
+                disabled(1),
+                disabled(2),
+            ];
+            for ((word, rule), fault) in words.into_iter().zip(rules).zip(expected) {
+                let actual = cpu.check_access(rule).err().map(|f| {
+                    assert_eq!(f.vector, Vector::General);
+                    (f.exception, f.coprocessor)
+                });
+                assert_eq!(actual, fault, "word {word:08x}, status {value:08x}");
+            }
+        }
+    }
 
     /// Every row of the instruction maps goes to the one unit that knows it.
     #[test]

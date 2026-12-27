@@ -518,9 +518,17 @@ impl<L: Level> ArmCore<L> {
         };
         let mut loaded = self.read(bus, Kind::N, addr, size, true);
         if !byte {
+            if self.big_endian() {
+                loaded = loaded.swap_bytes();
+            }
             loaded = loaded.rotate_right(8 * (addr & 3));
         }
-        self.write(bus, Kind::N, addr, size, value & mask, true);
+        let stored = if !byte && self.big_endian() {
+            value.swap_bytes()
+        } else {
+            value & mask
+        };
+        self.write(bus, Kind::N, addr, size, stored, true);
         self.internal(bus, self.state.r[15]);
         self.write_pc_or_reg(bus, rd, loaded);
     }
@@ -551,22 +559,11 @@ impl<L: Level> ArmCore<L> {
         if load {
             self.advance(bus, Kind::S);
             let value = match (signed, half) {
-                (false, _) => {
-                    let v = self.read(bus, Kind::N, addr, Size::Half, false);
-                    v.rotate_right(8 * (addr & 1))
-                }
+                (false, _) => self.load_single_half(bus, Kind::N, addr, false),
                 (true, false) => {
                     i32::from(self.read(bus, Kind::N, addr, Size::Byte, false) as i8) as u32
                 }
-                (true, true) => {
-                    let half = self.read(bus, Kind::N, addr, Size::Half, false);
-                    if addr & 1 != 0 {
-                        // Misaligned LDRSH returns the sign-extended byte at the address.
-                        i32::from((half >> 8) as u8 as i8) as u32
-                    } else {
-                        i32::from(half as u16 as i16) as u32
-                    }
-                }
+                (true, true) => self.load_single_half(bus, Kind::N, addr, true),
             };
             self.internal(bus, self.state.r[15]);
             // When the loaded register is the base, the loaded value wins over the write-back.
@@ -576,7 +573,7 @@ impl<L: Level> ArmCore<L> {
             self.write_pc_or_reg(bus, rd, value);
         } else {
             self.advance(bus, Kind::N);
-            self.write(bus, Kind::N, addr, Size::Half, store_value & 0xFFFF, false);
+            self.store_single_half(bus, Kind::N, addr, store_value);
             if writeback {
                 self.writeback(bus, rn, with);
             }
@@ -604,13 +601,13 @@ impl<L: Level> ArmCore<L> {
             base.wrapping_sub(offset)
         };
         let addr = if pre { with } else { base };
-        let size = if byte { Size::Byte } else { Size::Word };
         if load {
             self.advance(bus, Kind::S);
-            let mut value = self.read(bus, Kind::N, addr, size, false);
-            if !byte {
-                value = value.rotate_right(8 * (addr & 3));
-            }
+            let value = if byte {
+                self.read(bus, Kind::N, addr, Size::Byte, false)
+            } else {
+                self.load_single_word(bus, Kind::N, addr)
+            };
             self.internal(bus, self.state.r[15]);
             // When the loaded register is the base, the loaded value wins over the write-back.
             if writeback && rn != rd {
@@ -625,8 +622,11 @@ impl<L: Level> ArmCore<L> {
             // A stored R15 is the instruction address plus 12 (note 1).
             let value = self.state.r[rd].wrapping_add(if rd == 15 { 4 } else { 0 });
             self.advance(bus, Kind::N);
-            let value = if byte { value & 0xFF } else { value };
-            self.write(bus, Kind::N, addr, size, value, false);
+            if byte {
+                self.write(bus, Kind::N, addr, Size::Byte, value & 0xFF, false);
+            } else {
+                self.store_single_word(bus, Kind::N, addr, value);
+            }
             if writeback {
                 self.writeback(bus, rn, with);
             }
@@ -690,7 +690,7 @@ impl<L: Level> ArmCore<L> {
                 }
                 let kind = if first { Kind::N } else { Kind::S };
                 first = false;
-                let value = self.read(bus, kind, addr, Size::Word, false);
+                let value = self.read_word_data(bus, kind, addr);
                 addr = addr.wrapping_add(4);
                 if reg == 15 {
                     pc = Some(value);
@@ -732,7 +732,7 @@ impl<L: Level> ArmCore<L> {
                 } else {
                     self.state.r[reg]
                 };
-                self.write(bus, kind, addr, Size::Word, value, false);
+                self.write_word_data(bus, kind, addr, value);
                 addr = addr.wrapping_add(4);
                 if first && writeback && rn != 15 {
                     self.write_base(rn, final_base, user_bank);

@@ -50,6 +50,19 @@ impl KeptClock {
     const VERSION: u8 = 1;
     const NOT_ARMED: u16 = 0x8000;
 
+    /// Keep the chip's mode and divider when the player supplies a date
+    /// instead of resuming the saved time (ADR-0069 S3).
+    #[must_use]
+    pub fn with_date(self, date: CivilTime) -> Start {
+        let mut chip = Msm58321::new();
+        chip.put_back(self.chip);
+        chip.set_time(date.civil().into());
+        Start::Kept {
+            chip: chip.kept(),
+            away: 0,
+        }
+    }
+
     /// The part as bytes.
     #[must_use]
     pub fn encode(&self) -> [u8; Self::SIZE] {

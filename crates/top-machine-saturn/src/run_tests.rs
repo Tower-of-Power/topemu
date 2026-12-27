@@ -142,6 +142,35 @@ fn an_epoch_one_file_recovers_live_pins_from_the_saved_switches() {
 }
 
 #[test]
+fn an_epoch_two_file_migrates_cleanly_to_current_epoch() {
+    let program = reset_button_rom(false);
+    let mut machine = crate::machine_tests::machine(&program);
+    machine.blocks_mut(crate::state::power_on);
+    let params = machine.params.detached();
+    let mut identity = params.identity();
+    identity.behaviour_epoch = 2;
+    identity.fingerprint = machine.prior_file_fingerprint(2).unwrap();
+    let mut old = Synced::new(machine, NonZeroU64::MIN, &identity).unwrap();
+    old.set_cut(Time::saturn(0));
+    let old = System::<Saturn>::from_synced(old);
+    let mut scratch = old.state_scratch();
+    let (size, entries) = old.saturn_file_requirements(&mut scratch).unwrap();
+    let mut bytes = vec![0; size];
+    let length = params.with_file_identity(|id| {
+        let prior = file::Identity { release: 2, ..*id };
+        file::encode(old.state(), &prior, &mut bytes, &mut scratch).unwrap()
+    });
+
+    let mut fresh = power_on(&program);
+    let report = fresh
+        .saturn_load_file(&bytes[..length], &mut scratch, &mut Directory::new(entries))
+        .unwrap();
+    assert_eq!(report.compatibility, Compatibility::Migrated);
+    let mut expected = power_on(&program);
+    assert_eq!(hash(&mut fresh), hash(&mut expected));
+}
+
+#[test]
 fn the_reset_switch_preserves_history_and_requires_a_published_cut() {
     let mut system = power_on(&reset_button_rom(true));
     let before = system.history_stamp();

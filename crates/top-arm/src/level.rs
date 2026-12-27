@@ -21,13 +21,30 @@ pub enum Arch {
 }
 
 pub(crate) mod sealed {
+    use core::fmt::Debug;
+
     use crate::v6::decode::Added;
 
     /// What a level keeps to itself. It also stops other crates from adding a level.
     pub trait Sealed {
         /// What the level adds, by bits 27:20 and 7:4 of an ARM opcode.
         const ADDED: &'static [Added; 4096];
+        /// Extra state kept beside [`State`](crate::State). `()` for `ARMv4T`.
+        type Extra: Copy + Eq + Debug;
+        /// Initial value of [`Self::Extra`] for `const` constructors.
+        const EMPTY_EXTRA: Self::Extra;
+        /// Whether `ARMv6` unaligned word and halfword accesses (`CP15 c1` bit `U`) are enabled.
+        fn unaligned(_extra: &Self::Extra) -> bool {
+            false
+        }
     }
+}
+
+/// Level-specific settings kept beside [`State`](crate::State) for `ARMv6`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct V6Extra {
+    /// Whether `CP15 c1` bit `U` is set (unaligned halfword and word accesses).
+    pub(crate) unaligned: bool,
 }
 
 /// One processor of the list in ADR-0072 §2.1.
@@ -43,6 +60,8 @@ pub struct V4T;
 
 impl sealed::Sealed for V4T {
     const ADDED: &'static [Added; 4096] = &NOTHING;
+    type Extra = ();
+    const EMPTY_EXTRA: () = ();
 }
 
 impl Level for V4T {
@@ -56,6 +75,12 @@ pub struct V6;
 
 impl sealed::Sealed for V6 {
     const ADDED: &'static [Added; 4096] = &V6_TABLE;
+    type Extra = V6Extra;
+    const EMPTY_EXTRA: V6Extra = V6Extra { unaligned: false };
+
+    fn unaligned(extra: &V6Extra) -> bool {
+        extra.unaligned
+    }
 }
 
 impl Level for V6 {
@@ -71,6 +96,8 @@ pub(crate) struct WithCoprocessor;
 #[cfg(test)]
 impl sealed::Sealed for WithCoprocessor {
     const ADDED: &'static [Added; 4096] = &NOTHING;
+    type Extra = ();
+    const EMPTY_EXTRA: () = ();
 }
 
 #[cfg(test)]

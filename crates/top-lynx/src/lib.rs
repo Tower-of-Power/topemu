@@ -8,3 +8,4 @@
 extern crate alloc;
 
 pub mod audio;
+pub mod hle;

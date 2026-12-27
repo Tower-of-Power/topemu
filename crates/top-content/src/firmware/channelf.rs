@@ -3,9 +3,9 @@
 //! own table. The first slot takes either version of the first chip.
 
 pub use top_core::channelf::KnownImage;
-use top_core::channelf::{Chip, KNOWN};
+use top_core::channelf::{Chip, Firmware, KNOWN, Model};
 
-use super::{Known, Slot};
+use super::{Dump, Folder, Known, Slot};
 
 /// The slots in the order of the chips' addresses.
 pub const SLOTS: [Slot; 2] = [Slot::ChannelfFirst, Slot::ChannelfSecond];
@@ -22,6 +22,23 @@ pub fn images(of: Slot) -> impl Iterator<Item = &'static KnownImage> {
     KNOWN.iter().filter(move |known| slot(known.chip) == of)
 }
 
+/// System II requires the later chip. For PAL both revisions remain
+/// selectable (hardware research Q8).
+pub fn accepted(model: Model, of: Slot) -> impl Iterator<Item = &'static KnownImage> {
+    images(of).filter(move |image| {
+        model != Model::SecondNtsc || of != SLOTS[0] || **image == Firmware::preferred(model)
+    })
+}
+
+/// Pick the generation's preferred revision first, independent of file order.
+#[must_use]
+pub fn detected(folder: &Folder, model: Model, of: Slot) -> Option<&Dump> {
+    folder
+        .candidates(of)
+        .filter(|dump| accepted(model, of).any(|image| image.sha1 == dump.sha1))
+        .min_by_key(|dump| dump.sha1 != Firmware::preferred(model).sha1)
+}
+
 pub(super) fn identify(size: u64, sha1: &str) -> Option<Known> {
     let known = KNOWN.iter().find(|known| known.sha1 == sha1)?;
     let slot = slot(known.chip);
@@ -36,7 +53,57 @@ pub(super) fn identify(size: u64, sha1: &str) -> Option<Known> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::firmware::{Dump, Folder};
+
+    #[test]
+    fn system_ii_requires_the_later_pair_and_pal_accepts_both_revisions() {
+        let names = |slot| {
+            accepted(Model::SecondNtsc, slot)
+                .map(|image| image.name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(SLOTS[0]), ["SL90025"]);
+        assert_eq!(names(SLOTS[1]), ["SL31254"]);
+        for model in [Model::FirstNtsc, Model::FirstPal, Model::SecondPal] {
+            assert_eq!(accepted(model, SLOTS[0]).count(), 2);
+        }
+        assert_eq!(Firmware::preferred(Model::FirstPal).name, "SL31253");
+        assert_eq!(Firmware::preferred(Model::SecondPal).name, "SL90025");
+    }
+
+    #[test]
+    fn automatic_selection_prefers_the_board_revision_in_either_file_order() {
+        let mut folder = Folder {
+            dumps: images(SLOTS[0])
+                .map(|image| Dump {
+                    path: image.name.into(),
+                    size: 1024,
+                    sha1: image.sha1.into(),
+                    known: identify(1024, image.sha1),
+                    pac: None,
+                })
+                .collect(),
+        };
+        for _ in 0..2 {
+            for model in [
+                Model::FirstNtsc,
+                Model::SecondNtsc,
+                Model::FirstPal,
+                Model::SecondPal,
+            ] {
+                let found = detected(&folder, model, SLOTS[0]).unwrap();
+                assert_eq!(found.revision(), Some(Firmware::preferred(model).name));
+            }
+            folder.dumps.reverse();
+        }
+        folder.dumps.truncate(1);
+        assert!(detected(&folder, Model::SecondNtsc, SLOTS[0]).is_none());
+        assert_eq!(
+            detected(&folder, Model::SecondPal, SLOTS[0])
+                .unwrap()
+                .revision(),
+            Some("SL31253")
+        );
+    }
 
     #[test]
     fn each_slot_takes_the_known_images_of_its_chip_only() {

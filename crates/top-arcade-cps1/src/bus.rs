@@ -4,7 +4,7 @@
 //! The cores issue in local clocks. A grant holds the request until its
 //! effect edge, even if a save or a raster transition interrupts the cycle.
 
-use crate::{Board, Cps1Variant, Event, video::word};
+use crate::{Board, Cps1Variant, Event, Profile, video::word};
 use top_bus::{
     Access, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Finish, Limit, Master, SampleAt, Size,
     Stop, Timing, Transaction,
@@ -110,6 +110,11 @@ impl Board {
         let offset = addr.wrapping_sub(profile.b_base());
         let index = addr as usize;
         match addr {
+            0x20_0000..=0x2f_ffff if profile == Profile::Rainbow => match addr {
+                0x20_1200 => 2,
+                0x28_1200 => 0x40,
+                _ => 0,
+            },
             0..=0x3f_ffff => word(&self.regions.program, index),
             0x80_0000..=0x80_0007 => inputs.players(profile.variant()),
             0x80_0018..=0x80_001f => {
@@ -119,13 +124,18 @@ impl Board {
                 } else {
                     self.config.dips[port - 1]
                 };
-                u16::from_be_bytes([data, 0xff])
+                u16::from_be_bytes([data, if profile.m_series() { data } else { 0xff }])
             }
             0x90_0000..=0x92_ffff => word(self.video.gfx.bytes(), index - 0x90_0000),
             0xff_0000..=0xff_ffff => word(self.work.bytes(), index & 0xffff),
             _ if offset < 64 => {
                 if profile.kicks() == Some(offset as usize) {
-                    inputs.kicks()
+                    let data = inputs.kicks();
+                    if profile.m_series() {
+                        data.swap_bytes()
+                    } else {
+                        data
+                    }
                 } else {
                     self.video.read_b(offset as usize)
                 }

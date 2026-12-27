@@ -89,3 +89,23 @@ debug-channelf-strobe = Pulso alto · sequenciador em reset
 debug-channelf-pending = Gravação pendente no próximo retorno
 # Context: Channel F debugger. No write was requested.
 debug-channelf-idle = Gravação em espera
+
+# Context: Channel F General tab, board and television standard. Room: ~24 characters.
+option-channelf-model = Console
+    .help = O System II requer o SL90025.
+# Context: Original console, product name. Room: ~32 characters.
+option-channelf-model-ntsc = Channel F (NTSC)
+# Context: Second console, product name. Room: ~32 characters.
+option-channelf-model-system2 = Channel F System II (NTSC)
+# Context: First PAL model. Room: ~32 characters.
+option-channelf-model-pal = Primeira geração (PAL)
+# Context: Second PAL model. Room: ~32 characters.
+option-channelf-model-pal2 = Segunda geração (PAL)
+# Context: BIOS page, accepted first firmware chip. Room: a line.
+settings-bios-detail-channelf-1 = Use o SL31253 ou o SL90025. O System II requer o SL90025.
+# Context: BIOS page, shared second firmware chip. Room: a line.
+settings-bios-detail-channelf-2 = Todos os modelos exigem o SL31254.
+# Context: BIOS page, incompatible first chip selected. Room: a line.
+settings-bios-channelf-system2 = O System II requer o SL90025.
+# Context: Reason a RAM cheat cannot be enabled on this Channel F cartridge. Room: two lines.
+cheats-channelf-unmounted = Este cartucho não tem RAM gravável nesse endereço.

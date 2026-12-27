@@ -39,6 +39,8 @@ pub enum AchievementConsole {
     Sg1000 = 33,
     /// Neo Geo CD / CDZ (`RC_CONSOLE_NEO_GEO_CD`).
     NeoGeoCd = 56,
+    /// Fairchild Channel F (`RC_CONSOLE_FAIRCHILD_CHANNEL_F`).
+    ChannelF = 57,
 }
 
 impl AchievementConsole {
@@ -97,6 +99,7 @@ mod tests {
         assert_eq!(AchievementConsole::VirtualBoy.console_id(), 28);
         assert_eq!(AchievementConsole::Sg1000.console_id(), 33);
         assert_eq!(AchievementConsole::NeoGeoCd.console_id(), 56);
+        assert_eq!(AchievementConsole::ChannelF.console_id(), 57);
     }
 
     struct StubMemory(&'static [u8]);

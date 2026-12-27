@@ -1,0 +1,7 @@
+family marty fujitsu.marty layout=Declared recording=marty disc=marty
+files marty data/Saves/marty-<key>.sav data/States/marty-<key>.slot1.state
+system fujitsu.marty "Fujitsu - FM Towns Marty" "FM Towns Marty" MRTY 4e9db5 catalog
+page fujitsu.marty shader.fujitsu.marty layout=Declared console=- controls=- enhanced-psg=false
+options fujitsu.marty shader=off
+bios fujitsu.marty
+play marty cheats=None advance=field

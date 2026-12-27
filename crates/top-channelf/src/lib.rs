@@ -6,7 +6,7 @@
 //! Fairchild Video Entertainment System / Channel F (1976, first board),
 //! Channel F System II (second board) and the PAL consoles built on the two
 //! boards. Only the first NTSC board is described by a schematic we could
-//! read; the others are profiles without timing yet (U-4080).
+//! read; the other timings follow the reference (U-4080).
 //!
 //! # Overview
 //!
@@ -24,6 +24,14 @@
 //! row; 66 rows = 264 scanlines = 29,568 CPU clocks per frame, about
 //! 60.53 Hz. [`Timing::FIRST_NTSC`] holds them on the kernel's grid of 45
 //! ticks per crystal period (ADR-0049 §2).
+//!
+//! System II uses the same NTSC rates. Both PAL profiles use a 2 MHz
+//! processor and 256 half-dots at 4 MHz per line, hence 128 CPU clocks.
+//! Five lines repeat each row. Line 311 ends the frame after only two
+//! lines of row 62. These are the reference timings (single-source, MAME
+//! \[10], U-4080). The competing second PAL rate is discussed in U-4080.
+//! Reusing the first board's tone logic is a modelling choice. Neither the
+//! physical crystals nor the custom chips' tone taps are established.
 //!
 //! # Register / port map
 //!
@@ -65,7 +73,7 @@
 //! 4. Frame-buffer writes: the program latches colour, column and row, sets
 //!    port 0 bit 5 and clears it. Clearing releases a sequencer that writes
 //!    the cell at the next horizontal retrace: one cell per scanline, up to
-//!    112 CPU clocks later, with no busy flag. The latches must hold until
+//!    112 NTSC or 128 PAL CPU clocks later, with no busy flag. The latches must hold until
 //!    then, and a second request made before the first landed replaces it.
 //!    \[1] (official for one write per line), \[2] sheet 2 (derived), \[4]
 //!    `Accessing_VRAM`. The exact phase and the lost-write rule are U-4082.
@@ -93,7 +101,7 @@
 //!
 //! # Known unknowns
 //!
-//! - U-4080 — Clocks and video timing of the second board and of both PAL generations. [`Model::timing`] returns `None` for them.
+//! - U-4080 — Clocks and video timing of the second board and of both PAL generations.
 //! - U-4081 — Row palette encoding and the colour values: the references' table, not measured.
 //! - U-4082 — Write sequencer: the retrace phase in which the cell is written and what happens to overlapping requests.
 //! - U-4083 — 65 or 66 rows per frame on the first NTSC board. Use 66.
@@ -124,6 +132,8 @@
 //!    read for behaviour only.
 //! 9. `BizHawk` at the commit of \[7], `ChannelF.ISoundProvider.cs:12`, read
 //!    for behaviour only.
+//! 10. MAME at the commit of \[6], `src/mame/fairchild/channelf.cpp:213-287`,
+//!     CPU and raster configurations. See `docs/unknowns/U-4080-channelf-second-board-and-pal-timing.md`.
 
 #![no_std]
 #![forbid(unsafe_code)]

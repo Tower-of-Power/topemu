@@ -8,9 +8,9 @@
 //!    loads only with the same floppy in the drive (ADR-0070 T2, T3 and §2.5),
 //!    checked by `FileMachine::admits_file` with
 //!    [`OTHER_FLOPPY`](crate::state::OTHER_FLOPPY). The tag is not part of the
-//!    launch identity. The refusal here is the last guard: the session compares
-//!    the tags first and tells the player which floppy to insert (ADR-0070
-//!    step 7).
+//!    launch identity. On refusal the session reads the required tag from the
+//!    decoded scalars and tells the player which floppy to insert or remove
+//!    (ADR-0070 T3).
 //! 2. **Writes.** They are in the state, as differences to the image
 //!    (`top-floppy`, rule 11). The place for them is there without a floppy too,
 //!    and then costs a file only its map of pages, 72 bytes (ADR-0071 O1).
@@ -34,7 +34,7 @@ pub struct Disk {
     /// SHA-256 of the image, or zeros.
     tag: [u8; 32],
     pub(crate) place: FloppyDisk,
-    protected: bool,
+    pub(crate) protected: bool,
 }
 
 /// What a state has of the floppy beside the block of its writes.
@@ -105,13 +105,21 @@ impl Disk {
         drive.holds(&self.place) && (self.image().is_some() || scalars.tracks == Tracks::UNTOUCHED)
     }
 
-    /// Whether a state carries the same floppy tag as this drive.
-    pub(crate) fn same_tag(&self, scalars: &DiskScalars) -> bool {
-        self.tag == scalars.tag
+    /// Identify a refusal that the player can resolve by changing the disk.
+    pub(crate) fn check_tag(&self, scalars: &DiskScalars) -> Result<(), StateError> {
+        if self.tag == scalars.tag {
+            Ok(())
+        } else {
+            Err(StateError::IncompatibleOption(crate::state::OTHER_FLOPPY))
+        }
     }
 }
 
 impl DiskScalars {
+    pub(crate) fn medium(&self) -> Option<[u8; 32]> {
+        (self.tag != [0; 32]).then_some(self.tag)
+    }
+
     pub(crate) fn validate(&self) -> Result<(), StateError> {
         self.tracks.validate()
     }

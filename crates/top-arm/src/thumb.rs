@@ -4,8 +4,9 @@
 use crate::alu::{add_with_carry, multiply_cycles};
 use crate::arm::{Block, shift_imm, shift_reg};
 use crate::bus::{Bus, Kind, Size};
-use crate::cpu::{ArmCore, FLAG_C, FLAG_V};
+use crate::cpu::{ArmCore, BIT_F, BIT_I, FLAG_C, FLAG_V, Mode};
 use crate::level::{Arch, Level};
+use crate::v6::{bits, psr};
 
 /// Register-only Thumb ALU operation. Each operation writes N/Z.
 pub(crate) fn thumb_alu_result(opcode: u32, a: u32, b: u32, c: bool, v: bool) -> (u32, bool, bool) {
@@ -45,25 +46,12 @@ impl<L: Level> ArmCore<L> {
     fn thumb_load<B: Bus>(&mut self, bus: &mut B, rd: usize, addr: u32, size: Size, signed: bool) {
         self.advance(bus, Kind::S);
         let value = match (size, signed) {
-            (Size::Word, _) => self
-                .read(bus, Kind::N, addr, Size::Word, false)
-                .rotate_right(8 * (addr & 3)),
+            (Size::Word, _) => self.load_single_word(bus, Kind::N, addr),
             (Size::Byte, false) => self.read(bus, Kind::N, addr, Size::Byte, false),
             (Size::Byte, true) => {
                 i32::from(self.read(bus, Kind::N, addr, Size::Byte, false) as i8) as u32
             }
-            (Size::Half, false) => self
-                .read(bus, Kind::N, addr, Size::Half, false)
-                .rotate_right(8 * (addr & 1)),
-            (Size::Half, true) => {
-                let half = self.read(bus, Kind::N, addr, Size::Half, false);
-                if addr & 1 != 0 {
-                    // Misaligned LDRSH returns the sign-extended byte at the address.
-                    i32::from((half >> 8) as u8 as i8) as u32
-                } else {
-                    i32::from(half as u16 as i16) as u32
-                }
-            }
+            (Size::Half, signed) => self.load_single_half(bus, Kind::N, addr, signed),
         };
         self.internal(bus, self.state.r[15]);
         self.state.r[rd] = value;
@@ -72,12 +60,11 @@ impl<L: Level> ArmCore<L> {
     fn thumb_store<B: Bus>(&mut self, bus: &mut B, rd: usize, addr: u32, size: Size) {
         let value = self.state.r[rd];
         self.advance(bus, Kind::N);
-        let value = match size {
-            Size::Byte => value & 0xFF,
-            Size::Half => value & 0xFFFF,
-            Size::Word => value,
-        };
-        self.write(bus, Kind::N, addr, size, value, false);
+        match size {
+            Size::Byte => self.write(bus, Kind::N, addr, Size::Byte, value & 0xFF, false),
+            Size::Half => self.store_single_half(bus, Kind::N, addr, value),
+            Size::Word => self.store_single_word(bus, Kind::N, addr, value),
+        }
     }
 
     #[allow(clippy::too_many_lines, reason = "one arm per Thumb format")]
@@ -357,6 +344,45 @@ impl<L: Level> ArmCore<L> {
             self.block_transfer(bus, shape, 13, list);
         } else if L::ARCH >= Arch::V5T && op & 0xFF00 == 0xBE00 {
             self.breakpoint(bus);
+        } else if L::ARCH >= Arch::V6 && op & 0xFF00 == 0xB200 {
+            let rd = (op & 7) as usize;
+            let rm = self.state.r[((op >> 3) & 7) as usize];
+            let kind = match (op >> 6) & 3 {
+                0 => bits::Extend::SignedHalf,
+                1 => bits::Extend::SignedByte,
+                2 => bits::Extend::UnsignedHalf,
+                _ => bits::Extend::UnsignedByte,
+            };
+            self.advance(bus, Kind::S);
+            self.state.r[rd] = bits::extend(kind, rm, 0, None);
+        } else if L::ARCH >= Arch::V6 && op & 0xFF00 == 0xBA00 {
+            let rd = (op & 7) as usize;
+            let rm = self.state.r[((op >> 3) & 7) as usize];
+            let value = match (op >> 6) & 3 {
+                0 => bits::rev(rm),
+                1 => bits::rev16(rm),
+                3 => bits::revsh(rm),
+                _ => {
+                    self.undefined(bus);
+                    return;
+                }
+            };
+            self.advance(bus, Kind::S);
+            self.state.r[rd] = value;
+        } else if L::ARCH >= Arch::V6 && op & 0xFFF7 == 0xB650 {
+            self.advance(bus, Kind::S);
+            self.set_flag(psr::E, op & 8 != 0);
+        } else if L::ARCH >= Arch::V6 && op & 0xFFE8 == 0xB660 {
+            self.advance(bus, Kind::S);
+            if self.mode() != Some(Mode::User) {
+                let masks = (op & 7) << 6;
+                debug_assert_eq!(masks & !(psr::A | BIT_I | BIT_F), 0);
+                if op & 0x10 != 0 {
+                    self.state.cpsr |= masks;
+                } else {
+                    self.state.cpsr &= !masks;
+                }
+            }
         } else {
             self.undefined(bus);
         }

@@ -41,3 +41,5 @@
 4742414b 1 32393e0705a64400
 # UART mode FIFOs, shift stages, fractional baud accumulators and flags (#644).
 47424149 2 40ac938656658dda
+# Optional ordered AGB-015 pair with private serial links and RF schedule (#641).
+47524655 1 2d59ed0bc956c8af

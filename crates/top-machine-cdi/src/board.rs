@@ -9,6 +9,7 @@ use alloc::{boxed::Box, sync::Arc};
 use top_bus::{AsyncIn, CycleKind, CycleReq, CycleStatus, Received, Size, Transaction};
 use top_cdi::{
     board::{self, InterruptInput},
+    dvc,
     firmware::SYSTEM_ROM_BYTES,
     slave::{self, Action, Player, Slave},
 };
@@ -33,6 +34,7 @@ use top_state::{MemBlock, MemClass, MemId, Pod};
 use top_time::{CdiStandard, CdiTimebase};
 
 use crate::{
+    cartridge::Cartridge,
     drive::{Drive, Loaded, Tray},
     sound::Sound,
 };
@@ -93,6 +95,8 @@ pub enum LaunchError {
     NoSystemRom,
     /// A system ROM has 512 KiB.
     SystemRomSize(usize),
+    /// A Digital Video Cartridge ROM has 128 KiB.
+    CartridgeRomSize(usize),
     /// The disc at this position of the set has no track, or no canonical
     /// fingerprint to tell its states by.
     Disc(usize),
@@ -275,10 +279,18 @@ pub(crate) enum Target {
     Nobody = 9,
     /// The MMU refused the access.
     Refused = 10,
+    /// Digital Video Cartridge 1 MiB system RAM.
+    CartridgeRam = 11,
+    /// Digital Video Cartridge 128 KiB ROM.
+    CartridgeRom = 12,
+    /// Digital Video Cartridge register windows (`0xE00000..=0xE3FFFF`).
+    CartridgeRegisters = 13,
+    /// Digital Video Cartridge 512 KiB video decoder DRAM (when unlocked).
+    CartridgeDram = 14,
 }
 
 impl Target {
-    pub(crate) const ALL: [Self; 10] = [
+    pub(crate) const ALL: [Self; 14] = [
         Self::Dram,
         Self::Rom,
         Self::Cdic,
@@ -289,16 +301,37 @@ impl Target {
         Self::ResetPin,
         Self::Nobody,
         Self::Refused,
+        Self::CartridgeRam,
+        Self::CartridgeRom,
+        Self::CartridgeRegisters,
+        Self::CartridgeDram,
     ];
 
-    pub(crate) const fn of_external(address: u32) -> Self {
+    pub(crate) const fn of_external(address: u32, cartridge: dvc::State) -> Self {
         match board::decode(address) {
             board::Device::Dram { .. } => Self::Dram,
             board::Device::Cdic { .. } => Self::Cdic,
             board::Device::Slave { .. } | board::Device::Battery { .. } => Self::ByteDevice,
             board::Device::Rom { .. } => Self::Rom,
             board::Device::VideoRegisters { .. } => Self::Video,
-            board::Device::SystemIo { .. } | board::Device::Undriven => Self::Nobody,
+            board::Device::Cartridge(target) if cartridge.installed => match target {
+                dvc::Target::SystemRam { .. } => Self::CartridgeRam,
+                dvc::Target::Rom { .. } => Self::CartridgeRom,
+                dvc::Target::PixelClock { .. }
+                | dvc::Target::AudioRegister { .. }
+                | dvc::Target::VideoRegister { .. }
+                | dvc::Target::OtherRegister { .. } => Self::CartridgeRegisters,
+                dvc::Target::DecoderDram { .. } => {
+                    if cartridge.decoder_dram_unlocked() {
+                        Self::CartridgeDram
+                    } else {
+                        Self::Nobody
+                    }
+                }
+            },
+            board::Device::Cartridge(_)
+            | board::Device::SystemIo { .. }
+            | board::Device::Undriven => Self::Nobody,
         }
     }
 
@@ -351,6 +384,7 @@ pub struct Board {
     pub(crate) cdic: Cdic,
     pub(crate) drive: Drive,
     pub(crate) battery: M48t08,
+    pub(crate) cartridge: Option<Cartridge>,
     pub(crate) chip: Peripherals,
     pub(crate) slave: SlaveUnit,
     pub(crate) pointers: [Pointer; 2],
@@ -433,10 +467,26 @@ impl Board {
     ///
     /// Refuses a missing system ROM and one of the wrong size.
     pub fn new(config: Config, rom: Option<Arc<[u8]>>) -> Result<Self, LaunchError> {
+        Self::with_cartridge(config, rom, None)
+    }
+
+    /// A board at tick zero with an optional Digital Video Cartridge fitted in
+    /// the expansion slot.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a missing system ROM, a system ROM of the wrong size, or a
+    /// cartridge ROM whose length is not 128 KiB.
+    pub fn with_cartridge(
+        config: Config,
+        rom: Option<Arc<[u8]>>,
+        cartridge_rom: Option<Arc<[u8]>>,
+    ) -> Result<Self, LaunchError> {
         let rom = rom.ok_or(LaunchError::NoSystemRom)?;
         if rom.len() != SYSTEM_ROM_BYTES {
             return Err(LaunchError::SystemRomSize(rom.len()));
         }
+        let cartridge = cartridge_rom.map(Cartridge::new).transpose()?;
         Ok(Self {
             config,
             rom,
@@ -445,6 +495,7 @@ impl Board {
             cdic: Cdic::new(),
             drive: Drive::new(DiscSet::default()),
             battery: M48t08::new(),
+            cartridge,
             chip: on_chip_at_reset(),
             slave: SlaveUnit {
                 messages: Slave::RESET,
@@ -461,6 +512,11 @@ impl Board {
         let mut board = Self::new(self.config, Some(Arc::clone(&self.rom)))?;
         board.battery = self.battery.power_cycled();
         board.drive = self.drive.power_cycled();
+        board.cartridge = self
+            .cartridge
+            .as_ref()
+            .map(Cartridge::power_cycled)
+            .transpose()?;
         for (new, old) in board.pointers.iter_mut().zip(&self.pointers) {
             new.connected = old.connected;
         }
@@ -531,6 +587,39 @@ impl Board {
     #[must_use]
     pub const fn on_chip(&self) -> &Peripherals {
         &self.chip
+    }
+
+    /// Whether a Digital Video Cartridge is fitted in the expansion slot.
+    #[must_use]
+    pub const fn has_cartridge(&self) -> bool {
+        self.cartridge.is_some()
+    }
+
+    /// Digital Video Cartridge 128 KiB ROM image, when fitted.
+    #[must_use]
+    pub fn cartridge_rom(&self) -> Option<&[u8]> {
+        self.cartridge.as_ref().map(Cartridge::rom)
+    }
+
+    /// Digital Video Cartridge 1 MiB system RAM, when fitted.
+    #[must_use]
+    pub fn cartridge_ram(&self) -> Option<&[u8]> {
+        self.cartridge.as_ref().map(Cartridge::system_ram)
+    }
+
+    /// Digital Video Cartridge 512 KiB video decoder DRAM, when fitted.
+    #[must_use]
+    pub fn cartridge_decoder_dram(&self) -> Option<&[u8]> {
+        self.cartridge.as_ref().map(Cartridge::decoder_dram)
+    }
+
+    /// Saved scalar state of the Digital Video Cartridge (`State::ABSENT`
+    /// when no cartridge is fitted).
+    #[must_use]
+    pub fn cartridge_state(&self) -> dvc::State {
+        self.cartridge
+            .as_ref()
+            .map_or(dvc::State::ABSENT, Cartridge::state)
     }
 
     #[must_use]
@@ -805,6 +894,9 @@ impl Board {
         self.video.reset();
         self.wires.at.field += 1;
         self.cdic.reset();
+        if let Some(dvc) = &mut self.cartridge {
+            dvc.reset();
+        }
         self.chip = on_chip_at_reset();
         self.slave.messages = Slave::RESET;
         self.sound.advance(at);
@@ -893,11 +985,14 @@ impl Board {
                 board::ROM_BASE | (address % board::DRAM_BANK_BYTES),
             );
         }
-        (Target::of_external(address), address)
+        (
+            Target::of_external(address, self.cartridge_state()),
+            address,
+        )
     }
 
-    /// The word that the supervisor would read from DRAM at this logical
-    /// address, without a cycle and without any effect.
+    /// The word that the supervisor would read from DRAM (or cartridge system
+    /// RAM) at this logical address, without a cycle and without any effect.
     pub(crate) fn peek_dram(&self, address: u32) -> Option<u16> {
         if map::is_on_chip(address, true) {
             return None;
@@ -906,17 +1001,30 @@ impl Board {
         let mut mmu = self.chip.mmu;
         let logical = address & board::ADDRESS_MASK;
         let physical = mmu.translate(logical, mmu::Access::Read, true).ok()?;
-        let board::Device::Dram { channel, offset } = board::decode(physical) else {
-            return None;
+        let bytes = match board::decode(physical) {
+            board::Device::Dram { channel, offset } => {
+                let offset = offset as usize;
+                self.dram(channel).get(offset..offset + 2)?
+            }
+            board::Device::Cartridge(dvc::Target::SystemRam { offset }) => {
+                let offset = offset as usize;
+                self.cartridge
+                    .as_ref()?
+                    .system_ram()
+                    .get(offset..offset + 2)?
+            }
+            _ => return None,
         };
-        let offset = offset as usize;
-        let bytes = self.dram(channel).get(offset..offset + 2)?;
         Some(u16::from_be_bytes([bytes[0], bytes[1]]))
     }
 
     /// Who answers DMA at a physical address, and that address.
-    pub(crate) const fn resolve_dma(address: u32) -> (Target, u32) {
-        (Target::of_external(address), address & board::ADDRESS_MASK)
+    pub(crate) fn resolve_dma(&self, address: u32) -> (Target, u32) {
+        let physical = address & board::ADDRESS_MASK;
+        (
+            Target::of_external(physical, self.cartridge_state()),
+            physical,
+        )
     }
 
     /// Clocks of a bus cycle that starts now, `None` when nobody ends it.
@@ -934,9 +1042,14 @@ impl Board {
                 let (_, latest) = self.video.rom_ack_clk();
                 BUS_CYCLE.max(latest / 2) + extra
             }
-            Target::Cdic | Target::ByteDevice | Target::Video | Target::Refused => {
-                BUS_CYCLE + extra
-            }
+            Target::Cdic
+            | Target::ByteDevice
+            | Target::Video
+            | Target::Refused
+            | Target::CartridgeRam
+            | Target::CartridgeRom
+            | Target::CartridgeRegisters
+            | Target::CartridgeDram => BUS_CYCLE + extra,
             Target::Nobody => BUS_CYCLE + self.video.bus_error_clk()?.div_ceil(2) + extra,
         })
     }
@@ -1029,6 +1142,15 @@ impl Board {
         };
         match board::decode(address) {
             board::Device::Cdic { offset } => lane(self.cdic.read(chip_offset(offset))),
+            board::Device::Cartridge(dvc_target) if target == Target::CartridgeRegisters => {
+                let value = self
+                    .cartridge
+                    .as_ref()
+                    .map_or(u16::from_be_bytes([UNDRIVEN; 2]), |_| {
+                        Cartridge::read_register(dvc_target)
+                    });
+                lane(value)
+            }
             board::Device::VideoRegisters { channel, .. } if target == Target::Video => {
                 // Only the status byte, in the low half of the first word,
                 // is described as readable (U-4624).
@@ -1068,6 +1190,10 @@ impl Board {
             board::Device::Battery {
                 offset: Some(offset),
             } => self.battery.read(offset),
+            board::Device::Cartridge(dvc_target) => self
+                .cartridge
+                .as_ref()
+                .map_or(UNDRIVEN, |dvc| dvc.read_byte(dvc_target)),
             _ => UNDRIVEN,
         }
     }
@@ -1094,6 +1220,11 @@ impl Board {
             board::Device::Cdic { offset } => {
                 if let Some(start) = self.cdic.write(chip_offset(offset), value, lanes) {
                     self.wires.dma_request = Some(start);
+                }
+            }
+            board::Device::Cartridge(dvc_target) if target == Target::CartridgeRegisters => {
+                if let Some(dvc) = &mut self.cartridge {
+                    dvc.write_register(dvc_target, value, lanes);
                 }
             }
             board::Device::VideoRegisters { .. } if target == Target::Video => {
@@ -1140,6 +1271,11 @@ impl Board {
             board::Device::Battery {
                 offset: Some(offset),
             } => self.battery.write(offset, value),
+            board::Device::Cartridge(dvc_target) => {
+                if let Some(dvc) = &mut self.cartridge {
+                    dvc.write_byte(dvc_target, value);
+                }
+            }
             _ => {}
         }
     }

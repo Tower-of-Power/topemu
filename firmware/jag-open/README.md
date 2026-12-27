@@ -5,7 +5,7 @@ An original 128 KiB console ROM that starts cartridges. TopEmu carries it and us
 ## What it does
 
 1. Sets the bus, the clocks and the raster for the region of the console, and stops the GPU, the DSP, the timers and all interrupt sources.
-2. Clears DRAM, GPU RAM and DSP RAM, so that every start is the same.
+2. Clears DRAM with Tom's blitter (waiting until idle before continuing), then clears GPU RAM and DSP RAM, so that every start is the same.
 3. Reads the cartridge header at the width the cartridge asks for. A blank header has a rule of its own, below.
 4. Shows the TopEmu tower for 1.5 seconds, unless bit 0 of the header's flags asks for a short start.
 5. Leaves the state below and jumps to the address in the header.
@@ -46,6 +46,7 @@ The values and the evidence for them are in the [hand-over specification](../../
 | Memory has fixed contents | a cartridge that reads memory it never wrote sees other values (U-3807) |
 | The short start leaves the full state, with interrupt mask 0 | the stock short path leaves less |
 | Cartridges that hold only a GPU block do not start | they need a stock ROM |
+| `VI`, `VDE` and `HEQ` follow one stock ROM (`$0207`, `$FFFF`, PAL `$0313`) | the two stock ROMs differ (U-3808) |
 
 ## Provenance
 
@@ -65,12 +66,13 @@ This needs the m68k-elf Binutils 2.44 from `tools/build-x32-binutils.sh`. The sc
 |---|---|
 | 1 | first release |
 | 2 | starts a cartridge with a blank header (#4457) |
+| 3 | clears DRAM with Tom's blitter and clears `INT1` pending bits before cartridge entry (#791) |
 
 The image hash is part of the machine identity, so a savestate or movie made with one version is refused under another. Cartridge saves are not affected.
 
 ## Checked
 
-In MAME 0.289, NTSC, with small project-written cartridges: 32-bit and 8-bit headers, the short start, the three refusal screens, the registers and memory at the jump, and the default handler over 60 fields (60 services). The PAL path ran on the same NTSC machine with the region bit forced: its register values and picture were checked, its real timing was not. That was version 1. On TopEmu's own core, host tests in `crates/top-core/src/jag/tests.rs` start a small cartridge with a 32-bit header and one with a blank header, and check that an empty image is refused. It has not run on a console.
+In MAME 0.289, NTSC, with small project-written cartridges: 32-bit and 8-bit headers, the short start, the three refusal screens, the registers and memory at the jump, and the default handler over 60 fields (60 services). The PAL path ran on the same NTSC machine with the region bit forced: its register values and picture were checked, its real timing was not. That was version 1. On TopEmu's own core, deterministic media-free unit and session tests (`crates/top-core/src/jag/open_boot/tests.rs` and `crates/top-session/tests/jag_open_boot.rs`) verify the full NTSC/PAL hardware register and memory hand-over contract, all six `MEMCON1` width/speed configurations, alternate entry addresses, blank headers, interrupts (custom and default `$100` handlers), raster/audio setup, the fault handler, all three refusal screens, Exact/Play parity, savestate/movie/peer separation, and integrity-claim refusal. The external J2 test-cartridge suite (`crates/top-core/tests/jag_open_boot.rs`) covers all 14 assembled cartridges from `testroms/jag`. It has not run on a console.
 
 ## License
 

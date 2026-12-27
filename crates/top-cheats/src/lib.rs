@@ -340,6 +340,9 @@ pub enum System {
     /// session). The console has no code device, so Game Genie, PAR and ROM
     /// forms are refused.
     VirtualBoy,
+    /// Channel F. Byte codes use the flattened achievement addresses.
+    /// The mounted board decides which bus addresses actually have RAM.
+    ChannelF,
 }
 
 impl System {
@@ -364,6 +367,7 @@ impl System {
             Self::PcEngine => "pce",
             Self::GameBoyAdvance => "gba",
             Self::VirtualBoy => "vb",
+            Self::ChannelF => "channelf",
         }
     }
 
@@ -388,6 +392,7 @@ impl System {
             "pce" => Some(Self::PcEngine),
             "gba" => Some(Self::GameBoyAdvance),
             "vb" => Some(Self::VirtualBoy),
+            "channelf" => Some(Self::ChannelF),
             _ => None,
         }
     }
@@ -629,7 +634,8 @@ pub fn decode(system: System, kind: Kind, code: &str) -> Result<Patch, DecodeErr
             | System::Atari5200
             | System::AtariXegs
             | System::Atari7800
-            | System::Odyssey2,
+            | System::Odyssey2
+            | System::ChannelF,
             Kind::Ram,
         ) => match decode_raw(system, code)? {
             patch @ Patch::RamByte { .. } => Ok(patch),
@@ -652,7 +658,8 @@ pub fn decode(system: System, kind: Kind, code: &str) -> Result<Patch, DecodeErr
             | System::Lynx
             | System::Tdo
             | System::PcEngine
-            | System::VirtualBoy,
+            | System::VirtualBoy
+            | System::ChannelF,
             Kind::GameGenie | Kind::Par,
         )
         | (_, Kind::Rom | Kind::Device(_)) => {
@@ -856,6 +863,11 @@ pub fn validate(system: System, patch: Patch) -> Result<(), DecodeError> {
             System::Atari2600 | System::Atari7800 | System::AtariXegs | System::Odyssey2,
             Patch::RamWord { .. },
         ) => Err(DecodeError::OutOfRange("the byte-wide RAM")),
+        (System::ChannelF, Patch::RamByte { address, value })
+            if address >= 0x01_0840 && value > 1 =>
+        {
+            Err(DecodeError::OutOfRange("one-bit RAM"))
+        }
         (_, Patch::RamByte { address, .. }) => {
             if in_ram(system, address, address) {
                 Ok(())
@@ -891,6 +903,7 @@ fn in_ram(system: System, address: u32, last: u32) -> bool {
         }
         System::MasterSystem => (0xC000..=last).contains(&address) && last <= 0xFFFF,
         System::Lynx | System::AtariXegs => u16::try_from(last).is_ok(),
+        System::ChannelF => address == last && matches!(address, 0..=0x3f | 0x1040..=0x01_0c3f),
         System::Odyssey2 => last == address && last < 0xc0,
         System::GameBoy => last == address && gb_ram_address(address),
         // GBA codes are lists, never single patches.
@@ -1466,7 +1479,9 @@ fn decode_raw(system: System, code: &str) -> Result<Patch, DecodeError> {
         | System::Odyssey2
         | System::Lynx
         | System::Nes => !address_text.is_empty() && address_text.len() <= 4,
-        System::Tdo | System::VirtualBoy => !address_text.is_empty() && address_text.len() <= 8,
+        System::Tdo | System::VirtualBoy | System::ChannelF => {
+            !address_text.is_empty() && address_text.len() <= 8
+        }
         System::GameBoyAdvance => false,
     };
     if !address_ok {
@@ -1697,7 +1712,8 @@ pub fn apply_ram(system: System, patches: &Patches, memory: &mut impl Memory) {
                     | System::Nes
                     | System::PcEngine
                     | System::GameBoyAdvance
-                    | System::VirtualBoy => value.to_le_bytes(),
+                    | System::VirtualBoy
+                    | System::ChannelF => value.to_le_bytes(),
                 };
                 memory.write_word(address, bytes);
             }

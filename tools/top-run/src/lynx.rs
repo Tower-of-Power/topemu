@@ -25,13 +25,14 @@ use top_runtime::{
 };
 use top_session::{IntegrityClaim, LynxInitialSaves, LynxSaveStore, LynxSession, WriteAck};
 
-pub(super) const USAGE: &str = "top-run --lynx IMAGE FIELDS [--lynx-boot PATH] [--strict | --bll] [--format lnx|lnx2|lyx] [--geometry BANK0:BANK1[:audin]] [--rotation none|cw90|ccw90] [--model i|ii]\n  [--claim hardcore|ranked|verify] [--state-in PATH | --movie-in PATH] [--state-out PATH | --movie-out PATH] [--pad FIELD:HEX]...\n  [--eeprom PATH] [--nvram PATH] [--ram-cheat ADDRESS:VALUE]... [--rom-cheat BANK:PAGE:OFFSET:VALUE]...";
+pub(super) const USAGE: &str = "top-run --lynx IMAGE FIELDS [--lynx-boot PATH | --hle-boot] [--strict | --bll] [--format lnx|lnx2|lyx] [--geometry BANK0:BANK1[:audin]] [--rotation none|cw90|ccw90] [--model i|ii]\n  [--claim hardcore|ranked|verify] [--state-in PATH | --movie-in PATH] [--state-out PATH | --movie-out PATH] [--pad FIELD:HEX]...\n  [--eeprom PATH] [--nvram PATH] [--ram-cheat ADDRESS:VALUE]... [--rom-cheat BANK:PAGE:OFFSET:VALUE]...";
 
 struct Options {
     image: PathBuf,
     fields: u64,
     resolve: ResolveOptions,
     boot: Option<PathBuf>,
+    hle_boot: bool,
     direct_load: bool,
     claim: Option<IntegrityClaim>,
     load: Option<(bool, PathBuf)>,
@@ -54,6 +55,7 @@ impl Options {
                 .ok_or(USAGE)?,
             resolve: ResolveOptions::default(),
             boot: None,
+            hle_boot: false,
             direct_load: true,
             claim: None,
             load: None,
@@ -68,6 +70,7 @@ impl Options {
             let mut next = || args.next().ok_or(USAGE);
             match flag.to_str() {
                 Some("--lynx-boot") => out.boot = Some(PathBuf::from(next()?)),
+                Some("--hle-boot") => out.hle_boot = true,
                 Some("--eeprom") => out.eeprom = Some(PathBuf::from(next()?)),
                 Some("--nvram") => out.nvram = Some(PathBuf::from(next()?)),
                 Some("--strict" | "--bll") if strict_choice.is_none() => {
@@ -210,6 +213,7 @@ fn launch(
     image: &[u8],
     options: ResolveOptions,
     boot: Option<&Path>,
+    hle_boot: bool,
     direct_load: bool,
     saves: LynxInitialSaves<'_>,
     claim: Option<IntegrityClaim>,
@@ -222,12 +226,18 @@ fn launch(
             Some(Model::LynxII) | None => LynxModel::LynxII,
         },
         bll_direct_load: direct_load,
+        hle_boot,
         ..LynxConfig::default()
     };
     let bios = if resolved.boot_mode() == BootMode::StockBootRom {
-        let path = boot.ok_or("Pass a verified stock boot ROM with --lynx-boot PATH.")?;
-        let bytes = super::firmware(Slot::LynxBoot, path)?;
-        Some(LynxBoot::from_slot(Some(&bytes)).map_err(|error| error.to_string())?)
+        if let Some(path) = boot {
+            let bytes = super::firmware(Slot::LynxBoot, path)?;
+            Some(LynxBoot::from_slot(Some(&bytes)).map_err(|error| error.to_string())?)
+        } else if hle_boot {
+            None
+        } else {
+            return Err("Pass a verified stock boot ROM with --lynx-boot PATH.".into());
+        }
     } else {
         None
     };
@@ -254,6 +264,7 @@ pub(super) fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), Strin
         &image,
         opts.resolve,
         opts.boot.as_deref(),
+        opts.hle_boot,
         opts.direct_load,
         LynxInitialSaves {
             eeprom: eeprom.as_deref(),
@@ -362,6 +373,7 @@ fn record_movie(opts: Options, image: &[u8], out_path: &Path) -> Result<(), Stri
         image,
         opts.resolve,
         opts.boot.as_deref(),
+        opts.hle_boot,
         opts.direct_load,
         LynxInitialSaves {
             eeprom: eeprom.as_deref(),
@@ -596,6 +608,7 @@ mod tests {
             &image,
             options,
             None,
+            false,
             true,
             LynxInitialSaves::default(),
             None,
@@ -610,11 +623,26 @@ mod tests {
                 options,
                 None,
                 false,
+                false,
                 LynxInitialSaves::default(),
                 None
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn lynx_headless_parses_hle_boot_flag() {
+        let default_opts =
+            Options::parse(["cart.lnx", "1"].into_iter().map(OsString::from)).unwrap();
+        assert!(!default_opts.hle_boot);
+        let hle_opts = Options::parse(
+            ["cart.lnx", "1", "--hle-boot"]
+                .into_iter()
+                .map(OsString::from),
+        )
+        .unwrap();
+        assert!(hle_opts.hle_boot);
     }
 
     #[test]

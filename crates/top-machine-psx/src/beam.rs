@@ -165,7 +165,8 @@ impl Beam {
     }
 
     /// Ticks since the start of the line.
-    pub(crate) const fn into(&self) -> u64 {
+    #[must_use]
+    pub const fn into(&self) -> u64 {
         self.into
     }
 
@@ -187,7 +188,9 @@ impl Beam {
         dot_divider(self.shown.mode)
     }
 
-    pub(crate) const fn fields(&self) -> u64 {
+    /// Fields that have ended since power on.
+    #[must_use]
+    pub const fn fields(&self) -> u64 {
         self.fields
     }
 
@@ -199,15 +202,21 @@ impl Beam {
         self.last
     }
 
-    /// Ticks to the start of the next field under the present mode.
-    pub(crate) fn field_left(&self, time: PsxTimebase, display: &Display) -> u64 {
+    /// Ticks to the start of the next line.
+    #[must_use]
+    pub const fn line_left(&self, time: PsxTimebase) -> u64 {
         let blank = if self.in_hblank {
             0
         } else {
             BLANK_CLOCKS * time.video_clock()
         };
+        self.left() + blank
+    }
+
+    /// Ticks to the start of the next field under the present mode.
+    pub(crate) fn field_left(&self, time: PsxTimebase, display: &Display) -> u64 {
         let lines = u64::from(self.present.lines - 1 - self.line);
-        self.left() + blank + lines * line_ticks(time, display)
+        self.line_left(time) + lines * line_ticks(time, display)
     }
 
     #[must_use]
