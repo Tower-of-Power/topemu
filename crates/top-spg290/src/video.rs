@@ -128,7 +128,7 @@ impl Field {
     }
 
     fn row(self, line: u32) -> u32 {
-        if self.mode & 12 == 4 {
+        if self.mode & 0x0c == 0x04 {
             2 * line + u32::from(self.parity == Parity::Odd)
         } else {
             line
