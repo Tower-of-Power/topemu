@@ -52,7 +52,7 @@ const SPACES: [(AddressSpace, &str); 6] = [
     (SRAM_SPACE, "SRAM"),
 ];
 
-const CPUS: [DebugCpu; 3] = [
+pub(crate) const CPUS: [DebugCpu; 3] = [
     DebugCpu {
         source: M68K,
         name: "Main 68000",
@@ -277,6 +277,35 @@ impl Access {
     }
 }
 
+/// Both Mega CD compositions route completed CPU cycles through this matcher.
+pub(crate) fn watch_access(
+    rules: &BTreeMap<RuleId, Rule>,
+    master: u8,
+    address: u32,
+    size: Size,
+    kind: CycleKind,
+    data: u32,
+    status: Option<CycleStatus>,
+) -> Vec<RuleMatch<StopDetail>> {
+    let Some(slot) = slot_of(master) else {
+        return Vec::new();
+    };
+    if rules.is_empty() {
+        return Vec::new();
+    }
+    let Some(access) = Access::new(slot, address, size, kind, data, status) else {
+        return Vec::new();
+    };
+    rules
+        .iter()
+        .filter(|(_, rule)| access.matches(rule))
+        .map(|(&rule_id, _)| RuleMatch {
+            rule_id,
+            reason: access.detail(),
+        })
+        .collect()
+}
+
 pub(crate) struct McdObserver {
     rules: BTreeMap<RuleId, Rule>,
     step: Option<(RuleId, StepUnit)>,
@@ -295,26 +324,12 @@ impl McdObserver {
         data: u32,
         status: Option<CycleStatus>,
     ) -> Vec<RuleMatch<StopDetail>> {
-        let Some(slot) = slot_of(master) else {
-            return Vec::new();
-        };
-        if let Some(capture) = &mut self.capture {
+        if let Some(capture) = &mut self.capture
+            && let Some(slot) = slot_of(master)
+        {
             capture.access(slot, address, size, kind, data);
         }
-        if self.rules.is_empty() {
-            return Vec::new();
-        }
-        let Some(access) = Access::new(slot, address, size, kind, data, status) else {
-            return Vec::new();
-        };
-        self.rules
-            .iter()
-            .filter(|(_, rule)| access.matches(rule))
-            .map(|(&rule_id, _)| RuleMatch {
-                rule_id,
-                reason: access.detail(),
-            })
-            .collect()
+        watch_access(&self.rules, master, address, size, kind, data, status)
     }
 
     fn instruction(&mut self, master: u8, pc: u32, at: u64) -> Vec<RuleMatch<StopDetail>> {
@@ -683,7 +698,7 @@ fn instruction_bytes(system: &System<MdCd>, entry: &Traced) -> ([u8; MAX_TRACE_B
     (bytes, u8::try_from(len).expect("instruction length"))
 }
 
-fn validate(rule: &Rule) -> Result<(), DebugError> {
+pub(crate) fn validate(rule: &Rule) -> Result<(), DebugError> {
     let slot = slot(rule.source)?;
     let mask = address_mask(slot);
     match &rule.selector {
@@ -913,6 +928,18 @@ fn slice_storage(system: &System<MdCd>, space: AddressSpace) -> Result<Option<&[
     }
 }
 
+pub(crate) fn watch_range(master: SourceId) -> Option<(core::ops::RangeInclusive<u64>, u8)> {
+    let slot = slot(master).ok()?;
+    Some((
+        0..=u64::from(address_mask(slot)),
+        if slot == 1 { 1 } else { 3 },
+    ))
+}
+
+pub(crate) fn disassemble(master: SourceId, pc: u32, bytes: &[u8]) -> Option<String> {
+    listing::decode(decoder(slot(master).ok()?), pc, bytes).map(|row| row.instruction)
+}
+
 impl Probe for NativeSession<MdCd> {
     fn cpus(&self) -> &[DebugCpu] {
         &CPUS
@@ -1061,11 +1088,7 @@ impl Probe for NativeSession<MdCd> {
     }
 
     fn ram_write_watch(&self, master: SourceId) -> Option<(core::ops::RangeInclusive<u64>, u8)> {
-        let slot = slot(master).ok()?;
-        Some((
-            0..=u64::from(address_mask(slot)),
-            if slot == 1 { 1 } else { 3 },
-        ))
+        watch_range(master)
     }
 
     fn registers(&self, source: SourceId) -> Result<Vec<Register>, DebugError> {
@@ -1138,7 +1161,7 @@ impl Probe for NativeSession<MdCd> {
     }
 
     fn disassemble(&self, master: SourceId, pc: u32, bytes: &[u8]) -> Option<String> {
-        listing::decode(decoder(slot(master).ok()?), pc, bytes).map(|row| row.instruction)
+        disassemble(master, pc, bytes)
     }
 
     fn last_writer(&self, space: AddressSpace, offset: u64) -> Result<LastWriter, DebugError> {

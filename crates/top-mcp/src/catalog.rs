@@ -98,6 +98,8 @@ pub(crate) fn find_cpu(probe: &dyn Probe, want: Option<&str>) -> Result<Cpu> {
     let key = match key.as_str() {
         "main68000" | "68000" | "m68000" => "m68k",
         "sub68000" => "mcdm68k",
+        "mastersh2" => "sh2master",
+        "slavesh2" => "sh2slave",
         // Names the Mesen skill uses for the processor of each console.
         "snes" => "scpu",
         "nes" => "rp2a03",
@@ -205,6 +207,10 @@ fn alias(key: &str) -> &'static [&'static str] {
     match rest {
         "prgrom" | "cartridgerom" => &["rom", "cartridgerom", "hucard", "card"],
         "workram" => &["wram", "workram", "68000workram", "ram"],
+        "68000mainram" | "main68000ram" => &["68000workram"],
+        "megacdprgram" | "prgram" => &["sub68000prgram"],
+        "megacdwordram" | "wordram" => &["wordramphysical"],
+        "32xrom" => &["cartridgerom"],
         "intworkram" => &["iwram"],
         "extworkram" => &["ewram"],
         "saveram" => &["sram", "cartridgesram", "cartridgesave"],

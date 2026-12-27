@@ -128,6 +128,10 @@ pub enum PeekError {
 }
 
 impl MdMachine {
+    pub(crate) fn debug_cart_rom(&self) -> Option<&[u8]> {
+        Some(self.chips.slot.cart.native()?.debug_rom())
+    }
+
     fn debug_bus_byte(
         &self,
         route: super::decode::Route,
@@ -283,7 +287,7 @@ impl System<Md> {
     /// The native cartridge's ROM image, independent of the current mapping.
     #[must_use]
     pub fn debug_cart_rom(&self) -> Option<&[u8]> {
-        Some(self.machine().chips.slot.cart.native()?.debug_rom())
+        self.machine().debug_cart_rom()
     }
 
     /// The native cartridge's SRAM, when fitted.

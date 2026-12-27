@@ -64,6 +64,31 @@ pub struct S32xDebugView {
     pub sh_transaction: top_bus::Transaction,
 }
 impl super::XIsland {
+    pub(crate) fn debug_sdram(&self) -> &[u8] {
+        self.pair.sdram()
+    }
+
+    pub(crate) fn debug_framebuffer(&self, page: usize) -> Option<&[u8]> {
+        Some(self.video.pages.get(page)?.bytes())
+    }
+
+    pub(crate) fn debug_palette(&self) -> &[u8] {
+        self.video.cram.bytes()
+    }
+
+    /// Only backed video memory is safe to inspect. Neither window strobes
+    /// registers, advances a pending fill or changes ownership of the VDP.
+    pub(crate) fn debug_video_byte(&self, address: u32, sh: bool) -> Option<u8> {
+        let bytes = match super::video::storage(address, sh)? {
+            crate::Storage::X32DrawPage => {
+                self.debug_framebuffer(usize::from(!self.video.regs.inspect().display))?
+            }
+            crate::Storage::X32Cram => self.debug_palette(),
+            _ => return None,
+        };
+        bytes.get(address as usize & (bytes.len() - 1)).copied()
+    }
+
     pub(crate) fn debug_sh_registers(&self) -> [top_sh7604::Scalars; 2] {
         self.pair.inspect()
     }

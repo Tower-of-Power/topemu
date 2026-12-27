@@ -542,6 +542,11 @@ impl Cart {
         self.program.is_some() && self.state.controls & C == 0
     }
 
+    /// The full image before banking, independent of the writable cartridge RAM.
+    pub(crate) fn debug_program(&self) -> Option<&[u8]> {
+        self.program.as_deref()
+    }
+
     pub(crate) fn battery(&self) -> &[u8] {
         let first = if self.battery == Battery::PerGame {
             CAPACITY - BANK_BYTES

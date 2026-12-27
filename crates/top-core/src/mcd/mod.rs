@@ -967,8 +967,8 @@ impl CdIsland {
         self.c.cpu.debug_pc() & 0xff_ffff
     }
 
-    pub(crate) fn debug_word_byte(&self, offset: usize) -> Option<u8> {
-        self.c.word.bytes().get(offset).copied()
+    pub(crate) fn debug_word_ram(&self) -> &[u8] {
+        self.c.word.bytes()
     }
 
     pub(crate) fn cd_prg_ram(&self) -> &[u8] {
