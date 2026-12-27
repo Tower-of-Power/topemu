@@ -232,6 +232,27 @@ impl Crtc {
         }; 2],
     };
 
+    /// Written words, including the high byte that a port read replaces with
+    /// live status. Inspecting them leaves the index alone.
+    #[must_use]
+    pub const fn registers(&self) -> &[u16; 32] {
+        &self.registers
+    }
+
+    /// Latched clocks per line, dot clock selector and odd half-line count
+    /// of the programmed field. Absent until the first start.
+    #[must_use]
+    pub fn field_timing(&self) -> Option<(u32, u8, bool)> {
+        self.timing.map(|t| (t.line, t.clock, t.odd))
+    }
+
+    /// Start address and fetch clock in effect for layer 0 or 1.
+    #[must_use]
+    pub const fn fetch_origin(&self, layer: usize) -> (u16, u16) {
+        let origin = self.origins[layer & 1];
+        (origin.address, origin.clock)
+    }
+
     /// Read a port at `uptime` grid ticks after power-on. Reads change nothing.
     #[must_use]
     pub fn read(&self, port: u16, uptime: u64) -> u8 {
@@ -547,7 +568,8 @@ impl Crtc {
     /// High byte of the status register: vertical windows of layers 1 and 0,
     /// horizontal windows of layers 1 and 0, field, vertical sync, horizontal
     /// sync, video input.
-    fn status(&self, uptime: u64) -> u8 {
+    #[must_use]
+    pub fn status(&self, uptime: u64) -> u8 {
         let beam = Beam::at(uptime);
         let mut status = u8::from(beam.horizontal_sync()) << 1;
         status |= u8::from(beam.vertical_sync()) << 2;

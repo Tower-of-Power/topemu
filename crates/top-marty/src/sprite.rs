@@ -98,6 +98,19 @@ pub struct Sprites {
     held: u64,
 }
 
+/// A transfer as it stands at the last board tick. The programmed first
+/// index can have changed since the transfer started (quirks 58 and 65).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Transfer {
+    pub first: u16,
+    /// Grid ticks of work done and of contention still to serve.
+    pub elapsed: u64,
+    pub held: u64,
+    /// Index and effective words of the latched entry, absent during the
+    /// clear and at exact boundaries between entries.
+    pub entry: Option<(u16, [u16; 4])>,
+}
+
 impl Sprites {
     /// The engine at power-on: off, with all registers zero.
     pub const POWER_ON: Self = Self {
@@ -114,6 +127,41 @@ impl Sprites {
         entry: None,
         held: 0,
     };
+
+    /// Read all eight register slots without moving the selector. Register 6
+    /// has its read encoding and unused slot 7 reads zero.
+    #[must_use]
+    pub fn registers(&self) -> [u8; 8] {
+        core::array::from_fn(|i| {
+            Self {
+                index: i as u8,
+                ..*self
+            }
+            .read(0x0452)
+        })
+    }
+
+    /// Read the effective X, Y, attributes and colour that a fresh fetch of
+    /// this entry would see. Reject an absent or out-of-range entry.
+    #[must_use]
+    pub fn peek_entry(&self, ram: &[u8], index: u16) -> Option<[u16; 4]> {
+        (index < ENTRIES && ram.len() >= (usize::from(index) + 1) * 8)
+            .then(|| Entry::read(ram, index, self.offsets).words())
+    }
+
+    /// Inspect the current transfer without fetching the entry again.
+    #[must_use]
+    pub fn transfer(&self) -> Option<Transfer> {
+        self.busy.then(|| Transfer {
+            first: self.start,
+            elapsed: self.elapsed,
+            held: self.held,
+            entry: self.entry.map(|entry| {
+                let index = self.start + ((self.elapsed - CLEAR) / ENTRY) as u16;
+                (index, entry.words())
+            }),
+        })
+    }
 
     /// Reset input at the time of the last [`Self::advance`].
     pub fn reset(&mut self) {

@@ -74,6 +74,30 @@ impl Default for Output {
 }
 
 impl Output {
+    /// All output registers and the byte written to `FDA0h`.
+    #[must_use]
+    pub const fn registers(&self) -> ([u8; 4], u8) {
+        (self.registers, self.enable)
+    }
+
+    /// Both layer palettes in display colours, independent of the port index.
+    #[must_use]
+    pub fn layer_palettes(&self) -> [[Colour; 16]; 2] {
+        [0, 1].map(|layer| core::array::from_fn(|i| self.colour(layer, Format::Four, i as u16)))
+    }
+
+    /// The one-layer palette in display colours.
+    #[must_use]
+    pub fn whole_palette(&self) -> [Colour; 256] {
+        core::array::from_fn(|i| self.colour(0, Format::Eight, i as u16))
+    }
+
+    /// FM-R palette nibbles in port order.
+    #[must_use]
+    pub const fn digital_palette(&self) -> [u8; 8] {
+        self.digital
+    }
+
     /// Read a port.
     #[must_use]
     pub fn read(&self, port: u16) -> u8 {

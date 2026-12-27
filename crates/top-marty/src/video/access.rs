@@ -64,6 +64,12 @@ impl Default for WriteMask {
 }
 
 impl WriteMask {
+    /// All four lanes in memory order, regardless of the selected word.
+    #[must_use]
+    pub const fn bytes(&self) -> [u8; 4] {
+        self.bytes
+    }
+
     /// Read a port.
     #[must_use]
     pub fn read_port(&self, port: u16) -> u8 {

@@ -22,13 +22,27 @@ pub use top_i386::{descriptor, paging};
 use top_marty::map::Region;
 use top_marty::port::{self, Device};
 use top_marty::sound;
+use top_marty::sprite::Sprites;
 use top_marty::timers;
-use top_marty::video::access;
+pub use top_marty::video::layer::Format;
+use top_marty::video::{access, crtc::Crtc, field::Beam, output::Output, planes::Planes};
 
 use crate::board::{Cycles, Sink};
 use crate::machine::{Fault, Machine, Stopped};
 use crate::processor::Access;
 use crate::step::{Board as StepBoard, Progress};
+
+/// Immutable video devices at the same tick used by [`Machine::peek_port`].
+/// The beam follows the television field even before the first CRTC start.
+pub struct VideoPeek<'a> {
+    pub now: u64,
+    pub beam: Beam,
+    pub crtc: &'a Crtc,
+    pub output: &'a Output,
+    pub mask: &'a access::WriteMask,
+    pub planes: &'a Planes,
+    pub sprites: &'a Sprites,
+}
 
 /// One completed bus cycle reported to a [`DebugObserver`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -229,6 +243,22 @@ impl Machine {
     #[must_use]
     pub fn vram(&self) -> &[u8] {
         self.board.video.vram.bytes()
+    }
+
+    /// Sample the beam and borrow the video devices without running them.
+    #[must_use]
+    pub const fn peek_video(&self) -> VideoPeek<'_> {
+        let video = &self.board.video;
+        let now = self.board_now();
+        VideoPeek {
+            now,
+            beam: Beam::at(now),
+            crtc: &video.crtc,
+            output: &video.output,
+            mask: &video.mask,
+            planes: &video.planes,
+            sprites: &video.sprites,
+        }
     }
 
     /// PCM wave memory (64 KiB).

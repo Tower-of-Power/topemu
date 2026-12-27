@@ -3,8 +3,9 @@
 //!
 //! Covers DBG1 (processor view, operating mode, hidden segment caches, debug
 //! registers, side-effect-free linear-to-physical translation, segmented/linear/
-//! physical breakpoints and memory/port watchpoints) and DBG2 (descriptor
-//! tables, interrupt vectors, saved task state and page tables).
+//! physical breakpoints and memory/port watchpoints), DBG2 (descriptor
+//! tables, interrupt vectors, saved task state and page tables) and DBG3
+//! (display controller, layers, palettes and sprites).
 //!
 //! All snapshot views and address translations are pure reads at the current
 //! cut: they never advance time, modify the TLB, update page-table accessed or
@@ -508,6 +509,220 @@ pub struct MartyPageWalkView {
     pub user_writable: bool,
 }
 
+/// Timing latched for the running field, including after a display stop.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MartyFieldTiming {
+    pub clocks_per_line: u32,
+    /// Two-bit dot clock selector from CR1.
+    pub dot_clock: u8,
+    /// The programmed field length has an odd number of half lines.
+    pub odd: bool,
+}
+
+/// Controller counters, independent of the fixed television field.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MartyPosition {
+    pub half_line: u32,
+    pub clock: u32,
+}
+
+/// Window after clipping to the line and horizontal sync. Ends are exclusive.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MartyWindow {
+    /// Dot clocks.
+    pub left: u32,
+    pub right: u32,
+    /// Half lines.
+    pub top: u32,
+    pub bottom: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MartyPixelFormat {
+    Indexed4,
+    Indexed8,
+    /// Transparency bit followed by green, red and blue, five bits each.
+    Direct16,
+}
+
+/// One layer's fetch configuration. In two-layer mode each layer reads its
+/// own page in four-byte units. A single layer interleaves both in eight-byte units.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MartyLayerView {
+    /// Output format before the layer enable mask. None for an unused layer.
+    pub format: Option<MartyPixelFormat>,
+    /// Format selected and enabled at FDA0h, independent of CRTC blanking.
+    pub enabled: bool,
+    pub window: Option<MartyWindow>,
+    /// Latched start in address units and first fetch in dot clocks.
+    pub start_address: u16,
+    pub fetch_clock: u16,
+    /// Field and line increments in address units.
+    pub field_offset: u16,
+    pub line_offset: u16,
+    /// Horizontal and vertical factors, both in 1..=16.
+    pub zoom: [u8; 2],
+    /// False wraps a row within its block of 256 address units.
+    pub carry: bool,
+    /// FM-R selection for page 0, sprite display selection for page 1.
+    pub second_half: bool,
+}
+
+/// Controller, output and sprite registers at a single machine cut.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MartyVideoView {
+    /// Last board tick, one before the exclusive cut except at power-on.
+    pub board_tick: u64,
+    pub field: u64,
+    /// Television clocks since the start of this field.
+    pub field_clock: u32,
+    /// FDA0h read value (bit 0 vertical sync, bit 1 outside horizontal sync).
+    pub sync_status: u8,
+    pub crtc_index: u8,
+    /// Written words, including FR at 1Eh.
+    pub crtc: [u16; 32],
+    /// Live high byte of FR, regardless of the current selector.
+    pub fr_status: u8,
+    pub started: bool,
+    pub interlaced: bool,
+    pub timing: Option<MartyFieldTiming>,
+    /// Absent before the first start or during the lead-in of a high-rate mode.
+    pub position: Option<MartyPosition>,
+    pub output_index: u8,
+    pub output: [u8; 4],
+    /// Byte written to FDA0h, even when guest readback is off.
+    pub layer_enable: u8,
+    /// None in one-layer mode, where layer 0 is opaque.
+    pub front_layer: Option<u8>,
+    pub layers: [MartyLayerView; 2],
+    /// Four FM-R display bits for indexed layer 0.
+    pub plane_mask: u8,
+    pub mask_index: u8,
+    /// All four bytes in VRAM order.
+    pub write_mask: [u8; 4],
+    /// Port 044Ch, including the digital palette flag without consuming it.
+    pub status: u8,
+    pub sprites: MartySpriteEngineView,
+}
+
+/// Analogue colours as 00RRGGBB, with narrow components expanded as on
+/// display. The FM-R digital entries retain their four-bit values.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MartyPalettesView {
+    /// Output register 1 bits 5–4. Selectors 0 and 2 address layers 0
+    /// and 1 respectively. Both odd selectors address the full palette.
+    pub selector: u8,
+    pub index: u8,
+    pub layers: [[u32; 16]; 2],
+    pub whole: [u32; 256],
+    pub digital: [u8; 8],
+    pub digital_written: bool,
+}
+
+/// Sprite control and work in progress. Disabling the engine does not
+/// cancel the current transfer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MartySpriteEngineView {
+    pub index: u8,
+    /// Port read values. Register 6 returns the display half in bit 4.
+    pub registers: [u8; 8],
+    /// Second half of page 1 selected for drawing, or last drawn.
+    pub work_half: bool,
+    pub transfer: Option<MartySpriteTransferView>,
+}
+
+impl MartySpriteEngineView {
+    /// First sprite programmed for the next transfer.
+    #[must_use]
+    pub const fn first(self) -> u16 {
+        u16::from_le_bytes([self.registers[0], self.registers[1] & 3])
+    }
+
+    #[must_use]
+    pub const fn enabled(self) -> bool {
+        self.registers[1] & 0x80 != 0
+    }
+
+    /// X and Y offsets, each modulo 512.
+    #[must_use]
+    pub const fn offsets(self) -> [u16; 2] {
+        let r = self.registers;
+        [
+            u16::from_le_bytes([r[2], r[3]]),
+            u16::from_le_bytes([r[4], r[5]]),
+        ]
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MartySpriteTransferView {
+    pub first: u16,
+    /// Work completed and contention still pending, in grid ticks.
+    pub elapsed: u64,
+    pub held: u64,
+    /// Latched sprite, absent during the clear and between entries.
+    pub entry: Option<MartySpriteView>,
+}
+
+/// Effective nine-bit coordinates after offsets, and both control words.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MartySpriteView {
+    pub index: u16,
+    pub x: u16,
+    pub y: u16,
+    pub attributes: u16,
+    pub colour: u16,
+}
+
+impl MartySpriteView {
+    /// Programmed pattern number in 128-byte units, before direct-colour alignment.
+    #[must_use]
+    pub const fn pattern(self) -> u16 {
+        self.attributes & 0x03ff
+    }
+
+    /// Colour table number in 32-byte units, or None for direct colour.
+    #[must_use]
+    pub const fn colour_table(self) -> Option<u16> {
+        if self.colour & 0x8000 != 0 {
+            Some(self.colour & 0x0fff)
+        } else {
+            None
+        }
+    }
+
+    #[must_use]
+    pub const fn hidden(self) -> bool {
+        self.colour & 0x2000 != 0
+    }
+
+    #[must_use]
+    pub const fn semi_transparent(self) -> bool {
+        self.colour & 0x4000 != 0
+    }
+
+    #[must_use]
+    pub const fn uses_offsets(self) -> bool {
+        self.attributes & 0x8000 != 0
+    }
+
+    /// In application order, exchange axes, mirror X and mirror Y.
+    #[must_use]
+    pub const fn transform(self) -> [bool; 3] {
+        let a = self.attributes;
+        [a & 0x4000 != 0, a & 0x2000 != 0, a & 0x1000 != 0]
+    }
+
+    /// Width and height after scaling, before clipping.
+    #[must_use]
+    pub const fn size(self) -> [u8; 2] {
+        [
+            16 >> (self.attributes >> 10 & 1),
+            16 >> (self.attributes >> 11 & 1),
+        ]
+    }
+}
+
 /// Memory address form accepted by Marty debugger breakpoints and watchpoints.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MartyAddress {
@@ -632,6 +847,25 @@ pub trait MartyProbeExt: Probe {
     /// # Errors
     /// `Unavailable` when paging is disabled. A missing page is a valid result.
     fn marty_page_walk(&self, linear: u32) -> Result<MartyPageWalkView, DebugError>;
+
+    /// Inspect live video state without changing the guest's port selections.
+    ///
+    /// # Errors
+    /// `Unavailable` when the session cannot be inspected.
+    fn marty_video(&self) -> Result<MartyVideoView, DebugError>;
+
+    /// Read all palette banks without clearing the digital write flag.
+    ///
+    /// # Errors
+    /// `Unavailable` when the session cannot be inspected.
+    fn marty_palettes(&self) -> Result<MartyPalettesView, DebugError>;
+
+    /// Decode an entry from sprite RAM using the current offsets. Compare
+    /// with the running transfer in [`Self::marty_video`] to see a latched copy.
+    ///
+    /// # Errors
+    /// `InvalidTarget` for indices outside 0..1024.
+    fn marty_sprite(&self, index: u16) -> Result<MartySpriteView, DebugError>;
 
     /// List all installed host breakpoints and port watchpoints.
     ///
