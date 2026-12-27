@@ -3,7 +3,7 @@
 //!
 //! ## Overview and socket map
 //! These audit the standard two-board stack only. The A-board supplies the
-//! Z80, QSound device and EEPROM. The protected program bus is unavailable.
+//! Z80, `QSound` device and EEPROM. The protected program bus is unavailable.
 //! No Phoenix conversion, single PCB, link adapter or alternate sound board
 //! (including the MCU and OKI on `gigaman2`) is interchangeable with it.
 //!
