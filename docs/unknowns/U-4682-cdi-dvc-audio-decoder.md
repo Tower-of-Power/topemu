@@ -22,7 +22,7 @@ interrupt line with the video decoder.
 
 No document of the gate array was found. Its registers have the layout of the audio block of the
 MCD270, whose addresses Motorola publishes. The map with a mark for each field is in
-[the cartridge specification](../research/cdi/dvc.md).
+[the cartridge specification](../../crates/top-cdi/src/dvc.rs).
 
 Still open:
 

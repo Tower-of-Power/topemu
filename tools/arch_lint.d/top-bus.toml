@@ -5,6 +5,7 @@ deps = ["top-state", "top-time"]
 [dyn_allowlist]
 LineSink = "Target::change / Device::advance, once per line transition"
 AudioSink = "audio sink, called a few times per frame"
+AuxSink = "auxiliary part output sink, called per frame cut or audio batch (ADR-0078)"
 EffectSink = "effect sink, called a few times per frame"
 FrameSink = "frame sink, called a few times per frame"
 VideoSink = "frame sink, called a few times per frame"

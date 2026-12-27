@@ -22,7 +22,7 @@ use top_n64::vi::{Register, Vi};
 use top_state::Pod;
 use top_time::N64Timebase;
 
-use crate::run::N64;
+use crate::{Machine, run::N64};
 
 const SOURCE: SourceId = SourceId::N64Vi;
 const BLANK: PixelCode = PixelCode::rgb888(SOURCE, None);
@@ -316,6 +316,34 @@ impl Picture {
             self.frames.clear();
         }
     }
+}
+
+/// Preview of the field at a restored cut (ADR-0071 §3.4). Scan the restored
+/// frame buffer with the final registers. Mid-field writes and the original
+/// phase of the dither are lost, so this picture never supplies a digest.
+pub(crate) fn redraw(machine: &mut Machine, writer: &mut FieldWriter<'_>) {
+    let standard = machine.standard();
+    let clock = machine.time().video_clock();
+    let mut beam = machine.beam;
+    let mut vi = machine.board.vi;
+    let mut scan = machine.scan;
+    let mut now = beam.start;
+    let ram = &mut machine.board.ram;
+    // A scan of an unmapped address can raise a memory interface error.
+    // Only the preview may see it, even for an invalid frame buffer.
+    let channel = *ram.channel();
+    let picture = &mut machine.picture;
+    picture.wanted = true;
+    for raster in 0..=beam.raster {
+        beam.raster = raster;
+        vi.registers[Register::VCurrent as usize] = u32::from(raster) * 2 + u32::from(beam.second);
+        let clocks = Beam::line_clocks(&vi, standard);
+        picture.line(&beam, &mut scan, &vi, ram, now, clocks, clock);
+        now += u64::from(clocks) * clock;
+    }
+    ram.set_channel(channel);
+    picture.deliver(writer);
+    picture.wanted = false;
 }
 
 /// The field that ends at the present cut, with the lines that `writer` has

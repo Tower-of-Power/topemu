@@ -1122,6 +1122,75 @@ fn svp_rom_lookahead_matches_interrupt_cuts_and_restore() {
 }
 
 #[test]
+fn svp_play_hands_shared_rom_back_to_dma_and_dsp_at_exact_cuts() {
+    let mut rom = header();
+    rom[6..8].copy_from_slice(&0x0200_u16.to_be_bytes());
+    rom.resize(0x200, 0);
+    rom[0x1c8..0x1ca].copy_from_slice(b"SV");
+    // Banked Z80 reads compete for the same ROM as the 68000 and DSP.
+    sound_boot(&mut rom, &[0x3a, 0, 0x81, 0x18, 0xfb]);
+    write(&mut rom, 0xa1_5006, 10, true); // Halt the DSP across host writes.
+    write(&mut rom, 0x30_0000, 0x1234, true);
+    write(&mut rom, 0xa1_5006, 0, true);
+    for control in [
+        0x8114, 0x8f02, 0x9304, 0x9400, 0x9500, 0x9604, 0x9700, // Four words from $800
+        0x4000, 0x0080, 0x8144, // Start DMA, then enable display
+    ] {
+        write(&mut rom, 0xc0_0004, control, true);
+    }
+    emit(
+        &mut rom,
+        &[
+            0x13f9, 0, 0x0800, 0x00ff, 0, // High ROM lane
+            0x13f9, 0, 0x0801, 0x00ff, 1, // Low ROM lane
+            0x33f9, 0x0030, 0, 0x00ff, 2, // DSP's PM4 write
+            0x33f9, 0x00a1, 0x5000, 0x00ff, 4, // Mailbox
+            0x3039, 0x00a1, 0x5004, // Read and clear status
+            0x60d0, // Repeat the five reads
+        ],
+    );
+    rom.resize(0x800, 0);
+    emit(
+        &mut rom,
+        &[
+            0x08e0, 0, 0x08e0, 0x0018, 0x00c0, // PM4 writes to DRAM word 0
+            0x08c0, 0xface, 0x08b0, 0xcafe, 0x4c00, 0x0405,
+        ],
+    );
+    let mut irom = [0; 2048];
+    irom[0x7f8..0x7fa].copy_from_slice(&0x0400_u16.to_be_bytes());
+    let make = |id| {
+        System::load_image(
+            Board::EARLY_NTSC,
+            &rom,
+            top_core::cartridge::Format::Raw,
+            Box::new([]),
+            &irom,
+            MdOptions::default(),
+            NonZeroU64::new(id).unwrap(),
+        )
+        .unwrap()
+    };
+    let end = Time::md(100_000);
+    let mut reference = make(1);
+    let mut trace = Inspect::trace(SourceReads::default(), TableKind::Exact);
+    assert_eq!(
+        reference.run_until(&mut trace, end, &mut reference.slot()),
+        RunOutcome::Reached(end)
+    );
+    let words: Vec<_> = trace.obs.beats.iter().map(|beat| beat.3).collect();
+    assert_eq!(words, [0, 0x08e0, 0, 0x08e0], "one-word DMA latch");
+    let mut cuts = trace.obs.cuts;
+    for edge in [2688, 5376, 26_880, 53_760] {
+        cuts.extend([edge - 1, edge, edge + 1]);
+    }
+    let mut play = make(2);
+    compare_rom_cuts(&mut play, make(3), cuts, end);
+    assert_eq!(machine_hash(&mut play), machine_hash(&mut reference));
+    assert_eq!(&play.work_ram()[..6], &[8, 0xe0, 0xfa, 0xce, 0xca, 0xfe]);
+}
+
+#[test]
 fn svp_shared_rom_grants_after_internal_cpu_work_match_exact() {
     // MULU consumes internal clocks between ROM fetches. The DSP keeps
     // reading the same ROM while the host writes and reads back DRAM.

@@ -129,8 +129,14 @@ pub(super) struct Cut {
     pub peer: u64,
 }
 fn local_class(route: Route, req: &CycleReq) -> GrantClass {
+    // The SVP route names the physical reservation. Only a backed ROM
+    // read can reach this kernel, with the same effect as effect_entry.
+    let target = match route.target {
+        Target::Svp => Target::Cartridge,
+        target => target,
+    };
     GrantClass {
-        entry: effects::entry(route.target, req.master, req.kind, true),
+        entry: effects::entry(target, req.master, req.kind, true),
         covered: true,
     }
 }
@@ -143,6 +149,20 @@ impl Facts {
         at: u64,
     ) -> Self {
         let (rom, mask) = rom.unwrap_or_else(|| (Arc::clone(&board.fixture_rom), u32::MAX));
+        // The native SVP drives its own unmirrored window. Keep this
+        // override private to the kernel so adapter translations still
+        // see the cartridge's original device and patch exclusions.
+        let (mask, decode) = if decode.svp_rom {
+            let native = LocalDecode {
+                enabled: true,
+                svp_rom: true,
+                rom_end: 0x20_0000,
+                ..LocalDecode::default()
+            };
+            (u32::MAX, native)
+        } else {
+            (mask, decode)
+        };
         Self {
             rom,
             mask,
@@ -220,7 +240,7 @@ impl Facts {
         route: Option<Route>,
         cut: Cut,
         start_peer: Option<u64>,
-        deadline: &mut u64,
+        before_shared_grant: impl FnOnce(&BoardState<N>, u64),
     ) -> super::Access {
         let record = &mut board.state.transactions[SLOT];
         if record.granted(req.master, req.seq) {
@@ -254,7 +274,7 @@ impl Facts {
             })
             + u64::from(req.extra_clocks);
         let wait = if !corrupted(2)
-            && route.target == Target::Cartridge
+            && matches!(route.target, Target::Cartridge | Target::Svp)
             && let Some(refresh) = &mut self.refresh
         {
             refresh.extra(at, clocks * ticks)
@@ -279,6 +299,11 @@ impl Facts {
             }),
             end: Some(end),
         };
+        if SLOT == 0 && route.target == Target::Svp {
+            hit(24);
+            before_shared_grant(board, at);
+            board.state.svp_buses[0].reserve(req, Some(end));
+        }
         board.state.reservations[SLOT] = Arbiter {
             owner: Some(req.master),
             end: Some(end + u64::from(corrupted(7))),
@@ -316,7 +341,6 @@ impl Facts {
         ));
         board.state.set_route(SLOT, route);
         board.grant_classes[SLOT] = Some(local_class(route, req));
-        *deadline = edge;
         super::Access::Granted(timing)
     }
     /// Fast Main-68000 Word RAM completion for Mega CD Play slices.
@@ -429,7 +453,7 @@ impl Facts {
         } else {
             match route.target {
                 Target::SoundRam => u32::from(board.sound.bytes()[a & 0x1fff]),
-                Target::WorkRam | Target::Cartridge => {
+                Target::WorkRam | Target::Cartridge | Target::Svp => {
                     let (bytes, hi, lo) = if route.target == Target::WorkRam {
                         (
                             board.work.bytes(),
@@ -590,7 +614,11 @@ fn local_route<const SLOT: usize>(
     } else if address >= 0xe0_0000 {
         Target::WorkRam
     } else if !req.kind.is_write() && decode.linear_address(address, boot) {
-        Target::Cartridge
+        if decode.svp_rom {
+            Target::Svp
+        } else {
+            Target::Cartridge
+        }
     } else {
         return None;
     };
@@ -599,7 +627,7 @@ fn local_route<const SLOT: usize>(
         address,
         buses: 1 << SLOT,
     };
-    if route.target == Target::Cartridge {
+    if matches!(route.target, Target::Cartridge | Target::Svp) {
         let a = route.address & !1;
         if a & mask != a {
             hit(10);

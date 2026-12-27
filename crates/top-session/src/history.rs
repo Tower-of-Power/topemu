@@ -57,18 +57,7 @@ impl crate::NgcdSession {
     /// Sample the newest single-field step immediately after capture and packing.
     #[must_use]
     pub fn rewind_sample(&self) -> Option<RewindSample> {
-        let history = self.states.rewind.as_ref()?;
-        let step = history.steps.back()?;
-        if step.span != 1 || !history.ends_at(self.cut()) {
-            return None;
-        }
-        Some(RewindSample {
-            stamped: history.mirror.undo_stamped()?,
-            changed: step.way.record.pages(),
-            record_bytes: step.way.len(),
-            step_bytes: step.len(),
-            mirror_bytes: history.mirror.committed_pages() * PAGE,
-        })
+        self.states.rewind.as_ref()?.sample(self.cut())
     }
 }
 
@@ -409,6 +398,22 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
             return Ok(None);
         }
         Ok(self.latest_capture())
+    }
+
+    /// Sample a single-field step at the live cut after capture and packing.
+    #[cfg(feature = "rewind-bench")]
+    pub(crate) fn sample(&self, live: Time) -> Option<RewindSample> {
+        let step = self.steps.back()?;
+        if step.span != 1 || !self.ends_at(live) {
+            return None;
+        }
+        Some(RewindSample {
+            stamped: self.mirror.undo_stamped()?,
+            changed: step.way.record.pages(),
+            record_bytes: step.way.len(),
+            step_bytes: step.len(),
+            mirror_bytes: self.mirror.committed_pages() * PAGE,
+        })
     }
 
     /// The worker's job for the newest cut, also when the session kept that cut

@@ -516,6 +516,13 @@ impossible, and so would two machines with one game on a bench.
   part is an older pair of value and stamp, and the catch-up gives the same time,
   except for a time the guest set in that moment. A file with a clock and no
   stamp opens with the guest's time and no catch-up.
+  *Note, 2026-12-26:* Each `SaveOffer` carries its confirmed `revision` and
+  non-ticking `sidecar` bytes, and `SaveMedia::offer` queries
+  `RuntimeSession::save_clock_revision(id, revision, sidecar, utc)` rather than
+  live `save_clock(id, utc)`. Retried offers and pre-load flushes after a
+  foreign detach therefore pair with the exact confirmed clock/sidecar snapshot
+  of that cut (or suppress the clock write under the default implementation)
+  instead of reading newer or foreign live machine state.
 - **C6. A sealed session has no write authority.** A session is sealed when its
   start comes from a record: a playing or verifying movie, a netplay peer that
   received its media, a compared bench. It is given the recorded bytes unchanged
@@ -570,7 +577,9 @@ pub struct SaveSet { /* per medium: confirmed, persisted, pending, detached */ }
 impl SaveSet {
     /// At a confirmed cut only (ADR-0003 §10).
     pub fn confirm(&mut self, id: SaveId, image: &[u8]);
+    pub fn confirm_with_sidecar(&mut self, id: SaveId, image: &[u8], sidecar: &[u8]);
     pub fn restored(&mut self, id: SaveId, image: &[u8], lineage: Lineage);
+    pub fn restored_with_sidecar(&mut self, id: SaveId, image: &[u8], sidecar: &[u8], lineage: Lineage);
     pub fn touch(&mut self, id: SaveId);                  // C4: a write to the clock
     /// What is due, with a number that changes with each change (B2), and
     /// whether the unit is out of its socket.
@@ -583,6 +592,10 @@ impl SaveSet {
     pub fn take_out(&mut self, id: SaveId) -> Option<UnitTag>;
     pub fn shelve(&mut self, image: Arc<[u8]>) -> ImageDigest;
     pub fn keep(&mut self, id: SaveId, image: &[u8]) -> bool; // T5; false if sealed
+    pub fn keep_with_sidecar(&mut self, id: SaveId, image: &[u8], sidecar: &[u8]) -> bool;
+    pub fn sidecar(&self, key: impl Into<SaveKey>) -> Option<&[u8]>;
+    pub fn revision(&self, key: impl Into<SaveKey>) -> Option<u64>;
+    pub fn pending_revision(&self, key: impl Into<SaveKey>) -> Option<u64>;
     pub fn take_notice(&mut self) -> Option<SaveNotice>;
 }
 // RuntimeSession: the one accessor that replaces the pairs of methods.
@@ -590,6 +603,8 @@ fn saves(&mut self) -> Option<&mut SaveSet> { None }
 // The open files, once, after the start; and C3's encoder.
 fn take_save_store(&mut self) -> Option<SaveStore> { None }
 fn save_clock(&mut self, id: SaveId, utc: u64) -> Option<Vec<u8>> { None }
+fn save_clock_revision(&mut self, id: SaveId, revision: u64, sidecar: &[u8], utc: u64) -> Option<Vec<u8>> { /* defaults to save_clock only when attached and at revision */ }
+fn save_kept(&mut self, id: SaveId, revision: u64) {}
 ```
 
 The start of a family opens a `SaveStore` (`top-runtime::save_media`) with its

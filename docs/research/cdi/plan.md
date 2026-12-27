@@ -195,7 +195,7 @@ says otherwise. 96 tickets.
 | ID | Ticket | Size | Depends on |
 | --- | --- | --- | --- |
 | G1 | `top-mpeg1-audio`: layer I and II decoder | L | — |
-| G2 | Cartridge part: RAM extension and ROM mapping | M | F2, A7 |
+| G2 | Cartridge part: RAM extension and ROM mapping (written, `top-cdi::dvc`, `top-machine-cdi`) | M | F2, A7 |
 | G3 | Video decoder register model on `top-mpeg1` | L | G2 |
 | G4 | Audio decoder register model | M | G1, G2 |
 | G5 | Stream delivery from the CD interface to the cartridge | M | G3, E8 |

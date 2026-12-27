@@ -554,7 +554,10 @@ impl Stateful for Machine {
 impl FileMachine for Machine {
     fn prior_file_fingerprint(&self, epoch: u32) -> Option<[u8; 16]> {
         let p = &self.params;
-        (epoch == 1).then(|| Parameters::fingerprint(p.profile, p.tables, &p.boot_rom, 1))
+        let epoch = u16::try_from(epoch).ok()?;
+        (1..BEHAVIOUR_EPOCH)
+            .contains(&epoch)
+            .then(|| Parameters::fingerprint(p.profile, p.tables, &p.boot_rom, epoch))
     }
 
     fn visit<V: Visitor>(s: &mut Scalars, visitor: &mut V) -> Result<(), file::Error> {

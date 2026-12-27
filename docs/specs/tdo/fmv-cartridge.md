@@ -198,8 +198,9 @@ Recommendations for the implementation issue, not hardware facts.
    belong in chip crates of their own.
 2. The [U-3741 decision](https://github.com/Tower-of-Power/topemu/issues/903#issuecomment-8010484877)
    sets the boundary at the command interface of section 6. The [standalone chip](../../../crates/top-cl450/src/lib.rs)
-   models command delivery, interrupts, coded input and clock comparison. Program loading, command
-   effects and guest scheduling remain open. The cartridge's program version is still unknown.
+   models command delivery, interrupts, coded input, picture recovery and clock comparison.
+   Program loading, command effects and guest scheduling remain open. The cartridge's program
+   version is still unknown.
 3. What `top-mpeg1` provides and what the CL450 model adds:
 
 | Topic | `top-mpeg1` | To add for the CL450 |
@@ -211,7 +212,7 @@ Recommendations for the implementation issue, not hardware facts.
 | Reordering | done | one more display delay if the program has one |
 | Pixels | 4:2:0 planes | window, border, conversion to RGB, resampling, dither |
 | Rounding | own transform | unknown, U-3746 |
-| Damaged data | conceals and counts macroblocks | drop pictures with a count above 0, then the rule of section 6 |
+| Damaged data | conceals by default, can reject a damaged picture before reference rotation | recovery follows section 6, detection limits remain open (U-3747) |
 
 4. An absent cartridge must keep today's behaviour: the window aborts.
 

@@ -342,6 +342,10 @@ pub trait N64Ext {
     /// video registers during the run.
     fn n64_finish_field<'a>(&self, writer: FieldWriter<'a>) -> Option<Field<'a>>;
 
+    /// Redraw a restored field boundary from memory, for display only.
+    /// The machine stays at its cut. No picture exists at power-on.
+    fn n64_redraw_field<'a>(&mut self, writer: FieldWriter<'a>) -> Option<Field<'a>>;
+
     /// Buffer length and directory entries of a state file.
     ///
     /// # Errors
@@ -494,6 +498,15 @@ impl N64Ext for System<N64> {
     }
 
     fn n64_finish_field<'a>(&self, writer: FieldWriter<'a>) -> Option<Field<'a>> {
+        output::finish_field(self, writer)
+    }
+
+    fn n64_redraw_field<'a>(&mut self, mut writer: FieldWriter<'a>) -> Option<Field<'a>> {
+        if !self.n64_field_ends() {
+            return None;
+        }
+        self.access(&owner::KEY)
+            .with_auxiliary(|machine| output::redraw(machine, &mut writer));
         output::finish_field(self, writer)
     }
 

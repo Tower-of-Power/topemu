@@ -23,7 +23,7 @@ status. Without the register model no picture appears.
 
 The addresses and names are known: Motorola's summary of the MCD251 lists 25 registers, and that of
 the MCD270 lists the control group at the addresses where two emulators and driver traces have it. The
-register map with a mark for each field is in [the cartridge specification](../research/cdi/dvc.md).
+register map with a mark for each field is in [the cartridge specification](../../crates/top-cdi/src/dvc.rs).
 
 Still open, because the bits are only known from MAME and CDi_MiSTer, which are one witness:
 
