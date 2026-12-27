@@ -1,6 +1,6 @@
 @ SPDX-License-Identifier: MPL-2.0
 @
-@ TopEmu open 3DO boot ROM (issue #905, cuts T4, T5 and T6 seed).
+@ TopEmu open 3DO boot ROM (issue #905, cuts T4 to T6).
 @
 @ Written from docs/specs/3do-open-firmware-boot.md ("the spec" below) and the
 @ hardware specifications in the repository only. No vendor source, firmware
@@ -41,16 +41,21 @@
         .equ    SCRATCH_FLOOR,   0x000A0000     @ spec 4.3: lowest scratch address
         .equ    SCRATCH_LIMIT,   DRAM_END - SCRATCH_FLOOR
         .equ    BLOCK_LEN,       2048           @ spec 1: 2 KiB block
-        .equ    SECTOR_BUF,      DRAM_END - BLOCK_LEN
         .equ    TABLE_LIMIT,     1952           @ spec 3.2: 2048 - 64 - 32
         .equ    MAX_FRAMES,      450000         @ 100:00:00 Red Book ceiling
 
         .equ    CLIO,            0x03400000
         .equ    AUDOUT,          0x24
         .equ    CSTATBITS,       0x28
+        .equ    WDOG,            0x2C
+        .equ    VCNT,            0x34
         .equ    CLR_INT0_EN,     0x4C
         .equ    CLR_INT1_EN,     0x6C
         .equ    HDELAY,          0x80
+        .equ    ADBIO,           0x84
+        .equ    SET_EXP_CTL,     0x400
+        .equ    EXP_RESET,       0x8000
+        .equ    OLD_DPR,         0x4000
         .equ    DIPIR1,          0x410          @ CLIO note 15
         .equ    DIPIR2,          0x414
         .equ    XBUS_SEL,        0x500          @ CLIO note 12
@@ -63,6 +68,7 @@
         .equ    CSTAT_COLD_ACK,  0x73           @ also power-on and watchdog
         .equ    HDELAY_NTSC,     0xC6           @ spec 8.3
 
+        .equ    POLL_RESET,      0x08
         .equ    POLL_STAT_VALID, 0x10           @ drive.rs register map
         .equ    POLL_DATA_VALID, 0x20
         .equ    POLL_MEDIA,      0x80
@@ -86,6 +92,11 @@
         .equ    KERNEL_VERSION,  0x94           @ 3DO header 0x80 + item 0x14
         .equ    KERNEL_REVISION, 0x95           @ 3DO header 0x80 + item 0x15
 
+        .equ    KERNEL_FLAGS,    0xA4           @ spec 4.2
+        .equ    LAUNCHED,        0x08
+        .equ    RUN_NO_DISC,     0x10
+        .equ    ACCEPT_DATA,     0x20
+        .equ    DATA_FLAGS,      0x01 | 0x04    @ both documented formats (U-3888)
         .equ    LABEL_LEN,       132            @ spec 3.1
 
         .equ    TRAILER_LEN,     64             @ spec 4.1: signature trailer
@@ -172,13 +183,11 @@ res_start:
         b       res_zero                @ slot 9: close a ROM component
         b       res_version             @ slot 10: version of the disc system
 
-@ Slot 0 (spec 7.3, 7.4). Entered in supervisor mode with the return address
-@ in R14 and the caller's status in SPSR. Result 1: good 3DO disc, continue.
-@ Owed (T6): the latch decode, the digest of the booted disc and the hard
-@ reset for another disc. Until then every request continues the session.
+@ Slot 0 (spec 7.3). The reader is shared with cold boot in permanent ROM.
 res_dipir:
-        mov     r0, #1
-        movs    pc, lr
+        ldr     pc, res_dipir_lit
+res_dipir_lit:
+        .word   warm_dipir
 
 @ Slots 1 and 2 (spec 6). The open ROM does not check signatures. The answer
 @ is "valid" so that the disc's own system can load its files; the machine
@@ -239,9 +248,15 @@ res_boot_data:
 res_label:
         .space  LABEL_LEN
         .balign 4
+res_digest:
+        .word   0
+res_abort_fn:
+        .word   warm_abort
+res_sector:
+        .space  BLOCK_LEN
 res_stack:
-        .space  RES_STACK_LEN
-res_end:
+        @ The descending stack needs no initializer in the image.
+        .equ    res_end, res_stack + RES_STACK_LEN
 
 @ ---------------------------------------------------------------------------
 @ ROM code.
@@ -668,7 +683,7 @@ audout_lit:
 res_rom_lit:
         .word   res_start
 res_len_lit:
-        .word   res_end - res_start
+        .word   res_stack - res_start
 overlay_word_lit:
         RESWORD res_overlay_word
 rom_table_lit:
@@ -838,18 +853,25 @@ bd_check_mda:
         ldr     r11, bd_clio_lit
         mov     r0, #0
         str     r0, [r11, #XBUS_SEL]
+        b       bd_probe
 
+@ Both callers supply a BD_FRAME on their own stacks and CLIO in R11.
+@ R8 = 0 for cold boot, nonzero for warm (LAUNCHED skips the table).
+@ Return a BOOT_* reason or 0 in R0, and 1 in R1 only for transport errors.
+@ On success R6 points at the last sector, R7 holds the component mask and
+@ R9 the digest when the table was read. R10 holds the return address.
+read_metadata:
+        mov     r10, lr
 @ Identify drive and check door closed + disc present (spec 3.4).
-bd_probe:
         adr     r0, cmd_read_id
         add     r1, sp, #BD_REPLY
         mov     r2, #12
         bl      mei_cmd
         cmp     r0, #0
-        bne     bd_no_disc
+        bne     rd_io_error
         and     r2, r1, #MEI_DOOR_DISC
         cmp     r2, #MEI_DOOR_DISC
-        bne     bd_no_disc
+        bne     rd_empty
         tst     r1, #MEI_SPINDLE
         bne     bd_set_mode
         adr     r0, cmd_spin_up
@@ -857,9 +879,9 @@ bd_probe:
         mov     r2, #2
         bl      mei_cmd
         cmp     r0, #0
-        bne     bd_no_disc
+        bne     rd_io_error
         tst     r1, #MEI_SPINDLE
-        beq     bd_no_disc
+        beq     rd_io_error
 
 @ Configure 2048-byte Mode 1 cooked blocks and double speed (spec 8.2).
 bd_set_mode:
@@ -868,13 +890,13 @@ bd_set_mode:
         mov     r2, #2
         bl      mei_cmd
         cmp     r0, #0
-        bne     bd_no_disc
+        bne     rd_io_error
         adr     r0, cmd_mode_2x
         add     r1, sp, #BD_REPLY
         mov     r2, #2
         bl      mei_cmd
         cmp     r0, #0
-        bne     bd_no_disc
+        bne     rd_io_error
 
 @ Disc class checks (spec 3.4): disc type 0, single track 1, data track,
 @ single session.
@@ -883,23 +905,23 @@ bd_set_mode:
         mov     r2, #8
         bl      mei_cmd
         cmp     r0, #0
-        bne     bd_no_disc
+        bne     rd_io_error
         add     r4, sp, #BD_REPLY
         ldrb    r0, [r4, #1]            @ disc type
         cmp     r0, #0
-        bne     bd_not_3do
+        bne     rd_not_3do
         ldrb    r0, [r4, #2]            @ first track
         cmp     r0, #1
-        bne     bd_not_3do
+        bne     rd_not_3do
         ldrb    r0, [r4, #3]            @ last track
         cmp     r0, #1
-        bne     bd_not_3do
+        bne     rd_not_3do
         ldrb    r0, [r4, #4]            @ lead-out M
         ldrb    r1, [r4, #5]            @ lead-out S
         ldrb    r2, [r4, #6]            @ lead-out F
         bl      msf_to_frame
         cmp     r3, #0
-        bne     bd_not_3do
+        bne     rd_not_3do
         str     r0, [sp, #BD_LEAD_OUT]
 
         adr     r0, cmd_toc_t1
@@ -907,23 +929,23 @@ bd_set_mode:
         mov     r2, #10
         bl      mei_cmd
         cmp     r0, #0
-        bne     bd_no_disc
+        bne     rd_io_error
         add     r4, sp, #BD_REPLY
         ldrb    r0, [r4, #3]            @ track number
         cmp     r0, #1
-        bne     bd_not_3do
+        bne     rd_not_3do
         ldrb    r0, [r4, #2]            @ ADR/control (bit 2: data track)
         tst     r0, #0x04
-        beq     bd_not_3do
+        beq     rd_not_3do
         ldrb    r0, [r4, #5]            @ track 1 start M
         ldrb    r1, [r4, #6]            @ track 1 start S
         ldrb    r2, [r4, #7]            @ track 1 start F
         bl      msf_to_frame
         cmp     r3, #0
-        bne     bd_not_3do
+        bne     rd_not_3do
         ldr     r1, [sp, #BD_LEAD_OUT]
         cmp     r0, r1
-        bcs     bd_not_3do
+        bcs     rd_not_3do
         str     r0, [sp, #BD_FIRST]
 
         adr     r0, cmd_session
@@ -931,11 +953,11 @@ bd_set_mode:
         mov     r2, #8
         bl      mei_cmd
         cmp     r0, #0
-        bne     bd_no_disc
+        bne     rd_io_error
         add     r4, sp, #BD_REPLY
         ldrb    r0, [r4, #1]            @ validity bit 7: multisession
         tst     r0, #0x80
-        bne     bd_not_3do
+        bne     rd_not_3do
 
 @ Volume label search (spec 3.1): First, First + 225, First, First + 225 +
 @ 32786. Only a read error advances to the next position; media change or
@@ -953,11 +975,12 @@ bd_lbl_search:
         cmp     r0, #0
         beq     bd_check_label
         cmp     r0, #2
-        beq     bd_no_disc
+        beq     rd_io_error
         add     r4, r4, #1
         cmp     r4, #4
         bcc     bd_lbl_search
-        b       bd_bad_label
+        mov     r0, #BOOT_BAD_LABEL
+        b       rd_retry
 
 @ Validate the first readable candidate: type 1, five 0x5A sync bytes,
 @ structure version 1, 2048-byte blocks, volume block count >= 2.
@@ -965,32 +988,43 @@ bd_check_label:
         ldr     r6, bd_sector_buf_lit
         ldrb    r0, [r6, #0]
         cmp     r0, #1
-        bne     bd_bad_label
+        bne     rd_bad_label
         mov     r1, #1
 1:      ldrb    r0, [r6, r1]
         cmp     r0, #0x5A
-        bne     bd_bad_label
+        bne     rd_bad_label
         add     r1, r1, #1
         cmp     r1, #6
         bne     1b
         ldrb    r0, [r6, #6]
         cmp     r0, #1
-        bne     bd_bad_label
+        bne     rd_bad_label
         ldr     r0, [r6, #0x4C]
         cmp     r0, #BLOCK_LEN
-        bne     bd_bad_label
+        bne     rd_bad_label
         ldr     r0, [r6, #0x50]
         cmp     r0, #2
-        bcc     bd_bad_label
+        bcc     rd_bad_label
         str     r0, [sp, #BD_VOL_BLOCKS]
 
-@ Copy the 132-byte label into the resident buffer (spec 5.4).
+@ A launched application needs only the validated volume flags. Otherwise
+@ start the digest before the next read reuses the sector buffer. Publish
+@ the label to the kernel only on cold boot (spec 5.4).
+        tst     r8, #LAUNCHED
+        bne     rd_success
+        ldr     r9, digest_basis
+        mov     r0, r6
+        mov     r1, #LABEL_LEN
+        bl      digest_bytes
+        cmp     r8, #0
+        bne     rd_table
         ldr     r1, bd_label_lit
         mov     r2, #LABEL_LEN
 2:      ldr     r3, [r6], #4
         str     r3, [r1], #4
         subs    r2, r2, #4
         bne     2b
+rd_table:
         add     r5, r5, #1              @ boot record table frame
         str     r5, [sp, #BD_TABLE_FRAME]
 
@@ -1000,9 +1034,10 @@ bd_check_label:
         ldr     r2, bd_sector_buf_lit
         bl      read_blocks
         cmp     r0, #2
-        beq     bd_no_disc
+        beq     rd_io_error
         cmp     r0, #0
-        bne     bd_bad_table
+        movne   r0, #BOOT_BAD_TABLE
+        bne     rd_retry
 
         mov     r1, #0
         str     r1, [sp, #BD_OS_OFF]
@@ -1018,7 +1053,7 @@ bd_check_label:
         mov     r7, #0                  @ found mask
 bd_tbl_loop:
         cmp     r4, #TABLE_LIMIT        @ 1952 bytes without terminator
-        bcs     bd_bad_table
+        bcs     rd_bad_table
         add     r5, r6, r4
         ldrb    r0, [r5, #0]            @ subsystem
         cmp     r0, #0
@@ -1063,12 +1098,60 @@ bd_tbl_next:
 
 bd_tbl_end:
         cmp     r4, #64                 @ fewer than two records before terminator
-        bcc     bd_bad_table
+        bcc     rd_bad_table
         str     r7, [sp, #BD_FLAGS]
+        mov     r0, r6
+        add     r1, r4, #32             @ through the terminator, no signature
+        bl      digest_bytes
+rd_success:
+        mov     r0, #0
+        b       rd_return
+rd_empty:
+        mov     r0, #BOOT_NO_DISC
+        b       rd_return
+rd_not_3do:
+        mov     r0, #BOOT_NOT_3DO_DISC
+        b       rd_return
+rd_bad_label:
+        mov     r0, #BOOT_BAD_LABEL
+        b       rd_return
+rd_bad_table:
+        mov     r0, #BOOT_BAD_TABLE
+rd_return:
+        mov     r1, #0
+        mov     pc, r10
+rd_io_error:
+        mov     r0, #BOOT_NO_DISC
+rd_retry:
+        mov     r1, #1
+        mov     pc, r10
+
+@ Incremental FNV-1a over R1 bytes at R0. R9 carries the disc fingerprint
+@ between sectors. This is a change detector, never authentication.
+digest_bytes:
+        ldr     r2, digest_prime
+1:      ldrb    r3, [r0], #1
+        eor     r3, r3, r9
+        mul     r9, r3, r2
+        subs    r1, r1, #1
+        bne     1b
+        mov     pc, lr
+digest_basis:
+        .word   0x811C9DC5
+digest_prime:
+        .word   0x01000193
+
+bd_probe:
+        mov     r8, #0
+        bl      read_metadata
+        cmp     r0, #0
+        bne     bd_return
         tst     r7, #1                  @ 0x07 required
         beq     bd_missing_comp
         tst     r7, #6                  @ 0x10 or 0x0F required
         beq     bd_missing_comp
+        ldr     r0, bd_digest_lit
+        str     r9, [r0]
 
 @ Bound component offsets and sizes against both the volume block count and
 @ the disc lead-out, without overflow (spec 4.7).
@@ -1181,15 +1264,6 @@ bd_abort_svc:
 bd_no_disc:
         mov     r0, #BOOT_NO_DISC
         b       bd_return
-bd_not_3do:
-        mov     r0, #BOOT_NOT_3DO_DISC
-        b       bd_return
-bd_bad_label:
-        mov     r0, #BOOT_BAD_LABEL
-        b       bd_return
-bd_bad_table:
-        mov     r0, #BOOT_BAD_TABLE
-        b       bd_return
 bd_missing_comp:
         mov     r0, #BOOT_MISSING_COMP
         b       bd_return
@@ -1202,6 +1276,8 @@ bd_return:
         str     r2, [r2, #LOW_ABORT_FN]
         ldr     r1, bd_boot_data_lit
         str     r2, [r1, #8]
+        ldr     r1, bd_digest_lit
+        str     r2, [r1]
         ldr     r1, bd_label_lit
         mov     r3, #LABEL_LEN
 1:      str     r2, [r1], #4
@@ -1440,15 +1516,180 @@ bd_abort_fn_lit:
 bd_abort_vec_lit:
         .word   0xE59FF00C              @ ldr pc, [pc, #0x0C] at 0x10 -> [0x24]
 bd_sector_buf_lit:
-        .word   SECTOR_BUF
+        RESWORD res_sector
 bd_label_lit:
         RESWORD res_label
+bd_digest_lit:
+        RESWORD res_digest
 bd_boot_data_lit:
         RESWORD res_boot_data
 bd_max_frames_lit:
         .word   MAX_FRAMES
 bd_fpm_lit:
         .word   4500
+
+@ ---------------------------------------------------------------------------
+@ Warm DIPIR (spec 7). The ROM's own cold SOFTRES calls also pass through
+@ slot 0, before LOW_KERNEL is published. They must resume on the live
+@ boot_disc stack without touching it, the abort vector or the video gates.
+@ ---------------------------------------------------------------------------
+warm_dipir:
+        mov     r0, #0
+        ldr     r1, [r0, #LOW_KERNEL]
+        cmp     r1, #0
+        moveq   r0, #1
+        moveqs  pc, lr
+
+@ Leave SPSR_svc and SP_abt untouched. Save SP_svc, the working registers
+@ and the reset link on the resident stack. Only the vector itself needs
+@ to be borrowed from the kernel: its literal is in the resident block.
+        mov     r1, sp
+        ldr     sp, warm_stack_lit
+        stmfd   sp!, {r1-r12, lr}
+        ldr     r2, [r0, #VEC_DABORT]
+        stmfd   sp!, {r2}
+        mov     r12, sp                 @ unwind even from inside an XBUS poll
+        sub     sp, sp, #BD_FRAME
+        ldr     r1, warm_vector
+        str     r1, [r0, #VEC_DABORT]
+        ldr     r11, bd_clio_lit
+        ldr     r4, [r11, #DIPIR1]
+        ldr     r5, [r11, #DIPIR2]
+        orrs    r1, r4, r5
+        moveq   r0, #1                  @ video expansion request (spec 7.4.1)
+        beq     warm_return
+
+        ldr     r1, [r0, #LOW_KERNEL]
+        ldrb    r8, [r1, #KERNEL_FLAGS]
+        tst     r8, #LAUNCHED
+        beq     warm_settle
+        tst     r8, #RUN_NO_DISC | ACCEPT_DATA
+        beq     hard_reset
+warm_settle:
+        mov     r0, #19                 @ one partial, then 18 full NTSC fields
+        bl      wait_fields
+
+@ Only unit 0 is populated on this target. The low nibble selects the unit
+@ (drive note 1), including the alternate timing alias. Either Green latch may
+@ name it. Never send a drive command for an absent unit or a live DPR.
+        mov     r0, r4
+        bl      old_drive
+        beq     warm_probe
+        mov     r0, r5
+        bl      old_drive
+        movne   r0, #0                  @ no supported device to inspect
+        bne     warm_return
+warm_probe:
+        str     r0, [r11, #XBUS_SEL]
+        orr     r8, r8, #0x100          @ warm, retaining the application flags
+        bl      read_metadata
+        cmp     r1, #0
+        bne     warm_retry
+        ldr     r1, [r11, #XBUS_POLL]
+        tst     r1, #POLL_MEDIA         @ another change during validation
+        bne     warm_retry
+        cmp     r0, #BOOT_NO_DISC
+        moveq   r0, #3
+        beq     warm_return
+        tst     r8, #LAUNCHED
+        bne     warm_launched
+        cmp     r0, #0
+        bne     warm_restart
+        tst     r7, #1
+        beq     warm_restart
+        tst     r7, #6
+        beq     warm_restart
+        ldr     r1, bd_digest_lit
+        ldr     r1, [r1]
+        cmp     r9, r1
+        bne     hard_reset
+        mov     r0, #1
+        b       warm_return
+
+warm_launched:
+        cmp     r0, #0
+        bne     hard_reset
+        ldrb    r0, [r6, #7]
+        tst     r0, #DATA_FLAGS
+        beq     hard_reset
+        mov     r0, #2
+        b       warm_return
+
+warm_restart:
+        mov     pc, #LOW_ROM_RESTART    @ no disc system: ROM refusal path
+
+@ Return Z for an old unit-0 latch, R0 = device address (CLIO note 15).
+old_drive:
+        and     r1, r0, #0xC000
+        cmp     r1, #OLD_DPR
+        and     r0, r0, #0xFF
+        tsteq   r0, #0x0F
+        mov     pc, lr
+
+@ A CLIOT during a PIO command enters Abort mode. No abort stack access:
+@ restore SVC via SPSR_abt before discarding the reader's nested frames.
+warm_abort:
+        adr     lr, warm_fault
+        movs    pc, lr
+warm_fault:
+        ldr     r0, bd_madam_lit
+        mov     r1, #0
+        str     r1, [r0, #MADAM_ABORT]
+warm_retry:
+        ldr     r4, [r11, #XBUS_POLL]
+        and     r4, r4, #7              @ retain interrupt enables
+        orr     r0, r4, #POLL_RESET
+        str     r0, [r11, #XBUS_POLL]
+        mov     r0, #7                  @ hold for at least 100 ms
+        bl      wait_fields
+        str     r4, [r11, #XBUS_POLL]
+        mov     r0, #37                 @ settle for at least 600 ms
+        bl      wait_fields
+        orr     r0, r4, #POLL_MEDIA     @ release latched MDAFF (drive note 2)
+        str     r0, [r11, #XBUS_POLL]   @ arm the caller's next SOFTRES
+        mov     r0, #0
+warm_return:
+        mov     sp, r12
+        ldmfd   sp!, {r2}
+        mov     r1, #0
+        str     r2, [r1, #VEC_DABORT]
+        ldr     r1, bd_madam_lit
+        ldr     r2, [r1, #MCTL]
+        orr     r2, r2, #VIDEO_GATES
+        str     r2, [r1, #MCTL]
+        ldmfd   sp!, {r1-r12, lr}
+        mov     sp, r1
+        movs    pc, lr
+
+@ Count F0 transitions, independent of the kernel's SLACK and timers
+@ (CLIO note 11). DMA gates are off, but VCNT keeps advancing.
+wait_fields:
+        ldr     r1, [r11, #VCNT]
+1:      ldr     r2, [r11, #VCNT]
+        eor     r3, r1, r2
+        tst     r3, #0x800
+        beq     1b
+        mov     r1, r2
+        subs    r0, r0, #1
+        bne     1b
+        mov     pc, lr
+
+@ Spec 7.5, CLIO notes 12, 17 and 18. Drive audio enable low, arm the
+@ watchdog once and hold XBUS in reset until ROD releases it. Do not jump
+@ to cold code: the board itself must reset the chips and ROM overlay.
+hard_reset:
+        mov     r0, #0x20
+        str     r0, [r11, #ADBIO]
+        mov     r0, #0x0B
+        str     r0, [r11, #WDOG]
+        mov     r0, #EXP_RESET
+        str     r0, [r11, #SET_EXP_CTL]
+        b       .
+
+warm_stack_lit:
+        RESWORD res_end
+warm_vector:
+        .word   0xE59FF000 + (RES_BASE + (res_abort_fn - res_start) - VEC_DABORT - 8)
 
 @ ---------------------------------------------------------------------------
 @ Cold refusal screen (spec 3.4 and 8.3). Only boot_disc supplies the index.
