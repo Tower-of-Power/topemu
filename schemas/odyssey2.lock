@@ -12,3 +12,6 @@
 4f32564f 1 e7fde750ceee63ce
 # C7010 chess module: latches, local clock, pending bus cycle and reset line.
 4f324348 1 f3bce14ae71d2e06
+# Videopac+ glyph RAM, latched EF line, additional keys and 8243 outputs.
+# The EF9340/EF9341 pair uses EF93 v1 from shared.lock.
+4f32504c 1 3760d10e005986ba

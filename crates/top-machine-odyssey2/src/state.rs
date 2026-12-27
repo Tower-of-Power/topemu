@@ -10,8 +10,9 @@ use top_odyssey2::{
     MACHINE_TAG,
     cartridge::Board,
     controls::{ExternalRam, Joysticks, Keyboard},
+    plus::{PlusBoard, ef934x},
     ports::p1,
-    profile::Model,
+    profile::{ConsoleModel, Model, PlusModel},
 };
 use top_sp0256::Sp0256;
 use top_state::{
@@ -28,6 +29,7 @@ use crate::{
     chess::{ChessBoardScalars, ChessScalars, chess_t_due, expected_chess_clock},
     machine::{timebase, video_model},
     output::{SOUND_REVISION, sound_valid, volume},
+    plus::{Plus, PlusScalars},
     run::valid_cut,
     voice::{ModuleScalars, VoiceScalars, sample_due},
 };
@@ -45,6 +47,19 @@ const VOICE_SLOT_PATH: [u8; 4] = [3, 1, 2, 0];
 /// The C7010 chess module board and its NSC800 processor.
 const CHESS_BOARD_PATH: [u8; 4] = [3, 2, 0, 0];
 const CHESS_CPU_PATH: [u8; 4] = [3, 2, 1, 0];
+
+const PLUS_PATH: [u8; 4] = [6, 0, 0, 0];
+const EF_PATH: [u8; 4] = [6, 1, 0, 0];
+const PLUS_SCHEMA: Schema<PlusBoard> = Schema {
+    tag: *b"O2PL",
+    version: 1,
+    previous: None,
+};
+const EF_SCHEMA: Schema<ef934x::Registers> = Schema {
+    tag: ef934x::CHUNK,
+    version: ef934x::VERSION,
+    previous: None,
+};
 
 const VOICE_SCHEMA: Schema<ModuleScalars> = Schema {
     tag: *b"O2VO",
@@ -86,15 +101,16 @@ const POWER: PowerOn = PowerOn {
 /// Launch inputs a state must agree with.
 #[derive(Clone)]
 pub struct Parameters {
-    pub(crate) model: Model,
+    pub(crate) model: ConsoleModel,
+    wiring: &'static [u8],
     /// Board in the slot, if a cartridge is inserted.
     board: Option<Board>,
     /// Digest and length of the firmware, the character ROM and the
     /// cartridge, then (when present) the two ROMs of The Voice, (when
     /// present) the cartridge's own speech ROM, and (when present) the
-    /// C7010 chess module's NSC800 ROM. Without a cartridge its length is
-    /// zero.
-    media: [([u8; 32], u64); 7],
+    /// C7010 chess module's NSC800 ROM, then the optional EF character
+    /// ROM. An empty cartridge slot contributes a zero length.
+    media: [([u8; 32], u64); 8],
     media_len: usize,
     voice: bool,
     cartridge_speech: bool,
@@ -104,19 +120,41 @@ pub struct Parameters {
     fingerprint: [u8; 16],
 }
 
+const fn geometry(model: ConsoleModel, board: Option<Board>) -> [u8; 2] {
+    [
+        match model {
+            ConsoleModel::Base(Model::Odyssey2) => 0,
+            ConsoleModel::Base(Model::VideopacG7000) => 1,
+            ConsoleModel::Base(Model::PhilipsC52) => 2,
+            ConsoleModel::Base(Model::OdysseyBrazil) => 3,
+            ConsoleModel::Plus(PlusModel::VideopacG7400) => 4,
+            ConsoleModel::Plus(PlusModel::Jopac) => 5,
+        },
+        match board {
+            None => 0,
+            Some(Board::Standard) => 1,
+            Some(Board::DecodesA10) => 2,
+            Some(Board::DecodesA10Padded) => 3,
+            Some(Board::DataReadable) => 4,
+            Some(Board::Latched) => 5,
+        },
+    ]
+}
+
 impl Parameters {
     pub(crate) fn new(
-        model: Model,
+        model: ConsoleModel,
         firmware: &Firmware,
         characters: &CharacterRom,
         port: &CartridgePort,
+        plus: Option<&Plus>,
     ) -> Self {
         let cartridge = port.cartridge.as_ref();
         let voice_module = port.voice.as_ref();
         let speech = cartridge.and_then(Cartridge::speech);
         let chess_rom = cartridge.and_then(Cartridge::chess_rom);
         let medium = |bytes: &[u8]| (Sha256::digest(bytes).into(), bytes.len() as u64);
-        let mut media = [([0; 32], 0); 7];
+        let mut media = [([0; 32], 0); 8];
         media[0] = medium(firmware);
         media[1] = medium(&characters.0);
         media[2] = cartridge.map_or(([0; 32], 0), |cartridge| medium(cartridge.dump()));
@@ -135,27 +173,23 @@ impl Parameters {
             media_len += 1;
         }
         let board = cartridge.map(Cartridge::board);
-        let geometry = [
-            match model {
-                Model::Odyssey2 => 0,
-                Model::VideopacG7000 => 1,
-                Model::PhilipsC52 => 2,
-                Model::OdysseyBrazil => 3,
-            },
-            match board {
-                None => 0,
-                Some(Board::Standard) => 1,
-                Some(Board::DecodesA10) => 2,
-                Some(Board::DecodesA10Padded) => 3,
-                Some(Board::DataReadable) => 4,
-                Some(Board::Latched) => 5,
-            },
-        ];
+        let geometry = geometry(model, board);
+        let wiring: &[u8] = if let Some(plus) = plus {
+            media[media_len] = medium(&plus.rom.0);
+            media_len += 1;
+            if plus.pin_b {
+                b"Videopac+ 8048 + 8245 + EF9340/1 + 8243, pin B high, revision 1"
+            } else {
+                b"Videopac+ 8048 + 8245 + EF9340/1 + 8243, pin B low, revision 1"
+            }
+        } else {
+            WIRING
+        };
         let tables = Machine::resource_table().fingerprint();
         let (numerator, denominator) = timebase(model).rate();
         let mut hash = Sha256::new();
         hash.update(MACHINE_TAG);
-        hash.update(WIRING);
+        hash.update(wiring);
         hash.update(geometry);
         hash.update(tables.to_be_bytes());
         hash.update(numerator.to_be_bytes());
@@ -183,6 +217,7 @@ impl Parameters {
         fingerprint.copy_from_slice(&hash.finalize()[..16]);
         Self {
             model,
+            wiring,
             board,
             media,
             media_len,
@@ -193,6 +228,10 @@ impl Parameters {
             tables,
             fingerprint,
         }
+    }
+
+    const fn has_plus(&self) -> bool {
+        matches!(self.model, ConsoleModel::Plus(_))
     }
 
     const fn timebase(&self) -> Odyssey2Timebase {
@@ -206,7 +245,7 @@ impl Parameters {
         let mut fields = [
             IdentityField {
                 name: "composition",
-                bytes: WIRING,
+                bytes: self.wiring,
             },
             IdentityField {
                 name: "geometry",
@@ -312,13 +351,15 @@ pub struct Scalars {
     /// Present exactly when the C7010 chess module is plugged in.
     #[id(8)]
     chess: Option<ChessScalars>,
+    #[id(9)]
+    plus: Option<PlusScalars>,
 }
 
 /// Visits every instance in path order. The slot has another path behind The
 /// Voice, whose own instances come right before it. The C7010 chess module's
 /// instances follow the slot.
 macro_rules! instances {
-    ($visit:ident, $slot:expr, $voice:block, $chess:block) => {
+    ($visit:ident, $slot:expr, $voice:block, $chess:block, $plus:block) => {
         $visit!(board, BoardScalars, BOARD_PATH, BOARD_CHUNK, BOARD_VERSION);
         $visit!(
             cpu,
@@ -339,10 +380,11 @@ macro_rules! instances {
         $chess
         $visit!(controls, ControlScalars, CONTROLS_PATH, *b"O2CN", 1_u16);
         $visit!(audio, TiaMixer, AUDIO_PATH, *b"O2AU", 1_u16);
+        $plus
     };
 }
 
-/// Every field of [`Scalars`] except the optional module.
+/// Every field of [`Scalars`] common to every configuration.
 macro_rules! always_present {
     ($action:ident, $s:ident, $io:ident) => {
         always_present!(@$action $s $io board cpu video slot controls audio)
@@ -395,13 +437,14 @@ impl Machine {
             audio: console.mixer,
             voice: console.voice.as_ref().map(|voice| voice.scalars),
             chess: console.chess.as_ref().map(crate::chess::Chess::scalars),
+            plus: console.plus.as_deref().map(Plus::scalars),
         }
     }
 }
 
-/// Describes every instance in path order, with or without The Voice and the
-/// C7010 chess module.
-fn describe<W: Put>(w: &mut W, voice: bool, chess: bool) {
+/// Describes every instance in path order. Without a launch, describe
+/// just the units common to all machines.
+fn describe<W: Put>(w: &mut W, params: Option<&Parameters>) {
     fn instance<T: Pod, W: Put>(w: &mut W, path: [u8; 4], tag: [u8; 4], version: u16) {
         w.put(&path);
         w.put(&tag);
@@ -413,6 +456,7 @@ fn describe<W: Put>(w: &mut W, voice: bool, chess: bool) {
             instance::<$ty, W>(w, $path, $tag, $version);
         };
     }
+    let voice = params.is_some_and(|p| p.voice);
     let slot = if voice { VOICE_SLOT_PATH } else { SLOT_PATH };
     instances!(
         describe,
@@ -426,10 +470,18 @@ fn describe<W: Put>(w: &mut W, voice: bool, chess: bool) {
             }
         },
         {
-            if chess {
+            if params.is_some_and(|p| p.chess) {
                 let Schema { tag, version, .. } = CHESS_SCHEMA;
                 instance::<ChessBoardScalars, W>(w, CHESS_BOARD_PATH, tag, version);
                 instance::<Z80State, W>(w, CHESS_CPU_PATH, Z80::CHUNK, Z80::VERSION);
+            }
+        },
+        {
+            if params.is_some_and(Parameters::has_plus) {
+                let Schema { tag, version, .. } = PLUS_SCHEMA;
+                instance::<PlusBoard, W>(w, PLUS_PATH, tag, version);
+                let Schema { tag, version, .. } = EF_SCHEMA;
+                instance::<ef934x::Registers, W>(w, EF_PATH, tag, version);
             }
         }
     );
@@ -464,7 +516,13 @@ impl Stateful for Machine {
         console.port1 = s.cpu.p1;
         console.port2 = s.cpu.p2;
         console.cycle = s.board.cycle;
-        console.next_half_dot = s.board.cycle;
+        console.next_half_dot = s
+            .board
+            .cycle
+            .next_multiple_of(self.params.timebase().half_dot());
+        if let (Some(plus), Some(scalars)) = (&mut console.plus, &s.plus) {
+            plus.load_scalars(scalars);
+        }
         let signals = console.video.signals();
         console.vblank = signals.vblank;
         console.sound = signals.sound;
@@ -491,10 +549,16 @@ impl Stateful for Machine {
                 return Err(StateError::InvalidScalar);
             }
         }
+        if let Some(plus) = &s.plus {
+            plus.validate()?;
+        } else if s.video.status & top_i8244::status::EXTERNAL_OVERLAP != 0 {
+            return Err(StateError::InvalidScalar);
+        }
         // The Voice does not pass the write to the latch on.
         let latched = matches!(params.board, Some(Board::Latched)) && !params.voice;
         if s.voice.is_some() != params.voice
             || s.chess.is_some() != params.chess
+            || s.plus.is_some() != params.has_plus()
             || (!latched && s.slot.bank_latch != 0)
             || !s.controls.keyboard.is_valid()
             || !s.controls.joysticks.is_valid()
@@ -511,7 +575,7 @@ impl Stateful for Machine {
         let output = volume(s.video.sound_level(), s.voice.as_ref());
         // The beam starts at half dot 0 of line 0 and never stops.
         let line = u64::from(model.half_dots());
-        let beam = (cut.edge / grid.half_dot()) % (line * u64::from(model.lines()));
+        let beam = cut.edge.div_ceil(grid.half_dot()) % (line * u64::from(model.lines()));
         if !valid_cut(cut)
             || cut.edge % grid.machine_cycle() != 0
             || s.board.cycle != cut.edge
@@ -541,13 +605,13 @@ impl Stateful for Machine {
     }
 
     fn describe_instances<W: Put>(w: &mut W) {
-        describe(w, false, false);
+        describe(w, None);
     }
 
     fn describe_positional<W: Put>(&self, w: &mut W) {
         w.put(&MACHINE_TAG);
         POSITIONAL_REVISION.put(w);
-        describe(w, self.params.voice, self.params.chess);
+        describe(w, Some(&self.params));
     }
 
     fn positional_scalar_len(&self) -> usize {
@@ -561,9 +625,18 @@ impl Stateful for Machine {
         } else {
             0
         };
-        Scalars::WIRE_LEN - <Option<VoiceScalars>>::WIRE_LEN - <Option<ChessScalars>>::WIRE_LEN
+        let plus = if self.params.has_plus() {
+            PlusScalars::WIRE_LEN
+        } else {
+            0
+        };
+        Scalars::WIRE_LEN
+            - <Option<VoiceScalars>>::WIRE_LEN
+            - <Option<ChessScalars>>::WIRE_LEN
+            - <Option<PlusScalars>>::WIRE_LEN
             + voice
             + chess
+            + plus
     }
 
     fn put_positional<W: Put>(&self, s: &Scalars, w: &mut W) {
@@ -573,6 +646,9 @@ impl Stateful for Machine {
         }
         if let Some(chess) = &s.chess {
             chess.put(w);
+        }
+        if let Some(plus) = &s.plus {
+            plus.put(w);
         }
     }
 
@@ -589,6 +665,10 @@ impl Stateful for Machine {
             .map(crate::chess::Chess::scalars);
         if let Some(chess) = &mut s.chess {
             chess.get(r)?;
+        }
+        s.plus = self.console.plus.as_deref().map(Plus::scalars);
+        if let Some(plus) = &mut s.plus {
+            plus.get(r)?;
         }
         Ok(())
     }
@@ -616,6 +696,14 @@ impl Stateful for Machine {
                     f(path, tag, top_state::scalar_hash(path, tag, &chess.board));
                     let (path, tag) = (CHESS_CPU_PATH, Z80::CHUNK);
                     f(path, tag, top_state::scalar_hash(path, tag, &chess.cpu));
+                }
+            },
+            {
+                if let Some(plus) = &s.plus {
+                    let (path, tag) = (PLUS_PATH, PLUS_SCHEMA.tag);
+                    f(path, tag, top_state::scalar_hash(path, tag, &plus.board));
+                    let (path, tag) = (EF_PATH, EF_SCHEMA.tag);
+                    f(path, tag, top_state::scalar_hash(path, tag, &plus.chip));
                 }
             }
         );
@@ -650,6 +738,12 @@ impl FileMachine for Machine {
                 if let Some(chess) = &mut s.chess {
                     visitor.instance(CHESS_BOARD_PATH, &CHESS_SCHEMA, &mut chess.board)?;
                     chess.cpu.visit_file(CHESS_CPU_PATH, visitor)?;
+                }
+            },
+            {
+                if let Some(plus) = &mut s.plus {
+                    visitor.instance(PLUS_PATH, &PLUS_SCHEMA, &mut plus.board)?;
+                    visitor.instance(EF_PATH, &EF_SCHEMA, &mut plus.chip)?;
                 }
             }
         );

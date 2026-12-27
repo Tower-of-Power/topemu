@@ -189,6 +189,11 @@
 //! 12. **Write latency.** Writes to video registers take effect on the
 //!     next evaluated half dot or dot, with no chip-side pipeline delay
 //!     (`consensus` \[5]\[6]; unmeasured on hardware, U-4191).
+//! 13. **CX input.** External video can assert CX at a lit object. The
+//!     external bit and the object's class are tested in both directions
+//!     against the collision mask. Independently, control b4 enables
+//!     status b6 and an interrupt on overlap. CX does not contribute to
+//!     the adjacent-pixel tests (single-source \[5], U-4186).
 //!
 //! ## Known unknowns
 //!
@@ -221,7 +226,7 @@
 //! 5. MAME at commit `43299ee947b34307404b8c726a19cefd1357d1ad`:
 //!    `src/devices/video/i8244.cpp:65-88` (raster), `:105-143` (character
 //!    ROM and digital palette), `:151-429` (timers, registers, blanking),
-//!    `:463-764` (objects and collisions), `:772-835` (sound), and the
+//!    `:432-455` (CX), `:463-764` (objects and collisions), `:772-835` (sound), and the
 //!    driver notes in `src/mame/philips/odyssey2.cpp:54-120` and palette
 //!    at `:269-290`. Read for behaviour; no code was taken.
 //! 6. `O2Hawk` in `BizHawk` at commit

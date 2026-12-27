@@ -369,3 +369,39 @@ fn a_cartridge_speech_rom_is_bounded_and_part_of_the_identity() {
             .is_err()
     );
 }
+
+#[test]
+fn videopac_plus_state_requires_both_chunks_and_valid_chip_registers() {
+    let plus = Machine::new_plus(
+        PlusModel::Jopac,
+        Box::new([0; 1024]),
+        CharacterRom([0; CHARACTER_ROM_LEN]),
+        ef934x::CharacterRom::EMPTY,
+        None,
+    );
+    let bare = machine(Model::VideopacG7000, None, 0);
+    refused(&bare, |s| s.plus = plus.scalars().plus);
+    refused(&plus, |s| s.plus = None);
+    refused(&plus, |s| s.plus.as_mut().unwrap().chip.x = 64);
+    refused(&plus, |s| s.plus.as_mut().unwrap().chip.busy = true);
+    let mut paths = Vec::new();
+    Machine::scalar_instances(&plus.scalars(), |path, tag, _| paths.push((path, tag)));
+    assert_eq!(
+        &paths[6..],
+        &[([6, 0, 0, 0], *b"O2PL"), ([6, 1, 0, 0], *b"EF93")]
+    );
+    file::assert_locked_layout(*b"O2PL", 1, file::layout::<PlusBoard>());
+    file::assert_locked_layout(*b"EF93", 1, file::layout::<ef934x::Registers>());
+
+    let mut original = plus.scalars();
+    let extra = original.plus.as_mut().unwrap();
+    extra.board.drive(6, 2);
+    extra.chip.ram_b[1023] = 0xfe;
+    let mut bytes = Vec::new();
+    plus.put_positional(&original, &mut Bytes(&mut bytes));
+    assert_eq!(bytes.len(), plus.positional_scalar_len());
+    let mut restored = bare.scalars();
+    plus.get_positional(&mut restored, &mut bytes.as_slice())
+        .unwrap();
+    assert_eq!(restored, original);
+}

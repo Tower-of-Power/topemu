@@ -23,8 +23,10 @@ use top_state::{
 use top_time::{DomainId, Time};
 
 use crate::{
-    CartridgePort, CharacterRom, FieldTarget, Firmware, Key, Machine, Model, Sink,
+    CartridgePort, CharacterRom, FieldTarget, Firmware, Key, Machine, Model, PlusKey, PlusModel,
+    Sink,
     debug::Stops,
+    ef934x,
     machine::timebase,
     output::{self, Batches},
     state::Scalars,
@@ -74,7 +76,28 @@ impl Odyssey2 {
         port: impl Into<CartridgePort>,
         instance: NonZeroU64,
     ) -> Result<System<Self>, StateError> {
-        let machine = Machine::new(model, firmware, characters, port);
+        Self::start(Machine::new(model, firmware, characters, port), instance)
+    }
+
+    /// Power on a Videopac+ with both character ROMs.
+    ///
+    /// # Errors
+    /// Returns the kernel's error for a state layout it cannot represent.
+    pub fn power_on_plus(
+        model: PlusModel,
+        firmware: Box<Firmware>,
+        characters: CharacterRom,
+        ef_characters: ef934x::CharacterRom,
+        port: impl Into<CartridgePort>,
+        instance: NonZeroU64,
+    ) -> Result<System<Self>, StateError> {
+        Self::start(
+            Machine::new_plus(model, firmware, characters, ef_characters, port),
+            instance,
+        )
+    }
+
+    fn start(machine: Machine, instance: NonZeroU64) -> Result<System<Self>, StateError> {
         let identity = machine.identity();
         let mut synced = Synced::new(machine, instance, &identity)?;
         synced.set_cut(Time::odyssey2(0));
@@ -166,6 +189,12 @@ pub trait Odyssey2Ext {
     /// # Errors
     /// Refuses a provisional machine.
     fn odyssey2_set_key(&mut self, key: Key, pressed: bool) -> Result<(), StateError>;
+
+    /// Presses or releases a Videopac+ key, ignored on base boards.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine.
+    fn odyssey2_set_plus_key(&mut self, key: PlusKey, pressed: bool) -> Result<(), StateError>;
 
     /// Sets the closed contacts of joystick 0 (left) or 1 (right), bits as
     /// in [`crate::stick`].
@@ -280,6 +309,13 @@ impl Odyssey2Ext for System<Odyssey2> {
     fn odyssey2_set_key(&mut self, key: Key, pressed: bool) -> Result<(), StateError> {
         self.access(&owner::KEY).admit(|machine| {
             machine.set_key(key, pressed);
+            Ok(())
+        })
+    }
+
+    fn odyssey2_set_plus_key(&mut self, key: PlusKey, pressed: bool) -> Result<(), StateError> {
+        self.access(&owner::KEY).admit(|machine| {
+            machine.set_plus_key(key, pressed);
             Ok(())
         })
     }

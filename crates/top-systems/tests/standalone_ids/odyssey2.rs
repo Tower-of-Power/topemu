@@ -78,3 +78,40 @@ fn odyssey2_tables_identities_and_files() {
         ]
     );
 }
+
+#[test]
+fn odyssey2_videopac_plus_identities_and_files() {
+    use top_systems::odyssey2::{PlusModel, ef934x};
+
+    let ids = [PlusModel::VideopacG7400, PlusModel::Jopac].map(|model| {
+        let boot = || {
+            Odyssey2::power_on_plus(
+                model,
+                Box::new([0; 1024]),
+                CharacterRom([0; 512]),
+                ef934x::CharacterRom::EMPTY,
+                None,
+                INSTANCE,
+            )
+            .unwrap()
+        };
+        let system = boot();
+        let mut scratch = system.state_scratch();
+        let (bytes, entries) = system.odyssey2_file_requirements(&mut scratch).unwrap();
+        let mut file = vec![0; bytes];
+        let length = system.odyssey2_save_file(&mut file, &mut scratch).unwrap();
+        let mut restored = boot();
+        restored
+            .odyssey2_load_file(&file[..length], &mut scratch, &mut Directory::new(entries))
+            .unwrap();
+        assert_eq!(system.machine().scalars(), restored.machine().scalars());
+        u128::from_be_bytes(system.machine().identity().fingerprint)
+    });
+    assert_eq!(
+        ids,
+        [
+            0x8ac3_b8a1_1a70_02d2_aecf_0122_5727_cadf,
+            0x9630_b04c_fc6d_f460_cc57_479c_3d40_9a9f,
+        ]
+    );
+}

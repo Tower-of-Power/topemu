@@ -7,7 +7,7 @@ use top_state::{MemBlock, Pod, StateError, Stateful};
 use crate::{
     CHARACTER_ROM_LEN, Y_HOLD,
     picture::{LineObjects, collisions, dot},
-    regs::{Register, canonical, control, decode, sound, status},
+    regs::{Register, canonical, collision, control, decode, sound, status},
 };
 
 /// First half dot of horizontal blank (note 4).
@@ -178,7 +178,8 @@ pub struct Registers {
 }
 
 /// The status bits that stay set until the register is read.
-const LATCHED: u8 = status::SOUND | status::VBLANK | status::CHARACTER_OVERLAP;
+const LATCHED: u8 =
+    status::SOUND | status::VBLANK | status::CHARACTER_OVERLAP | status::EXTERNAL_OVERLAP;
 
 impl Registers {
     /// The level the sound output drives, 0 to 15 (note 7).
@@ -309,6 +310,23 @@ impl I8244 {
         }
         self.state.previous_classes = dot.classes;
         Some(dot.colour)
+    }
+
+    /// Assert CX for the half dot just evaluated by [`Self::half_clock`]
+    /// (note 13). The stored classes include hidden objects.
+    pub const fn assert_cx(&mut self) {
+        let s = &mut self.state;
+        let objects = s.previous_classes;
+        if objects & s.collision_mask != 0 {
+            s.collision |= collision::EXTERNAL;
+        }
+        if s.collision_mask & collision::EXTERNAL != 0 {
+            s.collision |= objects;
+        }
+        if objects != 0 && s.control & control::EXTERNAL != 0 {
+            s.status |= status::EXTERNAL_OVERLAP;
+            s.interrupt = true;
+        }
     }
 
     /// The output levels at the current position.

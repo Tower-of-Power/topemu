@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! ROM identities of the Odyssey² family (ADR-0048).
 //!
-//! A console holds two ROMs: 1,024 bytes inside the processor and 512 bytes
+//! A base console holds two ROMs: 1,024 bytes inside the processor and 512 bytes
 //! of characters inside the video chip. An image is taken by length and SHA-1
 //! only, never by its name. The Brazilian Odyssey is assumed to have the
 //! processor ROM of the Odyssey² (U-4180).
@@ -11,11 +11,45 @@
 
 use super::{Known, Slot};
 
-use top_core::odyssey2::Model;
+use sha1::{Digest, Sha1};
 pub use top_core::odyssey2::{
     CHARACTER_ROM_LEN, CHARACTER_ROM_SHA1, FIRMWARE_LEN, VOICE_INTERNAL_LEN, VOICE_INTERNAL_SHA1,
     VOICE_ROM_LEN, VOICE_ROM_SHA1,
 };
+use top_core::odyssey2::{Model, PlusModel, ef934x};
+
+/// Required ROMs for a Videopac+ launch. The two character generators
+/// are common to both boards. The EF digest is provisional (U-4207).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PlusRom {
+    Firmware(PlusModel),
+    VideoCharacters,
+    EfCharacters,
+}
+
+impl PlusRom {
+    /// Identify an image from its length and SHA-1, independent of file name.
+    #[must_use]
+    pub fn identify(size: usize, sha1: &str) -> Option<Self> {
+        match size {
+            FIRMWARE_LEN => [PlusModel::VideopacG7400, PlusModel::Jopac]
+                .into_iter()
+                .find(|model| model.firmware().sha1() == sha1)
+                .map(Self::Firmware),
+            CHARACTER_ROM_LEN if sha1 == CHARACTER_ROM_SHA1 => Some(Self::VideoCharacters),
+            ef934x::CHARACTER_ROM_LEN if sha1 == ef934x::CHARACTER_ROM_SHA1 => {
+                Some(Self::EfCharacters)
+            }
+            _ => None,
+        }
+    }
+
+    /// Check a supplied image against this board's required identity.
+    #[must_use]
+    pub fn accepts(self, image: &[u8]) -> bool {
+        Self::identify(image.len(), &format!("{:x}", Sha1::digest(image))) == Some(self)
+    }
+}
 
 /// The ROMs of The Voice.
 pub const VOICE_SLOTS: [Slot; 2] = [Slot::VoiceInternal, Slot::VoiceSpeech];
@@ -81,6 +115,32 @@ pub fn sha1(slot: Slot) -> Option<&'static str> {
 mod tests {
     use super::*;
     use crate::firmware::{Dump, Folder};
+
+    #[test]
+    fn videopac_plus_requires_the_selected_firmware_and_both_character_roms() {
+        for (len, hash, rom) in [
+            (
+                1024,
+                "5130243429b40b01a14e1304d0394b8459a6fbae",
+                PlusRom::Firmware(PlusModel::VideopacG7400),
+            ),
+            (
+                1024,
+                "54b8d2c1317628de51a85fc1c424423a986775e4",
+                PlusRom::Firmware(PlusModel::Jopac),
+            ),
+            (512, CHARACTER_ROM_SHA1, PlusRom::VideoCharacters),
+            (2560, ef934x::CHARACTER_ROM_SHA1, PlusRom::EfCharacters),
+        ] {
+            assert_eq!(PlusRom::identify(len, hash), Some(rom));
+            assert_eq!(PlusRom::identify(len - 1, hash), None);
+            assert!(!rom.accepts(&vec![0; len]));
+        }
+        assert_eq!(
+            PlusRom::identify(1024, Model::Odyssey2.firmware().sha1()),
+            None
+        );
+    }
 
     #[test]
     fn a_rom_is_known_by_length_and_content() {

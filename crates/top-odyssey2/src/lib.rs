@@ -2,8 +2,8 @@
 //! # Magnavox Odyssey² / Philips Videopac board
 //!
 //! **Models:** Magnavox Odyssey² (North America), Philips Videopac G7000
-//! and Philips C52 (Europe), Philips Odyssey (Brazil). The Videopac+
-//! G7400 is a later board variant (plan milestone M3).
+//! and Philips C52 (Europe), Philips Odyssey (Brazil). See [`plus`] for the Videopac+
+//! G7400 and Brandt Jopac JO7400 variants with separate clocks.
 //!
 //! ## Overview
 //!
@@ -177,6 +177,7 @@
 pub mod cartridge;
 pub mod chess;
 pub mod controls;
+pub mod plus;
 pub mod ports;
 pub mod profile;
 pub mod voice;

@@ -48,12 +48,58 @@ impl Model {
     }
 }
 
+/// Boards that require an additional character ROM (see [`crate::plus`]).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PlusModel {
+    VideopacG7400,
+    Jopac,
+}
+
+impl PlusModel {
+    /// Identity of the 8048 mask ROM.
+    #[must_use]
+    pub const fn firmware(self) -> Firmware {
+        match self {
+            Self::VideopacG7400 => Firmware::G7400,
+            Self::Jopac => Firmware::Jopac,
+        }
+    }
+}
+
+/// A powered board. Only the base models can launch with two ROMs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ConsoleModel {
+    Base(Model),
+    Plus(PlusModel),
+}
+
+impl PartialEq<Model> for ConsoleModel {
+    fn eq(&self, other: &Model) -> bool {
+        *self == Self::Base(*other)
+    }
+}
+
+impl ConsoleModel {
+    #[must_use]
+    pub const fn video_standard(self) -> VideoStandard {
+        match self {
+            Self::Base(model) => model.video_standard(),
+            Self::Plus(_) => VideoStandard::Pal,
+        }
+    }
+
+    #[must_use]
+    pub const fn firmware(self) -> Firmware {
+        match self {
+            Self::Base(model) => model.firmware(),
+            Self::Plus(model) => model.firmware(),
+        }
+    }
+}
+
 /// Known 1,024-byte console firmware dumps. Their CRC-32 and SHA-1 digests
 /// match the pinned reference's machine definitions (crate reference \[4],
 /// `odyssey2.cpp:908-932`), not yet recomputed from owner dumps.
-///
-/// `G7400` and `Jopac` belong to milestone M3 (`PLUS2`); their console
-/// models and `top-content` slots are added when that variant lands.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Firmware {
     /// Odyssey² and Videopac G7000 (`o2bios.rom`, CRC-32 `8016a315`).
