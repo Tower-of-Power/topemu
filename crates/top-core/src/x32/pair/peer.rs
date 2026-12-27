@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Serial execution of the two cooperative SH contexts. The board remains
 //! chronological. A private window may finish beyond its caller's cut.
+//!
+//! A CPU waiting on a timed board grant keeps its private cursor at the
+//! next tick. That cursor is a deadline for `peer_turns`, but by itself
+//! it has no bus phase for the adapter. `board_frontier` leaves those
+//! ticks inside `Sh2Pair::run` until the first possible action. The pair
+//! still visits every waiting tick and uses the ordinary turn countdown.
+//! An observer keeps the original per-tick board visits for comparison.
 use super::{
     CHIP, Cycle, CycleKind, CycleReq, CycleStatus, Exec, Execution, Master, NEVER, Receipt,
     RecordPhase, Retry, SLOTS, SampleAt, Sh2Pair, Storage, TICK, Timing, Transaction, record_cycle,
@@ -25,6 +32,39 @@ pub(super) fn private_target(req: &CycleReq, target: Storage, wired: bool) -> bo
 }
 
 impl Sh2Pair {
+    /// The serial adapter also owns the MD and device deadlines. Keep a
+    /// timed wait inside the pair only while neither SH can do any work.
+    pub(in crate::x32) fn board_frontier(&self, at: u64) -> u64 {
+        let next = self.cooperative_frontier(at);
+        let chip = usize::from(self.turns.active);
+        if next != at || self.turns.clocks[chip] != at {
+            return next;
+        }
+        let Some(effect) = self.records[chip].pending_effect() else {
+            return at;
+        };
+        if effect <= at || self.peer_private(chip) {
+            return at;
+        }
+        // This grant excludes all other outward grants. If the waiting
+        // CPU leads from a tie, its peer can only catch up one tick at a
+        // time. Otherwise stop where the two cursors meet.
+        let other = chip ^ 1;
+        let peer = if self.turns.clocks[other] == at && self.turns.catch_up.is_none() {
+            self.chip_front(other, at)
+                .min(self.chip_front(other + CHIP, at))
+        } else {
+            self.turns.clocks[other]
+        };
+        self.pin_frontier(
+            effect
+                .min(peer)
+                .min(self.chip_front(chip + CHIP, at))
+                .min(super::super::input::boundary(at)),
+        )
+        .max(at)
+    }
+
     /// All private phases up to both cursors have already executed. Board
     /// time can pass those ticks until an actual select, receipt or pin edge.
     pub(in crate::x32) fn cooperative_frontier(&self, at: u64) -> u64 {
@@ -51,12 +91,15 @@ impl Sh2Pair {
         if !granted {
             next = next.min(posted);
         }
+        self.pin_frontier(next).max(at)
+    }
+
+    fn pin_frontier(&self, next: u64) -> u64 {
         self.sci_deadlines()
             .into_iter()
             .chain(self.watchdog_deadlines())
             .chain([self.input_frontier()])
             .fold(next, u64::min)
-            .max(at)
     }
 
     pub(super) fn peer_private(&self, slot: usize) -> bool {

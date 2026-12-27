@@ -3824,6 +3824,50 @@ fn peer_turns_survive_every_tick_and_state_restore() {
 }
 
 #[test]
+fn peer_comm_wait_keeps_idle_ticks_inside_the_pair() {
+    // The slave has the COMM1 grant from 252 to 273. The ordinary
+    // observer enters the board at every waiting tick. Compare its
+    // exclusive cuts with unobserved execution, including a mid-wait load.
+    let mut desktop = racing_peer_board::<true>(1);
+    let mut reference = racing_peer_board::<true>(2);
+    let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
+    let mut paths = CountPlay::default();
+    run(&mut desktop, &mut Play, 253);
+    run(&mut reference, &mut trace, 253);
+    assert_eq!(hash(&mut desktop), hash(&mut reference));
+    assert_eq!(
+        desktop.inspect_32x().sh_transactions[1].pending_effect(),
+        Some(273)
+    );
+    let mut saved = desktop.slot();
+    for cut in [260, 272, 273] {
+        run(&mut desktop, &mut paths, cut);
+        run(&mut reference, &mut trace, cut);
+        assert_eq!(hash(&mut desktop), hash(&mut reference), "cut {cut}");
+        if cut == 260 {
+            desktop.save(&mut saved).unwrap();
+        }
+    }
+    let windows = paths
+        .0
+        .borrow()
+        .iter()
+        .filter(|&&path| path == SchedulerPath::X32AdapterWindow)
+        .count();
+    assert!((1..20).contains(&windows), "{windows} windows for 20 ticks");
+    assert_eq!(&desktop.inspect_32x().comm[2..4], &[0, 0]);
+    for cut in [274, 337] {
+        run(&mut desktop, &mut Play, cut);
+        run(&mut reference, &mut trace, cut);
+        assert_eq!(hash(&mut desktop), hash(&mut reference), "cut {cut}");
+    }
+    assert_eq!(&desktop.inspect_32x().comm[2..4], &[0xbb, 0xbb]);
+    desktop.load(&mut saved).unwrap();
+    run(&mut desktop, &mut Play, 337);
+    assert_eq!(hash(&mut desktop), hash(&mut reference));
+}
+
+#[test]
 fn peer_laggard_comm_write_is_visible_at_the_next_md_read() {
     use top_bus::{Class, SourceId};
     let mut one = racing_peer_board::<true>(1);
