@@ -70,7 +70,9 @@ fn check_cpu(master: SourceId) -> Result<(), DebugError> {
 }
 
 fn check_pc(pc: u32) -> Result<(), DebugError> {
-    (pc & 3 == 0).then_some(()).ok_or(DebugError::InvalidTarget)
+    (pc.trailing_zeros() >= 2)
+        .then_some(())
+        .ok_or(DebugError::InvalidTarget)
 }
 
 pub(super) fn translate(cpu: &Cpu, ea: u32, access: AccessKind) -> PippinTranslation {
