@@ -84,6 +84,12 @@
 //!     stays at its reset value of zero and no prefetch is pending. Even a
 //!     write of zero switches to external memory and arms the one-byte
 //!     overlap. The page alone cannot identify the mapping \[9].
+//! 14. **Public output.** Both consoles use the same time domain (19)
+//!     and native LCD source (24). A tagged sample keeps the drive level
+//!     in the low bits. Tint belongs to the host. The nominal picture
+//!     duration uses the observed horizontal and vertical settings
+//!     (`single-source`, U-4430). It sets the host cadence only. The
+//!     running controller always uses its live registers \[6]\[10].
 //!
 //! # Not here yet
 //!
@@ -118,6 +124,8 @@
 //! 9. Sharp SM8521 data sheet pp. 45–46, `crates/top-sm8521/src/lib.rs:130-140`
 //!    (`official` for the switch and prefetch), and reset state in
 //!    `crates/top-sm8521/src/mmu.rs:27-34` (project model).
+//! 10. `docs/adr/0052-gamecom-family.md:42-59,84-86` (project contract),
+//!     `docs/unknowns/U-4430-gamecom-lcd-timing.md:11-14` (observed settings).
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -132,7 +140,10 @@ mod state;
 #[cfg(test)]
 mod tests;
 
-pub use machine::{LaunchError, Machine, Media, Sink, TICKS_PER_PERIOD, TICKS_PER_SECOND};
+pub use machine::{
+    LCD_SOURCE, LaunchError, Machine, Media, NOMINAL_FIELD_TICKS, Sink, TICKS_PER_PERIOD,
+    TICKS_PER_SECOND, lcd_pixels,
+};
 pub use run::{Gamecom, GamecomExt, PowerOnError};
 pub use state::{Parameters, Scalars};
 pub use top_gamecom::{
@@ -140,9 +151,10 @@ pub use top_gamecom::{
     board::{EXTENDED_RAM_LEN, FirmwareError, SerialPins, Unsupported},
     cartridge::{Cartridge, CartridgeError},
     input::{Inputs, Key, Pointer, STYLUS_DOWN},
-    profile::{FIRMWARE, Firmware, FirmwareRole, Model},
+    profile::{FIRMWARE, Firmware, FirmwareRole, Model, SCREEN_HEIGHT, SCREEN_WIDTH},
 };
 pub use top_sm8521::{lcd::ROWS, sound::MAX_LEVEL};
+pub use top_time::GamecomTimebase;
 
 /// Behaviour profile of the console (ADR-0052 §3).
 /// Epoch 2 adds the SM8521 MMU0 one-byte internal-ROM prefetch overlap

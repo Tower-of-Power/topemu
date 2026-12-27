@@ -33,6 +33,46 @@ fn hash(system: &mut System<Gamecom>) -> StateHash {
     system.state_hash(&mut scratch, &mut cache).unwrap()
 }
 
+#[test]
+fn gamecom_run_paths_share_cut_bounds_and_reject_without_output() {
+    let mut system = power_on(media(&WAIT, &[]));
+    let mut slot = system.slot();
+    let odd = Time::gamecom(675);
+    assert_eq!(
+        system.run_until(&mut Play, odd, &mut slot),
+        RunOutcome::Reached(odd)
+    );
+    assert_eq!(system.machine().now(), Time::gamecom(676));
+    let before = hash(&mut system);
+    let history = system.history_stamp();
+    let mut log = Log::default();
+    for target in [
+        Time::odyssey2(675),
+        Time::psx(676),
+        Time::gamecom(674),
+        Time::gamecom(GamecomTimebase::HORIZON),
+        Time::gamecom(u64::MAX),
+    ] {
+        assert_eq!(
+            system.run_until(&mut Play, target, &mut slot),
+            RunOutcome::InvalidTarget
+        );
+        assert_eq!(
+            system.run_gamecom_with_output(&mut Play, target, &mut slot, &mut log),
+            RunOutcome::InvalidTarget
+        );
+        assert_eq!(system.cut(), odd);
+        assert_eq!(hash(&mut system), before);
+        assert!(system.history_stamp() == history);
+        assert_eq!(log, Log::default());
+    }
+    assert_eq!(
+        system.run_gamecom_with_output(&mut Play, odd, &mut slot, &mut log),
+        RunOutcome::Reached(odd)
+    );
+    assert_eq!(log, Log::default());
+}
+
 /// A picture, wave 0 and the clock timer, with the core in HALT.
 fn wave_player() -> Media {
     let program = [

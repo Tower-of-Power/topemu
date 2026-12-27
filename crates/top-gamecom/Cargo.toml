@@ -17,4 +17,5 @@ top-state = { path = "../top-state" }
 
 [package.metadata.top-arch]
 layer = "family"
-deps = ["top-cart", "top-sm85", "top-sm8521"]
+foundation = ["top-state"]
+deps = ["top-sm85", "top-sm8521"]

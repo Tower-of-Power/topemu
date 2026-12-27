@@ -120,6 +120,20 @@ fn an_impossible_state_is_refused() {
     assert!(Machine::validate_cut(&machine.scalars(), &machine.params, other).is_err());
 }
 
+#[test]
+fn gamecom_restore_reserves_the_same_step_margin_as_execution() {
+    let machine = machine(Model::Original, media(&[], &[]));
+    let mut scalars = machine.scalars();
+    // The last legal cut is odd. The board may already be one tick ahead.
+    scalars.board.now = GamecomTimebase::HORIZON;
+    let validate = |edge| Machine::validate_cut(&scalars, &machine.params, Time::gamecom(edge));
+    assert_eq!(validate(u64::MAX - 0x10_0000), Ok(()));
+    assert_eq!(
+        validate(GamecomTimebase::HORIZON),
+        Err(StateError::InvalidScalar)
+    );
+}
+
 /// Note 13. The external page can be zero both during and after the
 /// one-byte overlap. The other four windows never switch the boot mapping.
 #[test]

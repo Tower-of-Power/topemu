@@ -320,6 +320,100 @@ fn sound_does_not_depend_on_the_cuts() {
     assert_eq!(play(&[4_000, 8_999, 9_000, 20_000]), whole);
 }
 
+/// A state can place a cut anywhere on the public grid, including where
+/// multiplying an absolute tick by five would overflow.
+#[test]
+fn gamecom_audio_keeps_sample_indices_and_phase_near_the_horizon() {
+    let play = |start: u64| {
+        let mut audio = present::Audio::new();
+        let mut video = present::Picture::new(GamecomPalette::Grey);
+        audio.restore(start, 15);
+        audio.begin(start + GAMECOM_FIELD_TICKS);
+        let mut output = present::Output {
+            video: &mut video,
+            audio: &mut audio,
+        };
+        output.sound(start + 1, 200);
+        output.sound(start + 923, 0);
+        audio.finish(start + GAMECOM_FIELD_TICKS);
+        (audio.first, audio.frames)
+    };
+    let fields = GamecomTimebase::HORIZON / GAMECOM_FIELD_TICKS - 2;
+    let (early, expected) = play(675);
+    let (late, actual) = play(fields * GAMECOM_FIELD_TICKS + 675);
+    assert_eq!(early, 1);
+    assert_eq!(late, 575 * fields + 1);
+    assert_eq!(actual.len(), 575);
+    assert!(actual.iter().any(|&sample| sample != [0; 2]));
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn gamecom_session_reports_the_facade_grid_for_both_models() {
+    for model in [Model::Original, Model::PocketPro] {
+        let mut session = GamecomSession::boot_media(
+            model,
+            show_and_play(0x27),
+            GamecomPalette::Grey,
+            NonZeroU64::MIN,
+        )
+        .unwrap();
+        let av = session.av_info();
+        assert_eq!((av.width, av.height), (200, 160));
+        assert_eq!(av.aspect, ratio(5, 4));
+        assert_eq!(av.fps, ratio(1_920, 23));
+        assert_eq!(av.sample_rate, ratio(48_000, 1));
+        assert_eq!(GamecomSession::ticks_per_second().get(), 22_118_400);
+        assert_eq!(GamecomSession::gun_geometry().beam, [200, 160]);
+        let pcm = run(&mut session, 2);
+        assert_eq!(session.cut(), Time::gamecom(529_920));
+        assert_eq!(pcm.first, [0, 575]);
+        assert_eq!(pcm.frames.len(), 1_150);
+    }
+}
+
+/// A finished movie and a refused deadline both stop before audio setup.
+/// Retrying must not send the last frame again, even if it was muted.
+#[test]
+fn gamecom_stopped_frames_never_replay_the_last_audio_batch() {
+    let mut source = session(show_and_play(0x27));
+    source.begin_movie().unwrap();
+    run(&mut source, 1);
+    let movie = Arc::new(source.finish_movie().unwrap());
+    for audible in [true, false] {
+        let mut player = session(show_and_play(0x27));
+        player.play_movie(Arc::clone(&movie)).unwrap();
+        let mut pcm = Pcm::default();
+        let mut out = FrameOutputs {
+            video: VideoOut::None,
+            audio: &mut pcm,
+            effects: &mut NoEffects,
+        };
+        let control = RunControl {
+            audio: audible,
+            ..RETAINED
+        };
+        assert_eq!(player.run_frame(control, &mut out), RunOutcome::FrameDone);
+        assert!(player.movie_finished());
+        assert_eq!(pcm.frames.len(), if audible { 575 } else { 0 });
+        assert!(player.audio.frames.is_empty());
+        let end = player.cut();
+        let mut retry = Pcm::default();
+        for _ in 0..2 {
+            assert_eq!(
+                frame(&mut player, &mut retry),
+                RunOutcome::Stopped(stopped(end, end))
+            );
+            assert_eq!(player.cut(), end);
+            assert!(retry.first.is_empty() && retry.frames.is_empty());
+        }
+        player.stop_movie();
+        assert_eq!(frame(&mut player, &mut retry), RunOutcome::FrameDone);
+        assert_eq!(retry.first, [575]);
+        assert_eq!(retry.frames.len(), 575);
+    }
+}
+
 /// Note 5.
 #[test]
 fn an_unknown_instruction_stops_until_a_reset() {
@@ -337,6 +431,7 @@ fn an_unknown_instruction_stops_until_a_reset() {
         ));
     }
     assert_eq!(pcm.frames.len() as u64, WARM_UP * 5 / 2_304);
+    assert_eq!(pcm.first, [0, 575]);
     session.reset(ResetKind::Soft).unwrap();
     // The warm-up runs again, and the cuts are on the grid again.
     assert_eq!(frame(&mut session, &mut pcm), RunOutcome::FrameDone);
