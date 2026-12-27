@@ -1240,3 +1240,46 @@ fn a_line_shows_sprites_planes_and_the_back_screen_by_priority() {
     ];
     assert_eq!(line[..6], expected.map(Colour::from_rgb555));
 }
+
+#[test]
+fn peek_matches_read_without_latching_counters_or_clearing_tvstat() {
+    let mut chip = Vdp2::new(Config {
+        pal: false,
+        version: 3,
+    });
+    chip.write(reg::TVMD, 0x8000);
+    chip.write(reg::EXTEN, 0x0200);
+    chip.write(reg::RAMCTL, 0x1000);
+    chip.write(reg::VRSIZE, 0x8000);
+    let mut dots = 42;
+    let _ = chip.advance(&mut dots);
+    chip.external_latch();
+    let mut more = 17;
+    let _ = chip.advance(&mut more);
+
+    let before = *chip.state();
+    assert_eq!(chip.peek(reg::TVMD), Some(0x8000));
+    assert_eq!(chip.peek(reg::EXTEN), Some(0x0200));
+    assert_eq!(chip.peek(reg::RAMCTL), Some(0x1000));
+    assert_eq!(chip.peek(reg::VRSIZE), Some(0x8003));
+    assert_eq!(chip.peek(reg::HCNT), Some(before.hcnt));
+    assert_eq!(chip.peek(reg::VCNT), Some(before.vcnt));
+    let tvstat = chip.peek(reg::TVSTAT).unwrap();
+    assert_ne!(tvstat & tvstat::EXLTFG, 0);
+    assert_eq!(chip.peek(reg::SPCTL), None);
+    assert_eq!(*chip.state(), before);
+
+    // Bus read of TVSTAT still clears EXLTFG.
+    assert_eq!(chip.read(reg::TVSTAT), Some(tvstat));
+    assert_eq!(chip.peek(reg::TVSTAT).unwrap() & tvstat::EXLTFG, 0);
+
+    // With EXLTEN clear, peek(EXTEN) must not latch counters while read(EXTEN) does.
+    chip.write(reg::EXTEN, 0x0000);
+    let mut extra = 19;
+    let _ = chip.advance(&mut extra);
+    let before_exten = *chip.state();
+    assert_eq!(chip.peek(reg::EXTEN), Some(0x0000));
+    assert_eq!(*chip.state(), before_exten);
+    assert_eq!(chip.read(reg::EXTEN), Some(0x0000));
+    assert_ne!(chip.state().hcnt, before_exten.hcnt);
+}

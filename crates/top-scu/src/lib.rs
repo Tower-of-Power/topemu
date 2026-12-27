@@ -708,6 +708,34 @@ impl Scu {
         &mut self.state.dsp
     }
 
+    /// Side-effect-free long read of the register at `offset` (a multiple of
+    /// four below `D0h`). Matches [`Scu::read`] without clearing `PPAF` flags
+    /// or advancing `PDA` on `PDD`.
+    #[must_use]
+    pub fn peek(&self, offset: u32) -> Option<u32> {
+        let s = &self.state;
+        match offset {
+            0x00..=0x57 => {
+                let level = (offset / reg::LEVEL_STRIDE) as usize;
+                let d = &s.dma[level];
+                match offset % reg::LEVEL_STRIDE {
+                    reg::DNR => Some(d.read_address),
+                    reg::DNW => Some(d.write_address),
+                    reg::DNC => Some(d.count),
+                    _ => None,
+                }
+            }
+            reg::DSTA => Some(s.dma_status()),
+            reg::PPAF => Some(s.dsp.control_peek()),
+            reg::PDD => Some(s.dsp.data_port_peek()),
+            reg::IST => Some(s.status),
+            reg::AIACK => Some(s.abus_ack),
+            reg::RSEL => Some(s.sdram_select),
+            reg::VER => Some(u32::from(self.config.version & 0xF)),
+            _ => None,
+        }
+    }
+
     /// Long read of the register at `offset` (a multiple of four below
     /// `D0h`). Registers that \[1] marks write-only, and offsets with no
     /// register, return `None`: the board decides the bus value (U-4801).

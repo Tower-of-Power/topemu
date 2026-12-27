@@ -66,6 +66,7 @@ pub use top_smpc::rtc::{Battery, Start};
 pub const BEHAVIOUR_EPOCH: u16 = 10;
 
 mod devices;
+pub mod inspect;
 pub mod machine;
 pub mod processor;
 mod run;
@@ -76,6 +77,8 @@ mod video;
 pub use run::{Launch, PowerOnError, Saturn, SaturnExt};
 pub use video::Video;
 
+#[cfg(test)]
+mod inspect_tests;
 #[cfg(test)]
 mod machine_tests;
 #[cfg(test)]

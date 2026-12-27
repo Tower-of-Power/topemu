@@ -857,6 +857,23 @@ impl Vdp2 {
         };
     }
 
+    /// Side-effect-free word read of the register at `offset`. Matches
+    /// [`Vdp2::read`] without latching counters on `EXTEN` or clearing latch
+    /// flags on `TVSTAT`.
+    #[must_use]
+    pub const fn peek(&self, offset: u32) -> Option<u16> {
+        match offset {
+            reg::TVMD | reg::EXTEN | reg::RAMCTL => Some(self.state.registers.get(offset)),
+            reg::TVSTAT => Some(self.tvstat()),
+            reg::VRSIZE => Some(
+                self.state.registers.get(reg::VRSIZE) & 0x8000 | (self.config.version & 0xF) as u16,
+            ),
+            reg::HCNT => Some(self.state.hcnt),
+            reg::VCNT => Some(self.state.vcnt),
+            _ => None,
+        }
+    }
+
     /// Word read of the register at `offset`. Registers that \[1] does not
     /// document as readable return `None`; the board decides the bus value
     /// (U-4801). A read of TVSTAT clears the latch flags and a read of EXTEN
