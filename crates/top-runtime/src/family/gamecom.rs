@@ -304,8 +304,8 @@ impl FamilyStart for Start {
                 Model::Original => "Game.com",
                 Model::PocketPro => "Game.com Pocket Pro",
             }),
-            modules: Vec::new(),
             firmware: self.paths.clone(),
+            ..StartFacts::default()
         }
     }
 }

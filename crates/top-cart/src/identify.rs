@@ -438,6 +438,9 @@ pub struct FamilyCandidates {
     pub md_header: bool,
     pub md_vectors: bool,
     pub declaration: Option<Family>,
+    /// A caller's declaration that disagrees with a full-image inventory.
+    /// Keep it until resolution so archive scans can retain the candidate.
+    other_declaration: Option<Family>,
     known_md_board: bool,
     /// A recognised Pocket header at offset zero (ADR-0019 "Content, model
     /// and firmware resolution"). The file name never supplies it.
@@ -503,6 +506,16 @@ enum AtariEvidence {
 }
 
 impl FamilyCandidates {
+    fn with_inventory(mut self, inventory: Option<Family>) -> Self {
+        if let Some(family) = inventory {
+            self.other_declaration = self
+                .declaration
+                .replace(family)
+                .filter(|&old| old != family);
+        }
+        self
+    }
+
     /// The full image matches the headerless USA XBAND board profile.
     #[must_use]
     pub const fn is_xband(self) -> bool {
@@ -654,6 +667,17 @@ impl FamilyCandidates {
     /// # Errors
     /// Returns typed disagreement or an unidentified/foreign cartridge.
     pub fn resolve(self, choice: FamilyChoice) -> Result<FamilyResolution, FamilyError> {
+        if choice == FamilyChoice::Auto
+            && let (Some(first), Some(second)) = (self.other_declaration, self.declaration)
+        {
+            return Err(FamilyError::Ambiguous { first, second });
+        }
+        let mut result = self.resolve_hints(choice)?;
+        result.conflicting_hints |= self.other_declaration.is_some();
+        Ok(result)
+    }
+
+    fn resolve_hints(self, choice: FamilyChoice) -> Result<FamilyResolution, FamilyError> {
         if choice == FamilyChoice::Auto && self.extension == Some(Family::Jaguar) && !self.jaguar {
             return Err(FamilyError::Foreign(Foreign::NotJaguar));
         }
@@ -1890,7 +1914,7 @@ pub fn identify_family(
     if matches!(a7800.role, Some(a7800::MediaRole::Firmware(_))) {
         return Err(FamilyError::Foreign(Foreign::Firmware));
     }
-    let declaration = declared.map(|DeclaredSystem::Supported(family)| family);
+    let inventory = crate::tvboy::matches(head, len).then_some(Family::Tvboy);
     if name.has_extension("o") && !lynx::has_bll_signature(head, len) {
         return Err(FamilyError::Foreign(Foreign::NotCartridge));
     }
@@ -1945,13 +1969,12 @@ pub fn identify_family(
     if cart_header.is_some() && name.has_extension("car") {
         extension = None;
     }
-    let shared_extension = shared_extension_claimants(name);
     Ok(FamilyCandidates {
         jaguar: jaguar::classify(name.extension, head, len).is_some(),
         coleco: coleco_header(name, head, len),
         declared_marked,
         declared_marked_second,
-        shared_extension,
+        shared_extension: shared_extension_claimants(name),
         n64: crate::n64::has_magic(head),
         intv,
         channelf: crate::channelf::is_container(head),
@@ -1961,7 +1984,8 @@ pub fn identify_family(
         sega_header,
         md_header,
         md_vectors,
-        declaration,
+        declaration: declared.map(|DeclaredSystem::Supported(family)| family),
+        other_declaration: None,
         known_md_board,
         ngp: pocket,
         gb_header,
@@ -1988,7 +2012,8 @@ pub fn identify_family(
         },
         a7800_footer: a7800.footer && (name.extension.is_none() || name.has_extension("bin")),
         md_error: if known_md_board { None } else { legacy.err() },
-    })
+    }
+    .with_inventory(inventory))
 }
 
 fn nes_evidence(head: &[u8], len: u64) -> Option<FamilyProvenance> {
@@ -2246,6 +2271,72 @@ fn has_68000_vectors(head: &[u8], len: u64) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tvboy_filename_keeps_both_atari_mapper_suffixes() {
+        let identify = |extension| {
+            let name = FileName {
+                base: Some("game"),
+                extension: Some(extension),
+            };
+            identify_family(name, &[0x86; 4096], 4096, None).unwrap()
+        };
+        for extension in ["tvboy", "TVB"] {
+            assert_eq!(
+                a2600::mapper_extension(extension),
+                Some(a2600::Scheme::TvBoy)
+            );
+            let hints = identify(extension);
+            assert_eq!(
+                hints.resolve(FamilyChoice::Auto),
+                Err(FamilyError::AmbiguousAtari)
+            );
+            let chosen = hints
+                .resolve(FamilyChoice::Explicit(Family::Atari2600))
+                .unwrap();
+            assert_eq!(chosen.family, Family::Atari2600);
+            assert!(!chosen.conflicting_hints);
+        }
+        assert_eq!(a2600::mapper_extension("ctvboy"), None);
+        let gakken = identify("CTVBOY").resolve(FamilyChoice::Auto).unwrap();
+        assert_eq!(gakken.family, Family::Tvboy);
+        assert_eq!(gakken.provenance, FamilyProvenance::Extension);
+        assert!(!gakken.conflicting_hints);
+    }
+
+    #[test]
+    fn tvboy_inventory_does_not_erase_a_competing_declaration() {
+        let candidate = |declared| {
+            let name = FileName {
+                base: None,
+                extension: Some("bin"),
+            };
+            // Supply inventory evidence without a retail image.
+            identify_family(name, &[0x86; 4096], 4096, declared)
+                .unwrap()
+                .with_inventory(Some(Family::Tvboy))
+        };
+        for declared in [None, Some(DeclaredSystem::Supported(Family::Tvboy))] {
+            let hit = candidate(declared).resolve(FamilyChoice::Auto).unwrap();
+            assert_eq!(hit.family, Family::Tvboy);
+            assert_eq!(hit.provenance, FamilyProvenance::Declaration);
+            assert!(!hit.conflicting_hints);
+        }
+        let hints = candidate(Some(DeclaredSystem::Supported(Family::Nes)));
+        assert_eq!(
+            hints.resolve(FamilyChoice::Auto),
+            Err(FamilyError::Ambiguous {
+                first: Family::Nes,
+                second: Family::Tvboy
+            })
+        );
+        for family in [Family::Tvboy, Family::Nes] {
+            let hit = hints.resolve(FamilyChoice::Explicit(family)).unwrap();
+            assert_eq!(hit.family, family);
+            assert_eq!(hit.provenance, FamilyProvenance::Explicit);
+            assert!(hit.conflicting_hints);
+        }
+    }
+
     #[test]
     fn activision_header_is_weak_evidence_only_at_the_board_size() {
         let name = FileName {

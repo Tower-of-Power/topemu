@@ -1,0 +1,9 @@
+family tvboy "TV Boy" frame-cut=1
+picker tvboy "TV Boy"
+firmware tvboy-characters 280
+mark tvboy 4096 0:53
+detect game.ctvboy auto - | tvboy plain varied | tvboy Extension
+detect game.ctvboy auto - | nes | nes Header conflict
+detect game.bin tvboy - | tvboy plain varied | tvboy Explicit
+detect game.bin auto tvboy | tvboy | tvboy Declaration
+detect game.bin tvboy - | zip | refused Foreign(Archive("ZIP"))

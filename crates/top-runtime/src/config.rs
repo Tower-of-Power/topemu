@@ -294,6 +294,12 @@ pub struct Config {
     pub sc_key_bindings: Vec<ScKeyBinding>,
     #[serde(default)]
     pub content_paths: Vec<PathBuf>,
+    /// Optional ADR-0077 files. Keep reviewed evidence and player overrides
+    /// separate. A missing file contributes no facts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed_content_facts: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_content_facts: Option<PathBuf>,
     /// Global BIOS folder and per-slot paths. Keep future keys and values.
     #[serde(default, skip_serializing_if = "toml::Table::is_empty")]
     pub bios: toml::Table,
@@ -405,6 +411,8 @@ impl Default for Config {
             gg_bindings: default_gg_bindings(),
             sc_key_bindings: Vec::new(),
             content_paths: Vec::new(),
+            reviewed_content_facts: None,
+            user_content_facts: None,
             bios: toml::Table::new(),
             options: BTreeMap::new(),
             game_options: BTreeMap::new(),

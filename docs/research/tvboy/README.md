@@ -316,8 +316,8 @@ native video `SourceId` need family ADR approval. Neither requires new
 scheduler or span semantics [A].
 
 **Recognition and launch proposal** [T][A]. For scan and Open, reserve
-`.tvboy` as an optional TopEmu filename convention with `Name::Yields`.
-It is a family hint only. Set `Claims::database` too. That flag alone
+`.ctvboy` as a family hint with `Name::Yields`. Atari 2600 already uses
+`.tvboy` and `.tvb` as mapper suffixes. Set `Claims::database` too. That flag alone
 would leave the family undeclared. Claim neither `.bin` nor `.rom`.
 When the reported length and available bytes are both 4,096 (within
 `identify::HEAD`), use the compiled inventory to supply a matching

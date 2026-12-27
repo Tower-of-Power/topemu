@@ -35,7 +35,7 @@
 //!             SnesIpl, SgbBios, Sgb2Bios, FdsBios, LynxBoot, GbaBios,
 //!             GamecomInternal, GamecomSystem,
 //!             Odyssey2Firmware, C52Firmware, G7400Firmware, JopacFirmware,
-//!             Odyssey2Characters, Ef9341Characters, VoiceInternal, VoiceSpeech,
+//!             TvboyCharacters, Odyssey2Characters, Ef9341Characters, VoiceInternal, VoiceSpeech,
 //!             IntvExec, IntvSearsExec, IntvTwoExec, IntvGrom, IntvSpeech,
 //!             PsxJapan, PsxAmerica, PsxEurope,
 //!             ChannelfFirst, ChannelfSecond,
@@ -340,6 +340,7 @@ pub mod pippin;
 pub mod psx;
 pub mod snes;
 pub mod tdo;
+pub mod tvboy;
 
 use top_cart::a7800::Firmware as A7800Firmware;
 
@@ -382,6 +383,8 @@ pub enum Slot {
     GamecomInternal,
     /// The Game.com's system ROM.
     GamecomSystem,
+    /// MC6847 internal character generator, independent of the cartridge.
+    TvboyCharacters,
     /// Processor ROM of the Odyssey², the Videopac G7000 and the Brazilian
     /// Odyssey.
     Odyssey2Firmware,
@@ -479,6 +482,7 @@ impl Slot {
         Self::ColecoPalBios,
         Self::GamecomInternal,
         Self::GamecomSystem,
+        Self::TvboyCharacters,
         Self::Odyssey2Firmware,
         Self::C52Firmware,
         Self::G7400Firmware,
@@ -534,6 +538,7 @@ impl Slot {
             Self::ColecoPalBios => "coleco-pal-bios",
             Self::GamecomInternal => "gamecom-internal",
             Self::GamecomSystem => "gamecom-system",
+            Self::TvboyCharacters => "tvboy-characters",
             Self::Odyssey2Firmware => "odyssey2-firmware",
             Self::C52Firmware => "odyssey2-c52-firmware",
             Self::G7400Firmware => "odyssey2-g7400-firmware",
@@ -587,6 +592,7 @@ impl Slot {
             Self::A8XegsCombined => a8::COMBINED_LEN as u64,
             Self::GamecomInternal => gamecom::INTERNAL_LEN,
             Self::GamecomSystem => gamecom::SYSTEM_LEN,
+            Self::TvboyCharacters => top_core::tvboy::MASK_LEN as u64,
             Self::Odyssey2Firmware
             | Self::C52Firmware
             | Self::G7400Firmware
@@ -772,6 +778,7 @@ const CATALOG: &[Known] = &[
         revision: "European (50 Hz)",
         cd: None,
     },
+    tvboy::MASK,
     Known {
         slot: Slot::A5200Stock,
         sha1: "6ad7a1e8c9fad486fbec9498cb48bf5bc3adc530",
@@ -1169,6 +1176,7 @@ impl Dump {
 
     fn validate_slot(&self, slot: Slot) -> io::Result<()> {
         if (slot.is_a8()
+            || slot == Slot::TvboyCharacters
             || slot.is_odyssey2()
             || intv::image(slot).is_some()
             || slot.is_psx()
@@ -1334,6 +1342,7 @@ impl Folder {
             dump.size == slot.size()
                 && dump.known.map_or(
                     !slot.is_a8()
+                        && slot != Slot::TvboyCharacters
                         && !slot.is_odyssey2()
                         && intv::image(slot).is_none()
                         && !slot.is_psx()

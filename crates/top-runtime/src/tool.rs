@@ -62,11 +62,26 @@ pub fn prepare(
     image: &[u8],
     firmware: &Path,
 ) -> Result<Box<dyn FamilyStart>, StartError> {
+    prepare_with_config(family, image, firmware, &Config::default(), "")
+}
+
+/// Prepare a cartridge with settings supplied by the calling host, including
+/// its optional ADR-0077 files. Ordinary command-line runs use [`prepare`].
+///
+/// # Errors
+/// Reports the same launch errors as [`prepare`].
+pub fn prepare_with_config(
+    family: Family,
+    image: &[u8],
+    firmware: &Path,
+    config: &Config,
+    key: &str,
+) -> Result<Box<dyn FamilyStart>, StartError> {
     let runtime = family::starting(family)
         .ok_or_else(|| StartError::Start(std::io::ErrorKind::Unsupported.into()))?;
     runtime.prepare(&StartRequest {
-        config: &Config::default(),
-        key: "",
+        config,
+        key,
         content: &cartridge(family, image),
         firmware,
     })
@@ -193,6 +208,13 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         for family in families() {
             assert_eq!(super::family(family.key()), Ok(family));
+            if family == Family::Tvboy {
+                // A tool has no processor override. An unlisted program
+                // needs a board choice before it can request a mask.
+                let error = prepare(family, &[0xa1; 4096], folder.path()).err();
+                assert!(matches!(error, Some(StartError::Content(_))));
+                continue;
+            }
             if family == Family::CpsChanger {
                 // A descriptor without the rest of the set needs game ROMs, never firmware.
                 let error = prepare(family, b"sfzch", folder.path())

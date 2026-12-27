@@ -25,6 +25,12 @@ impl Inputs {
         }
     }
 
+    /// Read one physical contact independently of the row driven by the MCU.
+    #[must_use]
+    pub const fn pressed(self, button: Button) -> bool {
+        self.0 & button as u8 != 0
+    }
+
     /// P21..24 have pull-ups. P20 retains the low mode strap.
     #[must_use]
     pub fn returns(self, p1: u8) -> u8 {

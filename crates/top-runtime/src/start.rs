@@ -18,6 +18,7 @@ use std::{
 
 use top_content::{
     ContentId, Family, MediumId, Profile,
+    facts::{Catalogue, Confidence, Origin, Table},
     firmware::{Folder, Slot},
 };
 use top_host_api::CoreSession;
@@ -122,6 +123,44 @@ pub struct StartFacts {
     /// The firmware in use, with its file. Without a file a log names the
     /// image by its digest.
     pub firmware: Vec<ImageInUse>,
+    /// Evidence for each resolved hardware option, keyed by its option name.
+    /// These diagnostics do not enter content or state identity.
+    pub hardware: Vec<(&'static str, HardwareSource)>,
+}
+
+/// Keep only the winning evidence after the host releases the tables.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum HardwareSource {
+    Explicit,
+    User {
+        source: String,
+        confidence: Confidence,
+    },
+    Reviewed {
+        source: String,
+        confidence: Confidence,
+    },
+    Pcb(&'static str),
+    HomebrewHeader,
+    BootCode,
+}
+
+impl From<Origin<'_>> for HardwareSource {
+    fn from(origin: Origin<'_>) -> Self {
+        match origin {
+            Origin::User { source, confidence } => Self::User {
+                source: source.into(),
+                confidence,
+            },
+            Origin::Reviewed { source, confidence } => Self::Reviewed {
+                source: source.into(),
+                confidence,
+            },
+            Origin::Pcb(source) => Self::Pcb(source),
+            Origin::HomebrewHeader => Self::HomebrewHeader,
+            Origin::BootCode => Self::BootCode,
+        }
+    }
 }
 
 /// An image a console runs with, and the file it came from.
@@ -221,6 +260,36 @@ impl From<FirmwareError> for StartError {
 }
 
 impl StartRequest<'_> {
+    /// Read the two optional hardware tables once during preparation.
+    ///
+    /// # Errors
+    /// Refuses unreadable or malformed files without exposing their paths.
+    pub fn catalogue(&self) -> Result<Catalogue, StartError> {
+        fn table(path: Option<&Path>, label: &'static str) -> Result<Table, StartError> {
+            let Some(path) = path else {
+                return Ok(Table::default());
+            };
+            let load = |error: io::Error| {
+                StartError::Content(Box::new(io::Error::new(error.kind(), label)))
+            };
+            match std::fs::File::open(path) {
+                Ok(file) => Table::load(file).map_err(load),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Table::default()),
+                Err(error) => Err(load(error)),
+            }
+        }
+        Ok(Catalogue {
+            reviewed: table(
+                self.config.reviewed_content_facts.as_deref(),
+                "Cannot load reviewed hardware facts",
+            )?,
+            user: table(
+                self.config.user_content_facts.as_deref(),
+                "Cannot load player hardware facts",
+            )?,
+        })
+    }
+
     /// A setting: the game's own value before the value for all games.
     #[must_use]
     pub fn option(&self, name: &str) -> Option<&str> {

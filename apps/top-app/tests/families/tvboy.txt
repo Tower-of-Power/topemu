@@ -1,0 +1,9 @@
+family tvboy gakken.tvboy layout=Declared recording=tvboy disc=tvboy
+files tvboy data/Saves/tvboy-<key>.sav data/States/tvboy-<key>.slot1.state
+system gakken.tvboy "Gakken - Compact Vision TV Boy" "TV Boy" TVB d96039 catalog
+page gakken.tvboy shader.gakken.tvboy layout=Declared console=- controls=- enhanced-psg=false
+options gakken.tvboy tvboy.mcu=auto shader=off
+bios gakken.tvboy tvboy-characters
+bios-row tvboy-characters "TV Boy MC6847 character mask"
+play tvboy cheats=None advance=field
+sample tvboy a.ctvboy 4096 86

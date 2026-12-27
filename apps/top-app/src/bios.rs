@@ -1160,6 +1160,10 @@ pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
             "Jopac JO7400 firmware",
             "Required 1,024-byte processor ROM of the Brandt Jopac JO7400.",
         ),
+        Slot::TvboyCharacters => (
+            "TV Boy MC6847 character mask",
+            "Every TV Boy cartridge requires the 280-byte MC6847 character mask.",
+        ),
         Slot::Odyssey2Characters => (
             "Odyssey² / Videopac character ROM",
             "Required 512-byte character ROM of the video chip, for every Odyssey² and Videopac.",
@@ -1345,6 +1349,7 @@ fn slot_rows(config: &Config, folder: &Folder, slots: &[Slot]) -> Vec<BiosRow> {
         .map(|slot| {
             let (label, detail) = slot_label(slot);
             let detail = match slot {
+                Slot::TvboyCharacters => Cow::Owned(t!("settings-bios-detail-tvboy-characters")),
                 Slot::ChannelfFirst => Cow::Owned(t!("settings-bios-detail-channelf-1")),
                 Slot::ChannelfSecond => Cow::Owned(t!("settings-bios-detail-channelf-2")),
                 Slot::ColecoBios => Cow::Owned(top_i18n::t!("settings-bios-detail-coleco-bios")),
