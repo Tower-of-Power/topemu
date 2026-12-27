@@ -22,7 +22,7 @@
 //! in play on both x86-64 and ARM64 meet the time and memory limits.
 //!
 //! Two synthetic runs of `top-bench n64-rewind --warmup 4 --fields 1200` at
-//! `6df64a7d4` in release mode on Shiki (Intel N100, x86-64 Linux, CPU 3).
+//! `3a6982dcb` in release mode on Shiki (Intel N100, x86-64 Linux, CPU 3).
 //! Each field took 16,715,111 ns of emulated time. Capture excludes the
 //! opening copy and packing. Both runs and sizes stamped and changed 159
 //! pages per field at both median and p99. Packed records took 6,882 bytes
@@ -30,10 +30,10 @@
 //!
 //! | RDRAM | Run | Median capture (µs) | p99 (µs) | p99 of field | History (bytes) |
 //! | --- | --- | --- | --- | --- | --- |
-//! | 4 MiB | 1 | 226.629 | 375.818 | 2.25% | 15,523,880 |
-//! | 4 MiB | 2 | 223.028 | 439.061 | 2.63% | 15,523,880 |
-//! | 8 MiB | 1 | 215.014 | 356.309 | 2.13% | 20,242,532 |
-//! | 8 MiB | 2 | 216.770 | 399.500 | 2.39% | 20,242,532 |
+//! | 4 MiB | 1 | 213.286 | 266.505 | 1.59% | 15,523,880 |
+//! | 4 MiB | 2 | 221.326 | 412.183 | 2.47% | 15,523,880 |
+//! | 8 MiB | 1 | 211.790 | 421.257 | 2.52% | 20,242,532 |
+//! | 8 MiB | 2 | 217.566 | 392.474 | 2.35% | 20,242,532 |
 //!
 //! All 1,200 fields fit in 512 MiB in every run, including the mirror and
 //! joined records. The retained 20.058 seconds are a lower bound.
