@@ -1874,6 +1874,23 @@ fn extension_family(name: FileName<'_>) -> Option<Family> {
     })
 }
 
+fn database_declaration(
+    declared: Option<DeclaredSystem>,
+    tvboy: bool,
+) -> Result<Option<Family>, FamilyError> {
+    let family = declared.map(|DeclaredSystem::Supported(family)| family);
+    if !tvboy {
+        return Ok(family);
+    }
+    if let Some(first) = family.filter(|&first| first != Family::Tvboy) {
+        return Err(FamilyError::Ambiguous {
+            first,
+            second: Family::Tvboy,
+        });
+    }
+    Ok(Some(Family::Tvboy))
+}
+
 /// Read cartridge hints from the ordinary prefix or a complete hash candidate. A path is
 /// optional and a declaration can come from the caller's manifest.
 ///
@@ -1890,7 +1907,7 @@ pub fn identify_family(
     if matches!(a7800.role, Some(a7800::MediaRole::Firmware(_))) {
         return Err(FamilyError::Foreign(Foreign::Firmware));
     }
-    let declaration = declared.map(|DeclaredSystem::Supported(family)| family);
+    let declaration = database_declaration(declared, crate::tvboy::matches(head, len))?;
     if name.has_extension("o") && !lynx::has_bll_signature(head, len) {
         return Err(FamilyError::Foreign(Foreign::NotCartridge));
     }
@@ -2246,6 +2263,21 @@ fn has_68000_vectors(head: &[u8], len: u64) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tvboy_inventory_does_not_erase_a_competing_declaration() {
+        let own = Some(DeclaredSystem::Supported(Family::Tvboy));
+        assert_eq!(database_declaration(None, true), Ok(Some(Family::Tvboy)));
+        assert_eq!(database_declaration(own, true), Ok(Some(Family::Tvboy)));
+        let other = Some(DeclaredSystem::Supported(Family::Nes));
+        assert!(matches!(
+            database_declaration(other, true),
+            Err(FamilyError::Ambiguous {
+                first: Family::Nes,
+                second: Family::Tvboy
+            })
+        ));
+    }
+
     #[test]
     fn activision_header_is_weak_evidence_only_at_the_board_size() {
         let name = FileName {

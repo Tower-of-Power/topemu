@@ -137,6 +137,8 @@ pub use pippin::PippinSession;
 pub mod psx;
 pub use psx::PsxSession;
 pub mod saturn;
+pub mod tvboy;
+pub use tvboy::TvBoySession;
 pub mod vb;
 pub use vb::VbSession;
 mod history;

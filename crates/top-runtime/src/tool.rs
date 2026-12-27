@@ -193,6 +193,13 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         for family in families() {
             assert_eq!(super::family(family.key()), Ok(family));
+            if family == Family::Tvboy {
+                // A tool has no processor override. An unlisted program
+                // needs a board choice before it can request a mask.
+                let error = prepare(family, &[0xa1; 4096], folder.path()).err();
+                assert!(matches!(error, Some(StartError::Content(_))));
+                continue;
+            }
             if family == Family::CpsChanger {
                 // A descriptor without the rest of the set needs game ROMs, never firmware.
                 let error = prepare(family, b"sfzch", folder.path())

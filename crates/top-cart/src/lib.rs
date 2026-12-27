@@ -195,6 +195,8 @@ mod slot;
 pub mod sms;
 pub mod snes;
 mod transport;
+#[cfg(feature = "identify")]
+pub mod tvboy;
 pub mod vb;
 pub mod wswan;
 pub mod x32;

@@ -36,6 +36,7 @@ const fn has_catalogue(family: Family) -> bool {
             | Family::GameBoy
             | Family::GameBoyColor
             | Family::Lynx
+            | Family::Tvboy
     )
 }
 
@@ -52,6 +53,7 @@ fn payload(family: Family, image: &[u8]) -> &[u8] {
 
 fn listed(family: Family, sha1: &[u8; 20], len: usize) -> bool {
     match family {
+        Family::Tvboy => crate::tvboy::lookup(len, sha1).is_some(),
         Family::Atari2600 => a2600::lookup_sha1(&hex(sha1)).is_some(),
         Family::Atari5200 => a5200::lookup_sha1(&hex(sha1)).is_some(),
         Family::Atari7800 => a7800::is_known(len as u64, sha1),
@@ -67,7 +69,7 @@ fn listed(family: Family, sha1: &[u8; 20], len: usize) -> bool {
     }
 }
 
-fn hex(sha1: &[u8; 20]) -> String {
+pub(crate) fn hex(sha1: &[u8; 20]) -> String {
     let mut hex = String::with_capacity(40);
     for byte in sha1 {
         // Writing to a string cannot fail.
