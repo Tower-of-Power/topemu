@@ -206,6 +206,7 @@ fn a_foreign_time_is_rejected() {
 }
 
 /// A bus that records every address the chip asks for.
+#[derive(Default)]
 struct Recording {
     a: core::cell::RefCell<Vec<u32>>,
     b: core::cell::RefCell<Vec<u32>>,
@@ -228,10 +229,7 @@ impl PcmBus for Recording {
 #[test]
 fn adpcm_a_reads_the_a_bus_from_the_start_block_one_byte_per_two_nibbles() {
     let clock = synthetic();
-    let bus = Recording {
-        a: core::cell::RefCell::new(Vec::new()),
-        b: core::cell::RefCell::new(Vec::new()),
-    };
+    let bus = Recording::default();
     let mut chip = Opnb::power_on_with(clock, 0);
     reg(&mut chip, 1, 1, 0x3f);
     reg(&mut chip, 1, 8, 0x9f);
@@ -247,6 +245,111 @@ fn adpcm_a_reads_the_a_bus_from_the_start_block_one_byte_per_two_nibbles() {
     // Four nibbles span two bytes, at 0x1200 and 0x1201.
     assert_eq!(*bus.a.borrow(), [0x1200, 0x1201]);
     assert!(bus.b.borrow().is_empty());
+}
+
+/// OPNB §8.5. The end comparator ignores the bank, even for the last
+/// block in a bank. A high nibble of 7 gives predictor 30, then step 37
+/// gives a further 69. Full gain is 15/2 with two low bits discarded.
+#[test]
+fn adpcm_a_fetches_all_sixteen_banks_and_stops_before_the_next_fetch() {
+    let clock = synthetic();
+    for bank in 0..16_u8 {
+        let bus = Recording::default();
+        let mut chip = CartOpnb::power_on_with(clock, 0);
+        for (addr, data) in [
+            (1, 0x3f),
+            (8, 0x9f),
+            (0x10, 0xff),
+            (0x18, bank << 4 | 15),
+            (0x20, 0xff),
+            (0x28, 0x0f),
+            (0, 1),
+        ] {
+            chip.write(6, addr);
+            chip.write(7, data);
+        }
+        let mut step = || loop {
+            let at = chip.next();
+            let stems = chip.service_with(clock, at, &bus);
+            if at % clock.adpcm_period() == 0 {
+                break (stems.dac.unwrap(), chip.read(6));
+            }
+        };
+        assert_eq!(step(), ([224, 0], 0));
+        assert_eq!(step(), ([740, 0], 0));
+        for _ in 2..512 {
+            assert_eq!(step().1, 0);
+        }
+        assert_eq!(step(), ([0, 0], 1));
+        let start = (u32::from(bank) << 20) | 0x0f_ff00;
+        assert!(bus.a.borrow().iter().copied().eq(start..start + 256));
+        assert!(bus.b.borrow().is_empty());
+    }
+}
+
+/// OPNB §8.5 (single-source counter width). With a later end block the
+/// next byte after $6FFFFF is $600000.
+#[test]
+fn adpcm_a_wraps_the_offset_within_the_selected_cartridge_bank() {
+    let clock = synthetic();
+    let bus = Recording::default();
+    let mut chip = CartOpnb::power_on_with(clock, 0);
+    for (addr, data) in [(0x10, 0xff), (0x18, 0x6f), (0x28, 0x60), (0, 1)] {
+        chip.write(6, addr);
+        chip.write(7, data);
+    }
+    while chip.next() <= 513 * clock.adpcm_period() {
+        chip.service_with(clock, chip.next(), &bus);
+    }
+    assert_eq!(&bus.a.borrow()[255..], &[0x6f_ffff, 0x60_0000]);
+    assert_eq!(chip.read(6), 0);
+}
+
+#[test]
+fn cd_adpcm_a_does_not_mirror_pcm_ram_across_one_mib() {
+    let pcm = alloc::vec![0x77; 0x10_0000];
+    let mut chip = Opnb::power_on(0);
+    reg(&mut chip, 1, 0x10, 0xff);
+    reg(&mut chip, 1, 0x18, 0x0f);
+    reg(&mut chip, 1, 0, 1);
+    while chip.next() <= 512 * ADPCM {
+        chip.service(chip.next(), &pcm);
+    }
+    let before = chip.inspect().adpcm_a.voices[0];
+    assert_eq!(before.current_addr, 0x10_0000);
+    assert_eq!(before.step_index, 48);
+    while chip.next() <= 513 * ADPCM {
+        chip.service(chip.next(), &pcm);
+    }
+    // Out-of-range byte $00 steps down. A mirrored $77 would stay at 48.
+    assert_eq!(chip.inspect().adpcm_a.voices[0].step_index, 47);
+}
+
+#[test]
+fn six_high_bank_voices_saturate_the_dac_but_a_solo_stays_in_range() {
+    let clock = synthetic();
+    let bus = Recording::default();
+    let mut chip = CartOpnb::power_on_with(clock, 0);
+    chip.write(6, 1);
+    chip.write(7, 0x3f);
+    for i in 0..6 {
+        chip.write(6, 0x18 + i);
+        chip.write(7, (i + 1) << 4);
+    }
+    chip.write(6, 0);
+    chip.write(7, 0x3f);
+    let solo = StemMask::from_stem(Stem::AdpcmA(5));
+    // Seven successive 7s take the predictor through +1581 and then
+    // across the signed 12-bit wrap to -1515 on the seventh nibble.
+    for (nibble, rail, level) in [(5, i16::MAX, 11_856), (7, i16::MIN, -11_364)] {
+        let edge = nibble * clock.adpcm_period();
+        while chip.next() < edge {
+            chip.service_with_preview(clock, chip.next(), &bus, solo);
+        }
+        let (full, preview) = chip.service_with_preview(clock, edge, &bus, solo);
+        assert_eq!(full.dac, Some([rail; 2]));
+        assert_eq!(preview.dac, Some([level; 2]));
+    }
 }
 
 /// The flat region adapter: both buses see the same bytes, and a byte past

@@ -271,6 +271,24 @@ fn block_registers_address_the_24_bit_bus() {
     assert_eq!(*bus.seen_b.borrow(), [0x01_0200, 0x01_0201]);
 }
 
+/// OPNB §8.3, U-2473. Unlike ADPCM-A, Delta-T carries across 1 MiB
+/// boundaries. Its 24-bit cursor rolls over after the last byte.
+#[test]
+fn adpcm_b_carries_across_banks_and_wraps_only_at_sixteen_mib() {
+    for (start, next) in [(0x5fff_u16, 0x60_0000), (0xffff, 0)] {
+        let bus = Bus::new(Vec::new(), Vec::new());
+        let mut chip = CartOpnb::power_on_with(clock(), 0);
+        let end = start.wrapping_add(1);
+        program(&mut chip, start, end, 0x8000, 0xff, 0x80, 0x80);
+        updates(&mut chip, &bus, 2 * 513);
+        let reads = bus.seen_b.borrow();
+        assert_eq!(reads.len(), 257);
+        assert_eq!(reads[255], (u32::from(start) << 8) | 0xff);
+        assert_eq!(reads[256], next);
+        assert_eq!(chip.read(6), 0);
+    }
+}
+
 /// The start and end blocks are read when `$10` is written (§8.4). A write
 /// to the address registers after it does not move a running sample.
 #[test]

@@ -1027,12 +1027,10 @@
 //! spaces and the shared-region fallback).
 //!
 //! **Implemented (I-NG-SHARE1, #872).** `PcmBus` carries `read_a` and `read_b`,
-//! each a pure function of the board's storage that takes a 24-bit address. The
-//! chip masks the ADPCM-A cursor to its 1 MiB window (§4) before it asks. A
-//! plain byte slice implements the trait as one region on both buses with zero
-//! past the end, which is the CD adapter and a single-V-ROM cartridge. A cartridge
-//! with two regions supplies its own adapter. The chip does not read the B bus
-//! until I-NG-OPNB2 (#879).
+//! each a pure function of the board's storage that takes a 24-bit address.
+//! A plain byte slice serves both buses with zero past its end. On CD the
+//! slice ends at 1 MiB (§4.1). On a cartridge the upper four ADPCM-A address
+//! bits select the bank (§8.5). Only the cartridge profile reads the B bus.
 //!
 //! ### 8.3 ADPCM-B behaviour
 //!
@@ -1165,17 +1163,20 @@
 //!
 //! ### 8.5 ADPCM-A on a cartridge
 //!
-//! §4 applies unchanged except for the memory. A cartridge V ROM is read through
-//! `read_a` with the full 24-bit address. The start block is shifted left by 8 and
-//! the cursor counts up in 24 bits. The stop compares only the low 20 bits of the
-//! cursor with the end address plus one block, and the end is inclusive. The
-//! source comment in Geolith ties the 20-bit compare to two cartridge games, so it
-//! is a property of the chip, not of the CD board: a CD board's 1 MiB RAM cannot
-//! show it (§4.1). It is single-source (Geolith), observed through game behaviour
-//! and not through a hardware capture. `ref:
-//! Geolith@b165a0d:src/ymfm/ymfm_adpcm.c:200-237`, `ref:
-//! FBNeo@c6e0c69:src/burn/snd/fm.c:2826-2840` (`FBNeo` refuses to start a
-//! voice whose start block is past the ROM and deliberately leaves the end alone).
+//! 1. Each voice starts at its 16-bit block number times 256. RA20–RA23
+//!    select one of sixteen 1 MiB banks. All 24 bits reach the cartridge on
+//!    every byte fetch (official, \[1] Functional Overview and pin descriptions).
+//!    A zero byte is audible: at step index zero each nibble adds two to the
+//!    wrapping predictor (§4.2).
+//! 2. Compare only the low 20 bits before fetching the byte after the inclusive
+//!    end block (§4.1, \[37]). The comparator wraps at a bank boundary even
+//!    when the end register's high nibble differs from the start bank.
+//! 3. If playback continues past offset $FFFFF, retain the bank selected at
+//!    key-on and resume at offset zero. This follows the separate bank pins
+//!    and 21-bit nibble counter (single-source inference, \[1]\[38], U-2475).
+//!    Geolith and MAME advance a linear cursor in this case \[37]. The
+//!    die-derived model separates the bank output but masks off the high
+//!    start bits internally, so it only supports the counter width here.
 //!
 //! ### 8.6 Audio mixer per board profile
 //!
@@ -1223,7 +1224,7 @@
 //! Late address write          Write $10 = $80, then write the start block.                                                  Not defined by the manual. Contract: the start read at $10 time. U-2471.
 //! Single V ROM                One V region. The same bytes at the same addresses on A and B.                                Both engines read the region. Derived from §8.2 (consensus).
 //! Two V regions               Different V1 and V2 contents.                                                                 A reads V1, B reads V2. Derived from §8.2.
-//! Past the end                V region of 1 MiB, a sample that runs past it.                                                Zero bytes (silence nibbles). Derived from §8.2.
+//! Past the end                V region of 1 MiB, a sample starting at 1 MiB.                                               Zero bytes. Derived from §8.2.
 //! ADPCM-A past 1 MiB          V region of 4 MiB, sample at 2 MiB, end block with the same low 20 bits as the cursor.        Plays from 2 MiB and stops when the low 20 bits match. Derived from §8.5 (single-source (Geolith)).
 //! CD profile unchanged        Start ADPCM-B on the CD profile.                                                              No output, no flag, no read of PCM RAM (§5).
 //! ```
@@ -1414,6 +1415,12 @@
 //! 36. MVS board types,
 //!     [MVS board types](https://wiki.neogeodev.org/index.php?title=MVS_board_types&oldid=9405)
 //!
+//! 37. ADPCM-A fetch and end comparison, shared ymfm lineage (single-source).
+//!     `ref: Geolith@b165a0d:src/ymfm/ymfm_adpcm.c:200-237`,
+//!     `ref: MAME@7713cf7:3rdparty/ymfm/src/ymfm_adpcm.cpp:149-187`.
+//! 38. OPNB stop register, bank pins and nibble counter.
+//!     `ref: YM2608-LLE@7a2aca7:fmopna_impl.c:2599,2650-2673,2854-2865,3040-3045,3084-3096`.
+//!
 //! [U-0752]: archived source
 //! [U-0745]: archived source
 //! [U-0754]: archived source
@@ -1537,8 +1544,7 @@ impl YmClock {
 ///
 /// Each is a pure function of the board's storage with no time input. A byte
 /// past the end of a region reads as zero, and the board decides how its
-/// regions map to the two buses. The chip masks the A address to its 1 MiB
-/// window before it asks.
+/// regions map to the two buses. ADPCM-A includes the bank bits in each read.
 pub trait PcmBus {
     /// One byte of the ADPCM-A bus (24-bit address).
     fn read_a(&self, address: u32) -> u8;
@@ -1988,7 +1994,7 @@ impl Opnb {
         }
         if at == self.next_adpcm {
             self.next_adpcm = at.saturating_add(clock.adpcm_period());
-            self.adpcm.clock(pcm);
+            self.adpcm.clock(pcm, b.is_some());
         }
         if fm_due {
             self.next_fm = at.saturating_add(clock.fm_period());
@@ -2041,7 +2047,7 @@ impl Opnb {
         }
         if at == self.next_adpcm {
             self.next_adpcm = at.saturating_add(clock.adpcm_period());
-            self.adpcm.clock(pcm);
+            self.adpcm.clock(pcm, b.is_some());
         }
         if fm_due {
             self.next_fm = at.saturating_add(clock.fm_period());

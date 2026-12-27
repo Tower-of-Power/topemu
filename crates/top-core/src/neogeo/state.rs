@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! State chunks of the cartridge family (ADR-0021 "State identity and compatibility").
 //!
-//! Tags, behaviour epoch 10, tie revision 1, Positional schema revision 1 (`NGCT`
+//! Tags, behaviour epoch 11, tie revision 1, Positional schema revision 1 (`NGCT`
 //! File chunk version 6, `NGCR` version 5, `NGMV` version 2, `NGRT` version 2,
 //! `LSPC` version 2, `OPNB` version 2,
 //! the others version 1):
@@ -187,7 +187,7 @@ const CARD_FILE: Schema<CardFile> = Schema {
 };
 const RTC_PATH: [u8; 4] = *b"NCRT";
 
-/// Version 6 (added in behaviour epoch 9; current epoch 10): combines
+/// Version 6 (added in behaviour epoch 9): combines
 /// `z80_m1_override` (S-NG-MVS slots quirk 4, I-NG-SLOTS1 #927) with the
 /// `$380001` controller-select mux and special peripherals (`Peripherals`,
 /// I-NG-PAD2 #931, v5). Earlier versions belong to earlier epochs and are not
