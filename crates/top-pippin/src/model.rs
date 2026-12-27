@@ -22,10 +22,14 @@
 //! | Bandai Pippin @WORLD | `atworld` | United States | NTSC (525/59.94) | 5 + 1 = 6 MiB | No |
 //! | Katz Media KMP 2000 | `kmp2000` | Europe / Canada | PAL (625/50) | 7 + 1 = 8 MiB (`2 MiB` module, deduction) | Optional 50-pin |
 //!
-//! All three retail consoles share the Apple Pippin logic board (66 MHz
-//! `PowerPC` 603, Aspen host bridge, Grand Central I/O controller, Taos video
-//! with 1 MiB frame buffer, Brooktree `Bt856` encoder, AWACS audio codec,
-//! 128 KiB `Am29F010` flash, Cuda + VIA, and 4 MiB plug-in ROM socket) \[1].
+//! `Atmark` and `@WORLD` share the documented Pippin logic board (`secondary`,
+//! \[1] §2.10: 66 MHz `PowerPC` 603, Aspen host bridge, Grand Central I/O
+//! controller, Taos video with 1 MiB frame buffer, Brooktree `Bt856`/`Bt857`
+//! encoder, AWACS audio codec, 128 KiB `Am29F010` flash, Cuda + VIA, and 4 MiB
+//! plug-in ROM socket). `KMP 2000` is modelled on the same board layout as a
+//! `choice` (U-5022, U-5083), with its optional external 50-pin SCSI port
+//! recorded by [`Model::has_external_scsi`] while external SCSI remains
+//! unmodelled (U-5055, U-5083).
 //!
 //! # Behaviour and quirks
 //!
@@ -44,18 +48,17 @@
 //!    `0xF800_0018` do not change which addresses answer (reference, \[2]).
 //!    The board's probe aliases and unanswered accesses apply to these
 //!    windows too (crate notes 1 and 3).
-//! 4. Plug-in 4 MiB ROM boards are interchangeable across consoles (secondary,
-//!    \[1]: `KMP 2000` is listed with ROM 1.3 in §2.10, and Open Firmware
-//!    dumps in \[1] R13 show an `@WORLD` with 1.2 and an `Atmark` with 1.3).
-//!    The host selects `pippin.rom` explicitly without implicit fallback
-//!    (plan decision D6).
-//! 5. All boards carry an NTSC/PAL output switch and `Bt856` encoder
-//!    (secondary, \[1] §2.4). [`Model::tv_standard`] records a regional
-//!    default (`choice`, U-5083: Japan and the US use NTSC; Katz Media sold
-//!    the KMP 2000 in Europe and Canada, and no factory default switch
-//!    position per model is cited). Progressive VGA (`Output::Vga`) stays the
-//!    active video output until interlaced television scan-out is modelled
-//!    (U-5040, U-5041).
+//! 4. Plug-in 4 MiB ROM boards are treated as interchangeable across consoles
+//!    (deduction from \[1] §§2.9–2.10: `KMP 2000` is listed with ROM 1.3 in
+//!    §2.10, while Open Firmware dumps in \[1] R13 show an `@WORLD` with 1.2
+//!    and an `Atmark` with 1.3). The host selects `pippin.rom` explicitly
+//!    without implicit fallback (plan decision D6).
+//! 5. The documented board carries a `Bt856`/`Bt857` encoder (`reference` R7,
+//!    `secondary` R8/R20, \[1] §2.3) and an NTSC/PAL output switch
+//!    (`secondary` R1, \[1] §2.4). [`Model::tv_standard`] records a regional
+//!    default (`choice`, U-5083; no factory default switch position per model
+//!    is cited). Progressive VGA (`Output::Vga`) stays the active video output
+//!    until interlaced television scan-out is modelled (U-5040, U-5041).
 //!
 //! # Known unknowns
 //!
@@ -64,12 +67,12 @@
 //! - U-5025 covers the bus response when a bank is absent.
 //! - U-5083 covers undocumented silicon or strap differences between models
 //!   (Aspen board ID/revision/GPIO pins, Taos version, PVR revision, factory
-//!   output-switch position, and KMP 2000 external SCSI wiring).
+//!   output-switch position, and KMP 2000 board/external SCSI wiring).
 //!
 //! # References
 //!
-//! - \[1] `docs/research/pippin/README.md` §§2.2, 2.4, 2.6, 2.9–2.10,
-//!   sources R1, R6, R7, R11, R13 and R14.
+//! - \[1] `docs/research/pippin/README.md` §§2.2–2.4, 2.6, 2.9–2.10
+//!   (lines 102, 121, 250–255), sources R1, R6, R7, R8, R11, R13, R14 and R20.
 //! - \[2] Board references 2 and 3, MAME `43299ee9`
 //!   `src/mame/apple/pippin.cpp:99-140` and `DingusPPC` `82aa59be`
 //!   `devices/memctrl/aspen.cpp:28-178`. See also `crate::bridge`, note 4.
@@ -132,8 +135,9 @@ impl Model {
     }
 
     /// Default television standard for this model (`choice`, U-5083).
-    /// All models share the Brooktree `Bt856` encoder and NTSC/PAL switch on
-    /// the console (`docs/research/pippin/README.md` §2.4; U-5040, U-5041).
+    /// The documented board uses a Brooktree `Bt856`/`Bt857` encoder and an
+    /// NTSC/PAL switch (`docs/research/pippin/README.md` §§2.3–2.4; U-5040,
+    /// U-5041).
     #[must_use]
     pub const fn tv_standard(self) -> TvStandard {
         match self {

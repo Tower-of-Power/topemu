@@ -103,7 +103,11 @@ impl fmt::Display for BuildError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Memory { model, module_mib } => {
-                write!(f, "the {model:?} has no memory module of {module_mib} MiB")
+                write!(
+                    f,
+                    "the {} has no memory module of {module_mib} MiB",
+                    model.label()
+                )
             }
             Self::RomSize => f.write_str("the ROM image does not have 4 MiB"),
             Self::FlashSize => f.write_str("the image of the flash storage does not have 128 KiB"),
