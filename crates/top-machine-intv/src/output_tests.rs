@@ -29,6 +29,15 @@ fn power_on(picture: bool) -> System<Intellivision> {
 }
 
 fn delayed(picture: bool, delay: u16) -> System<Intellivision> {
+    build(PROFILE, picture, delay, 254)
+}
+
+fn build(
+    profile: BoardProfile,
+    picture: bool,
+    delay: u16,
+    tone_period: u16,
+) -> System<Intellivision> {
     let strobe = if picture { 0x0020 } else { 0x0200 };
     let handler: &[u16] = &[
         0x02b8, 0x0005, // $1004: MVII #5, R0
@@ -42,15 +51,23 @@ fn delayed(picture: bool, delay: u16) -> System<Intellivision> {
         0x02b7, // PULR R7
     ];
     let main: &[u16] = &[
-        0x02be, 0x0300, // $1020: MVII #$0300, R6
-        0x02b8, 0x00fe, // MVII #254, R0
-        0x0240, 0x01f0, // MVO R0, $01F0: tone period
-        0x02b8, 0x003e, // MVII #$3E, R0
-        0x0240, 0x01f8, // MVO R0, $01F8: tone A only
-        0x02b8, 0x000f, // MVII #15, R0
-        0x0240, 0x01fb, // MVO R0, $01FB: level of channel A
+        0x02be,
+        0x0300, // $1020: MVII #$0300, R6
+        0x02b8,
+        tone_period, // MVII #tone_period, R0
+        0x0240,
+        0x01f0, // MVO R0, $01F0: tone period
+        0x02b8,
+        0x003e, // MVII #$3E, R0
+        0x0240,
+        0x01f8, // MVO R0, $01F8: tone A only
+        0x02b8,
+        0x000f, // MVII #15, R0
+        0x0240,
+        0x01fb, // MVO R0, $01FB: level of channel A
         0x0002, // EIS
-        0x0220, 0x0001, // B: branch to itself
+        0x0220,
+        0x0001, // B: branch to itself
     ];
     let mut executive = vec![0; 4096];
     // $1000: B $1020.
@@ -63,7 +80,7 @@ fn delayed(picture: bool, delay: u16) -> System<Intellivision> {
         extension: None,
         ecs_rom: None,
     };
-    Intellivision::power_on(PROFILE, firmware, None, NonZeroU64::MIN).unwrap()
+    Intellivision::power_on(profile, firmware, None, NonZeroU64::MIN).unwrap()
 }
 
 struct Sink<'a, 'b> {
@@ -108,8 +125,12 @@ fn field(system: &mut System<Intellivision>, step: u64, pcm: &mut Vec<(u64, [i16
     let mut video = FieldWriter::new(&mut lines, &mut spans, &mut codes);
     let mut recovery = system.slot();
     let field = system.intv_field_target().unwrap();
+    let pixel_ticks = system.machine().board().profile().video.ticks_per_crystal();
     while system.cut() != field.target {
-        let to = Time::md((system.cut().edge + step).min(field.target.edge));
+        let to = Time {
+            edge: (system.cut().edge + step).min(field.target.edge),
+            ..field.target
+        };
         let mut sink = Sink {
             video: &mut video,
             pcm,
@@ -121,7 +142,7 @@ fn field(system: &mut System<Intellivision>, step: u64, pcm: &mut Vec<(u64, [i16
     assert_eq!(captured.source, SourceId::Stic);
     for line in captured.lines {
         let span = captured.spans[line.first_span as usize];
-        assert_eq!((span.start, span.period), (0, 45));
+        assert_eq!((span.start, span.period), (0, pixel_ticks));
         assert_eq!((line.span_count, usize::from(span.count)), (1, LINE_CODES));
     }
     let first = captured
@@ -317,7 +338,7 @@ fn a_tone_has_its_period_and_level() {
 }
 
 fn grid_index(ticks: u64) -> u64 {
-    ticks * 48_000 / TICKS_PER_SECOND
+    ticks * 48_000 / VideoStandard::Ntsc.ticks_per_second()
 }
 
 #[test]
@@ -360,7 +381,7 @@ fn a_restored_state_delivers_the_rest_of_the_field() {
 
         let mut early = power_on(true);
         let mut recovery = early.slot();
-        let cut = Time::md(start + line * LINE_TICKS + cycle * 180);
+        let cut = Time::md(start + line * VideoStandard::Ntsc.ticks_per_line() + cycle * 180);
         assert!(matches!(
             early.run_until(&mut Play, cut, &mut recovery),
             RunOutcome::Reached(at) if at == cut
@@ -386,5 +407,95 @@ fn a_restored_state_delivers_the_rest_of_the_field() {
             assert_eq!(partial.line(index), expected.line(skipped + index));
         }
         assert!(!rest.is_empty() && pcm.ends_with(&rest));
+    }
+}
+
+#[test]
+fn pal_picture_and_psg_pitch_scale_against_ntsc() {
+    let pal_profile = BoardProfile {
+        video: VideoStandard::Pal,
+        ..PROFILE
+    };
+    let mut pal = build(pal_profile, true, 0, 250);
+    let mut pal_pcm = Vec::new();
+    // Power-on opens a short 24-line field ending at STIC line 24 (field raster 288..312).
+    let first = field(&mut pal, WHOLE, &mut pal_pcm);
+    assert_eq!(first.info.standard, RasterStandard::Pal);
+    assert_eq!((first.info.index, first.lines.len()), (0, 24));
+    assert!(!first.info.aligned && !first.info.complete);
+    assert_eq!(first.info.start_cut.unwrap().raster, 288);
+
+    let picture = field(&mut pal, WHOLE, &mut pal_pcm);
+    assert_eq!(picture.info.standard, RasterStandard::Pal);
+    assert!(picture.info.aligned && picture.info.complete);
+    assert_eq!(picture.info.start, 24 * 64 * 16);
+    assert_eq!(picture.info.end - picture.info.start, 319_488);
+    assert_eq!(picture.lines.len(), FIELD_LINES);
+    let border = code(BORDER | 5);
+    for index in 0..FIELD_LINES {
+        let line = &picture.lines[index];
+        assert_eq!(usize::from(line.raster), index + 72);
+        assert_eq!(
+            line.origin,
+            picture.info.start + u64::from(line.raster) * 1_024
+        );
+        for (x, pixel) in picture.line(index).iter().enumerate() {
+            let displayed = (24..216).contains(&index) && (13..172).contains(&x);
+            let expected = if !displayed {
+                border
+            } else if CARD >> (7 - (x - 13) % 8) & 1 == 1 {
+                code(0)
+            } else {
+                code(2)
+            };
+            assert_eq!(*pixel, expected, "PAL line {index}, pixel {x}");
+        }
+    }
+
+    // Run 6 more PAL fields and 8 NTSC fields with identical tone period P = 250.
+    for _ in 0..6 {
+        field(&mut pal, WHOLE, &mut pal_pcm);
+    }
+    let mut ntsc = build(PROFILE, true, 0, 250);
+    let mut ntsc_pcm = Vec::new();
+    for _ in 0..8 {
+        field(&mut ntsc, WHOLE, &mut ntsc_pcm);
+    }
+    let peak = i16::try_from(32_767 / 3 * 32_767 / 48_000).unwrap();
+    let measure = |pcm: &[(u64, [i16; 2])]| -> (u64, u64) {
+        assert!(pcm.iter().zip(0..).all(|(frame, index)| frame.0 == index));
+        assert_eq!(pcm.iter().map(|frame| frame.1[0]).max(), Some(peak));
+        let rises: Vec<usize> = (1..pcm.len())
+            .filter(|&i| pcm[i - 1].1[0] < peak / 2 && pcm[i].1[0] >= peak / 2)
+            .collect();
+        let periods = (rises.len() - 1) as u64;
+        let frames = (rises[rises.len() - 1] - rises[0]) as u64;
+        (periods, frames)
+    };
+    let (pal_periods, pal_frames) = measure(&pal_pcm);
+    let (ntsc_periods, ntsc_frames) = measure(&ntsc_pcm);
+    assert!(pal_periods > 60 && ntsc_periods > 40);
+    // PAL P = 250: 4,000,000 / (32 * 250) = 500.000 Hz -> exact 96 PCM frames per period.
+    assert!(pal_frames.abs_diff(pal_periods * 96) <= 1);
+    // NTSC P = 250: 3,579,545 / (32 * 250) ≈ 447.443 Hz -> ~107.276 PCM frames per period.
+    let ntsc_expected =
+        ntsc_periods * 16 * 250 * 90 * 48_000 / VideoStandard::Ntsc.ticks_per_second();
+    assert!(ntsc_frames.abs_diff(ntsc_expected) <= 1);
+    // Pitch ratio (PAL / NTSC) == (ntsc_frames / ntsc_periods) / (pal_frames / pal_periods)
+    // == 4,000,000 / 3,579,545 within 0.5%.
+    let lhs = u128::from(ntsc_frames) * u128::from(pal_periods) * 3_579_545;
+    let rhs = u128::from(pal_frames) * u128::from(ntsc_periods) * 4_000_000;
+    assert!(lhs.abs_diff(rhs) * 200 < rhs, "{lhs} vs {rhs}");
+
+    // PAL picture and sound are invariant to run cut granularity.
+    let capture = |step| {
+        let mut system = build(pal_profile, true, 0, 250);
+        let mut pcm = Vec::new();
+        let fields: Vec<Picture> = (0..3).map(|_| field(&mut system, step, &mut pcm)).collect();
+        (fields, pcm)
+    };
+    let whole = capture(WHOLE);
+    for step in [16_u64, 997, 77_777] {
+        assert!(capture(step) == whole, "PAL step {step}");
     }
 }

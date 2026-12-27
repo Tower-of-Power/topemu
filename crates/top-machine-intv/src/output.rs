@@ -7,11 +7,14 @@ use top_bus::av::{
     SourceId, Span, VideoStandard as RasterStandard,
 };
 use top_core::System;
-use top_intv::profile::{NTSC_TICKS_PER_CRYSTAL, NTSC_TICKS_PER_CYCLE, NTSC_TICKS_PER_FRAME};
+use top_intv::profile::VideoStandard;
 use top_stic::{compose::WIDTH, picture::HEIGHT};
-use top_time::{Time, md_ticks_per_second};
+use top_time::Time;
 
-use crate::{Intellivision, run::valid_cut};
+use crate::{
+    Intellivision,
+    run::{domain, valid_cut},
+};
 
 /// Native code of a pixel outside the displayed area.
 pub const BORDER: u32 = 1 << 19;
@@ -31,22 +34,20 @@ pub const LINE_CODES: usize = BORDER_LEFT + WIDTH - 1 + BORDER_RIGHT;
 /// The displayed area ends with the frame, so the border below it is in the
 /// next frame of the STIC. A field starts after that border.
 const FIELD_LINE: u16 = BORDER_LINES;
-const LINES: u16 = 262;
-const LINE_CYCLES: u16 = 57;
-/// First raster line of a field that is not blank.
-pub const FIRST_RASTER: u16 = LINES - FIELD_LINES;
+/// First raster line of a field that is not blank on an NTSC board.
+pub const FIRST_RASTER: u16 = first_raster(VideoStandard::Ntsc);
 /// Lines of a field that are not blank.
 pub const FIELD_LINES: u16 = ACTIVE_LINES + 2 * BORDER_LINES;
 const ACTIVE_LINES: u16 = 192;
 const _: () = assert!(HEIGHT == ACTIVE_LINES as usize);
-const LINE_TICKS: u64 = LINE_CYCLES as u64 * NTSC_TICKS_PER_CYCLE;
-/// Tick of the first field boundary.
-const FIELD_START: u64 = FIELD_LINE as u64 * LINE_TICKS;
-const _: () = assert!(LINES as u64 * LINE_TICKS == NTSC_TICKS_PER_FRAME);
-
-const TICKS_PER_SECOND: u64 = md_ticks_per_second(false);
 /// Highest level the board hands to the mixer.
 const LEVEL_LIMIT: u16 = 32_767;
+
+/// First raster line of a field that is not blank (22 on NTSC, 72 on PAL).
+#[must_use]
+pub const fn first_raster(video: VideoStandard) -> u16 {
+    video.lines_per_frame() - FIELD_LINES
+}
 
 /// What a line of the raster shows.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -58,11 +59,11 @@ pub(crate) enum LineKind {
 }
 
 /// What the frame line at a number of lines after the interrupt shows.
-pub(crate) const fn line_kind(line: u16) -> LineKind {
-    const FIRST_ACTIVE: u16 = LINES - ACTIVE_LINES;
-    if line >= FIRST_ACTIVE {
-        LineKind::Active(line - FIRST_ACTIVE)
-    } else if line < FIELD_LINE || line >= FIRST_ACTIVE - BORDER_LINES {
+pub(crate) const fn line_kind(line: u16, lines: u16) -> LineKind {
+    let first_active = lines - ACTIVE_LINES;
+    if line >= first_active {
+        LineKind::Active(line - first_active)
+    } else if line < FIELD_LINE || line >= first_active - BORDER_LINES {
         LineKind::Border
     } else {
         LineKind::Blank
@@ -105,10 +106,10 @@ impl Sound {
         next: 0,
     };
 
-    pub(crate) fn new(mixer: PsgMixer) -> Self {
+    pub(crate) fn new(mixer: PsgMixer, rate: u64) -> Self {
         Self {
             mixer,
-            next: mixer.next_tick(TICKS_PER_SECOND),
+            next: mixer.next_tick(rate),
         }
     }
 
@@ -124,6 +125,7 @@ impl Sound {
         tick: u64,
         mix: u32,
         voice_delta: i32,
+        rate: u64,
         output: &mut impl BoardSink,
     ) {
         // The three outputs share one node. A third of their sum is at most
@@ -139,22 +141,23 @@ impl Sound {
         while self.next <= tick {
             self.mixer.hold_until(self.next, [level; 2]);
             let index = self.mixer.index();
-            output.frame(index, self.mixer.sample(TICKS_PER_SECOND));
-            self.next = self.mixer.next_tick(TICKS_PER_SECOND);
+            output.frame(index, self.mixer.sample(rate));
+            self.next = self.mixer.next_tick(rate);
         }
         self.mixer.hold_until(tick, [level; 2]);
     }
 }
 
 /// Whether a saved mixer belongs to a machine at a cut.
-pub(crate) fn mixer_valid(mixer: &PsgMixer, cut: u64) -> bool {
-    mixer.at() == cut && mixer.valid_with_level_limit(TICKS_PER_SECOND, LEVEL_LIMIT)
+pub(crate) fn mixer_valid(mixer: &PsgMixer, cut: u64, rate: u64) -> bool {
+    mixer.at() == cut && mixer.valid_with_level_limit(rate, LEVEL_LIMIT)
 }
 
 /// Joins the lines and frames of one run into batches. It is not machine
 /// state: a run delivers everything before it returns.
 pub(crate) struct Batches<'a, S: FrameSink> {
     sink: &'a mut S,
+    video: VideoStandard,
     pixels: bool,
     pcm: [[i16; 2]; 128],
     frames: usize,
@@ -162,9 +165,10 @@ pub(crate) struct Batches<'a, S: FrameSink> {
 }
 
 impl<'a, S: FrameSink> Batches<'a, S> {
-    pub(crate) fn new(sink: &'a mut S) -> Self {
+    pub(crate) fn new(sink: &'a mut S, video: VideoStandard) -> Self {
         Self {
             pixels: sink.wants_pixels(),
+            video,
             sink,
             pcm: [[0; 2]; 128],
             frames: 0,
@@ -197,14 +201,14 @@ impl<S: FrameSink> BoardSink for Batches<'_, S> {
                 *code = PixelCode(SOURCE.pixel_tag() | u32::from(*colour));
             }
         }
-        let start = line.cycle * NTSC_TICKS_PER_CYCLE;
-        let (_, raster, _) = position(start);
+        let start = line.cycle * self.video.ticks_per_cycle();
+        let (_, raster, _) = position(self.video, start);
         self.sink.raster_span(
             start,
             Span {
                 raster,
                 start,
-                period: NTSC_TICKS_PER_CRYSTAL,
+                period: self.video.ticks_per_crystal(),
             },
             &codes,
         );
@@ -224,11 +228,14 @@ impl<S: FrameSink> BoardSink for Batches<'_, S> {
 
 /// Field, raster line and tick in that line of a tick. Field 0 is the short
 /// one that power-on opens.
-fn position(tick: u64) -> (u64, u16, u64) {
-    let shifted = tick + (NTSC_TICKS_PER_FRAME - FIELD_START);
-    let entered = shifted % NTSC_TICKS_PER_FRAME;
-    let raster = u16::try_from(entered / LINE_TICKS).expect("line of a field");
-    (shifted / NTSC_TICKS_PER_FRAME, raster, entered % LINE_TICKS)
+fn position(video: VideoStandard, tick: u64) -> (u64, u16, u64) {
+    let line_ticks = video.ticks_per_line();
+    let frame_ticks = video.ticks_per_frame();
+    let field_start = u64::from(FIELD_LINE) * line_ticks;
+    let shifted = tick + (frame_ticks - field_start);
+    let entered = shifted % frame_ticks;
+    let raster = u16::try_from(entered / line_ticks).expect("line of a field");
+    (shifted / frame_ticks, raster, entered % line_ticks)
 }
 
 /// The interval from a cut to the next field boundary.
@@ -240,10 +247,15 @@ pub struct FieldTarget {
 }
 
 pub(crate) fn field_target(system: &System<Intellivision>) -> Option<FieldTarget> {
+    let video = system.machine().board().profile().video;
     let start = system.cut();
-    let (index, ..) = position(start.edge);
-    let target = Time::md(index * NTSC_TICKS_PER_FRAME + FIELD_START);
-    valid_cut(target).then_some(FieldTarget { target, start })
+    let (index, ..) = position(video, start.edge);
+    let field_start = u64::from(FIELD_LINE) * video.ticks_per_line();
+    let target = Time {
+        domain: domain(video),
+        edge: index * video.ticks_per_frame() + field_start,
+    };
+    valid_cut(video, target).then_some(FieldTarget { target, start })
 }
 
 pub(crate) fn finish_field<'a>(
@@ -254,13 +266,20 @@ pub(crate) fn finish_field<'a>(
     if system.cut() != field.target {
         return None;
     }
-    let (index, raster, offset) = position(field.start.edge);
+    let video = system.machine().board().profile().video;
+    let line_ticks = video.ticks_per_line();
+    let pixel_ticks = video.ticks_per_crystal();
+    let first = first_raster(video);
+    let (index, raster, offset) = position(video, field.start.edge);
     let aligned = raster == 0 && offset == 0;
     let mut captured = writer.finish(FieldInfo {
         index,
         complete: aligned,
         aperture: Aperture::FullRaster,
-        standard: RasterStandard::Ntsc,
+        standard: match video {
+            VideoStandard::Ntsc => RasterStandard::Ntsc,
+            VideoStandard::Pal => RasterStandard::Pal,
+        },
         start: field.start.edge,
         end: field.target.edge,
         parity: Parity::Progressive,
@@ -268,7 +287,7 @@ pub(crate) fn finish_field<'a>(
         start_cut: (!aligned).then_some(FieldCut {
             raster,
             offset,
-            line_ticks: LINE_TICKS,
+            line_ticks,
         }),
     });
     captured.source = SOURCE;
@@ -280,22 +299,18 @@ pub(crate) fn finish_field<'a>(
         .count();
     captured.lines = &captured.lines[early..];
     captured.info.complete &= captured.lines.len() == usize::from(FIELD_LINES)
-        && captured
-            .lines
-            .iter()
-            .zip(FIRST_RASTER..)
-            .all(|(line, raster)| {
-                line.raster == raster
-                    && line.origin == field.start.edge + u64::from(raster) * LINE_TICKS
-                    && line.span_count == 1
-                    && captured
-                        .spans
-                        .get(line.first_span as usize)
-                        .is_some_and(|span| {
-                            (span.start, span.period, usize::from(span.count))
-                                == (0, NTSC_TICKS_PER_CRYSTAL, LINE_CODES)
-                        })
-            });
+        && captured.lines.iter().zip(first..).all(|(line, raster)| {
+            line.raster == raster
+                && line.origin == field.start.edge + u64::from(raster) * line_ticks
+                && line.span_count == 1
+                && captured
+                    .spans
+                    .get(line.first_span as usize)
+                    .is_some_and(|span| {
+                        (span.start, span.period, usize::from(span.count))
+                            == (0, pixel_ticks, LINE_CODES)
+                    })
+        });
     Some(captured)
 }
 

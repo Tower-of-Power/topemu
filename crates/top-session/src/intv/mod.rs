@@ -12,8 +12,8 @@ use core::num::{NonZeroU16, NonZeroU64};
 use top_core::{
     Slot, System, av,
     intv::{
-        BoardProfile, FIELD_LINES, FIRST_RASTER, FieldTarget, Firmware, Intellivision,
-        IntellivisionExt, LINE_CODES, Machine, Model, PowerOnError,
+        BoardProfile, FIELD_LINES, FieldTarget, Firmware, Intellivision, IntellivisionExt,
+        LINE_CODES, Machine, Model, PowerOnError, VideoStandard, first_raster,
     },
 };
 use top_host_api::{
@@ -51,17 +51,16 @@ pub use saves::{JLP_FLASH_SAVE, SAVES};
 pub use top_core::intv::Units;
 
 const MAGIC: &[u8; 8] = b"TOPINTV\x01";
-const LINE_TICKS: NonZeroU16 = NonZeroU16::new(10_260).unwrap();
-const LINES: NonZeroU16 = NonZeroU16::new(FIRST_RASTER + FIELD_LINES).unwrap();
-const FIELD_TICKS: NonZeroU64 = NonZeroU64::new(262 * 10_260).unwrap();
-const PIXEL_TICKS: usize = 45;
+/// Room for a line in the surface, which allots a pixel for every 6 units.
+#[allow(clippy::cast_possible_truncation)] // 1,134.
+const LINE_ROOM: NonZeroU16 = NonZeroU16::new(6 * LINE_CODES as u16).unwrap();
 const PCM_RATE: Ratio = Ratio {
     numerator: SAMPLE_RATE as u64,
     denominator: NonZeroU64::MIN,
 };
-const HZ: NonZeroU64 = NonZeroU64::new(161_079_525).unwrap();
-/// Shape of the 189 by 240 pixels. A pixel is one period of the colour
-/// subcarrier wide, which is 12/7 of its height.
+/// Shape of the 189 by 240 pixels. On NTSC a pixel is one period of the colour
+/// subcarrier wide (12/7 of its height). PAL keeps the same presentation aspect
+/// pending hardware measurements (U-4305, U-4318).
 const ASPECT: Ratio = Ratio {
     numerator: 27,
     denominator: NonZeroU64::new(20).unwrap(),
@@ -180,13 +179,17 @@ impl IntvSession {
             units,
         } = boot;
         let system = Intellivision::power_on_with_units(profile, firmware, units, instance)?;
-        let mut surface = Surface::new(LINE_TICKS, LINES, ASPECT);
-        surface.set_native_aperture(PIXEL_TICKS, PIXEL_TICKS * LINE_CODES);
-        surface.start_grid(PIXEL_TICKS);
-        surface.set_rectangle(
-            0..PIXEL_TICKS * LINE_CODES,
-            FIRST_RASTER..FIRST_RASTER + FIELD_LINES,
-        );
+        let video = profile.video;
+        let pixel_ticks = match video {
+            VideoStandard::Ntsc => 45,
+            VideoStandard::Pal => 4,
+        };
+        let first = first_raster(video);
+        let height = NonZeroU16::new(video.lines_per_frame()).unwrap_or(NonZeroU16::MIN);
+        let mut surface = Surface::new(LINE_ROOM, height, ASPECT);
+        surface.set_native_aperture(pixel_ticks, pixel_ticks * LINE_CODES);
+        surface.start_grid(pixel_ticks);
+        surface.set_rectangle(0..pixel_ticks * LINE_CODES, first..first + FIELD_LINES);
         let lines = usize::from(FIELD_LINES);
         let flash = system
             .machine()
@@ -217,14 +220,28 @@ impl IntvSession {
         })
     }
 
+    pub(super) const fn video(&self) -> VideoStandard {
+        self.system.machine().board().profile().video
+    }
+
+    const fn pixel_ticks(&self) -> usize {
+        match self.video() {
+            VideoStandard::Ntsc => 45,
+            VideoStandard::Pal => 4,
+        }
+    }
+
     #[must_use]
     pub const fn cut(&self) -> Time {
         self.system.cut()
     }
 
     #[must_use]
-    pub const fn ticks_per_second() -> NonZeroU64 {
-        HZ
+    pub const fn ticks_per_second(&self) -> NonZeroU64 {
+        match NonZeroU64::new(self.video().ticks_per_second()) {
+            Some(hz) => hz,
+            None => NonZeroU64::MIN,
+        }
     }
 
     #[must_use]
@@ -308,7 +325,7 @@ impl IntvSession {
             .zip(pcm.digest())
             .map(|(vid2, aud1)| FrameDigests { vid2, aud1 });
         self.capture.projected.clear();
-        let info = crate::project(&captured, &mut self.capture.projected);
+        let info = crate::project_in_domain(&captured, &mut self.capture.projected, from.domain);
         self.capture.view = Some((info, captured.spans.len(), captured.codes.len()));
         self.debugger.expire_step(field.target, &mut stop);
         if let Some(stop) = &mut stop {
@@ -410,6 +427,7 @@ impl CoreSession for IntvSession {
     }
 
     fn av_info(&self) -> AvInfo {
+        let video = self.video();
         let (width, height) = (self.surface.width(), self.surface.height());
         AvInfo {
             width,
@@ -418,8 +436,8 @@ impl CoreSession for IntvSession {
             max_height: height,
             aspect: self.surface.aspect(),
             fps: Ratio {
-                numerator: HZ.get(),
-                denominator: FIELD_TICKS,
+                numerator: self.ticks_per_second().get(),
+                denominator: NonZeroU64::new(video.ticks_per_frame()).unwrap_or(NonZeroU64::MIN),
             },
             sample_rate: PCM_RATE,
         }
@@ -485,7 +503,8 @@ impl CoreSession for IntvSession {
             && shown
             && let Some(field) = self.capture.field()
         {
-            self.surface.resolve(&field, STIC_NTSC);
+            let pixel_ticks = self.pixel_ticks();
+            self.surface.resolve_grid(&field, STIC_NTSC, pixel_ticks);
             self.shown = true;
         }
         if ctl.audio && shown && self.capture.pcm.complete {

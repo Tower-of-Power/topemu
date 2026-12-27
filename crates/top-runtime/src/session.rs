@@ -2973,7 +2973,7 @@ impl RuntimeSession for top_session::IntvSession {
     }
 
     fn ticks_per_second(&self) -> NonZeroU64 {
-        top_session::IntvSession::ticks_per_second()
+        top_session::IntvSession::ticks_per_second(self)
     }
 
     fn state_hash(&mut self) -> Result<u64, StateError> {
@@ -3015,7 +3015,7 @@ impl RuntimeSession for crate::launch::intv::Console {
     }
 
     fn ticks_per_second(&self) -> NonZeroU64 {
-        top_session::IntvSession::ticks_per_second()
+        self.session.ticks_per_second()
     }
 
     fn state_hash(&mut self) -> Result<u64, StateError> {

@@ -155,3 +155,44 @@ fn cartridge_maps() {
     };
     assert_eq!(conflict.validate(0x1000), Err(MapError::ConsoleConflict));
 }
+
+#[test]
+fn video_standard_clocks_and_profile_checks() {
+    use crate::profile::{
+        BoardProfile, NTSC_TICKS_PER_CRYSTAL, NTSC_TICKS_PER_CYCLE, NTSC_TICKS_PER_FRAME,
+        PAL_TICKS_PER_CRYSTAL, PAL_TICKS_PER_CYCLE, PAL_TICKS_PER_FRAME, VideoStandard,
+    };
+
+    assert_eq!(VideoStandard::Ntsc.crystal_hz(), 3_579_545);
+    assert_eq!(
+        VideoStandard::Ntsc.ticks_per_crystal(),
+        NTSC_TICKS_PER_CRYSTAL
+    );
+    assert_eq!(VideoStandard::Ntsc.ticks_per_cycle(), NTSC_TICKS_PER_CYCLE);
+    assert_eq!(VideoStandard::Ntsc.ticks_per_second(), 161_079_525);
+    assert_eq!(VideoStandard::Ntsc.cycles_per_line(), 57);
+    assert_eq!(VideoStandard::Ntsc.lines_per_frame(), 262);
+    assert_eq!(VideoStandard::Ntsc.ticks_per_line(), 10_260);
+    assert_eq!(VideoStandard::Ntsc.ticks_per_frame(), NTSC_TICKS_PER_FRAME);
+
+    assert_eq!(VideoStandard::Pal.crystal_hz(), 4_000_000);
+    assert_eq!(
+        VideoStandard::Pal.ticks_per_crystal(),
+        PAL_TICKS_PER_CRYSTAL
+    );
+    assert_eq!(VideoStandard::Pal.ticks_per_cycle(), PAL_TICKS_PER_CYCLE);
+    assert_eq!(VideoStandard::Pal.ticks_per_second(), 16_000_000);
+    assert_eq!(VideoStandard::Pal.cycles_per_line(), 64);
+    assert_eq!(VideoStandard::Pal.lines_per_frame(), 312);
+    assert_eq!(VideoStandard::Pal.ticks_per_line(), 1_024);
+    assert_eq!(VideoStandard::Pal.ticks_per_frame(), PAL_TICKS_PER_FRAME);
+    assert_eq!(PAL_TICKS_PER_FRAME, 319_488);
+
+    for video in [VideoStandard::Ntsc, VideoStandard::Pal] {
+        let profile = BoardProfile {
+            video,
+            ..BoardProfile::default()
+        };
+        assert_eq!(profile.check(), Ok(()));
+    }
+}

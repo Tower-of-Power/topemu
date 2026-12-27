@@ -17,8 +17,9 @@
 //!
 //! # Known unknowns
 //!
-//! U-4304 covers the II image identity, U-4308 the header test and chip
-//! differences, and U-4314 the extent of the visible border.
+//! U-4304 covers the II image identity, U-4305 and U-4318 cover PAL timing
+//! and output, U-4308 covers the header test and chip differences, and U-4314
+//! covers the extent of the visible border.
 //!
 //! # References
 //!
@@ -48,11 +49,12 @@ impl Model {
 /// Television standard of the board crystal.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
 pub enum VideoStandard {
-    /// 39 375 000 / 11 Hz crystal, 262 lines of 57 machine cycles.
+    /// 39 375 000 / 11 Hz crystal (3 579 545 Hz on the project grid),
+    /// 262 lines of 57 machine cycles.
     #[default]
     Ntsc,
-    /// 4 MHz crystal, 312 lines of 64 machine cycles. Needs a reference
-    /// domain of its own and is not runnable yet (plan KERNEL-GAP 1, U-4305).
+    /// 4 MHz crystal, 312 lines of 64 machine cycles on the 16 MHz reference
+    /// grid (ADR-0050 §2, U-4305, U-4318).
     Pal,
 }
 
@@ -60,12 +62,85 @@ pub enum VideoStandard {
 pub const CRYSTAL_PER_CYCLE: u64 = 4;
 /// Crystal periods per sound chip clock.
 pub const CRYSTAL_PER_PSG_CLOCK: u64 = 2;
+/// Nominal NTSC crystal on the project grid, in hertz.
+pub const NTSC_CRYSTAL_HZ: u64 = 3_579_545;
+/// Nominal PAL crystal, in hertz.
+pub const PAL_CRYSTAL_HZ: u64 = 4_000_000;
 /// Reference-grid ticks per crystal period on an NTSC board (plan D3).
 pub const NTSC_TICKS_PER_CRYSTAL: u64 = 45;
 /// Reference-grid ticks per machine cycle on an NTSC board.
 pub const NTSC_TICKS_PER_CYCLE: u64 = NTSC_TICKS_PER_CRYSTAL * CRYSTAL_PER_CYCLE;
 /// Reference-grid ticks per NTSC frame: 262 lines of 57 machine cycles.
 pub const NTSC_TICKS_PER_FRAME: u64 = 262 * 57 * NTSC_TICKS_PER_CYCLE;
+/// Reference-grid ticks per crystal period on a PAL board (ADR-0050 §2:
+/// 16 MHz grid / 4 MHz crystal).
+pub const PAL_TICKS_PER_CRYSTAL: u64 = 4;
+/// Reference-grid ticks per machine cycle on a PAL board (1 MHz).
+pub const PAL_TICKS_PER_CYCLE: u64 = PAL_TICKS_PER_CRYSTAL * CRYSTAL_PER_CYCLE;
+/// Reference-grid ticks per PAL frame: 312 lines of 64 machine cycles.
+pub const PAL_TICKS_PER_FRAME: u64 = 312 * 64 * PAL_TICKS_PER_CYCLE;
+
+impl VideoStandard {
+    /// Nominal board crystal frequency on the reference grid, in hertz.
+    #[must_use]
+    pub const fn crystal_hz(self) -> u64 {
+        match self {
+            Self::Ntsc => NTSC_CRYSTAL_HZ,
+            Self::Pal => PAL_CRYSTAL_HZ,
+        }
+    }
+
+    /// Reference-grid ticks per crystal period (one STIC pixel).
+    #[must_use]
+    pub const fn ticks_per_crystal(self) -> u64 {
+        match self {
+            Self::Ntsc => NTSC_TICKS_PER_CRYSTAL,
+            Self::Pal => PAL_TICKS_PER_CRYSTAL,
+        }
+    }
+
+    /// Reference-grid ticks per second.
+    #[must_use]
+    pub const fn ticks_per_second(self) -> u64 {
+        self.crystal_hz() * self.ticks_per_crystal()
+    }
+
+    /// Reference-grid ticks per CP1610 machine cycle.
+    #[must_use]
+    pub const fn ticks_per_cycle(self) -> u64 {
+        self.ticks_per_crystal() * CRYSTAL_PER_CYCLE
+    }
+
+    /// Machine cycles per scan line.
+    #[must_use]
+    pub const fn cycles_per_line(self) -> u16 {
+        match self {
+            Self::Ntsc => 57,
+            Self::Pal => 64,
+        }
+    }
+
+    /// Scan lines per frame.
+    #[must_use]
+    pub const fn lines_per_frame(self) -> u16 {
+        match self {
+            Self::Ntsc => 262,
+            Self::Pal => 312,
+        }
+    }
+
+    /// Reference-grid ticks per scan line.
+    #[must_use]
+    pub const fn ticks_per_line(self) -> u64 {
+        self.cycles_per_line() as u64 * self.ticks_per_cycle()
+    }
+
+    /// Reference-grid ticks per STIC frame.
+    #[must_use]
+    pub const fn ticks_per_frame(self) -> u64 {
+        self.lines_per_frame() as u64 * self.ticks_per_line()
+    }
+}
 
 /// The firmware images a launch can need.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -257,12 +332,10 @@ impl BoardProfile {
     /// Checks that the profile can run on the current foundations.
     ///
     /// # Errors
-    /// Returns [`LaunchError::UnsupportedStandard`] for PAL boards until
-    /// their reference domain exists.
+    /// Currently every [`VideoStandard`] variant is runnable.
     pub const fn check(self) -> Result<(), LaunchError> {
         match self.video {
-            VideoStandard::Ntsc => Ok(()),
-            VideoStandard::Pal => Err(LaunchError::UnsupportedStandard(VideoStandard::Pal)),
+            VideoStandard::Ntsc | VideoStandard::Pal => Ok(()),
         }
     }
 }

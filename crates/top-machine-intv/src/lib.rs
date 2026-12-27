@@ -45,12 +45,16 @@
 //!    Intellicart image answers through its own windows (`top-cart`, module
 //!    `intv::rom`).
 //! 7. **Kernel and saved state.** [`Intellivision`] composes the machine for
-//!    `top-core`. Ticks are those of `DomainId::Md`, 180 to a machine cycle.
-//!    A cut is the start of any machine cycle, and a host target is rounded
-//!    up to one. A state holds one scalar instance per unit on the paths of
-//!    ADR-0050 §3 and the words a cartridge can change; the layouts are in
-//!    `schemas/intv.lock` and `schemas/shared.lock`. Firmware and cartridge
-//!    are launch media, named by hash. The picture is output and not state.
+//!    `top-core`. NTSC consoles run on `DomainId::Md` (161,079,525 ticks/s,
+//!    45 ticks per crystal period, 180 per machine cycle). PAL consoles run
+//!    on the existing 16 MHz `DomainId::Lynx` grid (4 ticks per 4 MHz crystal
+//!    period, 16 per 1 MHz machine cycle, 1,024 per line, 319,488 per 312-line
+//!    frame; ADR-0050 §2, U-4305, U-4318). A cut is the start of any machine
+//!    cycle, and a host target is rounded up to one. A state holds one scalar
+//!    instance per unit on the paths of ADR-0050 §3 and the words a cartridge
+//!    can change; the layouts are in `schemas/intv.lock` and
+//!    `schemas/shared.lock`. Firmware and cartridge are launch media, named
+//!    by hash. The picture is output and not state.
 //! 8. **Sound chip.** It gets two input clocks per machine cycle. Its ports
 //!    read the hand controllers while R7 makes them inputs, port A the right
 //!    one. The console reset leaves it alone (U-4309).
@@ -59,14 +63,14 @@
 //!    colour number in b3..b0 and [`BORDER`] outside the displayed area,
 //!    whose last column is border. `top_stic::palette` has the colours. A
 //!    line has [`LINE_CODES`] pixels: 13 of border, 159 displayed, 17 of
-//!    border. A field has 240 lines, 24 of them border above and 24 below
-//!    (U-4314). The displayed area ends where the STIC requests its
-//!    interrupt, so the border below it is in the next frame of the STIC. A
-//!    field therefore starts 24 lines after the interrupt with 22 blank
-//!    lines, which are not delivered, and power-on opens a short one. A
-//!    border line and a line of a frame without a picture take the border
-//!    colour that holds when the line ends. The lines of a card row are
-//!    delivered when the STIC draws the row.
+//!    border. A field delivers 240 lines, 24 of them border above and 24
+//!    below (U-4314, U-4318). The displayed area ends where the STIC requests
+//!    its interrupt, so the border below it is in the next frame of the STIC.
+//!    A field therefore starts 24 lines after the interrupt with 22 blank
+//!    lines on NTSC or 72 on PAL, which are not delivered, and power-on opens
+//!    a short one. A border line and a line of a frame without a picture take
+//!    the border colour that holds when the line ends. The lines of a card
+//!    row are delivered when the STIC draws the row.
 //! 10. **Sound.** The three outputs of the sound chip share one node, taken
 //!     as a third of their sum (U-4303). That level is averaged over each
 //!     interval of the 48 kHz grid that starts at power-on. The AY alone
@@ -76,8 +80,9 @@
 //!     decoding `$0080` (SP0256-012 command/ready) and `$0081` (SPB640 64-decle
 //!     FIFO/full/reset) ahead of the cartridge on reads and in parallel with it
 //!     on writes. Its SP0256-012 produces 10 kHz samples from its 3.12 MHz
-//!     crystal. Sample n takes effect at ceil(n × 161,079,525 / 10,000)
-//!     ticks, even between processor cycles (ADR-0050 §2). Each converter
+//!     crystal. Sample n takes effect at ceil(n × `ticks_per_second` / 10,000)
+//!     ticks on the board's reference grid (161,079,525 on NTSC, 16,000,000
+//!     on PAL), even between processor cycles (ADR-0050 §2). Each converter
 //!     step adds 64 units before clamping to `±32 767` (U-4306). State is
 //!     saved as `IVVO` v1 at
 //!     `[6, 0, 0, 0]` and the shared `S256` v1 at `[6, 1, 0, 0]` only when
@@ -118,7 +123,7 @@ mod tests;
 pub use board::{Board, Firmware, FirmwareImage, LEFT, RIGHT, Units};
 pub use cartridge::Cartridge;
 pub use machine::Machine;
-pub use output::{BORDER, FIELD_LINES, FIRST_RASTER, FieldTarget, LINE_CODES};
+pub use output::{BORDER, FIELD_LINES, FIRST_RASTER, FieldTarget, LINE_CODES, first_raster};
 pub use run::{Intellivision, IntellivisionExt, PowerOnError};
 pub use state::{Parameters, Scalars};
 pub use top_ay::AyChip;

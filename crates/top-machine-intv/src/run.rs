@@ -14,14 +14,14 @@ use top_core::{
 use top_cp1610::Registers;
 use top_intv::{
     controller::Contacts,
-    profile::{BoardProfile, LaunchError, NTSC_TICKS_PER_CYCLE},
+    profile::{BoardProfile, LaunchError, VideoStandard},
 };
 use top_state::{
     Scratch, StateError, Synced,
     file::{self, Directory, LoadReport, MediaPolicy},
     xxh64,
 };
-use top_time::{DomainId, Time};
+use top_time::{DomainId, IntvTimebase, Time};
 
 use crate::{
     Cartridge, EcsInput, Firmware, Machine, Units,
@@ -29,6 +29,26 @@ use crate::{
     output::{self, Batches, FieldTarget},
     state::Scalars,
 };
+
+const _: () = {
+    assert!(VideoStandard::Ntsc.ticks_per_second() == IntvTimebase::NTSC.ticks_per_second());
+    assert!(VideoStandard::Ntsc.ticks_per_crystal() == IntvTimebase::NTSC.crystal_ticks());
+    assert!(VideoStandard::Ntsc.ticks_per_cycle() == IntvTimebase::NTSC.machine_cycle());
+    assert!(VideoStandard::Ntsc.ticks_per_line() == IntvTimebase::NTSC.line());
+    assert!(VideoStandard::Ntsc.ticks_per_frame() == IntvTimebase::NTSC.frame());
+    assert!(VideoStandard::Pal.ticks_per_second() == IntvTimebase::PAL.ticks_per_second());
+    assert!(VideoStandard::Pal.ticks_per_crystal() == IntvTimebase::PAL.crystal_ticks());
+    assert!(VideoStandard::Pal.ticks_per_cycle() == IntvTimebase::PAL.machine_cycle());
+    assert!(VideoStandard::Pal.ticks_per_line() == IntvTimebase::PAL.line());
+    assert!(VideoStandard::Pal.ticks_per_frame() == IntvTimebase::PAL.frame());
+};
+
+pub(crate) const fn domain(video: VideoStandard) -> DomainId {
+    match video {
+        VideoStandard::Ntsc => IntvTimebase::NTSC.domain(),
+        VideoStandard::Pal => IntvTimebase::PAL.domain(),
+    }
+}
 
 /// Room kept after the last cut, so that no tick of a machine cycle
 /// overflows.
@@ -43,8 +63,8 @@ static TABLE: ResourceTable =
     });
 
 /// Whether a cut leaves room for a machine cycle.
-pub(crate) const fn valid_cut(cut: Time) -> bool {
-    matches!(cut.domain, DomainId::Md) && cut.edge <= MAX_CUT
+pub(crate) const fn valid_cut(video: VideoStandard, cut: Time) -> bool {
+    cut.domain as u8 == domain(video) as u8 && cut.edge <= MAX_CUT
 }
 
 /// Why a console could not be powered on.
@@ -66,7 +86,7 @@ impl Machine {
     /// Tick at which the next machine cycle begins.
     #[must_use]
     pub const fn now(&self) -> u64 {
-        self.board().cycles() * NTSC_TICKS_PER_CYCLE
+        self.board().cycles() * self.board().profile().video.ticks_per_cycle()
     }
 }
 
@@ -111,7 +131,10 @@ impl Intellivision {
             Machine::power_on_with_units(profile, firmware, units).map_err(PowerOnError::Launch)?;
         let identity = machine.identity();
         let mut synced = Synced::new(machine, instance, &identity).map_err(PowerOnError::State)?;
-        synced.set_cut(Time::md(0));
+        synced.set_cut(Time {
+            domain: domain(profile.video),
+            edge: 0,
+        });
         Ok(System::from_synced(synced))
     }
 
@@ -145,6 +168,10 @@ impl Composition for Intellivision {
     type Machine = Machine;
     const REFERENCE_DOMAIN: DomainId = DomainId::Md;
 
+    fn reference_domain(machine: &Machine) -> DomainId {
+        domain(machine.board().profile().video)
+    }
+
     fn table(_: TableKind) -> &'static ResourceTable {
         &TABLE
     }
@@ -154,12 +181,16 @@ impl Composition for Intellivision {
     }
 
     /// A cut is the first cycle start at or after the tick the host asks for.
-    fn normalize_target(_: &Machine, target: Time) -> Option<Time> {
-        if !valid_cut(target) {
+    fn normalize_target(machine: &Machine, target: Time) -> Option<Time> {
+        let video = machine.board().profile().video;
+        if !valid_cut(video, target) {
             return None;
         }
-        let cut = Time::md(target.edge.next_multiple_of(NTSC_TICKS_PER_CYCLE));
-        valid_cut(cut).then_some(cut)
+        let cut = Time {
+            domain: domain(video),
+            edge: target.edge.next_multiple_of(video.ticks_per_cycle()),
+        };
+        valid_cut(video, cut).then_some(cut)
     }
 
     fn run<X: Exec>(machine: &mut Machine, exec: &mut Execution<'_, X>, _: u64) {
@@ -197,10 +228,11 @@ where
     if from == target {
         return RunOutcome::Reached(from);
     }
+    let video = system.machine().board().profile().video;
     let mut access = system.access(&owner::KEY);
     let mut pass = access.begin_pass();
     let mut run = Execution::new_reference(exec, target, &TABLE);
-    let mut batches = Batches::new(sink);
+    let mut batches = Batches::new(sink, video);
     pass.machine_mut().advance(&mut run, &mut batches);
     batches.finish();
     pass.commit(target);

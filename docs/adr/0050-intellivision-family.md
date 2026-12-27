@@ -1,10 +1,24 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0050 — Intellivision family
 
-- Status: Accepted, 2026-12-24
+- Status: Accepted, 2026-12-24. See the [scope note](#scope-note-2026-12-27).
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: [plan](../research/intv/plan.md) (decisions D1 to D14), [hardware research](../research/intv/hardware.md), the specifications in `crates/top-cp1610/src/lib.rs`, `crates/top-stic/src/lib.rs` and `crates/top-intv/src/lib.rs`, [ADR-0002](0002-timebase-and-scheduling.md), [ADR-0041](0041-pluggable-connections-mega-drive.md), [ADR-0045](0045-colecovision-family.md), [ADR-0048](0048-odyssey2-family.md), epic #2861
+
+## Scope note, 2026-12-27
+
+Ticket I3 (PAL profile, §2) now runs. Following §2's rule to reuse an existing
+domain whose rate is a whole multiple of 4 MHz, PAL consoles use the existing
+16 MHz `DomainId::Lynx` grid (`IntvTimebase::PAL`, `4 × 4,000,000` Hz): 4 ticks
+per 4 MHz crystal period (one STIC pixel), 8 per 2 MHz AY-3-8914 clock, 16 per
+1 MHz CP1610 machine cycle, 1,024 per 64-cycle scan line, and 319,488 per
+312-line frame (50.0801 Hz). Intellivoice 10 kHz samples fall every 1,600 ticks
+(100 machine cycles). The existing `VideoStandard` bit in the saved state
+geometry plus the per-standard cycle period and domain tag separate NTSC and PAL
+identities cleanly; no NTSC domain, chunk schema, or existing launch identity
+changed. [U-4305](../unknowns/U-4305-intv-pal-secam-timing-and-palette.md) and
+[U-4318](../unknowns/U-4318-intv-pal-stic-windows-busrq-and-audio.md) stay open.
 
 ## Context
 

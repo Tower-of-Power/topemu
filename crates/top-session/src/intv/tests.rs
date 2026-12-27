@@ -834,3 +834,152 @@ fn ecs_music_chord_and_scan_latch_survive_a_file_round_trip() {
     event(&mut fitted, release).unwrap();
     assert_eq!(fitted.system().machine().board().peek(0x00ff), 0xff);
 }
+
+fn tone_session(video: VideoStandard) -> IntvSession {
+    let handler: &[u16] = &[
+        0x02b8, 0x0005, // $1004: MVII #5, R0
+        0x0240, 0x002c, // MVO R0, $002C: border colour
+        0x02b7, // PULR R7
+    ];
+    let main: &[u16] = &[
+        0x02be, 0x0300, // $1020: MVII #$0300, R6
+        0x02b8, 0x00fa, // MVII #250, R0
+        0x0240, 0x01f0, // MVO R0, $01F0: tone A period = 250 (500.000 Hz on PAL)
+        0x02b8, 0x003e, // MVII #$3E, R0
+        0x0240, 0x01f8, // MVO R0, $01F8: tone A enabled, ports input
+        0x02b8, 0x000f, // MVII #15, R0
+        0x0240, 0x01fb, // MVO R0, $01FB: level 15
+        0x0002, // EIS
+        0x0220, 0x0001, // B: branch to itself
+    ];
+    let mut executive = vec![0; 4096];
+    for (at, code) in [(0, [0x0200, 0x001e].as_slice()), (4, handler), (0x20, main)] {
+        executive[at..at + code.len()].copy_from_slice(code);
+    }
+    IntvSession::boot(
+        IntvBoot {
+            profile: BoardProfile {
+                model: Model::MasterComponent,
+                video,
+                voice: false,
+                ecs: false,
+            },
+            firmware: Firmware {
+                executive: executive.into(),
+                grom: vec![0; 2048].into(),
+                extension: None,
+                ecs_rom: None,
+            },
+            units: Units::default(),
+        },
+        NonZeroU64::MIN,
+    )
+    .unwrap()
+}
+
+#[test]
+fn pal_session_renders_50hz_field_and_tracks_sound() {
+    use top_host_api::{DomainId, IntvSticWindow, StepUnit};
+
+    let mut pal = tone_session(VideoStandard::Pal);
+    let mut ntsc = tone_session(VideoStandard::Ntsc);
+    assert_eq!(pal.ticks_per_second().get(), 16_000_000);
+    assert_eq!(ntsc.ticks_per_second().get(), 161_079_525);
+    assert_eq!(pal.cut(), Time::lynx(0));
+    let info = pal.av_info();
+    assert_eq!((info.width, info.height), (189, 240));
+    assert_eq!(
+        (info.fps.numerator, info.fps.denominator.get()),
+        (16_000_000, 319_488)
+    );
+
+    // Power-on beam is 24 lines before the end of the 312-line field (line 288).
+    let start_beam = pal.beam().unwrap();
+    assert_eq!(
+        (start_beam.frame, start_beam.line, start_beam.clock),
+        (0, 288, 0)
+    );
+    pal.step(StepUnit::Line).unwrap();
+    let mut frames = Frames(0, 0);
+    let mut out = FrameOutputs {
+        video: VideoOut::None,
+        audio: &mut frames,
+        effects: &mut NoEffects,
+    };
+    assert!(matches!(
+        pal.run_frame(RETAIN, &mut out),
+        RunOutcome::Stopped(_)
+    ));
+    assert_eq!(pal.cut(), Time::lynx(1_024));
+    let next_beam = pal.beam().unwrap();
+    assert_eq!(
+        (next_beam.frame, next_beam.line, next_beam.clock),
+        (0, 289, 0)
+    );
+
+    // Finish short field 0, then run complete 50 Hz PAL field 1.
+    run(&mut pal);
+    assert!(pal.digests().is_none());
+    let (size, pixels, sound) = run(&mut pal);
+    assert_eq!(size, [189, 240]);
+    assert_eq!(pixels.len(), 189 * 240);
+    assert!(pixels.iter().all(|pixel| *pixel == 0x0000_a756));
+    // 319,488 / 16,000,000 * 48,000 = 958.464 PCM frames per PAL field.
+    assert!((958..=959).contains(&sound.1), "{}", sound.1);
+    assert!(pal.digests().is_some());
+    let field = Probe::field(&pal).unwrap();
+    assert_eq!(field.info.start.domain, DomainId::Lynx);
+    assert_eq!(field.info.standard, av::VideoStandard::Pal);
+
+    // Debugger STIC and PSG views reflect PAL 4 MHz / 312-line parameters.
+    let stic = pal.intv_ext().unwrap().intv_stic().unwrap().frame;
+    assert_eq!((stic.cycles_per_frame, stic.cycles_per_line), (19_968, 64));
+    assert_eq!(
+        (stic.registers_end, stic.graphics_end, stic.row_request),
+        (6_393, 7_456, 118)
+    );
+    assert_eq!(stic.window, IntvSticWindow::Registers);
+
+    let pal_psg = pal.intv_ext().unwrap().intv_sound().unwrap().main;
+    assert_eq!(pal_psg.clock_hz, 2_000_000);
+    assert_eq!(pal_psg.channels[0].period, 250);
+    assert_eq!(pal_psg.channels[0].pitch_millihz, 500_000);
+
+    run(&mut ntsc);
+    run(&mut ntsc);
+    let ntsc_psg = ntsc.intv_ext().unwrap().intv_sound().unwrap().main;
+    assert_eq!(ntsc_psg.clock_hz, 1_789_773);
+    assert_eq!(ntsc_psg.channels[0].period, 250);
+    assert_eq!(ntsc_psg.channels[0].pitch_millihz, 447_443);
+}
+
+#[test]
+fn pal_session_roundtrips_and_refuses_ntsc_state() {
+    let mut pal = tone_session(VideoStandard::Pal);
+    let mut ntsc = tone_session(VideoStandard::Ntsc);
+    run(&mut pal);
+    run(&mut pal);
+    run(&mut ntsc);
+    run(&mut ntsc);
+
+    let pal_bytes = pal.save_bytes(StateContext::File).unwrap();
+    let pal_hash = pal.state_hash().unwrap();
+    let pal_cut = pal.cut();
+    let ntsc_bytes = ntsc.save_bytes(StateContext::File).unwrap();
+    let ntsc_hash = ntsc.state_hash().unwrap();
+    let ntsc_cut = ntsc.cut();
+
+    assert!(ntsc.load_bytes(StateContext::File, &pal_bytes).is_err());
+    assert_eq!(
+        (ntsc.cut(), ntsc.state_hash().unwrap()),
+        (ntsc_cut, ntsc_hash)
+    );
+
+    assert!(pal.load_bytes(StateContext::File, &ntsc_bytes).is_err());
+    assert_eq!((pal.cut(), pal.state_hash().unwrap()), (pal_cut, pal_hash));
+
+    run(&mut pal);
+    assert_ne!(pal.cut(), pal_cut);
+    pal.load_bytes(StateContext::File, &pal_bytes).unwrap();
+    assert_eq!((pal.cut(), pal.state_hash().unwrap()), (pal_cut, pal_hash));
+}

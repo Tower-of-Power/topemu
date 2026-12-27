@@ -588,4 +588,38 @@ pub(crate) mod tests {
         assert_eq!(fs::read(&path).unwrap(), [0xaa; 17]);
         assert!(start(None).unwrap().files.is_none());
     }
+
+    #[test]
+    fn pal_console_reports_16mhz_runtime_session_clock() {
+        use top_core::intv::VideoStandard;
+        use top_time::Time;
+
+        use crate::session::RuntimeSession as _;
+
+        let rom = [0x01, 0x23].repeat(0x100);
+        let fw = || Firmware {
+            executive: vec![0; 0x1000].into(),
+            grom: vec![0; 0x800].into(),
+            extension: None,
+            ecs_rom: None,
+        };
+        let ntsc = open(BoardProfile::default(), fw(), None, &rom, None, None).unwrap();
+        let pal = open(
+            BoardProfile {
+                video: VideoStandard::Pal,
+                ..BoardProfile::default()
+            },
+            fw(),
+            None,
+            &rom,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(ntsc.cut(), Time::md(0));
+        assert_eq!(ntsc.ticks_per_second().get(), 161_079_525);
+        assert_eq!(pal.cut(), Time::lynx(0));
+        assert_eq!(pal.ticks_per_second().get(), 16_000_000);
+        assert_eq!(pal.session.ticks_per_second().get(), 16_000_000);
+    }
 }

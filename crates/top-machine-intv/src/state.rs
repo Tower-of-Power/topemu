@@ -11,7 +11,7 @@ use top_intv::{
     controller::Contacts,
     ecs::Ecs,
     jlp::JlpScalars,
-    profile::{BoardProfile, Model, NTSC_TICKS_PER_CYCLE, VideoStandard},
+    profile::{BoardProfile, Model, VideoStandard},
 };
 use top_sp0256::Sp0256;
 use top_state::{
@@ -71,6 +71,7 @@ const POWER: PowerOn = PowerOn {
 /// Launch inputs a state must agree with.
 #[derive(Clone)]
 pub struct Parameters {
+    video: VideoStandard,
     latches: LatchKind,
     /// Digest and length of the Executive, the graphics ROM, the Executive
     /// extension, the cartridge image, then the attached speech and ECS ROMs.
@@ -148,7 +149,7 @@ impl Parameters {
         hash.update(WIRING);
         hash.update(geometry);
         hash.update(tables.to_be_bytes());
-        hash.update(NTSC_TICKS_PER_CYCLE.to_be_bytes());
+        hash.update(profile.video.ticks_per_cycle().to_be_bytes());
         hash.update(epoch(voice, profile.ecs).to_be_bytes());
         hash.update(POSITIONAL_REVISION.to_be_bytes());
         for (digest, len) in &media[..media_len] {
@@ -167,6 +168,7 @@ impl Parameters {
         let mut fingerprint = [0; 16];
         fingerprint.copy_from_slice(&hash.finalize()[..16]);
         Self {
+            video: profile.video,
             latches,
             media,
             media_len,
@@ -176,6 +178,13 @@ impl Parameters {
             geometry,
             tables,
             fingerprint,
+        }
+    }
+
+    const fn timing(&self) -> &'static Timing {
+        match self.video {
+            VideoStandard::Ntsc => &Timing::NTSC,
+            VideoStandard::Pal => &Timing::PAL,
         }
     }
 
@@ -423,7 +432,7 @@ impl Stateful for Machine {
     fn validate(s: &Scalars, params: &Parameters) -> Result<(), StateError> {
         s.cpu.validate()?;
         s.video.registers.validate()?;
-        s.video.frame.validate(&Timing::NTSC)?;
+        s.video.frame.validate(params.timing())?;
         s.sound.validate_for(AyVariant::Ay38914)?;
         if let Some(ecs) = &s.ecs {
             ecs.sound.validate_for(AyVariant::Ay38914)?;
@@ -456,16 +465,18 @@ impl Stateful for Machine {
 
     fn validate_cut(s: &Scalars, params: &Parameters, cut: Time) -> Result<(), StateError> {
         Self::validate(s, params)?;
-        let cycles = cut.edge / NTSC_TICKS_PER_CYCLE;
+        let video = params.video;
+        let ticks_per_cycle = video.ticks_per_cycle();
+        let cycles = cut.edge / ticks_per_cycle;
         // Neither a reset nor anything else stops the STIC, and the prescaler
         // of the sound chip has counted two clocks a cycle since power-on.
-        let frame = cycles % u64::from(Timing::NTSC.cycles_per_frame());
-        if !valid_cut(cut)
-            || cut.edge % NTSC_TICKS_PER_CYCLE != 0
+        let frame = cycles % u64::from(params.timing().cycles_per_frame());
+        if !valid_cut(video, cut)
+            || cut.edge % ticks_per_cycle != 0
             || s.board.cycles != cycles
             || u64::from(s.video.frame.cycle) != frame
             || u64::from(s.sound.prescaler) != cycles * 2 % 16
-            || !mixer_valid(&s.audio, cut.edge)
+            || !mixer_valid(&s.audio, cut.edge, video.ticks_per_second())
         {
             return Err(StateError::InvalidScalar);
         }

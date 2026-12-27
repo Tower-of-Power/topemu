@@ -54,7 +54,7 @@ use top_host_api::{
     StepUnit, StopDetail, StopReason,
 };
 
-use super::{FIELD_TICKS, IntvSession, LINE_TICKS, PIXEL_TICKS};
+use super::IntvSession;
 use crate::{Pcm, debug::STEP_FIELDS, system::stopped};
 
 const CPU: SourceId = SourceId(0);
@@ -693,7 +693,7 @@ impl IntvSession {
 
     /// The first cut at which a later raster line has begun.
     fn next_line(&self) -> Result<Time, DebugError> {
-        let line = u64::from(LINE_TICKS.get());
+        let line = self.video().ticks_per_line();
         (self.cut().edge / line + 1)
             .checked_mul(line)
             .map(|edge| Time { edge, ..self.cut() })
@@ -849,14 +849,17 @@ impl Probe for IntvSession {
 
     /// The clock is the pixel of the line.
     fn beam(&self) -> Option<BeamPosition> {
+        let video = self.video();
+        let field_ticks = video.ticks_per_frame();
+        let line = video.ticks_per_line();
+        let pixel = video.ticks_per_crystal();
         let end = self.system.intv_field_target()?.target.edge;
         let left = end - self.cut().edge;
-        let entered = FIELD_TICKS.get() - left;
-        let line = u64::from(LINE_TICKS.get());
+        let entered = field_ticks - left;
         Some(BeamPosition {
-            frame: end / FIELD_TICKS,
+            frame: end / field_ticks,
             line: u16::try_from(entered / line).ok()?,
-            clock: u16::try_from(entered % line / PIXEL_TICKS as u64).ok()?,
+            clock: u16::try_from(entered % line / pixel).ok()?,
             held: false,
         })
     }
