@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0082 — Expansion Module #1 as the active board of a ColecoVision
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-27
-- Deciders: Architecture guardian under the owner's delegation
+- Deciders: Architecture Guardian under the owner's delegation, 2026-12-27
 - Inputs: [#2814](https://github.com/Tower-of-Power/topemu/issues/2814),
   [plan D4 and D9](../research/coleco/plan.md),
   [ADR-0045](0045-colecovision-family.md) §§3, 5–6 and

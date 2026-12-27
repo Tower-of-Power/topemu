@@ -157,6 +157,9 @@ fn em1_has_a_distinct_identity_and_the_2600_bus_trace() {
         assert_eq!(restored.cut(), unit.cut());
         (u128::from_be_bytes(fingerprint), xxh64(0, bytes))
     });
-    assert_eq!(ids, [ids[0]; 3]);
-    println!("EM1 fingerprint and File digest: {:x?}", ids[0]);
+    let expected = (
+        0x5429_cffb_17c7_4176_8be6_70d0_fc8f_d979,
+        0x8d89_91bb_8002_aab5,
+    );
+    assert_eq!(ids, [expected; 3]);
 }
