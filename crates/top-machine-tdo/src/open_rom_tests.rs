@@ -44,7 +44,8 @@ fn power_on(firmware: TdoFirmware) -> System<Tdo> {
 
 fn boot() -> System<Tdo> {
     let mut system = power_on(TdoFirmware::topemu_open_rom());
-    let budget = system.tdo_timebase().ticks_per_second() / 40;
+    // Include the ARM's drawing time at reset ROM timing.
+    let budget = system.tdo_timebase().ticks_per_second() / 8;
     run_to(&mut system, budget);
     system
 }
@@ -136,11 +137,9 @@ fn cold_boot_sets_the_low_words_and_parks() {
     assert_eq!(system.tdo_peek_word(0x0000_02A8), 0x0000_02B0);
     // The resident part ends below the limit that fixed kernels impose.
     let registers = system.tdo_registers();
-    assert_eq!(registers.r[0], BOOT_NO_DISC);
     assert_eq!(registers.r[13], 0x0000_0B34);
     assert!(registers.r[13] <= 0xD800);
-    let park = rom_address(PARK);
-    assert!((park..=park + 8).contains(&registers.r[15]));
+    assert_status_screen(&system, BOOT_NO_DISC);
 }
 
 // Spec §8.3. Portfolio writes messages here before replacing the list.
@@ -148,10 +147,9 @@ const FRAME: u32 = 0x002C_0000;
 const VDL: u32 = FRAME + 320 * 240 * 2;
 const VIDEO_GATES: u32 = mctl::CLUT_DMA | mctl::VIDEO_DMA;
 
-fn assert_display_handoff(system: &System<Tdo>) {
+fn assert_display_list(system: &System<Tdo>) {
     assert_eq!(system.tdo_madam().vdl_head(), VDL);
     assert_eq!(system.tdo_peek_word(0x0340_0080), 0xC6);
-    assert_eq!(system.tdo_peek_word(0x0330_0008) & VIDEO_GATES, 0);
     let pre = VdlDmaControl(system.tdo_peek_word(VDL));
     assert_eq!(pre.persistence(), 16);
     assert!(!pre.enabled(VdlDmaControl::BITMAP));
@@ -173,27 +171,34 @@ fn assert_display_handoff(system: &System<Tdo>) {
     assert_eq!(system.tdo_peek_word(end + 12), end);
 }
 
-#[test]
-fn cold_boot_clears_only_the_message_buffer_and_installs_the_list() {
-    let mut system = power_on(TdoFirmware::topemu_open_rom());
-    // Dirty the entire region including one guard word on each side.
-    let dirty = vec![0xA5; 4 + 320 * 240 * 2 + 50 * 4 + 4];
-    assert!(system.tdo_write_host_ram(FRAME - 4, &dirty));
-    let budget = system.tdo_timebase().ticks_per_second() / 40;
-    run_to(&mut system, budget);
-    assert_display_handoff(&system);
-    assert_eq!(system.tdo_peek_word(FRAME - 4), 0xA5A5_A5A5);
+fn assert_display_handoff(system: &System<Tdo>) {
+    assert_display_list(system);
+    assert_eq!(system.tdo_madam().mctl() & VIDEO_GATES, 0);
     assert!(
         (FRAME..VDL)
             .step_by(4)
             .all(|a| system.tdo_peek_word(a) == 0)
     );
+}
+
+#[test]
+fn cold_boot_clears_only_the_message_buffer_and_installs_the_list() {
+    let blocks = make_boot_disc_blocks((24, 225), true, b"DISPLAY", None);
+    let mut system = power_on_with_disc(single_track_disc(&blocks, true));
+    // Dirty the entire region including one guard word on each side.
+    let dirty = vec![0xA5; 4 + 320 * 240 * 2 + 50 * 4 + 4];
+    assert!(system.tdo_write_host_ram(FRAME - 4, &dirty));
+    let budget = system.tdo_timebase().ticks_per_second();
+    run_to(&mut system, budget);
+    assert_entered(&system, RELOCATABLE, 0x101, BOOT_DATA);
+    assert_eq!(system.tdo_peek_word(FRAME - 4), 0xA5A5_A5A5);
     assert_eq!(system.tdo_peek_word(VDL + 50 * 4), 0xA5A5_A5A5);
 }
 
 #[test]
 fn kernel_can_enable_video_and_draw_to_both_ends_of_the_frame() {
-    let mut system = boot();
+    let mut system = boot_system(system_image((24, 225), true));
+    assert_display_handoff(&system);
     // Packed even/odd lines, first and last column of the outer row pairs.
     assert!(system.tdo_write_host_ram(FRAME, &0x7C00_03E0_u32.to_be_bytes()));
     // The last pixel uses pen 16 on all three channels, verifying that
@@ -238,25 +243,121 @@ fn kernel_can_enable_video_and_draw_to_both_ends_of_the_frame() {
     }
 }
 
+// Cold refusal contract (spec §3.4). Both missing components use reason 5.
+const BOOT_NO_DISC: (u32, &str) = (1, "INSERT A 3DO DISC");
+const BOOT_NOT_3DO_DISC: (u32, &str) = (2, "NOT A 3DO DISC");
+const BOOT_BAD_LABEL: (u32, &str) = (3, "VOLUME LABEL ERROR");
+const BOOT_BAD_TABLE: (u32, &str) = (4, "BOOT TABLE ERROR");
+const BOOT_MISSING_OS: (u32, &str) = (5, "MISSING DISC OS");
+const BOOT_MISSING_HELPER: (u32, &str) = (5, "MISSING HELPER CODE");
+const BOOT_BAD_COMP: (u32, &str) = (6, "COMPONENT ERROR");
+const BOOT_LOAD_FAILED: (u32, &str) = (7, "SYSTEM LOAD FAILED");
+
+// Check the complete packed buffer, including the spaces and black margins.
+// Only the lettering comes from the ROM. Derive placement from the expected
+// text independently of the caption records and the ARM's drawing loop.
+fn assert_status_screen(system: &System<Tdo>, (reason, message): (u32, &str)) {
+    let regs = system.tdo_registers();
+    let park = rom_address(PARK);
+    assert!((park..=park + 8).contains(&regs.r[15]), "{message}");
+    assert_eq!(regs.r[0], reason, "{message}");
+    assert_display_list(system);
+    assert_eq!(system.tdo_madam().mctl() & VIDEO_GATES, VIDEO_GATES);
+
+    let mut expected = vec![0_u32; 320 * 120];
+    for (text, top, scale, ink) in [
+        ("TOPEMU", 52, 4, 0x1F9F_1F9F),
+        (message, 114, 2, 0x7FFF_7FFF),
+        ("RESET TO TRY AGAIN", 164, 2, 0x5298_5298),
+    ] {
+        let left = (320 - (text.len() * 6 - 1) * scale) / 2;
+        for (index, letter) in text.bytes().enumerate() {
+            let glyph = match letter {
+                b' ' => continue,
+                b'3' => 0,
+                b'A'..=b'Z' => usize::from(letter - b'A' + 1),
+                _ => panic!("unsupported character in {text}"),
+            };
+            let x = left + index * 6 * scale;
+            for y in 0..7 * scale / 2 {
+                let bits = system.tdo_peek_byte(rom_address(GLYPHS + glyph * 8 + y * 2 / scale));
+                assert!((1..32).contains(&bits), "empty or invalid row in {text}");
+                let offset = (top / 2 + y) * 320 + x;
+                for column in 0..5 * scale {
+                    if bits & (16 >> (column / scale)) != 0 {
+                        expected[offset + column] = ink;
+                    }
+                }
+            }
+        }
+    }
+    for (addr, word) in (FRAME..VDL).step_by(4).zip(expected) {
+        assert_eq!(system.tdo_peek_word(addr), word, "{message} at {addr:08X}");
+    }
+}
+
+#[test]
+fn insert_disc_screen_scans_out_on_both_fields_without_kernel_assistance() {
+    let mut system = power_on(TdoFirmware::topemu_open_rom());
+    tamper(&mut system, |m| {
+        m.bus.madam.write_word(8, mctl::FENCE_LAYOUT);
+    });
+    let dirty = vec![0xA5; 4 + 320 * 240 * 2 + 50 * 4 + 4];
+    assert!(system.tdo_write_host_ram(FRAME - 4, &dirty));
+    let budget = system.tdo_timebase().ticks_per_second() / 8;
+    run_to(&mut system, budget);
+    assert_status_screen(&system, BOOT_NO_DISC);
+    assert_eq!(system.tdo_madam().mctl(), mctl::FENCE_LAYOUT | VIDEO_GATES);
+    assert_eq!(system.tdo_peek_word(FRAME - 4), 0xA5A5_A5A5);
+    assert_eq!(system.tdo_peek_word(VDL + 50 * 4), 0xA5A5_A5A5);
+
+    let edge = system.next_tdo_field_cut().edge;
+    run_to(&mut system, edge);
+    let mut slot = system.slot();
+    for _ in 0..2 {
+        let field = system.tdo_field();
+        let mut dots = DotLog::default();
+        assert_eq!(
+            system.run_tdo_field(field, &mut slot, &mut dots),
+            RunOutcome::Reached(field.target)
+        );
+        // The active buffer starts at line 21. Every row of each caption
+        // must light up in its own colour, with only black between them.
+        let mut rows = [false; 240];
+        for (line, _, code) in dots.0 {
+            let Some(rgb) = code.rgb_components(SourceId::TdoClio) else {
+                continue;
+            };
+            if rgb != [0; 3] {
+                let expected = match line {
+                    73..=100 => [57, 231, 255],
+                    135..=148 => [255; 3],
+                    185..=198 => [165, 165, 198],
+                    _ => panic!("unexpected lit line {line}"),
+                };
+                assert_eq!(rgb, expected, "line {line}");
+                rows[usize::from(line - 21)] = true;
+            }
+        }
+        assert_eq!(rows.into_iter().filter(|&lit| lit).count(), 28 + 14 + 14);
+    }
+}
+
 // --- Direct loader and kernel-entry fixtures on synthetic components ------
 //
 // Alongside the end-to-end synthetic disc boot tests below, these isolated
-// fixtures patch a copy of the image so the parked branch (reached with no
+// fixtures patch a copy of the image so the refusal branch (reached with no
 // disc mounted) jumps to a stub that invokes `load_system` directly with
 // components in unused ROM space. That keeps edge-case placement and module
 // checks fast and decoupled from CD timing. The patched image is a fixture
 // (class `OpenFirmware`), never the project ROM.
 
-/// ROM offsets of two labels of `boot.s`. They move with the ROM source.
-const PARK: usize = 0x9F8;
+/// Labels in `boot.s`. They move with the ROM source.
+const REFUSAL: usize = 0x9F8;
+const SHOW_STATUS: usize = 0x18FC;
+const PARK: usize = 0x193C;
+const GLYPHS: usize = 0x1B20;
 const LOAD_SYSTEM: u32 = 0x0300_0A70;
-const BOOT_NO_DISC: u32 = 1;
-const BOOT_NOT_3DO_DISC: u32 = 2;
-const BOOT_BAD_LABEL: u32 = 3;
-const BOOT_BAD_TABLE: u32 = 4;
-const BOOT_MISSING_COMP: u32 = 5;
-const BOOT_BAD_COMP: u32 = 6;
-const BOOT_LOAD_FAILED: u32 = 7;
 const ROM_BASE: u32 = 0x0300_0000;
 const STUB: usize = 0x4_0000;
 const OS_COMPONENT: usize = 0x8_0000;
@@ -376,11 +477,15 @@ fn system_image(version: (u8, u8), relocatable: bool) -> Box<[u8]> {
         put(&mut rom, STUB + index * 4, word);
     }
     assert_eq!(
-        u32::from_be_bytes(rom[PARK..PARK + 4].try_into().unwrap()),
-        SPIN,
-        "PARK no longer names the parked branch"
+        u32::from_be_bytes(rom[REFUSAL..REFUSAL + 4].try_into().unwrap()),
+        branch(rom_address(REFUSAL), rom_address(SHOW_STATUS)),
+        "REFUSAL no longer branches to show_status"
     );
-    put(&mut rom, PARK, branch(rom_address(PARK), rom_address(STUB)));
+    put(
+        &mut rom,
+        REFUSAL,
+        branch(rom_address(REFUSAL), rom_address(STUB)),
+    );
     rom
 }
 
@@ -748,7 +853,7 @@ fn make_boot_disc_blocks(
     blocks
 }
 
-fn assert_disc_rejected(disc: TdoDisc, expected_code: u32, case: &str) -> System<Tdo> {
+fn assert_disc_rejected(disc: TdoDisc, expected: (u32, &str), case: &str) -> System<Tdo> {
     let mut system = power_on_with_disc(disc);
     let untouched = vec![0xA5; 0x3_0000];
     assert!(system.tdo_write_host_ram(0x1_0000, &untouched));
@@ -757,9 +862,7 @@ fn assert_disc_rejected(disc: TdoDisc, expected_code: u32, case: &str) -> System
     let budget = system.tdo_timebase().ticks_per_second() / 2;
     run_to(&mut system, budget);
     let regs = system.tdo_registers();
-    let park = rom_address(PARK);
-    assert!((park..=park + 8).contains(&regs.r[15]), "{case}");
-    assert_eq!(regs.r[0], expected_code, "{case}");
+    assert_status_screen(&system, expected);
     assert_eq!(regs.r[13], 0x0000_0B34, "{case}");
     assert_eq!(regs.cpsr & 0xDF, 0xD3, "{case}");
     assert_eq!(system.tdo_peek_word(0x10), 0, "{case}");
@@ -774,7 +877,6 @@ fn assert_disc_rejected(disc: TdoDisc, expected_code: u32, case: &str) -> System
         &[0u8; 132],
         "{case}"
     );
-    assert_display_handoff(&system);
     assert!(system.tdo_dram()[0x1_0000..0x4_0000] == untouched, "{case}");
     system
 }
@@ -1153,11 +1255,9 @@ fn disc_boot_mid_read_tray_open_exits_cleanly_without_hanging() {
         "expected active OS read with sector 0 in scratch"
     );
     tray_sys.tdo_schedule_tray_open(edge + 1000);
-    run_to(&mut tray_sys, edge + tps / 20);
+    run_to(&mut tray_sys, edge + tps / 8);
     let tray_regs = tray_sys.tdo_registers();
-    let park = rom_address(PARK);
-    assert!((park..=park + 8).contains(&tray_regs.r[15]));
-    assert_eq!(tray_regs.r[0], BOOT_NO_DISC);
+    assert_status_screen(&tray_sys, BOOT_NO_DISC);
     assert_eq!(tray_regs.r[13], 0x0000_0B34);
     assert_eq!(tray_regs.cpsr & 0xDF, 0xD3);
     assert_eq!(tray_sys.tdo_drive().peek_motion(), DriveMotion::Open);
@@ -1198,11 +1298,9 @@ fn disc_boot_mid_command_tray_open_recovers_from_cliot_abort() {
         "expected to observe mid-command transmission"
     );
     sys.tdo_open_tray();
-    run_to(&mut sys, edge + tps / 20);
+    run_to(&mut sys, edge + tps / 8);
     let regs = sys.tdo_registers();
-    let park = rom_address(PARK);
-    assert!((park..=park + 8).contains(&regs.r[15]));
-    assert_eq!(regs.r[0], BOOT_NO_DISC);
+    assert_status_screen(&sys, BOOT_NO_DISC);
     assert_eq!(regs.r[13], 0x0000_0B34);
     assert_eq!(regs.cpsr & 0xDF, 0xD3);
     // DIPIR1 bit 15 latched on unit 0 proves the blocked WR_COM actually hit
@@ -1240,9 +1338,7 @@ fn disc_boot_tray_open_during_placement_aborts_kernel_entry() {
     sys.tdo_open_tray();
     run_to(&mut sys, edge + tps / 2);
     let regs = sys.tdo_registers();
-    let park = rom_address(PARK);
-    assert!((park..=park + 8).contains(&regs.r[15]));
-    assert_eq!(regs.r[0], BOOT_NO_DISC);
+    assert_status_screen(&sys, BOOT_NO_DISC);
     assert_eq!(regs.r[13], 0x0000_0B34);
     assert_eq!(regs.cpsr & 0xDF, 0xD3);
     assert_eq!(sys.tdo_peek_word(0x28), 0);
@@ -1282,9 +1378,7 @@ fn disc_boot_stalled_drive_exits_via_poll_timeout() {
     // under reset SLTIME = 0.
     run_to(&mut sys, edge + 2 * tps);
     let regs = sys.tdo_registers();
-    let park = rom_address(PARK);
-    assert!((park..=park + 8).contains(&regs.r[15]));
-    assert_eq!(regs.r[0], BOOT_NO_DISC);
+    assert_status_screen(&sys, BOOT_NO_DISC);
     assert_eq!(regs.r[13], 0x0000_0B34);
     assert_eq!(sys.tdo_peek_word(0x10), 0);
 }
@@ -1362,12 +1456,9 @@ fn disc_boot_rejects_open_tray_and_non_3do_discs() {
     );
     let mut open_sys = power_on_with_disc(valid);
     open_sys.tdo_open_tray();
-    let budget = open_sys.tdo_timebase().ticks_per_second() / 20;
+    let budget = open_sys.tdo_timebase().ticks_per_second() / 8;
     run_to(&mut open_sys, budget);
-    let open_regs = open_sys.tdo_registers();
-    let park = rom_address(PARK);
-    assert!((park..=park + 8).contains(&open_regs.r[15]));
-    assert_eq!(open_regs.r[0], BOOT_NO_DISC);
+    assert_status_screen(&open_sys, BOOT_NO_DISC);
 
     // Single audio track.
     let audio_blocks = [[0u8; 2048]; 4];
@@ -1450,7 +1541,7 @@ fn disc_boot_rejects_malformed_labels_tables_and_components() {
     no_os[1][1] = 0x14;
     assert_disc_rejected(
         single_track_disc(&no_os, true),
-        BOOT_MISSING_COMP,
+        BOOT_MISSING_OS,
         "missing 0x07",
     );
 
@@ -1458,7 +1549,7 @@ fn disc_boot_rejects_malformed_labels_tables_and_components() {
     no_helper[1][32 + 1] = 0x14;
     assert_disc_rejected(
         single_track_disc(&no_helper, true),
-        BOOT_MISSING_COMP,
+        BOOT_MISSING_HELPER,
         "missing helper",
     );
 

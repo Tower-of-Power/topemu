@@ -27,13 +27,13 @@ class `OpenFirmware`.
 | Low words `0x28`, `0x2C`, `0x30`, `0x38` | §5.4 | Done |
 | Kernel entry, boot form by kernel version | §5.1 to §5.3 | The loader calls `enter_kernel` after placement |
 | Loader, including the module search checks | §4.1 to §4.4, §4.7 | `load_system` is entered by `boot_disc` after component reads, and unit tests also enter it directly |
-| Drive start, disc checks, label search, boot record table and component reads | §3, §4.1, §5.3, §8.2 | Done (`boot_disc`). Polls unit 0 over XBUS, clears cold media-access via DIPIR, validates single-track Mode 1 OperaFS discs, loads `0x07`/`0x10` (or `0x0F`-only for kernel `0.0`) and `0x17` permissions, and enters `load_system`. On missing or rejected media it returns a `BOOT_*` code in `R0` and parks. **Owed:** original refusal/status screens |
+| Drive start, disc checks, label search, boot record table and component reads | §3, §4.1, §5.3, §8.2 | Done (`boot_disc`). Polls unit 0 over XBUS, clears cold media-access via DIPIR, validates single-track Mode 1 OperaFS discs, loads `0x07`/`0x10` (or `0x0F`-only for kernel `0.0`) and `0x17` permissions, and enters `load_system`. |
+| Cold refusal screens | §3.4, §8.3 | Done. The ARM draws the reason in the message buffer and waits for reset. |
 | Warm DIPIR | §7 | Entry and return only. Every request answers 1. **Owed** (cut T6): latch decode, digest of the booted disc, hard reset |
 
-Until refusal screens and warm DIPIR media-change handling are complete, the ROM is selectable only by an explicit call of
+The ROM is selectable only by an explicit call of
 `TdoFirmware::topemu_open_rom()`. No launch path picks it when vendor
-firmware is missing, because it would replace a clear "firmware missing"
-message with a black screen.
+firmware is missing.
 
 ## Boot form table
 
@@ -87,19 +87,30 @@ handler at `0x10` (cleared on exit and before `load_system`) so even a
 mid-command `CLIOT` abort from a tray change recovers cleanly without
 hanging.
 
-When no bootable disc is present or validation fails, `boot_disc` clears
-`res_label` and `res_boot_data + 8`, returns a reason code in `R0`, and
-cold boot parks:
+## Cold refusal screens
 
-| `R0` | Constant | Condition |
-| --- | --- | --- |
-| `1` | `BOOT_NO_DISC` | Door open, no disc, or drive command error |
-| `2` | `BOOT_NOT_3DO_DISC` | Non-zero disc type, multi-track, audio track 1, or multisession |
-| `3` | `BOOT_BAD_LABEL` | All label candidates unreadable, or first readable block invalid |
-| `4` | `BOOT_BAD_TABLE` | Boot record table unreadable, missing terminator before `1,952`, or `< 2` records |
-| `5` | `BOOT_MISSING_COMP` | Missing `0x07`, or neither `0x10` nor `0x0F` |
-| `6` | `BOOT_BAD_COMP` | Component offset/size out of range, exceeds scratch DRAM, or read error |
-| `7` | `BOOT_LOAD_FAILED` | `load_system` rejected component structure, placement, or module names |
+When no bootable disc is present or validation fails, `boot_disc` clears
+`res_label` and `res_boot_data + 8` and returns a reason in `R0`. For code 5
+it also returns the OS-present bit in `R1` so the screen names the first
+missing component.
+
+| `R0` | Constant | Condition | Message |
+| --- | --- | --- | --- |
+| `1` | `BOOT_NO_DISC` | Door open, no disc, media change or drive command error | INSERT A 3DO DISC |
+| `2` | `BOOT_NOT_3DO_DISC` | Non-zero disc type, multi-track, audio track 1, or multisession | NOT A 3DO DISC |
+| `3` | `BOOT_BAD_LABEL` | All label candidates unreadable, or first readable block invalid | VOLUME LABEL ERROR |
+| `4` | `BOOT_BAD_TABLE` | Boot record table unreadable, missing terminator before byte 1,952, or fewer than two records | BOOT TABLE ERROR |
+| `5` | `BOOT_MISSING_COMP` | Missing `0x07` | MISSING DISC OS |
+| `5` | `BOOT_MISSING_COMP` | OS present but neither `0x10` nor `0x0F` | MISSING HELPER CODE |
+| `6` | `BOOT_BAD_COMP` | Component offset/size out of range, exceeds scratch DRAM, or read error | COMPONENT ERROR |
+| `7` | `BOOT_LOAD_FAILED` | `load_system` rejected component structure, placement, or module names | SYSTEM LOAD FAILED |
+
+`show_status` uses the ROM's own 5 × 7 lettering for the TopEmu title,
+message and reset prompt. It writes pairs of identical RGB555 pixels to
+the cleared buffer (MADAM note 1), then enables just the CLUT and video
+DMA gates in `MCTL`. The ROM parks with `R0` intact. Changing media at
+this screen requires a reset to retry. A successful boot skips the renderer
+and hands the kernel the blank buffer with the gates still off.
 
 ## Loader
 
@@ -147,7 +158,7 @@ The transfer format and timing come from the in-tree hardware specifications
 (`official` for the register and command formats, model timing for the
 forced transfer).
 
-- [MADAM](../../crates/top-madam/src/lib.rs) register map and notes 14–16
+- [MADAM](../../crates/top-madam/src/lib.rs) register map and notes 1, 14–16
 - [CLIO](../../crates/top-clio/src/lib.rs) note 11
 
 ## Resident part
@@ -181,5 +192,7 @@ across two fields, end-to-end unpatched boot from synthetic OperaFS discs
 (relocatable v24 with `0x17` permissions, v23, fixed v20, `0x0F`-only kernel
 `0.0`, §3.1 read-error fallback vs readable-garbage rejection, stopped-spindle
 spin-up, and all `BOOT_*` refusal codes), and direct loader checks on
-synthetic components. Update the pinned offsets of `park` and `load_system`
-if they move.
+synthetic components. Each refusal checks the full message buffer. The
+insert-disc test also checks the colours and lit rows on both fields.
+Update the pinned addresses of `refusal`, `show_status`, `park`, `glyphs`
+and `load_system` if they move.
