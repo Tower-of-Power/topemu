@@ -171,8 +171,8 @@ distinct.
 1. **Declare.** Use root `DevicePath` ports 0 and 1 for the pads,
    2 for the reader, with empty socket tails. Declare `SaveOwner::Unit`,
    `SaveSize::Fixed(120)` and `SaveForm::Raw`, no clock part and no
-   automatic card. Map ten buttons and two
-   absolute axes per pad through `DeviceControls` and `Device` inputs.
+   automatic card. Map ten buttons and two absolute axes per pad
+   through `DeviceControls` and `Device` inputs.
    Keep the guest serial sample latches separate from host input levels.
 2. **Place and remove.** Validate the path, unit, image, size, ownership
    and protection before admission. Import locally, shelve the bytes,
@@ -197,14 +197,23 @@ distinct.
    speculative execution must never publish speculative data.
 5. **Record.** The current movie driver refuses `InsertUnit` while
    recording. Keep that refusal until ADR-0070 step 13 under #3287.
-   Then bind initial
-   `unit@<path>` tags and durable images and replay admitted events in
+   Then bind initial `unit@<path>` tags and durable images and replay admitted events in
    order. ADR-0070 M4 permits removing and reinserting the initial unit,
    using its shelved state. A seek while it is out starts at the last
    anchor with the unit in. Refuse an unseen starting image. Recording
    a character-to-modifier swap needs a shared movie decision for
    predeclared external images and seek reconstruction. No private file
    references or embedded card data. Live swaps can ship independently.
+
+**Imported cards only.** At the surveyed base,
+`crates/top-runtime/src/save_units.rs:53–86` requires a fixed size and
+`FirstImage::Fill`. The driver can fall back to those fill bytes when
+it has no image. A uniform fill cannot stand in for a provisioned tag.
+HS02 must agree with #3287 on how to express an import requirement in
+`SaveDecl::first` and the shared unit picker. Keep the socket empty
+until an import succeeds. Refuse a missing or invalid unit before
+insertion. If this requires a new shared contract, land it before
+HS19. Synthetic units remain available to the session tests.
 
 The following source locations are at the surveyed base.
 
@@ -221,17 +230,26 @@ The following source locations are at the surveyed base.
 
 Each ticket includes deterministic positive, negative and restore cases
 where applicable. Put device specifications in `//!` headers with
-numbered behaviour, confidence, ledger links and pinned file/line or
-manual/page references. Follow [CLEAN-ROOM](../../process/CLEAN-ROOM.md).
+numbered behaviour, ledger links and pinned file/line or manual/page
+references. Use the [clean-room](../../process/CLEAN-ROOM.md) confidence
+levels `official`, `hw-measured`, `consensus`, `single-source` and
+`unknown` in device specs. Omit unknown fields from ADR-0077 facts.
 All ordinary CI fixtures are authored source or synthetic data.
 
 ### M0 — Evidence and contracts
 
 | Key | Needs | Deliverable and completion test |
 |---|---|---|
-| HS01 | — | Recheck pins and licences, propose the reference order in [README §8](README.md#8-references), obtain review and reserve a ledger range. File separate Q1–Q10 questions with resolving tests under the [ledger rules](../../unknowns/README.md). Never regenerate the index. |
-| HS02 | HS01 | Obtain a family ADR and #3063 allocation. Freeze family key, board, v1 grid, tie rules, source and resource paths, profile, RAM fill, firmware roles and no-disc identity. Show worked edge, state and media examples and settle shared gaps in §2 with the guardian. |
+| HS01 | — | Recheck pins and licences, propose the reference order in [README §8](README.md#8-references), obtain review and reserve a ledger range. Update `tools/similarity_references.toml` in the same future PR as any approved baseline table change. File separate Q1–Q10 questions with resolving tests under the [ledger rules](../../unknowns/README.md). Never regenerate the index. |
+| HS02 | HS01 | Obtain a family ADR and #3063 allocation. Freeze family key, board, v1 grid, tie rules, source and resource paths, profile, RAM fill, firmware roles, no-disc identity and the import policy in §4. Decide the digital video output rule below. Show worked edge, state and media examples and settle shared gaps in §2 with the guardian. |
 | HS03 | HS02 | Add the agreed timebase and identity foundations. Test all nominal ratios in §3, overflow, interrupted clock changes and unchanged decoding of existing domains. Add authored diagnostic source and trace fields including confidence and oracle revision. |
+
+Under ADR-0063 §6, bind the video `SourceId` to the digital output.
+For a 24-bit output use `PixelLayout::Rgb888` across modes and specify
+RGB555/565 widening, YUV conversion, fade order, rounding and blanking.
+If Q6 establishes native 16-bit output, use a sample-only tag with its
+own decoder instead. Test the chosen mapping on component ramps and
+blank intervals before freezing the first field digest.
 
 **Exit.** An independent reviewer can predict the two events at the
 worked cut and distinguish a provisional peripheral result from a
@@ -258,39 +276,39 @@ partitions. Resolve the asymmetric decode and disclose timing gaps.
 | HS09 | HS08 | Add tile, bitmap, sprite and blending paths, per-line effects, compression and palette traffic. Compare pixels and memory requests for equal depths, flips, transparency, the last sprite and overlapping DMA. |
 | HS10 | HS07 | Add SPU channels, FIFO and audio DMA. Use impulse, ramp, loop, stop/restart and predictor vectors. Verify half/wrap IRQ, stereo order, saturation and resampling across an arbitrary cut. |
 | HS11 | HS07 | Add the servo interface and CD DMA with #3363 mechanics. Independently test programmed frame size, extra bytes, ring wrap, Q and data synchronization, count IRQ, read-to-clear, lid during seek, CD-DA and read errors. Test the synthetic ISO root via firmware. |
-| HS12 | HS09, HS10, HS11 | Assemble `top-machine-hyperscan` through `top-systems` with resource table, `Stateful`, initial schemas and identities from §3. Publish one canonical field per TV field with parity, `PixelLayout::Rgb888` and 48 kHz stereo. Round-trip a partial raster, live DMA and partial CPU cycle. |
+| HS12 | HS09, HS10, HS11 | Assemble `top-machine-hyperscan` through `top-systems` with resource table, `Stateful`, initial schemas and identities from §3. Publish one canonical field per TV field with parity, the HS02 layout and 48 kHz stereo. Round-trip a partial raster, live DMA and partial CPU cycle. |
 | HS13 | HS12 | Boot empty and with an authored disc. Compare prompt, TOC, program entry, first field and first nonzero audio. On a media host trace real firmware initialization and resident services. Report the first different event, including unresolved internal-ROM access. |
 
 **Exit.** CI boots an authored program through the emulated sector
 path. An optional retail firmware result needs independent identification.
 Synthetic success alone earns no claim for Mattel firmware.
 
-### M3 — Pads, scanner and persistent play
+### M3 — Pads, scanner and session
 
 | Key | Needs | Deliverable and completion test |
 |---|---|---|
 | HS14 | HS12 | Connect both serial pads. Verify checksum after interleaved addresses, axis endpoints, button chords, repeat, missing pad and polling with interrupts masked. Restore between bytes. |
 | HS15 | HS12 | Implement reader GPIO and card timing. Check absent tag, request/identify, single and full reads, parity, CRC, erase/write, set-only writes, locks, timeout and removal during every transaction phase. |
-| HS16 | HS14, HS15 | Amend schemas and identity tests. Add a session with pad controls, save declaration, shelf and cut-stamped unit changes per §4. Verify a write to A, lift, place B, reinsert A before disk acknowledgement, then restart. Reject wrong-card states atomically. |
-| HS17 | HS13, HS16 | Integrate the shared movie support as available. Test each current refusal, then same-unit replay, seek, state load and digest comparison after #3287 step 13. Track multi-card movie support separately until the format is approved. |
-| HS18 | HS13, HS16 | Exercise the synthetic program end to end and optional X-Men and IWL flows. Compare idle and two-pad traces, saves before and after a scan and modifier replacement. No player-specific scanner or implicit persistence on pause. |
+| HS16 | HS14, HS15 | Amend schemas and identity tests. Implement `CoreSession` in `top-session` with `DeviceControls`, in-memory `SaveSet`, shelf and cut-stamped unit changes. Write to A, lift, place B, then reinsert A. Check each working image and reject wrong-card states atomically. |
+| HS17 | HS13, HS16 | Exercise the synthetic program through the session and optional X-Men and IWL flows on a media host. Compare idle and two-pad traces, in-memory saves before and after a scan and modifier replacement. No player-specific scanner or implicit persistence on pause. |
 
-**Exit.** A live two-card session preserves both units independently.
-An accepted movie replays deterministically from the prescribed inputs.
-The UI and test report must disclose the exact limits on recorded swaps.
+**Exit.** A two-card session preserves both units independently in
+memory across swaps and restores. Disk persistence and the movie
+driver enter the tests with the runtime in M4.
 
 ### M4 — Launch, debugging and qualification
 
 | Key | Needs | Deliverable and completion test |
 |---|---|---|
-| HS19 | HS18 | Resolve #3401 sets and #3372 identity, register `crates/top-families/src/family/hyperscan.rs` and the content facts. Test missing, conflicting, wrong-region and unknown firmware, no disc, ambiguous ISO and two revisions under renamed paths. Include locale and family snapshots with registration. |
-| HS20 | HS19, HS17 | Provide `FamilyRuntime::starts`, `prepare`, `RuntimeSession` and unit slots in `crates/top-runtime/src/family/hyperscan.rs`. Exercise `Launch::Family` and headless `top-run --family hyperscan`. Start failures name the role through `FirmwareFault::Missing` or structured errors. Test the card shelf, pending writes, pad binding and cancelled removal. |
+| HS18 | HS17 | Resolve #3401 sets and #3372 identity, register `crates/top-families/src/family/hyperscan.rs` and the content facts. Test missing, conflicting, wrong-region and unknown firmware, no disc, ambiguous ISO and two revisions under renamed paths. Include locale and family snapshots with registration. |
+| HS19 | HS18, §4 import contract | Provide `FamilyRuntime::starts`, `prepare`, `RuntimeSession`, `SaveDecl` via `saves()` and unit slots in `crates/top-runtime/src/family/hyperscan.rs`. Exercise `Launch::Family` and headless `top-run --family hyperscan`. Report missing roles through `FirmwareFault::Missing`. Test pad bindings, import refusal, cancelled removal, reinsertion before disk acknowledgement, write failure, retry and cold restart with both units. |
+| HS20 | HS19 | Test the shared movie driver through the runtime. Verify the current insertion refusal, then same-unit replay, seek, state load and digest comparison when ADR-0070 step 13 lands. Disclose recorded swap limits in the UI and test report. Keep multi-card recording behind the shared format decision in §4. |
 | HS21 | HS16 | Register `crates/top-host-api/src/debug/family/hyperscan.rs` and session accessors. Display raw and decoded PC, cache, IRQ, bus grants, timing, scan position, CD cursor, voice and reader phases. Verify a status inspection has no acknowledge side effect. Keep commands off `Probe` and `WorkspaceCommand`. |
 | HS22 | HS12 | Resolve Q6/Q7 image paths. Implement the applicable JPEG/MPEG engine modes using authored vectors and register-driven memory transfers. Check dimensions, buffer overlap, malformed input, completion, stalls and resume. Document remaining silicon-only features and any impact before claims. |
 | HS23 | HS20, HS21, HS22 | Run the [software matrix](README.md#6-software-census) per independently identified edition, plus synthetic regression, state, movie, rewind and `top-bench` workloads. Report measured Exact speed and memory pressure, and one result per milestone and edition. |
 | HS24 | HS23, optional | If measured performance warrants it, propose #3103/#3122 cached interpretation first. Stop at deadlines, IRQ, fault, watchpoint, MMIO or clock change. Invalidate by guest-visible instruction changes including DMA, aliases, maintenance and restore. Compare against Exact before considering a shared recompiler backend. |
 
-For HS19–20 follow [ADR-0064](../../adr/0064-family-declaration.md).
+For HS18–19 follow [ADR-0064](../../adr/0064-family-declaration.md).
 Use the collected family files, including `apps/top-app/src/family/hyperscan.rs`
 only for family-specific surfaces. Keep strings in
 `locales/<lang>/hyperscan.ftl`, sync and lint translations, and cover
@@ -313,9 +331,9 @@ issues, logs and CI artifacts.
 |---|---|---|
 | Q1, Q2 | High. Wrong halfword, stale instruction or wrong boot mirror prevents a meaningful trace. | HS04–07. Compare author-written PC/effect vectors, cache maintenance and alias tests on an identified board. |
 | Q3 | High. An arbitrary instruction cost can make the scanner appear to work while all deadlines drift. | HS03, HS05–07. Measure PLL, IRQ and bus edges under load. Keep the CPU and peripheral timelines independently testable. |
-| Q4, Q10 | High. An incomplete image or wrong revision can masquerade as a CPU bug. | HS13, HS19, HS23. Require independent digests, boot-source evidence and a per-revision result. |
+| Q4, Q10 | High. An incomplete image or wrong revision can masquerade as a CPU bug. | HS13, HS18, HS23. Require independent digests, boot-source evidence and a per-revision result. |
 | Q5 | High. Incorrect seek, ring stride or count can corrupt RAM or hang a loader. | HS11. Compare command, sector, memory and IRQ traces on synthetic and identified discs. |
 | Q6, Q7 | Medium to high. Correct screenshots can hide wrong field order, audio pacing or unmodelled transfers. | HS08–10, HS22. Compare parity, scanline and sample hashes and completion times with test patterns. |
-| Q8 | High. Wrong card identity or removal order can overwrite progress or break replay. | HS15–17. Validate protected bytes and every write boundary, refusal and restore with disposable units. |
-| Q9 | Medium. A working menu can hide incorrect second-player or analogue behaviour. | HS14, HS18. Compare both ports and latency under repeated polling. |
+| Q8 | High. Wrong card identity or removal order can overwrite progress or break replay. | HS15–17, HS19–20. Validate protected bytes and every write boundary, refusal and restore with disposable units. |
+| Q9 | Medium. A working menu can hide incorrect second-player or analogue behaviour. | HS14, HS17. Compare both ports and latency under repeated polling. |
 | #3388, #3103, #3122 | High cost at 108 MHz with a changing 16 MiB working set. | HS23–24. Publish the workloads and measurements before requesting faster profiles. Exact remains available. |
