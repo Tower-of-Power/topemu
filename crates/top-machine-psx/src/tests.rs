@@ -134,6 +134,45 @@ fn the_firmware_must_have_its_size() {
 }
 
 #[test]
+fn retail_models_report_their_gpu_through_the_cpu_ports() {
+    const GP0: u32 = 0x1f80_1810;
+    const GP1: u32 = 0x1f80_1814;
+    let mut program = Program::start();
+    program.store(GP0, 0xe40d_4321);
+    program.store(GP1, 0x1000_0004);
+    program.copy(GP0, 0x8000_0100);
+    // Index 7 on GPU-0 leaves the latched corner alone, even after a
+    // change to the live register. A second read sees the same word.
+    program.store(GP0, 0xe400_0000);
+    program.store(GP1, 0x1000_0007);
+    program.copy(GP0, 0x8000_0104);
+    program.copy(GP0, 0x8000_0108);
+    program.store(GP0, 0xe100_3fff);
+    program.store(GP1, 0x0800_0080);
+    program.copy(GP1, 0x8000_010c);
+    let early = (0x0005_4321, 0x0005_4321, 0x07ff);
+    let later = (0x000d_4321, 2, 0xe7ff);
+    let late_pal = ConsoleProfile::new(Model::Pu8Late, ConsoleRegion::Europe);
+    for (profile, (corner, version, status)) in [
+        (ConsoleProfile::for_model(1000).unwrap(), early),
+        (ConsoleProfile::for_model(1002).unwrap(), early),
+        (late_pal, later),
+        (ConsoleProfile::for_model(5501).unwrap(), later),
+        (ConsoleProfile::for_model(102).unwrap(), later),
+    ] {
+        let mut machine =
+            Machine::new(profile, program.clone().image(), DiscSet::default()).unwrap();
+        for _ in &program.0 {
+            machine.step().unwrap();
+        }
+        assert_eq!(ram_word(&machine, 0x100), corner);
+        assert_eq!(ram_word(&machine, 0x104), version);
+        assert_eq!(ram_word(&machine, 0x108), version);
+        assert_eq!(ram_word(&machine, 0x10c) & 0xffff, status);
+    }
+}
+
+#[test]
 fn a_program_writes_ram_and_sees_its_mirrors() {
     let mut program = Program::start();
     program.store(0x8000_1000, 0x1234_5678);
@@ -382,6 +421,32 @@ fn a_list_waits_for_drawing_before_fetching_a_rewritten_link() {
     assert_eq!(board.video_memory.get(0), 0x03e0);
     // The last word has arrived but its dot still occupies the GPU.
     assert_eq!(board.gpu.wait(), Some(10));
+}
+
+#[test]
+fn a_full_gpu_fifo_loses_dma_words_only_on_the_early_board() {
+    // The quad occupies the chip for the entire tail of the same list
+    // node. Eight two-word dots fit before the ninth needs a free slot.
+    let tail: Vec<_> = (0..9).flat_map(|x| [0x6800_ff00, x]).collect();
+    let program = screen_list(&tail, LIST_END);
+    for (model, ninth) in [(Model::Pu8Early, 0x001f), (Model::Pu8Late, 0x03e0)] {
+        let (mut machine, length) = program
+            .clone()
+            .build_for(model, ConsoleRegion::NorthAmerica);
+        for _ in 0..length {
+            machine.step().unwrap();
+        }
+        // Allow the quad and all nine dots to finish.
+        machine.run(u64::from(QUAD_CLOCKS) + 200).unwrap();
+        let board = machine.board();
+        assert!(!board.dma.channel(top_psx::Device::Gpu).busy());
+        assert_eq!(board.gpu().queued(), 0);
+        for x in 0..8 {
+            assert_eq!(board.video_memory().get(x), 0x03e0);
+        }
+        assert_eq!(board.video_memory().get(8), ninth);
+        assert_eq!(board.video_memory().get(9), 0x001f);
+    }
 }
 
 #[test]

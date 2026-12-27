@@ -26,7 +26,7 @@ pub(crate) struct Canvas<'a> {
     first: (i32, i32),
     last: (i32, i32),
     skip: Option<u32>,
-    cache: &'a mut Cache,
+    cache: Option<&'a mut Cache>,
     /// Half clocks for spans and memory reads, excluding setup.
     pub(crate) work: u32,
 }
@@ -42,10 +42,13 @@ impl<'a> Canvas<'a> {
     ) -> Self {
         let (left, top) = environment.first_corner();
         let (right, bottom) = environment.last_corner();
-        let work = paint
-            .texture
-            .as_ref()
-            .map_or(0, |texture| cache.select(memory, texture));
+        let (cache, work) = match &paint.texture {
+            Some(texture) if texture.mapped() => {
+                let work = cache.select(memory, texture);
+                (Some(cache), work)
+            }
+            _ => (None, 0),
+        };
         Self {
             memory,
             environment,
@@ -109,8 +112,12 @@ impl<'a> Canvas<'a> {
         let (mut value, mixes) = match &self.paint.texture {
             None => (pack(colour.map(|part| cut(i32::from(part) + dither))), true),
             Some(texture) => {
+                // An unwired bank does not even supply a palette index.
+                let Some(cache) = &mut self.cache else {
+                    return;
+                };
                 let (u, v) = self.environment.window(u, v);
-                let (texel, cost) = self.cache.sample(self.memory, texture, u, v);
+                let (texel, cost) = cache.sample(self.memory, texture, u, v);
                 self.work += cost;
                 if texel == 0 {
                     return;

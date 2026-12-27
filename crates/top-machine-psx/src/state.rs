@@ -79,6 +79,7 @@ impl Parameters {
         hash.update(MACHINE_TAG);
         hash.update(WIRING);
         hash.update(model(&profile));
+        hash.update([generation(&profile) as u8]);
         hash.update(tables.to_be_bytes());
         hash.update(timebase(&profile).ticks_per_second().to_be_bytes());
         hash.update([POWER.profile as u8]);
@@ -135,6 +136,10 @@ impl Parameters {
                 IdentityField {
                     name: "model",
                     bytes: &model(&self.profile),
+                },
+                IdentityField {
+                    name: "GPU revision",
+                    bytes: &[generation(&self.profile) as u8],
                 },
                 IdentityField {
                     name: "Exact table",
@@ -316,7 +321,7 @@ macro_rules! instances {
         $visit!(cpu, top_r3000::Snapshot, [1, 0, 0, 0], *b"PXCP", 1_u16);
         $visit!(geometry, top_gte::Snapshot, [1, 1, 0, 0], *b"PXGT", 1_u16);
         $visit!(mdec, top_mdec::Snapshot, [1, 2, 0, 0], *b"PXMD", 1_u16);
-        $visit!(gpu, top_psx_gpu::State, [2, 0, 0, 0], *b"PXGP", 2_u16);
+        $visit!(gpu, top_psx_gpu::State, [2, 0, 0, 0], *b"PXGP", 3_u16);
         $visit!(spu, top_psx_spu::State, [3, 0, 0, 0], *b"PXSP", 1_u16);
         $visit!(disc, DiscScalars, [4, 0, 0, 0], *b"PXCD", 3_u16);
         $visit!(drive, DriveScalars, [4, 1, 0, 0], *b"PXDR", 2_u16);

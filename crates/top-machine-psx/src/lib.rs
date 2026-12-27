@@ -113,6 +113,11 @@
 //! 20. **Power switch.** A console that is switched off and on begins at tick
 //!     zero with empty memories. What is plugged in stays with its contents,
 //!     the lid and the disc stay as they are, and held buttons stay held.
+//! 21. **GPU revision.** The console profile selects GPU-0 for PU-7 and
+//!     early PU-8, GPU-2 for later boards (GPU reference 7). The profile's
+//!     explicit GPU selection also applies on reset and power cycle. Both
+//!     the launch identity and the graphics chunk bind that revision so a
+//!     state cannot change which chip executes an unfinished command.
 //!
 //! Debugger events and stops: [`debug`].
 //!
@@ -172,11 +177,11 @@ pub use state::{OTHER_CARD, Parameters, Scalars};
 pub use top_disc::{DiscSet, LidAction, LidError};
 pub use top_gte::Gte;
 pub use top_psx::{
-    Board as MainBoard, ConsoleProfile, ConsoleRegion, card::CARD_LEN, card_files, firmware,
-    irq::Source as InterruptSource, pad::button,
+    Board as MainBoard, ConsoleProfile, ConsoleRegion, GpuGeneration, card::CARD_LEN, card_files,
+    firmware, irq::Source as InterruptSource, pad::button,
 };
 
 /// Machine tag in saved states (ADR-0053 §3).
 pub const MACHINE_TAG: [u8; 4] = *b"PSX1";
-/// Epoch 2 times GPU drawing and channel 2 writes (ADR-0003 §6.3, note 9).
-pub const BEHAVIOUR_EPOCH: u16 = 2;
+/// Epoch 3 distinguishes GPU revisions and their video memory addressing (note 21).
+pub const BEHAVIOUR_EPOCH: u16 = 3;

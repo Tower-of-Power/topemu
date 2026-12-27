@@ -9,15 +9,35 @@ use crate::raster;
 use crate::setup::Primitive;
 use crate::vram::{self, MaskRule, Transfer, VideoMemory};
 use crate::{PACKET_WORDS, QUEUE_WORDS};
-use top_state::{StateError, pod_struct};
+use top_state::{StateError, pod_enum, pod_struct};
 
-/// The two generations of the chip.
+/// Retail revisions. The saved tag identifies the silicon. GPU-0 leaves
+/// the read latch unchanged on a version query (note 10).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
 pub enum Generation {
-    /// The 160-pin chip with dual-port video memory.
-    Early,
-    /// The 208-pin chip.
-    Later,
+    /// GPU-0, the 160-pin chip with dual-port video memory.
+    Early = 0,
+    /// GPU-2, the 208-pin retail chip.
+    Later = 2,
+}
+
+pod_enum!(Generation: u8 { Early = 0, Later = 2 });
+
+impl Generation {
+    const fn draw_mask(self) -> u32 {
+        match self {
+            Self::Early => 0x07ff,
+            Self::Later => 0x3fff,
+        }
+    }
+
+    const fn corner_mask(self) -> u32 {
+        match self {
+            Self::Early => 0x0007_ffff,
+            Self::Later => 0x000f_ffff,
+        }
+    }
 }
 
 /// The registers of commands `e1` to `e6`, without the command byte.
@@ -220,7 +240,7 @@ pub enum Step {
     Draw(Packet),
 }
 
-/// Every stored register of the chip.
+/// The stored registers and the revision they belong to.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct State {
     environment: Environment,
@@ -242,6 +262,7 @@ pub struct State {
     /// Half system clocks still owed by the command in execution.
     work: u32,
     cache: Cache,
+    generation: Generation,
 }
 
 // Two triangles of at most 1023 x 511 each, six units per pixel even
@@ -255,6 +276,7 @@ pod_struct!(State {
     9 => upload: Transfer, 10 => download: Transfer, 11 => latch: u32,
     12 => request: bool, 14 => odd_field: bool, 15 => odd_line: bool,
     16 => work: u32 => 0 .. WORK_LIMIT, 17 => cache: Cache,
+    18 => generation: Generation,
 });
 
 impl State {
@@ -275,6 +297,7 @@ impl State {
         odd_line: false,
         work: 0,
         cache: Cache::COLD,
+        generation: Generation::Later,
     };
 }
 
@@ -287,7 +310,6 @@ impl Default for State {
 /// The graphics chip.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Gpu {
-    generation: Generation,
     s: State,
 }
 
@@ -296,13 +318,14 @@ impl Gpu {
     #[must_use]
     pub const fn new(generation: Generation) -> Self {
         Self {
-            generation,
-            s: State::RESET,
+            s: State {
+                generation,
+                ..State::RESET
+            },
         }
     }
 
-    /// The stored registers. The generation is part of the machine's
-    /// configuration, not of the state.
+    /// The stored registers tagged with the configured revision.
     #[must_use]
     pub const fn state(&self) -> &State {
         &self.s
@@ -311,10 +334,16 @@ impl Gpu {
     /// Replaces the stored registers.
     ///
     /// # Errors
-    /// Returns `InvalidScalar` if a counter is outside its range. The live
-    /// chip is untouched then.
+    /// Returns `InvalidScalar` for another revision, unsupported register
+    /// bits or invalid counters and cache tags. The live chip is untouched.
     pub fn restore(&mut self, state: &State) -> Result<(), StateError> {
-        if usize::from(state.queue_head) >= QUEUE_WORDS
+        let generation = self.generation();
+        let env = &state.environment;
+        if state.generation != generation
+            || env.draw_mode & !generation.draw_mask() != 0
+            || (env.area_first | env.area_last) & !generation.corner_mask() != 0
+            || (state.display.large_memory && generation == Generation::Early)
+            || usize::from(state.queue_head) >= QUEUE_WORDS
             || usize::from(state.queue_count) > QUEUE_WORDS
             || usize::from(state.packet.length) > PACKET_WORDS
             || state.display.dma > 3
@@ -330,7 +359,7 @@ impl Gpu {
     /// The generation of the chip.
     #[must_use]
     pub const fn generation(&self) -> Generation {
-        self.generation
+        self.s.generation
     }
 
     /// The drawing environment.
@@ -401,7 +430,7 @@ impl Gpu {
             // Note 1.
             match command {
                 0x00 | 0x04..=0x1e | 0xe0 | 0xe7..=0xff => return true,
-                0x03 if self.generation == Generation::Early => return true,
+                0x03 if self.s.generation == Generation::Early => return true,
                 0xe3..=0xe5 => {
                     self.set_environment(word);
                     return true;
@@ -459,10 +488,21 @@ impl Gpu {
         self.execute(command, memory)
     }
 
-    /// Decodes a drawing command under the present environment.
+    /// Decodes a drawing command with the current video memory addressing
+    /// (note 18). The page register itself retains its high bit on GPU-2.
     #[must_use]
     pub fn primitive(&self, packet: &Packet) -> Primitive {
-        Primitive::new(packet, &self.s.environment)
+        let mut primitive = Primitive::new(packet, &self.s.environment);
+        if let Some(texture) = &mut primitive.paint.texture {
+            let rows = if self.s.display.large_memory {
+                0x3ff
+            } else {
+                0x1ff
+            };
+            texture.page.1 &= rows;
+            texture.palette.1 &= rows;
+        }
+        primitive
     }
 
     /// Parity of the rows reserved for display (note 22).
@@ -478,7 +518,7 @@ impl Gpu {
         let mut canvas = Canvas::new(
             memory,
             &self.s.environment,
-            self.generation,
+            self.s.generation,
             primitive.paint,
             self.skipped_parity(),
             &mut self.s.cache,
@@ -522,8 +562,14 @@ impl Gpu {
                 match command {
                     0x01 => self.s.cache = Cache::COLD,
                     0x02 => {
-                        self.s.work +=
-                            vram::fill(memory, first, second, third, self.skipped_parity());
+                        self.s.work += vram::fill(
+                            memory,
+                            first,
+                            second,
+                            third,
+                            self.skipped_parity(),
+                            self.s.generation,
+                        );
                     }
                     0x1f => self.s.request = true,
                     _ => self.set_environment(first),
@@ -535,11 +581,10 @@ impl Gpu {
 
     /// Commands `e1` to `e6`; every other command is ignored.
     fn set_environment(&mut self, word: u32) {
-        let later = matches!(self.generation, Generation::Later);
-        let corner = if later { 0x000f_ffff } else { 0x0007_ffff };
+        let corner = self.s.generation.corner_mask();
         let environment = &mut self.s.environment;
         match word >> 24 {
-            0xe1 => self.set_mode(word & if later { 0x3fff } else { 0x07ff }),
+            0xe1 => self.set_mode(word & self.s.generation.draw_mask()),
             0xe2 => environment.texture_window = word & 0x000f_ffff,
             0xe3 => environment.area_first = word & corner,
             0xe4 => environment.area_last = word & corner,
@@ -561,10 +606,7 @@ impl Gpu {
     fn set_texture_page(&mut self, command: u8) {
         let shaded = (command >> 4 & 1) as usize;
         let page = self.s.packet.words[4 + shaded] >> 16;
-        let bits = match self.generation {
-            Generation::Early => 0x01ff,
-            Generation::Later => 0x09ff,
-        };
+        let bits = 0x09ff & self.s.generation.draw_mask();
         self.set_mode((self.s.environment.draw_mode & !bits) | (page & bits));
     }
 
@@ -601,7 +643,7 @@ impl Gpu {
             0x06 => display.horizontal = word & 0x00ff_ffff,
             0x07 => display.vertical = word & 0x000f_ffff,
             0x08 => display.mode = word as u8,
-            0x09 if self.generation == Generation::Later => display.large_memory = word & 1 != 0,
+            0x09 if self.s.generation == Generation::Later => display.large_memory = word & 1 != 0,
             0x10..=0x1f => self.latch_register(word),
             _ => {}
         }
@@ -622,12 +664,12 @@ impl Gpu {
 
     /// Latches a register for port 0 reads (note 10).
     const fn latch_register(&mut self, word: u32) {
-        let index = match self.generation {
+        let index = match self.s.generation {
             Generation::Early => word & 7,
             Generation::Later => word & 0xf,
         };
         let environment = &self.s.environment;
-        self.s.latch = match (index, self.generation) {
+        self.s.latch = match (index, self.s.generation) {
             (2, _) => environment.texture_window,
             (3, _) => environment.area_first,
             (4, _) => environment.area_last,
@@ -670,7 +712,7 @@ impl Gpu {
     /// 3 PAL; 4 24-bit pixels; 5 interlace; 6 width 368; 7 mirror.
     #[must_use]
     pub fn read_status(&self) -> u32 {
-        let later = self.generation == Generation::Later;
+        let later = self.s.generation == Generation::Later;
         let environment = &self.s.environment;
         let mode = u32::from(self.s.display.mode);
         let field = if mode & 0x20 == 0 {

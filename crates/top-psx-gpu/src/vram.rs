@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Video memory, the fill and the copies (crate header, notes 5 to 8).
 
+use crate::Generation;
 use top_state::{MemBlock, MemClass, MemId, pod_struct};
 
 /// Pixels of one line of video memory.
@@ -92,9 +93,15 @@ pub(crate) fn fill(
     corner: u32,
     size: u32,
     skip: Option<u32>,
+    generation: Generation,
 ) -> u32 {
     let value = colour15(colour);
     let left = corner & 0x3f0;
+    let even_offset = if generation == Generation::Early && corner & 0xf == 0xf {
+        16
+    } else {
+        0
+    };
     let top = corner >> 16 & 0x1ff;
     let width = ((size & 0x3ff) + 0xf) & !0xf;
     let height = size >> 16 & 0x1ff;
@@ -104,8 +111,9 @@ pub(crate) fn fill(
             continue;
         }
         work += 9 + width / 8;
-        for x in left..left + width {
-            memory.set(index(x, y), value);
+        for x in (left..left + width).step_by(2) {
+            memory.set(index(x + even_offset, y), value);
+            memory.set(index(x + 1, y), value);
         }
     }
     work

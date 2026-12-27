@@ -441,6 +441,33 @@ fn a_console_without_a_disc_has_a_lid() {
 }
 
 #[test]
+fn a_state_file_cannot_change_the_gpu_in_the_same_console_profile() {
+    use top_core::psx::GpuGeneration;
+
+    let boot = |gpu| {
+        let profile = ConsoleProfile {
+            gpu,
+            ..ConsoleProfile::new(MainBoard::Pu8Early, ConsoleRegion::NorthAmerica)
+        };
+        with(profile, stripes(COLUMNS, NTSC_LINES, 1), DiscSet::default())
+    };
+    let mut early = boot(GpuGeneration::Early);
+    let mut later = boot(GpuGeneration::Later);
+    run(&mut early);
+    let saved = early.save_bytes(StateContext::File).unwrap();
+    let before = later.state_hash().unwrap();
+    assert_eq!(
+        later.load_bytes(StateContext::File, &saved),
+        Err(StateError::Incompatible)
+    );
+    assert_eq!(later.state_hash().unwrap(), before);
+    let mut resumed = boot(GpuGeneration::Early);
+    resumed.load_bytes(StateContext::File, &saved).unwrap();
+    assert_eq!(resumed.state_hash().unwrap(), early.state_hash().unwrap());
+    assert_eq!(run(&mut resumed).0, run(&mut early).0);
+}
+
+#[test]
 fn a_loaded_state_goes_on_as_before() {
     let card = vec![0x5a; CARD_LEN];
     let cards = [None, card.first_chunk().map(|card| ([7; 32], card))];
