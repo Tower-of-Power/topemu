@@ -393,6 +393,7 @@ mod tests {
         }
     }
 
+    // Software cancellation of WU is single-source (MAME), spec note 7.
     #[test]
     fn software_can_cancel_wake_and_hitachi_receiver_disable_also_clears_it() {
         for part in [Mc6801U4, Hd6801V0P] {

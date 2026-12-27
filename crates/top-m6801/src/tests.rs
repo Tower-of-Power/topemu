@@ -157,6 +157,7 @@ fn every_encoding_has_the_documented_duration_and_write_count() {
     }
 }
 
+// Unused RAM control bits reading high are single-source (MAME), spec note 7.
 #[test]
 fn power_on_and_reset_qualify_mode_before_vectoring() {
     for part in PARTS {
