@@ -91,3 +91,56 @@ fn coleco_tables_identities_and_files() {
         )
     );
 }
+
+#[test]
+fn em1_has_a_distinct_identity_and_the_2600_bus_trace() {
+    use super::common::{KINDS, run};
+    use top_systems::{
+        a2600::{A2600, A2600StateExt, Config as Module},
+        coleco::em1::{ExpansionModule1, PATH},
+    };
+
+    // Same cartridge and mid-WSYNC cut as a2600_tables_files_and_probes.
+    let mut rom = vec![0xea; 4096];
+    rom[..9].copy_from_slice(&[0xa9, 0, 0x85, 2, 0xa5, 0x80, 0x4c, 0, 0xf0]);
+    rom[0xffc..0xffe].copy_from_slice(&0xf000_u16.to_le_bytes());
+    let module = Module::default();
+    let mut stock = A2600::power_on(module, rom.clone().into(), INSTANCE).unwrap();
+    let boot = || {
+        let host = Config {
+            expansion: Expansion::Module1,
+            ..Config::default()
+        };
+        ExpansionModule1::power_on(
+            host,
+            Some(vec![0; 8192].into()),
+            module,
+            rom.clone().into(),
+            INSTANCE,
+        )
+        .unwrap()
+        .into_parts()
+    };
+    assert_eq!(PATH, [5, 2, 0, 0]);
+    let ids = KINDS.map(|kind| {
+        let (host, mut unit) = boot();
+        let fingerprint = unit.state().identity_fingerprint();
+        assert_ne!(fingerprint, stock.state().identity_fingerprint());
+        assert_ne!(fingerprint, host.identity().fingerprint);
+        assert_eq!(unit.state().schema_digest(), stock.state().schema_digest());
+        assert_eq!(run(&mut unit, kind, 1), 0xa17a_7549_422e_948c);
+        let mut slot = unit.slot();
+        unit.save(&mut slot).unwrap();
+        assert_eq!(stock.load(&mut slot), Err(top_state::StateError::Identity));
+        let mut tools = unit.a2600_file_tools().unwrap();
+        let mut file = vec![0; tools.size_bound()];
+        let length = unit.a2600_save_file(&mut file, &mut tools).unwrap();
+        let bytes = &file[..length];
+        assert!(stock.a2600_load_file(bytes, &mut tools).is_err());
+        let (_, mut restored) = boot();
+        restored.a2600_load_file(bytes, &mut tools).unwrap();
+        assert_eq!(restored.cut(), unit.cut());
+        (fingerprint, xxh64(0, bytes))
+    });
+    assert_eq!(ids, [ids[0]; 3]);
+}

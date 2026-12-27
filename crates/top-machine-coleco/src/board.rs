@@ -104,6 +104,9 @@ pub enum Expansion {
     #[default]
     None,
     SuperGameModule,
+    /// Selects the external audio and video inputs. Power through
+    /// [`crate::em1::ExpansionModule1`], which supplies the other board.
+    Module1,
 }
 
 /// Cold configuration after profile, firmware and content selection.
@@ -150,8 +153,19 @@ impl Board {
     ///
     /// # Errors
     ///
-    /// Refuses a missing firmware image and one of the wrong size.
+    /// Refuses missing or wrong-sized firmware and a missing external board.
     pub fn new(
+        config: Config,
+        firmware: Option<Arc<[u8]>>,
+        cartridge: Cartridge,
+    ) -> Result<Self, LaunchError> {
+        if config.expansion == Expansion::Module1 {
+            return Err(LaunchError::MissingExpansionUnit);
+        }
+        Self::assemble(config, firmware, cartridge)
+    }
+
+    pub(crate) fn assemble(
         config: Config,
         firmware: Option<Arc<[u8]>>,
         cartridge: Cartridge,
@@ -159,7 +173,7 @@ impl Board {
         let memory = Memory::new(firmware, config.power, RAM)?;
         let vdp = TiVdp::with_block_path(Self::video_config(config.profile), VIDEO_PATH);
         let (module, ay) = match config.expansion {
-            Expansion::None => (None, None),
+            Expansion::None | Expansion::Module1 => (None, None),
             Expansion::SuperGameModule => (
                 Some(SuperGameModule::new(config.power, MODULE_RAM)),
                 Some(AyChip::cold(AyVariant::Ay38910)),

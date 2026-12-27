@@ -259,6 +259,51 @@ pub fn boot_session(
     Ok(open(image, firmware, Hardware::default(), None, instance)?.session)
 }
 
+/// Explicitly select Expansion Module #1 for this power cycle. Resolve
+/// the image in the adapter's socket, without applying Coleco cartridge
+/// heuristics, SGM settings or EEPROM saves. Use the Atari 2600 mixed
+/// input layout for the module's panel and two jacks.
+///
+/// # Errors
+/// Refuses non-cartridge media, an invalid mapper or an unsupported unit.
+pub fn open_em1(
+    image: &[u8],
+    firmware: &SelectedFirmware,
+    extension: Option<&str>,
+    scheme: Option<top_content::a2600::Scheme>,
+    instance: NonZeroU64,
+) -> io::Result<top_session::coleco::Em1Session> {
+    let resolved =
+        top_content::a2600::classify(image, extension, scheme).map_err(io::Error::other)?;
+    resolved.scheme.validate(image).map_err(io::Error::other)?;
+    let facts = resolved.catalogue.map(|row| top_session::A2600Facts {
+        console: row.console,
+        display: row.display,
+        window: row.visible_window,
+        ports: row.ports,
+    });
+    let mut settings = top_session::a2600_settings(resolved.scheme, facts, &|key| {
+        (key == top_session::A2600_STANDARD_KEY).then_some(match firmware.profile.video() {
+            VideoStandard::Ntsc => "ntsc",
+            VideoStandard::Pal => "pal",
+        })
+    });
+    settings.config.eeprom_slot = false;
+    top_session::coleco::Em1Session::boot(
+        Config {
+            profile: firmware.profile,
+            expansion: Expansion::Module1,
+            controllers: ControllerBay::Separate([PortDevice::Empty; 2]),
+            ..Config::default()
+        },
+        Some(Arc::clone(&firmware.bytes)),
+        settings,
+        image.into(),
+        instance,
+    )
+    .map_err(io::Error::other)
+}
+
 /// The running console and any locked save file, until the driver takes it.
 pub struct Console {
     pub session: ColecoSession,
@@ -419,5 +464,7 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod em1_tests;
 #[cfg(test)]
 mod guest_tests;

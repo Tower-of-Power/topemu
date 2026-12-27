@@ -422,26 +422,34 @@ impl A2600Session {
         eeprom: Option<Box<[u8]>>,
         instance: NonZeroU64,
     ) -> Result<Self, PowerOnError> {
-        let initial_eeprom = eeprom
-            .as_deref()
-            .filter(|bytes| bytes.iter().any(|&byte| byte != 0xff))
-            .map(<[u8]>::to_vec);
-        let medium = MediumIdentity {
-            sha256: Sha256::digest(&rom).into(),
-            bytes: rom.len() as u64,
-        };
         let initial = eeprom
             .as_deref()
             .map_or_else(|| vec![0xff; EEPROM_LEN], <[u8]>::to_vec);
         let system = System::a2600_power_on_with_eeprom(settings.config, rom, eeprom, instance)?;
+        Ok(Self::from_cartridge(settings, system, &initial))
+    }
+
+    /// The caller has powered a cartridge board, standalone or in a host.
+    pub(crate) fn from_cartridge(
+        settings: A2600Settings,
+        system: System<A2600>,
+        initial: &[u8],
+    ) -> Self {
+        let medium = system.machine().medium();
         let replay = ReplayMedia {
             role: "cartridge",
-            medium,
+            medium: MediumIdentity {
+                sha256: medium.hash,
+                bytes: medium.len,
+            },
             firmware: None,
             tape_kind: None,
-            initial_eeprom,
+            initial_eeprom: initial
+                .iter()
+                .any(|&byte| byte != 0xff)
+                .then(|| initial.to_vec()),
         };
-        Ok(Self::with_system(settings, system, &initial, replay))
+        Self::with_system(settings, system, initial, replay)
     }
 
     /// Power on a Supercharger console with its cassette and BIOS. The BIOS

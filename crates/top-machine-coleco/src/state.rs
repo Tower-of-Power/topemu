@@ -83,6 +83,7 @@ impl Parameters {
         let expansion = match config.expansion {
             Expansion::None => 0,
             Expansion::SuperGameModule => 1,
+            Expansion::Module1 => 2,
         };
         let kind = cartridge.kind();
         let slot = kind.map_or(0, |kind| 1 + kind as u8);
@@ -120,6 +121,10 @@ impl Parameters {
             tables,
             fingerprint,
         }
+    }
+
+    pub(crate) const fn firmware(&self) -> &Medium {
+        &self.medium[0]
     }
 
     /// A copy that outlives a mutable borrow of the machine.

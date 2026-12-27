@@ -68,7 +68,10 @@ pub struct Scalars {
 }
 
 impl Machine {
-    pub(super) fn medium(&self) -> file::Medium {
+    /// Full cartridge identity (all games of a multicart), or the combined
+    /// tape and loader identity of a Supercharger.
+    #[must_use]
+    pub fn medium(&self) -> file::Medium {
         file::Medium {
             hash: self.medium.hash,
             len: self.medium.len,
@@ -106,9 +109,17 @@ pub(super) const FAST_LOAD_AND_ELF_FAST_IDENTITY: &[u8] =
 pub(super) fn with_identity<T>(
     config: Config,
     medium: file::Medium,
+    host: Option<super::CartridgeHost>,
     f: impl FnOnce(&Identity<'_>) -> T,
 ) -> T {
     let bytes = config_bytes(config);
+    let media = [
+        medium,
+        file::Medium {
+            hash: host.map_or([0; 32], |h| h.firmware_hash),
+            len: host.map_or(0, |h| h.firmware_len),
+        },
+    ];
     let fields = [
         IdentityField {
             name: "composition",
@@ -140,7 +151,7 @@ pub(super) fn with_identity<T>(
             ..PowerOn::default()
         },
         fields: &fields[..used],
-        manifest: &[medium],
+        manifest: &media[..1 + usize::from(host.is_some())],
     })
 }
 

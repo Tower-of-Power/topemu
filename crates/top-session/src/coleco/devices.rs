@@ -73,6 +73,14 @@ pub static HAND: DeviceControls = DeviceControls {
     motors: &[],
 };
 
+/// Pin 8 is ground in the adapter jack. Only the stick and left button
+/// reach the module (U-4016).
+pub(super) static MODULE_HAND: DeviceControls = DeviceControls {
+    key: "coleco-em1-hand",
+    controls: &[UP, DOWN, LEFT, RIGHT, LEFT_FIRE],
+    motors: &[],
+};
+
 pub static SUPER_ACTION: DeviceControls = DeviceControls {
     key: "coleco-super-action",
     controls: &[
