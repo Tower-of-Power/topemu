@@ -48,6 +48,7 @@ fn read(disc: &ResidentDisc, command: u16, time: u32) -> System<Cdi> {
             standard: CdiStandard::Hz50,
         },
         system_rom: Some(rom.into()),
+        cartridge_rom: None,
         battery: None,
         now: CivilTime::Y2000,
         away: None,
