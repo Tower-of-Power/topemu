@@ -583,8 +583,9 @@ fn update_keeps_playing_from_the_unsplit_data_buffer() {
         // Restoring CMD alone routes the next sector to the paired bank.
         assert_eq!(chip.tick().request.unwrap().frame, 151);
         put(&mut chip, CMD, u16::from(command::READ_MODE_2));
-        let (_, next) = decoded(0x01, &mut chip);
-        assert!(out == next);
+        let (next_frames, next) = decoded(0x01, &mut chip);
+        assert_eq!(next_frames, frames);
+        assert_eq!(next, out);
         assert_eq!(chip.peek(DBUF), DBUF_READING | DBUF_AUDIO);
         assert_eq!(chip.memory_word(ADPCM_BUFFER_0 + 10), 0x2401);
     }
