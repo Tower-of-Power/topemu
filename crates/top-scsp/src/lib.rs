@@ -93,8 +93,9 @@
 //!    integer rules use \[6] (single-source, U-4841), derived in \[7].
 //!    - The first sample advances phase. For LFOF = 4q + r the next step
 //!      comes after (8 − r) × 2^(7 − q) − 4 samples. Reload on expiry,
-//!      even in idle slots. LFORE forces phase zero at each advance point
-//!      without stopping the divider. Key events leave the oscillator alone.
+//!      even in idle slots. LFORE forces phase zero on every sample between
+//!      pitch and amplitude reads, even when the divider has yet to expire.
+//!      The divider keeps running. Key events leave the oscillator alone.
 //!    - At phase p (0..255), saw is p rounded down to even. Square gives
 //!      0 then 254 for amplitude and +126 then −128 for pitch. Triangle
 //!      gives twice the distance to the nearer endpoint for amplitude.
@@ -103,8 +104,8 @@
 //!      Interpret saw and noise as signed bytes for pitch.
 //!    - Read pitch before stepping phase and noise, amplitude afterwards.
 //!      Depth zero disables its path. Otherwise shift right by 7 − depth,
-//!      rounding down. Multiply pitch by the mantissa without its low four
-//!      bits, divide by 64 rounding down, and add to the mantissa before
+//!      rounding down. Multiply pitch by `floor(mantissa / 16)`, divide
+//!      by 64 rounding down, and add the result to the mantissa before
 //!      octave scaling. Amplitude adds to the attenuation in rule 10.
 //! 5. **FM.** MDXSL and MDYSL pick two entries of the sound stack, MDL scales
 //!    their average, and the result offsets the sample address. The rounding
@@ -159,7 +160,7 @@
 //! ## Known unknowns
 //!
 //! - U-4840: envelope rate tables and key rate scaling.
-//! - U-4841: LFO frequency table and waveform phases.
+//! - U-4841: divider timing across reset and frequency writes, noise polarity.
 //! - U-4842: FM modulation scaling and rounding.
 //! - U-4843: DSP number format, step encoding details and saturation.
 //! - U-4845: mixer rounding, clipping order and the low bits of the DAC.

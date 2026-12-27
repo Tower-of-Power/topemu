@@ -129,10 +129,14 @@ fn an_epoch_one_file_recovers_live_pins_from_the_saved_switches() {
         let prior = file::Identity { release: 1, ..*id };
         file::encode(old.state(), &prior, &mut bytes, &mut scratch).unwrap()
     });
+    bytes.truncate(length);
+    // Both earlier layouts must migrate in the same load.
+    restore_board_v5_layout(&mut bytes);
+    restore_scsp_v2_layout(&mut bytes);
 
     let mut fresh = power_on(&program);
     let report = fresh
-        .saturn_load_file(&bytes[..length], &mut scratch, &mut Directory::new(entries))
+        .saturn_load_file(&bytes, &mut scratch, &mut Directory::new(entries))
         .unwrap();
     assert_eq!(report.compatibility, Compatibility::Migrated);
     assert_eq!(fresh.machine().devices.hw.smpc.state().pins, [0x1C, 0x14]);
@@ -276,6 +280,51 @@ fn a_held_button_replays_from_a_slot_and_a_file_before_the_third_blank() {
     }
 }
 
+/// File format §§2, 5. Strip the last scalar field and reseal the chunk.
+fn remove_last_field(
+    bytes: &mut Vec<u8>,
+    key: &[u8; 9],
+    version: u16,
+    layout: u64,
+    prefix: &[u8],
+    extra: usize,
+) {
+    let start = bytes.windows(9).position(|k| k == key).unwrap();
+    let chunk = &mut bytes[start..];
+    let size =
+        u32::from_be_bytes(chunk[19..23].try_into().unwrap()) - u32::try_from(extra).unwrap();
+    let end = 23 + size as usize;
+    assert!(chunk[end..].starts_with(prefix));
+    chunk[9..11].copy_from_slice(&version.to_be_bytes());
+    chunk[11..19].copy_from_slice(&layout.to_be_bytes());
+    chunk[19..23].copy_from_slice(&size.to_be_bytes());
+    let seal = top_state::xxh64(0, &chunk[..end]);
+    chunk[end..end + 8].copy_from_slice(&seal.to_be_bytes());
+    bytes.drain(start + end + 8..start + end + 8 + extra);
+}
+
+fn restore_scsp_v2_layout(bytes: &mut Vec<u8>) {
+    remove_last_field(
+        bytes,
+        b"SASP\x06\0\0\0\x01",
+        2,
+        0xb05c_5809_b275_733f,
+        &[0, 17, 10],
+        7 + <[top_scsp::Lfo; top_scsp::SLOTS]>::FILE_LEN,
+    );
+}
+
+fn restore_board_v5_layout(bytes: &mut Vec<u8>) {
+    remove_last_field(
+        bytes,
+        b"SABD\0\0\0\0\x01",
+        5,
+        0x0652_82bb_9cfd_c39e,
+        &[0, 22, 9, 0, 0, 0, 1, 0],
+        8,
+    );
+}
+
 #[test]
 fn a_v2_scsp_file_preserves_playback_and_starts_the_missing_oscillators() {
     let image = reset_button_rom(false);
@@ -305,24 +354,7 @@ fn a_v2_scsp_file_preserves_playback_and_starts_the_missing_oscillators() {
         file::encode(old.state(), &prior, &mut bytes, &mut scratch).unwrap()
     });
     bytes.truncate(length);
-
-    // File format §§2, 5. Strip the appended array and reseal SASP v2.
-    let start = bytes
-        .windows(9)
-        .position(|key| key == b"SASP\x06\0\0\0\x01")
-        .unwrap();
-    let chunk = &mut bytes[start..];
-    let extra = 7 + <[top_scsp::Lfo; top_scsp::SLOTS]>::FILE_LEN;
-    let size =
-        u32::from_be_bytes(chunk[19..23].try_into().unwrap()) - u32::try_from(extra).unwrap();
-    let end = 23 + size as usize;
-    assert_eq!(&chunk[end..end + 3], &[0, 17, 10]);
-    chunk[9..11].copy_from_slice(&2_u16.to_be_bytes());
-    chunk[11..19].copy_from_slice(&0xb05c_5809_b275_733f_u64.to_be_bytes());
-    chunk[19..23].copy_from_slice(&size.to_be_bytes());
-    let seal = top_state::xxh64(0, &chunk[..end]);
-    chunk[end..end + 8].copy_from_slice(&seal.to_be_bytes());
-    bytes.drain(start + end + 8..start + end + 8 + extra);
+    restore_scsp_v2_layout(&mut bytes);
 
     let mut fresh = power_on(&image);
     run_to(&mut fresh, old.cut().edge);
@@ -346,22 +378,7 @@ fn a_v5_board_file_restores_the_reset_switch_released() {
     let len = system.saturn_save_file(&mut file, &mut scratch).unwrap();
     file.truncate(len);
 
-    // File format §2. V5 ends just before field 22. Remove its seven-byte
-    // header and one-byte value, and seal the shorter board chunk.
-    let start = file
-        .windows(9)
-        .position(|key| key == b"SABD\0\0\0\0\x01")
-        .unwrap();
-    let chunk = &mut file[start..];
-    let size = u32::from_be_bytes(chunk[19..23].try_into().unwrap()) - 8;
-    let end = 23 + usize::try_from(size).unwrap();
-    assert_eq!(&chunk[end..end + 8], &[0, 22, 9, 0, 0, 0, 1, 0]);
-    chunk[9..11].copy_from_slice(&5_u16.to_be_bytes());
-    chunk[11..19].copy_from_slice(&0x0652_82bb_9cfd_c39e_u64.to_be_bytes());
-    chunk[19..23].copy_from_slice(&size.to_be_bytes());
-    let seal = top_state::xxh64(0, &chunk[..end]);
-    chunk[end..end + 8].copy_from_slice(&seal.to_be_bytes());
-    file.drain(start + end + 8..start + end + 16);
+    restore_board_v5_layout(&mut file);
 
     system.saturn_set_reset_button(true).unwrap();
     sample_button(&mut system);

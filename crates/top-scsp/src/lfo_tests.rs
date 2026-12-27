@@ -131,6 +131,14 @@ fn square_pitch_precedes_the_edge_and_tremolo_reaches_the_same_dac_word() {
     chip.write(0x0C, 0x01FF); // SDIR bypasses attenuation only.
     assert_eq!(chip.run_sample(), DacSample::Bits16([0x4000; 2]));
     assert_eq!(position(&chip), (1150 + 3 * 896) * 16);
+
+    // LFORE reaches amplitude on this sample and pitch on the next.
+    chip.write(0x0C, 0);
+    chip.write(0x12, FAST | 0x81EF);
+    assert_eq!(chip.run_sample(), DacSample::Bits16([16_256; 2]));
+    assert_eq!(position(&chip), (1150 + 4 * 896) * 16);
+    chip.run_sample();
+    assert_eq!(position(&chip), (2 * 1150 + 4 * 896) * 16);
 }
 
 #[test]
