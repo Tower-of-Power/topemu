@@ -140,6 +140,79 @@ its baseline's final state hash, `4210d876277fd493` on WonderSwan and
 budget. These two headless scenes give no reason to add a Play path.
 They do not establish worst-case costs for other cartridges or the desktop.
 
+## Odyssey² and Videopac+ G7400
+
+`odyssey2` runs a synthetic 2 KiB cartridge and 1 KiB vector stub on the
+NTSC Magnavox Odyssey² (Intel 8048 + 8244). `videopac-plus` runs its PAL
+Philips Videopac+ G7400 counterpart (Intel 8048 + 8245 + Thomson
+EF9340/EF9341 + 8243 colour decoders). Neither needs stock firmware,
+character ROMs or external media.
+
+Both workloads drive active horizontal, ninth-line and vertical grid
+segments with dot grid enabled, four animated sprites (normal/double size,
+half-shift and even-row shift), all twelve single characters, all four quad
+characters, full collision detection (`$A2 = $FF`), fast-rate 24-bit shift
+sound and continuous `MOVX` polling of live beam Y (`$A4`). On
+`videopac-plus`, the cartridge also programs a 10-slice extended glyph
+(`$A0`) in the 2 KiB board glyph RAM, fills all 24 regular rows and top
+service row 31 of the EF9340 page (40 columns each) with alternating
+internal semigraphic ROM tiles and that extended-RAM glyph, composites
+the 8245 foreground over the EF9340 layer via transparent black (`P7`) with
+bright `CX` overlap hues (`P5`), and advances the EF9340 vertical scroll
+origin `Y0` on every vertical blank.
+
+```sh
+taskset -c 3 target/release/top-bench odyssey2 --warmup 120 --fields 600 --json odyssey2.json
+taskset -c 3 target/release/top-bench odyssey2 --warmup 120 --fields 600 --compare odyssey2.json --json odyssey2-repeat.json
+taskset -c 3 target/release/top-bench videopac-plus --warmup 120 --fields 600 --json videopac-plus.json
+taskset -c 3 target/release/top-bench videopac-plus --warmup 120 --fields 600 --compare videopac-plus.json --json videopac-plus-repeat.json
+```
+
+Each Exact row measures one pass through `Odyssey2Session` with 365 × 243
+software video and 48 kHz PCM. Warm-up absorbs the initial partial field
+starting at half dot 1. Field cuts round up to a machine cycle (60 ticks on
+NTSC at 945,000,000/44 Hz; 532,020 ticks on G7400 at 209,651,348,000 Hz).
+Nominal field budgets are 16.715 ms (`odyssey2`, 358,995 ticks/field,
+215,397,000 ticks or 10.03 emulated seconds over 600 fields) and 20.121 ms
+(`videopac-plus`, 4,218,326,040 ticks/field, 2,530,995,238,620 ticks or
+12.07 emulated seconds over 600 fields). The report stores the rounded tick
+rate in `hz` (`21,477,273` on NTSC) while computing `instructions_per_second`
+from the exact rational rate, records the synthetic 1 KiB vector stub in
+`firmware_sha1`, counts elapsed ticks as work and hashes the machine at the
+last measured cut, outside the timed interval.
+
+Divide the nominal field budget (16.715 ms or 20.121 ms) by
+`plain_ms_per_field` for the multiple of real time. Divide the row's
+`host_instructions` by `fields` for instructions per field. Use a separate
+baseline for each workload. `--wall-only` skips the hardware counters that
+`--compare` needs.
+
+### PERF results and Play decision
+
+On 2026-12-27 Shiki ran the commands above in sequence on logical CPU 3 of
+an Intel N100, with Linux 7.3.10-6-omarchy x86-64 and rustc 1.98.1. The
+locked release build used commit `027ea198c`. The 600-field windows covered
+215,397,000 ticks (10.03 emulated seconds) on `odyssey2` and
+2,530,995,238,620 ticks (12.07 emulated seconds) on `videopac-plus`.
+
+| Workload | Run | ms/field | × real time | Host instructions/field |
+| --- | --- | ---: | ---: | ---: |
+| `odyssey2` | Baseline | 3.1555 | 5.30 | 37,571,231 |
+| `odyssey2` | Repeat | 3.1230 | 5.35 | 37,571,229 |
+| `videopac-plus` | Baseline | 4.2589 | 4.72 | 47,833,377 |
+| `videopac-plus` | Repeat | 4.2553 | 4.73 | 47,832,760 |
+
+Both repeats passed `--compare` at the default 3% threshold. Each matched
+its baseline's final state hash, `9b95979f43b2aa46` on Odyssey² and
+`8b973a01aa1701c3` on Videopac+ G7400.
+
+**Keep Exact as the only profile.** The slowest run (`videopac-plus`,
+4.2589 ms/field) used 21.2% of its 20.121 ms field budget (4.72× real
+time), and NTSC Odyssey² used 18.9% of its 16.715 ms budget (5.30× real
+time). These headless scenes give no reason to add a Play path. Reconsider
+Play if a representative add-on or desktop workload exceeds the budget on a
+target host.
+
 ## Neo Geo Pocket
 
 `top-bench ngpc` and `top-bench ngp` run the synthetic Pocket fixture on the Color and monochrome boards (ADR-0019). They go through `NgpSession::run_frame` with video and PCM delivery, as the desktop does, and use the same protocol, report layout, `--json`, `--compare` and `--threshold` as the Mega Drive rows. Two things differ. Each pass boots a fresh machine and warms it up, instead of restoring a saved slot, so the plain, instruction-counted and timed passes cover the same interval. The field is the Pocket's: the cut at each entry into line 152, 199 lines of 1,030 ticks at the 12.288 MHz board grid. The report's `vdp_columns` is `0` and `firmware_sha1` is the SHA-1 of the synthetic BIOS image.

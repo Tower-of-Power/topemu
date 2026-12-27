@@ -35,7 +35,7 @@ boards (user-supplied images at most).
 | D3 | **One processor crate, `top-mcs48`,** with profiles for the 8048, 8035, 8049 and 8039 (they differ in ROM and RAM size). It advances **one machine cycle at a time** and reports the bus activity of that cycle, so the board can place the `MOVX` strobe against the video chip's dot clock. | Stepping whole instructions: a two-cycle `MOVX` would land up to one cycle (10 dots) away from its real position, which is the accuracy this plan is about. |
 | D4 | **One family time domain with a region-local rate.** The video chip works in half dots, and an NTSC line has 455 of them. NTSC: 3 ticks per crystal period (21,477,272.7 Hz), so oscillator = 4 ticks, machine cycle = 60, half dot = 3, line = 1,365. PAL: 2 ticks per crystal period (35,468,950 Hz), so oscillator = 6, machine cycle = 90, half dot = 5, line = 2,280. The C52 is PAL with a 17.812 MHz crystal. Every edge is an integer. | Reusing another family's grid: no existing grid makes the PAL ratios integer, and domain ids are append-only. |
 | D5 | **One video chip crate, `top-i8244`,** with two profiles (8244, 8245). It is advanced per chip clock and produces two picture samples per clock (the half-pixel sprite shift). Collisions, overlap and the beam registers come from the same per-dot evaluation. | A line renderer that latches registers per line: wrong for mid-line colour changes and for collision timing, which the library uses. |
-| D6 | **Exact is the only execution profile at first.** The machine has 358 thousand machine cycles and 3.6 million dots per second; the exact model is expected to be far above the speed target. The performance ticket measures it and only then decides whether a Play engine is needed. | Writing a Play renderer up front: cost without evidence of need. |
+| D6 | **Keep Exact as the only execution profile.** Both [PERF workloads](../../tools/top-bench.md#odyssey-and-videopac-g7400) ran above 4.7× real time on an Intel N100 (5.30× on NTSC Odyssey², 4.72× on Videopac+ G7400). | Writing a Play renderer without a measured need. |
 | D7 | **The Voice is a real SP0256 model** (`top-sp0256`) running its speech ROMs, plugged between console and cartridge as a part. | Sample playback: needs recordings that are neither hardware nor ours, and cannot run a cartridge's own speech ROM. |
 | D8 | **Cartridge boards are explicit types** chosen by the game database and, for unknown dumps, by size: standard (P1 b0/b1 banks of 2 KiB), A10-decoding (3 KiB banks), data-readable 4 KiB, latched 12/16 KiB, and the homebrew large board. | One "generic" board with heuristics: the latched and data-readable boards cannot be told from size alone. |
 | D9 | **The Brazilian Philips Odyssey is its own model** with the North American board behaviour and firmware hash until U-4180 is measured. The library shows Brazilian release names for that model. | Treating it as an alias of the North American model: the product should show the console the owner's country had, and a measured clock difference would then need a state-format change. |
@@ -101,7 +101,7 @@ code is copied or transliterated.
 | 28 | CHESS: chess module part (`top-odyssey2::chess` and `top-machine-odyssey2` with `top-z80`) is in from the pinned reference; schematic confirmation remains open (U-4197) | M | 17 |
 | 29 | PLUS1: `top-ef934x` from the data sheet | L | 1 |
 | 30 | PLUS2: G7400 and Jopac board variant: chip select, transparency mask, extra RAM, keyboard, firmware (U-4198) | M | 23, 29 |
-| 31 | PERF: measure Exact; decide on a Play engine (D6) | S | 19 |
+| 31 | PERF: [Exact session costs and the Play decision](../../tools/top-bench.md#odyssey-and-videopac-g7400) | S | 19 |
 | 32 | CHECK: general check of everything written without builds: compile, lint, tests, goldens against the oracle | M | all of M1 |
 
 M1 = tickets 1 to 24, 31, 32. M2 = 25 to 28. M3 = 29, 30.
@@ -146,9 +146,13 @@ Each item is something this family cannot decide alone.
   the board samples `INT` and T1 at the manual's sample points and applies a
   `MOVX` write at its strobe tick. The Voice and the chess processor are
   clocked devices on the same grid, with their own crystals as rationals.
-- **Play:** none planned (D6). If the performance ticket shows a need, the
-  first candidate is idle-loop skipping while the firmware waits on T1 and
-  nothing can change, with Exact as the proof.
+- **Play:** none planned (D6). The slowest [PERF run](../../tools/top-bench.md#odyssey-and-videopac-g7400)
+  on an Intel N100 (`videopac-plus`) took 4.259 ms per field against a
+  20.121 ms budget (4.72× real time), and NTSC Odyssey² took 3.156 ms per
+  field against 16.715 ms (5.30× real time). Reconsider Play if a
+  representative add-on or desktop workload exceeds the budget on a target
+  host; the first candidate remains idle-loop skipping while the firmware
+  waits on T1, with Exact as the proof.
 
 ## 7. Debugger and desktop
 
