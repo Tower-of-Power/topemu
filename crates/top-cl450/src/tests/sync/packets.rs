@@ -12,7 +12,7 @@ fn decode<const N: usize>(
     count: u64,
 ) -> Step {
     let clock = ReferenceClock::from_count(count);
-    host.decode_with_packets(video, Reference::Later, u16::MAX, &clock, timing)
+    host.decode_with_packets(video, Reference::Later, &clock, timing)
 }
 
 #[test]

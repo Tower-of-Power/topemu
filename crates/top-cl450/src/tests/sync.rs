@@ -2,7 +2,7 @@
 //! CL450 synchronization (crate notes 5, 7 and 9, `official` for the
 //! comparison, U-3749 for error priority). Packet cases use notes 10–11.
 
-use super::{INTRA_STREAM, STATUS, running, submit};
+use super::{INTRA_STREAM, STATUS, running, running_with_mask, submit};
 use crate::{Acceptance, Host, Opcode, ReferenceClock, Service};
 use top_mpeg1::{PictureKind, Reference, Skip, Step, Video};
 
@@ -20,7 +20,7 @@ const B: [u8; 15] = [
 const END: [u8; 4] = [0, 0, 1, 0xb7];
 
 fn references() -> (Host<2>, Video) {
-    let mut host = running();
+    let mut host = running_with_mask(0);
     let mut video = Video::new();
     video.push(&INTRA_STREAM[..29]);
     video.push(&P);
@@ -28,20 +28,26 @@ fn references() -> (Host<2>, Video) {
     let clock = ReferenceClock::from_count(3001);
     let nearest = Reference::Later;
     assert_eq!(
-        host.decode_timed(&mut video, nearest, 0, &clock, |_| {
+        host.decode_timed(&mut video, nearest, &clock, |_| {
             panic!("sequence header has no picture target")
         }),
         Step::Sequence
     );
     // Both references must decode even one count outside the late edge.
     for (kind, offset) in [(PictureKind::Intra, 12), (PictureKind::Predicted, 29)] {
-        let step = host.decode_timed(&mut video, nearest, 0, &clock, |info| {
+        let step = host.decode_timed(&mut video, nearest, &clock, |info| {
             assert_eq!(info.stream_offset, offset);
             Some(0)
         });
         assert!(matches!(step, Step::Picture { decoded, .. } if decoded.kind == kind));
     }
     assert_eq!(video.shown().unwrap().info.kind, PictureKind::Intra);
+    submit(&mut host, &[0x0104, u16::MAX]);
+    assert_eq!(host.accept(), Ok(Acceptance::Queued));
+    assert_eq!(
+        host.dispatch(Service::PictureDecoded).unwrap().opcode,
+        Opcode::SetInterruptMask
+    );
     host.write(0x88, STATUS).unwrap();
     (host, video)
 }
@@ -52,14 +58,14 @@ fn early_picture_waits_for_a_complete_unit_then_retries_across_clock_wrap() {
     let mut clock = ReferenceClock::from_count((1 << 33) - 100);
     video.push(&END[..3]);
     assert_eq!(
-        host.decode_timed(&mut video, Reference::Later, u16::MAX, &clock, |_| {
+        host.decode_timed(&mut video, Reference::Later, &clock, |_| {
             panic!("incomplete picture")
         }),
         Step::NeedInput
     );
     video.push(&END[3..]);
     let retry = |host: &mut Host<2>, video: &mut Video, clock: &ReferenceClock| {
-        host.decode_timed(video, Reference::Later, u16::MAX, clock, |info| {
+        host.decode_timed(video, Reference::Later, clock, |info| {
             assert_eq!(info.stream_offset, 44);
             assert_eq!(info.temporal_reference, 1);
             Some(6503)
@@ -98,7 +104,7 @@ fn late_b_consumes_one_picture_without_a_decode_event() {
     assert_eq!(host.accept(), Ok(Acceptance::Queued));
     let clock = ReferenceClock::from_count(3001);
     let decode = |host: &mut Host<2>, video: &mut Video, target| {
-        host.decode_timed(video, Reference::Later, u16::MAX, &clock, |_| Some(target))
+        host.decode_timed(video, Reference::Later, &clock, |_| Some(target))
     };
     assert_eq!(
         decode(&mut host, &mut video, 0),
@@ -137,7 +143,7 @@ fn sequence_error_precedes_timing_but_a_skipped_b_never_reads_its_slices() {
         video.push(&[0, 0, 1, 1, 0]); // Illegal scale in an extra slice.
         video.push(&[0, 0, 1, marker]);
         let clock = ReferenceClock::from_count(3001);
-        let step = host.decode_timed(&mut video, Reference::Later, u16::MAX, &clock, |_| {
+        let step = host.decode_timed(&mut video, Reference::Later, &clock, |_| {
             assert_eq!(marker, 0xb7);
             Some(0)
         });
@@ -169,9 +175,8 @@ fn unsynchronized_decode_matches_ordinary_events_at_every_input_split() {
             first.push(bytes);
             second.push(bytes);
             loop {
-                let expected = ordinary.decode(&mut first, Reference::Earlier, u16::MAX);
-                let step =
-                    timed.decode_timed(&mut second, Reference::Earlier, u16::MAX, &clock, |_| None);
+                let expected = ordinary.decode(&mut first, Reference::Earlier);
+                let step = timed.decode_timed(&mut second, Reference::Earlier, &clock, |_| None);
                 assert_eq!(step, expected);
                 assert_eq!(ordinary, timed);
                 assert_eq!(first.stream_offset(), second.stream_offset());

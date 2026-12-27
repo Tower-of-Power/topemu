@@ -121,11 +121,10 @@ impl<const N: usize> Host<N> {
         &mut self,
         video: &mut Video,
         nearest: Reference,
-        enabled_events: u16,
         clock: &ReferenceClock,
         timing: &mut PacketTiming<S>,
     ) -> Step {
-        let step = self.decode_timed(video, nearest, enabled_events, clock, |info| {
+        let step = self.decode_timed(video, nearest, clock, |info| {
             timing.target(info.stream_offset).map(|t| t / QUARTERS)
         });
         timing.advance(step, video);

@@ -10,14 +10,14 @@ const SMALL: [u8; 12] = [0, 0, 1, 0xb3, 1, 0, 0x10, 0x13, 0xff, 0xff, 0xe0, 0xa0
 const END: [u8; 4] = [0, 0, 1, 0xb7];
 
 fn running() -> Host<1> {
-    let mut host = Host::after_load([0; 16], STATUS).unwrap();
+    let mut host = Host::after_load([0; 16], STATUS, u16::MAX).unwrap();
     host.program_ready();
     host.write(0x88, STATUS).unwrap();
     host
 }
 
 fn decode(host: &mut Host<1>, video: &mut Video) -> Step {
-    host.decode(video, Reference::Earlier, u16::MAX)
+    host.decode(video, Reference::Earlier)
 }
 
 // ISO/IEC 11172-2. Each row has a slice at scale 1. Each macroblock

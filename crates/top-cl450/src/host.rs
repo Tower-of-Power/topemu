@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Host memory and program service events. See crate notes 1–3 and 5–9.
+//! Host memory and program service events. See crate notes 1–3, 5–9 and 12.
 
 use top_mpeg1::{PictureAction, PictureInfo, Reference, Skip, Step, Video};
 
@@ -11,6 +11,8 @@ const DATA: u8 = 0x8c;
 const CONTROL: u8 = 0x90;
 const WORDS: usize = 16;
 const READY: usize = WORDS - 1;
+const MASK_ARGUMENT: usize = 1;
+const EVENT_BITS: u16 = 0x0f7f;
 
 /// Apply the sequence part of [`Opcode::Reset`] at the program execution
 /// event (crate note 8). Input disposal, queue and pin effects are outside
@@ -121,19 +123,20 @@ pub struct Host<const N: usize> {
     phase: Phase,
     queue: [Option<Command>; N],
     status: usize,
+    interrupt_mask: u16,
     events: u16,
     interrupt: bool,
 }
 
 impl<const N: usize> Host<N> {
-    /// Start with the supplied host memory and the program's interrupt
-    /// status index. Returns `None` if that index is outside host memory
-    /// or aliases the opcode. The program layout must also keep the
-    /// status word separate from the arguments it uses (U-3748).
+    /// Start with the supplied host memory, interrupt status index and
+    /// initial event enables (U-3751). Returns `None` if the index is
+    /// outside host memory or aliases the opcode or mask argument. Keep
+    /// the status word separate from any other arguments in use (U-3748).
     #[must_use]
-    pub fn after_load(memory: [u16; WORDS], status_word: u16) -> Option<Self> {
+    pub fn after_load(memory: [u16; WORDS], status_word: u16, interrupt_mask: u16) -> Option<Self> {
         let status = usize::from(status_word);
-        if status == 0 || status >= WORDS {
+        if status <= MASK_ARGUMENT || status >= WORDS {
             return None;
         }
         Some(Self {
@@ -142,6 +145,7 @@ impl<const N: usize> Host<N> {
             phase: Phase::Starting,
             queue: [None; N],
             status,
+            interrupt_mask: interrupt_mask & EVENT_BITS,
             events: 0,
             interrupt: false,
         })
@@ -227,23 +231,28 @@ impl<const N: usize> Host<N> {
     }
 
     /// Deliver the oldest queued command at an eligible service point.
+    /// This executes [`Opcode::SetInterruptMask`] from the queued snapshot
+    /// (note 12). Other command effects remain with the caller.
     pub fn dispatch(&mut self, service: Service) -> Option<Command> {
         if service == Service::Decoding {
             return None;
         }
         let command = self.queue.first_mut()?.take()?;
         self.queue.rotate_left(1);
+        if command.opcode == Opcode::SetInterruptMask {
+            self.interrupt_mask = command.words[MASK_ARGUMENT] & EVENT_BITS;
+        }
         Some(command)
     }
 
     /// Run one decoder event and accumulate its enabled interrupt source.
-    /// The caller supplies the mask in effect at this event and the nearest
-    /// reference in display order for B picture recovery. Only a successful
-    /// [`Step::Picture`] is a [`Service::PictureDecoded`] opportunity.
+    /// The caller supplies the nearest reference in display order for
+    /// B picture recovery. Only a successful [`Step::Picture`] is a
+    /// [`Service::PictureDecoded`] opportunity.
     /// Command dispatch and interrupt publication remain separate events.
     #[must_use]
-    pub fn decode(&mut self, video: &mut Video, nearest: Reference, enabled_events: u16) -> Step {
-        self.decode_with(video, nearest, enabled_events, |_| PictureAction::Decode)
+    pub fn decode(&mut self, video: &mut Video, nearest: Reference) -> Step {
+        self.decode_with(video, nearest, |_| PictureAction::Decode)
     }
 
     /// Like [`Self::decode`], with the synchronization rule in notes 5 and 9.
@@ -257,11 +266,10 @@ impl<const N: usize> Host<N> {
         &mut self,
         video: &mut Video,
         nearest: Reference,
-        enabled_events: u16,
         clock: &ReferenceClock,
         target: impl FnOnce(&PictureInfo) -> Option<u64>,
     ) -> Step {
-        self.decode_with(video, nearest, enabled_events, |info| {
+        self.decode_with(video, nearest, |info| {
             match clock.decision(target(info), info.kind) {
                 Decision::Decode => PictureAction::Decode,
                 Decision::Repeat => PictureAction::Defer,
@@ -274,7 +282,6 @@ impl<const N: usize> Host<N> {
         &mut self,
         video: &mut Video,
         nearest: Reference,
-        enabled_events: u16,
         select: impl FnOnce(&PictureInfo) -> PictureAction,
     ) -> Step {
         // A rejected size also leaves the decoder without a format, but
@@ -296,13 +303,14 @@ impl<const N: usize> Host<N> {
             Step::Sequence => 1 << 9,
             Step::Flush | Step::NeedInput | Step::Deferred { .. } | Step::Skipped { .. } => 0,
         };
-        self.signal(event & enabled_events);
+        self.signal(event);
         step
     }
 
-    /// Accumulate enabled events. Bits 0–6 and 8–11 have defined sources.
-    pub fn signal(&mut self, enabled_events: u16) {
-        self.events |= enabled_events & 0x0f7f;
+    /// Sample raw event sources against the current mask. Later changes
+    /// to the mask leave this batch intact until publication (note 12).
+    pub fn signal(&mut self, sources: u16) {
+        self.events |= sources & self.interrupt_mask;
     }
 
     /// Program service point for publishing a batch. Further reports wait

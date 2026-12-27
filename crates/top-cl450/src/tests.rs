@@ -11,10 +11,15 @@ use crate::{
 
 const STATUS: u16 = 12;
 
+mod mask;
 mod sync;
 
 fn running() -> Host<2> {
-    let mut host = Host::after_load([0; 16], STATUS).unwrap();
+    running_with_mask(u16::MAX)
+}
+
+fn running_with_mask(mask: u16) -> Host<2> {
+    let mut host = Host::after_load([0; 16], STATUS, mask).unwrap();
     host.program_ready();
     host
 }
@@ -30,7 +35,7 @@ fn submit<const N: usize>(host: &mut Host<N>, words: &[u16]) {
 
 #[test]
 fn ready_and_acceptance_require_program_events() {
-    let mut host = Host::<2>::after_load([0; 16], STATUS).unwrap();
+    let mut host = Host::<2>::after_load([0; 16], STATUS, 0).unwrap();
     host.write(0x88, 15).unwrap();
     host.write(0x8c, 0xbeef).unwrap();
     host.write(0x88, 15).unwrap();
@@ -53,8 +58,9 @@ fn ready_and_acceptance_require_program_events() {
 
 #[test]
 fn only_data_writes_increment_and_invalid_access_does_not_alias() {
-    assert!(Host::<2>::after_load([0; 16], 0).is_none());
-    assert!(Host::<2>::after_load([0; 16], 16).is_none());
+    for status in [0, 1, 16] {
+        assert!(Host::<2>::after_load([0; 16], status, 0).is_none());
+    }
     let mut host = running();
     assert_eq!(host.read(0x8c), Err(HostError::UnsupportedAccess));
     assert_eq!(host.write(0x8c, 1), Err(HostError::UnsupportedAccess));
@@ -100,7 +106,7 @@ fn standard_commands_follow_their_documented_service_paths() {
         assert_eq!(host.dispatch(Service::Idle).unwrap().opcode, opcode);
     }
 
-    let mut host = Host::<0>::after_load([0; 16], STATUS).unwrap();
+    let mut host = Host::<0>::after_load([0; 16], STATUS, 0).unwrap();
     host.program_ready();
     for (code, opcode) in [
         (0x8000, Opcode::Reset),
@@ -169,7 +175,7 @@ fn failed_acceptance_keeps_the_request_live() {
 
 #[test]
 fn status_can_be_acknowledged_without_releasing_a_pending_command() {
-    let mut host = Host::<2>::after_load([0; 16], STATUS).unwrap();
+    let mut host = Host::<2>::after_load([0; 16], STATUS, 1 << 10).unwrap();
     host.signal(1 << 10);
     host.publish_interrupt();
     assert!(!host.interrupt_asserted());
@@ -316,8 +322,7 @@ fn coded_sequence_error_waits_for_the_marker_and_interrupt_service() {
     }
     while fifo.transfer(&mut video) {}
     host.write(0x88, STATUS).unwrap();
-    let decode =
-        |host: &mut Host<2>, video: &mut Video| host.decode(video, Reference::Later, u16::MAX);
+    let decode = |host: &mut Host<2>, video: &mut Video| host.decode(video, Reference::Later);
     assert_eq!(decode(&mut host, &mut video), Step::Sequence);
     assert_eq!(decode(&mut host, &mut video), Step::NeedInput);
     assert!(!host.interrupt_asserted());
@@ -347,21 +352,17 @@ fn coded_sequence_error_waits_for_the_marker_and_interrupt_service() {
 
 #[test]
 fn recovery_respects_event_enables_and_leaves_playback_commands_queued() {
-    let mut host = running();
+    let mut host = running_with_mask((1 << 6) | (1 << 5));
     submit(&mut host, &[0x000e]); // Pause at the next successful decode.
     assert_eq!(host.accept(), Ok(Acceptance::Queued));
     let mut video = Video::new();
     video.push(&INTRA_STREAM[..20]); // I header with no slice.
     video.push(&[0, 0, 1, 0, 0, 0x57, 0xff, 0xf8, 0x80]); // P without a reference.
     video.push(&INTRA_STREAM[12..]);
-    let decode =
-        |host: &mut Host<2>, video: &mut Video| host.decode(video, Reference::Earlier, u16::MAX);
-    assert_eq!(
-        host.decode(&mut video, Reference::Earlier, 0),
-        Step::Sequence
-    );
+    let decode = |host: &mut Host<2>, video: &mut Video| host.decode(video, Reference::Earlier);
+    assert_eq!(decode(&mut host, &mut video), Step::Sequence);
     assert!(matches!(
-        host.decode(&mut video, Reference::Earlier, !1),
+        decode(&mut host, &mut video),
         Step::Skipped {
             reason: Skip::DamagedPicture(PictureKind::Intra),
             ..
@@ -403,7 +404,7 @@ fn rejected_sequence_size_does_not_activate_the_startup_format() {
     video.push(&stream);
     for (reason, stream_offset) in [(Skip::UnsupportedSize, 0), (Skip::NoSequence, 12)] {
         assert_eq!(
-            host.decode(&mut video, Reference::Later, u16::MAX),
+            host.decode(&mut video, Reference::Later),
             Step::Skipped {
                 reason,
                 stream_offset
@@ -413,7 +414,7 @@ fn rejected_sequence_size_does_not_activate_the_startup_format() {
     }
     host.publish_interrupt();
     assert!(!host.interrupt_asserted());
-    assert_eq!(host.decode(&mut video, Reference::Later, 0), Step::End);
+    assert_eq!(host.decode(&mut video, Reference::Later), Step::End);
     assert_eq!(video.sequence().unwrap().macroblocks(), (22, 15));
 }
 
