@@ -260,7 +260,34 @@ instructions per field. `--wall-only` skips the hardware counters that
 
 ### PERF1 results and Play decision
 
-Pending Shiki CPU 3 release measurement.
+On 2026-12-27 Shiki ran the commands above in sequence on logical CPU 3 of
+an Intel N100, with Linux 7.3.10-6-omarchy x86-64 and rustc 1.98.1. The
+locked release build used commit `242599605` (synthetic System ROM SHA-1
+`3c17fa57c80a16d014dd4c9d3e36f97f6bcd7b15`). Each 600-field measured window
+covered 345,945,600,000 ticks (10.01 emulated seconds at 34,560,000,000 Hz,
+nominal field budget 16.683 ms).
+
+| Workload | Run | ms/field | × real time | Host instructions/field | Host instr/emu s |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `marty` | Baseline | 15.9067 | 1.05 | 184,979,139 | 11,087,660,671 |
+| `marty` | Repeat | 16.2259 | 1.03 | 184,978,961 | 11,087,650,002 |
+
+The repeat passed `--compare` at the default 3% threshold (`-0.000096%`
+instruction delta) and matched the baseline's final state hash,
+`f8c7f6e0a943fa92` (`17926568286544460434`).
+
+**Build a Play profile (`PLAY1` / `PLAY2`), keeping Exact as the reference
+engine.** Even headlessly with a 256 × 240 15 kHz scene and no CD-ROM DMA
+or desktop presentation overhead, Exact consumed 95.3%–97.3% of the
+16.683 ms field budget on Intel N100 (1.03×–1.05× real time, leaving only
+0.46–0.78 ms/field of margin). That leaves no headroom for desktop video
+presentation, audio pacing, 640 × 480 high-rate modes, CD-ROM transfers, or
+heavier retail titles. `PLAY1` (predecoded 386SX blocks) and `PLAY2` (line
+renderer with fallback to Exact) are justified for Milestone 5 under
+`docs/process/FAST-PATHS.md`: derived from the Exact model, guarded, and
+tested against Exact before being offered. Exact remains the reference
+engine and the required profile for Hardcore, Ranked, and Verify integrity
+claims.
 
 ## Neo Geo Pocket
 

@@ -22,6 +22,12 @@ are out of scope.
 - **Accepted limit:** a state has up to 5 MiB of memory, above the 4 MiB of
   [ADR-0071](../../adr/0071-large-states.md). Rewind is off by default and
   run-ahead is not listed until the family has measured rows.
+- **PERF1 (row 90):** measured on Shiki (Intel N100, CPU 3, commit
+  `242599605`) with `top-bench marty` (see
+  [docs/tools/top-bench.md](../../tools/top-bench.md)): 15.91–16.23 ms/field
+  (1.03×–1.05× real time, 95.3%–97.3% of the 16.683 ms field budget, 11.09B
+  host instructions/emulated second). That justifies a Play profile
+  (`PLAY1` / `PLAY2`) for Milestone 5.
 
 ## 1. Decisions
 
@@ -314,8 +320,8 @@ outside the workspace. The INT0 tickets make them members.
 
 ## 5. Execution profiles
 
-- **Exact**: the interpreter with per-access offsets, prefetch and bus model, dot-level video, timed sprites. It always exists and is the reference for every other engine.
-- **Play**: not promised. PERF1 measures the exact profile first. The candidates are predecoded blocks (PLAY1) and a line renderer (PLAY2). Each must match the exact profile in the tests before it is offered.
+- **Exact**: the interpreter with per-access offsets, prefetch and bus model, dot-level video, timed sprites. It always exists and is the reference for every other engine (and required for Hardcore, Ranked, and Verify integrity claims).
+- **Play**: **authorized by PERF1.** On Intel N100 (Shiki CPU 3, commit `242599605`, headless `top-bench marty`), Exact ran at 15.9067–16.2259 ms/field (1.03×–1.05× real time, 95.3%–97.3% of the 16.683 ms field budget, ~185.0M host instructions/field), leaving under 0.8 ms/field of headroom before desktop rendering, CD-ROM DMA, or 640 × 480 high-rate modes. Milestone 5 therefore proceeds with predecoded 386SX blocks (`PLAY1`) and a line renderer with fallback to Exact (`PLAY2`), both governed by [docs/process/FAST-PATHS.md](../../process/FAST-PATHS.md) and tested against Exact before being offered.
 
 ## 6. Debugger and desktop
 
@@ -334,6 +340,6 @@ outside the workspace. The INT0 tickets make them members.
 4. **Firmware.** Nothing boots without the user's ROM set, and the free replacement does not fit the console as published (U-4717). Continuous integration can therefore cover only the processor and the chips.
 5. **CD command set** is not in the databook. Two independent emulators agree on the codes; four commands stay unexplained (U-4709) and seek times are fitted (U-4708).
 6. **Compatibility is not documented.** There is no public list of titles that run on the console, so failures cannot be told from hardware limits without the reference emulator.
-7. **Speed.** A 16 MHz 386 with a device catch-up on every access may be slow in the exact profile. PERF1 decides; no figure is claimed before it.
+7. **Speed.** A 16 MHz 386 with a device catch-up on every access proved near the real-time ceiling in Exact on Intel N100 in PERF1 (15.91–16.23 ms/field, 1.03×–1.05× real time headlessly; see section 5 and [docs/tools/top-bench.md](../../tools/top-bench.md)). Mitigation: `PLAY1` (predecoded 386SX blocks) and `PLAY2` (line renderer with fallback to Exact) are authorized under [docs/process/FAST-PATHS.md](../../process/FAST-PATHS.md).
 8. **Test licences.** The instruction vectors are in the public domain unless noted and the self-checking image is GPL-3.0. Both are read or run locally and never enter the repository.
 9. **Skeletons outside the workspace.** Continuous integration does not see them until the INT0 tickets, which come first for this reason.
