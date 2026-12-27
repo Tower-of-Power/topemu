@@ -140,14 +140,16 @@ from the original SDR drive. Limit any resulting over-range RGB vector
 by one gain `H / max(R, G, B)`. Applying the knee after scanlines would
 change their relative strength.
 
-**Extended linear.** UI is decoded sRGB at a fixed white of 1.0. Only
-game pixels receive the calibrated white scale. On Apple EDR the nominal
+**Extended linear.** UI white is 1.0 relative to native desktop SDR white,
+independent of game calibration. On Apple EDR this is exactly 1.0 in the
+swapchain. Only game pixels receive the calibrated white scale. The nominal
 unit is 203 cd/m², so the default game scale is one and the relative
 headroom follows the display. The OS controls the actual luminance.
 On Windows [scRGB][scrgb] one unit is 80 cd/m². For SDL white scale S
 and headroom h the panel peak is `80 S h` nits. Use `W / 80` for game
-white. On either platform recompute H against the same panel peak when
-the user changes W.
+white and `S` for desktop white on Windows and Wayland. For instance a
+200-nit desktop has white at 2.5 in the swapchain. Recompute H against
+the same panel peak when the user changes W.
 
 **HDR10.** Convert linear Rec.709 to linear Rec.2020 before applying PQ.
 The rows below come from the D65 primary matrices in [BT.2087][matrix] and
@@ -239,13 +241,13 @@ measurements. The presets are hypotheses about visual preference.
 
 The CPU tests cover grey ramps, saturated sprites, gamut bounds, black,
 preset ceilings and near-SDR displays. The offscreen Vulkan test draws
-XRGB pixels and SDL mesh overlays into RGBA8. It compares 512 samples in
-36 combinations of output, preset, calibration and viewports against
-the CPU reference on an RGBA32F target. Allow absolute error below
+XRGB8888, RGB565, XRGB1555 and SDL mesh overlays into RGBA8. It compares
+512 samples in 36 combinations of output, preset, calibration and viewports
+against the CPU reference on an RGBA32F target. Allow absolute error below
 0.0001 for shader arithmetic, including GPU powers versus double-precision
-reference PQ. Linear UI white must equal 1.0 exactly. Verify that
-turning the feature off or moving to an SDR display restores SDR and leaves
-the reference scenes unchanged. An SDR CI runner can check the math and
+reference PQ. Linear UI white must equal 1.0 on EDR and S on scRGB exactly.
+Verify that turning the feature off or moving to an SDR display restores
+SDR and leaves the reference scenes unchanged. An SDR CI runner can check the math and
 fallback but cannot qualify the brightness of an HDR panel.
 
 [ms-auto]: https://devblogs.microsoft.com/directx/auto-hdr-preview-for-pc-available-today/

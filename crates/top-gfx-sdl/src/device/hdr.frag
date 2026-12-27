@@ -4,7 +4,7 @@ layout(location = 0) in vec2 uv;
 layout(location = 0) out vec4 pixel;
 layout(set = 2, binding = 0) uniform sampler2D picture;
 layout(std140, set = 3, binding = 0) uniform Display {
-    // HdrParams::shader_uniforms(), game white scale and PQ flag, viewports.
+    // HdrParams::shader_uniforms(), (game white, PQ flag, UI white), viewports.
     vec4 curve;
     vec4 luminance;
     vec4 srgb;
@@ -43,7 +43,7 @@ vec3 expand(vec3 light) {
 vec3 encode(vec3 light, bool game) {
     float peak = max(light.r, max(light.g, light.b));
     if (peak > curve.z) light = (light / peak) * curve.z;
-    if (outputMode.y == 0.0) return game ? light * outputMode.x : light;
+    if (outputMode.y == 0.0) return light * (game ? outputMode.x : outputMode.z);
 
     vec3 wide = vec3(dot(rec2020[0].xyz, light),
                      dot(rec2020[1].xyz, light),

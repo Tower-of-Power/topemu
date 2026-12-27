@@ -51,7 +51,8 @@ impl Claims {
 pub(crate) struct Mapping {
     pub display: u32,
     pub params: HdrParams,
-    pub scale: f32,
+    pub game_scale: f32,
+    pub ui_scale: f32,
 }
 
 pub(crate) type Uniforms = [[f32; 4]; 12];
@@ -95,15 +96,17 @@ impl Mapping {
         (params.headroom() > 1.0).then_some(Self {
             display,
             params,
-            scale: paper_white_nits / unit,
+            game_scale: paper_white_nits / unit,
+            ui_scale: if edr { 1.0 } else { white },
         })
     }
 
     pub fn uniforms(self, output: HdrOutputSpace, games: [Option<Rect>; 2]) -> Uniforms {
         let mut rows = [[0.0; 4]; 12];
         rows[..9].copy_from_slice(&self.params.shader_uniforms());
-        rows[9][0] = self.scale;
+        rows[9][0] = self.game_scale;
         rows[9][1] = f32::from(u8::from(output == HdrOutputSpace::Hdr10Pq));
+        rows[9][2] = self.ui_scale;
         for (row, rect) in rows[10..].iter_mut().zip(games) {
             if let Some(r) = rect.map(crate::source_rect) {
                 *row = [r.x, r.y, r.x + r.w, r.y + r.h];
@@ -240,7 +243,7 @@ mod tests {
     #[test]
     fn edr_white_tracks_live_headroom_and_respects_the_user_limit() {
         let native = Mapping::resolve(VIVID, 1, 1.0, 5.0, true).unwrap();
-        assert_eq!(native.scale.to_bits(), 1.0_f32.to_bits());
+        assert_eq!(native.game_scale.to_bits(), 1.0_f32.to_bits());
         assert_eq!(native.params.headroom().to_bits(), 5.0_f32.to_bits());
         let limited = HdrSettings {
             peak_nits: Some(609),
@@ -249,6 +252,29 @@ mod tests {
         for (live, expected) in [(2.0, 2.0_f32), (5.0, 3.0)] {
             let map = Mapping::resolve(limited, 1, 1.0, live, true).unwrap();
             assert_eq!(map.params.headroom().to_bits(), expected.to_bits());
+        }
+    }
+
+    #[test]
+    fn linear_ui_white_follows_the_desktop_independently_of_game_settings() {
+        for (edr, white) in [(true, 1.0_f32), (false, 2.0), (false, 2.5)] {
+            for mode in [
+                AutoHdrMode::Subtle,
+                AutoHdrMode::Balanced,
+                AutoHdrMode::Vivid,
+            ] {
+                for (paper_white_nits, peak_nits) in [(120, 400), (300, 900)] {
+                    let settings = HdrSettings {
+                        mode,
+                        paper_white_nits: Some(paper_white_nits),
+                        peak_nits: Some(peak_nits),
+                    };
+                    let map = Mapping::resolve(settings, 1, white, 8.0, edr).unwrap();
+                    let rows = map.uniforms(HdrOutputSpace::ExtendedLinear, [None; 2]);
+                    assert_eq!(rows[9][2].to_bits(), white.to_bits());
+                    assert_ne!(rows[9][0].to_bits(), white.to_bits());
+                }
+            }
         }
     }
 

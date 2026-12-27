@@ -2,10 +2,10 @@
 use super::*;
 use sdl3_sys::everything::{
     SDL_BLENDMODE_NONE, SDL_CreateTexture, SDL_DownloadFromGPUTexture, SDL_FColor, SDL_FPoint,
-    SDL_GPUTextureRegion, SDL_GPUTextureTransferInfo, SDL_PIXELFORMAT_RGBA32,
-    SDL_PIXELFORMAT_XRGB8888, SDL_RenderGeometry, SDL_RenderTexture, SDL_SetRenderTarget,
-    SDL_SetTextureBlendMode, SDL_TEXTUREACCESS_STATIC, SDL_TEXTUREACCESS_TARGET, SDL_UpdateTexture,
-    SDL_Vertex,
+    SDL_FRect, SDL_GPUTextureRegion, SDL_GPUTextureTransferInfo, SDL_PIXELFORMAT_RGB565,
+    SDL_PIXELFORMAT_RGBA32, SDL_PIXELFORMAT_XRGB1555, SDL_PIXELFORMAT_XRGB8888, SDL_RenderGeometry,
+    SDL_RenderTexture, SDL_SetRenderTarget, SDL_SetTextureBlendMode, SDL_TEXTUREACCESS_STATIC,
+    SDL_TEXTUREACCESS_TARGET, SDL_UpdateTexture, SDL_Vertex,
 };
 use std::ptr;
 use top_gfx::{
@@ -26,7 +26,7 @@ fn composition_requires_a_working_pipeline_and_prefers_extended_linear() {
     assert!(choose_output(|_| None::<()>).is_none());
 }
 
-// Grey ramp, saturated sprites, a hue sweep, then white under four meshes.
+// Grey ramp, saturated sprites, a hue sweep, then six mesh backgrounds.
 fn chart() -> Vec<[u8; 3]> {
     (0..=255)
         .map(|code| [code; 3])
@@ -40,7 +40,8 @@ fn chart() -> Vec<[u8; 3]> {
             [0, 255, 0],
             [145, 180, 204],
         ])
-        .chain((8..252).map(|code| [code, 255, 255 - code]))
+        .chain((8..250).map(|code| [code, 255, 255 - code]))
+        .chain([[128; 3], [64; 3]])
         .chain([[255; 3]; 4])
         .collect()
 }
@@ -50,10 +51,11 @@ fn paint(renderer: &Offscreen, chart: &[[u8; 3]]) -> NonNull<SDL_GPUTexture> {
     let raw = renderer.0.as_ptr();
     // Use the desktop's XRGB source with a zero padding byte. The RGB
     // sampling path must still mark a source copy opaque.
-    let xrgb: Vec<_> = chart
+    let mut xrgb: Vec<_> = chart
         .iter()
         .map(|&[r, g, b]| u32::from_be_bytes([0, r, g, b]))
         .collect();
+    xrgb[256..258].fill(0); // Only the packed sources can paint these sprites.
     // SAFETY: this offscreen renderer owns the textures until destruction.
     // The full 256 x 2 XRGB source occupies two tightly packed 1024-byte rows.
     unsafe {
@@ -81,8 +83,39 @@ fn paint(renderer: &Offscreen, chart: &[[u8; 3]]) -> NonNull<SDL_GPUTexture> {
         assert!(SDL_SetRenderTarget(raw, target));
         assert!(SDL_SetTextureBlendMode(game, SDL_BLENDMODE_NONE));
         assert!(SDL_RenderTexture(raw, game, ptr::null(), ptr::null()));
+        paint_packed_sources(raw);
         paint_overlays(raw);
         renderer.submit(NonNull::new(target).unwrap()).unwrap()
+    }
+}
+
+// Draw the red and blue sprites through SDL's two packed 16-bit source
+// paths. Both must set the opaque game marker.
+fn paint_packed_sources(raw: *mut SDL_Renderer) {
+    for (x, format, pixel) in [
+        (0.0, SDL_PIXELFORMAT_RGB565, 0xf800_u16),
+        (1.0, SDL_PIXELFORMAT_XRGB1555, 0x001f_u16),
+    ] {
+        let dst = SDL_FRect {
+            x,
+            y: 1.0,
+            w: 1.0,
+            h: 1.0,
+        };
+        // SAFETY: the live renderer owns the texture. Its single texel
+        // occupies exactly the two bytes of the native-endian source.
+        unsafe {
+            let game = SDL_CreateTexture(raw, format, SDL_TEXTUREACCESS_STATIC, 1, 1);
+            assert!(!game.is_null());
+            assert!(SDL_UpdateTexture(
+                game,
+                ptr::null(),
+                ptr::from_ref(&pixel).cast(),
+                2
+            ));
+            assert!(SDL_SetTextureBlendMode(game, SDL_BLENDMODE_NONE));
+            assert!(SDL_RenderTexture(raw, game, ptr::null(), &raw const dst));
+        }
     }
 }
 
@@ -99,6 +132,8 @@ fn paint_overlays(raw: *mut SDL_Renderer) {
             4
         ));
         for (x, blend, c, a) in [
+            (250.0, Blend::Multiply, 0.5, 1.0),
+            (251.0, Blend::Premultiplied, 0.25, 0.5),
             (252.0, Blend::Premultiplied, 1.0, 1.0),
             (253.0, Blend::Premultiplied, 0.5, 0.5),
             (254.0, Blend::Premultiplied, 0.25, 0.0),
@@ -199,8 +234,11 @@ fn offscreen_vulkan_fragment_matches_both_cpu_encoders_and_protects_ui() {
         return;
     };
     let renderer = Offscreen::new(&gpu).unwrap();
-    let chart = chart();
+    let mut chart = chart();
     let source = paint(&renderer, &chart);
+    // The marker must change without changing encoded SDL RGB blending.
+    chart[506] = [64; 3]; // 128 * 0.5
+    chart[507] = [96; 3]; // round(255 * 0.25 + 64 * 0.5)
     // Compare before quantization, on a full float target.
     let format = TextureFormat::R32g32b32a32Float;
     let pass = Pass::new(&gpu, format).unwrap();
@@ -258,7 +296,7 @@ fn offscreen_vulkan_fragment_matches_both_cpu_encoders_and_protects_ui() {
                     assert_eq!(pixels.len(), chart.len());
                     for (i, (&rgb, pixel)) in chart.iter().zip(pixels).enumerate() {
                         let game = if games[0] == full {
-                            i < 508
+                            i < 506
                         } else {
                             games[0] == left && matches!(i, 257 | 258 | 261 | 262)
                         };
@@ -288,7 +326,7 @@ fn compare_pixel(
         HdrOutputSpace::ExtendedLinear => map
             .params
             .encode_extended_linear(light)
-            .map(|c| f64::from(if game { c * map.scale } else { c })),
+            .map(|c| f64::from(c * if game { map.game_scale } else { map.ui_scale })),
         HdrOutputSpace::Sdr => unreachable!(),
     };
     // GPU pow and dot need not round as on the CPU. Compare RGBA32F well
@@ -299,9 +337,9 @@ fn compare_pixel(
             "{output:?} {map:?} pixel {index} game={game}: {got} vs {want}",
         );
         if !game && output == HdrOutputSpace::ExtendedLinear {
-            assert!((0.0..=1.0).contains(&got));
+            assert!((0.0..=map.ui_scale).contains(&got));
             if rgb == [255; 3] {
-                assert_eq!(got.to_bits(), 1.0_f32.to_bits());
+                assert_eq!(got.to_bits(), map.ui_scale.to_bits());
             }
         }
     }
