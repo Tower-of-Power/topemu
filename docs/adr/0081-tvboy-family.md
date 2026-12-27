@@ -67,6 +67,11 @@ Every run processes every VDG dot, including when a sink discards the
 picture. A warm reset changes the MCU phase relative to the VDG. The
 board retains that phase origin and checks it on load.
 
+Existing families keep their savestate identities. TV Boy replay is
+deterministic because the saved cut, chip phases and input levels fix
+the next event, including ties. The cost of processing every dot is
+**UNVERIFIED**. No speed measurements have been taken.
+
 ## Alternatives considered
 
 Rounding cuts to an E boundary loses changes between AS and E. Using

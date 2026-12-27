@@ -127,7 +127,11 @@ impl Mc6847 {
             (s.line, s.dot - 1)
         };
         let mut last_signals = if let Some(rp_low) = s.previous_rp {
-            if rp_low && !is_hs_low_dot(dot) {
+            // Only a completed active row can assert RP. The line wrap
+            // clears the request after sampling the final sync dot.
+            if rp_low
+                && (!is_active_line(line) || !is_hs_low_dot(dot) || (s.dot != 0 && !s.rp_pending))
+            {
                 return Err(StateError::InvalidScalar);
             }
             Signals {
@@ -204,6 +208,18 @@ mod tests {
             Snapshot {
                 previous_rp: Some(true),
                 dot: 8,
+                ..cold
+            },
+            Snapshot {
+                previous_rp: Some(true),
+                dot: crate::HSYNC_START_DOT + 1,
+                ..cold
+            },
+            Snapshot {
+                line: crate::ACTIVE_START_LINE,
+                dot: crate::HSYNC_START_DOT + 1,
+                prefetched_first: true,
+                previous_rp: Some(true),
                 ..cold
             },
         ] {

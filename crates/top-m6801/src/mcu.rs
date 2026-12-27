@@ -183,7 +183,7 @@ impl M6801 {
         }
         Ok(Self {
             part,
-            cpu: Core::from_snapshot(&s.cpu)?,
+            cpu: Core::from_snapshot(part, &s.cpu)?,
             phase: s.phase,
             ram: s.ram,
             ram_control: s.ram_control,

@@ -66,8 +66,10 @@ impl Core {
         }
     }
 
-    pub(crate) fn from_snapshot(s: &Continuation) -> Result<Self, StateError> {
-        if s.regs.cc & 0xc0 != 0xc0 {
+    pub(crate) fn from_snapshot(part: Variant, s: &Continuation) -> Result<Self, StateError> {
+        if s.regs.cc & 0xc0 != 0xc0
+            || (part == Variant::Hd6801V0P && matches!(s.nmi, Nmi::Disarmed | Nmi::Held))
+        {
             return Err(StateError::InvalidScalar);
         }
         let step = sequence(s.op, s.vector)
@@ -90,16 +92,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_u4_can_defer_an_nmi_after_reset() {
+        let u4 = Variant::Mc6801U4;
+        let v0p = Variant::Hd6801V0P;
+        let mut motorola = Core::reset(u4);
+        let mut hitachi = Core::reset(v0p);
+        for edge in [false, true] {
+            if edge {
+                motorola.nmi_edge();
+                hitachi.nmi_edge();
+            }
+            let deferred = motorola.snapshot();
+            assert_eq!(Core::from_snapshot(u4, &deferred), Ok(motorola.clone()));
+            assert_eq!(
+                Core::from_snapshot(v0p, &deferred),
+                Err(StateError::InvalidScalar)
+            );
+            assert_eq!(
+                Core::from_snapshot(v0p, &hitachi.snapshot()),
+                Ok(hitachi.clone())
+            );
+        }
+    }
+
+    #[test]
     fn every_opcode_resumes_at_each_bus_step() {
+        let part = Variant::Mc6801U4;
         for op in 0..=u8::MAX {
-            let mut cpu = Core::reset(Variant::Mc6801U4);
+            let mut cpu = Core::reset(part);
             cpu.complete(0xf0, None);
             cpu.complete(0, None);
             for cycle in 0..16 {
                 let mut saved = cpu.snapshot();
-                assert_eq!(Core::from_snapshot(&saved), Ok(cpu.clone()));
+                assert_eq!(Core::from_snapshot(part, &saved), Ok(cpu.clone()));
                 saved.cycle = u8::MAX;
-                assert_eq!(Core::from_snapshot(&saved), Err(StateError::InvalidScalar));
+                assert_eq!(
+                    Core::from_snapshot(part, &saved),
+                    Err(StateError::InvalidScalar)
+                );
                 cpu.complete(if cycle == 0 { op } else { 0x55 }, None);
                 if cpu.step == Step::Fetch {
                     break;

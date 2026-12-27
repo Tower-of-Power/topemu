@@ -284,13 +284,13 @@ impl TvBoyExt for System<TvBoy> {
         scratch: &mut Scratch<Machine>,
         directory: &mut Directory,
     ) -> Result<LoadReport, file::Error> {
-        let epoch = file::image_epoch(input)?;
-        if epoch < u32::from(crate::BEHAVIOUR_EPOCH) {
-            return Err(file::Error::Identity("behaviour epoch"));
-        }
         let params = self.machine().params;
         params.with_identity(|id| {
             self.access(&Key(())).replace_state(|state| {
+                // There is no predecessor from which to migrate.
+                if file::image_epoch(input)? < u32::from(crate::BEHAVIOUR_EPOCH) {
+                    return Err(file::Error::Identity("behaviour epoch"));
+                }
                 file::decode(state, id, input, scratch, directory, MediaPolicy::Require)
             })
         })
