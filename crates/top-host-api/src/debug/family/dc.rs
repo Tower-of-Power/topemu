@@ -16,7 +16,8 @@ pub const DC_AICA_SLOTS: usize = 64;
 /// ARM7DI register banks, instruction pipeline and input lines.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DcArmView {
-    /// Live R0–R15. R15 is the fetch address.
+    /// Live R0–R15. R15 is the fetch address. The generic
+    /// [`Probe::registers`] view reports the instruction address when known.
     pub r: [u32; 16],
     pub cpsr: u32,
     /// Saved status in FIQ, SVC, ABT, IRQ, UND order.

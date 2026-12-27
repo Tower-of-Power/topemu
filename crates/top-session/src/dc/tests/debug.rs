@@ -59,6 +59,7 @@ fn reset_exposes_passive_sound_inspection_without_execution_controls() {
     assert!(arm.reset);
     assert_eq!(arm.cpsr, 0xD3);
     assert_eq!((arm.pc, arm.opcode), (None, None));
+    assert_eq!(probe.registers(DC_ARM).unwrap()[15].value, 0);
     assert_eq!(probe.dc_ext_mut().unwrap().dc_arm(), arm);
     assert_eq!(probe.location(DC_ARM), Err(DebugError::Unavailable));
     let other = SourceId(0);
@@ -77,6 +78,29 @@ fn reset_exposes_passive_sound_inspection_without_execution_controls() {
     );
     assert_eq!(session.cut(), cut);
     assert_eq!(session.state_hash().unwrap(), hash);
+}
+
+#[test]
+fn released_arm_shows_the_reset_vector_before_the_first_refill() {
+    let rom = program(&[(WAVE, STOP), (AICA + 0x2C00, 0)]);
+    let setup = setup(ConsoleProfile::default(), rom);
+    let mut session = DcSession::boot(setup, NonZeroU64::MIN, &Serial).unwrap();
+    // Both stores are complete, but the first sample (and ARM run) is due
+    // only after more than 4,500 SH-4 clocks.
+    let cut = Time::dc(1_000 * DcTimebase::CORE_CLOCK);
+    let outcome = session
+        .system
+        .run_dc_with_output(&mut Play, cut, &mut session.recovery, &mut ());
+    assert_eq!(outcome, top_core::RunOutcome::Reached(cut));
+    let probe = session.probe().unwrap();
+    let arm = probe.dc_ext().unwrap().dc_arm();
+    assert!(!arm.reset);
+    assert_eq!((arm.pc, arm.opcode), (Some(0), None));
+    let location = probe.location(DC_ARM).unwrap();
+    assert_eq!(location.pc, 0);
+    assert_eq!(location.bytes, STOP.to_le_bytes());
+    assert_eq!(probe.dc_ext().unwrap().dc_arm(), arm);
+    assert_eq!(probe.pause(), Ok(cut));
 }
 
 #[test]
@@ -112,15 +136,18 @@ fn fiq_exposes_live_and_inactive_banks_and_the_prefetched_instruction() {
         (arm.pc, arm.r[15], arm.opcode),
         (Some(0x24), 0x2C, Some(STOP))
     );
-    let registers = probe.registers(DC_ARM).unwrap();
-    assert_eq!(registers.len(), 17);
-    for (reg, expected) in registers.iter().zip(arm.r.into_iter().chain([arm.cpsr])) {
-        assert_eq!((reg.value, reg.bits), (u64::from(expected), 32));
-    }
     let location = probe.location(DC_ARM).unwrap();
     assert_eq!(location.pc, 0x24);
     assert_eq!(location.bytes, STOP.to_le_bytes());
     assert!(location.complete);
+    let registers = probe.registers(DC_ARM).unwrap();
+    assert_eq!(registers.len(), 17);
+    assert_eq!(registers[15].name, "r15");
+    let mut visible = arm.r;
+    visible[15] = location.pc;
+    for (reg, expected) in registers.iter().zip(visible.into_iter().chain([arm.cpsr])) {
+        assert_eq!((reg.value, reg.bits), (u64::from(expected), 32));
+    }
     let listing = probe.listing(DC_ARM, 0x21, 2).unwrap();
     assert_eq!(listing[0].pc, 0x20);
     assert_eq!(listing[0].text, "mov sp, #0x82");

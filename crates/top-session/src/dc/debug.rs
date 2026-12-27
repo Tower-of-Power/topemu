@@ -22,6 +22,8 @@
 //!    release there is no executing PC. At an instruction boundary R15 is
 //!    the fetch address, eight bytes ahead of the instruction. Use the
 //!    processor's pipeline for both PC and opcode. (official \[1]\[2], high)
+//!    The shared register panel labels the instruction address r15, as on
+//!    GBA and 3DO. The family view retains both addresses.
 //! 2. A key execute applies all 64 key bits together. The key bit alone
 //!    cannot say whether a voice is playing. The loop flag normally clears
 //!    on an envelope read. A peek and a slot view both preserve it, even
@@ -208,7 +210,10 @@ impl Probe for DcSession {
         if master != DC_ARM {
             return Err(DebugError::InvalidTarget);
         }
-        let arm = self.system.machine().board().sound.arm();
+        let mut arm = self.dc_arm();
+        if let Some(pc) = arm.pc {
+            arm.r[15] = pc;
+        }
         Ok(ARM_REGISTERS
             .into_iter()
             .zip(arm.r.into_iter().chain([arm.cpsr]))
