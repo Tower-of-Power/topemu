@@ -14,6 +14,7 @@ use super::{
     device::{Device, Signals},
     machine::OP,
 };
+use crate::profile::{Hooks, Stage as ProfileStage};
 
 pub(super) const CHUNK: ([u8; 4], [u8; 4]) = (*b"JOPR", [3, 2, 0, 0]);
 pub(super) const VERSION: u16 = 2;
@@ -55,12 +56,13 @@ impl Device for ObjectProcessor {
         }
     }
 
-    fn post(&mut self, at: u64, bus: &mut Arbiter) {
-        if self.posted_at.is_none() {
-            if let Some(req) = self.request(at) {
-                bus.post(req);
-                self.posted_at = Some(at);
-            }
+    fn post(&mut self, at: u64, bus: &mut Arbiter, hooks: impl Hooks) {
+        if self.posted_at.is_none()
+            && let Some(req) = self.request(at)
+        {
+            let _objects = hooks.scope(ProfileStage::JagObjects);
+            bus.post(req);
+            self.posted_at = Some(at);
         }
     }
 }

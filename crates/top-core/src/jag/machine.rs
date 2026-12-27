@@ -217,10 +217,8 @@ impl Board {
     ) {
         if !D::ENABLED {
             let hooks = run.exec.hooks();
-            if X::OBSERVED || hints.blitter_local {
-                let _blitter = enter(hooks, Stage::JagBlitter, || {
-                    self.blitter.deadline() == Some(at)
-                });
+            if (X::OBSERVED || hints.blitter_local) && self.blitter.local_tick_due(at) {
+                let _blitter = hooks.scope(Stage::JagBlitter);
                 self.blitter.effects(at, signals);
             }
             if X::OBSERVED || hints.effect {
@@ -495,7 +493,7 @@ impl JagMachine {
 
         board.blitter_phase(&mut self.bus, at, run, &mut signals, debug, hints);
         board.tom.effects(at, &mut signals);
-        if video_edge && (D::ENABLED || X::OBSERVED || !board.op.idle()) {
+        if video_edge && board.op.engine.pixels_due() {
             let _objects = hooks.scope(Stage::JagObjects);
             board.tick_pixels(at, run, debug);
         }
@@ -792,19 +790,11 @@ impl JagMachine {
         for channel in CHANNELS {
             match channel.key {
                 Dma::Refresh => self.bus.refresh(at, board.op.idle()),
-                Dma::Blitter
-                    if (D::ENABLED || X::OBSERVED || board.blitter.active())
-                        && !board.blitter.waits_for_bus() =>
-                {
-                    let _blitter = hooks.scope(Stage::JagBlitter);
-                    board.blitter.post(at, &mut self.bus);
+                Dma::Blitter if D::ENABLED || X::OBSERVED || board.blitter.active() => {
+                    board.blitter.post(at, &mut self.bus, hooks);
                 }
-                Dma::Op
-                    if (D::ENABLED || X::OBSERVED || !board.op.idle())
-                        && !board.op.waits_for_bus() =>
-                {
-                    let _objects = hooks.scope(Stage::JagObjects);
-                    board.op.post(at, &mut self.bus);
+                Dma::Op if D::ENABLED || X::OBSERVED || !board.op.idle() => {
+                    board.op.post(at, &mut self.bus, hooks);
                 }
                 _ => {}
             }

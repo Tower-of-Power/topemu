@@ -461,17 +461,27 @@ mod tests {
                 _ => assert_eq!((segments, work), (0, 0)),
             },
         });
-        for _ in 0..65_536 {
+        for visit in 0..65_536 {
+            if visit == 3 {
+                // Two first visits interrupt the countdown. The next GPU
+                // entry closes their last gap and resumes sparse sampling.
+                assert!(samples.0.remaining.get() > 0);
+                for stage in [Stage::JagDsp, Stage::JagObjects] {
+                    assert!(samples.scope(stage).is_some());
+                }
+                assert!(PENDING.load(Relaxed));
+            }
             let guard = samples.scope(Stage::JagGpu);
             samples.work(Stage::JagGpu, 1);
             let timed = guard.is_some();
             drop(guard);
             assert_eq!(PENDING.load(Relaxed), timed);
+            if visit == 3 {
+                assert!(!timed && samples.0.remaining.get() >= 512);
+            }
         }
-        // Rare leaves interrupt the countdown and can arrive consecutively.
-        for stage in [Stage::JagDsp, Stage::JagObjects, Stage::JagBlitter] {
-            assert!(samples.scope(stage).is_some());
-        }
+        // A final first visit leaves a gap for finish to close.
+        assert!(samples.scope(Stage::JagBlitter).is_some());
         assert!(PENDING.load(Relaxed));
         samples.finish();
         assert!(!PENDING.load(Relaxed));

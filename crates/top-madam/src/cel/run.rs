@@ -5,7 +5,8 @@
 //! [`Madam::run_cel_alone`] takes the same steps, at the same ticks, as a host
 //! that asks for each beat: commit, yield, internal edge, next grant. It only
 //! saves the way back to the host between two beats, so whatever watches
-//! single beats (a debug tap, a draw list, a profiler) keeps the long way.
+//! single beats (a debug tap or a draw list) keeps the long way. A profiler
+//! can time the batch and count committed beats from [`CelRun`].
 
 use top_state::MemBlock;
 
