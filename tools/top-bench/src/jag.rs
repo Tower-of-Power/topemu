@@ -680,6 +680,13 @@ mod tests {
 
     #[test]
     fn sampled_scenes_attribute_active_components_and_reach_the_plain_state() {
+        // Exact accepts the requested tick. Play publishes on the next
+        // turn boundary, including for the warmup field.
+        let next_cut = |machine: &Machine| {
+            let mut requested = machine.system.cut();
+            requested.edge += machine.field;
+            machine.system.jag_turn_cut(requested).unwrap()
+        };
         for (scene, component) in [
             (Workload::Arbiter, Stage::M68000),
             (Workload::GpuSram, Stage::JagGpu),
@@ -690,12 +697,16 @@ mod tests {
             let program = scene.program();
             for execution in [ExecutionProfile::Exact, ExecutionProfile::Play] {
                 let mut machine = Machine::with_execution(&program.console, execution).unwrap();
-                machine.run(1, None).unwrap();
+                let mut slot = machine.system.slot();
+                let warmup = next_cut(&machine);
+                assert_eq!(
+                    machine.system.run_until(&mut Play, warmup, &mut slot),
+                    RunOutcome::Reached(warmup),
+                    "{scene:?} {execution:?}"
+                );
                 let mut start = machine.system.slot();
                 machine.system.save(&mut start).unwrap();
-                let mut target = machine.system.cut();
-                target.edge += machine.field;
-                let mut slot = machine.system.slot();
+                let target = next_cut(&machine);
                 assert_eq!(
                     machine
                         .system
