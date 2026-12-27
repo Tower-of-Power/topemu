@@ -802,11 +802,7 @@ fn damaged_mode1_sector_sets_crc_error_without_media_fault() {
     for frame in 0..170_u32 {
         let mut s = build_mode1_sector(
             frame,
-            if frame < 150 {
-                150 - frame
-            } else {
-                frame - 150
-            },
+            frame.abs_diff(150),
             u8::from(frame >= 150),
             &zero_block,
         );
