@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Picture and sound output on the kernel (behaviour 14 of the crate header).
 
+use alloc::vec::Vec;
+
 use top_audio::RATE;
 use top_bus::av::{
     Aperture, Field, FieldInfo, FieldWriter, FrameSink, Parity, PcmBatch, PixelCode, SourceId,
@@ -8,9 +10,10 @@ use top_bus::av::{
 };
 use top_core::System;
 use top_state::MemBlock;
-use top_wswan::timing;
+use top_time::Time;
+use top_wswan::{serial::link, timing};
 
-use crate::{Wswan, machine::TICKS_PER_CLOCK};
+use crate::{Board, Wswan, machine::TICKS_PER_CLOCK};
 
 const SOURCE: SourceId = SourceId::WswanLcd;
 /// Dots of a row.
@@ -27,6 +30,21 @@ const _: () = assert!(COPIES == 2 && RATE % timing::SAMPLE_HZ == 0);
 
 /// What the machine hands out while it runs.
 pub(crate) trait Output {
+    /// A bench seat can be checkpointed after any step.
+    fn linked(&self) -> bool {
+        false
+    }
+
+    /// An open connector still runs the UART and its local interrupts.
+    fn serial(&mut self, board: &mut Board, clocks: u32) {
+        board.advance_serial(clocks);
+    }
+
+    /// A connected seat hands out each step's last complete picture.
+    fn picture_due(&self) -> bool {
+        false
+    }
+
     /// A field ended at clock `end`, on a frame whose line 0 started at clock
     /// `frame`. A step can end several.
     fn field(&mut self, _frame: u64, _end: u64, _picture: &MemBlock) {}
@@ -37,10 +55,34 @@ pub(crate) trait Output {
 
 impl Output for () {}
 
+/// UART clock cursor for one linked run. The whole processor step runs
+/// even if the bench asks for just its first tick. Count only complete
+/// clocks before the bound, then resume at that count on the next call.
+pub(crate) struct Link<'a> {
+    pub from: u64,
+    pub limit: u64,
+    pub drives: &'a mut Vec<(Time, u64)>,
+}
+
+impl Link<'_> {
+    pub fn advance(&mut self, board: &mut Board, through: u64) {
+        let until = through.min(self.limit);
+        // Bounded by one step, including the tail of the previous run.
+        let clocks = (until - self.from) as u32;
+        let remaining = board.serial.send_clocks();
+        if let Some(frame) = board.advance_serial(clocks) {
+            let end = (self.from + u64::from(remaining)) * TICKS_PER_CLOCK;
+            self.drives.push((Time::ngp(end - link::LATENCY), frame));
+        }
+        self.from = until;
+    }
+}
+
 /// Turns the output of one run into kernel spans and batches. It is not
 /// machine state: a run delivers everything before it returns.
 pub(crate) struct Batches<'a, S: FrameSink> {
     sink: &'a mut S,
+    pub(crate) link: Option<Link<'a>>,
     fields: u32,
     pcm: [[i16; 2]; 128],
     frames: usize,
@@ -51,6 +93,7 @@ impl<'a, S: FrameSink> Batches<'a, S> {
     pub(crate) const fn new(sink: &'a mut S) -> Self {
         Self {
             sink,
+            link: None,
             fields: 0,
             pcm: [[0; 2]; 128],
             frames: 0,
@@ -71,6 +114,23 @@ impl<'a, S: FrameSink> Batches<'a, S> {
 }
 
 impl<S: FrameSink> Output for Batches<'_, S> {
+    fn linked(&self) -> bool {
+        self.link.is_some()
+    }
+
+    fn serial(&mut self, board: &mut Board, clocks: u32) {
+        if let Some(link) = &mut self.link {
+            let through = board.clock() + u64::from(clocks);
+            link.advance(board, through);
+        } else {
+            board.advance_serial(clocks);
+        }
+    }
+
+    fn picture_due(&self) -> bool {
+        self.linked() && self.fields != 0
+    }
+
     fn field(&mut self, frame: u64, end: u64, picture: &MemBlock) {
         if self.fields != 0 {
             // The sink still holds the field before.

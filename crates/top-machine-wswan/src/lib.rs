@@ -15,7 +15,7 @@
 //! with the time, the identity and the order of events of ADR-0051. One tick
 //! is a crystal period, a quarter of a processor clock.
 //!
-//! The serial cable is disconnected and the KARNAK ports read as open bus.
+//! The bench can connect two serial ports. KARNAK ports read as open bus.
 //!
 //! ## Behaviour and quirks
 //!
@@ -72,6 +72,10 @@
 //! 8. **Serial port.** A byte takes ten bits of the selected speed, counted
 //!    at the end of each processor step. The send interrupt holds while the
 //!    port is on and its buffer is empty (`top_wswan::serial`, U-4378).
+//!    On the bench the UART advances only through the published cut. A
+//!    processor step that crosses it owes the remaining UART clocks before
+//!    the next step can start. The difference between the saved board clock
+//!    and the cut gives this debt exactly. See [`link`] for the wire order.
 //! 9. **Sound.** The unit runs behind the processor and catches up to the
 //!    clock of each access to its ports, to the ports of its DMA unit and to
 //!    the wave table (`top_wswan::sound::unit`). While the sound DMA is on it
@@ -100,7 +104,9 @@
 //!     not reach are white, at the time they would have had. The machine
 //!     delivers every field when it ends, so a field is always whole. Sound is
 //!     the 24 kHz output of the chip on a grid from power-on, each sample
-//!     twice. A power cycle starts a new window of the sound unit, and the
+//!     twice. Linked steps finish and drain every due sound window before
+//!     a host event or speculative checkpoint (ADR-0040 §2.7 C6).
+//!     A power cycle starts a new window of the sound unit, and the
 //!     sound goes on without a gap.
 //!
 //! ## Known unknowns
@@ -115,6 +121,7 @@
 //! - U-4381: divider and interrupt details of the clock.
 //! - U-4382: details of the flash.
 //! - U-4383: the rest of the state the boot ROM leaves.
+//! - U-4385: link receive phase and UART reconfiguration during a frame.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -151,6 +158,7 @@ pub use top_wswan::{
     keys::{Button, Held},
     model::Model,
     rtc::{CLOCK_RATE as RTC_HZ, S3511a, new_clock},
+    serial::link,
     timing::MASTER_HZ,
 };
 

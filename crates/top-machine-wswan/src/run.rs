@@ -2,7 +2,7 @@
 //! The console on the kernel: composition, power-on and host access at a cut
 //! (ADR-0051 §§4, 5 and 7).
 
-use alloc::boxed::Box;
+use alloc::{boxed::Box, vec::Vec};
 use core::num::NonZeroU64;
 
 use top_bus::{
@@ -22,9 +22,9 @@ use top_time::{DomainId, Time, civil::ClockAct};
 use top_wswan::{keys::Held, model::Model};
 
 use crate::{
-    Cartridge,
+    Cartridge, TICKS_PER_CLOCK,
     machine::Machine,
-    output::{self, Batches, Output},
+    output::{self, Batches, Link, Output},
     state::Scalars,
 };
 
@@ -132,6 +132,9 @@ impl Machine {
                 cpu.cycles += u64::from(clocks);
             });
             exec.note_commit(CPU, self.now().edge);
+            if output.picture_due() {
+                return self.now().edge.min(target);
+            }
         }
     }
 }
@@ -165,6 +168,7 @@ fn run_with_output<X: Exec>(
     exec: &mut X,
     target: Time,
     to_field: bool,
+    drives: Option<&mut Vec<(Time, u64)>>,
     recovery: &mut Slot<Machine>,
     output: &mut impl FrameSink,
 ) -> RunOutcome<<X::Obs as Observer>::Reason>
@@ -192,6 +196,17 @@ where
     let mut pass = access.begin_pass();
     let mut run = Execution::new_reference(exec, target, &TABLE);
     let mut batches = Batches::new(output);
+    if let Some(drives) = drives {
+        let mut link = Link {
+            from: from.edge / TICKS_PER_CLOCK,
+            limit: target.edge / TICKS_PER_CLOCK,
+            drives,
+        };
+        let machine = pass.machine_mut();
+        let now = machine.clock();
+        link.advance(&mut machine.board, now);
+        batches.link = Some(link);
+    }
     let field = to_field.then_some(from.edge);
     let cut = Time::ngp(pass.machine_mut().advance(&mut run, field, &mut batches));
     batches.finish();
@@ -264,6 +279,23 @@ pub trait WswanExt {
     ) -> RunOutcome<<X::Obs as Observer>::Reason>
     where
         X::Obs: Rewind;
+
+    /// Run a cabled machine to an exclusive target or the end of the first
+    /// step that delivers a picture, collecting the drives of that interval.
+    /// Use for every run from power-on, including after a bench restore.
+    fn run_wswan_link(
+        &mut self,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        output: &mut impl FrameSink,
+        drives: &mut Vec<(Time, u64)>,
+    ) -> RunOutcome<core::convert::Infallible>;
+
+    /// Admit a cable frame at the published cut before the next step.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine or a malformed frame.
+    fn wswan_receive(&mut self, value: u64) -> Result<(), StateError>;
 
     /// Closes the field that ends at the cut. `None` if none does.
     fn wswan_finish_field<'a>(&self, writer: FieldWriter<'a>) -> Option<Field<'a>>;
@@ -365,7 +397,7 @@ impl WswanExt for System<Wswan> {
     where
         X::Obs: Rewind,
     {
-        run_with_output(self, exec, target, false, recovery, output)
+        run_with_output(self, exec, target, false, None, recovery, output)
     }
 
     fn run_wswan_field<X: Exec>(
@@ -378,7 +410,35 @@ impl WswanExt for System<Wswan> {
     where
         X::Obs: Rewind,
     {
-        run_with_output(self, exec, limit, true, recovery, output)
+        run_with_output(self, exec, limit, true, None, recovery, output)
+    }
+
+    fn run_wswan_link(
+        &mut self,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        output: &mut impl FrameSink,
+        drives: &mut Vec<(Time, u64)>,
+    ) -> RunOutcome<core::convert::Infallible> {
+        run_with_output(
+            self,
+            &mut top_core::Play,
+            target,
+            false,
+            Some(drives),
+            recovery,
+            output,
+        )
+    }
+
+    fn wswan_receive(&mut self, value: u64) -> Result<(), StateError> {
+        self.access(&owner::KEY).admit(|machine| {
+            machine
+                .board
+                .receive_serial(value)
+                .then_some(())
+                .ok_or(StateError::InvalidScalar)
+        })
     }
 
     fn wswan_finish_field<'a>(&self, writer: FieldWriter<'a>) -> Option<Field<'a>> {

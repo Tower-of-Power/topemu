@@ -112,6 +112,7 @@
 //! - U-4381: divider and interrupt details of the cartridge clock ([`rtc`]).
 //! - U-4382: details of the cartridge flash ([`flash`]).
 //! - U-4384: WSdev observations diverging from the S-3511A datasheet ([`rtc`]).
+//! - U-4385: receive timing and control changes on the [serial cable](serial::link).
 //!
 //! # References
 //!
