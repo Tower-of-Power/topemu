@@ -71,7 +71,7 @@ struct Pins<'a> {
 }
 
 impl<'a> Pins<'a> {
-    const fn new(drives: &'a mut Vec<(Time, u64)>, initial: u64) -> Self {
+    fn new(drives: &'a mut Vec<(Time, u64)>, initial: u64) -> Self {
         let start = drives.len();
         Self {
             drives,

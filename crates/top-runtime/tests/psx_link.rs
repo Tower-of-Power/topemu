@@ -470,11 +470,9 @@ fn psx_link_mismatched_baud_and_parity_raise_framing_and_parity_errors() {
     assert_eq!(status & 0x3a, 0);
 }
 
-/// Arbitrary sub-clock, mid-instruction, and mid-bit cuts match one continuous
-/// run, and a 9600-baud mid-byte `BenchFile` round-trip resumes cleanly.
+/// Arbitrary sub-clock, mid-instruction, and mid-bit cuts match one continuous run.
 #[test]
-fn psx_link_arbitrary_cut_invariance_and_mid_byte_bench_file_round_trip() {
-    // Part A: arbitrary cuts on a single linked seat (including sub-clock ticks).
+fn psx_link_arbitrary_cut_invariance() {
     let mut tx_prog = Program::start();
     tx_prog.setup_sio(0x004d, 16, 0x0021); // MUL1, 8N1, 16 clocks/bit
     tx_prog.sb(SIO_DATA, 0x55);
@@ -537,9 +535,12 @@ fn psx_link_arbitrary_cut_invariance_and_mid_byte_bench_file_round_trip() {
     assert_eq!(split_drives, expected_drives);
     assert_eq!(split.digest().unwrap(), expected_digest);
     same(&split.checkpoint().unwrap().0, &expected_cp.0);
+}
 
-    // Part B: 9600 baud (MUL16, baud=0x00DC -> 3,520 clocks/bit, 8E2 = 12 bits = 42,240 clocks).
-    // Turn 1 ends at 24,576 clocks: right in the middle of the byte in flight.
+/// 9600-baud (`MUL16`, `baud = 0x00DC`, 8E2 = 42,240 clocks) mid-byte
+/// `BenchFile` round-trip resumes both shifters cleanly.
+#[test]
+fn psx_link_mid_byte_bench_file_round_trip() {
     let mut sender = Program::start();
     sender.setup_sio(0x00de, 0x00dc, 0x0021); // MUL16, 8E2, TXEN | RTS
     sender.wait_mask(SIO_STAT, 0x0100);

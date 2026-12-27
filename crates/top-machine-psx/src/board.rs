@@ -803,28 +803,7 @@ impl Board {
                 word | u32::from(self.cdc.read(port, &self.sectors)) << (index * 8)
             }),
             Region::ControllerPort(offset) => self.read_controller(offset, width),
-            Region::SerialPort(offset) => {
-                let word = if let Some(link) = &mut self.serial_link {
-                    match offset & 0xe {
-                        0x0 | 0x2 => link.read_data(),
-                        0x4 | 0x6 => link.read_status(),
-                        0x8 => u32::from(link.read_mode()),
-                        0xa => u32::from(link.read_control()),
-                        0xe => u32::from(link.read_baud()),
-                        _ => 0,
-                    }
-                } else {
-                    match offset & 0xe {
-                        0x0 | 0x2 => self.serial.read_data(),
-                        0x4 | 0x6 => self.serial.read_status(),
-                        0x8 => u32::from(self.serial.read_mode()),
-                        0xa => u32::from(self.serial.read_control()),
-                        0xe => u32::from(self.serial.read_baud()),
-                        _ => 0,
-                    }
-                };
-                lane(word, if offset & 8 == 0 { offset } else { offset & 1 })
-            }
+            Region::SerialPort(offset) => self.read_serial(offset),
             Region::Expansion1(offset) => (0..bytes(width)).fold(0, |word, index| {
                 word | u32::from(ParallelPort::Empty.read(offset + index)) << (index * 8)
             }),
@@ -850,6 +829,59 @@ impl Board {
             (0xa, _) => lane(u32::from(self.controller.read_control()), offset & 1),
             (0xe, _) => lane(u32::from(self.controller.read_baud()), offset & 1),
             _ => 0,
+        }
+    }
+
+    fn read_serial(&mut self, offset: u32) -> u32 {
+        let word = if let Some(link) = &mut self.serial_link {
+            match offset & 0xe {
+                0x0 | 0x2 => link.read_data(),
+                0x4 | 0x6 => link.read_status(),
+                0x8 => u32::from(link.read_mode()),
+                0xa => u32::from(link.read_control()),
+                0xe => u32::from(link.read_baud()),
+                _ => 0,
+            }
+        } else {
+            match offset & 0xe {
+                0x0 | 0x2 => self.serial.read_data(),
+                0x4 | 0x6 => self.serial.read_status(),
+                0x8 => u32::from(self.serial.read_mode()),
+                0xa => u32::from(self.serial.read_control()),
+                0xe => u32::from(self.serial.read_baud()),
+                _ => 0,
+            }
+        };
+        lane(word, if offset & 8 == 0 { offset } else { offset & 1 })
+    }
+
+    fn write_serial(&mut self, offset: u32, width: Width, value: u32) {
+        if let Some(link) = &mut self.serial_link {
+            match offset & 0xe {
+                0x0 => link.write_data(value as u8),
+                0x8 => {
+                    link.write_mode(value as u16);
+                    if width == Width::Word {
+                        link.write_control((value >> 16) as u16);
+                    }
+                }
+                0xa => link.write_control(value as u16),
+                0xe => link.write_baud(value as u16),
+                _ => {}
+            }
+        } else {
+            match offset & 0xe {
+                0x0 => self.serial.write_data(value as u8),
+                0x8 => {
+                    self.serial.write_mode(value as u16);
+                    if width == Width::Word {
+                        self.serial.write_control((value >> 16) as u16);
+                    }
+                }
+                0xa => self.serial.write_control(value as u16),
+                0xe => self.serial.write_baud(value as u16),
+                _ => {}
+            }
         }
     }
 
@@ -931,35 +963,7 @@ impl Board {
                 }
                 self.controller.start();
             }
-            Region::SerialPort(offset) => {
-                if let Some(link) = &mut self.serial_link {
-                    match offset & 0xe {
-                        0x0 => link.write_data(value as u8),
-                        0x8 => {
-                            link.write_mode(value as u16);
-                            if width == Width::Word {
-                                link.write_control((value >> 16) as u16);
-                            }
-                        }
-                        0xa => link.write_control(value as u16),
-                        0xe => link.write_baud(value as u16),
-                        _ => {}
-                    }
-                } else {
-                    match offset & 0xe {
-                        0x0 => self.serial.write_data(value as u8),
-                        0x8 => {
-                            self.serial.write_mode(value as u16);
-                            if width == Width::Word {
-                                self.serial.write_control((value >> 16) as u16);
-                            }
-                        }
-                        0xa => self.serial.write_control(value as u16),
-                        0xe => self.serial.write_baud(value as u16),
-                        _ => {}
-                    }
-                }
-            }
+            Region::SerialPort(offset) => self.write_serial(offset, width, value),
             Region::Expansion2(offset) => {
                 for index in 0..bytes(width) {
                     // Retail consoles have no debug serial chip to send to.
