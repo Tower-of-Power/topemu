@@ -65,8 +65,8 @@ use top_session::intv::{IntvBoot, IntvSession};
 
 use super::{Options, Report, Row, frame_with_audio, save_and_compare};
 
-const WIDTH: u32 = LINE_CODES as u32;
-const HEIGHT: u32 = FIELD_LINES as u32;
+const WIDTH: usize = LINE_CODES;
+const HEIGHT: usize = FIELD_LINES as usize;
 
 /// Exact nominal field durations in milliseconds (`ticks_per_frame * 1000 / ticks_per_second`).
 const FIELD_MS_NTSC: f64 = 2_688_120.0 * 1000.0 / 161_079_525.0;
@@ -358,6 +358,23 @@ fn emit_isr(asm: &mut Asm) {
 }
 
 fn cartridge_words() -> Vec<u16> {
+    const MOB_X: [u16; 8] = [
+        0x0710, 0x0314, 0x0720, 0x0324, 0x0730, 0x0334, 0x0740, 0x0344,
+    ];
+    const MOB_Y: [u16; 8] = [
+        0x0010, 0x0110, 0x0420, 0x0920, 0x0030, 0x0130, 0x0440, 0x0940,
+    ];
+    const MOB_ATTR: [u16; 8] = [
+        0x0807, // GRAM 0, white
+        0x1809, // GRAM 1, light blue
+        0x100a, // GROM 1, orange
+        0x1814, // GRAM 2, pink
+        0x1016, // GROM 2, yellow-green
+        0x281f, // GRAM 3, white, behind background
+        0x1019, // GROM 3, light blue
+        0x1802, // GRAM 0, orange
+    ];
+
     let mut asm = Asm::new(CART_BASE);
     let setup_addr = CART_BASE + 0x0080;
     let isr_addr = CART_BASE + 0x0006;
@@ -381,22 +398,6 @@ fn cartridge_words() -> Vec<u16> {
     asm.write_imm(0x0032, 0); // Border extension off.
 
     // 8 MOBs: Y positions (paired rows, mixed double height & X/Y flips) and attributes.
-    const MOB_X: [u16; 8] = [
-        0x0710, 0x0314, 0x0720, 0x0324, 0x0730, 0x0334, 0x0740, 0x0344,
-    ];
-    const MOB_Y: [u16; 8] = [
-        0x0010, 0x0110, 0x0420, 0x0920, 0x0030, 0x0130, 0x0440, 0x0940,
-    ];
-    const MOB_ATTR: [u16; 8] = [
-        0x0807, // GRAM 0, white
-        0x1809, // GRAM 1, light blue
-        0x100a, // GROM 1, orange
-        0x1814, // GRAM 2, pink
-        0x1016, // GROM 2, yellow-green
-        0x281f, // GRAM 3, white, behind background
-        0x1019, // GROM 3, light blue
-        0x1802, // GRAM 0, orange
-    ];
     for i in 0..8_u16 {
         let idx = usize::from(i);
         asm.write_imm(i, MOB_X[idx]);
@@ -527,8 +528,8 @@ fn fields(
     let mut width = 0;
     for _ in 0..count {
         let picture = frame_with_audio(session, audio)?;
-        if (picture.width, picture.height) != (WIDTH, HEIGHT)
-            || picture.pixels.len() != (WIDTH * HEIGHT * 4) as usize
+        if (picture.width as usize, picture.height as usize) != (WIDTH, HEIGHT)
+            || picture.pixels.len() != WIDTH * HEIGHT * 4
         {
             return Err("incomplete Intellivision picture".into());
         }
@@ -651,7 +652,7 @@ mod tests {
             fields(&mut session, &mut Audio::default(), 2, false).unwrap();
 
             let mut digests = Vec::new();
-            for step in 0..2 {
+            for step in 0_u16..2 {
                 let mut sound = Samples::default();
                 let frame = frame_with_audio(&mut session, &mut sound).unwrap();
                 assert_eq!(frame.format, PixelFormat::Xrgb8888);
@@ -722,8 +723,8 @@ mod tests {
                     ntsc_audio.push(digest.aud1);
                 } else if workload == Workload::EcsNtsc {
                     // ECS adds a second PSG without changing video output.
-                    assert_eq!(digest.vid2, ntsc_pictures[step as usize]);
-                    assert_ne!(digest.aud1, ntsc_audio[step as usize]);
+                    assert_eq!(digest.vid2, ntsc_pictures[usize::from(step)]);
+                    assert_ne!(digest.aud1, ntsc_audio[usize::from(step)]);
                 }
             }
             // Animation changes picture and audio across consecutive fields.

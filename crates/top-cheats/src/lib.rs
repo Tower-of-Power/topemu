@@ -1411,29 +1411,19 @@ fn validate_a5200(patch: Patch) -> Result<(), DecodeError> {
 /// checked against the mounted board and cell width in the session.
 fn validate_intv(patch: Patch) -> Result<(), DecodeError> {
     match patch {
-        Patch::RamByte { address, .. }
-            if matches!(
-                address,
-                0x0100..=0x01EF
-                    | 0x0200..=0x035F
-                    | 0x0400..=0x0FFF
-                    | 0x2000..=0x2FFF
-                    | 0x4000..=0xFFFF
-            ) =>
-        {
-            Ok(())
+        Patch::RamByte {
+            address:
+                0x0100..=0x01EF | 0x0200..=0x035F | 0x0400..=0x0FFF | 0x2000..=0x2FFF | 0x4000..=0xFFFF,
+            ..
         }
-        Patch::RamWord { address, .. }
-            if matches!(
-                address,
-                0x0200..=0x035F | 0x0400..=0x0FFF | 0x2000..=0x2FFF | 0x4000..=0xFFFF
-            ) =>
-        {
-            Ok(())
-        }
-        Patch::RamWord { address, .. } if matches!(address, 0x0100..=0x01EF) => {
-            Err(DecodeError::OutOfRange("the 8-bit scratch RAM"))
-        }
+        | Patch::RamWord {
+            address: 0x0200..=0x035F | 0x0400..=0x0FFF | 0x2000..=0x2FFF | 0x4000..=0xFFFF,
+            ..
+        } => Ok(()),
+        Patch::RamWord {
+            address: 0x0100..=0x01EF,
+            ..
+        } => Err(DecodeError::OutOfRange("the 8-bit scratch RAM")),
         Patch::RamByte { .. } | Patch::RamWord { .. } => {
             Err(DecodeError::OutOfRange("Intellivision RAM"))
         }

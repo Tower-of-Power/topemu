@@ -7,8 +7,8 @@ use core::num::NonZeroU64;
 
 use top_cheats::{Kind, Patch, Patches, Support, System as CheatSystem, decode};
 use top_core::intv::{
-    BoardProfile, Cartridge, ECS_RAM_BYTES, ECS_ROM_WORDS, Firmware, GRAM_BYTES, JlpConfig,
-    JlpMode, MapDescription, Model, SCRATCH_SIZE, SYSTEM_SIZE, VideoStandard,
+    Cartridge, ECS_RAM_BYTES, ECS_ROM_WORDS, GRAM_BYTES, JlpConfig, JlpMode, MapDescription,
+    SCRATCH_SIZE, SYSTEM_SIZE,
 };
 use top_host_api::{
     AchievementMemory, EnhancementClass, ExecutionPhase, IntegrityClaim, MemoryDescriptor,
@@ -79,7 +79,7 @@ fn ecs_jlp_session(ecs: bool, jlp: bool) -> IntvSession {
 }
 
 #[test]
-fn intv_memory_map_and_achievement_memory_expose_read_only_views_without_effects() {
+fn intv_memory_map_exposes_board_and_optional_ecs_ram() {
     let mut session = ecs_jlp_session(true, true);
     session.edit_memory(SCRATCH_RAM, 0, &[0x42]).unwrap();
     session.edit_memory(SCRATCH_RAM, 0xef, &[0x99]).unwrap();
@@ -90,18 +90,6 @@ fn intv_memory_map_and_achievement_memory_expose_read_only_views_without_effects
     session.edit_memory(GRAM, 0, &[0x7e]).unwrap();
     // ECS RAM ($4000) is byte offset $8000 in Bus $0000-$7FFF (low byte at $8001).
     session.edit_memory(BUS, 0x8001, &[0x55]).unwrap();
-    // JLP RAM ($8040) is byte offset $0080 in Bus $8000-$FFFF (word big-endian).
-    session
-        .edit_memory(AddressSpace(1), 0x0080, &[0xbe, 0xef])
-        .unwrap();
-
-    let rule = session
-        .set_rule(watch(filter(0x0200, AccessKind::Read)))
-        .unwrap();
-    let hash = session.state_hash().unwrap();
-    let history = session.system().history_stamp();
-    let report = session.integrity();
-    let rng_before = session.machine().board().peek(0x9ffe);
 
     let map = session.memory();
     assert_eq!(
@@ -154,6 +142,30 @@ fn intv_memory_map_and_achievement_memory_expose_read_only_views_without_effects
     let stock = super::session();
     assert_eq!(stock.memory().descriptors().len(), 3);
     assert!(stock.memory().view(3).is_none());
+}
+
+#[test]
+fn intv_achievement_memory_reads_console_45_without_effects() {
+    let mut session = ecs_jlp_session(true, true);
+    session.edit_memory(SCRATCH_RAM, 0, &[0x42]).unwrap();
+    session.edit_memory(SYSTEM_RAM, 0, &[0x12, 0x34]).unwrap();
+    session
+        .edit_memory(SYSTEM_RAM, (SYSTEM_SIZE as u64 - 1) * 2, &[0xab, 0xcd])
+        .unwrap();
+    session.edit_memory(GRAM, 0, &[0x7e]).unwrap();
+    session.edit_memory(BUS, 0x8001, &[0x55]).unwrap();
+    // JLP RAM ($8040) is byte offset $0080 in Bus $8000-$FFFF (word big-endian).
+    session
+        .edit_memory(AddressSpace(1), 0x0080, &[0xbe, 0xef])
+        .unwrap();
+
+    let rule = session
+        .set_rule(watch(filter(0x0200, AccessKind::Read)))
+        .unwrap();
+    let hash = session.state_hash().unwrap();
+    let history = session.system().history_stamp();
+    let report = session.integrity();
+    let rng_before = session.machine().board().peek(0x9ffe);
 
     // AchievementMemory: Console 45 (map-only), 128-byte zero padding + 4-byte LE words.
     assert_eq!(session.achievement_console(), None);
@@ -177,17 +189,17 @@ fn intv_memory_map_and_achievement_memory_expose_read_only_views_without_effects
     let word_0201 = session.machine().board().peek(0x0201).to_le_bytes();
     assert_eq!(session.read_achievement_memory(0x0881, &mut out), 4);
     assert_eq!(out, [0x12, 0, 0, word_0201[0]]);
-    // GROM $3000 -> 0xC080, GRAM $3800 -> 0xE080, ECS RAM $4000 -> 0x10080.
+    // GROM $3000 -> 0xC080, GRAM $3800 -> 0xE080, ECS RAM $4000 -> 0x1_0080.
     assert_eq!(session.read_achievement_memory(0xc080, &mut out), 4);
     assert_eq!(out, [0x5a, 0, 0, 0]);
     assert_eq!(session.read_achievement_memory(0xe080, &mut out), 4);
     assert_eq!(out, [0x7e, 0, 0, 0]);
-    assert_eq!(session.read_achievement_memory(0x10080, &mut out), 4);
+    assert_eq!(session.read_achievement_memory(0x1_0080, &mut out), 4);
     assert_eq!(out, [0x55, 0, 0, 0]);
-    // JLP RAM $8040 -> 0x20180; JLP PRNG $9FFE -> 0x28078 (must not advance).
-    assert_eq!(session.read_achievement_memory(0x20180, &mut out), 4);
+    // JLP RAM $8040 -> 0x2_0180; JLP PRNG $9FFE -> 0x2_8078 (must not advance).
+    assert_eq!(session.read_achievement_memory(0x2_0180, &mut out), 4);
     assert_eq!(out, [0xef, 0xbe, 0, 0]);
-    assert_eq!(session.read_achievement_memory(0x28078, &mut out), 4);
+    assert_eq!(session.read_achievement_memory(0x2_8078, &mut out), 4);
     assert_eq!(session.machine().board().peek(0x9ffe), rng_before);
     // End of map ($04007E..$04007F) truncates cleanly without modifying trailing bytes.
     let mut tail = [0x99; 4];
@@ -302,9 +314,9 @@ fn intv_cheats_apply_once_per_field_validate_mounted_ram_and_survive_state_load(
     assert!(expanded.set_cheats(codes(["4040:5a", "8040:beef"])).ram);
     assert!(run(&mut expanded).0.is_none());
     assert_eq!(expanded.memory().view(3).unwrap()[0x40], 0x5a);
-    assert_eq!(expanded.read_achievement_byte(0x10180), Some(0x5a));
-    assert_eq!(expanded.read_achievement_byte(0x20180), Some(0xef));
-    assert_eq!(expanded.read_achievement_byte(0x20181), Some(0xbe));
+    assert_eq!(expanded.read_achievement_byte(0x1_0180), Some(0x5a));
+    assert_eq!(expanded.read_achievement_byte(0x2_0180), Some(0xef));
+    assert_eq!(expanded.read_achievement_byte(0x2_0181), Some(0xbe));
 }
 
 #[test]
