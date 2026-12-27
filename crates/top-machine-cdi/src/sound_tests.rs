@@ -6,8 +6,10 @@ extern crate alloc;
 use alloc::{vec, vec::Vec};
 
 use top_audio::CdResampler;
+use top_cdi::audio::ATTENUATION_MUTE;
 use top_cdic::{
-    AUDCTL_FINISHED, AUDCTL_PLAYING, AudioSector, FLAG, MAX_FRAMES, command, sector_periods,
+    AUDCTL_FINISHED, AUDCTL_PLAYING, AudioSector, CDDA_FRAMES, FLAG, MAX_FRAMES, Sector, command,
+    sector_periods,
 };
 use top_core::{Play, RunOutcome};
 use top_disc::{mode2, subchannel::SubQ};
@@ -46,24 +48,184 @@ fn direct(coding: Coding) -> AudioSector {
 
 #[test]
 fn the_attenuator_mixes_both_sides_in_steps_of_a_decibel() {
+    let mute = ATTENUATION_MUTE;
     let with = |steps| Attenuator {
         muted: false,
         steps,
     };
     let pair = [10_000, 1_000];
-    assert_eq!(with([0, 45, 0, 45]).apply(pair), [10_000, 1_000]);
+    assert_eq!(with([0, mute, 0, mute]).apply(pair), [10_000, 1_000]);
     // Left to left, left to right, right to right, right to left.
-    assert_eq!(with([20, 45, 45, 45]).apply(pair), [1_000, 0]);
-    assert_eq!(with([45, 20, 45, 45]).apply(pair), [0, 1_000]);
-    assert_eq!(with([45, 45, 20, 45]).apply(pair), [0, 100]);
-    assert_eq!(with([45, 45, 45, 20]).apply(pair), [100, 0]);
-    assert_eq!(with([6, 45, 1, 45]).apply(pair), [5_012, 891]);
+    assert_eq!(with([20, mute, mute, mute]).apply(pair), [1_000, 0]);
+    assert_eq!(with([mute, 20, mute, mute]).apply(pair), [0, 1_000]);
+    assert_eq!(with([mute, mute, 20, mute]).apply(pair), [0, 100]);
+    assert_eq!(with([mute, mute, mute, 20]).apply(pair), [100, 0]);
+    assert_eq!(with([6, mute, 1, mute]).apply(pair), [5_012, 891]);
     assert_eq!(with([44, 255, 0, 0]).apply([32_767, 0]), [207, 0]);
+    // Steps 45..=127 attenuate per Green Book IV.6.3; bit 7 mutes.
+    assert_eq!(
+        with([45, mute, 60, mute]).apply([32_767, 10_000]),
+        [184, 10]
+    );
+    assert_eq!(with([90, mute, 127, mute]).apply([32_767, 32_767]), [1, 0]);
     let muted = Attenuator {
         muted: true,
         ..Attenuator::RESET
     };
     assert_eq!(muted.apply(pair), [0, 0]);
+}
+
+#[test]
+fn adpcm_and_cdda_mix_through_the_attenuator_and_clamp_cleanly() {
+    let coding = Coding::from_byte(0x01).unwrap();
+    let mut cdda_raw = [0u8; CDDA_FRAMES * 4];
+    for chunk in cdda_raw.chunks_exact_mut(4) {
+        chunk[..2].copy_from_slice(&20_000_i16.to_be_bytes());
+        chunk[2..].copy_from_slice(&10_000_i16.to_be_bytes());
+    }
+    let q = [0u8; 12];
+
+    // Feed a constant ADPCM sector, then switch to CD-DA while the ADPCM
+    // resampler tail is still draining so both streams overlap at 44.1 kHz.
+    let mut sound = Sound::new();
+    sound.state.attenuator = Attenuator::new(6, ATTENUATION_MUTE, 6, ATTENUATION_MUTE);
+    sound.start_adpcm(direct(coding), &vec![[20_000, -10_000]; 1_008]);
+    let handover = 1_000 * SOURCE;
+    sound.advance(handover);
+    sound.made.clear();
+    sound.start_disc(Sector {
+        raw: &cdda_raw,
+        q: &q,
+        packs: None,
+    });
+    sound.advance(handover + 80 * SOURCE);
+    // During the overlap, left sums +20_000 + +20_000 = +40_000 (attenuated by
+    // -6 dB to ~20_047, well above the ~16_422 that early 16-bit clipping
+    // would cap it at), while right cancels -10_000 + +10_000 near 0.
+    let peak_left = sound
+        .made
+        .iter()
+        .map(|pair| pair[0])
+        .max()
+        .unwrap_or_default();
+    assert!(peak_left > 19_000, "peak_left={peak_left}");
+    assert!(
+        sound.made.iter().any(|pair| pair[1].abs() < 1_000),
+        "right channel did not cancel during overlap"
+    );
+
+    // At 0 dB unity, the same overlap saturates to i16::MAX without wrapping.
+    let mut loud = Sound::new();
+    loud.start_adpcm(direct(coding), &vec![[25_000, -25_000]; 1_008]);
+    loud.advance(handover);
+    loud.made.clear();
+    let mut loud_cdda = [0u8; CDDA_FRAMES * 4];
+    for chunk in loud_cdda.chunks_exact_mut(4) {
+        chunk[..2].copy_from_slice(&25_000_i16.to_be_bytes());
+        chunk[2..].copy_from_slice(&(-25_000_i16).to_be_bytes());
+    }
+    loud.start_disc(Sector {
+        raw: &loud_cdda,
+        q: &q,
+        packs: None,
+    });
+    loud.advance(handover + 80 * SOURCE);
+    assert!(loud.made.iter().any(|pair| pair[0] == i16::MAX));
+    assert!(loud.made.iter().any(|pair| pair[1] == i16::MIN));
+}
+
+#[test]
+fn slave_attenuator_routing_mute_and_restore_round_trip() {
+    let media = changed(&disc(0, 2, 4), |sector| {
+        for chunk in sector.raw.chunks_exact_mut(4) {
+            chunk[..2].copy_from_slice(&10_000_i16.to_le_bytes());
+            chunk[2..].copy_from_slice(&(-2_000_i16).to_le_bytes());
+        }
+    });
+    // Program SLAVE attenuation [LL=6 dB, LR=mute, RR=20 dB, RL=0 dB] and play
+    // CD-DA: L_out = 5012 - 2000 = 3012, R_out = -200.
+    let [m, s, f] = crate::drive::msf(PROGRAM + 2);
+    let rom = Asm::default()
+        .move_byte(0xc0, SLAVE + 5)
+        .move_byte(6, SLAVE + 5)
+        .move_byte(ATTENUATION_MUTE, SLAVE + 5)
+        .move_byte(20, SLAVE + 5)
+        .move_byte(0, SLAVE + 5)
+        .move_word(0x0100, CDIC + 0x3c06)
+        .move_long(u32::from_be_bytes([m, s, f, 0]), CDIC + 0x3c02)
+        .move_word(command::PLAY_CDDA.into(), CDIC + 0x3c00)
+        .move_word(0xc000, CDIC + 0x3ffe)
+        .words(&[0x4e72, 0x2700])
+        .rom();
+
+    let boot = |id| player(id, rom.clone(), set(&[&media]));
+    let mut source = boot(1);
+    let cut = FIRST * SECTOR + 300 * SOURCE;
+    let mut heard = Seen::default();
+    listen(&mut source, cut, &mut heard);
+    assert_eq!(
+        source.machine().board().attenuator(),
+        Attenuator::new(6, ATTENUATION_MUTE, 20, 0)
+    );
+
+    let mut slot = source.slot();
+    source.save(&mut slot).unwrap();
+    let mut from_slot = boot(2);
+    from_slot.load(&mut slot).unwrap();
+    let mut from_file = boot(3);
+    assert!(load_file(&mut from_file, &save_file(&source)));
+
+    let end = (FIRST + 4) * SECTOR;
+    let split = heard.sound.len();
+    listen(&mut source, end, &mut heard);
+    let settled_start = usize::try_from(FIRST * 640).unwrap() + 60;
+    let settled_end = usize::try_from((FIRST + 4) * 640).unwrap();
+    assert!(
+        heard.sound[settled_start..settled_end]
+            .iter()
+            .all(|pair| *pair == [3_012, -200])
+    );
+
+    let expected = hash(&mut source);
+    for (name, machine) in [("slot", &mut from_slot), ("file", &mut from_file)] {
+        let mut tail = Seen::default();
+        listen(machine, end, &mut tail);
+        assert!(
+            tail.sound[split..] == heard.sound[split..],
+            "{name} restore changed routed PCM"
+        );
+        assert_eq!(hash(machine), expected, "{name} restore changed state");
+    }
+
+    // Global mute via SLAVE 0x82 silences output while preserving path steps;
+    // unmute via SLAVE 0x83 restores the stored routing; reset clears both.
+    let mut board = settled(HZ50);
+    let set_route = [
+        write_byte(SLAVE + 5, 0xc0),
+        write_byte(SLAVE + 5, 6),
+        write_byte(SLAVE + 5, ATTENUATION_MUTE),
+        write_byte(SLAVE + 5, 20),
+        write_byte(SLAVE + 5, 0),
+        write_byte(SLAVE + 5, 0x82),
+    ];
+    script(&mut board, LINE, SECTOR, &set_route, &mut Seen::default());
+    assert!(board.attenuator().muted);
+    assert_eq!(board.attenuator().steps, [6, ATTENUATION_MUTE, 20, 0]);
+    assert_eq!(board.attenuator().apply([10_000, -2_000]), [0, 0]);
+
+    let unmute = [write_byte(SLAVE + 5, 0x83)];
+    script(
+        &mut board,
+        SECTOR,
+        2 * SECTOR,
+        &unmute,
+        &mut Seen::default(),
+    );
+    assert!(!board.attenuator().muted);
+    assert_eq!(board.attenuator().apply([10_000, -2_000]), [3_012, -200]);
+
+    board.reset(2 * SECTOR);
+    assert_eq!(board.attenuator(), Attenuator::RESET);
 }
 
 #[test]

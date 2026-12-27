@@ -53,10 +53,14 @@
 //!    reading and checking sectors is the disc reader's work.
 //! 6. **SLAVE.** The channels and messages of the control microcontroller
 //!    are in [`slave`], which answers them as the reference does.
+//! 7. **Attenuator and mixer.** The Green Book 4-channel stereo attenuator
+//!    and ADPCM/CD-DA mixer live in [`audio`].
 //!
 //! ## Known unknowns
 //!
 //! - [U-4605]: second source for the interrupt wiring; DMA request lines.
+//! - [U-4647]: Mono-I attenuator step quantization, SLAVE `0xC0..=0xCF`
+//!   low-nibble mute bits, and hardware mixing saturation order.
 //! - [U-4670]: crystal value per board and region.
 //! - [U-4671]: second source for the battery RAM address; part per model,
 //!   initial contents.
@@ -84,6 +88,7 @@
 //!   code taken.
 //!
 //! [U-4605]: ../../../docs/unknowns/U-4605-cdi-interrupt-wiring.md
+//! [U-4647]: ../../../docs/unknowns/U-4647-cdi-attenuator-and-mixer.md
 //! [U-4670]: ../../../docs/unknowns/U-4670-cdi-crystal-per-board.md
 //! [U-4671]: ../../../docs/unknowns/U-4671-cdi-nvram-address.md
 //! [U-4672]: ../../../docs/unknowns/U-4672-cdi-system-rom-size.md
@@ -92,6 +97,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod audio;
 pub mod board;
 pub mod dvc;
 pub mod firmware;
