@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 use std::num::NonZeroU32;
 use top_bus::{
-    Access, Bus, Cycle, CycleKind, CycleReq, CycleRole, CycleStatus, Finish, Limit, Master,
-    SampleAt, observe::DecodeEvent,
+    Access, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Finish, Limit, Master, SampleAt,
+    observe::DecodeEvent,
 };
 use top_time::DomainId;
 use top_z80::{Registers, Silicon, Z80, Z80Config, Z80Inputs};
@@ -22,7 +22,11 @@ impl Bus for Pins {
         self.armed
     }
 
-    fn decode_evidence(&mut self, _: u8, _: u64, event: DecodeEvent) {
+    fn decode_sequence(&self) -> Option<u32> {
+        self.reads.last().map(|read| read.0)
+    }
+
+    fn decode_evidence(&mut self, event: DecodeEvent) {
         self.events.push(event);
     }
 
@@ -100,24 +104,21 @@ fn decode_associations_exclude_same_address_data_with_trace_off() {
     assert_eq!(
         pins.events,
         [
-            DecodeEvent::Z80Read {
-                seq: a,
-                role: CycleRole::Opcode
-            },
             DecodeEvent::Z80Byte {
                 seq: a,
+                address: 0,
                 value: 0x3a
             },
-            DecodeEvent::Z80Read {
+            DecodeEvent::Z80Byte {
                 seq: b,
-                role: CycleRole::Operand
+                address: 1,
+                value: 1
             },
-            DecodeEvent::Z80Byte { seq: b, value: 1 },
-            DecodeEvent::Z80Read {
+            DecodeEvent::Z80Byte {
                 seq: c,
-                role: CycleRole::Operand
+                address: 2,
+                value: 0
             },
-            DecodeEvent::Z80Byte { seq: c, value: 0 },
         ]
     );
 }

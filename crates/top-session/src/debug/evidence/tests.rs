@@ -97,14 +97,7 @@ fn end(source: &mut Source<'_>, at: u64) {
     source.probe(DomainId::Md, &ProbeEvent::InsnEnd { master: 0, at });
 }
 
-fn fetch(
-    source: &mut Source<'_>,
-    at: u64,
-    seq: u32,
-    address: u64,
-    shift: bool,
-    parts: &[Fragment],
-) {
+fn fetch(source: &mut Source<'_>, at: u64, seq: u32, address: u64, parts: &[Fragment]) {
     source.cycle(
         Time::md(at),
         Sample {
@@ -115,38 +108,33 @@ fn fetch(
             fragments: parts,
         },
     );
-    source.decode(Time::md(at), DecodeEvent::M68kLoad { seq, shift });
 }
-
-const M1: (CycleKind, CycleRole) = (CycleKind::Fetch, CycleRole::Opcode);
-const OPERAND: (CycleKind, CycleRole) = (CycleKind::Read, CycleRole::Operand);
-const INDEXED: (CycleKind, CycleRole) = (CycleKind::Read, CycleRole::Opcode);
 
 fn program_byte(
     source: &mut Source<'_>,
     at: u64,
     seq: u32,
-    address: u64,
-    (kind, role): (CycleKind, CycleRole),
+    address: u32,
+    kind: CycleKind,
     part: Fragment,
 ) {
     let time = Time::md(at);
-    source.decode(time, DecodeEvent::Z80Read { seq, role });
-    source.cycle(
-        time,
-        Sample {
-            seq,
-            logical: address,
-            kind,
-            role: CycleRole::Data,
-            fragments: &[part],
-        },
-    );
     source.decode(
         time,
         DecodeEvent::Z80Byte {
             seq,
+            address,
             value: part.data.to_le_bytes()[0],
+        },
+    );
+    source.cycle(
+        time,
+        Sample {
+            seq,
+            logical: u64::from(address),
+            kind,
+            role: CycleRole::Data,
+            fragments: &[part],
         },
     );
 }
@@ -167,30 +155,42 @@ fn taken_branch_discards_fallthrough_even_when_target_reuses_address_and_value()
     let mut log = stage(24);
     let mut s = log.source(A).unwrap();
     // BRA.W +2 targets PC+4. The selector changes between two equal reads.
-    fetch(&mut s, 1, 0, 0, false, &[word(LEFT, 0, 0x6000)]);
-    fetch(&mut s, 2, 1, 2, true, &[word(LEFT, 2, 2)]);
+    fetch(&mut s, 1, 0, 0, &[word(LEFT, 0, 0x6000)]);
+    fetch(&mut s, 2, 1, 2, &[word(LEFT, 2, 2)]);
     start(&mut s, 2, 0);
-    s.decode(Time::md(2), DecodeEvent::M68kOpcode { word: 0x6000 });
+    s.decode(
+        Time::md(2),
+        DecodeEvent::M68kWord {
+            address: 0,
+            word: 0x6000,
+        },
+    );
     s.decode(
         Time::md(3),
-        DecodeEvent::M68kIrc {
+        DecodeEvent::M68kWord {
             address: 2,
             word: 2,
         },
     );
-    fetch(&mut s, 4, 2, 4, true, &[word(LEFT, 4, 0x4e71)]);
+    fetch(&mut s, 4, 2, 4, &[word(LEFT, 4, 0x4e71)]);
     s.decode(
         Time::md(4),
-        DecodeEvent::M68kIrc {
+        DecodeEvent::M68kWord {
             address: 4,
             word: 0x4e71,
         },
     );
-    fetch(&mut s, 5, 3, 4, false, &[word(RIGHT, 0, 0x4e71)]);
-    fetch(&mut s, 6, 4, 6, true, &[word(RIGHT, 2, 0x7000)]);
+    fetch(&mut s, 5, 3, 4, &[word(RIGHT, 0, 0x4e71)]);
+    fetch(&mut s, 6, 4, 6, &[word(RIGHT, 2, 0x7000)]);
     end(&mut s, 6);
     start(&mut s, 6, 4);
-    s.decode(Time::md(6), DecodeEvent::M68kOpcode { word: 0x4e71 });
+    s.decode(
+        Time::md(6),
+        DecodeEvent::M68kWord {
+            address: 4,
+            word: 0x4e71,
+        },
+    );
     let rows = instructions(&log);
     assert_eq!(rows.len(), 3);
     assert_eq!(rows[1].part.byte, 2);
@@ -215,20 +215,25 @@ fn split_fetch_preserves_both_origins_across_remap_and_interleaved_sources() {
             ..byte(RIGHT, 0, 0x73)
         },
     ];
-    fetch(&mut log.source(A).unwrap(), 40, 0, 255, false, &parts);
+    fetch(&mut log.source(A).unwrap(), 40, 0, 255, &parts);
     fetch(
         &mut log.source(B).unwrap(),
         40,
         0,
         255,
-        false,
         &[word(LEFT, 1, 0x5273)],
     );
     for id in [B, A] {
         let mut s = log.source(id).unwrap();
-        fetch(&mut s, 40, 1, 257, true, &[word(RIGHT, 2, 0)]);
+        fetch(&mut s, 40, 1, 257, &[word(RIGHT, 2, 0)]);
         start(&mut s, 41, 255);
-        s.decode(Time::md(41), DecodeEvent::M68kOpcode { word: 0x5273 });
+        s.decode(
+            Time::md(41),
+            DecodeEvent::M68kWord {
+                address: 255,
+                word: 0x5273,
+            },
+        );
     }
     let rows = instructions(&log);
     assert_eq!(rows.len(), 3);
@@ -260,9 +265,9 @@ fn operand_and_subsequent_same_address_read_are_distinct_effects() {
     let mut log = stage(16);
     let mut s = log.source(A).unwrap();
     start(&mut s, 1, 0);
-    program_byte(&mut s, 2, 0, 0, M1, byte(LEFT, 0, 0x3a));
-    program_byte(&mut s, 3, 1, 1, OPERAND, byte(LEFT, 1, 1));
-    program_byte(&mut s, 4, 2, 2, OPERAND, byte(LEFT, 2, 0));
+    program_byte(&mut s, 2, 0, 0, CycleKind::Fetch, byte(LEFT, 0, 0x3a));
+    program_byte(&mut s, 3, 1, 1, CycleKind::Read, byte(LEFT, 1, 1));
+    program_byte(&mut s, 4, 2, 2, CycleKind::Read, byte(LEFT, 2, 0));
     s.cycle(
         Time::md(5),
         Sample {
@@ -299,13 +304,13 @@ fn repeated_prefixes_cross_windows_and_survive_a_split_call() {
     let mut log = stage(20);
     let mut s = log.source(A).unwrap();
     start(&mut s, 0, 254);
-    program_byte(&mut s, 1, 0, 254, M1, byte(LEFT, 254, 0xdd));
-    program_byte(&mut s, 2, 1, 255, M1, byte(LEFT, 255, 0xfd));
+    program_byte(&mut s, 1, 0, 254, CycleKind::Fetch, byte(LEFT, 254, 0xdd));
+    program_byte(&mut s, 2, 1, 255, CycleKind::Fetch, byte(LEFT, 255, 0xfd));
     s.finish(Time::md(3));
     let mut s = log.source(A).unwrap();
-    program_byte(&mut s, 3, 2, 256, M1, byte(RIGHT, 0, 0xcb));
-    program_byte(&mut s, 4, 3, 257, OPERAND, byte(RIGHT, 1, 1));
-    program_byte(&mut s, 5, 4, 258, INDEXED, byte(RIGHT, 2, 0x46));
+    program_byte(&mut s, 3, 2, 256, CycleKind::Fetch, byte(RIGHT, 0, 0xcb));
+    program_byte(&mut s, 4, 3, 257, CycleKind::Read, byte(RIGHT, 1, 1));
+    program_byte(&mut s, 5, 4, 258, CycleKind::Read, byte(RIGHT, 2, 0x46));
     end(&mut s, 6);
     s.finish(Time::md(7));
     let rows = instructions(&log);
@@ -326,10 +331,16 @@ fn repeated_prefixes_cross_windows_and_survive_a_split_call() {
 fn overwrite_cannot_rewrite_open_instruction_or_prefetched_extension() {
     let mut log = stage(16);
     let mut s = log.source(A).unwrap();
-    fetch(&mut s, 1, 0, 0, false, &[word(LEFT, 0, 0x303c)]);
-    fetch(&mut s, 2, 1, 2, true, &[word(LEFT, 2, 0x1234)]);
+    fetch(&mut s, 1, 0, 0, &[word(LEFT, 0, 0x303c)]);
+    fetch(&mut s, 2, 1, 2, &[word(LEFT, 2, 0x1234)]);
     start(&mut s, 3, 0);
-    s.decode(Time::md(3), DecodeEvent::M68kOpcode { word: 0x303c });
+    s.decode(
+        Time::md(3),
+        DecodeEvent::M68kWord {
+            address: 0,
+            word: 0x303c,
+        },
+    );
     s.cycle(
         Time::md(4),
         Sample {
@@ -343,7 +354,7 @@ fn overwrite_cannot_rewrite_open_instruction_or_prefetched_extension() {
     for edge in [5, 6] {
         s.decode(
             Time::md(edge),
-            DecodeEvent::M68kIrc {
+            DecodeEvent::M68kWord {
                 address: 2,
                 word: 0x1234,
             },
@@ -361,10 +372,11 @@ fn withdrawn_completion_replays_once_and_equality_probe_restores_the_cut() {
     let mut s = log.source(A).unwrap();
     start(&mut s, 1, 3);
     s.decode(
-        Time::md(1),
-        DecodeEvent::Z80Read {
+        Time::md(2),
+        DecodeEvent::Z80Byte {
             seq: 9,
-            role: CycleRole::Opcode,
+            address: 3,
+            value: 0,
         },
     );
     let entry = log.mark();
@@ -380,7 +392,6 @@ fn withdrawn_completion_replays_once_and_equality_probe_restores_the_cut() {
                 fragments: &[byte(LEFT, 3, 0)],
             },
         );
-        s.decode(Time::md(2), DecodeEvent::Z80Byte { seq: 9, value: 0 });
         end(&mut s, 3);
         s.finish(Time::md(4));
     };
@@ -394,7 +405,7 @@ fn withdrawn_completion_replays_once_and_equality_probe_restores_the_cut() {
     let cut = log.mark();
     let mut s = log.source(A).unwrap();
     start(&mut s, 4, 4);
-    program_byte(&mut s, 4, 10, 4, M1, byte(RIGHT, 4, 0));
+    program_byte(&mut s, 4, 10, 4, CycleKind::Fetch, byte(RIGHT, 4, 0));
     assert_eq!(log.view().unwrap().dropped, 1);
     log.rewind(&cut);
     assert_eq!(log.view().unwrap().dropped, 0);
@@ -410,7 +421,7 @@ fn withdrawn_completion_replays_once_and_equality_probe_restores_the_cut() {
 fn mid_instruction_attach_keeps_unknown_extent_and_never_invents_a_start() {
     let mut log = stage(12);
     let mut s = log.source(A).unwrap();
-    program_byte(&mut s, 7, 5, 12, OPERAND, byte(LEFT, 12, 0));
+    program_byte(&mut s, 7, 5, 12, CycleKind::Read, byte(LEFT, 12, 0));
     end(&mut s, 9);
     s.finish(Time::md(9));
     assert!(log.boundaries().is_empty());
@@ -418,7 +429,13 @@ fn mid_instruction_attach_keeps_unknown_extent_and_never_invents_a_start() {
     let mut s = log.source(A).unwrap();
     s.finish(Time::md(10));
     start(&mut s, 10, 14);
-    s.decode(Time::md(10), DecodeEvent::M68kOpcode { word: 0x4e71 });
+    s.decode(
+        Time::md(10),
+        DecodeEvent::M68kWord {
+            address: 14,
+            word: 0x4e71,
+        },
+    );
     assert!(matches!(
         log.boundaries()[0],
         Boundary::End {
@@ -470,7 +487,7 @@ fn capacity_drops_the_whole_split_cycle_and_ordinals_never_wrap() {
             ..byte(RIGHT, 0, 2)
         },
     ];
-    fetch(&mut s, 1, 9, 255, false, &parts);
+    fetch(&mut s, 1, 9, 255, &parts);
     assert!(s.shadow.irc.is_none());
     s.shadow.last.as_mut().unwrap().ordinal = u32::MAX;
     start(&mut s, 1, 255);
@@ -480,10 +497,10 @@ fn capacity_drops_the_whole_split_cycle_and_ordinals_never_wrap() {
 }
 
 #[test]
-fn rewind_restores_a_sample_between_effect_and_latch_commit() {
+fn rewind_restores_fetches_between_effect_and_decode() {
     let mut log = stage(16);
     let mut s = log.source(A).unwrap();
-    fetch(&mut s, 1, 0, 0, false, &[word(LEFT, 0, 0x303c)]);
+    fetch(&mut s, 1, 0, 0, &[word(LEFT, 0, 0x303c)]);
     s.cycle(
         Time::md(2),
         Sample {
@@ -505,22 +522,27 @@ fn rewind_restores_a_sample_between_effect_and_latch_commit() {
         },
     );
     start(&mut s, 4, 0);
-    s.decode(Time::md(4), DecodeEvent::M68kOpcode { word: 0x303c });
+    s.decode(
+        Time::md(4),
+        DecodeEvent::M68kWord {
+            address: 0,
+            word: 0x303c,
+        },
+    );
     assert_eq!(instructions(&log)[0].backing, EvidenceBacking::Unknown);
     log.rewind(&entry);
     let mut s = log.source(A).unwrap();
-    s.decode(
-        Time::md(3),
-        DecodeEvent::M68kLoad {
-            seq: 1,
-            shift: true,
-        },
-    );
     start(&mut s, 4, 0);
-    s.decode(Time::md(4), DecodeEvent::M68kOpcode { word: 0x303c });
     s.decode(
         Time::md(4),
-        DecodeEvent::M68kIrc {
+        DecodeEvent::M68kWord {
+            address: 0,
+            word: 0x303c,
+        },
+    );
+    s.decode(
+        Time::md(4),
+        DecodeEvent::M68kWord {
             address: 2,
             word: 0x5678,
         },
@@ -529,4 +551,39 @@ fn rewind_restores_a_sample_between_effect_and_latch_commit() {
     assert_eq!(rows[0].backing, word(LEFT, 0, 0).backing);
     assert_eq!(rows[1].backing, word(LEFT, 2, 0).backing);
     assert_eq!(rows[1].part.event.ordinal, 2);
+}
+
+#[test]
+fn a_mismatched_sequence_cannot_consume_a_same_address_read() {
+    let mut log = stage(8);
+    let mut s = log.source(A).unwrap();
+    start(&mut s, 1, 0x10);
+    s.decode(
+        Time::md(2),
+        DecodeEvent::Z80Byte {
+            seq: 4,
+            address: 0x10,
+            value: 7,
+        },
+    );
+    for seq in [5, 4] {
+        s.cycle(
+            Time::md(2),
+            Sample {
+                seq,
+                logical: 0x10,
+                kind: CycleKind::Read,
+                role: CycleRole::Data,
+                fragments: &[byte(LEFT, 0x10, 7)],
+            },
+        );
+    }
+    assert!(instructions(&log).is_empty());
+    assert!(log.view().unwrap().records().iter().all(|row| matches!(
+        row.kind,
+        EvidenceKind::Cycle {
+            role: CycleRole::Data,
+            ..
+        }
+    )));
 }

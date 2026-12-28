@@ -3,14 +3,15 @@
 //!
 //! A family adapter owns one stage only while armed. Gate sampling, resolution
 //! and forwarding on `ENABLED`, `PHYSICAL_EVIDENCE` and `wants_physical_evidence`,
-//! independently of trace. Supply complete cycles once, at the actual effect,
-//! in composition order, before filtering. Use one clock domain per producer.
+//! independently of trace. Resolve backing at the effect and forward each
+//! complete sample once via After, with its original effect time and sequence.
+//! Use composition order before filtering and one clock domain per producer.
 //! Feed `Insn` and `InsnEnd` probes and the CPU's decode associations through the
 //! same source. Flush future boundaries at each exclusive cut. Expose the
 //! journal only after the retained pass. Discard it on load or an unobserved gap.
 //!
-//! The two 68000 latches and the outstanding transaction point into immutable
-//! cycle rows. A write, remap or later fetch cannot change an open instruction.
+//! The last two 68000 fetches point into immutable cycle rows. A write, remap
+//! or later fetch cannot change an open instruction.
 //! Only the indices, ordinals and open starts need copying at S and T. Never
 //! update an earlier start in place when its completion arrives.
 
@@ -69,7 +70,6 @@ pub enum Boundary {
 
 #[derive(Clone, Copy)]
 struct Fetch {
-    seq: u32,
     first: usize,
     end: usize,
 }
@@ -85,8 +85,7 @@ struct Open {
 #[derive(Clone, Copy, Default)]
 struct Shadow {
     last: Option<EvidenceKey>,
-    request: Option<(u32, CycleRole)>,
-    sample: Option<Fetch>,
+    z80: Option<(u32, u32, u8)>,
     ir: Option<Fetch>,
     irc: Option<Fetch>,
     open: Option<Open>,
@@ -96,7 +95,7 @@ struct Shadow {
 // Reserve the dictionary at its maximum and charge every live join, even
 // though each only references existing rows. ADR-0013 permits two live marks.
 const COPIES: usize = 3;
-const JOINS: usize = 6;
+const JOINS: usize = 5;
 const CAPACITY: usize = MAX_RECORDS - COPIES * JOINS * MAX_PRODUCERS;
 const _: () = assert!(
     MAX_PRODUCERS
@@ -324,17 +323,26 @@ impl Source<'_> {
     /// Stage a whole transfer at its effect, including data reads and writes.
     pub fn cycle(&mut self, at: Time, sample: Sample<'_>) {
         self.complete_through(at);
-        self.shadow.sample = None;
-        let request = self
-            .shadow
-            .request
-            .take()
-            .filter(|(seq, _)| *seq == sample.seq);
+        let program = self.shadow.z80.take().filter(|&(seq, address, _)| {
+            seq == sample.seq
+                && u64::from(address) == sample.logical
+                && matches!(sample.kind, CycleKind::Fetch | CycleKind::Read)
+        });
         let Some(event) = self.key(at, sample.fragments.len()) else {
+            if sample.kind == CycleKind::Fetch {
+                self.shift(None);
+            }
+            if program.is_some() {
+                self.shadow.open = None;
+            }
             return;
         };
         let first = self.journal.records.len();
-        let role = request.map_or(sample.role, |(_, role)| role);
+        let role = match (program, sample.kind) {
+            (Some(_), CycleKind::Fetch) => CycleRole::Opcode,
+            (Some(_), CycleKind::Read) => CycleRole::Operand,
+            _ => sample.role,
+        };
         for f in sample.fragments {
             self.journal.records.push(EvidenceRecord {
                 part: EvidencePart {
@@ -352,49 +360,63 @@ impl Source<'_> {
                 data: f.data,
             });
         }
-        if sample.kind == CycleKind::Fetch || (sample.kind == CycleKind::Read && request.is_some())
-        {
-            self.shadow.sample = Some(Fetch {
-                seq: sample.seq,
-                first,
-                end: self.journal.records.len(),
-            });
+        let fetch = Fetch {
+            first,
+            end: self.journal.records.len(),
+        };
+        if let Some((_, _, value)) = program {
+            self.consume(at, Some(fetch), &[value]);
+        } else if sample.kind == CycleKind::Fetch {
+            self.shift(Some(fetch));
         }
     }
 
-    /// Associate the byte stream with actual decode, never with a PC lookup.
+    // Only decode can consume these candidates. A redirect always reads the
+    // target pair before the next Insn. Even the discarded reads on expired
+    // DBcc and TRAPV are displaced by that pair (top-m68000/microprogram.json
+    // forms 1291, 1388 and 1402). No lookup by PC, data, or current bank.
+    fn shift(&mut self, newest: Option<Fetch>) {
+        self.shadow.ir = self.shadow.irc;
+        self.shadow.irc = newest;
+    }
+
+    /// The Z80 callback immediately precedes After, even for an indexed
+    /// terminal opcode. Consume its receipt exactly once on that transfer.
+    /// The 68000 callback follows Insn or exposes IRC at a dispatch phase.
     pub fn decode(&mut self, at: Time, event: DecodeEvent) {
         self.complete_through(at);
         match event {
-            DecodeEvent::M68kLoad { seq, shift } => {
-                self.shadow.ir = if shift { self.shadow.irc } else { None };
-                self.shadow.irc = self.take_sample(seq);
-            }
-            DecodeEvent::M68kOpcode { word } => {
-                let origin = self.shadow.ir.take();
-                if let Some(open) = &mut self.shadow.open {
-                    open.expected = Some(u32::from(listing::m68k_bytes(word)));
-                    self.consume(at, origin, &word.to_be_bytes());
-                }
-            }
-            DecodeEvent::M68kIrc { address, word } => {
-                if let Some(open) = self.shadow.open
-                    && open.expected.is_some_and(|len| open.bytes < len)
-                    && open.pc.wrapping_add(open.bytes) == address
+            DecodeEvent::M68kWord { address, word } => {
+                let Some(open) = &mut self.shadow.open else {
+                    return;
+                };
+                if open.pc.wrapping_add(open.bytes) != address
+                    || open.expected.is_some_and(|len| open.bytes >= len)
                 {
-                    self.consume(at, self.shadow.irc, &word.to_be_bytes());
+                    return;
                 }
+                let origin = if open.bytes == 0 {
+                    open.expected = Some(u32::from(listing::m68k_bytes(word)));
+                    self.shadow.ir.take()
+                } else {
+                    self.shadow.irc
+                };
+                let origin = origin.filter(|fetch| {
+                    self.journal
+                        .records
+                        .get(fetch.first)
+                        .is_some_and(|row| row.logical == u64::from(address & 0x00ff_ffff))
+                });
+                self.consume(at, origin, &word.to_be_bytes());
             }
-            DecodeEvent::Z80Read { seq, role } => self.shadow.request = Some((seq, role)),
-            DecodeEvent::Z80Byte { seq, value } => {
-                let origin = self.take_sample(seq);
-                self.consume(at, origin, &[value]);
+            DecodeEvent::Z80Byte {
+                seq,
+                address,
+                value,
+            } => {
+                self.shadow.z80 = Some((seq, address, value));
             }
         }
-    }
-
-    fn take_sample(&mut self, seq: u32) -> Option<Fetch> {
-        self.shadow.sample.take().filter(|sample| sample.seq == seq)
     }
 
     fn consume(&mut self, at: Time, origin: Option<Fetch>, data: &[u8]) {

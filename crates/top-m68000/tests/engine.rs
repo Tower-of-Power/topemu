@@ -81,7 +81,7 @@ impl<const OBSERVED: bool, const COUNTED: bool> Bus for TestPins<OBSERVED, COUNT
         self.decode.is_some()
     }
 
-    fn decode_evidence(&mut self, _: u8, _: u64, event: DecodeEvent) {
+    fn decode_evidence(&mut self, event: DecodeEvent) {
         self.decode.as_mut().expect("armed").push(event);
     }
 
@@ -1379,23 +1379,23 @@ fn decode_tracks_redirect_and_shift_across_before_stops() {
         run(&mut cpu, &mut pins, &Inputs::default(), 40);
     }
     let events = pins.decode.unwrap();
-    let loads: Vec<_> = events
-        .iter()
-        .filter_map(|event| match event {
-            DecodeEvent::M68kLoad { seq, shift } => Some((*seq, *shift)),
-            _ => None,
-        })
-        .collect();
     assert_eq!(
-        loads,
-        [(pins.requests[0].seq, false), (pins.requests[1].seq, true)]
+        pins.requests.iter().map(|req| req.addr).collect::<Vec<_>>(),
+        [0x1006, 0x1008]
     );
-    let opcodes: Vec<_> = events
-        .iter()
-        .filter_map(|event| match event {
-            DecodeEvent::M68kOpcode { word } => Some(*word),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(opcodes, [0x6004, 0x7001]);
+    assert_eq!(
+        events[0],
+        DecodeEvent::M68kWord {
+            address: 0x1000,
+            word: 0x6004
+        }
+    );
+    assert!(events.contains(&DecodeEvent::M68kWord {
+        address: 0x1002,
+        word: 0x4e71
+    }));
+    assert!(events.contains(&DecodeEvent::M68kWord {
+        address: 0x1006,
+        word: 0x7001
+    }));
 }

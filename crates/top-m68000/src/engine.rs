@@ -251,7 +251,6 @@
 
 use core::marker::PhantomData;
 
-use top_bus::observe::DecodeEvent;
 use top_bus::{
     Access, Bus, CycleKind, CycleReq, CycleStatus, Finish, InputKind, Limit, Master, ProbeEvent,
     Received, SampleAt, SampleState, Sampled, Size as BusSize, Stop,
@@ -1226,13 +1225,6 @@ impl<P: Profile> Cpu<P> {
                     pc,
                     at: self.st.now,
                 });
-                if B::DECODE_EVIDENCE && bus.wants_decode_evidence() {
-                    bus.decode_evidence(
-                        self.cfg.master,
-                        self.st.now,
-                        DecodeEvent::M68kOpcode { word: self.st.ir },
-                    );
-                }
                 if B::INSTRUCTION_BYTES {
                     bus.instruction_bytes(pc, &self.st.ir.to_be_bytes());
                 }
@@ -1452,20 +1444,6 @@ impl<P: Profile> Cpu<P> {
                 self.st.reset_pulse = req.data != 0;
             } else {
                 self.st.accesses = self.st.accesses.saturating_add(1);
-            }
-            if B::OBSERVED
-                && B::DECODE_EVIDENCE
-                && uop.flags.contains(UopFlags::LOAD_IRC)
-                && bus.wants_decode_evidence()
-            {
-                bus.decode_evidence(
-                    req.master,
-                    commit,
-                    DecodeEvent::M68kLoad {
-                        seq: req.seq,
-                        shift: uop.flags.contains(UopFlags::SHIFT),
-                    },
-                );
             }
             self.commit(uop, result.data);
             self.advance(bus, commit);
@@ -1859,24 +1837,14 @@ impl<P: Profile> Cpu<P> {
                         // Report the latched stream position; the issuing opcode's
                         // length excludes lookahead into the following instruction.
                         if B::OBSERVED
-                            && (B::INSTRUCTION_BYTES || B::DECODE_EVIDENCE)
+                            && B::INSTRUCTION_BYTES
                             && self.st.retiring
                             && !self.st.exception
                         {
-                            let address = self.st.au.wrapping_sub(2);
-                            if B::INSTRUCTION_BYTES {
-                                bus.instruction_bytes(address, &self.st.irc.to_be_bytes());
-                            }
-                            if B::DECODE_EVIDENCE && bus.wants_decode_evidence() {
-                                bus.decode_evidence(
-                                    self.cfg.master,
-                                    self.st.now,
-                                    DecodeEvent::M68kIrc {
-                                        address,
-                                        word: self.st.irc,
-                                    },
-                                );
-                            }
+                            bus.instruction_bytes(
+                                self.st.au.wrapping_sub(2),
+                                &self.st.irc.to_be_bytes(),
+                            );
                         }
                         let entry = self.entry();
                         self.st.cond = P::dispatch(&mut self.st, uop.act, entry, uop).raw();

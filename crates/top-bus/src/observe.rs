@@ -3,23 +3,16 @@
 pub use super::{CycleKind, CycleReq, CycleStatus, InputKind};
 use top_time::{DomainId, Time};
 
-/// CPU-side associations for an armed physical evidence adapter (ADR-0084).
-/// A sequence identifies the outstanding transaction on this master, never
-/// a persistent fetch ID. The adapter supplies the sampled fragments.
+/// Decode associations delivered by the existing instruction-byte callback.
+/// Adapter-local, never part of CPU or transaction state (ADR-0084).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DecodeEvent {
-    /// Successful IRC load. A sequential fetch also moves old IRC to IR.
-    /// A redirect replaces IRC without promoting the discarded word.
-    M68kLoad { seq: u32, shift: bool },
-    /// IR at the matching Insn, even when the queue predates attachment.
-    M68kOpcode { word: u16 },
-    /// IRC available to dispatch. Multiple phases can see the same word.
-    /// Admit only the next extension within the latched opcode's length.
-    M68kIrc { address: u32, word: u16 },
-    /// Qualify a program read before issue, including non-M1 operands.
-    Z80Read { seq: u32, role: super::CycleRole },
-    /// The corresponding byte entered decode, after the completed cycle.
-    Z80Byte { seq: u32, value: u8 },
+    /// IR immediately after Insn, then IRC as seen by dispatch. Several
+    /// phases may see the same IRC, including lookahead past the instruction.
+    M68kWord { address: u32, word: u16 },
+    /// A program byte immediately before the corresponding After. The
+    /// adapter supplies the sequence from the returning cycle or finish.
+    Z80Byte { seq: u32, address: u32, value: u8 },
 }
 
 /// Stable composition-local dictionary keys. Two CPUs of one ISA and an
