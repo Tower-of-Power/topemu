@@ -1789,7 +1789,7 @@ mod tests {
 
     #[test]
     fn native_video_source_ids_are_stable_in_recordings() {
-        const SOURCES: [SourceId; 40] = [
+        const SOURCES: [SourceId; 41] = [
             SourceId::MegaDrive,
             SourceId::MasterSystem,
             SourceId::GameGear,
