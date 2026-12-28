@@ -361,6 +361,23 @@ fn unsupported_save_is_recoverable_but_an_uncertain_restore_retires_the_peer() {
 }
 
 #[test]
+fn malformed_restored_grid_retires_the_peer_without_moving_the_cut() {
+    let mut session = open("badloadgrid");
+    let mut image = Image::default();
+    session.save_state(SAME, &mut image).unwrap();
+    let mut out = Capture::default();
+    assert_eq!(out.run(&mut session, RUN), RunOutcome::FrameDone);
+    let last = session.stamp();
+    assert_eq!(
+        session.load_state(SAME, StateSource::Bytes(&image.0)),
+        Err(StateError::Invalid)
+    );
+    assert_eq!(session.fault(), Some(Fault::Protocol));
+    assert_eq!(session.stamp(), last);
+    assert_eq!(session.cut().edge, 1);
+}
+
+#[test]
 fn wrong_build_and_invalid_mapping_are_refused_before_any_credit() {
     let mut relative = launch("fast");
     relative.speakers[1].tag = "mono".into();

@@ -26,6 +26,8 @@ struct MameBinding {
     key: Option<String>,
 }
 
+pub(crate) const ATTOS_PER_MS: u128 = 1_000_000_000_000_000;
+
 pub(crate) struct Mame {
     seat: MameSession,
     driver: String,
@@ -241,11 +243,7 @@ impl Mame {
     pub fn open(path: &Path, args: &Args) -> Result<Self> {
         let (config, bindings) = launch(path, args)?;
         let seat = MameSession::launch(&config, None).map_err(error)?;
-        // Bound conversion from milliseconds to credits, as for TPB1.
-        let rate = seat.av_info().fps;
-        if rate.numerator > rate.denominator.get().saturating_mul(1000) {
-            return Err(invalid("frame rate"));
-        }
+        duration_period(&seat)?;
         Ok(Self {
             seat,
             driver: config.system,
@@ -254,6 +252,17 @@ impl Mame {
             picture: None,
             audio: Audio::default(),
         })
+    }
+
+    pub fn frames_for_ms(&self, ms: u64, remaining: u128) -> Result<(u64, u128)> {
+        let period = duration_period(&self.seat)?;
+        let budget = u128::from(ms) * ATTOS_PER_MS + remaining;
+        let frames = u64::try_from(budget / period).map_err(|_| invalid("frame count"))?;
+        Ok((frames, budget % period))
+    }
+
+    pub fn elapsed_attoseconds(&self) -> u128 {
+        self.seat.elapsed_attoseconds()
     }
 
     pub fn status(&self, out: &mut Value) {
@@ -393,6 +402,16 @@ impl Mame {
             .map_err(error)?;
         Ok((space.into(), start, bytes))
     }
+}
+
+// Keep the 1000 Hz bound on every duration conversion, including after
+// mode changes and loads. Explicit field stepping needs no conversion.
+fn duration_period(seat: &MameSession) -> Result<u128> {
+    let period = u128::from(seat.period_attoseconds());
+    if period < ATTOS_PER_MS {
+        return Err(invalid("frame rate"));
+    }
+    Ok(period)
 }
 
 #[derive(Default)]

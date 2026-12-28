@@ -37,6 +37,8 @@ def text(value):
 def guest_time():
     # This peer's guest clock outruns the sound tap by 60 ms per credit.
     elapsed = edge * period * (4 if mode == "drift" else 1)
+    if mode == "retime" and edge:
+        elapsed = (16 + (edge - 1) * 10) * 10**15
     return divmod(61 * 10**18 + 990 * 10**15 + elapsed, 10**18)
 
 
@@ -45,6 +47,10 @@ def stamp():
 
 
 def grid():
+    if mode == "retime":
+        # 62.5 Hz, then 100 Hz, with a transient outside the MCP duration limit.
+        interval = {0: 16 * 10**15, 3: 1}.get(edge, 10 * 10**15)
+        return struct.pack("<QIII", interval, 2, 1, 48000)
     if mode == "rot90":
         return struct.pack("<QIII", period, 3, 2, 48000)
     return struct.pack("<QIII", period, 2, 1, 48000)
@@ -79,6 +85,8 @@ def field(body):
     else:
         pixels = struct.pack("<HBBHBB", left, soft, 0, right, edge % 256, 0)
     data = struct.pack("<Q", edge) + stamp() + grid() + pixels
+    if mode == "retime":
+        return data + struct.pack("<I", 1) + block(768 if edge == 1 else 480, (0.0, 0.0))
     if mode == "silent" or (mode == "fast" and edge % 2):
         return data + struct.pack("<I", 0)
     data += struct.pack("<I", 2) + block(2, (0.25, -0.5))
@@ -145,6 +153,8 @@ while prefix := source.read(4):
         if mode == "badload":
             edge += 1
         result = stamp() + grid()
+        if mode == "badloadgrid":
+            result = stamp() + struct.pack("<QIII", period, 0, 1, 48000)
     elif op == 6 and body == text(":cpu") + text("PC"):
         result = struct.pack("<Q", edge + 0x1234)
     elif op == 7 and body == text(":cpu") + text("program") + struct.pack("<IH", 100, 3):

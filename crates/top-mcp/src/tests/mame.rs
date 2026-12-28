@@ -316,6 +316,34 @@ fn rejected_pair_input_rolls_back_and_a_bad_load_keeps_the_last_good_cut() {
 }
 
 #[test]
+fn mame_duration_carries_time_across_rates_and_rejects_extreme_rates_atomically() {
+    let mut s = open("retime");
+    let mut other = launch("slow");
+    other["name"] = "other".into();
+    call(&mut s, "session.open", other).unwrap();
+    let pair = |ms| json!({"a":"other","b":"ref","duration_ms":ms});
+    // At 62.5 Hz this leaves 15 ms. The next 5 ms buy two 100 Hz fields.
+    let first = call(&mut s, "compare.step", pair(31)).unwrap();
+    assert_eq!(first["b"]["frames"], 1);
+    assert_eq!(first["b"]["virtual_time_ms"], 16.0);
+    let next = call(&mut s, "compare.step", pair(5)).unwrap();
+    assert_eq!(next["b"]["frames"], 2);
+    assert_eq!(next["b"]["elapsed_ms"], 20.0);
+    assert_eq!(next["b"]["virtual_time_ms"], 36.0);
+
+    // A one-attosecond nominal period cannot be used for duration requests.
+    // Neither side may spend its budget or advance before the refusal.
+    let err = call(&mut s, "compare.step", pair(19)).unwrap_err();
+    assert!(err.contains("frame rate"));
+    call(&mut s, "run.step_frames", json!({"session":"ref"})).unwrap();
+    let resumed = call(&mut s, "compare.step", pair(4)).unwrap();
+    assert_eq!(resumed["a"]["start_frame"], 1);
+    assert_eq!(resumed["a"]["frames"], 1);
+    assert_eq!(resumed["b"]["start_frame"], 4);
+    assert_eq!(resumed["b"]["frames"], 0);
+}
+
+#[test]
 fn search_reports_the_current_cut_if_a_later_checkpoint_is_refused() {
     let mut s = open("firstsave");
     let mut target = launch("slow");

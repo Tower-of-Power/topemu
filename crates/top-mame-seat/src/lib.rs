@@ -208,6 +208,18 @@ impl MameSession {
         self.position.edge
     }
 
+    /// Nominal duration of a field in the current display mode.
+    #[must_use]
+    pub const fn period_attoseconds(&self) -> u64 {
+        self.grid.period
+    }
+
+    /// Actual guest time since preroll, including partial reconfiguration fields.
+    #[must_use]
+    pub fn elapsed_attoseconds(&self) -> u128 {
+        self.stamp().time.ticks() - self.origin().time.ticks()
+    }
+
     #[must_use]
     pub fn screen(&self) -> &str {
         &self.hello.screen

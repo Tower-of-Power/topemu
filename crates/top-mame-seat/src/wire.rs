@@ -187,7 +187,7 @@ pub struct GuestTime {
 }
 
 impl GuestTime {
-    fn ticks(self) -> u128 {
+    pub(crate) fn ticks(self) -> u128 {
         u128::from(self.seconds) * u128::from(SECOND) + u128::from(self.attoseconds)
     }
 }
@@ -342,7 +342,7 @@ pub fn configuration(launch: &Launch) -> Result<(Vec<u8>, [u16; 2]), Fault> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Grid {
-    period: u64,
+    pub(crate) period: u64,
     pub(crate) width: u32,
     pub(crate) height: u32,
 }
