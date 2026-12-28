@@ -4,7 +4,7 @@ component: "Board output filter"
 question: "How do the LM324 output stages of Model 1 VA7 and Model 2 VA0, VA1 and VA1.8 behave at high level and high frequency?"
 impact: low
 impact_note: "loud treble above about 6 kHz on four board presets"
-filed_from: "[Output filter specification](../specs/md/output-filter.md) (issue #133)"
+filed_from: "[Output filter specification](../../crates/top-audio/src/md/filter.rs) (issue #133)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3830 — Level-dependent treble on the LM324 boards
@@ -15,7 +15,7 @@ What is the transfer of the LM324 output stages when the signal is loud and abov
 
 ## Why it matters
 
-The [output filter specification](../specs/md/output-filter.md) gives these boards a linear filter. The real stage attenuates loud treble more than quiet treble, so the linear filter is too bright for loud high notes and cannot create the distortion products.
+The [output filter specification](../../crates/top-audio/src/md/filter.rs) gives these boards a linear filter. The real stage attenuates loud treble more than quiet treble, so the linear filter is too bright for loud high notes and cannot create the distortion products.
 
 ## What the references say
 

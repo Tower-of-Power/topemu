@@ -71,10 +71,10 @@
 //! gave 1.184 and 1.273; a second Model 2 VA1.8 gave 1.256; Model 3
 //! VA1/VA2 recordings and the VA3 mono AV tap combine both panned patches
 //! and cannot supply a directly comparable single-patch measurement.
-//! All presets apply relative levels only (chip ladder transfer,
-//! board filters and absolute DAC-to-jack calibration are separate
-//! fields); Custom begins with the selected preset's gains; source
-//! enables and gain choices are presentation settings.
+//! These are the bypass levels. [Board filters](md::filter) compensate
+//! the PSG gain for the FM prefilter. Custom starts with the selected
+//! preset's gains and filter. Source enables and gain choices are
+//! presentation settings.
 //!
 //! ```text
 //! Key           Profile                       PSG%  FM/PSG  Output      MDFourier recording
@@ -431,8 +431,8 @@ impl MdAudioMix {
     /// at 48 kHz stereo. Mark the first rising sync edge. FM starts 40
     /// NTSC fields later and lasts 96 notes of 20 fields each. The PSG
     /// run follows directly, so its first block starts 40 + 96 × 20 =
-    /// 1960 fields after that edge, also in 20-field blocks (output
-    /// filter spec, `docs/specs/md/output-filter.md:72`). Zero-based FM
+    /// 1960 fields after that edge, also in 20-field blocks (see
+    /// [the measurement method](md::filter)). Zero-based FM
     /// block n therefore starts at field 40 + 20n and PSG block n at
     /// field 1960 + 20n. Pair FM blocks 43, 55 and 62 with PSG blocks
     /// 0, 1 and 2, which start at fields 900, 1140 and 1280 and at

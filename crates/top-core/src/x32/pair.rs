@@ -2985,6 +2985,10 @@ impl<X: Exec> Bus<ProcessorTime> for Port<'_, '_, X> {
     const OBSERVED: bool = X::OBSERVED;
     const CACHED_READS: bool = X::OBSERVED && <X::Obs as top_bus::Observer>::SH2_DATA;
 
+    const SH2_TRACE: bool = <Execution<'_, X> as super::cooperative::Probes>::SH2_TRACE;
+    fn sh2_trace(&mut self, master: u8, build: impl FnOnce() -> top_bus::observe::Sh2TraceEvent) {
+        super::cooperative::Probes::sh2_trace(self.exec, master, build);
+    }
     fn cached_read(&mut self, event: &ProbeEvent) {
         self.exec.probe(event);
     }

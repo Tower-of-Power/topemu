@@ -1,10 +1,29 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Debugger extension of the Mega Drive, Mega-CD and 32X.
 
-use crate::{DebugError, Probe, SourceId};
+use crate::{DebugError, Probe, SourceId, observe::Sh2TraceEvent};
+use alloc::collections::VecDeque;
+
+/// Execution and logical operands in MD ticks, oldest first. Master IDs 3
+/// and 4 identify the master and slave on both 32X boards. The configured
+/// trace capacity counts events here, up to 16,384. The instruction log
+/// retains its independent instruction capacity.
+pub struct MdSh2Trace<'a> {
+    pub events: &'a VecDeque<Sh2TraceEvent>,
+    /// Events evicted or lost since clear, load or reconfiguration.
+    pub dropped: u64,
+}
 
 /// Debugger methods of the Mega Drive, Mega-CD and 32X.
 pub trait MdProbeExt: Probe {
+    /// Retained logical SH-2 events at the current cut.
+    ///
+    /// # Errors
+    /// Unavailable without an active SH-2 trace, refused in integrity mode.
+    fn md_sh2_trace(&self) -> Result<MdSh2Trace<'_>, DebugError> {
+        Err(DebugError::Unavailable)
+    }
+
     /// The VDP's internal line counter at the current cut. `None` where the
     /// session cannot answer, as in integrity mode.
     ///

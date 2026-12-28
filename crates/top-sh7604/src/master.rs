@@ -22,6 +22,7 @@ use crate::{
     isa::{Action, IsaHypotheses, Operand, Registers},
 };
 pub use play::{Admission, FetchLine, PlayPort, PlayState};
+use top_bus::observe::{Sh2TraceEvent, Sh2TraceKind};
 use top_bus::{Access, AsyncIn, Bus, CycleKind, Finish, Limit, Master, Size, Stop};
 use top_state::{MemBlock, StateError, Stateful, pod_enum, pod_struct};
 use top_time::SH2_TICKS;
@@ -650,6 +651,33 @@ pub struct PendingTransfer {
 }
 
 impl Scalars {
+    fn trace_instruction(&self, master: u8, at: u64) -> Sh2TraceEvent {
+        Sh2TraceEvent {
+            master,
+            at,
+            pc: self.regs.pc,
+            slot_target: self.slot,
+            kind: Sh2TraceKind::Instruction {
+                word: Some(self.word),
+            },
+        }
+    }
+
+    fn trace_operand(&self, master: u8, at: u64, op: Operand, value: u32) -> Sh2TraceEvent {
+        Sh2TraceEvent {
+            master,
+            at,
+            pc: self.regs.pc,
+            slot_target: self.slot,
+            kind: Sh2TraceKind::Operand {
+                address: op.address,
+                size: op.size,
+                kind: op.kind,
+                data: if op.kind.is_write() { op.data } else { value },
+            },
+        }
+    }
+
     fn nmi_pending(&self) -> bool {
         self.nmi_seen != self.nmi_accepted
     }
@@ -1824,6 +1852,12 @@ impl Sh7604 {
             _ => None,
         };
         if let Some(data) = internal {
+            if B::OBSERVED && B::SH2_TRACE && self.s.stage.properties().operand {
+                let master = self.config.master;
+                bus.sh2_trace(master, || {
+                    self.s.trace_operand(master, self.s.now, op, data)
+                });
+            }
             // In space 0 only a cache hit has data here, and a write never does.
             if B::OBSERVED && B::CACHED_READS && space == 0 && !fetch {
                 bus.cached_read(&top_bus::ProbeEvent::After {
@@ -1940,7 +1974,7 @@ impl Sh7604 {
         data
     }
 
-    fn result(&mut self, mut data: u32, effect: u64, end: u64) {
+    fn result<B: Bus<ProcessorTime>>(&mut self, bus: &mut B, mut data: u32, effect: u64, end: u64) {
         let req = self.s.mem.req;
         if matches!(req.kind, CycleKind::IoRead | CycleKind::IoWrite) {
             data = self.io_effect(req, data, effect, end);
@@ -1987,6 +2021,13 @@ impl Sh7604 {
         } else {
             data
         };
+        // Only the final receipt supplies the requested operand. Earlier
+        // fill beats remain ordinary bus probes for the existing watches.
+        if B::OBSERVED && B::SH2_TRACE && s.stage.properties().operand {
+            bus.sh2_trace(req.master, || {
+                s.trace_operand(req.master, effect, s.latch, value)
+            });
+        }
         s.mem.active = false;
         let immediate = !s.mem.fill && end == req.request.edge;
         let phase = s.stage.properties();
@@ -2507,6 +2548,12 @@ impl Sh7604 {
         {
             self.exception(12, old_pc, Entry::Address);
             return;
+        }
+        // The instruction probe may refer to a shared earlier pipeline slot.
+        // Consume the latch only when this EX actually runs, after the UBC veto.
+        if B::OBSERVED && B::SH2_TRACE && s.operand == 0 {
+            let master = self.config.master;
+            bus.sh2_trace(master, || s.trace_instruction(master, at));
         }
         // A private register-only EX has no operand beat, redirect, or MA.
         // Leave delay slots and either UBC comparator on their full path.
@@ -3827,7 +3874,7 @@ impl Sh7604 {
     fn cycle_uncached_fetch<B: Bus<ProcessorTime>>(&mut self, bus: &mut B) -> Result<(), Stop> {
         match bus.cycle(&self.s.mem.req) {
             Access::Done(c) => {
-                self.result(c.data, c.effect, c.end);
+                self.result(bus, c.data, c.effect, c.end);
                 #[cfg(feature = "fold-coverage")]
                 {
                     self.fold_coverage.uncached_fetch_inline += 1;
@@ -3991,7 +4038,7 @@ impl Sh7604 {
                         }
                     }
                     Access::Done(c) => {
-                        self.result(c.data, c.effect, c.end);
+                        self.result(bus, c.data, c.effect, c.end);
                         continue;
                     }
                     Access::Posted => return Stop::Blocked,
@@ -4037,7 +4084,7 @@ impl Sh7604 {
                 let req = &self.s.mem.req;
                 if self.s.mem.grant {
                     match bus.finish(self.config.master, req.seq) {
-                        Finish::Done(c) => self.result(c.data, c.effect, c.end),
+                        Finish::Done(c) => self.result(bus, c.data, c.effect, c.end),
                         Finish::Pending => {
                             return if at >= bound {
                                 Stop::Bound
@@ -4051,7 +4098,7 @@ impl Sh7604 {
                         return Stop::Bound;
                     }
                     match bus.fill_cycle(req, self.s.fill_beat()) {
-                        Access::Done(c) => self.result(c.data, c.effect, c.end),
+                        Access::Done(c) => self.result(bus, c.data, c.effect, c.end),
                         Access::Posted => return Stop::Blocked,
                         Access::Granted(t) => {
                             self.s.mem.grant = true;
@@ -4881,11 +4928,16 @@ mod drain_latches {
 
     #[derive(Default)]
     struct OutwardAudit {
+        trace: alloc::vec::Vec<Sh2TraceEvent>,
         first: Option<u64>,
         first_write: Option<u64>,
         interrupt_accept: Option<u64>,
     }
     impl Bus<ProcessorTime> for OutwardAudit {
+        const SH2_TRACE: bool = true;
+        fn sh2_trace(&mut self, _: u8, build: impl FnOnce() -> Sh2TraceEvent) {
+            self.trace.push(build());
+        }
         const OBSERVED: bool = true;
         fn until(&self) -> u64 {
             u64::MAX
@@ -4921,6 +4973,88 @@ mod drain_latches {
                 self.interrupt_accept.get_or_insert(at);
             }
         }
+    }
+
+    #[test]
+    fn serial_trace_records_one_requested_byte_per_fill_or_hit() {
+        let mut cpu = at(0x82, 0x88);
+        cpu.s.cache.configure(1);
+        cpu.s.slot = Some(0x90);
+        let mut bus = OutwardAudit::default();
+        let op = Operand {
+            kind: CycleKind::Read,
+            size: Size::Byte,
+            address: 0x0600_0105,
+            data: 0,
+        };
+        cpu.s.latch = op;
+        for hit in [false, true] {
+            cpu.s.stage = Stage::Operand;
+            cpu.s.operand = 0;
+            cpu.access(&mut bus, op);
+            assert_eq!(cpu.s.mem.active, !hit);
+            if !hit {
+                for beat in 0..4 {
+                    assert!(bus.trace.is_empty());
+                    assert_eq!(cpu.s.fill_beat(), Some(beat));
+                    let value = if cpu.s.mem.req.addr == 0x0600_0104 {
+                        0x125a_3456
+                    } else {
+                        0
+                    };
+                    let at = 7 * u64::from(beat);
+                    cpu.result(&mut bus, value, at, at + 7);
+                }
+            }
+            assert_eq!(cpu.s.values[0], 0x5a);
+        }
+        assert_eq!(bus.trace.len(), 2);
+        for (event, at) in bus.trace.iter().zip([21, 28]) {
+            assert_eq!(
+                *event,
+                Sh2TraceEvent {
+                    master: CONFIG.master,
+                    at,
+                    pc: 0x82,
+                    slot_target: Some(0x90),
+                    kind: Sh2TraceKind::Operand {
+                        address: op.address,
+                        size: Size::Byte,
+                        kind: CycleKind::Read,
+                        data: 0x5a
+                    },
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn discarded_prefetch_never_becomes_an_execution() {
+        let mut cpu = at(0x80, 0x88);
+        let mut bus = OutwardAudit::default();
+        cpu.s.stage = Stage::Prefetch;
+        cpu.s.discard = true;
+        cpu.s.fetch_pair = true;
+        cpu.s.fetch_addr = 0x84;
+        cpu.request(
+            Operand {
+                kind: CycleKind::Fetch,
+                size: Size::Long,
+                address: 0x84,
+                data: 0,
+            },
+            None,
+        );
+        cpu.result(&mut bus, 0xe011_0009, 7, 14);
+        assert!(cpu.s.pending_pair.is_none());
+        assert!(bus.trace.is_empty());
+        cpu.issue(&mut bus, false);
+        cpu.execute(&mut bus, 14, &mut 1);
+        assert_eq!(bus.trace.len(), 1);
+        assert_eq!(
+            bus.trace[0].kind,
+            Sh2TraceKind::Instruction { word: Some(9) }
+        );
     }
 
     fn certified_issue(alias: bool) -> Sh7604 {

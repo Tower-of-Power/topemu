@@ -330,6 +330,7 @@ impl Chips {
             projection: POWER_ON_PROJECTION,
             board_filter: &mut self.board_filter,
             audible_filter: &mut self.audible_filter,
+            fm_connected: true,
             mix: self.mix,
             next_tick: &mut self.next_tick,
             hz: self.hz,

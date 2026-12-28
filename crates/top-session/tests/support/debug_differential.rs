@@ -246,7 +246,10 @@ impl<'a> Harness<'a> {
         debug.attach_observation(1).unwrap();
         let mut observed = DebugSession::new(fixture::machine(board, &program.rom, 4));
         observed.attach_observation(1).unwrap();
-        let play = fixture::machine(board, &program.rom, 2);
+        let mut play = fixture::machine(board, &program.rom, 2);
+        // The bare machine starts in bypass. Match the session's VA3
+        // setting because the full File comparison includes filter history.
+        play.set_board_filter(top_core::MdBoardFilter::COMMON);
         let mut boundaries = [BTreeSet::new(), BTreeSet::new()];
         for (master, starts) in trace.starts.iter().enumerate() {
             boundaries[master].extend(starts.iter().map(|&(_, pc)| pc));

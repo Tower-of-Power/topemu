@@ -537,6 +537,9 @@ fn host_matches_direct_core_and_restores_seek_fade_and_stream() {
     )
     .unwrap();
     let mut reference = direct(disc.toc().clone(), 0);
+    // Match the default session's VA3 response on the MD sources.
+    // CD-DA joins downstream, so the stereo fade stays independent.
+    reference.set_board_filter(top_core::MdBoardFilter::COMMON);
     let mut session = launch(scratch.path());
     assert_eq!(
         session.mounted_media().fingerprint,

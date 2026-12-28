@@ -4,7 +4,7 @@ component: "Board output filter"
 question: "What are the low-frequency corners of each Mega Drive output, without the recording interface and with a known load?"
 impact: low
 impact_note: "bass below about 40 Hz and removal of the DC pedestal"
-filed_from: "[Output filter specification](../specs/md/output-filter.md) (issue #133)"
+filed_from: "[Output filter specification](../../crates/top-audio/src/md/filter.rs) (issue #133)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3831 — Output coupling corners

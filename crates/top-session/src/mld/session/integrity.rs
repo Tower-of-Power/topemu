@@ -166,6 +166,9 @@ impl MldSession {
         self.cd.staging.swap_movie = None;
         self.cd.integrity_gate.enter(kind);
         self.cd.system.set_audio_mix(top_core::MdAudioMix::VA3);
+        self.cd
+            .system
+            .set_board_filter(top_core::MdBoardFilter::COMMON);
         self.claim = Some(Claim {
             kind,
             expected: None,
@@ -212,6 +215,9 @@ impl MldSession {
         if self.claim.take().is_some() {
             self.cd.integrity_gate.leave();
             self.cd.system.set_audio_mix(self.cd.settings.audio_mix());
+            self.cd
+                .system
+                .set_board_filter(self.cd.settings.board_filter());
             self.journal.discard();
         }
     }

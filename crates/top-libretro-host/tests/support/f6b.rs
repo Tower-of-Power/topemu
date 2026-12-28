@@ -999,19 +999,16 @@ impl Ext {
     }
 }
 
+#[path = "../../../top-libretro/tests/support/md_mix.rs"]
+mod md_mix;
+
 #[test]
 fn mix_reports_informed_presentation() {
     let _lock = lock();
     let mut core = hosted(&memory_program(), HostConfig::default()).unwrap();
     let report = Ext::new(&core).integrity().report;
     let input = script(7);
-    for (field, key, value, enhanced) in [
-        (0, "md_mix_profile", "cdx", true),
-        (1, "md_mix_profile", "custom", true),
-        (2, "md_mix_profile", "model1_va3", false),
-        (3, "md_dac", "off", true),
-        (4, "md_dac", "on", false),
-    ] {
+    md_mix::check(|field, key, value| {
         core.push_event(HostEvent {
             at: None,
             kind: HostEventKind::Option {
@@ -1021,15 +1018,8 @@ fn mix_reports_informed_presentation() {
         })
         .unwrap();
         play(&mut core, &input, field..field + 1);
-        let text = Ext::text(report);
-        assert_eq!(
-            text.contains("enhancement\tInformedPresentation\n"),
-            enhanced
-        );
-        if value == "custom" {
-            assert!(text.contains("option\tmd_psg_volume\t59\n"));
-        }
-    }
+        Ext::text(report)
+    });
 }
 
 /// Item 13 and the messages of 3.1.
