@@ -94,7 +94,9 @@ impl<'a> EdgeRecorder<'a> {
         + 2 * size_of::<usize>() // recorder and clock references
         + 3 * size_of::<EdgeMark>(); // live cursor and S/T marks
 
-    /// Begin observing at an exclusive cut. No existing records are replayed.
+    /// Begin standalone observation at an exclusive cut. No existing records
+    /// are replayed. When also staging physical events, use
+    /// [`super::Stage::edge_recorder`] to check the combined byte budget.
     ///
     /// # Errors
     /// A zero capacity or one beyond the shared evidence budget is invalid.
@@ -698,6 +700,89 @@ mod tests {
         log.discontinuity(ContinuitySegment(2), Time::md(8));
         run(&mut log, 8, &[Flow::Execute(pc(4))]);
         assert_eq!((log.rows.len(), log.lost()), (0, 1));
+    }
+
+    #[test]
+    fn staged_future_retirement_waits_for_the_exclusive_cut() {
+        use super::super::{Boundary, Stage};
+        use top_core::ProbeEvent;
+        use top_time::DomainId;
+
+        let full = Stage::new(&PRODUCERS, &STORES, &PLANES, Stage::MAX_ROWS).unwrap();
+        assert!(full.edge_recorder(SEGMENT, Time::md(0), 1).is_err());
+        let mut stage =
+            Stage::new(&PRODUCERS, &STORES, &PLANES, Stage::MAX_ROWS_WITH_EDGES).unwrap();
+        let mut log = stage.edge_recorder(SEGMENT, Time::md(0), 1).unwrap();
+        let mut source = stage.source(A).unwrap();
+        source.probe(
+            DomainId::Md,
+            &ProbeEvent::Insn {
+                master: 0,
+                at: 1,
+                pc: 7,
+            },
+        );
+        source.probe(DomainId::Md, &ProbeEvent::InsnEnd { master: 0, at: 5 });
+        source.finish(Time::md(5));
+        assert_eq!(stage.boundaries().len(), 1);
+        let mut pass = log.begin(Time::md(0), &CLOCK).unwrap();
+        let Boundary::Start {
+            key: start,
+            pc: address,
+        } = stage.boundaries()[0]
+        else {
+            panic!("missing start");
+        };
+        pass.observe(FlowEvent {
+            key: start,
+            sequence: 0,
+            flow: Flow::Execute(pc(u64::from(address))),
+        });
+        pass.retain(Time::md(5)).unwrap();
+        assert_eq!(log.edges().len(), 0);
+
+        let mut source = stage.source(A).unwrap();
+        source.probe(
+            DomainId::Md,
+            &ProbeEvent::Insn {
+                master: 0,
+                at: 5,
+                pc: 9,
+            },
+        );
+        let Boundary::End {
+            key,
+            start: Some(origin),
+            ..
+        } = stage.boundaries()[1]
+        else {
+            panic!("missing retirement");
+        };
+        assert_eq!(origin, start);
+        let mut pass = log.begin(Time::md(5), &CLOCK).unwrap();
+        pass.observe(FlowEvent {
+            key,
+            sequence: 1,
+            flow: transfer(TransferKind::Jump),
+        });
+        let Boundary::Start { key, pc: target } = stage.boundaries()[2] else {
+            panic!("missing target");
+        };
+        pass.observe(FlowEvent {
+            key,
+            sequence: 2,
+            flow: Flow::Execute(pc(u64::from(target))),
+        });
+        pass.retain(Time::md(6)).unwrap();
+        assert_eq!(
+            log.rows[0].key,
+            EdgeKey {
+                origin: pc(7),
+                destination: pc(9),
+                kind: EdgeKind::Jump
+            }
+        );
+        assert_eq!(log.rows[0].first, Time::md(5));
     }
 
     #[test]
