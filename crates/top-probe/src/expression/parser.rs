@@ -427,7 +427,9 @@ impl<'a> Parser<'a> {
                 return Err(error(ParseError::WrongCpu));
             }
             Op::Register(reg)
-        } else if self.scoped.is_some() {
+        } else if self.scoped.is_some()
+            && (first.is_ascii_alphabetic() || matches!(*first, b'_' | b'.'))
+        {
             self.scoped_label(token, start).map_err(error)?
         } else {
             return Err(error(if first.is_ascii_alphabetic() {

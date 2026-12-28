@@ -664,6 +664,10 @@ fn scoped_expressions_freeze_one_target_and_require_the_original_mapping() {
     let selector = Selector::Cpu(Cpu::M68k);
     let compile = |text, scope| Expression::compile_scoped(text, selector, &index, scope);
     assert_eq!(
+        compile("1 + )", None).unwrap_err().reason,
+        ParseError::ExpectedOperand
+    );
+    assert_eq!(
         compile("entry", None).unwrap_err().reason,
         ParseError::AmbiguousName
     );

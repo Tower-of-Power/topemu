@@ -32,7 +32,7 @@ const FIELDS: &[Param] = &[
 
 /// Check the client's claim against both the dictionary and the current
 /// mapping. Dictionary membership alone cannot authenticate an occurrence.
-pub(crate) fn checked_scope(session: &mut Session, args: &Args) -> Result<LocationScope> {
+pub(crate) fn checked_scope(session: &mut Session, args: &Args) -> Result<(LocationScope, String)> {
     let want = args
         .text("cpu")
         .ok_or_else(|| ToolError::new("A scope requires an explicit CPU."))?
@@ -81,7 +81,7 @@ pub(crate) fn checked_scope(session: &mut Session, args: &Args) -> Result<Locati
         if evidence.mapped_scope(cpu.source, first)? != scope {
             return Err(ToolError::new("The mapping or image generation is stale."));
         }
-        Ok(scope)
+        Ok((scope, cpu.id))
     })
 }
 
@@ -97,10 +97,10 @@ pub(crate) fn load(server: &mut Server, args: &Args) -> Result<Output> {
         .ok_or_else(|| ToolError::new("Missing symbol input."))?;
     let origin = args.text("origin").unwrap_or("inline");
     let session = server.session()?;
-    let scope = checked_scope(session, args)?;
+    let (scope, cpu) = checked_scope(session, args)?;
     let rows = session
         .symbols
         .load(scope, format, origin, input)
         .map_err(ToolError)?;
-    Ok(json!({"loaded": rows, "cpu": args.text("cpu"), "scope": args.any("scope")}).into())
+    Ok(json!({"loaded": rows, "cpu": cpu, "scope": args.any("scope")}).into())
 }

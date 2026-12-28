@@ -358,16 +358,22 @@ pub(crate) fn disassemble(server: &mut Server, args: &Args) -> Result<Output> {
     let scope = args
         .has("scope")
         .then(|| crate::symbols::checked_scope(session, args))
-        .transpose()?;
+        .transpose()?
+        .map(|(mapping, _)| mapping);
     let mut address = args.address("address");
-    if let (Some(scope), Some(Address::Text(text))) = (scope, &address)
-        && let Some(name) = text.strip_prefix("sym:")
-    {
-        let at = session
-            .symbols
-            .lookup(name, Some(scope))
-            .ok_or_else(|| ToolError::new("Unknown or ambiguous scoped symbol."))?;
-        address = Some(Address::Number(at.logical()));
+    if let (Some(scope), Some(Address::Text(text))) = (scope, &address) {
+        let text = text.trim();
+        if let Some(name) = text.strip_prefix("sym:") {
+            let at = session
+                .symbols
+                .lookup(name, Some(scope))
+                .ok_or_else(|| ToolError::new("Unknown or ambiguous scoped symbol."))?;
+            address = Some(Address::Number(at.logical()));
+        } else if crate::args::parse_number(text).is_none() {
+            return Err(ToolError::new(
+                "Use a numeric address or sym:name for scoped disassembly.",
+            ));
+        }
     }
     let (cpu, lines) = session.probe(move |probe| {
         let cpu = catalog::find_cpu(probe, want.as_deref())?;
@@ -387,11 +393,17 @@ pub(crate) fn disassemble(server: &mut Server, args: &Args) -> Result<Output> {
         .map(|line| {
             let (mnemonic, operands) = split(&line.text);
             let at = scope.and_then(|mapping| mapping.at(u64::from(line.pc)));
-            let scoped =
-                at.and_then(|at| session.symbols.resolve(at))
-                    .and_then(|(label, delta)| {
-                        Some((label.name.to_string(), u32::try_from(delta).ok()?))
-                    });
+            // Legacy labels have no mapping or occurrence. A relative target
+            // also lacks a numeric address we could independently qualify.
+            let (name, target) = if scope.is_some() {
+                let binding = at.and_then(|at| session.symbols.resolve(at));
+                let name = binding.and_then(|(label, delta)| {
+                    Some((label.name.to_string(), u32::try_from(delta).ok()?))
+                });
+                (label(name.as_ref()), None)
+            } else {
+                (label(line.label.as_ref()), label(line.target.as_ref()))
+            };
             let mut row = json!({
                 "address": line.pc,
                 "address_hex": format!("0x{:0width$x}", line.pc, width = cpu.digits),
@@ -401,8 +413,8 @@ pub(crate) fn disassemble(server: &mut Server, args: &Args) -> Result<Output> {
                 "mnemonic": mnemonic,
                 "operands": operands,
                 "text": line.text,
-                "label": label(scoped.as_ref().or(line.label.as_ref())),
-                "target": label(line.target.as_ref()),
+                "label": name,
+                "target": target,
             });
             if let Some(at) = at
                 && let Some((file, number)) = session

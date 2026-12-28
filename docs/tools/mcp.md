@@ -511,7 +511,9 @@ row, empty import or rejected mapping leaves the entire table intact.
 Give `cpu.disassemble` the same `cpu` and `scope` and use
 `"address": "sym:.alias"` to start at that label. Rows in the window show
 the nearest imported label and exact source coordinates when available.
-The scope is checked again. Unscoped calls keep their existing behavior.
+The scope is checked again. Scoped listings omit flat names and branch
+target labels because those have no mapping evidence. Use a numeric
+address or `sym:name`. Unscoped calls keep their existing behavior.
 Breakpoint conditions and other address tools cannot enforce the guard
 and refuse `sym:` references. Reset and state restore clear the imports.
 They never advance time or enter saved state.

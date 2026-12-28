@@ -23,6 +23,8 @@ const SIZE: usize = 0x100;
 const NOP: [u8; 2] = [0x4e, 0x71];
 
 struct Fake {
+    flat_listing: bool,
+    has_evidence: bool,
     cpus: Vec<DebugCpu>,
     spaces: Vec<(AddressSpace, &'static str)>,
     storage: std::collections::BTreeMap<u32, Vec<u8>>,
@@ -44,6 +46,8 @@ struct Fake {
 impl Fake {
     fn new() -> Self {
         Self {
+            flat_listing: false,
+            has_evidence: true,
             cpus: vec![DebugCpu {
                 source: CPU,
                 name: "68000",
@@ -133,7 +137,7 @@ impl Fake {
 
 impl Probe for Fake {
     fn physical_evidence(&self) -> Option<&dyn top_host_api::evidence::PhysicalEvidence> {
-        Some(self)
+        self.has_evidence.then_some(self)
     }
 
     fn set_rule(&mut self, rule: Rule) -> std::result::Result<RuleId, DebugError> {
@@ -214,9 +218,9 @@ impl Probe for Fake {
             .map(|row| ListingLine {
                 pc: pc + u32::try_from(row).unwrap() * 2,
                 bytes: NOP.to_vec(),
-                label: None,
+                label: self.flat_listing.then(|| ("PreviousBank".into(), 0)),
                 text: "nop".into(),
-                target: None,
+                target: self.flat_listing.then(|| ("OldTarget".into(), 0)),
             })
             .collect())
     }

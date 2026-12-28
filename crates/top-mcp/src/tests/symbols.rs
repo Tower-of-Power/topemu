@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::{BUS, CPU, Fake, TowerOpener, call, open};
-use crate::Server;
+use crate::{LoadRequest, Machine, Opener, Server};
 use core::num::NonZeroU8;
 use serde_json::{Value, json};
 use top_host_api::{
@@ -157,5 +157,60 @@ fn symbols_reject_wrong_processor_bank_and_reused_pc_after_reload() {
         call(&mut server, "cpu.disassemble", list)
             .unwrap_err()
             .contains("Unknown")
+    );
+}
+
+struct ListingFixture {
+    has_evidence: bool,
+}
+
+impl Opener for ListingFixture {
+    fn open(&mut self, _: &LoadRequest) -> crate::Result<Box<dyn Machine>> {
+        Ok(Box::new(Fake {
+            flat_listing: true,
+            has_evidence: self.has_evidence,
+            ..Fake::new()
+        }))
+    }
+}
+
+#[test]
+fn scoped_listing_never_borrows_flat_names_or_targets() {
+    let mut server = Server::new(Box::new(ListingFixture { has_evidence: true }));
+    call(&mut server, "session.load_rom", json!({"path":"cart"})).unwrap();
+    let load = json!({"cpu":"68000","format":"map","input":"fe End","scope":scope()});
+    let result = call(&mut server, "symbols.load", load).unwrap();
+    assert_eq!(result["cpu"], "m68k");
+    let mut list = json!({"cpu":"m68k","address":252,"count":3});
+    let flat = call(&mut server, "cpu.disassemble", list.clone()).unwrap();
+    assert_eq!(flat["instructions"][0]["label"], "PreviousBank");
+    assert_eq!(flat["instructions"][0]["target"], "OldTarget");
+    list["scope"] = scope();
+    let scoped = call(&mut server, "cpu.disassemble", list.clone()).unwrap();
+    let rows = scoped["instructions"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert!(rows[0]["label"].is_null());
+    assert_eq!(rows[1]["label"], "End");
+    assert!(rows[2]["label"].is_null());
+    assert!(rows.iter().all(|row| row["target"].is_null()));
+    list["address"] = json!(" sym:End ");
+    let named = call(&mut server, "cpu.disassemble", list.clone()).unwrap();
+    assert_eq!(named["instructions"][0]["address"], 254);
+    call(&mut server, "state.save", json!({})).unwrap();
+    call(&mut server, "state.load", json!({})).unwrap();
+    assert!(call(&mut server, "cpu.disassemble", list).is_err());
+}
+
+#[test]
+fn symbols_require_a_probe_with_mapping_evidence() {
+    let mut server = Server::new(Box::new(ListingFixture {
+        has_evidence: false,
+    }));
+    call(&mut server, "session.load_rom", json!({"path":"cart"})).unwrap();
+    let load = json!({"cpu":"m68k","format":"map","input":"20 Entry","scope":scope()});
+    assert!(
+        call(&mut server, "symbols.load", load)
+            .unwrap_err()
+            .contains("cannot guard")
     );
 }
