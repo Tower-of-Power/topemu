@@ -314,9 +314,13 @@ the mapping at that cut.
   bank selection. `z80_banks` holds selectors in port order $08 through $0B.
   The corresponding `z80_windows` start at $F000, $E000, $C000 and $8000.
 - `q1_vectors_latch` and `q5_source_latch` are bits 1 and 5 of `latch_bits`.
-  Q1 selects cartridge vectors when set. Q5 alone cannot identify the Z80
-  sound ROM during an MVS slot switch. Effective sound overrides are outside
-  this view. `fix_source` reports `board` or `cartridge` independently of Q5,
+  Q1 selects cartridge vectors when set and a cartridge is present.
+  `z80_fixed_source` gives the effective route for $0000–$7FFF. AES always
+  selects `M1`. MVS selects board `SM1` with Q5 clear, except that a slot
+  switch forces `M1` until the next Q5 write. An empty M1 route supplies no
+  storage. The four banked windows always select M1. These values describe
+  the next access at this cut, not the source of a past fetch.
+  `fix_source` reports `board` or `cartridge` separately,
   alongside the cartridge's `fix_bank` mode and the selected `palette_bank`.
   `link_status` is null without a link device.
 - `protection` contains `chip`, an optional `summary` and typed `fields`.

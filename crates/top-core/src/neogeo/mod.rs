@@ -73,6 +73,7 @@
 mod audio;
 mod bus;
 mod debugger;
+mod evidence;
 mod ext;
 mod memory;
 mod state;

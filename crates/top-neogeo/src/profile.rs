@@ -179,7 +179,13 @@ impl Firmware {
     /// One byte of the BIOS window at `$C00000`, mirrored every 128 KiB.
     #[must_use]
     pub fn bios_byte(&self, address: u32) -> u8 {
-        self.bios[(address as usize) & (BIOS_WINDOW_BYTES - 1)]
+        self.bios[Self::bios_offset(address)]
+    }
+
+    /// Mirroring depends on the window even when the supplied image is larger.
+    #[must_use]
+    pub const fn bios_offset(address: u32) -> usize {
+        (address as usize) & (BIOS_WINDOW_BYTES - 1)
     }
 
     #[must_use]

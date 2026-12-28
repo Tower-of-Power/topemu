@@ -530,11 +530,17 @@ impl PWindows {
     /// latches `value & 7` (quirk 6). A P of 1 MiB or less ignores the write
     /// (quirk 5). A bank the P cannot map falls back to bank 0 (quirk 4).
     pub fn write(&mut self, p_len: usize, value: u16) {
+        self.try_write(p_len, value);
+    }
+
+    /// Whether the cartridge accepts this latch write, including a reselect.
+    pub fn try_write(&mut self, p_len: usize, value: u16) -> bool {
         if p_len <= MIB {
-            return;
+            return false;
         }
         let bank = (value & 7) as u8;
         self.bank = if Self::maps(p_len, bank) { bank } else { 0 };
+        true
     }
 
     /// Whether a restored latch value is consistent with a P of `p_len` bytes.
@@ -560,13 +566,19 @@ impl PWindows {
     /// region read zero (layout quirk 3, U-2418).
     #[must_use]
     pub fn read_fixed(p: &[u8], address: u32) -> u8 {
-        p.get((address as usize) & (MIB - 1)).copied().unwrap_or(0)
+        p.get(Self::window_offset(address)).copied().unwrap_or(0)
+    }
+
+    /// Byte within either P window, before adding the selected base.
+    #[must_use]
+    pub const fn window_offset(address: u32) -> usize {
+        (address as usize) & (MIB - 1)
     }
 
     /// One byte of the banked window `$200000..=$2FFFFF`.
     #[must_use]
     pub fn read_banked(self, p: &[u8], address: u32) -> u8 {
-        let offset = self.banked_base(p.len()) + ((address as usize) & (MIB - 1));
+        let offset = self.banked_base(p.len()) + Self::window_offset(address);
         p.get(offset).copied().unwrap_or(0)
     }
 }

@@ -172,7 +172,7 @@
 //! 9. MAME `NEO-PVC` (`ref: MAME@7713cf7:src/devices/bus/neogeo/prot_pvc.cpp:33-94`).
 
 use top_bus::HackId;
-use top_cart::neogeo::{MIB, ProtectionKind, SmaVariant};
+use top_cart::neogeo::{MIB, PWindows, ProtectionKind, SmaVariant};
 use top_state::{pod_enum, pod_struct};
 
 /// Registered hack ID gating the Metal Slug X `$0FFF` work-RAM read shortcut
@@ -421,13 +421,20 @@ impl Kof98Overlay {
     /// Apply a 68000 write in `$200000..=$2FFFEF`. Only word writes to
     /// `$20AAAA` with `$0090` or `$00F0` change state (quirks 36–37, U-2434).
     pub fn write(&mut self, addr: u32, word: bool, value: u16) {
-        if word && (addr & 0xff_ffff) == Self::CONTROL_ADDR {
-            match value {
-                Self::CMD_CHALLENGE => self.state = Kof98OverlayState::Challenge,
-                Self::CMD_HEADER => self.state = Kof98OverlayState::Header,
-                _ => {}
-            }
+        self.try_write(addr, word, value);
+    }
+
+    /// Apply a command and report whether it was decoded.
+    pub fn try_write(&mut self, addr: u32, word: bool, value: u16) -> bool {
+        if !word || (addr & 0xff_ffff) != Self::CONTROL_ADDR {
+            return false;
         }
+        self.state = match value {
+            Self::CMD_CHALLENGE => Kof98OverlayState::Challenge,
+            Self::CMD_HEADER => Kof98OverlayState::Header,
+            _ => return false,
+        };
+        true
     }
 
     /// Return the overlaid byte at `addr`, or `None` when the address falls
@@ -526,8 +533,13 @@ impl MslugxSerial {
 
     /// Word write to `$2FFFE0..=$2FFFEF` (quirk 45).
     pub fn write(&mut self, addr: u32, word: bool, value: u16) {
+        self.try_write(addr, word, value);
+    }
+
+    /// Apply a serial register write and report whether it was decoded.
+    pub fn try_write(&mut self, addr: u32, word: bool, value: u16) -> bool {
         if !word || !Self::claims(addr) {
-            return;
+            return false;
         }
         match addr & 0x0f {
             0x0 => self.command = 0,
@@ -536,8 +548,9 @@ impl MslugxSerial {
                 self.command = 0;
                 self.counter = 0;
             }
-            _ => {}
+            _ => return false,
         }
+        true
     }
 
     /// Read a word from `$2FFFE0..=$2FFFEF` (quirks 46–47).
@@ -944,7 +957,7 @@ impl SmaDevice {
     /// Read one byte from the SMA-banked window `$200000..=$2FFFFF` (quirk 26).
     #[must_use]
     pub fn read_banked(self, variant: SmaVariant, p: &[u8], addr: u32) -> u8 {
-        let offset = self.banked_base(variant) + ((addr as usize) & (MIB - 1));
+        let offset = self.banked_base(variant) + PWindows::window_offset(addr);
         p.get(offset).copied().unwrap_or(0)
     }
 }
@@ -1077,6 +1090,15 @@ impl PvcDevice {
         [lo & 0xfe, Self::BANK_MARKER_VALUE, hi & 0x7f]
     }
 
+    /// PVC RAM takes precedence over P for both reads and writes.
+    #[must_use]
+    pub fn ram_offset(addr: u32) -> Option<usize> {
+        let masked = addr & 0xff_ffff;
+        (Self::RAM_START..=Self::RAM_END)
+            .contains(&masked)
+            .then(|| (masked - Self::RAM_START) as usize)
+    }
+
     /// Read one byte from `$200000..=$2FFFFF` with no side effects (quirk 30).
     ///
     /// `$2FE000..=$2FFFFF` reads `ram`; `$200000..=$2FDFFF` reads
@@ -1084,12 +1106,11 @@ impl PvcDevice {
     #[must_use]
     pub fn read_byte(self, p: &[u8], ram: &[u8], addr: u32) -> u8 {
         let masked = addr & 0xff_ffff;
-        if (Self::RAM_START..=Self::RAM_END).contains(&masked) {
-            let offset = (masked - Self::RAM_START) as usize;
+        if let Some(offset) = Self::ram_offset(masked) {
             return ram.get(offset).copied().unwrap_or(0);
         }
         if (Self::BANK_WINDOW_START..=Self::BANK_WINDOW_END).contains(&masked) {
-            let rel = (masked - Self::BANK_WINDOW_START) as usize;
+            let rel = PWindows::window_offset(masked);
             return (self.bank_base as usize)
                 .checked_add(rel)
                 .and_then(|offset| p.get(offset))
@@ -1127,18 +1148,16 @@ impl PvcDevice {
     pub fn write(&mut self, ram: &mut [u8], addr: u32, word: bool, hi: u8, lo: u8) {
         assert!(ram.len() >= Self::RAM_BYTES, "PVC RAM must be 8 KiB");
         let masked = addr & 0xff_ffff;
-        if !(Self::RAM_START..=Self::RAM_END).contains(&masked) {
-            return;
-        }
-        if word {
-            let base = ((masked & !1) - Self::RAM_START) as usize;
-            ram[base] = hi;
-            ram[base | 1] = lo;
-        } else {
-            let off = (masked - Self::RAM_START) as usize;
-            ram[off] = lo;
-        }
         let trigger_addr = if word { masked & !1 } else { masked };
+        let Some(offset) = Self::ram_offset(trigger_addr) else {
+            return;
+        };
+        if word {
+            ram[offset] = hi;
+            ram[offset | 1] = lo;
+        } else {
+            ram[offset] = lo;
+        }
         match Self::trigger(trigger_addr) {
             PvcTrigger::None => {}
             PvcTrigger::Unpack => {

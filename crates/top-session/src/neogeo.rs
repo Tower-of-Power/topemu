@@ -63,6 +63,7 @@ use crate::{
 mod achievements;
 #[cfg(test)]
 mod achievements_tests;
+pub(crate) mod cycles;
 mod debug;
 mod state;
 #[cfg(test)]
@@ -2043,6 +2044,9 @@ fn debug_play(
 ) -> Result<(), StopReason> {
     use top_core::RunOutcome::{DeviceStopped, MediaFault, Reached, Stopped};
     debug.observe_from(system, system.cut());
+    if let Some(cycles) = &mut debug.exec.obs.cycles {
+        cycles.begin(system);
+    }
     debug.exec.stopping = true;
     let outcome =
         system.run_neogeo_stoppable_with_audio(&mut debug.exec, target, recovery, endpoint, audio);

@@ -1,7 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Debugger extension of the Neo Geo AES and MVS.
 
-use crate::{DebugError, NeoSystemDebug, Probe};
+use crate::{DebugError, NeoBanksDebug, NeoSystemDebug, Probe, Time};
+
+/// Passive initial mapping for one uninterrupted cycle history. The seed
+/// describes the cut before the first effect, including a mid-run attach.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NeoGeoCycleSeed {
+    pub cut: Time,
+    pub latch_bits: u8,
+    pub banks: NeoBanksDebug,
+}
 
 /// Side-effect-free snapshot of the LSPC auto-animation counters and mode
 /// latches at the current cut. Reading it never strobes an MMIO port or
@@ -28,6 +37,19 @@ pub struct NeoGeoLspcCounters {
 
 /// Debugger methods of the Neo Geo AES and MVS.
 pub trait NeoGeoProbeExt: Probe {
+    /// Start a fresh bounded cycle history, or release it when disabled.
+    /// Read retained fragments with [`Probe::physical_evidence`].
+    ///
+    /// # Errors
+    /// Refused under an integrity claim or for an invalid store dictionary.
+    fn set_neogeo_cycle_capture(&mut self, enabled: bool) -> Result<(), DebugError>;
+
+    /// Mapping at attach or the most recent discontinuity.
+    ///
+    /// # Errors
+    /// Refused under an integrity claim and unavailable while disabled.
+    fn neogeo_cycle_seed(&self) -> Result<NeoGeoCycleSeed, DebugError>;
+
     /// Passive cartridge banks, protection and board state at one cut.
     ///
     /// # Errors

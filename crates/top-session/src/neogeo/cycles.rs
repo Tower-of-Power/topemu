@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Bounded, cycle-only ADR-0084 history. The observer appends in scheduler
+//! order. ADR-0013 marks retain lengths, never copies of the journal.
+
+use super::{NeoGeoSession, debug::STORAGE};
+use crate::debug::{
+    neo::{NEO_M68K, NEO_M68K_SPACE, NEO_Z80, NEO_Z80_SPACE},
+    neo_system::cartridge_system_view,
+};
+use alloc::vec::Vec;
+use core::num::NonZeroU8;
+use top_core::{
+    Rewind, System,
+    neogeo::{NeoGeo, NeoGeoDebugMemory as Memory, prelude::*},
+};
+use top_host_api::{
+    DebugError, NeoGeoCycleSeed,
+    evidence::{
+        EvidencePlane, EvidenceRecord, EvidenceView, MAX_BYTES, MAX_RECORDS, MAX_VIEW_BYTES,
+        PhysicalEvidence, ProducerDescriptor, ProducerId, ProducerKind, StoreDescriptor,
+    },
+};
+
+const CPUS: [ProducerDescriptor; 2] = [
+    ProducerDescriptor {
+        id: ProducerId(0),
+        name: "68000",
+        kind: ProducerKind::Cpu { isa: "m68000" },
+        source: Some(NEO_M68K),
+        space: NEO_M68K_SPACE,
+        unit: NonZeroU8::MIN,
+    },
+    ProducerDescriptor {
+        id: ProducerId(1),
+        name: "Z80",
+        kind: ProducerKind::Cpu { isa: "z80" },
+        source: Some(NEO_Z80),
+        space: NEO_Z80_SPACE,
+        unit: NonZeroU8::MIN,
+    },
+];
+
+pub(crate) struct Cycles {
+    stores: Vec<StoreDescriptor>,
+    planes: Vec<EvidencePlane>,
+    records: Vec<EvidenceRecord>,
+    dropped: u64,
+    seed: Option<NeoGeoCycleSeed>,
+}
+
+const _: () =
+    assert!(MAX_VIEW_BYTES + size_of::<Cycles>() + 2 * size_of::<(usize, u64)>() <= MAX_BYTES);
+
+impl Cycles {
+    pub(super) fn new(board: &System<NeoGeo>) -> Result<Self, DebugError> {
+        let mut stores = Vec::new();
+        let mut planes = Vec::new();
+        for slot in 0..board.neogeo_slot_count() {
+            for (_, name, memory) in STORAGE {
+                let Some(id) = memory.cycle_store(slot) else {
+                    continue;
+                };
+                // Board stores are shared across every slot.
+                if slot != 0 && memory.cycle_store(0) == Some(id) {
+                    continue;
+                }
+                let bytes = board.neogeo_debug_memory_at(usize::from(slot), memory);
+                if bytes.is_empty() {
+                    continue;
+                }
+                let cpu = match memory {
+                    Memory::SoundRam | Memory::BoardSm1 | Memory::M1 => 1,
+                    _ => 0,
+                };
+                stores.push(StoreDescriptor {
+                    id,
+                    name,
+                    byte_len: bytes.len() as u64,
+                });
+                planes.push(EvidencePlane {
+                    producer: CPUS[cpu].id,
+                    store: id,
+                });
+            }
+        }
+        stores.sort_unstable_by_key(|s| s.id);
+        planes.sort_unstable();
+        EvidenceView::new(&CPUS, &stores, &planes, &[], 0)?;
+        Ok(Self {
+            stores,
+            planes,
+            records: Vec::with_capacity(MAX_RECORDS),
+            dropped: 0,
+            seed: Some(mapping(board)),
+        })
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.seed = None;
+        self.records.clear();
+        self.dropped = 0;
+    }
+
+    pub(super) fn begin(&mut self, board: &System<NeoGeo>) {
+        self.seed.get_or_insert_with(|| mapping(board));
+    }
+
+    pub(super) fn seed(&self, board: &System<NeoGeo>) -> NeoGeoCycleSeed {
+        self.seed.unwrap_or_else(|| mapping(board))
+    }
+
+    pub(crate) fn append(&mut self, row: &EvidenceRecord) {
+        if self.records.len() < MAX_RECORDS {
+            self.records.push(*row);
+            return;
+        }
+        // A split word arrives as two adjacent callbacks in one effect.
+        // If only the high byte fit, withdraw it too before publishing.
+        if row.part.byte != 0
+            && self
+                .records
+                .last()
+                .is_some_and(|last| last.part.event == row.part.event)
+        {
+            self.records.pop();
+            self.dropped = self.dropped.saturating_add(1);
+        }
+        self.dropped = self.dropped.saturating_add(1);
+    }
+}
+
+fn mapping(board: &System<NeoGeo>) -> NeoGeoCycleSeed {
+    let view = cartridge_system_view(board);
+    NeoGeoCycleSeed {
+        cut: view.cut,
+        latch_bits: view.latch_irq.latch_bits,
+        banks: view.banks,
+    }
+}
+
+impl Rewind for Cycles {
+    type Mark = (usize, u64);
+    fn mark(&mut self) -> Self::Mark {
+        (self.records.len(), self.dropped)
+    }
+    fn rewind(&mut self, mark: &Self::Mark) {
+        self.records.truncate(mark.0);
+        self.dropped = mark.1;
+    }
+}
+
+impl PhysicalEvidence for NeoGeoSession {
+    fn read(&self) -> Result<EvidenceView<'_>, DebugError> {
+        self.admit_debug()?;
+        let cycles = self
+            .debug
+            .exec
+            .obs
+            .cycles
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?;
+        EvidenceView::new(
+            &CPUS,
+            &cycles.stores,
+            &cycles.planes,
+            &cycles.records,
+            cycles.dropped,
+        )
+    }
+}

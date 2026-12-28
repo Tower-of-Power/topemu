@@ -202,14 +202,16 @@ pub enum NeoGeoProtectionView {
 /// panel model (T-NEO-DBG6, I-NG-PROT1).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NeoGeoBanksProtectionView {
-    /// Whether a cartridge is fitted in slot 0.
+    /// Whether a cartridge is fitted in the active slot.
     pub cartridge_present: bool,
     /// Active P bank latch (`0..=7`).
     pub p_bank: u8,
-    /// P byte offset mapped to `$200000` (plain banked window).
+    /// P byte offset mapped to `$200000` (including SMA and PVC).
     pub p_bank_base: usize,
     /// NEO-ZMC Z80 bank numbers for windows `$F000`, `$E000`, `$C000`, `$8000`.
     pub z80_banks: [u8; 4],
+    /// Effective fixed Z80 ROM source after board wiring and slot override.
+    pub z80_source_cartridge: bool,
     /// The recipe's fix bank type.
     pub fix_bank: FixBank,
     /// Active runtime protection device and its live chip state.
@@ -296,7 +298,7 @@ impl NeoGeoDebugExt for System<NeoGeo> {
     fn neogeo_debug_work_offset(&self, address: u32) -> Option<usize> {
         let addr = address & 0xff_ffff;
         matches!(super::map::decode(addr), super::map::Region::WorkRam)
-            .then_some(addr as usize & 0xffff)
+            .then_some(memory::work_offset(addr))
     }
 
     fn neogeo_debug_write_memory(
@@ -674,6 +676,10 @@ impl NeoGeoDebugExt for System<NeoGeo> {
         let active = sys.controls.active_slot();
         let c = &sys.controls.slots[active];
         let cart = sys.config.cartridge_at(active);
+        let p_bank_base = c.p_base(
+            sys.config.protection_at(active),
+            sys.config.p_len_at(active),
+        );
         let protection = match sys.config.protection_at(active) {
             ProtectionKind::None => match sys.config.cart_ram_profile_at(active) {
                 CartRamProfile::None => NeoGeoProtectionView::None,
@@ -736,16 +742,11 @@ impl NeoGeoDebugExt for System<NeoGeo> {
             kind => {
                 if let Some(variant) = kind.sma_variant() {
                     let plain_latch_active = c.protection.sma.plain_latch_active();
-                    let bank_base = if plain_latch_active {
-                        c.pwin.banked_base(sys.config.p_len_at(active))
-                    } else {
-                        c.protection.sma.banked_base(variant)
-                    };
                     NeoGeoProtectionView::Sma {
                         variant,
                         rng: c.protection.sma.rng(),
                         bank_index: c.protection.sma.bank_index(),
-                        bank_base,
+                        bank_base: p_bank_base,
                         plain_latch_active,
                     }
                 } else {
@@ -753,20 +754,12 @@ impl NeoGeoDebugExt for System<NeoGeo> {
                 }
             }
         };
-        let p_bank_base = if sys.config.protection_at(active) == ProtectionKind::Pvc {
-            c.protection.pvc.bank_base() as usize
-        } else if let Some(variant) = sys.config.protection_at(active).sma_variant()
-            && !c.protection.sma.plain_latch_active()
-        {
-            c.protection.sma.banked_base(variant)
-        } else {
-            c.pwin.banked_base(sys.config.p_len_at(active))
-        };
         NeoGeoBanksProtectionView {
             cartridge_present: cart.is_some(),
             p_bank: c.pwin.bank(),
             p_bank_base,
             z80_banks: c.banks.banks(),
+            z80_source_cartridge: sys.controls.z80_rom_from_cartridge(sys.config.board),
             fix_bank: cart.map_or(FixBank::None, |cart| cart.fix_bank),
             protection,
         }

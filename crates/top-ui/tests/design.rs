@@ -4183,6 +4183,7 @@ fn neogeo_system_sample(is_mvs: bool) -> top_host_api::NeoSystemDebug {
             p_bank: 2,
             p_bank_base: 0x30_0000,
             z80_banks: [30, 14, 6, 2],
+            z80_source_cartridge: true,
             fix_source_cartridge: true,
             fix_bank: "Per line",
             link_status: is_mvs.then_some(0x08),

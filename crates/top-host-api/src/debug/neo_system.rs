@@ -201,6 +201,8 @@ pub struct NeoBanksDebug {
     pub p_bank: u8,
     pub p_bank_base: u32,
     pub z80_banks: [u8; 4],
+    /// Fixed window selects cartridge M1 when true, board SM1 otherwise.
+    pub z80_source_cartridge: bool,
     pub fix_source_cartridge: bool,
     pub fix_bank: &'static str,
     pub link_status: Option<u8>,

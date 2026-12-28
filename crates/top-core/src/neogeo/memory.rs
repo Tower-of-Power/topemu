@@ -11,15 +11,15 @@
 //! returns to the register file, the cabinet, the calendar, the backup RAM, the
 //! LSPC, the palette, work RAM, the cartridge link window and the cartridge latch.
 
-use super::{MAIN, NeoGeoConfig, NeoGeoMachine};
+use super::{MAIN, NeoGeoConfig, NeoGeoDebugMemory as Store, NeoGeoMachine, evidence::Selection};
 use crate::ngcd::NeoBusObserve;
 use crate::{
     Exec, Execution, Resource,
     profile::{Hooks, Stage},
 };
 use top_bus::{
-    Apply, Class, CycleKind, CycleReq, CycleStatus, Filter, Master, ProbeEvent, Receiving, Size,
-    SourceId, Transaction,
+    Apply, Class, CycleKind, CycleReq, CycleStatus, Filter, Master, Observer, ProbeEvent,
+    Receiving, Size, SourceId, Transaction,
 };
 use top_cart::neogeo::{
     CART_RAM_8K_BYTES, CartRamProfile, FixBank, MslugxWorkRamHack, PWindows, ProtectionKind,
@@ -91,6 +91,19 @@ impl SlotState {
             cart_link: CartLink::power_on(),
             protection: ProtectionState::power_on(),
             vliner_io: VlinerIo::power_on(),
+        }
+    }
+
+    /// Effective P base, independent of devices that claim individual bytes.
+    pub(super) fn p_base(&self, kind: ProtectionKind, len: usize) -> usize {
+        if kind == ProtectionKind::Pvc {
+            self.protection.pvc.bank_base() as usize
+        } else if let Some(variant) = kind.sma_variant()
+            && !self.protection.sma.plain_latch_active()
+        {
+            self.protection.sma.banked_base(variant)
+        } else {
+            self.pwin.banked_base(len)
         }
     }
 
@@ -353,10 +366,10 @@ impl NeoGeoMachine {
     /// One byte of a 68000 read at tick `at`, `None` for open bus. No side
     /// effects: the calendar outputs are a function of the instant.
     pub(super) fn read_byte(&self, addr: u32, at: u64) -> Option<u8> {
-        read_main_byte(&self.memory, &self.controls, &self.config, addr, at)
+        read_main_byte(&self.memory, &self.controls, &self.config, addr, at, None)
     }
 
-    fn bus_read_byte(&mut self, addr: u32, at: u64) -> Option<u8> {
+    fn bus_read_byte(&mut self, addr: u32, at: u64, lane: Lane<'_>) -> Option<u8> {
         let active = self.controls.active_slot();
         if matches!(map::decode(addr), Region::PBanked | Region::PBankSelect) {
             if self.config.cart_link_active_at(active)
@@ -396,10 +409,15 @@ impl NeoGeoMachine {
                 }
             }
         }
-        self.read_byte(addr, at)
+        read_main_byte(&self.memory, &self.controls, &self.config, addr, at, lane)
     }
 
-    fn bus_read_word(&mut self, addr: u32, at: u64) -> Option<u16> {
+    fn bus_read_word(
+        &mut self,
+        addr: u32,
+        at: u64,
+        mut selected: Option<&mut Selection>,
+    ) -> Option<u16> {
         let active = self.controls.active_slot();
         match map::decode(addr) {
             Region::Lspc => {
@@ -410,11 +428,16 @@ impl NeoGeoMachine {
                 if !self.config.has_card_slot() {
                     return None;
                 }
-                return Some(self.controls.card.read_word(
-                    self.memory.card.bytes(),
-                    addr,
-                    self.controls.regs.latch.card_normal_space(),
-                ));
+                let index = self
+                    .controls
+                    .card
+                    .read_index(addr, self.controls.regs.latch.card_normal_space());
+                return Some(index.map_or(top_neogeo::card::CARD_OPEN_WORD, |i| {
+                    if let Some(tap) = selected {
+                        tap.select(1, Store::Card, i);
+                    }
+                    0xff00 | u16::from(self.memory.card.bytes()[i])
+                }));
             }
             Region::PBanked | Region::PBankSelect => {
                 let cart_ram_profile = self.config.cart_ram_profile_at(active);
@@ -450,8 +473,11 @@ impl NeoGeoMachine {
             }
             _ => {}
         }
-        let hi = self.bus_read_byte(addr & !1, at);
-        let lo = self.bus_read_byte(addr | 1, at);
+        let hi = self.bus_read_byte(addr & !1, at, selected.as_deref_mut().map(|s| (s, 0)));
+        let lo = self.bus_read_byte(addr | 1, at, selected.as_deref_mut().map(|s| (s, 1)));
+        if let Some(tap) = selected {
+            tap.open(hi.is_none(), lo.is_none());
+        }
         if hi.is_none() && lo.is_none() {
             return None;
         }
@@ -480,7 +506,17 @@ impl NeoGeoMachine {
         self.read_byte(addr, self.main.now())
     }
 
+    #[cfg(test)]
     pub(super) fn main_bus(&mut self, req: &CycleReq, at: u64) -> (u32, CycleStatus) {
+        self.main_effect(req, at, None)
+    }
+
+    fn main_effect(
+        &mut self,
+        req: &CycleReq,
+        at: u64,
+        selected: Option<&mut Selection>,
+    ) -> (u32, CycleStatus) {
         let addr = req.addr & 0xff_ffff;
         match req.kind {
             CycleKind::Iack => {
@@ -492,16 +528,17 @@ impl NeoGeoMachine {
         }
         let word = req.size == Size::Word;
         if req.kind.is_write() {
-            self.main_write(addr, word, req.data, at);
+            self.main_write(addr, word, req.data, at, selected);
             return (req.data, CycleStatus::Ok);
         }
         let value = if word {
-            self.bus_read_word(addr, at)
+            self.bus_read_word(addr, at, selected)
         } else if map::decode(addr) == Region::Lspc {
             // The even byte of the status word.
             (addr & 1 == 0).then(|| self.memory.video.port_read(addr as usize & 15, at) >> 8)
         } else {
-            self.bus_read_byte(addr, at).map(u16::from)
+            self.bus_read_byte(addr, at, selected.map(|s| (s, 0)))
+                .map(u16::from)
         };
         value.map_or_else(
             || {
@@ -539,17 +576,22 @@ impl NeoGeoMachine {
         region: Region,
         addr: u32,
         word: bool,
-        hi: u8,
-        lo: u8,
         value: u16,
+        selected: Option<&mut Selection>,
     ) {
+        let [hi, lo] = value.to_be_bytes();
         let active = self.controls.active_slot();
+        let slot = &mut self.controls.slots[active];
+        let start = if word { addr & !1 } else { addr };
         if region == Region::PBanked && self.config.cart_link_active_at(active) {
-            if word {
-                self.controls.slots[active].cart_link.write(addr & !1, hi);
-                self.controls.slots[active].cart_link.write(addr | 1, lo);
+            let claimed = if word {
+                let high = slot.cart_link.write(start, hi);
+                slot.cart_link.write(start | 1, lo) || high
             } else {
-                self.controls.slots[active].cart_link.write(addr, lo);
+                slot.cart_link.write(addr, lo)
+            };
+            if !claimed && let Some(tap) = selected {
+                tap.ignored();
             }
             return;
         }
@@ -560,82 +602,64 @@ impl NeoGeoMachine {
             let ram = self.memory.cart_ram[active]
                 .as_mut()
                 .expect("cartridge 8K RAM");
-            if word {
-                assert!(ram.set(cart_ram::ram_index(addr & !1), hi));
-                assert!(ram.set(cart_ram::ram_index(addr | 1), lo));
-            } else {
-                assert!(ram.set(cart_ram::ram_index(addr), lo));
-            }
+            write_ram(
+                ram,
+                cart_ram::ram_index(start),
+                word,
+                value,
+                Store::CartRam,
+                selected,
+            );
             return;
         }
         let p_len = self.config.p_len_at(active);
-        match self.config.protection_at(active) {
+        let accepted = match self.config.protection_at(active) {
             ProtectionKind::ProCt0 => {
                 let bus_data = if word {
                     value
                 } else {
                     u16::from_be_bytes([lo, lo])
                 };
-                self.controls.slots[active]
-                    .protection
-                    .pro_ct0
-                    .write(addr, bus_data);
-            }
-            ProtectionKind::Kof98Overlay => {
-                if region == Region::PBankSelect {
-                    self.controls.slots[active].pwin.write(p_len, value);
-                } else {
-                    self.controls.slots[active]
-                        .protection
-                        .kof98
-                        .write(addr, word, value);
-                }
-            }
-            ProtectionKind::MslugxSerial => {
-                if region == Region::PBankSelect {
-                    self.controls.slots[active].pwin.write(p_len, value);
-                } else if MslugxSerial::claims(addr) {
-                    self.controls.slots[active]
-                        .protection
-                        .mslugx
-                        .write(addr, word, value);
-                }
+                slot.protection.pro_ct0.write(addr, bus_data);
+                true
             }
             ProtectionKind::Pvc => {
-                let ram = self.memory.pvc_ram[active].as_mut().expect("NEO-PVC RAM");
-                write_pvc(
-                    &mut self.controls.slots[active].protection.pvc,
-                    ram,
-                    addr,
-                    word,
-                    hi,
-                    lo,
-                );
-            }
-            ProtectionKind::None => {
-                if region == Region::PBankSelect {
-                    self.controls.slots[active].pwin.write(p_len, value);
+                if let Some(index) = PvcDevice::ram_offset(start) {
+                    let ram = self.memory.pvc_ram[active].as_mut().expect("NEO-PVC RAM");
+                    write_ram(ram, index, word, value, Store::PvcRam, selected);
+                    trigger_pvc(&mut slot.protection.pvc, ram, start);
+                    return;
                 }
+                false
             }
             kind => {
-                if let Some(variant) = kind.sma_variant() {
-                    if SmaDevice::claims_bank_reg(variant, addr) {
-                        // Word writes select the SMA bank; byte writes are ignored (quirk 26).
-                        self.controls.slots[active]
-                            .protection
-                            .sma
-                            .write_bank(variant, word, value);
-                    } else if region == Region::PBankSelect {
-                        // MAME contract (quirk 28): other addresses in $2FFFF0..=$2FFFFF
-                        // keep the plain P bank latch active.
-                        self.controls.slots[active].pwin.write(p_len, value);
-                        self.controls.slots[active]
-                            .protection
-                            .sma
-                            .set_plain_latch(true);
+                if let Some(variant) = kind.sma_variant()
+                    && SmaDevice::claims_bank_reg(variant, addr)
+                {
+                    slot.protection.sma.write_bank(variant, word, value);
+                    word
+                } else if region == Region::PBankSelect {
+                    // Other SMA addresses still select the plain latch (quirk 28).
+                    let latched = slot.pwin.try_write(p_len, value);
+                    if kind.is_sma() {
+                        slot.protection.sma.set_plain_latch(true);
+                    }
+                    latched || kind.is_sma()
+                } else {
+                    match kind {
+                        ProtectionKind::Kof98Overlay => {
+                            slot.protection.kof98.try_write(addr, word, value)
+                        }
+                        ProtectionKind::MslugxSerial => {
+                            slot.protection.mslugx.try_write(addr, word, value)
+                        }
+                        _ => false,
                     }
                 }
             }
+        };
+        if !accepted && let Some(tap) = selected {
+            tap.ignored();
         }
     }
 
@@ -657,7 +681,14 @@ impl NeoGeoMachine {
     }
 
     #[allow(clippy::too_many_lines)] // Keep the address decode with its write effects.
-    fn main_write(&mut self, addr: u32, word: bool, data: u32, at: u64) {
+    fn main_write(
+        &mut self,
+        addr: u32,
+        word: bool,
+        data: u32,
+        at: u64,
+        selected: Option<&mut Selection>,
+    ) {
         let [lo, hi, ..] = data.to_le_bytes();
         let value = if word {
             u16::from_be_bytes([hi, lo])
@@ -666,9 +697,16 @@ impl NeoGeoMachine {
         };
         let region = map::decode(addr);
         match region {
-            Region::WorkRam => write_work(&mut self.memory, addr, word, data),
+            Region::WorkRam => write_ram(
+                &mut self.memory.ram[WORK],
+                work_offset(addr),
+                word,
+                value,
+                Store::Work,
+                selected,
+            ),
             Region::PBanked | Region::PBankSelect => {
-                self.write_cartridge_banked(region, addr, word, hi, lo, value);
+                self.write_cartridge_banked(region, addr, word, value, selected);
             }
             Region::Status380 if !word && addr & 1 != 0 => {
                 // Only odd-byte writes act on the output range (SYS quirk 20).
@@ -714,6 +752,12 @@ impl NeoGeoMachine {
                     )
                 {
                     assert!(self.memory.card.set(index, lo));
+                    if let Some(tap) = selected {
+                        tap.ignored();
+                        tap.select(usize::from(word), Store::Card, index);
+                    }
+                } else if let Some(tap) = selected {
+                    tap.ignored();
                 }
             }
             Region::Backup if self.config.board == Board::Mvs => {
@@ -722,16 +766,17 @@ impl NeoGeoMachine {
                 if self.controls.regs.latch.sram_writable() {
                     let index = mvs::backup_index(addr);
                     let ram = self.memory.backup.as_mut().expect("MVS backup RAM");
-                    if word {
-                        assert!(ram.set(index, hi));
-                        assert!(ram.set(index | 1, lo));
-                    } else {
-                        assert!(ram.set(index, lo));
-                    }
+                    write_ram(ram, index, word, value, Store::Backup, selected);
+                } else if let Some(tap) = selected {
+                    tap.ignored();
                 }
             }
             Region::Inputs300 | Region::Link320 | Region::Inputs340 => {
-                self.controls.regs.write(addr, word, value, at);
+                if self.controls.regs.write(addr, word, value, at) == Applied::Ignored
+                    && let Some(tap) = selected
+                {
+                    tap.ignored();
+                }
             }
             Region::Latch => {
                 if let Applied::Latch(write) = self.controls.regs.write(addr, word, value, at) {
@@ -741,6 +786,8 @@ impl NeoGeoMachine {
                     let latch = self.controls.regs.latch;
                     self.memory.video.set_shadow(latch.shadow());
                     self.memory.video.select_bank(latch.palette_bank());
+                } else if let Some(tap) = selected {
+                    tap.ignored();
                 }
             }
             Region::Lspc if addr & 1 == 0 => {
@@ -755,7 +802,11 @@ impl NeoGeoMachine {
                 }
             }
             Region::Palette => {
-                let offset = addr as usize & (PALETTE_BANK_BYTES - 1);
+                let index = palette_index(self.memory.video.bank(), addr);
+                let offset = index & (PALETTE_BANK_BYTES - 1);
+                if let Some(tap) = selected {
+                    tap.write(Store::Palette, index, word);
+                }
                 if word {
                     self.memory.video.palette_word_write(offset, value);
                 } else if addr & 1 == 0 {
@@ -767,53 +818,50 @@ impl NeoGeoMachine {
                 }
             }
             // The cartridge ROM windows and open bus ignore writes.
-            _ => {}
+            _ => {
+                if let Some(tap) = selected {
+                    tap.ignored();
+                }
+            }
         }
     }
 
     pub(super) fn z80_peek(&self, addr: u16) -> u8 {
-        self.z80_read(addr, self.rom_source())
+        read_sound(
+            &self.memory,
+            &self.controls,
+            &self.config,
+            addr,
+            self.rom_source(),
+            None,
+        )
     }
 
     fn rom_source(&self) -> bool {
         self.controls.z80_rom_from_cartridge(self.config.board)
     }
 
-    fn z80_read(&self, addr: u16, rom_from_cartridge: bool) -> u8 {
-        let c = &self.controls;
-        let active = c.active_slot();
-        if addr >= 0xf800 {
-            return self.memory.ram[SOUND_RAM].bytes()[usize::from(addr - 0xf800)];
-        }
-        if addr < 0x8000 && !rom_from_cartridge {
-            return self
-                .config
-                .firmware
-                .sm1()
-                .map_or(0, |sm1| sm1[usize::from(addr) & (sm1.len() - 1)]);
-        }
-        self.config
-            .cartridge_at(active)
-            .map_or(map::OPEN_BUS, |cart| {
-                c.slots[active].banks.read_m1(&cart.m1, addr)
-            })
-    }
-
-    pub(super) fn sound_bus(
+    fn sound_bus(
         &mut self,
         req: &CycleReq,
         at: u64,
         rom_from_cartridge: bool,
+        selected: Option<&mut Selection>,
     ) -> (u32, CycleStatus) {
         let [lo, hi, ..] = req.addr.to_le_bytes();
         let addr = u16::from_le_bytes([lo, hi]);
         let data = req.data.to_le_bytes()[0];
         let sampled = match req.kind {
-            CycleKind::Fetch | CycleKind::Read => self.z80_read(addr, rom_from_cartridge),
+            CycleKind::Fetch | CycleKind::Read => read_sound(
+                &self.memory,
+                &self.controls,
+                &self.config,
+                addr,
+                rom_from_cartridge,
+                selected,
+            ),
             CycleKind::Write => {
-                if addr >= 0xf800 {
-                    assert!(self.memory.ram[SOUND_RAM].set(usize::from(addr - 0xf800), data));
-                }
+                write_sound(&mut self.memory, addr, data, selected);
                 data
             }
             CycleKind::IoRead => match lo {
@@ -835,7 +883,11 @@ impl NeoGeoMachine {
                     8 => link.enable_nmi(at),
                     0xc => link.reply(data),
                     0x18 => link.disable_nmi(at),
-                    _ => {}
+                    _ => {
+                        if let Some(tap) = selected {
+                            tap.ignored();
+                        }
+                    }
                 }
                 data
             }
@@ -870,19 +922,27 @@ impl NeoGeoMachine {
             return None;
         }
         let req = *record.req();
+        let mut selected = (X::OBSERVED
+            && X::Obs::ENABLED
+            && X::Obs::PHYSICAL_EVIDENCE
+            && exec
+                .policy_mut()
+                .observer()
+                .is_some_and(|o| o.wants_physical_evidence()))
+        .then(|| Selection::new(self.controls.displays.active_slot()));
         let hooks = exec.policy().hooks();
         let (data, status) = if master == MAIN {
             let _scope = hooks.scope(match map::decode(req.addr) {
                 Region::Lspc | Region::Palette => Stage::LspcTiming,
                 _ => Stage::BusDecode,
             });
-            self.main_bus(&req, at)
+            self.main_effect(&req, at, selected.as_mut())
         } else {
             let _scope = hooks.scope(match (req.kind, req.addr.to_le_bytes()[0]) {
                 (CycleKind::IoRead | CycleKind::IoWrite, 4..=7) => Stage::Ym2610,
                 _ => Stage::BusDecode,
             });
-            let result = self.sound_bus(&req, at, rom_from_cartridge);
+            let result = self.sound_bus(&req, at, rom_from_cartridge, selected.as_mut());
             // Report a committed YM2610 port write to the observer.
             if exec.wants_neo_bus() && req.kind == CycleKind::IoWrite {
                 let port = req.addr.to_le_bytes()[0];
@@ -899,6 +959,12 @@ impl NeoGeoMachine {
         let record = &mut self.controls.records[index];
         record.mark_sample_taken();
         assert!(record.apply_effect(data, status));
+        let time = exec.time(at);
+        if let Some(tap) = selected
+            && let Some(observer) = exec.policy_mut().observer()
+        {
+            tap.emit(observer, &req, time, data, status);
+        }
         exec.apply(
             resource(master),
             &Apply {
@@ -908,7 +974,7 @@ impl NeoGeoMachine {
                 } else {
                     Class::Sample
                 },
-                at: exec.time(at),
+                at: time,
                 order: master,
                 addr: req.addr,
                 written: req.data,
@@ -931,21 +997,9 @@ impl NeoGeoMachine {
     }
 }
 
-fn write_pvc(pvc: &mut PvcDevice, ram: &mut MemBlock, addr: u32, word: bool, hi: u8, lo: u8) {
-    let masked = addr & 0xff_ffff;
-    if !(PvcDevice::RAM_START..=PvcDevice::RAM_END).contains(&masked) {
-        return;
-    }
-    // RAM-first write (S-NG-PROT quirk 30): update big-endian bytes before side effects.
-    if word {
-        let base = ((masked & !1) - PvcDevice::RAM_START) as usize;
-        assert!(ram.set(base, hi));
-        assert!(ram.set(base | 1, lo));
-    } else {
-        let off = (masked - PvcDevice::RAM_START) as usize;
-        assert!(ram.set(off, lo));
-    }
-    let trigger_addr = if word { masked & !1 } else { masked };
+// RAM was written first. Only the CPU lanes, never these derived changes,
+// belong to the triggering cycle (S-NG-PROT quirk 30).
+fn trigger_pvc(pvc: &mut PvcDevice, ram: &mut MemBlock, trigger_addr: u32) {
     match PvcDevice::trigger(trigger_addr) {
         PvcTrigger::None => {}
         PvcTrigger::Unpack => {
@@ -978,17 +1032,38 @@ fn write_pvc(pvc: &mut PvcDevice, ram: &mut MemBlock, addr: u32, word: bool, hi:
     }
 }
 
-fn write_work(memory: &mut Memory, addr: u32, word: bool, data: u32) {
-    // `b0` is the first little-endian byte of the bus word, `b1` the next.
-    let [b0, b1, ..] = data.to_le_bytes();
-    let index = addr as usize & 0xffff;
-    let ram = &mut memory.ram[WORK];
+fn write_ram(
+    ram: &mut MemBlock,
+    index: usize,
+    word: bool,
+    value: u16,
+    store: Store,
+    selected: Option<&mut Selection>,
+) {
+    let [hi, lo] = value.to_be_bytes();
     if word {
-        assert!(ram.set(index, b1));
-        assert!(ram.set(index | 1, b0));
+        assert!(ram.set(index, hi));
+        assert!(ram.set(index | 1, lo));
     } else {
-        assert!(ram.set(index, b0));
+        assert!(ram.set(index, lo));
     }
+    if let Some(tap) = selected {
+        tap.write(store, index, word);
+    }
+}
+
+pub(super) const fn work_offset(addr: u32) -> usize {
+    addr as usize & 0xffff
+}
+
+type Lane<'a> = Option<(&'a mut Selection, usize)>;
+
+fn stored(lane: Lane<'_>, store: Store, bytes: &[u8], index: usize) -> Option<u8> {
+    let value = *bytes.get(index)?;
+    if let Some((tap, byte)) = lane {
+        tap.select(byte, store, index);
+    }
+    Some(value)
 }
 
 #[allow(clippy::too_many_lines)] // Keep read precedence and address decode together.
@@ -998,22 +1073,32 @@ fn read_main_byte(
     config: &NeoGeoConfig,
     addr: u32,
     at: u64,
+    lane: Lane<'_>,
 ) -> Option<u8> {
     let active = controls.active_slot();
     let cart = config.cartridge_at(active);
     let slot = &controls.slots[active];
     match map::decode(addr) {
         Region::Vectors if controls.regs.latch.cartridge_vectors() && cart.is_some() => {
-            cart.map(|cart| PWindows::read_fixed(&cart.p, addr))
+            cart.map(|cart| {
+                stored(lane, Store::Program, &cart.p, PWindows::window_offset(addr)).unwrap_or(0)
+            })
         }
-        Region::Vectors | Region::Bios => Some(config.firmware.bios_byte(addr)),
+        Region::Vectors | Region::Bios => stored(
+            lane,
+            Store::Bios,
+            config.firmware.bios(),
+            super::Firmware::bios_offset(addr),
+        ),
         Region::PFixed => Some(cart.map_or(map::OPEN_BUS, |cart| {
             let overlaid = if cart.protection == ProtectionKind::Kof98Overlay {
                 slot.protection.kof98.read_byte(addr)
             } else {
                 None
             };
-            overlaid.unwrap_or_else(|| PWindows::read_fixed(&cart.p, addr))
+            overlaid.unwrap_or_else(|| {
+                stored(lane, Store::Program, &cart.p, PWindows::window_offset(addr)).unwrap_or(0)
+            })
         })),
         Region::PBanked | Region::PBankSelect => {
             if config.cart_link_active_at(active)
@@ -1025,9 +1110,9 @@ fn read_main_byte(
                 None => Some(map::OPEN_BUS),
                 Some(cart) => {
                     if cart.cart_ram.has_ram() && cart_ram::claims_ram(addr) {
-                        return memory.cart_ram[active]
-                            .as_ref()
-                            .map(|ram| ram.bytes()[cart_ram::ram_index(addr)]);
+                        return memory.cart_ram[active].as_ref().and_then(|ram| {
+                            stored(lane, Store::CartRam, ram.bytes(), cart_ram::ram_index(addr))
+                        });
                     }
                     if cart.cart_ram.has_vliner_io()
                         && let Some(byte) = slot.vliner_io.read_byte(addr)
@@ -1035,36 +1120,41 @@ fn read_main_byte(
                         return Some(byte);
                     }
                     match cart.protection {
-                        ProtectionKind::ProCt0 => Some(slot.protection.pro_ct0.peek_byte(addr)),
-                        // Metal Slug X serial reads advance the counter, so a peek
-                        // answers nothing (ADR-0021).
-                        ProtectionKind::MslugxSerial if MslugxSerial::claims(addr) => None,
-                        ProtectionKind::Pvc => {
-                            let ram = memory.pvc_ram[active]
-                                .as_ref()
-                                .map_or(&[][..], MemBlock::bytes);
-                            Some(slot.protection.pvc.read_byte(&cart.p, ram, addr))
+                        ProtectionKind::ProCt0 => {
+                            return Some(slot.protection.pro_ct0.peek_byte(addr));
                         }
-                        kind => match kind.sma_variant() {
-                            Some(variant) => {
+                        ProtectionKind::MslugxSerial if MslugxSerial::claims(addr) => return None,
+                        ProtectionKind::Pvc => {
+                            if let Some(index) = PvcDevice::ram_offset(addr) {
+                                let ram = memory.pvc_ram[active]
+                                    .as_ref()
+                                    .map_or(&[][..], MemBlock::bytes);
+                                return Some(stored(lane, Store::PvcRam, ram, index).unwrap_or(0));
+                            }
+                        }
+                        kind => {
+                            if let Some(variant) = kind.sma_variant() {
                                 if let Some(byte) = SmaDevice::id_byte(addr) {
-                                    Some(byte)
-                                } else if SmaDevice::claims_rng(variant, addr) {
-                                    // RNG reads advance the LFSR, so a peek answers nothing (ADR-0021).
-                                    None
-                                } else if slot.protection.sma.plain_latch_active() {
-                                    Some(slot.pwin.read_banked(&cart.p, addr))
-                                } else {
-                                    Some(slot.protection.sma.read_banked(variant, &cart.p, addr))
+                                    return Some(byte);
+                                }
+                                if SmaDevice::claims_rng(variant, addr) {
+                                    return None;
                                 }
                             }
-                            None => Some(slot.pwin.read_banked(&cart.p, addr)),
-                        },
+                        }
                     }
+                    let offset =
+                        slot.p_base(cart.protection, cart.p.len()) + PWindows::window_offset(addr);
+                    Some(stored(lane, Store::Program, &cart.p, offset).unwrap_or(0))
                 }
             }
         }
-        Region::WorkRam => Some(memory.ram[WORK].bytes()[addr as usize & 0xffff]),
+        Region::WorkRam => stored(
+            lane,
+            Store::Work,
+            memory.ram[WORK].bytes(),
+            work_offset(addr),
+        ),
         Region::Link320 if addr & 1 != 0 && config.board == Board::Mvs => {
             // The coin byte with the cabinet's wiring and the calendar's TP and
             // DATA OUT on bits 6 and 7 (S-NG-MVS quirk 4, S-NG-RTC map).
@@ -1114,12 +1204,13 @@ fn read_main_byte(
         Region::Backup => memory
             .backup
             .as_ref()
-            .map(|ram| ram.bytes()[mvs::backup_index(addr)]),
-        Region::Palette => memory
-            .video
-            .palette_bytes()
-            .get(palette_index(memory.video.bank(), addr))
-            .copied(),
+            .and_then(|ram| stored(lane, Store::Backup, ram.bytes(), mvs::backup_index(addr))),
+        Region::Palette => stored(
+            lane,
+            Store::Palette,
+            memory.video.palette_bytes(),
+            palette_index(memory.video.bank(), addr),
+        ),
         Region::Lspc | Region::Latch | Region::Open => None,
     }
 }
@@ -1166,7 +1257,15 @@ pub(super) fn private_main(
         if region != Region::WorkRam {
             return None;
         }
-        write_work(memory, addr, word, req.data);
+        let [lo, hi, ..] = req.data.to_le_bytes();
+        write_ram(
+            &mut memory.ram[WORK],
+            work_offset(addr),
+            word,
+            u16::from_le_bytes([lo, hi]),
+            Store::Work,
+            None,
+        );
         return Some(req.data);
     }
     // Registers, the palette and the LSPC can change at a deadline that this
@@ -1175,7 +1274,7 @@ pub(super) fn private_main(
         return None;
     }
     // Runtime protection reads that mutate chip pins or counters stay on the
-    // scheduler (`main_bus`) so Play and Observed runs stay identical.
+    // scheduler (`main_effect`) so Play and Observed runs stay identical.
     if matches!(region, Region::PBanked | Region::PBankSelect) {
         match config.protection_at(active) {
             ProtectionKind::ProCt0 => return None,
@@ -1190,11 +1289,26 @@ pub(super) fn private_main(
         }
     }
     if word {
-        let hi = read_main_byte(memory, controls, config, addr & !1, 0)?;
-        let lo = read_main_byte(memory, controls, config, addr | 1, 0)?;
+        let hi = read_main_byte(memory, controls, config, addr & !1, 0, None)?;
+        let lo = read_main_byte(memory, controls, config, addr | 1, 0, None)?;
         Some(u32::from(u16::from_be_bytes([hi, lo])))
     } else {
-        read_main_byte(memory, controls, config, addr, 0).map(u32::from)
+        read_main_byte(memory, controls, config, addr, 0, None).map(u32::from)
+    }
+}
+
+fn sound_ram_offset(addr: u16) -> Option<usize> {
+    addr.checked_sub(0xf800).map(usize::from)
+}
+
+fn write_sound(memory: &mut Memory, addr: u16, data: u8, selected: Option<&mut Selection>) {
+    if let Some(offset) = sound_ram_offset(addr) {
+        assert!(memory.ram[SOUND_RAM].set(offset, data));
+        if let Some(tap) = selected {
+            tap.select(0, Store::SoundRam, offset);
+        }
+    } else if let Some(tap) = selected {
+        tap.ignored();
     }
 }
 
@@ -1204,19 +1318,33 @@ fn read_sound(
     config: &NeoGeoConfig,
     addr: u16,
     rom_from_cartridge: bool,
+    selected: Option<&mut Selection>,
 ) -> u8 {
-    if addr >= 0xf800 {
-        return memory.ram[SOUND_RAM].bytes()[usize::from(addr - 0xf800)];
+    let lane = selected.map(|s| (s, 0));
+    if let Some(offset) = sound_ram_offset(addr) {
+        return stored(lane, Store::SoundRam, memory.ram[SOUND_RAM].bytes(), offset).unwrap();
     }
     if addr < 0x8000 && !rom_from_cartridge {
         return config
             .firmware
             .sm1()
-            .map_or(0, |sm1| sm1[usize::from(addr) & (sm1.len() - 1)]);
+            .and_then(|sm1| {
+                stored(
+                    lane,
+                    Store::BoardSm1,
+                    sm1,
+                    usize::from(addr) & (sm1.len() - 1),
+                )
+            })
+            .unwrap_or(0);
     }
     let active = controls.active_slot();
     config.cartridge_at(active).map_or(map::OPEN_BUS, |cart| {
-        controls.slots[active].banks.read_m1(&cart.m1, addr)
+        controls.slots[active]
+            .banks
+            .m1_offset(cart.m1.len(), addr)
+            .and_then(|offset| stored(lane, Store::M1, &cart.m1, offset))
+            .unwrap_or(0)
     })
 }
 
@@ -1238,13 +1366,11 @@ pub(super) fn private_sound(
     let source = controls.z80_rom_from_cartridge(config.board);
     if req.kind == CycleKind::Write {
         let data = req.data.to_le_bytes()[0];
-        if addr >= 0xf800 {
-            assert!(memory.ram[SOUND_RAM].set(usize::from(addr - 0xf800), data));
-        }
+        write_sound(memory, addr, data, None);
         return Some(u32::from(data));
     }
     Some(u32::from(read_sound(
-        memory, controls, config, addr, source,
+        memory, controls, config, addr, source, None,
     )))
 }
 

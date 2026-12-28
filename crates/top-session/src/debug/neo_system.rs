@@ -351,6 +351,7 @@ pub fn cartridge_system_view(system: &System<NeoGeo>) -> NeoSystemDebug {
         p_bank: bp.p_bank,
         p_bank_base: u32::try_from(bp.p_bank_base).unwrap_or(u32::MAX),
         z80_banks: bp.z80_banks,
+        z80_source_cartridge: bp.z80_source_cartridge,
         fix_source_cartridge: matches!(snap.fix_source, NeoGeoFixSource::Cartridge),
         fix_bank: match bp.fix_bank {
             FixBank::None => "None",

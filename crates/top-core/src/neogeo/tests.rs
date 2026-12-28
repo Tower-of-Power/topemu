@@ -159,6 +159,7 @@ pub(super) const BOARDS: [Board; 2] = [Board::Mvs, Board::Aes];
 
 #[derive(Default)]
 struct Trace {
+    cycles: Option<Vec<top_bus::observe::EvidenceRecord>>,
     effects: Vec<Apply>,
     grants: Vec<Reservation>,
     stop: Option<(u8, u32)>,
@@ -166,6 +167,13 @@ struct Trace {
 
 impl Observer for Trace {
     const ENABLED: bool = true;
+    const PHYSICAL_EVIDENCE: bool = true;
+    fn wants_physical_evidence(&self) -> bool {
+        self.cycles.is_some()
+    }
+    fn record_evidence(&mut self, row: &top_bus::observe::EvidenceRecord) {
+        self.cycles.as_mut().unwrap().push(*row);
+    }
     type Reason = Vec<RuleMatch<()>>;
 
     fn event(&mut self, _: u8, _: &Event) {}
@@ -190,15 +198,42 @@ impl Observer for Trace {
 }
 
 impl Rewind for Trace {
-    type Mark = (usize, usize);
+    type Mark = (usize, usize, usize);
 
     fn mark(&mut self) -> Self::Mark {
-        (self.effects.len(), self.grants.len())
+        (
+            self.effects.len(),
+            self.grants.len(),
+            self.cycles.as_ref().map_or(0, Vec::len),
+        )
     }
     fn rewind(&mut self, mark: &Self::Mark) {
         self.effects.truncate(mark.0);
         self.grants.truncate(mark.1);
+        if let Some(rows) = &mut self.cycles {
+            rows.truncate(mark.2);
+        }
     }
+}
+
+pub(super) fn observe_cycles(
+    sys: &mut System<NeoGeo>,
+    edge: u64,
+) -> Vec<top_bus::observe::EvidenceRecord> {
+    let end = at(sys.neogeo_board(), edge);
+    let mut slot = sys.slot();
+    let mut inspect = Inspect::trace(
+        Trace {
+            cycles: Some(Vec::new()),
+            ..Trace::default()
+        },
+        TableKind::Exact,
+    );
+    assert_eq!(
+        sys.run_until(&mut inspect, end, &mut slot),
+        RunOutcome::Reached(end)
+    );
+    inspect.obs.cycles.unwrap()
 }
 
 #[test]

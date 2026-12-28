@@ -216,8 +216,14 @@ impl Z80Banks {
     /// (quirk 6). An absent M1 reads zero.
     #[must_use]
     pub fn read_m1(self, m1: &[u8], address: u16) -> u8 {
-        if m1.is_empty() {
-            return 0;
+        self.m1_offset(m1.len(), address).map_or(0, |i| m1[i])
+    }
+
+    /// Physical byte selected after both the ZMC mask and the ROM wrap.
+    #[must_use]
+    pub fn m1_offset(self, len: usize, address: u16) -> Option<usize> {
+        if len == 0 {
+            return None;
         }
         let offset = if address < 0x8000 {
             usize::from(address)
@@ -235,12 +241,11 @@ impl Z80Banks {
             let within = usize::from(address - WINDOW_BASE[window]);
             (usize::from(self.banks[window]) * size + within) & (BANK_SPACE - 1)
         };
-        let index = if m1.len().is_power_of_two() {
-            offset & (m1.len() - 1)
+        Some(if len.is_power_of_two() {
+            offset & (len - 1)
         } else {
-            offset % m1.len()
-        };
-        m1[index]
+            offset % len
+        })
     }
 }
 

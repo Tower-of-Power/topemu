@@ -49,7 +49,7 @@ use crate::debug::{
     },
 };
 
-const STORAGE: [(AddressSpace, &str, NeoGeoDebugMemory); 17] = [
+pub(super) const STORAGE: [(AddressSpace, &str, NeoGeoDebugMemory); 17] = [
     (AddressSpace(2), "Work RAM", NeoGeoDebugMemory::Work),
     (AddressSpace(3), "Z80 RAM", NeoGeoDebugMemory::SoundRam),
     (AddressSpace(4), "Palette RAM", NeoGeoDebugMemory::Palette),
@@ -425,6 +425,30 @@ impl NeoBoard for System<NeoGeo> {
 }
 
 impl NeoGeoProbeExt for NeoGeoSession {
+    fn set_neogeo_cycle_capture(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        self.debug.exec.obs.cycles = if enabled {
+            Some(alloc::boxed::Box::new(super::cycles::Cycles::new(
+                &self.system,
+            )?))
+        } else {
+            None
+        };
+        Ok(())
+    }
+
+    fn neogeo_cycle_seed(&self) -> Result<top_host_api::NeoGeoCycleSeed, DebugError> {
+        self.admit_debug()?;
+        let cycles = self
+            .debug
+            .exec
+            .obs
+            .cycles
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?;
+        Ok(cycles.seed(&self.system))
+    }
+
     fn neogeo_system_view(&self) -> Result<NeoSystemDebug, DebugError> {
         self.admit_debug()?;
         Ok(cartridge_system_view(&self.system))
@@ -490,6 +514,9 @@ impl Ym2610ProbeExt for NeoGeoSession {
         self.system
             .neogeo_debug_reset_sound()
             .map_err(write_error)?;
+        if let Some(cycles) = &mut self.debug.exec.obs.cycles {
+            cycles.clear();
+        }
         self.cold_boot_invalidated = true;
         Ok(())
     }
@@ -526,6 +553,10 @@ impl Ym2610ProbeExt for NeoGeoSession {
 }
 
 impl Probe for NeoGeoSession {
+    fn physical_evidence(&self) -> Option<&dyn top_host_api::evidence::PhysicalEvidence> {
+        Some(self)
+    }
+
     fn lspc_ext(&self) -> Option<&dyn LspcProbeExt> {
         self.admit_debug().ok()?;
         Some(self)
