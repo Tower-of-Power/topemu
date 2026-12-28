@@ -343,10 +343,23 @@ It checks the specific hang. Confirming the shell (A3) and game entry
 
 - **Exact.** One instruction at a time; the bus waits of §1.1; devices advance
   on the tick grid at every access that can observe them. The reference for
-  every comparison and for savestate parity.
-- **Play.** The block-timed engine of KG3 with device catch-up (Q4). Same
-  architectural results at the points software can observe. Offered only
-  after Q3. Until then the console has one profile.
+  every comparison, savestate parity, and Hardcore, Ranked, and Verify
+  integrity claims.
+- **Play.** **Authorized and mandatory after Q1.** On 2026-12-28 Shiki
+  (Intel N100, logical CPU 3, commit `ddefeac16`) measured headless
+  `top-bench psx` (320 × 240 progressive NTSC, R3000A I-cache, GTE, DMA2
+  Gouraud + textured semi-transparent rasterizer, 4-voice SPU + reverb) at
+  44.96–45.58 ms/field (0.37× real time, 269.0%–272.7% of the 16.715 ms
+  field budget, 31.95B host instructions/emulated second, ~943 host
+  instructions per emulated system clock; see
+  [docs/tools/top-bench.md](../../tools/top-bench.md)). The dominant hot
+  paths are per-instruction device stepping/arbitration (`Q4`), per-instruction
+  R3000A decode/bus translation (`Q2`, KG3), per-pixel software rasterizer
+  dispatch (`V12`, KG2), and unconditional 24-voice SPU + 39-tap reverb
+  stepping (`Q4`). Play (`Q2` + `Q4` + `Q3`) is governed by
+  [docs/process/FAST-PATHS.md](../../process/FAST-PATHS.md) and offered only
+  after passing its parity run against Exact (`Q3`). Until then the console
+  has one profile.
 
 ## 7. Risks
 
@@ -358,10 +371,12 @@ It checks the specific hang. Confirming the shell (A3) and game entry
    documented part (U-4540, U-4541), and titles are sensitive to them. The
    reference emulator's model is adopted as the contract, which makes its
    choice (D2) matter.
-3. **Interpreter speed.** A 33.87 MHz pipelined CPU with an instruction cache
-   and bus waits modelled per instruction is heavy. If Exact misses full
-   speed on the owner's efficiency target, Play (KG3) becomes mandatory
-   rather than optional.
+3. **Interpreter speed.** Confirmed by Q1 (2026-12-28, Shiki Intel N100 CPU 3,
+   commit `ddefeac16`): Exact ran at 44.96–45.58 ms/field (0.37× real time,
+   31.95B host instructions/emulated second) headlessly on `top-bench psx`.
+   Play (`Q2` block-timed engine under KG3 + `Q4` device catch-up + `Q3`
+   Exact parity) is therefore mandatory rather than optional (see §6 and
+   [docs/tools/top-bench.md](../../tools/top-bench.md)).
 4. **A high bar.** Current emulators of this console are very good; a result
    below them is visible to every user.
 5. **Code written without a compiler** in this run: the skeleton will need a
