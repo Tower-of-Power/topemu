@@ -5,7 +5,7 @@ use top_core::{CD_BIOS_LEN, CdBios, CdBiosStatus, CdModel, CdRegion, S32xCdFirmw
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, AudioSink, CoreSession, DebugError, Effect,
     EffectSink, ExecutionPhase, FrameOutputs, PcmBatch, Rule, RuleAction, RuleSelector, RunControl,
-    RunOutcome, SourceId, StopDetail, Time, TraceConfig, VideoOut,
+    RunOutcome, SourceId, StepUnit, StopDetail, StopReason, Time, TraceConfig, VideoOut,
 };
 use top_session::{
     Format, M68K, M68K_SPACE, MdSettings, S32xFirmware, SH_MASTER, SH_MASTER_SPACE, SH_SLAVE,
@@ -14,6 +14,8 @@ use top_session::{
 
 #[path = "support/mars_cartridge.rs"]
 mod fixture;
+#[path = "support/mars_stops.rs"]
+mod stops;
 
 struct Discard;
 impl AudioSink for Discard {
@@ -213,8 +215,6 @@ fn check_access(
 }
 
 fn check_cartridge_cpus(probe: &mut dyn top_host_api::Probe) {
-    use top_host_api::StepUnit;
-
     let cpus = probe
         .cpus()
         .iter()
@@ -247,21 +247,18 @@ fn check_cartridge_cpus(probe: &mut dyn top_host_api::Probe) {
         assert_eq!(bytes, line.bytes);
     }
     assert_eq!(probe.trace_cpu_choices().len(), 2);
-    for source in [M68K, Z80] {
+    assert_eq!(probe.ram_write_watch(M68K), Some((0..=0xff_ffff, 3)));
+    assert_eq!(probe.ram_write_watch(Z80), Some((0..=0xffff, 1)));
+    for source in [SourceId(0), SourceId(5), top_session::SUB_68K] {
         assert_eq!(probe.ram_write_watch(source), None);
         assert_eq!(
             probe.step(StepUnit::Instruction { master: source }),
             Err(DebugError::Unsupported)
         );
         assert_eq!(
-            probe.set_rule(Rule {
-                source,
-                selector: RuleSelector::Instruction { pc: 0 }
-            }),
+            probe.set_rule(pc_rule(source, 0)),
             Err(DebugError::Unsupported)
         );
-    }
-    for source in [SourceId(0), SourceId(5), top_session::SUB_68K] {
         assert_eq!(probe.registers(source), Err(DebugError::Unsupported));
         assert_eq!(probe.location(source), Err(DebugError::Unsupported));
         assert_eq!(probe.listing(source, 0, 1), Err(DebugError::Unsupported));
@@ -360,42 +357,20 @@ fn check_cartridge_replay<const PEER: bool>(
     assert!(session.digests().is_some());
 }
 
-fn inspection_firmware() -> S32xFirmware {
-    let mut bios = fixture::firmware();
-    // Distinct MOV #imm,R0 instructions, then ADD #1,R0 and loop on the ADD.
-    for (rom, value) in [(&mut bios.master[..], 0x11), (&mut bios.slave[..], 0x22)] {
-        rom[8..16].copy_from_slice(&[0xe0, value, 0x70, 1, 0xaf, 0xfd, 0, 9]);
-    }
-    bios
-}
-
 #[test]
 fn cartridge_four_cpu_inspection_preserves_serial_and_peer_replay() {
     // Stay in work RAM across ADEN, release both SH-2s and spin. Leave the
     // display mode alone so both profiles have a complete field to compare.
     let cart =
         fixture::cartridge_with_writer(&[0x33fc, 1, 0xa1, 0x5100, 0x33fc, 3, 0xa1, 0x5100, 0x60fe]);
-    let mut strict = MdSettings::default();
-    strict.select("md_strict_video", "on").unwrap();
-    let serial = || {
-        strict
-            .load_s32x(
-                &cart,
-                Format::Raw,
-                Box::default(),
-                inspection_firmware(),
-                NonZeroU64::MIN,
-                None,
-            )
-            .unwrap()
-    };
+    let serial = || stops::serial(&cart, stops::firmware());
     let peer = || {
         MdSettings::default()
             .load_s32x_profile::<true>(
                 &cart,
                 Format::Raw,
                 Box::default(),
-                inspection_firmware(),
+                stops::firmware(),
                 NonZeroU64::MIN,
                 None,
             )
@@ -580,4 +555,224 @@ fn x32cd_mode1_probe_reads_named_storage_without_changing_the_cut() {
     assert_eq!(session.cut(), cut);
     assert_eq!(session.digests(), Some(digests));
     assert_eq!(session.x32cd_state_hash().unwrap(), hash);
+}
+
+fn pc_rule(source: SourceId, pc: u32) -> Rule {
+    Rule {
+        source,
+        selector: RuleSelector::Instruction { pc },
+    }
+}
+
+fn access_rule(
+    source: SourceId,
+    space: AddressSpace,
+    kind: AccessKind,
+    address: u64,
+    lanes: u8,
+    value: Option<u64>,
+) -> Rule {
+    Rule {
+        source,
+        selector: RuleSelector::Access {
+            space: AccessSpace::Architectural(space),
+            addresses: address..=address,
+            kind,
+            lanes,
+            phase: AccessPhase::Post,
+            value,
+            status: None,
+            action: RuleAction::Stop,
+        },
+    }
+}
+
+fn next_stop(session: &mut dyn CoreSession) -> StopReason {
+    let RunOutcome::Stopped(reason) = run(session) else {
+        panic!("no stop in the current field");
+    };
+    assert!(reason.device_errors.is_empty(), "{reason:?}");
+    assert!(!reason.stops.is_empty(), "{reason:?}");
+    reason
+}
+
+fn check_md_watches(session: &mut dyn CoreSession) -> Time {
+    let probe = session.probe().unwrap();
+    // Reject invalid replacements without losing the live breakpoint.
+    let pc = probe.set_rule(pc_rule(M68K, 0xff_0000)).unwrap();
+    for invalid in [
+        pc_rule(M68K, 0x100_0000),
+        pc_rule(Z80, 0x1_0000),
+        access_rule(Z80, Z80_SPACE, AccessKind::Write, 0x1001, 2, None),
+    ] {
+        assert_eq!(
+            probe.replace_rule(pc, invalid),
+            Err(DebugError::InvalidTarget)
+        );
+    }
+    let step = probe.step(StepUnit::Instruction { master: Z80 }).unwrap();
+    let first = next_stop(session);
+    assert_eq!(first.stops[0].rule_id, pc);
+    assert!(first.step_pending);
+    let probe = session.probe().unwrap();
+    let watch = |kind, lanes| access_rule(M68K, M68K_SPACE, kind, 0xff_0101, lanes, Some(0x5a67));
+    let write = probe.replace_rule(pc, watch(AccessKind::Write, 1)).unwrap();
+    let wrong = probe.set_rule(watch(AccessKind::Write, 2)).unwrap();
+    let read = probe.set_rule(watch(AccessKind::Read, 1)).unwrap();
+    for (id, kind) in [(write, AccessKind::Write), (read, AccessKind::Read)] {
+        let reason = next_stop(session);
+        assert!(reason.step_pending);
+        assert_eq!(reason.stops.len(), 1);
+        let hit = &reason.stops[0];
+        assert_eq!((hit.source, hit.rule_id), (M68K, id));
+        assert_eq!(reason.cut.edge, hit.at.edge + 1);
+        assert!(!hit.pending);
+        assert_eq!(
+            hit.detail,
+            StopDetail::Access {
+                space: AccessSpace::Architectural(M68K_SPACE),
+                address: 0xff_0100,
+                lanes: 3,
+                kind,
+                phase: AccessPhase::Post,
+                value: Some(0x5a67),
+                status: Some(0),
+            }
+        );
+    }
+    let reason = next_stop(session);
+    assert_eq!(
+        (reason.stops[0].source, reason.stops[0].rule_id),
+        (Z80, step)
+    );
+    assert!(!reason.step_pending);
+    let probe = session.probe().unwrap();
+    for id in [write, wrong, read] {
+        probe.clear_rule(id).unwrap();
+    }
+    let store = probe
+        .set_rule(access_rule(
+            Z80,
+            Z80_SPACE,
+            AccessKind::Write,
+            0x1001,
+            1,
+            Some(0x5a),
+        ))
+        .unwrap();
+    let reason = next_stop(session);
+    let hit = &reason.stops[0];
+    assert_eq!((hit.source, hit.rule_id), (Z80, store));
+    assert_eq!(reason.cut.edge, hit.at.edge + 1);
+    assert!(!hit.pending);
+    assert!(matches!(
+        hit.detail,
+        StopDetail::Access {
+            address: 0x1001,
+            lanes: 1,
+            status: Some(0),
+            value: Some(0x5a),
+            ..
+        }
+    ));
+    let probe = session.probe().unwrap();
+    let mut stored = [0];
+    probe.peek(Z80_SPACE, 0x1001, &mut stored).unwrap();
+    assert_eq!(stored, [0x5a]);
+    probe.clear_rule(store).unwrap();
+
+    first.field_target
+}
+
+fn check_md_stops<const PEER: bool>(mut session: Cartridge<PEER>, mut play: Cartridge<PEER>) {
+    let target = check_md_watches(&mut session);
+    for master in [M68K, SH_MASTER, SH_SLAVE, Z80] {
+        let unit = StepUnit::Instruction { master };
+        let id = session.probe().unwrap().step(unit).unwrap();
+        let reason = next_stop(&mut session);
+        assert_eq!(reason.field_target, target);
+        assert_eq!(reason.stops.len(), 1);
+        assert_eq!(
+            (reason.stops[0].source, reason.stops[0].rule_id),
+            (master, id)
+        );
+        assert_eq!(reason.stops[0].detail, StopDetail::Step(unit));
+        assert!(!reason.step_pending && !reason.field_finalized);
+    }
+    assert!(!session.probe().unwrap().armed());
+    for _ in 0..2 {
+        assert_eq!(run(&mut session), RunOutcome::FrameDone);
+        assert_eq!(run(&mut play), RunOutcome::FrameDone);
+        assert_eq!(session.cut(), play.cut());
+        assert_eq!(session.state_hash().unwrap(), play.state_hash().unwrap());
+        assert!(session.digests().is_some());
+        assert_eq!(session.digests(), play.digests());
+        assert_eq!(
+            session.picture().unwrap().pixels,
+            play.picture().unwrap().pixels
+        );
+    }
+}
+
+#[test]
+fn cartridge_md_watches_and_four_cpu_steps_preserve_serial_and_peer_fields() {
+    let cart = stops::cartridge();
+    let serial = || stops::serial(&cart, stops::firmware());
+    let peer = || {
+        MdSettings::default()
+            .load_s32x_profile::<true>(
+                &cart,
+                Format::Raw,
+                Box::default(),
+                stops::firmware(),
+                NonZeroU64::MIN,
+                None,
+            )
+            .unwrap()
+    };
+    check_md_stops(serial(), serial());
+    check_md_stops(peer(), peer());
+}
+
+#[test]
+fn cartridge_pending_resume_waives_only_the_reported_rule() {
+    let mut session = stops::serial(&stops::cartridge(), stops::firmware());
+    let rule = pc_rule(SH_MASTER, 10);
+    let id = session.probe().unwrap().set_rule(rule.clone()).unwrap();
+    let first = next_stop(&mut session);
+    assert!(first.stops[0].pending);
+    let hash = session.state_hash().unwrap();
+    let second = session.probe().unwrap().set_rule(rule).unwrap();
+    let added = next_stop(&mut session);
+    assert_eq!(added.cut, first.cut);
+    assert_eq!(session.state_hash().unwrap(), hash);
+    assert_eq!(added.stops.len(), 1);
+    assert_eq!(added.stops[0].rule_id, second);
+    let later = next_stop(&mut session);
+    assert!(later.cut.edge > first.cut.edge);
+    assert_eq!(
+        later
+            .stops
+            .iter()
+            .map(|hit| hit.rule_id)
+            .collect::<Vec<_>>(),
+        [id, second]
+    );
+}
+
+#[test]
+fn cartridge_z80_in_reset_neither_executes_nor_completes_a_step() {
+    let mut session = stops::serial(
+        &fixture::cartridge_with_writer(&[0x60fe]),
+        fixture::firmware(),
+    );
+    let probe = session.probe().unwrap();
+    let step = probe.step(StepUnit::Instruction { master: Z80 }).unwrap();
+    let pc = probe.set_rule(pc_rule(Z80, 0)).unwrap();
+    assert_eq!(run(&mut session), RunOutcome::FrameDone);
+    let probe = session.probe().unwrap();
+    probe.clear_rule(pc).unwrap();
+    assert!(probe.armed());
+    probe.clear_rule(step).unwrap();
+    assert!(!probe.armed());
 }

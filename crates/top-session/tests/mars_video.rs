@@ -596,8 +596,8 @@ fn paced_firmware(delay: u32) -> top_session::S32xFirmware {
     firmware
 }
 
-/// ADR-0013: a CPU stop can land on the exact end of a field. The stop is
-/// reported first, and the next run finalizes that field once.
+/// ADR-0013 requires a CPU stop at the field end to publish that field
+/// exactly once. Continuing starts the next field.
 ///
 /// A field is 384,017 SH clocks and one tick, so its end moves by one tick
 /// against the SH clock on every field. A stop's cut is one tick after a clock
@@ -662,7 +662,8 @@ fn a_cpu_stop_on_the_field_end_finalizes_the_field_once() {
                 continue 'fields; // The clocks do not meet in this field.
             };
             assert_eq!(stop.stops[0].rule_id, id);
-            assert!(!stop.field_finalized && !stop.step_pending);
+            assert!(!stop.step_pending);
+            assert_eq!(stop.field_finalized, stop.cut == stop.field_target);
             assert_eq!(stop.field_target.edge, target);
             if stop.cut == stop.field_target {
                 tie = Some((session, fields, delay));
@@ -672,25 +673,29 @@ fn a_cpu_stop_on_the_field_end_finalizes_the_field_once() {
         panic!("a thousand steps did not cross the last hundred SH clocks");
     }
     let (mut session, fields, delay) = tie.expect("no SH-2 stop met a field end");
-    assert_eq!(session.digests(), None, "the stop left the field open");
-
     let mut reference = load(delay);
     for _ in 0..=fields {
         assert_eq!(run_field(&mut reference), RunOutcome::FrameDone);
     }
-    assert_eq!(session.cut(), reference.cut());
-    // The next run ends the field without moving, and the one after it is a
-    // whole field again.
-    for _ in 0..2 {
-        assert_eq!(run_field(&mut session), RunOutcome::FrameDone);
+    // Compare the tied field immediately, then advance both sessions once.
+    let tied = session.cut().edge;
+    for offset in [0, FIELD] {
+        if offset != 0 {
+            assert_eq!(run_field(&mut session), RunOutcome::FrameDone);
+            assert_eq!(run_field(&mut reference), RunOutcome::FrameDone);
+        }
+        assert_eq!(session.cut().edge, tied + offset);
         assert_eq!(session.cut(), reference.cut());
+        assert_eq!(
+            session.picture().unwrap().field.unwrap().index,
+            reference.picture().unwrap().field.unwrap().index
+        );
         assert!(reference.digests().is_some());
         assert_eq!(session.digests(), reference.digests());
         assert_eq!(
             session.state_hash().unwrap(),
             reference.state_hash().unwrap()
         );
-        assert_eq!(run_field(&mut reference), RunOutcome::FrameDone);
     }
 }
 
