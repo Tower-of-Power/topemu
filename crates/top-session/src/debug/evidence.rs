@@ -291,11 +291,25 @@ impl Source<'_> {
             ProbeEvent::InsnEnd { at, .. } => self.shadow.end = Some(Time { domain, edge: at }),
             ProbeEvent::Accept {
                 at,
-                kind: InputKind::Reset | InputKind::Halted,
+                kind: InputKind::Reset,
                 ..
             } => {
                 self.complete_through(Time { domain, edge: at });
                 self.invalidate();
+            }
+            ProbeEvent::Accept {
+                kind: InputKind::Halted,
+                ..
+            } => {
+                // Z80 HALT announces both InsnEnd and Halted at the next
+                // edge during an earlier sample. Keep the pair private until
+                // that edge is retained. A fault halt has no such retirement.
+                self.shadow.ir = None;
+                self.shadow.irc = None;
+                self.shadow.z80 = None;
+                if self.shadow.end.is_none() {
+                    self.shadow.open = None;
+                }
             }
             _ => {}
         }

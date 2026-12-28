@@ -599,3 +599,52 @@ fn a_mismatched_sequence_cannot_consume_a_same_address_read() {
         }
     )));
 }
+
+#[test]
+fn z80_halt_keeps_its_announced_end_private_until_retained() {
+    let mut log = stage(8);
+    let mut s = log.source(A).unwrap();
+    start(&mut s, 4, 0);
+    program_byte(&mut s, 8, 0, 0, CycleKind::Fetch, byte(LEFT, 0, 0x76));
+    // The sample at 10 announces both events for 12 (period = 2).
+    end(&mut s, 12);
+    s.probe(
+        DomainId::Md,
+        &ProbeEvent::Accept {
+            master: 0,
+            kind: InputKind::Halted,
+            at: 12,
+        },
+    );
+    for cut in [11, 12] {
+        log.source(A).unwrap().finish(Time::md(cut));
+        assert_eq!(log.boundaries().len(), 1);
+        assert_eq!(log.source(A).unwrap().shadow.last.unwrap().at, Time::md(8));
+    }
+
+    let cut = log.mark();
+    log.source(A).unwrap().finish(Time::md(13));
+    let expected = log.boundaries().to_vec();
+    let [
+        Boundary::Start { key: start, .. },
+        Boundary::End {
+            key,
+            start: Some(origin),
+            bytes: Some(1),
+        },
+    ] = expected.as_slice()
+    else {
+        panic!()
+    };
+    assert_eq!(start, origin);
+    assert_eq!(key.at, Time::md(12));
+    assert_eq!(key.ordinal, 0);
+
+    log.rewind(&cut);
+    assert_eq!(log.boundaries().len(), 1);
+    let mut s = log.source(A).unwrap();
+    s.finish(Time::md(13));
+    s.finish(Time::md(14));
+    assert_eq!(log.boundaries(), expected);
+    assert_eq!(log.view().unwrap().dropped, 0);
+}
