@@ -517,6 +517,19 @@ fn lua_bootstrap_mirrored_ram_keyboard_and_svg_work_over_mcp() {
     );
     call(&mut s, "input.key", json!({"key":"1","pressed":true})).unwrap();
     call(&mut s, "input.key", json!({"key":"ENTER","hold_frames":1})).unwrap();
+    // Exhaust the 3 synthetic unsupported-save attempts, then save at frame 1,
+    // advance 5 frames to frame 6, and verify state.load restores frame 1 cleanly.
+    for _ in 0..3 {
+        assert!(call(&mut s, "state.save", json!({"slot":"home"})).is_err());
+    }
+    let saved = call(&mut s, "state.save", json!({"slot":"home"})).unwrap();
+    assert_eq!(saved["frame"], 1);
+    call(&mut s, "run.step_frames", json!({"frames":5})).unwrap();
+    assert_eq!(call(&mut s, "run.status", json!({})).unwrap()["frame"], 6);
+    let loaded = call(&mut s, "state.load", json!({"slot":"home"})).unwrap();
+    assert_eq!(loaded["frame"], 1);
+    call(&mut s, "run.step_frames", json!({"frames":1})).unwrap();
+    assert_eq!(call(&mut s, "run.status", json!({})).unwrap()["frame"], 2);
 
     let mut svg = launch("svg");
     svg["name"] = "vfd".into();

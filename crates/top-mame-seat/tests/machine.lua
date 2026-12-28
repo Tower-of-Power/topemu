@@ -2,7 +2,7 @@
 -- SPDX-License-Identifier: MPL-2.0
 -- A minimal synthetic machine. The host launches this script in the private
 -- plugin directory and the real boot.lua owns both ends of each callback.
-local reset, audio, frame_done
+local reset, presave, postload, periodic, audio, frame_done
 emu = {
     app_name = function() return "mame" end,
     app_version = function() return "0.289" end,
@@ -11,8 +11,19 @@ emu = {
         reset = fn
         return {is_active = true}
     end,
+    add_machine_pre_save_notifier = function(fn)
+        presave = fn
+        return {is_active = true}
+    end,
+    add_machine_post_load_notifier = function(fn)
+        postload = fn
+        return {is_active = true}
+    end,
+    register_periodic = function(fn) periodic = fn end,
     register_frame_done = function(fn) frame_done = fn end,
     register_sound_update = function(fn) audio = fn end,
+    pause = function() manager.machine.paused = true end,
+    unpause = function() manager.machine.paused = false end,
     print_error = function(reason) error(reason) end
 }
 
@@ -92,7 +103,8 @@ local function new_machine(recreated)
     local key1 = port(4, "KEYBOARD", "keyboard")
     local key2 = port(8, "KEYBOARD", "keyboard")
     local machine = {
-        system = {name = mode}, samplerate = 48000, vector_devices = {},
+        system = {name = mode, supports_save = true},
+        samplerate = 48000, vector_devices = {}, paused = false,
         sounds = {[":mono"] = {device = {tag = ":mono"}, speaker = true, inputs = 1}},
         devices = {[":cpu"] = cpu()},
         ioport = {
@@ -138,16 +150,49 @@ local function new_machine(recreated)
     function machine:hard_reset() self.hard = true end
     function machine:exit() self.ended = true end
     local attempts = 0
-    function machine:buffer_save()
-        attempts = attempts + 1
-        if attempts == 1 then return nil end
-        if attempts == 2 then return false end
-        if attempts == 3 then error("unsupported") end
-        return string.pack("<I4", self.index)
+    function machine:save(slot)
+        self.paused = false
+        self.pending_save = slot
     end
-    function machine:buffer_load(bytes)
-        self:set_index(string.unpack("<I4", bytes))
-        return true
+    function machine:load(slot)
+        self.paused = false
+        self.pending_load = slot
+    end
+    function machine:handle_saveload()
+        if self.pending_save then
+            local slot = self.pending_save
+            self.pending_save = nil
+            attempts = attempts + 1
+            presave()
+            local path = "sta/" .. self.system.name .. "/" .. slot .. ".sta"
+            if attempts == 1 then
+                -- Simulate empty file refusal
+                local f = assert(io.open(path, "wb"))
+                f:close()
+            elseif attempts == 2 then
+                -- Simulate missing file refusal
+            elseif attempts == 3 then
+                -- Simulate missing file refusal on third try too
+            else
+                local f = assert(io.open(path, "wb"))
+                assert(f:write(string.pack("<I4", self.index)))
+                assert(f:close())
+            end
+            return true
+        elseif self.pending_load then
+            local slot = self.pending_load
+            self.pending_load = nil
+            local path = "sta/" .. self.system.name .. "/" .. slot .. ".sta"
+            local f = io.open(path, "rb")
+            local bytes = f and f:read("a")
+            if f then f:close() end
+            if bytes and #bytes == 4 then
+                self:set_index(string.unpack("<I4", bytes))
+                postload()
+                return true
+            end
+        end
+        return false
     end
     machine:set_index(0)
     return machine
@@ -162,6 +207,14 @@ for i = 1, 960 do channel[i] = i == 1 and -0.5 or 0 end
 while true do
     local machine = manager.machine
     frame_done()
+    if machine.ended then break end
+    while machine:handle_saveload() do
+        while machine.paused and not machine.ended do
+            periodic()
+            if machine.pending_save or machine.pending_load then break end
+        end
+        if machine.ended then break end
+    end
     if machine.ended then break end
     if machine.hard then
         print("Old machine stopping")

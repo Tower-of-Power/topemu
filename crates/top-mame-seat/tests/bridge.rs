@@ -569,9 +569,31 @@ fn packaged_bootstrap_drives_a_synthetic_lua_machine() {
     assert_eq!(out.run(&mut session, RUN), RunOutcome::FrameDone);
     assert_eq!(out.pictures[1], [1, 0, 0, 0, 1, 0, 0, 0]);
     assert_eq!(session.speaker_blocks()[0].first, 0);
+    // Save at frame 1, advance 5 frames to frame 6, load back to frame 1,
+    // immediately save & load again while paused, then advance cleanly to frame 2.
+    let mut later = Image::default();
+    let saved_stamp = session.stamp();
+    session.save_state(SAME, &mut later).unwrap();
+    for _ in 0..5 {
+        assert_eq!(out.run(&mut session, RUN), RunOutcome::FrameDone);
+    }
+    assert_eq!(session.cut().edge, 6);
+    session
+        .load_state(SAME, StateSource::Bytes(&later.0))
+        .unwrap();
+    assert_eq!(session.cut().edge, 1);
+    assert_eq!(session.stamp(), saved_stamp);
+    let mut nested = Image::default();
+    session.save_state(SAME, &mut nested).unwrap();
+    session
+        .load_state(SAME, StateSource::Bytes(&nested.0))
+        .unwrap();
+    assert_eq!(session.stamp(), saved_stamp);
+    assert_eq!(out.run(&mut session, RUN), RunOutcome::FrameDone);
+    assert_eq!(session.cut().edge, 2);
     let mut fresh = session.hard_reset().unwrap();
     assert_eq!(out.run(&mut fresh, RUN), RunOutcome::FrameDone);
-    assert_eq!(out.pictures[2], [0, 0, 0, 0, 1, 0, 0, 0]);
+    assert_eq!(out.pictures.last().unwrap(), &[0, 0, 0, 0, 1, 0, 0, 0]);
 }
 
 #[test]

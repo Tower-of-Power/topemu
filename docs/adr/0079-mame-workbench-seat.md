@@ -92,10 +92,14 @@ claim follows from agreement between two emulators.
    share only when every byte in the requested range maps unambiguously to
    that single RAM share without overlapping any non-RAM handler. Reject
    masked, degenerate or ambiguous entries. No console or expressions.
-   Same-instance buffer save/load is experimental. Bind opaque bytes to the
-   instance and reset epoch, restore the cut and controls, and check guest time
-   and frame. A failed foreign load can lose the session. No portable state,
-   managed tokens, bench checkpoint or state-preservation guarantee.
+   Same-instance state save/load is experimental. The bootstrap uses MAME's
+   scheduled `save`/`load` in the child's private `sta/` tree with
+   `pre_save`/`post_load` notifiers and pause-parking so MAME's scheduler
+   time and screen frame counter synchronize cleanly outside frame callbacks.
+   Bind opaque bytes to the instance and reset epoch, restore the cut and
+   controls, and check guest time and frame. A failed foreign load can lose
+   the session. No portable state, managed tokens, bench checkpoint or
+   state-preservation guarantee.
 6. **Integrity and evidence.** Every reference and derivative is permanently
    non-canonical, even alone. Refuse Hardcore, Ranked and Verify at launch
    and dispatch. Include a machine-altering entry in the ordinary integrity
