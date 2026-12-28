@@ -61,8 +61,8 @@ pub use top_saturn::profile::{BOOT_ROMS, BootRom, FirmwareError, FirmwareGroup, 
 pub use top_smpc::Area;
 pub use top_smpc::rtc::{Battery, Start};
 
-/// Epoch 13 clocks Abort File completion and reports invalid CD positions.
-pub const BEHAVIOUR_EPOCH: u16 = 13;
+/// Epoch 14 latches CD reset factors and clocks selector reset.
+pub const BEHAVIOUR_EPOCH: u16 = 14;
 
 mod audio;
 

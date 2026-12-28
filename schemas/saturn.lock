@@ -39,3 +39,5 @@
 53414344 3 02859c1989915e5a
 # SACD saves the file worker through EFLS and its remaining recovery time.
 53414344 4 5c8f4a4d5c75081e
+# SACD saves the selector reset deadline, selected groups and sector lengths.
+53414344 5 9929bf46229d75d7

@@ -1053,7 +1053,8 @@ fn the_master_can_poll_cmok_and_read_hardware_information_across_a_save() {
     });
     let mut live = machine(&image);
     until(&mut live, |m| m.cd().state().command_waits);
-    assert_eq!(live.cd().state().hirq, 0);
+    // Clearing CMOK leaves the other reset factors, including ESEL, set.
+    assert_eq!(live.cd().state().hirq, 0x0BE0);
     let mut restored = machine(&image);
     restored.load(&live.save()).unwrap();
     for m in [&mut live, &mut restored] {
