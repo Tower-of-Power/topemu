@@ -285,9 +285,7 @@ impl<const CD: bool> Observer for Breakpoints<CD> {
                 kind,
                 ..
             } if !self.rules.is_empty() => {
-                if !matches!(master, 3 | 4) {
-                    cd::watch_access(&self.rules, master, addr, size, kind, data, None)
-                } else {
+                if matches!(master, 3 | 4) {
                     let Some(access) = Self::source(master)
                         .and_then(|source| Access::new(source, addr, size, kind, data))
                     else {
@@ -301,6 +299,8 @@ impl<const CD: bool> Observer for Breakpoints<CD> {
                             reason: access.detail(),
                         })
                         .collect()
+                } else {
+                    cd::watch_access(&self.rules, master, addr, size, kind, data, None)
                 }
             }
             _ => return Flow::Continue,
