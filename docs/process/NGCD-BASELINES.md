@@ -37,7 +37,9 @@ It runs, in order, `cargo test -p top-core --lib ngcd::`,
 directory. The focused form for a change that stays inside the NGCD module is
 `cargo test -p top-core --lib ngcd::tests::baseline_tests`.
 
-`baseline_tests.rs` runs four synthetic fixtures. Every digest is `xxh64`:
+`baseline_tests.rs` runs three synthetic fixtures and checks that changing
+the table or subscribing to bus events preserves the results. Every digest
+is `xxh64`:
 
 - `baseline_mode1_volume_boot_and_uploads`: the authored Mode 1 volume, the
   guest IPL, every RAM-bank upload, the sound-bus release and entry to the
@@ -49,6 +51,8 @@ directory. The focused form for a change that stays inside the NGCD module is
   a Z80 guest (32 output pairs, Exact table).
 - `baseline_table_kinds_agree_on_state_and_output`: Fast, Exact and Audit
   must agree on the File, picture, PCM and RAM digests.
+- `baseline_bus_telemetry_observes_and_perturbs_nothing`: the video fixture
+  must produce the same five digests with bus telemetry enabled and disabled.
 
 Each fixture records five values. The three `file` pins live together in
 `baseline_file_digests`, apart from the behaviour digests:
@@ -61,9 +65,11 @@ Each fixture records five values. The three `file` pins live together in
 | `pcm` | The 48 kHz stereo frames published during the run |
 | `ram` | The five RAM banks |
 
-Behaviour epoch 12 (replicated palette byte writes, #269) moved every File
-digest. `baseline_file_digests` and `ngcd_file_digest` are ignored and hold the
-epoch 11 values until a run refills them.
+The File pins in `baseline_file_digests` and `ngcd_file_digest` cover NGCD
+behaviour epoch 13. Epoch 12 introduced replicated palette byte writes
+(#269). Epoch 13 saves the timer-stop latch in the shared LSPC v2 chunk
+(#975). The trace, video, PCM and RAM pins stayed the same across the
+File refresh (#1263).
 
 The `file` digest also moves with any savestate identity bump (chunk version,
 schema digest, behaviour epoch). When it moves alone, check that `trace`,
@@ -98,7 +104,8 @@ TOP_NGCD_DISC_DIR=/path/to/discs \
 
 Use real files, not symlinks: the cue loader refuses a symlink that leaves the
 cue directory. It prints `OK`, `DIFF` or `SKIP` per row and exits non-zero on a `DIFF`. A
-`SKIP` means the image was not present. Add `--print` to emit fresh rows for
+`SKIP` means an input was absent or the row has no captured baseline.
+Add `--print` to emit fresh rows for
 `docs/process/ngcd-private-matrix.tsv`. Each row pins the SHA-1 of the whole
 `top-run` stdout (every field's video and audio digest) and its last line.
 The full run takes about six minutes.

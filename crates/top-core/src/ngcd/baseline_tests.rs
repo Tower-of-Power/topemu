@@ -152,14 +152,13 @@ fn sound_run() -> Baseline {
 /// The File digests of the three pinned fixtures. They move with the savestate
 /// identity, so they are pinned apart from the behaviour digests below.
 #[test]
-#[ignore = "fill golden: File digest moves with NGCD behaviour epoch 12"]
 fn baseline_file_digests() {
     assert_eq!(
         [volume_run(), video_run(), sound_run()].map(|run| run.file),
         [
-            0xd4d9_16d6_6a8f_0476,
-            0x754e_dd43_aa92_2df1,
-            0x1fae_3697_7108_5fb6,
+            0xe4d7_69ea_08be_5cef,
+            0x9837_6a27_a6cc_75e7,
+            0x7e8e_7d54_ba27_56a4,
         ]
     );
 }
