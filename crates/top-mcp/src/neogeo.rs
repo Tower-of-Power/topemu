@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Passive AES/MVS inspection. Each live input is read at one admitted cut.
 
-use std::io::Read;
+use std::{
+    fs,
+    io::{self, Read},
+    path::Path,
+};
 
 use serde_json::{Map, Value, json};
 use top_host_api::{NeoDipClass, NeoProtectionValue, NeoSystemDebug, Probe};
@@ -10,7 +14,7 @@ use top_probe::neogeo_driver::{ALGORITHM_REVISION, Classification, Fingerprint, 
 use crate::{
     Result, Server, ToolError,
     args::Args,
-    inspect::{hex, write_file},
+    inspect::hex,
     server::{Output, Session},
 };
 
@@ -202,7 +206,7 @@ fn parse_manifest(value: &Value) -> Option<(Fingerprint, Value)> {
 
 fn read_manifest(path: &str) -> Result<(Fingerprint, Value)> {
     let mut bytes = Vec::new();
-    std::fs::File::open(path)?
+    fs::File::open(path)?
         .take(MAX_MANIFEST_BYTES + 1)
         .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_MANIFEST_BYTES {
@@ -217,6 +221,37 @@ fn read_manifest(path: &str) -> Result<(Fingerprint, Value)> {
                 "Invalid or incompatible M1 fingerprint manifest: {path}"
             ))
         })
+}
+
+// Publish only a complete baseline, even when replacing an input manifest.
+fn write_manifest(path: &Path, manifest: &Value) -> io::Result<()> {
+    let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    for attempt in 0..128 {
+        let mut sibling = name.to_os_string();
+        sibling.push(format!(".{}.{attempt}.tmp", std::process::id()));
+        let temp = path.with_file_name(sibling);
+        let mut file = match options.open(&temp) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            result => result?,
+        };
+        let written = serde_json::to_writer(&mut file, manifest)
+            .map_err(io::Error::from)
+            .and_then(|()| file.sync_all());
+        drop(file);
+        let result = written.and_then(|()| fs::rename(&temp, path));
+        if result.is_err() {
+            let _ = fs::remove_file(temp);
+        }
+        return result;
+    }
+    Err(io::ErrorKind::AlreadyExists.into())
 }
 
 fn comparison(driver: &Fingerprint, reference: &Fingerprint, mut row: Value) -> Value {
@@ -260,7 +295,8 @@ pub(crate) fn driver_fingerprint(server: &mut Server, args: &Args) -> Result<Out
     if let Some(path) = args.text("path") {
         let mut manifest = driver_summary(args.int("offset").unwrap_or(0), &driver);
         manifest["window_sha256"] = Value::String(hex(driver.windows().as_flattened()));
-        write_file(path, manifest.to_string().as_bytes())?;
+        write_manifest(Path::new(path), &manifest)
+            .map_err(|error| ToolError(format!("Could not write {path}: {error}")))?;
         summary["path"] = json!(path);
     }
     summary["comparisons"] = Value::Array(rows);

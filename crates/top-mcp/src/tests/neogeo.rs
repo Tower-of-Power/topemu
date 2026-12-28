@@ -964,6 +964,32 @@ fn mcp_driver_refuses_empty_m1_empty_slot_and_unrelated_sessions() {
 }
 
 #[test]
+fn mcp_driver_replaces_a_manifest_without_truncating_an_open_baseline() {
+    let mut server = open_cart(mvs_with_m1((1..=64).collect()));
+    let scratch = super::native::Scratch::new("driver-replace");
+    let path = scratch.0.join("baseline.json");
+    let original = call(&mut server, DRIVER_TOOL, json!({"path":path})).unwrap();
+    let reader = std::fs::File::open(&path).unwrap();
+    let updated = call(
+        &mut server,
+        DRIVER_TOOL,
+        json!({"path":path, "manifests":[path], "length":48}),
+    )
+    .unwrap();
+    let prior: Value = serde_json::from_reader(reader).unwrap();
+    assert_eq!(prior["sha256"], original["sha256"]);
+    assert_eq!(updated["comparisons"][0]["sha256"], original["sha256"]);
+    assert_ne!(updated["sha256"], original["sha256"]);
+    let current = call(&mut server, DRIVER_TOOL, json!({"manifests":[path]})).unwrap();
+    assert_eq!(current["comparisons"][0]["sha256"], updated["sha256"]);
+    let directory = scratch.0.join("directory");
+    std::fs::create_dir(&directory).unwrap();
+    assert!(call(&mut server, DRIVER_TOOL, json!({"path":directory})).is_err());
+    assert!(directory.is_dir());
+    assert_eq!(std::fs::read_dir(&scratch.0).unwrap().count(), 2);
+}
+
+#[test]
 fn mcp_driver_rejects_bad_manifests_and_inaccessible_references() {
     let mut server = Server::new(Box::new(NeoOpener));
     open_neo_session(&mut server, "claimed", "verified");

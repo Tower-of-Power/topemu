@@ -344,7 +344,9 @@ in full and be between 1 byte and 1 MiB. Empty slots, missing or empty M1
 storage, other systems (including CD) and closed debugger gates are errors.
 
 Use `path` to save a local JSON manifest, then compare against that file,
-open sessions or both. For example, with three named sessions open,
+open sessions or both. The tool writes and syncs a temporary file in the
+destination directory before atomically replacing an existing manifest.
+For example, with three named sessions open,
 
 ```text
 neogeo.driver_fingerprint {"session":"baseline","path":"baseline.json"}
