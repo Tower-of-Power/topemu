@@ -14,7 +14,11 @@ struct Cartridge;
 impl Opener for Cartridge {
     fn open(&mut self, request: &LoadRequest) -> Result<Box<dyn Machine>> {
         let core = if request.path == std::path::Path::new("held") {
-            stops::serial(&fixture::cartridge(), fixture::firmware())
+            // Loop at the reset entry. The video fixture's mode changes can
+            // stop strict video before the Z80 step reaches its frame limit.
+            let mut cart = fixture::cartridge();
+            cart[0x200..0x202].copy_from_slice(&0x60fe_u16.to_be_bytes());
+            stops::serial(&cart, fixture::firmware())
         } else {
             stops::serial(&stops::cartridge(), stops::firmware())
         };
@@ -81,7 +85,8 @@ fn cartridge_md_watches_and_bounded_z80_step_in_reset() {
     )
     .unwrap();
     assert_eq!(step["completed"], false);
-    assert_eq!(step["frames"], 1);
+    assert!(step["breakpoint_hit"].is_null(), "{step}");
+    assert_eq!(step["frames"], 1, "{step}");
 
     let mut server = open("running");
     for (cpu, address, value) in [("m68k", 0xff_0100, 0x5a67), ("z80", 0x1001, 0x5a)] {
