@@ -20,8 +20,8 @@
 //! KOF98 header overlay and Metal Slug X serial) to [`protection`].
 //! I-NG-CARTRAM (#923) adds the `BrezzaSoft` 8 KiB battery RAM address map and
 //! V-Liner input ports to [`cart_ram`]. I-NG-VARIANTS (#929) adds the explicit
-//! board-variant table (`MV-1` through `MV-6F`, early `LSPC-A0` and unavailable
-//! `PAL`/`MV-1T`/`MV-1ACH` rows) to [`variant`]. I-NG-PAD2 (#931) adds the
+//! board-variant table to [`variant`]. It includes AES-PAL and early `LSPC-A0`
+//! boards. Only `MV-1T` and `MV-1ACH` remain unavailable. I-NG-PAD2 (#931) adds the
 //! `$380001` controller-select mux and special peripherals (mahjong panel,
 //! Irritating Maze trackball, `kizuna4p` `NEO-FTC1B` splitter and Pop 'n Bounce
 //! dial) to [`peripherals`]. I-NG-SLOTS1 (#927) adds the multi-slot selector

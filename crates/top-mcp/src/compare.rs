@@ -21,7 +21,7 @@ const MAX_DURATION_MS: u64 = 600_000;
 const MAX_FILMSTRIP_COUNT: u64 = 12;
 const MAX_FIND_FRAMES: u64 = 600;
 
-fn pair_handles(server: &Server, args: &Args) -> Result<(String, String)> {
+pub(crate) fn pair_handles(server: &Server, args: &Args) -> Result<(String, String)> {
     let a = args
         .text("a")
         .ok_or_else(|| ToolError::new("`a` is required."))?;

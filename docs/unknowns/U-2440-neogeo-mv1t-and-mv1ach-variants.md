@@ -3,7 +3,7 @@ system: neogeo
 component: "MV-1T, MV-1ACH and MV-6F board variant facts"
 question: "What are the chipset generation, card-slot, coin-lockout, mahjong-port, 8-pin header, LED-display and audio output facts for MV-1T and MV-1ACH, and is MV-6F Generation 1 or 2?"
 impact: low
-impact_note: "MV-1T and MV-1ACH stay unavailable; MV-6F stays unavailable pending #927"
+impact_note: "MV-1T and MV-1ACH remain unavailable. The MV-6F chipset and LED wiring need confirmation."
 filed_from: "Neo Geo board variants table ([`variant.rs`](../../crates/top-neogeo/src/variant.rs), issue #929) on 2026-12-19"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
@@ -35,5 +35,5 @@ Add a research amendment to S-NG-SYS and S-NG-MVS from the pinned MAME board tab
 ## Current implementation choice
 
 - `BoardVariant::Mv1T` and `BoardVariant::Mv1Ach` are registered as **unavailable** rows with a clear error message referencing U-2440.
-- `BoardVariant::Mv6F` is listed as Generation 2 (`LSPC2-A2 + NEO-B1`) matching `slots.rs:17` and `card.rs:18`, and stays **unavailable** until multi-slot switching (I-NG-SLOTS1, #927) lands.
+- I-NG-SLOTS1 (#927) enabled `BoardVariant::Mv6F` with the Generation 2 model (`LSPC2-A2 + NEO-B1`). The [BOOT1 matrix](../process/neogeo-boot-matrix.tsv) records a qualified empty-slot crosshatch for `mvs:mv-6f`. That run alone cannot establish the physical chipset or LED wiring.
 - Unspecified audio outputs use `AudioOutput::Unspecified` (the core digital output is the unit-weight sum for every board per OPNB §8.6).

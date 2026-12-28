@@ -107,15 +107,15 @@ pub enum DrivePhase {
 /// Guest-visible optical drive mechanics attached to [`Spg290`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CdDrive {
-    lid: Lid,
-    phase: DrivePhase,
-    speed: u8,
-    head_pos: u32,
-    sector_remaining: u64,
-    cdda_samples: Vec<[i16; 2]>,
-    cdda_cursor: u16,
-    cdda_remaining: u64,
-    cdda_held: [i16; 2],
+    pub(crate) lid: Lid,
+    pub(crate) phase: DrivePhase,
+    pub(crate) speed: u8,
+    pub(crate) head_pos: u32,
+    pub(crate) sector_remaining: u64,
+    pub(crate) cdda_samples: Vec<[i16; 2]>,
+    pub(crate) cdda_cursor: u16,
+    pub(crate) cdda_remaining: u64,
+    pub(crate) cdda_held: [i16; 2],
 }
 
 impl Default for CdDrive {
@@ -242,7 +242,7 @@ impl CdDrive {
         self.cdda_held
     }
 
-    const fn status(&self) -> DriveStatus {
+    pub(crate) const fn status(&self) -> DriveStatus {
         match self.phase {
             DrivePhase::LidOpen => DriveStatus::LidOpen,
             DrivePhase::NoDisc => DriveStatus::NoDisc,

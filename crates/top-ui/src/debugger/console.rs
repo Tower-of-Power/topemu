@@ -323,6 +323,7 @@ fn line_text(line: &ConsoleLine) -> String {
         DomainId::Pippin => "Pippin ticks",
         DomainId::Marty => "FM Towns Marty ticks",
         DomainId::Arcade => "Arcade ticks",
+        DomainId::HyperScan => "HyperScan ticks",
         _ => "MD ticks",
     };
     format!("[{} {unit}] {}", line.at.edge, line.text)

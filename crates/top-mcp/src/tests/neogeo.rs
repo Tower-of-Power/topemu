@@ -11,7 +11,9 @@ use std::cell::RefCell;
 
 use serde_json::{Value, json};
 use top_core::{
-    neogeo::{Board as NeoBoard, Cartridge, Firmware as NeoFirmware},
+    neogeo::{
+        Board as NeoBoard, CartRamProfile, Cartridge, Firmware as NeoFirmware, ProtectionKind,
+    },
     ngcd::{
         Board as NgcdBoard, Firmware as NgcdFirmware, Profile as NgcdProfile, Region as NgcdRegion,
         SYSTEM_ROM_LEN, ZOOM_ROM_LEN,
@@ -226,6 +228,30 @@ fn program_lspc(p: &mut [u8]) {
     words(p, 0x120, &code);
 }
 
+fn synthetic_mvs_stores() -> NeoGeoSession {
+    let firmware = NeoFirmware::new(
+        NeoBoard::Mvs,
+        vec![0; 0x2_0000].into_boxed_slice(),
+        Some(vec![0x76; 0x2_0000].into_boxed_slice()),
+        Some(vec![0; 0x2_0000].into_boxed_slice()),
+        vec![0; 0x1_0000].into_boxed_slice(),
+    )
+    .unwrap();
+    let mut cart = Cartridge {
+        p: vec![0; 0x10_0000].into_boxed_slice(),
+        m1: vec![0x31; 0x1_0000].into_boxed_slice(),
+        va: vec![0xa0; 0x300].into_boxed_slice(),
+        vb: Some(vec![0xb0; 0x200].into_boxed_slice()),
+        cart_ram: CartRamProfile::Ram8K,
+        protection: ProtectionKind::Pvc,
+        ..Cartridge::default()
+    };
+    cart.m1[0xffff] = 0x32;
+    cart.va[0x2ff] = 0xaf;
+    cart.vb.as_mut().unwrap()[0x1ff] = 0xbf;
+    NeoGeoSession::boot(NeoBoard::Mvs, firmware, Some(cart)).unwrap()
+}
+
 fn synthetic_ngcd_session() -> NgcdSession {
     let mut system = vec![0; SYSTEM_ROM_LEN];
     system[..8].copy_from_slice(&[0x00, 0x10, 0xd0, 0x00, 0x00, 0xc0, 0x01, 0x00]);
@@ -255,6 +281,12 @@ struct NeoOpener;
 impl Opener for NeoOpener {
     fn open(&mut self, request: &LoadRequest) -> Result<Box<dyn Machine>> {
         match request.system.as_deref() {
+            Some("mvs-stores") => Ok(Box::new(NeoMachine {
+                system: "Neo Geo",
+                core: RefCell::new(synthetic_mvs_stores()),
+                cut_of: NeoGeoSession::cut,
+                digests_of: NeoGeoSession::digests,
+            })),
             Some(system @ ("neogeo" | "mvs")) => Ok(Box::new(NeoMachine {
                 system: "Neo Geo",
                 core: RefCell::new(synthetic_cartridge_session(if system == "mvs" {
@@ -305,6 +337,73 @@ fn mcp_neo_keeps_native_physical_listings_live_and_after_cdl_stop() {
         let stopped = call(&mut server, "disasm.export", json!({"format": "asm"})).unwrap();
         assert_eq!(live, stopped);
         assert_eq!(call(&mut server, "run.status", json!({})).unwrap(), status);
+    }
+}
+
+#[test]
+fn mcp_neogeo_lists_and_reads_read_only_stores_at_both_boundaries() {
+    let mut server = Server::new(Box::new(NeoOpener));
+    open_neo_session(&mut server, "mvs-stores", "mvs");
+    let before = call(&mut server, "session.info", json!({})).unwrap();
+    let list = call(&mut server, "memory.list", json!({})).unwrap();
+    let rows = list["memories"].as_array().unwrap();
+    assert_eq!(rows[2]["name"], "Work RAM");
+    assert_eq!(rows[2]["writable"], true);
+    for (id, name, size, first, last) in [
+        (13, "M1 ROM", 0x1_0000, 0x31, 0x32),
+        (14, "Board SM1 ROM", 0x2_0000, 0x76, 0x76),
+        (15, "ADPCM-A ROM (V_A)", 0x300, 0xa0, 0xaf),
+        (16, "ADPCM-B ROM (V_B)", 0x200, 0xb0, 0xbf),
+        (17, "Cart RAM", 8192, 0, 0),
+        (18, "PVC RAM", 8192, 0, 0),
+    ] {
+        let row = &rows[id];
+        assert_eq!(row["name"], name);
+        assert_eq!(row["size"], size);
+        assert_eq!(row["writable"], false);
+        let handle = row["handle"].as_str().unwrap();
+        for (memory, address, byte) in [(name, 0, first), (handle, size - 1, last)] {
+            let read = call(
+                &mut server,
+                "memory.read",
+                json!({"memory":memory,"address":address,"length":1}),
+            )
+            .unwrap();
+            assert_eq!(read["memory"], name);
+            assert_eq!(read["bytes"], json!([byte]));
+        }
+        let past = call(
+            &mut server,
+            "memory.read",
+            json!({"memory":name,"address":size,"length":1}),
+        )
+        .unwrap_err();
+        assert!(past.contains("past the end"), "{past}");
+        let write = call(
+            &mut server,
+            "memory.write",
+            json!({"memory":name,"address":0,"bytes":[255]}),
+        )
+        .unwrap_err();
+        assert!(write.contains("did not accept the write"), "{write}");
+    }
+    assert_eq!(
+        call(&mut server, "session.info", json!({})).unwrap(),
+        before
+    );
+
+    open_neo_session(&mut server, "neogeo", "aes");
+    let list = call(&mut server, "memory.list", json!({"session":"aes"})).unwrap();
+    for id in [14usize, 17, 18] {
+        let row = &list["memories"][id];
+        assert_eq!(row["size"], 0);
+        let past = call(
+            &mut server,
+            "memory.read",
+            json!({"session":"aes","memory":row["name"],"address":0,"length":1}),
+        )
+        .unwrap_err();
+        assert!(past.contains("past the end"), "{past}");
     }
 }
 
