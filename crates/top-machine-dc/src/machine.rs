@@ -661,7 +661,11 @@ impl Machine {
         if start >= DcTimebase::HORIZON {
             return Err(Halt::Horizon);
         }
-        self.events_to(start, workers)?;
+        // Keep the event loop's stack frame off the path of a processor
+        // access between events. An event tied with the access still goes first.
+        if self.due <= start {
+            self.events_to(start, workers)?;
+        }
         if !self.chip.cpu.mid_step() {
             self.step = start;
             if self.chip.interrupt().is_some() {
