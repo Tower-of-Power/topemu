@@ -9,6 +9,7 @@ description = "Sunplus SPG290A clocks, video, audio, interrupts, timers and GPIO
 
 [dependencies]
 top-ima-adpcm = { path = "../top-ima-adpcm" }
+top-state = { path = "../top-state" }
 
 [lints]
 workspace = true

@@ -1,0 +1,4 @@
+# Append only. See docs/specs/STATE-FILE-FORMAT.md §5 for the row format.
+# Mattel HyperScan K4386 board and optical drive (ADR-0083 §3).
+48534244 1 4c4e630e3669df15
+48534344 1 208f28f415cacff5

@@ -158,17 +158,50 @@ fn width(size: u32) -> u32 {
     }
 }
 
+/// Current TV raster timing snapshot for canonical field publication.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TvRasterInfo {
+    /// Latched field configuration.
+    pub field: Field,
+    /// Current 27 MHz reference clock within the current scanline (`0..clocks_per_line`).
+    pub clock: u32,
+    /// Current scanline (`0..=last_line`).
+    pub line: u32,
+    /// Total 27 MHz reference clocks per scanline (`1716` NTSC or `1728` PAL).
+    pub clocks_per_line: u32,
+    /// Last scanline index (half-line ending at `clocks_per_line / 2`).
+    pub last_line: u32,
+    /// 27 MHz clocks per visible pixel (`4` for 320px, `2` for 640px).
+    pub divider: u32,
+}
+
+impl TvRasterInfo {
+    /// Remaining 27 MHz reference clocks until `VideoEvent::FieldEnd`.
+    #[must_use]
+    pub const fn remaining_clocks(self) -> u32 {
+        let total = self.last_line * self.clocks_per_line + self.clocks_per_line / 2;
+        let elapsed = self.line * self.clocks_per_line + self.clock;
+        total.saturating_sub(elapsed)
+    }
+
+    /// Leading horizontal porch in 27 MHz reference clocks before pixel `x = 0`.
+    #[must_use]
+    pub const fn active_start_clock(self) -> u32 {
+        self.clocks_per_line - ACTIVE_CLOCKS
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Buffers {
-    bases: [u32; 3],
-    text: [u32; 3],
-    routing: u32,
-    p2t: u32,
-    producer: u32,
-    display: u32,
-    ready: bool,
-    frames: u32,
-    fields: u32,
+pub(crate) struct Buffers {
+    pub(crate) bases: [u32; 3],
+    pub(crate) text: [u32; 3],
+    pub(crate) routing: u32,
+    pub(crate) p2t: u32,
+    pub(crate) producer: u32,
+    pub(crate) display: u32,
+    pub(crate) ready: bool,
+    pub(crate) frames: u32,
+    pub(crate) fields: u32,
 }
 
 impl Buffers {
@@ -210,11 +243,11 @@ impl Buffers {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Interrupts {
-    enable: u32,
-    flags: u32,
-    x: u32,
-    y: u32,
+pub(crate) struct Interrupts {
+    pub(crate) enable: u32,
+    pub(crate) flags: u32,
+    pub(crate) x: u32,
+    pub(crate) y: u32,
 }
 
 impl Interrupts {
@@ -228,12 +261,12 @@ impl Interrupts {
 
 /// Coordinates in reference clocks. The last line has half the normal length.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Raster {
-    clock: u32,
-    line: u32,
-    clocks: u32,
-    last: u32,
-    divider: u32,
+pub(crate) struct Raster {
+    pub(crate) clock: u32,
+    pub(crate) line: u32,
+    pub(crate) clocks: u32,
+    pub(crate) last: u32,
+    pub(crate) divider: u32,
 }
 
 impl Raster {
@@ -281,14 +314,14 @@ impl Raster {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Ppu {
-    layers: layers::Layers,
-    frame: Option<layers::Frame>,
-    mode: u32,
-    bases: [u32; 3],
-    extra: u32,
-    irq: Interrupts,
-    raster: Option<Raster>,
+pub(crate) struct Ppu {
+    pub(crate) layers: layers::Layers,
+    pub(crate) frame: Option<layers::Frame>,
+    pub(crate) mode: u32,
+    pub(crate) bases: [u32; 3],
+    pub(crate) extra: u32,
+    pub(crate) irq: Interrupts,
+    pub(crate) raster: Option<Raster>,
 }
 
 impl Ppu {
@@ -308,17 +341,22 @@ impl Ppu {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Reader {
-    request: Option<u32>,
-    next: Option<u32>,
-    pair: Option<u32>,
+pub(crate) struct Reader {
+    pub(crate) request: Option<u32>,
+    pub(crate) next: Option<u32>,
+    pub(crate) pair: Option<u32>,
 }
 
 impl Reader {
     fn fetch(&mut self, field: Field, x: u32, y: u32) {
-        self.request = field
-            .buffer
-            .map(|buffer| buffer.base + 2 * (field.row(y) * field.width() + x));
+        self.request = field.buffer.and_then(|buffer| {
+            let offset = field
+                .row(y)
+                .checked_mul(field.width())?
+                .checked_add(x)?
+                .checked_mul(2)?;
+            buffer.base.checked_add(offset)
+        });
         self.next = None;
     }
 
@@ -342,12 +380,12 @@ impl Reader {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Tv {
-    mode: u32,
-    fade: u32,
-    irq: Interrupts,
-    active: Option<(Field, Raster)>,
-    reader: Reader,
+pub(crate) struct Tv {
+    pub(crate) mode: u32,
+    pub(crate) fade: u32,
+    pub(crate) irq: Interrupts,
+    pub(crate) active: Option<(Field, Raster)>,
+    pub(crate) reader: Reader,
 }
 
 impl Tv {
@@ -394,11 +432,11 @@ impl Tv {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct Video {
-    ppu: Ppu,
-    sequence: u64,
-    tv: Tv,
-    buffers: Buffers,
+pub(crate) struct Video {
+    pub(crate) ppu: Ppu,
+    pub(crate) sequence: u64,
+    pub(crate) tv: Tv,
+    pub(crate) buffers: Buffers,
 }
 
 impl Video {
@@ -539,6 +577,44 @@ impl Spg290 {
     #[must_use]
     pub fn tv_field(&self) -> Option<Field> {
         self.video.tv.active.map(|(field, _)| field)
+    }
+
+    /// Current TV raster timing snapshot, when a TV field is active.
+    #[must_use]
+    pub fn tv_raster(&self) -> Option<TvRasterInfo> {
+        let (field, raster) = self.video.tv.active?;
+        Some(TvRasterInfo {
+            field,
+            clock: raster.clock,
+            line: raster.line,
+            clocks_per_line: raster.clocks,
+            last_line: raster.last,
+            divider: raster.divider,
+        })
+    }
+
+    /// Whether the TV encoder clock is ungated and the TV enable bit is set.
+    #[must_use]
+    pub const fn tv_enabled(&self) -> bool {
+        self.clocks[0x30 / 4] == 3 && self.video.tv.mode & ENABLE != 0
+    }
+
+    /// Whether the programmed TV mode selects PAL timing (`TV + 0x00` bit 1).
+    #[must_use]
+    pub const fn tv_pal(&self) -> bool {
+        self.video.tv.mode & PAL != 0
+    }
+
+    /// Programmed `TV + 0x00` control register value.
+    #[must_use]
+    pub const fn tv_mode(&self) -> u32 {
+        self.video.tv.mode
+    }
+
+    /// Currently latched 32-bit SDRAM sample pair feeding the TV pixel stream.
+    #[must_use]
+    pub const fn tv_pair(&self) -> Option<u32> {
+        self.video.tv.reader.pair
     }
 
     /// Physical aligned SDRAM word wanted for the next pair of samples.

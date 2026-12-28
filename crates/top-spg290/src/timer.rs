@@ -6,14 +6,14 @@ const IRQ: u32 = 1 << 27;
 const FLAG: u32 = 1 << 26;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct Timer {
-    ctrl: u32,
-    mode: u32,
-    preload: u32,
-    compare: u32,
-    count: u32,
-    pin: bool,
-    out: bool,
+pub(crate) struct Timer {
+    pub(crate) ctrl: u32,
+    pub(crate) mode: u32,
+    pub(crate) preload: u32,
+    pub(crate) compare: u32,
+    pub(crate) count: u32,
+    pub(crate) pin: bool,
+    pub(crate) out: bool,
 }
 
 impl Timer {
@@ -111,10 +111,10 @@ impl Timer {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct Watchdog {
-    enabled: bool,
-    period: u32,
-    count: u32,
+pub(crate) struct Watchdog {
+    pub(crate) enabled: bool,
+    pub(crate) period: u32,
+    pub(crate) count: u32,
 }
 
 impl Watchdog {

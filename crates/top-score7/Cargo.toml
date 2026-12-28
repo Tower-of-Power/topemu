@@ -7,6 +7,9 @@ license.workspace = true
 rust-version.workspace = true
 description = "Sunplus S+core 7 fixed-MMU processor"
 
+[dependencies]
+top-state = { path = "../top-state" }
+
 [lints]
 workspace = true
 
