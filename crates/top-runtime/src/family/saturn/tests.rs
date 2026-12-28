@@ -349,3 +349,149 @@ fn saturn_runtime_console_exposes_passive_probe_and_saturn_extension() {
     assert!(view.sound_cpu.reset_held);
     assert_eq!(ext.saturn_memory_regions().len(), 12);
 }
+
+#[test]
+fn declared_controls_match_the_two_pads_and_reset_switch() {
+    use top_host_api::{DeviceInput, HostEvent, HostEventKind};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut console = start(dir.path(), host(NOW));
+    let session = console.core();
+    crate::family::check_ports(RUNTIME.ports(), session.ports()).unwrap();
+    for (path, actions) in [(DevicePath::port(0), 1 << 7), (DevicePath::port(1), 1 << 3)] {
+        let input = DeviceInput {
+            actions,
+            ..DeviceInput::default()
+        };
+        session
+            .push_event(HostEvent {
+                at: None,
+                kind: HostEventKind::Device { path, input },
+            })
+            .unwrap();
+        assert_eq!(session.ports().device_state(path), Some(input));
+    }
+}
+
+fn prepare(config: &Config, firmware: &Path) -> Result<Box<dyn FamilyStart>, StartError> {
+    let family = Family::Saturn;
+    crate::family::starting(family)
+        .unwrap()
+        .prepare(&StartRequest {
+            config,
+            key: &crate::content_key::empty_console(family),
+            firmware,
+            content: &crate::tool::empty_console(family),
+        })
+}
+
+#[test]
+fn a_region_selects_both_firmware_and_console_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = Config::default();
+    let key = crate::content_key::empty_console(Family::Saturn);
+    assert_eq!(key, "saturn-empty");
+    assert_eq!(RUNTIME.console(&config, &key), "us");
+    assert_eq!(RUNTIME.clocks(), CLOCKS);
+    assert_eq!(RUNTIME.saves(), SAVES);
+    let path = dir.path().join("private-name");
+    fs::write(&path, program()).unwrap();
+    for (region, slot, console) in [
+        ("usa", Slot::SaturnOverseas, "us"),
+        ("europe", Slot::SaturnOverseas, "eu-pal"),
+        ("japan", Slot::SaturnJapan, "jp"),
+    ] {
+        config.options.insert(REGION.into(), region.into());
+        assert_eq!(RUNTIME.console(&config, &key), console);
+        let err = prepare(&config, dir.path()).err().unwrap();
+        let StartError::Firmware(FirmwareError {
+            fault: FirmwareFault::Missing(missing),
+            ..
+        }) = err
+        else {
+            panic!("{err}")
+        };
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].slot, slot);
+        assert_eq!(missing[0].sha1, images(slot).next().unwrap().sha1);
+        config
+            .bios
+            .insert(slot.key().into(), path.to_str().unwrap().into());
+        let err = prepare(&config, dir.path()).err().unwrap();
+        assert!(!err.to_string().contains("private-name"));
+        assert!(matches!(
+            err,
+            StartError::Firmware(FirmwareError {
+                fault: FirmwareFault::Unusable { .. },
+                ..
+            })
+        ));
+        config.bios.clear();
+    }
+    config
+        .game_options
+        .entry(key.clone())
+        .or_default()
+        .insert(REGION.into(), "europe".into());
+    assert_eq!(RUNTIME.console(&config, &key), "eu-pal");
+    assert_eq!(RUNTIME.console(&config, "other"), "jp");
+}
+
+#[test]
+fn only_an_empty_saturn_can_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = Config::default();
+    let bad = |content| {
+        let result = RUNTIME.prepare(&StartRequest {
+            config: &config,
+            key: "",
+            firmware: dir.path(),
+            content: &content,
+        });
+        assert!(matches!(result, Err(StartError::Content(_))));
+    };
+    bad(crate::tool::empty_console(Family::Dc));
+    let mut supplied = crate::tool::cartridge(Family::Saturn, &[0; 8]);
+    assert!(matches!(
+        RUNTIME.check_medium("cartridge", &supplied.media[0]),
+        Err(StartError::NoSlot { .. })
+    ));
+    bad(supplied.clone());
+    let mut missing = supplied.clone();
+    missing.media.clear();
+    bad(missing);
+    supplied.id.media.clear();
+    bad(supplied);
+}
+
+/// Opt in with a folder containing a verified boot ROM of each stock group.
+/// Run with --release. No image, capture or save file is written.
+#[test]
+fn saturn_retail_boot_with_no_disc_produces_a_picture_and_sound() {
+    let Some(dir) = std::env::var_os("TOP_SATURN_BIOS_DIR") else {
+        return;
+    };
+    for (region, slot, stem) in [
+        ("usa", Slot::SaturnOverseas, "us"),
+        ("japan", Slot::SaturnJapan, "jp"),
+    ] {
+        let mut config = Config::default();
+        config.options.insert(REGION.into(), region.into());
+        let mut start = prepare(&config, Path::new(&dir)).unwrap();
+        assert_eq!(start.facts().firmware[0].0.slot, slot);
+        assert_eq!(
+            start.expected_saves().unwrap(),
+            [(format!("saturn-backup-{stem}.sav"), 32768)]
+        );
+        start.set_clock(ClockChoice::Fixed(CivilTime::Y2000));
+        let mut session = start.session().unwrap();
+        let mut frame = crate::tool::Frame::default();
+        let mut peak = 0;
+        for _ in 0..920 {
+            frame = crate::tool::run_frame(session.as_mut(), &frame).unwrap();
+            peak = peak.max(frame.peak);
+        }
+        assert!(frame.visible, "{region}");
+        assert!(peak > 0, "{region}");
+    }
+}

@@ -291,18 +291,20 @@ pub enum ConsoleBoot {
     NeoGeoCd,
     Tdo,
     PcFx,
+    Saturn,
     XegsGame,
     XegsBasic,
 }
 
 impl ConsoleBoot {
     /// Every one, in the order the menus list them.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::MegaLdUsa,
         Self::MegaLdJapan,
         Self::NeoGeoCd,
         Self::Tdo,
         Self::PcFx,
+        Self::Saturn,
         Self::XegsGame,
         Self::XegsBasic,
     ];
@@ -316,6 +318,7 @@ impl ConsoleBoot {
             Self::NeoGeoCd => "shell-menu-console-neo-geo-cd",
             Self::Tdo => "tdo-start-console",
             Self::PcFx => "pcfx-start-console",
+            Self::Saturn => "saturn-start-console",
             Self::XegsGame => "a8-menu-start-game",
             Self::XegsBasic => "a8-menu-start-basic",
         }

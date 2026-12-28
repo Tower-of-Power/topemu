@@ -201,7 +201,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
         };
         self.cartridge_page = None;
-        self.know(&staged.key, &staged.locator);
+        if !staged.empty_console() {
+            self.know(&staged.key, &staged.locator);
+        }
         if staged.is_libretro() || staged.xband().is_some() {
             return self.switch(staged, None, None);
         }
@@ -742,6 +744,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             cheat_sha1,
             channelf_ram: staged.channelf_ram(),
             no_disc: staged.no_disc().is_some()
+                || staged.empty_console()
                 || staged.ngcd_titles().is_some_and(<[String]>::is_empty)
                 || staged.tdo_titles().is_some_and(<[String]>::is_empty)
                 || staged.pcfx().is_some_and(|(titles, _)| titles.is_empty())
@@ -987,7 +990,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if self.shell.library.view.performance {
             self.performance = Some(performance::History::default());
         }
-        let played = (!launch::jag::game_key(&running.key)).then(|| running.locator.clone());
+        // An empty console has no library entry. Its translated menu label
+        // must never become the path of a recently played game (ADR-0066 B8).
+        let menu_start = running.no_disc && top_runtime::family::starting(running.family).is_some();
+        let played =
+            (!menu_start && !launch::jag::game_key(&running.key)).then(|| running.locator.clone());
         let tdo = running.is_tdo();
         if running.family == top_content::Family::Jaguar {
             self.invalidate_library_details();

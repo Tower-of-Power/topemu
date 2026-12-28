@@ -400,6 +400,7 @@ pub enum ShellCommand {
     OpenNeoGeoCd,
     OpenTdo,
     OpenPcfx,
+    OpenSaturn,
     /// The Atari XEGS with no cartridge: BASIC, or the built-in game.
     OpenXegs {
         basic: bool,
@@ -3784,6 +3785,7 @@ const fn console_command(boot: ConsoleBoot) -> ShellCommand {
         ConsoleBoot::NeoGeoCd => ShellCommand::OpenNeoGeoCd,
         ConsoleBoot::Tdo => ShellCommand::OpenTdo,
         ConsoleBoot::PcFx => ShellCommand::OpenPcfx,
+        ConsoleBoot::Saturn => ShellCommand::OpenSaturn,
         ConsoleBoot::XegsGame => ShellCommand::OpenXegs { basic: false },
         ConsoleBoot::XegsBasic => ShellCommand::OpenXegs { basic: true },
     }

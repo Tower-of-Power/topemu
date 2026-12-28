@@ -18,6 +18,12 @@ pub const NGCD_EMPTY: &str = "ngcd-player";
 pub const PCFX_EMPTY: &str = "pcfx-empty";
 pub const TDO_EMPTY: &str = "tdo-empty";
 
+/// Menu start of a declared console with no medium (ADR-0066 K5).
+#[must_use]
+pub fn empty_console(family: top_content::Family) -> String {
+    format!("{}-empty", family.key())
+}
+
 const DC_DISC: &str = "dc-disc-";
 const JAG_DIRECT: &str = "jag-direct-";
 const JAG_DISC: &str = "jag-disc-";

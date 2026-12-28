@@ -2171,3 +2171,40 @@ fn jaguar_mixed_controls_page_swaps_pads_and_shows_team_tap_sockets() {
         [2, 3, 4, 5]
     );
 }
+
+#[test]
+fn saturn_has_two_digital_pads_and_a_console_reset_switch_before_launch() {
+    use top_session::saturn::{CONSOLE_CONTROLS, PAD_CONTROLS};
+    use top_ui::game_list::System;
+
+    let scratch = Scratch::new("saturn-controls");
+    let mut app = desktop(&scratch.0.join("config"));
+    open_system_controls(&mut app, System::Saturn);
+    for language in top_i18n::installed() {
+        let locale = top_i18n::LocaleSnapshot::for_tag(language.tag);
+        app.bridge.set_locale(locale.clone());
+        let page = app.controls_page();
+        let players: Vec<_> = page
+            .players
+            .iter()
+            .map(|card| (card.port, card.slot))
+            .collect();
+        assert_eq!(players, [(0, Some(0)), (1, Some(1))]);
+        assert_eq!(page.ports.len(), 3);
+        for (port, device) in page
+            .ports
+            .iter()
+            .zip([PAD_CONTROLS, PAD_CONTROLS, CONSOLE_CONTROLS])
+        {
+            for control in device.controls {
+                let id = format!("control-{}-{}", device.key, control.key);
+                let label = locale.t(&id);
+                assert!(
+                    locale.has_message(&id)
+                        && port.rows.iter().any(|row| row.action.contains(&label)),
+                    "{id}"
+                );
+            }
+        }
+    }
+}

@@ -501,3 +501,57 @@ fn wswan_launch_uses_the_header_and_reports_short_images_in_the_current_language
     assert_eq!(panel.orientation, Orientation::Vertical);
     assert_eq!(panel.output, Output::Headphones);
 }
+
+#[test]
+fn saturn_menu_start_requests_the_selected_regions_boot_rom() {
+    let dir = tempfile::tempdir().unwrap();
+    let folders = Folders::legacy(dir.path().to_owned());
+    let mut config = Config::default();
+    let source = Source::file("Saturn");
+    for (region, slot) in [
+        ("usa", FirmwareSlot::SaturnOverseas),
+        ("europe", FirmwareSlot::SaturnOverseas),
+        ("japan", FirmwareSlot::SaturnJapan),
+    ] {
+        config.options.insert("saturn.region".into(), region.into());
+        let refusal = stage_empty(&config, &folders, &source, Family::Saturn)
+            .err()
+            .expect("no boot ROM");
+        assert_eq!(refusal.key.as_deref(), Some("saturn-empty"));
+        assert_eq!(refusal.problem.firmware_system, Some(System::Saturn));
+        for image in top_content::firmware::saturn::images(slot) {
+            assert!(refusal.problem.summary.contains(image.sha1));
+        }
+    }
+}
+
+#[test]
+fn an_empty_drive_needs_no_cartridge_migration_or_attached_media() {
+    // Use a firmware-free session for the trial start. This exercises the
+    // folder journal and state file naming without any retail images.
+    let dir = tempfile::tempdir().unwrap();
+    let folders = Folders::load(dir.path().join("data"), dir.path().join("old")).unwrap();
+    let (config, _) = folders.start().unwrap();
+    let mut image = vec![0; 0x1_0000];
+    image[0xfff0] = 0xf4;
+    let trial = top_runtime::tool::prepare(Family::Wswan, &image, dir.path()).unwrap();
+    let family = Family::Saturn;
+    let resolution = FamilyResolution {
+        family,
+        provenance: FamilyProvenance::Declaration,
+        conflicting_hints: false,
+    };
+    let staged = stage_prepared(
+        &config.settings,
+        &folders,
+        Source::file("Saturn"),
+        top_runtime::content_key::empty_console(family),
+        Vec::new(),
+        resolution,
+        (top_runtime::tool::empty_console(family), trial),
+    )
+    .unwrap();
+    assert!(staged.empty_console());
+    assert_eq!(file_name(&staged.files), "saturn-empty.slot1.state");
+    assert!(folders.library_save_names(&config.settings).is_empty());
+}

@@ -40,6 +40,16 @@ pub fn families() -> impl Iterator<Item = Family> {
     rows.filter(|&family| family::starting(family).is_some())
 }
 
+/// The content of a console started from the menu with no medium (ADR-0066 B8).
+///
+/// # Panics
+/// If the library has no system for the family.
+#[must_use]
+pub fn empty_console(family: Family) -> Content {
+    let profile = Profile::from_key(family.system().info().key).expect("a system of the library");
+    Content::new(profile, [])
+}
+
 /// The content of an entry that is one cartridge.
 ///
 /// # Panics
@@ -246,7 +256,19 @@ mod tests {
             } else {
                 &image[..]
             };
-            let error = prepare(family, image, folder.path()).err();
+            let error = if family == Family::Saturn {
+                family::starting(family)
+                    .unwrap()
+                    .prepare(&StartRequest {
+                        content: &empty_console(family),
+                        firmware: folder.path(),
+                        config: &Config::default(),
+                        key: &crate::content_key::empty_console(family),
+                    })
+                    .err()
+            } else {
+                prepare(family, image, folder.path()).err()
+            };
             let error = error.expect("no firmware is here").to_string();
             assert!(error.contains("needs firmware"), "{family:?}: {error}");
             assert!(error.contains("SHA-1"), "{family:?}: {error}");
