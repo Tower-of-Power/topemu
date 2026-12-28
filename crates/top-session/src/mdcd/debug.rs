@@ -940,6 +940,33 @@ pub(crate) fn disassemble(master: SourceId, pc: u32, bytes: &[u8]) -> Option<Str
     listing::decode(decoder(slot(master).ok()?), pc, bytes).map(|row| row.instruction)
 }
 
+/// Listing for a 68000 or Z80 on an expansion board, using its live mapping.
+pub(crate) fn cpu_listing(
+    cpu: Cpu,
+    mut pc: u32,
+    rows: usize,
+    peek: impl Fn(u32) -> Option<u8>,
+) -> Vec<ListingLine> {
+    let mut lines = Vec::new();
+    for _ in 0..rows {
+        let location = decode_location(cpu, pc, &peek);
+        let Some(row) = listing::decode(cpu, location.pc, &location.bytes) else {
+            break;
+        };
+        let length = u32::try_from(row.bytes.len()).expect("instruction length");
+        let text = row.instruction;
+        pc = (location.pc + length) & cpu.mask();
+        lines.push(ListingLine {
+            pc: location.pc,
+            bytes: location.bytes,
+            text,
+            label: None,
+            target: None,
+        });
+    }
+    lines
+}
+
 impl Probe for NativeSession<MdCd> {
     fn cpus(&self) -> &[DebugCpu] {
         &CPUS
@@ -1135,29 +1162,14 @@ impl Probe for NativeSession<MdCd> {
     fn listing(
         &self,
         source: SourceId,
-        mut pc: u32,
+        pc: u32,
         rows: usize,
     ) -> Result<Vec<ListingLine>, DebugError> {
         self.admit_debugger()?;
         let slot = slot(source)?;
-        let mut lines = Vec::new();
-        for _ in 0..rows {
-            let location = location_at(&self.system, slot, pc);
-            let Some(row) = listing::decode(decoder(slot), location.pc, &location.bytes) else {
-                break;
-            };
-            let length = u32::try_from(row.bytes.len()).expect("instruction length");
-            let text = row.instruction;
-            pc = (location.pc + length) & address_mask(slot);
-            lines.push(ListingLine {
-                pc: location.pc,
-                bytes: location.bytes,
-                text,
-                label: None,
-                target: None,
-            });
-        }
-        Ok(lines)
+        Ok(cpu_listing(decoder(slot), pc, rows, |at| {
+            self.system.debug_cpu_byte(MASTERS[slot], at)
+        }))
     }
 
     fn disassemble(&self, master: SourceId, pc: u32, bytes: &[u8]) -> Option<String> {

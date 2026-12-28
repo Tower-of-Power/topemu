@@ -338,6 +338,19 @@ fn open(system: &str) -> (Server, Record) {
 }
 
 #[test]
+fn atari_2600_dasm_export_keeps_source_dialect_live_and_after_cdl_stop() {
+    let (mut server, _) = open("a26");
+    call(&mut server, "cdl.start", json!({})).unwrap();
+    call(&mut server, "run.step_frames", json!({"frames": 1})).unwrap();
+    let live = call(&mut server, "disasm.export", json!({"format": "asm"})).unwrap();
+    assert_eq!(live["dialect"], "source");
+    assert!(live["listing"].as_str().unwrap().contains("processor 6502"));
+    call(&mut server, "cdl.stop", json!({})).unwrap();
+    let stopped = call(&mut server, "disasm.export", json!({"format": "asm"})).unwrap();
+    assert_eq!(live, stopped);
+}
+
+#[test]
 fn directional_samples_reach_real_controllers_and_report_the_board_clock() {
     for (system, clock) in [
         ("a52", "Atari5200"),

@@ -2,6 +2,12 @@
 //! The MD scheduler's view during an attached 32X window. The adapter
 //! posts requests on the serial board. Play borrows the X island directly
 //! for the duration of a window and services it on 68000 waits.
+//!
+//! Cooperative ordering (ADR-0012, Play scheduling contract). Before an
+//! adapter control strobe at T, run both SHs over the prefix strictly
+//! before T with the old map. The strobe precedes SH work at T. This
+//! barrier does not reload Main service. A wait rounded down to the
+//! preceding Main clock cannot reopen that prefix after the strobe.
 use super::{
     MAIN,
     attached::{Attached, ExpansionHooks, NoExpansion, SlotHooks},
@@ -131,10 +137,11 @@ impl<'a, const DIRECT: bool> AdapterWindow<'a, DIRECT> {
         at: u64,
         exec: &mut crate::Execution<'_, X>,
     ) {
-        // The outer driver must catch up to a pending write using the old pin.
+        // A rounded wait can precede a strobe that already ended this window.
         if DIRECT
             && let Some(x) = self.cooperative.as_deref_mut()
             && self.changes.reset.is_none()
+            && self.changes.map_changed.is_none()
         {
             x.offer(self.map, chips, at, self.main_service, exec);
         }
@@ -207,7 +214,7 @@ impl<'a, const DIRECT: bool> AdapterWindow<'a, DIRECT> {
         self.post.is_some()
     }
 
-    fn pro_route(
+    pub(super) fn pro_route(
         &self,
         mut route: Route,
         req: &CycleReq,
@@ -238,7 +245,7 @@ impl<'a, const DIRECT: bool> AdapterWindow<'a, DIRECT> {
         Some(route)
     }
 
-    fn pro_offset(&self, address: u32) -> u32 {
+    pub(super) fn pro_offset(&self, address: u32) -> u32 {
         crate::x32::map::cartridge_aperture(address, self.map.bank).unwrap_or(address & 0x3f_ffff)
     }
 
@@ -784,6 +791,24 @@ impl<const DIRECT: bool, const PRO: bool> SlotHooks for AdapterEdge<'_, '_, DIRE
             .adapter_effect(self.held::<E>(), route, req, bank)
     }
 
+    fn before_slot_write<X: crate::Exec>(
+        &mut self,
+        chips: &mut Chips,
+        route: Route,
+        at: u64,
+        exec: &mut crate::Execution<'_, X>,
+    ) {
+        // FM/ADEN/RES, command IRQ, bank and RV (including the FIFO path).
+        // Keep probes live here, just as on an ordinary Main offer.
+        if DIRECT
+            && route.target == Target::Float
+            && (0xa1_5100..=0xa1_5107).contains(&route.address)
+            && self.window.map.select(route.address) == Select::Adapter
+            && let Some(x) = self.window.cooperative.as_deref_mut()
+        {
+            x.catch_up(self.window.map, chips, at, exec.exec.hooks(), exec);
+        }
+    }
     fn md_wait<X: crate::Exec>(
         &mut self,
         chips: &mut Chips,
@@ -1154,6 +1179,99 @@ mod tests {
             port.adapter_effect(CartridgeSlot::Inserted, route, &req, 0),
             Some(top_bus::AdapterObservation::RvHole)
         );
+    }
+
+    struct ShInstructions(u8);
+    impl top_bus::Observer for ShInstructions {
+        const ENABLED: bool = true;
+        type Reason = ();
+        fn event(&mut self, _: u8, _: &top_bus::Event) {}
+        fn apply(&mut self, _: u16, _: &top_bus::Apply) {}
+        fn probe(&mut self, event: &top_bus::ProbeEvent, _: bool) -> top_bus::Flow<()> {
+            if let top_bus::ProbeEvent::Insn { master, .. } = *event {
+                self.0 |= 1 << master;
+            }
+            top_bus::Flow::Continue
+        }
+    }
+
+    #[test]
+    fn rounded_wait_after_adapter_write_cannot_expose_new_map_to_lagging_shs() {
+        use crate::{Composition, Execution, Inspect, S32x, S32xFirmware, System, TableKind};
+
+        fn reader<const N: usize>(address: u32) -> Box<[u8; N]> {
+            let mut rom = Box::new([0; N]);
+            rom[..8].copy_from_slice(&[0, 0, 0, 8, 6, 3, 0xf0, 0]);
+            // MOV.L @(1,PC),R1 / MOV.W @R1,R2 / SLEEP
+            rom[8..14].copy_from_slice(&[0xd1, 1, 0x62, 0x11, 0, 0x1b]);
+            rom[16..20].copy_from_slice(&address.to_be_bytes());
+            rom
+        }
+
+        let clock = u64::from(top_time::M68000_TICKS);
+        let edge = 15 * clock + 1;
+        for (addr, size, data) in [
+            (0xa1_5100, Size::Word, 0x8003), // FM
+            (0xa1_5101, Size::Byte, 2),      // ADEN, keep RES released
+            (0xa1_5101, Size::Byte, 1),      // RES, keep ADEN set
+            (0xa1_5103, Size::Byte, 1),      // Command IRQ
+            (0xa1_5104, Size::Word, 2),      // Bank
+            (0xa1_5107, Size::Byte, 1),      // RV through the FIFO
+        ] {
+            let mut system = System::<S32x>::load_cartridge(
+                Board::EARLY_NTSC,
+                Image::from_raw(vec![0; 512].into()),
+                Box::default(),
+                MdOptions::default(),
+                S32xFirmware {
+                    overlay: Box::new([0; 256]),
+                    master: reader(0x2000_4000),
+                    slave: reader(0x2000_4006),
+                },
+                core::num::NonZeroU64::MIN,
+            )
+            .unwrap();
+            let m = &mut system.machine.sys;
+            let map = &mut m.slot.link.map;
+            map.aden = true;
+            map.released = true;
+            let mut window = m.slot.island.play_window(map, &[], MainService::CARTRIDGE);
+            let mut adapter = Devices32x::<true> {
+                chips: &mut m.md.chips,
+                slot: AdapterEdge {
+                    window: &mut window,
+                    slot: CartridgeSlot::Inserted,
+                },
+                expansion: NoExpansion,
+            };
+            let mut trace = Inspect::trace(ShInstructions(0), TableKind::Fast);
+            let mut exec = Execution::for_test(&mut trace, edge + 1, S32x::table(TableKind::Fast));
+            let (mut req, base) = physical_request(addr, MAIN, size, CycleKind::Write);
+            req.data = data;
+            let route = adapter.route(base, &req);
+            // No Main offer yet. A wait in the closing tick would be
+            // presented at 315, one tick before the strobe at 316.
+            adapter.before_slot_write(route, edge, &mut exec);
+            assert_eq!(exec.exec.obs.0, (1 << 3) | (1 << 4), "{addr:x}");
+            adapter.apply((), route, &req, edge);
+            assert_eq!(adapter.window_end(), edge + 1);
+            adapter.md_wait(edge / clock * clock, &mut exec);
+            assert_eq!(m.slot.island.next_main_service(), 0, "{addr:x}");
+            for chip in 0..2 {
+                assert!(m.slot.island.play_clock(chip) >= edge, "{addr:x}");
+            }
+            let view = system.inspect_32x();
+            assert!(view.sh_retired.iter().all(|&count| count >= 2), "{addr:x}");
+            assert_eq!(view.sh[0].regs.r[2], 0x0200, "{addr:x}");
+            assert_eq!(view.sh[1].regs.r[2], 0, "{addr:x}");
+            let map = &system.machine.sys.slot.link.map;
+            assert_eq!(map.irq.fm, addr == 0xa1_5100);
+            assert_eq!(map.aden, (addr, data) != (0xa1_5101, 2));
+            assert_eq!(map.released, (addr, data) != (0xa1_5101, 1));
+            assert_eq!(map.irq.command(), u8::from(addr == 0xa1_5103));
+            assert_eq!(map.bank, if addr == 0xa1_5104 { 2 } else { 0 });
+            assert_eq!(map.rv, addr == 0xa1_5107);
+        }
     }
 
     #[test]

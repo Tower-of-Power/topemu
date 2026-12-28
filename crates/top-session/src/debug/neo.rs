@@ -67,7 +67,8 @@
 //!
 //! Opt-in ([`NeoDebugger::set_writer_tracking`]). While on, every completed
 //! CPU write to program RAM or Z80 RAM is kept in a ring of the newest 65 536
-//! byte runs, with its CPU, instruction PC, lanes, payload and edge. A query
+//! byte runs, with its CPU, instruction PC, lanes, payload and effect edge in
+//! the board's clock domain. Only writes before the exclusive cut count. A query
 //! answers the newest covering write, or `UnknownBeforeCoverage` for the span
 //! the ring still covers. DMA, the upload window and device writes are not
 //! CPU writes and are not recorded; an edit through the debugger is not either.
@@ -1396,7 +1397,8 @@ impl NeoDebugger {
         let Some(writers) = &mut self.writers else {
             return;
         };
-        for write in pending {
+        let time = board.bus_time();
+        for write in pending.into_iter().filter(|write| write.at < cut.edge) {
             let width = usize::from(write.size).min(4);
             let lanes = access_lanes(write.cpu, write.address, write.size);
             for index in 0..width {
@@ -1421,7 +1423,7 @@ impl NeoDebugger {
                     value: u64::from(
                         (write.data >> (8 * u32::try_from(width - 1 - index).unwrap_or(0))) & 0xff,
                     ),
-                    at: Time::ngcd(write.at),
+                    at: time(write.at),
                 };
                 // Equal records of one cycle that land contiguously share a run.
                 if index > 0

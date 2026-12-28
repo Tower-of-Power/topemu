@@ -57,7 +57,7 @@ struct Map {
 pub(crate) struct Coverage {
     running: bool,
     maps: Vec<Map>,
-    /// The assembler source as of `cdl.stop`, or why there is none.
+    /// The source or listing as of `cdl.stop`, or why there is none.
     source: Option<Result<Source>>,
     /// Analysis range from `disasm.configure`, end exclusive.
     range: Option<(u64, u64)>,
@@ -530,9 +530,16 @@ pub(crate) fn configure(server: &mut Server, args: &Args) -> Result<Output> {
     Ok(json!({"start": start, "end": args.int("end")}).into())
 }
 
-/// The probe's own assembler source, or a listing made from the log.
+/// Keep the probe's native output when available, including Neo's physical listing.
 fn export_source(probe: &dyn Probe, maps: &[Map], cpus: &[Cpu]) -> Result<Source> {
     let native = match probe.cdl_export_source() {
+        // Both Neo boards expose this capability even when bus logging is off.
+        Ok(text) if probe.neo_bus_tracking().is_some() => {
+            return Ok(Source {
+                text,
+                dialect: "listing",
+            });
+        }
         Err(DebugError::Unsupported) => probe.a7800_disassembly_export().map(|out| out.source),
         other => other,
     };

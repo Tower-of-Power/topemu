@@ -143,7 +143,7 @@ fn words(out: &mut [u8], at: usize, code: &[u16]) {
     }
 }
 
-fn synthetic_cartridge_session(board: NeoBoard) -> NeoGeoSession {
+fn synthetic_cartridge_session(board: NeoBoard, sound_player: bool) -> NeoGeoSession {
     let mut bios = vec![0; 0x2_0000];
     bios[..8].copy_from_slice(&[0x00, 0x10, 0xf3, 0x00, 0x00, 0xc0, 0x01, 0x00]);
     words(
@@ -155,6 +155,16 @@ fn synthetic_cartridge_session(board: NeoBoard) -> NeoGeoSession {
             0x4ef9, 0x0000, 0x0120, // JMP $000120.l
         ],
     );
+    if sound_player {
+        words(
+            &mut bios,
+            0x10e,
+            &[
+                0x13fc, 0x0031, 0x0032, 0x0000, // MOVE.B #$31,$320000.l (guest command)
+                0x4ef9, 0x0000, 0x0120, // JMP $000120.l
+            ],
+        );
+    }
     let firmware = NeoFirmware::new(
         board,
         bios.into_boxed_slice(),
@@ -193,6 +203,21 @@ fn synthetic_cartridge_session(board: NeoBoard) -> NeoGeoSession {
     }
     let mut z80 = vec![0; 0x1_0000];
     z80[..4].copy_from_slice(&[0x3e, 0x00, 0x76, 0x18]);
+    if sound_player {
+        z80[..13].copy_from_slice(&[
+            0x31, 0xfe, 0xff, // LD SP,$FFFE
+            0x3e, 0x08, 0xd3, 0x04, // select SSG A volume
+            0x3e, 0x0b, 0xd3, 0x05, // set volume 11
+            0xd3, 0x08, // enable command NMIs
+        ]);
+        z80[13..15].copy_from_slice(&[0x18, 0xfe]); // JR *
+        z80[0x66..0x6e].copy_from_slice(&[
+            0xdb, 0x00, // IN A,($00)
+            0x3c, 0x2f, // INC A / CPL
+            0xd3, 0x0c, // OUT ($0C),A
+            0xed, 0x45, // RETN
+        ]);
+    }
     let cart = Cartridge {
         p: p.into_boxed_slice(),
         s: vec![0; 0x2_0000].into_boxed_slice(),
@@ -293,16 +318,24 @@ impl Opener for NeoOpener {
                 cut_of: NeoGeoSession::cut,
                 digests_of: NeoGeoSession::digests,
             })),
-            Some(system @ ("neogeo" | "mvs")) => Ok(Box::new(NeoMachine {
-                system: "Neo Geo",
-                core: RefCell::new(synthetic_cartridge_session(if system == "mvs" {
+            Some(system @ ("neogeo" | "mvs" | "sound" | "claimed")) => {
+                let board = if system == "mvs" {
                     NeoBoard::Mvs
                 } else {
                     NeoBoard::Aes
-                })),
-                cut_of: NeoGeoSession::cut,
-                digests_of: NeoGeoSession::digests,
-            })),
+                };
+                let mut core = synthetic_cartridge_session(board, system == "sound");
+                if system == "claimed" {
+                    core.enter_integrity_claim(top_session::IntegrityClaim::Verify)
+                        .unwrap();
+                }
+                Ok(Box::new(NeoMachine {
+                    system: "Neo Geo",
+                    core: RefCell::new(core),
+                    cut_of: NeoGeoSession::cut,
+                    digests_of: NeoGeoSession::digests,
+                }))
+            }
             Some("ngcd") => Ok(Box::new(NeoMachine {
                 system: "Neo Geo CD",
                 core: RefCell::new(synthetic_ngcd_session()),
@@ -321,6 +354,29 @@ fn open_neo_session(server: &mut Server, system: &str, name: &str) {
         json!({"path": name, "system": system, "name": name}),
     )
     .unwrap();
+}
+
+#[test]
+fn mcp_neo_keeps_native_physical_listings_live_and_after_cdl_stop() {
+    for system in ["neogeo", "mvs", "ngcd"] {
+        let mut server = Server::new(Box::new(NeoOpener));
+        open_neo_session(&mut server, system, "test");
+        call(&mut server, "cdl.start", json!({})).unwrap();
+        call(&mut server, "run.step_frames", json!({"frames": 1})).unwrap();
+        let status = call(&mut server, "run.status", json!({})).unwrap();
+        let live = call(&mut server, "disasm.export", json!({"format": "asm"})).unwrap();
+        assert_eq!(live["dialect"], "listing");
+        let text = live["listing"].as_str().unwrap();
+        assert!(text.contains("; block ") && text.contains("physical byte offsets"));
+        assert!(
+            text.lines()
+                .any(|line| line.contains("BRA") && line.ends_with("<PC-relative unresolved>"))
+        );
+        call(&mut server, "cdl.stop", json!({})).unwrap();
+        let stopped = call(&mut server, "disasm.export", json!({"format": "asm"})).unwrap();
+        assert_eq!(live, stopped);
+        assert_eq!(call(&mut server, "run.status", json!({})).unwrap(), status);
+    }
 }
 
 #[test]
@@ -528,7 +584,8 @@ fn inspect_twice(server: &mut Server) -> Value {
 
 #[test]
 fn mcp_neogeo_aes_latches_are_distinct_from_fix_routing() {
-    let mut server = open_cart(synthetic_cartridge_session(NeoBoard::Aes));
+    let mut server = Server::new(Box::new(NeoOpener));
+    open_neo_session(&mut server, "neogeo", "aes");
     let boot = inspect_twice(&mut server);
     assert_eq!(boot["slot_count"], 1);
     assert_eq!(boot["cartridge_present"], true);
@@ -621,13 +678,11 @@ fn mcp_neogeo_protection_reads_preserve_rng_serial_and_pvc_registers() {
 fn mcp_neogeo_cartridge_tools_refuse_cd_and_closed_debugger_gate() {
     let mut server = Server::new(Box::new(NeoOpener));
     open_neo_session(&mut server, "ngcd", "cd");
-    let mut aes = synthetic_cartridge_session(NeoBoard::Aes);
-    aes.set_integrity_mode(true).unwrap();
-    let mut locked = open_cart(aes);
+    open_neo_session(&mut server, "claimed", "verified");
     for tool in ["neogeo.banks", "neogeo.system"] {
         let error = call(&mut server, tool, json!({"session": "cd"})).unwrap_err();
         assert!(error.contains("Neo Geo CD") && error.contains("AES/MVS"));
-        let error = call(&mut locked, tool, json!({})).unwrap_err();
+        let error = call(&mut server, tool, json!({"session": "verified"})).unwrap_err();
         assert!(error.contains("No debugger probe"));
     }
 }
@@ -1184,4 +1239,204 @@ fn lspc_hit_test_refuses_invalid_coordinates_modes_and_other_systems() {
             .unwrap_err()
             .contains("does not support")
     );
+}
+
+fn saved_state(server: &mut Server, name: &str) -> Vec<u8> {
+    let handle = server.resolve_session(name).unwrap();
+    server
+        .session_mut(&handle)
+        .unwrap()
+        .machine
+        .save_state()
+        .unwrap()
+}
+
+// Report the first differing offset without dumping both states into the CI log.
+fn assert_same_state(left: &[u8], right: &[u8]) {
+    assert_eq!(left.len(), right.len());
+    let mismatch = left.iter().zip(right).position(|(a, b)| a != b);
+    assert_eq!(mismatch, None);
+}
+
+#[test]
+fn ym2610_inspection_preserves_twin_state_and_digests_on_aes_mvs_and_cd() {
+    for system in ["sound", "mvs", "ngcd"] {
+        let mut server = Server::new(Box::new(NeoOpener));
+        open_neo_session(&mut server, system, "observed");
+        open_neo_session(&mut server, system, "plain");
+        let args = json!({"session": "observed"});
+        for _ in 0..2 {
+            let view = call(&mut server, "ym2610.inspect", args.clone()).unwrap();
+            assert_eq!(
+                view,
+                call(&mut server, "ym2610.inspect", args.clone()).unwrap()
+            );
+            assert_eq!(view["fm_channels"].as_array().unwrap().len(), 4);
+            assert_eq!(
+                view["fm_channels"][0]["operators"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                4
+            );
+            assert_eq!(view["ssg"]["channels"].as_array().unwrap().len(), 3);
+            assert!(view["timer_a"]["running"].is_boolean());
+            assert!(view["timer_b"]["counter"].is_number());
+            assert_eq!(view["adpcm_a"]["voices"].as_array().unwrap().len(), 6);
+            assert_eq!(view["has_adpcm_b"], system != "ngcd");
+            assert_eq!(view["adpcm_b"].is_object(), system != "ngcd");
+            if system == "ngcd" {
+                assert_eq!(view.get("adpcm_b"), Some(&Value::Null));
+            }
+            let step = call(&mut server, "run.step_frames", args.clone()).unwrap();
+            let plain = call(&mut server, "run.step_frames", json!({"session":"plain"})).unwrap();
+            assert!(step["digests"]["aud1"].is_string());
+            assert!(step["digests"]["vid2"].is_string());
+            assert_eq!(step["digests"], plain["digests"]);
+            assert_eq!(
+                step["status"]["masterClock"],
+                plain["status"]["masterClock"]
+            );
+            assert_same_state(
+                &saved_state(&mut server, "observed"),
+                &saved_state(&mut server, "plain"),
+            );
+        }
+    }
+}
+
+fn m68k_position(server: &mut Server) -> (Value, Value) {
+    let regs = call(server, "cpu.registers", json!({"cpu": "m68k"})).unwrap();
+    (regs["pc"].clone(), regs["d0"].clone())
+}
+
+#[test]
+fn ym2610_host_command_waits_for_a_step_and_release_resumes_the_guest() {
+    let mut server = Server::new(Box::new(NeoOpener));
+    open_neo_session(&mut server, "sound", "aes");
+    call(&mut server, "run.step_frames", json!({})).unwrap();
+    let guest = call(&mut server, "ym2610.inspect", json!({})).unwrap();
+    assert_eq!(guest["selected_bank"], 0);
+    assert_eq!(guest["selected_reg"], 8);
+    assert_eq!(guest["ssg"]["channels"][0]["volume"], 11);
+    assert_eq!(guest["player"]["nmi_enabled"], true);
+    assert_eq!(guest["player"]["command"], 0x31);
+    assert_eq!(guest["player"]["reply"], 0xcd);
+    assert_eq!(guest["player"]["recent_commands"], json!([]));
+
+    call(&mut server, "ym2610.hold_68000", json!({"held":true})).unwrap();
+    // Allow an in-flight bus cycle to settle before measuring the parked CPU.
+    call(&mut server, "run.step_frames", json!({})).unwrap();
+    let parked = m68k_position(&mut server);
+    let before = call(&mut server, "ym2610.inspect", json!({})).unwrap();
+    call(
+        &mut server,
+        "ym2610.send_command",
+        json!({"command":"0x2a"}),
+    )
+    .unwrap();
+    let posted = call(&mut server, "ym2610.inspect", json!({})).unwrap();
+    assert_eq!(posted["tick"], before["tick"]);
+    assert_eq!(posted["player"]["hold_68000"], true);
+    assert_eq!(posted["player"]["command"], 0x2a);
+    assert_eq!(posted["player"]["reply"], 0xcd);
+    assert_eq!(
+        posted["player"]["recent_commands"],
+        json!([{
+            "source": "host", "command": 0x2a, "tick": before["tick"], "reply_before": 0xcd
+        }])
+    );
+    assert_eq!(
+        posted,
+        call(&mut server, "ym2610.inspect", json!({})).unwrap()
+    );
+    call(&mut server, "run.step_frames", json!({})).unwrap();
+    let reply = call(&mut server, "ym2610.inspect", json!({})).unwrap();
+    assert_eq!(reply["player"]["reply"], 0xd4);
+    assert_eq!(m68k_position(&mut server), parked);
+
+    call(&mut server, "ym2610.hold_68000", json!({"held":false})).unwrap();
+    call(&mut server, "run.step_frames", json!({})).unwrap();
+    assert_ne!(m68k_position(&mut server).1, parked.1);
+}
+
+#[test]
+fn ym2610_reset_clears_the_sound_side_and_keeps_the_hold_and_history() {
+    for system in ["sound", "ngcd"] {
+        let mut server = Server::new(Box::new(NeoOpener));
+        open_neo_session(&mut server, system, "test");
+        call(&mut server, "run.step_frames", json!({})).unwrap();
+        call(&mut server, "ym2610.hold_68000", json!({"held":true})).unwrap();
+        call(&mut server, "ym2610.send_command", json!({"command":255})).unwrap();
+        let before = call(&mut server, "ym2610.inspect", json!({})).unwrap();
+        assert_eq!(before["player"]["command"], 255);
+        let position = m68k_position(&mut server);
+        call(&mut server, "ym2610.reset_sound", json!({})).unwrap();
+        let reset = call(&mut server, "ym2610.inspect", json!({})).unwrap();
+        assert_eq!(reset["tick"], before["tick"]);
+        assert_eq!(m68k_position(&mut server), position);
+        let player = &reset["player"];
+        assert_eq!(player["hold_68000"], true);
+        assert_eq!(player["command"], 0);
+        assert_eq!(player["reply"], 0);
+        assert_eq!(player["nmi_enabled"], false);
+        assert_eq!(player["z80_released"], true);
+        assert_eq!(
+            player["recent_commands"],
+            before["player"]["recent_commands"]
+        );
+        assert_eq!(reset["ssg"]["channels"][0]["volume"], 0);
+    }
+}
+
+#[test]
+fn ym2610_rejects_bad_commands_atomically_and_respects_the_probe_gate() {
+    let mut server = Server::new(Box::new(NeoOpener));
+    open_neo_session(&mut server, "sound", "aes");
+    call(&mut server, "ym2610.send_command", json!({"command":0})).unwrap();
+    let before = call(&mut server, "ym2610.inspect", json!({})).unwrap();
+    let state = saved_state(&mut server, "aes");
+    for command in [
+        json!(-1),
+        json!(256),
+        json!("0x100"),
+        json!(1.5),
+        Value::Null,
+    ] {
+        assert!(
+            call(
+                &mut server,
+                "ym2610.send_command",
+                json!({"command":command})
+            )
+            .is_err()
+        );
+    }
+    assert!(call(&mut server, "ym2610.hold_68000", json!({})).is_err());
+    assert_eq!(
+        before,
+        call(&mut server, "ym2610.inspect", json!({})).unwrap()
+    );
+    assert_same_state(&state, &saved_state(&mut server, "aes"));
+
+    let mut claimed = Server::new(Box::new(NeoOpener));
+    open_neo_session(&mut claimed, "claimed", "verified");
+    let mut other = super::open();
+    for (tool, args) in [
+        ("ym2610.inspect", json!({})),
+        ("ym2610.send_command", json!({"command":77})),
+        ("ym2610.hold_68000", json!({"held":true})),
+        ("ym2610.reset_sound", json!({})),
+    ] {
+        assert!(
+            call(&mut claimed, tool, args.clone())
+                .unwrap_err()
+                .contains("No debugger probe")
+        );
+        assert!(
+            call(&mut other, tool, args)
+                .unwrap_err()
+                .contains("does not support")
+        );
+    }
 }

@@ -18,6 +18,7 @@ use crate::neogeo_persist::{BiosChangePolicy, CabinetId, CardId, MemFiles, Store
 use crate::{NeoGeoOpenRequest, neogeo_open_saves};
 use sha2::{Digest, Sha256};
 use top_core::neogeo::{Cartridge, Firmware, Fit, Input};
+use top_host_api::Ym2610ProbeExt;
 use top_host_api::clock::{CivilTime, ClockChoice, HostInstant};
 use top_host_api::{EffectSink, PcmBatch, Ym2610MixControl, Ym2610MixSource};
 
@@ -578,7 +579,11 @@ fn session_gate_refuses_probes_mutation_cheats_debug_dips_and_sound_commands() {
 
     // With probe open before claim, set hold_68000 and preview mix.
     {
-        let probe = session.probe().expect("probe open before claim");
+        let probe = session
+            .probe()
+            .expect("probe open before claim")
+            .ym2610_ext_mut()
+            .unwrap();
         probe.ym2610_set_hold_68000(true).unwrap();
         probe
             .set_ym2610_mix(Ym2610MixControl::default().with_muted(Ym2610MixSource::Fm(0), true))
@@ -593,17 +598,14 @@ fn session_gate_refuses_probes_mutation_cheats_debug_dips_and_sound_commands() {
     assert!(claimed.probe().is_none());
     assert_eq!(claimed.admit_debug(), Err(DebugError::Refused));
     assert_eq!(
-        Probe::ym2610_send_sound_command(&mut claimed, 0x01),
+        claimed.ym2610_send_sound_command(0x01),
         Err(DebugError::Refused)
     );
     assert_eq!(
-        Probe::ym2610_set_hold_68000(&mut claimed, true),
+        claimed.ym2610_set_hold_68000(true),
         Err(DebugError::Refused)
     );
-    assert_eq!(
-        Probe::ym2610_reset_sound(&mut claimed),
-        Err(DebugError::Refused)
-    );
+    assert_eq!(claimed.ym2610_reset_sound(), Err(DebugError::Refused));
     assert_eq!(
         Probe::neogeo_write_debug_dips(&mut claimed, [0x01, 0x02]),
         Err(DebugError::Refused)
@@ -851,12 +853,20 @@ fn a_held_68000_arms_the_probe_until_it_is_released() {
     let mut session = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
     assert!(!session.probe().unwrap().armed());
     let probe = session.probe().unwrap();
-    probe.ym2610_set_hold_68000(true).unwrap();
+    probe
+        .ym2610_ext_mut()
+        .unwrap()
+        .ym2610_set_hold_68000(true)
+        .unwrap();
     assert!(probe.armed());
     run_one_field(&mut session);
     let probe = session.probe().unwrap();
     assert!(probe.armed());
-    probe.ym2610_set_hold_68000(false).unwrap();
+    probe
+        .ym2610_ext_mut()
+        .unwrap()
+        .ym2610_set_hold_68000(false)
+        .unwrap();
     assert!(!probe.armed());
 }
 
@@ -872,16 +882,16 @@ fn probe_wires_dbg3_dbg5_and_dbg6_panels() {
     assert!(Probe::lspc_fix_tile(&mvs, 0, 0).is_some());
 
     // DBG5: YM2610 panel, sound-command player, VGM capture.
-    assert!(Probe::ym2610_supported(&mvs));
-    assert!(Probe::ym2610_view(&mvs).is_ok());
-    Probe::set_ym2610_vgm_capture(&mut mvs, true).unwrap();
-    assert!(Probe::ym2610_view(&mvs).unwrap().vgm.recording);
-    let capture = Probe::ym2610_vgm_capture_take(&mvs).unwrap();
+    assert!(mvs.ym2610_ext().is_some());
+    assert!(mvs.ym2610_view().is_ok());
+    mvs.set_ym2610_vgm_capture(true).unwrap();
+    assert!(mvs.ym2610_view().unwrap().vgm.recording);
+    let capture = mvs.ym2610_vgm_capture_take().unwrap();
     assert_eq!(capture.chip_hz, crate::debug::ym2610::MVS_YM2610_HZ);
-    Probe::clear_ym2610_vgm_capture(&mut mvs).unwrap();
-    Probe::ym2610_send_sound_command(&mut mvs, 0x33).unwrap();
-    assert_eq!(Probe::ym2610_view(&mvs).unwrap().player.command, 0x33);
-    Probe::ym2610_reset_sound(&mut mvs).unwrap();
+    mvs.clear_ym2610_vgm_capture().unwrap();
+    mvs.ym2610_send_sound_command(0x33).unwrap();
+    assert_eq!(mvs.ym2610_view().unwrap().player.command, 0x33);
+    mvs.ym2610_reset_sound().unwrap();
 
     // DBG6: System panel, live DIPs and Debug DIPs.
     assert!(Probe::neogeo_system_supported(&mvs));
@@ -1563,7 +1573,7 @@ fn ym2610_banked_m1_selects_high_v_rom_audio_on_mvs_and_aes() {
             run_one_field_audio(&mut session, &mut audio),
             RunOutcome::FrameDone
         );
-        let view = session.probe().unwrap().ym2610_view().unwrap();
+        let view = session.ym2610_view().unwrap();
         assert!(view.mix.is_default());
         assert_eq!(view.adpcm_a.voices[0].start_addr, 0x60_0000);
         // Predictors -6 and +24 at full gain, each held for >2 output pairs.
@@ -1581,8 +1591,6 @@ fn ym2610_cartridge_mute_and_solo_leave_canonical_digests_unchanged() {
         let mut soloed = boot_ym2610_cart_session(board);
 
         muted
-            .probe()
-            .unwrap()
             .set_ym2610_mix(
                 Ym2610MixControl::default()
                     .with_muted(Ym2610MixSource::Ssg(0), true)
@@ -1590,8 +1598,6 @@ fn ym2610_cartridge_mute_and_solo_leave_canonical_digests_unchanged() {
             )
             .unwrap();
         soloed
-            .probe()
-            .unwrap()
             .set_ym2610_mix(Ym2610MixControl::default().with_solo(Ym2610MixSource::Ssg(0), true))
             .unwrap();
 
@@ -1639,7 +1645,7 @@ fn ym2610_cartridge_mute_and_solo_leave_canonical_digests_unchanged() {
         assert!(solo_pcm.0.iter().any(|&f| f != [0; 2]), "{board:?}");
         assert_ne!(solo_pcm.0, plain_pcm.0, "{board:?}");
 
-        let view = plain.probe().unwrap().ym2610_view().unwrap();
+        let view = plain.ym2610_view().unwrap();
         assert!(view.adpcm_b.is_some(), "{board:?}");
         assert_eq!(view.ssg.channels[0].period, 4, "{board:?}");
         assert_eq!(view.ssg.channels[0].volume, 15, "{board:?}");
@@ -1657,7 +1663,7 @@ fn ym2610_cartridge_vgm_capture_records_writes_and_adpcm_blocks_on_mvs_and_aes()
     ] {
         let mut s = boot_ym2610_cart_session(board);
         {
-            let probe = s.probe().unwrap();
+            let probe = s.probe().unwrap().ym2610_ext_mut().unwrap();
             assert_eq!(
                 probe.ym2610_vgm_capture_take(),
                 Err(DebugError::Unavailable),
@@ -1670,7 +1676,7 @@ fn ym2610_cartridge_vgm_capture_records_writes_and_adpcm_blocks_on_mvs_and_aes()
         assert_eq!(run_one_field_audio(&mut s, &mut pcm), RunOutcome::FrameDone);
 
         let capture = {
-            let probe = s.probe().unwrap();
+            let probe = s.probe().unwrap().ym2610_ext_mut().unwrap();
             probe.set_ym2610_vgm_capture(false).unwrap();
             assert!(!probe.armed(), "{board:?}");
             probe.ym2610_vgm_capture_take().unwrap()
@@ -1696,9 +1702,9 @@ fn ym2610_cartridge_vgm_capture_records_writes_and_adpcm_blocks_on_mvs_and_aes()
             "{board:?}"
         );
 
-        s.probe().unwrap().clear_ym2610_vgm_capture().unwrap();
+        s.clear_ym2610_vgm_capture().unwrap();
         assert_eq!(
-            s.probe().unwrap().ym2610_vgm_capture_take(),
+            s.ym2610_vgm_capture_take(),
             Err(DebugError::Unavailable),
             "{board:?}"
         );
@@ -1706,7 +1712,7 @@ fn ym2610_cartridge_vgm_capture_records_writes_and_adpcm_blocks_on_mvs_and_aes()
         // Hold the 68000, let any in-flight bus cycle settle into the parked state,
         // then send a sound command and verify the 68000 stays frozen while Z80 echoes cmd ^ 0x55.
         let d0_before = {
-            let probe = s.probe().unwrap();
+            let probe = s.probe().unwrap().ym2610_ext_mut().unwrap();
             probe.ym2610_set_hold_68000(true).unwrap();
             probe
                 .registers(crate::debug::neo::NEO_M68K)
@@ -1718,7 +1724,7 @@ fn ym2610_cartridge_vgm_capture_records_writes_and_adpcm_blocks_on_mvs_and_aes()
         };
         assert_eq!(run_one_field_audio(&mut s, &mut pcm), RunOutcome::FrameDone);
         let m68k_parked = {
-            let probe = s.probe().unwrap();
+            let probe = s.probe().unwrap().ym2610_ext_mut().unwrap();
             let regs = probe.registers(crate::debug::neo::NEO_M68K).unwrap();
             let d0_parked = regs.iter().find(|r| r.name == "D0").unwrap().value;
             assert!(
@@ -1729,7 +1735,7 @@ fn ym2610_cartridge_vgm_capture_records_writes_and_adpcm_blocks_on_mvs_and_aes()
             regs
         };
         assert_eq!(run_one_field_audio(&mut s, &mut pcm), RunOutcome::FrameDone);
-        let probe = s.probe().unwrap();
+        let probe = s.probe().unwrap().ym2610_ext_mut().unwrap();
         assert_eq!(
             probe.registers(crate::debug::neo::NEO_M68K).unwrap(),
             m68k_parked,
@@ -1868,6 +1874,133 @@ fn neogeo_probe_ext_exposes_passive_lspc_counters_without_side_effects() {
         NeoGeoProbeExt::neogeo_system_view(&claimed),
         Err(DebugError::Refused)
     );
+}
+
+#[test]
+fn banked_cdl_branch_has_a_physical_position_and_no_guessed_target() {
+    use top_host_api::CdlConfig;
+
+    let mut cart = synthetic_cartridge();
+    let mut p = cart.p.into_vec();
+    p.resize(0x20_0000, 0);
+    // Bank zero places the second MiB of P at $200000.
+    words(&mut p, 0x120, &[0x4ef9, 0x0020, 0x0100]); // JMP $200100
+    words(&mut p, 0x10_0100, &[0x7000, 0x60fc]); // MOVEQ #0,D0 / BRA.S $200100
+    cart.p = p.into_boxed_slice();
+    let mut session =
+        NeoGeoSession::boot(Board::Aes, synthetic_firmware_exec(Board::Aes), Some(cart)).unwrap();
+    session.set_cdl_logging(Some(CdlConfig::default())).unwrap();
+    assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
+    let cut = session.cut();
+    let listing = session.cdl_export_source().unwrap();
+    assert_eq!(session.cut(), cut);
+    assert!(listing.contains("physical byte offsets"));
+    assert!(listing.contains("JMP $00200100.L"));
+    assert!(listing.contains("MOVEQ #0,D0"));
+    let branch = listing
+        .lines()
+        .find(|line| line.trim_start().starts_with("$100102  60FC"))
+        .expect("the instruction spans the code and operand flag runs");
+    assert!(branch.contains("BRA") && branch.ends_with("<PC-relative unresolved>"));
+    assert!(!branch.contains("$100100"));
+    assert_eq!(branch.matches('$').count(), 1);
+}
+
+#[test]
+fn cartridge_writers_follow_the_board_clock_across_stops_and_resume() {
+    use crate::debug::neo::{NEO_M68K, NEO_M68K_SPACE};
+    use top_host_api::{
+        AccessKind, AccessPhase, AccessSpace, LastWriter, Rule, RuleAction, RuleSelector,
+    };
+
+    for board in [Board::Aes, Board::Mvs] {
+        let boot = || {
+            NeoGeoSession::boot(
+                board,
+                synthetic_firmware_exec(board),
+                Some(synthetic_cartridge()),
+            )
+            .unwrap()
+        };
+        let mut session = boot();
+        let start = session.cut();
+        session.set_last_writer_tracking(true).unwrap();
+        let id = session
+            .set_rule(Rule {
+                source: NEO_M68K,
+                selector: RuleSelector::Access {
+                    space: AccessSpace::Architectural(NEO_M68K_SPACE),
+                    addresses: 0x10_0000..=0x10_0001,
+                    kind: AccessKind::Write,
+                    lanes: 3,
+                    phase: AccessPhase::Post,
+                    value: None,
+                    status: None,
+                    action: RuleAction::Stop,
+                },
+            })
+            .unwrap();
+        for value in 1..=2 {
+            let RunOutcome::Stopped(reason) = run_one_field(&mut session).0 else {
+                panic!("expected a work RAM write");
+            };
+            let cut = session.cut();
+            assert_eq!(reason.cut, cut);
+            assert_eq!(reason.stops.len(), 1);
+            let (space, offset) = session
+                .last_writer_storage(NEO_M68K_SPACE, 0x10_0001)
+                .unwrap();
+            let LastWriter::Covered {
+                from,
+                through,
+                write,
+            } = session.last_writer(space, offset).unwrap()
+            else {
+                panic!("the stopped write must be retained");
+            };
+            assert_eq!((from, through), (start, cut));
+            assert_eq!(write.at, reason.stops[0].at);
+            assert_eq!(write.at.domain, cut.domain);
+            assert_eq!(write.at.edge + 1, cut.edge);
+            assert_eq!(write.value, value);
+            assert_eq!(session.cut(), cut);
+        }
+        session.clear_rule(id).unwrap();
+        session.set_last_writer_tracking(false).unwrap();
+        let mut plain = boot();
+        assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
+        assert_eq!(run_one_field(&mut plain).0, RunOutcome::FrameDone);
+        assert_eq!(session.cut(), plain.cut());
+        assert_eq!(session.digests(), plain.digests());
+        assert_eq!(session.state_hash().unwrap(), plain.state_hash().unwrap());
+    }
+}
+
+#[test]
+fn writer_ring_discards_staged_writes_at_and_beyond_the_cut() {
+    use top_core::{CycleKind, Observer, ProbeEvent, Size};
+
+    let mut session = boot_aes();
+    let cut = session.cut();
+    let debug = &mut session.debug;
+    debug.set_writer_tracking(true);
+    debug.observe_from(&session.system, cut);
+    for at in [cut.edge, cut.edge + 1] {
+        let _ = debug.exec.obs.probe(
+            &ProbeEvent::After {
+                master: 0,
+                addr: 0x10_0000,
+                size: Size::Word,
+                pc: None,
+                kind: CycleKind::Write,
+                data: 1,
+                at,
+            },
+            false,
+        );
+    }
+    debug.finish_run(&session.system, cut, true);
+    assert_eq!(debug.writer_runs_at(AddressSpace(2), 0), 0);
 }
 
 #[test]
