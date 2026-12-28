@@ -76,8 +76,8 @@
 //! 5. **Reset contents.** After reset CR1 to CR4 hold the characters of
 //!    "CDBLOCK", one zero byte first. Community level \[3].
 //! 6. **Timing.** Seek time, the delay before the first sector and the
-//!    command durations are not in \[1]. For queries 00h and 01h we use
-//!    84 ticks of an 11,289,600 Hz model clock from dispatch to answer
+//!    command durations are not in \[1]. For 00h, 01h, 06h, 67h and 75h we use
+//!    84 ticks of an 11,289,600 Hz model clock after the worker is free
 //!    (single source, \[6]). This is not the SH-1 clock. We dispatch on the
 //!    CR4 word write and sample all four words together. Further writes
 //!    update the host registers but cannot replace the dispatched command
@@ -98,6 +98,29 @@
 //!    Both raise only CMOK. Official \[1] pp. 28–32, 59–60 and 73–76 for
 //!    the handshake and status format. Codes and hardware words are
 //!    single-source \[6], including the choice before initialization (U-4864).
+//!
+//! 10. **Abort File (75h).** This answers with the standard report. It
+//!     stops file access and requests pause without resetting the selector
+//!     or releasing buffered sectors. EFLS follows even for an idle worker.
+//!     Official \[1] pp. 30, 53 and §8.6 for the effects. Single-source
+//!     \[6] for the code, answer, idle case and worker timing. The worker
+//!     latches EFLS 60 model ticks after the answer and occupies the next
+//!     60 ticks before processing another request (U-4860). No file or
+//!     drive engine runs yet. An empty drive stays empty.
+//! 11. **Invalid position.** OPEN, NODISC and ERROR report all ones in
+//!     every byte after the status byte, including flags and repeat count.
+//!     This applies to standard responses and periodic reports, without
+//!     erasing the retained position. Official \[1] pp. 60–61.
+//!
+//! 12. **Idle End Data Transfer (06h).** Without an active transfer the
+//!     word count reports an error (official \[1] p. 81). The count is
+//!     `FFFFFFh` after the status byte, CR3 and CR4 are zero and there is
+//!     no EHST (single-source \[6]). No command starts a transfer yet.
+//!
+//! 13. **Get Copy Error (67h).** The initial result is success (official
+//!     \[1] p. 98). Before any copy or move, only the status byte is
+//!     nonzero on an empty drive (single-source \[6]). Copy and move
+//!     operations remain for CDB-08.
 //!
 //! ## Known unknowns
 //!
@@ -120,9 +143,12 @@
 //!    June 2, 1995, correction to page 31, "Periodic response".
 //! 6. Mednafen 1.32.1, libretro-mirrors/mednafen-git at
 //!    `f0ee9d595db68ad5247ba5ac6a8367fdced9c3fc`, `src/ss/cdb.cpp:1680–1695`
-//!    (status), `src/ss/cdb.cpp:1861–1885` (answer), `src/ss/cdb.cpp:2584–2619`
+//!    (status), `src/ss/cdb.cpp:1070–1078,1238–1253,2568–2575,3910–3916`
+//!    (file abort and completion), `src/ss/cdb.cpp:1861–1885` (answer),
+//!    `src/ss/cdb.cpp:3673–3677` (copy result), `src/ss/cdb.cpp:2584–2619`
 //!    (dispatch and queries), `src/ss/cdb.cpp:4149–4158,4213–4223` (register
-//!    access), `src/ss/smpc.cpp:700–702` (time unit).
+//!    access), `src/ss/cdb.cpp:2733–2782` (transfer end),
+//!    `src/ss/smpc.cpp:700–702` (time unit).
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
@@ -410,6 +436,8 @@ pub struct CdBlockState {
     pub report_clock: u32,
     /// Snapshot at dispatch, independent of subsequent host writes.
     pub dispatch: report::Dispatch,
+    /// File worker clocks remaining, including recovery after EFLS.
+    pub abort_clock: u32,
 }
 
 macro_rules! cd_versions {
@@ -422,24 +450,48 @@ macro_rules! cd_versions {
         pod_struct!(CdBlockV2 {
             $($id => $name: $ty,)+
         });
-        pod_struct!(CdBlockState {
+        #[allow(clippy::struct_excessive_bools, reason = "independent flags")]
+        #[derive(Clone, Copy)]
+        struct CdBlockV3 {
+            $($name: $ty,)+
+            dispatch: report::Dispatch,
+        }
+        pod_struct!(CdBlockV3 {
             $($id => $name: $ty,)+
             20 => dispatch: report::Dispatch; since(3),
         });
+        pod_struct!(CdBlockState {
+            $($id => $name: $ty,)+
+            20 => dispatch: report::Dispatch; since(3),
+            21 => abort_clock: u32; since(4),
+        });
 
-        fn migrate_v2(prior: file::Prior<'_>, out: &mut CdBlockState) -> Result<(), file::Error> {
+        fn migrate_v2(prior: file::Prior<'_>, out: &mut CdBlockV3) -> Result<(), file::Error> {
             let mut old = CdBlockV2 { $($name: out.$name,)+ };
             prior.decode(&file::Schema {
                 tag: CdBlock::CHUNK, version: 2, previous: None,
             }, &mut old)?;
             // v2 saved the host words but had no clock for pending commands.
-            *out = CdBlockState {
+            *out = CdBlockV3 {
                 $($name: old.$name,)+
                 dispatch: if old.command_waits {
                     report::Dispatch::start(old.command)
                 } else {
                     report::Dispatch::IDLE
                 },
+            };
+            Ok(())
+        }
+
+        fn migrate_v3(prior: file::Prior<'_>, out: &mut CdBlockState) -> Result<(), file::Error> {
+            let mut old = CdBlockV3 { $($name: out.$name,)+ dispatch: out.dispatch };
+            prior.decode(&file::Schema {
+                tag: CdBlock::CHUNK, version: 3, previous: Some(migrate_v2),
+            }, &mut old)?;
+            *out = CdBlockState {
+                $($name: old.$name,)+
+                dispatch: old.dispatch.upgrade_v3(old.command_waits),
+                abort_clock: 0,
             };
             Ok(())
         }
@@ -502,6 +554,7 @@ impl CdBlockState {
             double_speed: true,
             report_clock: report::PERIOD_IDLE,
             dispatch: report::Dispatch::IDLE,
+            abort_clock: 0,
         }
     }
 
@@ -510,6 +563,14 @@ impl CdBlockState {
     /// [`status::WAIT`].
     #[must_use]
     pub fn standard_response(&self, extra_flags: u8) -> [u16; 4] {
+        if matches!(self.status, status::OPEN | status::NO_DISC | status::ERROR) {
+            return [
+                u16::from_be_bytes([self.status | extra_flags, 0xFF]),
+                0xFFFF,
+                0xFFFF,
+                0xFFFF,
+            ];
+        }
         let fad = self.fad.to_be_bytes();
         [
             u16::from_be_bytes([self.status | extra_flags, self.flags_repeat]),
@@ -557,7 +618,7 @@ impl CdBlock {
     pub const SCHEMA: file::Schema<CdBlockState> = file::Schema {
         tag: Self::CHUNK,
         version: Self::VERSION,
-        previous: Some(migrate_v2),
+        previous: Some(migrate_v3),
     };
 
     #[must_use]
@@ -646,7 +707,7 @@ impl Stateful for CdBlock {
     type Scalars = CdBlockState;
     type Config = Config;
     const CHUNK: [u8; 4] = *b"SACD";
-    const VERSION: u16 = 3;
+    const VERSION: u16 = 4;
 
     fn config(&self) -> &Self::Config {
         &self.config
@@ -677,7 +738,7 @@ impl Stateful for CdBlock {
             && connection_fits(st.device_connection, FILTERS)
             && st.hirq & !hirq::ALL == 0
             && st.hirq_mask & !hirq::ALL == 0
-            && st.dispatch.valid(st.command_waits)
+            && st.dispatch.valid(st.command_waits, st.abort_clock)
             && st.fad <= 0x00FF_FFFF
             && (1..=report::PERIOD_IDLE).contains(&st.report_clock)
         {

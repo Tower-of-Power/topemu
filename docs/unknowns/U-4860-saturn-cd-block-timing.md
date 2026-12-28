@@ -25,6 +25,10 @@ filed_from: "[CD block](../../crates/top-cdblock/src/lib.rs)"
   Compare forward and backward seeks around 149/150 frames and longer
   distances, from pause and stop. Test overlapping writes separately.
 - **Current implementation choice** — The host interface samples all four
-  words on the CR4 word write. Status and hardware information take 84 model
-  ticks. A second write cannot replace the sampled request or queue another.
+  words on the CR4 word write. Status, hardware information, Abort File, idle End
+  Data Transfer and Get Copy Error take 84 model ticks after the command
+  processor is free. Abort File occupies it for another 120 ticks, with
+  EFLS halfway through. A command written in this window keeps its sampled
+  words and waits for the remaining ticks. A second write cannot replace
+  the sampled request or queue another.
   Drive scheduling remains for CDB-02 and CDB-05.

@@ -1030,6 +1030,14 @@ fn an_epoch_eleven_file_starts_a_pending_query_from_the_saved_host_words() {
     remove_last_field(
         &mut bytes,
         b"SACD\x07\0\0\0\x01",
+        3,
+        0x0285_9c19_8991_5e5a,
+        &[0, 21, 3],
+        7 + u32::FILE_LEN,
+    );
+    remove_last_field(
+        &mut bytes,
+        b"SACD\x07\0\0\0\x01",
         2,
         0x580f_2b42_4be7_cd44,
         &[0, 20, 12],

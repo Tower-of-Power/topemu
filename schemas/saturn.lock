@@ -37,3 +37,5 @@
 53414244 8 59d81da79aa0aeef
 # SACD saves the sampled command and the clocks until its answer.
 53414344 3 02859c1989915e5a
+# SACD saves the file worker through EFLS and its remaining recovery time.
+53414344 4 5c8f4a4d5c75081e
