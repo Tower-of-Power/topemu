@@ -59,7 +59,6 @@ same one. A row leaves the table when its ADR merges. The slug is the one in
 | --- | --- | --- |
 | 0061 | N-Gage family | `ngage` |
 | 0073 | The operating system layer as a component kind (#3417) | |
-| 0085 | Disassembly interchange (#4945, RE-CORE-04) | `disassembly-interchange` |
 
 A family ADR fixes, for its family: the time domain (an existing
 `DomainId` when the master clock lies on a grid that already has one, a new

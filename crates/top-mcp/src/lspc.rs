@@ -5,8 +5,8 @@ use std::ops::Range;
 
 use serde_json::{Value, json};
 use top_host_api::{
-    DebugError, LSPC_FIX_COLUMNS, LSPC_FIX_ROWS, LSPC_LINE_LIMIT, LSPC_SPRITES, LspcFixBanking,
-    LspcFixSource, LspcSpriteStore, LspcView,
+    DebugError, LSPC_FIX_COLUMNS, LSPC_FIX_ROWS, LSPC_LINE_LIMIT, LSPC_SPRITES, LspcColor,
+    LspcFixBanking, LspcFixHit, LspcFixSource, LspcSpriteHit, LspcSpriteStore, LspcView,
 };
 use top_probe::lspc;
 
@@ -188,6 +188,105 @@ pub(crate) fn palette(server: &mut Server, args: &Args) -> Result<Output> {
     Ok(json!({
         "bank": bank, "shadow": view.shadow, "start": range.start,
         "count": range.len(), "total": lspc::PALETTE_WORDS, "entries": entries,
+    })
+    .into())
+}
+
+fn hit_color(bank: u8, color: LspcColor) -> Value {
+    json!({
+        "bank": bank, "index": color.index, "palette": color.index / 16,
+        "pen": color.pen(), "word": color.word, "dark": lspc::dark(color.word),
+    })
+}
+
+fn controls(index: usize, words: [u16; 3]) -> Value {
+    json!({
+        "index": index,
+        "scb2": {"address": 0x8000 + index, "word": words[0]},
+        "scb3": {"address": 0x8200 + index, "word": words[1]},
+        "scb4": {"address": 0x8400 + index, "word": words[2]},
+    })
+}
+
+fn sprite_hit(s: &LspcSpriteHit, bank: u8, cd: bool) -> Value {
+    let base = s.index * 64 + s.slot * 2;
+    let attr = s.scb1[1];
+    let physical = s.physical.map(|(tile_base, planes, bit)| {
+        json!({
+            "tile_base": tile_base, "tile_bytes": 128, "planes": planes, "bit": bit,
+        })
+    });
+    json!({
+        "layer": "sprite", "strip": s.index, "transparent": s.color.pen() == 0,
+        "color": hit_color(bank, s.color),
+        "controls": controls(s.index, s.controls),
+        "chain_from": s.chain.map(|(i, words)| controls(i, words)),
+        "x": s.x, "y": s.y, "width": s.width, "height": s.height,
+        "h_shrink": s.width - 1, "v_shrink": s.zoom,
+        "l0": {"table": s.zoom, "row": s.lookup, "offset": s.zoom * 256 + s.lookup,
+            "value": s.value, "mirrored": s.mirrored},
+        "slot": s.slot, "scb1": {"addresses": [base, base + 1], "words": s.scb1},
+        "horizontal_flip": attr & 1 != 0, "vertical_flip": attr & 2 != 0,
+        "four_frame": attr & 4 != 0, "eight_frame": attr & 8 != 0,
+        "programmed": s.programmed, "fetched": s.fetched,
+        "row": s.row, "column": s.column,
+        "store": if cd { "sprite_ram" } else { "c" }, "physical": physical,
+    })
+}
+
+fn fix_hit(f: &LspcFixHit, bank: u8, source: LspcFixSource, x: usize, y: usize) -> Value {
+    let markers: Vec<_> = f
+        .markers
+        .iter()
+        .map(|&(address, word)| json!({"address": address, "word": word}))
+        .collect();
+    let physical = f.physical.map(|(tile_base, byte, nibble)| {
+        json!({
+            "tile_base": tile_base, "tile_bytes": 32, "byte": byte, "nibble": nibble,
+        })
+    });
+    json!({
+        "layer": "fix", "transparent": f.color.pen() == 0, "color": hit_color(bank, f.color),
+        "cell": {"column": x / 8, "row": y / 8, "address": 0x7000 + x / 8 * 32 + y / 8,
+            "word": f.cell, "tile": f.cell & 0x0fff, "bank": f.bank},
+        "markers": markers, "row": y % 8, "column": x % 8,
+        "store": if source == LspcFixSource::Cd { "fix_ram" } else { fix_source(source) },
+        "physical": physical,
+    })
+}
+
+pub(crate) fn hit_test(server: &mut Server, args: &Args) -> Result<Output> {
+    if args.text("mode").unwrap_or("snapshot") != "snapshot" {
+        return Err(ToolError::new("Only snapshot mode is supported."));
+    }
+    let x = index(args, "x", 0, &(0..320))?;
+    let y = index(args, "y", 0, &(0..256))?;
+    let session = server.session()?;
+    let cut = session.machine.cut();
+    let hit = session.probe(move |probe| {
+        probe
+            .lspc_ext()
+            .ok_or(DebugError::Unsupported)?
+            .lspc_hit_test(x, y)
+            .ok_or_else(|| ToolError::new("Pixel outside the native aperture."))
+    })?;
+    let bank = hit.palette_bank;
+    let mut candidates = vec![json!({
+        "layer": "backdrop", "transparent": false, "color": hit_color(bank, hit.backdrop),
+    })];
+    let cd = hit.fix_source == LspcFixSource::Cd;
+    candidates.extend(hit.sprites.iter().map(|s| sprite_hit(s, bank, cd)));
+    if let Some(fix) = &hit.fix {
+        candidates.push(fix_hit(fix, bank, hit.fix_source, x, hit.logical_y));
+    }
+    Ok(json!({
+        "mode": "snapshot", "masterClock": cut.edge, "clock_domain": format!("{:?}", cut.domain),
+        "x": x, "y": y, "logical_y": hit.logical_y, "counters": lspc_json(hit.counters),
+        "video_enabled": hit.video_enabled, "shadow": hit.shadow,
+        "sprites_disabled": hit.sprites_disabled, "fix_disabled": hit.fix.is_none(),
+        "fix_source": fix_source(hit.fix_source), "fix_banking": fix_banking(hit.fix_banking),
+        "winner_index": hit.winner, "winner": candidates[hit.winner]["layer"],
+        "candidates": candidates,
     })
     .into())
 }

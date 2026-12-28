@@ -440,6 +440,12 @@ impl NgcdDebugExt for System<Ngcd> {
         self.machine().memory.video.controls(self.cut().edge)
     }
 
+    fn ngcd_lspc_hit_test(&self, x: usize, y: usize) -> Option<super::LspcHitTest> {
+        let sys = self.machine();
+        let fetch = graphics(self)?;
+        sys.memory.video.hit_test(&fetch, x, y)
+    }
+
     fn ngcd_debug_sprite_tile(&self, tile: u32) -> Option<[[u8; 16]; 16]> {
         let graphics = graphics(self)?;
         let tiles = top_lspc::SPRITE_BYTES / 128;

@@ -183,8 +183,12 @@ fn synthetic_cartridge_session(board: NeoBoard) -> NeoGeoSession {
             0x60f4, // BRA.S $134
         ],
     );
+    let mut sprites = vec![0; 0x100];
     if board == NeoBoard::Mvs {
         program_lspc(&mut p);
+        // Pixel (15, 15) of either tile after the two-tile C mask.
+        sprites[60] = 0x80;
+        sprites[188] = 0x80;
     }
     let mut z80 = vec![0; 0x1_0000];
     z80[..4].copy_from_slice(&[0x3e, 0x00, 0x76, 0x18]);
@@ -194,7 +198,7 @@ fn synthetic_cartridge_session(board: NeoBoard) -> NeoGeoSession {
         m1: z80.into_boxed_slice(),
         va: vec![0; 0x100].into_boxed_slice(),
         vb: Some(vec![0; 0x100].into_boxed_slice()),
-        c: vec![0; 0x100].into_boxed_slice(),
+        c: sprites.into_boxed_slice(),
         ..Cartridge::default()
     };
     NeoGeoSession::boot(board, firmware, Some(cart)).unwrap()
@@ -222,6 +226,7 @@ fn program_lspc(p: &mut [u8]) {
         0x33fc, 0xcf00, 0x0040, 0x0022, // bank 0, palette 1, pen 1
         0x13fc, 0, 0x003a, 0x000f, // select bank 1
         0x33fc, 0x20f0, 0x0040, 0x0022, // bank 1, palette 1, pen 1
+        0x33fc, 0x8abc, 0x0040, 0x0462, // bank 1, palette 35, pen 1
         0x13fc, 0, 0x003a, 0x0011, // shadow on
         0x60fe, // BRA.S *
     ]);
@@ -315,6 +320,29 @@ fn open_neo_session(server: &mut Server, system: &str, name: &str) {
         json!({"path": name, "system": system, "name": name}),
     )
     .unwrap();
+}
+
+#[test]
+fn mcp_neo_keeps_native_physical_listings_live_and_after_cdl_stop() {
+    for system in ["neogeo", "mvs", "ngcd"] {
+        let mut server = Server::new(Box::new(NeoOpener));
+        open_neo_session(&mut server, system, "test");
+        call(&mut server, "cdl.start", json!({})).unwrap();
+        call(&mut server, "run.step_frames", json!({"frames": 1})).unwrap();
+        let status = call(&mut server, "run.status", json!({})).unwrap();
+        let live = call(&mut server, "disasm.export", json!({"format": "asm"})).unwrap();
+        assert_eq!(live["dialect"], "listing");
+        let text = live["listing"].as_str().unwrap();
+        assert!(text.contains("; block ") && text.contains("physical byte offsets"));
+        assert!(
+            text.lines()
+                .any(|line| line.contains("BRA") && line.ends_with("<PC-relative unresolved>"))
+        );
+        call(&mut server, "cdl.stop", json!({})).unwrap();
+        let stopped = call(&mut server, "disasm.export", json!({"format": "asm"})).unwrap();
+        assert_eq!(live, stopped);
+        assert_eq!(call(&mut server, "run.status", json!({})).unwrap(), status);
+    }
 }
 
 #[test]
@@ -834,5 +862,106 @@ fn mcp_neogeo_m68k_trace_wrap_disable_and_deterministic_parity() {
     assert_eq!(
         (&regs_traced["d0"], &regs_traced["pc"]),
         (&regs_plain["d0"], &regs_plain["pc"])
+    );
+}
+
+#[test]
+fn lspc_hit_test_is_a_passive_native_snapshot_on_each_board() {
+    let mut server = Server::new(Box::new(NeoOpener));
+    for (system, name, source, store) in [
+        ("neogeo", "aes", "s", "s"),
+        ("mvs", "cabinet", "sfix", "sfix"),
+        ("ngcd", "cd", "cd", "fix_ram"),
+    ] {
+        open_neo_session(&mut server, system, name);
+        let args = json!({"session": name});
+        let before = call(&mut server, "run.status", args.clone()).unwrap();
+        let point = json!({"session":name, "x":319, "y":223});
+        let hit = call(&mut server, "lspc.hit_test", point.clone()).unwrap();
+        assert_eq!(hit["mode"], "snapshot");
+        assert_eq!(hit["masterClock"], before["masterClock"]);
+        assert_eq!(hit["logical_y"], 239);
+        assert_eq!(hit["fix_source"], source);
+        assert_eq!(hit["winner"], "backdrop");
+        assert_eq!(hit["winner_index"], 0);
+        let fix = &hit["candidates"][1];
+        assert_eq!(fix["store"], store);
+        assert_eq!(fix["cell"]["address"], 0x74fd);
+        assert_eq!(
+            fix["physical"],
+            json!({"tile_base":0,"tile_bytes":32,"byte":15,"nibble":1})
+        );
+        assert_eq!(hit, call(&mut server, "lspc.hit_test", point).unwrap());
+        assert_eq!(before, call(&mut server, "run.status", args).unwrap());
+    }
+}
+
+#[test]
+fn lspc_hit_test_follows_mvs_chain_and_transparent_sfix() {
+    let mut server = Server::new(Box::new(NeoOpener));
+    open_neo_session(&mut server, "mvs", "cabinet");
+    call(&mut server, "run.step_frames", json!({"frames": 1})).unwrap();
+    let before = call(&mut server, "run.status", json!({})).unwrap();
+    let hit = call(
+        &mut server,
+        "lspc.hit_test",
+        json!({"x":12,"y":0,"mode":"snapshot"}),
+    )
+    .unwrap();
+    assert_eq!(hit["winner"], "sprite");
+    assert_eq!(hit["winner_index"], 1);
+    let s = &hit["candidates"][1];
+    assert_eq!(s["strip"], 2);
+    assert_eq!(
+        s["controls"]["scb4"],
+        json!({"address":0x8402,"word":0x1234})
+    );
+    assert_eq!(
+        s["chain_from"]["scb2"],
+        json!({"address":0x8001,"word":0x0fba})
+    );
+    assert_eq!(
+        s["scb1"],
+        json!({"addresses":[128,129],"words":[13,0x23ab]})
+    );
+    assert_eq!(s["l0"]["offset"], 0xba00);
+    assert_eq!(s["programmed"], 0xa000d);
+    let fetched = 0xa0008 | hit["counters"]["animation"].as_u64().unwrap();
+    assert_eq!(s["fetched"], fetched);
+    let base = (fetched & 1) * 128;
+    assert_eq!(s["physical"]["tile_base"], base);
+    assert_eq!(
+        s["physical"]["planes"],
+        json!([base + 60, base + 62, base + 61, base + 63])
+    );
+    assert_eq!(s["physical"]["bit"], 7);
+    assert_eq!(
+        s["color"],
+        json!({"bank":1,"index":0x231,"palette":35,"pen":1,"word":0x8abc,"dark":true})
+    );
+    let fix = &hit["candidates"][2];
+    assert_eq!(fix["store"], "sfix");
+    assert_eq!(fix["transparent"], true);
+    assert_eq!(before, call(&mut server, "run.status", json!({})).unwrap());
+}
+
+#[test]
+fn lspc_hit_test_refuses_invalid_coordinates_modes_and_other_systems() {
+    let mut server = Server::new(Box::new(NeoOpener));
+    open_neo_session(&mut server, "ngcd", "cd");
+    for args in [
+        json!({"x":0}),
+        json!({"y":0}),
+        json!({"x":320,"y":0}),
+        json!({"x":0,"y":224}),
+        json!({"x":0,"y":u64::MAX}),
+        json!({"x":0,"y":0,"mode":"history"}),
+    ] {
+        assert!(call(&mut server, "lspc.hit_test", args).is_err());
+    }
+    assert!(
+        call(&mut super::open(), "lspc.hit_test", json!({"x":0,"y":0}))
+            .unwrap_err()
+            .contains("does not support")
     );
 }

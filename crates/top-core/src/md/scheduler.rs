@@ -278,7 +278,7 @@ fn general_interrupt(lines: &[InterruptLine; 2], i: usize, at: u64) -> (Received
 /// | Class | Hooks and constants |
 /// |---|---|
 /// | Console | `now`, `skip`, `run`, `take_dma`, `put_dma`, `interrupts`, `irq_sources`, `sound_reset`, `stopped`, `observation`, `observe_open_main`, `observe_sound_denial`, `cache_device_deadline`, `fifo_wait`, `extra_route`, `extra_response`, `play_dma_request`; `RECEIVERS`, `OWN_MASTER`, `HAS_CHANGES`, `HOST_RESET_EXTRAS`, `RESET_SOURCE_IS_BOARD_ONLY`, `FOREIGN_STORAGE` |
-/// | Slot | `selects_cartridge_save`, `snoop_main_write`, `adapter_effect`, `md_wait`, `advance_tail`, `pbc_peek`, `pbc_strobe`, `pbc_media`, `pbc_pause`; `SNOOPS_MAIN_WRITES`, `DEFER_TAIL` |
+/// | Slot | `selects_cartridge_save`, `snoop_main_write`, `adapter_effect`, `md_wait`, `before_slot_write`, `advance_tail`, `pbc_peek`, `pbc_strobe`, `pbc_media`, `pbc_pause`; `SNOOPS_MAIN_WRITES`, `DEFER_TAIL` |
 /// | Expansion | `play_word_ram_ready`, `play_word_ram_access`; `HAS_CD_WORD_RAM` |
 /// | Merged | `linear_rom`, `play_rom`, `inline_cart`, `local_decode`, `advance_private`, `route`, `sample`, `apply`, `response`, `crossing_route`, `crossing_posted`, `post_adapter`, `post_adapter_at`, `window_end`, `next_change`, `next_change_with_queries`, `semantic_deadline`, `change`, `advance`, `before_samples`, `host_reset`, `system_reset_level`, `host_input`, `play_closed_cycle`; `LIVE_CROSSINGS`, `PLAY_CENSUS` |
 ///
@@ -289,6 +289,13 @@ fn general_interrupt(lines: &[InterruptLine; 2], i: usize, at: u64) -> (Received
 /// `observe_open_main` and `observe_sound_denial` keep the defaults below.
 pub(super) trait Devices<const N: usize>: MdExt {
     fn md_wait<X: Exec>(&mut self, _at: u64, _exec: &mut Execution<'_, X>) {}
+    fn before_slot_write<X: Exec>(
+        &mut self,
+        _route: Route,
+        _at: u64,
+        _exec: &mut Execution<'_, X>,
+    ) {
+    }
     const RECEIVERS: [Receiver; N];
     const HAS_CHANGES: bool = true;
     const HOST_RESET_EXTRAS: bool = true;
@@ -1569,6 +1576,9 @@ impl Effect {
                     .write(self.route, &mut board.sound, byte_value(&self.req));
             }
         } else if storage.is_none() {
+            if E::ADAPTER && self.req.kind.is_write() {
+                ext.before_slot_write(self.route, edge, exec);
+            }
             ext.apply(
                 exec.exec.md_hooks(|| {
                     bus_cause(
@@ -4720,6 +4730,13 @@ fn master_id(i: usize) -> u8 {
 
 trait Responses: MdExt {
     fn md_wait<X: Exec>(&mut self, _at: u64, _exec: &mut Execution<'_, X>) {}
+    fn before_slot_write<X: Exec>(
+        &mut self,
+        _route: Route,
+        _at: u64,
+        _exec: &mut Execution<'_, X>,
+    ) {
+    }
     #[cfg(feature = "x32-bench")]
     const PLAY_CENSUS: bool = false;
     const PBC: bool = false;
@@ -4802,6 +4819,9 @@ impl<E: Devices<N>, const N: usize, const PBC: bool> Responses for DeviceRespons
     const CPU_CLOCKS: [top_time::ClockDef; 2] = [E::RECEIVERS[0].clock, E::RECEIVERS[1].clock];
     fn md_wait<X: Exec>(&mut self, at: u64, exec: &mut Execution<'_, X>) {
         self.0.md_wait(at, exec);
+    }
+    fn before_slot_write<X: Exec>(&mut self, route: Route, at: u64, exec: &mut Execution<'_, X>) {
+        self.0.before_slot_write(route, at, exec);
     }
     const ADAPTER: bool = E::LIVE_CROSSINGS;
     const SNOOPS_MAIN_WRITES: bool = E::SNOOPS_MAIN_WRITES;

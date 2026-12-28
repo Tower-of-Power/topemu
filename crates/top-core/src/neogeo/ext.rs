@@ -477,6 +477,9 @@ pub trait NeoGeoDebugExt: Sized {
     #[must_use]
     fn neogeo_lspc_controls(&self) -> LspcControls;
 
+    /// Reconstruct one native pixel with the board's active video storage at this cut.
+    fn neogeo_lspc_hit_test(&self, x: usize, y: usize) -> Option<super::LspcHitTest>;
+
     /// Side-effect-free snapshot of the cartridge bank latches and runtime
     /// protection device state at this cut (banks/protection panel model).
     #[must_use]

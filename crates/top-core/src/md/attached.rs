@@ -189,6 +189,14 @@ pub(super) trait SlotHooks {
     }
 
     fn md_wait<X: crate::Exec>(&mut self, _: &mut Chips, _: u64, _: &mut crate::Execution<'_, X>) {}
+    fn before_slot_write<X: crate::Exec>(
+        &mut self,
+        _: &mut Chips,
+        _: Route,
+        _: u64,
+        _: &mut crate::Execution<'_, X>,
+    ) {
+    }
     fn window_end(&self) -> u64 {
         u64::MAX
     }
@@ -424,6 +432,14 @@ impl<SW: SlotHooks, EW: ExpansionHooks> Devices<3> for Attached<'_, SW, EW> {
     }
     fn md_wait<X: crate::Exec>(&mut self, at: u64, exec: &mut crate::Execution<'_, X>) {
         self.slot.md_wait(self.chips, at, exec);
+    }
+    fn before_slot_write<X: crate::Exec>(
+        &mut self,
+        route: Route,
+        at: u64,
+        exec: &mut crate::Execution<'_, X>,
+    ) {
+        self.slot.before_slot_write(self.chips, route, at, exec);
     }
     fn advance_tail(&mut self, hooks: impl Hooks, to: u64) {
         if SW::ACTIVE && !EW::PRESENT {

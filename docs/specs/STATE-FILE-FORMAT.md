@@ -633,6 +633,12 @@ unchanged. Positional 32X images advance to epochs **52** (legacy), **53**
 (grid), **54** (peer), **55** (cooperative) and **56** (PRO cart), and 32X CD
 advances to `0x3243_440c`.
 
+Cooperative Play now runs both SH-2s up to an adapter control write with
+the old map and preserves the interrupt entry kind across a cut in the
+existing `SH2 ` v8 field 46. Cartridge 32X advances to **57** (cooperative)
+and **58** (PRO cart). Its serial epochs stay at 52–54. Both 32X CD profiles
+share the new epoch `0x3243_440d`. Chunk layouts are unchanged.
+
 Front-panel media inputs are admitted only at the current exclusive cut.
 `CdSwapMovie` records admitted tray and disc-index events in cut/order with
 the machine fingerprint; replay requires that fingerprint and the exact cut.
