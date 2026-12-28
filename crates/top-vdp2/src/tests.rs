@@ -391,10 +391,13 @@ fn double_density_fields_take_alternate_rows() {
     let mut chip = vdp2(false);
     chip.write(reg::TVMD, 0x80C0);
     chip.write(reg::ZMYIN0, 1);
+    chip.write(reg::BKTAU, 0x8000);
+    chip.write(reg::BKTAL, 17);
     for _ in 0..2 {
         to_field_start(&mut chip);
         to_line(&mut chip, 3);
         let row = 6 + u32::from(chip.lower_rows());
+        assert_eq!(chip.state().back_word, 17 + row);
         assert_eq!(chip.state().line_y, [row << 8, 0, row, row]);
     }
 }
@@ -1426,4 +1429,173 @@ fn rotation_byte_cells_use_craofb_and_can_show_colour_zero() {
     let row = rotated(&chip);
     assert!(row.iter().all(|dot| dot.opaque));
     assert_eq!(row.map(|dot| dot.colour.blue), [1, 2, 3, 1]);
+}
+
+/// A pair of equal-priority planes. The first is red and the second blue.
+fn two_images() -> Vdp2 {
+    picture(3, |chip| {
+        chip.write(reg::MPABN1, 1);
+        poke(chip, 0, &[0x1000, 0x100]);
+        poke(chip, 0x4000, &[0, 0x101]);
+        poke(chip, 0x2000, &[0x1110]);
+        poke(chip, 0x2020, &[0x2202]);
+        assert!(chip.write_colour_ram(2, 0x001F));
+        assert!(chip.write_colour_ram(4, 0xFC00));
+        chip.write(reg::PRINA, 0x0303);
+        chip.write(reg::CCRNA, 0x1F0F);
+        chip.write(reg::CCCTL, 1);
+    })
+}
+
+fn mixed(chip: &Vdp2, sprites: &[u16]) -> [[u8; 3]; 4] {
+    let mut line = [Colour::default(); LINE_WIDTH];
+    chip.draw_line(sprites, false, chip.back_colour(), &mut line);
+    core::array::from_fn(|i| [line[i].red, line[i].green, line[i].blue])
+}
+
+#[test]
+fn the_top_enables_calculation_even_when_the_second_supplies_the_ratio() {
+    let mut chip = two_images();
+    chip.write(reg::BKTAL, 0x20);
+    poke(&mut chip, 0x40, &[0x03E0]);
+    to_field_start(&mut chip);
+    assert_eq!(
+        mixed(&chip, &[]),
+        [[124, 0, 124], [124, 0, 124], [124, 124, 0], [0, 0, 248],]
+    );
+    chip.write(reg::CCCTL, 0x201);
+    chip.write(reg::CCRLB, 0x1F00);
+    assert_eq!(mixed(&chip, &[])[0], [0, 0, 248]);
+    assert_eq!(mixed(&chip, &[])[2], [0, 248, 0]);
+    chip.write(reg::CCCTL, 2);
+    assert_eq!(mixed(&chip, &[])[0], [248, 0, 0]);
+    assert_eq!(mixed(&chip, &[])[3], [0, 248, 0]);
+}
+
+#[test]
+fn the_sprite_compares_resolved_priority_and_uses_its_own_ratio_selector() {
+    let mut chip = two_images();
+    chip.write(reg::PRISB, 4);
+    chip.write(reg::CCCTL, 0x40);
+    chip.write(reg::CCRSB, 0x0F00);
+    assert!(chip.write_colour_ram(6, 0x03E0));
+    // Type 0. Priority register 2, ratio register 3, palette entry 3.
+    let sprite = [0x9803];
+    for (condition, enabled) in [
+        (0x0300, false),
+        (0x0400, true),
+        (0x1500, false),
+        (0x1400, true),
+        (0x2300, true),
+        (0x2500, false),
+        (0x3000, false),
+    ] {
+        chip.write(reg::SPCTL, condition);
+        assert_eq!(
+            mixed(&chip, &sprite)[0],
+            if enabled { [124, 124, 0] } else { [0, 248, 0] }
+        );
+    }
+    assert!(chip.write_colour_ram(6, 0x83E0));
+    assert_eq!(mixed(&chip, &sprite)[0], [124, 124, 0]);
+    chip.write(reg::PRISA, 3);
+    chip.write(reg::SPCTL, 0x3020);
+    chip.write(reg::CCRSA, 0x000F);
+    assert_eq!(mixed(&chip, &[0x83E0])[0], [124, 124, 0]);
+}
+
+#[test]
+fn scroll_calculation_can_depend_on_the_name_code_or_colour_msb() {
+    let mut chip = two_images();
+    chip.write(reg::SFCCMD, 1);
+    assert_eq!(mixed(&chip, &[])[0], [124, 0, 124]);
+    chip.write(reg::SFCCMD, 2);
+    chip.write(reg::SFSEL, 1);
+    chip.write(reg::SFCODE, 1);
+    assert_eq!(mixed(&chip, &[])[0], [248, 0, 0]);
+    chip.write(reg::SFCODE, 0x100);
+    assert_eq!(mixed(&chip, &[])[0], [124, 0, 124]);
+    poke(&mut chip, 0, &[0]);
+    assert_eq!(mixed(&chip, &[])[0], [248, 0, 0]);
+    chip.write(reg::SFCCMD, 3);
+    assert_eq!(mixed(&chip, &[])[0], [248, 0, 0]);
+    assert!(chip.write_colour_ram(2, 0x801F));
+    assert_eq!(mixed(&chip, &[])[0], [124, 0, 124]);
+}
+
+#[test]
+fn addition_saturates_before_the_top_screens_signed_offset() {
+    let mut chip = two_images();
+    assert!(chip.write_colour_ram(4, 0x7C1F));
+    chip.write(reg::CCCTL, 0x101);
+    chip.write(reg::CLOFEN, 3);
+    chip.write(reg::CLOFSL, 1);
+    chip.write(reg::COBR, 0xFFEC);
+    chip.write(reg::COBG, 255);
+    chip.write(reg::COBB, 0x100);
+    chip.write(reg::COAG, 10);
+    assert_eq!(mixed(&chip, &[])[0], [235, 255, 0]);
+    assert_eq!(mixed(&chip, &[])[3], [248, 10, 248]);
+}
+
+#[test]
+fn the_back_screen_latches_the_base_but_reads_each_lines_colour_from_vram() {
+    let mut chip = picture(0, |chip| {
+        chip.write(reg::BKTAU, 0x8007);
+        chip.write(reg::BKTAL, 0xFFFF);
+        poke(chip, 0x7_FFFE, &[0x801F]);
+    });
+    assert_eq!(chip.back_colour(), Colour::from_rgb555(31));
+    chip.write(reg::BKTAL, 0x20);
+    chip.write(reg::BKTAU, 0x8000);
+    poke(&mut chip, 0, &[0x03E0]);
+    to_line(&mut chip, 1);
+    assert_eq!(mixed(&chip, &[])[0], [0, 248, 0]);
+    let saved = *chip.state();
+    poke(&mut chip, 2, &[0x7C00]);
+    for _ in 0..2 {
+        to_line(&mut chip, 2);
+        assert_eq!(mixed(&chip, &[])[0], [0, 0, 248]);
+        chip.load_scalars(&saved);
+    }
+    chip.write(reg::BKTAU, 0);
+    chip.write(reg::CLOFEN, 0x20);
+    chip.write(reg::COAG, 9);
+    poke(&mut chip, 0x40, &[0x001F]);
+    to_field_start(&mut chip);
+    to_line(&mut chip, 3);
+    assert_eq!(mixed(&chip, &[])[0], [248, 9, 0]);
+}
+
+#[test]
+fn ratio_rounds_only_after_summing_and_zero_still_includes_the_second() {
+    let mut chip = two_images();
+    chip.write(reg::CCRNA, 0);
+    assert_eq!(mixed(&chip, &[])[0], [240, 0, 7]);
+    assert!(chip.write_colour_ram(4, 0x001F));
+    assert_eq!(mixed(&chip, &[])[0], [248, 0, 0]);
+}
+
+#[test]
+fn colour_calculation_does_not_claim_unsupported_operands() {
+    let mut chip = two_images();
+    for (offset, value) in [
+        (reg::WCTLD, 0x200),
+        (reg::WCTLD, 0x800),
+        (reg::WCTLD, 0x2000),
+        (reg::LNCLEN, 0x20),
+        (reg::TVMD, 0x8002),
+    ] {
+        chip.write(offset, value);
+        assert!(!chip.state().registers.colour_supported());
+        chip.write(reg::CCCTL, 0x0300);
+        assert!(chip.state().registers.colour_supported());
+        chip.write(offset, 0);
+        chip.write(reg::CCCTL, 1);
+    }
+    chip.write(reg::SFCCMD, 2);
+    chip.write(reg::CHCTLA, 0x0030);
+    assert!(!chip.state().registers.colour_supported());
+    chip.write(reg::CCCTL, 2);
+    assert!(chip.state().registers.colour_supported());
 }

@@ -25,7 +25,7 @@ filed_from: "[VDP2](../../crates/top-vdp2/src/lib.rs)"
   a table base separately from its contents and mode bit. Repeat DISP
   transitions around the top border and log sync periods for reserved modes.
 - **Current implementation choice** — The [classifier](../../crates/top-vdp2/src/latch.rs)
-  treats LSTA, LCTA, BKTA and LWTA as whole field-latched words. SCYN2/3
+  groups LSTA, LCTA, BKTA and LWTA by their field-latched addresses. SCYN2/3
   writes reload row counters. DISP clears immediately and re-enables on
   field entry. [Line drawing](../../crates/top-vdp2/src/mix.rs) reads the
   current registers, so the classifier alone does not freeze a line.
@@ -34,3 +34,8 @@ filed_from: "[VDP2](../../crates/top-vdp2/src/lib.rs)"
   the corresponding origin. Other lines use the increment in VRAM at that
   line's start. The precise read slot and behaviour on late enable need a
   timed test. Pre-v3 SAV2 files start with zero origins until reload.
+  BKTA loads at the first active line. Subsequent lines advance the
+  running address according to BKCLMD at line entry. Pre-v4 SAV2 files
+  reconstruct the address as if the saved base and mode held for the
+  whole field. A mid-field change can therefore affect the first restored
+  field. A timed mode change would establish which line takes the step.

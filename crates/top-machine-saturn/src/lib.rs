@@ -61,8 +61,8 @@ pub use top_saturn::profile::{BOOT_ROMS, BootRom, FirmwareError, FirmwareGroup, 
 pub use top_smpc::Area;
 pub use top_smpc::rtc::{Battery, Start};
 
-/// Epoch 15 samples the VDP2 rotation origins at active line entry.
-pub const BEHAVIOUR_EPOCH: u16 = 15;
+/// Epoch 16 mixes VDP2 colours over the latched back screen.
+pub const BEHAVIOUR_EPOCH: u16 = 16;
 
 mod audio;
 

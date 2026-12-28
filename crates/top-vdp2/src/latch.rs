@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! When a register write takes effect. The rules and their sources are in
-//! the crate header, quirk 2.
+//! the crate header, quirks 2 and 25.
 
 use super::{Interlace, Registers, Vdp2, index, reg};
 
@@ -20,7 +20,8 @@ pub enum LatchClass {
 ///
 /// TVMD has two: every field acts at once except that DISP going from 0 to 1
 /// waits for the next field. A write to SCYN2 or SCYN3 also restarts the row
-/// count of its plane: the next line shows the row written.
+/// count of its plane: the next line shows the row written. BKTAU is
+/// field-latched for the address, but bit 15 controls the per-line step.
 #[must_use]
 pub const fn latch_class(offset: u32) -> LatchClass {
     match offset & !1 {
@@ -42,6 +43,22 @@ pub const fn latch_class(offset: u32) -> LatchClass {
 }
 
 impl Registers {
+    fn back_step(&self) -> u32 {
+        if self.get(reg::BKTAU) & 0x8000 == 0 {
+            0
+        } else if self.interlace() == Interlace::DoubleDensity {
+            2
+        } else {
+            1
+        }
+    }
+
+    pub(crate) fn back_address(&self, line: u16, odd: bool) -> u32 {
+        let base = u32::from(self.get(reg::BKTAU) & 3) << 16 | u32::from(self.get(reg::BKTAL));
+        let step = self.back_step();
+        (base + u32::from(line) * step + u32::from(step == 2 && !odd)) & 0x3_FFFF
+    }
+
     /// Vertical coordinate increment of NBG0 or NBG1 with 8 fraction bits.
     #[must_use]
     pub const fn y_increment(&self, plane: usize) -> u32 {
@@ -78,6 +95,11 @@ impl Vdp2 {
         let double = registers.interlace() == Interlace::DoubleDensity;
         let lower = double && !self.state.odd_field;
         let s = &mut self.state;
+        s.back_word = if s.line == 0 {
+            registers.back_address(0, s.odd_field)
+        } else {
+            (s.back_word + registers.back_step()) & 0x3_FFFF
+        };
         for plane in 0..4 {
             let step = if plane < 2 {
                 registers.y_increment(plane)

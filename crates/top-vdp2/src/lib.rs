@@ -196,8 +196,7 @@
 //!     for NBG0 (or RBG1), NBG1 (or the external screen), NBG2, NBG3, RBG0,
 //!     line colour and sprites respectively. Bit 10 enables extended
 //!     calculation and bit 15 gradation. Selecting a mode or a gradation
-//!     screen alone enables neither. Official \[1] pp. 240 to 242. The
-//!     front-layer mixer cannot yet resolve a line using these effects.
+//!     screen alone enables neither. Official \[1] pp. 240 to 242.
 //!
 //! 21. **Rotation coordinates.** RPTA is a word address with bit 0
 //!     ignored and bit 6 forced to 0 for A or 1 for B. Xst and Yst load
@@ -221,6 +220,28 @@
 //!     115–116, 149–150, 214–217, 224–229. Missing bank assignments give
 //!     zero data as for normal cells (U-4820).
 //!
+//! 23. **Two-image colour calculation.** Keep the first two visible dots
+//!     in priority order, with BACK below the layers. Only the top enables
+//!     the operation. For scroll layers SFCCMD 0 adds no test, 1 requires
+//!     the special bit, 2 also tests SFCODE (palette only), and 3 checks the palette MSB
+//!     or direct RGB. SPCTL tests the sprite's resolved priority against
+//!     SPCCN (less or equal, equal, greater or equal), or the colour MSB
+//!     for condition 3. Official \[1] pp. 207, 220–226, 230–231, 245–247.
+//!     CCCTL bit 8 selects saturated addition. Otherwise bit 9 chooses
+//!     the top or second ratio r in CCR registers. Weight the top by
+//!     (31 − r)/32 and the second by (r + 1)/32. Official \[1] pp. 234–235,
+//!     240–244. Truncate once after summing (consensus \[3]\[4]).
+//! 24. **Offset.** After composition, CLOFEN and CLOFSL for the winning
+//!     screen select whether to add A or B's signed nine-bit components.
+//!     Clamp each result to 0–255. BACK uses bit 5, sprites bit 6.
+//!     Official \[1] pp. 256, 258–260, 294.
+//! 25. **Back screen.** BKTA is a VRAM word address. Ignore bit 18 on
+//!     4 Mbit chips. Read RGB555 without bit 15. BKCLMD selects a single
+//!     colour or successive words, one per field line. Double density
+//!     interleaves the two fields. Official \[1] pp. 175–177. Sample the
+//!     base on line zero and advance according to line mode (single-source
+//!     \[3], U-4821).
+//!
 //! ## Known unknowns
 //!
 //! - U-4820: display result of illegal or late VRAM cycle patterns.
@@ -239,7 +260,13 @@
 //!    `f0ee9d595db68ad5247ba5ac6a8367fdced9c3fc`, `src/ss/vdp2.cpp:119–177`
 //!    (fields and increments), `src/ss/vdp2.cpp:507–543` (line sampling and
 //!    projection), `src/ss/vdp2_render.cpp:2051–2054` (scaling).
-//! 4. Ymir, `vdp2_regs.hpp`, read as the second reference.
+//!    Colour and latch references at `src/ss/vdp2_render.cpp:718–773,
+//!    817–827,923–934,2319–2348,2368–2408,2416–2606,3066–3094,3121–3147`.
+//! 4. Ymir, `vdp2_regs.hpp`, read as the second reference. Colour at
+//!    StrikerX3/Ymir `e12c8689a1fb8d85d679315abc815a6add9fd310`,
+//!    `libs/ymir-core/src/ymir/hw/vdp/renderer/vdp_renderer_sw.cpp:4137–4239`.
+//! 5. Tower of Power, `docs/research/saturn/vdp2.md`, R-06 register
+//!    sampling and colour calculation corner cases (M6, M8, M9, Y4).
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
@@ -672,6 +699,8 @@ pub struct Vdp2State {
     pub next_y: [u32; 4],
     /// Current Xst and Yst accumulators for rotation sets A and B, Q10.
     pub rotation_origin: [[i32; 2]; 2],
+    /// Current word address of the back screen in 4 Mbit VRAM.
+    pub back_word: u32,
 }
 
 macro_rules! vdp2_versions {
@@ -682,17 +711,44 @@ macro_rules! vdp2_versions {
             $($name: $ty,)+
         }
         pod_struct!(Vdp2V2 { $($id => $name: $ty,)+ });
-        pod_struct!(Vdp2State {
+        #[allow(clippy::struct_excessive_bools, reason = "independent raster signals")]
+        #[derive(Clone, Copy)]
+        struct Vdp2V3 {
+            $($name: $ty,)+
+            rotation_origin: [[i32; 2]; 2],
+        }
+        pod_struct!(Vdp2V3 {
             $($id => $name: $ty,)+
             14 => rotation_origin: [[i32; 2]; 2]; since(3),
         });
-        fn migrate_v2(prior: file::Prior<'_>, out: &mut Vdp2State) -> Result<(), file::Error> {
+        pod_struct!(Vdp2State {
+            $($id => $name: $ty,)+
+            14 => rotation_origin: [[i32; 2]; 2]; since(3),
+            15 => back_word: u32; since(4),
+        });
+        fn migrate_v2(prior: file::Prior<'_>, out: &mut Vdp2V3) -> Result<(), file::Error> {
             let mut old = Vdp2V2 { $($name: out.$name,)+ };
             prior.decode(&file::Schema {
                 tag: Vdp2::CHUNK, version: 2, previous: None,
             }, &mut old)?;
             // No rotation history existed. Both sets reload on line zero.
-            *out = Vdp2State { $($name: old.$name,)+ rotation_origin: [[0; 2]; 2] };
+            *out = Vdp2V3 { $($name: old.$name,)+ rotation_origin: [[0; 2]; 2] };
+            Ok(())
+        }
+        fn migrate_v3(prior: file::Prior<'_>, out: &mut Vdp2State) -> Result<(), file::Error> {
+            let mut old = Vdp2V3 { $($name: out.$name,)+ rotation_origin: out.rotation_origin };
+            prior.decode(&file::Schema {
+                tag: Vdp2::CHUNK, version: 3, previous: Some(migrate_v2),
+            }, &mut old)?;
+            // No saved base or mode history. Reconstruct the current address
+            // assuming the saved registers held from the start of the field.
+            // At H-sync the counter has stepped but dot zero has not latched
+            // the new line yet. Line zero will reload the base either way.
+            let latched = old.line.saturating_sub(u16::from(old.h_phase == raster::H_SYNC));
+            *out = Vdp2State {
+                $($name: old.$name,)+ rotation_origin: old.rotation_origin,
+                back_word: old.registers.back_address(latched, old.odd_field),
+            };
             Ok(())
         }
     };
@@ -735,6 +791,7 @@ impl Vdp2State {
             line_y: [0; 4],
             next_y: [0; 4],
             rotation_origin: [[0; 2]; 2],
+            back_word: 0,
         }
     }
 }
@@ -794,7 +851,7 @@ impl Vdp2 {
     pub const SCHEMA: file::Schema<Vdp2State> = file::Schema {
         tag: Self::CHUNK,
         version: Self::VERSION,
-        previous: Some(migrate_v2),
+        previous: Some(migrate_v3),
     };
 
     /// A chip with cleared memories. The power-on contents are undefined on
@@ -982,7 +1039,7 @@ impl Stateful for Vdp2 {
     type Scalars = Vdp2State;
     type Config = Config;
     const CHUNK: [u8; 4] = *b"SAV2";
-    const VERSION: u16 = 3;
+    const VERSION: u16 = 4;
 
     fn config(&self) -> &Self::Config {
         &self.config
@@ -1004,6 +1061,7 @@ impl Stateful for Vdp2 {
         };
         if u32::from(st.dot) < LINE_DOTS_352
             && st.line < lines
+            && st.back_word < 0x4_0000
             && st.h_phase < 3
             && st.latch_flags & !(tvstat::EXLTFG | tvstat::EXSYFG) == 0
         {

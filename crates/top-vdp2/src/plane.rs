@@ -292,6 +292,12 @@ struct Source {
 }
 
 impl Vdp2 {
+    /// The RGB555 back screen for the current active line, before offset.
+    #[must_use]
+    pub fn back_colour(&self) -> Colour {
+        Colour::from_rgb555(self.vram_word(self.state.back_word * 2) & 0x7FFF)
+    }
+
     fn vram_word(&self, address: u32) -> u16 {
         let at = address as usize & (VRAM_BYTES - 2);
         let bytes = self.vram.bytes();

@@ -250,6 +250,33 @@ fn clearing_disp_at_dot_one_blacks_the_second_pixel_after_the_live_porch() {
 }
 
 #[test]
+fn the_native_field_blends_direct_sprites_with_the_back_screen_before_offset() {
+    let mut system = launch(Area::Japan, 0);
+    let mut video = Video::default();
+    let mut recovery = system.slot();
+    system
+        .run_saturn_field(0, &mut video, &mut recovery)
+        .unwrap();
+    system.access(&owner::KEY).drive(|machine| {
+        let vdp2 = &mut machine.devices.hw.vdp2;
+        vdp2.write(reg::SPCTL, 0x3020);
+        vdp2.write(reg::CCCTL, 0x40);
+        vdp2.write(reg::CCRSA, 15);
+        vdp2.write(reg::BKTAL, 0x100);
+        assert!(vdp2.write_vram(0x200, &0x7C00_u16.to_be_bytes()));
+        vdp2.write(reg::CLOFEN, 0x40);
+        vdp2.write(reg::COAB, 0x1FC);
+    });
+    let field = system
+        .run_saturn_field(1, &mut video, &mut recovery)
+        .unwrap();
+    assert!(field.digest().is_some());
+    let active = row(&field, 8);
+    assert_eq!(active[80], PixelCode::rgb888(SOURCE, Some([124, 0, 120])));
+    assert_eq!(active[81], PixelCode::rgb888(SOURCE, Some([0, 124, 120])));
+}
+
+#[test]
 fn unsupported_video_modes_suppress_the_digest_until_a_supported_field() {
     let mut system = launch(Area::Japan, 0);
     let mut recovery = system.slot();
@@ -258,7 +285,7 @@ fn unsupported_video_modes_suppress_the_digest_until_a_supported_field() {
         .run_saturn_field(0, &mut video, &mut recovery)
         .unwrap();
     for (index, (tvmd, tvmr, bgon, ccctl)) in (1..).zip([
-        (0, 0, 0, 0x0040), // sprite colour calculation
+        (0, 0, 0, 0x0020), // line colour calculation
         (0, 0, 0, 0x0400), // extended calculation
         (0, 0, 0, 0x8000), // gradation
         (2, 0, 0x10, 0),   // high-resolution RBG0
@@ -286,8 +313,7 @@ fn unsupported_video_modes_suppress_the_digest_until_a_supported_field() {
         let hw = &mut machine.devices.hw;
         hw.vdp2.write(reg::TVMD, 0x8000);
         hw.vdp2.write(reg::BGON, 0x10); // fixed-set RBG0 cells
-        // Selecting an arithmetic mode alone enables no calculation.
-        hw.vdp2.write(reg::CCCTL, 0x0300);
+        hw.vdp2.write(reg::CCCTL, 0x0042); // ordinary sprite and NBG1 calculation
     });
     let supported = system
         .run_saturn_field(10, &mut video, &mut recovery)

@@ -18,7 +18,7 @@ const H_ACTIVE: u8 = 0;
 /// Horizontal phase: the right border, before sync.
 const H_BORDER: u8 = 1;
 /// Horizontal phase: sync, back porch and left border.
-const H_SYNC: u8 = 2;
+pub(super) const H_SYNC: u8 = 2;
 
 /// An edge of the raster. The board turns the edges into its interrupt
 /// inputs and draws a line at [`Edge::LineStart`].
