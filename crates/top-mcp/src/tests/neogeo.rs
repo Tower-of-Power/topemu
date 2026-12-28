@@ -781,6 +781,13 @@ fn saved_state(server: &mut Server, name: &str) -> Vec<u8> {
         .unwrap()
 }
 
+// Report the first differing offset without dumping both states into the CI log.
+fn assert_same_state(left: &[u8], right: &[u8]) {
+    assert_eq!(left.len(), right.len());
+    let mismatch = left.iter().zip(right).position(|(a, b)| a != b);
+    assert_eq!(mismatch, None);
+}
+
 #[test]
 fn ym2610_inspection_preserves_twin_state_and_digests_on_aes_mvs_and_cd() {
     for system in ["sound", "mvs", "ngcd"] {
@@ -820,7 +827,10 @@ fn ym2610_inspection_preserves_twin_state_and_digests_on_aes_mvs_and_cd() {
                 step["status"]["masterClock"],
                 plain["status"]["masterClock"]
             );
-            assert!(saved_state(&mut server, "observed") == saved_state(&mut server, "plain"));
+            assert_same_state(
+                &saved_state(&mut server, "observed"),
+                &saved_state(&mut server, "plain"),
+            );
         }
     }
 }
@@ -937,7 +947,7 @@ fn ym2610_rejects_bad_commands_atomically_and_respects_the_probe_gate() {
         before,
         call(&mut server, "ym2610.inspect", json!({})).unwrap()
     );
-    assert!(state == saved_state(&mut server, "aes"));
+    assert_same_state(&state, &saved_state(&mut server, "aes"));
 
     let mut claimed = Server::new(Box::new(NeoOpener));
     open_neo_session(&mut claimed, "claimed", "verified");
