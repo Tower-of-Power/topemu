@@ -110,6 +110,7 @@ const GOLDENS: [Fixture; 6] = [
 
 #[test]
 fn profile_pcm_goldens_and_vgm_headers() {
+    let mut mismatches = Vec::new();
     for (target, profile, fm, rhythm, clock, flags, golden) in GOLDENS {
         let song = fixture(target, profile, fm, rhythm);
         let renderer = Renderer::new(&song, 0, Options::default()).unwrap();
@@ -129,7 +130,9 @@ fn profile_pcm_goldens_and_vgm_headers() {
             }
         }
         let digest = format!("{:x}", hash.finalize());
-        assert_eq!(digest, golden, "{profile}/{target}");
+        if digest != golden {
+            mismatches.push((target, profile, digest, golden));
+        }
         if fm > 0 {
             let stem = renderer
                 .render_source(Some(Channel::Sms(SmsChannel::Fm(OutputSource::Melody(0)))))
@@ -206,6 +209,7 @@ fn profile_pcm_goldens_and_vgm_headers() {
         format::save_song(&path, &song).unwrap();
         assert_eq!(format::load_song(&path).unwrap(), song);
     }
+    assert!(mismatches.is_empty(), "{mismatches:#?}");
 }
 
 #[test]

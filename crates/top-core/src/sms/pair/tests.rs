@@ -151,6 +151,7 @@ fn copy_for_standalone_hash(source: &SmsMachine, mirror: &mut System<Sms>, at: T
 #[test]
 fn each_seat_matches_standalone_through_split_cuts_and_common_reset() {
     let mut pair = boot_pair();
+    assert_eq!(pair.gg_pair_session_identity().behaviour_epoch, 2);
     let mut singles = [boot_single(3, 2), boot_single(5, 3)];
     let mut mirrors = [boot_single(3, 4), boot_single(5, 5)];
     let mut pair_slot = pair.slot();
