@@ -298,6 +298,11 @@ impl Vdp2 {
         Colour::from_rgb555(self.vram_word(self.state.back_word * 2) & 0x7FFF)
     }
 
+    /// The line screen addresses colour RAM directly, including entry zero.
+    pub(crate) fn line_colour(&self) -> Colour {
+        self.colour(self.vram_word(self.state.line_word * 2) & 0x7FF)
+    }
+
     fn vram_word(&self, address: u32) -> u16 {
         let at = address as usize & (VRAM_BYTES - 2);
         let bytes = self.vram.bytes();

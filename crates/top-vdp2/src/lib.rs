@@ -241,6 +241,23 @@
 //!     interleaves the two fields. Official \[1] pp. 175–177. Sample the
 //!     base on line zero and advance according to line mode (single-source
 //!     \[3], U-4821).
+//! 26. **Line colour screen.** LCTA addresses VRAM words like BKTA,
+//!     including the field stride in per-line mode (LCCLMD). The low
+//!     eleven bits of each word select a colour RAM entry without an
+//!     offset. After priority, LNCLEN bits 0–4 select scroll winners and
+//!     bit 5 selects sprites. Insert the colour below the selected winner.
+//!     CCRLB bits 0–4 supply its ratio when using the second image ratio.
+//!     Only the winner enables ordinary calculation. CCCTL bit 5 controls
+//!     the next stage of extended calculation. Official \[1] pp. 172–174,
+//!     216, 230–231, 242–244. Base and step sampling as for BACK
+//!     (single-source \[5] M6, U-4821).
+//! 27. **Shadow.** A winning normal shadow reveals the underlying
+//!     image, halving its final components after calculation and offset
+//!     if the corresponding SDCTL bit (0–5) is set. An MSB-only shadow
+//!     also requires SDCTL bit 8. In sprite types 2–7 a coloured sprite
+//!     with the shadow bit set shades itself independently of SDCTL.
+//!     Normal shadow takes precedence and sprite windows disable MSB
+//!     shadow. Official \[1] pp. 225, 256–260.
 //!
 //! ## Known unknowns
 //!
@@ -701,6 +718,8 @@ pub struct Vdp2State {
     pub rotation_origin: [[i32; 2]; 2],
     /// Current word address of the back screen in 4 Mbit VRAM.
     pub back_word: u32,
+    /// Current word address of the line colour screen table.
+    pub line_word: u32,
 }
 
 macro_rules! vdp2_versions {
@@ -721,10 +740,23 @@ macro_rules! vdp2_versions {
             $($id => $name: $ty,)+
             14 => rotation_origin: [[i32; 2]; 2]; since(3),
         });
+        #[allow(clippy::struct_excessive_bools, reason = "independent raster signals")]
+        #[derive(Clone, Copy)]
+        struct Vdp2V4 {
+            $($name: $ty,)+
+            rotation_origin: [[i32; 2]; 2],
+            back_word: u32,
+        }
+        pod_struct!(Vdp2V4 {
+            $($id => $name: $ty,)+
+            14 => rotation_origin: [[i32; 2]; 2]; since(3),
+            15 => back_word: u32; since(4),
+        });
         pod_struct!(Vdp2State {
             $($id => $name: $ty,)+
             14 => rotation_origin: [[i32; 2]; 2]; since(3),
             15 => back_word: u32; since(4),
+            16 => line_word: u32; since(5),
         });
         fn migrate_v2(prior: file::Prior<'_>, out: &mut Vdp2V3) -> Result<(), file::Error> {
             let mut old = Vdp2V2 { $($name: out.$name,)+ };
@@ -735,7 +767,7 @@ macro_rules! vdp2_versions {
             *out = Vdp2V3 { $($name: old.$name,)+ rotation_origin: [[0; 2]; 2] };
             Ok(())
         }
-        fn migrate_v3(prior: file::Prior<'_>, out: &mut Vdp2State) -> Result<(), file::Error> {
+        fn migrate_v3(prior: file::Prior<'_>, out: &mut Vdp2V4) -> Result<(), file::Error> {
             let mut old = Vdp2V3 { $($name: out.$name,)+ rotation_origin: out.rotation_origin };
             prior.decode(&file::Schema {
                 tag: Vdp2::CHUNK, version: 3, previous: Some(migrate_v2),
@@ -745,9 +777,24 @@ macro_rules! vdp2_versions {
             // At H-sync the counter has stepped but dot zero has not latched
             // the new line yet. Line zero will reload the base either way.
             let latched = old.line.saturating_sub(u16::from(old.h_phase == raster::H_SYNC));
-            *out = Vdp2State {
+            *out = Vdp2V4 {
                 $($name: old.$name,)+ rotation_origin: old.rotation_origin,
-                back_word: old.registers.back_address(latched, old.odd_field),
+                back_word: old.registers.table_address(reg::BKTAU, latched, old.odd_field),
+            };
+            Ok(())
+        }
+        fn migrate_v4(prior: file::Prior<'_>, out: &mut Vdp2State) -> Result<(), file::Error> {
+            let mut old = Vdp2V4 {
+                $($name: out.$name,)+ rotation_origin: out.rotation_origin, back_word: out.back_word,
+            };
+            prior.decode(&file::Schema {
+                tag: Vdp2::CHUNK, version: 4, previous: Some(migrate_v3),
+            }, &mut old)?;
+            // As for BKTA in v3, the saved registers are the only history.
+            let latched = old.line.saturating_sub(u16::from(old.h_phase == raster::H_SYNC));
+            *out = Vdp2State {
+                $($name: old.$name,)+ rotation_origin: old.rotation_origin, back_word: old.back_word,
+                line_word: old.registers.table_address(reg::LCTAU, latched, old.odd_field),
             };
             Ok(())
         }
@@ -792,6 +839,7 @@ impl Vdp2State {
             next_y: [0; 4],
             rotation_origin: [[0; 2]; 2],
             back_word: 0,
+            line_word: 0,
         }
     }
 }
@@ -851,7 +899,7 @@ impl Vdp2 {
     pub const SCHEMA: file::Schema<Vdp2State> = file::Schema {
         tag: Self::CHUNK,
         version: Self::VERSION,
-        previous: Some(migrate_v3),
+        previous: Some(migrate_v4),
     };
 
     /// A chip with cleared memories. The power-on contents are undefined on
@@ -1039,7 +1087,7 @@ impl Stateful for Vdp2 {
     type Scalars = Vdp2State;
     type Config = Config;
     const CHUNK: [u8; 4] = *b"SAV2";
-    const VERSION: u16 = 4;
+    const VERSION: u16 = 5;
 
     fn config(&self) -> &Self::Config {
         &self.config
@@ -1062,6 +1110,7 @@ impl Stateful for Vdp2 {
         if u32::from(st.dot) < LINE_DOTS_352
             && st.line < lines
             && st.back_word < 0x4_0000
+            && st.line_word < 0x4_0000
             && st.h_phase < 3
             && st.latch_flags & !(tvstat::EXLTFG | tvstat::EXSYFG) == 0
         {

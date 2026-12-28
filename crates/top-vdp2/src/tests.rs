@@ -446,6 +446,9 @@ fn state_survives_a_save_and_rejects_a_line_outside_the_field() {
     let mut other = vdp2(false);
     other.load_scalars(&saved);
     assert_eq!(other.state(), chip.state());
+    saved.line_word = 0x4_0000;
+    assert!(Vdp2::validate(&saved, chip.config()).is_err());
+    saved.line_word -= 1;
     saved.line = 263;
     assert!(Vdp2::validate(&saved, chip.config()).is_err());
     assert!(Vdp2::validate(&saved, vdp2(true).config()).is_ok());
@@ -1583,7 +1586,6 @@ fn colour_calculation_does_not_claim_unsupported_operands() {
         (reg::WCTLD, 0x200),
         (reg::WCTLD, 0x800),
         (reg::WCTLD, 0x2000),
-        (reg::LNCLEN, 0x20),
         (reg::TVMD, 0x8002),
     ] {
         chip.write(offset, value);
@@ -1598,4 +1600,97 @@ fn colour_calculation_does_not_claim_unsupported_operands() {
     assert!(!chip.state().registers.colour_supported());
     chip.write(reg::CCCTL, 2);
     assert!(chip.state().registers.colour_supported());
+}
+
+#[test]
+fn the_winner_selects_line_insertion_and_only_the_winner_enables_the_mix() {
+    let mut chip = two_images();
+    chip.write(reg::RAMCTL, 0x1000);
+    chip.write(reg::LCTAL, 0x40);
+    chip.write(reg::BKTAL, 0x41);
+    poke(&mut chip, 0x80, &[0xFC03]);
+    assert!(chip.write_colour_ram(0x806, 0x03E0));
+    chip.write(reg::LNCLEN, 1);
+    chip.write(reg::CCCTL, 3);
+    to_field_start(&mut chip);
+    assert!(chip.state().registers.colour_supported());
+    // NBG0 beats NBG1 at equal priority. At dot 3 only NBG1 is visible.
+    assert_eq!(mixed(&chip, &[])[0], [124, 124, 0]);
+    assert_eq!(mixed(&chip, &[])[3], [0, 0, 0]);
+    chip.write(reg::CCCTL, 0x20);
+    assert_eq!(mixed(&chip, &[])[0], [248, 0, 0]);
+    chip.write(reg::CCCTL, 0x203);
+    chip.write(reg::CCRLB, 0x001F);
+    chip.write(reg::LNCLEN, 2);
+    assert_eq!(mixed(&chip, &[])[0], [0, 0, 248]);
+    assert_eq!(mixed(&chip, &[])[3], [0, 248, 0]);
+    chip.write(reg::PRISA, 4);
+    chip.write(reg::SPCTL, 0x0420);
+    chip.write(reg::CCCTL, 0x240);
+    chip.write(reg::LNCLEN, 0x20);
+    assert_eq!(mixed(&chip, &[0xFC00])[0], [0, 248, 0]);
+    chip.write(reg::LNCLEN, 0x40);
+    assert_eq!(mixed(&chip, &[0xFC00])[0], [124, 0, 124]);
+}
+
+#[test]
+fn line_colour_latches_the_base_and_follows_mode_changes_across_vram_wrap() {
+    let mut chip = picture(0, |chip| {
+        chip.write(reg::LCTAU, 0x8007);
+        chip.write(reg::LCTAL, 0xFFFF);
+        poke(chip, 0x7_FFFE, &[0xFFFF]);
+        assert!(chip.write_colour_ram(0x7FE, 0x001F));
+        assert!(chip.write_colour_ram(0, 0x03E0));
+    });
+    assert_eq!(chip.line_colour(), Colour::from_rgb555(31));
+    chip.write(reg::LCTAL, 0x80);
+    chip.write(reg::LCTAU, 0x8000);
+    let saved = *chip.state();
+    for _ in 0..2 {
+        to_line(&mut chip, 1);
+        assert_eq!(chip.line_colour(), Colour::from_rgb555(0x3E0));
+        chip.load_scalars(&saved);
+    }
+    chip.write(reg::LCTAU, 0);
+    to_line(&mut chip, 1);
+    assert_eq!(chip.state().line_word, 0x3_FFFF);
+    to_field_start(&mut chip);
+    to_line(&mut chip, 4);
+    assert_eq!(chip.state().line_word, 0x80);
+    chip.write(reg::RAMCTL, 0x2000);
+    chip.write(reg::CRAOFA, 0x77);
+    chip.write(reg::CRAOFB, 0x77);
+    poke(&mut chip, 0x100, &[0x401]);
+    assert!(chip.write_colour_ram(4, 0x0012));
+    assert!(chip.write_colour_ram(6, 0x3456));
+    let colour = chip.line_colour();
+    assert_eq!([colour.red, colour.green, colour.blue], [0x56, 0x34, 0x12]);
+}
+
+#[test]
+fn shadow_respects_priority_and_halves_the_result_after_offset() {
+    let mut chip = two_images();
+    chip.write(reg::CLOFEN, 1);
+    chip.write(reg::COAR, 21);
+    chip.write(reg::SDCTL, 1);
+    for (priority, red) in [(0, 145), (2, 145), (3, 72), (4, 72)] {
+        chip.write(reg::PRISA, priority);
+        assert_eq!(mixed(&chip, &[0x7FE])[0][0], red);
+    }
+    chip.write(reg::SPCTL, 2);
+    assert_eq!(mixed(&chip, &[0x8000])[0], [145, 0, 124]);
+    chip.write(reg::SDCTL, 0x101);
+    assert_eq!(mixed(&chip, &[0x8000])[0], [72, 0, 62]);
+    chip.write(reg::SDCTL, 0);
+    assert_eq!(mixed(&chip, &[0x87FE])[0], [145, 0, 124]);
+    assert_eq!(mixed(&chip, &[0x8001])[0], [124, 0, 0]);
+    chip.write(reg::SPCTL, 0x12);
+    assert_eq!(mixed(&chip, &[0x8001])[0], [248, 0, 0]);
+    chip.write(reg::BGON, 0);
+    chip.write(reg::SDCTL, 0x20);
+    poke(&mut chip, 0, &[0x3E0]);
+    chip.write(reg::PRISA, 0);
+    assert_eq!(mixed(&chip, &[0x7FE])[0], [0, 248, 0]);
+    chip.write(reg::PRISA, 1);
+    assert_eq!(mixed(&chip, &[0x7FE])[0], [0, 124, 0]);
 }
