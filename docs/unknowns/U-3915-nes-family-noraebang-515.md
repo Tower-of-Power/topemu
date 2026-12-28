@@ -93,12 +93,14 @@ the `K-663A` patch outputs against an original `YM2413`.
 
 ## Current implementation choice
 
-Decode `$8000` with mask `$E003` (no bus conflicts), `$6000/$6001` with mask
-`$E003` forwarding to a sibling `top-ym2413::Ym2413` clocked on the exact
-3.579545 MHz rational step ratio (`YM2413_GAIN = 8` into signed Q15 via the
-standard expansion-audio mix path, serialized in optional `NOPL` v1), leave
-`R $6000` open bus, model `$C002`/`$C003` (`mask $C003`) as an isolated
-active-low `/CS` and rising-edge `CLK` SPI stub with `R $6003` (`mask $E003`)
-driving `D7 = 0` (`mask = 0x80`), start cold on internal bank `0` (`0x80`)
-with `/CS` high, and retain latches and `YM2413` state across `M2`-only
-console warm reset.
+Decode `$8000` with mask `$E003` (no bus conflicts; non-power-of-two external
+expansion ROM sizes wrap modulo `ext_banks`), `$6000/$6001` with mask `$E003`
+forwarding to a sibling `top-ym2413::Ym2413` clocked on the exact 3.579545 MHz
+rational step ratio (`YM2413_GAIN = 8` into signed Q15, mixed alongside 2A03
+APU stems through the standard expansion-audio path rather than disconnecting
+2A03 audio as the physical `KA22134` output stage does, and serialized in
+optional `NOPL` v1), leave `R $6000` open bus, model `$C002`/`$C003`
+(`mask $C003`) as an isolated active-low `/CS` and rising-edge `CLK` SPI stub
+with `R $6003` (`mask $E003`) driving `D7 = 0` (`mask = 0x80`), start cold on
+internal bank `0` (`0x80`) with `/CS` high, and retain latches and `YM2413`
+state across `M2`-only console warm reset.

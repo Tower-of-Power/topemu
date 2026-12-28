@@ -70,7 +70,8 @@ fn run_exact(sys: &mut System<Nes>, cut: Time, pcm: &mut PcmCollector) {
 
 /// Build a synthetic NES 2.0 mapper 515.0 ROM with `prg_16k` 16 KiB PRG banks,
 /// 8 KiB CHR-RAM, vertical mirroring, and distinct bank-identity bytes in every bank.
-/// `code` is placed at `$C000` inside the fixed last internal bank.
+/// `code` is placed at `$C100` inside the fixed last internal bank so byte-tag
+/// markers at offsets `0`, `1`, `0x2000`, and `0x2001` remain intact on every bank.
 fn noraebang_rom(prg_16k: u16, code: &[u8]) -> Vec<u8> {
     let prg_len = usize::from(prg_16k) * PRG_16K;
     let mut rom = vec![0u8; 16 + prg_len];
@@ -95,10 +96,10 @@ fn noraebang_rom(prg_16k: u16, code: &[u8]) -> Vec<u8> {
         bank[0x2000] = tag;
         bank[0x2001] = tag.wrapping_add(0x33);
     }
-    let last_bank_start = 16 + prg_len - PRG_16K;
-    rom[last_bank_start..last_bank_start + code.len()].copy_from_slice(code);
-    // Reset vector at $FFFC -> $C000.
-    rom[16 + prg_len - 4..16 + prg_len - 2].copy_from_slice(&[0x00, 0xc0]);
+    let last_bank_code = 16 + prg_len - PRG_16K + 0x0100;
+    rom[last_bank_code..last_bank_code + code.len()].copy_from_slice(code);
+    // Reset vector at $FFFC -> $C100.
+    rom[16 + prg_len - 4..16 + prg_len - 2].copy_from_slice(&[0x00, 0xc1]);
     rom
 }
 
@@ -124,7 +125,7 @@ fn assert_fixed_last(cart: &NesBoard, total_banks: u8) {
     assert_eq!(cart.prg_rom_offset(0xe000), Some(last + 0x2000));
 }
 
-/// 6502 program placed at `$C000` that switches PRG banks, clocks the isolated
+/// 6502 program placed at `$C100` that switches PRG banks, clocks the isolated
 /// microphone ADC, programs `YM2413` melody channel 1 (piano) and rhythm mode
 /// (`$0E = $3F`), and loops so the independent 3.579545 MHz resonator synthesizes audio.
 fn ym2413_program() -> Vec<u8> {
@@ -164,15 +165,31 @@ fn ym2413_program() -> Vec<u8> {
     emit_fm(&mut code, 0x38, 0x00);
     emit_fm(&mut code, 0x0e, 0x3f);
     // Tight idle loop at current PC.
-    let loop_addr = 0xc000u16 + u16::try_from(code.len()).expect("program fits in $C000 bank");
+    let loop_addr = 0xc100u16 + u16::try_from(code.len()).expect("program fits in $C000 bank");
     let [lo, hi] = loop_addr.to_le_bytes();
     code.extend_from_slice(&[0x4c, lo, hi]);
     code
 }
 
+/// Advance in 18-step YM2413 sample increments until `expansion_sample()` is
+/// non-zero (avoids fragility if an arbitrary fixed tick lands on a zero crossing).
+fn advance_to_nonzero_fm_sample(sys: &mut System<Nes>, start: u64) -> Time {
+    for step in 0..64u64 {
+        let target = Time::nes(start + step * 864);
+        assert_eq!(
+            sys.nes_run_until_video(&mut Play, target, &mut ()),
+            RunOutcome::Reached(target)
+        );
+        if sys.machine().expansion_sample() != 0 {
+            return target;
+        }
+    }
+    panic!("YM2413 failed to produce a non-zero expansion sample");
+}
+
 #[test]
 fn noraebang_base_1mib_banking_open_bus_and_chr_ram() {
-    let rom = noraebang_rom(64, &[0x4c, 0x00, 0xc0]);
+    let rom = noraebang_rom(64, &[0x4c, 0x00, 0xc1]);
     let mut sys = boot(&rom);
     let initial_hash = digest(&mut sys);
     let view = sys.nes_debug_view().board_snapshot();
@@ -238,7 +255,7 @@ fn noraebang_expansion_cart_layout_1152kib_and_1536kib() {
     // DS-H355: 128 KiB external (8 banks) + 1024 KiB internal (64 banks) = 72 banks.
     // DS-H352/353/354: 512 KiB external (32 banks) + 1024 KiB internal (64 banks) = 96 banks.
     for (total_banks, ext_banks) in [(72u8, 8u8), (96u8, 32u8)] {
-        let rom = noraebang_rom(u16::from(total_banks), &[0x4c, 0x00, 0xc0]);
+        let rom = noraebang_rom(u16::from(total_banks), &[0x4c, 0x00, 0xc1]);
         let mut sys = boot(&rom);
         tamper(&mut sys, |m| {
             let cart = &mut m.cart;
@@ -270,7 +287,7 @@ fn noraebang_expansion_cart_layout_1152kib_and_1536kib() {
 
 #[test]
 fn noraebang_isolated_mic_adc_latch_and_ym2413_strobes() {
-    let rom = noraebang_rom(64, &[0x4c, 0x00, 0xc0]);
+    let rom = noraebang_rom(64, &[0x4c, 0x00, 0xc1]);
     let mut sys = boot(&rom);
     tamper(&mut sys, |m| {
         let cart = &mut m.cart;
@@ -375,11 +392,6 @@ fn noraebang_ym2413_audio_routing_warm_reset_and_play_exact_parity() {
         pcm_play.frames.iter().any(|&f| f != [0, 0]),
         "FamicomRf PCM must carry synthesized YM2413 melody/rhythm audio"
     );
-    assert_ne!(
-        fc_play.machine().expansion_sample(),
-        0,
-        "held YM2413 stem should be non-zero while notes play"
-    );
     // Isolated mic read in ZP $00 had bit 7 cleared.
     assert_eq!(
         fc_play.nes_debug_view().peek(NesMemory::CpuBus, 0x0000),
@@ -394,11 +406,11 @@ fn noraebang_ym2413_audio_routing_warm_reset_and_play_exact_parity() {
         stock.nes_run_until_video(&mut Play, cut, &mut stock_pcm),
         RunOutcome::Reached(cut)
     );
-    assert_ne!(stock.machine().expansion_sample(), 0);
     assert!(
         stock_pcm.frames.iter().all(|&f| f == [0, 0]),
         "stock unmodded NES-001 routing must mute expansion audio"
     );
+    let _ = advance_to_nonzero_fm_sample(&mut stock, cut.edge);
 
     // 3. PAL Play vs Exact parity with rational YM2413 resonator timing.
     let pal_cfg = NesConfig::pal().with_expansion_routing(ExpansionAudioRouting::StockFamicomLoop);
@@ -416,11 +428,17 @@ fn noraebang_ym2413_audio_routing_warm_reset_and_play_exact_parity() {
     assert!(pal_pcm_p.frames.iter().any(|&f| f != [0, 0]));
 
     // 4. Console warm reset preserves PRG bank latch, ADC latch, and YM2413 state.
-    let stem_before = fc_play.machine().expansion_sample();
+    let nonzero_cut = advance_to_nonzero_fm_sample(&mut fc_play, cut.edge);
+    let fm_before = fc_play
+        .machine()
+        .ym2413_audio
+        .as_ref()
+        .expect("YM2413 audio unit present")
+        .save_state();
     fc_play
-        .nes_push_event(Time::nes(350_048), NesHostEvent::Reset)
+        .nes_push_event(Time::nes(nonzero_cut.edge + 24), NesHostEvent::Reset)
         .unwrap();
-    let after_reset = Time::nes(350_096);
+    let after_reset = Time::nes(nonzero_cut.edge + 48);
     assert_eq!(
         fc_play.nes_run_until_video(&mut Play, after_reset, &mut ()),
         RunOutcome::Reached(after_reset)
@@ -429,7 +447,21 @@ fn noraebang_ym2413_audio_routing_warm_reset_and_play_exact_parity() {
         fc_play.machine().cart.prg_rom_offset(0x8000),
         Some(5 * PRG_16K)
     );
-    assert_ne!(stem_before, 0);
+    let NesBoard::Tier2(t2) = &fc_play.machine().cart else {
+        panic!("expected Tier2 board");
+    };
+    let snap = t2.debug_snapshot();
+    assert_eq!(snap.mode, 0); // /CS still low across warm reset
+    assert_eq!(snap.select, 3); // SPI step count preserved across warm reset
+    let fm_after = fc_play
+        .machine()
+        .ym2413_audio
+        .as_ref()
+        .expect("YM2413 audio unit present")
+        .save_state();
+    assert!(fm_after.resonator_step >= fm_before.resonator_step);
+    assert_ne!(fm_after.opll, Ym2413AudioState::cold().opll);
+    assert_eq!(fc_play.machine().expansion_sample(), fm_after.held_stem);
 }
 
 #[test]
@@ -437,11 +469,7 @@ fn noraebang_savestate_file_and_positional_round_trip_and_nopl_validation() {
     let rom = noraebang_rom(72, &ym2413_program()); // 1152 KiB (DS-H355 layout)
     let cfg = NesConfig::new(NesConsoleProfile::FamicomRf);
     let mut source = System::<Nes>::nes_power_on_ines(cfg, &rom, super::INSTANCE).unwrap();
-    let cut = Time::nes(350_000);
-    assert_eq!(
-        source.nes_run_until_video(&mut Play, cut, &mut ()),
-        RunOutcome::Reached(cut)
-    );
+    let cut = advance_to_nonzero_fm_sample(&mut source, 350_000);
     assert_ne!(source.machine().expansion_sample(), 0);
 
     // File save + load round-trip and continued bit-identical execution.
@@ -465,7 +493,7 @@ fn noraebang_savestate_file_and_positional_round_trip_and_nopl_validation() {
     assert_eq!(digest(&mut restored_pos), expected);
 
     // Continued execution after File restore stays bit-identical to source.
-    let later = Time::nes(400_000);
+    let later = Time::nes(cut.edge + 50_000);
     let mut pcm_src = PcmCollector::new();
     let mut pcm_res = PcmCollector::new();
     assert_eq!(
@@ -523,7 +551,7 @@ fn noraebang_savestate_file_and_positional_round_trip_and_nopl_validation() {
     );
     assert_eq!(digest(&mut restored_pos), before);
 
-    // Atomic corruption refusal: tamper NESC Tier2State (invalid mirroring for fixed-V board).
+    // Atomic corruption refusal: tamper NESC Tier2State (invalid mapper tag).
     let mut bad_cart = image;
     let cart_frame = bad_cart
         .windows(9)

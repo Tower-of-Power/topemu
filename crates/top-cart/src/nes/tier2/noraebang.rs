@@ -108,7 +108,7 @@
 //!    entries: `1024 KiB`, `1152 KiB`, and `1536 KiB` PRG-ROM; `8 KiB` CHR-RAM;
 //!    vertical mirroring; no battery).
 //! 4. `crates/top-ym2413/src/lib.rs:1762-1935` and
-//!    `crates/top-ym2413/src/bus.rs:144-149` (`Ym2413` model and `U-0481`).
+//!    `crates/top-ym2413/src/bus.rs:131-135,141` (`Ym2413` model and `U-0481`).
 
 use super::{AudioStrobe, CpuReadResult, KIB, Registers, Tier2Board};
 
