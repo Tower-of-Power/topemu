@@ -17,9 +17,10 @@ use top_runtime::{
     config::Config,
     content_key,
     launch::dc::{
-        BootFirmware, CABLE_KEY, CABLES, CivilTime, ConsoleProfile, ConsoleRegion, DcController,
-        DcStart, REGION_KEY, REGIONS, cable_label, chosen_cable, chosen_region, disc_region,
-        region_label, resolve_firmware,
+        BROADCAST_KEY, BROADCASTS, BootFirmware, Broadcast, CABLE_KEY, CABLES, CivilTime,
+        ConsoleProfile, ConsoleRegion, DcController, DcStart, REGION_KEY, REGIONS, cable_label,
+        chosen_broadcast, chosen_cable, chosen_region, console_profile, disc_region, region_label,
+        resolve_firmware,
     },
     mdcd::CdToc,
 };
@@ -76,6 +77,19 @@ pub(crate) fn options() -> (Vec<OptionCategory>, Vec<OptionDef>) {
         takes_effect_on_load: true,
         enhancement: Some(EnhancementClass::Configuration),
     };
+    let standard = OptionDef {
+        key: BROADCAST_KEY.into(),
+        label: "TV standard".into(),
+        description: "Automatic follows the console region. Each standard has separate console settings. VGA uses 60 Hz. Restart the game to apply changes.".into(),
+        category: Some(GENERAL.into()),
+        values: BROADCASTS.iter().map(|&(key, label)| OptionValue {
+            key: key.into(),
+            label: label.into(),
+        }).collect(),
+        default: BROADCASTS[0].0.into(),
+        takes_effect_on_load: true,
+        enhancement: Some(EnhancementClass::Configuration),
+    };
     let cable = OptionDef {
         key: CABLE_KEY.into(),
         label: "Video cable".into(),
@@ -98,7 +112,7 @@ pub(crate) fn options() -> (Vec<OptionCategory>, Vec<OptionDef>) {
         label: "Controllers and memory units".into(),
         description: String::new(),
     };
-    let mut rows = vec![region, cable, clock];
+    let mut rows = vec![region, standard, cable, clock];
     for (letter, (pad, sockets)) in ('A'..='D').zip(PORT_KEYS) {
         rows.push(toggle(pad, format!("Controller {letter}"), letter == 'A',
             "Connect a controller on the next start. Its memory units are available only while it is connected."));
@@ -158,7 +172,7 @@ struct ConsoleChoice<'a> {
     source: BoardSource,
 }
 
-/// The board line describes the region, cable and boot ROM. A saved cable
+/// The board line describes the region, TV standard, cable and boot ROM. A saved cable
 /// choice can select composite even though it is also the fallback.
 fn console<'a>(config: &'a Config, key: &str, disc: &CdToc) -> ConsoleChoice<'a> {
     let chosen = chosen_region(ngcd::option(config, key, REGION_KEY));
@@ -172,10 +186,11 @@ fn console<'a>(config: &'a Config, key: &str, disc: &CdToc) -> ConsoleChoice<'a>
     let cable = ngcd::option(config, key, CABLE_KEY)
         .filter(|value| CABLES.iter().any(|(key, _)| key == value));
     let bios = crate::bios::path(config, firmware::Slot::DcBoot.key());
-    if cable.is_some() || bios.is_some() {
+    let standard = chosen_broadcast(ngcd::option(config, key, BROADCAST_KEY));
+    if cable.is_some() || bios.is_some() || standard.is_some() {
         source = BoardSource::Explicit;
     }
-    let mut profile = ConsoleProfile::retail(region);
+    let mut profile = console_profile(region, standard);
     profile.cable = chosen_cable(cable);
     ConsoleChoice {
         profile,
@@ -322,8 +337,14 @@ fn staged(
 ) -> Staged {
     let name = Family::Dc.label();
     let short = format!(
-        "{} · {} · {}",
+        "{} · {} · {} · {}",
         region_label(media.profile.region),
+        match media.profile.broadcast {
+            Broadcast::Ntsc => "NTSC",
+            Broadcast::Pal => "PAL",
+            Broadcast::PalM => "PAL-M",
+            Broadcast::PalN => "PAL-N",
+        },
         cable_label(media.profile.cable),
         media.firmware.revision
     );
@@ -522,6 +543,31 @@ pub(crate) mod tests {
             own.insert(REGION_KEY.into(), value.into());
             assert_eq!(resolved(&config, "game"), europe);
         }
+    }
+
+    #[test]
+    fn television_standard_is_independent_of_region_and_cable() {
+        let mut config = Config::default();
+        let disc = CdToc::default();
+        config.options.insert(BROADCAST_KEY.into(), "pal".into());
+        let chosen = console(&config, "game", &disc);
+        assert_eq!(chosen.profile.region, ConsoleRegion::NorthAmerica);
+        assert_eq!(chosen.profile.broadcast, Broadcast::Pal);
+        assert_eq!(chosen.source, BoardSource::Explicit);
+        for value in ["auto", "invalid"] {
+            config
+                .game_options
+                .entry("game".into())
+                .or_default()
+                .insert(BROADCAST_KEY.into(), value.into());
+            let choice = console(&config, "game", &disc);
+            assert_eq!(choice.profile.broadcast, Broadcast::Ntsc);
+            assert_eq!(choice.source, BoardSource::Detected);
+        }
+        config.options.insert(CABLE_KEY.into(), "vga".into());
+        let choice = console(&config, "other", &disc);
+        assert_eq!(choice.profile.cable, Cable::Vga);
+        assert_eq!(choice.profile.broadcast, Broadcast::Pal);
     }
 
     #[test]

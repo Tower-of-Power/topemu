@@ -22,6 +22,15 @@ option-dc-region-japan = Japón
 option-dc-region-usa = Norteamérica
 # Context: Dreamcast console region choice: Europe, with a 50 Hz picture. Room: ~28 characters.
 option-dc-region-europe = Europa
+# Context: Dreamcast TV standard in the console profile. Room: ~28 characters.
+option-dc-broadcast = Sistema de TV
+    .help = El modo automático usa el sistema de la región de la consola. Cada sistema tiene sus propios ajustes de consola. VGA usa 60 Hz. Reinicia el juego para aplicar los cambios.
+# Context: Use the retail TV standard of the selected region. Room: ~28 characters.
+option-dc-broadcast-auto = Automático
+# Context: PAL television standard. Room: ~28 characters.
+option-dc-broadcast-pal = 50 Hz (PAL)
+# Context: NTSC television standard. Room: ~28 characters.
+option-dc-broadcast-ntsc = 60 Hz (NTSC)
 # Context: Dreamcast setting: the video cable wired to the console. Room: ~28 characters.
 option-dc-cable = Cable de vídeo
     .help = El cable de vídeo conectado a la consola. VGA selecciona barrido progresivo 480p; algunos títulos requieren compuesto o RGB. Se aplica la próxima vez que inicie el juego.
