@@ -10,19 +10,19 @@
 use std::{collections::BTreeMap, io, num::NonZeroU64};
 use top_core::dc::{FillProfile, PowerOn, Setup};
 use top_host_api::{
-    CoreSession, DevicePath, FrameRef, SaveId, StateError, Time,
+    CoreSession, DevicePath, FrameRef, PortSet, SaveId, StateError, Time,
     clock::{self, CivilTime, ClockChoice, ClockOrigin, ClockReading, ClockSource, ClockValue},
 };
 use top_session::{
     DcSession, FrameDigests,
-    dc::{Battery, FLASH, VmuConfig, memory_unit},
+    dc::{Battery, CONTROLLER, EMPTY, FLASH, VmuConfig, memory_unit},
     save_set::{DetachReason, SaveKey, SaveSet, UnitTag},
 };
 
 use crate::family::{DC_SAVES as SAVES, dc_console_key as console_key};
 use crate::{
     Clock, FrameReceiver, Runtime, RuntimeOptions, RuntimeSession,
-    launch::dc::DcStart,
+    launch::dc::{DcController, DcStart},
     render_pool,
     save_media::{Attached, FileSize, SaveFolder, SaveStore, utc},
     save_names::{Holder, save_files, unit_tag},
@@ -217,7 +217,42 @@ impl DcStart {
         })
     }
 
-    /// Starts with the selected units and the console flash of this region.
+    fn open_ports(
+        &self,
+        folder: SaveFolder,
+        choice: ClockChoice,
+        ports: &[Option<DcController>; 4],
+    ) -> io::Result<Console> {
+        let mut cards = Vec::new();
+        for (port, pad) in (0..).zip(ports) {
+            if let Some(pad) = pad {
+                for (socket, unit) in (1..).zip(pad.units) {
+                    if let Some(id) = unit {
+                        cards.push((
+                            DevicePath {
+                                port,
+                                sockets: [socket, 0, 0],
+                            },
+                            id,
+                        ));
+                    }
+                }
+            }
+        }
+        let mut console = self.open_saved(folder, choice, &cards)?;
+        // A bare session starts with controller A. Apply the whole selection,
+        // including empty A and controllers without memory units.
+        for (port, pad) in (0..).zip(ports) {
+            let device = if pad.is_some() { CONTROLLER } else { EMPTY };
+            console
+                .session
+                .set_device(port, device)
+                .map_err(|why| io::Error::other(format!("Dreamcast port {port}: {why:?}")))?;
+        }
+        Ok(console)
+    }
+
+    /// Starts with the selected controllers, units and console flash of this region.
     /// The resolved clock choice supersedes the file-free launch date.
     ///
     /// # Errors
@@ -228,11 +263,11 @@ impl DcStart {
         options: RuntimeOptions,
         folder: SaveFolder,
         choice: ClockChoice,
-        cards: Vec<(DevicePath, [u8; 16])>,
+        ports: [Option<DcController>; 4],
     ) -> io::Result<(Runtime, FrameReceiver)> {
         let start = self.clone();
         Runtime::spawn_with(clock, None, options, move |_| {
-            start.open_saved(folder, choice, &cards)
+            start.open_ports(folder, choice, &ports)
         })
     }
 }
@@ -365,6 +400,48 @@ mod tests {
         let mut writer = SaveMedia::take(&mut console).unwrap().unwrap();
         writer.commit(Duration::ZERO, &mut console).unwrap();
         writer.close(&mut console).unwrap();
+    }
+
+    #[test]
+    fn port_choices_survive_a_power_cycle_and_empty_ports_open_no_cards() {
+        use top_host_api::ResetKind;
+        use top_session::dc::VMU;
+
+        let dir = tempfile::tempdir().unwrap();
+        let ports = [
+            None,
+            Some(DcController::default()),
+            Some(DcController {
+                units: [Some([1; 16]), Some([2; 16])],
+            }),
+            Some(DcController {
+                units: [None, Some(UNIT)],
+            }),
+        ];
+        let mut console = start()
+            .open_ports(dir.path().to_owned().into(), FIXED, &ports)
+            .unwrap();
+        let session = &mut console.session;
+        for pass in 0..2 {
+            if pass == 1 {
+                session.reset(ResetKind::PowerOn).unwrap();
+            }
+            assert_eq!(session.device(0), Some(EMPTY));
+            assert_eq!(session.socket_device(A1), None);
+            assert_eq!(session.device(1), Some(CONTROLLER));
+            for (port, expected) in [(1, [EMPTY, EMPTY]), (2, [VMU, VMU]), (3, [EMPTY, VMU])] {
+                for (socket, device) in (1..).zip(expected) {
+                    let path = DevicePath {
+                        port,
+                        sockets: [socket, 0, 0],
+                    };
+                    assert_eq!(session.socket_device(path), Some(device));
+                    assert_eq!(session.saves().has_unit(path), device == VMU);
+                }
+            }
+        }
+        assert_eq!(console.clock_readings().len(), 4);
+        close(console);
     }
 
     #[test]

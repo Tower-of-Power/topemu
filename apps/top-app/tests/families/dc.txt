@@ -2,7 +2,7 @@ family dc sega.dc layout=Declared recording=dc disc=dc
 files dc data/Saves/<key>.sav data/States/<key>.slot1.state
 system sega.dc "Sega - Dreamcast" "Dreamcast" DC e66c2c catalog
 page sega.dc shader.sega.dc layout=Declared console=- controls=- enhanced-psg=false
-options sega.dc dc.region=auto dc.cable=composite dc.rtc=host dc.vmu_a1=on shader=off
+options sega.dc dc.region=auto dc.cable=composite dc.rtc=host dc.port_a=on dc.vmu_a1=on dc.vmu_a2=off dc.port_b=off dc.vmu_b1=off dc.vmu_b2=off dc.port_c=off dc.vmu_c1=off dc.vmu_c2=off dc.port_d=off dc.vmu_d1=off dc.vmu_d2=off shader=off
 bios sega.dc dc-boot
 bios-row dc-boot "Dreamcast boot ROM"
 play dc cheats=None advance=field

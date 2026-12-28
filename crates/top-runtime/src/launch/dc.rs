@@ -173,6 +173,13 @@ pub fn resolve_firmware(
     })
 }
 
+/// A standard controller with a persistent unit ID for each occupied socket.
+/// An empty controller port has no controller and therefore no sockets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DcController {
+    pub units: [Option<[u8; 16]>; 2],
+}
+
 /// Everything a Dreamcast console starts with. It can start any number of times.
 #[derive(Clone)]
 pub struct DcStart {
