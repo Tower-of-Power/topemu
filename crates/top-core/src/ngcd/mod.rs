@@ -71,8 +71,8 @@ pub use options::{
 };
 pub use state::NgcdScalars;
 pub use top_lspc::{
-    Beam, Controls as LspcControls, HEIGHT as VIDEO_HEIGHT, Pixel, Signal, Surface,
-    WIDTH as VIDEO_WIDTH,
+    Beam, Controls as LspcControls, HEIGHT as VIDEO_HEIGHT, HitTest as LspcHitTest, Pixel, Signal,
+    Surface, WIDTH as VIDEO_WIDTH,
 };
 pub use top_ngcd::irq;
 pub use top_ngcd::profile::{Board, CARD_LEN, Profile, Region, SYSTEM_ROM_LEN, ZOOM_ROM_LEN};
