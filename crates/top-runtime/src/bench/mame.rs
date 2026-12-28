@@ -44,6 +44,8 @@ pub struct Evidence {
     pub executable: [u8; 32],
     pub plugin: [u8; 32],
     pub mapping: [u8; 32],
+    /// Slot selections are process arguments outside the MS01 mapping.
+    pub slots: BTreeMap<String, String>,
     /// The private writable tree starts empty on every cold launch.
     pub storage: [u8; 32],
 }
@@ -121,6 +123,7 @@ impl Evidence {
             executable: digest(&launch.executable)?,
             plugin: Sha256::digest(top_mame_seat::BOOTSTRAP).into(),
             mapping: Sha256::digest(launch.mapping_bytes().map_err(fault)?).into(),
+            slots: launch.slots.clone(),
             storage: Sha256::digest([]).into(),
         })
     }

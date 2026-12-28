@@ -13,6 +13,12 @@ assert Path("boot.lua").is_file()
 assert sys.argv[sys.argv.index("-pluginspath") + 1] == "."
 assert "-noreadconfig" in sys.argv and "-noautosave" in sys.argv
 assert Path(sys.argv[sys.argv.index("-rompath") + 1]).resolve() != Path.cwd()
+if mode == "defaults":
+    assert sys.argv[4] == "-noreadconfig"
+if mode == "slots":
+    assert sys.argv[4:sys.argv.index("-noreadconfig")] == [
+        "-cart", "example", "-joy1", "joy", "-joy2", "paddles",
+    ]
 if mode == "media":
     noread = sys.argv.index("-noreadconfig")
     cart = sys.argv.index("-cart")

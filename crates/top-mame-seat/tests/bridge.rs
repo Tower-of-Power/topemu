@@ -56,6 +56,7 @@ fn launch(mode: &str) -> Launch {
         speakers: [mono.clone(), mono],
         timeout: Duration::from_secs(5),
         media: BTreeMap::new(),
+        slots: BTreeMap::new(),
         transform: FrameTransform::Raw,
     }
 }

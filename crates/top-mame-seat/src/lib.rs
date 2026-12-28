@@ -16,7 +16,7 @@ use top_host_api::{IntegrityClaim, PortDevice};
 use top_workbench::SeatIdentity;
 
 use process::Peer;
-pub use process::validate_media;
+pub use process::{validate_media, validate_slots};
 pub use wire::{
     FrameTransform, GuestTime, Orientation, Rotation, SpeakerBlock, Stamp, transform_xrgb8888,
 };
@@ -63,6 +63,8 @@ pub struct Launch {
     /// Optional validated MAME media slots (e.g. `cart`, `flop1`, `cass`,
     /// `quik`) mapped to local file paths or softlist item names.
     pub media: BTreeMap<String, String>,
+    /// Device selections by slot name. An empty map keeps driver defaults.
+    pub slots: BTreeMap<String, String>,
     /// Optional host-side frame orientation transform (raw by default).
     pub transform: FrameTransform,
 }

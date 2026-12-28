@@ -276,6 +276,11 @@ const OPEN_PARAMS: &[Param] = &[
         "Optional MAME media slots mapping a validated slot name (e.g. cart, flop1, cass, quik) to a file path or softlist item.",
     ),
     Param::new(
+        "slots",
+        Kind::StringMap,
+        "Optional MAME device selections by slot name, e.g. joy1 mapped to joy. Omit for driver defaults.",
+    ),
+    Param::new(
         "rotate",
         Kind::Integer,
         "Optional MAME frame clockwise rotation in degrees (0, 90, 180, or 270; default 0). Mutually exclusive with upright.",
