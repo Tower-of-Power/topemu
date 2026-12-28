@@ -23,7 +23,7 @@ about the software contract. They make no new claims about hardware.
 | --- | --- |
 | One or four files, in board order, with an explicit ROM choice | `crates/top-content/src/firmware/pippin.rs:76-128`, `crates/top-runtime/src/family/pippin.rs:255` |
 | Two chips with alternatives for the first, or three distinct 32X roles | `crates/top-content/src/firmware/channelf.rs:9-39`, `crates/top-content/src/firmware.rs:1557-1583` |
-| Marty validates a board set before opening saves. Neo Geo normalises bytes after identification | `crates/top-runtime/src/family/marty.rs:287-309`, `crates/top-content/src/firmware/neogeo.rs:165-180,1122` |
+| Marty validates a board set before opening saves. Neo Geo normalises bytes after identification | `crates/top-runtime/src/family/marty.rs:287-309`, `crates/top-content/src/firmware/neogeo.rs:165-180,1103-1111,1151` |
 | CD-i has system, cartridge and controller images. 3DO distinguishes stock and opt-in classes | `crates/top-cdi/src/firmware.rs:15-55`, `crates/top-content/src/firmware/tdo.rs:685-725` |
 | PlayStation ranks revisions by sales region. Saturn uses a model. Dreamcast shares boot images across regions | `crates/top-content/src/firmware/psx.rs:37-79`, `crates/top-runtime/src/saturn.rs:113-128`, `crates/top-content/src/firmware/dc.rs:2-16` |
 | Odyssey² needs the 8048 program. Neo Geo Pocket's BIOS is bus-visible at 0xff0000–0xffffff, so it does not cover that case | `crates/top-content/src/firmware/odyssey2.rs:4-13`, `crates/top-core/src/ngp/board.rs:299` |
@@ -35,17 +35,28 @@ about the software contract. They make no new claims about hardware.
    hardware model, region, class and revision. Use stable keys. A family
    maps aliases or shared regions to a common key before lookup. There is
    no wildcard. Declare each compatible combination once, in preference
-   order, reusing authoritative family digests. Each role names a required
-   or optional part and its expected image. A processor-internal role
-   names the processor and needs no bus address. The family owns assembly,
-   byte order, optional hardware configuration and all machine inputs.
+   order, reusing authoritative family digests. Validate all sets for the
+   target before selection. Each role names a required or optional part
+   and lists its accepted nonempty images in preference order. Report
+   the actual match. Use these alternatives for independent controller
+   revisions and byte-order aliases (see `crates/top-marty/src/firmware.rs:228-243`
+   and `crates/top-content/src/firmware/ngcd.rs:30-42`). Put constraints
+   between roles in separate sets.
+
+   A processor-internal role names the processor and needs no bus address.
+   Coupled expansions such as CD-i's cartridge or Odyssey²'s Voice have
+   a separate fitted hardware configuration with both halves required.
+   Independent optional roles would allow a half-populated expansion.
+   The family owns assembly, byte order, configuration and machine inputs.
 
 2. **Measure before choosing.** Use raw byte count and SHA-1 for a file.
    The inventory scans loose files and bounded ZIP members through
    `firmware::images::visit` (`crates/top-content/src/firmware/images.rs:72-118`).
    Ignore unrelated discoveries. A file explicitly assigned to a role
    overrides discovery for that role, including an optional role. Refuse a
-   mismatch or unknown assignment. Surface read errors before resolution.
+   mismatch or unknown assignment. Surface errors opening the folder or
+   reading explicit choices. Discovery skips unreadable files and damaged
+   members under the visitor's existing limits.
    Keep paths outside the resolver and verify again if reopening a file.
    A hash identifies content here and makes no authenticity claim.
 
@@ -55,13 +66,16 @@ about the software contract. They make no new claims about hardware.
    `top-firmware-package-v1` followed by a zero byte, then for every member
    the key length, key, payload length and payload. Lengths are unsigned
    64-bit little-endian byte counts. Compare as a package with the sum of
-   payload lengths. Reject empty packages and duplicate keys. This scheme
+   payload lengths. Reject zero total payload and duplicate keys. This scheme
    is local to discovery. Existing system image and content hashes stay
    under their own contracts.
 
 4. **Require firmware by default** (#3062, #3401). An automatic request
    considers stock sets only. A specific choice pins class and revision,
-   including any open replacement. Open firmware needs its own verified
+   including any open replacement. Use a named explicit-only class for
+   special models, prototypes or third-party images requiring opt-in
+   (`crates/top-content/src/firmware.rs:105-110`). Preserve the family's
+   restrictions on their use. Open firmware needs its own verified
    bytes and explicit opt-in under ADR-0005 §8. It never authorises an
    empty start. Do not synthesise HLE or substitute a different revision.
    PlayStation, Saturn and Dreamcast require firmware. Proposals in N64 D9
@@ -79,11 +93,21 @@ about the software contract. They make no new claims about hardware.
 5. **Fail before publishing a session or touching saves.** Report an
    unsupported selection, invalid catalogue, missing role, mismatched
    assignment or incompatible revisions. Preserve the target, revision
-   and relevant role and image facts without paths. When several rows
-   fail, prefer rows accepting all assignments. Report a split set before
-   a simple absence, then a mismatch before an unknown role. Break ties
-   in catalogue order. The desktop should translate one message
-   naming machine, model, region, revision and role, for example “Pippin
+   and relevant role and image facts without paths. Keep the requested
+   choice separate from the candidate being diagnosed. To identify a split
+   set, consider all revisions and classes of this target, even for a pin.
+   At least one required part must match the candidate. All its remaining
+   required roles must have evidence elsewhere, with no single row able
+   to account for the combination. Evidence never grants eligibility.
+
+   Prefer rows accepting all assignments. Report a split set before a
+   simple absence, then a mismatch before an unknown role. Check mismatches
+   in board order. Within the same failure category prefer more matched
+   roles for split or missing sets, or more recognised assignment keys
+   for rejected assignments. Break ties in catalogue order.
+
+   The desktop should translate one message naming machine, model, region,
+   revision and role, for example “Pippin
    Atmark (Japan) needs lane 4 for ROM 1.0.” Keep per-disc facts in #3379.
 
 ## Consequences

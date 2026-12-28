@@ -23,10 +23,12 @@ pub struct Target {
     pub region: &'static str,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Class {
     Stock,
     OpenReplacement,
+    /// Family-defined opt-in class, e.g. a prototype or third-party BIOS.
+    ExplicitOnly(&'static str),
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -93,10 +95,6 @@ impl Measured {
                 return Err(PackageError::DuplicateKey);
             }
         }
-        if sorted.is_empty() {
-            return Err(PackageError::Empty);
-        }
-
         let mut hash = Sha1::new();
         hash.update(b"top-firmware-package-v1\0");
         let mut bytes = 0_u64;
@@ -107,6 +105,9 @@ impl Measured {
             hash.update(key.as_bytes());
             hash.update(len.to_le_bytes());
             hash.update(payload);
+        }
+        if bytes == 0 {
+            return Err(PackageError::Empty);
         }
         Ok(Self(Image {
             kind: Kind::Package,
@@ -128,13 +129,14 @@ pub enum Requirement {
     Optional,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Role {
     pub key: &'static str,
     /// An internal program has a processor key and needs no bus mapping.
     pub processor: Option<&'static str>,
     pub requirement: Requirement,
-    pub image: Image,
+    /// Interchangeable images for this role in preference order.
+    pub accepted: Vec<Image>,
 }
 
 /// One compatible combination. List alternatives as separate rows.
@@ -172,7 +174,7 @@ impl Inventory {
         let accepted: BTreeSet<_> = catalogue
             .iter()
             .flat_map(|row| &row.roles)
-            .map(|role| role.image)
+            .flat_map(|role| role.accepted.iter().copied())
             .filter(|image| image.kind == Kind::File)
             .collect();
         let sizes: BTreeSet<_> = accepted.iter().map(|image| image.bytes).collect();
@@ -202,25 +204,37 @@ impl Inventory {
         self.assigned.insert(role, measured.image());
     }
 
-    fn contains(&self, role: &Role) -> bool {
+    fn select(&self, role: &Role) -> Option<Image> {
         match self.assigned.get(role.key) {
-            Some(image) => *image == role.image,
-            None => self.found.contains(&role.image),
+            Some(image) => role.accepted.contains(image).then_some(*image),
+            None => role
+                .accepted
+                .iter()
+                .copied()
+                .find(|image| self.found.contains(image)),
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Matched<'a> {
+    pub role: &'a Role,
+    pub image: Image,
 }
 
 #[derive(Debug, Eq, PartialEq)]
 pub struct Resolved<'a> {
     pub set: &'a Set,
     /// Present roles in the board's declared order. Empty only with proof.
-    pub present: Vec<&'a Role>,
+    pub present: Vec<Matched<'a>>,
 }
 
 /// Path-free facts for a single frontend diagnostic.
 #[derive(Debug, Eq, PartialEq)]
 pub struct Diagnostic {
     pub target: Target,
+    pub requested: Choice,
+    /// Candidate being diagnosed, or the request itself if unsupported.
     pub choice: Choice,
     pub cause: Cause,
 }
@@ -232,16 +246,16 @@ pub enum Cause {
     UnknownRole(&'static str),
     Mismatch {
         role: &'static str,
-        expected: Image,
+        expected: Vec<Image>,
         found: Image,
     },
     Missing {
         role: &'static str,
-        expected: Image,
+        expected: Vec<Image>,
     },
     Conflict {
         role: &'static str,
-        other_revision: &'static str,
+        other: Choice,
     },
 }
 
@@ -267,64 +281,88 @@ impl Set {
             && [self.target.machine, self.target.model, self.target.region]
                 .iter()
                 .all(|key| !key.trim().is_empty())
+            && !matches!(self.class, Class::ExplicitOnly(key) if key.trim().is_empty())
             && !self.revision.trim().is_empty()
             && !self.roles.is_empty()
             && self.roles.iter().all(|role| {
                 !role.key.trim().is_empty()
-                    && role.image.bytes != 0
+                    && !role.accepted.is_empty()
+                    && role.accepted.iter().all(|image| image.bytes != 0)
                     && keys.insert(role.key)
                     && role.processor.is_none_or(|key| !key.trim().is_empty())
             })
     }
 
+    fn role(&self, key: &str) -> Option<&Role> {
+        self.roles.iter().find(|role| role.key == key)
+    }
+
     fn check_assignments(&self, inventory: &Inventory) -> Result<(), Cause> {
-        for (&key, &found) in &inventory.assigned {
-            let Some(role) = self.roles.iter().find(|r| r.key == key) else {
-                return Err(Cause::UnknownRole(key));
-            };
-            if role.image != found {
+        // Check the board's roles first, in board order. An unknown key
+        // sorting before a recognised role must not obscure a bad file.
+        for role in &self.roles {
+            if let Some(&found) = inventory.assigned.get(role.key)
+                && !role.accepted.contains(&found)
+            {
                 return Err(Cause::Mismatch {
-                    role: key,
-                    expected: role.image,
+                    role: role.key,
+                    expected: role.accepted.clone(),
                     found,
                 });
             }
+        }
+        if let Some(&key) = inventory
+            .assigned
+            .keys()
+            .find(|key| self.role(key).is_none())
+        {
+            return Err(Cause::UnknownRole(key));
         }
         Ok(())
     }
 }
 
-/// A split set has evidence for every required role but only across revisions.
-/// An ordinary partial set stays a missing-role error.
+/// Look across the whole target for evidence, including revisions that
+/// cannot be selected. A partial set consistent with one board is not split.
 fn missing(set: &Set, rows: &[&Set], inventory: &Inventory) -> Option<Cause> {
-    let mut absent = set
-        .roles
-        .iter()
-        .filter(|role| role.requirement == Requirement::Required && !inventory.contains(role));
-    let first = absent.next()?;
+    let required = || {
+        set.roles
+            .iter()
+            .filter(|r| r.requirement == Requirement::Required)
+    };
+    let first = required().find(|role| inventory.select(role).is_none())?;
     let missing = Cause::Missing {
         role: first.key,
-        expected: first.image,
+        expected: first.accepted.clone(),
     };
-    let other = |role: &Role| {
+    let provider = |role: &Role| {
         rows.iter().find(|row| {
-            row.roles
-                .iter()
-                .any(|r| r.key == role.key && inventory.contains(r))
+            row.role(role.key)
+                .and_then(|r| inventory.select(r))
+                .is_some()
         })
     };
-    if !set
-        .roles
-        .iter()
-        .any(|r| r.requirement == Requirement::Required && inventory.contains(r))
-        || absent.any(|role| other(role).is_none())
+    let Some(other) = provider(first) else {
+        return Some(missing);
+    };
+    if !required().any(|r| inventory.select(r).is_some())
+        || required().any(|r| provider(r).is_none())
+        || rows.iter().any(|row| {
+            required().all(|role| {
+                row.role(role.key)
+                    .is_some_and(|candidate| match inventory.select(role) {
+                        Some(image) => candidate.accepted.contains(&image),
+                        None => inventory.select(candidate).is_some(),
+                    })
+            })
+        })
     {
         return Some(missing);
     }
-    Some(other(first).map_or(missing, |row| Cause::Conflict {
+    Some(Cause::Conflict {
         role: first.key,
-        other_revision: row.revision,
-    }))
+        other: other.choice(),
+    })
 }
 
 /// Resolve one exact target. Neither directory order nor additional copies
@@ -339,31 +377,31 @@ pub fn resolve<'a>(
     choice: Choice,
     inventory: &Inventory,
 ) -> Result<Resolved<'a>, Box<Diagnostic>> {
-    let error = |choice, cause| {
+    let error = |candidate, cause| {
         Box::new(Diagnostic {
             target,
-            choice,
+            requested: choice,
+            choice: candidate,
             cause,
         })
     };
     let rows: Vec<_> = catalogue
         .iter()
         .filter(|row| row.target == target)
-        .filter(|row| match choice {
-            Choice::Automatic => row.class == Class::Stock,
-            Choice::Exact { .. } => row.choice() == choice,
-        })
         .collect();
     let mut revisions = BTreeSet::new();
     for row in &rows {
-        if !row.valid() || !revisions.insert(row.revision) {
+        if !row.valid() || !revisions.insert((row.class, row.revision)) {
             return Err(error(row.choice(), Cause::InvalidSet));
         }
     }
 
     let mut fallback = None;
     let mut failure = None;
-    for &set in &rows {
+    for &set in rows.iter().filter(|row| match choice {
+        Choice::Automatic => row.class == Class::Stock,
+        Choice::Exact { .. } => row.choice() == choice,
+    }) {
         let cause = if let Err(cause) = set.check_assignments(inventory) {
             cause
         } else if let Some(cause) = missing(set, &rows, inventory) {
@@ -372,7 +410,7 @@ pub fn resolve<'a>(
             let present = set
                 .roles
                 .iter()
-                .filter(|r| inventory.contains(r))
+                .filter_map(|role| inventory.select(role).map(|image| Matched { role, image }))
                 .collect::<Vec<_>>();
             if !present.is_empty() {
                 return Ok(Resolved { set, present });
@@ -384,16 +422,26 @@ pub fn resolve<'a>(
             let role = &set.roles[0];
             Cause::Missing {
                 role: role.key,
-                expected: role.image,
+                expected: role.accepted.clone(),
             }
         };
         // A row accepting every assignment is more informative than a
         // different revision that rejected a perfectly valid user choice.
+        let known = inventory
+            .assigned
+            .keys()
+            .filter(|key| set.role(key).is_some())
+            .count();
+        let matched = set
+            .roles
+            .iter()
+            .filter(|r| inventory.select(r).is_some())
+            .count();
         let priority = match cause {
-            Cause::Conflict { .. } => 3,
-            Cause::Missing { .. } => 2,
-            Cause::Mismatch { .. } => 1,
-            _ => 0,
+            Cause::Conflict { .. } => (3, matched),
+            Cause::Missing { .. } => (2, matched),
+            Cause::Mismatch { .. } => (1, known),
+            _ => (0, known),
         };
         if failure.as_ref().is_none_or(|(best, _)| priority > *best) {
             failure = Some((priority, error(set.choice(), cause)));

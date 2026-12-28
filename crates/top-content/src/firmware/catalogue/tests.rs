@@ -12,7 +12,7 @@ fn required(key: &'static str, text: &str) -> Role {
         key,
         processor: None,
         requirement: Requirement::Required,
-        image: Measured::file(text.as_bytes()).image(),
+        accepted: vec![Measured::file(text.as_bytes()).image()],
     }
 }
 
@@ -52,11 +52,17 @@ fn single_file_checks_known_sha1_and_exact_size() {
         ],
     };
     let mut rows = [stock("one", vec![required("boot", "abc")])];
-    assert_eq!(rows[0].roles[0].image, image);
+    assert_eq!(rows[0].roles[0].accepted[0], image);
     let found = inventory(&["abc"]);
     let selected = resolve(&rows, TARGET, Choice::Automatic, &found).unwrap();
-    assert_eq!(selected.present, [&rows[0].roles[0]]);
-    rows[0].roles[0].image.bytes += 1;
+    assert_eq!(
+        selected.present,
+        [Matched {
+            role: &rows[0].roles[0],
+            image
+        }]
+    );
+    rows[0].roles[0].accepted[0].bytes += 1;
     assert!(resolve(&rows, TARGET, Choice::Automatic, &found).is_err());
 }
 
@@ -71,7 +77,7 @@ fn missing_required_role_names_the_board_and_expected_image() {
             error.cause,
             Cause::Missing {
                 role: "right",
-                expected: rows[0].roles[1].image,
+                expected: rows[0].roles[1].accepted.clone(),
             }
         );
     }
@@ -85,7 +91,14 @@ fn complete_revisions_follow_catalogue_order_and_exact_pins() {
         let found = inventory(&files);
         let selected = resolve(&rows, TARGET, Choice::Automatic, &found).unwrap();
         assert_eq!(selected.set, &rows[0]);
-        assert_eq!(selected.present, [&rows[0].roles[0], &rows[0].roles[1]]);
+        assert_eq!(
+            selected
+                .present
+                .iter()
+                .map(|m| m.role.key)
+                .collect::<Vec<_>>(),
+            ["left", "right"]
+        );
         let pinned = resolve(&rows, TARGET, rows[1].choice(), &found).unwrap();
         assert_eq!(pinned.set, &rows[1]);
     }
@@ -109,7 +122,7 @@ fn split_revisions_report_conflict_instead_of_splicing() {
             error.cause,
             Cause::Conflict {
                 role: "right",
-                other_revision: "a",
+                other: rows[1].choice(),
             }
         );
     }
@@ -159,7 +172,7 @@ fn optional_processor_image_is_independent_of_required_parts() {
     let mut internal = required("program", "chip");
     internal.processor = Some("controller");
     internal.requirement = Requirement::Optional;
-    rows[0].roles.push(internal);
+    rows[0].roles.push(internal.clone());
     let mut found = inventory(&["br", "bl"]);
     assert_eq!(
         resolve(&rows, TARGET, Choice::Automatic, &found)
@@ -170,7 +183,7 @@ fn optional_processor_image_is_independent_of_required_parts() {
     );
     found.discover(Measured::file(b"chip"));
     let selected = resolve(&rows, TARGET, Choice::Automatic, &found).unwrap();
-    assert_eq!(selected.present.last().copied(), Some(&internal));
+    assert_eq!(selected.present.last().map(|m| m.role), Some(&internal));
     let wrong = Measured::file(b"chop");
     found.assign("program", wrong);
     assert_eq!(
@@ -179,7 +192,7 @@ fn optional_processor_image_is_independent_of_required_parts() {
             .cause,
         Cause::Mismatch {
             role: "program",
-            expected: internal.image,
+            expected: internal.accepted,
             found: wrong.image(),
         }
     );
@@ -203,9 +216,10 @@ fn explicit_assignments_override_discovery_and_bind_the_revision() {
             .cause,
         Cause::Mismatch { role: "left", .. }
     ));
+    found.assign("left", Measured::file(b"bl"));
     found.assign("absent", Measured::file(b"xx"));
     assert_eq!(
-        resolve(&rows, TARGET, Choice::Automatic, &found)
+        resolve(&rows, TARGET, rows[0].choice(), &found)
             .unwrap_err()
             .cause,
         Cause::UnknownRole("absent")
@@ -311,7 +325,7 @@ fn package_is_one_role_with_canonical_keys_and_framed_lengths() {
         Measured::package([a, ("b", "e".as_bytes())]).unwrap()
     );
     let mut role = required("system", "bcd");
-    role.image = measured.image();
+    role.accepted = vec![measured.image()];
     let rows = [stock("os", vec![role])];
     let mut found = inventory(&["bc", "d", "bcd"]);
     assert!(resolve(&rows, TARGET, Choice::Automatic, &found).is_err());
@@ -322,6 +336,10 @@ fn package_is_one_role_with_canonical_keys_and_framed_lengths() {
 #[test]
 fn empty_or_ambiguous_packages_are_rejected() {
     assert_eq!(Measured::package([]), Err(PackageError::Empty));
+    assert_eq!(
+        Measured::package([("key", "".as_bytes())]),
+        Err(PackageError::Empty)
+    );
     let part = ("key", "text".as_bytes());
     assert_eq!(
         Measured::package([part, part]),
@@ -349,7 +367,7 @@ fn discovery_ignores_names_unknown_hashes_and_duplicate_copies() {
     let mut found = Inventory::default();
     let paths = found.scan(folder, &rows).unwrap();
     assert_eq!(paths.len(), 2);
-    assert_eq!(paths[&rows[0].roles[0].image], folder.join("one"));
+    assert_eq!(paths[&rows[0].roles[0].accepted[0]], folder.join("one"));
     let selected = resolve(&rows, TARGET, Choice::Automatic, &found).unwrap();
     assert_eq!(selected.set, &rows[0]);
 }
@@ -362,4 +380,128 @@ fn assignment_for_a_later_revision_reports_its_missing_companion() {
     let error = resolve(&rows, TARGET, Choice::Automatic, &found).unwrap_err();
     assert_eq!(error.choice, rows[1].choice());
     assert!(matches!(error.cause, Cause::Missing { role: "right", .. }));
+}
+
+#[test]
+fn pinned_and_automatic_conflicts_can_name_an_ineligible_class() {
+    let mut rows = pair();
+    let found = inventory(&["bl", "ar"]);
+    for class in [
+        Class::Stock,
+        Class::OpenReplacement,
+        Class::ExplicitOnly("beta"),
+    ] {
+        rows[1].class = class;
+        for choice in [Choice::Automatic, rows[0].choice(), rows[1].choice()] {
+            let error = resolve(&rows, TARGET, choice, &found).unwrap_err();
+            assert_eq!(error.requested, choice);
+            let pinned_a = choice == rows[1].choice();
+            assert_eq!(
+                error.cause,
+                Cause::Conflict {
+                    role: if pinned_a { "left" } else { "right" },
+                    other: if pinned_a {
+                        rows[0].choice()
+                    } else {
+                        rows[1].choice()
+                    },
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn shared_parts_do_not_turn_a_missing_companion_into_a_conflict() {
+    let shared = required("common", "same");
+    let rows = [
+        stock("b", vec![shared.clone(), required("main", "b1")]),
+        stock(
+            "a",
+            vec![shared, required("main", "a1"), required("extra", "a2")],
+        ),
+    ];
+    let found = inventory(&["same", "a1"]);
+    let error = resolve(&rows, TARGET, Choice::Automatic, &found).unwrap_err();
+    assert_eq!(error.choice, rows[1].choice());
+    assert!(matches!(error.cause, Cause::Missing { role: "extra", .. }));
+    let pinned = resolve(&rows, TARGET, rows[0].choice(), &found).unwrap_err();
+    assert!(matches!(pinned.cause, Cause::Missing { role: "main", .. }));
+}
+
+#[test]
+fn mismatch_precedes_unknown_key_regardless_of_spelling() {
+    for key in ["boot", "z-boot"] {
+        let rows = [
+            stock("one", vec![required(key, "a")]),
+            stock("two", vec![required(key, "b"), required("extra", "c")]),
+        ];
+        let mut found = Inventory::default();
+        found.assign(key, Measured::file(b"wrong"));
+        found.assign("extra", Measured::file(b"c"));
+        let error = resolve(&rows, TARGET, Choice::Automatic, &found).unwrap_err();
+        assert_eq!(error.choice, rows[1].choice());
+        for unknown in ["a-unknown", "zz-unknown"] {
+            found.assign(unknown, Measured::file(b"other"));
+            let error = resolve(&rows, TARGET, rows[0].choice(), &found).unwrap_err();
+            assert!(matches!(error.cause, Cause::Mismatch { role, .. } if role == key));
+        }
+    }
+}
+
+#[test]
+fn explicit_only_class_is_neither_automatic_nor_an_open_replacement() {
+    let mut rows = pair();
+    rows[0].class = Class::ExplicitOnly("prototype");
+    rows[0].revision = rows[1].revision;
+    let found = inventory(&["bl", "br"]);
+    assert!(resolve(&rows, TARGET, Choice::Automatic, &found).is_err());
+    let open = Choice::Exact {
+        class: Class::OpenReplacement,
+        revision: "a",
+    };
+    assert_eq!(
+        resolve(&rows, TARGET, open, &found).unwrap_err().cause,
+        Cause::Unsupported
+    );
+    assert_eq!(
+        resolve(&rows, TARGET, rows[0].choice(), &found)
+            .unwrap()
+            .set,
+        &rows[0]
+    );
+    rows[0].roles[0].accepted.clear();
+    assert_eq!(
+        resolve(&rows, TARGET, Choice::Automatic, &found)
+            .unwrap_err()
+            .cause,
+        Cause::InvalidSet
+    );
+}
+
+#[test]
+fn independent_optional_revisions_and_required_aliases_preserve_the_board_pin() {
+    let mut boot = required("boot", "normal");
+    let alternate = Measured::file(b"swapped");
+    boot.accepted.push(alternate.image());
+    let mut optional = required("chip", "v2");
+    optional.requirement = Requirement::Optional;
+    let older = Measured::file(b"v1");
+    optional.accepted.push(older.image());
+    let rows = [stock("one", vec![boot, optional])];
+    let choice = rows[0].choice();
+    let mut found = inventory(&["v1", "swapped"]);
+    let selected = resolve(&rows, TARGET, choice, &found).unwrap();
+    assert_eq!(selected.present[0].image, alternate.image());
+    assert_eq!(selected.present[1].image, older.image());
+    found.discover(Measured::file(b"normal"));
+    found.discover(Measured::file(b"v2"));
+    let preferred = resolve(&rows, TARGET, choice, &found).unwrap();
+    assert_eq!(preferred.present[0].image, rows[0].roles[0].accepted[0]);
+    assert_eq!(preferred.present[1].image, rows[0].roles[1].accepted[0]);
+    found.assign("chip", older);
+    assert_eq!(
+        resolve(&rows, TARGET, choice, &found).unwrap().present[1].image,
+        older.image()
+    );
 }
