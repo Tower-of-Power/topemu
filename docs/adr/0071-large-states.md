@@ -5,7 +5,7 @@
   delegation. Read whole by the guardian at `c12c67340` and accepted with seven
   edits (O11, F1 and its table, `forget`, the bench in §5.3, Z6, step 5, the
   amendment lines) and five more to R1 and §6 from the ADR-0068 thread's reading,
-  which were all made after that read.
+  which were all made after that read. See the 2026-12-28 measurement note in §5.5.
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: #3388, #2313, epic #3062; [ADR-0003](0003-state-model.md),
@@ -450,7 +450,7 @@ five seconds fit. The row goes into the family's module header.
 
 | Family (§1.2) | State | Row |
 | --- | --- | --- |
-| Neo Geo CD | its session has a history | **owed on both hosts**, x86-64 and ARM64: #4428 |
+| Neo Geo CD | its session has a history | [x86-64 disc measurement](../../crates/top-session/src/ngcd.rs) meets both limits. Gameplay confirmation and ARM64 remain open (#4428) |
 | Nintendo 64 | has a session, without a history | when the session gets one |
 | Dreamcast | has a session, without a history; work paused | when the session gets one |
 | FM Towns Marty, Saturn, Pippin | a machine crate, no session | when the session gets a history |
@@ -460,6 +460,15 @@ For Neo Geo CD there are two **synthetic** programs only, 700 fields each on
 x86-64 (#4254). A capture took 0.27 % of a field on average with the program that
 writes few pages and 0.67 % with the one that writes many. That is not play, and
 no 99th percentile was taken, so it does not fill the row.
+
+**Measurement note, 2026-12-28 (#4428).** The Neo Geo CD session header
+now records the synthetic control from #4691 and a release run with a stock
+CDZ and disc A. Over 1,200 fields on x86-64, p99 capture took 4.666 % of a
+field. All 20.134 seconds fit in 512 MiB. The 200.722 seconds in the table
+are a projection from that sample. The disc program responded to input in
+each third, but the interval has no independent gameplay confirmation.
+No authorized ARM64 host had the disc. The two-host test remains open
+and the existing ten-second default in §5.4 stays in effect.
 
 ### 5.6 What the desktop says
 

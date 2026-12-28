@@ -3,9 +3,34 @@
 //!
 //! # Rewind in play (ADR-0071 §5.5, #4428)
 //!
-//! Both host rows are pending. The synthetic control (#4691) exercises
-//! sparse writes and bursts without a disc. It cannot establish the cost
-//! of rewind in play. Run the same release build and inputs on both hosts:
+//! **2026-12-28.** Program A (Japanese single-disc action game) meets both
+//! numerical limits on x86-64. The two-host decision remains open. ARM64
+//! lacks an authorized host with the disc, and the play interval still
+//! needs independent confirmation. The §5.4 default stays on for ten seconds.
+//!
+//! Release `2b3ba85a8764ea5d38dcf07836913c1f7179c0ed`, rustc 1.98.1,
+//! Linux 7.3.8-4-omarchy, Ryzen 5 PRO 4650GE, CPU 3, under background load.
+//! Each run measured 1,200 fields. Pairs are p50 / p99.
+//!
+//! | Run | Stamped pages | Changed pages | Packed bytes | Capture µs | p99 of field | Projected seconds in 512 MiB |
+//! | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+//! | A, x86-64 | 85 / 87 | 53 / 80 | 11,596 / 59,837 | 65.301 / 782.915 | 4.666% | 200.722 |
+//! | Synthetic control, x86-64 | 2 / 16 | 1 / 15 | 369 / 977 | 11.035 / 43.302 | 0.258% | 11,352.719 |
+//!
+//! A retained all 20.134 seconds at field resolution in 59,712,521 bytes
+//! (6,516,736 mirror + 53,195,785 steps). USER ran at field 1,547. The
+//! 68000 PC was in program RAM at all 1,200 cuts. In successive groups of
+//! 400 fields starting at 5,400, 5,800 and 6,200, video differed from neutral
+//! on 399, 373 and 383 fields. Final state `4e182f260303dce9`. The control
+//! (#4691, 120 warmup fields, no disc) ended at `f9b2855d15919ea7`.
+//!
+//! - Stock CDZ BIOS SHA-1 `b0f1c4fa8d4492a04431805f6537138b842b549f`
+//! - Zoom ROM SHA-1 `5992277debadeb64d1c1c64b0a92d9293eaf7e4a`
+//! - CHD SHA-1 `54b61f3db19c34313a86377b09bab765bc491c49`
+//! - Redump data-track SHA-1 `05ab7f35a0c71213ee3073b80257d86484b3722e`
+//! - Disc identity `5c47d90e9757b743f6c616aba9a5e3bbd3f79124f4afff0509dc27f4b674c706`
+//!
+//! Run the same release build and inputs on both hosts:
 //!
 //! ```text
 //! top-bench ngcd-rewind --disc IMAGE --bios SYSTEM --zoom ZOOM --warmup 5400 --fields 1200
