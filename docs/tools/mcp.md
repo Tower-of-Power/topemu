@@ -235,7 +235,7 @@ session.close      {"session":"ref"}
 | Picture | `video.screenshot` (PNG, with optional `crop`, `scale`, `grid`), `video.analyze`, `video.export_frame` (PPM), `video.lspc` (passive Neo Geo LSPC counters) |
 | Neo Geo CD | `ngcd.state` (current controller state and recent DMA starts) |
 | Neo Geo video | `lspc.inspect`, `lspc.hit_test`, `lspc.sprites`, `lspc.fix`, `lspc.palette` |
-| Neo Geo sound | `ym2610.inspect`, `ym2610.send_command`, `ym2610.hold_68000`, `ym2610.reset_sound` |
+| Neo Geo sound | `ym2610.inspect`, `ym2610.send_command`, `ym2610.hold_68000`, `ym2610.reset_sound`, `ym2610.vgm` |
 | Audio | `audio.status`, `audio.capture`, `audio.clear`, `audio.analyze`, `audio.export_wav` |
 | Side-by-side compare | `compare.step`, `compare.frames`, `compare.audio`, `compare.filmstrip`, `compare.find_frame`, `compare.pixel`, `compare.palette` |
 | States | `state.save`, `state.list`, `state.load` |
@@ -482,6 +482,38 @@ The controls return `{"ok":true}` on acceptance. None advances time.
 bytes and the NMI gate, and leaves the Z80 released. It preserves the
 68000, its hold and the injection log. Other systems and sessions under
 an integrity claim refuse the tools.
+
+### YM2610 register capture
+
+On AES, MVS and Neo Geo CD, `ym2610.vgm` shares the debugger's capture
+log. Start a fresh log, run the guest explicitly, then inspect the result.
+
+```text
+ym2610.vgm {"action":"start"}
+run.step_frames {"frames":3}
+ym2610.vgm {"action":"status"}
+ym2610.vgm {"action":"stop"}
+ym2610.vgm {"action":"writes","offset":0,"limit":128}
+ym2610.vgm {"action":"clear"}
+```
+
+Every action returns the current `board` and absolute `tick`, `tick_hz`,
+`chip_hz`, `has_adpcm_b`, `available`, `recording`, `duration_ticks`,
+`write_count`, `capacity` and `dropped`. The first 1,048,576 resolved
+writes are kept. Later writes increment `dropped`. None of the actions
+advances time or returns PCM data.
+
+`start` replaces any prior log and remembers the already selected register.
+`stop` freezes the duration and retains the log. `clear` stops and discards
+it. Loading a state also discards it. With no log, `available` is false
+and `writes` returns an empty list. Integrity claims block all actions.
+
+Only `writes` accepts a zero-based `offset` (default 0) and `limit` (1–1024,
+default 128). It adds `offset`, `writes` and `next_offset` to the response.
+Pass `next_offset` as the next offset until it is null. Each row has a
+`tick` relative to capture start, `bank` (0 or 1), `reg` and `value`.
+Only data writes matching the selected bank appear. Read during capture
+or after stopping for a fixed set of pages.
 
 ### Controllers, keyboards and console switches
 

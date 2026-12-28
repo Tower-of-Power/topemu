@@ -1090,6 +1090,16 @@ pub(crate) const TOOLS: &[Tool] = &[
         ym2610::reset_sound,
     ),
     tool(
+        "ym2610.vgm",
+        "Control Neo Geo YM2610 register capture or read retained writes without sample data.",
+        &[
+            Param::new("action", Kind::Text, "start (replace), status, stop (retain), writes or clear.").required(),
+            Param::new("offset", Kind::Integer, "For writes only. First write index, default 0."),
+            Param::new("limit", Kind::Integer, "For writes only. Default 128, range 1 through 1024."),
+        ],
+        ym2610::vgm,
+    ),
+    tool(
         "audio.status",
         "Audio capture buffer status and summary metrics (raw and DC-blocked AC RMS dB, peak, channel mode, spectral bands).",
         &[],

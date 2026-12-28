@@ -3,8 +3,9 @@
 
 use serde_json::{Value, json};
 use top_host_api::{
-    DebugError, FamilyCommand, MdFmChannel, MdFmEnvelopeStage, MdFmPitch, MdFmTimer,
-    WorkspaceCommand, Ym2610Command, Ym2610SoundPlayerStatus, Ym2610SsgDebug,
+    DebugError, FamilyCommand, MAX_YM2610_VGM_PAGE, MAX_YM2610_VGM_WRITES, MdFmChannel,
+    MdFmEnvelopeStage, MdFmPitch, MdFmTimer, WorkspaceCommand, Ym2610Command,
+    Ym2610SoundPlayerStatus, Ym2610SsgDebug,
 };
 
 use crate::{Result, Server, ToolError, args::Args, server::Output};
@@ -136,4 +137,66 @@ pub(crate) fn hold_68000(server: &mut Server, args: &Args) -> Result<Output> {
 
 pub(crate) fn reset_sound(server: &mut Server, _: &Args) -> Result<Output> {
     control(server, Ym2610Command::ResetSound)
+}
+
+pub(crate) fn vgm(server: &mut Server, args: &Args) -> Result<Output> {
+    let action = args.text("action");
+    if action != Some("writes") && (args.has("offset") || args.has("limit")) {
+        return Err(ToolError::new(
+            "Only `writes` accepts `offset` and `limit`.",
+        ));
+    }
+    let mut offset = 0;
+    let mut limit = 0;
+    let command = match action {
+        Some("start") => Some(Ym2610Command::VgmCapture(true)),
+        Some("stop") => Some(Ym2610Command::VgmCapture(false)),
+        Some("clear") => Some(Ym2610Command::ClearVgmCapture),
+        Some("status") => None,
+        Some("writes") => {
+            offset = usize::try_from(args.int("offset").unwrap_or(0))
+                .map_err(|_| ToolError::new("`offset` is too large."))?;
+            limit = usize::try_from(args.count("limit", 128, MAX_YM2610_VGM_PAGE as u64)?)
+                .map_err(|_| ToolError::new("`limit` is too large."))?;
+            None
+        }
+        _ => {
+            return Err(ToolError::new(
+                "Expected start, status, stop, writes or clear.",
+            ));
+        }
+    };
+
+    let result = server.session()?.probe(move |probe| {
+        if let Some(command) = command {
+            WorkspaceCommand::Family(FamilyCommand::Ym2610(command)).apply(probe)?;
+        }
+        let ym = probe.ym2610_ext().ok_or(DebugError::Unsupported)?;
+        let page = ym.ym2610_vgm_page(offset, limit)?;
+        let status = page.status;
+        let mut result = json!({
+            "board": page.board_name, "tick": page.cut.edge, "available": page.available,
+            "recording": status.recording, "write_count": status.write_count,
+            "capacity": MAX_YM2610_VGM_WRITES, "dropped": status.dropped,
+            "duration_ticks": status.duration_ticks, "tick_hz": status.tick_hz,
+            "chip_hz": status.chip_hz, "has_adpcm_b": status.has_adpcm_b,
+        });
+        if limit != 0 {
+            let end = offset.saturating_add(page.writes.len());
+            result["offset"] = offset.into();
+            result["next_offset"] = json!((end < status.write_count).then_some(end));
+            result["writes"] = page
+                .writes
+                .iter()
+                .map(|w| {
+                    json!({
+                        "tick": w.tick, "bank": w.bank, "reg": w.reg, "value": w.value,
+                    })
+                })
+                .collect::<Vec<_>>()
+                .into();
+        }
+        Ok(result)
+    })?;
+    Ok(result.into())
 }
