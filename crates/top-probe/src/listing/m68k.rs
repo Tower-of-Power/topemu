@@ -1,5 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
-use super::{Cursor, M68K};
+//! Static 68000 operands (official, MC68000PRM addressing modes and
+//! instruction definitions). PC-relative EAs use the extension address.
+//! Branches use opcode PC + 2. Only a resolved odd target establishes a
+//! taken-path address error. Memory bit operations select one byte, and
+//! memory CLR reads before writing.
+//!
+//! Local references: `top-m68000/src/execute/mod.rs:208-210,481-515`,
+//! `top-m68000/src/execute/data.rs:27-44,452-466,510-550`,
+//! `top-m68000/src/lib.rs:35-58`.
+use super::{Cpu, Cursor, M68K, Operands};
+use crate::flow::{
+    AccessRole::{self, AddressAnchor, Compare, ControlTarget, Read, ReadModifyWrite, Write},
+    ControlFlow, EffectiveAddress as Ea, Index, Register, Update, Width,
+};
 use alloc::{
     format,
     string::{String, ToString},
@@ -15,51 +28,143 @@ pub(super) struct M68kForm {
     pub(super) dst: &'static str,
 }
 
-fn immediate(cursor: &mut Cursor<'_>, size: &str) -> Option<String> {
-    let high = cursor.word()?;
+fn width(size: &str) -> Width {
+    match size {
+        "B" => Width::Byte,
+        "W" => Width::Word,
+        "L" => Width::Long,
+        _ => unreachable!("unsized operand"),
+    }
+}
+
+fn literal(cursor: &mut Cursor<'_>, size: &str) -> Option<u32> {
+    let high = u32::from(cursor.word()?);
     Some(match size {
-        "L" => format!("#${high:04X}{:04X}", cursor.word()?),
-        "B" => format!("#${:02X}", high & 255),
-        _ => format!("#${high:04X}"),
+        "L" => high << 16 | u32::from(cursor.word()?),
+        "B" => high & 255,
+        _ => high,
     })
 }
 
-// Addressing modes and brief extensions: crates/top-m68000/src/lib.rs §§4.1–4.2.
-fn ea(cursor: &mut Cursor<'_>, mode: &str, r: u16, size: &str) -> Option<String> {
+fn format_literal(value: u32, size: &str) -> String {
+    let digits = match size {
+        "L" => 8,
+        "B" => 2,
+        _ => 4,
+    };
+    format!("#${value:0digits$X}")
+}
+
+fn immediate(cursor: &mut Cursor<'_>, size: &str) -> Option<String> {
+    Some(format_literal(literal(cursor, size)?, size))
+}
+
+fn read_ea(cursor: &mut Cursor<'_>, mode: &str, r: u16, size: &str) -> Option<Ea> {
+    let register = Register::Address(r);
+    let base = cursor.address(Cpu::M68k);
     Some(match mode {
-        "Dn" => format!("D{r}"),
-        "An" => format!("A{r}"),
-        "ind" => format!("(A{r})"),
-        "post" => format!("(A{r})+"),
-        "pre" => format!("-(A{r})"),
-        "disp" => format!("({},A{r})", cursor.signed_word()?),
-        "pcDisp" => {
-            let base = cursor.pc.wrapping_add(u32::try_from(cursor.pos).ok()?);
-            let d = cursor.signed_word()?;
-            format!("(${:06X},PC)", cursor.relative(base, d.into(), 0xff_ffff))
-        }
-        "idx" | "pcIdx" => {
-            let ext = cursor.word()?;
-            let base = if mode == "idx" {
-                format!("A{r}")
-            } else {
-                "PC".into()
+        "Dn" => Ea::Register(Register::Data(r)),
+        "An" => Ea::Register(register),
+        "ind" | "post" | "pre" | "disp" | "idx" | "pcDisp" | "pcIdx" => {
+            let (displacement, index) = match mode {
+                "idx" | "pcIdx" => {
+                    let ext = cursor.word()?;
+                    let n = (ext >> 12) & 7;
+                    let index = Index {
+                        register: if ext & 0x8000 == 0 {
+                            Register::Data(n)
+                        } else {
+                            Register::Address(n)
+                        },
+                        width: if ext & 0x0800 == 0 {
+                            Width::Word
+                        } else {
+                            Width::Long
+                        },
+                    };
+                    (
+                        i32::from(i8::from_ne_bytes([ext.to_be_bytes()[1]])),
+                        Some(index),
+                    )
+                }
+                "disp" | "pcDisp" => (i32::from(cursor.signed_word()?), None),
+                _ => (0, None),
             };
-            let reg = if ext & 0x8000 == 0 { 'D' } else { 'A' };
-            let width = if ext & 0x0800 == 0 { 'W' } else { 'L' };
-            let d = i8::from_ne_bytes([ext.to_be_bytes()[1]]);
-            let displacement = if mode == "pcIdx" {
-                let base_pc = cursor.pc.wrapping_add(u32::try_from(cursor.pos - 2).ok()?);
-                format!("${:06X}", cursor.relative(base_pc, d.into(), 0xff_ffff))
+            if matches!(mode, "pcDisp" | "pcIdx") {
+                Ea::Relative {
+                    base: cursor.relative(base, displacement, Cpu::M68k.mask()),
+                    displacement,
+                    index,
+                }
             } else {
-                d.to_string()
-            };
-            format!("({displacement},{base},{reg}{}.{width})", (ext >> 12) & 7)
+                let update = match mode {
+                    "pre" => Update::PreDecrement,
+                    "post" => Update::PostIncrement,
+                    _ => Update::None,
+                };
+                Ea::Indirect {
+                    register,
+                    displacement,
+                    index,
+                    update,
+                }
+            }
         }
-        "absW" => format!("${:04X}.W", cursor.word()?),
-        "absL" => format!("${:04X}{:04X}.L", cursor.word()?, cursor.word()?),
-        "imm" => immediate(cursor, size)?,
+        "absW" => {
+            let short = cursor.signed_word()?;
+            let raw = u32::from(u16::from_be_bytes(short.to_be_bytes()));
+            let address = u32::from_be_bytes(i32::from(short).to_be_bytes()) & Cpu::M68k.mask();
+            Ea::Absolute { raw, address }
+        }
+        "absL" => {
+            let raw = literal(cursor, "L")?;
+            Ea::Absolute {
+                raw,
+                address: raw & Cpu::M68k.mask(),
+            }
+        }
+        "imm" => Ea::Immediate(literal(cursor, size)?),
         _ => unreachable!("unknown extract EA {mode}"),
+    })
+}
+
+fn format_index(index: Index) -> String {
+    let (bank, n) = match index.register {
+        Register::Data(n) => ('D', n),
+        Register::Address(n) => ('A', n),
+        _ => unreachable!(),
+    };
+    let width = if index.width == Width::Word { 'W' } else { 'L' };
+    format!("{bank}{n}.{width}")
+}
+
+fn ea(cursor: &mut Cursor<'_>, mode: &str, r: u16, size: &str) -> Option<String> {
+    Some(match read_ea(cursor, mode, r, size)? {
+        Ea::Register(Register::Data(_)) => format!("D{r}"),
+        Ea::Register(Register::Address(_)) => format!("A{r}"),
+        Ea::Indirect {
+            displacement,
+            index,
+            ..
+        } => match mode {
+            "ind" => format!("(A{r})"),
+            "post" => format!("(A{r})+"),
+            "pre" => format!("-(A{r})"),
+            "disp" => format!("({displacement},A{r})"),
+            _ => format!("({displacement},A{r},{})", format_index(index?)),
+        },
+        Ea::Relative {
+            base, index: None, ..
+        } => format!("(${base:06X},PC)"),
+        Ea::Relative {
+            base,
+            index: Some(index),
+            ..
+        } => format!("(${base:06X},PC,{})", format_index(index)),
+        Ea::Absolute { raw, .. } if mode == "absW" => format!("${raw:04X}.W"),
+        Ea::Absolute { raw, .. } => format!("${raw:08X}.L"),
+        Ea::Immediate(value) => format_literal(value, size),
+        _ => unreachable!(),
     })
 }
 
@@ -114,11 +219,7 @@ fn conditional(
             if op.starts_with("Bcc") {
                 mnemonic = format!("B{}", CONDITIONS[usize::from((word >> 8) & 15)]);
             }
-            let offset = if size == "B" {
-                i32::from(i8::from_ne_bytes([word.to_be_bytes()[1]]))
-            } else {
-                i32::from(cursor.signed_word()?)
-            };
+            let offset = branch_offset(cursor, word, size)?;
             branch(cursor, offset)
         }
         "DBcc" | "Scc" => {
@@ -283,4 +384,156 @@ fn prints_size(op: &str) -> bool {
             | "Scc"
             | "DBcc"
     )
+}
+
+fn branch_offset(cursor: &mut Cursor<'_>, word: u16, size: &str) -> Option<i32> {
+    Some(if size == "B" {
+        i32::from(i8::from_ne_bytes([word.to_be_bytes()[1]]))
+    } else {
+        i32::from(cursor.signed_word()?)
+    })
+}
+
+fn role(op: &str, kind: &str) -> AccessRole {
+    match (op, kind) {
+        ("LEA" | "PEA", _) => AddressAnchor,
+        ("JMP" | "JSR", _) => ControlTarget,
+        ("CMP" | "CMPA" | "CMPI" | "CHK" | "TST", _) => Compare,
+        ("MOVEM" | "MOVEP", "store") => Write,
+        // A memory Scc or MOVE from SR also reads the old destination
+        // (m68000.extract.json:1506,1652). A Dn destination has no dummy read.
+        (_, "from-Dn" | "mem")
+        | (
+            "CLR" | "NEG" | "NEGX" | "NOT" | "NBCD" | "TAS" | "Scc" | "FROM" | "BCHG" | "BCLR"
+            | "BSET" | "ADDQ" | "SUBQ" | "ADDI" | "SUBI" | "ANDI" | "ORI" | "EORI",
+            _,
+        ) => ReadModifyWrite,
+        _ => Read,
+    }
+}
+
+fn branch(
+    c: &mut Cursor<'_>,
+    operands: &mut Operands,
+    word: u16,
+    form: &M68kForm,
+) -> Option<ControlFlow> {
+    let op = form.family;
+    let base = c.address(Cpu::M68k);
+    let displacement = branch_offset(c, word, form.size)?;
+    let relative = Ea::Relative {
+        base: base.wrapping_add_signed(displacement) & Cpu::M68k.mask(),
+        displacement,
+        index: None,
+    };
+    if op == "DBcc" {
+        // DBT can never take the branch or decrement its counter.
+        if word & 0x0f00 == 0 {
+            return Some(ControlFlow::Fallthrough);
+        }
+        operands.add(
+            Ea::Register(Register::Data(word & 7)),
+            Width::Word,
+            ReadModifyWrite,
+        );
+    }
+    operands.add(relative, width(form.size), ControlTarget);
+    let target = relative.m68k_target();
+    Some(if op == "BSR" {
+        ControlFlow::Call {
+            target,
+            conditional: false,
+        }
+    } else {
+        ControlFlow::Branch {
+            target,
+            conditional: op != "BRA",
+        }
+    })
+}
+
+pub(super) fn facts(c: &mut Cursor<'_>, operands: &mut Operands) -> Option<ControlFlow> {
+    let word = c.word()?;
+    let form = opcode_form(word);
+    let (op, kind) = form.family.split_once('-').unwrap_or((form.family, ""));
+    let r = word & 7;
+    let d = (word >> 9) & 7;
+    let size = form.size;
+    if op.starts_with("Bcc") || matches!(op, "BRA" | "BSR" | "DBcc") {
+        return branch(c, operands, word, form);
+    }
+
+    // Consume every leading extension before computing the EA's PC base.
+    match (op, kind) {
+        ("ORI" | "ANDI" | "SUBI" | "ADDI" | "EORI" | "CMPI" | "STOP" | "LINK", _) => {
+            let size = if op == "STOP" { "W" } else { size };
+            operands.add(Ea::Immediate(literal(c, size)?), width(size), Read);
+        }
+        ("BCHG" | "BTST" | "BCLR" | "BSET", "imm") => {
+            operands.add(Ea::Immediate(literal(c, "B")?), Width::Byte, Read);
+        }
+        ("MOVEM", _) => {
+            c.word()?;
+        }
+        ("MOVEP", _) => operands.add(read_ea(c, "disp", r, size)?, width(size), role(op, kind)),
+        (_, "pre") => {
+            operands.add(read_ea(c, "pre", r, size)?, width(size), Read);
+            operands.add(read_ea(c, "pre", d, size)?, width(size), ReadModifyWrite);
+        }
+        ("CMPM", _) => {
+            for reg in [r, d] {
+                operands.add(read_ea(c, "post", reg, size)?, width(size), Compare);
+            }
+        }
+        _ => {}
+    }
+    if !form.ea.is_empty() {
+        let ea = read_ea(c, form.ea, r, size)?;
+        let access = match (op, form.ea) {
+            ("Scc" | "FROM" | "CLR", "Dn") => Write,
+            _ => role(op, kind),
+        };
+        operands.add(ea, width(size), access);
+        if !form.dst.is_empty() {
+            operands.add(read_ea(c, form.dst, d, size)?, width(size), Write);
+        }
+        if op == "JSR" || op == "JMP" {
+            let target = ea.m68k_target();
+            return Some(if op == "JSR" {
+                ControlFlow::Call {
+                    target,
+                    conditional: false,
+                }
+            } else {
+                ControlFlow::Jump {
+                    target,
+                    conditional: false,
+                }
+            });
+        }
+    }
+    Some(match op {
+        "RTE" | "RTR" | "RTS" => ControlFlow::Return { conditional: false },
+        "STOP" => ControlFlow::Stop,
+        "TRAP" => ControlFlow::Trap {
+            vector: 32 + (word.to_be_bytes()[1] & 15),
+            conditional: false,
+        },
+        "TRAPV" => ControlFlow::Trap {
+            vector: 7,
+            conditional: true,
+        },
+        "CHK" => ControlFlow::Trap {
+            vector: 6,
+            conditional: true,
+        },
+        "DIVU" | "DIVS" => ControlFlow::Trap {
+            vector: 5,
+            conditional: true,
+        },
+        "ILLEGAL" => ControlFlow::Vector(4),
+        "lineA" => ControlFlow::Vector(10),
+        "lineF" => ControlFlow::Vector(11),
+        _ => ControlFlow::Fallthrough,
+    })
 }
