@@ -17,6 +17,7 @@ struct HookState {
     confirmed_frames: usize,
     hosted_confirmed_frames: usize,
     last_console: Option<AchievementConsole>,
+    probe_addr: u32,
     last_byte: Option<u8>,
     last_hosted_region_byte: Option<u8>,
     last_hosted_system_byte: Option<u8>,
@@ -38,7 +39,7 @@ impl AchievementHook for FakeHook {
         let mut state = self.0.lock().unwrap();
         state.confirmed_frames += 1;
         state.last_console = memory.achievement_console();
-        state.last_byte = memory.read_achievement_byte(0);
+        state.last_byte = memory.read_achievement_byte(state.probe_addr);
     }
 
     fn on_hosted_confirmed_frame(&mut self, memory: &top_libretro_host::HostedMemoryView<'_>) {
@@ -569,6 +570,78 @@ fn psx_confirmed_hook_reads_cheats_and_hardcore_refuses_both_install_paths() {
     assert_eq!(memory.achievement_console(), None);
     assert_eq!(memory.achievement_map_id(), Some(12));
     assert_eq!(memory.read_achievement_byte(0), Some(0));
+    driver.command(Command::RunField).unwrap();
+    let hook = state.lock().unwrap();
+    assert_eq!(hook.confirmed_frames, 1);
+    assert_eq!(hook.last_byte, Some(0x5a));
+}
+
+#[test]
+fn intv_confirmed_hook_reads_cheats_and_hardcore_refuses_both_install_paths() {
+    use top_cheats::{Patch, Patches, Support};
+
+    let clock = VirtualClock::default();
+    let state = Arc::new(Mutex::new(HookState {
+        hardcore: true,
+        probe_addr: 0x0480, // Scratch RAM $0100 in Console 45 RA map (0x80 + 0x100 * 4).
+        ..HookState::default()
+    }));
+    let mut driver = driver_with(
+        &clock,
+        crate::launch::intv::tests::session(false),
+        Arc::clone(&state),
+    );
+    let patch = Patch::RamByte {
+        address: 0x0100,
+        value: 0x5a,
+    };
+    let patches = Patches::from_patches([patch]);
+    let before = driver.session.state_hash().unwrap();
+    assert!(matches!(
+        driver.command(Command::SetCheats(patches.clone())),
+        Ok(Reply::Cheats(Support::NONE))
+    ));
+    let event = HostEvent {
+        at: None,
+        kind: HostEventKind::Cheats {
+            codes: vec![patch.to_string()],
+        },
+    };
+    assert!(matches!(
+        driver.command(Command::Input(event)),
+        Err(CommandError::Input(EventError::Refused))
+    ));
+    driver.command(Command::Pause).unwrap();
+    assert!(matches!(
+        driver.command(Command::Workspace(top_host_api::WorkspaceCommand::Write(
+            top_host_api::AddressSpace(3),
+            0,
+            vec![0x99],
+        ))),
+        Err(CommandError::Debug(DebugError::Refused))
+    ));
+    assert!(driver.session.enabled_cheats().unwrap().is_empty());
+    assert_eq!(driver.session.state_hash().unwrap(), before);
+    driver.debug_status();
+    assert!(!driver.status.debug_modified);
+    assert!(driver.integrity_active());
+
+    state.lock().unwrap().hardcore = false;
+    assert!(matches!(
+        driver.command(Command::SetCheats(patches.clone())),
+        Ok(Reply::Cheats(Support {
+            ram: true,
+            rom: false
+        }))
+    ));
+    assert_eq!(driver.session.enabled_cheats(), Some(&patches));
+    driver.debug_status();
+    assert!(driver.status.debug_modified);
+    assert!(admit_hardcore(&mut *driver.session, &[]).is_err());
+    let memory = driver.session.achievement_memory().unwrap();
+    assert_eq!(memory.achievement_console(), None);
+    assert_eq!(memory.achievement_map_id(), Some(45));
+    assert_eq!(memory.read_achievement_byte(0x0480), Some(0));
     driver.command(Command::RunField).unwrap();
     let hook = state.lock().unwrap();
     assert_eq!(hook.confirmed_frames, 1);

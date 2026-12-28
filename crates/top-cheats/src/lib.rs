@@ -346,6 +346,14 @@ pub enum System {
     /// Channel F. Byte codes use the flattened achievement addresses.
     /// The mounted board decides which bus addresses actually have RAM.
     ChannelF,
+    /// Mattel Intellivision. Raw `ADDRESS:VALUE` RAM codes using 16-bit CP1610
+    /// word addresses: 8-bit scratch RAM (`$0100..=$01EF`, byte values only),
+    /// 16-bit system RAM (`$0200..=$035F`, byte or word values), and candidate
+    /// ECS/cartridge/JLP RAM (`$0400..=$0FFF`, `$2000..=$2FFF`, `$4000..=$FFFF`,
+    /// validated against the mounted board and cell width in the session).
+    /// STIC registers, PSG, Executive ROM, GROM/GRAM and unmapped space are
+    /// refused, as are Game Genie, PAR and ROM code forms.
+    Intv,
 }
 
 impl System {
@@ -372,6 +380,7 @@ impl System {
             Self::GameBoyAdvance => "gba",
             Self::VirtualBoy => "vb",
             Self::ChannelF => "channelf",
+            Self::Intv => "intv",
         }
     }
 
@@ -398,6 +407,7 @@ impl System {
             "gba" => Some(Self::GameBoyAdvance),
             "vb" => Some(Self::VirtualBoy),
             "channelf" => Some(Self::ChannelF),
+            "intv" => Some(Self::Intv),
             _ => None,
         }
     }
@@ -665,7 +675,8 @@ pub fn decode(system: System, kind: Kind, code: &str) -> Result<Patch, DecodeErr
             | System::Psx
             | System::PcEngine
             | System::VirtualBoy
-            | System::ChannelF,
+            | System::ChannelF
+            | System::Intv,
             Kind::GameGenie | Kind::Par,
         )
         | (_, Kind::Rom | Kind::Device(_)) => {
@@ -809,6 +820,9 @@ pub fn validate(system: System, patch: Patch) -> Result<(), DecodeError> {
     if system == System::Atari5200 {
         return validate_a5200(patch);
     }
+    if system == System::Intv {
+        return validate_intv(patch);
+    }
     match (system, patch) {
         (System::MegaDrive, Patch::RomWord { address, .. }) => {
             if address % 2 != 0 {
@@ -912,8 +926,9 @@ fn in_ram(system: System, address: u32, last: u32) -> bool {
         System::ChannelF => address == last && matches!(address, 0..=0x3f | 0x1040..=0x01_0c3f),
         System::Odyssey2 => last == address && last < 0xc0,
         System::GameBoy => last == address && gb_ram_address(address),
-        // GBA codes are lists, never single patches.
-        System::Atari5200 | System::GameBoyAdvance => false,
+        // Atari 5200 and Intellivision have dedicated validators; GBA codes are
+        // lists, never single patches.
+        System::Atari5200 | System::GameBoyAdvance | System::Intv => false,
         System::Atari7800 => (0x1800..=last).contains(&address) && last <= 0x27ff,
         System::Atari2600 => (0x80..=last).contains(&address) && last <= 0xFF,
         // Canonical 68000 work RAM (64 KiB). Mirrors at $110000..=$1FFFFF,
@@ -1390,6 +1405,32 @@ fn validate_a5200(patch: Patch) -> Result<(), DecodeError> {
     }
 }
 
+/// CP1610 word-addressed RAM gate: a 16-bit word patch targets one word
+/// address rather than two consecutive bytes. Scratch RAM (`$0100..=$01EF`) is
+/// strictly 8 bits wide; candidate expansion/cartridge RAM ranges are further
+/// checked against the mounted board and cell width in the session.
+fn validate_intv(patch: Patch) -> Result<(), DecodeError> {
+    match patch {
+        Patch::RamByte {
+            address:
+                0x0100..=0x01EF | 0x0200..=0x035F | 0x0400..=0x0FFF | 0x2000..=0x2FFF | 0x4000..=0xFFFF,
+            ..
+        }
+        | Patch::RamWord {
+            address: 0x0200..=0x035F | 0x0400..=0x0FFF | 0x2000..=0x2FFF | 0x4000..=0xFFFF,
+            ..
+        } => Ok(()),
+        Patch::RamWord {
+            address: 0x0100..=0x01EF,
+            ..
+        } => Err(DecodeError::OutOfRange("the 8-bit scratch RAM")),
+        Patch::RamByte { .. } | Patch::RamWord { .. } => {
+            Err(DecodeError::OutOfRange("Intellivision RAM"))
+        }
+        _ => Err(DecodeError::OutOfRange("this system's memory")),
+    }
+}
+
 fn decode_a5200_rom(code: &str) -> Result<Patch, DecodeError> {
     let (bank, write) = code.split_once(':').ok_or(DecodeError::MissingSeparator)?;
     let bank = parse_hex(hex_text(bank), DecodeError::AddressTooWide)?;
@@ -1488,7 +1529,8 @@ fn decode_raw(system: System, code: &str) -> Result<Patch, DecodeError> {
         | System::Atari7800
         | System::Odyssey2
         | System::Lynx
-        | System::Nes => !address_text.is_empty() && address_text.len() <= 4,
+        | System::Nes
+        | System::Intv => !address_text.is_empty() && address_text.len() <= 4,
         System::Tdo | System::Psx | System::VirtualBoy | System::ChannelF => {
             !address_text.is_empty() && address_text.len() <= 8
         }
@@ -1708,7 +1750,9 @@ pub fn apply_ram(system: System, patches: &Patches, memory: &mut impl Memory) {
             Patch::RamByte { address, value } => memory.write_byte(address, value),
             Patch::RamWord { address, value } => {
                 let bytes = match system {
-                    System::MegaDrive | System::NeoGeo | System::Tdo => value.to_be_bytes(),
+                    System::MegaDrive | System::NeoGeo | System::Tdo | System::Intv => {
+                        value.to_be_bytes()
+                    }
                     System::Lynx
                     | System::MasterSystem
                     | System::Atari2600

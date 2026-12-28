@@ -122,7 +122,8 @@ fn kinds(system: System) -> &'static [(Kind, &'static str)] {
         | System::Tdo
         | System::Psx
         | System::VirtualBoy
-        | System::ChannelF => &RAM_KINDS,
+        | System::ChannelF
+        | System::Intv => &RAM_KINDS,
     }
 }
 
@@ -154,6 +155,7 @@ const fn example(system: System, kind: Kind) -> &'static str {
         (System::Lynx, Kind::Rom) => "0:00:010:05",
         (System::MegaDrive, _) => "FF0010:05",
         (System::VirtualBoy, _) => "05000010:05",
+        (System::Intv, _) => "0200:05",
         _ => "0010:05",
     }
 }
@@ -398,6 +400,7 @@ mod tests {
             System::Psx,
             System::VirtualBoy,
             System::ChannelF,
+            System::Intv,
         ] {
             for (index, &(kind, _)) in kinds(system).iter().enumerate() {
                 let code = example(system, kind);

@@ -286,11 +286,26 @@ impl Cartridge {
 
     /// Whether a debugger poke at `address` targets writable cartridge or JLP RAM.
     pub(crate) fn is_ram(&self, address: u16) -> bool {
-        self.jlp
+        self.ram_width(address).is_some()
+    }
+
+    /// Bit width of writable cartridge or JLP RAM at `address`, or `None` when
+    /// `address` is ROM, a register or unmapped.
+    pub(crate) fn ram_width(&self, address: u16) -> Option<u8> {
+        if self
+            .jlp
             .as_ref()
             .and_then(|jlp| jlp.ram_word(address))
             .is_some()
-            || self.ram_target(address).is_some()
+        {
+            return Some(16);
+        }
+        let (_, mask) = self.ram_target(address)?;
+        Some(match mask {
+            0x00ff => 8,
+            0x03ff => 10,
+            _ => 16,
+        })
     }
 
     /// Stores a word in RAM. Pages, banks and JLP registers stay as they are.

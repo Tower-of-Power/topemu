@@ -2968,6 +2968,22 @@ impl RuntimeSession for top_session::IntvSession {
         self
     }
 
+    fn enabled_cheats(&self) -> Option<&top_cheats::Patches> {
+        Some(self.cheats())
+    }
+
+    fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
+        top_session::IntvSession::set_cheats(self, patches)
+    }
+
+    fn achievement_memory(&self) -> Option<&dyn top_host_api::AchievementMemory> {
+        Some(self)
+    }
+
+    fn debugger_status(&mut self) -> (bool, bool) {
+        (self.integrity_mode(), self.outside_writes() != 0)
+    }
+
     fn cut(&self) -> Time {
         top_session::IntvSession::cut(self)
     }
@@ -3008,6 +3024,25 @@ impl RuntimeSession for top_session::IntvSession {
 impl RuntimeSession for crate::launch::intv::Console {
     fn core(&mut self) -> &mut dyn CoreSession {
         &mut self.session
+    }
+
+    fn enabled_cheats(&self) -> Option<&top_cheats::Patches> {
+        Some(self.session.cheats())
+    }
+
+    fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
+        self.session.set_cheats(patches)
+    }
+
+    fn achievement_memory(&self) -> Option<&dyn top_host_api::AchievementMemory> {
+        Some(&self.session)
+    }
+
+    fn debugger_status(&mut self) -> (bool, bool) {
+        (
+            self.session.integrity_mode(),
+            self.session.outside_writes() != 0,
+        )
     }
 
     fn cut(&self) -> Time {
