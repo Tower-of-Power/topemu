@@ -25,6 +25,9 @@ pub trait PlayPort {
     const PRO_CART: bool = false;
     /// Whether [`Self::accessed`] does anything.
     const DATA: bool = false;
+    const SH2_TRACE: bool = false;
+    fn sh2_trace(&mut self, _master: u8, _build: impl FnOnce() -> top_bus::observe::Sh2TraceEvent) {
+    }
     fn instruction(&mut self, pc: u32, at: u64);
     fn retired(&mut self, at: u64);
     /// A data access of the CPU, not of its DMAC, completed in this tick.
@@ -442,6 +445,12 @@ impl Sh7604 {
                             p.phase = Phase::Execute;
                         }
                     }
+                    // A demand fetch can suspend after the PC probe. Only
+                    // the first EX consumes a word, never an operand resume.
+                    if P::OBSERVED && P::SH2_TRACE && s.operand == 0 {
+                        let master = self.config.master;
+                        port.sh2_trace(master, || s.trace_instruction(master, s.now));
+                    }
                     let op = decode(s.word);
                     let kind = classes(op);
                     let pc = s.regs.pc;
@@ -475,16 +484,12 @@ impl Sh7604 {
                                 line.cached_access(addr);
                                 let value =
                                     cache::get(&self.data, cache::index(way, addr), operand.size);
-                                if P::DATA {
-                                    port.accessed(operand, value, s.now);
-                                }
+                                s.play_operand(port, self.config.master, operand, value);
                                 value
                             } else if let Some(value) = p.immediate_sdram(port, operand, s.now) {
                                 s.values[0] = value;
                                 s.operand = 1;
-                                if P::DATA {
-                                    port.accessed(operand, value, s.now);
-                                }
+                                s.play_operand(port, self.config.master, operand, value);
                                 value
                             } else {
                                 p.begin(operand, Phase::Execute);
@@ -504,9 +509,7 @@ impl Sh7604 {
                             };
                             s.values[0] = value;
                             s.operand = 1;
-                            if P::DATA {
-                                port.accessed(operand, operand.data, s.now);
-                            }
+                            s.play_operand(port, self.config.master, operand, value);
                         }
                         s.regs.pc = s.slot.take().unwrap_or(pc.wrapping_add(2));
                     } else {
@@ -611,6 +614,21 @@ impl Sh7604 {
     }
 }
 
+impl super::Scalars {
+    fn play_operand<P: PlayPort>(&self, port: &mut P, master: u8, op: Operand, value: u32) {
+        if P::OBSERVED && P::SH2_TRACE {
+            port.sh2_trace(master, || self.trace_operand(master, self.now, op, value));
+        }
+        if P::DATA {
+            port.accessed(
+                op,
+                if op.kind.is_write() { op.data } else { value },
+                self.now,
+            );
+        }
+    }
+}
+
 impl Sh7604 {
     // Each accepted source raises the mask before the next source is
     // tested. Completing a frame resumes this scan, then the one DMAC pass.
@@ -629,8 +647,9 @@ impl Sh7604 {
     fn finish_play_access<P: PlayPort>(&mut self, p: &mut PlayState, port: &mut P, value: u32) {
         let s = &mut self.s;
         let op = p.op.take().expect("active access");
-        if P::DATA && op.kind != CycleKind::Fetch && !matches!(p.resume, Phase::Read | Phase::Write)
-        {
+        if p.resume == Phase::Execute && op.kind != CycleKind::Fetch {
+            s.play_operand(port, self.config.master, op, value);
+        } else if P::DATA && !matches!(p.resume, Phase::Execute | Phase::Read | Phase::Write) {
             let data = if op.kind.is_write() { op.data } else { value };
             port.accessed(op, data, s.now);
         }

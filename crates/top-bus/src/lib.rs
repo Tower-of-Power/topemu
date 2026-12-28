@@ -441,6 +441,9 @@ pub trait Bus<T = Time> {
     const CACHED_READS: bool = false;
     /// Such a read, as the [`ProbeEvent::After`] a bus cycle would give.
     fn cached_read(&mut self, _: &ProbeEvent) {}
+    /// Logical execution and operand observations, independent of watchpoints.
+    const SH2_TRACE: bool = false;
+    fn sh2_trace(&mut self, _master: u8, _build: impl FnOnce() -> observe::Sh2TraceEvent) {}
     const INSTRUCTION_BYTES: bool = false;
     const MD_RAM_WRITES: bool = false;
     fn md_ram_write(&mut self, _: MdRamWrite) {}
@@ -1656,6 +1659,12 @@ pub trait Observer {
     /// no bus events. Default false: other observers keep the stream they had,
     /// and no code is generated.
     const SH2_DATA: bool = false;
+    /// Logical SH-2 trace. Check both gates before sampling the CPU latches.
+    const SH2_TRACE: bool = false;
+    fn wants_sh2_trace(&self, _master: u8) -> bool {
+        Self::SH2_TRACE
+    }
+    fn sh2_trace(&mut self, _event: observe::Sh2TraceEvent) {}
     /// Observe the resulting selects, including changes made by a filtered CPU.
     const MD_LATCHES: bool = false;
     fn md_latches(&mut self, _: observe::MdLatches) {}

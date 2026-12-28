@@ -82,6 +82,32 @@ pub fn emit_evidence<O: super::Observer>(observer: &mut O, build: impl FnOnce() 
     }
 }
 
+/// Logical SH-2 observations. The producer's clock is in local ticks (MD
+/// reference ticks on both 32X boards). These make no physical backing claim.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Sh2TraceEvent {
+    pub master: u8,
+    pub at: u64,
+    pub pc: u32,
+    /// Destination latched by the preceding transfer, only in its delay slot.
+    pub slot_target: Option<u32>,
+    pub kind: Sh2TraceKind,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Sh2TraceKind {
+    /// The word consumed by EX. Missing bytes must stay missing.
+    Instruction { word: Option<u16> },
+    /// One completed operand in CPU byte order, including the original alias.
+    /// No instruction fetch, DMA, reset vector or cache-fill beats.
+    Operand {
+        address: u32,
+        size: super::Size,
+        kind: CycleKind,
+        data: u32,
+    },
+}
+
 pub const CAPTURED_BYTES: usize = 32;
 pub const SOURCE_M68000: u16 = 0x0001;
 pub const SOURCE_Z80: u16 = 0x0002;

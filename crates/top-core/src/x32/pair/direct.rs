@@ -32,6 +32,10 @@ fn request(chip: usize, op: Operand, at: u64) -> CycleReq {
 impl<H: Host, P: Probes, M: Hooks> PlayPort for Port<'_, '_, H, P, M> {
     const OBSERVED: bool = P::ENABLED;
     const DATA: bool = P::DATA;
+    const SH2_TRACE: bool = P::SH2_TRACE;
+    fn sh2_trace(&mut self, master: u8, build: impl FnOnce() -> top_bus::observe::Sh2TraceEvent) {
+        self.probes.sh2_trace(master, build);
+    }
     const PRO_CART: bool = matches!(H::CARTRIDGE_SLOT, CartridgeSlot::Pro);
     fn instruction(&mut self, pc: u32, at: u64) {
         if P::ENABLED {

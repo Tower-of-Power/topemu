@@ -450,9 +450,14 @@ struct Watched {
     ram: Ram,
     level: u8,
     log: alloc::vec::Vec<Option<u32>>,
+    trace: alloc::vec::Vec<top_bus::observe::Sh2TraceEvent>,
 }
 
 impl PlayPort for Watched {
+    const SH2_TRACE: bool = true;
+    fn sh2_trace(&mut self, _: u8, build: impl FnOnce() -> top_bus::observe::Sh2TraceEvent) {
+        self.trace.push(build());
+    }
     const OBSERVED: bool = true;
     fn instruction(&mut self, pc: u32, _: u64) {
         self.log.push(Some(pc));
@@ -490,8 +495,41 @@ fn watched(words: &[u16]) -> (Sh7604, PlayState, Watched) {
         ram: Ram::words(0, words),
         level: 0,
         log: alloc::vec::Vec::new(),
+        trace: alloc::vec::Vec::new(),
     };
     (cpu, p, bus)
+}
+
+#[test]
+fn demand_trace_uses_private_code_after_a_dma_overwrite() {
+    use top_bus::observe::Sh2TraceKind;
+
+    // The first demand fills the line. Channel 0 then replaces the second
+    // word in SDRAM, before the next instruction consumes the cached ADD.
+    let (mut cpu, mut p, mut bus) = watched(&[0x0009, 0x7001, 0x001b]);
+    bus.ram.0[0x100..0x102].copy_from_slice(&0x7007_u16.to_be_bytes());
+    for (reg, value) in [
+        (0xffff_ff80, 0x0600_0100),
+        (0xffff_ff84, 0x0600_0002),
+        (0xffff_ff88, 1),
+        (0xffff_ff8c, 0x601), // auto request, word
+        (0xffff_ffb0, 1),
+    ] {
+        cpu.s.peripherals.dma.access(reg, true, value).unwrap();
+    }
+    let mut line = FetchLine::default();
+    let mut at = 0;
+    while cpu.retired < 2 && at < 50 * TICK {
+        at = cpu.play_turn(&mut p, &mut bus, &mut line, at, at + TICK, true);
+    }
+    assert_eq!(&bus.ram.0[2..4], &[0x70, 7]);
+    assert_eq!(cpu.s.regs.r[0], 1);
+    assert_eq!(bus.trace.len(), 2, "no DMA or fill beats");
+    assert_eq!(bus.trace[1].pc, 0x0600_0002);
+    assert_eq!(
+        bus.trace[1].kind,
+        Sh2TraceKind::Instruction { word: Some(0x7001) }
+    );
 }
 
 // ADR-0013: the boundary after a synchronous exception is the end of its
