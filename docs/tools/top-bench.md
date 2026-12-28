@@ -340,6 +340,80 @@ multiple of real time. Divide the row's `host_instructions` by `fields` for
 instructions per field. `--wall-only` skips the hardware counters that
 `--compare` needs.
 
+### Q1 results, hot paths and Play decision
+
+On 2026-12-28 Shiki ran the commands above in sequence on logical CPU 3 of
+an Intel N100, with Linux 7.3.10-6-omarchy x86-64 and rustc 1.98.1. The
+locked release build used commit `ddefeac16` (synthetic firmware SHA-1
+`b1df0014f09a6a8af335fa85514ddc7c869c55cd`). Each 600-field measured window
+covered 5,307,382,080,000 ticks (10.029 emulated seconds at 529,200,000,000 Hz,
+nominal field budget 16.715 ms).
+
+| Workload | Run | ms/field | × real time | Host instructions/field | Host instr/emu s |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `psx` | Baseline | 45.5827 | 0.37 | 534,072,142 | 31,951,456,300 |
+| `psx` | Repeat | 44.9561 | 0.37 | 534,072,140 | 31,951,456,172 |
+
+The repeat passed `--compare` at the default 3% threshold (`-0.0000004%`
+instruction delta, −128 host instr/emu s) and matched the baseline's final
+state hash, `bec1b44cbf8377eb` (`13745465779435042795`).
+
+#### Named hot paths
+
+`perf` is not installed on Shiki (user-space `perf_event_open` counted retired
+instructions directly), so attribution below pairs the measured **943.4 host
+instructions per emulated system clock** (`31.95B / 33.8688 MHz`) with static
+call-frequency analysis of the Exact step loop:
+
+1. **Per-instruction device stepping and scheduler overhead (`Q4` / `Q2`):**
+   Every single R3000A instruction (`crates/top-machine-psx/src/run.rs:95-115`,
+   `machine.rs:303-317`) calls `Board::finish` → `Board::run` → `Board::round`
+   (`board.rs:495-637`), `Board::finish_sound` (`output.rs:50-58`),
+   `Board::serve_transfer` (`transfer.rs:47-105`), and `Machine::deliver`
+   (`output.rs:155-166`). Inside every 1–6 clock instruction, `Board::run` and
+   `Board::round` execute 64-bit divisions (`beam.left().div_ceil(tick)` and
+   `Beam::count_dots` at `beam.rs:297`), query four device wait functions,
+   advance all three timers, step the CD drive, controller/front sockets,
+   MDEC and GPU, synchronize six interrupt lines (`board.rs:649-660`), and
+   arbitrate all seven DMA channels. Running devices on a catch-up schedule
+   (`Q4`) inside block-timed CPU slices (`Q2`, KG3) is the highest-leverage
+   reduction.
+2. **Per-instruction R3000A fetch/decode and bus translation (`Q2`):**
+   `top-r3000::Cpu::step` (`crates/top-r3000/src/cpu.rs:334-396`) performs
+   I-cache tag lookup, full opcode decode, interrupt check, load-delay
+   retirement and mul/div settle per instruction, while RAM/scratchpad loads
+   and stores go through `Board::locate` (`board.rs:687-703,864-920`) and
+   `MemBlock::write` dirty-page tracking.
+3. **Software GPU rasterizer, texture cache and blending (`V12` / Play):**
+   `top-psx-gpu` dispatches texture cache lookup (`cache.rs:67-99`),
+   modulation, dithering, blending (`pixel.rs:101-178`) and `VideoMemory`
+   `MemBlock::write` per pixel (`raster.rs:103-135`). While modest in this
+   320 × 240 16-triangle scene (~103k pixels/field), overdraw-heavy and
+   640 × 480 interlaced titles scale linearly with pixel count.
+4. **SPU 24-voice mixer and 39-tap reverb at 44.1 kHz (`Q4`):**
+   `Spu::step` (`crates/top-psx-spu/src/spu.rs:348-475`) steps all 24 voices
+   unconditionally (`voice.rs:220-258`) including silent idle voices, runs
+   39-tap downsampling/upsampling reverb filters (`reverb.rs:110-217`) and
+   writes four capture rings plus reverb taps through `MemBlock::write` every
+   768 system clocks, followed by 44.1 → 48 kHz resampling (`output.rs:50-65`).
+5. **Per-line video read-out and session presentation:**
+   `Picture::read` (`output.rs:104-152`) and `Screen::show`
+   (`crates/top-session/src/psx/present.rs:112-160`) stream all 76,800 active
+   dots per field through `FieldWriter`, `VID2`/`AUD1` digests, and `CellGrid`.
+   Minor relative to hot path 1 today, but a real floor once `Q2` + `Q4` cut
+   CPU and device overhead.
+
+**Build the Play profile (`Q2` + `Q4` + `Q3`), keeping Exact as the reference
+oracle.** Even headlessly at 320 × 240 with zero CD-ROM DMA or desktop
+presentation overhead, Exact used **269.0%–272.7%** of the 16.715 ms field
+budget on Intel N100 (**0.37× real time**). `Q4` (device catch-up scheduling),
+`Q2` (block-timed CPU engine under KG3), and `Q3` (Play profile verified
+against Exact) are mandatory to reach full speed on efficiency-class hosts,
+followed by `V12` (deterministic rasterizer worker threads under KG2) for
+heavier GPU scenes. All fast paths follow `docs/process/FAST-PATHS.md`; Exact
+remains the reference engine and the required profile for Hardcore, Ranked,
+and Verify integrity claims.
+
 ## Neo Geo Pocket
 
 `top-bench ngpc` and `top-bench ngp` run the synthetic Pocket fixture on the Color and monochrome boards (ADR-0019). They go through `NgpSession::run_frame` with video and PCM delivery, as the desktop does, and use the same protocol, report layout, `--json`, `--compare` and `--threshold` as the Mega Drive rows. Two things differ. Each pass boots a fresh machine and warms it up, instead of restoring a saved slot, so the plain, instruction-counted and timed passes cover the same interval. The field is the Pocket's: the cut at each entry into line 152, 199 lines of 1,030 ticks at the 12.288 MHz board grid. The report's `vdp_columns` is `0` and `firmware_sha1` is the SHA-1 of the synthetic BIOS image.
