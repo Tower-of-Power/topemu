@@ -40,10 +40,17 @@
 //! 1. **Pitch.** One output sample advances `2^octave × (1 + frequency /
 //!    1024)` samples; the octave goes from -8 to 7. (official \[5] §8.1.1.4,
 //!    confidence high)
-//! 2. **Loop.** The sample at the loop end plays, and the one after the loop
-//!    start follows it: a program gives both ends the same value. Without a
-//!    loop the slot stops after the loop end. (official \[5] §8.1.1.1,
-//!    confidence medium: its example has two different loop starts, U-5254)
+//! 2. **Loop.** For PCM with start below end, play up to but excluding
+//!    the end, then resume at the start. Interpolation uses that same
+//!    neighbour. The loop flag rises when playback crosses the boundary.
+//!    Sega \[5] §8.1.1.1 asks for matching endpoint values, which would
+//!    hide the difference. On GD-ROM CHD SHA-1
+//!    `991ba4a4b7eebdca178833e6daf380a23c67e28b`, stereo PCM buffers
+//!    have 8192 samples, start 0 and end 8192. Including the end plays
+//!    a word outside each buffer, causing a spike every 8192 samples.
+//!    This supports the exclusive end in \[A] (inferred, medium confidence).
+//!    One-shots still play through the end. ADPCM and invalid loop ranges
+//!    still resume one sample after the start (provisional, U-5254).
 //! 3. **ADPCM loops.** The decoder goes back to the value and width it had
 //!    after the loop start. A long stream does not go back: it goes on with
 //!    the state it has, because the program has put new data there. (inferred
@@ -59,7 +66,11 @@
 //!
 //! U-5252 and U-5254.
 //!
-//! References are those of the crate header.
+//! References are those of the crate header, plus:
+//!
+//! - \[A] Flycast at `6c97987589022eb883dcdc02c02ed69f1c44d247`,
+//!   `core/hw/aica/sgc_if.cpp:798–805,1071–1074,1110–1136,1151–1206`
+//!   (loop boundary, audited in R-04).
 
 use top_state::pod_struct;
 
@@ -124,7 +135,7 @@ impl Adpcm {
 pub struct Playback {
     /// The slot plays.
     active: bool,
-    /// The sample at the loop end has been passed since the last look.
+    /// Playback has crossed the loop boundary since the last look.
     looped: bool,
     /// Number of the sample in `current`.
     position: u32,
@@ -234,21 +245,23 @@ impl Playback {
 
     /// Moves to the next sample.
     fn advance(&mut self, regs: &SlotRegs, memory: &[u8]) {
-        if self.position >= u32::from(regs.loop_end()) {
+        let (position, crossed) = after(regs, self.position);
+        if crossed {
             self.looped = true;
             if !regs.looped() {
                 self.active = false;
                 return;
             }
         }
-        self.position = after(regs, self.position);
+        self.position = position;
         self.current = self.next;
         self.next = self.following(regs, memory);
     }
 
     /// Reads the sample that follows `position`.
     fn following(&mut self, regs: &SlotRegs, memory: &[u8]) -> i16 {
-        if self.position >= u32::from(regs.loop_end()) {
+        let (position, crossed) = after(regs, self.position);
+        if crossed {
             if !regs.looped() {
                 // Nothing follows: hold the last value.
                 return self.current;
@@ -257,7 +270,7 @@ impl Playback {
                 self.decoder = self.loop_decoder;
             }
         }
-        self.fetch(regs, memory, after(regs, self.position))
+        self.fetch(regs, memory, position)
     }
 
     /// Reads and decodes sample `at`.
@@ -282,12 +295,20 @@ impl Playback {
     }
 }
 
-/// The number of the sample after `position` (quirk 2).
-fn after(regs: &SlotRegs, position: u32) -> u32 {
-    if regs.looped() && position >= u32::from(regs.loop_end()) {
-        u32::from(regs.loop_start()) + 1
+/// Next index and whether the step crosses the boundary. Lookahead uses
+/// the same index as playback but leaves the loop flag alone (quirk 2).
+fn after(regs: &SlotRegs, position: u32) -> (u32, bool) {
+    let start = u32::from(regs.loop_start());
+    let end = u32::from(regs.loop_end());
+    let pcm_loop = regs.looped()
+        && start < end
+        && matches!(regs.format(), SampleFormat::Pcm16 | SampleFormat::Pcm8);
+    if pcm_loop && position + 1 >= end {
+        (start, true)
+    } else if position >= end {
+        (start + 1, true)
     } else {
-        position + 1
+        (position + 1, false)
     }
 }
 
