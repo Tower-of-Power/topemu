@@ -679,8 +679,7 @@ fn upright_and_explicit_rotation_transform_xrgb8888_frames() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn lua_bootstrap_supports_keyboard_svg_mirrored_ram_and_orientation() {
-    // 1. Keyboard bindings + mirrored pure RAM reads (and MMIO/gap/mask refusals).
+fn lua_bootstrap_supports_keyboard_and_mirrored_ram() {
     let mut config = launch("synthetic");
     config.executable = config.rom_path.join("tests/machine.lua");
     config.bindings.push(Binding {
@@ -736,8 +735,12 @@ fn lua_bootstrap_supports_keyboard_svg_mirrored_ram_and_orientation() {
     let mut out = Capture::default();
     assert_eq!(out.run(&mut session, RUN), RunOutcome::FrameDone);
     assert_eq!(out.pictures[0][3], 3);
+}
 
-    // 2. SVG screen capture (e.g. Coleco Mini-Arcade VFD cfrogger).
+#[cfg(target_os = "linux")]
+#[test]
+fn lua_bootstrap_supports_svg_and_upright_orientation() {
+    // 1. SVG screen capture (e.g. Coleco Mini-Arcade VFD cfrogger).
     let mut svg = launch("svg");
     svg.executable = svg.rom_path.join("tests/machine.lua");
     let mut svg_session = MameSession::launch(&svg, None).unwrap();
@@ -762,12 +765,12 @@ fn lua_bootstrap_supports_keyboard_svg_mirrored_ram_and_orientation() {
     assert_eq!(&frame.pixels[..4], &[1, 31, 61, 0]);
     assert_eq!(&frame.pixels[28..32], &[8, 38, 68, 0]);
 
-    // 3. Vector screens remain refused.
+    // 2. Vector screens remain refused.
     let mut vec_cfg = launch("vector");
     vec_cfg.executable = vec_cfg.rom_path.join("tests/machine.lua");
     assert!(MameSession::launch(&vec_cfg, None).is_err());
 
-    // 4. Real boot.lua screen:orientation() drives upright rotation.
+    // 3. Real boot.lua screen:orientation() drives upright rotation.
     let mut rot = launch("rot90");
     rot.executable = rot.rom_path.join("tests/machine.lua");
     rot.transform = FrameTransform::Upright;

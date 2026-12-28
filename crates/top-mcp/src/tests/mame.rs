@@ -366,7 +366,7 @@ fn lua_bootstrap_inspection_and_unsupported_checkpoints_fail_closed() {
 }
 
 #[test]
-fn media_keyboard_and_rotation_work_over_mcp() {
+fn media_slots_and_keyboard_input_key_work_over_mcp() {
     let mut s = server();
 
     // 1. Validated media slots pass cleanly and appear in session metadata.
@@ -426,56 +426,60 @@ fn media_keyboard_and_rotation_work_over_mcp() {
         .is_err()
     );
     assert!(call(&mut s, "input.key", json!({"key": "1", "wait_frames": 1})).is_err());
+}
 
-    // 3. Raw default vs upright vs explicit rotate on a 3x2 rot90 screen.
-    let mut raw_args = launch("rot90");
-    raw_args["name"] = "raw".into();
-    let raw = call(&mut s, "session.open", raw_args).unwrap();
+#[test]
+fn upright_and_explicit_rotation_work_over_mcp() {
+    let mut s = server();
+
+    let mut raw_cfg = launch("rot90");
+    raw_cfg["name"] = "raw".into();
+    let raw = call(&mut s, "session.open", raw_cfg).unwrap();
     assert_eq!(raw["av"]["width"], 3);
     assert_eq!(raw["av"]["height"], 2);
     assert_eq!(raw["orientation"]["rotation"], 90);
     assert_eq!(raw["applied_orientation"]["rotation"], 0);
     call(&mut s, "run.step_frames", json!({"session": "raw"})).unwrap();
 
-    let mut up_args = launch("rot90");
-    up_args["name"] = "up".into();
-    up_args["upright"] = true.into();
-    let up = call(&mut s, "session.open", up_args).unwrap();
-    assert_eq!(up["av"]["width"], 2);
-    assert_eq!(up["av"]["height"], 3);
-    assert_eq!(up["orientation"]["rotation"], 90);
-    assert_eq!(up["applied_orientation"]["rotation"], 90);
+    let mut upright_cfg = launch("rot90");
+    upright_cfg["name"] = "up".into();
+    upright_cfg["upright"] = true.into();
+    let upright = call(&mut s, "session.open", upright_cfg).unwrap();
+    assert_eq!(upright["av"]["width"], 2);
+    assert_eq!(upright["av"]["height"], 3);
+    assert_eq!(upright["orientation"]["rotation"], 90);
+    assert_eq!(upright["applied_orientation"]["rotation"], 90);
     call(&mut s, "run.step_frames", json!({"session": "up"})).unwrap();
 
-    let mut r270_args = launch("rot90");
-    r270_args["name"] = "r270".into();
-    r270_args["rotate"] = 270.into();
-    let r270 = call(&mut s, "session.open", r270_args).unwrap();
-    assert_eq!(r270["av"]["width"], 2);
-    assert_eq!(r270["av"]["height"], 3);
-    assert_eq!(r270["applied_orientation"]["rotation"], 270);
-    call(&mut s, "run.step_frames", json!({"session": "r270"})).unwrap();
+    let mut ccw_cfg = launch("rot90");
+    ccw_cfg["name"] = "ccw".into();
+    ccw_cfg["rotate"] = 270.into();
+    let ccw = call(&mut s, "session.open", ccw_cfg).unwrap();
+    assert_eq!(ccw["av"]["width"], 2);
+    assert_eq!(ccw["av"]["height"], 3);
+    assert_eq!(ccw["applied_orientation"]["rotation"], 270);
+    call(&mut s, "run.step_frames", json!({"session": "ccw"})).unwrap();
 
     // Pixel (0,0) in XRGB8888 [b, g, r, 0] -> RGB [r, g, b]:
     // raw(0,0) = pixel 1 -> [21, 11, 1]
     // up(0,0)  = pixel 4 -> [24, 14, 4]
-    // r270(0,0)= pixel 3 -> [23, 13, 3]
-    let cmp_raw_up = call(
+    // ccw(0,0) = pixel 3 -> [23, 13, 3]
+    let first_pair = call(
         &mut s,
         "compare.pixel",
         json!({"a": "raw", "b": "up", "x": 0, "y": 0}),
     )
     .unwrap();
-    assert_eq!(cmp_raw_up["a"], json!([21, 11, 1]));
-    assert_eq!(cmp_raw_up["b"], json!([24, 14, 4]));
-    let cmp_up_r270 = call(
+    assert_eq!(first_pair["a"], json!([21, 11, 1]));
+    assert_eq!(first_pair["b"], json!([24, 14, 4]));
+    let second_pair = call(
         &mut s,
         "compare.pixel",
-        json!({"a": "up", "b": "r270", "x": 0, "y": 0}),
+        json!({"a": "up", "b": "ccw", "x": 0, "y": 0}),
     )
     .unwrap();
-    assert_eq!(cmp_up_r270["a"], json!([24, 14, 4]));
-    assert_eq!(cmp_up_r270["b"], json!([23, 13, 3]));
+    assert_eq!(second_pair["a"], json!([24, 14, 4]));
+    assert_eq!(second_pair["b"], json!([23, 13, 3]));
 }
 
 #[cfg(target_os = "linux")]

@@ -579,14 +579,14 @@ mod tests {
         let px = |id: u8| [id, id + 10, id + 20, 0];
         let src: Vec<u8> = [1, 2, 3, 4, 5, 6].into_iter().flat_map(px).collect();
 
-        let rot0 = transform_xrgb8888(src.clone(), 3, 2, Orientation::default()).unwrap();
-        assert_eq!(rot0, src);
+        let identity = transform_xrgb8888(src.clone(), 3, 2, Orientation::default()).unwrap();
+        assert_eq!(identity, src);
 
         // 90 deg CW (2x3):
         // [D, A]
         // [E, B]
         // [F, C]
-        let rot90 = transform_xrgb8888(
+        let cw_turn = transform_xrgb8888(
             src.clone(),
             3,
             2,
@@ -597,13 +597,18 @@ mod tests {
             },
         )
         .unwrap();
-        let expected90: Vec<u8> = [4, 1, 5, 2, 6, 3].into_iter().flat_map(px).collect();
-        assert_eq!(rot90, expected90);
+        assert_eq!(
+            cw_turn,
+            [4, 1, 5, 2, 6, 3]
+                .into_iter()
+                .flat_map(px)
+                .collect::<Vec<_>>()
+        );
 
         // 180 deg (3x2):
         // [F, E, D]
         // [C, B, A]
-        let rot180 = transform_xrgb8888(
+        let half_turn = transform_xrgb8888(
             src.clone(),
             3,
             2,
@@ -614,14 +619,19 @@ mod tests {
             },
         )
         .unwrap();
-        let expected180: Vec<u8> = [6, 5, 4, 3, 2, 1].into_iter().flat_map(px).collect();
-        assert_eq!(rot180, expected180);
+        assert_eq!(
+            half_turn,
+            [6, 5, 4, 3, 2, 1]
+                .into_iter()
+                .flat_map(px)
+                .collect::<Vec<_>>()
+        );
 
         // 270 deg CW (2x3):
         // [C, F]
         // [B, E]
         // [A, D]
-        let rot270 = transform_xrgb8888(
+        let ccw_turn = transform_xrgb8888(
             src.clone(),
             3,
             2,
@@ -632,8 +642,13 @@ mod tests {
             },
         )
         .unwrap();
-        let expected270: Vec<u8> = [3, 6, 2, 5, 1, 4].into_iter().flat_map(px).collect();
-        assert_eq!(rot270, expected270);
+        assert_eq!(
+            ccw_turn,
+            [3, 6, 2, 5, 1, 4]
+                .into_iter()
+                .flat_map(px)
+                .collect::<Vec<_>>()
+        );
 
         // 90 deg CW + flip_x = transpose (2x3):
         // [A, D]
@@ -650,12 +665,17 @@ mod tests {
             },
         )
         .unwrap();
-        let expected_t: Vec<u8> = [1, 4, 2, 5, 3, 6].into_iter().flat_map(px).collect();
-        assert_eq!(transposed, expected_t);
+        assert_eq!(
+            transposed,
+            [1, 4, 2, 5, 3, 6]
+                .into_iter()
+                .flat_map(px)
+                .collect::<Vec<_>>()
+        );
 
         // 90 CW followed by 270 CW returns to the original 3x2 raster.
         let round_trip = transform_xrgb8888(
-            rot90,
+            cw_turn,
             2,
             3,
             Orientation {
