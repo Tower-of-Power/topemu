@@ -818,8 +818,12 @@ impl SerialLink {
             || (send_len == packet_len
                 && send_pos > 0
                 && self.tx_buf[0] & SYNC != 0
+                && (self.tx_buf[0] & BUTTON_1 != 0) == self.last_button_1()
+                && (self.tx_buf[0] & BUTTON_2 != 0) == self.last_button_2()
                 && self.tx_buf[1..send_len].iter().all(|&b| b & SYNC == 0)
-                && (!class.is_absolute() || self.tx_buf[1] & ABSOLUTE_RESERVED == 0));
+                && (!class.is_absolute()
+                    || (self.tx_buf[1] & ABSOLUTE_RESERVED == 0
+                        && (self.tx_buf[1] & PEN_DOWN != 0) == self.last_pen_down())));
         let recv_ok = recv_len == 0
             || (recv_len < packet_len
                 && self.rx_buf[0] & SYNC != 0

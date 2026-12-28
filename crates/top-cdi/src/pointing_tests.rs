@@ -3,7 +3,7 @@
 //! pointing-device classes, 7N2 serial framing, `RTS`/`CTS` identification,
 //! scalar validation, and SLAVE packet ingestion.
 
-use top_state::Pod;
+use top_state::{Pod, Put};
 
 use crate::pointing::{
     ABSOLUTE_MAX, ABSOLUTE_PACKET_BYTES, ABSOLUTE_PACKETS_PER_SECOND, ABSOLUTE_RESERVED, Absolute,
@@ -16,6 +16,18 @@ use crate::slave::{
     Slave,
 };
 
+struct RawBuf {
+    bytes: [u8; SerialLink::WIRE_LEN],
+    len: usize,
+}
+
+impl Put for RawBuf {
+    fn put(&mut self, data: &[u8]) {
+        self.bytes[self.len..self.len + data.len()].copy_from_slice(data);
+        self.len += data.len();
+    }
+}
+
 fn decode_raw_link(raw: [u8; SerialLink::WIRE_LEN]) -> SerialLink {
     let mut link = SerialLink::IDLE;
     let mut slice: &[u8] = &raw;
@@ -25,11 +37,13 @@ fn decode_raw_link(raw: [u8; SerialLink::WIRE_LEN]) -> SerialLink {
 }
 
 fn encode_raw_link(link: &SerialLink) -> [u8; SerialLink::WIRE_LEN] {
-    let mut buf = [0u8; SerialLink::WIRE_LEN];
-    let mut out = &mut buf[..];
-    link.put(&mut out);
-    assert!(out.is_empty());
-    buf
+    let mut buf = RawBuf {
+        bytes: [0u8; SerialLink::WIRE_LEN],
+        len: 0,
+    };
+    link.put(&mut buf);
+    assert_eq!(buf.len, SerialLink::WIRE_LEN);
+    buf.bytes
 }
 
 #[test]
