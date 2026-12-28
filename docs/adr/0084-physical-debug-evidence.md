@@ -3,7 +3,8 @@
 
 - Status: Accepted
 - Date: 2026-12-28
-- Deciders: Architecture Guardian under the owner's delegation, decisions A and D
+- Deciders: Architecture Guardian under the owner's delegation, decisions A and D,
+  recorded after independent cross-family review on 2026-12-28
 - Inputs: [#4945](https://github.com/Tower-of-Power/topemu/issues/4945) (RE-CORE-02),
   [#4946](https://github.com/Tower-of-Power/topemu/issues/4946),
   [#4947](https://github.com/Tower-of-Power/topemu/issues/4947),
@@ -54,8 +55,10 @@ None of these interfaces can identify all the participants above.
    Use the sampled backing for reads and the bytes actually changed or
    accepted for writes, including writes of the old value. An ignored write,
    an unbacked port and an unknown mapping are distinct. None contributes
-   physical coverage. Retain cycle kind, role and status. A failed transfer
-   without a storage effect cannot claim one. Retries add no extra sample.
+   physical coverage. Retain cycle kind, role and status. Only successful
+   non-pin fragments may claim storage. For a partial failure, split the
+   successful bytes from the failed or open-bus lanes. Retries add no extra
+   sample.
 
 4. **Join on the producing occurrence.** Use domain-tagged time, producer
    and producer-local ordinal across all event kinds at that instant. Assign
@@ -69,7 +72,10 @@ None of these interfaces can identify all the participants above.
    queued fragment in a bounded observer shadow. On consumption, emit an
    instruction fragment at the execution edge with its own key, logical PC,
    instruction byte position and original fetch position. Split again when
-   origins differ. Byte zero starts the instruction. A discarded prefetch
+   origins differ. The fetch must precede consumption, including by ordinal
+   on the same tick. The view checks this within a domain. A composition
+   joining different domains must check it with its timebase before
+   publication. Byte zero starts the instruction. A discarded prefetch
    remains only a cycle. Drop invalidated joins on redirects and edits.
    Missing provenance after attach, overflow or invalidation gives
    `Unknown` with no fetch link. Never peek at the current mapping to fill a

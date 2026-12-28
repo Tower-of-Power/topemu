@@ -62,7 +62,8 @@ pub enum EvidenceKind {
 
 /// One contiguous fragment. Split at every window, lane or disposition
 /// change. Repeat the original logical address (PC for instructions) in
-/// producer units. Pack bytes in address order, first byte in the low bits.
+/// producer units. Pack bytes in address order regardless of CPU endianness,
+/// first byte in the low bits, unused upper bits cleared.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct EvidenceRecord {
     pub part: EvidencePart,

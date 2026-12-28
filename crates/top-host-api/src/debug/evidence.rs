@@ -82,6 +82,13 @@ fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= MAX_NAME_BYTES
 }
 
+fn valid_fetch(origin: EvidenceKey, execution: EvidenceKey) -> bool {
+    // Only the composition can order instants across clock domains.
+    origin.producer == execution.producer
+        && (origin.at.domain != execution.at.domain
+            || (origin.at.edge, origin.ordinal) < (execution.at.edge, execution.ordinal))
+}
+
 impl<'a> EvidenceView<'a> {
     /// Borrow sorted, unique dictionaries and planes plus records in retained
     /// semantic order. Filtering never removes a dictionary entry.
@@ -143,20 +150,30 @@ impl<'a> EvidenceView<'a> {
             return false;
         };
         let width = record.size as u32;
-        if record.part.byte.checked_add(width).is_none() {
+        if record.part.byte.checked_add(width).is_none()
+            || record.data.checked_shr(width * 8).unwrap_or(0) != 0
+        {
             return false;
         }
-        if let EvidenceKind::Instruction { fetch } = record.kind {
-            if !matches!(descriptor.kind, ProducerKind::Cpu { .. }) {
-                return false;
+        match record.kind {
+            EvidenceKind::Cycle { kind, status, .. } => {
+                if matches!(record.backing, EvidenceBacking::Physical(_))
+                    && (kind == CycleKind::Pin || status != CycleStatus::Ok)
+                {
+                    return false;
+                }
             }
-            match fetch {
-                Some(origin)
-                    if origin.event.producer == producer
-                        && origin.event != record.part.event
-                        && origin.byte.checked_add(width).is_some() => {}
-                None if record.backing == EvidenceBacking::Unknown => {}
-                _ => return false,
+            EvidenceKind::Instruction { fetch } => {
+                if !matches!(descriptor.kind, ProducerKind::Cpu { .. }) {
+                    return false;
+                }
+                match fetch {
+                    Some(origin)
+                        if valid_fetch(origin.event, record.part.event)
+                            && origin.byte.checked_add(width).is_some() => {}
+                    None if record.backing == EvidenceBacking::Unknown => {}
+                    _ => return false,
+                }
             }
         }
         match record.backing {
@@ -426,8 +443,10 @@ mod tests {
                 ..fetch
             });
         };
-        execute(&mut capture, other);
+        execute(&mut capture, first);
+        execute(&mut capture, second);
         capture.rows.truncate(mark);
+        assert_eq!(capture.read().unwrap().records(), [first, second, other]);
         execute(&mut capture, first);
         execute(&mut capture, second);
         let view = capture.read().unwrap();
@@ -486,15 +505,67 @@ mod tests {
             backing: EvidenceBacking::IgnoredWrite,
             ..read
         }]);
-        let origin = cycle(RIGHT, 0, CycleKind::Fetch, read.backing);
         invalid(&[EvidenceRecord {
-            kind: EvidenceKind::Instruction {
-                fetch: Some(origin.part),
-            },
+            kind: EvidenceKind::Instruction { fetch: None },
             ..read
         }]);
+        for (size, data) in [(Size::Byte, 0x100), (Size::Word, 0x1_0000)] {
+            invalid(&[EvidenceRecord {
+                size,
+                data,
+                backing: EvidenceBacking::Unbacked,
+                ..read
+            }]);
+        }
+        for (kind, status) in [
+            (CycleKind::Read, CycleStatus::OpenBus),
+            (CycleKind::Write, CycleStatus::BusError),
+            (CycleKind::Pin, CycleStatus::Ok),
+        ] {
+            invalid(&[EvidenceRecord {
+                kind: EvidenceKind::Cycle {
+                    kind,
+                    status,
+                    role: CycleRole::Data,
+                },
+                ..read
+            }]);
+        }
         invalid(&alloc::vec![read; MAX_RECORDS + 1]);
         assert!(EvidenceView::new(&[CPU, CPU], &STORES, &[], &[], 0).is_err());
+        assert!(EvidenceView::new(&PRODUCERS, &STORES, &[PLANES[1], PLANES[0]], &[], 0).is_err());
+    }
+
+    #[test]
+    fn instruction_links_require_an_earlier_fetch_from_the_same_cpu() {
+        let fetch = cycle(LEFT, 1, CycleKind::Fetch, byte(ROM, 255));
+        let instruction = |producer, edge, ordinal| EvidenceRecord {
+            part: EvidencePart {
+                event: EvidenceKey {
+                    producer,
+                    at: Time::md(edge),
+                    ordinal,
+                },
+                byte: 0,
+            },
+            kind: EvidenceKind::Instruction {
+                fetch: Some(fetch.part),
+            },
+            ..fetch
+        };
+        for row in [
+            instruction(RIGHT, 41, 0),
+            instruction(LEFT, 39, 2),
+            instruction(LEFT, 40, 0),
+            instruction(LEFT, 40, 1),
+        ] {
+            assert!(matches!(
+                EvidenceView::new(&PRODUCERS, &STORES, &PLANES, &[row], 0),
+                Err(DebugError::InvalidTarget)
+            ));
+        }
+        let rows = [fetch, instruction(LEFT, 40, 2)];
+        assert!(EvidenceView::new(&PRODUCERS, &STORES, &PLANES, &rows, 0).is_ok());
     }
 
     #[test]
