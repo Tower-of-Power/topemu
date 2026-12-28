@@ -12,6 +12,7 @@ use top_cdi::{
     board::{self, In4Owner, InterruptInput},
     dvc,
     firmware::SYSTEM_ROM_BYTES,
+    pointing::{self, DeviceClass, PortInput, SerialEvent, SerialLink},
     slave::{self, Action, Player, Slave},
 };
 use top_cdic::{AudioSector, Cdic, MAX_FRAMES, Playback, ReadKind, SectorError};
@@ -54,8 +55,10 @@ const SECOND: u64 = CdiTimebase::TICKS_PER_SECOND;
 const _: () = assert!(dvc::DECODER_CLOCK * 45_000 == SECOND);
 /// Period of the SLAVE's own timing.
 pub(crate) const SLAVE_PERIOD: u64 = SECOND / slave::PERIODS_PER_SECOND as u64;
-/// The SLAVE looks at the pointing devices 60 times a second.
-pub(crate) const POLL_PERIOD: u64 = SECOND / 60;
+/// One 1200-baud 7N2 byte period of the pointing-device serial ports
+/// (`1/120 s` = 10 bit times at 1200 baud; `top_cdi::pointing` quirk 4).
+pub(crate) const POLL_PERIOD: u64 = SECOND / pointing::BYTES_PER_SECOND_STANDARD as u64;
+const _: () = assert!(POLL_PERIOD * pointing::BYTES_PER_SECOND_STANDARD as u64 == SECOND);
 
 /// Ticks of sixteen edges of the UART's external clock, 4.9152 MHz.
 pub(crate) const UART_TICKS: u64 = 1_378_125;
@@ -107,7 +110,8 @@ pub enum PointerPort {
     Two,
 }
 
-/// A pointing device: what it did since the SLAVE last looked.
+/// A pointing device on one of the two controller ports: its Green Book class,
+/// physical inputs, and 1200-baud serial link state.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct Pointer {
     #[id(1)]
@@ -116,12 +120,22 @@ pub struct Pointer {
     pub button_1: bool,
     #[id(3)]
     pub button_2: bool,
-    /// Positive is right.
+    /// Positive is right (pending delta for `Relative`, held deflection for `Maneuvering`).
     #[id(4)]
     pub dx: i16,
-    /// Positive is down.
+    /// Positive is down (pending delta for `Relative`, held deflection for `Maneuvering`).
     #[id(5)]
     pub dy: i16,
+    #[id(6)]
+    pub class: DeviceClass,
+    /// 10-bit horizontal coordinate (`0..=1023`) for `Absolute` and `AbsoluteScreen`.
+    #[id(7)]
+    pub x: u16,
+    /// 10-bit vertical coordinate (`0..=1023`) for `Absolute` and `AbsoluteScreen`.
+    #[id(8)]
+    pub y: u16,
+    #[id(9)]
+    pub link: SerialLink,
 }
 
 impl Pointer {
@@ -132,7 +146,52 @@ impl Pointer {
         button_2: false,
         dx: 0,
         dy: 0,
+        class: DeviceClass::Relative,
+        x: 0,
+        y: 0,
+        link: SerialLink::IDLE,
     };
+
+    /// A freshly connected pointing device of `class` awaiting `RTS`
+    /// identification.
+    #[must_use]
+    pub const fn plugged(class: DeviceClass) -> Self {
+        Self {
+            connected: true,
+            class,
+            ..Self::UNPLUGGED
+        }
+    }
+
+    /// Pen-down / active-area state for `Absolute` and `AbsoluteScreen` devices.
+    #[must_use]
+    pub const fn pen_down(&self) -> bool {
+        self.link.pen_down()
+    }
+
+    /// Whether the port holds a reachable saved state.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        if !self.connected {
+            return *self == Self::UNPLUGGED;
+        }
+        let axes_ok = match self.class {
+            DeviceClass::Relative => self.x == 0 && self.y == 0,
+            DeviceClass::Maneuvering => {
+                self.x == 0
+                    && self.y == 0
+                    && (i16::from(i8::MIN)..=i16::from(i8::MAX)).contains(&self.dx)
+                    && (i16::from(i8::MIN)..=i16::from(i8::MAX)).contains(&self.dy)
+            }
+            DeviceClass::Absolute | DeviceClass::AbsoluteScreen => {
+                self.dx == 0
+                    && self.dy == 0
+                    && self.x <= pointing::ABSOLUTE_MAX
+                    && self.y <= pointing::ABSOLUTE_MAX
+            }
+        };
+        axes_ok && self.link.is_valid_loopback(self.class)
+    }
 }
 
 /// The SLAVE and the segments it shows on the front panel.
@@ -494,7 +553,11 @@ impl Board {
         })
     }
 
-    /// See [`crate::Machine::power_cycled`].
+    /// See [`crate::Machine::power_cycled`]. Connected ports keep their
+    /// socket occupancy and device class while clearing held buttons, axes,
+    /// and serial link state (matching session power-on reset; unlike
+    /// [`Self::reset`], which keeps physical held inputs while re-running the
+    /// `RTS` handshake).
     pub(crate) fn power_cycled(&self) -> Result<Self, LaunchError> {
         let mut board = Self::new(self.config, Some(Arc::clone(&self.rom)))?;
         board.battery = self.battery.power_cycled();
@@ -505,7 +568,9 @@ impl Board {
             .map(Cartridge::power_cycled)
             .transpose()?;
         for (new, old) in board.pointers.iter_mut().zip(&self.pointers) {
-            new.connected = old.connected;
+            if old.connected {
+                *new = Pointer::plugged(old.class);
+            }
         }
         Ok(board)
     }
@@ -643,22 +708,86 @@ impl Board {
         &self.pointers[port as usize]
     }
 
-    /// Plugs a pointing device in or out.
+    /// Plugs a relative pointing device in or unplugs the socket.
     pub fn connect_pointer(&mut self, port: PointerPort, connected: bool) {
-        self.pointers[port as usize] = Pointer {
-            connected,
-            ..Pointer::UNPLUGGED
-        };
+        self.connect_pointer_class(port, connected.then_some(DeviceClass::Relative));
     }
 
-    /// Movement and buttons of a pointing device. The SLAVE takes them at
-    /// its next look. Nothing happens while the socket is empty.
+    /// Plugs a pointing device of any Green Book class into a port, or unplugs
+    /// it with `None`.
+    pub fn connect_pointer_class(&mut self, port: PointerPort, class: Option<DeviceClass>) {
+        self.pointers[port as usize] = class.map_or(Pointer::UNPLUGGED, Pointer::plugged);
+    }
+
+    /// Movement and buttons of a relative or maneuvering pointing device. The
+    /// device serializes them on the next 1200-baud packet slot. Nothing
+    /// happens while the socket is empty.
     pub fn move_pointer(&mut self, port: PointerPort, dx: i16, dy: i16, buttons: [bool; 2]) {
         let pointer = &mut self.pointers[port as usize];
-        if pointer.connected {
-            pointer.dx = pointer.dx.saturating_add(dx);
-            pointer.dy = pointer.dy.saturating_add(dy);
+        if !pointer.connected {
+            return;
+        }
+        match pointer.class {
+            DeviceClass::Relative => {
+                pointer.dx = pointer.dx.saturating_add(dx);
+                pointer.dy = pointer.dy.saturating_add(dy);
+            }
+            DeviceClass::Maneuvering => {
+                pointer.dx = dx.clamp(i16::from(i8::MIN), i16::from(i8::MAX));
+                pointer.dy = dy.clamp(i16::from(i8::MIN), i16::from(i8::MAX));
+            }
+            DeviceClass::Absolute | DeviceClass::AbsoluteScreen => {}
+        }
+        if [pointer.button_1, pointer.button_2] != buttons {
             [pointer.button_1, pointer.button_2] = buttons;
+            pointer.link.mark_dirty();
+        }
+    }
+
+    /// Sets deflection and buttons of a [`DeviceClass::Maneuvering`] device
+    /// (D-pad / thumbstick / joystick). Ignored if unplugged or another class.
+    pub fn set_maneuvering(&mut self, port: PointerPort, x: i8, y: i8, buttons: [bool; 2]) {
+        let pointer = &mut self.pointers[port as usize];
+        if pointer.connected && pointer.class == DeviceClass::Maneuvering {
+            pointer.dx = i16::from(x);
+            pointer.dy = i16::from(y);
+            if [pointer.button_1, pointer.button_2] != buttons {
+                [pointer.button_1, pointer.button_2] = buttons;
+                pointer.link.mark_dirty();
+            }
+        }
+    }
+
+    /// Sets 10-bit coordinates (`0..=1023`, clamped), pen-down state, and
+    /// buttons of an [`DeviceClass::Absolute`] or
+    /// [`DeviceClass::AbsoluteScreen`] device. Ignored if unplugged or another
+    /// class.
+    pub fn set_absolute_pointer(
+        &mut self,
+        port: PointerPort,
+        x: u16,
+        y: u16,
+        pen_down: bool,
+        buttons: [bool; 2],
+    ) {
+        let pointer = &mut self.pointers[port as usize];
+        if pointer.connected && pointer.class.is_absolute() {
+            pointer.x = x.min(pointing::ABSOLUTE_MAX);
+            pointer.y = y.min(pointing::ABSOLUTE_MAX);
+            pointer.link.set_pen_down(pen_down);
+            if [pointer.button_1, pointer.button_2] != buttons {
+                [pointer.button_1, pointer.button_2] = buttons;
+                pointer.link.mark_dirty();
+            }
+        }
+    }
+
+    /// Negates `RTS` on a connected pointing-device port so the next 1200-baud
+    /// byte ticks re-run the `RTS`/`CTS` identification handshake.
+    pub fn reidentify_pointer(&mut self, port: PointerPort) {
+        let pointer = &mut self.pointers[port as usize];
+        if pointer.connected {
+            pointer.link.reset_handshake();
         }
     }
 
@@ -917,14 +1046,27 @@ impl Board {
     fn poll_pointers(&mut self, at: u64) {
         self.sync_slave(at);
         for pointer in &mut self.pointers {
-            if pointer.connected {
-                self.slave.messages.move_pointer(
-                    pointer.dx,
-                    pointer.dy,
-                    pointer.button_1,
-                    pointer.button_2,
-                );
-                (pointer.dx, pointer.dy) = (0, 0);
+            if !pointer.connected {
+                continue;
+            }
+            if !pointer.link.rts() {
+                pointer.link.set_rts(pointer.class, true);
+                continue;
+            }
+            let mut input = PortInput {
+                class: pointer.class,
+                button_1: pointer.button_1,
+                button_2: pointer.button_2,
+                dx: pointer.dx,
+                dy: pointer.dy,
+                x: pointer.x,
+                y: pointer.y,
+            };
+            let event = pointer.link.transfer_byte(&mut input);
+            pointer.dx = input.dx;
+            pointer.dy = input.dy;
+            if let Some(SerialEvent::Packet(_, packet)) = event {
+                self.slave.messages.apply_packet(packet);
             }
         }
     }
@@ -944,6 +1086,15 @@ impl Board {
         }
         self.chip = on_chip_at_reset();
         self.slave.messages = Slave::RESET;
+        for pointer in &mut self.pointers {
+            if pointer.connected {
+                if pointer.class == DeviceClass::Relative {
+                    pointer.dx = 0;
+                    pointer.dy = 0;
+                }
+                pointer.link.reset_handshake();
+            }
+        }
         self.sound.advance(at);
         self.sound.reset();
         self.wires.dma_request = None;

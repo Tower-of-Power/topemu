@@ -59,9 +59,9 @@ pub struct BoardScalars {
     #[id(5)]
     slave: SlaveUnit,
     #[id(6)]
-    pointer_one: Pointer,
+    pub(crate) pointer_one: Pointer,
     #[id(7)]
-    pointer_two: Pointer,
+    pub(crate) pointer_two: Pointer,
     #[id(8)]
     battery: top_m48t08::State,
     #[id(9)]
@@ -81,8 +81,8 @@ macro_rules! instances {
         $visit!(disc, DISC_PATH, Cdic::CHUNK, Cdic::VERSION);
         $visit!(drive, DRIVE_PATH, *b"CIDR", 1);
         $visit!(slave, SLAVE_PATH, *b"CISL", 1);
-        $visit!(pointer_one, POINTER_PATHS[0], *b"CIPT", 1);
-        $visit!(pointer_two, POINTER_PATHS[1], *b"CIPT", 1);
+        $visit!(pointer_one, POINTER_PATHS[0], *b"CIPT", 2);
+        $visit!(pointer_two, POINTER_PATHS[1], *b"CIPT", 2);
         $visit!(battery, BATTERY_PATH, M48t08::CHUNK, M48t08::VERSION);
         $visit!(cartridge, DVC_PATH, *b"CIDV", 3);
         $visit!(audio, AUDIO_PATH, *b"CIAU", 3);
@@ -260,7 +260,6 @@ impl Board {
         Cdic::validate(&s.disc, &())?;
         M48t08::validate(&s.battery, &())?;
         let (x, y) = s.slave.messages.pointer();
-        let idle = |pointer: &Pointer| pointer.connected || *pointer == Pointer::UNPLUGGED;
         // Either owner is possible with both requests high. A settled
         // owner must survive another sample of the same two lines.
         let mut owner = s.wires.in4;
@@ -268,8 +267,8 @@ impl Board {
         let pin = s.on_chip.acknowledge_origin(4) == Some(Origin::Pin(Pin::In4));
         if x <= POINTER_MAX_X
             && y <= POINTER_MAX_Y
-            && idle(&s.pointer_one)
-            && idle(&s.pointer_two)
+            && s.pointer_one.is_valid()
+            && s.pointer_two.is_valid()
             && s.cartridge.is_valid()
             && dma_valid(s)
             && owner == s.wires.in4

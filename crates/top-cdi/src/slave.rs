@@ -99,6 +99,14 @@
 //!     being independent.
 //! 11. **Processor stall.** The SLAVE can delay its bus acknowledge to hold
 //!     the processor; the timing is not known ([U-4660]). Not modelled.
+//! 12. **Pointing-device packet mapping.** [`Slave::apply_packet`] integrates
+//!     3-byte `Relative` and `Maneuvering` motion onto `(0..=767, 0..=559)`
+//!     with saturating clamping; [`Slave::apply_absolute`] scales 10-bit
+//!     `Absolute` and `AbsoluteScreen` coordinates `(0..=1023)` onto
+//!     `(0..=767, 0..=559)` by nearest integer, mirrors `pen_down` onto
+//!     [`POINTER_ACTIVE`] (moving the pointer to the reported coordinates even
+//!     when lifted), and `RequestPointerType` (`0xF3`) still answers `0x01`
+//!     for every class (`choice`, [U-4661]).
 //!
 //! ## Known unknowns
 //!
@@ -106,6 +114,8 @@
 //!   bits.
 //! - [U-4660]: channel B, the messages marked not known, key code packing,
 //!   real delays, stall timing, internal ROM versions.
+//! - [U-4661]: pointing-device `RTS`/`CTS` timing, 10-bit absolute coordinate
+//!   scaling into Channel A, `0xF3` per-class codes, and dual-port arbitration.
 //!
 //! ## References
 //!
@@ -117,8 +127,11 @@
 //!
 //! [U-4647]: ../../../docs/unknowns/U-4647-cdi-attenuator-and-mixer.md
 //! [U-4660]: ../../../docs/unknowns/U-4660-cdi-slave-messages.md
+//! [U-4661]: ../../../docs/unknowns/U-4661-cdi-pointing-devices.md
 
 use top_state::pod_struct;
+
+use crate::pointing::{Absolute, Packet};
 
 /// Bytes of the internal program ROM and RAM of the microcontroller.
 pub const ROM_BYTES: usize = 7744;
@@ -458,8 +471,7 @@ impl Slave {
     }
 
     /// Moves the pointer and sets its buttons. A change is reported at once
-    /// on channel A. The caller polls the device, 60 times a second in the
-    /// reference.
+    /// on channel A.
     pub fn move_pointer(&mut self, dx: i16, dy: i16, button_1: bool, button_2: bool) {
         let buttons = if button_1 { POINTER_BUTTON_1 } else { 0 }
             | if button_2 { POINTER_BUTTON_2 } else { 0 };
@@ -469,13 +481,41 @@ impl Slave {
         self.buttons = buttons;
         self.x = self.x.saturating_add_signed(dx).min(POINTER_MAX_X);
         self.y = self.y.saturating_add_signed(dy).min(POINTER_MAX_Y);
+        self.emit_pointer(buttons | POINTER_ACTIVE);
+    }
+
+    /// Applies an absolute (`T`) or absolute-screen (`S`) pointing-device
+    /// packet, scaling its 10-bit coordinates onto `0..=POINTER_MAX_X` and
+    /// `0..=POINTER_MAX_Y` (`choice`, [U-4661]).
+    pub fn apply_absolute(&mut self, report: Absolute) {
+        let (x, y) = report.scale_to_display(POINTER_MAX_X, POINTER_MAX_Y);
+        let buttons = if report.button_1 { POINTER_BUTTON_1 } else { 0 }
+            | if report.button_2 { POINTER_BUTTON_2 } else { 0 };
+        let active = if report.pen_down { POINTER_ACTIVE } else { 0 };
+        self.buttons = buttons;
+        self.x = x;
+        self.y = y;
+        self.emit_pointer(buttons | active);
+    }
+
+    /// Applies any decoded serial pointing-device packet to Channel A.
+    pub fn apply_packet(&mut self, packet: Packet) {
+        match packet {
+            Packet::Motion(motion) => self.move_pointer(
+                i16::from(motion.x),
+                i16::from(motion.y),
+                motion.button_1,
+                motion.button_2,
+            ),
+            Packet::Absolute(abs) => self.apply_absolute(abs),
+        }
+    }
+
+    fn emit_pointer(&mut self, flags: u8) {
         let [x_high, x_low] = split(self.x);
         let [y_high, y_low] = split(self.y);
         let [pointer, ..] = &mut self.ports;
-        pointer.answer(
-            &[buttons | POINTER_ACTIVE | x_high, x_low, y_high, y_low],
-            0,
-        );
+        pointer.answer(&[flags | x_high, x_low, y_high, y_low], 0);
         pointer.interrupt = true;
     }
 

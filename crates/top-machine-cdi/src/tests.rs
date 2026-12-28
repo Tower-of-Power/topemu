@@ -707,6 +707,7 @@ fn only_a_return_that_asks_for_a_rerun_is_reported() {
 
 #[test]
 fn the_slave_reports_a_pointing_device_in_either_port() {
+    let byte = board::POLL_PERIOD;
     for port in [PointerPort::One, PointerPort::Two] {
         let mut board = settled(HZ50);
         board.move_pointer(port, 9, 9, [true, true]);
@@ -714,10 +715,15 @@ fn the_slave_reports_a_pointing_device_in_either_port() {
         board.connect_pointer(port, true);
         board.move_pointer(port, 5, -3, [true, false]);
         board.move_pointer(port, 4, 9, [true, false]);
-        script(&mut board, LINE, SECOND / 60, &[], &mut Seen::default());
+        // Byte 1 asserts RTS, byte 2 transfers ID 'M', bytes 3..5 transfer the 3-byte packet.
+        script(&mut board, LINE, 5 * byte, &[], &mut Seen::default());
+        assert_eq!(
+            board.pointer(port).link.detected_class(),
+            Some(DeviceClass::Relative)
+        );
         assert!(!board.slave.messages.interrupt());
-        let from = SECOND / 60 + LINE;
-        script(&mut board, SECOND / 60, from, &[], &mut Seen::default());
+        let from = 5 * byte + LINE;
+        script(&mut board, 5 * byte, from, &[], &mut Seen::default());
         assert_eq!(board.slave.messages.pointer(), (9, 6));
         assert_eq!(board.wires.ipl.level, 2);
         let ops = [read_byte(SLAVE + 1), iack(2)];
@@ -1247,5 +1253,25 @@ fn a_state_no_run_reaches_is_refused() {
     refused(|board| board.wires.release = Some(0));
     refused(|board| board.wires.dma_cycle = Some(board::DmaCycle::default()));
     refused(|board| board.pointers[0].dx = 1);
+    refused(|board| {
+        board.connect_pointer_class(PointerPort::One, Some(DeviceClass::Relative));
+        board.pointers[0].x = 1;
+    });
+    refused(|board| {
+        board.connect_pointer_class(PointerPort::One, Some(DeviceClass::Maneuvering));
+        board.pointers[0].dx = 128;
+    });
+    refused(|board| {
+        board.connect_pointer_class(PointerPort::One, Some(DeviceClass::Maneuvering));
+        board.pointers[0].link.set_pen_down(true);
+    });
+    refused(|board| {
+        board.connect_pointer_class(PointerPort::One, Some(DeviceClass::Absolute));
+        board.pointers[0].dx = 1;
+    });
+    refused(|board| {
+        board.connect_pointer_class(PointerPort::One, Some(DeviceClass::AbsoluteScreen));
+        board.pointers[0].link.set_rts(DeviceClass::Relative, true);
+    });
     refused(|board| board.wires.ipl.level = 8);
 }
