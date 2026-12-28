@@ -1236,6 +1236,9 @@ fn play_step_tracks_interrupt_acceptance_across_a_vector_cut() {
         };
         let accepted = stops[0].at.edge;
         assert_eq!(split, Time::md(accepted + 1));
+        assert!(stops.iter().all(|hit| {
+            !hit.pending && hit.activity.as_ref().is_some_and(|a| a.interrupt_accepted)
+        }));
         assert!(
             stops
                 .iter()
@@ -1251,6 +1254,12 @@ fn play_step_tracks_interrupt_acceptance_across_a_vector_cut() {
             Time::md(accepted + 2 * u64::from(top_time::SH2_TICKS) + 1)
         );
         assert_eq!(stops.len(), 2);
+        for hit in &stops {
+            assert_eq!(hit.at, Time::md(cut.edge - 1));
+            assert!(!hit.pending);
+            let vector = hit.activity.as_ref().unwrap().access.unwrap();
+            assert_eq!((vector.address, vector.pending), (71 * 4, false));
+        }
         assert!(stops.iter().all(|hit| hit.site
             == crate::StopSite::HandlerEntry {
                 master,
@@ -1263,12 +1272,67 @@ fn play_step_tracks_interrupt_acceptance_across_a_vector_cut() {
         run(&mut oracle, &mut Play, cut.edge);
         assert_eq!(hash(&mut sys), hash(&mut oracle));
         exec.resume.replace(&stops);
-        let RunOutcome::Stopped { cut: next, .. } = step(&mut sys, &mut exec, 5_000) else {
+        let RunOutcome::Stopped { cut: next, stops } = step(&mut sys, &mut exec, 5_000) else {
             panic!("missing first handler instruction")
         };
         assert!(next.edge > cut.edge);
+        assert!(stops.iter().all(|hit| {
+            hit.at == Time::md(next.edge - 1)
+                && !hit.pending
+                && matches!(hit.site, crate::StopSite::Probe(ProbeEvent::InsnEnd { .. }))
+        }));
         assert_eq!(sys.inspect_32x().sh[chip].regs.r[0], 1);
     }
+}
+
+#[test]
+fn play_vector_cut_preserves_entry_but_user_load_clears_acceptance_history() {
+    let mut live = sleeping_play_board();
+    run(&mut live, &mut Play, 4_200);
+    live.machine.sys.slot.link.map.irq.raise(map::Encoder::VRES);
+    // One issue opportunity and less than two ROM word times.
+    run(&mut live, &mut Play, 4_208);
+    let mut loaded = sleeping_play_board();
+    let mut tools = loaded.file_tools(0).unwrap();
+    loaded.load_file(&file_image(&live), &mut tools).unwrap();
+    for (sys, uninterrupted) in [(&mut live, true), (&mut loaded, false)] {
+        let mut exec = Inspect::trace(
+            Breaks {
+                master: 3,
+                end: true,
+                ..Breaks::default()
+            },
+            TableKind::Exact,
+        );
+        exec.stopping = true;
+        let RunOutcome::Stopped { cut, stops } = sys.run_stoppable(
+            &mut exec,
+            Time::md(5_000),
+            &mut sys.slot(),
+            &mut sys.slot(),
+            &mut (),
+            &mut (),
+        ) else {
+            panic!("missing handler after attaching in the vector read")
+        };
+        let vector = cut.edge - 1;
+        let accepted = vector - 2 * u64::from(top_time::SH2_TICKS);
+        assert!((4_200..4_208).contains(&accepted));
+        assert_eq!(stops.len(), 2);
+        for hit in stops {
+            assert_eq!(hit.at, Time::md(vector));
+            assert!(!hit.pending);
+            assert_eq!(
+                hit.site,
+                crate::StopSite::HandlerEntry {
+                    master: 3,
+                    pc: 0x40,
+                    accepted_at: uninterrupted.then_some(Time::md(accepted)),
+                }
+            );
+        }
+    }
+    assert_eq!(hash(&mut live), hash(&mut loaded));
 }
 
 #[test]

@@ -1181,9 +1181,23 @@ mod tests {
         );
     }
 
+    struct ShInstructions(u8);
+    impl top_bus::Observer for ShInstructions {
+        const ENABLED: bool = true;
+        type Reason = ();
+        fn event(&mut self, _: u8, _: &top_bus::Event) {}
+        fn apply(&mut self, _: u16, _: &top_bus::Apply) {}
+        fn probe(&mut self, event: &top_bus::ProbeEvent, _: bool) -> top_bus::Flow<()> {
+            if let top_bus::ProbeEvent::Insn { master, .. } = *event {
+                self.0 |= 1 << master;
+            }
+            top_bus::Flow::Continue
+        }
+    }
+
     #[test]
     fn rounded_wait_after_adapter_write_cannot_expose_new_map_to_lagging_shs() {
-        use crate::{Composition, Execution, Play, S32x, S32xFirmware, System, TableKind};
+        use crate::{Composition, Execution, Inspect, S32x, S32xFirmware, System, TableKind};
 
         fn reader<const N: usize>(address: u32) -> Box<[u8; N]> {
             let mut rom = Box::new([0; N]);
@@ -1199,6 +1213,8 @@ mod tests {
         for (addr, size, data) in [
             (0xa1_5100, Size::Word, 0x8003), // FM
             (0xa1_5101, Size::Byte, 2),      // ADEN, keep RES released
+            (0xa1_5101, Size::Byte, 1),      // RES, keep ADEN set
+            (0xa1_5103, Size::Byte, 1),      // Command IRQ
             (0xa1_5104, Size::Word, 2),      // Bank
             (0xa1_5107, Size::Byte, 1),      // RV through the FIFO
         ] {
@@ -1228,17 +1244,19 @@ mod tests {
                 },
                 expansion: NoExpansion,
             };
-            let mut play = Play;
-            let mut exec = Execution::for_test(&mut play, edge + 1, S32x::table(TableKind::Fast));
+            let mut trace = Inspect::trace(ShInstructions(0), TableKind::Fast);
+            let mut exec = Execution::for_test(&mut trace, edge + 1, S32x::table(TableKind::Fast));
             let (mut req, base) = physical_request(addr, MAIN, size, CycleKind::Write);
             req.data = data;
             let route = adapter.route(base, &req);
             // No Main offer yet. A wait in the closing tick would be
             // presented at 315, one tick before the strobe at 316.
             adapter.before_slot_write(route, edge, &mut exec);
+            assert_eq!(exec.exec.obs.0, (1 << 3) | (1 << 4), "{addr:x}");
             adapter.apply((), route, &req, edge);
             assert_eq!(adapter.window_end(), edge + 1);
             adapter.md_wait(edge / clock * clock, &mut exec);
+            assert_eq!(m.slot.island.next_main_service(), 0, "{addr:x}");
             for chip in 0..2 {
                 assert!(m.slot.island.play_clock(chip) >= edge, "{addr:x}");
             }
@@ -1248,7 +1266,9 @@ mod tests {
             assert_eq!(view.sh[1].regs.r[2], 0, "{addr:x}");
             let map = &system.machine.sys.slot.link.map;
             assert_eq!(map.irq.fm, addr == 0xa1_5100);
-            assert_eq!(map.aden, addr != 0xa1_5101);
+            assert_eq!(map.aden, (addr, data) != (0xa1_5101, 2));
+            assert_eq!(map.released, (addr, data) != (0xa1_5101, 1));
+            assert_eq!(map.irq.command(), u8::from(addr == 0xa1_5103));
             assert_eq!(map.bank, if addr == 0xa1_5104 { 2 } else { 0 });
             assert_eq!(map.rv, addr == 0xa1_5107);
         }

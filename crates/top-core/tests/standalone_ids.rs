@@ -296,6 +296,7 @@ fn x32_tables_files_and_probes() {
             INSTANCE,
         )
         .unwrap();
+        assert_eq!(system.behaviour_epoch(), 57);
         let trace = run(&mut system, kind, 0b1_1001);
         let mut tools = system.file_tools(0).unwrap();
         let mut file = vec![0; tools.size_bound()];
@@ -629,7 +630,7 @@ fn x32cd_file_epoch_and_chunk_layouts() {
     let files = [S32xCdProfile::Exact, S32xCdProfile::Play]
         .map(|profile| x32cd_file(&x32cd_fixture(true, profile, false)));
     for file in &files {
-        assert_eq!(image_epoch(file).unwrap(), 0x3243_440c);
+        assert_eq!(image_epoch(file).unwrap(), 0x3243_440d);
     }
     let rows = chunk_rows(&files[0]);
     assert_eq!(

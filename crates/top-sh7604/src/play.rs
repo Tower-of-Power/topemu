@@ -33,6 +33,8 @@ pub trait PlayPort {
     const DATA: bool = false;
     fn instruction(&mut self, pc: u32, at: u64);
     fn retired(&mut self, at: u64);
+    /// Keep debugger history across turns, even without an observer.
+    fn retain_interrupt(&mut self, _accepted: Option<u64>) {}
     /// An asynchronous entry started at this tick.
     fn accepted(&mut self, _at: u64) {}
     /// The vector read committed at this tick, before any handler issue.
@@ -324,6 +326,7 @@ impl Sh7604 {
         // would misclassify a trap with a masked IRQ or an on-chip IRQ.
         s.asynchronous_entry = level != 0;
         if s.asynchronous_entry {
+            port.retain_interrupt(Some(s.now));
             if P::OBSERVED {
                 port.accepted(s.now);
             }
@@ -348,6 +351,7 @@ impl Sh7604 {
         if !released {
             *hint = FetchLine::NONE;
             if !p.held {
+                port.retain_interrupt(None);
                 self.reset(false);
                 self.s.peripherals.dma = crate::dma::Dma::POWER;
                 *p = PlayState {
@@ -683,14 +687,15 @@ impl Sh7604 {
             }
             Phase::Issue => {
                 s.regs.pc = value;
-                if P::OBSERVED {
-                    if s.asynchronous_entry {
+                if s.asynchronous_entry {
+                    if P::OBSERVED {
                         port.handler_entry(value, s.now);
-                    } else {
-                        port.retired(s.now);
                     }
+                    port.retain_interrupt(None);
+                    s.asynchronous_entry = false;
+                } else if P::OBSERVED {
+                    port.retired(s.now);
                 }
-                s.asynchronous_entry = false;
                 if p.service != 0 {
                     self.play_service(p, port);
                 }

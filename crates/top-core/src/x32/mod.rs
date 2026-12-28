@@ -1112,7 +1112,7 @@ pub struct S32xConfig {
 
 impl S32xConfig {
     const fn cooperative_epoch(&self) -> u32 {
-        if self.pro.is_some() { 56 } else { 55 }
+        if self.pro.is_some() { 58 } else { 57 }
     }
 }
 
