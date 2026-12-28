@@ -1,0 +1,193 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Passive Neo Geo cartridge and CD tools. Each call decodes one owned snapshot.
+
+use std::ops::Range;
+
+use serde_json::{Value, json};
+use top_host_api::{
+    DebugError, LSPC_FIX_COLUMNS, LSPC_FIX_ROWS, LSPC_LINE_LIMIT, LSPC_SPRITES, LspcFixBanking,
+    LspcFixSource, LspcSpriteStore, LspcView,
+};
+use top_probe::lspc;
+
+use crate::{
+    Result, Server, ToolError,
+    args::Args,
+    inspect::{lspc_json, view_counters},
+    server::Output,
+};
+
+fn snapshot(server: &mut Server) -> Result<LspcView> {
+    server.session()?.probe(|probe| {
+        probe
+            .lspc()
+            .ok_or_else(|| ToolError::from(DebugError::Unsupported))
+    })
+}
+
+fn index(args: &Args, name: &str, default: usize, bounds: &Range<usize>) -> Result<usize> {
+    let Some(value) = args.int(name) else {
+        return Ok(default);
+    };
+    usize::try_from(value)
+        .ok()
+        .filter(|n| bounds.contains(n))
+        .ok_or_else(|| {
+            ToolError(format!(
+                "`{name}` must be from {} to {}.",
+                bounds.start,
+                bounds.end - 1
+            ))
+        })
+}
+
+/// Clip only omitted dimensions at the edge. An explicit range must fit.
+fn page(
+    args: &Args,
+    origin: &str,
+    size: &str,
+    bounds: &Range<usize>,
+    default: usize,
+    limit: usize,
+) -> Result<Range<usize>> {
+    let start = index(args, origin, bounds.start, bounds)?;
+    let max = limit.min(bounds.end - start);
+    let count = index(args, size, default.min(max), &(1..max + 1))?;
+    Ok(start..start + count)
+}
+
+fn fix_source(source: LspcFixSource) -> &'static str {
+    match source {
+        LspcFixSource::Cartridge => "s",
+        LspcFixSource::Board => "sfix",
+        LspcFixSource::Cd => "cd",
+    }
+}
+
+fn fix_banking(banking: LspcFixBanking) -> &'static str {
+    match banking {
+        LspcFixBanking::None => "none",
+        LspcFixBanking::PerLine => "per_line",
+        LspcFixBanking::PerTile => "per_tile",
+    }
+}
+
+pub(crate) fn inspect(server: &mut Server, args: &Args) -> Result<Output> {
+    let view = snapshot(server)?;
+    let lines = lspc::visible_lines(view.mode_read);
+    let line = index(args, "line", 0, &(0..lines.len()))?;
+    let strips = lspc::strips(&view.vram);
+    let logical_y = lines.start + line;
+    let (kept, dropped) = lspc::line_strips(&strips, logical_y);
+    let sprite_store = match view.sprite_store {
+        LspcSpriteStore::Cartridge => "c",
+        LspcSpriteStore::Cd => "cd",
+    };
+    Ok(json!({
+        "counters": lspc_json(view_counters(&view)),
+        "hsync": view.hsync, "vsync": view.vsync,
+        "video_enabled": view.video_enabled, "sprites_disabled": view.sprites_disabled,
+        "fix_disabled": view.fix_disabled, "shadow": view.shadow,
+        "palette_bank": u8::from(view.palette_bank),
+        "sprite_store": sprite_store, "sprite_tiles": view.sprite_tiles,
+        "fix_source": fix_source(view.fix_source), "fix_banking": fix_banking(view.fix_banking),
+        "fix_tiles": view.fix_tiles,
+        "line_limit": LSPC_LINE_LIMIT, "line_counts": lspc::line_counts(&strips, view.mode_read),
+        "line": line, "logical_y": logical_y, "kept": kept, "dropped": dropped,
+    })
+    .into())
+}
+
+fn sprite(view: &LspcView, strip: &lspc::Strip) -> Value {
+    let rows: Vec<_> = (0..lspc::SPRITE_ROWS)
+        .map(|row| {
+            let tile = lspc::sprite_row(
+                &view.vram,
+                strip.index,
+                row,
+                view.animation,
+                view.substitution_disabled,
+            );
+            json!({
+                "row": row, "scb1": tile.scb1, "programmed": tile.programmed, "fetched": tile.fetched,
+                "palette": tile.palette, "horizontal_flip": tile.horizontal_flip(),
+                "vertical_flip": tile.vertical_flip(), "eight_frame": tile.eight_frame(),
+                "four_frame": tile.four_frame(),
+            })
+        })
+        .collect();
+    json!({
+        "index": strip.index, "scb2": strip.scb2, "scb3": strip.scb3, "scb4": strip.scb4,
+        "sticky": strip.sticky, "chain_from": strip.chain_from,
+        "x": strip.x, "y": strip.y, "height": strip.height, "width": strip.width,
+        "h_shrink": strip.h_shrink, "v_shrink": strip.v_shrink, "rows": rows,
+    })
+}
+
+pub(crate) fn sprites(server: &mut Server, args: &Args) -> Result<Output> {
+    let range = page(args, "start", "count", &(1..LSPC_SPRITES + 1), 1, 8)?;
+    let view = snapshot(server)?;
+    // A sticky strip can inherit from a head outside this page.
+    let strips = lspc::strips(&view.vram);
+    let page: Vec<_> = strips[range.start - 1..range.end - 1]
+        .iter()
+        .map(|strip| sprite(&view, strip))
+        .collect();
+    Ok(json!({
+        "start": range.start, "count": range.len(), "total": LSPC_SPRITES,
+        "animation": view.animation, "substitution_disabled": view.substitution_disabled,
+        "strips": page,
+    })
+    .into())
+}
+
+pub(crate) fn fix(server: &mut Server, args: &Args) -> Result<Output> {
+    let columns = page(
+        args,
+        "column",
+        "width",
+        &(0..LSPC_FIX_COLUMNS),
+        8,
+        LSPC_FIX_COLUMNS,
+    )?;
+    let rows = page(args, "row", "height", &(0..LSPC_FIX_ROWS), 4, LSPC_FIX_ROWS)?;
+    let view = snapshot(server)?;
+    let mut cells = Vec::with_capacity(columns.len() * rows.len());
+    for row in rows.clone() {
+        for column in columns.clone() {
+            let cell = lspc::fix_cell(&view.vram, &view.fix_banks, column, row);
+            cells.push(json!({
+                "column": cell.column, "row": cell.row, "word": cell.word,
+                "tile": cell.tile, "palette": cell.palette, "bank": cell.bank,
+            }));
+        }
+    }
+    Ok(json!({
+        "column": columns.start, "row": rows.start, "width": columns.len(), "height": rows.len(),
+        "fix_source": fix_source(view.fix_source), "fix_banking": fix_banking(view.fix_banking),
+        "cells": cells,
+    })
+    .into())
+}
+
+pub(crate) fn palette(server: &mut Server, args: &Args) -> Result<Output> {
+    let range = page(args, "start", "count", &(0..lspc::PALETTE_WORDS), 16, 256)?;
+    let view = snapshot(server)?;
+    let bank = index(args, "bank", usize::from(view.palette_bank), &(0..2))?;
+    let entries: Vec<_> = range
+        .clone()
+        .map(|i| {
+            let word = lspc::palette_word(&view.palette, bank != 0, i);
+            json!({
+                "index": i, "palette": i / 16, "pen": i % 16, "word": word,
+                "dark": lspc::dark(word), "rgb5": lspc::rgb5(word),
+                "rgb": lspc::present(word, view.shadow),
+            })
+        })
+        .collect();
+    Ok(json!({
+        "bank": bank, "shadow": view.shadow, "start": range.start,
+        "count": range.len(), "total": lspc::PALETTE_WORDS, "entries": entries,
+    })
+    .into())
+}

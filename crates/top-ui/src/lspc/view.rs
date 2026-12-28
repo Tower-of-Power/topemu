@@ -8,7 +8,7 @@
     clippy::cast_sign_loss,
     clippy::cast_possible_wrap
 )]
-use super::decode::{self, FixCell};
+use super::decode;
 use crate::design;
 use egui::{
     Color32, ColorImage, ImageData, Response, ScrollArea, Sense, TextureHandle, TextureOptions, Ui,
@@ -18,6 +18,7 @@ use std::sync::Arc;
 use top_host_api::{
     LSPC_FIX_COLUMNS, LSPC_FIX_ROWS, LspcFixBanking, LspcFixSource, LspcSpriteStore, LspcView,
 };
+use top_probe::lspc::{self, FixCell};
 
 /// Which page is showing.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -150,8 +151,8 @@ impl Viewer {
     fn sprites(&mut self, ui: &mut Ui, view: &LspcView) -> Option<Save> {
         ui.label("381 sprite control blocks");
         ui.weak("Sticky strips inherit Y and height. A line past 96 drops the later sprites.");
-        let rows = decode::strips(&view.vram);
-        let counts = decode::line_counts(&rows, view.mode_read);
+        let rows = lspc::strips(&view.vram);
+        let counts = lspc::line_counts(&rows, view.mode_read);
         let line = usize::from(self.line).min(counts.len() - 1);
         self.line = u16::try_from(line).unwrap_or(0);
         let summary = decode::describe_line(self.line, counts[line]);
@@ -175,7 +176,7 @@ impl Viewer {
         ));
         if let Some(strip) = rows.iter().find(|strip| strip.index == self.sprite) {
             ui.label(decode::describe_strip(strip));
-            let row = decode::sprite_row(
+            let row = lspc::sprite_row(
                 &view.vram,
                 strip.index,
                 0,
@@ -221,7 +222,7 @@ impl Viewer {
         ui.label("Fix map");
         ui.label(fix_source(view));
         ui.label(fix_banking(view.fix_banking));
-        let lines = decode::visible_lines(view.mode_read);
+        let lines = lspc::visible_lines(view.mode_read);
         ui.weak(format!(
             "40 by 32 cells. Rows {}–{} are the visible aperture. Colour is the bank.",
             lines.start / 8,
@@ -303,7 +304,7 @@ impl Viewer {
             ui.vertical(|ui| {
                 let index = usize::from(picked_palette) * 16 + usize::from(picked_pen);
                 for bank in [false, true] {
-                    let word = decode::palette_word(&view.palette, bank, index);
+                    let word = lspc::palette_word(&view.palette, bank, index);
                     ui.label(decode::describe_pen(
                         bank,
                         picked_palette,
@@ -422,7 +423,7 @@ impl Viewer {
     }
 
     fn cell(&self, view: &LspcView) -> FixCell {
-        decode::fix_cell(
+        lspc::fix_cell(
             &view.vram,
             &view.fix_banks,
             usize::from(self.fix_column),
@@ -526,7 +527,7 @@ fn fix_image(view: &LspcView, column: u8, row: u8) -> ColorImage {
     );
     for cell_row in 0..LSPC_FIX_ROWS {
         for cell_column in 0..LSPC_FIX_COLUMNS {
-            let cell = decode::fix_cell(&view.vram, &view.fix_banks, cell_column, cell_row);
+            let cell = lspc::fix_cell(&view.vram, &view.fix_banks, cell_column, cell_row);
             let color = bank_color(cell.bank, cell.palette);
             fill_cell(&mut image, cell_column * 8, cell_row * 8, 8, color);
             if cell_column == usize::from(column) && cell_row == usize::from(row) {
@@ -560,8 +561,8 @@ fn palette_image(palette: &[u8], bank: bool, shadow: bool) -> ColorImage {
     let mut image = ColorImage::filled([side, side], Color32::from_rgb(16, 16, 20));
     for palette_index in 0..16 {
         for pen in 0..16 {
-            let word = decode::palette_word(palette, bank, palette_index * 16 + pen);
-            let [red, green, blue] = decode::present(word, shadow);
+            let word = lspc::palette_word(palette, bank, palette_index * 16 + pen);
+            let [red, green, blue] = lspc::present(word, shadow);
             let x = pen * PALETTE_CELL;
             let y = palette_index * PALETTE_CELL;
             fill_cell(
@@ -571,7 +572,7 @@ fn palette_image(palette: &[u8], bank: bool, shadow: bool) -> ColorImage {
                 PALETTE_CELL,
                 Color32::from_rgb(red, green, blue),
             );
-            if decode::dark(word) {
+            if lspc::dark(word) {
                 image.pixels[y * side + x] = Color32::WHITE;
             }
         }
