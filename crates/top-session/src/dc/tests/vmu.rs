@@ -239,3 +239,135 @@ fn speculative_fields_and_restores_do_not_leak_pictures_or_sound() {
     run(&mut session);
     assert_eq!(drain(&mut session), expected);
 }
+
+/// Program one flash byte and write VMU block 1 through all four Maple
+/// phases. Copy the DMA table from the ROM so the literal pool stays small.
+fn write_batteries() -> Box<[u8]> {
+    let mut table = vec![0, 0x0C00_2200, 0x0000_0101]; // DeviceRequest wakes the unit.
+    for phase in 0..4 {
+        table.extend([
+            34,
+            0x0C00_2000 + 32 * phase,
+            0x2200_010C,
+            0x0200_0000,
+            0x0100_0000 | phase << 8,
+        ]);
+        table.extend([0x5A5A_5A5A; 32]);
+    }
+    table.extend([
+        0x8000_0002,
+        0x0C00_2100,
+        0x0200_010D,
+        0x0200_0000,
+        0x0100_0400,
+    ]);
+    let stores = [
+        (0xA020_0555, 0xAA),
+        (0xA020_02AA, 0x55),
+        (0xA020_0555, 0xA0),
+        (0xA020_0100, 0x55),
+        (0xAC00_0100, 0xA000_1000),
+        (0xA05F_6C8C, 0x6155_007F),
+        (0xA05F_6C04, 0x0C00_0100),
+        (0xA05F_6C14, 1),
+        (0xA05F_6C18, 1),
+    ];
+    let mut rom = program_with_access(&stores, &[], |code, address, _| match address {
+        0xA020_0000..=0xA021_FFFF => code.push(0x2100), // MOV.B R0,@R1
+        0xAC00_0100 => {
+            // MOV R1,R2; MOV R0,R1; MOV #n,R3; EXTU.B R3,R3
+            code.extend([
+                0x6213,
+                0x6103,
+                0xE300 | u16::try_from(table.len()).unwrap(),
+                0x633C,
+            ]);
+            // Copy one word, advance the destination, repeat until R3 is zero.
+            code.extend([0x6016, 0x2202, 0x7204, 0x4310, 0x8BFA]);
+        }
+        _ => code.push(0x2102),
+    });
+    for (bytes, word) in rom[0x1000..].chunks_exact_mut(4).zip(table) {
+        bytes.copy_from_slice(&u32::to_le_bytes(word));
+    }
+    rom
+}
+
+#[test]
+fn only_retained_flash_and_maple_writes_reach_the_store() {
+    use crate::save_set::{DetachReason, SaveKey};
+    let mut session = DcSession::boot_saved(
+        setup(ConsoleProfile::default(), write_batteries()),
+        NonZeroU64::MIN,
+        &Serial,
+        None,
+        &[unit(A1, 1), unit(A2, 2)],
+        |_| None,
+        None,
+    )
+    .unwrap();
+    let before = session.save_bytes(StateContext::SameInstance).unwrap();
+    assert_eq!(session.saves().waiting().count(), 0);
+    let mut out = FrameOutputs {
+        video: VideoOut::None,
+        audio: &mut Heard(0, 0),
+        effects: &mut NoEffects,
+    };
+    let ctl = RunControl {
+        phase: ExecutionPhase::Speculative,
+        ..RETAIN
+    };
+    assert_eq!(session.run_frame(ctl, &mut out), RunOutcome::FrameDone);
+    assert_eq!(session.saves().waiting().count(), 0);
+    session
+        .load_bytes(StateContext::SameInstance, &before)
+        .unwrap();
+    run(&mut session);
+    assert_eq!(session.saves().image(FLASH).unwrap()[0x100], 0x55);
+    assert_eq!(&session.vmu_flash(A1).unwrap()[512..1024], &[0x5A; 512]);
+    assert_eq!(session.saves().waiting().count(), 2);
+    session.reset(ResetKind::PowerOn).unwrap();
+    assert_eq!(session.flash()[0x100], 0x55);
+    assert_eq!(&session.vmu_flash(A1).unwrap()[512..1024], &[0x5A; 512]);
+    session.load_bytes(StateContext::File, &before).unwrap();
+    let saves = session.saves();
+    assert_eq!(saves.detached(FLASH), Some(DetachReason::Loaded));
+    assert_eq!(saves.detached(memory_unit(A1)), Some(DetachReason::Loaded));
+    assert_eq!(saves.detached(memory_unit(A2)), None);
+    assert_eq!(saves.offer(FLASH).unwrap().image[0x100], 0x55);
+    let offer = saves.offer(memory_unit(A1)).unwrap();
+    assert_eq!(offer.key, SaveKey::Unit([1; 32]));
+    assert_eq!(&offer.image[512..1024], &[0x5A; 512]);
+}
+
+#[test]
+fn a_date_write_dirties_only_its_battery_and_ticking_dirties_neither() {
+    use crate::save_set::SaveKey;
+    let rom = program(&[
+        (0xA071_0008, 1),
+        (0xA071_0004, 0x5678),
+        (0xA071_0000, 0x6234),
+    ]);
+    let mut session = DcSession::boot_saved(
+        setup(ConsoleProfile::default(), rom),
+        NonZeroU64::MIN,
+        &Serial,
+        None,
+        &[unit(A1, 1)],
+        |_| None,
+        Some(100),
+    )
+    .unwrap();
+    run(&mut session);
+    let waiting: Vec<_> = session.saves().waiting().map(|w| w.key).collect();
+    assert_eq!(waiting, [SaveKey::Place(FLASH)]);
+    session.follow_clocks(123);
+    let (battery, stamp) = session.clock_for_save(FLASH, 130).unwrap();
+    assert_eq!(battery.seconds, 0x6234_5678);
+    assert_eq!(stamp, 123);
+    let revision = session.saves().revision(FLASH);
+    run(&mut session);
+    assert_eq!(session.saves().revision(FLASH), revision);
+    assert_eq!(session.saves().waiting().count(), 1);
+    assert_eq!(session.clock_for_save(memory_unit(A1), 130).unwrap().1, 100);
+}

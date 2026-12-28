@@ -12,6 +12,8 @@
 //!    none matches (`choice`).
 //! 3. Render tiles execute on the shared render worker pool (ADR-0068 §7.1).
 
+mod storage;
+
 use std::{
     fmt, io,
     num::NonZeroU64,
@@ -191,12 +193,7 @@ impl DcStart {
     /// Refuses too many discs, a boot ROM of another size, or an invalid
     /// initial disc index.
     pub fn open(&self) -> io::Result<DcSession> {
-        let discs = if self.discs.is_empty() {
-            DiscSet::default()
-        } else {
-            DiscSet::new(self.discs.clone().into())
-                .ok_or_else(|| io::Error::other("A game has at most 255 discs."))?
-        };
+        let discs = self.disc_set()?;
         let mut session = DcSession::boot_console(
             self.profile,
             self.firmware.bytes.to_vec().into(),
@@ -206,6 +203,20 @@ impl DcStart {
             render_pool(),
         )
         .map_err(|error| io::Error::other(format!("Dreamcast: {error}")))?;
+        self.select_disc(&mut session)?;
+        Ok(session)
+    }
+
+    pub(crate) fn disc_set(&self) -> io::Result<DiscSet> {
+        if self.discs.is_empty() {
+            Ok(DiscSet::default())
+        } else {
+            DiscSet::new(self.discs.clone().into())
+                .ok_or_else(|| io::Error::other("A game has at most 255 discs."))
+        }
+    }
+
+    pub(crate) fn select_disc(&self, session: &mut DcSession) -> io::Result<()> {
         if self.initial > 0 {
             use top_host_api::MediaControl as _;
             u32::try_from(self.initial)
@@ -217,7 +228,7 @@ impl DcStart {
                 })
                 .map_err(|error| io::Error::other(format!("Dreamcast lid: {error:?}")))?;
         }
-        Ok(session)
+        Ok(())
     }
 
     /// # Errors

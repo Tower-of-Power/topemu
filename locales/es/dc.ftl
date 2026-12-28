@@ -31,3 +31,8 @@ option-dc-cable-composite = Compuesto
 option-dc-cable-rgb = RGB
 # Context: Dreamcast video cable choice: VGA 480p video. Room: ~28 characters.
 option-dc-cable-vga = VGA
+# Context: Saves tab. Console settings shared across games in the same region and video standard. Room: ~30 characters.
+console-memory-dc-flash = Flash de la consola
+# Context: Dreamcast switch for the default VMU in the first socket of controller A. Room: ~30 characters.
+option-dc-vmu-a1 = Unidad de memoria en A1
+    .help = Todos los juegos comparten una unidad de memoria en la primera ranura del mando A. Desactívala para cargar estados guardados con la ranura vacía. Reinicia el juego para aplicar los cambios.

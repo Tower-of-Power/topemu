@@ -87,6 +87,26 @@ impl Default for Clock {
 }
 
 impl Clock {
+    /// Battery-backed part after a power loss. A write permission cannot
+    /// survive, and the count of guest writes belongs to the new run.
+    #[must_use]
+    pub const fn from_battery(seconds: u32, fraction: u32) -> Option<Self> {
+        if fraction >= CRYSTAL_HZ {
+            return None;
+        }
+        Some(Self {
+            seconds,
+            fraction,
+            ..Self::blank()
+        })
+    }
+
+    /// Crystal cycles into the current second.
+    #[must_use]
+    pub const fn fraction(&self) -> u32 {
+        self.fraction
+    }
+
     /// Seconds since 1950-01-01 00:00:00.
     #[must_use]
     pub const fn seconds(&self) -> u32 {
