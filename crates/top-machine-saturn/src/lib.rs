@@ -19,14 +19,13 @@
 //!
 //! # Behaviour and quirks
 //!
-//! The headers of [`processor`], [`machine`], [`sound`] and [`video`] have the rules.
+//! The headers of [`processor`], [`machine`], [`sound`], [`video`] and [`audio`] have the rules.
 //! Both digital pads drive the SMPC pins from power-on. Changing a switch
 //! changes the selected pins without waiting for software to write the port
 //! again (see `top-smpc` rule 9 and `top_saturn::controller::ControlPad`).
 //!
 //! # Not here yet
 //!
-//! - Sound output.
 //! - Answers to CD block commands, discs and cartridges.
 //! - The drawing time of a VDP1 command. A table takes the time to read it.
 //! - The board level that tells the master from the slave in a bus register of
@@ -62,8 +61,10 @@ pub use top_saturn::profile::{BOOT_ROMS, BootRom, FirmwareError, FirmwareGroup, 
 pub use top_smpc::Area;
 pub use top_smpc::rtc::{Battery, Start};
 
-/// Epoch 10 tightens SCSP savestate validation and adds explicit warm and cold reset.
-pub const BEHAVIOUR_EPOCH: u16 = 10;
+/// Epoch 11 keeps SCSP output history for deterministic 48 kHz stereo.
+pub const BEHAVIOUR_EPOCH: u16 = 11;
+
+mod audio;
 
 mod devices;
 pub mod inspect;

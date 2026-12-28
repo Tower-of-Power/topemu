@@ -8,9 +8,9 @@ use top_core::saturn::SaturnExt;
 use top_host_api::{
     AvInfo, CoreInfo, CoreSession, DevicePath, EventError, ExecutionReport, FrameOutputs,
     HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl, MemoryDescriptor,
-    MemoryMap, OptionCategory, OptionDef, OptionSet, PortSet, Probe, Ratio, ResetKind, RunControl,
-    RunOutcome, SessionCaps, StateContext, StateError, StateSink, StateSource, StateToken,
-    VideoOut, controls::admit_path,
+    MemoryMap, OptionCategory, OptionDef, OptionSet, PcmBatch, PortSet, Probe, Ratio, ResetKind,
+    RunControl, RunOutcome, SessionCaps, StateContext, StateError, StateSink, StateSource,
+    StateToken, VideoOut, controls::admit_path,
 };
 use top_time::SaturnStandard;
 
@@ -119,7 +119,17 @@ impl CoreSession for SaturnSession {
     ) -> RunOutcome {
         out.video = VideoOut::None;
         match self.advance(self.next_field, ctl.phase, ctl.video) {
-            Ok(frame) => {
+            Ok((frame, pcm)) => {
+                if ctl.audio && !pcm.frames.is_empty() {
+                    out.audio.push(PcmBatch {
+                        first: pcm.first,
+                        rate: Ratio {
+                            numerator: u64::from(pcm.rate),
+                            denominator: NonZeroU64::MIN,
+                        },
+                        frames: pcm.frames,
+                    });
+                }
                 out.video = frame.map_or(VideoOut::None, VideoOut::Software);
                 RunOutcome::FrameDone
             }
