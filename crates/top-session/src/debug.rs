@@ -2146,6 +2146,11 @@ fn physical_storage(system: &System<Md>, space: AddressSpace) -> Result<&[u8], D
 }
 
 impl top_host_api::MdProbeExt for DebugSession {
+    fn md_sound_ram(&self) -> Result<(Time, &[u8]), DebugError> {
+        self.admit_debug()?;
+        Ok((self.cut(), self.physical_storage(Z80_RAM)?))
+    }
+
     fn md_raster_line(&self) -> Option<u16> {
         // The Power Base Converter raster is a different machine's.
         let [_, line] = Probe::vdp(self).filter(|_| !self.is_pbc())?.raster;

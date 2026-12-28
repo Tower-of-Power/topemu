@@ -219,6 +219,12 @@ impl super::XIsland {
 impl<const LINK: bool, const GRID: bool, const PEER: bool>
     System<super::S32xProfile<LINK, GRID, PEER>>
 {
+    /// Physical Z80 storage at the current cut, independent of the bus grant.
+    #[must_use]
+    pub fn sound_ram(&self) -> &[u8] {
+        self.machine().md.sound_ram()
+    }
+
     #[must_use]
     pub fn inspect_32x(&self) -> S32xDebugView {
         let m = self.machine();

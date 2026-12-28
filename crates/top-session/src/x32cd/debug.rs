@@ -154,6 +154,11 @@ impl MdProbeExt for NativeSession<S32xCd> {
         self.staging.debugger.as_ref().unwrap().sh2_trace()
     }
 
+    fn md_sound_ram(&self) -> Result<(Time, &[u8]), DebugError> {
+        self.admit_x32cd_inspection()?;
+        Ok((self.cut(), self.system.sound_ram()))
+    }
+
     fn md_raster_line(&self) -> Option<u16> {
         None
     }
@@ -165,10 +170,12 @@ impl MdProbeExt for NativeSession<S32xCd> {
 
 impl Probe for NativeSession<S32xCd> {
     fn md_ext(&self) -> Option<&dyn MdProbeExt> {
+        self.admit_x32cd_inspection().ok()?;
         Some(self)
     }
 
     fn md_ext_mut(&mut self) -> Option<&mut dyn MdProbeExt> {
+        self.admit_x32cd_inspection().ok()?;
         Some(self)
     }
 

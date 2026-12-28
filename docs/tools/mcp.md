@@ -240,6 +240,7 @@ session.close      {"session":"ref"}
 | Symbols | `symbols.load` |
 | Processors | `cpu.list`, `cpu.registers`, `cpu.write_registers`, `cpu.read_memory`, `cpu.write_memory`, `cpu.disassemble` |
 | Memory | `mem.spaces`, `mem.read`, `mem.write`, `memory.list`, `memory.read`, `memory.write`, `memory.track_writers`, `memory.last_writer` |
+| Mega Drive family | `md.dump_z80_driver` |
 | Neo Geo debugger logs | `debug.events`, `debug.faults`, `debug.profile`, `debug.call_history` |
 | Neo Geo AES/MVS | `neogeo.banks`, `neogeo.system`, `neogeo.driver_fingerprint` |
 | Hosted libretro | `libretro.cores` |
@@ -747,6 +748,29 @@ cartridge shares the buses, both names read the same V_A bytes and report the
 same size. `Cart RAM` and `PVC RAM` expose the cartridge's battery and protection
 RAM. Cartridge views follow the active MVS slot. Absent stores have size zero.
 Use byte offsets from zero through `size - 1` for nonempty views.
+
+### Mega Drive sound driver
+
+`md.dump_z80_driver` reads the physical 8 KiB Sound RAM on Mega Drive, Mega CD,
+32X and 32X CD sessions that offer a debugger. The machine stays stopped.
+The tool works while either processor owns the bus and while the Z80 is in
+reset. It reads no ports and leaves BUSREQ and reset untouched. Integrity
+mode, Power Base Converter and systems without this capability refuse the call.
+
+For example, `{"offset":"0x100","length":64,"entry_points":["$100","$120"]}`
+selects bytes $0100 through $013F. The default starts at zero and extends
+to the end of RAM. A range must be nonempty and fit below $2000. The Z80
+mirror at $2000 is not a second copy. An explicit local `path` writes the
+selected raw bytes to that file, replacing its contents.
+
+The reply gives the accepted `cut` (domain and edge), `valid_range` (start
+and end_exclusive), and `sha256` of the selected bytes. Each of the sorted
+`entry_points` starts a linear listing ending at the next entry or the end
+of the range. Supply distinct physical offsets inside the selection or omit
+the array to start at `offset`. The `rows` give pc, hex and instruction.
+The `gaps` give offset, length, hex and reason for bytes before the first
+entry or an incomplete instruction at a boundary. This listing makes no
+claim about which bytes executed.
 
 ### Scoped symbol maps
 

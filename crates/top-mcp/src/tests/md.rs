@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: MPL-2.0
+use std::{cell::RefCell, fs};
+
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use top_core::{Board, Md};
+use top_host_api::{DebugError, MdProbeExt};
+use top_session::NativeSession;
+
+use super::{call, machine::TestMachine, native::Scratch};
+use crate::{LoadRequest, Machine, Opener, Result, Server};
+
+#[path = "../../../top-core/tests/support/mod.rs"]
+mod fixture;
+
+const TOOL: &str = "md.dump_z80_driver";
+const DRIVER: &[u8] = &[
+    0x18, 0xfe, // JR to self
+    0xdd, 0xfd, 0xfd, 0xcb, 0xfe, 0x46, // BIT 0,(IY-2)
+    0xfd, 0xdd, 0x36, 5, 0xab, // LD (IX+5),$AB
+    0xdd, 0xcb, 1, // incomplete indexed bit operation
+];
+
+struct DriverOpener;
+
+impl Opener for DriverOpener {
+    fn open(&mut self, request: &LoadRequest) -> Result<Box<dyn Machine>> {
+        let mut rom = fixture::header();
+        fixture::sound_boot(&mut rom, DRIVER);
+        // Wait more than a field (MOVE.W #$5000,D0 / DBRA D0,*). Then take
+        // the bus again, replace the loop with HALT and retain ownership.
+        fixture::emit(&mut rom, &[0x303c, 0x5000, 0x51c8, 0xfffe]);
+        fixture::write(&mut rom, 0xa1_1100, 0x100, true);
+        fixture::emit(&mut rom, &[0x0839, 0, 0x00a1, 0x1100, 0x66f6]);
+        fixture::write(&mut rom, 0xa0_0000, 0x76, false);
+        fixture::emit(&mut rom, &[0x60fe]);
+        let mut session = NativeSession::new(fixture::machine(Board::EARLY_NTSC, &rom, 1));
+        if request.path == std::path::Path::new("integrity") {
+            session.set_integrity_mode(true)?;
+            assert_eq!(session.md_sound_ram(), Err(DebugError::Refused));
+        }
+        Ok(Box::new(TestMachine {
+            system: "Mega Drive",
+            core: RefCell::new(session),
+            cut_of: NativeSession::<Md>::cut,
+            digests_of: NativeSession::<Md>::digests,
+        }))
+    }
+}
+
+fn open(path: &str) -> Server {
+    let mut server = Server::new(Box::new(DriverOpener));
+    call(&mut server, "session.load_rom", json!({"path": path})).unwrap();
+    server
+}
+
+fn passive_dump(server: &mut Server, args: Value) -> Value {
+    let machine = &mut server.session().unwrap().machine;
+    let cut = machine.cut();
+    let before = machine.save_state().unwrap();
+    let result = call(server, TOOL, args).unwrap();
+    let machine = &mut server.session().unwrap().machine;
+    assert_eq!(machine.cut(), cut);
+    assert_eq!(result["cut"], json!({"domain":"Md", "edge":cut.edge}));
+    let after = machine.save_state().unwrap();
+    assert_eq!(after.len(), before.len());
+    // Report the first changed offset without printing the state in CI.
+    let changed = before.iter().zip(&after).position(|(a, b)| a != b);
+    assert_eq!(changed, None);
+    result
+}
+
+#[test]
+fn sound_driver_tracks_main_upload_and_replacement_across_bus_grants() {
+    let mut server = open("driver");
+    // Still in reset. An entry at the last byte also exercises the full image.
+    let reset = passive_dump(&mut server, json!({"entry_points":["$1fff"]}));
+    assert_eq!(
+        reset["valid_range"],
+        json!({"start":0,"end_exclusive":8192})
+    );
+    assert_eq!(reset["gaps"][0]["length"], 8191);
+
+    call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    let args = json!({"length":DRIVER.len()});
+    let dump = passive_dump(&mut server, args.clone());
+    assert_eq!(dump, passive_dump(&mut server, args.clone()));
+    assert_eq!(dump["sha256"], format!("{:x}", Sha256::digest(DRIVER)));
+    for address in [0, 0x2000] {
+        let read = call(
+            &mut server,
+            "memory.read",
+            json!({"cpu":"z80", "address":address, "length":DRIVER.len()}),
+        )
+        .unwrap();
+        assert_eq!(read["bytes"], json!(DRIVER));
+    }
+    assert_eq!(dump["rows"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        dump["rows"][1],
+        json!({
+            "pc":2, "hex":"ddfdfdcbfe46", "instruction":"BIT 0,(IY-2)"
+        })
+    );
+    assert_eq!(dump["rows"][2]["instruction"], "LD (IX+5),$AB");
+    assert_eq!(
+        dump["gaps"],
+        json!([
+            {"offset":13, "length":3, "hex":"ddcb01", "reason":"truncated"}
+        ])
+    );
+
+    call(&mut server, "run.step_frames", json!({"frames":3})).unwrap();
+    let replaced = passive_dump(&mut server, args);
+    assert_ne!(dump["sha256"], replaced["sha256"]);
+    assert_eq!(replaced["rows"][0]["instruction"], "HALT");
+}
+
+#[test]
+fn sound_driver_entry_boundaries_and_raw_export_are_physical() {
+    let mut server = open("driver");
+    call(&mut server, "run.step_frames", json!({})).unwrap();
+    let scratch = Scratch::new("md-sound-export");
+    let path = scratch.0.join("driver.bin");
+    let dump = passive_dump(
+        &mut server,
+        json!({"offset":1, "length":12, "entry_points":[8,"$2",4], "path":path}),
+    );
+    let bytes = fs::read(path).unwrap();
+    assert_eq!(bytes, &DRIVER[1..13]);
+    assert_eq!(dump["sha256"], format!("{:x}", Sha256::digest(&bytes)));
+    assert_eq!(dump["entry_points"], json!([2, 4, 8]));
+    assert_eq!(
+        dump["gaps"],
+        json!([
+            {"offset":1, "length":1, "hex":"fe", "reason":"before_first_entry"},
+            {"offset":2, "length":2, "hex":"ddfd", "reason":"truncated"}
+        ])
+    );
+    assert_eq!(dump["rows"][0]["pc"], 4);
+    assert_eq!(dump["rows"][1]["pc"], 8);
+}
+
+#[test]
+fn sound_driver_rejects_bad_ranges_entries_and_integrity_before_export() {
+    let mut server = open("driver");
+    let scratch = Scratch::new("md-sound-refused");
+    let path = scratch.0.join("sentinel.bin");
+    fs::write(&path, b"unchanged").unwrap();
+    let bad = json!({"entry_points":["bad"], "path":path});
+    let error = call(&mut server, TOOL, bad).unwrap_err();
+    assert!(error.contains("non-negative integer"), "{error}");
+    for mut args in [
+        json!({"offset":8192}),
+        json!({"offset":8191,"length":2}),
+        json!({"length":0}),
+        json!({"offset":1,"length":u64::MAX}),
+        json!({"entry_points":1}),
+        json!({"entry_points":[]}),
+        json!({"entry_points":[0,0]}),
+        json!({"entry_points":[-1]}),
+        json!({"offset":2,"entry_points":[1]}),
+        json!({"length":2,"entry_points":[2]}),
+    ] {
+        args["path"] = json!(path);
+        assert!(call(&mut server, TOOL, args).is_err());
+    }
+    let mut locked = open("integrity");
+    assert!(call(&mut locked, TOOL, json!({"path":path})).is_err());
+    let bytes = fs::read(path).unwrap();
+    assert_eq!(bytes, b"unchanged");
+}
