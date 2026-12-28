@@ -1471,10 +1471,14 @@ impl NeoDebugger {
         }
     }
 
+    pub(crate) fn history_anchored(&self, cut: Time) -> bool {
+        self.observed_until == Some(cut)
+    }
+
     /// The call history of a CPU at `cut`. Unobserved execution leaves none.
     pub(crate) fn call_history(&self, master: SourceId, cut: Time) -> Option<CallHistory> {
         let cpu = NeoCpu::from_source(master).ok()?;
-        if self.observed_until != Some(cut) {
+        if !self.history_anchored(cut) {
             return Some(CallHistory::default());
         }
         let journal = self.exec.obs.mux.stack(cpu.slot());

@@ -50,6 +50,13 @@ pub trait NeoGeoProbeExt: Probe {
     /// Refused under an integrity claim and unavailable while disabled.
     fn neogeo_cycle_seed(&self) -> Result<NeoGeoCycleSeed, DebugError>;
 
+    /// Whether an observed run anchors the call journal at the current cut.
+    /// An anchored journal can be empty if there were no transfers.
+    ///
+    /// # Errors
+    /// Returns [`DebugError::Refused`] under an integrity claim.
+    fn call_history_anchored(&self) -> Result<bool, DebugError>;
+
     /// Passive cartridge banks, protection and board state at one cut.
     ///
     /// # Errors
