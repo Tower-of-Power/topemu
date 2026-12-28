@@ -4,6 +4,7 @@ use crate::symbols::Symbols;
 pub use crate::v810;
 pub mod pce;
 pub mod pcfx;
+pub mod sh2;
 use alloc::{format, string::String};
 use core::fmt;
 
