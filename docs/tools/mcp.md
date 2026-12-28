@@ -232,6 +232,7 @@ session.close      {"session":"ref"}
 | Disassembly | `disasm.configure`, `disasm.start`, `disasm.stop`, `disasm.analyze`, `disasm.status`, `disasm.export` |
 | Input and media | `input.set`, `input.tap`, `input.key`, `input.console`, `input.get`, `media.tray`, `media.insert` |
 | Picture | `video.screenshot` (PNG, with optional `crop`, `scale`, `grid`), `video.analyze`, `video.export_frame` (PPM), `video.lspc` (passive Neo Geo LSPC counters) |
+| Neo Geo CD | `ngcd.state` (current controller state and recent DMA starts) |
 | Neo Geo video | `lspc.inspect`, `lspc.hit_test`, `lspc.sprites`, `lspc.fix`, `lspc.palette` |
 | Neo Geo sound | `ym2610.inspect`, `ym2610.send_command`, `ym2610.hold_68000`, `ym2610.reset_sound` |
 | Audio | `audio.status`, `audio.capture`, `audio.clear`, `audio.analyze`, `audio.export_wav` |
@@ -330,6 +331,44 @@ the `watchdog_due` clock edge, Debug DIP pointer and values, and memory card
 status. On MVS it also reports active-low boot and live DIP bytes with switch
 states, RTC date, time and serial state, and backup RAM status. The `dips`,
 `rtc` and `backup_ram` sections are null on AES.
+
+### Neo Geo CD controller
+
+```text
+ngcd.state {"session":"cd","limit":8}
+ngcd.state {"session":"cd","from":8,"limit":8}
+```
+
+`ngcd.state` reads one stopped Neo Geo CD session. AES and MVS refuse it.
+The query leaves the decoder index, data, IRQs and emulated time untouched.
+All edges and durations use the board's clock ticks.
+
+- `upload_area` is the low three bits of `$FF0105` (0 sprite, 1 PCM, 4 Z80,
+  5 fix). `sprite_bank` and `pcm_bank` are the effective selectors at
+  `$FF01A1` and `$FF01A3`. In `bus_requests`, true means requested and false
+  means released. Writes to `$FF0121/23/27/29` set the sprite, PCM, Z80 and
+  fix bits. Writes to `$FF0141/43/47/49` clear them. `$FF0131/33` also
+  release sprite and PCM.
+- `vector_source` is `system_rom` or `program_ram`. `irq` includes the CD mask,
+  board status and pending sources. `drive` reports the applied tray state,
+  inserted disc index, track, LBA and audio playback. `no_disc` means a
+  closed, empty tray. Queued tray changes take effect only when run.
+- `decoder` includes the register selector, interface and control registers,
+  latched header, PT and WA ring positions, and decode request (`deci`).
+  `decoder.transfer` reports DAC, raw DBC (byte count minus one when armed),
+  `armed` and the transfer-end latch. `dma.status` is the raw busy register.
+  `dma.held` and `release_edge` come directly from the pending bus release at
+  `cut`, even with capture off.
+
+`history.records` pages the host's opt-in Neo bus DMA log, newest first.
+The query never starts capture. When disabled, `available` is false and
+`gaps` and `dropped_dma` are null. An enabled log can be empty. It reports
+its `epoch`, continuity gaps, evicted DMA count and `retained` count. Each
+record gives the outcome (`applied`, `unarmed`, `unsupported` or `zero_count`),
+source, target, programmed count, iterations, stored words and bus timing.
+Null LBAs indicate missing attribution. Null `parked_ticks` means the wait
+has not been paired. Use `next` as the next zero-based `from` offset until
+null, keeping the same cut and epoch. The default `limit` is 16 (1–64).
 
 ### Neo Geo video snapshots
 

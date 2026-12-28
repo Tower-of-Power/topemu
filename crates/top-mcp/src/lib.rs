@@ -26,6 +26,7 @@ mod lspc;
 mod mame;
 mod native;
 mod neogeo;
+mod ngcd;
 mod protocol;
 mod regions;
 mod run;

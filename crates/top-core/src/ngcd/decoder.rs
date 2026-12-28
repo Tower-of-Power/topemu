@@ -568,6 +568,24 @@ impl Decoder {
         }
     }
 
+    pub(super) fn debug_snapshot(&self) -> super::NgcdDecoder {
+        super::NgcdDecoder {
+            ar: self.ar,
+            ifctrl: self.ifctrl,
+            ifstat: self.ifstat(),
+            ctrl0: self.ctrl0,
+            ctrl1: self.ctrl1,
+            head: self.head,
+            pt: self.pt,
+            wa: self.wa,
+            dac: self.transfer.dac,
+            dbc: self.transfer.dbc,
+            armed: self.transfer.armed,
+            end: self.transfer.end,
+            deci: self.deci,
+        }
+    }
+
     fn ifstat(&self) -> u8 {
         let pending = (u8::from(self.deci) * DECI) | (u8::from(self.transfer.end) * DTEI);
         !(pending | (u8::from(self.transfer.armed) << 3) | (self.ifctrl & 3))
