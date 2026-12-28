@@ -124,7 +124,7 @@ pub use a7800_audio::*;
 
 pub type RuleId = u64;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Hash)]
 pub struct AddressSpace(pub u32);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
