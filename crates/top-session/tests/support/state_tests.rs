@@ -529,6 +529,74 @@ fn fresh_process_file_round_trip() {
     assert!(result.stdout.windows(8).any(|s| s == b"1 passed"));
 }
 
+// Single-source boot countdown and SPI model (top-cart mapper §6, U-0168).
+#[test]
+fn pier_solar_override_runs_banked_code_and_persists_spi_writes() {
+    use top_core::{
+        MdLoadError,
+        cartridge::{CartError, ProfileReason},
+    };
+
+    let mut rom = fixture::header();
+    rom[4..8].copy_from_slice(&0x200_u32.to_be_bytes());
+    rom.resize(0x200, 0);
+    rom[0x100..0x110].copy_from_slice(b"SEGA MEGA DRIVE ");
+    rom[0x183..0x18e].copy_from_slice(b"T-574023-01");
+    // Three MOVE.B $018100,D0 reads open the image. Select bank 15
+    // in the first window and jump there. Only that bank writes the save.
+    for _ in 0..3 {
+        fixture::emit(&mut rom, &[0x1039, 0x0001, 0x8100]);
+    }
+    fixture::write(&mut rom, 0xa1_3001, 2, false);
+    fixture::write(&mut rom, 0xa1_3003, 0xff, false);
+    fixture::emit(&mut rom, &[0x4ef9, 0x0028, 0]);
+    rom.resize(0x78_0000, 0);
+    // WREN, then WRITE to the last address of the compatibility EEPROM.
+    for command in [&[6_u16][..], &[2, 0xff, 0xff, 0x5a]] {
+        for &byte in command {
+            for bit in (0..8).rev() {
+                let pins = 4 | ((byte >> bit) & 1);
+                fixture::write(&mut rom, 0xa1_3009, pins, false);
+                fixture::write(&mut rom, 0xa1_3009, pins | 2, false);
+            }
+        }
+        fixture::write(&mut rom, 0xa1_3009, 12, false);
+    }
+    fixture::emit(&mut rom, &[0x60fe]);
+    rom.resize(0x80_0000, 0);
+
+    let mut settings = MdSettings::new(Board::EARLY_NTSC, MdOptions::default());
+    assert_eq!(
+        settings.board_in_use(&rom, Format::Raw),
+        Err(MdLoadError::NeedsBoardProfile(ProfileReason::SerialEeprom))
+    );
+    assert!(settings.set_cartridge_board("pier-solar"));
+    let load = |save: Option<&[u8]>| {
+        settings.load_with_save(&rom, Format::Raw, Box::new([]), &[], NonZeroU64::MIN, save)
+    };
+    let mut session = load(None).unwrap();
+    let mut expected = vec![0xff; 0x1_0000];
+    assert_eq!(session.persisted_save(), expected);
+    step(&mut session, RUN.phase);
+    let write = session.save_write().unwrap();
+    assert_eq!(write.pages().len(), 1);
+    assert_eq!(write.pages()[0].offset, expected.len() - top_state::PAGE);
+    let id = write.id();
+    assert_eq!(session.persisted_save(), expected);
+    assert!(session.acknowledge_save(id, WriteAck::Complete));
+    expected[0xffff] = 0x5a;
+    assert_eq!(session.persisted_save(), expected);
+    let mut reopened = load(Some(session.persisted_save())).unwrap();
+    assert_eq!(reopened.persisted_save(), expected);
+    assert_eq!(reopened.system.export_save().unwrap(), expected);
+    step(&mut reopened, RUN.phase);
+    assert!(reopened.save_write().is_none());
+    assert!(matches!(
+        load(Some(&expected[..4096])),
+        Err(MdLoadError::Cartridge(CartError::SaveLength))
+    ));
+}
+
 #[test]
 fn only_wholly_acknowledged_confirmed_pages_advance_the_image() {
     let mut rom = idle();

@@ -71,6 +71,28 @@ fn firmware() -> S32xFirmware {
     adapter
 }
 
+fn check_listing(session: &mut dyn CoreSession) {
+    let probe = session.probe().unwrap();
+    for (source, pool) in [
+        (SH_MASTER, "0x00000034 = 0x06001000"),
+        (SH_SLAVE, "0x00000034 = 0x06002000"),
+    ] {
+        let lines = probe.listing(source, 0x10, 4).unwrap();
+        assert_eq!(lines[0].text, "mov.w @(28,pc),r1");
+        assert_eq!(lines[0].target, Some(("0x00000030 = 0xfffffe92".into(), 0)));
+        assert_eq!(lines[3].text, "mov.l @(28,pc),r1");
+        assert_eq!(lines[3].target, Some((pool.into(), 0)));
+        assert_eq!(
+            probe.disassemble(source, 0x16, &lines[3].bytes).as_ref(),
+            Some(&lines[3].text)
+        );
+        assert_eq!(
+            probe.peek(AddressSpace(source.0), 0x2000_4012, &mut [0; 2]),
+            Err(DebugError::Unavailable)
+        );
+    }
+}
+
 fn check_trace(session: &mut dyn CoreSession) {
     let probe = session.probe().unwrap();
     let cpus = probe.trace_cpus();
@@ -184,6 +206,7 @@ fn cartridge_traces_and_watches_both_sh2s_and_writes_at_the_stop() {
             None,
         )
         .unwrap();
+    check_listing(&mut session);
     check_trace(&mut session);
     let cut = check_watches(&mut session);
     let probe = session.probe().unwrap();
@@ -236,6 +259,7 @@ fn exact_cd_traces_and_watches_both_sh2s() {
             NonZeroU64::MIN,
         )
         .unwrap();
+    check_listing(&mut session);
     check_trace(&mut session);
     check_watches(&mut session);
 }

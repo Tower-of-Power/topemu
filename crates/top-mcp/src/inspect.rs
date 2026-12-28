@@ -5,7 +5,8 @@ use std::path::Path;
 
 use serde_json::{Map, Value, json};
 use top_host_api::{
-    DebugError, LastWriter, NeoGeoLspcCounters, NeoGeoProbeExt, Probe, RegisterPoke, WriterOrigin,
+    DebugError, LastWriter, LspcView, NeoGeoLspcCounters, NeoGeoProbeExt, Probe, RegisterPoke,
+    WriterOrigin,
 };
 
 use crate::{
@@ -417,7 +418,11 @@ pub(crate) fn lspc_counters(probe: &dyn Probe) -> Option<NeoGeoLspcCounters> {
     {
         return Some(counters);
     }
-    probe.lspc().map(|view| NeoGeoLspcCounters {
+    probe.lspc().as_ref().map(view_counters)
+}
+
+pub(crate) fn view_counters(view: &LspcView) -> NeoGeoLspcCounters {
+    NeoGeoLspcCounters {
         animation: view.animation,
         animation_divider: view.animation_divider,
         animation_speed: view.animation_speed,
@@ -426,7 +431,7 @@ pub(crate) fn lspc_counters(probe: &dyn Probe) -> Option<NeoGeoLspcCounters> {
         beam_line: view.beam_line,
         beam_dot: view.beam_dot,
         vblank: view.vblank,
-    })
+    }
 }
 
 pub(crate) fn lspc_json(counters: NeoGeoLspcCounters) -> Value {

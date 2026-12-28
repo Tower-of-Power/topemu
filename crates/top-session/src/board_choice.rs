@@ -2,8 +2,8 @@
 //! The cartridge boards a player can choose for one game (frontend Q94).
 //!
 //! "Auto" is the loader's own selection: explicit metadata, then the
-//! header (`top_cart::Board::select`). Every other choice is an explicit
-//! board built from the existing `Board`, `Save` and `Mapper` types and
+//! revision profiles, then the header (`top_cart::Board::select`). Every
+//! other choice is an explicit board built from `Board`, `Save` and `Mapper` and
 //! handed to the loader as [`MdOptions::cartridge_board`], which wins over
 //! the header. The bounded wide-SSF compatibility fallback is automatic for
 //! otherwise unidentified images over 32 MiB through 128 MiB, including partial banks.
@@ -43,6 +43,7 @@ enum Kind {
     Ssf,
     SsfWide8,
     CodemastersPair,
+    PierSolar,
     HeaderFlash,
     /// A built mapper that no header names, without a save.
     Plain(Mapper),
@@ -70,6 +71,11 @@ pub const BOARD_CHOICES: &[BoardChoice] = &[
         "codemasters-2in1",
         "Codemasters two games, changed by reset",
         Kind::CodemastersPair,
+    ),
+    choice(
+        "pier-solar",
+        "Pier Solar (8 MiB + SPI EEPROM)",
+        Kind::PierSolar,
     ),
     choice(
         "flash-header",
@@ -187,7 +193,7 @@ impl BoardChoice {
     ///
     /// # Errors
     /// The image cannot be decoded, or it does not fit the choice: a header
-    /// that declares no such save, or an image that is not both ROMs of the pair
+    /// that declares no such save, or the wrong size for a fixed layout
     /// (`CartError::Board`).
     pub fn board(
         &self,
@@ -215,6 +221,17 @@ impl BoardChoice {
                 save: header_sram(bytes, format)?.map_or(Save::None, Save::Parallel),
                 ..rom
             },
+            Kind::PierSolar => {
+                // All five profiles use the same 16 banks and first boot slice.
+                let image = Image::load(bytes, format).map_err(MdLoadError::Image)?;
+                if image.bytes().len() != 0x80_0000 {
+                    return Err(MdLoadError::Cartridge(CartError::Board));
+                }
+                Board {
+                    mapper: Mapper::PierSolar { boot_offset: 0 },
+                    ..rom
+                }
+            }
             Kind::CodemastersPair => {
                 let image = Image::load(bytes, format).map_err(MdLoadError::Image)?;
                 if image.bytes().len() != CODEMASTERS_PAIR_BYTES {
@@ -291,6 +308,10 @@ pub fn select_board(
 /// A board in a player's words: the mapper, then the save.
 #[must_use]
 pub fn describe_board(board: &Board) -> String {
+    // The SPI device belongs to the mapper, so the separate save is None.
+    if matches!(board.mapper, Mapper::PierSolar { .. }) {
+        return "Pier Solar, SPI EEPROM 64 KiB".to_owned();
+    }
     let mapper = match board.mapper {
         Mapper::Linear => "ROM".to_owned(),
         Mapper::Ssf => "SSF mapper".to_owned(),
@@ -340,6 +361,9 @@ pub fn describe_board(board: &Board) -> String {
 /// A board in a few words, for a status chip: "ROM", "SRAM", "SSF + EEPROM".
 #[must_use]
 pub fn short_board(board: &Board) -> String {
+    if matches!(board.mapper, Mapper::PierSolar { .. }) {
+        return "Pier Solar + SPI EEPROM".to_owned();
+    }
     let mapper = match board.mapper {
         Mapper::Linear => None,
         Mapper::Ssf => Some("SSF".to_owned()),
@@ -461,6 +485,23 @@ mod tests {
                 .board(&eeprom, Format::Auto, false),
             Err(MdLoadError::Cartridge(CartError::Board))
         );
+    }
+
+    #[test]
+    fn pier_solar_override_requires_the_release_size_and_names_the_internal_save() {
+        let choice = board_choice("pier-solar").unwrap();
+        let mut rom = header(None);
+        assert_eq!(
+            choice.board(&rom, Format::Raw, false),
+            Err(MdLoadError::Cartridge(CartError::Board))
+        );
+        rom.resize(0x80_0000, 0);
+        let chosen = choice.board(&rom, Format::Raw, false).unwrap();
+        let board = select_board(&rom, Format::Raw, false, chosen).unwrap();
+        assert_eq!(board.provenance, Provenance::Explicit);
+        assert_eq!(board.mapper, Mapper::PierSolar { boot_offset: 0 });
+        assert_eq!(describe_board(&board), "Pier Solar, SPI EEPROM 64 KiB");
+        assert_eq!(short_board(&board), "Pier Solar + SPI EEPROM");
     }
 
     #[test]
