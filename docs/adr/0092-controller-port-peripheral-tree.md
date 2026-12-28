@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0092 — Controller ports form a tree of peripherals
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-28
-- Deciders: Owner or architecture guardian under the owner's delegation
+- Deciders: Architecture guardian under the owner's delegation, after independent review
 - Inputs: [#3296](https://github.com/Tower-of-Power/topemu/issues/3296) in
   [#3062](https://github.com/Tower-of-Power/topemu/issues/3062), #3280, #3287,
   [ADR-0002](0002-timebase-and-scheduling.md) rules 2 and 10,

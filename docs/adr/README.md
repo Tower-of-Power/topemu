@@ -63,6 +63,11 @@ same one. A row leaves the table when its ADR merges. The slug is the one in
 A family ADR fixes, for its family: the time domain (an existing
 `DomainId` when the master clock lies on a grid that already has one, a new
 one otherwise), the machine tag, the lock file, the crates and their layers,
-what the first milestone composes, and what is out of scope. The next free
-number for any other ADR is 0087. The latest decision is
-[ADR-0086 — Debug locations and image history](0086-debug-location-history.md).
+what the first milestone composes, and what is out of scope.
+
+## Recent decisions
+
+| ADR | Status | Date |
+| --- | --- | --- |
+| [ADR-0086 — Debug locations and image history](0086-debug-location-history.md) | Accepted | 2026-12-28 |
+| [ADR-0092 — Controller ports form a tree of peripherals](0092-controller-port-peripheral-tree.md) | Accepted | 2026-12-28 |
