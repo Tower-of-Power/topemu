@@ -1,0 +1,175 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Tower-of-Power/topemu/docs/tools/cdl-v2.schema.json",
+  "title": "TopEmu physical code and data log, version 2",
+  "description": "One page of a frozen selection. ADR-0085 defines ordering, bounds, joins and completeness.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "snapshot", "filter", "page", "ranges", "losses"],
+  "properties": {
+    "schema": { "const": "topemu.cdl/2" },
+    "snapshot": { "$ref": "#/$defs/snapshot" },
+    "filter": { "$ref": "#/$defs/filter" },
+    "page": { "$ref": "#/$defs/page" },
+    "ranges": { "type": "array", "items": { "$ref": "#/$defs/range" } },
+    "losses": { "$ref": "#/$defs/losses" }
+  },
+  "$defs": {
+    "decimal": {
+      "description": "Canonical unsigned decimal, checked against u64::MAX by the reader.",
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,19})$"
+    },
+    "id": { "type": "integer", "minimum": 0, "maximum": 65535 },
+    "u32": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+    "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "time": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["domain", "edge"],
+      "properties": {
+        "domain": { "type": "integer", "minimum": 0, "maximum": 255 },
+        "edge": { "$ref": "#/$defs/decimal" }
+      }
+    },
+    "producer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "kind", "space", "bytes_per_unit"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "name": { "$ref": "#/$defs/name" },
+        "kind": { "enum": ["cpu", "dma", "device"] },
+        "isa": { "$ref": "#/$defs/name" },
+        "source": { "$ref": "#/$defs/u32" },
+        "space": { "$ref": "#/$defs/u32" },
+        "bytes_per_unit": { "type": "integer", "minimum": 1, "maximum": 255 }
+      }
+    },
+    "store": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "byte_len"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "name": { "$ref": "#/$defs/name" },
+        "byte_len": { "$ref": "#/$defs/decimal" }
+      }
+    },
+    "plane": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["producer", "store"],
+      "properties": {
+        "producer": { "$ref": "#/$defs/id" },
+        "store": { "$ref": "#/$defs/id" }
+      }
+    },
+    "image": {
+      "description": "A selected storage occurrence. Equal digests do not imply equal generations.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["store", "generation"],
+      "properties": {
+        "store": { "$ref": "#/$defs/id" },
+        "generation": { "$ref": "#/$defs/decimal" },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
+    "losses": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["reason", "unit"],
+        "properties": {
+          "reason": { "enum": ["overflow", "unmapped", "unavailable", "unsupported", "ambiguous", "budget"] },
+          "unit": { "enum": ["fragment", "byte", "range", "region", "xref", "symbol", "image", "plane"] },
+          "count": { "$ref": "#/$defs/decimal" }
+        }
+      }
+    },
+    "snapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "system", "id", "cut", "mapping_revision", "symbol_revision",
+        "producers", "stores", "planes", "selected", "complete", "losses"
+      ],
+      "properties": {
+        "system": { "type": "string", "minLength": 1 },
+        "id": { "type": "string", "minLength": 1 },
+        "cut": { "$ref": "#/$defs/time" },
+        "mapping_revision": { "$ref": "#/$defs/decimal" },
+        "symbol_revision": { "$ref": "#/$defs/decimal" },
+        "producers": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/producer" } },
+        "stores": { "type": "array", "maxItems": 256, "items": { "$ref": "#/$defs/store" } },
+        "planes": { "type": "array", "maxItems": 1024, "items": { "$ref": "#/$defs/plane" } },
+        "selected": { "type": "array", "items": { "$ref": "#/$defs/image" } },
+        "complete": { "type": "boolean" },
+        "losses": { "$ref": "#/$defs/losses" }
+      }
+    },
+    "logical": {
+      "description": "Index in producer address units, byte lane in that unit, and event-time map.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["index", "lane", "mapping_revision"],
+      "properties": {
+        "index": { "$ref": "#/$defs/decimal" },
+        "lane": { "type": "integer", "minimum": 0, "maximum": 254 },
+        "mapping_revision": { "$ref": "#/$defs/decimal" }
+      }
+    },
+    "location": {
+      "description": "Physical byte interval [start, end) in one selected image.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["producer", "store", "generation", "start", "end"],
+      "properties": {
+        "producer": { "$ref": "#/$defs/id" },
+        "store": { "$ref": "#/$defs/id" },
+        "generation": { "$ref": "#/$defs/decimal" },
+        "start": { "$ref": "#/$defs/decimal" },
+        "end": { "$ref": "#/$defs/decimal" },
+        "logical": { "$ref": "#/$defs/logical" }
+      }
+    },
+    "evidence": {
+      "enum": ["observed", "static_reachable", "table_candidate", "callback_candidate", "user", "unknown"]
+    },
+    "range": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["location", "kind", "evidence"],
+      "properties": {
+        "location": { "$ref": "#/$defs/location" },
+        "kind": { "enum": ["opcode", "operand", "read", "write", "modified_code"] },
+        "evidence": { "const": "observed" },
+        "hits": { "$ref": "#/$defs/decimal" }
+      }
+    },
+    "filter": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "producer": { "$ref": "#/$defs/id" },
+        "store": { "$ref": "#/$defs/id" },
+        "generation": { "$ref": "#/$defs/decimal" },
+        "start": { "$ref": "#/$defs/decimal" },
+        "end": { "$ref": "#/$defs/decimal" },
+        "evidence": { "$ref": "#/$defs/evidence" }
+      }
+    },
+    "page": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["offset", "total"],
+      "properties": {
+        "offset": { "$ref": "#/$defs/decimal" },
+        "total": { "$ref": "#/$defs/decimal" },
+        "next": { "$ref": "#/$defs/decimal" }
+      }
+    }
+  }
+}

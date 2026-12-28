@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Tower-of-Power/topemu/docs/tools/disassembly-v2.schema.json",
+  "title": "TopEmu disassembly graph, version 2",
+  "description": "One page. Register the sibling CDL schema locally. Resolve references after joining pages per ADR-0085.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "snapshot", "filter", "page", "regions", "xrefs", "losses"],
+  "properties": {
+    "schema": { "const": "topemu.disassembly/2" },
+    "snapshot": { "$ref": "cdl-v2.schema.json#/$defs/snapshot" },
+    "filter": { "$ref": "cdl-v2.schema.json#/$defs/filter" },
+    "page": { "$ref": "cdl-v2.schema.json#/$defs/page" },
+    "regions": { "type": "array", "items": { "$ref": "#/$defs/region" } },
+    "xrefs": { "type": "array", "items": { "$ref": "#/$defs/xref" } },
+    "losses": { "$ref": "cdl-v2.schema.json#/$defs/losses" }
+  },
+  "$defs": {
+    "region": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "location", "kind", "evidence"],
+      "properties": {
+        "id": { "$ref": "cdl-v2.schema.json#/$defs/decimal" },
+        "location": { "$ref": "cdl-v2.schema.json#/$defs/location" },
+        "kind": { "enum": ["code", "data", "table", "unknown"] },
+        "evidence": { "$ref": "cdl-v2.schema.json#/$defs/evidence" },
+        "label": { "type": "string", "minLength": 1 },
+        "text": { "type": "string", "minLength": 1 }
+      }
+    },
+    "endpoint": {
+      "description": "The first byte of this region in the named occurrence.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["region", "generation"],
+      "properties": {
+        "region": { "$ref": "cdl-v2.schema.json#/$defs/decimal" },
+        "generation": { "$ref": "cdl-v2.schema.json#/$defs/decimal" }
+      }
+    },
+    "xref": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from", "to", "kind", "evidence"],
+      "properties": {
+        "from": { "$ref": "#/$defs/endpoint" },
+        "to": { "$ref": "#/$defs/endpoint" },
+        "kind": { "enum": ["branch", "call", "return", "fallthrough", "read", "write", "pointer", "callback"] },
+        "evidence": { "$ref": "cdl-v2.schema.json#/$defs/evidence" },
+        "hits": { "$ref": "cdl-v2.schema.json#/$defs/decimal" }
+      }
+    }
+  }
+}
