@@ -262,8 +262,29 @@ the anchors, then each side advances by one retained instruction of its
 selected CPU. Every loop iteration and frame-counter change counts. There
 is no automatic alignment or noise filtering.
 
-The default comparison uses PC, captured bank when present and all captured
-instruction bytes (`opcode`). Optional fields work as follows.
+The default comparison uses PC, captured bank when present, sampled mapping
+context when present and all captured instruction bytes (`opcode`).
+
+A producer with event-time mapping evidence can add `context_id` and a resolved
+`context` to each `trace.get` row. The same fields appear in comparison windows.
+The ID is local to one capture epoch. Each trace and each CPU profile admits
+up to 1,024 distinct contexts in first-seen order and keeps their IDs even
+after ring eviction. Compare the resolved fields across captures. Equal
+descriptors do not prove that two sessions loaded identical media.
+
+The context names the producer, store, logical space, bytes per address unit
+(`unit`), half-open logical window (`logical_start`, `logical_end`), first
+physical byte (`physical_start`), occurrence (`segment`, `ordinal`), slot
+and bank selector. Window bounds, offsets, occurrence numbers, slot and bank
+are decimal strings when present. The row's numeric `bank` remains available
+when the selector fits in 16 bits. A full table keeps known mappings usable.
+An unrepresentable row has `context_lost:true` and `trace.get` reports the
+capture's nonzero `contexts_dropped` as a decimal string. Profiles retain
+measured totals and count omitted PC, function and path costs. A comparison
+with lost or one-sided context reports a missing field. Legacy rows omit
+context fields. Caller-supplied mapping strings are checked independently.
+
+Optional fields work as follows.
 
 - Set `registers` to an array of up to 32 case-insensitive `trace.get` field
   names, or `["*"]` for all names common to both snapshots. Enable register

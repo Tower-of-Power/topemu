@@ -262,3 +262,110 @@ fn trace_diff_requires_distinct_open_sessions_processors_and_exact_starts() {
         assert!(call(&mut server, "trace.diff", request).is_err(), "{name}");
     }
 }
+
+struct MappedPair;
+
+impl Opener for MappedPair {
+    fn open(&mut self, request: &LoadRequest) -> Result<Box<dyn Machine>> {
+        use top_host_api::evidence::{
+            ContextId, ContinuitySegment, EvidencePlane, EvidenceView, InstructionMapping,
+            OccurrenceId, PhysicalSpan, ProducerDescriptor, ProducerId, ProducerKind,
+            StoreDescriptor, StoreId,
+        };
+
+        let mut machine = Fake::new();
+        machine.trace.config = Some(TraceConfig::default());
+        let right = request.path.as_os_str() == "right";
+        let producer = ProducerId(1);
+        let store = StoreId(2);
+        let producers = [ProducerDescriptor {
+            id: producer,
+            name: "test",
+            source: Some(super::CPU),
+            kind: ProducerKind::Cpu { isa: "test16" },
+            space: super::BUS,
+            unit: std::num::NonZeroU8::MIN,
+        }];
+        let stores = [StoreDescriptor {
+            id: store,
+            name: "code",
+            byte_len: u64::MAX,
+        }];
+        let planes = [EvidencePlane { producer, store }];
+        let view = EvidenceView::new(&producers, &stores, &planes, &[], 0).unwrap();
+        let base = 1_u64 << 55;
+        let scope = view
+            .location_scope(
+                producer,
+                0,
+                PhysicalSpan {
+                    store,
+                    start: base,
+                    end: base + 256,
+                },
+                OccurrenceId {
+                    segment: ContinuitySegment(8),
+                    ordinal: 5,
+                },
+            )
+            .unwrap();
+        let mapping = |slot| InstructionMapping {
+            scope,
+            slot: Some(slot),
+            bank: Some(0x1_0001),
+        };
+        let contexts = &mut machine.trace.contexts;
+        if right {
+            let _ = contexts.project_mapping(0x20, mapping(3));
+        }
+        let same = contexts.project_mapping(0x20, mapping(u64::MAX));
+        let other = contexts.project_mapping(0x20, mapping(if right { 3 } else { u64::MAX }));
+        for context in [same.context, other.context, Some(ContextId::LOST), None] {
+            machine.log_instruction();
+            let row = machine.trace.entries.last_mut().unwrap();
+            row.context = context;
+            if right {
+                row.seq += 40;
+            }
+        }
+        Ok(Box::new(machine))
+    }
+}
+
+#[test]
+fn trace_diff_resolves_local_ids_and_preserves_wide_mapping_fields() {
+    let mut server = Server::new(Box::new(MappedPair));
+    for name in ["left", "right"] {
+        call(
+            &mut server,
+            "session.open",
+            json!({"path":name,"name":name}),
+        )
+        .unwrap();
+    }
+    let trace = call(&mut server, "trace.get", json!({"session":"left"})).unwrap();
+    let rows = &trace["entries"];
+    assert_eq!(
+        rows[0]["context"]["physical_start"],
+        (1_u64 << 55).to_string()
+    );
+    assert_eq!(rows[0]["context"]["slot"], u64::MAX.to_string());
+    assert_eq!(rows[0]["context"]["bank"], "65537");
+    assert!(rows[0]["bank"].is_null());
+    assert_eq!(rows[2]["context_lost"], true);
+    assert!(rows[3].get("context_id").is_none());
+    assert!(rows[3].get("context").is_none());
+    let result = call(&mut server, "trace.diff", args()).unwrap();
+    assert_eq!(result["equal_prefix"], 1);
+    assert_eq!(result["different_fields"], json!(["context"]));
+    assert_eq!(
+        result["first"]["a"]["context_id"],
+        result["first"]["b"]["context_id"]
+    );
+    let mut request = args();
+    request["seq_a"] = 2.into();
+    request["seq_b"] = 42.into();
+    let lost = call(&mut server, "trace.diff", request).unwrap();
+    assert_eq!(lost["status"], "missing_fields");
+    assert_eq!(lost["missing_fields"], json!(["context"]));
+}

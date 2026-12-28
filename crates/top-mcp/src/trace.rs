@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use top_host_api::{
     DEFAULT_TRACE_CAPACITY, MAX_TRACE_CAPACITY, Probe, TraceConfig, TraceCpuMask, TraceEntry,
     TraceRegisters,
+    evidence::{ContextDictionary, InstructionMapping},
 };
 use top_probe::{
     listing::{self, Cpu as Decoder},
@@ -165,6 +166,36 @@ fn trace_registers(registers: TraceRegisters) -> Value {
     }
 }
 
+fn mapping_json(mapping: InstructionMapping) -> Value {
+    let scope = mapping.scope;
+    let window = scope.logical();
+    let occurrence = scope.occurrence();
+    json!({
+        "producer": scope.plane().producer.0,
+        "store": scope.plane().store.0,
+        "space": scope.space().0,
+        "unit": scope.unit().get(),
+        "logical_start": window.start.to_string(),
+        "logical_end": window.end.to_string(),
+        "physical_start": scope.physical_start().to_string(),
+        "segment": occurrence.segment.0.to_string(),
+        "ordinal": occurrence.ordinal.to_string(),
+        "slot": mapping.slot.map(|n| n.to_string()),
+        "bank": mapping.bank.map(|n| n.to_string()),
+    })
+}
+
+fn annotate(row: &mut Value, entry: &TraceEntry, contexts: &ContextDictionary) {
+    if let Some(id) = entry.context {
+        if let Some(mapping) = contexts.get(id) {
+            row["context_id"] = id.index().into();
+            row["context"] = mapping_json(mapping);
+        } else {
+            row["context_lost"] = true.into();
+        }
+    }
+}
+
 fn describe(probe: &dyn Probe, cpus: &[Cpu], entry: &TraceEntry) -> Value {
     let cpu = cpus.iter().find(|cpu| cpu.source == entry.source);
     let width = cpu.map_or(8, |cpu| cpu.digits);
@@ -172,6 +203,11 @@ fn describe(probe: &dyn Probe, cpus: &[Cpu], entry: &TraceEntry) -> Value {
     let (mnemonic, operands) = text.as_deref().map(split).unzip();
     let id = cpu.map(|cpu| cpu.id.as_str());
     let address = format!("0x{:0width$x}", entry.pc);
+    let symbol = entry
+        .context
+        .is_none()
+        .then(|| probe.symbol_at(entry.source, entry.pc, entry.bank))
+        .flatten();
     json!({
         "seq": entry.seq,
         "cpu": id,
@@ -188,7 +224,7 @@ fn describe(probe: &dyn Probe, cpus: &[Cpu], entry: &TraceEntry) -> Value {
         "text": text,
         "cycle": entry.cut.edge,
         "masterClock": entry.cut.edge,
-        "label": label(probe.symbol_at(entry.source, entry.pc, entry.bank).as_ref()),
+        "label": label(symbol.as_ref()),
         "registers": entry.registers.map(trace_registers),
     })
 }
@@ -222,9 +258,13 @@ pub(crate) fn get(server: &mut Server, args: &Args) -> Result<Output> {
         let entries: Vec<Value> = chosen[start..]
             .iter()
             .take(limit)
-            .map(|entry| describe(probe, &cpus, entry))
+            .map(|entry| {
+                let mut row = describe(probe, &cpus, entry);
+                annotate(&mut row, entry, &log.contexts);
+                row
+            })
             .collect();
-        Ok(json!({
+        let mut result = json!({
             "from": start,
             "returned": entries.len(),
             "retained": chosen.len(),
@@ -234,7 +274,11 @@ pub(crate) fn get(server: &mut Server, args: &Args) -> Result<Output> {
             // The ares skill reads `lines`, the Exodus skill `entries`.
             "lines": entries.clone(),
             "entries": entries,
-        }))
+        });
+        if log.contexts.dropped() != 0 {
+            result["contexts_dropped"] = log.contexts.dropped().to_string().into();
+        }
+        Ok(result)
     })?;
     Ok(value.into())
 }

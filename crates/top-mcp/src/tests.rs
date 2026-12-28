@@ -103,6 +103,7 @@ impl Fake {
             let mut bytes = [0; MAX_TRACE_BYTES];
             bytes[..NOP.len()].copy_from_slice(&NOP);
             self.trace.entries.push(TraceEntry {
+                context: None,
                 seq: self.trace.total_recorded,
                 cut: self.time(),
                 source: CPU,

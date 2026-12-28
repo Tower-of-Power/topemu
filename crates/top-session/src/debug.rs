@@ -3032,6 +3032,7 @@ impl Probe for DebugSession {
         }
         Ok(self.staging.debug.trace.as_ref().map_or_else(
             || top_host_api::TraceLogView {
+                contexts: top_host_api::evidence::ContextDictionary::default(),
                 config: None,
                 entries: Vec::new(),
                 total_recorded: 0,

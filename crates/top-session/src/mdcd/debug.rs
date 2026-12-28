@@ -606,6 +606,7 @@ impl McdDebugger {
         for (cut, entry) in entries {
             let (bytes, len) = instruction_bytes(system, &entry);
             trace.record(TraceEntry {
+                context: None,
                 seq: 0,
                 cut,
                 source: CPUS[entry.slot].source,

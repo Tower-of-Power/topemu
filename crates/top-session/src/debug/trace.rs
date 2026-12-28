@@ -14,7 +14,8 @@ use top_core::{
     observe::{InputKind, InstructionStart, ObservationFact, RegisterSample, StackBoundary},
 };
 use top_host_api::{
-    MAX_TRACE_BYTES, TraceConfig, TraceCpuMask, TraceEntry, TraceLogView, TraceRegisters,
+    MAX_TRACE_BYTES, SourceId, TraceConfig, TraceCpuMask, TraceEntry, TraceLogView, TraceRegisters,
+    evidence::{ContextDictionary, MappedStart},
 };
 use top_probe::{
     listing::{self, Cpu},
@@ -238,6 +239,7 @@ impl TraceBuffer {
 
     pub(crate) fn view(&self) -> TraceLogView {
         TraceLogView {
+            contexts: ContextDictionary::default(),
             config: Some(self.config),
             entries: self.entries.iter().copied().collect(),
             total_recorded: self.total_recorded,
@@ -303,6 +305,69 @@ impl TraceBuffer {
             .dropped
             .saturating_add(pass.dropped)
             .saturating_add(evicted as u64);
+    }
+}
+
+/// Receives only retained starts. A command-local journal keeps the raw
+/// mappings through replay, so rollback never has to undo dictionary IDs.
+pub(super) struct MappedTrace {
+    ring: TraceBuffer,
+    contexts: ContextDictionary,
+}
+
+impl MappedTrace {
+    pub(super) fn new(config: TraceConfig, epoch: u64) -> Self {
+        Self {
+            ring: TraceBuffer::new(config, epoch, 0),
+            contexts: ContextDictionary::default(),
+        }
+    }
+
+    pub(super) const fn config(&self) -> TraceConfig {
+        self.ring.config()
+    }
+
+    pub(super) fn record(
+        &mut self,
+        source: SourceId,
+        sample: MappedStart,
+        bytes: [u8; MAX_TRACE_BYTES],
+        len: u8,
+        registers: Option<TraceRegisters>,
+    ) {
+        let address = self.contexts.project(sample);
+        self.ring.record(TraceEntry {
+            seq: 0,
+            cut: sample.start.at,
+            source,
+            pc: address.pc,
+            bank: address.bank,
+            context: address.context,
+            bytes,
+            len,
+            registers: registers.filter(|_| self.config().capture_registers),
+            snes: None,
+        });
+    }
+
+    pub(super) fn has_history(&self) -> bool {
+        self.ring.total_recorded != 0 || self.ring.dropped != 0
+    }
+
+    pub(super) fn lose(&mut self, count: u64) {
+        self.ring.dropped = self.ring.dropped.saturating_add(count);
+    }
+
+    pub(super) fn clear(&mut self, epoch: u64) {
+        self.ring.clear(epoch);
+        self.contexts = ContextDictionary::default();
+    }
+
+    pub(super) fn view(&self) -> TraceLogView {
+        TraceLogView {
+            contexts: self.contexts.clone(),
+            ..self.ring.view()
+        }
     }
 }
 
@@ -444,6 +509,7 @@ impl TraceLog {
                 });
             }
             self.ring.record(TraceEntry {
+                context: None,
                 snes: None,
                 seq,
                 cut: staged.cut,

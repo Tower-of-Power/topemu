@@ -571,7 +571,8 @@ impl Observer for NeoObserver {
     }
 
     fn md_stack(&mut self, master: u8, event: StackBoundary, bank: u16) {
-        self.stage.boundary(master, event, bank);
+        // The stack callback carries no proof of the return mapping.
+        self.stage.boundary(master, event, None);
         self.mux.md_stack(master, event, bank);
     }
 
@@ -610,7 +611,7 @@ impl Observer for NeoObserver {
                 };
                 let pc = pc & cpu.mask();
                 self.pcs[usize::from(master)] = Some(pc);
-                self.stage.insn(cpu, pc, at);
+                self.stage.insn(cpu, pc, at, None);
                 for (&rule_id, rule) in &self.rules {
                     if rule.source != cpu.source() {
                         continue;

@@ -669,6 +669,7 @@ impl TraceRing {
 
     fn view(&self) -> TraceLogView {
         TraceLogView {
+            contexts: top_host_api::evidence::ContextDictionary::default(),
             config: Some(self.config),
             entries: self.entries.iter().copied().collect(),
             total_recorded: self.total_recorded,
@@ -692,6 +693,7 @@ impl TraceRing {
             let mut bytes = [0u8; MAX_TRACE_BYTES];
             bytes[..4].copy_from_slice(&word.to_le_bytes());
             self.entries.push_back(TraceEntry {
+                context: None,
                 seq,
                 cut: Time::psx(at),
                 source: CPU,

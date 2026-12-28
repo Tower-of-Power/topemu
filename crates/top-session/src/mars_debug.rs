@@ -474,6 +474,7 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
                 len = 2;
             }
             trace.record(TraceEntry {
+                context: None,
                 seq: 0,
                 cut,
                 source,

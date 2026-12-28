@@ -989,6 +989,8 @@ pub struct SnesTraceDetail {
 /// One retained instruction recorded by the bounded trace logger.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TraceEntry {
+    /// Index in this snapshot's dictionary. None for legacy producers.
+    pub context: Option<evidence::ContextId>,
     /// Monotonic entry sequence number.
     pub seq: u64,
     /// Instruction-start edge in the machine's reference domain: the edge at which decode
@@ -1026,6 +1028,8 @@ impl TraceEntry {
 /// Owned snapshot of the bounded instruction trace log.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct TraceLogView {
+    /// Append-only for the capture epoch, independent of ring eviction.
+    pub contexts: evidence::ContextDictionary,
     /// Active configuration, or `None` when trace logging is disabled.
     pub config: Option<TraceConfig>,
     /// Retained entries in chronological order (oldest first).

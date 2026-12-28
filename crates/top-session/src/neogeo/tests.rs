@@ -2186,3 +2186,115 @@ fn m68k_trace_wraps_ring_buffer_and_matches_untraced_run() {
     assert_eq!(traced.digests(), plain.digests());
     assert_eq!(traced.state_hash().unwrap(), plain.state_hash().unwrap());
 }
+
+#[test]
+fn retained_mapping_trace_and_profile_withdraw_together_and_reset_on_load() {
+    use crate::debug::{
+        neo::NeoCpu,
+        neo_analysis::{Analysis, Stage as Journal},
+    };
+    use top_core::observe::{StackBoundary, StackFlow, StackLevel};
+    use top_host_api::{
+        TraceConfig,
+        evidence::{
+            ContinuitySegment, EvidencePlane, EvidenceView, InstructionMapping, OccurrenceId,
+            PhysicalSpan, ProducerDescriptor, ProducerId, ProducerKind, StoreDescriptor, StoreId,
+        },
+    };
+
+    let session = boot_aes();
+    let board = &session.system;
+    let producer = ProducerId(1);
+    let store = StoreId(1);
+    let producers = [ProducerDescriptor {
+        id: producer,
+        name: "test",
+        source: None,
+        kind: ProducerKind::Cpu { isa: "test16" },
+        space: AddressSpace(1),
+        unit: NonZeroU8::MIN,
+    }];
+    let stores = [StoreDescriptor {
+        id: store,
+        name: "code",
+        byte_len: 0x4000,
+    }];
+    let planes = [EvidencePlane { producer, store }];
+    let dictionary = EvidenceView::new(&producers, &stores, &planes, &[], 0).unwrap();
+    let mapping = |slot| InstructionMapping {
+        scope: dictionary
+            .location_scope(
+                producer,
+                0,
+                PhysicalSpan {
+                    store,
+                    start: 0,
+                    end: 0x4000,
+                },
+                OccurrenceId {
+                    segment: ContinuitySegment(1),
+                    ordinal: 1,
+                },
+            )
+            .unwrap(),
+        bank: Some(5),
+        slot: Some(slot),
+    };
+    let mut analysis = Analysis::default();
+    analysis.set_trace(Some(TraceConfig::default())).unwrap();
+    analysis.set_profiler::<System<NeoGeo>>(true);
+    let mut journal = Journal::default();
+    analysis.begin(&mut journal, board, Time::ng_aes(0), false);
+    let entry = journal.mark();
+    journal.insn(NeoCpu::M68k, 0x120, 1, Some(mapping(9)));
+    journal.rewind(&entry);
+    journal.insn(NeoCpu::M68k, 0x120, 1, Some(mapping(2)));
+    journal.boundary(
+        0,
+        StackBoundary {
+            at: 4,
+            pc: 0x122,
+            level: StackLevel {
+                sp: 4,
+                supervisor: false,
+            },
+            flow: StackFlow::Ordinary,
+            interrupt_frame: None,
+        },
+        None,
+    );
+    let cut = journal.mark();
+    journal.insn_end(NeoCpu::M68k);
+    journal.insn(NeoCpu::M68k, 0x122, 4, Some(mapping(3)));
+    journal.rewind(&cut);
+    analysis.finish(&mut journal, board, Time::ng_aes(4), true, &[]);
+    let trace = analysis.trace_view();
+    let profile = analysis.profiler_view().unwrap();
+    assert_eq!(trace.contexts.rows(), &[mapping(2)]);
+    assert_eq!(trace.entries.len(), 1);
+    assert_eq!(trace.entries[0].len, 0);
+    assert_eq!(trace.contexts, profile.m68k.contexts);
+    assert_eq!(
+        profile.m68k.pcs[0].address.context,
+        trace.entries[0].context
+    );
+    assert_eq!(profile.m68k.total.ticks, 3);
+
+    analysis.begin(&mut journal, board, Time::ng_aes(4), false);
+    journal.insn(NeoCpu::M68k, 0x122, 4, Some(mapping(4)));
+    analysis.finish(&mut journal, board, Time::ng_aes(4), false, &[]);
+    assert_eq!(analysis.trace_view(), trace);
+    assert_eq!(analysis.profiler_view().unwrap(), profile);
+    analysis.discontinuity();
+    assert!(analysis.trace_view().contexts.rows().is_empty());
+    assert!(
+        analysis
+            .profiler_view()
+            .unwrap()
+            .m68k
+            .contexts
+            .rows()
+            .is_empty()
+    );
+    assert_eq!(trace.contexts.rows(), &[mapping(2)]);
+}
