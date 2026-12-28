@@ -308,7 +308,7 @@ fn lane(offset: u64) -> usize {
 }
 
 fn width(start: u64, end: u64) -> usize {
-    usize::try_from(end - start).expect("one page")
+    usize::try_from(end - start).expect("bounded byte extent")
 }
 
 fn lanes(span: PhysicalSpan) -> core::ops::Range<usize> {
@@ -366,36 +366,69 @@ impl OverlayPass<'_, '_> {
         if h.writable.binary_search(&span.store).is_err() {
             return Ok(());
         }
+        let bytes = row.data.to_le_bytes();
         let change = if write.is_some() {
-            // A RAM clear outside observed images must cost no journal rows.
-            // Earlier changes in this pass can still install a binding.
-            if !self.may_be_bound(span) {
-                return Ok(());
-            }
-            Change::Store(span, row.data.to_le_bytes())
+            Change::Store(span, bytes)
         } else if matches!(row.kind, EvidenceKind::Instruction { .. }) {
-            Change::Execute(span, row.data.to_le_bytes(), row.part.event)
+            Change::Execute(span, bytes, row.part.event)
         } else {
             return Ok(());
         };
-        self.reserve(1, 0)?;
-        self.changes.push(change);
+        // Repeated clean execution, same-value stores and RAM clears outside
+        // covered images must not spend any of the change budget.
+        let needed = (span.start..span.end).zip(bytes).any(|(offset, value)| {
+            let bound = self.bound_byte(span.store, offset);
+            if write.is_some() {
+                bound.is_some_and(|prior| prior != value)
+            } else {
+                bound != Some(value)
+            }
+        });
+        if needed {
+            self.reserve(1, 0)?;
+            self.changes.push(change);
+        }
         Ok(())
     }
 
-    fn may_be_bound(&self, span: PhysicalSpan) -> bool {
-        let overlaps = |other: PhysicalSpan| {
-            other.store == span.store && other.start < span.end && span.start < other.end
-        };
-        self.history.ranges.iter().any(|r| overlaps(r.span))
-            || self
-                .extents
-                .iter()
-                .any(|p| p.source.is_some() && overlaps(p.span))
-            || self
-                .changes
-                .iter()
-                .any(|op| matches!(op, Change::Execute(target, ..) if overlaps(*target)))
+    // Project one lane through the bounded journal in application order.
+    // This leaves no provisional index to restore at S or T. Mismatching
+    // executions still reach retain(), which invalidates the segment.
+    fn bound_byte(&self, store: StoreId, offset: u64) -> Option<u8> {
+        let key = (store, offset / PAGE as u64);
+        let live = &self.history.live;
+        let mut bound = live
+            .binary_search_by_key(&key, |p| p.key)
+            .ok()
+            .and_then(|i| {
+                let page = &live[i];
+                let index = lane(offset);
+                page.known(index).then_some(page.bytes[index])
+            });
+        let covers =
+            |span: PhysicalSpan| span.store == store && (span.start..span.end).contains(&offset);
+        let mut extents = self.extents.iter();
+        for &change in &self.changes {
+            match change {
+                Change::Store(span, bytes) if covers(span) => {
+                    bound = bound.filter(|&old| old == bytes[width(span.start, offset)]);
+                }
+                Change::Execute(span, bytes, _) if covers(span) => {
+                    bound = Some(bytes[width(span.start, offset)]);
+                }
+                Change::Load(_, count) => {
+                    for piece in extents.by_ref().take(count) {
+                        if covers(piece.span) {
+                            bound = piece
+                                .source
+                                .map(|pos| self.bytes[pos + width(piece.span.start, offset)]);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        bound
     }
 
     /// One proven completed installation, including an identical reload.
@@ -1149,12 +1182,59 @@ mod tests {
     }
 
     #[test]
+    fn clean_execution_loops_cost_no_changes_across_edits_loads_and_withdrawal() {
+        let mut h = history();
+        let old = load(&mut h, 255, &[1, 2]);
+        let mut pass = h.begin().unwrap();
+        let word = |edge, data| EvidenceRecord {
+            backing: EvidenceBacking::Physical(span(255, 257)),
+            size: Size::Word,
+            data,
+            ..execute(edge, 255, 1)
+        };
+        for i in 1..=CHANGES as u64 * 2 {
+            pass.record_current(&word(i, 0x0201)).unwrap();
+        }
+        assert!(pass.changes.is_empty());
+        pass.record_current(&store(600, 256, 3)).unwrap();
+        let dirty = pass.mark();
+        pass.complete_load(None, &[extent(255, &[5, 6])]).unwrap();
+        pass.record_current(&word(602, 0x0605)).unwrap();
+        assert_eq!(pass.changes.len(), 2);
+        pass.rewind(&dirty);
+        for i in 0..CHANGES as u64 * 2 {
+            pass.record_current(&word(602 + i, 0x0301)).unwrap();
+            pass.record_current(&store(602 + i, 256, 3)).unwrap();
+        }
+        assert_eq!(pass.changes.len(), 2);
+        pass.retain().unwrap();
+        assert_eq!(h.images().len(), 2);
+        assert_eq!(h.ranges()[0].occurrence, old);
+        assert_eq!(
+            h.images()[1].origin,
+            OverlayOrigin::Execution(key(CPU, 602))
+        );
+        let mut pass = h.begin().unwrap();
+        pass.record_current(&word(1200, 0x0401)).unwrap();
+        assert_eq!(pass.retain(), Err(DebugError::Unavailable));
+        assert!(h.lost_continuity());
+    }
+
+    fn fill_journal(pass: &mut OverlayPass<'_, '_>) {
+        let mut value = 1;
+        for i in 0..CHANGES as u64 / 2 {
+            pass.record_current(&execute(3 * i + 1, 0, value)).unwrap();
+            value ^= 1;
+            pass.record_current(&store(3 * i + 2, 0, value)).unwrap();
+        }
+        assert_eq!(pass.changes.len(), CHANGES);
+    }
+
+    #[test]
     fn invalid_load_at_journal_limit_preserves_the_accepted_prefix() {
         let mut h = history();
         let mut pass = h.begin().unwrap();
-        for i in 0..CHANGES as u64 {
-            pass.record_current(&execute(i + 1, 0, 1)).unwrap();
-        }
+        fill_journal(&mut pass);
         let full = pass.mark();
         assert_eq!(
             pass.complete_load(None, &[extent(1, b"a"), extent(1, b"b")]),
@@ -1162,7 +1242,7 @@ mod tests {
         );
         assert_eq!(pass.mark(), full);
         pass.retain().unwrap();
-        assert_eq!(h.images().len(), 1);
+        assert_eq!(h.ordinal, CHANGES as u64 / 2);
         assert!(!h.lost_continuity());
     }
 
@@ -1209,16 +1289,14 @@ mod tests {
         assert_eq!(h.extents(initial).next(), Some(extent(0, &[1])));
         h.reset(ContinuitySegment(8)).unwrap();
         let mut pass = h.begin().unwrap();
-        for i in 0..CHANGES as u64 {
-            pass.record_current(&execute(i + 1, 0, 1)).unwrap();
-        }
+        fill_journal(&mut pass);
         assert_eq!(
-            pass.record_current(&store(500, 0, 2)),
+            pass.record_current(&execute(500, 0, 1)),
             Err(DebugError::QueueFull)
         );
         assert_eq!(pass.retain(), Err(DebugError::Unavailable));
         assert!(h.lost_continuity());
-        assert_eq!(h.images().len(), 1);
+        assert_eq!(h.ordinal, CHANGES as u64 / 2);
         let payload = OverlayHistory::MAX_PAYLOAD_BYTES;
         assert!(payload + SparseCdl::MAX_PAYLOAD_BYTES + MAX_VIEW_BYTES <= MAX_BYTES);
     }
