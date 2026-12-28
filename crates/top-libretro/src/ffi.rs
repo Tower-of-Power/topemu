@@ -1839,7 +1839,7 @@ mod tests {
         let settings = loaded.session.md_settings().unwrap();
         assert_eq!(settings.value("md_mix_profile"), Some("custom"));
         assert_eq!(settings.value("md_custom_board"), Some("cdx"));
-        assert!(saved_md_file(&mut core) == before);
+        assert_eq!(saved_md_file(&mut core), before);
         core.unload();
         MIX_EDIT.take();
     }
