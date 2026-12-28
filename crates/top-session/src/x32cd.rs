@@ -426,7 +426,13 @@ impl NativeSession<S32xCd> {
     }
 
     pub(crate) fn discard_x32cd_output(&mut self) {
-        self.system.set_board_filter(self.settings.board_filter());
+        // Direct checkpoint restores also run while the integrity gate
+        // is closed. Keep the board paired with the forced VA3 mix.
+        self.system.set_board_filter(if self.integrity_gate.forced {
+            top_core::MdBoardFilter::COMMON
+        } else {
+            self.settings.board_filter()
+        });
         if let Some(debug) = &mut self.staging.debugger {
             debug.reset_timeline();
         }
@@ -1984,6 +1990,36 @@ mod tests {
         play.set_integrity_mode(false).unwrap();
         play.push_event(event(at, "md_fm_volume", "0")).unwrap();
         assert_eq!(play.options().value("md_fm_volume"), Some("0"));
+    }
+
+    #[test]
+    fn x32cd_checkpoint_respects_the_forced_board_until_integrity_ends() {
+        use top_core::MdBoardFilter;
+
+        let mut live = exact(&[0x60, 0xfe]);
+        live.push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::Option {
+                key: "md_mix_profile".into(),
+                value: "cdx".into(),
+            },
+        })
+        .unwrap();
+        assert_eq!(live.system.board_filter(), MdBoardFilter::Cdx);
+        let cdx = live.x32cd_checkpoint().unwrap();
+        live.set_integrity_mode(true).unwrap();
+        assert!(live.integrity_mode());
+        assert!(live.active_integrity_claim().is_none());
+        let reference = live.x32cd_checkpoint().unwrap();
+        for checkpoint in [&reference, &cdx] {
+            live.restore_x32cd_checkpoint(checkpoint).unwrap();
+            assert_eq!(live.system.board_filter(), MdBoardFilter::COMMON);
+            assert!(live.integrity().enhancements.is_empty());
+        }
+        live.set_integrity_mode(false).unwrap();
+        assert_eq!(live.system.board_filter(), MdBoardFilter::Cdx);
+        live.restore_x32cd_checkpoint(&reference).unwrap();
+        assert_eq!(live.system.board_filter(), MdBoardFilter::Cdx);
     }
 
     #[test]

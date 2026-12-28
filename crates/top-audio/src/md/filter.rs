@@ -155,6 +155,18 @@
 //! 1.18 and 1.08 for an equal-resistor Sallen-Key circuit. That topology
 //! is inferred, so this check adds no independent measurement.
 //!
+//! # Mono outputs outside the preset table
+//!
+//! The mono recordings in \[1] combine both panned patches. The fits are
+//! `hw-measured` for those specimens and `single-source` for each revision.
+//! They cannot establish the stereo FM/PSG balance used above.
+//!
+//! - Genesis 3 VA1 and VA2 fit a shared second-order section near 9.1 kHz
+//!   with Q 1.0 and 1.2 respectively, and a first-order FM section near
+//!   7–8 kHz. The RMS error is 0.7–0.8 dB (U-0007).
+//! - Model 1 VA3 mono AV fits a 3020 Hz pole and a second near 59 kHz.
+//!   The VA3 preset describes the headphone jack (U-0134).
+//!
 //! # Known unknowns
 //!
 //! - U-0007: boards without a recording, unit spread, absolute level.

@@ -1254,6 +1254,9 @@ impl MdMachine {
 
     pub(crate) fn set_board_filter(&mut self, board: top_audio::MdBoardFilter) {
         self.chips.console.timing.set_board_filter(board);
+        // A board change also invalidates the muted sum, even if the
+        // listener switches back before the next sample.
+        self.chips.av.audible_filter.select(board);
     }
 
     pub(crate) fn audio_position(&self) -> u64 {

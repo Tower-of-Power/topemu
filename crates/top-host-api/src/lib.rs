@@ -767,6 +767,8 @@ pub trait OptionSet {
     }
     /// Values initialized by an explicit transition in the edited layer.
     /// Read related values from that layer, including inherited choices.
+    /// Apply these values before the triggering edit so a live session
+    /// never activates a stale value from a previous selection.
     fn dependent_edits<'a>(
         &self,
         _key: &str,

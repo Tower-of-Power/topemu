@@ -825,6 +825,14 @@ fn changes(environment: Environment, settings: &MdSettings) -> (Vec<(OptionDef, 
         }
     }
     edits.extend(seeds);
+    // Each event takes effect immediately. Install the board (whether
+    // explicit or seeded) before Custom can select a stale filter model.
+    if let Some(index) = edits
+        .iter()
+        .position(|(opt, value)| opt.key == "md_mix_profile" && value == "custom")
+    {
+        edits[index..].rotate_left(1);
+    }
     (edits, changed_display)
 }
 
@@ -835,6 +843,7 @@ mod mix_profile_seed_tests {
 
     thread_local! {
         static WRITTEN: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
+        static EXPLICIT_BOARD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
     unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> bool {
@@ -844,6 +853,7 @@ mod mix_profile_seed_tests {
                 let variable = unsafe { &mut *data.cast::<abi::Variable>() };
                 let value = match unsafe { CStr::from_ptr(variable.key) }.to_bytes() {
                     b"md_mix_profile" => c"custom",
+                    b"md_custom_board" if EXPLICIT_BOARD.get() => c"nomad",
                     b"md_psg_volume" => c"50",
                     _ => return false,
                 };
@@ -874,6 +884,26 @@ mod mix_profile_seed_tests {
             .filter(|edit| edit.0.key == key)
             .map(|edit| edit.1.as_str())
             .collect()
+    }
+
+    #[test]
+    fn custom_activates_after_the_seeded_or_explicit_board() {
+        let mut settings = MdSettings::portable();
+        settings.select_audio("md_mix_profile", "cdx").unwrap();
+        for (explicit, expected) in [(false, "cdx"), (true, "nomad")] {
+            EXPLICIT_BOARD.set(explicit);
+            WRITTEN.with_borrow_mut(Vec::clear);
+            let (edits, _) = changes(Environment(Some(environment)), &settings);
+            assert_eq!(picked(&edits, "md_custom_board"), [expected]);
+            assert_eq!(edits.last().unwrap().0.key, "md_mix_profile");
+            WRITTEN.with_borrow(|written| {
+                assert_eq!(
+                    written.iter().any(|(key, _)| key == "md_custom_board"),
+                    !explicit
+                );
+            });
+        }
+        EXPLICIT_BOARD.set(false);
     }
 
     #[test]

@@ -1806,6 +1806,42 @@ mod tests {
             ext::integrity_text(core.loaded.as_ref().unwrap())
         });
         core.unload();
+        MIX_EDIT.take();
+    }
+
+    fn saved_md_file(core: &mut Core) -> Vec<u8> {
+        let mut bytes = vec![0; core.loaded.as_ref().unwrap().state_size];
+        // SAFETY: the buffer covers the advertised serialization size.
+        assert!(unsafe { core.serialize(bytes.as_mut_ptr().cast(), bytes.len()) });
+        bytes
+    }
+
+    #[test]
+    #[cfg_attr(
+        any(feature = "tower-nes", feature = "tower-pcfx"),
+        ignore = "this core serves another system"
+    )]
+    fn entering_custom_preserves_the_running_board_history() {
+        let mut core = Core {
+            initialized: true,
+            ..Core::new()
+        };
+        load_idle_md(&mut core);
+        core.environment = Environment(Some(mix_environment));
+        MIX_EDIT.replace(("md_mix_profile", CString::new("cdx").unwrap()));
+        core.run();
+        let before = saved_md_file(&mut core);
+        // Apply the entire update at this cut, before another sample can
+        // hide a history reset. Only the listening controls should change.
+        MIX_EDIT.replace(("md_mix_profile", CString::new("custom").unwrap()));
+        let loaded = core.loaded.as_mut().unwrap();
+        options::update(core.environment, &mut loaded.session);
+        let settings = loaded.session.md_settings().unwrap();
+        assert_eq!(settings.value("md_mix_profile"), Some("custom"));
+        assert_eq!(settings.value("md_custom_board"), Some("cdx"));
+        assert!(saved_md_file(&mut core) == before);
+        core.unload();
+        MIX_EDIT.take();
     }
 
     #[test]
@@ -1817,13 +1853,7 @@ mod tests {
         };
         load_idle_md(&mut core);
         core.run();
-        let save = |core: &mut Core| {
-            let mut bytes = vec![0; core.loaded.as_ref().unwrap().state_size];
-            // SAFETY: the buffer covers the advertised serialization size.
-            assert!(unsafe { core.serialize(bytes.as_mut_ptr().cast(), bytes.len()) });
-            bytes
-        };
-        let initial = save(&mut core);
+        let initial = saved_md_file(&mut core);
         let mut expected = None;
         for mode in [c"off", c"blend", c"smart", c"off"] {
             assert!(core.unserialize(&initial));
@@ -1839,7 +1869,7 @@ mod tests {
                 .md()
                 .digests()
                 .unwrap();
-            let result = (digests, save(&mut core));
+            let result = (digests, saved_md_file(&mut core));
             if let Some(expected) = &expected {
                 assert_eq!(&result, expected);
             } else {

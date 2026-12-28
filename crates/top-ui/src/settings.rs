@@ -1589,20 +1589,7 @@ impl OpenSettings {
             .inner;
 
         if let Some(edit) = edit {
-            let value = match edit {
-                RowEdit::Inherit => None,
-                RowEdit::Set(value) => Some(value),
-            };
-            let seeds = value
-                .as_deref()
-                .map(|to| dependent_edits(model, overrides, option, to))
-                .unwrap_or_default();
-            changes.push(self.change(model, option, value));
-            for (key, seed) in seeds {
-                if let Some(def) = model.options.schema().iter().find(|def| def.key == key) {
-                    changes.push(self.change(model, def, Some(seed)));
-                }
-            }
+            self.push_option_edit(model, overrides, option, edit, changes);
         }
     }
 
@@ -2444,20 +2431,7 @@ impl OpenSettings {
             })
             .inner
         {
-            let value = match edit {
-                RowEdit::Inherit => None,
-                RowEdit::Set(value) => Some(value),
-            };
-            let seeds = value
-                .as_deref()
-                .map(|to| dependent_edits(model, overrides, option, to))
-                .unwrap_or_default();
-            changes.push(self.change(model, option, value));
-            for (key, seed) in seeds {
-                if let Some(def) = model.options.schema().iter().find(|def| def.key == key) {
-                    changes.push(self.change(model, def, Some(seed)));
-                }
-            }
+            self.push_option_edit(model, overrides, option, edit, changes);
         }
     }
 
@@ -2576,6 +2550,30 @@ impl OpenSettings {
             });
         }
         edit
+    }
+
+    fn push_option_edit(
+        &self,
+        model: &SettingsModel<'_>,
+        overrides: Option<&BTreeMap<String, String>>,
+        option: &OptionDef,
+        edit: RowEdit,
+        changes: &mut Vec<SettingsChange>,
+    ) {
+        let value = match edit {
+            RowEdit::Inherit => None,
+            RowEdit::Set(value) => {
+                // A live session applies each event immediately. Initialize
+                // hidden controls before the parent makes them effective.
+                for (key, seed) in dependent_edits(model, overrides, option, &value) {
+                    if let Some(def) = model.options.schema().iter().find(|def| def.key == key) {
+                        changes.push(self.change(model, def, Some(seed)));
+                    }
+                }
+                Some(value)
+            }
+        };
+        changes.push(self.change(model, option, value));
     }
 
     fn change(
@@ -4071,23 +4069,16 @@ impl<'m, 'a> GlobalTree<'m, 'a> {
             || option.values.len() < 2
     }
 
-    /// Sets the global value of `option` to `value`, as the window's row
-    /// does: the change, with its live-apply decision, then the dependent
-    /// rows the schema seeds.
+    /// Apply global edits in the same order as the settings window.
     pub(crate) fn set(&self, option: &OptionDef, value: &str) -> Vec<SettingsChange> {
-        let seeds = dependent_edits(self.model, None, option, value);
-        let mut changes = vec![self.open.change(self.model, option, Some(value.to_owned()))];
-        for (key, seed) in seeds {
-            if let Some(def) = self
-                .model
-                .options
-                .schema()
-                .iter()
-                .find(|def| def.key == key)
-            {
-                changes.push(self.open.change(self.model, def, Some(seed)));
-            }
-        }
+        let mut changes = Vec::new();
+        self.open.push_option_edit(
+            self.model,
+            None,
+            option,
+            RowEdit::Set(value.to_owned()),
+            &mut changes,
+        );
         changes
     }
 }

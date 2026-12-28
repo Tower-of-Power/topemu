@@ -1990,7 +1990,17 @@ mod settings {
         let page = s.click(&page, Role::Tab, "Audio");
         let page = s.select(&page, "Mix profile", "Sega CDX (DIN)");
         assert!(!page.shows("PSG volume"));
+        s.changes.clear();
         let page = s.select(&page, "Mix profile", "Custom");
+        assert_eq!(
+            s.changes.iter().map(|c| c.key.as_str()).collect::<Vec<_>>(),
+            [
+                "md_custom_board",
+                "md_fm_volume",
+                "md_psg_volume",
+                "md_mix_profile"
+            ]
+        );
         assert_eq!(
             page.node(Role::ComboBox, "PSG volume").1.value(),
             Some("60%")
@@ -2048,7 +2058,10 @@ mod settings {
             Some("150%")
         );
         let page = s.select(&page, "Mix profile", "Sega CDX (DIN)");
+        s.changes.clear();
         s.select(&page, "Mix profile", "Custom");
+        assert_eq!(s.changes.first().unwrap().key, "md_custom_board");
+        assert_eq!(s.changes.last().unwrap().key, "md_mix_profile");
         let game = &s.per_game["cafe-117"];
         assert_eq!(game["md_custom_board"], "cdx");
         assert_eq!(game["md_fm_volume"], "100");
