@@ -1694,3 +1694,170 @@ fn shadow_respects_priority_and_halves_the_result_after_offset() {
     chip.write(reg::PRISA, 1);
     assert_eq!(mixed(&chip, &[0x7FE])[0], [0, 124, 0]);
 }
+
+#[test]
+fn extended_calculation_uses_lower_screen_enables_and_the_third_format() {
+    let mut chip = two_images();
+    chip.write(reg::BKTAL, 0x20);
+    poke(&mut chip, 0x40, &[0x03E0]);
+    to_field_start(&mut chip);
+    chip.write(reg::CCCTL, 0x403);
+    chip.write(reg::SFCCMD, 4); // NBG1 has no special bit. Only a winner tests it.
+    assert!(chip.state().registers.colour_supported());
+    assert_eq!(mixed(&chip, &[])[0], [124, 62, 62]);
+    assert_eq!(mixed(&chip, &[])[3], [0, 0, 248]);
+    chip.write(reg::CCCTL, 0x401);
+    assert_eq!(mixed(&chip, &[])[0], [124, 0, 124]);
+    chip.write(reg::CCCTL, 0x603);
+    assert_eq!(mixed(&chip, &[])[0], [0, 124, 124]);
+    chip.write(reg::CCCTL, 0x503);
+    assert_eq!(mixed(&chip, &[])[0], [248, 124, 124]);
+
+    // The sprite uses 0:32 so the result exposes the lower calculation.
+    chip.write(reg::PRISA, 4);
+    chip.write(reg::SPCTL, 0x420);
+    chip.write(reg::CCRSA, 31);
+    chip.write(reg::CCCTL, 0x441);
+    let sprites = [0x83E0; 4];
+    assert_eq!(mixed(&chip, &sprites)[0], [124, 0, 124]);
+    chip.write(reg::RAMCTL, 0x1000);
+    assert_eq!(mixed(&chip, &sprites)[0], [248, 0, 0]); // palette third
+    assert_eq!(mixed(&chip, &sprites)[2], [124, 124, 0]); // RGB BACK third
+    // When the sprite ranks third its own format decides if it contributes.
+    chip.write(reg::CCCTL, 0x603);
+    chip.write(reg::PRISA, 2);
+    assert!(chip.write_colour_ram(6, 0x03E0));
+    assert_eq!(mixed(&chip, &sprites)[0], [0, 124, 124]);
+    assert_eq!(mixed(&chip, &[3])[0], [0, 0, 248]);
+    chip.write(reg::PRISA, 4);
+    chip.write(reg::CCCTL, 0x441);
+    chip.write(reg::RAMCTL, 0x2000);
+    assert!(chip.write_colour_ram(4, 0));
+    assert!(chip.write_colour_ram(6, 251));
+    assert!(chip.write_colour_ram(8, 255));
+    assert!(chip.write_colour_ram(10, 0));
+    assert_eq!(mixed(&chip, &sprites)[0], [251, 0, 0]);
+    assert_eq!(mixed(&chip, &sprites)[2], [125, 124, 0]);
+    chip.write(reg::CCCTL, 0x401);
+    assert_eq!(mixed(&chip, &sprites)[0], [0, 248, 0]);
+}
+
+#[test]
+fn gradation_filters_the_designated_screen_before_priority() {
+    let mut chip = two_images();
+    poke(&mut chip, 0x2000, &[0x1231]);
+    assert!(chip.write_colour_ram(6, 0x03E0));
+    chip.write(reg::CCRNA, 31);
+    // NBG0 first, with EXCCEN also set. Repeat dot zero at the left edge (M9).
+    chip.write(reg::CCCTL, 0xA403);
+    assert!(chip.state().registers.colour_supported());
+    assert_eq!(
+        mixed(&chip, &[]),
+        [[248, 0, 0], [124, 0, 124], [62, 124, 62], [124, 62, 62]]
+    );
+    // NBG0 behind both the sprite and NBG1 at dot 0, then second.
+    chip.write(reg::PRINA, 0x0403);
+    chip.write(reg::PRISA, 5);
+    chip.write(reg::SPCTL, 0x520);
+    chip.write(reg::CCRSA, 31);
+    chip.write(reg::CCRNA, 0x1F1F);
+    chip.write(reg::CCCTL, 0xA043);
+    assert_eq!(
+        mixed(&chip, &[0x83E0]),
+        [[0, 0, 248], [124, 0, 124], [62, 124, 62], [124, 62, 62]]
+    );
+    // A sprite can itself be the selected screen.
+    chip.write(reg::CCCTL, 0x8040);
+    assert_eq!(mixed(&chip, &[0x801F, 0xFC00])[1], [124, 0, 124]);
+}
+
+#[test]
+fn gradation_requires_a_valid_selection_in_normal_display_and_cram_zero() {
+    let mut chip = two_images();
+    for selection in 0..8 {
+        chip.write(reg::CCCTL, 0x8001 | selection << 12);
+        assert_eq!(
+            chip.state().registers.colour_supported(),
+            !matches!(selection, 3 | 7)
+        );
+    }
+    chip.write(reg::CCCTL, 0xA001);
+    for mode in [0x1000, 0x2000] {
+        chip.write(reg::RAMCTL, mode);
+        assert!(!chip.state().registers.colour_supported());
+    }
+    chip.write(reg::RAMCTL, 0);
+    chip.write(reg::TVMD, 0x8002);
+    assert!(!chip.state().registers.colour_supported());
+    chip.write(reg::CCCTL, 0x401);
+    assert!(!chip.state().registers.colour_supported());
+}
+
+#[test]
+fn inserting_line_colour_changes_the_lower_weights_in_table_12_2() {
+    let mut chip = two_images();
+    chip.write(reg::LCTAL, 0x40);
+    chip.write(reg::BKTAL, 0x41);
+    poke(&mut chip, 0x80, &[3, 0x001F]);
+    assert!(chip.write_colour_ram(6, 0x03E0));
+    chip.write(reg::LNCLEN, 1);
+    chip.write(reg::CCRLB, 31);
+    to_field_start(&mut chip);
+    // The line ratio exposes the entire lower calculation. Green LNCL,
+    // blue NBG1, red BACK. In mode 0 the denominator stays four.
+    for (control, expected) in [
+        (0x603, [0, 248, 0]),
+        (0x621, [0, 124, 124]),
+        (0x623, [0, 124, 62]),
+    ] {
+        chip.write(reg::CCCTL, control);
+        assert!(chip.state().registers.colour_supported());
+        assert_eq!(mixed(&chip, &[])[0], expected);
+        // BACK is third here. Bit 5 cannot turn on a fourth contribution.
+        assert_eq!(
+            mixed(&chip, &[])[2],
+            if control == 0x603 {
+                [0, 248, 0]
+            } else {
+                [124, 124, 0]
+            }
+        );
+    }
+    chip.write(reg::RAMCTL, 0x1000);
+    assert_eq!(mixed(&chip, &[])[0], [0, 248, 0]); // palette third
+    // Put a direct blue sprite between the planes. The fourth image
+    // is a palette dot at x=0 and RGB BACK at x=2.
+    chip.write(reg::PRINA, 0x0103);
+    chip.write(reg::PRISA, 2);
+    chip.write(reg::SPCTL, 0x20);
+    chip.write(reg::CCCTL, 0x661);
+    let row = mixed(&chip, &[0xFC00; 4]);
+    assert_eq!(row[0], [0, 124, 124]);
+    assert_eq!(row[2], [62, 124, 62]);
+    chip.write(reg::CCCTL, 0x621);
+    assert_eq!(mixed(&chip, &[0xFC00; 4])[2], [0, 124, 124]);
+    // Gradation excludes both line insertion and extended calculation.
+    chip.write(reg::RAMCTL, 0);
+    chip.write(reg::CCCTL, 0xA623);
+    assert_eq!(mixed(&chip, &[])[0], [248, 0, 0]);
+}
+
+#[test]
+fn double_density_line_colour_alternates_parity_and_steps_two_words() {
+    let mut chip = picture(0, |chip| {
+        chip.write(reg::TVMD, 0x80C0);
+        chip.write(reg::LCTAU, 0x8003);
+        chip.write(reg::LCTAL, 0xFFFE);
+    });
+    let first = chip.state().odd_field;
+    for odd in [first, !first] {
+        assert_eq!(chip.state().odd_field, odd);
+        let parity = u32::from(!odd);
+        assert_eq!(chip.state().line_word, 0x3_FFFE + parity);
+        to_line(&mut chip, 1);
+        assert_eq!(chip.state().line_word, parity);
+        to_line(&mut chip, 2);
+        assert_eq!(chip.state().line_word, 2 + parity);
+        to_field_start(&mut chip);
+    }
+}

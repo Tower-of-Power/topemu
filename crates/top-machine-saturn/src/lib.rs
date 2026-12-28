@@ -61,8 +61,8 @@ pub use top_saturn::profile::{BOOT_ROMS, BootRom, FirmwareError, FirmwareGroup, 
 pub use top_smpc::Area;
 pub use top_smpc::rtc::{Battery, Start};
 
-/// Epoch 18 clocks the CD pickup and host transfers.
-pub const BEHAVIOUR_EPOCH: u16 = 18;
+/// Epoch 19 adds extended colour calculation and gradation to VDP2.
+pub const BEHAVIOUR_EPOCH: u16 = 19;
 
 mod audio;
 
