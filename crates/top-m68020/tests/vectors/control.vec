@@ -1,0 +1,225 @@
+# SPDX-License-Identifier: MPL-2.0
+# Synthetic C-12 program-control vectors (`BRA`, `BSR`, `Bcc` with 8/16/32-bit
+# displacements, `DBcc`, `Scc`, `JMP`, `JSR`, `RTS`, `RTR`, `RTD`, `LINK.W`,
+# `LINK.L`, `UNLK`, and odd-PC address errors).
+# All entries are project-authored; no external vector data is included.
+
+case control_bra_byte_forward
+group control
+confidence official
+note M68000PM p.4-58: BRA.B +6 adds displacement to PC+2
+in.pc 00001000
+in.sr 2700
+code 6006
+out.pc 00001008
+out.sr 2700
+
+case control_bra_word_backward
+group control
+confidence official
+note M68000PM p.4-58: BRA.W -16 adds signed 16-bit displacement to PC+2
+in.pc 00001000
+in.sr 2700
+code 6000FFF0
+out.pc 00000FF2
+out.sr 2700
+
+case control_bra_long_32bit
+group control
+confidence official
+note M68000PM p.4-58: BRA.L adds signed 32-bit displacement to PC+2
+in.pc 00001000
+in.sr 2700
+code 60FF00010020
+out.pc 00011022
+out.sr 2700
+
+case control_bcc_long_taken
+group control
+confidence official
+note M68000PM p.4-22: BEQ.L with Z=1 branches by 32-bit displacement
+in.pc 00001000
+in.sr 2704
+code 67FF00020004
+out.pc 00021006
+out.sr 2704
+
+case control_bcc_long_not_taken_odd_disp
+group control
+confidence official
+note M68000PM p.4-22: untaken BNE.L advances PC by 6 and ignores odd displacement
+in.pc 00001000
+in.sr 2704
+code 66FF00000001
+out.pc 00001006
+out.sr 2704
+
+case control_bsr_long_pushes_next_pc
+group control
+confidence official
+note M68000PM p.4-60: BSR.L pushes PC+6 before branching to PC+2+d32
+port 16
+in.pc 00001002
+in.a7 00000800
+in.sr 2700
+code 61FF00010010
+out.pc 00011014
+out.a7 000007FC
+out.mem 000007FC:00001008
+
+case control_dbcc_cond_true_no_decrement
+group control
+confidence official
+note M68000PM p.4-89: DBEQ with Z=1 leaves Dn unchanged and falls through
+in.pc 00001000
+in.d0 ABCD0005
+in.sr 2704
+code 57C8FFF8
+out.pc 00001004
+out.d0 ABCD0005
+out.sr 2704
+
+case control_dbcc_decrement_and_branch
+group control
+confidence official
+note M68000PM p.4-89: DBF decrements low word only and branches when result != $FFFF
+in.pc 00001000
+in.d1 12340001
+in.sr 2700
+code 51C9FFFC
+out.pc 00000FFE
+out.d1 12340000
+out.sr 2700
+
+case control_dbcc_expires_at_minus_one
+group control
+confidence official
+note M68000PM p.4-89: DBF falls through when low word decrements from 0 to $FFFF
+in.pc 00001000
+in.d1 12340000
+in.sr 2700
+code 51C90001
+out.pc 00001004
+out.d1 1234FFFF
+out.sr 2700
+
+case control_scc_register_and_memory
+group control
+confidence official
+note M68000PM p.4-172: Scc writes $FF/$00 to byte operand and preserves CCR
+in.pc 00001000
+in.d2 DEADBE55
+in.a0 00000300
+in.sr 2714
+mem 00000300:AA
+code 57C256D0
+out.pc 00001004
+out.d2 DEADBEFF
+out.sr 2714
+out.mem 00000300:00
+
+case control_jmp_pc_relative
+group control
+confidence official
+note M68000PM p.4-105: JMP (d16,PC) targets extension_pc + sign_ext(d16)
+in.pc 00001000
+in.sr 2700
+code 4EFA01FE
+out.pc 00001200
+out.sr 2700
+
+case control_jsr_abs_long_and_rts
+group control
+confidence official
+note M68000PM pp.4-106,4-169: JSR pushes post-extension PC and RTS pops it
+port 8
+in.pc 00001000
+in.a7 00000800
+in.sr 2700
+mem 00001200:4E75
+code 4EB900001200
+out.pc 00001006
+out.a7 00000800
+out.mem 000007FC:00001006
+
+case control_rtr_restores_ccr_only
+group control
+confidence official
+note M68000PM p.4-168: RTR restores CCR bits 4..0 without altering SR upper byte
+in.pc 00001000
+in.a7 00000800
+in.sr 2708
+mem 00000800:FFFF00001400
+code 4E77
+out.pc 00001400
+out.a7 00000806
+out.sr 271F
+
+case control_rtd_signed_displacement
+group control
+confidence official
+note M68000PM p.4-166: RTD pops PC then adds sign-extended 16-bit displacement to A7
+in.pc 00001000
+in.a7 00000800
+in.sr 2711
+mem 00000800:00001500
+code 4E74000C
+out.pc 00001500
+out.a7 00000810
+out.sr 2711
+
+case control_link_word_and_unlk
+group control
+confidence official
+note M68000PM pp.4-109,4-194: LINK.W allocates frame and UNLK restores A6 and A7
+in.pc 00001000
+in.a6 11223344
+in.a7 00000800
+in.sr 2700
+code 4E56FFF04E5E
+out.pc 00001006
+out.a6 11223344
+out.a7 00000800
+out.mem 000007FC:11223344
+
+case control_link_long_32bit
+group control
+confidence official
+note M68000PM p.4-109: LINK.L adds signed 32-bit displacement to A7 - 4
+in.pc 00001000
+in.a6 CAFEBABE
+in.a7 00020800
+in.sr 2700
+code 480EFFFF0000
+out.pc 00001006
+out.a6 000207FC
+out.a7 000107FC
+out.mem 000207FC:CAFEBABE
+
+case control_link_a7_and_unlk_a7
+group control
+confidence synthetic
+note U-4975 provisional choice: LINK.W A7 pushes pre-decrement A7; UNLK A7 restores popped value directly
+in.pc 00001000
+in.a7 00000800
+in.sr 2700
+code 4E5700004E5F
+out.pc 00001006
+out.a7 00000800
+out.mem 000007FC:00000800
+
+case control_odd_bsr_address_error
+group control
+confidence synthetic
+note M68020UM §6.1.3 (odd BSR pushes return PC before vector 3) + frames.rs format $A SSW $3000 layout
+in.pc 00001000
+in.a7 00000800
+in.vbr 00002000
+in.sr 2700
+mem 0000200C:00003000
+code 6103
+expect_vector 3
+out.pc 00003000
+out.a7 000007DC
+out.mem 000007FC:00001002
+out.mem 000007DC:270000001005A00C00003000

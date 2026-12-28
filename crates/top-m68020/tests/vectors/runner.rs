@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use top_m68020::bus::{DRIVEN_ADDRESS_MASK, Port, Transfer};
-use top_m68020::cpu::Cpu;
+use top_m68020::cpu::{Cpu, Sequencer};
 use top_m68020::decode::decode;
 use top_m68020::ea::{Effective, Mode, Size};
 use top_m68020::exception::{Frame, Vector};
@@ -392,6 +392,30 @@ pub fn run_exception_case(case: &VectorCase) {
         }
         _ => panic!("{}: unknown exception action `{action}`", case.name),
     }
+}
+
+/// Runs a `control` vector end-to-end through `Cpu` and `TestBus`.
+pub fn run_control_case(case: &VectorCase) {
+    let (mut cpu, mut bus) = apply_init(case);
+    let target_pc = case
+        .expect_regs
+        .pc
+        .unwrap_or_else(|| panic!("{}: control case missing out.pc", case.name));
+    let mut started = false;
+    let clocks = run_until(&mut cpu, &mut bus, 1024, |cpu| {
+        if cpu.sequencer != Sequencer::idle() || cpu.pending.exception_step != EXCEPTION_IDLE {
+            started = true;
+        }
+        started
+            && cpu.registers.pc == target_pc
+            && cpu.sequencer == Sequencer::idle()
+            && cpu.pending.exception_step == EXCEPTION_IDLE
+            && cpu.bus.transfer.is_none()
+    });
+    if let Some(expected_vec) = case.expect_vector {
+        assert_eq!(cpu.pending.vector, expected_vec, "{}: vector", case.name);
+    }
+    assert_expected(case, &cpu, &bus, clocks);
 }
 
 /// Runs a pure kernel vector (`muldiv-w`, `muldiv-l`, `bcd`, `bit-bf`).
