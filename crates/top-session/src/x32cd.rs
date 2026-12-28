@@ -319,6 +319,7 @@ impl NativeSession<S32xCd> {
 
     pub(crate) fn configured_x32cd(mut system: System<S32xCd>, settings: MdSettings) -> Self {
         system.set_audio_mix(settings.audio_mix());
+        system.set_board_filter(settings.board_filter());
         let crop_active = settings.value(APERTURE_KEY) == Some("active");
         let mut surface = Surface::md();
         surface.release_pixels();
@@ -425,6 +426,13 @@ impl NativeSession<S32xCd> {
     }
 
     pub(crate) fn discard_x32cd_output(&mut self) {
+        // Direct checkpoint restores also run while the integrity gate
+        // is closed. Keep the board paired with the forced VA3 mix.
+        self.system.set_board_filter(if self.integrity_gate.forced {
+            top_core::MdBoardFilter::COMMON
+        } else {
+            self.settings.board_filter()
+        });
         if let Some(debug) = &mut self.staging.debugger {
             debug.reset_timeline();
         }
@@ -494,6 +502,8 @@ impl NativeSession<S32xCd> {
         self.detach_for_integrity();
         self.integrity_gate.enter(claim);
         self.system.set_audio_mix(top_core::MdAudioMix::VA3);
+        self.system
+            .set_board_filter(top_core::MdBoardFilter::COMMON);
         Ok(())
     }
 
@@ -502,6 +512,7 @@ impl NativeSession<S32xCd> {
     pub fn leave_integrity_claim(&mut self) {
         self.integrity_gate.leave();
         self.system.set_audio_mix(self.settings.audio_mix());
+        self.system.set_board_filter(self.settings.board_filter());
     }
 
     fn detach_for_integrity(&mut self) {
@@ -536,6 +547,8 @@ impl NativeSession<S32xCd> {
                 self.detach_for_integrity();
                 self.integrity_gate.force_without_claim();
                 self.system.set_audio_mix(top_core::MdAudioMix::VA3);
+                self.system
+                    .set_board_filter(top_core::MdBoardFilter::COMMON);
             }
         } else {
             self.leave_integrity_claim();
@@ -1081,6 +1094,7 @@ impl CoreSession for NativeSession<S32xCd> {
                 self.settings.update_live(&key, &value)?;
                 if self.settings.is_audio_option(&key) {
                     self.system.set_audio_mix(self.settings.audio_mix());
+                    self.system.set_board_filter(self.settings.board_filter());
                 } else if key == APERTURE_KEY {
                     self.crop_active = value == "active";
                 } else if key == DAC_PROFILE_KEY {
@@ -1976,6 +1990,36 @@ mod tests {
         play.set_integrity_mode(false).unwrap();
         play.push_event(event(at, "md_fm_volume", "0")).unwrap();
         assert_eq!(play.options().value("md_fm_volume"), Some("0"));
+    }
+
+    #[test]
+    fn x32cd_checkpoint_respects_the_forced_board_until_integrity_ends() {
+        use top_core::MdBoardFilter;
+
+        let mut live = exact(&[0x60, 0xfe]);
+        live.push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::Option {
+                key: "md_mix_profile".into(),
+                value: "cdx".into(),
+            },
+        })
+        .unwrap();
+        assert_eq!(live.system.board_filter(), MdBoardFilter::Cdx);
+        let cdx = live.x32cd_checkpoint().unwrap();
+        live.set_integrity_mode(true).unwrap();
+        assert!(live.integrity_mode());
+        assert!(live.active_integrity_claim().is_none());
+        let reference = live.x32cd_checkpoint().unwrap();
+        for checkpoint in [&reference, &cdx] {
+            live.restore_x32cd_checkpoint(checkpoint).unwrap();
+            assert_eq!(live.system.board_filter(), MdBoardFilter::COMMON);
+            assert!(live.integrity().enhancements.is_empty());
+        }
+        live.set_integrity_mode(false).unwrap();
+        assert_eq!(live.system.board_filter(), MdBoardFilter::Cdx);
+        live.restore_x32cd_checkpoint(&reference).unwrap();
+        assert_eq!(live.system.board_filter(), MdBoardFilter::Cdx);
     }
 
     #[test]
