@@ -690,7 +690,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     ),
     tool(
         "trace.get",
-        "Recorded instructions, oldest first. The same entries come as `entries` and `lines`.",
+        "Recorded instructions with sampled mapping context when available, oldest first. The same entries come as `entries` and `lines`.",
         &[
             CPU,
             Param::new(
@@ -708,7 +708,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     ),
     tool(
         "trace.diff",
-        "Find the first difference between two stopped instruction traces, starting at exact sequence numbers. Never runs either session.",
+        "Find the first difference between two stopped instruction traces, starting at exact sequence numbers. Compares captured mappings by value. Never runs either session.",
         &[
             Param::new("a", Kind::Text, "First session handle or alias.").required(),
             Param::new("b", Kind::Text, "Second session handle or alias.").required(),
@@ -1035,7 +1035,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     ),
     tool(
         "debug.profile",
-        "Neo Geo two-CPU profile, with cost, loss and stack discontinuities per CPU.",
+        "Neo Geo two-CPU profile with sampled mappings when available, cost, loss and stack discontinuities per CPU.",
         &[
             LOG_ACTION,
             Param::new("cpu", Kind::Text, "m68k or z80, defaults to both. Capture always covers both."),

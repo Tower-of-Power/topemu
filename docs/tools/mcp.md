@@ -284,8 +284,31 @@ the anchors, then each side advances by one retained instruction of its
 selected CPU. Every loop iteration and frame-counter change counts. There
 is no automatic alignment or noise filtering.
 
-The default comparison uses PC, captured bank when present and all captured
-instruction bytes (`opcode`). Optional fields work as follows.
+The default comparison uses PC, captured bank when present, sampled mapping
+context when present and all captured instruction bytes (`opcode`).
+
+A producer with event-time mapping evidence can add `context_id` and a resolved
+`context` to each `trace.get` row. The same fields appear in comparison windows.
+The ID is local to one capture epoch. Each trace and each CPU profile admits
+up to 1,024 distinct contexts in first-seen order and keeps their IDs even
+after ring eviction. Compare the resolved fields across captures. Equal
+descriptors do not prove that two sessions loaded identical media.
+
+The context names the producer, optional debugger CPU source (`cpu_source`),
+store, logical space, bytes per address unit
+(`unit`), half-open logical window (`logical_start`, `logical_end`), first
+physical byte (`physical_start`), occurrence (`segment`, `ordinal`), slot
+and bank selector. Window bounds, offsets, occurrence numbers, slot and bank
+are decimal strings when present. An admitted mapping supplies a numeric
+`bank` when the selector fits in 16 bits. A full table keeps known mappings
+usable. An unrepresentable row has `context_lost:true` and `bank:null`.
+`trace.get` reports the capture's nonzero `contexts_dropped` as a decimal
+string. Profiles retain measured totals and count omitted PC, function
+and path costs. A comparison
+with lost or one-sided context reports a missing field. Legacy rows omit
+context fields. Caller-supplied mapping strings are checked independently.
+
+Optional fields work as follows.
 
 - Set `registers` to an array of up to 32 case-insensitive `trace.get` field
   names, or `["*"]` for all names common to both snapshots. Enable register
@@ -512,8 +535,14 @@ On AES/MVS, `missing_cartridge_events` lists missing board notifications
 until RE-NG-09. Only YM writes reach the raster log. Empty mailbox, IRQ,
 watchdog, reset, LSPC and palette histories cannot establish inactivity.
 The watchdog and command NMI detectors also depend on missing notifications.
-Profile addresses are `logical_only`. Raw bank samples do not establish full
-cartridge mappings (RE-NG-12) or identify a CD program generation.
+Profile addresses remain `logical_only` without sampled mapping evidence.
+Raw bank samples cannot establish full cartridge mappings (RE-NG-12) or
+identify a CD program generation. When a selected CPU has sampled or lost
+contexts, `address_qualification` is `per_row`. All three profile tables use
+the same `context_id` and `context` fields as `trace.get`. Each ID belongs
+to one CPU and profile epoch, including across pages. Rows without evidence
+omit these fields. Each CPU reports nonzero `contexts_dropped` as a decimal
+string alongside `loss`.
 
 ### Neo Geo video snapshots
 

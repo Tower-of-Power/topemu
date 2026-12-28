@@ -186,6 +186,7 @@ impl LynxTrace {
         let [acc, ix, iy, sp, status] = regs;
         self.open = Some(OpenTraceInsn {
             entry: TraceEntry {
+                context: None,
                 seq,
                 cut: Time::lynx(at),
                 source: api::CPU,
@@ -281,6 +282,7 @@ impl LynxTrace {
     #[must_use]
     pub(crate) fn view(&self) -> TraceLogView {
         TraceLogView {
+            contexts: top_host_api::evidence::ContextDictionary::default(),
             config: self.config,
             entries: self.retained.iter().copied().collect(),
             total_recorded: self.total,
@@ -628,6 +630,7 @@ impl ProfileState {
         }
         self.calls.charge(
             frames.iter().map(|frame| ProfileAddress {
+                context: None,
                 pc: frame.entry,
                 bank: None,
             }),
@@ -654,7 +657,11 @@ impl ProfileState {
             .pcs
             .iter()
             .map(|(&pc, cost)| ProfilePc {
-                address: ProfileAddress { pc, bank: None },
+                address: ProfileAddress {
+                    context: None,
+                    pc,
+                    bank: None,
+                },
                 cost: cost.view(),
             })
             .collect();
@@ -670,6 +677,7 @@ impl ProfileState {
             .iter()
             .map(|(&entry, row)| ProfileFunction {
                 entry: ProfileAddress {
+                    context: None,
                     pc: entry,
                     bank: None,
                 },
@@ -696,6 +704,7 @@ impl ProfileState {
             cpus: vec![(
                 api::CPU,
                 ProfileCpu {
+                    contexts: top_host_api::evidence::ContextDictionary::default(),
                     total: self.total.view(),
                     pcs,
                     functions,

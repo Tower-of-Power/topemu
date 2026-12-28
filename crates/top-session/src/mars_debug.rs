@@ -542,6 +542,7 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
                 bytes[..2].copy_from_slice(&word.to_be_bytes());
             }
             trace.record(TraceEntry {
+                context: None,
                 seq: 0,
                 cut: Time::md(event.at),
                 source: SourceId(u32::from(event.master)),

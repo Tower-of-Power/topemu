@@ -96,6 +96,7 @@ pub(super) fn trace_entry(
     registers: TraceRegisters,
 ) -> TraceEntry {
     TraceEntry {
+        context: None,
         seq: 0,
         cut,
         source,

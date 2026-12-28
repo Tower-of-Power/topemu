@@ -436,6 +436,7 @@ impl Capture {
                     2
                 };
                 pass.record(TraceEntry {
+                    context: None,
                     seq: 0,
                     cut: start.at,
                     source: PCFX_V810,

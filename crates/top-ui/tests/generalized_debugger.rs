@@ -723,6 +723,7 @@ impl Probe for SyntheticRiscProbe {
                 let mut bytes = [0u8; MAX_TRACE_BYTES];
                 bytes[..4].copy_from_slice(&[0xe3, 0xa0, 0x00, 0x01]);
                 entries.push(TraceEntry {
+                    context: None,
                     snes: None,
                     seq: 1,
                     cut: Time::md(10),
@@ -738,6 +739,7 @@ impl Probe for SyntheticRiscProbe {
                 let mut bytes = [0u8; MAX_TRACE_BYTES];
                 bytes[..2].copy_from_slice(&[0x00, 0x01]);
                 entries.push(TraceEntry {
+                    context: None,
                     snes: None,
                     seq: 2,
                     cut: Time::md(20),
@@ -751,6 +753,7 @@ impl Probe for SyntheticRiscProbe {
             }
         }
         Ok(TraceLogView {
+            contexts: top_host_api::evidence::ContextDictionary::default(),
             config: self.trace,
             total_recorded: entries.len() as u64,
             dropped: 0,
@@ -856,12 +859,14 @@ impl Probe for SyntheticRiscProbe {
             return Err(DebugError::Unavailable);
         }
         let risc_cpu = ProfileCpu {
+            contexts: top_host_api::evidence::ContextDictionary::default(),
             total: ProfileCost {
                 executions: 12,
                 ticks: 96,
             },
             pcs: vec![ProfilePc {
                 address: ProfileAddress {
+                    context: None,
                     pc: 0x8000_1000,
                     bank: None,
                 },
@@ -872,6 +877,7 @@ impl Probe for SyntheticRiscProbe {
             }],
             functions: vec![ProfileFunction {
                 entry: ProfileAddress {
+                    context: None,
                     pc: 0x8000_1000,
                     bank: None,
                 },
@@ -899,6 +905,7 @@ impl Probe for SyntheticRiscProbe {
             },
             pcs: vec![ProfilePc {
                 address: ProfileAddress {
+                    context: None,
                     pc: 0x0200,
                     bank: None,
                 },
@@ -909,6 +916,7 @@ impl Probe for SyntheticRiscProbe {
             }],
             functions: vec![ProfileFunction {
                 entry: ProfileAddress {
+                    context: None,
                     pc: 0x0200,
                     bank: None,
                 },
@@ -1016,7 +1024,11 @@ impl Tree {
 fn call_tree() -> ProfileCallTree {
     let node = |parent, pc, symbol: Option<&str>, ticks| ProfileCallNode {
         parent,
-        entry: ProfileAddress { pc, bank: None },
+        entry: ProfileAddress {
+            context: None,
+            pc,
+            bank: None,
+        },
         symbol: symbol.map(Into::into),
         entries: 1,
         self_cost: ProfileCost {

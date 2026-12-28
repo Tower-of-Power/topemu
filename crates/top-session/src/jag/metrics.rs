@@ -86,7 +86,11 @@ impl CpuProfile {
             .pcs
             .iter()
             .map(|(&pc, &cost)| ProfilePc {
-                address: ProfileAddress { pc, bank: None },
+                address: ProfileAddress {
+                    context: None,
+                    pc,
+                    bank: None,
+                },
                 cost,
             })
             .collect();
