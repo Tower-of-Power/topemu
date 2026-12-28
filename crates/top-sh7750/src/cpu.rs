@@ -44,11 +44,14 @@
 //!    and the owner decides what the reset does to the rest of the chip.
 //! 9. **Parts.** A step changes no state that a later access could fail to
 //!    reach, so a pending step is saved as the results of its finished
-//!    accesses. The next part runs the step again from its start on a copy of
-//!    the core, takes those results from the save, and makes one new access.
-//!    The first part that needs no further access keeps the copy. Nothing is
-//!    visible in the registers before that. LDTLB is not a bus access and
-//!    ends its step.
+//!    accesses. The next part runs the step again from its start, takes
+//!    those results from the save, and makes one new access. Memory
+//!    instructions update registers only after their last access succeeds
+//!    ([`execute_memory`]). Before then only the issue clocks, PR of a call
+//!    and SR (including its bank selection) of RTE can have changed. A
+//!    suspension rolls those back before exposing the core. Exception entry
+//!    waits until a real fault is known. LDTLB ends its step without a bus
+//!    access after the fetch.
 //! 10. **Clocks.** A step costs the sum of the issue rates of its instructions
 //!     ([`crate::timing`]), and one clock more for a conditional branch without
 //!     a slot that is taken to another place than PC + 4. No stall, pairing,
@@ -164,6 +167,13 @@ impl From<FpuTrap> for Stop {
     fn from(FpuTrap: FpuTrap) -> Self {
         Self::Raise(Exception::FpuException, None)
     }
+}
+
+/// A stop before exception entry. A slot saves the address of its branch.
+#[derive(Clone, Copy)]
+enum StepError {
+    Instruction(Stop),
+    Slot(Stop),
 }
 
 /// How an instruction that completed goes on.
@@ -308,25 +318,30 @@ impl Cpu {
     /// when no access follows (quirk 9). Returns `None` when the step goes on
     /// with another part.
     pub fn part<B: Bus + ?Sized>(&mut self, bus: &mut B) -> Option<Event> {
-        let pending = self.pending();
-        let index = pending.len();
+        let results = self.results;
+        let index = self.pending().len();
         let mut replay = Replay {
             bus,
-            finished: pending,
+            finished: &results[..index],
             access: None,
             suspended: false,
         };
-        let mut after = *self;
-        let event = after.whole(&mut replay);
+        let (clocks, pr, sr) = (self.clocks, self.regs.pr, self.regs.sr);
+        let event = self.attempt(&mut replay);
         if replay.suspended {
-            let result = replay.access.unwrap_or(0);
-            self.results[index] = result;
+            self.clocks = clocks;
+            self.regs.pr = pr;
+            if self.regs.sr != sr {
+                self.regs.set_sr(sr);
+                // Preserve even reserved bits supplied by a saved state.
+                self.regs.sr = sr;
+            }
+            self.results[index] = replay.access.unwrap_or(0);
             self.finished += 1;
             return None;
         }
-        after.end_step();
-        *self = after;
-        Some(event)
+        self.end_step();
+        Some(event.unwrap_or_else(|stop| self.stop(stop)))
     }
 
     /// Runs one instruction, or a delayed branch and its slot. Finishes the
@@ -337,73 +352,73 @@ impl Cpu {
                 return event;
             }
         }
-        self.whole(bus)
+        self.attempt(bus).unwrap_or_else(|stop| self.stop(stop))
     }
 
-    fn whole<B: Bus + ?Sized>(&mut self, bus: &mut B) -> Event {
+    fn attempt<B: Bus + ?Sized>(&mut self, bus: &mut B) -> Result<Event, StepError> {
         self.clocks = 0;
         if self.asleep() {
-            return Event::Asleep;
+            return Ok(Event::Asleep);
         }
         let pc = self.regs.pc;
-        let next = match self
+        let next = self
             .fetch(bus, pc)
             .and_then(|word| self.execute(bus, word, pc, false))
-        {
-            Ok(next) => next,
-            Err(stop) => return self.stop(stop, pc, None),
-        };
+            .map_err(StepError::Instruction)?;
         match next {
             Next::Follow => {
                 self.regs.pc = pc.wrapping_add(2);
-                Event::Executed
+                Ok(Event::Executed)
             }
             Next::Jump(target) => {
                 self.clocks += u32::from(target != pc.wrapping_add(4));
                 self.regs.pc = target;
-                Event::Executed
+                Ok(Event::Executed)
             }
             Next::Sleep => {
                 self.regs.pc = pc.wrapping_add(2);
                 self.asleep = 1;
-                Event::Slept
+                Ok(Event::Slept)
             }
-            Next::Delayed(target) => self.slot(bus, pc, Some(target)),
-            Next::Return => self.slot(bus, pc, None),
+            Next::Delayed(target) => self.slot(bus, pc, Some(target)).map_err(StepError::Slot),
+            Next::Return => self.slot(bus, pc, None).map_err(StepError::Slot),
         }
     }
 
     /// Runs the slot of the delayed branch at `branch`, then jumps to
     /// `target`, or to where RTE returns when there is none.
-    fn slot<B: Bus + ?Sized>(&mut self, bus: &mut B, branch: u32, target: Option<u32>) -> Event {
+    fn slot<B: Bus + ?Sized>(
+        &mut self,
+        bus: &mut B,
+        branch: u32,
+        target: Option<u32>,
+    ) -> Result<Event, Stop> {
         let pc = branch.wrapping_add(2);
-        let word = match self.fetch(bus, pc) {
-            Ok(word) => word,
-            Err(stop) => return self.stop(stop, pc, Some(branch)),
-        };
+        let word = self.fetch(bus, pc)?;
         let target = target.unwrap_or_else(|| {
             let target = exception::rte(&mut self.regs);
             bus.set_privileged(self.regs.privileged());
             target
         });
-        match self.execute(bus, word, pc, true) {
-            Ok(next) => {
-                self.regs.pc = target;
-                // SLEEP is the one legal slot instruction that does more
-                // than continue; branches are illegal there.
-                if matches!(next, Next::Sleep) {
-                    self.asleep = 1;
-                    Event::Slept
-                } else {
-                    Event::ExecutedPair
-                }
-            }
-            Err(stop) => self.stop(stop, pc, Some(branch)),
+        let next = self.execute(bus, word, pc, true)?;
+        self.regs.pc = target;
+        // SLEEP is the one legal slot instruction that does more
+        // than continue. Branches are illegal there.
+        if matches!(next, Next::Sleep) {
+            self.asleep = 1;
+            Ok(Event::Slept)
+        } else {
+            Ok(Event::ExecutedPair)
         }
     }
 
-    /// Raises what ended the instruction at `pc`.
-    fn stop(&mut self, stop: Stop, pc: u32, branch: Option<u32>) -> Event {
+    /// PC still points at the start of the step, even for a stop in the slot.
+    fn stop(&mut self, stopped: StepError) -> Event {
+        let start = self.regs.pc;
+        let (stop, pc, branch) = match stopped {
+            StepError::Instruction(stop) => (stop, start, None),
+            StepError::Slot(stop) => (stop, start.wrapping_add(2), Some(start)),
+        };
         let (exception, address) = match stop {
             Stop::Raise(exception, address) => (exception, address),
             Stop::Unimplemented(op) => return Event::Unimplemented(op),
@@ -559,7 +574,7 @@ impl<B: Bus + ?Sized> Replay<'_, B> {
         }
         if self.access.is_some() {
             self.suspended = true;
-            // Any fault ends the run on the copy of the core.
+            // End this attempt. The caller checks suspension before exception entry.
             return Err(Fault {
                 exception: Exception::DataAddressErrorRead,
                 address: 0,
