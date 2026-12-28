@@ -400,6 +400,8 @@ impl Pod for DomainId {
             27 => Self::Marty,
             28 => Self::Arcade,
             29 => Self::HyperScan,
+            30 => Self::Zeebo,
+            31 => Self::Ngage,
             _ => return Err(StateError::InvalidScalar),
         };
         Ok(())
@@ -535,6 +537,8 @@ mod domain_tests {
             (27, DomainId::Marty),
             (28, DomainId::Arcade),
             (29, DomainId::HyperScan),
+            (30, DomainId::Zeebo),
+            (31, DomainId::Ngage),
         ] {
             let mut out = VecWriter(Vec::new());
             domain.put(&mut out);
@@ -546,7 +550,7 @@ mod domain_tests {
             assert!(slice.is_empty());
         }
         // Drive uses the cut encoding only.
-        for tag in core::iter::once(2u8).chain(30..=255) {
+        for tag in core::iter::once(2u8).chain(32..=255) {
             let mut decoded = DomainId::Md;
             let bytes = [tag];
             let mut slice = bytes.as_slice();

@@ -301,7 +301,17 @@ fn xband_pair_movie_restores_both_batteries_and_offline_policy() {
             )
             .unwrap()
     };
-    let (movie, hash) = record_md(build(&game));
+    let session = build(&game);
+    let content = session.content_id().unwrap();
+    assert_eq!(content.profile.key(), "sega.md");
+    assert_eq!(
+        content.media,
+        [
+            crate::attachment::image_medium("cartridge", &modem),
+            crate::attachment::image_medium("cartridge.2", &game),
+        ]
+    );
+    let (movie, hash) = record_md(session);
     let console = recorded_console(&movie);
     assert_eq!(
         console.boot[0],

@@ -519,6 +519,8 @@ pub enum SourceId {
     /// Philips CD-i `MCD212` mixer output as RGB888, 768 samples to a line
     /// (ADR-0054).
     CdiMcd212 = 30,
+    /// Zeebo posted display in the slot reserved by ADR-0062 §4.
+    ZeeboDisplay = 31,
     /// Nintendo 64 video interface, after its filters and gamma, as RGB888
     /// (ADR-0059 §3).
     N64Vi = 32,
@@ -545,9 +547,11 @@ pub enum SourceId {
     Mc6847 = 40,
     /// Sunplus SPG290A TV encoder output as RGB888 (ADR-0083).
     Spg290 = 41,
+    /// Nokia N-Gage and N-Gage QD LCD, native 12-bit colour (ADR-0094).
+    NgageLcd = 42,
 }
 
-const _: () = assert!(SourceId::Spg290 as u8 <= 0x7f);
+const _: () = assert!(SourceId::NgageLcd as u8 <= 0x7f);
 
 impl SourceId {
     /// Source bits for a tagged pixel. Bit 31 is reserved for blanking.
@@ -568,6 +572,7 @@ impl SourceId {
             | Self::JagTom
             | Self::PsxGpu
             | Self::CdiMcd212
+            | Self::ZeeboDisplay
             | Self::N64Vi
             | Self::PippinVideo
             | Self::DcHolly
@@ -603,7 +608,8 @@ impl SourceId {
             | Self::Stic
             | Self::ChannelfCells
             | Self::WswanLcd
-            | Self::Mc6847 => PixelLayout::Native,
+            | Self::Mc6847
+            | Self::NgageLcd => PixelLayout::Native,
         }
     }
 }
@@ -1788,8 +1794,22 @@ mod tests {
     }
 
     #[test]
+    fn zeebo_and_ngage_keep_distinct_pixel_layouts() {
+        let display = SourceId::ZeeboDisplay;
+        let lcd = SourceId::NgageLcd;
+        assert_eq!(display.layout(), PixelLayout::Rgb888);
+        assert_eq!(lcd.layout(), PixelLayout::Native);
+        let sample = PixelCode::rgb888(display, Some([0x12, 0x34, 0x56]));
+        assert_eq!(sample.0, 0x1f12_3456);
+        assert_eq!(sample.rgb_components(lcd), None);
+        assert_eq!(PixelCode::rgb888(display, None).0, 0x9f00_0000);
+        assert!(!PixelCode(lcd.pixel_tag() | 0x0fff).is_blank(lcd));
+        assert!(PixelCode(lcd.pixel_tag() | PixelCode::SOURCE_BLANK).is_blank(lcd));
+    }
+
+    #[test]
     fn native_video_source_ids_are_stable_in_recordings() {
-        const SOURCES: [SourceId; 41] = [
+        const SOURCES: [SourceId; 43] = [
             SourceId::MegaDrive,
             SourceId::MasterSystem,
             SourceId::GameGear,
@@ -1821,6 +1841,7 @@ mod tests {
             SourceId::Stic,
             SourceId::OdysseySummer,
             SourceId::CdiMcd212,
+            SourceId::ZeeboDisplay,
             SourceId::N64Vi,
             SourceId::ChannelfCells,
             SourceId::PippinVideo,
@@ -1831,6 +1852,7 @@ mod tests {
             SourceId::SaturnVdp2,
             SourceId::Mc6847,
             SourceId::Spg290,
+            SourceId::NgageLcd,
         ];
         const {
             let mut i = 0;
@@ -1843,7 +1865,7 @@ mod tests {
             SOURCES.map(|source| source as u8),
             [
                 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
-                23, 24, 25, 26, 27, 28, 29, 30, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41
+                23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42
             ]
         );
     }
@@ -1874,6 +1896,8 @@ mod tests {
             (SourceId::PsxGpu, 0x9900_0000),
             (SourceId::CdiMcd212, 0x1e12_3456),
             (SourceId::CdiMcd212, 0x9e00_0000),
+            (SourceId::ZeeboDisplay, 0x1f12_3456),
+            (SourceId::ZeeboDisplay, 0x9f00_0000),
             (SourceId::N64Vi, 0x2012_3456),
             (SourceId::N64Vi, 0xa000_0000),
             (SourceId::ChannelfCells, 0x2100_0007),
@@ -1893,6 +1917,8 @@ mod tests {
             (SourceId::Mc6847, 0x2804_0000),
             (SourceId::Spg290, 0x2912_3456),
             (SourceId::Spg290, 0xa900_0000),
+            (SourceId::NgageLcd, 0x2a00_0fff),
+            (SourceId::NgageLcd, 0x2a04_0000),
         ];
         for (source, word) in cases {
             let [tag, ..] = word.to_be_bytes();

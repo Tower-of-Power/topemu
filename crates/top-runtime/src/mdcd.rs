@@ -796,6 +796,10 @@ impl MdCdMedia {
 }
 
 impl RuntimeSession for NativeSession<top_core::MdCd> {
+    fn content_id(&self) -> Option<top_content::ContentId> {
+        crate::launch::tower::cd("sega.mcd", self.cd_mounts())
+    }
+
     fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
         Some(self)
     }

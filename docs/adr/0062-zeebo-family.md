@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0062 — Zeebo family
 
-- Status: Accepted, except the parts marked **Open: Q-A**
+- Status: Accepted, except the parts marked **Open: Q-A**. [ADR-0094](0094-zeebo-and-ngage-identity-allocation.md) amends §§3–4.
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation. The parts marked **Open: Q-A** wait for the owner
 - Inputs: [plan](../research/zeebo/plan.md) (decisions D1 to D16), [research note](../research/zeebo/README.md), the specifications in `crates/top-zeebo`, `crates/top-brew`, `crates/top-gles1` and `crates/top-arm/src/v6`, [ADR-0002](0002-timebase-and-scheduling.md), [ADR-0053](0053-playstation-family.md), [ADR-0063](0063-video-frame-contract-views-interlace-rasters.md), [ADR-0066](0066-content-identity-and-media-list.md), the ruling on second clocks in #3063, #3112, #3230, #3417, epic #2817
@@ -78,6 +78,10 @@ not a fallback, so there is no setting to choose the original. How the
 interface labels a re-implemented system and its substitutions is #3417.
 
 ### 3. Time
+
+**Amendment, 2026-12-28 (ADR-0094).** Use `DomainId::Zeebo = 30`.
+Arcade shipped with 28. The rate below and the display assignment of §4
+are unchanged.
 
 Append `DomainId::Zeebo = 28`. Its rate is **528,000,000 ticks per second**, for
 both regions.

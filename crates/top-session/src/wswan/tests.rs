@@ -4,7 +4,7 @@
 use alloc::vec::Vec;
 
 use top_host_api::{
-    DeviceInput, Effect, EffectSink, PcmBatch,
+    DeviceInput, Effect, EffectSink, IconRow, PcmBatch,
     clock::{CivilTime, ClockNotice, ClockValue, HostInstant},
 };
 
@@ -384,6 +384,11 @@ fn wswan_pause_before_the_first_field_leaves_the_next_step_free_to_turn() {
 
 #[test]
 fn wswan_turn_is_live_but_never_changes_the_scan_state_or_action_bits() {
+    use top_host_api::{
+        ScreenOrientation::{Dynamic, Fixed},
+        ScreenRotation::{R0, R90},
+    };
+
     // Sleep, vertical, small and large circles.
     let mut session = boot(
         cart(0, false, &[0xb0, 0x2b, 0xe6, 0x15]),
@@ -391,6 +396,8 @@ fn wswan_turn_is_live_but_never_changes_the_scan_state_or_action_bits() {
         host(UTC),
     );
     let initial = file(&session);
+    let start = session.machine_status().unwrap();
+    assert_eq!(start.orientation, Some(Dynamic(R0)));
     assert_eq!(session.orientation(), Orientation::Horizontal);
     run(&mut session, ExecutionPhase::Retained);
     let panel = session.wswan_panel().unwrap();
@@ -400,11 +407,22 @@ fn wswan_turn_is_live_but_never_changes_the_scan_state_or_action_bits() {
     let pixels = session.retained_picture().pixels.to_vec();
     let before = file(&session);
     let hash = session.state_hash().unwrap();
+    let status = session.machine_status().unwrap();
+    assert_eq!(session.machine_status(), Some(status));
+    assert_eq!(status.orientation, Some(Dynamic(R90)));
+    assert_eq!(status.icons.sleep, Some(true));
+    assert_eq!(status.icons.horizontal, Some(false));
+    assert_eq!(status.icons.vertical, Some(true));
+    assert_eq!(status.icons.user, IconRow::new(0b111, 0b101));
+    assert_eq!(status.icons.drive_access, None);
     let path = DevicePath::port(0);
     assert_eq!(session.controls(path), Some(&devices::PAD));
     assert_eq!(session.binding_hints(path), Some(&devices::VERTICAL));
     push(&mut session, option(ORIENTATION_KEY, "horizontal")).unwrap();
     assert_eq!(session.orientation(), Orientation::Horizontal);
+    let forced = session.machine_status().unwrap();
+    assert_eq!(forced.orientation, Some(Fixed(R0)));
+    assert_eq!(forced.icons, status.icons);
     assert!(session.panel().vertical);
     assert_eq!(session.binding_hints(path), None);
     assert_eq!(session.retained_picture().pixels, pixels);
@@ -423,9 +441,11 @@ fn wswan_turn_is_live_but_never_changes_the_scan_state_or_action_bits() {
         assert_eq!(session.value(ORIENTATION_KEY), Some(grip));
     }
     session.load_bytes(StateContext::File, &initial).unwrap();
+    assert_eq!(session.machine_status(), Some(start));
     assert_eq!(session.orientation(), Orientation::Horizontal);
     assert!(!session.panel().sleep);
     session.load_bytes(StateContext::File, &before).unwrap();
+    assert_eq!(session.machine_status(), Some(status));
     assert_eq!(session.panel(), panel);
 }
 
@@ -460,12 +480,18 @@ fn wswan_output_switch_changes_samples_and_restores_the_jack_and_volume_icons() 
     let panel = session.panel();
     assert!(panel.speaker && !panel.headphones);
     assert_eq!((panel.volume, panel.volume_segments), (2, 1));
+    let status = session.machine_status().unwrap();
+    assert_eq!(status.volume, Some(2));
+    assert_eq!(status.icons.volume_segments, IconRow::new(3, 1));
+    assert_eq!(status.icons.headphones, Some(false));
+    assert_eq!(status.icons.speaker, Some(true));
     push(&mut session, sound).unwrap();
     assert_eq!(session.panel(), panel);
     let speaker = file(&session);
     push(&mut session, option(OUTPUT_KEY, "headphones")).unwrap();
     assert!(session.panel().headphones && !session.panel().speaker);
     session.load_bytes(StateContext::File, &speaker).unwrap();
+    assert_eq!(session.machine_status(), Some(status));
     assert_eq!(session.panel(), panel);
     session.reset(ResetKind::PowerOn).unwrap();
     assert_eq!(session.value(OUTPUT_KEY), Some("speaker"));

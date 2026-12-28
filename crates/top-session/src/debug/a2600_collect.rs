@@ -50,6 +50,7 @@ struct Open {
 impl Open {
     fn address(&self) -> ProfileAddress {
         ProfileAddress {
+            context: None,
             pc: self.pc,
             bank: self.backing[0]
                 .filter(|b| b.space == BACKING_ROM)
@@ -305,6 +306,7 @@ impl Collector {
             let mut bytes = [0; MAX_TRACE_BYTES];
             bytes[..len].copy_from_slice(&open.bytes[..len]);
             feed.entries.push(TraceEntry {
+                context: None,
                 snes: None,
                 seq: 0,
                 cut: Time::md(open.at),

@@ -38,6 +38,7 @@ use top_vdp2::{
     Vdp2, Vertical,
 };
 
+use crate::audio::Audio;
 use crate::devices::Hardware;
 use crate::machine::Machine;
 use crate::processor::LocalTime;
@@ -64,7 +65,14 @@ const _: () = assert!(bound(SaturnTimebase::new(SaturnStandard::Pal)) <= LINES a
 const _: () = assert!(bound(SaturnTimebase::new(SaturnStandard::Ntsc)) <= LINES as u64);
 const DOTS: usize = 2 * LINE_DOTS_352 as usize;
 
-/// Reusable session storage for one native field. Allocate once at launch.
+const fn audio_bound(time: SaturnTimebase) -> u64 {
+    ((FIELD_LINES_PAL as u64 + 1) * longest_line(time)).div_ceil(time.host_sample())
+}
+const FRAMES: usize = 1_056;
+const _: () = assert!(audio_bound(SaturnTimebase::new(SaturnStandard::Pal)) <= FRAMES as u64);
+const _: () = assert!(audio_bound(SaturnTimebase::new(SaturnStandard::Ntsc)) <= FRAMES as u64);
+
+/// Reusable session storage for one native field and its stereo samples. Allocate once at launch.
 pub struct Video {
     storage: Storage,
 }
@@ -74,6 +82,7 @@ struct Storage {
     lines: Vec<SourceLine>,
     spans: Vec<SourceSpan>,
     codes: Vec<PixelCode>,
+    audio: Audio,
 }
 
 impl Default for Video {
@@ -83,8 +92,17 @@ impl Default for Video {
                 lines: Vec::with_capacity(LINES),
                 spans: Vec::with_capacity(LINES),
                 codes: Vec::with_capacity(LINES * DOTS),
+                audio: Audio::new(FRAMES),
             },
         }
+    }
+}
+
+impl Video {
+    /// Stereo from the last successful field, even for an incomplete picture.
+    #[must_use]
+    pub fn pcm(&self) -> top_bus::av::PcmBatch<'_> {
+        self.storage.audio.batch()
     }
 }
 
@@ -163,6 +181,7 @@ impl Capture {
         let devices = &system.machine().devices;
         let hw = &devices.hw;
         let start = system.cut().edge;
+        storage.audio.begin(devices.time, start, end.edge);
         let aligned = hw.at_vblank_in(start);
         let pal = devices.time.standard() == SaturnStandard::Pal;
         let mut capture = Self {
@@ -195,6 +214,10 @@ impl Capture {
             );
         }
         capture
+    }
+
+    pub(crate) fn audio(&mut self) -> &mut Audio {
+        &mut self.storage.audio
     }
 
     pub(crate) fn interrupt(&mut self) {
@@ -300,6 +323,7 @@ impl Capture {
     }
 
     fn finish<'a>(mut self, hw: &Hardware, video: &'a mut Video) -> Field<'a> {
+        self.storage.audio.until(&hw.board, self.info.end);
         self.sync(self.info.end);
         self.info.aligned &= hw.at_vblank_in(self.info.end);
         video.storage = self.storage;
@@ -360,6 +384,10 @@ pub(crate) fn run<'a>(
         .with_auxiliary(|machine| machine.devices.hw.capture.take().expect("capture attached"));
     if outcome != RunOutcome::Reached(end) {
         video.storage = capture.storage;
+        video
+            .storage
+            .audio
+            .begin(system.machine().timebase(), end.edge, end.edge);
         return Err(outcome);
     }
     Ok(capture.finish(&system.machine().devices.hw, video))

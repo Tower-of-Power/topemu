@@ -116,6 +116,10 @@ pub enum DomainId {
     Arcade = 28,
     /// Mattel `HyperScan` board grid (ADR-0083): 127,008,000,000 Hz ticks.
     HyperScan = 29,
+    /// Zeebo instruction cost grid (ADR-0094), 528 MHz.
+    Zeebo = 30,
+    /// Nokia N-Gage and N-Gage QD processor grid (ADR-0094), 104 MHz.
+    Ngage = 31,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -130,6 +134,7 @@ mod cd32;
 mod cdi;
 pub mod civil;
 mod dc;
+mod fixed;
 mod gamecom;
 pub mod gba;
 mod hyperscan;
@@ -150,6 +155,7 @@ pub use arcade::{ArcadeTimebase, ClockRatio};
 pub use cd32::{Cd32Standard, Cd32Timebase};
 pub use cdi::{CdiStandard, CdiTimebase};
 pub use dc::DcTimebase;
+pub use fixed::{NgageTimebase, ZeeboTimebase};
 pub use gamecom::GamecomTimebase;
 pub use gba::{GbaCut, GbaTimebase};
 pub use hyperscan::HyperScanTimebase;
@@ -219,6 +225,22 @@ impl Time {
     pub const fn hyperscan(edge: u64) -> Self {
         Self {
             domain: DomainId::HyperScan,
+            edge,
+        }
+    }
+
+    #[must_use]
+    pub const fn zeebo(edge: u64) -> Self {
+        Self {
+            domain: DomainId::Zeebo,
+            edge,
+        }
+    }
+
+    #[must_use]
+    pub const fn ngage(edge: u64) -> Self {
+        Self {
+            domain: DomainId::Ngage,
             edge,
         }
     }
@@ -2212,6 +2234,8 @@ mod ngcd_tests {
             DomainId::Marty,
             DomainId::Arcade,
             DomainId::HyperScan,
+            DomainId::Zeebo,
+            DomainId::Ngage,
         ];
         for (grid, own) in [
             (NeoGeoTimebase::MVS, DomainId::NgMvs),

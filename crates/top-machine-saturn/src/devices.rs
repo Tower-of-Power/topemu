@@ -477,7 +477,12 @@ impl Devices {
         for _ in 0..periods(self.time.sound_sample()) {
             // No disc source yet (CDB-06). Clock silence into EXTS here,
             // before a CD block event on the same tick.
-            hw.scsp.run_sample();
+            let period = self.time.sound_sample();
+            let index = ticks[1] / period;
+            if let Some(capture) = &mut hw.capture {
+                capture.audio().until(&hw.board, index * period);
+            }
+            hw.board.latch(index, hw.scsp.run_sample());
         }
         if self.hw.board.cd_on {
             let clocks = periods(self.time.sound_cpu_clock());

@@ -4960,6 +4960,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-ngage"
+version = "0.1.0"
+dependencies = [
+ "top-time",
+]
+
+[[package]]
 name = "top-ngcd"
 version = "0.1.0"
 dependencies = [
@@ -5006,6 +5013,14 @@ version = "0.1.0"
 dependencies = [
  "top-state",
  "top-time",
+]
+
+[[package]]
+name = "top-optical"
+version = "0.1.0"
+dependencies = [
+ "top-disc",
+ "top-state",
 ]
 
 [[package]]
@@ -5101,6 +5116,7 @@ dependencies = [
  "elf",
  "gimli",
  "serde_json",
+ "sha2 0.10.9",
  "top-bus",
  "top-host-api",
  "top-systems",
@@ -5889,6 +5905,9 @@ dependencies = [
 [[package]]
 name = "top-zeebo"
 version = "0.1.0"
+dependencies = [
+ "top-time",
+]
 
 [[package]]
 name = "tracing"

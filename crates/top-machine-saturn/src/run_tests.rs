@@ -517,6 +517,11 @@ fn after_samples(system: &mut System<Saturn>, samples: u32) {
     assert_eq!(system.machine().devices.hw.scsp.state().time, samples);
 }
 
+#[test]
+fn epoch_ten_files_start_with_silent_dac_history() {
+    migrate_scsp_file(10);
+}
+
 fn migrate_scsp_file(epoch: u32) {
     let image = reset_button_rom(false);
     let mut machine = crate::machine_tests::machine(&image);
@@ -533,6 +538,10 @@ fn migrate_scsp_file(epoch: u32) {
     assert!(chip.write_sound_ram(50, &[0x12, 0x34, 0x56, 0x78]));
     chip.write(0x06, 0x1000);
     chip.write(0x00, 0x1820);
+    if epoch == 10 {
+        chip.write(0x400, 15);
+        chip.write(0x16, 0xFF00);
+    }
     let params = machine.params.detached();
     let mut identity = params.identity();
     identity.behaviour_epoch = epoch;
@@ -573,16 +582,36 @@ fn migrate_scsp_file(epoch: u32) {
         6 => restore_scsp_common(&mut bytes, 5),
         8 => restore_scsp_common(&mut bytes, 6),
         9 => restore_scsp_common(&mut bytes, 7),
+        10 => remove_last_field(
+            &mut bytes,
+            b"SABD\0\0\0\0\x01",
+            7,
+            0x8b52_f57d_e566_cdfb,
+            &[0, 23],
+            7 + <[[i16; 2]; crate::audio::HISTORY]>::FILE_LEN,
+        ),
         _ => unreachable!(),
     }
 
     let mut fresh = power_on(&image);
     run_to(&mut fresh, old.cut().edge);
+    if epoch == 10 {
+        // A v7 board file must never inherit what was playing before load.
+        let dac = old.machine().devices.hw.board.dac;
+        assert_ne!(dac, [[0; 2]; crate::audio::HISTORY]);
+        fresh
+            .access(&owner::KEY)
+            .drive(|machine| machine.devices.hw.board.dac = dac);
+    }
     let report = fresh
         .saturn_load_file(&bytes, &mut scratch, &mut Directory::new(count))
         .unwrap();
     assert_eq!(report.compatibility, Compatibility::Migrated);
     assert_eq!(fresh.machine().devices.hw.scsp.state(), &expected);
+    assert_eq!(
+        fresh.machine().devices.hw.board.dac,
+        [[0; 2]; crate::audio::HISTORY]
+    );
 }
 
 #[test]

@@ -61,6 +61,7 @@ pub(super) fn trace(
         let mut bytes = [0; MAX_TRACE_BYTES];
         bytes[..4].copy_from_slice(&instruction.opcode.to_le_bytes());
         let entry = TraceEntry {
+            context: None,
             seq,
             cut: Time::dc(instruction.tick),
             source,

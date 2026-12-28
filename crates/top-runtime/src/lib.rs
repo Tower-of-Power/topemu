@@ -863,6 +863,7 @@ fn taken(request: &mpsc::Receiver<()>, limit: Option<Duration>) -> bool {
 }
 
 pub struct Runtime {
+    content_id: Arc<std::sync::OnceLock<top_content::ContentId>>,
     audio_monitor: AudioMonitor,
     commands: mpsc::Sender<Message>,
     events: EventReceiver,
@@ -872,6 +873,12 @@ pub struct Runtime {
 }
 
 impl Runtime {
+    /// The assembled media at power-on, if reported by this session.
+    #[must_use]
+    pub fn content_id(&self) -> Option<&top_content::ContentId> {
+        self.content_id.get()
+    }
+
     /// Set device output gain immediately, without waiting for a core cut.
     pub fn set_master_volume(&self, volume: MasterVolume) {
         self.audio_monitor.set_volume(volume);
@@ -1184,6 +1191,7 @@ impl Runtime {
             content: std::mem::take(&mut options.content),
         };
         let runtime = Self {
+            content_id: Arc::default(),
             audio_monitor: AudioMonitor::detached(),
             commands,
             events,
@@ -1203,6 +1211,16 @@ impl Runtime {
     ) -> io::Result<(Self, FrameReceiver)> {
         options.audio.validate()?;
         let (mut runtime, frames, endpoints) = Self::channels(&mut options);
+        // Both startup paths finish construction before returning the runtime.
+        // Capture the immutable list once, outside the per-field status updates.
+        let content_id = Arc::clone(&runtime.content_id);
+        let create = move |save: Option<&[u8]>, aux: [Option<&[u8]>; 2]| {
+            let session = create(save, aux)?;
+            if let Some(id) = session.content_id() {
+                let _ = content_id.set(id);
+            }
+            Ok(session)
+        };
         if let Some(place) = options.bench {
             let (bench, closed) = place.install((save_path, auxiliary), create, endpoints)?;
             runtime.core = Some(Host::Bench(bench, closed));

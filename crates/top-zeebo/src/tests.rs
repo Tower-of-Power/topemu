@@ -36,6 +36,19 @@ fn television_rates_are_consistent() {
 }
 
 #[test]
+fn zeebo_identity_and_last_field() {
+    use top_time::ZeeboTimebase;
+
+    assert_eq!(crate::MACHINE_TAG, *b"ZEBO");
+    assert_eq!(ZeeboTimebase::REFERENCE_DOMAIN as u8, 30);
+    assert_eq!(ZeeboTimebase::REVISION, 1);
+    let last = (ZeeboTimebase::HORIZON - 1) / CPU_UNITS_PER_FIELD * CPU_UNITS_PER_FIELD;
+    assert_eq!(field_edge_after(last - 1), last);
+    assert_eq!(field_edge_after(last), u64::MAX);
+    assert_eq!(field_edge_after(u64::MAX), u64::MAX);
+}
+
+#[test]
 fn field_grid_is_exact() {
     assert_eq!(CPU_UNITS_PER_FIELD, 8_808_800);
     assert_eq!(

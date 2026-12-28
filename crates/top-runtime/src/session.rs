@@ -266,6 +266,12 @@ pub struct FieldCadence {
 /// during forward execution. A successful load can move to an earlier cut.
 /// This driver accepts software video and duplicate frames.
 pub trait RuntimeSession {
+    /// The physical list at power-on, when the session can report it (ADR-0066).
+    /// A bench asks each seat separately. No settings or save names depend on it.
+    fn content_id(&self) -> Option<top_content::ContentId> {
+        None
+    }
+
     fn mld(&mut self) -> Option<&mut top_session::mld::MldSession> {
         None
     }
@@ -1151,6 +1157,10 @@ impl StateSink for StateBytes {
 }
 
 impl RuntimeSession for DebugSession {
+    fn content_id(&self) -> Option<top_content::ContentId> {
+        crate::launch::tower::pass_through(self)
+    }
+
     fn enabled_cheats(&self) -> Option<&top_cheats::Patches> {
         Some(self.cheats())
     }

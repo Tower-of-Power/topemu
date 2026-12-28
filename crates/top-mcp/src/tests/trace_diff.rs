@@ -262,3 +262,143 @@ fn trace_diff_requires_distinct_open_sessions_processors_and_exact_starts() {
         assert!(call(&mut server, "trace.diff", request).is_err(), "{name}");
     }
 }
+
+struct MappedPair;
+
+impl Opener for MappedPair {
+    fn open(&mut self, request: &LoadRequest) -> Result<Box<dyn Machine>> {
+        use top_host_api::evidence::{
+            ContinuitySegment, EvidencePlane, EvidenceView, InstructionMapping,
+            MAX_INSTRUCTION_CONTEXTS, OccurrenceId, PhysicalSpan, ProducerDescriptor, ProducerId,
+            ProducerKind, StoreDescriptor, StoreId,
+        };
+
+        let mut machine = Fake::new();
+        machine.trace.config = Some(TraceConfig::default());
+        let right = request.path.as_os_str() == "right";
+        let producer = ProducerId(1);
+        let store = StoreId(2);
+        let producers = [ProducerDescriptor {
+            id: producer,
+            name: "test",
+            source: Some(super::CPU),
+            kind: ProducerKind::Cpu { isa: "test16" },
+            space: super::BUS,
+            unit: std::num::NonZeroU8::MIN,
+        }];
+        let stores = [StoreDescriptor {
+            id: store,
+            name: "code",
+            byte_len: u64::MAX,
+        }];
+        let planes = [EvidencePlane { producer, store }];
+        let view = EvidenceView::new(&producers, &stores, &planes, &[], 0).unwrap();
+        let base = 1_u64 << 55;
+        let scope = |first| {
+            view.location_scope(
+                producer,
+                first,
+                PhysicalSpan {
+                    store,
+                    start: base,
+                    end: base + 256,
+                },
+                OccurrenceId {
+                    segment: ContinuitySegment(8),
+                    ordinal: 5,
+                },
+            )
+            .unwrap()
+        };
+        let mapping = |slot| InstructionMapping {
+            scope: scope(0),
+            slot: Some(slot),
+            bank: Some(0x1_0001),
+        };
+        let contexts = &mut machine.trace.contexts;
+        if right {
+            let _ = contexts.project_mapping(0x20, mapping(3));
+        }
+        let same = contexts.project_mapping(0x20, mapping(u64::MAX));
+        let other = contexts.project_mapping(0x20, mapping(if right { 3 } else { u64::MAX }));
+        let banked = InstructionMapping {
+            scope: scope(if right { 256 } else { 0 }),
+            bank: Some(if right { 6 } else { 5 }),
+            slot: None,
+        };
+        let outside = contexts.project_mapping(256, banked);
+        if !right {
+            for slot in 0..MAX_INSTRUCTION_CONTEXTS - 1 {
+                let _ = contexts.project_mapping(0x20, mapping(slot as u64));
+            }
+        }
+        let saturated = contexts.project_mapping(
+            0x20,
+            InstructionMapping {
+                scope: scope(0),
+                ..banked
+            },
+        );
+        for address in [same, other, outside, saturated] {
+            machine.log_instruction();
+            let row = machine.trace.entries.last_mut().unwrap();
+            row.pc = address.pc;
+            row.context = address.context;
+            row.bank = address.bank;
+        }
+        machine.log_instruction();
+        if right {
+            for row in &mut machine.trace.entries {
+                row.seq += 40;
+            }
+        }
+        Ok(Box::new(machine))
+    }
+}
+
+#[test]
+fn trace_diff_resolves_local_ids_and_preserves_wide_mapping_fields() {
+    let mut server = Server::new(Box::new(MappedPair));
+    for name in ["left", "right"] {
+        call(
+            &mut server,
+            "session.open",
+            json!({"path":name,"name":name}),
+        )
+        .unwrap();
+    }
+    let trace = call(&mut server, "trace.get", json!({"session":"left"})).unwrap();
+    let rows = &trace["entries"];
+    assert_eq!(rows[0]["context"]["cpu_source"], super::CPU.0);
+    assert_eq!(
+        rows[0]["context"]["physical_start"],
+        (1_u64 << 55).to_string()
+    );
+    assert_eq!(rows[0]["context"]["slot"], u64::MAX.to_string());
+    assert_eq!(rows[0]["context"]["bank"], "65537");
+    assert!(rows[0]["bank"].is_null());
+    assert_eq!(trace["contexts_dropped"], "2");
+    for index in [2, 3] {
+        assert_eq!(rows[index]["context_lost"], true);
+        assert!(rows[index]["bank"].is_null());
+    }
+    assert!(rows[4].get("context_id").is_none());
+    assert!(rows[4].get("context").is_none());
+    let result = call(&mut server, "trace.diff", args()).unwrap();
+    assert_eq!(result["equal_prefix"], 1);
+    assert_eq!(result["different_fields"], json!(["context"]));
+    assert_eq!(
+        result["first"]["a"]["context_id"],
+        result["first"]["b"]["context_id"]
+    );
+    for seq in [2, 3] {
+        let mut request = args();
+        request["seq_a"] = seq.into();
+        request["seq_b"] = (40 + seq).into();
+        let lost = call(&mut server, "trace.diff", request).unwrap();
+        assert_eq!(lost["status"], "missing_fields");
+        assert_eq!(lost["first"]["b"]["bank"], 6);
+        assert_eq!(lost["different_fields"], json!([]));
+        assert_eq!(lost["missing_fields"], json!(["bank", "context"]));
+    }
+}

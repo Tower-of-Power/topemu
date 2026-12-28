@@ -97,7 +97,11 @@ mod tests {
     use super::*;
 
     const fn at(pc: u32, bank: Option<u16>) -> ProfileAddress {
-        ProfileAddress { pc, bank }
+        ProfileAddress {
+            context: None,
+            pc,
+            bank,
+        }
     }
 
     #[test]
