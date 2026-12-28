@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0088 — Multi-master bus arbitration and stalls
 
-- Status: Accepted (effective on passing draft checks and independent review)
+- Status: Accepted
 - Date: 2026-12-28
 - Deciders: Architecture Guardian under the owner's delegation
 - Inputs: [#3082](https://github.com/Tower-of-Power/topemu/issues/3082),
@@ -58,8 +58,12 @@ separation. Three plans in #3082 have since settled where a wait lives.
    locked read and write under the original ownership token even when
    their transaction sequences differ.
 
-3. **Release and hand-over.** Only the matching owner and sequence can
-   release. Remember its ID and release tick across idle intervals.
+3. **Release and hand-over.** Only the matching owner and acquisition
+   sequence can release. The board must drain or cancel every outstanding
+   release for that pair before reusing it, including on reset, sequence
+   wrap or same-tick reacquisition. If a release can still arrive, use a
+   fresh token. The tick alone cannot distinguish the two acquisitions.
+   Remember the owner's ID and release tick across idle intervals.
    The board gives a minimum separation in bus ticks for a change of
    owner. Same-owner and initial grants are free of this cost. Idle time
    counts. If the selected owner must wait, the bus turns around without

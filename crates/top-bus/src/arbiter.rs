@@ -44,7 +44,9 @@ pub enum Hold {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Request {
     pub master: MasterId,
-    /// Retry token of the acquisition. Never used for ordering.
+    /// Retry token of the acquisition. Never used for ordering. The board
+    /// must not reuse this master's token while a release for an earlier
+    /// acquisition can still arrive, including after reset or wraparound.
     pub seq: u32,
     /// Lower values take precedence over the tie policy.
     pub priority: u8,
@@ -127,8 +129,10 @@ impl Ownership {
         Ok(Decision::Granted(owner))
     }
 
-    /// Release only the original acquisition, even after a change of priority.
-    #[must_use = "a stale release leaves ownership unchanged"]
+    /// Match the acquisition's master and token even after a priority change.
+    /// The board must observe [`Request::seq`]'s lifetime rule. A repeated
+    /// release at the tick of reacquisition cannot be distinguished by time.
+    #[must_use = "a rejected release leaves ownership unchanged"]
     pub fn release(&mut self, master: MasterId, seq: u32, at: u64) -> bool {
         let Self::Held { owner, since } = *self else {
             return false;
@@ -182,7 +186,8 @@ pub enum WaitCause {
 
 impl Decision {
     /// Why an eligible request lost this slot. A winner's own READY wait
-    /// belongs to the target, separately from arbitration.
+    /// belongs to the target, separately from arbitration. For a locked pair
+    /// use the original acquisition token throughout, even on the write.
     #[must_use]
     pub fn wait_for(self, master: MasterId, seq: u32) -> Option<WaitCause> {
         match self {

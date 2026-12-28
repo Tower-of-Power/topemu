@@ -140,12 +140,21 @@ fn handover_counts_idle_time_and_never_reserves_a_future_winner() {
     assert_eq!(wait.wait_for(1, 7), Some(WaitCause::Handover));
     assert_eq!(bus, cut);
     assert_eq!(
-        bus.arbitrate(4, &board, &[c]),
+        bus.arbitrate(4, &board, &[a, c]),
         Ok(Decision::Handover { remaining: 1 })
     );
     assert_eq!(bus.arbitrate(5, &board, &[c]), Ok(Decision::Granted(c)));
     assert!(bus.release(2, 7, 6));
-    assert_eq!(bus.arbitrate(6, &board, &[c]), Ok(Decision::Granted(c)));
+    // A duplicate release may still arrive at this edge. Give the next
+    // acquisition by the same master a fresh token.
+    let next = Request { seq: 8, ..c };
+    assert_eq!(
+        bus.arbitrate(6, &board, &[next]),
+        Ok(Decision::Granted(next))
+    );
+    assert!(!bus.release(2, 7, 6));
+    assert_eq!(bus.arbitrate(6, &board, &[a]), Ok(Decision::Held(next)));
+    assert!(bus.release(2, 8, 7));
 }
 
 #[test]
@@ -261,6 +270,12 @@ fn open_or_overflowing_cycles_cannot_be_charged_as_closed_waits() {
         effect: Some(2),
         end: Some(4),
     };
+    let invalid = Timing {
+        effect: Some(5),
+        ..timing
+    };
+    assert_eq!(apply(invalid, NonZeroU64::MIN, 4), None);
+    assert_eq!(apply(timing, NonZeroU64::MIN, 0), None);
     assert_eq!(apply(timing, NonZeroU64::MAX, 4), None);
     assert_eq!(apply(timing, NonZeroU64::MIN, u32::MAX), None);
     assert_eq!(
