@@ -24,13 +24,14 @@ use crate::{
     tools::{self, Tool},
 };
 
-/// Native ports and MAME have a fixed rational frame rate. Preserve the integer
-/// remainder exactly, including across saves and best-frame searches.
+/// Preserve unused duration across saves and best-frame searches. A MAME
+/// screen can change rate, so its remainder uses a fixed unit of time.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) enum FrameRemainder {
     #[default]
     Zero,
     Native(u128),
+    MameAttoseconds(u128),
     Host(f64),
 }
 
@@ -164,8 +165,11 @@ impl Session {
 
     #[allow(clippy::cast_precision_loss)]
     pub fn virtual_time_ms(&self) -> Option<f64> {
-        let fps = self.fps_hz()?;
-        let ms = (self.frame as f64) * 1000.0 / fps;
+        let ms = if let Backend::Mame(reference) = &self.machine {
+            reference.elapsed_attoseconds() as f64 / crate::mame::ATTOS_PER_MS as f64
+        } else {
+            (self.frame as f64) * 1000.0 / self.fps_hz()?
+        };
         Some((ms * 100.0).round() / 100.0)
     }
 

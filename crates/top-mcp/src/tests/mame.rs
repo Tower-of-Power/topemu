@@ -316,6 +316,34 @@ fn rejected_pair_input_rolls_back_and_a_bad_load_keeps_the_last_good_cut() {
 }
 
 #[test]
+fn mame_duration_carries_time_across_rates_and_rejects_extreme_rates_atomically() {
+    let mut s = open("retime");
+    let mut other = launch("slow");
+    other["name"] = "other".into();
+    call(&mut s, "session.open", other).unwrap();
+    let pair = |ms| json!({"a":"other","b":"ref","duration_ms":ms});
+    // At 62.5 Hz this leaves 15 ms. The next 5 ms buy two 100 Hz fields.
+    let first = call(&mut s, "compare.step", pair(31)).unwrap();
+    assert_eq!(first["b"]["frames"], 1);
+    assert_eq!(first["b"]["virtual_time_ms"], 16.0);
+    let next = call(&mut s, "compare.step", pair(5)).unwrap();
+    assert_eq!(next["b"]["frames"], 2);
+    assert_eq!(next["b"]["elapsed_ms"], 20.0);
+    assert_eq!(next["b"]["virtual_time_ms"], 36.0);
+
+    // A one-attosecond nominal period cannot be used for duration requests.
+    // Neither side may spend its budget or advance before the refusal.
+    let err = call(&mut s, "compare.step", pair(19)).unwrap_err();
+    assert!(err.contains("frame rate"));
+    call(&mut s, "run.step_frames", json!({"session":"ref"})).unwrap();
+    let resumed = call(&mut s, "compare.step", pair(4)).unwrap();
+    assert_eq!(resumed["a"]["start_frame"], 1);
+    assert_eq!(resumed["a"]["frames"], 1);
+    assert_eq!(resumed["b"]["start_frame"], 4);
+    assert_eq!(resumed["b"]["frames"], 0);
+}
+
+#[test]
 fn search_reports_the_current_cut_if_a_later_checkpoint_is_refused() {
     let mut s = open("firstsave");
     let mut target = launch("slow");
@@ -531,6 +559,35 @@ fn upright_and_explicit_rotation_work_over_mcp() {
     .unwrap();
     assert_eq!(second_pair["a"], json!([24, 14, 4]));
     assert_eq!(second_pair["b"], json!([23, 13, 3]));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn mame_post_steps_singly_and_in_a_batch_across_screen_counter_reset() {
+    for batch in [1, 300] {
+        let mut s = server();
+        let mut args = launch("post");
+        args["path"] = json!(Path::new(args["rompath"].as_str().unwrap()).join("machine.lua"));
+        call(&mut s, "session.open", args).unwrap();
+        for i in 1..=300 / batch {
+            let step = call(
+                &mut s,
+                "run.step_frames",
+                json!({"session":"ref","frames":batch}),
+            )
+            .unwrap();
+            assert_eq!(step["frames"], batch);
+            let status = &step["status"];
+            assert_eq!(status["frame"], i * batch);
+            assert_eq!(status["masterClock"], i * batch);
+            if i * batch == 201 {
+                assert_eq!(status["stamp"]["frame"], 0);
+            }
+        }
+        let status = call(&mut s, "run.status", json!({})).unwrap();
+        assert_eq!(status["stamp"]["frame"], 99);
+        assert!(status["stopped_at"].is_null());
+    }
 }
 
 #[cfg(target_os = "linux")]

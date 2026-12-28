@@ -82,7 +82,7 @@ end
 -- indefinitely. The native snapshot renders the published texture in memory.
 -- MAME f34f025 (single-source), src/emu/screen.cpp:1493-1538,1778-1809,
 -- video.cpp:125-161,214-258,1026-1086, src/frontend/mame/luaengine.cpp:2178-2207.
-local function raster()
+local function snapshot_size()
     local video = manager.machine.video
     assert(video.snap_native)
     -- Cancel the container transform on the hidden target only. Quarter
@@ -92,8 +92,12 @@ local function raster()
     local flags = screen.container.orientation
     video.snapshot_target.orientation = flags == 5 and 6 or flags == 6 and 5 or flags
     local w, h = video:snapshot_size()
-    assert(w == screen.width and h == screen.height)
-    local pixels = video:snapshot_pixels()
+    assert(w >= 0 and h >= 0 and w <= 4096 and h <= 4096 and w * h <= 4194304)
+    return w, h
+end
+
+local function raster(w, h)
+    local pixels = manager.machine.video:snapshot_pixels()
     assert(#pixels == 4 * w * h)
     return pixels
 end
@@ -120,8 +124,8 @@ local function stamp()
     return pack("<I8I8I8", frame, now.seconds, now.attoseconds)
 end
 
-local function grid()
-    return pack("<I8I4I4I4", screen.refresh_attoseconds, screen.width, screen.height,
+local function grid(w, h)
+    return pack("<I8I4I4I4", screen.refresh_attoseconds, w, h,
                 manager.machine.samplerate)
 end
 
@@ -138,9 +142,11 @@ end
 local function hello()
     levels, edge, first = {0, 0}, 0, 0
     bind()
-    raster() -- validate the preroll bitmap without publishing it
+    local w, h = snapshot_size()
+    assert(w == screen.width and h == screen.height and w > 0 and h > 0)
+    raster(w, h) -- validate the preroll bitmap without publishing it
     reply(pack("<s1s1s1s1s1", emu.app_name(), emu.app_version(), emu.app_build(),
-               manager.machine.system.name, screen.tag) .. stamp() .. grid()
+               manager.machine.system.name, screen.tag) .. stamp() .. grid(w, h)
           .. pack("B", orientation()))
 end
 
@@ -164,9 +170,15 @@ end
 local function finish_field()
     assert(reset_seen == need_reset)
     if need_reset then bind() end
-    local pixels = raster()
+    -- Visible area and published texture can change on different callbacks.
+    -- Keep the credit and its sound pending while there is no native target.
+    local w, h = snapshot_size()
+    if w == 0 or h == 0 then return false end
+    local pixels = raster(w, h)
     edge = edge + 1
-    reply(stamp() .. grid() .. pixels .. pack("<I4", #blocks) .. table.concat(blocks))
+    reply(pack("<I8", edge) .. stamp() .. grid(w, h) .. pixels
+          .. pack("<I4", #blocks) .. table.concat(blocks))
+    return true
 end
 
 local function fill_below(x)
@@ -362,7 +374,7 @@ local function on_periodic()
             local sound = assert(manager.machine.sounds[tap.tag])
             sound.hook = true
         end
-        reply(stamp())
+        reply(stamp() .. grid(snapshot_size()))
         park_loop(true)
     end
 end
@@ -371,7 +383,7 @@ local function park()
     if ended or manager.machine.paused then return end
     assert(reset.is_active and presave.is_active and postload.is_active)
     if pending == FIELD then
-        finish_field()
+        if not finish_field() then return end
     elseif pending == HARD then
         assert(reset_seen)
         hello()

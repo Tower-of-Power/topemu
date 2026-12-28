@@ -182,16 +182,27 @@ fn step_already_applied(
     clippy::cast_sign_loss,
     clippy::cast_precision_loss
 )]
-fn compute_frames_for_ms(session: &mut Session, duration_ms: u64) -> u64 {
-    if matches!(session.machine, Backend::Native(_) | Backend::Mame(_)) {
+fn step_size(session: &Session, ms: Option<u64>, frames: u64) -> Result<(u64, FrameRemainder)> {
+    let Some(duration_ms) = ms else {
+        return Ok((frames, session.time_remainder_frames));
+    };
+    if let Backend::Mame(reference) = &session.machine {
+        let remaining = match session.time_remainder_frames {
+            FrameRemainder::MameAttoseconds(value) => value,
+            _ => 0,
+        };
+        let (count, rest) = reference.frames_for_ms(duration_ms, remaining)?;
+        return Ok((count, FrameRemainder::MameAttoseconds(rest)));
+    }
+    if matches!(session.machine, Backend::Native(_)) {
         let av = session.machine.av_info().unwrap();
         let denominator = 1000 * u128::from(av.fps_den);
         let mut ticks = u128::from(duration_ms) * u128::from(av.fps_num);
         if let FrameRemainder::Native(remainder) = session.time_remainder_frames {
             ticks += remainder;
         }
-        session.time_remainder_frames = FrameRemainder::Native(ticks % denominator);
-        return u64::try_from(ticks / denominator).unwrap();
+        let count = u64::try_from(ticks / denominator).unwrap();
+        return Ok((count, FrameRemainder::Native(ticks % denominator)));
     }
     let fps = session.fps_hz().unwrap_or(60.0);
     let mut exact = (duration_ms as f64) * fps / 1000.0;
@@ -199,8 +210,7 @@ fn compute_frames_for_ms(session: &mut Session, duration_ms: u64) -> u64 {
         exact += remainder;
     }
     let whole = exact.floor().max(0.0) as u64;
-    session.time_remainder_frames = FrameRemainder::Host(exact - (whole as f64));
-    whole
+    Ok((whole, FrameRemainder::Host(exact - (whole as f64))))
 }
 
 #[allow(clippy::too_many_lines)]
@@ -235,6 +245,9 @@ pub(crate) fn step(server: &mut Server, args: &Args) -> Result<Output> {
         args.count("frames", 1, MAX_STEP_FRAMES)?
     };
 
+    let (frames_a, remainder_a) = step_size(server.session_mut(&ha)?, duration_ms, fixed_frames)?;
+    let (frames_b, remainder_b) = step_size(server.session_mut(&hb)?, duration_ms, fixed_frames)?;
+
     // Apply both inputs transactionally before clearing audio or advancing time.
     let prev_pad_a = if let Some(ref inp) = input_a {
         let sa = server.session_mut(&ha)?;
@@ -262,29 +275,13 @@ pub(crate) fn step(server: &mut Server, args: &Args) -> Result<Output> {
         return Err(err);
     }
 
-    let (frames_a, frames_b) = if let Some(ms) = duration_ms {
-        let fa = {
-            let sa = server.session_mut(&ha)?;
-            if clear_audio {
-                sa.audio.clear();
-            }
-            compute_frames_for_ms(sa, ms)
-        };
-        let fb = {
-            let sb = server.session_mut(&hb)?;
-            if clear_audio {
-                sb.audio.clear();
-            }
-            compute_frames_for_ms(sb, ms)
-        };
-        (fa, fb)
-    } else {
+    for (handle, remainder) in [(&ha, remainder_a), (&hb, remainder_b)] {
+        let session = server.session_mut(handle)?;
+        session.time_remainder_frames = remainder;
         if clear_audio {
-            server.session_mut(&ha)?.audio.clear();
-            server.session_mut(&hb)?.audio.clear();
+            session.audio.clear();
         }
-        (fixed_frames, fixed_frames)
-    };
+    }
 
     let res_a = {
         let sa = server.session_mut(&ha)?;
@@ -567,13 +564,10 @@ pub(crate) fn filmstrip(server: &mut Server, args: &Args) -> Result<Output> {
 
     for i in 0..count {
         if i > 0 {
-            let (fa, fb) = if let Some(ms) = every_ms {
-                let fa = compute_frames_for_ms(server.session_mut(&ha)?, ms);
-                let fb = compute_frames_for_ms(server.session_mut(&hb)?, ms);
-                (fa, fb)
-            } else {
-                (every_frames, every_frames)
-            };
+            let (fa, ra) = step_size(server.session_mut(&ha)?, every_ms, every_frames)?;
+            let (fb, rb) = step_size(server.session_mut(&hb)?, every_ms, every_frames)?;
+            server.session_mut(&ha)?.time_remainder_frames = ra;
+            server.session_mut(&hb)?.time_remainder_frames = rb;
             if fa > 0 {
                 let out = server.session_mut(&ha)?.run(fa, None)?;
                 if let Some(hit) = out.halt {

@@ -20,7 +20,12 @@ pub const REGISTER: u8 = 6;
 pub const RAM: u8 = 7;
 
 pub const MAX_STATE: usize = 32 * 1024 * 1024;
-pub const MAX_AUDIO: usize = 8192;
+const MAX_AUDIO: usize = 8192;
+const MAX_PIXELS: u32 = 4_194_304;
+const MAX_BLOCKS: u32 = 64;
+// Completed edge, stamp, grid, native pixels, block count and speaker blocks.
+pub const MAX_FIELD: usize =
+    8 + 24 + 20 + MAX_PIXELS as usize * 4 + 4 + MAX_BLOCKS as usize * 28 + MAX_AUDIO * 8;
 const SECOND: u64 = 1_000_000_000_000_000_000;
 const RATE: u32 = 48_000;
 
@@ -182,7 +187,7 @@ pub struct GuestTime {
 }
 
 impl GuestTime {
-    fn ticks(self) -> u128 {
+    pub(crate) fn ticks(self) -> u128 {
         u128::from(self.seconds) * u128::from(SECOND) + u128::from(self.attoseconds)
     }
 }
@@ -190,6 +195,7 @@ impl GuestTime {
 /// A running primary-screen boundary, including the initial preroll.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stamp {
+    /// Raw screen counter. It can stall, jump or restart across mode changes.
     pub frame: u64,
     pub time: GuestTime,
 }
@@ -256,7 +262,7 @@ impl Reader<'_> {
         }
     }
 
-    fn grid(&mut self) -> Result<Grid, Fault> {
+    pub fn grid(&mut self) -> Result<Grid, Fault> {
         let grid = Grid {
             period: self.number()?,
             width: self.long()?,
@@ -265,7 +271,7 @@ impl Reader<'_> {
         if !(1..SECOND).contains(&grid.period)
             || !(1..=4096).contains(&grid.width)
             || !(1..=4096).contains(&grid.height)
-            || grid.width * grid.height > 4_194_304
+            || grid.width * grid.height > MAX_PIXELS
             || self.long()? != RATE
         {
             return Err(Fault::Protocol);
@@ -337,7 +343,7 @@ pub fn configuration(launch: &Launch) -> Result<(Vec<u8>, [u16; 2]), Fault> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Grid {
-    period: u64,
+    pub(crate) period: u64,
     pub(crate) width: u32,
     pub(crate) height: u32,
 }
@@ -451,18 +457,20 @@ impl Position {
 
 pub struct Field {
     pub end: Position,
+    pub grid: Grid,
     pub pixels: Vec<u8>,
     pub blocks: Vec<SpeakerBlock>,
 }
 
 pub fn field(bytes: &[u8], hello: &Hello, start: Position) -> Result<Field, Fault> {
     let mut reader = Reader(bytes);
+    let edge = reader.number()?;
     let stamp = reader.stamp()?;
     let grid = reader.grid()?;
-    if grid != hello.grid
-        || stamp.frame.checked_sub(start.stamp.frame) != Some(1)
-        || stamp.time.ticks().checked_sub(start.stamp.time.ticks()) != Some(grid.period.into())
-    {
+    // A CRTC rewrite can move the next boundary even if the final mode
+    // looks unchanged. Check the plugin's credit and actual guest interval.
+    // The cumulative speaker check below remains anchored at preroll.
+    if start.edge.checked_add(1) != Some(edge) || stamp.time <= start.stamp.time {
         return Err(Fault::BadCut);
     }
     let (pixels, rest) = reader
@@ -475,7 +483,7 @@ pub fn field(bytes: &[u8], hello: &Hello, start: Position) -> Result<Field, Faul
     let mut previous = start.stamp.time;
     let mut remaining = MAX_AUDIO;
     let count = reader.long()?;
-    if count > 64 {
+    if count > MAX_BLOCKS {
         return Err(Fault::Protocol);
     }
     for _ in 0..count {
@@ -515,10 +523,11 @@ pub fn field(bytes: &[u8], hello: &Hello, start: Position) -> Result<Field, Faul
     }
     Ok(Field {
         end: Position {
-            edge: start.edge.checked_add(1).ok_or(Fault::BadCut)?,
+            edge,
             stamp,
             next_sample: next,
         },
+        grid,
         pixels: pixels.to_vec(),
         blocks,
     })

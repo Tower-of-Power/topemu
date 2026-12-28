@@ -117,6 +117,7 @@ impl Inputs {
 pub struct MameSession {
     peer: Peer,
     hello: Hello,
+    grid: wire::Grid,
     applied: Orientation,
     identity: SeatIdentity,
     position: Position,
@@ -157,6 +158,7 @@ impl MameSession {
         Ok(Self {
             peer,
             position: Position::initial(hello.origin),
+            grid: hello.grid,
             hello,
             applied,
             identity,
@@ -200,6 +202,24 @@ impl MameSession {
     #[must_use]
     pub const fn stamp(&self) -> Stamp {
         self.position.stamp
+    }
+
+    /// Completed field credits at the current cut, independent of screen counters.
+    #[must_use]
+    pub const fn field_index(&self) -> u64 {
+        self.position.edge
+    }
+
+    /// Nominal duration of a field in the current display mode.
+    #[must_use]
+    pub const fn period_attoseconds(&self) -> u64 {
+        self.grid.period
+    }
+
+    /// Actual guest time since preroll, including partial reconfiguration fields.
+    #[must_use]
+    pub fn elapsed_attoseconds(&self) -> u128 {
+        self.stamp().time.ticks() - self.origin().time.ticks()
     }
 
     #[must_use]
@@ -248,6 +268,7 @@ impl MameSession {
             return Err(Fault::Configuration);
         }
         self.position = Position::initial(hello.origin);
+        self.grid = hello.grid;
         self.hello = hello;
         self.inputs = Inputs::default();
         self.pixels.clear();
