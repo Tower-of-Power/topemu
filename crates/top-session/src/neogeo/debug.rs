@@ -400,6 +400,11 @@ impl NeoBoard for System<NeoGeo> {
 }
 
 impl NeoGeoProbeExt for NeoGeoSession {
+    fn neogeo_system_view(&self) -> Result<NeoSystemDebug, DebugError> {
+        self.admit_debug()?;
+        Ok(cartridge_system_view(&self.system))
+    }
+
     fn neogeo_lspc_counters(&self) -> Option<NeoGeoLspcCounters> {
         self.admit_debug().ok()?;
         Some(crate::debug::lspc::cartridge_lspc_counters(&self.system))
@@ -768,11 +773,6 @@ impl Probe for NeoGeoSession {
 
     fn neogeo_system_supported(&self) -> bool {
         self.admit_debug().is_ok()
-    }
-
-    fn neogeo_system_view(&self) -> Result<NeoSystemDebug, DebugError> {
-        self.admit_debug()?;
-        Ok(cartridge_system_view(&self.system))
     }
 
     fn neogeo_set_live_dips(&mut self, dips: u8) -> Result<(), DebugError> {

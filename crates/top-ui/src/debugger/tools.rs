@@ -1016,7 +1016,9 @@ impl Request {
                     .flatten();
                 Data::Ym2610 { view, vgm }
             }
-            Panel::NeoSystem => Data::NeoSystem(probe.neogeo_system_view().ok().map(Box::new)),
+            Panel::NeoSystem => {
+                Data::NeoSystem(probe.neogeo_ext()?.neogeo_system_view().ok().map(Box::new))
+            }
             Panel::GbMapper => Data::GbMapper(probe.gb_mapper_view().ok().map(Box::new)),
             Panel::A8System => Data::A8System(probe.a8_ext()?.a8_system().ok().map(Box::new)),
             Panel::A7800Memory => Data::A7800Memory(Box::new(self.a7800_memory?.capture(probe)?)),

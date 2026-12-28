@@ -23,6 +23,7 @@ mod inspect;
 mod io_tools;
 mod mame;
 mod native;
+mod neogeo;
 mod protocol;
 mod regions;
 mod run;

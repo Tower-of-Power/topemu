@@ -4,7 +4,7 @@
 use crate::{
     Result, Server,
     args::{Args, Kind, Param},
-    audio, breakpoints, compare, coverage, input, inspect, io_tools, native, run, script,
+    audio, breakpoints, compare, coverage, input, inspect, io_tools, native, neogeo, run, script,
     server::Output,
     trace,
 };
@@ -938,6 +938,18 @@ pub(crate) const TOOLS: &[Tool] = &[
         "Read Neo Geo LSPC auto-animation counters and mode latches without side effects.",
         &[],
         inspect::lspc,
+    ),
+    tool(
+        "neogeo.banks",
+        "Inspect the active Neo Geo AES/MVS slot, banks, latches and protection without side effects.",
+        &[],
+        neogeo::banks,
+    ),
+    tool(
+        "neogeo.system",
+        "Inspect Neo Geo AES/MVS banks, DIPs, RTC, IRQ, watchdog, backup RAM and memory card at one cut.",
+        &[],
+        neogeo::system,
     ),
     tool(
         "audio.status",

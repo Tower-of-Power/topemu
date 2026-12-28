@@ -752,7 +752,7 @@ fn probe_wires_dbg3_dbg5_and_dbg6_panels() {
 
     // DBG6: System panel, live DIPs and Debug DIPs.
     assert!(Probe::neogeo_system_supported(&mvs));
-    let sys_view = Probe::neogeo_system_view(&mvs).unwrap();
+    let sys_view = mvs.neogeo_ext().unwrap().neogeo_system_view().unwrap();
     assert!(sys_view.is_mvs);
     assert!(sys_view.dips.is_some());
     assert_eq!(sys_view.debug_dips.pointer, Some(0x0010_0200));
@@ -767,7 +767,12 @@ fn probe_wires_dbg3_dbg5_and_dbg6_panels() {
     // Write Debug DIPs through the session gate.
     Probe::neogeo_write_debug_dips(&mut mvs, [0x12, 0x34]).unwrap();
     assert_eq!(
-        Probe::neogeo_system_view(&mvs).unwrap().debug_dips.values,
+        mvs.neogeo_ext()
+            .unwrap()
+            .neogeo_system_view()
+            .unwrap()
+            .debug_dips
+            .values,
         Some([0x12, 0x34])
     );
 
@@ -1726,6 +1731,10 @@ fn neogeo_probe_ext_exposes_passive_lspc_counters_without_side_effects() {
         .unwrap();
     assert!(Probe::neogeo_ext(&claimed).is_none());
     assert!(NeoGeoProbeExt::neogeo_lspc_counters(&claimed).is_none());
+    assert_eq!(
+        NeoGeoProbeExt::neogeo_system_view(&claimed),
+        Err(DebugError::Refused)
+    );
 }
 
 #[test]
