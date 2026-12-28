@@ -131,6 +131,7 @@ pub mod state;
 pub use machine::{BuildError, Halt, Machine, Setup, VmuError, VmuMount};
 pub use run::{Dc, DcExt, HostError, PowerOnError};
 pub use state::OTHER_VMU;
+pub use top_aica::clock::Clock as BatteryClock;
 pub use top_aica::{SLOTS as AICA_SLOTS, SampleFormat, filter::is_bypassed as filter_bypassed};
 pub use top_arm::armv3::{Arm60Mode, ArmInstruction};
 pub use top_dc::{Broadcast, Cable, ConsoleProfile, ConsoleRegion, Language, firmware, traffic};
@@ -141,6 +142,7 @@ pub use top_sh7750::mmu::{
 };
 pub use top_sh7750::peripherals::ccn as sh4_ccn;
 pub use top_sh7750::regs::{Registers as Sh4Registers, fpscr as sh4_fpscr, sr as sh4_sr};
+pub use top_state::file::{FillProfile, PowerOn};
 
 /// Read-only access to the board's display list and the renderer's decoders.
 pub mod graphics {

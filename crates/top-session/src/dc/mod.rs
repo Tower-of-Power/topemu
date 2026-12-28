@@ -52,6 +52,8 @@ use crate::{
 mod debug;
 mod input;
 mod present;
+mod saves;
+pub use saves::{Battery, FLASH, memory_unit};
 #[cfg(test)]
 mod tests;
 mod vmu;
@@ -109,6 +111,7 @@ impl core::error::Error for BootError {}
 /// A running console.
 pub struct DcSession {
     system: System<Dc>,
+    media: saves::Media,
     recovery: Box<Slot<Machine>>,
     traffic: TrafficLog,
     instance: NonZeroU64,
@@ -153,10 +156,24 @@ impl DcSession {
         instance: NonZeroU64,
         workers: &'static dyn Workers,
     ) -> Result<Self, BootError> {
+        Self::boot_inner(setup, instance, workers, None)
+    }
+
+    fn boot_inner(
+        setup: Setup,
+        instance: NonZeroU64,
+        workers: &'static dyn Workers,
+        clock: Option<top_core::dc::BatteryClock>,
+    ) -> Result<Self, BootError> {
         let floats = FloatMode::new().map_err(BootError::FloatMode)?;
         let refresh = refresh(setup.profile.broadcast, setup.profile.cable);
-        let system = Dc::power_on(setup, instance).map_err(BootError::Machine)?;
+        let system = match clock {
+            Some(clock) => Dc::power_on_with_clock(setup, instance, clock),
+            None => Dc::power_on(setup, instance),
+        }
+        .map_err(BootError::Machine)?;
         let mut session = Self {
+            media: saves::Media::default(),
             recovery: Box::new(system.slot()),
             traffic: TrafficLog::default(),
             system,
@@ -203,7 +220,27 @@ impl DcSession {
         units: &[VmuConfig<'_>],
     ) -> Result<Self, BootError> {
         let mut session = Self::boot(setup, instance, workers)?;
-        session.fit_vmus(units)?;
+        session.fit_vmus(units, |_| None)?;
+        Ok(session)
+    }
+
+    /// Starts with the store's images and resolved clocks. A fixed date has
+    /// no UTC base and will never overwrite a saved clock.
+    ///
+    /// # Errors
+    /// As for [`Self::boot_with_vmus`].
+    pub fn boot_saved(
+        setup: Setup,
+        instance: NonZeroU64,
+        workers: &'static dyn Workers,
+        clock: Option<top_core::dc::BatteryClock>,
+        units: &[VmuConfig<'_>],
+        calendars: impl Fn(top_host_api::DevicePath) -> Option<Battery>,
+        utc: Option<u64>,
+    ) -> Result<Self, BootError> {
+        let mut session = Self::boot_inner(setup, instance, workers, clock)?;
+        session.fit_vmus(units, calendars)?;
+        session.register_media(units, utc)?;
         Ok(session)
     }
 
@@ -434,6 +471,8 @@ impl DcSession {
         self.system
             .dc_load_file(bytes, &mut scratch, &mut directory)
             .map_err(file_error)?;
+        self.media
+            .restored(self.system.machine(), self.cut(), context);
         self.after_restore();
         Ok(())
     }
@@ -578,6 +617,9 @@ impl CoreSession for DcSession {
             Ok(stop) => stop,
             Err(stop) => return RunOutcome::Stopped(stop),
         };
+        if ctl.phase == ExecutionPhase::Retained {
+            self.media.confirm(self.system.machine(), self.cut().edge);
+        }
         if ctl.audio && shown && self.pcm.complete {
             out.audio.push(PcmBatch {
                 first: self.pcm.first,
@@ -614,8 +656,10 @@ impl CoreSession for DcSession {
         match kind {
             ResetKind::Soft => Err(EventError::Unsupported),
             ResetKind::PowerOn => {
+                let ticks = self.cut().edge;
                 self.system = Dc::power_cycle(&self.system, self.instance)
                     .map_err(|_| EventError::Refused)?;
+                self.media.restart(ticks);
                 *self.recovery = self.system.slot();
                 self.after_restore();
                 Ok(())

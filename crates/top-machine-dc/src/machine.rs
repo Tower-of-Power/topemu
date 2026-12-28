@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The machine: the processor, the console around it, and who goes next.
 
+use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::vec;
 use core::{array, fmt};
@@ -115,6 +116,12 @@ pub enum VmuMount<'a> {
     Formatted,
     /// Attach a Visual Memory Unit carrying an existing 128 KiB flash image.
     Image(&'a [u8]),
+    /// A battery keeps the unit's calendar even before its first flash write.
+    Saved {
+        flash: Option<&'a [u8]>,
+        date: CivilTime,
+        phase: u64,
+    },
 }
 
 /// Why a Visual Memory Unit mount was refused.
@@ -122,6 +129,8 @@ pub enum VmuMount<'a> {
 pub enum VmuError {
     /// Port (`0..4`) or expansion socket (`0..2`) is out of range.
     Socket,
+    /// Calendar phase outside one second.
+    Phase,
     /// Supplied flash image has this byte length instead of 128 KiB.
     FlashSize(usize),
 }
@@ -129,6 +138,7 @@ pub enum VmuError {
 impl fmt::Display for VmuError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Phase => f.write_str("calendar phase outside one second"),
             Self::Socket => f.write_str("expansion socket is out of range"),
             Self::FlashSize(size) => {
                 write!(
@@ -199,7 +209,7 @@ impl Machine {
 
     /// Assembles a console at power-on with a chosen clock state, bringing the
     /// flash settings clock witness up to that clock (ADR-0069 S12).
-    fn power_on_with_clock(setup: Setup, clock: Clock) -> Result<Self, BuildError> {
+    pub(crate) fn power_on_with_clock(setup: Setup, clock: Clock) -> Result<Self, BuildError> {
         let now = clock.seconds();
         let mut flash = setup.flash.unwrap_or_else(|| {
             let mut image = vec![0; flash_image::SIZE].into_boxed_slice();
@@ -314,6 +324,20 @@ impl Machine {
         self.console.memory.flash.bytes()
     }
 
+    /// Image at the cut, including completed programming and erases even
+    /// when the CPU has not polled the chip. Leave pending operations and
+    /// backing memory untouched so saving cannot change the continuation.
+    #[must_use]
+    pub fn saved_flash(&self) -> Cow<'_, [u8]> {
+        let now = schedule::nanoseconds(self.cut);
+        let mut chip = self.board().flash;
+        let mut image = Cow::Borrowed(self.flash());
+        if chip.deadline().is_some_and(|end| end <= now) {
+            chip.settle(now, image.to_mut());
+        }
+        image
+    }
+
     /// When the processor goes on.
     #[must_use]
     pub const fn now(&self) -> Time {
@@ -335,7 +359,7 @@ impl Machine {
             Setup {
                 profile: self.console.profile,
                 boot: self.console.memory.boot.clone(),
-                flash: Some(self.flash().into()),
+                flash: Some(self.saved_flash().into_owned().into_boxed_slice()),
                 discs: self.console.discs.clone(),
                 date: CivilTime::Y2000,
                 power: self.params.power(),
@@ -442,34 +466,34 @@ impl Machine {
         let mut clock = self.console.board.clock;
         clock.run(schedule::crystal_cycles(at).saturating_sub(self.console.schedule.crystal));
         let date = clock.date().unwrap_or(CivilTime::Y2000);
-        match mount {
+        let (image, vmu) = match mount {
             VmuMount::Empty => {
                 self.console.vmus[port][socket] = None;
                 self.console.vmu_units[port][socket] = [0; 32];
                 let _ = self.console.memory.vmu_flash[port][socket].fill(0, VMU_FLASH_LEN, 0);
                 self.console.aux_audio.discard_path(path);
-                Ok(())
+                return Ok(());
             }
-            VmuMount::Formatted => {
-                let flash = &mut self.console.memory.vmu_flash[port][socket];
-                let _ = format_default_flash(flash);
-                self.console.vmus[port][socket] = Some(Vmu::power_on(at, date));
-                self.console.vmu_units[port][socket] = unit;
-                self.console.aux_audio.discard_path(path);
-                Ok(())
+            VmuMount::Formatted => (None, Vmu::power_on(at, date)),
+            VmuMount::Image(bytes) => (Some(bytes), Vmu::power_on(at, date)),
+            VmuMount::Saved { flash, date, phase } => (
+                flash,
+                Vmu::from_battery(at, date, phase).ok_or(VmuError::Phase)?,
+            ),
+        };
+        let flash = &mut self.console.memory.vmu_flash[port][socket];
+        if let Some(bytes) = image {
+            if bytes.len() != VMU_FLASH_LEN {
+                return Err(VmuError::FlashSize(bytes.len()));
             }
-            VmuMount::Image(bytes) => {
-                if bytes.len() != VMU_FLASH_LEN {
-                    return Err(VmuError::FlashSize(bytes.len()));
-                }
-                let flash = &mut self.console.memory.vmu_flash[port][socket];
-                let _ = flash.write(0, bytes);
-                self.console.vmus[port][socket] = Some(Vmu::power_on(at, date));
-                self.console.vmu_units[port][socket] = unit;
-                self.console.aux_audio.discard_path(path);
-                Ok(())
-            }
+            let _ = flash.write(0, bytes);
+        } else {
+            let _ = format_default_flash(flash);
         }
+        self.console.vmus[port][socket] = Some(vmu);
+        self.console.vmu_units[port][socket] = unit;
+        self.console.aux_audio.discard_path(path);
+        Ok(())
     }
 
     /// Sets the docked buttons of the Visual Memory Unit at `(port, socket)`.

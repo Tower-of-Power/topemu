@@ -321,6 +321,15 @@ impl SaveSet {
         self.sockets.get(&id).copied()
     }
 
+    /// The socket of an attached unit. Never use a removed card's last
+    /// socket to read the clock of its replacement.
+    #[must_use]
+    pub fn socket_of(&self, unit: UnitTag) -> Option<SaveId> {
+        self.sockets
+            .iter()
+            .find_map(|(&id, &tag)| (tag == unit).then_some(id))
+    }
+
     /// Whether a unit is in the socket at this path.
     #[must_use]
     pub fn has_unit(&self, at: DevicePath) -> bool {

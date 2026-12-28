@@ -31,3 +31,8 @@ option-dc-cable-composite = Composite
 option-dc-cable-rgb = RGB
 # Context: Dreamcast video cable choice: VGA 480p video. Room: ~28 characters.
 option-dc-cable-vga = VGA
+# Context: Saves tab. Console settings shared across games in the same region and video standard. Room: ~30 characters.
+console-memory-dc-flash = Konsolen-Flash
+# Context: Dreamcast switch for the default VMU in the first socket of controller A. Room: ~30 characters.
+option-dc-vmu-a1 = Speicherkarte in A1
+    .help = Alle Spiele nutzen dieselbe Speicherkarte im ersten Steckplatz von Controller A. Schalte sie aus, um Spielstände zu laden, die mit leerem Steckplatz gespeichert wurden. Die Änderung gilt ab dem nächsten Spielstart.

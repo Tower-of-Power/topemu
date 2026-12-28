@@ -44,6 +44,8 @@ pub enum PowerOnError {
 pub enum HostError {
     /// The path is not a valid controller port or expansion socket.
     Path,
+    /// Calendar phase outside one second.
+    Phase,
     /// A VMU flash image had the wrong byte length.
     FlashSize(usize),
     State(StateError),
@@ -59,6 +61,7 @@ impl From<VmuError> for HostError {
     fn from(error: VmuError) -> Self {
         match error {
             VmuError::Socket => Self::Path,
+            VmuError::Phase => Self::Phase,
             VmuError::FlashSize(size) => Self::FlashSize(size),
         }
     }
@@ -73,6 +76,18 @@ impl Dc {
     /// represent.
     pub fn power_on(setup: Setup, instance: NonZeroU64) -> Result<System<Self>, PowerOnError> {
         Self::start(Machine::new(setup), instance)
+    }
+
+    /// Power on from a battery-backed clock instead of the initial date.
+    ///
+    /// # Errors
+    /// As for [`Self::power_on`].
+    pub fn power_on_with_clock(
+        setup: Setup,
+        instance: NonZeroU64,
+        clock: crate::BatteryClock,
+    ) -> Result<System<Self>, PowerOnError> {
+        Self::start(Machine::power_on_with_clock(setup, clock), instance)
     }
 
     /// Switches the console off and on. The new one starts at tick zero with

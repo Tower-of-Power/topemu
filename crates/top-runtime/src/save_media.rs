@@ -41,6 +41,7 @@ use std::{
 };
 
 use sha2::{Digest as _, Sha256};
+use top_host_api::SaveId;
 use top_session::{
     WriteAck,
     save_set::{DetachReason, SaveKey, SaveSet, UnitTag, Waiting},
@@ -831,15 +832,19 @@ impl SaveMedia {
         })
     }
 
+    fn clock_id(&self, session: &mut dyn RuntimeSession, key: SaveKey) -> Option<SaveId> {
+        if !self.clocks.contains(&key) {
+            return None;
+        }
+        match key {
+            SaveKey::Place(id) => Some(id),
+            SaveKey::Unit(tag) => session.saves()?.socket_of(tag),
+        }
+    }
+
     fn clock(&self, session: &mut dyn RuntimeSession, key: SaveKey) -> Option<Vec<u8>> {
-        self.clocks
-            .contains(&key)
-            .then(|| match key {
-                SaveKey::Place(id) => session.save_clock(id, utc()),
-                // No family has a unit with a clock part yet.
-                SaveKey::Unit(_) => None,
-            })
-            .flatten()
+        let id = self.clock_id(session, key)?;
+        session.save_clock(id, utc())
     }
 
     fn clock_for_offer(
@@ -849,14 +854,8 @@ impl SaveMedia {
         revision: u64,
         sidecar: &[u8],
     ) -> Option<Vec<u8>> {
-        self.clocks
-            .contains(&key)
-            .then(|| match key {
-                SaveKey::Place(id) => session.save_clock_revision(id, revision, sidecar, utc()),
-                // No family has a unit with a clock part yet.
-                SaveKey::Unit(_) => None,
-            })
-            .flatten()
+        let id = self.clock_id(session, key)?;
+        session.save_clock_revision(id, revision, sidecar, utc())
     }
 
     fn send(&mut self, job: Job) -> io::Result<()> {

@@ -871,6 +871,23 @@ impl Vmu {
         }
     }
 
+    /// Calendar phase in Dreamcast ticks, kept with the date by the unit's battery.
+    #[must_use]
+    pub const fn calendar_phase(&self) -> u64 {
+        self.state.calendar_subticks
+    }
+
+    /// Starts with the battery-backed date and phase of an earlier session.
+    #[must_use]
+    pub fn from_battery(at: u64, date: CivilTime, phase: u64) -> Option<Self> {
+        if phase >= SUBTICKS_END {
+            return None;
+        }
+        let mut unit = Self::power_on(at, date);
+        unit.state.calendar_subticks = phase;
+        Some(unit)
+    }
+
     /// Returns this unit after a console power cycle (`ADR-0069` A2, O4),
     /// preserving its independent calendar and sub-second phase while resetting
     /// volatile docked state to tick zero.

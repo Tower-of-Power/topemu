@@ -3644,7 +3644,7 @@ impl Staged {
         }
         if let Launch::Dc(media) = &self.launch {
             return media
-                .spawn(clock, options)
+                .spawn(clock, &self.files.save, options)
                 .map_err(|error| self.refusal(&error));
         }
         if let Launch::Linked(linked) = &self.launch {

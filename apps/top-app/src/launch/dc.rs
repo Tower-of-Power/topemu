@@ -11,7 +11,7 @@ use std::{io, path::Path};
 use top_content::{
     ContentId, DiscFamily, Family, MediumId, MediumScheme, Profile, ResidentDisc, firmware,
 };
-use top_host_api::{EnhancementClass, OptionCategory, OptionDef, OptionValue};
+use top_host_api::{DevicePath, EnhancementClass, OptionCategory, OptionDef, OptionValue};
 use top_runtime::{
     Clock, RuntimeOptions,
     config::Config,
@@ -36,6 +36,8 @@ use crate::{
 };
 
 const GENERAL: &str = "general";
+const CLOCK_KEY: &str = "dc.rtc";
+const VMU_KEY: &str = "dc.vmu_a1";
 
 pub(crate) fn game_key(key: &str) -> bool {
     content_key::is_dc(key)
@@ -84,7 +86,21 @@ pub(crate) fn options() -> (Vec<OptionCategory>, Vec<OptionDef>) {
         takes_effect_on_load: true,
         enhancement: Some(EnhancementClass::Configuration),
     };
-    (vec![general], vec![region, cable])
+    let clock = top_runtime::family::clock_start_option(CLOCK_KEY, Family::Dc);
+    let vmu = OptionDef {
+        key: VMU_KEY.into(),
+        label: "Memory unit in A1".into(),
+        description: "Share a memory unit across games in the first socket of controller A. Turn it off to load states saved with that socket empty. Restart the game to apply changes.".into(),
+        category: Some(GENERAL.into()),
+        values: [("off", "Off"), ("on", "On")].map(|(key, label)| OptionValue {
+            key: key.into(),
+            label: label.into(),
+        }).into(),
+        default: "on".into(),
+        takes_effect_on_load: true,
+        enhancement: Some(EnhancementClass::Configuration),
+    };
+    (vec![general], vec![region, cable, clock, vmu])
 }
 
 struct ConsoleChoice<'a> {
@@ -126,6 +142,8 @@ pub(super) struct Media {
     discs: Vec<CdToc>,
     /// The disc in the drive when the power comes on.
     initial: usize,
+    fixed: Option<CivilTime>,
+    vmu: bool,
     pub titles: Vec<String>,
 }
 
@@ -135,8 +153,19 @@ impl Media {
     pub(super) fn spawn(
         &self,
         clock: impl Clock + Send + 'static,
+        save: &Path,
         options: RuntimeOptions,
     ) -> io::Result<GameRuntime> {
+        let folder = save
+            .parent()
+            .ok_or_else(|| io::Error::other("Missing Dreamcast saves folder"))?;
+        let choice = super::clock::start(self.fixed)?;
+        // ADR-0070 U6: all games share the default card in controller A.
+        let path = DevicePath {
+            port: 0,
+            sockets: [1, 0, 0],
+        };
+        let unit = top_runtime::save_names::default_unit("dc", "memory-unit", path);
         DcStart {
             firmware: self.firmware.clone(),
             profile: self.profile,
@@ -144,7 +173,13 @@ impl Media {
             initial: self.initial,
             date: CivilTime::Y2000,
         }
-        .spawn(clock, options)
+        .spawn_saved(
+            clock,
+            options,
+            folder.to_owned().into(),
+            choice,
+            self.vmu.then_some((path, unit)).into_iter().collect(),
+        )
         .map(GameRuntime::new)
     }
 
@@ -221,12 +256,14 @@ pub(crate) fn stage(
         firmware,
         discs,
         initial: set.initial,
+        fixed: super::clock::fixed(config, &key, CLOCK_KEY, Family::Dc),
+        vmu: ngcd::option(config, &key, VMU_KEY) != Some("off"),
         titles: set.titles,
     };
     Ok(staged(source, key, files, media, choice.source, trace))
 }
 
-/// The state files of a game. Flash persistence is not yet wired to a file.
+/// State slots use the game stem. The store uses the parent saves folder.
 pub(crate) fn save_files(folders: &Folders, config: &Config, stem: &str) -> GameFiles {
     let states = folders.path(DataFolder::States, config);
     GameFiles {
@@ -309,6 +346,8 @@ pub(crate) mod tests {
             },
             discs: Vec::new(),
             initial: 0,
+            fixed: Some(CivilTime::Y2000),
+            vmu: true,
             titles: vec!["Disc 1".into()],
         };
         let files = save_files(folders, config, &key);

@@ -21,7 +21,7 @@
 //!    latest pending screen once. Neither changes console video or audio [3].
 //!
 //! The hardware timing questions U-5271 and U-5275 stay with Maple. Live
-//! card exchange (MPL-15) and durable file management (BRD-06) are separate.
+//! card exchange (MPL-15) is separate from launch-time persistence.
 //!
 //! ## References
 //!
@@ -53,7 +53,11 @@ pub struct VmuConfig<'a> {
 }
 
 impl DcSession {
-    pub(super) fn fit_vmus(&mut self, units: &[VmuConfig<'_>]) -> Result<(), BootError> {
+    pub(super) fn fit_vmus(
+        &mut self,
+        units: &[VmuConfig<'_>],
+        calendars: impl Fn(DevicePath) -> Option<super::Battery>,
+    ) -> Result<(), BootError> {
         for (index, &VmuConfig { path, unit, flash }) in units.iter().enumerate() {
             let invalid = BootError::Vmu(path);
             if unit == [0; 32]
@@ -65,7 +69,14 @@ impl DcSession {
             }
             self.set_device(path.port, CONTROLLER)
                 .map_err(|_| invalid)?;
-            let mount = flash.map_or(VmuMount::Formatted, VmuMount::Image);
+            let mount = match calendars(path) {
+                Some(clock) => VmuMount::Saved {
+                    flash,
+                    date: clock.calendar().ok_or(invalid)?,
+                    phase: clock.phase,
+                },
+                None => flash.map_or(VmuMount::Formatted, VmuMount::Image),
+            };
             self.system
                 .dc_insert_vmu(path, unit, mount)
                 .map_err(|_| invalid)?;
