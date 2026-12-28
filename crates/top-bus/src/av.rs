@@ -543,9 +543,11 @@ pub enum SourceId {
     SaturnVdp2 = 39,
     /// Motorola MC6847, one native colour code or blank per half clock (ADR-0081).
     Mc6847 = 40,
+    /// Sunplus SPG290A TV encoder output as RGB888 (ADR-0083).
+    Spg290 = 41,
 }
 
-const _: () = assert!(SourceId::Mc6847 as u8 <= 0x7f);
+const _: () = assert!(SourceId::Spg290 as u8 <= 0x7f);
 
 impl SourceId {
     /// Source bits for a tagged pixel. Bit 31 is reserved for blanking.
@@ -571,7 +573,8 @@ impl SourceId {
             | Self::DcHolly
             | Self::MartyVideo
             | Self::AgaLisa
-            | Self::SaturnVdp2 => PixelLayout::Rgb888,
+            | Self::SaturnVdp2
+            | Self::Spg290 => PixelLayout::Rgb888,
             Self::VbVip | Self::OdysseySummer => PixelLayout::Light,
             Self::MegaDrive
             | Self::MasterSystem
@@ -1786,7 +1789,7 @@ mod tests {
 
     #[test]
     fn native_video_source_ids_are_stable_in_recordings() {
-        const SOURCES: [SourceId; 40] = [
+        const SOURCES: [SourceId; 41] = [
             SourceId::MegaDrive,
             SourceId::MasterSystem,
             SourceId::GameGear,
@@ -1827,6 +1830,7 @@ mod tests {
             SourceId::WswanLcd,
             SourceId::SaturnVdp2,
             SourceId::Mc6847,
+            SourceId::Spg290,
         ];
         const {
             let mut i = 0;
@@ -1839,7 +1843,7 @@ mod tests {
             SOURCES.map(|source| source as u8),
             [
                 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
-                23, 24, 25, 26, 27, 28, 29, 30, 32, 33, 34, 35, 36, 37, 38, 39, 40
+                23, 24, 25, 26, 27, 28, 29, 30, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41
             ]
         );
     }
@@ -1887,6 +1891,8 @@ mod tests {
             (SourceId::SaturnVdp2, 0xa700_0000),
             (SourceId::Mc6847, 0x2800_0001),
             (SourceId::Mc6847, 0x2804_0000),
+            (SourceId::Spg290, 0x2912_3456),
+            (SourceId::Spg290, 0xa900_0000),
         ];
         for (source, word) in cases {
             let [tag, ..] = word.to_be_bytes();

@@ -420,6 +420,15 @@ from the start of that memory. `memory.list` gives the names. The Game Boy
 Advance list also has `BIOS`, `Palette RAM`, `VRAM`, `OAM`, `Cartridge ROM` and
 `Cartridge save`, which are windows onto the ARM7TDMI bus.
 
+On Neo Geo AES and MVS, `memory.list` includes six read-only views. `M1 ROM`
+shows the full cartridge Z80 program before bank selection. `Board SM1 ROM`
+shows the board program independently of the selected sound source.
+`ADPCM-A ROM (V_A)` and `ADPCM-B ROM (V_B)` show the sample buses. When the
+cartridge shares the buses, both names read the same V_A bytes and report the
+same size. `Cart RAM` and `PVC RAM` expose the cartridge's battery and protection
+RAM. Cartridge views follow the active MVS slot. Absent stores have size zero.
+Use byte offsets from zero through `size - 1` for nonempty views.
+
 ### Breakpoints and watchpoints
 
 - `address_end` is inclusive. `length` can replace it.

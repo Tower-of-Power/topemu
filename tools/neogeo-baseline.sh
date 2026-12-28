@@ -121,7 +121,27 @@ private() {
             echo "SKIP  $gate - $bios_sha1 (unadopted)" >&2
             continue
         fi
-        set -- --neogeo-qualify --gate "$gate" --row "$row" --bios-dir "$bios_dir" --bios-sha1 "$bios_sha1" --fields "$fields" --print
+        case "$row_status:$detail" in
+            unqualified:TODO:unavailable:*)
+                echo "SKIP  $gate $row $bios_sha1 ($detail)" >&2
+                continue ;;
+            unqualified:*)
+                if [ "$mode" != --print ]; then
+                    echo "SKIP  $gate $row $bios_sha1 (unqualified)" >&2
+                    continue
+                fi ;;
+            qualified:*) ;;
+            *) echo "Invalid matrix status: $row_status" >&2; exit 2 ;;
+        esac
+        # The matrix uses row:variant. The CLI accepts two separate flags.
+        set -- --neogeo-qualify --gate "$gate" --row "${row%%:*}" --bios-dir "$bios_dir" --bios-sha1 "$bios_sha1" --print
+        # A fresh measurement can take longer than the previous successful run.
+        if [ "$mode" != --print ]; then
+            set -- "$@" --fields "$fields"
+        fi
+        case "$row" in
+            *:*) set -- "$@" --variant "${row#*:}" ;;
+        esac
         case "$gate" in
             aes-cart-title|mvs-game-boot)
                 if [ -z "${TOP_NEOGEO_CART:-}" ]; then
@@ -148,21 +168,13 @@ private() {
             cat "$work/out"
             continue
         fi
-        if [ "$row_status" != qualified ]; then
-            echo "SKIP  $gate $row $bios_sha1 (matrix status: $row_status)" >&2
-            continue
-        fi
-        got_video=$(cut -f7 "$work/out")
-        got_audio=$(cut -f8 "$work/out")
-        got_backup=$(cut -f9 "$work/out")
-        if [ "$video_digest" != - ] && [ "$got_video" != "$video_digest" ]; then
-            echo "DIFF  $gate $row $bios_sha1 video want=$video_digest got=$got_video"
-            status=1
-        elif [ "$audio_digest" != - ] && [ "$got_audio" != "$audio_digest" ]; then
-            echo "DIFF  $gate $row $bios_sha1 audio want=$audio_digest got=$got_audio"
-            status=1
-        elif [ "$backup_sha256" != - ] && [ "$got_backup" != "$backup_sha256" ]; then
-            echo "DIFF  $gate $row $bios_sha1 backup want=$backup_sha256 got=$got_backup"
+        # Only the last column (diagnostic text) is free to change.
+        want=$(printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s' \
+            "$gate" "$row" "$bios_sha1" "$cart_sha256" "$fields" "$row_status" \
+            "$video_digest" "$audio_digest" "$backup_sha256")
+        got=$(cut -f1-9 "$work/out")
+        if [ "$got" != "$want" ]; then
+            printf 'DIFF  %s %s %s\nwant  %s\ngot   %s\n' "$gate" "$row" "$bios_sha1" "$want" "$got"
             status=1
         else
             echo "OK    $gate $row $bios_sha1"

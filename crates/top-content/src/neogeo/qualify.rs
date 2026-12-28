@@ -42,7 +42,7 @@ pub use super::qualify_rows::{
     evaluate_device_checks, evaluate_qual_row, format_region_hashes, is_sha256_hex,
     parse_qual_matrix, qual_rows_to_json, source_rev_from_provenance,
 };
-use super::recipe::Catalogue;
+use super::recipe::{Catalogue, Recipe};
 use crate::firmware::neogeo::{
     CATALOG, Inputs as FirmwareInputs, Resolved as ResolvedFirmware, Role, Row, inspect_bytes,
     resolve as resolve_firmware,
@@ -52,7 +52,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use top_core::av::{AudioSink, PcmBatch, audio_digest};
 use top_core::neogeo::board::BACKUP_RAM_BYTES;
 use top_core::neogeo::board_profile::{Board, Firmware as CoreFirmware};
@@ -537,6 +537,30 @@ fn read_file_bounded(path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
         return Err(io::Error::other("file exceeds bounded read limit"));
     }
     Ok(out)
+}
+
+/// Locate a set and its optional split parent for qualification. Prefer the
+/// set ZIP, then a standalone `.neo`, then the merged parent ZIP. Pass the
+/// recipe's set name to [`load_cartridge_prepared_for_set`] in every case.
+#[must_use]
+pub fn resolve_set_archive(sets_dir: &Path, rec: &Recipe) -> Option<(PathBuf, Option<PathBuf>)> {
+    let parent_zip = rec
+        .parent
+        .as_deref()
+        .filter(|p| !p.is_empty())
+        .map(|parent| sets_dir.join(format!("{parent}.zip")));
+    let set_zip = sets_dir.join(format!("{}.zip", rec.set));
+    if set_zip.is_file() {
+        return Some((set_zip, parent_zip.filter(|path| path.is_file())));
+    }
+    let neo_path = sets_dir.join(format!("{}.neo", rec.set));
+    if neo_path.is_file() {
+        return Some((neo_path, None));
+    }
+    // A merged archive stores the clone alongside its parent.
+    parent_zip
+        .filter(|path| path.is_file())
+        .map(|path| (path, None))
 }
 
 /// Load a cartridge from a prepared image, `.neo` container, or `.zip` set
