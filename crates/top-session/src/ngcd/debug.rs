@@ -51,7 +51,7 @@ use top_host_api::{
     MemorySearchSummary, MutationChange, MutationOrigin, NeoBeamGrid, NeoBusProfile, NeoBusView,
     NeoEventsProfile, NeoEventsView, NeoFaultsView, Probe, Register, RegisterPoke, Rule, RuleId,
     SourceId, SourceView, StepUnit, Time, TraceConfig, TraceCpuMask, TraceLogView, TranscriptView,
-    Ym2610Debug, Ym2610MixControl, Ym2610ProbeExt, Ym2610VgmCapture,
+    Ym2610Debug, Ym2610MixControl, Ym2610ProbeExt, Ym2610VgmCapture, Ym2610VgmPage,
 };
 use top_host_api::{NgcdDecoderView, NgcdProbeExt, NgcdState};
 
@@ -490,9 +490,7 @@ impl Ym2610ProbeExt for NgcdSession {
         let snap = self.system.ngcd_ym2610_snapshot();
         self.debug.set_vgm_capture(
             recording,
-            top_core::ngcd::NgcdTimebase::TICKS_PER_SECOND,
-            crate::debug::ym2610::NGCD_YM2610_HZ,
-            false,
+            crate::debug::ym2610::BoardMeta::NGCD,
             self.cut().edge,
             (snap.selected_bank, snap.selected_reg),
         );
@@ -503,6 +501,20 @@ impl Ym2610ProbeExt for NgcdSession {
         self.admit_debug()?;
         self.debug.clear_vgm_capture();
         Ok(())
+    }
+
+    fn ym2610_vgm_page(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Ym2610VgmPage<'_>, DebugError> {
+        self.admit_debug()?;
+        Ok(crate::debug::ym2610::BoardMeta::NGCD.vgm_page(
+            self.debug.vgm.as_ref(),
+            self.cut(),
+            offset,
+            limit,
+        ))
     }
 
     fn ym2610_vgm_capture_take(&self) -> Result<Ym2610VgmCapture, DebugError> {

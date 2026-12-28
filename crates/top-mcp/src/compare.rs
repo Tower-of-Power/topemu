@@ -706,7 +706,7 @@ fn restore_find_snapshot(
         Backend::Native(port) => port.restore(state, Some((best_frame, Some(&pic))))?,
         machine => machine.load_state(state)?,
     }
-    ss.evidence.clear();
+    ss.clear_mapping_history();
     ss.frame = best_frame;
     ss.time_remainder_frames = saved_remainder;
     ss.restored_picture = Some(pic);

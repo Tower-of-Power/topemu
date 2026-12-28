@@ -143,7 +143,7 @@ fn words(out: &mut [u8], at: usize, code: &[u16]) {
     }
 }
 
-fn synthetic_cartridge_session(board: NeoBoard, sound_player: bool) -> NeoGeoSession {
+fn synthetic_cartridge_session(board: NeoBoard, system: &str) -> NeoGeoSession {
     let mut bios = vec![0; 0x2_0000];
     bios[..8].copy_from_slice(&[0x00, 0x10, 0xf3, 0x00, 0x00, 0xc0, 0x01, 0x00]);
     words(
@@ -155,7 +155,7 @@ fn synthetic_cartridge_session(board: NeoBoard, sound_player: bool) -> NeoGeoSes
             0x4ef9, 0x0000, 0x0120, // JMP $000120.l
         ],
     );
-    if sound_player {
+    if system == "sound" {
         words(
             &mut bios,
             0x10e,
@@ -201,9 +201,22 @@ fn synthetic_cartridge_session(board: NeoBoard, sound_player: bool) -> NeoGeoSes
         sprites[60] = 0x80;
         sprites[188] = 0x80;
     }
+    let cart = Cartridge {
+        p: p.into_boxed_slice(),
+        s: vec![0; 0x2_0000].into_boxed_slice(),
+        m1: synthetic_z80(system).into_boxed_slice(),
+        va: vec![0; 0x100].into_boxed_slice(),
+        vb: Some(vec![0; 0x100].into_boxed_slice()),
+        c: sprites.into_boxed_slice(),
+        ..Cartridge::default()
+    };
+    NeoGeoSession::boot(board, firmware, Some(cart)).unwrap()
+}
+
+fn synthetic_z80(system: &str) -> Vec<u8> {
     let mut z80 = vec![0; 0x1_0000];
     z80[..4].copy_from_slice(&[0x3e, 0x00, 0x76, 0x18]);
-    if sound_player {
+    if system == "sound" {
         z80[..13].copy_from_slice(&[
             0x31, 0xfe, 0xff, // LD SP,$FFFE
             0x3e, 0x08, 0xd3, 0x04, // select SSG A volume
@@ -217,17 +230,24 @@ fn synthetic_cartridge_session(board: NeoBoard, sound_player: bool) -> NeoGeoSes
             0xd3, 0x0c, // OUT ($0C),A
             0xed, 0x45, // RETN
         ]);
+    } else if system == "vgm" {
+        // Select the address before capture. Only an injected NMI writes data.
+        z80[..11].copy_from_slice(&[
+            0x31, 0xfe, 0xff, // LD SP,$FFFE
+            0x3e, 0x08, 0xd3, 0x04, // select SSG A volume
+            0xd3, 0x08, // enable command NMIs
+            0x18, 0xfe, // JR *
+        ]);
+        z80[0x66..0x74].copy_from_slice(&[
+            0xdb, 0x00, // read command
+            0xd3, 0x07, // wrong bank, ignored
+            0xd3, 0x05, // use the preselected address
+            0x3e, 0x01, 0xd3, 0x06, // select bank B register 1
+            0xd3, 0x07, // write 1
+            0xed, 0x45, // RETN
+        ]);
     }
-    let cart = Cartridge {
-        p: p.into_boxed_slice(),
-        s: vec![0; 0x2_0000].into_boxed_slice(),
-        m1: z80.into_boxed_slice(),
-        va: vec![0; 0x100].into_boxed_slice(),
-        vb: Some(vec![0; 0x100].into_boxed_slice()),
-        c: sprites.into_boxed_slice(),
-        ..Cartridge::default()
-    };
-    NeoGeoSession::boot(board, firmware, Some(cart)).unwrap()
+    z80
 }
 
 // The MVS guest sets up two chained strips, a FIX cell and one pen in each
@@ -376,13 +396,13 @@ impl Opener for NeoOpener {
                 cut_of: NeoGeoSession::cut,
                 digests_of: NeoGeoSession::digests,
             })),
-            Some(system @ ("neogeo" | "mvs" | "sound" | "claimed")) => {
+            Some(system @ ("neogeo" | "mvs" | "sound" | "vgm" | "claimed")) => {
                 let board = if system == "mvs" {
                     NeoBoard::Mvs
                 } else {
                     NeoBoard::Aes
                 };
-                let mut core = synthetic_cartridge_session(board, system == "sound");
+                let mut core = synthetic_cartridge_session(board, system);
                 if system == "claimed" {
                     core.enter_integrity_claim(top_session::IntegrityClaim::Verify)
                         .unwrap();
@@ -416,6 +436,381 @@ fn open_neo_session(server: &mut Server, system: &str, name: &str) {
         json!({"path": name, "system": system, "name": name}),
     )
     .unwrap();
+}
+
+fn logs_server(board: &str) -> Server {
+    let mut server = Server::new(Box::new(NeoOpener));
+    open_neo_session(&mut server, board, "logs");
+    server
+}
+
+fn collectors(server: &mut Server) -> [bool; 5] {
+    server
+        .session()
+        .unwrap()
+        .probe(|p| {
+            Ok([
+                p.neo_events_tracking().unwrap(),
+                p.neo_bus_tracking().unwrap(),
+                p.neo_faults_tracking().unwrap(),
+                p.md_profiler_enabled().unwrap(),
+                p.armed(),
+            ])
+        })
+        .unwrap()
+}
+
+#[test]
+fn neo_logs_keep_reads_passive_and_controls_independent() {
+    for board in ["neogeo", "mvs", "ngcd"] {
+        let mut server = logs_server(board);
+        let before = saved_state(&mut server, "logs");
+        let cut = server.session().unwrap().machine.cut();
+        let tools = [
+            ("debug.events", json!({})),
+            ("debug.events", json!({"stream":"bus"})),
+            ("debug.faults", json!({})),
+            ("debug.profile", json!({})),
+        ];
+        for (i, (tool, mut args)) in tools.into_iter().enumerate() {
+            let view = call(&mut server, tool, args.clone()).unwrap();
+            assert_eq!(view["enabled"], false);
+            assert!(view["epoch"].is_null());
+            assert_eq!(view["cut"], cut.edge);
+            if tool == "debug.profile" {
+                assert_eq!(view["address_qualification"], "logical_only");
+            } else if board != "ngcd" {
+                assert!(
+                    view["missing_cartridge_events"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!("irq"))
+                );
+            }
+            args["action"] = json!("clear");
+            assert!(call(&mut server, tool, args.clone()).is_err());
+            assert_eq!(collectors(&mut server), [false; 5]);
+            args["action"] = json!("enable");
+            let on = call(&mut server, tool, args.clone()).unwrap();
+            let mut expected = [false; 5];
+            expected[i] = true;
+            expected[4] = true;
+            assert_eq!(collectors(&mut server), expected);
+            args["action"] = json!("clear");
+            let clear = call(&mut server, tool, args.clone()).unwrap();
+            assert_eq!(clear["enabled"], true);
+            assert_ne!(clear["epoch"], on["epoch"]);
+            args["action"] = json!("disable");
+            let off = call(&mut server, tool, args).unwrap();
+            assert_eq!(off["enabled"], false);
+            assert_eq!(collectors(&mut server), [false; 5]);
+        }
+        let history = call(&mut server, "debug.call_history", json!({})).unwrap();
+        assert_eq!(history["anchored"], false);
+        assert!(
+            history["note"]
+                .as_str()
+                .unwrap()
+                .contains("No observed run")
+        );
+        assert_eq!(history["records"], json!([]));
+        assert_eq!(collectors(&mut server), [false; 5]);
+        assert_eq!(server.session().unwrap().machine.cut(), cut);
+        assert_same_state(&before, &saved_state(&mut server, "logs"));
+    }
+}
+
+#[test]
+fn neo_logs_reject_invalid_requests_before_mutation_and_require_admission() {
+    let mut server = logs_server("ngcd");
+    for (tool, args) in [
+        ("debug.events", json!({"action":"enable","stream":"other"})),
+        ("debug.events", json!({"action":"enable","category":"oops"})),
+        (
+            "debug.events",
+            json!({"action":"enable","stream":"bus","line":0}),
+        ),
+        ("debug.events", json!({"action":"enable","limit":65})),
+        ("debug.faults", json!({"action":"enable","kind":"unknown"})),
+        (
+            "debug.profile",
+            json!({"action":"enable","table":"unknown"}),
+        ),
+        ("debug.profile", json!({"action":"enable","cpu":"sh2"})),
+        ("debug.profile", json!({"action":"enable","limit":0})),
+        ("debug.call_history", json!({"action":"enable"})),
+        ("debug.call_history", json!({"cpu":"sh2"})),
+    ] {
+        assert!(call(&mut server, tool, args).is_err());
+        assert_eq!(collectors(&mut server), [false; 5]);
+    }
+    let mut claimed = logs_server("claimed");
+    let mut other = super::open();
+    for tool in [
+        "debug.events",
+        "debug.faults",
+        "debug.profile",
+        "debug.call_history",
+    ] {
+        for args in [json!({}), json!({"action":"enable"})] {
+            if tool == "debug.call_history" && args.get("action").is_some() {
+                continue;
+            }
+            assert!(
+                call(&mut claimed, tool, args.clone())
+                    .unwrap_err()
+                    .contains("No debugger probe")
+            );
+            assert!(
+                call(&mut other, tool, args)
+                    .unwrap_err()
+                    .contains("Neo Geo")
+            );
+        }
+    }
+}
+
+#[test]
+fn neo_logs_page_dma_with_sector_provenance_after_ring_eviction() {
+    let mut server = logs_server("ngcd-dma");
+    call(
+        &mut server,
+        "debug.events",
+        json!({"stream":"bus","action":"enable"}),
+    )
+    .unwrap();
+    call(&mut server, "debug.events", json!({"action":"enable"})).unwrap();
+    call(&mut server, "run.step_frames", json!({})).unwrap();
+    let (bus, raster) = server
+        .session()
+        .unwrap()
+        .probe(|p| Ok((p.neo_bus_view()?, p.neo_events_view()?)))
+        .unwrap();
+    let cut = server.session().unwrap().machine.cut();
+    assert!(bus.dropped_dma > 0);
+    let args = json!({"stream":"bus","category":"dma","limit":1});
+    let first = call(&mut server, "debug.events", args.clone()).unwrap();
+    assert_eq!(first["dma"]["dropped"], bus.dropped_dma);
+    assert_eq!(first["dma"]["next"], 1);
+    assert_eq!(first["dma"]["records"][0]["seq"], bus.dma[0].seq);
+    assert!(first.get("mailbox").is_none());
+    let last = bus.dma.last().unwrap();
+    let mut tail = args;
+    tail["from"] = json!(bus.dma.len() - 1);
+    let page = call(&mut server, "debug.events", tail).unwrap();
+    assert_eq!(page["epoch"], bus.epoch);
+    assert_eq!(page["gaps"], bus.gaps);
+    assert!(page["dma"]["next"].is_null());
+    let record = &page["dma"]["records"][0];
+    assert_eq!(record["seq"], last.seq);
+    assert_eq!(record["words"], last.words);
+    assert_eq!(record["source_lba"], json!(last.source_lba));
+    assert_eq!(record["source_last_lba"], json!(last.source_last_lba));
+    assert_eq!(record["parked_ticks"], json!(last.parked_ticks));
+    let state = call(&mut server, "ngcd.state", json!({"limit":1})).unwrap();
+    assert_eq!(record, &state["history"]["records"][0]);
+    let event = raster
+        .events
+        .iter()
+        .find(|e| matches!(e.kind, top_host_api::NeoEventKind::Dma { .. }))
+        .unwrap();
+    let page = call(
+        &mut server,
+        "debug.events",
+        json!({
+            "category":"dma", "field":event.beam.field, "line":event.beam.line,
+        }),
+    )
+    .unwrap();
+    assert_eq!(page["records"][0]["seq"], event.seq);
+    assert_eq!(page["records"][0]["dot"], event.beam.dot);
+    assert_eq!(page["records"][0]["line"], event.beam.line);
+    assert_eq!(page["records"][0]["at"], event.at.edge);
+    let empty = call(
+        &mut server,
+        "debug.events",
+        json!({"category":"dma","field":event.beam.field+1}),
+    )
+    .unwrap();
+    assert_eq!(empty["matched"], 0);
+    assert_eq!(server.session().unwrap().machine.cut(), cut);
+}
+
+#[test]
+fn neo_logs_match_mailbox_delays_and_fault_evidence() {
+    use top_host_api::{NeoFaultKind, NeoMailboxKind};
+
+    let mut server = logs_server("ngcd-logs");
+    call(
+        &mut server,
+        "debug.events",
+        json!({"stream":"bus","action":"enable"}),
+    )
+    .unwrap();
+    call(&mut server, "debug.faults", json!({"action":"enable"})).unwrap();
+    call(&mut server, "run.step_frames", json!({})).unwrap();
+    let (bus, faults) = server
+        .session()
+        .unwrap()
+        .probe(|p| Ok((p.neo_bus_view()?, p.neo_faults_view()?)))
+        .unwrap();
+    let (index, msg, delay) = bus
+        .mailbox
+        .iter()
+        .enumerate()
+        .find_map(|(i, m)| {
+            if let NeoMailboxKind::CommandRead {
+                delay_ticks: Some(delay),
+                ..
+            } = m.kind
+            {
+                Some((i, m, delay))
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    let page = call(
+        &mut server,
+        "debug.events",
+        json!({
+            "stream":"bus","category":"mailbox","from":index,"limit":1,
+        }),
+    )
+    .unwrap();
+    assert_eq!(page["mailbox"]["dropped"], bus.dropped_mailbox);
+    assert_eq!(page["mailbox"]["records"][0]["seq"], msg.seq);
+    assert_eq!(page["mailbox"]["records"][0]["delay_ticks"], delay);
+    assert_eq!(
+        page["totals"]["commands_dropped"],
+        bus.totals.commands_dropped
+    );
+
+    let spacing = faults
+        .found
+        .iter()
+        .find(|f| f.kind == NeoFaultKind::VramSpacing)
+        .unwrap();
+    let args = json!({"kind":spacing.kind.id()});
+    let view = call(&mut server, "debug.faults", args.clone()).unwrap();
+    assert_eq!(view["matched"], 1);
+    assert_eq!(view["gaps"], faults.gaps);
+    let row = &view["records"][0];
+    assert_eq!(row["rule"], "data_to_next");
+    assert_eq!(row["measured"], spacing.measured);
+    assert_eq!(row["bound"], 12);
+    assert_eq!(row["worst"], spacing.worst);
+    assert_eq!(row["pc"], json!(spacing.pc));
+    assert_eq!(row["count"], spacing.count);
+    for (i, kind) in NeoFaultKind::ALL.iter().enumerate() {
+        assert_eq!(view["detectors"][i]["kind"], kind.id());
+        assert_eq!(view["detectors"][i]["evidence"], kind.evidence());
+    }
+    call(
+        &mut server,
+        "debug.events",
+        json!({"stream":"bus","action":"disable"}),
+    )
+    .unwrap();
+    assert_eq!(collectors(&mut server), [false, false, true, false, true]);
+    assert_eq!(call(&mut server, "debug.faults", args).unwrap(), view);
+    let clear = call(&mut server, "debug.faults", json!({"action":"clear"})).unwrap();
+    assert_eq!(clear["matched"], 0);
+}
+
+#[test]
+fn neo_logs_match_both_cpu_profiles_and_nested_call_history() {
+    let mut server = logs_server("ngcd-logs");
+    call(&mut server, "debug.profile", json!({"action":"enable"})).unwrap();
+    call(&mut server, "run.step_frames", json!({})).unwrap();
+    let cut = server.session().unwrap().machine.cut();
+    let state = saved_state(&mut server, "logs");
+    let (profile, history) = server
+        .session()
+        .unwrap()
+        .probe(|p| {
+            Ok((
+                p.md_profiler_view()?,
+                p.call_history(top_session::NEO_M68K).unwrap(),
+            ))
+        })
+        .unwrap();
+    let view = call(&mut server, "debug.profile", json!({"limit":1})).unwrap();
+    assert_eq!(view["through"], profile.through.unwrap().edge);
+    assert_eq!(view["gaps"], profile.gaps);
+    for (name, data) in [("m68k", &profile.m68k), ("z80", &profile.z80)] {
+        let cpu = &view[name];
+        assert!(data.total.executions > 0);
+        assert_eq!(cpu["total"]["executions"], data.total.executions);
+        assert_eq!(cpu["total"]["ticks"], data.total.ticks);
+        assert_eq!(cpu["records"][0]["pc"], data.pcs[0].address.pc);
+        assert_eq!(cpu["records"][0]["cost"]["ticks"], data.pcs[0].cost.ticks);
+        assert_eq!(
+            cpu["loss"]["stack_discontinuities"],
+            data.loss.stack_discontinuities
+        );
+        assert_eq!(cpu["loss"]["dropped_events"], data.loss.dropped_events);
+        assert_eq!(
+            cpu["loss"]["omitted_pcs"]["ticks"],
+            data.loss.omitted_pcs.ticks
+        );
+    }
+    let tree = call(
+        &mut server,
+        "debug.profile",
+        json!({"table":"calls","cpu":"m68k"}),
+    )
+    .unwrap();
+    assert!(tree.get("z80").is_none());
+    let nodes = &profile.m68k.calls.nodes;
+    let inner = nodes
+        .iter()
+        .position(|node| node.entry.pc == 0xc0_011e)
+        .unwrap();
+    let parent = nodes[inner].parent.unwrap();
+    assert_eq!(tree["m68k"]["records"][inner]["parent"], parent);
+    assert_eq!(tree["m68k"]["records"][parent]["pc"], 0xc0_011a);
+    let funcs = call(&mut server, "debug.profile", json!({"table":"functions"})).unwrap();
+    let first = &profile.m68k.functions[0];
+    assert_eq!(
+        funcs["m68k"]["records"][0]["approximate_self"]["ticks"],
+        first.approximate_self.ticks
+    );
+    assert_eq!(
+        funcs["m68k"]["records"][0]["inclusive_cost"]["ticks"],
+        first.inclusive_cost.ticks
+    );
+
+    let args = json!({"cpu":"m68k","limit":2});
+    let calls = call(&mut server, "debug.call_history", args.clone()).unwrap();
+    assert_eq!(calls["anchored"], true);
+    assert!(history.approximate);
+    assert_eq!(calls["approximate"], history.approximate);
+    assert_eq!(calls["matched"], history.events.len());
+    assert_eq!(calls["next"], 2);
+    for (i, (boundary, _)) in history.events.iter().take(2).enumerate() {
+        assert_eq!(calls["records"][i]["kind"], "call");
+        assert_eq!(calls["records"][i]["pc"], boundary.pc);
+        assert_eq!(calls["records"][i]["at"], boundary.at);
+        assert_eq!(calls["records"][i]["level"]["sp"], boundary.level.sp);
+    }
+    let returns = call(&mut server, "debug.call_history", json!({"from":2})).unwrap();
+    assert_eq!(returns["records"][0]["kind"], "return");
+    let empty = call(&mut server, "debug.call_history", json!({"cpu":"z80"})).unwrap();
+    assert_eq!(empty["anchored"], true);
+    assert_eq!(empty["records"], json!([]));
+    assert_eq!(server.session().unwrap().machine.cut(), cut);
+    assert_same_state(&state, &saved_state(&mut server, "logs"));
+    call(&mut server, "debug.profile", json!({"action":"disable"})).unwrap();
+    assert_eq!(
+        call(&mut server, "debug.call_history", args).unwrap(),
+        calls
+    );
+    assert_eq!(collectors(&mut server), [false; 5]);
+    call(&mut server, "run.step_frames", json!({})).unwrap();
+    let gap = call(&mut server, "debug.call_history", json!({})).unwrap();
+    assert_eq!(gap["anchored"], false);
+    assert_eq!(gap["matched"], 0);
 }
 
 #[test]
@@ -1599,377 +1994,130 @@ fn ym2610_rejects_bad_commands_atomically_and_respects_the_probe_gate() {
     }
 }
 
-fn logs_server(board: &str) -> Server {
+fn vgm(server: &mut Server, action: &str) -> Value {
+    call(server, "ym2610.vgm", json!({"action":action})).unwrap()
+}
+
+#[test]
+fn ym2610_vgm_pages_preselected_writes_and_freezes_the_stopped_log() {
     let mut server = Server::new(Box::new(NeoOpener));
-    open_neo_session(&mut server, board, "logs");
-    server
-}
+    open_neo_session(&mut server, "vgm", "aes");
+    call(&mut server, "run.step_frames", json!({})).unwrap();
+    let selected = call(&mut server, "ym2610.inspect", json!({})).unwrap();
+    assert_eq!(selected["selected_reg"], 8);
+    let start = vgm(&mut server, "start");
+    assert_eq!(start["tick"], selected["tick"]);
+    assert_eq!(start["duration_ticks"], 0);
+    assert_eq!(start["recording"], true);
+    call(&mut server, "ym2610.send_command", json!({"command":11})).unwrap();
+    call(&mut server, "run.step_frames", json!({})).unwrap();
 
-fn collectors(server: &mut Server) -> [bool; 5] {
-    server
-        .session()
-        .unwrap()
-        .probe(|p| {
-            Ok([
-                p.neo_events_tracking().unwrap(),
-                p.neo_bus_tracking().unwrap(),
-                p.neo_faults_tracking().unwrap(),
-                p.md_profiler_enabled().unwrap(),
-                p.armed(),
-            ])
-        })
-        .unwrap()
+    let before = call(&mut server, "run.status", json!({})).unwrap();
+    let state = saved_state(&mut server, "aes");
+    let status = vgm(&mut server, "status");
+    assert_eq!(status["write_count"], 2);
+    assert_eq!(status["dropped"], 0);
+    assert_eq!(
+        status["duration_ticks"],
+        status["tick"].as_u64().unwrap() - start["tick"].as_u64().unwrap()
+    );
+    let first = call(
+        &mut server,
+        "ym2610.vgm",
+        json!({"action":"writes","limit":1}),
+    )
+    .unwrap();
+    assert_eq!(first["writes"].as_array().unwrap().len(), 1);
+    assert_eq!(first["next_offset"], 1);
+    let second = call(
+        &mut server,
+        "ym2610.vgm",
+        json!({"action":"writes","offset":1}),
+    )
+    .unwrap();
+    assert_eq!(second["writes"].as_array().unwrap().len(), 1);
+    assert_eq!(second.get("next_offset"), Some(&Value::Null));
+    let a = &first["writes"][0];
+    let b = &second["writes"][0];
+    assert_eq!(a, &json!({"tick":a["tick"],"bank":0,"reg":8,"value":11}));
+    assert_eq!(b, &json!({"tick":b["tick"],"bank":1,"reg":1,"value":1}));
+    assert!(a["tick"].as_u64().unwrap() < b["tick"].as_u64().unwrap());
+    assert!(b["tick"].as_u64().unwrap() < status["duration_ticks"].as_u64().unwrap());
+    assert_eq!(before, call(&mut server, "run.status", json!({})).unwrap());
+    assert_same_state(&state, &saved_state(&mut server, "aes"));
+
+    let stop = vgm(&mut server, "stop");
+    assert_eq!(stop["recording"], false);
+    assert_eq!(stop["duration_ticks"], status["duration_ticks"]);
+    call(&mut server, "ym2610.send_command", json!({"command":2})).unwrap();
+    call(&mut server, "run.step_frames", json!({})).unwrap();
+    let stopped = vgm(&mut server, "stop");
+    assert_eq!(stopped["duration_ticks"], stop["duration_ticks"]);
+    assert_eq!(vgm(&mut server, "writes")["writes"], json!([a, b]));
+    assert_eq!(vgm(&mut server, "start")["write_count"], 0);
+    assert_eq!(vgm(&mut server, "clear")["available"], false);
+    assert_eq!(vgm(&mut server, "writes")["writes"], json!([]));
 }
 
 #[test]
-fn neo_logs_keep_reads_passive_and_controls_independent() {
-    for board in ["neogeo", "mvs", "ngcd"] {
-        let mut server = logs_server(board);
-        let before = saved_state(&mut server, "logs");
-        let cut = server.session().unwrap().machine.cut();
-        let tools = [
-            ("debug.events", json!({})),
-            ("debug.events", json!({"stream":"bus"})),
-            ("debug.faults", json!({})),
-            ("debug.profile", json!({})),
-        ];
-        for (i, (tool, mut args)) in tools.into_iter().enumerate() {
-            let view = call(&mut server, tool, args.clone()).unwrap();
-            assert_eq!(view["enabled"], false);
-            assert!(view["epoch"].is_null());
-            assert_eq!(view["cut"], cut.edge);
-            if tool == "debug.profile" {
-                assert_eq!(view["address_qualification"], "logical_only");
-            } else if board != "ngcd" {
-                assert!(
-                    view["missing_cartridge_events"]
-                        .as_array()
-                        .unwrap()
-                        .contains(&json!("irq"))
-                );
-            }
-            args["action"] = json!("clear");
-            assert!(call(&mut server, tool, args.clone()).is_err());
-            assert_eq!(collectors(&mut server), [false; 5]);
-            args["action"] = json!("enable");
-            let on = call(&mut server, tool, args.clone()).unwrap();
-            let mut expected = [false; 5];
-            expected[i] = true;
-            expected[4] = true;
-            assert_eq!(collectors(&mut server), expected);
-            args["action"] = json!("clear");
-            let clear = call(&mut server, tool, args.clone()).unwrap();
-            assert_eq!(clear["enabled"], true);
-            assert_ne!(clear["epoch"], on["epoch"]);
-            args["action"] = json!("disable");
-            let off = call(&mut server, tool, args).unwrap();
-            assert_eq!(off["enabled"], false);
-            assert_eq!(collectors(&mut server), [false; 5]);
+fn ym2610_vgm_load_discards_capture_on_aes_mvs_and_cd() {
+    for system in ["sound", "mvs", "ngcd"] {
+        let mut server = Server::new(Box::new(NeoOpener));
+        open_neo_session(&mut server, system, "test");
+        let idle = vgm(&mut server, "status");
+        assert_eq!(idle["available"], false);
+        assert_eq!(idle["has_adpcm_b"], system != "ngcd");
+        call(&mut server, "state.save", json!({})).unwrap();
+        let start = vgm(&mut server, "start");
+        assert_eq!(start["available"], true);
+        assert_eq!(start["chip_hz"], idle["chip_hz"]);
+        call(&mut server, "run.step_frames", json!({})).unwrap();
+        let live = vgm(&mut server, "writes");
+        assert!(live["duration_ticks"].as_u64().unwrap() > 0);
+        if system == "sound" {
+            assert_eq!(live["write_count"], 1);
+            vgm(&mut server, "stop");
         }
-        let history = call(&mut server, "debug.call_history", json!({})).unwrap();
-        assert_eq!(history["anchored"], false);
-        assert!(
-            history["note"]
-                .as_str()
-                .unwrap()
-                .contains("No observed run")
-        );
-        assert_eq!(history["records"], json!([]));
-        assert_eq!(collectors(&mut server), [false; 5]);
-        assert_eq!(server.session().unwrap().machine.cut(), cut);
-        assert_same_state(&before, &saved_state(&mut server, "logs"));
+        call(&mut server, "state.load", json!({})).unwrap();
+        assert_eq!(vgm(&mut server, "status"), idle);
+        assert_eq!(vgm(&mut server, "writes")["writes"], json!([]));
     }
 }
 
 #[test]
-fn neo_logs_reject_invalid_requests_before_mutation_and_require_admission() {
-    let mut server = logs_server("ngcd");
-    for (tool, args) in [
-        ("debug.events", json!({"action":"enable","stream":"other"})),
-        ("debug.events", json!({"action":"enable","category":"oops"})),
-        (
-            "debug.events",
-            json!({"action":"enable","stream":"bus","line":0}),
-        ),
-        ("debug.events", json!({"action":"enable","limit":65})),
-        ("debug.faults", json!({"action":"enable","kind":"unknown"})),
-        (
-            "debug.profile",
-            json!({"action":"enable","table":"unknown"}),
-        ),
-        ("debug.profile", json!({"action":"enable","cpu":"sh2"})),
-        ("debug.profile", json!({"action":"enable","limit":0})),
-        ("debug.call_history", json!({"action":"enable"})),
-        ("debug.call_history", json!({"cpu":"sh2"})),
+fn ym2610_vgm_rejects_invalid_requests_before_mutation_and_obeys_admission() {
+    let mut server = Server::new(Box::new(NeoOpener));
+    open_neo_session(&mut server, "sound", "aes");
+    vgm(&mut server, "start");
+    call(&mut server, "run.step_frames", json!({})).unwrap();
+    let live = vgm(&mut server, "writes");
+    for args in [
+        json!({}),
+        json!({"action":"export"}),
+        json!({"action":"clear","offset":0}),
+        json!({"action":"start","limit":1}),
+        json!({"action":"writes","offset":-1}),
+        json!({"action":"writes","limit":0}),
+        json!({"action":"writes","limit":1025}),
     ] {
-        assert!(call(&mut server, tool, args).is_err());
-        assert_eq!(collectors(&mut server), [false; 5]);
+        assert!(call(&mut server, "ym2610.vgm", args).is_err());
     }
-    let mut claimed = logs_server("claimed");
+    assert_eq!(live, vgm(&mut server, "writes"));
+
+    let mut claimed = Server::new(Box::new(NeoOpener));
+    open_neo_session(&mut claimed, "claimed", "verified");
     let mut other = super::open();
-    for tool in [
-        "debug.events",
-        "debug.faults",
-        "debug.profile",
-        "debug.call_history",
-    ] {
-        for args in [json!({}), json!({"action":"enable"})] {
-            if tool == "debug.call_history" && args.get("action").is_some() {
-                continue;
-            }
-            assert!(
-                call(&mut claimed, tool, args.clone())
-                    .unwrap_err()
-                    .contains("No debugger probe")
-            );
-            assert!(
-                call(&mut other, tool, args)
-                    .unwrap_err()
-                    .contains("Neo Geo")
-            );
-        }
-    }
-}
-
-#[test]
-fn neo_logs_page_dma_with_sector_provenance_after_ring_eviction() {
-    let mut server = logs_server("ngcd-dma");
-    call(
-        &mut server,
-        "debug.events",
-        json!({"stream":"bus","action":"enable"}),
-    )
-    .unwrap();
-    call(&mut server, "debug.events", json!({"action":"enable"})).unwrap();
-    call(&mut server, "run.step_frames", json!({})).unwrap();
-    let (bus, raster) = server
-        .session()
-        .unwrap()
-        .probe(|p| Ok((p.neo_bus_view()?, p.neo_events_view()?)))
-        .unwrap();
-    let cut = server.session().unwrap().machine.cut();
-    assert!(bus.dropped_dma > 0);
-    let args = json!({"stream":"bus","category":"dma","limit":1});
-    let first = call(&mut server, "debug.events", args.clone()).unwrap();
-    assert_eq!(first["dma"]["dropped"], bus.dropped_dma);
-    assert_eq!(first["dma"]["next"], 1);
-    assert_eq!(first["dma"]["records"][0]["seq"], bus.dma[0].seq);
-    assert!(first.get("mailbox").is_none());
-    let last = bus.dma.last().unwrap();
-    let mut tail = args;
-    tail["from"] = json!(bus.dma.len() - 1);
-    let page = call(&mut server, "debug.events", tail).unwrap();
-    assert_eq!(page["epoch"], bus.epoch);
-    assert_eq!(page["gaps"], bus.gaps);
-    assert!(page["dma"]["next"].is_null());
-    let record = &page["dma"]["records"][0];
-    assert_eq!(record["seq"], last.seq);
-    assert_eq!(record["words"], last.words);
-    assert_eq!(record["source_lba"], json!(last.source_lba));
-    assert_eq!(record["source_last_lba"], json!(last.source_last_lba));
-    assert_eq!(record["parked_ticks"], json!(last.parked_ticks));
-    let state = call(&mut server, "ngcd.state", json!({"limit":1})).unwrap();
-    assert_eq!(record, &state["history"]["records"][0]);
-    let event = raster
-        .events
-        .iter()
-        .find(|e| matches!(e.kind, top_host_api::NeoEventKind::Dma { .. }))
-        .unwrap();
-    let page = call(
-        &mut server,
-        "debug.events",
-        json!({
-            "category":"dma", "field":event.beam.field, "line":event.beam.line,
-        }),
-    )
-    .unwrap();
-    assert_eq!(page["records"][0]["seq"], event.seq);
-    assert_eq!(page["records"][0]["dot"], event.beam.dot);
-    assert_eq!(page["records"][0]["line"], event.beam.line);
-    assert_eq!(page["records"][0]["at"], event.at.edge);
-    let empty = call(
-        &mut server,
-        "debug.events",
-        json!({"category":"dma","field":event.beam.field+1}),
-    )
-    .unwrap();
-    assert_eq!(empty["matched"], 0);
-    assert_eq!(server.session().unwrap().machine.cut(), cut);
-}
-
-#[test]
-fn neo_logs_match_mailbox_delays_and_fault_evidence() {
-    use top_host_api::{NeoFaultKind, NeoMailboxKind};
-
-    let mut server = logs_server("ngcd-logs");
-    call(
-        &mut server,
-        "debug.events",
-        json!({"stream":"bus","action":"enable"}),
-    )
-    .unwrap();
-    call(&mut server, "debug.faults", json!({"action":"enable"})).unwrap();
-    call(&mut server, "run.step_frames", json!({})).unwrap();
-    let (bus, faults) = server
-        .session()
-        .unwrap()
-        .probe(|p| Ok((p.neo_bus_view()?, p.neo_faults_view()?)))
-        .unwrap();
-    let (index, msg, delay) = bus
-        .mailbox
-        .iter()
-        .enumerate()
-        .find_map(|(i, m)| {
-            if let NeoMailboxKind::CommandRead {
-                delay_ticks: Some(delay),
-                ..
-            } = m.kind
-            {
-                Some((i, m, delay))
-            } else {
-                None
-            }
-        })
-        .unwrap();
-    let page = call(
-        &mut server,
-        "debug.events",
-        json!({
-            "stream":"bus","category":"mailbox","from":index,"limit":1,
-        }),
-    )
-    .unwrap();
-    assert_eq!(page["mailbox"]["dropped"], bus.dropped_mailbox);
-    assert_eq!(page["mailbox"]["records"][0]["seq"], msg.seq);
-    assert_eq!(page["mailbox"]["records"][0]["delay_ticks"], delay);
-    assert_eq!(
-        page["totals"]["commands_dropped"],
-        bus.totals.commands_dropped
-    );
-
-    let spacing = faults
-        .found
-        .iter()
-        .find(|f| f.kind == NeoFaultKind::VramSpacing)
-        .unwrap();
-    let args = json!({"kind":spacing.kind.id()});
-    let view = call(&mut server, "debug.faults", args.clone()).unwrap();
-    assert_eq!(view["matched"], 1);
-    assert_eq!(view["gaps"], faults.gaps);
-    let row = &view["records"][0];
-    assert_eq!(row["rule"], "data_to_next");
-    assert_eq!(row["measured"], spacing.measured);
-    assert_eq!(row["bound"], 12);
-    assert_eq!(row["worst"], spacing.worst);
-    assert_eq!(row["pc"], json!(spacing.pc));
-    assert_eq!(row["count"], spacing.count);
-    for (i, kind) in NeoFaultKind::ALL.iter().enumerate() {
-        assert_eq!(view["detectors"][i]["kind"], kind.id());
-        assert_eq!(view["detectors"][i]["evidence"], kind.evidence());
-    }
-    call(
-        &mut server,
-        "debug.events",
-        json!({"stream":"bus","action":"disable"}),
-    )
-    .unwrap();
-    assert_eq!(collectors(&mut server), [false, false, true, false, true]);
-    assert_eq!(call(&mut server, "debug.faults", args).unwrap(), view);
-    let clear = call(&mut server, "debug.faults", json!({"action":"clear"})).unwrap();
-    assert_eq!(clear["matched"], 0);
-}
-
-#[test]
-fn neo_logs_match_both_cpu_profiles_and_nested_call_history() {
-    let mut server = logs_server("ngcd-logs");
-    call(&mut server, "debug.profile", json!({"action":"enable"})).unwrap();
-    call(&mut server, "run.step_frames", json!({})).unwrap();
-    let cut = server.session().unwrap().machine.cut();
-    let state = saved_state(&mut server, "logs");
-    let (profile, history) = server
-        .session()
-        .unwrap()
-        .probe(|p| {
-            Ok((
-                p.md_profiler_view()?,
-                p.call_history(top_session::NEO_M68K).unwrap(),
-            ))
-        })
-        .unwrap();
-    let view = call(&mut server, "debug.profile", json!({"limit":1})).unwrap();
-    assert_eq!(view["through"], profile.through.unwrap().edge);
-    assert_eq!(view["gaps"], profile.gaps);
-    for (name, data) in [("m68k", &profile.m68k), ("z80", &profile.z80)] {
-        let cpu = &view[name];
-        assert!(data.total.executions > 0);
-        assert_eq!(cpu["total"]["executions"], data.total.executions);
-        assert_eq!(cpu["total"]["ticks"], data.total.ticks);
-        assert_eq!(cpu["records"][0]["pc"], data.pcs[0].address.pc);
-        assert_eq!(cpu["records"][0]["cost"]["ticks"], data.pcs[0].cost.ticks);
-        assert_eq!(
-            cpu["loss"]["stack_discontinuities"],
-            data.loss.stack_discontinuities
+    for action in ["start", "status", "writes", "stop", "clear"] {
+        let args = json!({"action":action});
+        assert!(
+            call(&mut claimed, "ym2610.vgm", args.clone())
+                .unwrap_err()
+                .contains("No debugger probe")
         );
-        assert_eq!(cpu["loss"]["dropped_events"], data.loss.dropped_events);
-        assert_eq!(
-            cpu["loss"]["omitted_pcs"]["ticks"],
-            data.loss.omitted_pcs.ticks
+        assert!(
+            call(&mut other, "ym2610.vgm", args)
+                .unwrap_err()
+                .contains("does not support")
         );
     }
-    let tree = call(
-        &mut server,
-        "debug.profile",
-        json!({"table":"calls","cpu":"m68k"}),
-    )
-    .unwrap();
-    assert!(tree.get("z80").is_none());
-    let nodes = &profile.m68k.calls.nodes;
-    let inner = nodes
-        .iter()
-        .position(|node| node.entry.pc == 0xc0_011e)
-        .unwrap();
-    let parent = nodes[inner].parent.unwrap();
-    assert_eq!(tree["m68k"]["records"][inner]["parent"], parent);
-    assert_eq!(tree["m68k"]["records"][parent]["pc"], 0xc0_011a);
-    let funcs = call(&mut server, "debug.profile", json!({"table":"functions"})).unwrap();
-    let first = &profile.m68k.functions[0];
-    assert_eq!(
-        funcs["m68k"]["records"][0]["approximate_self"]["ticks"],
-        first.approximate_self.ticks
-    );
-    assert_eq!(
-        funcs["m68k"]["records"][0]["inclusive_cost"]["ticks"],
-        first.inclusive_cost.ticks
-    );
-
-    let args = json!({"cpu":"m68k","limit":2});
-    let calls = call(&mut server, "debug.call_history", args.clone()).unwrap();
-    assert_eq!(calls["anchored"], true);
-    assert!(history.approximate);
-    assert_eq!(calls["approximate"], history.approximate);
-    assert_eq!(calls["matched"], history.events.len());
-    assert_eq!(calls["next"], 2);
-    for (i, (boundary, _)) in history.events.iter().take(2).enumerate() {
-        assert_eq!(calls["records"][i]["kind"], "call");
-        assert_eq!(calls["records"][i]["pc"], boundary.pc);
-        assert_eq!(calls["records"][i]["at"], boundary.at);
-        assert_eq!(calls["records"][i]["level"]["sp"], boundary.level.sp);
-    }
-    let returns = call(&mut server, "debug.call_history", json!({"from":2})).unwrap();
-    assert_eq!(returns["records"][0]["kind"], "return");
-    let empty = call(&mut server, "debug.call_history", json!({"cpu":"z80"})).unwrap();
-    assert_eq!(empty["anchored"], true);
-    assert_eq!(empty["records"], json!([]));
-    assert_eq!(server.session().unwrap().machine.cut(), cut);
-    assert_same_state(&state, &saved_state(&mut server, "logs"));
-    call(&mut server, "debug.profile", json!({"action":"disable"})).unwrap();
-    assert_eq!(
-        call(&mut server, "debug.call_history", args).unwrap(),
-        calls
-    );
-    assert_eq!(collectors(&mut server), [false; 5]);
-    call(&mut server, "run.step_frames", json!({})).unwrap();
-    let gap = call(&mut server, "debug.call_history", json!({})).unwrap();
-    assert_eq!(gap["anchored"], false);
-    assert_eq!(gap["matched"], 0);
 }
