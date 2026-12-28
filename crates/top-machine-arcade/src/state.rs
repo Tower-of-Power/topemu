@@ -82,7 +82,8 @@ impl Parameters {
             banks,
             config,
             continuations: match config {
-                DriverConfig::Test | DriverConfig::Cps3(_) => [0; 2],
+                DriverConfig::Test => [0; 2],
+                DriverConfig::Cps3(_) => [Cps3Config::cpu_revisions(), 0],
                 DriverConfig::Cps1(..) | DriverConfig::Cps2(_) | DriverConfig::Model1(..) => {
                     top_core::cpu_identity::continuation_identity()
                 }
@@ -101,6 +102,9 @@ impl Parameters {
         let mut hash = Sha256::new();
         hash.update(params.fingerprint);
         hash.update(config.identity().to_be_bytes());
+        // IDEN compares the machine fingerprint even at instruction
+        // boundaries where the SH-2 has no live continuation key.
+        hash.update(params.continuations[0].to_be_bytes());
         params.fingerprint.copy_from_slice(&hash.finalize()[..16]);
         params
     }
@@ -306,8 +310,8 @@ impl Parameters {
             behaviour_epoch: p.epoch,
             tables: ArcadeMachine::resource_table().fingerprint(),
             continuations: match p.config {
-                DriverConfig::Test | DriverConfig::Cps3(_) => &[],
-                DriverConfig::System32(_) => &p.continuations[..1],
+                DriverConfig::Test => &[],
+                DriverConfig::Cps3(_) | DriverConfig::System32(_) => &p.continuations[..1],
                 DriverConfig::Cps1(..)
                 | DriverConfig::Cps2(_)
                 | DriverConfig::Frogger(_)
