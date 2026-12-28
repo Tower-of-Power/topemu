@@ -115,6 +115,7 @@ pub(crate) enum ListedDisc {
     PceCd,
     JaguarCd,
     Ambiguous,
+    Saturn,
 }
 
 pub(crate) fn is_spc_path(path: &Path) -> bool {
@@ -516,7 +517,8 @@ fn listed_disc(identification: top_content::DiscIdentification) -> Option<Listed
         Identified(DiscFamily::Marty) => Some(ListedDisc::Marty),
         Identified(DiscFamily::Pippin) => Some(ListedDisc::Pippin),
         Ambiguous { .. } => Some(ListedDisc::Ambiguous),
-        Identified(DiscFamily::Cdi | DiscFamily::Saturn) | Unidentified | AudioOnly | Empty => None,
+        Identified(DiscFamily::Saturn) => Some(ListedDisc::Saturn),
+        Identified(DiscFamily::Cdi) | Unidentified | AudioOnly | Empty => None,
     }
 }
 
@@ -904,7 +906,8 @@ const fn disc_system(family: DiscFamily) -> Option<System> {
         DiscFamily::Dreamcast => System::Dc,
         DiscFamily::Marty => System::Marty,
         DiscFamily::Pippin => System::Pippin,
-        DiscFamily::Cdi | DiscFamily::Saturn => return None,
+        DiscFamily::Saturn => System::Saturn,
+        DiscFamily::Cdi => return None,
     })
 }
 
@@ -2489,6 +2492,54 @@ pub(crate) mod tests {
         bytes[..4].copy_from_slice(b"IPL4");
         fs::write(dir.join("boot.xdf"), &bytes).unwrap();
         assert_eq!(inspect_file("boot.xdf"), Some(ListedDisc::MartyFloppy));
+    }
+
+    #[test]
+    fn a_saturn_disc_uses_the_same_settings_for_the_library_and_boot() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("disc.iso");
+        let mut bytes = vec![0; 32 * 2048];
+        bytes[..16].copy_from_slice(b"SEGA SEGASATURN ");
+        fs::write(&image, bytes).unwrap();
+        let row = inspect(
+            &image,
+            &AtomicBool::new(false),
+            &open,
+            &ScanOptions::default(),
+            None,
+        );
+        let game = &row.games[0];
+        assert_eq!(game.disc, Some(ListedDisc::Saturn));
+        assert_eq!(disc_system(DiscFamily::Saturn), Some(System::Saturn));
+        let folders = crate::folders::Folders::legacy(dir.path().to_owned());
+        let mut config = Config::default();
+        let key = crate::launch::settings_key(&config, &folders, game.source.clone(), game.disc)
+            .unwrap()
+            .0
+            .key;
+        assert!(key.starts_with("saturn-disc-"));
+        config
+            .game_options
+            .entry(key.clone())
+            .or_default()
+            .insert("saturn.region".into(), "japan".into());
+        let refusal = crate::launch::stage_disc(
+            &config,
+            &folders,
+            &game.source,
+            &crate::load_trace::Trace::for_test(),
+            false,
+        )
+        .err()
+        .expect("no firmware");
+        assert_eq!(refusal.key, Some(key));
+        assert_eq!(refusal.problem.firmware_system, Some(System::Saturn));
+        assert!(
+            refusal
+                .problem
+                .summary
+                .contains("df94c5b4d47eb3cc404d88b33a8fda237eaf4720")
+        );
     }
 
     #[test]

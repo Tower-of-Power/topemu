@@ -43,6 +43,8 @@ impl Dispatch {
                 | Command::InitializeSystem
                 | Command::ChangeDirectory
                 | Command::GetFileSystemScope
+                | Command::GetFileInfo
+                | Command::ReadFile
                 | Command::GetToc
                 | Command::GetSessionInfo
                 | Command::Authenticate
@@ -99,7 +101,7 @@ impl Dispatch {
         }
     }
 
-    pub(super) fn upgrade_v5(self, waits: bool) -> Self {
+    pub(super) fn upgrade_pending(self, waits: bool) -> Self {
         if waits && self.remaining == 0 {
             Self::start(self.words)
         } else {
@@ -322,13 +324,13 @@ mod tests {
             remaining: 19,
         };
         assert_eq!(query.upgrade_v3(true), query);
-        assert_eq!(query.upgrade_v5(true), query);
+        assert_eq!(query.upgrade_pending(true), query);
         let toc = Dispatch {
             words: [0x0200, 0, 0, 0],
             remaining: 0,
         };
-        assert_eq!(toc.upgrade_v5(true).remaining, 84);
-        assert_eq!(toc.upgrade_v5(false), toc);
+        assert_eq!(toc.upgrade_pending(true).remaining, 84);
+        assert_eq!(toc.upgrade_pending(false), toc);
         assert!(!query.valid(true, true));
         assert!(!Dispatch::IDLE.upgrade_v3(true).valid(true, false));
     }

@@ -1853,6 +1853,7 @@ fn offered_disc_families(
             DiscFamily::PceCd,
             DiscFamily::PlayStation,
             DiscFamily::Dreamcast,
+            DiscFamily::Saturn,
         ],
         _ => vec![
             DiscFamily::NeoGeoCd,
@@ -1863,6 +1864,7 @@ fn offered_disc_families(
             DiscFamily::JaguarCd,
             DiscFamily::PlayStation,
             DiscFamily::Dreamcast,
+            DiscFamily::Saturn,
         ],
     }
 }

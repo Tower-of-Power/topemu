@@ -28,5 +28,17 @@ filed_from: "[CD block](../../crates/top-cdblock/src/lib.rs)"
   phases and identify the first retained FAD and restart delay.
 - **Current implementation choice** — During FAD play the command model
   publishes the next FAD and CSCT together, also latching BFUL on the
-  last insertion. Immutable resident sectors are referenced by FAD.
+  last insertion. Immutable sectors are referenced by FAD.
   The precise delay before pause and restart still needs a hardware trace.
+
+## File reads
+
+The file command model covers the root directory and contiguous 2048-byte
+data sectors. The interaction of abort, full partitions, overlapping
+directory and information transfers, and interleaved XA extents needs
+console traces. Test a read starting at sector one of a two-sector file,
+then repeat with alternating file numbers and compare the reported FAD,
+retained blocks, CSCT and EFLS. Record the status for an offset beyond
+the extent and an ID outside the loaded range. The current model rejects
+these requests and waits on a directory change during an information
+transfer. See [file commands](../../crates/top-cdblock/src/files.rs).

@@ -459,7 +459,11 @@ fn arcade_mvs_launch_keeps_set_settings_and_allocates_a_valid_folder_identity() 
         key.clone(),
         Vec::new(),
         resolution,
-        (content, Box::new(Cabinet)),
+        Ready {
+            id: content.id,
+            line: None,
+            start: Box::new(Cabinet),
+        },
     )
     .unwrap();
     assert_eq!(staged.key, key);
@@ -548,7 +552,11 @@ fn an_empty_drive_needs_no_cartridge_migration_or_attached_media() {
         top_runtime::content_key::empty_console(family),
         Vec::new(),
         resolution,
-        (top_runtime::tool::empty_console(family), trial),
+        Ready {
+            id: top_runtime::tool::empty_console(family).id,
+            line: None,
+            start: trial,
+        },
     )
     .unwrap();
     assert!(staged.empty_console());

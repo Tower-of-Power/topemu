@@ -342,12 +342,18 @@ impl Parameters {
             hash: hash.finalize().into(),
             len: u64::from(disc.lead_out()) * 2448,
         };
+        self.fingerprint = self.disc_fingerprint(self.fingerprint);
+    }
+
+    fn disc_fingerprint(&self, base: [u8; 16]) -> [u8; 16] {
         let mut combined = Sha256::new();
-        combined.update(self.fingerprint);
+        combined.update(base);
         combined.update(WIRING_WITH_DISC);
         combined.update(self.media[1].hash);
         combined.update(self.media[1].len.to_be_bytes());
-        self.fingerprint.copy_from_slice(&combined.finalize()[..16]);
+        let mut result = [0; 16];
+        result.copy_from_slice(&combined.finalize()[..16]);
+        result
     }
 
     fn fingerprint(profile: Profile, tables: u64, boot_rom: &Medium, epoch: u16) -> [u8; 16] {
@@ -692,13 +698,17 @@ impl Stateful for Machine {
 impl FileMachine for Machine {
     fn prior_file_fingerprint(&self, epoch: u32) -> Option<[u8; 16]> {
         let p = &self.params;
-        if p.media[1].len != 0 {
+        let epoch = u16::try_from(epoch).ok()?;
+        let mounted = p.media[1].len != 0;
+        if !(1..BEHAVIOUR_EPOCH).contains(&epoch) || (mounted && epoch < 18) {
             return None;
         }
-        let epoch = u16::try_from(epoch).ok()?;
-        (1..BEHAVIOUR_EPOCH)
-            .contains(&epoch)
-            .then(|| Parameters::fingerprint(p.profile, p.tables, &p.media[0], epoch))
+        let base = Parameters::fingerprint(p.profile, p.tables, &p.media[0], epoch);
+        Some(if mounted {
+            p.disc_fingerprint(base)
+        } else {
+            base
+        })
     }
 
     fn visit<V: Visitor>(s: &mut Scalars, visitor: &mut V) -> Result<(), file::Error> {

@@ -1244,7 +1244,8 @@ pub(crate) fn stage_disc(
             | DiscFamily::Tdo
             | DiscFamily::PcFx
             | DiscFamily::PlayStation
-            | DiscFamily::Dreamcast),
+            | DiscFamily::Dreamcast
+            | DiscFamily::Saturn),
         ) = probe.evidence.identification
     {
         let name = family.label();
@@ -1259,7 +1260,8 @@ pub(crate) fn stage_disc(
                 | DiscFamily::JaguarCd
                 | DiscFamily::PcFx
                 | DiscFamily::PlayStation
-                | DiscFamily::Dreamcast,
+                | DiscFamily::Dreamcast
+                | DiscFamily::Saturn,
             ) => false,
             DiscIdentification::Identified(family) if family.is_import_only() => false,
             DiscIdentification::Ambiguous { candidates }
@@ -1268,6 +1270,7 @@ pub(crate) fn stage_disc(
                     || candidates.contains(DiscFamily::PcFx)
                     || candidates.contains(DiscFamily::PlayStation)
                     || candidates.contains(DiscFamily::Dreamcast)
+                    || candidates.contains(DiscFamily::Saturn)
                     || candidates.iter().any(DiscFamily::is_import_only) =>
             {
                 candidates.contains(DiscFamily::Sega)
@@ -1411,8 +1414,13 @@ pub(crate) fn stage_selected_disc(
             psx::stage(config, folders, source, imported, trace)
         }
         top_content::DiscFamily::Dreamcast => dc::stage(config, folders, source, imported, trace),
+        top_content::DiscFamily::Saturn => {
+            let mut disc =
+                family::stage_saturn_disc(config, folders, source, imported, &streaming)?;
+            disc.trace = trace.clone();
+            Ok(disc)
+        }
         top_content::DiscFamily::Cdi
-        | top_content::DiscFamily::Saturn
         | top_content::DiscFamily::Marty
         | top_content::DiscFamily::Pippin => {
             unreachable!("import-only family refused above")

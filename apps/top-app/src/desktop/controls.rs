@@ -1244,6 +1244,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if crate::launch::dc::game_key(key) {
             return Some(System::Dc);
         }
+        if top_runtime::content_key::is_saturn_disc(key) {
+            return Some(System::Saturn);
+        }
         if top_runtime::content_key::is_pippin(key) {
             return Some(System::Pippin);
         }

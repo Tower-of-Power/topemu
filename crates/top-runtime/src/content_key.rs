@@ -38,6 +38,7 @@ const PCFX_DISC: &str = "pcfx-disc-";
 const PCFX_PROGRAM: &str = "pcfx-exe-";
 const PIPPIN_DISC: &str = "pippin-disc-";
 const PSX_DISC: &str = "psx-disc-";
+const SATURN_DISC: &str = "saturn-disc-";
 const TDO_DISC: &str = "tdo-disc-";
 const X32CD: &str = "32x-cd-";
 
@@ -257,6 +258,17 @@ pub fn psx_disc(fingerprint: [u8; 32]) -> String {
 #[must_use]
 pub fn is_psx(key: &str) -> bool {
     key.starts_with(PSX_DISC)
+}
+
+#[must_use]
+pub fn saturn_disc(fingerprint: [u8; 32]) -> String {
+    hex(SATURN_DISC, &fingerprint)
+}
+
+#[must_use]
+pub fn is_saturn_disc(key: &str) -> bool {
+    key.strip_prefix(SATURN_DISC)
+        .is_some_and(|digits| digits.len() == 64 && digits.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 #[must_use]

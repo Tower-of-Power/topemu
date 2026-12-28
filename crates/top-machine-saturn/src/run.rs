@@ -61,7 +61,7 @@ impl fmt::Display for PowerOnError {
         match self {
             Self::Firmware(error) => fmt::Display::fmt(error, f),
             Self::BootRom(BootRomSize) => f.write_str("the boot ROM is not an image of 512 KiB"),
-            Self::UnsupportedDisc => f.write_str("the drive requires a resident single-session CD"),
+            Self::UnsupportedDisc => f.write_str("the drive requires a single-session CD"),
             Self::BackupSize => f.write_str("the backup memory has a file of another size"),
             Self::State(error) => write!(f, "the machine cannot start: {error:?}"),
         }
@@ -109,7 +109,7 @@ impl Saturn {
         Self::power_on_with_disc(launch, None, instance)
     }
 
-    /// Start with an optional resident CD. The BIOS sees the drive from reset.
+    /// Start with an optional CD. The BIOS sees the drive from reset.
     ///
     /// # Errors
     /// As for [`Self::power_on`], also refusing unsupported media layouts.
@@ -147,6 +147,13 @@ impl Composition for Saturn {
         &TABLE
     }
 
+    fn device_can_stop(machine: &Machine) -> bool {
+        machine
+            .cd()
+            .disc()
+            .is_some_and(|media| media.sectors().is_empty())
+    }
+
     fn scalar_seed(machine: &Machine) -> Scalars {
         machine.scalars()
     }
@@ -171,6 +178,10 @@ impl Composition for Saturn {
             machine
                 .step()
                 .expect("a target leaves room before the horizon");
+            // Replay only the prefix before the step that needed the frame.
+            if let Some(fault) = machine.devices.hw.cd.take_media_fault() {
+                return Err((Time::saturn(now), RunFault::Media(fault)));
+            }
             now = machine.now().edge;
             exec.count(|counters| counters.masters[usize::from(STEPS)].steps += 1);
             exec.note_commit(STEPS, now);

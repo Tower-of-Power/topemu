@@ -65,6 +65,7 @@ fn start(dir: &Path, choice: ClockChoice) -> Console {
         &program(),
         choice,
         Some(dir.to_owned().into()),
+        None,
     )
     .unwrap()
 }
@@ -311,6 +312,7 @@ fn saturn_clock_codec_checks_dates_flags_lengths_and_optional_stamp() {
                 path: dir.to_owned(),
                 leave_unfit,
             }),
+            None,
         )
     };
     let Err(error) = open(false) else {
@@ -438,7 +440,7 @@ fn a_region_selects_both_firmware_and_console_memory() {
 }
 
 #[test]
-fn only_an_empty_saturn_can_start() {
+fn the_console_refuses_cartridges_and_inconsistent_media_lists() {
     let dir = tempfile::tempdir().unwrap();
     let config = Config::default();
     let bad = |content| {
@@ -462,6 +464,61 @@ fn only_an_empty_saturn_can_start() {
     bad(missing);
     supplied.id.media.clear();
     bad(supplied);
+}
+
+#[test]
+fn a_streamed_disc_uses_its_own_region_and_the_shared_console_saves() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("game.iso");
+    let mut bytes = vec![0; 32 * 2048];
+    bytes[..16].copy_from_slice(b"SEGA SEGASATURN ");
+    fs::write(&image, bytes).unwrap();
+    let disc = top_content::stream_disc(
+        &image,
+        &top_content::ImportOptions::new(),
+        &top_content::StreamOptions::default(),
+    )
+    .unwrap();
+    assert!(disc.toc().sectors().is_empty());
+    let key = crate::content_key::saturn_disc(disc.fingerprint());
+    assert!(crate::content_key::is_saturn_disc(&key));
+    let mut config = Config::default();
+    config
+        .game_options
+        .entry(key.clone())
+        .or_default()
+        .insert(REGION.into(), "japan".into());
+    let error = RUNTIME
+        .prepare_disc(&config, dir.path(), &disc)
+        .err()
+        .unwrap();
+    let StartError::Firmware(FirmwareError {
+        fault: FirmwareFault::Missing(images),
+        ..
+    }) = error
+    else {
+        panic!("{error}");
+    };
+    assert_eq!(images[0].slot, Slot::SaturnJapan);
+    assert_eq!(RUNTIME.console(&config, &key), "jp");
+    assert_eq!(RUNTIME.console(&config, "saturn-empty"), "us");
+    let Some(bios) = std::env::var_os("TOP_SATURN_JP_101") else {
+        return;
+    };
+    config.bios.insert(
+        Slot::SaturnJapan.key().into(),
+        bios.to_str().unwrap().into(),
+    );
+    let prepared = RUNTIME.prepare_disc(&config, dir.path(), &disc).unwrap();
+    let medium = prepared.id.disc(0).unwrap();
+    assert_eq!(medium.digest, disc.fingerprint());
+    assert_eq!(medium.scheme, top_content::MediumScheme::Fingerprint);
+    assert_eq!(medium.size, 182 * 2448);
+    assert_eq!(
+        prepared.start.expected_saves().unwrap(),
+        [(RAM.into(), 32768)]
+    );
+    prepared.start.session().unwrap();
 }
 
 /// Opt in with a folder containing a verified boot ROM of each stock group.

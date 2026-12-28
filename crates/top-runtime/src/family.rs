@@ -221,6 +221,21 @@ pub trait FamilyRuntime: Sync {
         Err(StartError::Start(io::ErrorKind::Unsupported.into()))
     }
 
+    /// Prepare a console with one imported disc, retaining its frame source.
+    ///
+    /// # Errors
+    /// Reports an unsupported drive, incompatible media or firmware problems.
+    fn prepare_disc(
+        &self,
+        _config: &Config,
+        _firmware: &std::path::Path,
+        _disc: &top_content::ResidentDisc,
+    ) -> Result<crate::start::DiscStart, StartError> {
+        Err(StartError::NoSlot {
+            role: "disc".into(),
+        })
+    }
+
     /// Some of its devices have no declaration yet, and their ports keep the
     /// controls from before (ADR-0065 §5).
     fn keeps_older_controls(&self) -> bool {

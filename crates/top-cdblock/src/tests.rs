@@ -563,6 +563,11 @@ fn test_medium(data: bool, saturn: bool) -> CdBlock {
     for offset in [16, 50, 84] {
         sectors[168].raw[offset] = 34;
     }
+    let entry = &mut sectors[168].raw[84..118];
+    entry[6..10].copy_from_slice(&19u32.to_be_bytes());
+    entry[14..18].copy_from_slice(&2049u32.to_be_bytes());
+    entry[32] = 1;
+    sectors[170].raw[16..18].copy_from_slice(&0x4132u16.to_be_bytes());
     sectors[151].raw[16..18].copy_from_slice(&0x3456u16.to_be_bytes());
     sectors[152].raw[15] = 2;
     sectors[152].raw[18] = 0x20;
@@ -803,4 +808,83 @@ fn filling_the_pool_pauses_play_until_the_host_releases_a_sector() {
     assert_ne!(cd.state.hirq & hirq::PEND, 0);
     assert_eq!(cd.state.free_blocks(), 0);
     assert_eq!(&cd.state.block_fad[BLOCKS - 2..], &[150, 151]);
+}
+
+#[test]
+fn file_information_and_offset_read_survive_a_save() {
+    let mut cd = mounted();
+    run_command(&mut cd, [0xe000, 0, 0, 0]);
+    cd.advance(1_310_000);
+    run_command(&mut cd, [0x7000, 0, 0x17ff, 0xffff]);
+    cd.advance(3_000_000);
+    for id in [[0, 2], [0xff, 0xffff]] {
+        run_command(&mut cd, [0x7300, 0, id[0], id[1]]);
+        assert_eq!(cd.state.response, [0x4100, 6, 0, 0]);
+        cd.advance(127);
+        assert_eq!(cd.read(reg::DATATRNS), None);
+        cd.advance(1);
+        assert_eq!(cd.read(reg::DATATRNS), Some(0));
+        CdBlock::validate(cd.state(), &Config).unwrap();
+        let mut snapshot = mounted();
+        snapshot.load_scalars(cd.state());
+        cd = snapshot;
+        for word in [169, 0, 2049, 0, 0] {
+            assert_eq!(cd.read(reg::DATATRNS), Some(word));
+        }
+        assert_eq!(cd.read(reg::DATATRNS), None);
+        run_command(&mut cd, [0x0600, 0, 0, 0]);
+        assert_eq!(cd.state.response[1], 6);
+    }
+    run_command(&mut cd, [0x7400, 1, 0x0300, 2]);
+    assert_eq!(cd.state.device_connection, 3);
+    assert_eq!(cd.state.fad, 170);
+    CdBlock::validate(cd.state(), &Config).unwrap();
+    cd.advance(1_400_000);
+    assert_eq!(cd.state.hirq & (hirq::EFLS | hirq::PEND), hirq::EFLS);
+    assert_eq!(cd.state.free_blocks(), BLOCKS - 1);
+    run_command(&mut cd, [0x6300, 0, 0x0300, 1]);
+    cd.advance(460);
+    assert_eq!(cd.read(reg::DATATRNS), Some(0x4132));
+}
+
+#[test]
+fn peeking_a_restored_streamed_transfer_does_not_fill_the_cache() {
+    let source = mounted().disc().unwrap().clone();
+    let disc = source
+        .clone()
+        .with_frame_source(alloc::sync::Arc::new(source))
+        .unwrap();
+    let mut cd = CdBlock::with_disc(disc).unwrap();
+    cd.state.block_partition[0] = 0;
+    cd.state.block_fad[0] = 150;
+    run_command(&mut cd, [0x6300, 0, 0, 1]);
+    cd.advance(460);
+    let saved = *cd.state();
+    assert_eq!(cd.read(reg::DATATRNS), Some(0x5345));
+    assert_eq!(cd.cache.len(), 1);
+    cd.load_scalars(&saved);
+    assert_eq!(cd.peek(reg::DATATRNS), Some(0x5345));
+    assert_eq!(cd.peek_second_word(), Some(0x4741));
+    assert_eq!(cd.state(), &saved);
+    assert!(cd.cache.is_empty());
+    assert_eq!(cd.read(reg::DATATRNS), Some(0x5345));
+    assert_eq!(cd.cache.len(), 1);
+    cd.reset();
+    assert!(cd.cache.is_empty());
+}
+
+#[test]
+fn a_file_read_can_be_aborted_before_the_first_sector() {
+    let mut cd = mounted();
+    run_command(&mut cd, [0xe000, 0, 0, 0]);
+    cd.advance(1_310_000);
+    run_command(&mut cd, [0x7000, 0, 0x17ff, 0xffff]);
+    cd.advance(3_000_000);
+    run_command(&mut cd, [0x7400, 0, 0, 2]);
+    run_command(&mut cd, [0x7500, 0, 0, 0]);
+    cd.advance(2_000_000);
+    assert_eq!(cd.state.free_blocks(), BLOCKS);
+    assert_eq!(cd.state.hirq & (hirq::EFLS | hirq::CSCT), hirq::EFLS);
+    run_command(&mut cd, [0x7200, 0, 0, 0]);
+    assert_eq!(cd.state.response, [0x0100, 1, 0x0100, 2]);
 }

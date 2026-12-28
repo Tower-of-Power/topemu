@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Saturn no-disc console. The host chooses the area before lookup (plan
-//! D11 and D12). The drive stays empty and the BIOS runs on the machine.
+//! Saturn console. The host chooses the area before lookup (plan
+//! D11 and D12). The BIOS decides whether to boot the mounted disc.
 //! The SMPC area selects one pair of files, shared by every title and
 //! licensed model in that area (ADR-0070 §3.1).
 //!
@@ -139,7 +139,7 @@ impl Console {
             .firmware()
             .verify(boot_rom)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-        Self::start(model.profile(), firmware, choice, folder)
+        Self::start(model.profile(), firmware, choice, folder, None)
     }
 
     fn start(
@@ -147,6 +147,7 @@ impl Console {
         boot_rom: &[u8],
         choice: ClockChoice,
         folder: Option<SaveFolder>,
+        disc: Option<top_core::CdMedia>,
     ) -> io::Result<Self> {
         let paths = names(profile.area)?;
         let clock_error_path = folder
@@ -191,7 +192,8 @@ impl Console {
             },
             backup: found.memory.as_deref(),
         };
-        let system = Saturn::power_on(launch, NonZeroU64::MIN).map_err(io::Error::other)?;
+        let system =
+            Saturn::power_on_with_disc(launch, disc, NonZeroU64::MIN).map_err(io::Error::other)?;
         let mut session = SaturnSession::from_system(system, origin.source, SaveSet::new());
         if let Some(reason) = found.detached {
             session.saves().detach(BACKUP, reason);
@@ -404,24 +406,40 @@ impl FamilyRuntime for SegaSaturn {
             || !content.media.is_empty()
         {
             return Err(StartError::Content(
-                "Saturn starts with an empty drive".into(),
+                "Saturn expects an imported CD or an empty drive".into(),
             ));
         }
-        let (_, label, area) = region(start.config, start.key);
-        let model = Model::Sega(area);
-        let slot = if area == Area::Japan {
-            Slot::SaturnJapan
-        } else {
-            Slot::SaturnOverseas
-        };
-        let (rom, image) = firmware(start, slot)?;
-        Ok(Box::new(Prepared {
-            label,
-            model,
-            rom,
-            image,
-            choice: ClockChoice::Fixed(CivilTime::Y2000),
-        }))
+        Ok(Box::new(Prepared::console(start)?))
+    }
+    /// Prepare a previously imported disc using its own region override.
+    ///
+    /// # Errors
+    /// Returns the same firmware diagnostics as the empty console.
+    fn prepare_disc(
+        &self,
+        config: &Config,
+        folder: &std::path::Path,
+        disc: &top_content::ResidentDisc,
+    ) -> Result<crate::start::DiscStart, StartError> {
+        let console = crate::tool::empty_console(Family::Saturn);
+        let mut prepared = Prepared::console(&StartRequest {
+            config,
+            key: &crate::content_key::saturn_disc(disc.fingerprint()),
+            firmware: folder,
+            content: &console,
+        })?;
+        prepared.disc = Some(disc.toc().clone());
+        let mut id = console.id;
+        id.media.push(top_content::MediumId {
+            role: "disc".into(),
+            scheme: top_content::MediumScheme::Fingerprint,
+            digest: disc.fingerprint(),
+            size: u64::from(disc.toc().lead_out()) * (2352 + 96),
+        });
+        Ok(crate::start::DiscStart {
+            id,
+            start: Box::new(prepared),
+        })
     }
 }
 
@@ -482,11 +500,37 @@ struct Prepared {
     rom: Vec<u8>,
     image: ImageInUse,
     choice: ClockChoice,
+    disc: Option<top_core::CdMedia>,
 }
 
 impl Prepared {
+    fn console(start: &StartRequest<'_>) -> Result<Self, FirmwareError> {
+        let (_, label, area) = region(start.config, start.key);
+        let model = Model::Sega(area);
+        let slot = if area == Area::Japan {
+            Slot::SaturnJapan
+        } else {
+            Slot::SaturnOverseas
+        };
+        let (rom, image) = firmware(start, slot)?;
+        Ok(Self {
+            label,
+            model,
+            rom,
+            image,
+            choice: ClockChoice::Fixed(CivilTime::Y2000),
+            disc: None,
+        })
+    }
+
     fn boot(&self, saves: Option<SaveFolder>) -> io::Result<Console> {
-        Console::open(self.model, Some(&self.rom), self.choice, saves)
+        Console::start(
+            self.model.profile(),
+            &self.rom,
+            self.choice,
+            saves,
+            self.disc.clone(),
+        )
     }
 }
 

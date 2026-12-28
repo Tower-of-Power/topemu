@@ -124,7 +124,10 @@ impl SaturnSession {
         let field = self
             .system
             .run_saturn_field(index, &mut self.video, &mut self.recovery)
-            .map_err(|_| crate::system::stopped(self.system.cut(), target))?;
+            .map_err(|outcome| {
+                crate::system::cd_outcome(outcome, self.system.cut(), target, 0)
+                    .expect_err("field capture only returns a failed run here")
+            })?;
         if phase == ExecutionPhase::Retained {
             self.persistence.confirm(&self.system);
         }

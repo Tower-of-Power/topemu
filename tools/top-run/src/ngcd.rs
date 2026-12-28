@@ -189,9 +189,13 @@ pub(super) fn dispatch(args: impl Iterator<Item = OsString>, explicit: bool) -> 
     );
     let explicit = explicit
         && match evidence.identification {
-            DiscIdentification::Identified(family) => !family.is_import_only(),
+            DiscIdentification::Identified(family) => {
+                family != DiscFamily::Saturn && !family.is_import_only()
+            }
             DiscIdentification::Ambiguous { candidates } => {
-                !candidates.iter().any(DiscFamily::is_import_only)
+                !candidates
+                    .iter()
+                    .any(|family| family == DiscFamily::Saturn || family.is_import_only())
                     || candidates.contains(DiscFamily::NeoGeoCd)
             }
             _ => true,

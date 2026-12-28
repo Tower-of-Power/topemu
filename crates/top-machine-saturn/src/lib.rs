@@ -61,8 +61,8 @@ pub use top_saturn::profile::{BOOT_ROMS, BootRom, FirmwareError, FirmwareGroup, 
 pub use top_smpc::Area;
 pub use top_smpc::rtc::{Battery, Start};
 
-/// Epoch 19 adds extended colour calculation and gradation to VDP2.
-pub const BEHAVIOUR_EPOCH: u16 = 19;
+/// Epoch 20 streams CD frames and reads root files.
+pub const BEHAVIOUR_EPOCH: u16 = 20;
 
 mod audio;
 

@@ -659,14 +659,19 @@ fn refuse_incompatible_disc(disc: &top_content::ResidentDisc) -> io::Result<()> 
         DiscIdentification::Identified(DiscFamily::Dreamcast) => Err(io::Error::other(
             "This disc is a Dreamcast disc. Open it separately to play it.",
         )),
+        DiscIdentification::Identified(DiscFamily::Saturn) => Err(io::Error::other(
+            "This is a Saturn disc. Open it separately to play it.",
+        )),
         DiscIdentification::Identified(family) if family.is_import_only() => Err(io::Error::other(
             format!("{} disc launch is not available.", family.label()),
         )),
         DiscIdentification::Ambiguous { candidates }
             if !candidates.contains(DiscFamily::Sega)
                 && candidates.iter().any(|family| {
-                    matches!(family, DiscFamily::PlayStation | DiscFamily::Dreamcast)
-                        || family.is_import_only()
+                    matches!(
+                        family,
+                        DiscFamily::PlayStation | DiscFamily::Dreamcast | DiscFamily::Saturn
+                    ) || family.is_import_only()
                 }) =>
         {
             Err(io::Error::other(

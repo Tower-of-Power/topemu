@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Resident disc, pickup and host transfer. See crate quirks 16–22.
+//! Mounted disc, pickup and host transfer. See crate quirks 16–22.
 
+use crate::media::Access;
 use crate::{
-    BLOCKS, CdBlock, Command, DISCONNECTED, FAD_OFFSET, Filter, PARTITIONS, hirq,
+    BLOCKS, CdBlock, Command, DISCONNECTED, FAD_OFFSET, Filter, PARTITIONS, files, hirq,
     report::PERIOD_DOUBLE, status,
 };
-use top_disc::{CdMedia, CdSector, mode2};
+use top_disc::{CdMedia, MediaFault, mode2};
 
 const RESET_DONE: u16 = hirq::RESET & !hirq::DCHG;
 const TOC_WORDS: u32 = 204;
@@ -19,6 +20,8 @@ const STOP: u8 = 7;
 const VOLUME: u8 = 8;
 const ROOT: u8 = 9;
 const FILE_END: u8 = 10;
+const READ_FILE: u8 = 11;
+const INFO: u8 = 12;
 
 /// A read-only transfer holds absolute sector references. This also keeps
 /// the order stable across partition deletion and resumed play.
@@ -92,11 +95,11 @@ impl Drive {
             && self.frames.iter().all(|&fad| fad < lead_out)
     }
 
-    pub(super) fn valid(&self, authenticated: bool) -> bool {
+    pub(super) fn valid(&self, authenticated: bool, file_info: [u16; 2]) -> bool {
         let n = usize::from(self.count);
         matches!(
             self.operation,
-            0 | CHECK | STREAM | POSITION | STOP | VOLUME | ROOT | FILE_END
+            0 | CHECK | STREAM | POSITION | STOP | VOLUME | ROOT | FILE_END | READ_FILE
         ) && usize::from(self.reader) < PARTITIONS
             && self.end <= top_disc::CD_LEAD_OUT_LIMIT
             && self.directory <= top_disc::CD_LEAD_OUT_LIMIT
@@ -120,7 +123,19 @@ impl Drive {
                 .iter()
                 .all(|&fad| (FAD_OFFSET..top_disc::CD_LEAD_OUT_LIMIT).contains(&fad))
             && self.frames[n..].iter().all(|&v| v == 0)
+            && (self.transfer == INFO || file_info == [0; 2])
             && match self.transfer {
+                INFO => {
+                    let [first, count] = file_info;
+                    n == 0
+                        && self.length == 0
+                        && self.directory != 0
+                        && (count == 1 || first == 2)
+                        && first
+                            .checked_add(count)
+                            .is_some_and(|end| end <= self.records.min(files::SLOTS))
+                        && self.words <= u32::from(count) * 6
+                }
                 0 => n == 0 && self.words == 0 && self.length == 0,
                 TOC => n == 0 && self.words <= TOC_WORDS && self.length == 0,
                 READ | GET_DELETE => {
@@ -139,19 +154,13 @@ impl Drive {
         }
     }
 
-    fn sectors<'a>(&'a self, media: &'a CdMedia) -> impl Iterator<Item = &'a [u8]> {
-        self.frames
-            .iter()
-            .take(usize::from(self.count))
-            .map_while(move |&fad| {
-                let sector = media.sector(fad)?;
-                Some(match self.length {
-                    0 => user_data(sector),
-                    1 => &sector.raw[16..],
-                    2 => &sector.raw[12..],
-                    _ => &sector.raw[..],
-                })
-            })
+    fn payload<'a>(&self, raw: &'a [u8; crate::SECTOR_BYTES]) -> &'a [u8] {
+        match self.length {
+            0 => user_data(raw),
+            1 => &raw[16..],
+            2 => &raw[12..],
+            _ => raw,
+        }
     }
 
     pub(super) fn consume(&mut self) {
@@ -176,11 +185,11 @@ impl Drive {
     }
 }
 
-fn user_data(sector: &CdSector) -> &[u8] {
-    if sector.raw[15] == 2 {
-        mode2::data(&sector.raw, mode2::subheaders(&sector.raw)[0].form())
+fn user_data(raw: &[u8; crate::SECTOR_BYTES]) -> &[u8] {
+    if raw[15] == 2 {
+        mode2::data(raw, mode2::subheaders(raw)[0].form())
     } else {
-        &sector.raw[16..2064]
+        &raw[16..2064]
     }
 }
 
@@ -226,11 +235,10 @@ fn toc_word(media: &CdMedia, word: u32) -> Option<u16> {
 }
 
 impl CdBlock {
-    /// Start with a single-session resident CD. An external frame provider
-    /// needs a host fault channel before it can share the drive.
+    /// Start with a single-session CD backed by memory or a frame provider.
     #[must_use]
     pub fn with_disc(media: CdMedia) -> Option<Self> {
-        if media.sector(FAD_OFFSET).is_none()
+        if !media.contains_frame(FAD_OFFSET)
             || media
                 .layout()
                 .is_some_and(|l| l.sessions().len() != 1 || l.density().is_some())
@@ -250,6 +258,8 @@ impl CdBlock {
     }
 
     pub fn reset(&mut self) {
+        self.cache.clear();
+        self.fault = None;
         self.state = crate::CdBlockState::power_on();
         if let Some(media) = &self.media {
             self.state.status = status::PAUSE;
@@ -257,49 +267,102 @@ impl CdBlock {
         }
     }
 
-    pub(super) fn data_word(&self) -> Option<u16> {
-        self.word_at(self.state.drive.words)
+    pub(super) fn data_word(&mut self) -> Result<Option<u16>, MediaFault> {
+        Self::word_at(
+            &self.state,
+            self.media.as_ref(),
+            Access::Active(&mut self.cache),
+            self.state.drive.words,
+        )
+    }
+
+    pub(super) fn peek_data_word(&self, ahead: u32) -> Option<u16> {
+        Self::word_at(
+            &self.state,
+            self.media.as_ref(),
+            Access::Passive(&self.cache),
+            self.state.drive.words.checked_add(ahead)?,
+        )
+        .ok()
+        .flatten()
     }
 
     /// Second half of a passive long read in the two-strobe mirror.
     #[must_use]
     pub fn peek_second_word(&self) -> Option<u16> {
-        self.word_at(self.state.drive.words.checked_add(1)?)
+        self.peek_data_word(1)
     }
 
-    fn word_at(&self, word: u32) -> Option<u16> {
-        let media = self.media.as_ref()?;
-        let d = &self.state.drive;
+    fn word_at(
+        state: &crate::CdBlockState,
+        media: Option<&CdMedia>,
+        mut access: Access<'_>,
+        word: u32,
+    ) -> Result<Option<u16>, MediaFault> {
+        let Some(media) = media else {
+            return Ok(None);
+        };
+        let d = &state.drive;
         if d.factor == hirq::DRDY {
-            return None;
+            return Ok(None);
         }
         if d.transfer == TOC {
-            return toc_word(media, word);
+            return Ok(toc_word(media, word));
+        }
+        if d.transfer == INFO {
+            let [first, count] = state.file_info;
+            if word >= u32::from(count) * 6 {
+                return Ok(None);
+            }
+            return Ok(
+                Self::file_entry(d, media, access, u32::from(first) + word / 6)?
+                    .map(|entry| entry.words()[word as usize % files::WORDS]),
+            );
         }
         let mut offset = word as usize * 2;
-        for data in d.sectors(media) {
-            if offset < data.len() {
-                return Some(u16::from_be_bytes([data[offset], data[offset + 1]]));
+        for &fad in &d.frames[..usize::from(d.count)] {
+            let value = access.read(media, fad, |raw| {
+                let data = d.payload(raw);
+                if offset < data.len() {
+                    return Some(u16::from_be_bytes([data[offset], data[offset + 1]]));
+                }
+                offset -= data.len();
+                None
+            })?;
+            if let Some(Some(value)) = value {
+                return Ok(Some(value));
             }
-            offset -= data.len();
         }
-        None
+        Ok(None)
     }
 
     pub(super) fn finish_read(&mut self) {
         let d = &mut self.state.drive;
         let count = match d.transfer {
             0 => 0xff_ffff,
-            TOC => d.words,
+            TOC | INFO => d.words,
             _ => {
                 d.schedule(hirq::EHST, 130);
                 // The sector FIFO prefetches up to five words.
-                let total = self.media.as_ref().map_or(0, |media| {
-                    d.sectors(media).map(|data| data.len() / 2).sum::<usize>()
-                });
+                let mut total = 0;
+                if let Some(media) = &self.media {
+                    for &fad in &d.frames[..usize::from(d.count)] {
+                        match Access::Active(&mut self.cache)
+                            .read(media, fad, |raw| d.payload(raw).len() / 2)
+                        {
+                            Ok(Some(n)) => total += n,
+                            Ok(None) => break,
+                            Err(error) => {
+                                self.fault.get_or_insert(error);
+                                return;
+                            }
+                        }
+                    }
+                }
                 (d.words + 5).min(u32::try_from(total).unwrap_or_default())
             }
         };
+        self.state.file_info = [0; 2];
         d.transfer = 0;
         d.words = 0;
         d.count = 0;
@@ -402,6 +465,7 @@ impl CdBlock {
             self.state.device_connection = DISCONNECTED;
             self.state.sector_lengths = [0; 2];
             self.release_blocks(None);
+            self.state.file_info = [0; 2];
             self.state.drive = Drive {
                 kind: self.state.drive.kind,
                 operation: self.state.drive.operation,
@@ -437,11 +501,15 @@ impl CdBlock {
         match cmd {
             Command::SetFilterRange | Command::SetFilterMode => self.configure_filter(cmd, w),
             Command::InitializeSystem => self.initialize(low & 1 != 0),
-            Command::ChangeDirectory | Command::GetFileSystemScope
+            Command::ChangeDirectory
+            | Command::GetFileSystemScope
+            | Command::GetFileInfo
+            | Command::ReadFile
                 if matches!(self.state.drive.operation, VOLUME | ROOT) =>
             {
                 self.wait();
             }
+            Command::ChangeDirectory if self.state.drive.transfer == INFO => self.wait(),
             Command::ChangeDirectory
                 if self.media.is_some()
                     && usize::from(p) < PARTITIONS
@@ -466,7 +534,8 @@ impl CdBlock {
                     if count == 0 { 0 } else { 2 },
                 ]);
             }
-            Command::GetToc if self.state.drive.transfer != 0 => self.wait(),
+            Command::GetFileInfo | Command::GetToc if self.state.drive.transfer != 0 => self.wait(),
+            Command::GetFileInfo | Command::ReadFile => self.file_command(cmd, w),
             Command::GetToc if self.media.is_some() => {
                 self.state.drive.transfer = TOC;
                 self.state.drive.schedule(hirq::DRDY, 128);
@@ -515,6 +584,91 @@ impl CdBlock {
         }
     }
 
+    // The directory is immutable on an admitted CD. Reconstruct the
+    // selected entry from the same extent after restoring a saved cursor.
+    fn file_entry(
+        d: &Drive,
+        media: &CdMedia,
+        mut access: Access<'_>,
+        id: u32,
+    ) -> Result<Option<files::Entry>, MediaFault> {
+        if d.directory == 0 || id >= u32::from(d.records.min(files::SLOTS)) {
+            return Ok(None);
+        }
+        let mut index = 0;
+        for i in 0..d.directory_size.div_ceil(2048) {
+            let left = (d.directory_size - i * 2048).min(2048);
+            let result = access.read(media, d.directory + i, |raw| {
+                for record in files::records(&user_data(raw)[..left as usize]) {
+                    index += 1;
+                    if index == id + 1 {
+                        return files::Entry::from_record(record);
+                    }
+                }
+                None
+            })?;
+            if index > id {
+                return Ok(result.flatten());
+            }
+        }
+        Ok(None)
+    }
+
+    fn file_command(&mut self, cmd: Command, w: [u16; 4]) {
+        let id = (u32::from(w[2] & 255) << 16) | u32::from(w[3]);
+        let d = &self.state.drive;
+        let available = d.records.min(files::SLOTS);
+        if d.directory == 0 || available < 2 {
+            return self.reject();
+        }
+        if cmd == Command::GetFileInfo {
+            let [first, count] = if id == 0xff_ffff {
+                [2, available.saturating_sub(2)]
+            } else if id < u32::from(available) {
+                [u16::try_from(id).unwrap(), 1]
+            } else {
+                return self.reject();
+            };
+            self.state.file_info = [first, count];
+            self.state.drive.transfer = INFO;
+            self.state.drive.schedule(hirq::DRDY, 128);
+            self.answer([
+                u16::from(self.state.status | status::TRANSFER) << 8,
+                count * 6,
+                0,
+                0,
+            ]);
+            return;
+        }
+        let p = w[2].to_be_bytes()[0];
+        let offset = (u32::from(w[0] & 255) << 16) | u32::from(w[1]);
+        let Some(media) = &self.media else {
+            return self.reject();
+        };
+        let entry = match Self::file_entry(d, media, Access::Active(&mut self.cache), id) {
+            Ok(Some(entry)) if usize::from(p) < PARTITIONS => entry,
+            Ok(_) => return self.reject(),
+            Err(error) => {
+                self.fault.get_or_insert(error);
+                return;
+            }
+        };
+        let Some(range) = entry.range(offset, media.lead_out()) else {
+            return self.reject();
+        };
+        self.answer_status();
+        self.release_blocks(Some(p));
+        self.state.device_connection = p;
+        self.state.filters[usize::from(p)] = Filter {
+            fad_start: range.start,
+            fad_range: range.end - range.start,
+            file: entry.number,
+            mode: 0x41,
+            ..Filter::reset(p)
+        };
+        self.seek(READ_FILE, range.start, range.end);
+    }
+
     fn move_pickup(&mut self, cmd: Command, w: [u16; 4]) {
         let start = u32::from(w[0] & 255) << 16 | u32::from(w[1]);
         let length = u32::from(w[2] & 255) << 16 | u32::from(w[3]);
@@ -560,11 +714,15 @@ impl CdBlock {
     }
 
     pub(super) fn resume(&mut self) {
-        if self.state.drive.operation == STREAM
+        if matches!(self.state.drive.operation, STREAM | READ_FILE)
             && self.state.status == status::PAUSE
             && self.state.free_blocks() != 0
         {
-            self.seek(STREAM, self.state.fad, self.state.drive.end);
+            self.seek(
+                self.state.drive.operation,
+                self.state.fad,
+                self.state.drive.end,
+            );
         }
     }
 
@@ -586,27 +744,37 @@ impl CdBlock {
             VOLUME | ROOT => self.directory_step(op),
             FILE_END => s.hirq |= hirq::EFLS,
             CHECK => {
-                s.authenticated = media
-                    .sector(FAD_OFFSET)
-                    .is_some_and(|sector| &user_data(sector)[..16] == b"SEGA SEGASATURN ");
+                s.authenticated =
+                    match Access::Active(&mut self.cache).read(media, FAD_OFFSET, |raw| {
+                        &user_data(raw)[..16] == b"SEGA SEGASATURN "
+                    }) {
+                        Ok(value) => value.unwrap_or(false),
+                        Err(error) => {
+                            self.fault.get_or_insert(error);
+                            return;
+                        }
+                    };
                 s.drive.kind = if s.authenticated { 4 } else { 2 };
                 s.device_connection = DISCONNECTED;
                 s.status = status::PAUSE;
                 s.hirq |= hirq::CSCT;
                 s.drive.motion(FILE_END, 60);
             }
-            STREAM => {
+            STREAM | READ_FILE => {
                 if s.fad < s.drive.end {
                     if s.free_blocks() == 0 {
-                        s.drive.motion(STREAM, PERIOD_DOUBLE);
+                        s.drive.motion(op, PERIOD_DOUBLE);
                         s.status = status::PAUSE;
                         return;
                     }
                     if s.drive.kind != 0
                         && s.control_adr & 0x40 != 0
-                        && let Some(sector) = media.sector(s.fad)
+                        && let Err(error) =
+                            Access::Active(&mut self.cache)
+                                .read(media, s.fad, |raw| s.route_sector(raw))
                     {
-                        s.route_sector(&sector.raw);
+                        self.fault.get_or_insert(error);
+                        return;
                     }
                     s.fad += 1;
                     update_position(s, media);
@@ -614,10 +782,14 @@ impl CdBlock {
                 }
                 if s.fad >= s.drive.end {
                     s.status = status::PAUSE;
-                    s.hirq |= hirq::PEND;
+                    s.hirq |= if op == READ_FILE {
+                        hirq::EFLS
+                    } else {
+                        hirq::PEND
+                    };
                 } else {
                     s.status = status::PLAY;
-                    s.drive.motion(STREAM, PERIOD_DOUBLE);
+                    s.drive.motion(op, PERIOD_DOUBLE);
                 }
                 s.report_clock = 17_712;
             }
@@ -632,7 +804,10 @@ impl CdBlock {
             self.state.drive.directory_size = 0;
             self.state.drive.records = 0;
         }
-        if matches!(self.state.drive.operation, VOLUME | ROOT | STREAM) {
+        if matches!(
+            self.state.drive.operation,
+            VOLUME | ROOT | STREAM | READ_FILE
+        ) {
             self.state.drive.motion(0, 0);
             self.state.status = status::PAUSE;
         }
@@ -644,7 +819,17 @@ impl CdBlock {
         let Some(media) = self.media.as_ref() else {
             return;
         };
-        let data = media.sector(s.fad).map(user_data);
+        let data = match Access::Active(&mut self.cache).read(media, s.fad, |raw| {
+            let mut data = [0; 2048];
+            data.copy_from_slice(&user_data(raw)[..2048]);
+            data
+        }) {
+            Ok(data) => data,
+            Err(error) => {
+                self.fault.get_or_insert(error);
+                return;
+            }
+        };
         s.hirq |= hirq::CSCT;
         if let Some(block) = data {
             if op == VOLUME && &block[1..6] == b"CD001" {
@@ -681,13 +866,8 @@ impl CdBlock {
                     .drive
                     .directory_size
                     .saturating_sub(s.fad.saturating_sub(s.drive.directory).saturating_mul(2048));
-                let mut records = &block[..left.min(2048) as usize];
-                while let Some(&size) = records.first() {
-                    if size < 34 || usize::from(size) > records.len() {
-                        break;
-                    }
+                for _ in files::records(&block[..left.min(2048) as usize]) {
                     s.drive.records = s.drive.records.saturating_add(1);
-                    records = &records[usize::from(size)..];
                 }
                 s.fad += 1;
                 if s.fad < s.drive.end && s.drive.records <= 256 {

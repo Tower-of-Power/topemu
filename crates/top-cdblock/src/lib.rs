@@ -15,7 +15,7 @@
 //! register. Official \[1] pp. 22 and 23.
 //!
 //! This crate models the host interface and the drive commands used to
-//! boot a resident CD-ROM (plan decision D7). It contains no firmware and does
+//! boot a CD-ROM (plan decision D7). It contains no firmware and does
 //! not execute any. A low-level block can replace it behind the same
 //! registers.
 //!
@@ -150,7 +150,7 @@
 //!     relative to CMOK. Other codes reject the entire command without
 //!     ESEL (single-source \[6], whereas \[7] ignores each invalid byte).
 //!
-//! 16. **Resident CD-ROM.** In the ready state a mounted disc is paused
+//! 16. **Mounted CD-ROM.** In the ready state a mounted disc is paused
 //!     at track 1, index 1. Session 0 reports the session count and lead-out,
 //!     session 1 the first track at relative zero. The TOC has 99 control/ADR
 //!     and absolute frame entries (unused slots all ones), followed by A0,
@@ -177,7 +177,7 @@
 //!     and releases space on End Transfer. DRDY follows Get by 460 clocks,
 //!     EHST follows End by 130 or Delete by 485. Device connection changes
 //!     signal ESEL after 96. Official \[1] pp. 87–96 and single-source \[6]
-//!     for encodings and delays. Immutable resident sectors need only their
+//!     for encodings and delays. Immutable sectors need only their
 //!     FAD in the buffer until the block can also accept host writes.
 //!     Count the five prefetched words in a short sector transfer, limited
 //!     by the remaining data. Mode 2 user data starts after both copies
@@ -186,7 +186,7 @@
 //! 20. **Root directory.** Change Directory with file ID `FFFFFFh`
 //!     borrows the CR3 filter to scan volume descriptors from FAD 166.
 //!     The primary descriptor's record at byte 156 gives the root extent.
-//!     The model scans the extent directly in resident media, sets the
+//!     The model scans the extent on the disc, sets the
 //!     filter range, clears the partition and notifies the host by EFLS.
 //!     Scope counts entries after self and parent.
 //!     Official \[1] pp. 51–53, 98–100, ECMA-119 §§8.4, 9.1. Register
@@ -202,6 +202,12 @@
 //!     keeping the connections. A failed test uses the false output,
 //!     bounded to 24 visits. Set Range and Set Mode complete with ESEL
 //!     after 96 clocks. Official \[1] pp. 42–44 and single-source \[6].
+//!
+//! 23. **Directory records.** Get File Info and Read File operate on
+//!     root records in directory order. The cursor identifies immutable
+//!     records, so a save needs only the requested range and word offset.
+//!     See the file command specification in `files`. A file read uses
+//!     the pickup and selector, with EFLS at the end of its extent.
 //!
 //! ## Known unknowns
 //!
@@ -250,7 +256,11 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+extern crate alloc;
+
 pub mod drive;
+mod files;
+mod media;
 pub mod report;
 pub mod selector;
 
@@ -545,6 +555,8 @@ pub struct CdBlockState {
     pub sector_lengths: [u8; 2],
     /// Transfer, pickup and directory state of the command model.
     pub drive: drive::Drive,
+    /// First ID and number of records in a file information transfer.
+    pub file_info: [u16; 2],
 }
 
 macro_rules! cd_versions {
@@ -596,6 +608,25 @@ macro_rules! cd_versions {
             23 => sector_lengths: [u8; 2]; since(5),
         });
 
+        #[allow(clippy::struct_excessive_bools, reason = "independent flags")]
+        #[derive(Clone, Copy)]
+        struct CdBlockV6 {
+            $($name: $ty,)+
+            dispatch: report::Dispatch,
+            abort_clock: u32,
+            selector_reset: selector::Reset,
+            sector_lengths: [u8; 2],
+            drive: drive::Drive,
+        }
+        pod_struct!(CdBlockV6 {
+            $($id => $name: $ty,)+
+            20 => dispatch: report::Dispatch; since(3),
+            21 => abort_clock: u32; since(4),
+            22 => selector_reset: selector::Reset; since(5),
+            23 => sector_lengths: [u8; 2]; since(5),
+            24 => drive: drive::Drive; since(6),
+        });
+
         pod_struct!(CdBlockState {
             $($id => $name: $ty,)+
             20 => dispatch: report::Dispatch; since(3),
@@ -603,6 +634,7 @@ macro_rules! cd_versions {
             22 => selector_reset: selector::Reset; since(5),
             23 => sector_lengths: [u8; 2]; since(5),
             24 => drive: drive::Drive; since(6),
+            25 => file_info: [u16; 2]; since(7),
         });
 
         fn migrate_v2(prior: file::Prior<'_>, out: &mut CdBlockV3) -> Result<(), file::Error> {
@@ -653,7 +685,7 @@ macro_rules! cd_versions {
             };
             Ok(())
         }
-        fn migrate_v5(prior: file::Prior<'_>, out: &mut CdBlockState) -> Result<(), file::Error> {
+        fn migrate_v5(prior: file::Prior<'_>, out: &mut CdBlockV6) -> Result<(), file::Error> {
             let mut old = CdBlockV5 {
                 $($name: out.$name,)+ dispatch: out.dispatch, abort_clock: out.abort_clock,
                 selector_reset: out.selector_reset, sector_lengths: out.sector_lengths,
@@ -661,13 +693,33 @@ macro_rules! cd_versions {
             prior.decode(&file::Schema {
                 tag: CdBlock::CHUNK, version: 5, previous: Some(migrate_v4),
             }, &mut old)?;
-            *out = CdBlockState {
+            *out = CdBlockV6 {
                 $($name: old.$name,)+
-                dispatch: old.dispatch.upgrade_v5(old.command_waits),
+                dispatch: old.dispatch.upgrade_pending(old.command_waits),
                 abort_clock: old.abort_clock,
                 selector_reset: old.selector_reset,
                 sector_lengths: old.sector_lengths,
                 drive: drive::Drive::IDLE,
+            };
+            Ok(())
+        }
+        fn migrate_v6(prior: file::Prior<'_>, out: &mut CdBlockState) -> Result<(), file::Error> {
+            let mut old = CdBlockV6 {
+                $($name: out.$name,)+ dispatch: out.dispatch, abort_clock: out.abort_clock,
+                selector_reset: out.selector_reset, sector_lengths: out.sector_lengths,
+                drive: out.drive,
+            };
+            prior.decode(&file::Schema {
+                tag: CdBlock::CHUNK, version: 6, previous: Some(migrate_v5),
+            }, &mut old)?;
+            *out = CdBlockState {
+                $($name: old.$name,)+
+                dispatch: old.dispatch.upgrade_pending(old.command_waits),
+                abort_clock: old.abort_clock,
+                selector_reset: old.selector_reset,
+                sector_lengths: old.sector_lengths,
+                drive: old.drive,
+                file_info: [0; 2],
             };
             Ok(())
         }
@@ -734,6 +786,7 @@ impl CdBlockState {
             selector_reset: selector::Reset::IDLE,
             sector_lengths: [0; 2],
             drive: drive::Drive::IDLE,
+            file_info: [0; 2],
         }
     }
 
@@ -793,6 +846,8 @@ pub struct Config;
 #[derive(Clone)]
 pub struct CdBlock {
     media: Option<top_disc::CdMedia>,
+    cache: media::Cache,
+    fault: Option<top_disc::MediaFault>,
     config: Config,
     state: CdBlockState,
 }
@@ -803,7 +858,7 @@ impl core::fmt::Debug for CdBlock {
             .field("config", &self.config)
             .field("state", &self.state)
             .field("disc_present", &self.media.is_some())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -812,7 +867,7 @@ impl CdBlock {
     pub const SCHEMA: file::Schema<CdBlockState> = file::Schema {
         tag: Self::CHUNK,
         version: Self::VERSION,
-        previous: Some(migrate_v5),
+        previous: Some(migrate_v6),
     };
 
     #[must_use]
@@ -820,6 +875,8 @@ impl CdBlock {
         Self {
             config,
             media: None,
+            cache: media::Cache::new(),
+            fault: None,
             state: CdBlockState::power_on(),
         }
     }
@@ -840,11 +897,25 @@ impl CdBlock {
     /// read of CR4 lets the periodic report go on.
     pub fn read(&mut self, offset: u32) -> Option<u16> {
         self.state.response_read |= offset == reg::CR4;
-        let value = self.peek(offset);
-        if offset == reg::DATATRNS && value.is_some() {
-            self.state.drive.consume();
+        if offset != reg::DATATRNS {
+            return self.peek(offset);
         }
-        value
+        match self.data_word() {
+            Ok(Some(word)) => {
+                self.state.drive.consume();
+                Some(word)
+            }
+            Ok(None) => None,
+            Err(error) => {
+                self.fault.get_or_insert(error);
+                None
+            }
+        }
+    }
+
+    /// The first failed provider access since the last machine cut.
+    pub fn take_media_fault(&mut self) -> Option<top_disc::MediaFault> {
+        self.fault.take()
     }
 
     /// What [`CdBlock::read`] gives, without its effect.
@@ -852,7 +923,7 @@ impl CdBlock {
     pub fn peek(&self, offset: u32) -> Option<u16> {
         let s = &self.state;
         match offset {
-            reg::DATATRNS => self.data_word(),
+            reg::DATATRNS => self.peek_data_word(0),
             reg::HIRQ => Some(s.hirq),
             reg::HIRQMASK => Some(s.hirq_mask),
             reg::CR1 => Some(s.response[0]),
@@ -906,7 +977,7 @@ impl Stateful for CdBlock {
     type Scalars = CdBlockState;
     type Config = Config;
     const CHUNK: [u8; 4] = *b"SACD";
-    const VERSION: u16 = 6;
+    const VERSION: u16 = 7;
 
     fn config(&self) -> &Self::Config {
         &self.config
@@ -917,6 +988,8 @@ impl Stateful for CdBlock {
     }
 
     fn load_scalars(&mut self, source: &Self::Scalars) {
+        self.cache.clear();
+        self.fault = None;
         self.state = *source;
     }
 
@@ -938,7 +1011,7 @@ impl Stateful for CdBlock {
             && st.hirq & !hirq::ALL == 0
             && st.hirq_mask & !hirq::ALL == 0
             && st.sector_lengths.iter().all(|&code| code <= 3)
-            && st.drive.valid(st.authenticated)
+            && st.drive.valid(st.authenticated, st.file_info)
             && st.drive.reserved() <= st.unlinked_blocks()
             && st.valid_command()
             && st.fad <= 0x00FF_FFFF

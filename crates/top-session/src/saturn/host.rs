@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Portable no-disc session. The reset switch is a held console control.
+//! Portable Saturn session. The reset switch is a held console control.
 //! Only a power cycle replaces the machine, retaining the live battery.
 
 use core::num::NonZeroU64;

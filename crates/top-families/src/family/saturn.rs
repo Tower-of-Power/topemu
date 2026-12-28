@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Start the Sega Saturn with its drive empty (ADR-0066 B8).
-//! Disc recognition alone does not make an image playable.
+//! Sega Saturn with a CD or with an empty drive (ADR-0066 B8).
 
 use crate::{Colour, FamilyDecl, SystemDecl};
 

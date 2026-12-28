@@ -149,7 +149,14 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         if tab == SidebarData::Board && self.library.uses_saved_row(&game.source.path) {
             return;
         }
-        let family = game.family;
+        // Disc rows have a disc classification and no cartridge family.
+        let family = if tab == SidebarData::Saves
+            && top_runtime::content_key::is_saturn_disc(&local.save_key)
+        {
+            Some(Family::Saturn)
+        } else {
+            game.family
+        };
         let pbc = game.pbc;
         let source = game.source.clone();
         let title = source.title();
@@ -253,6 +260,15 @@ pub(super) fn save_files(
     pbc: bool,
     source: Option<&Source>,
 ) -> Option<GameFiles> {
+    if top_runtime::content_key::is_saturn_disc(key) {
+        return Some(crate::launch::family::library_files(
+            folders,
+            config,
+            Family::Saturn,
+            key,
+            source,
+        ));
+    }
     if family == Some(Family::Jaguar) || crate::launch::jag::cd_game_key(key) {
         return crate::launch::jag::library_save_files(folders, config, key);
     }
@@ -408,6 +424,19 @@ fn z80_files(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saturn_disc_slots_use_the_launch_key_without_a_cartridge_family() {
+        let dir = tempfile::tempdir().unwrap();
+        let folders = Folders::legacy(dir.path().to_owned());
+        let config = Config::default();
+        let key = top_runtime::content_key::saturn_disc([0xab; 32]);
+        let files = save_files(&folders, &config, &key, None, false, None).unwrap();
+        assert!(files.slots[0].ends_with(format!("{key}.slot1.state")));
+        assert!(!top_runtime::content_key::is_saturn_disc(
+            "saturn-disc-../invalid"
+        ));
+    }
 
     #[test]
     fn changing_the_console_discards_old_board_reads_and_keeps_other_tabs() {
