@@ -120,6 +120,7 @@ impl NativeSession<Md> {
             | Mapper::EverDriveX
             | Mapper::EverDriveV2
             | Mapper::EverDrivePro
+            | Mapper::CdBackup(_)
             | Mapper::EverDriveCdRam128
             | Mapper::EverDriveCdRam256
             | Mapper::MegaSdSsf2

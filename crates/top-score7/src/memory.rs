@@ -6,16 +6,16 @@ use crate::alu::extend;
 use crate::{Boundary, Bus, Cause, Kind, Reply, Request, Score7, Site};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Line {
-    base: Option<u32>,
-    words: [u32; 4],
+pub(crate) struct Line {
+    pub(crate) base: Option<u32>,
+    pub(crate) words: [u32; 4],
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-struct Set {
-    ways: [Line; 2],
-    locked: bool,
-    victim: usize,
+pub(crate) struct Set {
+    pub(crate) ways: [Line; 2],
+    pub(crate) locked: bool,
+    pub(crate) victim: usize,
 }
 
 impl Set {
@@ -61,7 +61,7 @@ impl Set {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct Cache([Set; 128]);
+pub(crate) struct Cache(pub(crate) [Set; 128]);
 
 impl Default for Cache {
     fn default() -> Self {
@@ -80,16 +80,16 @@ impl Cache {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Posted {
-    request: Request,
-    site: Site,
+pub(crate) struct Posted {
+    pub(crate) request: Request,
+    pub(crate) site: Site,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct WriteBuffer {
-    queue: [Option<Posted>; 4],
-    len: usize,
-    age: u8,
+pub(crate) struct WriteBuffer {
+    pub(crate) queue: [Option<Posted>; 4],
+    pub(crate) len: usize,
+    pub(crate) age: u8,
 }
 
 impl WriteBuffer {
@@ -113,7 +113,7 @@ impl WriteBuffer {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Target {
+pub(crate) enum Target {
     Fetch,
     Load { dst: usize, bits: u32, signed: bool },
     Store,
@@ -124,11 +124,11 @@ enum Target {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) struct Access {
-    request: Request,
-    target: Target,
-    update: Option<(usize, u32)>,
-    alignment: u32,
+pub(crate) struct Access {
+    pub(crate) request: Request,
+    pub(crate) target: Target,
+    pub(crate) update: Option<(usize, u32)>,
+    pub(crate) alignment: u32,
 }
 
 impl Access {
@@ -231,21 +231,21 @@ impl Access {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Fill {
-    access: Access,
-    words: [u32; 4],
-    index: u32,
+pub(crate) struct Fill {
+    pub(crate) access: Access,
+    pub(crate) words: [u32; 4],
+    pub(crate) index: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum AfterDrain {
+pub(crate) enum AfterDrain {
     Continue,
     Toggle,
     Sleep,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Phase {
+pub(crate) enum Phase {
     #[default]
     Start,
     Access(Access),

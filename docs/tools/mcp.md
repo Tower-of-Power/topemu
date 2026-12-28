@@ -225,7 +225,7 @@ session.close      {"session":"ref"}
 | Native ports | `native.inspect` |
 | Breakpoints | `breakpoint.create`, `breakpoint.list`, `breakpoint.delete` |
 | Watchpoints | `watchpoint.create`, `watchpoint.list`, `watchpoint.delete`, and `watch.create`, `watch.list`, `watch.clear`, `watch.delete` |
-| Instruction trace | `trace.enable`, `trace.get` (ordered `pc`, `masterClock`/`cycle`, and structured `registers` when enabled), `trace.clear`, `trace.disable` |
+| Instruction trace | `trace.enable`, `trace.get` (ordered `pc`, `masterClock`/`cycle`, and structured `registers` when enabled), `trace.diff`, `trace.clear`, `trace.disable` |
 | Time window | `trace.start`, `trace.stop`, `trace.list` |
 | Code and data log | `cdl.start`, `cdl.stop`, `cdl.clear`, `cdl.status`, `cdl.get`, `cdl.export` |
 | Disassembly | `disasm.configure`, `disasm.start`, `disasm.stop`, `disasm.analyze`, `disasm.status`, `disasm.export` |
@@ -239,6 +239,57 @@ session.close      {"session":"ref"}
 
 `tools/list` gives the arguments of each. An argument a tool does not declare is
 an error, never ignored.
+
+### Find the first instruction difference
+
+Use `trace.enable` on each session and run each to the desired stop. Pick
+an entry from each `trace.get` response. Pass its exact `seq` and CPU id
+along with the session handle or alias. The optional `epoch_a` and `epoch_b`
+pin each start to the corresponding `trace.get` epoch, useful if a clear,
+load or reconfiguration could have intervened.
+
+```text
+trace.get  {"session":"left","cpu":"m68k","from":0,"limit":8}
+trace.get  {"session":"right","cpu":"m68k","from":0,"limit":8}
+trace.diff {"a":"left","b":"right","cpu_a":"m68k","cpu_b":"m68k","seq_a":12,"seq_b":405,"before":2,"after":3,"registers":["d0","sr"]}
+```
+
+`trace.diff` reads two distinct stopped sessions without stepping either one
+or changing the active session. Sequence numbers cover all processors in
+one ring. Each anchor must belong to the selected CPU. Offset zero pairs
+the anchors, then each side advances by one retained instruction of its
+selected CPU. Every loop iteration and frame-counter change counts. There
+is no automatic alignment or noise filtering.
+
+The default comparison uses PC, captured bank when present and all captured
+instruction bytes (`opcode`). Optional fields work as follows.
+
+- Set `registers` to an array of up to 32 case-insensitive `trace.get` field
+  names, or `["*"]` for all names common to both snapshots. Enable register
+  capture before running. Omitting the array ignores registers.
+- Supply resolved fetch identities in sparse `mapping_a` and `mapping_b`
+  objects keyed by decimal sequence number, for example
+  `"mapping_a":{"12":"rom:0x2000"}`. When either side supplies an identity
+  at a pair, both are required. These are caller-provided strings of 1–256
+  bytes. The tool never resolves old instructions through live memory.
+- Set `ticks:true` to compare elapsed edges since each anchor. This requires
+  the same system, matching known frame-rate ratios and matching entry clock
+  domains that stay consistent with the anchors. Absolute ticks may differ.
+
+`equal_prefix` counts consecutive matching pairs. `first` gives the next
+offset and both entries, with `different_fields` and `missing_fields` at
+the top level. `before` and `after` each default to 3 pairs and accept 0–16.
+`tail` counts excess entries by side. Each side reports its epoch, global
+ring bounds, retained and dropped counts, and selected suffix length when
+available.
+
+| Status | Meaning |
+| --- | --- |
+| `mismatch` | At least one compared field differs at `first`. |
+| `missing_fields` | Evidence runs out at `first`, for example a requested register is absent or ticks are incompatible. The comparison stops there. |
+| `unequal_tail` | All paired instructions match. The exhausted side of `first` is null. |
+| `equal_retained` | Both selected suffixes match. `first` is null. This says nothing about history before the anchors, including evicted entries. |
+| `inconclusive_gap` | `equal_prefix` is null. Check each side's `gap` for a disabled log, stale epoch, unavailable start, wrong CPU or discontinuity. A lost start never slides forward to the oldest survivor. |
 
 ### Neo Geo video snapshots
 
@@ -333,6 +384,15 @@ address is on the processor's bus. With `memory`, it counts
 from the start of that memory. `memory.list` gives the names. The Game Boy
 Advance list also has `BIOS`, `Palette RAM`, `VRAM`, `OAM`, `Cartridge ROM` and
 `Cartridge save`, which are windows onto the ARM7TDMI bus.
+
+On Neo Geo AES and MVS, `memory.list` includes six read-only views. `M1 ROM`
+shows the full cartridge Z80 program before bank selection. `Board SM1 ROM`
+shows the board program independently of the selected sound source.
+`ADPCM-A ROM (V_A)` and `ADPCM-B ROM (V_B)` show the sample buses. When the
+cartridge shares the buses, both names read the same V_A bytes and report the
+same size. `Cart RAM` and `PVC RAM` expose the cartridge's battery and protection
+RAM. Cartridge views follow the active MVS slot. Absent stores have size zero.
+Use byte offsets from zero through `size - 1` for nonempty views.
 
 ### Breakpoints and watchpoints
 

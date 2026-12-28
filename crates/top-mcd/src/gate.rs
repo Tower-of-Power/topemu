@@ -399,6 +399,14 @@
 //! ```
 //!
 //!
+//! The optional Mode 2 board in `top_cart` uses G's ID mirror
+//! through `$5FFFFF` (single-source, G `cd_cart.c:195–245`). Leave
+//! the upper lane undriven. Model the control read as the last written
+//! enable bit and start protected, with zero-filled RAM unless a raw
+//! battery image is supplied. These are compatibility choices pending
+//! U-0223, including the initial latch value. The BIOS owns formatting.
+//! Reset preserves the battery bytes. The enable latch is volatile.
+//!
 //! ### 9. Main's CD view in a 32X CD composition
 //!
 //! In the documented operating arrangement, Main operates the CD gate

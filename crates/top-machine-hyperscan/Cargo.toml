@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-machine-hyperscan"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Mattel HyperScan K4386 machine assembly for TopEmu"
+
+[lints]
+workspace = true
+
+[dependencies]
+sha2 = { version = "0.10", default-features = false }
+top-audio = { path = "../top-audio" }
+top-bus = { path = "../top-bus" }
+top-core = { path = "../top-core", default-features = false }
+top-disc = { path = "../top-disc" }
+top-hyperscan = { path = "../top-hyperscan" }
+top-score7 = { path = "../top-score7" }
+top-spg290 = { path = "../top-spg290" }
+top-state = { path = "../top-state" }
+top-time = { path = "../top-time" }
+
+[package.metadata.top-arch]
+layer = "machine"
+deps = ["top-audio", "top-core", "top-disc", "top-hyperscan", "top-score7", "top-spg290"]

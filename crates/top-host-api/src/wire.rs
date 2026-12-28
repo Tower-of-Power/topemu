@@ -677,6 +677,7 @@ tagged!(DomainId {
     26 Pippin;
     27 Marty;
     28 Arcade;
+    29 HyperScan;
 });
 
 records! {

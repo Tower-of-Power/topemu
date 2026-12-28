@@ -32,7 +32,7 @@ pub const fn check_cartridge_conflict(board: top_cart::Board) -> Result<(), CdCa
     use top_cart::{Mapper, Save};
     match board.mapper {
         Mapper::Flatmap64 => return Err(CdCartridgeConflict::Flatmap64),
-        Mapper::EverDriveCdRam128 | Mapper::EverDriveCdRam256 => {
+        Mapper::CdBackup(_) | Mapper::EverDriveCdRam128 | Mapper::EverDriveCdRam256 => {
             return Err(CdCartridgeConflict::CdBackupCart);
         }
         Mapper::RealtecPins | Mapper::RealtecSpan => {

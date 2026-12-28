@@ -17,6 +17,7 @@ mod call_paths;
 pub(crate) mod cdl;
 pub(crate) mod cpu_profile;
 mod dma_fifo;
+pub(crate) mod evidence;
 pub(crate) mod gb;
 pub(crate) mod gb_apu;
 pub(crate) mod gb_cdl;

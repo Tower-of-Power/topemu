@@ -210,8 +210,8 @@ use top_state::{MemBlock, MemClass, MemId, StateError, Stateful, pod_struct};
 use top_time::Time;
 
 pub use board::{
-    Board, HeaderRule, Lane, Mapper, ParallelKind, ParallelSave, ProfileReason, Provenance, Save,
-    SaveGate, Selection, SelectionError,
+    Board, CdBackupSize, HeaderRule, Lane, Mapper, ParallelKind, ParallelSave, ProfileReason,
+    Provenance, Save, SaveGate, Selection, SelectionError,
 };
 pub use eeprom::{Eeprom, Eeprom24c, Part, Serial as Eeprom24cState, Wiring};
 pub use flash::{Flash, FlashBank, SectorRegion};
@@ -593,6 +593,7 @@ const fn backup_len(mapper: Mapper) -> usize {
         Mapper::EverDrivePro => 0x80000,
         Mapper::MegaSdSsf2 => 0x4000,
         Mapper::EverDriveCdRam128 => 0x2_0000,
+        Mapper::CdBackup(size) => size.bytes(),
         _ => 0,
     }
 }
@@ -792,15 +793,26 @@ impl Cartridge {
         }
     }
 
-    fn read_cd_ram(&self, addr: u32, id: u16) -> (u16, u16) {
-        match addr {
-            0x40_0000..=0x4f_ffff => (id, 0xffff),
-            0x60_0000..=0x6f_ffff => self.backup.as_ref().map_or((0, 0), |ram| {
+    // Gate array §8 (crates/top-mcd/src/gate.rs). The retail board
+    // drives D7..0 only. Its data and write latch share the flash
+    // boards' storage mechanics, but its ID, /DTACK and readback differ.
+    fn read_cd_ram(&self, addr: u32) -> Option<(u16, u16)> {
+        let retail = matches!(self.config.board.mapper, Mapper::CdBackup(_));
+        let id = match self.config.board.mapper {
+            Mapper::CdBackup(size) => u16::from(size.id()),
+            _ => self.cd_ram_id()?,
+        };
+        let data = match addr {
+            0x40_0000..=0x5f_ffff if retail || addr < 0x50_0000 => id,
+            0x60_0000..=0x6f_ffff => {
+                let ram = self.backup.as_ref()?;
                 let index = ((addr - 0x60_0000) as usize / 2) % ram.len();
-                (u16::from(ram.get(index).unwrap_or(0)), 0xffff)
-            }),
-            _ => (0, 0),
-        }
+                u16::from(ram.get(index)?)
+            }
+            0x70_0000..=0x7f_ffff if retail => u16::from(self.scalars.mapper.control),
+            _ => return Some((0, 0)),
+        };
+        Some((data, if retail { 0x00ff } else { 0xffff }))
     }
 
     fn write_cd_ram(&mut self, beat: Beat) {
@@ -1312,6 +1324,11 @@ impl Cartridge {
         if let Some(unit) = self.selected_unit(beat.addr) {
             return !self.selector_write(beat, req) && unit.selects_save(req);
         }
+        if matches!(self.config.board.mapper, Mapper::CdBackup(_)) {
+            return beat.low()
+                && (0x60_0000..=0x6f_ffff).contains(&beat.addr)
+                && (!req.kind.is_write() || self.scalars.mapper.control & 1 != 0);
+        }
         if beat.time_port() {
             return req.kind.is_write()
                 && matches!(self.config.board.mapper, Mapper::PierSolar { .. })
@@ -1426,8 +1443,8 @@ impl Cartridge {
             .and_then(|_| self.scalars.megasd.read(beat.addr))
         {
             word
-        } else if let Some(id) = self.cd_ram_id() {
-            self.read_cd_ram(beat.addr, id)
+        } else if let Some(word) = self.read_cd_ram(beat.addr) {
+            word
         } else if beat.time_port() {
             self.read_time(beat, effect.edge)
         } else if let Some(addr) = self.logical_address(beat.addr) {
@@ -1715,7 +1732,9 @@ impl Cartridge {
                     .transport
                     .read_effect(beat, self.config.board, mem);
             }
-        } else if self.cd_ram_id().is_some() {
+        } else if matches!(self.config.board.mapper, Mapper::CdBackup(_))
+            || self.cd_ram_id().is_some()
+        {
             self.write_cd_ram(beat);
         } else if beat.time_port() {
             self.write_time(beat);
@@ -2078,7 +2097,7 @@ fn save_memory(board: Board, id: MemId) -> Option<MemBlock> {
 
 fn valid_board(board: Board) -> bool {
     let valid_mapper = match board.mapper {
-        Mapper::Flatmap64 | Mapper::MegaNet | Mapper::LockOnUnit { .. } => {
+        Mapper::CdBackup(_) | Mapper::Flatmap64 | Mapper::MegaNet | Mapper::LockOnUnit { .. } => {
             board.save == Save::None && !board.jcart && !board.md_plus
         }
         Mapper::LockOn { top_mask, .. } => top_mask <= 0x3f_ffff,

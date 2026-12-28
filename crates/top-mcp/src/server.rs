@@ -318,7 +318,7 @@ impl Server {
                 .get(handle)
                 .is_some_and(|s| matches!(s.machine, Backend::Mame(_)))
         };
-        if tool.starts_with("compare.") {
+        if tool.starts_with("compare.") || tool == "trace.diff" {
             return ["a", "b"].iter().any(|key| {
                 args.text(key)
                     .and_then(|spec| self.resolve_session(spec).ok())
