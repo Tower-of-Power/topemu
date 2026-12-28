@@ -1,14 +1,81 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Read-only sprite-list inspection for the debugger (T-NEO-DBG7).
+//! Read-only sprite-list and native pixel inspection.
 //!
 //! The renderer admits the first 96 vertically eligible sprites of a line and loses
 //! the rest (§2.4, \[10] Hardware pp. 4 and 18, official for the count and the overflow
-//! order). A debugger needs the count before the cut, so this view repeats only the
-//! eligibility test of the renderer, without drawing and without the cut at 96. It
-//! reads the VRAM words the renderer reads, changes nothing, and is never part of
-//! state, a digest or a savestate.
+//! order). Counts use the whole list. A hit test shares the renderer's cutoff,
+//! taps, L0 mapping, tile substitution and board fetches (§§2–4, 9.2–9.5).
+//! It reconstructs a pixel with the current latches, ignoring historical line
+//! buffers and writes between preparation and output.
 
-use super::{HEIGHT, Lspc};
+extern crate alloc;
+
+use super::{BANK, Fetch, FixSample, HEIGHT, INDEX_MASK, Lspc, Pixel, SpriteSample, WIDTH};
+use alloc::vec::Vec;
+
+/// A strip covering the requested X after clipping and admission.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SpriteHit {
+    pub index: usize,
+    pub scb1: [u16; 2],
+    /// Local SCB2, SCB3 and SCB4, including ignored bits.
+    pub controls: [u16; 3],
+    /// For sticky strips, the head index and its SCB2–4.
+    pub chain: Option<(usize, [u16; 3])>,
+    pub x: usize,
+    pub y: usize,
+    pub width: usize,
+    pub height: usize,
+    pub zoom: usize,
+    pub lookup: usize,
+    pub value: u8,
+    pub mirrored: bool,
+    pub slot: usize,
+    pub programmed: u32,
+    pub fetched: u32,
+    pub row: usize,
+    pub column: usize,
+    pub sample: Option<SpriteSample>,
+    pub pixel: Pixel,
+}
+
+/// The FIX cell and every bank marker read, in board traversal order.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FixHit {
+    pub cell: u16,
+    pub bank: u8,
+    pub markers: Vec<(usize, u16)>,
+    pub sample: Option<FixSample>,
+    pub pixel: Pixel,
+}
+
+/// Snapshot candidates in paint order. Disabled layers are absent. The
+/// output enable gates publication only and does not erase the layer data.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HitTest {
+    pub logical_y: usize,
+    pub backdrop: Pixel,
+    pub sprites: Vec<SpriteHit>,
+    pub fix: Option<FixHit>,
+}
+
+impl HitTest {
+    /// Index in backdrop, ascending sprite candidates, FIX order.
+    #[must_use]
+    pub fn winner(&self) -> usize {
+        if self
+            .fix
+            .as_ref()
+            .is_some_and(|fix| fix.pixel.index & 15 != 0)
+        {
+            return self.sprites.len() + 1;
+        }
+        self.sprites
+            .iter()
+            .rposition(|s| s.pixel.index & 15 != 0)
+            .map_or(0, |i| i + 1)
+    }
+}
 
 impl Lspc {
     /// Fixed-size view for the NTSC Neo Geo CD debugger.
@@ -33,22 +100,87 @@ impl Lspc {
         counts.fill(0);
         let first_y = self.grid.first_visible_line() - self.grid.logical_y_offset();
         let lines = counts.len().min(self.grid.active_height());
-        let (mut y, mut height) = (0_usize, 0_usize);
-        for sprite in 1..=381 {
-            let control = self.vram_word(0x8200 + sprite);
-            if control & 0x40 == 0 {
-                y = (512 - usize::from(control >> 7)) & 511;
-                height = usize::from(control & 63);
-            }
-            if height == 0 {
-                continue;
-            }
+        for strip in self.strips().filter(|s| s.height != 0) {
             for (line, count) in counts.iter_mut().take(lines).enumerate() {
-                let relative = (512 + first_y + line - y) & 511;
-                if relative < 16 * height {
+                if strip.relative(first_y + line).is_some() {
                     *count = count.saturating_add(1);
                 }
             }
         }
+    }
+
+    /// Reconstruct one native aperture pixel without consuming a line buffer or
+    /// strobing a port. Returns no result outside this board's visible grid.
+    #[must_use]
+    pub fn hit_test<F: Fetch + ?Sized>(&self, fetch: &F, x: usize, y: usize) -> Option<HitTest> {
+        if x >= WIDTH || y >= self.grid.active_height() {
+            return None;
+        }
+        let logical_y = y + self.grid.first_visible_line() - self.grid.logical_y_offset();
+        let pixel = |index| Pixel {
+            index,
+            bank: self.state.bank,
+            shadow: self.state.shadow,
+            word: self.color_word(index | if self.state.bank { BANK } else { 0 }),
+        };
+        let controls = |i: usize| [0x8000, 0x8200, 0x8400].map(|base| self.vram_word(base + i));
+        let mut sprites = Vec::new();
+        if !self.state.sprite_disabled {
+            for (strip, relative) in self.admitted(logical_y) {
+                let Some((_, tap)) = strip.columns().find(|&(out, _)| out == x) else {
+                    continue;
+                };
+                let tile = self.sprite_row(fetch, strip, relative);
+                let column = tile.column(tap);
+                let sample = fetch.sprite_sample(tile.fetched, tile.row, column);
+                sprites.push(SpriteHit {
+                    index: strip.index,
+                    scb1: tile.scb1,
+                    controls: controls(strip.index),
+                    chain: (strip.index != strip.head).then(|| (strip.head, controls(strip.head))),
+                    x: strip.x,
+                    y: strip.y,
+                    width: strip.width,
+                    height: strip.height,
+                    zoom: strip.zoom,
+                    lookup: tile.lookup,
+                    value: tile.value,
+                    mirrored: tile.mirrored,
+                    slot: tile.slot,
+                    programmed: tile.programmed,
+                    fetched: tile.fetched,
+                    row: tile.row,
+                    column,
+                    sample,
+                    pixel: pixel(tile.palette() | sample.map_or(0, |s| s.pen)),
+                });
+            }
+        }
+        let fix = (!self.state.fix_disabled).then(|| {
+            let mut markers = Vec::new();
+            let bank = fetch.select_bank(
+                |address| {
+                    let word = self.vram_word(address);
+                    markers.push((address, word));
+                    word
+                },
+                x / 8,
+                logical_y / 8,
+            );
+            let (cell, sample, index) = self.fix_pixel(fetch, bank, x, logical_y);
+            FixHit {
+                cell,
+                bank,
+                markers,
+                sample,
+                pixel: pixel(index),
+            }
+        });
+        Some(HitTest {
+            logical_y,
+            backdrop: pixel(INDEX_MASK),
+            sprites,
+            fix,
+        })
     }
 }

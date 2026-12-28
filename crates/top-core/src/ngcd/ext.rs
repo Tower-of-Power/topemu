@@ -317,6 +317,9 @@ pub trait NgcdDebugExt: Sized {
     #[must_use]
     fn ngcd_lspc_controls(&self) -> LspcControls;
 
+    /// Reconstruct one native pixel with the board's active video storage at this cut.
+    fn ngcd_lspc_hit_test(&self, x: usize, y: usize) -> Option<super::LspcHitTest>;
+
     /// One sprite tile through the CD fetch adapter: `[row][column]` of 4-bit pens.
     /// `None` when the tile is outside the 4 MiB sprite RAM.
     #[must_use]

@@ -46,12 +46,12 @@ use top_core::{
 };
 use top_host_api::{
     AddressSpace, CallHistory, CdlConfig, CdlFlags, CdlSummary, DebugCpu, DebugError, FreezeEntry,
-    LastWriter, ListingLine, Location, LspcView, MdProfilerView, MemorySearchPage,
-    MemorySearchRefinement, MemorySearchRequest, MemorySearchRevision, MemorySearchSummary,
-    MutationChange, MutationOrigin, NeoBeamGrid, NeoBusProfile, NeoBusView, NeoEventsProfile,
-    NeoEventsView, NeoFaultsView, NgcdDecoderView, NgcdProbeExt, NgcdState, Probe, Register,
-    RegisterPoke, Rule, RuleId, SourceId, SourceView, StepUnit, Time, TraceConfig, TraceCpuMask,
-    TraceLogView, TranscriptView, Ym2610Debug, Ym2610MixControl, Ym2610VgmCapture,
+    LastWriter, ListingLine, Location, LspcHitTest, LspcProbeExt, LspcView, MdProfilerView,
+    MemorySearchPage, MemorySearchRefinement, MemorySearchRequest, MemorySearchRevision,
+    MemorySearchSummary, MutationChange, MutationOrigin, NeoBeamGrid, NeoBusProfile, NeoBusView,
+    NeoEventsProfile, NeoEventsView, NeoFaultsView, NgcdDecoderView, NgcdProbeExt, NgcdState,
+    Probe, Register, RegisterPoke, Rule, RuleId, SourceId, SourceView, StepUnit, Time, TraceConfig,
+    TraceCpuMask, TraceLogView, TranscriptView, Ym2610Debug, Ym2610MixControl, Ym2610VgmCapture,
 };
 
 use super::NgcdSession;
@@ -385,6 +385,13 @@ impl NgcdSession {
     }
 }
 
+impl LspcProbeExt for NgcdSession {
+    fn lspc_hit_test(&self, x: usize, y: usize) -> Option<LspcHitTest> {
+        self.admit_debug().ok()?;
+        crate::debug::lspc::ngcd_hit(&self.system, x, y)
+    }
+}
+
 impl NgcdProbeExt for NgcdSession {
     fn ngcd_state(&self) -> Result<NgcdState, DebugError> {
         self.admit_debug()?;
@@ -428,10 +435,22 @@ impl Probe for NgcdSession {
         self.admit_debug().ok()?;
         Some(self)
     }
+
     fn ngcd_ext_mut(&mut self) -> Option<&mut dyn NgcdProbeExt> {
         self.admit_debug().ok()?;
         Some(self)
     }
+
+    fn lspc_ext(&self) -> Option<&dyn LspcProbeExt> {
+        self.admit_debug().ok()?;
+        Some(self)
+    }
+
+    fn lspc_ext_mut(&mut self) -> Option<&mut dyn LspcProbeExt> {
+        self.admit_debug().ok()?;
+        Some(self)
+    }
+
     fn cpus(&self) -> &[DebugCpu] {
         &CPUS
     }

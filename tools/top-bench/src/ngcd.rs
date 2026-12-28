@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Synthetic Neo Geo CD rewind workload for ADR-0071 §5.5.
+//! Neo Geo CD rewind workload for ADR-0071 §5.5.
 //!
 //! Run `cargo run --release -p top-bench -- ngcd-rewind --warmup 120 --fields 1200`.
 //! Only the session capture is timed. Run the normal worker job synchronously
 //! afterwards so scheduling cannot change the packed records or their joins.
-//! This fixture has no disc and cannot fill the in-play row.
+//! The default synthetic control cannot fill the in-play row. See the session
+//! module header for disc admission, input and gameplay checks.
+
+mod disc;
+pub(super) use disc::Media;
 
 use super::{Options, Sink};
 use serde::Serialize;
-use sha2::{Digest, Sha256};
+use serde_json::{Value, json};
 use std::{
     env, fs,
     num::NonZeroU64,
@@ -27,7 +31,7 @@ use top_session::{NgcdSession, RewindSample};
 pub(super) const FIELDS: u32 = 1_200;
 const BUDGET: usize = PlaybackConfig::REWIND_BYTES;
 
-fn fixture() -> Result<(NgcdSession, String), String> {
+fn fixture() -> Result<(NgcdSession, Value), String> {
     let mut system = vec![0; SYSTEM_ROM_LEN];
     system[..8].copy_from_slice(&[0, 0x10, 0xd0, 0, 0, 0xc0, 1, 0]);
     // The 68000 increments a counter on one page and rewrites a constant
@@ -47,9 +51,9 @@ fn fixture() -> Result<(NgcdSession, String), String> {
     for (bytes, word) in system[0x100..].chunks_exact_mut(2).zip(code) {
         bytes.copy_from_slice(&word.to_be_bytes());
     }
-    let hash = format!("{:x}", Sha256::digest(&system));
     let firmware = Firmware::from_normalized(system.into(), vec![0; ZOOM_ROM_LEN].into())
         .map_err(|error| format!("NGCD fixture: {error:?}"))?;
+    let hash = disc::hex(&firmware.identity().system_sha256);
     let profile = Profile {
         board: Board::EarlyTop,
         region: Region::Japan,
@@ -60,17 +64,19 @@ fn fixture() -> Result<(NgcdSession, String), String> {
     if !session.configure_rewind(BUDGET, usize::MAX) {
         return Err("NGCD rewind unavailable".into());
     }
-    Ok((session, hash))
+    Ok((session, json!({"synthetic": true, "system_sha256": hash})))
 }
 
-fn field(session: &mut NgcdSession, index: u32) -> Result<Duration, String> {
-    let buttons = if index % 16 < 2 { 1 << 8 } else { 0 };
+fn pad(session: &mut NgcdSession, buttons: u16) -> Result<(), String> {
     session
         .push_event(HostEvent {
             at: Some(session.cut()),
             kind: HostEventKind::Pad { port: 0, buttons },
         })
-        .map_err(|error| format!("NGCD input: {error:?}"))?;
+        .map_err(|error| format!("NGCD input: {error:?}"))
+}
+
+fn advance(session: &mut NgcdSession) -> RunOutcome {
     let control = RunControl {
         video: true,
         audio: true,
@@ -82,9 +88,18 @@ fn field(session: &mut NgcdSession, index: u32) -> Result<Duration, String> {
         audio: &mut Sink,
         effects: &mut Sink,
     };
-    if session.run_frame(control, &mut out) != RunOutcome::FrameDone {
+    session.run_frame(control, &mut out)
+}
+
+fn field(session: &mut NgcdSession, index: u32, buttons: u16) -> Result<Duration, String> {
+    pad(session, buttons)?;
+    if advance(session) != RunOutcome::FrameDone {
         return Err(format!("NGCD stopped in field {index}"));
     }
+    capture(session, index)
+}
+
+fn capture(session: &mut NgcdSession, index: u32) -> Result<Duration, String> {
     let start = Instant::now();
     let capture = session.capture_rewind();
     let elapsed = start.elapsed();
@@ -128,21 +143,39 @@ fn capacity(fields: u32, mirror: usize, steps: usize) -> f64 {
     f64::from(u32::try_from(fits).unwrap()) * seconds_per_field()
 }
 
-fn measure(warmup: u32, fields: u32, cpu: Option<usize>) -> Result<serde_json::Value, String> {
+fn synthetic_buttons(index: u32) -> u16 {
+    if index % 16 < 2 { 1 << 8 } else { 0 }
+}
+
+fn measure(media: &Media, warmup: u32, fields: u32, cpu: Option<usize>) -> Result<Value, String> {
     let end = warmup.checked_add(fields).ok_or("too many fields")?;
-    let (mut session, hash) = fixture()?;
-    // The first capture establishes the mirror and has no undo record.
-    for index in 0..warmup {
-        field(&mut session, index)?;
-    }
+    let (mut session, identity) = if media.synthetic() {
+        let (mut session, report) = fixture()?;
+        for index in 0..warmup {
+            field(&mut session, index, synthetic_buttons(index))?;
+        }
+        (session, report)
+    } else {
+        media.boot(warmup)?
+    };
     let mut samples = Vec::new();
     let mut times = Vec::new();
+    let mut evidence = disc::Evidence::default();
     for index in warmup..end {
-        times.push(field(&mut session, index)?);
+        let buttons = if media.synthetic() {
+            synthetic_buttons(index)
+        } else {
+            disc::buttons(index - warmup)
+        };
+        times.push(field(&mut session, index, buttons)?);
         samples.push(session.rewind_sample().ok_or("missing NGCD undo step")?);
+        if !media.synthetic() {
+            evidence.observe(&session)?;
+        }
     }
     let (cuts, held, limited) = session.rewind_storage();
-    if limited || cuts != usize::try_from(end).unwrap() {
+    let expected = if media.synthetic() { end } else { fields + 1 };
+    if limited || cuts != usize::try_from(expected).unwrap() {
         return Err("NGCD sample exceeded the history budget".into());
     }
     let distribution =
@@ -155,12 +188,10 @@ fn measure(warmup: u32, fields: u32, cpu: Option<usize>) -> Result<serde_json::V
     let state = session
         .state_hash()
         .map_err(|e| format!("NGCD state: {e:?}"))?;
-    Ok(serde_json::json!({
+    let mut report = json!({
         "workload": "ngcd-rewind",
-        "synthetic": true,
         "target": format!("{}-{}", env::consts::ARCH, env::consts::OS),
         "cpu": cpu,
-        "system_sha256": hash,
         "state": format!("{state:016x}"),
         "warmup": warmup,
         "fields": fields,
@@ -169,19 +200,31 @@ fn measure(warmup: u32, fields: u32, cpu: Option<usize>) -> Result<serde_json::V
         "packed_record_bytes": distribution(|s| s.record_bytes),
         "capture_ns": {"p50": elapsed.p50.as_nanos(), "p99": elapsed.p99.as_nanos()},
         "capture_p99_field_percent": percent,
-        "history_bytes_including_warmup": held,
         "mirror_bytes": mirror,
         "measured_step_bytes": steps,
         "estimated_seconds_512_mib": seconds,
-        "synthetic_within_limits": percent <= 5.0 && seconds >= 5.0,
-    }))
+    });
+    if let Value::Object(identity) = identity {
+        report.as_object_mut().unwrap().extend(identity);
+    }
+    let within_limits = percent <= 5.0 && seconds >= 5.0;
+    if media.synthetic() {
+        report["history_bytes_including_warmup"] = json!(held);
+        report["synthetic_within_limits"] = json!(within_limits);
+    } else {
+        report["history_bytes"] = json!(held);
+        report["retained_seconds"] = json!(f64::from(fields) * seconds_per_field());
+        report["play_evidence"] = evidence.verify(&mut session, warmup)?;
+        report["within_limits"] = json!(within_limits);
+    }
+    Ok(report)
 }
 
-pub(super) fn run(opts: &Options, cpu: Option<usize>) -> Result<(), String> {
+pub(super) fn run(opts: &Options, media: &Media, cpu: Option<usize>) -> Result<(), String> {
     if opts.fields < FIELDS {
         return Err(format!("ngcd-rewind requires at least {FIELDS} fields"));
     }
-    let report = measure(opts.warmup, opts.fields, cpu)?;
+    let report = measure(media, opts.warmup, opts.fields, cpu)?;
     let json = serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?;
     println!("{json}");
     if let Some(path) = &opts.json {
@@ -206,7 +249,7 @@ mod tests {
 
     #[test]
     fn ngcd_rewind_excludes_warmup_and_measures_both_write_patterns() {
-        let report = measure(1, 5, None).unwrap();
+        let report = measure(&Media::default(), 1, 5, None).unwrap();
         assert_eq!(report["synthetic"], true);
         assert_eq!(report["fields"], 5);
         let count = |key: &str, rank: &str| report[key][rank].as_u64().unwrap();
@@ -224,13 +267,13 @@ mod tests {
     #[test]
     fn ngcd_rewind_replays_packed_steps_and_state() {
         let (mut session, _) = fixture().unwrap();
-        field(&mut session, 0).unwrap();
+        field(&mut session, 0, synthetic_buttons(0)).unwrap();
         assert!(session.rewind_sample().is_none());
         let initial = session.state_hash().unwrap();
         let replay = |session: &mut NgcdSession| {
             let mut steps = Vec::new();
             for index in 1..=4 {
-                field(session, index).unwrap();
+                field(session, index, synthetic_buttons(index)).unwrap();
                 steps.push(session.rewind_sample().unwrap());
             }
             (steps, session.state_hash().unwrap())

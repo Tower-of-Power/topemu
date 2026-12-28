@@ -663,6 +663,12 @@ impl NeoGeoDebugExt for System<NeoGeo> {
         self.machine().memory.video.controls(self.cut().edge)
     }
 
+    fn neogeo_lspc_hit_test(&self, x: usize, y: usize) -> Option<super::LspcHitTest> {
+        let sys = self.machine();
+        let fetch = memory::fetch(&sys.config, &sys.controls);
+        sys.memory.video.hit_test(&fetch, x, y)
+    }
+
     fn neogeo_debug_banks_protection(&self) -> NeoGeoBanksProtectionView {
         let sys = self.machine();
         let active = sys.controls.active_slot();
