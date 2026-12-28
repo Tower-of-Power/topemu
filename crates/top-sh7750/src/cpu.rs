@@ -152,6 +152,7 @@ pod_struct!(Cpu {
 
 /// How an instruction ended before it completed.
 #[derive(Clone, Copy)]
+#[cfg_attr(test, derive(Debug, Eq, PartialEq))]
 enum Stop {
     Raise(Exception, Option<u32>),
     Unimplemented(Op),
@@ -177,6 +178,7 @@ enum StepError {
 }
 
 /// How an instruction that completed goes on.
+#[cfg_attr(test, derive(Debug, Eq, PartialEq))]
 enum Next {
     /// At the following instruction.
     Follow,
@@ -649,3 +651,6 @@ impl Default for Cpu {
         Self::power_on()
     }
 }
+
+#[cfg(test)]
+mod dispatch_tests;

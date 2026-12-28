@@ -90,6 +90,25 @@ state layout or behaviour epoch changed.
 5. The existing instruction flags select memory and branch handlers
    directly after legality, privilege, FPU and timing checks.
 
+### Dispatch by itself
+
+With only dispatch applied to `44ae16575`, boot fields 1–60 went from
+3,873.43 to 3,657.74 million instructions per field (5.57% fewer). This
+comparison used the same no-disc power-on, serial Play and release profile
+with a simpler output sink and `perf_event_open` without the sampler. Both
+builds matched the video and PCM hashes above and ended at kernel state
+hash `12646881147007260598`. In the cumulative run the same change saved
+about 216 million instructions on a smaller base of 2,242 million (9.6%).
+
+The dispatch comparison can also run without media. It covers every word
+alone and in a delay slot, with both values of SR.MD, SR.FD, FPSCR.PR and
+FPSCR.SZ. It checks the next action or fault, CPU state including issue
+clocks, and the sequence of operand accesses against the previous dispatch.
+
+```sh
+top-cargo test --release -p top-sh7750 --lib dispatch_tests -- --ignored
+```
+
 ## Baseline samples
 
 Percent of samples by containing symbol, rounded. The SH-4 column counts
