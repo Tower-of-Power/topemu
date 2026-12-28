@@ -450,6 +450,8 @@ struct Watched {
     ram: Ram,
     level: u8,
     log: alloc::vec::Vec<Option<u32>>,
+    accepted: alloc::vec::Vec<u64>,
+    handlers: alloc::vec::Vec<(u32, u64)>,
 }
 
 impl PlayPort for Watched {
@@ -459,6 +461,12 @@ impl PlayPort for Watched {
     }
     fn retired(&mut self, _: u64) {
         self.log.push(None);
+    }
+    fn accepted(&mut self, at: u64) {
+        self.accepted.push(at);
+    }
+    fn handler_entry(&mut self, pc: u32, at: u64) {
+        self.handlers.push((pc, at));
     }
     fn interrupt(&mut self, _: u64) -> u8 {
         self.level
@@ -490,6 +498,8 @@ fn watched(words: &[u16]) -> (Sh7604, PlayState, Watched) {
         ram: Ram::words(0, words),
         level: 0,
         log: alloc::vec::Vec::new(),
+        accepted: alloc::vec::Vec::new(),
+        handlers: alloc::vec::Vec::new(),
     };
     (cpu, p, bus)
 }
@@ -499,6 +509,8 @@ fn watched(words: &[u16]) -> (Sh7604, PlayState, Watched) {
 #[test]
 fn an_observed_trap_ends_at_the_handler_boundary() {
     let (mut cpu, mut p, mut bus) = watched(&[0xc320, 0x0009]); // TRAPA #32
+    cpu.s.regs.sr = 0xf0;
+    bus.level = 8; // A masked pin must not turn a trap into an interrupt.
     bus.ram.0[0x100..0x104].copy_from_slice(&[0x70, 0x01, 0x70, 0x01]); // ADD #1,R0
     bus.ram.0[0x1080..0x1084].copy_from_slice(&0x0600_0100_u32.to_be_bytes());
     let mut line = FetchLine::default();
@@ -506,10 +518,60 @@ fn an_observed_trap_ends_at_the_handler_boundary() {
     while bus.log.len() < 4 && at < 400 * TICK {
         at = cpu.play_turn(&mut p, &mut bus, &mut line, at, at + TICK, true);
     }
+    assert!(bus.accepted.is_empty() && bus.handlers.is_empty());
     assert_eq!(
         bus.log[..4],
         [Some(0x0600_0000), None, Some(0x0600_0100), None]
     );
+}
+
+#[test]
+fn observed_irq_survives_a_cut_in_the_vector_fill() {
+    let (mut cpu, mut p, mut bus) = watched(&[0x0009]);
+    cpu.s.regs.vbr = 0x0600_1000; // Cache miss on vector 68.
+    bus.ram.0[0x1110..0x1114].copy_from_slice(&0x0600_0100_u32.to_be_bytes());
+    bus.level = 8;
+    let mut line = FetchLine::default();
+    let mut at = cpu.play_turn(&mut p, &mut bus, &mut line, 0, 1, true);
+    assert_eq!(bus.accepted, [0]);
+    assert!(bus.handlers.is_empty());
+    bus.level = 0;
+    let end = 12 * TICK + 1;
+    while at < end {
+        at = cpu.play_turn(&mut p, &mut bus, &mut line, at, end, true);
+    }
+    assert_eq!(bus.accepted, [0]);
+    assert_eq!(bus.handlers, [(0x0600_0100, end - 1)]);
+    assert!(bus.log.is_empty());
+    assert_eq!(cpu.s.regs.pc, 0x0600_0100);
+}
+
+#[test]
+fn observed_timer_interrupt_follows_the_retiring_instruction() {
+    let (mut cpu, mut p, mut bus) = watched(&[0x0009]);
+    cpu.s.cache.play_configure(0);
+    for (reg, value) in [
+        (0xffff_fe60, 0x0300),
+        (0xffff_fe66, 61),
+        (0xffff_fe10, 8),
+        (0xffff_fe14, 0),
+        (0xffff_fe15, 1),
+    ] {
+        cpu.s.peripherals.play_access(reg, true, value);
+    }
+    cpu.s.peripherals.play_step(8);
+    bus.ram.0[0x10f4..0x10f8].copy_from_slice(&0x0600_0100_u32.to_be_bytes());
+    cpu.play_turn(
+        &mut p,
+        &mut bus,
+        &mut FetchLine::default(),
+        0,
+        TICK + 1,
+        true,
+    );
+    assert_eq!(bus.log, [Some(0x0600_0000), None]);
+    assert_eq!(bus.accepted, [TICK]);
+    assert_eq!(bus.handlers, [(0x0600_0100, TICK)]);
 }
 
 // ADR-0013: a pass that stays asleep is not an instruction boundary, so a
@@ -517,6 +579,7 @@ fn an_observed_trap_ends_at_the_handler_boundary() {
 #[test]
 fn an_observed_sleep_has_no_boundary_until_it_wakes() {
     let (mut cpu, mut p, mut bus) = watched(&[0x001b, 0x0009]); // SLEEP
+    cpu.s.regs.sr = 0xf0; // Wake without accepting a vector.
     let mut line = FetchLine::default();
     let mut at = 0;
     while at < 40 * TICK {
@@ -529,6 +592,7 @@ fn an_observed_sleep_has_no_boundary_until_it_wakes() {
         at = cpu.play_turn(&mut p, &mut bus, &mut line, at, at + TICK, true);
     }
     assert!(bus.log.contains(&None));
+    assert!(bus.accepted.is_empty() && bus.handlers.is_empty());
 }
 
 /// One loop in one cache line. Its first word touches the cache, its second

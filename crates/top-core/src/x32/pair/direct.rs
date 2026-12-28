@@ -52,6 +52,29 @@ impl<H: Host, P: Probes, M: Hooks> PlayPort for Port<'_, '_, H, P, M> {
             });
         }
     }
+    fn accepted(&mut self, at: u64) {
+        if P::ENABLED {
+            self.probes.probe(&top_bus::ProbeEvent::Accept {
+                master: master(self.chip),
+                kind: top_bus::InputKind::Interrupt,
+                at,
+            });
+        }
+    }
+    fn handler_entry(&mut self, pc: u32, at: u64) {
+        if P::ENABLED {
+            // As for retirement, retain the vector commit on exclusive replay.
+            // The handler fetch still owes its one-clock issue charge.
+            self.probes.probe_committed(
+                &top_bus::ProbeEvent::HandlerEntry {
+                    master: master(self.chip),
+                    pc,
+                    at: at.saturating_add(1),
+                },
+                at,
+            );
+        }
+    }
     fn accessed(&mut self, op: Operand, data: u32, at: u64) {
         if P::ENABLED && P::DATA {
             self.probes.probe(&top_bus::ProbeEvent::After {

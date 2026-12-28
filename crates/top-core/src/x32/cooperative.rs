@@ -109,12 +109,18 @@ pub(crate) trait Probes {
     /// Whether the observer wants the data accesses of the turn interpreter.
     const DATA: bool = false;
     fn probe(&mut self, event: &top_bus::ProbeEvent);
+    fn probe_committed(&mut self, event: &top_bus::ProbeEvent, _commit: u64) {
+        self.probe(event);
+    }
 }
 impl<X: Exec> Probes for Execution<'_, X> {
     const ENABLED: bool = X::OBSERVED;
     const DATA: bool = X::OBSERVED && <X::Obs as top_bus::Observer>::SH2_DATA;
     fn probe(&mut self, event: &top_bus::ProbeEvent) {
         Execution::probe(self, event);
+    }
+    fn probe_committed(&mut self, event: &top_bus::ProbeEvent, commit: u64) {
+        Execution::probe_committed(self, event, Some(commit));
     }
 }
 impl Probes for () {
