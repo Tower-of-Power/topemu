@@ -3,7 +3,8 @@
 //!
 //! 1. The pool holds the canonical body directly. Its big-endian header is
 //!    sector size (u32), count (u64). Each record is an index (u64) followed
-//!    by one sector XORed with the base. Indices strictly increase.
+//!    by the bitwise XOR of the new and original sectors. Indices strictly
+//!    increase.
 //! 2. Restoring a sector to its original bytes frees its slot. Unused space
 //!    is zero, so neither the body nor the backing pool records write order.
 //! 3. The caller supplies one base sector at a time. Only the last one may
