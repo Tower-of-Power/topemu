@@ -74,9 +74,14 @@
 //!    connected to its false output. The pool holds 200 sectors in total.
 //!    Official \[1] pp. 23 and 42 to 44.
 //! 5. **Reset contents.** After reset CR1 to CR4 hold the characters of
-//!    "CDBLOCK", one zero byte first. Community level \[3].
+//!    "CDBLOCK", one zero byte first. Community level \[3]. With that
+//!    signature the host sees HIRQ = `0BE1h` and HIRQMASK = 0. This includes
+//!    the end factors a host checks before the first operation of each
+//!    group (official \[1] p. 30, table 3.2). The reset values agree in
+//!    two independent references \[6]\[7]. They describe the ready block,
+//!    without modelling the startup delay (U-4860).
 //! 6. **Timing.** Seek time, the delay before the first sector and the
-//!    command durations are not in \[1]. For 00h, 01h, 06h, 67h and 75h we use
+//!    command durations are not in \[1]. For the commands below use
 //!    84 ticks of an 11,289,600 Hz model clock after the worker is free
 //!    (single source, \[6]). This is not the SH-1 clock. We dispatch on the
 //!    CR4 word write and sample all four words together. Further writes
@@ -122,6 +127,30 @@
 //!     nonzero on an empty drive (single-source \[6]). Copy and move
 //!     operations remain for CDB-08.
 //!
+//! 14. **Reset Selector (48h).** The low byte of CR1 selects the parts
+//!     to reset. Zero clears one partition (CR3 high, 0 to 23) by the
+//!     answer. Other values ignore CR3. Bits 2 through 7 select all
+//!     partition data, partition outputs, filter conditions, filter inputs,
+//!     true outputs and false outputs respectively. No partition output
+//!     device is connected yet. Resetting inputs disconnects both drive
+//!     and false-output feeds. Resetting true outputs restores one-to-one
+//!     routing. Official \[1] pp. 30, 88, 91 for the groups and defaults,
+//!     consensus \[6]\[7] for the register fields and routes.
+//!     The standard answer precedes ESEL by 150 model ticks for a single
+//!     partition, 400 for any of bits 2, 3, 5 or 7, otherwise 300. Apply
+//!     grouped changes at ESEL. An invalid single partition gets REJECT
+//!     without ESEL. Single-source (Mednafen) \[6]. Ymir \[7] raises ESEL
+//!     with the answer even on rejection. See U-4860 for overlaps.
+//!
+//! 15. **Set Sector Length (60h).** CR1 low selects the get length and
+//!     CR2 high the put length. Codes 0 to 3 select user data (default),
+//!     2336, 2340 and 2352 bytes. User data is 2048 bytes except for
+//!     2324-byte Mode 2 Form 2 reads. `FFh` leaves a direction untouched.
+//!     The standard answer and ESEL arrive together. Official \[1] pp. 30,
+//!     95 for the settings, consensus \[6]\[7] for the encoding and timing
+//!     relative to CMOK. Other codes reject the entire command without
+//!     ESEL (single-source \[6], whereas \[7] ignores each invalid byte).
+//!
 //! ## Known unknowns
 //!
 //! - U-4860: seek and command timing.
@@ -148,12 +177,20 @@
 //!    `src/ss/cdb.cpp:3673–3677` (copy result), `src/ss/cdb.cpp:2584–2619`
 //!    (dispatch and queries), `src/ss/cdb.cpp:4149–4158,4213–4223` (register
 //!    access), `src/ss/cdb.cpp:2733–2782` (transfer end),
+//!    `src/ss/cdb.cpp:3195–3243,3925–3975` (selector reset),
+//!    `src/ss/cdb.cpp:154–161,1438–1439,3443–3465` (sector lengths),
+//!    `src/ss/cdb.cpp:1633–1634,4054–4059` (reset factors and mask),
 //!    `src/ss/smpc.cpp:700–702` (time unit).
+//! 7. Ymir, ymir-emu/Ymir at `e12c8689a1fb8d85d679315abc815a6add9fd310`,
+//!    `libs/ymir-core/src/ymir/hw/cdblock/cdblock.cpp:130–134` (hard reset),
+//!    `libs/ymir-core/src/ymir/hw/cdblock/cdblock.cpp:2597–2668` (selector),
+//!    `libs/ymir-core/src/ymir/hw/cdblock/cdblock.cpp:2886–2917` (lengths).
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
 pub mod report;
+pub mod selector;
 
 use top_state::{MemBlock, StateError, Stateful, file, pod_struct};
 
@@ -198,6 +235,8 @@ pub mod hirq {
     pub const MPED: u16 = 0x0800;
     pub const MPCM: u16 = 0x1000;
     pub const MPST: u16 = 0x2000;
+    /// Latched with the reset signature, before host acknowledgement.
+    pub const RESET: u16 = CMOK | DCHG | ESEL | EHST | ECPY | EFLS | MPED;
     /// Every bit that exists.
     pub const ALL: u16 = 0x3FFF;
 }
@@ -438,6 +477,10 @@ pub struct CdBlockState {
     pub dispatch: report::Dispatch,
     /// File worker clocks remaining, including recovery after EFLS.
     pub abort_clock: u32,
+    /// Acknowledged reset waiting for ESEL.
+    pub selector_reset: selector::Reset,
+    /// Get and put sector length codes, in that order (quirk 15).
+    pub sector_lengths: [u8; 2],
 }
 
 macro_rules! cd_versions {
@@ -460,10 +503,24 @@ macro_rules! cd_versions {
             $($id => $name: $ty,)+
             20 => dispatch: report::Dispatch; since(3),
         });
+        #[allow(clippy::struct_excessive_bools, reason = "independent flags")]
+        #[derive(Clone, Copy)]
+        struct CdBlockV4 {
+            $($name: $ty,)+
+            dispatch: report::Dispatch,
+            abort_clock: u32,
+        }
+        pod_struct!(CdBlockV4 {
+            $($id => $name: $ty,)+
+            20 => dispatch: report::Dispatch; since(3),
+            21 => abort_clock: u32; since(4),
+        });
         pod_struct!(CdBlockState {
             $($id => $name: $ty,)+
             20 => dispatch: report::Dispatch; since(3),
             21 => abort_clock: u32; since(4),
+            22 => selector_reset: selector::Reset; since(5),
+            23 => sector_lengths: [u8; 2]; since(5),
         });
 
         fn migrate_v2(prior: file::Prior<'_>, out: &mut CdBlockV3) -> Result<(), file::Error> {
@@ -483,15 +540,34 @@ macro_rules! cd_versions {
             Ok(())
         }
 
-        fn migrate_v3(prior: file::Prior<'_>, out: &mut CdBlockState) -> Result<(), file::Error> {
+        fn migrate_v3(prior: file::Prior<'_>, out: &mut CdBlockV4) -> Result<(), file::Error> {
             let mut old = CdBlockV3 { $($name: out.$name,)+ dispatch: out.dispatch };
             prior.decode(&file::Schema {
                 tag: CdBlock::CHUNK, version: 3, previous: Some(migrate_v2),
             }, &mut old)?;
-            *out = CdBlockState {
+            *out = CdBlockV4 {
                 $($name: old.$name,)+
                 dispatch: old.dispatch.upgrade_v3(old.command_waits),
                 abort_clock: 0,
+            };
+            Ok(())
+        }
+
+        fn migrate_v4(prior: file::Prior<'_>, out: &mut CdBlockState) -> Result<(), file::Error> {
+            let mut old = CdBlockV4 {
+                $($name: out.$name,)+ dispatch: out.dispatch, abort_clock: out.abort_clock,
+            };
+            prior.decode(&file::Schema {
+                tag: CdBlock::CHUNK, version: 4, previous: Some(migrate_v3),
+            }, &mut old)?;
+            // HIRQ may already have been acknowledged. Never synthesize reset
+            // factors on restore, even if a host is waiting for one.
+            *out = CdBlockState {
+                $($name: old.$name,)+
+                dispatch: old.dispatch.upgrade_v4(old.command_waits),
+                abort_clock: old.abort_clock,
+                selector_reset: selector::Reset::IDLE,
+                sector_lengths: [0; 2],
             };
             Ok(())
         }
@@ -534,7 +610,7 @@ impl CdBlockState {
             number += 1;
         }
         Self {
-            hirq: hirq::CMOK,
+            hirq: hirq::RESET,
             hirq_mask: 0,
             response: RESET_RESPONSE,
             command: [0; 4],
@@ -555,6 +631,8 @@ impl CdBlockState {
             report_clock: report::PERIOD_IDLE,
             dispatch: report::Dispatch::IDLE,
             abort_clock: 0,
+            selector_reset: selector::Reset::IDLE,
+            sector_lengths: [0; 2],
         }
     }
 
@@ -618,7 +696,7 @@ impl CdBlock {
     pub const SCHEMA: file::Schema<CdBlockState> = file::Schema {
         tag: Self::CHUNK,
         version: Self::VERSION,
-        previous: Some(migrate_v3),
+        previous: Some(migrate_v4),
     };
 
     #[must_use]
@@ -707,7 +785,7 @@ impl Stateful for CdBlock {
     type Scalars = CdBlockState;
     type Config = Config;
     const CHUNK: [u8; 4] = *b"SACD";
-    const VERSION: u16 = 4;
+    const VERSION: u16 = 5;
 
     fn config(&self) -> &Self::Config {
         &self.config
@@ -738,7 +816,8 @@ impl Stateful for CdBlock {
             && connection_fits(st.device_connection, FILTERS)
             && st.hirq & !hirq::ALL == 0
             && st.hirq_mask & !hirq::ALL == 0
-            && st.dispatch.valid(st.command_waits, st.abort_clock)
+            && st.sector_lengths.iter().all(|&code| code <= 3)
+            && st.valid_command()
             && st.fad <= 0x00FF_FFFF
             && (1..=report::PERIOD_IDLE).contains(&st.report_clock)
         {

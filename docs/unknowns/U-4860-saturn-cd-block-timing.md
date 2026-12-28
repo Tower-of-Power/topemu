@@ -26,9 +26,14 @@ filed_from: "[CD block](../../crates/top-cdblock/src/lib.rs)"
   distances, from pause and stop. Test overlapping writes separately.
 - **Current implementation choice** — The host interface samples all four
   words on the CR4 word write. Status, hardware information, Abort File, idle End
-  Data Transfer and Get Copy Error take 84 model ticks after the command
-  processor is free. Abort File occupies it for another 120 ticks, with
-  EFLS halfway through. A command written in this window keeps its sampled
-  words and waits for the remaining ticks. A second write cannot replace
-  the sampled request or queue another.
+  Data Transfer, Reset Selector, Set Sector Length and Get Copy Error take
+  84 model ticks after the command processor is free. Abort File occupies it for
+  another 120 ticks, with EFLS halfway through. A command written in this
+  window keeps its sampled words and waits for the remaining ticks. A second
+  write cannot replace the sampled request or queue another.
+  The CD block starts at the ready signature. The delay from power to
+  signature has not been measured. Reset Selector occupies the command
+  processor for another 150, 300 or 400 ticks as in R-10. The reference
+  delays some group resets for an overlapping device-connection query.
+  That interaction remains open until the query is implemented (CDB-07).
   Drive scheduling remains for CDB-02 and CDB-05.

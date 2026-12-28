@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Command answers, the periodic report and the interrupt factors that go
-//! with them. The rules are in the crate header, quirks 1, 2, 6 and 8–13.
+//! with them. The rules are in the crate header, quirks 1, 2, 6 and 8–15.
 
 use crate::{CdBlock, CdBlockState, Command, hirq, status};
 
@@ -43,6 +43,8 @@ impl Dispatch {
                 | Command::GetHardwareInfo
                 | Command::EndDataTransfer
                 | Command::GetCopyError
+                | Command::ResetSelector
+                | Command::SetSectorLength
                 | Command::AbortFile,
             ) => 84,
             _ => 0,
@@ -65,15 +67,26 @@ impl Dispatch {
         }
     }
 
-    pub(super) fn valid(self, waits: bool, abort_clock: u32) -> bool {
-        if abort_clock > 2 * ABORT_PHASE {
-            return false;
+    pub(super) fn upgrade_v4(self, waits: bool) -> Self {
+        if waits
+            && self.remaining == 0
+            && matches!(
+                Command::from_code(self.words[0].to_be_bytes()[0]),
+                Some(Command::ResetSelector | Command::SetSectorLength)
+            )
+        {
+            Self::start(self.words)
+        } else {
+            self
         }
+    }
+
+    fn valid(self, waits: bool, occupied: bool) -> bool {
         if !waits {
             return self == Self::IDLE;
         }
         let duration = Self::start(self.words).remaining;
-        if abort_clock != 0 || duration == 0 {
+        if occupied || duration == 0 {
             self.remaining == duration
         } else {
             (1..=duration).contains(&self.remaining)
@@ -82,6 +95,16 @@ impl Dispatch {
 }
 
 impl CdBlockState {
+    pub(super) fn valid_command(&self) -> bool {
+        let resetting = self.selector_reset.remaining != 0;
+        self.selector_reset.valid()
+            && self.abort_clock <= 2 * ABORT_PHASE
+            && (!resetting || self.abort_clock == 0)
+            && self
+                .dispatch
+                .valid(self.command_waits, resetting || self.abort_clock != 0)
+    }
+
     /// The time between two reports in the present drive state.
     #[must_use]
     pub const fn report_period(&self) -> u32 {
@@ -98,6 +121,7 @@ impl CdBlock {
     #[must_use]
     pub fn next_event(&self) -> u32 {
         let left = match self.state.abort_clock {
+            0 if self.state.selector_reset.remaining != 0 => self.state.selector_reset.remaining,
             0 => self.state.dispatch.remaining,
             n if n > ABORT_PHASE => n - ABORT_PHASE,
             n => n,
@@ -121,6 +145,8 @@ impl CdBlock {
                 if self.state.abort_clock == ABORT_PHASE {
                     self.raise(hirq::EFLS);
                 }
+            } else if self.state.selector_reset.remaining != 0 {
+                self.advance_selector_reset(step);
             } else if self.state.dispatch.remaining != 0 {
                 self.state.dispatch.remaining -= step;
                 if self.state.dispatch.remaining == 0 {
@@ -139,6 +165,8 @@ impl CdBlock {
             Some(Command::EndDataTransfer) => {
                 self.answer([u16::from_be_bytes([self.state.status, 0xFF]), 0xFFFF, 0, 0]);
             }
+            Some(Command::ResetSelector) => self.reset_selector(self.state.dispatch.words),
+            Some(Command::SetSectorLength) => self.set_sector_lengths(self.state.dispatch.words),
             Some(Command::GetCopyError) => {
                 self.answer([u16::from(self.state.status) << 8, 0, 0, 0]);
             }
@@ -227,12 +255,27 @@ mod tests {
             );
             assert_eq!(pending.upgrade_v3(false), pending);
         }
+        for code in [0x48FC, 0x6002] {
+            let words = [code, 0x0300, 0, 0];
+            let pending = Dispatch {
+                words,
+                remaining: 0,
+            };
+            assert_eq!(
+                pending.upgrade_v4(true),
+                Dispatch {
+                    words,
+                    remaining: 84
+                }
+            );
+            assert_eq!(pending.upgrade_v4(false), pending);
+        }
         let query = Dispatch {
             words: [0x0100, 0, 0, 0],
             remaining: 19,
         };
         assert_eq!(query.upgrade_v3(true), query);
-        assert!(!query.valid(true, 60));
-        assert!(!Dispatch::IDLE.upgrade_v3(true).valid(true, 0));
+        assert!(!query.valid(true, true));
+        assert!(!Dispatch::IDLE.upgrade_v3(true).valid(true, false));
     }
 }

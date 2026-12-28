@@ -46,15 +46,21 @@ fn command_codes_are_unique_and_in_order() {
 }
 
 #[test]
-fn writing_zero_clears_an_interrupt_factor() {
+fn reset_latches_all_end_groups_and_the_host_can_acknowledge_them_separately() {
     let mut block = CdBlock::new(Config);
-    assert_eq!(block.peek(reg::HIRQ), Some(hirq::CMOK));
+    assert_eq!(block.peek(reg::HIRQ), Some(0x0BE1));
+    assert_eq!(block.peek(reg::HIRQMASK), Some(0));
     assert!(!block.interrupt());
     block.write(reg::HIRQMASK, 0xFFFF);
     assert_eq!(block.peek(reg::HIRQMASK), Some(hirq::ALL));
     assert!(block.interrupt());
     block.write(reg::HIRQ, !hirq::CMOK);
-    assert_eq!(block.peek(reg::HIRQ), Some(0));
+    assert_eq!(block.peek(reg::HIRQ), Some(0x0BE0));
+    assert!(block.interrupt());
+    block.write(reg::HIRQMASK, hirq::ESEL);
+    assert!(block.interrupt());
+    block.write(reg::HIRQ, !hirq::ESEL);
+    assert_eq!(block.peek(reg::HIRQ), Some(0x0BA0));
     assert!(!block.interrupt());
 }
 
@@ -402,6 +408,136 @@ fn idle_transfer_end_waits_for_the_file_worker_across_saves() {
     saved.abort_clock = 121;
     assert_eq!(
         CdBlock::validate(&saved, &Config),
+        Err(StateError::InvalidScalar)
+    );
+}
+
+fn issue_selector(cd: &mut CdBlock, words: [u16; 4]) {
+    cd.read(reg::CR4);
+    cd.write(reg::HIRQ, !(hirq::ESEL | hirq::CMOK));
+    for (address, value) in [reg::CR1, reg::CR2, reg::CR3, reg::CR4]
+        .into_iter()
+        .zip(words)
+    {
+        cd.write(address, value);
+    }
+    cd.advance(83);
+    assert_eq!(cd.state.hirq & (hirq::CMOK | hirq::ESEL), 0);
+    cd.advance(1);
+    assert_ne!(cd.state.hirq & hirq::CMOK, 0);
+}
+
+#[test]
+fn reset_one_partition_releases_only_its_blocks_and_rejects_an_invalid_number() {
+    let mut cd = block(status::NO_DISC, 150);
+    cd.state.block_partition[..3].copy_from_slice(&[23, 0, 23]);
+    cd.state.block_fad[..3].copy_from_slice(&[199, 205, 206]);
+    issue_selector(&mut cd, [0x4800, 0, 0x1700, 0]);
+    assert_eq!(
+        &cd.state.block_partition[..3],
+        &[DISCONNECTED, 0, DISCONNECTED]
+    );
+    assert_eq!(&cd.state.block_fad[..3], &[0, 205, 0]);
+    assert_eq!(cd.next_event(), 150);
+    cd.advance(149);
+    assert_eq!(cd.state.hirq, hirq::CMOK);
+    cd.advance(1);
+    assert_eq!(cd.state.hirq, hirq::CMOK | hirq::ESEL);
+    issue_selector(&mut cd, [0x4800, 0, 0x1800, 0]);
+    assert_eq!(cd.state.response, [0xFFFF; 4]);
+    cd.advance(400);
+    assert_eq!(cd.state.hirq, hirq::CMOK);
+    assert_eq!(cd.state.free_blocks(), BLOCKS - 1);
+}
+
+#[test]
+fn reset_groups_are_independent_and_applied_only_at_esel() {
+    for flags in [4, 8, 16, 32, 64, 128, 0xFC] {
+        let mut cd = block(status::NO_DISC, 150);
+        cd.state.filters[2].mode = 3;
+        cd.state.filters[2].fad_start = 300;
+        cd.state.filters[2].true_connection = 5;
+        cd.state.filters[2].false_connection = 1;
+        cd.state.device_connection = 2;
+        cd.state.block_partition[0] = 4;
+        let before = cd.state;
+        issue_selector(&mut cd, [0x4800 | flags, 0, 0xFFFF, 0]);
+        assert_eq!(cd.state.response, [0x07FF, 0xFFFF, 0xFFFF, 0xFFFF]);
+        let delay = if matches!(flags, 16 | 64) { 300 } else { 400 };
+        assert_eq!(cd.next_event(), delay);
+        cd.advance(delay - 1);
+        assert_eq!(cd.state.filters, before.filters);
+        assert_eq!(cd.state.device_connection, 2);
+        assert_eq!(cd.state.block_partition[0], 4);
+        assert_eq!(cd.state.hirq, hirq::CMOK);
+        cd.advance(1);
+        let filter = cd.state.filters[2];
+        assert_eq!(cd.state.hirq, hirq::CMOK | hirq::ESEL);
+        assert_eq!(cd.state.free_blocks() == BLOCKS, flags & 4 != 0);
+        assert_eq!(filter.mode == 0 && filter.fad_start == 0, flags & 16 != 0);
+        assert_eq!(cd.state.device_connection == DISCONNECTED, flags & 32 != 0);
+        assert_eq!(filter.true_connection == 2, flags & 64 != 0);
+        assert_eq!(
+            filter.false_connection == DISCONNECTED,
+            flags & (32 | 128) != 0
+        );
+    }
+}
+
+#[test]
+fn selector_completion_survives_a_save_and_a_following_request() {
+    let mut cd = CdBlock::new(Config);
+    cd.write(reg::HIRQMASK, hirq::ESEL);
+    issue_selector(&mut cd, [0x48FC, 0, 0, 0]);
+    cd.write(reg::HIRQ, 0);
+    cd.write(reg::CR1, 0x6002);
+    cd.write(reg::CR2, 0x0300);
+    cd.write(reg::CR4, 0);
+    cd.advance(399);
+    let mut saved = cd.state;
+    assert!(!cd.interrupt());
+    assert_eq!(CdBlock::validate(&saved, &Config), Ok(()));
+    let mut restored = CdBlock::new(Config);
+    restored.load_scalars(&saved);
+    assert_eq!(restored.next_event(), 1);
+    restored.advance(1);
+    assert!(restored.interrupt());
+    assert_eq!(restored.state.hirq, hirq::ESEL);
+    assert_eq!(restored.next_event(), 84);
+    restored.advance(84);
+    cd.advance(85);
+    assert_eq!(cd.state, restored.state);
+    assert_eq!(cd.state.sector_lengths, [2, 3]);
+    saved.abort_clock = 1;
+    assert_eq!(
+        CdBlock::validate(&saved, &Config),
+        Err(StateError::InvalidScalar)
+    );
+    saved.abort_clock = 0;
+    saved.selector_reset.remaining = 401;
+    assert_eq!(
+        CdBlock::validate(&saved, &Config),
+        Err(StateError::InvalidScalar)
+    );
+}
+
+#[test]
+fn set_sector_length_preserves_each_direction_and_rejects_both_on_error() {
+    let mut cd = block(status::PAUSE, 150);
+    for (get, put, expected) in [(1, 2, [1, 2]), (0xFF, 0, [1, 0]), (3, 0xFF, [3, 0])] {
+        issue_selector(&mut cd, [0x6000 | get, put << 8, 0, 0]);
+        assert_eq!(cd.state.hirq, hirq::CMOK | hirq::ESEL);
+        assert_eq!(cd.state.sector_lengths, expected);
+    }
+    for (get, put) in [(4, 1), (2, 0xFE)] {
+        issue_selector(&mut cd, [0x6000 | get, put << 8, 0, 0]);
+        assert_eq!(cd.state.hirq, hirq::CMOK);
+        assert_eq!(cd.state.response[0] >> 8, 0xFF);
+        assert_eq!(cd.state.sector_lengths, [3, 0]);
+    }
+    cd.state.sector_lengths[0] = 4;
+    assert_eq!(
+        CdBlock::validate(cd.state(), &Config),
         Err(StateError::InvalidScalar)
     );
 }
