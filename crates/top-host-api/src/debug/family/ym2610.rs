@@ -1,7 +1,24 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Debugger extension of the YM2610 (shared chip: Neo Geo and Neo Geo CD).
 
-use crate::{DebugError, Probe, Ym2610Debug, Ym2610MixControl, Ym2610VgmCapture};
+use crate::{
+    DebugError, Probe, Time, Ym2610Debug, Ym2610MixControl, Ym2610VgmCapture, Ym2610VgmStatus,
+    Ym2610VgmWrite,
+};
+
+/// Maximum number of resolved writes returned by one debugger query.
+pub const MAX_YM2610_VGM_PAGE: usize = 1024;
+
+/// Metadata and a borrowed window of the log at one cut. No sample data.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Ym2610VgmPage<'a> {
+    pub cut: Time,
+    pub board_name: &'static str,
+    /// Distinguishes a stopped empty capture from an absent or cleared log.
+    pub available: bool,
+    pub status: Ym2610VgmStatus,
+    pub writes: &'a [Ym2610VgmWrite],
+}
 
 /// Debugger methods of the YM2610 (shared chip: Neo Geo and Neo Geo CD).
 pub trait Ym2610ProbeExt: Probe {
@@ -49,6 +66,14 @@ pub trait Ym2610ProbeExt: Probe {
     /// # Errors
     /// Returns `Refused` in integrity mode.
     fn clear_ym2610_vgm_capture(&mut self) -> Result<(), DebugError>;
+    /// Read up to `limit` writes from a zero-based offset, capped at
+    /// [`MAX_YM2610_VGM_PAGE`]. A zero limit reads metadata only. An absent
+    /// log or an offset past the last write gives an empty slice.
+    ///
+    /// # Errors
+    /// Returns `Refused` in integrity mode.
+    fn ym2610_vgm_page(&self, offset: usize, limit: usize)
+    -> Result<Ym2610VgmPage<'_>, DebugError>;
     /// Take an owned snapshot of the captured YM2610 writes and ADPCM data
     /// blocks for VGM/VGZ encoding.
     ///

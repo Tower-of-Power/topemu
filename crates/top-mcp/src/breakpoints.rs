@@ -379,6 +379,14 @@ fn create(server: &mut Server, args: &Args, defaults: &Defaults) -> Result<Outpu
     let stop = args.flag("break", defaults.stop);
     let log = args.flag("log", defaults.log);
     let kinds = access.clone();
+    if condition
+        .as_deref()
+        .is_some_and(|text| text.contains("sym:"))
+    {
+        return Err(ToolError::new(
+            "Breakpoint conditions cannot guard scoped symbols.",
+        ));
+    }
     let shared_condition = condition.clone();
     let handle = server.next_handle(match defaults.group {
         Group::Break => "bp",

@@ -143,7 +143,7 @@ fn words(out: &mut [u8], at: usize, code: &[u16]) {
     }
 }
 
-fn synthetic_cartridge_session(board: NeoBoard, sound_player: bool) -> NeoGeoSession {
+fn synthetic_cartridge_session(board: NeoBoard, system: &str) -> NeoGeoSession {
     let mut bios = vec![0; 0x2_0000];
     bios[..8].copy_from_slice(&[0x00, 0x10, 0xf3, 0x00, 0x00, 0xc0, 0x01, 0x00]);
     words(
@@ -155,7 +155,7 @@ fn synthetic_cartridge_session(board: NeoBoard, sound_player: bool) -> NeoGeoSes
             0x4ef9, 0x0000, 0x0120, // JMP $000120.l
         ],
     );
-    if sound_player {
+    if system == "sound" {
         words(
             &mut bios,
             0x10e,
@@ -201,9 +201,22 @@ fn synthetic_cartridge_session(board: NeoBoard, sound_player: bool) -> NeoGeoSes
         sprites[60] = 0x80;
         sprites[188] = 0x80;
     }
+    let cart = Cartridge {
+        p: p.into_boxed_slice(),
+        s: vec![0; 0x2_0000].into_boxed_slice(),
+        m1: synthetic_z80(system).into_boxed_slice(),
+        va: vec![0; 0x100].into_boxed_slice(),
+        vb: Some(vec![0; 0x100].into_boxed_slice()),
+        c: sprites.into_boxed_slice(),
+        ..Cartridge::default()
+    };
+    NeoGeoSession::boot(board, firmware, Some(cart)).unwrap()
+}
+
+fn synthetic_z80(system: &str) -> Vec<u8> {
     let mut z80 = vec![0; 0x1_0000];
     z80[..4].copy_from_slice(&[0x3e, 0x00, 0x76, 0x18]);
-    if sound_player {
+    if system == "sound" {
         z80[..13].copy_from_slice(&[
             0x31, 0xfe, 0xff, // LD SP,$FFFE
             0x3e, 0x08, 0xd3, 0x04, // select SSG A volume
@@ -217,17 +230,24 @@ fn synthetic_cartridge_session(board: NeoBoard, sound_player: bool) -> NeoGeoSes
             0xd3, 0x0c, // OUT ($0C),A
             0xed, 0x45, // RETN
         ]);
+    } else if system == "vgm" {
+        // Select the address before capture. Only an injected NMI writes data.
+        z80[..11].copy_from_slice(&[
+            0x31, 0xfe, 0xff, // LD SP,$FFFE
+            0x3e, 0x08, 0xd3, 0x04, // select SSG A volume
+            0xd3, 0x08, // enable command NMIs
+            0x18, 0xfe, // JR *
+        ]);
+        z80[0x66..0x74].copy_from_slice(&[
+            0xdb, 0x00, // read command
+            0xd3, 0x07, // wrong bank, ignored
+            0xd3, 0x05, // use the preselected address
+            0x3e, 0x01, 0xd3, 0x06, // select bank B register 1
+            0xd3, 0x07, // write 1
+            0xed, 0x45, // RETN
+        ]);
     }
-    let cart = Cartridge {
-        p: p.into_boxed_slice(),
-        s: vec![0; 0x2_0000].into_boxed_slice(),
-        m1: z80.into_boxed_slice(),
-        va: vec![0; 0x100].into_boxed_slice(),
-        vb: Some(vec![0; 0x100].into_boxed_slice()),
-        c: sprites.into_boxed_slice(),
-        ..Cartridge::default()
-    };
-    NeoGeoSession::boot(board, firmware, Some(cart)).unwrap()
+    z80
 }
 
 // The MVS guest sets up two chained strips, a FIX cell and one pen in each
@@ -352,13 +372,13 @@ impl Opener for NeoOpener {
                 cut_of: NeoGeoSession::cut,
                 digests_of: NeoGeoSession::digests,
             })),
-            Some(system @ ("neogeo" | "mvs" | "sound" | "claimed")) => {
+            Some(system @ ("neogeo" | "mvs" | "sound" | "vgm" | "claimed")) => {
                 let board = if system == "mvs" {
                     NeoBoard::Mvs
                 } else {
                     NeoBoard::Aes
                 };
-                let mut core = synthetic_cartridge_session(board, system == "sound");
+                let mut core = synthetic_cartridge_session(board, system);
                 if system == "claimed" {
                     core.enter_integrity_claim(top_session::IntegrityClaim::Verify)
                         .unwrap();
@@ -818,6 +838,171 @@ fn mcp_neogeo_cartridge_tools_refuse_cd_and_closed_debugger_gate() {
         assert!(error.contains("Neo Geo CD") && error.contains("AES/MVS"));
         let error = call(&mut server, tool, json!({"session": "verified"})).unwrap_err();
         assert!(error.contains("No debugger probe"));
+    }
+}
+
+const DRIVER_TOOL: &str = "neogeo.driver_fingerprint";
+
+#[test]
+fn mcp_driver_session_and_manifest_agree_without_moving_either_cut() {
+    let mut server = Server::new(Box::new(NeoOpener));
+    open_neo_session(&mut server, "sound", "target");
+    open_neo_session(&mut server, "sound", "twin");
+    open_neo_session(&mut server, "mvs-stores", "other");
+    let active = server.target_handle().unwrap();
+    let before = ["target", "twin", "other"].map(|name| saved_state(&mut server, name));
+    let scratch = super::native::Scratch::new("driver");
+    let path = scratch.0.join("twin.json");
+    let exported = call(
+        &mut server,
+        DRIVER_TOOL,
+        json!({"session":"twin", "path":path}),
+    )
+    .unwrap();
+    assert_eq!(exported["length"], 0x6000);
+    assert_eq!(exported["algorithm_revision"], 1);
+    assert_eq!(exported["window_bytes"], 16);
+    assert_eq!(exported["comparisons"], json!([]));
+    assert!(exported.get("window_sha256").is_none());
+    let result = call(
+        &mut server,
+        DRIVER_TOOL,
+        json!({
+            "session":"target", "reference_sessions":["twin","other"], "manifests":[path]
+        }),
+    )
+    .unwrap();
+    let rows = &result["comparisons"];
+    assert_eq!(rows[0]["session"], "twin");
+    assert_eq!(rows[2]["manifest"], json!(path));
+    for row in [&rows[0], &rows[2]] {
+        assert_eq!(row["classification"], "exact_match");
+        assert_eq!(row["sha256"], result["sha256"]);
+        assert_eq!(row["shared_windows"], result["distinct_windows"]);
+        assert_eq!(row["overlap_score"], 1.0);
+    }
+    assert_eq!(rows[1]["classification"], "unknown");
+    assert_eq!(rows[1]["overlap_score"], 0.0);
+    let partial = call(
+        &mut server,
+        DRIVER_TOOL,
+        json!({
+            "session":"target", "length":110, "manifests":[path]
+        }),
+    )
+    .unwrap();
+    assert_eq!(partial["comparisons"][0]["classification"], "similar");
+    assert_eq!(partial["comparisons"][0]["overlap_score"], 1.0);
+    assert_eq!(server.target_handle().unwrap(), active);
+    for (name, state) in ["target", "twin", "other"].into_iter().zip(before) {
+        assert_same_state(&state, &saved_state(&mut server, name));
+        let banks = call(&mut server, "neogeo.banks", json!({"session":name})).unwrap();
+        assert_eq!(banks["masterClock"], result["masterClock"]);
+    }
+}
+
+#[test]
+fn mcp_driver_uses_physical_m1_and_bounds_ranges_before_reading() {
+    use sha2::{Digest, Sha256};
+
+    let mut server = open_cart(mvs_with_m1((1..=64).collect()));
+    let cut = session_view(&mut server).cut;
+    let prefix = call(&mut server, DRIVER_TOOL, json!({})).unwrap();
+    assert_eq!(prefix["length"], 64);
+    assert_eq!(prefix["distinct_windows"], 49);
+    let tail = call(&mut server, DRIVER_TOOL, json!({"offset":"$30"})).unwrap();
+    assert_eq!(tail["offset"], 48);
+    assert_eq!(tail["length"], 16);
+    assert_eq!(tail["distinct_windows"], 1);
+    let expected: Vec<u8> = (49..=64).collect();
+    assert_eq!(
+        tail["sha256"],
+        crate::inspect::hex(&Sha256::digest(expected))
+    );
+    for args in [
+        json!({"offset":64}),
+        json!({"offset":u64::MAX}),
+        json!({"length":0}),
+        json!({"offset":63, "length":2}),
+        json!({"length":u64::MAX}),
+        json!({"reference_sessions":["missing"]}),
+        json!({"reference_sessions":vec!["cart";17]}),
+    ] {
+        assert!(call(&mut server, DRIVER_TOOL, args).is_err());
+    }
+    assert_eq!(session_view(&mut server).cut, cut);
+}
+
+#[test]
+fn mcp_driver_refuses_empty_m1_empty_slot_and_unrelated_sessions() {
+    let mut server = open_cart(mvs_with_m1(Vec::new()));
+    assert!(
+        call(&mut server, DRIVER_TOOL, json!({}))
+            .unwrap_err()
+            .contains("M1 ROM")
+    );
+    let mut slots = open_cart(two_slot(None, &[]));
+    let padded = call(
+        &mut slots,
+        DRIVER_TOOL,
+        json!({"reference_sessions":["cart"]}),
+    )
+    .unwrap();
+    assert_eq!(padded["distinct_windows"], 0);
+    assert_eq!(padded["comparisons"][0]["classification"], "unknown");
+    call(&mut slots, "run.step_frames", json!({"frames":1})).unwrap();
+    assert!(
+        call(&mut slots, DRIVER_TOOL, json!({}))
+            .unwrap_err()
+            .contains("M1 ROM")
+    );
+    assert!(
+        call(&mut super::open(), DRIVER_TOOL, json!({}))
+            .unwrap_err()
+            .contains("AES/MVS")
+    );
+}
+
+#[test]
+fn mcp_driver_rejects_bad_manifests_and_inaccessible_references() {
+    let mut server = Server::new(Box::new(NeoOpener));
+    open_neo_session(&mut server, "claimed", "verified");
+    open_neo_session(&mut server, "ngcd", "cd");
+    open_neo_session(&mut server, "sound", "cart");
+    let scratch = super::native::Scratch::new("driver-invalid");
+    let path = scratch.0.join("ref.json");
+    for name in ["cd", "verified"] {
+        assert!(
+            call(
+                &mut server,
+                DRIVER_TOOL,
+                json!({"reference_sessions":[name], "path":path})
+            )
+            .is_err()
+        );
+        assert!(!path.exists());
+    }
+    call(&mut server, DRIVER_TOOL, json!({"path":path})).unwrap();
+    let good: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let count = good["distinct_windows"].as_u64().unwrap();
+    for (key, bad) in [
+        ("algorithm_revision", json!(2)),
+        ("offset", json!(u64::MAX)),
+        ("length", json!(16)),
+        ("sha256", json!("bad")),
+        ("distinct_windows", json!(count + 1)),
+        (
+            "window_sha256",
+            json!("0".repeat(usize::try_from(count).unwrap() * 64)),
+        ),
+    ] {
+        let mut manifest = good.clone();
+        manifest[key] = bad;
+        std::fs::write(&path, manifest.to_string()).unwrap();
+        assert!(
+            call(&mut server, DRIVER_TOOL, json!({"manifests":[path]})).is_err(),
+            "{key}"
+        );
     }
 }
 
@@ -1575,167 +1760,130 @@ fn ym2610_rejects_bad_commands_atomically_and_respects_the_probe_gate() {
     }
 }
 
-const DRIVER_TOOL: &str = "neogeo.driver_fingerprint";
-
-#[test]
-fn mcp_driver_session_and_manifest_agree_without_moving_either_cut() {
-    let mut server = Server::new(Box::new(NeoOpener));
-    open_neo_session(&mut server, "sound", "target");
-    open_neo_session(&mut server, "sound", "twin");
-    open_neo_session(&mut server, "mvs-stores", "other");
-    let active = server.target_handle().unwrap();
-    let before = ["target", "twin", "other"].map(|name| saved_state(&mut server, name));
-    let scratch = super::native::Scratch::new("driver");
-    let path = scratch.0.join("twin.json");
-    let exported = call(
-        &mut server,
-        DRIVER_TOOL,
-        json!({"session":"twin", "path":path}),
-    )
-    .unwrap();
-    assert_eq!(exported["length"], 0x6000);
-    assert_eq!(exported["algorithm_revision"], 1);
-    assert_eq!(exported["window_bytes"], 16);
-    assert_eq!(exported["comparisons"], json!([]));
-    assert!(exported.get("window_sha256").is_none());
-    let result = call(
-        &mut server,
-        DRIVER_TOOL,
-        json!({
-            "session":"target", "reference_sessions":["twin","other"], "manifests":[path]
-        }),
-    )
-    .unwrap();
-    let rows = &result["comparisons"];
-    assert_eq!(rows[0]["session"], "twin");
-    assert_eq!(rows[2]["manifest"], json!(path));
-    for row in [&rows[0], &rows[2]] {
-        assert_eq!(row["classification"], "exact_match");
-        assert_eq!(row["sha256"], result["sha256"]);
-        assert_eq!(row["shared_windows"], result["distinct_windows"]);
-        assert_eq!(row["overlap_score"], 1.0);
-    }
-    assert_eq!(rows[1]["classification"], "unknown");
-    assert_eq!(rows[1]["overlap_score"], 0.0);
-    let partial = call(
-        &mut server,
-        DRIVER_TOOL,
-        json!({
-            "session":"target", "length":110, "manifests":[path]
-        }),
-    )
-    .unwrap();
-    assert_eq!(partial["comparisons"][0]["classification"], "similar");
-    assert_eq!(partial["comparisons"][0]["overlap_score"], 1.0);
-    assert_eq!(server.target_handle().unwrap(), active);
-    for (name, state) in ["target", "twin", "other"].into_iter().zip(before) {
-        assert_same_state(&state, &saved_state(&mut server, name));
-        let banks = call(&mut server, "neogeo.banks", json!({"session":name})).unwrap();
-        assert_eq!(banks["masterClock"], result["masterClock"]);
-    }
+fn vgm(server: &mut Server, action: &str) -> Value {
+    call(server, "ym2610.vgm", json!({"action":action})).unwrap()
 }
 
 #[test]
-fn mcp_driver_uses_physical_m1_and_bounds_ranges_before_reading() {
-    use sha2::{Digest, Sha256};
+fn ym2610_vgm_pages_preselected_writes_and_freezes_the_stopped_log() {
+    let mut server = Server::new(Box::new(NeoOpener));
+    open_neo_session(&mut server, "vgm", "aes");
+    call(&mut server, "run.step_frames", json!({})).unwrap();
+    let selected = call(&mut server, "ym2610.inspect", json!({})).unwrap();
+    assert_eq!(selected["selected_reg"], 8);
+    let start = vgm(&mut server, "start");
+    assert_eq!(start["tick"], selected["tick"]);
+    assert_eq!(start["duration_ticks"], 0);
+    assert_eq!(start["recording"], true);
+    call(&mut server, "ym2610.send_command", json!({"command":11})).unwrap();
+    call(&mut server, "run.step_frames", json!({})).unwrap();
 
-    let mut server = open_cart(mvs_with_m1((1..=64).collect()));
-    let cut = session_view(&mut server).cut;
-    let prefix = call(&mut server, DRIVER_TOOL, json!({})).unwrap();
-    assert_eq!(prefix["length"], 64);
-    assert_eq!(prefix["distinct_windows"], 49);
-    let tail = call(&mut server, DRIVER_TOOL, json!({"offset":"$30"})).unwrap();
-    assert_eq!(tail["offset"], 48);
-    assert_eq!(tail["length"], 16);
-    assert_eq!(tail["distinct_windows"], 1);
-    let expected: Vec<u8> = (49..=64).collect();
+    let before = call(&mut server, "run.status", json!({})).unwrap();
+    let state = saved_state(&mut server, "aes");
+    let status = vgm(&mut server, "status");
+    assert_eq!(status["write_count"], 2);
+    assert_eq!(status["dropped"], 0);
     assert_eq!(
-        tail["sha256"],
-        crate::inspect::hex(&Sha256::digest(expected))
+        status["duration_ticks"],
+        status["tick"].as_u64().unwrap() - start["tick"].as_u64().unwrap()
     );
-    for args in [
-        json!({"offset":64}),
-        json!({"offset":u64::MAX}),
-        json!({"length":0}),
-        json!({"offset":63, "length":2}),
-        json!({"length":u64::MAX}),
-        json!({"reference_sessions":["missing"]}),
-        json!({"reference_sessions":vec!["cart";17]}),
-    ] {
-        assert!(call(&mut server, DRIVER_TOOL, args).is_err());
-    }
-    assert_eq!(session_view(&mut server).cut, cut);
-}
-
-#[test]
-fn mcp_driver_refuses_empty_m1_empty_slot_and_unrelated_sessions() {
-    let mut server = open_cart(mvs_with_m1(Vec::new()));
-    assert!(
-        call(&mut server, DRIVER_TOOL, json!({}))
-            .unwrap_err()
-            .contains("M1 ROM")
-    );
-    let mut slots = open_cart(two_slot(None, &[]));
-    let padded = call(
-        &mut slots,
-        DRIVER_TOOL,
-        json!({"reference_sessions":["cart"]}),
+    let first = call(
+        &mut server,
+        "ym2610.vgm",
+        json!({"action":"writes","limit":1}),
     )
     .unwrap();
-    assert_eq!(padded["distinct_windows"], 0);
-    assert_eq!(padded["comparisons"][0]["classification"], "unknown");
-    call(&mut slots, "run.step_frames", json!({"frames":1})).unwrap();
-    assert!(
-        call(&mut slots, DRIVER_TOOL, json!({}))
-            .unwrap_err()
-            .contains("M1 ROM")
-    );
-    assert!(
-        call(&mut super::open(), DRIVER_TOOL, json!({}))
-            .unwrap_err()
-            .contains("AES/MVS")
-    );
+    assert_eq!(first["writes"].as_array().unwrap().len(), 1);
+    assert_eq!(first["next_offset"], 1);
+    let second = call(
+        &mut server,
+        "ym2610.vgm",
+        json!({"action":"writes","offset":1}),
+    )
+    .unwrap();
+    assert_eq!(second["writes"].as_array().unwrap().len(), 1);
+    assert_eq!(second.get("next_offset"), Some(&Value::Null));
+    let a = &first["writes"][0];
+    let b = &second["writes"][0];
+    assert_eq!(a, &json!({"tick":a["tick"],"bank":0,"reg":8,"value":11}));
+    assert_eq!(b, &json!({"tick":b["tick"],"bank":1,"reg":1,"value":1}));
+    assert!(a["tick"].as_u64().unwrap() < b["tick"].as_u64().unwrap());
+    assert!(b["tick"].as_u64().unwrap() < status["duration_ticks"].as_u64().unwrap());
+    assert_eq!(before, call(&mut server, "run.status", json!({})).unwrap());
+    assert_same_state(&state, &saved_state(&mut server, "aes"));
+
+    let stop = vgm(&mut server, "stop");
+    assert_eq!(stop["recording"], false);
+    assert_eq!(stop["duration_ticks"], status["duration_ticks"]);
+    call(&mut server, "ym2610.send_command", json!({"command":2})).unwrap();
+    call(&mut server, "run.step_frames", json!({})).unwrap();
+    let stopped = vgm(&mut server, "stop");
+    assert_eq!(stopped["duration_ticks"], stop["duration_ticks"]);
+    assert_eq!(vgm(&mut server, "writes")["writes"], json!([a, b]));
+    assert_eq!(vgm(&mut server, "start")["write_count"], 0);
+    assert_eq!(vgm(&mut server, "clear")["available"], false);
+    assert_eq!(vgm(&mut server, "writes")["writes"], json!([]));
 }
 
 #[test]
-fn mcp_driver_rejects_bad_manifests_and_inaccessible_references() {
-    let mut server = Server::new(Box::new(NeoOpener));
-    open_neo_session(&mut server, "claimed", "verified");
-    open_neo_session(&mut server, "ngcd", "cd");
-    open_neo_session(&mut server, "sound", "cart");
-    let scratch = super::native::Scratch::new("driver-invalid");
-    let path = scratch.0.join("ref.json");
-    for name in ["cd", "verified"] {
-        assert!(
-            call(
-                &mut server,
-                DRIVER_TOOL,
-                json!({"reference_sessions":[name], "path":path})
-            )
-            .is_err()
-        );
-        assert!(!path.exists());
+fn ym2610_vgm_load_discards_capture_on_aes_mvs_and_cd() {
+    for system in ["sound", "mvs", "ngcd"] {
+        let mut server = Server::new(Box::new(NeoOpener));
+        open_neo_session(&mut server, system, "test");
+        let idle = vgm(&mut server, "status");
+        assert_eq!(idle["available"], false);
+        assert_eq!(idle["has_adpcm_b"], system != "ngcd");
+        call(&mut server, "state.save", json!({})).unwrap();
+        let start = vgm(&mut server, "start");
+        assert_eq!(start["available"], true);
+        assert_eq!(start["chip_hz"], idle["chip_hz"]);
+        call(&mut server, "run.step_frames", json!({})).unwrap();
+        let live = vgm(&mut server, "writes");
+        assert!(live["duration_ticks"].as_u64().unwrap() > 0);
+        if system == "sound" {
+            assert_eq!(live["write_count"], 1);
+            vgm(&mut server, "stop");
+        }
+        call(&mut server, "state.load", json!({})).unwrap();
+        assert_eq!(vgm(&mut server, "status"), idle);
+        assert_eq!(vgm(&mut server, "writes")["writes"], json!([]));
     }
-    call(&mut server, DRIVER_TOOL, json!({"path":path})).unwrap();
-    let good: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    let count = good["distinct_windows"].as_u64().unwrap();
-    for (key, bad) in [
-        ("algorithm_revision", json!(2)),
-        ("offset", json!(u64::MAX)),
-        ("length", json!(16)),
-        ("sha256", json!("bad")),
-        ("distinct_windows", json!(count + 1)),
-        (
-            "window_sha256",
-            json!("0".repeat(usize::try_from(count).unwrap() * 64)),
-        ),
+}
+
+#[test]
+fn ym2610_vgm_rejects_invalid_requests_before_mutation_and_obeys_admission() {
+    let mut server = Server::new(Box::new(NeoOpener));
+    open_neo_session(&mut server, "sound", "aes");
+    vgm(&mut server, "start");
+    call(&mut server, "run.step_frames", json!({})).unwrap();
+    let live = vgm(&mut server, "writes");
+    for args in [
+        json!({}),
+        json!({"action":"export"}),
+        json!({"action":"clear","offset":0}),
+        json!({"action":"start","limit":1}),
+        json!({"action":"writes","offset":-1}),
+        json!({"action":"writes","limit":0}),
+        json!({"action":"writes","limit":1025}),
     ] {
-        let mut manifest = good.clone();
-        manifest[key] = bad;
-        std::fs::write(&path, manifest.to_string()).unwrap();
+        assert!(call(&mut server, "ym2610.vgm", args).is_err());
+    }
+    assert_eq!(live, vgm(&mut server, "writes"));
+
+    let mut claimed = Server::new(Box::new(NeoOpener));
+    open_neo_session(&mut claimed, "claimed", "verified");
+    let mut other = super::open();
+    for action in ["start", "status", "writes", "stop", "clear"] {
+        let args = json!({"action":action});
         assert!(
-            call(&mut server, DRIVER_TOOL, json!({"manifests":[path]})).is_err(),
-            "{key}"
+            call(&mut claimed, "ym2610.vgm", args.clone())
+                .unwrap_err()
+                .contains("No debugger probe")
+        );
+        assert!(
+            call(&mut other, "ym2610.vgm", args)
+                .unwrap_err()
+                .contains("does not support")
         );
     }
 }
