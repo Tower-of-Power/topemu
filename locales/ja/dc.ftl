@@ -13,7 +13,7 @@ error-dc-no-disc = Dreamcast はディスクで起動します。ディスクイ
 error-dc-disc-foreign = このセットに別システムのディスクが含まれています。
 # Context: Dreamcast setting: the sales region stored in the console's flash memory. Room: ~28 characters.
 option-dc-region = 本体リージョン
-    .help = 本体のフラッシュメモリに保存されるリージョンです。次回のゲーム起動時から反映されます。
+    .help = 自動ではディスクのリージョンを使用します。判別できない場合は北米になります。変更は次回のゲーム起動時に反映されます。
 # Context: Dreamcast console region choice: follows the disc's IP.BIN area symbols. Room: ~28 characters.
 option-dc-region-auto = 自動
 # Context: Dreamcast console region choice. Room: ~28 characters.

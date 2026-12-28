@@ -38,6 +38,16 @@ pub(super) const fn advances_by_field(family: top_content::Family) -> bool {
     )
 }
 
+/// Consoles without a reset button use their power switch.
+const fn reset_kind(family: top_content::Family) -> top_host_api::ResetKind {
+    use top_content::Family;
+    use top_host_api::ResetKind;
+    match family {
+        Family::Atari2600 | Family::Atari7800 | Family::Lynx | Family::Dc => ResetKind::PowerOn,
+        _ => ResetKind::Soft,
+    }
+}
+
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     #[allow(clippy::too_many_lines)] // Synchronize frame, inspector and capture lifetimes in one pump.
     pub(super) fn refresh_game(&mut self) -> (bool, Option<u64>) {
@@ -1078,20 +1088,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::Reset => (
                 Command::Input(top_host_api::HostEvent {
                     at: None,
-                    // Atari 2600, Atari 7800 and Atari Lynx have no soft reset
-                    // (ADR-0027 D11, ADR-0038). Reset here is the power switch.
-                    kind: top_host_api::HostEventKind::Reset(
-                        if matches!(
-                            game.family,
-                            top_content::Family::Atari2600
-                                | top_content::Family::Atari7800
-                                | top_content::Family::Lynx
-                        ) {
-                            top_host_api::ResetKind::PowerOn
-                        } else {
-                            top_host_api::ResetKind::Soft
-                        },
-                    ),
+                    kind: top_host_api::HostEventKind::Reset(reset_kind(game.family)),
                 }),
                 None,
             ),
@@ -1267,4 +1264,46 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         game.pending.insert(tag, Pending::Debug(action));
         Ok(())
     }
+}
+
+#[test]
+fn dreamcast_reset_keeps_the_selected_disc_and_video_mode() {
+    use top_core::{CdMedia, CdTrack};
+    use top_host_api::{CoreSession as _, MediaControl as _, ResetKind};
+    use top_runtime::launch::dc::{
+        BootFirmware, Cable, CivilTime, ConsoleProfile, ConsoleRegion, DcStart,
+    };
+
+    let disc = |lead_out| {
+        let track = CdTrack {
+            start: 0,
+            index_one: 150,
+            data: true,
+        };
+        CdMedia::new(Box::new([track]), lead_out).unwrap()
+    };
+    let mut profile = ConsoleProfile::retail(ConsoleRegion::Europe);
+    profile.cable = Cable::Rgb;
+    let start = DcStart {
+        firmware: BootFirmware {
+            bytes: vec![0; 0x20_0000].into(),
+            revision: "test",
+            path: std::path::PathBuf::new(),
+        },
+        profile,
+        discs: vec![disc(190), disc(200), disc(210)],
+        initial: 1,
+        date: CivilTime::Y2000,
+    };
+    let mut session = start.open().unwrap();
+    assert_eq!(session.image_index(), 1);
+    session.set_ejected(true).unwrap();
+    session.set_image_index(2).unwrap();
+    session.set_ejected(false).unwrap();
+    let reset = reset_kind(top_content::Family::Dc);
+    assert_eq!(reset, ResetKind::PowerOn);
+    session.reset(reset).unwrap();
+    assert_eq!((session.ejected(), session.image_index()), (false, 2));
+    let fps = session.av_info().fps;
+    assert_eq!(fps.numerator, 50 * fps.denominator.get());
 }

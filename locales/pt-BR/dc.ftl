@@ -13,7 +13,7 @@ error-dc-no-disc = O Dreamcast inicia com um disco. Abra uma imagem de disco.
 error-dc-disc-foreign = Um disco deste conjunto pertence a outro sistema.
 # Context: Dreamcast setting: the sales region stored in the console's flash memory. Room: ~28 characters.
 option-dc-region = Região do console
-    .help = A região gravada na memória flash do console. Passa a valer na próxima vez que o jogo iniciar.
+    .help = A opção automática usa a região do disco quando disponível. Caso contrário, usa a América do Norte. As alterações valem a partir da próxima vez que o jogo iniciar.
 # Context: Dreamcast console region choice: follows the disc's IP.BIN area symbols. Room: ~28 characters.
 option-dc-region-auto = Automático
 # Context: Dreamcast console region choice. Room: ~28 characters.
