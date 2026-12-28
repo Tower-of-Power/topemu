@@ -14,8 +14,8 @@
 //! from the same registers and move sector data through a transfer
 //! register. Official \[1] pp. 22 and 23.
 //!
-//! This crate models that host interface and, in later tickets, the
-//! behaviour behind it (plan decision D7). It contains no firmware and does
+//! This crate models the host interface and the drive commands used to
+//! boot a resident CD-ROM (plan decision D7). It contains no firmware and does
 //! not execute any. A low-level block can replace it behind the same
 //! registers.
 //!
@@ -110,8 +110,7 @@
 //!     Official \[1] pp. 30, 53 and §8.6 for the effects. Single-source
 //!     \[6] for the code, answer, idle case and worker timing. The worker
 //!     latches EFLS 60 model ticks after the answer and occupies the next
-//!     60 ticks before processing another request (U-4860). No file or
-//!     drive engine runs yet. An empty drive stays empty.
+//!     60 ticks before processing another request (U-4860). An empty drive stays empty.
 //! 11. **Invalid position.** OPEN, NODISC and ERROR report all ones in
 //!     every byte after the status byte, including flags and repeat count.
 //!     This applies to standard responses and periodic reports, without
@@ -120,7 +119,7 @@
 //! 12. **Idle End Data Transfer (06h).** Without an active transfer the
 //!     word count reports an error (official \[1] p. 81). The count is
 //!     `FFFFFFh` after the status byte, CR3 and CR4 are zero and there is
-//!     no EHST (single-source \[6]). No command starts a transfer yet.
+//!     no EHST (single-source \[6]).
 //!
 //! 13. **Get Copy Error (67h).** The initial result is success (official
 //!     \[1] p. 98). Before any copy or move, only the status byte is
@@ -151,11 +150,66 @@
 //!     relative to CMOK. Other codes reject the entire command without
 //!     ESEL (single-source \[6], whereas \[7] ignores each invalid byte).
 //!
+//! 16. **Resident CD-ROM.** In the ready state a mounted disc is paused
+//!     at track 1, index 1. Session 0 reports the session count and lead-out,
+//!     session 1 the first track at relative zero. The TOC has 99 control/ADR
+//!     and absolute frame entries (unused slots all ones), followed by A0,
+//!     A1 and A2. A0 includes the disc type. Read its 204 big-endian words
+//!     after DRDY, 128 clocks after the answer. End Transfer reports a word
+//!     count without EHST for the TOC. Single-source \[6], U-4860.
+//! 17. **Disc type.** E0 uses the selected filter to read FAD 150 internally.
+//!     The drive reports busy with invalid position during the check. E1
+//!     reports 0 before it, 1 for audio, 2 for other data and 4 for the
+//!     Saturn hardware ID. The BIOS independently checks the boot code.
+//!     Single-source \[6], U-4863. This models images without a physical ring.
+//! 18. **FAD play.** At double speed allow 256000 clocks for startup,
+//!     12 sector periods to acquire Q and two for staging and delivery.
+//!     Add 26 clocks per forward frame or 28 per backward frame and one
+//!     period for a backward seek or at least 150 frames forward. After
+//!     delivery advance FAD, latch CSCT even on discard, and pause with
+//!     PEND at the exclusive end. Only a data track feeds the selector.
+//!     The next report follows delivery by 17,712 clocks (U-4861).
+//!     Official \[1] pp. 28, 38 and \[5] for
+//!     visibility, single-source \[6] for timing (U-4860, U-4862).
+//! 19. **Host read.** CR3 high selects a partition. CR2 and CR4 specify
+//!     offset and count, with FFFF selecting the last sector and all
+//!     remaining sectors respectively. Get and Delete unlinks on acceptance
+//!     and releases space on End Transfer. DRDY follows Get by 460 clocks,
+//!     EHST follows End by 130 or Delete by 485. Device connection changes
+//!     signal ESEL after 96. Official \[1] pp. 87–96 and single-source \[6]
+//!     for encodings and delays. Immutable resident sectors need only their
+//!     FAD in the buffer until the block can also accept host writes.
+//!     Count the five prefetched words in a short sector transfer, limited
+//!     by the remaining data. Mode 2 user data starts after both copies
+//!     of the subheader. Its first copy selects the form. Single-source \[6].
+//!
+//! 20. **Root directory.** Change Directory with file ID `FFFFFFh`
+//!     borrows the CR3 filter to scan volume descriptors from FAD 166.
+//!     The primary descriptor's record at byte 156 gives the root extent.
+//!     The model scans the extent directly in resident media, sets the
+//!     filter range, clears the partition and notifies the host by EFLS.
+//!     Scope counts entries after self and parent.
+//!     Official \[1] pp. 51–53, 98–100, ECMA-119 §§8.4, 9.1. Register
+//!     fields and use of the selector are single-source \[6].
+//!
+//! 21. **Initialize.** Plain initialization cancels play, answers BUSY
+//!     and raises no extra completion factor. Software reset additionally
+//!     resets the selector and transfer state and raises the end factors
+//!     8192 clocks after the answer. Single-source \[6], U-4860.
+//!
+//! 22. **FAD filter.** Mode bit 6 requires a sector at or after the
+//!     start and before start plus range. Mode bit 7 resets conditions,
+//!     keeping the connections. A failed test uses the false output,
+//!     bounded to 24 visits. Set Range and Set Mode complete with ESEL
+//!     after 96 clocks. Official \[1] pp. 42–44 and single-source \[6].
+//!
 //! ## Known unknowns
 //!
 //! - U-4860: seek and command timing.
 //! - U-4861: the exact period of the report outside play, and at which point
 //!   of a sector it comes during play.
+//! - U-4862: buffer visibility and restart.
+//! - U-4863: authentication result and duration.
 //! - U-4864: hardware information before initialization.
 //!
 //! ## References
@@ -180,6 +234,13 @@
 //!    `src/ss/cdb.cpp:3195–3243,3925–3975` (selector reset),
 //!    `src/ss/cdb.cpp:154–161,1438–1439,3443–3465` (sector lengths),
 //!    `src/ss/cdb.cpp:1633–1634,4054–4059` (reset factors and mask),
+//!    `src/ss/cdb.cpp:1781–1844,2622–2688` (TOC, sessions),
+//!    `src/ss/cdb.cpp:1085–1116,2935–3010` (authentication and routing),
+//!    `src/ss/cdb.cpp:1887–2012,2185–2468,2785–2859` (drive),
+//!    `src/ss/cdb.cpp:1330–1425,3248–3273,3467–3555,4106–4123` (data),
+//!    `src/ss/cdb.cpp:1033–1059,1119–1253,3681–3803` (directory),
+//!    `src/ss/cdb.cpp:1436–1467,2692–2721,3977–3992` (initialize),
+//!    `src/ss/cdb.cpp:1697–1778,3012–3032,3103–3123` (filters),
 //!    `src/ss/smpc.cpp:700–702` (time unit).
 //! 7. Ymir, ymir-emu/Ymir at `e12c8689a1fb8d85d679315abc815a6add9fd310`,
 //!    `libs/ymir-core/src/ymir/hw/cdblock/cdblock.cpp:130–134` (hard reset),
@@ -189,6 +250,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+pub mod drive;
 pub mod report;
 pub mod selector;
 
@@ -481,6 +543,8 @@ pub struct CdBlockState {
     pub selector_reset: selector::Reset,
     /// Get and put sector length codes, in that order (quirk 15).
     pub sector_lengths: [u8; 2],
+    /// Transfer, pickup and directory state of the command model.
+    pub drive: drive::Drive,
 }
 
 macro_rules! cd_versions {
@@ -515,12 +579,30 @@ macro_rules! cd_versions {
             20 => dispatch: report::Dispatch; since(3),
             21 => abort_clock: u32; since(4),
         });
+        #[allow(clippy::struct_excessive_bools, reason = "independent flags")]
+        #[derive(Clone, Copy)]
+        struct CdBlockV5 {
+            $($name: $ty,)+
+            dispatch: report::Dispatch,
+            abort_clock: u32,
+            selector_reset: selector::Reset,
+            sector_lengths: [u8; 2],
+        }
+        pod_struct!(CdBlockV5 {
+            $($id => $name: $ty,)+
+            20 => dispatch: report::Dispatch; since(3),
+            21 => abort_clock: u32; since(4),
+            22 => selector_reset: selector::Reset; since(5),
+            23 => sector_lengths: [u8; 2]; since(5),
+        });
+
         pod_struct!(CdBlockState {
             $($id => $name: $ty,)+
             20 => dispatch: report::Dispatch; since(3),
             21 => abort_clock: u32; since(4),
             22 => selector_reset: selector::Reset; since(5),
             23 => sector_lengths: [u8; 2]; since(5),
+            24 => drive: drive::Drive; since(6),
         });
 
         fn migrate_v2(prior: file::Prior<'_>, out: &mut CdBlockV3) -> Result<(), file::Error> {
@@ -553,7 +635,7 @@ macro_rules! cd_versions {
             Ok(())
         }
 
-        fn migrate_v4(prior: file::Prior<'_>, out: &mut CdBlockState) -> Result<(), file::Error> {
+        fn migrate_v4(prior: file::Prior<'_>, out: &mut CdBlockV5) -> Result<(), file::Error> {
             let mut old = CdBlockV4 {
                 $($name: out.$name,)+ dispatch: out.dispatch, abort_clock: out.abort_clock,
             };
@@ -562,12 +644,30 @@ macro_rules! cd_versions {
             }, &mut old)?;
             // HIRQ may already have been acknowledged. Never synthesize reset
             // factors on restore, even if a host is waiting for one.
-            *out = CdBlockState {
+            *out = CdBlockV5 {
                 $($name: old.$name,)+
                 dispatch: old.dispatch.upgrade_v4(old.command_waits),
                 abort_clock: old.abort_clock,
                 selector_reset: selector::Reset::IDLE,
                 sector_lengths: [0; 2],
+            };
+            Ok(())
+        }
+        fn migrate_v5(prior: file::Prior<'_>, out: &mut CdBlockState) -> Result<(), file::Error> {
+            let mut old = CdBlockV5 {
+                $($name: out.$name,)+ dispatch: out.dispatch, abort_clock: out.abort_clock,
+                selector_reset: out.selector_reset, sector_lengths: out.sector_lengths,
+            };
+            prior.decode(&file::Schema {
+                tag: CdBlock::CHUNK, version: 5, previous: Some(migrate_v4),
+            }, &mut old)?;
+            *out = CdBlockState {
+                $($name: old.$name,)+
+                dispatch: old.dispatch.upgrade_v5(old.command_waits),
+                abort_clock: old.abort_clock,
+                selector_reset: old.selector_reset,
+                sector_lengths: old.sector_lengths,
+                drive: drive::Drive::IDLE,
             };
             Ok(())
         }
@@ -633,6 +733,7 @@ impl CdBlockState {
             abort_clock: 0,
             selector_reset: selector::Reset::IDLE,
             sector_lengths: [0; 2],
+            drive: drive::Drive::IDLE,
         }
     }
 
@@ -661,9 +762,13 @@ impl CdBlockState {
     /// Free blocks in the pool.
     #[must_use]
     pub fn free_blocks(&self) -> usize {
+        self.unlinked_blocks().saturating_sub(self.drive.reserved())
+    }
+
+    fn unlinked_blocks(&self) -> usize {
         self.block_partition
             .iter()
-            .map(|partition| usize::from(*partition == DISCONNECTED))
+            .map(|&owner| usize::from(owner == DISCONNECTED))
             .sum()
     }
 }
@@ -685,10 +790,21 @@ pub enum Effect {
 pub struct Config;
 
 /// The CD block as the host sees it.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct CdBlock {
+    media: Option<top_disc::CdMedia>,
     config: Config,
     state: CdBlockState,
+}
+
+impl core::fmt::Debug for CdBlock {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("CdBlock")
+            .field("config", &self.config)
+            .field("state", &self.state)
+            .field("disc_present", &self.media.is_some())
+            .finish()
+    }
 }
 
 impl CdBlock {
@@ -696,13 +812,14 @@ impl CdBlock {
     pub const SCHEMA: file::Schema<CdBlockState> = file::Schema {
         tag: Self::CHUNK,
         version: Self::VERSION,
-        previous: Some(migrate_v4),
+        previous: Some(migrate_v5),
     };
 
     #[must_use]
     pub const fn new(config: Config) -> Self {
         Self {
             config,
+            media: None,
             state: CdBlockState::power_on(),
         }
     }
@@ -718,20 +835,24 @@ impl CdBlock {
         self.state.hirq & self.state.hirq_mask != 0
     }
 
-    /// Word read of the register at `offset`. The data transfer register
-    /// and offsets with no register return `None` until the transfer model
-    /// exists (ticket CDB-09); the board decides the bus value (U-4801). A
+    /// Word read of the register at `offset`. An idle transfer port or
+    /// unmapped offset leaves the bus undriven (U-4801). A
     /// read of CR4 lets the periodic report go on.
     pub fn read(&mut self, offset: u32) -> Option<u16> {
         self.state.response_read |= offset == reg::CR4;
-        self.peek(offset)
+        let value = self.peek(offset);
+        if offset == reg::DATATRNS && value.is_some() {
+            self.state.drive.consume();
+        }
+        value
     }
 
     /// What [`CdBlock::read`] gives, without its effect.
     #[must_use]
-    pub const fn peek(&self, offset: u32) -> Option<u16> {
+    pub fn peek(&self, offset: u32) -> Option<u16> {
         let s = &self.state;
         match offset {
+            reg::DATATRNS => self.data_word(),
             reg::HIRQ => Some(s.hirq),
             reg::HIRQMASK => Some(s.hirq_mask),
             reg::CR1 => Some(s.response[0]),
@@ -785,7 +906,7 @@ impl Stateful for CdBlock {
     type Scalars = CdBlockState;
     type Config = Config;
     const CHUNK: [u8; 4] = *b"SACD";
-    const VERSION: u16 = 5;
+    const VERSION: u16 = 6;
 
     fn config(&self) -> &Self::Config {
         &self.config
@@ -817,6 +938,8 @@ impl Stateful for CdBlock {
             && st.hirq & !hirq::ALL == 0
             && st.hirq_mask & !hirq::ALL == 0
             && st.sector_lengths.iter().all(|&code| code <= 3)
+            && st.drive.valid(st.authenticated)
+            && st.drive.reserved() <= st.unlinked_blocks()
             && st.valid_command()
             && st.fad <= 0x00FF_FFFF
             && (1..=report::PERIOD_IDLE).contains(&st.report_clock)

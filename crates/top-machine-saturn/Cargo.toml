@@ -21,6 +21,7 @@ top-scsp = { path = "../top-scsp" }
 top-scu = { path = "../top-scu" }
 top-sh7604 = { path = "../top-sh7604" }
 top-smpc = { path = "../top-smpc" }
+top-disc = { path = "../top-disc" }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
 top-vdp1 = { path = "../top-vdp1" }
@@ -28,4 +29,4 @@ top-vdp2 = { path = "../top-vdp2" }
 
 [package.metadata.top-arch]
 layer = "machine"
-deps = ["top-bus", "top-cdblock", "top-core", "top-m68000", "top-saturn", "top-scsp", "top-scu", "top-sh7604", "top-smpc", "top-vdp1", "top-vdp2"]
+deps = ["top-bus", "top-cdblock", "top-core", "top-disc", "top-m68000", "top-saturn", "top-scsp", "top-scu", "top-sh7604", "top-smpc", "top-vdp1", "top-vdp2"]

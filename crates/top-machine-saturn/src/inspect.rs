@@ -340,7 +340,7 @@ impl Machine {
             _ => match bus::halves(region, Access::read(physical, Width::Byte)) {
                 (first, Some(second)) => {
                     let upper = self.peek_half(first);
-                    let lower = if matches!(region, Region::CdBlock(_)) {
+                    let lower = if matches!(region, Region::CdBlock(at) if at & 0x8_0000 != 0) {
                         upper
                     } else {
                         self.peek_half(second)
@@ -378,7 +378,13 @@ impl Machine {
             Region::WorkRamLow(at) => word_at(hw.ram_low.bytes(), at),
             Region::AbusCs0(_) | Region::AbusCs1(_) | Region::AbusDummy(_) => 0xFFFF,
             Region::CdBlock(at) => cd_register(at)
-                .and_then(|register| hw.cd.peek(register))
+                .and_then(|register| {
+                    if register == top_cdblock::reg::DATATRNS && at & 2 != 0 {
+                        hw.cd.peek_second_word()
+                    } else {
+                        hw.cd.peek(register)
+                    }
+                })
                 .unwrap_or(open),
             Region::SoundRam(at) => word_at(hw.scsp.sound_ram(), at),
             Region::ScspRegisters(at) => hw.scsp.read(at).unwrap_or(open),

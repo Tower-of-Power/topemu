@@ -172,8 +172,8 @@ impl Hardware {
             _ => match bus::halves(region, access) {
                 (first, Some(second)) => {
                     let upper = self.read_half(first);
-                    // The second half of a CD block read gives the first again.
-                    let lower = if matches!(region, Region::CdBlock(_)) {
+                    // Only the upper CS2 mirror repeats the first word (bus rule 2).
+                    let lower = if matches!(region, Region::CdBlock(at) if at & 0x8_0000 != 0) {
                         upper
                     } else {
                         self.read_half(second)
@@ -568,7 +568,7 @@ impl Devices {
             Effect::CdBlock(on) => {
                 if on != self.hw.board.cd_on {
                     self.hw.board.cd_on = on;
-                    self.hw.cd = CdBlock::new(top_cdblock::Config);
+                    self.hw.cd.reset();
                 }
                 return;
             }

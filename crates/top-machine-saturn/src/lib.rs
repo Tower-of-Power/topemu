@@ -26,7 +26,7 @@
 //!
 //! # Not here yet
 //!
-//! - CD commands beyond status and hardware info, discs and cartridges.
+//! - CD file access, audio playback, disc changes and cartridges.
 //! - The drawing time of a VDP1 command. A table takes the time to read it.
 //! - The board level that tells the master from the slave in a bus register of
 //!   the SH7604, which that crate does not take as an input.
@@ -61,8 +61,8 @@ pub use top_saturn::profile::{BOOT_ROMS, BootRom, FirmwareError, FirmwareGroup, 
 pub use top_smpc::Area;
 pub use top_smpc::rtc::{Battery, Start};
 
-/// Epoch 17 keeps the VDP2 line colour table address and inserts its colour.
-pub const BEHAVIOUR_EPOCH: u16 = 17;
+/// Epoch 18 clocks the CD pickup and host transfers.
+pub const BEHAVIOUR_EPOCH: u16 = 18;
 
 mod audio;
 

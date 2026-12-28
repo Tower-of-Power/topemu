@@ -27,5 +27,8 @@ filed_from: "[CD block](../../crates/top-cdblock/src/lib.rs)"
   In separate runs sample status, E1 and data command acceptance during
   the check. Distinguish open tray from closed and empty. Identify media
   by hash only.
-- **Current implementation choice** — The crate has a Boolean and command
-  codes. Result and timing behaviour await CDB-11.
+- **Current implementation choice** — Follow the image model in R-10.
+  The drive reads the identifier in the first data sector, separately from
+  the BIOS checks of the code that follows. The data check uses the FAD
+  seek model and schedules EFLS 60 clocks after delivery. The physical
+  ring and the file worker polling phase remain unmeasured.
