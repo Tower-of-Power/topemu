@@ -1029,6 +1029,7 @@ fn trace_row(entry: &NesTraceEntry, config: TraceConfig) -> TraceEntry {
     bytes[..3].copy_from_slice(&entry.bytes);
     let r = entry.registers;
     TraceEntry {
+        context: None,
         seq: 0,
         cut: entry.at,
         source: CPU,

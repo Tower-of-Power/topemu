@@ -194,6 +194,7 @@ impl<'a> Rig<'a> {
         )
         .unwrap();
         let runtime = Rc::new(Runtime {
+            content_id: Arc::default(),
             audio_monitor: driver.audio.monitor(),
             commands,
             events,

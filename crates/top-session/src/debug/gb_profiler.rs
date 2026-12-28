@@ -40,6 +40,7 @@ pub(crate) const fn profile_bank(banked: GbBankedAddress) -> Option<u16> {
 #[must_use]
 fn profile_address(banked: GbBankedAddress) -> ProfileAddress {
     ProfileAddress {
+        context: None,
         pc: u32::from(banked.addr),
         bank: profile_bank(banked),
     }
@@ -310,6 +311,7 @@ impl GbProfiler {
             cpus: vec![(
                 SM83,
                 ProfileCpu {
+                    contexts: top_host_api::evidence::ContextDictionary::default(),
                     total: self.total,
                     pcs,
                     functions,

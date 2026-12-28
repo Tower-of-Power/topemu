@@ -24,6 +24,7 @@ mod inspect;
 mod io_tools;
 mod lspc;
 mod mame;
+mod md;
 mod native;
 mod neo_debug;
 mod neogeo;

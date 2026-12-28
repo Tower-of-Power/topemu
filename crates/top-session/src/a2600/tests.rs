@@ -3083,6 +3083,7 @@ mod collectors {
         // staged, because its cost waits for the next opcode fetch.
         let view = session.a2600_profiler_view().unwrap();
         let jump = ProfileAddress {
+            context: None,
             pc: 0xf003,
             bank: Some(1),
         };

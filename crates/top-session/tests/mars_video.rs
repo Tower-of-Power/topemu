@@ -1264,6 +1264,26 @@ fn serial_cartridge_replays_a_port_movie_at_the_recorded_cut() {
 }
 
 #[test]
+fn cartridge_sound_ram_needs_an_admitted_probe() {
+    use top_host_api::{DebugError, MdProbeExt};
+
+    let cart = fixture::cartridge();
+    let mut serial = open::<true>(&cart);
+    let cut = serial.cut();
+    let probe = serial.probe().unwrap();
+    let (at, ram) = probe.md_ext().unwrap().md_sound_ram().unwrap();
+    assert_eq!((at, ram.len()), (cut, 8192));
+    assert!(probe.md_ext_mut().is_some());
+    assert_eq!(serial.cut(), cut);
+    serial.set_integrity_mode(true).unwrap();
+    assert_eq!(serial.md_sound_ram(), Err(DebugError::Refused));
+    assert_eq!(
+        open::<false>(&cart).md_sound_ram(),
+        Err(DebugError::Refused)
+    );
+}
+
+#[test]
 fn cartridge_profiles_reject_each_others_states_before_mutation() {
     use top_host_api::{ExecutionReport, StateContext, StateSource};
 

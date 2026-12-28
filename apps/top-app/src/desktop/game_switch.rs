@@ -763,8 +763,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     profiles,
                     labels: staged.a5200_labels(),
                 }),
-            key_names: staged
-                .content_id(self.library.declared(&staged.locator))
+            key_names: core
+                .runtime
+                .content_id()
+                .cloned()
+                .or_else(|| staged.content_id(self.library.declared(&staged.locator)))
                 .and_then(|content_id| {
                     let family = staged.hardware_family();
                     self.families

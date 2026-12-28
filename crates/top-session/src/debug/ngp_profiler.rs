@@ -334,6 +334,7 @@ impl CpuProfile {
         }
         self.calls.charge(
             frames.iter().map(|frame| ProfileAddress {
+                context: None,
                 pc: frame.entry,
                 bank: None,
             }),
@@ -376,7 +377,11 @@ impl CpuProfile {
     }
 
     fn view(&self) -> ProfileCpu {
-        let address = |pc| ProfileAddress { pc, bank: None };
+        let address = |pc| ProfileAddress {
+            context: None,
+            pc,
+            bank: None,
+        };
         let mut pcs: Vec<_> = self
             .pcs
             .iter()
@@ -413,6 +418,7 @@ impl CpuProfile {
             ))
         });
         ProfileCpu {
+            contexts: top_host_api::evidence::ContextDictionary::default(),
             total: self.total.view(),
             pcs,
             functions,

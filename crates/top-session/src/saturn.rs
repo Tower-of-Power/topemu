@@ -3,7 +3,7 @@
 //!
 //! The console holds the pad switches and the reset button. The session
 //! supplies the field storage and presents the machine's native capture.
-//! This is the no-disc console. It does not deliver audio yet.
+//! The no-disc console delivers stereo independently of picture completeness.
 //!
 //! The machine numbers the display area from its top border. Show the
 //! first 240 rasters for NTSC or 288 for PAL, including driven black. Leave
@@ -16,7 +16,7 @@
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::NonZeroU64;
 
-use top_core::av::{Field, PixelCode, SourceId, SourceLine, VideoStandard};
+use top_core::av::{Field, PcmBatch, PixelCode, SourceId, SourceLine, VideoStandard};
 use top_core::saturn::{Model, PowerOnError, Saturn, SaturnExt, Start, Video, machine::Machine};
 use top_core::{Slot, System};
 use top_host_api::{
@@ -111,6 +111,7 @@ impl SaturnSession {
     /// Reports the cut and target if the machine stops before the target.
     pub fn run_field(&mut self, index: u64) -> Result<Option<FrameRef<'_>>, StopReason> {
         self.advance(index, ExecutionPhase::Retained, true)
+            .map(|(frame, _)| frame)
     }
 
     fn advance(
@@ -118,7 +119,7 @@ impl SaturnSession {
         index: u64,
         phase: ExecutionPhase,
         show: bool,
-    ) -> Result<Option<FrameRef<'_>>, StopReason> {
+    ) -> Result<(Option<FrameRef<'_>>, PcmBatch<'_>), StopReason> {
         let target = self.system.saturn_next_field_cut();
         let field = self
             .system
@@ -128,10 +129,12 @@ impl SaturnSession {
             self.persistence.confirm(&self.system);
         }
         self.next_field = index.wrapping_add(1);
-        if show && phase != ExecutionPhase::Speculative {
-            return Ok(self.screen.show(&field));
-        }
-        Ok(None)
+        let frame = if show && phase != ExecutionPhase::Speculative {
+            self.screen.show(&field)
+        } else {
+            None
+        };
+        Ok((frame, self.video.pcm()))
     }
 
     /// Encode the machine at this cut, including the held switches.

@@ -612,3 +612,31 @@ fn preload_preserves_mega_cd_keys_slots_and_mounted_sectors() {
     toc.read_frame(150, &mut frame).unwrap();
     assert_eq!(frame.raw.as_slice(), expected);
 }
+
+#[test]
+fn sega_disc_boot_omits_the_empty_cartridge_and_firmware() {
+    use top_runtime::RuntimeSession;
+
+    let mut player = Player::new();
+    x32cd_bios(&mut player.config, player.dir.path());
+    let empty = stage_no_disc(&player.config, &player.folders, None, None).unwrap();
+    let session = empty.no_disc().unwrap().session(None).unwrap();
+    let id = session.content_id().unwrap();
+    assert_eq!(id.profile.key(), "sega.mcd");
+    assert!(id.media.is_empty());
+
+    for (profile, enhanced) in [("sega.mcd", false), ("sega.32xcd", true)] {
+        let (path, _) = cue(player.dir.path(), profile, enhanced);
+        let staged = player.stage(&Source::file(path)).unwrap();
+        let disc = &staged.sega_cd().unwrap().diagnostic_discs()[0];
+        let id = match &staged.launch {
+            Launch::MegaCd(cd) => cd.session(None).unwrap().content_id(),
+            Launch::X32Cd(cd) => cd.media.session(None).unwrap().content_id(),
+            _ => panic!("expected a Sega disc boot"),
+        }
+        .unwrap();
+        assert_eq!(id.profile.key(), profile);
+        assert_eq!(id.media.len(), 1);
+        assert_eq!(id.disc(0).unwrap().digest, disc.fingerprint().unwrap());
+    }
+}

@@ -310,6 +310,12 @@ fn run_silent_parts<X: Exec<Obs: Rewind>>(
 }
 
 impl NativeSession<S32xCd> {
+    /// The program and ordered discs of this assembly, independent of tray state.
+    #[must_use]
+    pub fn cd_mounts(&self) -> top_core::CdMounts<'_> {
+        self.system.cd_mounts()
+    }
+
     /// Create a session from an admitted machine.
     #[must_use]
     pub fn new_x32cd(system: System<S32xCd>) -> Self {
@@ -1524,6 +1530,25 @@ mod tests {
                 effects: &mut Sink::default(),
             },
         )
+    }
+
+    #[test]
+    fn x32cd_sound_ram_uses_inspection_on_both_profiles() {
+        use top_host_api::{DebugError, MdProbeExt};
+
+        let mut serial = exact(&debugger_program());
+        for live in [&mut session(), &mut serial] {
+            let cut = live.cut();
+            let probe = live.probe().unwrap();
+            let (at, ram) = probe.md_ext().unwrap().md_sound_ram().unwrap();
+            assert_eq!((at, ram.len()), (cut, 8192));
+            assert!(probe.md_ext_mut().is_some());
+            assert_eq!(live.cut(), cut);
+        }
+        serial.set_integrity_mode(true).unwrap();
+        assert!(serial.md_ext().is_none());
+        assert!(serial.md_ext_mut().is_none());
+        assert_eq!(serial.md_sound_ram(), Err(DebugError::Refused));
     }
 
     #[test]

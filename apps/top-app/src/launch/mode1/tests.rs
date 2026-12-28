@@ -262,6 +262,50 @@ impl Paired {
     }
 }
 
+#[test]
+fn paired_tower_counts_only_discs_when_selecting_a_tray_member() {
+    use top_host_api::{CoreSession, HostEvent, HostEventKind, MediaControl};
+    use top_runtime::{RuntimeSession, attachment::image_medium};
+
+    let paired = Paired::new();
+    let pair = Mode1::saved(&paired.config, &paired.key).unwrap().unwrap();
+    let staged = paired.stage().unwrap();
+    assert_eq!(staged.key, paired.key);
+    let Launch::X32Cd(launch) = &staged.launch else {
+        panic!("expected 32X CD")
+    };
+    let boot = launch.mode1.as_ref().unwrap();
+    let mut session = launch
+        .media
+        .mode1_session(&staged.bytes, boot.tmss.clone(), None, None)
+        .unwrap();
+    let id = session.content_id().unwrap();
+    assert_eq!(id.profile.key(), "sega.32xcd");
+    assert_eq!(id.media.len(), 3);
+    assert_eq!(id.media[0], image_medium("cartridge", &cart_with_sram()));
+    assert_eq!(session.image_count(), 2);
+    assert_ne!(pair.members()[0].fingerprint, pair.members()[1].fingerprint);
+    for (row, saved) in id.media[1..].iter().zip(pair.members()) {
+        assert_eq!(row.role, "disc");
+        assert_eq!(row.scheme, top_content::MediumScheme::Fingerprint);
+        assert_eq!(row.digest, saved.fingerprint);
+        assert_eq!(row.size, 151 * 2448);
+    }
+    let before = session.x32cd_identity();
+    for kind in [
+        HostEventKind::DiscEjected(true),
+        HostEventKind::DiscIndex(1),
+        HostEventKind::DiscEjected(false),
+    ] {
+        session.push_event(HostEvent { at: None, kind }).unwrap();
+    }
+    assert_eq!(session.image_index(), 1);
+    assert_eq!(id.disc(session.image_index()), Some(&id.media[2]));
+    assert_eq!(id.disc(session.image_count()), None);
+    assert_eq!(session.content_id().unwrap(), id);
+    assert_eq!(session.x32cd_identity(), before);
+}
+
 fn missing_disc(number: usize) -> ProblemKind {
     ProblemKind::X32CdPairing(PairingProblem::Disc {
         number,
@@ -602,4 +646,31 @@ fn local_renderer_execution() {
     }
     running.runtime.shutdown().unwrap();
     assert!(pictures.len() > 1, "native picture did not change");
+}
+
+#[test]
+fn pro_tower_identifies_the_whole_cartridge_across_banks() {
+    let root = tempfile::tempdir().unwrap();
+    let mut config = Config::default();
+    x32cd_bios(&mut config, root.path());
+    let rom = root.path().join("project.32x");
+    let mut cart = cart_with_sram();
+    cart.resize(0x10_0000, 0);
+    cart[0x100..0x108].copy_from_slice(b"SEGA SSF");
+    cart[0x3c0..0x3d0].copy_from_slice(b"CD32X EDCD LOAD ");
+    cart[0x8_0000] = 1;
+    fs::write(&rom, &cart).unwrap();
+    cue(root.path(), "project", false);
+    let staged = super::super::stage(&config, root.path(), &rom).unwrap();
+    assert!(staged.board.short.contains("Mega EverDrive PRO"));
+    let running = staged
+        .spawn(MonotonicClock::default(), RuntimeOptions::default())
+        .unwrap();
+    let id = running.runtime.content_id().unwrap();
+    assert_eq!(
+        id.media[0],
+        top_runtime::attachment::image_medium("cartridge", &cart)
+    );
+    assert_eq!(id.media.len(), 2);
+    running.runtime.shutdown().unwrap();
 }

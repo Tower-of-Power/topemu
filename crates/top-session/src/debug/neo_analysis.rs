@@ -71,12 +71,11 @@
 //!
 //! # Profiler
 //!
-//! The Mega Drive's profiler, unchanged, fed from the same boundaries
-//! (`Observer::md_stack`) the call history uses, and from the instruction starts the
-//! observer already sees. A row is the address, qualified by the bank when the board has
-//! banks ([`NeoBoard::BANKED`]): the NGCD has none. A cartridge board will report the P bank
-//! and the NEO-ZMC window of each instruction (`Banking::Reported`); until one does, the
-//! observer stages no bank and those rows carry none.
+//! The shared profiler receives the same boundaries as the call history.
+//! A banked board resolves a call at the callee's first retained start.
+//! The Neo Geo stack callback carries no mapping. Until the cartridge
+//! adapter supplies sampled mappings, starts stay unqualified and missing
+//! destination evidence counts as a gap.
 //!
 //! # Guest-fault detectors
 //!
@@ -145,13 +144,15 @@ use top_core::{
 use top_host_api::{
     AddressSpace, CdlConfig, CdlFlags, CdlSpaceSummary, CdlSummary, DebugError, MAX_TRACE_BYTES,
     MdProfilerView, NeoBeamGrid, NeoFaultKind, NeoFaultsView, NeoFinding, NeoSpacingRule, SourceId,
-    Time, TraceConfig, TraceCpuMask, TraceEntry, TraceLogView, TraceRegisters,
+    Time, TraceConfig, TraceCpuMask, TraceLogView, TraceRegisters,
+    evidence::{InstructionMapping, MappedStart},
 };
 use top_probe::{listing, symbols::Symbols};
 
 use super::{
     neo::{NeoBoard, NeoCpu},
     profiler::{Banking, Log, Pass, PassMark},
+    trace::MappedTrace,
 };
 
 /// Facts one pass may stage before it drops the rest.
@@ -256,6 +257,9 @@ impl Fact {
 #[derive(Clone)]
 pub(crate) struct StageMark {
     facts: usize,
+    mappings: usize,
+    ring: [VecDeque<(u32, u8)>; 2],
+    unfinished: [Option<Fact>; 2],
     open: [Option<usize>; 2],
     pending_regs: [Option<TraceRegisters>; 2],
     lost: u64,
@@ -267,6 +271,8 @@ pub(crate) struct StageMark {
 pub(crate) struct Stage {
     pub(crate) cap: Option<Capture>,
     facts: Vec<Fact>,
+    /// Sparse, keyed by fact index. At most one mapping per staged start.
+    mappings: Vec<(usize, InstructionMapping)>,
     /// The staged instruction of each CPU that has not ended.
     open: [Option<usize>; 2],
     /// Register sample captured right before the next `ProbeEvent::Insn` of each CPU.
@@ -296,6 +302,9 @@ impl Stage {
     pub(crate) fn mark(&self) -> StageMark {
         StageMark {
             facts: self.facts.len(),
+            mappings: self.mappings.len(),
+            ring: self.ring.clone(),
+            unfinished: self.open.map(|index| index.map(|i| self.facts[i])),
             open: self.open,
             pending_regs: self.pending_regs,
             lost: self.lost,
@@ -305,6 +314,13 @@ impl Stage {
 
     pub(crate) fn rewind(&mut self, mark: &StageMark) {
         self.facts.truncate(mark.facts);
+        self.mappings.truncate(mark.mappings);
+        self.ring.clone_from(&mark.ring);
+        for (index, fact) in mark.open.into_iter().zip(mark.unfinished) {
+            if let (Some(index), Some(fact)) = (index, fact) {
+                self.facts[index] = fact;
+            }
+        }
         self.open = mark.open;
         self.pending_regs = mark.pending_regs;
         self.lost = mark.lost;
@@ -314,6 +330,8 @@ impl Stage {
     /// Forget everything staged, for a load or a rewound timeline.
     pub(crate) fn clear(&mut self) {
         self.facts.clear();
+        self.mappings.clear();
+        self.prof = Pass::default();
         self.open = [None; 2];
         self.pending_regs = [None; 2];
         self.lost = 0;
@@ -376,7 +394,13 @@ impl Stage {
     }
 
     /// An instruction starts on `cpu`.
-    pub(crate) fn insn(&mut self, cpu: NeoCpu, pc: u32, at: u64) {
+    pub(crate) fn insn(
+        &mut self,
+        cpu: NeoCpu,
+        pc: u32,
+        at: u64,
+        mapping: Option<InstructionMapping>,
+    ) {
         let master = usize::from(cpu.master());
         let registers = self.pending_regs[master].take();
         let Some(cap) = self.cap else {
@@ -385,10 +409,13 @@ impl Stage {
         if cap.profile {
             self.prof.start(
                 cpu.master(),
-                InstructionStart {
-                    at: (cap.time)(at),
-                    pc,
-                    bank: None,
+                MappedStart {
+                    start: InstructionStart {
+                        at: (cap.time)(at),
+                        pc,
+                        bank: None,
+                    },
+                    mapping,
                 },
             );
         }
@@ -396,6 +423,9 @@ impl Stage {
             return;
         }
         if self.facts.len() < MAX_FACTS {
+            if let Some(mapping) = mapping {
+                self.mappings.push((self.facts.len(), mapping));
+            }
             self.open[master] = Some(self.facts.len());
             self.facts.push(Fact::Insn {
                 cpu,
@@ -509,9 +539,14 @@ impl Stage {
     }
 
     /// A stack boundary was committed.
-    pub(crate) fn boundary(&mut self, master: u8, boundary: StackBoundary, bank: u16) {
+    pub(crate) fn boundary(
+        &mut self,
+        master: u8,
+        boundary: StackBoundary,
+        return_mapping: Option<InstructionMapping>,
+    ) {
         if self.cap.is_some_and(|cap| cap.profile) {
-            self.prof.boundary(master, boundary, bank);
+            self.prof.boundary(master, boundary, return_mapping);
         }
     }
 
@@ -519,86 +554,6 @@ impl Stage {
     pub(crate) fn accept(&mut self, master: u8, kind: InputKind, at: u64) {
         if self.cap.is_some_and(|cap| cap.profile) {
             self.prof.accept(master, kind, at);
-        }
-    }
-}
-
-// ----- trace -----
-
-/// The bounded instruction trace.
-pub(crate) struct NeoTrace {
-    config: TraceConfig,
-    entries: VecDeque<TraceEntry>,
-    next: u64,
-    total: u64,
-    dropped: u64,
-    epoch: u64,
-}
-
-impl NeoTrace {
-    fn new(config: TraceConfig, epoch: u64) -> Self {
-        Self {
-            config,
-            entries: VecDeque::new(),
-            next: 0,
-            total: 0,
-            dropped: 0,
-            epoch,
-        }
-    }
-
-    fn wants(&self, cpu: NeoCpu) -> bool {
-        self.config.cpus.contains(match cpu {
-            NeoCpu::M68k => TraceCpuMask::M68K,
-            NeoCpu::Z80 => TraceCpuMask::Z80,
-        })
-    }
-
-    fn push(
-        &mut self,
-        cpu: NeoCpu,
-        pc: u32,
-        at: Time,
-        len: u8,
-        bytes: [u8; MAX_TRACE_BYTES],
-        registers: Option<TraceRegisters>,
-    ) {
-        if !self.wants(cpu) {
-            return;
-        }
-        if self.entries.len() == self.config.capacity {
-            self.entries.pop_front();
-            self.dropped = self.dropped.saturating_add(1);
-        }
-        self.entries.push_back(TraceEntry {
-            snes: None,
-            seq: self.next,
-            cut: at,
-            source: cpu.source(),
-            pc,
-            bank: None,
-            bytes,
-            len,
-            registers: registers.filter(|_| self.config.capture_registers),
-        });
-        self.next = self.next.wrapping_add(1);
-        self.total = self.total.saturating_add(1);
-    }
-
-    fn clear(&mut self, epoch: u64) {
-        self.entries.clear();
-        self.total = 0;
-        self.dropped = 0;
-        self.epoch = epoch;
-    }
-
-    fn view(&self) -> TraceLogView {
-        TraceLogView {
-            config: Some(self.config),
-            entries: self.entries.iter().copied().collect(),
-            total_recorded: self.total,
-            dropped: self.dropped,
-            epoch: self.epoch,
         }
     }
 }
@@ -1290,7 +1245,7 @@ impl NeoFaults {
 /// Trace, logger, profiler and detectors of one debugger.
 #[derive(Default)]
 pub(crate) struct Analysis {
-    trace: Option<NeoTrace>,
+    trace: Option<MappedTrace>,
     cdl: Option<NeoCdl>,
     profile: Option<Log>,
     faults: Option<NeoFaults>,
@@ -1309,6 +1264,22 @@ fn peek<B: NeoBoard>(board: &B, cpu: NeoCpu, pc: u32) -> Vec<u8> {
             }
         })
         .collect()
+}
+
+/// Operand reads share the data bus. Count a Z80 operand only once. The
+/// 68000 also prefetches the next word, indistinguishable from a data read.
+fn is_operand(cpu: NeoCpu, addr: u32, size: u8, (pc, len, seen): &mut (u32, u8, u16)) -> bool {
+    let index = addr.wrapping_sub(*pc) & cpu.mask();
+    match cpu {
+        NeoCpu::M68k => size == 2 && index < u32::from(*len) + 2,
+        NeoCpu::Z80 => {
+            let hit = (1..u32::from(*len)).contains(&index) && *seen & (1_u16 << index) == 0;
+            if hit {
+                *seen |= 1_u16 << index;
+            }
+            hit
+        }
+    }
 }
 
 impl Analysis {
@@ -1334,7 +1305,7 @@ impl Analysis {
         let trace_cpus = self
             .trace
             .as_ref()
-            .map_or(TraceCpuMask::NONE, |trace| trace.config.cpus);
+            .map_or(TraceCpuMask::NONE, |trace| trace.config().cpus);
         let cdl_cpus = self
             .cdl
             .as_ref()
@@ -1342,8 +1313,8 @@ impl Analysis {
         let regs = self
             .trace
             .as_ref()
-            .filter(|trace| trace.config.capture_registers)
-            .map_or(TraceCpuMask::NONE, |trace| trace.config.cpus);
+            .filter(|trace| trace.config().capture_registers)
+            .map_or(TraceCpuMask::NONE, |trace| trace.config().cpus);
         self.active().then(|| Capture {
             time: board.bus_time(),
             insn: trace_cpus | cdl_cpus,
@@ -1366,7 +1337,7 @@ impl Analysis {
     // trace
 
     pub(crate) fn trace_config(&self) -> Option<TraceConfig> {
-        self.trace.as_ref().map(|trace| trace.config)
+        self.trace.as_ref().map(MappedTrace::config)
     }
 
     pub(crate) fn set_trace(&mut self, config: Option<TraceConfig>) -> Result<(), DebugError> {
@@ -1379,14 +1350,14 @@ impl Analysis {
             return Err(DebugError::InvalidTarget);
         }
         let epoch = self.next_epoch();
-        self.trace = Some(NeoTrace::new(config, epoch));
+        self.trace = Some(MappedTrace::new(config, epoch));
         Ok(())
     }
 
     pub(crate) fn trace_view(&self) -> TraceLogView {
         self.trace
             .as_ref()
-            .map_or_else(TraceLogView::default, NeoTrace::view)
+            .map_or_else(TraceLogView::default, MappedTrace::view)
     }
 
     pub(crate) fn clear_trace(&mut self) -> Result<(), DebugError> {
@@ -1553,6 +1524,12 @@ impl Analysis {
             return;
         }
         stage.cap = self.capture(board);
+        if gap && self.trace.as_ref().is_some_and(MappedTrace::has_history) {
+            let epoch = self.next_epoch();
+            if let Some(trace) = &mut self.trace {
+                trace.clear(epoch);
+            }
+        }
         if gap && let Some(faults) = &mut self.faults {
             faults.gap();
         }
@@ -1584,6 +1561,7 @@ impl Analysis {
         bus: &[NeoBusEvent],
     ) {
         let facts = mem::take(&mut stage.facts);
+        let mappings = mem::take(&mut stage.mappings);
         stage.open = [None; 2];
         stage.pending_regs = [None; 2];
         let lost = mem::take(&mut stage.lost);
@@ -1599,7 +1577,11 @@ impl Analysis {
         }
         let time = board.bus_time();
         let mut current: [Option<(u32, u8, u16)>; 2] = [None; 2];
-        for fact in facts.iter().filter(|fact| fact.at() < cut.edge) {
+        for (index, fact) in facts
+            .iter()
+            .enumerate()
+            .filter(|(_, fact)| fact.at() < cut.edge)
+        {
             match *fact {
                 Fact::OpenRead { .. } => {}
                 Fact::Insn {
@@ -1610,15 +1592,32 @@ impl Analysis {
                     mut bytes,
                     registers,
                 } => {
-                    if len == 0 {
-                        // Still open at the cut: read it from storage.
+                    let mapping = mappings
+                        .binary_search_by_key(&index, |row| row.0)
+                        .ok()
+                        .map(|i| mappings[i].1);
+                    if len == 0 && mapping.is_none() {
+                        // Only legacy rows permit a best-effort peek at the cut.
                         let seen = peek(board, cpu, pc);
                         len = instruction_len(cpu, pc, &seen);
                         bytes[..seen.len()].copy_from_slice(&seen);
                     }
                     current[usize::from(cpu.master())] = Some((pc, len, 0));
-                    if let Some(trace) = &mut self.trace {
-                        trace.push(cpu, pc, time(at), len, bytes, registers);
+                    if let Some(trace) = &mut self.trace
+                        && wants_cpu(trace.config().cpus, cpu)
+                    {
+                        let start = InstructionStart {
+                            at: time(at),
+                            pc,
+                            bank: None,
+                        };
+                        trace.record(
+                            cpu.source(),
+                            MappedStart { start, mapping },
+                            bytes,
+                            len,
+                            registers,
+                        );
                     }
                     if let Some(cdl) = &mut self.cdl {
                         cdl.instruction(board, cpu, pc, len);
@@ -1632,28 +1631,10 @@ impl Analysis {
                     ..
                 } => {
                     if let Some(cdl) = &mut self.cdl {
-                        // An instruction reads its operand bytes as plain memory reads. A Z80
-                        // operand is read once; the 68000 reads its extension words and
-                        // prefetches the next word from the same window, which the bus does not
-                        // tell from a data read, so every word read there is part of the
-                        // instruction stream.
                         let operand = !write
-                            && current[usize::from(cpu.master())].as_mut().is_some_and(
-                                |(pc, len, seen)| {
-                                    let index = addr.wrapping_sub(*pc) & cpu.mask();
-                                    match cpu {
-                                        NeoCpu::M68k => size == 2 && index < u32::from(*len) + 2,
-                                        NeoCpu::Z80 => {
-                                            let hit = (1..u32::from(*len)).contains(&index)
-                                                && *seen & (1_u16 << index) == 0;
-                                            if hit {
-                                                *seen |= 1_u16 << index;
-                                            }
-                                            hit
-                                        }
-                                    }
-                                },
-                            );
+                            && current[usize::from(cpu.master())]
+                                .as_mut()
+                                .is_some_and(|state| is_operand(cpu, addr, size, state));
                         if !operand {
                             cdl.access(board, cpu, (addr, size), write);
                         }
@@ -1662,7 +1643,7 @@ impl Analysis {
             }
         }
         if let Some(trace) = &mut self.trace {
-            trace.dropped = trace.dropped.saturating_add(lost);
+            trace.lose(lost);
         }
         if let Some(faults) = &mut self.faults {
             if lost != 0 {
@@ -1960,14 +1941,14 @@ mod tests {
         };
         // `moveq #1,d0` fetched as one word before its instruction starts.
         stage.access(NeoCpu::M68k, 0x400, 2, 0x7001, CycleKind::Fetch, 5, None);
-        stage.insn(NeoCpu::M68k, 0x400, 10);
+        stage.insn(NeoCpu::M68k, 0x400, 10, None);
         stage.insn_end(NeoCpu::M68k);
         let Some(&Fact::Insn { len, bytes, .. }) = stage.facts.first() else {
             panic!("an instruction was staged");
         };
         assert_eq!((len, &bytes[..2]), (2, &[0x70, 0x01][..]));
         let mark = stage.mark();
-        stage.insn(NeoCpu::M68k, 0x402, 20);
+        stage.insn(NeoCpu::M68k, 0x402, 20, None);
         stage.rewind(&mark);
         assert_eq!(stage.facts.len(), 1);
     }

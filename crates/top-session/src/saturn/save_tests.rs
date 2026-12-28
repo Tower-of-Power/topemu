@@ -68,7 +68,9 @@ fn boot(image: &[u8], battery: Battery, saves: SaveSet) -> SaturnSession {
 struct Sink;
 
 impl AudioSink for Sink {
-    fn push(&mut self, _: PcmBatch<'_>) {}
+    fn push(&mut self, _: PcmBatch<'_>) {
+        panic!("audio delivery was disabled");
+    }
 }
 
 impl EffectSink for Sink {
@@ -336,4 +338,72 @@ fn saturn_foreign_date_only_protects_the_host_and_sealed_saves_never_escape() {
     assert_eq!(sealed.battery(), other);
     assert!(sealed.saves().offer(BACKUP).is_none());
     assert!(!sealed.keep_backup());
+}
+
+#[test]
+fn stereo_delivery_is_independent_of_video_and_follows_a_file_load() {
+    #[derive(Default)]
+    struct Recording(Vec<(u64, Vec<[i16; 2]>)>);
+    impl AudioSink for Recording {
+        fn push(&mut self, batch: PcmBatch<'_>) {
+            assert_eq!(batch.rate.numerator, 48_000);
+            assert_eq!(batch.rate.denominator.get(), 1);
+            self.0.push((batch.first, batch.frames.to_vec()));
+        }
+    }
+
+    // Program a one-word loop on slot zero, direct to the right channel.
+    let mut image = vec![0; 512 * 1024];
+    image[..8].copy_from_slice(&[0, 0, 4, 0, 6, 0, 0x20, 0]);
+    let writes: [(u32, u32); 6] = [
+        (0x25A0_0000, 0xF000),
+        (0x25B0_0400, 15),
+        (0x25B0_0006, 1),
+        (0x25B0_000C, 0x100),
+        (0x25B0_0016, 0xEF00),
+        (0x25B0_0000, 0x1820),
+    ];
+    for (n, (address, value)) in writes.into_iter().enumerate() {
+        let pc = 0x400 + 8 * n;
+        let data = 0x500 + 8 * n;
+        // mov.l @(disp,pc),r1 / mov.l @(disp,pc),r2 / mov.w r2,@r1 / nop
+        image[pc..pc + 8].copy_from_slice(&[0xD1, 63, 0xD2, 64, 0x21, 0x21, 0, 9]);
+        image[data..data + 4].copy_from_slice(&address.to_be_bytes());
+        image[data + 4..data + 8].copy_from_slice(&value.to_be_bytes());
+    }
+    image[0x430..0x436].copy_from_slice(&[0, 0x1B, 0xAF, 0xFD, 0, 9]);
+
+    let mut session = boot(&image, FIRST, SaveSet::new());
+    let mut recording = Recording::default();
+    let mut capture = |session: &mut SaturnSession, phase| {
+        let mut out = FrameOutputs {
+            video: VideoOut::None,
+            audio: &mut recording,
+            effects: &mut Sink,
+        };
+        let ctl = RunControl {
+            video: false,
+            audio: true,
+            audio_never_needed: false,
+            phase,
+        };
+        assert_eq!(session.run_frame(ctl, &mut out), RunOutcome::FrameDone);
+        assert!(matches!(out.video, VideoOut::None));
+    };
+    capture(&mut session, ExecutionPhase::Retained);
+    let saved = session.save_file().unwrap();
+    capture(&mut session, ExecutionPhase::Retained);
+    let hash = session.state_hash().unwrap();
+    session.load_file(&saved).unwrap();
+    run(&mut session, ExecutionPhase::Replay);
+    assert_eq!(session.state_hash().unwrap(), hash);
+    session.load_file(&saved).unwrap();
+    capture(&mut session, ExecutionPhase::Replay);
+    assert_eq!(recording.0.len(), 3);
+    let (first, frames) = &recording.0[0];
+    assert_eq!(*first, 0);
+    assert_eq!(frames[0], [0, 0]);
+    assert_eq!(recording.0[1].0, frames.len() as u64);
+    assert!(recording.0[1].1.iter().all(|&pair| pair == [0, -4096]));
+    assert_eq!(recording.0[1], recording.0[2]);
 }

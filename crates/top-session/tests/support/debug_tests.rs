@@ -522,8 +522,10 @@ fn md_audio_probe_reads_live_chips_without_changing_state_or_pcm() {
 #[test]
 fn md_audio_probe_refuses_integrity_mode_and_power_base_converter() {
     let mut pbc = super::pbc_battery();
+    let probe = pbc.probe().unwrap();
+    assert_eq!(probe.md_audio_view(), Err(DebugError::Unsupported));
     assert_eq!(
-        pbc.probe().unwrap().md_audio_view(),
+        probe.md_ext().unwrap().md_sound_ram(),
         Err(DebugError::Unsupported)
     );
     let mut native = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &journey(), 1));
