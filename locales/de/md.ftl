@@ -123,4 +123,4 @@ option-md-board-filter = Platinenfilter
     .help = Verwendet den an der gewählten Konsole gemessenen Tiefpassfilter. Schalte ihn aus, um die ungefilterte Mischung zu hören.
 # Context: Mega Drive Audio tab, console model used by the Custom mix. Room: ~24 characters.
 option-md-custom-board = Filtermodell
-    .help = Das benutzerdefinierte Profil übernimmt den Filter des vorherigen Mix-Profils. Beim Modellwechsel bleiben die Lautstärken erhalten.
+    .help = Das benutzerdefinierte Profil übernimmt den Filter des vorherigen Mix-Profils. Beim Modellwechsel bleiben die Einstellungen für die Lautstärke erhalten.

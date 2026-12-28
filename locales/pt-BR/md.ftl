@@ -123,4 +123,4 @@ option-md-board-filter = Filtro da placa
     .help = Usa o filtro passa-baixas medido no console selecionado. Desative para ouvir a mixagem sem filtro.
 # Context: Mega Drive Audio tab, console model used by the Custom mix. Room: ~24 characters.
 option-md-custom-board = Modelo do filtro
-    .help = O perfil personalizado começa com o filtro do perfil de mixagem anterior. Mudar o modelo mantém os volumes ajustados.
+    .help = O perfil personalizado começa com o filtro do perfil de mixagem anterior. Trocar de modelo mantém as configurações de volume.
