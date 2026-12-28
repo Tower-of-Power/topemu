@@ -544,6 +544,115 @@ fn lua_machine(mode: &str) -> MameSession {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn lua_post_counts_credits_through_crtc_and_snapshot_changes() {
+    let mut config = launch("post");
+    config.executable = config.rom_path.join("tests/machine.lua");
+    config.transform = FrameTransform::Rotate(Rotation::Deg90);
+    let mut session = MameSession::launch(&config, None).unwrap();
+    let opening = session.av_info();
+    let mut audio = Audio::default();
+    let mut saved = Image::default();
+    for edge in 1..=204 {
+        let mut output = FrameOutputs {
+            video: VideoOut::None,
+            audio: &mut audio,
+            effects: &mut Effects,
+        };
+        assert_eq!(session.run_frame(RUN, &mut output), RunOutcome::FrameDone);
+        let VideoOut::Software(frame) = output.video else {
+            panic!("missing raster at {edge}");
+        };
+        let dims = match edge {
+            202 => (200, 320),
+            203 => (2, 3),
+            _ => (1, 2),
+        };
+        assert_eq!((frame.width, frame.height), dims);
+        assert_eq!(frame.pitch, frame.width * 4);
+        assert_eq!(frame.pixels.len(), (frame.pitch * frame.height) as usize);
+        if edge == 202 {
+            assert!(frame.pixels.iter().all(|&b| b == 0));
+        } else if edge == 203 {
+            let rotated: Vec<_> = frame.pixels.chunks_exact(4).map(|p| p[0]).collect();
+            assert_eq!(rotated, [4, 1, 5, 2, 6, 3]);
+        }
+        let av = session.av_info();
+        assert_eq!((av.width, av.height), dims);
+        let hz = if (201..=203).contains(&edge) { 100 } else { 50 };
+        assert_eq!((av.fps.numerator, av.fps.denominator.get()), (hz, 1));
+        assert_eq!(session.rate(), opening.fps);
+        assert_eq!(session.cut().edge, edge);
+        let blocks = session.speaker_blocks();
+        match edge {
+            199 => {
+                assert_eq!(session.stamp().frame, 240);
+                assert!(blocks.is_empty());
+            }
+            200 => {
+                assert_eq!(session.stamp().frame, 243);
+                assert_eq!(blocks.len(), 2);
+            }
+            201 => {
+                assert_eq!(session.stamp().frame, 0);
+                assert_eq!(blocks.len(), 2);
+                assert_eq!(blocks[0].first, 200 * 960);
+                assert_eq!(blocks[1].first, 201 * 960);
+                assert!(blocks[0].at < blocks[1].at);
+            }
+            202 => {
+                for _ in 0..3 {
+                    assert_eq!(
+                        session.save_state(SAME, &mut saved),
+                        Err(StateError::Unsupported)
+                    );
+                }
+                session.save_state(SAME, &mut saved).unwrap();
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(session.av_info(), opening);
+    assert_eq!(audio.0.len(), 204);
+    session
+        .load_state(SAME, StateSource::Bytes(&saved.0))
+        .unwrap();
+    assert_eq!(session.cut().edge, 202);
+    let restored = session.av_info();
+    assert_eq!((restored.width, restored.height), (200, 320));
+    assert_eq!(restored.fps.numerator, 100);
+    let fresh = session.hard_reset().unwrap();
+    assert_eq!(fresh.av_info(), opening);
+    assert_eq!(fresh.cut().edge, 0);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn lua_invalid_clocks_retire_at_the_last_good_field() {
+    for (mode, fault) in [
+        ("backwards", Fault::BadCut),
+        ("stalled", Fault::BadCut),
+        ("badclock", Fault::Protocol),
+        ("badrate", Fault::Protocol),
+    ] {
+        let mut session = lua_machine(mode);
+        let mut out = Capture::default();
+        assert_eq!(
+            session.turn(TurnBound::Field, &mut out),
+            TurnOutcome::Reached
+        );
+        let last = session.stamp();
+        for _ in 0..2 {
+            assert!(matches!(out.run(&mut session, RUN), RunOutcome::Stopped(_)));
+            assert_eq!(session.fault(), Some(fault), "{mode}");
+            assert_eq!(session.stamp(), last);
+            assert_eq!(session.cut().edge, 1);
+            assert_eq!((out.pictures.len(), out.audio.0.len()), (1, 1));
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn lua_captures_the_published_static_menu_and_each_cursor_transition() {
     let mut session = lua_machine("static");
     let mut out = Capture::default();

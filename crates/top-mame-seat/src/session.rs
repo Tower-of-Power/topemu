@@ -53,8 +53,7 @@ impl MameSession {
     }
 
     fn advance(&mut self) -> Result<(), Fault> {
-        let limit = self.hello.grid.pixel_bytes() + 48 + 64 * 28 + wire::MAX_AUDIO * 8;
-        let reply = self.exchange(wire::FIELD, &self.inputs.encode(), limit)?;
+        let reply = self.exchange(wire::FIELD, &self.inputs.encode(), wire::MAX_FIELD)?;
         let field = self.validate(wire::field(&reply, &self.hello, self.position))?;
         let count = field.end.next_sample - self.position.next_sample;
         if self.delivered.checked_add(count).is_none() {
@@ -62,12 +61,13 @@ impl MameSession {
         }
         let pixels = self.validate(wire::transform_xrgb8888(
             field.pixels,
-            self.hello.grid.width,
-            self.hello.grid.height,
+            field.grid.width,
+            field.grid.height,
             self.applied,
         ))?;
         self.inputs.soft_reset = false;
         self.position = field.end;
+        self.grid = field.grid;
         self.blocks = field.blocks;
         self.pixels = pixels;
         Ok(())
@@ -147,7 +147,7 @@ impl CoreSession for MameSession {
     }
 
     fn av_info(&self) -> AvInfo {
-        self.hello.grid.av_for(self.applied)
+        self.grid.av_for(self.applied)
     }
 
     fn options(&mut self) -> &mut dyn OptionSet {
@@ -276,13 +276,14 @@ impl MemoryMap for MameSession {
 
 impl Seat for MameSession {
     fn rate(&self) -> Ratio {
-        self.av_info().fps
+        // Workbench placement uses one fixed clock for the life of the seat.
+        self.hello.grid.av_for(self.applied).fps
     }
 
     fn cut(&self) -> Time {
         // Hosted convention: a local field ordinal on a seat-specific grid.
         Time {
-            edge: self.position.edge,
+            edge: self.field_index(),
             ..Time::default()
         }
     }

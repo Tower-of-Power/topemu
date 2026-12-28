@@ -79,14 +79,19 @@ impl MameSession {
         let request = reader.0;
         let position = Position::decode(&mut reader).map_err(|_| StateError::Invalid)?;
         let reply = self
-            .exchange(wire::LOAD, request, 24)
+            .exchange(wire::LOAD, request, 24 + 20)
             .map_err(|_| StateError::Invalid)?;
-        if Reader(&reply).stamp() != Ok(position.stamp) {
+        let mut reader = Reader(&reply);
+        if reader.stamp() != Ok(position.stamp) {
             return self
                 .validate(Err(Fault::BadCut))
                 .map_err(|_| StateError::Invalid);
         }
+        let grid = self
+            .validate(reader.grid())
+            .map_err(|_| StateError::Invalid)?;
         self.position = position;
+        self.grid = grid;
         self.inputs = inputs;
         self.pixels.clear();
         self.blocks.clear();

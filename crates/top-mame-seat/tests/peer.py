@@ -35,7 +35,9 @@ def text(value):
 
 
 def guest_time():
-    return divmod(61 * 10**18 + 990 * 10**15 + edge * period, 10**18)
+    # This peer's guest clock outruns the sound tap by 60 ms per credit.
+    elapsed = edge * period * (4 if mode == "drift" else 1)
+    return divmod(61 * 10**18 + 990 * 10**15 + elapsed, 10**18)
 
 
 def stamp():
@@ -43,10 +45,9 @@ def stamp():
 
 
 def grid():
-    rate_change = mode == "drift" and edge > 0
     if mode == "rot90":
         return struct.pack("<QIII", period, 3, 2, 48000)
-    return struct.pack("<QIII", period + int(rate_change), 2, 1, 48000)
+    return struct.pack("<QIII", period, 2, 1, 48000)
 
 
 def hello():
@@ -77,7 +78,7 @@ def field(body):
         )
     else:
         pixels = struct.pack("<HBBHBB", left, soft, 0, right, edge % 256, 0)
-    data = stamp() + grid() + pixels
+    data = struct.pack("<Q", edge) + stamp() + grid() + pixels
     if mode == "silent" or (mode == "fast" and edge % 2):
         return data + struct.pack("<I", 0)
     data += struct.pack("<I", 2) + block(2, (0.25, -0.5))
@@ -143,7 +144,7 @@ while prefix := source.read(4):
         assert frame == 42 + edge and (sec, attos) == guest_time()
         if mode == "badload":
             edge += 1
-        result = stamp()
+        result = stamp() + grid()
     elif op == 6 and body == text(":cpu") + text("PC"):
         result = struct.pack("<Q", edge + 0x1234)
     elif op == 7 and body == text(":cpu") + text("program") + struct.pack("<IH", 100, 3):

@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0079 — An external MAME reference seat on a native Workbench
 
-- Status: Accepted
+- Status: Accepted, with the [dynamic raster amendment](#dynamic-raster-amendment)
 - Date: 2026-12-27
 - Deciders: Architecture guardian under the owner's delegation, 2026-12-27
 - Inputs: [MAME in the Workbench](../research/mame-in-workbench.md),
@@ -110,6 +110,23 @@ claim follows from agreement between two emulators.
    verify constituent media, firmware, executable, plugin, storage and
    mapping identity and retain those facts with both origins in a separate
    diagnostic log. A driver name alone proves no match.
+
+## Dynamic raster amendment
+
+2026-12-28, #4990. Extend §4 to drivers that reprogram the display during
+execution. Each FIELD reply in `crates/top-mame-seat/src/boot.lua` reports
+the completed credit, the raw screen counter, guest time, current period and
+native snapshot dimensions. An empty target keeps the credit and audio
+pending within the existing deadline and block limits. A valid black image
+completes a credit normally.
+
+In `crates/top-mame-seat/src/wire.rs`, require one credit and strictly
+increasing guest time. The screen counter and nominal period describe the
+display and can change independently of the elapsed interval. Keep checking
+cumulative speaker continuity against actual guest time. The Workbench
+placement clock stays fixed at preroll, while the core reports the current
+mode. After a rate change, bench turns measure credits and no longer imply
+equal elapsed guest time. Stock CGA POST remains **UNVERIFIED**.
 
 ## Consequences
 

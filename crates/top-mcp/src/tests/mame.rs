@@ -484,6 +484,35 @@ fn upright_and_explicit_rotation_work_over_mcp() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn mame_post_steps_singly_and_in_a_batch_across_screen_counter_reset() {
+    for batch in [1, 300] {
+        let mut s = server();
+        let mut args = launch("post");
+        args["path"] = json!(Path::new(args["rompath"].as_str().unwrap()).join("machine.lua"));
+        call(&mut s, "session.open", args).unwrap();
+        for i in 1..=300 / batch {
+            let step = call(
+                &mut s,
+                "run.step_frames",
+                json!({"session":"ref","frames":batch}),
+            )
+            .unwrap();
+            assert_eq!(step["frames"], batch);
+            let status = &step["status"];
+            assert_eq!(status["frame"], i * batch);
+            assert_eq!(status["masterClock"], i * batch);
+            if i * batch == 201 {
+                assert_eq!(status["stamp"]["frame"], 0);
+            }
+        }
+        let status = call(&mut s, "run.status", json!({})).unwrap();
+        assert_eq!(status["stamp"]["frame"], 99);
+        assert!(status["stopped_at"].is_null());
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn lua_bootstrap_mirrored_ram_keyboard_and_svg_work_over_mcp() {
     let mut s = server();
     let mut args = launch("synthetic");

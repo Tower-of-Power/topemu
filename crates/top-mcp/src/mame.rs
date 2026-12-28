@@ -447,9 +447,8 @@ impl Machine for Mame {
     }
 
     fn cut(&self) -> Time {
-        // MS01 accepts exactly one screen increment per field.
         Time {
-            edge: self.seat.stamp().frame - self.seat.origin().frame,
+            edge: self.seat.field_index(),
             ..Time::default()
         }
     }

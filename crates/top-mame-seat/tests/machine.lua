@@ -206,6 +206,11 @@ local function new_machine(recreated)
             return width, height
         end,
         snapshot_pixels = function()
+            if mode == "post" then
+                assert(width > 0 and height > 0)
+                if machine.index == 203 then return string.rep("\0", width * height * 4) end
+                if machine.index == 204 then return string.pack("<I4I4I4I4I4I4", 1, 2, 3, 4, 5, 6) end
+            end
             if mode == "static" then return displayed end
             if mode == "short" and machine.index > 0 then return "" end
             local marker = machine.soft and 1 or 0
@@ -237,6 +242,31 @@ local function new_machine(recreated)
         self.index = index
         self.time = {seconds = index // 50, attoseconds = index % 50 * period}
         if recreated then screen.frame_number = index end
+        if mode == "post" then
+            -- A short interval and a long one with unchanged nominal timing.
+            -- Then a blank callback, a stale texture and two new rasters.
+            local ms = index * 20
+            if index == 199 then ms = ms - 15 end
+            if index >= 203 then ms = ms - 10 end
+            if index >= 204 then ms = ms - 10 end
+            self.time = {seconds = ms // 1000, attoseconds = ms % 1000 * (period // 20)}
+            screen.frame_number = 42 + index
+            if index == 199 then screen.frame_number = 240 end
+            if index == 200 then screen.frame_number = 243 end
+            if index >= 202 then screen.frame_number = index - 202 end
+            screen.refresh_attoseconds = index >= 202 and index <= 204 and period // 2 or period
+            width, height = 2, 1
+            if index == 201 then width, height = 0, 0 end
+            if index == 203 then width, height = 320, 200 end
+            if index == 204 then width, height = 3, 2 end
+            screen.width, screen.height = width, height
+            if index == 202 then screen.width, screen.height = 320, 200 end
+        elseif index == 2 then
+            if mode == "backwards" then self.time.attoseconds = period // 2 end
+            if mode == "stalled" then self.time.attoseconds = period end
+            if mode == "badclock" then screen.refresh_attoseconds = 0 end
+            if mode == "badrate" then self.samplerate = 44100 end
+        end
     end
     function machine:soft_reset() self.soft = true end
     function machine:hard_reset() self.hard = true end
@@ -317,6 +347,11 @@ while true do
         if machine.soft then reset() end
         machine:set_index(machine.index + 1)
         assert(machine.sounds[":mono"].hook)
-        audio({[":mono"] = {channel}})
+        local hooks = 1
+        if arg[1] == "post" then
+            if machine.index == 199 or machine.index == 203 then hooks = 0 end
+            if machine.index == 200 then hooks = 2 end
+        end
+        for _ = 1, hooks do audio({[":mono"] = {channel}}) end
     end
 end
