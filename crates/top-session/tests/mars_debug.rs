@@ -8,8 +8,8 @@ use top_host_api::{
     RunOutcome, SourceId, StopDetail, Time, TraceConfig, VideoOut,
 };
 use top_session::{
-    Format, MdSettings, S32xFirmware, SH_MASTER, SH_MASTER_SPACE, SH_SLAVE, SH_SLAVE_SPACE,
-    X32CD_PROFILE_KEY,
+    Format, M68K, M68K_SPACE, MdSettings, S32xFirmware, SH_MASTER, SH_MASTER_SPACE, SH_SLAVE,
+    SH_SLAVE_SPACE, X32CD_PROFILE_KEY, Z80, Z80_SPACE,
 };
 
 #[path = "support/mars_cartridge.rs"]
@@ -192,6 +192,182 @@ fn check_access(
     for id in [hit, wrong_value, wrong_lane, outside] {
         session.probe().unwrap().clear_rule(id).unwrap();
     }
+}
+
+fn check_cartridge_cpus(probe: &mut dyn top_host_api::Probe) {
+    use top_host_api::StepUnit;
+
+    let cpus = probe
+        .cpus()
+        .iter()
+        .map(|cpu| (cpu.source, cpu.space, cpu.name))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        cpus,
+        [
+            (SourceId(3), AddressSpace(3), "SH-2 master"),
+            (SourceId(4), AddressSpace(4), "SH-2 slave"),
+            (SourceId(1), AddressSpace(0), "Main 68000"),
+            (SourceId(2), AddressSpace(1), "Z80"),
+        ]
+    );
+    let sources = [SH_MASTER, SH_SLAVE, M68K, Z80];
+    let before = sources.map(|cpu| probe.registers(cpu).unwrap());
+    for (i, (source, space, _)) in cpus.into_iter().enumerate() {
+        let regs = &before[i];
+        assert_eq!(regs[0].name, ["R0", "R0", "D0", "A"][i]);
+        let loc = probe.location(source).unwrap();
+        assert!(loc.complete);
+        let line = &probe.listing(source, loc.pc, 1).unwrap()[0];
+        assert_eq!(line.bytes, loc.bytes);
+        assert_eq!(
+            probe.disassemble(source, loc.pc, &line.bytes).as_ref(),
+            Some(&line.text)
+        );
+        let mut bytes = vec![0; line.bytes.len()];
+        probe.peek(space, u64::from(loc.pc), &mut bytes).unwrap();
+        assert_eq!(bytes, line.bytes);
+    }
+    assert_eq!(probe.trace_cpu_choices().len(), 2);
+    for source in [M68K, Z80] {
+        assert_eq!(probe.ram_write_watch(source), None);
+        assert_eq!(
+            probe.step(StepUnit::Instruction { master: source }),
+            Err(DebugError::Unsupported)
+        );
+        assert_eq!(
+            probe.set_rule(Rule {
+                source,
+                selector: RuleSelector::Instruction { pc: 0 }
+            }),
+            Err(DebugError::Unsupported)
+        );
+    }
+    for source in [SourceId(0), SourceId(5), top_session::SUB_68K] {
+        assert_eq!(probe.registers(source), Err(DebugError::Unsupported));
+        assert_eq!(probe.location(source), Err(DebugError::Unsupported));
+        assert_eq!(probe.listing(source, 0, 1), Err(DebugError::Unsupported));
+        assert_eq!(probe.disassemble(source, 0, &[0; 4]), None);
+    }
+    assert_eq!(
+        probe.peek(AddressSpace(2), 0, &mut [0]),
+        Err(DebugError::Unsupported)
+    );
+    assert_eq!(sources.map(|cpu| probe.registers(cpu).unwrap()), before);
+}
+
+fn check_cartridge_mapping(probe: &dyn top_host_api::Probe) {
+    let read = |space, address| {
+        let mut bytes = [0; 2];
+        probe.peek(space, address, &mut bytes).unwrap();
+        bytes
+    };
+    // ADEN has moved the cartridge away from zero and exposed the overlay.
+    assert_eq!(read(M68K_SPACE, 0x72), [0, 0]);
+    assert_eq!(read(M68K_SPACE, 0x70), [0, 0xff]);
+    assert_eq!(read(M68K_SPACE, 0x88_0200), [0x33, 0xfc]);
+    assert_eq!(read(M68K_SPACE, 0xff_0000), [0x13, 0xfc]);
+    assert_eq!(read(Z80_SPACE, 0), [0; 2]);
+    assert_eq!(read(SH_MASTER_SPACE, 0x36), [0x10, 0]);
+    assert_eq!(read(SH_SLAVE_SPACE, 0x36), [0x20, 0]);
+    assert_eq!(probe.listing(M68K, 0xff_0000, 2).unwrap()[1].pc, 0xff_0008);
+    assert_eq!(probe.listing(Z80, 0, 2).unwrap()[1].pc, 1);
+    for (space, addr) in [
+        (M68K_SPACE, 0xff), // overlay into floating cartridge
+        (M68K_SPACE, 0xa1_5100),
+        (M68K_SPACE, 0xc0_0000),
+        (M68K_SPACE, 0xff_ffff),
+        (Z80_SPACE, 0x3fff), // RAM into YM port
+        (Z80_SPACE, 0xffff),
+    ] {
+        let mut out = [0xaa; 2];
+        assert_eq!(
+            probe.peek(space, addr, &mut out),
+            Err(DebugError::Unavailable)
+        );
+        assert_eq!(out, [0xaa; 2]);
+    }
+}
+
+type Cartridge<const PEER: bool> =
+    top_session::NativeSession<top_core::S32xProfile<false, true, PEER>>;
+
+fn check_cartridge_replay<const PEER: bool>(
+    mut session: Cartridge<PEER>,
+    mut plain: Cartridge<PEER>,
+) {
+    let probe = session.probe().unwrap();
+    assert_eq!(
+        probe.listing(M68K, 0x200, 1).unwrap()[0].bytes[..2],
+        [0x33, 0xfc]
+    );
+    let rule = probe
+        .set_rule(Rule {
+            source: SH_MASTER,
+            selector: RuleSelector::Instruction { pc: 0x1e },
+        })
+        .unwrap();
+    let RunOutcome::Stopped(reason) = run(&mut session) else {
+        panic!("master SH-2 did not reach its loop");
+    };
+    assert_eq!(reason.stops.len(), 1);
+    assert_eq!(reason.stops[0].source, SH_MASTER);
+    assert_eq!(reason.stops[0].rule_id, rule);
+    let hash = session.state_hash().unwrap();
+    let probe = session.probe().unwrap();
+    check_cartridge_cpus(probe);
+    check_cartridge_mapping(probe);
+    assert_eq!(probe.pause().unwrap(), reason.cut);
+    assert_eq!(probe.rules().len(), 1);
+    probe.clear_rule(rule).unwrap();
+    assert!(!probe.armed());
+    assert_eq!(session.cut(), reason.cut);
+    assert_eq!(session.state_hash().unwrap(), hash);
+
+    for _ in 0..2 {
+        assert_eq!(run(&mut session), RunOutcome::FrameDone);
+        assert_eq!(run(&mut plain), RunOutcome::FrameDone);
+        assert_eq!(session.cut(), plain.cut());
+        assert_eq!(session.state_hash().unwrap(), plain.state_hash().unwrap());
+        assert_eq!(session.digests(), plain.digests());
+        assert_eq!(
+            session.picture().unwrap().pixels,
+            plain.picture().unwrap().pixels
+        );
+    }
+}
+
+#[test]
+fn cartridge_four_cpu_inspection_preserves_serial_and_peer_replay() {
+    let cart = fixture::cartridge();
+    let mut strict = MdSettings::default();
+    strict.select("md_strict_video", "on").unwrap();
+    let serial = || {
+        strict
+            .load_s32x(
+                &cart,
+                Format::Raw,
+                Box::default(),
+                firmware(),
+                NonZeroU64::MIN,
+                None,
+            )
+            .unwrap()
+    };
+    let peer = || {
+        MdSettings::default()
+            .load_s32x_profile::<true>(
+                &cart,
+                Format::Raw,
+                Box::default(),
+                firmware(),
+                NonZeroU64::MIN,
+                None,
+            )
+            .unwrap()
+    };
+    check_cartridge_replay(serial(), serial());
+    check_cartridge_replay(peer(), peer());
 }
 
 #[test]

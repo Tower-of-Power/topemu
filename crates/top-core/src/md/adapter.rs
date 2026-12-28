@@ -207,7 +207,7 @@ impl<'a, const DIRECT: bool> AdapterWindow<'a, DIRECT> {
         self.post.is_some()
     }
 
-    fn pro_route(
+    pub(super) fn pro_route(
         &self,
         mut route: Route,
         req: &CycleReq,
@@ -238,7 +238,7 @@ impl<'a, const DIRECT: bool> AdapterWindow<'a, DIRECT> {
         Some(route)
     }
 
-    fn pro_offset(&self, address: u32) -> u32 {
+    pub(super) fn pro_offset(&self, address: u32) -> u32 {
         crate::x32::map::cartridge_aperture(address, self.map.bank).unwrap_or(address & 0x3f_ffff)
     }
 
