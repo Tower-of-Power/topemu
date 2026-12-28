@@ -303,7 +303,9 @@
 //!   enum variant is missing.
 //! - **Loader policy:** The hash of each of the five releases selects
 //!   `Mapper::PierSolar { boot_offset: 0 }` (`crate::profiles`, "*Pier Solar*").
-//!   Any other image with a `T-5740` code returns `Selection::NeedsProfile`. The
+//!   Auto returns `Selection::NeedsProfile` for any other `T-5740` image. The
+//!   explicit `pier-solar` choice applies the same profile to a normalized
+//!   8 MiB image. Its `Save::None` means the mapper owns the EEPROM. The
 //!   physical SPI part/wiring and the retail protection handshake remain open in
 //!   [U-0168] and
 //!   [U-0263].

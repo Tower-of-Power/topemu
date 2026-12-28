@@ -1311,3 +1311,109 @@ fn pvc_p_transform_runs_before_normalized_hash_check() {
         } if expected == u64::try_from(pvc::PVC_P_9M_BYTES).unwrap()
     ));
 }
+
+#[test]
+fn single_source_bootleg_graphics_follow_lane_assembly_and_precede_hash_checks() {
+    use top_content::neogeo::{CmcChip, CmcTitle, apply_cmc_c};
+
+    let parts = Parts::new();
+    let archive = parts.alpha_archive();
+    let catalogue = top_content::neogeo::recipe::builtin().unwrap();
+    for (set, sprite_token) in [("garoubl", "boot-c-a6"), ("mslug3b6", "cmc42-c-ad")] {
+        let row = catalogue.by_set(set).unwrap();
+        assert_eq!(row.transforms, ["boot-s-d0-d5", sprite_token]);
+        assert_eq!(row.board, "standard");
+        assert!(row.devices.is_empty());
+        let err = Importer::new(catalogue)
+            .import_set(Some(set), &Collection::new("alpha.zip", &archive))
+            .unwrap_err();
+        assert_eq!(unsupported(err), Unsupported::ListedOnly);
+
+        // Only the synthetic cartridge is runnable. Use the actual recipe
+        // tokens with a different name and no parent or runtime devices.
+        let mut lines = parts.recipe(
+            &Recipe {
+                set: "alpha",
+                transforms: &row.transforms.join(","),
+                ..Recipe::default()
+            },
+            "a-p1.p1",
+            &parts.a_p1,
+        );
+        let mut expected = parts.expected(&parts.a_p1);
+        let fix = expected.get_mut(&Region::S).unwrap();
+        for byte in &mut *fix {
+            *byte = (*byte & 0xde) | ((*byte & 1) << 5) | ((*byte & 0x20) >> 5);
+        }
+        fix.resize(64, 0);
+        lines[3] = format!("G\tS\t64\t{}", sha256_hex(fix));
+        let sprites = expected.get_mut(&Region::C).unwrap();
+        if set == "garoubl" {
+            for (i, byte) in sprites.iter_mut().enumerate() {
+                let lane = if i % 2 == 0 { &parts.c1 } else { &parts.c2 };
+                *byte = lane[(i / 2) ^ 32];
+            }
+        } else {
+            apply_cmc_c(sprites, CmcChip::Cmc42, CmcTitle::Mslug3.key()).unwrap();
+        }
+        lines[9] = format!("G\tC\t256\t{}", sha256_hex(sprites));
+        let synthetic = Catalogue::parse(&lines.join("\n")).unwrap();
+        let got = Importer::new(&synthetic)
+            .import_set(None, &Collection::new("alpha.zip", &archive))
+            .unwrap();
+        assert_eq!(regions_of(&got), expected, "{set}");
+    }
+}
+
+#[test]
+fn bootleg_graphics_reject_duplicate_conflicting_or_missing_inputs() {
+    let parts = Parts::new();
+    let archive = parts.alpha_archive();
+    for transforms in [
+        "boot-s-d0-d5,boot-s-d0-d5",
+        "boot-c-a6,boot-c-a6",
+        "boot-c-a6,cmc42-c-ad",
+        "cmc42-c-ad,cmc-s,boot-s-d0-d5",
+        "boot-s-d0-d5",
+        "boot-c-a6",
+    ] {
+        let mut lines = parts.recipe(
+            &Recipe {
+                set: "alpha",
+                transforms,
+                ..Recipe::default()
+            },
+            "a-p1.p1",
+            &parts.a_p1,
+        );
+        match transforms {
+            "boot-s-d0-d5" => lines.retain(|line| !line.contains("s1.s1")),
+            "boot-c-a6" => lines.truncate(9),
+            _ => {}
+        }
+        let catalogue = Catalogue::parse(&lines.join("\n")).unwrap();
+        let error = Importer::new(&catalogue)
+            .import_set(None, &Collection::new("alpha.zip", &archive))
+            .unwrap_err();
+        assert!(
+            matches!(error, ImportError::BadRecipe { .. }),
+            "{transforms}"
+        );
+    }
+}
+
+#[test]
+fn normalized_neo_skips_bootleg_graphics_wiring() {
+    let (file, regions) = neo_file(&Parts::new(), 0x242, false);
+    let mut lines = pinned("neo", "578", "runnable", &regions, 0);
+    lines[0] = header(&Recipe {
+        set: "neo",
+        ngh: "578",
+        transforms: "boot-s-d0-d5,boot-c-a6",
+        ..Recipe::default()
+    });
+    let catalogue = Catalogue::parse(&lines.join("\n")).unwrap();
+    let got = Importer::new(&catalogue).import_neo(&file).unwrap();
+    assert_eq!(got.via, Some(Via::NormalizedHash));
+    assert_eq!(regions_of(&got), regions);
+}

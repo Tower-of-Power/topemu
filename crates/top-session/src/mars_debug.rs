@@ -13,7 +13,7 @@ use crate::{
     debug::{memory_search::Search, trace::TraceBuffer},
     mdcd::debug as cd,
 };
-use alloc::{collections::BTreeMap, string::String, vec::Vec};
+use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
 use top_core::{
     CycleKind, DebugWriteMemoryError, Flow, Inspect, Observer, ProbeEvent, Rewind, RuleMatch,
     S32xCd, Size, Slot, System, TableKind,
@@ -25,6 +25,7 @@ use top_host_api::{
     Register, Rule, RuleAction, RuleId, RuleSelector, SourceId, StepUnit, StopDetail, StopReason,
     Time, TraceConfig, TraceCpuMask, TraceEntry, TraceLogView,
 };
+use top_probe::listing::sh2::{self, Context, Target};
 
 pub const SH_MASTER: SourceId = SourceId(3);
 pub const SH_SLAVE: SourceId = SourceId(4);
@@ -629,10 +630,7 @@ pub(crate) fn trace_cpu_choices() -> Vec<(TraceCpuMask, &'static str)> {
 pub(crate) fn disassemble(source: SourceId, pc: u32, bytes: &[u8]) -> Option<String> {
     chip(source).ok()?;
     let word = bytes.first_chunk::<2>()?;
-    Some(crate::sh_listing::instruction(
-        pc,
-        u16::from_be_bytes(*word),
-    ))
+    Some(sh2::instruction(pc, u16::from_be_bytes(*word)))
 }
 
 impl<const PEER: bool> MdProbeExt for NativeSession<top_core::S32xProfile<false, true, PEER>> {
@@ -1017,17 +1015,27 @@ pub(crate) fn sh_listing(
     rows: usize,
     peek: impl Fn(u32) -> Option<u8>,
 ) -> Vec<ListingLine> {
-    (0..rows)
-        .map_while(|i| {
-            let address = pc.checked_add(u32::try_from(i).ok()?.checked_mul(2)?)?;
-            let bytes = [peek(address)?, peek(address.checked_add(1)?)?];
-            Some(ListingLine {
-                pc: address,
-                bytes: bytes.to_vec(),
-                text: crate::sh_listing::instruction(address, u16::from_be_bytes(bytes)),
-                label: None,
-                target: None,
-            })
+    // Both 32X boards supply storage peeks that can refuse a port. Keep
+    // the assembly text identical to a trace decoded from captured bytes.
+    sh2::listing(pc, rows, Context::Ordinary, &peek, &peek)
+        .map(|row| ListingLine {
+            pc: row.pc,
+            bytes: row.bytes.to_vec(),
+            text: row.instruction,
+            label: None,
+            target: row.target.map(|target| {
+                let (address, value) = match target {
+                    Target::Branch(address) | Target::Address(address) => (address, None),
+                    Target::Word { address, value } | Target::Long { address, value } => {
+                        (address, value)
+                    }
+                };
+                let name = match value {
+                    Some(value) => format!("{address:#010x} = {value:#010x}"),
+                    None => format!("{address:#010x}"),
+                };
+                (name, 0)
+            }),
         })
         .collect()
 }

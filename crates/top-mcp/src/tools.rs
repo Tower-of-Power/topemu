@@ -4,7 +4,8 @@
 use crate::{
     Result, Server,
     args::{Args, Kind, Param},
-    audio, breakpoints, compare, coverage, input, inspect, io_tools, native, neogeo, run, script,
+    audio, breakpoints, compare, coverage, input, inspect, io_tools, lspc, native, neogeo, run,
+    script,
     server::Output,
     trace,
 };
@@ -950,6 +951,46 @@ pub(crate) const TOOLS: &[Tool] = &[
         "Inspect Neo Geo AES/MVS banks, DIPs, RTC, IRQ, watchdog, backup RAM and memory card at one cut.",
         &[],
         neogeo::system,
+    ),
+    tool(
+        "lspc.inspect",
+        "Inspect Neo Geo cartridge or CD video latches, stores and sprite evaluation at the current cut.",
+        &[Param::new(
+            "line",
+            Kind::Integer,
+            "Output line for kept and dropped strip indices, from 0 (default) to 223 NTSC or 255 PAL.",
+        )],
+        lspc::inspect,
+    ),
+    tool(
+        "lspc.sprites",
+        "Read resolved Neo Geo sprite strips and all 32 SCB1 tile rows per strip.",
+        &[
+            Param::new("start", Kind::Integer, "First strip, 1 (default) through 381."),
+            Param::new("count", Kind::Integer, "Number of strips, default 1, maximum 8."),
+        ],
+        lspc::sprites,
+    ),
+    tool(
+        "lspc.fix",
+        "Read a rectangle of the Neo Geo FIX map in row order with its source and resolved banks.",
+        &[
+            Param::new("column", Kind::Integer, "First column, 0 (default) through 39.").or(&["x"]),
+            Param::new("row", Kind::Integer, "First row, 0 (default) through 31.").or(&["y"]),
+            Param::new("width", Kind::Integer, "Columns, default 8 or the remaining width."),
+            Param::new("height", Kind::Integer, "Rows, default 4 or the remaining height."),
+        ],
+        lspc::fix,
+    ),
+    tool(
+        "lspc.palette",
+        "Read Neo Geo palette words, pens and RGB colours with dark and shadow applied.",
+        &[
+            Param::new("bank", Kind::Integer, "Bank 0 or 1. Defaults to the active bank."),
+            Param::new("start", Kind::Integer, "First colour index, 0 (default) through 4095."),
+            Param::new("count", Kind::Integer, "Colours, default 16 or the remaining words, maximum 256."),
+        ],
+        lspc::palette,
     ),
     tool(
         "audio.status",

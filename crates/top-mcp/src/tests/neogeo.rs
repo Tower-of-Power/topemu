@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-//! End-to-end MCP tests against real Neo Geo AES, MVS and CD sessions
+//! End-to-end MCP tests against real Neo Geo AES, MVS and Neo Geo CD sessions
 //! with synthetic project-authored firmware and cartridges:
+//! - Passive cartridge banks, protection and board state, including slot changes.
 //! - Side-effect-free LSPC animation counter readback (`video.lspc` and
 //!   `session.info`) while preserving MMIO refusal at `0x3c0006`.
 //! - Rolling `m68k` instruction trace (`trace.enable` / `trace.get` /
@@ -143,7 +144,7 @@ fn words(out: &mut [u8], at: usize, code: &[u16]) {
     }
 }
 
-fn synthetic_aes_session() -> NeoGeoSession {
+fn synthetic_cartridge_session(board: NeoBoard) -> NeoGeoSession {
     let mut bios = vec![0; 0x2_0000];
     bios[..8].copy_from_slice(&[0x00, 0x10, 0xf3, 0x00, 0x00, 0xc0, 0x01, 0x00]);
     words(
@@ -156,10 +157,14 @@ fn synthetic_aes_session() -> NeoGeoSession {
         ],
     );
     let firmware = NeoFirmware::new(
-        NeoBoard::Aes,
+        board,
         bios.into_boxed_slice(),
-        None,
-        None,
+        board
+            .has_system_pair()
+            .then(|| vec![0; 0x2_0000].into_boxed_slice()),
+        board
+            .has_system_pair()
+            .then(|| vec![0; 0x2_0000].into_boxed_slice()),
         vec![0; 0x1_0000].into_boxed_slice(),
     )
     .unwrap();
@@ -180,6 +185,9 @@ fn synthetic_aes_session() -> NeoGeoSession {
             0x60f4, // BRA.S $134
         ],
     );
+    if board == NeoBoard::Mvs {
+        program_lspc(&mut p);
+    }
     let mut z80 = vec![0; 0x1_0000];
     z80[..4].copy_from_slice(&[0x3e, 0x00, 0x76, 0x18]);
     let cart = Cartridge {
@@ -191,7 +199,35 @@ fn synthetic_aes_session() -> NeoGeoSession {
         c: vec![0; 0x100].into_boxed_slice(),
         ..Cartridge::default()
     };
-    NeoGeoSession::boot(NeoBoard::Aes, firmware, Some(cart)).unwrap()
+    NeoGeoSession::boot(board, firmware, Some(cart)).unwrap()
+}
+
+// The MVS guest sets up two chained strips, a FIX cell and one pen in each
+// palette bank. Only the guest touches ports. The tools see a stopped frame.
+fn program_lspc(p: &mut [u8]) {
+    let mut code = vec![0x46fc, 0x2700]; // Mask interrupts.
+    for (address, value) in [
+        (0x8001, 0x0fba),
+        (0x8201, 0xf801),
+        (0x8401, 508 << 7),
+        (0x8002, 0x0700),
+        (0x8202, 0x0040),
+        (0x8402, 0x1234),
+        (0x0080, 0x000d),
+        (0x0081, 0x23ab),
+        (0x70a3, 0xc123),
+    ] {
+        code.extend([0x33fc, address, 0x003c, 0x0000]); // VRAM address
+        code.extend([0x33fc, value, 0x003c, 0x0002]); // VRAM data
+    }
+    code.extend([
+        0x33fc, 0xcf00, 0x0040, 0x0022, // bank 0, palette 1, pen 1
+        0x13fc, 0, 0x003a, 0x000f, // select bank 1
+        0x33fc, 0x20f0, 0x0040, 0x0022, // bank 1, palette 1, pen 1
+        0x13fc, 0, 0x003a, 0x0011, // shadow on
+        0x60fe, // BRA.S *
+    ]);
+    words(p, 0x120, &code);
 }
 
 fn synthetic_ngcd_session() -> NgcdSession {
@@ -223,9 +259,13 @@ struct NeoOpener;
 impl Opener for NeoOpener {
     fn open(&mut self, request: &LoadRequest) -> Result<Box<dyn Machine>> {
         match request.system.as_deref() {
-            Some("neogeo") => Ok(Box::new(NeoMachine {
+            Some(system @ ("neogeo" | "mvs")) => Ok(Box::new(NeoMachine {
                 system: "Neo Geo",
-                core: RefCell::new(synthetic_aes_session()),
+                core: RefCell::new(synthetic_cartridge_session(if system == "mvs" {
+                    NeoBoard::Mvs
+                } else {
+                    NeoBoard::Aes
+                })),
                 cut_of: NeoGeoSession::cut,
                 digests_of: NeoGeoSession::digests,
             })),
@@ -347,6 +387,153 @@ fn mcp_neogeo_lspc_counters_readback_is_passive_and_preserves_mmio_refusal() {
             .get("lspc")
             .is_none()
     );
+}
+
+#[test]
+fn lspc_pages_are_passive_on_aes_mvs_and_cd() {
+    let mut server = Server::new(Box::new(NeoOpener));
+    for (system, name, source) in [
+        ("neogeo", "aes", "s"),
+        ("mvs", "cabinet", "sfix"),
+        ("ngcd", "cd", "cd"),
+    ] {
+        open_neo_session(&mut server, system, name);
+        let args = json!({"session": name});
+        let before = call(&mut server, "run.status", args.clone()).unwrap();
+        let counters = call(&mut server, "video.lspc", args.clone()).unwrap();
+        let info = call(&mut server, "lspc.inspect", args.clone()).unwrap();
+        assert_eq!(info["counters"], counters);
+        assert_eq!(info["fix_source"], source);
+        assert_eq!(info["line_limit"], 96);
+        let sprites = call(
+            &mut server,
+            "lspc.sprites",
+            json!({"session": name, "start": 381}),
+        )
+        .unwrap();
+        let strip = &sprites["strips"][0];
+        assert_eq!(strip["index"], 381);
+        assert_eq!(strip["rows"].as_array().unwrap().len(), 32);
+        let fix = call(
+            &mut server,
+            "lspc.fix",
+            json!({"session": name, "column": 38, "row": 30}),
+        )
+        .unwrap();
+        assert_eq!(fix["fix_source"], source);
+        let cells = fix["cells"].as_array().unwrap();
+        assert_eq!(cells.len(), 4);
+        assert_eq!(cells[1]["column"], 39);
+        assert_eq!(cells[1]["row"], 30);
+        assert_eq!(cells[3]["row"], 31);
+        for bank in 0..=1 {
+            let pens = call(
+                &mut server,
+                "lspc.palette",
+                json!({"session": name, "bank": bank, "start": 4095}),
+            )
+            .unwrap();
+            assert_eq!(pens["bank"], bank);
+            assert_eq!(pens["count"], 1);
+            assert_eq!(pens["entries"][0]["pen"], 15);
+        }
+        assert_eq!(
+            call(&mut server, "lspc.inspect", args.clone()).unwrap(),
+            info
+        );
+        assert_eq!(call(&mut server, "run.status", args).unwrap(), before);
+    }
+}
+
+#[test]
+fn lspc_mvs_decodes_a_page_starting_inside_a_chain_and_both_palette_banks() {
+    let mut server = Server::new(Box::new(NeoOpener));
+    open_neo_session(&mut server, "mvs", "cabinet");
+    call(&mut server, "run.step_frames", json!({"frames": 1})).unwrap();
+    let before = call(&mut server, "run.status", json!({})).unwrap();
+    let info = call(&mut server, "lspc.inspect", json!({"line": 0})).unwrap();
+    assert_eq!(info["kept"], json!([1, 2]));
+    assert_eq!(info["line_counts"][0], 2);
+    let sprites = call(&mut server, "lspc.sprites", json!({"start": 2})).unwrap();
+    let strip = &sprites["strips"][0];
+    assert_eq!(strip["chain_from"], 1);
+    assert_eq!(strip["scb2"], 0x0700);
+    assert_eq!(strip["scb3"], 0x40);
+    assert_eq!(strip["scb4"], 0x1234);
+    assert_eq!(strip["x"], 12);
+    assert_eq!(strip["y"], 16);
+    assert_eq!(strip["v_shrink"], 0xba);
+    let tile = &strip["rows"][0];
+    assert_eq!(tile["scb1"], json!([0x000d, 0x23ab]));
+    assert_eq!(tile["programmed"], 0xa000d);
+    assert_eq!(
+        tile["fetched"],
+        0xa0008 | sprites["animation"].as_u64().unwrap()
+    );
+    assert_eq!(tile["horizontal_flip"], true);
+    assert_eq!(tile["vertical_flip"], true);
+    let fix = call(
+        &mut server,
+        "lspc.fix",
+        json!({"x": 5, "y": 3, "width": 1, "height": 1}),
+    )
+    .unwrap();
+    assert_eq!(
+        fix["cells"],
+        json!([{"column":5, "row":3, "word":0xc123, "tile":0x123, "palette":12, "bank":0}])
+    );
+    let active = call(
+        &mut server,
+        "lspc.palette",
+        json!({"start": 17, "count": 1}),
+    )
+    .unwrap();
+    assert_eq!(active["bank"], 1);
+    assert_eq!(active["shadow"], true);
+    assert_eq!(active["entries"][0]["rgb"], json!([0, 127, 0]));
+    let other = call(
+        &mut server,
+        "lspc.palette",
+        json!({"bank": 0, "start": 17, "count": 1}),
+    )
+    .unwrap();
+    assert_eq!(
+        other["entries"][0],
+        json!({
+            "index":17, "palette":1, "pen":1, "word":0xcf00, "dark":true,
+            "rgb5":[31,0,0], "rgb":[95,0,0],
+        })
+    );
+    assert_eq!(call(&mut server, "run.status", json!({})).unwrap(), before);
+}
+
+#[test]
+fn lspc_rejects_invalid_pages_and_unrelated_sessions() {
+    let mut server = Server::new(Box::new(NeoOpener));
+    open_neo_session(&mut server, "ngcd", "cd");
+    for (tool, args) in [
+        ("lspc.inspect", json!({"line": 224})),
+        ("lspc.sprites", json!({"start": 0})),
+        ("lspc.sprites", json!({"start": 381, "count": 2})),
+        ("lspc.sprites", json!({"count": 9})),
+        ("lspc.fix", json!({"column": 39, "width": 2})),
+        ("lspc.fix", json!({"row": 32})),
+        ("lspc.fix", json!({"height": 0})),
+        ("lspc.palette", json!({"bank": 2})),
+        ("lspc.palette", json!({"start": 4095, "count": 2})),
+        ("lspc.palette", json!({"count": 257})),
+        ("lspc.palette", json!({"start": u64::MAX})),
+    ] {
+        assert!(call(&mut server, tool, args).is_err(), "{tool}");
+    }
+    let mut fake = super::open();
+    for tool in ["lspc.inspect", "lspc.sprites", "lspc.fix", "lspc.palette"] {
+        assert!(
+            call(&mut fake, tool, json!({}))
+                .unwrap_err()
+                .contains("does not support")
+        );
+    }
 }
 
 #[test]
@@ -583,9 +770,13 @@ fn two_slot(second: Option<ProtectionKind>, program: &[u16]) -> NeoGeoSession {
         link: LinkProfile::Linkable,
         ..Cartridge::default()
     };
+    // After slot selection the Z80 runs this M1 even with Q5 low.
+    // LD BC,$1B08 / IN A,(C) / HALT selects bank 27 for the $F000 window.
+    let mut m1 = vec![0; 0x2_0000];
+    m1[..6].copy_from_slice(&[0x01, 0x08, 0x1b, 0xed, 0x78, 0x76]);
     let second = second.map(|protection| Cartridge {
         p: vec![0; 0x30_0000].into(),
-        m1: vec![0; 0x2_0000].into(),
+        m1: m1.into(),
         fix_bank: FixBank::PerLine,
         protection,
         ..Cartridge::default()
@@ -686,7 +877,7 @@ fn inspect_twice(server: &mut Server) -> Value {
 
 #[test]
 fn mcp_neogeo_aes_latches_are_distinct_from_fix_routing() {
-    let mut server = open_cart(synthetic_aes_session());
+    let mut server = open_cart(synthetic_cartridge_session(NeoBoard::Aes));
     let boot = inspect_twice(&mut server);
     assert_eq!(boot["slot_count"], 1);
     assert_eq!(boot["cartridge_present"], true);
@@ -720,6 +911,7 @@ fn mcp_neogeo_mvs_tracks_unequal_and_empty_slots() {
         assert_eq!(switched["palette_bank"], 1);
         assert!(switched["link_status"].is_null());
         if second.is_some() {
+            assert_eq!(switched["z80_banks"], json!([27, 14, 6, 2]));
             assert_eq!(switched["p_bank"], 1);
             assert_eq!(switched["p_bank_base"], 0x20_0000);
             assert_eq!(switched["fix_bank"], "Per line");
@@ -778,7 +970,7 @@ fn mcp_neogeo_protection_reads_preserve_rng_serial_and_pvc_registers() {
 fn mcp_neogeo_cartridge_tools_refuse_cd_and_closed_debugger_gate() {
     let mut server = Server::new(Box::new(NeoOpener));
     open_neo_session(&mut server, "ngcd", "cd");
-    let mut aes = synthetic_aes_session();
+    let mut aes = synthetic_cartridge_session(NeoBoard::Aes);
     aes.set_integrity_mode(true).unwrap();
     let mut locked = open_cart(aes);
     for tool in ["neogeo.banks", "neogeo.system"] {

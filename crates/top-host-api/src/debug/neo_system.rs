@@ -164,9 +164,7 @@ impl core::fmt::Display for NeoProtectionValue {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match *self {
             Self::Hex(value, width) => write!(f, "${value:0width$X}"),
-            Self::Bytes([low, marker, high, mid]) => {
-                write!(f, "${low:02X} ${marker:02X} ${high:02X} ${mid:02X}")
-            }
+            Self::Bytes([b0, b1, b2, b3]) => write!(f, "${b0:02X} ${b1:02X} ${b2:02X} ${b3:02X}"),
             Self::Decimal(value) => write!(f, "{value}"),
             Self::Bool(value) => f.write_str(if value { "High / Yes" } else { "Low / No" }),
             Self::Text(value) => f.write_str(value),

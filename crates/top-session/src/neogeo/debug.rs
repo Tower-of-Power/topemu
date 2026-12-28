@@ -12,7 +12,7 @@
 //!   `ym2610_set_hold_68000`, `ym2610_reset_sound`, `set_ym2610_vgm_capture`,
 //!   `clear_ym2610_vgm_capture`, `ym2610_vgm_capture_take`.
 //! - **DBG6 (#1217, system panel):** `neogeo_system_supported`,
-//!   `neogeo_system_view`, `neogeo_set_live_dips`, `neogeo_write_debug_dips`.
+//!   `NeoGeoProbeExt::neogeo_system_view`, `neogeo_set_live_dips`, `neogeo_write_debug_dips`.
 
 use alloc::{string::String, vec::Vec};
 use top_core::neogeo::prelude::*;
