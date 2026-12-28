@@ -37,7 +37,7 @@ use crate::{
     md::{AdapterWindow, ExpansionSide, NoExpansion},
     profile::{Hooks, Stage},
 };
-use top_bus::{CycleReq, Size};
+use top_bus::{CycleReq, Observer, Size, observe::Sh2TraceEvent};
 use top_state::pod_struct;
 
 /// Schedule available to cartridge Play. The active choice lives in
@@ -108,6 +108,8 @@ pub(crate) trait Probes {
     const ENABLED: bool;
     /// Whether the observer wants the data accesses of the turn interpreter.
     const DATA: bool = false;
+    const SH2_TRACE: bool = false;
+    fn sh2_trace(&mut self, _master: u8, _build: impl FnOnce() -> Sh2TraceEvent) {}
     fn retain_interrupt(&mut self, _master: u8, _accepted: Option<u64>) {}
     fn probe(&mut self, event: &top_bus::ProbeEvent);
     fn probe_committed(&mut self, event: &top_bus::ProbeEvent, _commit: u64) {
@@ -117,6 +119,16 @@ pub(crate) trait Probes {
 impl<X: Exec> Probes for Execution<'_, X> {
     const ENABLED: bool = X::OBSERVED;
     const DATA: bool = X::OBSERVED && <X::Obs as top_bus::Observer>::SH2_DATA;
+    const SH2_TRACE: bool = X::OBSERVED && X::Obs::ENABLED && X::Obs::SH2_TRACE;
+    fn sh2_trace(&mut self, master: u8, build: impl FnOnce() -> Sh2TraceEvent) {
+        if Self::SH2_TRACE {
+            self.observe(|obs| {
+                if obs.wants_sh2_trace(master) {
+                    obs.sh2_trace(build());
+                }
+            });
+        }
+    }
     fn retain_interrupt(&mut self, master: u8, accepted: Option<u64>) {
         self.set_interrupt_acceptance(master, accepted);
     }

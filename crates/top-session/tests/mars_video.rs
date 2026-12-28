@@ -315,6 +315,10 @@ fn gate_p_conformance_s32x() {
         assert!(s.layers().is_none());
         assert_eq!(Probe::pause(&mut s), Err(DebugError::Refused));
         assert_eq!(Probe::registers(&s, SH_MASTER), Err(DebugError::Refused));
+        assert!(matches!(
+            top_host_api::MdProbeExt::md_sh2_trace(&s),
+            Err(DebugError::Refused)
+        ));
         let mut saved = Bytes(Vec::new());
         assert_eq!(
             s.save_state(StateContext::File, &mut saved),
@@ -1356,4 +1360,171 @@ fn legacy_cooperative_cartridge_cannot_claim_exact() {
         assert!(!session.integrity_mode());
         assert_eq!(session.state_hash().unwrap(), before);
     }
+}
+
+fn self_modifying_sh2_session() -> Session {
+    sh2_session(
+        &[
+            0xd107, 0xd208, 0xd308, 0xd409, // R1..4 from $28..$34
+            0x2122, 0x1141, // store both longs of code at R1
+            0x412b, 0x0009, // JMP @R1 and its delay slot
+        ],
+        &[
+            (0x28, &0x2600_1000_u32.to_be_bytes()),
+            (0x2c, &[0xe0, 0x2a, 0x21, 0x32]), // MOV #42,R0 then overwrite both instructions
+            (0x30, &[0, 9, 0, 9]),             // replacement NOPs
+            (0x34, &[0, 0x1b, 0, 9]),          // SLEEP
+        ],
+    )
+}
+
+#[test]
+fn sh2_trace_keeps_executed_sdram_across_rewrite_and_stop_replay() {
+    use top_host_api::{
+        Rule, RuleSelector, TraceConfig,
+        observe::{CycleKind, Sh2TraceKind},
+    };
+    use top_session::{SH_MASTER, SH_MASTER_SPACE};
+
+    const PC: u32 = 0x2600_1000;
+    let load = self_modifying_sh2_session;
+    let (mut plain, mut traced, mut split) = (load(), load(), load());
+    for session in [&mut traced, &mut split] {
+        let probe = session.probe().unwrap();
+        let mask = probe.trace_cpu_choices()[0].0;
+        probe
+            .set_trace_logging(Some(TraceConfig::for_cpus(mask)))
+            .unwrap();
+    }
+    let id = split
+        .probe()
+        .unwrap()
+        .set_rule(Rule {
+            source: SH_MASTER,
+            selector: RuleSelector::Instruction { pc: PC },
+        })
+        .unwrap();
+    let RunOutcome::Stopped(stop) = run_field(&mut split) else {
+        panic!("no stop before the SDRAM instruction");
+    };
+    let probe = split.probe().unwrap();
+    assert_eq!(stop.stops[0].rule_id, id);
+    let prefix = probe.trace_log().unwrap();
+    assert!(prefix.entries.iter().all(|e| e.pc != PC));
+    let journal = probe.md_ext().unwrap().md_sh2_trace().unwrap();
+    assert!(journal.events.iter().all(|e| e.at < stop.cut.edge));
+    probe.clear_rule(id).unwrap();
+
+    for session in [&mut plain, &mut traced, &mut split] {
+        assert_eq!(run_field(session), RunOutcome::FrameDone);
+    }
+    for session in [&mut traced, &mut split] {
+        assert_eq!(session.cut(), plain.cut());
+        assert_eq!(session.state_hash().unwrap(), plain.state_hash().unwrap());
+        assert_eq!(session.digests(), plain.digests());
+    }
+    let probe = traced.probe().unwrap();
+    let resumed = split.probe().unwrap();
+    let log = probe.trace_log().unwrap();
+    assert_eq!(log, resumed.trace_log().unwrap());
+    let mut bytes = [0; 4];
+    probe
+        .peek(SH_MASTER_SPACE, u64::from(PC), &mut bytes)
+        .unwrap();
+    assert_eq!(bytes, [0, 9, 0, 9]);
+    let executed: Vec<_> = log
+        .entries
+        .iter()
+        .filter(|e| (PC..PC + 4).contains(&e.pc))
+        .map(top_host_api::TraceEntry::instruction_bytes)
+        .collect();
+    assert_eq!(executed, [&[0xe0, 0x2a][..], &[0x21, 0x32][..]]);
+    let journal = probe.md_ext().unwrap().md_sh2_trace().unwrap();
+    let replay = resumed.md_ext().unwrap().md_sh2_trace().unwrap();
+    assert_eq!(journal.events, replay.events);
+    assert_eq!((journal.dropped, replay.dropped), (0, 0));
+    assert!(
+        journal
+            .events
+            .iter()
+            .any(|e| e.pc == 0x16 && e.slot_target == Some(PC))
+    );
+    assert_eq!(
+        journal
+            .events
+            .iter()
+            .filter(|e| e.pc == PC + 2
+                && matches!(
+                    e.kind,
+                    Sh2TraceKind::Operand {
+                        address: PC,
+                        kind: CycleKind::Write,
+                        data: 0x0009_0009,
+                        ..
+                    }
+                ))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn clearing_a_stopped_peer_trace_keeps_the_uninterrupted_suffix() {
+    use top_host_api::{Rule, RuleSelector, TraceConfig};
+    use top_session::SH_MASTER;
+
+    let mut direct = self_modifying_sh2_session();
+    let mut stopped = self_modifying_sh2_session();
+    for session in [&mut direct, &mut stopped] {
+        let probe = session.probe().unwrap();
+        let mask = probe.trace_cpu_choices()[0].0;
+        probe
+            .set_trace_logging(Some(TraceConfig::for_cpus(mask)))
+            .unwrap();
+    }
+    let id = stopped
+        .probe()
+        .unwrap()
+        .set_rule(Rule {
+            source: SH_MASTER,
+            selector: RuleSelector::Instruction { pc: 0x16 },
+        })
+        .unwrap();
+    let RunOutcome::Stopped(stop) = run_field(&mut stopped) else {
+        panic!("no stop in the delay slot");
+    };
+    let probe = stopped.probe().unwrap();
+    probe.clear_rule(id).unwrap();
+    assert!(!probe.trace_log().unwrap().entries.is_empty());
+    probe.clear_trace_log().unwrap();
+    assert!(
+        probe
+            .md_ext()
+            .unwrap()
+            .md_sh2_trace()
+            .unwrap()
+            .events
+            .is_empty()
+    );
+    for session in [&mut direct, &mut stopped] {
+        assert_eq!(run_field(session), RunOutcome::FrameDone);
+    }
+    let full = direct.probe().unwrap();
+    let resumed = stopped.probe().unwrap();
+    let expected = full.md_ext().unwrap().md_sh2_trace().unwrap();
+    let actual = resumed.md_ext().unwrap().md_sh2_trace().unwrap();
+    assert!(!actual.events.is_empty());
+    assert!(
+        actual
+            .events
+            .iter()
+            .eq(expected.events.iter().filter(|e| e.at >= stop.cut.edge))
+    );
+    let log = full.trace_log().unwrap();
+    let tail = resumed.trace_log().unwrap();
+    assert!(
+        tail.entries
+            .iter()
+            .eq(log.entries.iter().filter(|e| e.cut.edge >= stop.cut.edge))
+    );
 }
