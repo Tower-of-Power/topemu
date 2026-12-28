@@ -134,7 +134,11 @@ private() {
             *) echo "Invalid matrix status: $row_status" >&2; exit 2 ;;
         esac
         # The matrix uses row:variant. The CLI accepts two separate flags.
-        set -- --neogeo-qualify --gate "$gate" --row "${row%%:*}" --bios-dir "$bios_dir" --bios-sha1 "$bios_sha1" --fields "$fields" --print
+        set -- --neogeo-qualify --gate "$gate" --row "${row%%:*}" --bios-dir "$bios_dir" --bios-sha1 "$bios_sha1" --print
+        # A fresh measurement can take longer than the previous successful run.
+        if [ "$mode" != --print ]; then
+            set -- "$@" --fields "$fields"
+        fi
         case "$row" in
             *:*) set -- "$@" --variant "${row#*:}" ;;
         esac

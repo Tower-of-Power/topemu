@@ -24,8 +24,8 @@ use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use top_content::firmware::neogeo::{CATALOG, Class, Role, Row};
 use top_content::neogeo::qualify::{
-    DEFAULT_MAX_FIELDS, FirmwarePool, Gate, Status, load_cartridge, parse_matrix, run_gate,
-    run_gate_variant,
+    DEFAULT_MAX_FIELDS, FirmwarePool, Gate, Status, format_row_variant, load_cartridge,
+    parse_matrix, run_gate, run_gate_variant,
 };
 use top_content::neogeo::{inventory, recipe};
 use top_core::neogeo::BoardVariant;
@@ -189,7 +189,12 @@ fn boot_matrix_pins_the_digests_required_by_each_gate() {
         ] {
             if required {
                 assert_eq!(digest.len(), width, "{row:?}");
-                assert!(digest.bytes().all(|b| b.is_ascii_hexdigit()), "{row:?}");
+                assert!(
+                    digest
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+                    "{row:?}"
+                );
             } else {
                 assert_eq!(digest, "-", "{row:?}");
             }
@@ -375,21 +380,20 @@ fn corpus0_firmware_rows_qualify_individually() {
             );
             continue;
         };
+        let row = format_row_variant(board_row, entry.variant);
         if let Some(variant) = entry.variant
             && let Some(reason) = variant.unavailable_reason()
         {
             eprintln!(
-                "SKIP  {} {}:{} {} (unavailable: {reason})",
+                "SKIP  {} {row} {} (unavailable: {reason})",
                 entry.gate.key(),
-                board_row.name(),
-                variant.key(),
                 entry.bios_sha1
             );
             continue;
         }
         if entry.status != Status::Qualified {
             eprintln!(
-                "SKIP  {} {} (unqualified)",
+                "SKIP  {} {row} {} (unqualified)",
                 entry.gate.key(),
                 entry.bios_sha1
             );
@@ -397,18 +401,16 @@ fn corpus0_firmware_rows_qualify_individually() {
         }
         if !pool.contains(&entry.bios_sha1) {
             eprintln!(
-                "SKIP  {} {} {} (BIOS absent from corpus)",
+                "SKIP  {} {row} {} (BIOS absent from corpus)",
                 entry.gate.key(),
-                board_row.name(),
                 entry.bios_sha1
             );
             continue;
         }
         if entry.gate.needs_cartridge() && cart.is_none() {
             eprintln!(
-                "SKIP  {} {} {} (TOP_NEOGEO_CART not set)",
+                "SKIP  {} {row} {} (TOP_NEOGEO_CART not set)",
                 entry.gate.key(),
-                board_row.name(),
                 entry.bios_sha1
             );
             continue;

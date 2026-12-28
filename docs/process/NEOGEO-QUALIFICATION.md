@@ -174,7 +174,9 @@ statuses and SHA-256 / `xxh64` digests in both
 Without `--print`, the runner compares qualified rows against the first nine
 TSV columns, including the variant, cartridge identity and field count. Only
 the diagnostic text may change. The corpus integration test uses the same
-comparison. Use `--print` to probe available unqualified rows as well.
+comparison. Use `--print` for fresh measurements, including available
+unqualified rows. Each gate then gets the full 3,600-field timeout even
+when the previous run finished sooner.
 Both modes skip unavailable variants and unadopted firmware.
 
 ## BOOT1 calibration

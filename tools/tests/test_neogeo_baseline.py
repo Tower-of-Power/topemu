@@ -55,6 +55,14 @@ class NeoGeoBaselineTest(unittest.TestCase):
         self.assertEqual(args[args.index("--row") + 1], "mvs")
         self.assertEqual(args[args.index("--variant") + 1], "mv-1fz")
         self.assertEqual(args[args.index("--cart") + 1], "test cart.zip")
+        self.assertEqual(args[args.index("--fields") + 1], CART[4])
+
+    def test_print_uses_default_timeout_instead_of_previous_field_count(self):
+        later = [*CART[:4], "311", *CART[5:]]
+        proc = self.invoke([CART], later, "--print")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout, "\t".join(later) + "\n")
+        self.assertNotIn("--fields", self.calls.read_text().splitlines())
 
     def test_check_rejects_a_different_identity_or_result(self):
         for index in range(9):
