@@ -10,7 +10,8 @@ Write an ADR for a decision that other code will depend on and that is
 expensive to reverse:
 
 - a contract shared by several crates or families, such as timebase, state,
-  scheduling, presentation or the frontend boundary
+  scheduling, presentation, the frontend boundary or the
+  [firmware catalogue (ADR-0091)](0091-firmware-catalogue.md)
 - a new system family (its domain, crates, composition and scope)
 - a new physical composition or connection between machines
 - a technology choice for the product, such as a toolkit or a file format
