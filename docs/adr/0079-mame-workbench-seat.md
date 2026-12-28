@@ -67,24 +67,39 @@ claim follows from agreement between two emulators.
    channels can coincide for mono. A 50 Hz sound hook may supply zero or
    several blocks in a field. Never manufacture samples to fill a field.
    Playback converts once to signed stereo PCM and counts delivered samples.
-   Require a single raster or LCD and check the preroll bitmap's length.
-   The manual omits `screen_type`. The pinned 0.289 binding exposes the
+   Require a single raster, LCD or SVG screen and check the preroll bitmap's
+   length. The manual omits `screen_type`. The pinned 0.289 binding exposes the
    [property](https://github.com/mamedev/mame/blob/f34f02505e32c1993c6a782b6814232cbfc74e36/src/frontend/mame/luaengine.cpp#L1894)
    and [string values](https://github.com/mamedev/mame/blob/f34f02505e32c1993c6a782b6814232cbfc74e36/src/frontend/mame/luaengine.cpp#L446-L454)
-   (single-source). A different or missing type fails closed.
+   (single-source). A different or missing type fails closed. Optional
+   host-side `XRGB8888` rotation or upright orientation (from
+   `screen:orientation()`) may be enabled explicitly at launch; the default
+   keeps raw driver orientation unchanged.
 5. **Commands.** Validate an entire event batch before changing any latch.
-   Accept only mapped, untimed pads and soft reset. A soft reset is staged
+   Accept only mapped, untimed digital fields (`controller`, `misc` and
+   `keyboard` type classes) and soft reset. Optional media-slot bindings
+   (`cart`, `flop1`, `cass`, `quik`, …) are validated against an allowlist of
+   MAME image device slot names and safe values before spawning, while
+   continuing to refuse arbitrary CLI overrides. A soft reset is staged
    until the next credit and must be observed through the reset notifier
    before completion. Hard reset consumes the session, reacquires machine
    objects and establishes a new origin. Power-on requires a fresh launch.
    Read-only inspection at a parked cut is limited to integer registers and
    named 8-bit RAM shares selected through the configured address map.
    These report backing bytes independently of runtime bus handlers.
-   Reject masked or mirrored aliases. No console or expressions.
-   Same-instance buffer save/load is experimental. Bind opaque bytes to the
-   instance and reset epoch, restore the cut and controls, and check guest time
-   and frame. A failed foreign load can lose the session. No portable state,
-   managed tokens, bench checkpoint or state-preservation guarantee.
+   Mirrored pure RAM share entries (`handlertype == "ram"`, `address_mask == 0`,
+   disjoint mirror bits) may be read by masking each address into the backing
+   share only when every byte in the requested range maps unambiguously to
+   that single RAM share without overlapping any non-RAM handler. Reject
+   masked, degenerate or ambiguous entries. No console or expressions.
+   Same-instance state save/load is experimental. The bootstrap uses MAME's
+   scheduled `save`/`load` in the child's private `sta/` tree with
+   `pre_save`/`post_load` notifiers and pause-parking so MAME's scheduler
+   time and screen frame counter synchronize cleanly outside frame callbacks.
+   Bind opaque bytes to the instance and reset epoch, restore the cut and
+   controls, and check guest time and frame. A failed foreign load can lose
+   the session. No portable state, managed tokens, bench checkpoint or
+   state-preservation guarantee.
 6. **Integrity and evidence.** Every reference and derivative is permanently
    non-canonical, even alone. Refuse Hardcore, Ranked and Verify at launch
    and dispatch. Include a machine-altering entry in the ordinary integrity

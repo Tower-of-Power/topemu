@@ -20,7 +20,9 @@ use std::{
 use sha2::{Digest, Sha256};
 use top_host_api::{CoreSession, HostEvent, HostEventKind, IntegrityClaim, Ratio, Time};
 use top_mame_seat::MameSession;
-pub use top_mame_seat::{Binding, Fault, Launch, Speaker, Stamp};
+pub use top_mame_seat::{
+    Binding, Fault, FrameTransform, Launch, Orientation, Rotation, Speaker, Stamp,
+};
 use top_workbench::{Seat, SeatIdentity};
 
 use super::{BenchCommand, BenchMessage, BenchRuntime, FieldSeat, NewSeat, SeatIndex, gone};

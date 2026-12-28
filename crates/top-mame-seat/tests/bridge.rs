@@ -2,7 +2,7 @@
 //! Media-free tests of the child process, the core contract and the bench.
 #![cfg(all(unix, target_endian = "little"))]
 
-use std::{path::Path, time::Duration};
+use std::{collections::BTreeMap, path::Path, time::Duration};
 
 use top_host_api::{
     AudioSink, ControlError, CoreSession, Effect, EffectSink, EnhancementClass, EventError,
@@ -10,7 +10,7 @@ use top_host_api::{
     PcmBatch, PixelFormat, ResetKind, RunControl, RunOutcome, SessionCaps, StateContext,
     StateError, StateSink, StateSource, StateToken, Time, VideoOut, entry_list, refused_class,
 };
-use top_mame_seat::{Binding, Fault, Launch, MameSession, Speaker};
+use top_mame_seat::{Binding, Fault, FrameTransform, Launch, MameSession, Rotation, Speaker};
 use top_workbench::{
     Bench, BenchEvent, BenchHost, BenchStatus, HostSample, InputRouter, Instant, Route, Seat,
     SeatFault, SeatImage, SeatIndex, SeatOutputs, SeatSink, TurnBound, TurnEnd, TurnOutcome,
@@ -55,6 +55,8 @@ fn launch(mode: &str) -> Launch {
         ],
         speakers: [mono.clone(), mono],
         timeout: Duration::from_secs(5),
+        media: BTreeMap::new(),
+        transform: FrameTransform::Raw,
     }
 }
 
@@ -567,7 +569,250 @@ fn packaged_bootstrap_drives_a_synthetic_lua_machine() {
     assert_eq!(out.run(&mut session, RUN), RunOutcome::FrameDone);
     assert_eq!(out.pictures[1], [1, 0, 0, 0, 1, 0, 0, 0]);
     assert_eq!(session.speaker_blocks()[0].first, 0);
+    // Save at frame 1, advance 5 frames to frame 6, load back to frame 1,
+    // immediately save & load again while paused, then advance cleanly to frame 2.
+    let mut later = Image::default();
+    let saved_stamp = session.stamp();
+    session.save_state(SAME, &mut later).unwrap();
+    for _ in 0..5 {
+        assert_eq!(out.run(&mut session, RUN), RunOutcome::FrameDone);
+    }
+    assert_eq!(session.cut().edge, 6);
+    session
+        .load_state(SAME, StateSource::Bytes(&later.0))
+        .unwrap();
+    assert_eq!(session.cut().edge, 1);
+    assert_eq!(session.stamp(), saved_stamp);
+    let mut nested = Image::default();
+    session.save_state(SAME, &mut nested).unwrap();
+    session
+        .load_state(SAME, StateSource::Bytes(&nested.0))
+        .unwrap();
+    assert_eq!(session.stamp(), saved_stamp);
+    assert_eq!(out.run(&mut session, RUN), RunOutcome::FrameDone);
+    assert_eq!(session.cut().edge, 2);
     let mut fresh = session.hard_reset().unwrap();
     assert_eq!(out.run(&mut fresh, RUN), RunOutcome::FrameDone);
-    assert_eq!(out.pictures[2], [0, 0, 0, 0, 1, 0, 0, 0]);
+    assert_eq!(out.pictures.last().unwrap(), &[0, 0, 0, 0, 1, 0, 0, 0]);
+}
+
+#[test]
+fn media_slots_are_validated_and_passed_to_child_argv() {
+    let mut config = launch("media");
+    config.media.insert("cart".into(), "frogger".into());
+    config
+        .media
+        .insert("flop1".into(), "/roms/frogger.d64".into());
+    let session = MameSession::launch(&config, None).unwrap();
+    assert_eq!(session.screen(), ":screen");
+
+    let mut bad_slot = launch("fast");
+    bad_slot.media.insert("video".into(), "opengl".into());
+    assert!(matches!(
+        MameSession::launch(&bad_slot, None),
+        Err(Fault::Configuration)
+    ));
+
+    let mut bad_value = launch("fast");
+    bad_value.media.insert("cart".into(), "-console".into());
+    assert!(matches!(
+        MameSession::launch(&bad_value, None),
+        Err(Fault::Configuration)
+    ));
+}
+
+#[test]
+fn upright_and_explicit_rotation_transform_xrgb8888_frames() {
+    let capture = |transform: FrameTransform| -> (u32, u32, Rotation, Rotation, Vec<u8>) {
+        let mut config = launch("rot90");
+        config.transform = transform;
+        let mut session = MameSession::launch(&config, None).unwrap();
+        let mut audio = Audio::default();
+        let mut effects = Effects;
+        let mut output = FrameOutputs {
+            video: VideoOut::None,
+            audio: &mut audio,
+            effects: &mut effects,
+        };
+        assert_eq!(session.run_frame(RUN, &mut output), RunOutcome::FrameDone);
+        let VideoOut::Software(frame) = output.video else {
+            panic!("missing raster");
+        };
+        assert_eq!(frame.pitch, frame.width * 4);
+        assert_eq!(frame.format, PixelFormat::Xrgb8888);
+        let pixels = frame.pixels.to_vec();
+        let dims = (frame.width, frame.height);
+        (
+            dims.0,
+            dims.1,
+            session.orientation().rotation,
+            session.applied_orientation().rotation,
+            pixels,
+        )
+    };
+    let px = |id: u8| [id, id + 10, id + 20, 0];
+
+    let (w, h, raw_rot, applied, pixels) = capture(FrameTransform::Raw);
+    assert_eq!(
+        (w, h, raw_rot, applied),
+        (3, 2, Rotation::Deg90, Rotation::Deg0)
+    );
+    assert_eq!(
+        pixels,
+        [1, 2, 3, 4, 5, 6]
+            .into_iter()
+            .flat_map(px)
+            .collect::<Vec<_>>()
+    );
+
+    let (w, h, raw_rot, applied, pixels) = capture(FrameTransform::Upright);
+    assert_eq!(
+        (w, h, raw_rot, applied),
+        (2, 3, Rotation::Deg90, Rotation::Deg90)
+    );
+    assert_eq!(
+        pixels,
+        [4, 1, 5, 2, 6, 3]
+            .into_iter()
+            .flat_map(px)
+            .collect::<Vec<_>>()
+    );
+
+    let (w, h, _, applied, pixels) = capture(FrameTransform::Rotate(Rotation::Deg180));
+    assert_eq!((w, h, applied), (3, 2, Rotation::Deg180));
+    assert_eq!(
+        pixels,
+        [6, 5, 4, 3, 2, 1]
+            .into_iter()
+            .flat_map(px)
+            .collect::<Vec<_>>()
+    );
+
+    let (w, h, _, applied, pixels) = capture(FrameTransform::Rotate(Rotation::Deg270));
+    assert_eq!((w, h, applied), (2, 3, Rotation::Deg270));
+    assert_eq!(
+        pixels,
+        [3, 6, 2, 5, 1, 4]
+            .into_iter()
+            .flat_map(px)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn lua_bootstrap_supports_keyboard_and_mirrored_ram() {
+    let mut config = launch("synthetic");
+    config.executable = config.rom_path.join("tests/machine.lua");
+    config.bindings.push(Binding {
+        port: 0,
+        button: 0,
+        tag: ":KBD1".into(),
+        mask: 4,
+        token: "KEYBOARD".into(),
+    });
+    config.bindings.push(Binding {
+        port: 1,
+        button: 1,
+        tag: ":KBD2".into(),
+        mask: 8,
+        token: "KEYBOARD".into(),
+    });
+    let mut session = MameSession::launch(&config, None).unwrap();
+    // Primary and mirrored windows of pure RAM share succeed even with unrelated mirrored MMIO.
+    assert_eq!(
+        session.ram(":cpu", "mirrored", 0x8000, 4),
+        Ok(vec![240, 241, 242, 243])
+    );
+    assert_eq!(
+        session.ram(":cpu", "mirrored", 0x8008, 4),
+        Ok(vec![240, 241, 242, 243])
+    );
+    assert_eq!(
+        session.ram(":cpu", "mirrored", 0x8009, 2),
+        Ok(vec![241, 242])
+    );
+    // Straddling a contiguous mirror boundary wraps cleanly into the backing share.
+    assert_eq!(
+        session.ram(":cpu", "mirrored", 0x4002, 4),
+        Ok(vec![30, 40, 10, 20])
+    );
+    // Gaps, mirrored MMIO, degenerate mirrors, and masked entries remain strictly refused.
+    for (addr, len) in [
+        (0x8003, 2),
+        (0xd000, 2),
+        (0xd100, 2),
+        (0x2000, 2),
+        (0x3000, 2),
+    ] {
+        assert_eq!(
+            session.ram(":cpu", "mirrored", addr, len),
+            Err(Fault::Unavailable),
+            "addr=0x{addr:x}"
+        );
+    }
+    // Press both keyboard bits and verify boot.lua drives field.type_class == "keyboard".
+    session.push_event(pad(0, 1)).unwrap();
+    session.push_event(pad(1, 2)).unwrap();
+    let mut out = Capture::default();
+    assert_eq!(out.run(&mut session, RUN), RunOutcome::FrameDone);
+    assert_eq!(out.pictures[0][3], 3);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn lua_bootstrap_supports_svg_and_upright_orientation() {
+    // 1. SVG screen capture (e.g. Coleco Mini-Arcade VFD cfrogger).
+    let mut svg = launch("svg");
+    svg.executable = svg.rom_path.join("tests/machine.lua");
+    let mut svg_session = MameSession::launch(&svg, None).unwrap();
+    let av = svg_session.av_info();
+    assert_eq!((av.width, av.height), (4, 2));
+    let mut audio = Audio::default();
+    let mut effects = Effects;
+    let mut frame_out = FrameOutputs {
+        video: VideoOut::None,
+        audio: &mut audio,
+        effects: &mut effects,
+    };
+    assert_eq!(
+        svg_session.run_frame(RUN, &mut frame_out),
+        RunOutcome::FrameDone
+    );
+    let VideoOut::Software(frame) = frame_out.video else {
+        panic!("missing svg raster");
+    };
+    assert_eq!((frame.width, frame.height, frame.pitch), (4, 2, 16));
+    assert_eq!(frame.pixels.len(), 32);
+    assert_eq!(&frame.pixels[..4], &[1, 31, 61, 0]);
+    assert_eq!(&frame.pixels[28..32], &[8, 38, 68, 0]);
+
+    // 2. Vector screens remain refused.
+    let mut vec_cfg = launch("vector");
+    vec_cfg.executable = vec_cfg.rom_path.join("tests/machine.lua");
+    assert!(MameSession::launch(&vec_cfg, None).is_err());
+
+    // 3. Real boot.lua screen:orientation() drives upright rotation.
+    let mut rot = launch("rot90");
+    rot.executable = rot.rom_path.join("tests/machine.lua");
+    rot.transform = FrameTransform::Upright;
+    let mut rot_session = MameSession::launch(&rot, None).unwrap();
+    assert_eq!(rot_session.orientation().rotation, Rotation::Deg90);
+    assert_eq!(rot_session.applied_orientation().rotation, Rotation::Deg90);
+    let rot_av = rot_session.av_info();
+    assert_eq!((rot_av.width, rot_av.height), (2, 3));
+    let mut rot_out = FrameOutputs {
+        video: VideoOut::None,
+        audio: &mut audio,
+        effects: &mut effects,
+    };
+    assert_eq!(
+        rot_session.run_frame(RUN, &mut rot_out),
+        RunOutcome::FrameDone
+    );
+    let VideoOut::Software(rot_frame) = rot_out.video else {
+        panic!("missing rotated raster");
+    };
+    assert_eq!(&rot_frame.pixels[..4], &[4, 14, 24, 0]);
+    assert_eq!(&rot_frame.pixels[4..8], &[1, 11, 21, 0]);
 }

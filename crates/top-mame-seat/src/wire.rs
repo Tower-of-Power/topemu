@@ -24,6 +24,157 @@ pub const MAX_AUDIO: usize = 8192;
 const SECOND: u64 = 1_000_000_000_000_000_000;
 const RATE: u32 = 48_000;
 
+/// Clockwise quarter-turn rotation applied to raw `XRGB8888` rasters.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Rotation {
+    #[default]
+    Deg0,
+    Deg90,
+    Deg180,
+    Deg270,
+}
+
+impl Rotation {
+    #[must_use]
+    pub const fn degrees(self) -> u16 {
+        match self {
+            Self::Deg0 => 0,
+            Self::Deg90 => 90,
+            Self::Deg180 => 180,
+            Self::Deg270 => 270,
+        }
+    }
+
+    #[must_use]
+    pub const fn swaps_axes(self) -> bool {
+        matches!(self, Self::Deg90 | Self::Deg270)
+    }
+}
+
+/// Screen orientation reported by MAME (`screen:orientation()`).
+///
+/// The transform rotates clockwise by `rotation`, then mirrors horizontally if
+/// `flip_x` and vertically if `flip_y`, matching MAME's dihedral screen flags.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Orientation {
+    pub rotation: Rotation,
+    pub flip_x: bool,
+    pub flip_y: bool,
+}
+
+impl Orientation {
+    #[must_use]
+    pub const fn swaps_axes(self) -> bool {
+        self.rotation.swaps_axes()
+    }
+
+    #[must_use]
+    pub const fn is_identity(self) -> bool {
+        matches!(self.rotation, Rotation::Deg0) && !self.flip_x && !self.flip_y
+    }
+
+    fn decode(byte: u8) -> Result<Self, Fault> {
+        if byte & !0x0f != 0 {
+            return Err(Fault::Protocol);
+        }
+        let rotation = match byte & 0x03 {
+            0 => Rotation::Deg0,
+            1 => Rotation::Deg90,
+            2 => Rotation::Deg180,
+            _ => Rotation::Deg270,
+        };
+        Ok(Self {
+            rotation,
+            flip_x: byte & 0x04 != 0,
+            flip_y: byte & 0x08 != 0,
+        })
+    }
+}
+
+/// Frame orientation transform requested for a MAME session.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum FrameTransform {
+    /// Keep the driver's raw raster without rotation or mirroring.
+    #[default]
+    Raw,
+    /// Apply the screen's declared MAME orientation (`screen:orientation()`).
+    Upright,
+    /// Apply an explicit clockwise rotation in 90-degree increments.
+    Rotate(Rotation),
+}
+
+impl FrameTransform {
+    #[must_use]
+    pub const fn resolve(self, screen: Orientation) -> Orientation {
+        match self {
+            Self::Raw => Orientation {
+                rotation: Rotation::Deg0,
+                flip_x: false,
+                flip_y: false,
+            },
+            Self::Upright => screen,
+            Self::Rotate(rotation) => Orientation {
+                rotation,
+                flip_x: false,
+                flip_y: false,
+            },
+        }
+    }
+}
+
+/// Rotate and/or flip a tightly packed `XRGB8888` raster according to
+/// `orientation`. Identity transforms return the input buffer without copying.
+///
+/// # Errors
+/// Returns [`Fault::Protocol`] if `pixels.len()` does not match
+/// `width * height * 4`.
+pub fn transform_xrgb8888(
+    pixels: Vec<u8>,
+    width: u32,
+    height: u32,
+    orientation: Orientation,
+) -> Result<Vec<u8>, Fault> {
+    let w = width as usize;
+    let h = height as usize;
+    let expected = w
+        .checked_mul(h)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or(Fault::Protocol)?;
+    if pixels.len() != expected {
+        return Err(Fault::Protocol);
+    }
+    if orientation.is_identity() {
+        return Ok(pixels);
+    }
+    let (dst_w, dst_h) = if orientation.swaps_axes() {
+        (h, w)
+    } else {
+        (w, h)
+    };
+    let mut out = vec![0u8; expected];
+    for sy in 0..h {
+        let src_row = sy * w;
+        for sx in 0..w {
+            let (mut dx, mut dy) = match orientation.rotation {
+                Rotation::Deg0 => (sx, sy),
+                Rotation::Deg90 => (h - 1 - sy, sx),
+                Rotation::Deg180 => (w - 1 - sx, h - 1 - sy),
+                Rotation::Deg270 => (sy, w - 1 - sx),
+            };
+            if orientation.flip_x {
+                dx = dst_w - 1 - dx;
+            }
+            if orientation.flip_y {
+                dy = dst_h - 1 - dy;
+            }
+            let src_i = (src_row + sx) * 4;
+            let dst_i = (dy * dst_w + dx) * 4;
+            out[dst_i..dst_i + 4].copy_from_slice(&pixels[src_i..src_i + 4]);
+        }
+    }
+    Ok(out)
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct GuestTime {
     pub seconds: u64,
@@ -121,6 +272,11 @@ impl Reader<'_> {
         }
         Ok(grid)
     }
+
+    fn orientation(&mut self) -> Result<Orientation, Fault> {
+        let [byte] = self.take()?;
+        Orientation::decode(byte)
+    }
 }
 
 pub fn put_name(body: &mut Vec<u8>, value: &str) -> Result<(), Fault> {
@@ -144,6 +300,7 @@ pub fn configuration(launch: &Launch) -> Result<(Vec<u8>, [u16; 2]), Fault> {
     {
         return Err(Fault::Configuration);
     }
+    crate::process::validate_media(&launch.media)?;
     let mut body = Vec::new();
     for speaker in &launch.speakers {
         if !speaker.tag.starts_with(':') {
@@ -180,8 +337,8 @@ pub fn configuration(launch: &Launch) -> Result<(Vec<u8>, [u16; 2]), Fault> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Grid {
     period: u64,
-    width: u32,
-    height: u32,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
 }
 
 fn ratio(numerator: u64, denominator: u64) -> Ratio {
@@ -196,13 +353,18 @@ fn ratio(numerator: u64, denominator: u64) -> Ratio {
 }
 
 impl Grid {
-    pub fn av(self) -> AvInfo {
+    pub fn av_for(self, orientation: Orientation) -> AvInfo {
+        let (width, height) = if orientation.swaps_axes() {
+            (self.height, self.width)
+        } else {
+            (self.width, self.height)
+        };
         AvInfo {
-            width: self.width,
-            height: self.height,
-            max_width: self.width,
-            max_height: self.height,
-            aspect: ratio(self.width.into(), self.height.into()),
+            width,
+            height,
+            max_width: width,
+            max_height: height,
+            aspect: ratio(width.into(), height.into()),
             fps: ratio(SECOND, self.period),
             sample_rate: ratio(RATE.into(), 1),
         }
@@ -218,6 +380,7 @@ pub struct Hello {
     pub screen: String,
     pub origin: Stamp,
     pub grid: Grid,
+    pub orientation: Orientation,
 }
 
 pub fn hello(bytes: &[u8], system: &str) -> Result<Hello, Fault> {
@@ -231,6 +394,7 @@ pub fn hello(bytes: &[u8], system: &str) -> Result<Hello, Fault> {
     let screen = reader.name()?;
     let origin = reader.stamp()?;
     let grid = reader.grid()?;
+    let orientation = reader.orientation()?;
     reader.finish()?;
     Ok(Hello {
         info: CoreInfo {
@@ -243,6 +407,7 @@ pub fn hello(bytes: &[u8], system: &str) -> Result<Hello, Fault> {
         screen,
         origin,
         grid,
+        orientation,
     })
 }
 
@@ -369,9 +534,165 @@ mod tests {
             width: 320,
             height: 224,
         };
-        let av = grid.av();
+        let av = grid.av_for(Orientation::default());
         assert_eq!((av.fps.numerator, av.fps.denominator.get()), (15625, 264));
         assert_eq!((av.aspect.numerator, av.aspect.denominator.get()), (10, 7));
+    }
+
+    #[test]
+    fn svg_and_upright_rotated_geometry_preserve_dimensions_and_aspect() {
+        let svg = Grid {
+            period: SECOND / 60,
+            width: 500,
+            height: 1080,
+        };
+        assert_eq!(svg.pixel_bytes(), 500 * 1080 * 4);
+        let svg_av = svg.av_for(Orientation::default());
+        assert_eq!((svg_av.width, svg_av.height), (500, 1080));
+        assert_eq!(
+            (svg_av.aspect.numerator, svg_av.aspect.denominator.get()),
+            (25, 54)
+        );
+
+        let frogger = Grid {
+            period: 16_500_000_000_000_000,
+            width: 768,
+            height: 224,
+        };
+        let upright = frogger.av_for(Orientation {
+            rotation: Rotation::Deg90,
+            flip_x: false,
+            flip_y: false,
+        });
+        assert_eq!((upright.width, upright.height), (224, 768));
+        assert_eq!(
+            (upright.aspect.numerator, upright.aspect.denominator.get()),
+            (7, 24)
+        );
+    }
+
+    #[test]
+    fn xrgb8888_rotation_and_flips_match_mame_orientation() {
+        // 3x2 image with distinct pixels:
+        // [A, B, C]
+        // [D, E, F]
+        let px = |id: u8| [id, id + 10, id + 20, 0];
+        let src: Vec<u8> = [1, 2, 3, 4, 5, 6].into_iter().flat_map(px).collect();
+
+        let identity = transform_xrgb8888(src.clone(), 3, 2, Orientation::default()).unwrap();
+        assert_eq!(identity, src);
+
+        // 90 deg CW (2x3):
+        // [D, A]
+        // [E, B]
+        // [F, C]
+        let clockwise = transform_xrgb8888(
+            src.clone(),
+            3,
+            2,
+            Orientation {
+                rotation: Rotation::Deg90,
+                flip_x: false,
+                flip_y: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            clockwise,
+            [4, 1, 5, 2, 6, 3]
+                .into_iter()
+                .flat_map(px)
+                .collect::<Vec<_>>()
+        );
+
+        // 180 deg (3x2):
+        // [F, E, D]
+        // [C, B, A]
+        let flipped = transform_xrgb8888(
+            src.clone(),
+            3,
+            2,
+            Orientation {
+                rotation: Rotation::Deg180,
+                flip_x: false,
+                flip_y: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            flipped,
+            [6, 5, 4, 3, 2, 1]
+                .into_iter()
+                .flat_map(px)
+                .collect::<Vec<_>>()
+        );
+
+        // 270 deg CW (2x3):
+        // [C, F]
+        // [B, E]
+        // [A, D]
+        let counter = transform_xrgb8888(
+            src.clone(),
+            3,
+            2,
+            Orientation {
+                rotation: Rotation::Deg270,
+                flip_x: false,
+                flip_y: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            counter,
+            [3, 6, 2, 5, 1, 4]
+                .into_iter()
+                .flat_map(px)
+                .collect::<Vec<_>>()
+        );
+
+        // 90 deg CW + flip_x = transpose (2x3):
+        // [A, D]
+        // [B, E]
+        // [C, F]
+        let transposed = transform_xrgb8888(
+            src.clone(),
+            3,
+            2,
+            Orientation {
+                rotation: Rotation::Deg90,
+                flip_x: true,
+                flip_y: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            transposed,
+            [1, 4, 2, 5, 3, 6]
+                .into_iter()
+                .flat_map(px)
+                .collect::<Vec<_>>()
+        );
+
+        // 90 CW followed by 270 CW returns to the original 3x2 raster.
+        let round_trip = transform_xrgb8888(
+            clockwise,
+            2,
+            3,
+            Orientation {
+                rotation: Rotation::Deg270,
+                flip_x: false,
+                flip_y: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(round_trip, src);
+
+        // Mismatched buffer length fails cleanly.
+        assert_eq!(
+            transform_xrgb8888(vec![0; 4], 3, 2, Orientation::default()),
+            Err(Fault::Protocol)
+        );
+        assert_eq!(Orientation::decode(0x10), Err(Fault::Protocol));
     }
 
     #[test]

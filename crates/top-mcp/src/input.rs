@@ -22,6 +22,11 @@ const PAD: [&str; 16] = [
     "l3", "r3",
 ];
 
+pub(crate) fn pad_button_index(name: &str) -> Option<usize> {
+    PAD.iter()
+        .position(|known| known.eq_ignore_ascii_case(name))
+}
+
 /// The same bits as a Mega Drive pad prints them. The session maps by
 /// position (frontend plan 3.1).
 const MD_PAD: [&str; 12] = [
@@ -490,12 +495,62 @@ pub(crate) fn tap_input(server: &mut Server, args: &Args) -> Result<Output> {
 pub(crate) fn key_input(server: &mut Server, args: &Args) -> Result<Output> {
     let session = server.session()?;
     let name = args.text("key").unwrap_or_default();
-    let port = u32::try_from(args.int("port").unwrap_or(0))
-        .map_err(|_| ToolError::new("`port` is too large."))?;
-    let bit = session
-        .layout()
-        .key(name)
-        .ok_or_else(|| ToolError(format!("No key named `{name}` on this system.")))?;
+    let explicit_port = args
+        .int("port")
+        .map(|port| u32::try_from(port).map_err(|_| ToolError::new("`port` is too large.")))
+        .transpose()?;
+    let (port, bit) = if let Backend::Mame(reference) = &session.machine {
+        reference.key(name, explicit_port)?
+    } else {
+        let port = explicit_port.unwrap_or(0);
+        let bit = session
+            .layout()
+            .key(name)
+            .ok_or_else(|| ToolError(format!("No key named `{name}` on this system.")))?;
+        (port, bit)
+    };
+    if args.has("hold_frames") {
+        if args.any("pressed").and_then(Value::as_bool) == Some(false) {
+            return Err(ToolError::new(
+                "`hold_frames` cannot be combined with `pressed: false`.",
+            ));
+        }
+        let hold_frames = args.count("hold_frames", 1, 600)?;
+        let wait_frames = args.int("wait_frames").unwrap_or(0);
+        if wait_frames > 10_000 {
+            return Err(ToolError::new("`wait_frames` must be at most 10000."));
+        }
+        let start_frame = session.frame;
+        let held = session.held(port);
+        session.set_pad(port, held | bit)?;
+        let hold_out = finish_pulse(
+            session.run(hold_frames, None),
+            session.set_pad(port, held & !bit),
+        )?;
+        let mut frames = hold_out.frames;
+        let mut halt = hold_out.halt;
+        if halt.is_none() && wait_frames > 0 {
+            let wait_out = session.run(wait_frames, None)?;
+            frames += wait_out.frames;
+            halt = wait_out.halt;
+        }
+        return Ok(json!({
+            "accepted": true,
+            "port": port,
+            "key": name,
+            "pressed": false,
+            "hold_frames": hold_frames,
+            "wait_frames": wait_frames,
+            "frames": frames,
+            "start_frame": start_frame,
+            "breakpoint_hit": halt,
+            "status": session.status(),
+        })
+        .into());
+    }
+    if args.has("wait_frames") {
+        return Err(ToolError::new("`wait_frames` requires `hold_frames`."));
+    }
     let held = session.held(port);
     let pressed = args.flag("pressed", true);
     let mask = if pressed { held | bit } else { held & !bit };

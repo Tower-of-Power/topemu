@@ -2,7 +2,7 @@
 -- SPDX-License-Identifier: MPL-2.0
 -- A minimal synthetic machine. The host launches this script in the private
 -- plugin directory and the real boot.lua owns both ends of each callback.
-local reset, audio, frame_done
+local reset, presave, postload, periodic, audio, frame_done
 emu = {
     app_name = function() return "mame" end,
     app_version = function() return "0.289" end,
@@ -11,14 +11,26 @@ emu = {
         reset = fn
         return {is_active = true}
     end,
+    add_machine_pre_save_notifier = function(fn)
+        presave = fn
+        return {is_active = true}
+    end,
+    add_machine_post_load_notifier = function(fn)
+        postload = fn
+        return {is_active = true}
+    end,
+    register_periodic = function(fn) periodic = fn end,
     register_frame_done = function(fn) frame_done = fn end,
     register_sound_update = function(fn) audio = fn end,
+    pause = function() manager.machine.paused = true end,
+    unpause = function() manager.machine.paused = false end,
     print_error = function(reason) error(reason) end
 }
 
-local function port(mask, token)
+local function port(mask, token, class)
     local field = {
-        mask = mask, type = token, player = 0, enabled = true, type_class = "controller",
+        mask = mask, type = token, player = 0, enabled = true,
+        type_class = class or "controller", level = 0,
         set_value = function(self, level) self.level = level end
     }
     return {field = function(_, requested) if requested == mask then return field end end}
@@ -28,6 +40,10 @@ local function cpu()
     local share = {
         bytewidth = 1, size = 4,
         read_u8 = function(_, offset) return 240 + offset end
+    }
+    local wrap_share = {
+        bytewidth = 1, size = 4,
+        read_u8 = function(_, offset) return (offset + 1) * 10 end
     }
     local function space(mirror)
         return {
@@ -44,32 +60,84 @@ local function cpu()
             }
         }
     end
+    local mirrored = {
+        shift = 0, data_width = 8, address_mask = 65535,
+        map = {
+            global_mask = 0,
+            device = {
+                memshare = function(_, tag)
+                    if tag == "work" then return share end
+                    if tag == "wrap" then return wrap_share end
+                end
+            },
+            entries = {
+                -- Pure RAM mirrored with gap (0x8000..0x8003 and 0x8008..0x800b).
+                {address_start = 0x8000, address_end = 0x8003, address_mirror = 0x0008,
+                 address_mask = 0, share = "work", read = {handlertype = "ram"}},
+                -- Contiguous mirrored RAM (0x4000..0x4003 and 0x4004..0x4007).
+                {address_start = 0x4000, address_end = 0x4003, address_mirror = 0x0004,
+                 address_mask = 0, share = "wrap", read = {handlertype = "ram"}},
+                -- Unrelated mirrored MMIO (0xd000..0xd7ff).
+                {address_start = 0xd000, address_end = 0xd007, address_mirror = 0x07f8,
+                 address_mask = 0, read = {handlertype = "delegate"}},
+                -- Degenerate mirror overlapping its own range bits.
+                {address_start = 0x2000, address_end = 0x2003, address_mirror = 0x0002,
+                 address_mask = 0, share = "work", read = {handlertype = "ram"}},
+                -- Non-zero address_mask entry (must be refused).
+                {address_start = 0x3000, address_end = 0x3003, address_mirror = 0,
+                 address_mask = 0x0001, share = "work", read = {handlertype = "ram"}}
+            }
+        }
+    }
     return {
         state = {WIDE = {value = -1}, FLOAT = {is_float = true, value = 1.0}},
-        spaces = {program = space(0), ambiguous = space(100)}
+        spaces = {program = space(0), ambiguous = space(100), mirrored = mirrored}
     }
 end
 
 local period = 20000000000000000
 local function new_machine(recreated)
-    local coin, button = port(1, "COIN1"), port(128, "P2_BUTTON1")
+    local mode = arg[1]
+    local coin = port(1, "COIN1")
+    local button = port(128, "P2_BUTTON1")
+    local key1 = port(4, "KEYBOARD", "keyboard")
+    local key2 = port(8, "KEYBOARD", "keyboard")
     local machine = {
-        system = {name = arg[1]}, samplerate = 48000, vector_devices = {},
+        system = {name = mode, supports_save = true},
+        samplerate = 48000, vector_devices = {}, paused = false,
         sounds = {[":mono"] = {device = {tag = ":mono"}, speaker = true, inputs = 1}},
         devices = {[":cpu"] = cpu()},
         ioport = {
-            ports = {[":SYSTEM"] = coin, [":P2"] = button},
+            ports = {[":SYSTEM"] = coin, [":P2"] = button, [":KBD1"] = key1, [":KBD2"] = key2},
             input_type_to_token = function(_, token) return token end
         }
     }
+    local screen_type = mode == "svg" and "svg" or mode == "vector" and "vector" or "raster"
+    local width = mode == "svg" and 4 or mode == "rot90" and 3 or 2
+    local height = (mode == "svg" or mode == "rot90") and 2 or 1
     local screen = {
-        tag = ":screen", screen_type = "raster", width = 2, height = 1,
+        tag = ":screen", screen_type = screen_type, width = width, height = height,
         refresh_attoseconds = period, frame_number = function() return machine.index end,
+        orientation = function()
+            if mode == "rot90" then return 90, false, false end
+            return 0, false, false
+        end,
         pixels = function()
             local marker = machine.soft and 1 or 0
             machine.soft = false
+            if mode == "rot90" then
+                local out = {}
+                for i = 1, 6 do out[i] = string.pack("<BBBB", i, i + 10, i + 20, 0) end
+                return table.concat(out), 3, 2
+            end
+            if mode == "svg" then
+                local out = {}
+                for i = 1, 8 do out[i] = string.pack("<BBBB", i, i + 30, i + 60, 0) end
+                return table.concat(out), 4, 2
+            end
+            local kbits = key1:field(4).level | (key2:field(8).level << 1)
             return string.pack("<BBBBI4", coin:field(1).level, button:field(128).level,
-                               marker, 0, machine.index), 2, 1
+                               marker, kbits, machine.index), 2, 1
         end
     }
     machine.screens = {screen, at = function(self, index) return self[index] end}
@@ -82,16 +150,49 @@ local function new_machine(recreated)
     function machine:hard_reset() self.hard = true end
     function machine:exit() self.ended = true end
     local attempts = 0
-    function machine:buffer_save()
-        attempts = attempts + 1
-        if attempts == 1 then return nil end
-        if attempts == 2 then return false end
-        if attempts == 3 then error("unsupported") end
-        return string.pack("<I4", self.index)
+    function machine:save(slot)
+        self.paused = false
+        self.pending_save = slot
     end
-    function machine:buffer_load(bytes)
-        self:set_index(string.unpack("<I4", bytes))
-        return true
+    function machine:load(slot)
+        self.paused = false
+        self.pending_load = slot
+    end
+    function machine:handle_saveload()
+        if self.pending_save then
+            local slot = self.pending_save
+            self.pending_save = nil
+            attempts = attempts + 1
+            presave()
+            local path = "sta/" .. self.system.name .. "/" .. slot .. ".sta"
+            if attempts == 1 then
+                -- Simulate empty file refusal
+                local f = assert(io.open(path, "wb"))
+                f:close()
+            elseif attempts == 2 then
+                -- Simulate missing file refusal
+            elseif attempts == 3 then
+                -- Simulate missing file refusal on third try too
+            else
+                local f = assert(io.open(path, "wb"))
+                assert(f:write(string.pack("<I4", self.index)))
+                assert(f:close())
+            end
+            return true
+        elseif self.pending_load then
+            local slot = self.pending_load
+            self.pending_load = nil
+            local path = "sta/" .. self.system.name .. "/" .. slot .. ".sta"
+            local f = io.open(path, "rb")
+            local bytes = f and f:read("a")
+            if f then f:close() end
+            if bytes and #bytes == 4 then
+                self:set_index(string.unpack("<I4", bytes))
+                postload()
+                return true
+            end
+        end
+        return false
     end
     machine:set_index(0)
     return machine
@@ -106,6 +207,14 @@ for i = 1, 960 do channel[i] = i == 1 and -0.5 or 0 end
 while true do
     local machine = manager.machine
     frame_done()
+    if machine.ended then break end
+    while machine:handle_saveload() do
+        while machine.paused and not machine.ended do
+            periodic()
+            if machine.pending_save or machine.pending_load then break end
+        end
+        if machine.ended then break end
+    end
     if machine.ended then break end
     if machine.hard then
         print("Old machine stopping")

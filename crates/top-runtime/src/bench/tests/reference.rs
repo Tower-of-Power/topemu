@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Live bench + process integration without a window or external media.
 
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 use top_gfx::FramePacket;
 use top_host_api::{EnhancementClass, IntegrityClaim, refused_class};
 
 use super::*;
-use crate::bench::mame::{Binding, Evidence, Fault, Launch, Speaker};
+use crate::bench::mame::{Binding, Evidence, Fault, FrameTransform, Launch, Speaker};
 
 const CLAIMS: [IntegrityClaim; 3] = [
     IntegrityClaim::Hardcore,
@@ -46,6 +46,8 @@ fn config(mode: &str) -> (Launch, Evidence) {
         ],
         speakers: [mono.clone(), mono],
         timeout: Duration::from_secs(3),
+        media: BTreeMap::new(),
+        transform: FrameTransform::Raw,
     };
     // Two tracked text fixtures stand in for resolved media and firmware.
     let evidence =

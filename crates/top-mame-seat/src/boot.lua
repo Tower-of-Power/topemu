@@ -9,9 +9,22 @@ local generation, sequence, edge = nil, 0, 0
 local header, pending, ended
 local bindings, speakers, screen = {}, {}, nil
 local blocks, samples, first = {}, 0, 0
-local reset_seen, need_reset, levels
+local reset_seen, presave_seen, postload_seen = false, false, false
+local need_reset, levels, save_before, load_target
 local reset = emu.add_machine_reset_notifier(function()
     reset_seen = true
+end)
+local presave = emu.add_machine_pre_save_notifier(function()
+    if pending == SAVE then
+        presave_seen = true
+        emu.pause()
+    end
+end)
+local postload = emu.add_machine_post_load_notifier(function()
+    if pending == LOAD then
+        postload_seen = true
+        emu.pause()
+    end
 end)
 
 local function receive()
@@ -57,7 +70,8 @@ local function apply(pads)
     for _, b in ipairs(bindings) do
         local field = assert(ioport.ports[b.tag]:field(b.mask))
         assert(field.mask == b.mask and field.enabled and not field.is_analog and not field.toggle)
-        assert(field.type_class == "controller" or field.type_class == "misc")
+        assert(field.type_class == "controller" or field.type_class == "misc"
+            or field.type_class == "keyboard")
         assert(ioport:input_type_to_token(field.type, field.player) == b.token)
         field:set_value((pads[b.port] >> b.bit) & 1)
     end
@@ -74,7 +88,8 @@ local function bind()
     assert(#machine.screens == 1 and #machine.vector_devices == 0)
     screen = assert(machine.screens:at(1))
     -- The pinned 0.289 binding exposes this property. See ADR-0079 §4.
-    assert(screen.screen_type == "raster" or screen.screen_type == "lcd")
+    assert(screen.screen_type == "raster" or screen.screen_type == "lcd"
+        or screen.screen_type == "svg")
     for _, tap in ipairs(speakers) do
         local sound = assert(machine.sounds[tap.tag])
         assert(sound.device.tag == tap.tag and sound.speaker and tap.channel <= sound.inputs)
@@ -95,12 +110,23 @@ local function grid()
                 manager.machine.samplerate)
 end
 
+local function orientation()
+    if type(screen.orientation) == "function" then
+        local angle, flipx, flipy = screen:orientation()
+        local rot = angle == 90 and 1 or angle == 180 and 2 or angle == 270 and 3 or 0
+        assert(angle == rot * 90)
+        return rot | (flipx and 4 or 0) | (flipy and 8 or 0)
+    end
+    return 0
+end
+
 local function hello()
     levels, edge, first = {0, 0}, 0, 0
     bind()
     raster() -- validate the preroll bitmap without publishing it
     reply(pack("<s1s1s1s1s1", emu.app_name(), emu.app_version(), emu.app_build(),
-               manager.machine.system.name, screen.tag) .. stamp() .. grid())
+               manager.machine.system.name, screen.tag) .. stamp() .. grid()
+          .. pack("B", orientation()))
 end
 
 local function audio(data)
@@ -128,6 +154,37 @@ local function finish_field()
     reply(stamp() .. grid() .. pixels .. pack("<I4", #blocks) .. table.concat(blocks))
 end
 
+local function fill_below(x)
+    x = x | (x >> 1)
+    x = x | (x >> 2)
+    x = x | (x >> 4)
+    x = x | (x >> 8)
+    x = x | (x >> 16)
+    return x
+end
+
+local function entry_overlap(s, e, m, base, last)
+    if s < 0 or e < s or m < 0 then return nil, false end
+    if m == 0 then
+        if s > last or e < base then return false, false end
+        return true, s <= base and e >= last
+    end
+    local used = s | e | fill_below(s ~ e)
+    if last < s or base > (used | m) then return false, false end
+    if (used & m) ~= 0 then return nil, false end
+    local any, all = false, true
+    local keep = ~m
+    for a = base, last do
+        local u = a & keep
+        if u >= s and u <= e then
+            any = true
+        else
+            all = false
+        end
+    end
+    return any, all
+end
+
 local function inspect(op, body)
     local tag, name, pos = unpack("<s1s1", body)
     local dev = manager.machine.devices[tag]
@@ -150,42 +207,38 @@ local function inspect(op, body)
     if not map or (map.global_mask ~= 0 and map.global_mask ~= space.address_mask) then return end
     local found
     for _, entry in pairs(map.entries) do
-        if entry.address_mirror ~= 0 or entry.address_mask ~= 0 then return end
-        if entry.address_start <= last and entry.address_end >= base then
-            if found or entry.read.handlertype ~= "ram" or not entry.share
-                or entry.address_start > base or entry.address_end < last then return end
+        local any, all = entry_overlap(entry.address_start, entry.address_end,
+                                       entry.address_mirror, base, last)
+        if any == nil then return end
+        if any then
+            if found or not all or entry.address_mask ~= 0
+                or not entry.read or entry.read.handlertype ~= "ram"
+                or not entry.share then return end
             found = entry
         end
     end
     if not found then return end
     local share = map.device:memshare(found.share)
-    local offset = base - found.address_start
-    if not share or share.bytewidth ~= 1 or offset + size > share.size then return end
+    if not share or share.bytewidth ~= 1 then return end
+    local keep = ~found.address_mirror
+    local start_addr = found.address_start
     local result = {}
-    for i = 1, size do result[i] = string.char(share:read_u8(offset + i - 1)) end
+    for i = 1, size do
+        local offset = ((base + i - 1) & keep) - start_addr
+        if offset < 0 or offset >= share.size then return end
+        result[i] = string.char(share:read_u8(offset))
+    end
     return table.concat(result)
 end
 
+local function state_path()
+    return "sta/" .. manager.machine.system.name .. "/ms01.sta"
+end
+
 local function control(op, body)
-    local machine = manager.machine
     if op == OPEN then
         configure(body)
         hello()
-    elseif op == SAVE then
-        local before = stamp()
-        local ok, bytes = pcall(function() return machine:buffer_save() end)
-        assert(stamp() == before)
-        if ok and type(bytes) == "string" and #bytes > 0 and #bytes <= 32 * 1024 * 1024 then
-            reply(before .. bytes)
-        else
-            reply(nil)
-        end
-    elseif op == LOAD then
-        local saved_edge, frame, sec, attos, index, pos = unpack("<I8I8I8I8I8", body)
-        assert(machine:buffer_load(body:sub(pos)))
-        assert(stamp() == pack("<I8I8I8", frame, sec, attos))
-        edge, first = saved_edge, index
-        reply(stamp())
     elseif op == REGISTER or op == RAM then
         local ok, data = pcall(inspect, op, body)
         reply(ok and data)
@@ -194,36 +247,109 @@ local function control(op, body)
     end
 end
 
-local function park()
-    if ended or manager.machine.paused then return end
-    assert(reset.is_active)
-    if pending == FIELD then
-        finish_field()
-    elseif pending == HARD then
-        assert(reset_seen)
-        hello()
-    end
-    pending, blocks, samples = nil, {}, 0
+local function park_loop(paused)
+    local machine = manager.machine
     while true do
         local op, body = receive()
         if not op then
             ended = true
-            manager.machine:exit()
+            machine:exit()
             return
         elseif op == FIELD then
             local soft, a, b = unpack("<BI2I2", body)
             levels, need_reset, reset_seen = {a, b}, soft == 1, false
             apply(levels)
-            pending = FIELD
-            if need_reset then manager.machine:soft_reset() end
+            pending, blocks, samples = FIELD, {}, 0
+            if need_reset then machine:soft_reset() end
+            if paused then emu.unpause() end
             return
         elseif op == HARD then
             pending, screen, reset_seen = HARD, nil, false
-            manager.machine:hard_reset()
+            machine:hard_reset()
+            if paused then emu.unpause() end
             return
+        elseif op == SAVE then
+            if machine.system.supports_save == false then
+                reply(nil)
+            else
+                save_before = stamp()
+                os.remove(state_path())
+                pending, presave_seen = SAVE, false
+                machine:save("ms01")
+                return
+            end
+        elseif op == LOAD then
+            local saved_edge, frame, sec, attos, index, pos = unpack("<I8I8I8I8I8", body)
+            local bytes = body:sub(pos)
+            assert(#bytes > 0 and #bytes <= 32 * 1024 * 1024)
+            local path = state_path()
+            local file = assert(io.open(path, "wb"))
+            assert(file:write(bytes))
+            assert(file:close())
+            load_target = {
+                edge = saved_edge,
+                index = index,
+                stamp = pack("<I8I8I8", frame, sec, attos),
+            }
+            pending, postload_seen = LOAD, false
+            machine:load("ms01")
+            return
+        else
+            control(op, body)
         end
-        control(op, body)
     end
+end
+
+local function on_periodic()
+    if ended or not manager.machine.paused then return end
+    assert(reset.is_active and presave.is_active and postload.is_active)
+    if pending == SAVE and presave_seen then
+        pending, presave_seen = nil, false
+        local path = state_path()
+        local file = io.open(path, "rb")
+        local bytes = file and file:read("a")
+        if file then file:close() end
+        os.remove(path)
+        assert(stamp() == save_before)
+        if type(bytes) == "string" and #bytes > 0 and #bytes <= 32 * 1024 * 1024 then
+            reply(save_before .. bytes)
+        else
+            reply(nil)
+        end
+        save_before = nil
+        park_loop(true)
+    elseif pending == LOAD and postload_seen then
+        pending, postload_seen = nil, false
+        os.remove(state_path())
+        assert(stamp() == load_target.stamp)
+        edge, first = load_target.edge, load_target.index
+        load_target = nil
+        for _, tap in ipairs(speakers) do
+            local sound = assert(manager.machine.sounds[tap.tag])
+            sound.hook = true
+        end
+        reply(stamp())
+        park_loop(true)
+    end
+end
+
+local function park()
+    if ended or manager.machine.paused then return end
+    assert(reset.is_active and presave.is_active and postload.is_active)
+    if pending == FIELD then
+        finish_field()
+    elseif pending == HARD then
+        assert(reset_seen)
+        hello()
+    elseif pending == SAVE then
+        os.remove(state_path())
+        error("save failed")
+    elseif pending == LOAD then
+        os.remove(state_path())
+        error("load failed")
+    end
+    pending, blocks, samples = nil, {}, 0
+    park_loop(false)
 end
 
 -- A callback exception must not leave the guest free-running.
@@ -240,4 +366,5 @@ local function guarded(callback)
 end
 
 emu.register_sound_update(guarded(audio))
+emu.register_periodic(guarded(on_periodic))
 emu.register_frame_done(guarded(park))

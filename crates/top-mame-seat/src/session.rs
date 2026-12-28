@@ -60,10 +60,16 @@ impl MameSession {
         if self.delivered.checked_add(count).is_none() {
             return self.validate(Err(Fault::BadCut));
         }
+        let pixels = self.validate(wire::transform_xrgb8888(
+            field.pixels,
+            self.hello.grid.width,
+            self.hello.grid.height,
+            self.applied,
+        ))?;
         self.inputs.soft_reset = false;
         self.position = field.end;
         self.blocks = field.blocks;
-        self.pixels = field.pixels;
+        self.pixels = pixels;
         Ok(())
     }
 
@@ -141,7 +147,7 @@ impl CoreSession for MameSession {
     }
 
     fn av_info(&self) -> AvInfo {
-        self.hello.grid.av()
+        self.hello.grid.av_for(self.applied)
     }
 
     fn options(&mut self) -> &mut dyn OptionSet {
