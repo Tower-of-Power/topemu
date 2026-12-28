@@ -54,7 +54,7 @@ mod tests;
 
 /// One drive's timing table. Rows are (minimum distance in frames, ticks).
 /// Cite the board's source and confidence at the table definition.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Timing {
     pub spin_up: u64,
     pub seek: &'static [(u32, u64)],
@@ -131,7 +131,7 @@ pod_enum!(Speed: u8 { Single = 0, Double = 1, Area = 2 });
 
 /// Mechanical continuation. The enclosing machine binds the immutable
 /// timing profile and disc set in its identity.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct State {
     pub open: bool,
     pub disc: Option<u8>,
@@ -154,6 +154,20 @@ pub const SCHEMA: Schema<State> = Schema {
     version: 1,
     previous: None,
 };
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            open: false,
+            disc: None,
+            phase: Phase::Stopped,
+            position: 0,
+            target: 0,
+            remaining: 0,
+            speed: Speed::Single,
+        }
+    }
+}
 
 impl State {
     fn valid(self, timing: Timing, discs: &DiscSet) -> bool {
@@ -246,13 +260,22 @@ impl Drive {
         self.state
     }
 
+    /// Check a candidate during [`top_state::Stateful::validate_attachments`]
+    /// before the board commits any memory or scalar changes.
+    ///
     /// # Errors
-    /// Rejects inconsistent scalars, absent attachments and impossible waits
-    /// before modifying the current drive.
+    /// Rejects inconsistent scalars, absent attachments and impossible waits.
+    pub fn validate(&self, state: State) -> Result<(), StateError> {
+        state
+            .valid(self.timing, &self.discs)
+            .then_some(())
+            .ok_or(StateError::InvalidScalar)
+    }
+
+    /// # Errors
+    /// Leaves the drive unchanged if [`Self::validate`] rejects the state.
     pub fn restore(&mut self, state: State) -> Result<(), StateError> {
-        if !state.valid(self.timing, &self.discs) {
-            return Err(StateError::InvalidScalar);
-        }
+        self.validate(state)?;
         self.state = state;
         Ok(())
     }

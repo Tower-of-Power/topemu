@@ -67,8 +67,10 @@ code. Confidence in hardware timings is separate.
 5. **Handoff.** Addresses include the 150-frame bias. One successful
    arrival supplies the address, main-channel classification, all 2,352
    normalized bytes, 96 P–W symbols and their unmodified 12 Q bytes.
-   Data mode comes from byte 15. Audio takes precedence over that byte.
-   A controller owns XA form interpretation, correction, missing or invalid
+   Audio takes precedence over the data header. For data, the advisory
+   classification uses sync, mode byte 15 and the XA subheader copies
+   (`top-disc/src/mode2.rs:198`). A controller owns the final choice
+   of XA form and subheader, correction, missing or invalid
    Q policy, synthesis outside program media, PCM pacing and any buffering.
    A host fault commits neither a step nor an output. Retry the same budget.
 6. **State.** Reserve `ODRV` v1 as a typed `top_state::file::Schema`.
@@ -79,8 +81,9 @@ code. Confidence in hardware timings is separate.
    remaining ticks (6, u64), speed (7, u8). Phase values 0–5 mean stopped,
    starting, ready, seeking, reading and paused. Speed values 0–2 mean
    single, double and area. Outside a seek the target equals position.
-   Outside a stream speed is single. Validate the entire candidate before
-   installing it. Machine identity binds the ordered media and timing
+   Outside a stream speed is single. The board calls `Drive::validate`
+   during `Stateful::validate_attachments` before committing any memory.
+   Machine identity binds the ordered media and timing
    profile. Providers, fault text and sector buffers never enter this chunk.
    The board saves any already accepted sector and its own clock phase.
 7. **Adoption.** Offer this part to new boards first (Saturn G9 and CD32).

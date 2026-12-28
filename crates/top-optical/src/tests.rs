@@ -355,6 +355,14 @@ fn bad_profiles_and_impossible_cuts_are_refused_atomically() {
             ..GRID
         },
         Timing {
+            seek: &[(0, 1), (2, 2), (1, 3)],
+            ..GRID
+        },
+        Timing {
+            single_density: 0,
+            ..GRID
+        },
+        Timing {
             high_density: 0,
             ..GRID
         },
@@ -398,14 +406,49 @@ fn bad_profiles_and_impossible_cuts_are_refused_atomically() {
             ..state
         },
         State {
+            phase: Phase::Stopped,
+            speed: Speed::Single,
+            ..state
+        },
+        State {
+            phase: Phase::Seeking,
+            remaining: 1,
+            target: 150,
+            ..state
+        },
+        State {
             phase: Phase::Seeking,
             speed: Speed::Single,
             target: 154,
             ..state
         },
     ] {
+        assert_eq!(drive.validate(invalid), Err(StateError::InvalidScalar));
         assert_eq!(drive.restore(invalid), Err(StateError::InvalidScalar));
         assert_eq!(drive.state(), state);
+    }
+}
+
+#[test]
+fn validate_before_commit_and_seek_over_a_pending_stream() {
+    let mut drive = ready();
+    for paused in [false, true] {
+        assert!(drive.read(Speed::Double));
+        assert_eq!(step(&mut drive, 11).event, None);
+        if paused {
+            drive.pause();
+        }
+        let stream = drive.state();
+        assert!(drive.seek(150));
+        let seek = drive.state();
+        assert_eq!(seek.speed, Speed::Single);
+        assert_eq!(drive.validate(stream), Ok(()));
+        assert_eq!(drive.state(), seek);
+        assert_eq!(edge(&mut drive), Event::Arrived(150));
+        drive.restore(stream).unwrap();
+        assert_eq!(drive.state(), stream);
+        assert!(drive.seek(0));
+        assert_eq!(edge(&mut drive), Event::Arrived(0));
     }
 }
 
