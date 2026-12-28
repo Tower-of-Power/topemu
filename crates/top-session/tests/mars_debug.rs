@@ -96,6 +96,7 @@ fn check_listing(session: &mut dyn CoreSession) {
 }
 
 fn check_trace(session: &mut dyn CoreSession) {
+    use top_host_api::observe::{CycleKind, Sh2TraceKind};
     let probe = session.probe().unwrap();
     let cpus = probe.trace_cpus();
     probe
@@ -122,7 +123,24 @@ fn check_trace(session: &mut dyn CoreSession) {
         assert!((0x1e..=0x28).contains(&entry.pc));
         assert_eq!(entry.instruction_bytes().len(), 2);
     }
+    let journal = probe.md_ext().unwrap().md_sh2_trace().unwrap();
+    assert_eq!(journal.events.len(), 32);
+    assert!(journal.dropped > 0);
+    assert!(journal.events.iter().any(|e| e.pc == 0x20
+        && matches!(
+            e.kind,
+            Sh2TraceKind::Operand {
+                address: 0x0600_1003 | 0x0600_2003,
+                kind: CycleKind::Read,
+                data: 0x5a,
+                ..
+            }
+        )));
     probe.set_trace_logging(None).unwrap();
+    assert!(matches!(
+        probe.md_ext().unwrap().md_sh2_trace(),
+        Err(DebugError::Unavailable)
+    ));
 }
 
 fn check_watches(session: &mut dyn CoreSession) -> Time {

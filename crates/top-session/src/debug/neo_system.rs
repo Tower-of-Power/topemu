@@ -3,10 +3,8 @@
 //! protection-chip view builder (T-NEO-DBG6, #944).
 //!
 //! Matches the extension pattern of [`crate::cartridge_lspc_view`] and
-//! [`crate::cartridge_ym2610_view`]. `NeoGeoSession`'s `Probe` methods return
-//! [`cartridge_system_view`], gate `neogeo_write_debug_dips` through
-//! `admit_debug()`, set `cold_boot_invalidated = true`, and delegate to
-//! `System::neogeo_debug_write_debug_dips`.
+//! [`crate::cartridge_ym2610_view`]. The cartridge extension returns
+//! [`cartridge_system_view`] through the same admission gate as Debug DIP writes.
 
 use alloc::{format, string::String, vec, vec::Vec};
 
@@ -20,7 +18,7 @@ use top_core::{DebugWriteMemoryError, System};
 use top_host_api::{
     DebugError, NeoBackupDebug, NeoBackupSlotDebug, NeoBanksDebug, NeoCabinetDebug, NeoCardDebug,
     NeoCardNghGroup, NeoCardSaveEntry, NeoDebugDipsDebug, NeoDipClass, NeoDipSwitch, NeoDipsDebug,
-    NeoLatchIrqDebug, NeoProtectionDebug, NeoProtectionField, NeoProtectionFieldKind, NeoRtcDebug,
+    NeoLatchIrqDebug, NeoProtectionDebug, NeoProtectionField, NeoProtectionValue, NeoRtcDebug,
     NeoSystemDebug,
 };
 
@@ -32,6 +30,8 @@ use top_host_api::{
 #[allow(clippy::too_many_lines)] // Projects all current protection devices additively.
 #[must_use]
 pub fn cartridge_protection_view(protection: NeoGeoProtectionView) -> NeoProtectionDebug {
+    use NeoProtectionValue::{Bool, Bytes, Decimal, Hex, Text};
+
     match protection {
         NeoGeoProtectionView::None => NeoProtectionDebug {
             chip: String::from("None"),
@@ -47,14 +47,10 @@ pub fn cartridge_protection_view(protection: NeoGeoProtectionView) -> NeoProtect
             chip: String::from("PRO-CT0"),
             summary: Some(String::from("ALPHA-8921 / SNK-9201")),
             fields: vec![
-                field(
-                    "Shift register",
-                    format!("${shift_register:08X}"),
-                    NeoProtectionFieldKind::Hex,
-                ),
-                bool_field("LOAD (A1)", load),
-                bool_field("EVEN (A2)", even),
-                bool_field("H (A3)", h),
+                field("shift_register", "Shift register", Hex(shift_register, 8)),
+                field("load", "LOAD (A1)", Bool(load)),
+                field("even", "EVEN (A2)", Bool(even)),
+                field("h", "H (A3)", Bool(h)),
             ],
         },
         NeoGeoProtectionView::Kof98Overlay { state } => {
@@ -66,7 +62,7 @@ pub fn cartridge_protection_view(protection: NeoGeoProtectionView) -> NeoProtect
             NeoProtectionDebug {
                 chip: String::from("KOF98 overlay"),
                 summary: Some(String::from(mode)),
-                fields: vec![field("Overlay mode", mode, NeoProtectionFieldKind::Text)],
+                fields: vec![field("overlay_mode", "Overlay mode", Text(mode))],
             }
         }
         NeoGeoProtectionView::MslugxSerial {
@@ -82,18 +78,18 @@ pub fn cartridge_protection_view(protection: NeoGeoProtectionView) -> NeoProtect
                 "HACK-0028 disabled"
             })),
             fields: vec![
+                field("command", "Command", Hex(u32::from(command), 4)),
+                field("counter", "Counter", Decimal(usize::from(counter))),
                 field(
-                    "Command",
-                    format!("${command:04X}"),
-                    NeoProtectionFieldKind::Hex,
+                    "workram_hack_enabled",
+                    "HACK-0028 enabled",
+                    Bool(workram_hack_enabled),
                 ),
                 field(
-                    "Counter",
-                    format!("{counter}"),
-                    NeoProtectionFieldKind::Decimal,
+                    "workram_hack_fired",
+                    "HACK-0028 fired",
+                    Bool(workram_hack_fired),
                 ),
-                bool_field("HACK-0028 enabled", workram_hack_enabled),
-                bool_field("HACK-0028 fired", workram_hack_fired),
             ],
         },
         NeoGeoProtectionView::CartRam8K {
@@ -103,16 +99,8 @@ pub fn cartridge_protection_view(protection: NeoGeoProtectionView) -> NeoProtect
             chip: String::from("BrezzaSoft 8K RAM"),
             summary: Some(format!("{bytes} bytes battery-backed ($200000-$201FFF)")),
             fields: vec![
-                field(
-                    "RAM size",
-                    format!("{bytes}"),
-                    NeoProtectionFieldKind::Decimal,
-                ),
-                field(
-                    "Non-zero bytes",
-                    format!("{nonzero_bytes}"),
-                    NeoProtectionFieldKind::Decimal,
-                ),
+                field("bytes", "RAM size", Decimal(bytes)),
+                field("nonzero_bytes", "Non-zero bytes", Decimal(nonzero_bytes)),
             ],
         },
         NeoGeoProtectionView::VlinerIo {
@@ -126,26 +114,10 @@ pub fn cartridge_protection_view(protection: NeoGeoProtectionView) -> NeoProtect
                 "Battery RAM ($200000-$201FFF) + ports ($280000, $2C0000)",
             )),
             fields: vec![
-                field(
-                    "RAM size",
-                    format!("{cart_ram_bytes}"),
-                    NeoProtectionFieldKind::Decimal,
-                ),
-                field(
-                    "Non-zero bytes",
-                    format!("{nonzero_bytes}"),
-                    NeoProtectionFieldKind::Decimal,
-                ),
-                field(
-                    "Panel ($280000)",
-                    format!("${panel:04X}"),
-                    NeoProtectionFieldKind::Hex,
-                ),
-                field(
-                    "Aux ($2C0000)",
-                    format!("${aux:04X}"),
-                    NeoProtectionFieldKind::Hex,
-                ),
+                field("bytes", "RAM size", Decimal(cart_ram_bytes)),
+                field("nonzero_bytes", "Non-zero bytes", Decimal(nonzero_bytes)),
+                field("panel", "Panel ($280000)", Hex(u32::from(panel), 4)),
+                field("aux", "Aux ($2C0000)", Hex(u32::from(aux), 4)),
             ],
         },
         NeoGeoProtectionView::Sma {
@@ -158,27 +130,19 @@ pub fn cartridge_protection_view(protection: NeoGeoProtectionView) -> NeoProtect
             chip: String::from("NEO-SMA"),
             summary: Some(String::from(variant.device_token())),
             fields: vec![
+                field("id", "ID", Hex(u32::from(SmaDevice::ID_VALUE), 4)),
+                field("rng", "RNG LFSR", Hex(u32::from(rng), 4)),
+                field("bank_index", "Bank index", Decimal(usize::from(bank_index))),
                 field(
-                    "ID",
-                    format!("${:04X}", SmaDevice::ID_VALUE),
-                    NeoProtectionFieldKind::Hex,
-                ),
-                field(
-                    "RNG LFSR",
-                    format!("${rng:04X}"),
-                    NeoProtectionFieldKind::Hex,
-                ),
-                field(
-                    "Bank index",
-                    format!("{bank_index}"),
-                    NeoProtectionFieldKind::Decimal,
-                ),
-                field(
+                    "bank_base",
                     "Bank base",
-                    format!("${bank_base:06X}"),
-                    NeoProtectionFieldKind::Hex,
+                    Hex(u32::try_from(bank_base).unwrap_or(u32::MAX), 6),
                 ),
-                bool_field("Plain latch active", plain_latch_active),
+                field(
+                    "plain_latch_active",
+                    "Plain latch active",
+                    Bool(plain_latch_active),
+                ),
             ],
         },
         NeoGeoProtectionView::Pvc {
@@ -194,49 +158,34 @@ pub fn cartridge_protection_view(protection: NeoGeoProtectionView) -> NeoProtect
             chip: String::from("NEO-PVC"),
             summary: Some(format!("bank_base ${bank_base:06X}")),
             fields: vec![
+                field("bank_base", "Bank base", Hex(bank_base, 6)),
                 field(
-                    "Bank base",
-                    format!("${bank_base:06X}"),
-                    NeoProtectionFieldKind::Hex,
-                ),
-                field(
+                    "unpack_input",
                     "Unpack in ($2FFFE0)",
-                    format!("${unpack_input:04X}"),
-                    NeoProtectionFieldKind::Hex,
+                    Hex(u32::from(unpack_input), 4),
                 ),
                 field(
+                    "unpack_gb",
                     "Unpack G/B ($2FFFE2)",
-                    format!("${unpack_gb:04X}"),
-                    NeoProtectionFieldKind::Hex,
+                    Hex(u32::from(unpack_gb), 4),
                 ),
                 field(
+                    "unpack_dr",
                     "Unpack dark/R ($2FFFE4)",
-                    format!("${unpack_dr:04X}"),
-                    NeoProtectionFieldKind::Hex,
+                    Hex(u32::from(unpack_dr), 4),
                 ),
+                field("pack_gb", "Pack G/B ($2FFFE8)", Hex(u32::from(pack_gb), 4)),
                 field(
-                    "Pack G/B ($2FFFE8)",
-                    format!("${pack_gb:04X}"),
-                    NeoProtectionFieldKind::Hex,
-                ),
-                field(
+                    "pack_dr",
                     "Pack dark/R ($2FFFEA)",
-                    format!("${pack_dr:04X}"),
-                    NeoProtectionFieldKind::Hex,
+                    Hex(u32::from(pack_dr), 4),
                 ),
                 field(
+                    "pack_output",
                     "Pack out ($2FFFEC)",
-                    format!("${pack_output:04X}"),
-                    NeoProtectionFieldKind::Hex,
+                    Hex(u32::from(pack_output), 4),
                 ),
-                field(
-                    "Bank regs ($2FFFF0..3)",
-                    format!(
-                        "${:02X} ${:02X} ${:02X} ${:02X}",
-                        bank_regs[0], bank_regs[1], bank_regs[2], bank_regs[3]
-                    ),
-                    NeoProtectionFieldKind::Hex,
-                ),
+                field("bank_regs", "Bank regs ($2FFFF0..3)", Bytes(bank_regs)),
             ],
         },
     }
@@ -444,29 +393,14 @@ pub fn cartridge_system_view(system: &System<NeoGeo>) -> NeoSystemDebug {
     }
 }
 
-fn field(
-    label: &'static str,
-    value: impl Into<String>,
-    kind: NeoProtectionFieldKind,
-) -> NeoProtectionField {
-    NeoProtectionField {
-        label: String::from(label),
-        value: value.into(),
-        kind,
-    }
-}
-
-fn bool_field(label: &'static str, value: bool) -> NeoProtectionField {
-    field(
-        label,
-        if value { "High / Yes" } else { "Low / No" },
-        NeoProtectionFieldKind::Bool,
-    )
+fn field(key: &'static str, label: &'static str, value: NeoProtectionValue) -> NeoProtectionField {
+    NeoProtectionField { key, label, value }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::string::ToString;
 
     #[test]
     fn protection_view_formats_all_current_devices_additively() {
@@ -482,14 +416,14 @@ mod tests {
         });
         assert_eq!(ct0.chip, "PRO-CT0");
         assert_eq!(ct0.fields.len(), 4);
-        assert_eq!(ct0.fields[0].value, "$DEADBEEF");
+        assert_eq!(ct0.fields[0].value.to_string(), "$DEADBEEF");
 
         let kof = cartridge_protection_view(NeoGeoProtectionView::Kof98Overlay {
             state: Kof98OverlayState::Header,
         });
         assert_eq!(kof.chip, "KOF98 overlay");
         assert_eq!(kof.fields.len(), 1);
-        assert_eq!(kof.fields[0].value, "Header (NEO-)");
+        assert_eq!(kof.fields[0].value.to_string(), "Header (NEO-)");
 
         let mslugx = cartridge_protection_view(NeoGeoProtectionView::MslugxSerial {
             command: 0x0fff,
@@ -499,8 +433,8 @@ mod tests {
         });
         assert_eq!(mslugx.chip, "Metal Slug X serial");
         assert_eq!(mslugx.fields.len(), 4);
-        assert_eq!(mslugx.fields[0].value, "$0FFF");
-        assert_eq!(mslugx.fields[1].value, "42");
+        assert_eq!(mslugx.fields[0].value.to_string(), "$0FFF");
+        assert_eq!(mslugx.fields[1].value.to_string(), "42");
 
         let jockey = cartridge_protection_view(NeoGeoProtectionView::CartRam8K {
             bytes: 8192,
@@ -508,8 +442,8 @@ mod tests {
         });
         assert_eq!(jockey.chip, "BrezzaSoft 8K RAM");
         assert_eq!(jockey.fields.len(), 2);
-        assert_eq!(jockey.fields[0].value, "8192");
-        assert_eq!(jockey.fields[1].value, "17");
+        assert_eq!(jockey.fields[0].value.to_string(), "8192");
+        assert_eq!(jockey.fields[1].value.to_string(), "17");
 
         let vliner = cartridge_protection_view(NeoGeoProtectionView::VlinerIo {
             cart_ram_bytes: 8192,
@@ -519,8 +453,8 @@ mod tests {
         });
         assert_eq!(vliner.chip, "BrezzaSoft 8K RAM + V-Liner I/O");
         assert_eq!(vliner.fields.len(), 4);
-        assert_eq!(vliner.fields[2].value, "$FFFE");
-        assert_eq!(vliner.fields[3].value, "$0003");
+        assert_eq!(vliner.fields[2].value.to_string(), "$FFFE");
+        assert_eq!(vliner.fields[3].value.to_string(), "$0003");
 
         let sma = cartridge_protection_view(NeoGeoProtectionView::Sma {
             variant: top_core::neogeo::SmaVariant::Kof99,
@@ -532,10 +466,10 @@ mod tests {
         assert_eq!(sma.chip, "NEO-SMA");
         assert_eq!(sma.summary.as_deref(), Some("sma-kof99"));
         assert_eq!(sma.fields.len(), 5);
-        assert_eq!(sma.fields[0].value, "$9A37");
-        assert_eq!(sma.fields[1].value, "$2345");
-        assert_eq!(sma.fields[2].value, "32");
-        assert_eq!(sma.fields[3].value, "$698000");
+        assert_eq!(sma.fields[0].value.to_string(), "$9A37");
+        assert_eq!(sma.fields[1].value.to_string(), "$2345");
+        assert_eq!(sma.fields[2].value.to_string(), "32");
+        assert_eq!(sma.fields[3].value.to_string(), "$698000");
 
         let pvc = cartridge_protection_view(NeoGeoProtectionView::Pvc {
             bank_base: 0x12_3454,
@@ -550,8 +484,8 @@ mod tests {
         assert_eq!(pvc.chip, "NEO-PVC");
         assert_eq!(pvc.summary.as_deref(), Some("bank_base $123454"));
         assert_eq!(pvc.fields.len(), 8);
-        assert_eq!(pvc.fields[0].value, "$123454");
-        assert_eq!(pvc.fields[6].value, "$FABC");
-        assert_eq!(pvc.fields[7].value, "$54 $A0 $02 $34");
+        assert_eq!(pvc.fields[0].value.to_string(), "$123454");
+        assert_eq!(pvc.fields[6].value.to_string(), "$FABC");
+        assert_eq!(pvc.fields[7].value.to_string(), "$54 $A0 $02 $34");
     }
 }

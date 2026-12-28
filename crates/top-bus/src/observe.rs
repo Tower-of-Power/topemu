@@ -3,6 +3,18 @@
 pub use super::{CycleKind, CycleReq, CycleStatus, InputKind};
 use top_time::{DomainId, Time};
 
+/// Decode associations delivered by the existing instruction-byte callback.
+/// Adapter-local, never part of CPU or transaction state (ADR-0084).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DecodeEvent {
+    /// IR immediately after Insn, then IRC as seen by dispatch. Several
+    /// phases may see the same IRC, including lookahead past the instruction.
+    M68kWord { address: u32, word: u16 },
+    /// A program byte immediately before the corresponding After. The
+    /// adapter supplies the sequence from the returning cycle or finish.
+    Z80Byte { seq: u32, address: u32, value: u8 },
+}
+
 /// Stable composition-local dictionary keys. Two CPUs of one ISA and an
 /// independent DMA engine each have their own producer.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -80,6 +92,32 @@ pub fn emit_evidence<O: super::Observer>(observer: &mut O, build: impl FnOnce() 
     if O::ENABLED && O::PHYSICAL_EVIDENCE && observer.wants_physical_evidence() {
         observer.record_evidence(&build());
     }
+}
+
+/// Logical SH-2 observations. The producer's clock is in local ticks (MD
+/// reference ticks on both 32X boards). These make no physical backing claim.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Sh2TraceEvent {
+    pub master: u8,
+    pub at: u64,
+    pub pc: u32,
+    /// Destination latched by the preceding transfer, only in its delay slot.
+    pub slot_target: Option<u32>,
+    pub kind: Sh2TraceKind,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Sh2TraceKind {
+    /// The word consumed by EX. Missing bytes must stay missing.
+    Instruction { word: Option<u16> },
+    /// One completed operand in CPU byte order, including the original alias.
+    /// No instruction fetch, DMA, reset vector or cache-fill beats.
+    Operand {
+        address: u32,
+        size: super::Size,
+        kind: CycleKind,
+        data: u32,
+    },
 }
 
 pub const CAPTURED_BYTES: usize = 32;

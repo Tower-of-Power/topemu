@@ -151,6 +151,7 @@ fn copy_for_standalone_hash(source: &SmsMachine, mirror: &mut System<Sms>, at: T
 #[test]
 fn each_seat_matches_standalone_through_split_cuts_and_common_reset() {
     let mut pair = boot_pair();
+    assert_eq!(pair.gg_pair_session_identity().behaviour_epoch, 2);
     let mut singles = [boot_single(3, 2), boot_single(5, 3)];
     let mut mirrors = [boot_single(3, 4), boot_single(5, 5)];
     let mut pair_slot = pair.slot();
@@ -469,8 +470,31 @@ fn standalone_schema_state_and_files_match_pre_pair_bytes() {
         let program = [
             0x3e, 0x90, 0xd3, 0x7f, 0xdb, 0xdc, 0x32, 0x12, 0xc0, 0xc3, 0x04, 0,
         ];
-        let mut system =
-            System::sms_direct_boot(board, Box::new(program), 1.try_into().unwrap()).unwrap();
+        let mut current =
+            System::sms_direct_boot(board, Box::new(program), 3.try_into().unwrap()).unwrap();
+        // Recreate the epoch 15 envelope to keep the pre-pair byte witnesses.
+        // PSG normalization changes the output, not the saved interval area.
+        let legacy = |instance| {
+            let machine = SmsMachine::power_on(
+                board,
+                Box::new(program),
+                None,
+                None,
+                None,
+                false,
+                crate::sms::STANDALONE_PATHS,
+            )
+            .unwrap();
+            let id = MachineIdentity {
+                fingerprint: current.sms_session_identity().fingerprint,
+                behaviour_epoch: 15,
+                tables: crate::sms::TABLE.fingerprint(),
+                continuations: &[z80_continuations()],
+                host_event_capacity: HOST_CAPACITY,
+            };
+            System::<Sms>::from_synced(Synced::new(machine, instance, &id).unwrap())
+        };
+        let mut system = legacy(NonZeroU64::MIN);
         let mut slot = system.slot();
         system
             .submit_input(Time::md(399), SmsInput::PadA(0x10))
@@ -487,13 +511,21 @@ fn standalone_schema_state_and_files_match_pre_pair_bytes() {
         let mut bytes = vec![0; tools.size_bound()];
         let len = system.sms_save_file(&mut bytes, &mut tools).unwrap();
         assert_eq!(format!("{:x}", Sha256::digest(&bytes[..len])), file);
-        let mut restored =
-            System::sms_direct_boot(board, Box::new(program), 2.try_into().unwrap()).unwrap();
+        let mut restored = legacy(2.try_into().unwrap());
         restored.sms_load_file(&bytes[..len], &mut tools).unwrap();
         assert_eq!(tests::hash(&mut restored), hash);
         let mut reencoded = vec![0; tools.size_bound()];
         let size = restored.sms_save_file(&mut reencoded, &mut tools).unwrap();
         assert_eq!(&reencoded[..size], &bytes[..len]);
+
+        assert_eq!(current.sms_session_identity().behaviour_epoch, 19);
+        assert_eq!(
+            current.sms_decode(&pos, &mut current.state_scratch()),
+            Err(StateError::Layout)
+        );
+        let report = current.sms_load_file(&bytes[..len], &mut tools).unwrap();
+        assert_eq!(report.compatibility, Compatibility::Migrated);
+        assert_eq!(tests::hash(&mut current), hash);
     }
 }
 

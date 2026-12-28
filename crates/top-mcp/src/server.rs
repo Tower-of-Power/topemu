@@ -48,11 +48,16 @@ pub(crate) struct SavedSlot {
 pub(crate) struct Output {
     pub value: Value,
     pub image: Option<Vec<u8>>,
+    pub meta: Option<Value>,
 }
 
 impl From<Value> for Output {
     fn from(value: Value) -> Self {
-        Self { value, image: None }
+        Self {
+            value,
+            image: None,
+            meta: None,
+        }
     }
 }
 
@@ -106,6 +111,7 @@ pub(crate) struct Session {
     pub pads: BTreeMap<u32, u64>,
     pub states: BTreeMap<String, SavedSlot>,
     pub coverage: Coverage,
+    pub evidence: crate::evidence::Cache,
     /// The open `trace.start` window: its handle, frame and clock edge.
     pub window: Option<(String, u64, u64)>,
     /// Rolling canonical stereo PCM buffer captured during `run.*` calls.

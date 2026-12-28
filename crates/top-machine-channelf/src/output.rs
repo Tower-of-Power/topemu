@@ -24,6 +24,10 @@ pub const LINES: u32 = Timing::FIRST_NTSC.lines_per_frame();
 const LEVEL_DIVISOR: u16 = 6;
 const LEVEL_LIMIT: u16 = u16::MAX / LEVEL_DIVISOR;
 
+// Retain the board's original PCM gain. Its input is in native
+// circuit units, independent of the SN76489 milli-level scale.
+const PCM_FULL_SCALE: u16 = 48_000;
+
 /// What the machine hands to the host while it runs.
 pub(crate) trait BoardSink {
     /// A line starts at this tick.
@@ -63,7 +67,10 @@ impl Sound {
         while self.next <= tick {
             self.mixer.hold_until(self.next, [level; 2]);
             let index = self.mixer.index();
-            sink.frame(index, self.mixer.sample(rate));
+            sink.frame(
+                index,
+                self.mixer.sample_with_full_scale(rate, PCM_FULL_SCALE),
+            );
             self.next = self.mixer.next_tick(rate);
         }
         self.mixer.hold_until(tick, [level; 2]);

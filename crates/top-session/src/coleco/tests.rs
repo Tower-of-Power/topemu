@@ -331,6 +331,48 @@ fn a_wheel_turns_by_the_steps_of_the_event() {
 }
 
 #[test]
+fn coleco_only_files_can_migrate_from_before_the_psg_gain_change() {
+    use top_state::{Scratch, Stateful, Synced};
+
+    let mut session = session(VideoStandard::Ntsc);
+    let boot = session.boot.clone();
+    let machine = Machine::new(boot.config, boot.firmware, boot.cartridge).unwrap();
+    let mut identity = machine.identity();
+    identity.behaviour_epoch = 2;
+    identity.fingerprint = machine.prior_file_fingerprint(2).unwrap();
+    let mut old = Synced::new(machine, NonZeroU64::new(2).unwrap(), &identity).unwrap();
+    old.set_cut(top_time::Time::md(0));
+    let mut scratch = Scratch::new(old.sys.scalars());
+    let bytes = old.sys.config().with_file_identity(|id| {
+        let prior = file::Identity { release: 2, ..*id };
+        let (bound, _) = file::buffer_requirements(&old, &prior, &mut scratch).unwrap();
+        let mut bytes = MAGIC.to_vec();
+        bytes.resize(MAGIC.len() + bound, 0);
+        let len = file::encode(&old, &prior, &mut bytes[MAGIC.len()..], &mut scratch).unwrap();
+        bytes.truncate(MAGIC.len() + len);
+        bytes
+    });
+
+    let initial = session.state_hash().unwrap();
+    run(&mut session);
+    let advanced = session.state_hash().unwrap();
+    assert_ne!(advanced, initial);
+    for context in [StateContext::SameBinary, StateContext::SameInstance] {
+        assert_eq!(
+            session.load_state(context, StateSource::Bytes(&bytes)),
+            Err(StateError::Incompatible)
+        );
+        assert_eq!(session.state_hash().unwrap(), advanced);
+    }
+    session
+        .load_state(StateContext::File, StateSource::Bytes(&bytes))
+        .unwrap();
+    assert_eq!(session.state_hash().unwrap(), initial);
+    let current = session.save_bytes(StateContext::File).unwrap();
+    assert_eq!(file::image_epoch(&current[MAGIC.len()..]).unwrap(), 3);
+}
+
+#[test]
 fn a_state_continues_the_run_it_was_saved_in() {
     let mut session = session(VideoStandard::Ntsc);
     for _ in 0..3 {

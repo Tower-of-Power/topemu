@@ -6,7 +6,7 @@ use alloc::{sync::Arc, vec, vec::Vec};
 
 use top_core::pyuta::{FIELD_TICKS, Machine, PyutaExt};
 use top_host_api::{FieldInfo, StateContext, StateError};
-use top_state::file::{self, Directory};
+use top_state::file::{self, Directory, FileMachine};
 
 use super::PyutaSession;
 use crate::{
@@ -52,7 +52,11 @@ impl PyutaSession {
     /// Rejects unsupported contexts, foreign media and damaged files.
     pub fn load_bytes(&mut self, context: StateContext, bytes: &[u8]) -> Result<(), StateError> {
         check(context)?;
-        if file::image_epoch(bytes).map_err(file_error)? != self.system.behaviour_epoch() {
+        let epoch = file::image_epoch(bytes).map_err(file_error)?;
+        let machine = self.system.machine();
+        if epoch != self.system.behaviour_epoch()
+            && (context != StateContext::File || machine.prior_file_fingerprint(epoch).is_none())
+        {
             return Err(StateError::Incompatible);
         }
         let mut scratch = self.system.state_scratch();

@@ -441,7 +441,21 @@ pub trait Bus<T = Time> {
     const CACHED_READS: bool = false;
     /// Such a read, as the [`ProbeEvent::After`] a bus cycle would give.
     fn cached_read(&mut self, _: &ProbeEvent) {}
-    const INSTRUCTION_BYTES: bool = false;
+    /// Logical execution and operand observations, independent of watchpoints.
+    const SH2_TRACE: bool = false;
+    fn sh2_trace(&mut self, _master: u8, _build: impl FnOnce() -> observe::Sh2TraceEvent) {}
+    /// An observed adapter opts in only with its observer's static physical
+    /// evidence gate. Forward the runtime gate too, independently of tracing.
+    const DECODE_EVIDENCE: bool = false;
+    fn wants_decode_evidence(&self) -> bool {
+        false
+    }
+    /// Sequence of the Z80 result just delivered through cycle or finish.
+    fn decode_sequence(&self) -> Option<u32> {
+        None
+    }
+    fn decode_evidence(&mut self, _event: observe::DecodeEvent) {}
+    const INSTRUCTION_BYTES: bool = Self::DECODE_EVIDENCE;
     const MD_RAM_WRITES: bool = false;
     fn md_ram_write(&mut self, _: MdRamWrite) {}
     const STACK_BOUNDARIES: bool = false;
@@ -451,7 +465,32 @@ pub trait Bus<T = Time> {
         false
     }
     fn pc_registers(&mut self, _: observe::RegisterSample) {}
-    fn instruction_bytes(&mut self, _: u32, _: &[u8]) {}
+    fn instruction_bytes(&mut self, address: u32, bytes: &[u8]) {
+        self.associate_decode(address, bytes);
+    }
+    /// For 68000/Z80 adapters also overriding `instruction_bytes` for trace,
+    /// call this alongside the trace callback with both subscriptions armed
+    /// independently. A missing result sequence cannot qualify a data read.
+    fn associate_decode(&mut self, address: u32, bytes: &[u8]) {
+        if Self::OBSERVED && Self::DECODE_EVIDENCE && self.wants_decode_evidence() {
+            match *bytes {
+                [hi, lo] => self.decode_evidence(observe::DecodeEvent::M68kWord {
+                    address,
+                    word: u16::from_be_bytes([hi, lo]),
+                }),
+                [value] => {
+                    if let Some(seq) = self.decode_sequence() {
+                        self.decode_evidence(observe::DecodeEvent::Z80Byte {
+                            seq,
+                            address,
+                            value,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
     fn step(&mut self) {}
     /// Timestamped observation on the normal (including folded) execution path.
     /// Unlike `COUNT_STEPS` this does not request individually dispatched steps.
@@ -1656,6 +1695,12 @@ pub trait Observer {
     /// no bus events. Default false: other observers keep the stream they had,
     /// and no code is generated.
     const SH2_DATA: bool = false;
+    /// Logical SH-2 trace. Check both gates before sampling the CPU latches.
+    const SH2_TRACE: bool = false;
+    fn wants_sh2_trace(&self, _master: u8) -> bool {
+        Self::SH2_TRACE
+    }
+    fn sh2_trace(&mut self, _event: observe::Sh2TraceEvent) {}
     /// Observe the resulting selects, including changes made by a filtered CPU.
     const MD_LATCHES: bool = false;
     fn md_latches(&mut self, _: observe::MdLatches) {}
