@@ -91,7 +91,7 @@ fn open_machine(
         return Mame::open(path, args).map(Box::new).map(Backend::Mame);
     }
     if [
-        "driver", "rompath", "speakers", "bindings", "media", "rotate", "upright",
+        "driver", "rompath", "speakers", "bindings", "media", "slots", "rotate", "upright",
     ]
     .iter()
     .any(|key| args.has(key))

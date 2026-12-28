@@ -366,6 +366,57 @@ fn lua_bootstrap_inspection_and_unsupported_checkpoints_fail_closed() {
 }
 
 #[test]
+fn device_slots_reach_the_peer_in_order_and_only_appear_when_selected() {
+    let mut s = server();
+    let default = call(&mut s, "session.open", launch("defaults")).unwrap();
+    assert!(default.get("slots").is_none());
+
+    let mut args = launch("slots");
+    args["keep_open"] = false.into();
+    args["media"] = json!({"cart":"example"});
+    let slots = json!({"joy2":"paddles","joy1":"joy"});
+    args["slots"].clone_from(&slots);
+    let opened = call(&mut s, "session.open", args).unwrap();
+    assert_eq!(opened["slots"], slots);
+    assert_eq!(
+        call(&mut s, "session.info", json!({})).unwrap()["slots"],
+        slots
+    );
+}
+
+#[test]
+fn invalid_device_slots_cannot_replace_the_active_session() {
+    let mut s = open("slow");
+    for slots in [
+        json!([]),
+        json!({"joy1":1}),
+        json!({"joy1":null}),
+        json!({"joy1":"joy","video":"none"}),
+        json!({"rompath":"here"}),
+        json!({"autoboot_script":"script"}),
+        json!({"cart":"joy"}),
+        json!({"-joy1":"joy"}),
+        json!({"joy 1":"joy"}),
+        json!({"joy1":"-video"}),
+        json!({"joy1":"joy "}),
+        json!({"joy1":"a/b"}),
+        json!({"joy1":""}),
+    ] {
+        let mut args = launch("slow");
+        args["keep_open"] = false.into();
+        args["media"] = json!({"cart":"example"});
+        args["slots"] = slots;
+        let err = call(&mut s, "session.open", args).unwrap_err();
+        assert!(err.contains("slots"), "{err}");
+    }
+    let console = json!({"path":"ng","slots":{"joy1":"joy"}});
+    assert!(call(&mut s, "session.open", console).is_err());
+    let sessions = call(&mut s, "session.list", json!({})).unwrap();
+    assert_eq!(sessions["active"], "session-1");
+    assert_eq!(sessions["count"], 1);
+}
+
+#[test]
 fn media_slots_and_keyboard_input_key_work_over_mcp() {
     let mut s = server();
 
