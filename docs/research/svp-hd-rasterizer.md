@@ -7,13 +7,18 @@ a polygon edge crossed a pixel. A per-title observer could supply that
 information if the game still has it at a recognisable instruction. The
 presentation path can then draw a second picture without changing Exact.
 
-This is a source review at `7e1f158d52ec`. The [original study](32x-svp-hd-feasibility.md#svp)
-also asks for a one-field experiment. The retail traces in
-`crates/top-svp/src/lib.rs:309-336` checked IROM access and compared field
-digests across boot paths. They contain no published grouping of DRAM writes
-by writer PC. No field was replayed or redrawn here.
-[#1935](https://github.com/Tower-of-Power/topemu/issues/1935) remains open
-for that experiment. Defer a 32X issue until it succeeds.
+The [field 2202 experiment](32x-svp-hd-feasibility.md#svp) completed
+[#1935](https://github.com/Tower-of-Power/topemu/issues/1935) with a
+**No-Go**. The probe identified packed data inputs and descriptor setup
+PCs for all 11,204 raster stores. It traced the address back to its
+source instruction for only 1,347 of them. No complete polygon input
+was identified for an independent redraw. The conditional 32X follow-up
+does not apply.
+
+The source review below uses `7e1f158d52ec`. The earlier retail traces
+in `crates/top-svp/src/lib.rs:309-336` checked IROM access and compared
+field digests across boot paths. The later one-field experiment measured
+DRAM writes by writer PC separately.
 
 ## What survives a write
 
