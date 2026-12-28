@@ -536,11 +536,97 @@ fn a_reference_fault_stops_the_bench_without_a_fictitious_completion() {
 }
 
 #[cfg(target_os = "linux")]
+fn lua_machine(mode: &str) -> MameSession {
+    let mut config = launch(mode);
+    config.executable = config.rom_path.join("tests/machine.lua");
+    MameSession::launch(&config, None).unwrap()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn lua_captures_the_published_static_menu_and_each_cursor_transition() {
+    let mut session = lua_machine("static");
+    let mut out = Capture::default();
+    for frame in 1..=280 {
+        assert_eq!(out.run(&mut session, RUN), RunOutcome::FrameDone);
+        assert_eq!(session.stamp().frame, frame);
+        let menu = u8::from(frame >= 2);
+        assert_eq!(out.pictures.last().unwrap(), &[menu, 0, 0, 0, 0, 0, 0, 0]);
+    }
+    for cursor in [1_u8, 1, 0, 1, 0, 0] {
+        session.push_event(pad(0, u16::from(cursor) << 2)).unwrap();
+        assert_eq!(out.run(&mut session, RUN), RunOutcome::FrameDone);
+        assert_eq!(out.pictures.last().unwrap(), &[1, 0, 0, 0, cursor, 0, 0, 0]);
+    }
+    assert_eq!(session.cut().edge, 286);
+    assert_eq!(session.stamp().frame, 286);
+    assert_eq!(session.speaker_blocks()[0].first, 285 * 960);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn lua_keeps_rotated_and_flipped_snapshots_in_raw_order() {
+    for mode in ["rot270", "flip"] {
+        let mut session = lua_machine(mode);
+        let mut out = Capture::default();
+        session.push_event(pad(1, 256)).unwrap();
+        assert_eq!(out.run(&mut session, RUN), RunOutcome::FrameDone);
+        assert_eq!(out.pictures[0], [0, 1, 0, 0, 1, 0, 0, 0]);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn lua_rejects_a_truncated_snapshot_without_publishing_a_field() {
+    let mut session = lua_machine("short");
+    let mut out = Capture::default();
+    assert!(matches!(out.run(&mut session, RUN), RunOutcome::Stopped(_)));
+    assert_eq!(session.stamp(), session.origin());
+    assert!(out.pictures.is_empty() && out.audio.0.is_empty());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn lua_resolves_owner_and_cpu_ram_without_reading_the_bus() {
+    let mut session = lua_machine("synthetic");
+    let cpu = ":maincpu";
+    let expected: Vec<_> = (0_u8..190)
+        .map(|i| i.wrapping_mul(3).wrapping_add(7))
+        .collect();
+    assert_eq!(session.ram(cpu, "program", 0x1000, 190), Ok(expected));
+    assert_eq!(session.ram(cpu, "program", 0x17fe, 2), Ok(vec![1, 4]));
+    // Absolute and parent-relative paths can resolve to the same full tag
+    // from several devices without making the backing ambiguous.
+    assert_eq!(session.ram(cpu, "program", 0xa001, 2), Ok(vec![10, 13]));
+    assert_eq!(session.ram(cpu, "program", 0xb002, 2), Ok(vec![13, 16]));
+    for (addr, len) in [
+        (0x0fff, 2), // straddles the start
+        (0x17ff, 2), // straddles the end
+        (0x2000, 1), // delegate with a valid share tag
+        (0x3000, 1), // port with a valid share tag
+        (0x4000, 3), // overlapping device handler
+        (0x5000, 1), // same name on both devices
+        (0x6000, 1), // wide backing
+        (0x7000, 1), // undersized backing
+        (0x8000, 1), // missing backing
+        (0x9000, 1), // owner and imported subdevice both have a 2 KiB buffer
+        (0xc000, 1), // empty share tag
+    ] {
+        assert_eq!(
+            session.ram(cpu, "program", addr, len),
+            Err(Fault::Unavailable),
+            "addr=0x{addr:x}"
+        );
+    }
+    assert_eq!(session.ram(cpu, "program", 0x40, 2), Ok(vec![7, 10]));
+    assert_eq!(session.register(cpu, "BUS_READS"), Ok(0));
+    assert_eq!(session.stamp(), session.origin());
+}
+
+#[cfg(target_os = "linux")]
 #[test]
 fn packaged_bootstrap_drives_a_synthetic_lua_machine() {
-    let mut config = launch("synthetic");
-    config.executable = config.rom_path.join("tests/machine.lua");
-    let mut session = MameSession::launch(&config, None).unwrap();
+    let mut session = lua_machine("synthetic");
     assert_eq!(session.register(":cpu", "WIDE"), Ok(u64::MAX));
     assert_eq!(session.register(":cpu", "FLOAT"), Err(Fault::Unavailable));
     assert_eq!(session.ram(":cpu", "program", 101, 2), Ok(vec![241, 242]));
