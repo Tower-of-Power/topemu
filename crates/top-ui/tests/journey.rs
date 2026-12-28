@@ -2011,6 +2011,51 @@ mod settings {
         assert_eq!(s.global["md_psg_volume"], "0");
     }
 
+    #[test]
+    fn game_mix_inherits_custom_without_seeding_and_uses_local_bypass_on_explicit_edit() {
+        let mut s = SettingsScript::new();
+        s.global.extend([
+            ("md_mix_profile".to_owned(), "custom".to_owned()),
+            ("md_custom_board".to_owned(), "nomad".to_owned()),
+            ("md_fm_volume".to_owned(), "120".to_owned()),
+            ("md_psg_volume".to_owned(), "150".to_owned()),
+        ]);
+        s.per_game.insert(
+            "cafe-117".into(),
+            [
+                ("md_mix_profile".into(), "cdx".into()),
+                ("md_board_filter".into(), "off".into()),
+            ]
+            .into(),
+        );
+        let base = s.frame([]);
+        let game = s.click(&base, Role::Button, "Game settings");
+        let page = s.click(&game, Role::Tab, "Audio");
+        let page = s.click(&page, Role::CheckBox, "Use global for Mix profile");
+        assert_eq!(s.changes.len(), 1);
+        assert_eq!(
+            s.changes[0].apply,
+            ApplySetting::Live(HostEvent {
+                at: None,
+                kind: HostEventKind::Option {
+                    key: "md_mix_profile".into(),
+                    value: "custom".into(),
+                },
+            })
+        );
+        assert_eq!(
+            page.node(Role::ComboBox, "PSG volume").1.value(),
+            Some("150%")
+        );
+        let page = s.select(&page, "Mix profile", "Sega CDX (DIN)");
+        s.select(&page, "Mix profile", "Custom");
+        let game = &s.per_game["cafe-117"];
+        assert_eq!(game["md_custom_board"], "cdx");
+        assert_eq!(game["md_fm_volume"], "100");
+        assert_eq!(game["md_psg_volume"], "59");
+        assert_eq!(s.global["md_psg_volume"], "150");
+    }
+
     /// Integrity mode disables this control and says why, and a click on it
     /// changes nothing.
     fn assert_locked(s: &mut SettingsScript, state: &State, role: Role, label: &str) {

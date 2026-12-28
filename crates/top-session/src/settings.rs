@@ -1650,16 +1650,9 @@ impl MdSettings {
         &self.devices
     }
 
+    // Live events carry the host's resolved choice for one key. Only the
+    // host knows whether Custom was selected explicitly or inherited.
     pub(crate) fn update_live(&mut self, key: &str, value: &str) -> Result<(), EventError> {
-        let seeds = audio::dependent_edits(key, value, &|k| self.value(k));
-        self.update_choice(key, value)?;
-        for (k, seed) in seeds {
-            self.update_choice(k, &seed)?;
-        }
-        Ok(())
-    }
-
-    fn update_choice(&mut self, key: &str, value: &str) -> Result<(), EventError> {
         self.select(key, value)?;
         if let Some(index) = self
             .index(key)

@@ -976,16 +976,24 @@ fn board_filter_follows_live_preferences_across_slot_load_and_integrity_mode() {
     session.load_slot(&slot).unwrap();
     assert_eq!(session.system.board_filter(), MdBoardFilter::Bypass);
     assert_eq!(session.settings().audio_mix().psg_percent, 59);
-    session
-        .push_event(edit("md_mix_profile", "custom"))
-        .unwrap();
-    session.push_event(edit("md_board_filter", "on")).unwrap();
-    assert_eq!(session.system.board_filter(), MdBoardFilter::Cdx);
-    assert_eq!(session.settings().audio_mix().psg_percent, 59);
+    // The host can restore an inherited Custom profile with a single
+    // event. The model and gains already in that layer must survive.
+    for (key, value) in [
+        ("md_custom_board", "nomad"),
+        ("md_fm_volume", "120"),
+        ("md_psg_volume", "150"),
+        ("md_mix_profile", "custom"),
+        ("md_board_filter", "on"),
+    ] {
+        session.push_event(edit(key, value)).unwrap();
+    }
+    assert_eq!(session.system.board_filter(), MdBoardFilter::Nomad);
+    let mix = session.settings().audio_mix();
+    assert_eq!((mix.fm_percent, mix.psg_percent), (120, 150));
     session.set_integrity_mode(true).unwrap();
     assert_eq!(session.system.board_filter(), MdBoardFilter::COMMON);
     session.set_integrity_mode(false).unwrap();
-    assert_eq!(session.system.board_filter(), MdBoardFilter::Cdx);
+    assert_eq!(session.system.board_filter(), MdBoardFilter::Nomad);
 }
 
 #[test]
