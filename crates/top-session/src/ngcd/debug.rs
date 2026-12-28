@@ -46,11 +46,11 @@ use top_core::{
 };
 use top_host_api::{
     AddressSpace, CallHistory, CdlConfig, CdlFlags, CdlSummary, DebugCpu, DebugError, FreezeEntry,
-    LastWriter, ListingLine, Location, LspcView, MdProfilerView, MemorySearchPage,
-    MemorySearchRefinement, MemorySearchRequest, MemorySearchRevision, MemorySearchSummary,
-    MutationChange, MutationOrigin, NeoBeamGrid, NeoBusProfile, NeoBusView, NeoEventsProfile,
-    NeoEventsView, NeoFaultsView, Probe, Register, RegisterPoke, Rule, RuleId, SourceId,
-    SourceView, StepUnit, Time, TraceConfig, TraceCpuMask, TraceLogView, TranscriptView,
+    LastWriter, ListingLine, Location, LspcHitTest, LspcProbeExt, LspcView, MdProfilerView,
+    MemorySearchPage, MemorySearchRefinement, MemorySearchRequest, MemorySearchRevision,
+    MemorySearchSummary, MutationChange, MutationOrigin, NeoBeamGrid, NeoBusProfile, NeoBusView,
+    NeoEventsProfile, NeoEventsView, NeoFaultsView, Probe, Register, RegisterPoke, Rule, RuleId,
+    SourceId, SourceView, StepUnit, Time, TraceConfig, TraceCpuMask, TraceLogView, TranscriptView,
     Ym2610Debug, Ym2610MixControl, Ym2610ProbeExt, Ym2610VgmCapture,
 };
 
@@ -385,6 +385,13 @@ impl NgcdSession {
     }
 }
 
+impl LspcProbeExt for NgcdSession {
+    fn lspc_hit_test(&self, x: usize, y: usize) -> Option<LspcHitTest> {
+        self.admit_debug().ok()?;
+        crate::debug::lspc::ngcd_hit(&self.system, x, y)
+    }
+}
+
 impl Ym2610ProbeExt for NgcdSession {
     fn ym2610_view(&self) -> Result<Ym2610Debug, DebugError> {
         self.admit_debug()?;
@@ -465,6 +472,16 @@ impl Ym2610ProbeExt for NgcdSession {
 }
 
 impl Probe for NgcdSession {
+    fn lspc_ext(&self) -> Option<&dyn LspcProbeExt> {
+        self.admit_debug().ok()?;
+        Some(self)
+    }
+
+    fn lspc_ext_mut(&mut self) -> Option<&mut dyn LspcProbeExt> {
+        self.admit_debug().ok()?;
+        Some(self)
+    }
+
     fn ym2610_ext(&self) -> Option<&dyn Ym2610ProbeExt> {
         self.admit_debug().ok()?;
         Some(self)
@@ -473,6 +490,7 @@ impl Probe for NgcdSession {
         self.admit_debug().ok()?;
         Some(self)
     }
+
     fn cpus(&self) -> &[DebugCpu] {
         &CPUS
     }

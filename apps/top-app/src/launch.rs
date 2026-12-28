@@ -5218,6 +5218,10 @@ pub(crate) mod no_disc_tests {
     }
 
     pub(crate) fn writing_stand_in() -> Vec<u8> {
+        battery_writer(false)
+    }
+
+    pub(crate) fn battery_writer(with_cart: bool) -> Vec<u8> {
         let mut bytes = stand_in();
         let mut words = Vec::new();
         let mut write = |address: u32, value| {
@@ -5228,6 +5232,10 @@ pub(crate) mod no_disc_tests {
                 u16::try_from(address & 0xffff).unwrap(),
             ]);
         };
+        if with_cart {
+            write(0x70_0000, 1);
+            write(0x60_0000, 0xa5);
+        }
         for (address, value) in [
             (0x02_0000, 7),
             (0x02_0002, 0xfff0),

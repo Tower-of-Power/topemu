@@ -142,6 +142,71 @@ fn b4_b6_speculation_and_independent_save_store_acknowledgements() {
 }
 
 #[test]
+fn mode2_cart_and_bram_confirm_and_reopen_independently() {
+    // Authored Main program writes the external battery, then uploads a
+    // short Sub program that writes the internal battery and stops.
+    let mut main = Vec::new();
+    write(&mut main, 1, 0x70_0000);
+    write(&mut main, 0xa5, 0x60_0000);
+    for (i, word) in [7, 0xfff0, 0, 8, 0x13fc, 0x5a, 0xfe, 1, 0x4e72, 0x2700]
+        .into_iter()
+        .enumerate()
+    {
+        write(&mut main, word, 0x02_0000 + u32::try_from(i).unwrap() * 2);
+    }
+    main.extend([0x13fc, 1, 0x00a1, 0x2001, 0x60fe]);
+    let mut image = vec![0; top_core::CD_BIOS_LEN];
+    image[..8].copy_from_slice(&[0, 0xff, 0xff, 0xf0, 0, 0, 2, 0]);
+    image[0x70..0x72].fill(0xff);
+    for (dst, word) in image[0x200..].as_chunks_mut::<2>().0.iter_mut().zip(main) {
+        dst.copy_from_slice(&word.to_be_bytes());
+    }
+    let bios = CdBios::new(
+        image.into(),
+        CdRegion::Usa,
+        CdModel::Model1,
+        CdBiosStatus::Candidate,
+    )
+    .unwrap();
+    let size = top_core::cartridge::CdBackupSize::from_kib(64).unwrap();
+    let boot = |battery: Option<&[u8]>| {
+        crate::MdSettings::default()
+            .load_disc_set_with_slot(
+                bios.clone(),
+                false,
+                NonZeroU64::MIN,
+                Vec::new(),
+                None,
+                Some((size, battery)),
+            )
+            .unwrap()
+    };
+    let cart = SaveStoreId::Cartridge;
+    let bram = SaveStoreId::CdBram;
+    let mut speculative = boot(None);
+    field(&mut speculative, ExecutionPhase::Speculative);
+    assert!(speculative.save_store_write(cart).is_none());
+    assert!(speculative.save_store_write(bram).is_none());
+    let mut live = boot(None);
+    field(&mut live, ExecutionPhase::Retained);
+    for (store, byte) in [(cart, 0xa5), (bram, 0x5a)] {
+        let offer = live.save_store_write(store).unwrap().clone();
+        assert_eq!(offer.pages()[0].bytes[0], byte);
+        assert!(live.acknowledge_save_store(store, offer.id(), WriteAck::Complete));
+    }
+    let mut fresh = boot(Some(live.persisted_save_store(cart)));
+    fresh
+        .load_initial_cd_bram(live.persisted_save_store(bram))
+        .unwrap();
+    assert_eq!(fresh.persisted_save_store(cart).len(), 65_536);
+    assert_eq!(fresh.persisted_save_store(cart)[0], 0xa5);
+    assert_eq!(fresh.export_cd_bram()[0], 0x5a);
+    field(&mut fresh, ExecutionPhase::Retained);
+    assert!(fresh.save_store_write(cart).is_none());
+    assert!(fresh.save_store_write(bram).is_none());
+}
+
+#[test]
 fn bram_import_is_transactional_and_counts_as_outside_write() {
     let mut s = session();
     field(&mut s, ExecutionPhase::Retained);

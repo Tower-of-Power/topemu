@@ -608,15 +608,12 @@ impl CdlLog {
             let Some(slot) = table.get_mut(offset) else {
                 continue;
             };
-            if op.is_write
-                && op.space.is_writable()
-                && slot.intersects(CdlFlags::CODE | CdlFlags::OPERAND)
-            {
-                *slot |= op.flags | CdlFlags::MODIFIED_CODE;
-                self.ram_code_writes = self.ram_code_writes.saturating_add(1);
-            } else {
-                *slot |= op.flags;
-            }
+            *slot |= op.flags
+                | modified_code(
+                    *slot,
+                    op.is_write && op.space.is_writable(),
+                    &mut self.ram_code_writes,
+                );
         }
         self.in_flight_m68k = pass.active_m68k;
         self.in_flight_z80 = pass.active_z80;
@@ -631,11 +628,27 @@ impl CdlLog {
     }
 }
 
+/// Count each committed byte write, even if an earlier write already set
+/// the flag. The prior execution can belong to any producer of the store.
+pub(super) fn modified_code(
+    prior: CdlFlags,
+    write_to_writable_store: bool,
+    ram_code_writes: &mut u64,
+) -> CdlFlags {
+    if write_to_writable_store && prior.intersects(CdlFlags::CODE | CdlFlags::OPERAND) {
+        *ram_code_writes = ram_code_writes.saturating_add(1);
+        CdlFlags::MODIFIED_CODE
+    } else {
+        CdlFlags::NONE
+    }
+}
+
 /// Descriptor for one physical storage space tracked by [`PhysicalCdl`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PhysicalCdlSpace {
     pub space: AddressSpace,
     pub len: usize,
+    /// Backing can accept machine writes. Grants no debugger edit or freeze access.
     pub writable: bool,
 }
 
@@ -724,11 +737,8 @@ impl PhysicalCdl {
         let Some(slot) = table.flags.get_mut(index) else {
             return;
         };
-        if is_write && table.writable && slot.intersects(CdlFlags::CODE | CdlFlags::OPERAND) {
-            *slot |= CdlFlags::MODIFIED_CODE;
-            self.ram_code_writes = self.ram_code_writes.saturating_add(1);
-        }
-        *slot |= flags;
+        *slot |=
+            flags | modified_code(*slot, is_write && table.writable, &mut self.ram_code_writes);
     }
 
     /// Read a slice of recorded flags from one physical space.
