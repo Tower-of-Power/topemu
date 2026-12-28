@@ -94,8 +94,12 @@ fn open_uart_is_silent_and_loopback_is_local_and_delayed() {
         if wire == Wiring::Open {
             assert!(a.received.is_empty());
         } else {
-            assert_eq!(a.received.len(), 1);
-            assert_eq!(a.received[0].1.byte, Some(0x55));
+            let looped = Rx {
+                byte: Some(0x55),
+                cts: true,
+                dsr: false,
+            };
+            assert_eq!(a.received, [(3, looped)]);
         }
     }
 }
@@ -265,9 +269,15 @@ fn reliable_stream_retries_without_loss_and_drains_before_eof() {
     stream.write(0).unwrap();
     stream.close();
     assert_eq!(stream.write(8), Err(WriteError::Closed));
+    assert_eq!(stream.peek(), Read::Byte(7));
     assert_eq!(stream.read(), Read::Byte(7));
     assert_eq!(stream.read(), Read::Byte(0));
     assert_eq!(stream.read(), Read::Eof);
+    assert_eq!(stream.read(), Read::Eof);
+    stream.reset();
+    stream.write(9).unwrap();
+    stream.reset();
+    assert_eq!(stream.peek(), Read::Pending);
 }
 
 #[test]

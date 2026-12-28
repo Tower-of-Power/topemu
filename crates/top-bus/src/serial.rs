@@ -113,6 +113,8 @@ pub enum End {
 
 /// Only the master's strobe clocks the wire. The master always samples
 /// locally. A slave samples only when the clock reaches it.
+/// An adapter receiving only changes must retain both data levels between
+/// strobes. Master handoff and contention require family-specific logic.
 #[derive(Clone, Copy, Debug)]
 pub struct Clocked {
     pub master: End,

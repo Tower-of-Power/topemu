@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0093 — Serial links and network peers
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-28
-- Deciders: Owner or Architecture Guardian under the owner's delegation
+- Deciders: Architecture Guardian under the owner's delegation
 - Inputs: [#3424](https://github.com/Tower-of-Power/topemu/issues/3424),
   [#3062](https://github.com/Tower-of-Power/topemu/issues/3062),
   [ADR-0040 §§2.3, 2.7, 2.10 and 9](0040-multi-machine-bench.md)
@@ -21,7 +21,7 @@ The existing models expose different kinds of evidence at a cut.
 | Existing path | Boundary to preserve |
 | --- | --- |
 | Game Boy pair and phone | The pair owns its serial topology. The session admits telephone words at a cut and the line has independent deadlines (`crates/top-session/src/gb_pair.rs:14-23`, `crates/top-session/src/gb_pair/line.rs:2-9`, `crates/top-runtime/src/bench/gb_phone.rs:39-70`). |
-| Neo Geo Pocket | The fused pair crosses starts and flow control after sampling both boards. Its receiver samples before the transmitter finishes (`crates/top-core/src/ngp/pair.rs:5-18`, `crates/top-session/src/ngp/pair.rs:17-30`). |
+| Neo Geo Pocket | The fused pair crosses starts and flow control after sampling both boards. Its receiver samples before the transmitter finishes (`crates/top-core/src/ngp/pair.rs:5-18,124-137`, `crates/top-session/src/ngp/pair.rs:119-137`). |
 | PlayStation SIO1 and Game.com LINK | The cables cross pin changes. The bench owns propagation (`crates/top-runtime/src/bench/psx.rs:31-33,80-117`, `crates/top-runtime/src/bench/gamecom.rs:30-34,54-84`). |
 | WonderSwan | The UART owns the countdown and drives a completed frame with a rate tag (`crates/top-wswan/src/serial/link.rs:10-37`, `crates/top-runtime/src/bench/wswan.rs:48-80`). |
 | XBAND and Mega Net | Disconnected modem status is a boot option. The gateway has host timeouts and a separate framing protocol (`crates/top-session/src/snes/mod.rs:109-110,307-312`, `crates/top-runtime/src/meganet/gateway/link.rs:2-22`). |

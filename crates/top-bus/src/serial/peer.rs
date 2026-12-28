@@ -50,7 +50,18 @@ impl ByteStream {
     }
 
     pub fn read(&mut self) -> Read {
-        match self.bytes.pop_front() {
+        let byte = self.bytes.pop_front();
+        self.read_result(byte)
+    }
+
+    /// Poll the next read result without consuming data.
+    #[must_use]
+    pub fn peek(&self) -> Read {
+        self.read_result(self.bytes.front().copied())
+    }
+
+    fn read_result(&self, byte: Option<u8>) -> Read {
+        match byte {
             Some(byte) => Read::Byte(byte),
             None if self.closed => Read::Eof,
             None => Read::Pending,
@@ -60,6 +71,12 @@ impl ByteStream {
     /// Signal EOF after the last accepted byte.
     pub fn close(&mut self) {
         self.closed = true;
+    }
+
+    /// Cold power-on preserves capacity and starts a fresh stream.
+    pub fn reset(&mut self) {
+        self.bytes.clear();
+        self.closed = false;
     }
 }
 
