@@ -47,6 +47,7 @@ fn config(mode: &str) -> (Launch, Evidence) {
         speakers: [mono.clone(), mono],
         timeout: Duration::from_secs(3),
         media: BTreeMap::new(),
+        slots: BTreeMap::new(),
         transform: FrameTransform::Raw,
     };
     // Two tracked text fixtures stand in for resolved media and firmware.
@@ -117,6 +118,13 @@ fn admission_precedes_spawn_and_checks_every_constituent() {
     }
     let mut changed = launch.clone();
     changed.bindings[0].button = 4;
+    assert!(
+        rig.bench
+            .place_mame(changed, profile.clone(), None)
+            .is_err()
+    );
+    let mut changed = launch.clone();
+    changed.slots.insert("joy1".into(), "joy".into());
     assert!(
         rig.bench
             .place_mame(changed, profile.clone(), None)

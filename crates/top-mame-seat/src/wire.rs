@@ -301,6 +301,7 @@ pub fn configuration(launch: &Launch) -> Result<(Vec<u8>, [u16; 2]), Fault> {
         return Err(Fault::Configuration);
     }
     crate::process::validate_media(&launch.media)?;
+    crate::process::validate_slots(&launch.slots, &launch.media)?;
     let mut body = Vec::new();
     for speaker in &launch.speakers {
         if !speaker.tag.starts_with(':') {

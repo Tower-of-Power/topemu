@@ -150,10 +150,28 @@ completed [ADR-0079 qualification](../adr/0079-mame-workbench-seat.md).
 | `speakers` | Required array of exactly two objects in left, right order. Each has a speaker `tag` and an integer `channel` from 0 to 255. Repeat a channel for mono. |
 | `bindings` | Optional array of up to 32 digital fields (`controller`, `misc` or `keyboard`). Defaults to no input. Each object has integer `port` (0 or 1), integer `button` (0–15), input port `tag`, single-bit unsigned 32-bit integer `mask`, exact MAME `token`, and an optional unique-per-port `key` label for `input.key`. Both (port, button) and (tag, mask) must be unique. |
 | `media` | Optional object mapping up to 16 validated MAME media slot names (e.g. `cart`, `flop1`, `cass`, `quik`) to local file paths or softlist item names. Rejects non-media flags, leading `-`, control characters and `..` path traversal. |
+| `slots` | Optional object mapping up to 16 controller or peripheral slots to device options. Omit it or use `{}` to keep the driver's defaults. |
 | `rotate` | Optional clockwise frame rotation in degrees: `0`, `90`, `180` or `270` (default `0`, raw driver orientation). Mutually exclusive with `upright`. |
 | `upright` | Optional boolean (default `false`). When `true`, transforms frames to upright using MAME's `screen:orientation()`. Mutually exclusive with `rotate`. |
 | `timeout_ms` | Optional deadline per exchange, 1–600000 milliseconds. Defaults to 30000. |
 | `name`, `keep_open` | Optional unique session alias and boolean. Existing sessions stay open by default. |
+
+For example, add `"slots": {"joy1": "joy"}` to a `c64` request to select a
+joystick on port 1 (`-joy1 joy`). Use `media` for images and `bindings` for
+input fields. Device selections follow media arguments in slot-name order.
+MAME determines which devices the driver supports.
+
+To keep global options out of `slots`, the server accepts only the following roots.
+
+- `joy`, `joyport`, `ctrl`, `port`, `slot`, `sl` or `iec` followed by a number
+  from 1 to 99 without a leading zero.
+- `exp`, `expansion`, `user`, `userport`, `rs232`, `centronics` or `gameio`.
+
+A root may be followed by colon-separated sub-slot names. Each sub-slot
+name and device option must contain one or more lowercase ASCII letters,
+digits or underscores. The full slot name and the device option are each
+limited to 255 bytes. An invalid entry or a name shared with `media` rejects
+the entire request before the child starts.
 
 Tags begin with `:`. Tags and tokens use 1–255 printable ASCII characters
 without spaces. The nested object shapes accept only the keys shown.
@@ -177,7 +195,7 @@ session.close      {"session":"ref"}
 ```
 
 - `session.info` gives the build, screen, screen/applied orientation, media
-  slots (when configured), bindings and guest preroll origin.
+  and device slots (when configured), bindings and guest preroll origin.
   Frame zero is the first parked callback. Run at least one field for a
   picture. Use `run.step_frames`, `run.step_until` or `run.step` /
   `run.step_device` with `"mode":"field"` and optional `count`. The latter

@@ -12,7 +12,7 @@ use top_host_api::{
 };
 use top_mame_seat::{
     Binding, Fault, FrameTransform, Launch, MameSession, Orientation, Rotation, Speaker, Stamp,
-    validate_media,
+    validate_media, validate_slots,
 };
 
 use crate::{
@@ -30,6 +30,7 @@ pub(crate) struct Mame {
     seat: MameSession,
     driver: String,
     media: BTreeMap<String, String>,
+    slots: BTreeMap<String, String>,
     bindings: Vec<MameBinding>,
     picture: Option<Picture>,
     audio: Audio,
@@ -97,22 +98,11 @@ fn binding(value: &Value) -> Result<MameBinding> {
     })
 }
 
-fn media(args: &Args) -> Result<BTreeMap<String, String>> {
-    let Some(value) = args.any("media") else {
+fn string_map(args: &Args, key: &str) -> Result<BTreeMap<String, String>> {
+    let Some(value) = args.any(key) else {
         return Ok(BTreeMap::new());
     };
-    let Some(obj) = value.as_object() else {
-        return Err(invalid("media"));
-    };
-    let mut out = BTreeMap::new();
-    for (slot, val) in obj {
-        let Some(text) = val.as_str() else {
-            return Err(invalid("media"));
-        };
-        out.insert(slot.clone(), text.to_owned());
-    }
-    validate_media(&out).map_err(|_| invalid("media"))?;
-    Ok(out)
+    serde_json::from_value(value.clone()).map_err(|_| invalid(key))
 }
 
 fn transform(args: &Args) -> Result<FrameTransform> {
@@ -195,7 +185,10 @@ fn launch(path: &Path, args: &Args) -> Result<(Launch, Vec<MameBinding>)> {
             return Err(invalid("bindings"));
         }
     }
-    let media = media(args)?;
+    let media = string_map(args, "media")?;
+    validate_media(&media).map_err(|_| invalid("media"))?;
+    let slots = string_map(args, "slots")?;
+    validate_slots(&slots, &media).map_err(|_| invalid("slots"))?;
     let transform = transform(args)?;
     let config = Launch {
         executable: path.into(),
@@ -205,6 +198,7 @@ fn launch(path: &Path, args: &Args) -> Result<(Launch, Vec<MameBinding>)> {
         speakers: [speaker(left)?, speaker(right)?],
         timeout: Duration::from_millis(args.count("timeout_ms", 30_000, 600_000)?),
         media,
+        slots,
         transform,
         // Unknown. MCP never places this instance on a bench or exports an identity.
         media_digest: [0; 32],
@@ -250,6 +244,7 @@ impl Mame {
             seat,
             driver: config.system,
             media: config.media,
+            slots: config.slots,
             bindings,
             picture: None,
             audio: Audio::default(),
@@ -276,6 +271,9 @@ impl Mame {
         out["origin"] = stamp(self.seat.origin());
         if !self.media.is_empty() {
             out["media"] = json!(self.media);
+        }
+        if !self.slots.is_empty() {
+            out["slots"] = json!(self.slots);
         }
         out["bindings"] = self
             .bindings

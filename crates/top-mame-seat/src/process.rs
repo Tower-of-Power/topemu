@@ -168,13 +168,67 @@ pub fn validate_media(media: &BTreeMap<String, String>) -> Result<(), Fault> {
     Ok(())
 }
 
+// MAME parses slots and global options in the same namespace. Allow only
+// known slot roots, never arbitrary identifiers or bare aliases like -joy.
+fn slot_root(root: &str) -> bool {
+    if matches!(
+        root,
+        "exp" | "expansion" | "user" | "userport" | "rs232" | "centronics" | "gameio"
+    ) {
+        return true;
+    }
+    let stem = root.trim_end_matches(|c: char| c.is_ascii_digit());
+    let index = &root[stem.len()..];
+    matches!(
+        stem,
+        "joy" | "joyport" | "ctrl" | "port" | "slot" | "sl" | "iec"
+    ) && (1..=2).contains(&index.len())
+        && !index.starts_with('0')
+}
+
+fn identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// Check device selections independently of the chosen driver's inventory.
+///
+/// # Errors
+/// Returns [`Fault::Configuration`] for unsupported slot names, media
+/// conflicts, malformed device names or an oversized request.
+pub fn validate_slots(
+    slots: &BTreeMap<String, String>,
+    media: &BTreeMap<String, String>,
+) -> Result<(), Fault> {
+    if slots.len() > 16 {
+        return Err(Fault::Configuration);
+    }
+    for (slot, device) in slots {
+        let mut parts = slot.split(':');
+        if slot.len() > 255
+            || !parts.next().is_some_and(slot_root)
+            || !parts.all(identifier)
+            || media.contains_key(slot)
+            || device.len() > 255
+            || !identifier(device)
+        {
+            return Err(Fault::Configuration);
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn command_args(launch: &Launch, roms: &Path) -> Result<Vec<OsString>, Fault> {
     validate_media(&launch.media)?;
-    let mut args = Vec::with_capacity(3 + launch.media.len() * 2 + FIXED_FLAGS.len());
+    validate_slots(&launch.slots, &launch.media)?;
+    let pairs = launch.media.len() + launch.slots.len();
+    let mut args = Vec::with_capacity(3 + pairs * 2 + FIXED_FLAGS.len());
     args.push(OsString::from(&launch.system));
     args.push(OsString::from("-rompath"));
     args.push(roms.as_os_str().to_owned());
-    for (slot, value) in &launch.media {
+    for (slot, value) in launch.media.iter().chain(&launch.slots) {
         args.push(OsString::from(format!("-{slot}")));
         args.push(OsString::from(value));
     }
@@ -396,6 +450,7 @@ mod tests {
             speakers: [mono.clone(), mono],
             timeout: Duration::from_secs(5),
             media,
+            slots: BTreeMap::new(),
             transform: FrameTransform::Raw,
         }
     }
@@ -479,6 +534,115 @@ mod tests {
             too_many.insert(format!("flop{i}"), format!("disk{i}.d64"));
         }
         assert_eq!(validate_media(&too_many), Err(Fault::Configuration));
+    }
+
+    #[test]
+    fn device_slots_preserve_defaults_and_sort_after_media() {
+        let mut launch = sample_launch(BTreeMap::new());
+        let roms = Path::new("/roms");
+        let expected = |pairs: &[&str]| {
+            ["c64", "-rompath", "/roms"]
+                .iter()
+                .chain(pairs)
+                .chain(FIXED_FLAGS)
+                .map(OsString::from)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(command_args(&launch, roms).unwrap(), expected(&[]));
+
+        launch.media.insert("cart".into(), "example".into());
+        launch.slots.insert("joy2".into(), "paddles".into());
+        launch.slots.insert("joy1".into(), "joy".into());
+        launch.slots.insert("exp:sub_1".into(), "dev_2".into());
+        let pairs = [
+            "-cart",
+            "example",
+            "-exp:sub_1",
+            "dev_2",
+            "-joy1",
+            "joy",
+            "-joy2",
+            "paddles",
+        ];
+        assert_eq!(command_args(&launch, roms).unwrap(), expected(&pairs));
+    }
+
+    #[test]
+    fn device_slots_reject_global_flags_aliases_and_media_before_launch() {
+        let mut launch = sample_launch(BTreeMap::from([("cart".into(), "example".into())]));
+        for key in [
+            "rompath",
+            "autoboot_script",
+            "sound",
+            "video",
+            "window",
+            "skip_gameinfo",
+            "nothrottle",
+            "bench",
+            "state",
+            "plugin",
+            "plugins",
+            "pluginspath",
+            "debug",
+            "joy",
+            "rp",
+            "cart",
+            "cartridge",
+            "flop1",
+            "video:joy1",
+            "unknown",
+        ] {
+            launch.slots =
+                BTreeMap::from([("joy1".into(), "joy".into()), (key.into(), "x".into())]);
+            assert_eq!(launch.mapping_bytes(), Err(Fault::Configuration), "{key}");
+            assert_eq!(
+                command_args(&launch, Path::new("/roms")),
+                Err(Fault::Configuration),
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn device_slots_require_bounded_ascii_identifiers() {
+        let media = BTreeMap::new();
+        for bad in [
+            "",
+            "-joy1",
+            "--joy1",
+            "joy 1",
+            "joy1 ",
+            "joy1\n",
+            "joy1\0",
+            "joy\t1",
+            "joy/1",
+            "joy\\1",
+            "JOY1",
+            "jöy1",
+            "joy.1",
+            "joy,1",
+            "joy=1",
+            &"x".repeat(256),
+        ] {
+            for (slot, device) in [(bad, "joy"), ("joy1", bad)] {
+                let slots = BTreeMap::from([(slot.into(), device.into())]);
+                assert_eq!(
+                    validate_slots(&slots, &media),
+                    Err(Fault::Configuration),
+                    "{bad:?}"
+                );
+            }
+        }
+        for key in [
+            ":joy1", "joy1:", "exp::joy", "joy0", "joy01", "exp:-x", "exp:a/b",
+        ] {
+            let slots = BTreeMap::from([(key.into(), "joy".into())]);
+            assert_eq!(validate_slots(&slots, &media), Err(Fault::Configuration));
+        }
+        let slots = (1..=17)
+            .map(|i| (format!("slot{i}"), "dev".into()))
+            .collect();
+        assert_eq!(validate_slots(&slots, &media), Err(Fault::Configuration));
     }
 
     #[test]
