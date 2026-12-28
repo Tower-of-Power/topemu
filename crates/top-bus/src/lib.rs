@@ -39,6 +39,7 @@ extern crate alloc;
 
 pub mod a5200;
 pub mod a7800;
+pub mod arbiter;
 pub mod arbitration;
 pub mod arm;
 pub mod av;
