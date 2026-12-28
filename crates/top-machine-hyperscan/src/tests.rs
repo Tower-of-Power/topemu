@@ -248,6 +248,10 @@ fn power_on_zero(rom: Arc<[u8]>, discs: DiscSet) -> System<HyperScanSystem> {
 
 fn configure_busy_workload(sys: &mut System<HyperScanSystem>) {
     paint_rgb565(sys, 0, 320, 240, 0x33cc);
+    // Zero the PPU bitmap line table so `PowerOn::default()`'s non-zero fill
+    // does not supply an out-of-range row address and drop the PPU frame.
+    let line_table = vec![0_u8; ACTIVE_LINES * 4];
+    assert!(sys.hyperscan_write_sdram(0x0005_0000, &line_table).unwrap());
     assert!(sys.hyperscan_write_soc(CLOCK + 4, 3, u32::MAX).unwrap());
     assert!(sys.hyperscan_write_soc(MIU + 4, 0x30000, u32::MAX).unwrap());
     assert!(sys.hyperscan_write_soc(TV, QVGA_NTSC, u32::MAX).unwrap());
@@ -562,7 +566,8 @@ fn worked_2x_sector_and_320_audio_pairs_cut_check() {
         7_500 + 152
     );
     assert!(whole.machine().board().soc.cd_request().is_some());
-    assert_eq!(whole.machine().sdram_word(0x0001_0000), Some(0x3332_3130));
+    assert_eq!(whole.machine().sdram_word(0x0001_0000), Some(0xffff_ff00));
+    assert_eq!(whole.machine().sdram_word(0x0001_0010), Some(0x3332_3130));
 
     let before = Time::hyperscan(end.edge - 1);
     let mut pcm_split = PcmCollector::new();
@@ -573,8 +578,10 @@ fn worked_2x_sector_and_320_audio_pairs_cut_check() {
         split.machine().board().cd_drive().head_position(),
         7_500 + 151
     );
-    assert_eq!(split.machine().sdram_word(0x0001_0000), Some(0x3332_3130));
+    assert_eq!(split.machine().sdram_word(0x0001_0000), Some(0xffff_ff00));
+    assert_eq!(split.machine().sdram_word(0x0001_0010), Some(0x3332_3130));
     assert_eq!(split.machine().sdram_word(0x0001_0800), Some(0));
+    assert_eq!(split.machine().sdram_word(0x0001_0810), Some(0));
     assert!(split.machine().board().soc.cd_request().is_none());
 
     let saved = save_file(&split);
@@ -605,6 +612,10 @@ fn worked_2x_sector_and_320_audio_pairs_cut_check() {
     );
     assert_eq!(
         restored.machine().sdram_word(0x0001_0800),
+        Some(0xffff_ff00)
+    );
+    assert_eq!(
+        restored.machine().sdram_word(0x0001_0810),
         Some(0x3433_3231)
     );
     assert_eq!(

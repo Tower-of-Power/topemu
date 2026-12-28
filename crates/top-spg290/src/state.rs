@@ -1004,6 +1004,7 @@ fn decode_raster(s: RasterState) -> Result<Raster, StateError> {
         || s.clock >= s.clocks
         || !matches!(s.divider, 2 | 4)
         || s.line > s.last
+        || (s.line == s.last && s.clock >= s.clocks / 2)
         || s.last > 2048
     {
         return Err(StateError::InvalidScalar);
@@ -1151,7 +1152,8 @@ fn validate_video(s: &VideoState) -> Result<(), StateError> {
         let _ = decode_raster(r)?;
     }
     if let Some(f) = &s.ppu_frame {
-        if !matches!(f.width, 320 | 640)
+        if f.target.slot > 3
+            || !matches!(f.width, 320 | 640)
             || !matches!(f.height, 240 | 480)
             || f.line >= f.height
             || f.output >= f.width
@@ -1159,7 +1161,7 @@ fn validate_video(s: &VideoState) -> Result<(), StateError> {
             || f.output & 1 != 0
             || !(3..=515).contains(&f.slots)
             || usize::from(f.cursor) > usize::from(f.slots) * 4
-            || f.pending_tag > 3
+            || f.pending_tag >= 3
         {
             return Err(StateError::InvalidScalar);
         }
@@ -2041,7 +2043,7 @@ mod tests {
         let base = Spg290::default().snapshot();
         assert!(Spg290::validate_snapshot(&base).is_ok());
 
-        let cases: [fn(&mut Snapshot); 21] = [
+        let cases: [fn(&mut Snapshot); 23] = [
             |s| s.ahb_count = 4,
             |s| s.timer_count = 256,
             |s| s.timers[0].count = 0x1_0000,
@@ -2071,6 +2073,20 @@ mod tests {
                 let mut frame = valid_frame_state();
                 frame.span = Some(span_with(0, Some(64)));
                 s.video.ppu_frame = Some(frame);
+            },
+            |s| {
+                let mut frame = valid_frame_state();
+                frame.pending_tag = 3;
+                s.video.ppu_frame = Some(frame);
+            },
+            |s| {
+                s.video.ppu_raster = Some(RasterState {
+                    clock: 858,
+                    line: 262,
+                    clocks: 1716,
+                    last: 262,
+                    divider: 4,
+                });
             },
             |s| {
                 s.cd.staged = Some(StagedMeta {

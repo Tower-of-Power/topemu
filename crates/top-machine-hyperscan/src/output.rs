@@ -179,7 +179,7 @@ impl<'a, S: FrameSink> Batches<'a, S> {
         if !self.pixels {
             return;
         }
-        if event.reset != Reset::None {
+        if event.reset == Reset::System {
             self.flush_line();
             self.sink.field_restart(tick);
         }
