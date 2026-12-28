@@ -717,6 +717,8 @@ impl NeoGeoMachine {
                 } else if addr == CARD_BANK_PORT {
                     if self.config.has_card_slot() {
                         self.controls.card.write_bank(lo);
+                    } else if let Some(tap) = selected {
+                        tap.ignored();
                     }
                 } else if self.config.board == Board::Mvs && addr == RTC_WRITE_PORT {
                     self.controls.rtc.write(lo, at);
@@ -739,8 +741,16 @@ impl NeoGeoMachine {
                         self.config.has_led_displays(),
                         self.config.has_el_marquee(),
                     );
-                } else if self.config.board == Board::Mvs {
-                    self.controls.cabinet.write(self.config.cabinet.fit, addr);
+                } else {
+                    let decoded = self.config.board == Board::Mvs
+                        && self
+                            .controls
+                            .cabinet
+                            .write(self.config.cabinet.fit, addr)
+                            .is_some();
+                    if !decoded && let Some(tap) = selected {
+                        tap.ignored();
+                    }
                 }
             }
             Region::Card => {

@@ -1148,6 +1148,7 @@ impl NeoGeoSession {
         if !self.saves_detached() && self.system.neogeo_card_bytes() != bytes {
             let write_protected = self.system.neogeo_card().write_protected();
             self.system.neogeo_replace_card(bytes, write_protected);
+            self.debug.reset_cycles();
             if self.cut().edge != 0 {
                 self.cold_boot_invalidated = true;
             }
@@ -1296,7 +1297,11 @@ impl NeoGeoSession {
         if self.integrity_claim.is_some() {
             return false;
         }
-        apply_cheats(&mut self.system, &self.cheats)
+        let changed = apply_cheats(&mut self.system, &self.cheats);
+        if changed {
+            self.debug.reset_cycles();
+        }
+        changed
     }
 
     #[must_use]
@@ -1430,9 +1435,7 @@ impl NeoGeoSession {
         self.speculative |= ctl.phase == ExecutionPhase::Speculative;
         self.digests = None;
         self.picture.info = None;
-        if self.integrity_claim.is_none() {
-            apply_cheats(&mut self.system, &self.cheats);
-        }
+        self.apply_cheats_field();
         let has_preview = self.system.neogeo_has_preview_mix();
         let mut audio = OutputAudio {
             capture: &mut self.pcm,

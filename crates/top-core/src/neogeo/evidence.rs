@@ -26,6 +26,7 @@ impl Memory {
             Self::Backup => 5,
             Self::Card => 6,
             Self::Palette => 7,
+            _ if slot >= super::slots::MAX_SLOTS => return None,
             Self::Program => base,
             Self::M1 => base + 1,
             Self::CartRam => base + 2,
@@ -70,7 +71,7 @@ impl Selection {
     pub(super) fn write(&mut self, memory: Memory, offset: usize, word: bool) {
         self.select(0, memory, offset);
         if word {
-            self.select(1, memory, offset + 1);
+            self.select(1, memory, offset | 1);
         }
     }
 

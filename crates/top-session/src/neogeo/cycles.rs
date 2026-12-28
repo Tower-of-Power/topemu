@@ -168,3 +168,53 @@ impl PhysicalEvidence for NeoGeoSession {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use top_host_api::evidence::{
+        CycleKind, CycleRole, CycleStatus, EvidenceBacking, EvidenceKey, EvidenceKind,
+        EvidencePart, Size,
+    };
+
+    #[test]
+    fn split_word_at_capacity_withdraws_both_lanes_and_rewinds_loss() {
+        let session = crate::neogeo::tests::boot_aes();
+        let mut cycles = Cycles::new(&session.system).unwrap();
+        let lane = |edge, byte| EvidenceRecord {
+            part: EvidencePart {
+                event: EvidenceKey {
+                    at: top_host_api::Time::ng_aes(edge),
+                    producer: CPUS[0].id,
+                    ordinal: 0,
+                },
+                byte,
+            },
+            logical: 0x34_0000,
+            kind: EvidenceKind::Cycle {
+                kind: CycleKind::Read,
+                status: if byte == 0 {
+                    CycleStatus::Ok
+                } else {
+                    CycleStatus::OpenBus
+                },
+                role: CycleRole::Data,
+            },
+            backing: EvidenceBacking::Unbacked,
+            size: Size::Byte,
+            data: 0,
+        };
+        for edge in 0..MAX_RECORDS as u64 - 1 {
+            cycles.append(&lane(edge, 0));
+        }
+        let mark = cycles.mark();
+        cycles.append(&lane(MAX_RECORDS as u64, 0));
+        cycles.append(&lane(MAX_RECORDS as u64, 1));
+        assert_eq!(cycles.records.len(), MAX_RECORDS - 1);
+        assert_eq!(cycles.dropped, 2);
+        cycles.rewind(&mark);
+        assert_eq!(cycles.dropped, 0);
+        cycles.append(&lane(MAX_RECORDS as u64 + 1, 0));
+        assert_eq!(cycles.records.len(), MAX_RECORDS);
+    }
+}

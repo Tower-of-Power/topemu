@@ -2356,3 +2356,24 @@ fn cycle_capture_seeds_mid_run_restarts_on_load_and_respects_the_gate() {
         Err(DebugError::Refused)
     ));
 }
+
+#[test]
+fn out_of_band_edits_restart_cycle_history_at_the_current_cut() {
+    use top_host_api::NeoGeoProbeExt;
+    let mut session = boot_aes();
+    session.set_neogeo_cycle_capture(true).unwrap();
+    for edit in 0..3 {
+        assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
+        let cut = session.cut();
+        assert_ne!(session.neogeo_cycle_seed().unwrap().cut, cut);
+        match edit {
+            0 => session.neogeo_write_debug_dips([0x12, 0x34]).unwrap(),
+            1 => session.ym2610_send_sound_command(0x56).unwrap(),
+            _ => session.import_libretro_card(&[0x78; MEMCARD_BYTES]),
+        }
+        assert_eq!(session.neogeo_cycle_seed().unwrap().cut, cut);
+        let view = session.physical_evidence().unwrap().read().unwrap();
+        assert!(view.records().is_empty());
+        assert_eq!(view.dropped, 0);
+    }
+}

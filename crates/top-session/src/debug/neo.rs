@@ -898,6 +898,13 @@ impl Default for NeoDebugger {
 }
 
 impl NeoDebugger {
+    /// A host edit or discontinuity starts another cycle history at this cut.
+    pub(crate) fn reset_cycles(&mut self) {
+        if let Some(cycles) = &mut self.exec.obs.cycles {
+            cycles.clear();
+        }
+    }
+
     /// The D10 session gate: an active integrity claim refuses the debugger.
     pub(crate) const fn admit(claimed: bool) -> Result<(), DebugError> {
         if claimed {
@@ -1004,9 +1011,7 @@ impl NeoDebugger {
         self.exec.obs.bus_events.clear();
         self.exec.obs.stage.clear();
         self.analysis.discontinuity();
-        if let Some(cycles) = &mut self.exec.obs.cycles {
-            cycles.clear();
-        }
+        self.reset_cycles();
         if let Some(log) = &mut self.bus {
             self.bus_epoch = self.bus_epoch.wrapping_add(1);
             log.discontinuity(self.bus_epoch);
@@ -1267,9 +1272,7 @@ impl NeoDebugger {
     pub(crate) fn observe_from<B: NeoBoard>(&mut self, board: &B, cut: Time) {
         let gap = self.observed_until != Some(cut);
         if gap {
-            if let Some(cycles) = &mut self.exec.obs.cycles {
-                cycles.clear();
-            }
+            self.reset_cycles();
             self.exec.obs.mux.reset_stack(
                 [NeoCpu::M68k, NeoCpu::Z80]
                     .map(|cpu| board.location_pc(cpu).map(|_| stack_level(board, cpu))),
@@ -1709,9 +1712,7 @@ impl NeoDebugger {
         if changes.is_empty() {
             return false;
         }
-        if let Some(cycles) = &mut self.exec.obs.cycles {
-            cycles.clear();
-        }
+        self.reset_cycles();
         self.mutations.append(
             TranscriptEntry {
                 seq: 0,

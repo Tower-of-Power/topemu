@@ -373,3 +373,90 @@ fn coincident_q5_keeps_sm1_and_slot_switch_cancels_the_sound_strobe() {
     assert!(!sys.neogeo_debug_banks_protection().z80_source_cartridge);
     assert_eq!(sys.neogeo_debug_sound_byte(0), 0x3e);
 }
+
+#[test]
+fn cabinet_writes_and_banked_board_ram_report_only_accepted_bytes() {
+    for board in BOARDS {
+        let mut sys = boot(board);
+        arm(&mut sys);
+        let port = |sys: &mut System<NeoGeo>, addr| {
+            cycle(sys, MAIN, CycleKind::Write, addr, Size::Byte, 0).backing
+        };
+        assert_eq!(port(&mut sys, 0x38_007f), EvidenceBacking::IgnoredWrite);
+        let output = if board == Board::Mvs {
+            EvidenceBacking::Unbacked
+        } else {
+            EvidenceBacking::IgnoredWrite
+        };
+        assert_eq!(port(&mut sys, 0x38_0061), output);
+        assert_eq!(
+            write(&mut sys, 0xd0_0004, 0xabcd),
+            EvidenceBacking::IgnoredWrite
+        );
+        port(&mut sys, 0x3a_001d);
+        let backup = if board == Board::Mvs {
+            physical(Store::Backup, 0, 4, 2)
+        } else {
+            EvidenceBacking::IgnoredWrite
+        };
+        assert_eq!(write(&mut sys, 0xd0_0004, 0xabcd), backup);
+        assert_eq!(
+            write(&mut sys, 0x40_0004, 0x1234),
+            physical(Store::Palette, 0, 4, 2)
+        );
+        port(&mut sys, 0x3a_000f);
+        assert_eq!(
+            write(&mut sys, 0x40_0004, 0x5678),
+            physical(Store::Palette, 0, 0x2004, 2)
+        );
+        assert_eq!(read(&mut sys, 0x40_0004).data, 0x7856);
+    }
+    assert_eq!(Store::M1.cycle_store(6), None);
+}
+
+#[test]
+fn card_and_open_bus_words_split_at_the_driven_lane() {
+    use top_bus::observe::EvidenceKind;
+    let board = Board::Mvs;
+    let mut sys = boot(board);
+    arm(&mut sys);
+    tamper(&mut sys, |m| m.controls.card.set_inserted(true));
+    for addr in [0x3a_0017, 0x3a_0019] {
+        cycle(&mut sys, MAIN, CycleKind::Write, addr, Size::Byte, 0);
+    }
+    let mut split = |n, kind, addr| {
+        let edge = n * tick(board);
+        plant(
+            &mut sys,
+            req(board, MAIN, kind, addr, Size::Word, 0xabcd, edge),
+        );
+        let rows = observe_cycles(&mut sys, edge + 1);
+        retire(&mut sys, MAIN);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].part.event, rows[1].part.event);
+        assert_eq!((rows[0].part.byte, rows[1].part.byte), (0, 1));
+        rows
+    };
+    let written = split(8_u64, CycleKind::Write, 0x80_0004);
+    assert_eq!(written[0].backing, EvidenceBacking::IgnoredWrite);
+    assert_eq!(written[1].backing, physical(Store::Card, 0, 2, 1));
+    let sampled = split(10, CycleKind::Read, 0x80_0004);
+    assert_eq!(sampled[0].backing, EvidenceBacking::Unbacked);
+    assert_eq!(sampled[1].backing, written[1].backing);
+    assert_eq!(sampled[1].data, 0xcd);
+    let inputs = split(12, CycleKind::Read, 0x34_0000);
+    assert!(matches!(
+        inputs[0].kind,
+        EvidenceKind::Cycle {
+            status: CycleStatus::Ok,
+            ..
+        }
+    ));
+    assert!(matches!(
+        inputs[1].kind,
+        EvidenceKind::Cycle {
+            status: CycleStatus::OpenBus,
+            ..
+        }
+    ));
+}

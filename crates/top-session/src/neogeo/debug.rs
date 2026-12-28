@@ -492,6 +492,7 @@ impl Ym2610ProbeExt for NeoGeoSession {
         self.system
             .neogeo_debug_send_sound_command(command)
             .map_err(write_error)?;
+        self.debug.reset_cycles();
         self.cold_boot_invalidated = true;
         self.debug
             .record_sound_command(self.cut(), command, reply_before);
@@ -514,9 +515,7 @@ impl Ym2610ProbeExt for NeoGeoSession {
         self.system
             .neogeo_debug_reset_sound()
             .map_err(write_error)?;
-        if let Some(cycles) = &mut self.debug.exec.obs.cycles {
-            cycles.clear();
-        }
+        self.debug.reset_cycles();
         self.cold_boot_invalidated = true;
         Ok(())
     }
@@ -871,6 +870,7 @@ impl Probe for NeoGeoSession {
         self.system
             .neogeo_debug_write_debug_dips(values)
             .map_err(debug_dips_write_error)?;
+        self.debug.reset_cycles();
         self.cold_boot_invalidated = true;
         Ok(())
     }
