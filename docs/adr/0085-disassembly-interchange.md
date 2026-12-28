@@ -3,7 +3,8 @@
 
 - Status: Accepted
 - Date: 2026-12-28
-- Deciders: Architecture Guardian under the owner's delegation, decision B
+- Deciders: Architecture Guardian under the owner's delegation, decision B,
+  with independent cross-family review on 2026-12-28
 - Inputs: [#4945](https://github.com/Tower-of-Power/topemu/issues/4945) (RE-CORE-04),
   [#4946](https://github.com/Tower-of-Power/topemu/issues/4946),
   [#4947](https://github.com/Tower-of-Power/topemu/issues/4947),
@@ -47,7 +48,11 @@ symbols. An importer needs a reproducible answer even after the log is gone.
    capture, clear, history reset or session replacement invalidates it and
    its cursors. Later stepping, edits, remaps or symbol changes cannot
    rewrite it. `top-probe` may derive facts only from frozen inputs under
-   fixed analysis settings. A new analysis invalidates its old pages.
+   fixed analysis settings. Each graph carries an `analysis_revision`
+   unique to one analysis within the snapshot. Start at zero for the
+   original graph. Advance without wrapping on every new analysis, even
+   with identical settings, and invalidate old graph cursors. The CDL
+   snapshot stays the same.
    Neither export nor pagination calls the live probe or runs the machine.
 
 3. **Qualify each location.** Keep ADR-0084 producer and store dictionaries
@@ -115,8 +120,10 @@ symbols. An importer needs a reproducible answer even after the log is gone.
    Combine exact producer, store, generation and evidence conditions by
    intersection. Generation and a paired byte window (`start`, `end`) each
    require a store. Validate the window against that store. Reject unknown
-   IDs, unselected images and unsupported plane pairs. A supported plane
-   without hits returns empty. Keep whole overlapping rows. Keep an xref
+   IDs and unsupported plane pairs. An explicit generation must name
+   a selected image. Without a generation, a declared store or supported
+   plane with no selected image returns empty with any losses preserved.
+   Keep whole overlapping rows. Keep an xref
    only if both endpoints survive and its own evidence matches. Preserve IDs.
 
    Use one zero-based row offset across the ordered result. `page.total`
@@ -124,7 +131,8 @@ symbols. An importer needs a reproducible answer even after the log is gone.
    limit, return a contiguous slice within the response budget. When more
    remain, `next` equals offset plus rows returned and must advance. Omit
    it at the end. Reject offsets past total and rows that cannot fit.
-   To resume, require the same snapshot ID, schema, analysis and filter.
+   To resume, require the same snapshot ID, schema, filter and, for
+   disassembly, `analysis_revision`.
    Repeat header and losses unchanged. A full file starts at zero and
    contains every filtered row. Validate each page's shape, then join all
    contiguous pages before checking graph references. Never accept a

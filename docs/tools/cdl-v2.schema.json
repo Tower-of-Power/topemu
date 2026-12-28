@@ -20,9 +20,17 @@
       "type": "string",
       "pattern": "^(0|[1-9][0-9]{0,19})$"
     },
+    "positive_decimal": {
+      "description": "Positive decimal, checked against u64::MAX by the reader.",
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,19}$"
+    },
     "id": { "type": "integer", "minimum": 0, "maximum": 65535 },
     "u32": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
-    "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "name": {
+      "description": "Readers additionally enforce the ADR-0084 limit of 64 UTF-8 bytes.",
+      "type": "string", "minLength": 1, "maxLength": 64
+    },
     "time": {
       "type": "object",
       "additionalProperties": false,
@@ -36,6 +44,9 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["id", "name", "kind", "space", "bytes_per_unit"],
+      "if": { "properties": { "kind": { "const": "cpu" } } },
+      "then": { "required": ["isa"] },
+      "else": { "not": { "required": ["isa"] } },
       "properties": {
         "id": { "$ref": "#/$defs/id" },
         "name": { "$ref": "#/$defs/name" },
@@ -53,7 +64,7 @@
       "properties": {
         "id": { "$ref": "#/$defs/id" },
         "name": { "$ref": "#/$defs/name" },
-        "byte_len": { "$ref": "#/$defs/decimal" }
+        "byte_len": { "$ref": "#/$defs/positive_decimal" }
       }
     },
     "plane": {
@@ -85,7 +96,7 @@
         "properties": {
           "reason": { "enum": ["overflow", "unmapped", "unavailable", "unsupported", "ambiguous", "budget"] },
           "unit": { "enum": ["fragment", "byte", "range", "region", "xref", "symbol", "image", "plane"] },
-          "count": { "$ref": "#/$defs/decimal" }
+          "count": { "$ref": "#/$defs/positive_decimal" }
         }
       }
     },
@@ -146,12 +157,17 @@
         "location": { "$ref": "#/$defs/location" },
         "kind": { "enum": ["opcode", "operand", "read", "write", "modified_code"] },
         "evidence": { "const": "observed" },
-        "hits": { "$ref": "#/$defs/decimal" }
+        "hits": { "$ref": "#/$defs/positive_decimal" }
       }
     },
     "filter": {
       "type": "object",
       "additionalProperties": false,
+      "dependentRequired": {
+        "generation": ["store"],
+        "start": ["store", "end"],
+        "end": ["store", "start"]
+      },
       "properties": {
         "producer": { "$ref": "#/$defs/id" },
         "store": { "$ref": "#/$defs/id" },

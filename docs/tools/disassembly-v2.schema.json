@@ -5,10 +5,11 @@
   "description": "One page. Register the sibling CDL schema locally. Resolve references after joining pages per ADR-0085.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema", "snapshot", "filter", "page", "regions", "xrefs", "losses"],
+  "required": ["schema", "snapshot", "analysis_revision", "filter", "page", "regions", "xrefs", "losses"],
   "properties": {
     "schema": { "const": "topemu.disassembly/2" },
     "snapshot": { "$ref": "cdl-v2.schema.json#/$defs/snapshot" },
+    "analysis_revision": { "$ref": "cdl-v2.schema.json#/$defs/decimal" },
     "filter": { "$ref": "cdl-v2.schema.json#/$defs/filter" },
     "page": { "$ref": "cdl-v2.schema.json#/$defs/page" },
     "regions": { "type": "array", "items": { "$ref": "#/$defs/region" } },
@@ -48,7 +49,7 @@
         "to": { "$ref": "#/$defs/endpoint" },
         "kind": { "enum": ["branch", "call", "return", "fallthrough", "read", "write", "pointer", "callback"] },
         "evidence": { "$ref": "cdl-v2.schema.json#/$defs/evidence" },
-        "hits": { "$ref": "cdl-v2.schema.json#/$defs/decimal" }
+        "hits": { "$ref": "cdl-v2.schema.json#/$defs/positive_decimal" }
       }
     }
   }

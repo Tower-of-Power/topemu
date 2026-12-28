@@ -46,7 +46,8 @@ fn cdl() -> Value {
 
 fn graph() -> Value {
     json!({
-        "schema": "topemu.disassembly/2", "snapshot": snapshot(), "filter": {},
+        "schema": "topemu.disassembly/2", "snapshot": snapshot(), "analysis_revision": "0",
+        "filter": {},
         "page": {"offset": "0", "total": "3"}, "losses": [],
         "regions": [
             {"id": "0", "location": location(7), "kind": "code", "evidence": "observed", "label": "entry"},
@@ -60,8 +61,8 @@ fn graph() -> Value {
     })
 }
 
-// Exercise the vocabulary used by these two schemas against the fixtures,
-// resolving both resources locally. This also checks the stricter u64 bound.
+// Check field shapes against local definitions, including the stricter u64
+// bound. dictionaries and check_filter handle the cross-field constraints.
 fn shape(root: &Value, cdl_schema: &Value, rule: &Value, value: &Value) -> Check {
     if let Some(reference) = rule["$ref"].as_str() {
         let (file, pointer) = reference.split_once('#').unwrap();
@@ -112,6 +113,9 @@ fn shape(root: &Value, cdl_schema: &Value, rule: &Value, value: &Value) -> Check
                 Some("^(0|[1-9][0-9]{0,19})$") => {
                     text.parse::<u64>().is_ok_and(|n| n.to_string() == text)
                 }
+                Some("^[1-9][0-9]{0,19}$") => text
+                    .parse::<u64>()
+                    .is_ok_and(|n| n > 0 && n.to_string() == text),
                 Some("^[0-9a-f]{64}$") => {
                     text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
                 }
@@ -165,12 +169,6 @@ fn dictionaries(header: &Value) -> Check {
         if (producer["kind"] == "cpu") != producer.get("isa").is_some() {
             return Err("ISA");
         }
-    }
-    if rows(&header["stores"])
-        .iter()
-        .any(|s| decimal(&s["byte_len"]) == 0)
-    {
-        return Err("store length");
     }
     if !rows(&header["planes"]).is_sorted_by(|a, b| plane(a) < plane(b))
         || !rows(&header["selected"]).is_sorted_by(|a, b| image(a) < image(b))
@@ -236,20 +234,19 @@ fn check_filter(header: &Value, filter: &Value) -> Check {
         return Ok(());
     };
     let store = descriptor(&header["stores"], id).ok_or("unknown store")?;
-    if !rows(&header["selected"]).iter().any(|s| {
-        s["store"] == *id
-            && filter
-                .get("generation")
-                .is_none_or(|g| *g == s["generation"])
-    }) {
-        return Err("unselected generation");
-    }
     if filter.get("producer").is_some()
         && !rows(&header["planes"])
             .iter()
             .any(|row| plane(row) == plane(filter))
     {
         return Err("unsupported plane");
+    }
+    if filter.get("generation").is_some()
+        && !rows(&header["selected"])
+            .iter()
+            .any(|row| image(row) == image(filter))
+    {
+        return Err("unselected generation");
     }
     if filter.get("start").is_some() {
         interval(store, filter)?;
@@ -302,9 +299,7 @@ fn check_row(header: &Value, filter: &Value, row: &Value) -> Check {
     {
         return Err("evidence filter");
     }
-    if let Some(hits) = row.get("hits")
-        && (decimal(hits) == 0 || row["evidence"] != "observed")
-    {
+    if row.get("hits").is_some() && row["evidence"] != "observed" {
         return Err("hits");
     }
     if let Some(span) = row.get("location") {
@@ -346,13 +341,12 @@ fn validate(pages: &[Value]) -> Check {
             dictionaries(header)?;
             check_filter(header, filter)?;
             for list in [&header["losses"], &first["losses"]] {
-                if !rows(list).is_sorted_by(|a, b| loss_key(a) < loss_key(b))
-                    || rows(list).iter().any(|loss| loss["count"] == "0")
-                {
+                if !rows(list).is_sorted_by(|a, b| loss_key(a) < loss_key(b)) {
                     return Err("loss report");
                 }
             }
         } else if doc["snapshot"] != *header
+            || doc["analysis_revision"] != first["analysis_revision"]
             || doc["filter"] != *filter
             || doc["losses"] != first["losses"]
             || page["total"] != first["page"]["total"]
@@ -373,6 +367,9 @@ fn validate(pages: &[Value]) -> Check {
             previous_row = Some(row);
             if let Some(id) = row.get("id") {
                 let id = decimal(id);
+                if filter.as_object().unwrap().is_empty() && id != regions.len() as u64 {
+                    return Err("region sequence");
+                }
                 if regions
                     .last_key_value()
                     .is_some_and(|(&last, _)| id <= last)
@@ -463,6 +460,10 @@ fn decimal_fields_and_evidence_are_strict() {
     for bad in [
         json!(1),
         json!("01"),
+        json!("+1"),
+        json!("1.0"),
+        json!("1e2"),
+        json!(" 1"),
         json!("-1"),
         json!("18446744073709551616"),
     ] {
@@ -491,6 +492,12 @@ fn pages_join_only_within_the_same_frozen_selection() {
         Err("incomplete result")
     );
     validate(&[first.clone(), last.clone()]).unwrap();
+    let mut revised = last.clone();
+    revised["analysis_revision"] = json!("1");
+    assert_eq!(
+        validate(&[first.clone(), revised]),
+        Err("changed selection")
+    );
     last["snapshot"]["symbol_revision"] = json!("13");
     assert_eq!(validate(&[first, last]), Err("changed selection"));
 }
@@ -520,4 +527,58 @@ fn ordering_is_numeric_and_word_lanes_are_bounded() {
     assert_eq!(validate(std::slice::from_ref(&doc)), Err("row order"));
     doc["ranges"][0]["location"]["logical"]["lane"] = json!(2);
     assert_eq!(validate(&[doc]), Err("lane"));
+}
+
+#[test]
+fn empty_planes_need_an_image_only_for_explicit_generations() {
+    let mut doc = cdl();
+    doc["snapshot"]["selected"] = json!([]);
+    doc["ranges"] = json!([]);
+    doc["page"]["total"] = json!("0");
+    doc["filter"] = json!({"store": 2});
+    validate(std::slice::from_ref(&doc)).unwrap();
+    doc["filter"]["producer"] = json!(7);
+    doc["snapshot"]["complete"] = json!(false);
+    doc["snapshot"]["losses"] = json!([{"reason": "unavailable", "unit": "image"}]);
+    validate(std::slice::from_ref(&doc)).unwrap();
+    doc["filter"]["generation"] = json!("8");
+    assert_eq!(
+        validate(std::slice::from_ref(&doc)),
+        Err("unselected generation")
+    );
+    doc["snapshot"]["planes"] = json!([]);
+    assert_eq!(validate(&[doc]), Err("unsupported plane"));
+}
+
+#[test]
+fn only_filtered_graphs_can_have_gaps_in_region_ids() {
+    let mut doc = graph();
+    doc["regions"].as_array_mut().unwrap().remove(0);
+    doc["xrefs"] = json!([]);
+    doc["page"]["total"] = json!("1");
+    assert_eq!(validate(std::slice::from_ref(&doc)), Err("region sequence"));
+    doc["filter"] = json!({"producer": 9});
+    validate(&[doc]).unwrap();
+}
+
+#[test]
+fn positive_quantities_and_filter_dependencies_are_required() {
+    for path in ["/snapshot/stores/0/byte_len", "/ranges/0/hits"] {
+        let mut doc = cdl();
+        *doc.pointer_mut(path).unwrap() = json!("0");
+        assert_eq!(validate(&[doc]), Err("schema"));
+    }
+    let mut doc = cdl();
+    doc["losses"] = json!([{"reason": "budget", "unit": "range", "count": "0"}]);
+    assert_eq!(validate(&[doc]), Err("schema"));
+    for filter in [
+        json!({"generation": "8"}),
+        json!({"store": 2, "start": "1"}),
+        json!({"start": "1", "end": "2"}),
+        json!({"store": 2, "start": "1", "end": "2"}),
+    ] {
+        let mut doc = cdl();
+        doc["filter"] = filter;
+        assert!(validate(&[doc]).is_err());
+    }
 }
