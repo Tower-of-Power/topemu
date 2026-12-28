@@ -51,6 +51,7 @@ mod path;
 pub mod pce_observe;
 pub mod pcfx_events;
 mod record;
+pub mod serial;
 pub mod sync;
 pub mod tdo_observe;
 pub mod telemetry;
