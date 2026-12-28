@@ -150,6 +150,7 @@ mod tests {
     fn a_handler_before_the_callee_does_not_claim_its_entry() {
         let mut profile = Profile::default();
         let addr = |pc, bank| ProfileAddress {
+            context: None,
             pc,
             bank: Some(bank),
         };

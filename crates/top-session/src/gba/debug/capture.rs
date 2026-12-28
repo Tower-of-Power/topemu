@@ -76,6 +76,7 @@ impl Capture {
             let mut bytes = [0; MAX_TRACE_BYTES];
             bytes[..usize::from(len)].copy_from_slice(&opcode.to_le_bytes()[..usize::from(len)]);
             trace.record(TraceEntry {
+                context: None,
                 seq: 0,
                 cut: at,
                 source: GBA_ARM,

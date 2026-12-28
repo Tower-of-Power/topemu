@@ -694,6 +694,10 @@ impl Probe for View {
 }
 
 impl MdProbeExt for View {
+    fn md_sound_ram(&self) -> Result<(Time, &[u8]), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     fn md_raster_line(&self) -> Option<u16> {
         self.md_raster_line
     }

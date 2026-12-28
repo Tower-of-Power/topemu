@@ -227,6 +227,7 @@ pub(super) fn record(trace: &mut TraceBuffer, issue: Issue) {
         }
     };
     trace.record(TraceEntry {
+        context: None,
         seq: 0,
         cut: event.at,
         source,

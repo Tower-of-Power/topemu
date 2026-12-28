@@ -94,7 +94,14 @@ fn function<'a>(cpu: &'a ProfileCpu, name: &str, executions: u64) -> &'a Profile
 fn pc(cpu: &ProfileCpu, pc: u32, bank: Option<u16>) -> ProfileCost {
     cpu.pcs
         .iter()
-        .find(|row| row.address == (ProfileAddress { pc, bank }))
+        .find(|row| {
+            row.address
+                == (ProfileAddress {
+                    context: None,
+                    pc,
+                    bank,
+                })
+        })
         .unwrap()
         .cost
 }
@@ -153,6 +160,7 @@ fn md_profiler_attributes_calls_returns_exceptions_symbols_and_bank_timing() {
         assert_eq!(
             row.entry,
             ProfileAddress {
+                context: None,
                 pc: 0x8300,
                 bank: Some(bank)
             }

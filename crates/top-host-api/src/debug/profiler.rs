@@ -24,8 +24,10 @@ pub const MAX_PROFILE_CALL_NODES: usize = 4096;
 /// A logical address on the CPU whose profile owns this row.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct ProfileAddress {
+    /// Local to the owning CPU's retained profile.
+    pub context: Option<super::evidence::ContextId>,
     pub pc: u32,
-    /// MD bank register sampled at this address, present for Z80 $8000–$FFFF.
+    /// Compatibility bank when representable (MD Z80 register at $8000–$FFFF).
     pub bank: Option<u16>,
 }
 
@@ -279,6 +281,10 @@ impl ProfileCallTree {
                 None => write!(frame, "${:0digits$X}", node.entry.pc),
             };
         }
+        if let Some(context) = node.entry.context {
+            // A label alone can repeat across windows and logical aliases.
+            let _ = write!(frame, "@{}:{:0digits$X}", context.index(), node.entry.pc);
+        }
         frame
     }
 
@@ -324,6 +330,8 @@ impl ProfileCallTree {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ProfileCpu {
+    /// Resolves PC, function and call tree keys, including inferred roots.
+    pub contexts: super::evidence::ContextDictionary,
     /// Totals include measured executions omitted from a full table.
     pub total: ProfileCost,
     /// First-seen admission, sorted by descending ticks, then executions and PC.
@@ -454,7 +462,11 @@ mod tests {
     fn node(parent: Option<usize>, pc: u32, symbol: Option<&str>, ticks: u64) -> ProfileCallNode {
         ProfileCallNode {
             parent,
-            entry: ProfileAddress { pc, bank: None },
+            entry: ProfileAddress {
+                context: None,
+                pc,
+                bank: None,
+            },
             symbol: symbol.map(ToString::to_string),
             entries: u64::from(parent.is_some()),
             self_cost: ProfileCost {

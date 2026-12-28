@@ -369,6 +369,7 @@ impl Profiler {
             through: self.through,
             gaps: self.gaps,
             m6507: ProfileCpu {
+                contexts: top_host_api::evidence::ContextDictionary::default(),
                 total: self.total.view(),
                 pcs,
                 functions,
@@ -385,7 +386,11 @@ mod tests {
     use super::*;
 
     fn at(pc: u32, bank: Option<u16>) -> ProfileAddress {
-        ProfileAddress { pc, bank }
+        ProfileAddress {
+            context: None,
+            pc,
+            bank,
+        }
     }
 
     fn run(events: &[(ProfileAddress, u64, Flow)]) -> Profiler {
