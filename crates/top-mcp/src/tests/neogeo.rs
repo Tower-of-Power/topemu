@@ -323,6 +323,29 @@ fn open_neo_session(server: &mut Server, system: &str, name: &str) {
 }
 
 #[test]
+fn mcp_neo_keeps_native_physical_listings_live_and_after_cdl_stop() {
+    for system in ["neogeo", "mvs", "ngcd"] {
+        let mut server = Server::new(Box::new(NeoOpener));
+        open_neo_session(&mut server, system, "test");
+        call(&mut server, "cdl.start", json!({})).unwrap();
+        call(&mut server, "run.step_frames", json!({"frames": 1})).unwrap();
+        let status = call(&mut server, "run.status", json!({})).unwrap();
+        let live = call(&mut server, "disasm.export", json!({"format": "asm"})).unwrap();
+        assert_eq!(live["dialect"], "listing");
+        let text = live["listing"].as_str().unwrap();
+        assert!(text.contains("; block ") && text.contains("physical byte offsets"));
+        assert!(
+            text.lines()
+                .any(|line| line.contains("BRA") && line.ends_with("<PC-relative unresolved>"))
+        );
+        call(&mut server, "cdl.stop", json!({})).unwrap();
+        let stopped = call(&mut server, "disasm.export", json!({"format": "asm"})).unwrap();
+        assert_eq!(live, stopped);
+        assert_eq!(call(&mut server, "run.status", json!({})).unwrap(), status);
+    }
+}
+
+#[test]
 fn mcp_neogeo_lists_and_reads_read_only_stores_at_both_boundaries() {
     let mut server = Server::new(Box::new(NeoOpener));
     open_neo_session(&mut server, "mvs-stores", "mvs");

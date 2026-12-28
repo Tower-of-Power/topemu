@@ -765,7 +765,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     ),
     tool(
         "disasm.export",
-        "Export the logged code and data. json gives regions, text a region table, asm assembler source or a readable listing.",
+        "Export logged code and data. json gives regions, text a region table. For asm, check dialect: source assembles, listing is for reading. Neo Geo listings use physical byte offsets and omit unresolved PC-relative targets.",
         &[
             CPU,
             MEMORY,
