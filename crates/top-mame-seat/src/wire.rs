@@ -586,7 +586,7 @@ mod tests {
         // [D, A]
         // [E, B]
         // [F, C]
-        let cw_turn = transform_xrgb8888(
+        let clockwise = transform_xrgb8888(
             src.clone(),
             3,
             2,
@@ -598,7 +598,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            cw_turn,
+            clockwise,
             [4, 1, 5, 2, 6, 3]
                 .into_iter()
                 .flat_map(px)
@@ -608,7 +608,7 @@ mod tests {
         // 180 deg (3x2):
         // [F, E, D]
         // [C, B, A]
-        let half_turn = transform_xrgb8888(
+        let flipped = transform_xrgb8888(
             src.clone(),
             3,
             2,
@@ -620,7 +620,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            half_turn,
+            flipped,
             [6, 5, 4, 3, 2, 1]
                 .into_iter()
                 .flat_map(px)
@@ -631,7 +631,7 @@ mod tests {
         // [C, F]
         // [B, E]
         // [A, D]
-        let ccw_turn = transform_xrgb8888(
+        let counter = transform_xrgb8888(
             src.clone(),
             3,
             2,
@@ -643,7 +643,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            ccw_turn,
+            counter,
             [3, 6, 2, 5, 1, 4]
                 .into_iter()
                 .flat_map(px)
@@ -675,7 +675,7 @@ mod tests {
 
         // 90 CW followed by 270 CW returns to the original 3x2 raster.
         let round_trip = transform_xrgb8888(
-            cw_turn,
+            clockwise,
             2,
             3,
             Orientation {
