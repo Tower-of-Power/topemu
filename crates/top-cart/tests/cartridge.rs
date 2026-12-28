@@ -1759,6 +1759,58 @@ fn apply_beat(machine: &mut Synced<Cartridge>, req: &CycleReq, time: Time) -> Dr
     read
 }
 
+// Gate array §8, single-source for the ID mirror and compatibility
+// choices for initial protection and the undriven lane (U-0223).
+#[test]
+fn mega_cd_backup_sizes_lanes_mirrors_and_persistence() {
+    use top_cart::CdBackupSize;
+    for invalid in [0, 4, 12, 513, 1024] {
+        assert!(CdBackupSize::from_kib(invalid).is_none());
+    }
+    for (id, kib) in (0u16..).zip([8, 16, 32, 64, 128, 256, 512]) {
+        let size = CdBackupSize::from_kib(kib).unwrap();
+        let pcb = board(Mapper::CdBackup(size));
+        let mut unit = cart(&[], pcb);
+        let len = usize::from(kib) * 1024;
+        assert_eq!(unit.export_save(), vec![0; len]);
+        assert!(!unit.acknowledges(0xc0_0022));
+        for addr in [0x40_0000, 0x5f_fffe] {
+            assert_eq!(
+                read(&unit, addr, Size::Word),
+                Driven {
+                    data: id,
+                    mask: 0xff
+                }
+            );
+            assert_eq!(read(&unit, addr, Size::Byte).mask, 0);
+            assert_eq!(value(&unit, addr + 1), id);
+        }
+        byte(&mut unit, 0x70_0000, 1);
+        byte(&mut unit, 0x60_0001, 0x55);
+        assert_eq!(value(&unit, 0x60_0001), 0);
+        word(&mut unit, 0x70_0000, 0xff03);
+        assert_eq!(value(&unit, 0x7f_ffff), 1);
+        word(&mut unit, 0x60_0000, 0x1234);
+        byte(&mut unit, 0x60_0000, 0x88);
+        byte(&mut unit, 0x6f_ffff, 0x56);
+        let span = u32::from(kib) * 2048;
+        assert_eq!(value(&unit, 0x70_0001 - span), 0x34);
+        assert_eq!(value(&unit, 0x60_0000 + span - 1), 0x56);
+        assert_eq!(read(&unit, 0x60_0000, Size::Word).mask, 0xff);
+        byte(&mut unit, 0x7f_ffff, 2);
+        byte(&mut unit, 0x60_0001, 0x77);
+        assert_eq!(value(&unit, 0x70_0001), 0);
+        unit.reset();
+        let mut fresh = cart(&[], pcb);
+        fresh.import_save(unit.export_save()).unwrap();
+        assert_eq!(fresh.import_save(&[0]), Err(CartError::SaveLength));
+        let mut expected = vec![0; len];
+        expected[0] = 0x34;
+        expected[len - 1] = 0x56;
+        assert_eq!(fresh.export_save(), expected);
+    }
+}
+
 #[test]
 fn pro_cd_ram_ids_mirrors_protect_and_acknowledge() {
     for (mapper, id, len) in [

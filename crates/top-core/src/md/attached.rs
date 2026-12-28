@@ -114,6 +114,18 @@ pub(super) trait SlotHooks {
     }
     /// The route of a cycle the expansion edge did not select.
     fn refine(&self, chips: &Chips, mut route: Route, req: &CycleReq, select: MdSelect) -> Route {
+        // Disc boot releases /CART even when the non-bootable backup
+        // board is fitted. The ordinary cartridge path owns its beats.
+        if select == MdSelect::Vacant
+            && chips
+                .slot
+                .cart
+                .native()
+                .is_some_and(|cart| matches!(cart.board().mapper, top_cart::Mapper::CdBackup(_)))
+        {
+            route.target = Target::Cartridge;
+            return route;
+        }
         if select == MdSelect::Host {
             return chips.route(route, req);
         }

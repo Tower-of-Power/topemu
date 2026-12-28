@@ -289,14 +289,27 @@ impl NoDiscMedia {
     /// # Errors
     /// Reports core construction errors.
     pub fn session(&self, bram: Option<&[u8]>) -> io::Result<NativeSession<top_core::MdCd>> {
+        self.session_with_slot(bram, None)
+    }
+
+    /// Launch disc boot with independent internal and cartridge batteries.
+    ///
+    /// # Errors
+    /// Refuses either malformed image before publishing the replacement.
+    pub fn session_with_slot(
+        &self,
+        bram: Option<&[u8]>,
+        cart: Option<(top_core::cartridge::CdBackupSize, Option<&[u8]>)>,
+    ) -> io::Result<NativeSession<top_core::MdCd>> {
         let mut session = self
             .settings
-            .load_disc_set(
+            .load_disc_set_with_slot(
                 self.bios.clone(),
                 self.strict,
                 NonZeroU64::MIN,
                 self.discs.clone(),
                 self.inserted,
+                cart,
             )
             .map_err(|e| {
                 io::Error::other(format!(
@@ -310,6 +323,49 @@ impl NoDiscMedia {
         }
         Ok(session)
     }
+}
+
+/// One removable Mega CD battery per capacity, shared across BIOS regions.
+///
+/// # Errors
+/// Refuses unsupported capacities, a collision with internal BRAM and
+/// truncated or oversized files before the save worker reads them.
+pub fn backup_cart(
+    saves: &Path,
+    bram: &Path,
+    kib: u16,
+) -> io::Result<(top_core::cartridge::CdBackupSize, PathBuf)> {
+    let size = top_core::cartridge::CdBackupSize::from_kib(kib).ok_or_else(|| {
+        io::Error::other(
+            "Mega CD backup cartridge size must be 8, 16, 32, 64, 128, 256 or 512 KiB.",
+        )
+    })?;
+    let name = format!("mega-cd-cart-{kib}k.ram");
+    let path = saves.join(&name);
+    if bram
+        .file_name()
+        .and_then(|file| file.to_str())
+        .is_some_and(|file| file.eq_ignore_ascii_case(&name))
+        && (bram.parent() == Some(saves)
+            || bram.parent().and_then(|dir| dir.canonicalize().ok()) == saves.canonicalize().ok())
+    {
+        return Err(io::Error::other(
+            "The backup cartridge and internal RAM need separate files.",
+        ));
+    }
+    match fs::metadata(&path) {
+        Ok(meta) if meta.len() != size.bytes() as u64 => {
+            return Err(io::Error::other(format!(
+                "{} has {} bytes, expected {} for the backup cartridge.",
+                path.display(),
+                meta.len(),
+                size.bytes()
+            )));
+        }
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    Ok((size, path))
 }
 
 /// Discover a disc set and resolve the initial slot. A direct BIN selects
@@ -847,6 +903,46 @@ mod no_disc_status_tests {
     use super::*;
 
     #[test]
+    fn backup_cart_preflight_and_regional_sessions_keep_raw_images_separate() {
+        let dir = tempfile::tempdir().unwrap();
+        let saves = dir.path();
+        let path = saves.join("mega-cd-cart-8k.ram");
+        let bram = saves.join("mega-cd-usa.brm");
+        assert!(backup_cart(saves, &bram, 24).is_err());
+        assert!(backup_cart(saves, &path, 8).is_err());
+        let (size, selected) = backup_cart(saves, &bram, 8).unwrap();
+        assert_eq!(selected, path);
+        assert!(!path.exists());
+        fs::write(&path, [0; 7]).unwrap();
+        assert!(backup_cart(saves, &bram, 8).is_err());
+        let battery = vec![0x34; 8192];
+        fs::write(&path, &battery).unwrap();
+        let firmware = saves.join("authored.bin");
+        fs::write(&firmware, vec![0; top_core::CD_BIOS_LEN]).unwrap();
+        use top_core::CdRegion::{Europe, Japan, Usa};
+        for (region, marker) in [(Japan, 1), (Usa, 2), (Europe, 3)] {
+            let mut settings = MdSettings::default();
+            settings.set_cd_region(region);
+            let media = NoDiscMedia::prepare(&settings, &firmware, false).unwrap();
+            assert_eq!(media.region(), region);
+            let internal = vec![marker; 8192];
+            let (_, file) = backup_cart(saves, &saves.join(region.bram_filename()), 8).unwrap();
+            let raw = fs::read(file).unwrap();
+            let mut session = media
+                .session_with_slot(Some(&internal), Some((size, Some(&raw))))
+                .unwrap();
+            assert_eq!(session.persisted_save(), battery);
+            assert_eq!(session.export_cd_bram(), internal);
+            assert!(session.save_write().is_none());
+            assert!(
+                media
+                    .session_with_slot(None, Some((size, Some(&raw[1..]))))
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
     fn status_uses_reviewed_short_and_detailed_wording() {
         let bios = top_core::CdBios::new(
             vec![0; top_core::CD_BIOS_LEN].into_boxed_slice(),
@@ -874,6 +970,18 @@ mod no_disc_status_tests {
                 .status()
                 .ends_with("Model 2 BIOS on Model 1 hardware · Verified · Strict profile")
         );
+        for (model, label) in [
+            (firmware::CdClass::Cdx, "CDX / Multi-Mega"),
+            (firmware::CdClass::WonderMega, "WonderMega"),
+            (firmware::CdClass::WonderMega2, "WonderMega M2 / X'Eye"),
+        ] {
+            media.model = Some(model);
+            assert!(
+                media
+                    .status()
+                    .contains(&format!("{label} BIOS on Model 1 hardware"))
+            );
+        }
         media.name = "Unrecognized BIOS 67dfd19f".into();
         media.model = None;
         assert!(!media.status().contains("Unknown model"));
