@@ -70,3 +70,7 @@ pull requests before choosing the next number (rule 1).
 The architecture guardian accepted
 [ADR-0089 — Machine status for the interface: screen orientation and panel icons](0089-machine-status-orientation-and-icons.md)
 on 2026-12-28 under the owner's delegation.
+
+The architecture guardian accepted
+[ADR-0093 — Serial links and network peers](0093-serial-links-and-network-peers.md)
+on 2026-12-28 under the owner's delegation.
