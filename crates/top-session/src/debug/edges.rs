@@ -219,7 +219,7 @@ impl<'a> EdgeRecorder<'a> {
         }
         let since = *self.sources[index].since.get_or_insert(event.key);
         let next = if matches!(producers[index].kind, ProducerKind::Cpu { .. }) {
-            self.transition(event, phase, since, clock)
+            self.transition(event, &phase, since, clock)
         } else {
             None
         };
@@ -238,7 +238,7 @@ impl<'a> EdgeRecorder<'a> {
     fn transition(
         &mut self,
         event: FlowEvent,
-        phase: Phase,
+        phase: &Phase,
         since: EvidenceKey,
         clock: &impl Timebase,
     ) -> Option<Phase> {
@@ -255,7 +255,7 @@ impl<'a> EdgeRecorder<'a> {
             }),
             (Flow::Exception, Phase::Running { origin } | Phase::InSlot { slot: origin, .. }) => {
                 Some(Phase::Handler {
-                    origin,
+                    origin: *origin,
                     kind: EdgeKind::Exception,
                 })
             }
@@ -279,7 +279,7 @@ impl<'a> EdgeRecorder<'a> {
                     }
                 }
                 Some(Phase::Retired {
-                    origin,
+                    origin: *origin,
                     transfer,
                     slot: None,
                 })
@@ -292,8 +292,8 @@ impl<'a> EdgeRecorder<'a> {
                     slot: None,
                 },
             ) if transfer.delayed && valid(slot) => Some(Phase::InSlot {
-                origin,
-                transfer,
+                origin: *origin,
+                transfer: *transfer,
                 slot,
             }),
             (
@@ -304,16 +304,16 @@ impl<'a> EdgeRecorder<'a> {
                     slot,
                 },
             ) => Some(Phase::Retired {
-                origin,
-                transfer,
-                slot: Some(slot),
+                origin: *origin,
+                transfer: *transfer,
+                slot: Some(*slot),
             }),
             _ => None,
         }
     }
 
-    fn complete(&mut self, phase: Phase, destination: QualifiedLocation, at: Time) {
-        let (origin, kind, read, delay_slot) = match phase {
+    fn complete(&mut self, phase: &Phase, destination: QualifiedLocation, at: Time) {
+        let (origin, kind, read, delay_slot) = match *phase {
             Phase::Retired {
                 origin,
                 transfer,
