@@ -1,9 +1,10 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0087 — Bus accesses that end in a processor exception
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-28
-- Deciders: Owner or Architecture Guardian under the owner's delegation
+- Deciders: Architecture Guardian under the owner's delegation, after
+  independent cross-family review
 - Inputs: [#3071](https://github.com/Tower-of-Power/topemu/issues/3071),
   [#3062](https://github.com/Tower-of-Power/topemu/issues/3062),
   [ADR-0002 §4](0002-timebase-and-scheduling.md),
