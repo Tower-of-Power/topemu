@@ -2,7 +2,8 @@
 //! Terminal processor memory accesses (ADR-0087).
 //!
 //! 1. Check the logical attempt before issue. The CPU chooses check order,
-//!    charges a local failure and owns exception entry and restart.
+//!    charges a local failure and owns exception entry and restart. It
+//!    decides whether later units issue and which registers still commit.
 //! 2. At the effect edge gate the target with [`Response::apply`]. A refused
 //!    unit changes no target bytes. Earlier accepted units stay committed.
 //! 3. Classify only a completed [`Cycle`]. Posting and waiting are still the
@@ -330,7 +331,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_write_keeps_the_prefix_and_stops_before_the_next_unit() {
+    fn a_caller_can_stop_after_a_refused_write_and_keep_the_prefix() {
         let mut target = [0; 3];
         let mut event = None;
         let result = [Response::Accept, Response::Refuse(0), Response::Accept]
@@ -366,5 +367,31 @@ mod tests {
         assert_eq!(observed.fault.attempt.address, 0x1004);
         assert_eq!(observed.part.byte, 4);
         assert_eq!(observed.part.event.at, Time::md(19));
+    }
+
+    #[test]
+    fn a_caller_can_finish_block_reads_after_a_fault_but_suppress_register_loads() {
+        let mut ports = [Some(1), Some(2), Some(3)];
+        let mut registers = [10, 20, 30];
+        let mut abort = None;
+        let beats = [
+            (0x1000, Response::Accept),
+            (0x1004, Response::Refuse(0)),
+            (0x1008, Response::Accept),
+        ];
+        for ((address, response), (port, register)) in
+            beats.into_iter().zip(ports.iter_mut().zip(&mut registers))
+        {
+            let unit = attempt(address, Intent::Read, 4, Alignment::Four);
+            let cycle = completed(response.apply(|| port.take().unwrap()));
+            match unit.retire(cycle, |_| Refusal::BusError) {
+                Err(fault) => abort = Some(fault),
+                Ok(done) if abort.is_none() => *register = done.data,
+                Ok(_) => {}
+            }
+        }
+        assert_eq!(abort.unwrap().attempt.address, 0x1004);
+        assert_eq!(ports, [None, Some(2), None]);
+        assert_eq!(registers, [1, 20, 30]);
     }
 }

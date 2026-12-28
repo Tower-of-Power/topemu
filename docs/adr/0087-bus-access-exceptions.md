@@ -54,6 +54,9 @@ claims. Paths and lines refer to `ec563a414`.
    supplied nominal CPU clocks once through the master's internal timing
    path, skipping a zero charge. Account for actual page-table walks and
    exception entry separately. Never manufacture a bus cycle for the fault.
+   The translating port retains any finer syndrome (such as the offending
+   domain and page-table level) alongside the attempt until the CPU takes
+   or discards it. `CheckFault` alone cannot reconstruct those details.
 
 3. **Decide acceptance before touching the target.** At the scheduled
    effect, the board selects a `Response` from decode, permissions and
@@ -79,10 +82,20 @@ claims. Paths and lines refer to `ec563a414`.
 
 4. **Restart belongs to the processor.** A refused unit commits no bytes.
    Prior accepted units remain committed, including destructive reads.
-   Stop before later units. For an indivisible store, validate all lanes
-   before committing any. For independent lanes split at changes of outcome.
+   For an indivisible store, validate all lanes before committing any.
+   For independent lanes split at changes of outcome.
    Never undo a device by writing old bytes back. Finish or release any
    read-modify-write ownership according to the board's fault protocol.
+
+   The CPU decides whether to stop at the fault or issue later units,
+   which registers can still change and when to enter the exception.
+   Each later beat has its own outcome and timing. For example, ARM60
+   `LDM` and `STM` complete the remaining beats after a data abort.
+   `LDM` suppresses destination loads from the fault onward and restores
+   the modified base when writeback applies before taking the abort
+   (official, ARM60 §§3.4.3 and 4.8.7, cited in
+   `crates/top-arm/src/armv3/mod.rs:375–381,434–442`, implemented in
+   `crates/top-arm/src/armv3/execute.rs:480–505`).
 
    At the architectural commit boundary retain the faulting PC and pipeline
    or delay-slot context, logical access, syndrome, pending destination and
@@ -149,7 +162,8 @@ are independent of observation.
 
 - In `crates/top-bus/src/fault.rs`, cover every check and refusal, logical
   address, intent, independent widths and alignments, opaque detail, timing,
-  open bus, side-effect suppression and a fault after a committed prefix.
+  open bus, side-effect suppression and both stopping and continuing after
+  a fault with a committed prefix.
 - Each adopting port must test restart through a handler, cuts across waits
   and fault entry, and identical state and output with observation erased.
   Check a pre-issue watch, a late refusal, same-edge ties, split coverage,
