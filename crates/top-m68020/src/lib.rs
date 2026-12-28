@@ -92,6 +92,7 @@
 //! - `U-4972`: operand-dependent long multiply and divide timing.
 //! - `U-4973`: bit and bit-field instruction timing.
 //! - `U-4974`: decimal instruction timing and undefined BCD flags.
+//! - `U-4975`: program-control instruction timing and `LINK A7` pushed value.
 //!
 //! # References
 //!

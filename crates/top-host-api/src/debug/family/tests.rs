@@ -113,6 +113,8 @@ fn a_probe_without_the_extension_is_unsupported() {
     assert!(probe.jag_ext_mut().is_none());
     assert!(probe.marty_ext().is_none());
     assert!(probe.marty_ext_mut().is_none());
+    assert!(probe.saturn_ext().is_none());
+    assert!(probe.saturn_ext_mut().is_none());
     assert!(probe.wswan_ext().is_none());
     assert!(probe.wswan_ext_mut().is_none());
     assert!(probe.test_double_ext().is_none());
@@ -138,6 +140,7 @@ fn an_implemented_extension_is_reached_through_dyn_probe() {
     assert_eq!(extension.profiler_enabled(), None);
     assert!(probe.gamecom_ext().is_none());
     assert!(probe.jag_ext().is_none());
+    assert!(probe.saturn_ext().is_none());
 }
 
 #[test]

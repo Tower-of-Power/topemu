@@ -470,7 +470,7 @@ fn the_machine_stops_at_the_horizon() {
 }
 
 #[test]
-fn a_console_that_is_not_known_is_not_built() {
+fn all_models_build_with_stock_and_expanded_ram_and_refuse_invalid_sizes() {
     let new = |model, module_mib, rom: Box<[u8]>| {
         Machine::new(Launch {
             module_mib,
@@ -478,20 +478,26 @@ fn a_console_that_is_not_known_is_not_built() {
         })
     };
     let rom = || Program::new().image();
-    for model in [Model::AtWorld, Model::Kmp2000] {
-        let expected = BuildError::Memory {
-            model,
-            module_mib: 0,
-        };
-        assert_eq!(new(model, 0, rom()).err(), Some(expected));
+    for (model, stock_ram_mib) in [(Model::Atmark, 5), (Model::AtWorld, 5), (Model::Kmp2000, 7)] {
+        let stock = Machine::new(Launch::new(model, rom(), CivilTime::Y2000)).unwrap();
+        assert_eq!(stock.model(), model);
+        assert_eq!(
+            stock.board().memory().ram().bytes().len(),
+            stock_ram_mib << 20
+        );
+        for (module, ram_mib) in [(0, 5), (2, 7), (4, 9), (8, 13), (16, 21)] {
+            let machine = new(model, module, rom()).unwrap();
+            assert_eq!(machine.model(), model);
+            assert_eq!(machine.board().memory().ram().bytes().len(), ram_mib << 20);
+        }
+        for bad in [1, 3, 32] {
+            let expected = BuildError::Memory {
+                model,
+                module_mib: bad,
+            };
+            assert_eq!(new(model, bad, rom()).err(), Some(expected));
+        }
     }
-    for (module, ram_mib) in [(0, 5), (2, 7), (4, 9), (8, 13), (16, 21)] {
-        let machine = new(Model::Atmark, module, rom()).unwrap();
-        let bytes = machine.board().memory().ram().bytes().len();
-        assert_eq!(bytes, ram_mib << 20);
-    }
-    let odd = new(Model::Atmark, 3, rom()).err();
-    assert!(matches!(odd, Some(BuildError::Memory { .. })));
     let short = new(Model::Atmark, 0, vec![0; 4].into()).err();
     assert_eq!(short, Some(BuildError::RomSize));
 }

@@ -53,7 +53,7 @@ impl CoreSession for SaturnSession {
 
     fn caps(&self) -> &SessionCaps {
         &SessionCaps {
-            probe: false,
+            probe: true,
             layers: false,
             timestamped_input: false,
             managed_states: false,
@@ -167,7 +167,7 @@ impl CoreSession for SaturnSession {
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        None
+        Some(self)
     }
 
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {

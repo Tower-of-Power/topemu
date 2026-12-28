@@ -215,12 +215,12 @@ session.close      {"session":"ref"}
 | Native ports | `native.inspect` |
 | Breakpoints | `breakpoint.create`, `breakpoint.list`, `breakpoint.delete` |
 | Watchpoints | `watchpoint.create`, `watchpoint.list`, `watchpoint.delete`, and `watch.create`, `watch.list`, `watch.clear`, `watch.delete` |
-| Instruction trace | `trace.enable`, `trace.get`, `trace.clear`, `trace.disable` |
+| Instruction trace | `trace.enable`, `trace.get` (ordered `pc`, `masterClock`/`cycle`, and structured `registers` when enabled), `trace.clear`, `trace.disable` |
 | Time window | `trace.start`, `trace.stop`, `trace.list` |
 | Code and data log | `cdl.start`, `cdl.stop`, `cdl.clear`, `cdl.status`, `cdl.get`, `cdl.export` |
 | Disassembly | `disasm.configure`, `disasm.start`, `disasm.stop`, `disasm.analyze`, `disasm.status`, `disasm.export` |
 | Input and media | `input.set`, `input.tap`, `input.key`, `input.console`, `input.get`, `media.tray`, `media.insert` |
-| Picture | `video.screenshot` (PNG, with optional `crop`, `scale`, `grid`), `video.analyze`, `video.export_frame` (PPM) |
+| Picture | `video.screenshot` (PNG, with optional `crop`, `scale`, `grid`), `video.analyze`, `video.export_frame` (PPM), `video.lspc` (passive Neo Geo LSPC counters) |
 | Audio | `audio.status`, `audio.capture`, `audio.clear`, `audio.analyze`, `audio.export_wav` |
 | Side-by-side compare | `compare.step`, `compare.frames`, `compare.audio`, `compare.filmstrip`, `compare.find_frame`, `compare.pixel`, `compare.palette` |
 | States | `state.save`, `state.list`, `state.load` |

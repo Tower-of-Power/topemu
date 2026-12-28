@@ -2,11 +2,14 @@
 //! What is in the slot: ROM, mapper registers, save RAM or serial EEPROM.
 //!
 //! The mapper chips and the footer are specified in `top_wswan::cart`, the
-//! EEPROM interface in `top_wswan::eeprom`, the clock in `top_wswan::rtc` and
-//! the flash in `top_wswan::flash`. A Bandai 2001 answers ports `0xC0-0xC3`,
-//! `0xC4-0xC8` with an EEPROM, and `0xCF`. The clock port, the ROM in the
-//! save window, the wide bank registers and the output pins are on the 2003
-//! only. The KARNAK ports are not connected yet (plan ticket CART6).
+//! EEPROM interface in `top_wswan::eeprom`, the clock in `top_wswan::rtc`,
+//! the flash in `top_wswan::flash` and KARNAK in `top_wswan::karnak`. A Bandai
+//! 2001 answers ports `0xC0-0xC3`, `0xC4-0xC8` with an EEPROM, and `0xCF`.
+//! Bandai 2003 adds the clock port (`0xCA-0xCB`), the ROM in the save window
+//! (`0xCE`), the wide bank registers (`0xD0-0xD5`) and the output pins
+//! (`0xCC-0xCD`). KARNAK keeps the 2003 banking, output pin and flash-enable
+//! ports, omits the clock port, and adds its timer and ADPCM ports
+//! (`0xD6`, `0xD8`, `0xD9`).
 
 use alloc::boxed::Box;
 
@@ -15,8 +18,10 @@ use top_wswan::{
     cart::{Banks, Footer, Mapper, SaveType},
     eeprom::{self, Part},
     flash::{self, Flash},
+    karnak::Karnak,
     map::port,
     rtc::{Interface, new_clock},
+    timing,
 };
 
 /// Smallest image that can start: one 64 KiB bank.
@@ -135,6 +140,9 @@ pub struct Cartridge {
     pub(crate) flash: Option<(Flash, MemBlock)>,
     /// Processor clocks from power-on to the start of the current step.
     pub(crate) now: u64,
+    /// Clocks already consumed by KARNAK inside the current processor step via
+    /// mid-step port catch-up; always zero at every step boundary.
+    pub(crate) karnak_ahead: u32,
 }
 
 /// Registers of the mapper chip.
@@ -150,6 +158,9 @@ pub(crate) struct MapperState {
     /// Port `0xCE` bit 0: the save window shows the ROM.
     #[id(4)]
     rom_in_save_window: bool,
+    /// Ports `0xD6`, `0xD8` and `0xD9`: KARNAK timer and ADPCM decoder.
+    #[id(5)]
+    pub(crate) karnak: Karnak,
 }
 
 impl Default for MapperState {
@@ -159,16 +170,17 @@ impl Default for MapperState {
 }
 
 impl MapperState {
-    /// Banks at their start values, every pin an input.
+    /// Banks at their start values, every pin an input, KARNAK at power-on.
     pub(crate) const POWER_ON: Self = Self {
         banks: Banks::POWER_ON,
         pin_direction: 0,
         pin_level: 0,
         rom_in_save_window: false,
+        karnak: Karnak::POWER_ON,
     };
 
     pub(crate) const fn valid(&self) -> bool {
-        (self.pin_direction | self.pin_level) < 0x10
+        (self.pin_direction | self.pin_level) < 0x10 && self.karnak.valid()
     }
 }
 
@@ -187,6 +199,38 @@ impl Cartridge {
             return Err(ImageTooSmall);
         }
         let mapper = footer.mapper().unwrap_or(Mapper::Bandai2001);
+        Ok(Self::new(rom, mapper, footer.save_type()))
+    }
+
+    /// The board of a Pocket Challenge V2 image, whose footer shares mapper
+    /// code `0` with Bandai 2001. Uses the footer's save type and selects
+    /// [`Mapper::Karnak`] for mapper code `0` (or unlisted codes).
+    ///
+    /// # Errors
+    ///
+    /// The image is too small to hold the reset vector's bank.
+    pub fn from_pcv2_rom(rom: Box<[u8]>) -> Result<Self, ImageTooSmall> {
+        let footer = Footer::from_rom(&rom).ok_or(ImageTooSmall)?;
+        if rom.len() < SMALLEST_ROM {
+            return Err(ImageTooSmall);
+        }
+        let mapper = footer
+            .mapper_for_pocket_challenge_v2()
+            .unwrap_or(Mapper::Karnak);
+        Ok(Self::new(rom, mapper, footer.save_type()))
+    }
+
+    /// As [`Self::from_rom`], overriding the mapper chip explicitly (for
+    /// example to fit [`Mapper::Karnak`] when identified externally).
+    ///
+    /// # Errors
+    ///
+    /// The image is too small to hold the reset vector's bank.
+    pub fn from_rom_with_mapper(rom: Box<[u8]>, mapper: Mapper) -> Result<Self, ImageTooSmall> {
+        let footer = Footer::from_rom(&rom).ok_or(ImageTooSmall)?;
+        if rom.len() < SMALLEST_ROM {
+            return Err(ImageTooSmall);
+        }
         Ok(Self::new(rom, mapper, footer.save_type()))
     }
 
@@ -214,6 +258,7 @@ impl Cartridge {
             rtc: Interface::new((mapper == Mapper::Bandai2003).then(new_clock)),
             flash: None,
             now: 0,
+            karnak_ahead: 0,
         }
     }
 
@@ -264,19 +309,54 @@ impl Cartridge {
 
     /// Lets `clocks` processor clocks pass.
     pub fn advance(&mut self, clocks: u32) {
+        let _ = self.advance_with_pulse(clocks);
+    }
+
+    /// Advances the KARNAK timer to `self.now + clock` within the current step
+    /// before a timed port access, returning `true` if a timer expiration
+    /// occurred in that sub-interval.
+    pub(crate) fn catch_up_karnak(&mut self, clock: u32) -> bool {
+        if !self.is_karnak() || clock <= self.karnak_ahead {
+            return false;
+        }
+        let divider = u64::from(timing::CARTRIDGE_CLOCK_DIVIDER);
+        let from = self.now + u64::from(self.karnak_ahead);
+        let to = self.now + u64::from(clock);
+        self.karnak_ahead = clock;
+        let cart_ticks = to / divider - from / divider;
+        self.registers.karnak.advance_cart_clocks(cart_ticks)
+    }
+
+    /// Lets `clocks` processor clocks pass and reports whether a KARNAK timer
+    /// expiration pulse occurred during the remaining interval of the step.
+    pub(crate) fn advance_with_pulse(&mut self, clocks: u32) -> bool {
+        let from = self.now + u64::from(self.karnak_ahead);
         self.now += u64::from(clocks);
+        self.karnak_ahead = self.karnak_ahead.saturating_sub(clocks);
+        let mut pulsed = false;
         if self.is_2003() {
             self.rtc.run(self.now);
+        } else if self.is_karnak() && self.now > from {
+            let divider = u64::from(timing::CARTRIDGE_CLOCK_DIVIDER);
+            let cart_ticks = self.now / divider - from / divider;
+            pulsed = self.registers.karnak.advance_cart_clocks(cart_ticks);
         }
         if let Some((flash, content)) = &mut self.flash {
             flash.run(self.now, content);
         }
+        pulsed
     }
 
     /// Level of the cartridge interrupt after the last [`Self::advance`].
     #[must_use]
     pub fn interrupt(&self) -> bool {
-        self.is_2003() && self.rtc.interrupt(self.now)
+        if self.is_2003() {
+            self.rtc.interrupt(self.now)
+        } else if self.is_karnak() {
+            self.registers.karnak.interrupt()
+        } else {
+            false
+        }
     }
 
     fn rom_byte(&mut self, offset: usize, clock: u32) -> u8 {
@@ -373,6 +453,24 @@ impl Cartridge {
         matches!(self.mapper, Mapper::Bandai2003)
     }
 
+    const fn is_karnak(&self) -> bool {
+        matches!(self.mapper, Mapper::Karnak)
+    }
+
+    const fn has_extended_banking(&self) -> bool {
+        matches!(self.mapper, Mapper::Bandai2003 | Mapper::Karnak)
+    }
+
+    /// KARNAK timer and ADPCM state, if a KARNAK mapper is fitted.
+    #[must_use]
+    pub const fn karnak(&self) -> Option<Karnak> {
+        if self.is_karnak() {
+            Some(self.registers.karnak)
+        } else {
+            None
+        }
+    }
+
     /// Bank registers without side effects.
     #[must_use]
     pub const fn banks(&self) -> Banks {
@@ -450,18 +548,24 @@ impl Cartridge {
                 let (_, eeprom) = self.eeprom.as_ref()?;
                 eeprom.read(index - port::CART_EEPROM_DATA)
             }
-            _ if !self.is_2003() => return None,
-            port::CART_RTC_COMMAND => self.rtc.peek_status(),
-            port::CART_RTC_DATA => self.rtc.peek_data(),
-            port::CART_FLASH_ENABLE => u8::from(registers.rom_in_save_window),
-            port::CART_GPO_DIRECTION => registers.pin_direction,
-            port::CART_GPO_DATA => registers.pin_level & registers.pin_direction,
-            0xD0 => banks.ram as u8,
-            0xD1 => (banks.ram >> 8) as u8,
-            0xD2 => banks.rom0 as u8,
-            0xD3 => (banks.rom0 >> 8) as u8,
-            0xD4 => banks.rom1 as u8,
-            0xD5 => (banks.rom1 >> 8) as u8,
+            port::CART_RTC_COMMAND if self.is_2003() => self.rtc.peek_status(),
+            port::CART_RTC_DATA if self.is_2003() => self.rtc.peek_data(),
+            port::CART_FLASH_ENABLE if self.has_extended_banking() => {
+                u8::from(registers.rom_in_save_window)
+            }
+            port::CART_GPO_DIRECTION if self.has_extended_banking() => registers.pin_direction,
+            port::CART_GPO_DATA if self.has_extended_banking() => {
+                registers.pin_level & registers.pin_direction
+            }
+            0xD0 if self.has_extended_banking() => banks.ram as u8,
+            0xD1 if self.has_extended_banking() => (banks.ram >> 8) as u8,
+            0xD2 if self.has_extended_banking() => banks.rom0 as u8,
+            0xD3 if self.has_extended_banking() => (banks.rom0 >> 8) as u8,
+            0xD4 if self.has_extended_banking() => banks.rom1 as u8,
+            0xD5 if self.has_extended_banking() => (banks.rom1 >> 8) as u8,
+            port::CART_KARNAK_TIMER if self.is_karnak() => registers.karnak.control(),
+            port::CART_KARNAK_SAMPLE_IN if self.is_karnak() => registers.karnak.input_latch(),
+            port::CART_KARNAK_SAMPLE_OUT if self.is_karnak() => registers.karnak.sample_output(),
             _ => return None,
         })
     }
@@ -479,19 +583,29 @@ impl Cartridge {
                 let (_, eeprom) = self.eeprom.as_ref()?;
                 eeprom.read(index - port::CART_EEPROM_DATA)
             }
-            _ if !self.is_2003() => return None,
-            port::CART_RTC_COMMAND => self.rtc.read_status(self.now + u64::from(clock)),
-            port::CART_RTC_DATA => self.rtc.read_data(self.now + u64::from(clock)),
-            port::CART_FLASH_ENABLE => u8::from(registers.rom_in_save_window),
-            port::CART_GPO_DIRECTION => registers.pin_direction,
+            port::CART_RTC_COMMAND if self.is_2003() => {
+                self.rtc.read_status(self.now + u64::from(clock))
+            }
+            port::CART_RTC_DATA if self.is_2003() => {
+                self.rtc.read_data(self.now + u64::from(clock))
+            }
+            port::CART_FLASH_ENABLE if self.has_extended_banking() => {
+                u8::from(registers.rom_in_save_window)
+            }
+            port::CART_GPO_DIRECTION if self.has_extended_banking() => registers.pin_direction,
             // The chip pulls a pin set as input down (U-4380).
-            port::CART_GPO_DATA => registers.pin_level & registers.pin_direction,
-            0xD0 => banks.ram as u8,
-            0xD1 => (banks.ram >> 8) as u8,
-            0xD2 => banks.rom0 as u8,
-            0xD3 => (banks.rom0 >> 8) as u8,
-            0xD4 => banks.rom1 as u8,
-            0xD5 => (banks.rom1 >> 8) as u8,
+            port::CART_GPO_DATA if self.has_extended_banking() => {
+                registers.pin_level & registers.pin_direction
+            }
+            0xD0 if self.has_extended_banking() => banks.ram as u8,
+            0xD1 if self.has_extended_banking() => (banks.ram >> 8) as u8,
+            0xD2 if self.has_extended_banking() => banks.rom0 as u8,
+            0xD3 if self.has_extended_banking() => (banks.rom0 >> 8) as u8,
+            0xD4 if self.has_extended_banking() => banks.rom1 as u8,
+            0xD5 if self.has_extended_banking() => (banks.rom1 >> 8) as u8,
+            port::CART_KARNAK_TIMER if self.is_karnak() => registers.karnak.control(),
+            port::CART_KARNAK_SAMPLE_IN if self.is_karnak() => registers.karnak.input_latch(),
+            port::CART_KARNAK_SAMPLE_OUT if self.is_karnak() => registers.karnak.sample_output(),
             _ => return None,
         })
     }
@@ -507,19 +621,34 @@ impl Cartridge {
                     eeprom.write(index - port::CART_EEPROM_DATA, value, *part);
                 }
             }
-            _ if !self.is_2003() => {}
-            port::CART_RTC_COMMAND => {
+            port::CART_RTC_COMMAND if self.is_2003() => {
                 self.rtc.write_command(value, self.now + u64::from(clock));
             }
-            port::CART_RTC_DATA => self.rtc.write_data(value, self.now + u64::from(clock)),
-            port::CART_FLASH_ENABLE => self.registers.rom_in_save_window = value & 0x01 != 0,
-            port::CART_GPO_DIRECTION => self.registers.pin_direction = value & 0x0F,
-            port::CART_GPO_DATA => self.registers.pin_level = value & 0x0F,
+            port::CART_RTC_DATA if self.is_2003() => {
+                self.rtc.write_data(value, self.now + u64::from(clock));
+            }
+            port::CART_FLASH_ENABLE if self.has_extended_banking() => {
+                self.registers.rom_in_save_window = value & 0x01 != 0;
+            }
+            port::CART_GPO_DIRECTION if self.has_extended_banking() => {
+                self.registers.pin_direction = value & 0x0F;
+            }
+            port::CART_GPO_DATA if self.has_extended_banking() => {
+                self.registers.pin_level = value & 0x0F;
+            }
             // The low bytes are the registers 0xC1-0xC3.
-            0xD0 => self.registers.banks.write_low(0xC1, value),
-            0xD2 => self.registers.banks.write_low(0xC2, value),
-            0xD4 => self.registers.banks.write_low(0xC3, value),
-            0xD1 | 0xD3 | 0xD5 => self.registers.banks.write_high(index, value),
+            0xD0 if self.has_extended_banking() => self.registers.banks.write_low(0xC1, value),
+            0xD2 if self.has_extended_banking() => self.registers.banks.write_low(0xC2, value),
+            0xD4 if self.has_extended_banking() => self.registers.banks.write_low(0xC3, value),
+            0xD1 | 0xD3 | 0xD5 if self.has_extended_banking() => {
+                self.registers.banks.write_high(index, value);
+            }
+            port::CART_KARNAK_TIMER if self.is_karnak() => {
+                self.registers.karnak.write_control(value);
+            }
+            port::CART_KARNAK_SAMPLE_IN if self.is_karnak() => {
+                self.registers.karnak.write_input(value);
+            }
             _ => {}
         }
     }

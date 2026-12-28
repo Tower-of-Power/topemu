@@ -158,6 +158,7 @@ extern crate alloc;
 mod beam;
 pub mod board;
 pub mod debug;
+mod link;
 mod machine;
 mod output;
 mod run;
@@ -171,19 +172,23 @@ mod tests;
 
 pub use beam::Beam;
 pub use board::Board;
+pub use link::{LINK_SLICE_CLOCKS, LinkError, LinkedPsx};
 pub use machine::{BuildError, Halt, Machine};
 pub use run::{PowerOnError, Psx, PsxExt};
 pub use state::{OTHER_CARD, Parameters, Scalars};
 pub use top_disc::{DiscSet, LidAction, LidError};
 pub use top_gte::Gte;
 pub use top_psx::{
-    Board as MainBoard, ConsoleProfile, ConsoleRegion, GpuGeneration,
+    Board as MainBoard, ConsoleProfile, ConsoleRegion, GpuGeneration, SerialPins,
+    SerialTransceiver, VideoStandard,
     card::CARD_LEN,
     card_files, firmware,
     irq::Source as InterruptSource,
+    link as serial_link,
     map::{RAM_LEN, RAM_WINDOW, SCRATCHPAD_BASE, SCRATCHPAD_LEN},
     pad::button,
 };
+pub use top_time::{PsxTimebase, PsxTimingProfile};
 
 /// Machine tag in saved states (ADR-0053 §3).
 pub const MACHINE_TAG: [u8; 4] = *b"PSX1";

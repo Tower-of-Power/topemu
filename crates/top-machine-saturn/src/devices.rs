@@ -150,7 +150,7 @@ fn word_at(bytes: &[u8], at: u32) -> u16 {
 
 /// The register of the CD block at an offset into its window. Reading of
 /// reference 5 of `top-saturn`.
-const fn cd_register(offset: u32) -> Option<u32> {
+pub(crate) const fn cd_register(offset: u32) -> Option<u32> {
     if offset & 0x7FFF < 0x1000 {
         Some(offset & 0x3C)
     } else {

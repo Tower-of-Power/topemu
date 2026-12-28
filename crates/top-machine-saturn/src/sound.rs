@@ -179,6 +179,11 @@ impl SoundPins {
         self.reset.level != 0
     }
 
+    #[must_use]
+    pub const fn is_hung(&self) -> bool {
+        self.hung
+    }
+
     /// Start a reset at the first clock edge from `tick` on, and let the
     /// processor go again at once if `on`.
     pub fn reset(&mut self, time: SaturnTimebase, on: bool, tick: u64) {

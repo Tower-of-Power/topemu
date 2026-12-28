@@ -12,6 +12,7 @@ use top_core::{
 };
 use top_host_api::{
     LSPC_FIX_COLUMNS, LSPC_FIX_ROWS, LspcFixBanking, LspcFixSource, LspcSpriteStore, LspcView,
+    NeoGeoLspcCounters,
 };
 
 /// The cartridge board's snapshot. A session that grows a `Probe` for
@@ -92,6 +93,22 @@ pub(crate) fn ngcd_lspc_view(system: &System<Ngcd>) -> LspcView {
         sprite_store: LspcSpriteStore::Cd,
         sprite_tiles: tile_count(sprites.len(), 128),
         fix_tiles: tile_count(fix.len(), 32),
+    }
+}
+
+/// Side-effect-free LSPC animation counters and mode latches for the cartridge board.
+#[must_use]
+pub fn cartridge_lspc_counters(system: &System<NeoGeo>) -> NeoGeoLspcCounters {
+    let controls = system.neogeo_lspc_controls();
+    NeoGeoLspcCounters {
+        animation: controls.animation,
+        animation_divider: controls.animation_divider,
+        animation_speed: controls.animation_speed,
+        substitution_disabled: controls.substitution_disabled,
+        mode_read: controls.mode_read,
+        beam_line: u16::try_from(controls.beam.line).unwrap_or(u16::MAX),
+        beam_dot: u16::try_from(controls.beam.h).unwrap_or(u16::MAX),
+        vblank: controls.beam.vblank,
     }
 }
 

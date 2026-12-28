@@ -6,7 +6,7 @@ use std::fs;
 
 use top_core::{
     CdMedia, CdSector, CdTrack,
-    pippin::{DiscSet, ROM_BYTES},
+    pippin::{DiscSet, Model, ROM_BYTES},
 };
 use top_host_api::{
     DeviceInput, DevicePath, KeySet,
@@ -14,7 +14,7 @@ use top_host_api::{
 };
 use top_session::{
     FrameDigests,
-    pippin::{ADB_KEYBOARD, ADB_MOUSE, APPLEJACK, EXPANSION_KEY, FLASH, PARAMETER_RAM},
+    pippin::{ADB_KEYBOARD, ADB_MOUSE, APPLEJACK, EXPANSION_KEY, FLASH, MODEL_KEY, PARAMETER_RAM},
 };
 use top_workbench::SeatManifest;
 
@@ -470,4 +470,51 @@ fn pippin_movie_rejects_malformed_boot_and_a_different_execution_law() {
     assert_eq!(mismatch(replay(&other)), Mismatch::FieldCut);
     let other = edited(&movie, |seat| seat.law.profile = "play".into());
     assert_eq!(mismatch(replay(&other)), Mismatch::Profile("play".into()));
+}
+
+#[test]
+fn pippin_movie_replays_atworld_and_kmp2000_and_rejects_model_mismatch() {
+    let clock = VirtualClock::default();
+    for chosen in [Model::AtWorld, Model::Kmp2000] {
+        let source = Atmark::authored_model(chosen, 2, program(), discs([152, 155]), FIXED, None);
+        let mut game = rig(&clock, source, None);
+        record(&mut game, false);
+        game.run(2);
+        let end = point(&mut game);
+        let movie = round_trip(&game.stop());
+        let row = seat(&movie);
+        assert_eq!(row.consoles[0].name, chosen.id());
+        assert!(
+            row.entries
+                .iter()
+                .any(|e| e.id == MODEL_KEY && e.value == chosen.id())
+        );
+
+        let rebuilt = Atmark::from_authored_movie(&movie, program(), discs([152, 155])).unwrap();
+        let mut player = rig(&clock, rebuilt, None);
+        player.play(&movie).unwrap();
+        assert_eq!(player.paused_by(), REPRODUCED);
+        assert_eq!(point(&mut player), end);
+
+        let bad_model = edited(&movie, |seat| {
+            let entry = seat.entries.iter_mut().find(|e| e.id == MODEL_KEY).unwrap();
+            entry.value = "unknown".into();
+        });
+        assert_eq!(
+            mismatch(replay(&bad_model)),
+            Mismatch::Entry(MODEL_KEY.into())
+        );
+
+        let disagree = edited(&movie, |seat| {
+            let entry = seat.entries.iter_mut().find(|e| e.id == MODEL_KEY).unwrap();
+            entry.value = Model::Atmark.id().into();
+        });
+        assert_eq!(mismatch(replay(&disagree)), Mismatch::Consoles);
+
+        let mut wrong_player = rig(&clock, console(), None);
+        assert_eq!(
+            refusal(wrong_player.play(&movie)),
+            MovieRefusal::Mismatch(Mismatch::Consoles)
+        );
+    }
 }

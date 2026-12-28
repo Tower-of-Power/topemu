@@ -134,6 +134,12 @@ impl Machine {
         &self.board
     }
 
+    /// Hardware profile of this console (board revision, region, ports).
+    #[must_use]
+    pub const fn profile(&self) -> ConsoleProfile {
+        *self.params.profile()
+    }
+
     #[cfg(test)]
     pub(crate) const fn board_mut(&mut self) -> &mut Board {
         &mut self.board

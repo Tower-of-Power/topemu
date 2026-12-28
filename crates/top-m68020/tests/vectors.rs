@@ -27,6 +27,7 @@ const CORE_VECTORS: &str = include_str!("vectors/core.vec");
 const ARITH_VECTORS: &str = include_str!("vectors/arith.vec");
 const BCD_VECTORS: &str = include_str!("vectors/bcd.vec");
 const BIT_BF_VECTORS: &str = include_str!("vectors/bit_bf.vec");
+const CONTROL_VECTORS: &str = include_str!("vectors/control.vec");
 const DATA_MOVE_VECTORS: &str = include_str!("vectors/data_move.vec");
 const LOGIC_VECTORS: &str = include_str!("vectors/logic.vec");
 const MULDIV_W_VECTORS: &str = include_str!("vectors/muldiv_w.vec");
@@ -156,6 +157,16 @@ fn bit_instruction_vectors_pass() {
     for case in &cases {
         assert_eq!(case.group, Group::BitField);
         runner::run_kernel_case(case);
+    }
+}
+
+#[test]
+fn control_vectors_pass() {
+    let cases = parse_vectors(CONTROL_VECTORS).expect("control.vec must parse cleanly");
+    assert!(!cases.is_empty());
+    for case in &cases {
+        assert_eq!(case.group, Group::Control);
+        runner::run_control_case(case);
     }
 }
 

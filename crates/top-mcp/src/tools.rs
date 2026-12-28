@@ -904,6 +904,12 @@ pub(crate) const TOOLS: &[Tool] = &[
         io_tools::export_frame,
     ),
     tool(
+        "video.lspc",
+        "Read Neo Geo LSPC auto-animation counters and mode latches without side effects.",
+        &[],
+        inspect::lspc,
+    ),
+    tool(
         "audio.status",
         "Audio capture buffer status and summary metrics (raw and DC-blocked AC RMS dB, peak, channel mode, spectral bands).",
         &[],

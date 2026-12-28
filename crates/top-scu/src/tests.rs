@@ -623,3 +623,41 @@ fn the_registered_layout_is_the_one_of_the_chip() {
     assert_eq!(row.next().unwrap().parse(), Ok(Scu::VERSION));
     assert_eq!(u64::from_str_radix(row.next().unwrap(), 16), Ok(digest));
 }
+
+#[test]
+fn peek_matches_read_without_clearing_flags_or_advancing_pda() {
+    let mut scu = scu();
+    scu.write(reg::DNR, 0x0200_0004);
+    scu.write(reg::DNW, 0x05C0_0008);
+    scu.write(reg::DNC, 0x100);
+    scu.write(reg::AIACK, 1);
+    scu.write(reg::RSEL, 1);
+    scu.raise(Source::Timer0);
+    scu.write(reg::PPAF, control::LOAD | 0x12);
+    scu.write(reg::PDA, 0x05);
+    scu.write(reg::PDD, 0xDEAD_BEEF);
+    scu.write(reg::PDA, 0x05);
+    scu.dsp_mut().flags |= control::V | control::E;
+
+    let before = *scu.state();
+    for offset in (0..0xD0).step_by(4) {
+        let peeked = scu.peek(offset);
+        if matches!(offset, reg::PPAF | reg::PDD) {
+            assert!(peeked.is_some());
+        } else {
+            assert_eq!(peeked, scu.read(offset), "offset {offset:02X}");
+        }
+    }
+    assert_eq!(
+        scu.peek(reg::PPAF),
+        Some(control::V | control::E | 0x12),
+        "PPAF peek must preserve V and E"
+    );
+    assert_eq!(scu.peek(reg::PDD), Some(0xDEAD_BEEF));
+    assert_eq!(*scu.state(), before);
+    // Bus reads still clear V/E and advance PDA afterwards.
+    assert_eq!(scu.read(reg::PPAF), Some(control::V | control::E | 0x12));
+    assert_eq!(scu.peek(reg::PPAF), Some(0x12));
+    assert_eq!(scu.read(reg::PDD), Some(0xDEAD_BEEF));
+    assert_eq!(scu.state().dsp.data_address, 0x06);
+}

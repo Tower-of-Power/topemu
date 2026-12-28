@@ -3,8 +3,36 @@
 
 use crate::{DebugError, Probe};
 
+/// Side-effect-free snapshot of the LSPC auto-animation counters and mode
+/// latches at the current cut. Reading it never strobes an MMIO port or
+/// advances hardware state.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NeoGeoLspcCounters {
+    /// Auto-animation frame counter (`0..=7`), matching `LSPCMODE` bits `2..=0`.
+    pub animation: u8,
+    /// Frame divider countdown until the next auto-animation step.
+    pub animation_divider: u8,
+    /// Configured auto-animation speed reload (`LSPCMODE` bits `15..=8`).
+    pub animation_speed: u8,
+    /// Whether auto-animation tile substitution is disabled (`LSPCMODE` bit 3).
+    pub substitution_disabled: bool,
+    /// Passive value `LSPCMODE` (`$3C0006`) would return at this cut.
+    pub mode_read: u16,
+    /// Current raster line.
+    pub beam_line: u16,
+    /// Current horizontal dot.
+    pub beam_dot: u16,
+    /// Whether the beam is in vertical blanking.
+    pub vblank: bool,
+}
+
 /// Debugger methods of the Neo Geo AES and MVS.
-pub trait NeoGeoProbeExt: Probe {}
+pub trait NeoGeoProbeExt: Probe {
+    /// Passive readback of the LSPC auto-animation counters and mode latches at
+    /// the current cut. Returns `None` when the session debugger gate refuses
+    /// access (for example, under an active integrity claim).
+    fn neogeo_lspc_counters(&self) -> Option<NeoGeoLspcCounters>;
+}
 
 /// Debugger commands of the Neo Geo AES and MVS.
 #[derive(Clone, Debug, Eq, PartialEq)]

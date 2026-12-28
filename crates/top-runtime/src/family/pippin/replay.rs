@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Atmark start record for the shared TOPM recorder (ADR-0042 §2.4).
+//! Apple Pippin start record for the shared TOPM recorder (ADR-0042 §2.4).
 //!
 //! * The state file's first medium is the assembled ROM, by SHA-256. The
 //!   rest are disc fingerprints in tray order, including their track maps.
-//! * The console name is the model. `pippin.rom` selects the local ROM
-//!   board by catalogue key. `power` holds the fill profile and big-endian
-//!   u64 seed. `adb` holds the two device ids in port order, one byte each.
-//!   The session's binding option entry selects the memory expansion.
+//! * The console name is the model (`atmark`, `atworld`, or `kmp2000`).
+//!   `pippin.rom` selects the local ROM board by catalogue key. `power`
+//!   holds the fill profile and big-endian u64 seed. `adb` holds the two
+//!   device ids in port order, one byte each. The session's binding option
+//!   entries select the model and memory expansion.
 //! * Only non-factory flash and parameter RAM enter `durable` (ADR-0070 M1).
 //!   The separate Cuda counter can predate 1970 or wrap. For a resumed
 //!   battery, `pippin.rtc_cuda` holds its raw big-endian u32 before the
@@ -31,7 +32,7 @@ use top_workbench::{
 };
 
 use super::{
-    Console, EXPANSION_KEY, FLASH, FLASH_BYTES, MODEL, MODULES, PARAMETER_BYTES, PARAMETER_RAM,
+    Console, EXPANSION_KEY, FLASH, FLASH_BYTES, MODEL_KEY, MODULES, PARAMETER_BYTES, PARAMETER_RAM,
     ROM_KEY, SAVES,
 };
 use crate::movie::{self, Mismatch, MovieRefusal};
@@ -42,6 +43,7 @@ const CUDA: &str = "pippin.rtc_cuda";
 /// Keep the original inputs even if the machine changes its clock or
 /// programs the flash before a recording starts.
 pub(super) struct Start {
+    pub model: Model,
     pub revision: Revision,
     pub clock: ClockStart,
     pub kept: Kept,
@@ -64,7 +66,7 @@ impl Start {
         discs: DiscSet,
         saves: SaveSet,
     ) -> io::Result<PippinSession> {
-        let mut launch = Launch::new(Model::Atmark, rom, self.clock.now);
+        let mut launch = Launch::new(self.model, rom, self.clock.now);
         launch.module_mib = module_mib;
         launch.discs = discs;
         launch.flash = self.flash.as_deref();
@@ -111,7 +113,7 @@ impl Start {
                 boot.push((CUDA.into(), self.kept.seconds.to_be_bytes().into()));
             }
             Some(Row {
-                name: MODEL.into(),
+                name: self.model.id().into(),
                 firmware: vec![Medium {
                     role: ROM_KEY.into(),
                     scheme: DigestScheme::Sha256,
@@ -134,7 +136,7 @@ impl Start {
         })
     }
 
-    fn read(row: &Row) -> io::Result<Self> {
+    fn read(row: &Row, model: Model) -> io::Result<Self> {
         let key = boot_value(row, ROM_KEY)?;
         let revision = CATALOG
             .into_iter()
@@ -170,6 +172,7 @@ impl Start {
             }
         }
         Ok(Self {
+            model,
             revision,
             clock,
             kept: Kept {
@@ -195,6 +198,15 @@ fn boot_value<'a>(row: &'a Row, key: &str) -> io::Result<&'a [u8]> {
         .find(|(name, _)| name == key)
         .map(|(_, value)| value.as_slice())
         .ok_or_else(|| bad_boot(key))
+}
+
+fn model_entry(seat: &SeatManifest) -> io::Result<Model> {
+    let entry = seat
+        .entries
+        .iter()
+        .find(|entry| entry.id == MODEL_KEY && entry_binds(entry))
+        .ok_or_else(|| invalid(Mismatch::Entry(MODEL_KEY.into())))?;
+    Model::from_id(&entry.value).ok_or_else(|| invalid(Mismatch::Entry(MODEL_KEY.into())))
 }
 
 fn expansion(seat: &SeatManifest) -> io::Result<usize> {
@@ -243,7 +255,11 @@ impl Console {
         let [row] = &seat.consoles[..] else {
             return Err(invalid(Mismatch::Consoles));
         };
-        let start = Start::read(row)?;
+        let model = model_entry(seat)?;
+        if row.name != model.id() {
+            return Err(invalid(Mismatch::Consoles));
+        }
+        let start = Start::read(row, model)?;
         let module = expansion(seat)?;
         let &[first, second] = boot_value(row, ADB)? else {
             return Err(bad_boot(ADB));
@@ -279,7 +295,18 @@ impl Console {
         choice: top_host_api::clock::ClockChoice,
         folder: Option<crate::save_media::SaveFolder>,
     ) -> Self {
-        Self::open_rom(CATALOG[1], rom, 2, discs, choice, folder).unwrap()
+        Self::authored_model(Model::Atmark, 2, rom, discs, choice, folder)
+    }
+
+    pub(crate) fn authored_model(
+        model: Model,
+        module_mib: usize,
+        rom: Box<[u8]>,
+        discs: DiscSet,
+        choice: top_host_api::clock::ClockChoice,
+        folder: Option<crate::save_media::SaveFolder>,
+    ) -> Self {
+        Self::open_rom(model, CATALOG[1], rom, module_mib, discs, choice, folder).unwrap()
     }
 
     pub(crate) fn from_authored_movie(

@@ -13,7 +13,7 @@ use top_host_api::{
     MemorySearchRefinement, MemorySearchRequest, MemorySearchSignedness, MemorySearchWidth,
     MutationChange, MutationOrigin, NeoBusSnapshot, NeoBusTotals, NeoEventKind, NeoFaultKind,
     NeoMailboxKind, NeoSpacingRule, RegisterPoke, Rule, RuleAction, RuleId, RuleSelector,
-    SourceView, StepUnit, StopDetail, TraceConfig, TraceCpuMask, WriterOrigin,
+    SourceView, StepUnit, StopDetail, TraceConfig, TraceCpuMask, TraceRegisters, WriterOrigin,
 };
 
 const PROGRAM_RAM: AddressSpace = AddressSpace(2);
@@ -1728,20 +1728,15 @@ fn trace_logger_and_profiler_follow_both_cpus_and_leave_the_run_alone() {
         Err(DebugError::Unavailable)
     );
     assert_eq!(probe.md_profiler_view(), Err(DebugError::Unavailable));
-    // Registers are not offered, and a capacity beyond the ceiling is refused.
+    // A capacity beyond the ceiling is refused; register capture is supported for both CPUs.
     let mut config = TraceConfig::for_cpus(TraceCpuMask::BOTH);
-    config.capture_registers = true;
-    assert_eq!(
-        probe.set_trace_logging(Some(config)),
-        Err(DebugError::Unsupported)
-    );
-    config.capture_registers = false;
     config.capacity = MAX_TRACE_CAPACITY + 1;
     assert_eq!(
         probe.set_trace_logging(Some(config)),
         Err(DebugError::InvalidTarget)
     );
     config.capacity = MAX_TRACE_CAPACITY;
+    config.capture_registers = true;
     probe.set_trace_logging(Some(config)).unwrap();
     probe.set_cdl_logging(Some(CdlConfig::default())).unwrap();
     probe.set_md_profiler(true).unwrap();
@@ -1751,7 +1746,7 @@ fn trace_logger_and_profiler_follow_both_cpus_and_leave_the_run_alone() {
     assert_eq!(debug_field(&mut session, &mut pcm), RunOutcome::FrameDone);
 
     let probe = session.probe().unwrap();
-    // Trace: the 68000's `bsr.s` and the Z80's `inc a` with their own bytes.
+    // Trace: the 68000's `bsr.s` and the Z80's `inc a` with their own bytes and registers.
     let log = probe.trace_log().unwrap();
     assert_eq!(log.total_recorded, log.entries.len() as u64 + log.dropped);
     assert!(log.entries.windows(2).all(|pair| pair[0].seq < pair[1].seq));
@@ -1761,12 +1756,22 @@ fn trace_logger_and_profiler_follow_both_cpus_and_leave_the_run_alone() {
         .find(|entry| entry.source == NEO_M68K && entry.pc == 0xc0_010a)
         .expect("the 68000 ran the call");
     assert_eq!(bsr.instruction_bytes(), [0x61, 0x14]);
+    assert!(
+        matches!(bsr.registers, Some(TraceRegisters::M68k { .. })),
+        "68000 trace entry carries architectural registers: {:?}",
+        bsr.registers
+    );
     let call = log
         .entries
         .iter()
         .find(|entry| entry.source == NEO_Z80 && entry.pc == 0)
         .expect("the Z80 ran its program");
     assert_eq!(call.instruction_bytes(), [0xcd, 0x10, 0x00]);
+    assert!(
+        matches!(call.registers, Some(TraceRegisters::Z80 { .. })),
+        "Z80 trace entry carries architectural registers: {:?}",
+        call.registers
+    );
     assert!(
         log.entries
             .iter()

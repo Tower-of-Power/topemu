@@ -1,0 +1,16 @@
+---
+system: pippin
+component: "Pippin models"
+question: "Do Bandai Pippin @WORLD or Katz Media KMP 2000 differ from Atmark in Aspen board ID/revision/GPIO straps, Taos version, MPC603 PVR, default TV switch position, or external SCSI routing?"
+impact: low
+impact_note: "model-specific hardware probes, TV default, and KMP 2000 external SCSI"
+filed_from: "[Pippin model specification](../../crates/top-pippin/src/model.rs)"
+---
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+# U-5083 — Model hardware straps across Atmark, @WORLD and KMP 2000
+
+- **Question** — Do the Bandai Pippin `@WORLD` or Katz Media `KMP 2000` differ from the Bandai Pippin `Atmark` in Aspen board identification (`0xF800_0010`), Aspen revision (`0xF800_0014`), Aspen GPIO input straps (`0xF800_0030`), Taos version (`0xF080_008C`), `MPC603` `PVR` revision, factory default NTSC/PAL switch position, or external 50-pin SCSI controller wiring (`Unit::Scsi` vs `Unit::ScsiFast`)?
+- **Why it matters** — System software or diagnostics could probe board straps, version registers, or external SCSI buses to distinguish the three retail models, and television output (B-21) needs a default standard per model.
+- **What the references say** — `docs/research/pippin/README.md` §2.10 (`secondary` \[R1]) and the vendor FAQ \[R11] describe the Bandai `@WORLD` as using the same board as the Japanese `Atmark`. For the Katz Media `KMP 2000`, `README.md` §§2.6 and 2.10 (`secondary` \[R1]) note only distribution in Europe and Canada, ROM 1.3, and an optional external 50-pin SCSI port, while community listings report 8 MiB combined RAM (U-5022); no board-level schematic or hardware diff for `KMP 2000` was inspected. `README.md` §2.3 names the Brooktree `Bt856`/`Bt857` television encoder (`reference` \[R7], `secondary` \[R8]/\[R20]) and §2.4 notes NTSC and PAL selected by a switch (`secondary` \[R1]); no source in `README.md` cites a factory default switch position per model. Open Firmware trees \[R13] part 5 show an `@WORLD` with ROM 1.2 and an `Atmark` with ROM 1.3 (`PVR = 0x00030302` on one console; U-5001). The Aspen register dump in U-5027 (`0x4001_0000`, `0x0100_0000`, `0xF8` with pin 5 enabled as output -> default input mask `0b1101_1000` in `crates/top-pippin/src/bridge.rs:58`) comes from a single console, and U-5055 leaves the first Grand Central SCSI controller unverified.
+- **How it could be settled** — Register dumps (`0xF800_0000..0xF800_07FF`, `0xF080_008C`, `PVR`) and Open Firmware device trees from retail Atmark, `@WORLD`, and KMP 2000 boards, factory documentation for regional TV switch defaults, and continuity tracing of the KMP 2000 external SCSI connector.
+- **Current implementation choice** — `KMP 2000` reuses the documented `Atmark`/`@WORLD` board layout and register values (`0x4001_0000` / `0x0100_0000` / input mask `0b1101_1000`, Taos `0xA500_0000`, `PVR = 0x0003_0302`) as a `choice` without guessing unverified strap differences. `Model::tv_standard()` defaults to NTSC for `Atmark`/`@WORLD` and PAL for `Kmp2000` (`choice`, with VGA remaining active until B-21). `Model::has_external_scsi()` records the KMP 2000 external connector capability while `Unit::Scsi` remains explicitly refused until external SCSI is modelled.

@@ -27,12 +27,15 @@ use top_state::file::{self, Directory, LoadReport};
 
 use crate::save_set::{Lineage, SaveSet};
 
+mod debug;
 mod host;
 mod input;
 mod saves;
 pub use input::{CONSOLE_CONTROLS, DIGITAL_PAD, PAD_CONTROLS};
 pub use saves::BACKUP;
 
+#[cfg(test)]
+mod debug_tests;
 #[cfg(test)]
 mod input_tests;
 #[cfg(test)]

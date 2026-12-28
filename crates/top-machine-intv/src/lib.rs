@@ -135,14 +135,17 @@ pub use top_intv::{
         MapDescription,
     },
     controller::{Action, Contacts, Key},
-    ecs::{EcsInput, PSG_BASE as ECS_PSG_BASE, ROM_WORDS as ECS_ROM_WORDS},
+    ecs::{
+        EcsInput, PSG_BASE as ECS_PSG_BASE, RAM_BYTES as ECS_RAM_BYTES, ROM_WORDS as ECS_ROM_WORDS,
+    },
     jlp,
+    memory::{SCRATCH_SIZE, SYSTEM_SIZE},
     profile::{
         BoardProfile, FIRMWARE, FirmwareIdentity, FirmwareRole, LaunchError, Model, VideoStandard,
     },
     psg,
 };
-pub use top_stic as stic;
+pub use top_stic::{self as stic, GRAM_BYTES};
 pub use voice::{Voice, speech_rom_from_images};
 
 /// Base revision of the machine's timing and behaviour. The Intellivoice

@@ -114,6 +114,10 @@
 //! - U-4384: WSdev observations diverging from the S-3511A datasheet ([`rtc`]).
 //! - U-4385: receive timing and control changes on the [serial cable](serial::link).
 //! - U-4386: first pitch change after writing a nonzero sweep period.
+//! - U-4387: KARNAK conversion latency, `0xD7`/`0xD8` readback, timer edges and
+//!   physical GPO/Self-Flash pins ([`karnak`]).
+//! - U-4388: Pocket Challenge V2 PCB wiring (absent internal EEPROM, pin-strapped
+//!   `4000:0010` boot state, and console variant scope).
 //!
 //! # References
 //!
@@ -165,6 +169,7 @@ pub mod dma;
 pub mod eeprom;
 pub mod flash;
 pub mod irq;
+pub mod karnak;
 pub mod keys;
 pub mod map;
 pub mod model;

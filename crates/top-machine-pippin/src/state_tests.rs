@@ -98,6 +98,45 @@ fn the_launch_is_part_of_the_identity() {
 }
 
 #[test]
+fn models_have_distinct_identities_and_refuse_cross_model_states() {
+    let build = |model, module_mib| {
+        Machine::new(Launch {
+            module_mib,
+            ..Launch::new(model, Program::new().image(), CivilTime::Y2000)
+        })
+        .unwrap()
+    };
+    let atmark = build(Model::Atmark, 0);
+    let atworld = build(Model::AtWorld, 0);
+    let kmp_bare = build(Model::Kmp2000, 0);
+    let kmp_stock = Machine::new(Launch::new(
+        Model::Kmp2000,
+        Program::new().image(),
+        CivilTime::Y2000,
+    ))
+    .unwrap();
+    let fingerprints = [
+        atmark.identity().fingerprint,
+        atworld.identity().fingerprint,
+        kmp_bare.identity().fingerprint,
+        kmp_stock.identity().fingerprint,
+    ];
+    for (i, left) in fingerprints.iter().enumerate() {
+        for right in &fingerprints[i + 1..] {
+            assert_ne!(left, right);
+        }
+    }
+    let consoles = [&atmark, &atworld, &kmp_bare];
+    for (i, source) in consoles.iter().enumerate() {
+        let scalars = source.scalars();
+        for (j, target) in consoles.iter().enumerate() {
+            let result = Machine::validate_cut(&scalars, &target.params, Time::pippin(0));
+            assert_eq!(result.is_ok(), i == j);
+        }
+    }
+}
+
+#[test]
 fn an_impossible_state_is_refused() {
     const CORE: u64 = PippinTimebase::CORE_CLOCK;
     let machine = machine(0, 0);

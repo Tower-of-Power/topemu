@@ -65,6 +65,7 @@ mod history;
 mod input;
 pub mod mame;
 mod port;
+mod psx;
 // The stage moves its seats onto workers in the next cut of #2078.
 #[cfg_attr(not(test), allow(dead_code))]
 mod resident;
@@ -75,6 +76,7 @@ mod wswan;
 
 pub use gamecom::{GAMECOM_UART, GamecomLinkSeat, gamecom_link_cable};
 pub use gb_phone::{GbPhoneSeat, PHONE_JACK, gb_phone_line};
+pub use psx::{PSX_SIO1, PsxLinkSeat, psx_link_cable};
 pub use slots::BenchSlots;
 pub use wswan::{WSWAN_UART, WswanLinkSeat, wswan_link_cable};
 

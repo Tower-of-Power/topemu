@@ -6,7 +6,8 @@
 //! Mapper ports and the EEPROM sequencer live in the system chip.
 //!
 //! 1. The 2001 and KARNAK share a code. The footer alone cannot identify
-//!    Pocket Challenge V2. `single-source (WSdev)`
+//!    Pocket Challenge V2, so `.pc2` and `.pcv2` images are distinguished
+//!    externally \[1]\[3]. `single-source (WSdev)`
 //! 2. RAM code 1 uses the observed 32 KiB size (U-4368) \[2]. Whether the
 //!    firmware checks the sum is unknown (U-4370).
 //!
@@ -15,6 +16,7 @@
 //! 1. `WSdev`, <https://ws.nesdev.org/wiki/ROM_header> and
 //!    <https://ws.nesdev.org/wiki/Mapper> (`single-source`).
 //! 2. `ref: Mesen2@b9fa69dd:Core/WS/WsConsole.cpp:57-71` (`single-source`).
+//! 3. `ref: ares@99a40a48:mia/medium/pocket-challenge-v2.cpp:1-9` (`single-source`).
 
 use top_state::Pod;
 
@@ -68,6 +70,19 @@ impl Part {
 
 /// Bytes of the footer at the end of the ROM.
 pub const FOOTER_BYTES: usize = 16;
+
+/// File extensions conventionally used for Benesse Pocket Challenge V2 ROM
+/// images (`.pc2` per \[1], `.pcv2` per \[3]).
+pub const POCKET_CHALLENGE_V2_EXTENSIONS: &[&str] = &["pc2", "pcv2"];
+
+/// Whether `extension` (without leading dot) names a Pocket Challenge V2 ROM
+/// image, case-insensitively.
+#[must_use]
+pub fn is_pocket_challenge_v2_extension(extension: &str) -> bool {
+    POCKET_CHALLENGE_V2_EXTENSIONS
+        .iter()
+        .any(|known| extension.eq_ignore_ascii_case(known))
+}
 
 /// Mapper chip on the board.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
@@ -233,6 +248,17 @@ impl Footer {
     pub const fn mapper(&self) -> Option<Mapper> {
         match self.0[13] & 0x0F {
             0 => Some(Mapper::Bandai2001),
+            1 => Some(Mapper::Bandai2003),
+            _ => None,
+        }
+    }
+    /// Byte 13 bits 3..0 interpreted for a Benesse Pocket Challenge V2 image:
+    /// code `0` selects [`Mapper::Karnak`] instead of [`Mapper::Bandai2001`]
+    /// \[1]\[3].
+    #[must_use]
+    pub const fn mapper_for_pocket_challenge_v2(&self) -> Option<Mapper> {
+        match self.0[13] & 0x0F {
+            0 => Some(Mapper::Karnak),
             1 => Some(Mapper::Bandai2003),
             _ => None,
         }

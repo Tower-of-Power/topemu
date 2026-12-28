@@ -11,6 +11,9 @@ use top_host_api::{
 use super::*;
 use crate::intv::IntvBoot;
 
+#[path = "cheat_tests.rs"]
+mod cheats;
+
 /// Calls a routine that takes a word behind the call, counts in R1 and stores
 /// the count at `$0200`. The main loop counts in R2.
 fn session() -> IntvSession {

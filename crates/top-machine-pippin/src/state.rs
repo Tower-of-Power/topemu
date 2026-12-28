@@ -87,7 +87,8 @@ const FRAME_BYTES: u64 = 2_448;
 
 /// Launch inputs a state must agree with.
 pub struct Parameters {
-    model: u8,
+    model: Model,
+    model_byte: u8,
     banks: [u32; BANKS],
     /// The ROM image, then the discs in order.
     media: Vec<Medium>,
@@ -106,7 +107,7 @@ const fn model_byte(model: Model) -> u8 {
 
 impl Parameters {
     pub(crate) fn new(model: Model, banks: [u32; BANKS], rom: &[u8], discs: &[CdMedia]) -> Self {
-        let model = model_byte(model);
+        let model_byte = model_byte(model);
         let mut media = Vec::with_capacity(1 + discs.len());
         media.push(Medium {
             hash: Sha256::digest(rom).into(),
@@ -117,7 +118,7 @@ impl Parameters {
         let mut hash = Sha256::new();
         hash.update(MACHINE_TAG);
         hash.update(WIRING);
-        hash.update([model]);
+        hash.update([model_byte]);
         hash.update(bank_bytes(&banks));
         hash.update(PROCESSOR_REVISION.to_be_bytes());
         hash.update(tables.to_be_bytes());
@@ -134,11 +135,18 @@ impl Parameters {
         fingerprint.copy_from_slice(&hash.finalize()[..16]);
         Self {
             model,
+            model_byte,
             banks,
             media,
             tables,
             fingerprint,
         }
+    }
+
+    /// The console model of this launch.
+    #[must_use]
+    pub const fn model(&self) -> Model {
+        self.model
     }
 
     /// A copy that outlives a mutable borrow of the machine.
@@ -170,7 +178,7 @@ impl Parameters {
                 },
                 IdentityField {
                     name: "model",
-                    bytes: &[self.model],
+                    bytes: &[self.model_byte],
                 },
                 IdentityField {
                     name: "memory banks",
@@ -336,7 +344,7 @@ impl Machine {
         let (codec, sound) = self.board.sound.scalars();
         Scalars {
             board: BoardScalars {
-                model: self.params.model,
+                model: self.params.model_byte,
                 banks: self.params.banks,
                 clock: self.clock,
                 spent: self.spent,
@@ -412,7 +420,7 @@ impl Stateful for Machine {
     fn validate(s: &Scalars, params: &Parameters) -> Result<(), StateError> {
         Cpu::validate(&s.cpu, &PROCESSOR_REVISION)?;
         let open = s.cpu.transfer.active;
-        if s.board.model == params.model
+        if s.board.model == params.model_byte
             && s.board.banks == params.banks
             && s.board.clock <= LAST_CLOCK
             && s.board.spent < LONGEST_OPEN

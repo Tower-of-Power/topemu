@@ -304,6 +304,12 @@ impl Board {
         self.ecs.as_ref().map(|ecs| &ecs.sound)
     }
 
+    /// The 2 KiB ECS RAM when the ECS is attached.
+    #[must_use]
+    pub fn ecs_ram(&self) -> Option<&[u8]> {
+        self.ecs.as_ref().map(|ecs| ecs.ram.bytes())
+    }
+
     pub(crate) const fn ecs(&self) -> Option<&EcsUnit> {
         self.ecs.as_ref()
     }
@@ -407,6 +413,39 @@ impl Board {
             return None;
         }
         self.cartridge.as_ref()?.image_offset(address)
+    }
+
+    /// Bit width of writable CPU RAM at `address` (scratch, system, ECS, or
+    /// cartridge/JLP RAM). Excludes STIC registers, GRAM, GROM, PSG,
+    /// Intellivoice, Executive/ECS/cartridge ROM and unmapped addresses.
+    #[must_use]
+    pub fn ram_width(&self, address: u16) -> Option<u8> {
+        if matches!(
+            stic_decode::read(address),
+            Some(Target::Register(_) | Target::Grom(_) | Target::Gram(_))
+        ) {
+            return None;
+        }
+        if let Some(region) = self.region(address) {
+            return match region {
+                Region::ScratchRam(_) => Some(8),
+                Region::SystemRam(_) => Some(16),
+                Region::Psg(_) | Region::ExecutiveExtension(_) | Region::Executive(_) => None,
+            };
+        }
+        if self
+            .voice
+            .as_ref()
+            .is_some_and(|voice| voice.read(address).is_some())
+        {
+            return None;
+        }
+        if let Some(region) = self.ecs_region(address) {
+            return matches!(region, EcsRegion::Ram(_)).then_some(8);
+        }
+        self.cartridge
+            .as_ref()
+            .and_then(|cartridge| cartridge.ram_width(address))
     }
 
     /// Whether [`Self::poke`] stores at `address`.

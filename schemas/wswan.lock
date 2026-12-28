@@ -18,3 +18,5 @@
 57534244 2 33c0d7dca356625b
 # Cartridge clock moved onto top-s3511a (issue #3992).
 57535254 2 6cadea917f1bd22e
+# KARNAK mapper timer and ADPCM state (epic #2951, CART6).
+57534d50 2 72369081d8b79a5f

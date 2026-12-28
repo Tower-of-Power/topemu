@@ -289,6 +289,80 @@ tested against Exact before being offered. Exact remains the reference
 engine and the required profile for Hardcore, Ranked, and Verify integrity
 claims.
 
+## Mattel Intellivision
+
+`intv-ntsc` runs a synthetic 1,024-word cartridge and Executive/GROM stub on the
+stock NTSC Master Component (CP1610 + STIC AY-3-8900 + AY-3-8914). `intv-pal`
+runs the same program on the PAL Master Component (4 MHz crystal, 312 lines × 64
+cycles). `intv-ecs-ntsc` attaches the Entertainment Computer System (second
+AY-3-8917 PSG at `$00F0..=$00FF` and 2 KiB RAM at `$4000..=$47FF`). None of the
+three workloads needs retail firmware, GROM, ECS ROM or external media.
+
+All three workloads populate all 240 BACKTAB cells (`$0200..=$02EF`) in Colour
+Stack mode with alternating GROM and custom GRAM cards, animate all eight
+moving objects (`$0000..=$0017`, mixing GROM/GRAM cards, double width/height,
+flips and behind-background priority) with active MOB-to-MOB and
+MOB-to-background collisions (`$0018..=$001F`), sweep horizontal delay
+(`$0030`) and BACKTAB cell 0 every vertical blank, drive all three tone
+channels on the main PSG (plus all three channels on the ECS PSG and ECS RAM
+writes at `$4040` on `intv-ecs-ntsc`), and continuously poll both controller
+ports in the main loop.
+
+```sh
+taskset -c 3 target/release/top-bench intv-ntsc --warmup 120 --fields 600 --json intv-ntsc.json
+taskset -c 3 target/release/top-bench intv-ntsc --warmup 120 --fields 600 --compare intv-ntsc.json --json intv-ntsc-repeat.json
+taskset -c 3 target/release/top-bench intv-pal --warmup 120 --fields 600 --json intv-pal.json
+taskset -c 3 target/release/top-bench intv-pal --warmup 120 --fields 600 --compare intv-pal.json --json intv-pal-repeat.json
+taskset -c 3 target/release/top-bench intv-ecs-ntsc --warmup 120 --fields 600 --json intv-ecs-ntsc.json
+taskset -c 3 target/release/top-bench intv-ecs-ntsc --warmup 120 --fields 600 --compare intv-ecs-ntsc.json --json intv-ecs-ntsc-repeat.json
+```
+
+Each Exact row measures one pass through `IntvSession` with 189 × 240 software
+video, 48 kHz stereo PCM and field digests. Warm-up absorbs the initial short
+power-on field (24 lines before the first boundary). Nominal field budgets are
+16.688 ms (`intv-ntsc` and `intv-ecs-ntsc`: 2,688,120 ticks/field at
+161,079,525 Hz; 1,612,872,000 ticks or 10.013 emulated seconds over 600 fields)
+and 19.968 ms (`intv-pal`: 319,488 ticks/field at 16,000,000 Hz; 191,692,800
+ticks or 11.981 emulated seconds over 600 fields). The report records the
+synthetic Executive stub in `firmware_sha1`, counts elapsed ticks as work, and
+hashes the machine at the last measured cut, outside the timed interval.
+
+Divide the nominal field budget (16.688 ms or 19.968 ms) by `plain_ms_per_field`
+for the multiple of real time. Divide the row's `host_instructions` by `fields`
+for instructions per field. Use a separate baseline for each workload.
+`--wall-only` skips the hardware counters that `--compare` needs.
+
+### I5 results and Play decision
+
+On 2026-12-27 Shiki ran the commands above in sequence on logical CPU 3 of an
+Intel N100, with Linux 7.3.10-6-omarchy x86-64 and rustc 1.98.1. The locked
+release build used commit `93da7ee49` (synthetic cartridge SHA-1
+`4b4f661379bc2968d3214d8a843e4bb646e5b394`, Executive stub SHA-1
+`ab940e6b55840372059011ab5d2881d6596f8c82`). Each 600-field window covered
+1,612,872,000 ticks (10.013 emulated seconds) on `intv-ntsc` and
+`intv-ecs-ntsc`, and 191,692,800 ticks (11.981 emulated seconds) on `intv-pal`.
+
+| Workload | Run | ms/field | × real time | Host instructions/field | Host instr/emu s |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `intv-ntsc` | Baseline | 0.9681 | 17.24 | 9,863,925 | 591,073,430 |
+| `intv-ntsc` | Repeat | 0.9711 | 17.18 | 9,863,923 | 591,073,315 |
+| `intv-pal` | Baseline | 1.2251 | 16.30 | 12,487,151 | 625,358,120 |
+| `intv-pal` | Repeat | 1.2186 | 16.39 | 12,487,151 | 625,358,120 |
+| `intv-ecs-ntsc` | Baseline | 1.1779 | 14.17 | 12,533,237 | 751,025,927 |
+| `intv-ecs-ntsc` | Repeat | 1.1780 | 14.17 | 12,533,239 | 751,026,054 |
+
+All three repeats passed `--compare` at the default 3% threshold and matched
+their baseline's final state hash: `a7e98ccca857ed0f` (`12099356684533099791`)
+on `intv-ntsc`, `cc6466decd9075ba` (`14728009788525934010`) on `intv-pal`, and
+`76ffe2c8de51c3f3` (`8574821567887950835`) on `intv-ecs-ntsc`.
+
+**Keep Exact as the only profile (confirms plan D12).** Even the heaviest
+workload (`intv-ecs-ntsc`, 1.1780 ms/field) used only 7.1% of its 16.688 ms
+field budget (14.17× real time); stock NTSC used 5.8% (17.24× real time) and
+PAL used 6.1% of its 19.968 ms budget (16.30× real time). These headless scenes
+leave ample margin for desktop presentation and audio pacing and give no reason
+to add a Play fast path.
+
 ## Sony PlayStation
 
 `psx` runs a synthetic 512 KiB firmware image on an NTSC PU-18 PlayStation
@@ -368,13 +442,13 @@ call-frequency analysis of the Exact step loop:
 1. **Per-instruction device stepping and scheduler overhead (`Q4` / `Q2`):**
    Every single R3000A instruction (`crates/top-machine-psx/src/run.rs:95-115`,
    `machine.rs:303-317`) calls `Board::finish` → `Board::run` → `Board::round`
-   (`board.rs:495-637`), `Board::finish_sound` (`output.rs:50-58`),
+   (`board.rs:517-663`), `Board::finish_sound` (`output.rs:50-58`),
    `Board::serve_transfer` (`transfer.rs:47-105`), and `Machine::deliver`
    (`output.rs:155-166`). Inside every 1–6 clock instruction, `Board::run` and
    `Board::round` execute 64-bit divisions (`beam.left().div_ceil(tick)` and
-   `Beam::count_dots` at `beam.rs:297`), query four device wait functions,
-   advance all three timers, step the CD drive, controller/front sockets,
-   MDEC and GPU, synchronize six interrupt lines (`board.rs:649-660`), and
+   `Beam::count_dots` at `beam.rs:297`), query device wait functions, advance
+   all three timers, step the CD drive, controller/front sockets, serial link,
+   MDEC and GPU, synchronize six interrupt lines (`board.rs:677-688`), and
    arbitrate all seven DMA channels. Running devices on a catch-up schedule
    (`Q4`) inside block-timed CPU slices (`Q2`, KG3) is the highest-leverage
    reduction.
@@ -382,7 +456,7 @@ call-frequency analysis of the Exact step loop:
    `top-r3000::Cpu::step` (`crates/top-r3000/src/cpu.rs:334-396`) performs
    I-cache tag lookup, full opcode decode, interrupt check, load-delay
    retirement and mul/div settle per instruction, while RAM/scratchpad loads
-   and stores go through `Board::locate` (`board.rs:687-703,864-920`) and
+   and stores go through `Board::locate` (`board.rs:719-735,989-1045`) and
    `MemBlock::write` dirty-page tracking.
 3. **Software GPU rasterizer, texture cache and blending (`V12` / Play):**
    `top-psx-gpu` dispatches texture cache lookup (`cache.rs:67-99`),
