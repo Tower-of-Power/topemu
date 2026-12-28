@@ -2138,6 +2138,7 @@ fn ym2610_sound_command_player_runs_z80_without_68000_and_respects_session_gate(
         Err(DebugError::Refused)
     );
     assert_eq!(claimed.ym2610_reset_sound(), Err(DebugError::Refused));
+    assert_eq!(claimed.ym2610_vgm_page(0, 1), Err(DebugError::Refused));
     assert_eq!(
         claimed.set_ym2610_vgm_capture(true),
         Err(DebugError::Refused)
@@ -2167,6 +2168,11 @@ fn ym2610_vgm_capture_records_writes_and_adpcm_a_block() {
         assert!(!probe.armed());
         probe.ym2610_vgm_capture_take().unwrap()
     };
+    let page = s.ym2610_vgm_page(0, 128).unwrap();
+    assert_eq!(page.status, s.ym2610_view().unwrap().vgm);
+    assert_eq!(page.status.duration_ticks, capture.duration_ticks);
+    assert_eq!(page.status.dropped, capture.dropped);
+    assert_eq!(page.writes, capture.writes.as_slice());
     assert_eq!(capture.chip_hz, 8_056_000);
     assert!(capture.duration_ticks > 0);
     assert!(capture.adpcm_b.is_empty());

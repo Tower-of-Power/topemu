@@ -12,10 +12,11 @@ use top_core::{
     ngcd::{Ngcd, NgcdDebugMemory, NgcdTimebase},
 };
 use top_host_api::{
-    MAX_YM2610_VGM_WRITES, MdFmChannel, MdFmEnvelopeStage, MdFmOperator, MdFmPitch, MdFmTimer,
-    Time, Ym2610AdpcmADebug, Ym2610AdpcmAVoice, Ym2610AdpcmBDebug, Ym2610CommandLogEntry,
-    Ym2610Debug, Ym2610MixControl, Ym2610SoundPlayerStatus, Ym2610SsgChannel, Ym2610SsgDebug,
-    Ym2610VgmCapture, Ym2610VgmStatus, Ym2610VgmWrite,
+    MAX_YM2610_VGM_PAGE, MAX_YM2610_VGM_WRITES, MdFmChannel, MdFmEnvelopeStage, MdFmOperator,
+    MdFmPitch, MdFmTimer, Time, Ym2610AdpcmADebug, Ym2610AdpcmAVoice, Ym2610AdpcmBDebug,
+    Ym2610CommandLogEntry, Ym2610Debug, Ym2610MixControl, Ym2610SoundPlayerStatus,
+    Ym2610SsgChannel, Ym2610SsgDebug, Ym2610VgmCapture, Ym2610VgmPage, Ym2610VgmStatus,
+    Ym2610VgmWrite,
 };
 
 /// YM2610 input clock on Neo Geo CD (24,168,000 / 3 Hz).
@@ -47,18 +48,12 @@ pub(crate) struct Ym2610VgmLog {
 }
 
 impl Ym2610VgmLog {
-    pub(crate) fn start(
-        tick_hz: u64,
-        chip_hz: u32,
-        has_adpcm_b: bool,
-        cut: u64,
-        selected: (u8, u8),
-    ) -> Self {
+    pub(crate) fn start(meta: BoardMeta, cut: u64, selected: (u8, u8)) -> Self {
         Self {
             recording: true,
-            tick_hz,
-            chip_hz,
-            has_adpcm_b,
+            tick_hz: meta.tick_hz,
+            chip_hz: meta.chip_hz,
+            has_adpcm_b: meta.has_adpcm_b,
             start_tick: cut,
             end_tick: cut,
             selected: Some(selected),
@@ -68,8 +63,10 @@ impl Ym2610VgmLog {
     }
 
     pub(crate) fn stop(&mut self, cut: u64) {
-        self.recording = false;
-        self.end_tick = self.end_tick.max(cut);
+        if self.recording {
+            self.recording = false;
+            self.end_tick = self.end_tick.max(cut);
+        }
     }
 
     pub(crate) fn fold(&mut self, facts: &[NeoBusEvent], cut: u64) {
@@ -134,21 +131,17 @@ impl Ym2610VgmLog {
         adpcm_a: &[u8],
         adpcm_b: &[u8],
     ) -> Ym2610VgmCapture {
-        let end = if self.recording {
-            self.end_tick.max(current_cut)
-        } else {
-            self.end_tick
-        };
+        let status = self.status(current_cut);
         Ym2610VgmCapture {
             board_name,
             board_name_ja,
-            tick_hz: self.tick_hz,
-            chip_hz: self.chip_hz,
-            duration_ticks: end.saturating_sub(self.start_tick),
+            tick_hz: status.tick_hz,
+            chip_hz: status.chip_hz,
+            duration_ticks: status.duration_ticks,
             writes: self.writes.clone(),
             adpcm_a: trim_adpcm_blocks(adpcm_a),
             adpcm_b: trim_adpcm_blocks(adpcm_b),
-            dropped: self.dropped,
+            dropped: status.dropped,
         }
     }
 }
@@ -167,10 +160,64 @@ fn trim_adpcm_blocks(bytes: &[u8]) -> Vec<u8> {
 }
 
 #[derive(Clone, Copy)]
-struct BoardMeta {
+pub(crate) struct BoardMeta {
     name: &'static str,
     tick_hz: u64,
     chip_hz: u32,
+    has_adpcm_b: bool,
+}
+
+impl BoardMeta {
+    pub(crate) const NGCD: Self = Self {
+        name: "Neo Geo CD",
+        tick_hz: NgcdTimebase::TICKS_PER_SECOND,
+        chip_hz: NGCD_YM2610_HZ,
+        has_adpcm_b: false,
+    };
+
+    pub(crate) fn cartridge(system: &System<NeoGeo>) -> Self {
+        let (name, chip_hz) = match system.neogeo_board() {
+            Board::Mvs => ("Neo Geo MVS", MVS_YM2610_HZ),
+            Board::Aes => ("Neo Geo AES", AES_YM2610_HZ),
+        };
+        Self {
+            name,
+            tick_hz: system.neogeo_grid().ticks_per_second(),
+            chip_hz,
+            has_adpcm_b: true,
+        }
+    }
+
+    fn status(self, log: Option<&Ym2610VgmLog>, cut: Time) -> Ym2610VgmStatus {
+        log.map_or(
+            Ym2610VgmStatus {
+                tick_hz: self.tick_hz,
+                chip_hz: self.chip_hz,
+                has_adpcm_b: self.has_adpcm_b,
+                ..Ym2610VgmStatus::default()
+            },
+            |log| log.status(cut.edge),
+        )
+    }
+
+    pub(crate) fn vgm_page(
+        self,
+        log: Option<&Ym2610VgmLog>,
+        cut: Time,
+        offset: usize,
+        limit: usize,
+    ) -> Ym2610VgmPage<'_> {
+        let remaining = log
+            .and_then(|log| log.writes.get(offset..))
+            .unwrap_or_default();
+        Ym2610VgmPage {
+            cut,
+            board_name: self.name,
+            available: log.is_some(),
+            status: self.status(log, cut),
+            writes: &remaining[..limit.min(MAX_YM2610_VGM_PAGE).min(remaining.len())],
+        }
+    }
 }
 
 fn project_fm(snap: &OpnbSnapshot) -> ([MdFmChannel; 4], [MdFmPitch; 3]) {
@@ -337,31 +384,9 @@ pub(crate) fn ngcd_ym2610_view(
         hold_68000: system.ngcd_debug_hold_68000(),
         recent_commands,
     };
-    let vgm_status = vgm.map_or(
-        Ym2610VgmStatus {
-            recording: false,
-            write_count: 0,
-            duration_ticks: 0,
-            tick_hz: NgcdTimebase::TICKS_PER_SECOND,
-            chip_hz: NGCD_YM2610_HZ,
-            has_adpcm_b: false,
-            dropped: 0,
-        },
-        |log| log.status(cut.edge),
-    );
+    let vgm_status = BoardMeta::NGCD.status(vgm, cut);
     let snap = system.ngcd_ym2610_snapshot();
-    project_snapshot(
-        cut,
-        BoardMeta {
-            name: "Neo Geo CD",
-            tick_hz: NgcdTimebase::TICKS_PER_SECOND,
-            chip_hz: NGCD_YM2610_HZ,
-        },
-        &snap,
-        mix,
-        player,
-        vgm_status,
-    )
+    project_snapshot(cut, BoardMeta::NGCD, &snap, mix, player, vgm_status)
 }
 
 /// Build the owned VGM capture payload for a Neo Geo CD system.
@@ -394,12 +419,7 @@ pub(crate) fn cartridge_ym2610_view_with_vgm(
     vgm: Option<&Ym2610VgmLog>,
 ) -> Ym2610Debug {
     let cut = system.cut();
-    let board = system.neogeo_board();
-    let (name, chip_hz) = match board {
-        Board::Mvs => ("Neo Geo MVS", MVS_YM2610_HZ),
-        Board::Aes => ("Neo Geo AES", AES_YM2610_HZ),
-    };
-    let tick_hz = system.neogeo_grid().ticks_per_second();
+    let meta = BoardMeta::cartridge(system);
     let (command, reply, nmi_enabled, _pending) = system.neogeo_sound_mailbox();
     let player = Ym2610SoundPlayerStatus {
         command,
@@ -410,31 +430,9 @@ pub(crate) fn cartridge_ym2610_view_with_vgm(
         hold_68000: system.neogeo_debug_hold_68000(),
         recent_commands,
     };
-    let vgm_status = vgm.map_or(
-        Ym2610VgmStatus {
-            recording: false,
-            write_count: 0,
-            duration_ticks: 0,
-            tick_hz,
-            chip_hz,
-            has_adpcm_b: true,
-            dropped: 0,
-        },
-        |log| log.status(cut.edge),
-    );
+    let vgm_status = meta.status(vgm, cut);
     let snap = system.neogeo_ym2610_snapshot();
-    project_snapshot(
-        cut,
-        BoardMeta {
-            name,
-            tick_hz,
-            chip_hz,
-        },
-        &snap,
-        mix,
-        player,
-        vgm_status,
-    )
+    project_snapshot(cut, meta, &snap, mix, player, vgm_status)
 }
 
 /// Build the owned VGM capture payload from the session's live log for a
@@ -492,4 +490,47 @@ pub fn cartridge_ym2610_vgm_capture(
         adpcm_b,
         dropped,
     }
+}
+
+#[test]
+fn vgm_page_bounds_and_drop_counts_match_the_retained_prefix() {
+    let meta = BoardMeta::NGCD;
+    let mut log = Ym2610VgmLog::start(meta, 100, (1, 8));
+    let initial = Ym2610VgmWrite {
+        tick: 0,
+        bank: 1,
+        reg: 8,
+        value: 1,
+    };
+    log.writes.resize(MAX_YM2610_VGM_WRITES - 1, initial);
+    let write = |port, value, at| NeoBusEvent::YmWrite { port, value, at };
+    log.fold(
+        &[
+            write(3, 2, 99),  // before capture
+            write(1, 3, 101), // wrong bank
+            write(3, 4, 102), // final retained write
+            write(3, 5, 103),
+            write(1, 6, 104),
+            write(3, 7, 105),
+            write(3, 8, 106), // at the exclusive cut
+        ],
+        106,
+    );
+    let page = |offset, limit| meta.vgm_page(Some(&log), Time::ngcd(106), offset, limit);
+    let first = page(0, usize::MAX);
+    assert_eq!(first.writes.len(), MAX_YM2610_VGM_PAGE);
+    assert_eq!(first.status.write_count, MAX_YM2610_VGM_WRITES);
+    assert_eq!(first.status.dropped, 2);
+    assert_eq!(first.status.duration_ticks, 6);
+    let last = page(MAX_YM2610_VGM_WRITES - 1, 2);
+    assert_eq!(
+        last.writes,
+        &[Ym2610VgmWrite {
+            tick: 2,
+            value: 4,
+            ..initial
+        }]
+    );
+    assert!(page(0, 0).writes.is_empty());
+    assert!(page(usize::MAX, usize::MAX).writes.is_empty());
 }

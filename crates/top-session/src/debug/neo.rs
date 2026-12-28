@@ -204,7 +204,7 @@ use super::{
     neo_bus::NeoBusLog,
     neo_events::NeoEventsLog,
     source,
-    ym2610::Ym2610VgmLog,
+    ym2610::{BoardMeta, Ym2610VgmLog},
     z80_registers,
 };
 
@@ -1033,20 +1033,12 @@ impl NeoDebugger {
     pub(crate) fn set_vgm_capture(
         &mut self,
         recording: bool,
-        tick_hz: u64,
-        chip_hz: u32,
-        has_adpcm_b: bool,
+        meta: BoardMeta,
         cut: u64,
         selected: (u8, u8),
     ) {
         if recording {
-            self.vgm = Some(Ym2610VgmLog::start(
-                tick_hz,
-                chip_hz,
-                has_adpcm_b,
-                cut,
-                selected,
-            ));
+            self.vgm = Some(Ym2610VgmLog::start(meta, cut, selected));
             self.exec.obs.vgm_on = true;
         } else {
             if let Some(log) = &mut self.vgm {
