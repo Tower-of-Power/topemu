@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use top_host_api::{
     DEFAULT_TRACE_CAPACITY, MAX_TRACE_CAPACITY, Probe, TraceConfig, TraceCpuMask, TraceEntry,
     TraceRegisters,
-    evidence::{ContextDictionary, InstructionMapping},
+    evidence::{ContextDictionary, ContextId, InstructionMapping},
 };
 use top_probe::{
     listing::{self, Cpu as Decoder},
@@ -186,8 +186,8 @@ fn mapping_json(mapping: InstructionMapping) -> Value {
     })
 }
 
-fn annotate(row: &mut Value, entry: &TraceEntry, contexts: &ContextDictionary) {
-    if let Some(id) = entry.context {
+pub(crate) fn annotate(row: &mut Value, context: Option<ContextId>, contexts: &ContextDictionary) {
+    if let Some(id) = context {
         if let Some(mapping) = contexts.get(id) {
             row["context_id"] = id.index().into();
             row["context"] = mapping_json(mapping);
@@ -261,7 +261,7 @@ pub(crate) fn get(server: &mut Server, args: &Args) -> Result<Output> {
             .take(limit)
             .map(|entry| {
                 let mut row = describe(probe, &cpus, entry);
-                annotate(&mut row, entry, &log.contexts);
+                annotate(&mut row, entry.context, &log.contexts);
                 row
             })
             .collect();

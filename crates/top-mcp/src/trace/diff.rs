@@ -105,7 +105,7 @@ impl Stream<'_> {
             "clock_domain": format!("{:?}", row.cut.domain), "tick": row.cut.edge,
             "elapsed_ticks": self.ticks(index),
         });
-        annotate(&mut value, row, self.contexts);
+        annotate(&mut value, row.context, self.contexts);
         Some(value)
     }
 }

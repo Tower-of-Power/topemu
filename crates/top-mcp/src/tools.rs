@@ -1030,7 +1030,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     ),
     tool(
         "debug.profile",
-        "Neo Geo two-CPU profile, with cost, loss and stack discontinuities per CPU.",
+        "Neo Geo two-CPU profile with sampled mappings when available, cost, loss and stack discontinuities per CPU.",
         &[
             LOG_ACTION,
             Param::new("cpu", Kind::Text, "m68k or z80, defaults to both. Capture always covers both."),

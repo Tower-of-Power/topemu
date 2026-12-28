@@ -450,31 +450,44 @@ fn cost(c: ProfileCost) -> Value {
 }
 
 fn cpu_profile(cpu: &ProfileCpu, table: &str, page: Page) -> Value {
+    let qualify = |mut row: Value, address: top_host_api::ProfileAddress| {
+        row["pc"] = json!(address.pc);
+        row["bank"] = json!(address.bank);
+        crate::trace::annotate(&mut row, address.context, &cpu.contexts);
+        row
+    };
     let mut result = match table {
         "functions" => page.rows(&cpu.functions, |f| {
-            json!({
-                "pc":f.entry.pc, "bank":f.entry.bank, "symbol":f.symbol, "entries":f.entries,
-                "self_cost":cost(f.self_cost), "inclusive_cost":cost(f.inclusive_cost),
-                "approximate_self":cost(f.approximate_self),
-                "approximate_inclusive":cost(f.approximate_inclusive),
-            })
+            qualify(
+                json!({
+                    "symbol":f.symbol, "entries":f.entries,
+                    "self_cost":cost(f.self_cost), "inclusive_cost":cost(f.inclusive_cost),
+                    "approximate_self":cost(f.approximate_self),
+                    "approximate_inclusive":cost(f.approximate_inclusive),
+                }),
+                f.entry,
+            )
         }),
         "calls" => {
             let inclusive = cpu.calls.inclusive();
             page.indexed(&cpu.calls.nodes, |i, node| {
-                json!({
-                    "index":i, "parent":node.parent, "pc":node.entry.pc, "bank":node.entry.bank,
-                    "symbol":node.symbol, "entries":node.entries, "self_cost":cost(node.self_cost),
-                    "inclusive_cost":cost(inclusive[i]),
-                })
+                qualify(
+                    json!({
+                        "index":i, "parent":node.parent,
+                        "symbol":node.symbol, "entries":node.entries, "self_cost":cost(node.self_cost),
+                        "inclusive_cost":cost(inclusive[i]),
+                    }),
+                    node.entry,
+                )
             })
         }
         _ => page.rows(&cpu.pcs, |row| {
-            json!({
-                "pc":row.address.pc, "bank":row.address.bank, "cost":cost(row.cost),
-            })
+            qualify(json!({"cost":cost(row.cost)}), row.address)
         }),
     };
+    if cpu.contexts.dropped() != 0 {
+        result["contexts_dropped"] = cpu.contexts.dropped().to_string().into();
+    }
     result["total"] = cost(cpu.total);
     result["resets"] = json!(cpu.resets);
     let loss = &cpu.loss;
@@ -490,23 +503,37 @@ fn cpu_profile(cpu: &ProfileCpu, table: &str, page: Page) -> Value {
     result
 }
 
+fn profile_page(
+    view: &top_host_api::MdProfilerView,
+    cpu: Option<&str>,
+    table: &str,
+    page: Page,
+) -> Value {
+    let mut result = json!({
+        "epoch":view.epoch, "gaps":view.gaps, "through":view.through.map(|t| t.edge),
+    });
+    for (name, data) in [("m68k", &view.m68k), ("z80", &view.z80)] {
+        if cpu.is_none_or(|id| id == name) {
+            result[name] = cpu_profile(data, table, page);
+            if !data.contexts.rows().is_empty() || data.contexts.dropped() != 0 {
+                result["address_qualification"] = json!("per_row");
+            }
+        }
+    }
+    result
+}
+
 pub(crate) fn profile(server: &mut Server, args: &Args) -> Result<Output> {
     let cpu = choice(args, "cpu", &["m68k", "z80"])?;
     let table = choice(args, "table", &["pcs", "functions", "calls"])?.unwrap_or("pcs");
     let mut result = capture(server, args, Log::Profile, move |probe, page| {
         let view = probe.md_profiler_view()?;
-        let mut result = json!({
-            "epoch":view.epoch, "gaps":view.gaps, "through":view.through.map(|t| t.edge),
-        });
-        for (name, data) in [("m68k", &view.m68k), ("z80", &view.z80)] {
-            if cpu.is_none_or(|id| id == name) {
-                result[name] = cpu_profile(data, table, page);
-            }
-        }
-        Ok(result)
+        Ok(profile_page(&view, cpu, table, page))
     })?;
     result["table"] = json!(table);
-    result["address_qualification"] = json!("logical_only");
+    if result.get("address_qualification").is_none() {
+        result["address_qualification"] = json!("logical_only");
+    }
     Ok(result.into())
 }
 
@@ -574,4 +601,98 @@ pub(crate) fn call_history(server: &mut Server, args: &Args) -> Result<Output> {
         Ok(result)
     })?;
     Ok(result.into())
+}
+
+#[test]
+fn profile_pages_resolve_equal_pcs_with_each_cpu_dictionary() {
+    use top_host_api::{
+        AddressSpace, MdProfilerView, ProfileCallNode, ProfileFunction, ProfilePc,
+        evidence::{
+            ContinuitySegment, EvidencePlane, EvidenceView, InstructionMapping, OccurrenceId,
+            PhysicalSpan, ProducerDescriptor, ProducerId, ProducerKind, StoreDescriptor, StoreId,
+        },
+    };
+
+    let mut view = MdProfilerView::default();
+    let store = StoreId(1);
+    for (index, cpu) in [(1, &mut view.m68k), (2, &mut view.z80)] {
+        let producer = ProducerId(index);
+        let producers = [ProducerDescriptor {
+            id: producer,
+            name: "test",
+            source: None,
+            kind: ProducerKind::Cpu { isa: "test" },
+            space: AddressSpace(1),
+            unit: std::num::NonZeroU8::MIN,
+        }];
+        let stores = [StoreDescriptor {
+            id: store,
+            name: "code",
+            byte_len: 256,
+        }];
+        let planes = [EvidencePlane { producer, store }];
+        let scope = EvidenceView::new(&producers, &stores, &planes, &[], 0)
+            .unwrap()
+            .location_scope(
+                producer,
+                0,
+                PhysicalSpan {
+                    store,
+                    start: 0,
+                    end: 256,
+                },
+                OccurrenceId {
+                    segment: ContinuitySegment(1),
+                    ordinal: 1,
+                },
+            )
+            .unwrap();
+        let mapping = |slot| InstructionMapping {
+            scope,
+            slot: Some(slot),
+            bank: Some(0x1_0001),
+        };
+        let _ = cpu.contexts.project_mapping(256, mapping(0));
+        for slot in [0, u64::MAX] {
+            let entry = cpu.contexts.project_mapping(42, mapping(slot));
+            let cost = ProfileCost {
+                executions: 1,
+                ticks: 3,
+            };
+            cpu.pcs.push(ProfilePc {
+                address: entry,
+                cost,
+            });
+            cpu.functions.push(ProfileFunction {
+                entry,
+                symbol: None,
+                entries: 1,
+                self_cost: cost,
+                inclusive_cost: cost,
+                approximate_self: ProfileCost::default(),
+                approximate_inclusive: ProfileCost::default(),
+            });
+            cpu.calls.nodes.push(ProfileCallNode {
+                parent: None,
+                entry,
+                symbol: None,
+                entries: 1,
+                self_cost: cost,
+            });
+        }
+    }
+    for table in ["pcs", "functions", "calls"] {
+        let result = profile_page(&view, None, table, Page { from: 1, limit: 1 });
+        assert_eq!(result["address_qualification"], "per_row");
+        for (name, producer) in [("m68k", 1), ("z80", 2)] {
+            assert_eq!(result[name]["contexts_dropped"], "1");
+            let row = &result[name]["records"][0];
+            assert_eq!(row["pc"], 42);
+            assert!(row["bank"].is_null());
+            assert_eq!(row["context_id"], 1);
+            assert_eq!(row["context"]["producer"], producer);
+            assert_eq!(row["context"]["slot"], u64::MAX.to_string());
+            assert_eq!(row["context"]["bank"], "65537");
+        }
+    }
 }

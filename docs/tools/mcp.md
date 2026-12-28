@@ -469,8 +469,14 @@ On AES/MVS, `missing_cartridge_events` lists missing board notifications
 until RE-NG-09. Only YM writes reach the raster log. Empty mailbox, IRQ,
 watchdog, reset, LSPC and palette histories cannot establish inactivity.
 The watchdog and command NMI detectors also depend on missing notifications.
-Profile addresses are `logical_only`. Raw bank samples do not establish full
-cartridge mappings (RE-NG-12) or identify a CD program generation.
+Profile addresses remain `logical_only` without sampled mapping evidence.
+Raw bank samples cannot establish full cartridge mappings (RE-NG-12) or
+identify a CD program generation. When a selected CPU has sampled or lost
+contexts, `address_qualification` is `per_row`. All three profile tables use
+the same `context_id` and `context` fields as `trace.get`. Each ID belongs
+to one CPU and profile epoch, including across pages. Rows without evidence
+omit these fields. Each CPU reports nonzero `contexts_dropped` as a decimal
+string alongside `loss`.
 
 ### Neo Geo video snapshots
 
