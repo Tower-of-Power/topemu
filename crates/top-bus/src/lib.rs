@@ -44,6 +44,7 @@ pub mod arm;
 pub mod av;
 mod device;
 pub mod diagnostic;
+pub mod fault;
 pub mod guest;
 mod line;
 pub mod observe;
