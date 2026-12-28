@@ -173,6 +173,18 @@ pub struct Memory<'a> {
     pub internal: &'a [u8],
 }
 
+#[cfg(test)]
+impl Memory<'_> {
+    fn respond(&mut self, soc: &mut Spg290, request: Request) -> Reply {
+        let mut sockets = Sockets {
+            ram: &mut *self.ram,
+            parallel: self.parallel,
+            internal: self.internal,
+        };
+        sockets.respond(soc, request)
+    }
+}
+
 fn read(bytes: &[u8], offset: usize) -> Reply {
     let Some(word) = bytes.get(offset..offset + 4) else {
         return Reply::Error;
