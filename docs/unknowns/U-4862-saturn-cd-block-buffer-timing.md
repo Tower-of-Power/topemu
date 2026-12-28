@@ -26,5 +26,7 @@ filed_from: "[CD block](../../crates/top-cdblock/src/lib.rs)"
   reported FAD and sampled partition counts. Repeat with a disconnected
   output. Fill the pool in mid-range, release one sector at different
   phases and identify the first retained FAD and restart delay.
-- **Current implementation choice** — The crate holds selector and buffer
-  state. Sector delivery and restart timing await CDB-02, CDB-03 and CDB-07.
+- **Current implementation choice** — During FAD play the command model
+  publishes the next FAD and CSCT together, also latching BFUL on the
+  last insertion. Immutable resident sectors are referenced by FAD.
+  The precise delay before pause and restart still needs a hardware trace.

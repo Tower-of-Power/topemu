@@ -1041,6 +1041,14 @@ fn an_epoch_eleven_file_starts_a_pending_query_from_the_saved_host_words() {
     remove_last_field(
         &mut bytes,
         b"SACD\x07\0\0\0\x01",
+        5,
+        0x9929_bf46_229d_75d7,
+        &[0, 24, 12],
+        7 + top_cdblock::drive::Drive::FILE_LEN,
+    );
+    remove_last_field(
+        &mut bytes,
+        b"SACD\x07\0\0\0\x01",
         4,
         0x5c8f_4a4d_5c75_081e,
         &[0, 22, 12],

@@ -77,7 +77,7 @@ impl CdBlock {
         self.state.selector_reset = Reset::new(groups);
     }
 
-    fn release_blocks(&mut self, partition: Option<u8>) {
+    pub(super) fn release_blocks(&mut self, partition: Option<u8>) {
         for (owner, fad) in self
             .state
             .block_partition
@@ -120,5 +120,82 @@ impl CdBlock {
             }
         }
         self.raise(hirq::ESEL);
+    }
+}
+
+impl CdBlock {
+    pub(super) fn configure_filter(&mut self, cmd: crate::Command, words: [u16; 4]) {
+        let [number, high] = words[2].to_be_bytes();
+        let Some(filter) = self.state.filters.get_mut(usize::from(number)) else {
+            return self.reject();
+        };
+        let low = words[0].to_be_bytes()[1];
+        if cmd == crate::Command::SetFilterRange {
+            filter.fad_start = u32::from(low) << 16 | u32::from(words[1]);
+            filter.fad_range = u32::from(high) << 16 | u32::from(words[3]);
+        } else if low & 0x80 != 0 {
+            *filter = Filter {
+                true_connection: filter.true_connection,
+                false_connection: filter.false_connection,
+                ..Filter::reset(number)
+            };
+        } else {
+            filter.mode = low;
+        }
+        self.answer_status();
+        self.state.drive.schedule(hirq::ESEL, 96);
+    }
+}
+
+impl Filter {
+    fn accepts(&self, fad: u32, raw: &[u8; crate::SECTOR_BYTES]) -> bool {
+        if self.mode & 0x40 != 0 && (fad < self.fad_start || fad - self.fad_start >= self.fad_range)
+        {
+            return false;
+        }
+        let [file, channel, submode, coding] = if raw[15] == 2 {
+            top_disc::mode2::subheaders(raw)[0].to_bytes()
+        } else {
+            [0; 4]
+        };
+        let matches = (self.mode & 1 == 0 || self.file == file)
+            && (self.mode & 2 == 0 || self.channel == channel)
+            && (self.mode & 4 == 0 || self.submode_value == submode & self.submode_mask)
+            && (self.mode & 8 == 0 || self.coding_value == coding & self.coding_mask);
+        matches != (self.mode & 0x10 != 0 && self.mode & 15 != 0)
+    }
+}
+
+impl crate::CdBlockState {
+    pub(super) fn route_sector(&mut self, raw: &[u8; crate::SECTOR_BYTES]) {
+        let mut input = self.device_connection;
+        for _ in 0..crate::FILTERS {
+            let Some(filter) = self.filters.get(usize::from(input)) else {
+                return;
+            };
+            if !filter.accepts(self.fad, raw) {
+                input = filter.false_connection;
+                continue;
+            }
+            if filter.true_connection == DISCONNECTED {
+                return;
+            }
+            // Stable compaction keeps new arrivals behind older sectors
+            // even after arbitrary deletions in other partitions.
+            let mut next = 0;
+            for i in 0..crate::BLOCKS {
+                if self.block_partition[i] != DISCONNECTED {
+                    self.block_partition.swap(next, i);
+                    self.block_fad.swap(next, i);
+                    next += 1;
+                }
+            }
+            self.block_partition[next] = filter.true_connection;
+            self.block_fad[next] = self.fad;
+            if self.free_blocks() == 0 {
+                self.hirq |= hirq::BFUL;
+            }
+            return;
+        }
     }
 }

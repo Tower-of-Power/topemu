@@ -66,6 +66,8 @@
 //! 4. Tower of Power, `docs/research/saturn/README.md` §§2, 3 and 12.
 //! 5. Mednafen, Saturn module, `src/ss/ss.cpp`, `src/ss/scu.inc` and
 //!    `src/ss/sh7095.inc`: read for behaviour that the documents leave open.
+//!    CS2 read strobes at `f0ee9d595db68ad5247ba5ac6a8367fdced9c3fc`,
+//!    `src/ss/scu.inc:1106–1120,1170–1179,1287`.
 //! 6. Sega, *SCU User's Manual*, document ST-097-R5-072694: the buses and the
 //!    memory map.
 //! 7. Mednafen 1.32.1, `src/ss/ss.cpp:1431-1461,1476-1479`, console firmware

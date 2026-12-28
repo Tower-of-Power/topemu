@@ -29,7 +29,7 @@ const PROGRAM: [u16; 8] = [
 fn saturn_tables_identities_and_files() {
     assert_eq!(MACHINE_TAG, *b"SATN");
     assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"SABD", 8));
-    assert_eq!(BEHAVIOUR_EPOCH, 17);
+    assert_eq!(BEHAVIOUR_EPOCH, 18);
     let rom = test_rom();
     let ids = [Area::Japan, Area::EuropePal].map(|area| {
         let boot = || {
@@ -53,13 +53,7 @@ fn saturn_tables_identities_and_files() {
             system.run_until(&mut Play, at, &mut recovery),
             RunOutcome::Reached(reached) if reached == at
         ));
-        let mut count = 0;
-        system.machine().blocks(|block| {
-            if (block.id().path, block.id().key) == ([0; 4], 2) {
-                count = u32::from_be_bytes(block.bytes()[0x10..0x14].try_into().unwrap());
-            }
-        });
-        assert!((100..10_000).contains(&count), "{count} rounds");
+        check_counter(system.machine());
         let mut scratch = system.state_scratch();
         let (bytes, entries) = system.saturn_file_requirements(&mut scratch).unwrap();
         let mut file = vec![0; bytes];
@@ -69,7 +63,7 @@ fn saturn_tables_identities_and_files() {
             .unwrap();
         assert_eq!(report.compatibility, Compatibility::Exact);
         (
-            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16].map(|epoch| {
+            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17].map(|epoch| {
                 u128::from_be_bytes(system.machine().prior_file_fingerprint(epoch).unwrap())
             }),
             u128::from_be_bytes(system.machine().config().identity().fingerprint),
@@ -99,9 +93,10 @@ fn saturn_tables_identities_and_files() {
                         0x4c3d_c096_c238_fe93_32ad_2d0b_02d8_817d,
                         0x5685_2fd4_9962_6850_9464_ae69_6710_96f7,
                         0xefe0_100e_baec_6ae7_b3fa_84a5_6096_3470,
+                        0x74cb_a95f_355f_b178_f172_0beb_336c_2b33,
                     ],
-                    0x74cb_a95f_355f_b178_f172_0beb_336c_2b33,
-                    0x989f_dfae_ee61_6d38,
+                    0x328c_ceb1_ba1a_f560_87f1_64bf_a489_c422,
+                    0xe94e_3b4b_1db0_edf9,
                 ),
                 (
                     [
@@ -121,13 +116,24 @@ fn saturn_tables_identities_and_files() {
                         0x8afa_09c6_f6f2_69ee_15ee_5237_055a_465c,
                         0x6b04_68aa_344a_8c33_771c_5b77_6838_891e,
                         0xe6c9_c0b2_3acb_70d8_3dfe_2df1_ea90_13e0,
+                        0xde8f_0354_af98_5b10_b3ff_3b5e_eaf1_35fe,
                     ],
-                    0xde8f_0354_af98_5b10_b3ff_3b5e_eaf1_35fe,
-                    0x1554_69af_2aee_7222,
+                    0xf2b8_183f_20bf_85fb_3bdd_711b_131c_3709,
+                    0x9c8d_cd5b_ab9b_969b,
                 ),
             ]
         )
     );
+}
+
+fn check_counter(machine: &Machine) {
+    let mut count = 0;
+    machine.blocks(|block| {
+        if (block.id().path, block.id().key) == ([0; 4], 2) {
+            count = u32::from_be_bytes(block.bytes()[0x10..0x14].try_into().unwrap());
+        }
+    });
+    assert!((100..10_000).contains(&count), "{count} rounds");
 }
 
 fn test_rom() -> Vec<u8> {

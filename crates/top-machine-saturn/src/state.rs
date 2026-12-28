@@ -249,6 +249,10 @@ const POSITIONAL_REVISION: u16 = 1;
 const WIRING: &[u8] = b"Saturn; two SH7604, SCU, SMPC, VDP1, VDP2, SCSP with a 68EC000, CD block \
     without a drive, 2 MiB work RAM, 32 KiB backup RAM, 512 KiB boot ROM, no cartridge, \
     a control pad in each port";
+const WIRING_WITH_DISC: &[u8] =
+    b"Saturn; two SH7604, SCU, SMPC, VDP1, VDP2, SCSP with a 68EC000, CD block \
+    with a resident CD, 2 MiB work RAM, 32 KiB backup RAM, 512 KiB boot ROM, no cartridge, \
+    a control pad in each port";
 /// What the memories hold at power on.
 const POWER: PowerOn = PowerOn {
     seed: file::DEFAULT_SEED,
@@ -289,7 +293,7 @@ pub(crate) fn power_on(block: &mut MemBlock) {
 /// Launch inputs that a state must agree with.
 pub struct Parameters {
     pub(crate) profile: Profile,
-    boot_rom: Medium,
+    media: [Medium; 2],
     tables: u64,
     /// The entry table of the sound processor. The main processors save the
     /// revisions of theirs.
@@ -307,10 +311,43 @@ impl Parameters {
         Self {
             profile,
             fingerprint: Self::fingerprint(profile, tables, &boot_rom, BEHAVIOUR_EPOCH),
-            boot_rom,
+            media: [
+                boot_rom,
+                Medium {
+                    hash: [0; 32],
+                    len: 0,
+                },
+            ],
             tables,
             continuations: [top_core::cpu_identity::m68000_continuations()],
         }
+    }
+
+    pub(crate) fn set_disc(&mut self, disc: &top_disc::CdMedia) {
+        // The raw timeline digest alone does not distinguish track boundaries.
+        let mut hash = Sha256::new();
+        hash.update(disc.media_digest());
+        hash.update(
+            disc.lead_in()
+                .disc_type
+                .map_or(0, top_disc::DiscType::to_byte)
+                .to_be_bytes(),
+        );
+        for (i, track) in disc.tracks().iter().enumerate() {
+            hash.update(track.start.to_be_bytes());
+            hash.update(track.index_one.to_be_bytes());
+            hash.update([disc.control(i).unwrap_or_default()]);
+        }
+        self.media[1] = Medium {
+            hash: hash.finalize().into(),
+            len: u64::from(disc.lead_out()) * 2448,
+        };
+        let mut combined = Sha256::new();
+        combined.update(self.fingerprint);
+        combined.update(WIRING_WITH_DISC);
+        combined.update(self.media[1].hash);
+        combined.update(self.media[1].len.to_be_bytes());
+        self.fingerprint.copy_from_slice(&combined.finalize()[..16]);
     }
 
     fn fingerprint(profile: Profile, tables: u64, boot_rom: &Medium, epoch: u16) -> [u8; 16] {
@@ -338,10 +375,16 @@ impl Parameters {
     /// A copy that outlives a mutable borrow of the machine.
     pub(crate) const fn detached(&self) -> Self {
         Self {
-            boot_rom: Medium {
-                hash: self.boot_rom.hash,
-                len: self.boot_rom.len,
-            },
+            media: [
+                Medium {
+                    hash: self.media[0].hash,
+                    len: self.media[0].len,
+                },
+                Medium {
+                    hash: self.media[1].hash,
+                    len: self.media[1].len,
+                },
+            ],
             ..*self
         }
     }
@@ -378,7 +421,11 @@ impl Parameters {
             fields: &[
                 IdentityField {
                     name: "composition",
-                    bytes: WIRING,
+                    bytes: if self.media[1].len == 0 {
+                        WIRING
+                    } else {
+                        WIRING_WITH_DISC
+                    },
                 },
                 IdentityField {
                     name: "area",
@@ -403,7 +450,7 @@ impl Parameters {
                     bytes: &self.tables.to_be_bytes(),
                 },
             ],
-            manifest: core::slice::from_ref(&self.boot_rom),
+            manifest: &self.media[..if self.media[1].len == 0 { 1 } else { 2 }],
         })
     }
 }
@@ -531,6 +578,20 @@ impl Stateful for Machine {
         Scsp::validate(&s.scsp, &top_scsp::Config)?;
         M68000::validate(&s.sound_cpu, sound::processor(time).config())?;
         CdBlock::validate(&s.cd, &top_cdblock::Config)?;
+        let lead_out =
+            u32::try_from(params.media[1].len / 2448).map_err(|_| StateError::InvalidScalar)?;
+        if !s.cd.drive.fits_disc(lead_out)
+            || s.cd
+                .block_partition
+                .iter()
+                .zip(s.cd.block_fad)
+                .any(|(&owner, fad)| {
+                    owner != top_cdblock::DISCONNECTED
+                        && !(top_cdblock::FAD_OFFSET..lead_out).contains(&fad)
+                })
+        {
+            return Err(StateError::InvalidScalar);
+        }
         // The bus of the sound processor answers at once or not at all.
         if s.sound_cpu.active_grant().is_none() && board_fits(s, time) {
             Ok(())
@@ -631,10 +692,13 @@ impl Stateful for Machine {
 impl FileMachine for Machine {
     fn prior_file_fingerprint(&self, epoch: u32) -> Option<[u8; 16]> {
         let p = &self.params;
+        if p.media[1].len != 0 {
+            return None;
+        }
         let epoch = u16::try_from(epoch).ok()?;
         (1..BEHAVIOUR_EPOCH)
             .contains(&epoch)
-            .then(|| Parameters::fingerprint(p.profile, p.tables, &p.boot_rom, epoch))
+            .then(|| Parameters::fingerprint(p.profile, p.tables, &p.media[0], epoch))
     }
 
     fn visit<V: Visitor>(s: &mut Scalars, visitor: &mut V) -> Result<(), file::Error> {

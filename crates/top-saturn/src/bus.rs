@@ -8,8 +8,9 @@
 //!    upper one first. A read behind the SCU always takes both halves of the
 //!    long word, whatever its size, and the processor picks its lanes. Writes
 //!    take only the halves they need.
-//! 2. **CD block.** Of the two halves of a read only the first reaches the CD
-//!    block; the second gives the same word again.
+//! 2. **CD block.** In the upper half of CS2 only the first read reaches
+//!    the device. The lower mirror passes both reads, so a long access to
+//!    the transfer port takes two successive words. Single-source \[5].
 //! 3. **Write buffer.** A write to the B-bus ends for the processor after two
 //!    cycles. The device takes longer, and the next B-bus access waits for
 //!    it.

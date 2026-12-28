@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Command answers, the periodic report and the interrupt factors that go
-//! with them. The rules are in the crate header, quirks 1, 2, 6 and 8–15.
+//! with them. The rules are in the crate header, quirks 1, 2, 6 and 8–22.
 
 use crate::{CdBlock, CdBlockState, Command, hirq, status};
 
@@ -40,6 +40,24 @@ impl Dispatch {
         let remaining = match Command::from_code(words[0].to_be_bytes()[0]) {
             Some(
                 Command::GetStatus
+                | Command::InitializeSystem
+                | Command::ChangeDirectory
+                | Command::GetFileSystemScope
+                | Command::GetToc
+                | Command::GetSessionInfo
+                | Command::Authenticate
+                | Command::IsAuthenticated
+                | Command::SetFilterMode
+                | Command::SetFilterRange
+                | Command::SetDeviceConnection
+                | Command::GetDeviceConnection
+                | Command::GetBufferSize
+                | Command::GetSectorNumber
+                | Command::GetSectorData
+                | Command::GetThenDeleteSectorData
+                | Command::DeleteSectorData
+                | Command::Play
+                | Command::Seek
                 | Command::GetHardwareInfo
                 | Command::EndDataTransfer
                 | Command::GetCopyError
@@ -81,6 +99,14 @@ impl Dispatch {
         }
     }
 
+    pub(super) fn upgrade_v5(self, waits: bool) -> Self {
+        if waits && self.remaining == 0 {
+            Self::start(self.words)
+        } else {
+            self
+        }
+    }
+
     fn valid(self, waits: bool, occupied: bool) -> bool {
         if !waits {
             return self == Self::IDLE;
@@ -100,9 +126,10 @@ impl CdBlockState {
         self.selector_reset.valid()
             && self.abort_clock <= 2 * ABORT_PHASE
             && (!resetting || self.abort_clock == 0)
-            && self
-                .dispatch
-                .valid(self.command_waits, resetting || self.abort_clock != 0)
+            && self.dispatch.valid(
+                self.command_waits,
+                resetting || self.abort_clock != 0 || self.drive.delay != 0,
+            )
     }
 
     /// The time between two reports in the present drive state.
@@ -122,9 +149,15 @@ impl CdBlock {
     pub fn next_event(&self) -> u32 {
         let left = match self.state.abort_clock {
             0 if self.state.selector_reset.remaining != 0 => self.state.selector_reset.remaining,
+            0 if self.state.drive.delay != 0 => self.state.drive.delay,
             0 => self.state.dispatch.remaining,
             n if n > ABORT_PHASE => n - ABORT_PHASE,
             n => n,
+        };
+        let left = match (left, self.state.drive.ticks) {
+            (0, d) => d,
+            (n, 0) => n,
+            (n, d) => n.min(d),
         };
         if left == 0 {
             self.next_report()
@@ -140,6 +173,8 @@ impl CdBlock {
             let step = clocks.min(self.next_event());
             clocks -= step;
             self.advance_report(step);
+            let delayed = self.state.drive.delay != 0;
+            self.advance_drive(step);
             if self.state.abort_clock != 0 {
                 self.state.abort_clock -= step;
                 if self.state.abort_clock == ABORT_PHASE {
@@ -147,6 +182,8 @@ impl CdBlock {
                 }
             } else if self.state.selector_reset.remaining != 0 {
                 self.advance_selector_reset(step);
+            } else if delayed {
+                self.delayed_factor(step);
             } else if self.state.dispatch.remaining != 0 {
                 self.state.dispatch.remaining -= step;
                 if self.state.dispatch.remaining == 0 {
@@ -157,13 +194,16 @@ impl CdBlock {
     }
 
     fn complete_command(&mut self) {
+        if self.checking() {
+            return self.answer([0xffff; 4]);
+        }
         match Command::from_code(self.state.dispatch.words[0].to_be_bytes()[0]) {
             Some(Command::GetStatus) => self.answer_status(),
             Some(Command::GetHardwareInfo) => {
                 self.answer([u16::from(self.state.status) << 8, 2, 0, 0x0600]);
             }
             Some(Command::EndDataTransfer) => {
-                self.answer([u16::from_be_bytes([self.state.status, 0xFF]), 0xFFFF, 0, 0]);
+                self.finish_read();
             }
             Some(Command::ResetSelector) => self.reset_selector(self.state.dispatch.words),
             Some(Command::SetSectorLength) => self.set_sector_lengths(self.state.dispatch.words),
@@ -172,15 +212,18 @@ impl CdBlock {
             }
             Some(Command::AbortFile) => {
                 self.answer_status();
+                self.abort_read();
                 self.state.abort_clock = 2 * ABORT_PHASE;
             }
-            _ => unreachable!("only implemented commands have a deadline"),
+            Some(cmd) => self.drive_command(cmd, self.state.dispatch.words),
+            None => unreachable!("only implemented commands have a deadline"),
         }
     }
 
     /// Advance the periodic report by `clocks` of [`CLOCK_HZ`]. Returns
     /// whether a report was due, which raises SCDQ.
     pub fn advance_report(&mut self, clocks: u32) -> bool {
+        let checking = self.checking();
         let s = &mut self.state;
         let mut left = clocks;
         let mut due = false;
@@ -193,7 +236,11 @@ impl CdBlock {
         if due {
             // An answer stays until the host has read it.
             if s.response_read && !s.command_waits {
-                s.response = s.standard_response(status::PERIODIC);
+                s.response = if checking {
+                    [0x20ff, 0xffff, 0xffff, 0xffff]
+                } else {
+                    s.standard_response(status::PERIODIC)
+                };
             }
             s.hirq |= hirq::SCDQ;
         }
@@ -275,6 +322,13 @@ mod tests {
             remaining: 19,
         };
         assert_eq!(query.upgrade_v3(true), query);
+        assert_eq!(query.upgrade_v5(true), query);
+        let toc = Dispatch {
+            words: [0x0200, 0, 0, 0],
+            remaining: 0,
+        };
+        assert_eq!(toc.upgrade_v5(true).remaining, 84);
+        assert_eq!(toc.upgrade_v5(false), toc);
         assert!(!query.valid(true, true));
         assert!(!Dispatch::IDLE.upgrade_v3(true).valid(true, false));
     }

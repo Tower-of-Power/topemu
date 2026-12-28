@@ -35,5 +35,9 @@ filed_from: "[CD block](../../crates/top-cdblock/src/lib.rs)"
   signature has not been measured. Reset Selector occupies the command
   processor for another 150, 300 or 400 ticks as in R-10. The reference
   delays some group resets for an overlapping device-connection query.
-  That interaction remains open until the query is implemented (CDB-07).
-  Drive scheduling remains for CDB-02 and CDB-05.
+  That overlap remains open. Resident data reads use the R-10 FAD seek
+  estimate. The model combines startup, acquisition and staging into one
+  deadline and exposes the target immediately. Plain initialization and
+  seek-to-pause use one double-speed sector period. Intermediate pickup reports,
+  the pause transition and command overlap during software reset still
+  need measurement.

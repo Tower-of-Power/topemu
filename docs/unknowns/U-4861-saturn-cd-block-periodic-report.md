@@ -28,5 +28,6 @@ filed_from: "[CD block](../../crates/top-cdblock/src/lib.rs)"
   periodic bit after release. Repeat with a partial command write.
 - **Current implementation choice** — The independent report clock uses
   one sector period in PLAY and 187,065 ticks at 11,289,600 Hz otherwise.
-  SCDQ continues while publication waits for command completion and a CR4
-  read. Drive-relative phase remains open.
+  A data delivery schedules the next report 17,712 ticks later, following
+  the single-source timing in R-10. SCDQ continues while publication waits
+  for command completion and a CR4 read. Drive-relative phase remains open.

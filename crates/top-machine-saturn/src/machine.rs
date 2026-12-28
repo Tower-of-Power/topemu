@@ -280,7 +280,7 @@ pub(crate) fn latest(board: &BoardScalars, processors: [&top_sh7604::Scalars; 2]
         .fold(LocalTime::from_clocks(0), LocalTime::max)
 }
 
-/// A Saturn without a disc or a cartridge, with a digital pad in each port.
+/// A Saturn without a cartridge, with a digital pad in each port.
 pub struct Machine {
     pub(crate) processors: [Sh7604; 2],
     pub(crate) devices: Devices,

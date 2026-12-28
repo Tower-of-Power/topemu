@@ -52,6 +52,7 @@ pub enum PowerOnError {
     BootRom(BootRomSize),
     /// The save file has another size than the backup memory.
     BackupSize,
+    UnsupportedDisc,
     State(StateError),
 }
 
@@ -60,6 +61,7 @@ impl fmt::Display for PowerOnError {
         match self {
             Self::Firmware(error) => fmt::Display::fmt(error, f),
             Self::BootRom(BootRomSize) => f.write_str("the boot ROM is not an image of 512 KiB"),
+            Self::UnsupportedDisc => f.write_str("the drive requires a resident single-session CD"),
             Self::BackupSize => f.write_str("the backup memory has a file of another size"),
             Self::State(error) => write!(f, "the machine cannot start: {error:?}"),
         }
@@ -104,8 +106,25 @@ impl Saturn {
         launch: Launch<'_>,
         instance: NonZeroU64,
     ) -> Result<System<Self>, PowerOnError> {
+        Self::power_on_with_disc(launch, None, instance)
+    }
+
+    /// Start with an optional resident CD. The BIOS sees the drive from reset.
+    ///
+    /// # Errors
+    /// As for [`Self::power_on`], also refusing unsupported media layouts.
+    pub fn power_on_with_disc(
+        launch: Launch<'_>,
+        disc: Option<top_disc::CdMedia>,
+        instance: NonZeroU64,
+    ) -> Result<System<Self>, PowerOnError> {
         let mut machine = Machine::new(launch.profile, launch.boot_rom, launch.start)
             .map_err(PowerOnError::BootRom)?;
+        if let Some(media) = disc {
+            machine.params.set_disc(&media);
+            machine.devices.hw.cd =
+                top_cdblock::CdBlock::with_disc(media).ok_or(PowerOnError::UnsupportedDisc)?;
+        }
         machine.blocks_mut(power_on);
         if let Some(file) = launch.backup
             && !machine.load_backup(file)
@@ -289,7 +308,7 @@ impl SaturnExt for System<Saturn> {
             backup: Some(machine.backup()),
         };
         let instance = NonZeroU64::new(self.state().instance()).expect("nonzero launch instance");
-        let mut next = Saturn::power_on(launch, instance)?;
+        let mut next = Saturn::power_on_with_disc(launch, machine.cd().disc().cloned(), instance)?;
         for (port, pressed) in machine.devices.hw.board.pads.into_iter().enumerate() {
             next.saturn_set_pad(port, pressed)
                 .map_err(PowerOnError::State)?;
