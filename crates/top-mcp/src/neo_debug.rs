@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use top_host_api::{
     DebugError, NeoBusView, NeoEvent, NeoEventCategory, NeoEventKind, NeoFaultKind, NeoFinding,
     NeoIrqOutcome, NeoMailbox, NeoMailboxKind, NeoMasterWaits, NeoResetCause, NeoSpacingRule,
-    NeoWaitCause, NeoWatchdogKind, Probe, ProfileCost, ProfileCpu,
+    NeoWaitCause, NeoWatchdogKind, Probe, ProfileCost, ProfileCpu, SourceId, neo_irq_names,
     observe::{StackBoundary, StackFlow, StackLevel},
 };
 
@@ -193,7 +193,9 @@ fn event(e: &NeoEvent) -> Value {
             json!({"kind":"palette_write", "offset":offset, "value":value, "lanes":lanes})
         }
         K::YmWrite { port, value } => json!({"kind":"ym_write", "port":port, "value":value}),
-        K::Irq { level, sources } => json!({"kind":"irq", "level":level, "sources":sources}),
+        K::Irq { level, sources } => json!({
+            "kind":"irq", "level":level, "sources":sources, "source_names":neo_irq_names(sources),
+        }),
         K::IrqAccepted { level, vector } => {
             json!({"kind":"irq_accepted", "level":level, "vector":vector})
         }
@@ -301,6 +303,14 @@ fn mailbox(m: &NeoMailbox) -> Value {
     row
 }
 
+fn cpu_id(source: SourceId) -> Option<&'static str> {
+    match source {
+        top_session::NEO_M68K => Some("m68k"),
+        top_session::NEO_Z80 => Some("z80"),
+        _ => None,
+    }
+}
+
 fn waits(w: NeoMasterWaits) -> Value {
     json!({"waits":w.waits, "dma_hold_ticks":w.dma_hold_ticks, "sound_bus_hold_ticks":w.sound_bus_hold_ticks})
 }
@@ -336,7 +346,8 @@ fn bus_summary(view: &NeoBusView) -> Value {
         },
         "snapshot":{
             "pending_irq":s.pending_irq.map(|i| json!({
-                "level":i.level, "sources":i.sources, "asserted_at":i.asserted_at.edge,
+                "level":i.level, "sources":i.sources, "source_names":neo_irq_names(i.sources),
+                "asserted_at":i.asserted_at.edge,
             })),
             "sound_bus_held":s.sound_bus_held, "sound_bus_held_since":s.sound_bus_held_since.map(|t| t.edge),
             "unread_command":s.unread_command.map(|(v,t)| json!({"value":v, "at":t.edge})),
@@ -358,7 +369,7 @@ fn bus(view: &NeoBusView, page: Page, filter: Option<&str>) -> Value {
                 NeoWaitCause::SoundBusHold => "sound_bus_hold",
             };
             json!({
-                "seq":w.seq, "at":w.at.edge, "source":w.source.0, "cause":cause,
+                "seq":w.seq, "at":w.at.edge, "source":w.source.0, "cpu":cpu_id(w.source), "cause":cause,
                 "wait_ticks":w.wait_ticks, "request_edge":w.request_edge, "grant_edge":w.grant_edge,
             })
         });
@@ -372,7 +383,8 @@ fn bus(view: &NeoBusView, page: Page, filter: Option<&str>) -> Value {
                 NeoIrqOutcome::Preempted => "preempted",
             };
             json!({
-                "seq":i.seq, "level":i.level, "sources":i.sources, "vector":i.vector,
+                "seq":i.seq, "level":i.level, "sources":i.sources, "source_names":neo_irq_names(i.sources),
+                "vector":i.vector,
                 "asserted_at":i.asserted_at.edge, "ended_at":i.ended_at.edge,
                 "latency_ticks":i.latency_ticks, "outcome":outcome,
             })
@@ -410,7 +422,8 @@ fn finding(f: &NeoFinding) -> Value {
     });
     json!({
         "kind":f.kind.id(), "first":f.first.edge, "last":f.last.edge, "count":f.count,
-        "source":f.source.map(|s| s.0), "pc":f.pc, "line":f.line, "rule":rule,
+        "source":f.source.map(|s| s.0), "cpu":f.source.and_then(cpu_id),
+        "pc":f.pc, "line":f.line, "rule":rule,
         "measured":f.measured, "bound":f.bound, "worst":f.worst,
     })
 }

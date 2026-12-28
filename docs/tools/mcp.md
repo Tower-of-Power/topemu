@@ -413,7 +413,9 @@ own order below.
   field-relative row, physical line and dot at the bus effect. `retained`
   and `dropped` cover the entire ring before filtering.
 - `stream:"bus"` returns a snapshot, cumulative totals and five independent
-  pages. Use `category` to select `wait`, `irq`, `mailbox`, `watchdog` or
+  pages. Waits and fault findings identify the CPU by `cpu` and numeric
+  `source` when known. IRQs report the `sources` bitmask and decoded
+  `source_names`. Use `category` to select `wait`, `irq`, `mailbox`, `watchdog` or
   `dma`. Each has its own sequence and eviction count (`dropped`). Mailbox
   overwrites are separate from evictions. Read `delay_ticks` measures time
   since the observed write, with null for missing context. DMA starts use

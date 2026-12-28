@@ -568,6 +568,12 @@ fn neo_logs_reject_invalid_requests_before_mutation_and_require_admission() {
             );
         }
     }
+    let enabled = other
+        .session()
+        .unwrap()
+        .probe(|p| Ok(p.md_profiler_enabled()))
+        .unwrap();
+    assert_eq!(enabled, Some(false));
 }
 
 #[test]
@@ -697,6 +703,7 @@ fn neo_logs_match_mailbox_delays_and_fault_evidence() {
     assert_eq!(view["gaps"], faults.gaps);
     let row = &view["records"][0];
     assert_eq!(row["rule"], "data_to_next");
+    assert_eq!(row["cpu"], "m68k");
     assert_eq!(row["measured"], spacing.measured);
     assert_eq!(row["bound"], 12);
     assert_eq!(row["worst"], spacing.worst);
