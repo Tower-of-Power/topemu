@@ -2187,23 +2187,12 @@ fn m68k_trace_wraps_ring_buffer_and_matches_untraced_run() {
     assert_eq!(traced.state_hash().unwrap(), plain.state_hash().unwrap());
 }
 
-#[test]
-fn retained_mapping_trace_and_profile_withdraw_together_and_reset_on_load() {
-    use crate::debug::{
-        neo::NeoCpu,
-        neo_analysis::{Analysis, Stage as Journal},
-    };
-    use top_core::observe::{StackBoundary, StackFlow, StackLevel};
-    use top_host_api::{
-        TraceConfig,
-        evidence::{
-            ContinuitySegment, EvidencePlane, EvidenceView, InstructionMapping, OccurrenceId,
-            PhysicalSpan, ProducerDescriptor, ProducerId, ProducerKind, StoreDescriptor, StoreId,
-        },
+fn mapping(slot: u64) -> top_host_api::evidence::InstructionMapping {
+    use top_host_api::evidence::{
+        ContinuitySegment, EvidencePlane, EvidenceView, InstructionMapping, OccurrenceId,
+        PhysicalSpan, ProducerDescriptor, ProducerId, ProducerKind, StoreDescriptor, StoreId,
     };
 
-    let session = boot_aes();
-    let board = &session.system;
     let producer = ProducerId(1);
     let store = StoreId(1);
     let producers = [ProducerDescriptor {
@@ -2221,7 +2210,7 @@ fn retained_mapping_trace_and_profile_withdraw_together_and_reset_on_load() {
     }];
     let planes = [EvidencePlane { producer, store }];
     let dictionary = EvidenceView::new(&producers, &stores, &planes, &[], 0).unwrap();
-    let mapping = |slot| InstructionMapping {
+    InstructionMapping {
         scope: dictionary
             .location_scope(
                 producer,
@@ -2239,7 +2228,20 @@ fn retained_mapping_trace_and_profile_withdraw_together_and_reset_on_load() {
             .unwrap(),
         bank: Some(5),
         slot: Some(slot),
+    }
+}
+
+#[test]
+fn retained_mapping_trace_and_profile_withdraw_together_and_reset_on_load() {
+    use crate::debug::{
+        neo::NeoCpu,
+        neo_analysis::{Analysis, Stage as Journal},
     };
+    use top_core::observe::{StackBoundary, StackFlow, StackLevel};
+    use top_host_api::TraceConfig;
+
+    let session = boot_aes();
+    let board = &session.system;
     let mut analysis = Analysis::default();
     analysis.set_trace(Some(TraceConfig::default())).unwrap();
     analysis.set_profiler::<System<NeoGeo>>(true);

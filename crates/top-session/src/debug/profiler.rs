@@ -567,15 +567,15 @@ impl CpuLog {
         for sample in future.into_iter().flatten().chain(stream.events.drain(..)) {
             if sample.retained(cut) {
                 self.observe(cpu, symbols, sample);
-            } else if matches!(sample, Sample::Start(_)) {
+            } else if !matches!(sample, Sample::Start(_)) {
                 // A pre-start at the exclusive cut is still due. An edit
                 // can replace it before resume, so only execution can bind it.
-                continue;
-            } else if let Some(slot) = self.future.get_mut(pending) {
-                *slot = Some(sample);
-                pending += 1;
-            } else {
-                increment(&mut stream.dropped);
+                if let Some(slot) = self.future.get_mut(pending) {
+                    *slot = Some(sample);
+                    pending += 1;
+                } else {
+                    increment(&mut stream.dropped);
+                }
             }
         }
         if stream.dropped != 0 {

@@ -337,14 +337,14 @@ fn mapped_replay_withdraws_discovery_equality_and_failed_passes() {
 #[test]
 fn saved_return_mapping_is_independent_of_call_site_and_destination() {
     let caller = window(0, 0, 0);
-    let callee = window(0, 0, 1);
+    let destination = window(0, 0, 1);
     let saved = window(0, 0, 2);
     let run = |resumed| {
         let mut log = Log::with_banking(1, Banking::Reported);
         let mut pass = log.begin();
         pass.start(0, sample(0, 0x100, caller));
         pass.boundary(0, call(3, 1, 0x102), Some(saved));
-        pass.start(0, sample(3, 0x200, callee));
+        pass.start(0, sample(3, 0x200, destination));
         pass.boundary(0, pop(4, 0x102, 0), None);
         pass.start(0, sample(4, 0x102, resumed));
         pass.boundary(0, edge(8, 0x104, 0, StackFlow::Ordinary), None);
@@ -354,5 +354,5 @@ fn saved_return_mapping_is_independent_of_call_site_and_destination() {
     assert_eq!(matched.loss, ProfileLoss::default());
     assert_eq!(matched.calls.nodes[2].self_cost, cost(1, 4));
     assert_eq!(run(caller).loss.stack_discontinuities, 1);
-    assert_eq!(run(callee).loss.stack_discontinuities, 1);
+    assert_eq!(run(destination).loss.stack_discontinuities, 1);
 }

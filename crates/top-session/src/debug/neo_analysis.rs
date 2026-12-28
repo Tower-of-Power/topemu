@@ -1266,6 +1266,22 @@ fn peek<B: NeoBoard>(board: &B, cpu: NeoCpu, pc: u32) -> Vec<u8> {
         .collect()
 }
 
+/// Operand reads share the data bus. Count a Z80 operand only once. The
+/// 68000 also prefetches the next word, indistinguishable from a data read.
+fn is_operand(cpu: NeoCpu, addr: u32, size: u8, (pc, len, seen): &mut (u32, u8, u16)) -> bool {
+    let index = addr.wrapping_sub(*pc) & cpu.mask();
+    match cpu {
+        NeoCpu::M68k => size == 2 && index < u32::from(*len) + 2,
+        NeoCpu::Z80 => {
+            let hit = (1..u32::from(*len)).contains(&index) && *seen & (1_u16 << index) == 0;
+            if hit {
+                *seen |= 1_u16 << index;
+            }
+            hit
+        }
+    }
+}
+
 impl Analysis {
     fn next_epoch(&mut self) -> u64 {
         self.epoch = self.epoch.wrapping_add(1);
@@ -1615,28 +1631,10 @@ impl Analysis {
                     ..
                 } => {
                     if let Some(cdl) = &mut self.cdl {
-                        // An instruction reads its operand bytes as plain memory reads. A Z80
-                        // operand is read once; the 68000 reads its extension words and
-                        // prefetches the next word from the same window, which the bus does not
-                        // tell from a data read, so every word read there is part of the
-                        // instruction stream.
                         let operand = !write
-                            && current[usize::from(cpu.master())].as_mut().is_some_and(
-                                |(pc, len, seen)| {
-                                    let index = addr.wrapping_sub(*pc) & cpu.mask();
-                                    match cpu {
-                                        NeoCpu::M68k => size == 2 && index < u32::from(*len) + 2,
-                                        NeoCpu::Z80 => {
-                                            let hit = (1..u32::from(*len)).contains(&index)
-                                                && *seen & (1_u16 << index) == 0;
-                                            if hit {
-                                                *seen |= 1_u16 << index;
-                                            }
-                                            hit
-                                        }
-                                    }
-                                },
-                            );
+                            && current[usize::from(cpu.master())]
+                                .as_mut()
+                                .is_some_and(|state| is_operand(cpu, addr, size, state));
                         if !operand {
                             cdl.access(board, cpu, (addr, size), write);
                         }
