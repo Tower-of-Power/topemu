@@ -39,7 +39,7 @@ const SOUND_CPU_PATH: [u8; 4] = [6, 1, 0, 0];
 pub(crate) const BACKUP_PATH: [u8; 4] = [9, 0, 0, 0];
 
 pub const BOARD_CHUNK: [u8; 4] = *b"SABD";
-pub const BOARD_VERSION: u16 = 7;
+pub const BOARD_VERSION: u16 = 8;
 
 // The v5 SMPC always sampled an open switch. Neither v5 nor v6 kept
 // the history of the sound processor's interrupt receiver.
@@ -63,6 +63,17 @@ macro_rules! board_versions {
             reset_button: bool,
         }
 
+        #[allow(clippy::struct_excessive_bools, reason = "independent signals")]
+        #[derive(Clone, Copy, Pod)]
+        struct BoardV7 {
+            $($(#[$attr])* $field: $ty,)+
+            #[id(21)]
+            sound: SoundPins,
+            #[id(22)]
+            #[since(6)]
+            reset_button: bool,
+        }
+
         /// The scalars of the board itself. The two entries of a pair are the
         /// master and the slave.
         #[allow(clippy::struct_excessive_bools, reason = "independent signals")]
@@ -76,6 +87,10 @@ macro_rules! board_versions {
             #[id(22)]
             #[since(6)]
             pub reset_button: bool,
+            /// Stereo words indexed by the board's absolute sound sample.
+            #[id(23)]
+            #[since(8)]
+            pub dac: [[i16; 2]; crate::audio::HISTORY],
         }
 
         fn migrate_v5(prior: file::Prior<'_>, out: &mut BoardV6) -> Result<(), file::Error> {
@@ -85,7 +100,7 @@ macro_rules! board_versions {
             Ok(())
         }
 
-        fn board_v6(board: &BoardScalars) -> BoardV6 {
+        fn board_v6(board: &BoardV7) -> BoardV6 {
             BoardV6 {
                 $($field: board.$field,)+
                 sound: board.sound.legacy(),
@@ -93,15 +108,37 @@ macro_rules! board_versions {
             }
         }
 
-        fn migrate_v6(prior: file::Prior<'_>, out: &mut BoardScalars) -> Result<(), file::Error> {
+        fn migrate_v6(prior: file::Prior<'_>, out: &mut BoardV7) -> Result<(), file::Error> {
             let mut old = board_v6(out);
             prior.decode(&Schema {
                 tag: BOARD_CHUNK, version: 6, previous: Some(migrate_v5),
             }, &mut old)?;
-            *out = BoardScalars {
+            *out = BoardV7 {
                 $($field: old.$field,)+
                 sound: old.sound.upgrade(),
                 reset_button: old.reset_button,
+            };
+            Ok(())
+        }
+
+        fn board_v7(board: &BoardScalars) -> BoardV7 {
+            BoardV7 {
+                $($field: board.$field,)+
+                sound: board.sound,
+                reset_button: board.reset_button,
+            }
+        }
+
+        fn migrate_v7(prior: file::Prior<'_>, out: &mut BoardScalars) -> Result<(), file::Error> {
+            let mut old = board_v7(out);
+            prior.decode(&Schema {
+                tag: BOARD_CHUNK, version: 7, previous: Some(migrate_v6),
+            }, &mut old)?;
+            *out = BoardScalars {
+                $($field: old.$field,)+
+                sound: old.sound,
+                reset_button: old.reset_button,
+                dac: [[0; 2]; crate::audio::HISTORY],
             };
             Ok(())
         }
@@ -169,7 +206,7 @@ board_versions! {
 impl BoardScalars {
     #[cfg(test)]
     pub(crate) fn write_v6(&self, out: &mut impl Put) {
-        board_v6(self).put_file(out);
+        board_v6(&board_v7(self)).put_file(out);
     }
 
     /// The board after power-on: the master starts, the slave and the sound
@@ -203,6 +240,7 @@ impl BoardScalars {
             pads: [0; 2],
             sound: SoundPins::HELD,
             reset_button: false,
+            dac: [[0; 2]; crate::audio::HISTORY],
         }
     }
 }
@@ -609,7 +647,7 @@ impl FileMachine for Machine {
                     &Schema::<$ty> {
                         tag: $tag,
                         version: $version,
-                        previous: Some(migrate_v6),
+                        previous: Some(migrate_v7),
                     },
                     &mut s.board,
                 )?;

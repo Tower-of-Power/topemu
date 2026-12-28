@@ -46,6 +46,10 @@ impl GdbTarget for TwoCpus {
 }
 
 impl MdProbeExt for TwoCpus {
+    fn md_sound_ram(&self) -> Result<(Time, &[u8]), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     fn md_raster_line(&self) -> Option<u16> {
         None
     }

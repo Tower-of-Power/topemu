@@ -240,8 +240,9 @@ session.close      {"session":"ref"}
 | Symbols | `symbols.load` |
 | Processors | `cpu.list`, `cpu.registers`, `cpu.write_registers`, `cpu.read_memory`, `cpu.write_memory`, `cpu.disassemble` |
 | Memory | `mem.spaces`, `mem.read`, `mem.write`, `memory.list`, `memory.read`, `memory.write`, `memory.track_writers`, `memory.last_writer` |
+| Mega Drive family | `md.dump_z80_driver` |
 | Neo Geo debugger logs | `debug.events`, `debug.faults`, `debug.profile`, `debug.call_history` |
-| Neo Geo AES/MVS | `neogeo.banks`, `neogeo.system` |
+| Neo Geo AES/MVS | `neogeo.banks`, `neogeo.system`, `neogeo.driver_fingerprint` |
 | Hosted libretro | `libretro.cores` |
 | Native ports | `native.inspect` |
 | Breakpoints | `breakpoint.create`, `breakpoint.list`, `breakpoint.delete` |
@@ -284,8 +285,31 @@ the anchors, then each side advances by one retained instruction of its
 selected CPU. Every loop iteration and frame-counter change counts. There
 is no automatic alignment or noise filtering.
 
-The default comparison uses PC, captured bank when present and all captured
-instruction bytes (`opcode`). Optional fields work as follows.
+The default comparison uses PC, captured bank when present, sampled mapping
+context when present and all captured instruction bytes (`opcode`).
+
+A producer with event-time mapping evidence can add `context_id` and a resolved
+`context` to each `trace.get` row. The same fields appear in comparison windows.
+The ID is local to one capture epoch. Each trace and each CPU profile admits
+up to 1,024 distinct contexts in first-seen order and keeps their IDs even
+after ring eviction. Compare the resolved fields across captures. Equal
+descriptors do not prove that two sessions loaded identical media.
+
+The context names the producer, optional debugger CPU source (`cpu_source`),
+store, logical space, bytes per address unit
+(`unit`), half-open logical window (`logical_start`, `logical_end`), first
+physical byte (`physical_start`), occurrence (`segment`, `ordinal`), slot
+and bank selector. Window bounds, offsets, occurrence numbers, slot and bank
+are decimal strings when present. An admitted mapping supplies a numeric
+`bank` when the selector fits in 16 bits. A full table keeps known mappings
+usable. An unrepresentable row has `context_lost:true` and `bank:null`.
+`trace.get` reports the capture's nonzero `contexts_dropped` as a decimal
+string. Profiles retain measured totals and count omitted PC, function
+and path costs. A comparison
+with lost or one-sided context reports a missing field. Legacy rows omit
+context fields. Caller-supplied mapping strings are checked independently.
+
+Optional fields work as follows.
 
 - Set `registers` to an array of up to 32 case-insensitive `trace.get` field
   names, or `["*"]` for all names common to both snapshots. Enable register
@@ -351,6 +375,54 @@ the `watchdog_due` clock edge, Debug DIP pointer and values, and memory card
 status. On MVS it also reports active-low boot and live DIP bytes with switch
 states, RTC date, time and serial state, and backup RAM status. The `dips`,
 `rtc` and `backup_ram` sections are null on AES.
+
+### Neo Geo sound-driver fingerprints
+
+`neogeo.driver_fingerprint` reads the active AES/MVS slot's normalized
+`M1 ROM` at a stopped cut, independently of SM1 routing and Z80 banks.
+With `{}` it hashes the first `min(size, $6000)` bytes. Set `offset` and
+`length` in bytes to select another range. Omitting `length` takes up to
+`$6000` bytes from that offset in each session. Explicit lengths must fit
+in full and be between 1 byte and 1 MiB. Empty slots, missing or empty M1
+storage, other systems (including CD) and closed debugger gates are errors.
+
+Use `path` to save a local JSON manifest, then compare against that file,
+open sessions or both. The tool writes and syncs a temporary file in the
+destination directory before atomically replacing an existing manifest.
+For example, with three named sessions open,
+
+```text
+neogeo.driver_fingerprint {"session":"baseline","path":"baseline.json"}
+neogeo.driver_fingerprint {"session":"candidate","offset":0,"length":"$4000","reference_sessions":["alternate"],"manifests":["baseline.json"]}
+```
+
+The result gives the range (`offset`, `length`), its full `sha256`,
+`algorithm_revision`, `window_bytes`, `distinct_windows`, `active_slot` and
+`masterClock`. Each entry in `comparisons` reports its own range and digests
+in summary form, plus `shared_windows`, `overlap_score` and `classification`.
+Session references use the same range options as the target. File references
+use their saved ranges. Up to 16 references are accepted, in session order
+then file order. Without references, `comparisons` is empty.
+
+Revision 1 slides a 16-byte window one byte at a time, skips all-zero and
+all-`FF` windows and counts each remaining SHA-256 once. Padding still counts
+in the whole-range SHA-256. The score is the intersection size divided by the
+smaller distinct count, rounded down to four decimal places, or zero when
+either set is empty.
+
+- `exact_match` requires at least one retained window, equal lengths, equal
+  whole-range SHA-256 and equal window sets. Offsets can differ.
+- `similar` requires at least 16 shared windows and a score of at least 0.5
+  after the exact comparison fails. A truncated range can score 1.0.
+- `unknown` covers everything else, including padding alone and ranges
+  shorter than one window.
+
+A manifest stores the six range and fingerprint fields above plus
+`window_sha256`, the distinct window digests in ascending order concatenated
+as 64 hex digits each. It contains no ROM bytes. Use trusted local files.
+The tool checks format and revision but cannot verify their contents against
+absent media. Keep signatures local. Matches provide research leads only
+and never change emulation.
 
 ### Neo Geo CD controller
 
@@ -464,8 +536,14 @@ On AES/MVS, `missing_cartridge_events` lists missing board notifications
 until RE-NG-09. Only YM writes reach the raster log. Empty mailbox, IRQ,
 watchdog, reset, LSPC and palette histories cannot establish inactivity.
 The watchdog and command NMI detectors also depend on missing notifications.
-Profile addresses are `logical_only`. Raw bank samples do not establish full
-cartridge mappings (RE-NG-12) or identify a CD program generation.
+Profile addresses remain `logical_only` without sampled mapping evidence.
+Raw bank samples cannot establish full cartridge mappings (RE-NG-12) or
+identify a CD program generation. When a selected CPU has sampled or lost
+contexts, `address_qualification` is `per_row`. All three profile tables use
+the same `context_id` and `context` fields as `trace.get`. Each ID belongs
+to one CPU and profile epoch, including across pages. Rows without evidence
+omit these fields. Each CPU reports nonzero `contexts_dropped` as a decimal
+string alongside `loss`.
 
 ### Neo Geo video snapshots
 
@@ -624,6 +702,7 @@ and `{"key":"1","pressed":false}` to release it. Port numbers start at 0.
 | `a52` | `fire` (lower), `upper-fire`, digits, `*`, `#`, `start`, `pause`, `reset` | `start`, `pause`, `reset` on the first CX52 |
 | `a8` | `fire`, `start`, `select`, `option`, `reset` | `start`, `select`, `option`, `reset` |
 | `coleco` | `fire` (left), `right-fire`, digits, `*`, `#` | None |
+| Dreamcast (auto-detected disc) | `start`, RetroPad `b`, `a`, `y`, `x` for Dreamcast A, B, X, Y respectively. `l` and `r` pull the triggers fully. The stick stays centred. | None |
 | `intv` | One of the 16 compass points (`n`, `nne`, `ne`, …), `top`, `bottom-left`, `bottom-right`, digits, `clear`, `enter` | None |
 | `odyssey2` | `fire` and keyboard digits on port 0. Use `input.key` for letters and other key labels. | None |
 
@@ -670,6 +749,29 @@ cartridge shares the buses, both names read the same V_A bytes and report the
 same size. `Cart RAM` and `PVC RAM` expose the cartridge's battery and protection
 RAM. Cartridge views follow the active MVS slot. Absent stores have size zero.
 Use byte offsets from zero through `size - 1` for nonempty views.
+
+### Mega Drive sound driver
+
+`md.dump_z80_driver` reads the physical 8 KiB Sound RAM on Mega Drive, Mega CD,
+32X and 32X CD sessions that offer a debugger. The machine stays stopped.
+The tool works while either processor owns the bus and while the Z80 is in
+reset. It reads no ports and leaves BUSREQ and reset untouched. Integrity
+mode, Power Base Converter and systems without this capability refuse the call.
+
+For example, `{"offset":"0x100","length":64,"entry_points":["$100","$120"]}`
+selects bytes $0100 through $013F. The default starts at zero and extends
+to the end of RAM. A range must be nonempty and fit below $2000. The Z80
+mirror at $2000 is not a second copy. An explicit local `path` writes the
+selected raw bytes to that file, replacing its contents.
+
+The reply gives the accepted `cut` (domain and edge), `valid_range` (start
+and end_exclusive), and `sha256` of the selected bytes. Each of the sorted
+`entry_points` starts a linear listing ending at the next entry or the end
+of the range. Supply distinct physical offsets inside the selection or omit
+the array to start at `offset`. The `rows` give pc, hex and instruction.
+The `gaps` give offset, length, hex and reason for bytes before the first
+entry or an incomplete instruction at a boundary. This listing makes no
+claim about which bytes executed.
 
 ### Scoped symbol maps
 

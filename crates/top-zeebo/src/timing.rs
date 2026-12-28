@@ -16,6 +16,7 @@
 //! whole milliseconds ([`CPU_HZ`] / 1000 cost units each) and in posted frames.
 
 use crate::Region;
+use top_time::{Time, ZeeboTimebase};
 
 /// A frequency as an exact fraction of hertz.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -25,9 +26,9 @@ pub struct Hz {
 }
 
 /// Nominal application processor clock, the unit of the cost model.
-pub const CPU_HZ: u64 = 528_000_000;
+pub const CPU_HZ: u64 = ZeeboTimebase::TICKS_PER_SECOND;
 /// Cost units in one millisecond of the clocks a game reads.
-pub const CPU_UNITS_PER_MS: u64 = CPU_HZ / 1000;
+pub const CPU_UNITS_PER_MS: u64 = ZeeboTimebase::MILLISECOND;
 
 /// Field rate of the composite output in both regions.
 pub const FIELD_RATE: Hz = Hz {
@@ -63,12 +64,17 @@ pub const fn subcarrier(region: Region) -> Hz {
 }
 
 /// Cost units in one field: `CPU_HZ * 1001 / 60000` = 8 808 800 exactly.
-pub const CPU_UNITS_PER_FIELD: u64 = CPU_HZ * FIELD_RATE.den / FIELD_RATE.num;
+pub const CPU_UNITS_PER_FIELD: u64 = ZeeboTimebase::FIELD;
 
 /// The field edge that shows a frame posted at `units` cost units since session start: the
 /// first one after it. A post on the tick of an edge comes after that edge (ADR-0062 §5.3), so
 /// it is shown one field later. When the console takes a frame is U-5430.
+/// Returns the terminal sentinel `u64::MAX` if no later field is live.
 #[must_use]
 pub const fn field_edge_after(units: u64) -> u64 {
-    (units / CPU_UNITS_PER_FIELD + 1) * CPU_UNITS_PER_FIELD
+    let delta = CPU_UNITS_PER_FIELD - units % CPU_UNITS_PER_FIELD;
+    match ZeeboTimebase.checked_deadline(Time::zeebo(units), delta) {
+        Some(at) => at.edge,
+        None => u64::MAX,
+    }
 }

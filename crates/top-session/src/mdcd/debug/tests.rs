@@ -391,3 +391,20 @@ fn memory_search_finds_a_stored_byte_and_ends_with_the_timeline() {
     });
     check_cleared(&mut session, request, |s| s.reset(ResetKind::Soft).unwrap());
 }
+
+#[test]
+fn mega_cd_extensions_share_one_sound_ram_and_respect_integrity() {
+    let mut session = session();
+    let cut = session.cut();
+    let probe = session.probe().unwrap();
+    let (at, ram) = probe.md_ext().unwrap().md_sound_ram().unwrap();
+    assert_eq!((at, ram.len()), (cut, 8192));
+    let image = ram.to_vec();
+    let (at, ram) = probe.md_ext_mut().unwrap().md_sound_ram().unwrap();
+    assert_eq!((at, ram), (cut, image.as_slice()));
+    assert_eq!(session.cut(), cut);
+    session.set_integrity_mode(true).unwrap();
+    assert!(session.md_ext().is_none());
+    assert!(session.md_ext_mut().is_none());
+    assert_eq!(session.md_sound_ram(), Err(DebugError::Refused));
+}

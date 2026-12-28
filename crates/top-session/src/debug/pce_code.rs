@@ -187,6 +187,7 @@ impl PceCode {
             return;
         }
         let address = ProfileAddress {
+            context: None,
             pc: u32::from(logical),
             bank: Some(top_probe::symbols::pce::qualified_bank(
                 physical,
@@ -236,6 +237,7 @@ impl PceCode {
                 a, x, y, s, p, mpr, ..
             } = insn.cpu;
             trace.record(TraceEntry {
+                context: None,
                 seq: 0,
                 cut: insn.at,
                 source: PCE_CPU_SOURCE,

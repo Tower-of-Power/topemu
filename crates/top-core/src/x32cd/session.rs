@@ -181,6 +181,13 @@ impl System<S32xCd> {
         )
     }
 
+    /// The program and ordered discs bound at power-on.
+    #[must_use]
+    pub fn cd_mounts(&self) -> crate::CdMounts<'_> {
+        let machine = self.machine();
+        machine.config.cd.mounts(&machine.md)
+    }
+
     /// Tray, selected index and ordered set size at the current cut.
     #[must_use]
     pub fn x32cd_media(&self) -> (bool, Option<u32>, u32) {

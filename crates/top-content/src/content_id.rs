@@ -70,6 +70,16 @@ pub struct ContentId {
 }
 
 impl ContentId {
+    /// The member selected by a movie's zero-based `DiscIndex` (ADR-0066 §2.6).
+    /// A cartridge or floppy in the same machine takes no tray index.
+    #[must_use]
+    pub fn disc(&self, index: u32) -> Option<&MediumId> {
+        self.media
+            .iter()
+            .filter(|medium| medium.role == "disc")
+            .nth(index as usize)
+    }
+
     /// The digest of rule K3.
     #[must_use]
     pub fn digest(&self) -> [u8; 32] {

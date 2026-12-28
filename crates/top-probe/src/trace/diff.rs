@@ -75,6 +75,7 @@ mod tests {
 
     fn row(seq: u64, cpu: u32) -> TraceEntry {
         TraceEntry {
+            context: None,
             seq,
             source: SourceId(cpu),
             cut: Time::md(seq * 10),
@@ -90,6 +91,7 @@ mod tests {
     #[test]
     fn anchors_precede_cpu_filtering_and_never_slide_past_a_gap() {
         let mut log = TraceLogView {
+            contexts: top_host_api::evidence::ContextDictionary::default(),
             config: Some(TraceConfig::default()),
             entries: vec![row(10, 1), row(11, 2), row(12, 1)],
             total_recorded: 5,

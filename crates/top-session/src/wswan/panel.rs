@@ -9,7 +9,8 @@
 
 use top_core::wswan::{WswanExt, debug::video::LcdIcons};
 use top_host_api::{
-    EnhancementClass, EventError, OptionDef, OptionValue,
+    EnhancementClass, EventError, IconRow, MachineStatus, OptionDef, OptionValue, PanelIcons,
+    ScreenOrientation, ScreenRotation,
     wswan::{Orientation, Output, Panel},
 };
 
@@ -123,6 +124,33 @@ impl WswanSession {
             headphones: status & 2 != 0,
             volume_segments: (status >> 2) & 3,
             volume: board.sound.main_volume(),
+        }
+    }
+
+    pub(super) fn panel_status(&self) -> MachineStatus {
+        let panel = self.panel();
+        let turn = match panel.orientation {
+            Orientation::Horizontal => ScreenRotation::R0,
+            Orientation::Vertical => ScreenRotation::R90,
+        };
+        MachineStatus {
+            orientation: Some(if self.orientation.is_some() {
+                ScreenOrientation::Fixed(turn)
+            } else {
+                ScreenOrientation::Dynamic(turn)
+            }),
+            icons: PanelIcons {
+                sleep: Some(panel.sleep),
+                horizontal: Some(panel.horizontal),
+                vertical: Some(panel.vertical),
+                headphones: Some(panel.headphones),
+                speaker: Some(panel.speaker),
+                cartridge: Some(panel.cartridge),
+                volume_segments: IconRow::new(0b11, u32::from(panel.volume_segments)),
+                user: IconRow::new(0b111, u32::from(panel.circles)),
+                ..PanelIcons::default()
+            },
+            volume: Some(panel.volume),
         }
     }
 }

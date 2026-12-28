@@ -43,7 +43,11 @@ fn add(cost: &mut ProfileCost, ticks: u64) {
 }
 
 const fn address(pc: u32) -> ProfileAddress {
-    ProfileAddress { pc, bank: None }
+    ProfileAddress {
+        context: None,
+        pc,
+        bank: None,
+    }
 }
 
 impl CpuProfile {
@@ -220,6 +224,7 @@ impl CpuProfile {
             omitted: self.omitted_paths,
         };
         ProfileCpu {
+            contexts: top_host_api::evidence::ContextDictionary::default(),
             total: self.total,
             pcs,
             functions,

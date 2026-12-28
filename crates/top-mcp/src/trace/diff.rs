@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use top_host_api::{SourceId, TraceEntry, TraceLogView};
 use top_probe::trace::diff::{Gap, anchored, elapsed};
 
-use super::{mask, trace_registers};
+use super::{annotate, mask, trace_registers};
 use crate::{
     Result, Server, ToolError,
     args::Args,
@@ -59,7 +59,11 @@ impl Snapshot {
         match anchored(&self.log, self.source, self.start, self.epoch) {
             Ok(rows) => {
                 self.meta["selected"] = rows.len().into();
-                Some(Stream { rows, mappings })
+                Some(Stream {
+                    rows,
+                    mappings,
+                    contexts: &self.log.contexts,
+                })
             }
             Err(gap) => {
                 self.meta["gap"] = match gap {
@@ -78,6 +82,7 @@ impl Snapshot {
 
 struct Stream<'a> {
     rows: Vec<&'a TraceEntry>,
+    contexts: &'a top_host_api::evidence::ContextDictionary,
     mappings: Option<&'a Value>,
 }
 
@@ -94,12 +99,14 @@ impl Stream<'_> {
 
     fn describe(&self, index: usize) -> Option<Value> {
         let row = self.rows.get(index)?;
-        Some(json!({
+        let mut value = json!({
             "seq": row.seq, "pc": row.pc, "bank": row.bank, "mapping": self.mapping(index),
             "opcode": hex(row.instruction_bytes()), "registers": row.registers.map(trace_registers),
             "clock_domain": format!("{:?}", row.cut.domain), "tick": row.cut.edge,
             "elapsed_ticks": self.ticks(index),
-        }))
+        });
+        annotate(&mut value, row.context, self.contexts);
+        Some(value)
     }
 }
 
@@ -224,6 +231,13 @@ impl Options {
         }
         if left.bank.is_some() || right.bank.is_some() {
             fields.check("bank", left.bank, right.bank);
+        }
+        if left.context.is_some() || right.context.is_some() {
+            fields.check(
+                "context",
+                left.context.and_then(|id| a.contexts.get(id)),
+                right.context.and_then(|id| b.contexts.get(id)),
+            );
         }
         let (ma, mb) = (a.mapping(i), b.mapping(i));
         if ma.is_some() || mb.is_some() {

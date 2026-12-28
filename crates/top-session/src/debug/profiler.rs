@@ -14,6 +14,7 @@ use top_host_api::{
     MAX_PROFILE_PENDING_EVENTS, MAX_PROFILE_STACK_DEPTH, MAX_PROFILE_SYMBOL_BYTES, MdProfilerView,
     ProfileAddress, ProfileCallNode, ProfileCallTree, ProfileCost, ProfileCpu, ProfileFunction,
     ProfileLoss, ProfilePc,
+    evidence::{ContextDictionary, ContextId, InstructionMapping, MappedStart},
 };
 use top_probe::{listing::Cpu, symbols::Symbols};
 
@@ -26,16 +27,23 @@ pub(super) enum Banking {
     Md,
     /// A board with no banked code (the Neo Geo CD). An address is its CPU's alone.
     None,
-    /// The board reports the bank with each instruction and each stack boundary (the
-    /// Neo Geo cartridge's P bank and NEO-ZMC windows). Symbols resolve on the CPU's
-    /// own address.
+    /// Resolve destinations at the next retained start. The stack callback
+    /// alone does not identify a cartridge mapping.
     Reported,
 }
 
 #[derive(Clone, Copy)]
+enum Targets {
+    /// MD supplies a live window register, usable at any Z80 window PC.
+    Md(u16),
+    /// Optional independent proof for the saved return PC, never the callee.
+    Return(Option<InstructionMapping>),
+}
+
+#[derive(Clone, Copy)]
 enum Sample {
-    Start(InstructionStart),
-    Boundary(StackBoundary, u16),
+    Start(MappedStart),
+    Boundary(StackBoundary, Targets),
     Reset(u64),
     Halted(u64),
 }
@@ -43,7 +51,7 @@ enum Sample {
 impl Sample {
     fn retained(self, cut: Time) -> bool {
         match self {
-            Self::Start(start) => start.at.edge < cut.edge,
+            Self::Start(sample) => sample.start.at.edge < cut.edge,
             // A CPU can commit the final work before the retirement edge.
             Self::Boundary(event, _) => event.at <= cut.edge,
             Self::Reset(at) | Self::Halted(at) => at < cut.edge,
@@ -65,13 +73,18 @@ pub(super) type PassMark = [(usize, u64); 2];
 
 impl Pass {
     /// An instruction started on `master`.
-    pub(super) fn start(&mut self, master: u8, start: InstructionStart) {
+    pub(super) fn start(&mut self, master: u8, start: MappedStart) {
         self.record(master, Sample::Start(start));
     }
 
     /// A stack boundary was committed on `master`.
-    pub(super) fn boundary(&mut self, master: u8, boundary: StackBoundary, bank: u16) {
-        self.record(master, Sample::Boundary(boundary, bank));
+    pub(super) fn boundary(
+        &mut self,
+        master: u8,
+        boundary: StackBoundary,
+        saved: Option<InstructionMapping>,
+    ) {
+        self.record(master, Sample::Boundary(boundary, Targets::Return(saved)));
     }
 
     /// `master` accepted a reset or halted.
@@ -106,6 +119,14 @@ impl Pass {
             }
         }
     }
+}
+
+#[derive(Clone, Copy)]
+struct PendingCall {
+    destination: u32,
+    level: StackLevel,
+    return_to: ProfileAddress,
+    caller: StackLevel,
 }
 
 #[derive(Clone, Copy)]
@@ -148,7 +169,10 @@ struct CpuLog {
     total: ProfileCost,
     loss: ProfileLoss,
     resets: u64,
-    start: Option<InstructionStart>,
+    contexts: ContextDictionary,
+    start: Option<(MappedStart, ProfileAddress)>,
+    pending_call: Option<PendingCall>,
+    pending_return: Option<ProfileAddress>,
     root: Option<ProfileAddress>,
     /// The call path of `root`, or `None` when the call tree had no room for it.
     root_path: Option<usize>,
@@ -165,6 +189,7 @@ struct CpuLog {
 fn address(banking: Banking, cpu: Cpu, pc: u32, bank: Option<u16>) -> ProfileAddress {
     let pc = pc & cpu.mask();
     ProfileAddress {
+        context: None,
         pc,
         bank: match banking {
             Banking::Md => (cpu == Cpu::Z80 && pc >= 0x8000).then_some(bank.unwrap_or(0)),
@@ -180,6 +205,10 @@ fn resolve(
     cpu: Cpu,
     address: ProfileAddress,
 ) -> Option<(&str, u32)> {
+    // A flat label can precede this window or belong to another occurrence.
+    if address.context.is_some() {
+        return None;
+    }
     let (owner, pc, first) = if let (Banking::Md, Some(bank)) = (banking, address.bank) {
         let first = u32::from(bank) << 15;
         (Cpu::M68k, first | (address.pc & 0x7fff), first)
@@ -233,6 +262,10 @@ impl CpuLog {
     }
 
     fn forget_context(&mut self) {
+        if self.pending_call.take().is_some() {
+            increment(&mut self.loss.omitted_function_entries);
+        }
+        self.pending_return = None;
         self.stack.clear();
         self.root = None;
         self.root_path = None;
@@ -305,16 +338,22 @@ impl CpuLog {
         &mut self,
         cpu: Cpu,
         symbols: &Symbols,
-        start: InstructionStart,
+        (sample, pc): (MappedStart, ProfileAddress),
         end: u64,
     ) {
-        let Some(ticks) = end.checked_sub(start.at.edge) else {
+        let Some(ticks) = end.checked_sub(sample.start.at.edge) else {
             increment(&mut self.loss.abandoned_starts);
             self.lose_stack();
             return;
         };
-        let pc = address(self.banking, cpu, start.pc, start.bank);
         add(&mut self.total, ticks);
+        if pc.context == Some(ContextId::LOST) {
+            add(&mut self.loss.omitted_pcs, ticks);
+            add(&mut self.loss.omitted_function_self, ticks);
+            add(&mut self.loss.omitted_function_inclusive, ticks);
+            add(&mut self.omitted_paths, ticks);
+            return;
+        }
         if let Some(cost) = bounded_entry(&mut self.pcs, pc, MAX_PROFILE_PCS) {
             add(cost, ticks);
         } else {
@@ -322,7 +361,8 @@ impl CpuLog {
         }
 
         if let Some(frame) = self.stack.last()
-            && matches!((frame.entry.bank, pc.bank), (Some(entry), Some(bank)) if entry != bank)
+            && (frame.entry.context != pc.context
+                || matches!((frame.entry.bank, pc.bank), (Some(entry), Some(bank)) if entry != bank))
         {
             self.lose_stack();
         }
@@ -333,7 +373,9 @@ impl CpuLog {
                     ..pc
                 }
             } else {
-                self.root.filter(|root| root.bank == pc.bank).unwrap_or(pc)
+                self.root
+                    .filter(|root| root.bank == pc.bank && root.context == pc.context)
+                    .unwrap_or(pc)
             };
             // An inferred root that stays the same keeps its path.
             if self.root != Some(entry) || self.root_path.is_none() {
@@ -356,8 +398,74 @@ impl CpuLog {
         }
     }
 
-    fn boundary(&mut self, cpu: Cpu, symbols: &Symbols, boundary: StackBoundary, bank: u16) {
+    fn enter(&mut self, call: PendingCall, entry: ProfileAddress) {
+        if let Some(cost) = bounded_entry(&mut self.functions, entry, MAX_PROFILE_FUNCTIONS) {
+            increment(&mut cost.entries);
+        } else {
+            increment(&mut self.loss.omitted_function_entries);
+        }
+        if self.stack.len() == MAX_PROFILE_STACK_DEPTH {
+            increment(&mut self.loss.stack_overflows);
+            self.forget_context();
+        }
+        let parent = match self.stack.last() {
+            Some(frame) => frame.path,
+            None if self.root.is_some() => self.root_path,
+            None => Some(PATH_START),
+        };
+        let path = self.path(parent, entry);
+        if let Some(path) = path {
+            increment(&mut self.paths[path].entries);
+        }
+        self.stack.push(Frame {
+            entry,
+            level: call.level,
+            return_to: call.return_to,
+            caller: call.caller,
+            path,
+        });
+    }
+
+    fn begin_instruction(&mut self, cpu: Cpu, sample: MappedStart) {
+        if let Some((previous, _)) = self.start {
+            if previous == sample {
+                return;
+            }
+            self.abandon_start();
+            self.lose_stack();
+        }
+        let start = sample.start;
+        let pc = if sample.mapping.is_some() {
+            self.contexts.project(sample)
+        } else {
+            address(self.banking, cpu, start.pc, start.bank)
+        };
+        if pc.context == Some(ContextId::LOST)
+            || self
+                .pending_return
+                .take()
+                .is_some_and(|expected| expected != pc)
+        {
+            self.lose_stack();
+        }
+        if let Some(call) = self.pending_call {
+            if call.destination == pc.pc && (pc.context.is_some() || pc.bank.is_some()) {
+                self.pending_call = None;
+                self.enter(call, pc);
+            } else {
+                // A redirect, missing evidence or an intervening handler is
+                // a gap. Do not assign the entry to a later matching PC.
+                self.lose_stack();
+            }
+        }
+        self.start = Some((sample, pc));
+    }
+
+    fn boundary(&mut self, cpu: Cpu, symbols: &Symbols, boundary: StackBoundary, targets: Targets) {
         use StackFlow::{Call, Exception, Interrupt, Ordinary, Return};
+        if self.pending_call.is_some() || self.pending_return.is_some() {
+            self.lose_stack();
+        }
         let start = self.start.take();
         if boundary.flow == Interrupt {
             if start.is_some() {
@@ -369,7 +477,11 @@ impl CpuLog {
             increment(&mut self.loss.unpaired_boundaries);
         }
 
-        let pc = address(self.banking, cpu, boundary.pc, Some(bank));
+        let bank = match targets {
+            Targets::Md(bank) => Some(bank),
+            Targets::Return(_) => None,
+        };
+        let pc = address(self.banking, cpu, boundary.pc, bank);
         match (boundary.flow, boundary.interrupt_frame) {
             (
                 Call { return_pc, caller }
@@ -379,45 +491,39 @@ impl CpuLog {
                 _,
             )
             | (Interrupt, Some((return_pc, caller))) => {
-                if let Some(cost) = bounded_entry(&mut self.functions, pc, MAX_PROFILE_FUNCTIONS) {
-                    increment(&mut cost.entries);
+                let return_to = if let Targets::Return(Some(mapping)) = targets {
+                    self.contexts.project_mapping(return_pc, mapping)
                 } else {
-                    increment(&mut self.loss.omitted_function_entries);
-                }
-                if self.stack.len() == MAX_PROFILE_STACK_DEPTH {
-                    increment(&mut self.loss.stack_overflows);
-                    self.forget_context();
-                }
-                let return_bank = start.and_then(|start| start.bank).unwrap_or(bank);
-                // The caller is the running frame, else the inferred root, else
-                // nothing known: the callee then starts a tree of its own.
-                let parent = match self.stack.last() {
-                    Some(frame) => frame.path,
-                    None if self.root.is_some() => self.root_path,
-                    None => Some(PATH_START),
+                    let saved = bank.map(|live| {
+                        start
+                            .and_then(|(sample, _)| sample.start.bank)
+                            .unwrap_or(live)
+                    });
+                    address(self.banking, cpu, return_pc, saved)
                 };
-                let path = self.path(parent, pc);
-                if let Some(path) = path
-                    && let Some(node) = self.paths.get_mut(path)
-                {
-                    increment(&mut node.entries);
-                }
-                self.stack.push(Frame {
-                    entry: pc,
+                let call = PendingCall {
+                    destination: pc.pc,
                     level: boundary.level,
-                    return_to: address(self.banking, cpu, return_pc, Some(return_bank)),
+                    return_to,
                     caller,
-                    path,
-                });
+                };
+                if self.banking == Banking::Reported {
+                    self.pending_call = Some(call);
+                } else {
+                    self.enter(call, pc);
+                }
             }
             (Return { popped }, _) => {
-                if self.stack.last().is_some_and(|frame| {
-                    frame.return_to == pc
-                        && frame.caller == boundary.level
-                        && frame.level.supervisor == popped.supervisor
-                        && above(cpu, popped.sp, frame.level.sp)
-                }) {
-                    self.stack.pop();
+                if let Some(frame) = self.stack.pop()
+                    && frame.return_to.pc == pc.pc
+                    && frame.caller == boundary.level
+                    && frame.level.supervisor == popped.supervisor
+                    && above(cpu, popped.sp, frame.level.sp)
+                    && (self.banking == Banking::Reported || frame.return_to == pc)
+                {
+                    if self.banking == Banking::Reported {
+                        self.pending_return = Some(frame.return_to);
+                    }
                 } else {
                     self.lose_stack();
                 }
@@ -439,22 +545,19 @@ impl CpuLog {
 
     fn observe(&mut self, cpu: Cpu, symbols: &Symbols, sample: Sample) {
         match sample {
-            Sample::Start(start) => {
-                if self.start != Some(start) {
-                    if self.start.is_some() {
-                        self.abandon_start();
-                        self.lose_stack();
-                    }
-                    self.start = Some(start);
-                }
-            }
-            Sample::Boundary(boundary, bank) => self.boundary(cpu, symbols, boundary, bank),
+            Sample::Start(sample) => self.begin_instruction(cpu, sample),
+            Sample::Boundary(boundary, targets) => self.boundary(cpu, symbols, boundary, targets),
             Sample::Reset(_) => {
                 increment(&mut self.resets);
                 self.abandon_start();
                 self.forget_context();
             }
-            Sample::Halted(_) => self.abandon_start(),
+            Sample::Halted(_) => {
+                self.abandon_start();
+                if self.pending_call.is_some() || self.pending_return.is_some() {
+                    self.lose_stack();
+                }
+            }
         }
     }
 
@@ -464,11 +567,15 @@ impl CpuLog {
         for sample in future.into_iter().flatten().chain(stream.events.drain(..)) {
             if sample.retained(cut) {
                 self.observe(cpu, symbols, sample);
-            } else if let Some(slot) = self.future.get_mut(pending) {
-                *slot = Some(sample);
-                pending += 1;
-            } else {
-                increment(&mut stream.dropped);
+            } else if !matches!(sample, Sample::Start(_)) {
+                // A pre-start at the exclusive cut is still due. An edit
+                // can replace it before resume, so only execution can bind it.
+                if let Some(slot) = self.future.get_mut(pending) {
+                    *slot = Some(sample);
+                    pending += 1;
+                } else {
+                    increment(&mut stream.dropped);
+                }
             }
         }
         if stream.dropped != 0 {
@@ -529,6 +636,7 @@ impl CpuLog {
             omitted: self.omitted_paths,
         };
         ProfileCpu {
+            contexts: self.contexts.clone(),
             total: self.total,
             pcs,
             functions,
@@ -662,24 +770,15 @@ impl<'a, O> ProfilerObserver<'a, O> {
 }
 
 impl<O: Rewind> Rewind for ProfilerObserver<'_, O> {
-    type Mark = (O::Mark, [(usize, u64); 2]);
+    type Mark = (O::Mark, PassMark);
 
     fn mark(&mut self) -> Self::Mark {
-        (
-            self.base.mark(),
-            core::array::from_fn(|cpu| {
-                let stream = &self.pass.get_mut().0[cpu];
-                (stream.events.len(), stream.dropped)
-            }),
-        )
+        (self.base.mark(), self.pass.get_mut().mark())
     }
 
     fn rewind(&mut self, mark: &Self::Mark) {
         self.base.rewind(&mark.0);
-        for (stream, (len, dropped)) in self.pass.get_mut().0.iter_mut().zip(mark.1) {
-            stream.events.truncate(len);
-            stream.dropped = dropped;
-        }
+        self.pass.get_mut().rewind(&mark.1);
     }
 }
 
@@ -698,14 +797,20 @@ impl<O: Observer> Observer for ProfilerObserver<'_, O> {
     const RULE_EVENTS: bool = O::RULE_EVENTS;
 
     fn md_instruction(&self, master: u8, start: InstructionStart) {
-        self.pass.borrow_mut().record(master, Sample::Start(start));
+        self.pass.borrow_mut().start(
+            master,
+            MappedStart {
+                start,
+                mapping: None,
+            },
+        );
         self.base.md_instruction(master, start);
     }
 
     fn md_stack(&mut self, master: u8, boundary: StackBoundary, bank: u16) {
         self.pass
             .get_mut()
-            .record(master, Sample::Boundary(boundary, bank));
+            .record(master, Sample::Boundary(boundary, Targets::Md(bank)));
         self.base.md_stack(master, boundary, bank);
     }
 
@@ -796,6 +901,13 @@ mod tests {
         }
     }
 
+    fn mapped(at: u64, pc: u32) -> MappedStart {
+        MappedStart {
+            start: start(at, pc),
+            mapping: None,
+        }
+    }
+
     fn ordinary(at: u64) -> StackBoundary {
         StackBoundary {
             at,
@@ -812,7 +924,8 @@ mod tests {
         let mut cpu = CpuLog::default();
         for index in 0..=MAX_PROFILE_PCS {
             let pc = u32::try_from(index).unwrap() * 2;
-            cpu.complete_instruction(Cpu::M68k, &symbols, start(1, pc), 3);
+            cpu.begin_instruction(Cpu::M68k, mapped(1, pc));
+            cpu.boundary(Cpu::M68k, &symbols, ordinary(3), Targets::Md(0));
             // Give each otherwise unlabeled test address a new root.
             cpu.forget_context();
         }
@@ -838,7 +951,7 @@ mod tests {
             ..ordinary(10)
         };
         for _ in 0..=MAX_PROFILE_STACK_DEPTH {
-            cpu.boundary(Cpu::M68k, &symbols, call, 0);
+            cpu.boundary(Cpu::M68k, &symbols, call, Targets::Md(0));
         }
         assert_eq!(cpu.stack.len(), 1);
         assert_eq!(cpu.loss.stack_overflows, 1);
@@ -868,7 +981,7 @@ mod tests {
         );
         assert_eq!(log.cpus[0].total, ProfileCost::default());
         let mut pass = log.begin();
-        pass.record(0, Sample::Start(start(10, 0x102)));
+        pass.record(0, Sample::Start(mapped(10, 0x102)));
         log.finish(pass, &top_core::RunOutcome::<()>::InvalidPolicy, &symbols);
         assert_eq!(log.view(&symbols).through, Some(Time::md(8)));
         let pass = log.begin();
@@ -888,7 +1001,7 @@ mod tests {
 
         let mut pass = log.begin();
         for _ in 0..=MAX_PROFILE_PENDING_EVENTS {
-            pass.record(0, Sample::Boundary(ordinary(20), 0));
+            pass.record(0, Sample::Boundary(ordinary(20), Targets::Md(0)));
         }
         log.finish(
             pass,
@@ -911,8 +1024,12 @@ mod tests {
             supervisor: false,
         };
         let run = |cpu: &mut CpuLog, from: u64, pc: u32, boundary: StackBoundary| {
-            cpu.observe(Cpu::M68k, &symbols, Sample::Start(start(from, pc)));
-            cpu.observe(Cpu::M68k, &symbols, Sample::Boundary(boundary, 0));
+            cpu.observe(Cpu::M68k, &symbols, Sample::Start(mapped(from, pc)));
+            cpu.observe(
+                Cpu::M68k,
+                &symbols,
+                Sample::Boundary(boundary, Targets::Md(0)),
+            );
         };
         // Two instructions of the unlabeled root, the second one a call.
         run(&mut cpu, 0, 0x100, ordinary(4));
@@ -989,7 +1106,8 @@ mod tests {
         let mut cpu = CpuLog::default();
         for index in 0..MAX_PROFILE_CALL_NODES + 3 {
             let pc = u32::try_from(index).unwrap() * 2;
-            cpu.complete_instruction(Cpu::M68k, &symbols, start(1, pc), 3);
+            cpu.begin_instruction(Cpu::M68k, mapped(1, pc));
+            cpu.boundary(Cpu::M68k, &symbols, ordinary(3), Targets::Md(0));
             // Give each otherwise unlabeled test address a new root.
             cpu.forget_context();
         }
@@ -1006,3 +1124,6 @@ mod tests {
         assert_eq!(kept + calls.omitted.ticks, cpu.total.ticks);
     }
 }
+
+#[cfg(test)]
+mod mapping_tests;

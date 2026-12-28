@@ -546,6 +546,21 @@ pub(crate) const TOOLS: &[Tool] = &[
         inspect::disassemble,
     ),
     tool(
+        "md.dump_z80_driver",
+        "List Z80 code from physical Mega Drive Sound RAM at the stopped cut.",
+        &[
+            Param::new("offset", Kind::Integer, "Physical byte offset, default 0."),
+            Param::new("length", Kind::Integer, "Bytes, default through the end of 8 KiB."),
+            Param::new(
+                "entry_points",
+                Kind::Any,
+                "Array of physical offsets to start linear listings. Defaults to [offset].",
+            ),
+            Param::new("path", Kind::Text, "Local file for the selected raw bytes."),
+        ],
+        crate::md::dump_z80_driver,
+    ),
+    tool(
         "mem.spaces",
         "List memory spaces, including native and libretro regions.",
         &[],
@@ -690,7 +705,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     ),
     tool(
         "trace.get",
-        "Recorded instructions, oldest first. The same entries come as `entries` and `lines`.",
+        "Recorded instructions with sampled mapping context when available, oldest first. The same entries come as `entries` and `lines`.",
         &[
             CPU,
             Param::new(
@@ -708,7 +723,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     ),
     tool(
         "trace.diff",
-        "Find the first difference between two stopped instruction traces, starting at exact sequence numbers. Never runs either session.",
+        "Find the first difference between two stopped instruction traces, starting at exact sequence numbers. Compares captured mappings by value. Never runs either session.",
         &[
             Param::new("a", Kind::Text, "First session handle or alias.").required(),
             Param::new("b", Kind::Text, "Second session handle or alias.").required(),
@@ -1035,7 +1050,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     ),
     tool(
         "debug.profile",
-        "Neo Geo two-CPU profile, with cost, loss and stack discontinuities per CPU.",
+        "Neo Geo two-CPU profile with sampled mappings when available, cost, loss and stack discontinuities per CPU.",
         &[
             LOG_ACTION,
             Param::new("cpu", Kind::Text, "m68k or z80, defaults to both. Capture always covers both."),
@@ -1077,6 +1092,18 @@ pub(crate) const TOOLS: &[Tool] = &[
         "Inspect Neo Geo AES/MVS banks, DIPs, RTC, IRQ, watchdog, backup RAM and memory card at one cut.",
         &[],
         neogeo::system,
+    ),
+    tool(
+        "neogeo.driver_fingerprint",
+        "Hash a normalized AES/MVS M1 ROM range and compare distinct 16-byte windows with local references.",
+        &[
+            Param::new("offset", Kind::Integer, "M1 byte offset, default 0."),
+            Param::new("length", Kind::Integer, "Bytes to hash, up to 1 MiB. Defaults to the available bytes up to $6000 from offset."),
+            Param::new("reference_sessions", Kind::Strings, "Open cartridge session aliases or handles to inspect with the same range options."),
+            Param::new("manifests", Kind::Strings, "Local fingerprint JSON files. At most 16 references total."),
+            Param::new("path", Kind::Text, "Write the selected fingerprint as a local digest-only JSON manifest."),
+        ],
+        neogeo::driver_fingerprint,
     ),
     tool(
         "lspc.inspect",

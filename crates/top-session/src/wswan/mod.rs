@@ -308,6 +308,10 @@ impl CoreSession for WswanSession {
         Some(self.panel())
     }
 
+    fn machine_status(&self) -> Option<top_host_api::MachineStatus> {
+        Some(self.panel_status())
+    }
+
     fn ports(&mut self) -> &mut dyn PortSet {
         self
     }
