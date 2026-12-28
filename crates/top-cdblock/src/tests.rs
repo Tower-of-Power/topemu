@@ -158,7 +158,7 @@ fn the_reset_words_stay_until_they_are_read() {
     assert_eq!(report(&block), RESET_RESPONSE.map(Some));
     block.read(reg::CR4);
     block.advance_report(1_000_000);
-    assert_eq!(block.peek(reg::CR1), Some(0x2700));
+    assert_eq!(block.peek(reg::CR1), Some(0x27FF));
 }
 
 #[test]
@@ -304,6 +304,102 @@ fn a_saved_query_keeps_its_remaining_time_and_sampled_words() {
     assert_eq!(restored.state(), cd.state());
     assert_eq!(restored.peek(reg::CR4), Some(0x0600));
     saved.command_waits = false;
+    assert_eq!(
+        CdBlock::validate(&saved, &Config),
+        Err(StateError::InvalidScalar)
+    );
+}
+
+#[test]
+fn invalid_reports_hide_the_retained_position_and_repeat_count() {
+    for status in [status::NO_DISC, status::OPEN, status::ERROR] {
+        let mut cd = block(status, 0x12345);
+        cd.state.flags_repeat = 0x14;
+        cd.advance(cd.next_event());
+        assert_eq!(
+            cd.state.response,
+            [
+                u16::from_be_bytes([status | status::PERIODIC, 0xFF]),
+                0xFFFF,
+                0xFFFF,
+                0xFFFF
+            ]
+        );
+        cd.state.status = status::PAUSE;
+        assert_eq!(
+            cd.state.standard_response(0),
+            [0x0114, 0x4101, 0x0101, 0x2345]
+        );
+    }
+}
+
+#[test]
+fn idle_abort_answers_before_efls_and_preserves_the_selector_and_pool() {
+    let mut cd = block(status::NO_DISC, 150);
+    cd.state.filters[1].mode = 4;
+    cd.state.device_connection = 1;
+    cd.state.block_partition[12] = 3;
+    cd.state.block_fad[12] = 178;
+    let before = cd.state;
+    cd.write(reg::HIRQMASK, hirq::EFLS);
+    cd.write(reg::CR1, 0x7500);
+    cd.write(reg::CR4, 0);
+    let mut bulk = cd.clone();
+    cd.advance(83);
+    assert_eq!(cd.state.hirq, 0);
+    cd.advance(1);
+    assert_eq!(cd.state.hirq, hirq::CMOK);
+    assert_eq!(cd.state.response, [0x07FF, 0xFFFF, 0xFFFF, 0xFFFF]);
+    assert_eq!(cd.next_event(), 60);
+    cd.advance(59);
+    assert!(!cd.interrupt());
+    cd.advance(1);
+    assert!(cd.interrupt());
+    assert_eq!(cd.state.hirq, hirq::CMOK | hirq::EFLS);
+    assert_eq!(cd.state.filters, before.filters);
+    assert_eq!(cd.state.device_connection, before.device_connection);
+    assert_eq!(cd.state.block_partition, before.block_partition);
+    assert_eq!(cd.state.block_fad, before.block_fad);
+    bulk.advance(144);
+    assert_eq!(cd.state, bulk.state);
+    cd.write(reg::HIRQ, !hirq::EFLS);
+    cd.advance(60);
+    assert!(!cd.interrupt());
+}
+
+#[test]
+fn idle_transfer_end_waits_for_the_file_worker_across_saves() {
+    let mut cd = block(status::NO_DISC, 150);
+    cd.write(reg::CR1, 0x7500);
+    cd.write(reg::CR4, 0);
+    cd.advance(84);
+    cd.read(reg::CR4);
+    cd.write(reg::HIRQ, 0);
+    cd.write(reg::CR1, 0x0600);
+    cd.write(reg::CR4, 0);
+    cd.write(reg::CR1, 0x6700);
+    cd.advance(59);
+    let mut saved = cd.state;
+    assert_eq!(CdBlock::validate(&saved, &Config), Ok(()));
+    let mut restored = CdBlock::new(Config);
+    restored.load_scalars(&saved);
+    assert_eq!(restored.next_event(), 1);
+    restored.advance(1);
+    assert_eq!(restored.state.hirq, hirq::EFLS);
+    restored.advance(60 + 83);
+    assert_eq!(restored.state.hirq, hirq::EFLS);
+    restored.advance(1);
+    cd.advance(145);
+    assert_eq!(cd.state, restored.state);
+    assert_eq!(cd.state.response, [0x07FF, 0xFFFF, 0, 0]);
+    assert_eq!(cd.state.hirq, hirq::CMOK | hirq::EFLS);
+    cd.read(reg::CR4);
+    cd.write(reg::HIRQ, 0);
+    cd.write(reg::CR4, 0);
+    cd.advance(84);
+    assert_eq!(cd.state.response, [0x0700, 0, 0, 0]);
+    assert_eq!(cd.state.hirq, hirq::CMOK);
+    saved.abort_clock = 121;
     assert_eq!(
         CdBlock::validate(&saved, &Config),
         Err(StateError::InvalidScalar)

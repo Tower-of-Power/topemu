@@ -29,7 +29,7 @@ const PROGRAM: [u16; 8] = [
 fn saturn_tables_identities_and_files() {
     assert_eq!(MACHINE_TAG, *b"SATN");
     assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"SABD", 8));
-    assert_eq!(BEHAVIOUR_EPOCH, 12);
+    assert_eq!(BEHAVIOUR_EPOCH, 13);
     let mut rom = vec![0; 0x8_0000];
     // The entry and the stack.
     rom[..8].copy_from_slice(&[0, 0, 4, 0, 6, 0, 0x20, 0]);
@@ -74,7 +74,7 @@ fn saturn_tables_identities_and_files() {
             .unwrap();
         assert_eq!(report.compatibility, Compatibility::Exact);
         (
-            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map(|epoch| {
+            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(|epoch| {
                 u128::from_be_bytes(system.machine().prior_file_fingerprint(epoch).unwrap())
             }),
             u128::from_be_bytes(system.machine().config().identity().fingerprint),
@@ -99,9 +99,10 @@ fn saturn_tables_identities_and_files() {
                         0xab31_6cd2_3a8a_b5fc_7dc7_a5e1_542c_3410,
                         0xa6cc_d761_dfd7_1d07_ebdb_5dae_c309_f4d6,
                         0x5821_75b4_af16_3dd0_b4ae_89b7_02a9_6bc4,
+                        0x2d03_38ae_329d_5676_b3af_d024_a453_94e2,
                     ],
-                    0x2d03_38ae_329d_5676_b3af_d024_a453_94e2,
-                    0x3569_4d38_d16b_540f,
+                    0x428d_372c_d6f4_d359_f1c9_e312_508e_8534,
+                    0x9501_5d82_4d97_f3c3,
                 ),
                 (
                     [
@@ -116,9 +117,10 @@ fn saturn_tables_identities_and_files() {
                         0xc84a_d7c7_49a1_e513_219d_14a4_1985_d98a,
                         0x64b0_13f8_72d0_77e5_a92a_0962_6542_4357,
                         0x135a_b5ba_0a67_6bd9_0e4f_813f_dd13_5e8a,
+                        0x89db_f3ce_0acf_76ad_9e41_5eea_1f15_fa17,
                     ],
-                    0x89db_f3ce_0acf_76ad_9e41_5eea_1f15_fa17,
-                    0x1ec4_35a4_367e_c854,
+                    0xa801_4d25_99db_2b70_1c7f_d122_e4aa_1660,
+                    0x704c_940a_767b_f064,
                 ),
             ]
         )
