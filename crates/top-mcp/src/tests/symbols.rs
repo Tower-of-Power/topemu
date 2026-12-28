@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use super::{BUS, CPU, Fake, TowerOpener, call, open};
+use super::{BUS, CPU, Fake, call, open};
 use crate::{LoadRequest, Machine, Opener, Server};
 use core::num::NonZeroU8;
 use serde_json::{Value, json};
@@ -65,7 +65,7 @@ fn scope() -> Value {
 
 #[test]
 fn symbols_load_is_transactional_and_does_not_move_the_cut() {
-    let mut server = open();
+    let mut server = mapped_session();
     let before = call(&mut server, "run.status", json!({})).unwrap();
     let mut load = json!({"cpu":"m68k", "format":"nm", "scope":scope(), "origin":"app.nm",
         "input":"0020 T Entry main.s:9\n0020 t .alias"});
@@ -128,8 +128,7 @@ fn symbols_load_is_transactional_and_does_not_move_the_cut() {
 
 #[test]
 fn symbols_reject_wrong_processor_bank_and_reused_pc_after_reload() {
-    let mut server = Server::new(Box::new(TowerOpener));
-    call(&mut server, "session.load_rom", json!({"path":"cart"})).unwrap();
+    let mut server = mapped_session();
     let mut load = json!({"cpu":"mcd-m68k", "format":"map", "scope":scope(), "input":"20 Entry"});
     assert!(
         call(&mut server, "symbols.load", load.clone())
@@ -160,24 +159,32 @@ fn symbols_reject_wrong_processor_bank_and_reused_pc_after_reload() {
     );
 }
 
-struct ListingFixture {
-    has_evidence: bool,
-}
+struct ListingFixture;
 
 impl Opener for ListingFixture {
     fn open(&mut self, _: &LoadRequest) -> crate::Result<Box<dyn Machine>> {
-        Ok(Box::new(Fake {
-            flat_listing: true,
-            has_evidence: self.has_evidence,
-            ..Fake::new()
-        }))
+        let mut machine = Fake::new();
+        machine.symbol_fixture = true;
+        // A second CPU sharing the same decoder and space still cannot
+        // claim the first CPU's mapping.
+        machine.cpus.push(top_host_api::DebugCpu {
+            name: "Sub 68000",
+            source: SourceId(8),
+            ..machine.cpus[0]
+        });
+        Ok(Box::new(machine))
     }
+}
+
+fn mapped_session() -> Server {
+    let mut server = Server::new(Box::new(ListingFixture));
+    call(&mut server, "session.load_rom", json!({"path":"cart"})).unwrap();
+    server
 }
 
 #[test]
 fn scoped_listing_never_borrows_flat_names_or_targets() {
-    let mut server = Server::new(Box::new(ListingFixture { has_evidence: true }));
-    call(&mut server, "session.load_rom", json!({"path":"cart"})).unwrap();
+    let mut server = mapped_session();
     let load = json!({"cpu":"68000","format":"map","input":"fe End","scope":scope()});
     let result = call(&mut server, "symbols.load", load).unwrap();
     assert_eq!(result["cpu"], "m68k");
@@ -193,6 +200,10 @@ fn scoped_listing_never_borrows_flat_names_or_targets() {
     assert_eq!(rows[1]["label"], "End");
     assert!(rows[2]["label"].is_null());
     assert!(rows.iter().all(|row| row["target"].is_null()));
+    for address in [json!("PreviousBank"), json!(256)] {
+        list["address"] = address;
+        assert!(call(&mut server, "cpu.disassemble", list.clone()).is_err());
+    }
     list["address"] = json!(" sym:End ");
     let named = call(&mut server, "cpu.disassemble", list.clone()).unwrap();
     assert_eq!(named["instructions"][0]["address"], 254);
@@ -203,10 +214,7 @@ fn scoped_listing_never_borrows_flat_names_or_targets() {
 
 #[test]
 fn symbols_require_a_probe_with_mapping_evidence() {
-    let mut server = Server::new(Box::new(ListingFixture {
-        has_evidence: false,
-    }));
-    call(&mut server, "session.load_rom", json!({"path":"cart"})).unwrap();
+    let mut server = open();
     let load = json!({"cpu":"m68k","format":"map","input":"20 Entry","scope":scope()});
     assert!(
         call(&mut server, "symbols.load", load)

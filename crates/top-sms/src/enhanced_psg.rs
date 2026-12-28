@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Enhanced PSG for Master System and Game Gear — X-SMS-DEGA, behaviour revision 1.
+//! Enhanced PSG for Master System and Game Gear — X-SMS-DEGA, behaviour revision 2.
 //!
 //! # Used in
 //!
@@ -49,7 +49,7 @@
 //!
 //! Show **Enhanced PSG (Enhancement)** under Audio → Enhancements on desktop and in libretro options. Help text reads “Give two tone channels synth voices and a short echo. This sound is not hardware-accurate. Applies at the next game start.” The default global choice is **Use game setting**. Set the per-game toggle in Game Properties → Audio → Enhancements on desktop or in the current game's libretro core options. Each game's opt-in defaults to off and is keyed by resolved content identity, so a soundtrack preference follows that game across renames. **On for all games** and **Off for all games** override the saved choices without editing them. Resolve once at cold start and show the effective choice in the running session. With a global override active, show both the saved per-game choice and the effective global On or Off value in the per-game view. An explicit global override gives listeners a way to audition several games without making the feature a board default.
 //!
-//! Record the effective identity (absent/off or X-SMS-DEGA/1 enabled) in the machine configuration, movie header and netplay handshake. Revision 1 has no adjustable synth parameters. An accuracy session requires off. Refuse an enabled configuration for `RetroAchievements` Hardcore, ranked netplay and verified replay through the common integrity gate. If the effect is on when the user requests one of those modes, prompt them to switch Enhanced PSG off and cold boot. Entering those modes requires a clean eligible cold boot. Casual netplay and ordinary movies permit the effect with matching identities and behaviour epochs. Reject incompatible replay, state or peer configuration before execution and identify the differing option. Local preferences cannot override the recorded session. `ADR-0005 §§8–10` (`docs/adr/0005-presentation-enhancement-integrity.md`).
+//! Record the effective identity (absent/off or X-SMS-DEGA/2 enabled) in the machine configuration, movie header and netplay handshake. Revision 2 retains the original synthesis and uses the new board PCM scale. An accuracy session requires off. Refuse an enabled configuration for `RetroAchievements` Hardcore, ranked netplay and verified replay through the common integrity gate. If the effect is on when the user requests one of those modes, prompt them to switch Enhanced PSG off and cold boot. Entering those modes requires a clean eligible cold boot. Casual netplay and ordinary movies permit the effect with matching identities and behaviour epochs. Reject incompatible replay, state or peer configuration before execution and identify the differing option. Local preferences cannot override the recorded session. `ADR-0005 §§8–10` (`docs/adr/0005-presentation-enhancement-integrity.md`).
 //!
 //! When enabled, include a required version-1 enhancement block in File saves, Positional state and rollback slots. The v1 payload is exactly **8,935 bytes**, packed in the following order with little-endian multibyte fields: phases (two u32, channel order), ages (two u16, 0–240), bypass flags (two u8, 0 or 1), held enhanced contributions including return (two i16), oldest-entry cursor (u16, 0–4456), ring in physical index order (4457 i16), evaluation flag (u8, 1 for due or 0 for committed). Clear these fields at cold boot and board reset, with both bypass flags set until the first evaluation. On a mid-interval reset integrate the old mix to the reset tick, clear the effect immediately and resume evaluation at the next opening. At an opening reset before evaluation. Keep the existing mixer's grid index, partial routed area and any pre-reset held mix, with bounds allowing the enhanced mix. At an opening, restore the position indicated by the evaluation flag exactly, including any pending ordinary board events. The chip state already holds the last effective registers. Derive increments and table entries on demand.
 //!
@@ -59,14 +59,14 @@
 //!
 //! The golden fixture feeds decoded register events into the stage on the 48 kHz grid. Use a synthetic PSG input clock of 3,686,400 Hz, GG mask $12 (tone 0 left, tone 1 right), empty ring, all attenuations 15, and silent native/FM stems. Run each voice alone for 10,000 positive-duration intervals, numbered from 0. Before interval 0 set the selected voice's period to 256. At openings 0, 200, 260, 300, 390 and 800 set its attenuation to 6, 4, 6, 3, 0 and 15 respectively. At opening 410 set period to 128. These events exercise a two-step increase, two three-step attacks, a pitch slide and a tail on a muted voice.
 //!
-//! Hash only the 10,000 closing PCM frames, excluding the zero-duration startup frame. Frame i converts the level held through interval i. On each side compute `tz(level × 32767 / 48000)` and clamp to [−32768, 32767]. All fixture frames fall within those bounds. Pack signed 16-bit little-endian left then right, without header. Acceptance requires exact SHA-256 equality, with zero sample or scheduling tolerance.
+//! Hash only the 10,000 closing PCM frames, excluding the zero-duration startup frame. Frame i converts the level held through interval i. On each side compute `tz(level × 32767 / 4000)` and clamp to [−32768, 32767]. All fixture frames fall within those bounds. Pack signed 16-bit little-endian left then right, without header. Acceptance requires exact SHA-256 equality, with zero sample or scheduling tolerance.
 //!
-//! A throwaway reference implementation written from this spec produced the two hashes below and was then discarded. The reviewer independently implemented the fixture from the spec text and reproduced both hashes. review.
+//! The same mathematical fixture reproduces the revision 1 hashes with a divisor of 48000. The following hashes use the standalone board projection.
 //!
 //! | Active voice | SHA-256 of 40,000 bytes |
 //! |---|---|
-//! | Tone 0 | `71289d8cf5501b2f5e1b958459c5994ba9a60c684e01a1d1a4b8d0e248f5a981` |
-//! | Tone 1 | `73fd9a456e87e20450f3132c472200a0f60a25f3693775aca4aac61dcde6760f` |
+//! | Tone 0 | `959165377f9fc4be4757803e81ac99a4bb5ed420c60d4f32ca271e17aa9031d3` |
+//! | Tone 1 | `9b58f7c7742c8cf3bf23ecedb4396f17b81b9d4e355d015affa9fb64496e3705` |
 //!
 //! For the delay probe, start with an empty ring and silent native/FM stems. Inject directly at the slapback inputs after the oscillators and attack envelopes, before dry-level scaling. Set `x1 = +512` at interval 0 and zero thereafter. Keep `x0 = 0` throughout. With GG mask $12 the dry level is 384 on route 1 (right) at interval 0. The first two returns on route 0 (left) are 144 at interval 4457 and 54 at 8914, in milli-levels before PCM conversion. Repeat with negative polarity. Split a render immediately before a return, and save/restore halfway through a routed interval during the attack and tail. Require identical subsequent PCM and state hashes under different host batch sizes. Exercise a mask write halfway through the return, periods 4 → 5 → 4, tone-2-clocked noise, FM-only output, and a cold run with the option off against the baseline. Dega recordings, perceptual similarity and commercial game soundtracks are outside the acceptance criteria.
 //!
@@ -89,8 +89,8 @@ use super::enhanced_psg_sine::QUARTER;
 
 pub const TAG: [u8; 4] = *b"EPSG";
 pub const VERSION: u16 = 1;
-pub const REVISION: u16 = 1;
-pub const IDENTITY: &[u8] = b"X-SMS-DEGA/1";
+pub const REVISION: u16 = 2;
+pub const IDENTITY: &[u8] = b"X-SMS-DEGA/2";
 const DELAY: usize = 4457;
 const ATTACK: u16 = 240;
 const TURN: u64 = 1 << 32;
@@ -269,8 +269,8 @@ mod tests {
     fn procedural_voice_acceptance_hashes() {
         let clock = (3_686_400, 1);
         for (channel, expected) in [
-            "71289d8cf5501b2f5e1b958459c5994ba9a60c684e01a1d1a4b8d0e248f5a981",
-            "73fd9a456e87e20450f3132c472200a0f60a25f3693775aca4aac61dcde6760f",
+            "959165377f9fc4be4757803e81ac99a4bb5ed420c60d4f32ca271e17aa9031d3",
+            "9b58f7c7742c8cf3bf23ecedb4396f17b81b9d4e355d015affa9fb64496e3705",
         ]
         .into_iter()
         .enumerate()
@@ -332,11 +332,11 @@ mod tests {
             let pcm = audio.output.as_ref().unwrap();
             let scaled = |level: i64, elapsed: u64| -> i16 {
                 (level * i64::try_from(elapsed).unwrap() * 32767
-                    / (i64::try_from(next - first).unwrap() * 48000))
+                    / (i64::try_from(next - first).unwrap() * 4000))
                     .try_into()
                     .unwrap()
             };
-            assert_eq!(pcm[1], [0, 262 * polarity]);
+            assert_eq!(pcm[1], [0, 3145 * polarity]);
             assert!(pcm[2..4458].iter().all(|frame| *frame == [0; 2]));
             assert_eq!(
                 pcm[4458],
@@ -369,7 +369,7 @@ mod tests {
             assert_eq!(effect.held, [0; 2]);
             assert_eq!(effect.due, at == closing);
             audio.advance_through(grid_tick(2, TICK_RATE), [1, 2], false, at);
-            let before_reset = i16::try_from(384 * at * 32767 / (closing * 48000)).unwrap();
+            let before_reset = i16::try_from(384 * at * 32767 / (closing * 4000)).unwrap();
             assert_eq!(audio.output.unwrap(), [[0; 2], [0, before_reset], [0; 2]]);
         }
     }

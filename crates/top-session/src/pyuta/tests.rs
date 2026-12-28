@@ -304,6 +304,48 @@ fn pyuta_invalid_paths_samples_and_queue_overflow_are_atomic() {
 }
 
 #[test]
+fn pyuta_only_files_can_migrate_from_before_the_psg_gain_change() {
+    use top_state::file::{self, FileMachine};
+    use top_state::{Scratch, Stateful, Synced};
+
+    let mut session = console(None);
+    let boot = session.boot.clone();
+    let machine = Machine::new(boot.firmware, boot.cartridge);
+    let mut identity = machine.identity();
+    identity.behaviour_epoch = 1;
+    identity.fingerprint = machine.prior_file_fingerprint(1).unwrap();
+    let mut old = Synced::new(machine, NonZeroU64::new(2).unwrap(), &identity).unwrap();
+    old.set_cut(top_time::Time::md(0));
+    let mut scratch = Scratch::new(old.sys.scalars());
+    let bytes = old.sys.config().with_file_identity(|id| {
+        let prior = file::Identity { release: 1, ..*id };
+        let (bound, _) = file::buffer_requirements(&old, &prior, &mut scratch).unwrap();
+        let mut bytes = vec![0; bound];
+        let len = file::encode(&old, &prior, &mut bytes, &mut scratch).unwrap();
+        bytes.truncate(len);
+        bytes
+    });
+
+    let initial = session.state_hash().unwrap();
+    field(&mut session);
+    let advanced = session.state_hash().unwrap();
+    assert_ne!(advanced, initial);
+    for context in [StateContext::SameBinary, StateContext::SameInstance] {
+        assert_eq!(
+            session.load_state(context, StateSource::Bytes(&bytes)),
+            Err(StateError::Incompatible)
+        );
+        assert_eq!(session.state_hash().unwrap(), advanced);
+    }
+    session
+        .load_state(StateContext::File, StateSource::Bytes(&bytes))
+        .unwrap();
+    assert_eq!(session.state_hash().unwrap(), initial);
+    let current = session.save_bytes(StateContext::File).unwrap();
+    assert_eq!(file::image_epoch(&current).unwrap(), 2);
+}
+
+#[test]
 fn pyuta_state_round_trip_preserves_queued_keys_and_rejects_foreign_media() {
     let mut session = console(Some(vec![4; 8192]));
     field(&mut session);

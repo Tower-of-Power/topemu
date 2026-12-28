@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Debugger extension of the Neo Geo AES and MVS.
 
-use crate::{DebugError, Probe};
+use crate::{DebugError, NeoSystemDebug, Probe};
 
 /// Side-effect-free snapshot of the LSPC auto-animation counters and mode
 /// latches at the current cut. Reading it never strobes an MMIO port or
@@ -28,6 +28,12 @@ pub struct NeoGeoLspcCounters {
 
 /// Debugger methods of the Neo Geo AES and MVS.
 pub trait NeoGeoProbeExt: Probe {
+    /// Passive cartridge banks, protection and board state at one cut.
+    ///
+    /// # Errors
+    /// Returns [`DebugError::Refused`] under an integrity claim.
+    fn neogeo_system_view(&self) -> Result<NeoSystemDebug, DebugError>;
+
     /// Passive readback of the LSPC auto-animation counters and mode latches at
     /// the current cut. Returns `None` when the session debugger gate refuses
     /// access (for example, under an active integrity claim).

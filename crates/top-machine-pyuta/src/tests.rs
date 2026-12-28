@@ -531,7 +531,7 @@ fn compare_stretched_sound_writes_with_direct_chip_and_pcm_grid() {
         }
         if tick == grid_tick(index, TICKS_PER_SECOND) {
             let duration = i64::try_from(tick - from).unwrap();
-            let level = i16::try_from(area * 32_767 / (duration * 48_000)).unwrap();
+            let level = i16::try_from(area * 32_767 / (duration * 4000)).unwrap();
             assert_eq!(
                 output.pcm[usize::try_from(index).unwrap()],
                 (index, [level; 2])

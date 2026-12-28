@@ -184,9 +184,9 @@ impl Session {
         })?;
         self.stopped = None;
         self.restored_picture = None;
+        self.clear_mapping_history();
         self.forget_condition_faults();
         self.seen.clear();
-        self.symbols = top_probe::symbols::QualifiedSymbols::default();
         // input.set holds its buttons until the next call, across a reset too.
         if kind == ResetKind::PowerOn {
             self.frame = 0;

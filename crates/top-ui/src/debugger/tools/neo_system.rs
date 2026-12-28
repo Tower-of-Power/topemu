@@ -429,8 +429,8 @@ fn banks_and_protection_section(
         .show(ui, |ui| {
             table_header(ui, &["Field", "Value"]);
             for f in &protection.fields {
-                ui.label(&f.label);
-                ui.monospace(&f.value);
+                ui.label(f.label);
+                ui.monospace(f.value.to_string());
                 ui.end_row();
             }
         });

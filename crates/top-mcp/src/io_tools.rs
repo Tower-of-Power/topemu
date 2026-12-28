@@ -212,6 +212,7 @@ fn open(server: &mut Server, args: &Args, keep_default: bool) -> Result<Output> 
         seen: BTreeMap::new(),
         pads: BTreeMap::new(),
         states: BTreeMap::new(),
+        evidence: crate::evidence::Cache::default(),
         coverage: Coverage::default(),
         symbols: top_probe::symbols::QualifiedSymbols::default(),
         window: None,
@@ -404,10 +405,9 @@ pub(crate) fn shutdown(server: &mut Server, args: &Args) -> Result<Output> {
 }
 
 fn event(server: &mut Server, kind: HostEventKind) -> Result<Output> {
-    server
-        .session()?
-        .machine
-        .input(HostEvent { at: None, kind })?;
+    let session = server.session()?;
+    session.machine.input(HostEvent { at: None, kind })?;
+    session.clear_mapping_history();
     Ok(json!({"accepted": true}).into())
 }
 
@@ -480,6 +480,7 @@ pub(crate) fn screenshot(server: &mut Server, args: &Args) -> Result<Output> {
     }
     Ok(Output {
         value,
+        meta: None,
         image: args.flag("inline", path.is_none()).then_some(png),
     })
 }
@@ -629,13 +630,13 @@ pub(crate) fn load_state(server: &mut Server, args: &Args) -> Result<Output> {
             frame
         }
     };
+    session.clear_mapping_history();
     session.time_remainder_frames = remainder;
     session.restored_picture = restored_picture;
     session.audio.clear();
     session.stopped = None;
     session.forget_condition_faults();
     session.seen.clear();
-    session.symbols = top_probe::symbols::QualifiedSymbols::default();
     // Release any ports held after the checkpoint and restore checkpoint pad state.
     let mut ports_to_sync: Vec<u32> = session.pads.keys().copied().collect();
     for &port in restored_pads.keys() {

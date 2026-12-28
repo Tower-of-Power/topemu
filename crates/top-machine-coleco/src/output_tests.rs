@@ -196,9 +196,8 @@ fn a_tone_has_its_period_and_level() {
     assert!(pcm[..first / 2].iter().all(|frame| *frame == [0; 2]));
     let tone = &pcm[first..];
     assert!(tone.iter().all(|[left, right]| left == right));
-    // One channel at attenuation 0 is 1000 milli-levels, and 48,000 of them
-    // are full scale.
-    let high = i16::try_from(1_000 * 32_767 / 48_000).unwrap();
+    // One channel at attenuation 0 gets one quarter of full scale.
+    let high = 8191;
     assert_eq!(tone.iter().map(|frame| frame[0]).max(), Some(high));
     assert_eq!(tone.iter().map(|frame| frame[0]).min(), Some(0));
     // A half period lasts 16 input clocks for each unit of the register.
@@ -370,13 +369,15 @@ fn sgm_guest_mixes_ay_and_console_sound_on_the_same_grid() {
     assert_eq!(volume, 15);
     assert!(tone.iter().all(|[l, r]| l == r));
     let peak = |pcm: &[[i16; 2]]| pcm.iter().map(|frame| frame[0]).max().unwrap();
-    assert_eq!(peak(&tone), 682);
+    // Four PSG and three AY channels share the available range.
+    let high = 4681;
+    assert_eq!(peak(&tone), high);
     let rises = tone
         .windows(2)
-        .filter(|pair| pair[0][0] < 341 && pair[1][0] >= 341)
+        .filter(|pair| pair[0][0] < high / 2 && pair[1][0] >= high / 2)
         .count();
     assert!((14..=15).contains(&rises));
     let mixed = play(module, true, &[end]);
-    assert_eq!(peak(&mixed.1), 1365);
+    assert_eq!(peak(&mixed.1), 9362);
     assert_eq!(mixed, play(module, true, &[89, 90, 12_345, 78_901, end]));
 }

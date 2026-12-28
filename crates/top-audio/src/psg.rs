@@ -11,6 +11,15 @@
 //! from the tone model \[1] and allows period-one attenuation writes to
 //! supply a baseband signal.
 //!
+//! For standalone SN76489-family boards, four simultaneous high DAC
+//! outputs at attenuation zero sum to 4000 milli-levels per side \[3].
+//! Map that sum to 32767 PCM counts. This digital normalization leaves
+//! each channel one quarter of the range, independent of routing and
+//! the number of active voices. The chip's zero and polarity are retained.
+//! Boards with additional sources choose a fixed full scale for the
+//! combined signal. These are project choices, independent of the MD
+//! headphone measurement.
+//!
 //! # PSG and AY on one mono board
 //!
 //! 1. The board clocks both chips. End a hold at each change of either
@@ -26,7 +35,7 @@
 
 use top_state::pod_struct;
 
-use crate::{PSG_GAIN_DENOMINATOR, PSG_GAIN_NUMERATOR, grid_tick};
+use crate::grid_tick;
 
 /// Board gains in mixer milli-levels per full-scale channel.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -73,6 +82,9 @@ pub struct PsgMixer {
 pod_struct!(PsgMixer { 1 => at: u64, 2 => index: u64, 3 => area: [i64; 2] });
 
 impl PsgMixer {
+    /// Three tones and noise, each at 1000 milli-levels.
+    pub const FULL_SCALE: u16 = 4000;
+
     pub const SILENT: Self = Self {
         at: 0,
         index: 0,
@@ -118,25 +130,36 @@ impl PsgMixer {
     }
 
     /// Finish the current PCM interval at its grid edge. Frame zero
-    /// ends at power-on and has no preceding signal.
+    /// ends at power-on and has no preceding signal. A standalone PSG
+    /// spans 0 to 32767 counts, with one full channel reaching 8191.
     ///
     /// # Panics
     /// If the sample interval does not fit in i64.
     #[must_use]
     pub fn sample(&mut self, hz: u64) -> [i16; 2] {
+        self.sample_with_full_scale(hz, Self::FULL_SCALE)
+    }
+
+    /// Like [`Self::sample`], with the board's fixed input level for
+    /// 32767 PCM counts. Scale the area before truncating once toward
+    /// zero. Only over-range inputs need the final saturation.
+    ///
+    /// # Panics
+    /// If `full_scale` is zero or the scaled interval does not fit in i64.
+    #[must_use]
+    pub fn sample_with_full_scale(&mut self, hz: u64, full_scale: u16) -> [i16; 2] {
         debug_assert_eq!(self.at, self.next_tick(hz));
         let duration = i64::try_from(self.elapsed(hz).max(1)).expect("PCM interval fits in i64");
         self.index += 1;
         core::mem::take(&mut self.area).map(|area| {
-            let pcm =
-                area * i64::from(PSG_GAIN_NUMERATOR) / (duration * i64::from(PSG_GAIN_DENOMINATOR));
+            let pcm = area * i64::from(i16::MAX) / (duration * i64::from(full_scale));
             i16::try_from(pcm).unwrap_or(if pcm < 0 { i16::MIN } else { i16::MAX })
         })
     }
 
     #[must_use]
     pub fn valid(&self, hz: u64) -> bool {
-        self.valid_with_level_limit(hz, 4000)
+        self.valid_with_level_limit(hz, Self::FULL_SCALE)
     }
 
     /// Check mixer state when the board supplies additional sound sources.
@@ -326,6 +349,56 @@ mod mixer_tests {
     const HZ: u64 = 3 * 53_693_175;
 
     #[test]
+    fn standalone_psg_uses_the_full_range_without_clipping() {
+        // Include the longest intervals (PAL SC-3000). Check every level
+        // through the last step below the rail so saturation cannot hide gain.
+        for hz in [HZ, top_time::PalScClock::TICKS_PER_SECOND] {
+            let mut mixer = PsgMixer::SILENT;
+            assert_eq!(mixer.sample(hz), [0; 2]);
+            for level in 0..=4000_i16 {
+                mixer.hold_until(mixer.next_tick(hz), [level, 1000]);
+                let frame = mixer.sample(hz);
+                assert_eq!(i32::from(frame[0]), i32::from(level) * 32_767 / 4000);
+                assert_eq!(frame[1], 8191);
+            }
+        }
+    }
+
+    #[test]
+    fn four_unattenuated_channels_reach_full_scale_on_one_side() {
+        use crate::sms::{Board, levels};
+
+        let mut psg = Board::GameGear.boot_psg();
+        for byte in [0x90, 0xb0, 0xd0, 0xf0] {
+            psg.write(byte);
+            psg.advance_master_ticks(32 * top_psg::MASTER_TICKS_PER_INPUT);
+        }
+        // Direct-boot periodic noise and all three tone gates are high here.
+        psg.advance_master_ticks((7224 - 4 * 32) * top_psg::MASTER_TICKS_PER_INPUT);
+        assert_eq!(psg.channel_levels_milli(), [1000; 4]);
+        let routed = levels(&psg, None::<&()>, None, [0x0f, 1], false);
+        let mut mixer = PsgMixer::SILENT;
+        assert_eq!(mixer.sample(HZ), [0; 2]);
+        mixer.hold_until(mixer.next_tick(HZ), routed);
+        assert_eq!(mixer.sample(HZ), [i16::MAX, 8191]);
+    }
+
+    #[test]
+    fn fitted_sources_share_headroom_at_fixed_board_gain() {
+        let mix = PsgAyMix {
+            psg: 1000,
+            ay: 1000,
+        };
+        let mut mixer = PsgMixer::SILENT;
+        assert_eq!(mixer.sample(HZ), [0; 2]);
+        mixer.hold_until(mixer.next_tick(HZ), mix.levels(4000, 98_301));
+        assert_eq!(
+            mixer.sample_with_full_scale(HZ, mix.level_limit()),
+            [i16::MAX; 2]
+        );
+    }
+
+    #[test]
     fn psg_ay_board_gains_scale_native_channels_before_rounding() {
         let mix = PsgAyMix { psg: 500, ay: 750 };
         assert_eq!(mix.levels(0, 0), [0; 2]);
@@ -376,8 +449,9 @@ mod mixer_tests {
         resumed.hold_until(3355, mix.levels(0, 32_767));
         board.hold_until(3355, mix.levels(0, 32_767));
         assert_eq!(board.partial_area(), [9_177_500; 2]);
-        assert_eq!(board.sample(HZ), [1867; 2]);
-        assert_eq!(resumed.sample(HZ), [1867; 2]);
+        let scale = mix.level_limit();
+        assert_eq!(board.sample_with_full_scale(HZ, scale), [16296; 2]);
+        assert_eq!(resumed.sample_with_full_scale(HZ, scale), [16296; 2]);
         assert_eq!(board.index(), 2);
         assert_eq!(resumed.partial_area(), [0; 2]);
     }
@@ -395,7 +469,7 @@ mod mixer_tests {
         mixer.hold_until(edge, [0, 2000]);
         assert!(!mixer.valid(HZ)); // The edge is due before a canonical snapshot.
         let frame = mixer.sample(HZ);
-        assert_eq!(frame, [203, 958]);
+        assert_eq!(frame, [2441, 11500]);
         assert_eq!(mixer.index(), 2);
         assert!(mixer.valid(HZ));
     }
