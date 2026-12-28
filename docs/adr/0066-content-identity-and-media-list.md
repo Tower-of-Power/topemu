@@ -862,13 +862,18 @@ The guardian answered on 2026-12-24.
   `[mapping]` has at least one range and fits the image, and only if the image does
   not say itself which system it is for. The row stamps the place of the `.cfg`
   also while there is none, so a `.cfg` added later is seen.
-- Steps 9 and 10b are not built.
-- What the open steps wait for (2026-12-24). Step 9 is the options that hold a
-  path (`companion_cue`, `x32cd_mode1_v1`, the modem's game) read as
-  attachments, and waits for the assembly of ADR-0041 step 8; its proof is that
-  old settings files start the same machine under the same stems. Step 10b waits
-  for steps 7 and 9 of ADR-0070 and for a session of the FM Towns Marty. Step 11
-  needs neither.
+- Step 9 (2026-12-28). The runtime projects the existing Mega CD, 32X CD and
+  pass-through assemblies after power-on (`crates/top-runtime/src/launch/tower.rs`).
+  The desktop uses that list in preference to the entry alone. This includes
+  launches from `companion_cue`, `x32cd_mode1_v1` and the modem's game. Their
+  stored forms, settings keys and S5 stems stay as they were. Reading these
+  choices through a common attachment resolver at power-on still needs the
+  assembly of ADR-0041 step 8. The projection makes no connector choices.
+- Step 10b (2026-12-28). The Marty session and the file of floppy writes are
+  built (`crates/top-session/src/marty/saves.rs`,
+  `crates/top-runtime/src/family/marty.rs`). The live slot and changes during
+  play remain with DESK1 in `docs/research/marty/plan.md`. The desktop entry
+  and live changes still need the proofs of F4 to F6.
 - The vectors of step 1 corrected three rows of the first version of this
   document: the XEGS (it has a key and does not start), a cartridge with a disc
   in the Mega CD, and MD+ (both have a folder of their own for states, not the

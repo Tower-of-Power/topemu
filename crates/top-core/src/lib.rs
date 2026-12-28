@@ -49,7 +49,7 @@ pub mod snes;
 pub use mcd::{
     CD_BIOS_LEN, CD_BOOT_NONSTRICT_PROFILE, CD_BRAM_LEN, CdBios, CdBiosError, CdBiosIdentity,
     CdBiosStatus, CdBoard, CdBramError, CdCartridgeConflict, CdFileTools, CdLoadError, CdMachine,
-    CdMedia, CdModel, CdRegion, CdSector, CdToc, CdTrack, Frame, FrameSource,
+    CdMedia, CdModel, CdMounts, CdRegion, CdSector, CdToc, CdTrack, Frame, FrameSource,
     MSU_MD_NONSTRICT_PROFILE, MdCd, MediaFault, Mode1Config, Mode2Config, PCM_CONTRACT_VERSION,
     PictureVbi, SectorKind, VbiEntry, VbiField, VbiTable, WordRamProfile, cd_region_from_board,
     check_cartridge_conflict,

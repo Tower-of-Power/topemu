@@ -368,6 +368,10 @@ pub fn erase_pcb_slot(
 }
 
 impl RuntimeSession for NativeSession<S32xCd> {
+    fn content_id(&self) -> Option<top_content::ContentId> {
+        crate::launch::tower::cd("sega.32xcd", self.cd_mounts())
+    }
+
     fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
         if self.has_graphics_board() {
             None

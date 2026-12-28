@@ -153,6 +153,12 @@ pub(crate) const fn cd_ticks_per_second(pal: bool) -> NonZeroU64 {
 }
 
 impl NativeSession<MdCd> {
+    /// The program and ordered discs of this assembly, independent of tray state.
+    #[must_use]
+    pub fn cd_mounts(&self) -> top_core::CdMounts<'_> {
+        self.system.cd_mounts()
+    }
+
     #[must_use]
     pub fn is_cd_boot(&self) -> bool {
         self.system.cd_expansion_base() == 0

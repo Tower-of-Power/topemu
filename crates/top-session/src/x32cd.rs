@@ -310,6 +310,12 @@ fn run_silent_parts<X: Exec<Obs: Rewind>>(
 }
 
 impl NativeSession<S32xCd> {
+    /// The program and ordered discs of this assembly, independent of tray state.
+    #[must_use]
+    pub fn cd_mounts(&self) -> top_core::CdMounts<'_> {
+        self.system.cd_mounts()
+    }
+
     /// Create a session from an admitted machine.
     #[must_use]
     pub fn new_x32cd(system: System<S32xCd>) -> Self {
