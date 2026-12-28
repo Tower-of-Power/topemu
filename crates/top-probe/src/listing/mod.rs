@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Decode a snapshot of instruction bytes, without touching a live bus.
+use crate::flow::{AccessRole, EffectiveAddress, InstructionFacts, Operand, Width};
 use crate::symbols::Symbols;
 pub use crate::v810;
 pub mod pce;
@@ -92,7 +93,21 @@ struct Cursor<'a> {
     pc: u32,
     target: Option<u32>,
 }
-impl Cursor<'_> {
+impl<'a> Cursor<'a> {
+    fn new(pc: u32, bytes: &'a [u8]) -> Self {
+        Self {
+            bytes,
+            pos: 0,
+            pc,
+            target: None,
+        }
+    }
+
+    fn address(&self, cpu: Cpu) -> u32 {
+        let offset = u32::try_from(self.pos & 0xff_ffff).unwrap();
+        self.pc.wrapping_add(offset) & cpu.mask()
+    }
+
     fn relative(&mut self, base: u32, offset: i32, mask: u32) -> u32 {
         let target = base.wrapping_add_signed(offset) & mask;
         self.target = Some(target);
@@ -111,16 +126,48 @@ impl Cursor<'_> {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Unresolved {
+    Truncated,
+    UnsupportedCpu,
+}
+
+#[derive(Default)]
+struct Operands(alloc::vec::Vec<Operand>);
+
+impl Operands {
+    fn add(&mut self, ea: EffectiveAddress, width: Width, role: AccessRole) {
+        self.0.push(Operand { ea, width, role });
+    }
+}
+
+/// Decode static facts without rendering or consulting a live machine.
+///
+/// # Errors
+/// A missing opcode, prefix terminator or extension leaves the entire
+/// instruction unresolved. Only the 68000 and Z80 have structured decoders.
+pub fn decode_facts(cpu: Cpu, pc: u32, bytes: &[u8]) -> Result<InstructionFacts, Unresolved> {
+    let mut cursor = Cursor::new(pc & cpu.mask(), bytes);
+    let mut operands = Operands::default();
+    let control = match cpu {
+        Cpu::M68k => m68k::facts(&mut cursor, &mut operands),
+        Cpu::Z80 => z80::facts(&mut cursor, &mut operands),
+        Cpu::M65sc02 => return Err(Unresolved::UnsupportedCpu),
+    }
+    .ok_or(Unresolved::Truncated)?;
+    Ok(InstructionFacts {
+        byte_len: cursor.pos,
+        next_pc: cursor.address(cpu),
+        control,
+        operands: operands.0,
+    })
+}
+
 /// Decode the first complete instruction. Returns `None` if more bytes are needed.
 /// The PC and branch targets wrap in the specified CPU's address space.
 #[must_use]
 pub fn decode(cpu: Cpu, pc: u32, bytes: &[u8]) -> Option<ListingRow<'_>> {
-    let mut cursor = Cursor {
-        bytes,
-        pos: 0,
-        pc,
-        target: None,
-    };
+    let mut cursor = Cursor::new(pc, bytes);
     let pc = pc & cpu.mask();
     let (form, instruction) = match cpu {
         Cpu::M68k => m68k::instruction(pc, &mut cursor)?,
