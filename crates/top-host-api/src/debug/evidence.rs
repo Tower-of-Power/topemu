@@ -3,6 +3,10 @@
 //! single retained history. No dictionary key indexes a legacy CPU mask.
 
 use super::{AddressSpace, DebugError, SourceId};
+use alloc::{
+    string::String,
+    sync::{Arc, Weak},
+};
 use core::num::NonZeroU8;
 pub use top_bus::observe::{
     EvidenceBacking, EvidenceKey, EvidenceKind, EvidencePart, EvidenceRecord, PhysicalSpan,
@@ -59,6 +63,41 @@ pub const MAX_VIEW_BYTES: usize = MAX_PRODUCERS
     + MAX_RECORDS * size_of::<EvidenceRecord>();
 const _: () = assert!(MAX_VIEW_BYTES <= MAX_BYTES);
 
+/// A whole pinned storage occurrence with its physical labels at the cut.
+/// Order labels by strictly increasing byte offset. Never resolve a label
+/// through a logical window that may have changed since the observation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EvidenceImage {
+    pub store: StoreId,
+    pub generation: u64,
+    pub writable: bool,
+    pub bytes: Arc<[u8]>,
+    pub labels: Arc<[(u64, String)]>,
+}
+
+/// Event-time metadata parallel to the retained fragments. A missing
+/// occurrence or map is a loss, never an invitation to use the current bus.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EvidenceOrigin {
+    pub generation: Option<u64>,
+    pub mapping_revision: Option<u64>,
+}
+
+/// ADR-0085 inputs borrowed together in one stopped debugger operation.
+pub struct EvidenceCut<'a> {
+    pub view: EvidenceView<'a>,
+    pub cut: crate::Time,
+    pub mapping_revision: u64,
+    pub symbol_revision: u64,
+    pub origins: &'a [EvidenceOrigin],
+    /// Strictly ordered by (store, generation).
+    pub images: &'a [EvidenceImage],
+    /// The session holds the sole strong reference across ordinary stops
+    /// and edits. Drop it on history discontinuity or integrity admission.
+    /// Readers must never retain a strong reference.
+    pub access: Weak<()>,
+}
+
 /// Optional capability returned by [`crate::Probe::physical_evidence`].
 pub trait PhysicalEvidence {
     /// Borrow the retained records at the current cut without running the machine.
@@ -66,6 +105,15 @@ pub trait PhysicalEvidence {
     /// # Errors
     /// Return `Unavailable` while disabled or `Refused` under integrity policy.
     fn read(&self) -> Result<EvidenceView<'_>, DebugError>;
+
+    /// Pin the selected images and lend the corresponding retained prefix.
+    ///
+    /// # Errors
+    /// `Unsupported` for record-only adapters. Otherwise the same refusals as
+    /// [`Self::read`]. A failure must leave the capture intact.
+    fn freeze(&self) -> Result<EvidenceCut<'_>, DebugError> {
+        Err(DebugError::Unsupported)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]

@@ -13,6 +13,7 @@ use crate::{
     Result, Server, ToolError,
     args::Args,
     catalog::{self, Cpu},
+    evidence,
     inspect::{hex, write_file},
     server::{Output, Session},
     trace,
@@ -295,6 +296,7 @@ pub(crate) fn start(server: &mut Server, args: &Args) -> Result<Output> {
         let cpus = trace::mask(probe, want.as_deref())?;
         Ok(probe.set_cdl_logging(Some(CdlConfig { cpus }))?)
     })?;
+    session.evidence.clear();
     session.coverage = Coverage {
         running: true,
         range: session.coverage.range,
@@ -307,12 +309,15 @@ pub(crate) fn stop(server: &mut Server, args: &Args) -> Result<Output> {
     let session = server.session()?;
     if session.coverage.running {
         let cpus = session.cpus.clone();
-        let (maps, source) = session.probe(move |probe| {
+        session.evidence.reserve()?;
+        let (maps, source, frozen) = session.probe(move |probe| {
+            let frozen = evidence::freeze(probe)?;
             let maps = collect(probe)?;
             let source = export_source(probe, &maps, &cpus);
             probe.set_cdl_logging(None)?;
-            Ok((maps, source))
+            Ok((maps, source, frozen))
         })?;
+        session.evidence.publish(frozen);
         session.coverage.running = false;
         session.coverage.maps = maps;
         session.coverage.source = Some(source);
@@ -325,6 +330,7 @@ pub(crate) fn clear(server: &mut Server, _: &Args) -> Result<Output> {
     if session.coverage.running {
         session.probe(|probe| Ok(probe.clear_cdl()?))?;
     }
+    session.evidence.clear();
     session.coverage.maps.clear();
     session.coverage.source = None;
     Ok(json!({"cleared": true}).into())
@@ -420,6 +426,11 @@ fn describe(flags: u8) -> Value {
 }
 
 pub(crate) fn get(server: &mut Server, args: &Args) -> Result<Output> {
+    if evidence::v2(args, false)? {
+        let session = server.session()?;
+        let running = session.coverage.running;
+        return evidence::export(session, args, false, running);
+    }
     let offset = args.int("offset").unwrap_or(0);
     let length = args.count("length", 16, 16_384)?;
     let (map, base, len) = pick(server.session()?, args)?;
@@ -446,6 +457,11 @@ pub(crate) fn get(server: &mut Server, args: &Args) -> Result<Output> {
 }
 
 pub(crate) fn export(server: &mut Server, args: &Args) -> Result<Output> {
+    if evidence::v2(args, false)? {
+        let session = server.session()?;
+        let running = session.coverage.running;
+        return evidence::export(session, args, false, running);
+    }
     let session = server.session()?;
     let (map, base, len) = pick(session, args)?;
     let filter = Filter {
@@ -666,6 +682,11 @@ fn confidence(region: &Region) -> &'static str {
 }
 
 pub(crate) fn disassembly(server: &mut Server, args: &Args) -> Result<Output> {
+    if evidence::v2(args, true)? {
+        let session = server.session()?;
+        let running = session.coverage.running;
+        return evidence::export(session, args, true, running);
+    }
     let format = args.text("format").unwrap_or("json").to_owned();
     let limit = usize::try_from(args.count("max_regions", 1000, 1_000_000)?).unwrap_or(1000);
     let path = args.text("path");

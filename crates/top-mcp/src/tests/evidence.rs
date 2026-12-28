@@ -1,0 +1,435 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Two CPUs with one ISA sharing writable storage, plus an empty plane.
+
+use std::{
+    num::NonZeroU8,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+};
+
+use serde_json::{Value, json};
+use top_host_api::{
+    AddressSpace, DebugError, SourceId, Time,
+    evidence::{
+        CycleKind, CycleRole, CycleStatus, EvidenceBacking, EvidenceCut, EvidenceImage,
+        EvidenceKey, EvidenceKind, EvidenceOrigin, EvidencePart, EvidencePlane, EvidenceRecord,
+        EvidenceView, PhysicalEvidence, PhysicalSpan, ProducerDescriptor, ProducerId, ProducerKind,
+        Size, StoreDescriptor, StoreId,
+    },
+};
+
+use super::{
+    Fake, LoadRequest, Machine, Opener, Result, Server, call, interchange::validate, open,
+};
+
+const RAM: StoreId = StoreId(6);
+const LEFT: ProducerDescriptor = ProducerDescriptor {
+    id: ProducerId(7),
+    name: "left",
+    kind: ProducerKind::Cpu { isa: "test16" },
+    source: Some(SourceId(1)),
+    space: AddressSpace(12),
+    unit: NonZeroU8::new(2).unwrap(),
+};
+const RIGHT: ProducerDescriptor = ProducerDescriptor {
+    id: ProducerId(9),
+    name: "right",
+    source: Some(SourceId(2)),
+    ..LEFT
+};
+const PRODUCERS: [ProducerDescriptor; 2] = [LEFT, RIGHT];
+const STORES: [StoreDescriptor; 2] = [
+    StoreDescriptor {
+        id: RAM,
+        name: "scratch",
+        byte_len: 8192,
+    },
+    StoreDescriptor {
+        id: StoreId(20),
+        name: "empty",
+        byte_len: u64::MAX,
+    },
+];
+const PLANES: [EvidencePlane; 3] = [
+    EvidencePlane {
+        producer: LEFT.id,
+        store: RAM,
+    },
+    EvidencePlane {
+        producer: RIGHT.id,
+        store: RAM,
+    },
+    EvidencePlane {
+        producer: RIGHT.id,
+        store: StoreId(20),
+    },
+];
+const ORIGIN: EvidenceOrigin = EvidenceOrigin {
+    generation: Some(u64::MAX),
+    mapping_revision: Some(3),
+};
+
+struct Controls {
+    probes: AtomicUsize,
+    fail: AtomicBool,
+    access: Mutex<Option<Arc<()>>>,
+}
+
+pub(super) struct Adapter {
+    controls: Arc<Controls>,
+    records: Vec<EvidenceRecord>,
+    origins: Vec<EvidenceOrigin>,
+    image: EvidenceImage,
+    revision: u64,
+}
+
+impl Adapter {
+    pub(super) fn logging(&mut self, enabled: bool) {
+        self.records.clear();
+        self.origins.clear();
+        if !enabled {
+            return;
+        }
+        let event = EvidenceKey {
+            producer: LEFT.id,
+            at: Time::md(20),
+            ordinal: 1,
+        };
+        let instruction = EvidenceRecord {
+            part: EvidencePart { event, byte: 0 },
+            logical: 3,
+            kind: EvidenceKind::Instruction {
+                fetch: Some(EvidencePart {
+                    event: EvidenceKey {
+                        ordinal: 0,
+                        ..event
+                    },
+                    byte: 0,
+                }),
+            },
+            backing: EvidenceBacking::Physical(PhysicalSpan {
+                store: RAM,
+                start: 4095,
+                end: 4097,
+            }),
+            size: Size::Word,
+            data: 0x7152,
+        };
+        let write = EvidenceRecord {
+            part: EvidencePart {
+                event: EvidenceKey {
+                    producer: RIGHT.id,
+                    at: Time::md(21),
+                    ordinal: 0,
+                },
+                byte: 0,
+            },
+            kind: EvidenceKind::Cycle {
+                kind: CycleKind::Write,
+                status: CycleStatus::Ok,
+                role: CycleRole::Data,
+            },
+            logical: 4,
+            ..instruction
+        };
+        self.records.extend([instruction, write]);
+        self.origins.extend([ORIGIN; 2]);
+    }
+
+    pub(super) fn note_probe(&self) {
+        self.controls.probes.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(super) fn remap(&mut self, memory: &[u8]) {
+        self.revision += 1;
+        self.image.bytes = memory.into();
+        self.image.labels = Arc::from([(4095, "new_label".to_owned())]);
+    }
+}
+
+impl PhysicalEvidence for Adapter {
+    fn read(&self) -> std::result::Result<EvidenceView<'_>, DebugError> {
+        if self.records.is_empty() {
+            return Err(DebugError::Unavailable);
+        }
+        EvidenceView::new(&PRODUCERS, &STORES, &PLANES, &self.records, u64::MAX)
+    }
+
+    fn freeze(&self) -> std::result::Result<EvidenceCut<'_>, DebugError> {
+        let view = self.read()?;
+        let access = self.controls.access.lock().unwrap();
+        Ok(EvidenceCut {
+            view,
+            cut: Time::md(u64::MAX),
+            mapping_revision: self.revision,
+            symbol_revision: self.revision + 1,
+            access: Arc::downgrade(access.as_ref().ok_or(DebugError::Refused)?),
+            images: std::slice::from_ref(&self.image),
+            origins: if self.controls.fail.load(Ordering::Relaxed) {
+                &[]
+            } else {
+                &self.origins
+            },
+        })
+    }
+}
+
+struct Synthetic(Arc<Controls>);
+
+impl Opener for Synthetic {
+    fn open(&mut self, _: &LoadRequest) -> Result<Box<dyn Machine>> {
+        let mut machine = Fake::new();
+        machine.memory.resize(8192, 0);
+        machine.memory[4095..4097].copy_from_slice(&[0x52, 0x71]);
+        machine.physical = Some(Adapter {
+            controls: self.0.clone(),
+            records: Vec::new(),
+            origins: Vec::new(),
+            revision: 4,
+            image: EvidenceImage {
+                store: RAM,
+                generation: u64::MAX,
+                writable: true,
+                bytes: machine.memory.as_slice().into(),
+                labels: Arc::from([(4095, "entry".to_owned())]),
+            },
+        });
+        Ok(Box::new(machine))
+    }
+}
+
+fn capture() -> (Server, Arc<Controls>) {
+    let controls = Arc::new(Controls {
+        probes: AtomicUsize::new(0),
+        fail: AtomicBool::new(false),
+        access: Mutex::new(Some(Arc::new(()))),
+    });
+    let mut server = Server::new(Box::new(Synthetic(controls.clone())));
+    call(&mut server, "session.load_rom", json!({"path":"synthetic"})).unwrap();
+    call(&mut server, "cdl.start", json!({})).unwrap();
+    (server, controls)
+}
+
+fn page(server: &mut Server, tool: &str, args: &Value) -> (Value, Value) {
+    let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":tool,"arguments":args}});
+    let reply = server.message(&request.to_string()).unwrap();
+    let result = &reply["result"];
+    assert_eq!(result["isError"], false, "{reply}");
+    (
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap(),
+        result["_meta"].clone(),
+    )
+}
+
+#[test]
+fn v2_live_and_stopped_share_one_cut_across_ram_map_and_label_edits() {
+    let (mut server, controls) = capture();
+    let live = call(&mut server, "disasm.export", json!({"version":2})).unwrap();
+    validate(std::slice::from_ref(&live)).unwrap();
+    assert_eq!(live["regions"][0]["text"], "52");
+    assert_eq!(live["regions"][0]["label"], "entry");
+    assert_eq!(live["regions"][1]["location"]["logical"]["lane"], 1);
+    assert_eq!(
+        live["regions"][0]["location"]["logical"]["mapping_revision"],
+        "3"
+    );
+    assert_eq!(live["snapshot"]["mapping_revision"], "4");
+    assert_eq!(live["snapshot"]["symbol_revision"], "5");
+    let before = controls.probes.load(Ordering::Relaxed);
+    call(&mut server, "cdl.stop", json!({})).unwrap();
+    call(&mut server, "cdl.stop", json!({})).unwrap();
+    assert_eq!(controls.probes.load(Ordering::Relaxed), before + 1);
+    call(
+        &mut server,
+        "memory.write",
+        json!({"address":4095,"bytes":"ff"}),
+    )
+    .unwrap();
+    let before = controls.probes.load(Ordering::Relaxed);
+    let stopped = call(&mut server, "disasm.export", json!({"version":2})).unwrap();
+    assert_eq!(stopped, live);
+    assert_eq!(controls.probes.load(Ordering::Relaxed), before);
+}
+
+#[test]
+fn v2_invalid_freeze_leaves_the_live_log_usable() {
+    let (mut server, controls) = capture();
+    controls.fail.store(true, Ordering::Relaxed);
+    assert!(call(&mut server, "cdl.stop", json!({})).is_err());
+    assert_eq!(
+        call(&mut server, "cdl.status", json!({})).unwrap()["running"],
+        true
+    );
+    controls.fail.store(false, Ordering::Relaxed);
+    let live = call(&mut server, "cdl.get", json!({"version":2})).unwrap();
+    call(&mut server, "cdl.stop", json!({})).unwrap();
+    assert_eq!(
+        live,
+        call(&mut server, "cdl.export", json!({"version":2})).unwrap()
+    );
+}
+
+#[test]
+fn v2_owner_membership_counts_shared_bytes_once_and_keeps_region_ids() {
+    let (mut server, _) = capture();
+    let (all, meta) = page(&mut server, "cdl.get", &json!({"version":2}));
+    validate(std::slice::from_ref(&all)).unwrap();
+    assert_eq!(meta["topemu/totals"]["recorded_items"], "2");
+    assert_eq!(all["page"]["total"], "6");
+    assert_eq!(all["snapshot"]["complete"], false);
+    assert_eq!(
+        all["snapshot"]["losses"],
+        json!([
+        {"reason":"overflow","unit":"fragment"},
+        {"reason":"unavailable","unit":"image","count":"1"}])
+    );
+    let (right, meta) = page(
+        &mut server,
+        "disasm.export",
+        &json!({"version":2,"cpu":"right"}),
+    );
+    assert_eq!(right["regions"][0]["id"], "2");
+    assert_eq!(right["filter"]["producer"], 9);
+    assert_eq!(meta["topemu/totals"]["data_bytes"], "2");
+    validate(&[right]).unwrap();
+    let empty = call(
+        &mut server,
+        "cdl.get",
+        json!({"version":2,"filter":{"producer":9,"store":20}}),
+    )
+    .unwrap();
+    assert_eq!(empty["ranges"], json!([]));
+    assert_eq!(empty["snapshot"], all["snapshot"]);
+    validate(&[empty]).unwrap();
+}
+
+#[test]
+fn v2_full_files_equal_joined_pages_and_resume_without_a_probe() {
+    let (mut server, controls) = capture();
+    for (tool, section) in [("cdl.export", "ranges"), ("disasm.export", "regions")] {
+        let path =
+            std::env::temp_dir().join(format!("topemu-v2-{}-{section}.json", std::process::id()));
+        let (first, mut meta) = page(
+            &mut server,
+            tool,
+            &json!({"version":2,"limit":1,"path":path}),
+        );
+        let full: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        std::fs::remove_file(path).unwrap();
+        validate(std::slice::from_ref(&full)).unwrap();
+        let before = controls.probes.load(Ordering::Relaxed);
+        let mut pages = vec![first];
+        while let Some(cursor) = meta.get("topemu/cursor") {
+            let (next, details) = page(
+                &mut server,
+                tool,
+                &json!({"version":2,"limit":1,"cursor":cursor}),
+            );
+            pages.push(next);
+            meta = details;
+            assert!(pages.len() <= 6);
+        }
+        assert_eq!(controls.probes.load(Ordering::Relaxed), before);
+        validate(&pages).unwrap();
+        let joined: Vec<_> = pages.iter().map(|p| p[section][0].clone()).collect();
+        assert_eq!(full[section], json!(joined));
+        assert_eq!(full["snapshot"], pages[0]["snapshot"]);
+    }
+}
+
+#[test]
+fn v2_cursors_bind_history_schema_analysis_and_filter() {
+    for action in [
+        "cdl.clear",
+        "cdl.start",
+        "session.load_rom",
+        "session.reset",
+        "state.load",
+    ] {
+        let (mut server, _) = capture();
+        call(&mut server, "state.save", json!({})).unwrap();
+        let (_, meta) = page(
+            &mut server,
+            "disasm.export",
+            &json!({"version":2,"limit":1}),
+        );
+        let mut resume = json!({"version":2,"cursor":meta["topemu/cursor"]});
+        assert!(call(&mut server, "cdl.export", resume.clone()).is_err());
+        resume["cursor"]["analysis_revision"] = "1".into();
+        assert!(call(&mut server, "disasm.export", resume.clone()).is_err());
+        resume["cursor"]["analysis_revision"] = "0".into();
+        resume["cpu"] = "right".into();
+        assert!(call(&mut server, "disasm.export", resume.clone()).is_err());
+        resume.as_object_mut().unwrap().remove("cpu");
+        call(&mut server, "cdl.stop", json!({})).unwrap();
+        call(&mut server, "disasm.export", resume.clone()).unwrap();
+        let args = if action == "session.load_rom" {
+            json!({"path":"new"})
+        } else {
+            json!({})
+        };
+        call(&mut server, action, args).unwrap();
+        call(&mut server, "cdl.start", json!({})).unwrap();
+        call(&mut server, "cdl.get", json!({"version":2})).unwrap();
+        assert!(
+            call(&mut server, "disasm.export", resume).is_err(),
+            "{action}"
+        );
+    }
+}
+
+#[test]
+fn v2_cached_exports_refuse_revoked_access_and_invalid_selections() {
+    let (mut server, controls) = capture();
+    let before = controls.probes.load(Ordering::Relaxed);
+    for args in [
+        json!({"version":2,"limit":1025}),
+        json!({"version":2,"limit":0}),
+        json!({"version":2,"filter":{"store":6,"start":"1"}}),
+        json!({"version":2,"filter":{"store":6,"generation":"01"}}),
+        json!({"version":2,"format":"asm"}),
+        json!({"version":2,"memory":"ROM"}),
+        json!({"version":2,"max_regions":1}),
+        json!({"version":9}),
+    ] {
+        assert!(call(&mut server, "disasm.export", args).is_err());
+    }
+    assert_eq!(controls.probes.load(Ordering::Relaxed), before);
+    call(&mut server, "cdl.stop", json!({})).unwrap();
+    for filter in [
+        json!({"producer":7,"store":20}),
+        json!({"producer":10}),
+        json!({"store":20,"generation":"1"}),
+        json!({"store":6,"start":"1","end":"8193"}),
+    ] {
+        assert!(call(&mut server, "cdl.get", json!({"version":2,"filter":filter})).is_err());
+    }
+    controls.access.lock().unwrap().take();
+    for tool in ["cdl.get", "cdl.export", "disasm.export"] {
+        assert!(
+            call(&mut server, tool, json!({"version":2}))
+                .unwrap_err()
+                .contains("refused")
+        );
+    }
+}
+
+#[test]
+fn v2_never_downgrades_and_legacy_probes_keep_v1() {
+    let mut server = open();
+    call(&mut server, "cdl.start", json!({})).unwrap();
+    call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    call(&mut server, "cdl.stop", json!({})).unwrap();
+    for tool in ["cdl.get", "cdl.export", "disasm.export"] {
+        let default = call(&mut server, tool, json!({})).unwrap();
+        assert_eq!(
+            default,
+            call(&mut server, tool, json!({"version":1})).unwrap()
+        );
+        assert!(call(&mut server, tool, json!({"version":2})).is_err());
+        assert!(call(&mut server, tool, json!({"version":3})).is_err());
+    }
+}

@@ -18,6 +18,7 @@ mod breakpoints;
 mod catalog;
 mod compare;
 mod coverage;
+mod evidence;
 mod input;
 mod inspect;
 mod io_tools;
