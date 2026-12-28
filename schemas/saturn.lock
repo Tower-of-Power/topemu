@@ -41,3 +41,5 @@
 53414344 4 5c8f4a4d5c75081e
 # SACD saves the selector reset deadline, selected groups and sector lengths.
 53414344 5 9929bf46229d75d7
+# SAV2 keeps both rotation start coordinates through line reloads.
+53415632 3 ebf28ceb442a84ea

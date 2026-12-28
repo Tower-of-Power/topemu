@@ -261,7 +261,7 @@ fn unsupported_video_modes_suppress_the_digest_until_a_supported_field() {
         (0, 0, 0, 0x0040), // sprite colour calculation
         (0, 0, 0, 0x0400), // extended calculation
         (0, 0, 0, 0x8000), // gradation
-        (0, 0, 0x10, 0),   // RBG0
+        (2, 0, 0x10, 0),   // high-resolution RBG0
         (0, 0, 0x20, 0),   // RBG1
         (0, 2, 0, 0),      // rotated word buffer
         (0, 3, 0, 0),      // rotated byte buffer
@@ -285,6 +285,7 @@ fn unsupported_video_modes_suppress_the_digest_until_a_supported_field() {
     system.access(&owner::KEY).drive(|machine| {
         let hw = &mut machine.devices.hw;
         hw.vdp2.write(reg::TVMD, 0x8000);
+        hw.vdp2.write(reg::BGON, 0x10); // fixed-set RBG0 cells
         // Selecting an arithmetic mode alone enables no calculation.
         hw.vdp2.write(reg::CCCTL, 0x0300);
     });

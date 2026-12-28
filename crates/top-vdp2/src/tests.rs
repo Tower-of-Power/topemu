@@ -1283,3 +1283,147 @@ fn peek_matches_read_without_latching_counters_or_clearing_tvstat() {
     assert_eq!(chip.read(reg::EXTEN), Some(0x0000));
     assert_ne!(chip.state().hcnt, before_exten.hcnt);
 }
+
+/// Identity projections, a split B half with names in B1 and characters
+/// in B0, and a distinct cell for each parameter set.
+fn rotating() -> Vdp2 {
+    picture(0x10, |chip| {
+        ramp(chip);
+        chip.write(reg::RAMCTL, 0x12B0);
+        chip.write(reg::RPTAU, 1);
+        chip.write(reg::RPTAL, 0x8041); // bits 6 and 0 ignored
+        for base in [0x3_0000, 0x3_0080] {
+            for at in [16, 20, 28, 44, 76, 80] {
+                poke(chip, base + at, &[1, 0]);
+            }
+        }
+        chip.write(reg::MPABRA, 0x1918);
+        chip.write(reg::MPABRB, 0x19);
+        chip.write(reg::PRIR, 2);
+        chip.write(reg::CRAOFB, 1);
+        poke(chip, 0x6_0000, &[0, 0x2000]);
+        poke(chip, 0x6_4000, &[0, 0x2001]);
+        poke(chip, 0x4_0000, &[0x1234, 0x5678, 0x9ABC, 0xDEF0]);
+        poke(chip, 0x4_0020, &[0xFEDC, 0xBA98]);
+    })
+}
+
+fn rotated(chip: &Vdp2) -> [PlaneDot; 4] {
+    let mut row = [PlaneDot::default(); 4];
+    chip.draw_rotation(&mut row);
+    row
+}
+
+#[test]
+fn rotation_selects_a_map_and_palette_and_shares_priority_with_other_planes() {
+    let mut chip = rotating();
+    assert_eq!(rotated(&chip).map(|p| p.code), [1, 2, 3, 4]);
+    chip.write(reg::RPMD, 1);
+    assert_eq!(rotated(&chip).map(|p| p.code), [15, 14, 13, 12]);
+    chip.write(reg::BGON, 0x11);
+    chip.write(reg::PRINA, 2);
+    chip.write(reg::PRISA, 2);
+    poke(&mut chip, 0, &[0, 1]);
+    poke(&mut chip, 32, &[0x5555]);
+    let line = |chip: &Vdp2| {
+        let mut line = [Colour::default(); LINE_WIDTH];
+        chip.draw_line(&[7], false, Colour::default(), &mut line);
+        [line[0], line[1]]
+    };
+    assert_eq!(line(&chip), [7, 0x10E].map(Colour::from_rgb555));
+    chip.write(reg::PRINA, 3);
+    assert_eq!(line(&chip), [5, 5].map(Colour::from_rgb555));
+    for setting in [0x1230, 0x1280, 0x10B0] {
+        chip.write(reg::RAMCTL, setting);
+        assert!(rotated(&chip).iter().all(|dot| !dot.opaque));
+    }
+}
+
+#[test]
+fn signed_rotation_and_scale_project_around_the_centre() {
+    let mut chip = rotating();
+    // A quarter turn about (1,1) followed by a half-scale on Y about
+    // the viewpoint (1,1) and a half-dot translation on X.
+    poke(&mut chip, 0x3_001C, &[0, 0, 0xFFFF, 0, 0, 0, 1, 0, 0, 0]);
+    poke(&mut chip, 0x3_0034, &[1, 1, 0, 0, 1, 1, 0]);
+    poke(&mut chip, 0x3_0044, &[0, 0x8000]);
+    poke(&mut chip, 0x3_0050, &[0, 0x8000]);
+    assert_eq!(rotated(&chip).map(|p| p.code), [3, 11, 11, 0]);
+    to_line(&mut chip, 1);
+    assert_eq!(rotated(&chip).map(|p| p.code), [2, 10, 10, 0]);
+}
+
+#[test]
+fn screen_over_wraps_or_clips_after_signed_projection() {
+    let mut chip = rotating();
+    chip.write(reg::MPCDRA, 0x1800);
+    poke(&mut chip, 0x6_00FC, &[0, 0x2000]);
+    poke(&mut chip, 0x3_0044, &[0xFFFF, 0x8000]); // -0.5
+    assert_eq!(rotated(&chip).map(|p| p.code), [8, 1, 2, 3]);
+    chip.write(reg::PLSZ, 2 << 10);
+    assert!(!rotated(&chip)[0].opaque);
+    poke(&mut chip, 0x3_0044, &[512, 0]);
+    assert_eq!(rotated(&chip)[0].code, 15);
+    chip.write(reg::PLSZ, 3 << 10);
+    assert!(!rotated(&chip)[0].opaque);
+}
+
+#[test]
+fn rotation_reload_is_per_axis_one_shot_and_independent_of_drawing() {
+    let mut chip = rotating();
+    poke(&mut chip, 0x3_0000, &[3, 0, 4, 0]);
+    poke(&mut chip, 0x3_0080, &[5, 0, 6, 0]);
+    chip.write(reg::RPRCTL, 0x0201);
+    to_line(&mut chip, 1);
+    assert_eq!(chip.state().rotation_origin, [[3072, 1024], [0, 6144]]);
+    assert_eq!(chip.state().registers.get(reg::RPRCTL), 0);
+    poke(&mut chip, 0x3_000C, &[0xFFFF, 0x8000]);
+    let mut saved = Vdp2State::power_on();
+    chip.save_scalars(&mut saved);
+    for _ in 0..2 {
+        to_line(&mut chip, 2);
+        assert_eq!(chip.state().rotation_origin, [[2560, 2048], [0, 7168]]);
+        chip.load_scalars(&saved);
+    }
+    to_field_start(&mut chip);
+    assert_eq!(chip.state().rotation_origin, [[3072, 4096], [5120, 6144]]);
+}
+
+#[test]
+fn unsupported_rotation_features_do_not_claim_a_complete_picture() {
+    let mut chip = rotating();
+    for (offset, value) in [
+        (reg::PLSZ, 1 << 10),
+        (reg::RPMD, 2),
+        (reg::RPMD, 3),
+        (reg::KTCTL, 1),
+        (reg::CHCTLB, 0x200),
+        (reg::MZCTL, 0x10),
+        (reg::WCTLC, 2),
+        (reg::TVMD, 0x8080),
+    ] {
+        chip.write(offset, value);
+        assert!(!chip.state().registers.rotation_supported());
+        chip.write(offset, 0);
+    }
+    chip.write(reg::KTCTL, 0x100);
+    assert!(chip.state().registers.rotation_supported());
+    chip.write(reg::RPMD, 1);
+    assert!(!chip.state().registers.rotation_supported());
+}
+
+#[test]
+fn rotation_byte_cells_use_craofb_and_can_show_colour_zero() {
+    let mut chip = rotating();
+    chip.write(reg::RAMCTL, 0x22B0);
+    chip.write(reg::CHCTLB, 0x1000);
+    poke(&mut chip, 0x4_0000, &[0x00A5, 0x5A00]);
+    for (index, blue) in [(0x100, 1), (0x1A5, 2), (0x15A, 3)] {
+        assert!(chip.write_colour_ram(4 * index, blue));
+    }
+    assert!(!rotated(&chip)[0].opaque);
+    chip.write(reg::BGON, 0x1010);
+    let row = rotated(&chip);
+    assert!(row.iter().all(|dot| dot.opaque));
+    assert_eq!(row.map(|dot| dot.colour.blue), [1, 2, 3, 1]);
+}

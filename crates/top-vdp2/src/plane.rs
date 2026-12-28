@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The normal scroll planes NBG0 to NBG3: settings, addresses and the dots of
 //! one line. The rules and their sources are in the crate header, quirks 1
-//! and 10 to 13.
+//! and 10 to 15. Rotation cells share the name and character decoders.
+
+mod rotation;
 
 use super::{Colour, PlaneAccess, Registers, VRAM_BYTES, Vdp2, latch::fixed, reg};
 
@@ -166,13 +168,14 @@ impl Cells {
 }
 
 impl Registers {
-    /// Colour format of normal plane `plane`.
+    /// Colour format of normal plane `plane` or RBG0 (4).
     #[must_use]
     pub const fn format(&self, plane: u8) -> Format {
         Format::from_code(match plane {
             0 => self.get(reg::CHCTLA) >> 4 & 7,
             1 => self.get(reg::CHCTLA) >> 12 & 3,
             2 => self.get(reg::CHCTLB) >> 1 & 1,
+            4 => self.get(reg::CHCTLB) >> 12 & 7,
             _ => self.get(reg::CHCTLB) >> 5 & 1,
         })
     }
@@ -194,9 +197,9 @@ impl Registers {
         ))
     }
 
-    fn cells(&self, plane: u8) -> Cells {
+    fn cells(&self, plane: u8, size_shift: u8) -> Cells {
         let names = self.get(reg::PNCN0 + 2 * u32::from(plane));
-        let size = self.get(reg::PLSZ) >> (2 * plane);
+        let size = self.get(reg::PLSZ) >> size_shift;
         let large = match plane {
             0 | 1 => self.get(reg::CHCTLA) >> (8 * plane),
             _ => self.get(reg::CHCTLB) >> (4 * (plane - 2)),
@@ -314,7 +317,7 @@ impl Vdp2 {
                 pattern,
             )
         } else {
-            let cells = registers.cells(plane);
+            let cells = registers.cells(plane, 2 * plane);
             let plane_width = if cells.wide { 1024 } else { 512 };
             let plane_height = if cells.tall { 1024 } else { 512 };
             let part = (x / plane_width) & 1 | ((y / plane_height) & 1) << 1;
@@ -326,29 +329,41 @@ impl Vdp2 {
                 plane
             };
             let name = cells.name_address(registers.map(owner, part), x, y);
-            let pattern = if access.name[bank(name)] {
-                cells.decode(self.vram_word(name), self.vram_word(name + 2), format)
-            } else {
-                cells.decode(0, 0, format)
-            };
-            let mut character = u32::from(pattern.character);
-            if cells.large {
-                let right = ((x / 8) & 1) ^ u32::from(pattern.flip_horizontal);
-                let below = ((y / 8) & 1) ^ u32::from(pattern.flip_vertical);
-                character += (below * 2 + right) * (bits / 4);
-            }
-            let row = if pattern.flip_vertical {
-                7 - y % 8
-            } else {
-                y % 8
-            };
-            (character * 32 + row * bits, pattern)
+            self.cell_row(cells, format, name, access.name[bank(name)], [x, y])
         };
         Source {
             address,
             readable: access.character[bank(address)],
             pattern,
         }
+    }
+
+    fn cell_row(
+        &self,
+        cells: Cells,
+        format: Format,
+        name: u32,
+        readable: bool,
+        [x, y]: [u32; 2],
+    ) -> (u32, Pattern) {
+        let bits = format.bits();
+        let pattern = if readable {
+            cells.decode(self.vram_word(name), self.vram_word(name + 2), format)
+        } else {
+            cells.decode(0, 0, format)
+        };
+        let mut character = u32::from(pattern.character);
+        if cells.large {
+            let right = ((x / 8) & 1) ^ u32::from(pattern.flip_horizontal);
+            let below = ((y / 8) & 1) ^ u32::from(pattern.flip_vertical);
+            character += (below * 2 + right) * (bits / 4);
+        }
+        let row = if pattern.flip_vertical {
+            7 - y % 8
+        } else {
+            y % 8
+        };
+        (character * 32 + row * bits, pattern)
     }
 
     /// One dot of a plane from its source.
@@ -372,7 +387,7 @@ impl Vdp2 {
             special_colour: pattern.special_colour,
             ..PlaneDot::default()
         };
-        // BGON bits 8 to 11: transparent dots show as they are.
+        // BGON bits 8 to 12: transparent dots show as they are.
         let solid = registers.get(reg::BGON) >> (8 + plane) & 1 != 0;
         let (code, palette) = match format {
             Format::Palette16 => (word >> (4 * (3 - column % 4)) & 0xF, pattern.palette << 4),
@@ -410,7 +425,11 @@ impl Vdp2 {
                 };
             }
         };
-        let offset = registers.get(reg::CRAOFA) >> (4 * plane) & 7;
+        let offset = if plane == 4 {
+            registers.get(reg::CRAOFB) & 7
+        } else {
+            registers.get(reg::CRAOFA) >> (4 * plane) & 7
+        };
         let [_, low] = code.to_be_bytes();
         PlaneDot {
             colour: self.colour((palette | code) + (offset << 8)),

@@ -73,6 +73,7 @@ impl Vdp2 {
     /// Take the vertical position of each normal plane for the line that
     /// starts now, and step the counters for the line after it.
     pub(crate) fn latch_line(&mut self) {
+        self.latch_rotation();
         let registers = self.state.registers;
         let double = registers.interlace() == Interlace::DoubleDensity;
         let lower = double && !self.state.odd_field;

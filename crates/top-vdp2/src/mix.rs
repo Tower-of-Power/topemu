@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Which layer shows at each dot. The rules and their sources are in the
-//! crate header, quirks 18 to 20. Colour calculation, shadow and the back
+//! crate header, quirks 18 to 22. Colour calculation, shadow and the back
 //! screen table are later tickets of the plan.
 
 use super::{Colour, Layer, PlaneDot, Registers, SpriteDot, SpriteKind, Vdp2, reg};
@@ -45,14 +45,14 @@ impl Registers {
         self.get(reg::CCCTL) & 0x847F != 0
     }
 
-    /// The priority number of a dot of normal plane `plane`, with the special
+    /// The priority number of a dot of normal plane `plane` or RBG0 (4), with the special
     /// priority function applied; 0 for a transparent dot.
     #[must_use]
     pub const fn plane_priority(&self, plane: u8, dot: &PlaneDot) -> u8 {
         if !dot.opaque {
             return 0;
         }
-        let word = self.get(reg::PRINA + (plane as u32 & 2));
+        let word = self.get(reg::PRINA + (plane as u32 & 6));
         let [_, number] = (word >> (8 * (plane & 1)) & 7).to_be_bytes();
         let low = match self.get(reg::SFPRMD) >> (2 * plane) & 3 {
             0 => return number,
@@ -98,6 +98,7 @@ impl Vdp2 {
                 *shown = (registers.plane_priority(plane, dot), dot.colour);
             }
         }
+        self.draw_rotation(&mut dots[..width]);
         let mut sprite_line = [SpriteDot::default(); LINE_WIDTH];
         self.draw_sprites(sprites, bytes, &mut sprite_line[..width]);
         for (x, colour) in line[..width].iter_mut().enumerate() {
@@ -109,6 +110,7 @@ impl Vdp2 {
             };
             *colour = match front(&[
                 (Layer::Sprite, priority),
+                (Layer::Rbg0, registers.plane_priority(4, &dots[x])),
                 (Layer::Nbg0, planes[0][x].0),
                 (Layer::Nbg1, planes[1][x].0),
                 (Layer::Nbg2, planes[2][x].0),
@@ -119,7 +121,8 @@ impl Vdp2 {
                 Layer::Nbg1 => planes[1][x].1,
                 Layer::Nbg2 => planes[2][x].1,
                 Layer::Nbg3 => planes[3][x].1,
-                Layer::Rbg0 | Layer::Rbg1 | Layer::Back => back,
+                Layer::Rbg0 => dots[x].colour,
+                Layer::Rbg1 | Layer::Back => back,
             };
         }
         width

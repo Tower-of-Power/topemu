@@ -29,7 +29,7 @@ const PROGRAM: [u16; 8] = [
 fn saturn_tables_identities_and_files() {
     assert_eq!(MACHINE_TAG, *b"SATN");
     assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"SABD", 8));
-    assert_eq!(BEHAVIOUR_EPOCH, 14);
+    assert_eq!(BEHAVIOUR_EPOCH, 15);
     let mut rom = vec![0; 0x8_0000];
     // The entry and the stack.
     rom[..8].copy_from_slice(&[0, 0, 4, 0, 6, 0, 0x20, 0]);
@@ -74,7 +74,7 @@ fn saturn_tables_identities_and_files() {
             .unwrap();
         assert_eq!(report.compatibility, Compatibility::Exact);
         (
-            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].map(|epoch| {
+            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].map(|epoch| {
                 u128::from_be_bytes(system.machine().prior_file_fingerprint(epoch).unwrap())
             }),
             u128::from_be_bytes(system.machine().config().identity().fingerprint),
@@ -101,9 +101,10 @@ fn saturn_tables_identities_and_files() {
                         0x5821_75b4_af16_3dd0_b4ae_89b7_02a9_6bc4,
                         0x2d03_38ae_329d_5676_b3af_d024_a453_94e2,
                         0x428d_372c_d6f4_d359_f1c9_e312_508e_8534,
+                        0x4c3d_c096_c238_fe93_32ad_2d0b_02d8_817d,
                     ],
-                    0x4c3d_c096_c238_fe93_32ad_2d0b_02d8_817d,
-                    0xe6c7_2340_6656_857f,
+                    0x5685_2fd4_9962_6850_9464_ae69_6710_96f7,
+                    0x8524_cb59_e227_444e,
                 ),
                 (
                     [
@@ -120,9 +121,10 @@ fn saturn_tables_identities_and_files() {
                         0x135a_b5ba_0a67_6bd9_0e4f_813f_dd13_5e8a,
                         0x89db_f3ce_0acf_76ad_9e41_5eea_1f15_fa17,
                         0xa801_4d25_99db_2b70_1c7f_d122_e4aa_1660,
+                        0x8afa_09c6_f6f2_69ee_15ee_5237_055a_465c,
                     ],
-                    0x8afa_09c6_f6f2_69ee_15ee_5237_055a_465c,
-                    0xeb8a_21fa_88c8_1dd7,
+                    0x6b04_68aa_344a_8c33_771c_5b77_6838_891e,
+                    0x1bb9_9f25_9d4c_1cdd,
                 ),
             ]
         )
