@@ -240,6 +240,7 @@ mod pad;
 mod peripheral;
 mod port;
 mod shutter;
+pub mod tree;
 mod uart;
 mod xband;
 
