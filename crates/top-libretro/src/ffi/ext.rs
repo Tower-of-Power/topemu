@@ -167,6 +167,21 @@ unsafe extern "C" fn outside_writes(value: *mut u64) -> i32 {
     }
 }
 
+pub(super) fn integrity_text(loaded: &Loaded) -> String {
+    let report = loaded.session.as_core().integrity();
+    let mut out = String::new();
+    for (key, value) in &report.options {
+        let _ = writeln!(out, "option\t{key}\t{value}");
+    }
+    for hack in &report.hacks {
+        let _ = writeln!(out, "hack\t{hack}");
+    }
+    for enhancement in &report.enhancements {
+        let _ = writeln!(out, "enhancement\t{enhancement:?}");
+    }
+    out
+}
+
 unsafe extern "C" fn integrity_report(text: *mut *const c_char, length: *mut usize) -> i32 {
     // SAFETY: as above.
     unsafe {
@@ -174,20 +189,7 @@ unsafe extern "C" fn integrity_report(text: *mut *const c_char, length: *mut usi
             text,
             length,
             |loaded| &mut loaded.ext_text[0],
-            |loaded| {
-                let report = loaded.session.as_core().integrity();
-                let mut out = String::new();
-                for (key, value) in &report.options {
-                    let _ = writeln!(out, "option\t{key}\t{value}");
-                }
-                for hack in &report.hacks {
-                    let _ = writeln!(out, "hack\t{hack}");
-                }
-                for enhancement in &report.enhancements {
-                    let _ = writeln!(out, "enhancement\t{enhancement:?}");
-                }
-                out
-            },
+            integrity_text,
         )
     }
 }

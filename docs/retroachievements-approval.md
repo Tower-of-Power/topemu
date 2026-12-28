@@ -178,9 +178,9 @@ Verified against `all_exported_options_carry_expected_enhancement_class` (`crate
 | `sms_enhanced_psg` (`ENHANCED_PSG_KEY`) | `MachineAltering` | **`game`**, `on`, `off` | `"!off"` (strict; `"game"` may resolve to on) | `crates/top-host-api/src/lib.rs:27,41-45`, `crates/top-libretro/src/ffi/options.rs:199-235` |
 | `sms_enhanced_psg_game` | `MachineAltering` | **`saved`**, `off`, `on` | `"!off"` (strict; `"saved"` may resolve to on) | `crates/top-libretro/src/ffi/options.rs:197,205-235` |
 | `run_ahead` | `InformedPresentation` | **`0`** (future-proofed) | `"!0"` | `crates/top-session/src/settings.rs:236-238,806-815` |
-| `md_mix_profile` | `InformedPresentation` | **`model1_va3`**, other profiles, `custom` | `"!model1_va3"` | `crates/top-session/src/settings/audio.rs:12,41-49,74-77,155-160` |
+| `md_mix_profile` | `InformedPresentation` | **`model1_va3`**, other profiles, `custom` | `"!model1_va3"` | `crates/top-session/src/settings/audio.rs:12,41-49,74-77,155-161` |
 | `md_board_filter` | `InformedPresentation` | **`on`**, `off` | `"off"` | `crates/top-session/src/settings/audio.rs:13,47,118-128` |
-| `md_custom_board` | `InformedPresentation` | **`model1_va3`**, other profiles | Covered by `md_mix_profile=custom` | `crates/top-session/src/settings/audio.rs:14,43,81-83,95-111` |
+| `md_custom_board` | `InformedPresentation` | **`model1_va3`**, other profiles | Covered by `md_mix_profile=custom` | `crates/top-session/src/settings/audio.rs:14,43,81-83,95-112` |
 | `md_fm_volume`, `md_psg_volume` | `InformedPresentation` | `0`..`200` (**`100`**) | `"!100"` | `crates/top-session/src/settings/audio.rs:15-16,50-70,74-77` |
 | `md_fm_1`..`md_fm_6`, `md_dac`, `md_psg_tone_0`..`md_psg_tone_2`, `md_psg_noise` | `InformedPresentation` | `off`, **`on`** | `"off"` (via `md_fm_*`, `md_dac`, `md_psg_*`) | `crates/top-session/src/settings/audio.rs:17-29,71-77` |
 | `top_ngcd_bios` | `None` (conservative) | **`original`**, `unibios-3.3`, `unibios-3.2`, `early-top-stock`, `smkdan`, `prototype` | `"!original"` | `crates/top-libretro/src/ffi/ngcd.rs:27,111-127,165-167` |

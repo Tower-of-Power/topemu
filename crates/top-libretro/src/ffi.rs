@@ -14,6 +14,9 @@ mod video;
 mod xband;
 
 #[cfg(test)]
+#[path = "../tests/support/md_mix.rs"]
+mod md_mix;
+#[cfg(test)]
 mod sc_tests;
 
 #[cfg(feature = "loopback")]
@@ -1750,6 +1753,61 @@ mod tests {
         true
     }
 
+    fn load_idle_md(core: &mut Core) {
+        let mut rom = vec![0; 0x800];
+        rom[..8].copy_from_slice(&[0, 255, 16, 0, 0, 0, 2, 0]);
+        rom[0x100..0x104].copy_from_slice(b"SEGA");
+        rom[0x200..0x206].copy_from_slice(&[0x4e, 0x72, 0x27, 0, 0x60, 0xfe]);
+        assert!(core.load(FileName::default(), &rom));
+    }
+
+    thread_local! {
+        static MIX_EDIT: RefCell<(&'static str, CString)> = RefCell::new(("", CString::default()));
+    }
+
+    unsafe extern "C" fn mix_environment(command: u32, data: *mut c_void) -> bool {
+        match command {
+            abi::RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE => {
+                // SAFETY: the frontend is given a writable update flag.
+                unsafe { data.cast::<bool>().write(true) };
+                true
+            }
+            abi::RETRO_ENVIRONMENT_GET_VARIABLE => {
+                // SAFETY: the query lends a Variable and a NUL-terminated key.
+                let variable = unsafe { &mut *data.cast::<abi::Variable>() };
+                let key = unsafe { CStr::from_ptr(variable.key) };
+                MIX_EDIT.with_borrow(|(name, value)| {
+                    if key.to_bytes() != name.as_bytes() {
+                        return false;
+                    }
+                    variable.value = value.as_ptr();
+                    true
+                })
+            }
+            _ => false,
+        }
+    }
+
+    #[test]
+    #[cfg_attr(
+        any(feature = "tower-nes", feature = "tower-pcfx"),
+        ignore = "this core serves another system"
+    )]
+    fn mix_reports_informed_presentation() {
+        let mut core = Core {
+            initialized: true,
+            ..Core::new()
+        };
+        load_idle_md(&mut core);
+        core.environment = Environment(Some(mix_environment));
+        md_mix::check(|_, key, value| {
+            MIX_EDIT.replace((key, CString::new(value).unwrap()));
+            core.run();
+            ext::integrity_text(core.loaded.as_ref().unwrap())
+        });
+        core.unload();
+    }
+
     #[test]
     fn dither_modes_preserve_emulation_digests_and_saved_state_on_replay() {
         let mut core = Core {
@@ -1757,11 +1815,7 @@ mod tests {
             environment: Environment(Some(dither_environment)),
             ..Core::new()
         };
-        let mut rom = vec![0; 0x800];
-        rom[..8].copy_from_slice(&[0, 255, 16, 0, 0, 0, 2, 0]);
-        rom[0x100..0x104].copy_from_slice(b"SEGA");
-        rom[0x200..0x206].copy_from_slice(&[0x4e, 0x72, 0x27, 0, 0x60, 0xfe]);
-        assert!(core.load(FileName::default(), &rom));
+        load_idle_md(&mut core);
         core.run();
         let save = |core: &mut Core| {
             let mut bytes = vec![0; core.loaded.as_ref().unwrap().state_size];

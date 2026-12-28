@@ -1822,6 +1822,35 @@ fn board_filter_host_edits_only_change_the_saved_filter() {
 }
 
 #[test]
+fn switching_muted_channels_reseeds_the_audible_board_filter() {
+    let mut live = board_tone(false, false, 1);
+    live.set_board_filter(MdBoardFilter::COMMON);
+    // Tone 0 is audible while tone 1 is muted.
+    live.set_audio_mix(MdAudioMix {
+        psg_enabled: 0b1101,
+        ..MdAudioMix::VA3
+    });
+    record(&mut live, &mut Play, 400_003, &mut Streams::default());
+
+    // A restore has no temporary audible history. Switching the mute
+    // directly to tone 0 must give the same PCM from the first sample.
+    let mut fresh = board_tone(false, false, 1);
+    resume(&mut fresh, &image(&live));
+    let after_switch = |md: &mut System<Md>| {
+        md.set_audio_mix(MdAudioMix {
+            psg_enabled: 0b1110,
+            ..MdAudioMix::VA3
+        });
+        let mut streams = Streams::default();
+        record(md, &mut Play, 500_001, &mut streams);
+        streams.audio.0
+    };
+    let expected = after_switch(&mut fresh);
+    assert!(!expected.is_empty());
+    assert_eq!(after_switch(&mut live), expected);
+}
+
+#[test]
 fn filterless_files_keep_their_original_pcm_instead_of_the_live_board() {
     use top_audio::MdProjection;
     for (version, layout) in [
