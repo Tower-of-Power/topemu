@@ -231,6 +231,7 @@ session.close      {"session":"ref"}
 | Disassembly | `disasm.configure`, `disasm.start`, `disasm.stop`, `disasm.analyze`, `disasm.status`, `disasm.export` |
 | Input and media | `input.set`, `input.tap`, `input.key`, `input.console`, `input.get`, `media.tray`, `media.insert` |
 | Picture | `video.screenshot` (PNG, with optional `crop`, `scale`, `grid`), `video.analyze`, `video.export_frame` (PPM), `video.lspc` (passive Neo Geo LSPC counters) |
+| Neo Geo video | `lspc.inspect`, `lspc.sprites`, `lspc.fix`, `lspc.palette` |
 | Audio | `audio.status`, `audio.capture`, `audio.clear`, `audio.analyze`, `audio.export_wav` |
 | Side-by-side compare | `compare.step`, `compare.frames`, `compare.audio`, `compare.filmstrip`, `compare.find_frame`, `compare.pixel`, `compare.palette` |
 | States | `state.save`, `state.list`, `state.load` |
@@ -289,6 +290,49 @@ available.
 | `unequal_tail` | All paired instructions match. The exhausted side of `first` is null. |
 | `equal_retained` | Both selected suffixes match. `first` is null. This says nothing about history before the anchors, including evicted entries. |
 | `inconclusive_gap` | `equal_prefix` is null. Check each side's `gap` for a disabled log, stale epoch, unavailable start, wrong CPU or discontinuity. A lost start never slides forward to the oldest survivor. |
+
+### Neo Geo video snapshots
+
+On AES, MVS and Neo Geo CD each call reads one stopped LSPC snapshot. It
+does not advance the machine, switch banks or read MMIO. The projection uses
+current VRAM and latches. It cannot explain earlier writes to a displayed
+frame. Pass the same `session` and avoid stepping between pages to inspect
+one cut. Other systems refuse these tools.
+
+```text
+lspc.inspect {"line":0}
+lspc.sprites {"start":2,"count":1}
+lspc.fix {"column":5,"row":3,"width":2,"height":1}
+lspc.palette {"bank":1,"start":16,"count":16}
+```
+
+- `lspc.inspect` returns the `video.lspc` fields under `counters`, sync and
+  layer flags, palette bank, shadow, FIX source and banking, sprite store
+  (`c` or `cd`) and tile counts. `line_counts` counts all eligible strips on
+  each output line. For `line` (default 0, NTSC 0–223, PAL 0–255), `logical_y`
+  includes the NTSC offset of 16. `kept` lists the first 96 eligible strip
+  indices and `dropped` lists the rest, before pixel clipping or transparency.
+- `lspc.sprites` returns `strips` from `start` (1–381, default 1), with
+  `count` from 1 to 8 (default 1). Each includes raw `scb2`, `scb3`, `scb4`,
+  resolved 9-bit X/Y, height in tiles, width in pixels and shrink codes.
+  A sticky strip's `chain_from` names its head even outside the page. It is
+  null for heads and leading sticky strips. All 32 `rows` have raw `scb1`
+  pairs [tile, attributes], palette, flips, animation flags, the 20-bit
+  `programmed` tile and `fetched` tile after substitution, before any store
+  masking. `animation` and `substitution_disabled` apply to the whole page.
+- `lspc.fix` reads the 40 × 32 map from `column` and `row` (aliases `x` and
+  `y`, default 0). The default `width` and `height` are 8 and 4. Each entry
+  in row-major `cells` gives its coordinates, raw word, tile, palette and
+  resolved bank. `fix_source` is cartridge `s`, board `sfix` or `cd` RAM.
+  `fix_banking` is `none`, `per_line` or `per_tile`.
+- `lspc.palette` reads `bank` 0 or 1 (default active), from colour index
+  `start` (0–4095, default 0) for `count` words (1–256, default 16).
+  Each of the `entries` gives the index, palette, pen, raw word, dark bit,
+  `rgb5` channels and 8-bit `rgb` triplet. The viewer applies the dark
+  factor of 3/4 and the page's `shadow` factor of 1/2 independently.
+
+Omitted sizes shrink to fit the remaining space. Explicit sizes must be
+positive and fit within the requested map or bank and the page limits.
 
 ### Controllers, keyboards and console switches
 

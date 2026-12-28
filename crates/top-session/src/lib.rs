@@ -186,7 +186,6 @@ pub mod marty;
 pub use marty::MartySession;
 mod mars;
 mod mars_debug;
-mod sh_listing;
 pub use mars_debug::{SH_MASTER, SH_MASTER_SPACE, SH_SLAVE, SH_SLAVE_SPACE};
 pub use mdcd::{SUB_68K, SUB_68K_SPACE, WORD_RAM_SPACE};
 pub use settings::X32CD_PROFILE_KEY;

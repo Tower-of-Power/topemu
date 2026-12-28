@@ -1,9 +1,143 @@
 // SPDX-License-Identifier: MPL-2.0
-//! SH-2 listing operands follow the instruction families in the core decoder.
+//! SH-2 disassembly and static PC-relative references.
+//!
+//! 1. MOV.W scales by two and sign-extends. MOV.L and MOVA align the base
+//!    down to a longword before adding the displacement scaled by four.
+//! 2. A transferred slot uses the latched destination plus two in place
+//!    of PC plus four. An unresolved transfer leaves the reference unknown.
+//!    A listing cannot decide the T bit for BT/S or BF/S (see U-0183).
+//!
+//! References (official): SH-1/SH-2 Programming Manual, tables 5.3–5.8
+//! and §6, as summarized in `crates/top-sh7604/src/decode.rs:24-29,71-85`.
+
 use alloc::{format, string::String};
 use top_core::sh2_decode::{Instruction, decode};
+
+/// Context of the first word. An independent entry is ordinary even when
+/// the preceding halfword happens to encode a delayed branch.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Context {
+    Ordinary,
+    Transferred(u32),
+    Unresolved,
+}
+
+/// A prediction from the listing, never evidence of a CPU read. A missing
+/// literal value means at least one byte was unavailable in backing storage.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Target {
+    Branch(u32),
+    Address(u32),
+    Word { address: u32, value: Option<u32> },
+    Long { address: u32, value: Option<u32> },
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct Row {
+    pub pc: u32,
+    pub bytes: [u8; 2],
+    pub instruction: String,
+    pub target: Option<Target>,
+}
+
+/// Walk consecutive words, stopping at an incomplete opcode. Both callbacks
+/// must be side-effect free. Supply a storage-only view for literals, returning
+/// `None` for ports, holes or any byte the board cannot safely inspect.
+pub fn listing(
+    start: u32,
+    rows: usize,
+    mut context: Context,
+    opcode: impl Fn(u32) -> Option<u8>,
+    storage: impl Fn(u32) -> Option<u8>,
+) -> impl Iterator<Item = Row> {
+    (0..rows).map_while(move |i| {
+        let pc = start.checked_add(u32::try_from(i).ok()?.checked_mul(2)?)?;
+        let bytes = [opcode(pc)?, opcode(pc.checked_add(1)?)?];
+        let word = u16::from_be_bytes(bytes);
+        let op = decode(word);
+        let base = match context {
+            Context::Ordinary => Some(pc.wrapping_add(4)),
+            Context::Transferred(destination) => Some(destination.wrapping_add(2)),
+            Context::Unresolved => None,
+        };
+        let branch = branch_address(pc, word, op);
+        let target = match op {
+            Instruction::LoadPcW | Instruction::LoadPcL | Instruction::Mova => {
+                base.map(|base| literal(base, word, op, &storage))
+            }
+            _ if context == Context::Ordinary => branch.map(Target::Branch),
+            _ => None,
+        };
+        // A branch in a slot is illegal and cannot establish another slot.
+        context = match (context, op) {
+            (Context::Ordinary, Instruction::Bra | Instruction::Bsr) => {
+                Context::Transferred(branch?)
+            }
+            (
+                Context::Ordinary,
+                Instruction::Bts
+                | Instruction::Bfs
+                | Instruction::Braf
+                | Instruction::Bsrf
+                | Instruction::Jmp
+                | Instruction::Jsr
+                | Instruction::Rts
+                | Instruction::Rte,
+            ) => Context::Unresolved,
+            _ => Context::Ordinary,
+        };
+        Some(Row {
+            pc,
+            bytes,
+            instruction: format_instruction(word, op, branch),
+            target,
+        })
+    })
+}
+
+fn literal(base: u32, word: u16, op: Instruction, peek: impl Fn(u32) -> Option<u8>) -> Target {
+    let displacement = u32::from(word & 0xff);
+    let half = |address: u32| Some([peek(address)?, peek(address.checked_add(1)?)?]);
+    if matches!(op, Instruction::LoadPcW) {
+        let address = base.wrapping_add(2 * displacement);
+        let value = half(address)
+            .map(|bytes| u32::from_ne_bytes(i32::from(i16::from_be_bytes(bytes)).to_ne_bytes()));
+        return Target::Word { address, value };
+    }
+    let address = (base & !3).wrapping_add(4 * displacement);
+    if matches!(op, Instruction::Mova) {
+        return Target::Address(address);
+    }
+    let value = half(address).and_then(|[a, b]| {
+        let [c, d] = half(address + 2)?;
+        Some(u32::from_be_bytes([a, b, c, d]))
+    });
+    Target::Long { address, value }
+}
+
+fn branch_address(pc: u32, word: u16, op: Instruction) -> Option<u32> {
+    let displacement = match op {
+        Instruction::Bra | Instruction::Bsr => i16::from_ne_bytes((word << 4).to_ne_bytes()) >> 4,
+        Instruction::Bt | Instruction::Bf | Instruction::Bts | Instruction::Bfs => {
+            i16::from(i8::from_ne_bytes([word.to_le_bytes()[0]]))
+        }
+        _ => return None,
+    };
+    Some(
+        pc.wrapping_add(4)
+            .wrapping_add_signed(2 * i32::from(displacement)),
+    )
+}
+
+/// Format captured instruction bytes without consulting current memory.
+#[must_use]
+pub fn instruction(pc: u32, word: u16) -> String {
+    let op = decode(word);
+    format_instruction(word, op, branch_address(pc, word, op))
+}
+
 #[allow(clippy::too_many_lines)]
-pub(super) fn instruction(pc: u32, word: u16) -> String {
+fn format_instruction(word: u16, op: Instruction, branch: Option<u32>) -> String {
     let n = (word >> 8) & 15;
     let m = (word >> 4) & 15;
     let imm = word.to_le_bytes()[0];
@@ -11,13 +145,8 @@ pub(super) fn instruction(pc: u32, word: u16) -> String {
     let d4 = word & 15;
     let (w4, l4) = (2 * d4, 4 * d4);
     let (word_disp, long_disp) = (2 * u16::from(imm), 4 * u16::from(imm));
-    let target = pc
-        .wrapping_add(4)
-        .wrapping_add_signed(2 * i32::from(signed));
-    let long_target = pc
-        .wrapping_add(4)
-        .wrapping_add_signed(2 * (i32::from(i16::from_ne_bytes((word << 4).to_ne_bytes()) >> 4)));
-    match decode(word) {
+    let target = branch.unwrap_or_default();
+    match op {
         Instruction::Nop => "nop".into(),
         Instruction::Rts => "rts".into(),
         Instruction::Rte => "rte".into(),
@@ -89,8 +218,8 @@ pub(super) fn instruction(pc: u32, word: u16) -> String {
         Instruction::EqImm => format!("cmp/eq #{signed},r0"),
         Instruction::Macw => format!("mac.w @r{m}+,@r{n}+"),
         Instruction::Macl => format!("mac.l @r{m}+,@r{n}+"),
-        Instruction::Bra => format!("bra {long_target:#010x}"),
-        Instruction::Bsr => format!("bsr {long_target:#010x}"),
+        Instruction::Bra => format!("bra {target:#010x}"),
+        Instruction::Bsr => format!("bsr {target:#010x}"),
         Instruction::LoadPcW => format!("mov.w @({word_disp},pc),r{n}"),
         Instruction::LoadPcL => format!("mov.l @({long_disp},pc),r{n}"),
         Instruction::Mova => format!("mova @({long_disp},pc),r0"),
@@ -163,3 +292,6 @@ pub(super) fn instruction(pc: u32, word: u16) -> String {
         Instruction::Illegal => format!(".word {word:#06x}"),
     }
 }
+
+#[cfg(test)]
+mod tests;

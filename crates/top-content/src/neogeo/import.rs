@@ -60,7 +60,8 @@
 //! 6. **Static transforms.** Supported transforms (`kof98-p` in [`super::kof98`],
 //!    `sma-p-*` in [`super::sma`], `k2k2-p-*` in [`super::k2k2`], `pvc-p-*` in
 //!    [`super::pvc`], the NEO-CMC
-//!    transforms in [`super::cmc`] and the NEO-PCM2 `VA` transforms in
+//!    transforms in [`super::cmc`], bootleg graphics wiring in
+//!    `bootleg.rs` and the NEO-PCM2 `VA` transforms in
 //!    [`super::pcm2`]) run during [`Importer::import_set`] before
 //!    normalized-region hash verification. Every `G`-row `norm_sha256` pin
 //!    (including `M1-crypt`, whose output becomes `Region::M1`) is checked
@@ -100,6 +101,7 @@
 //! [`super::neo_format`] and ADR-0021. No other emulator source was consulted.
 //! Confidence: project design.
 
+use super::bootleg;
 use super::cmc::{
     CMC50_M1_SIZE, CmcError, CmcTransform, apply_cmc_c, apply_cmc50_m1, derive_cmc_s,
 };
@@ -955,6 +957,7 @@ impl<'c> Importer<'c> {
         }
         if let Some(name) = recipe.transforms.iter().find(|name| {
             *name != super::kof98::TRANSFORM_TOKEN
+                && !matches!(name.as_str(), bootleg::FIX | bootleg::SPRITES)
                 && super::sma::parse_token(name).is_none()
                 && PvcTransform::parse_token(name).is_none()
                 && Pcm2Transform::parse_token(name).is_none()
@@ -1033,6 +1036,8 @@ impl<'c> Importer<'c> {
             }
         }
         let has_cmc_s = cmc_s_size.is_some();
+        let wiring = bootleg::Wiring::from_recipe(recipe, has_cmc_s, first_cmc_c_idx.is_some())
+            .map_err(bad)?;
         let has_cart_m1 = recipe.region(PlanRegion::Cart(Region::M1)).is_some();
         let has_cart_s = recipe.region(PlanRegion::Cart(Region::S)).is_some();
         let mut total: u64 = recipe
@@ -1133,6 +1138,7 @@ impl<'c> Importer<'c> {
             for step in &plan.steps {
                 self.apply_step(recipe, step, &slots, &mut bytes)?;
             }
+            wiring.apply(region, &mut bytes).map_err(bad)?;
             if region == Region::P {
                 for name in &recipe.transforms {
                     if name == super::kof98::TRANSFORM_TOKEN {

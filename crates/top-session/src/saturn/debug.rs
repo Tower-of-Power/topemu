@@ -49,7 +49,7 @@ use top_host_api::{
     SaturnM68kView, SaturnMemoryRegion, SaturnProbeExt, SaturnSh2Role, SaturnSh2View, SaturnView,
     SourceId, StepUnit, Time,
 };
-use top_probe::listing::{self, Cpu};
+use top_probe::listing::{self, Cpu, sh2};
 use top_time::SaturnClock;
 
 use super::SaturnSession;
@@ -570,7 +570,7 @@ impl Probe for SaturnSession {
         match master {
             SATURN_SH2_MASTER | SATURN_SH2_SLAVE => {
                 let word = u16::from_be_bytes(bytes.get(..2)?.try_into().ok()?);
-                Some(crate::sh_listing::instruction(pc, word))
+                Some(sh2::instruction(pc, word))
             }
             SATURN_M68K => listing::decode(Cpu::M68k, pc, bytes).map(|row| row.instruction),
             _ => None,
@@ -587,9 +587,23 @@ impl Probe for SaturnSession {
         match master {
             SATURN_SH2_MASTER | SATURN_SH2_SLAVE => {
                 let slave = master == SATURN_SH2_SLAVE;
-                Ok(crate::mars_debug::sh_listing(pc & !1, rows, |at| {
-                    Some(machine.peek_sh2_byte(slave, at))
-                }))
+                // The logical bus includes registers and open bus. Use it
+                // only for the requested opcodes, never for pool values.
+                Ok(sh2::listing(
+                    pc & !1,
+                    rows,
+                    sh2::Context::Ordinary,
+                    |at| Some(machine.peek_sh2_byte(slave, at)),
+                    |_| None,
+                )
+                .map(|row| ListingLine {
+                    pc: row.pc,
+                    bytes: row.bytes.to_vec(),
+                    text: row.instruction,
+                    label: None,
+                    target: None,
+                })
+                .collect())
             }
             SATURN_M68K => {
                 if pc >= 0x0100_0000 {
