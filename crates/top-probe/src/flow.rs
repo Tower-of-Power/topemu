@@ -37,6 +37,8 @@ pub struct Transfer {
     pub kind: TransferKind,
     /// Requires one explicitly observed and retired slot before the target.
     pub delayed: bool,
+    /// A proven input, possibly loaded by an earlier instruction. Adapters
+    /// must invalidate register provenance on overwrite or loss of observation.
     pub read: Option<ContributingRead>,
 }
 

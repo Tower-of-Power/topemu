@@ -22,7 +22,6 @@ enum Phase {
     Idle,
     Running {
         origin: QualifiedLocation,
-        start: EvidenceKey,
     },
     Retired {
         origin: QualifiedLocation,
@@ -43,6 +42,9 @@ enum Phase {
 #[derive(Default)]
 struct Source {
     last: Option<(u64, EvidenceKey)>,
+    // The target may have been loaded into a register several instructions
+    // ago. Keep its provenance within this producer's uninterrupted history.
+    since: Option<EvidenceKey>,
     phase: Phase,
 }
 
@@ -84,6 +86,9 @@ const _: () = assert!(
 
 impl<'a> EdgeRecorder<'a> {
     pub const MAX_EDGES: usize = 256;
+    /// Maximum flow events across all producers in one pass. Adapters should
+    /// split long runs at retained cuts before this limit (at most 192
+    /// ordinary start/retire pairs, fewer with handler or gap events).
     pub const MAX_EVENTS: usize = 384;
     /// The dictionary is already charged to the physical view. Marks hold
     /// only the journal position, time and loss state during tie checks.
@@ -172,7 +177,7 @@ impl<'a> EdgeRecorder<'a> {
         self.evicted
     }
 
-    /// Saturating total of lost journal events and detected flow breaks.
+    /// Saturating total of lost journal events, flow breaks and rejected links.
     /// A sequence hole counts once regardless of its length.
     #[must_use]
     pub const fn lost(&self) -> u64 {
@@ -194,19 +199,34 @@ impl<'a> EdgeRecorder<'a> {
         };
         let source = &mut self.sources[index];
         let mut phase = core::mem::take(&mut source.phase);
-        if !source.advance(event, clock) {
+        // An unexpected start also proves a missing retirement or slot,
+        // even if the adapter did not report a sequence hole.
+        let interrupted = matches!(event.flow, Flow::Execute(_))
+            && matches!(
+                phase,
+                Phase::Running { .. }
+                    | Phase::InSlot { .. }
+                    | Phase::Retired {
+                        transfer: Transfer { delayed: true, .. },
+                        slot: None,
+                        ..
+                    }
+            );
+        if !source.advance(event, clock) || interrupted {
+            source.since = None;
             self.lose(1);
             phase = Phase::Idle;
         }
-
+        let since = *self.sources[index].since.get_or_insert(event.key);
         let next = if matches!(producers[index].kind, ProducerKind::Cpu { .. }) {
-            self.transition(event, phase, clock)
+            self.transition(event, phase, since, clock)
         } else {
             None
         };
         if let Some(next) = next {
             self.sources[index].phase = next;
         } else {
+            self.sources[index].since = None;
             self.lose(1);
         }
     }
@@ -219,6 +239,7 @@ impl<'a> EdgeRecorder<'a> {
         &mut self,
         event: FlowEvent,
         phase: Phase,
+        since: EvidenceKey,
         clock: &impl Timebase,
     ) -> Option<Phase> {
         let key = event.key;
@@ -226,24 +247,20 @@ impl<'a> EdgeRecorder<'a> {
         match (event.flow, phase) {
             (Flow::Execute(pc), prior) if valid(pc) => {
                 self.complete(prior, pc, key.at);
-                Some(Phase::Running {
-                    origin: pc,
-                    start: key,
-                })
+                Some(Phase::Running { origin: pc })
             }
             (Flow::Interrupt(origin), _) if valid(origin) => Some(Phase::Handler {
                 origin,
                 kind: EdgeKind::Interrupt,
             }),
-            (
-                Flow::Exception,
-                Phase::Running { origin, .. } | Phase::InSlot { slot: origin, .. },
-            ) => Some(Phase::Handler {
-                origin,
-                kind: EdgeKind::Exception,
-            }),
+            (Flow::Exception, Phase::Running { origin } | Phase::InSlot { slot: origin, .. }) => {
+                Some(Phase::Handler {
+                    origin,
+                    kind: EdgeKind::Exception,
+                })
+            }
             (Flow::Retire(None), Phase::Running { .. }) => Some(Phase::Idle),
-            (Flow::Retire(Some(transfer)), Phase::Running { origin, start }) => {
+            (Flow::Retire(Some(mut transfer)), Phase::Running { origin }) => {
                 if let TransferKind::Return { expected: Some(pc) } = transfer.kind
                     && !valid(pc)
                 {
@@ -252,10 +269,13 @@ impl<'a> EdgeRecorder<'a> {
                 if let Some(read) = transfer.read {
                     let sample = read.part().event;
                     if read.segment() != self.segment
-                        || !precedes(start, sample, clock)
+                        || !precedes(since, sample, clock)
                         || !precedes(sample, key, clock)
                     {
-                        return None;
+                        // Lose only the optional attribution. The transition
+                        // itself is proven independently by execution.
+                        transfer.read = None;
+                        self.lose(1);
                     }
                 }
                 Some(Phase::Retired {
@@ -305,11 +325,7 @@ impl<'a> EdgeRecorder<'a> {
                 slot,
             ),
             Phase::Handler { origin, kind } => (origin, kind, None, None),
-            Phase::Idle => return,
-            _ => {
-                self.lose(1);
-                return;
-            }
+            _ => return,
         };
         let key = EdgeKey {
             origin,
@@ -626,10 +642,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn delay_slot_retires_before_target_and_retains_contributing_read() {
-        let mut log = recorder(4);
-        let read = EvidenceRecord {
+    fn pointer_read() -> EvidenceRecord {
+        EvidenceRecord {
             part: EvidencePart {
                 event: event(A, 0, 1, Flow::Gap).key,
                 byte: 0,
@@ -647,7 +661,50 @@ mod tests {
             }),
             size: Size::Byte,
             data: 4,
-        };
+        }
+    }
+
+    #[test]
+    fn earlier_pointer_load_survives_retirement_but_not_a_gap() {
+        let read = pointer_read();
+        let jump = Flow::Retire(Some(Transfer {
+            kind: TransferKind::Jump,
+            delayed: false,
+            read: view(&[read]).contributing_read(0, SEGMENT),
+        }));
+        let mut log = recorder(2);
+        let mut pass = log.begin(Time::md(0), &CLOCK).unwrap();
+        pass.observe(event(A, 0, 0, Flow::Execute(pc(1))));
+        pass.observe(event(A, 1, 2, Flow::Retire(None)));
+        pass.retain(Time::md(3)).unwrap();
+        let mut pass = log.begin(Time::md(3), &CLOCK).unwrap();
+        for (i, flow) in [
+            Flow::Execute(pc(2)),
+            jump,
+            Flow::Execute(pc(4)),
+            Flow::Gap,
+            Flow::Execute(pc(3)),
+            jump,
+            Flow::Execute(pc(4)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            pass.observe(event(A, i as u64 + 2, i as u64 + 3, flow));
+        }
+        pass.retain(Time::md(10)).unwrap();
+        assert_eq!(log.rows.len(), 2);
+        assert_eq!(log.rows[0].key.origin, pc(2));
+        assert_eq!(log.rows[0].read.unwrap().part(), read.part);
+        assert_eq!(log.rows[1].key.origin, pc(3));
+        assert_eq!(log.rows[1].read, None);
+        assert_eq!(log.lost(), 2);
+    }
+
+    #[test]
+    fn delay_slot_retires_before_target_and_retains_contributing_read() {
+        let mut log = recorder(4);
+        let read = pointer_read();
         let sample = view(&[read]).contributing_read(0, SEGMENT).unwrap();
         let delayed = Flow::Retire(Some(Transfer {
             kind: TransferKind::Branch,
@@ -675,6 +732,68 @@ mod tests {
         );
         assert_eq!(log.rows[0].delay_slot, Some(pc(2)));
         assert_eq!(log.rows[0].read.unwrap().part(), read.part);
+    }
+
+    #[test]
+    fn exception_in_delay_slot_cancels_the_delayed_jump() {
+        let mut log = recorder(2);
+        run(
+            &mut log,
+            0,
+            &[
+                Flow::Execute(pc(1)),
+                Flow::Retire(Some(Transfer {
+                    kind: TransferKind::Jump,
+                    delayed: true,
+                    read: None,
+                })),
+                Flow::DelaySlot(pc(2)),
+                Flow::Exception,
+                Flow::Execute(pc(9)),
+            ],
+        );
+        assert_eq!((log.rows.len(), log.lost()), (1, 0));
+        assert_eq!(log.rows[0].key.kind, EdgeKind::Exception);
+        assert_eq!(log.rows[0].key.origin, pc(2));
+        assert_eq!(log.rows[0].key.destination, pc(9));
+    }
+
+    #[test]
+    fn mixed_clock_domains_order_events_by_the_composition_timebase() {
+        use top_time::DomainId;
+
+        let mut log = recorder(2);
+        let mut pass = log.begin(Time::md(0), &CLOCK).unwrap();
+        pass.observe(event(A, 0, 2, Flow::Execute(pc(1))));
+        let mut other = event(B, 0, 1, Flow::Execute(location(B, 5, 0, 0)));
+        // CD edge 1 falls between MD edges 3 and 4 on this timebase.
+        other.key.at.domain = DomainId::Cd;
+        pass.observe(other);
+        pass.observe(event(A, 1, 4, transfer(TransferKind::Call)));
+        pass.observe(event(A, 2, 5, Flow::Execute(pc(9))));
+        pass.retain(Time::md(6)).unwrap();
+        assert_eq!(log.rows[0].first, Time::md(5));
+        assert_eq!(log.lost(), 0);
+    }
+
+    #[test]
+    fn non_cpu_producer_cannot_supply_a_transfer() {
+        let producers = [ProducerDescriptor {
+            kind: ProducerKind::Dma,
+            ..CPU
+        }];
+        let dictionary = EvidenceView::new(&producers, &STORES, &PLANES[..1], &[], 0).unwrap();
+        let mut log = EdgeRecorder::new(dictionary, SEGMENT, Time::md(0), 2).unwrap();
+        run(
+            &mut log,
+            0,
+            &[
+                Flow::Execute(pc(1)),
+                transfer(TransferKind::Jump),
+                Flow::Execute(pc(4)),
+            ],
+        );
+        assert_eq!((log.edges().len(), log.lost()), (0, 3));
     }
 
     #[test]
