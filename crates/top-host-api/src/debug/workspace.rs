@@ -71,8 +71,6 @@ pub enum WorkspaceCommand {
     A7800OpenDebugger,
     /// Change one Atari 7800 page's capture subscription.
     A7800Capture(super::A7800Page, bool),
-    /// Host-only YM2610 presentation mute/solo selection (T-NEO-DBG5).
-    Ym2610Mix(super::Ym2610MixControl),
     /// GTIA debug render options.
     GtiaRender(super::GtiaRenderOptions),
     /// Change the POKEY host playback mix.
@@ -96,16 +94,6 @@ pub enum WorkspaceCommand {
     ClearPceTiming,
     PceFaults(bool),
     ClearPceFaults,
-    /// Send a sound command byte directly to the Z80 driver through the session gate.
-    Ym2610SendCommand(u8),
-    /// Park or release the 68000 for Z80-only sound-command auditioning.
-    Ym2610Hold68000(bool),
-    /// Reset the Z80 and YM2610 without resetting the 68000.
-    Ym2610ResetSound,
-    /// Start or stop YM2610 VGM capture.
-    Ym2610VgmCapture(bool),
-    /// Discard the captured YM2610 VGM write log.
-    ClearYm2610VgmCapture,
     /// Update the live-class MVS hard DIP bits (free play and freeze; T-NEO-DBG6).
     /// Intentionally not in `requires_pause` because live DIPs are timestamped host inputs,
     /// gated by `NeoGeoSession::admit_debug()`.
@@ -296,7 +284,6 @@ impl WorkspaceCommand {
             Self::A2600Render(options) => probe.set_a2600_render(options),
             Self::A7800OpenDebugger => probe.open_a7800_debugger(),
             Self::A7800Capture(page, enabled) => probe.set_a7800_capture(page, enabled),
-            Self::Ym2610Mix(mix) => probe.set_ym2610_mix(mix),
             Self::GtiaRender(options) => probe.set_gtia_render(options),
             Self::PokeyMix(mix) => probe.set_pokey_mix(mix),
             Self::GbApuMix(mix) => probe.set_gb_apu_mix(mix),
@@ -311,11 +298,6 @@ impl WorkspaceCommand {
             Self::ClearPceTiming => probe.clear_pce_timing(),
             Self::PceFaults(enabled) => probe.set_pce_faults(enabled),
             Self::ClearPceFaults => probe.clear_pce_faults(),
-            Self::Ym2610SendCommand(cmd) => probe.ym2610_send_sound_command(cmd),
-            Self::Ym2610Hold68000(held) => probe.ym2610_set_hold_68000(held),
-            Self::Ym2610ResetSound => probe.ym2610_reset_sound(),
-            Self::Ym2610VgmCapture(recording) => probe.set_ym2610_vgm_capture(recording),
-            Self::ClearYm2610VgmCapture => probe.clear_ym2610_vgm_capture(),
             Self::NeoSystemLiveDips(dips) => probe.neogeo_set_live_dips(dips),
             Self::NeoSystemDebugDips(values) => probe.neogeo_write_debug_dips(values),
             Self::SnesSpcCapture(tags) => probe.set_snes_spc_capture(tags),

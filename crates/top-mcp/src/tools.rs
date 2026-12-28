@@ -7,7 +7,7 @@ use crate::{
     audio, breakpoints, compare, coverage, input, inspect, io_tools, lspc, native, ngcd, run,
     script,
     server::Output,
-    trace,
+    trace, ym2610,
 };
 
 pub(crate) struct Tool {
@@ -1019,6 +1019,30 @@ pub(crate) const TOOLS: &[Tool] = &[
             Param::new("count", Kind::Integer, "Colours, default 16 or the remaining words, maximum 256."),
         ],
         lspc::palette,
+    ),
+    tool(
+        "ym2610.inspect",
+        "Read the stopped Neo Geo sound chip, mailbox, 68000 hold and host injection history.",
+        &[],
+        ym2610::inspect,
+    ),
+    tool(
+        "ym2610.send_command",
+        "Post one command to the Neo Geo Z80 mailbox. Step explicitly to run its handler.",
+        &[Param::new("command", Kind::Integer, "Command byte, 0 through 255.").required()],
+        ym2610::send_command,
+    ),
+    tool(
+        "ym2610.hold_68000",
+        "Park or release the Neo Geo 68000 on subsequent execution.",
+        &[Param::new("held", Kind::Boolean, "True to park, false to resume.").required()],
+        ym2610::hold_68000,
+    ),
+    tool(
+        "ym2610.reset_sound",
+        "Reset the Z80, YM2610 and mailbox without resetting the 68000 or changing its hold.",
+        &[],
+        ym2610::reset_sound,
     ),
     tool(
         "audio.status",

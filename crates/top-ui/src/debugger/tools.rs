@@ -608,7 +608,7 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     if probe.gb_apu_supported() {
         panels.push(Panel::GbApu);
     }
-    if probe.ym2610_supported() {
+    if probe.ym2610_ext().is_some() {
         panels.push(Panel::Ym2610);
     }
     if probe.neogeo_system_supported() {
@@ -1009,10 +1009,11 @@ impl Request {
             },
             Panel::Pokey => Data::Pokey(probe.pokey_view().ok().map(Box::new)),
             Panel::Ym2610 => {
-                let view = probe.ym2610_view().ok().map(Box::new);
+                let ym = probe.ym2610_ext()?;
+                let view = ym.ym2610_view().ok().map(Box::new);
                 let vgm = self
                     .ym2610_export_vgm
-                    .then(|| probe.ym2610_vgm_capture_take().ok().map(Box::new))
+                    .then(|| ym.ym2610_vgm_capture_take().ok().map(Box::new))
                     .flatten();
                 Data::Ym2610 { view, vgm }
             }

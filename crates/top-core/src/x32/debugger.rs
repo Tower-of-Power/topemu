@@ -826,6 +826,7 @@ impl<const N: usize> crate::Exec for DebuggerEdge<N> {
 }
 impl<const N: usize> Observer for DebuggerEdge<N> {
     const ENABLED: bool = true;
+    const SH2_DATA: bool = true;
     type Reason = ();
     fn event(&mut self, _: u8, _: &top_bus::Event) {}
     fn apply(&mut self, _: u16, _: &top_bus::Apply) {}
