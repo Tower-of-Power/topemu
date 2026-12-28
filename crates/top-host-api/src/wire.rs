@@ -678,6 +678,8 @@ tagged!(DomainId {
     27 Marty;
     28 Arcade;
     29 HyperScan;
+    30 Zeebo;
+    31 Ngage;
 });
 
 records! {
