@@ -204,6 +204,18 @@ fn new_block(path: [u8; 4], key: u8, len: usize) -> MemBlock {
     MemBlock::new(MemId { path, key }, MemClass::Volatile, len)
 }
 
+fn seat_first_disc(board: &mut HyperScan, discs: &DiscSet) {
+    if !discs.discs().is_empty() {
+        board
+            .move_lid(discs, LidAction::Open)
+            .expect("fresh lid opens");
+        board
+            .move_lid(discs, LidAction::Insert(0))
+            .expect("first disc seats");
+        board.move_lid(discs, LidAction::Close).expect("lid closes");
+    }
+}
+
 /// Dirty-tracked [`Ram`] adapter over the 16 MiB SDRAM [`MemBlock`].
 pub(crate) struct SdramRam<'a>(pub(crate) &'a mut MemBlock);
 
@@ -259,17 +271,7 @@ impl Machine {
             setup.power,
         );
         let mut board = HyperScan::default();
-        if !setup.discs.discs().is_empty() {
-            board
-                .move_lid(&setup.discs, LidAction::Open)
-                .expect("fresh lid opens");
-            board
-                .move_lid(&setup.discs, LidAction::Insert(0))
-                .expect("first disc seats");
-            board
-                .move_lid(&setup.discs, LidAction::Close)
-                .expect("lid closes");
-        }
+        seat_first_disc(&mut board, &setup.discs);
         let mut machine = Self {
             board,
             params,

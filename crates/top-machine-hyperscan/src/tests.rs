@@ -12,8 +12,8 @@ use alloc::vec::Vec;
 use core::num::NonZeroU64;
 
 use top_bus::av::{
-    AudioSink, AvSink, FieldStorage, FieldWriter, FrameSink, Parity, PcmBatch, PixelCode, SourceId,
-    Span, VideoStandard,
+    AudioSink, AvSink, FieldWriter, FrameSink, Parity, PcmBatch, PixelCode, SourceId, SourceLine,
+    SourceSpan, Span, VideoStandard,
 };
 use top_core::{Play, RunOutcome, System};
 use top_disc::cdrom::edc;
@@ -155,6 +155,26 @@ impl AudioSink for PcmCollector {
         }
         self.next = Some(batch.first + u64::try_from(batch.frames.len()).unwrap());
         self.frames.extend_from_slice(batch.frames);
+    }
+}
+
+struct FieldBuf {
+    lines: Vec<SourceLine>,
+    spans: Vec<SourceSpan>,
+    codes: Vec<PixelCode>,
+}
+
+impl FieldBuf {
+    fn new() -> Self {
+        Self {
+            lines: vec![SourceLine::default(); ACTIVE_LINES],
+            spans: vec![SourceSpan::default(); ACTIVE_LINES],
+            codes: vec![PixelCode(0); ACTIVE_LINES * MAX_LINE_PIXELS],
+        }
+    }
+
+    fn writer(&mut self) -> FieldWriter<'_> {
+        FieldWriter::new(&mut self.lines, &mut self.spans, &mut self.codes)
     }
 }
 
@@ -347,11 +367,11 @@ fn ntsc_qvga_progressive_and_stereo_pcm_field() {
         target.target,
         Time::hyperscan(HyperScanTimebase::NTSC_FIELD)
     );
-    let mut storage = FieldStorage::new(ACTIVE_LINES, ACTIVE_LINES, ACTIVE_LINES * MAX_LINE_PIXELS);
+    let mut storage = FieldBuf::new();
     let mut pcm = PcmCollector::new();
     let mut recovery = sys.slot();
     {
-        let mut writer = FieldWriter::new(&mut storage);
+        let mut writer = storage.writer();
         let mut sink = AvSink {
             video: &mut writer,
             audio: &mut pcm,
@@ -388,9 +408,8 @@ fn ntsc_interlaced_and_pal_progressive_fields() {
     let mut digests = [0_u64; 2];
     for (idx, expected_parity) in [(0, Parity::Even), (1, Parity::Odd)] {
         let field_target = inter.hyperscan_field_target().unwrap();
-        let mut storage =
-            FieldStorage::new(ACTIVE_LINES, ACTIVE_LINES, ACTIVE_LINES * MAX_LINE_PIXELS);
-        let mut writer = FieldWriter::new(&mut storage);
+        let mut storage = FieldBuf::new();
+        let mut writer = storage.writer();
         assert!(matches!(
             inter.run_hyperscan_with_output(&mut Play, field_target.target, &mut recovery, &mut writer),
             RunOutcome::Reached(t) if t == field_target.target
@@ -413,8 +432,8 @@ fn ntsc_interlaced_and_pal_progressive_fields() {
         pal_target.target,
         Time::hyperscan(HyperScanTimebase::PAL_FIELD)
     );
-    let mut storage = FieldStorage::new(ACTIVE_LINES, ACTIVE_LINES, ACTIVE_LINES * MAX_LINE_PIXELS);
-    let mut writer = FieldWriter::new(&mut storage);
+    let mut storage = FieldBuf::new();
+    let mut writer = storage.writer();
     let mut recovery = pal.slot();
     assert!(matches!(
         pal.run_hyperscan_with_output(&mut Play, pal_target.target, &mut recovery, &mut writer),
@@ -572,12 +591,11 @@ fn round_trip_partial_raster_live_dma_and_partial_cpu_cycle() {
     configure_busy_workload(&mut whole);
 
     let field_target = whole.hyperscan_field_target().unwrap();
-    let mut whole_storage =
-        FieldStorage::new(ACTIVE_LINES, ACTIVE_LINES, ACTIVE_LINES * MAX_LINE_PIXELS);
+    let mut whole_storage = FieldBuf::new();
     let mut whole_pcm = PcmCollector::new();
     let mut rec_w = whole.slot();
     let whole_digest = {
-        let mut writer = FieldWriter::new(&mut whole_storage);
+        let mut writer = whole_storage.writer();
         let mut sink = AvSink {
             video: &mut writer,
             audio: &mut whole_pcm,
@@ -594,10 +612,10 @@ fn round_trip_partial_raster_live_dma_and_partial_cpu_cycle() {
     let mid_cut = Time::hyperscan(42 * HyperScanTimebase::NTSC_LINE + 613 * 4_704 + 137);
     let mut split = boot();
     configure_busy_workload(&mut split);
-    let mut storage = FieldStorage::new(ACTIVE_LINES, ACTIVE_LINES, ACTIVE_LINES * MAX_LINE_PIXELS);
+    let mut storage = FieldBuf::new();
     let mut split_pcm = PcmCollector::new();
     let mut rec_s = split.slot();
-    let mut writer = FieldWriter::new(&mut storage);
+    let mut writer = storage.writer();
     {
         let mut sink = AvSink {
             video: &mut writer,
@@ -772,7 +790,7 @@ impl FrameSource for FaultingSource {
                 container: String::from("synthetic"),
                 path: String::from("fault.bin"),
                 code: 5,
-                detail: String::from("simulated read error"),
+                reason: String::from("simulated read error"),
             });
         }
         let sec = build_mode1_sector(frame, frame.saturating_sub(150), 1, 0x11);
@@ -793,7 +811,7 @@ fn media_fault_propagates_cleanly_without_corrupting_prefix() {
     .into_boxed_slice();
     let media = CdMedia::new(tracks, 170)
         .unwrap()
-        .with_source(Arc::new(FaultingSource { fault_frame: 150 }))
+        .with_frame_source(Arc::new(FaultingSource { fault_frame: 150 }))
         .unwrap();
     let discs = DiscSet::new(vec![media].into_boxed_slice()).unwrap();
     let mut sys = power_on_zero(sleep_rom(), discs);

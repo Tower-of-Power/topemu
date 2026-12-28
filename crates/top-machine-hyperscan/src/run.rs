@@ -366,10 +366,8 @@ impl HyperScanExt for System<HyperScanSystem> {
             return RunOutcome::Reached(from);
         }
         let has_media = !self.machine().discs.discs().is_empty();
-        if has_media {
-            if let Err(error) = self.save(recovery) {
-                return RunOutcome::StateError(error);
-            }
+        if has_media && let Err(error) = self.save(recovery) {
+            return RunOutcome::StateError(error);
         }
         let entry = RunMark::take(exec);
         let result = {
