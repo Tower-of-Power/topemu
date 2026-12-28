@@ -184,6 +184,7 @@ impl Session {
         })?;
         self.stopped = None;
         self.restored_picture = None;
+        self.evidence.clear();
         self.forget_condition_faults();
         self.seen.clear();
         // input.set holds its buttons until the next call, across a reset too.

@@ -152,7 +152,11 @@ fn content(result: Result<Output>) -> Value {
                     "mimeType": "image/png",
                 }));
             }
-            json!({"content": content, "isError": false})
+            let mut result = json!({"content": content, "isError": false});
+            if let Some(meta) = output.meta {
+                result["_meta"] = meta;
+            }
+            result
         }
         Err(error) => json!({
             "content": [{"type": "text", "text": json!({"error": error.0}).to_string()}],

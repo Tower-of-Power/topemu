@@ -37,6 +37,26 @@ const CPU: Param = Param::new(
     "Processor id from cpu.list. Defaults to the first listed processor.",
 )
 .or(&["device", "cpuType"]);
+const VERSION: Param = Param::new(
+    "version",
+    Kind::Integer,
+    "1 (default) or 2 for frozen physical evidence.",
+);
+const FILTER: Param = Param::new(
+    "filter",
+    Kind::Any,
+    "V2 filter object: producer, store, generation, start, end, evidence.",
+);
+const LIMIT: Param = Param::new(
+    "limit",
+    Kind::Integer,
+    "V2 rows per page, 1 to 1024 (default 256).",
+);
+const CURSOR: Param = Param::new(
+    "cursor",
+    Kind::Any,
+    "Resume using the previous v2 result's _meta cursor.",
+);
 const MEMORY: Param = Param::new(
     "memory",
     Kind::Text,
@@ -713,8 +733,8 @@ pub(crate) const TOOLS: &[Tool] = &[
     ),
     tool(
         "cdl.get",
-        "Log flags for a few bytes.",
-        &[
+        "Log flags for a few bytes, or a page of physical ranges in v2.",
+        &[VERSION, FILTER, LIMIT, CURSOR, CPU,
             MEMORY,
             Param::new(
                 "offset",
@@ -732,7 +752,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     tool(
         "cdl.export",
         "Summarize the log of one memory, and write every flag to `path`.",
-        &[MEMORY, PATH],
+        &[MEMORY, PATH, VERSION, FILTER, LIMIT, CURSOR, CPU],
         coverage::export,
     ),
     tool(
@@ -768,7 +788,7 @@ pub(crate) const TOOLS: &[Tool] = &[
         "disasm.export",
         "Export logged code and data. json gives regions, text a region table. For asm, check dialect: source assembles, listing is for reading. Neo Geo listings use physical byte offsets and omit unresolved PC-relative targets.",
         &[
-            CPU,
+            VERSION, FILTER, LIMIT, CURSOR, CPU,
             MEMORY,
             Param::new("format", Kind::Text, "json, text or asm. Defaults to json."),
             Param::new("path", Kind::Text, "File for the full export."),

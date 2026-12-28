@@ -546,6 +546,55 @@ execution. PC-relative instructions therefore show their bytes and mnemonic
 with an unresolved operand. An absolute address encoded in the instruction
 remains visible.
 
+#### Physical evidence (version 2)
+
+Omit `version` or use `1` for the formats above. On a probe that supplies
+[ADR-0085](../adr/0085-disassembly-interchange.md) freeze inputs, set
+`version` to `2` on `cdl.get` or `cdl.export` for a
+[CDL page](cdl-v2.schema.json), or on `disasm.export` for a
+[graph page](disassembly-v2.schema.json). Unsupported probes return an
+error. V2 accepts JSON only. V1 memory, offset, length, gap and region
+options do not apply. The v1 configured range has no effect on v2.
+
+A first request while logging freezes a view without stopping capture.
+`cdl.stop` pins the final view before dropping the log. A failed freeze
+leaves logging on. A read at the same cut with unchanged inputs keeps its
+snapshot ID. A rejected request leaves the previous view and its cursors
+intact. On a physical-only probe, `cdl.status` and `cdl.stop` report counts
+per selected occurrence even without a v1 summary. V1 exports still require
+v1 support. Later RAM edits, remaps and label changes leave a stopped
+snapshot unchanged. Starting another capture, clearing, changing history,
+replacing the session or revoking debugger access invalidates the view.
+
+For example, to read at most 32 observed ranges overlapping bytes
+[4095, 4097) of store 6 on producer 9, pass these arguments.
+
+```json
+{"version":2,"limit":32,"filter":{"producer":9,"store":6,"start":"4095","end":"4097"}}
+```
+
+All filters are optional and intersect. Use dictionary IDs from the
+snapshot, or pass `cpu` outside the filter to select a CPU by debugger ID
+or unique producer name. A generation and a paired byte window each
+require a store. Write `generation`, `start` and `end` as canonical unsigned
+decimal strings. The `evidence` filter accepts the schema's evidence names.
+This initial graph has analysis revision zero, observed byte regions,
+frozen byte values in hexadecimal in `text`, and no inferred edges.
+Overlapping producers and roles remain separate. Check both loss lists
+even on an empty page.
+
+The MCP result includes `_meta["topemu/totals"]` for the full selection.
+Each physical byte of an occurrence counts once, with code taking priority
+over data. `page.total` counts rows. While `page.next` is present, repeat
+the selection with `cursor` set to `_meta["topemu/cursor"]` from the last
+result. It carries the snapshot ID, schema, effective filter, next offset
+and graph revision when applicable. Pagination uses only frozen data.
+`limit` defaults to 256 rows and accepts 1 through 1024. Inline pages fit
+256 KiB. On either export, `path` writes all selected rows from offset zero
+(up to 64 MiB) independently of the inline page. The freeze accepts up to
+1024 pinned images totaling 64 MiB and 32,768 physical labels of at most
+256 UTF-8 bytes each, in addition to the ADR-0084 event bounds.
+
 These exports hold bytes and code from the game. Do not commit or publish them.
 
 ## Scripts

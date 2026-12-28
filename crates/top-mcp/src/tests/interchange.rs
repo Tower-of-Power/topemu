@@ -319,7 +319,7 @@ fn check_row(header: &Value, filter: &Value, row: &Value) -> Check {
     Ok(())
 }
 
-fn validate(pages: &[Value]) -> Check {
+pub(super) fn validate(pages: &[Value]) -> Check {
     let first = pages.first().ok_or("missing page")?;
     let cdl_schema: Value = serde_json::from_str(CDL).unwrap();
     let graph_schema: Value = serde_json::from_str(GRAPH).unwrap();
