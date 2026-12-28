@@ -337,6 +337,9 @@ impl Probe for Fake {
             .ok_or(DebugError::InvalidTarget)
     }
     fn cdl_summary(&self) -> std::result::Result<CdlSummary, DebugError> {
+        if let Some(adapter) = &self.physical {
+            adapter.check_summary()?;
+        }
         let count = |wanted: CdlFlags| {
             let bytes = self.cdl.iter().filter(|flags| flags.contains(wanted));
             bytes.count() as u64

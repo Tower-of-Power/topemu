@@ -483,7 +483,10 @@ options do not apply. The v1 configured range has no effect on v2.
 A first request while logging freezes a view without stopping capture.
 `cdl.stop` pins the final view before dropping the log. A failed freeze
 leaves logging on. A read at the same cut with unchanged inputs keeps its
-snapshot ID. Later RAM edits, remaps and label changes leave a stopped
+snapshot ID. A rejected request leaves the previous view and its cursors
+intact. On a physical-only probe, `cdl.status` and `cdl.stop` report counts
+per selected occurrence even without a v1 summary. V1 exports still require
+v1 support. Later RAM edits, remaps and label changes leave a stopped
 snapshot unchanged. Starting another capture, clearing, changing history,
 replacing the session or revoking debugger access invalidates the view.
 

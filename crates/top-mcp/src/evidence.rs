@@ -3,7 +3,7 @@
 //! filtering, pagination and file I/O work on the retained prefix and pins.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{OnceLock, Weak},
 };
 
@@ -49,17 +49,26 @@ impl Cache {
         Ok(())
     }
 
+    pub fn current(&self) -> Option<&Frozen> {
+        self.snapshot.as_ref()
+    }
+
+    fn unchanged(&self, new: &Frozen) -> bool {
+        self.current()
+            .is_some_and(|old| old.access.ptr_eq(&new.access) && old.data == new.data)
+    }
+
     pub fn publish(&mut self, snapshot: Option<Frozen>) {
-        if let Some(old) = &self.snapshot
-            && let Some(new) = &snapshot
-            && old.access.ptr_eq(&new.access)
-            && old.data == new.data
-        {
-            return;
+        match snapshot {
+            None => self.clear(),
+            Some(new) if self.unchanged(&new) => {}
+            Some(new) => self.replace(new),
         }
-        // Never allow an exhausted identifier to name a second snapshot.
+    }
+
+    fn replace(&mut self, new: Frozen) {
         self.serial = self.serial.checked_add(1).expect("reserved capture ID");
-        self.snapshot = snapshot;
+        self.snapshot = Some(new);
     }
 }
 
@@ -330,11 +339,9 @@ impl Prefix {
         if self.dropped != 0 {
             losses.insert(("overflow", "fragment"), self.dropped);
         }
-        for store in &self.stores {
-            if !self.images.iter().any(|i| i.store == store.id) {
-                *losses.entry(("unavailable", "image")).or_default() += 1;
-            }
-        }
+        // A declared but unused store requires no image. Count each
+        // missing referenced occurrence once, independently of lost rows.
+        let mut missing = BTreeSet::new();
         for (record, origin) in self.records.iter().zip(&self.origins) {
             let span = match record.backing {
                 EvidenceBacking::Physical(span) => span,
@@ -345,6 +352,11 @@ impl Prefix {
                 EvidenceBacking::IgnoredWrite | EvidenceBacking::Unbacked => continue,
             };
             let Some(image) = origin.generation.and_then(|g| self.image(span.store, g)) else {
+                if let Some(generation) = origin.generation
+                    && missing.insert((span.store, generation))
+                {
+                    *losses.entry(("unavailable", "image")).or_default() += 1;
+                }
                 *losses.entry(("unavailable", "fragment")).or_default() += 1;
                 continue;
             };
@@ -451,6 +463,39 @@ impl Prefix {
     }
 }
 
+impl Frozen {
+    pub fn status(&self, running: bool) -> Result<Output> {
+        check_access(&self.access)?;
+        let projection = self.projection.get_or_init(|| Projection::new(&self.data));
+        let (mut code, mut data) = (0u64, 0u64);
+        let mut memories = Vec::new();
+        for image in &self.data.images {
+            let store = self
+                .data
+                .stores
+                .iter()
+                .find(|s| s.id == image.store)
+                .expect("validated image");
+            let (executed, accessed) = projection
+                .counts
+                .get(&(image.store, image.generation))
+                .copied()
+                .unwrap_or_default();
+            code += executed;
+            data += accessed;
+            memories.push(json!({"name":store.name, "size":store.byte_len,
+                "generation":image.generation.to_string(), "code_bytes":executed, "data_bytes":accessed,
+                "complete":projection.losses.is_empty()}));
+        }
+        check_access(&self.access)?;
+        Ok(
+            json!({"running":running, "code_bytes":code, "data_bytes":data,
+            "recorded_items":code + data, "memories":memories})
+            .into(),
+        )
+    }
+}
+
 struct Row {
     location: Location,
     kind: &'static str,
@@ -498,6 +543,7 @@ struct Projection {
     losses: Losses,
     claims: Vec<(Location, CdlFlags, usize)>,
     physical_bytes: usize,
+    counts: BTreeMap<(StoreId, u64), (u64, u64)>,
 }
 
 impl Projection {
@@ -506,21 +552,31 @@ impl Projection {
         let pages = prefix.pages(&mut losses);
         let mut claims = Vec::new();
         let mut physical_bytes = 0;
-        for mut byte in pages.into_values().flat_map(BTreeMap::into_values) {
-            byte.owners.sort_unstable_by_key(|&(location, _)| location);
-            for group in byte.owners.chunk_by(|a, b| a.0 == b.0) {
-                let flags = group
-                    .iter()
-                    .fold(CdlFlags::NONE, |mask, item| mask | item.1);
-                claims.push((group[0].0, flags, physical_bytes));
+        let mut counts = BTreeMap::new();
+        for ((store, generation, _), page) in pages {
+            let (code, data) = counts.entry((store, generation)).or_insert((0u64, 0u64));
+            for mut byte in page.into_values() {
+                if byte.flags.intersects(EXECUTED) {
+                    *code += 1;
+                } else {
+                    *data += 1;
+                }
+                byte.owners.sort_unstable_by_key(|&(location, _)| location);
+                for group in byte.owners.chunk_by(|a, b| a.0 == b.0) {
+                    let flags = group
+                        .iter()
+                        .fold(CdlFlags::NONE, |mask, item| mask | item.1);
+                    claims.push((group[0].0, flags, physical_bytes));
+                }
+                physical_bytes += 1;
             }
-            physical_bytes += 1;
         }
         claims.sort_unstable_by_key(|item| item.0);
         Self {
             losses,
             claims,
             physical_bytes,
+            counts,
         }
     }
 }
@@ -662,16 +718,22 @@ pub(crate) fn export(
     let given = args.any("filter").unwrap_or(&empty);
     let mut filter = Filter::parse(given)?;
     let mut effective = given.clone();
-    if running && cursor.is_none() {
+    // Stage a different live cut until the entire request succeeds. Even a
+    // failed file write must leave previously issued continuations usable.
+    let unavailable = || ToolError::new("No frozen v2 evidence is available.");
+    let pending = if running && cursor.is_none() {
         session.evidence.reserve()?;
-        let frozen = session.probe(|probe| freeze(probe))?;
-        session.evidence.publish(frozen);
-    }
-    let frozen = session
-        .evidence
-        .snapshot
+        let fresh = session
+            .probe(|probe| freeze(probe))?
+            .ok_or_else(unavailable)?;
+        (!session.evidence.unchanged(&fresh)).then_some(fresh)
+    } else {
+        None
+    };
+    let frozen = pending
         .as_ref()
-        .ok_or_else(|| ToolError::new("No frozen v2 evidence is available."))?;
+        .or_else(|| session.evidence.current())
+        .ok_or_else(unavailable)?;
     check_access(&frozen.access)?;
     let prefix = &frozen.data;
     if let Some(name) = args.text("cpu") {
@@ -683,7 +745,8 @@ pub(crate) fn export(
         effective["producer"] = producer.0.into();
     }
     filter.validate(prefix)?;
-    let id = format!("{}-cdl-{}", session.handle, session.evidence.serial);
+    let serial = session.evidence.serial + u64::from(pending.is_some());
+    let id = format!("{}-cdl-{serial}", session.handle);
     let projection = frozen.projection.get_or_init(|| Projection::new(prefix));
     let selection = Selection::new(projection, &filter, graph);
     let schema = if graph {
@@ -710,5 +773,8 @@ pub(crate) fn export(
         write_file(path, &bytes)?;
     }
     check_access(&frozen.access)?;
+    if let Some(new) = pending {
+        session.evidence.replace(new);
+    }
     Ok(output)
 }

@@ -74,6 +74,7 @@ const ORIGIN: EvidenceOrigin = EvidenceOrigin {
 struct Controls {
     probes: AtomicUsize,
     fail: AtomicBool,
+    summary_error: Mutex<Option<DebugError>>,
     access: Mutex<Option<Arc<()>>>,
 }
 
@@ -134,8 +135,32 @@ impl Adapter {
             logical: 4,
             ..instruction
         };
-        self.records.extend([instruction, write]);
-        self.origins.extend([ORIGIN; 2]);
+        let missing = EvidenceRecord {
+            part: EvidencePart {
+                event: EvidenceKey {
+                    at: Time::md(22),
+                    ..write.part.event
+                },
+                byte: 0,
+            },
+            ..write
+        };
+        self.records.extend([instruction, write, missing]);
+        self.origins.extend([
+            ORIGIN,
+            ORIGIN,
+            EvidenceOrigin {
+                generation: Some(2),
+                ..ORIGIN
+            },
+        ]);
+    }
+
+    pub(super) fn check_summary(&self) -> std::result::Result<(), DebugError> {
+        match *self.controls.summary_error.lock().unwrap() {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 
     pub(super) fn note_probe(&self) {
@@ -204,6 +229,7 @@ fn capture() -> (Server, Arc<Controls>) {
     let controls = Arc::new(Controls {
         probes: AtomicUsize::new(0),
         fail: AtomicBool::new(false),
+        summary_error: Mutex::new(None),
         access: Mutex::new(Some(Arc::new(()))),
     });
     let mut server = Server::new(Box::new(Synthetic(controls.clone())));
@@ -284,6 +310,7 @@ fn v2_owner_membership_counts_shared_bytes_once_and_keeps_region_ids() {
         all["snapshot"]["losses"],
         json!([
         {"reason":"overflow","unit":"fragment"},
+        {"reason":"unavailable","unit":"fragment","count":"1"},
         {"reason":"unavailable","unit":"image","count":"1"}])
     );
     let (right, meta) = page(
@@ -432,4 +459,69 @@ fn v2_never_downgrades_and_legacy_probes_keep_v1() {
         assert!(call(&mut server, tool, json!({"version":2})).is_err());
         assert!(call(&mut server, tool, json!({"version":3})).is_err());
     }
+}
+
+#[test]
+fn v2_only_probes_stop_and_report_status_without_masking_real_errors() {
+    let (mut server, controls) = capture();
+    *controls.summary_error.lock().unwrap() = Some(DebugError::Refused);
+    assert!(
+        call(&mut server, "cdl.stop", json!({}))
+            .unwrap_err()
+            .contains("refused")
+    );
+    *controls.summary_error.lock().unwrap() = Some(DebugError::Unsupported);
+    let status = call(&mut server, "cdl.status", json!({})).unwrap();
+    assert_eq!(status["running"], true);
+    assert_eq!(status["code_bytes"], 2);
+    let live = call(&mut server, "cdl.get", json!({"version":2})).unwrap();
+    let before = controls.probes.load(Ordering::Relaxed);
+    let stopped = call(&mut server, "cdl.stop", json!({})).unwrap();
+    assert_eq!(stopped["running"], false);
+    assert_eq!(stopped["memories"], status["memories"]);
+    assert_eq!(
+        call(&mut server, "cdl.get", json!({"version":2})).unwrap(),
+        live
+    );
+    assert_eq!(call(&mut server, "cdl.stop", json!({})).unwrap(), stopped);
+    assert_eq!(controls.probes.load(Ordering::Relaxed), before + 1);
+    assert!(call(&mut server, "cdl.get", json!({})).is_err());
+    controls.access.lock().unwrap().take();
+    assert!(
+        call(&mut server, "cdl.status", json!({}))
+            .unwrap_err()
+            .contains("refused")
+    );
+}
+
+#[test]
+fn v2_rejected_live_request_preserves_the_previous_cut_and_cursor() {
+    let (mut server, _) = capture();
+    let (first, meta) = page(
+        &mut server,
+        "disasm.export",
+        &json!({"version":2,"limit":1}),
+    );
+    let resume = json!({"version":2,"cursor":meta["topemu/cursor"]});
+    call(
+        &mut server,
+        "memory.write",
+        json!({"address":4095,"bytes":"ff"}),
+    )
+    .unwrap();
+    for invalid in [
+        json!({"version":2,"cpu":"missing"}),
+        json!({"version":2,"filter":{"producer":999}}),
+        json!({"version":2,"filter":{"store":6,"generation":"2"}}),
+        json!({"version":2,"filter":{"store":6,"start":"0","end":"9999"}}),
+    ] {
+        assert!(call(&mut server, "cdl.get", invalid).is_err());
+        let next = call(&mut server, "disasm.export", resume.clone()).unwrap();
+        assert_eq!(next["snapshot"], first["snapshot"]);
+        assert_eq!(next["page"]["offset"], "1");
+    }
+    let fresh = call(&mut server, "disasm.export", json!({"version":2})).unwrap();
+    assert_ne!(fresh["snapshot"]["id"], first["snapshot"]["id"]);
+    assert_eq!(fresh["regions"][0]["text"], "ff");
+    assert!(call(&mut server, "disasm.export", resume).is_err());
 }
