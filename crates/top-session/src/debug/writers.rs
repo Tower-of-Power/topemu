@@ -14,15 +14,17 @@ use top_host_api::{AddressSpace, AppliedWrite, DebugError, LastWriter, SourceId,
 /// The evidence dictionary has checked status, span width and lane packing.
 /// Preserve accepted same-value stores here. Only the image collector can
 /// decide whether they change content, independently of writer provenance.
-pub(super) fn committed_bytes(
+pub(super) fn committed_write(
     row: &top_host_api::evidence::EvidenceRecord,
-) -> Option<(top_host_api::evidence::PhysicalSpan, [u8; 4])> {
-    use top_host_api::evidence::{EvidenceBacking, EvidenceKind};
+) -> Option<top_host_api::evidence::EvidenceBacking> {
+    use top_host_api::evidence::{CycleStatus, EvidenceKind};
 
-    match (row.kind, row.backing) {
-        (EvidenceKind::Cycle { kind, .. }, EvidenceBacking::Physical(span)) if kind.is_write() => {
-            Some((span, row.data.to_le_bytes()))
-        }
+    match row.kind {
+        EvidenceKind::Cycle {
+            kind,
+            status: CycleStatus::Ok,
+            ..
+        } if kind.is_write() => Some(row.backing),
         _ => None,
     }
 }

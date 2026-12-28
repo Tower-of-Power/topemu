@@ -5,7 +5,7 @@
 //! first later edit copies only that page, even for an overlapping load.
 //! No lookup has a path back to the machine.
 
-use super::{evidence::SparseCdl, writers::committed_bytes};
+use super::{evidence::SparseCdl, writers::committed_write};
 use alloc::{sync::Arc, vec::Vec};
 use sha2::{Digest, Sha256};
 use top_core::Rewind;
@@ -355,20 +355,24 @@ impl OverlayPass<'_, '_> {
             core::slice::from_ref(row),
             0,
         )?;
+        let write = committed_write(row);
+        if write == Some(EvidenceBacking::Unknown) {
+            self.gap();
+            return Err(DebugError::Unavailable);
+        }
         let EvidenceBacking::Physical(span) = row.backing else {
-            if row.backing == EvidenceBacking::Unknown
-                && matches!(row.kind, EvidenceKind::Cycle { kind, .. } if kind.is_write())
-            {
-                self.gap();
-                return Err(DebugError::Unavailable);
-            }
             return Ok(());
         };
         if h.writable.binary_search(&span.store).is_err() {
             return Ok(());
         }
-        let change = if let Some((target, bytes)) = committed_bytes(row) {
-            Change::Store(target, bytes)
+        let change = if write.is_some() {
+            // A RAM clear outside observed images must cost no journal rows.
+            // Earlier changes in this pass can still install a binding.
+            if !self.may_be_bound(span) {
+                return Ok(());
+            }
+            Change::Store(span, row.data.to_le_bytes())
         } else if matches!(row.kind, EvidenceKind::Instruction { .. }) {
             Change::Execute(span, row.data.to_le_bytes(), row.part.event)
         } else {
@@ -377,6 +381,21 @@ impl OverlayPass<'_, '_> {
         self.reserve(1, 0)?;
         self.changes.push(change);
         Ok(())
+    }
+
+    fn may_be_bound(&self, span: PhysicalSpan) -> bool {
+        let overlaps = |other: PhysicalSpan| {
+            other.store == span.store && other.start < span.end && span.start < other.end
+        };
+        self.history.ranges.iter().any(|r| overlaps(r.span))
+            || self
+                .extents
+                .iter()
+                .any(|p| p.source.is_some() && overlaps(p.span))
+            || self
+                .changes
+                .iter()
+                .any(|op| matches!(op, Change::Execute(target, ..) if overlaps(*target)))
     }
 
     /// One proven completed installation, including an identical reload.
@@ -392,7 +411,6 @@ impl OverlayPass<'_, '_> {
         extents: &[OverlayExtent<'_>],
     ) -> Result<(), DebugError> {
         let first = extents.first().ok_or(DebugError::InvalidTarget)?;
-        self.reserve(extents.len().saturating_add(1), 0)?;
         let store = first.span.store;
         if origin.is_some_and(|key| {
             self.history
@@ -421,7 +439,7 @@ impl OverlayPass<'_, '_> {
             }
             end = span.end;
         }
-        self.reserve(0, total)?;
+        self.reserve(extents.len().saturating_add(1), total)?;
         self.changes.push(Change::Load(origin, extents.len()));
         for piece in extents {
             let offset = piece.bytes.map(|bytes| {
@@ -508,13 +526,22 @@ impl OverlayHistory<'_> {
     }
 
     fn store(&mut self, span: PhysicalSpan, bytes: [u8; 4]) -> Option<()> {
+        // Only sealed lanes have a current binding to lose. The next load
+        // or proven execution supplies the new bytes even after reclamation.
         for (offset, value) in (span.start..span.end).zip(bytes) {
-            let page = self.page(span.store, offset)?;
+            let key = (span.store, offset / PAGE as u64);
+            let Ok(index) = self.live.binary_search_by_key(&key, |p| p.key) else {
+                continue;
+            };
+            let page = &mut self.live[index];
             let i = lane(offset);
-            if page.known(i) && page.bytes[i] == value {
+            if !page.known(i) || page.bytes[i] == value {
                 continue;
             }
-            page.put(i, value);
+            page.known[i / 64] &= !(1 << (i % 64));
+            if page.known.iter().all(|&bits| bits == 0) {
+                self.live.remove(index);
+            }
             self.unbind(PhysicalSpan {
                 start: offset,
                 end: offset + 1,
@@ -571,18 +598,11 @@ impl OverlayHistory<'_> {
         pieces: &[StagedExtent],
         bytes: &[u8],
     ) -> Option<()> {
+        // Reclaim holes first, including those above newly covered pages.
+        // Holes can span an arbitrarily large physical address space.
         for &StagedExtent { span, source } in pieces {
             self.unbind(span)?;
-            if let Some(mut pos) = source {
-                for part in pages(span) {
-                    let page = self.page(span.store, part.start)?;
-                    for i in lanes(part) {
-                        page.put(i, bytes[pos]);
-                        pos += 1;
-                    }
-                }
-            } else {
-                // A hole can span an arbitrarily large address space.
+            if source.is_none() {
                 for page in &mut self.live {
                     if page.key.0 == span.store {
                         let base = page.key.1 * PAGE as u64;
@@ -594,6 +614,17 @@ impl OverlayHistory<'_> {
                     }
                 }
                 self.live.retain(|p| p.known.iter().any(|&bits| bits != 0));
+            }
+        }
+        for piece in pieces {
+            if let Some(mut pos) = piece.source {
+                for part in pages(piece.span) {
+                    let page = self.page(part.store, part.start)?;
+                    for i in lanes(part) {
+                        page.put(i, bytes[pos]);
+                        pos += 1;
+                    }
+                }
             }
         }
         self.seal(
@@ -1095,12 +1126,82 @@ mod tests {
     }
 
     #[test]
+    fn unrelated_ram_clears_and_unbound_pages_do_not_consume_history() {
+        let mut h = history();
+        let initial = load(&mut h, 0, &[1]);
+        let mut pass = h.begin().unwrap();
+        for i in 1..=CHANGES * 2 {
+            pass.record_current(&store(i as u64, (i * PAGE) as u64, 0))
+                .unwrap();
+        }
+        assert!(pass.changes.is_empty());
+        pass.retain().unwrap();
+        assert_eq!(h.live.len(), 1);
+        assert_eq!(h.ranges()[0].occurrence, initial);
+        retain(&mut h, &[store(600, 0, 2)]);
+        assert!(h.live.is_empty());
+        assert_eq!(h.extents(initial).next(), Some(extent(0, &[1])));
+        retain(&mut h, &[execute(602, 0, 2)]);
+        assert_eq!(
+            h.extents(h.ranges()[0].occurrence).next(),
+            Some(extent(0, &[2]))
+        );
+    }
+
+    #[test]
+    fn invalid_load_at_journal_limit_preserves_the_accepted_prefix() {
+        let mut h = history();
+        let mut pass = h.begin().unwrap();
+        for i in 0..CHANGES as u64 {
+            pass.record_current(&execute(i + 1, 0, 1)).unwrap();
+        }
+        let full = pass.mark();
+        assert_eq!(
+            pass.complete_load(None, &[extent(1, b"a"), extent(1, b"b")]),
+            Err(DebugError::InvalidTarget)
+        );
+        assert_eq!(pass.mark(), full);
+        pass.retain().unwrap();
+        assert_eq!(h.images().len(), 1);
+        assert!(!h.lost_continuity());
+    }
+
+    #[test]
+    fn unknown_write_breaks_continuity_only_on_success() {
+        let mut h = history();
+        let first = load(&mut h, 0, &[1]);
+        let unknown = EvidenceRecord {
+            backing: EvidenceBacking::Unknown,
+            ..store(1, 0, 2)
+        };
+        let mut pass = h.begin().unwrap();
+        for status in [CycleStatus::BusError, CycleStatus::OpenBus] {
+            pass.record_current(&EvidenceRecord {
+                kind: EvidenceKind::Cycle {
+                    kind: CycleKind::Write,
+                    role: CycleRole::Data,
+                    status,
+                },
+                ..unknown
+            })
+            .unwrap();
+        }
+        pass.retain().unwrap();
+        assert_eq!(h.ranges()[0].occurrence, first);
+        let mut pass = h.begin().unwrap();
+        assert_eq!(pass.record_current(&unknown), Err(DebugError::Unavailable));
+        assert_eq!(pass.retain(), Err(DebugError::Unavailable));
+        assert!(h.lost_continuity());
+        assert!(h.ranges().is_empty());
+    }
+
+    #[test]
     fn bounded_page_and_journal_loss_never_leave_stale_bindings() {
         let mut h = history();
         let initial = load(&mut h, 0, &[1]);
         let mut pass = h.begin().unwrap();
         for i in 1..=LIVE {
-            pass.record_current(&store(i as u64, (i * PAGE) as u64, 2))
+            pass.record_current(&execute(i as u64, (i * PAGE) as u64, 2))
                 .unwrap();
         }
         assert_eq!(pass.retain(), Err(DebugError::Unavailable));
@@ -1109,15 +1210,15 @@ mod tests {
         h.reset(ContinuitySegment(8)).unwrap();
         let mut pass = h.begin().unwrap();
         for i in 0..CHANGES as u64 {
-            pass.record_current(&store(i, 0, 1)).unwrap();
+            pass.record_current(&execute(i + 1, 0, 1)).unwrap();
         }
         assert_eq!(
-            pass.record_current(&store(500, 1, 2)),
+            pass.record_current(&store(500, 0, 2)),
             Err(DebugError::QueueFull)
         );
         assert_eq!(pass.retain(), Err(DebugError::Unavailable));
         assert!(h.lost_continuity());
-        assert!(h.images().is_empty());
+        assert_eq!(h.images().len(), 1);
         let payload = OverlayHistory::MAX_PAYLOAD_BYTES;
         assert!(payload + SparseCdl::MAX_PAYLOAD_BYTES + MAX_VIEW_BYTES <= MAX_BYTES);
     }
