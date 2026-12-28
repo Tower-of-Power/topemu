@@ -277,7 +277,7 @@ impl Access {
     }
 }
 
-/// Both Mega CD compositions route completed CPU cycles through this matcher.
+/// Mega CD and both 32X boards share the MD and sub 68000 cycle matcher.
 pub(crate) fn watch_access(
     rules: &BTreeMap<RuleId, Rule>,
     master: u8,

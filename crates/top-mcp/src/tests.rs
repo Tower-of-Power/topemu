@@ -2210,8 +2210,10 @@ fn audio_analyze_and_compare_mcp_json_backward_compatibility() {
 
 mod controllers;
 mod interchange;
+mod machine;
 #[cfg(all(unix, target_endian = "little"))]
 mod mame;
+mod mars;
 pub(crate) mod native;
 mod neogeo;
 mod trace_diff;

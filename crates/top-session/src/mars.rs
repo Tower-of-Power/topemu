@@ -594,7 +594,9 @@ impl<const PEER: bool> CoreSession for NativeSession<top_core::S32xProfile<false
         if self.has_accelerator() && ctl.phase != top_host_api::ExecutionPhase::Retained {
             return RunOutcome::Stopped(stopped(self.cut(), self.cut()));
         }
-        self.apply_cheats_at_cut();
+        if self.staging.prefix.is_none() {
+            self.apply_cheats_at_cut();
+        }
         self.staging.native.info = None;
         self.capture.view = None;
         self.digests = None;
@@ -619,6 +621,7 @@ impl<const PEER: bool> CoreSession for NativeSession<top_core::S32xProfile<false
             self.staging.layers = None;
             None
         };
+        let mut field_stop = None;
         let complete = if self.integrity_gate.check().is_ok() && self.staging.debugger.active() {
             let (outcome, complete) = crate::x32_video::debug_field(
                 &mut self.system,
@@ -630,22 +633,33 @@ impl<const PEER: bool> CoreSession for NativeSession<top_core::S32xProfile<false
                 pcm,
                 layers,
             );
-            match outcome {
-                top_core::RunOutcome::Reached(at) if at == target => complete,
-                top_core::RunOutcome::Stopped { cut, stops } => {
+            let cut = self.system.cut();
+            let reason = match outcome {
+                top_core::RunOutcome::Reached(at) if at == target => None,
+                top_core::RunOutcome::Stopped { stops, .. } => {
+                    Some(self.staging.debugger.stop(stopped(cut, target), stops))
+                }
+                top_core::RunOutcome::DeviceStopped { errors, stops, .. } => {
+                    let reason = crate::md::device_stop(cut, target, errors);
+                    Some(self.staging.debugger.stop(reason, stops))
+                }
+                _ => Some(stopped(cut, target)),
+            };
+            if let Some(mut reason) = reason {
+                if cut != target {
                     self.staging.prefix = Some((
                         interval,
                         video.prefix(),
                         complete && prefix.is_none_or(|(_, _, c)| c),
                     ));
-                    let reason = self.staging.debugger.stop(cut, target, stops);
                     return RunOutcome::Stopped(reason);
                 }
-                top_core::RunOutcome::DeviceStopped { cut, errors, .. } => {
-                    return RunOutcome::Stopped(crate::md::device_stop(cut, target, errors));
-                }
-                _ => return RunOutcome::Stopped(stopped(self.system.cut(), target)),
+                // A stop tied with the field end publishes the retained field
+                // now. The next command must start a fresh field.
+                self.staging.debugger.finish_field(&mut reason);
+                field_stop = Some(reason);
             }
+            complete
         } else {
             macro_rules! field {
                 ($exec:expr) => {
@@ -758,7 +772,7 @@ impl<const PEER: bool> CoreSession for NativeSession<top_core::S32xProfile<false
             self.staging.saves.confirm(self.system.export_save());
         }
         self.capture.view = Some(view);
-        RunOutcome::FrameDone
+        field_stop.map_or(RunOutcome::FrameDone, RunOutcome::Stopped)
     }
 
     fn save_state(

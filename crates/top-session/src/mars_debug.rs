@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! CPU inspection and SH-2 debugging for 32X sessions.
+//! CPU inspection and debugging for 32X sessions.
 //!
 //! One observer carries the rules, the step and the instruction trace of both
 //! the cartridge 32X and the 32X CD. A field without any of them runs Play.
@@ -199,13 +199,10 @@ impl<const CD: bool> Breakpoints<CD> {
 
 impl<const CD: bool> Observer for Breakpoints<CD> {
     const ENABLED: bool = true;
-    // Keep the cartridge observer SH-only. The tower also needs the completed
-    // MD data cycles, including cycle status on the main 68000.
-    const BUS_PROBES: u8 = if CD {
-        top_core::bus_probes::READ | top_core::bus_probes::WRITE | top_core::bus_probes::RMW_WRITE
-    } else {
-        top_core::bus_probes::NONE
-    };
+    // Both boards expose completed MD data cycles. READ also requests the
+    // main 68000 cycle status. Play never installs this observer.
+    const BUS_PROBES: u8 =
+        top_core::bus_probes::READ | top_core::bus_probes::WRITE | top_core::bus_probes::RMW_WRITE;
     const SH2_DATA: bool = true;
     // No batched MD events or register samples are needed for these rules.
     const RULE_EVENTS: bool = false;
@@ -279,7 +276,7 @@ impl<const CD: bool> Observer for Breakpoints<CD> {
                 kind,
                 status,
                 ..
-            } if CD => cd::watch_access(&self.rules, master, addr, size, kind, data, Some(status)),
+            } => cd::watch_access(&self.rules, master, addr, size, kind, data, Some(status)),
             ProbeEvent::After {
                 master,
                 addr,
@@ -288,7 +285,7 @@ impl<const CD: bool> Observer for Breakpoints<CD> {
                 kind,
                 ..
             } if !self.rules.is_empty() => {
-                if CD && !matches!(master, 3 | 4) {
+                if !matches!(master, 3 | 4) {
                     cd::watch_access(&self.rules, master, addr, size, kind, data, None)
                 } else {
                     let Some(access) = Self::source(master)
@@ -510,7 +507,7 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
     }
 
     pub(crate) fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {
-        if CD && chip(rule.source).is_err() {
+        if chip(rule.source).is_err() {
             cd::validate(&rule)?;
         } else {
             validate(&rule)?;
@@ -553,12 +550,10 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
 
     pub(crate) fn stop(
         &mut self,
-        cut: Time,
-        target: Time,
+        mut reason: StopReason,
         hits: Vec<top_core::StopRequest<StopDetail>>,
     ) -> StopReason {
         self.exec.resume.replace(&hits);
-        let mut reason = crate::system::stopped(cut, target);
         self.project_stops(&mut reason, hits);
         reason
     }
@@ -599,7 +594,7 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
     }
 }
 
-/// The SH-2s have a 32-bit bus. The other tower CPUs use the Mega CD validator.
+/// The SH-2s have a 32-bit bus. The MD and CD CPUs use the Mega CD validator.
 fn validate(rule: &Rule) -> Result<(), DebugError> {
     match &rule.selector {
         RuleSelector::Instruction { .. } => Ok(()),
@@ -675,7 +670,8 @@ impl<const PEER: bool> Probe for NativeSession<top_core::S32xProfile<false, true
     }
     fn ram_write_watch(&self, source: SourceId) -> Option<(core::ops::RangeInclusive<u64>, u8)> {
         self.admit_s32x_debug().ok()?;
-        watch_range(source)
+        master(source).ok()?;
+        watch_range(source).or_else(|| cd::watch_range(source))
     }
     fn trace_cpus(&self) -> TraceCpuMask {
         if self.admit_s32x_debug().is_err() {
@@ -814,12 +810,12 @@ impl<const PEER: bool> Probe for NativeSession<top_core::S32xProfile<false, true
     }
     fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {
         self.admit_s32x_debug()?;
-        chip(rule.source)?;
+        master(rule.source)?;
         self.staging.debugger.set_rule(rule)
     }
     fn replace_rule(&mut self, id: RuleId, rule: Rule) -> Result<RuleId, DebugError> {
         self.admit_s32x_debug()?;
-        chip(rule.source)?;
+        master(rule.source)?;
         self.staging.debugger.replace_rule(id, rule)
     }
     fn clear_rule(&mut self, id: RuleId) -> Result<(), DebugError> {
@@ -828,10 +824,10 @@ impl<const PEER: bool> Probe for NativeSession<top_core::S32xProfile<false, true
     }
     fn step(&mut self, unit: StepUnit) -> Result<RuleId, DebugError> {
         self.admit_s32x_debug()?;
-        let StepUnit::Instruction { master } = unit else {
+        let StepUnit::Instruction { master: source } = unit else {
             return Err(DebugError::Unsupported);
         };
-        chip(master)?;
+        master(source)?;
         Ok(self.staging.debugger.step(unit))
     }
     fn pause(&mut self) -> Result<Time, DebugError> {
@@ -1152,4 +1148,95 @@ fn unarmed_sh2_debugger_leaves_play_unobserved() {
     assert!(debug.active());
     debug.set_trace_logging(None).unwrap();
     assert!(!debug.active());
+}
+
+#[test]
+fn cartridge_simultaneous_main_and_sh2_stops_keep_source_and_resume_identity() {
+    use top_core::{
+        Composition, Execution, S32x,
+        run::{Pass, Receipts, flatten, take_ties},
+    };
+
+    let mut debug = MarsDebugger::<top_core::S32xMachine>::default();
+    let ids = [M68K, SH_MASTER].map(|source| {
+        debug
+            .set_rule(Rule {
+                source,
+                selector: RuleSelector::Instruction { pc: 0x100 },
+            })
+            .unwrap()
+    });
+    let cut = Time::md(420);
+    let target = Time::md(840);
+    let scan = |exec: &mut Inspect<Breakpoints<false>>| {
+        let mut run = Execution::new_reference(exec, target, S32x::table(TableKind::Fast))
+            .with_observer_matches(0, Pass::Scan, &Receipts::new());
+        // Equal PCs and edges must still have distinct pending occurrences.
+        for master in [0, 3, 4] {
+            run.probe(&ProbeEvent::Insn {
+                master,
+                pc: 0x100,
+                at: cut.edge,
+            });
+        }
+        let mut ties = Vec::new();
+        take_ties(&mut run.finish().hits, cut.edge, &mut ties);
+        flatten(ties, |_| None)
+    };
+    let hits = scan(&mut debug.exec);
+    let reason = debug.stop(crate::system::stopped(cut, target), hits);
+    assert_eq!(reason.stops.len(), 2);
+    for (stop, (source, id)) in reason
+        .stops
+        .iter()
+        .zip([M68K, SH_MASTER].into_iter().zip(ids))
+    {
+        assert_eq!((stop.source, stop.rule_id), (source, id));
+        assert!(stop.pending);
+    }
+    assert!(scan(&mut debug.exec).is_empty());
+}
+
+#[test]
+fn cartridge_main_failed_transfer_is_distinct_from_a_successful_write() {
+    use top_core::CycleStatus;
+
+    let mut debug = MarsDebugger::<top_core::S32xMachine>::default();
+    let [ok, failed] = [CycleStatus::Ok, CycleStatus::BusError].map(|status| {
+        debug
+            .set_rule(Rule {
+                source: M68K,
+                selector: RuleSelector::Access {
+                    space: AccessSpace::Architectural(cd::CPUS[0].space),
+                    addresses: 0xff_0100..=0xff_0100,
+                    kind: AccessKind::Write,
+                    lanes: 2,
+                    phase: AccessPhase::Post,
+                    value: Some(0x5a),
+                    status: Some(u32::from(status as u8)),
+                    action: RuleAction::Stop,
+                },
+            })
+            .unwrap()
+    });
+    let event = |status| ProbeEvent::AfterWithStatus {
+        master: 0,
+        addr: 0xff_0100,
+        size: Size::Byte,
+        pc: None,
+        data: 0x5a,
+        status,
+        kind: CycleKind::RmwWrite,
+        at: 420,
+    };
+    for (status, id) in [(CycleStatus::BusError, failed), (CycleStatus::Ok, ok)] {
+        let Flow::Stop(hits) = debug.exec.obs.probe(&event(status), false) else {
+            panic!("missing completed cycle");
+        };
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].rule_id, id);
+        assert!(matches!(hits[0].reason, StopDetail::Access {
+            status: Some(code), lanes: 2, ..
+        } if code == u32::from(status as u8)));
+    }
 }
