@@ -4,8 +4,8 @@
 use crate::{
     Result, Server,
     args::{Args, Kind, Param},
-    audio, breakpoints, compare, coverage, input, inspect, io_tools, lspc, native, neogeo, run,
-    script,
+    audio, breakpoints, compare, coverage, input, inspect, io_tools, lspc, native, neogeo, ngcd,
+    run, script,
     server::Output,
     trace, ym2610,
 };
@@ -974,6 +974,15 @@ pub(crate) const TOOLS: &[Tool] = &[
         "The last completed frame as binary PPM (P6).",
         &[PATH],
         io_tools::export_frame,
+    ),
+    tool(
+        "ngcd.state",
+        "Inspect Neo Geo CD upload, drive, decoder and DMA latches and page recorded DMA starts without enabling capture.",
+        &[
+            Param::new("from", Kind::Integer, "Offset from the newest retained DMA start, default 0."),
+            Param::new("limit", Kind::Integer, "DMA starts per page, default 16, maximum 64."),
+        ],
+        ngcd::state,
     ),
     tool(
         "video.lspc",

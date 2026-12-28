@@ -664,6 +664,7 @@ impl NativeSession<Md> {
 
     fn loaded_inner(&mut self, check_prefix: bool, rewind: bool) {
         self.port_movie = None;
+        self.system.set_board_filter(self.settings.board_filter());
         // A converter's pad is state: its option names the pad just loaded.
         self.settings
             .show_converter_pad(self.system.accessory(top_core::PortId::One));
@@ -900,6 +901,7 @@ impl NativeSession<MdCd> {
 
     pub(crate) fn loaded(&mut self, check_prefix: bool) {
         self.port_movie = None;
+        self.system.set_board_filter(self.settings.board_filter());
         self.staging.missing_prefix = check_prefix
             && self.cut().edge != 0
             && self
@@ -1564,6 +1566,7 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
 
     pub(crate) fn restored_timeline(&mut self) {
         self.port_movie = None;
+        self.system.set_board_filter(self.settings.board_filter());
         self.staging.prefix = None;
         self.staging.debugger.reset_timeline();
         self.staging.saves.confirm(self.system.export_save());

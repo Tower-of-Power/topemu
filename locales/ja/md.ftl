@@ -117,3 +117,10 @@ md-cartfx-requires-play = CartFX-HUR には「最速」に対応したバージ�
 md-pro-requires-play = PRO グラフィックアクセラレーターには「最速」に対応したバージョンが必要です。対応版では「厳密な映像」をオフにしてください。
 # Context: Launch refusal for the live Irem M92 board on 32X.
 md-m92-requires-play = Irem M92 のリアルタイム実行には 32X の「最速」に対応したバージョンが必要です。対応版では「厳密な映像」をオフにしてください。
+
+# Context: Mega Drive Audio tab, the on/off switch for the console output filter. Room: ~24 characters.
+option-md-board-filter = 基板フィルター
+    .help = 選択した本体で実測したローパスフィルターを使います。オフにするとフィルターを通さずに再生します。
+# Context: Mega Drive Audio tab, console model used by the Custom mix. Room: ~24 characters.
+option-md-custom-board = フィルターの機種
+    .help = カスタムでは直前のミックスプロファイルのフィルターを引き継ぎます。機種を変更しても音量設定は変わりません。

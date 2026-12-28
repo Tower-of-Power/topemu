@@ -15,9 +15,19 @@
 //! Only the indices, ordinals and open starts need copying at S and T. Never
 //! update an earlier start in place when its completion arrives.
 //!
+//! For control flow, reserve [`Stage::MAX_ROWS_WITH_EDGES`] or fewer rows.
+//! Use [`Stage::edge_recorder`] and feed executed starts and completions in
+//! application order. Supply producer-local flow sequences before filtering.
+//! Signal any missing boundary with `Flow::Gap`. If loss could hide a mapping
+//! change, start a fresh continuity segment before recording again.
+//!
 //! Feed newly retained rows to [`SparseCdl::retain`] once. Only the
 //! producer plane owns flags. A store read unions its planes, so an alias
 //! needs neither a second table nor a mapping lookup at the debugger cut.
+
+#[path = "edges.rs"]
+mod edges;
+pub use edges::{EdgeMark, EdgePass, EdgeRecorder};
 
 use super::cdl::modified_code;
 use alloc::{boxed::Box, vec, vec::Vec};
@@ -170,6 +180,28 @@ impl<'a> Stage<'a> {
 
     /// Maximum combined row count with sparse coverage and both rollback marks.
     pub const MAX_ROWS: usize = CAPACITY;
+
+    /// Largest stage that leaves space for the optional recorder, its
+    /// in-flight joins and its replay journal. Unarmed stages keep `MAX_ROWS`.
+    pub const MAX_ROWS_WITH_EDGES: usize =
+        (MAX_BYTES - FIXED - EdgeRecorder::MAX_PAYLOAD_BYTES) / ROW_BYTES;
+
+    /// Arm control-flow recording alongside this physical evidence journal.
+    /// The recorder shares only the immutable composition dictionary.
+    ///
+    /// # Errors
+    /// Refuse a stage without enough headroom or an invalid edge capacity.
+    pub fn edge_recorder(
+        &self,
+        segment: top_host_api::evidence::ContinuitySegment,
+        cut: Time,
+        capacity: usize,
+    ) -> Result<EdgeRecorder<'a>, DebugError> {
+        if self.journal.capacity > Self::MAX_ROWS_WITH_EDGES {
+            return Err(DebugError::InvalidTarget);
+        }
+        EdgeRecorder::new(self.dictionary, segment, cut, capacity)
+    }
 
     /// Borrow the producer's state, independent of ISA or trace selection.
     pub fn source(&mut self, producer: ProducerId) -> Option<Source<'_>> {

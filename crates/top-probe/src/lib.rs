@@ -11,6 +11,7 @@ pub mod a8;
 pub use a2600::a7800;
 pub mod access;
 pub mod expression;
+pub mod flow;
 pub use expression::nes::{NesExpression, NesExpressionContext};
 pub mod gb;
 pub mod gb_export;

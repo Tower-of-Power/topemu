@@ -10,6 +10,22 @@
 //! See `top-opn2`, `top-psg` and ADR-0005 §4 for register, timing and
 //! projection details. The default profile uses the VA3 gains documented in
 //! [`MdAudioMix::VA3`].
+//!
+//! # Board output and compatibility
+//!
+//! Sessions select the matching [board low-pass](filter) by default
+//! (Model 1 VA3 at 3240 Hz). The board switch selects either the measured
+//! response and its compensated PSG gain or bypass and the original gain.
+//! Custom copies the selected board and current gains. Changing its filter
+//! leaves those gains alone. Expansion inputs join after this stage.
+//!
+//! The bare machine starts in bypass. Field 16 of the Mega Drive clock
+//! block (`MACH` 8, native 9) stores the board, seed flag and 13 history
+//! values. Versions 1–7 migrate to unseeded bypass with their original
+//! projection. A session reapplies its preference after restoring a cut.
+//! Selecting the same board preserves its history. Under ADR-0005 §4
+//! the board and history affect PCM and saved bytes only. State hashes,
+//! movie headers and netplay handshakes exclude them.
 
 pub mod filter;
 
@@ -70,6 +86,9 @@ pub struct MdAudioFrontEnd<'a> {
     /// host presentation: keep it outside the saved state and unseed it
     /// after a load.
     pub audible_filter: &'a mut MdOutputFilter,
+    /// The Power Base Converter disconnects FM. Its full PSG signal is
+    /// still a complete source for the saved filter history.
+    pub fm_connected: bool,
     pub mix: MdAudioMix,
     /// Cache of `mixer.next_tick(hz)`. Refresh it if the mixer is restored.
     pub next_tick: &'a mut u64,
@@ -114,8 +133,9 @@ impl MdAudioFrontEnd<'_> {
                 0
             };
             let (index, base) = if project_psg && self.board_filter.active() {
-                let complete = self.mix.fm_enabled & MdAudioMix::VA3.fm_enabled
-                    == MdAudioMix::VA3.fm_enabled
+                let complete = (!self.fm_connected
+                    || self.mix.fm_enabled & MdAudioMix::VA3.fm_enabled
+                        == MdAudioMix::VA3.fm_enabled)
                     && self.mix.psg_enabled & MdAudioMix::VA3.psg_enabled
                         == MdAudioMix::VA3.psg_enabled;
                 let history = if complete {
@@ -236,6 +256,7 @@ mod board_filter_tests {
                 projection: POWER_ON_PROJECTION,
                 board_filter: &mut self.board,
                 audible_filter: &mut self.audible,
+                fm_connected: true,
                 mix: self.mix,
                 next_tick: &mut self.next_tick,
                 hz: ticks_per_second(false),

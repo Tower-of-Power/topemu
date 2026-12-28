@@ -289,20 +289,20 @@ fn mvs_with_m1(m1: Vec<u8>) -> NeoGeoSession {
 }
 
 fn synthetic_ngcd_session() -> NgcdSession {
+    ngcd_with_program(&[
+        0x46fc, 0x2700, // MOVE #$2700,SR
+        0x33fc, 0x0300, 0x003c, 0x0006, // MOVE.W #$0300,$3C0006.l (animation_speed = 3)
+        0x7000, // MOVEQ #0,D0
+        0x5280, // loop ($c0010e): ADDQ.L #1,D0
+        0x33c0, 0x0010, 0x0000, // MOVE.W D0,$100000.l
+        0x60f6, // BRA.S $c0010e
+    ])
+}
+
+fn ngcd_with_program(code: &[u16]) -> NgcdSession {
     let mut system = vec![0; SYSTEM_ROM_LEN];
     system[..8].copy_from_slice(&[0x00, 0x10, 0xd0, 0x00, 0x00, 0xc0, 0x01, 0x00]);
-    words(
-        &mut system,
-        0x100,
-        &[
-            0x46fc, 0x2700, // MOVE #$2700,SR
-            0x33fc, 0x0300, 0x003c, 0x0006, // MOVE.W #$0300,$3C0006.l (animation_speed = 3)
-            0x7000, // MOVEQ #0,D0
-            0x5280, // loop ($c0010e): ADDQ.L #1,D0
-            0x33c0, 0x0010, 0x0000, // MOVE.W D0,$100000.l
-            0x60f6, // BRA.S $c0010e
-        ],
-    );
+    words(&mut system, 0x100, code);
     let firmware =
         NgcdFirmware::from_normalized(system.into(), vec![0; ZOOM_ROM_LEN].into()).unwrap();
     let profile = NgcdProfile {
@@ -310,6 +310,35 @@ fn synthetic_ngcd_session() -> NgcdSession {
         region: NgcdRegion::Japan,
     };
     NgcdSession::boot(profile, firmware, None, Box::default(), None).unwrap()
+}
+
+fn synthetic_ngcd_dma() -> NgcdSession {
+    let mut code = vec![
+        0x13fc, 0x0d, 0xff, 0x0105, // fix upload, low three bits
+        0x13fc, 0x06, 0xff, 0x01a1, // sprite bank 2
+        0x13fc, 0x03, 0xff, 0x01a3, // PCM bank 1
+        0x13fc, 0, 0x3a, 0x0013, // program RAM vectors
+    ];
+    // Request all buses, then release sprite (alternate strobe) and Z80.
+    for slot in [0x121, 0x123, 0x127, 0x129, 0x131, 0x147] {
+        code.extend([0x13fc, 0, 0xff, slot]);
+    }
+    code.extend([
+        0x33fc, 0x0800, 0xff, 0x0066, // destination in program RAM
+        0x33fc, 9, 0xff, 0x0072, // programmed iterations
+        0x33fc, 0xffc5, 0xff, 0x007e, // decoder copy
+    ]);
+    // Fill the ring with unarmed starts so paging can exercise real eviction.
+    for _ in 0..top_host_api::MAX_NEO_BUS_RECORDS {
+        code.extend([0x13fc, 0x40, 0xff, 0x0061]);
+    }
+    code.extend([0x13fc, 1, 0xff, 0x0101]); // select IFCTRL
+    for byte in [2, 5, 0, 0x34, 0x12, 0] {
+        // Enable output, set DBC=5 and DAC=$1234, then trigger.
+        code.extend([0x13fc, byte, 0xff, 0x0103]);
+    }
+    code.extend([0x13fc, 0x40, 0xff, 0x0061, 0x60fe]); // start and loop
+    ngcd_with_program(&code)
 }
 
 struct NeoOpener;
@@ -341,9 +370,13 @@ impl Opener for NeoOpener {
                     digests_of: NeoGeoSession::digests,
                 }))
             }
-            Some("ngcd") => Ok(Box::new(NeoMachine {
+            Some(system @ ("ngcd" | "ngcd-dma")) => Ok(Box::new(NeoMachine {
                 system: "Neo Geo CD",
-                core: RefCell::new(synthetic_ngcd_session()),
+                core: RefCell::new(if system == "ngcd-dma" {
+                    synthetic_ngcd_dma()
+                } else {
+                    synthetic_ngcd_session()
+                }),
                 cut_of: NgcdSession::cut,
                 digests_of: NgcdSession::digests,
             })),
@@ -359,6 +392,102 @@ fn open_neo_session(server: &mut Server, system: &str, name: &str) {
         json!({"path": name, "system": system, "name": name}),
     )
     .unwrap();
+}
+
+#[test]
+fn ngcd_state_refuses_cartridges_and_invalid_page_sizes() {
+    let mut server = Server::new(Box::new(NeoOpener));
+    for system in ["neogeo", "mvs"] {
+        open_neo_session(&mut server, system, system);
+        let error = call(&mut server, "ngcd.state", json!({"session": system})).unwrap_err();
+        assert!(error.contains("Neo Geo CD"));
+    }
+    open_neo_session(&mut server, "ngcd", "cd");
+    for limit in [0, 65] {
+        assert!(
+            call(
+                &mut server,
+                "ngcd.state",
+                json!({"session": "cd", "limit": limit})
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn ngcd_state_pages_decoder_dma_and_keeps_current_latches_without_history() {
+    let mut server = Server::new(Box::new(NeoOpener));
+    open_neo_session(&mut server, "ngcd-dma", "cd");
+    let initial = call(&mut server, "ngcd.state", json!({})).unwrap();
+    assert_eq!(initial["drive"]["status"], "no_disc");
+    assert_eq!(initial["drive"]["tray_open"], false);
+    assert!(initial["drive"]["inserted"].is_null());
+    assert_eq!(initial["history"]["available"], false);
+    assert_eq!(initial["vector_source"], "system_rom");
+    for key in ["upload_area", "sprite_bank", "pcm_bank"] {
+        assert_eq!(initial[key], 0);
+    }
+    server
+        .session()
+        .unwrap()
+        .probe(|probe| Ok(probe.set_neo_bus(true)?))
+        .unwrap();
+    let empty = call(&mut server, "ngcd.state", json!({})).unwrap();
+    assert_eq!(empty["history"]["available"], true);
+    assert_eq!(empty["history"]["retained"], 0);
+    call(&mut server, "run.step_frames", json!({"frames": 1})).unwrap();
+    let page = call(&mut server, "ngcd.state", json!({"limit": 1})).unwrap();
+    assert_eq!(
+        call(&mut server, "ngcd.state", json!({"limit": 1})).unwrap(),
+        page
+    );
+    assert_eq!(page["upload_area"], 5);
+    assert_eq!(page["sprite_bank"], 2);
+    assert_eq!(page["pcm_bank"], 1);
+    assert_eq!(page["vector_source"], "program_ram");
+    assert_eq!(
+        page["bus_requests"],
+        json!({"sprite":false,"pcm":true,"z80":false,"fix":true})
+    );
+    assert_eq!(page["decoder"]["ar"], 7);
+    assert_eq!(
+        page["decoder"]["transfer"],
+        json!({"dac":0x123a,"dbc":0,"armed":false,"end":true})
+    );
+    assert_eq!(page["dma"]["held"], false);
+    assert!(page["dma"]["release_edge"].is_null());
+    let history = &page["history"];
+    assert_eq!(history["dropped_dma"], 1);
+    assert_eq!(history["gaps"], 0);
+    assert_eq!(history["next"], 1);
+    assert_eq!(history["records"].as_array().unwrap().len(), 1);
+    let applied = &history["records"][0];
+    assert_eq!(applied["outcome"], "applied");
+    assert_eq!(
+        applied["source"],
+        json!({"kind":"decoder","dac":0x1234,"dbc":5})
+    );
+    assert_eq!(applied["target"], "program");
+    assert_eq!(applied["programmed"], 9);
+    assert_eq!(applied["words"], 3);
+    assert!(applied["hold_ticks"].as_u64().unwrap() > 0);
+    let older = call(&mut server, "ngcd.state", json!({"from": 1, "limit": 1})).unwrap();
+    let rejected = &older["history"]["records"][0];
+    assert_eq!(rejected["outcome"], "unarmed");
+    assert_eq!(rejected["words"], 0);
+    assert_eq!(rejected["hold_ticks"], 0);
+    assert_eq!(older["cut"], page["cut"]);
+    server
+        .session()
+        .unwrap()
+        .probe(|probe| Ok(probe.set_neo_bus(false)?))
+        .unwrap();
+    let off = call(&mut server, "ngcd.state", json!({})).unwrap();
+    assert_eq!(off["history"]["available"], false);
+    for key in ["cut", "decoder", "bus_requests", "dma", "irq"] {
+        assert_eq!(off[key], page[key]);
+    }
 }
 
 #[test]

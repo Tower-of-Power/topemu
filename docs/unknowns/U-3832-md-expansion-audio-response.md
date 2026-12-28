@@ -4,7 +4,7 @@ component: "Board output filter"
 question: "Which filter does each Mega Drive board apply to the Mega CD and 32X audio that it mixes?"
 impact: medium
 impact_note: "treble of CD audio, PCM and PWM heard through the console"
-filed_from: "[Output filter specification](../specs/md/output-filter.md) (issue #133)"
+filed_from: "[Output filter specification](../../crates/top-audio/src/md/filter.rs) (issue #133)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3832 — Expansion audio response through the console
