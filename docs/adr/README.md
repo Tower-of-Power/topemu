@@ -68,6 +68,10 @@ what the first milestone composes, and what is out of scope. Check open
 pull requests before choosing the next number (rule 1).
 
 The architecture guardian accepted
+[ADR-0092 — Controller ports form a tree of peripherals](0092-controller-port-peripheral-tree.md)
+on 2026-12-28 under the owner's delegation.
+
+The architecture guardian accepted
 [ADR-0089 — Machine status for the interface: screen orientation and panel icons](0089-machine-status-orientation-and-icons.md)
 on 2026-12-28 under the owner's delegation.
 
