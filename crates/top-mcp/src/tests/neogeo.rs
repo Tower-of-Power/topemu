@@ -20,6 +20,7 @@ use top_core::{
         SYSTEM_ROM_LEN, ZOOM_ROM_LEN,
     },
 };
+use top_host_api::CoreSession;
 use top_session::{NeoGeoSession, NgcdSession};
 
 use super::{call, machine::TestMachine as NeoMachine};
@@ -1329,6 +1330,16 @@ fn mcp_driver_rejects_bad_manifests_and_inaccessible_references() {
             "{key}"
         );
     }
+}
+
+#[test]
+fn neo_geo_z80_does_not_expose_mega_drive_sound_ram() {
+    let mut server = Server::new(Box::new(NeoOpener));
+    open_neo_session(&mut server, "neogeo", "aes");
+    let cut = server.session().unwrap().machine.cut();
+    let error = call(&mut server, "md.dump_z80_driver", json!({})).unwrap_err();
+    assert!(error.contains("does not support"), "{error}");
+    assert_eq!(server.session().unwrap().machine.cut(), cut);
 }
 
 #[test]

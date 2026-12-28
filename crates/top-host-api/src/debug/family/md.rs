@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Debugger extension of the Mega Drive, Mega-CD and 32X.
 
-use crate::{DebugError, Probe, SourceId, observe::Sh2TraceEvent};
+use crate::{DebugError, Probe, SourceId, Time, observe::Sh2TraceEvent};
 use alloc::collections::VecDeque;
 
 /// Execution and logical operands in MD ticks, oldest first. Master IDs 3
@@ -23,6 +23,14 @@ pub trait MdProbeExt: Probe {
     fn md_sh2_trace(&self) -> Result<MdSh2Trace<'_>, DebugError> {
         Err(DebugError::Unavailable)
     }
+
+    /// Accepted cut and the single physical 8 KiB Sound RAM image. The
+    /// Z80's mirrored window, bus grant and reset state do not affect it.
+    ///
+    /// # Errors
+    /// Refused under integrity restrictions. Unsupported on probes without
+    /// live MD storage, including the Power Base Converter.
+    fn md_sound_ram(&self) -> Result<(Time, &[u8]), DebugError>;
 
     /// The VDP's internal line counter at the current cut. `None` where the
     /// session cannot answer, as in integrity mode.

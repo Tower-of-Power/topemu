@@ -1527,6 +1527,25 @@ mod tests {
     }
 
     #[test]
+    fn x32cd_sound_ram_uses_inspection_on_both_profiles() {
+        use top_host_api::{DebugError, MdProbeExt};
+
+        let mut serial = exact(&debugger_program());
+        for live in [&mut session(), &mut serial] {
+            let cut = live.cut();
+            let probe = live.probe().unwrap();
+            let (at, ram) = probe.md_ext().unwrap().md_sound_ram().unwrap();
+            assert_eq!((at, ram.len()), (cut, 8192));
+            assert!(probe.md_ext_mut().is_some());
+            assert_eq!(live.cut(), cut);
+        }
+        serial.set_integrity_mode(true).unwrap();
+        assert!(serial.md_ext().is_none());
+        assert!(serial.md_ext_mut().is_none());
+        assert_eq!(serial.md_sound_ram(), Err(DebugError::Refused));
+    }
+
+    #[test]
     fn x32cd_debugger_steps_five_sources_and_preserves_a_split_field() {
         use top_host_api::{StepUnit, StopDetail};
         let program = debugger_program();

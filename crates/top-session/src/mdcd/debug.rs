@@ -17,10 +17,10 @@ use top_core::{
 };
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, DebugCpu, DebugError, DebugStop,
-    LastWriter, ListingLine, Location, MAX_TRACE_BYTES, MemorySearchPage, MemorySearchRefinement,
-    MemorySearchRequest, MemorySearchRevision, MemorySearchSummary, Probe, Register, Rule,
-    RuleAction, RuleId, RuleSelector, SourceId, StepUnit, StopDetail, StopReason, TraceConfig,
-    TraceCpuMask, TraceEntry, TraceLogView, TraceRegisters,
+    LastWriter, ListingLine, Location, MAX_TRACE_BYTES, MdProbeExt, MemorySearchPage,
+    MemorySearchRefinement, MemorySearchRequest, MemorySearchRevision, MemorySearchSummary, Probe,
+    Register, Rule, RuleAction, RuleId, RuleSelector, SourceId, StepUnit, StopDetail, StopReason,
+    TraceConfig, TraceCpuMask, TraceEntry, TraceLogView, TraceRegisters,
 };
 use top_probe::listing::{self, Cpu};
 
@@ -968,7 +968,32 @@ pub(crate) fn cpu_listing(
     lines
 }
 
+impl MdProbeExt for NativeSession<MdCd> {
+    fn md_sound_ram(&self) -> Result<(Time, &[u8]), DebugError> {
+        self.admit_debugger()?;
+        Ok((self.cut(), self.system.sound_ram()))
+    }
+
+    fn md_raster_line(&self) -> Option<u16> {
+        None
+    }
+
+    fn md_read_watch_note(&self, _: SourceId) -> Option<&'static str> {
+        None
+    }
+}
+
 impl Probe for NativeSession<MdCd> {
+    fn md_ext(&self) -> Option<&dyn MdProbeExt> {
+        self.admit_debugger().ok()?;
+        Some(self)
+    }
+
+    fn md_ext_mut(&mut self) -> Option<&mut dyn MdProbeExt> {
+        self.admit_debugger().ok()?;
+        Some(self)
+    }
+
     fn cpus(&self) -> &[DebugCpu] {
         &CPUS
     }

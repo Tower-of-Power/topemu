@@ -546,6 +546,21 @@ pub(crate) const TOOLS: &[Tool] = &[
         inspect::disassemble,
     ),
     tool(
+        "md.dump_z80_driver",
+        "List Z80 code from physical Mega Drive Sound RAM at the stopped cut.",
+        &[
+            Param::new("offset", Kind::Integer, "Physical byte offset, default 0."),
+            Param::new("length", Kind::Integer, "Bytes, default through the end of 8 KiB."),
+            Param::new(
+                "entry_points",
+                Kind::Any,
+                "Array of physical offsets to start linear listings. Defaults to [offset].",
+            ),
+            Param::new("path", Kind::Text, "Local file for the selected raw bytes."),
+        ],
+        crate::md::dump_z80_driver,
+    ),
+    tool(
         "mem.spaces",
         "List memory spaces, including native and libretro regions.",
         &[],
