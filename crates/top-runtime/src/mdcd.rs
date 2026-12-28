@@ -325,6 +325,35 @@ impl NoDiscMedia {
     }
 }
 
+// On first launch the save directory may not exist yet. Resolve aliases
+// in the existing prefix and keep the missing components for comparison.
+fn save_directory(dir: &Path) -> io::Result<PathBuf> {
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    let absolute = std::path::absolute(dir)?;
+    let mut prefix = absolute.as_path();
+    let mut missing = Vec::new();
+    loop {
+        match prefix.canonicalize() {
+            Ok(mut resolved) => {
+                resolved.extend(missing.into_iter().rev());
+                return Ok(resolved);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let (Some(parent), Some(name)) = (prefix.parent(), prefix.file_name()) else {
+                    return Err(error);
+                };
+                missing.push(name);
+                prefix = parent;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 /// One removable Mega CD battery per capacity, shared across BIOS regions.
 ///
 /// # Errors
@@ -346,8 +375,8 @@ pub fn backup_cart(
         .file_name()
         .and_then(|file| file.to_str())
         .is_some_and(|file| file.eq_ignore_ascii_case(&name))
-        && (bram.parent() == Some(saves)
-            || bram.parent().and_then(|dir| dir.canonicalize().ok()) == saves.canonicalize().ok())
+        && let Some(parent) = bram.parent()
+        && (parent == saves || save_directory(parent)? == save_directory(saves)?)
     {
         return Err(io::Error::other(
             "The backup cartridge and internal RAM need separate files.",
@@ -901,6 +930,23 @@ pub(crate) fn bram_image(write: &top_session::SaveWrite, persisted: &[u8]) -> (u
 #[cfg(test)]
 mod no_disc_status_tests {
     use super::*;
+
+    #[test]
+    fn backup_cart_compares_missing_save_directories_without_creating_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let saves = dir.path().join("Saves");
+        let other = dir.path().join("Other");
+        let name = "mega-cd-cart-8k.ram";
+        let (_, selected) = backup_cart(&saves, &other.join(name), 8).unwrap();
+        assert_eq!(selected, saves.join(name));
+        assert!(backup_cart(&saves, &selected, 8).is_err());
+        let existing = dir.path().join("existing");
+        fs::create_dir(&existing).unwrap();
+        let alias = existing.join("..").join("Saves").join(name);
+        assert!(backup_cart(&saves, &alias, 8).is_err());
+        assert!(!saves.exists());
+        assert!(!other.exists());
+    }
 
     #[test]
     fn backup_cart_preflight_and_regional_sessions_keep_raw_images_separate() {
