@@ -2016,7 +2016,7 @@ mod tests {
             },
         ];
         for mutate in cases {
-            let mut bad = base.clone();
+            let mut bad = base;
             mutate(&mut bad);
             assert_eq!(
                 Spg290::validate_snapshot(&bad),
