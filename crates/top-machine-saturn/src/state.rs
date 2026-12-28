@@ -652,6 +652,9 @@ impl FileMachine for Machine {
                     &mut s.board,
                 )?;
             };
+            (cd, $ty:ty, $path:expr, $chip:ty) => {
+                visitor.instance($path, &CdBlock::SCHEMA, &mut s.cd)?;
+            };
             (scsp, $ty:ty, $path:expr, $chip:ty) => {
                 visitor.instance($path, &Scsp::SCHEMA, &mut s.scsp)?;
             };

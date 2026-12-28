@@ -278,7 +278,6 @@ impl Hardware {
             }
             Region::CdBlock(at) => {
                 if let Some(register) = cd_register(at) {
-                    // The commands have no answer yet.
                     let _ = self.cd.write_lanes(register, value, lanes);
                 }
             }
@@ -433,7 +432,7 @@ impl Devices {
             Some(periods(self.time.sound_sample(), 1)),
             hw.board
                 .cd_on
-                .then(|| periods(self.time.sound_cpu_clock(), hw.cd.next_report())),
+                .then(|| periods(self.time.sound_cpu_clock(), hw.cd.next_event())),
             hw.smpc
                 .next_event()
                 .map(|count| periods(self.time.smpc_clock(), count)),
@@ -486,7 +485,7 @@ impl Devices {
         }
         if self.hw.board.cd_on {
             let clocks = periods(self.time.sound_cpu_clock());
-            self.hw.cd.advance_report(clocks);
+            self.hw.cd.advance(clocks);
         }
         // The calendar goes first: a report that ends now has the new second.
         let ticks = periods(self.time.smpc_rtc_clock());

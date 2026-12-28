@@ -1029,3 +1029,38 @@ fn the_clock_counts_the_seconds_of_the_machine() {
     }
     same(&later, &other);
 }
+
+#[test]
+fn the_master_can_poll_cmok_and_read_hardware_information_across_a_save() {
+    const CD: u32 = 0x2589_0000;
+    let image = rom(false, |code| {
+        use top_cdblock::reg;
+        code.load(1, CD + reg::HIRQ)
+            .op(0xE5FE) // mov #-2, r5
+            .op(0x2151) // mov.w r5, @r1 (clear CMOK)
+            .load(4, CD + reg::CR1)
+            .load(5, 0x0100)
+            .op(0x2451) // mov.w r5, @r4
+            .load(4, CD + reg::CR4)
+            .op(0xE500)
+            .op(0x2451)
+            .op(0x6011) // mov.w @r1, r0
+            .op(0xC801) // tst #1, r0
+            .op(0x89FC) // bt back to the read
+            .op(0x6041) // mov.w @r4, r0
+            .load(1, UNCACHED_RAM + 0x30)
+            .store(0, 1);
+    });
+    let mut live = machine(&image);
+    until(&mut live, |m| m.cd().state().command_waits);
+    assert_eq!(live.cd().state().hirq, 0);
+    let mut restored = machine(&image);
+    restored.load(&live.save()).unwrap();
+    for m in [&mut live, &mut restored] {
+        steps(m, 1_000);
+        assert_eq!(word(m, 0x30), 0x0600);
+        assert!(m.cd().state().response_read);
+        assert!(word(m, MASTER_LOOPS) > 0);
+    }
+    assert_eq!(restored.save(), live.save());
+}

@@ -26,7 +26,7 @@
 //!
 //! # Not here yet
 //!
-//! - Answers to CD block commands, discs and cartridges.
+//! - CD commands beyond status and hardware info, discs and cartridges.
 //! - The drawing time of a VDP1 command. A table takes the time to read it.
 //! - The board level that tells the master from the slave in a bus register of
 //!   the SH7604, which that crate does not take as an input.
@@ -61,8 +61,8 @@ pub use top_saturn::profile::{BOOT_ROMS, BootRom, FirmwareError, FirmwareGroup, 
 pub use top_smpc::Area;
 pub use top_smpc::rtc::{Battery, Start};
 
-/// Epoch 11 keeps SCSP output history for deterministic 48 kHz stereo.
-pub const BEHAVIOUR_EPOCH: u16 = 11;
+/// Epoch 12 clocks the CD block status and hardware information replies.
+pub const BEHAVIOUR_EPOCH: u16 = 12;
 
 mod audio;
 

@@ -35,3 +35,5 @@
 53415350 8 63d4c9bcd426d3f4
 # SABD keeps the last eight stereo DAC words across arbitrary kernel cuts.
 53414244 8 59d81da79aa0aeef
+# SACD saves the sampled command and the clocks until its answer.
+53414344 3 02859c1989915e5a

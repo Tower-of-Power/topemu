@@ -76,8 +76,12 @@
 //! 5. **Reset contents.** After reset CR1 to CR4 hold the characters of
 //!    "CDBLOCK", one zero byte first. Community level \[3].
 //! 6. **Timing.** Seek time, the delay before the first sector and the
-//!    command durations are not in \[1]: U-4860. The crate takes them from
-//!    a board-supplied table when the drive model exists (ticket CDB-02).
+//!    command durations are not in \[1]. For queries 00h and 01h we use
+//!    84 ticks of an 11,289,600 Hz model clock from dispatch to answer
+//!    (single source, \[6]). This is not the SH-1 clock. We dispatch on the
+//!    CR4 word write and sample all four words together. Further writes
+//!    update the host registers but cannot replace the dispatched command
+//!    or queue a second one. The dispatch point is a choice under U-4860.
 //! 7. **Authentication.** A disc is accepted as a Saturn disc after the
 //!    authentication command has verified a physical feature of the disc
 //!    that an image does not carry; the command model answers from the
@@ -88,11 +92,19 @@
 //!    changes the line to the SCU and not the factors. Official \[1] p. 28
 //!    for the registers; the rest is a reading of \[6].
 //!
+//! 9. **Read-only queries.** Get Status (00h) gives the standard response
+//!    without the periodic flag. Get Hardware Info (01h) gives the drive
+//!    status in CR1 high, zero in CR1 low, then 0002h, 0000h and 0600h.
+//!    Both raise only CMOK. Official \[1] pp. 28–32, 59–60 and 73–76 for
+//!    the handshake and status format. Codes and hardware words are
+//!    single-source \[6], including the choice before initialization (U-4864).
+//!
 //! ## Known unknowns
 //!
 //! - U-4860: seek and command timing.
 //! - U-4861: the exact period of the report outside play, and at which point
 //!   of a sector it comes during play.
+//! - U-4864: hardware information before initialization.
 //!
 //! ## References
 //!
@@ -106,15 +118,18 @@
 //! 4. Tower of Power, `docs/research/saturn/README.md` §8.
 //! 5. Sega, *Saturn Technical Bulletins*, CD Communication Interface Update of
 //!    June 2, 1995, correction to page 31, "Periodic response".
-//! 6. Mednafen, Saturn module, `src/ss/cdb.cpp`: read for behaviour that the
-//!    documents leave open.
+//! 6. Mednafen 1.32.1, libretro-mirrors/mednafen-git at
+//!    `f0ee9d595db68ad5247ba5ac6a8367fdced9c3fc`, `src/ss/cdb.cpp:1680–1695`
+//!    (status), `src/ss/cdb.cpp:1861–1885` (answer), `src/ss/cdb.cpp:2584–2619`
+//!    (dispatch and queries), `src/ss/cdb.cpp:4149–4158,4213–4223` (register
+//!    access), `src/ss/smpc.cpp:700–702` (time unit).
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
 pub mod report;
 
-use top_state::{MemBlock, StateError, Stateful, pod_struct};
+use top_state::{MemBlock, StateError, Stateful, file, pod_struct};
 
 /// Number of filters.
 pub const FILTERS: usize = 24;
@@ -292,7 +307,7 @@ impl Command {
     ];
 
     /// The command with this code, or `None` for a code this model does not
-    /// know; the block then answers with the reject status.
+    /// know.
     #[must_use]
     pub fn from_code(code: u8) -> Option<Self> {
         Self::ALL.into_iter().find(|command| *command as u8 == code)
@@ -393,9 +408,45 @@ pub struct CdBlockState {
     pub double_speed: bool,
     /// Clocks to the next periodic report, see [`report`].
     pub report_clock: u32,
+    /// Snapshot at dispatch, independent of subsequent host writes.
+    pub dispatch: report::Dispatch,
 }
 
-pod_struct!(CdBlockState {
+macro_rules! cd_versions {
+    ($($id:literal => $name:ident: $ty:ty,)+) => {
+        #[allow(clippy::struct_excessive_bools, reason = "independent flags")]
+        #[derive(Clone, Copy)]
+        struct CdBlockV2 {
+            $($name: $ty,)+
+        }
+        pod_struct!(CdBlockV2 {
+            $($id => $name: $ty,)+
+        });
+        pod_struct!(CdBlockState {
+            $($id => $name: $ty,)+
+            20 => dispatch: report::Dispatch; since(3),
+        });
+
+        fn migrate_v2(prior: file::Prior<'_>, out: &mut CdBlockState) -> Result<(), file::Error> {
+            let mut old = CdBlockV2 { $($name: out.$name,)+ };
+            prior.decode(&file::Schema {
+                tag: CdBlock::CHUNK, version: 2, previous: None,
+            }, &mut old)?;
+            // v2 saved the host words but had no clock for pending commands.
+            *out = CdBlockState {
+                $($name: old.$name,)+
+                dispatch: if old.command_waits {
+                    report::Dispatch::start(old.command)
+                } else {
+                    report::Dispatch::IDLE
+                },
+            };
+            Ok(())
+        }
+    };
+}
+
+cd_versions! {
     1 => hirq: u16,
     2 => hirq_mask: u16,
     3 => response: [u16; 4],
@@ -415,7 +466,7 @@ pod_struct!(CdBlockState {
     17 => response_read: bool,
     18 => double_speed: bool,
     19 => report_clock: u32,
-});
+}
 
 /// CR1 to CR4 after reset: a zero byte, then "CDBLOCK" (quirk 5).
 pub const RESET_RESPONSE: [u16; 4] = [0x0043, 0x4442, 0x4C4F, 0x434B];
@@ -450,6 +501,7 @@ impl CdBlockState {
             response_read: false,
             double_speed: true,
             report_clock: report::PERIOD_IDLE,
+            dispatch: report::Dispatch::IDLE,
         }
     }
 
@@ -481,8 +533,8 @@ impl CdBlockState {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Effect {
     None,
-    /// The fourth command word was written: run the command in
-    /// [`CdBlockState::command`]. `None` is a code this model does not know.
+    /// The fourth command word was written. Reports the host code even
+    /// if a previous command is still in flight.
     Command(Option<Command>),
     /// The interrupt line towards the SCU may have changed.
     Interrupt,
@@ -501,6 +553,13 @@ pub struct CdBlock {
 }
 
 impl CdBlock {
+    /// File layout and migration for the host interface.
+    pub const SCHEMA: file::Schema<CdBlockState> = file::Schema {
+        tag: Self::CHUNK,
+        version: Self::VERSION,
+        previous: Some(migrate_v2),
+    };
+
     #[must_use]
     pub const fn new(config: Config) -> Self {
         Self {
@@ -575,7 +634,10 @@ impl CdBlock {
         if word != 3 || lanes != 0xFFFF {
             return Effect::None;
         }
-        s.command_waits = true;
+        if !s.command_waits {
+            s.command_waits = true;
+            s.dispatch = report::Dispatch::start(s.command);
+        }
         Effect::Command(Command::from_code(s.command[0].to_be_bytes()[0]))
     }
 }
@@ -584,7 +646,7 @@ impl Stateful for CdBlock {
     type Scalars = CdBlockState;
     type Config = Config;
     const CHUNK: [u8; 4] = *b"SACD";
-    const VERSION: u16 = 2;
+    const VERSION: u16 = 3;
 
     fn config(&self) -> &Self::Config {
         &self.config
@@ -615,6 +677,7 @@ impl Stateful for CdBlock {
             && connection_fits(st.device_connection, FILTERS)
             && st.hirq & !hirq::ALL == 0
             && st.hirq_mask & !hirq::ALL == 0
+            && st.dispatch.valid(st.command_waits)
             && st.fad <= 0x00FF_FFFF
             && (1..=report::PERIOD_IDLE).contains(&st.report_clock)
         {
