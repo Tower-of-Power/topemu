@@ -20,6 +20,8 @@
 //! identity bump (new chunk version, schema or behaviour epoch) moves `file`
 //! on its own. Check that `trace`, `video`, `pcm` and `ram` stayed put before
 //! re-pinning it.
+extern crate std;
+
 use super::{
     audio_tests::{Samples, batch_fixture, capture, sound_program, sound_rig_parity_program},
     boot_tests::volume_system,
