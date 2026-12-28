@@ -120,6 +120,7 @@ impl Selection {
             {
                 Some(EvidenceBacking::Physical(PhysicalSpan { end: b.end, ..a }))
             }
+            (EvidenceBacking::Physical(_), EvidenceBacking::Physical(_)) => None,
             _ if first == second => Some(first),
             _ => None,
         };

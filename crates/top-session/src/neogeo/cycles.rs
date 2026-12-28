@@ -110,13 +110,15 @@ impl Cycles {
     }
 
     pub(crate) fn append(&mut self, row: &EvidenceRecord) {
-        if self.records.len() < MAX_RECORDS {
+        // Keep a contiguous prefix even when withdrawing a split frees a slot.
+        if self.dropped == 0 && self.records.len() < MAX_RECORDS {
             self.records.push(*row);
             return;
         }
         // A split word arrives as two adjacent callbacks in one effect.
         // If only the high byte fit, withdraw it too before publishing.
-        if row.part.byte != 0
+        if self.dropped == 0
+            && row.part.byte != 0
             && self
                 .records
                 .last()
@@ -212,6 +214,9 @@ mod tests {
         cycles.append(&lane(MAX_RECORDS as u64, 1));
         assert_eq!(cycles.records.len(), MAX_RECORDS - 1);
         assert_eq!(cycles.dropped, 2);
+        cycles.append(&lane(MAX_RECORDS as u64 + 1, 0));
+        assert_eq!(cycles.records.len(), MAX_RECORDS - 1);
+        assert_eq!(cycles.dropped, 3);
         cycles.rewind(&mark);
         assert_eq!(cycles.dropped, 0);
         cycles.append(&lane(MAX_RECORDS as u64 + 1, 0));

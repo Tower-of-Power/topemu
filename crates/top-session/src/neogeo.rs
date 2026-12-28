@@ -1080,14 +1080,19 @@ impl NeoGeoSession {
         default_write_protected: bool,
     ) -> Result<Result<(), crate::NeoGeoOpenError>, SubmitError> {
         let saves = self.saves.as_mut().ok_or(SubmitError::Invalid)?;
-        saves.insert_card_at(
+        let result = saves.insert_card_at(
             &mut self.system,
             at,
             card_id,
             loaded_sealed,
             expected_head,
             default_write_protected,
-        )
+        )?;
+        // The card image changes immediately, even for a future input edge.
+        if result.is_ok() {
+            self.debug.reset_cycles();
+        }
+        Ok(result)
     }
 
     /// Eject the currently active card via [`NeoGeoSaves`] at `at`.

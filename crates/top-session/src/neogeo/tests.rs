@@ -2395,6 +2395,34 @@ fn cycle_capture_seeds_mid_run_restarts_on_load_and_respects_the_gate() {
 }
 
 #[test]
+fn only_a_successful_card_replacement_restarts_cycle_history() {
+    use top_host_api::NeoGeoProbeExt;
+    let mut session = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
+    session.set_neogeo_cycle_capture(true).unwrap();
+    let initial = session.neogeo_cycle_seed().unwrap();
+    assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
+    let cut = session.cut();
+    let replacement = CardId([0xbb; 16]);
+    assert!(
+        session
+            .insert_card_at(cut, replacement, Some(&[]), 0, false)
+            .unwrap()
+            .is_err()
+    );
+    assert_eq!(session.neogeo_cycle_seed().unwrap(), initial);
+    let view = session.physical_evidence().unwrap().read().unwrap();
+    assert!(!view.records().is_empty());
+    session
+        .insert_card_at(cut, replacement, None, 0, false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(session.neogeo_cycle_seed().unwrap().cut, cut);
+    let view = session.physical_evidence().unwrap().read().unwrap();
+    assert!(view.records().is_empty());
+    assert_eq!(view.dropped, 0);
+}
+
+#[test]
 fn out_of_band_edits_restart_cycle_history_at_the_current_cut() {
     use top_host_api::NeoGeoProbeExt;
     let mut session = boot_aes();
