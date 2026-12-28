@@ -270,6 +270,8 @@ fn saturated_mapping_dictionaries_omit_cost_without_reusing_live_ids() {
     assert_eq!(cpu.contexts, rows.contexts);
     assert_eq!(cpu.contexts.dropped(), 1);
     assert_eq!(rows.entries[0].context, Some(ContextId::LOST));
+    assert_eq!(rows.entries[0].bank, None);
+    assert_eq!(rows.entries[1].bank, Some(7));
     assert_eq!(
         rows.contexts.get(rows.entries[1].context.unwrap()),
         Some(first)
@@ -285,6 +287,20 @@ fn saturated_mapping_dictionaries_omit_cost_without_reusing_live_ids() {
     trace.clear(2);
     assert_eq!(trace.view().contexts, ContextDictionary::default());
     assert_eq!(rows.contexts.rows()[0], first);
+}
+
+#[test]
+fn rejected_mapping_cannot_supply_a_compatibility_bank() {
+    let mut trace = MappedTrace::new(TraceConfig::default(), 1);
+    let mapping = window(0, 0, 0);
+    let mut outside = sample(0, 0x1000, mapping);
+    outside.start.bank = Some(3);
+    trace_row(&mut trace, outside);
+    let rows = trace.view();
+    assert!(rows.contexts.rows().is_empty());
+    assert_eq!(rows.contexts.dropped(), 1);
+    assert_eq!(rows.entries[0].context, Some(ContextId::LOST));
+    assert_eq!(rows.entries[0].bank, None);
 }
 
 #[test]

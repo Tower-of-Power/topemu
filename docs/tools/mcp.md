@@ -277,11 +277,12 @@ The context names the producer, store, logical space, bytes per address unit
 (`unit`), half-open logical window (`logical_start`, `logical_end`), first
 physical byte (`physical_start`), occurrence (`segment`, `ordinal`), slot
 and bank selector. Window bounds, offsets, occurrence numbers, slot and bank
-are decimal strings when present. The row's numeric `bank` remains available
-when the selector fits in 16 bits. A full table keeps known mappings usable.
-An unrepresentable row has `context_lost:true` and `trace.get` reports the
-capture's nonzero `contexts_dropped` as a decimal string. Profiles retain
-measured totals and count omitted PC, function and path costs. A comparison
+are decimal strings when present. An admitted mapping supplies a numeric
+`bank` when the selector fits in 16 bits. A full table keeps known mappings
+usable. An unrepresentable row has `context_lost:true` and `bank:null`.
+`trace.get` reports the capture's nonzero `contexts_dropped` as a decimal
+string. Profiles retain measured totals and count omitted PC, function
+and path costs. A comparison
 with lost or one-sided context reports a missing field. Legacy rows omit
 context fields. Caller-supplied mapping strings are checked independently.
 

@@ -268,9 +268,9 @@ struct MappedPair;
 impl Opener for MappedPair {
     fn open(&mut self, request: &LoadRequest) -> Result<Box<dyn Machine>> {
         use top_host_api::evidence::{
-            ContextId, ContinuitySegment, EvidencePlane, EvidenceView, InstructionMapping,
-            OccurrenceId, PhysicalSpan, ProducerDescriptor, ProducerId, ProducerKind,
-            StoreDescriptor, StoreId,
+            ContinuitySegment, EvidencePlane, EvidenceView, InstructionMapping,
+            MAX_INSTRUCTION_CONTEXTS, OccurrenceId, PhysicalSpan, ProducerDescriptor, ProducerId,
+            ProducerKind, StoreDescriptor, StoreId,
         };
 
         let mut machine = Fake::new();
@@ -294,10 +294,10 @@ impl Opener for MappedPair {
         let planes = [EvidencePlane { producer, store }];
         let view = EvidenceView::new(&producers, &stores, &planes, &[], 0).unwrap();
         let base = 1_u64 << 55;
-        let scope = view
-            .location_scope(
+        let scope = |first| {
+            view.location_scope(
                 producer,
-                0,
+                first,
                 PhysicalSpan {
                     store,
                     start: base,
@@ -308,9 +308,10 @@ impl Opener for MappedPair {
                     ordinal: 5,
                 },
             )
-            .unwrap();
+            .unwrap()
+        };
         let mapping = |slot| InstructionMapping {
-            scope,
+            scope: scope(0),
             slot: Some(slot),
             bank: Some(0x1_0001),
         };
@@ -320,11 +321,34 @@ impl Opener for MappedPair {
         }
         let same = contexts.project_mapping(0x20, mapping(u64::MAX));
         let other = contexts.project_mapping(0x20, mapping(if right { 3 } else { u64::MAX }));
-        for context in [same.context, other.context, Some(ContextId::LOST), None] {
+        let banked = InstructionMapping {
+            scope: scope(if right { 256 } else { 0 }),
+            bank: Some(if right { 6 } else { 5 }),
+            slot: None,
+        };
+        let outside = contexts.project_mapping(256, banked);
+        if !right {
+            for slot in 0..MAX_INSTRUCTION_CONTEXTS - 1 {
+                let _ = contexts.project_mapping(0x20, mapping(slot as u64));
+            }
+        }
+        let saturated = contexts.project_mapping(
+            0x20,
+            InstructionMapping {
+                scope: scope(0),
+                ..banked
+            },
+        );
+        for address in [same, other, outside, saturated] {
             machine.log_instruction();
             let row = machine.trace.entries.last_mut().unwrap();
-            row.context = context;
-            if right {
+            row.pc = address.pc;
+            row.context = address.context;
+            row.bank = address.bank;
+        }
+        machine.log_instruction();
+        if right {
+            for row in &mut machine.trace.entries {
                 row.seq += 40;
             }
         }
@@ -352,9 +376,13 @@ fn trace_diff_resolves_local_ids_and_preserves_wide_mapping_fields() {
     assert_eq!(rows[0]["context"]["slot"], u64::MAX.to_string());
     assert_eq!(rows[0]["context"]["bank"], "65537");
     assert!(rows[0]["bank"].is_null());
-    assert_eq!(rows[2]["context_lost"], true);
-    assert!(rows[3].get("context_id").is_none());
-    assert!(rows[3].get("context").is_none());
+    assert_eq!(trace["contexts_dropped"], "2");
+    for index in [2, 3] {
+        assert_eq!(rows[index]["context_lost"], true);
+        assert!(rows[index]["bank"].is_null());
+    }
+    assert!(rows[4].get("context_id").is_none());
+    assert!(rows[4].get("context").is_none());
     let result = call(&mut server, "trace.diff", args()).unwrap();
     assert_eq!(result["equal_prefix"], 1);
     assert_eq!(result["different_fields"], json!(["context"]));
@@ -362,10 +390,14 @@ fn trace_diff_resolves_local_ids_and_preserves_wide_mapping_fields() {
         result["first"]["a"]["context_id"],
         result["first"]["b"]["context_id"]
     );
-    let mut request = args();
-    request["seq_a"] = 2.into();
-    request["seq_b"] = 42.into();
-    let lost = call(&mut server, "trace.diff", request).unwrap();
-    assert_eq!(lost["status"], "missing_fields");
-    assert_eq!(lost["missing_fields"], json!(["context"]));
+    for seq in [2, 3] {
+        let mut request = args();
+        request["seq_a"] = seq.into();
+        request["seq_b"] = (40 + seq).into();
+        let lost = call(&mut server, "trace.diff", request).unwrap();
+        assert_eq!(lost["status"], "missing_fields");
+        assert_eq!(lost["first"]["b"]["bank"], 6);
+        assert_eq!(lost["different_fields"], json!([]));
+        assert_eq!(lost["missing_fields"], json!(["bank", "context"]));
+    }
 }

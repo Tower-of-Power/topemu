@@ -268,10 +268,12 @@ impl ContextDictionary {
     /// Independently sampled location, for example a saved return site.
     #[must_use]
     pub fn project_mapping(&mut self, pc: u32, mapping: InstructionMapping) -> ProfileAddress {
+        let context = self.intern(pc, mapping);
         ProfileAddress {
             pc,
-            bank: mapping.legacy_bank(),
-            context: Some(self.intern(pc, mapping)),
+            // Only an admitted mapping can attest to the bank at this PC.
+            bank: self.get(context).and_then(InstructionMapping::legacy_bank),
+            context: Some(context),
         }
     }
 }
