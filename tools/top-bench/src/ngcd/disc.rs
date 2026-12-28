@@ -12,7 +12,7 @@ use top_content::{
     firmware::ngcd::{Request, Selection, load},
     identify_disc, stream_disc,
 };
-use top_core::ngcd::{Input, NgcdOptions, NgcdTimebase};
+use top_core::ngcd::{Input, NgcdFirmwareClass, NgcdOptions, NgcdTimebase, classify_firmware};
 use top_host_api::{Probe, Rule, RuleSelector, RunOutcome};
 use top_session::{NEO_M68K, NgcdSession};
 
@@ -74,7 +74,7 @@ impl Media {
         }
     }
 
-    pub(super) fn synthetic(&self) -> bool {
+    pub(crate) fn synthetic(&self) -> bool {
         self.disc.is_none()
     }
 
@@ -85,6 +85,11 @@ impl Media {
         };
         let fw = load(request, self.bios.as_deref(), self.zoom.as_deref())
             .map_err(|error| format!("NGCD firmware: {error:?}"))?;
+        let system_hash = fw.firmware.identity().system_sha256;
+        let class = classify_firmware(fw.profile.board, system_hash);
+        if class != NgcdFirmwareClass::Stock {
+            return Err("NGCD disc measurements require a stock BIOS".into());
+        }
         let image = stream_disc(
             self.disc.as_deref().ok_or("missing disc")?,
             &ImportOptions::new(),
@@ -105,7 +110,8 @@ impl Media {
             "synthetic": false,
             "bios_sha1": fw.system.sha1,
             "zoom_sha1": fw.zoom.sha1,
-            "system_sha256": hex(&fw.firmware.identity().system_sha256),
+            "system_sha256": hex(&system_hash),
+            "firmware_class": class.as_str(),
             "disc_data_track_sha1": hex(&raw),
             "disc_identity": hex(&disc.identity()),
             "board": format!("{:?}", fw.profile.board),
