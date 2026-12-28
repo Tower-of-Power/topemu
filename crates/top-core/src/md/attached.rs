@@ -393,6 +393,9 @@ impl<SW: SlotHooks, EW: ExpansionHooks> Devices<3> for Attached<'_, SW, EW> {
     /// Only a unit on the cartridge edge alone defers its tail. With an
     /// expansion unit the window ends settled.
     const DEFER_TAIL: bool = SW::ACTIVE && !SW::PLAY && !EW::PRESENT;
+    fn debug_sram_gate(&self) -> (bool, bool) {
+        self.chips.debug_sram_gate()
+    }
     fn selects_cartridge_save(&self, address: u32, req: &CycleReq) -> bool {
         self.chips.selects_cartridge_save(address, req)
     }

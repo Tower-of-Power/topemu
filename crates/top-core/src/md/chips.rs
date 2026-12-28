@@ -2242,6 +2242,13 @@ impl Devices<3> for Chips {
         self.slot.linear_rom(route)
     }
 
+    fn debug_sram_gate(&self) -> (bool, bool) {
+        self.slot
+            .cart
+            .native()
+            .map_or((false, false), top_cart::Cartridge::debug_sram_gate)
+    }
+
     fn selects_cartridge_save(&self, address: u32, req: &CycleReq) -> bool {
         self.slot.selects_save(address, req)
     }

@@ -1656,6 +1656,9 @@ pub trait Observer {
     /// no bus events. Default false: other observers keep the stream they had,
     /// and no code is generated.
     const SH2_DATA: bool = false;
+    /// Observe the resulting selects, including changes made by a filtered CPU.
+    const MD_LATCHES: bool = false;
+    fn md_latches(&mut self, _: observe::MdLatches) {}
     const MD_RAM_WRITES: bool = false;
     fn md_ram_write(&mut self, _: MdRamWrite) {}
     const STACK_BOUNDARIES: bool = false;

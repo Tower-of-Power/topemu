@@ -2020,6 +2020,18 @@ impl<const N: usize> BoardState<N> {
         }
     }
 
+    pub(super) fn debug_latches(
+        &self,
+        (enabled, writable): (bool, bool),
+    ) -> top_bus::observe::MdLatches {
+        top_bus::observe::MdLatches {
+            z80_bank: self.state.bank_value(),
+            internal_boot: self.internal_boot(),
+            sram_enabled: enabled,
+            sram_writable: writable,
+        }
+    }
+
     pub fn internal_boot(&self) -> bool {
         self.state.boot_internal && !self.firmware.is_empty()
     }

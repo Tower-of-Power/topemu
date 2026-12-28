@@ -442,6 +442,9 @@ pub(super) trait Devices<const N: usize>: MdExt {
     fn local_decode(&self, _fixture_rom: bool) -> LocalDecode {
         LocalDecode::default()
     }
+    fn debug_sram_gate(&self) -> (bool, bool) {
+        (false, false)
+    }
     fn selects_cartridge_save(&self, _address: u32, _req: &CycleReq) -> bool {
         false
     }
@@ -1604,10 +1607,30 @@ impl Effect {
         if record.phase() == RecordPhase::Idle {
             board.state.clear_route(i);
         }
-        self.emit(exec, edge);
+        self.emit(exec, edge, board, ext);
     }
 
-    fn emit<X: Exec>(self, exec: &mut Execution<'_, X>, edge: u64) {
+    fn emit<X: Exec, const N: usize>(
+        self,
+        exec: &mut Execution<'_, X>,
+        edge: u64,
+        board: &BoardState<N>,
+        ext: &impl Responses,
+    ) {
+        // Both scheduled and inline effects arrive here after device and board
+        // changes. A CPU's later receipt alone cannot establish what was mapped.
+        if X::OBSERVED
+            && X::Obs::MD_LATCHES
+            && self.status == CycleStatus::Ok
+            && matches!(self.req.kind, CycleKind::Write | CycleKind::RmwWrite)
+            && matches!(
+                self.route.target,
+                Target::Bank | Target::BootSelect | Target::Cartridge
+            )
+            && let Some(observer) = exec.exec.observer()
+        {
+            observer.md_latches(board.debug_latches(ext.debug_sram_gate()));
+        }
         // Work counters stay on their own const gate. The cycle record is
         // built only when this execution is observed, so Play never
         // constructs it (debug observation, zero disabled cost).
@@ -3504,6 +3527,12 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
                     board.host_reset(super::board::HostChange { asserted, ..event });
                     if asserted {
                         ext.host_reset(edge);
+                        if X::OBSERVED
+                            && X::Obs::MD_LATCHES
+                            && let Some(observer) = exec.exec.observer()
+                        {
+                            observer.md_latches(board.debug_latches(ext.debug_sram_gate()));
+                        }
                     }
                 }
                 for (i, receiver) in E::RECEIVERS
@@ -4719,6 +4748,9 @@ trait Responses: MdExt {
         0
     }
     fn route(&self, route: Route, req: &CycleReq) -> Route;
+    fn debug_sram_gate(&self) -> (bool, bool) {
+        (false, false)
+    }
     fn selects_cartridge_save(&self, _address: u32, _req: &CycleReq) -> bool {
         false
     }
@@ -4800,6 +4832,9 @@ impl<E: Devices<N>, const N: usize, const PBC: bool> Responses for DeviceRespons
     }
     fn route(&self, route: Route, req: &CycleReq) -> Route {
         self.0.route(route, req)
+    }
+    fn debug_sram_gate(&self) -> (bool, bool) {
+        self.0.debug_sram_gate()
     }
     fn selects_cartridge_save(&self, address: u32, req: &CycleReq) -> bool {
         self.0.selects_cartridge_save(address, req)
@@ -5186,7 +5221,7 @@ impl<E: PortResponses<N>, X: Exec, const N: usize, const SLOT: usize> Port<'_, '
             status,
             entry,
         }
-        .emit(self.exec, edge);
+        .emit(self.exec, edge, self.board, &self.extension);
         Access::Done(Cycle {
             grant: timing.grant,
             sample: timing.sample,
