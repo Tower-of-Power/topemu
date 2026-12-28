@@ -266,10 +266,12 @@ fn check_cartridge_mapping(probe: &dyn top_host_api::Probe) {
     assert_eq!(read(M68K_SPACE, 0x72), [0, 0]);
     assert_eq!(read(M68K_SPACE, 0x70), [0, 0xff]);
     assert_eq!(read(M68K_SPACE, 0x88_0200), [0x33, 0xfc]);
-    assert_eq!(read(M68K_SPACE, 0xff_0000), [0x13, 0xfc]);
+    assert_eq!(read(M68K_SPACE, 0x88_0202), [0x33, 0xfc]);
+    assert_eq!(read(M68K_SPACE, 0xff_0000), [0x33, 0xfc]);
+    assert_eq!(read(M68K_SPACE, 0xff_0002), [0, 1]);
     assert_eq!(read(Z80_SPACE, 0), [0; 2]);
-    assert_eq!(read(SH_MASTER_SPACE, 0x36), [0x10, 0]);
-    assert_eq!(read(SH_SLAVE_SPACE, 0x36), [0x20, 0]);
+    assert_eq!(read(SH_MASTER_SPACE, 8), [0xe0, 0x11]);
+    assert_eq!(read(SH_SLAVE_SPACE, 8), [0xe0, 0x22]);
     assert_eq!(probe.listing(M68K, 0xff_0000, 2).unwrap()[1].pc, 0xff_0008);
     assert_eq!(probe.listing(Z80, 0, 2).unwrap()[1].pc, 1);
     for (space, addr) in [
@@ -304,17 +306,19 @@ fn check_cartridge_replay<const PEER: bool>(
     let rule = probe
         .set_rule(Rule {
             source: SH_MASTER,
-            selector: RuleSelector::Instruction { pc: 0x1e },
+            selector: RuleSelector::Instruction { pc: 10 },
         })
         .unwrap();
     let RunOutcome::Stopped(reason) = run(&mut session) else {
-        panic!("master SH-2 did not reach its loop");
+        panic!("master SH-2 missed the breakpoint, PEER={PEER}");
     };
-    assert_eq!(reason.stops.len(), 1);
+    assert_eq!(reason.stops.len(), 1, "PEER={PEER}, {reason:?}");
     assert_eq!(reason.stops[0].source, SH_MASTER);
     assert_eq!(reason.stops[0].rule_id, rule);
+    assert_eq!(reason.stops[0].detail, StopDetail::Instruction { pc: 10 });
     let hash = session.state_hash().unwrap();
     let probe = session.probe().unwrap();
+    assert_eq!(probe.registers(SH_MASTER).unwrap()[0].value, 0x11);
     check_cartridge_cpus(probe);
     check_cartridge_mapping(probe);
     assert_eq!(probe.pause().unwrap(), reason.cut);
@@ -335,11 +339,24 @@ fn check_cartridge_replay<const PEER: bool>(
             plain.picture().unwrap().pixels
         );
     }
+    assert!(session.digests().is_some());
+}
+
+fn inspection_firmware() -> S32xFirmware {
+    let mut bios = fixture::firmware();
+    // Distinct MOV #imm,R0 instructions, then ADD #1,R0 and loop on the ADD.
+    for (rom, value) in [(&mut bios.master[..], 0x11), (&mut bios.slave[..], 0x22)] {
+        rom[8..16].copy_from_slice(&[0xe0, value, 0x70, 1, 0xaf, 0xfd, 0, 9]);
+    }
+    bios
 }
 
 #[test]
 fn cartridge_four_cpu_inspection_preserves_serial_and_peer_replay() {
-    let cart = fixture::cartridge();
+    // Stay in work RAM across ADEN, release both SH-2s and spin. Leave the
+    // display mode alone so both profiles have a complete field to compare.
+    let cart =
+        fixture::cartridge_with_writer(&[0x33fc, 1, 0xa1, 0x5100, 0x33fc, 3, 0xa1, 0x5100, 0x60fe]);
     let mut strict = MdSettings::default();
     strict.select("md_strict_video", "on").unwrap();
     let serial = || {
@@ -348,7 +365,7 @@ fn cartridge_four_cpu_inspection_preserves_serial_and_peer_replay() {
                 &cart,
                 Format::Raw,
                 Box::default(),
-                firmware(),
+                inspection_firmware(),
                 NonZeroU64::MIN,
                 None,
             )
@@ -360,7 +377,7 @@ fn cartridge_four_cpu_inspection_preserves_serial_and_peer_replay() {
                 &cart,
                 Format::Raw,
                 Box::default(),
-                firmware(),
+                inspection_firmware(),
                 NonZeroU64::MIN,
                 None,
             )
