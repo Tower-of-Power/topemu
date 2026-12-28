@@ -759,6 +759,7 @@ fn damaged_32x_specific_chunks_refuse_transactionally() {
 #[derive(Clone, Default)]
 struct Breaks {
     end: bool,
+    accept: bool,
     sites: Vec<ProbeEvent>,
     master: u8,
     seen: Vec<ProbeEvent>,
@@ -772,8 +773,11 @@ impl Observer for Breaks {
     fn probe(&mut self, p: &ProbeEvent, resumed: bool) -> Flow<Self::Reason> {
         self.seen.push(*p);
         if (self.sites.contains(p)
+            || (self.accept
+                && matches!(*p, ProbeEvent::Accept {master, kind: top_bus::InputKind::Interrupt, ..} if master == self.master))
             || (!self.end && matches!(*p, ProbeEvent::Insn {master, ..} if master == self.master))
-            || (self.end && matches!(*p, ProbeEvent::InsnEnd {master,..} if master == self.master)))
+            || (self.end
+                && matches!(*p, ProbeEvent::InsnEnd {master,..} | ProbeEvent::HandlerEntry {master,..} if master == self.master)))
             && !resumed
         {
             Flow::Stop(vec![
@@ -1145,6 +1149,190 @@ fn peer_steps_visit_each_retirement_without_splitting_private_turns() {
         }
         assert!(count >= 4);
     }
+}
+
+// ADR-0013: enter Play before attaching the debugger. VRES wakes both
+// sleeping SHs. Their stacks are in SDRAM and the vector takes two ROM words.
+fn sleeping_play_board() -> System<S32x> {
+    fn boot<const N: usize>() -> Box<[u8; N]> {
+        let mut rom = Box::new([0; N]);
+        rom[..8].copy_from_slice(&[0, 0, 0, 8, 6, 3, 0xf0, 0]);
+        rom[8..10].copy_from_slice(&0x001b_u16.to_be_bytes()); // SLEEP
+        rom[71 * 4..72 * 4].copy_from_slice(&0x40_u32.to_be_bytes());
+        rom[0x40..0x44].copy_from_slice(&[0x70, 1, 0, 0x1b]); // ADD #1,R0 / SLEEP
+        rom
+    }
+    let mut system = System::<S32x>::load_cartridge(
+        Board::EARLY_NTSC,
+        Image::from_raw(vec![0; 512].into()),
+        Box::default(),
+        MdOptions::default(),
+        S32xFirmware {
+            overlay: Box::new([0; 256]),
+            master: boot(),
+            slave: boot(),
+        },
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    let mut writer = Vec::new();
+    store(&mut writer, 0x00a1_5100, 3, true);
+    emit(&mut writer, &[0x60fe, 0x4e71]);
+    system
+        .machine
+        .sys
+        .md
+        .seed_writer(&[0, 0xff, 0xff, 0xfc, 0, 0xff, 0x10, 0], &writer);
+    run(&mut system, &mut Play, 4_000);
+    assert!(system.machine.sys.slot.island.cooperative.active);
+    assert_eq!(system.inspect_32x().sh.map(|s| s.regs.pc), [8; 2]);
+    system
+}
+
+#[test]
+fn play_step_tracks_interrupt_acceptance_across_a_vector_cut() {
+    for master in [3, 4] {
+        let mut sys = sleeping_play_board();
+        let mut exec = Inspect::trace(
+            Breaks {
+                master,
+                end: true,
+                ..Breaks::default()
+            },
+            TableKind::Exact,
+        );
+        exec.stopping = true;
+        let (mut recovery, mut ceiling) = (sys.slot(), sys.slot());
+        let mut step = |sys: &mut System<S32x>, exec: &mut Inspect<Breaks>, edge| {
+            sys.run_stoppable(
+                exec,
+                Time::md(edge),
+                &mut recovery,
+                &mut ceiling,
+                &mut (),
+                &mut (),
+            )
+        };
+        assert_eq!(
+            step(&mut sys, &mut exec, 4_200),
+            RunOutcome::Reached(Time::md(4_200))
+        );
+        let mut oracle = sleeping_play_board();
+        run(&mut oracle, &mut Play, 4_200);
+        for board in [&mut sys, &mut oracle] {
+            board
+                .machine
+                .sys
+                .slot
+                .link
+                .map
+                .irq
+                .raise(map::Encoder::VRES);
+        }
+        // A regular acceptance breakpoint interrupts the pending step.
+        exec.obs.accept = true;
+        let RunOutcome::Stopped { cut: split, stops } = step(&mut sys, &mut exec, 5_000) else {
+            panic!("missing interrupt acceptance")
+        };
+        let accepted = stops[0].at.edge;
+        assert_eq!(split, Time::md(accepted + 1));
+        assert!(stops.iter().all(|hit| {
+            !hit.pending && hit.activity.as_ref().is_some_and(|a| a.interrupt_accepted)
+        }));
+        assert!(
+            stops
+                .iter()
+                .all(|hit| matches!(hit.site, crate::StopSite::Probe(ProbeEvent::Accept { .. })))
+        );
+        exec.resume.replace(&stops);
+        exec.obs.accept = false;
+        let RunOutcome::Stopped { cut, stops } = step(&mut sys, &mut exec, 5_000) else {
+            panic!("missing handler entry")
+        };
+        assert_eq!(
+            cut,
+            Time::md(accepted + 2 * u64::from(top_time::SH2_TICKS) + 1)
+        );
+        assert_eq!(stops.len(), 2);
+        for hit in &stops {
+            assert_eq!(hit.at, Time::md(cut.edge - 1));
+            assert!(!hit.pending);
+            let vector = hit.activity.as_ref().unwrap().access.unwrap();
+            assert_eq!((vector.address, vector.pending), (71 * 4, false));
+        }
+        assert!(stops.iter().all(|hit| hit.site
+            == crate::StopSite::HandlerEntry {
+                master,
+                pc: 0x40,
+                accepted_at: Some(Time::md(accepted)),
+            }));
+        let chip = usize::from(master - 3);
+        let regs = sys.inspect_32x().sh[chip].regs;
+        assert_eq!((regs.pc, regs.r[0]), (0x40, 0));
+        run(&mut oracle, &mut Play, cut.edge);
+        assert_eq!(hash(&mut sys), hash(&mut oracle));
+        exec.resume.replace(&stops);
+        let RunOutcome::Stopped { cut: next, stops } = step(&mut sys, &mut exec, 5_000) else {
+            panic!("missing first handler instruction")
+        };
+        assert!(next.edge > cut.edge);
+        assert!(stops.iter().all(|hit| {
+            hit.at == Time::md(next.edge - 1)
+                && !hit.pending
+                && matches!(hit.site, crate::StopSite::Probe(ProbeEvent::InsnEnd { .. }))
+        }));
+        assert_eq!(sys.inspect_32x().sh[chip].regs.r[0], 1);
+    }
+}
+
+#[test]
+fn play_vector_cut_preserves_entry_but_user_load_clears_acceptance_history() {
+    let mut live = sleeping_play_board();
+    run(&mut live, &mut Play, 4_200);
+    live.machine.sys.slot.link.map.irq.raise(map::Encoder::VRES);
+    // One issue opportunity and less than two ROM word times.
+    run(&mut live, &mut Play, 4_208);
+    let mut loaded = sleeping_play_board();
+    let mut tools = loaded.file_tools(0).unwrap();
+    loaded.load_file(&file_image(&live), &mut tools).unwrap();
+    for (sys, uninterrupted) in [(&mut live, true), (&mut loaded, false)] {
+        let mut exec = Inspect::trace(
+            Breaks {
+                master: 3,
+                end: true,
+                ..Breaks::default()
+            },
+            TableKind::Exact,
+        );
+        exec.stopping = true;
+        let RunOutcome::Stopped { cut, stops } = sys.run_stoppable(
+            &mut exec,
+            Time::md(5_000),
+            &mut sys.slot(),
+            &mut sys.slot(),
+            &mut (),
+            &mut (),
+        ) else {
+            panic!("missing handler after attaching in the vector read")
+        };
+        let vector = cut.edge - 1;
+        let accepted = vector - 2 * u64::from(top_time::SH2_TICKS);
+        assert!((4_200..4_208).contains(&accepted));
+        assert_eq!(stops.len(), 2);
+        for hit in stops {
+            assert_eq!(hit.at, Time::md(vector));
+            assert!(!hit.pending);
+            assert_eq!(
+                hit.site,
+                crate::StopSite::HandlerEntry {
+                    master: 3,
+                    pc: 0x40,
+                    accepted_at: uninterrupted.then_some(Time::md(accepted)),
+                }
+            );
+        }
+    }
+    assert_eq!(hash(&mut live), hash(&mut loaded));
 }
 
 #[test]

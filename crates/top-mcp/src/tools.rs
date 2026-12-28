@@ -765,7 +765,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     ),
     tool(
         "disasm.export",
-        "Export the logged code and data. json gives regions, text a region table, asm assembler source or a readable listing.",
+        "Export logged code and data. json gives regions, text a region table. For asm, check dialect: source assembles, listing is for reading. Neo Geo listings use physical byte offsets and omit unresolved PC-relative targets.",
         &[
             CPU,
             MEMORY,
@@ -969,6 +969,16 @@ pub(crate) const TOOLS: &[Tool] = &[
             "Output line for kept and dropped strip indices, from 0 (default) to 223 NTSC or 255 PAL.",
         )],
         lspc::inspect,
+    ),
+    tool(
+        "lspc.hit_test",
+        "Reconstruct a native Neo Geo pixel from the current cut, in paint order.",
+        &[
+            Param::new("x", Kind::Integer, "Native column, 0 to 319.").required(),
+            Param::new("y", Kind::Integer, "Native row, 0 to 223 NTSC or 255 PAL.").required(),
+            Param::new("mode", Kind::Text, "Only snapshot (default). No historical fetch trace."),
+        ],
+        lspc::hit_test,
     ),
     tool(
         "lspc.sprites",

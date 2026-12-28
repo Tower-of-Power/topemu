@@ -635,6 +635,7 @@ fn last_writer_resolves_logical_addresses_to_physical_blocks() {
 fn a_resumed_stop_does_not_record_its_write_twice() {
     let mut session = session();
     let mut pcm = Audio::default();
+    let start = session.cut();
     let probe = session.probe().unwrap();
     probe.set_last_writer_tracking(true).unwrap();
     probe
@@ -647,11 +648,28 @@ fn a_resumed_stop_does_not_record_its_write_twice() {
             None,
         ))
         .unwrap();
-    for _ in 0..3 {
-        stop_of(debug_field(&mut session, &mut pcm));
+    for value in 1..=3 {
+        let stop = stop_of(debug_field(&mut session, &mut pcm));
+        let cut = session.cut();
+        let LastWriter::Covered {
+            from,
+            through,
+            write,
+        } = session.last_writer(PROGRAM_RAM, 0x10_0001).unwrap()
+        else {
+            panic!("missing program RAM write");
+        };
+        assert_eq!((from, through), (start, cut));
+        assert_eq!(write.at, stop.at);
+        assert_eq!(write.at, Time::ngcd(cut.edge - 1));
+        assert_eq!(write.value, value);
+        assert_eq!(session.cut(), cut);
     }
     // Three iterations, three writes to the byte.
     assert_eq!(session.debug.writer_runs_at(PROGRAM_RAM, 0x10_0000), 3);
+    clear_all(&mut session);
+    session.set_last_writer_tracking(false).unwrap();
+    assert_matches_plain(&mut session, &mut pcm);
 }
 
 #[test]

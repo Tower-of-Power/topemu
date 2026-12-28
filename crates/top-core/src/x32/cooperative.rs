@@ -110,7 +110,11 @@ pub(crate) trait Probes {
     const DATA: bool = false;
     const SH2_TRACE: bool = false;
     fn sh2_trace(&mut self, _master: u8, _build: impl FnOnce() -> Sh2TraceEvent) {}
+    fn retain_interrupt(&mut self, _master: u8, _accepted: Option<u64>) {}
     fn probe(&mut self, event: &top_bus::ProbeEvent);
+    fn probe_committed(&mut self, event: &top_bus::ProbeEvent, _commit: u64) {
+        self.probe(event);
+    }
 }
 impl<X: Exec> Probes for Execution<'_, X> {
     const ENABLED: bool = X::OBSERVED;
@@ -125,8 +129,14 @@ impl<X: Exec> Probes for Execution<'_, X> {
             });
         }
     }
+    fn retain_interrupt(&mut self, master: u8, accepted: Option<u64>) {
+        self.set_interrupt_acceptance(master, accepted);
+    }
     fn probe(&mut self, event: &top_bus::ProbeEvent) {
         Execution::probe(self, event);
+    }
+    fn probe_committed(&mut self, event: &top_bus::ProbeEvent, commit: u64) {
+        Execution::probe_committed(self, event, Some(commit));
     }
 }
 impl Probes for () {
@@ -513,6 +523,11 @@ impl XIsland {
                 }
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn next_main_service(&self) -> u64 {
+        self.cooperative.next_md
     }
 
     #[inline]

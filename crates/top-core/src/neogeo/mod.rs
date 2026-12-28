@@ -115,8 +115,8 @@ pub use debugger::{
 pub use ext::{NeoGeoDebugExt, NeoGeoExt, NeoGeoStateExt};
 pub use state::NeoGeoScalars;
 pub use top_lspc::{
-    Beam, Controls as LspcControls, Fetch, HEIGHT as VIDEO_HEIGHT, PAL_HEIGHT as VIDEO_PAL_HEIGHT,
-    Pixel, Signal, Surface, WIDTH as VIDEO_WIDTH,
+    Beam, Controls as LspcControls, Fetch, HEIGHT as VIDEO_HEIGHT, HitTest as LspcHitTest,
+    PAL_HEIGHT as VIDEO_PAL_HEIGHT, Pixel, Signal, Surface, WIDTH as VIDEO_WIDTH,
 };
 pub use top_opnb::{OpnbSnapshot, StemMask};
 pub use top_time::NeoGeoTimebase;

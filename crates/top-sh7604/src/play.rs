@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Demand-only cartridge interpreter.
 //! The board owns the continuation alongside the two independent clocks.
+//!
+//! Debugger contract (ADR-0013, instruction step). Sampled external levels
+//! and on-chip sources report acceptance only when they start a frame.
+//! The last vector read commits the handler PC. An interrupt ends there
+//! without retiring an instruction. A synchronous exception instead ends
+//! the trapping instruction there. A sleeping pass has no such boundary.
 #![allow(clippy::cast_possible_truncation)]
 use super::{Action, CycleKind, Operand, Sh7604, Size, cache};
 use crate::decode::{class, classes, decode};
@@ -30,6 +36,12 @@ pub trait PlayPort {
     }
     fn instruction(&mut self, pc: u32, at: u64);
     fn retired(&mut self, at: u64);
+    /// Keep debugger history across turns, even without an observer.
+    fn retain_interrupt(&mut self, _accepted: Option<u64>) {}
+    /// An asynchronous entry started at this tick.
+    fn accepted(&mut self, _at: u64) {}
+    /// The vector read committed at this tick, before any handler issue.
+    fn handler_entry(&mut self, _pc: u32, _at: u64) {}
     /// A data access of the CPU, not of its DMAC, completed in this tick.
     /// `data` is the write payload or the value read.
     fn accessed(&mut self, _op: Operand, _data: u32, _at: u64) {}
@@ -300,13 +312,27 @@ impl Sh7604 {
         offer
     }
 
-    fn play_exception(&mut self, p: &mut PlayState, level: u8, vector: u8, pc: u32) {
+    fn play_exception<P: PlayPort>(
+        &mut self,
+        p: &mut PlayState,
+        port: &mut P,
+        level: u8,
+        vector: u8,
+        pc: u32,
+    ) {
         let s = &mut self.s;
         s.stack_sr = s.regs.sr;
         s.stack_pc = pc;
         s.slot = None;
         s.vector = vector;
-        if level != 0 {
+        // Preserve the entry kind across a cut. The sampled pin alone
+        // would misclassify a trap with a masked IRQ or an on-chip IRQ.
+        s.asynchronous_entry = level != 0;
+        if s.asynchronous_entry {
+            port.retain_interrupt(Some(s.now));
+            if P::OBSERVED {
+                port.accepted(s.now);
+            }
             s.regs.sr = (s.regs.sr & !0xf0) | (u32::from(level) << 4);
             self.last_interrupt = Some(s.now);
         }
@@ -328,6 +354,7 @@ impl Sh7604 {
         if !released {
             *hint = FetchLine::NONE;
             if !p.held {
+                port.retain_interrupt(None);
                 self.reset(false);
                 self.s.peripherals.dma = crate::dma::Dma::POWER;
                 *p = PlayState {
@@ -366,7 +393,7 @@ impl Sh7604 {
                             if level == 14 {
                                 port.acknowledge_reset();
                             }
-                            self.play_exception(p, level, 64 + level / 2, self.s.regs.pc);
+                            self.play_exception(p, port, level, 64 + level / 2, self.s.regs.pc);
 
                             continue;
                         }
@@ -527,7 +554,7 @@ impl Sh7604 {
                             }
                             Action::Retire { slot_target, .. } => s.slot = slot_target,
                             Action::Exception { vector, saved_pc } => {
-                                self.play_exception(p, 0, vector, saved_pc);
+                                self.play_exception(p, port, 0, vector, saved_pc);
                                 continue;
                             }
                             Action::Sleep => {
@@ -553,7 +580,7 @@ impl Sh7604 {
                     p.dma = 0;
                     p.phase = Phase::Dma;
                     if s.slot.is_none() {
-                        self.play_service(p);
+                        self.play_service(p, port);
                     }
                 }
                 Phase::Dma => {
@@ -633,11 +660,11 @@ impl Sh7604 {
     // Each accepted source raises the mask before the next source is
     // tested. Completing a frame resumes this scan, then the one DMAC pass.
     #[inline]
-    fn play_service(&mut self, p: &mut PlayState) {
+    fn play_service(&mut self, p: &mut PlayState, port: &mut impl PlayPort) {
         let mask = (self.s.regs.sr >> 4) as u8 & 15;
         if let Some((level, vector, next)) = self.s.peripherals.play_irq(mask, p.service) {
             p.service = next;
-            self.play_exception(p, level, vector, self.s.regs.pc);
+            self.play_exception(p, port, level, vector, self.s.regs.pc);
         } else {
             p.service = 0;
             p.phase = Phase::Dma;
@@ -679,14 +706,17 @@ impl Sh7604 {
             }
             Phase::Issue => {
                 s.regs.pc = value;
-                // The vector fetch ends an exception entry, synchronous or
-                // not. Reporting the boundary here stops a step before the
-                // handler's first instruction (ADR-0013).
-                if P::OBSERVED {
+                if s.asynchronous_entry {
+                    if P::OBSERVED {
+                        port.handler_entry(value, s.now);
+                    }
+                    port.retain_interrupt(None);
+                    s.asynchronous_entry = false;
+                } else if P::OBSERVED {
                     port.retired(s.now);
                 }
                 if p.service != 0 {
-                    self.play_service(p);
+                    self.play_service(p, port);
                 }
             }
             _ => {}

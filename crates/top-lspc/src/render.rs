@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::{
-    ACTIVE, BANK, BoardGrid, Fetch, INDEX_MASK, Lspc, PIXEL_BYTES, SHADOW, WIDTH, read_word,
+    ACTIVE, BANK, BoardGrid, Fetch, FixSample, INDEX_MASK, Lspc, PIXEL_BYTES, SHADOW, WIDTH,
+    read_word,
 };
 
 const HORIZONTAL_TAPS: [usize; 16] = [8, 4, 12, 2, 14, 6, 10, 0, 9, 3, 15, 7, 13, 1, 11, 5];
@@ -58,18 +59,16 @@ impl Lspc {
             let fix = if self.state.fix_disabled {
                 0
             } else {
-                self.fix_pen(fetch, banks[x / 8], x, logical_y)
+                self.fix_pixel(fetch, banks[x / 8], x, logical_y).2
             };
-            let index = if fix != 0 {
+            let index = if fix & 15 != 0 {
                 bank | fix
             } else if sprite != 0 {
                 sprite
             } else {
                 bank | INDEX_MASK
             };
-            let word_offset = usize::from(index & INDEX_MASK) * 2
-                + usize::from(index & BANK != 0) * crate::PALETTE_BANK_BYTES;
-            let word = self.palette.word(word_offset);
+            let word = self.color_word(index);
             dst[..2].copy_from_slice(&(ACTIVE | shadow | index).to_be_bytes());
             dst[2..].copy_from_slice(&word.to_be_bytes());
         }
@@ -86,59 +85,84 @@ impl Lspc {
         core::array::from_fn(|column| fetch.fix_bank(&vram, column, y / 8))
     }
 
-    fn fix_pen<F: Fetch + ?Sized>(&self, fetch: &F, bank: u8, x: usize, y: usize) -> u16 {
-        let cell = self.vram_word(0x7000 + x / 8 * 32 + y / 8);
-        let pen = fetch.fix_pen(cell & 0x0fff, bank, y % 8, x % 8);
-        if pen == 0 {
-            0
-        } else {
-            ((cell >> 8) & 0xf0) | pen
-        }
+    pub(super) fn color_word(&self, index: u16) -> u16 {
+        let offset = usize::from(index & INDEX_MASK) * 2
+            + usize::from(index & BANK != 0) * crate::PALETTE_BANK_BYTES;
+        self.palette.word(offset)
     }
 
-    fn prepare_line<F: Fetch + ?Sized>(&self, logical_y: usize, fetch: &F) -> [u16; WIDTH] {
-        let mut pens = [0; WIDTH];
+    pub(super) fn fix_pixel<F: Fetch + ?Sized>(
+        &self,
+        fetch: &F,
+        bank: u8,
+        x: usize,
+        y: usize,
+    ) -> (u16, Option<FixSample>, u16) {
+        let cell = self.vram_word(0x7000 + x / 8 * 32 + y / 8);
+        let sample = fetch.fix_sample(cell & 0x0fff, bank, y % 8, x % 8);
+        let index = ((cell >> 8) & 0xf0) | sample.map_or(0, |s| s.pen);
+        (cell, sample, index)
+    }
+
+    pub(super) fn strips(&self) -> impl Iterator<Item = Strip> + '_ {
         let mut strip = Strip::default();
-        let mut admitted = 0;
-        for i in 1..=381 {
+        (1..=381).map(move |i| {
+            strip.index = i;
             let control = self.vram_word(0x8200 + i);
             let shrink = self.vram_word(0x8000 + i);
             if control & 0x40 != 0 {
                 strip.x = (strip.x + strip.width) & 511;
             } else {
+                strip.head = i;
                 strip.x = usize::from(self.vram_word(0x8400 + i) >> 7);
                 strip.y = (512 - usize::from(control >> 7)) & 511;
                 strip.height = usize::from(control & 63);
                 strip.zoom = usize::from(shrink & 255);
             }
             strip.width = usize::from((shrink >> 8) & 15) + 1;
-            let relative = (512 + logical_y - strip.y) & 511;
-            if relative < 16 * strip.height {
-                self.draw_strip(fetch, i, strip, relative, &mut pens);
-                admitted += 1;
-                if admitted == 96 {
-                    break;
+            strip
+        })
+    }
+
+    // Admission precedes clipping, even if a whole strip is invisible (§2.4).
+    pub(super) fn admitted(&self, y: usize) -> impl Iterator<Item = (Strip, usize)> + '_ {
+        self.strips()
+            .filter_map(move |strip| strip.relative(y).map(|row| (strip, row)))
+            .take(96)
+    }
+
+    fn prepare_line<F: Fetch + ?Sized>(&self, logical_y: usize, fetch: &F) -> [u16; WIDTH] {
+        let mut pens = [0; WIDTH];
+        let bank = if self.state.bank { BANK } else { 0 };
+        for (strip, relative) in self.admitted(logical_y) {
+            if strip.x >= WIDTH && strip.x + strip.width <= 512 {
+                continue;
+            }
+            let tile = self.sprite_row(fetch, strip, relative);
+            for (x, col) in strip.columns() {
+                let pen = fetch.sprite_pen(tile.fetched, tile.row, tile.column(col));
+                if pen != 0 {
+                    pens[x] = bank | tile.palette() | pen;
                 }
             }
         }
         pens
     }
 
-    fn draw_strip<F: Fetch + ?Sized>(
+    pub(super) fn sprite_row<F: Fetch + ?Sized>(
         &self,
         fetch: &F,
-        sprite: usize,
         strip: Strip,
         relative: usize,
-        pens: &mut [u16; WIDTH],
-    ) {
-        if strip.x >= WIDTH && strip.x + strip.width <= 512 {
-            return;
-        }
-        let (slot, row) = strip.source_row(fetch, relative);
-        let scb = sprite * 64 + slot * 2;
+    ) -> TileRow {
+        let (lookup, mirrored) = strip.lookup(relative);
+        let value = fetch.lookup(strip.zoom, lookup);
+        let source = usize::from(value) ^ if mirrored { 511 } else { 0 };
+        let slot = source >> 4;
+        let row = source & 15;
+        let scb = strip.index * 64 + slot * 2;
         let attr = self.vram_word(scb + 1);
-        let programmed = self.vram_word(scb);
+        let low = self.vram_word(scb);
         let mask = if self.state.raster.mode & 8 != 0 {
             0
         } else if attr & 8 != 0 {
@@ -151,43 +175,74 @@ impl Lspc {
         // The tile number is 20 bits: SCB1 odd word bits 7-4 are tile bits 19-16.
         // Auto-animation replaces low bits only, and the adapter keeps whatever
         // width its board decodes.
-        let tile =
-            u32::from((programmed & !mask) | (u16::from(self.state.raster.animation) & mask))
-                | (u32::from((attr >> 4) & 15) << 16);
+        let programmed = u32::from(low) | (u32::from((attr >> 4) & 15) << 16);
+        let fetched = (programmed & !mask) | (u32::from(self.state.raster.animation) & mask);
         let row = if attr & 2 != 0 { row ^ 15 } else { row };
-        let palette = (attr >> 4) & 0x0ff0;
-        let bank = if self.state.bank { BANK } else { 0 };
-        let mut x = strip.x;
-        let taps = HORIZONTAL_TAPS[..strip.width]
-            .iter()
-            .fold(0_u16, |mask, tap| mask | (1 << tap));
-        for col in 0..16 {
-            if taps & (1 << col) == 0 {
-                continue;
-            }
-            if x < WIDTH {
-                let col = if attr & 1 != 0 { col ^ 15 } else { col };
-                let pen = fetch.sprite_pen(tile, row, col);
-                if pen != 0 {
-                    pens[x] = bank | palette | pen;
-                }
-            }
-            x = (x + 1) & 511;
+        TileRow {
+            lookup,
+            value,
+            mirrored,
+            slot,
+            scb1: [low, attr],
+            programmed,
+            fetched,
+            row,
         }
     }
 }
 
+pub(super) struct TileRow {
+    pub lookup: usize,
+    pub value: u8,
+    pub mirrored: bool,
+    pub slot: usize,
+    pub scb1: [u16; 2],
+    pub programmed: u32,
+    pub fetched: u32,
+    pub row: usize,
+}
+
+impl TileRow {
+    pub fn column(&self, col: usize) -> usize {
+        if self.scb1[1] & 1 != 0 { col ^ 15 } else { col }
+    }
+
+    pub fn palette(&self) -> u16 {
+        (self.scb1[1] >> 4) & 0x0ff0
+    }
+}
+
 #[derive(Clone, Copy, Default)]
-struct Strip {
-    x: usize,
-    y: usize,
-    width: usize,
-    height: usize,
-    zoom: usize,
+pub(super) struct Strip {
+    pub index: usize,
+    pub head: usize,
+    pub x: usize,
+    pub y: usize,
+    pub width: usize,
+    pub height: usize,
+    pub zoom: usize,
 }
 
 impl Strip {
-    fn source_row<F: Fetch + ?Sized>(self, fetch: &F, relative: usize) -> (usize, usize) {
+    pub fn relative(self, y: usize) -> Option<usize> {
+        let relative = (512 + y - self.y) & 511;
+        (relative < 16 * self.height).then_some(relative)
+    }
+
+    pub fn columns(self) -> impl Iterator<Item = (usize, usize)> {
+        let taps = HORIZONTAL_TAPS[..self.width]
+            .iter()
+            .fold(0_u16, |mask, tap| mask | (1 << tap));
+        (0..16)
+            .filter(move |&col| taps & (1 << col) != 0)
+            .enumerate()
+            .filter_map(move |(offset, col)| {
+                let x = (self.x + offset) & 511;
+                (x < WIDTH).then_some((x, col))
+            })
+    }
+
+    fn lookup(self, relative: usize) -> (usize, bool) {
         let mut mirrored = relative >= 256;
         let mut lookup = if mirrored { 511 - relative } else { relative };
         if self.height == 33 {
@@ -198,12 +253,6 @@ impl Strip {
                 mirrored = !mirrored;
             }
         }
-        let value = usize::from(fetch.lookup(self.zoom, lookup));
-        let (slot, row) = (value >> 4, value & 15);
-        if mirrored {
-            (slot ^ 31, row ^ 15)
-        } else {
-            (slot, row)
-        }
+        (lookup, mirrored)
     }
 }
