@@ -2,8 +2,8 @@
 //! The thread around the law: what the host's timing may not change, and what
 //! the commands of the two handles do.
 use top_host_api::{
-    DebugError, DevicePath, EventError, HostEvent, HostEventKind, Rule, RuleId, RuleSelector,
-    StateError, StepUnit, Time, WorkspaceCommand,
+    DebugError, DevicePath, EventError, FamilyCommand, HostEvent, HostEventKind, Rule, RuleId,
+    RuleSelector, StateError, StepUnit, Time, WorkspaceCommand, Ym2610Command,
     clock::{ClockAct, ClockChoice, ClockReading, ClockValue},
 };
 use top_session::{DebugSession, GuardError};
@@ -584,7 +584,9 @@ fn no_handle_changes_a_machine_before_both_loads() {
             power(pad),
             power(HostEventKind::Reset(ResetKind::Soft)),
             Command::Workspace(WorkspaceCommand::Undo),
-            Command::Workspace(WorkspaceCommand::Ym2610ResetSound),
+            Command::Workspace(WorkspaceCommand::Family(FamilyCommand::Ym2610(
+                Ym2610Command::ResetSound,
+            ))),
             Command::Step(StepUnit::Field),
             Command::RunField,
             Command::Resume,

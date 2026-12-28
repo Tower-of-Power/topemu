@@ -7,7 +7,7 @@
 //!
 //! - **DBG3 (#1193, LSPC/graphics panel):** `lspc_supported`, `lspc`,
 //!   `lspc_sprite_tile`, `lspc_fix_tile` via [`crate::cartridge_lspc_view`].
-//! - **DBG5 (#1203, YM2610 panel & sound-command player):** `ym2610_supported`,
+//! - **DBG5 (#1203, YM2610 panel & sound-command player):** `ym2610_ext`,
 //!   `ym2610_view`, `set_ym2610_mix`, `ym2610_send_sound_command`,
 //!   `ym2610_set_hold_68000`, `ym2610_reset_sound`, `set_ym2610_vgm_capture`,
 //!   `clear_ym2610_vgm_capture`, `ym2610_vgm_capture_take`.
@@ -31,7 +31,8 @@ use top_host_api::{
     MutationChange, MutationOrigin, NeoBeamGrid, NeoBusProfile, NeoBusView, NeoEventsProfile,
     NeoEventsView, NeoFaultsView, NeoGeoLspcCounters, NeoGeoProbeExt, NeoSystemDebug, Probe,
     Register, RegisterPoke, Rule, RuleId, SourceId, SourceView, StepUnit, Time, TraceConfig,
-    TraceCpuMask, TraceLogView, TranscriptView, Ym2610Debug, Ym2610MixControl, Ym2610VgmCapture,
+    TraceCpuMask, TraceLogView, TranscriptView, Ym2610Debug, Ym2610MixControl, Ym2610ProbeExt,
+    Ym2610VgmCapture,
 };
 
 use super::NeoGeoSession;
@@ -406,7 +407,97 @@ impl NeoGeoProbeExt for NeoGeoSession {
     }
 }
 
+impl Ym2610ProbeExt for NeoGeoSession {
+    fn ym2610_view(&self) -> Result<Ym2610Debug, DebugError> {
+        self.admit_debug()?;
+        Ok(cartridge_ym2610_view_with_vgm(
+            &self.system,
+            self.debug.ym2610_mix,
+            self.debug.sound_commands.iter().copied().collect(),
+            self.debug.vgm.as_ref(),
+        ))
+    }
+
+    fn set_ym2610_mix(&mut self, mix: Ym2610MixControl) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        self.debug.ym2610_mix = mix;
+        let (mask, _solo_active) = mix_to_stem_mask(mix);
+        self.system.neogeo_set_ym2610_preview_mix(mask);
+        Ok(())
+    }
+
+    fn ym2610_send_sound_command(&mut self, command: u8) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        let reply_before = self.system.neogeo_sound_mailbox().1;
+        self.system
+            .neogeo_debug_send_sound_command(command)
+            .map_err(write_error)?;
+        self.cold_boot_invalidated = true;
+        self.debug
+            .record_sound_command(self.cut(), command, reply_before);
+        Ok(())
+    }
+
+    fn ym2610_set_hold_68000(&mut self, held: bool) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        self.system
+            .neogeo_debug_set_hold_68000(held)
+            .map_err(write_error)?;
+        if held {
+            self.cold_boot_invalidated = true;
+        }
+        Ok(())
+    }
+
+    fn ym2610_reset_sound(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        self.system
+            .neogeo_debug_reset_sound()
+            .map_err(write_error)?;
+        self.cold_boot_invalidated = true;
+        Ok(())
+    }
+
+    fn set_ym2610_vgm_capture(&mut self, recording: bool) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        let snap = self.system.neogeo_ym2610_snapshot();
+        let chip_hz = match self.board() {
+            Board::Mvs => MVS_YM2610_HZ,
+            Board::Aes => AES_YM2610_HZ,
+        };
+        self.debug.set_vgm_capture(
+            recording,
+            self.grid().ticks_per_second(),
+            chip_hz,
+            true,
+            self.cut().edge,
+            (snap.selected_bank, snap.selected_reg),
+        );
+        Ok(())
+    }
+
+    fn clear_ym2610_vgm_capture(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        self.debug.clear_vgm_capture();
+        Ok(())
+    }
+
+    fn ym2610_vgm_capture_take(&self) -> Result<Ym2610VgmCapture, DebugError> {
+        self.admit_debug()?;
+        let log = self.debug.vgm.as_ref().ok_or(DebugError::Unavailable)?;
+        Ok(cartridge_ym2610_vgm_capture_from_log(&self.system, log))
+    }
+}
+
 impl Probe for NeoGeoSession {
+    fn ym2610_ext(&self) -> Option<&dyn Ym2610ProbeExt> {
+        self.admit_debug().ok()?;
+        Some(self)
+    }
+    fn ym2610_ext_mut(&mut self) -> Option<&mut dyn Ym2610ProbeExt> {
+        self.admit_debug().ok()?;
+        Some(self)
+    }
     fn neogeo_ext(&self) -> Option<&dyn NeoGeoProbeExt> {
         self.admit_debug().ok()?;
         Some(self)
@@ -676,92 +767,6 @@ impl Probe for NeoGeoSession {
     fn lspc_fix_tile(&self, tile: u16, bank: u8) -> Option<[[u8; 8]; 8]> {
         self.admit_debug().ok()?;
         Some(self.system.neogeo_debug_fix_tile(tile, bank))
-    }
-
-    // ---- DBG5 (#1203, YM2610 panel, sound-command player, VGM capture) ----
-
-    fn ym2610_supported(&self) -> bool {
-        self.admit_debug().is_ok()
-    }
-
-    fn ym2610_view(&self) -> Result<Ym2610Debug, DebugError> {
-        self.admit_debug()?;
-        Ok(cartridge_ym2610_view_with_vgm(
-            &self.system,
-            self.debug.ym2610_mix,
-            self.debug.sound_commands.iter().copied().collect(),
-            self.debug.vgm.as_ref(),
-        ))
-    }
-
-    fn set_ym2610_mix(&mut self, mix: Ym2610MixControl) -> Result<(), DebugError> {
-        self.admit_debug()?;
-        self.debug.ym2610_mix = mix;
-        let (mask, _solo_active) = mix_to_stem_mask(mix);
-        self.system.neogeo_set_ym2610_preview_mix(mask);
-        Ok(())
-    }
-
-    fn ym2610_send_sound_command(&mut self, command: u8) -> Result<(), DebugError> {
-        self.admit_debug()?;
-        let reply_before = self.system.neogeo_sound_mailbox().1;
-        self.system
-            .neogeo_debug_send_sound_command(command)
-            .map_err(write_error)?;
-        self.cold_boot_invalidated = true;
-        self.debug
-            .record_sound_command(self.cut(), command, reply_before);
-        Ok(())
-    }
-
-    fn ym2610_set_hold_68000(&mut self, held: bool) -> Result<(), DebugError> {
-        self.admit_debug()?;
-        self.system
-            .neogeo_debug_set_hold_68000(held)
-            .map_err(write_error)?;
-        if held {
-            self.cold_boot_invalidated = true;
-        }
-        Ok(())
-    }
-
-    fn ym2610_reset_sound(&mut self) -> Result<(), DebugError> {
-        self.admit_debug()?;
-        self.system
-            .neogeo_debug_reset_sound()
-            .map_err(write_error)?;
-        self.cold_boot_invalidated = true;
-        Ok(())
-    }
-
-    fn set_ym2610_vgm_capture(&mut self, recording: bool) -> Result<(), DebugError> {
-        self.admit_debug()?;
-        let snap = self.system.neogeo_ym2610_snapshot();
-        let chip_hz = match self.board() {
-            Board::Mvs => MVS_YM2610_HZ,
-            Board::Aes => AES_YM2610_HZ,
-        };
-        self.debug.set_vgm_capture(
-            recording,
-            self.grid().ticks_per_second(),
-            chip_hz,
-            true,
-            self.cut().edge,
-            (snap.selected_bank, snap.selected_reg),
-        );
-        Ok(())
-    }
-
-    fn clear_ym2610_vgm_capture(&mut self) -> Result<(), DebugError> {
-        self.admit_debug()?;
-        self.debug.clear_vgm_capture();
-        Ok(())
-    }
-
-    fn ym2610_vgm_capture_take(&self) -> Result<Ym2610VgmCapture, DebugError> {
-        self.admit_debug()?;
-        let log = self.debug.vgm.as_ref().ok_or(DebugError::Unavailable)?;
-        Ok(cartridge_ym2610_vgm_capture_from_log(&self.system, log))
     }
 
     // ---- DBG6 (#1217, Neo Geo cartridge system panel) ----

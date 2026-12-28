@@ -374,7 +374,7 @@ pub(crate) fn ngcd_ym2610_vgm_capture(
 }
 
 /// Build the cartridge board (`System<NeoGeo>`) YM2610 panel snapshot at the
-/// current cut, returned by `NeoGeoSession`'s `Probe::ym2610_view` alongside
+/// current cut, returned by `NeoGeoSession`'s `Ym2610ProbeExt::ym2610_view` alongside
 /// [`crate::cartridge_lspc_view`].
 #[must_use]
 pub fn cartridge_ym2610_view(
