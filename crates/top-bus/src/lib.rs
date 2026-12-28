@@ -1698,6 +1698,16 @@ pub trait Observer {
     /// `[pc, a, x, y, s, p]` of master `master`, with the registers the instruction at
     /// `pc` will see. Delivered just before its `ProbeEvent::Insn`.
     fn cpu_registers(&mut self, _master: MasterId, _pc: u32, _registers: [u16; 6]) {}
+    /// Qualified cycles and instruction fragments (ADR-0084). Independent of
+    /// single-CPU backing, MD stack boundaries and stop requests.
+    const PHYSICAL_EVIDENCE: bool = false;
+    fn wants_physical_evidence(&self) -> bool {
+        Self::PHYSICAL_EVIDENCE
+    }
+    /// Stage in the observer's rewindable journal. Only the retained pass
+    /// may publish. Producers call [`observe::emit_evidence`] for both gates.
+    fn record_evidence(&mut self, _record: &observe::EvidenceRecord) {}
+
     /// Whether this observer wants the storage behind each bus cycle of a board that
     /// can say (`cycle_backing`). Default off, so Play and shipping observers pay nothing.
     const CYCLE_BACKING: bool = false;

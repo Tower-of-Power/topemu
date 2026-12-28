@@ -1,7 +1,86 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Allocation-free MD observation vocabulary shared by capture owners and consumers.
+//! Allocation-free physical evidence (ADR-0084) and MD observation vocabulary.
 pub use super::{CycleKind, CycleReq, CycleStatus, InputKind};
 use top_time::{DomainId, Time};
+
+/// Stable composition-local dictionary keys. Two CPUs of one ISA and an
+/// independent DMA engine each have their own producer.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct ProducerId(pub u16);
+
+/// One physical storage instance, shared across aliases and producers.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct StoreId(pub u16);
+
+/// A producer numbers all its events at an edge before filtering. The
+/// journal restores this counter on withdrawal, including same-tick ties.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EvidenceKey {
+    pub producer: ProducerId,
+    pub at: Time,
+    pub ordinal: u32,
+}
+
+/// Byte position in the original transfer or instruction, in address order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EvidencePart {
+    pub event: EvidenceKey,
+    pub byte: u32,
+}
+
+/// A nonempty half-open range of physical bytes in one store.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PhysicalSpan {
+    pub store: StoreId,
+    pub start: u64,
+    pub end: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EvidenceBacking {
+    /// Bytes actually sampled, consumed or committed.
+    Physical(PhysicalSpan),
+    /// No storage behind the access, e.g. a device port.
+    Unbacked,
+    /// The target discarded the write. Never marks storage modified.
+    IgnoredWrite,
+    /// No proof of the mapping, e.g. on attach with a populated queue.
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EvidenceKind {
+    Cycle {
+        kind: CycleKind,
+        status: CycleStatus,
+        role: super::CycleRole,
+    },
+    /// Bytes consumed at execution, with the original fetch position when
+    /// known. A speculative fetch alone never implies execution.
+    Instruction { fetch: Option<EvidencePart> },
+}
+
+/// One contiguous fragment. Split at every window, lane or disposition
+/// change. Repeat the original logical address (PC for instructions) in
+/// producer units. Pack bytes in address order, first byte in the low bits.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EvidenceRecord {
+    pub part: EvidencePart,
+    pub logical: u64,
+    pub kind: EvidenceKind,
+    pub backing: EvidenceBacking,
+    pub size: super::Size,
+    pub data: u32,
+}
+
+/// Keep all resolution, copying and record construction inside `build`.
+#[inline]
+pub fn emit_evidence<O: super::Observer>(observer: &mut O, build: impl FnOnce() -> EvidenceRecord) {
+    if O::ENABLED && O::PHYSICAL_EVIDENCE && observer.wants_physical_evidence() {
+        observer.record_evidence(&build());
+    }
+}
+
 pub const CAPTURED_BYTES: usize = 32;
 pub const SOURCE_M68000: u16 = 0x0001;
 pub const SOURCE_Z80: u16 = 0x0002;
