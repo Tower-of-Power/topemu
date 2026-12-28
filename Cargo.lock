@@ -5101,6 +5101,7 @@ dependencies = [
  "elf",
  "gimli",
  "serde_json",
+ "sha2 0.10.9",
  "top-bus",
  "top-host-api",
  "top-systems",

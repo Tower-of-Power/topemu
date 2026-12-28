@@ -1,20 +1,30 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Passive AES/MVS inspection. Each call projects one admitted session snapshot.
+//! Passive AES/MVS inspection. Each live input is read at one admitted cut.
+
+use std::io::Read;
 
 use serde_json::{Map, Value, json};
-use top_host_api::{NeoDipClass, NeoProtectionValue, NeoSystemDebug};
+use top_host_api::{NeoDipClass, NeoProtectionValue, NeoSystemDebug, Probe};
+use top_probe::neogeo_driver::{ALGORITHM_REVISION, Classification, Fingerprint, WINDOW_BYTES};
 
-use crate::{Result, Server, ToolError, args::Args, server::Output};
+use crate::{
+    Result, Server, ToolError,
+    args::Args,
+    inspect::{hex, write_file},
+    server::{Output, Session},
+};
+
+fn cartridge_view(probe: &dyn Probe) -> Result<NeoSystemDebug> {
+    let cart = probe.neogeo_ext().ok_or_else(|| {
+        ToolError::new(
+            "These tools require a Neo Geo AES/MVS cartridge board. Neo Geo CD is unsupported.",
+        )
+    })?;
+    cart.neogeo_system_view().map_err(Into::into)
+}
 
 fn snapshot(server: &mut Server) -> Result<NeoSystemDebug> {
-    server.session()?.probe(|probe| {
-        let cart = probe.neogeo_ext().ok_or_else(|| {
-            ToolError::new(
-                "These tools require a Neo Geo AES/MVS cartridge board. Neo Geo CD is unsupported.",
-            )
-        })?;
-        cart.neogeo_system_view().map_err(Into::into)
-    })
+    server.session()?.probe(|probe| cartridge_view(probe))
 }
 
 fn bank_state(view: &NeoSystemDebug) -> Value {
@@ -109,4 +119,150 @@ pub(crate) fn system(server: &mut Server, _: &Args) -> Result<Output> {
         "free_entries": card.free_entries,
     });
     Ok(result.into())
+}
+
+const MAX_DRIVER_LENGTH: u64 = 1 << 20;
+const MAX_MANIFEST_BYTES: u64 = 64 * MAX_DRIVER_LENGTH + 1024;
+
+fn driver_summary(offset: u64, driver: &Fingerprint) -> Value {
+    json!({
+        "algorithm_revision": ALGORITHM_REVISION,
+        "offset": offset,
+        "length": driver.length,
+        "sha256": hex(&driver.sha256),
+        "window_bytes": WINDOW_BYTES,
+        "distinct_windows": driver.windows().len(),
+    })
+}
+
+fn read_driver(session: &mut Session, args: &Args) -> Result<(Fingerprint, Value)> {
+    let offset = args.int("offset").unwrap_or(0);
+    let requested = args.int("length");
+    let (bytes, slot, tick) = session.probe(move |probe| {
+        let view = cartridge_view(probe)?;
+        let (space, size) = probe
+            .address_spaces()
+            .iter()
+            .find(|&&(_, name)| name == "M1 ROM")
+            .and_then(|&(space, _)| probe.memory_len(space).map(|size| (space, size)))
+            .filter(|&(_, size)| size != 0)
+            .ok_or_else(|| ToolError::new("The active cartridge has no M1 ROM data."))?;
+        let available = size.saturating_sub(offset);
+        let length = requested.unwrap_or(available.min(0x6000));
+        if length == 0 || length > available || length > MAX_DRIVER_LENGTH {
+            return Err(ToolError(format!(
+                "Select 1 to {MAX_DRIVER_LENGTH} bytes within the {size}-byte M1 ROM."
+            )));
+        }
+        let mut bytes = vec![0; usize::try_from(length).unwrap()];
+        probe.peek(space, offset, &mut bytes)?;
+        Ok((bytes, view.banks.active_slot, view.cut.edge))
+    })?;
+    let driver = Fingerprint::new(&bytes);
+    let mut summary = driver_summary(offset, &driver);
+    summary["active_slot"] = json!(slot);
+    summary["masterClock"] = json!(tick);
+    Ok((driver, summary))
+}
+
+fn digest(text: &str) -> Option<[u8; 32]> {
+    if text.len() != 64 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut bytes = [0; 32];
+    for (i, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(bytes)
+}
+
+fn parse_manifest(value: &Value) -> Option<(Fingerprint, Value)> {
+    let offset = value["offset"].as_u64()?;
+    let length = value["length"].as_u64()?;
+    offset.checked_add(length)?;
+    if value["algorithm_revision"] != ALGORITHM_REVISION
+        || value["window_bytes"] != WINDOW_BYTES
+        || !(1..=MAX_DRIVER_LENGTH).contains(&length)
+    {
+        return None;
+    }
+    let sha256 = digest(value["sha256"].as_str()?)?;
+    let encoded = value["window_sha256"].as_str()?;
+    let count = usize::try_from(value["distinct_windows"].as_u64()?).ok()?;
+    if encoded.len() != count.checked_mul(64)? || !encoded.is_ascii() {
+        return None;
+    }
+    let windows = (0..count)
+        .map(|i| digest(&encoded[64 * i..64 * i + 64]))
+        .collect::<Option<Vec<_>>>()?;
+    let driver = Fingerprint::from_manifest(usize::try_from(length).ok()?, sha256, windows)?;
+    let summary = driver_summary(offset, &driver);
+    Some((driver, summary))
+}
+
+fn read_manifest(path: &str) -> Result<(Fingerprint, Value)> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(MAX_MANIFEST_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_MANIFEST_BYTES {
+        return Err(ToolError::new("M1 fingerprint manifest too large."));
+    }
+    serde_json::from_slice(&bytes)
+        .ok()
+        .as_ref()
+        .and_then(parse_manifest)
+        .ok_or_else(|| {
+            ToolError(format!(
+                "Invalid or incompatible M1 fingerprint manifest: {path}"
+            ))
+        })
+}
+
+fn comparison(driver: &Fingerprint, reference: &Fingerprint, mut row: Value) -> Value {
+    let result = driver.compare(reference);
+    row["classification"] = json!(match result.classification {
+        Classification::ExactMatch => "exact_match",
+        Classification::Similar => "similar",
+        Classification::Unknown => "unknown",
+    });
+    row["shared_windows"] = json!(result.shared_windows);
+    row["overlap_score"] = json!(f64::from(result.overlap_basis_points) / 10_000.0);
+    row
+}
+
+pub(crate) fn driver_fingerprint(server: &mut Server, args: &Args) -> Result<Output> {
+    let references = |name| {
+        args.any(name)
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice)
+    };
+    let sessions = references("reference_sessions");
+    let manifests = references("manifests");
+    if sessions.len() + manifests.len() > 16 {
+        return Err(ToolError::new(
+            "At most 16 M1 fingerprint references per call.",
+        ));
+    }
+    let (driver, mut summary) = read_driver(server.session()?, args)?;
+    let mut rows = Vec::new();
+    for spec in sessions.iter().filter_map(Value::as_str) {
+        let handle = server.resolve_session(spec)?;
+        let (other, mut row) = read_driver(server.session_mut(&handle)?, args)?;
+        row["session"] = json!(spec);
+        rows.push(comparison(&driver, &other, row));
+    }
+    for path in manifests.iter().filter_map(Value::as_str) {
+        let (other, mut row) = read_manifest(path)?;
+        row["manifest"] = json!(path);
+        rows.push(comparison(&driver, &other, row));
+    }
+    if let Some(path) = args.text("path") {
+        let mut manifest = driver_summary(args.int("offset").unwrap_or(0), &driver);
+        manifest["window_sha256"] = Value::String(hex(driver.windows().as_flattened()));
+        write_file(path, manifest.to_string().as_bytes())?;
+        summary["path"] = json!(path);
+    }
+    summary["comparisons"] = Value::Array(rows);
+    Ok(summary.into())
 }

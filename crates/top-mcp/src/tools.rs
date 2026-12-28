@@ -994,6 +994,18 @@ pub(crate) const TOOLS: &[Tool] = &[
         neogeo::system,
     ),
     tool(
+        "neogeo.driver_fingerprint",
+        "Hash a normalized AES/MVS M1 ROM range and compare distinct 16-byte windows with local references.",
+        &[
+            Param::new("offset", Kind::Integer, "M1 byte offset, default 0."),
+            Param::new("length", Kind::Integer, "Bytes to hash, up to 1 MiB. Defaults to the available bytes up to $6000 from offset."),
+            Param::new("reference_sessions", Kind::Strings, "Open cartridge session aliases or handles to inspect with the same range options."),
+            Param::new("manifests", Kind::Strings, "Local fingerprint JSON files. At most 16 references total."),
+            Param::new("path", Kind::Text, "Write the selected fingerprint as a local digest-only JSON manifest."),
+        ],
+        neogeo::driver_fingerprint,
+    ),
+    tool(
         "lspc.inspect",
         "Inspect Neo Geo cartridge or CD video latches, stores and sprite evaluation at the current cut.",
         &[Param::new(

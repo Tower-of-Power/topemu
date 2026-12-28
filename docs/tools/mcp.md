@@ -221,7 +221,7 @@ session.close      {"session":"ref"}
 | Time | `run.step_frames`, `run.step_until`, `run.step`, `run.step_device`, `run.status`, `run.stop` (returns the status), `run.start` (refused) |
 | Processors | `cpu.list`, `cpu.registers`, `cpu.write_registers`, `cpu.read_memory`, `cpu.write_memory`, `cpu.disassemble` |
 | Memory | `mem.spaces`, `mem.read`, `mem.write`, `memory.list`, `memory.read`, `memory.write`, `memory.track_writers`, `memory.last_writer` |
-| Neo Geo AES/MVS | `neogeo.banks`, `neogeo.system` |
+| Neo Geo AES/MVS | `neogeo.banks`, `neogeo.system`, `neogeo.driver_fingerprint` |
 | Hosted libretro | `libretro.cores` |
 | Native ports | `native.inspect` |
 | Breakpoints | `breakpoint.create`, `breakpoint.list`, `breakpoint.delete` |
@@ -330,6 +330,52 @@ the `watchdog_due` clock edge, Debug DIP pointer and values, and memory card
 status. On MVS it also reports active-low boot and live DIP bytes with switch
 states, RTC date, time and serial state, and backup RAM status. The `dips`,
 `rtc` and `backup_ram` sections are null on AES.
+
+### Neo Geo sound-driver fingerprints
+
+`neogeo.driver_fingerprint` reads the active AES/MVS slot's normalized
+`M1 ROM` at a stopped cut, independently of SM1 routing and Z80 banks.
+With `{}` it hashes the first `min(size, $6000)` bytes. Set `offset` and
+`length` in bytes to select another range. Omitting `length` takes up to
+`$6000` bytes from that offset in each session. Explicit lengths must fit
+in full and be between 1 byte and 1 MiB. Empty slots, missing or empty M1
+storage, other systems (including CD) and closed debugger gates are errors.
+
+Use `path` to save a local JSON manifest, then compare against that file,
+open sessions or both. For example, with three named sessions open,
+
+```text
+neogeo.driver_fingerprint {"session":"baseline","path":"baseline.json"}
+neogeo.driver_fingerprint {"session":"candidate","offset":0,"length":"$4000","reference_sessions":["alternate"],"manifests":["baseline.json"]}
+```
+
+The result gives the range (`offset`, `length`), its full `sha256`,
+`algorithm_revision`, `window_bytes`, `distinct_windows`, `active_slot` and
+`masterClock`. Each entry in `comparisons` reports its own range and digests
+in summary form, plus `shared_windows`, `overlap_score` and `classification`.
+Session references use the same range options as the target. File references
+use their saved ranges. Up to 16 references are accepted, in session order
+then file order. Without references, `comparisons` is empty.
+
+Revision 1 slides a 16-byte window one byte at a time, skips all-zero and
+all-`FF` windows and counts each remaining SHA-256 once. Padding still counts
+in the whole-range SHA-256. The score is the intersection size divided by the
+smaller distinct count, rounded down to four decimal places, or zero when
+either set is empty.
+
+- `exact_match` requires at least one retained window, equal lengths, equal
+  whole-range SHA-256 and equal window sets. Offsets can differ.
+- `similar` requires at least 16 shared windows and a score of at least 0.5
+  after the exact comparison fails. A truncated range can score 1.0.
+- `unknown` covers everything else, including padding alone and ranges
+  shorter than one window.
+
+A manifest stores the six range and fingerprint fields above plus
+`window_sha256`, the distinct window digests in ascending order concatenated
+as 64 hex digits each. It contains no ROM bytes. Use trusted local files.
+The tool checks format and revision but cannot verify their contents against
+absent media. Keep signatures local. Matches provide research leads only
+and never change emulation.
 
 ### Neo Geo video snapshots
 
