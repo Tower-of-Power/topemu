@@ -159,6 +159,8 @@ fn compare(start: &Cpu, code: [u16; 2], fault: Option<usize>) -> usize {
         assert!(cpu.mid_step());
         // What a program can see is still the state before the step.
         assert_eq!(cpu.regs, start.regs, "{code:04X?}");
+        assert_eq!(cpu.clocks(), start.clocks(), "{code:04X?}");
+        assert_eq!((cpu.expevt, cpu.tea), (start.expevt, start.tea));
         parts += 1;
     };
     assert!(!cpu.mid_step() && !cpu.holds_bus());
@@ -207,6 +209,29 @@ fn number_of_parts() {
     // FMOV @R2,DR2 moves its two longwords in one access.
     let wide = core(sr::MD, fpscr::SZ, 0);
     assert_eq!(compare(&wide, [0xF228, NOP], None), 2);
+}
+
+#[test]
+fn suspended_calls_and_returns_keep_the_old_link_and_register_bank() {
+    let mut start = core(sr::MD, 0, 0);
+    // Give the preceding instruction nonzero clocks, and RTE a new bank.
+    assert_eq!(
+        start.step(&mut Script::new([NOP, NOP], None)),
+        Event::Executed
+    );
+    start.regs.pc = CODE;
+    // Even reserved bits of a loaded SR survive a suspended bank change.
+    start.regs.sr |= 1 << 31;
+    start.regs.pr = 0x1234;
+    start.regs.r_bank[1] = 0x1000;
+    start.regs.spc = 0x2000;
+    // BSR, BSRF, JSR, RTE.
+    for branch in [0xB000, 0x0003, 0x400B, 0x002B] {
+        for fault in [None, Some(0), Some(1)] {
+            // Suspend at the slot fetch and between the read and write.
+            compare(&start, [branch, TAS_R1], fault);
+        }
+    }
 }
 
 #[test]
