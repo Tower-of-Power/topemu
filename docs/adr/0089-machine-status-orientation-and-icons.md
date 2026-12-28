@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0089 — Machine status for the interface: screen orientation and panel icons
 
-- Status: Proposed
+- Status: Accepted, 2026-12-28
 - Date: 2026-12-28
-- Deciders: the owner or the architecture guardian under the owner's delegation
+- Deciders: the architecture guardian under the owner's delegation
 - Inputs: #3258, epic #3062, [WonderSwan gaps 3 and 5](../research/wswan/plan.md),
   [ADR-0051 §§6, 8](0051-wonderswan-family.md),
   [ADR-0063 §§2, 9, 12](0063-video-frame-contract-views-interlace-rasters.md),
