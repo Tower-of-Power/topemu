@@ -195,7 +195,7 @@ pub(crate) fn palette(server: &mut Server, args: &Args) -> Result<Output> {
 fn hit_color(bank: u8, color: LspcColor) -> Value {
     json!({
         "bank": bank, "index": color.index, "palette": color.index / 16,
-        "pen": color.index & 15, "word": color.word, "dark": lspc::dark(color.word),
+        "pen": color.pen(), "word": color.word, "dark": lspc::dark(color.word),
     })
 }
 
@@ -217,7 +217,7 @@ fn sprite_hit(s: &LspcSpriteHit, bank: u8, cd: bool) -> Value {
         })
     });
     json!({
-        "layer": "sprite", "strip": s.index, "transparent": s.color.index & 15 == 0,
+        "layer": "sprite", "strip": s.index, "transparent": s.color.pen() == 0,
         "color": hit_color(bank, s.color),
         "controls": controls(s.index, s.controls),
         "chain_from": s.chain.map(|(i, words)| controls(i, words)),
@@ -246,7 +246,7 @@ fn fix_hit(f: &LspcFixHit, bank: u8, source: LspcFixSource, x: usize, y: usize) 
         })
     });
     json!({
-        "layer": "fix", "transparent": f.color.index & 15 == 0, "color": hit_color(bank, f.color),
+        "layer": "fix", "transparent": f.color.pen() == 0, "color": hit_color(bank, f.color),
         "cell": {"column": x / 8, "row": y / 8, "address": 0x7000 + x / 8 * 32 + y / 8,
             "word": f.cell, "tile": f.cell & 0x0fff, "bank": f.bank},
         "markers": markers, "row": y % 8, "column": x % 8,

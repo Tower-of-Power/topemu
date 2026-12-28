@@ -12,6 +12,14 @@ pub struct LspcColor {
     pub word: u16,
 }
 
+impl LspcColor {
+    /// The four-bit pen within the palette. Pen zero is transparent on sprites and FIX.
+    #[must_use]
+    pub const fn pen(self) -> u16 {
+        self.index & 15
+    }
+}
+
 /// A sprite fetch after strip selection. Addresses are byte offsets in
 /// normalized C data or CD sprite RAM. A hole has no physical address.
 #[derive(Clone, Debug, Eq, PartialEq)]
