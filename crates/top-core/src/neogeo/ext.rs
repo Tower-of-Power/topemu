@@ -444,9 +444,15 @@ pub trait NeoGeoDebugExt: Sized {
     #[must_use]
     fn neogeo_debug_sound_byte(&self, address: u16) -> u8;
 
-    /// Read-only view of a block of storage.
+    /// Read-only view of a block of storage at the active slot.
     #[must_use]
     fn neogeo_debug_memory(&self, memory: NeoGeoDebugMemory) -> &[u8];
+
+    /// Borrow the bytes and length for a capture without selecting the slot.
+    /// Board storage is shared across fitted slots, even empty ones. Absent
+    /// blocks and out-of-range slots yield an empty slice.
+    #[must_use]
+    fn neogeo_debug_memory_at(&self, slot: usize, memory: NeoGeoDebugMemory) -> &[u8];
 
     /// The fix source in effect now, and the recipe's bank type that applies to
     /// it ([`FixBank::None`] for the board SFIX).
@@ -533,6 +539,11 @@ pub trait NeoGeoDebugExt: Sized {
     /// for VGM capture data blocks. Empty slices when no cartridge is fitted.
     #[must_use]
     fn neogeo_debug_pcm_regions(&self) -> (&[u8], Option<&[u8]>);
+
+    /// Physical sample regions for a specific slot. A shared B bus has no
+    /// separate region, even though its debugger view reads the A bytes.
+    #[must_use]
+    fn neogeo_debug_pcm_regions_at(&self, slot: usize) -> (&[u8], Option<&[u8]>);
 
     /// Set the host-only YM2610 presentation mute/solo mask (T-NEO-DBG5).
     /// Canonical chip state, mixer state, savestate and PCM stay bit-identical.

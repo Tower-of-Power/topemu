@@ -48,7 +48,7 @@ use crate::debug::{
     },
 };
 
-const STORAGE: [(AddressSpace, &str, NeoGeoDebugMemory); 11] = [
+const STORAGE: [(AddressSpace, &str, NeoGeoDebugMemory); 17] = [
     (AddressSpace(2), "Work RAM", NeoGeoDebugMemory::Work),
     (AddressSpace(3), "Z80 RAM", NeoGeoDebugMemory::SoundRam),
     (AddressSpace(4), "Palette RAM", NeoGeoDebugMemory::Palette),
@@ -72,9 +72,27 @@ const STORAGE: [(AddressSpace, &str, NeoGeoDebugMemory); 11] = [
         "Board fix (SFIX)",
         NeoGeoDebugMemory::BoardFix,
     ),
+    (AddressSpace(13), "M1 ROM", NeoGeoDebugMemory::M1),
+    (
+        AddressSpace(14),
+        "Board SM1 ROM",
+        NeoGeoDebugMemory::BoardSm1,
+    ),
+    (
+        AddressSpace(15),
+        "ADPCM-A ROM (V_A)",
+        NeoGeoDebugMemory::AdpcmA,
+    ),
+    (
+        AddressSpace(16),
+        "ADPCM-B ROM (V_B)",
+        NeoGeoDebugMemory::AdpcmB,
+    ),
+    (AddressSpace(17), "Cart RAM", NeoGeoDebugMemory::CartRam),
+    (AddressSpace(18), "PVC RAM", NeoGeoDebugMemory::PvcRam),
 ];
 
-const SPACES: [(AddressSpace, &str); 13] = [
+const SPACES: [(AddressSpace, &str); 19] = [
     (NEO_M68K_SPACE, "68000 memory"),
     (NEO_Z80_SPACE, "Z80 memory"),
     (STORAGE[0].0, STORAGE[0].1),
@@ -88,6 +106,12 @@ const SPACES: [(AddressSpace, &str); 13] = [
     (STORAGE[8].0, STORAGE[8].1),
     (STORAGE[9].0, STORAGE[9].1),
     (STORAGE[10].0, STORAGE[10].1),
+    (STORAGE[11].0, STORAGE[11].1),
+    (STORAGE[12].0, STORAGE[12].1),
+    (STORAGE[13].0, STORAGE[13].1),
+    (STORAGE[14].0, STORAGE[14].1),
+    (STORAGE[15].0, STORAGE[15].1),
+    (STORAGE[16].0, STORAGE[16].1),
 ];
 
 const CPUS: [DebugCpu; 2] = neo::cpus::<System<NeoGeo>>();
