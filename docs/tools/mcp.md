@@ -221,6 +221,7 @@ session.close      {"session":"ref"}
 | Time | `run.step_frames`, `run.step_until`, `run.step`, `run.step_device`, `run.status`, `run.stop` (returns the status), `run.start` (refused) |
 | Processors | `cpu.list`, `cpu.registers`, `cpu.write_registers`, `cpu.read_memory`, `cpu.write_memory`, `cpu.disassemble` |
 | Memory | `mem.spaces`, `mem.read`, `mem.write`, `memory.list`, `memory.read`, `memory.write`, `memory.track_writers`, `memory.last_writer` |
+| Neo Geo AES/MVS | `neogeo.banks`, `neogeo.system` |
 | Hosted libretro | `libretro.cores` |
 | Native ports | `native.inspect` |
 | Breakpoints | `breakpoint.create`, `breakpoint.list`, `breakpoint.delete` |
@@ -291,6 +292,44 @@ available.
 | `unequal_tail` | All paired instructions match. The exhausted side of `first` is null. |
 | `equal_retained` | Both selected suffixes match. `first` is null. This says nothing about history before the anchors, including evicted entries. |
 | `inconclusive_gap` | `equal_prefix` is null. Check each side's `gap` for a disabled log, stale epoch, unavailable start, wrong CPU or discontinuity. A lost start never slides forward to the oldest survivor. |
+
+### Neo Geo cartridge inspection
+
+Call `neogeo.banks` or `neogeo.system` with `{}` or a session selector such as
+`{"session":"cabinet"}`. Each call reads one stopped AES or MVS session through
+its debugger gate. It leaves the clock, link, calendar and protection devices
+untouched. Neo Geo CD has no cartridge board and refuses both calls.
+
+For recordings with multiple sessions, use a named alias and open the same
+alias before replay. The recorder removes generated handles such as
+`session-1` from the `session` argument, so replay would use the active session.
+
+`neogeo.banks` reports the board, `masterClock`, `clock_domain`, `tick_hz` and
+the mapping at that cut.
+
+- `active_slot` starts at zero. Check `cartridge_present` before using any bank
+  values. An empty slot still has a slot number and counts toward `slot_count`.
+- `p_bank` is the plain bank latch. `p_bank_base` is the effective P byte
+  offset at the start of the 68000 window ($200000), including SMA or PVC
+  bank selection. `z80_banks` holds selectors in port order $08 through $0B.
+  The corresponding `z80_windows` start at $F000, $E000, $C000 and $8000.
+- `q1_vectors_latch` and `q5_source_latch` are bits 1 and 5 of `latch_bits`.
+  Q1 selects cartridge vectors when set. Q5 alone cannot identify the Z80
+  sound ROM during an MVS slot switch. Effective sound overrides are outside
+  this view. `fix_source` reports `board` or `cartridge` independently of Q5,
+  alongside the cartridge's `fix_bank` mode and the selected `palette_bank`.
+  `link_status` is null without a link device.
+- `protection` contains `chip`, an optional `summary` and typed `fields`.
+  For example, SMA exposes numeric `rng`, `bank_index` and `bank_base` plus
+  boolean `plain_latch_active`. PVC includes the four `bank_regs` bytes in
+  address order and the colour registers. Serial devices expose `command`
+  and `counter`. A plain cartridge has an empty fields object.
+
+`neogeo.system` includes the same fields plus shadow, IRQ level and flops,
+the `watchdog_due` clock edge, Debug DIP pointer and values, and memory card
+status. On MVS it also reports active-low boot and live DIP bytes with switch
+states, RTC date, time and serial state, and backup RAM status. The `dips`,
+`rtc` and `backup_ram` sections are null on AES.
 
 ### Neo Geo video snapshots
 
