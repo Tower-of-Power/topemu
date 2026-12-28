@@ -565,6 +565,18 @@ fn lua_captures_the_published_static_menu_and_each_cursor_transition() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn lua_keeps_rotated_and_flipped_snapshots_in_raw_order() {
+    for mode in ["rot270", "flip"] {
+        let mut session = lua_machine(mode);
+        let mut out = Capture::default();
+        session.push_event(pad(1, 256)).unwrap();
+        assert_eq!(out.run(&mut session, RUN), RunOutcome::FrameDone);
+        assert_eq!(out.pictures[0], [0, 1, 0, 0, 1, 0, 0, 0]);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn lua_rejects_a_truncated_snapshot_without_publishing_a_field() {
     let mut session = lua_machine("short");
     let mut out = Capture::default();
@@ -583,6 +595,10 @@ fn lua_resolves_owner_and_cpu_ram_without_reading_the_bus() {
         .collect();
     assert_eq!(session.ram(cpu, "program", 0x1000, 190), Ok(expected));
     assert_eq!(session.ram(cpu, "program", 0x17fe, 2), Ok(vec![1, 4]));
+    // Absolute and parent-relative paths can resolve to the same full tag
+    // from several devices without making the backing ambiguous.
+    assert_eq!(session.ram(cpu, "program", 0xa001, 2), Ok(vec![10, 13]));
+    assert_eq!(session.ram(cpu, "program", 0xb002, 2), Ok(vec![13, 16]));
     for (addr, len) in [
         (0x0fff, 2), // straddles the start
         (0x17ff, 2), // straddles the end
@@ -593,6 +609,8 @@ fn lua_resolves_owner_and_cpu_ram_without_reading_the_bus() {
         (0x6000, 1), // wide backing
         (0x7000, 1), // undersized backing
         (0x8000, 1), // missing backing
+        (0x9000, 1), // owner and imported subdevice both have a 2 KiB buffer
+        (0xc000, 1), // empty share tag
     ] {
         assert_eq!(
             session.ram(cpu, "program", addr, len),

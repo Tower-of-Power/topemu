@@ -200,22 +200,23 @@ local function entry_overlap(s, e, m, base, last)
     return any, all
 end
 
--- The map exposes the CPU, but external entries resolve relative to its
--- owner. Lua omits the per-entry base, so refuse competing resolutions.
--- MAME f34f025 (single-source), src/emu/addrmap.cpp:767-795,
--- emumem_aspace.cpp:636-661, src/frontend/mame/luaengine_mem.cpp:134-175,700-725.
-local function ram_share(device, entry)
-    local tag = entry.share
-    local share = device:memshare(tag)
-    if device.owner and tag:sub(1, 1) ~= ":" then
-        local external = device.owner:memshare(tag)
-        if share and external and share.tag ~= external.tag then return end
-        share = share or external
+-- A flattened map can contain entries from the CPU, its owner and imported
+-- subdevices. Lua omits the per-entry base. Resolve against every possible
+-- base and require a unique full tag with the exact backing geometry.
+-- MAME f34f025 (single-source), src/emu/addrmap.cpp:767-795,886-955,
+-- emumem_aspace.cpp:636-661,722-741, src/frontend/mame/luaengine.cpp:249-277,1494,
+-- luaengine_mem.cpp:134-175,700-725,797-802.
+local function ram_share(entry)
+    local size = entry.address_end - entry.address_start + 1
+    local share
+    for _, device in pairs(manager.machine.devices) do
+        local candidate = device:memshare(entry.share)
+        if candidate and candidate.bytewidth == 1 and candidate.size == size then
+            if not candidate.tag or (share and share.tag ~= candidate.tag) then return end
+            share = candidate
+        end
     end
-    if share and share.bytewidth == 1
-        and share.size == entry.address_end - entry.address_start + 1 then
-        return share
-    end
+    return share
 end
 
 local function inspect(op, body)
@@ -251,7 +252,7 @@ local function inspect(op, body)
         end
     end
     if not found then return end
-    local share = ram_share(map.device, found)
+    local share = ram_share(found)
     if not share then return end
     local keep = ~found.address_mirror
     local start_addr = found.address_start
