@@ -23,6 +23,7 @@ pub mod observe;
 #[path = "debug/pcfx_timing.rs"]
 pub mod pcfx_timing;
 pub mod saves;
+pub mod status;
 pub mod wire;
 pub mod wswan;
 
@@ -43,6 +44,7 @@ pub use execution::{
 };
 pub use keys::{DeviceKeys, KeySet};
 pub use saves::{SaveDecl, SaveId};
+pub use status::{IconRow, MachineStatus, PanelIcons, ScreenOrientation, ScreenRotation};
 pub use top_bus::{
     DevicePath,
     av::{Level, RumbleMotor},
@@ -99,6 +101,13 @@ pub trait CoreSession {
     fn info(&self) -> &CoreInfo;
     fn caps(&self) -> &SessionCaps;
     fn av_info(&self) -> AvInfo;
+    /// Main-screen turn and panel lights at the current cut (ADR-0089).
+    /// Read after each retained frame step, even a repeat, and again after
+    /// reset, restore or a live override. Reads never advance or acknowledge
+    /// anything. `None` leaves the host's existing presentation path in use.
+    fn machine_status(&self) -> Option<MachineStatus> {
+        None
+    }
     /// The handheld's panel at this cut, separate from the native scan
     /// (ADR-0051 §§6, 8). Read again after a restore or a live option.
     fn wswan_panel(&self) -> Option<wswan::Panel> {

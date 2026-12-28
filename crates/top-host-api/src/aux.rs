@@ -416,9 +416,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn core_session_aux_defaults_to_none() {
-        let mut session = StubSession {
+    fn stub() -> StubSession {
+        StubSession {
             info: CoreInfo {
                 name: String::from("stub"),
                 version: String::from("0"),
@@ -427,7 +426,17 @@ mod tests {
                 content_types: Vec::new(),
             },
             caps: SessionCaps::default(),
-        };
-        assert!(session.aux().is_none());
+        }
+    }
+
+    #[test]
+    fn core_session_aux_defaults_to_none() {
+        assert!(stub().aux().is_none());
+    }
+
+    #[test]
+    fn core_session_machine_status_defaults_to_none() {
+        let session: &dyn CoreSession = &stub();
+        assert_eq!(session.machine_status(), None);
     }
 }
