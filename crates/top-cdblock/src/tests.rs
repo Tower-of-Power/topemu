@@ -235,3 +235,77 @@ fn a_byte_write_changes_its_half_and_runs_nothing() {
     block.write_lanes(reg::HIRQ, 0, 0x00FF);
     assert_eq!(block.peek(reg::HIRQ), Some(hirq::SCDQ));
 }
+
+#[test]
+fn hardware_info_samples_the_command_and_raises_only_cmok_at_the_deadline() {
+    let mut cd = block(status::NO_DISC, FAD_OFFSET);
+    cd.write(reg::HIRQMASK, hirq::CMOK);
+    cd.write(reg::CR1, 0x0100);
+    cd.write_lanes(reg::CR4, 0, 0xFF00);
+    assert_eq!(cd.next_event(), report::PERIOD_IDLE);
+    cd.write(reg::CR4, 0);
+    assert_eq!(cd.next_event(), 84);
+    cd.advance(83);
+    assert_eq!(cd.next_event(), 1);
+    assert_eq!(report(&cd), RESET_RESPONSE.map(Some));
+    assert!(!cd.interrupt());
+    // Changing the command words cannot replace the sampled query.
+    cd.write(reg::CR1, 0);
+    cd.write(reg::CR4, 0);
+    cd.advance(1);
+    assert!(cd.interrupt());
+    assert_eq!(cd.peek(reg::HIRQ), Some(hirq::CMOK));
+    assert_eq!(report(&cd), [0x0700, 2, 0, 0x0600].map(Some));
+    assert!(!cd.state().command_waits);
+    assert_eq!(cd.next_event(), report::PERIOD_IDLE - 84);
+}
+
+#[test]
+fn a_status_reply_survives_coincident_and_later_reports_until_cr4() {
+    let mut cd = block(status::PLAY, 200);
+    cd.advance(cd.next_event() - 84);
+    cd.write(reg::CR1, 0);
+    cd.write(reg::CR4, 0);
+    cd.advance(84 + report::PERIOD_DOUBLE);
+    assert_eq!(cd.peek(reg::HIRQ), Some(hirq::CMOK | hirq::SCDQ));
+    assert_eq!(report(&cd), [0x0300, 0x4101, 0x0100, 200].map(Some));
+    cd.read(reg::CR4);
+    cd.advance(cd.next_event());
+    assert_eq!(cd.peek(reg::CR1), Some(0x2300));
+}
+
+#[test]
+fn unimplemented_commands_have_no_phantom_completion() {
+    let mut cd = block(status::NO_DISC, FAD_OFFSET);
+    cd.write(reg::CR1, 0x1000);
+    cd.write(reg::CR4, 0);
+    cd.advance(report::PERIOD_IDLE);
+    assert_eq!(cd.peek(reg::HIRQ), Some(hirq::SCDQ));
+    assert!(cd.state().command_waits);
+    assert_eq!(report(&cd), RESET_RESPONSE.map(Some));
+    assert!(CdBlock::validate(cd.state(), &Config).is_ok());
+}
+
+#[test]
+fn a_saved_query_keeps_its_remaining_time_and_sampled_words() {
+    let mut cd = block(status::PAUSE, 150);
+    cd.write(reg::CR1, 0x0100);
+    cd.write(reg::CR4, 0);
+    cd.advance(33);
+    cd.write(reg::CR1, 0);
+    let mut saved = CdBlockState::power_on();
+    cd.save_scalars(&mut saved);
+    assert!(CdBlock::validate(&saved, &Config).is_ok());
+    let mut restored = CdBlock::new(Config);
+    restored.load_scalars(&saved);
+    assert_eq!(restored.next_event(), 51);
+    restored.advance(51);
+    cd.advance(51);
+    assert_eq!(restored.state(), cd.state());
+    assert_eq!(restored.peek(reg::CR4), Some(0x0600));
+    saved.command_waits = false;
+    assert_eq!(
+        CdBlock::validate(&saved, &Config),
+        Err(StateError::InvalidScalar)
+    );
+}

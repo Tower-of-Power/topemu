@@ -24,6 +24,7 @@ filed_from: "[CD block](../../crates/top-cdblock/src/lib.rs)"
   completion bits, FAD and first CSCT with an SH-2 timer on a named drive.
   Compare forward and backward seeks around 149/150 frames and longer
   distances, from pause and stop. Test overlapping writes separately.
-- **Current implementation choice** — The host interface latches a pending
-  command and exposes answer helpers. Drive and command scheduling remain
-  for CDB-02 and CDB-05.
+- **Current implementation choice** — The host interface samples all four
+  words on the CR4 word write. Status and hardware information take 84 model
+  ticks. A second write cannot replace the sampled request or queue another.
+  Drive scheduling remains for CDB-02 and CDB-05.

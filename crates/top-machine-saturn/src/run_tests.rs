@@ -1001,3 +1001,48 @@ fn a_launch_checks_its_files_and_keeps_the_backup_memory() {
     assert_eq!(with(&file[1..]).err(), Some(PowerOnError::BackupSize));
     assert_eq!(with(&file).ok().unwrap().saturn_backup(), &file[..]);
 }
+
+#[test]
+fn an_epoch_eleven_file_starts_a_pending_query_from_the_saved_host_words() {
+    use top_cdblock::{hirq, reg as cd_reg, report::Dispatch};
+    let image = reset_button_rom(false);
+    let mut machine = crate::machine_tests::machine(&image);
+    machine.blocks_mut(crate::state::power_on);
+    let cd = &mut machine.devices.hw.cd;
+    cd.write(cd_reg::HIRQ, 0);
+    cd.write(cd_reg::CR1, 0x0100);
+    cd.write(cd_reg::CR4, 0);
+    let params = machine.params.detached();
+    let mut identity = params.identity();
+    identity.behaviour_epoch = 11;
+    identity.fingerprint = machine.prior_file_fingerprint(11).unwrap();
+    let mut synced = Synced::new(machine, NonZeroU64::MIN, &identity).unwrap();
+    synced.set_cut(Time::saturn(0));
+    let old = System::<Saturn>::from_synced(synced);
+    let mut scratch = old.state_scratch();
+    let (size, count) = old.saturn_file_requirements(&mut scratch).unwrap();
+    let mut bytes = vec![0; size];
+    let len = params.with_file_identity(|id| {
+        let prior = file::Identity { release: 11, ..*id };
+        file::encode(old.state(), &prior, &mut bytes, &mut scratch).unwrap()
+    });
+    bytes.truncate(len);
+    remove_last_field(
+        &mut bytes,
+        b"SACD\x07\0\0\0\x01",
+        2,
+        0x580f_2b42_4be7_cd44,
+        &[0, 20, 12],
+        7 + Dispatch::FILE_LEN,
+    );
+    let mut fresh = power_on(&image);
+    let report = fresh
+        .saturn_load_file(&bytes, &mut scratch, &mut Directory::new(count))
+        .unwrap();
+    assert_eq!(report.compatibility, Compatibility::Migrated);
+    assert_eq!(fresh.machine().cd().next_event(), 84);
+    after_samples(&mut fresh, 1);
+    let state = fresh.machine().cd().state();
+    assert_eq!(state.response, [0x0700, 2, 0, 0x0600]);
+    assert_eq!(state.hirq, hirq::CMOK);
+}
