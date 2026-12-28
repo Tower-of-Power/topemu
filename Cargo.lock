@@ -5024,6 +5024,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-overlay"
+version = "0.1.0"
+
+[[package]]
 name = "top-paula"
 version = "0.1.0"
 dependencies = [
@@ -5282,6 +5286,7 @@ dependencies = [
  "top-mame-seat",
  "top-mmi-synth",
  "top-music",
+ "top-overlay",
  "top-probe",
  "top-session",
  "top-sound-rig",
