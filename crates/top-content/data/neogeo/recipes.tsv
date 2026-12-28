@@ -1202,7 +1202,7 @@ L	47c433015aa81a0b0a1d3ee51382c4948b80c023	8388608	3eab5557	253-c5.c5		Lane2:335
 L	b052f1fa9fbc69606004c250e2505360eaa24949	8388608	308d098b	253-c6.c6		Lane2:33554433:8388608
 L	8675ca787d28246174c313167f82557f021366fc	8388608	c0e995ae	253-c7.c7		Lane2:50331648:8388608
 L	fd61221ad257c185ef5c1f9694bd6b840b591af3	8388608	21a11303	253-c8.c8		Lane2:50331649:8388608
-R	neogeo.garoubl.r1	garoubl	garou		listed-only	standard	0						draft;mame-softlist@7713cf7196a5f412c206117ce2c0d01320e5379f	identified-by-catalogue	-
+R	neogeo.garoubl.r1	garoubl	garou		listed-only	standard	0			boot-s-d0-d5,boot-c-a6			reviewed:mng-prot:2026-12-28;mame-softlist@7713cf7196a5f412c206117ce2c0d01320e5379f	identified-by-catalogue	-
 G	P	5242880	
 L	e37484673a935b2af76c84cd26977c751c0f8cff	1048576	fd446d59	garou-p1.bin		WordSwap:0:1048576
 L	4e4a4f4cd7f0ad2520c938c64c8910e6f8805eaf	4194304	3fb10a84	garou-p2.bin		WordSwap:1048576:4194304
@@ -3172,7 +3172,7 @@ L	312c1c9846175fe1a3cad51d5ae230cf674fc93d	8388608	7aacab47	256-c5.c5		Lane2:335
 L	16818883b06849ba2f8d61bdd5e21aaf99bd8408	8388608	c698fd5d	256-c6.c6		Lane2:33554433:8388608
 L	7def666adf8bd1703f40c61f182fc040b6362dc9	8388608	cfceddd2	256-c7.c7		Lane2:50331648:8388608
 L	a737bdfa2b815aea7067e7af2636e83a9409c414	8388608	4d9be34c	256-c8.c8		Lane2:50331649:8388608
-R	neogeo.mslug3b6.r1	mslug3b6	mslug3		listed-only	standard	0						draft;mame-softlist@7713cf7196a5f412c206117ce2c0d01320e5379f	identified-by-catalogue	-
+R	neogeo.mslug3b6.r1	mslug3b6	mslug3		listed-only	standard	0			boot-s-d0-d5,cmc42-c-ad			reviewed:mng-prot:2026-12-28;mame-softlist@7713cf7196a5f412c206117ce2c0d01320e5379f	identified-by-catalogue	-
 G	P	5242880	
 L	747775a2dfc0da87ad2ddd4f57ce5b2522f23fa5	2097152	5f2fe228	299-p1.bin		WordSwap:0:2097152
 L	fb1f26db7998b0bb6b1c8b92500c1596ec5dfc71	4194304	193fa835	299-p2.bin		WordSwap:1048576:4194304

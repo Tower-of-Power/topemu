@@ -16,6 +16,15 @@
 # A set with no `qual` line stays identified-by-catalogue with `-` evidence hash.
 # Support rises only through I-NG-QUAL, one line at a time.
 
+# Separate FIX ROM bootlegs (#972, src/neogeo/bootleg.rs). Await I-NG-QUAL.
+support garoubl listed-only mng-prot 2026-12-28
+transform garoubl boot-s-d0-d5
+transform garoubl boot-c-a6
+
+support mslug3b6 listed-only mng-prot 2026-12-28
+transform mslug3b6 boot-s-d0-d5
+transform mslug3b6 cmc42-c-ad
+
 # Representative sets across every Neo Geo transform and protection family (I-NG-QUAL, #1263).
 support joyjoy runnable mng-check 2026-12-20
 qual joyjoy supported 16d23188b8d9559527fbc4437a29af7c4ed37de3acfe2917d5488423ac091f54

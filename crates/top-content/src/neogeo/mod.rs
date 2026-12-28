@@ -16,6 +16,7 @@
 //! container). The runtime mapping is in `top-cart::neogeo`.
 
 pub mod achievements;
+mod bootleg;
 pub mod catalogue;
 pub mod cmc;
 pub mod export;
