@@ -11,7 +11,7 @@ error-dc-firmware-unusable = { $slot } に選ばれたファイルは使用で�
 error-dc-no-disc = Dreamcast はディスクで起動します。ディスクイメージを開いてください。
 # Context: Launch-failure reason: a numbered set or a playlist of Dreamcast discs has a disc of another console. Room: a paragraph.
 error-dc-disc-foreign = このセットに別システムのディスクが含まれています。
-# Context: Dreamcast setting: the sales region stored in the console's flash memory. Room: ~28 characters.
+# Context: Dreamcast setting: the console region. Automatic follows the disc and defaults to North America. Room: ~28 characters.
 option-dc-region = 本体リージョン
     .help = 自動ではディスクのリージョンを使用します。判別できない場合は北米になります。変更は次回のゲーム起動時に反映されます。
 # Context: Dreamcast console region choice: follows the disc's IP.BIN area symbols. Room: ~28 characters.
