@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0091 — Firmware sets, revisions and one start rule
 
-- Status: Proposed
+- Status: Accepted, 2026-12-28, by the architecture guardian under the owner's delegation
 - Date: 2026-12-28
-- Deciders: Owner or architecture guardian under the owner's delegation
+- Deciders: the architecture guardian under the owner's delegation
 - Inputs: #3401, #3062 T14, [ADR-0005 §8](0005-presentation-enhancement-integrity.md),
   [CD32 D7](../research/cd32/plan.md), [N-Gage gap 5](../research/ngage/plan.md),
   [Pippin D6](../research/pippin/plan.md), [PlayStation D8](../research/psx/plan.md)
