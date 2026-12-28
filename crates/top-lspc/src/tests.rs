@@ -558,3 +558,110 @@ fn eligible_sprite_counts_follow_height_and_sticky_inheritance() {
     assert_eq!(counts[32], 0);
     assert_eq!(counts[223], 0);
 }
+
+impl Rig {
+    fn hit(&self, x: usize, y: usize) -> HitTest {
+        let graphics = Graphics {
+            sprites: &self.sprites,
+            fix: &self.fix,
+            zoom: &self.zoom,
+        };
+        let hit = self.chip.hit_test(&graphics, x, y).unwrap();
+        let winner = core::iter::once(hit.backdrop)
+            .chain(hit.sprites.iter().map(|s| s.pixel))
+            .chain(hit.fix.iter().map(|f| f.pixel))
+            .nth(hit.winner());
+        assert_eq!(winner, self.chip.surface().pixel(x, y), "({x},{y})");
+        hit
+    }
+}
+
+#[test]
+fn hit_test_matches_cd_paint_order_wrap_chain_and_shrink() {
+    let mut r = Rig::new();
+    r.red(0);
+    r.strip(2, 508, 16, 1, 0x0fff);
+    r.tile(2, 0, 2, 0x2400);
+    r.pen(2, 4, 0, 3);
+    r.strip(3, 99, 99, 0x40, 0x0300);
+    r.tile(3, 0, 0x8002, 0x24a3);
+    r.pen(2, 13, 15, 2);
+    r.color(false, 0x242, GREEN);
+    r.vram(0x7002, 0x3001);
+    r.fix[48] = 0x30;
+    r.color(false, 0x33, BLUE);
+    r.completed(N);
+    for x in 0..WIDTH {
+        r.hit(x, 0);
+    }
+    let overlap = r.hit(0, 0);
+    assert_eq!(overlap.sprites.len(), 2);
+    assert_eq!(overlap.sprites[1].column, 4);
+    assert_eq!(overlap.fix.unwrap().pixel.index, 0x30);
+    let opaque = r.hit(1, 0);
+    assert_eq!(opaque.winner(), 3);
+    assert_eq!(
+        opaque.fix.unwrap().sample.unwrap(),
+        FixSample {
+            tile_base: 32,
+            byte: 48,
+            nibble: 1,
+            pen: 3,
+        }
+    );
+    let sticky = r.hit(12, 0);
+    assert_eq!(sticky.winner(), 2);
+    let s = &sticky.sprites[1];
+    assert_eq!(s.chain, Some((2, [0x0fff, 0xf801, 508 << 7])));
+    assert_eq!((s.x, s.y, s.width, s.zoom), (12, 16, 4, 255));
+    assert_eq!((s.programmed, s.fetched), (0xa_8002, 0xa_8002));
+    assert_eq!((s.row, s.column), (15, 13));
+    assert_eq!(
+        s.sample.unwrap(),
+        SpriteSample {
+            tile_base: 256,
+            planes: [317, 316, 319, 318],
+            bit: 5,
+            pen: 2,
+        }
+    );
+    assert_eq!(r.hit(16, 0).winner(), 0);
+}
+
+#[test]
+fn hit_test_cuts_before_clipping_and_preserves_l0_mirror() {
+    let mut r = Rig::new();
+    for i in 1..=97 {
+        r.strip(i, if i < 96 { 320 } else { 0 }, 16, 33, 3);
+    }
+    r.zoom[0x303] = 0x67;
+    r.tile(96, 25, 1, 0x2300);
+    r.pen(1, 8, 8, 1);
+    r.color(false, 0x231, RED);
+    r.completed(N + 4);
+    let hit = r.hit(0, 4);
+    assert_eq!(hit.sprites.len(), 1);
+    let s = &hit.sprites[0];
+    assert_eq!((s.index, s.lookup, s.value), (96, 3, 0x67));
+    assert!(s.mirrored);
+    assert_eq!((s.slot, s.row, s.column), (25, 8, 8));
+    assert_eq!(s.pixel.word, RED);
+}
+
+#[test]
+fn hit_test_substitutes_low_bits_only_and_honors_disable() {
+    for (attr, mode, tile) in [(12, 0x100, 11), (4, 0x100, 15), (12, 0x108, 13)] {
+        let mut r = Rig::new();
+        r.strip(1, 0, 16, 1, 0x0fff);
+        r.tile(1, 0, 13, 0x23f0 | attr);
+        r.chip.port_write(6, mode, 0);
+        r.solid(tile, 1);
+        r.advance(SIX_FIELDS);
+        let hit = r.hit(0, 0);
+        let s = &hit.sprites[0];
+        assert_eq!(s.programmed, 0xf_000d);
+        assert_eq!(s.fetched, 0xf_0000 | u32::try_from(tile).unwrap());
+        assert_eq!(s.sample.unwrap().tile_base, tile * 128);
+        assert_eq!(hit.winner(), 1);
+    }
+}

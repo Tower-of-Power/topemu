@@ -193,6 +193,12 @@ Add an action next to `open_cd` (`headless.rs` `Action`):
   folder, with the headless save policy the cartridge actions already
   use. `bram` present: that file is read at launch and written back
   through the same offer path.
+- Both `open_mega_cd` and `open_disc` accept an optional numeric
+  `backup_cart_kib` of 8, 16, 32, 64, 128, 256 or 512. Omission leaves
+  the slot empty. A fitted cartridge shares one raw file per capacity
+  across regions and discs in the saves folder, `mega-cd-cart-<KiB>k.ram`.
+  It starts blank when absent. Wrong lengths are refused. The BIOS
+  memory manager formats the cartridge and internal BRAM separately.
 - On success print one line, like `open_cd` does:
   `topemu: mega-cd no-disc bios=<sha256> (<region>, <model class>, <Verified|Candidate>) profile=<id>`.
 - The existing `run_cd` debug entry keeps its ROM requirement. Add an

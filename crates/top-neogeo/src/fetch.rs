@@ -53,7 +53,7 @@
 //! planes in another byte arrangement and feeds them through its own adapter.
 
 use top_cart::neogeo::FixBank;
-use top_lspc::Fetch;
+use top_lspc::{Fetch, FixSample, SpriteSample};
 
 /// Byte offset of each pixel pair of a fix tile row (LSPC §3).
 const FIX_PAIRS: [usize; 4] = [0x10, 0x18, 0, 8];
@@ -88,7 +88,7 @@ impl CartridgeFetch<'_> {
 }
 
 /// The bank a per-line recipe gives a map row.
-fn per_line_bank(vram: &impl Fn(usize) -> u16, row: usize) -> u8 {
+fn per_line_bank(mut vram: impl FnMut(usize) -> u16, row: usize) -> u8 {
     let target = row.saturating_sub(2).min(31);
     let mut bank = 3;
     let mut covered = 0;
@@ -108,30 +108,21 @@ fn per_line_bank(vram: &impl Fn(usize) -> u16, row: usize) -> u8 {
 }
 
 /// The bank a per-tile recipe gives one map cell.
-fn per_tile_bank(vram: &impl Fn(usize) -> u16, column: usize, row: usize) -> u8 {
+fn per_tile_bank(mut vram: impl FnMut(usize) -> u16, column: usize, row: usize) -> u8 {
     let word = vram(BANK_WORDS + row.saturating_sub(1) + 32 * (column / 6));
     ((word >> ((5 - column % 6) * 2)) & 3) as u8 ^ 3
 }
 
 impl Fetch for CartridgeFetch<'_> {
-    fn sprite_pen(&self, tile: u32, row: usize, col: usize) -> u16 {
+    fn sprite_sample(&self, tile: u32, row: usize, col: usize) -> Option<SpriteSample> {
         let tiles = self.sprites.len() / TILE_BYTES;
-        if tiles == 0 {
-            return 0;
-        }
         let tile = (tile as usize) & (tiles.next_power_of_two() - 1);
-        if tile >= tiles {
-            return 0;
-        }
-        let half = if col < 8 { 0x40 } else { 0 };
-        let offset = tile * TILE_BYTES + half + (row & 15) * 4;
-        let planes = &self.sprites[offset..offset + 4];
-        let bit = col & 7;
-        let plane = |index: usize| u16::from((planes[index] >> bit) & 1);
-        plane(0) | (plane(2) << 1) | (plane(1) << 2) | (plane(3) << 3)
+        (tile < tiles).then(|| {
+            SpriteSample::read(self.sprites, tile * TILE_BYTES, row & 15, col, [0, 2, 1, 3])
+        })
     }
 
-    fn fix_bank<V: Fn(usize) -> u16>(&self, vram: &V, column: usize, row: usize) -> u8 {
+    fn select_bank<V: FnMut(usize) -> u16>(&self, vram: V, column: usize, row: usize) -> u8 {
         if !self.banked() {
             return 0;
         }
@@ -142,23 +133,25 @@ impl Fetch for CartridgeFetch<'_> {
         }
     }
 
-    fn fix_pen(&self, tile: u16, bank: u8, row: usize, col: usize) -> u16 {
+    fn fix_sample(&self, tile: u16, bank: u8, row: usize, col: usize) -> Option<FixSample> {
         if self.fix.is_empty() {
-            return 0;
+            return None;
         }
         let bank = if self.banked() {
             usize::from(bank & 3)
         } else {
             0
         };
-        let offset =
-            bank * BANK_BYTES + usize::from(tile & 0x0fff) * 32 + FIX_PAIRS[col / 2 % 4] + row;
-        let index = if self.fix.len().is_power_of_two() {
-            offset & (self.fix.len() - 1)
-        } else {
-            offset % self.fix.len()
+        let base = bank * BANK_BYTES + usize::from(tile & 0x0fff) * 32;
+        let mask = |offset| {
+            if self.fix.len().is_power_of_two() {
+                offset & (self.fix.len() - 1)
+            } else {
+                offset % self.fix.len()
+            }
         };
-        u16::from((self.fix[index] >> (4 * (col % 2))) & 15)
+        let byte = mask(base + FIX_PAIRS[col / 2 % 4] + row);
+        Some(FixSample::read(self.fix, mask(base), byte, col))
     }
 
     fn lookup(&self, table: usize, row: usize) -> u8 {
@@ -494,5 +487,95 @@ mod tests {
         let fetch = banked(&s, FixBank::None);
         let vram = [(0x7002, 5), (0x7501, 3 << 10)];
         assert_eq!(draw(&fetch, &vram, &[0]), [1], "the plain map reads bank 0");
+    }
+
+    #[test]
+    fn hit_test_resolves_masked_c_planes_and_holes() {
+        let mut c = sprites(3);
+        c[320 + 2] = 1;
+        let fetch = CartridgeFetch {
+            sprites: &c,
+            fix: &[],
+            zoom: &[],
+            banking: FixBank::None,
+        };
+        let mut chip = top_lspc::Lspc::new();
+        for (addr, word) in [(0x8201, 0xf801), (0x8001, 0x0fff), (64, 6), (65, 0x01f0)] {
+            chip.port_write(0, addr, 0);
+            chip.port_write(2, word, 0);
+        }
+        chip.select_bank(true);
+        chip.palette_word_write(0x24, 0x8abc);
+        let hit = chip.hit_test(&fetch, 0, 0).unwrap();
+        assert_eq!(hit.winner(), 1);
+        let s = &hit.sprites[0];
+        assert_eq!(s.fetched, 0xf_0006);
+        assert_eq!(
+            s.sample.unwrap(),
+            SpriteSample {
+                tile_base: 256,
+                planes: [320, 322, 321, 323],
+                bit: 0,
+                pen: 2,
+            }
+        );
+        assert!(s.pixel.bank && s.pixel.dark());
+        assert_eq!((s.pixel.index, s.pixel.word), (0x12, 0x8abc));
+        chip.port_write(0, 64, 0);
+        chip.port_write(2, 7, 0);
+        let hole = chip.hit_test(&fetch, 0, 0).unwrap();
+        assert_eq!(hole.sprites[0].sample, None);
+        assert_eq!(hole.winner(), 0);
+    }
+
+    #[test]
+    fn hit_test_reports_fix_marker_reads_and_physical_nibbles() {
+        let s = banked_s();
+        let mut chip = top_lspc::Lspc::new();
+        for (addr, word) in [
+            (0x7002, 5),
+            (0x7500, 0x200),
+            (0x7580, 0xff01),
+            (0x7501, 1 << 10),
+        ] {
+            chip.port_write(0, addr, 0);
+            chip.port_write(2, word, 0);
+        }
+        for (recipe, markers) in [
+            (FixBank::PerLine, vec![(0x7500, 0x200), (0x7580, 0xff01)]),
+            (FixBank::PerTile, vec![(0x7501, 1 << 10)]),
+        ] {
+            let fetch = banked(&s, recipe);
+            let hit = chip.hit_test(&fetch, 1, 0).unwrap();
+            assert_eq!(hit.winner(), 1);
+            let fix = hit.fix.unwrap();
+            assert_eq!(fix.markers, markers);
+            assert_eq!(fix.bank, 2);
+            assert_eq!(
+                fix.sample.unwrap(),
+                FixSample {
+                    tile_base: 0x4_00a0,
+                    byte: 0x4_00b0,
+                    nibble: 1,
+                    pen: 3,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn hit_test_uses_active_pal_and_ntsc_apertures() {
+        use crate::{profile::Board, variant::TvStandard};
+        let fetch = banked(&[], FixBank::None);
+        for (tv, first, height) in [(TvStandard::Ntsc, 16, 224), (TvStandard::Pal, 0, 256)] {
+            let chip = top_lspc::Lspc::with_grid(Board::Aes.lspc_grid_for(tv));
+            assert_eq!(chip.hit_test(&fetch, 0, 0).unwrap().logical_y, first);
+            assert_eq!(
+                chip.hit_test(&fetch, 319, height - 1).unwrap().logical_y,
+                first + height - 1
+            );
+            assert!(chip.hit_test(&fetch, 320, 0).is_none());
+            assert!(chip.hit_test(&fetch, 0, height).is_none());
+        }
     }
 }

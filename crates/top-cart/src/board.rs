@@ -765,6 +765,36 @@ const FLATMAP64_LIMIT: usize = 0x80_0000;
 const SSF_LIMIT: usize = 0x200_0000;
 const WIDE_SSF_LIMIT: usize = 0x800_0000;
 
+/// Capacity ID on a non-bootable Mega CD backup cartridge (gate array §8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CdBackupSize(u8);
+
+impl CdBackupSize {
+    /// Only powers of two from 8 through 512 KiB have a defined ID.
+    #[must_use]
+    pub const fn from_kib(kib: u16) -> Option<Self> {
+        match kib {
+            8 => Some(Self(0)),
+            16 => Some(Self(1)),
+            32 => Some(Self(2)),
+            64 => Some(Self(3)),
+            128 => Some(Self(4)),
+            256 => Some(Self(5)),
+            512 => Some(Self(6)),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn bytes(self) -> usize {
+        8192 << self.0
+    }
+
+    pub(crate) const fn id(self) -> u8 {
+        self.0
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mapper {
     Linear,
@@ -777,6 +807,8 @@ pub enum Mapper {
     EverDrivePro,
     EverDriveCdRam128,
     EverDriveCdRam256,
+    /// Mega CD Mode 2. No program ROM or flash cartridge ports.
+    CdBackup(CdBackupSize),
     MegaSdSsf2,
     MegaSdWritable,
     /// Lock-on over one pre-combined image. Superseded by [`Self::LockOnUnit`]
@@ -1225,6 +1257,7 @@ impl Board {
 
     pub(crate) fn check_image_size(self, bytes: usize) -> Result<(), CartError> {
         let capacity = match (self.mapper, self.save) {
+            (Mapper::CdBackup(_), _) => 0,
             (Mapper::Linear, Save::Flash(f)) if f.upper_rom => FLATMAP64_LIMIT,
             (Mapper::Linear, Save::Flash(f)) if f.bank.is_some() => f.bytes as usize,
             (Mapper::Linear, Save::Flash(f)) => f.aperture as usize,
@@ -1330,6 +1363,7 @@ impl Mapper {
             Self::Xband => 28,
             Self::LockOnUnit { .. } => 29,
             Self::Codemasters2In1 { .. } => 30,
+            Self::CdBackup(_) => 31,
         };
         tag.put(w);
         match self {
@@ -1343,6 +1377,7 @@ impl Mapper {
             Self::LockOnUnit { patch } => patch.put(w),
             Self::Multicart1800 { menu } => menu.put(w),
             Self::Codemasters2In1 { split } => split.put(w),
+            Self::CdBackup(size) => size.id().put(w),
             Self::PierSolar { boot_offset } => boot_offset.put(w),
             Self::PapriumReplacement { cpu, sdram_bytes } => {
                 cpu.put(w);

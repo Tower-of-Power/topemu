@@ -50,14 +50,14 @@ pub struct EvidencePlane {
     pub store: StoreId,
 }
 
-/// Even a full view (including all referenced names) fits the payload budget.
-const _: () = assert!(
-    MAX_PRODUCERS * (size_of::<ProducerDescriptor>() + 2 * MAX_NAME_BYTES)
-        + MAX_STORES * (size_of::<StoreDescriptor>() + MAX_NAME_BYTES)
-        + MAX_PLANES * size_of::<EvidencePlane>()
-        + MAX_RECORDS * size_of::<EvidenceRecord>()
-        <= MAX_BYTES
-);
+/// Worst-case payload of one full view, including all referenced names.
+/// Collectors must share the remaining byte budget with derived coverage.
+pub const MAX_VIEW_BYTES: usize = MAX_PRODUCERS
+    * (size_of::<ProducerDescriptor>() + 2 * MAX_NAME_BYTES)
+    + MAX_STORES * (size_of::<StoreDescriptor>() + MAX_NAME_BYTES)
+    + MAX_PLANES * size_of::<EvidencePlane>()
+    + MAX_RECORDS * size_of::<EvidenceRecord>();
+const _: () = assert!(MAX_VIEW_BYTES <= MAX_BYTES);
 
 /// Optional capability returned by [`crate::Probe::physical_evidence`].
 pub trait PhysicalEvidence {

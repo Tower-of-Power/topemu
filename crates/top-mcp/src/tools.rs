@@ -984,6 +984,16 @@ pub(crate) const TOOLS: &[Tool] = &[
         lspc::inspect,
     ),
     tool(
+        "lspc.hit_test",
+        "Reconstruct a native Neo Geo pixel from the current cut, in paint order.",
+        &[
+            Param::new("x", Kind::Integer, "Native column, 0 to 319.").required(),
+            Param::new("y", Kind::Integer, "Native row, 0 to 223 NTSC or 255 PAL.").required(),
+            Param::new("mode", Kind::Text, "Only snapshot (default). No historical fetch trace."),
+        ],
+        lspc::hit_test,
+    ),
+    tool(
         "lspc.sprites",
         "Read resolved Neo Geo sprite strips and all 32 SCB1 tile rows per strip.",
         &[

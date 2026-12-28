@@ -94,6 +94,7 @@ enum Action {
         options: Box<top_runtime::launch::a8::Options>,
     },
     OpenDisc {
+        backup_cart_kib: Option<u16>,
         disc: PathBuf,
         bios: PathBuf,
         region: Option<MegaCdRegion>,
@@ -128,6 +129,7 @@ enum Action {
         view: String,
     },
     OpenMegaCd {
+        backup_cart_kib: Option<u16>,
         region: Option<MegaCdRegion>,
         bios: Option<PathBuf>,
         bram: Option<PathBuf>,
@@ -521,6 +523,7 @@ impl<B: GfxBackend> Runner<'_, B> {
             }
             Action::OpenA8 { options } => self.open_a8(*options, base, config),
             Action::OpenDisc {
+                backup_cart_kib,
                 disc,
                 bios,
                 region,
@@ -536,9 +539,11 @@ impl<B: GfxBackend> Runner<'_, B> {
                     config,
                     region,
                     Some((disc.as_path(), overlays.as_slice())),
+                    backup_cart_kib,
                 )
             }
             Action::OpenMegaCd {
+                backup_cart_kib,
                 region,
                 bios,
                 bram,
@@ -550,6 +555,7 @@ impl<B: GfxBackend> Runner<'_, B> {
                 profile,
                 config,
                 region,
+                backup_cart_kib,
             ),
             Action::OpenCd { rom, cue, bios } => self.open_cd(
                 &base.join(&rom),
@@ -1338,8 +1344,18 @@ impl<B: GfxBackend> Runner<'_, B> {
         profile: Option<DacProfile>,
         config: Option<&top_runtime::config::Config>,
         region: Option<MegaCdRegion>,
+        backup_cart_kib: Option<u16>,
     ) -> io::Result<()> {
-        self.open_disc_boot(bios, bram, strict, profile, config, region, None)
+        self.open_disc_boot(
+            bios,
+            bram,
+            strict,
+            profile,
+            config,
+            region,
+            None,
+            backup_cart_kib,
+        )
     }
 
     #[allow(clippy::too_many_arguments)] // Existing launch context plus optional prepared disc set.
@@ -1352,6 +1368,7 @@ impl<B: GfxBackend> Runner<'_, B> {
         config: Option<&top_runtime::config::Config>,
         region: Option<MegaCdRegion>,
         disc: Option<(&Path, &[PathBuf])>,
+        backup_cart_kib: Option<u16>,
     ) -> io::Result<()> {
         if self.shutdown {
             return Err(io::Error::other("open_mega_cd after quit"));
@@ -1403,19 +1420,23 @@ impl<B: GfxBackend> Runner<'_, B> {
             || saves.join(media.region().bram_filename()),
             Path::to_owned,
         );
+        let cart = backup_cart_kib
+            .map(|kib| top_runtime::mdcd::backup_cart(&saves, &bram_path, kib))
+            .transpose()?;
+        let (cart, cart_path) = cart.unzip();
         top_runtime::mdcd::NoDiscMedia::check_bram(&bram_path)?;
         let line = media.launch_line();
         let resume = self.hold()?;
         let replacement = Runtime::spawn_with_bram(
             MonotonicClock::default(),
-            None,
+            cart_path,
             Some(bram_path),
             RuntimeOptions {
                 audio_device: Box::<NullAudioDevice>::default(),
                 ..RuntimeOptions::default()
             },
-            move |_, bram| {
-                let mut session = media.session(bram)?;
+            move |save, bram| {
+                let mut session = media.session_with_slot(bram, cart.map(|size| (size, save)))?;
                 if let Some(profile) = profile {
                     session.set_dac_profile(profile);
                 }
@@ -2095,6 +2116,7 @@ pub(crate) fn run_mega_cd(
             opengl: None,
             commands: vec![
                 Action::OpenMegaCd {
+                    backup_cart_kib: None,
                     region,
                     bios: Some(bios.into()),
                     bram: None,
@@ -2124,6 +2146,7 @@ pub(crate) fn run_disc(args: &[std::ffi::OsString]) -> io::Result<()> {
             opengl: None,
             commands: vec![
                 Action::OpenDisc {
+                    backup_cart_kib: None,
                     disc: args.disc,
                     bios: args.bios,
                     region: args.region,
@@ -2277,7 +2300,7 @@ mod mdcd_tests {
             fs::write(&bad, [0; 3]).unwrap();
             assert!(
                 runner
-                    .open_mega_cd(Some(&bios), Some(&bad), false, None, None, None)
+                    .open_mega_cd(Some(&bios), Some(&bad), false, None, None, None, None)
                     .is_err()
             );
             assert_eq!(runner.game.as_ref().unwrap().runtime.status().cut, before);
@@ -2287,6 +2310,7 @@ mod mdcd_tests {
                     Some(&dir.path().join("absent.brm")),
                     false,
                     Some(crate::test_profile::SYNTHETIC),
+                    None,
                     None,
                     None,
                 )
@@ -2303,7 +2327,7 @@ mod mdcd_tests {
         crate::sdl_tests::on_sdl_thread(|| {
             let dir = tempfile::tempdir().unwrap();
             let bios = dir.path().join("writer.bin");
-            fs::write(&bios, crate::launch::no_disc_tests::writing_stand_in()).unwrap();
+            fs::write(&bios, crate::launch::no_disc_tests::battery_writer(true)).unwrap();
             let saves = dir.path().join("Saves");
             assert!(!saves.exists());
             let sdl = top_platform_sdl::init_headless().unwrap();
@@ -2322,14 +2346,23 @@ mod mdcd_tests {
                 transcript: &mut transcript,
                 sdl: &sdl,
             };
+            let action = r#"{"op":"open_mega_cd","bios":"writer.bin","backup_cart_kib":128}"#;
             runner
-                .open_mega_cd(Some(&bios), None, false, Some(SYNTHETIC), None, None)
+                .configured_action(
+                    serde_json::from_str(action).unwrap(),
+                    dir.path(),
+                    Some(SYNTHETIC),
+                    None,
+                )
                 .unwrap();
             runner.play(1, &[]).unwrap();
             runner.action(Action::Quit, dir.path()).unwrap();
             let mut expected = vec![0; top_core::CD_BRAM_LEN];
             expected[0] = 0x5a;
             assert_eq!(fs::read(saves.join("mega-cd-usa.brm")).unwrap(), expected);
+            let mut cart = vec![0; 128 * 1024];
+            cart[0] = 0xa5;
+            assert_eq!(fs::read(saves.join("mega-cd-cart-128k.ram")).unwrap(), cart);
         });
     }
 

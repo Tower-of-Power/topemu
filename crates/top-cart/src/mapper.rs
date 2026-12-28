@@ -932,6 +932,7 @@ impl Latches {
                 Mapper::Radica128 => self.select <= 31,
                 Mapper::PierSolar { .. } => self.select <= 3,
                 Mapper::Codemasters2In1 { .. } => self.select <= 1,
+                Mapper::CdBackup(_) => self.control <= 1,
                 _ => true,
             }
     }

@@ -7,12 +7,12 @@ use top_core::neogeo::prelude::*;
 use top_core::ngcd::prelude::*;
 use top_core::{
     System,
-    neogeo::{FixBank, NeoGeo, NeoGeoDebugMemory, NeoGeoFixSource},
+    neogeo::{FixBank, LspcControls, NeoGeo, NeoGeoDebugMemory, NeoGeoFixSource, Pixel},
     ngcd::{Ngcd, NgcdDebugMemory},
 };
 use top_host_api::{
-    LSPC_FIX_COLUMNS, LSPC_FIX_ROWS, LspcFixBanking, LspcFixSource, LspcSpriteStore, LspcView,
-    NeoGeoLspcCounters,
+    LSPC_FIX_COLUMNS, LSPC_FIX_ROWS, LspcColor, LspcFixBanking, LspcFixHit, LspcFixSource,
+    LspcHitTest, LspcSpriteHit, LspcSpriteStore, LspcView, NeoGeoLspcCounters,
 };
 
 /// The cartridge board's snapshot. A session that grows a `Probe` for
@@ -49,15 +49,8 @@ pub fn cartridge_lspc_view(system: &System<NeoGeo>) -> LspcView {
         hsync: controls.beam.hsync,
         vsync: controls.beam.vsync,
         vblank: controls.beam.vblank,
-        fix_source: match source {
-            NeoGeoFixSource::Cartridge => LspcFixSource::Cartridge,
-            NeoGeoFixSource::Board => LspcFixSource::Board,
-        },
-        fix_banking: match banking {
-            FixBank::None => LspcFixBanking::None,
-            FixBank::PerLine => LspcFixBanking::PerLine,
-            FixBank::PerTile => LspcFixBanking::PerTile,
-        },
+        fix_source: fix_source(source),
+        fix_banking: fix_banking(banking),
         fix_banks,
         sprite_store: LspcSpriteStore::Cartridge,
         sprite_tiles: tile_count(sprites.len(), 128),
@@ -99,7 +92,10 @@ pub(crate) fn ngcd_lspc_view(system: &System<Ngcd>) -> LspcView {
 /// Side-effect-free LSPC animation counters and mode latches for the cartridge board.
 #[must_use]
 pub fn cartridge_lspc_counters(system: &System<NeoGeo>) -> NeoGeoLspcCounters {
-    let controls = system.neogeo_lspc_controls();
+    counters(system.neogeo_lspc_controls())
+}
+
+fn counters(controls: LspcControls) -> NeoGeoLspcCounters {
     NeoGeoLspcCounters {
         animation: controls.animation,
         animation_divider: controls.animation_divider,
@@ -114,4 +110,97 @@ pub fn cartridge_lspc_counters(system: &System<NeoGeo>) -> NeoGeoLspcCounters {
 
 fn tile_count(bytes: usize, tile_bytes: usize) -> u32 {
     u32::try_from(bytes / tile_bytes).unwrap_or(u32::MAX)
+}
+
+fn fix_source(source: NeoGeoFixSource) -> LspcFixSource {
+    match source {
+        NeoGeoFixSource::Cartridge => LspcFixSource::Cartridge,
+        NeoGeoFixSource::Board => LspcFixSource::Board,
+    }
+}
+
+fn fix_banking(banking: FixBank) -> LspcFixBanking {
+    match banking {
+        FixBank::None => LspcFixBanking::None,
+        FixBank::PerLine => LspcFixBanking::PerLine,
+        FixBank::PerTile => LspcFixBanking::PerTile,
+    }
+}
+
+pub(crate) fn cartridge_hit(system: &System<NeoGeo>, x: usize, y: usize) -> Option<LspcHitTest> {
+    let (source, banking) = system.neogeo_debug_fix_source();
+    Some(hit(
+        system.neogeo_lspc_hit_test(x, y)?,
+        system.neogeo_lspc_controls(),
+        fix_source(source),
+        fix_banking(banking),
+    ))
+}
+
+pub(crate) fn ngcd_hit(system: &System<Ngcd>, x: usize, y: usize) -> Option<LspcHitTest> {
+    Some(hit(
+        system.ngcd_lspc_hit_test(x, y)?,
+        system.ngcd_lspc_controls(),
+        LspcFixSource::Cd,
+        LspcFixBanking::None,
+    ))
+}
+
+fn color(pixel: Pixel) -> LspcColor {
+    LspcColor {
+        index: pixel.index,
+        word: pixel.word,
+    }
+}
+
+fn hit(
+    snapshot: top_core::neogeo::LspcHitTest,
+    controls: LspcControls,
+    fix_source: LspcFixSource,
+    fix_banking: LspcFixBanking,
+) -> LspcHitTest {
+    LspcHitTest {
+        logical_y: snapshot.logical_y,
+        video_enabled: controls.video_enabled,
+        sprites_disabled: controls.sprites_disabled,
+        palette_bank: u8::from(controls.palette_bank),
+        shadow: controls.shadow,
+        counters: counters(controls),
+        fix_source,
+        fix_banking,
+        winner: snapshot.winner(),
+        backdrop: color(snapshot.backdrop),
+        sprites: snapshot
+            .sprites
+            .into_iter()
+            .map(|s| LspcSpriteHit {
+                index: s.index,
+                scb1: s.scb1,
+                controls: s.controls,
+                chain: s.chain,
+                x: s.x,
+                y: s.y,
+                width: s.width,
+                height: s.height,
+                zoom: s.zoom,
+                lookup: s.lookup,
+                value: s.value,
+                mirrored: s.mirrored,
+                slot: s.slot,
+                programmed: s.programmed,
+                fetched: s.fetched,
+                row: s.row,
+                column: s.column,
+                physical: s.sample.map(|p| (p.tile_base, p.planes, p.bit)),
+                color: color(s.pixel),
+            })
+            .collect(),
+        fix: snapshot.fix.map(|f| LspcFixHit {
+            cell: f.cell,
+            bank: f.bank,
+            markers: f.markers,
+            physical: f.sample.map(|p| (p.tile_base, p.byte, p.nibble)),
+            color: color(f.pixel),
+        }),
+    }
 }

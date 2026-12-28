@@ -1455,12 +1455,30 @@ impl MdSettings {
         discs: alloc::vec::Vec<top_core::CdToc>,
         inserted: Option<u32>,
     ) -> Result<NativeSession<MdCd>, CdLoadError> {
-        let mut system = System::power_on_mode2_with_discs(
+        self.load_disc_set_with_slot(bios, strict, instance, discs, inserted, None)
+    }
+
+    /// Launch with an optional non-bootable backup board. Install its
+    /// battery before the session takes its initial persistence snapshot.
+    ///
+    /// # Errors
+    /// Reports invalid firmware, disc set, board or save geometry.
+    pub fn load_disc_set_with_slot(
+        &self,
+        bios: CdBios,
+        strict: bool,
+        instance: NonZeroU64,
+        discs: Vec<CdToc>,
+        inserted: Option<u32>,
+        cart: Option<(top_core::cartridge::CdBackupSize, Option<&[u8]>)>,
+    ) -> Result<NativeSession<MdCd>, CdLoadError> {
+        let mut system = System::power_on_mode2_with_slot(
             self.disc_boot_config(bios, strict),
             Box::default(),
             instance,
             discs,
             inserted,
+            cart,
         )?;
         let mut settings = self.clone();
         settings.configure_ports(&mut system)?;

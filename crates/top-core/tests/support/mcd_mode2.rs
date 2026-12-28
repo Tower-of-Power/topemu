@@ -216,6 +216,77 @@ fn t2_main_map_sweep_and_rom_write_ignored() {
     assert!(trace.obs.0.iter().any(|(storage, e)| *storage == crate::Storage::CdWordRam as u16 && e.addr == 0x24_0100));
 }
 
+// Gate array §8. The ID alias and control read are the U-0223 profile.
+#[test]
+fn mode2_backup_cart_boot_play_exact_and_state_identity() {
+    let board = Board::EARLY_NTSC;
+    let mut code = Vec::new();
+    move_b(&mut code, 0x40_0001, 0xff_0000);
+    move_b(&mut code, 0x60_0001, 0xff_0001);
+    move_b_imm(&mut code, 1, 0x70_0001);
+    move_w_imm(&mut code, 0x125a, 0x60_0000);
+    move_b(&mut code, 0x64_0001, 0xff_0002);
+    move_b(&mut code, 0x70_0001, 0xff_0003);
+    code.extend_from_slice(&[0x60, 0xfe]);
+    let bios = firmware(&code, 0xffff, board);
+    let boot = |kib, save: Option<&[u8]>| {
+        let size = top_cart::CdBackupSize::from_kib(kib).unwrap();
+        System::power_on_mode2_with_slot(
+            Mode2Config {
+                board,
+                options: MdOptions::default(),
+                bios: bios.clone(),
+                phase: 0,
+                drive_phase: 0,
+                strict: false,
+                word: WordRamProfile::default(),
+            },
+            Box::default(),
+            NonZeroU64::MIN,
+            Vec::new(),
+            None,
+            Some((size, save)),
+        )
+    };
+    let initial = vec![0xa5; 128 * 1024];
+    assert!(boot(128, Some(&initial[1..])).is_err());
+    let mut play = boot(128, Some(&initial)).unwrap();
+    let mut exact = boot(128, Some(&initial)).unwrap();
+    run(&mut play, 20_000);
+    let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
+    trace.steps = NonZeroU32::MIN;
+    assert_eq!(
+        exact.run_until(&mut trace, Time::md(20_000), &mut exact.slot()),
+        RunOutcome::Reached(Time::md(20_000))
+    );
+    for machine in [&play, &exact] {
+        assert_eq!(machine.cd_expansion_base(), 0);
+        assert_eq!(wram_u32(machine, 0), 0x04a5_5a01);
+        assert_eq!(machine.export_save()[0], 0x5a);
+        assert_eq!(machine.export_cd_bram(), &[0; CD_BRAM_LEN]);
+    }
+    let fresh = boot(128, None).unwrap();
+    assert_eq!(
+        play.configuration_fingerprint(),
+        fresh.configuration_fingerprint()
+    );
+    let mut restored = restore_file(&mut play, fresh);
+    assert_eq!(restored.export_save(), play.export_save());
+    let mut slot = restored.slot();
+    restored.save(&mut slot).unwrap();
+    let mut assert_rejected = |other: &mut System<MdCd>| {
+        assert_ne!(
+            other.configuration_fingerprint(),
+            play.configuration_fingerprint()
+        );
+        let before = tests::digest(other);
+        assert!(other.load(&mut slot).is_err());
+        assert_eq!(before, tests::digest(other));
+    };
+    assert_rejected(&mut boot(256, None).unwrap());
+    assert_rejected(&mut build(bios, board, 0, false, 2));
+}
+
 fn vector_code() -> Vec<u8> {
     let mut code = Vec::new();
     move_l(&mut code, 0x70, 0xff_0000);
