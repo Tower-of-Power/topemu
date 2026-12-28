@@ -32,6 +32,7 @@ mod server;
 mod tools;
 mod trace;
 mod visual;
+mod ym2610;
 
 #[cfg(test)]
 mod tests;

@@ -40,7 +40,9 @@
 use std::{collections::VecDeque, fmt};
 
 use top_cheats::{Patch, Patches};
-use top_host_api::{EventError, HostEventKind, StateError, Time, WorkspaceCommand};
+use top_host_api::{
+    EventError, FamilyCommand, HostEventKind, StateError, Time, WorkspaceCommand, Ym2610Command,
+};
 use top_session::VerifyHold;
 use top_workbench::{
     BenchMovie, Divergence, MovieDefect, Outcome, Player, Position, Record, Recorder, SeatIndex,
@@ -290,9 +292,9 @@ const fn writes(action: &WorkspaceCommand) -> bool {
     match action {
         WorkspaceCommand::Search(_) | WorkspaceCommand::Refine(_) => false,
         WorkspaceCommand::RemoveFreeze(_)
-        | WorkspaceCommand::Ym2610SendCommand(_)
-        | WorkspaceCommand::Ym2610Hold68000(_)
-        | WorkspaceCommand::Ym2610ResetSound
+        | WorkspaceCommand::Family(FamilyCommand::Ym2610(
+            Ym2610Command::SendCommand(_) | Ym2610Command::Hold68000(_) | Ym2610Command::ResetSound,
+        ))
         | WorkspaceCommand::NeoSystemLiveDips(_) => true,
         action => action.requires_pause(),
     }

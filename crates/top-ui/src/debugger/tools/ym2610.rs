@@ -14,9 +14,9 @@ use crate::{
 };
 use egui::{Button, Grid, TextEdit, Ui};
 use top_host_api::{
-    WorkspaceCommand as Action, Ym2610AdpcmADebug, Ym2610AdpcmBDebug, Ym2610Debug,
-    Ym2610MixControl, Ym2610MixSource, Ym2610SoundPlayerStatus, Ym2610SsgDebug, Ym2610VgmCapture,
-    Ym2610VgmStatus,
+    FamilyCommand, WorkspaceCommand, Ym2610AdpcmADebug, Ym2610AdpcmBDebug, Ym2610Command as Action,
+    Ym2610Debug, Ym2610MixControl, Ym2610MixSource, Ym2610SoundPlayerStatus, Ym2610SsgDebug,
+    Ym2610VgmCapture, Ym2610VgmStatus,
 };
 use top_music::vgm::{self, Format as VgmFormat, OpnbBank, Ym2610Capture, Ym2610CaptureWrite};
 
@@ -67,7 +67,7 @@ impl Ym2610Panel {
             return self.finish_vgm_export(capture, format);
         }
 
-        let mut command: Option<Command> = None;
+        let mut command = None;
 
         ui.label(text::title("YM2610 (OPNB)"));
         let mhz_whole = view.chip_hz / 1_000_000;
@@ -94,45 +94,45 @@ impl Ym2610Panel {
                 "Mute and solo affect monitoring only; canonical PCM and digests stay unchanged.",
             );
             if !view.mix.is_default() && ui.button("Reset mute / solo").clicked() {
-                command = Some(Command::Workspace(Action::Ym2610Mix(
-                    Ym2610MixControl::default(),
-                )));
+                command = Some(Action::Mix(Ym2610MixControl::default()));
             }
         });
 
         ui.separator();
         if let Some(mix) = self.fm_section(ui, view) {
-            command = Some(Command::Workspace(Action::Ym2610Mix(mix)));
+            command = Some(Action::Mix(mix));
         }
         ui.separator();
         fm_timers_table(ui, view.timer_control, view.timer_a, view.timer_b, "CH2");
 
         ui.separator();
         if let Some(mix) = ssg_section(ui, &view.ssg, view.mix) {
-            command = Some(Command::Workspace(Action::Ym2610Mix(mix)));
+            command = Some(Action::Mix(mix));
         }
 
         ui.separator();
         if let Some(mix) = adpcm_a_section(ui, &view.adpcm_a, view.mix) {
-            command = Some(Command::Workspace(Action::Ym2610Mix(mix)));
+            command = Some(Action::Mix(mix));
         }
 
         ui.separator();
         if let Some(mix) = adpcm_b_section(ui, view.adpcm_b.as_ref(), view.mix) {
-            command = Some(Command::Workspace(Action::Ym2610Mix(mix)));
+            command = Some(Action::Mix(mix));
         }
 
         ui.separator();
         if let Some(action) = self.sound_player_section(ui, &view.player) {
-            command = Some(Command::Workspace(action));
+            command = Some(action);
         }
 
         ui.separator();
         if let Some(action) = self.vgm_section(ui, view.vgm) {
-            command = Some(Command::Workspace(action));
+            command = Some(action);
         }
 
-        command
+        command.map(|action| {
+            Command::Workspace(WorkspaceCommand::Family(FamilyCommand::Ym2610(action)))
+        })
     }
 
     fn finish_vgm_export(
@@ -267,10 +267,10 @@ impl Ym2610Panel {
         ui.horizontal_wrapped(|ui| {
             let mut hold = player.hold_68000;
             if ui.checkbox(&mut hold, "Hold 68000 (sound test)").changed() {
-                action = Some(Action::Ym2610Hold68000(hold));
+                action = Some(Action::Hold68000(hold));
             }
             if ui.button("Reset Z80").clicked() {
-                action = Some(Action::Ym2610ResetSound);
+                action = Some(Action::ResetSound);
             }
         });
         ui.horizontal_wrapped(|ui| {
@@ -286,12 +286,12 @@ impl Ym2610Panel {
                 .clicked()
                 && let Some(byte) = parsed
             {
-                action = Some(Action::Ym2610SendCommand(byte));
+                action = Some(Action::SendCommand(byte));
             }
             for (label, byte) in [("$01", 0x01u8), ("$02", 0x02), ("$03", 0x03)] {
                 if ui.button(label).clicked() {
                     self.command_hex = format!("{byte:02X}");
-                    action = Some(Action::Ym2610SendCommand(byte));
+                    action = Some(Action::SendCommand(byte));
                 }
             }
         });
@@ -352,7 +352,7 @@ impl Ym2610Panel {
             };
             if ui.button(toggle_label).clicked() {
                 self.vgm_note.clear();
-                action = Some(Action::Ym2610VgmCapture(!vgm.recording));
+                action = Some(Action::VgmCapture(!vgm.recording));
             }
             let has_data = vgm.write_count > 0 || vgm.duration_ticks > 0;
             if ui
@@ -373,7 +373,7 @@ impl Ym2610Panel {
             {
                 self.pending_export = None;
                 self.vgm_note.clear();
-                action = Some(Action::ClearYm2610VgmCapture);
+                action = Some(Action::ClearVgmCapture);
             }
         });
         if !self.vgm_note.is_empty() {

@@ -50,6 +50,102 @@ pub struct EvidencePlane {
     pub store: StoreId,
 }
 
+/// One uninterrupted observation history in a debugger workspace (ADR-0086).
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct ContinuitySegment(pub u64);
+
+/// One installation of an image, even when it restores identical bytes.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct OccurrenceId {
+    pub segment: ContinuitySegment,
+    /// Assigned in retained application order across the segment.
+    pub ordinal: u64,
+}
+
+/// SHA-256 of the complete immutable image in increasing physical byte order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ContentDigest(pub [u8; 32]);
+
+/// Content can be unknown or shared. Only the occurrence identifies a load.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ImageGeneration {
+    pub occurrence: OccurrenceId,
+    pub digest: Option<ContentDigest>,
+}
+
+/// A contiguous mapping within one generation. Construct from the dictionary
+/// and the event-time window with [`EvidenceView::location_scope`].
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct LocationScope {
+    plane: EvidencePlane,
+    space: AddressSpace,
+    occurrence: OccurrenceId,
+    first: u64,
+    end: u64,
+    physical_start: u64,
+    unit: NonZeroU8,
+}
+
+impl LocationScope {
+    #[must_use]
+    pub const fn plane(self) -> EvidencePlane {
+        self.plane
+    }
+
+    #[must_use]
+    pub const fn space(self) -> AddressSpace {
+        self.space
+    }
+
+    #[must_use]
+    pub const fn occurrence(self) -> OccurrenceId {
+        self.occurrence
+    }
+
+    /// Half-open window in producer address units.
+    #[must_use]
+    pub const fn logical(self) -> core::ops::Range<u64> {
+        self.first..self.end
+    }
+
+    /// Never mask or wrap a PC into the window.
+    #[must_use]
+    pub fn at(self, logical: u64) -> Option<QualifiedLocation> {
+        self.logical()
+            .contains(&logical)
+            .then_some(QualifiedLocation {
+                scope: self,
+                logical,
+            })
+    }
+}
+
+/// A logical address and its proven physical backing in one occurrence.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct QualifiedLocation {
+    scope: LocationScope,
+    logical: u64,
+}
+
+impl QualifiedLocation {
+    #[must_use]
+    pub const fn scope(self) -> LocationScope {
+        self.scope
+    }
+
+    #[must_use]
+    pub const fn logical(self) -> u64 {
+        self.logical
+    }
+
+    /// Byte offset of the first lane. Construction bounds the whole window.
+    #[must_use]
+    pub fn physical_offset(self) -> u64 {
+        self.scope.physical_start
+            + (self.logical - self.scope.first) * u64::from(self.scope.unit.get())
+    }
+}
+
 /// Worst-case payload of one full view, including all referenced names.
 /// Collectors must share the remaining byte budget with derived coverage.
 pub const MAX_VIEW_BYTES: usize = MAX_PRODUCERS
@@ -205,6 +301,47 @@ impl<'a> EvidenceView<'a> {
     #[must_use]
     pub const fn planes(&self) -> &'a [EvidencePlane] {
         self.planes
+    }
+
+    /// Bind one observed, linear window. The caller must split at every
+    /// mapping or generation boundary, even between adjacent physical bytes.
+    ///
+    /// # Errors
+    /// Returns `InvalidTarget` for undeclared planes, empty or out-of-store
+    /// spans, incomplete address units or a wrapping logical window.
+    pub fn location_scope(
+        &self,
+        producer: ProducerId,
+        first: u64,
+        span: PhysicalSpan,
+        occurrence: OccurrenceId,
+    ) -> Result<LocationScope, DebugError> {
+        let plane = EvidencePlane {
+            producer,
+            store: span.store,
+        };
+        let descriptor = self.producer(producer).ok_or(DebugError::InvalidTarget)?;
+        let store = self.store(span.store).ok_or(DebugError::InvalidTarget)?;
+        let unit = u64::from(descriptor.unit.get());
+        if self.planes.binary_search(&plane).is_err()
+            || span.start >= span.end
+            || span.end > store.byte_len
+            || (span.end - span.start) % unit != 0
+        {
+            return Err(DebugError::InvalidTarget);
+        }
+        let end = first
+            .checked_add((span.end - span.start) / unit)
+            .ok_or(DebugError::InvalidTarget)?;
+        Ok(LocationScope {
+            plane,
+            space: descriptor.space,
+            occurrence,
+            first,
+            end,
+            physical_start: span.start,
+            unit: descriptor.unit,
+        })
     }
 
     /// Includes ignored writes, unknown origins and unbacked accesses.

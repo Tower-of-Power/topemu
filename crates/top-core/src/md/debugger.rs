@@ -169,17 +169,11 @@ impl MdMachine {
         .ok_or(PeekError::Unmapped)
     }
 
-    pub(crate) fn debug_expansion_byte(
+    fn debug_expansion_request(
         &self,
         master: crate::MasterSlot,
         address: u32,
-        at: Time,
-        cd: crate::mcd::Boot,
-        adapter: Option<(&crate::x32::map::Map, crate::x32::map::CartridgeSlot)>,
-        expansion: impl FnOnce(crate::x32::decode::MdSelect, u32, &top_bus::CycleReq) -> Option<u8>,
-    ) -> Option<u8> {
-        use super::scheduler::{Devices, ExpansionRoute};
-        use crate::x32::{decode::MdSelect, map::Select};
+    ) -> Option<(top_bus::CycleReq, super::decode::Route)> {
         let limit = match master {
             crate::MasterSlot::M68000 => 0xff_ffff,
             crate::MasterSlot::Z80 => 0xffff,
@@ -196,6 +190,60 @@ impl MdMachine {
             ..Default::default()
         };
         let route = self.island.board.route(&req);
+        Some((req, route))
+    }
+
+    /// Use the cartridge board's own route, including the Z80 bank, RV holes
+    /// and save lanes. Only the adapter's backed storage is lent by the caller.
+    pub(crate) fn debug_32x_byte(
+        &self,
+        master: crate::MasterSlot,
+        address: u32,
+        at: Time,
+        window: &super::AdapterWindow<'_>,
+        storage: impl FnOnce(u32) -> Option<u8>,
+    ) -> Option<u8> {
+        use super::{decode::Target, scheduler::ExpansionRoute};
+        use crate::x32::{
+            decode::MdSelect,
+            map::{CartridgeSlot, Select},
+        };
+
+        let (req, route) = self.debug_expansion_request(master, address)?;
+        if let Some(pro) = self.pro()
+            && let Some(mapped) = window.pro_route(route, &req, pro.bootable(), false)
+        {
+            if mapped.target != Target::Cartridge
+                || (0xa1_3000..=0xa1_30ff).contains(&mapped.address)
+            {
+                return None;
+            }
+            return Some(
+                pro.read(window.pro_offset(mapped.address), req.size)
+                    .to_le_bytes()[0],
+            );
+        }
+        let select =
+            route.expansion_select(&req, None, Some((window.map, CartridgeSlot::Inserted)));
+        if select == MdSelect::X32(Select::Adapter) {
+            return storage(route.address);
+        }
+        let mapped = window.refine(&self.chips, route, &req, select);
+        self.debug_bus_byte(mapped, &req, at, true).ok()
+    }
+
+    pub(crate) fn debug_expansion_byte(
+        &self,
+        master: crate::MasterSlot,
+        address: u32,
+        at: Time,
+        cd: crate::mcd::Boot,
+        adapter: Option<(&crate::x32::map::Map, crate::x32::map::CartridgeSlot)>,
+        expansion: impl FnOnce(crate::x32::decode::MdSelect, u32, &top_bus::CycleReq) -> Option<u8>,
+    ) -> Option<u8> {
+        use super::scheduler::{Devices, ExpansionRoute};
+        use crate::x32::{decode::MdSelect, map::Select};
+        let (req, route) = self.debug_expansion_request(master, address)?;
         match route.expansion_select(&req, Some(cd), adapter) {
             MdSelect::Host | MdSelect::X32(Select::Host) => self
                 .debug_bus_byte(self.chips.route(route, &req), &req, at, true)

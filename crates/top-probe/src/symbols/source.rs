@@ -11,6 +11,7 @@ use alloc::{
 };
 use core::{cmp::Reverse, ops::Range};
 use gimli::{Dwarf, IncompleteLineProgram, Unit};
+use top_host_api::evidence::{LocationScope, QualifiedLocation};
 
 pub(super) const BUS_SIZE: u32 = 0x100_0000;
 pub(super) const MAX_ROWS: usize = 262_144;
@@ -32,10 +33,60 @@ struct SourceFile {
 
 #[derive(Clone, Debug)]
 struct Span {
+    /// Original instruction start, including for a wrapped continuation.
+    row_start: u32,
     start: u32,
     end: u32,
     location: Option<Position>,
     max_end: u32,
+}
+
+/// Sidecars bound explicitly to the windows they describe. The same parsed
+/// table can be shared by multiple loads without sharing breakpoint identity.
+#[derive(Debug, Default)]
+pub struct QualifiedSourceLines<'a> {
+    windows: BTreeMap<LocationScope, &'a SourceLines>,
+}
+
+impl<'a> QualifiedSourceLines<'a> {
+    /// Install or replace the source table for just this occurrence and window.
+    /// Row addresses must already be in the producer's logical units.
+    pub fn bind(&mut self, scope: LocationScope, lines: &'a SourceLines) {
+        self.windows.insert(scope, lines);
+    }
+
+    /// A covering row must also start in the window. Never project a high
+    /// address through the legacy bus mask or continue a row across a wrap.
+    #[must_use]
+    pub fn line_for(&self, at: QualifiedLocation) -> Option<(&str, u32)> {
+        let lines = self.windows.get(&at.scope())?;
+        let pc = u32::try_from(at.logical()).ok()?;
+        if (lines.bus_16bit && pc > u32::from(u16::MAX)) || (!lines.linear && pc >= BUS_SIZE) {
+            return None;
+        }
+        let span = lines.covering(pc)?;
+        if span.row_start > pc || u64::from(span.row_start) < at.scope().logical().start {
+            return None;
+        }
+        let (file, line) = span.location?;
+        Some((&lines.files[file].path, line))
+    }
+
+    /// Exact row starts only. A source line may have multiple breakpoints.
+    pub fn locations_for(
+        &self,
+        scope: LocationScope,
+        file: &str,
+        line: u32,
+    ) -> impl Iterator<Item = QualifiedLocation> + '_ {
+        self.windows
+            .get(&scope)
+            .and_then(|lines| lines.code_at_or_after(file, line))
+            .filter(|(actual, _)| *actual == line)
+            .into_iter()
+            .flat_map(|(_, ranges)| ranges)
+            .filter_map(move |range| scope.at(u64::from(range.start)))
+    }
 }
 
 /// Source coordinates and breakpoint addresses for one CPU.
@@ -99,14 +150,17 @@ impl SourceLines {
         } else {
             pc & (BUS_SIZE - 1)
         };
+        let (file, line) = self.covering(pc)?.location?;
+        Some((&self.files[file].path, line))
+    }
+
+    fn covering(&self, pc: u32) -> Option<&Span> {
         let last = self.spans.partition_point(|span| span.start <= pc);
-        let span = self.spans[..last]
+        self.spans[..last]
             .iter()
             .rev()
             .take_while(|span| span.max_end > pc)
-            .find(|span| pc < span.end)?;
-        let (file, line) = span.location?;
-        Some((&self.files[file].path, line))
+            .find(|span| pc < span.end)
     }
 
     /// All distinct row addresses for this exact file and line.
@@ -430,15 +484,16 @@ impl SourceLines {
                 .push(pc..limit);
         }
         if pc < limit {
-            self.push_span(pc, limit, location);
+            self.push_span(pc, pc, limit, location);
         }
         if !self.linear && pc + len > BUS_SIZE {
-            self.push_span(0, pc + len - BUS_SIZE, location);
+            self.push_span(pc, 0, pc + len - BUS_SIZE, location);
         }
     }
 
-    fn push_span(&mut self, start: u32, end: u32, location: Option<Position>) {
+    fn push_span(&mut self, row_start: u32, start: u32, end: u32, location: Option<Position>) {
         self.spans.push(Span {
+            row_start,
             start,
             end,
             location,

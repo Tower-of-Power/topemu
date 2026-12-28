@@ -232,6 +232,7 @@ session.close      {"session":"ref"}
 | Input and media | `input.set`, `input.tap`, `input.key`, `input.console`, `input.get`, `media.tray`, `media.insert` |
 | Picture | `video.screenshot` (PNG, with optional `crop`, `scale`, `grid`), `video.analyze`, `video.export_frame` (PPM), `video.lspc` (passive Neo Geo LSPC counters) |
 | Neo Geo video | `lspc.inspect`, `lspc.hit_test`, `lspc.sprites`, `lspc.fix`, `lspc.palette` |
+| Neo Geo sound | `ym2610.inspect`, `ym2610.send_command`, `ym2610.hold_68000`, `ym2610.reset_sound` |
 | Audio | `audio.status`, `audio.capture`, `audio.clear`, `audio.analyze`, `audio.export_wav` |
 | Side-by-side compare | `compare.step`, `compare.frames`, `compare.audio`, `compare.filmstrip`, `compare.find_frame`, `compare.pixel`, `compare.palette` |
 | States | `state.save`, `state.list`, `state.load` |
@@ -366,6 +367,42 @@ pen's word is for inspection only. The backdrop uses index 4095.
   within each byte. For `s`, `sfix` or CD `fix_ram`, it gives the 32-byte
   tile base, byte and nibble (0 low, 1 high). An absent store or a hole
   beyond the last populated C tile yields null and a transparent pen.
+
+### Neo Geo sound player
+
+On AES, MVS and Neo Geo CD, `ym2610.inspect` reads one stopped snapshot.
+It preserves the mailbox, NMI gate, CPUs and hold. It reports the board,
+`tick`, clock rates, `selected_bank` and `selected_reg`, busy and IRQ state,
+both timers, LFO, four FM channels with operators, SSG and six ADPCM-A
+voices. Cartridges also expose the ADPCM-B voice. CD has no ADPCM-B
+engine and returns `"has_adpcm_b": false` and `"adpcm_b": null`.
+
+`player` shows the live `command`, `reply`, `nmi_enabled`, `z80_released`,
+`sound_bus_held` and `hold_68000`. Its `recent_commands` lists up to 32
+accepted debugger injections, oldest first, with `source` set to `host`,
+the injection `tick`, `command` and `reply_before`. Guest 68000 writes
+change the live mailbox without adding history entries. A matching byte
+alone cannot identify the writer.
+
+Once the guest has started its Z80 driver, park the 68000 and give the
+driver time to respond by stepping explicitly.
+
+```text
+ym2610.hold_68000 {"held":true}
+ym2610.send_command {"command":"0x2a"}
+ym2610.inspect {}
+run.step_frames {"frames":1}
+ym2610.inspect {}
+ym2610.hold_68000 {"held":false}
+```
+
+The controls return `{"ok":true}` on acceptance. None advances time.
+`send_command` takes one byte (0–255) and does not wait for a reply.
+`hold_68000` parks or releases the main CPU on subsequent execution.
+`ym2610.reset_sound {}` resets the Z80 and YM2610, clears both mailbox
+bytes and the NMI gate, and leaves the Z80 released. It preserves the
+68000, its hold and the injection log. Other systems and sessions under
+an integrity claim refuse the tools.
 
 ### Controllers, keyboards and console switches
 
@@ -515,11 +552,17 @@ require a game started with Accurate. The available tools depend on the system.
 | Atari 7800 | Breakpoints, watchpoints and steps. No generic trace or code and data log. |
 | Master System, Game Gear, Jaguar | Breakpoints, watchpoints and steps. No trace or code and data log. |
 | Mega CD | Main 68000, Z80 and sub 68000: breakpoints, watchpoints, instruction and field steps, trace and memory writes to RAM. No code and data log. Mega LD has no debugger. |
-| 32X cartridge | Both SH-2s support breakpoints, read and write watchpoints, steps and bounded instruction trace. Memory writes to SDRAM and the frame buffer page being drawn. No code and data log. |
+| 32X cartridge | Registers, current instruction, storage reads and disassembly on the Main 68000, Z80 and both SH-2s. Both SH-2s support breakpoints, read and write watchpoints, steps and bounded instruction trace. Memory writes to SDRAM and the frame buffer page being drawn. No code and data log. |
 | 32X CD | Breakpoints, read and write watchpoints and steps on the main 68000, Z80, sub 68000 and both SH-2s. Both SH-2s support bounded instruction trace. A cache miss can stop on a neighbouring address as the processor fills a 16-byte line. Integrity mode and CartFX-HUR disable the probe. No code and data log or memory writes. |
 | SNES | S-CPU and SPC700: breakpoints, watchpoints, steps, trace, code and data log, except `line`, `beam` and `source` steps. Cartridge processors: execution breakpoints on all but the SGB's, steps on the DSP-n, Cx4 and ST018, `run_to` also on the Super FX, and trace on the SA-1. |
 | NES, Famicom Disk System | Breakpoints, watchpoints, steps, trace, code and data log. A memory write needs the processor between instructions, so step one instruction first. |
 | 3DO | The ARM60 and the DSPP: breakpoints, watchpoints, steps, disassembly, trace, code and data log, last writer, memory writes, memory search and freezes. No conditions. DSPP breakpoints and watchpoints take word addresses, and its memory views take byte offsets. |
+
+On 32X cartridge, omitting `cpu` selects `sh2-master`. Use `sh2-slave`,
+`m68k` (alias `main`) or `z80` for the other processors. The spellings
+`sh2_master` and `sh2_slave` also work. For example,
+`memory.read {"cpu":"m68k","address":"0xff0000","length":16}` reads the
+first 16 bytes of work RAM without advancing the machine.
 
 On both 32X systems, an SH-2 cache hit reports the processor's data read
 at its original address, with the size and value it read. A watch can match

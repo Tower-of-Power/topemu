@@ -5,10 +5,6 @@ pub fn cartridge() -> Vec<u8> {
 }
 
 pub fn cartridge_with_priority(priority: bool) -> Vec<u8> {
-    let mut cart = vec![0; 0x200];
-    cart[..8].copy_from_slice(&[0, 0xff, 0xff, 0xf0, 0, 0, 2, 0]);
-    cart[0x100..0x110].copy_from_slice(b"SEGA 32X        ");
-    cart[0x1b0..0x1bc].copy_from_slice(b"RA\xe0\x20\x00\x20\x00\x00\x00\x20\x2f\xff");
     // Run in work RAM across the ADEN switch. Seed two solid, contrasting
     // colours and a stripe of through pixels in each row of the packed bitmap.
     let mut writer = vec![0x13fc, 1, 0x00a1, 0x30f1];
@@ -46,7 +42,15 @@ pub fn cartridge_with_priority(priority: bool) -> Vec<u8> {
         ]);
     }
     writer.extend([0x4e72, 0x2700]);
-    for (i, w) in writer.into_iter().enumerate() {
+    cartridge_with_writer(&writer)
+}
+
+pub fn cartridge_with_writer(writer: &[u16]) -> Vec<u8> {
+    let mut cart = vec![0; 0x200];
+    cart[..8].copy_from_slice(&[0, 0xff, 0xff, 0xf0, 0, 0, 2, 0]);
+    cart[0x100..0x110].copy_from_slice(b"SEGA 32X        ");
+    cart[0x1b0..0x1bc].copy_from_slice(b"RA\xe0\x20\x00\x20\x00\x00\x00\x20\x2f\xff");
+    for (i, &w) in writer.iter().enumerate() {
         for op in [0x33fc, w, 0xff, u16::try_from(i * 2).unwrap()] {
             cart.extend(op.to_be_bytes());
         }

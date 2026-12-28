@@ -77,9 +77,24 @@ local function apply(pads)
     end
 end
 
+-- At frame_done a changed screen has already exchanged its drawing bitmap
+-- for the previous one. Unchanged fields can leave screen:pixels() there
+-- indefinitely. The native snapshot renders the published texture in memory.
+-- MAME f34f025 (single-source), src/emu/screen.cpp:1493-1538,1778-1809,
+-- video.cpp:125-161,214-258,1026-1086, src/frontend/mame/luaengine.cpp:2178-2207.
 local function raster()
-    local pixels, w, h = screen:pixels()
-    assert(w == screen.width and h == screen.height and #pixels == 4 * w * h)
+    local video = manager.machine.video
+    assert(video.snap_native)
+    -- Cancel the container transform on the hidden target only. Quarter
+    -- turns are each other's inverse, the other six transforms invert
+    -- themselves. The host still applies the requested orientation once.
+    -- src/emu/emucore.h:171-178, render.cpp:1615-1631,2502.
+    local flags = screen.container.orientation
+    video.snapshot_target.orientation = flags == 5 and 6 or flags == 6 and 5 or flags
+    local w, h = video:snapshot_size()
+    assert(w == screen.width and h == screen.height)
+    local pixels = video:snapshot_pixels()
+    assert(#pixels == 4 * w * h)
     return pixels
 end
 
@@ -185,6 +200,25 @@ local function entry_overlap(s, e, m, base, last)
     return any, all
 end
 
+-- A flattened map can contain entries from the CPU, its owner and imported
+-- subdevices. Lua omits the per-entry base. Resolve against every possible
+-- base and require a unique full tag with the exact backing geometry.
+-- MAME f34f025 (single-source), src/emu/addrmap.cpp:767-795,886-955,
+-- emumem_aspace.cpp:636-661,722-741, src/frontend/mame/luaengine.cpp:249-277,1494,
+-- luaengine_mem.cpp:134-175,700-725,797-802.
+local function ram_share(entry)
+    local size = entry.address_end - entry.address_start + 1
+    local share
+    for _, device in pairs(manager.machine.devices) do
+        local candidate = device:memshare(entry.share)
+        if candidate and candidate.bytewidth == 1 and candidate.size == size then
+            if not candidate.tag or (share and share.tag ~= candidate.tag) then return end
+            share = candidate
+        end
+    end
+    return share
+end
+
 local function inspect(op, body)
     local tag, name, pos = unpack("<s1s1", body)
     local dev = manager.machine.devices[tag]
@@ -213,13 +247,13 @@ local function inspect(op, body)
         if any then
             if found or not all or entry.address_mask ~= 0
                 or not entry.read or entry.read.handlertype ~= "ram"
-                or not entry.share then return end
+                or not entry.share or entry.share == "" then return end
             found = entry
         end
     end
     if not found then return end
-    local share = map.device:memshare(found.share)
-    if not share or share.bytewidth ~= 1 then return end
+    local share = ram_share(found)
+    if not share then return end
     local keep = ~found.address_mirror
     local start_addr = found.address_start
     local result = {}
