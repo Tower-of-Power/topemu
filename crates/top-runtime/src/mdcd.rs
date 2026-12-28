@@ -904,6 +904,8 @@ mod no_disc_status_tests {
 
     #[test]
     fn backup_cart_preflight_and_regional_sessions_keep_raw_images_separate() {
+        use top_core::CdRegion::{Europe, Japan, Usa};
+
         let dir = tempfile::tempdir().unwrap();
         let saves = dir.path();
         let path = saves.join("mega-cd-cart-8k.ram");
@@ -919,7 +921,6 @@ mod no_disc_status_tests {
         fs::write(&path, &battery).unwrap();
         let firmware = saves.join("authored.bin");
         fs::write(&firmware, vec![0; top_core::CD_BIOS_LEN]).unwrap();
-        use top_core::CdRegion::{Europe, Japan, Usa};
         for (region, marker) in [(Japan, 1), (Usa, 2), (Europe, 3)] {
             let mut settings = MdSettings::default();
             settings.set_cd_region(region);
