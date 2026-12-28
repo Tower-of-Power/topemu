@@ -36,6 +36,7 @@ struct Fake {
     step: Option<RuleId>,
     next: RuleId,
     trace: TraceLogView,
+    profiler_enabled: bool,
     av: Option<crate::AvSummary>,
     physical: Option<evidence::Adapter>,
     cdl_config: Option<CdlConfig>,
@@ -64,6 +65,7 @@ impl Fake {
             step: None,
             next: 0,
             trace: TraceLogView::default(),
+            profiler_enabled: false,
             av: None,
             physical: None,
             cdl_config: None,
@@ -137,6 +139,14 @@ impl Fake {
 }
 
 impl Probe for Fake {
+    // A non-Neo debugger can still offer the shared profiler.
+    fn md_profiler_enabled(&self) -> Option<bool> {
+        Some(self.profiler_enabled)
+    }
+    fn set_md_profiler(&mut self, enabled: bool) -> std::result::Result<(), DebugError> {
+        self.profiler_enabled = enabled;
+        Ok(())
+    }
     fn set_rule(&mut self, rule: Rule) -> std::result::Result<RuleId, DebugError> {
         match &rule.selector {
             RuleSelector::Instruction { .. }

@@ -64,6 +64,7 @@ mod ngp_condition;
 mod ngp_faults;
 mod ngp_profiler;
 mod ngp_views;
+pub(crate) mod overlays;
 pub(crate) mod pce_audio_cd;
 pub(crate) mod pce_code;
 pub(crate) mod pce_events;
