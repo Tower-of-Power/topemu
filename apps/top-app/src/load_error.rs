@@ -1849,10 +1849,12 @@ const WIDE_SSF_CAPACITY: &str =
     "This ROM exceeds the 128 MiB capacity of the Wide SSF compatibility mapper.";
 
 /// Whether a board in the Cartridge page's list can supply what the header
-/// leaves open. The menu includes standard SSF for images whose header
-/// declares a smaller extended mapper.
+/// leaves open. SSF and the T-5740 SPI profile each have an explicit choice.
 fn choosable(reason: ProfileReason) -> bool {
-    reason == ProfileReason::ExtendedMapper
+    matches!(
+        reason,
+        ProfileReason::ExtendedMapper | ProfileReason::SerialEeprom
+    )
 }
 
 /// The part of the board the header leaves open, as a player would name it.
@@ -2180,7 +2182,10 @@ pub(crate) mod tests {
                 problem.detail,
                 format!("MdLoadError::NeedsBoardProfile({reason:?})")
             );
-            if reason != ProfileReason::ExtendedMapper {
+            if matches!(
+                reason,
+                ProfileReason::LargeImage | ProfileReason::KnownUnresolved
+            ) {
                 assert!(
                     problem.summary.contains("so it cannot start this game."),
                     "{problem:?}"
