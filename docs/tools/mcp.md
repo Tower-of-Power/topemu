@@ -221,6 +221,7 @@ session.close      {"session":"ref"}
 | Time | `run.step_frames`, `run.step_until`, `run.step`, `run.step_device`, `run.status`, `run.stop` (returns the status), `run.start` (refused) |
 | Processors | `cpu.list`, `cpu.registers`, `cpu.write_registers`, `cpu.read_memory`, `cpu.write_memory`, `cpu.disassemble` |
 | Memory | `mem.spaces`, `mem.read`, `mem.write`, `memory.list`, `memory.read`, `memory.write`, `memory.track_writers`, `memory.last_writer` |
+| Neo Geo AES/MVS | `neogeo.banks`, `neogeo.system` |
 | Hosted libretro | `libretro.cores` |
 | Native ports | `native.inspect` |
 | Breakpoints | `breakpoint.create`, `breakpoint.list`, `breakpoint.delete` |
@@ -312,6 +313,44 @@ available.
 | `unequal_tail` | All paired instructions match. The exhausted side of `first` is null. |
 | `equal_retained` | Both selected suffixes match. `first` is null. This says nothing about history before the anchors, including evicted entries. |
 | `inconclusive_gap` | `equal_prefix` is null. Check each side's `gap` for a disabled log, stale epoch, unavailable start, wrong CPU or discontinuity. A lost start never slides forward to the oldest survivor. |
+
+### Neo Geo cartridge inspection
+
+Call `neogeo.banks` or `neogeo.system` with `{}` or a session selector such as
+`{"session":"cabinet"}`. Each call reads one stopped AES or MVS session through
+its debugger gate. It leaves the clock, link, calendar and protection devices
+untouched. Neo Geo CD has no cartridge board and refuses both calls.
+
+For recordings with multiple sessions, use a named alias and open the same
+alias before replay. The recorder removes generated handles such as
+`session-1` from the `session` argument, so replay would use the active session.
+
+`neogeo.banks` reports the board, `masterClock`, `clock_domain`, `tick_hz` and
+the mapping at that cut.
+
+- `active_slot` starts at zero. Check `cartridge_present` before using any bank
+  values. An empty slot still has a slot number and counts toward `slot_count`.
+- `p_bank` is the plain bank latch. `p_bank_base` is the effective P byte
+  offset at the start of the 68000 window ($200000), including SMA or PVC
+  bank selection. `z80_banks` holds selectors in port order $08 through $0B.
+  The corresponding `z80_windows` start at $F000, $E000, $C000 and $8000.
+- `q1_vectors_latch` and `q5_source_latch` are bits 1 and 5 of `latch_bits`.
+  Q1 selects cartridge vectors when set. Q5 alone cannot identify the Z80
+  sound ROM during an MVS slot switch. Effective sound overrides are outside
+  this view. `fix_source` reports `board` or `cartridge` independently of Q5,
+  alongside the cartridge's `fix_bank` mode and the selected `palette_bank`.
+  `link_status` is null without a link device.
+- `protection` contains `chip`, an optional `summary` and typed `fields`.
+  For example, SMA exposes numeric `rng`, `bank_index` and `bank_base` plus
+  boolean `plain_latch_active`. PVC includes the four `bank_regs` bytes in
+  address order and the colour registers. Serial devices expose `command`
+  and `counter`. A plain cartridge has an empty fields object.
+
+`neogeo.system` includes the same fields plus shadow, IRQ level and flops,
+the `watchdog_due` clock edge, Debug DIP pointer and values, and memory card
+status. On MVS it also reports active-low boot and live DIP bytes with switch
+states, RTC date, time and serial state, and backup RAM status. The `dips`,
+`rtc` and `backup_ram` sections are null on AES.
 
 ### Neo Geo video snapshots
 
@@ -527,6 +566,55 @@ within the named storage block. The log does not retain the CPU address of each
 execution. PC-relative instructions therefore show their bytes and mnemonic
 with an unresolved operand. An absolute address encoded in the instruction
 remains visible.
+
+#### Physical evidence (version 2)
+
+Omit `version` or use `1` for the formats above. On a probe that supplies
+[ADR-0085](../adr/0085-disassembly-interchange.md) freeze inputs, set
+`version` to `2` on `cdl.get` or `cdl.export` for a
+[CDL page](cdl-v2.schema.json), or on `disasm.export` for a
+[graph page](disassembly-v2.schema.json). Unsupported probes return an
+error. V2 accepts JSON only. V1 memory, offset, length, gap and region
+options do not apply. The v1 configured range has no effect on v2.
+
+A first request while logging freezes a view without stopping capture.
+`cdl.stop` pins the final view before dropping the log. A failed freeze
+leaves logging on. A read at the same cut with unchanged inputs keeps its
+snapshot ID. A rejected request leaves the previous view and its cursors
+intact. On a physical-only probe, `cdl.status` and `cdl.stop` report counts
+per selected occurrence even without a v1 summary. V1 exports still require
+v1 support. Later RAM edits, remaps and label changes leave a stopped
+snapshot unchanged. Starting another capture, clearing, changing history,
+replacing the session or revoking debugger access invalidates the view.
+
+For example, to read at most 32 observed ranges overlapping bytes
+[4095, 4097) of store 6 on producer 9, pass these arguments.
+
+```json
+{"version":2,"limit":32,"filter":{"producer":9,"store":6,"start":"4095","end":"4097"}}
+```
+
+All filters are optional and intersect. Use dictionary IDs from the
+snapshot, or pass `cpu` outside the filter to select a CPU by debugger ID
+or unique producer name. A generation and a paired byte window each
+require a store. Write `generation`, `start` and `end` as canonical unsigned
+decimal strings. The `evidence` filter accepts the schema's evidence names.
+This initial graph has analysis revision zero, observed byte regions,
+frozen byte values in hexadecimal in `text`, and no inferred edges.
+Overlapping producers and roles remain separate. Check both loss lists
+even on an empty page.
+
+The MCP result includes `_meta["topemu/totals"]` for the full selection.
+Each physical byte of an occurrence counts once, with code taking priority
+over data. `page.total` counts rows. While `page.next` is present, repeat
+the selection with `cursor` set to `_meta["topemu/cursor"]` from the last
+result. It carries the snapshot ID, schema, effective filter, next offset
+and graph revision when applicable. Pagination uses only frozen data.
+`limit` defaults to 256 rows and accepts 1 through 1024. Inline pages fit
+256 KiB. On either export, `path` writes all selected rows from offset zero
+(up to 64 MiB) independently of the inline page. The freeze accepts up to
+1024 pinned images totaling 64 MiB and 32,768 physical labels of at most
+256 UTF-8 bytes each, in addition to the ADR-0084 event bounds.
 
 These exports hold bytes and code from the game. Do not commit or publish them.
 

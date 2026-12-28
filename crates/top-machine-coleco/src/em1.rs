@@ -137,7 +137,9 @@ impl ExpansionModule1 {
         let mut hash = Sha256::new();
         hash.update(b"CLCO Expansion Module #1 v1");
         hash.update(PATH);
-        hash.update(host.identity().fingerprint);
+        // The adapter uses the original cold host identity. Its Atari
+        // output never traverses the console PSG projection.
+        hash.update(host.params.fingerprint_for(2));
         let mut fingerprint = [0; 16];
         fingerprint.copy_from_slice(&hash.finalize()[..16]);
         let rom = host.params.firmware();

@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 use serde::{Deserialize, Serialize};
 
-// Match the two PSG conversion slopes in top-audio (MdProjection::Reference
-// versus PsgMixer). Apply the ratio to the whole 8-bit board mix so its
-// FM/PSG balance, canonical PCM and saved master volume stay unchanged.
+// Both board mixers deliver their canonical levels. Applying the MD
+// reference multiplier again would overdrive standalone Sega output.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AudioFamily {
     MegaDrive,
@@ -13,8 +12,7 @@ pub enum AudioFamily {
 impl AudioFamily {
     pub(super) const fn makeup(self) -> f64 {
         match self {
-            Self::MegaDrive => 1.0,
-            Self::Sega8Bit => 79.0 / 15.0,
+            Self::MegaDrive | Self::Sega8Bit => 1.0,
         }
     }
 }
@@ -149,11 +147,11 @@ mod tests {
     fn gain_and_readout() {
         assert_eq!(
             MasterVolume::new(50, false).sample(3000, AudioFamily::Sega8Bit),
-            7900
+            1500
         );
         assert_eq!(
             MasterVolume::new(100, false).sample(3000, AudioFamily::Sega8Bit),
-            15800
+            3000
         );
         assert!((MasterVolume::new(50, false).decibels() + 6.0206).abs() < 0.0001);
         assert_eq!(MasterVolume::default().readout(), "100% (+0.0 dB)");
@@ -161,31 +159,25 @@ mod tests {
         assert!((MasterVolume::new(200, false).decibels() - 6.0206).abs() < 0.0001);
     }
     #[test]
-    fn standalone_psg_matches_the_md_reference_at_default_volume() {
-        // Canonical PCM at 1000 and 4000 milli-levels, respectively.
-        // PsgMixer truncates before host gain, losing less than one input count.
-        for (sms, md) in [(682, 3595), (2730, 14381)] {
-            let volume = MasterVolume::default();
-            let out = volume.sample(sms, AudioFamily::Sega8Bit);
-            assert!(out.abs_diff(volume.sample(md, AudioFamily::MegaDrive)) <= 6);
+    fn standalone_psg_reaches_the_host_knee_without_extra_gain() {
+        let volume = MasterVolume::default();
+        for sample in [8191, 16383, 24575, 32767] {
+            assert_eq!(
+                volume.sample(sample, AudioFamily::Sega8Bit),
+                volume.sample(sample, AudioFamily::MegaDrive)
+            );
         }
+        assert_eq!(volume.sample(8191, AudioFamily::Sega8Bit), 8191);
+        assert_eq!(volume.sample(32767, AudioFamily::Sega8Bit), 29490);
     }
 
     #[test]
     fn linear_below_the_knee_and_bounded_at_every_slider_level() {
-        // Multiples of 15 project to whole counts up to the last step below the knee.
-        for step in -331..=331 {
-            assert_eq!(
-                MasterVolume::default().sample(step * 15, AudioFamily::Sega8Bit),
-                step * 79
-            );
-        }
         for sample in i16::MIN..=i16::MAX {
             if i32::from(sample).abs() <= 26214 {
-                assert_eq!(
-                    MasterVolume::new(100, false).sample(sample, AudioFamily::MegaDrive),
-                    sample
-                );
+                for family in [AudioFamily::MegaDrive, AudioFamily::Sega8Bit] {
+                    assert_eq!(MasterVolume::default().sample(sample, family), sample);
+                }
             }
             assert_eq!(
                 MasterVolume::new(50, false).sample(sample, AudioFamily::MegaDrive),

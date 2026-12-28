@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! End-to-end MCP tests against real Neo Geo AES, MVS and Neo Geo CD sessions
 //! with synthetic project-authored firmware and cartridges:
+//! - Passive cartridge banks, protection and board state, including slot changes.
 //! - Side-effect-free LSPC animation counter readback (`video.lspc` and
 //!   `session.info`) while preserving MMIO refusal at `0x3c0006`.
 //! - Rolling `m68k` instruction trace (`trace.enable` / `trace.get` /
@@ -442,6 +443,247 @@ fn mcp_neogeo_lists_and_reads_read_only_stores_at_both_boundaries() {
         )
         .unwrap_err();
         assert!(past.contains("past the end"), "{past}");
+    }
+}
+
+// Run entirely from the board ROM so a switch to an empty slot is safe.
+fn two_slot(second: Option<ProtectionKind>, program: &[u16]) -> NeoGeoSession {
+    use std::num::NonZeroU64;
+    use top_core::neogeo::{BoardVariant, CabinetBoot, CardBoot, FixBank, LinkProfile, NeoGeo};
+
+    let mut bios = vec![0; 0x2_0000];
+    bios[..8].copy_from_slice(&[0x00, 0x10, 0xf3, 0x00, 0x00, 0xc0, 0x01, 0x00]);
+    words(
+        &mut bios,
+        0x100,
+        &[
+            0x13fc, 0x0001, 0x0038, 0x0021, // select slot 1 with Q5 still low
+            0x13fc, 0x0000, 0x003a, 0x000f, // palette bank 1
+        ],
+    );
+    words(&mut bios, 0x110, program);
+    words(&mut bios, 0x110 + 2 * program.len(), &[0x60fe]);
+    let firmware = NeoFirmware::new(
+        NeoBoard::Mvs,
+        bios.into(),
+        Some(vec![0; 0x2_0000].into()),
+        Some(vec![0; 0x2_0000].into()),
+        vec![0; 0x1_0000].into(),
+    )
+    .unwrap();
+    let first = Cartridge {
+        p: vec![0; 0x10_0000].into(),
+        m1: vec![0; 0x1_0000].into(),
+        link: LinkProfile::Linkable,
+        ..Cartridge::default()
+    };
+    // After slot selection the Z80 runs this M1 even with Q5 low.
+    // LD BC,$1B08 / IN A,(C) / HALT selects bank 27 for the $F000 window.
+    let mut m1 = vec![0; 0x2_0000];
+    m1[..6].copy_from_slice(&[0x01, 0x08, 0x1b, 0xed, 0x78, 0x76]);
+    let second = second.map(|protection| Cartridge {
+        p: vec![0; 0x30_0000].into(),
+        m1: m1.into(),
+        fix_bank: FixBank::PerLine,
+        protection,
+        ..Cartridge::default()
+    });
+    let variant = BoardVariant::Mv2F;
+    let system = NeoGeo::boot_slots(
+        variant,
+        firmware,
+        &[Some(first), second],
+        &CabinetBoot::for_variant(variant),
+        &CardBoot::default(),
+        &[],
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    NeoGeoSession::from_neogeo_system(system)
+}
+
+struct CartOpener(Option<NeoGeoSession>);
+
+impl Opener for CartOpener {
+    fn open(&mut self, _: &LoadRequest) -> Result<Box<dyn Machine>> {
+        Ok(Box::new(NeoMachine {
+            system: "Neo Geo",
+            core: RefCell::new(self.0.take().unwrap()),
+            cut_of: NeoGeoSession::cut,
+            digests_of: NeoGeoSession::digests,
+        }))
+    }
+}
+
+fn open_cart(core: NeoGeoSession) -> Server {
+    let mut server = Server::new(Box::new(CartOpener(Some(core))));
+    open_neo_session(&mut server, "neogeo", "cart");
+    server
+}
+
+fn session_view(server: &mut Server) -> top_host_api::NeoSystemDebug {
+    server
+        .session()
+        .unwrap()
+        .probe(|probe| {
+            probe
+                .neogeo_ext()
+                .unwrap()
+                .neogeo_system_view()
+                .map_err(Into::into)
+        })
+        .unwrap()
+}
+
+fn inspect_twice(server: &mut Server) -> Value {
+    let before = server.session().unwrap().machine.save_state().unwrap();
+    let view = session_view(server);
+    let banks = call(server, "neogeo.banks", json!({})).unwrap();
+    let system = call(server, "neogeo.system", json!({})).unwrap();
+    assert_eq!(banks, call(server, "neogeo.banks", json!({})).unwrap());
+    assert_eq!(system, call(server, "neogeo.system", json!({})).unwrap());
+    assert_eq!(session_view(server), view);
+    let machine = &mut server.session().unwrap().machine;
+    assert_eq!(machine.cut(), view.cut);
+    assert!(machine.save_state().unwrap() == before, "state changed");
+
+    for (key, value) in banks.as_object().unwrap() {
+        assert_eq!(&system[key], value, "{key}");
+    }
+    assert_eq!(banks["masterClock"], view.cut.edge);
+    assert_eq!(banks["tick_hz"], view.tick_hz);
+    assert_eq!(banks["latch_bits"], view.latch_irq.latch_bits);
+    assert_eq!(banks["q1_vectors_latch"], view.latch_irq.cartridge_vectors);
+    assert_eq!(
+        banks["q5_source_latch"],
+        view.latch_irq.latch_bits & 0x20 != 0
+    );
+    assert_eq!(banks["board"], view.board_name);
+    assert_eq!(banks["active_slot"], view.banks.active_slot);
+    assert_eq!(banks["slot_count"], view.banks.slot_count);
+    assert_eq!(banks["cartridge_present"], view.banks.cartridge_present);
+    assert_eq!(banks["p_bank"], view.banks.p_bank);
+    assert_eq!(banks["p_bank_base"], view.banks.p_bank_base);
+    assert_eq!(banks["z80_banks"], json!(view.banks.z80_banks));
+    assert_eq!(banks["link_status"], json!(view.banks.link_status));
+    assert_eq!(banks["protection"]["chip"], view.protection.chip);
+    assert_eq!(banks["fix_bank"], view.banks.fix_bank);
+    assert_eq!(system["irq"]["level"], view.latch_irq.irq_level);
+    assert_eq!(system["watchdog_due"], view.latch_irq.watchdog_due);
+    assert_eq!(system["memory_card"]["inserted"], view.card.inserted);
+    if let Some(dips) = view.dips {
+        assert_eq!(system["dips"]["raw"], dips.raw);
+        assert_eq!(system["rtc"]["second"], view.rtc.unwrap().second);
+        assert_eq!(
+            system["backup_ram"]["signature_present"],
+            view.backup.unwrap().signature_present
+        );
+    }
+    system
+}
+
+#[test]
+fn mcp_neogeo_aes_latches_are_distinct_from_fix_routing() {
+    let mut server = Server::new(Box::new(NeoOpener));
+    open_neo_session(&mut server, "neogeo", "aes");
+    let boot = inspect_twice(&mut server);
+    assert_eq!(boot["slot_count"], 1);
+    assert_eq!(boot["cartridge_present"], true);
+    assert_eq!(boot["q1_vectors_latch"], false);
+    assert_eq!(boot["q5_source_latch"], false);
+    assert_eq!(boot["fix_source"], "cartridge");
+    assert_eq!(boot["z80_windows"], json!([0xf000, 0xe000, 0xc000, 0x8000]));
+    assert_eq!(boot["z80_banks"], json!([30, 14, 6, 2]));
+    for key in ["dips", "rtc", "backup_ram"] {
+        assert_eq!(boot.get(key), Some(&Value::Null));
+    }
+    call(&mut server, "run.step_frames", json!({"frames": 1})).unwrap();
+    assert_eq!(inspect_twice(&mut server)["q1_vectors_latch"], true);
+}
+
+#[test]
+fn mcp_neogeo_mvs_tracks_unequal_and_empty_slots() {
+    for second in [Some(ProtectionKind::None), None] {
+        let mut server = open_cart(two_slot(second, &[0x33fc, 1, 0x002f, 0xfff0]));
+        let first = inspect_twice(&mut server);
+        assert_eq!(first["slot_count"], 2);
+        assert_eq!(first["active_slot"], 0);
+        assert_eq!(first["p_bank_base"], 0);
+        assert!(first["link_status"].is_number());
+        call(&mut server, "run.step_frames", json!({"frames": 1})).unwrap();
+        let switched = inspect_twice(&mut server);
+        assert_eq!(switched["active_slot"], 1);
+        assert_eq!(switched["cartridge_present"], second.is_some());
+        assert_eq!(switched["q5_source_latch"], false);
+        assert_eq!(switched["fix_source"], "board");
+        assert_eq!(switched["palette_bank"], 1);
+        assert!(switched["link_status"].is_null());
+        if second.is_some() {
+            assert_eq!(switched["z80_banks"], json!([27, 14, 6, 2]));
+            assert_eq!(switched["p_bank"], 1);
+            assert_eq!(switched["p_bank_base"], 0x20_0000);
+            assert_eq!(switched["fix_bank"], "Per line");
+        } else {
+            assert_eq!(switched["protection"]["fields"], json!({}));
+        }
+    }
+}
+
+fn inspect_protected(kind: ProtectionKind, program: &[u16]) -> Value {
+    let mut server = open_cart(two_slot(Some(kind), program));
+    call(&mut server, "run.step_frames", json!({"frames": 1})).unwrap();
+    inspect_twice(&mut server)
+}
+
+#[test]
+fn mcp_neogeo_protection_reads_preserve_rng_serial_and_pvc_registers() {
+    let sma = inspect_protected(
+        ProtectionKind::SmaKof99,
+        &[
+            0x3039, 0x002f, 0xfff8, // consume one RNG word
+            0x33fc, 0x4000, 0x002f, 0xfff0, // SMA bank index 1
+        ],
+    );
+    assert_eq!(sma["p_bank"], 0);
+    assert_eq!(sma["p_bank_base"], 0x20_0000);
+    let fields = &sma["protection"]["fields"];
+    assert_eq!(fields["rng"], 0x468a);
+    assert_eq!(fields["bank_index"], 1);
+    assert_eq!(fields["bank_base"], sma["p_bank_base"]);
+    assert_eq!(fields["plain_latch_active"], false);
+
+    let serial = inspect_protected(
+        ProtectionKind::MslugxSerial,
+        &[0x33fc, 1, 0x002f, 0xffe2, 0x3039, 0x002f, 0xffe8],
+    );
+    let fields = &serial["protection"]["fields"];
+    assert_eq!(fields["command"], 1);
+    assert_eq!(fields["counter"], 1);
+    assert_eq!(fields["workram_hack_fired"], false);
+
+    let pvc = inspect_protected(
+        ProtectionKind::Pvc,
+        &[
+            0x33fc, 0xfabc, 0x002f, 0xffe0, 0x33fc, 0x0234, 0x002f, 0xfff2,
+        ],
+    );
+    let fields = &pvc["protection"]["fields"];
+    assert_eq!(fields["unpack_input"], 0xfabc);
+    assert_eq!(fields["bank_regs"], json!([0, 0xa0, 2, 0x34]));
+    assert_eq!(fields["bank_base"], 0x12_3400);
+    assert_eq!(pvc["p_bank_base"], fields["bank_base"]);
+}
+
+#[test]
+fn mcp_neogeo_cartridge_tools_refuse_cd_and_closed_debugger_gate() {
+    let mut server = Server::new(Box::new(NeoOpener));
+    open_neo_session(&mut server, "ngcd", "cd");
+    open_neo_session(&mut server, "claimed", "verified");
+    for tool in ["neogeo.banks", "neogeo.system"] {
+        let error = call(&mut server, tool, json!({"session": "cd"})).unwrap_err();
+        assert!(error.contains("Neo Geo CD") && error.contains("AES/MVS"));
+        let error = call(&mut server, tool, json!({"session": "verified"})).unwrap_err();
+        assert!(error.contains("No debugger probe"));
     }
 }
 

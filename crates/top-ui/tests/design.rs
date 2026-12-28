@@ -3967,8 +3967,8 @@ fn neogeo_system_sample(is_mvs: bool) -> top_host_api::NeoSystemDebug {
     use top_host_api::{
         NeoBackupDebug, NeoBackupSlotDebug, NeoBanksDebug, NeoCabinetDebug, NeoCardDebug,
         NeoCardNghGroup, NeoCardSaveEntry, NeoDebugDipsDebug, NeoDipClass, NeoDipSwitch,
-        NeoDipsDebug, NeoLatchIrqDebug, NeoProtectionDebug, NeoProtectionField,
-        NeoProtectionFieldKind, NeoRtcDebug, NeoSystemDebug, Time,
+        NeoDipsDebug, NeoLatchIrqDebug, NeoProtectionDebug, NeoProtectionField, NeoProtectionValue,
+        NeoRtcDebug, NeoSystemDebug, Time,
     };
     let switches = [
         NeoDipSwitch {
@@ -4193,19 +4193,19 @@ fn neogeo_system_sample(is_mvs: bool) -> top_host_api::NeoSystemDebug {
                 summary: Some(String::from("HACK-0028 enabled")),
                 fields: vec![
                     NeoProtectionField {
-                        label: String::from("Command"),
-                        value: String::from("$0FFF"),
-                        kind: NeoProtectionFieldKind::Hex,
+                        key: "command",
+                        label: "Command",
+                        value: NeoProtectionValue::Hex(0x0fff, 4),
                     },
                     NeoProtectionField {
-                        label: String::from("Counter"),
-                        value: String::from("42"),
-                        kind: NeoProtectionFieldKind::Decimal,
+                        key: "counter",
+                        label: "Counter",
+                        value: NeoProtectionValue::Decimal(42),
                     },
                     NeoProtectionField {
-                        label: String::from("HACK-0028 enabled"),
-                        value: String::from("High / Yes"),
-                        kind: NeoProtectionFieldKind::Bool,
+                        key: "workram_hack_enabled",
+                        label: "HACK-0028 enabled",
+                        value: NeoProtectionValue::Bool(true),
                     },
                 ],
             }
@@ -4214,9 +4214,9 @@ fn neogeo_system_sample(is_mvs: bool) -> top_host_api::NeoSystemDebug {
                 chip: String::from("KOF98 overlay"),
                 summary: Some(String::from("Header (NEO-)")),
                 fields: vec![NeoProtectionField {
-                    label: String::from("Overlay mode"),
-                    value: String::from("Header (NEO-)"),
-                    kind: NeoProtectionFieldKind::Text,
+                    key: "overlay_mode",
+                    label: "Overlay mode",
+                    value: NeoProtectionValue::Text("Header (NEO-)"),
                 }],
             }
         },

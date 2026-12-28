@@ -551,7 +551,10 @@ impl Board {
                 chip.tick_clock(1);
             }
             if end == sample {
-                output.frame(self.mixer.index(), self.mixer.sample(hz));
+                output.frame(
+                    self.mixer.index(),
+                    self.mixer.sample_with_full_scale(hz, mix.level_limit()),
+                );
             }
         }
     }

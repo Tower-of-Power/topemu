@@ -75,7 +75,7 @@ before drawing conclusions from missing records.
 
 | Panel | What to look for |
 | --- | --- |
-| Trace | Select the CPUs, ring size and optional registers before starting. Instructions appear newest first. The Neo Geo family offers no register capture. |
+| Trace | Select the CPUs, ring size and optional registers before starting. Instructions appear newest first. On Neo Geo AES, MVS and CD, register capture records the 68000 or Z80 registers at instruction start. |
 | Code / data | Select a storage row and enter a hex offset to see executed bytes, operands, reads, writes and modified code. A byte can have several classifications. On the Neo Geo CD the rows are program RAM, system ROM and Z80 RAM, keyed by physical offset, and the export lists each run of classified bytes with its disassembly. |
 | DMA / FIFO | Inspect transfer destinations, completion and FIFO stalls. Enable **Track last writer** for attribution in the memory viewer. |
 | Bus / IRQ | Compare waits by CPU and inspect interrupt masking and latency. On the Neo Geo family it shows the waits of each master, the 68000's interrupt latency, the 68000 to Z80 mailbox with its NMI and reply, and the watchdog, with gap and drop counters. On the Neo Geo CD it also shows each program DMA with its mode, source (program RAM address, or the decoder buffer address and the CD sector it holds), destination and length, who owns the main bus while the DMA runs and how many ticks the 68000 lost to it. It is read-only and opt-in. |

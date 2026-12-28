@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-use top_state::{Stateful, file::Directory, xxh64};
+use top_state::{
+    Stateful,
+    file::{Directory, FileMachine},
+    xxh64,
+};
 use top_systems::{
     Play, RunOutcome, Time,
     coleco::{
@@ -24,7 +28,7 @@ const PROGRAM: [u8; 12] = [
 fn coleco_tables_identities_and_files() {
     assert_eq!(MACHINE_TAG, *b"CLCO");
     assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"CLBD", 1));
-    assert_eq!(BEHAVIOUR_EPOCH, 2);
+    assert_eq!(BEHAVIOUR_EPOCH, 3);
     let ids = [
         (VideoStandard::Ntsc, Expansion::None, false),
         (VideoStandard::Ntsc, Expansion::SuperGameModule, true),
@@ -66,6 +70,7 @@ fn coleco_tables_identities_and_files() {
             .coleco_load_file(&file[..length], &mut scratch, &mut Directory::new(entries))
             .unwrap();
         (
+            u128::from_be_bytes(system.machine().prior_file_fingerprint(2).unwrap()),
             u128::from_be_bytes(system.machine().identity().fingerprint),
             xxh64(0, &file[..length]),
         )
@@ -77,15 +82,18 @@ fn coleco_tables_identities_and_files() {
             [
                 (
                     0x14bf_d35b_0ad3_f15f_894d_5dc4_00a7_737d,
-                    0x2777_65ba_2932_6133
+                    0x3863_f0c4_586d_0307_5745_3570_9314_2e4e,
+                    0x65cc_fcdb_7277_10f5
                 ),
                 (
                     0x2215_26a6_9a6f_5fdb_a784_f6ff_e4d0_16be,
-                    0xe08b_255f_0bd7_1551
+                    0x25bd_ef46_e5cf_3f4e_8877_28a0_3d8f_3724,
+                    0x6b66_fe3f_4482_da3b
                 ),
                 (
                     0xcd0e_7dda_a4c1_a284_2073_55a7_c614_8beb,
-                    0xcc42_04a7_cb51_ea4d
+                    0x1acb_f1a1_3170_2679_aae0_8a3e_c0df_1881,
+                    0x06b0_8954_ff3d_0002
                 )
             ]
         )
