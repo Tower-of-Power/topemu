@@ -124,7 +124,7 @@ pub use a7800_audio::*;
 
 pub type RuleId = u64;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Hash)]
 pub struct AddressSpace(pub u32);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -2877,14 +2877,6 @@ pub trait Probe {
     /// Whether this probe has a Neo Geo cartridge system panel (T-NEO-DBG6).
     fn neogeo_system_supported(&self) -> bool {
         false
-    }
-    /// Read-only snapshot for the Neo Geo cartridge system panel (DIPs, backup
-    /// RAM, RTC, memory card, banks, generic protection state and Debug DIPs).
-    ///
-    /// # Errors
-    /// Returns `Unsupported` on other probes or `Refused` in integrity mode.
-    fn neogeo_system_view(&self) -> Result<NeoSystemDebug, DebugError> {
-        Err(DebugError::Unsupported)
     }
     /// Update only the live-class hard DIP bits (bits 6 and 7: free play and
     /// freeze) via a timestamped host input (S-NG-MVS quirk 2, U-2450).

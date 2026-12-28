@@ -4,8 +4,8 @@
 use crate::{
     Result, Server,
     args::{Args, Kind, Param},
-    audio, breakpoints, compare, coverage, input, inspect, io_tools, lspc, native, ngcd, run,
-    script,
+    audio, breakpoints, compare, coverage, input, inspect, io_tools, lspc, native, neogeo, ngcd,
+    run, script,
     server::Output,
     trace, ym2610,
 };
@@ -34,7 +34,7 @@ const fn tool(
 const CPU: Param = Param::new(
     "cpu",
     Kind::Text,
-    "Processor id from cpu.list. Defaults to the main processor.",
+    "Processor id from cpu.list. Defaults to the first listed processor.",
 )
 .or(&["device", "cpuType"]);
 const MEMORY: Param = Param::new(
@@ -969,6 +969,18 @@ pub(crate) const TOOLS: &[Tool] = &[
         "Read Neo Geo LSPC auto-animation counters and mode latches without side effects.",
         &[],
         inspect::lspc,
+    ),
+    tool(
+        "neogeo.banks",
+        "Inspect the active Neo Geo AES/MVS slot, banks, latches and protection without side effects.",
+        &[],
+        neogeo::banks,
+    ),
+    tool(
+        "neogeo.system",
+        "Inspect Neo Geo AES/MVS banks, DIPs, RTC, IRQ, watchdog, backup RAM and memory card at one cut.",
+        &[],
+        neogeo::system,
     ),
     tool(
         "lspc.inspect",

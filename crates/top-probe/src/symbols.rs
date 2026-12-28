@@ -20,12 +20,14 @@ mod lyxass;
 pub mod nes;
 mod newcc65;
 pub mod pce;
+mod qualified;
 mod sdcc;
 mod source;
 pub mod v810;
 mod vasm;
 mod z80;
-pub use source::SourceLines;
+pub use qualified::{LabelKind, QualifiedLabel, QualifiedSymbols};
+pub use source::{QualifiedSourceLines, SourceLines};
 
 type DwarfReader<'a> = EndianSlice<'a, RunTimeEndian>;
 pub(crate) const EM_MOS: u16 = 0x1966;

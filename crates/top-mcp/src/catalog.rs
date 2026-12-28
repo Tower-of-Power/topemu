@@ -96,6 +96,7 @@ pub(crate) fn find_cpu(probe: &dyn Probe, want: Option<&str>) -> Result<Cpu> {
     };
     let key = plain(want);
     let key = match key.as_str() {
+        "main" if cpus.iter().any(|cpu| cpu.name == "Main 68000") => "m68k",
         "main68000" | "68000" | "m68000" => "m68k",
         "sub68000" => "mcdm68k",
         "mastersh2" => "sh2master",

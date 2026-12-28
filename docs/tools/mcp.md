@@ -221,6 +221,7 @@ session.close      {"session":"ref"}
 | Time | `run.step_frames`, `run.step_until`, `run.step`, `run.step_device`, `run.status`, `run.stop` (returns the status), `run.start` (refused) |
 | Processors | `cpu.list`, `cpu.registers`, `cpu.write_registers`, `cpu.read_memory`, `cpu.write_memory`, `cpu.disassemble` |
 | Memory | `mem.spaces`, `mem.read`, `mem.write`, `memory.list`, `memory.read`, `memory.write`, `memory.track_writers`, `memory.last_writer` |
+| Neo Geo AES/MVS | `neogeo.banks`, `neogeo.system` |
 | Hosted libretro | `libretro.cores` |
 | Native ports | `native.inspect` |
 | Breakpoints | `breakpoint.create`, `breakpoint.list`, `breakpoint.delete` |
@@ -292,6 +293,44 @@ available.
 | `unequal_tail` | All paired instructions match. The exhausted side of `first` is null. |
 | `equal_retained` | Both selected suffixes match. `first` is null. This says nothing about history before the anchors, including evicted entries. |
 | `inconclusive_gap` | `equal_prefix` is null. Check each side's `gap` for a disabled log, stale epoch, unavailable start, wrong CPU or discontinuity. A lost start never slides forward to the oldest survivor. |
+
+### Neo Geo cartridge inspection
+
+Call `neogeo.banks` or `neogeo.system` with `{}` or a session selector such as
+`{"session":"cabinet"}`. Each call reads one stopped AES or MVS session through
+its debugger gate. It leaves the clock, link, calendar and protection devices
+untouched. Neo Geo CD has no cartridge board and refuses both calls.
+
+For recordings with multiple sessions, use a named alias and open the same
+alias before replay. The recorder removes generated handles such as
+`session-1` from the `session` argument, so replay would use the active session.
+
+`neogeo.banks` reports the board, `masterClock`, `clock_domain`, `tick_hz` and
+the mapping at that cut.
+
+- `active_slot` starts at zero. Check `cartridge_present` before using any bank
+  values. An empty slot still has a slot number and counts toward `slot_count`.
+- `p_bank` is the plain bank latch. `p_bank_base` is the effective P byte
+  offset at the start of the 68000 window ($200000), including SMA or PVC
+  bank selection. `z80_banks` holds selectors in port order $08 through $0B.
+  The corresponding `z80_windows` start at $F000, $E000, $C000 and $8000.
+- `q1_vectors_latch` and `q5_source_latch` are bits 1 and 5 of `latch_bits`.
+  Q1 selects cartridge vectors when set. Q5 alone cannot identify the Z80
+  sound ROM during an MVS slot switch. Effective sound overrides are outside
+  this view. `fix_source` reports `board` or `cartridge` independently of Q5,
+  alongside the cartridge's `fix_bank` mode and the selected `palette_bank`.
+  `link_status` is null without a link device.
+- `protection` contains `chip`, an optional `summary` and typed `fields`.
+  For example, SMA exposes numeric `rng`, `bank_index` and `bank_base` plus
+  boolean `plain_latch_active`. PVC includes the four `bank_regs` bytes in
+  address order and the colour registers. Serial devices expose `command`
+  and `counter`. A plain cartridge has an empty fields object.
+
+`neogeo.system` includes the same fields plus shadow, IRQ level and flops,
+the `watchdog_due` clock edge, Debug DIP pointer and values, and memory card
+status. On MVS it also reports active-low boot and live DIP bytes with switch
+states, RTC date, time and serial state, and backup RAM status. The `dips`,
+`rtc` and `backup_ram` sections are null on AES.
 
 ### Neo Geo CD controller
 
@@ -591,11 +630,17 @@ require a game started with Accurate. The available tools depend on the system.
 | Atari 7800 | Breakpoints, watchpoints and steps. No generic trace or code and data log. |
 | Master System, Game Gear, Jaguar | Breakpoints, watchpoints and steps. No trace or code and data log. |
 | Mega CD | Main 68000, Z80 and sub 68000: breakpoints, watchpoints, instruction and field steps, trace and memory writes to RAM. No code and data log. Mega LD has no debugger. |
-| 32X cartridge | Both SH-2s support breakpoints, read and write watchpoints, steps and bounded instruction trace. Memory writes to SDRAM and the frame buffer page being drawn. No code and data log. |
+| 32X cartridge | Registers, current instruction, storage reads and disassembly on the Main 68000, Z80 and both SH-2s. Both SH-2s support breakpoints, read and write watchpoints, steps and bounded instruction trace. Memory writes to SDRAM and the frame buffer page being drawn. No code and data log. |
 | 32X CD | Breakpoints, read and write watchpoints and steps on the main 68000, Z80, sub 68000 and both SH-2s. Both SH-2s support bounded instruction trace. A cache miss can stop on a neighbouring address as the processor fills a 16-byte line. Integrity mode and CartFX-HUR disable the probe. No code and data log or memory writes. |
 | SNES | S-CPU and SPC700: breakpoints, watchpoints, steps, trace, code and data log, except `line`, `beam` and `source` steps. Cartridge processors: execution breakpoints on all but the SGB's, steps on the DSP-n, Cx4 and ST018, `run_to` also on the Super FX, and trace on the SA-1. |
 | NES, Famicom Disk System | Breakpoints, watchpoints, steps, trace, code and data log. A memory write needs the processor between instructions, so step one instruction first. |
 | 3DO | The ARM60 and the DSPP: breakpoints, watchpoints, steps, disassembly, trace, code and data log, last writer, memory writes, memory search and freezes. No conditions. DSPP breakpoints and watchpoints take word addresses, and its memory views take byte offsets. |
+
+On 32X cartridge, omitting `cpu` selects `sh2-master`. Use `sh2-slave`,
+`m68k` (alias `main`) or `z80` for the other processors. The spellings
+`sh2_master` and `sh2_slave` also work. For example,
+`memory.read {"cpu":"m68k","address":"0xff0000","length":16}` reads the
+first 16 bytes of work RAM without advancing the machine.
 
 On both 32X systems, an SH-2 cache hit reports the processor's data read
 at its original address, with the size and value it read. A watch can match

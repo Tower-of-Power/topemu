@@ -12,7 +12,7 @@
 //!   `ym2610_set_hold_68000`, `ym2610_reset_sound`, `set_ym2610_vgm_capture`,
 //!   `clear_ym2610_vgm_capture`, `ym2610_vgm_capture_take`.
 //! - **DBG6 (#1217, system panel):** `neogeo_system_supported`,
-//!   `neogeo_system_view`, `neogeo_set_live_dips`, `neogeo_write_debug_dips`.
+//!   `NeoGeoProbeExt::neogeo_system_view`, `neogeo_set_live_dips`, `neogeo_write_debug_dips`.
 
 use alloc::{string::String, vec::Vec};
 use top_core::neogeo::prelude::*;
@@ -425,6 +425,11 @@ impl NeoBoard for System<NeoGeo> {
 }
 
 impl NeoGeoProbeExt for NeoGeoSession {
+    fn neogeo_system_view(&self) -> Result<NeoSystemDebug, DebugError> {
+        self.admit_debug()?;
+        Ok(cartridge_system_view(&self.system))
+    }
+
     fn neogeo_lspc_counters(&self) -> Option<NeoGeoLspcCounters> {
         self.admit_debug().ok()?;
         Some(crate::debug::lspc::cartridge_lspc_counters(&self.system))
@@ -815,11 +820,6 @@ impl Probe for NeoGeoSession {
 
     fn neogeo_system_supported(&self) -> bool {
         self.admit_debug().is_ok()
-    }
-
-    fn neogeo_system_view(&self) -> Result<NeoSystemDebug, DebugError> {
-        self.admit_debug()?;
-        Ok(cartridge_system_view(&self.system))
     }
 
     fn neogeo_set_live_dips(&mut self, dips: u8) -> Result<(), DebugError> {

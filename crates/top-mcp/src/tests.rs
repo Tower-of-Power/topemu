@@ -478,7 +478,7 @@ impl Opener for FakeOpener {
 struct TowerOpener;
 
 impl Opener for TowerOpener {
-    fn open(&mut self, _: &LoadRequest) -> Result<Box<dyn Machine>> {
+    fn open(&mut self, request: &LoadRequest) -> Result<Box<dyn Machine>> {
         let mut machine = Fake::new();
         machine.cpus = [
             (1, "Main 68000", 0, 6, 0xff_0000),
@@ -495,6 +495,17 @@ impl Opener for TowerOpener {
             ram_start,
         })
         .into();
+        if request.system.as_deref() == Some("32x") {
+            machine.cpus.truncate(4);
+            machine.cpus.rotate_left(2);
+            machine.spaces.clear();
+            for cpu in &machine.cpus {
+                machine
+                    .storage
+                    .insert(cpu.space.0, vec![u8::try_from(cpu.source.0).unwrap()]);
+            }
+            return Ok(Box::new(machine));
+        }
         machine.spaces.clear();
         for (id, name, size) in [
             (6, "Word RAM (physical)", 0x4_0000),
@@ -540,6 +551,56 @@ fn open() -> Server {
     assert_eq!(loaded["session"], "session-1");
     assert_eq!(loaded["cpus"], json!(["m68k"]));
     server
+}
+
+#[test]
+fn x32_cartridge_names_select_four_buses_and_default_to_master_sh2() {
+    let mut server = Server::new(Box::new(TowerOpener));
+    let loaded = call(
+        &mut server,
+        "session.load_rom",
+        json!({"path":"cart", "system":"32x"}),
+    )
+    .unwrap();
+    assert_eq!(
+        loaded["cpus"],
+        json!(["sh2-master", "sh2-slave", "m68k", "z80"])
+    );
+    assert_eq!(
+        call(&mut server, "cpu.registers", json!({})).unwrap()["cpu"],
+        "sh2-master"
+    );
+    for (name, id, byte) in [
+        ("m68k", "m68k", 1),
+        ("main", "m68k", 1),
+        ("z80", "z80", 2),
+        ("sh2_master", "sh2-master", 3),
+        ("Master SH-2", "sh2-master", 3),
+        ("sh2_slave", "sh2-slave", 4),
+        ("Slave SH-2", "sh2-slave", 4),
+    ] {
+        let regs = call(&mut server, "cpu.registers", json!({"cpu": name})).unwrap();
+        assert_eq!(regs["cpu"], id);
+        let listing = call(
+            &mut server,
+            "cpu.disassemble",
+            json!({"cpu": name, "count": 1}),
+        )
+        .unwrap();
+        assert_eq!(listing["cpu"], id);
+        let read = call(
+            &mut server,
+            "memory.read",
+            json!({"cpu":name, "address":0, "length":1}),
+        )
+        .unwrap();
+        assert_eq!(read["bytes"], json!([byte]));
+    }
+    assert!(call(&mut server, "cpu.registers", json!({"cpu":"mcd-m68k"})).is_err());
+    assert_eq!(
+        call(&mut server, "cpu.registers", json!({})).unwrap()["cpu"],
+        "sh2-master"
+    );
 }
 
 #[test]
