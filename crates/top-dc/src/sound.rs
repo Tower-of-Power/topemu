@@ -34,7 +34,7 @@
 //!
 //! References are those of the crate header.
 
-use top_aica::arm_bus::{register_byte, with_register_byte};
+use top_aica::arm_bus::register_byte;
 use top_aica::{ArmClock, ArmTarget, Chip, Effect, Side, SoundMemory};
 use top_arm::armv3::{Arm60, Arm60Config, Arm60Observer, Arm60State};
 use top_arm::{Bus, Cycle, Dir, Kind, Lines, Size, arm7di};
@@ -303,16 +303,13 @@ impl<M: SoundMemory + ?Sized> ArmBus<'_, M> {
                 }
             }
             ArmTarget::Register(at) => {
-                let register = at & !3;
-                let value = if byte {
-                    let old = self.chip.read(Side::Arm, register);
-                    with_register_byte(old, at, bytes[0])
+                let effect = if byte {
+                    self.chip.write_arm_byte(at, bytes[0], self.memory.bytes())
                 } else {
-                    u16::from_le_bytes([bytes[0], bytes[1]])
+                    let word = u16::from_le_bytes([bytes[0], bytes[1]]);
+                    self.chip
+                        .write(Side::Arm, at & !3, word, self.memory.bytes())
                 };
-                let effect = self
-                    .chip
-                    .write(Side::Arm, register, value, self.memory.bytes());
                 // The processor cannot hold or release itself.
                 if effect == Effect::StartDma {
                     run_dma(self.chip, self.memory);

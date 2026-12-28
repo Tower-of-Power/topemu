@@ -41,6 +41,27 @@
 //! can be read back. Official \[5]. Other write-only fields read zero, which is
 //! provisional (U-5253).
 //!
+//! ### ARM byte stores
+//!
+//! 1. The low and high byte of a register can be programmed separately.
+//!    A store to `2801` changes the output mode while retaining the volume
+//!    at `2800`, even when the bus returns zero on a read. The driver on
+//!    GD-ROM CHD SHA-1 `991ba4a4b7eebdca178833e6daf380a23c67e28b` sets
+//!    volume 15 with a byte store, then writes zero to the high byte before
+//!    playing stereo PCM. This agrees with the byte accesses in \[A] and
+//!    storage in \[B] (`inferred`, medium confidence).
+//! 2. For the other common registers we likewise retain the stored fields
+//!    of the untouched byte. Status bits and commands such as DMA execute
+//!    and interrupt clear are never copied into a new write. This follows
+//!    the register roles in \[5] §8.4.5 (`inferred`, U-5253).
+//!
+//! References in addition to the crate header:
+//!
+//! - \[A] `KallistiOS` at `bc311e9a9c470a6c61df24e86e1465867d629c6d`,
+//!   `kernel/arch/dreamcast/sound/arm/aica.c:31–45,152–160`.
+//! - \[B] Flycast at `6c97987589022eb883dcdc02c02ed69f1c44d247`,
+//!   `core/hw/aica/aica_mem.cpp:84–96,122–127`.
+//!
 //! ## ARM interrupt
 //!
 //! A source that is pending and enabled asserts the ARM's interrupt input, and
@@ -265,6 +286,30 @@ impl CommonRegs {
             | MAIN_RESET_PENDING | ARM_CLEAR => 0,
             _ => return None,
         })
+    }
+
+    /// Persistent bits for merging an ARM byte store. In particular, the
+    /// saved DMA length excludes the execute bit and the busy indication.
+    pub(crate) const fn arm_latch(&self, offset: u32) -> u16 {
+        match offset {
+            MASTER => self.master,
+            RING_BUFFER => self.ring_buffer,
+            MONITOR_SELECT => self.monitor,
+            DMA_MEMORY_HIGH => self.dma[0],
+            DMA_MEMORY_LOW => self.dma[1],
+            DMA_REGISTER => self.dma[2],
+            DMA_LENGTH => self.dma[3],
+            TIMER_A => self.timers[0],
+            TIMER_B => self.timers[1],
+            TIMER_C => self.timers[2],
+            ARM_ENABLE => self.arm_enable,
+            ARM_LEVEL => self.arm_level[0],
+            ARM_LEVEL_1 => self.arm_level[1],
+            ARM_LEVEL_2 => self.arm_level[2],
+            MAIN_ENABLE => self.main_enable,
+            ARM_CLEAR => (self.main_write_only as u16) << 8,
+            _ => 0,
+        }
     }
 
     /// Writes the register at `offset` for `side`. Read-only registers and
