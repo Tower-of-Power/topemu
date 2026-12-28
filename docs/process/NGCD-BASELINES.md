@@ -65,9 +65,11 @@ Each fixture records five values. The three `file` pins live together in
 | `pcm` | The 48 kHz stereo frames published during the run |
 | `ram` | The five RAM banks |
 
-Behaviour epoch 12 (replicated palette byte writes, #269) moved every File
-digest. `baseline_file_digests` and `ngcd_file_digest` are ignored and hold the
-epoch 11 values until a run refills them.
+The File pins in `baseline_file_digests` and `ngcd_file_digest` cover NGCD
+behaviour epoch 13. Epoch 12 introduced replicated palette byte writes
+(#269). Epoch 13 saves the timer-stop latch in the shared LSPC v2 chunk
+(#975). The trace, video, PCM and RAM pins stayed the same across the
+File refresh (#1263).
 
 The `file` digest also moves with any savestate identity bump (chunk version,
 schema digest, behaviour epoch). When it moves alone, check that `trace`,

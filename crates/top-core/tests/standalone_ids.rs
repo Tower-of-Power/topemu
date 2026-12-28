@@ -929,7 +929,6 @@ fn ngcd_idle_run(kind: TableKind) -> (u64, u64, u64) {
 #[test]
 fn ngcd_tables_files_and_probes() {
     let runs = KINDS.map(ngcd_idle_run);
-    eprintln!("NGCD idle File {:016x}", runs[0].2);
     assert_eq!(
         runs.map(|(table, trace, _)| (table, trace)),
         [(0xee55_c4ad_52ef_b11c, 0x417d_c24c_ad61_5c52); 3]
@@ -940,9 +939,8 @@ fn ngcd_tables_files_and_probes() {
 
 /// The File hash of the same run, which moves with the behaviour epoch.
 #[test]
-#[ignore = "fill golden: File digest moves with NGCD behaviour epoch 12"]
 fn ngcd_file_digest() {
-    assert_eq!(ngcd_idle_run(KINDS[0]).2, 0x0fa8_7464_a38f_dfe1);
+    assert_eq!(ngcd_idle_run(KINDS[0]).2, 0xb9f7_17cb_d10e_e568);
 }
 
 #[test]

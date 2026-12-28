@@ -20,8 +20,6 @@
 //! identity bump (new chunk version, schema or behaviour epoch) moves `file`
 //! on its own. Check that `trace`, `video`, `pcm` and `ram` stayed put before
 //! re-pinning it.
-extern crate std;
-
 use super::{
     audio_tests::{Samples, batch_fixture, capture, sound_program, sound_rig_parity_program},
     boot_tests::volume_system,
@@ -154,14 +152,13 @@ fn sound_run() -> Baseline {
 /// The File digests of the three pinned fixtures. They move with the savestate
 /// identity, so they are pinned apart from the behaviour digests below.
 #[test]
-#[ignore = "fill golden: File digest moves with NGCD behaviour epoch 12"]
 fn baseline_file_digests() {
     assert_eq!(
         [volume_run(), video_run(), sound_run()].map(|run| run.file),
         [
-            0xd4d9_16d6_6a8f_0476,
-            0x754e_dd43_aa92_2df1,
-            0x1fae_3697_7108_5fb6,
+            0xe4d7_69ea_08be_5cef,
+            0x9837_6a27_a6cc_75e7,
+            0x7e8e_7d54_ba27_56a4,
         ]
     );
 }
@@ -172,7 +169,6 @@ fn baseline_file_digests() {
 #[test]
 fn baseline_mode1_volume_boot_and_uploads() {
     let actual = volume_run();
-    std::eprintln!("NGCD volume File {:016x}", actual.file);
     assert_eq!(
         actual,
         Baseline {
@@ -191,7 +187,6 @@ fn baseline_mode1_volume_boot_and_uploads() {
 #[test]
 fn baseline_video_dma_sound_and_reset() {
     let actual = video_run();
-    std::eprintln!("NGCD video File {:016x}", actual.file);
     assert_eq!(
         actual,
         Baseline {
@@ -209,7 +204,6 @@ fn baseline_video_dma_sound_and_reset() {
 #[test]
 fn baseline_opnb_sound_rig_parity_program() {
     let actual = sound_run();
-    std::eprintln!("NGCD sound File {:016x}", actual.file);
     assert_eq!(
         actual,
         Baseline {
