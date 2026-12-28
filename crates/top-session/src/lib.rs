@@ -69,6 +69,7 @@ pub use debug::snes_ppu::{
 pub use debug::snes_stack::{SnesCallFrame, SnesCallKind};
 mod palette;
 pub use debug::cdl::{PhysicalCdl, PhysicalCdlSpace};
+pub use debug::evidence::SparseCdl;
 pub use debug::lspc::cartridge_lspc_view;
 pub use debug::lynx::{
     LYNX_CLAIM_SUZY_DONE, LYNX_EVENT_SUZY_DONE, LynxCollectorFlags, LynxCpuRule, LynxObservedEvent,

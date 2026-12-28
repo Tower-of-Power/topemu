@@ -104,7 +104,7 @@
 //! | `$000070–$000073` | Level-4 (H-INT) autovector: high word and gate-array latch. §2. | GA §3 |
 //! | `$020000–$03FFFF` | 128 KiB PRG-RAM bank under grant, mirrored with the ROM pair. | GA §§1, 3 |
 //! | `$200000–$3FFFFF` | Word RAM, decoded by mode, mirrored every `$40000`. | GA §§1, 4 |
-//! | `$400000–$7FFFFF` | Cartridge slot (`/CE0`), empty in M1. §3. | TM, GA §8 |
+//! | `$400000–$7FFFFF` | Cartridge slot (`/CE0`), empty or backup RAM. §3. | TM, GA §8 |
 //! | `$A12000–$A120FF` | Gate-array registers, unchanged from Mode 1. | GA §2 |
 //! ```
 //!
@@ -126,8 +126,10 @@
 //! - **Empty slot.** `$400000–$7FFFFF` reads float under the board's
 //!   open-bus profile, and writes are discarded. This is the existing MD
 //!   baseline for an empty external window (bus.md "Empty
-//!   cartridge/expansion", `consensus` B/G). The backup RAM cartridge (GA §8)
-//!   is out of M1 scope.
+//!   cartridge/expansion", `consensus` B/G).
+//! - **Backup slot.** An optional non-bootable cartridge leaves the BIOS
+//!   selected at zero. Its board ID determines a separate durable store
+//!   and binds state identity. Decode and confidence follow GA §8.
 //! - **Cartridge reset.** G resets cartridge hardware only when booting
 //!   from the cartridge (`genesis.c:284–288`). With an empty slot there is
 //!   nothing to reset.
@@ -3307,7 +3309,31 @@ impl System<MdCd> {
         discs: Vec<CdToc>,
         inserted: Option<u32>,
     ) -> Result<Self, CdLoadError> {
-        Self::power_on_disc_board(config, tmss_rom, instance, DiscSet::Cd(discs), inserted)
+        Self::power_on_mode2_with_slot(config, tmss_rom, instance, discs, inserted, None)
+    }
+
+    /// Disc boot with an optional backup cartridge and its raw battery image.
+    /// The capacity belongs to the board. The battery contents can change
+    /// without changing machine identity.
+    ///
+    /// # Errors
+    /// Refuses invalid media, conflicting boards and wrong-length saves.
+    pub fn power_on_mode2_with_slot(
+        config: Mode2Config,
+        tmss_rom: Box<[u8]>,
+        instance: NonZeroU64,
+        discs: Vec<CdToc>,
+        inserted: Option<u32>,
+        cart: Option<(top_cart::CdBackupSize, Option<&[u8]>)>,
+    ) -> Result<Self, CdLoadError> {
+        Self::power_on_disc_board(
+            config,
+            tmss_rom,
+            instance,
+            DiscSet::Cd(discs),
+            inserted,
+            cart,
+        )
     }
 
     /// Power on a Sega PAC with a verified regional BIOS and an empty closed tray.
@@ -3343,6 +3369,7 @@ impl System<MdCd> {
                 authored: false,
             },
             inserted,
+            None,
         )
     }
 
@@ -3368,6 +3395,7 @@ impl System<MdCd> {
                 authored: true,
             },
             inserted,
+            None,
         )
     }
 
@@ -3390,11 +3418,12 @@ impl System<MdCd> {
     }
 
     fn power_on_disc_board(
-        config: Mode2Config,
+        mut config: Mode2Config,
         tmss_rom: Box<[u8]>,
         instance: NonZeroU64,
         discs: DiscSet,
         inserted: Option<u32>,
+        cart: Option<(top_cart::CdBackupSize, Option<&[u8]>)>,
     ) -> Result<Self, CdLoadError> {
         match &discs {
             DiscSet::Cd(discs) => validate_disc_set(discs, inserted)?,
@@ -3418,6 +3447,12 @@ impl System<MdCd> {
         if config.options.cartridge_board.is_some() {
             return Err(CdLoadError::InvalidProfile);
         }
+        if let Some((size, _)) = cart {
+            config.options.cartridge_board = Some(top_cart::Board {
+                mapper: top_cart::Mapper::CdBackup(size),
+                ..top_cart::Board::linear(crate::cartridge_ticks_per_ms(config.board.pal))
+            });
+        }
         Self::power_on_attachment(
             Mode1Config {
                 board: Board {
@@ -3432,12 +3467,11 @@ impl System<MdCd> {
                 strict: config.strict,
                 word: config.word,
             },
-            // Zero bytes, no mapper/save hardware. The Mega CD window routes the vacant
-            // slot as Float; this backing only reuses the native MD state shape.
+            // Neither the empty slot nor the backup board has a program ROM.
             Image::from_raw(Box::default()),
             tmss_rom,
             &[],
-            None,
+            cart.and_then(|(_, image)| image),
             instance,
             (Boot::Disc, discs, inserted),
         )
@@ -3691,7 +3725,10 @@ impl System<MdCd> {
             top_audio::rf5c164::epoch(board.pal, phase).ok_or(CdLoadError::InvalidProfile)?;
         let (mut md, mut identity) =
             MdMachine::build_with_attachment(board, cartridge, tmss_rom, irom, options, true)?;
-        check_cartridge_conflict(md.cartridge_board().map_err(MdLoadError::Cartridge)?)?;
+        let slot = md.cartridge_board().map_err(MdLoadError::Cartridge)?;
+        if boot != Boot::Disc || !matches!(slot.mapper, top_cart::Mapper::CdBackup(_)) {
+            check_cartridge_conflict(slot)?;
+        }
         if let Some(bytes) = save {
             md.import_save(bytes).map_err(MdLoadError::Cartridge)?;
         }

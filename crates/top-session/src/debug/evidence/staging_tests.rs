@@ -2,10 +2,7 @@
 use super::*;
 use crate::debug::cpu_profile::CpuProfile;
 use core::num::NonZeroU8;
-use top_host_api::{
-    AddressSpace,
-    evidence::{PhysicalSpan, ProducerKind, StoreId},
-};
+use top_host_api::{AddressSpace, evidence::ProducerKind};
 
 const A: ProducerId = ProducerId(3);
 const B: ProducerId = ProducerId(7);
@@ -202,7 +199,15 @@ fn taken_branch_discards_fallthrough_even_when_target_reuses_address_and_value()
         panic!()
     };
     assert_eq!(origin.event.at, Time::md(5));
-    assert_eq!(log.view().unwrap().records().len(), 8);
+    let view = log.view().unwrap();
+    assert_eq!(view.records().len(), 8);
+    let mut cdl = SparseCdl::new(&CPUS, &STORES, &PLANES, &[]).unwrap();
+    cdl.retain(view.records()).unwrap();
+    let mut flags = [CdlFlags::NONE; 2];
+    cdl.read(LEFT, Some(A), 4, &mut flags).unwrap();
+    assert_eq!(flags, [CdlFlags::NONE; 2]);
+    cdl.read(RIGHT, Some(A), 0, &mut flags).unwrap();
+    assert_eq!(flags, [CdlFlags::CODE, CdlFlags::OPERAND]);
 }
 
 #[test]
@@ -297,6 +302,13 @@ fn operand_and_subsequent_same_address_read_are_distinct_effects() {
     ));
     assert_eq!(rows[2].logical, rows[6].logical);
     assert_eq!(instructions(&log).len(), 3);
+    let mut cdl = SparseCdl::new(&CPUS, &STORES, &PLANES, &[]).unwrap();
+    cdl.retain(rows).unwrap();
+    let mut flags = [CdlFlags::NONE];
+    cdl.read(LEFT, Some(A), 1, &mut flags).unwrap();
+    assert_eq!(flags, [CdlFlags::OPERAND]);
+    cdl.read(RIGHT, Some(A), 1, &mut flags).unwrap();
+    assert_eq!(flags, [CdlFlags::DATA_READ]);
 }
 
 #[test]

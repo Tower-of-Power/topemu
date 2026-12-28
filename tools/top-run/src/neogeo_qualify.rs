@@ -3,17 +3,15 @@
 //! (I-NG-BOOT1, #886).
 //!
 //! Uses the shared evaluators in `top_content::neogeo::qualify`. Reads private
-//! media only from paths supplied on the command line or through
-//! `TOP_CORPUS_DIR` / `TOP_NEOGEO_BIOS_DIR` / `TOP_NEOGEO_CART_DIR`. Never
-//! prints ROM or BIOS bytes.
+//! media from paths supplied on the command line. Never prints ROM or BIOS bytes.
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use top_content::firmware::neogeo::{CATALOG, Role, Row};
 use top_content::neogeo::qualify::{
     DEFAULT_MAX_FIELDS, FirmwarePool, Gate, OracleRegionHashes, QualEvalInput, QualRow, board_of,
     evaluate_qual_row, load_cartridge, load_cartridge_prepared_for_set, parse_row,
-    qual_rows_to_json, run_gate_variant, source_rev_from_provenance,
+    qual_rows_to_json, resolve_set_archive, run_gate_variant, source_rev_from_provenance,
 };
 use top_content::neogeo::{inventory, recipe};
 use top_core::neogeo::BoardVariant;
@@ -121,29 +119,6 @@ impl QualRowsOptions {
             format,
         })
     }
-}
-
-fn resolve_set_archive(
-    sets_dir: &Path,
-    rec: &recipe::Recipe,
-) -> Option<(PathBuf, Option<PathBuf>)> {
-    let parent_zip = rec
-        .parent
-        .as_deref()
-        .filter(|p| !p.is_empty())
-        .map(|parent| sets_dir.join(format!("{parent}.zip")));
-    let set_zip = sets_dir.join(format!("{}.zip", rec.set));
-    if set_zip.is_file() {
-        return Some((set_zip, parent_zip.filter(|path| path.is_file())));
-    }
-    let neo_path = sets_dir.join(format!("{}.neo", rec.set));
-    if neo_path.is_file() {
-        return Some((neo_path, None));
-    }
-    // A merged archive stores the clone alongside its parent.
-    parent_zip
-        .filter(|path| path.is_file())
-        .map(|path| (path, None))
 }
 
 fn run_qual_rows(args: impl Iterator<Item = OsString>) -> Result<(), String> {
