@@ -280,7 +280,7 @@ fn decoding_rejects_noncanonical_order_duplicates_orphans_and_trailing_data() {
     edit(&mut tree, FIRST, Plug(2)).unwrap();
     let mut bytes = encode(&tree);
     assert!(Tree::read(PORTS, &bytes.data[..bytes.len - 1]).is_err());
-    assert!(Tree::read(PORTS, &bytes.data[..bytes.len + 1]).is_err());
+    assert!(Tree::read(PORTS, &bytes.data[..=bytes.len]).is_err());
     let data = &mut bytes.data[..bytes.len];
     data[0] = 2;
     assert!(Tree::read(PORTS, data).is_err());
