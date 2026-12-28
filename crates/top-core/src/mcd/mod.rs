@@ -695,7 +695,40 @@ pub struct CdConfig {
     strict: bool,
     word: WordRamProfile,
 }
+
+/// Immutable program and tray members of a CD assembly in connector order.
+/// The current selection and the writable memories are separate machine state.
+#[derive(Clone, Copy)]
+pub struct CdMounts<'a> {
+    pub board: CdBoard,
+    pub cartridge: Option<crate::MdMedium>,
+    pub discs: &'a [Arc<CdToc>],
+}
+
 impl CdConfig {
+    pub(crate) fn mounts(&self, md: &MdMachine) -> CdMounts<'_> {
+        let cartridge = if self.boot == Boot::Disc {
+            // The MD backing image of an empty or backup slot is zero bytes.
+            None
+        } else if let Some(pro) = md.pro() {
+            // The MD aperture sees only the first bank of the PRO program.
+            pro.debug_program().map(|bytes| crate::MdMedium {
+                role: crate::MdMediumRole::Cartridge,
+                sha256: Sha256::digest(bytes).into(),
+                len: bytes.len() as u64,
+            })
+        } else {
+            md.mounted_media()
+                .into_iter()
+                .find(|medium| medium.role == crate::MdMediumRole::Cartridge)
+        };
+        CdMounts {
+            board: self.board,
+            cartridge,
+            discs: &self.discs,
+        }
+    }
+
     pub(crate) const fn disc_set_digest(&self) -> [u8; 32] {
         self.disc_set_digest
     }
@@ -3475,6 +3508,13 @@ impl System<MdCd> {
             instance,
             (Boot::Disc, discs, inserted),
         )
+    }
+
+    /// The program and ordered discs bound at power-on.
+    #[must_use]
+    pub fn cd_mounts(&self) -> crate::CdMounts<'_> {
+        let machine = self.machine();
+        machine.config.mounts(&machine.md)
     }
 
     /// Physical board that owns the CD expansion.

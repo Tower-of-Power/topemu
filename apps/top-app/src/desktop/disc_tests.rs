@@ -173,6 +173,41 @@ fn companion_moves_variants_and_headless_share_prepared_content() {
 }
 
 #[test]
+fn legacy_companion_choice_reports_the_disc_beside_the_cartridge() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("config");
+    let bytes = synthetic_cartridge();
+    let rom = write(dir.path(), "Concert.md", &bytes);
+    let cue = write(dir.path(), "Other name.cue", CUE);
+    write(dir.path(), "track.bin", &[7; 2352]);
+    let disc = top_content::stream_disc(
+        &cue,
+        &top_content::ImportOptions::new(),
+        &top_content::StreamOptions::default(),
+    )
+    .unwrap();
+    let mut app = desktop(&root);
+    stand_in(&mut app, dir.path());
+    app.set_disc_choice(&top_content::Source::file(&rom), Some("Other name.cue"))
+        .unwrap();
+    drop(app);
+    let mut app = desktop(&root);
+    app.open(&rom).unwrap();
+    finish_import(&mut app);
+    let running = game(&mut app);
+    let content = running.core.runtime.content_id().unwrap();
+    assert_eq!(running.key, game_key(&bytes));
+    assert_eq!(content.profile.key(), "sega.mcd");
+    assert_eq!(content.media.len(), 2);
+    assert_eq!(
+        content.media[0],
+        top_runtime::attachment::image_medium("cartridge", &bytes)
+    );
+    assert_eq!(content.disc(0).unwrap().digest, disc.fingerprint());
+    app.close().unwrap();
+}
+
+#[test]
 fn companion_library_override_requires_the_entire_rom_key() {
     let dir = tempfile::tempdir().unwrap();
     let pack = dir.path().join("pack");
