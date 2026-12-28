@@ -40,7 +40,7 @@ mod tdo;
 mod vb;
 mod wswan;
 
-const USAGE: &str = "top-bench [idle|dual|mcd-rotation-default|mcd-rotation-native|mcd-rotation-2x|mcd-rotation-4x|gb|channelf|coleco-ntsc|coleco-pal|coleco-sgm-ntsc|coleco-sgm-pal|intv-ntsc|intv-pal|intv-ecs-ntsc|gba-idle|gba-light|gba-heavy|gba-literal|gba-rom|gba-bios|lynx|marty|a5200-blank|a5200-wide|a5200-midline|a7800-dma|a8-blank|a8-spin|a8-wide|ngp|ngpc|ngcd-rewind|n64-rewind|nes-idle-nrom|nes-scroll-sprites-midframe|nes-heavy-oam-dmc-dma|nes-mmc3-a12|nes-mmc3-a12-exp-audio|odyssey2|videopac-plus|psx|snes-light-lorom|snes-hdma-heavy|snes-sa1|snes-superfx|snes-dsp1|tdo-cel|tdo-dspp|jag-arbiter|jag-gpu-sram|jag-op|jag-blitter|jag-fifo|vb-idle|vb-typical|vb-heavy|vb-heavy-colour|wswan|wswan-color|SHA1|bench:MACHINE+MACHINE...] [--warmup FIELDS] [--fields FIELDS] [--json FILE] [--compare BASELINE] [--threshold PERCENT] [--wall-only] [--exhaustive]\nA Game Boy Advance cartridge row also takes the suffix -desktop.\nMachines of a bench: idle, dual, gb, a7800-dma, SHA1\nBench option: --early-starts\nA cartridge SHA1 of a declared family takes --family KEY and --bios-dir DIR\nSNES options: --snes-export FILE, --snes-hold";
+const USAGE: &str = "top-bench [idle|dual|mcd-rotation-default|mcd-rotation-native|mcd-rotation-2x|mcd-rotation-4x|gb|channelf|coleco-ntsc|coleco-pal|coleco-sgm-ntsc|coleco-sgm-pal|intv-ntsc|intv-pal|intv-ecs-ntsc|gba-idle|gba-light|gba-heavy|gba-literal|gba-rom|gba-bios|lynx|marty|a5200-blank|a5200-wide|a5200-midline|a7800-dma|a8-blank|a8-spin|a8-wide|ngp|ngpc|ngcd-rewind|n64-rewind|nes-idle-nrom|nes-scroll-sprites-midframe|nes-heavy-oam-dmc-dma|nes-mmc3-a12|nes-mmc3-a12-exp-audio|odyssey2|videopac-plus|psx|snes-light-lorom|snes-hdma-heavy|snes-sa1|snes-superfx|snes-dsp1|tdo-cel|tdo-dspp|jag-arbiter|jag-gpu-sram|jag-op|jag-blitter|jag-fifo|vb-idle|vb-typical|vb-heavy|vb-heavy-colour|wswan|wswan-color|SHA1|bench:MACHINE+MACHINE...] [--warmup FIELDS] [--fields FIELDS] [--json FILE] [--compare BASELINE] [--threshold PERCENT] [--wall-only] [--exhaustive]\nA Game Boy Advance cartridge row also takes the suffix -desktop.\nMachines of a bench: idle, dual, gb, a7800-dma, SHA1\nBench option: --early-starts\nA cartridge SHA1 of a declared family takes --family KEY and --bios-dir DIR\nNGCD rewind disc mode: --disc IMAGE --bios SYSTEM --zoom ZOOM [--input FIELD:PAD:START]...\nSNES options: --snes-export FILE, --snes-hold";
 #[allow(clippy::struct_excessive_bools)] // Independent switches of the command line.
 struct Options {
     workload: String,
@@ -60,7 +60,13 @@ struct Options {
     firmware: Option<std::path::PathBuf>,
 }
 impl Options {
-    fn parse() -> Result<Self, String> {
+    fn parse() -> Result<(Self, ngcd::Media), String> {
+        Self::parse_args(env::args().skip(1))
+    }
+
+    fn parse_args(args: impl Iterator<Item = String>) -> Result<(Self, ngcd::Media), String> {
+        let mut media = ngcd::Media::default();
+        let mut explicit_warmup = false;
         let mut result = Self {
             workload: "dual".into(),
             warmup: 120,
@@ -76,7 +82,7 @@ impl Options {
             family: None,
             firmware: None,
         };
-        let mut args = env::args().skip(1).peekable();
+        let mut args = args.peekable();
         if args.peek().is_some_and(|s| !s.starts_with('-')) {
             result.workload = args.next().unwrap();
         }
@@ -87,6 +93,12 @@ impl Options {
             result.fields = ngcd::FIELDS;
         }
         while let Some(key) = args.next() {
+            if result.workload == "ngcd-rewind"
+                && matches!(key.as_str(), "--disc" | "--bios" | "--zoom" | "--input")
+            {
+                media.add(&key, args.next().ok_or(USAGE)?)?;
+                continue;
+            }
             if matches!(result.workload.as_str(), "ngcd-rewind" | "n64-rewind")
                 && !matches!(
                     key.as_str(),
@@ -113,7 +125,10 @@ impl Options {
             }
             let value = args.next().ok_or(USAGE)?;
             match key.as_str() {
-                "--warmup" => result.warmup = value.parse().map_err(|_| USAGE)?,
+                "--warmup" => {
+                    result.warmup = value.parse().map_err(|_| USAGE)?;
+                    explicit_warmup = true;
+                }
                 "--fields" => result.fields = value.parse().map_err(|_| USAGE)?,
                 "--json" => result.json = Some(value.into()),
                 "--snes-export" => result.snes_export = Some(value.into()),
@@ -124,6 +139,9 @@ impl Options {
                 _ => return Err(USAGE.into()),
             }
         }
+        if !media.synthetic() && !explicit_warmup {
+            result.warmup = 5_400;
+        }
         if result.warmup == 0
             || result.fields == 0
             || !result.threshold.is_finite()
@@ -131,7 +149,8 @@ impl Options {
         {
             return Err(USAGE.into());
         }
-        Ok(result)
+        media.validate(result.warmup)?;
+        Ok((result, media))
     }
 }
 
@@ -405,7 +424,7 @@ fn md_row(stage: Stage) -> bool {
 }
 
 fn run() -> Result<(), String> {
-    let opts = Options::parse()?;
+    let (opts, media) = Options::parse()?;
     let snes = snes::Scenario::parse(&opts.workload);
     if snes.is_none() && (opts.snes_export.is_some() || opts.snes_hold) {
         return Err(USAGE.into());
@@ -421,7 +440,7 @@ fn run() -> Result<(), String> {
         return n64::run(&opts, cpu);
     }
     if opts.workload == "ngcd-rewind" {
-        return ngcd::run(&opts, cpu);
+        return ngcd::run(&opts, &media, cpu);
     }
     if let Some(family) = opts.family {
         return family::run(family, &opts, cpu);

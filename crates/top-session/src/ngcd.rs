@@ -1,5 +1,35 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Native Neo Geo CD field delivery and confirmed memory-card ownership.
+//!
+//! # Rewind in play (ADR-0071 §5.5, #4428)
+//!
+//! Both host rows are pending. The synthetic control (#4691) exercises
+//! sparse writes and bursts without a disc. It cannot establish the cost
+//! of rewind in play. Run the same release build and inputs on both hosts:
+//!
+//! ```text
+//! top-bench ngcd-rewind --disc IMAGE --bios SYSTEM --zoom ZOOM --warmup 5400 --fields 1200
+//! ```
+//!
+//! Use a stock BIOS and a raw Mode 1 disc. Record the system and zoom SHA-1,
+//! Redump data-track SHA-1 and disc identity under an anonymous program label.
+//! The drive runs at native speed with default options and a fresh card.
+//! Warmup pulses P1 Start + A for ten fields every 180 fields from field
+//! 180, omitting Start in the final 1,200. To replace warmup input, repeat
+//! `--input FIELD:PAD:START` in increasing order (zero-based decimal field,
+//! hexadecimal native P1 masks held until the next change, as in `top-run`).
+//! Measurement alternates right and left every 60 fields, pressing A for
+//! fields 0–4 and B for 15–19 of each 30-field cycle.
+//!
+//! Require USER entry during warmup, then program RAM execution and a video
+//! response to input in each third against independent neutral replays.
+//! Confirm the interval is gameplay separately. A responsive menu can pass
+//! these checks. Compare final state hashes and activity counts across hosts.
+//! Report nearest-rank p50/p99 stamped and changed pages, packed record bytes
+//! and capture time. Packing and replay are outside the timer. The 512 MiB
+//! projection charges the peak committed mirror once and the mean complete
+//! step including joins. Report actual retained seconds separately. Both
+//! hosts must fit five seconds with p99 capture at most 5% of a field.
 
 use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
