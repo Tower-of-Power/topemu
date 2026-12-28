@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Instruction traces, and Mesen's `trace.start`/`trace.stop` time window.
 
+mod diff;
+pub(crate) use diff::diff;
+
 use serde_json::{Value, json};
 use top_host_api::{
     DEFAULT_TRACE_CAPACITY, MAX_TRACE_CAPACITY, Probe, TraceConfig, TraceCpuMask, TraceEntry,
@@ -226,6 +229,7 @@ pub(crate) fn get(server: &mut Server, args: &Args) -> Result<Output> {
             "returned": entries.len(),
             "retained": chosen.len(),
             "total_recorded": log.total_recorded,
+            "epoch": log.epoch,
             "dropped": log.dropped,
             // The ares skill reads `lines`, the Exodus skill `entries`.
             "lines": entries.clone(),
