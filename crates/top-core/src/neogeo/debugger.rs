@@ -71,6 +71,14 @@ pub enum NeoGeoDebugMemory {
     CartRam,
     /// The 8 KiB volatile `NEO-PVC` cartridge RAM at `$2FE000..=$2FFFFF` (empty unless PVC).
     PvcRam,
+    /// Cartridge Z80 program, before bank selection.
+    M1,
+    /// Board Z80 program, empty on the AES.
+    BoardSm1,
+    /// Cartridge sample bytes on the ADPCM-A bus.
+    AdpcmA,
+    /// Cartridge sample bytes on the ADPCM-B bus, sharing V-A when V-B is absent.
+    AdpcmB,
 }
 
 /// The space a cartridge debugger memory write names.
@@ -570,28 +578,37 @@ impl NeoGeoDebugExt for System<NeoGeo> {
     }
 
     fn neogeo_debug_memory(&self, memory: NeoGeoDebugMemory) -> &[u8] {
+        self.neogeo_debug_memory_at(self.machine().controls.active_slot(), memory)
+    }
+
+    fn neogeo_debug_memory_at(&self, slot: usize, memory: NeoGeoDebugMemory) -> &[u8] {
         let sys = self.machine();
-        let active = sys.controls.active_slot();
+        if slot >= usize::from(sys.config.slot_count) {
+            return &[];
+        }
         match memory {
             NeoGeoDebugMemory::Work => sys.memory.ram[WORK].bytes(),
             NeoGeoDebugMemory::SoundRam => sys.memory.ram[SOUND_RAM].bytes(),
             NeoGeoDebugMemory::Palette => sys.memory.video.palette_bytes(),
-            NeoGeoDebugMemory::Program => sys.config.cartridge_at(active).map_or(&[], |c| &c.p),
+            NeoGeoDebugMemory::Program => sys.config.cartridge_at(slot).map_or(&[], |c| &c.p),
             NeoGeoDebugMemory::Bios => sys.config.firmware.bios(),
             NeoGeoDebugMemory::Backup => sys.memory.backup.as_ref().map_or(&[], |ram| ram.bytes()),
             NeoGeoDebugMemory::Card => sys.memory.card.bytes(),
             NeoGeoDebugMemory::Vram => sys.memory.video.vram_bytes(),
-            NeoGeoDebugMemory::Sprites => sys.config.cartridge_at(active).map_or(&[], |c| &c.c),
-            NeoGeoDebugMemory::CartridgeFix => {
-                sys.config.cartridge_at(active).map_or(&[], |c| &c.s)
-            }
+            NeoGeoDebugMemory::Sprites => sys.config.cartridge_at(slot).map_or(&[], |c| &c.c),
+            NeoGeoDebugMemory::CartridgeFix => sys.config.cartridge_at(slot).map_or(&[], |c| &c.s),
             NeoGeoDebugMemory::BoardFix => sys.config.firmware.sfix().unwrap_or(&[]),
-            NeoGeoDebugMemory::CartRam => sys.memory.cart_ram[active]
+            NeoGeoDebugMemory::CartRam => self.neogeo_cart_ram_at(slot).unwrap_or(&[]),
+            NeoGeoDebugMemory::PvcRam => sys.memory.pvc_ram[slot]
                 .as_ref()
                 .map_or(&[], top_state::MemBlock::bytes),
-            NeoGeoDebugMemory::PvcRam => sys.memory.pvc_ram[active]
-                .as_ref()
-                .map_or(&[], top_state::MemBlock::bytes),
+            NeoGeoDebugMemory::M1 => sys.config.cartridge_at(slot).map_or(&[], |c| &c.m1),
+            NeoGeoDebugMemory::BoardSm1 => sys.config.firmware.sm1().unwrap_or(&[]),
+            NeoGeoDebugMemory::AdpcmA => self.neogeo_debug_pcm_regions_at(slot).0,
+            NeoGeoDebugMemory::AdpcmB => {
+                let (a, b) = self.neogeo_debug_pcm_regions_at(slot);
+                b.unwrap_or(a)
+            }
         }
     }
 
@@ -906,11 +923,17 @@ impl NeoGeoDebugExt for System<NeoGeo> {
     }
 
     fn neogeo_debug_pcm_regions(&self) -> (&[u8], Option<&[u8]>) {
-        let active = self.machine().controls.active_slot();
+        self.neogeo_debug_pcm_regions_at(self.machine().controls.active_slot())
+    }
+
+    fn neogeo_debug_pcm_regions_at(&self, slot: usize) -> (&[u8], Option<&[u8]>) {
         self.machine()
             .config
-            .cartridge_at(active)
-            .map_or((&[], None), |c| (&c.va, c.vb.as_deref()))
+            .cartridge_at(slot)
+            .map_or((&[], None), |c| {
+                let pcm = c.pcm();
+                (pcm.a, pcm.b)
+            })
     }
 
     fn neogeo_set_ym2610_preview_mix(&mut self, mask: top_opnb::StemMask) {
@@ -1179,6 +1202,10 @@ fn resolve_write(
                 | NeoGeoDebugMemory::CartridgeFix
                 | NeoGeoDebugMemory::BoardFix
                 | NeoGeoDebugMemory::CartRam
+                | NeoGeoDebugMemory::M1
+                | NeoGeoDebugMemory::BoardSm1
+                | NeoGeoDebugMemory::AdpcmA
+                | NeoGeoDebugMemory::AdpcmB
                 | NeoGeoDebugMemory::PvcRam => return Err(DebugWriteMemoryError::Refused),
             };
             (block, sys.memory.ram[block].bytes().len())
