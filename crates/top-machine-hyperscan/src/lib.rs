@@ -39,10 +39,12 @@
 //! # Behaviour and quirks
 //!
 //! 1. **Time and cuts.** Every live tick `< HyperScanTimebase::HORIZON` is an
-//!    exclusive cut. A run over `[start, target)` advances the board in exact
-//!    grid units, admitting lid changes and host inputs only at published cuts.
-//!    Host optical read errors propagate via `RunFault::Media` without
-//!    corrupting the clean prefix before the faulting sector \[2]\[3].
+//!    exclusive cut. A run over `[start, target)` advances the board by
+//!    `target - start` exact grid ticks, closing any clock, audio, or CD
+//!    deadline due at `now == deadline` on the tick that lands on it; host
+//!    inputs and lid changes are admitted only at published cuts. Host optical
+//!    read errors propagate via `RunFault::Media` without corrupting the clean
+//!    prefix before the faulting sector \[2]\[3].
 //! 2. **Canonical video output (`SourceId::Spg290`, `PixelLayout::Rgb888`).**
 //!    Publish one canonical `Field` per TV field carrying `Parity`
 //!    (`Progressive`, `Even`, or `Odd`), `VideoStandard` (`Ntsc` or `Pal`),
@@ -171,11 +173,10 @@ impl fmt::Display for BuildError {
 
 impl core::error::Error for BuildError {}
 
-/// Initialize the 16 MiB SDRAM block with `PowerOn::page_byte` (ADR-0071 §2.2)
-/// without stamping any page dirty, or wait: `MemBlock::update` marks written
-/// pages as stamped unless `FillProfile::Zeros` is used. Using `PowerOn::page_byte`
-/// fills every page with its deterministic power-on pattern and `Synced::new`
-/// rebases stamps cleanly; zero-filled launches leave every page unstamped.
+/// Initialize the 16 MiB SDRAM block with `PowerOn::page_byte` (ADR-0071 §2.2).
+/// Zero-filled launches leave every page unstamped; non-zero fill profiles
+/// populate every 4 KiB page deterministically before `Synced::new` rebases
+/// dirty stamps.
 fn new_sdram(power: PowerOn) -> MemBlock {
     let mut block = MemBlock::new(
         MemId {
@@ -221,7 +222,8 @@ pub(crate) struct SdramRam<'a>(pub(crate) &'a mut MemBlock);
 
 impl Ram for SdramRam<'_> {
     fn read_word(&self, offset: usize) -> Option<u32> {
-        let word = self.0.bytes().get(offset..offset + 4)?;
+        let end = offset.checked_add(4)?;
+        let word = self.0.bytes().get(offset..end)?;
         Some(u32::from_le_bytes([word[0], word[1], word[2], word[3]]))
     }
 
@@ -304,7 +306,8 @@ impl Machine {
     /// Read one aligned 32-bit little-endian word from physical SDRAM.
     #[must_use]
     pub fn sdram_word(&self, offset: usize) -> Option<u32> {
-        let word = self.sdram.bytes().get(offset..offset + 4)?;
+        let end = offset.checked_add(4)?;
+        let word = self.sdram.bytes().get(offset..end)?;
         Some(u32::from_le_bytes([word[0], word[1], word[2], word[3]]))
     }
 

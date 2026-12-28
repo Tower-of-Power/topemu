@@ -9,7 +9,7 @@ use top_bus::av::{
 };
 use top_hyperscan::Event;
 use top_spg290::video::{Parity as TvParity, TvRasterInfo, VideoEvent};
-use top_spg290::{Spg290, TICKS_PER_SECOND};
+use top_spg290::{Reset, Spg290, TICKS_PER_SECOND};
 use top_time::{HyperScanTimebase, Time};
 
 const SOURCE: SourceId = SourceId::Spg290;
@@ -178,6 +178,10 @@ impl<'a, S: FrameSink> Batches<'a, S> {
         }
         if !self.pixels {
             return;
+        }
+        if event.reset != Reset::None {
+            self.flush_line();
+            self.sink.field_restart(tick);
         }
         match event.video {
             Some(VideoEvent::Pixel { x, y, sample }) => {

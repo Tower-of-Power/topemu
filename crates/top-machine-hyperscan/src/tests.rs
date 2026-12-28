@@ -37,8 +37,11 @@ use crate::{
 const INSTANCE: NonZeroU64 = NonZeroU64::new(1).unwrap();
 const SLEEP_INSN: u32 = 0x0c00_00c4;
 const QVGA_NTSC: u32 = 0x1100;
+const QVGA_NTSC_YCBCR: u32 = 0x1000;
+const QVGA_NTSC_RGB555: u32 = 0x1500;
 const VGA_NTSC_INTERLACED: u32 = 0x1105;
 const HVGA_PAL: u32 = 0x110a;
+const VGA_PAL_INTERLACED: u32 = 0x1107;
 
 fn encode_word(buf: &mut [u8], offset: usize, word: u32) {
     let encoded = 0x8000_8000 | ((word & !0x7fff) << 1) | (word & 0x7fff);
@@ -485,12 +488,44 @@ fn configure_2x_cd_and_tone(sys: &mut System<HyperScanSystem>) {
     );
 }
 
+fn run_audio_only(
+    sys: &mut System<HyperScanSystem>,
+    rec: &mut top_state::Slot<Machine>,
+    target: Time,
+    pcm: &mut PcmCollector,
+) {
+    let mut sink = AvSink {
+        video: &mut NullVideo,
+        audio: pcm,
+    };
+    assert_eq!(
+        sys.run_hyperscan_with_output(&mut Play, target, rec, &mut sink),
+        RunOutcome::Reached(target)
+    );
+}
+
+fn run_av_to(
+    sys: &mut System<HyperScanSystem>,
+    rec: &mut top_state::Slot<Machine>,
+    target: Time,
+    writer: &mut FieldWriter<'_>,
+    pcm: &mut PcmCollector,
+) {
+    let mut sink = AvSink {
+        video: writer,
+        audio: pcm,
+    };
+    assert_eq!(
+        sys.run_hyperscan_with_output(&mut Play, target, rec, &mut sink),
+        RunOutcome::Reached(target)
+    );
+}
+
 #[test]
 fn worked_2x_sector_and_320_audio_pairs_cut_check() {
     let discs = synthetic_disc();
     let rom = sleep_rom();
     let boot = || power_on_zero(Arc::clone(&rom), discs.clone());
-
     let two_x = CD_SECTOR_1X_TICKS / 2;
     assert_eq!(two_x, 846_720_000);
     assert_eq!(two_x, 320 * AUDIO_PERIOD);
@@ -512,51 +547,66 @@ fn worked_2x_sector_and_320_audio_pairs_cut_check() {
         RunOutcome::Reached(land)
     );
     let start_audio = whole.hyperscan_audio_position();
+    assert_eq!(
+        whole.machine().board().cd_drive().head_position(),
+        7_500 + 151
+    );
     let end = Time::hyperscan(land.edge + two_x);
 
     let mut pcm_whole = PcmCollector::new();
-    let mut sink_w = AvSink {
-        video: &mut NullVideo,
-        audio: &mut pcm_whole,
-    };
-    assert_eq!(
-        whole.run_hyperscan_with_output(&mut Play, end, &mut rec_w, &mut sink_w),
-        RunOutcome::Reached(end)
-    );
+    run_audio_only(&mut whole, &mut rec_w, end, &mut pcm_whole);
     assert_eq!(pcm_whole.frames.len(), 320);
     assert_eq!(whole.hyperscan_audio_position(), start_audio + 320);
+    assert_eq!(
+        whole.machine().board().cd_drive().head_position(),
+        7_500 + 152
+    );
+    assert!(whole.machine().board().soc.cd_request().is_some());
+    assert_eq!(whole.machine().sdram_word(0x0001_0000), Some(0x3332_3130));
 
     let before = Time::hyperscan(end.edge - 1);
     let mut pcm_split = PcmCollector::new();
-    {
-        let mut sink = AvSink {
-            video: &mut NullVideo,
-            audio: &mut pcm_split,
-        };
-        assert_eq!(
-            split.run_hyperscan_with_output(&mut Play, before, &mut rec_s, &mut sink),
-            RunOutcome::Reached(before)
-        );
-    }
+    run_audio_only(&mut split, &mut rec_s, before, &mut pcm_split);
     assert_eq!(pcm_split.frames.len(), 319);
     assert_eq!(split.hyperscan_audio_position(), start_audio + 319);
+    assert_eq!(
+        split.machine().board().cd_drive().head_position(),
+        7_500 + 151
+    );
+    assert_eq!(split.machine().sdram_word(0x0001_0000), Some(0x3332_3130));
+    assert_eq!(split.machine().sdram_word(0x0001_0800), Some(0));
+    assert!(split.machine().board().soc.cd_request().is_none());
 
     let saved = save_file(&split);
     let mut restored = boot();
     load_file(&mut restored, &saved).unwrap();
     let mut rec_r = restored.slot();
-    {
-        let mut sink = AvSink {
-            video: &mut NullVideo,
-            audio: &mut pcm_split,
-        };
-        assert_eq!(
-            restored.run_hyperscan_with_output(&mut Play, end, &mut rec_r, &mut sink),
-            RunOutcome::Reached(end)
-        );
-    }
+    run_audio_only(&mut restored, &mut rec_r, end, &mut pcm_split);
     assert_eq!(pcm_split.frames, pcm_whole.frames);
+    assert_eq!(
+        restored.machine().board().cd_drive().head_position(),
+        7_500 + 152
+    );
+    assert!(restored.machine().board().soc.cd_request().is_some());
     assert_eq!(restored.machine().scalars(), whole.machine().scalars());
+    assert_eq!(
+        restored.machine().sdram().bytes(),
+        whole.machine().sdram().bytes()
+    );
+
+    let settle = Time::hyperscan(end.edge + 10_000_000);
+    assert_eq!(
+        whole.run_until(&mut Play, settle, &mut rec_w),
+        RunOutcome::Reached(settle)
+    );
+    assert_eq!(
+        restored.run_until(&mut Play, settle, &mut rec_r),
+        RunOutcome::Reached(settle)
+    );
+    assert_eq!(
+        restored.machine().sdram_word(0x0001_0800),
+        Some(0x3433_3231)
+    );
     assert_eq!(
         restored.machine().sdram().bytes(),
         whole.machine().sdram().bytes()
@@ -596,13 +646,12 @@ fn round_trip_partial_raster_live_dma_and_partial_cpu_cycle() {
     let mut rec_w = whole.slot();
     let whole_digest = {
         let mut writer = whole_storage.writer();
-        let mut sink = AvSink {
-            video: &mut writer,
-            audio: &mut whole_pcm,
-        };
-        assert_eq!(
-            whole.run_hyperscan_with_output(&mut Play, field_target.target, &mut rec_w, &mut sink),
-            RunOutcome::Reached(field_target.target)
+        run_av_to(
+            &mut whole,
+            &mut rec_w,
+            field_target.target,
+            &mut writer,
+            &mut whole_pcm,
         );
         let field = whole.hyperscan_finish_field(field_target, writer).unwrap();
         assert!(field.info.complete);
@@ -616,38 +665,36 @@ fn round_trip_partial_raster_live_dma_and_partial_cpu_cycle() {
     let mut split_pcm = PcmCollector::new();
     let mut rec_s = split.slot();
     let mut writer = storage.writer();
-    {
-        let mut sink = AvSink {
-            video: &mut writer,
-            audio: &mut split_pcm,
-        };
-        assert_eq!(
-            split.run_hyperscan_with_output(&mut Play, mid_cut, &mut rec_s, &mut sink),
-            RunOutcome::Reached(mid_cut)
+    run_av_to(&mut split, &mut rec_s, mid_cut, &mut writer, &mut split_pcm);
+    if !split.machine().board().has_active_grant() {
+        let next_edge = Time::hyperscan(mid_cut.edge + 4_704);
+        run_av_to(
+            &mut split,
+            &mut rec_s,
+            next_edge,
+            &mut writer,
+            &mut split_pcm,
         );
     }
     assert!(split.machine().sdram_word(0x0008_0000).unwrap() > 0);
     assert_eq!(split.machine().sdram_word(0x0007_0000), Some(0xdead_beef));
+    let mid_raster = split.machine().board().soc.tv_raster().unwrap();
+    assert_eq!(mid_raster.line, 42);
+    assert!(mid_raster.clock > mid_raster.active_start_clock());
+    assert!(split.machine().board().soc.ppu_request().is_some());
+    assert!(split.machine().board().has_active_grant());
 
     let saved = save_file(&split);
     let mut restored = boot();
     load_file(&mut restored, &saved).unwrap();
     let mut rec_r = restored.slot();
-    {
-        let mut sink = AvSink {
-            video: &mut writer,
-            audio: &mut split_pcm,
-        };
-        assert_eq!(
-            restored.run_hyperscan_with_output(
-                &mut Play,
-                field_target.target,
-                &mut rec_r,
-                &mut sink,
-            ),
-            RunOutcome::Reached(field_target.target)
-        );
-    }
+    run_av_to(
+        &mut restored,
+        &mut rec_r,
+        field_target.target,
+        &mut writer,
+        &mut split_pcm,
+    );
     let restored_field = restored
         .hyperscan_finish_field(field_target, writer)
         .unwrap();
@@ -801,8 +848,7 @@ impl FrameSource for FaultingSource {
     }
 }
 
-#[test]
-fn media_fault_propagates_cleanly_without_corrupting_prefix() {
+fn faulting_system(fault_frame: u32) -> System<HyperScanSystem> {
     let tracks = vec![CdTrack {
         start: 0,
         index_one: 150,
@@ -811,11 +857,12 @@ fn media_fault_propagates_cleanly_without_corrupting_prefix() {
     .into_boxed_slice();
     let media = CdMedia::new(tracks, 170)
         .unwrap()
-        .with_frame_source(Arc::new(FaultingSource { fault_frame: 150 }))
+        .with_frame_source(Arc::new(FaultingSource { fault_frame }))
         .unwrap();
-    let discs = DiscSet::new(vec![media].into_boxed_slice()).unwrap();
-    let mut sys = power_on_zero(sleep_rom(), discs);
-
+    let mut sys = power_on_zero(
+        sleep_rom(),
+        DiscSet::new(vec![media].into_boxed_slice()).unwrap(),
+    );
     assert!(
         sys.hyperscan_write_soc(CD + 0x60, 0x8001_0000, u32::MAX)
             .unwrap()
@@ -837,8 +884,14 @@ fn media_fault_propagates_cleanly_without_corrupting_prefix() {
         sys.hyperscan_write_soc(CD + 0x44, (1 << 8) | CTRL_SEEK, u32::MAX)
             .unwrap()
     );
+    sys
+}
 
+#[test]
+fn media_fault_propagates_cleanly_without_corrupting_prefix() {
+    let mut sys = faulting_system(150);
     let target = Time::hyperscan(SPIN_UP_TICKS + SEEK_BASE_TICKS + 10_000);
+    let clean_cut = Time::hyperscan(SPIN_UP_TICKS + SEEK_BASE_TICKS - 1);
     let mut recovery = sys.slot();
     let mut pcm = PcmCollector::new();
     let mut sink = AvSink {
@@ -849,10 +902,202 @@ fn media_fault_propagates_cleanly_without_corrupting_prefix() {
     match outcome {
         RunOutcome::MediaFault { cut, fault } => {
             assert_eq!(fault.frame, 150);
-            assert_eq!(cut, Time::hyperscan(SPIN_UP_TICKS + SEEK_BASE_TICKS - 1));
-            assert_eq!(sys.cut(), cut);
+            assert_eq!(cut, clean_cut);
+            assert_eq!(sys.cut(), clean_cut);
             assert!(sys.state().canonical().is_ok());
         }
         other => panic!("expected MediaFault, got {other:?}"),
     }
+    assert_eq!(
+        u64::try_from(pcm.frames.len()).unwrap(),
+        sys.hyperscan_audio_position()
+    );
+
+    let mut clean_sys = faulting_system(150);
+    let mut clean_rec = clean_sys.slot();
+    assert_eq!(
+        clean_sys.run_until(&mut Play, clean_cut, &mut clean_rec),
+        RunOutcome::Reached(clean_cut)
+    );
+    assert_eq!(sys.machine().scalars(), clean_sys.machine().scalars());
+    assert_eq!(
+        sys.machine().sdram().bytes(),
+        clean_sys.machine().sdram().bytes()
+    );
+
+    let retry = sys.run_hyperscan_with_output(&mut Play, target, &mut recovery, &mut sink);
+    assert!(matches!(
+        retry,
+        RunOutcome::MediaFault { cut, fault } if cut == clean_cut && fault.frame == 150
+    ));
+}
+
+#[test]
+fn ycbcr_mid_pair_cut_invariance_matches_whole_field() {
+    let rom = sleep_rom();
+    let setup = || {
+        let mut sys = power_on_zero(Arc::clone(&rom), DiscSet::default());
+        paint_rgb565(&mut sys, 0, 320, 240, 0x8040);
+        assert!(sys.hyperscan_write_soc(CLOCK + 4, 3, u32::MAX).unwrap());
+        assert!(
+            sys.hyperscan_write_soc(TV, QVGA_NTSC_YCBCR, u32::MAX)
+                .unwrap()
+        );
+        sys
+    };
+
+    let mut whole = setup();
+    let target = whole.hyperscan_field_target().unwrap();
+    let mut rec_w = whole.slot();
+    let mut whole_buf = FieldBuf::new();
+    let whole_digest = {
+        let mut writer = whole_buf.writer();
+        assert_eq!(
+            whole.run_hyperscan_with_output(&mut Play, target.target, &mut rec_w, &mut writer),
+            RunOutcome::Reached(target.target)
+        );
+        let field = whole.hyperscan_finish_field(target, writer).unwrap();
+        assert!(field.info.complete);
+        field.digest().unwrap()
+    };
+
+    // Cut strictly between even pixel x=20 (clock 516) and odd pixel x=21 (clock 520) on line 5.
+    let mid_pair = Time::hyperscan((5 * 1_716 + 518) * 4_704 + 123);
+    let mut split = setup();
+    let mut rec_s = split.slot();
+    let mut split_buf = FieldBuf::new();
+    let mut writer = split_buf.writer();
+    assert_eq!(
+        split.run_hyperscan_with_output(&mut Play, mid_pair, &mut rec_s, &mut writer),
+        RunOutcome::Reached(mid_pair)
+    );
+    assert!(split.machine().board().soc.tv_pair().is_some());
+    let saved = save_file(&split);
+    let mut restored = setup();
+    load_file(&mut restored, &saved).unwrap();
+    let mut rec_r = restored.slot();
+    assert_eq!(
+        restored.run_hyperscan_with_output(&mut Play, target.target, &mut rec_r, &mut writer),
+        RunOutcome::Reached(target.target)
+    );
+    let restored_field = restored.hyperscan_finish_field(target, writer).unwrap();
+    assert!(restored_field.info.complete);
+    assert_eq!(restored_field.digest().unwrap(), whole_digest);
+}
+
+#[test]
+fn rgb555_fade_and_underflow_fields() {
+    // RGB555 + fade (128) through Batches emits attenuated non-zero RGB888 pixels.
+    let mut rgb555 = power_on_zero(sleep_rom(), DiscSet::default());
+    let white555 = vec![0xff_u8; 320 * 240 * 2];
+    assert!(rgb555.hyperscan_write_sdram(0, &white555).unwrap());
+    assert!(rgb555.hyperscan_write_soc(CLOCK + 4, 3, u32::MAX).unwrap());
+    assert!(
+        rgb555
+            .hyperscan_write_soc(TV, QVGA_NTSC_RGB555, u32::MAX)
+            .unwrap()
+    );
+    assert!(
+        rgb555
+            .hyperscan_write_soc(TV + 0x0c, 128, u32::MAX)
+            .unwrap()
+    );
+    let t = rgb555.hyperscan_field_target().unwrap();
+    let mut rec = rgb555.slot();
+    let mut buf = FieldBuf::new();
+    {
+        let mut writer = buf.writer();
+        assert_eq!(
+            rgb555.run_hyperscan_with_output(&mut Play, t.target, &mut rec, &mut writer),
+            RunOutcome::Reached(t.target)
+        );
+        let field = rgb555.hyperscan_finish_field(t, writer).unwrap();
+        assert!(field.info.complete);
+        let expected = PixelCode::rgb888(SourceId::Spg290, Some([127, 127, 127]));
+        assert_eq!(field.codes[0], expected);
+    }
+
+    // SDRAM disabled during active scanout emits driven black [0, 0, 0] (not blanking).
+    let mut underflow = power_on_zero(sleep_rom(), DiscSet::default());
+    assert!(underflow.hyperscan_write_sdram(0, &white555).unwrap());
+    assert!(
+        underflow
+            .hyperscan_write_soc(CLOCK + 4, 3, u32::MAX)
+            .unwrap()
+    );
+    assert!(
+        underflow
+            .hyperscan_write_soc(CLOCK + 0x10, 0, u32::MAX)
+            .unwrap()
+    );
+    assert!(
+        underflow
+            .hyperscan_write_soc(TV, QVGA_NTSC, u32::MAX)
+            .unwrap()
+    );
+    let t = underflow.hyperscan_field_target().unwrap();
+    let mut rec = underflow.slot();
+    let mut buf = FieldBuf::new();
+    {
+        let mut writer = buf.writer();
+        assert_eq!(
+            underflow.run_hyperscan_with_output(&mut Play, t.target, &mut rec, &mut writer),
+            RunOutcome::Reached(t.target)
+        );
+        let field = underflow.hyperscan_finish_field(t, writer).unwrap();
+        assert!(field.info.complete);
+        let black = PixelCode::rgb888(SourceId::Spg290, Some([0, 0, 0]));
+        assert_eq!(field.codes[0], black);
+    }
+}
+
+#[test]
+fn pal_interlaced_and_start_cut_fields() {
+    // PAL interlaced alternates Even and Odd parity with distinct digests.
+    let mut pal = power_on_zero(sleep_rom(), DiscSet::default());
+    paint_rgb565(&mut pal, 0, 640, 480, 0x2468);
+    assert!(pal.hyperscan_write_soc(CLOCK + 4, 3, u32::MAX).unwrap());
+    assert!(
+        pal.hyperscan_write_soc(TV, VGA_PAL_INTERLACED, u32::MAX)
+            .unwrap()
+    );
+    let mut rec = pal.slot();
+    let mut digests = [0_u64; 2];
+    for (idx, parity) in [(0, Parity::Even), (1, Parity::Odd)] {
+        let t = pal.hyperscan_field_target().unwrap();
+        let mut buf = FieldBuf::new();
+        let mut writer = buf.writer();
+        assert_eq!(
+            pal.run_hyperscan_with_output(&mut Play, t.target, &mut rec, &mut writer),
+            RunOutcome::Reached(t.target)
+        );
+        let field = pal.hyperscan_finish_field(t, writer).unwrap();
+        assert!(field.info.complete);
+        assert_eq!(field.info.standard, VideoStandard::Pal);
+        assert_eq!(field.info.parity, parity);
+        digests[idx] = field.digest().unwrap();
+    }
+    assert_ne!(digests[0], digests[1]);
+
+    // Mid-scanline start records `start_cut` and marks the partial field incomplete.
+    let mut mid = power_on_zero(sleep_rom(), DiscSet::default());
+    assert!(mid.hyperscan_write_soc(CLOCK + 4, 3, u32::MAX).unwrap());
+    assert!(mid.hyperscan_write_soc(TV, QVGA_NTSC, u32::MAX).unwrap());
+    let start_at = Time::hyperscan(10 * HyperScanTimebase::NTSC_LINE + 500 * 4_704 + 100);
+    let mut rec = mid.slot();
+    assert_eq!(
+        mid.run_until(&mut Play, start_at, &mut rec),
+        RunOutcome::Reached(start_at)
+    );
+    let t = mid.hyperscan_field_target().unwrap();
+    let mut buf = FieldBuf::new();
+    let mut writer = buf.writer();
+    assert_eq!(
+        mid.run_hyperscan_with_output(&mut Play, t.target, &mut rec, &mut writer),
+        RunOutcome::Reached(t.target)
+    );
+    let field = mid.hyperscan_finish_field(t, writer).unwrap();
+    assert!(!field.info.aligned);
+    assert!(!field.info.complete);
+    assert_eq!(field.info.start_cut.map(|c| c.raster), Some(10));
 }

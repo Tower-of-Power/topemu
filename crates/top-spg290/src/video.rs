@@ -349,9 +349,14 @@ pub(crate) struct Reader {
 
 impl Reader {
     fn fetch(&mut self, field: Field, x: u32, y: u32) {
-        self.request = field
-            .buffer
-            .map(|buffer| buffer.base + 2 * (field.row(y) * field.width() + x));
+        self.request = field.buffer.and_then(|buffer| {
+            let offset = field
+                .row(y)
+                .checked_mul(field.width())?
+                .checked_add(x)?
+                .checked_mul(2)?;
+            buffer.base.checked_add(offset)
+        });
         self.next = None;
     }
 

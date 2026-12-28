@@ -636,7 +636,10 @@ impl Frame {
 
     fn store(&self) -> Transfer {
         let index = self.output as usize;
-        let pair = self.line[index] | (self.line[index + 1] << 16);
+        let (Some(&lo), Some(&hi)) = (self.line.get(index), self.line.get(index + 1)) else {
+            return Transfer::Invalid;
+        };
+        let pair = lo | (hi << 16);
         let offset = (self.screen.line * self.screen.width + self.output) * 2;
         physical(self.target.base)
             .checked_add(offset)

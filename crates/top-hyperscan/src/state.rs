@@ -13,8 +13,12 @@ use top_spg290::{CdRequestState, PpuRequestState, Spg290, SpuRequestState, TICKS
 use top_state::{Pod, StateError};
 
 use crate::{
-    AUDIO_PERIOD, Arbiter, CdDrive, DrivePhase, Grant, HyperScan, Master, StereoResampler,
+    AUDIO_PERIOD, Arbiter, CD_SECTOR_1X_TICKS, CDDA_SAMPLE_TICKS, CdDrive, DrivePhase, Grant,
+    HyperScan, Master, SEEK_MAX_TICKS, SPIN_UP_TICKS, StereoResampler,
 };
+
+const MAX_LEAD_OUT_FRAMES: u32 = 450_000;
+const MAX_HEAD_POS: u32 = 7_500 + MAX_LEAD_OUT_FRAMES + 6_750;
 
 /// Active CD-DA sector buffer size in bytes (`588` stereo pairs × 4 bytes).
 pub const CDDA_BYTES: usize = 588 * 4;
@@ -157,17 +161,26 @@ fn decode_grant(s: GrantState) -> Result<Grant, StateError> {
 }
 
 fn validate_board(b: &BoardState) -> Result<(), StateError> {
+    let Some(lo) = b.audio_index.checked_mul(AUDIO_PERIOD) else {
+        return Err(StateError::InvalidScalar);
+    };
+    let Some(hi) = b
+        .audio_index
+        .checked_add(1)
+        .and_then(|n| n.checked_mul(AUDIO_PERIOD))
+    else {
+        return Err(StateError::InvalidScalar);
+    };
     if b.now >= u64::MAX - TICKS_PER_SECOND
         || b.next >= 5
         || b.audio_at != b.now
-        || b.audio_index
-            .checked_mul(AUDIO_PERIOD)
-            .is_none_or(|lo| b.now < lo)
-        || b.audio_index
-            .checked_add(1)
-            .and_then(|n| n.checked_mul(AUDIO_PERIOD))
-            .is_none_or(|hi| b.now >= hi)
+        || b.now < lo
+        || b.now >= hi
     {
+        return Err(StateError::InvalidScalar);
+    }
+    let max_area = 32_768_u64.saturating_mul(b.now - lo);
+    if b.audio_sum.iter().any(|&a| a.unsigned_abs() > max_area) {
         return Err(StateError::InvalidScalar);
     }
     if let Some(g) = b.held {
@@ -223,6 +236,11 @@ const fn phase_to_status(phase: DrivePhase) -> DriveStatus {
 
 fn validate_drive(d: &DriveState, disc_count: usize) -> Result<DrivePhase, StateError> {
     if !matches!(d.speed, 1 | 2 | 4 | 8)
+        || d.head_pos >= MAX_HEAD_POS
+        || d.seek_target >= MAX_LEAD_OUT_FRAMES
+        || d.phase_remaining > SPIN_UP_TICKS + SEEK_MAX_TICKS
+        || d.sector_remaining > CD_SECTOR_1X_TICKS
+        || d.cdda_remaining > CDDA_SAMPLE_TICKS
         || d.cdda_len > 588
         || d.cdda_cursor > d.cdda_len
         || d.lid_disc.is_some_and(|idx| usize::from(idx) >= disc_count)
@@ -375,5 +393,101 @@ impl HyperScan {
             now: board.now,
             audio,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Memory;
+
+    #[test]
+    fn hostile_board_drive_scalars_and_mismatched_cpu_grant_are_safe() {
+        let board = HyperScan::default();
+        let base_board = board.board_state();
+        let base_cpu = board.cpu().snapshot();
+        let base_soc = board.soc.snapshot();
+        let base_drive = board.drive_state();
+        assert!(
+            HyperScan::validate_state(&base_board, &base_cpu, &base_soc, &base_drive, 0).is_ok()
+        );
+
+        let mut bad_sum = base_board;
+        bad_sum.audio_sum = [i64::MAX, 0];
+        assert_eq!(
+            HyperScan::validate_state(&bad_sum, &base_cpu, &base_soc, &base_drive, 0),
+            Err(StateError::InvalidScalar)
+        );
+
+        let mut bad_head = base_drive;
+        bad_head.head_pos = u32::MAX;
+        assert_eq!(
+            HyperScan::validate_state(&base_board, &base_cpu, &base_soc, &bad_head, 0),
+            Err(StateError::InvalidScalar)
+        );
+
+        let mut bad_seek = base_drive;
+        bad_seek.seek_target = MAX_LEAD_OUT_FRAMES;
+        assert_eq!(
+            HyperScan::validate_state(&base_board, &base_cpu, &base_soc, &bad_seek, 0),
+            Err(StateError::InvalidScalar)
+        );
+
+        let mut bad_phase = base_drive;
+        bad_phase.phase_remaining = SPIN_UP_TICKS + SEEK_MAX_TICKS + 1;
+        assert_eq!(
+            HyperScan::validate_state(&base_board, &base_cpu, &base_soc, &bad_phase, 0),
+            Err(StateError::InvalidScalar)
+        );
+
+        // Crafted Cpu held grant whose request does not match CPU's next request must not panic.
+        let mut crafted = base_board;
+        crafted.held = Some(GrantState {
+            master: 0,
+            request: RequestState::from_request(top_score7::Request {
+                kind: Kind::Load,
+                address: 0x8000_0123,
+                data: 0,
+                mask: u32::MAX,
+            }),
+            waits: 0,
+            picture: None,
+            audio: None,
+            cd: None,
+        });
+        assert!(HyperScan::validate_state(&crafted, &base_cpu, &base_soc, &base_drive, 0).is_ok());
+
+        let icache = [0_u8; top_score7::CACHE_BYTES];
+        let dcache = [0_u8; top_score7::CACHE_BYTES];
+        let ppu_ram = alloc::vec![0_u8; top_spg290::PPU_RAM_BYTES];
+        let ppu_frame = alloc::vec![0_u8; top_spg290::PPU_FRAME_BYTES];
+        let cd_dsp = alloc::vec![0_u8; top_spg290::CD_DSP_RAM_BYTES];
+        let cd_staged = alloc::vec![0_u8; top_spg290::CD_STAGED_BYTES];
+        let cdda = [0_u8; CDDA_BYTES];
+        let mut live = HyperScan::from_state(
+            &crafted,
+            &base_cpu,
+            &base_soc,
+            &base_drive,
+            &DiscSet::default(),
+            &icache,
+            &dcache,
+            &ppu_ram,
+            &ppu_frame,
+            &cd_dsp,
+            &cd_staged,
+            &cdda,
+        )
+        .unwrap();
+        let mut ram = [0_u8; 64];
+        let rom = [0_u8; 64];
+        let mut mem = Memory {
+            ram: &mut ram,
+            parallel: &rom,
+            internal: &[],
+        };
+        for _ in 0..5_000 {
+            let _ = live.tick(&mut mem);
+        }
     }
 }

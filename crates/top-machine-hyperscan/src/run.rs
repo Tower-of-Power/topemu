@@ -148,8 +148,8 @@ impl Composition for HyperScanSystem {
         !machine.discs.discs().is_empty()
     }
 
-    fn run<X: Exec>(machine: &mut Machine, exec: &mut Execution<'_, X>, from: u64) {
-        let _ = Self::run_interval(machine, exec, from, Time::hyperscan(exec.target()));
+    fn run<X: Exec>(_: &mut Machine, _: &mut Execution<'_, X>, _: u64) {
+        unreachable!("this composition runs through run_interval")
     }
 
     fn run_interval<X: Exec>(

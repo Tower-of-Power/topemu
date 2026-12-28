@@ -449,8 +449,7 @@ struct Port {
 impl Bus for Port {
     fn transfer(&mut self, request: Request) -> Reply {
         if let Some(beat) = self.completed {
-            if beat.master == Master::Cpu {
-                debug_assert_eq!(beat.request, request);
+            if beat.master == Master::Cpu && beat.request == request {
                 return beat.reply;
             }
         } else {
@@ -516,6 +515,12 @@ impl HyperScan {
     #[must_use]
     pub const fn audio_position(&self) -> u64 {
         self.audio.index
+    }
+
+    /// Whether the AHB bus arbiter currently holds an in-flight grant.
+    #[must_use]
+    pub const fn has_active_grant(&self) -> bool {
+        self.arbiter.held.is_some()
     }
 
     /// The new delay applies only to subsequent grants.

@@ -49,8 +49,14 @@ layout.
      descriptor remain unchanged.
    - Rate: `127,008,000,000` ticks/s (`TICKS_PER_SECOND`), exclusive horizon
      `u64::MAX - 127,008,000,000` (> 40,000 hours).
-   - Every live tick is an exclusive cut. Exact integer periods hold for
-     27/54/108/162 MHz (`4,704`/`2,352`/`1,176`/`784`), 67.7376/33.8688 MHz
+   - Every live tick is an exclusive cut. Advancing over `[start, target)`
+     executes `target - start` grid ticks and closes clock, audio, and CD
+     deadlines whose instant equals `target` (`now == deadline`) on the final
+     tick of that interval; accordingly, over a 2× CD sector (`846,720,000`
+     ticks after landing), a cut at `end - 1` has admitted 319 canonical 48 kHz
+     pairs and no new sector, and advancing the single tick `end - 1 -> end`
+     admits both the 320th pair and the 2× sector. Exact integer periods hold
+     for 27/54/108/162 MHz (`4,704`/`2,352`/`1,176`/`784`), 67.7376/33.8688 MHz
      (`1,875`/`3,750`), 1×/2×/4×/8× CD sectors (`1,693,440,000` down to
      `211,680,000`), 44.1 kHz CD-DA (`2,880,000`), 48 kHz canonical stereo
      (`2,646,000`), NTSC field (`2,118,916,800`), and PAL field
