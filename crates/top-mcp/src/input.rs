@@ -499,16 +499,15 @@ pub(crate) fn key_input(server: &mut Server, args: &Args) -> Result<Output> {
         .int("port")
         .map(|port| u32::try_from(port).map_err(|_| ToolError::new("`port` is too large.")))
         .transpose()?;
-    let (port, bit) = match &session.machine {
-        Backend::Mame(reference) => reference.key(name, explicit_port)?,
-        _ => {
-            let port = explicit_port.unwrap_or(0);
-            let bit = session
-                .layout()
-                .key(name)
-                .ok_or_else(|| ToolError(format!("No key named `{name}` on this system.")))?;
-            (port, bit)
-        }
+    let (port, bit) = if let Backend::Mame(reference) = &session.machine {
+        reference.key(name, explicit_port)?
+    } else {
+        let port = explicit_port.unwrap_or(0);
+        let bit = session
+            .layout()
+            .key(name)
+            .ok_or_else(|| ToolError(format!("No key named `{name}` on this system.")))?;
+        (port, bit)
     };
     if args.has("hold_frames") {
         if args.any("pressed").and_then(Value::as_bool) == Some(false) {
