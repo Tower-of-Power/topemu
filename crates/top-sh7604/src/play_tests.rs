@@ -492,6 +492,7 @@ impl PlayPort for Watched {
 
 fn watched(words: &[u16]) -> (Sh7604, PlayState, Watched) {
     let (mut cpu, p) = machine(0x0600_0000);
+    cpu.s.regs.sr = 0; // Clear the reset interrupt mask.
     cpu.s.regs.vbr = 0x2600_1000;
     cpu.s.regs.r[15] = 0x2600_2000;
     let bus = Watched {
