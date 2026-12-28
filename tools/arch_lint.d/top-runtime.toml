@@ -13,6 +13,7 @@ deps = [
     "top-libretro-host",
     "top-mame-seat",
     "top-media",
+    "top-overlay",
     "top-probe",
     "top-session",
     "top-sound-rig",

@@ -938,3 +938,133 @@ fn a_clock_touch_behind_a_failed_retry_writes_both_revisions_in_order() {
     assert_eq!(read(&dir.0, "b.sav"), [1; 4]);
     assert_eq!(read(&dir.0, "b.rtc"), [20, 0x11]);
 }
+
+#[test]
+fn sector_writes_survive_restart_and_a_foreign_load_waits_for_keep() {
+    use top_overlay::{Geometry, SectorPool};
+
+    let dir = Scratch::new();
+    let original = dir.0.join("original.bin");
+    let base: Vec<u8> = (0_u32..16).flat_map(|i| digest(&i.to_be_bytes())).collect();
+    fs::write(&original, &base).unwrap();
+    let source = crate::attachment::image_medium("card", &base);
+    let geometry = Geometry::new(source.size, 256, 2).unwrap();
+    let files = SaveFiles {
+        memory: Some("card.topw".into()),
+        clock: None,
+    };
+    let mut store = SaveStore::open(dir.0.clone()).unwrap();
+    let attached = store
+        .attach_sector_overlay(FLASH, &files, "test", &source, geometry)
+        .unwrap();
+    assert!(attached.memory.is_none());
+    let mut pool = SectorPool::new(geometry).unwrap();
+    let mut first = vec![0];
+    first.extend_from_slice(pool.body());
+    let mut set = SaveSet::new();
+    set.add(FLASH, &first);
+    let mut session = Session {
+        core: TestPatternSession::new(),
+        set,
+        store: Some(store),
+        clock: None,
+    };
+    let mut writer = media(&mut session);
+    writer.commit(Duration::ZERO, &mut session).unwrap();
+    assert!(!dir.0.join("card.topw").exists());
+    let mut data = base[256..].to_vec();
+    data[8] ^= 1;
+    pool.write(1, &data, |_| Some(&base[256..])).unwrap();
+    let mut changed = vec![1];
+    changed.extend_from_slice(pool.body());
+    session.set.confirm(FLASH, &changed);
+    writer.commit(Duration::ZERO, &mut session).unwrap();
+    let saved = read(&dir.0, "card.topw");
+    assert!(
+        !base
+            .windows(16)
+            .any(|chunk| saved.windows(16).any(|window| window == chunk))
+    );
+    writer.close(&mut session).unwrap();
+
+    let mut reopened = SaveStore::open(dir.0.clone()).unwrap();
+    let mounted = reopened
+        .attach_sector_overlay(FLASH, &files, "test", &source, geometry)
+        .unwrap();
+    assert_eq!(mounted.memory.as_deref(), Some(changed.as_slice()));
+    session.store = Some(reopened);
+    session.set = SaveSet::new();
+    session.set.add(FLASH, mounted.memory.as_ref().unwrap());
+    let mut writer = media(&mut session);
+    session.set.restored(FLASH, &first, Lineage::Foreign);
+    writer.commit(Duration::ZERO, &mut session).unwrap();
+    assert_eq!(read(&dir.0, "card.topw"), saved);
+    assert!(session.set.keep(FLASH, &first));
+    writer.commit(Duration::ZERO, &mut session).unwrap();
+    writer.close(&mut session).unwrap();
+    let backup = fs::read_dir(dir.0.join("backups"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    assert_eq!(fs::read(backup.path()).unwrap(), saved);
+    let mut store = SaveStore::open(dir.0.clone()).unwrap();
+    let found = store
+        .attach_sector_overlay(FLASH, &files, "test", &source, geometry)
+        .unwrap();
+    assert_eq!(found.memory, Some(first));
+    drop(store);
+    assert!(reset(&dir.0, &files).unwrap());
+    assert_eq!(fs::read(original).unwrap(), base);
+}
+
+#[test]
+fn a_sector_file_of_another_base_is_named_released_and_left_intact() {
+    use top_overlay::{Geometry, SectorPool};
+
+    let dir = Scratch::new();
+    let files = SaveFiles {
+        memory: Some("card.topw".into()),
+        clock: None,
+    };
+    let source = crate::attachment::image_medium("card", &[1; 8]);
+    let other = crate::attachment::image_medium("card", &[2; 8]);
+    let geometry = Geometry::new(source.size, 4, 2).unwrap();
+    let mut store = SaveStore::open(dir.0.clone()).unwrap();
+    store
+        .attach_sector_overlay(FLASH, &files, "test", &source, geometry)
+        .unwrap();
+    let mut image = vec![0];
+    image.extend_from_slice(SectorPool::new(geometry).unwrap().body());
+    let overlay = store.media[&SaveKey::Place(FLASH)]
+        .overlay
+        .as_ref()
+        .unwrap();
+    let saved = overlay.encode(&image).unwrap();
+    let path = dir.0.join("card.topw");
+    fs::write(&path, &saved).unwrap();
+    drop(store);
+
+    let mut store = SaveStore::open(dir.0.clone()).unwrap();
+    let error = store
+        .attach_sector_overlay(FLASH, &files, "test", &other, geometry)
+        .unwrap_err();
+    assert_eq!(crate::save_error_path(&error), Some(path.as_path()));
+    let retry = store
+        .attach_sector_overlay(FLASH, &files, "test", &source, geometry)
+        .unwrap();
+    assert_eq!(retry.detached, None);
+    assert_eq!(retry.memory, Some(image));
+    drop(store);
+    let mut store = SaveStore::open(SaveFolder {
+        path: dir.0.clone(),
+        leave_unfit: true,
+    })
+    .unwrap();
+    let found = store
+        .attach_sector_overlay(FLASH, &files, "test", &other, geometry)
+        .unwrap();
+    assert_eq!(found.detached, Some(DetachReason::Unfit));
+    assert!(found.memory.is_none());
+    assert_eq!(fs::read(path).unwrap(), saved);
+}

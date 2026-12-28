@@ -185,7 +185,7 @@ fn lock(path: &Path) -> Lock {
 
 struct Medium {
     lock: Lock,
-    overlay: Option<overlay::FamilyOverlay>,
+    overlay: Option<overlay::Overlay>,
     memory: Option<Kept>,
     clock: Option<Kept>,
 }
