@@ -2,7 +2,7 @@
 # Rev 10: the DMAC reads DS from CHCR bit 6 and DL from bit 5 (#203).
 # Rev 11: SH2 v7 records power-on reset exit for warm-restart vector selection (#280).
 # Rev 12: SH2 v8 saves CPU and DMA local stamps and accepted pin identities (#3684).
-behaviour_rev 12 2b479145f67a4ae4 Group decoded SH-2 opcodes into contiguous quiet-run ranges and keep PC, delay slot and last retired word locally until quiet-run exit. The pending word, interrupt deferral, issue clocks and SH2 v8 continuation are unchanged.
+behaviour_rev 12 4397be251f72b154 Scalar Play uses the existing asynchronous entry flag only to select the debugger probe at vector completion. Pending stack and vector accesses resume with the same operands, phases, clocks and handler PC.
 Instruction 1 Next 74e2fa2cae21645e The register effects of multiplies, CLRMAC and system register moves are shared with quiet runs. The architectural dispatcher retains the same slot counts, access sequence and PC update.
 Transfer 9 Next f064a17b7f056fbd The phase loop borrows the parked StampedCycle<ProcessorTime> on a retry. The pin guard only controls reuse of the derived interrupt horizon. The disconnected break pin stays at id zero across reset. No pending transfer changes its stamp, retry token, grant or next phase.
 Dma 5 Next

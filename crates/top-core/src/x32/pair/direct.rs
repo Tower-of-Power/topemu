@@ -43,13 +43,42 @@ impl<H: Host, P: Probes, M: Hooks> PlayPort for Port<'_, '_, H, P, M> {
         }
     }
     fn retired(&mut self, at: u64) {
-        // The commit is part of this tick. Replaying to the strict successor
-        // retains it while leaving the next charged instruction pending.
+        // ADR-0013 §3: the event stays at the commit tick. Only the
+        // exclusive cut moves to the successor, with no pending resume key.
         if P::ENABLED {
-            self.probes.probe(&top_bus::ProbeEvent::InsnEnd {
+            self.probes.probe_committed(
+                &top_bus::ProbeEvent::InsnEnd {
+                    master: master(self.chip),
+                    at,
+                },
+                at,
+            );
+        }
+    }
+    fn retain_interrupt(&mut self, accepted: Option<u64>) {
+        self.probes.retain_interrupt(master(self.chip), accepted);
+    }
+    fn accepted(&mut self, at: u64) {
+        if P::ENABLED {
+            self.probes.probe(&top_bus::ProbeEvent::Accept {
                 master: master(self.chip),
-                at: at.saturating_add(1),
+                kind: top_bus::InputKind::Interrupt,
+                at,
             });
+        }
+    }
+    fn handler_entry(&mut self, pc: u32, at: u64) {
+        if P::ENABLED {
+            // The vector read committed at this edge. Replay includes it
+            // and the issue charge, but leaves the handler fetch pending.
+            self.probes.probe_committed(
+                &top_bus::ProbeEvent::HandlerEntry {
+                    master: master(self.chip),
+                    pc,
+                    at,
+                },
+                at,
+            );
         }
     }
     fn accessed(&mut self, op: Operand, data: u32, at: u64) {
