@@ -5,7 +5,10 @@ use super::{
     MAX_SOURCE_BYTES, Node, Op, ParseError, PeekSpace, Selector, Symbols, Unary, context::Field,
     register::Register,
 };
-use alloc::vec::Vec;
+use super::{LocationScope, QualifiedSymbols};
+use alloc::{boxed::Box, vec::Vec};
+
+type Scoped<'a> = (&'a QualifiedSymbols, Option<LocationScope>);
 
 type Error = Diagnostic<ParseError>;
 
@@ -26,6 +29,7 @@ pub(super) fn compile(
     source: &str,
     selector: Selector,
     symbols: Option<&Symbols>,
+    scoped: Option<Scoped<'_>>,
 ) -> Result<Expression, Error> {
     if source.len() > MAX_SOURCE_BYTES {
         let mut offset = MAX_SOURCE_BYTES;
@@ -44,12 +48,17 @@ pub(super) fn compile(
         selector,
         symbol_space: None,
         symbols,
+        scoped,
+        guard: None,
     };
     p.expr(1, 1)?;
     if !p.token().is_empty() {
         return Err(p.error(ParseError::UnexpectedToken));
     }
-    Ok(Expression { nodes: p.nodes })
+    Ok(Expression {
+        nodes: p.nodes,
+        guard: p.guard.map(Box::new),
+    })
 }
 
 struct Parser<'a> {
@@ -58,6 +67,8 @@ struct Parser<'a> {
     nodes: Vec<Node>,
     selector: Selector,
     symbols: Option<&'a Symbols>,
+    scoped: Option<Scoped<'a>>,
+    guard: Option<(usize, LocationScope)>,
     symbol_space: Option<Cpu>,
 }
 
@@ -279,6 +290,33 @@ impl<'a> Parser<'a> {
         })
     }
 
+    fn scoped_label(&mut self, token: &str, start: usize) -> Result<Op, ParseError> {
+        let (symbols, scope) = self.scoped.ok_or(ParseError::UnsupportedGuard)?;
+        let name = token.strip_prefix("sym:").unwrap_or(token);
+        let mut targets = symbols.targets(name, scope);
+        let at = targets.next().ok_or(ParseError::UnknownName)?;
+        if targets.next().is_some() {
+            return Err(ParseError::AmbiguousName);
+        }
+        let mapping = at.scope();
+        let cpu = mapping.cpu().ok_or(ParseError::UnsupportedGuard)?;
+        if self.symbol_space.is_some() || self.guard.is_some_and(|(_, prior)| prior != mapping) {
+            return Err(ParseError::UnsupportedGuard);
+        }
+        match self.selector {
+            Selector::Any => {}
+            Selector::Cpu(selected) => {
+                let id = super::context::source(selected).ok_or(ParseError::UnsupportedGuard)?;
+                if u32::from(id) != cpu.0 {
+                    return Err(ParseError::WrongCpu);
+                }
+            }
+            _ => return Err(ParseError::UnsupportedGuard),
+        }
+        self.guard.get_or_insert((start, mapping));
+        Ok(Op::Constant(i64::from_ne_bytes(at.logical().to_ne_bytes())))
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "each selector names its own operands"
@@ -303,6 +341,8 @@ impl<'a> Parser<'a> {
             let n = u64::from_str_radix(digits, radix)
                 .map_err(|_| error(ParseError::InvalidLiteral))?;
             Op::Constant(i64::from_ne_bytes(n.to_ne_bytes()))
+        } else if token.starts_with("sym:") {
+            self.scoped_label(token, start).map_err(error)?
         } else if self.selector == Selector::A7800 {
             match token {
                 "beam_x" | "cycle" => Op::A7800Position(A7800Position::BeamX),
@@ -387,6 +427,8 @@ impl<'a> Parser<'a> {
                 return Err(error(ParseError::WrongCpu));
             }
             Op::Register(reg)
+        } else if self.scoped.is_some() {
+            self.scoped_label(token, start).map_err(error)?
         } else {
             return Err(error(if first.is_ascii_alphabetic() {
                 ParseError::UnknownName

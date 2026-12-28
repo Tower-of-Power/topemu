@@ -15,6 +15,7 @@ use gimli::{Dwarf, EndianSlice, RunTimeEndian, Section};
 mod asm68k;
 mod cc65;
 pub mod gba;
+mod gnu;
 pub(crate) mod ld65;
 mod lyxass;
 pub mod nes;
@@ -26,7 +27,7 @@ mod source;
 pub mod v810;
 mod vasm;
 mod z80;
-pub use qualified::{LabelKind, QualifiedLabel, QualifiedSymbols};
+pub use qualified::{LabelKind, QualifiedLabel, QualifiedSymbols, SymbolFormat};
 pub use source::{QualifiedSourceLines, SourceLines};
 
 type DwarfReader<'a> = EndianSlice<'a, RunTimeEndian>;

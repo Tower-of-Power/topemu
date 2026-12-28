@@ -106,6 +106,7 @@ pub(crate) struct Session {
     pub pads: BTreeMap<u32, u64>,
     pub states: BTreeMap<String, SavedSlot>,
     pub coverage: Coverage,
+    pub symbols: top_probe::symbols::QualifiedSymbols,
     /// The open `trace.start` window: its handle, frame and clock edge.
     pub window: Option<(String, u64, u64)>,
     /// Rolling canonical stereo PCM buffer captured during `run.*` calls.

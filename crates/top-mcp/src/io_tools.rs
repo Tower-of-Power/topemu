@@ -213,6 +213,7 @@ fn open(server: &mut Server, args: &Args, keep_default: bool) -> Result<Output> 
         pads: BTreeMap::new(),
         states: BTreeMap::new(),
         coverage: Coverage::default(),
+        symbols: top_probe::symbols::QualifiedSymbols::default(),
         window: None,
         audio: AudioBuffer::default(),
         time_remainder_frames: FrameRemainder::Zero,
@@ -634,6 +635,7 @@ pub(crate) fn load_state(server: &mut Server, args: &Args) -> Result<Output> {
     session.stopped = None;
     session.forget_condition_faults();
     session.seen.clear();
+    session.symbols = top_probe::symbols::QualifiedSymbols::default();
     // Release any ports held after the checkpoint and restore checkpoint pad state.
     let mut ports_to_sync: Vec<u32> = session.pads.keys().copied().collect();
     for &port in restored_pads.keys() {

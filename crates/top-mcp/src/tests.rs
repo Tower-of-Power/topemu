@@ -132,6 +132,10 @@ impl Fake {
 }
 
 impl Probe for Fake {
+    fn physical_evidence(&self) -> Option<&dyn top_host_api::evidence::PhysicalEvidence> {
+        Some(self)
+    }
+
     fn set_rule(&mut self, rule: Rule) -> std::result::Result<RuleId, DebugError> {
         match &rule.selector {
             RuleSelector::Instruction { .. }
@@ -2214,6 +2218,7 @@ mod interchange;
 mod mame;
 pub(crate) mod native;
 mod neogeo;
+mod symbols;
 mod trace_diff;
 
 #[test]

@@ -711,6 +711,7 @@ fn restore_find_snapshot(
     ss.stopped = None;
     ss.forget_condition_faults();
     ss.seen.clear();
+    ss.symbols = top_probe::symbols::QualifiedSymbols::default();
     if matches!(ss.machine, Backend::Native(_)) {
         for (port, mask) in ss.pads.clone() {
             ss.send_pad(port, mask)?;

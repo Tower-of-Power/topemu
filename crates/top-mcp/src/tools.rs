@@ -6,7 +6,7 @@ use crate::{
     args::{Args, Kind, Param},
     audio, breakpoints, compare, coverage, input, inspect, io_tools, lspc, native, run, script,
     server::Output,
-    trace, ym2610,
+    symbols, trace, ym2610,
 };
 
 pub(crate) struct Tool {
@@ -482,11 +482,24 @@ pub(crate) const TOOLS: &[Tool] = &[
         inspect::write_tool,
     ),
     tool(
+        "symbols.load",
+        "Replace one current mapping's user labels and source rows atomically. Inline text only.",
+        &[
+            Param::new("input", Kind::Text, "Symbol file contents.").required(),
+            Param::new("format", Kind::Text, "map, nm or ld.").required(),
+            Param::new("cpu", Kind::Text, "Processor id from cpu.list.").required(),
+            symbols::SCOPE.required(),
+            Param::new("origin", Kind::Text, "Provenance label. Defaults to inline."),
+        ],
+        symbols::load,
+    ),
+    tool(
         "cpu.disassemble",
         "Disassemble from an address, or from the program counter.",
         &[
             CPU,
             ADDRESS,
+            symbols::SCOPE,
             Param::new("count", Kind::Integer, "Instructions. Defaults to 16."),
         ],
         inspect::disassemble,

@@ -607,3 +607,118 @@ fn reuse_compiled_watch_with_fixed_evaluation_storage() {
     assert_eq!(evaluate_watch_batch(&watch, &ctx), 1024);
     assert_eq!(memory.reads.get(), 2048);
 }
+
+fn symbol_window(start: u64, ordinal: u64) -> top_host_api::evidence::LocationScope {
+    use top_host_api::{
+        AddressSpace, SourceId,
+        evidence::{
+            ContinuitySegment, EvidencePlane, EvidenceView, OccurrenceId, PhysicalSpan,
+            ProducerDescriptor, ProducerId, ProducerKind, StoreDescriptor, StoreId,
+        },
+    };
+    let producer = ProducerId(7);
+    let store = StoreId(11);
+    let producers = [ProducerDescriptor {
+        id: producer,
+        name: "main",
+        kind: ProducerKind::Cpu { isa: "68000" },
+        source: Some(SourceId(u32::from(SOURCE_M68000))),
+        space: AddressSpace(0),
+        unit: core::num::NonZeroU8::MIN,
+    }];
+    let stores = [StoreDescriptor {
+        id: store,
+        name: "program",
+        byte_len: 512,
+    }];
+    let planes = [EvidencePlane { producer, store }];
+    let view = EvidenceView::new(&producers, &stores, &planes, &[], 0).unwrap();
+    view.location_scope(
+        producer,
+        0x400,
+        PhysicalSpan {
+            store,
+            start,
+            end: start + 256,
+        },
+        OccurrenceId {
+            segment: ContinuitySegment(1),
+            ordinal,
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn scoped_expressions_freeze_one_target_and_require_the_original_mapping() {
+    use top_probe::symbols::{QualifiedSymbols, SymbolFormat};
+    let first = symbol_window(0, 1);
+    let second = symbol_window(256, 1);
+    let mut index = QualifiedSymbols::default();
+    index
+        .load(first, SymbolFormat::Map, "a", "456 entry\n456 .local")
+        .unwrap();
+    index
+        .load(second, SymbolFormat::Map, "b", "456 entry\n460 other")
+        .unwrap();
+    let selector = Selector::Cpu(Cpu::M68k);
+    let compile = |text, scope| Expression::compile_scoped(text, selector, &index, scope);
+    assert_eq!(
+        compile("entry", None).unwrap_err().reason,
+        ParseError::AmbiguousName
+    );
+    assert_eq!(
+        compile(".local + other", None).unwrap_err().reason,
+        ParseError::UnsupportedGuard
+    );
+    assert_eq!(
+        compile("peek8(m68k,sym:entry)", Some(first))
+            .unwrap_err()
+            .reason,
+        ParseError::UnsupportedGuard
+    );
+    assert_eq!(
+        Expression::compile("sym:entry").unwrap_err().reason,
+        ParseError::UnsupportedGuard
+    );
+    assert_eq!(
+        Expression::compile_scoped("entry", Selector::Cpu(Cpu::Z80), &index, Some(first))
+            .unwrap_err()
+            .reason,
+        ParseError::WrongCpu
+    );
+    let expr = compile("pc == sym:entry && .local == entry", Some(first)).unwrap();
+    let skipped = compile("1 || sym:entry", Some(first)).unwrap();
+    index
+        .load(first, SymbolFormat::Map, "a", "460 entry")
+        .unwrap();
+    let fact = port(Cpu::M68k);
+    let ctx = event(&fact);
+    assert_eq!(expr.evaluate_scoped(&ctx, first), Ok(1));
+    assert_eq!(
+        expr.evaluate(&ctx).unwrap_err().reason,
+        Unavailable::NotCaptured
+    );
+    for stale in [second, symbol_window(0, 2)] {
+        for guarded in [&expr, &skipped] {
+            assert_eq!(
+                guarded.evaluate_scoped(&ctx, stale).unwrap_err().reason,
+                Unavailable::NotCaptured
+            );
+        }
+    }
+    assert_eq!(
+        expr.evaluate_scoped(&event(&port(Cpu::Z80)), first)
+            .unwrap_err()
+            .reason,
+        Unavailable::WrongCpu
+    );
+    let mut legacy = Symbols::default();
+    legacy.add_map("flat", "m68k 456 entry").unwrap();
+    assert_eq!(
+        Expression::compile_for("m68k:entry", selector, Some(&legacy))
+            .unwrap()
+            .evaluate(&ctx),
+        Ok(0x456)
+    );
+}

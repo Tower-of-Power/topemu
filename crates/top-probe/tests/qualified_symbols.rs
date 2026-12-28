@@ -343,3 +343,113 @@ fn elf_dwarf_vasm_and_asm68k_imports_keep_their_flat_results() {
     assert_eq!(vasm.source_lines().line_for(0x202), Some(("game.s", 8)));
     assert!(!asm.source_lines().has_data());
 }
+
+#[test]
+fn scoped_maps_keep_local_aliases_and_replace_only_the_selected_window() {
+    use top_probe::symbols::SymbolFormat::Map;
+    let a = window(0x200, LOAD);
+    let b = view()
+        .location_scope(
+            LEFT,
+            0x200,
+            PhysicalSpan {
+                start: 0x100,
+                end: 0x200,
+                ..BANK
+            },
+            LOAD,
+        )
+        .unwrap();
+    let mut index = QualifiedSymbols::default();
+    let start = a.at(0x200).unwrap();
+    index.insert(start, LabelKind::Documented, "entry", "manual");
+    for scope in [a, b] {
+        assert_eq!(
+            index.load(
+                scope,
+                Map,
+                "demo",
+                "200 entry # main\n200 .local\n204 .local\n200 alias"
+            ),
+            Ok(4)
+        );
+        assert_eq!(index.lookup(".local", Some(scope)), None);
+        assert_eq!(index.lookup("alias", Some(scope)), scope.at(0x200));
+    }
+    assert_eq!(index.lookup("entry", None), None);
+    assert_eq!(index.resolve(start).unwrap().0.origin.as_ref(), "demo");
+    index.load(a, Map, "second", "204 other").unwrap();
+    assert_eq!(index.lookup("alias", None), b.at(0x200));
+    assert_eq!(index.lookup("entry", Some(a)), Some(start));
+    assert_eq!(index.resolve(start).unwrap().0.kind, LabelKind::Documented);
+    assert_eq!(index.lookup("other", None), a.at(0x204));
+}
+
+#[test]
+fn nm_lines_are_exact_and_late_errors_preserve_all_bindings() {
+    use top_probe::symbols::SymbolFormat::{Ld, Map, Nm};
+    let scope = window(0x200, LOAD);
+    let mut index = QualifiedSymbols::default();
+    index
+        .load(
+            scope,
+            Nm,
+            "demo.nm",
+            "0208 t .L1\tsrc/start.s:7\n0200 T Boot src/start.s:7\n0200 T Alias",
+        )
+        .unwrap();
+    let before = format!("{index:?}");
+    for (format, text) in [
+        (Map, "200 new\n300 outside"),
+        (Map, "200 new\n202 bad extra"),
+        (Nm, "0210 D score\n0200 t other file:0"),
+        (Nm, "0200 T main\n U missing"),
+        (Nm, "0200 T main\n0200 X bad"),
+        (Nm, "0200 T main\n0201 T bad source.s:7 extra"),
+        (Ld, ".text 0x200 0x20\n0x200 new\n0x220 past"),
+        (Ld, ".text 0x200 0x20 load address\n0x200 new"),
+        (Ld, "0x200 orphan"),
+        (Map, "# empty"),
+    ] {
+        assert!(index.load(scope, format, "bad", text).is_err(), "{text}");
+        assert_eq!(format!("{index:?}"), before);
+    }
+    let lines = index.source_lines(scope).unwrap();
+    assert_eq!(lines.line_for(0x200), Some(("src/start.s", 7)));
+    assert_eq!(lines.line_for(0x201), None);
+    assert_eq!(lines.pcs_for("src/start.s", 7), [0x200, 0x208]);
+    index.load(scope, Map, "new", "200 other").unwrap();
+    assert_eq!(index.lookup("Boot", None), None);
+    assert!(!index.source_lines(scope).unwrap().has_data());
+}
+
+#[test]
+fn linked_map_uses_section_vma_and_never_rebases_load_addresses() {
+    use top_probe::symbols::SymbolFormat::Ld;
+    let scope = window(0x200, LOAD);
+    let mut index = QualifiedSymbols::default();
+    let header = "Linker script and memory map\n.text 0x00000200 0x20 load address 0x00000280";
+    index
+        .load(
+            scope,
+            Ld,
+            "linked",
+            &format!("{header}\n   0x204 Boot\n.data 0x240 0x4\n 0x240 score"),
+        )
+        .unwrap();
+    assert_eq!(index.lookup("Boot", None), scope.at(0x204));
+    assert_eq!(index.lookup("score", None), scope.at(0x240));
+    for tail in [
+        "0x284 Boot",
+        "0x200 . = ALIGN (4)",
+        "0x200 name = .",
+        ".data 0x200 0xffffffffffffffff",
+    ] {
+        assert!(
+            index
+                .load(scope, Ld, "bad", &format!("{header}\n0x200 other\n{tail}"))
+                .is_err()
+        );
+        assert_eq!(index.lookup("Boot", None), scope.at(0x204));
+    }
+}
