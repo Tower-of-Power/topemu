@@ -134,7 +134,7 @@ The timer-stop window and sync phases still need hardware confirmation (U-2469).
 | `mv-6` | MV-6 | mvs | NTSC | 6 | LSPC-A0+PRO-B0+PRO-C0 | Header | unspecified | MVS edge | empty-slot qualified (I-NG-SLOTS1 #927) | `sp-e.sp1` |
 | `mv-6f` | MV-6F | mvs | NTSC | 6 | LSPC2-A2+NEO-B1 | Header | stereo | MVS edge | empty-slot qualified (I-NG-SLOTS1 #927; U-2440) | `sp1-u3.bin` |
 
-## How to run (cleanup pass)
+## How to run BOOT1
 
 ### Synthetic checks (no private media)
 
@@ -177,7 +177,7 @@ the diagnostic text may change. The corpus integration test uses the same
 comparison. Use `--print` to probe available unqualified rows as well.
 Both modes skip unavailable variants and unadopted firmware.
 
-## Open calibration notes for the cleanup pass
+## BOOT1 calibration
 
 - Empty AES (`aes-empty`) calibrated against MAME 0.289: stock AES
   (`neo-epo.bin` / `neo-po.bin` / `neodebug.rom`) displays solid blue
@@ -200,15 +200,17 @@ Both modes skip unavailable variants and unadopted firmware.
   UniBIOS 2.0 MVS; `PC=0xc1c516` on 2.0, `PC=0xc1c4d4` on 1.3, `PC=0xc1c1d0` on
   1.2/1.2o, `PC=0xc1c23a` on 1.1, `PC=0xc1c974` on 1.0 MVS, and
   `PC=0xc055ea..0xc056fa` on AES in our harness).
-- `service_menu_inputs` in `crates/top-content/src/neogeo/qualify.rs` uses a
-  deterministic placeholder button sequence (Start / A / Down / A / Right / B).
-  Verify exact field timing against the real MVS BIOS menu screens and adjust
-  if a row boots past the menu or requires a different button sequence to flip
-  a setting byte.
+- `service_menu_inputs` in `crates/top-content/src/neogeo/qualify.rs` sends
+  Start / A / Down / A / Right / B. All 30 qualified service-menu rows
+  record a backup change and a successful reboot check. For example, on
+  stock `sp-s2.sp1` the base MVS row retained 36 of 39 changed bytes.
+  The check requires at least one changed byte and at least half the changes
+  to survive a reboot. It does not identify which setting changed.
 - `detect_crosshatch` thresholds (8–32 H lines, 10–40 V lines, >= 50% dark,
   75% line coverage, brightness >= 20/31) are derived from the 320x224 grid
-  geometry. Check the reported `h=`, `v=`, `dark=%` diagnostics on real MVS
-  BIOS output during the cleanup pass.
+  geometry. The base MVS row for `sp-s2.sp1` records 28 horizontal and 40
+  vertical lines with 76% dark background for the final frame of a 16-field
+  streak. See the [BOOT1 matrix](neogeo-boot-matrix.tsv) for each BIOS.
 - MV-1B SM1 absence and the upper quarters of the 512 KiB MV-1C BIOS dumps
   remain tracked under U-2410.
 
