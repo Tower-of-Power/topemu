@@ -425,6 +425,16 @@ pub enum Detail {
         decision: Option<Time>,
     },
 }
+/// Effective native MD storage selects at a cut or just after a mapped effect.
+/// The boot ROM select is independent of the TMSS VDP signature.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct MdLatches {
+    pub z80_bank: u16,
+    pub internal_boot: bool,
+    pub sram_enabled: bool,
+    pub sram_writable: bool,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct InstructionStart {
     pub at: Time,

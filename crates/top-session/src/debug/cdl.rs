@@ -6,13 +6,9 @@
 //! `ExecutionPhase::Retained` passes after any provisional discovery or tie-check
 //! rewinds.
 //!
-//! Scope boundaries (v1 without touching `top-core`):
-//! - ROM addresses resolve linearly via `rom_mask` (banked ROM mappers such as
-//!   SSF are not decoded).
-//! - `SaveGate::Mapper` is treated as enabled and writable; TMSS internal boot
-//!   ROM (`0..=0x3f_ffff` while locked) is not excluded.
-//! - `z80_bank` and `sram_ctrl` shadow latches start at `0` on mid-game CDL
-//!   enable or savestate load/rewind until the next observed bus write.
+//! Each pass starts from the live board and cartridge. Only mapped effects
+//! and instruction-start bank samples update that snapshot. ROM offsets
+//! remain linear via `rom_mask` (banked ROM mappers such as SSF are separate).
 
 use super::{ROM, SRAM, WORK_RAM, Z80_RAM};
 use alloc::{vec, vec::Vec};
@@ -20,8 +16,10 @@ use core::cell::RefCell;
 use top_core::{
     Apply, AudioStem, CycleKind, CycleStatus, Event, Flow, Md, MdRam, MdRamWrite, Observer,
     ProbeEvent, Reservation, Rewind, System, Time,
-    cartridge::{Lane, ParallelKind, ParallelSave, Save, SaveGate},
-    observe::{InputKind, InstructionStart, ObservationFact, RegisterSample, StackBoundary},
+    cartridge::{Lane, ParallelKind, ParallelSave, Save},
+    observe::{
+        InputKind, InstructionStart, MdLatches, ObservationFact, RegisterSample, StackBoundary,
+    },
 };
 use top_host_api::{
     AddressSpace, CdlConfig, CdlFlags, CdlSpaceSummary, CdlSummary, DebugError, MAX_CDL_ROM_BYTES,
@@ -89,32 +87,27 @@ impl CartMap {
         &self,
         addr: u32,
         is_write: bool,
-        sram_ctrl: u8,
+        latches: MdLatches,
     ) -> Option<(CdlSpace, usize)> {
         let addr = addr & 0x00ff_ffff;
         match addr {
             0..=0x7f_ffff => {
-                if let Some(save) = self.sram {
-                    let (enabled, writable) = match save.gate {
-                        SaveGate::Always | SaveGate::Mapper => (true, true),
-                        SaveGate::Standard { protect_wired } => {
-                            (sram_ctrl & 1 != 0, !protect_wired || sram_ctrl & 2 == 0)
-                        }
-                    };
-                    if enabled
-                        && (!is_write || writable)
-                        && (addr & !1) >= (save.start & !1)
-                        && (addr & !1) <= (save.end & !1)
-                    {
-                        match sram_index(save, addr, self.sram_len) {
-                            SramLookup::Mapped(offset) => return Some((CdlSpace::Sram, offset)),
-                            SramLookup::Capped => return None,
-                            SramLookup::Miss => {
-                                if !save.other_lane_rom {
-                                    return None;
-                                }
-                            }
-                        }
+                // TMSS replaces the entire 4 MiB aperture, including mirrors
+                // of both the boot image and any overlapping cartridge SRAM.
+                if addr <= 0x3f_ffff && latches.internal_boot {
+                    return None;
+                }
+                if let Some(save) = self.sram
+                    && latches.sram_enabled
+                    && (!is_write || latches.sram_writable)
+                    && (addr & !1) >= (save.start & !1)
+                    && (addr & !1) <= (save.end & !1)
+                {
+                    match sram_index(save, addr, self.sram_len) {
+                        SramLookup::Mapped(offset) => return Some((CdlSpace::Sram, offset)),
+                        SramLookup::Capped => return None,
+                        SramLookup::Miss if !save.other_lane_rom => return None,
+                        SramLookup::Miss => {}
                     }
                 }
                 if !is_write && addr <= 0x3f_ffff {
@@ -139,8 +132,7 @@ impl CartMap {
         &self,
         addr: u32,
         is_write: bool,
-        z80_bank: u16,
-        sram_ctrl: u8,
+        latches: MdLatches,
     ) -> Option<(CdlSpace, usize)> {
         let addr = addr & 0xffff;
         match addr {
@@ -148,10 +140,10 @@ impl CartMap {
                 (!is_write).then_some((CdlSpace::SoundRam, (addr & 0x1fff) as usize))
             }
             0x8000..=0xffff => {
-                let external = (u32::from(z80_bank) << 15) | (addr & 0x7fff);
+                let external = (u32::from(latches.z80_bank) << 15) | (addr & 0x7fff);
                 match external {
                     0xa0_0000..=0xa0_ffff | 0xe0_0000..=0xff_ffff => None,
-                    _ => self.resolve_main_bus(external, is_write, sram_ctrl),
+                    _ => self.resolve_main_bus(external, is_write, latches),
                 }
             }
             _ => None,
@@ -232,8 +224,7 @@ pub(super) struct Pass {
     ops: Vec<StagedOp>,
     active_m68k: Option<M68kActive>,
     active_z80: Option<Z80Active>,
-    z80_bank: u16,
-    sram_ctrl: u8,
+    latches: MdLatches,
 }
 
 impl Pass {
@@ -247,10 +238,8 @@ impl Pass {
 
     fn resolve(&self, master: u8, addr: u32, is_write: bool) -> Option<(CdlSpace, usize)> {
         match master {
-            0 => self.cart.resolve_main_bus(addr, is_write, self.sram_ctrl),
-            1 => self
-                .cart
-                .resolve_z80(addr, is_write, self.z80_bank, self.sram_ctrl),
+            0 => self.cart.resolve_main_bus(addr, is_write, self.latches),
+            1 => self.cart.resolve_z80(addr, is_write, self.latches),
             _ => None,
         }
     }
@@ -420,32 +409,15 @@ impl Pass {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn record_bus_after(
         &mut self,
         master: u8,
         addr: u32,
         size_bytes: u8,
-        data: u32,
         status: CycleStatus,
         kind: CycleKind,
         at: u64,
     ) {
-        // Track bank/SRAM control writes even when the writing CPU is filtered out,
-        // so the other CPU's banked/cartridge lookups stay accurate. Only memory
-        // writes update the bus/SRAM control latches (Z80 OUT into $6000..=$60FF
-        // routes to SoundFloat, and $A130F3..=$A130FF are SSF bank registers).
-        let is_mem_write = matches!(kind, CycleKind::Write | CycleKind::RmwWrite);
-        if master == 1 && (0x6000..=0x60ff).contains(&(addr & 0xffff)) && is_mem_write {
-            self.z80_bank = (self.z80_bank >> 1) | (u16::from((data & 1) as u8) << 8);
-        } else if master == 0
-            && (0xa1_30f0..=0xa1_30f1).contains(&(addr & 0x00ff_ffff))
-            && is_mem_write
-            && (size_bytes != 1 || (addr & 1) != 0)
-        {
-            self.sram_ctrl = (data & 0xff) as u8;
-        }
-
         // Suppress the CycleKind::Read probe emitted for Z80 operand/indexed fetches,
         // which were already classified as OPERAND via md_bytes in the same cycle.
         if master == 1
@@ -510,8 +482,6 @@ pub(super) struct CdlLog {
     ram_code_writes: u64,
     in_flight_m68k: Option<M68kActive>,
     in_flight_z80: Option<Z80Active>,
-    z80_bank: u16,
-    sram_ctrl: u8,
     scratch: Vec<StagedOp>,
 }
 
@@ -529,8 +499,6 @@ impl CdlLog {
             ram_code_writes: 0,
             in_flight_m68k: None,
             in_flight_z80: None,
-            z80_bank: 0,
-            sram_ctrl: 0,
             scratch: Vec::new(),
         }
     }
@@ -566,8 +534,6 @@ impl CdlLog {
     pub(super) fn discontinuity(&mut self, new_epoch: u64) {
         self.clear(new_epoch);
         self.in_flight_z80 = None;
-        self.z80_bank = 0;
-        self.sram_ctrl = 0;
     }
 
     pub(super) fn read(
@@ -605,7 +571,8 @@ impl CdlLog {
         }
     }
 
-    pub(super) fn begin(&mut self) -> Pass {
+    // No persistent latch shadow can outlive a load, rewind, reset or clear.
+    pub(super) fn begin(&mut self, latches: MdLatches) -> Pass {
         let mut ops = core::mem::take(&mut self.scratch);
         ops.clear();
         Pass {
@@ -614,8 +581,7 @@ impl CdlLog {
             ops,
             active_m68k: self.in_flight_m68k,
             active_z80: self.in_flight_z80,
-            z80_bank: self.z80_bank,
-            sram_ctrl: self.sram_ctrl,
+            latches,
         }
     }
 
@@ -654,8 +620,6 @@ impl CdlLog {
         }
         self.in_flight_m68k = pass.active_m68k;
         self.in_flight_z80 = pass.active_z80;
-        self.z80_bank = pass.z80_bank;
-        self.sram_ctrl = pass.sram_ctrl;
         self.restore_scratch(pass.ops);
     }
 
@@ -854,8 +818,7 @@ pub(super) struct CdlMark<M> {
     ops_len: usize,
     active_m68k: Option<M68kActive>,
     active_z80: Option<Z80Active>,
-    z80_bank: u16,
-    sram_ctrl: u8,
+    latches: MdLatches,
 }
 
 pub(super) struct CdlObserver<'a, O> {
@@ -882,8 +845,7 @@ impl<O: Rewind> Rewind for CdlObserver<'_, O> {
             ops_len: pass.ops.len(),
             active_m68k: pass.active_m68k,
             active_z80: pass.active_z80,
-            z80_bank: pass.z80_bank,
-            sram_ctrl: pass.sram_ctrl,
+            latches: pass.latches,
         }
     }
 
@@ -893,8 +855,7 @@ impl<O: Rewind> Rewind for CdlObserver<'_, O> {
         pass.ops.truncate(mark.ops_len);
         pass.active_m68k = mark.active_m68k;
         pass.active_z80 = mark.active_z80;
-        pass.z80_bank = mark.z80_bank;
-        pass.sram_ctrl = mark.sram_ctrl;
+        pass.latches = mark.latches;
     }
 }
 
@@ -926,6 +887,11 @@ impl<O: Observer> Observer for CdlObserver<'_, O> {
     }
     fn md_bus_irq(&self, event: top_core::BusIrqEvent) {
         self.base.md_bus_irq(event);
+    }
+    const MD_LATCHES: bool = true;
+    fn md_latches(&mut self, latches: MdLatches) {
+        self.pass.get_mut().latches = latches;
+        self.base.md_latches(latches);
     }
     const MD_RAM_WRITES: bool = true;
     const STACK_BOUNDARIES: bool = O::STACK_BOUNDARIES;
@@ -975,7 +941,7 @@ impl<O: Observer> Observer for CdlObserver<'_, O> {
         if master == 1
             && let Some(bank) = start.bank
         {
-            self.pass.borrow_mut().z80_bank = bank;
+            self.pass.borrow_mut().latches.z80_bank = bank;
         }
         self.base.md_instruction(master, start);
     }
@@ -1015,24 +981,22 @@ impl<O: Observer> Observer for CdlObserver<'_, O> {
                 master,
                 addr,
                 size,
-                data,
                 kind,
                 at,
                 ..
             } => {
-                pass.record_bus_after(master, addr, size as u8, data, CycleStatus::Ok, kind, at);
+                pass.record_bus_after(master, addr, size as u8, CycleStatus::Ok, kind, at);
             }
             ProbeEvent::AfterWithStatus {
                 master,
                 addr,
                 size,
-                data,
                 status,
                 kind,
                 at,
                 ..
             } => {
-                pass.record_bus_after(master, addr, size as u8, data, status, kind, at);
+                pass.record_bus_after(master, addr, size as u8, status, kind, at);
             }
             _ => {}
         }
@@ -1117,60 +1081,104 @@ mod tests {
             ram_code_writes: 0,
             in_flight_m68k: None,
             in_flight_z80: None,
-            z80_bank: 0,
-            sram_ctrl: 0,
             scratch: Vec::new(),
         }
     }
 
     #[test]
-    fn mem_write_latches_ignore_io_write_and_ssf_bank_ports() {
+    fn only_mapped_effects_change_latches_even_with_a_cpu_filter() {
         let mut log = test_log(test_cart(None, 0));
-        let mut pass = log.begin();
-        pass.record_bus_after(1, 0x6000, 1, 1, CycleStatus::Ok, CycleKind::IoWrite, 1);
-        assert_eq!(pass.z80_bank, 0);
-        pass.record_bus_after(1, 0x6000, 1, 1, CycleStatus::Ok, CycleKind::Write, 2);
-        assert_eq!(pass.z80_bank, 0x100);
+        log.config.cpus = TraceCpuMask::M68K;
+        let initial = MdLatches {
+            z80_bank: 0x135,
+            internal_boot: true,
+            ..MdLatches::default()
+        };
+        let mut pass = log.begin(initial);
+        for (master, addr, status, kind) in [
+            (1, 0x6000, CycleStatus::Ok, CycleKind::IoWrite),
+            (1, 0x6000, CycleStatus::BusError, CycleKind::Write),
+            (0, 0xa1_30f1, CycleStatus::OpenBus, CycleKind::Write),
+            (0, 0xa1_30f0, CycleStatus::Ok, CycleKind::Write),
+            (0, 0xa1_30f3, CycleStatus::Ok, CycleKind::Write),
+            (0, 0xa1_4100, CycleStatus::Ok, CycleKind::Write),
+        ] {
+            pass.record_bus_after(master, addr, 1, status, kind, 1);
+            assert_eq!(pass.latches, initial);
+        }
+        let mut base = top_core::Silent;
+        let mut observer = CdlObserver::new(&mut base, &mut pass);
+        let mark = observer.mark();
+        observer.md_instruction(
+            1,
+            InstructionStart {
+                bank: Some(0x41),
+                pc: 0x8000,
+                at: Time::md(2),
+            },
+        );
+        assert_eq!(observer.pass.borrow().latches.z80_bank, 0x41);
+        let mapped = MdLatches {
+            z80_bank: 0x120,
+            sram_enabled: true,
+            ..MdLatches::default()
+        };
+        observer.md_latches(mapped);
+        assert_eq!(observer.pass.borrow().latches, mapped);
+        observer.rewind(&mark);
+        assert_eq!(pass.latches, initial);
+    }
 
-        pass.record_bus_after(0, 0xa1_30f1, 1, 1, CycleStatus::Ok, CycleKind::Write, 3);
-        assert_eq!(pass.sram_ctrl, 1);
-        pass.record_bus_after(0, 0xa1_30f3, 1, 2, CycleStatus::Ok, CycleKind::Write, 4);
-        assert_eq!(pass.sram_ctrl, 1);
+    #[test]
+    fn boot_select_hides_all_main_and_banked_aliases_until_handoff() {
+        let mut log = test_log(test_cart(None, 0));
+        let mut pass = log.begin(MdLatches {
+            internal_boot: true,
+            ..MdLatches::default()
+        });
+        for address in [0, 0x800, 0x20_0123, 0x3f_ffff, 0xff3f_ffff] {
+            pass.latches.z80_bank = u16::try_from((address & 0x3f_ffff) >> 15).unwrap();
+            let banked = 0x8000 | (address & 0x7fff);
+            for (master, pc) in [(0, address), (1, banked)] {
+                pass.record_insn(master, pc, 1);
+                pass.record_bytes(master, pc, if master == 0 { &[0x4e, 0x71] } else { &[0] });
+                pass.end_insn(master);
+                pass.record_bus_after(master, pc, 1, CycleStatus::Ok, CycleKind::Read, 2);
+            }
+        }
+        assert!(pass.ops.is_empty());
+        pass.latches.internal_boot = false;
+        pass.record_insn(0, 0x100, 3);
+        pass.record_bytes(0, 0x100, &[0x4e, 0x71]);
         log.retain(pass);
-
-        log.clear(1);
-        assert_eq!(log.z80_bank, 0x100);
-        assert_eq!(log.sram_ctrl, 1);
-
-        log.discontinuity(2);
-        assert_eq!(log.z80_bank, 0);
-        assert_eq!(log.sram_ctrl, 0);
+        assert_eq!(log.rom[0x100], CdlFlags::CODE | CdlFlags::M68K);
+        assert_eq!(log.rom[0x101], CdlFlags::OPERAND | CdlFlags::M68K);
     }
 
     #[test]
     fn mid_instruction_z80_clear_and_enable_suppress_operand_data_read() {
         let mut log = test_log(test_cart(None, 0));
-        let mut pass1 = log.begin();
+        let mut pass1 = log.begin(MdLatches::default());
         pass1.record_insn(1, 0x0003, 10);
         pass1.record_bytes(1, 0x0003, &[0x3a]);
-        pass1.record_bus_after(1, 0x0003, 1, 0x3a, CycleStatus::Ok, CycleKind::Fetch, 11);
+        pass1.record_bus_after(1, 0x0003, 1, CycleStatus::Ok, CycleKind::Fetch, 11);
         log.retain(pass1);
         assert!(log.in_flight_z80.is_some());
 
         log.clear(1);
         assert!(log.in_flight_z80.is_some_and(|a| !a.emit));
 
-        let mut pass2 = log.begin();
+        let mut pass2 = log.begin(MdLatches::default());
         pass2.record_bytes(1, 0x0004, &[0x00]);
-        pass2.record_bus_after(1, 0x0004, 1, 0x00, CycleStatus::Ok, CycleKind::Read, 20);
+        pass2.record_bus_after(1, 0x0004, 1, CycleStatus::Ok, CycleKind::Read, 20);
         log.retain(pass2);
         assert_eq!(log.sound_ram[0x0004], CdlFlags::NONE);
 
         // Newly enabled CDL mid-instruction also suppresses the operand read probe.
         let mut fresh = test_log(test_cart(None, 0));
-        let mut pass3 = fresh.begin();
+        let mut pass3 = fresh.begin(MdLatches::default());
         pass3.record_bytes(1, 0x0004, &[0x00]);
-        pass3.record_bus_after(1, 0x0004, 1, 0x00, CycleStatus::Ok, CycleKind::Read, 21);
+        pass3.record_bus_after(1, 0x0004, 1, CycleStatus::Ok, CycleKind::Read, 21);
         fresh.retain(pass3);
         assert_eq!(fresh.sound_ram[0x0004], CdlFlags::NONE);
     }
@@ -1183,11 +1191,16 @@ mod tests {
             start: 0x20_0000,
             end: 0x2f_ffff,
             bytes: 0x8_0000,
-            gate: SaveGate::Always,
+            gate: top_core::cartridge::SaveGate::Always,
             retained: true,
             other_lane_rom: true,
         };
         let cart = test_cart(Some(save), 0x100);
+        let latches = MdLatches {
+            sram_enabled: true,
+            sram_writable: true,
+            ..MdLatches::default()
+        };
         assert!(matches!(
             sram_index(save, 0x20_0001, 0x100),
             SramLookup::Miss
@@ -1197,10 +1210,10 @@ mod tests {
             SramLookup::Capped
         ));
         assert_eq!(
-            cart.resolve_main_bus(0x20_0001, false, 0),
+            cart.resolve_main_bus(0x20_0001, false, latches),
             Some((CdlSpace::Rom, 0x0001))
         );
-        assert_eq!(cart.resolve_main_bus(0x20_1000, false, 0), None);
+        assert_eq!(cart.resolve_main_bus(0x20_1000, false, latches), None);
     }
 
     #[test]
