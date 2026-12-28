@@ -219,7 +219,7 @@ impl<'a> EdgeRecorder<'a> {
         }
         let since = *self.sources[index].since.get_or_insert(event.key);
         let next = if matches!(producers[index].kind, ProducerKind::Cpu { .. }) {
-            self.transition(event, phase, since, clock)
+            self.transition(event, &phase, since, clock)
         } else {
             None
         };
@@ -238,15 +238,15 @@ impl<'a> EdgeRecorder<'a> {
     fn transition(
         &mut self,
         event: FlowEvent,
-        phase: Phase,
+        phase: &Phase,
         since: EvidenceKey,
         clock: &impl Timebase,
     ) -> Option<Phase> {
         let key = event.key;
         let valid = |pc| self.qualified(key.producer, pc);
-        match (event.flow, phase) {
-            (Flow::Execute(pc), prior) if valid(pc) => {
-                self.complete(prior, pc, key.at);
+        match (event.flow, *phase) {
+            (Flow::Execute(pc), _) if valid(pc) => {
+                self.complete(phase, pc, key.at);
                 Some(Phase::Running { origin: pc })
             }
             (Flow::Interrupt(origin), _) if valid(origin) => Some(Phase::Handler {
@@ -312,8 +312,8 @@ impl<'a> EdgeRecorder<'a> {
         }
     }
 
-    fn complete(&mut self, phase: Phase, destination: QualifiedLocation, at: Time) {
-        let (origin, kind, read, delay_slot) = match phase {
+    fn complete(&mut self, phase: &Phase, destination: QualifiedLocation, at: Time) {
+        let (origin, kind, read, delay_slot) = match *phase {
             Phase::Retired {
                 origin,
                 transfer,
