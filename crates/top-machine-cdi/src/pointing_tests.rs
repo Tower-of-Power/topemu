@@ -230,8 +230,9 @@ fn board_reset_and_reidentify_restart_rts_handshake() {
     let mut board = settled(HZ50);
     board.connect_pointer_class(PointerPort::One, Some(DeviceClass::Maneuvering));
     board.set_maneuvering(PointerPort::One, 12, 0, [true, false]);
-    // Run to a line boundary mid-packet (byte 0 sent, bytes 1..2 still pending).
-    let reset_at = (3 * POLL_PERIOD).next_multiple_of(LINE);
+    // Run just past a line boundary mid-packet (byte 0 sent, bytes 1..2 still pending)
+    // so `at.video` advances to the line edge before `board.reset` switches back to 28 MHz.
+    let reset_at = (3 * POLL_PERIOD).next_multiple_of(LINE) + 1;
     script(&mut board, LINE, reset_at, &[], &mut Seen::default());
     assert!(board.pointer(PointerPort::One).link.rts());
     assert!(board.pointer(PointerPort::One).link.cts());
