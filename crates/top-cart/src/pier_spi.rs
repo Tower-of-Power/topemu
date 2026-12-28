@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The P6 single-source Pier Solar compatibility device.
-//! Pier Solar SPI/register behaviour is specified in the `crate::mapper` module header (§Pier Solar).
-//! Pier Solar SPI/register behaviour is specified in the `crate::mapper` module header (§Pier Solar).
-//! Pier Solar SPI/register behaviour is specified in the `crate::mapper` module header (§Pier Solar).
+//! Pier Solar SPI EEPROM. See `crate::mapper` §6 for the pins, commands
+//! and single-source timing model. The cartridge persists the full 64 KiB
+//! array separately from this protocol state. U-0168 tracks the conflicting
+//! identification of the physical part as a 4 KiB M95320.
 
 use top_state::{MemBlock, pod_enum, pod_struct};
 
