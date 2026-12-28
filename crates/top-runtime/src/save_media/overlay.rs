@@ -21,7 +21,8 @@ const EXTRA: usize = 2 + 8 + 32;
 impl Overlay {
     fn new(slug: &str, base: &MediumId) -> Self {
         let mut header = b"TOPW\0\x01".to_vec();
-        for name in [slug, base.role.as_str()] {
+        // The header follows the same medium across slots as its file name.
+        for name in [slug, crate::save_names::kind(&base.role)] {
             header.extend_from_slice(&(name.len() as u64).to_be_bytes());
             header.extend_from_slice(name.as_bytes());
         }
@@ -157,6 +158,7 @@ impl SaveStore {
             if let Some(image) = overlay.decode(&bytes) {
                 found.memory = Some(image);
             } else if self.leave_unfit {
+                found.clock = None;
                 found.detached = Some(DetachReason::Unfit);
             } else {
                 let error = io::Error::new(io::ErrorKind::InvalidData, "Invalid save overlay");
