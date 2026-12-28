@@ -24,6 +24,7 @@ mod io_tools;
 mod lspc;
 mod mame;
 mod native;
+mod ngcd;
 mod protocol;
 mod regions;
 mod run;

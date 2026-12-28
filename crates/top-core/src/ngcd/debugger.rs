@@ -33,6 +33,42 @@ fn fault_prefix_outcome<R>(replayed: Result<(Time, RunFault), StateError>) -> Ru
     }
 }
 
+/// Board latches independent of the opt-in bus observer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NgcdController {
+    pub upload_area: u8,
+    pub sprite_bank: u8,
+    pub pcm_bank: u8,
+    /// Bits 0 to 3 request sprite, PCM, Z80 and fix access respectively.
+    pub requests: u8,
+    pub rom_vectors: bool,
+    pub cd_mask: u16,
+    pub irq_status: u8,
+    pub irq_pending: u8,
+    pub decoder: NgcdDecoder,
+    /// The busy latch can remain set on a zero count without a bus hold.
+    pub dma_status: u16,
+    pub release_edge: Option<u64>,
+}
+
+/// Indexed decoder registers and transfer endpoint before any read strobe.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NgcdDecoder {
+    pub ar: u8,
+    pub ifctrl: u8,
+    pub ifstat: u8,
+    pub ctrl0: u8,
+    pub ctrl1: u8,
+    pub head: [u8; 4],
+    pub pt: u16,
+    pub wa: u16,
+    pub dac: u16,
+    pub dbc: u16,
+    pub armed: bool,
+    pub end: bool,
+    pub deci: bool,
+}
+
 /// A Neo Geo CD processor, in the order of its bus masters.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NgcdCpu {
@@ -148,6 +184,10 @@ impl Ngcd {
 }
 
 impl NgcdDebugExt for System<Ngcd> {
+    fn ngcd_debug_controller(&self) -> NgcdController {
+        self.machine().controls.debug_controller()
+    }
+
     fn ngcd_debug_epoch(&self) -> u64 {
         self.debug_epoch()
     }

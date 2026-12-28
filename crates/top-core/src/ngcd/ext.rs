@@ -259,6 +259,10 @@ pub trait NgcdStateExt: Sized {
 /// Debugger access to a Neo Geo CD console: read views, admitted edits and
 /// stoppable runs.
 pub trait NgcdDebugExt: Sized {
+    /// Board and decoder latches at this cut, without reading the indexed port.
+    #[must_use]
+    fn ngcd_debug_controller(&self) -> super::NgcdController;
+
     /// The debugger epoch. An edit that changes the machine advances it, which
     /// invalidates retained receipts and the history of the stop.
     #[must_use]

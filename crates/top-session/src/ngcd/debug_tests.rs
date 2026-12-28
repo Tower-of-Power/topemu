@@ -79,6 +79,38 @@ fn session() -> NgcdSession {
     session
 }
 
+#[test]
+fn ngcd_state_obeys_admission_and_only_reports_applied_tray_changes() {
+    use top_host_api::{NgcdDriveState, NgcdProbeExt};
+
+    let mut session = session();
+    let cut = session.cut();
+    session.submit_input(cut, Input::TrayOpen(true)).unwrap();
+    let before = save(&mut session, StateContext::SameBinary);
+    let probe = session.probe().unwrap();
+    let initial = probe.ngcd_ext().unwrap().ngcd_state().unwrap();
+    assert_eq!(initial.drive.state, NgcdDriveState::NoDisc);
+    assert_eq!(initial.cut, cut);
+    assert_eq!(probe.ngcd_ext_mut().unwrap().ngcd_state(), Ok(initial));
+    assert_eq!(probe.neo_bus_tracking(), Some(false));
+    assert_eq!(save(&mut session, StateContext::SameBinary), before);
+    assert_eq!(session.cut(), cut);
+
+    assert_eq!(
+        debug_field(&mut session, &mut Audio::default()),
+        RunOutcome::FrameDone
+    );
+    assert_eq!(
+        session.ngcd_state().unwrap().drive.state,
+        NgcdDriveState::TrayOpen
+    );
+    session.integrity_claim = Some(IntegrityClaim::Verify);
+    assert!(session.probe().is_none());
+    assert!(session.ngcd_ext().is_none());
+    assert!(session.ngcd_ext_mut().is_none());
+    assert_eq!(session.ngcd_state(), Err(DebugError::Refused));
+}
+
 fn access(
     source: SourceId,
     space: AddressSpace,
