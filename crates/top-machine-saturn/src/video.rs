@@ -17,9 +17,8 @@
 //!    an interrupted raster or a clock transition off the dot grid makes
 //!    that capture incomplete. None of these changes the machine.
 //!
-//! The line model and its limits are in top-vdp2, quirks 2, 3, 8, 9 and 20–22.
-//! Back screen and border colour selection await the back screen table.
-//! The existing mixer takes black behind the layers. An exclusive monitor
+//! The line model and its limits are in top-vdp2, quirks 2, 3, 8, 9 and 20–25.
+//! Borders still use black. An exclusive monitor
 //! mode, unsupported rotation or colour calculation has no digest.
 
 use alloc::vec::Vec;
@@ -338,10 +337,10 @@ impl Capture {
     }
 }
 
-/// False when the requested picture needs more than the front-layer mixer.
+/// False when the requested picture needs more than the two-image mixer.
 fn compose(vdp1: &Vdp1, vdp2: &Vdp2, pixels: &mut [PixelCode]) -> bool {
     let registers = &vdp2.state().registers;
-    if registers.colour_calculation_enabled() || !registers.rotation_supported() {
+    if !registers.colour_supported() || !registers.rotation_supported() {
         return false;
     }
     let bytes = match FrameShape::from_tvmr(vdp1.state().tvmr) {
@@ -357,7 +356,7 @@ fn compose(vdp1: &Vdp1, vdp2: &Vdp2, pixels: &mut [PixelCode]) -> bool {
         *word = u16::from_be_bytes([pair[0], pair[1]]);
     }
     let mut colours = [Colour::default(); LINE_WIDTH];
-    vdp2.draw_line(&sprites, bytes, Colour::default(), &mut colours);
+    vdp2.draw_line(&sprites, bytes, vdp2.back_colour(), &mut colours);
     for (pixel, colour) in pixels.iter_mut().zip(colours) {
         *pixel = PixelCode::rgb888(SOURCE, Some([colour.red, colour.green, colour.blue]));
     }

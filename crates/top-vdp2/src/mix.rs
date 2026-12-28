@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Which layer shows at each dot. The rules and their sources are in the
-//! crate header, quirks 18 to 22. Colour calculation, shadow and the back
-//! screen table are later tickets of the plan.
+//! crate header, quirks 18 to 25. Shadow and extended calculation remain open.
 
 use super::{Colour, Layer, PlaneDot, Registers, SpriteDot, SpriteKind, Vdp2, reg};
 
@@ -76,10 +75,151 @@ impl Registers {
     }
 }
 
+/// A candidate for the two visible images. The screen number is the bit
+/// index in CLOFEN, including 5 for BACK and 6 for sprites.
+#[derive(Clone, Copy)]
+struct Image {
+    priority: u8,
+    screen: u8,
+    colour: Colour,
+    ratio: u8,
+    calculate: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Pair {
+    top: Image,
+    second: Image,
+}
+
+impl Pair {
+    /// Insert front to back in tie order. Zero never displaces BACK.
+    fn insert(&mut self, image: Image) {
+        if image.priority > self.top.priority {
+            self.second = self.top;
+            self.top = image;
+        } else if image.priority > self.second.priority {
+            self.second = image;
+        }
+    }
+
+    fn result(self, registers: &Registers) -> Colour {
+        let control = registers.get(reg::CCCTL);
+        let ratio = u16::from(if control & 0x200 == 0 {
+            self.top.ratio
+        } else {
+            self.second.ratio
+        });
+        let mask = 1 << self.top.screen;
+        let offset = if registers.get(reg::CLOFSL) & mask == 0 {
+            reg::COAR
+        } else {
+            reg::COBR
+        };
+        let channel = |a: u8, b: u8, component| {
+            let mixed = if !self.top.calculate {
+                a
+            } else if control & 0x100 != 0 {
+                a.saturating_add(b)
+            } else {
+                let sum = u16::from(a) * (31 - ratio) + u16::from(b) * (ratio + 1);
+                (sum >> 5).to_le_bytes()[0]
+            };
+            if registers.get(reg::CLOFEN) & mask == 0 {
+                return mixed;
+            }
+            let raw = registers.get(offset + component);
+            let delta = i16::from_ne_bytes((raw << 7).to_ne_bytes()) >> 7;
+            (i16::from(mixed) + delta).clamp(0, 255).to_le_bytes()[0]
+        };
+        let a = self.top.colour;
+        let b = self.second.colour;
+        Colour {
+            red: channel(a.red, b.red, 0),
+            green: channel(a.green, b.green, 2),
+            blue: channel(a.blue, b.blue, 4),
+            flag: a.flag,
+        }
+    }
+}
+
+impl Registers {
+    /// Ordinary two-image calculation, without line insertion, windows,
+    /// extended calculation, gradation or high-resolution restrictions.
+    #[must_use]
+    pub fn colour_supported(&self) -> bool {
+        if !self.colour_calculation_enabled() {
+            return true;
+        }
+        let control = self.get(reg::CCCTL);
+        let line = self.get(reg::LNCLEN) & 0x3F;
+        let windows = self.get(reg::WCTLD) & 0x2A00;
+        if control & 0x8420 != 0
+            || line != 0
+            || windows != 0
+            || self.high_resolution()
+            || self.exclusive_monitor()
+        {
+            return false;
+        }
+        // Special mode 2 requires a palette colour code (quirk 23).
+        let active = control & self.get(reg::BGON);
+        !(0..=4).any(|plane| {
+            active >> plane & 1 != 0
+                && self.get(reg::SFCCMD) >> (2 * plane) & 3 == 2
+                && self.direct(plane)
+        })
+    }
+
+    fn ratio(&self, base: u32, number: u8) -> u8 {
+        let pair = self.get(base + u32::from(number & 6));
+        (pair >> (8 * (number & 1)) & 31).to_le_bytes()[0]
+    }
+
+    fn scroll_image(&self, plane: u8, dot: PlaneDot) -> Image {
+        let calculate = self.get(reg::CCCTL) >> plane & 1 != 0
+            && match self.get(reg::SFCCMD) >> (2 * plane) & 3 {
+                0 => true,
+                1 => dot.special_colour,
+                2 => {
+                    dot.special_colour && !self.direct(plane) && self.special_code(plane, dot.code)
+                }
+                _ => self.direct(plane) || dot.colour.flag,
+            };
+        Image {
+            priority: self.plane_priority(plane, &dot),
+            screen: plane,
+            colour: dot.colour,
+            ratio: self.ratio(reg::CCRNA, plane),
+            calculate,
+        }
+    }
+
+    fn sprite_image(&self, dot: &SpriteDot) -> Image {
+        let control = self.get(reg::SPCTL);
+        let priority = self.sprite_priority(dot.priority_register);
+        let threshold = (control >> 8 & 7).to_le_bytes()[0];
+        let calculate = self.get(reg::CCCTL) & 0x40 != 0
+            && match control >> 12 & 3 {
+                0 => priority <= threshold,
+                1 => priority == threshold,
+                2 => priority >= threshold,
+                _ => dot.direct || dot.colour.flag,
+            };
+        Image {
+            priority,
+            screen: 6,
+            colour: dot.colour,
+            ratio: self.ratio(reg::CCRSA, dot.ratio_register),
+            calculate,
+        }
+    }
+}
+
 impl Vdp2 {
-    /// Draw the current line without colour calculation: the front layer at
-    /// each dot of the picture, over `back`. `sprites` and `bytes` are as for
-    /// [`Vdp2::draw_sprites`]. Returns the number of dots drawn.
+    /// Resolve priority, two-image colour calculation and colour offset
+    /// over `back`. `sprites` and `bytes` are as for [`Vdp2::draw_sprites`].
+    /// Returns the number of dots drawn.
     pub fn draw_line(
         &self,
         sprites: &[u16],
@@ -89,41 +229,45 @@ impl Vdp2 {
     ) -> usize {
         let registers = &self.state.registers;
         let width = registers.width() as usize;
-        // The priority number and the colour of each plane at each dot.
-        let mut planes = [[(0, Colour::default()); LINE_WIDTH]; 4];
-        let mut dots = [PlaneDot::default(); LINE_WIDTH];
-        for (plane, shown) in (0..).zip(&mut planes) {
-            self.draw_plane(plane, &mut dots[..width]);
-            for (shown, dot) in shown[..width].iter_mut().zip(&dots) {
-                *shown = (registers.plane_priority(plane, dot), dot.colour);
-            }
-        }
-        self.draw_rotation(&mut dots[..width]);
+        let base = Image {
+            priority: 0,
+            screen: 5,
+            colour: back,
+            ratio: registers.ratio(reg::CCRLB, 1),
+            calculate: false,
+        };
+        let mut pairs = [Pair {
+            top: base,
+            second: base,
+        }; LINE_WIDTH];
         let mut sprite_line = [SpriteDot::default(); LINE_WIDTH];
         self.draw_sprites(sprites, bytes, &mut sprite_line[..width]);
-        for (x, colour) in line[..width].iter_mut().enumerate() {
-            let sprite = &sprite_line[x];
-            let priority = if sprite.kind == SpriteKind::Colour {
-                registers.sprite_priority(sprite.priority_register)
+        for (pair, sprite) in pairs.iter_mut().zip(&sprite_line[..width]) {
+            if sprite.kind == SpriteKind::Colour {
+                pair.insert(registers.sprite_image(sprite));
+            }
+        }
+        let mut dots = [PlaneDot::default(); LINE_WIDTH];
+        for plane in [4, 0, 1, 2, 3] {
+            if plane == 4 {
+                if !registers.enabled(Layer::Rbg0) {
+                    continue;
+                }
+                self.draw_rotation(&mut dots[..width]);
             } else {
-                0
-            };
-            *colour = match front(&[
-                (Layer::Sprite, priority),
-                (Layer::Rbg0, registers.plane_priority(4, &dots[x])),
-                (Layer::Nbg0, planes[0][x].0),
-                (Layer::Nbg1, planes[1][x].0),
-                (Layer::Nbg2, planes[2][x].0),
-                (Layer::Nbg3, planes[3][x].0),
-            ]) {
-                Layer::Sprite => sprite.colour,
-                Layer::Nbg0 => planes[0][x].1,
-                Layer::Nbg1 => planes[1][x].1,
-                Layer::Nbg2 => planes[2][x].1,
-                Layer::Nbg3 => planes[3][x].1,
-                Layer::Rbg0 => dots[x].colour,
-                Layer::Rbg1 | Layer::Back => back,
-            };
+                if !registers.plane_displayed(plane) {
+                    continue;
+                }
+                self.draw_plane(plane, &mut dots[..width]);
+            }
+            for (pair, dot) in pairs.iter_mut().zip(&dots[..width]) {
+                if dot.opaque {
+                    pair.insert(registers.scroll_image(plane, *dot));
+                }
+            }
+        }
+        for (colour, pair) in line[..width].iter_mut().zip(&pairs) {
+            *colour = pair.result(registers);
         }
         width
     }

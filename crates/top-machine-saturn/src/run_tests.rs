@@ -1008,6 +1008,8 @@ fn an_epoch_eleven_file_starts_a_pending_query_from_the_saved_host_words() {
     let image = reset_button_rom(false);
     let mut machine = crate::machine_tests::machine(&image);
     machine.blocks_mut(crate::state::power_on);
+    machine.devices.hw.vdp2.write(top_vdp2::reg::BKTAU, 2);
+    machine.devices.hw.vdp2.write(top_vdp2::reg::BKTAL, 0x1234);
     let cd = &mut machine.devices.hw.cd;
     cd.write(cd_reg::HIRQ, 0);
     cd.write(cd_reg::CR1, 0x0100);
@@ -1027,6 +1029,14 @@ fn an_epoch_eleven_file_starts_a_pending_query_from_the_saved_host_words() {
         file::encode(old.state(), &prior, &mut bytes, &mut scratch).unwrap()
     });
     bytes.truncate(len);
+    remove_last_field(
+        &mut bytes,
+        b"SAV2\x05\0\0\0\x01",
+        3,
+        0xebf2_8ceb_442a_84ea,
+        &[0, 15, 3],
+        7 + u32::FILE_LEN,
+    );
     remove_last_field(
         &mut bytes,
         b"SAV2\x05\0\0\0\x01",
@@ -1064,6 +1074,7 @@ fn an_epoch_eleven_file_starts_a_pending_query_from_the_saved_host_words() {
         .saturn_load_file(&bytes, &mut scratch, &mut Directory::new(count))
         .unwrap();
     assert_eq!(report.compatibility, Compatibility::Migrated);
+    assert_eq!(fresh.machine().vdp2().state().back_word, 0x2_1234);
     assert_eq!(fresh.machine().vdp2().state().rotation_origin, [[0; 2]; 2]);
     assert_eq!(fresh.machine().cd().next_event(), 84);
     after_samples(&mut fresh, 1);
