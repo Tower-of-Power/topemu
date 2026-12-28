@@ -1,6 +1,9 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # Sega Dreamcast: hardware research
 
+See [Play cost per field](performance.md) for the boot and retail replay
+measurements, field hashes and remaining interpreter and renderer costs.
+
 - **Date:** 2026-12-23
 - **Status:** Hardware survey for the [Dreamcast plan](plan.md). R-01 reviewed the provisional tables on 2026-12-26.
 - **Scope:** the Dreamcast console only. The arcade boards built from the same chips (NAOMI, NAOMI 2, Atomiswave and the others) are out of scope by owner decision; the chip crates do not prevent them.

@@ -320,6 +320,24 @@ fn cache_and_tlb_forms_reach_the_bus() {
 }
 
 #[test]
+fn memory_dispatch_matches_the_operand_handler() {
+    for entry in decode::ENTRIES {
+        let mut regs = cpu().regs;
+        regs.r = [DATA; 16];
+        regs.gbr = DATA;
+        let handled = top_sh7750::mem::execute_memory(
+            &mut regs,
+            &mut Ram::new(&[]),
+            entry.op,
+            entry.pattern,
+            CODE,
+        )
+        .unwrap();
+        assert_eq!(handled, entry.flags & flag::MEMORY != 0, "{:?}", entry.op);
+    }
+}
+
+#[test]
 fn every_defined_word_has_an_implementation() {
     for entry in decode::ENTRIES {
         let (mut cpu, mut ram) = (cpu(), Ram::new(&[entry.pattern]));

@@ -1,0 +1,167 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+# Dreamcast Play cost per field, 2026-12-28 to 2026-12-29
+
+The baseline is `09970023494cbf14bab80be0ca97c5ffa7237a48`. These measurements
+use the shared interpreter in the Dreamcast machine. Play still runs the
+reference schedule. The host clock and sampler live in a headless caller.
+Across the seven windows, the five changes together removed 35.5–47.7%
+of retired instructions. The first match still took 27.9 seconds of CPU
+time per emulated second on this machine.
+
+## Repeating the run
+
+- Use the x86-64 release profile (fat LTO, one codegen unit, Rust 1.98.1).
+  This run used a Ryzen 5 PRO 4650GE under concurrent build load.
+- Power on `Dc` with the North American retail profile, composite cable,
+  generated flash, `CivilTime::new(1_000_000_000)`, zero-filled RAM with
+  seed zero and an idle pad in port 0. No VMU. Boot ROM SHA-1
+  `8951d1bb219ab2ff8583033d2119c899cc81f18c`. For the disc run use CHD
+  SHA-1 `991ba4a4b7eebdca178833e6daf380a23c67e28b`, converted to an
+  uncompressed CHD and opened with `top_disc::open_chd` before timing.
+- For each field, call `run_dc_with_output` with `Play`, serial tile jobs,
+  a reusable recovery slot and a sink collecting all pixel codes and PCM.
+  Use `dc_field_candidate` until `dc_fields_completed` changes. The first
+  completed field is 1. On disc, at completed-field counts 960, 1008, …
+  2208 hold Start for six fields each. At 2256, 2304, … 3360 do the same
+  with A. Otherwise leave the controller idle.
+- Measure only the run calls. Count retired user instructions on the
+  calling thread with `perf_event_open` and sample its instruction pointer
+  with `SIGPROF` from `ITIMER_PROF` at 1 ms. Resolve executable offsets
+  with `nm -SC`.
+  CPU milliseconds use the thread clock. Frequency and sibling load changed
+  between runs, so use instruction counts for comparing builds. Counts
+  include the signal handler and sink. The shared host makes small
+  differences in CPU time inconclusive.
+- Start each later window from a state saved by the baseline immediately
+  before its first field. Compare SHA-256 per field over the concatenated
+  little-endian 32-bit pixel codes and separately over interleaved
+  little-endian stereo i16 samples. Compare the cut increments, pixel
+  lengths and kernel state hashes at window ends as well. This tests
+  continuation from the same cuts. Only the first window starts at power on
+  in every build.
+
+The last two windows follow Arcade selection and the static loading
+picture. The later one has a time display and a second-player prompt.
+“Stage 1” identifies the first match by that sequence. The stage number
+was not independently legible. The timings apply to these particular
+fields, including the opening of the match.
+
+All five changes matched all 330 fields and the seven end states. To
+check a window, concatenate its raw 32-byte field digests in order, then
+take SHA-256 again. The first 16 hexadecimal digits are below.
+
+| Phase | Video | Stereo PCM |
+|---|---|---|
+| Boot | `5193ab9f548cc70a` | `f5bb1bbc134da1dd` |
+| ROM menu | `ae281805c697305d` | `9884ac5d93f3872e` |
+| Disc boot | `89a1590959438908` | `fb076f7e6d9740c9` |
+| Arcade menu | `ec0f13400c6ca2f2` | `d1f586ce77086e5b` |
+| Selection | `cd59a13812e82942` | `4c366cb5c6441182` |
+| After loading | `2bbd61a699992e20` | `af06f459ad3ed82f` |
+| Stage 1 | `aac7b828cf705c3b` | `36e46bdec1ca7841` |
+
+## Retired instructions
+
+Millions per field, mean over the indicated range, cumulative from left to
+right. Each column adds one change to the preceding build. The order here
+is the local measurement order, independent of merge order. No clock,
+state layout or behaviour epoch changed.
+
+| Phase and fields | Baseline | INTC | Replay | Deadline | Map | Dispatch |
+|---|---:|---:|---:|---:|---:|---:|
+| Boot without disc 1–60 | 3873 | 3069 | 2607 | 2489 | 2242 | 2026 |
+| ROM menu 421–450 | 5350 | 4494 | 3930 | 3795 | 3512 | 3203 |
+| Disc boot 241–300 | 4558 | 3754 | 3193 | 3061 | 2777 | 2462 |
+| Arcade menu 1351–1380 | 5208 | 4411 | 3883 | 3752 | 3468 | 3156 |
+| Selection 2251–2280 | 5788 | 4984 | 4458 | 4326 | 4043 | 3733 |
+| After loading 3361–3420 | 5279 | 4457 | 3933 | 3801 | 3519 | 3217 |
+| Stage 1 3601–3660 | 5845 | 5007 | 4483 | 4351 | 4070 | 3771 |
+
+1. INTC (#5020) checks the pins, then visits priority groups by reference only
+   when a module requests service. The old loop copied 352 bytes per poll on
+   x86-64.
+2. Replay (#5022) defers exception entry until it can distinguish a
+   suspension from a fault. It can then undo the clocks, PR and SR/bank
+   selection on suspension without copying the entire CPU in and out.
+3. The processor tests the inclusive event deadline (#5023) before calling
+   `events_to`. Its prologue probed three stack pages even between events.
+4. Address decode (#5024) handles main RAM and boot ROM before folding device
+   images. The normal ROM gate during drive DMA still applies.
+5. The existing instruction flags select memory and branch handlers
+   directly after legality, privilege, FPU and timing checks.
+
+## Baseline samples
+
+Percent of samples by containing symbol, rounded. The SH-4 column counts
+interpreter symbols. `Machine::part` includes inlined chip work, interrupt
+arbitration and scheduling. The loop includes event dispatch and device work
+inlined there. The bus column includes board decode, memory accesses and
+address translation. PVR includes texture work, shown separately in
+parentheses. Audio combines ARM, AICA and resampling symbols. Almost all
+audio samples are in the ARM and sound bus symbols. Inlining puts some
+mixer work in the event loop, so these are lower bounds on device cost.
+GD-ROM symbols were below 0.1% even over fields 961–1020 after dismissing
+the memory-card prompt. Disc import and decompression are outside the measurement.
+
+| Phase | Samples | SH-4 | Part | Loop | Bus | PVR (texture) | Audio | Outside executable |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Boot | 28013 | 24.5 | 20.6 | 13.7 | 13.1 | 0.6 (0.1) | 2.0 | 25.3 |
+| ROM menu | 21170 | 22.9 | 17.3 | 10.7 | 11.2 | 14.8 (2.8) | 1.9 | 21.2 |
+| Disc boot | 25986 | 26.6 | 19.0 | 13.2 | 12.3 | 4.4 (0.2) | 1.8 | 22.5 |
+| Arcade menu | 16125 | 23.1 | 16.9 | 11.6 | 12.7 | 13.1 (5.2) | 2.1 | 20.3 |
+| Selection | 15337 | 21.2 | 15.1 | 11.1 | 10.7 | 21.7 (7.5) | 1.7 | 18.4 |
+| After loading | 29450 | 23.7 | 16.4 | 11.8 | 11.8 | 14.9 (4.6) | 1.8 | 19.6 |
+| Stage 1 | 39727 | 21.9 | 15.8 | 9.9 | 11.4 | 20.4 (5.9) | 1.8 | 18.4 |
+
+The dominant addresses outside the executable land in the libc copy loop.
+That share fell to 0.4% on boot and 1.9% in the ROM menu. On selection the
+final build spent 32.2% in the renderer. Pixel shading took 12.9%, stored
+texel lookup 8.2%, texture decode 2.9% and the tile draw loop 4.6%.
+In the first match, the renderer took 30.5% in total, including 10.7%
+in pixel shading, 7.1% in stored texel lookup, 1.7% in texture decode and
+6.7% in the tile draw loop. SH-4 symbols and `Machine::part` together
+still took 43.5%, plus 12.7% for bus and memory and 8.4% for the run loop.
+ARM and sound bus symbols took 2.6% and other audio symbols took 0.08%.
+
+No sampling evidence here justifies changing the ARM interleave or GD-ROM
+timing. Translation already uses direct addresses for P1/P2 and skips TLB
+lookup with translation off. Operand-cache RAM still needs its own check.
+
+## Code size
+
+The probe's `.text` went from 1,024,606 to 1,025,198 bytes. `Machine::part`
+went from 6,160 to 7,067 bytes. The ordinary replay instance of `Cpu::execute`
+and `execute_memory` together went from 5,229 bytes to 4,874 after inlining.
+The single `Canvas::draw` stayed at 15,642 bytes.
+
+For [ADR-0068 W2](../../adr/0068-rendering-numbers-threads-and-gpu.md), a separate `nm -SC --size-sort`
+of the installed x86-64 desktop binary (ELF build ID
+`b7f7d09af40fbad3fe617141ad55553a7da472b0`) found two Dreamcast `run::execute`
+symbols, 1,255 and 1,391 bytes. Both use `WithWorkers<Play>`, one with the
+stop predicate and one without. There is one 6,423-byte `Machine::part`,
+one 15,642-byte `Canvas::draw` and no third plain-Play execution symbol.
+This checks the shipped copy count independently of the serial probe.
+
+## Remaining cost
+
+These are CPU milliseconds per field, followed by CPU time divided by
+emulated time. A ratio of 1 would mean that the calling thread used one
+second of CPU per second emulated. This excludes presentation and worker
+overhead.
+
+| Phase | Baseline ms | Final ms | Baseline ratio | Final ratio | Fewer instructions |
+|---|---:|---:|---:|---:|---:|
+| Boot | 466.6 | 241.9 | 28.0 | 14.5 | 47.7% |
+| ROM menu | 704.5 | 351.7 | 42.2 | 21.1 | 40.1% |
+| Disc boot | 433.1 | 264.4 | 26.0 | 15.8 | 46.0% |
+| Arcade menu | 536.9 | 292.7 | 32.2 | 17.5 | 39.4% |
+| Selection | 511.1 | 399.7 | 30.6 | 24.0 | 35.5% |
+| After loading | 490.9 | 327.3 | 29.4 | 19.6 | 39.1% |
+| Stage 1 | 661.5 | 464.8 | 39.6 | 27.9 | 35.5% |
+
+The next cross-phase candidate is [Foundation B (G1)](plan.md), starting
+with an explicit stop deadline and lockstep checks against this interpreter.
+A block must respect interrupts, a cut inside an instruction, translation
+changes and writes to code. On the graphics side, measure texture reuse
+within each immutable tile job before adding a cache. The serial figures
+alone cannot predict the benefit of adding workers.
