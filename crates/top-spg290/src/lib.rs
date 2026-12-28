@@ -83,10 +83,16 @@ extern crate alloc;
 
 pub mod audio;
 pub mod cd;
+pub mod state;
 #[cfg(test)]
 mod tests;
 mod timer;
 pub mod video;
+
+pub use state::{
+    CD_DSP_RAM_BYTES, CD_STAGED_BYTES, CdRequestState, PPU_FRAME_BYTES, PPU_RAM_BYTES,
+    PpuRequestState, Snapshot, SpuRequestState,
+};
 
 use audio::{Audio, SPU};
 use cd::{CD, Cd};
@@ -117,10 +123,10 @@ pub struct Edges {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Interrupts {
-    external: u64,
-    group: u32,
-    ranks: [u32; 4],
+pub(crate) struct Interrupts {
+    pub(crate) external: u64,
+    pub(crate) group: u32,
+    pub(crate) ranks: [u32; 4],
 }
 
 impl Interrupts {
@@ -136,13 +142,13 @@ impl Interrupts {
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-struct Pins {
-    tft: [u32; 4],
-    tft_input: u32,
-    csi: u32,
-    pull: u32,
-    input: u32,
-    edges: u32,
+pub(crate) struct Pins {
+    pub(crate) tft: [u32; 4],
+    pub(crate) tft_input: u32,
+    pub(crate) csi: u32,
+    pub(crate) pull: u32,
+    pub(crate) input: u32,
+    pub(crate) edges: u32,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -256,6 +262,19 @@ impl Spg290 {
     #[must_use]
     pub fn memory_enabled(&self) -> bool {
         self.clocks[4] == 7
+    }
+
+    /// Fractional phase accumulator for the 27 MHz reference clock
+    /// (`0..TICKS_PER_SECOND`).
+    #[must_use]
+    pub const fn pclk_phase(&self) -> u64 {
+        self.pclk_phase
+    }
+
+    /// Current mechanical drive status latched by the CD servo bridge.
+    #[must_use]
+    pub const fn cd_drive_status(&self) -> cd::DriveStatus {
+        self.cd.drive_status()
     }
 
     #[must_use]

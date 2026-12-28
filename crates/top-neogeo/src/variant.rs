@@ -79,12 +79,11 @@
 //!    `MV-1ACH` appears only in S-NG-SYS's Generation 3 line (`board.rs:507`)
 //!    and is omitted from `mvs.rs` and `card.rs`. Both stay unavailable under
 //!    `U-2440` \[1]\[2]\[3].
-//! 4. **MV-6F chipset and LED display note.** `board.rs:506` lists `MV-1F`,
-//!    `MV-1FZ`, `MV-2F` and `MV-4F` under Generation 2, while `card.rs:18` and
-//!    `slots.rs:17` include `MV-6F` as a Generation 2 sibling; `slots.rs:22-25`
-//!    names `MV-6` rather than `MV-6F` for LED displays (`U-2440`). `MV-6F`
-//!    became available with I-NG-SLOTS1 (#927), remaining unqualified pending
-//!    hardware/oracle confirmation \[1]\[3]\[4].
+//! 4. **MV-6F chipset and LED displays.** The generation table omits `MV-6F`.
+//!    The card and slot references name the board but leave its chipset and
+//!    LED wiring open (U-2440) \[1]\[3]\[4]. The Generation 2 model has been
+//!    available since I-NG-SLOTS1 (#927). Its empty-slot crosshatch passes
+//!    BOOT1 (single-source, \[7]). This leaves the hardware question open.
 //! 5. **Multi-slot boards.** `MV-2B`, `MV-2F`, `MV-4`, `MV-4F`, `MV-6` and
 //!    `MV-6F` encode their qualified `Fit`, card slot, LED/marquee flags and
 //!    sense bits here, enabled by I-NG-SLOTS1 (#927) \[4].
@@ -128,6 +127,7 @@
 //!    (serializer placement, LSPC-A0 contract, PAL strap and timing).
 //! 6. S-NG-AV OPNB, `crates/top-opnb/src/lib.rs` §8.6
 //!    (stereo vs mono presentation profiles, unit-weight digital sum).
+//! 7. BOOT1, `docs/process/neogeo-boot-matrix.tsv`, row `mvs:mv-6f`.
 
 use crate::{mvs::Fit, profile::Board};
 use core::fmt;

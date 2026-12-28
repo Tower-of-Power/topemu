@@ -43,8 +43,8 @@ cartridge LSPC lookup table, matching Neo Geo CD.
 
 | Role | Reference name | SHA-1 | Stored bytes | Rows |
 |---|---|---|---:|---|
-| SM1 | `sm1.sm1` | `42f9d7ddd6c0931fd64226a60dc73602b2819dcf` | 131072 | `MVS | MVS_GAME` |
-| SFIX | `sfix.sfix` | `fd4a618cdcdbf849374f0a50dd8efe9dbab706c3` | 131072 | `MVS | MVS_GAME` |
+| SM1 | `sm1.sm1` | `42f9d7ddd6c0931fd64226a60dc73602b2819dcf` | 131072 | `MVS`, `MVS_GAME` |
+| SFIX | `sfix.sfix` | `fd4a618cdcdbf849374f0a50dd8efe9dbab706c3` | 131072 | `MVS`, `MVS_GAME` |
 | L0 | `000-lo.lo` | `5992277debadeb64d1c1c64b0a92d9293eaf7e4a` | 131072 | `ALL_ROWS` |
 
 ## Firmware row status table
@@ -134,7 +134,7 @@ The timer-stop window and sync phases still need hardware confirmation (U-2469).
 | `mv-6` | MV-6 | mvs | NTSC | 6 | LSPC-A0+PRO-B0+PRO-C0 | Header | unspecified | MVS edge | empty-slot qualified (I-NG-SLOTS1 #927) | `sp-e.sp1` |
 | `mv-6f` | MV-6F | mvs | NTSC | 6 | LSPC2-A2+NEO-B1 | Header | stereo | MVS edge | empty-slot qualified (I-NG-SLOTS1 #927; U-2440) | `sp1-u3.bin` |
 
-## How to run (cleanup pass)
+## How to run BOOT1
 
 ### Synthetic checks (no private media)
 
@@ -171,9 +171,15 @@ TOP_NEOGEO_CART=/path/to/unprotected_cart.zip \
 After inspecting the output, record verified `qualified` / `unqualified`
 statuses and SHA-256 / `xxh64` digests in both
 [`neogeo-boot-matrix.tsv`](neogeo-boot-matrix.tsv) and the table above.
-Re-run without `--print` to check against pinned values.
+Without `--print`, the runner compares qualified rows against the first nine
+TSV columns, including the variant, cartridge identity and field count. Only
+the diagnostic text may change. The corpus integration test uses the same
+comparison. Use `--print` for fresh measurements, including available
+unqualified rows. Each gate then gets the full 3,600-field timeout even
+when the previous run finished sooner.
+Both modes skip unavailable variants and unadopted firmware.
 
-## Open calibration notes for the cleanup pass
+## BOOT1 calibration
 
 - Empty AES (`aes-empty`) calibrated against MAME 0.289: stock AES
   (`neo-epo.bin` / `neo-po.bin` / `neodebug.rom`) displays solid blue
@@ -196,15 +202,17 @@ Re-run without `--print` to check against pinned values.
   UniBIOS 2.0 MVS; `PC=0xc1c516` on 2.0, `PC=0xc1c4d4` on 1.3, `PC=0xc1c1d0` on
   1.2/1.2o, `PC=0xc1c23a` on 1.1, `PC=0xc1c974` on 1.0 MVS, and
   `PC=0xc055ea..0xc056fa` on AES in our harness).
-- `service_menu_inputs` in `crates/top-content/src/neogeo/qualify.rs` uses a
-  deterministic placeholder button sequence (Start / A / Down / A / Right / B).
-  Verify exact field timing against the real MVS BIOS menu screens and adjust
-  if a row boots past the menu or requires a different button sequence to flip
-  a setting byte.
+- `service_menu_inputs` in `crates/top-content/src/neogeo/qualify.rs` sends
+  Start / A / Down / A / Right / B. All 30 qualified service-menu rows
+  record a backup change and a successful reboot check. For example, on
+  stock `sp-s2.sp1` the base MVS row retained 36 of 39 changed bytes.
+  The check requires at least one changed byte and at least half the changes
+  to survive a reboot. It does not identify which setting changed.
 - `detect_crosshatch` thresholds (8–32 H lines, 10–40 V lines, >= 50% dark,
   75% line coverage, brightness >= 20/31) are derived from the 320x224 grid
-  geometry. Check the reported `h=`, `v=`, `dark=%` diagnostics on real MVS
-  BIOS output during the cleanup pass.
+  geometry. The base MVS row for `sp-s2.sp1` records 28 horizontal and 40
+  vertical lines with 76% dark background for the final frame of a 16-field
+  streak. See the [BOOT1 matrix](neogeo-boot-matrix.tsv) for each BIOS.
 - MV-1B SM1 absence and the upper quarters of the 512 KiB MV-1C BIOS dumps
   remain tracked under U-2410.
 
@@ -285,7 +293,11 @@ pinned, and `evidence_sha256` records the canonical evidence digest.
 - **JSON export:** `top-run --neogeo-qualify --qual-rows --format json`
   (via `top_content::neogeo::qualify::qual_rows_to_json`).
 
-### How to run (cleanup pass)
+### How to run
+
+The CLI and the corpus test look for the set ZIP and its optional split
+parent, then a standalone `.neo`, then a merged parent ZIP. For a merged
+archive they select the requested clone by its catalogue name.
 
 ```sh
 # 1. Synthetic tests (no private media)

@@ -674,6 +674,139 @@ fn session_gate_refuses_probes_mutation_cheats_debug_dips_and_sound_commands() {
 }
 
 #[test]
+fn cartridge_stores_refuse_edits_and_freezes_without_changing_the_cut() {
+    use top_core::neogeo::{CartRamProfile, ProtectionKind};
+
+    let mut cart = synthetic_cartridge();
+    cart.cart_ram = CartRamProfile::Ram8K;
+    cart.protection = ProtectionKind::Pvc;
+    let mut session =
+        NeoGeoSession::boot(Board::Mvs, synthetic_firmware_exec(Board::Mvs), Some(cart)).unwrap();
+    let cut = session.cut();
+    let hash = session.state_hash().unwrap();
+    let epoch = session.system.neogeo_debug_epoch();
+    let probe = session.probe().unwrap();
+    assert_eq!(probe.editable_spaces(), [AddressSpace(2), AddressSpace(3)]);
+    for id in 13..=18 {
+        let space = AddressSpace(id);
+        let len = probe.memory_len(space).unwrap();
+        assert!(len > 0);
+        let mut byte = [0];
+        probe.peek(space, 0, &mut byte).unwrap();
+        assert_eq!(
+            probe.edit_memory(space, 0, &[!byte[0]]),
+            Err(DebugError::Refused)
+        );
+        assert_eq!(
+            probe.write_bytes(space, 0, &[!byte[0]], cut),
+            Err(DebugError::Refused)
+        );
+        assert_eq!(probe.add_freeze(space, 0, 1), Err(DebugError::Unsupported));
+        probe.peek(space, len - 1, &mut byte).unwrap();
+        assert_eq!(
+            probe.peek(space, len, &mut byte),
+            Err(DebugError::Unavailable)
+        );
+    }
+    assert!(probe.freezes().is_empty());
+    assert!(probe.mutation_transcript().unwrap().entries.is_empty());
+    assert!(!probe.armed());
+    assert_eq!(session.cut(), cut);
+    assert_eq!(session.system.neogeo_debug_epoch(), epoch);
+    assert_eq!(session.state_hash().unwrap(), hash);
+
+    let probe = session.probe().unwrap();
+    probe.edit_memory(AddressSpace(2), 0, &[0x5a]).unwrap();
+    let mut work = [0];
+    probe.peek(AddressSpace(2), 0, &mut work).unwrap();
+    assert_eq!(work, [0x5a]);
+}
+
+#[test]
+fn mvs_store_reads_follow_the_guest_slot_without_redirecting_indexed_reads() {
+    use top_core::neogeo::{BoardVariant, CartRamProfile, NeoGeoDebugMemory, ProtectionKind};
+
+    let mut first = synthetic_cartridge();
+    first.cart_ram = CartRamProfile::Ram8K;
+    first.va.fill(0xa1);
+    first.vb = None;
+    // The test BIOS jumps to $120. Select slot 1, then loop in its P ROM.
+    words(&mut first.p, 0x120, &[0x13fc, 1, 0x0038, 0x0021, 0x60fe]);
+    let mut second = synthetic_cartridge();
+    words(&mut second.p, 0x128, &[0x60fe]);
+    second.protection = ProtectionKind::Pvc;
+    second.m1 = vec![0x76; 0x2_0000].into_boxed_slice();
+    second.va = vec![0xa2; 0x200].into_boxed_slice();
+    second.vb = Some(vec![0xb2; 0x300].into_boxed_slice());
+    let variant = BoardVariant::Mv4F;
+    let system = System::neogeo_boot_slots(
+        variant,
+        synthetic_firmware_exec(Board::Mvs),
+        &[Some(first), Some(second)],
+        &CabinetBoot::for_variant(variant),
+        &CardBoot::default(),
+        &[],
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    let mut session = NeoGeoSession::from_neogeo_system(system);
+    for slot in 0..=1 {
+        if slot == 1 {
+            assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
+        }
+        let cut = session.cut();
+        let hash = session.state_hash().unwrap();
+        let sys = &session.system;
+        assert_eq!(session.active_slot(), slot);
+        let at = |index, memory| sys.neogeo_debug_memory_at(index, memory);
+        let shared = at(0, NeoGeoDebugMemory::AdpcmA);
+        assert!(core::ptr::eq(shared, at(0, NeoGeoDebugMemory::AdpcmB)));
+        assert!(sys.neogeo_debug_pcm_regions_at(0).1.is_none());
+        assert!(core::ptr::eq(
+            at(0, NeoGeoDebugMemory::BoardSm1),
+            at(2, NeoGeoDebugMemory::BoardSm1)
+        ));
+        for (space, memory, lengths, markers) in [
+            (
+                13,
+                NeoGeoDebugMemory::M1,
+                [0x1_0000, 0x2_0000],
+                [0x3e, 0x76],
+            ),
+            (14, NeoGeoDebugMemory::BoardSm1, [0x1_0000; 2], [0x3e; 2]),
+            (15, NeoGeoDebugMemory::AdpcmA, [0x100, 0x200], [0xa1, 0xa2]),
+            (16, NeoGeoDebugMemory::AdpcmB, [0x100, 0x300], [0xa1, 0xb2]),
+            (17, NeoGeoDebugMemory::CartRam, [8192, 0], [0; 2]),
+            (18, NeoGeoDebugMemory::PvcRam, [0, 8192], [0; 2]),
+        ] {
+            for index in 0..2 {
+                let bytes = at(index, memory);
+                assert_eq!(bytes.len(), lengths[index]);
+                if !bytes.is_empty() {
+                    assert_eq!(bytes[0], markers[index]);
+                }
+            }
+            if memory != NeoGeoDebugMemory::BoardSm1 {
+                assert!(at(2, memory).is_empty());
+            }
+            assert!(at(usize::MAX, memory).is_empty());
+            let live = at(usize::from(slot), memory);
+            let id = AddressSpace(space);
+            assert_eq!(session.memory_len(id), Some(live.len() as u64));
+            let mut out = [0];
+            if let Some(&first) = live.first() {
+                session.peek(id, 0, &mut out).unwrap();
+                assert_eq!(out, [first]);
+            } else {
+                assert_eq!(session.peek(id, 0, &mut out), Err(DebugError::Unavailable));
+            }
+        }
+        assert_eq!(session.cut(), cut);
+        assert_eq!(session.state_hash().unwrap(), hash);
+    }
+}
+
+#[test]
 fn a_freeze_arms_the_probe_and_a_search_does_not() {
     use top_host_api::{
         MemorySearchEndian, MemorySearchFormat, MemorySearchInitial, MemorySearchRequest,

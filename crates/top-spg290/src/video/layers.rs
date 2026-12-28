@@ -107,12 +107,12 @@ const BLEND: u32 = 256;
 const RGB565: u32 = 4096;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct Layers {
-    ports: [u32; 53],
-    descriptors: [[u32; 2]; 512],
-    palette: [u32; 1024],
-    movement: [u32; 512],
-    scale: [u32; 512],
+pub(crate) struct Layers {
+    pub(crate) ports: [u32; 53],
+    pub(crate) descriptors: [[u32; 2]; 512],
+    pub(crate) palette: [u32; 1024],
+    pub(crate) movement: [u32; 512],
+    pub(crate) scale: [u32; 512],
 }
 
 impl Default for Layers {
@@ -150,6 +150,14 @@ fn mask(offset: u32) -> Option<u32> {
 }
 
 impl Layers {
+    pub(crate) fn ports_valid(ports: &[u32; 53]) -> bool {
+        ports.iter().enumerate().all(|(i, &val)| {
+            let offset = u32::try_from(i).unwrap_or(u32::MAX).saturating_mul(4);
+            let bits = mask(offset).unwrap_or(0);
+            val & !bits == 0
+        })
+    }
+
     pub(super) fn read(&self, offset: u32) -> Option<u32> {
         mask(offset)?;
         let index = offset as usize / 4;
@@ -263,14 +271,14 @@ impl Layers {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct Screen {
-    width: u32,
-    height: u32,
-    line: u32,
+pub(crate) struct Screen {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) line: u32,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct Attribute(u32);
+pub(crate) struct Attribute(pub(crate) u32);
 
 impl Attribute {
     fn width(self) -> u32 {
@@ -307,7 +315,7 @@ impl Attribute {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Source {
+pub(crate) enum Source {
     Text {
         table: u32,
         bitmap: bool,
@@ -317,26 +325,26 @@ enum Source {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Format {
+pub(crate) enum Format {
     Indexed(u32),
     Rgb555,
     Rgb565,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct Span {
-    x: u32,
-    end: u32,
-    skip: u32,
-    gain: u32,
-    scroll: u32,
-    wrap: u32,
-    y: u32,
-    attr: Attribute,
-    format: Format,
-    blend: Option<u32>,
-    base: u32,
-    source: Source,
+pub(crate) struct Span {
+    pub(crate) x: u32,
+    pub(crate) end: u32,
+    pub(crate) skip: u32,
+    pub(crate) gain: u32,
+    pub(crate) scroll: u32,
+    pub(crate) wrap: u32,
+    pub(crate) y: u32,
+    pub(crate) attr: Attribute,
+    pub(crate) format: Format,
+    pub(crate) blend: Option<u32>,
+    pub(crate) base: u32,
+    pub(crate) source: Source,
 }
 
 impl Span {
@@ -377,7 +385,7 @@ impl Span {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Transfer {
+pub(crate) enum Transfer {
     Table(u32),
     Pattern(u32),
     Store(u32, u32),
@@ -385,9 +393,9 @@ enum Transfer {
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-struct Latches {
-    table: Option<(u32, u32)>,
-    pattern: [Option<(u32, u32)>; 2],
+pub(crate) struct Latches {
+    pub(crate) table: Option<(u32, u32)>,
+    pub(crate) pattern: [Option<(u32, u32)>; 2],
 }
 
 impl Latches {
@@ -517,15 +525,15 @@ fn mix(front: u32, back: u32, level: u32, subtract: bool) -> u32 {
 /// A source is visited once, even if its control changes while fetching.
 /// Slot 0..2 selects a text plane, 3..514 selects a sprite.
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct Order {
-    planes: [Option<Span>; 3],
-    sprites: [[u32; 2]; 512],
-    sprite_base: u32,
-    centred: bool,
-    slots: usize,
-    cursor: usize,
-    key: u32,
-    subtract: bool,
+pub(crate) struct Order {
+    pub(crate) planes: [Option<Span>; 3],
+    pub(crate) sprites: [[u32; 2]; 512],
+    pub(crate) sprite_base: u32,
+    pub(crate) centred: bool,
+    pub(crate) slots: usize,
+    pub(crate) cursor: usize,
+    pub(crate) key: u32,
+    pub(crate) subtract: bool,
 }
 
 impl Order {
@@ -572,15 +580,15 @@ impl Order {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct Frame {
-    pub(super) target: Buffer,
-    screen: Screen,
-    order: Order,
-    span: Option<Span>,
-    latches: Latches,
-    line: [u32; 640],
-    output: u32,
-    pending: Transfer,
+pub(crate) struct Frame {
+    pub(crate) target: Buffer,
+    pub(crate) screen: Screen,
+    pub(crate) order: Order,
+    pub(crate) span: Option<Span>,
+    pub(crate) latches: Latches,
+    pub(crate) line: [u32; 640],
+    pub(crate) output: u32,
+    pub(crate) pending: Transfer,
 }
 
 impl Frame {
@@ -636,7 +644,10 @@ impl Frame {
 
     fn store(&self) -> Transfer {
         let index = self.output as usize;
-        let pair = self.line[index] | (self.line[index + 1] << 16);
+        let (Some(&lo), Some(&hi)) = (self.line.get(index), self.line.get(index + 1)) else {
+            return Transfer::Invalid;
+        };
+        let pair = lo | (hi << 16);
         let offset = (self.screen.line * self.screen.width + self.output) * 2;
         physical(self.target.base)
             .checked_add(offset)
@@ -679,7 +690,7 @@ impl Frame {
 pub struct PpuRequest {
     pub address: u32,
     pub data: Option<u32>,
-    sequence: u64,
+    pub(crate) sequence: u64,
 }
 
 impl super::Video {

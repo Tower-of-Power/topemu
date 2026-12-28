@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Pure disassembly and formatting for bounded dual-CPU instruction trace entries.
+//! Retained instruction streams and dual-CPU disassembly and formatting.
 //! Reuses [`crate::listing`] and [`crate::symbols::Symbols`] without duplicating decoders.
+
+pub mod diff;
 
 use crate::{
     listing::{self, Cpu},

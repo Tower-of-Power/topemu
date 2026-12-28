@@ -38,6 +38,7 @@ top-machine-channelf = { path = "../top-machine-channelf" }
 top-machine-coleco = { path = "../top-machine-coleco" }
 top-machine-dc = { path = "../top-machine-dc" }
 top-machine-gamecom = { path = "../top-machine-gamecom" }
+top-machine-hyperscan = { path = "../top-machine-hyperscan" }
 top-machine-intv = { path = "../top-machine-intv" }
 top-machine-marty = { path = "../top-machine-marty" }
 top-machine-n64 = { path = "../top-machine-n64" }

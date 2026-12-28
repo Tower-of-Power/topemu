@@ -114,6 +114,8 @@ pub enum DomainId {
     Marty = 27,
     /// Board-local arcade grid (ADR-0075).
     Arcade = 28,
+    /// Mattel `HyperScan` board grid (ADR-0083): 127,008,000,000 Hz ticks.
+    HyperScan = 29,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -130,6 +132,7 @@ pub mod civil;
 mod dc;
 mod gamecom;
 pub mod gba;
+mod hyperscan;
 mod intv;
 mod jag;
 mod marty;
@@ -149,6 +152,7 @@ pub use cdi::{CdiStandard, CdiTimebase};
 pub use dc::DcTimebase;
 pub use gamecom::GamecomTimebase;
 pub use gba::{GbaCut, GbaTimebase};
+pub use hyperscan::HyperScanTimebase;
 pub use intv::{IntvTimebase, IntvTimingProfile};
 pub use jag::{JagStandard, JagTimebase};
 pub use marty::MartyTimebase;
@@ -207,6 +211,14 @@ impl Time {
     pub const fn arcade(edge: u64) -> Self {
         Self {
             domain: DomainId::Arcade,
+            edge,
+        }
+    }
+
+    #[must_use]
+    pub const fn hyperscan(edge: u64) -> Self {
+        Self {
+            domain: DomainId::HyperScan,
             edge,
         }
     }
@@ -2199,6 +2211,7 @@ mod ngcd_tests {
             DomainId::Pippin,
             DomainId::Marty,
             DomainId::Arcade,
+            DomainId::HyperScan,
         ];
         for (grid, own) in [
             (NeoGeoTimebase::MVS, DomainId::NgMvs),

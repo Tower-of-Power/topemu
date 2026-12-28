@@ -15,6 +15,7 @@ pub use top_machine_coleco as coleco;
 pub use top_machine_cps_changer as cps_changer;
 pub use top_machine_dc as dc;
 pub use top_machine_gamecom as gamecom;
+pub use top_machine_hyperscan as hyperscan;
 pub use top_machine_intv as intv;
 pub use top_machine_marty as marty;
 pub use top_machine_n64 as n64;
