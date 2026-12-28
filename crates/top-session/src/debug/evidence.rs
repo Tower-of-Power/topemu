@@ -3,7 +3,7 @@
 //! producer plane owns flags. A store read unions its planes, so an alias
 //! needs neither a second table nor a mapping lookup at the debugger cut.
 
-use super::cdl::modified_code;
+use super::{cdl::modified_code, overlays::OverlayHistory};
 use alloc::{boxed::Box, vec::Vec};
 use top_host_api::{
     CdlFlags, DebugError,
@@ -86,6 +86,22 @@ impl<'a> SparseCdl<'a> {
             ram_code_writes: 0,
             dropped: 0,
         })
+    }
+
+    /// Start an independent, opt-in RAM history using the same validated
+    /// composition. The workspace supplies a fresh segment on every attach.
+    #[must_use]
+    pub fn overlays(
+        &self,
+        segment: top_host_api::evidence::ContinuitySegment,
+    ) -> OverlayHistory<'a> {
+        OverlayHistory::new(
+            segment,
+            self.producers,
+            self.stores,
+            self.planes,
+            self.writable,
+        )
     }
 
     /// Apply a newly retained batch once, in semantic order. Supply all

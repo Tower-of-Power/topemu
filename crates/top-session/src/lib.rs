@@ -87,6 +87,9 @@ pub use debug::ngp::{
     SOUND_Z80_PORTS as NGP_SOUND_Z80_PORTS, SOUND_Z80_SPACE as NGP_SOUND_Z80_SPACE, TLCS900H,
     TLCS900H_SPACE, VIDEO as NGP_VIDEO, WORK_RAM as NGP_WORK_RAM,
 };
+pub use debug::overlays::{
+    OverlayExtent, OverlayHistory, OverlayImage, OverlayOrigin, OverlayPass, OverlayRange,
+};
 pub use debug::tdo_audio::tdo_audio_view;
 pub use debug::tdo_portfolio::{TdoPortfolioDebugger, tdo_portfolio_view};
 pub use debug::tdo_system::{

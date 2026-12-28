@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Host-only last-writer history for stand-alone MD RAM. The board supplies
+//! Host-only physical write observations and stand-alone MD last-writer history. The board supplies
 //! physical mutations in application order. The CPU's write probe supplies
 //! exact provenance when it consumes the receipt.
 
@@ -10,6 +10,22 @@ use top_core::{
     VdpSpace,
 };
 use top_host_api::{AddressSpace, AppliedWrite, DebugError, LastWriter, SourceId, WriterOrigin};
+
+/// The evidence dictionary has checked status, span width and lane packing.
+/// Preserve accepted same-value stores here. Only the image collector can
+/// decide whether they change content, independently of writer provenance.
+pub(super) fn committed_bytes(
+    row: &top_host_api::evidence::EvidenceRecord,
+) -> Option<(top_host_api::evidence::PhysicalSpan, [u8; 4])> {
+    use top_host_api::evidence::{EvidenceBacking, EvidenceKind};
+
+    match (row.kind, row.backing) {
+        (EvidenceKind::Cycle { kind, .. }, EvidenceBacking::Physical(span)) if kind.is_write() => {
+            Some((span, row.data.to_le_bytes()))
+        }
+        _ => None,
+    }
+}
 
 const WORK_BYTES: usize = 0x1_0000;
 const SOUND_BYTES: usize = 0x2000;
