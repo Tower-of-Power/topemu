@@ -274,18 +274,17 @@ fn mode2_backup_cart_boot_play_exact_and_state_identity() {
     assert_eq!(restored.export_save(), play.export_save());
     let mut slot = restored.slot();
     restored.save(&mut slot).unwrap();
-    for mut other in [
-        boot(256, None).unwrap(),
-        build(bios.clone(), board, 0, false, 2),
-    ] {
+    let mut assert_rejected = |other: &mut System<MdCd>| {
         assert_ne!(
             other.configuration_fingerprint(),
             play.configuration_fingerprint()
         );
-        let before = tests::digest(&mut other);
+        let before = tests::digest(other);
         assert!(other.load(&mut slot).is_err());
-        assert_eq!(before, tests::digest(&mut other));
-    }
+        assert_eq!(before, tests::digest(other));
+    };
+    assert_rejected(&mut boot(256, None).unwrap());
+    assert_rejected(&mut build(bios, board, 0, false, 2));
 }
 
 fn vector_code() -> Vec<u8> {
