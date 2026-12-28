@@ -425,6 +425,11 @@ impl NeoBoard for System<NeoGeo> {
 }
 
 impl NeoGeoProbeExt for NeoGeoSession {
+    fn call_history_anchored(&self) -> Result<bool, DebugError> {
+        self.admit_debug()?;
+        Ok(self.debug.history_anchored(self.cut()))
+    }
+
     fn neogeo_system_view(&self) -> Result<NeoSystemDebug, DebugError> {
         self.admit_debug()?;
         Ok(cartridge_system_view(&self.system))

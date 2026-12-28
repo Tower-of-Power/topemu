@@ -387,6 +387,11 @@ impl NgcdSession {
 }
 
 impl NgcdProbeExt for NgcdSession {
+    fn call_history_anchored(&self) -> Result<bool, DebugError> {
+        self.admit_debug()?;
+        Ok(self.debug.history_anchored(self.cut()))
+    }
+
     fn ngcd_state(&self) -> Result<NgcdState, DebugError> {
         self.admit_debug()?;
         let board = self.system.ngcd_debug_controller();

@@ -4,8 +4,8 @@
 use crate::{
     Result, Server,
     args::{Args, Kind, Param},
-    audio, breakpoints, compare, coverage, input, inspect, io_tools, lspc, native, neogeo, ngcd,
-    run, script,
+    audio, breakpoints, compare, coverage, input, inspect, io_tools, lspc, native, neo_debug,
+    neogeo, ngcd, run, script,
     server::Output,
     trace, ym2610,
 };
@@ -37,6 +37,21 @@ const CPU: Param = Param::new(
     "Processor id from cpu.list. Defaults to the first listed processor.",
 )
 .or(&["device", "cpuType"]);
+const LOG_ACTION: Param = Param::new(
+    "action",
+    Kind::Text,
+    "view (default), enable, clear, or disable and discard the selected collector.",
+);
+const LOG_FROM: Param = Param::new(
+    "from",
+    Kind::Integer,
+    "Offset within filtered rows, default 0.",
+);
+const LOG_LIMIT: Param = Param::new(
+    "limit",
+    Kind::Integer,
+    "Rows per page, 1 to 64 (default 16).",
+);
 const VERSION: Param = Param::new(
     "version",
     Kind::Integer,
@@ -974,6 +989,49 @@ pub(crate) const TOOLS: &[Tool] = &[
         "The last completed frame as binary PPM (P6).",
         &[PATH],
         io_tools::export_frame,
+    ),
+    tool(
+        "debug.events",
+        "Neo Geo raster events or bus telemetry. Each stream has independent capture controls.",
+        &[
+            LOG_ACTION,
+            Param::new("stream", Kind::Text, "events (default) or bus."),
+            Param::new("category", Kind::Text, "Events: lspc, palette, irq, mailbox, ym, cd, dma, reset. Bus: wait, irq, mailbox, watchdog, dma."),
+            Param::new("field", Kind::Integer, "Raster events in this field."),
+            Param::new("line", Kind::Integer, "Raster events on this physical line."),
+            LOG_FROM,
+            LOG_LIMIT,
+        ],
+        neo_debug::events,
+    ),
+    tool(
+        "debug.faults",
+        "Neo Geo guest fault detectors, evidence and observed findings.",
+        &[
+            LOG_ACTION,
+            Param::new("kind", Kind::Text, "Detector id, e.g. neo-vram-spacing."),
+            LOG_FROM,
+            LOG_LIMIT,
+        ],
+        neo_debug::faults,
+    ),
+    tool(
+        "debug.profile",
+        "Neo Geo two-CPU profile, with cost, loss and stack discontinuities per CPU.",
+        &[
+            LOG_ACTION,
+            Param::new("cpu", Kind::Text, "m68k or z80, defaults to both. Capture always covers both."),
+            Param::new("table", Kind::Text, "pcs (default), functions or calls."),
+            LOG_FROM,
+            LOG_LIMIT,
+        ],
+        neo_debug::profile,
+    ),
+    tool(
+        "debug.call_history",
+        "Read one Neo Geo CPU's observed transfer journal. Never starts observation.",
+        &[CPU, LOG_FROM, LOG_LIMIT],
+        neo_debug::call_history,
     ),
     tool(
         "ngcd.state",
