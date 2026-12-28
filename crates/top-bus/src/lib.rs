@@ -441,6 +441,13 @@ pub trait Bus<T = Time> {
     const CACHED_READS: bool = false;
     /// Such a read, as the [`ProbeEvent::After`] a bus cycle would give.
     fn cached_read(&mut self, _: &ProbeEvent) {}
+    /// An observed adapter opts in only with its observer's static physical
+    /// evidence gate. Forward the runtime gate too, independently of tracing.
+    const DECODE_EVIDENCE: bool = false;
+    fn wants_decode_evidence(&self) -> bool {
+        false
+    }
+    fn decode_evidence(&mut self, _master: MasterId, _at: u64, _event: observe::DecodeEvent) {}
     const INSTRUCTION_BYTES: bool = false;
     const MD_RAM_WRITES: bool = false;
     fn md_ram_write(&mut self, _: MdRamWrite) {}

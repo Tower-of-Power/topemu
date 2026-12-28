@@ -299,9 +299,10 @@
 //! those clocks. The core therefore supplies the final sample edge for
 //! scheduling. Retries retain the result and its timing, and the bus
 //! becomes free at the end of the unextended record.
+use top_bus::observe::DecodeEvent;
 use top_bus::{
-    Access, Bus, Cycle, CycleKind, CycleReq, Finish, InputKind, Limit, Master, ProbeEvent,
-    SampleAt, SampleState, Sampled, Size, Stop, Timing,
+    Access, Bus, Cycle, CycleKind, CycleReq, CycleRole, Finish, InputKind, Limit, Master,
+    ProbeEvent, SampleAt, SampleState, Sampled, Size, Stop, Timing,
 };
 use top_time::Time;
 
@@ -849,6 +850,27 @@ impl Z80 {
         }
     }
 
+    // An indexed terminal opcode is a memory read, as is a displacement.
+    // The decode phase, not the address or the bus pins, distinguishes them.
+    fn program_role(&self) -> Option<CycleRole> {
+        match self.st.decode {
+            Decode::M1 | Decode::Indexed => Some(CycleRole::Opcode),
+            Decode::Im0 => None,
+            Decode::None => match MICRO_OPS[usize::from(self.st.upc)].kind {
+                Kind::Operand => Some(CycleRole::Operand),
+                Kind::Opcode
+                | Kind::Read
+                | Kind::Write
+                | Kind::PortRead
+                | Kind::PortWrite
+                | Kind::Internal
+                | Kind::Acknowledge
+                | Kind::DummyM1
+                | Kind::Reset => None,
+            },
+        }
+    }
+
     fn start_phase<B: Bus>(&mut self, bus: &mut B) -> bool {
         self.st.cond = Cond::Next.raw();
         self.st.result = None;
@@ -915,6 +937,21 @@ impl Z80 {
             refresh,
             extra_clocks: extra,
         };
+        if B::OBSERVED
+            && B::DECODE_EVIDENCE
+            && self.st.instruction_active
+            && bus.wants_decode_evidence()
+            && let Some(role) = self.program_role()
+        {
+            bus.decode_evidence(
+                self.cfg.master,
+                self.st.now,
+                DecodeEvent::Z80Read {
+                    seq: self.st.seq,
+                    role,
+                },
+            );
+        }
         self.st.pos = Pos::Start;
         true
     }
@@ -1021,26 +1058,12 @@ impl Z80 {
 
     fn take_result<B: Bus>(&mut self, bus: &mut B, cycle: Cycle) -> Option<Stop> {
         let res = result(cycle);
-        if B::OBSERVED
-            && B::INSTRUCTION_BYTES
+        let evidence = B::OBSERVED && B::DECODE_EVIDENCE && bus.wants_decode_evidence();
+        let program_byte = B::OBSERVED
+            && (B::INSTRUCTION_BYTES || evidence)
             && self.st.instruction_active
-            && ((match self.st.decode {
-                Decode::M1 | Decode::Indexed => true,
-                Decode::None | Decode::Im0 => false,
-            }) || self.st.decode == Decode::None
-                && (match MICRO_OPS[usize::from(self.st.upc)].kind {
-                    Kind::Operand => true,
-                    Kind::Opcode
-                    | Kind::Read
-                    | Kind::Write
-                    | Kind::PortRead
-                    | Kind::PortWrite
-                    | Kind::Internal
-                    | Kind::Acknowledge
-                    | Kind::DummyM1
-                    | Kind::Reset => false,
-                }))
-        {
+            && self.program_role().is_some();
+        if B::INSTRUCTION_BYTES && program_byte {
             bus.instruction_bytes(self.st.req.addr, &[res.data]);
         }
         if B::ACCESS_PROBES {
@@ -1067,6 +1090,16 @@ impl Z80 {
             } else {
                 bus.probe(&event);
             }
+        }
+        if evidence && program_byte {
+            bus.decode_evidence(
+                self.cfg.master,
+                res.effect,
+                DecodeEvent::Z80Byte {
+                    seq: self.st.req.seq,
+                    value: res.data,
+                },
+            );
         }
         self.st.grant_at = cycle.grant;
         self.st.effect_at = Some(cycle.effect);

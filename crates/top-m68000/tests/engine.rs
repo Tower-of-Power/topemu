@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use std::{collections::BTreeMap, num::NonZeroU64};
 
+use top_bus::observe::DecodeEvent;
 use top_bus::{
     Access, AsyncIn, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Finish, Limit, Master, Received,
     SampleAt, Size, Stop, Timing,
@@ -49,6 +50,7 @@ struct TestPins<const OBSERVED: bool, const COUNTED: bool = false> {
     reset_free: u64,
     reset_exits: Vec<(u8, u64)>,
     accepted_levels: Vec<u8>,
+    decode: Option<Vec<DecodeEvent>>,
 }
 
 impl<const OBSERVED: bool, const COUNTED: bool> TestPins<OBSERVED, COUNTED> {
@@ -65,6 +67,7 @@ impl<const OBSERVED: bool, const COUNTED: bool> TestPins<OBSERVED, COUNTED> {
             reset_free: 0,
             reset_exits: vec![],
             accepted_levels: vec![],
+            decode: None,
         }
     }
 }
@@ -72,6 +75,15 @@ impl<const OBSERVED: bool, const COUNTED: bool> TestPins<OBSERVED, COUNTED> {
 impl<const OBSERVED: bool, const COUNTED: bool> Bus for TestPins<OBSERVED, COUNTED> {
     const OBSERVED: bool = OBSERVED;
     const COUNT_STEPS: bool = COUNTED;
+    const DECODE_EVIDENCE: bool = OBSERVED;
+
+    fn wants_decode_evidence(&self) -> bool {
+        self.decode.is_some()
+    }
+
+    fn decode_evidence(&mut self, _: u8, _: u64, event: DecodeEvent) {
+        self.decode.as_mut().expect("armed").push(event);
+    }
 
     fn interrupt_accepted(&mut self, _at: u64, level: u8) {
         self.accepted_levels.push(level);
@@ -1352,4 +1364,38 @@ fn before_probe_can_stop_a_prepared_fetch() {
     assert_eq!(run(&mut cpu, &mut pins, &inputs, 4), Stop::Bound);
     assert_eq!(pins.requests.len(), 1);
     assert_eq!(cpu.registers().au, 0x1006);
+}
+
+#[test]
+fn decode_tracks_redirect_and_shift_across_before_stops() {
+    // BRA.S +4 discards the queued NOP. The target replaces IRC, then
+    // moves to IR on the next fetch. Each Before stops once before issue.
+    let mut cpu = cpu(0x6004, 0x4e71, 0x2700);
+    let mut pins = TestPins::<true>::new();
+    pins.words.insert(0x1006, 0x7001);
+    pins.decode = Some(vec![]);
+    for _ in 0..3 {
+        pins.until = u64::MAX;
+        run(&mut cpu, &mut pins, &Inputs::default(), 40);
+    }
+    let events = pins.decode.unwrap();
+    let loads: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            DecodeEvent::M68kLoad { seq, shift } => Some((*seq, *shift)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        loads,
+        [(pins.requests[0].seq, false), (pins.requests[1].seq, true)]
+    );
+    let opcodes: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            DecodeEvent::M68kOpcode { word } => Some(*word),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(opcodes, [0x6004, 0x7001]);
 }

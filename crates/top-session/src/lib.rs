@@ -54,6 +54,7 @@ pub use top_probe::{
 };
 mod board_choice;
 mod debug;
+pub use debug::evidence;
 pub use debug::snes::SnesDebugSession;
 pub use debug::snes_cdl::SnesWidthHint;
 pub use debug::snes_ppu::{
