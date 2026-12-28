@@ -47,7 +47,7 @@ impl Registers {
 
     /// The bank whose settings apply to `bank`: an undivided VRAM half uses
     /// the ones of its first bank.
-    const fn setting_bank(&self, bank: usize) -> usize {
+    pub(crate) const fn setting_bank(&self, bank: usize) -> usize {
         let (a, b) = self.bank_split();
         match bank {
             1 if !a => 0,

@@ -17,10 +17,10 @@
 //!    an interrupted raster or a clock transition off the dot grid makes
 //!    that capture incomplete. None of these changes the machine.
 //!
-//! The line model and its limits are in top-vdp2, quirks 2, 3, 8, 9 and 20.
+//! The line model and its limits are in top-vdp2, quirks 2, 3, 8, 9 and 20–22.
 //! Back screen and border colour selection await the back screen table.
 //! The existing mixer takes black behind the layers. An exclusive monitor
-//! mode or a picture needing rotation or colour calculation has no digest.
+//! mode, unsupported rotation or colour calculation has no digest.
 
 use alloc::vec::Vec;
 use core::{convert::Infallible, mem};
@@ -34,8 +34,8 @@ use top_state::Slot;
 use top_time::{SaturnClock, SaturnStandard, SaturnTimebase, Time};
 use top_vdp1::{FrameShape, Vdp1};
 use top_vdp2::{
-    Colour, FIELD_LINES_PAL, Interlace, LINE_DOTS_320, LINE_DOTS_352, LINE_WIDTH, Layer, LineKind,
-    Vdp2, Vertical,
+    Colour, FIELD_LINES_PAL, Interlace, LINE_DOTS_320, LINE_DOTS_352, LINE_WIDTH, LineKind, Vdp2,
+    Vertical,
 };
 
 use crate::audio::Audio;
@@ -341,10 +341,7 @@ impl Capture {
 /// False when the requested picture needs more than the front-layer mixer.
 fn compose(vdp1: &Vdp1, vdp2: &Vdp2, pixels: &mut [PixelCode]) -> bool {
     let registers = &vdp2.state().registers;
-    if registers.colour_calculation_enabled()
-        || registers.enabled(Layer::Rbg0)
-        || registers.enabled(Layer::Rbg1)
-    {
+    if registers.colour_calculation_enabled() || !registers.rotation_supported() {
         return false;
     }
     let bytes = match FrameShape::from_tvmr(vdp1.state().tvmr) {

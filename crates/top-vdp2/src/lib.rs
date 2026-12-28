@@ -199,6 +199,28 @@
 //!     screen alone enables neither. Official \[1] pp. 240 to 242. The
 //!     front-layer mixer cannot yet resolve a line using these effects.
 //!
+//! 21. **Rotation coordinates.** RPTA is a word address with bit 0
+//!     ignored and bit 6 forced to 0 for A or 1 for B. Xst and Yst load
+//!     on line zero. Following lines add the signed vertical increment
+//!     except where a one-shot RPRCTL bit requests a reload. Sample both
+//!     tables at active line entry while rotation is enabled (U-4821).
+//!     For each output axis the matrix projects the view-relative start,
+//!     horizontal step and viewpoint relative to the centre. Scale the
+//!     first two together, then add the third, centre and translation.
+//!     Official \[1] pp. 147, 151–158, 163–164. Coordinates, matrix and
+//!     steps have ten fraction bits, scales have sixteen. Truncating each
+//!     projected start and step before scaling and using the new line's
+//!     increment are single-source \[3].
+//! 22. **RBG0 cells.** A fixed parameter set (RPMD 0 or 1) selects a
+//!     four-by-four map of planes. Each plane uses the ordinary cell,
+//!     page and pattern rules with CHCTLB, PNCR, PLSZ and MPOFR. RAMCTL
+//!     assigns banks to pattern names (2) or characters (3). CRAOFB low
+//!     selects the palette offset. Screen-over 0 repeats the map, 2 clips
+//!     to it, 3 clips to a 512-dot square. PRIR supplies priority, with
+//!     the RBG0 special priority field. Official \[1] pp. 60–64, 79–88,
+//!     115–116, 149–150, 214–217, 224–229. Missing bank assignments give
+//!     zero data as for normal cells (U-4820).
+//!
 //! ## Known unknowns
 //!
 //! - U-4820: display result of illegal or late VRAM cycle patterns.
@@ -213,7 +235,10 @@
 //!    ST-058-R2-060194; page numbers are the printed ones.
 //! 2. Tower of Power, `docs/research/saturn/README.md` §4.1 and §4.3.
 //! 3. Mednafen, Saturn module, `vdp2.c` and `vdp2_render.c`, read for
-//!    behaviour (plan decision D1).
+//!    behaviour (plan decision D1). Rotation at libretro-mirrors/mednafen-git
+//!    `f0ee9d595db68ad5247ba5ac6a8367fdced9c3fc`, `src/ss/vdp2.cpp:119–177`
+//!    (fields and increments), `src/ss/vdp2.cpp:507–543` (line sampling and
+//!    projection), `src/ss/vdp2_render.cpp:2051–2054` (scaling).
 //! 4. Ymir, `vdp2_regs.hpp`, read as the second reference.
 #![no_std]
 #![forbid(unsafe_code)]
@@ -233,7 +258,9 @@ pub use plane::{Format, Pattern, PlaneDot};
 pub use raster::{Edge, LineKind, SYNC_DOT_320, SYNC_DOT_352, Vertical};
 pub use sprite::{SpriteDot, SpriteKind};
 
-use top_state::{MemBlock, MemClass, MemId, StateError, Stateful, ordered_blocks, pod_struct};
+use top_state::{
+    MemBlock, MemClass, MemId, StateError, Stateful, file, ordered_blocks, pod_struct,
+};
 
 /// VRAM size in bytes.
 pub const VRAM_BYTES: usize = 0x8_0000;
@@ -643,9 +670,35 @@ pub struct Vdp2State {
     pub line_y: [u32; 4],
     /// The same for the next line.
     pub next_y: [u32; 4],
+    /// Current Xst and Yst accumulators for rotation sets A and B, Q10.
+    pub rotation_origin: [[i32; 2]; 2],
 }
 
-pod_struct!(Vdp2State {
+macro_rules! vdp2_versions {
+    ($($id:literal => $name:ident: $ty:ty,)+) => {
+        #[allow(clippy::struct_excessive_bools, reason = "independent raster signals")]
+        #[derive(Clone, Copy)]
+        struct Vdp2V2 {
+            $($name: $ty,)+
+        }
+        pod_struct!(Vdp2V2 { $($id => $name: $ty,)+ });
+        pod_struct!(Vdp2State {
+            $($id => $name: $ty,)+
+            14 => rotation_origin: [[i32; 2]; 2]; since(3),
+        });
+        fn migrate_v2(prior: file::Prior<'_>, out: &mut Vdp2State) -> Result<(), file::Error> {
+            let mut old = Vdp2V2 { $($name: out.$name,)+ };
+            prior.decode(&file::Schema {
+                tag: Vdp2::CHUNK, version: 2, previous: None,
+            }, &mut old)?;
+            // No rotation history existed. Both sets reload on line zero.
+            *out = Vdp2State { $($name: old.$name,)+ rotation_origin: [[0; 2]; 2] };
+            Ok(())
+        }
+    };
+}
+
+vdp2_versions! {
     1 => registers: Registers,
     2 => dot: u16,
     3 => line: u16,
@@ -659,7 +712,7 @@ pod_struct!(Vdp2State {
     11 => blank: bool,
     12 => line_y: [u32; 4],
     13 => next_y: [u32; 4],
-});
+}
 
 impl Vdp2State {
     /// All registers zero: display off, 320 x 224, no interlace.
@@ -681,6 +734,7 @@ impl Vdp2State {
             blank: true,
             line_y: [0; 4],
             next_y: [0; 4],
+            rotation_origin: [[0; 2]; 2],
         }
     }
 }
@@ -736,6 +790,13 @@ pub struct Vdp2 {
 }
 
 impl Vdp2 {
+    /// File schema for counters and line latches.
+    pub const SCHEMA: file::Schema<Vdp2State> = file::Schema {
+        tag: Self::CHUNK,
+        version: Self::VERSION,
+        previous: Some(migrate_v2),
+    };
+
     /// A chip with cleared memories. The power-on contents are undefined on
     /// hardware; integration replaces the zero fill with the project's
     /// seeded fill.
@@ -921,7 +982,7 @@ impl Stateful for Vdp2 {
     type Scalars = Vdp2State;
     type Config = Config;
     const CHUNK: [u8; 4] = *b"SAV2";
-    const VERSION: u16 = 2;
+    const VERSION: u16 = 3;
 
     fn config(&self) -> &Self::Config {
         &self.config

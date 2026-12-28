@@ -1029,6 +1029,14 @@ fn an_epoch_eleven_file_starts_a_pending_query_from_the_saved_host_words() {
     bytes.truncate(len);
     remove_last_field(
         &mut bytes,
+        b"SAV2\x05\0\0\0\x01",
+        2,
+        0x7304_fd4a_b645_607a,
+        &[0, 14, 10],
+        7 + <[[i32; 2]; 2]>::FILE_LEN,
+    );
+    remove_last_field(
+        &mut bytes,
         b"SACD\x07\0\0\0\x01",
         4,
         0x5c8f_4a4d_5c75_081e,
@@ -1056,6 +1064,7 @@ fn an_epoch_eleven_file_starts_a_pending_query_from_the_saved_host_words() {
         .saturn_load_file(&bytes, &mut scratch, &mut Directory::new(count))
         .unwrap();
     assert_eq!(report.compatibility, Compatibility::Migrated);
+    assert_eq!(fresh.machine().vdp2().state().rotation_origin, [[0; 2]; 2]);
     assert_eq!(fresh.machine().cd().next_event(), 84);
     after_samples(&mut fresh, 1);
     let state = fresh.machine().cd().state();

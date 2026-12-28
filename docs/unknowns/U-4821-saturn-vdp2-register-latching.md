@@ -29,3 +29,8 @@ filed_from: "[VDP2](../../crates/top-vdp2/src/lib.rs)"
   writes reload row counters. DISP clears immediately and re-enables on
   field entry. [Line drawing](../../crates/top-vdp2/src/mix.rs) reads the
   current registers, so the classifier alone does not freeze a line.
+  With rotation enabled, both parameter sets advance at active dot zero,
+  even without capture. Line zero or an individual RPRCTL request reloads
+  the corresponding origin. Other lines use the increment in VRAM at that
+  line's start. The precise read slot and behaviour on late enable need a
+  timed test. Pre-v3 SAV2 files start with zero origins until reload.
