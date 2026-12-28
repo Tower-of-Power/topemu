@@ -164,6 +164,25 @@ fn irl_pins() {
 }
 
 #[test]
+fn withdrawing_the_last_module_request_leaves_the_pins() {
+    for mode in [0, ICR_IRLM] {
+        let mut intc = Intc::new();
+        intc.write(ICR, mode);
+        for pins in 0..16 {
+            intc.set_irl(pins);
+            // A pending source at priority zero makes the controller
+            // arbitrate all groups but cannot change the winner.
+            intc.write(IPRA, 0);
+            intc.set_source(Interrupt::Tuni0, true);
+            let expected = intc.request();
+            intc.write(IPRA, 0xF000);
+            intc.set_source(Interrupt::Tuni0, false);
+            assert_eq!(intc.request(), expected, "mode {mode}, pins {pins}");
+        }
+    }
+}
+
+#[test]
 fn acceptance_follows_the_mask() {
     let (mut cpu, mut intc) = (open_cpu(), Intc::new());
     intc.write(IPRA, 0x7000);

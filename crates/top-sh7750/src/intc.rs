@@ -266,7 +266,12 @@ impl Intc {
             return None;
         }
         let mut best = self.irl_request();
-        for (register, shift, sources) in GROUPS {
+        // The pins are independent of the on-chip request lines. With all
+        // lines low no group can improve on the pin request.
+        if self.sources == 0 {
+            return best;
+        }
+        for &(register, shift, sources) in &GROUPS {
             let level = (self.ipr[register] >> shift) & 0xF;
             if level <= best.map_or(0, |b| b.level) {
                 continue;
