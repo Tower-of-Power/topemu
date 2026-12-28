@@ -210,15 +210,25 @@
 //!     steps have ten fraction bits, scales have sixteen. Truncating each
 //!     projected start and step before scaling and using the new line's
 //!     increment are single-source \[3].
-//! 22. **RBG0 cells.** A fixed parameter set (RPMD 0 or 1) selects a
+//! 22. **RBG0.** A fixed parameter set (RPMD 0 or 1) selects a
 //!     four-by-four map of planes. Each plane uses the ordinary cell,
 //!     page and pattern rules with CHCTLB, PNCR, PLSZ and MPOFR. RAMCTL
 //!     assigns banks to pattern names (2) or characters (3). CRAOFB low
-//!     selects the palette offset. Screen-over 0 repeats the map, 2 clips
-//!     to it, 3 clips to a 512-dot square. PRIR supplies priority, with
+//!     selects the palette offset. Screen-over 0 repeats the map. Mode 1
+//!     repeats the set's OVPNR character outside the map, using one-word
+//!     decoding and PNCR supplements regardless of the map's entry size.
+//!     Mode 2 clips to the display area, mode 3 to a 512-dot square.
+//!     PRIR supplies priority, with
 //!     the RBG0 special priority field. Official \[1] pp. 60–64, 79–88,
 //!     115–116, 149–150, 214–217, 224–229. Missing bank assignments give
 //!     zero data as for normal cells (U-4820).
+//!     CHCTLB bit 9 selects a 512-wide bitmap. Bit 10 selects 256 or
+//!     512 rows. The selected set's MPOFR field counts 128 KiB units,
+//!     RAMCTL assignment 3 supplies the dots and BMPNB supplies the
+//!     palette and special bits. The bitmap dimensions replace the map
+//!     bounds. Mode 1 is forbidden, mode 3 repeats a short bitmap twice
+//!     within the square. Official \[1] pp. 60–62, 81, 86, 112–115, 149,
+//!     283–284.
 //!
 //! 23. **Colour calculation.** Keep the first three visible dots in priority
 //!     order, with BACK below the layers. Only the top enables the final

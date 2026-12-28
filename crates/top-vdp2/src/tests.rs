@@ -1399,11 +1399,9 @@ fn rotation_reload_is_per_axis_one_shot_and_independent_of_drawing() {
 fn unsupported_rotation_features_do_not_claim_a_complete_picture() {
     let mut chip = rotating();
     for (offset, value) in [
-        (reg::PLSZ, 1 << 10),
         (reg::RPMD, 2),
         (reg::RPMD, 3),
         (reg::KTCTL, 1),
-        (reg::CHCTLB, 0x200),
         (reg::MZCTL, 0x10),
         (reg::WCTLC, 2),
         (reg::TVMD, 0x8080),
@@ -1412,10 +1410,111 @@ fn unsupported_rotation_features_do_not_claim_a_complete_picture() {
         assert!(!chip.state().registers.rotation_supported());
         chip.write(offset, 0);
     }
+    chip.write(reg::CHCTLB, 0x200);
+    chip.write(reg::PLSZ, 1 << 10); // repeated outside character is cell-only
+    assert!(!chip.state().registers.rotation_supported());
+    chip.write(reg::PLSZ, 0);
     chip.write(reg::KTCTL, 0x100);
     assert!(chip.state().registers.rotation_supported());
     chip.write(reg::RPMD, 1);
     assert!(!chip.state().registers.rotation_supported());
+}
+
+#[test]
+fn rbg0_bitmaps_fetch_the_selected_bank_and_palette_in_every_format() {
+    for (code, format) in (0..).zip(FORMATS) {
+        let mut chip = rotating();
+        chip.write(reg::CHCTLB, (code << 12) | 0x200);
+        chip.write(reg::MPOFR, 0x32);
+        chip.write(reg::BMPNB, 0x32);
+        chip.write(reg::RAMCTL, 0x13FF);
+        chip.write(reg::CRAOFB, 0);
+
+        poke(&mut chip, 0x3_00C4, &[4, 0]); // B starts four dots to the right
+        for set in [0, 1] {
+            let at = 0x4_0000 + u32::from(set) * 0x2_0000;
+            poke(&mut chip, at ^ 0x2_0000, &[0; 16]);
+            numbered(&mut chip, at, format, 8);
+            chip.write(reg::RPMD, set);
+            assert!(chip.state().registers.rotation_supported());
+            let dots = rotated(&chip);
+            for (i, dot) in (0..).zip(dots) {
+                let index = 4 * u32::from(set) + i;
+                let expected = match format {
+                    Format::Palette16 | Format::Palette256 => {
+                        Colour::from_rgb555(0x201 + u16::try_from(index).unwrap())
+                    }
+                    _ => numbered_colour(format, index),
+                };
+                assert_eq!(dot.colour, expected, "set {set} {format:?}");
+                assert!(dot.opaque && dot.special_colour && dot.special_priority);
+            }
+        }
+        chip.write(reg::RAMCTL, 0x133F); // B1 is no longer assigned
+        assert!(!rotated(&chip)[0].opaque);
+    }
+}
+
+#[test]
+fn rbg0_bitmap_gradation_follows_projected_dot_order() {
+    let mut chip = rotating();
+    chip.write(reg::RAMCTL, 0x0230); // colour RAM mode 0, bitmap in B0
+    chip.write(reg::CHCTLB, 0x200);
+    chip.write(reg::MPOFR, 2);
+    chip.write(reg::CRAOFB, 0);
+    poke(&mut chip, 0x3_0044, &[3, 0]); // X = 3 - dot
+    poke(&mut chip, 0x3_004C, &[0xFFFF, 0]);
+    assert_eq!(mixed(&chip, &[]), [32, 24, 16, 8].map(|r| [r, 0, 0]));
+    chip.write(reg::CCCTL, 0x9010); // gradation on RBG0
+    chip.write(reg::CCRR, 31); // show the filtered colour alone
+    assert_eq!(mixed(&chip, &[]), [32, 28, 22, 14].map(|r| [r, 0, 0]));
+}
+
+#[test]
+fn rbg0_bitmap_bounds_apply_after_projection_and_ignore_plane_size() {
+    let mut chip = rotating();
+    chip.write(reg::RAMCTL, 0x1230);
+    chip.write(reg::CHCTLB, 0x200);
+    chip.write(reg::MPOFR, 2);
+    chip.write(reg::PLSZ, 0x0300);
+    poke(&mut chip, 0x3_0044, &[0xFFFF, 0, 256, 0]); // (-1, 256)
+    poke(&mut chip, 0x4_00FE, &[0x000B]);
+    poke(&mut chip, 0x5_0000, &[0x5678]);
+    assert_eq!(rotated(&chip).map(|p| p.code), [11, 1, 2, 3]);
+    chip.write(reg::PLSZ, 2 << 10);
+    assert!(rotated(&chip).iter().all(|p| !p.opaque));
+    chip.write(reg::PLSZ, 3 << 10);
+    assert_eq!(rotated(&chip).map(|p| p.code), [0, 1, 2, 3]);
+    chip.write(reg::CHCTLB, 0x600);
+    chip.write(reg::PLSZ, 2 << 10);
+    assert_eq!(rotated(&chip).map(|p| p.code), [0, 5, 6, 7]);
+    let mut line = [Colour::default(); LINE_WIDTH];
+    chip.draw_line(&[], false, Colour::default(), &mut line);
+    assert_eq!(line[..4], [0, 0x105, 0x106, 0x107].map(Colour::from_rgb555));
+    poke(&mut chip, 0x3_0044, &[512, 0, 0, 0]);
+    assert!(!rotated(&chip)[0].opaque);
+    poke(&mut chip, 0x3_0044, &[0, 0, 512, 0]);
+    assert!(!rotated(&chip)[0].opaque);
+}
+
+#[test]
+fn a_repeated_outside_character_uses_a_one_word_name_even_for_a_two_word_map() {
+    let mut chip = rotating();
+    chip.write(reg::PLSZ, 0x4400);
+    chip.write(reg::PNCR, 0x0308); // character base 0x2000 and both special bits
+    chip.write(reg::OVPNRA, 0x0400); // reverse X
+    chip.write(reg::OVPNRB, 2);
+    poke(&mut chip, 0x4_0040, &[0xBABE]);
+    poke(&mut chip, 0x3_0044, &[0xFFFF, 0]);
+    poke(&mut chip, 0x3_00C4, &[2048, 0]);
+    let row = rotated(&chip);
+    assert_eq!(row.map(|p| p.code), [1, 1, 2, 3]);
+    assert!(row[0].special_priority && row[0].special_colour);
+    assert!(!row[1].special_priority && !row[1].special_colour);
+    chip.write(reg::RPMD, 1);
+    assert_eq!(rotated(&chip).map(|p| p.code), [11, 10, 11, 14]);
+    chip.write(reg::RAMCTL, 0x1280);
+    assert!(!rotated(&chip)[0].opaque);
 }
 
 #[test]

@@ -29,7 +29,7 @@ const PROGRAM: [u16; 8] = [
 fn saturn_tables_identities_and_files() {
     assert_eq!(MACHINE_TAG, *b"SATN");
     assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"SABD", 8));
-    assert_eq!(BEHAVIOUR_EPOCH, 20);
+    assert_eq!(BEHAVIOUR_EPOCH, 21);
     let rom = test_rom();
     let ids = [Area::Japan, Area::EuropePal].map(|area| {
         let mut system = boot(area, &rom);
@@ -51,7 +51,7 @@ fn saturn_tables_identities_and_files() {
         assert_eq!(report.compatibility, Compatibility::Exact);
         (
             [
-                1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
+                1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
             ]
             .map(|epoch| {
                 u128::from_be_bytes(system.machine().prior_file_fingerprint(epoch).unwrap())
@@ -86,9 +86,10 @@ fn saturn_tables_identities_and_files() {
                         0x74cb_a95f_355f_b178_f172_0beb_336c_2b33,
                         0x328c_ceb1_ba1a_f560_87f1_64bf_a489_c422,
                         0x6c77_aa45_7ccd_f9cb_83a3_93a0_79a3_099b,
+                        0xaacc_bc4f_393a_cc56_d971_bbea_f8f5_3bb1,
                     ],
-                    0xaacc_bc4f_393a_cc56_d971_bbea_f8f5_3bb1,
-                    0xae21_8f12_aa0b_9e86,
+                    0x025a_a41f_0e57_3762_5965_1868_d30b_9ab3,
+                    0x63be_ede7_20b3_5adb,
                 ),
                 (
                     [
@@ -111,9 +112,10 @@ fn saturn_tables_identities_and_files() {
                         0xde8f_0354_af98_5b10_b3ff_3b5e_eaf1_35fe,
                         0xf2b8_183f_20bf_85fb_3bdd_711b_131c_3709,
                         0x185b_ed88_0e6f_7efb_7979_7a69_f85c_249a,
+                        0x0ebc_26a4_5ef3_4830_6007_6304_bbba_68f7,
                     ],
-                    0x0ebc_26a4_5ef3_4830_6007_6304_bbba_68f7,
-                    0xaa4b_0290_fecf_c77e,
+                    0x8e6e_a805_49e2_1ca7_b21e_3ea7_380f_0de2,
+                    0xa1cb_5ce1_b5e1_534d,
                 ),
             ]
         )
