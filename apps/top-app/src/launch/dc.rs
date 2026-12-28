@@ -55,7 +55,7 @@ pub(crate) fn options() -> (Vec<OptionCategory>, Vec<OptionDef>) {
     let region = OptionDef {
         key: REGION_KEY.into(),
         label: "Console region".into(),
-        description: "The region stored in the console's flash memory. It changes the next time the game starts.".into(),
+        description: "Automatic uses the disc’s region when available and falls back to North America. Changes apply the next time the game starts.".into(),
         category: Some(GENERAL.into()),
         values: REGIONS
             .iter()

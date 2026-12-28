@@ -11,9 +11,9 @@ error-dc-firmware-unusable = Die für { $slot } gewählte Datei kann nicht verwe
 error-dc-no-disc = Die Dreamcast startet mit einer Disc. Öffne ein Disc-Abbild.
 # Context: Launch-failure reason: a numbered set or a playlist of Dreamcast discs has a disc of another console. Room: a paragraph.
 error-dc-disc-foreign = Eine Disc in diesem Satz gehört zu einem anderen System.
-# Context: Dreamcast setting: the sales region stored in the console's flash memory. Room: ~28 characters.
+# Context: Dreamcast setting: the console region. Automatic follows the disc and defaults to North America. Room: ~28 characters.
 option-dc-region = Konsolenregion
-    .help = Die im Flash-Speicher der Konsole gespeicherte Region. Wirkt beim nächsten Spielstart.
+    .help = Automatisch verwendet die Region der Disc, falls bekannt, sonst Nordamerika. Änderungen gelten ab dem nächsten Spielstart.
 # Context: Dreamcast console region choice: follows the disc's IP.BIN area symbols. Room: ~28 characters.
 option-dc-region-auto = Automatisch
 # Context: Dreamcast console region choice. Room: ~28 characters.
