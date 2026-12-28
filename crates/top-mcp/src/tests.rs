@@ -35,6 +35,7 @@ struct Fake {
     step: Option<RuleId>,
     next: RuleId,
     trace: TraceLogView,
+    av: Option<crate::AvSummary>,
     cdl_config: Option<CdlConfig>,
     /// One flag byte per memory byte, empty while the logger is off.
     cdl: Vec<CdlFlags>,
@@ -60,6 +61,7 @@ impl Fake {
             step: None,
             next: 0,
             trace: TraceLogView::default(),
+            av: None,
             cdl_config: None,
             cdl: Vec::new(),
         }
@@ -351,6 +353,9 @@ impl Probe for Fake {
 }
 
 impl Machine for Fake {
+    fn av_info(&self) -> Option<crate::AvSummary> {
+        self.av
+    }
     fn info(&self) -> MachineInfo {
         MachineInfo {
             system: "Mega Drive".into(),
@@ -2147,6 +2152,7 @@ mod controllers;
 mod mame;
 pub(crate) mod native;
 mod neogeo;
+mod trace_diff;
 
 #[test]
 fn libretro_requires_explicit_session_open_and_host_support() {
