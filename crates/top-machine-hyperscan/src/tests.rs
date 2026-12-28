@@ -894,11 +894,13 @@ fn media_fault_propagates_cleanly_without_corrupting_prefix() {
     let clean_cut = Time::hyperscan(SPIN_UP_TICKS + SEEK_BASE_TICKS - 1);
     let mut recovery = sys.slot();
     let mut pcm = PcmCollector::new();
-    let mut sink = AvSink {
-        video: &mut NullVideo,
-        audio: &mut pcm,
+    let outcome = {
+        let mut sink = AvSink {
+            video: &mut NullVideo,
+            audio: &mut pcm,
+        };
+        sys.run_hyperscan_with_output(&mut Play, target, &mut recovery, &mut sink)
     };
-    let outcome = sys.run_hyperscan_with_output(&mut Play, target, &mut recovery, &mut sink);
     match outcome {
         RunOutcome::MediaFault { cut, fault } => {
             assert_eq!(fault.frame, 150);
@@ -925,7 +927,11 @@ fn media_fault_propagates_cleanly_without_corrupting_prefix() {
         clean_sys.machine().sdram().bytes()
     );
 
-    let retry = sys.run_hyperscan_with_output(&mut Play, target, &mut recovery, &mut sink);
+    let mut retry_sink = AvSink {
+        video: &mut NullVideo,
+        audio: &mut pcm,
+    };
+    let retry = sys.run_hyperscan_with_output(&mut Play, target, &mut recovery, &mut retry_sink);
     assert!(matches!(
         retry,
         RunOutcome::MediaFault { cut, fault } if cut == clean_cut && fault.frame == 150
