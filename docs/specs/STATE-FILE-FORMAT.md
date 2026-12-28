@@ -490,9 +490,16 @@ Matching PBC v4 (epoch 5 / 6) and v5 (7 / 8) Files remain loadable.
 The six-voice-plus-PSG acceptance golden now reaches both signed PCM rails
 (peak 32768, RMS 27582.6386, 33690 rail-valued samples out of 96000).
 This overload clipping is permitted by the adopted reference contract;
-source gains and expansion units are unchanged. Desktop makeup is now
-unity for MD/PBC, Mega CD and 32X, while standalone Sega 8-bit systems
-use 79/15 to match the reference PSG scale. This host-only change does not alter canonical PCM or epochs. See gain validation.
+source gains and expansion units are unchanged. Desktop makeup is unity
+for MD/PBC, Mega CD and 32X.
+
+Standalone PSG normalization supersedes the former 79/15 desktop boost
+for Sega 8-bit systems. The canonical PCM change advances SMS/GG to epoch
+19, Enhanced PSG to 20 (revision 2), SG/SC to 21, the linked GG pair to 2,
+ColecoVision to 3 and Pyūta Jr. to 2. Mixer layouts retain unscaled areas
+and grid phase. Older compatible Files migrate at the new gain. The GG
+pair requires its exact epoch and Enhanced PSG requires its matching
+revision.
 
 MACH v7 records the shared fast VDP DMA and first-rise six-button timing
 on native MD and cartridge 32X. It reads the v6 payload as-is and reports

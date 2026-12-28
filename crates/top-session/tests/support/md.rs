@@ -130,6 +130,7 @@ fn svp_board_reports_rom_and_ram_cheats_supported() {
 
 fn run_check(rom: &[u8], pal: bool, fields: u64) {
     let mut system = load(rom, pal, 1);
+    system.set_board_filter(top_core::MdBoardFilter::COMMON);
     let mut session = NativeSession::new(load(rom, pal, 2));
     session.set_dac_profile(SYNTHETIC);
     let mut split = NativeSession::new(load(rom, pal, 3));
@@ -949,6 +950,50 @@ fn port_selection_is_live_while_region_and_hardware_hacks_apply_on_load() {
             .video_hacks()
             .used(top_core::HackId::DebugForcing)
     );
+}
+
+#[test]
+fn board_filter_follows_live_preferences_across_slot_load_and_integrity_mode() {
+    use top_core::MdBoardFilter;
+
+    let mut session = NativeSession::new(load(&idle(), false, 1));
+    let edit = |key: &str, value: &str| HostEvent {
+        at: None,
+        kind: HostEventKind::Option {
+            key: key.into(),
+            value: value.into(),
+        },
+    };
+    assert_eq!(session.system.board_filter(), MdBoardFilter::COMMON);
+    session.push_event(edit("md_mix_profile", "cdx")).unwrap();
+    assert_eq!(session.system.board_filter(), MdBoardFilter::Cdx);
+    assert_eq!(
+        run_battery_field(&mut session, ExecutionPhase::Retained, 0),
+        RunOutcome::FrameDone
+    );
+    let slot = session.save_slot("CDX").unwrap();
+    session.push_event(edit("md_board_filter", "off")).unwrap();
+    session.load_slot(&slot).unwrap();
+    assert_eq!(session.system.board_filter(), MdBoardFilter::Bypass);
+    assert_eq!(session.settings().audio_mix().psg_percent, 59);
+    // The host can restore an inherited Custom profile with a single
+    // event. The model and gains already in that layer must survive.
+    for (key, value) in [
+        ("md_custom_board", "nomad"),
+        ("md_fm_volume", "120"),
+        ("md_psg_volume", "150"),
+        ("md_mix_profile", "custom"),
+        ("md_board_filter", "on"),
+    ] {
+        session.push_event(edit(key, value)).unwrap();
+    }
+    assert_eq!(session.system.board_filter(), MdBoardFilter::Nomad);
+    let mix = session.settings().audio_mix();
+    assert_eq!((mix.fm_percent, mix.psg_percent), (120, 150));
+    session.set_integrity_mode(true).unwrap();
+    assert_eq!(session.system.board_filter(), MdBoardFilter::COMMON);
+    session.set_integrity_mode(false).unwrap();
+    assert_eq!(session.system.board_filter(), MdBoardFilter::Nomad);
 }
 
 #[test]

@@ -43,26 +43,32 @@ impl Parameters {
             cartridge.map_or(([0; 32], 0), |cart| image(cart.image())),
         ];
         let tables = Machine::resource_table().fingerprint();
+        let mut params = Self {
+            media,
+            geometry,
+            tables,
+            fingerprint: [0; 16],
+        };
+        params.fingerprint = params.fingerprint_for(BEHAVIOUR_EPOCH);
+        params
+    }
+
+    fn fingerprint_for(&self, epoch: u16) -> [u8; 16] {
         let mut hash = Sha256::new();
         hash.update(MACHINE_TAG);
         hash.update(WIRING);
-        hash.update([geometry]);
-        hash.update(tables.to_be_bytes());
+        hash.update([self.geometry]);
+        hash.update(self.tables.to_be_bytes());
         hash.update(TICKS_PER_SECOND.to_be_bytes());
-        hash.update(BEHAVIOUR_EPOCH.to_be_bytes());
+        hash.update(epoch.to_be_bytes());
         hash.update(POSITIONAL_REVISION.to_be_bytes());
-        for (digest, len) in media {
+        for (digest, len) in self.media {
             hash.update(digest);
             hash.update(len.to_be_bytes());
         }
         let mut fingerprint = [0; 16];
         fingerprint.copy_from_slice(&hash.finalize()[..16]);
-        Self {
-            media,
-            geometry,
-            tables,
-            fingerprint,
-        }
+        fingerprint
     }
 
     pub fn with_file_identity<T>(&self, f: impl FnOnce(&Identity<'_>) -> T) -> T {
@@ -278,6 +284,11 @@ impl Stateful for Machine {
 }
 
 impl FileMachine for Machine {
+    // The previous mixer stored the same unscaled area and grid phase.
+    fn prior_file_fingerprint(&self, epoch: u32) -> Option<[u8; 16]> {
+        (epoch == 1).then(|| self.params.fingerprint_for(1))
+    }
+
     fn visit<V: Visitor>(s: &mut Scalars, visitor: &mut V) -> Result<(), file::Error> {
         macro_rules! visit {
             ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {

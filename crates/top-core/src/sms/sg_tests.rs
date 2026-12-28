@@ -507,7 +507,8 @@ fn sn76489a_write_on_clock_tie_noise_sequence_and_zero_reload() {
             .all(|pair| pair[1] - pair[0] == 16 * 1024),
         "{tone_changes:?}"
     );
-    assert!(pcm.0.iter().any(|frame| frame[0] > 0));
+    assert_eq!(machine.sms_session_identity().behaviour_epoch, 21);
+    assert_eq!(pcm.0.iter().map(|frame| frame[0]).max(), Some(8191));
     assert!(pcm.0.iter().all(|frame| frame[0] == frame[1]));
 }
 

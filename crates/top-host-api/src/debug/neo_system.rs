@@ -149,21 +149,36 @@ pub struct NeoCardDebug {
     pub free_entries: u8,
 }
 
-/// Formatting hint for a generic [`NeoProtectionField`].
+/// A protection register or status value, before panel formatting.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum NeoProtectionFieldKind {
-    Hex,
-    Decimal,
-    Bool,
-    Text,
+pub enum NeoProtectionValue {
+    /// Unsigned register and its display width in hexadecimal digits.
+    Hex(u32, usize),
+    Bytes([u8; 4]),
+    Decimal(usize),
+    Bool(bool),
+    Text(&'static str),
+}
+
+impl core::fmt::Display for NeoProtectionValue {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match *self {
+            Self::Hex(value, width) => write!(f, "${value:0width$X}"),
+            Self::Bytes([b0, b1, b2, b3]) => write!(f, "${b0:02X} ${b1:02X} ${b2:02X} ${b3:02X}"),
+            Self::Decimal(value) => write!(f, "{value}"),
+            Self::Bool(value) => f.write_str(if value { "High / Yes" } else { "Low / No" }),
+            Self::Text(value) => f.write_str(value),
+        }
+    }
 }
 
 /// One named state row emitted by any cartridge runtime protection device.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NeoProtectionField {
-    pub label: String,
-    pub value: String,
-    pub kind: NeoProtectionFieldKind,
+    /// Stable machine-readable name within this chip.
+    pub key: &'static str,
+    pub label: &'static str,
+    pub value: NeoProtectionValue,
 }
 
 /// Generic, additive runtime protection-chip view.

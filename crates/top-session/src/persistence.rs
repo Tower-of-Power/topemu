@@ -360,6 +360,8 @@ impl NativeSession<MdCd> {
         self.staging.debug = None;
         self.integrity_gate.enter(claim);
         self.system.set_audio_mix(top_core::MdAudioMix::VA3);
+        self.system
+            .set_board_filter(top_core::MdBoardFilter::COMMON);
         Ok(())
     }
 
@@ -368,6 +370,7 @@ impl NativeSession<MdCd> {
     pub fn leave_integrity_claim(&mut self) {
         self.integrity_gate.leave();
         self.system.set_audio_mix(self.settings.audio_mix());
+        self.system.set_board_filter(self.settings.board_filter());
     }
 
     /// Close or open the integrity gate. Delegates to
@@ -402,6 +405,8 @@ impl NativeSession<MdCd> {
                 self.staging.debug = None;
                 self.integrity_gate.force_without_claim();
                 self.system.set_audio_mix(top_core::MdAudioMix::VA3);
+                self.system
+                    .set_board_filter(top_core::MdBoardFilter::COMMON);
             }
         } else {
             self.leave_integrity_claim();

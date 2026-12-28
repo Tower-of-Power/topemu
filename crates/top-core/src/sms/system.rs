@@ -984,9 +984,9 @@ impl SmsStateExt for System<Sms> {
 }
 
 fn incompatible_enhancement(machine: &SmsMachine, epoch: u32) -> bool {
-    // Epochs 13 and 14 distinguish the PSG options before the VDP blanking change.
+    // Keep identifying the other PSG option in older Files and Positional images.
     matches!(
         (machine.config.2, epoch),
-        (false, 14 | ENHANCED_PSG_EPOCH) | (true, 13 | BEHAVIOUR_EPOCH)
+        (false, 14 | 16 | ENHANCED_PSG_EPOCH) | (true, 13 | 15 | BEHAVIOUR_EPOCH)
     )
 }

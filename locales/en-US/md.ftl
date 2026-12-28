@@ -117,3 +117,10 @@ md-cartfx-requires-play = CartFX-HUR needs a build that supports the Fastest pro
 md-pro-requires-play = The PRO graphics accelerator needs a build that supports the Fastest profile with Strict video off.
 # Context: Launch refusal for the live Irem M92 board on 32X.
 md-m92-requires-play = Live Irem M92 needs a build that supports the 32X Fastest profile with Strict video off.
+
+# Context: Mega Drive Audio tab, the on/off switch for the console output filter. Room: ~24 characters.
+option-md-board-filter = Board filter
+    .help = Use the low-pass filter measured on the selected console. Turn it off to hear the unfiltered mix.
+# Context: Mega Drive Audio tab, console model used by the Custom mix. Room: ~24 characters.
+option-md-custom-board = Filter model
+    .help = Custom starts with the filter of the previous mix profile. Changing the model keeps your volume settings.

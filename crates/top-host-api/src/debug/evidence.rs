@@ -3,6 +3,10 @@
 //! single retained history. No dictionary key indexes a legacy CPU mask.
 
 use super::{AddressSpace, DebugError, SourceId};
+use alloc::{
+    string::String,
+    sync::{Arc, Weak},
+};
 use core::num::NonZeroU8;
 pub use top_bus::observe::{
     EvidenceBacking, EvidenceKey, EvidenceKind, EvidencePart, EvidenceRecord, PhysicalSpan,
@@ -146,6 +150,58 @@ impl QualifiedLocation {
     }
 }
 
+/// A transition proven by execution. An interrupt or exception supersedes
+/// normal flow, even if its handler happens to have the predicted PC.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum EdgeKind {
+    Call,
+    Jump,
+    Branch,
+    Fallthrough,
+    Return,
+    ReturnMismatch,
+    Interrupt,
+    Exception,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct EdgeKey {
+    pub origin: QualifiedLocation,
+    pub destination: QualifiedLocation,
+    pub kind: EdgeKind,
+}
+
+/// Link to a successful read fragment identified by the producer as an
+/// input to a transfer. Its journal row can expire independently.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ContributingRead(EvidencePart, ContinuitySegment);
+
+impl ContributingRead {
+    #[must_use]
+    pub const fn segment(self) -> ContinuitySegment {
+        self.1
+    }
+
+    #[must_use]
+    pub const fn part(self) -> EvidencePart {
+        self.0
+    }
+}
+
+/// One resident aggregate. Times are the destination's execution edges.
+/// Context belongs to the most recent traversal, including absent evidence.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ObservedEdge {
+    pub key: EdgeKey,
+    pub count: u64,
+    /// True once a further traversal could no longer be counted.
+    pub saturated: bool,
+    pub first: crate::Time,
+    pub last: crate::Time,
+    pub read: Option<ContributingRead>,
+    pub delay_slot: Option<QualifiedLocation>,
+}
+
 /// Worst-case payload of one full view, including all referenced names.
 /// Collectors must share the remaining byte budget with derived coverage.
 pub const MAX_VIEW_BYTES: usize = MAX_PRODUCERS
@@ -155,6 +211,41 @@ pub const MAX_VIEW_BYTES: usize = MAX_PRODUCERS
     + MAX_RECORDS * size_of::<EvidenceRecord>();
 const _: () = assert!(MAX_VIEW_BYTES <= MAX_BYTES);
 
+/// A whole pinned storage occurrence with its physical labels at the cut.
+/// Order labels by strictly increasing byte offset. Never resolve a label
+/// through a logical window that may have changed since the observation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EvidenceImage {
+    pub store: StoreId,
+    pub generation: u64,
+    pub writable: bool,
+    pub bytes: Arc<[u8]>,
+    pub labels: Arc<[(u64, String)]>,
+}
+
+/// Event-time metadata parallel to the retained fragments. A missing
+/// occurrence or map is a loss, never an invitation to use the current bus.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EvidenceOrigin {
+    pub generation: Option<u64>,
+    pub mapping_revision: Option<u64>,
+}
+
+/// ADR-0085 inputs borrowed together in one stopped debugger operation.
+pub struct EvidenceCut<'a> {
+    pub view: EvidenceView<'a>,
+    pub cut: crate::Time,
+    pub mapping_revision: u64,
+    pub symbol_revision: u64,
+    pub origins: &'a [EvidenceOrigin],
+    /// Strictly ordered by (store, generation).
+    pub images: &'a [EvidenceImage],
+    /// The session holds the sole strong reference across ordinary stops
+    /// and edits. Drop it on history discontinuity or integrity admission.
+    /// Readers must never retain a strong reference.
+    pub access: Weak<()>,
+}
+
 /// Optional capability returned by [`crate::Probe::physical_evidence`].
 pub trait PhysicalEvidence {
     /// Borrow the retained records at the current cut without running the machine.
@@ -162,6 +253,15 @@ pub trait PhysicalEvidence {
     /// # Errors
     /// Return `Unavailable` while disabled or `Refused` under integrity policy.
     fn read(&self) -> Result<EvidenceView<'_>, DebugError>;
+
+    /// Pin the selected images and lend the corresponding retained prefix.
+    ///
+    /// # Errors
+    /// `Unsupported` for record-only adapters. Otherwise the same refusals as
+    /// [`Self::read`]. A failure must leave the capture intact.
+    fn freeze(&self) -> Result<EvidenceCut<'_>, DebugError> {
+        Err(DebugError::Unsupported)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -342,6 +442,41 @@ impl<'a> EvidenceView<'a> {
             physical_start: span.start,
             unit: descriptor.unit,
         })
+    }
+
+    /// Check a location against this composition, including the full
+    /// mapping window and the producer's logical address unit.
+    #[must_use]
+    pub fn contains_location(&self, location: QualifiedLocation) -> bool {
+        let scope = location.scope();
+        self.producer(scope.plane.producer)
+            .is_some_and(|p| p.unit == scope.unit && p.space == scope.space)
+            && self.planes.binary_search(&scope.plane).is_ok()
+            && self.store(scope.plane.store).is_some_and(|store| {
+                // LocationScope construction already proved this end fits.
+                scope.physical_start + (scope.end - scope.first) * u64::from(scope.unit.get())
+                    <= store.byte_len
+            })
+    }
+
+    /// Identify a data read by its index in this validated view. The
+    /// adapter supplies causality. Adjacency alone never establishes it.
+    #[must_use]
+    pub fn contributing_read(
+        &self,
+        index: usize,
+        segment: ContinuitySegment,
+    ) -> Option<ContributingRead> {
+        let row = self.records.get(index)?;
+        matches!(
+            row.kind,
+            EvidenceKind::Cycle {
+                kind: CycleKind::Read | CycleKind::RmwRead | CycleKind::IoRead,
+                role: CycleRole::Data,
+                status: CycleStatus::Ok,
+            }
+        )
+        .then_some(ContributingRead(row.part, segment))
     }
 
     /// Includes ignored writes, unknown origins and unbacked accesses.

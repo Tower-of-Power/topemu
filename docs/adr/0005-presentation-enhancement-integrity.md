@@ -1191,7 +1191,7 @@ is a separate decision.
 
 §4 makes the board audio profile machine identity because its history is
 machine state. The Mega Drive board output filter
-([specification](../specs/md/output-filter.md)) is an exception. It is the
+([specification](../../crates/top-audio/src/md/filter.rs)) is an exception. It is the
 last linear stage before the host's percentages, nothing in the machine
 reads it, and it advances only on samples whose audio is kept, so that a run
 that discards audio does not pay for it.
