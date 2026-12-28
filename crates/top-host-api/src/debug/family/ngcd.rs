@@ -51,6 +51,13 @@ pub struct NgcdDecoderView {
 
 /// Debugger methods of the Neo Geo CD.
 pub trait NgcdProbeExt: Probe {
+    /// Whether an observed run anchors the call journal at the current cut.
+    /// An anchored journal can be empty if there were no transfers.
+    ///
+    /// # Errors
+    /// Returns [`DebugError::Refused`] under an integrity claim.
+    fn call_history_anchored(&self) -> Result<bool, DebugError>;
+
     /// Inspect the current cut without strobing ports or enabling telemetry.
     ///
     /// # Errors

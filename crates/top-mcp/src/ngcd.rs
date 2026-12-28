@@ -96,7 +96,7 @@ fn history(bus: Option<&NeoBusView>, from: usize, limit: usize) -> Value {
     })
 }
 
-fn record(dma: &NeoDma) -> Value {
+pub(crate) fn record(dma: &NeoDma) -> Value {
     let outcome = match dma.outcome {
         NeoDmaOutcome::Applied => "applied",
         NeoDmaOutcome::Unarmed => "unarmed",
@@ -113,15 +113,7 @@ fn record(dma: &NeoDma) -> Value {
         NeoDmaMode::AddressBytes => "address_bytes",
         _ => "unknown",
     });
-    let target = dma.target.map(|target| match target {
-        NeoDmaTarget::Program => "program",
-        NeoDmaTarget::Palette => "palette",
-        NeoDmaTarget::Sprite => "sprite",
-        NeoDmaTarget::Pcm => "pcm",
-        NeoDmaTarget::Fix => "fix",
-        NeoDmaTarget::SoundRam => "sound_ram",
-        _ => "unknown",
-    });
+    let target = dma.target.map(target_name);
     let source = match dma.source {
         NeoDmaSource::Generated => json!({"kind": "generated"}),
         NeoDmaSource::Memory { address } => json!({"kind": "memory", "address": address}),
@@ -134,4 +126,16 @@ fn record(dma: &NeoDma) -> Value {
         "programmed": dma.programmed, "words": dma.words, "stored_words": dma.stored_words(),
         "release_edge": dma.release_edge, "hold_ticks": dma.hold_ticks, "parked_ticks": dma.parked_ticks,
     })
+}
+
+pub(crate) fn target_name(target: NeoDmaTarget) -> &'static str {
+    match target {
+        NeoDmaTarget::Program => "program",
+        NeoDmaTarget::Palette => "palette",
+        NeoDmaTarget::Sprite => "sprite",
+        NeoDmaTarget::Pcm => "pcm",
+        NeoDmaTarget::Fix => "fix",
+        NeoDmaTarget::SoundRam => "sound_ram",
+        _ => "unknown",
+    }
 }
