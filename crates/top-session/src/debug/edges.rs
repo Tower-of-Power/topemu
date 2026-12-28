@@ -244,9 +244,9 @@ impl<'a> EdgeRecorder<'a> {
     ) -> Option<Phase> {
         let key = event.key;
         let valid = |pc| self.qualified(key.producer, pc);
-        match (event.flow, phase) {
-            (Flow::Execute(pc), prior) if valid(pc) => {
-                self.complete(prior, pc, key.at);
+        match (event.flow, *phase) {
+            (Flow::Execute(pc), _) if valid(pc) => {
+                self.complete(phase, pc, key.at);
                 Some(Phase::Running { origin: pc })
             }
             (Flow::Interrupt(origin), _) if valid(origin) => Some(Phase::Handler {
@@ -255,7 +255,7 @@ impl<'a> EdgeRecorder<'a> {
             }),
             (Flow::Exception, Phase::Running { origin } | Phase::InSlot { slot: origin, .. }) => {
                 Some(Phase::Handler {
-                    origin: *origin,
+                    origin,
                     kind: EdgeKind::Exception,
                 })
             }
@@ -279,7 +279,7 @@ impl<'a> EdgeRecorder<'a> {
                     }
                 }
                 Some(Phase::Retired {
-                    origin: *origin,
+                    origin,
                     transfer,
                     slot: None,
                 })
@@ -292,8 +292,8 @@ impl<'a> EdgeRecorder<'a> {
                     slot: None,
                 },
             ) if transfer.delayed && valid(slot) => Some(Phase::InSlot {
-                origin: *origin,
-                transfer: *transfer,
+                origin,
+                transfer,
                 slot,
             }),
             (
@@ -304,9 +304,9 @@ impl<'a> EdgeRecorder<'a> {
                     slot,
                 },
             ) => Some(Phase::Retired {
-                origin: *origin,
-                transfer: *transfer,
-                slot: Some(*slot),
+                origin,
+                transfer,
+                slot: Some(slot),
             }),
             _ => None,
         }

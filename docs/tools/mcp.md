@@ -222,6 +222,7 @@ session.close      {"session":"ref"}
 | Symbols | `symbols.load` |
 | Processors | `cpu.list`, `cpu.registers`, `cpu.write_registers`, `cpu.read_memory`, `cpu.write_memory`, `cpu.disassemble` |
 | Memory | `mem.spaces`, `mem.read`, `mem.write`, `memory.list`, `memory.read`, `memory.write`, `memory.track_writers`, `memory.last_writer` |
+| Neo Geo debugger logs | `debug.events`, `debug.faults`, `debug.profile`, `debug.call_history` |
 | Neo Geo AES/MVS | `neogeo.banks`, `neogeo.system`, `neogeo.driver_fingerprint` |
 | Hosted libretro | `libretro.cores` |
 | Native ports | `native.inspect` |
@@ -418,6 +419,83 @@ source, target, programmed count, iterations, stored words and bus timing.
 Null LBAs indicate missing attribution. Null `parked_ticks` means the wait
 has not been paired. Use `next` as the next zero-based `from` offset until
 null, keeping the same cut and epoch. The default `limit` is 16 (1–64).
+
+### Neo Geo debugger logs
+
+These tools require an admitted AES, MVS or Neo Geo CD debugger. A read
+never enables capture or advances time. Only the run in this example
+executes guest code.
+
+```text
+debug.events       {"action":"enable"}
+debug.events       {"stream":"bus","action":"enable"}
+debug.faults       {"action":"enable"}
+debug.profile      {"action":"enable"}
+run.step_frames    {"frames":1}
+debug.events       {"category":"lspc","line":24}
+debug.events       {"stream":"bus","category":"mailbox","limit":8}
+debug.faults       {"kind":"neo-vram-spacing"}
+debug.profile      {"cpu":"m68k","table":"functions"}
+debug.call_history {"cpu":"z80"}
+debug.events       {"stream":"bus","action":"clear"}
+debug.events       {"stream":"bus","action":"disable"}
+```
+
+The two event streams, fault detectors and profiler are independent.
+`action` defaults to `view`. Use `enable` to collect on subsequent runs,
+`clear` to start a fresh epoch while enabled, or `disable` to discard the
+log. A control acts on the whole selected collector even with filters.
+Disabled views have `enabled:false`, null `epoch` and `gaps`, and no pages.
+Clearing a disabled log fails. Gaps count breaks in observation. All edges
+and durations use board ticks in `clock_domain`.
+
+Each page has `records`, a filtered count `matched`, a zero-based `from`
+(default 0) and `next` (null at the end). Pass `next` as `from` with the
+same filters, session, cut and epoch. The default `limit` is 16, range
+1–64 per ring or CPU. Logs are oldest first. Profile tables use their
+own order below.
+
+- `debug.events` defaults to `stream:"events"`. Filter by `field`, physical
+  `line` or `category` (`lspc`, `palette`, `irq`, `mailbox`, `ym`, `cd`, `dma`,
+  `reset`). Each event includes its sequence, tick, kind, payload, field,
+  field-relative row, physical line and dot at the bus effect. `retained`
+  and `dropped` cover the entire ring before filtering.
+- `stream:"bus"` returns a snapshot, cumulative totals and five independent
+  pages. Waits and fault findings identify the CPU by `cpu` and numeric
+  `source` when known. IRQs report the `sources` bitmask and decoded
+  `source_names`. Use `category` to select `wait`, `irq`, `mailbox`, `watchdog` or
+  `dma`. Each has its own sequence and eviction count (`dropped`). Mailbox
+  overwrites are separate from evictions. Read `delay_ticks` measures time
+  since the observed write, with null for missing context. DMA starts use
+  the same fields as `ngcd.state` in chronological order. `source_lba` and
+  `source_last_lba` identify the first and last sectors when known.
+- `debug.faults` lists all seven `detectors` with their IDs, titles and
+  evidence even when disabled. Filter findings by `kind` using a detector
+  ID. Each firing detector has one row with first and last ticks, count,
+  first measurement, bound, worst measurement and available CPU, PC, line
+  and spacing rule. VRAM spacing uses CPU cycles.
+- `debug.profile` captures both CPUs. Select `cpu` (`m68k` or `z80`) to
+  page one. Each reports total executions and ticks, resets and `loss`,
+  including omitted costs, dropped events, unmatched boundaries and stack
+  discontinuities. The CPUs overlap in time. `through` is the last observed
+  cut or null. Table `pcs` (default) orders by decreasing ticks and
+  `functions` by decreasing self ticks. Approximate costs are subsets
+  attributed without an observed entry. Table `calls` lists paths in
+  first-seen order with absolute parent indices across pages.
+- `debug.call_history` is read-only. It reads the selected CPU's existing
+  journal (default `m68k`, up to 64 transfers). `anchored:false` means no
+  observed run anchors this cut. An anchored empty journal means no retained
+  transfers. The journal restarts after unobserved execution or a timeline
+  change. `approximate` flags stack changes outside transfers. The probe
+  gives no eviction count, so `dropped` is null. A transfer reports its
+  destination PC, stack level, raw bank sample and any observed frame.
+
+On AES/MVS, `missing_cartridge_events` lists missing board notifications
+until RE-NG-09. Only YM writes reach the raster log. Empty mailbox, IRQ,
+watchdog, reset, LSPC and palette histories cannot establish inactivity.
+The watchdog and command NMI detectors also depend on missing notifications.
+Profile addresses are `logical_only`. Raw bank samples do not establish full
+cartridge mappings (RE-NG-12) or identify a CD program generation.
 
 ### Neo Geo video snapshots
 

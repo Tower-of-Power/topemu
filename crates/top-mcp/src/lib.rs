@@ -25,6 +25,7 @@ mod io_tools;
 mod lspc;
 mod mame;
 mod native;
+mod neo_debug;
 mod neogeo;
 mod ngcd;
 mod protocol;

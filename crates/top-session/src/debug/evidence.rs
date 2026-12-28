@@ -29,7 +29,7 @@
 mod edges;
 pub use edges::{EdgeMark, EdgePass, EdgeRecorder};
 
-use super::cdl::modified_code;
+use super::{cdl::modified_code, overlays::OverlayHistory};
 use alloc::{boxed::Box, vec, vec::Vec};
 use top_core::{InputKind, ProbeEvent, Rewind, Time, observe::DecodeEvent};
 use top_host_api::{
@@ -107,13 +107,14 @@ struct Shadow {
     end: Option<Time>,
 }
 
-// Reserve the full sparse CDL and dictionary alongside both preallocated
-// vectors and the live shadow plus ADR-0013 marks at S and T. Each view
-// borrows the journal, so its record storage is charged only once.
+// Reserve sparse CDL, overlay history (including its pass) and dictionary
+// alongside both preallocated vectors, the live shadow and ADR-0013 marks
+// at S and T. Each view borrows the journal, so charge its rows only once.
 const COPIES: usize = 3;
 const JOINS: usize = 5;
 const DICTIONARY: usize = MAX_VIEW_BYTES - MAX_RECORDS * size_of::<EvidenceRecord>();
 const FIXED: usize = SparseCdl::MAX_PAYLOAD_BYTES
+    + OverlayHistory::MAX_PAYLOAD_BYTES
     + DICTIONARY
     + size_of::<Stage<'static>>()
     + 2 * size_of::<Mark>()
@@ -178,7 +179,7 @@ impl<'a> Stage<'a> {
         })
     }
 
-    /// Maximum combined row count with sparse coverage and both rollback marks.
+    /// Maximum combined rows with sparse coverage, overlays and both rollback marks.
     pub const MAX_ROWS: usize = CAPACITY;
 
     /// Largest stage that leaves space for the optional recorder, its
@@ -606,6 +607,22 @@ impl<'a> SparseCdl<'a> {
             ram_code_writes: 0,
             dropped: 0,
         })
+    }
+
+    /// Start an independent, opt-in RAM history using the same validated
+    /// composition. The workspace supplies a fresh segment on every attach.
+    #[must_use]
+    pub fn overlays(
+        &self,
+        segment: top_host_api::evidence::ContinuitySegment,
+    ) -> OverlayHistory<'a> {
+        OverlayHistory::new(
+            segment,
+            self.producers,
+            self.stores,
+            self.planes,
+            self.writable,
+        )
     }
 
     /// Apply a newly retained batch once, in semantic order. Supply all
