@@ -1406,8 +1406,9 @@ mod board_tests;
 #[cfg(test)]
 mod tests;
 
-pub use fetch::Fetch;
+pub use fetch::{Fetch, FixSample, SpriteSample};
 pub use grid::BoardGrid;
+pub use inspect::{FixHit, HitTest, SpriteHit};
 pub use palette::{Lanes, PaletteRam};
 use raster::Raster;
 pub use raster::{
@@ -1476,21 +1477,22 @@ pub struct Graphics<'a> {
 }
 
 impl Fetch for Graphics<'_> {
-    fn sprite_pen(&self, tile: u32, row: usize, col: usize) -> u16 {
-        // CD has 15 tile-address bits. SCB1's upper tile bits have no effect.
-        let tile = (tile & 0x7fff) as usize;
-        let half = if col < 8 { 64 } else { 0 };
-        let offset = tile * 128 + half + row * 4;
-        let planes = &self.sprites[offset..offset + 4];
-        let bit = col & 7;
-        let plane = |index: usize| u16::from((planes[index] >> bit) & 1);
-        plane(1) | (plane(0) << 1) | (plane(3) << 2) | (plane(2) << 3)
+    fn sprite_sample(&self, tile: u32, row: usize, col: usize) -> Option<SpriteSample> {
+        // CD has 15 tile-address bits and stores planes in upload order.
+        let base = (tile & 0x7fff) as usize * 128;
+        Some(SpriteSample::read(
+            self.sprites,
+            base,
+            row,
+            col,
+            [1, 0, 3, 2],
+        ))
     }
 
-    fn fix_pen(&self, tile: u16, _bank: u8, row: usize, col: usize) -> u16 {
-        // CD has one 128 KiB fix store and no banking.
-        let offset = usize::from(tile & 0x0fff) * 32 + FIX_PAIRS[col / 2 % 4] + row;
-        u16::from((self.fix[offset] >> (4 * (col % 2))) & 15)
+    fn fix_sample(&self, tile: u16, _bank: u8, row: usize, col: usize) -> Option<FixSample> {
+        let base = usize::from(tile & 0x0fff) * 32;
+        let byte = base + FIX_PAIRS[col / 2 % 4] + row;
+        Some(FixSample::read(self.fix, base, byte, col))
     }
 
     fn lookup(&self, table: usize, row: usize) -> u8 {

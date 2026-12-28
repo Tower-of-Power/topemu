@@ -231,7 +231,7 @@ session.close      {"session":"ref"}
 | Disassembly | `disasm.configure`, `disasm.start`, `disasm.stop`, `disasm.analyze`, `disasm.status`, `disasm.export` |
 | Input and media | `input.set`, `input.tap`, `input.key`, `input.console`, `input.get`, `media.tray`, `media.insert` |
 | Picture | `video.screenshot` (PNG, with optional `crop`, `scale`, `grid`), `video.analyze`, `video.export_frame` (PPM), `video.lspc` (passive Neo Geo LSPC counters) |
-| Neo Geo video | `lspc.inspect`, `lspc.sprites`, `lspc.fix`, `lspc.palette` |
+| Neo Geo video | `lspc.inspect`, `lspc.hit_test`, `lspc.sprites`, `lspc.fix`, `lspc.palette` |
 | Audio | `audio.status`, `audio.capture`, `audio.clear`, `audio.analyze`, `audio.export_wav` |
 | Side-by-side compare | `compare.step`, `compare.frames`, `compare.audio`, `compare.filmstrip`, `compare.find_frame`, `compare.pixel`, `compare.palette` |
 | States | `state.save`, `state.list`, `state.load` |
@@ -301,6 +301,7 @@ one cut. Other systems refuse these tools.
 
 ```text
 lspc.inspect {"line":0}
+lspc.hit_test {"x":12,"y":0,"mode":"snapshot"}
 lspc.sprites {"start":2,"count":1}
 lspc.fix {"column":5,"row":3,"width":2,"height":1}
 lspc.palette {"bank":1,"start":16,"count":16}
@@ -333,6 +334,38 @@ lspc.palette {"bank":1,"start":16,"count":16}
 
 Omitted sizes shrink to fit the remaining space. Explicit sizes must be
 positive and fit within the requested map or bank and the page limits.
+
+#### Resolving a native pixel
+
+`lspc.hit_test` requires `x` (0–319) and `y` (0–223 NTSC, 0–255 PAL).
+The only `mode` is `snapshot` (default). The result identifies the cut with
+`masterClock` and `clock_domain`. It reconstructs the composition from current
+storage and latches. An already prepared line or the last screenshot may
+differ after a mid-frame write. With `video_enabled` false the reconstruction
+still describes the layers, even though the chip is holding the old picture.
+
+`candidates` lists the backdrop, admitted sprites covering X in increasing
+strip order, then FIX. Disabled layers are omitted. The 96-strip limit
+applies before horizontal clipping and transparency. `winner_index` selects
+the last opaque candidate (zero-based) and `winner` names its layer.
+Each candidate includes `transparent` and a `color` with palette bank,
+within-bank index, palette number, pen, raw word and dark bit. A transparent
+pen's word is for inspection only. The backdrop uses index 4095.
+
+- A sprite gives its own SCB2–4 in `controls` and the head's in `chain_from`
+  for sticky strips. The resolved origin, width, height and shrink codes
+  reflect inheritance. `l0` gives the table, lookup row, byte offset, value
+  and mirror state. `slot` selects the `scb1` pair. `programmed` and `fetched`
+  are the 20-bit tile numbers before and after auto-animation. Pixel `row`
+  and `column` include flips.
+- FIX gives the map `cell`, its resolved bank, the `markers` consulted in
+  order and the pixel within the tile. All VRAM addresses are word indices.
+- `physical` uses byte offsets from the start of the selected normalized
+  `store` after board masking. For `c` or CD `sprite_ram`, it reports the
+  128-byte tile base, four plane offsets in pen-bit order and the bit
+  within each byte. For `s`, `sfix` or CD `fix_ram`, it gives the 32-byte
+  tile base, byte and nibble (0 low, 1 high). An absent store or a hole
+  beyond the last populated C tile yields null and a transparent pen.
 
 ### Controllers, keyboards and console switches
 
