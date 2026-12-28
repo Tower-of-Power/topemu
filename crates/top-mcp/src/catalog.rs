@@ -296,6 +296,11 @@ pub(crate) fn resolve(probe: &dyn Probe, space: AddressSpace, address: &Address)
             "`{text}` is ambiguous. Send a JSON number, or write 0x{text}."
         )));
     }
+    if text.starts_with("sym:") {
+        return Err(ToolError::new(
+            "This address requires a supported symbol mapping guard.",
+        ));
+    }
     probe.evaluate_address(space, text).map_err(|error| {
         ToolError(format!(
             "Could not resolve the address `{text}`. {}",

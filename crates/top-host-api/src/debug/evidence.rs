@@ -82,6 +82,7 @@ pub struct ImageGeneration {
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct LocationScope {
     plane: EvidencePlane,
+    cpu: Option<SourceId>,
     space: AddressSpace,
     occurrence: OccurrenceId,
     first: u64,
@@ -91,6 +92,12 @@ pub struct LocationScope {
 }
 
 impl LocationScope {
+    /// Debugger source of this CPU instance, if advertised by the composition.
+    #[must_use]
+    pub const fn cpu(self) -> Option<SourceId> {
+        self.cpu
+    }
+
     #[must_use]
     pub const fn plane(self) -> EvidencePlane {
         self.plane
@@ -253,6 +260,16 @@ pub trait PhysicalEvidence {
     /// # Errors
     /// Return `Unavailable` while disabled or `Refused` under integrity policy.
     fn read(&self) -> Result<EvidenceView<'_>, DebugError>;
+
+    /// Canonical mapping for a stopped logical memory inspection at this cut.
+    /// Never use it to qualify historical events or queued instructions.
+    ///
+    /// # Errors
+    /// Return `Unavailable` for unknown backing or generation and `Unsupported`
+    /// if the session cannot prove the mapping.
+    fn mapped_scope(&self, _source: SourceId, _logical: u64) -> Result<LocationScope, DebugError> {
+        Err(DebugError::Unsupported)
+    }
 
     /// Pin the selected images and lend the corresponding retained prefix.
     ///
@@ -435,6 +452,10 @@ impl<'a> EvidenceView<'a> {
             .ok_or(DebugError::InvalidTarget)?;
         Ok(LocationScope {
             plane,
+            cpu: match descriptor.kind {
+                ProducerKind::Cpu { .. } => descriptor.source,
+                ProducerKind::Dma | ProducerKind::Device => None,
+            },
             space: descriptor.space,
             occurrence,
             first,

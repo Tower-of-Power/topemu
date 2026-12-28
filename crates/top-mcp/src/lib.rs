@@ -32,6 +32,7 @@ mod regions;
 mod run;
 mod script;
 mod server;
+mod symbols;
 mod tools;
 mod trace;
 mod visual;

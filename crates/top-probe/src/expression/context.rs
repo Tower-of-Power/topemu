@@ -154,7 +154,7 @@ fn master(cpu: Cpu) -> Option<MasterSlot> {
     }
 }
 
-fn source(cpu: Cpu) -> Option<u16> {
+pub(super) fn source(cpu: Cpu) -> Option<u16> {
     match cpu {
         Cpu::M68k => Some(observe::SOURCE_M68000),
         Cpu::Z80 => Some(observe::SOURCE_Z80),
@@ -172,6 +172,15 @@ impl EventOperands<'_> {
 }
 
 impl Context<'_> {
+    pub(super) fn cpu_source(&self) -> Option<top_host_api::SourceId> {
+        let id = match self {
+            Self::Event { fact, .. } => fact.source,
+            Self::Stop { cpu, .. } => source(*cpu)?,
+            _ => return None,
+        };
+        Some(top_host_api::SourceId(u32::from(id)))
+    }
+
     pub(super) fn snes_byte(&self, space: SnesSpace, addr: u32) -> Result<u8, Unavailable> {
         let Self::SnesStop { system, .. } = self else {
             return Err(Unavailable::WrongCpu);

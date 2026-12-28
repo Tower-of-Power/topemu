@@ -2,9 +2,11 @@
 //! Opt-in symbol index over event-time mappings (ADR-0086). The legacy
 //! importer knows the decoder, but only its caller can supply the instance.
 
-use super::{Cpu, Symbols};
+use super::{Cpu, SourceLines, Symbols, gnu};
 use alloc::{
     collections::{BTreeMap, BTreeSet},
+    format,
+    string::String,
     sync::Arc,
     vec::Vec,
 };
@@ -31,6 +33,7 @@ pub struct QualifiedLabel {
 pub struct QualifiedSymbols {
     labels: BTreeMap<QualifiedLocation, Vec<QualifiedLabel>>,
     names: BTreeMap<Arc<str>, BTreeSet<QualifiedLocation>>,
+    imports: BTreeMap<LocationScope, Import>,
 }
 
 impl QualifiedSymbols {
@@ -87,12 +90,187 @@ impl QualifiedSymbols {
     /// are ambiguous, even if the spelling and the image bytes are identical.
     #[must_use]
     pub fn lookup(&self, name: &str, scope: Option<LocationScope>) -> Option<QualifiedLocation> {
-        let mut matches = self
-            .names
-            .get(name)?
-            .iter()
-            .filter(|at| scope.is_none_or(|selected| at.scope() == selected));
-        let at = *matches.next()?;
+        let mut matches = self.targets(name, scope);
+        let at = matches.next()?;
         matches.next().is_none().then_some(at)
     }
+
+    pub(crate) fn targets(
+        &self,
+        name: &str,
+        scope: Option<LocationScope>,
+    ) -> impl Iterator<Item = QualifiedLocation> + '_ {
+        self.names
+            .get(name)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(move |at| scope.is_none_or(|selected| at.scope() == selected))
+    }
+
+    /// Exact nm source coordinates in this window. A symbol says nothing
+    /// about the instructions between its start and the next symbol.
+    #[must_use]
+    pub fn source_lines(&self, scope: LocationScope) -> Option<&SourceLines> {
+        self.imports.get(&scope).map(|import| &import.lines)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SymbolFormat {
+    Map,
+    Nm,
+    Ld,
+}
+
+#[derive(Clone, Debug)]
+struct Import {
+    rows: usize,
+    bytes: usize,
+    lines: SourceLines,
+}
+
+fn map_row(line: &str) -> Result<Option<gnu::Row<'_>>, &'static str> {
+    let mut fields = line
+        .split('#')
+        .next()
+        .unwrap_or("")
+        .split_ascii_whitespace();
+    let Some(value) = fields.next() else {
+        return Ok(None);
+    };
+    let address = gnu::hex(value)?;
+    let name = fields.next().ok_or("missing label")?;
+    if fields.next().is_some() {
+        return Err("unexpected text after label");
+    }
+    Ok(Some(gnu::Row {
+        address,
+        name,
+        source: None,
+    }))
+}
+
+impl QualifiedSymbols {
+    /// Replace scoped user bindings and source rows for one window only.
+    /// The caller supplies the CPU through the checked mapping. No paths
+    /// in the input are opened. Returns the number of accepted symbol rows.
+    ///
+    /// # Errors
+    /// Malformed, empty, oversized or out-of-window input leaves every
+    /// previous binding and source row intact.
+    pub fn load(
+        &mut self,
+        scope: LocationScope,
+        format: SymbolFormat,
+        origin: &str,
+        text: &str,
+    ) -> Result<usize, String> {
+        const MAX_BYTES: usize = 4 * 1024 * 1024;
+        const MAX_ROWS: usize = 65_536;
+        if origin.is_empty() || origin.len() > 256 || origin.chars().any(char::is_control) {
+            return Err("invalid symbol origin".into());
+        }
+        let mut bytes = text.len();
+        let mut count = 0;
+        for (_, prior) in self.imports.iter().filter(|(key, _)| **key != scope) {
+            bytes = bytes.saturating_add(prior.bytes);
+            count += prior.rows;
+        }
+        if bytes > MAX_BYTES {
+            return Err("symbol input exceeds 4 MiB".into());
+        }
+        let mut linker = gnu::LinkMap::default();
+        let mut lines = SourceLines::linear();
+        let mut pending = Vec::new();
+        let mut aliases = BTreeMap::new();
+        for (index, raw) in text.lines().enumerate() {
+            let error = |message: &str| format!("{origin}:{}: {message}", index + 1);
+            if raw.chars().any(|c| c.is_control() && c != '\t') {
+                return Err(error("invalid control character"));
+            }
+            let line = raw.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let Some(row) = (match format {
+                SymbolFormat::Map => map_row(line),
+                SymbolFormat::Nm => gnu::nm(line).map(Some),
+                SymbolFormat::Ld => linker.parse(line, &scope.logical()),
+            })
+            .map_err(error)?
+            else {
+                continue;
+            };
+            let at = scope
+                .at(row.address)
+                .ok_or_else(|| error("address outside mapping"))?;
+            if !valid_name(row.name) {
+                return Err(error("invalid label"));
+            }
+            let n = aliases.entry(at).or_insert(0);
+            *n += 1;
+            if *n > 256 || count + pending.len() >= MAX_ROWS {
+                return Err(error("too many aliases or symbols"));
+            }
+            if let Some((path, number)) = row.source {
+                let pc = u32::try_from(row.address)
+                    .ok()
+                    .filter(|pc| *pc < u32::MAX)
+                    .ok_or_else(|| error("source address out of range"))?;
+                lines
+                    .add_listing_row(path, number, pc, 1)
+                    .map_err(|why| error(&why))?;
+            }
+            pending.push((at, row.name));
+        }
+        if pending.is_empty() {
+            return Err(format!("{origin}: no symbols"));
+        }
+        // Normalize unsorted nm output, including duplicate breakpoint starts.
+        let mut sorted = SourceLines::linear();
+        sorted.append(lines)?;
+        let rows = pending.len();
+        self.remove_user_labels(scope);
+        for (at, name) in pending {
+            self.insert(at, LabelKind::ScopedUser, name, origin);
+        }
+        self.imports.insert(
+            scope,
+            Import {
+                rows,
+                bytes: text.len(),
+                lines: sorted,
+            },
+        );
+        Ok(rows)
+    }
+
+    fn remove_user_labels(&mut self, scope: LocationScope) {
+        self.labels.retain(|at, labels| {
+            if at.scope() == scope {
+                labels.retain(|label| label.kind != LabelKind::ScopedUser);
+            }
+            !labels.is_empty()
+        });
+        self.names.retain(|name, targets| {
+            targets.retain(|at| {
+                at.scope() != scope
+                    || self
+                        .labels
+                        .get(at)
+                        .is_some_and(|labels| labels.iter().any(|label| label.name == *name))
+            });
+            !targets.is_empty()
+        });
+    }
+}
+
+pub(super) fn valid_name(name: &str) -> bool {
+    name.len() <= 1024
+        && name.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '_' | '.' | '$'))
+        && name != "."
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'$'))
 }

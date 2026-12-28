@@ -354,14 +354,37 @@ pub(crate) fn list_memories(server: &mut Server, _: &Args) -> Result<Output> {
 pub(crate) fn disassemble(server: &mut Server, args: &Args) -> Result<Output> {
     let count = args.count("count", 16, 4096)?;
     let want = args.text("cpu").map(str::to_owned);
-    let address = args.address("address");
-    let (cpu, lines) = server.session()?.probe(move |probe| {
+    let session = server.session()?;
+    let scope = args
+        .has("scope")
+        .then(|| crate::symbols::checked_scope(session, args))
+        .transpose()?
+        .map(|(mapping, _)| mapping);
+    let mut address = args.address("address");
+    if let (Some(scope), Some(Address::Text(text))) = (scope, &address) {
+        let text = text.trim();
+        if let Some(name) = text.strip_prefix("sym:") {
+            let at = session
+                .symbols
+                .lookup(name, Some(scope))
+                .ok_or_else(|| ToolError::new("Unknown or ambiguous scoped symbol."))?;
+            address = Some(Address::Number(at.logical()));
+        } else if crate::args::parse_number(text).is_none() {
+            return Err(ToolError::new(
+                "Use a numeric address or sym:name for scoped disassembly.",
+            ));
+        }
+    }
+    let (cpu, lines) = session.probe(move |probe| {
         let cpu = catalog::find_cpu(probe, want.as_deref())?;
         let start = match &address {
             Some(address) => u32::try_from(catalog::resolve(probe, cpu.space, address)?)
                 .map_err(|_| ToolError::new("The address is too large."))?,
             None => probe.location(cpu.source)?.pc,
         };
+        if scope.is_some_and(|mapping| mapping.at(u64::from(start)).is_none()) {
+            return Err(ToolError::new("Start address outside symbol mapping."));
+        }
         let rows = usize::try_from(count).unwrap_or(usize::MAX);
         Ok((cpu.clone(), probe.listing(cpu.source, start, rows)?))
     })?;
@@ -369,7 +392,19 @@ pub(crate) fn disassemble(server: &mut Server, args: &Args) -> Result<Output> {
         .iter()
         .map(|line| {
             let (mnemonic, operands) = split(&line.text);
-            json!({
+            let at = scope.and_then(|mapping| mapping.at(u64::from(line.pc)));
+            // Legacy labels have no mapping or occurrence. A relative target
+            // also lacks a numeric address we could independently qualify.
+            let (name, target) = if scope.is_some() {
+                let binding = at.and_then(|at| session.symbols.resolve(at));
+                let name = binding.and_then(|(label, delta)| {
+                    Some((label.name.to_string(), u32::try_from(delta).ok()?))
+                });
+                (label(name.as_ref()), None)
+            } else {
+                (label(line.label.as_ref()), label(line.target.as_ref()))
+            };
+            let mut row = json!({
                 "address": line.pc,
                 "address_hex": format!("0x{:0width$x}", line.pc, width = cpu.digits),
                 "display": cpu.display(line.pc.into()),
@@ -378,9 +413,18 @@ pub(crate) fn disassemble(server: &mut Server, args: &Args) -> Result<Output> {
                 "mnemonic": mnemonic,
                 "operands": operands,
                 "text": line.text,
-                "label": label(line.label.as_ref()),
-                "target": label(line.target.as_ref()),
-            })
+                "label": name,
+                "target": target,
+            });
+            if let Some(at) = at
+                && let Some((file, number)) = session
+                    .symbols
+                    .source_lines(at.scope())
+                    .and_then(|lines| lines.line_for(line.pc))
+            {
+                row["source"] = json!({"file": file, "line": number});
+            }
+            row
         })
         .collect();
     Ok(json!({"cpu": cpu.id, "instructions": instructions}).into())
