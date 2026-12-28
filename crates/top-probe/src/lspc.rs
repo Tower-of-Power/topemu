@@ -208,8 +208,12 @@ pub fn fix_cell(vram: &[u8], banks: &[u8], column: usize, row: usize) -> FixCell
 }
 
 /// One palette colour word. Bank 0 is the first 8 KiB.
+/// Missing words and indices outside the selected bank return zero.
 #[must_use]
 pub fn palette_word(palette: &[u8], bank: bool, index: usize) -> u16 {
+    if index >= PALETTE_WORDS {
+        return 0;
+    }
     let at = (usize::from(bank) * PALETTE_WORDS + index) * 2;
     palette
         .get(at..at + 2)
@@ -293,6 +297,7 @@ mod tests {
         let mut vram = vec![0; 0x8800 * 2];
         put(&mut vram, 0x8201, 0x40 | 32);
         let rows = strips(&vram);
+        assert_eq!(rows[0].chain_from, None);
         assert_eq!(rows[0].height, 0);
         assert_eq!(line_counts(&rows, 0)[0], 0);
     }
@@ -375,9 +380,13 @@ mod tests {
     fn palette_banks_keep_independent_big_endian_words() {
         let mut palette = vec![0; 0x4000];
         put(&mut palette, 0xfff, 0x4f00);
+        put(&mut palette, 0x1000, 0x100f);
         put(&mut palette, 0x1fff, 0x20f0);
         assert_eq!(palette_word(&palette, false, 4095), 0x4f00);
+        assert_eq!(palette_word(&palette, false, 4096), 0);
+        assert_eq!(palette_word(&palette, true, 0), 0x100f);
         assert_eq!(palette_word(&palette, true, 4095), 0x20f0);
+        assert_eq!(palette_word(&palette, true, usize::MAX), 0);
     }
 
     #[test]
