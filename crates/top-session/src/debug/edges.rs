@@ -124,7 +124,7 @@ impl<'a> EdgeRecorder<'a> {
     }
 
     /// Start a disposable observer journal at S. Dropping it discards the
-    /// entire pass. On an unobserved run, call [Self::discontinuity] first.
+    /// entire pass. On an unobserved run, call [`Self::discontinuity`] first.
     ///
     /// # Errors
     /// A different entry cut cannot continue this history.
@@ -162,6 +162,7 @@ impl<'a> EdgeRecorder<'a> {
     }
 
     /// Oldest insertion first. Repeat visits do not change eviction order.
+    #[must_use]
     pub fn edges(&self) -> impl ExactSizeIterator<Item = &ObservedEdge> {
         self.rows.iter()
     }
@@ -349,7 +350,7 @@ pub struct EdgeMark {
     invalid: bool,
 }
 
-/// Private observations for a single call, published only by [Self::retain].
+/// Private observations for a single call, published only by [`Self::retain`].
 pub struct EdgePass<'r, 'a, T> {
     recorder: &'r mut EdgeRecorder<'a>,
     clock: &'r T,
