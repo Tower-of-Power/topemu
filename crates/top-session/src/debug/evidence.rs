@@ -19,6 +19,10 @@
 //! producer plane owns flags. A store read unions its planes, so an alias
 //! needs neither a second table nor a mapping lookup at the debugger cut.
 
+#[path = "edges.rs"]
+mod edges;
+pub use edges::{EdgeMark, EdgePass, EdgeRecorder};
+
 use super::cdl::modified_code;
 use alloc::{boxed::Box, vec, vec::Vec};
 use top_core::{InputKind, ProbeEvent, Rewind, Time, observe::DecodeEvent};
