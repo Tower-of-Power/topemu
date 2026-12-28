@@ -354,7 +354,7 @@ fn sh_panels_break_and_step_each_cpu() {
             assert_eq!(run_debug_frame(&mut s), RunOutcome::FrameDone);
         }
         let probe = s.probe().unwrap();
-        assert_eq!(probe.cpus().len(), 2);
+        assert_eq!(probe.cpus().len(), 4);
         let rows = probe.listing(master, 8, 4).unwrap();
         assert_eq!(
             rows.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(),

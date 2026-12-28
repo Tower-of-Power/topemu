@@ -250,6 +250,55 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
             sh_transaction: m.slot.link.pair_comm_cycle,
         }
     }
+    /// Main registers, instruction location and architectural PC at the cut.
+    #[must_use]
+    pub fn debug_68k(&self) -> (crate::M68kRegisters, Option<u32>, u32) {
+        let md = &self.machine().md;
+        let owed = self.receipts().instruction_end_announced(0);
+        (
+            md.main_registers(),
+            md.debug_md_pc(crate::MasterSlot::M68000, owed),
+            md.debug_main_pc(),
+        )
+    }
+
+    /// Sound registers and instruction location at the cut.
+    #[must_use]
+    pub fn debug_z80(&self) -> (crate::Z80Registers, Option<u32>) {
+        let md = &self.machine().md;
+        let owed = self.receipts().instruction_end_announced(1);
+        (
+            md.sound_registers(),
+            md.debug_md_pc(crate::MasterSlot::Z80, owed),
+        )
+    }
+
+    /// Passive storage view by core master. The serial window borrows a copy
+    /// of the map so an inspection can never post a request to the live board.
+    #[must_use]
+    pub fn debug_cpu_byte(&self, master: u8, address: u32) -> Option<u8> {
+        let slot = match master {
+            0 => crate::MasterSlot::M68000,
+            1 => crate::MasterSlot::Z80,
+            3 | 4 => return self.debug_sh_byte(master, address),
+            _ => return None,
+        };
+        let m = self.machine();
+        let x = &m.slot.island;
+        let overlay = &m.slot.harness.overlay;
+        let mut map = m.slot.link.map;
+        let window = x.serial_window(
+            &mut map,
+            overlay,
+            super::cooperative::MainService::CARTRIDGE,
+        );
+        m.md.debug_32x_byte(slot, address, self.cut(), &window, |at| match at {
+            0x70..=0x73 => Some(m.slot.link.map.read(overlay, &x.pair.comm, at)),
+            0..=0xff => overlay.get(at as usize).copied(),
+            _ => x.debug_video_byte(at, false),
+        })
+    }
+
     /// Architectural registers at the debugger cut, together with the actual
     /// private cursors. `inspect_32x` continues to expose the saved machine.
     #[must_use]

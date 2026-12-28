@@ -33,7 +33,7 @@ const fn tool(
 const CPU: Param = Param::new(
     "cpu",
     Kind::Text,
-    "Processor id from cpu.list. Defaults to the main processor.",
+    "Processor id from cpu.list. Defaults to the first listed processor.",
 )
 .or(&["device", "cpuType"]);
 const MEMORY: Param = Param::new(

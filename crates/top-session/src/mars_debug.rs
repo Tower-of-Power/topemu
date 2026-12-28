@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! SH-2 debugger of the 32X sessions.
+//! CPU inspection and SH-2 debugging for 32X sessions.
 //!
 //! One observer carries the rules, the step and the instruction trace of both
 //! the cartridge 32X and the 32X CD. A field without any of them runs Play.
@@ -10,7 +10,10 @@
 //! watch reports each read of the fill ([`READ_WATCH_NOTE`]).
 use crate::{
     NativeSession,
-    debug::{memory_search::Search, trace::TraceBuffer},
+    debug::{
+        M68K, Z80, decode_location, m68k_registers, memory_search::Search, trace::TraceBuffer,
+        z80_registers,
+    },
     mdcd::debug as cd,
 };
 use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
@@ -25,7 +28,10 @@ use top_host_api::{
     Register, Rule, RuleAction, RuleId, RuleSelector, SourceId, StepUnit, StopDetail, StopReason,
     Time, TraceConfig, TraceCpuMask, TraceEntry, TraceLogView,
 };
-use top_probe::listing::sh2::{self, Context, Target};
+use top_probe::listing::{
+    Cpu,
+    sh2::{self, Context, Target},
+};
 
 pub const SH_MASTER: SourceId = SourceId(3);
 pub const SH_SLAVE: SourceId = SourceId(4);
@@ -150,6 +156,17 @@ pub(crate) const CPUS: [DebugCpu; 2] = [
         ram_start: 0x0600_0000,
     },
 ];
+// The first CPU is the default. Trace choices still use only the SH pair.
+const CART_CPUS: [DebugCpu; 4] = [CPUS[0], CPUS[1], cd::CPUS[0], cd::CPUS[1]];
+
+fn master(source: SourceId) -> Result<u8, DebugError> {
+    match source {
+        M68K => Ok(0),
+        Z80 => Ok(1),
+        _ => chip(source),
+    }
+}
+
 pub(crate) fn chip(source: SourceId) -> Result<u8, DebugError> {
     match source {
         SH_MASTER => Ok(3),
@@ -167,12 +184,16 @@ pub(crate) struct Breakpoints<const CD: bool> {
 }
 impl<const CD: bool> Breakpoints<CD> {
     fn source(master: u8) -> Option<SourceId> {
-        let id = if CD {
-            S32xCd::debugger_source(master)?
-        } else {
-            master
-        };
-        Some(SourceId(u32::from(id)))
+        if CD {
+            return S32xCd::debugger_source(master).map(|id| SourceId(u32::from(id)));
+        }
+        match master {
+            0 => Some(M68K),
+            1 => Some(Z80),
+            3 => Some(SH_MASTER),
+            4 => Some(SH_SLAVE),
+            _ => None,
+        }
     }
 }
 
@@ -688,13 +709,26 @@ impl<const PEER: bool> Probe for NativeSession<top_core::S32xProfile<false, true
     }
     fn disassemble(&self, source: SourceId, pc: u32, bytes: &[u8]) -> Option<String> {
         self.admit_s32x_debug().ok()?;
-        disassemble(source, pc, bytes)
+        match source {
+            M68K | Z80 => cd::disassemble(source, pc, bytes),
+            _ => disassemble(source, pc, bytes),
+        }
+    }
+    fn register_flags(
+        &self,
+        source: SourceId,
+        register: &str,
+    ) -> &'static [top_host_api::RegisterFlag] {
+        if self.admit_s32x_debug().is_err() || !matches!(source, M68K | Z80) {
+            return &[];
+        }
+        crate::debug::register_flags(source, register)
     }
     fn cpus(&self) -> &[DebugCpu] {
         if self.admit_s32x_debug().is_err() {
             return &[];
         }
-        &CPUS
+        &CART_CPUS
     }
     fn address_spaces(&self) -> &[(AddressSpace, &'static str)] {
         if self.admit_s32x_debug().is_err() {
@@ -806,9 +840,18 @@ impl<const PEER: bool> Probe for NativeSession<top_core::S32xProfile<false, true
     }
     fn registers(&self, source: SourceId) -> Result<Vec<Register>, DebugError> {
         self.admit_s32x_debug()?;
-        let chip = usize::from(chip(source)? - 3);
-        let (regs, clock) = self.system.debug_sh_registers()[chip];
-        Ok(sh_registers(regs, clock))
+        match source {
+            M68K => {
+                let (regs, location, pc) = self.system.debug_68k();
+                Ok(m68k_registers(regs, location.map(|_| pc)))
+            }
+            Z80 => Ok(z80_registers(self.system.debug_z80().0)),
+            _ => {
+                let chip = usize::from(chip(source)? - 3);
+                let (regs, clock) = self.system.debug_sh_registers()[chip];
+                Ok(sh_registers(regs, clock))
+            }
+        }
     }
     fn peek(&self, space: AddressSpace, address: u64, out: &mut [u8]) -> Result<(), DebugError> {
         self.admit_s32x_debug()?;
@@ -821,12 +864,17 @@ impl<const PEER: bool> Probe for NativeSession<top_core::S32xProfile<false, true
             out.copy_from_slice(bytes.get(start..end).ok_or(DebugError::InvalidTarget)?);
             return Ok(());
         }
-        let master = chip(SourceId(space.0))?;
+        // The MD bus numbers differ from their session source IDs.
+        let cpu = CART_CPUS
+            .iter()
+            .find(|cpu| cpu.space == space)
+            .ok_or(DebugError::Unsupported)?;
+        let master = master(cpu.source)?;
         let start = u32::try_from(address).map_err(|_| DebugError::Unavailable)?;
         let bytes = (0..out.len())
             .map(|i| {
                 self.system
-                    .debug_sh_byte(master, start.checked_add(u32::try_from(i).ok()?)?)
+                    .debug_cpu_byte(master, start.checked_add(u32::try_from(i).ok()?)?)
             })
             .collect::<Option<Vec<_>>>()
             .ok_or(DebugError::Unavailable)?;
@@ -835,6 +883,19 @@ impl<const PEER: bool> Probe for NativeSession<top_core::S32xProfile<false, true
     }
     fn location(&self, source: SourceId) -> Result<Location, DebugError> {
         self.admit_s32x_debug()?;
+        if matches!(source, M68K | Z80) {
+            let master = master(source)?;
+            let (cpu, pc) = if source == M68K {
+                (Cpu::M68k, self.system.debug_68k().1)
+            } else {
+                (Cpu::Z80, self.system.debug_z80().1)
+            };
+            return Ok(decode_location(
+                cpu,
+                pc.ok_or(DebugError::Unavailable)?,
+                |at| self.system.debug_cpu_byte(master, at),
+            ));
+        }
         let (regs, _) = self.system.debug_sh_registers()[usize::from(chip(source)? - 3)];
         let pc = regs.pc;
         let bytes = self
@@ -856,10 +917,13 @@ impl<const PEER: bool> Probe for NativeSession<top_core::S32xProfile<false, true
         rows: usize,
     ) -> Result<Vec<ListingLine>, DebugError> {
         self.admit_s32x_debug()?;
-        let master = chip(source)?;
-        Ok(sh_listing(pc, rows, |address| {
-            self.system.debug_sh_byte(master, address)
-        }))
+        let master = master(source)?;
+        let peek = |address| self.system.debug_cpu_byte(master, address);
+        Ok(match source {
+            M68K => cd::cpu_listing(Cpu::M68k, pc, rows, peek),
+            Z80 => cd::cpu_listing(Cpu::Z80, pc, rows, peek),
+            _ => sh_listing(pc, rows, peek),
+        })
     }
     fn last_writer(&self, _: AddressSpace, _: u64) -> Result<LastWriter, DebugError> {
         self.admit_s32x_debug()?;
@@ -1038,6 +1102,17 @@ pub(crate) fn sh_listing(
             }),
         })
         .collect()
+}
+
+#[test]
+fn cartridge_sources_exclude_dma_and_round_trip_cpu_masters() {
+    for (id, source) in [(0, M68K), (1, Z80), (3, SH_MASTER), (4, SH_SLAVE)] {
+        assert_eq!(Breakpoints::<false>::source(id), Some(source));
+        assert_eq!(master(source), Ok(id));
+    }
+    for id in [2, 5, 6, 7, u8::MAX] {
+        assert_eq!(Breakpoints::<false>::source(id), None);
+    }
 }
 
 /// The field driver switches to the stoppable entry only while active.
