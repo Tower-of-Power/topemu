@@ -41,7 +41,7 @@ use alloc::{string::String, vec::Vec};
 use top_core::ngcd::prelude::*;
 use top_core::{
     DebugRegisterId, DebugRegisterPoke, DebugRegisterPokeError, DebugWriteMemoryError,
-    M68kRegisters, System, Z80Registers,
+    DiagnosticMachine as _, M68kRegisters, System, Z80Registers,
     ngcd::{Ngcd, NgcdCpu, NgcdDebugMemory, NgcdMemoryWrite, NgcdWriteSpace},
 };
 use top_host_api::{
@@ -51,8 +51,9 @@ use top_host_api::{
     MemorySearchSummary, MutationChange, MutationOrigin, NeoBeamGrid, NeoBusProfile, NeoBusView,
     NeoEventsProfile, NeoEventsView, NeoFaultsView, Probe, Register, RegisterPoke, Rule, RuleId,
     SourceId, SourceView, StepUnit, Time, TraceConfig, TraceCpuMask, TraceLogView, TranscriptView,
-    Ym2610Debug, Ym2610MixControl, Ym2610ProbeExt, Ym2610VgmCapture,
+    Ym2610Debug, Ym2610MixControl, Ym2610ProbeExt, Ym2610VgmCapture, Ym2610VgmPage,
 };
+use top_host_api::{NgcdDecoderView, NgcdProbeExt, NgcdState};
 
 use super::NgcdSession;
 use crate::debug::{
@@ -385,6 +386,44 @@ impl NgcdSession {
     }
 }
 
+impl NgcdProbeExt for NgcdSession {
+    fn ngcd_state(&self) -> Result<NgcdState, DebugError> {
+        self.admit_debug()?;
+        let board = self.system.ngcd_debug_controller();
+        let decoder = board.decoder;
+        Ok(NgcdState {
+            cut: self.cut(),
+            upload_area: board.upload_area,
+            sprite_bank: board.sprite_bank,
+            pcm_bank: board.pcm_bank,
+            requests: board.requests,
+            rom_vectors: board.rom_vectors,
+            cd_mask: board.cd_mask,
+            irq_status: board.irq_status,
+            irq_pending: board.irq_pending,
+            drive: self.diagnostic_drive().ok_or(DebugError::Unavailable)?,
+            inserted: self.system.ngcd_tray().1,
+            decoder: NgcdDecoderView {
+                ar: decoder.ar,
+                ifctrl: decoder.ifctrl,
+                ifstat: decoder.ifstat,
+                ctrl0: decoder.ctrl0,
+                ctrl1: decoder.ctrl1,
+                head: decoder.head,
+                pt: decoder.pt,
+                wa: decoder.wa,
+                deci: decoder.deci,
+                dac: decoder.dac,
+                dbc: decoder.dbc,
+                armed: decoder.armed,
+                end: decoder.end,
+            },
+            dma_status: board.dma_status,
+            release_edge: board.release_edge,
+        })
+    }
+}
+
 impl LspcProbeExt for NgcdSession {
     fn lspc_hit_test(&self, x: usize, y: usize) -> Option<LspcHitTest> {
         self.admit_debug().ok()?;
@@ -446,9 +485,7 @@ impl Ym2610ProbeExt for NgcdSession {
         let snap = self.system.ngcd_ym2610_snapshot();
         self.debug.set_vgm_capture(
             recording,
-            top_core::ngcd::NgcdTimebase::TICKS_PER_SECOND,
-            crate::debug::ym2610::NGCD_YM2610_HZ,
-            false,
+            crate::debug::ym2610::BoardMeta::NGCD,
             self.cut().edge,
             (snap.selected_bank, snap.selected_reg),
         );
@@ -459,6 +496,20 @@ impl Ym2610ProbeExt for NgcdSession {
         self.admit_debug()?;
         self.debug.clear_vgm_capture();
         Ok(())
+    }
+
+    fn ym2610_vgm_page(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Ym2610VgmPage<'_>, DebugError> {
+        self.admit_debug()?;
+        Ok(crate::debug::ym2610::BoardMeta::NGCD.vgm_page(
+            self.debug.vgm.as_ref(),
+            self.cut(),
+            offset,
+            limit,
+        ))
     }
 
     fn ym2610_vgm_capture_take(&self) -> Result<Ym2610VgmCapture, DebugError> {
@@ -472,6 +523,16 @@ impl Ym2610ProbeExt for NgcdSession {
 }
 
 impl Probe for NgcdSession {
+    fn ngcd_ext(&self) -> Option<&dyn NgcdProbeExt> {
+        self.admit_debug().ok()?;
+        Some(self)
+    }
+
+    fn ngcd_ext_mut(&mut self) -> Option<&mut dyn NgcdProbeExt> {
+        self.admit_debug().ok()?;
+        Some(self)
+    }
+
     fn lspc_ext(&self) -> Option<&dyn LspcProbeExt> {
         self.admit_debug().ok()?;
         Some(self)

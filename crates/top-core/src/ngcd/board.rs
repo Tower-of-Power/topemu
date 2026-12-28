@@ -1362,6 +1362,22 @@ impl Controls {
         };
     }
 
+    pub(super) fn debug_controller(&self) -> super::NgcdController {
+        super::NgcdController {
+            upload_area: self.upload,
+            sprite_bank: self.sprite_bank,
+            pcm_bank: self.pcm_bank,
+            requests: self.requests,
+            rom_vectors: self.rom_vectors,
+            cd_mask: self.irq.cd_mask,
+            irq_status: self.irq.status,
+            irq_pending: self.irq.pending(),
+            decoder: self.decoder.debug_snapshot(),
+            dma_status: self.dma.status(),
+            release_edge: self.dma.release,
+        }
+    }
+
     pub(super) const fn sound_requested(self) -> bool {
         self.requests & 4 != 0
     }

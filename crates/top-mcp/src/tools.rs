@@ -4,10 +4,10 @@
 use crate::{
     Result, Server,
     args::{Args, Kind, Param},
-    audio, breakpoints, compare, coverage, input, inspect, io_tools, lspc, native, neogeo, run,
-    script,
+    audio, breakpoints, compare, coverage, input, inspect, io_tools, lspc, native, neogeo, ngcd,
+    run, script,
     server::Output,
-    trace, ym2610,
+    symbols, trace, ym2610,
 };
 
 pub(crate) struct Tool {
@@ -503,11 +503,24 @@ pub(crate) const TOOLS: &[Tool] = &[
         inspect::write_tool,
     ),
     tool(
+        "symbols.load",
+        "Replace one current mapping's user labels and source rows atomically. Inline text only.",
+        &[
+            Param::new("input", Kind::Text, "Symbol file contents.").required(),
+            Param::new("format", Kind::Text, "map, nm or ld.").required(),
+            Param::new("cpu", Kind::Text, "Processor id from cpu.list.").required(),
+            symbols::SCOPE.required(),
+            Param::new("origin", Kind::Text, "Provenance label. Defaults to inline."),
+        ],
+        symbols::load,
+    ),
+    tool(
         "cpu.disassemble",
         "Disassemble from an address, or from the program counter.",
         &[
             CPU,
             ADDRESS,
+            symbols::SCOPE,
             Param::new("count", Kind::Integer, "Instructions. Defaults to 16."),
         ],
         inspect::disassemble,
@@ -976,6 +989,15 @@ pub(crate) const TOOLS: &[Tool] = &[
         io_tools::export_frame,
     ),
     tool(
+        "ngcd.state",
+        "Inspect Neo Geo CD upload, drive, decoder and DMA latches and page recorded DMA starts without enabling capture.",
+        &[
+            Param::new("from", Kind::Integer, "Offset from the newest retained DMA start, default 0."),
+            Param::new("limit", Kind::Integer, "DMA starts per page, default 16, maximum 64."),
+        ],
+        ngcd::state,
+    ),
+    tool(
         "video.lspc",
         "Read Neo Geo LSPC auto-animation counters and mode latches without side effects.",
         &[],
@@ -1066,6 +1088,16 @@ pub(crate) const TOOLS: &[Tool] = &[
         "Reset the Z80, YM2610 and mailbox without resetting the 68000 or changing its hold.",
         &[],
         ym2610::reset_sound,
+    ),
+    tool(
+        "ym2610.vgm",
+        "Control Neo Geo YM2610 register capture or read retained writes without sample data.",
+        &[
+            Param::new("action", Kind::Text, "start (replace), status, stop (retain), writes or clear.").required(),
+            Param::new("offset", Kind::Integer, "For writes only. First write index, default 0."),
+            Param::new("limit", Kind::Integer, "For writes only. Default 128, range 1 through 1024."),
+        ],
+        ym2610::vgm,
     ),
     tool(
         "audio.status",

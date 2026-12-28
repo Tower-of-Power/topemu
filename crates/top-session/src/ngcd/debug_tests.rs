@@ -80,6 +80,38 @@ fn session() -> NgcdSession {
     session
 }
 
+#[test]
+fn ngcd_state_obeys_admission_and_only_reports_applied_tray_changes() {
+    use top_host_api::{NgcdDriveState, NgcdProbeExt};
+
+    let mut session = session();
+    let cut = session.cut();
+    session.submit_input(cut, Input::TrayOpen(true)).unwrap();
+    let before = save(&mut session, StateContext::SameBinary);
+    let probe = session.probe().unwrap();
+    let initial = probe.ngcd_ext().unwrap().ngcd_state().unwrap();
+    assert_eq!(initial.drive.state, NgcdDriveState::NoDisc);
+    assert_eq!(initial.cut, cut);
+    assert_eq!(probe.ngcd_ext_mut().unwrap().ngcd_state(), Ok(initial));
+    assert_eq!(probe.neo_bus_tracking(), Some(false));
+    assert_eq!(save(&mut session, StateContext::SameBinary), before);
+    assert_eq!(session.cut(), cut);
+
+    assert_eq!(
+        debug_field(&mut session, &mut Audio::default()),
+        RunOutcome::FrameDone
+    );
+    assert_eq!(
+        session.ngcd_state().unwrap().drive.state,
+        NgcdDriveState::TrayOpen
+    );
+    session.integrity_claim = Some(IntegrityClaim::Verify);
+    assert!(session.probe().is_none());
+    assert!(session.ngcd_ext().is_none());
+    assert!(session.ngcd_ext_mut().is_none());
+    assert_eq!(session.ngcd_state(), Err(DebugError::Refused));
+}
+
 fn access(
     source: SourceId,
     space: AddressSpace,
@@ -2138,6 +2170,7 @@ fn ym2610_sound_command_player_runs_z80_without_68000_and_respects_session_gate(
         Err(DebugError::Refused)
     );
     assert_eq!(claimed.ym2610_reset_sound(), Err(DebugError::Refused));
+    assert_eq!(claimed.ym2610_vgm_page(0, 1), Err(DebugError::Refused));
     assert_eq!(
         claimed.set_ym2610_vgm_capture(true),
         Err(DebugError::Refused)
@@ -2167,6 +2200,11 @@ fn ym2610_vgm_capture_records_writes_and_adpcm_a_block() {
         assert!(!probe.armed());
         probe.ym2610_vgm_capture_take().unwrap()
     };
+    let page = s.ym2610_vgm_page(0, 128).unwrap();
+    assert_eq!(page.status, s.ym2610_view().unwrap().vgm);
+    assert_eq!(page.status.duration_ticks, capture.duration_ticks);
+    assert_eq!(page.status.dropped, capture.dropped);
+    assert_eq!(page.writes, capture.writes.as_slice());
     assert_eq!(capture.chip_hz, 8_056_000);
     assert!(capture.duration_ticks > 0);
     assert!(capture.adpcm_b.is_empty());

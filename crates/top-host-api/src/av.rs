@@ -182,7 +182,7 @@ pub struct Effect {
 }
 
 /// Session-resolved source identity. The value carries no core-private IDs.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Hash)]
 pub struct SourceId(pub u32);
 impl SourceId {
     /// Host disc I/O failure; distinct from emulated devices and hardware unknowns.

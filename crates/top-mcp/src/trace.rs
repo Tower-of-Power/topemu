@@ -172,6 +172,7 @@ fn mapping_json(mapping: InstructionMapping) -> Value {
     let occurrence = scope.occurrence();
     json!({
         "producer": scope.plane().producer.0,
+        "cpu_source": scope.cpu().map(|source| source.0),
         "store": scope.plane().store.0,
         "space": scope.space().0,
         "unit": scope.unit().get(),

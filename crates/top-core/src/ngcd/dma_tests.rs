@@ -429,6 +429,25 @@ fn decoder_machine(code: &[u16]) -> System<Ngcd> {
     sys
 }
 
+#[test]
+fn controller_snapshot_tracks_dma_hold_without_bus_capture() {
+    let mut sys = decoder_machine(&START_CODE);
+    let mut slot = sys.slot();
+    let initial = sys.ngcd_debug_controller();
+    assert!(initial.decoder.armed);
+    assert_eq!(initial.release_edge, None);
+    run(&mut sys, &mut Play, 80_000, &mut slot);
+    let held = sys.ngcd_debug_controller();
+    assert!(held.decoder.end);
+    assert!(!held.decoder.armed);
+    assert_eq!(held.dma_status, 0);
+    let release = held.release_edge.unwrap();
+    assert!(release > sys.cut().edge);
+    assert_eq!(sys.ngcd_debug_controller(), held);
+    run(&mut sys, &mut Play, release + 1, &mut slot);
+    assert_eq!(sys.ngcd_debug_controller().release_edge, None);
+}
+
 fn publish<X: Exec>(sys: &mut System<Ngcd>, trace: &mut X, at: u64, expected_before: u16) {
     let mut exec = Execution::new_reference(trace, Time::ngcd(at + 1), &TABLE);
     tamper(sys, |machine| {

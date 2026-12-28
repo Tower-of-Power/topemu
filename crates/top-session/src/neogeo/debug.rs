@@ -10,7 +10,7 @@
 //! - **DBG5 (#1203, YM2610 panel & sound-command player):** `ym2610_ext`,
 //!   `ym2610_view`, `set_ym2610_mix`, `ym2610_send_sound_command`,
 //!   `ym2610_set_hold_68000`, `ym2610_reset_sound`, `set_ym2610_vgm_capture`,
-//!   `clear_ym2610_vgm_capture`, `ym2610_vgm_capture_take`.
+//!   `clear_ym2610_vgm_capture`, `ym2610_vgm_page`, `ym2610_vgm_capture_take`.
 //! - **DBG6 (#1217, system panel):** `neogeo_system_supported`,
 //!   `NeoGeoProbeExt::neogeo_system_view`, `neogeo_set_live_dips`, `neogeo_write_debug_dips`.
 
@@ -32,7 +32,7 @@ use top_host_api::{
     NeoEventsProfile, NeoEventsView, NeoFaultsView, NeoGeoLspcCounters, NeoGeoProbeExt,
     NeoSystemDebug, Probe, Register, RegisterPoke, Rule, RuleId, SourceId, SourceView, StepUnit,
     Time, TraceConfig, TraceCpuMask, TraceLogView, TranscriptView, Ym2610Debug, Ym2610MixControl,
-    Ym2610ProbeExt, Ym2610VgmCapture,
+    Ym2610ProbeExt, Ym2610VgmCapture, Ym2610VgmPage,
 };
 
 use super::NeoGeoSession;
@@ -44,8 +44,8 @@ use crate::debug::{
     neo_analysis::NeoFaultProfile,
     neo_system::{cartridge_system_view, debug_dips_write_error},
     ym2610::{
-        AES_YM2610_HZ, MVS_YM2610_HZ, cartridge_ym2610_vgm_capture_from_log,
-        cartridge_ym2610_view_with_vgm, mix_to_stem_mask,
+        BoardMeta, cartridge_ym2610_vgm_capture_from_log, cartridge_ym2610_view_with_vgm,
+        mix_to_stem_mask,
     },
 };
 
@@ -497,15 +497,9 @@ impl Ym2610ProbeExt for NeoGeoSession {
     fn set_ym2610_vgm_capture(&mut self, recording: bool) -> Result<(), DebugError> {
         self.admit_debug()?;
         let snap = self.system.neogeo_ym2610_snapshot();
-        let chip_hz = match self.board() {
-            Board::Mvs => MVS_YM2610_HZ,
-            Board::Aes => AES_YM2610_HZ,
-        };
         self.debug.set_vgm_capture(
             recording,
-            self.grid().ticks_per_second(),
-            chip_hz,
-            true,
+            BoardMeta::cartridge(&self.system),
             self.cut().edge,
             (snap.selected_bank, snap.selected_reg),
         );
@@ -516,6 +510,20 @@ impl Ym2610ProbeExt for NeoGeoSession {
         self.admit_debug()?;
         self.debug.clear_vgm_capture();
         Ok(())
+    }
+
+    fn ym2610_vgm_page(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Ym2610VgmPage<'_>, DebugError> {
+        self.admit_debug()?;
+        Ok(BoardMeta::cartridge(&self.system).vgm_page(
+            self.debug.vgm.as_ref(),
+            self.cut(),
+            offset,
+            limit,
+        ))
     }
 
     fn ym2610_vgm_capture_take(&self) -> Result<Ym2610VgmCapture, DebugError> {

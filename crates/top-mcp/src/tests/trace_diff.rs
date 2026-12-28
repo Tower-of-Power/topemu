@@ -369,6 +369,7 @@ fn trace_diff_resolves_local_ids_and_preserves_wide_mapping_fields() {
     }
     let trace = call(&mut server, "trace.get", json!({"session":"left"})).unwrap();
     let rows = &trace["entries"];
+    assert_eq!(rows[0]["context"]["cpu_source"], super::CPU.0);
     assert_eq!(
         rows[0]["context"]["physical_start"],
         (1_u64 << 55).to_string()

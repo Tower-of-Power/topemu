@@ -23,6 +23,7 @@ const SIZE: usize = 0x100;
 const NOP: [u8; 2] = [0x4e, 0x71];
 
 struct Fake {
+    symbol_fixture: bool,
     cpus: Vec<DebugCpu>,
     spaces: Vec<(AddressSpace, &'static str)>,
     storage: std::collections::BTreeMap<u32, Vec<u8>>,
@@ -45,6 +46,7 @@ struct Fake {
 impl Fake {
     fn new() -> Self {
         Self {
+            symbol_fixture: false,
             cpus: vec![DebugCpu {
                 source: CPU,
                 name: "68000",
@@ -213,9 +215,9 @@ impl Probe for Fake {
             .map(|row| ListingLine {
                 pc: pc + u32::try_from(row).unwrap() * 2,
                 bytes: NOP.to_vec(),
-                label: None,
+                label: self.symbol_fixture.then(|| ("PreviousBank".into(), 0)),
                 text: "nop".into(),
-                target: None,
+                target: self.symbol_fixture.then(|| ("OldTarget".into(), 0)),
             })
             .collect())
     }
@@ -302,7 +304,10 @@ impl Probe for Fake {
         self.set_trace_logging(Some(config))
     }
     fn physical_evidence(&self) -> Option<&dyn top_host_api::evidence::PhysicalEvidence> {
-        Some(self.physical.as_ref()?)
+        if let Some(adapter) = &self.physical {
+            return Some(adapter);
+        }
+        self.symbol_fixture.then_some(self)
     }
     fn cdl_config(&self) -> Option<CdlConfig> {
         self.cdl_config
@@ -2233,6 +2238,7 @@ mod interchange;
 mod mame;
 pub(crate) mod native;
 mod neogeo;
+mod symbols;
 mod trace_diff;
 
 #[test]

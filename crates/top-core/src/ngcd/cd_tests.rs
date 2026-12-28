@@ -728,6 +728,38 @@ fn mode1_publication_is_independent_of_sync_insertion() {
 }
 
 #[test]
+fn controller_snapshot_preserves_pending_decoder_irq_and_index() {
+    let (mut sys, _) = cd_boot(Board::Cdz, &STOP_CPU, true);
+    tamper(&mut sys, |m| {
+        write(m, 0xff_0002, Size::Word, 0x0550);
+        start_mode1(m, 0);
+        // A data read with STAT3 selected would clear DECI and advance AR.
+        write(m, 0xff_0101, Size::Byte, 15);
+    });
+    let mut slot = sys.slot();
+    run(&mut sys, &mut Play, Grid::CDZ_DATA_SECTOR + 1, &mut slot);
+    let cut = sys.cut();
+    let before = hash(&mut sys);
+    let state = sys.ngcd_debug_controller();
+    assert_eq!(state.decoder.ar, 15);
+    assert!(state.decoder.deci);
+    assert_eq!(state.decoder.ifstat & 0x20, 0);
+    assert_eq!(state.decoder.head, [0, 2, 0, 1]);
+    assert_eq!((state.decoder.pt, state.decoder.wa), (0x930, 0x1260));
+    assert_ne!(state.irq_pending & top_bus::neo_irq::DECODER, 0);
+    assert_eq!(sys.ngcd_debug_controller(), state);
+    assert_eq!(sys.cut(), cut);
+    assert_eq!(hash(&mut sys), before);
+    tamper(&mut sys, |m| {
+        assert_eq!(m.controls.irq.acknowledge(2), Some(0x15));
+        read(m, 0xff_0103, Size::Byte);
+    });
+    let after = sys.ngcd_debug_controller();
+    assert_eq!(after.decoder.ar, 1);
+    assert!(!after.decoder.deci);
+}
+
+#[test]
 fn decoder_owns_wrapped_publication_transfer_and_irq_lifetimes() {
     let (mut sys, _) = cd_boot(Board::Cdz, &STOP_CPU, true);
     let mut slot = sys.slot();

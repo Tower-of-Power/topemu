@@ -143,7 +143,7 @@ fn words(out: &mut [u8], at: usize, code: &[u16]) {
     }
 }
 
-fn synthetic_cartridge_session(board: NeoBoard, sound_player: bool) -> NeoGeoSession {
+fn synthetic_cartridge_session(board: NeoBoard, system: &str) -> NeoGeoSession {
     let mut bios = vec![0; 0x2_0000];
     bios[..8].copy_from_slice(&[0x00, 0x10, 0xf3, 0x00, 0x00, 0xc0, 0x01, 0x00]);
     words(
@@ -155,7 +155,7 @@ fn synthetic_cartridge_session(board: NeoBoard, sound_player: bool) -> NeoGeoSes
             0x4ef9, 0x0000, 0x0120, // JMP $000120.l
         ],
     );
-    if sound_player {
+    if system == "sound" {
         words(
             &mut bios,
             0x10e,
@@ -201,9 +201,22 @@ fn synthetic_cartridge_session(board: NeoBoard, sound_player: bool) -> NeoGeoSes
         sprites[60] = 0x80;
         sprites[188] = 0x80;
     }
+    let cart = Cartridge {
+        p: p.into_boxed_slice(),
+        s: vec![0; 0x2_0000].into_boxed_slice(),
+        m1: synthetic_z80(system).into_boxed_slice(),
+        va: vec![0; 0x100].into_boxed_slice(),
+        vb: Some(vec![0; 0x100].into_boxed_slice()),
+        c: sprites.into_boxed_slice(),
+        ..Cartridge::default()
+    };
+    NeoGeoSession::boot(board, firmware, Some(cart)).unwrap()
+}
+
+fn synthetic_z80(system: &str) -> Vec<u8> {
     let mut z80 = vec![0; 0x1_0000];
     z80[..4].copy_from_slice(&[0x3e, 0x00, 0x76, 0x18]);
-    if sound_player {
+    if system == "sound" {
         z80[..13].copy_from_slice(&[
             0x31, 0xfe, 0xff, // LD SP,$FFFE
             0x3e, 0x08, 0xd3, 0x04, // select SSG A volume
@@ -217,17 +230,24 @@ fn synthetic_cartridge_session(board: NeoBoard, sound_player: bool) -> NeoGeoSes
             0xd3, 0x0c, // OUT ($0C),A
             0xed, 0x45, // RETN
         ]);
+    } else if system == "vgm" {
+        // Select the address before capture. Only an injected NMI writes data.
+        z80[..11].copy_from_slice(&[
+            0x31, 0xfe, 0xff, // LD SP,$FFFE
+            0x3e, 0x08, 0xd3, 0x04, // select SSG A volume
+            0xd3, 0x08, // enable command NMIs
+            0x18, 0xfe, // JR *
+        ]);
+        z80[0x66..0x74].copy_from_slice(&[
+            0xdb, 0x00, // read command
+            0xd3, 0x07, // wrong bank, ignored
+            0xd3, 0x05, // use the preselected address
+            0x3e, 0x01, 0xd3, 0x06, // select bank B register 1
+            0xd3, 0x07, // write 1
+            0xed, 0x45, // RETN
+        ]);
     }
-    let cart = Cartridge {
-        p: p.into_boxed_slice(),
-        s: vec![0; 0x2_0000].into_boxed_slice(),
-        m1: z80.into_boxed_slice(),
-        va: vec![0; 0x100].into_boxed_slice(),
-        vb: Some(vec![0; 0x100].into_boxed_slice()),
-        c: sprites.into_boxed_slice(),
-        ..Cartridge::default()
-    };
-    NeoGeoSession::boot(board, firmware, Some(cart)).unwrap()
+    z80
 }
 
 // The MVS guest sets up two chained strips, a FIX cell and one pen in each
@@ -284,20 +304,20 @@ fn synthetic_mvs_stores() -> NeoGeoSession {
 }
 
 fn synthetic_ngcd_session() -> NgcdSession {
+    ngcd_with_program(&[
+        0x46fc, 0x2700, // MOVE #$2700,SR
+        0x33fc, 0x0300, 0x003c, 0x0006, // MOVE.W #$0300,$3C0006.l (animation_speed = 3)
+        0x7000, // MOVEQ #0,D0
+        0x5280, // loop ($c0010e): ADDQ.L #1,D0
+        0x33c0, 0x0010, 0x0000, // MOVE.W D0,$100000.l
+        0x60f6, // BRA.S $c0010e
+    ])
+}
+
+fn ngcd_with_program(code: &[u16]) -> NgcdSession {
     let mut system = vec![0; SYSTEM_ROM_LEN];
     system[..8].copy_from_slice(&[0x00, 0x10, 0xd0, 0x00, 0x00, 0xc0, 0x01, 0x00]);
-    words(
-        &mut system,
-        0x100,
-        &[
-            0x46fc, 0x2700, // MOVE #$2700,SR
-            0x33fc, 0x0300, 0x003c, 0x0006, // MOVE.W #$0300,$3C0006.l (animation_speed = 3)
-            0x7000, // MOVEQ #0,D0
-            0x5280, // loop ($c0010e): ADDQ.L #1,D0
-            0x33c0, 0x0010, 0x0000, // MOVE.W D0,$100000.l
-            0x60f6, // BRA.S $c0010e
-        ],
-    );
+    words(&mut system, 0x100, code);
     let firmware =
         NgcdFirmware::from_normalized(system.into(), vec![0; ZOOM_ROM_LEN].into()).unwrap();
     let profile = NgcdProfile {
@@ -305,6 +325,35 @@ fn synthetic_ngcd_session() -> NgcdSession {
         region: NgcdRegion::Japan,
     };
     NgcdSession::boot(profile, firmware, None, Box::default(), None).unwrap()
+}
+
+fn synthetic_ngcd_dma() -> NgcdSession {
+    let mut code = vec![
+        0x13fc, 0x0d, 0xff, 0x0105, // fix upload, low three bits
+        0x13fc, 0x06, 0xff, 0x01a1, // sprite bank 2
+        0x13fc, 0x03, 0xff, 0x01a3, // PCM bank 1
+        0x13fc, 0, 0x3a, 0x0013, // program RAM vectors
+    ];
+    // Request all buses, then release sprite (alternate strobe) and Z80.
+    for slot in [0x121, 0x123, 0x127, 0x129, 0x131, 0x147] {
+        code.extend([0x13fc, 0, 0xff, slot]);
+    }
+    code.extend([
+        0x33fc, 0x0800, 0xff, 0x0066, // destination in program RAM
+        0x33fc, 9, 0xff, 0x0072, // programmed iterations
+        0x33fc, 0xffc5, 0xff, 0x007e, // decoder copy
+    ]);
+    // Fill the ring with unarmed starts so paging can exercise real eviction.
+    for _ in 0..top_host_api::MAX_NEO_BUS_RECORDS {
+        code.extend([0x13fc, 0x40, 0xff, 0x0061]);
+    }
+    code.extend([0x13fc, 1, 0xff, 0x0101]); // select IFCTRL
+    for byte in [2, 5, 0, 0x34, 0x12, 0] {
+        // Enable output, set DBC=5 and DAC=$1234, then trigger.
+        code.extend([0x13fc, byte, 0xff, 0x0103]);
+    }
+    code.extend([0x13fc, 0x40, 0xff, 0x0061, 0x60fe]); // start and loop
+    ngcd_with_program(&code)
 }
 
 struct NeoOpener;
@@ -318,13 +367,13 @@ impl Opener for NeoOpener {
                 cut_of: NeoGeoSession::cut,
                 digests_of: NeoGeoSession::digests,
             })),
-            Some(system @ ("neogeo" | "mvs" | "sound" | "claimed")) => {
+            Some(system @ ("neogeo" | "mvs" | "sound" | "vgm" | "claimed")) => {
                 let board = if system == "mvs" {
                     NeoBoard::Mvs
                 } else {
                     NeoBoard::Aes
                 };
-                let mut core = synthetic_cartridge_session(board, system == "sound");
+                let mut core = synthetic_cartridge_session(board, system);
                 if system == "claimed" {
                     core.enter_integrity_claim(top_session::IntegrityClaim::Verify)
                         .unwrap();
@@ -336,9 +385,13 @@ impl Opener for NeoOpener {
                     digests_of: NeoGeoSession::digests,
                 }))
             }
-            Some("ngcd") => Ok(Box::new(NeoMachine {
+            Some(system @ ("ngcd" | "ngcd-dma")) => Ok(Box::new(NeoMachine {
                 system: "Neo Geo CD",
-                core: RefCell::new(synthetic_ngcd_session()),
+                core: RefCell::new(if system == "ngcd-dma" {
+                    synthetic_ngcd_dma()
+                } else {
+                    synthetic_ngcd_session()
+                }),
                 cut_of: NgcdSession::cut,
                 digests_of: NgcdSession::digests,
             })),
@@ -354,6 +407,102 @@ fn open_neo_session(server: &mut Server, system: &str, name: &str) {
         json!({"path": name, "system": system, "name": name}),
     )
     .unwrap();
+}
+
+#[test]
+fn ngcd_state_refuses_cartridges_and_invalid_page_sizes() {
+    let mut server = Server::new(Box::new(NeoOpener));
+    for system in ["neogeo", "mvs"] {
+        open_neo_session(&mut server, system, system);
+        let error = call(&mut server, "ngcd.state", json!({"session": system})).unwrap_err();
+        assert!(error.contains("Neo Geo CD"));
+    }
+    open_neo_session(&mut server, "ngcd", "cd");
+    for limit in [0, 65] {
+        assert!(
+            call(
+                &mut server,
+                "ngcd.state",
+                json!({"session": "cd", "limit": limit})
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn ngcd_state_pages_decoder_dma_and_keeps_current_latches_without_history() {
+    let mut server = Server::new(Box::new(NeoOpener));
+    open_neo_session(&mut server, "ngcd-dma", "cd");
+    let initial = call(&mut server, "ngcd.state", json!({})).unwrap();
+    assert_eq!(initial["drive"]["status"], "no_disc");
+    assert_eq!(initial["drive"]["tray_open"], false);
+    assert!(initial["drive"]["inserted"].is_null());
+    assert_eq!(initial["history"]["available"], false);
+    assert_eq!(initial["vector_source"], "system_rom");
+    for key in ["upload_area", "sprite_bank", "pcm_bank"] {
+        assert_eq!(initial[key], 0);
+    }
+    server
+        .session()
+        .unwrap()
+        .probe(|probe| Ok(probe.set_neo_bus(true)?))
+        .unwrap();
+    let empty = call(&mut server, "ngcd.state", json!({})).unwrap();
+    assert_eq!(empty["history"]["available"], true);
+    assert_eq!(empty["history"]["retained"], 0);
+    call(&mut server, "run.step_frames", json!({"frames": 1})).unwrap();
+    let page = call(&mut server, "ngcd.state", json!({"limit": 1})).unwrap();
+    assert_eq!(
+        call(&mut server, "ngcd.state", json!({"limit": 1})).unwrap(),
+        page
+    );
+    assert_eq!(page["upload_area"], 5);
+    assert_eq!(page["sprite_bank"], 2);
+    assert_eq!(page["pcm_bank"], 1);
+    assert_eq!(page["vector_source"], "program_ram");
+    assert_eq!(
+        page["bus_requests"],
+        json!({"sprite":false,"pcm":true,"z80":false,"fix":true})
+    );
+    assert_eq!(page["decoder"]["ar"], 7);
+    assert_eq!(
+        page["decoder"]["transfer"],
+        json!({"dac":0x123a,"dbc":0,"armed":false,"end":true})
+    );
+    assert_eq!(page["dma"]["held"], false);
+    assert!(page["dma"]["release_edge"].is_null());
+    let history = &page["history"];
+    assert_eq!(history["dropped_dma"], 1);
+    assert_eq!(history["gaps"], 0);
+    assert_eq!(history["next"], 1);
+    assert_eq!(history["records"].as_array().unwrap().len(), 1);
+    let applied = &history["records"][0];
+    assert_eq!(applied["outcome"], "applied");
+    assert_eq!(
+        applied["source"],
+        json!({"kind":"decoder","dac":0x1234,"dbc":5})
+    );
+    assert_eq!(applied["target"], "program");
+    assert_eq!(applied["programmed"], 9);
+    assert_eq!(applied["words"], 3);
+    assert!(applied["hold_ticks"].as_u64().unwrap() > 0);
+    let older = call(&mut server, "ngcd.state", json!({"from": 1, "limit": 1})).unwrap();
+    let rejected = &older["history"]["records"][0];
+    assert_eq!(rejected["outcome"], "unarmed");
+    assert_eq!(rejected["words"], 0);
+    assert_eq!(rejected["hold_ticks"], 0);
+    assert_eq!(older["cut"], page["cut"]);
+    server
+        .session()
+        .unwrap()
+        .probe(|probe| Ok(probe.set_neo_bus(false)?))
+        .unwrap();
+    let off = call(&mut server, "ngcd.state", json!({})).unwrap();
+    assert_eq!(off["history"]["available"], false);
+    for key in ["cut", "decoder", "bus_requests", "dma", "irq"] {
+        assert_eq!(off[key], page[key]);
+    }
 }
 
 #[test]
@@ -1435,6 +1584,134 @@ fn ym2610_rejects_bad_commands_atomically_and_respects_the_probe_gate() {
         );
         assert!(
             call(&mut other, tool, args)
+                .unwrap_err()
+                .contains("does not support")
+        );
+    }
+}
+
+fn vgm(server: &mut Server, action: &str) -> Value {
+    call(server, "ym2610.vgm", json!({"action":action})).unwrap()
+}
+
+#[test]
+fn ym2610_vgm_pages_preselected_writes_and_freezes_the_stopped_log() {
+    let mut server = Server::new(Box::new(NeoOpener));
+    open_neo_session(&mut server, "vgm", "aes");
+    call(&mut server, "run.step_frames", json!({})).unwrap();
+    let selected = call(&mut server, "ym2610.inspect", json!({})).unwrap();
+    assert_eq!(selected["selected_reg"], 8);
+    let start = vgm(&mut server, "start");
+    assert_eq!(start["tick"], selected["tick"]);
+    assert_eq!(start["duration_ticks"], 0);
+    assert_eq!(start["recording"], true);
+    call(&mut server, "ym2610.send_command", json!({"command":11})).unwrap();
+    call(&mut server, "run.step_frames", json!({})).unwrap();
+
+    let before = call(&mut server, "run.status", json!({})).unwrap();
+    let state = saved_state(&mut server, "aes");
+    let status = vgm(&mut server, "status");
+    assert_eq!(status["write_count"], 2);
+    assert_eq!(status["dropped"], 0);
+    assert_eq!(
+        status["duration_ticks"],
+        status["tick"].as_u64().unwrap() - start["tick"].as_u64().unwrap()
+    );
+    let first = call(
+        &mut server,
+        "ym2610.vgm",
+        json!({"action":"writes","limit":1}),
+    )
+    .unwrap();
+    assert_eq!(first["writes"].as_array().unwrap().len(), 1);
+    assert_eq!(first["next_offset"], 1);
+    let second = call(
+        &mut server,
+        "ym2610.vgm",
+        json!({"action":"writes","offset":1}),
+    )
+    .unwrap();
+    assert_eq!(second["writes"].as_array().unwrap().len(), 1);
+    assert_eq!(second.get("next_offset"), Some(&Value::Null));
+    let a = &first["writes"][0];
+    let b = &second["writes"][0];
+    assert_eq!(a, &json!({"tick":a["tick"],"bank":0,"reg":8,"value":11}));
+    assert_eq!(b, &json!({"tick":b["tick"],"bank":1,"reg":1,"value":1}));
+    assert!(a["tick"].as_u64().unwrap() < b["tick"].as_u64().unwrap());
+    assert!(b["tick"].as_u64().unwrap() < status["duration_ticks"].as_u64().unwrap());
+    assert_eq!(before, call(&mut server, "run.status", json!({})).unwrap());
+    assert_same_state(&state, &saved_state(&mut server, "aes"));
+
+    let stop = vgm(&mut server, "stop");
+    assert_eq!(stop["recording"], false);
+    assert_eq!(stop["duration_ticks"], status["duration_ticks"]);
+    call(&mut server, "ym2610.send_command", json!({"command":2})).unwrap();
+    call(&mut server, "run.step_frames", json!({})).unwrap();
+    let stopped = vgm(&mut server, "stop");
+    assert_eq!(stopped["duration_ticks"], stop["duration_ticks"]);
+    assert_eq!(vgm(&mut server, "writes")["writes"], json!([a, b]));
+    assert_eq!(vgm(&mut server, "start")["write_count"], 0);
+    assert_eq!(vgm(&mut server, "clear")["available"], false);
+    assert_eq!(vgm(&mut server, "writes")["writes"], json!([]));
+}
+
+#[test]
+fn ym2610_vgm_load_discards_capture_on_aes_mvs_and_cd() {
+    for system in ["sound", "mvs", "ngcd"] {
+        let mut server = Server::new(Box::new(NeoOpener));
+        open_neo_session(&mut server, system, "test");
+        let idle = vgm(&mut server, "status");
+        assert_eq!(idle["available"], false);
+        assert_eq!(idle["has_adpcm_b"], system != "ngcd");
+        call(&mut server, "state.save", json!({})).unwrap();
+        let start = vgm(&mut server, "start");
+        assert_eq!(start["available"], true);
+        assert_eq!(start["chip_hz"], idle["chip_hz"]);
+        call(&mut server, "run.step_frames", json!({})).unwrap();
+        let live = vgm(&mut server, "writes");
+        assert!(live["duration_ticks"].as_u64().unwrap() > 0);
+        if system == "sound" {
+            assert_eq!(live["write_count"], 1);
+            vgm(&mut server, "stop");
+        }
+        call(&mut server, "state.load", json!({})).unwrap();
+        assert_eq!(vgm(&mut server, "status"), idle);
+        assert_eq!(vgm(&mut server, "writes")["writes"], json!([]));
+    }
+}
+
+#[test]
+fn ym2610_vgm_rejects_invalid_requests_before_mutation_and_obeys_admission() {
+    let mut server = Server::new(Box::new(NeoOpener));
+    open_neo_session(&mut server, "sound", "aes");
+    vgm(&mut server, "start");
+    call(&mut server, "run.step_frames", json!({})).unwrap();
+    let live = vgm(&mut server, "writes");
+    for args in [
+        json!({}),
+        json!({"action":"export"}),
+        json!({"action":"clear","offset":0}),
+        json!({"action":"start","limit":1}),
+        json!({"action":"writes","offset":-1}),
+        json!({"action":"writes","limit":0}),
+        json!({"action":"writes","limit":1025}),
+    ] {
+        assert!(call(&mut server, "ym2610.vgm", args).is_err());
+    }
+    assert_eq!(live, vgm(&mut server, "writes"));
+
+    let mut claimed = Server::new(Box::new(NeoOpener));
+    open_neo_session(&mut claimed, "claimed", "verified");
+    let mut other = super::open();
+    for action in ["start", "status", "writes", "stop", "clear"] {
+        let args = json!({"action":action});
+        assert!(
+            call(&mut claimed, "ym2610.vgm", args.clone())
+                .unwrap_err()
+                .contains("No debugger probe")
+        );
+        assert!(
+            call(&mut other, "ym2610.vgm", args)
                 .unwrap_err()
                 .contains("does not support")
         );
