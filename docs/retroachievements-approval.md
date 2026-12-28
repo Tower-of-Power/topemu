@@ -140,6 +140,7 @@ static const rc_disallowed_setting_t _rc_disallowed_topemu_settings[] = {
   /* InformedPresentation — run-ahead & per-channel audio mix / mute overrides */
   { "run_ahead", "!0" },                    /* MD/32X/SMS run-ahead (currently "0" only) */
   { "md_mix_profile", "!model1_va3" },      /* Non-reference mix profile (default: "model1_va3") */
+  { "md_board_filter", "off" },             /* Reference board filter is enabled */
   { "md_fm_volume", "!100" },               /* Custom FM volume % (default: "100") */
   { "md_psg_volume", "!100" },              /* Custom PSG volume % (default: "100") */
   { "md_fm_*", "off" },                     /* FM channel mutes md_fm_1..md_fm_6 (default: "on") */
@@ -177,9 +178,11 @@ Verified against `all_exported_options_carry_expected_enhancement_class` (`crate
 | `sms_enhanced_psg` (`ENHANCED_PSG_KEY`) | `MachineAltering` | **`game`**, `on`, `off` | `"!off"` (strict; `"game"` may resolve to on) | `crates/top-host-api/src/lib.rs:27,41-45`, `crates/top-libretro/src/ffi/options.rs:199-235` |
 | `sms_enhanced_psg_game` | `MachineAltering` | **`saved`**, `off`, `on` | `"!off"` (strict; `"saved"` may resolve to on) | `crates/top-libretro/src/ffi/options.rs:197,205-235` |
 | `run_ahead` | `InformedPresentation` | **`0`** (future-proofed) | `"!0"` | `crates/top-session/src/settings.rs:236-238,806-815` |
-| `md_mix_profile` | `InformedPresentation` | **`model1_va3`**, other profiles, `custom` | `"!model1_va3"` | `crates/top-session/src/settings/audio.rs:12,39-42,60-63,160` |
-| `md_fm_volume`, `md_psg_volume` | `InformedPresentation` | `0`..`200` (**`100`**) | `"!100"` | `crates/top-session/src/settings/audio.rs:13-14,44-56,60-63` |
-| `md_fm_1`..`md_fm_6`, `md_dac`, `md_psg_tone_0`..`md_psg_tone_2`, `md_psg_noise` | `InformedPresentation` | `off`, **`on`** | `"off"` (via `md_fm_*`, `md_dac`, `md_psg_*`) | `crates/top-session/src/settings/audio.rs:15-27,57-63` |
+| `md_mix_profile` | `InformedPresentation` | **`model1_va3`**, other profiles, `custom` | `"!model1_va3"` | `crates/top-session/src/settings/audio.rs:12,41-49,74-77,155-161` |
+| `md_board_filter` | `InformedPresentation` | **`on`**, `off` | `"off"` | `crates/top-session/src/settings/audio.rs:13,47,118-128` |
+| `md_custom_board` | `InformedPresentation` | **`model1_va3`**, other profiles | Covered by `md_mix_profile=custom` | `crates/top-session/src/settings/audio.rs:14,43,81-83,95-112` |
+| `md_fm_volume`, `md_psg_volume` | `InformedPresentation` | `0`..`200` (**`100`**) | `"!100"` | `crates/top-session/src/settings/audio.rs:15-16,50-70,74-77` |
+| `md_fm_1`..`md_fm_6`, `md_dac`, `md_psg_tone_0`..`md_psg_tone_2`, `md_psg_noise` | `InformedPresentation` | `off`, **`on`** | `"off"` (via `md_fm_*`, `md_dac`, `md_psg_*`) | `crates/top-session/src/settings/audio.rs:17-29,71-77` |
 | `top_ngcd_bios` | `None` (conservative) | **`original`**, `unibios-3.3`, `unibios-3.2`, `early-top-stock`, `smkdan`, `prototype` | `"!original"` | `crates/top-libretro/src/ffi/ngcd.rs:27,111-127,165-167` |
 | `ngcd_cd_speed` | `Configuration` at `native`; `MachineAltering` when enhanced | **`native`**, `1.25x`, `1.5x`, `2x`, `4x`, `8x`, `max` | `"!native"` | `crates/top-session/src/ngcd.rs:77,171-175,183-226`, `crates/top-core/src/ngcd/options.rs:336-346` |
 | `ngcd_copy_protection` | `Configuration` at `on`; `MachineAltering` when `off` (bypass) | **`off`**, `on` | `"!on"` | `crates/top-session/src/ngcd.rs:78,141-143,171-175,229-251`, `crates/top-core/src/ngcd/options.rs:722-737` |

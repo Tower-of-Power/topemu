@@ -101,6 +101,7 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
         settings.scope_svp(false);
         let accelerated = system.accelerator().is_some();
         system.set_audio_mix(settings.audio_mix());
+        system.set_board_filter(settings.board_filter());
         let mut surface = Surface::md();
         surface.release_pixels();
         let (last, first) = system.video_field_rows(top_host_api::Parity::Progressive);
@@ -300,6 +301,8 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
         self.detach_for_integrity();
         self.integrity_gate.enter(claim);
         self.system.set_audio_mix(top_core::MdAudioMix::VA3);
+        self.system
+            .set_board_filter(top_core::MdBoardFilter::COMMON);
         Ok(())
     }
 
@@ -308,6 +311,7 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
     pub fn leave_integrity_claim(&mut self) {
         self.integrity_gate.leave();
         self.system.set_audio_mix(self.settings.audio_mix());
+        self.system.set_board_filter(self.settings.board_filter());
     }
 
     fn detach_for_integrity(&mut self) {
@@ -357,6 +361,8 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
                 self.detach_for_integrity();
                 self.integrity_gate.force_without_claim();
                 self.system.set_audio_mix(top_core::MdAudioMix::VA3);
+                self.system
+                    .set_board_filter(top_core::MdBoardFilter::COMMON);
             }
         } else {
             self.leave_integrity_claim();
@@ -568,6 +574,7 @@ impl<const PEER: bool> CoreSession for NativeSession<top_core::S32xProfile<false
                 self.settings.update_live(&key, &value)?;
                 if self.settings.is_audio_option(&key) {
                     self.system.set_audio_mix(self.settings.audio_mix());
+                    self.system.set_board_filter(self.settings.board_filter());
                 }
                 if key == APERTURE_KEY {
                     self.crop_active = value == "active";

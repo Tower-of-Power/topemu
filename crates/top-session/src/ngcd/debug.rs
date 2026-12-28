@@ -41,7 +41,7 @@ use alloc::{string::String, vec::Vec};
 use top_core::ngcd::prelude::*;
 use top_core::{
     DebugRegisterId, DebugRegisterPoke, DebugRegisterPokeError, DebugWriteMemoryError,
-    M68kRegisters, System, Z80Registers,
+    DiagnosticMachine as _, M68kRegisters, System, Z80Registers,
     ngcd::{Ngcd, NgcdCpu, NgcdDebugMemory, NgcdMemoryWrite, NgcdWriteSpace},
 };
 use top_host_api::{
@@ -53,6 +53,7 @@ use top_host_api::{
     SourceId, SourceView, StepUnit, Time, TraceConfig, TraceCpuMask, TraceLogView, TranscriptView,
     Ym2610Debug, Ym2610MixControl, Ym2610ProbeExt, Ym2610VgmCapture,
 };
+use top_host_api::{NgcdDecoderView, NgcdProbeExt, NgcdState};
 
 use super::NgcdSession;
 use crate::debug::{
@@ -385,6 +386,44 @@ impl NgcdSession {
     }
 }
 
+impl NgcdProbeExt for NgcdSession {
+    fn ngcd_state(&self) -> Result<NgcdState, DebugError> {
+        self.admit_debug()?;
+        let board = self.system.ngcd_debug_controller();
+        let decoder = board.decoder;
+        Ok(NgcdState {
+            cut: self.cut(),
+            upload_area: board.upload_area,
+            sprite_bank: board.sprite_bank,
+            pcm_bank: board.pcm_bank,
+            requests: board.requests,
+            rom_vectors: board.rom_vectors,
+            cd_mask: board.cd_mask,
+            irq_status: board.irq_status,
+            irq_pending: board.irq_pending,
+            drive: self.diagnostic_drive().ok_or(DebugError::Unavailable)?,
+            inserted: self.system.ngcd_tray().1,
+            decoder: NgcdDecoderView {
+                ar: decoder.ar,
+                ifctrl: decoder.ifctrl,
+                ifstat: decoder.ifstat,
+                ctrl0: decoder.ctrl0,
+                ctrl1: decoder.ctrl1,
+                head: decoder.head,
+                pt: decoder.pt,
+                wa: decoder.wa,
+                deci: decoder.deci,
+                dac: decoder.dac,
+                dbc: decoder.dbc,
+                armed: decoder.armed,
+                end: decoder.end,
+            },
+            dma_status: board.dma_status,
+            release_edge: board.release_edge,
+        })
+    }
+}
+
 impl LspcProbeExt for NgcdSession {
     fn lspc_hit_test(&self, x: usize, y: usize) -> Option<LspcHitTest> {
         self.admit_debug().ok()?;
@@ -472,6 +511,16 @@ impl Ym2610ProbeExt for NgcdSession {
 }
 
 impl Probe for NgcdSession {
+    fn ngcd_ext(&self) -> Option<&dyn NgcdProbeExt> {
+        self.admit_debug().ok()?;
+        Some(self)
+    }
+
+    fn ngcd_ext_mut(&mut self) -> Option<&mut dyn NgcdProbeExt> {
+        self.admit_debug().ok()?;
+        Some(self)
+    }
+
     fn lspc_ext(&self) -> Option<&dyn LspcProbeExt> {
         self.admit_debug().ok()?;
         Some(self)

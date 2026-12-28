@@ -800,11 +800,13 @@ fn changes(environment: Environment, settings: &MdSettings) -> (Vec<(OptionDef, 
                 .visible_when(&child.key)
                 .is_some_and(|(key, _)| key == opt.key)
         });
-        for (key, seed) in settings.dependent_edits(
-            &opt.key,
-            settings.value(&opt.key).unwrap_or_default(),
-            value,
-        ) {
+        for (key, seed) in settings.dependent_edits(&opt.key, value, &|key| {
+            edits
+                .iter()
+                .find(|(row, _)| row.key == key && key != opt.key)
+                .map(|(_, v)| v.as_str())
+                .or_else(|| settings.value(key))
+        }) {
             // A value the frontend changed in this same batch is explicit and
             // wins: the seed neither replaces it nor is written back over it.
             if edits.iter().any(|(explicit, _)| explicit.key == key) {
@@ -823,6 +825,14 @@ fn changes(environment: Environment, settings: &MdSettings) -> (Vec<(OptionDef, 
         }
     }
     edits.extend(seeds);
+    // Each event takes effect immediately. Install the board (whether
+    // explicit or seeded) before Custom can select a stale filter model.
+    if let Some(index) = edits
+        .iter()
+        .position(|(opt, value)| opt.key == "md_mix_profile" && value == "custom")
+    {
+        edits[index..].rotate_left(1);
+    }
     (edits, changed_display)
 }
 
@@ -833,6 +843,7 @@ mod mix_profile_seed_tests {
 
     thread_local! {
         static WRITTEN: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
+        static EXPLICIT_BOARD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
     unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> bool {
@@ -842,6 +853,7 @@ mod mix_profile_seed_tests {
                 let variable = unsafe { &mut *data.cast::<abi::Variable>() };
                 let value = match unsafe { CStr::from_ptr(variable.key) }.to_bytes() {
                     b"md_mix_profile" => c"custom",
+                    b"md_custom_board" if EXPLICIT_BOARD.get() => c"nomad",
                     b"md_psg_volume" => c"50",
                     _ => return false,
                 };
@@ -875,6 +887,26 @@ mod mix_profile_seed_tests {
     }
 
     #[test]
+    fn custom_activates_after_the_seeded_or_explicit_board() {
+        let mut settings = MdSettings::portable();
+        settings.select_audio("md_mix_profile", "cdx").unwrap();
+        for (explicit, expected) in [(false, "cdx"), (true, "nomad")] {
+            EXPLICIT_BOARD.set(explicit);
+            WRITTEN.with_borrow_mut(Vec::clear);
+            let (edits, _) = changes(Environment(Some(environment)), &settings);
+            assert_eq!(picked(&edits, "md_custom_board"), [expected]);
+            assert_eq!(edits.last().unwrap().0.key, "md_mix_profile");
+            WRITTEN.with_borrow(|written| {
+                assert_eq!(
+                    written.iter().any(|(key, _)| key == "md_custom_board"),
+                    !explicit
+                );
+            });
+        }
+        EXPLICIT_BOARD.set(false);
+    }
+
+    #[test]
     fn explicit_volume_in_the_same_batch_as_custom_wins_over_the_seed() {
         WRITTEN.with_borrow_mut(Vec::clear);
         let settings = MdSettings::portable();
@@ -892,7 +924,10 @@ mod mix_profile_seed_tests {
         WRITTEN.with_borrow(|written| {
             assert_eq!(
                 written.as_slice(),
-                [("md_fm_volume".to_owned(), "100".to_owned())]
+                [
+                    ("md_custom_board".to_owned(), "model1_va3".to_owned()),
+                    ("md_fm_volume".to_owned(), "100".to_owned()),
+                ]
             );
         });
     }
@@ -1100,9 +1135,10 @@ mod enhancement_audit_tests {
                         option.key
                     );
                 }
-                "md_mix_profile" | "md_fm_volume" | "md_psg_volume" | "md_fm_1" | "md_fm_2"
-                | "md_fm_3" | "md_fm_4" | "md_fm_5" | "md_fm_6" | "md_dac" | "md_psg_tone_0"
-                | "md_psg_tone_1" | "md_psg_tone_2" | "md_psg_noise" | "run_ahead" => {
+                "md_mix_profile" | "md_board_filter" | "md_custom_board" | "md_fm_volume"
+                | "md_psg_volume" | "md_fm_1" | "md_fm_2" | "md_fm_3" | "md_fm_4" | "md_fm_5"
+                | "md_fm_6" | "md_dac" | "md_psg_tone_0" | "md_psg_tone_1" | "md_psg_tone_2"
+                | "md_psg_noise" | "run_ahead" => {
                     assert_eq!(
                         option.enhancement,
                         Some(EnhancementClass::InformedPresentation),

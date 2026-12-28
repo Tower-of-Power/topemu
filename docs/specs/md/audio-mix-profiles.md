@@ -52,10 +52,19 @@ hardware and recording notes linked above stays open under
 [U-0007](../../unknowns/U-0007-md-analog-audio-per-board.md), which already
 holds unit and connector variation.
 
-All presets apply relative levels only. Board-specific analogue filters are
-[specified](output-filter.md) and implemented, but no option selects one yet. Selectable chip ladder transfer and
-absolute DAC-to-jack calibration are future fields. Custom begins with the selected
-preset's gains. Source enables and gain choices are presentation settings.
+The table gives the levels with **Board filter** off. With it on (the
+default), each profile uses its [measured response and compensated PSG
+percentage](../../../crates/top-audio/src/md/filter.rs). Custom starts with
+the selected model and the current levels. Its filter model and volume
+controls then work independently. Source enables, filtering and gains are
+presentation settings under [ADR-0005](../../adr/0005-presentation-enhancement-integrity.md).
+
+The machine restores the saved board and its history. Before the next
+sample, the session applies the listener's current board just as it would
+for a live edit. Integrity mode forces Model 1 VA3. When the effective
+board matches the saved one, playback continues from the saved history.
+A different board starts from its first input sample. Switching from a
+preset to Custom with the same model and filter setting preserves history.
 
 ## Canonical MD output level
 

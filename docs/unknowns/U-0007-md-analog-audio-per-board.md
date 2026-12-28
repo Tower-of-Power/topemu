@@ -26,11 +26,11 @@ VISION requires every replicable sound-chip/board variant. Today there is no off
 - **docs/research/docs-census.md, §9.2** — PSG/FM mix ratio 'not publicly known' officially; schematic-derived and emulator-tuned figures disagree (Exodus about -16 dB class estimates, Regen 1.00/1.55); status `unknown`. Early MD1 headphone preamp overdrive reported by ConsoleMods (`single-source`).
 - **docs/research/test-rom-census.md, §2.3** — MDFourier published hardware recordings (2020-06-14 MD/Mega CD set) are the only downloadable real-hardware audio goldens (`hw-measured`).
 
-- **MDFourier recordings, own analysis (2026-12-23)**, `hw-measured` for the recorded units: the [output filter specification](../specs/md/output-filter.md) fits the FM and PSG low-pass of 16 boards.
+- **MDFourier recordings, own analysis (2026-12-23)**, `hw-measured` for the recorded units: the [output filter specification](../../crates/top-audio/src/md/filter.rs) fits the FM and PSG low-pass of 16 boards.
 
 ## Settled on 2026-12-23
 
-The [output filter specification](../specs/md/output-filter.md) answers the low-pass part of the question for the boards that have a usable recording:
+The [output filter specification](../../crates/top-audio/src/md/filter.rs) answers the low-pass part of the question for the boards that have a usable recording:
 
 - Model 1 VA1, VA2, VA3, VA6 and VA6.5 have one first-order low-pass, 3.2 to 3.7 kHz, shared by FM and PSG.
 - Model 2, Nomad, X'Eye and CDX add a second-order low-pass on FM only. Model 1 VA7 belongs to this group.
