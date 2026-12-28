@@ -2,6 +2,7 @@
 //! The whole sound chip, driven through its registers.
 use top_aica::SOUND_RAM_LEN;
 use top_aica::chip::Chip;
+use top_aica::common::{ARM_CLEAR, ARM_RESET_PENDING, DMA_LENGTH, TIMER_A};
 use top_aica::common::{ARM_RESET, DMA_MEMORY_HIGH, MASTER, MONITOR_ENVELOPE};
 use top_aica::common::{MONITOR_POSITION, MONITOR_SELECT, RING_BUFFER};
 use top_aica::{Effect, Interrupt, Side};
@@ -42,6 +43,9 @@ impl Bench {
     fn write(&mut self, offset: u32, value: u16) -> Effect {
         self.chip.write(Side::Main, offset, value, &self.memory)
     }
+    fn arm_byte(&mut self, offset: u32, byte: u8) -> Effect {
+        self.chip.write_arm_byte(offset, byte, &self.memory)
+    }
     fn read(&mut self, offset: u32) -> u16 {
         self.chip.read(Side::Main, offset)
     }
@@ -55,6 +59,48 @@ impl Bench {
     fn start(&mut self) {
         self.write(0x1F80, EXECUTE);
     }
+}
+
+#[test]
+fn arm_byte_writes_preserve_the_other_latched_byte() {
+    let mut bench = Bench::new();
+    bench.arm_byte(MASTER + 1, 0x83);
+    bench.arm_byte(MASTER, 7);
+    assert_eq!(bench.chip.common.master, 0x8307);
+    assert_eq!(bench.chip.read(Side::Arm, MASTER), 0);
+
+    bench.write(TIMER_A, 0x0301);
+    bench.samples(8);
+    bench.arm_byte(TIMER_A + 1, 5);
+    assert_eq!(bench.chip.common.timers[0], 0x0502);
+    bench.arm_byte(TIMER_A, 9);
+    assert_eq!(bench.chip.common.timers[0], 0x0509);
+}
+
+#[test]
+fn arm_byte_stores_do_not_replay_commands_or_acknowledge_reads() {
+    let mut bench = Bench::new();
+    bench.start();
+    bench.samples(12);
+    bench.write(MONITOR_SELECT, 5 << 8);
+    bench.arm_byte(MONITOR_ENVELOPE, 0);
+    assert_eq!(bench.read(MONITOR_ENVELOPE) >> 15, 1);
+
+    assert_eq!(bench.arm_byte(DMA_LENGTH, 0x21), Effect::StartDma);
+    bench.chip.common.dma_done();
+    assert_eq!(bench.arm_byte(DMA_LENGTH + 1, 0x80), Effect::None);
+    assert_eq!(bench.chip.common.dma[3], 0x8020);
+    let pending = bench.chip.common.arm_pending;
+    assert_ne!(pending & Interrupt::DmaEnd.mask(), 0);
+    bench.arm_byte(ARM_RESET_PENDING + 1, 0);
+    assert_eq!(bench.chip.common.arm_pending, pending);
+    bench.arm_byte(ARM_CLEAR + 1, 1);
+    bench.arm_byte(ARM_CLEAR, 1);
+    assert!(bench.chip.common.main_write_only);
+    let before = bench.chip;
+    bench.arm_byte(MASTER + 2, 0);
+    bench.arm_byte(MASTER + 3, 0);
+    assert_eq!(bench.chip, before);
 }
 
 #[test]

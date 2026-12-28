@@ -3,6 +3,7 @@
 //! sound memory.
 use top_aica::common::{
     ARM_ENABLE, ARM_LEVEL, ARM_RESET, DMA_LENGTH, DMA_MEMORY_HIGH, DMA_MEMORY_LOW, DMA_REGISTER,
+    MASTER,
 };
 use top_aica::{Interrupt, SOUND_RAM_LEN};
 use top_dc::Sound;
@@ -130,6 +131,43 @@ fn the_processor_reaches_single_register_bytes() {
     bench.run(1);
     assert_eq!(bench.sound.read(0x04), 0x1256);
     assert_eq!(bench.word(RESULT), 0x12);
+}
+
+#[test]
+fn writing_the_output_format_keeps_the_playing_volume() {
+    let mut bench = Bench::new(&[(
+        0,
+        &[
+            0xE3A0_0880, // MOV r0,#0x800000
+            0xE280_0B0A, // ADD r0,r0,#0x2800
+            0xE3A0_100F, // MOV r1,#15
+            0xE5C0_1000, // STRB r1,[r0]
+            0xE3A0_1000, // MOV r1,#0
+            0xE5C0_1001, // STRB r1,[r0,#1]
+            STOP,
+        ],
+    )]);
+    // A looping PCM16 voice at full level, outside the ARM program.
+    bench.set_word(RESULT, 0x2000_2000);
+    for (offset, value) in [
+        (0x04, 0x1000),
+        (0x0C, 1), // Loop end is the last sample index.
+        (0x10, 31),
+        (0x14, 0x3FFF),
+        (0x24, 0x0F00),
+        (0x28, 0x20),
+        (0x00, 0xC200),
+        (ARM_RESET, 0),
+    ] {
+        bench.write(offset, value);
+    }
+    bench.run(4);
+    assert_eq!(bench.sound.read(MASTER), 0, "write-only readback");
+    assert_eq!(bench.sound.chip().common.master, 15);
+    assert_eq!(
+        bench.sound.sample([0; 2], &mut bench.memory[..]),
+        [0x2000; 2]
+    );
 }
 
 #[test]

@@ -37,7 +37,7 @@
 
 use top_state::pod_struct;
 
-use crate::arm_bus::Side;
+use crate::arm_bus::{Side, with_register_byte};
 use crate::common::{CommonRegs, Effect, MONITOR_ENVELOPE, MONITOR_POSITION};
 use crate::dsp::{DSP_FIRST, DSP_LAST, Dsp, SoundMemory};
 use crate::mixer::{RETURNS, Voice, add_returns, execute_keys, master, mix};
@@ -145,6 +145,25 @@ impl Chip {
             DSP_FIRST..=DSP_LAST => self.dsp.read(offset).unwrap_or(0),
             _ => self.common.read(side, offset).unwrap_or(0),
         }
+    }
+
+    /// Store one byte from the sound processor without issuing a bus read.
+    /// Only the low half of each four-byte register location is wired.
+    pub fn write_arm_byte(&mut self, offset: u32, byte: u8, memory: &[u8]) -> Effect {
+        if offset & 2 != 0 {
+            return Effect::None;
+        }
+        let register = offset & !3;
+        let old = match register {
+            0..=RETURN_LAST | DSP_FIRST..=DSP_LAST => self.peek(Side::Arm, register),
+            _ => self.common.arm_latch(register),
+        };
+        self.write(
+            Side::Arm,
+            register,
+            with_register_byte(old, offset, byte),
+            memory,
+        )
     }
 
     /// Writes the register at `offset`. `memory` is the sound memory, from
