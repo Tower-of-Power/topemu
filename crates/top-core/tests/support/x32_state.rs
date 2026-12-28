@@ -1533,6 +1533,36 @@ fn banked_file_replay_keeps_the_two_bus_ends_separate() {
 }
 
 #[test]
+fn cartridge_file_binds_sh7604_revisions_even_without_an_active_transfer() {
+    let source = sleeping_play_board();
+    let mut bytes = file_image(&source);
+    let frame = file_chunk(&bytes, *b"IDEN", [0; 4]);
+    let start = frame.start + CHUNK_HEADER;
+    let name = b"32X SH7604 revisions";
+    let offset = bytes[start..frame.payload_end]
+        .windows(name.len())
+        .position(|w| w == name)
+        .unwrap()
+        + start
+        + name.len()
+        + 4;
+    let sh = top_sh7604::CONTINUATION_REVISIONS.map(u16::to_be_bytes);
+    assert_eq!(&bytes[offset..offset + 8], sh.as_flattened());
+    bytes[offset + 1] ^= 1;
+    let checksum = top_state::xxh64(0, &bytes[frame.start..frame.payload_end]);
+    bytes[frame.payload_end..frame.end].copy_from_slice(&checksum.to_be_bytes());
+    let mut dest = sleeping_play_board();
+    run(&mut dest, &mut Play, 4_351);
+    let before = hash(&mut dest);
+    let mut tools = dest.file_tools(0).unwrap();
+    assert_eq!(
+        dest.load_file(&bytes, &mut tools),
+        Err(file::Error::Identity("32X SH7604 revisions"))
+    );
+    assert_eq!(hash(&mut dest), before);
+}
+
+#[test]
 fn b1_receiver_identity_is_refused_before_mutating_the_live_machine() {
     let source = overlap(1);
     let mut bytes = file_image(&source);

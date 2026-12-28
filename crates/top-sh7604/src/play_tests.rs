@@ -1145,6 +1145,39 @@ fn a_quiet_run_steps_the_free_running_timer_like_the_turn_loop() {
 }
 
 #[test]
+fn play_faults_before_strobing_a_misaligned_or_wrong_width_register() {
+    for (word, address) in [
+        (0x2121, 0xffff_ff0b), // mov.w r2,@r1
+        (0x6211, 0xffff_ff0b), // mov.w @r1,r2
+        (0x2121, 0xffff_fee1), // odd INTC word
+        (0x2122, 0xffff_ff0a), // unaligned long
+        (0x2122, 0xffff_fee0), // long on the FE page
+        (0x2120, 0xffff_ff08), // byte on the FF page
+    ] {
+        let (mut cpu, mut p, mut bus) = watched(&[word, 0x001b]);
+        cpu.s.regs.r[1] = address;
+        cpu.s.regs.r[2] = 3;
+        bus.ram.0[0x1024..0x1028].copy_from_slice(&0x0600_0100_u32.to_be_bytes());
+        bus.ram.0[0x100..0x102].copy_from_slice(&0x001b_u16.to_be_bytes());
+        let mut line = FetchLine::default();
+        let mut at = 0;
+        while bus.log.len() < 3 && at < 100 * TICK {
+            at = cpu.play_turn(&mut p, &mut bus, &mut line, at, at + TICK, true);
+        }
+        assert_eq!(bus.log.get(2), Some(&Some(0x0600_0100)), "{address:x}");
+        assert_eq!(&bus.ram.0[0x1ff8..0x1ffc], &0x0600_0002_u32.to_be_bytes());
+        assert_eq!(cpu.s.regs.r[2], 3);
+        assert!(!cpu.s.peripherals.external_vectors());
+        assert_eq!(
+            cpu.s
+                .peripherals
+                .play_access(0xffff_ff0a, Size::Word, false, 0),
+            0
+        );
+    }
+}
+
+#[test]
 fn play_reads_modifies_and_writes_one_intc_lane() {
     // Program the edge select by word and set the vector mode through the
     // low byte. Reading the word must still find the high byte intact.

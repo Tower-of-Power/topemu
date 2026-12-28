@@ -313,17 +313,17 @@ fn x32_tables_files_and_probes() {
             (
                 0x72f2_5029_e69a_66bf,
                 0xcad4_c015_bf9a_b5f7,
-                0x7288_09be_7c29_8267
+                0x19f8_20a1_b9db_1024
             ),
             (
                 0x59bd_f495_5a2e_436a,
                 0x783f_04b1_ee27_a7f0,
-                0x4a04_7d5f_3f3f_e1b2
+                0x01fb_7b62_7de2_1d6a
             ),
             (
                 0x205b_3351_ba5a_037b,
                 0xbf0c_a322_812b_9a42,
-                0x4a04_7d5f_3f3f_e1b2
+                0x01fb_7b62_7de2_1d6a
             ),
         ]
     );

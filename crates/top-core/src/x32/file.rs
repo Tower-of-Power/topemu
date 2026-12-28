@@ -407,6 +407,9 @@ impl S32xConfig {
         f: impl FnOnce(&Identity<'_>) -> Result<T, Error>,
     ) -> Result<T, Error> {
         self.md.with_file_identity(|id| {
+            // Both SH-2s can be at instruction boundaries, with zero
+            // continuation keys. Bind their revisions even at those cuts.
+            let sh = top_sh7604::CONTINUATION_REVISIONS.map(u16::to_be_bytes);
             let mut fields: Vec<_> = id
                 .fields
                 .iter()
@@ -465,6 +468,10 @@ impl S32xConfig {
                     bytes: super::input::IDENTITY,
                 });
             }
+            fields.push(IdentityField {
+                name: "32X SH7604 revisions",
+                bytes: sh.as_flattened(),
+            });
             let manifest: Vec<_> = id
                 .manifest
                 .iter()
