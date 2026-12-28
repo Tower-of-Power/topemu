@@ -505,6 +505,39 @@ fn drawing() -> Box<[u8]> {
     program(&stores)
 }
 
+#[test]
+fn rendered_pixels_survive_a_file_without_the_workers_or_their_scratch() {
+    static WORKERS: Shuffled = Shuffled { seed: 7, width: 2 };
+    let boot = |workers| {
+        let profile = ConsoleProfile {
+            cable: Cable::Vga,
+            ..ConsoleProfile::default()
+        };
+        DcSession::boot(setup(profile, drawing()), NonZeroU64::MIN, workers).unwrap()
+    };
+    // The program draws once and sleeps. Only saved texture memory can
+    // supply the gradient to a machine that has never run the renderer.
+    let mut live = boot(&WORKERS);
+    after(&mut live, 2);
+    let file = live.save_bytes(StateContext::File).unwrap();
+    let mut restored = boot(&Serial);
+    restored.load_bytes(StateContext::File, &file).unwrap();
+    assert_eq!(restored.retained_picture(), None);
+    let encoded = restored.save_bytes(StateContext::File).unwrap();
+    assert!(encoded.iter().eq(&file), "file changed after reload");
+    for field in 0..4 {
+        let expected = run(&mut live).0;
+        assert!(expected.at(16, 16) < expected.at(240, 16));
+        assert_eq!(run(&mut restored).0, expected);
+        assert_eq!(
+            restored.digests().unwrap(),
+            live.digests().unwrap(),
+            "field {field}"
+        );
+    }
+    assert_eq!(restored.state_hash().unwrap(), live.state_hash().unwrap());
+}
+
 /// Counts the batches and the most jobs in one.
 struct Counted {
     inner: Shuffled,
