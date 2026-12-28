@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Starting a cartridge of a declared family (ADR-0064 §2.5). The family's own
+//! Starting a declared family (ADR-0064 §2.5). The family's own
 //! part is in `top_runtime::family`, and its words are in `crate::family`.
 
 use std::{io, path::Path};
@@ -64,6 +64,36 @@ pub(crate) fn medium_line(
     top_runtime::family::starting(family)?;
     let content = top_runtime::tool::cartridge(family, bytes);
     crate::family::of(family).medium_line(config, key, &content)
+}
+
+/// A menu start has a settings key but no file and no library row (ADR-0066 B8).
+pub(crate) fn stage_empty(
+    config: &Config,
+    folders: &Folders,
+    source: &Source,
+    family: Family,
+) -> Result<Staged, Refusal> {
+    let resolution = FamilyResolution {
+        family,
+        conflicting_hints: false,
+        provenance: top_content::FamilyProvenance::Declaration,
+    };
+    stage_content(
+        config,
+        folders,
+        source.clone(),
+        top_runtime::content_key::empty_console(family),
+        Vec::new(),
+        resolution,
+        top_runtime::tool::empty_console(family),
+    )
+}
+
+impl Staged {
+    pub(crate) fn empty_console(&self) -> bool {
+        matches!(&self.launch, Launch::Family(start) if start.content_id.media.is_empty()
+            && self.key == top_runtime::content_key::empty_console(self.family))
+    }
 }
 
 /// Stage a cartridge before touching any running game.
@@ -212,9 +242,14 @@ fn stage_prepared(
     } else {
         key.clone()
     };
-    folders
-        .game(config, &folder_key, Some(&source.title()))
-        .map_err(&failed)?;
+    // An empty drive has no legacy game directory to migrate.
+    let empty =
+        content.id.media.is_empty() && key == top_runtime::content_key::empty_console(family);
+    if !empty {
+        folders
+            .game(config, &folder_key, Some(&source.title()))
+            .map_err(&failed)?;
+    }
 
     let mut unfit = None;
     for (name, expected) in start.expected_saves().map_err(&failed)? {
@@ -243,7 +278,12 @@ fn stage_prepared(
         };
     }
     let content_id = content.id.clone();
-    let files = state_files(folders, config, &stem(family, &key, content.id.media));
+    let state_key = if empty {
+        key.clone()
+    } else {
+        stem(family, &key, content.id.media)
+    };
+    let files = state_files(folders, config, &state_key);
     Ok(Staged {
         trace: crate::load_trace::Trace::default(),
         discovery: None,

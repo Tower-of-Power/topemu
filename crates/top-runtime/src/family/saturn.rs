@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Saturn no-disc console for a host supplying its model and boot ROM.
+//! Saturn no-disc console. The host chooses the area before lookup (plan
+//! D11 and D12). The drive stays empty and the BIOS runs on the machine.
 //! The SMPC area selects one pair of files, shared by every title and
-//! licensed model in that area (ADR-0070 §3.1). No desktop start yet.
+//! licensed model in that area (ADR-0070 §3.1).
 //!
 //! The .sav file is exactly the 32 KiB of odd-address bytes. The .rtc
 //! file is SAT1, the clock-set flag (0 or 1), seven SMPC date bytes,
@@ -10,10 +11,14 @@
 
 use std::{io, num::NonZeroU64};
 
+use top_content::{
+    Family,
+    firmware::{Folder, Slot, saturn::images},
+};
 use top_core::saturn::{Area, BACKUP_RAM_BYTES, Battery, Launch, Model, Profile, Saturn, Start};
 use top_host_api::{
-    CoreSession, DevicePath, PortSet, SaveDecl, SaveId, StateContext, StateError, StateSource,
-    Time,
+    CoreSession, DevicePath, EnhancementClass, OptionDef, OptionValue, PortSet, SaveDecl, SaveId,
+    StateContext, StateError, StateSource, Time,
     clock::{
         CivilTime, ClockChoice, ClockDecl, ClockKind, ClockOrigin, ClockReading, ClockSource,
         resolve,
@@ -22,15 +27,21 @@ use top_host_api::{
 };
 use top_session::{
     GuardError, guarded_load,
-    saturn::{BACKUP, SaturnSession},
+    saturn::{BACKUP, CONSOLE_CONTROLS, DIGITAL_PAD, PAD_CONTROLS, SaturnSession},
     save_set::{DetachReason, SaveSet},
 };
 
+use super::{DeviceDecl, FamilyRuntime, PortDecl, clock_start_option};
 use crate::{
-    RuntimeSession,
+    BoxClock, FrameReceiver, Runtime, RuntimeOptions, RuntimeSession,
+    config::Config,
     io_worker::at_path,
     save_media::{Attached, FileSize, SaveFolder, SaveStore, utc},
     save_names::{Holder, SaveFiles, save_files},
+    start::{
+        FamilyStart, FirmwareError, FirmwareFault, Image, ImageInUse, Medium, StartError,
+        StartFacts, StartRequest,
+    },
 };
 
 pub const SAVES: &[SaveDecl] = &[SaveDecl {
@@ -52,8 +63,8 @@ pub const CLOCKS: &[ClockDecl] = &[ClockDecl {
     },
 }];
 
-fn names(area: Area) -> io::Result<SaveFiles> {
-    let console = match area {
+fn console_name(area: Area) -> &'static str {
+    match area {
         Area::Japan => "jp",
         Area::AsiaNtsc => "asia-ntsc",
         Area::NorthAmerica => "us",
@@ -62,12 +73,15 @@ fn names(area: Area) -> io::Result<SaveFiles> {
         Area::AsiaPal => "asia-pal",
         Area::EuropePal => "eu-pal",
         Area::CentralSouthAmericaPal => "latin-pal",
-    };
+    }
+}
+
+fn names(area: Area) -> io::Result<SaveFiles> {
     save_files(
         "saturn",
         SAVES,
         usize::from(BACKUP.decl),
-        Holder::Console(console),
+        Holder::Console(console_name(area)),
     )
     .map_err(|why| io::Error::other(format!("Saturn save name: {why:?}")))
 }
@@ -281,5 +295,237 @@ impl RuntimeSession for Console {
     }
 }
 
+pub static RUNTIME: &dyn FamilyRuntime = &SegaSaturn;
+
+struct SegaSaturn;
+
+const PADS: &[DeviceDecl] = &[DeviceDecl {
+    id: DIGITAL_PAD,
+    label: "Digital pad",
+    controls: Some(&PAD_CONTROLS),
+    keys: None,
+}];
+
+const PORTS: &[PortDecl] = &[
+    PortDecl {
+        path: DevicePath::port(0),
+        label: "Port 1",
+        devices: PADS,
+    },
+    PortDecl {
+        path: DevicePath::port(1),
+        label: "Port 2",
+        devices: PADS,
+    },
+    PortDecl {
+        path: DevicePath::CONSOLE,
+        label: "Console",
+        devices: &[DeviceDecl {
+            id: 0,
+            label: "Console",
+            controls: Some(&CONSOLE_CONTROLS),
+            keys: None,
+        }],
+    },
+];
+
+const REGION: &str = "saturn.region";
+const REGIONS: [(&str, &str, Area); 3] = [
+    ("usa", "North America", Area::NorthAmerica),
+    ("japan", "Japan", Area::Japan),
+    ("europe", "Europe", Area::EuropePal),
+];
+
+fn region(config: &Config, key: &str) -> (&'static str, &'static str, Area) {
+    let choice = config
+        .game_options
+        .get(key)
+        .and_then(|row| row.get(REGION))
+        .or_else(|| config.options.get(REGION));
+    REGIONS
+        .into_iter()
+        .find(|&(key, _, _)| choice.is_some_and(|s| s == key))
+        .unwrap_or(REGIONS[0])
+}
+
+impl FamilyRuntime for SegaSaturn {
+    fn ports(&self) -> &'static [PortDecl] {
+        PORTS
+    }
+
+    fn saves(&self) -> &'static [SaveDecl] {
+        SAVES
+    }
+
+    fn clocks(&self) -> &'static [ClockDecl] {
+        CLOCKS
+    }
+
+    fn console(&self, config: &Config, key: &str) -> &'static str {
+        console_name(region(config, key).2)
+    }
+
+    fn options(&self) -> Vec<OptionDef> {
+        vec![
+            OptionDef {
+                key: REGION.into(),
+                label: "Console region".into(),
+                description:
+                    "Selects the boot ROM, video standard and console memory at the next start."
+                        .into(),
+                category: None,
+                values: REGIONS
+                    .into_iter()
+                    .map(|(key, label, _)| OptionValue {
+                        key: key.into(),
+                        label: label.into(),
+                    })
+                    .collect(),
+                default: REGIONS[0].0.into(),
+                takes_effect_on_load: true,
+                enhancement: Some(EnhancementClass::Configuration),
+            },
+            clock_start_option("saturn.rtc", Family::Saturn),
+        ]
+    }
+
+    fn starts(&self) -> bool {
+        true
+    }
+
+    fn check_medium(&self, role: &str, _: &Medium) -> Result<(), StartError> {
+        Err(StartError::NoSlot { role: role.into() })
+    }
+
+    fn prepare(&self, start: &StartRequest<'_>) -> Result<Box<dyn FamilyStart>, StartError> {
+        let content = start.content;
+        if content.id.profile.key() != Family::Saturn.system().info().key
+            || !content.id.media.is_empty()
+            || !content.media.is_empty()
+        {
+            return Err(StartError::Content(
+                "Saturn starts with an empty drive".into(),
+            ));
+        }
+        let (_, label, area) = region(start.config, start.key);
+        let model = Model::Sega(area);
+        let slot = if area == Area::Japan {
+            Slot::SaturnJapan
+        } else {
+            Slot::SaturnOverseas
+        };
+        let (rom, image) = firmware(start, slot)?;
+        Ok(Box::new(Prepared {
+            label,
+            model,
+            rom,
+            image,
+            choice: ClockChoice::Fixed(CivilTime::Y2000),
+        }))
+    }
+}
+
+/// Report the revision actually read, even when a player chose an older one.
+fn firmware(start: &StartRequest<'_>, slot: Slot) -> Result<(Vec<u8>, ImageInUse), FirmwareError> {
+    let refuse = |fault| FirmwareError {
+        family: Family::Saturn,
+        fault,
+    };
+    let image = Image {
+        slot,
+        len: slot.size(),
+        sha1: images(slot).next().expect("stock Saturn slot").sha1,
+    };
+    let path = start
+        .chosen_firmware(slot)
+        .or_else(|| {
+            Some(
+                Folder::scan(start.firmware)
+                    .ok()?
+                    .detected(slot)?
+                    .path
+                    .clone(),
+            )
+        })
+        .ok_or_else(|| refuse(FirmwareFault::Missing(vec![image])))?;
+    let (bytes, dump) = slot.read_identified(&path).map_err(|error| {
+        refuse(FirmwareFault::Unusable {
+            image,
+            detail: error.kind().to_string(),
+        })
+    })?;
+    let known = images(slot)
+        .find(|rom| rom.sha1 == dump.sha1)
+        .ok_or_else(|| {
+            refuse(FirmwareFault::Wrong {
+                image,
+                found: dump.size,
+                sha1: dump.sha1,
+            })
+        })?;
+    Ok((
+        bytes,
+        (
+            Image {
+                sha1: known.sha1,
+                ..image
+            },
+            Some(path),
+        ),
+    ))
+}
+
+#[derive(Clone)]
+struct Prepared {
+    label: &'static str,
+    model: Model,
+    rom: Vec<u8>,
+    image: ImageInUse,
+    choice: ClockChoice,
+}
+
+impl Prepared {
+    fn boot(&self, saves: Option<SaveFolder>) -> io::Result<Console> {
+        Console::open(self.model, Some(&self.rom), self.choice, saves)
+    }
+}
+
+impl FamilyStart for Prepared {
+    fn session(&self) -> io::Result<Box<dyn CoreSession>> {
+        Ok(Box::new(self.boot(None)?.session))
+    }
+
+    fn set_clock(&mut self, choice: ClockChoice) {
+        self.choice = choice;
+    }
+
+    fn spawn(
+        &self,
+        clock: BoxClock,
+        saves: Option<SaveFolder>,
+        options: RuntimeOptions,
+    ) -> io::Result<(Runtime, FrameReceiver)> {
+        let start = self.clone();
+        Runtime::spawn_with(clock, None, options, move |_| start.boot(saves))
+    }
+
+    fn expected_saves(&self) -> io::Result<Vec<(String, usize)>> {
+        Ok(names(self.model.profile().area)?
+            .memory
+            .into_iter()
+            .map(|name| (name, BACKUP_RAM_BYTES as usize))
+            .collect())
+    }
+
+    fn facts(&self) -> StartFacts {
+        StartFacts {
+            model: Some(self.label),
+            firmware: vec![self.image.clone()],
+            ..StartFacts::default()
+        }
+    }
+}
+
 #[cfg(test)]
+#[path = "saturn/tests.rs"]
 mod tests;

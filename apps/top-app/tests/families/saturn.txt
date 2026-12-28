@@ -1,0 +1,9 @@
+family saturn sega.saturn layout=Declared recording=saturn disc=saturn
+files saturn data/Saves/saturn-<key>.sav data/States/saturn-<key>.slot1.state
+system sega.saturn "Sega - Saturn" "Saturn" SAT 6a67c2 catalog
+page sega.saturn shader.sega.saturn layout=Declared console=- controls=- enhanced-psg=false
+options sega.saturn saturn.region=usa saturn.rtc=host shader=off
+bios sega.saturn saturn-japan saturn-overseas
+bios-row saturn-japan "Saturn boot ROM · Japan"
+bios-row saturn-overseas "Saturn boot ROM · North America and Europe"
+play saturn cheats=None advance=field

@@ -1232,6 +1232,14 @@ pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
             "Nintendo 64 boot ROM, PAL-M",
             "Optional for most games of Brazil. Some start only with it.",
         ),
+        Slot::SaturnJapan => (
+            "Saturn boot ROM · Japan",
+            "The 512 KiB boot ROM of the Japanese Sega Saturn.",
+        ),
+        Slot::SaturnOverseas => (
+            "Saturn boot ROM · North America and Europe",
+            "The 512 KiB boot ROM shared by North America and Europe.",
+        ),
         Slot::DcBoot => (
             "Dreamcast boot ROM",
             "Needed to run Sega Dreamcast discs (2 MiB, revision 1.01d).",
@@ -1367,6 +1375,8 @@ fn slot_rows(config: &Config, folder: &Folder, slots: &[Slot]) -> Vec<BiosRow> {
                 }
                 Slot::IntvSpeech => Cow::Owned(top_i18n::t!("settings-bios-detail-intv-speech")),
                 Slot::PyutaJr => Cow::Owned(t!("settings-bios-detail-pyuta-jr")),
+                Slot::SaturnJapan => Cow::Owned(t!("settings-bios-detail-saturn-japan")),
+                Slot::SaturnOverseas => Cow::Owned(t!("settings-bios-detail-saturn-overseas")),
                 _ => Cow::Borrowed(detail),
             };
             let key = slot.key();

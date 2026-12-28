@@ -1,0 +1,7 @@
+family saturn "Saturn" frame-cut=1
+firmware saturn-japan 524288
+firmware saturn-overseas 524288
+detect game.bin auto saturn | plain varied small | saturn Declaration
+detect game.bin auto saturn | zip | refused Foreign(Archive("ZIP"))
+detect game.bin saturn - | plain varied small | saturn Explicit
+detect game.bin saturn - | gb gbc | refused Foreign(OtherSystem("Game Boy"))

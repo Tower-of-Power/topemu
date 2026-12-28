@@ -540,6 +540,16 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         );
     }
 
+    pub(super) fn request_saturn(&mut self) {
+        let title = self.bridge.locale().t("saturn-start-console");
+        self.request_disc(Source::file(title), |config, folders, source, trace| {
+            let mut staged =
+                launch::family::stage_empty(config, folders, source, top_content::Family::Saturn)?;
+            staged.trace = trace.clone();
+            Ok(staged)
+        });
+    }
+
     pub(super) fn request_pcfx(&mut self) {
         self.request_disc(
             Source::file(launch::pcfx::PLAYER),

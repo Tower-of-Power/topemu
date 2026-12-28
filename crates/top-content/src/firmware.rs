@@ -40,7 +40,7 @@
 //!             PsxJapan, PsxAmerica, PsxEurope,
 //!             ChannelfFirst, ChannelfSecond,
 //!             N64PifNtsc, N64PifPal, N64PifMpal,
-//!             DcBoot, PyutaJr
+//!             DcBoot, PyutaJr, SaturnJapan, SaturnOverseas
 //! CD BIOS     131072 bytes, SHA-1 catalogued below (28 entries)
 //! BRAM file   <Saves>/mega-cd-<usa|europe|japan>.brm (8192 bytes raw);
 //!             libretro: scd_U.brm / scd_E.brm / scd_J.brm
@@ -339,6 +339,7 @@ pub mod odyssey2;
 pub mod pcfx;
 pub mod pippin;
 pub mod psx;
+pub mod saturn;
 pub mod snes;
 pub mod tdo;
 pub mod tvboy;
@@ -433,6 +434,10 @@ pub enum Slot {
     DcBoot,
     /// The Japanese Pyūta Jr. system ROM, also used with an empty slot.
     PyutaJr,
+    /// Sega Saturn boot ROM for Japanese consoles.
+    SaturnJapan,
+    /// Sega Saturn boot ROM shared by North America and Europe.
+    SaturnOverseas,
 }
 
 impl Slot {
@@ -507,6 +512,8 @@ impl Slot {
         Self::N64PifMpal,
         Self::DcBoot,
         Self::PyutaJr,
+        Self::SaturnJapan,
+        Self::SaturnOverseas,
     ];
 
     #[must_use]
@@ -563,6 +570,8 @@ impl Slot {
             Self::N64PifMpal => "n64-pif-mpal",
             Self::DcBoot => "dc-boot",
             Self::PyutaJr => "pyuta-jr",
+            Self::SaturnJapan => "saturn-japan",
+            Self::SaturnOverseas => "saturn-overseas",
         }
     }
 
@@ -607,6 +616,7 @@ impl Slot {
             Self::PsxJapan | Self::PsxAmerica | Self::PsxEurope => psx::LEN,
             Self::N64PifNtsc | Self::N64PifPal | Self::N64PifMpal => n64::BOOT_ROM_LEN,
             Self::DcBoot => dc::LEN,
+            Self::SaturnJapan | Self::SaturnOverseas => saturn::LEN,
             Self::PyutaJr => top_core::pyuta::FIRMWARE_LEN as u64,
             Self::CdUsa | Self::CdEurope | Self::CdJapan => 131_072,
         }
@@ -627,6 +637,10 @@ impl Slot {
     /// A boot ROM of the Nintendo 64 (ADR-0059).
     const fn is_n64(self) -> bool {
         matches!(self, Self::N64PifNtsc | Self::N64PifPal | Self::N64PifMpal)
+    }
+
+    const fn is_saturn(self) -> bool {
+        matches!(self, Self::SaturnJapan | Self::SaturnOverseas)
     }
 
     /// The boot ROM of the Sega Dreamcast (ADR-0060).
@@ -1157,6 +1171,7 @@ impl Dump {
             .or_else(|| channelf::identify(size, &hash))
             .or_else(|| n64::identify(size, &hash))
             .or_else(|| dc::identify(size, &hash))
+            .or_else(|| saturn::identify(size, &hash))
             .or_else(|| {
                 sha256_hex
                     .as_deref()
@@ -1184,6 +1199,7 @@ impl Dump {
             || slot.is_channelf()
             || slot.is_n64()
             || slot.is_dc()
+            || slot.is_saturn()
             || matches!(
                 slot,
                 Slot::A7800NtscBios
@@ -1350,6 +1366,7 @@ impl Folder {
                         && !slot.is_channelf()
                         && !slot.is_n64()
                         && !slot.is_dc()
+                        && !slot.is_saturn()
                         && !matches!(
                             slot,
                             Slot::LynxBoot
@@ -1394,6 +1411,7 @@ impl Folder {
             })
             .min_by_key(|dump| match dump.cd_revision().map(|cd| cd.selection) {
                 Some(CdSelection::Automatic(rank)) => rank,
+                _ if slot.is_saturn() => saturn::rank(slot, &dump.sha1).unwrap_or(u8::MAX),
                 _ => psx::known_rank(&dump.sha1)
                     .unwrap_or_else(|| snes::sgb_program_rank(&dump.sha1)),
             })

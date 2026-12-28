@@ -2151,6 +2151,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::OpenNeoGeoCd => self.request_ngcd(None),
             ShellCommand::OpenTdo => self.request_tdo(),
             ShellCommand::OpenPcfx => self.request_pcfx(),
+            ShellCommand::OpenSaturn => self.request_saturn(),
             ShellCommand::OpenXegs { basic } => self.request_xegs(basic),
             ShellCommand::XegsKeyboard(attached) => self.set_xegs_keyboard(attached),
             ShellCommand::OpenGame => {

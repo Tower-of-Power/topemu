@@ -32,6 +32,10 @@ tested, and most systems have no sweep yet. Jaguar, Jaguar CD, Game.com,
 Intellivision, Virtual Boy, ColecoVision, Channel F and Nintendo 64 have yet to
 be verified with real software.
 
+The [Sega Saturn](docs/compatibility/saturn.md) starts from its BIOS with
+an empty drive. Use **Game → Start console without a game**. Saturn disc
+images cannot run yet.
+
 ## Build from source
 
 Install Rust through rustup. The repository pins the toolchain. Install a
