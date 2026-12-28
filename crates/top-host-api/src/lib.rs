@@ -766,7 +766,13 @@ pub trait OptionSet {
         None
     }
     /// Values initialized by an explicit transition in the edited layer.
-    fn dependent_edits(&self, _key: &str, _from: &str, _to: &str) -> Vec<(&str, String)> {
+    /// Read related values from that layer, including inherited choices.
+    fn dependent_edits<'a>(
+        &self,
+        _key: &str,
+        _to: &str,
+        _current: &dyn Fn(&str) -> Option<&'a str>,
+    ) -> Vec<(&str, String)> {
         Vec::new()
     }
     /// Whether a change of this option draws the held picture again: the last

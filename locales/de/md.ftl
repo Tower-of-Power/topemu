@@ -117,3 +117,10 @@ md-cartfx-requires-play = CartFX-HUR braucht eine Version mit dem Profil „Am s
 md-pro-requires-play = Der PRO-Grafikbeschleuniger braucht eine Version mit dem Profil „Am schnellsten“. „Strenges Video“ muss ausgeschaltet sein.
 # Context: Launch refusal for the live Irem M92 board on 32X.
 md-m92-requires-play = Irem M92 in Echtzeit braucht eine Version mit dem 32X-Profil „Am schnellsten“. „Strenges Video“ muss ausgeschaltet sein.
+
+# Context: Mega Drive Audio tab, the on/off switch for the console output filter. Room: ~24 characters.
+option-md-board-filter = Platinenfilter
+    .help = Verwendet den an der gewählten Konsole gemessenen Tiefpassfilter. Schalte ihn aus, um die ungefilterte Mischung zu hören.
+# Context: Mega Drive Audio tab, console model used by the Custom mix. Room: ~24 characters.
+option-md-custom-board = Filtermodell
+    .help = Das benutzerdefinierte Profil übernimmt den Filter des vorherigen Mix-Profils. Beim Modellwechsel bleiben die Lautstärken erhalten.

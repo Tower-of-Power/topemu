@@ -907,6 +907,7 @@ impl Chips {
             timing,
             ..
         } = console;
+        let fm_connected = !slot.has_converter();
         let SlotContents { cart, pro, .. } = slot;
         let AvStage {
             output,
@@ -930,6 +931,7 @@ impl Chips {
             projection: timing.projection,
             board_filter: &mut timing.board_filter,
             audible_filter,
+            fm_connected,
             mix: *mix,
             next_tick: pcm_next,
             hz: *hz,

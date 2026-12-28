@@ -1235,6 +1235,12 @@ impl MdMachine {
         if self.config.is_pbc() {
             mix.fm_enabled = 0;
         }
+        let prior = self.chips.console.mix;
+        if prior.fm_enabled != mix.fm_enabled || prior.psg_enabled != mix.psg_enabled {
+            // A different audible sum must seed its own history, including
+            // transitions between two nonempty sets of muted channels.
+            self.chips.av.audible_filter.unseed();
+        }
         self.chips.console.mix = mix;
     }
 

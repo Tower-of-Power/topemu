@@ -2,8 +2,8 @@
 use std::{env, fs, num::NonZeroU64, path::PathBuf, process::Command};
 
 use top_core::{
-    Board, Compatibility, Exec, FileError, InputEvent, Inspect, Md, MdOptions, Observer, Play,
-    PortId, RunOutcome, Silent, System, TableKind, Time,
+    Board, Compatibility, Exec, FileError, InputEvent, Inspect, Md, MdAudioMix, MdBoardFilter,
+    MdOptions, Observer, Play, PortId, RunOutcome, Silent, System, TableKind, Time,
     av::{AudioSink, FrameSink, PcmBatch, PixelCode, Span},
 };
 use top_state::xxh64;
@@ -1726,6 +1726,138 @@ fn downgrade_clock(old: &mut Vec<u8>, version: u16, first_missing: u16, layout: 
     old[before_history..before_history + 8].copy_from_slice(&sum.to_be_bytes());
 }
 
+/// A low audible tone, so reseeding a filter at a cut changes the PCM.
+fn board_tone(pal: bool, pbc: bool, id: u64) -> System<Md> {
+    let tone = [0x80_u8, 0x10, 0x90];
+    if pbc {
+        let mut cart = vec![0; 16384];
+        for (instruction, byte) in cart.chunks_exact_mut(4).zip(tone) {
+            instruction.copy_from_slice(&[0x3e, byte, 0xd3, 0x7f]);
+        }
+        cart[12..14].copy_from_slice(&[0x18, 0xfe]);
+        return System::load_pbc(
+            top_core::PbcHost::Md1,
+            pal,
+            false,
+            top_core::PbcMedia::cartridge(
+                cart.into_boxed_slice(),
+                top_core::cartridge::sms::Board::LINEAR,
+            ),
+            MdOptions::default(),
+            NonZeroU64::new(id).unwrap(),
+        )
+        .unwrap();
+    }
+    let mut rom = support::header();
+    for byte in tone {
+        support::write(&mut rom, 0x00c0_0011, u16::from(byte), false);
+    }
+    support::emit(&mut rom, &[0x60fe]);
+    support::machine(
+        Board {
+            pal,
+            ..Board::EARLY_NTSC
+        },
+        &rom,
+        id,
+    )
+}
+
+#[test]
+fn board_filter_keeps_pcm_and_file_bytes_across_splits_and_loads() {
+    for pal in [false, true] {
+        for pbc in [false, true] {
+            let mut plain = board_tone(pal, pbc, 1);
+            let mut bypass = Streams::default();
+            record(&mut plain, &mut Play, 900_007, &mut bypass);
+            for board in [MdBoardFilter::COMMON, MdBoardFilter::Model2Va1] {
+                let mut whole = board_tone(pal, pbc, 1);
+                whole.set_board_filter(board);
+                let mut expected = Streams::default();
+                record(&mut whole, &mut Play, 900_007, &mut expected);
+                assert_ne!(expected.audio.0, bypass.audio.0);
+                let mut split = board_tone(pal, pbc, 1);
+                split.set_board_filter(board);
+                let mut actual = Streams::default();
+                for cut in [71_013, 185_007, 421_373] {
+                    record(&mut split, &mut Play, cut, &mut actual);
+                    let saved = image(&split);
+                    assert_eq!(scalar(&saved, *b"MACH", &[16, 2]), [1]);
+                    split = board_tone(pal, pbc, 1);
+                    resume(&mut split, &saved);
+                    assert_eq!(split.board_filter(), board);
+                    split.set_board_filter(board);
+                }
+                record(&mut split, &mut Play, 900_007, &mut actual);
+                assert_eq!(actual.audio.0, expected.audio.0);
+                assert_eq!(image(&split), image(&whole));
+            }
+        }
+    }
+}
+
+#[test]
+fn board_filter_host_edits_only_change_the_saved_filter() {
+    let mut reference = board_tone(false, false, 1);
+    let mut edited = board_tone(false, false, 1);
+    edited.set_board_filter(MdBoardFilter::Cdx);
+    for (cut, mask) in [(200_007, 15), (400_003, 14), (500_001, 13), (701_003, 15)] {
+        edited.set_audio_mix(MdAudioMix {
+            fm_percent: 55,
+            psg_percent: 150,
+            psg_enabled: mask,
+            ..MdAudioMix::VA3
+        });
+        for md in [&mut reference, &mut edited] {
+            record(md, &mut Play, cut, &mut Streams::default());
+        }
+        assert_eq!(hash(&mut edited), hash(&mut reference));
+        let base = image(&reference);
+        let mut saved = image(&edited);
+        assert_eq!(scalar(&saved, *b"MACH", &[16, 2]), [u8::from(mask == 15)]);
+        let bypass = scalar(&base, *b"MACH", &[16]);
+        alter_scalar(&mut saved, *b"MACH", &[16], |v| v.copy_from_slice(&bypass));
+        assert_eq!(saved, base);
+    }
+}
+
+#[test]
+fn filterless_files_keep_their_original_pcm_instead_of_the_live_board() {
+    use top_audio::MdProjection;
+    for (version, layout) in [
+        (1_u16, 0xedb0_aa37_35d9_e5f5),
+        (2, 0xda8f_01fc_bec8_5c8a),
+        (3, 0xe0b3_72b2_e884_9d66),
+        (4, 0x0b83_325f_0889_0696),
+        (5, 0xadfa_bd24_bea3_8a22),
+        (6, 0x02cc_121c_1ffc_6a56),
+        (7, 0x02cc_121c_1ffc_6a56),
+    ] {
+        // At power-on the histories absent from early Files are empty.
+        let mut source = board_tone(false, false, 1);
+        let mut initial = image(&source);
+        let projection = match version {
+            1..=4 => MdProjection::RawSlots,
+            5 => MdProjection::CompleteFrames,
+            _ => MdProjection::Reference,
+        };
+        alter_scalar(&mut initial, *b"MACH", &[15], |v| v[0] = projection as u8);
+        resume(&mut source, &initial);
+        downgrade_clock(&mut initial, version, (10 + version).min(16), layout);
+        let mut loaded = board_tone(false, false, 2);
+        loaded.set_board_filter(MdBoardFilter::Cdx);
+        let mut tools = loaded.file_tools(0).unwrap();
+        loaded.load_file(&initial, &mut tools).unwrap();
+        assert_eq!(loaded.board_filter(), MdBoardFilter::Bypass);
+        assert_eq!(loaded.audio_projection(), projection);
+        let mut expected = Streams::default();
+        let mut actual = Streams::default();
+        record(&mut source, &mut Play, 500_001, &mut expected);
+        record(&mut loaded, &mut Play, 500_001, &mut actual);
+        assert_eq!(actual.audio.0, expected.audio.0, "MACH v{version}");
+    }
+}
+
 #[test]
 fn v8_native_clock_payload_migrates_to_v9() {
     let (board, rom, _) = workload("inline");
@@ -2231,6 +2363,7 @@ fn authored_fm_psg_pairs_preserve_the_published_relative_gain() {
                 let mut start = image(&md);
                 alter_scalar(&mut start, *b"MACH", &[15], |v| v[0] = projection as u8);
                 resume(&mut md, &start);
+                md.set_board_filter(MdBoardFilter::Bypass);
                 md.set_audio_mix(top_audio::MdAudioMix {
                     fm_enabled: if source == 0 { 0x7f } else { 0 },
                     psg_enabled: if source == 1 { 15 } else { 0 },

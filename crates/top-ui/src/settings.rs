@@ -1593,9 +1593,9 @@ impl OpenSettings {
                 RowEdit::Inherit => None,
                 RowEdit::Set(value) => Some(value),
             };
-            let seeds = current
-                .zip(value.as_deref())
-                .map(|(from, to)| model.options.dependent_edits(&option.key, &from.key, to))
+            let seeds = value
+                .as_deref()
+                .map(|to| dependent_edits(model, overrides, option, to))
                 .unwrap_or_default();
             changes.push(self.change(model, option, value));
             for (key, seed) in seeds {
@@ -2448,9 +2448,9 @@ impl OpenSettings {
                 RowEdit::Inherit => None,
                 RowEdit::Set(value) => Some(value),
             };
-            let seeds = current
-                .zip(value.as_deref())
-                .map(|(from, to)| model.options.dependent_edits(&option.key, &from.key, to))
+            let seeds = value
+                .as_deref()
+                .map(|to| dependent_edits(model, overrides, option, to))
                 .unwrap_or_default();
             changes.push(self.change(model, option, value));
             for (key, seed) in seeds {
@@ -3530,6 +3530,21 @@ fn choice<'a>(option: &'a OptionDef, value: Option<&str>) -> Option<&'a OptionVa
     option.values.iter().find(|entry| entry.key == value)
 }
 
+fn dependent_edits<'a>(
+    model: &'a SettingsModel<'_>,
+    overrides: Option<&BTreeMap<String, String>>,
+    option: &OptionDef,
+    to: &str,
+) -> Vec<(&'a str, String)> {
+    model.options.dependent_edits(&option.key, to, &|key| {
+        let def = model.options.schema().iter().find(|row| row.key == key)?;
+        let local = overrides.and_then(|rows| rows.get(key)).map(String::as_str);
+        choice(def, local)
+            .or_else(|| global_choice(model, def))
+            .map(|v| v.key.as_str())
+    })
+}
+
 fn global_choice<'a>(model: &SettingsModel<'_>, option: &'a OptionDef) -> Option<&'a OptionValue> {
     choice(option, model.global.get(&option.key).map(String::as_str))
         .or_else(|| choice(option, model.options.value(&option.key)))
@@ -4060,14 +4075,7 @@ impl<'m, 'a> GlobalTree<'m, 'a> {
     /// does: the change, with its live-apply decision, then the dependent
     /// rows the schema seeds.
     pub(crate) fn set(&self, option: &OptionDef, value: &str) -> Vec<SettingsChange> {
-        let seeds = self
-            .current(option)
-            .map(|from| {
-                self.model
-                    .options
-                    .dependent_edits(&option.key, &from.key, value)
-            })
-            .unwrap_or_default();
+        let seeds = dependent_edits(self.model, None, option, value);
         let mut changes = vec![self.open.change(self.model, option, Some(value.to_owned()))];
         for (key, seed) in seeds {
             if let Some(def) = self

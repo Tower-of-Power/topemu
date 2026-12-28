@@ -370,6 +370,7 @@ fn run(opts: Options) -> Result<(), String> {
         eprintln!("XBAND disconnected modem status enabled (HACK-0022).");
     }
     md.set_audio_mix(opts.audio.audio_mix());
+    md.set_board_filter(opts.audio.board_filter());
     let save_disabled = md
         .cartridge_board()
         .map_err(|err| format!("{err:?}"))?

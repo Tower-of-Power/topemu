@@ -1651,6 +1651,15 @@ impl MdSettings {
     }
 
     pub(crate) fn update_live(&mut self, key: &str, value: &str) -> Result<(), EventError> {
+        let seeds = audio::dependent_edits(key, value, &|k| self.value(k));
+        self.update_choice(key, value)?;
+        for (k, seed) in seeds {
+            self.update_choice(k, &seed)?;
+        }
+        Ok(())
+    }
+
+    fn update_choice(&mut self, key: &str, value: &str) -> Result<(), EventError> {
         self.select(key, value)?;
         if let Some(index) = self
             .index(key)
@@ -1732,13 +1741,13 @@ impl OptionSet for MdSettings {
     fn visible_when(&self, key: &str) -> Option<(&str, &str)> {
         audio::visible_when(key)
     }
-    fn dependent_edits(
+    fn dependent_edits<'a>(
         &self,
         key: &str,
-        from: &str,
         to: &str,
+        current: &dyn Fn(&str) -> Option<&'a str>,
     ) -> Vec<(&str, alloc::string::String)> {
-        audio::dependent_edits(key, from, to)
+        audio::dependent_edits(key, to, current)
     }
     fn redraws_held_picture(&self, key: &str) -> bool {
         key == crate::S32X_VIDEO_VIEW_KEY

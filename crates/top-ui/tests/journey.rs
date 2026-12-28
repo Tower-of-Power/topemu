@@ -1440,8 +1440,13 @@ mod settings {
         fn visible_when(&self, key: &str) -> Option<(&str, &str)> {
             self.native.visible_when(key)
         }
-        fn dependent_edits(&self, key: &str, from: &str, to: &str) -> Vec<(&str, String)> {
-            self.native.dependent_edits(key, from, to)
+        fn dependent_edits<'a>(
+            &self,
+            key: &str,
+            to: &str,
+            current: &dyn Fn(&str) -> Option<&'a str>,
+        ) -> Vec<(&str, String)> {
+            self.native.dependent_edits(key, to, current)
         }
         fn redraws_held_picture(&self, key: &str) -> bool {
             self.native.redraws_held_picture(key)
@@ -1983,12 +1988,12 @@ mod settings {
         let page = s.click(&base, Role::Button, "Global settings");
         let page = s.click(&page, Role::Tab, "Mega Drive");
         let page = s.click(&page, Role::Tab, "Audio");
-        let page = s.select(&page, "Mix profile", "Model 1 VA2 (US)");
+        let page = s.select(&page, "Mix profile", "Sega CDX (DIN)");
         assert!(!page.shows("PSG volume"));
         let page = s.select(&page, "Mix profile", "Custom");
         assert_eq!(
             page.node(Role::ComboBox, "PSG volume").1.value(),
-            Some("91%")
+            Some("60%")
         );
         assert_eq!(
             page.node(Role::ComboBox, "FM volume (including DAC)")
@@ -1996,7 +2001,8 @@ mod settings {
                 .value(),
             Some("100%")
         );
-        assert_eq!(s.global["md_psg_volume"], "91");
+        assert_eq!(s.global["md_psg_volume"], "60");
+        assert_eq!(s.global["md_custom_board"], "cdx");
         let page = s.select(&page, "PSG volume", "0%");
         assert_eq!(
             page.node(Role::ComboBox, "PSG volume").1.value(),

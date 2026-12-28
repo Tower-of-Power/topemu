@@ -800,11 +800,13 @@ fn changes(environment: Environment, settings: &MdSettings) -> (Vec<(OptionDef, 
                 .visible_when(&child.key)
                 .is_some_and(|(key, _)| key == opt.key)
         });
-        for (key, seed) in settings.dependent_edits(
-            &opt.key,
-            settings.value(&opt.key).unwrap_or_default(),
-            value,
-        ) {
+        for (key, seed) in settings.dependent_edits(&opt.key, value, &|key| {
+            edits
+                .iter()
+                .find(|(row, _)| row.key == key && key != opt.key)
+                .map(|(_, v)| v.as_str())
+                .or_else(|| settings.value(key))
+        }) {
             // A value the frontend changed in this same batch is explicit and
             // wins: the seed neither replaces it nor is written back over it.
             if edits.iter().any(|(explicit, _)| explicit.key == key) {
@@ -892,7 +894,10 @@ mod mix_profile_seed_tests {
         WRITTEN.with_borrow(|written| {
             assert_eq!(
                 written.as_slice(),
-                [("md_fm_volume".to_owned(), "100".to_owned())]
+                [
+                    ("md_custom_board".to_owned(), "model1_va3".to_owned()),
+                    ("md_fm_volume".to_owned(), "100".to_owned()),
+                ]
             );
         });
     }
@@ -1100,9 +1105,10 @@ mod enhancement_audit_tests {
                         option.key
                     );
                 }
-                "md_mix_profile" | "md_fm_volume" | "md_psg_volume" | "md_fm_1" | "md_fm_2"
-                | "md_fm_3" | "md_fm_4" | "md_fm_5" | "md_fm_6" | "md_dac" | "md_psg_tone_0"
-                | "md_psg_tone_1" | "md_psg_tone_2" | "md_psg_noise" | "run_ahead" => {
+                "md_mix_profile" | "md_board_filter" | "md_custom_board" | "md_fm_volume"
+                | "md_psg_volume" | "md_fm_1" | "md_fm_2" | "md_fm_3" | "md_fm_4" | "md_fm_5"
+                | "md_fm_6" | "md_dac" | "md_psg_tone_0" | "md_psg_tone_1" | "md_psg_tone_2"
+                | "md_psg_noise" | "run_ahead" => {
                     assert_eq!(
                         option.enhancement,
                         Some(EnhancementClass::InformedPresentation),

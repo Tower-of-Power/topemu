@@ -131,6 +131,30 @@
 //!     high-pass \[5]. The measured VA3 corner (3240 Hz) outranks them,
 //!     and one filter for all models is wrong for Model 2 FM.
 //!
+//! # Measurement method
+//!
+//! The source is the left channel at 48 kHz in \[1]. The [test
+//! generator](https://github.com/ArtemioUrbina/240pTestSuite/blob/5f55ddaa9daafef48aded7b09dd98102657bc44b/240psuite/Genesis/240p/mdfourier.c)
+//! starts 96 FM notes at field 40 and 40 PSG tones at field 1960,
+//! each lasting 20 NTSC fields. Apply a Hann window and zero-pad to
+//! 32768 points. The fundamental and odd harmonics of a square wave
+//! (amplitude proportional to 1/k) agree within 0.1 dB on one-pole units.
+//! Removing the FM sample hold from VA3 fundamentals at 250 Hz to 10 kHz
+//! gives a pole at 3150–3190 Hz, close to the 3236 Hz PSG result.
+//! For other boards divide each FM harmonic by its VA3 counterpart,
+//! restore the VA3 pole and take medians per sixth of an octave before
+//! fitting the extra section. This cancels the patch but carries the
+//! uncertainty of the VA3 measurement into each estimate.
+//!
+//! RMS fit errors in dB (PSG/FM, preset order above), from \[1]:
+//! 0.06/0.28, 0.05/0.08, 0.05/0.20, 0.06/0.04, 0.06/0.05, 0.05/0.05,
+//! 0.52/0.53, 0.06/0.26, 0.06/0.26, 0.06/0.26, 0.07/0.24, 0.05/0.15,
+//! 0.10/0.15, 0.05/0.13, 0.12/0.19 and 0.04/0.18. VA7 is noisy.
+//! The early Model 2 fits cover PSG to 5 kHz and FM to 6 kHz, VA2.3 FM
+//! to 10 kHz. The Model 2 VA0/VA1 and VA3 capacitor ratios predict Q of
+//! 1.18 and 1.08 for an equal-resistor Sallen-Key circuit. That topology
+//! is inferred, so this check adds no independent measurement.
+//!
 //! # Known unknowns
 //!
 //! - U-0007: boards without a recording, unit spread, absolute level.
@@ -147,12 +171,9 @@
 //! 3. Michael Pavone, [`BlastEm` at 2b2a182f4522](https://www.retrodev.com/repos/blastem/file/2b2a182f4522/render_audio.c),
 //!    `render_audio.c:245-260,341-346`, `genesis.c:35`, `default.cfg:370`.
 //! 4. Eke-Eke, [Genesis Plus GX at 2499cd3e3d](https://github.com/ekeeke/Genesis-Plus-GX/tree/2499cd3e3d1d8b7d0130d8b2825adb4cc608b2c0),
-//!    `core/system.c:249-285`.
+//!    `core/system.c:249-285`, `libretro/libretro.c:1045-1046,1816-1834`.
 //! 5. ares authors, [ares at b80f67d38312](https://github.com/ares-emulator/ares/tree/b80f67d38312648d197762121c3a27b02c0887db),
 //!    `ares/md/opn2/opn2.cpp:14-15`, `ares/md/vdp/psg.cpp:7-8`.
-//! 6. Tower of Power, `docs/specs/md/output-filter.md` (the research page
-//!    this header was written from: fit errors, measurement method,
-//!    component check and migration table).
 
 use top_state::{pod_enum, pod_struct};
 
@@ -235,10 +256,8 @@ const fn first(feed: [i64; 2], pole: i64) -> Section {
     Section::new(feed, [pole, 0])
 }
 
-/// The board revision whose output filter the machine models. The value is
-/// machine state and identity: two machines with different values are
-/// different machines. Two presets with equal coefficients keep their own
-/// value.
+/// The saved board choice is a listening preference outside machine
+/// identity (note 8). Presets with equal coefficients keep distinct values.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[repr(u8)]
 pub enum MdBoardFilter {

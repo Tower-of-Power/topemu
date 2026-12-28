@@ -1011,6 +1011,8 @@ fn mix_reports_informed_presentation() {
         (2, "md_mix_profile", "model1_va3", false),
         (3, "md_dac", "off", true),
         (4, "md_dac", "on", false),
+        (5, "md_board_filter", "off", true),
+        (6, "md_board_filter", "on", false),
     ] {
         core.push_event(HostEvent {
             at: None,
@@ -1027,7 +1029,8 @@ fn mix_reports_informed_presentation() {
             enhanced
         );
         if value == "custom" {
-            assert!(text.contains("option\tmd_psg_volume\t59\n"));
+            assert!(text.contains("option\tmd_psg_volume\t60\n"));
+            assert!(text.contains("option\tmd_custom_board\tcdx\n"));
         }
     }
 }
