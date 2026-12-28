@@ -7,7 +7,7 @@ use alloc::{boxed::Box, vec::Vec};
 use core::any::Any;
 use top_core::{
     Flow, MdRamWrite, Observer, ProbeEvent, Rewind, RuleMatch, Time, bus_probes,
-    observe::{InstructionStart, ObservationFact, RegisterSample, StackBoundary},
+    observe::{InstructionStart, MdLatches, ObservationFact, RegisterSample, StackBoundary},
 };
 use top_probe::MdDebugReason;
 
@@ -40,6 +40,7 @@ pub(super) trait Collectors {
     fn finish(&mut self, from: Time, until: Time, stop: &mut Stop<'_>) -> Time;
     fn probe(&mut self, event: &ProbeEvent, resumed: bool) -> Flow<Matches>;
     fn stack(&mut self, master: u8, event: StackBoundary, bank: u16);
+    fn latches(&mut self, latches: MdLatches);
     fn ram_write(&mut self, write: MdRamWrite);
     fn instruction(&self, master: u8, start: InstructionStart);
     fn bytes(&self, master: u8, address: u32, bytes: &[u8]);
@@ -107,6 +108,9 @@ where
     fn stack(&mut self, master: u8, event: StackBoundary, bank: u16) {
         self.md_stack(master, event, bank);
     }
+    fn latches(&mut self, latches: MdLatches) {
+        self.md_latches(latches);
+    }
     fn ram_write(&mut self, write: MdRamWrite) {
         self.md_ram_write(write);
     }
@@ -173,6 +177,7 @@ impl Observer for SharedObserver<'_> {
     // `wants_vdp_fifo()` gates per-dot FIFO tracking at runtime.
     const VDP_DMA_FIFO: bool = true;
     const STACK_BOUNDARIES: bool = true;
+    const MD_LATCHES: bool = true;
     const MD_RAM_WRITES: bool = true;
     const MD_EVENTS: bool = true;
     const RULE_EVENTS: bool = true;
@@ -235,6 +240,11 @@ impl Observer for SharedObserver<'_> {
     fn md_stack(&mut self, master: u8, event: StackBoundary, bank: u16) {
         if let Target::Md(base) = &mut self.0 {
             base.stack(master, event, bank);
+        }
+    }
+    fn md_latches(&mut self, latches: MdLatches) {
+        if let Target::Md(base) = &mut self.0 {
+            base.latches(latches);
         }
     }
     fn md_ram_write(&mut self, write: MdRamWrite) {

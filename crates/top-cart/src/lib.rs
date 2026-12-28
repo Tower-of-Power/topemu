@@ -1211,6 +1211,18 @@ impl Cartridge {
         self.rom.get(start..start + len as usize)
     }
 
+    /// Current parallel SRAM enable and write permission, without a port read.
+    #[must_use]
+    pub fn debug_sram_gate(&self) -> (bool, bool) {
+        let board = self.config.board;
+        match board.save {
+            Save::Parallel(save) if save.kind == ParallelKind::Sram => {
+                self.scalars.mapper.save_gate(board, save.gate)
+            }
+            _ => (false, false),
+        }
+    }
+
     fn parallel_open(&self, save: ParallelSave) -> bool {
         self.scalars
             .mapper

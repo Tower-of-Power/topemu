@@ -1190,14 +1190,17 @@ fn run_unarmed_cdl(
         &mut impl top_core::av::AudioSink,
     ),
 ) -> top_core::RunOutcome<Vec<top_core::RuleMatch<MdDebugReason>>> {
+    let cdl = cdl.map(|log| {
+        let pass = log.begin(system.debug_md_latches());
+        (log, pass)
+    });
     let run = |exec: &mut Inspect<access_observer::SharedObserver<'_>>| {
         with_profiler(exec, profile, |exec| {
             exec.stopping = false;
             system.run_with_output(exec, target, recovery, output, video, audio)
         })
     };
-    if let Some(cdl) = cdl {
-        let mut pass = cdl.begin();
+    if let Some((cdl, mut pass)) = cdl {
         let outcome = push_shared!(exec, |base| cdl::CdlObserver::new(base, &mut pass), run);
         if is_retained_outcome(&outcome) {
             cdl.retain(pass);
@@ -1659,15 +1662,18 @@ fn run_cdl_armed(
         &mut impl top_core::av::AudioSink,
     ),
 ) -> top_core::RunOutcome<top_probe::MdDebugReason> {
+    let cdl = cdl.map(|log| {
+        let pass = log.begin(system.debug_md_latches());
+        (log, pass)
+    });
     let run = |exec: &mut Inspect<access_observer::SharedObserver<'_>>| {
         with_profiler(exec, profile, |exec| {
             system.run_stoppable(exec, target, recovery, ceiling, video, audio)
         })
     };
-    let Some(cdl) = cdl else {
+    let Some((cdl, mut pass)) = cdl else {
         return run(exec);
     };
-    let mut pass = cdl.begin();
     let outcome = push_shared!(exec, |base| cdl::CdlObserver::new(base, &mut pass), run);
     if is_retained_outcome(&outcome) {
         cdl.retain(pass);

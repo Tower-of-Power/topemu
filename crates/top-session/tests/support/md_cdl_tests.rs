@@ -973,3 +973,273 @@ fn cdl_m68k_sound_ram_word_read_and_mid_instruction_z80_clear_or_enable() {
         assert!(!byte.contains(CdlFlags::DATA_READ));
     }
 }
+
+fn banked_read_rom() -> Vec<u8> {
+    let mut rom = fixture::header();
+    fixture::sound_boot(
+        &mut rom,
+        &[
+            0x3e, 1, 0x32, 0, 0x60, // Shift in one, then eight zeroes.
+            0xaf, 0x06, 8, 0x32, 0, 0x60, 0x10, 0xfb, // DJNZ repeats the shift.
+            0x3e, 0x60, 0xd3, 0, // OUT ($00),A addresses I/O $6000.
+            0x3a, 0x10, 0x83, // LD A,($8310). Last operand is at $0013.
+            0xaf, 0x32, 0, 0x60, // Shift to bank zero after the read.
+            0x76,
+        ],
+    );
+    fixture::emit(&mut rom, &[0x60fe]);
+    rom.resize(0x8311, 0);
+    rom[0x8310] = 0x42;
+    rom
+}
+
+fn stop_before_banked_read(session: &mut DebugSession, audio: &mut Sink) {
+    let rule = session
+        .set_rule(Rule {
+            source: Z80,
+            selector: RuleSelector::Access {
+                space: AccessSpace::Architectural(Z80_SPACE),
+                addresses: 0x13..=0x13,
+                kind: AccessKind::Read,
+                lanes: 1,
+                phase: AccessPhase::Post,
+                value: Some(0x83),
+                status: None,
+                action: RuleAction::Stop,
+            },
+        })
+        .unwrap();
+    assert!(matches!(
+        run_retained_frame(session, audio),
+        RunOutcome::Stopped(_)
+    ));
+    session.clear_rule(rule).unwrap();
+    assert_eq!(session.system.debug_md_latches().z80_bank, 1);
+}
+
+fn finish_banked_read(session: &mut DebugSession, audio: &mut Sink) {
+    assert_eq!(run_retained_frame(session, audio), RunOutcome::FrameDone);
+    assert_eq!(session.system.debug_md_latches().z80_bank, 0);
+    assert_eq!(
+        session.cdl_read(ROM_SP, 0x8310, 1).unwrap(),
+        [CdlFlags::DATA_READ | CdlFlags::Z80]
+    );
+    assert_eq!(
+        session.cdl_read(ROM_SP, 0x310, 1).unwrap(),
+        [CdlFlags::NONE]
+    );
+}
+
+#[test]
+fn cdl_mid_instruction_attach_and_load_resume_the_live_serial_bank() {
+    let mut session = new_session(&banked_read_rom(), 1);
+    let mut audio = new_sink();
+    stop_before_banked_read(&mut session, &mut audio);
+    let saved = save_bytes(&mut session, StateContext::File);
+    session.set_cdl_logging(Some(CdlConfig::default())).unwrap();
+    finish_banked_read(&mut session, &mut audio);
+
+    session
+        .load_state(StateContext::File, StateSource::Bytes(&saved))
+        .unwrap();
+    assert_eq!(session.system.debug_md_latches().z80_bank, 1);
+    assert_eq!(
+        session.cdl_read(ROM_SP, 0x8310, 1).unwrap(),
+        [CdlFlags::NONE]
+    );
+    let mut resumed = Sink {
+        first: session.system.audio_position(),
+        frames: Vec::new(),
+    };
+    finish_banked_read(&mut session, &mut resumed);
+}
+
+#[test]
+fn cdl_serial_bank_matches_play_and_split_replay() {
+    let rom = banked_read_rom();
+    let mut play = new_session(&rom, 1);
+    let mut observed = new_session(&rom, 2);
+    let mut split = new_session(&rom, 3);
+    let mut audio = new_sink();
+    assert_eq!(
+        run_retained_frame(&mut play, &mut audio),
+        RunOutcome::FrameDone
+    );
+    for (session, stop) in [(&mut observed, false), (&mut split, true)] {
+        session.set_cdl_logging(Some(CdlConfig::default())).unwrap();
+        let mut pcm = new_sink();
+        if stop {
+            stop_before_banked_read(session, &mut pcm);
+        }
+        finish_banked_read(session, &mut pcm);
+        assert_eq!(play.cut(), session.cut());
+        assert_eq!(play.state_hash().unwrap(), session.state_hash().unwrap());
+        assert_eq!(play.digests().unwrap(), session.digests().unwrap());
+        assert_eq!(audio.frames, pcm.frames);
+        assert_eq!(
+            save_bytes(&mut play, StateContext::File),
+            save_bytes(session, StateContext::File)
+        );
+    }
+    assert_eq!(
+        observed.cdl_summary().unwrap(),
+        split.cdl_summary().unwrap()
+    );
+    for (space, len) in [
+        (ROM_SP, rom.len()),
+        (SOUND_RAM_SP, 0x2000),
+        (WORK_RAM_SP, 0x1_0000),
+    ] {
+        assert_eq!(
+            observed.cdl_read(space, 0, len).unwrap(),
+            split.cdl_read(space, 0, len).unwrap()
+        );
+    }
+}
+
+#[test]
+fn cdl_sram_gate_survives_attach_clear_reconfigure_rewind_and_undo() {
+    let mut rom = fixture::header();
+    fixture::write(&mut rom, 0xa1_30f1, 3, false); // Enable, write protected.
+    fixture::write(&mut rom, 0xa1_30f0, 0, false); // Wrong lane.
+    fixture::write(&mut rom, 0xa1_30f3, 0, false); // Other port.
+    fixture::emit(&mut rom, &[0x1039, 0x0020, 1]); // MOVE.B $200001,D0
+    fixture::write(&mut rom, 0x20_0001, 0x12, false);
+    fixture::write(&mut rom, 0xa1_30f0, 1, true); // Word enables writes.
+    fixture::write(&mut rom, 0x20_0003, 0x34, false);
+    fixture::emit(&mut rom, &[0x1039, 0x0020, 3, 0x60f8]); // Read the second byte forever.
+    rom.resize(0x400, 0);
+    rom[0x1b0..0x1bc].copy_from_slice(b"RA\xf8\x20\x00\x20\x00\x01\x00\x20\x00\x03");
+    let mut session = new_session(&rom, 1);
+    assert!(session.enable_rewind(16 * 1024 * 1024));
+    let bp = session
+        .set_rule(Rule {
+            source: M68K,
+            selector: RuleSelector::Instruction { pc: 0x118 },
+        })
+        .unwrap();
+    let mut audio = new_sink();
+    assert!(matches!(
+        run_retained_frame(&mut session, &mut audio),
+        RunOutcome::Stopped(_)
+    ));
+    session.clear_rule(bp).unwrap();
+    let latches = session.system.debug_md_latches();
+    assert!(latches.sram_enabled && !latches.sram_writable);
+    session.set_cdl_logging(Some(CdlConfig::default())).unwrap();
+    assert_eq!(
+        run_retained_frame(&mut session, &mut audio),
+        RunOutcome::FrameDone
+    );
+    let read = CdlFlags::M68K | CdlFlags::DATA_READ;
+    assert_eq!(
+        session.cdl_read(SRAM_SP, 0, 2).unwrap(),
+        [read, read | CdlFlags::DATA_WRITE]
+    );
+    assert_eq!(session.system.debug_cart_sram().unwrap()[1], 0x34);
+    let enabled = session.save_slot("enabled").unwrap();
+    session.capture_rewind().unwrap();
+    session.clear_cdl().unwrap();
+    assert_eq!(
+        run_retained_frame(&mut session, &mut audio),
+        RunOutcome::FrameDone
+    );
+    assert_eq!(session.cdl_read(SRAM_SP, 1, 1).unwrap(), [read]);
+    session.capture_rewind().unwrap();
+    session.rewind(1).unwrap();
+    let read_loop = |session: &mut DebugSession| {
+        let mut sink = Sink {
+            first: session.system.audio_position(),
+            frames: Vec::new(),
+        };
+        assert_eq!(
+            run_retained_frame(session, &mut sink),
+            RunOutcome::FrameDone
+        );
+        assert_eq!(session.cdl_read(SRAM_SP, 1, 1).unwrap(), [read]);
+    };
+    read_loop(&mut session);
+    session.load_slot(&enabled).unwrap();
+    read_loop(&mut session);
+    session.undo_load().unwrap();
+    read_loop(&mut session);
+    session
+        .set_cdl_logging(Some(CdlConfig {
+            cpus: TraceCpuMask::M68K,
+        }))
+        .unwrap();
+    read_loop(&mut session);
+}
+
+#[test]
+fn cdl_filtered_main_writes_gate_banked_z80_sram() {
+    let mut rom = fixture::header();
+    rom[4..8].copy_from_slice(&0x200_u32.to_be_bytes());
+    rom.resize(0x200, 0);
+    fixture::write(&mut rom, 0xa1_30f1, 3, false);
+    fixture::sound_boot(
+        &mut rom,
+        &[
+            0x3e, 1, 0x32, 0, 0x60, // Bank $100.
+            0xaf, 0x32, 0, 0x60, 0x32, 0, 0x60, // Shift twice to $40.
+            0x3a, 1, 0x80, // LD A,($8001) reads SRAM.
+            0x32, 3, 0x80, // LD ($8003),A is write protected.
+            0x76,
+        ],
+    );
+    fixture::emit(&mut rom, &[0x60fe]);
+    rom.resize(0x400, 0);
+    rom[0x1b0..0x1bc].copy_from_slice(b"RA\xf8\x20\x00\x20\x00\x01\x00\x20\x00\x03");
+    let mut session = new_session(&rom, 1);
+    session
+        .set_cdl_logging(Some(CdlConfig {
+            cpus: TraceCpuMask::Z80,
+        }))
+        .unwrap();
+    assert_eq!(
+        run_retained_frame(&mut session, &mut new_sink()),
+        RunOutcome::FrameDone
+    );
+    assert_eq!(
+        session.cdl_read(SRAM_SP, 0, 2).unwrap(),
+        [CdlFlags::Z80 | CdlFlags::DATA_READ, CdlFlags::NONE]
+    );
+}
+
+#[test]
+fn cdl_tmss_mirrors_and_soft_reset_exclude_firmware_until_first_cart_fetch() {
+    let mut firmware = fixture::header();
+    firmware[4..8].copy_from_slice(&0x38_0100_u32.to_be_bytes());
+    fixture::emit(&mut firmware, &[0x3039, 0x003f, 0xfffe]); // Read the last firmware mirror.
+    // Run the switch from Work RAM to keep the 68000 prefetch queue out of the aperture.
+    let trampoline = [0x33fc, 1, 0x00a1, 0x4100, 0x4ef9, 0, 0x0300];
+    for (address, word) in (0xff_0000..).step_by(2).zip(trampoline) {
+        fixture::write(&mut firmware, address, word, true);
+    }
+    fixture::emit(&mut firmware, &[0x4ef9, 0x00ff, 0]);
+    firmware.resize(2048, 0);
+    let mut rom = vec![0; 0x400];
+    rom[0x300..0x304].copy_from_slice(&[0x70, 0x42, 0x60, 0xfe]);
+    let mut board = Board::EARLY_NTSC;
+    let boot = board.select_tmss(true, firmware.into());
+    let mut session = DebugSession::new(
+        top_core::System::power_on(board, rom.into(), boot, NonZeroU64::MIN).unwrap(),
+    );
+    session.set_cdl_logging(Some(CdlConfig::default())).unwrap();
+    let mut audio = new_sink();
+    for reset in [false, true] {
+        if reset {
+            session.clear_cdl().unwrap();
+            session.reset(top_host_api::ResetKind::Soft).unwrap();
+        }
+        assert_eq!(
+            run_retained_frame(&mut session, &mut audio),
+            RunOutcome::FrameDone
+        );
+        let flags = session.cdl_read(ROM_SP, 0, 0x400).unwrap();
+        assert!(flags[..0x300].iter().all(|&f| f == CdlFlags::NONE));
+        assert_eq!(flags[0x300], CdlFlags::M68K | CdlFlags::CODE);
+        assert!(flags[0x304..].iter().all(|&f| f == CdlFlags::NONE));
+        assert!(!session.system.debug_md_latches().internal_boot);
+    }
+}

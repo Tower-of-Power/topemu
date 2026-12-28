@@ -290,6 +290,15 @@ impl System<Md> {
         self.machine().debug_cart_rom()
     }
 
+    /// Live storage selects for a new native MD observation pass, even when
+    /// the first cycle resumes an instruction announced before attachment.
+    #[must_use]
+    pub fn debug_md_latches(&self) -> top_bus::observe::MdLatches {
+        use super::scheduler::Devices;
+        let sys = self.machine();
+        sys.island.board.debug_latches(sys.chips.debug_sram_gate())
+    }
+
     /// The native cartridge's SRAM, when fitted.
     #[must_use]
     pub fn debug_cart_sram(&self) -> Option<&[u8]> {

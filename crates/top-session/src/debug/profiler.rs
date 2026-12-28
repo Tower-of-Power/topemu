@@ -691,6 +691,7 @@ impl<O: Observer> Observer for ProfilerObserver<'_, O> {
     const VDP_DMA_FIFO: bool = O::VDP_DMA_FIFO;
     const VDP_RASTER: bool = O::VDP_RASTER;
     const BUS_IRQ_TELEMETRY: bool = O::BUS_IRQ_TELEMETRY;
+    const MD_LATCHES: bool = O::MD_LATCHES;
     const MD_RAM_WRITES: bool = O::MD_RAM_WRITES;
     const STACK_BOUNDARIES: bool = O::STACK_BOUNDARIES;
     const MD_EVENTS: bool = O::MD_EVENTS;
@@ -739,6 +740,9 @@ impl<O: Observer> Observer for ProfilerObserver<'_, O> {
     }
     fn md_bus_irq(&self, event: top_core::BusIrqEvent) {
         self.base.md_bus_irq(event);
+    }
+    fn md_latches(&mut self, latches: top_core::observe::MdLatches) {
+        self.base.md_latches(latches);
     }
     fn md_ram_write(&mut self, write: top_core::MdRamWrite) {
         self.base.md_ram_write(write);

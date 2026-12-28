@@ -105,6 +105,12 @@ const fn edit(level: u8) -> FamilyCommand {
 }
 
 #[test]
+fn legacy_probe_has_no_physical_evidence() {
+    let probe: &dyn Probe = &Bare;
+    assert!(probe.physical_evidence().is_none());
+}
+
+#[test]
 fn a_probe_without_the_extension_is_unsupported() {
     let probe: &mut dyn Probe = &mut Bare;
     assert!(probe.gamecom_ext().is_none());

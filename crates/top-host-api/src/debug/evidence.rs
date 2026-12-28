@@ -1,0 +1,628 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Bounded, read-only physical debug evidence (ADR-0084). A view borrows a
+//! single retained history. No dictionary key indexes a legacy CPU mask.
+
+use super::{AddressSpace, DebugError, SourceId};
+use core::num::NonZeroU8;
+pub use top_bus::observe::{
+    EvidenceBacking, EvidenceKey, EvidenceKind, EvidencePart, EvidenceRecord, PhysicalSpan,
+    ProducerId, StoreId,
+};
+pub use top_bus::{CycleKind, CycleRole, CycleStatus, Size};
+
+pub const MAX_PRODUCERS: usize = 64;
+pub const MAX_STORES: usize = 256;
+pub const MAX_PLANES: usize = 1_024;
+pub const MAX_RECORDS: usize = 32_768;
+pub const MAX_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_NAME_BYTES: usize = 64;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProducerKind {
+    Cpu { isa: &'static str },
+    Dma,
+    Device,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProducerDescriptor {
+    pub id: ProducerId,
+    pub name: &'static str,
+    pub kind: ProducerKind,
+    /// Corresponding debugger source when exposed by the session.
+    pub source: Option<SourceId>,
+    pub space: AddressSpace,
+    /// Bytes per logical address increment. Physical spans always count bytes.
+    pub unit: NonZeroU8,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StoreDescriptor {
+    pub id: StoreId,
+    pub name: &'static str,
+    pub byte_len: u64,
+}
+
+/// An explicitly supported pairing. An empty plane is still selectable.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct EvidencePlane {
+    pub producer: ProducerId,
+    pub store: StoreId,
+}
+
+/// Even a full view (including all referenced names) fits the payload budget.
+const _: () = assert!(
+    MAX_PRODUCERS * (size_of::<ProducerDescriptor>() + 2 * MAX_NAME_BYTES)
+        + MAX_STORES * (size_of::<StoreDescriptor>() + MAX_NAME_BYTES)
+        + MAX_PLANES * size_of::<EvidencePlane>()
+        + MAX_RECORDS * size_of::<EvidenceRecord>()
+        <= MAX_BYTES
+);
+
+/// Optional capability returned by [`crate::Probe::physical_evidence`].
+pub trait PhysicalEvidence {
+    /// Borrow the retained records at the current cut without running the machine.
+    ///
+    /// # Errors
+    /// Return `Unavailable` while disabled or `Refused` under integrity policy.
+    fn read(&self) -> Result<EvidenceView<'_>, DebugError>;
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct EvidenceView<'a> {
+    producers: &'a [ProducerDescriptor],
+    stores: &'a [StoreDescriptor],
+    planes: &'a [EvidencePlane],
+    records: &'a [EvidenceRecord],
+    /// Count of lost fragments in this history, including staging overflow.
+    pub dropped: u64,
+}
+
+fn valid_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= MAX_NAME_BYTES
+}
+
+fn valid_fetch(origin: EvidenceKey, execution: EvidenceKey) -> bool {
+    // Only the composition can order instants across clock domains.
+    origin.producer == execution.producer
+        && (origin.at.domain != execution.at.domain
+            || (origin.at.edge, origin.ordinal) < (execution.at.edge, execution.ordinal))
+}
+
+impl<'a> EvidenceView<'a> {
+    /// Borrow sorted, unique dictionaries and planes plus records in retained
+    /// semantic order. Filtering never removes a dictionary entry.
+    ///
+    /// # Errors
+    /// Returns `InvalidTarget` on overflow, malformed descriptors, undeclared
+    /// backing, out-of-bounds fragments or invalid instruction provenance.
+    pub fn new(
+        producers: &'a [ProducerDescriptor],
+        stores: &'a [StoreDescriptor],
+        planes: &'a [EvidencePlane],
+        records: &'a [EvidenceRecord],
+        dropped: u64,
+    ) -> Result<Self, DebugError> {
+        let view = Self {
+            producers,
+            stores,
+            planes,
+            records,
+            dropped,
+        };
+        if producers.len() > MAX_PRODUCERS
+            || stores.len() > MAX_STORES
+            || planes.len() > MAX_PLANES
+            || records.len() > MAX_RECORDS
+            || !producers.is_sorted_by(|a, b| a.id < b.id)
+            || !stores.is_sorted_by(|a, b| a.id < b.id)
+            || !planes.is_sorted_by(|a, b| a < b)
+            || producers.iter().any(|p| {
+                !valid_name(p.name)
+                    || matches!(p.kind, ProducerKind::Cpu { isa } if !valid_name(isa))
+            })
+            || stores
+                .iter()
+                .any(|s| !valid_name(s.name) || s.byte_len == 0)
+            || planes
+                .iter()
+                .any(|p| view.producer(p.producer).is_none() || view.store(p.store).is_none())
+            || !records.iter().all(|record| view.valid_record(record))
+        {
+            return Err(DebugError::InvalidTarget);
+        }
+        Ok(view)
+    }
+
+    fn producer(&self, id: ProducerId) -> Option<&ProducerDescriptor> {
+        let index = self.producers.binary_search_by_key(&id, |p| p.id).ok()?;
+        self.producers.get(index)
+    }
+
+    fn store(&self, id: StoreId) -> Option<&StoreDescriptor> {
+        let index = self.stores.binary_search_by_key(&id, |s| s.id).ok()?;
+        self.stores.get(index)
+    }
+
+    fn valid_record(&self, record: &EvidenceRecord) -> bool {
+        let producer = record.part.event.producer;
+        let Some(descriptor) = self.producer(producer) else {
+            return false;
+        };
+        let width = record.size as u32;
+        if record.part.byte.checked_add(width).is_none()
+            || record.data.checked_shr(width * 8).unwrap_or(0) != 0
+        {
+            return false;
+        }
+        match record.kind {
+            EvidenceKind::Cycle { kind, status, .. } => {
+                if matches!(record.backing, EvidenceBacking::Physical(_))
+                    && (kind == CycleKind::Pin || status != CycleStatus::Ok)
+                {
+                    return false;
+                }
+            }
+            EvidenceKind::Instruction { fetch } => {
+                if !matches!(descriptor.kind, ProducerKind::Cpu { .. }) {
+                    return false;
+                }
+                match fetch {
+                    Some(origin)
+                        if valid_fetch(origin.event, record.part.event)
+                            && origin.byte.checked_add(width).is_some() => {}
+                    None if record.backing == EvidenceBacking::Unknown => {}
+                    _ => return false,
+                }
+            }
+        }
+        match record.backing {
+            EvidenceBacking::Physical(PhysicalSpan { store, start, end }) => {
+                start.checked_add(u64::from(width)) == Some(end)
+                    && self.store(store).is_some_and(|s| end <= s.byte_len)
+                    && self
+                        .planes
+                        .binary_search(&EvidencePlane { producer, store })
+                        .is_ok()
+            }
+            EvidenceBacking::IgnoredWrite => {
+                matches!(record.kind, EvidenceKind::Cycle { kind, .. } if kind.is_write())
+            }
+            EvidenceBacking::Unknown | EvidenceBacking::Unbacked => true,
+        }
+    }
+
+    #[must_use]
+    pub const fn producers(&self) -> &'a [ProducerDescriptor] {
+        self.producers
+    }
+
+    #[must_use]
+    pub const fn stores(&self) -> &'a [StoreDescriptor] {
+        self.stores
+    }
+
+    #[must_use]
+    pub const fn planes(&self) -> &'a [EvidencePlane] {
+        self.planes
+    }
+
+    /// Includes ignored writes, unknown origins and unbacked accesses.
+    #[must_use]
+    pub const fn records(&self) -> &'a [EvidenceRecord] {
+        self.records
+    }
+
+    /// Iterate only actual physical fragments for this producer and store.
+    ///
+    /// # Errors
+    /// Returns `InvalidTarget` for an unadvertised pair, even on an empty log.
+    pub fn select(
+        &self,
+        plane: EvidencePlane,
+    ) -> Result<impl Iterator<Item = &'a EvidenceRecord>, DebugError> {
+        if self.planes.binary_search(&plane).is_err() {
+            return Err(DebugError::InvalidTarget);
+        }
+        Ok(self.records.iter().filter(move |r| {
+            r.part.event.producer == plane.producer
+                && matches!(r.backing, EvidenceBacking::Physical(span) if span.store == plane.store)
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{CdlFlags, Time, TraceCpuMask};
+    use alloc::vec::Vec;
+    use top_bus::{Apply, Event, Flow, Observer, ProbeEvent, observe::emit_evidence};
+
+    const LEFT: ProducerId = ProducerId(7);
+    const RIGHT: ProducerId = ProducerId(9);
+    const DMA: ProducerId = ProducerId(30);
+    const ROM: StoreId = StoreId(1);
+    const RAM: StoreId = StoreId(4);
+    const CPU: ProducerDescriptor = ProducerDescriptor {
+        id: LEFT,
+        name: "left",
+        kind: ProducerKind::Cpu { isa: "test16" },
+        source: Some(SourceId(10)),
+        space: AddressSpace(0),
+        unit: NonZeroU8::MIN,
+    };
+    const PRODUCERS: [ProducerDescriptor; 3] = [
+        CPU,
+        ProducerDescriptor {
+            id: RIGHT,
+            name: "right",
+            source: Some(SourceId(11)),
+            space: AddressSpace(1),
+            ..CPU
+        },
+        ProducerDescriptor {
+            id: DMA,
+            name: "copy",
+            kind: ProducerKind::Dma,
+            source: None,
+            space: AddressSpace(2),
+            unit: NonZeroU8::new(2).unwrap(),
+        },
+    ];
+    const STORES: [StoreDescriptor; 2] = [
+        StoreDescriptor {
+            id: ROM,
+            name: "program",
+            byte_len: 256,
+        },
+        StoreDescriptor {
+            id: RAM,
+            name: "scratch",
+            byte_len: 128,
+        },
+    ];
+    const fn plane(producer: ProducerId, store: StoreId) -> EvidencePlane {
+        EvidencePlane { producer, store }
+    }
+    const PLANES: [EvidencePlane; 4] = [
+        plane(LEFT, ROM),
+        plane(LEFT, RAM),
+        plane(RIGHT, ROM),
+        plane(DMA, RAM),
+    ];
+
+    #[derive(Default)]
+    struct Capture {
+        enabled: bool,
+        rows: Vec<EvidenceRecord>,
+    }
+
+    impl Observer for Capture {
+        type Reason = ();
+        const ENABLED: bool = true;
+        const PHYSICAL_EVIDENCE: bool = true;
+
+        fn wants_physical_evidence(&self) -> bool {
+            self.enabled
+        }
+
+        fn record_evidence(&mut self, record: &EvidenceRecord) {
+            self.rows.push(*record);
+        }
+
+        fn event(&mut self, _: u8, _: &Event) {}
+        fn apply(&mut self, _: u16, _: &Apply) {}
+        fn probe(&mut self, _: &ProbeEvent, _: bool) -> Flow<()> {
+            Flow::Continue
+        }
+    }
+
+    impl PhysicalEvidence for Capture {
+        fn read(&self) -> Result<EvidenceView<'_>, DebugError> {
+            if !self.enabled {
+                return Err(DebugError::Unavailable);
+            }
+            EvidenceView::new(&PRODUCERS, &STORES, &PLANES, &self.rows, 0)
+        }
+    }
+
+    fn cycle(
+        producer: ProducerId,
+        ordinal: u32,
+        kind: CycleKind,
+        backing: EvidenceBacking,
+    ) -> EvidenceRecord {
+        EvidenceRecord {
+            part: EvidencePart {
+                event: EvidenceKey {
+                    producer,
+                    at: Time::md(40),
+                    ordinal,
+                },
+                byte: 0,
+            },
+            logical: 0xff,
+            kind: EvidenceKind::Cycle {
+                kind,
+                status: CycleStatus::Ok,
+                role: if kind == CycleKind::Fetch {
+                    CycleRole::Opcode
+                } else {
+                    CycleRole::Data
+                },
+            },
+            backing,
+            size: Size::Byte,
+            data: 0x52,
+        }
+    }
+
+    fn byte(store: StoreId, start: u64) -> EvidenceBacking {
+        EvidenceBacking::Physical(PhysicalSpan {
+            store,
+            start,
+            end: start + 1,
+        })
+    }
+
+    #[test]
+    fn simultaneous_reads_keep_both_cpus_and_dma_distinct() {
+        let mut capture = Capture {
+            enabled: true,
+            ..Capture::default()
+        };
+        for producer in [LEFT, RIGHT] {
+            emit_evidence(&mut capture, || {
+                cycle(producer, 0, CycleKind::Read, byte(ROM, 255))
+            });
+        }
+        emit_evidence(&mut capture, || EvidenceRecord {
+            logical: 3,
+            size: Size::Word,
+            data: 0x1234,
+            ..cycle(
+                DMA,
+                0,
+                CycleKind::Read,
+                EvidenceBacking::Physical(PhysicalSpan {
+                    store: RAM,
+                    start: 6,
+                    end: 8,
+                }),
+            )
+        });
+        let reader: &dyn PhysicalEvidence = &capture;
+        let view = reader.read().unwrap();
+        assert_eq!(view.records().len(), 3);
+        assert_eq!(view.producers()[0].kind, view.producers()[1].kind);
+        for pair in [plane(LEFT, ROM), plane(RIGHT, ROM), plane(DMA, RAM)] {
+            let mut rows = view.select(pair).unwrap();
+            let row = rows.next().unwrap();
+            assert_eq!(row.part.event.producer, pair.producer);
+            assert_eq!(row.part.event.at, Time::md(40));
+            assert!(rows.next().is_none());
+        }
+    }
+
+    #[test]
+    fn split_prefetch_keeps_same_tick_origins_across_withdrawal() {
+        let mut capture = Capture {
+            enabled: true,
+            ..Capture::default()
+        };
+        let first = cycle(LEFT, 0, CycleKind::Fetch, byte(ROM, 255));
+        let second = EvidenceRecord {
+            part: EvidencePart {
+                byte: 1,
+                ..first.part
+            },
+            backing: byte(RAM, 0),
+            data: 0x73,
+            ..first
+        };
+        for row in [first, second] {
+            emit_evidence(&mut capture, || row);
+        }
+        // A second fetch at the same PC and edge sees a different bank.
+        let other = cycle(LEFT, 1, CycleKind::Fetch, byte(ROM, 1));
+        emit_evidence(&mut capture, || other);
+        let mark = capture.rows.len();
+        let execute = |capture: &mut Capture, fetch: EvidenceRecord| {
+            emit_evidence(capture, || EvidenceRecord {
+                part: EvidencePart {
+                    event: EvidenceKey {
+                        producer: LEFT,
+                        at: Time::md(41),
+                        ordinal: 0,
+                    },
+                    byte: fetch.part.byte,
+                },
+                kind: EvidenceKind::Instruction {
+                    fetch: Some(fetch.part),
+                },
+                ..fetch
+            });
+        };
+        execute(&mut capture, first);
+        execute(&mut capture, second);
+        capture.rows.truncate(mark);
+        assert_eq!(capture.read().unwrap().records(), [first, second, other]);
+        execute(&mut capture, first);
+        execute(&mut capture, second);
+        let view = capture.read().unwrap();
+        assert_eq!(view.records().len(), 5);
+        for (row, fetch) in view.records()[mark..].iter().zip([first, second]) {
+            assert_eq!(
+                row.kind,
+                EvidenceKind::Instruction {
+                    fetch: Some(fetch.part)
+                }
+            );
+            assert_eq!((row.backing, row.data), (fetch.backing, fetch.data));
+        }
+        assert_eq!(view.select(plane(LEFT, RAM)).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn ignored_write_has_no_physical_effect_and_unsupported_pairs_fail() {
+        let mut capture = Capture {
+            enabled: true,
+            ..Capture::default()
+        };
+        emit_evidence(&mut capture, || {
+            cycle(LEFT, 0, CycleKind::Write, EvidenceBacking::IgnoredWrite)
+        });
+        let view = capture.read().unwrap();
+        assert_eq!(view.records()[0].backing, EvidenceBacking::IgnoredWrite);
+        assert_eq!(view.select(plane(LEFT, ROM)).unwrap().count(), 0);
+        for pair in [
+            plane(RIGHT, RAM),
+            plane(ProducerId(0), ROM),
+            plane(DMA, StoreId(0)),
+        ] {
+            assert!(matches!(view.select(pair), Err(DebugError::InvalidTarget)));
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_spans_joins_dictionaries_and_excess_records() {
+        let read = cycle(LEFT, 0, CycleKind::Read, byte(ROM, 255));
+        let invalid = |rows: &[EvidenceRecord]| {
+            assert!(matches!(
+                EvidenceView::new(&PRODUCERS, &STORES, &PLANES, rows, 0),
+                Err(DebugError::InvalidTarget)
+            ));
+        };
+        invalid(&[EvidenceRecord {
+            size: Size::Word,
+            ..read
+        }]);
+        invalid(&[EvidenceRecord {
+            backing: byte(ROM, 256),
+            ..read
+        }]);
+        invalid(&[EvidenceRecord {
+            backing: EvidenceBacking::IgnoredWrite,
+            ..read
+        }]);
+        invalid(&[EvidenceRecord {
+            kind: EvidenceKind::Instruction { fetch: None },
+            ..read
+        }]);
+        for (size, data) in [(Size::Byte, 0x100), (Size::Word, 0x1_0000)] {
+            invalid(&[EvidenceRecord {
+                size,
+                data,
+                backing: EvidenceBacking::Unbacked,
+                ..read
+            }]);
+        }
+        for (kind, status) in [
+            (CycleKind::Read, CycleStatus::OpenBus),
+            (CycleKind::Write, CycleStatus::BusError),
+            (CycleKind::Pin, CycleStatus::Ok),
+        ] {
+            invalid(&[EvidenceRecord {
+                kind: EvidenceKind::Cycle {
+                    kind,
+                    status,
+                    role: CycleRole::Data,
+                },
+                ..read
+            }]);
+        }
+        invalid(&alloc::vec![read; MAX_RECORDS + 1]);
+        assert!(EvidenceView::new(&[CPU, CPU], &STORES, &[], &[], 0).is_err());
+        assert!(EvidenceView::new(&PRODUCERS, &STORES, &[PLANES[1], PLANES[0]], &[], 0).is_err());
+    }
+
+    #[test]
+    fn instruction_links_require_an_earlier_fetch_from_the_same_cpu() {
+        let fetch = cycle(LEFT, 1, CycleKind::Fetch, byte(ROM, 255));
+        let instruction = |producer, edge, ordinal| EvidenceRecord {
+            part: EvidencePart {
+                event: EvidenceKey {
+                    producer,
+                    at: Time::md(edge),
+                    ordinal,
+                },
+                byte: 0,
+            },
+            kind: EvidenceKind::Instruction {
+                fetch: Some(fetch.part),
+            },
+            ..fetch
+        };
+        for row in [
+            instruction(RIGHT, 41, 0),
+            instruction(LEFT, 39, 2),
+            instruction(LEFT, 40, 0),
+            instruction(LEFT, 40, 1),
+        ] {
+            assert!(matches!(
+                EvidenceView::new(&PRODUCERS, &STORES, &PLANES, &[row], 0),
+                Err(DebugError::InvalidTarget)
+            ));
+        }
+        let rows = [fetch, instruction(LEFT, 40, 2)];
+        assert!(EvidenceView::new(&PRODUCERS, &STORES, &PLANES, &rows, 0).is_ok());
+    }
+
+    #[test]
+    fn disabled_observer_never_resolves_or_receives_evidence() {
+        struct Legacy;
+        impl Observer for Legacy {
+            type Reason = ();
+            const ENABLED: bool = true;
+            const CYCLE_BACKING: bool = true;
+
+            fn event(&mut self, _: u8, _: &Event) {}
+            fn apply(&mut self, _: u16, _: &Apply) {}
+            fn probe(&mut self, _: &ProbeEvent, _: bool) -> Flow<()> {
+                Flow::Continue
+            }
+        }
+
+        assert!(Legacy.wants_backing());
+        assert!(!Legacy.wants_physical_evidence());
+        emit_evidence(&mut Legacy, || panic!("legacy observer opted in"));
+        let mut capture = Capture::default();
+        emit_evidence(&mut capture, || panic!("disabled backing resolution"));
+        assert!(capture.rows.is_empty());
+        assert!(matches!(capture.read(), Err(DebugError::Unavailable)));
+    }
+
+    #[test]
+    fn legacy_cdl_bytes_and_trace_masks_are_unchanged() {
+        assert_eq!(size_of::<CdlFlags>(), 1);
+        assert_eq!(
+            [
+                CdlFlags::CODE,
+                CdlFlags::OPERAND,
+                CdlFlags::DATA_READ,
+                CdlFlags::DATA_WRITE,
+                CdlFlags::M68K,
+                CdlFlags::Z80,
+                CdlFlags::MODIFIED_CODE,
+                CdlFlags::TLCS900H,
+            ]
+            .map(CdlFlags::bits),
+            [1, 2, 4, 8, 16, 32, 64, 128]
+        );
+        assert_eq!(
+            [
+                TraceCpuMask::M68K,
+                TraceCpuMask::Z80,
+                TraceCpuMask::TLCS900H,
+                TraceCpuMask::M6507,
+                TraceCpuMask::BOTH,
+            ]
+            .map(TraceCpuMask::bits),
+            [1, 2, 4, 8, 3]
+        );
+        for raw in 0..=u8::MAX {
+            assert_eq!(CdlFlags::from_bits(raw).bits(), raw);
+            assert_eq!(TraceCpuMask::from_bits(raw).bits(), raw);
+        }
+    }
+}
