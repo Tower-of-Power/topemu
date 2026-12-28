@@ -43,8 +43,8 @@ cartridge LSPC lookup table, matching Neo Geo CD.
 
 | Role | Reference name | SHA-1 | Stored bytes | Rows |
 |---|---|---|---:|---|
-| SM1 | `sm1.sm1` | `42f9d7ddd6c0931fd64226a60dc73602b2819dcf` | 131072 | `MVS | MVS_GAME` |
-| SFIX | `sfix.sfix` | `fd4a618cdcdbf849374f0a50dd8efe9dbab706c3` | 131072 | `MVS | MVS_GAME` |
+| SM1 | `sm1.sm1` | `42f9d7ddd6c0931fd64226a60dc73602b2819dcf` | 131072 | `MVS`, `MVS_GAME` |
+| SFIX | `sfix.sfix` | `fd4a618cdcdbf849374f0a50dd8efe9dbab706c3` | 131072 | `MVS`, `MVS_GAME` |
 | L0 | `000-lo.lo` | `5992277debadeb64d1c1c64b0a92d9293eaf7e4a` | 131072 | `ALL_ROWS` |
 
 ## Firmware row status table
@@ -171,7 +171,11 @@ TOP_NEOGEO_CART=/path/to/unprotected_cart.zip \
 After inspecting the output, record verified `qualified` / `unqualified`
 statuses and SHA-256 / `xxh64` digests in both
 [`neogeo-boot-matrix.tsv`](neogeo-boot-matrix.tsv) and the table above.
-Re-run without `--print` to check against pinned values.
+Without `--print`, the runner compares qualified rows against the first nine
+TSV columns, including the variant, cartridge identity and field count. Only
+the diagnostic text may change. The corpus integration test uses the same
+comparison. Use `--print` to probe available unqualified rows as well.
+Both modes skip unavailable variants and unadopted firmware.
 
 ## Open calibration notes for the cleanup pass
 
@@ -285,7 +289,11 @@ pinned, and `evidence_sha256` records the canonical evidence digest.
 - **JSON export:** `top-run --neogeo-qualify --qual-rows --format json`
   (via `top_content::neogeo::qualify::qual_rows_to_json`).
 
-### How to run (cleanup pass)
+### How to run
+
+The CLI and the corpus test look for the set ZIP and its optional split
+parent, then a standalone `.neo`, then a merged parent ZIP. For a merged
+archive they select the requested clone by its catalogue name.
 
 ```sh
 # 1. Synthetic tests (no private media)

@@ -86,7 +86,6 @@ fn load_optional_cart() -> Option<(top_core::neogeo::Cartridge, [u8; 32])> {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // Keep the firmware matrix and its expected coverage together.
 fn boot_matrix_covers_every_corpus0_bios_row() {
     let text = matrix_text();
     for line in text.lines() {
@@ -137,23 +136,6 @@ fn boot_matrix_covers_every_corpus0_bios_row() {
             }
             (None, _) => panic!("adopted entry {} has row '-'", entry.name),
         }
-        if row.status == Status::Unqualified {
-            assert_eq!(
-                row.video_digest, "-",
-                "unqualified row must not pin video digest: {}",
-                row.bios_sha1
-            );
-            assert_eq!(
-                row.audio_digest, "-",
-                "unqualified row must not pin audio digest: {}",
-                row.bios_sha1
-            );
-            assert_eq!(
-                row.backup_sha256, "-",
-                "unqualified row must not pin backup digest: {}",
-                row.bios_sha1
-            );
-        }
     }
     for entry in CATALOG.iter().filter(|e| e.role == Role::Bios) {
         assert!(
@@ -189,6 +171,30 @@ fn boot_matrix_covers_every_corpus0_bios_row() {
         159,
         "expected 127 CORPUS0 rows + 32 I-NG-VARIANTS rows"
     );
+}
+
+#[test]
+fn boot_matrix_pins_the_digests_required_by_each_gate() {
+    for row in parse_matrix(&matrix_text()).unwrap() {
+        let pinned = row.status == Status::Qualified;
+        for (digest, required, width) in [
+            (&row.cart_sha256, pinned && row.gate.needs_cartridge(), 64),
+            (&row.video_digest, pinned, 16),
+            (&row.audio_digest, pinned, 16),
+            (
+                &row.backup_sha256,
+                pinned && row.gate == Gate::MvsServiceMenu,
+                64,
+            ),
+        ] {
+            if required {
+                assert_eq!(digest.len(), width, "{row:?}");
+                assert!(digest.bytes().all(|b| b.is_ascii_hexdigit()), "{row:?}");
+            } else {
+                assert_eq!(digest, "-", "{row:?}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -355,7 +361,6 @@ fn mvs_unprotected_game_boots() {
 
 #[test]
 #[ignore = "I-NG-BOOT1: requires TOP_CORPUS_DIR with CORPUS0 firmware rows"]
-#[allow(clippy::too_many_lines)] // Keep each firmware row with its expected qualification.
 fn corpus0_firmware_rows_qualify_individually() {
     let pool = FirmwarePool::scan(&corpus_bios_dir()).expect("scan firmware pool");
     let cart = load_optional_cart();
@@ -378,6 +383,14 @@ fn corpus0_firmware_rows_qualify_individually() {
                 entry.gate.key(),
                 board_row.name(),
                 variant.key(),
+                entry.bios_sha1
+            );
+            continue;
+        }
+        if entry.status != Status::Qualified {
+            eprintln!(
+                "SKIP  {} {} (unqualified)",
+                entry.gate.key(),
                 entry.bios_sha1
             );
             continue;
@@ -417,50 +430,13 @@ fn corpus0_firmware_rows_qualify_individually() {
             entry.fields,
         )
         .expect("execute qualification gate");
-        eprintln!("{}", report.to_tsv_line());
-        if !report.qualified {
-            failed.push(format!(
-                "{} {} {} unqualified ({})",
-                entry.gate.key(),
-                board_row.name(),
-                entry.bios_sha1,
-                report.detail
-            ));
-            continue;
-        }
-        if entry.status == Status::Qualified {
-            let video = format!("{:016x}", report.video_digest);
-            let audio = format!("{:016x}", report.audio_digest);
-            if entry.video_digest != "-" && entry.video_digest != video {
-                failed.push(format!(
-                    "{} {} video digest diff: want {} got {video}",
-                    entry.gate.key(),
-                    entry.bios_sha1,
-                    entry.video_digest
-                ));
-            }
-            if entry.audio_digest != "-" && entry.audio_digest != audio {
-                failed.push(format!(
-                    "{} {} audio digest diff: want {} got {audio}",
-                    entry.gate.key(),
-                    entry.bios_sha1,
-                    entry.audio_digest
-                ));
-            }
-            if entry.backup_sha256 != "-" {
-                let backup = report.backup_sha256.map_or_else(
-                    || "-".to_owned(),
-                    |d| top_content::neogeo::qualify::hex_lower(&d),
-                );
-                if entry.backup_sha256 != backup {
-                    failed.push(format!(
-                        "{} {} backup digest diff: want {} got {backup}",
-                        entry.gate.key(),
-                        entry.bios_sha1,
-                        entry.backup_sha256
-                    ));
-                }
-            }
+        let line = report.to_tsv_line();
+        eprintln!("{line}");
+        let mut actual = parse_matrix(&line).expect("valid gate report").remove(0);
+        // As in the matrix runner, compare all columns except diagnostic text.
+        actual.detail.clone_from(&entry.detail);
+        if &actual != entry {
+            failed.push(format!("expected {entry:?}, got {line}"));
         }
     }
     assert!(

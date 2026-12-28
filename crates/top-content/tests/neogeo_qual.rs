@@ -12,7 +12,7 @@
 //! environment variables only:
 //!
 //! - `TOP_CORPUS_DIR` (or `TOP_NEOGEO_BIOS_DIR`): directory holding firmware.
-//! - `TOP_NEOGEO_SETS_DIR`: directory holding `<set>.zip` or `<set>.neo`.
+//! - `TOP_NEOGEO_SETS_DIR`: directory holding standalone, split or merged sets.
 //! - `TOP_NEOGEO_ORACLE_DIR`: optional directory holding `<set>.manifest` files
 //!   produced by `tools/neogeo_oracle.py --eval-set`.
 //! - `TOP_NEOGEO_BIOS_ZIP`: optional BIOS zip for split archives.
@@ -27,8 +27,9 @@ use top_content::firmware::neogeo::Row;
 use top_content::neogeo::qualify::{
     CheckResult, DEFAULT_MAX_FIELDS, FirmwarePool, OracleRegionHashes, QualEvalInput, QualRow,
     check_content_hashes, check_content_hashes_for_recipe, compute_evidence_sha256,
-    evaluate_device_checks, evaluate_qual_row, hex_lower, load_cartridge_prepared,
-    parse_qual_matrix, qual_rows_to_json, sha256_bytes, source_rev_from_provenance,
+    evaluate_device_checks, evaluate_qual_row, hex_lower, load_cartridge_prepared_for_set,
+    parse_qual_matrix, qual_rows_to_json, resolve_set_archive, sha256_bytes,
+    source_rev_from_provenance,
 };
 use top_content::neogeo::recipe::{Chunk, Kind, PlanRegion, RegionPlan, Step};
 use top_content::neogeo::{
@@ -438,24 +439,36 @@ fn qualify_catalogue_rows_from_corpus() {
         {
             continue;
         }
-        let zip_path = sets_dir.join(format!("{}.zip", entry.set));
-        let neo_path = sets_dir.join(format!("{}.neo", entry.set));
-        let cart_path = if zip_path.is_file() {
-            zip_path
-        } else if neo_path.is_file() {
-            neo_path
-        } else {
+        let rec = catalogue
+            .recipe(&entry.recipe_id)
+            .expect("matrix recipe_id exists in catalogue");
+        let Some((cart_path, parent_zip)) = resolve_set_archive(&sets_dir, rec) else {
             eprintln!(
                 "SKIP  {} (archive absent from TOP_NEOGEO_SETS_DIR)",
                 entry.recipe_id
             );
             continue;
         };
-        let rec = catalogue
-            .recipe(&entry.recipe_id)
-            .expect("matrix recipe_id exists in catalogue");
-        let cart = load_cartridge_prepared(&cart_path, catalogue, inv, bios_zip.as_deref())
-            .expect("load cartridge");
+        let cart = match load_cartridge_prepared_for_set(
+            &cart_path,
+            Some(&entry.set),
+            parent_zip.as_deref(),
+            catalogue,
+            inv,
+            bios_zip.as_deref(),
+        ) {
+            Ok(cart) => cart,
+            Err(err)
+                if entry.status != QualStatus::Supported
+                    && filter_set.is_none()
+                    && cart_path.file_stem() != Some(entry.set.as_ref()) =>
+            {
+                // A parent ZIP need not contain every unqualified clone.
+                eprintln!("SKIP  {} ({err})", entry.recipe_id);
+                continue;
+            }
+            Err(err) => panic!("{}: {err}", entry.recipe_id),
+        };
         let oracle = oracle_dir
             .as_ref()
             .map(|dir| dir.join(format!("{}.manifest", entry.set)))
