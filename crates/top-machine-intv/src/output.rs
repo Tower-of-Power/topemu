@@ -82,6 +82,10 @@ pub struct RasterLine<'a> {
     pub border: u8,
 }
 
+// Retain the board's original PCM gain. Its input is in native
+// circuit units, independent of the SN76489 milli-level scale.
+const PCM_FULL_SCALE: u16 = 48_000;
+
 /// What the board hands to the host while it runs.
 pub trait BoardSink {
     /// The next line. Lines come in order; those of a card row come together
@@ -141,7 +145,10 @@ impl Sound {
         while self.next <= tick {
             self.mixer.hold_until(self.next, [level; 2]);
             let index = self.mixer.index();
-            output.frame(index, self.mixer.sample(rate));
+            output.frame(
+                index,
+                self.mixer.sample_with_full_scale(rate, PCM_FULL_SCALE),
+            );
             self.next = self.mixer.next_tick(rate);
         }
         self.mixer.hold_until(tick, [level; 2]);

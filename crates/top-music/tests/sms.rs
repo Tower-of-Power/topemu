@@ -59,7 +59,7 @@ const GOLDENS: [Fixture; 6] = [
         0,
         3_579_545,
         6,
-        "5a87454f5ba461ea257ff00c1cbb3fd87819769d4a2e33d829fab6fa0f89efd8",
+        "7ef67732468c741a0d7c3c6b88b1f1747f1097daabd3c58b5be3de313130a16d",
     ),
     (
         "sms",
@@ -68,7 +68,7 @@ const GOLDENS: [Fixture; 6] = [
         0,
         3_546_895,
         6,
-        "20f423350f860501fe44c945d7b8c7a9491ca4e3a6ef871b1af05186d651f061",
+        "734efd1ab485a6ad51910e52aed41de030e44113bcdeecbe0d9f98b47548e8d3",
     ),
     (
         "gg",
@@ -77,7 +77,7 @@ const GOLDENS: [Fixture; 6] = [
         0,
         3_579_545,
         2,
-        "4231db7765b4acef52487db22322a41492b53dd8cd2421f548ba58f77074a6d0",
+        "c4015bf42ce8955de4f2b52f4e5a4661994fbf4e3d8ccc8f0da146defa09c465",
     ),
     (
         "sg1000",
@@ -86,7 +86,7 @@ const GOLDENS: [Fixture; 6] = [
         0,
         3_579_545,
         5,
-        "6f0c58ecfcf1f718fe8fce8063119a57d31b6284254e203577f4f451ac9a1963",
+        "c6f448a76d8fdce9e089038ef53d344f0a80eb592cd4c0743886f27e19d329b4",
     ),
     (
         "sms-fm",
@@ -95,7 +95,7 @@ const GOLDENS: [Fixture; 6] = [
         0,
         3_579_545,
         6,
-        "19401816cf6d903061f665c9f0c96042099702c657400e6f09e588cb58e41ff1",
+        "289514f868f4a85d2aa6b341085d2ea020c50a1840bd80762add459f68a1a630",
     ),
     (
         "sms-fm-rhythm",
@@ -104,7 +104,7 @@ const GOLDENS: [Fixture; 6] = [
         5,
         3_579_545,
         6,
-        "01d0d7581bd9a002e1c0414984f3fd1b6bf34140114081ce210b31b7fb09a1f9",
+        "b5eb2c267cf31da67714312ac9caca489110c07b601c6baecc1d636b1f1cd160",
     ),
 ];
 

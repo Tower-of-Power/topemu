@@ -20,6 +20,11 @@
 //!    On the Japanese SMS, control bit 0 enables FM. Values 1 and 2 mute PSG.
 //! 3. Advance through the effect tick before a coincident CPU port write.
 //!    A sample at the strobe uses the signal integrated up to that edge.
+//! 4. Digital full scale reserves four PSG channels plus the maximum
+//!    YM2413 contribution when fitted. Keep the gain fixed across $F2
+//!    writes, including writes inside an output interval (project policy).
+//!    Enhanced PSG uses the same gain for native stems. An echo that
+//!    drives the sum above full scale saturates at the final conversion.
 //!
 //! Known unknowns: U-0449 tracks relative FM gain on the Japanese board.
 //!
@@ -164,6 +169,11 @@ impl<E: PsgEffects> SmsAudioFrontEnd<'_, E> {
             self.advance_pal_sc(to, routes, reset_at, emit);
             return;
         }
+        let full_scale = if self.fm.is_some() {
+            PsgMixer::FULL_SCALE + MAX_LEVEL.unsigned_abs()
+        } else {
+            PsgMixer::FULL_SCALE
+        };
         let mut fm_at = self.fm.as_deref().map_or(u64::MAX, Fm::next_sample);
         loop {
             let sample_at = self.mixer.next_tick(self.hz);
@@ -196,7 +206,7 @@ impl<E: PsgEffects> SmsAudioFrontEnd<'_, E> {
             }
             if end == sample_at {
                 let index = self.mixer.index();
-                let frame = self.mixer.sample(self.hz);
+                let frame = self.mixer.sample_with_full_scale(self.hz, full_scale);
                 if let Some(effects) = &mut self.effects {
                     effects.sampled();
                 }
@@ -242,6 +252,36 @@ impl<E: PsgEffects> SmsAudioFrontEnd<'_, E> {
             if end == to {
                 break;
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn japanese_sms_reserves_fm_headroom_across_routing_changes() {
+        let hz = Board::SmsFm.ticks_per_second();
+        let mut mixer = PsgMixer::SILENT;
+        assert_eq!(mixer.sample(hz), [0; 2]);
+        // Finish a held interval at a routing write. Even when the next
+        // span mutes FM, the previous sum must keep the same scale.
+        for (level, expected) in [(4000, 16221), (8079, 32762), (8080, 32767)] {
+            let edge = mixer.next_tick(hz);
+            mixer.hold_until(edge, [level; 2]);
+            let mut fm = Fm::power_on(edge);
+            let mut feed = SmsAudioFrontEnd::<()> {
+                psg: &mut Board::SmsFm.boot_psg(),
+                fm: Some(&mut fm),
+                fm_solo: None,
+                mixer: &mut mixer,
+                effects: None,
+                hz,
+            };
+            let mut frame = None;
+            feed.advance_through(edge, [15; 2], false, 0, |_, pcm| frame = Some(pcm));
+            assert_eq!(frame, Some([expected; 2]));
         }
     }
 }

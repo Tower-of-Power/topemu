@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
-use top_state::{Stateful, file::Directory};
+use top_state::{
+    Stateful,
+    file::{Directory, FileMachine},
+};
 use top_systems::{
     Play, RunOutcome, Time,
     pyuta::{
@@ -23,21 +26,41 @@ fn firmware() -> Firmware {
 fn pyuta_tables_identities_and_files() {
     assert_eq!(MACHINE_TAG, *b"PYJR");
     assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"PYBD", 1));
-    assert_eq!(BEHAVIOUR_EPOCH, 1);
+    assert_eq!(BEHAVIOUR_EPOCH, 2);
     let table = Machine::resource_table();
     assert!(table.closed(1));
     assert_eq!(table.fingerprint(), 0xcd53_37f2_1629_b34e);
-    for (size, fingerprint) in [
-        (0, 0x1c7d_7568_a54d_9337_f1c1_0e68_a1b9_ff1b),
-        (8192, 0xbdaf_0de9_31ba_4c02_8735_afc2_e754_c1b7),
-        (16384, 0xe9ff_ca28_25d6_94fb_a0ff_5af5_fa3b_c593),
-        (32768, 0xb93e_3a43_41fe_ae39_25bb_14a1_d8f1_6ea2),
+    for (size, previous, fingerprint) in [
+        (
+            0,
+            0x1c7d_7568_a54d_9337_f1c1_0e68_a1b9_ff1b,
+            0x7cba_e560_98dd_877f_1b03_2634_d1e8_07b8,
+        ),
+        (
+            8192,
+            0xbdaf_0de9_31ba_4c02_8735_afc2_e754_c1b7,
+            0xe44f_dea0_462a_4dc4_e757_1a00_fbed_99fc,
+        ),
+        (
+            16384,
+            0xe9ff_ca28_25d6_94fb_a0ff_5af5_fa3b_c593,
+            0x2774_625d_79ae_d867_c072_a724_4fcc_5c35,
+        ),
+        (
+            32768,
+            0xb93e_3a43_41fe_ae39_25bb_14a1_d8f1_6ea2,
+            0xd4fa_ad1b_395c_d433_6830_2e58_60c6_94af,
+        ),
     ] {
         let boot = || {
             let cart = (size != 0).then(|| Cartridge::new(vec![0x5a; size].into(), &[]).unwrap());
             Pyuta::power_on(firmware(), cart, INSTANCE).unwrap()
         };
         let mut system = boot();
+        assert_eq!(
+            u128::from_be_bytes(system.machine().prior_file_fingerprint(1).unwrap()),
+            previous
+        );
         assert_eq!(
             u128::from_be_bytes(system.machine().identity().fingerprint),
             fingerprint

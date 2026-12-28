@@ -54,8 +54,9 @@
 //! 9. **Sound.** The SN76489AN on both sides, averaged over each interval of
 //!    the 48 kHz grid. The AY-3-8910 clocks on every second PSG input
 //!    edge. Its three unipolar outputs join the mono sum before integration.
-//!    A peak channel contributes 1000 milli-units on either chip. The clock
-//!    and gain are project choices (ADR-0045 §2, U-4002), not measurements.
+//!    A peak channel contributes 1000 milli-units on either chip. Full
+//!    scale is 4000, or 7000 with the three AY channels fitted. These
+//!    digital gains are project choices (ADR-0045 §2, U-4002).
 //!
 //! 10. **Controller input.** Each change is queued with its tick and is part
 //!     of the state until it is made. A set speed turns an encoder one
@@ -140,5 +141,5 @@ pub use top_coleco::{
     profile::{BoardProfile, LaunchError, Model, VideoStandard},
 };
 
-/// Epoch 2 mixes module sound and clocks cartridge EEPROM writes.
-pub const BEHAVIOUR_EPOCH: u16 = 2;
+/// Epoch 3 normalizes PSG output to the fitted board.
+pub const BEHAVIOUR_EPOCH: u16 = 3;

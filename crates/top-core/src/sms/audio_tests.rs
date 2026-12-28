@@ -169,8 +169,8 @@ fn stereo_program(first: u8, second: u8) -> Vec<u8> {
 fn gg_stereo_write_keeps_old_mask_through_coincident_clock() {
     const EDGE: u64 = 103 * Z; // The period-zero tone falls here.
     for (first, second, before, area) in [
-        (0x10, 0x01, [164, 0], [720_000, 0]),
-        (0x01, 0x10, [0, 164], [0, 720_000]),
+        (0x10, 0x01, [1977, 0], [720_000, 0]),
+        (0x01, 0x10, [0, 1977], [0, 720_000]),
     ] {
         let mut system = boot(GG, &stereo_program(first, second));
         let mut recovery = system.slot();
@@ -186,7 +186,7 @@ fn gg_stereo_write_keeps_old_mask_through_coincident_clock() {
         // Frame 1 sees 810 high ticks. Frame 2 sees 720 per side.
         assert_eq!(
             (remainder, pcm.0.as_slice()),
-            (area, &[(0, [0; 2]), (1, before), (2, [146; 2])][..])
+            (area, &[(0, [0; 2]), (1, before), (2, [1757; 2])][..])
         );
     }
 }
@@ -215,7 +215,7 @@ fn psg_register_write_follows_coincident_input_clock() {
         (
             0,
             [450_000; 2],
-            &[(0, [0; 2]), (1, [292; 2]), (2, [109; 2])][..]
+            &[(0, [0; 2]), (1, [3515; 2]), (2, [1318; 2])][..]
         )
     );
 }
@@ -660,8 +660,8 @@ fn configured(board: SmsBoard, program: &[u8], enabled: bool) -> System<Sms> {
 #[test]
 fn disabled_enhancement_keeps_sms_and_gg_pcm_and_state() {
     for (board, expected) in [
-        (SMS, [[164, 164], [292, 292]]),
-        (GG, [[164, 0], [146, 146]]),
+        (SMS, [[1977, 1977], [3514, 3514]]),
+        (GG, [[1977, 0], [1757, 1757]]),
     ] {
         let program = stereo_program(0x10, 0x01);
         let mut default = boot(board, &program);
@@ -874,5 +874,5 @@ fn sms2_delivers_mono_to_both_pcm_sides() {
     let mut pcm = Pcm::default();
     run(&mut system, &mut recovery, &mut pcm, 6712);
     assert_eq!(top_audio::grid_tick(2, TICK_RATE), 6711);
-    assert_eq!(pcm.0, [(0, [0; 2]), (1, [164; 2]), (2, [292; 2])]);
+    assert_eq!(pcm.0, [(0, [0; 2]), (1, [1977; 2]), (2, [3514; 2])]);
 }

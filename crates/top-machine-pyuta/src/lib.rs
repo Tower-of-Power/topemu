@@ -88,7 +88,8 @@ use top_pyuta::{SOUND, VIDEO};
 use top_tms9995::{Config, Tms9995};
 use top_vdp::ti::TiVdp;
 
-pub const BEHAVIOUR_EPOCH: u16 = 1;
+/// Epoch 2 normalizes PSG output to the fitted board.
+pub const BEHAVIOUR_EPOCH: u16 = 2;
 pub const MACHINE_TAG: [u8; 4] = *b"PYJR";
 const CPU: Config = Config {
     through_revision_b: false,
