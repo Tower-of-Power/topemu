@@ -347,7 +347,7 @@ pub(crate) mod tests {
             discs: Vec::new(),
             initial: 0,
             fixed: Some(CivilTime::Y2000),
-            vmu: true,
+            vmu: ngcd::option(config, &key, VMU_KEY) != Some("off"),
             titles: vec!["Disc 1".into()],
         };
         let files = save_files(folders, config, &key);
@@ -359,6 +359,43 @@ pub(crate) mod tests {
             choice.source,
             &Trace::default(),
         )
+    }
+
+    #[test]
+    fn empty_a1_loads_a_state_from_the_original_cardless_launch() {
+        use crate::launch::tests::{command, state};
+        use top_runtime::{Command, MonotonicClock, Reply};
+
+        let root = tempfile::tempdir().unwrap();
+        let folders = Folders::legacy(root.path().to_owned());
+        let mut config = Config::default();
+        config.options.insert(VMU_KEY.into(), "off".into());
+        let staged = synthetic(&folders, &config);
+        let Launch::Dc(media) = &staged.launch else {
+            panic!("expected Dreamcast");
+        };
+        let original = DcStart {
+            firmware: media.firmware.clone(),
+            profile: media.profile,
+            discs: media.discs.clone(),
+            initial: media.initial,
+            date: CivilTime::Y2000,
+        };
+        let mut old = GameRuntime::new(
+            original
+                .spawn(MonotonicClock::default(), RuntimeOptions::default())
+                .unwrap(),
+        );
+        let file = state(&mut old);
+        old.runtime.shutdown().unwrap();
+        let mut current = staged
+            .spawn(MonotonicClock::default(), RuntimeOptions::default())
+            .unwrap();
+        assert!(matches!(
+            command(&mut current, Command::Load(file)),
+            Reply::Done
+        ));
+        current.runtime.shutdown().unwrap();
     }
 
     #[test]

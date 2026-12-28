@@ -474,15 +474,17 @@ mod tests {
             fs::read(dir.path().join("dc-flash-us-ntsc.sav")).unwrap()[0x100],
             0x37
         );
-        fs::write(&unit, [0xFF; 16]).unwrap();
-        assert_eq!(
-            start
-                .open_saved(folder(), host(0), &[(A1, UNIT)])
-                .err()
-                .unwrap()
-                .kind(),
-            io::ErrorKind::InvalidData
-        );
-        assert_eq!(fs::read(unit).unwrap(), [0xFF; 16]);
+        for invalid in [&raw[..15], &[0xFF; 16]] {
+            fs::write(&unit, invalid).unwrap();
+            assert_eq!(
+                start
+                    .open_saved(folder(), host(0), &[(A1, UNIT)])
+                    .err()
+                    .unwrap()
+                    .kind(),
+                io::ErrorKind::InvalidData
+            );
+            assert_eq!(fs::read(&unit).unwrap(), invalid);
+        }
     }
 }
