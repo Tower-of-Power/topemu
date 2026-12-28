@@ -742,9 +742,12 @@ macro_rules! vdp2_versions {
             }, &mut old)?;
             // No saved base or mode history. Reconstruct the current address
             // assuming the saved registers held from the start of the field.
+            // At H-sync the counter has stepped but dot zero has not latched
+            // the new line yet. Line zero will reload the base either way.
+            let latched = old.line.saturating_sub(u16::from(old.h_phase == raster::H_SYNC));
             *out = Vdp2State {
                 $($name: old.$name,)+ rotation_origin: old.rotation_origin,
-                back_word: old.registers.back_address(old.line, old.odd_field),
+                back_word: old.registers.back_address(latched, old.odd_field),
             };
             Ok(())
         }

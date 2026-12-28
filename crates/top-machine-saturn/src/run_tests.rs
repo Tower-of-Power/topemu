@@ -1029,14 +1029,7 @@ fn an_epoch_eleven_file_starts_a_pending_query_from_the_saved_host_words() {
         file::encode(old.state(), &prior, &mut bytes, &mut scratch).unwrap()
     });
     bytes.truncate(len);
-    remove_last_field(
-        &mut bytes,
-        b"SAV2\x05\0\0\0\x01",
-        3,
-        0xebf2_8ceb_442a_84ea,
-        &[0, 15, 3],
-        7 + u32::FILE_LEN,
-    );
+    restore_vdp2_v3_layout(&mut bytes);
     remove_last_field(
         &mut bytes,
         b"SAV2\x05\0\0\0\x01",
@@ -1081,4 +1074,75 @@ fn an_epoch_eleven_file_starts_a_pending_query_from_the_saved_host_words() {
     let state = fresh.machine().cd().state();
     assert_eq!(state.response, [0x0700, 2, 0, 0x0600]);
     assert_eq!(state.hirq, hirq::CMOK);
+}
+
+fn restore_vdp2_v3_layout(bytes: &mut Vec<u8>) {
+    remove_last_field(
+        bytes,
+        b"SAV2\x05\0\0\0\x01",
+        3,
+        0xebf2_8ceb_442a_84ea,
+        &[0, 15, 3],
+        7 + u32::FILE_LEN,
+    );
+}
+
+#[test]
+fn legacy_back_screen_counts_each_line_once_across_horizontal_sync() {
+    use top_vdp2::reg as video;
+    let image = reset_button_rom(false);
+    for mode in [0x8000, 0x8080, 0x80C0] {
+        let mut machine = crate::machine_tests::machine(&image);
+        machine.blocks_mut(crate::state::power_on);
+        let chip = &mut machine.devices.hw.vdp2;
+        chip.write(video::TVMD, mode);
+        chip.write(video::BKTAU, 0x8000);
+        chip.write(video::BKTAL, 100);
+        let params = machine.params.detached();
+        let mut identity = params.identity();
+        identity.behaviour_epoch = 15;
+        identity.fingerprint = machine.prior_file_fingerprint(15).unwrap();
+        let mut synced = Synced::new(machine, NonZeroU64::MIN, &identity).unwrap();
+        synced.set_cut(Time::saturn(0));
+        let mut old = System::<Saturn>::from_synced(synced);
+        let period = line(&old);
+        let mut scratch = old.state_scratch();
+        let (size, count) = old.saturn_file_requirements(&mut scratch).unwrap();
+        // Just before line zero, during line 9, in sync before line 10,
+        // and after the line 10 latch.
+        for (raster, tenth, sync, next) in [
+            (262, 9, true, 0),
+            (272, 5, false, 10),
+            (272, 9, true, 10),
+            (273, 5, false, 11),
+        ] {
+            run_to(&mut old, period * raster + period * tenth / 10);
+            assert_eq!(old.machine().vdp2().horizontal_sync_age().is_some(), sync);
+            let mut bytes = vec![0; size];
+            let length = params.with_file_identity(|id| {
+                let prior = file::Identity { release: 15, ..*id };
+                file::encode(old.state(), &prior, &mut bytes, &mut scratch).unwrap()
+            });
+            bytes.truncate(length);
+            restore_vdp2_v3_layout(&mut bytes);
+            let mut fresh = power_on(&image);
+            let report = fresh
+                .saturn_load_file(&bytes, &mut scratch, &mut Directory::new(count))
+                .unwrap();
+            assert_eq!(report.compatibility, Compatibility::Migrated);
+            run_to(&mut fresh, period * (raster + 1) + period / 4);
+            let chip = fresh.machine().vdp2();
+            assert_eq!(chip.state().line, next);
+            let row = if mode == 0x80C0 {
+                u32::from(next) * 2 + u32::from(chip.lower_rows())
+            } else {
+                u32::from(next)
+            };
+            assert_eq!(
+                chip.state().back_word,
+                100 + row,
+                "mode {mode:X}, sync {sync}"
+            );
+        }
+    }
 }
