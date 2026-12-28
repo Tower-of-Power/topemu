@@ -7,6 +7,7 @@ use core::ops::RangeInclusive;
 use crate::{Field, FieldInfo, SourceId, Time};
 pub use top_bus::av::{ViewId, ViewSet};
 
+pub mod evidence;
 mod family;
 pub use family::*;
 use family::{family_accessors, with_families};
@@ -3804,6 +3805,11 @@ pub trait Probe {
     /// or `Unavailable` when trace logging is disabled.
     fn clear_trace_log(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
+    }
+
+    /// Optional read-only, family-neutral physical evidence (ADR-0084).
+    fn physical_evidence(&self) -> Option<&dyn evidence::PhysicalEvidence> {
+        None
     }
 
     /// Active Code/Data Logger configuration, or `None` when disabled or unsupported.
