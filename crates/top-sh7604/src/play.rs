@@ -784,7 +784,11 @@ impl Sh7604 {
                         }
                         Some(u32::from(c.ccr))
                     }
-                    7 => Some(self.s.peripherals.play_access(addr, write, op.data)),
+                    7 => Some(
+                        self.s
+                            .peripherals
+                            .play_access(addr, op.size, write, op.data),
+                    ),
                     4 | 5 => Some(0),
                     _ => None,
                 }

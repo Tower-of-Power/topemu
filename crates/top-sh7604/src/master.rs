@@ -1783,6 +1783,7 @@ impl Sh7604 {
             7 if !commit => Some(0),
             7 if addr != 0xffff_fe92 => self.s.peripherals.access(
                 addr,
+                size,
                 writing,
                 op.data,
                 self.config.divide_floor,
@@ -1963,6 +1964,7 @@ impl Sh7604 {
         } else if commit
             && let Some(value) = s.peripherals.access(
                 req.addr,
+                req.size,
                 req.kind.is_write(),
                 req.data,
                 self.config.divide_floor,

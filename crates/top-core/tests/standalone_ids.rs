@@ -313,17 +313,17 @@ fn x32_tables_files_and_probes() {
             (
                 0x72f2_5029_e69a_66bf,
                 0xcad4_c015_bf9a_b5f7,
-                0x28bb_6cc5_e91e_2af5
+                0x7288_09be_7c29_8267
             ),
             (
                 0x59bd_f495_5a2e_436a,
                 0x783f_04b1_ee27_a7f0,
-                0x1a11_606f_3854_5fd8
+                0x4a04_7d5f_3f3f_e1b2
             ),
             (
                 0x205b_3351_ba5a_037b,
                 0xbf0c_a322_812b_9a42,
-                0x1a11_606f_3854_5fd8
+                0x4a04_7d5f_3f3f_e1b2
             ),
         ]
     );
@@ -522,12 +522,12 @@ fn x32cd_tables_files_and_probes() {
             "table Fast 9e1944662546a976",
             "table Exact 8d08b01a9ad96f51",
             "table Audit 28c84f018b44d60e",
-            "mode1 Exact identity=10933f11913c457f4197a4535c9fc4ab trace=10fbc5c9c9b93da9 file=158654908bffa475",
-            "mode1 Play identity=b905dcb709371e8a0960fbbf866f2bc8 trace=unobserved file=eca3e276d2b4d5a6",
-            "disc Exact identity=625ab884a267beba18920e4e3564b4cf trace=37cac6b0aa9562b7 file=c034bd681f2ff03d",
-            "disc Play identity=2e4d2e0143a6fa967c3af3f21f5c718a trace=unobserved file=b96c49216e2a9e68",
-            "disc+pcb Exact identity=d4aa87a18885c827424a1371f124058c trace=37cac6b0aa9562b7 file=fef857d9d4efb943",
-            "disc+pcb Play identity=8392db423fa1e0980b7423726385abf9 trace=unobserved file=2439ca3bf8a84594",
+            "mode1 Exact identity=45debde97faaa722b02984539205b987 trace=10fbc5c9c9b93da9 file=f11b790c08bdfaf8",
+            "mode1 Play identity=41f21d81517f04523a09cbd11f8443c0 trace=unobserved file=f2026d7cc8526ac3",
+            "disc Exact identity=b347259a4a304cd1a8ff91672e42cd56 trace=37cac6b0aa9562b7 file=47a3ccf17dff2f0c",
+            "disc Play identity=d044dc57c01ee2cbd110d106a7d7f7da trace=unobserved file=86cfa69cd9323fc7",
+            "disc+pcb Exact identity=9d3c4216a14042469479f790ae9fb718 trace=37cac6b0aa9562b7 file=2357e38c7082545c",
+            "disc+pcb Play identity=e9d0486af11c4ee1f727180dbf53f376 trace=unobserved file=0047ebf49add416e",
         ],
     );
 }

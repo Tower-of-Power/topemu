@@ -4150,3 +4150,24 @@ fn cooperative_edge_requested_dma_drains_a_prefilled_fifo_while_cpu_sleeps() {
     assert_eq!(read(&x.pair, DMA_DEST + 8), 0x1205_1206);
     assert_eq!(read(&x.pair, DMA_DEST + 12), 0x1207_1208);
 }
+
+#[test]
+fn intc_word_and_byte_accesses_agree_across_grants_and_cuts() {
+    let (play, _, _) = compare(
+        || {
+            let mut p = Program::default();
+            p.write_register(0xffff_fe62, 0x1234, Size::Word);
+            p.emit(0x6201); // mov.w @r0,r2
+            p.write_register(0xffff_fe63, 0x55, Size::Byte);
+            p.emit(0x6300); // mov.b @r0,r3
+            p.write_register(0xffff_fe62, 0x67, Size::Byte);
+            p.emit(0x6401); // mov.w @r0,r4
+            p.sleep();
+            seed([p, sleep_program()])
+        },
+        &[300 * TICK],
+        |_, _| {},
+    );
+    let regs = &play.machine.sys.slot.island.pair.cpu[0].state().regs;
+    assert_eq!(&regs.r[2..5], &[0x1234, 0x55, 0x6755]);
+}

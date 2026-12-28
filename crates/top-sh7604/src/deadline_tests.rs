@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::{Config, Inputs, ProcessorRequest, ProcessorTime, Sh7604, Stage, drain_latches};
+use crate::peripheral_tests::fixture_size;
 use top_bus::{
     Access, AsyncIn, Bus, Cycle, CycleStatus, Finish, Limit, Master, Received, SampleAt, Stop,
     Timing,
@@ -24,7 +25,14 @@ fn fixture() -> Sh7604 {
 fn io(cpu: &mut Sh7604, offset: u32, write: bool, value: u32) -> u32 {
     cpu.s
         .peripherals
-        .access(0xffff_fe00 + offset, write, value, false, [0; 2])
+        .access(
+            0xffff_fe00 + offset,
+            fixture_size(offset, write),
+            write,
+            value,
+            false,
+            [0; 2],
+        )
         .unwrap()
 }
 
@@ -791,6 +799,7 @@ fn calendar_io(cpu: &mut Sh7604, offset: u32, write: bool, value: u32, at: u64) 
         ProcessorRequest {
             master: cpu.config.master,
             addr: 0xffff_fe00 + offset,
+            size: fixture_size(offset, write),
             kind: if write {
                 top_bus::CycleKind::IoWrite
             } else {
