@@ -941,7 +941,21 @@ fn encode_span(s: Span) -> SpanState {
 }
 
 fn decode_span(s: SpanState) -> Result<Span, StateError> {
-    if s.x > s.end || s.end > 640 || s.gain == 0 {
+    if s.x > s.end
+        || s.end > 640
+        || s.skip > 2_048
+        || s.scroll > 2_047
+        || !matches!(s.wrap, 511 | 1023)
+        || s.y >= 512
+        || s.blend.is_some_and(|level| level > 63)
+    {
+        return Err(StateError::InvalidScalar);
+    }
+    if s.source_is_sprite {
+        if s.gain != 128 || s.source_word > 0xffff {
+            return Err(StateError::InvalidScalar);
+        }
+    } else if !(1..=511).contains(&s.gain) {
         return Err(StateError::InvalidScalar);
     }
     let format = match s.format_tag {
@@ -1097,6 +1111,22 @@ fn encode_video(v: &Video) -> VideoState {
 
 fn validate_video(s: &VideoState) -> Result<(), StateError> {
     if s.tv_active_field.is_some() != s.tv_active_raster.is_some()
+        || !Layers::ports_valid(&s.ppu_ports)
+        || s.ppu_mode & !0x1003 != 0
+        || s.ppu_extra > 1023
+        || s.ppu_irq.enable > 7
+        || s.ppu_irq.flags > 7
+        || s.ppu_irq.x > 1023
+        || s.ppu_irq.y > 1023
+        || s.tv_mode & !0x1fcf != 0
+        || s.tv_fade > 255
+        || s.tv_irq.enable > 7
+        || s.tv_irq.flags > 7
+        || s.tv_irq.x > 1023
+        || s.tv_irq.y > 1023
+        || s.buf_text.iter().any(|&t| t > 3)
+        || s.buf_routing & !0xf0 != 0
+        || s.buf_p2t > 7
         || s.buf_frames > 15
         || s.buf_fields > 255
         || s.buf_producer > 3
@@ -1106,6 +1136,9 @@ fn validate_video(s: &VideoState) -> Result<(), StateError> {
         return Err(StateError::InvalidScalar);
     }
     if let (Some(f), Some(r)) = (s.tv_active_field, s.tv_active_raster) {
+        if f.mode & !0x1fcf != 0 || f.fade > 255 {
+            return Err(StateError::InvalidScalar);
+        }
         let _ = decode_parity(f.parity)?;
         let _ = decode_raster(r)?;
         if let Some(buf) = f.buffer
@@ -1424,6 +1457,13 @@ fn validate_audio(s: &AudioState) -> Result<(), StateError> {
         if v.pan > 127
             || v.volume > 127
             || v.edd > 127
+            || v.phase > 0x0007_ffff
+            || v.phase_acc >= 0x0008_0000
+            || v.target_phase > 0x0007_ffff
+            || v.phase_ctrl > 0x0007_ffff
+            || v.pitch_frame > (1 << 20)
+            || v.ramp_frame > (1 << 20)
+            || v.env_frame > (1 << 20)
             || !matches!(v.sample_shift, 0 | 4 | 8 | 12)
             || v.env_fetch_step > 1
             || v.a36_remaining > 8
@@ -1633,10 +1673,13 @@ fn validate_cd(s: &CdState) -> Result<(), StateError> {
     {
         return Err(StateError::InvalidScalar);
     }
-    if let Some(st) = s.staged {
-        if usize::from(st.len) > MAX_FRAME_BYTES || st.cursor > st.len || st.sequence == 0 {
-            return Err(StateError::InvalidScalar);
-        }
+    if let Some(st) = s.staged
+        && (st.len == 0
+            || usize::from(st.len) > MAX_FRAME_BYTES
+            || st.cursor >= st.len
+            || st.sequence == 0)
+    {
+        return Err(StateError::InvalidScalar);
     }
     for (slot, cmd) in s.commands.iter().enumerate() {
         let active = (0..usize::from(s.cmd_len)).any(|k| (usize::from(s.cmd_head) + k) % 8 == slot);
@@ -1972,12 +2015,33 @@ mod tests {
         }
     }
 
+    fn span_with(skip: u32, blend: Option<u32>) -> SpanState {
+        SpanState {
+            x: 0,
+            end: 64,
+            skip,
+            gain: 128,
+            scroll: 0,
+            wrap: 511,
+            y: 0,
+            attr: 0,
+            format_tag: 0,
+            format_bits: 4,
+            blend,
+            base: 0,
+            source_is_sprite: false,
+            source_word: 0,
+            bitmap: false,
+            wallpaper: false,
+        }
+    }
+
     #[test]
     fn hostile_spg290_scalars_are_rejected() {
         let base = Spg290::default().snapshot();
         assert!(Spg290::validate_snapshot(&base).is_ok());
 
-        let cases: [fn(&mut Snapshot); 14] = [
+        let cases: [fn(&mut Snapshot); 21] = [
             |s| s.ahb_count = 4,
             |s| s.timer_count = 256,
             |s| s.timers[0].count = 0x1_0000,
@@ -1987,9 +2051,34 @@ mod tests {
             |s| s.audio.voices[0].sample_shift = 2,
             |s| s.audio.voices[0].env_fetch_step = 2,
             |s| s.audio.voices[0].a36_remaining = 9,
+            |s| s.audio.voices[0].phase_acc = 0x0008_0000,
+            |s| s.audio.voices[0].pitch_frame = u32::MAX,
             |s| s.video.buf_frames = 16,
             |s| s.video.buf_fields = 256,
             |s| s.video.buf_bases[0] = 0xffff_ff00,
+            |s| {
+                // B1': unmasked ppu_ports[2] >= 0x200 would index sprites[512].
+                s.video.ppu_ports[1] = 1;
+                s.video.ppu_ports[2] = 0x200;
+            },
+            |s| s.video.ppu_extra = u32::MAX,
+            |s| {
+                let mut frame = valid_frame_state();
+                frame.span = Some(span_with(u32::MAX, None));
+                s.video.ppu_frame = Some(frame);
+            },
+            |s| {
+                let mut frame = valid_frame_state();
+                frame.span = Some(span_with(0, Some(64)));
+                s.video.ppu_frame = Some(frame);
+            },
+            |s| {
+                s.cd.staged = Some(StagedMeta {
+                    len: 2048,
+                    cursor: 2048,
+                    sequence: 1,
+                });
+            },
             |s| {
                 s.video.tv_active_field = Some(FieldState {
                     mode: 0x1100,
@@ -2028,6 +2117,9 @@ mod tests {
     #[test]
     fn edge_valid_spg290_state_runs_without_panic() {
         let mut edge = Spg290::default().snapshot();
+        edge.video.ppu_mode = 0x1000;
+        edge.video.ppu_ports[1] = 1;
+        edge.video.ppu_ports[2] = 0x1ff;
         let mut frame = valid_frame_state();
         frame.output = 638;
         edge.video.ppu_frame = Some(frame);
@@ -2038,6 +2130,8 @@ mod tests {
         edge.audio.consumed_bytes = 1020;
         edge.audio.soft_div = 0xffff;
         edge.audio.voices[0].sample_shift = 12;
+        edge.audio.voices[0].phase = 0x0007_ffff;
+        edge.audio.voices[0].phase_acc = 0x0007_ffff;
         assert!(Spg290::validate_snapshot(&edge).is_ok());
 
         let ppu_ram = alloc::vec![0_u8; PPU_RAM_BYTES];
@@ -2046,11 +2140,11 @@ mod tests {
         let cd_staged = alloc::vec![0_u8; CD_STAGED_BYTES];
         let mut soc =
             Spg290::from_snapshot(&edge, &ppu_ram, &ppu_frame, &cd_dsp, &cd_staged).unwrap();
-        if let Some(req) = soc.ppu_request() {
-            soc.ppu_reply(req, Some(0));
-        }
-        for _ in 0..5_000 {
+        for _ in 0..10_000 {
             let _ = soc.tick();
+            if let Some(req) = soc.ppu_request() {
+                soc.ppu_reply(req, Some(0));
+            }
         }
     }
 }

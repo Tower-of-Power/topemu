@@ -150,6 +150,14 @@ fn mask(offset: u32) -> Option<u32> {
 }
 
 impl Layers {
+    pub(crate) fn ports_valid(ports: &[u32; 53]) -> bool {
+        ports.iter().enumerate().all(|(i, &val)| {
+            let offset = u32::try_from(i).unwrap_or(u32::MAX).saturating_mul(4);
+            let bits = mask(offset).unwrap_or(0);
+            val & !bits == 0
+        })
+    }
+
     pub(super) fn read(&self, offset: u32) -> Option<u32> {
         mask(offset)?;
         let index = offset as usize / 4;
