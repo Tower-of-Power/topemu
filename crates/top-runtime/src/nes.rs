@@ -559,6 +559,7 @@ pub const fn mapper_label(mapper: u16, submapper: u8) -> &'static str {
         (208, 1) => "JJ-01 MMC3 (208.1)",
         (208, _) => "Gouder Street Fighter IV",
         (513, _) => "Sachen SA-9602B",
+        (515, _) => "Family Noraebang",
         (558, _) => "Yancheng YC-03-09",
         (551, _) => "Jncota FS305 variant (551)",
         (177, _) => "Hengge BNROM with WRAM banks",

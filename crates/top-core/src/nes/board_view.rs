@@ -400,6 +400,7 @@ const fn tier2_name(mapper: u16, submapper: u8) -> &'static str {
         (208, 1) => "JJ-01 MMC3 (208.1)",
         (208, _) => "Gouder Street Fighter IV",
         (513, _) => "Sachen SA-9602B",
+        (515, _) => "Family Noraebang",
         (551, _) => "Jncota (551)",
         (558, _) => "Yancheng YC-03-09",
         (4, 5) => "MMC3 + T9552",

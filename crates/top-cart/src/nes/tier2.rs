@@ -1369,6 +1369,8 @@ mod mmc3_extra;
 mod mmc3_variants;
 mod mmc3_wirings;
 mod namco;
+mod noraebang;
+pub use noraebang::{NORAEBANG_YM2413_ADDR_PORT, NORAEBANG_YM2413_DATA_PORT};
 mod oeka;
 mod pegasus;
 mod qta;
@@ -1507,6 +1509,7 @@ impl Registers {
             90 | 209 | 211 => self == Self::cold(Mirroring::Vertical),
             157 => self.valid_datach(),
             188 => self.valid_karaoke(),
+            515 => self.valid_noraebang(),
             547 => self.valid_qta(),
             555 => self.valid_event2(),
             16 | 159 => simple && bank <= 15 && self.outer == 0 && self.ram_control == 0,
@@ -1657,6 +1660,12 @@ pub struct Tier2State {
 }
 
 impl Tier2State {
+    /// Mounted Tier-2 mapper number stored in this continuation.
+    #[must_use]
+    pub const fn mapper(&self) -> u16 {
+        self.mapper
+    }
+
     pub(super) const fn cold() -> Self {
         Self {
             mapper: 0,
@@ -1760,6 +1769,7 @@ impl Tier2Board {
             560 => regs.prg[0] = 1,
             157 => regs.chr[..4].fill(1),
             188 => regs.latch_karaoke(0x30),
+            515 => regs.power_noraebang(),
             246 => regs.outer = unlicensed::LAST_BANK_246,
             184 => regs.chr[1] = 4,
             544 => regs.outer = mmc3_boards::WAIXING_POWER_ON,
@@ -2052,7 +2062,7 @@ impl Tier2Board {
             Tier2WramStatus::FixedRom
         } else if let Some(latch) = self.state.microwire() {
             Tier2WramStatus::Microwire { latch }
-        } else if mapper == 188 {
+        } else if matches!(mapper, 188 | 515) {
             Tier2WramStatus::KaraokeMicrophone
         } else if self.eeprom.is_some() || self.datach.is_some() {
             Tier2WramStatus::Eeprom {
@@ -2186,7 +2196,7 @@ impl Tier2Board {
         match self.config.mapper {
             16 | 33 | 48 | 68 | 70 | 78 | 88 | 93 | 94 | 152 | 153 | 154 | 157 | 159 | 168
             | 232 => [false, false, true, true],
-            188 | 252 | 253 => [false, false, true, true],
+            188 | 252 | 253 | 515 => [false, false, true, true],
             298 | 542 => [regs.swaps_prg(), false, !regs.swaps_prg(), true],
             67 => [false, false, true, true],
             28 => {
@@ -2659,6 +2669,9 @@ impl Tier2Board {
         if self.config.mapper == 188 && (0x6000..0x8000).contains(&addr) {
             return Some(karaoke::IDLE);
         }
+        if self.config.mapper == 515 {
+            return noraebang::peek_noraebang_cpu(addr);
+        }
         if self.config.mapper == 553 && (0x8000..0xc000).contains(&addr) {
             return Some(CpuReadResult::Driven(0x3a));
         }
@@ -2758,6 +2771,7 @@ impl NesBoardTrait for Tier2Board {
             216 => self.write_mapper216(addr),
             234 => self.latch_maxi15(addr, value),
             252 | 253 => self.write_waixing_vrc4(addr, value),
+            515 => return self.write_noraebang(addr, value),
             519 => self.write_mapper519(addr, value),
             _ => self.write_discrete(addr, value),
         }

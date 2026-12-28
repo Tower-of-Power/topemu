@@ -19,7 +19,7 @@ use top_bus::av::{FrameSink, PixelCode, Span};
 use top_ppu::PpuRevision;
 use top_time::NesTimebase;
 
-use super::{NesMachine, PcmOutput, Vrc7Audio};
+use super::{NesMachine, PcmOutput, Vrc7Audio, Ym2413Audio};
 use crate::{Exec, Execution};
 
 type Levels = (ApuStems, i16);
@@ -77,7 +77,11 @@ impl Batch {
                 .vrc7_audio
                 .as_ref()
                 .map_or(u64::MAX, Vrc7Audio::due_tick);
-            if vrc7_at < end {
+            let ym2413_at = machine
+                .ym2413_audio
+                .as_ref()
+                .map_or(u64::MAX, Ym2413Audio::due_tick);
+            if vrc7_at < end || ym2413_at < end {
                 break;
             }
             let sample = end - tb.cpu_ticks() + tb.phi2_edge();
@@ -108,6 +112,12 @@ impl Batch {
             self.dots_through(machine, revision, end);
             if vrc7_at == end
                 && let Some(unit) = &mut machine.vrc7_audio
+            {
+                unit.step(tb.profile());
+                machine.audio.set_sample(unit.held_sample());
+            }
+            if ym2413_at == end
+                && let Some(unit) = &mut machine.ym2413_audio
             {
                 unit.step(tb.profile());
                 machine.audio.set_sample(unit.held_sample());

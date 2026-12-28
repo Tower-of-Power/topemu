@@ -108,7 +108,7 @@ impl Profile {
                 || (mapper, submapper) == (91, 1)
                 || matches!(
                     mapper,
-                    90 | 104 | 117 | 164 | 208 | 209 | 211 | 257 | 513 | 514 | 558 | 560
+                    90 | 104 | 117 | 164 | 208 | 209 | 211 | 257 | 513 | 514 | 515 | 558 | 560
                 )
                 || matches!(mapper, 14 | 116 | 158 | 292 | 298 | 516 | 523 | 542 | 544))
                 && matches!(
@@ -160,6 +160,7 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
         117 => (1, (128, 128, 256), (128, 256, true)),
         257 => (4, (512, 512, 512), (8, 0, false)),
         514 => (1, (1024, 1024, 1024), (8, 0, false)),
+        515 => (1, (1024, 16, 3072), (8, 0, false)),
         560 => (3, (64, 64, 64), (128, 128, true)),
         105 => (1, (256, 256, 256), (8, 0, false)),
         555 => (1, (512, 512, 512), (256, 256, true)),
@@ -376,7 +377,9 @@ fn validate_prg_memory(board: &BoardProfile, trainer: &[u8]) -> Result<(), LoadE
         (80 | 207, _) => matches!(capacity, 0 | 128),
         (547, _) => ram == 8 * KIB && nvram == 8 * KIB && board.battery.value,
         (552, _) => capacity == 5 * KIB,
-        (27 | 96 | 244 | 285 | 481 | 521 | 533 | 553, _) => capacity == 0 && !board.battery.value,
+        (27 | 96 | 244 | 285 | 481 | 515 | 521 | 533 | 553, _) => {
+            capacity == 0 && !board.battery.value
+        }
         (14 | 104 | 116 | 117 | 292, _) | (91, 1) => capacity == 0 && !board.battery.value,
         (123 | 158 | 219 | 262 | 263 | 298 | 516 | 542, _) => capacity == 0 && !board.battery.value,
         (198, _) => ram == 4 * KIB && nvram == 8 * KIB && board.battery.value,

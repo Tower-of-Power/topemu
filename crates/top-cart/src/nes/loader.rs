@@ -1765,7 +1765,7 @@ fn default_bus_conflicts(mapper: u16, submapper: Resolved<u8>) -> Resolved<bool>
 const fn default_expansion_audio(mapper: u16, submapper: Resolved<u8>) -> Resolved<bool> {
     match mapper {
         19 if submapper.value == 2 => Resolved::new(false, submapper.provenance),
-        5 | 19 | 24 | 26 => Resolved::new(true, Provenance::Default),
+        5 | 19 | 24 | 26 | 515 => Resolved::new(true, Provenance::Default),
         69 => match submapper.value {
             1 => Resolved::new(true, submapper.provenance),
             2 => Resolved::new(false, submapper.provenance),

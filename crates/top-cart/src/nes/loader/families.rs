@@ -17,7 +17,6 @@ pub(super) const fn unsupported_board(mapper: u16) -> Option<&'static str> {
         355 => "Hwang Shinwei 3D-BLOCK",
         440 => "Dongda Sonic REC-9388",
         442 => "Golden Key educational computer",
-        515 => "Family Noraebang",
         517 => "Kkachi karaoke",
         _ => return None,
     })
