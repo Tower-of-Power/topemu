@@ -313,11 +313,11 @@ const STANDALONE_PATHS: BlockPaths = BlockPaths {
     vdp: *b"SVDP",
 };
 
-const BEHAVIOUR_EPOCH: u32 = 15;
-const ENHANCED_PSG_EPOCH: u32 = BEHAVIOUR_EPOCH + 1;
-const SG_BEHAVIOUR_EPOCH: u32 = 18;
-// Preserve the historical Enhanced PSG and SG/SC epoch assignments.
-const _: () = assert!(BEHAVIOUR_EPOCH == 15 && ENHANCED_PSG_EPOCH < SG_BEHAVIOUR_EPOCH);
+// Standalone PCM normalization. Epochs through 18 include both the
+// enhanced and discrete profiles, so assign fresh values to all three.
+const BEHAVIOUR_EPOCH: u32 = 19;
+const ENHANCED_PSG_EPOCH: u32 = 20;
+const SG_BEHAVIOUR_EPOCH: u32 = 21;
 const SG_COLD_PRESET: &[u8] = b"SG/SC discrete cold v1";
 /// Evidence for the SC board bus's strict-mode stop.
 pub const SC_BUS_READ_EVIDENCE: &str = "SC-3000 I/O read requires HACK-0017 (U-0521)";

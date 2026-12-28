@@ -1681,6 +1681,11 @@ fn ym2610_cartridge_vgm_capture_records_writes_and_adpcm_blocks_on_mvs_and_aes()
             assert!(!probe.armed(), "{board:?}");
             probe.ym2610_vgm_capture_take().unwrap()
         };
+        let page = s.ym2610_vgm_page(0, 128).unwrap();
+        assert_eq!(page.status, s.ym2610_view().unwrap().vgm);
+        assert_eq!(page.status.duration_ticks, capture.duration_ticks);
+        assert_eq!(page.status.dropped, capture.dropped);
+        assert_eq!(page.writes, capture.writes.as_slice());
         assert_eq!(capture.chip_hz, expected_hz, "{board:?}");
         assert!(capture.duration_ticks > 0, "{board:?}");
         assert_eq!(capture.adpcm_a.len(), 256, "{board:?}");
@@ -2194,6 +2199,38 @@ fn m68k_trace_wraps_ring_buffer_and_matches_untraced_run() {
     assert!(!traced.probe().unwrap().armed());
     assert_eq!(traced.digests(), plain.digests());
     assert_eq!(traced.state_hash().unwrap(), plain.state_hash().unwrap());
+}
+
+#[test]
+fn ym2610_vgm_withdrawn_pass_contributes_neither_selection_nor_writes() {
+    use top_core::{NeoBusEvent, Observer, Rewind};
+
+    let mut session = boot_aes();
+    let start = session.cut();
+    session.set_ym2610_vgm_capture(true).unwrap();
+    let debug = &mut session.debug;
+    debug.observe_from(&session.system, start);
+    let obs = &mut debug.exec.obs;
+    let write = |port, value, delta: u64| NeoBusEvent::YmWrite {
+        port,
+        value,
+        at: start.edge + delta,
+    };
+    // ADR-0013 withdraws the first pass, then retains just the replay prefix.
+    obs.neo_bus(write(0, 8, 1));
+    let mark = obs.mark();
+    obs.neo_bus(write(2, 1, 2));
+    obs.neo_bus(write(3, 42, 3));
+    obs.rewind(&mark);
+    obs.neo_bus(write(1, 11, 3));
+    obs.neo_bus(write(1, 12, 4));
+    debug.finish_run(&session.system, Time::ng_aes(start.edge + 4), true);
+
+    let page = session.ym2610_vgm_page(0, 10).unwrap();
+    assert_eq!(page.status.write_count, 1);
+    assert_eq!(page.writes.len(), 1);
+    let w = page.writes[0];
+    assert_eq!((w.tick, w.bank, w.reg, w.value), (3, 0, 8, 11));
 }
 
 fn cycle_guest() -> NeoGeoSession {

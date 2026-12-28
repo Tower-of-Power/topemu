@@ -245,6 +245,7 @@ impl NativeSession<MdCd> {
     ) -> Self {
         settings.scope_svp(system.cartridge_board().mapper == top_core::cartridge::Mapper::Svp);
         system.set_audio_mix(settings.audio_mix());
+        system.set_board_filter(settings.board_filter());
         let mut surface = Surface::md();
         let (last, first) = system.video_field_rows(top_host_api::Parity::Progressive);
         surface.set_md_raster_order(last, first);
@@ -722,6 +723,7 @@ impl CoreSession for NativeSession<MdCd> {
                 self.settings.update_live(&key, &value)?;
                 if self.settings.is_audio_option(&key) {
                     self.system.set_audio_mix(self.settings.audio_mix());
+                    self.system.set_board_filter(self.settings.board_filter());
                 }
                 if key == APERTURE_KEY {
                     self.crop_active = value == "active";

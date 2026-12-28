@@ -149,6 +149,11 @@ impl NativeSession<S32xCd> {
 }
 
 impl MdProbeExt for NativeSession<S32xCd> {
+    fn md_sh2_trace(&self) -> Result<top_host_api::MdSh2Trace<'_>, DebugError> {
+        self.admit_x32cd_debugger()?;
+        self.staging.debugger.as_ref().unwrap().sh2_trace()
+    }
+
     fn md_raster_line(&self) -> Option<u16> {
         None
     }

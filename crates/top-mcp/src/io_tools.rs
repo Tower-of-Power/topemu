@@ -212,7 +212,9 @@ fn open(server: &mut Server, args: &Args, keep_default: bool) -> Result<Output> 
         seen: BTreeMap::new(),
         pads: BTreeMap::new(),
         states: BTreeMap::new(),
+        evidence: crate::evidence::Cache::default(),
         coverage: Coverage::default(),
+        symbols: top_probe::symbols::QualifiedSymbols::default(),
         window: None,
         audio: AudioBuffer::default(),
         time_remainder_frames: FrameRemainder::Zero,
@@ -403,10 +405,9 @@ pub(crate) fn shutdown(server: &mut Server, args: &Args) -> Result<Output> {
 }
 
 fn event(server: &mut Server, kind: HostEventKind) -> Result<Output> {
-    server
-        .session()?
-        .machine
-        .input(HostEvent { at: None, kind })?;
+    let session = server.session()?;
+    session.machine.input(HostEvent { at: None, kind })?;
+    session.clear_mapping_history();
     Ok(json!({"accepted": true}).into())
 }
 
@@ -479,6 +480,7 @@ pub(crate) fn screenshot(server: &mut Server, args: &Args) -> Result<Output> {
     }
     Ok(Output {
         value,
+        meta: None,
         image: args.flag("inline", path.is_none()).then_some(png),
     })
 }
@@ -628,6 +630,7 @@ pub(crate) fn load_state(server: &mut Server, args: &Args) -> Result<Output> {
             frame
         }
     };
+    session.clear_mapping_history();
     session.time_remainder_frames = remainder;
     session.restored_picture = restored_picture;
     session.audio.clear();

@@ -672,7 +672,7 @@ fn game_mix_inherits_global_and_overrides_only_its_entries() {
     let game = config.game_options.entry("game".into()).or_default();
     game.insert("md_mix_profile".into(), "custom".into());
     game.insert("md_psg_volume".into(), "150".into());
-    assert_eq!(settings(&config, "another").audio_mix().psg_percent, 59);
+    assert_eq!(settings(&config, "another").audio_mix().psg_percent, 60);
     let mix = settings(&config, "game").audio_mix();
     assert_eq!(
         (mix.fm_percent, mix.psg_percent, mix.fm_enabled),

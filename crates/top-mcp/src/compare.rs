@@ -438,6 +438,7 @@ pub(crate) fn frames(server: &mut Server, args: &Args) -> Result<Output> {
     }
     Ok(Output {
         value,
+        meta: None,
         image: args.flag("inline", path.is_none()).then_some(composite_png),
     })
 }
@@ -687,6 +688,7 @@ pub(crate) fn filmstrip(server: &mut Server, args: &Args) -> Result<Output> {
     }
     Ok(Output {
         value,
+        meta: None,
         image: args.flag("inline", path.is_none()).then_some(png),
     })
 }
@@ -704,6 +706,7 @@ fn restore_find_snapshot(
         Backend::Native(port) => port.restore(state, Some((best_frame, Some(&pic))))?,
         machine => machine.load_state(state)?,
     }
+    ss.clear_mapping_history();
     ss.frame = best_frame;
     ss.time_remainder_frames = saved_remainder;
     ss.restored_picture = Some(pic);

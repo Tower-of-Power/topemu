@@ -7,12 +7,13 @@
 use std::fmt::Write;
 
 use serde_json::{Value, json};
-use top_host_api::{AddressSpace, CdlConfig, CdlFlags, DebugError, GBA_ARM_BUS, Probe};
+use top_host_api::{AddressSpace, CdlConfig, CdlFlags, CdlSummary, DebugError, GBA_ARM_BUS, Probe};
 
 use crate::{
     Result, Server, ToolError,
     args::Args,
     catalog::{self, Cpu},
+    evidence,
     inspect::{hex, write_file},
     server::{Output, Session},
     trace,
@@ -80,7 +81,10 @@ fn flags(probe: &dyn Probe, space: AddressSpace, start: u64, len: u64) -> Result
 }
 
 fn collect(probe: &dyn Probe) -> Result<Vec<Map>> {
-    let summary = probe.cdl_summary()?;
+    collect_maps(probe, &probe.cdl_summary()?)
+}
+
+fn collect_maps(probe: &dyn Probe, summary: &CdlSummary) -> Result<Vec<Map>> {
     let mut maps = Vec::new();
     for space in &summary.spaces {
         let name = probe
@@ -295,6 +299,7 @@ pub(crate) fn start(server: &mut Server, args: &Args) -> Result<Output> {
         let cpus = trace::mask(probe, want.as_deref())?;
         Ok(probe.set_cdl_logging(Some(CdlConfig { cpus }))?)
     })?;
+    session.evidence.clear();
     session.coverage = Coverage {
         running: true,
         range: session.coverage.range,
@@ -307,15 +312,24 @@ pub(crate) fn stop(server: &mut Server, args: &Args) -> Result<Output> {
     let session = server.session()?;
     if session.coverage.running {
         let cpus = session.cpus.clone();
-        let (maps, source) = session.probe(move |probe| {
-            let maps = collect(probe)?;
-            let source = export_source(probe, &maps, &cpus);
+        session.evidence.reserve()?;
+        let (maps, source, frozen) = session.probe(move |probe| {
+            let frozen = evidence::freeze(probe)?;
+            let (maps, source) = match probe.cdl_summary() {
+                Err(DebugError::Unsupported) if frozen.is_some() => (Vec::new(), None),
+                summary => {
+                    let maps = collect_maps(probe, &summary?)?;
+                    let source = export_source(probe, &maps, &cpus);
+                    (maps, Some(source))
+                }
+            };
             probe.set_cdl_logging(None)?;
-            Ok((maps, source))
+            Ok((maps, source, frozen))
         })?;
+        session.evidence.publish(frozen);
         session.coverage.running = false;
         session.coverage.maps = maps;
-        session.coverage.source = Some(source);
+        session.coverage.source = source;
     }
     status(server, args)
 }
@@ -325,6 +339,7 @@ pub(crate) fn clear(server: &mut Server, _: &Args) -> Result<Output> {
     if session.coverage.running {
         session.probe(|probe| Ok(probe.clear_cdl()?))?;
     }
+    session.evidence.clear();
     session.coverage.maps.clear();
     session.coverage.source = None;
     Ok(json!({"cleared": true}).into())
@@ -333,20 +348,33 @@ pub(crate) fn clear(server: &mut Server, _: &Args) -> Result<Output> {
 pub(crate) fn status(server: &mut Server, _: &Args) -> Result<Output> {
     let session = server.session()?;
     let running = session.coverage.running;
-    if !running && session.coverage.maps.is_empty() {
-        return Ok(json!({
-            "running": false,
-            "code_bytes": 0,
-            "data_bytes": 0,
-            "recorded_items": 0,
-            "memories": [],
-        })
-        .into());
-    }
-    let maps = session.maps()?;
+    // A physical-only adapter need not invent legacy spaces or CPU bits.
+    // Keep real errors distinct from absent v1 support.
+    let live;
+    let maps = if running {
+        let (maps, physical) = session.probe(|probe| match probe.cdl_summary() {
+            Err(DebugError::Unsupported) => {
+                let frozen = evidence::freeze(probe)?.ok_or(DebugError::Unsupported)?;
+                Ok((Vec::new(), Some(frozen)))
+            }
+            summary => Ok((collect_maps(probe, &summary?)?, None)),
+        })?;
+        if let Some(frozen) = physical {
+            return frozen.status(true);
+        }
+        live = maps;
+        &live
+    } else {
+        if session.coverage.source.is_none()
+            && let Some(frozen) = session.evidence.current()
+        {
+            return frozen.status(false);
+        }
+        &session.coverage.maps
+    };
     let mut total = Counts::default();
     let mut memories = Vec::new();
-    for map in &maps {
+    for map in maps {
         let counts = map.counts();
         total.code += counts.code;
         total.data += counts.data;
@@ -420,6 +448,11 @@ fn describe(flags: u8) -> Value {
 }
 
 pub(crate) fn get(server: &mut Server, args: &Args) -> Result<Output> {
+    if evidence::v2(args, false)? {
+        let session = server.session()?;
+        let running = session.coverage.running;
+        return evidence::export(session, args, false, running);
+    }
     let offset = args.int("offset").unwrap_or(0);
     let length = args.count("length", 16, 16_384)?;
     let (map, base, len) = pick(server.session()?, args)?;
@@ -446,6 +479,11 @@ pub(crate) fn get(server: &mut Server, args: &Args) -> Result<Output> {
 }
 
 pub(crate) fn export(server: &mut Server, args: &Args) -> Result<Output> {
+    if evidence::v2(args, false)? {
+        let session = server.session()?;
+        let running = session.coverage.running;
+        return evidence::export(session, args, false, running);
+    }
     let session = server.session()?;
     let (map, base, len) = pick(session, args)?;
     let filter = Filter {
@@ -666,6 +704,11 @@ fn confidence(region: &Region) -> &'static str {
 }
 
 pub(crate) fn disassembly(server: &mut Server, args: &Args) -> Result<Output> {
+    if evidence::v2(args, true)? {
+        let session = server.session()?;
+        let running = session.coverage.running;
+        return evidence::export(session, args, true, running);
+    }
     let format = args.text("format").unwrap_or("json").to_owned();
     let limit = usize::try_from(args.count("max_regions", 1000, 1_000_000)?).unwrap_or(1000);
     let path = args.text("path");

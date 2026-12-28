@@ -15,14 +15,18 @@ mod snes;
 #[cfg(test)]
 mod tests;
 
-use crate::{listing::Cpu, symbols::Symbols};
-use alloc::vec::Vec;
+use crate::{
+    listing::Cpu,
+    symbols::{QualifiedSymbols, Symbols},
+};
+use alloc::{boxed::Box, vec::Vec};
 pub use context::{CapturedAddress, CapturedStorage, Context, CpuRegisters, EventOperands};
 use nes::NesOperand;
 pub use snes::SnesCpu;
 use snes::SnesSpace;
 use top_bus::a7800::A7800Device;
 use top_core::nes::NesMemory;
+use top_host_api::evidence::LocationScope;
 
 /// A Z80 register name of the condition language, for a debugger facet that evaluates
 /// conditions against its own machine state instead of an MD observation.
@@ -78,6 +82,8 @@ pub enum ParseError {
     Expected(&'static str),
     UnexpectedToken,
     UnknownName,
+    AmbiguousName,
+    UnsupportedGuard,
     InvalidLiteral,
     WrongCpu,
     SourceTooLong,
@@ -97,6 +103,9 @@ pub enum Unavailable {
 #[derive(Debug)]
 pub struct Expression {
     nodes: Vec<Node>,
+    // One guard for the expression, even if a branch short-circuits. Do
+    // not enlarge every node with the full mapping and occurrence.
+    guard: Option<Box<(usize, LocationScope)>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -251,13 +260,63 @@ impl Expression {
         selector: Selector,
         symbols: Option<&Symbols>,
     ) -> Result<Self, Diagnostic<ParseError>> {
-        parser::compile(source, selector, symbols)
+        parser::compile(source, selector, symbols, None)
+    }
+
+    /// Bind `sym:name` or a bare label to a unique qualified target.
+    /// A scope selects one window when multiple bindings share the name.
+    /// The caller must supply the actual mapping again at evaluation.
+    ///
+    /// # Errors
+    /// Rejects ambiguous names, mixed windows and unsupported guards.
+    pub fn compile_scoped(
+        source: &str,
+        selector: Selector,
+        symbols: &QualifiedSymbols,
+        scope: Option<LocationScope>,
+    ) -> Result<Self, Diagnostic<ParseError>> {
+        parser::compile(source, selector, None, Some((symbols, scope)))
     }
 
     /// Evaluate only the operands reached from the root, without allocating.
     /// # Errors
     /// Reports the first unavailable operand or failing operator in evaluation order.
     pub fn evaluate(&self, context: &Context<'_>) -> Result<i64, Diagnostic<Unavailable>> {
+        self.evaluate_with_mapping(context, None)
+    }
+
+    /// Evaluate with the mapping captured for this observation or cut.
+    /// Never supply a later live mapping for a historical observation.
+    ///
+    /// # Errors
+    /// A mismatched source or unavailable mapping fails before any operand.
+    pub fn evaluate_scoped(
+        &self,
+        context: &Context<'_>,
+        mapping: LocationScope,
+    ) -> Result<i64, Diagnostic<Unavailable>> {
+        self.evaluate_with_mapping(context, Some(mapping))
+    }
+
+    fn evaluate_with_mapping(
+        &self,
+        context: &Context<'_>,
+        mapping: Option<LocationScope>,
+    ) -> Result<i64, Diagnostic<Unavailable>> {
+        if let Some(&(offset, expected)) = self.guard.as_deref() {
+            if context.cpu_source() != expected.cpu() {
+                return Err(Diagnostic {
+                    offset,
+                    reason: Unavailable::WrongCpu,
+                });
+            }
+            if mapping != Some(expected) {
+                return Err(Diagnostic {
+                    offset,
+                    reason: Unavailable::NotCaptured,
+                });
+            }
+        }
         let mut budget = MAX_PEEK_BYTES;
         self.eval(self.nodes.len() - 1, context, &mut budget)
     }

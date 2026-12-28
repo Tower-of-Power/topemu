@@ -48,11 +48,16 @@ pub(crate) struct SavedSlot {
 pub(crate) struct Output {
     pub value: Value,
     pub image: Option<Vec<u8>>,
+    pub meta: Option<Value>,
 }
 
 impl From<Value> for Output {
     fn from(value: Value) -> Self {
-        Self { value, image: None }
+        Self {
+            value,
+            image: None,
+            meta: None,
+        }
     }
 }
 
@@ -106,6 +111,8 @@ pub(crate) struct Session {
     pub pads: BTreeMap<u32, u64>,
     pub states: BTreeMap<String, SavedSlot>,
     pub coverage: Coverage,
+    pub symbols: top_probe::symbols::QualifiedSymbols,
+    pub evidence: crate::evidence::Cache,
     /// The open `trace.start` window: its handle, frame and clock edge.
     pub window: Option<(String, u64, u64)>,
     /// Rolling canonical stereo PCM buffer captured during `run.*` calls.
@@ -118,6 +125,13 @@ pub(crate) struct Session {
 }
 
 impl Session {
+    /// A timeline or configuration change invalidates both kinds of
+    /// mapping-dependent data. Starting a new CDL alone preserves symbols.
+    pub fn clear_mapping_history(&mut self) {
+        self.evidence.clear();
+        self.symbols = top_probe::symbols::QualifiedSymbols::default();
+    }
+
     /// Last completed picture, falling back to a checkpoint's captured picture
     /// right after `state.load` when the core has not published a fresh frame yet.
     pub fn current_picture(&mut self) -> Result<Picture> {

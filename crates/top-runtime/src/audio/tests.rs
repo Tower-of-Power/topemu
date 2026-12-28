@@ -1146,15 +1146,15 @@ fn underrun_fades_the_last_sample_and_a_discontinuity_cuts_it() {
     ring.unmute();
     let mut heard = [[0; 2]; 2];
     device.pull(&mut heard[..1]);
-    assert_eq!(heard[0], [7900, -7900]);
+    assert_eq!(heard[0], [1500, -1500]);
     device.pull(&mut heard);
-    assert_eq!(heard, [[7900, -7900], [5925, -5925]]);
+    assert_eq!(heard, [[1500, -1500], [1125, -1125]]);
     assert_eq!(ring.underruns.load(Relaxed), 1);
     assert!(ring.writer().push([3000, -3000]));
     device.pull(&mut heard[..1]);
-    assert_eq!(heard[0], [15800, -15800]);
+    assert_eq!(heard[0], [3000, -3000]);
     device.pull(&mut heard[..1]);
-    assert_eq!(heard[0], [15800, -15800]);
+    assert_eq!(heard[0], [3000, -3000]);
     ring.flush(PRIMING);
     device.pull(&mut heard);
     assert_eq!(heard, [[0; 2]; 2]);
@@ -1225,13 +1225,13 @@ fn output_gain_changes_queued_audio_and_does_not_compound_the_underrun_fade() {
         .store(MasterVolume::new(100, false).packed(), Relaxed);
     let mut heard = [[0; 2]; 1];
     output.pull(&mut heard);
-    assert_eq!(heard, [[15800, -15800]]);
+    assert_eq!(heard, [[3000, -3000]]);
     output.pull(&mut heard);
-    assert_eq!(heard, [[15800, -15800]]);
+    assert_eq!(heard, [[3000, -3000]]);
     ring.volume
         .store(MasterVolume::new(50, false).packed(), Relaxed);
     output.pull(&mut heard);
-    assert_eq!(heard, [[5925, -5925]]);
+    assert_eq!(heard, [[1125, -1125]]);
     ring.volume
         .store(MasterVolume::new(200, true).packed(), Relaxed);
     output.pull(&mut heard);
@@ -1261,15 +1261,15 @@ fn output_gain_ramp_spans_callbacks_and_fades_mute() {
         .store(MasterVolume::new(50, false).packed(), Relaxed);
     let mut heard = [[0; 2]; 2];
     output.pull(&mut heard);
-    assert_eq!(heard, [[13825, -13825], [11850, -11850]]);
+    assert_eq!(heard, [[2625, -2625], [2250, -2250]]);
     output.pull(&mut heard);
-    assert_eq!(heard, [[9875, -9875], [7900, -7900]]);
+    assert_eq!(heard, [[1875, -1875], [1500, -1500]]);
     ring.volume
         .store(MasterVolume::new(50, true).packed(), Relaxed);
     output.pull(&mut heard);
-    assert_eq!(heard, [[5925, -5925], [3950, -3950]]);
+    assert_eq!(heard, [[1125, -1125], [750, -750]]);
     output.pull(&mut heard);
-    assert_eq!(heard, [[1975, -1975], [0, 0]]);
+    assert_eq!(heard, [[375, -375], [0, 0]]);
 }
 
 #[test]
@@ -1295,11 +1295,8 @@ fn a_pull_across_user_pause_or_resume_keeps_the_same_audio_epoch() {
 }
 
 #[test]
-fn family_makeup_is_applied_once_and_survives_volume_changes() {
-    for (family, full, half) in [
-        (AudioFamily::MegaDrive, 3000, 1500),
-        (AudioFamily::Sega8Bit, 15800, 7900),
-    ] {
+fn both_families_apply_master_volume_once() {
+    for family in [AudioFamily::MegaDrive, AudioFamily::Sega8Bit] {
         let ring = Arc::new(Ring::new(4));
         let mut output = AudioOutput {
             ring: ring.clone(),
@@ -1317,11 +1314,11 @@ fn family_makeup_is_applied_once_and_survives_volume_changes() {
         ring.unmute();
         let mut heard = [[0; 2]; 1];
         output.pull(&mut heard);
-        assert_eq!(heard, [[full, -full]]);
+        assert_eq!(heard, [[3000, -3000]]);
         ring.volume
             .store(MasterVolume::new(50, false).packed(), Relaxed);
         assert!(ring.writer().push([3000, -3000]));
         output.pull(&mut heard);
-        assert_eq!(heard, [[half, -half]]);
+        assert_eq!(heard, [[1500, -1500]]);
     }
 }

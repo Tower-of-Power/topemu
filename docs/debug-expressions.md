@@ -131,6 +131,17 @@ the selected CPU's symbol table and freezes the address. Inside a peek's address
 expression, symbols belong to that peek's space. Unknown and ambiguous names
 produce compile errors.
 
+The opt-in `Expression::compile_scoped` API resolves `sym:name` or a bare
+label against the qualified index, optionally filtered by an exact
+[window and occurrence](adr/0086-debug-location-history.md). Use `sym:`
+for names that collide with fields or registers. Compilation freezes the
+address and a single guard for the expression. Ambiguity across windows
+is an error even at equal PCs. Mixed windows, devices and scoped labels
+inside peeks are unsupported. `evaluate_scoped` checks the CPU source and
+the mapping captured at the observation before evaluating any branch.
+Missing evidence, a bank switch or another installation refuses evaluation.
+Ordinary `compile_for` and flat symbol tables retain their existing syntax.
+
 ## Memory and limits
 
 A peek takes an explicit logical space and byte address. For words and longs,

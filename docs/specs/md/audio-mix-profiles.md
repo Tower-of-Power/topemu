@@ -52,10 +52,19 @@ hardware and recording notes linked above stays open under
 [U-0007](../../unknowns/U-0007-md-analog-audio-per-board.md), which already
 holds unit and connector variation.
 
-All presets apply relative levels only. Board-specific analogue filters are
-[specified](output-filter.md) and implemented, but no option selects one yet. Selectable chip ladder transfer and
-absolute DAC-to-jack calibration are future fields. Custom begins with the selected
-preset's gains. Source enables and gain choices are presentation settings.
+The table gives the levels with **Board filter** off. With it on (the
+default), each profile uses its [measured response and compensated PSG
+percentage](../../../crates/top-audio/src/md/filter.rs). Custom starts with
+the selected model and the current levels. Its filter model and volume
+controls then work independently. Source enables, filtering and gains are
+presentation settings under [ADR-0005](../../adr/0005-presentation-enhancement-integrity.md).
+
+The machine restores the saved board and its history. Before the next
+sample, the session applies the listener's current board just as it would
+for a live edit. Integrity mode forces Model 1 VA3. When the effective
+board matches the saved one, playback continues from the saved history.
+A different board starts from its first input sample. Switching from a
+preset to Custom with the same model and filter setting preserves history.
 
 ## Canonical MD output level
 
@@ -83,14 +92,11 @@ mix. The preset rows above continue to set the relative PSG level.
    toward zero once at its base conversion, then apply its existing integer
    percentage. Retain the full slot count under source mutes. Sum the
    stereo expansion inputs in their own units and saturate once per side.
-   The standalone SMS/GG PSG mixer shares today's constants and needs its
-   existing scale. Desktop master volume and the soft knee are downstream
-   of canonical PCM. MD-family desktop makeup is unity; standalone Sega
-   8-bit systems apply 79/15 to the complete board mix, matching the digital PSG slopes.
-   At 100%, four full PSG channels yield 14378 counts before the soft knee at 26214.
-   With the maximum additional YM2413 contribution (4080 milli-levels),
-   the combined 8080 milli-level test reaches 29045 before limiting and
-   28191 after it. These are synthetic bounds for the default mix.
+   Standalone PSG boards have their own digital full scale. Four PSG
+   channels at 1000 milli-levels each reach 32767 PCM counts. A Japanese
+   SMS reserves another 4080 milli-levels for its YM2413, even while
+   muted, to preserve the balance across routing changes. Both families
+   use unity desktop gain at 100% before the host soft knee at 26214.
 2. Bind the new canonical projection to emulation/output compatibility
    (ADR-0005 §4). Preserve old File continuation with its old gain for
    **both** the raw-slot and the reference 649 complete-frame formats. Give a new

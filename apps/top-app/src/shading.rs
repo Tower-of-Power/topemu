@@ -1099,8 +1099,13 @@ impl OptionSet for MdDesktopOptions {
     fn visible_when(&self, key: &str) -> Option<(&str, &str)> {
         self.md.visible_when(key)
     }
-    fn dependent_edits(&self, key: &str, from: &str, to: &str) -> Vec<(&str, String)> {
-        self.md.dependent_edits(key, from, to)
+    fn dependent_edits<'a>(
+        &self,
+        key: &str,
+        to: &str,
+        current: &dyn Fn(&str) -> Option<&'a str>,
+    ) -> Vec<(&str, String)> {
+        self.md.dependent_edits(key, to, current)
     }
     fn redraws_held_picture(&self, key: &str) -> bool {
         self.md.redraws_held_picture(key)

@@ -92,23 +92,7 @@ impl Parameters {
         let geometry = [standard, expansion, slot, part];
         let medium = [medium(firmware), medium(cartridge.rom())];
         let tables = Machine::resource_table().fingerprint();
-        let mut hash = Sha256::new();
-        hash.update(MACHINE_TAG);
-        hash.update(WIRING);
-        hash.update(geometry);
-        hash.update(tables.to_be_bytes());
-        hash.update(timing::TICKS_PER_SECOND.to_be_bytes());
-        hash.update([config.power.profile as u8]);
-        hash.update(config.power.seed.to_be_bytes());
-        hash.update(BEHAVIOUR_EPOCH.to_be_bytes());
-        hash.update(POSITIONAL_REVISION.to_be_bytes());
-        for image in &medium {
-            hash.update(image.hash);
-            hash.update(image.len.to_be_bytes());
-        }
-        let mut fingerprint = [0; 16];
-        fingerprint.copy_from_slice(&hash.finalize()[..16]);
-        Self {
+        let mut params = Self {
             config,
             medium,
             geometry,
@@ -119,8 +103,10 @@ impl Parameters {
                 _ => 0,
             },
             tables,
-            fingerprint,
-        }
+            fingerprint: [0; 16],
+        };
+        params.fingerprint = params.fingerprint_for(BEHAVIOUR_EPOCH);
+        params
     }
 
     pub(crate) const fn firmware(&self) -> &Medium {
@@ -140,6 +126,26 @@ impl Parameters {
 
     const fn module(&self) -> bool {
         matches!(self.config.expansion, Expansion::SuperGameModule)
+    }
+
+    pub(crate) fn fingerprint_for(&self, epoch: u16) -> [u8; 16] {
+        let mut hash = Sha256::new();
+        hash.update(MACHINE_TAG);
+        hash.update(WIRING);
+        hash.update(self.geometry);
+        hash.update(self.tables.to_be_bytes());
+        hash.update(timing::TICKS_PER_SECOND.to_be_bytes());
+        hash.update([self.config.power.profile as u8]);
+        hash.update(self.config.power.seed.to_be_bytes());
+        hash.update(epoch.to_be_bytes());
+        hash.update(POSITIONAL_REVISION.to_be_bytes());
+        for image in &self.medium {
+            hash.update(image.hash);
+            hash.update(image.len.to_be_bytes());
+        }
+        let mut fingerprint = [0; 16];
+        fingerprint.copy_from_slice(&hash.finalize()[..16]);
+        fingerprint
     }
 
     /// Pass the launch identity to the state file codec.
@@ -532,6 +538,11 @@ impl Stateful for Machine {
 }
 
 impl FileMachine for Machine {
+    // The previous mixer stored the same unscaled area and grid phase.
+    fn prior_file_fingerprint(&self, epoch: u32) -> Option<[u8; 16]> {
+        (epoch == 2).then(|| self.params.fingerprint_for(2))
+    }
+
     fn visit<V: Visitor>(s: &mut Scalars, visitor: &mut V) -> Result<(), file::Error> {
         // The processor's File form replaces its micro-operation indices with
         // a stable address, so it goes through the chip's own visitor.

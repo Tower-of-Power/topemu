@@ -219,6 +219,7 @@ session.close      {"session":"ref"}
 | --- | --- |
 | Session | `session.open`, `session.close`, `session.load_rom`, `session.list`, `session.select`, `session.info`, `session.options`, `session.reset`, `session.set_option`, `session.shutdown`, `session.load_module` (does nothing) |
 | Time | `run.step_frames`, `run.step_until`, `run.step`, `run.step_device`, `run.status`, `run.stop` (returns the status), `run.start` (refused) |
+| Symbols | `symbols.load` |
 | Processors | `cpu.list`, `cpu.registers`, `cpu.write_registers`, `cpu.read_memory`, `cpu.write_memory`, `cpu.disassemble` |
 | Memory | `mem.spaces`, `mem.read`, `mem.write`, `memory.list`, `memory.read`, `memory.write`, `memory.track_writers`, `memory.last_writer` |
 | Neo Geo AES/MVS | `neogeo.banks`, `neogeo.system` |
@@ -232,8 +233,9 @@ session.close      {"session":"ref"}
 | Disassembly | `disasm.configure`, `disasm.start`, `disasm.stop`, `disasm.analyze`, `disasm.status`, `disasm.export` |
 | Input and media | `input.set`, `input.tap`, `input.key`, `input.console`, `input.get`, `media.tray`, `media.insert` |
 | Picture | `video.screenshot` (PNG, with optional `crop`, `scale`, `grid`), `video.analyze`, `video.export_frame` (PPM), `video.lspc` (passive Neo Geo LSPC counters) |
+| Neo Geo CD | `ngcd.state` (current controller state and recent DMA starts) |
 | Neo Geo video | `lspc.inspect`, `lspc.hit_test`, `lspc.sprites`, `lspc.fix`, `lspc.palette` |
-| Neo Geo sound | `ym2610.inspect`, `ym2610.send_command`, `ym2610.hold_68000`, `ym2610.reset_sound` |
+| Neo Geo sound | `ym2610.inspect`, `ym2610.send_command`, `ym2610.hold_68000`, `ym2610.reset_sound`, `ym2610.vgm` |
 | Audio | `audio.status`, `audio.capture`, `audio.clear`, `audio.analyze`, `audio.export_wav` |
 | Side-by-side compare | `compare.step`, `compare.frames`, `compare.audio`, `compare.filmstrip`, `compare.find_frame`, `compare.pixel`, `compare.palette` |
 | States | `state.save`, `state.list`, `state.load` |
@@ -334,6 +336,44 @@ the `watchdog_due` clock edge, Debug DIP pointer and values, and memory card
 status. On MVS it also reports active-low boot and live DIP bytes with switch
 states, RTC date, time and serial state, and backup RAM status. The `dips`,
 `rtc` and `backup_ram` sections are null on AES.
+
+### Neo Geo CD controller
+
+```text
+ngcd.state {"session":"cd","limit":8}
+ngcd.state {"session":"cd","from":8,"limit":8}
+```
+
+`ngcd.state` reads one stopped Neo Geo CD session. AES and MVS refuse it.
+The query leaves the decoder index, data, IRQs and emulated time untouched.
+All edges and durations use the board's clock ticks.
+
+- `upload_area` is the low three bits of `$FF0105` (0 sprite, 1 PCM, 4 Z80,
+  5 fix). `sprite_bank` and `pcm_bank` are the effective selectors at
+  `$FF01A1` and `$FF01A3`. In `bus_requests`, true means requested and false
+  means released. Writes to `$FF0121/23/27/29` set the sprite, PCM, Z80 and
+  fix bits. Writes to `$FF0141/43/47/49` clear them. `$FF0131/33` also
+  release sprite and PCM.
+- `vector_source` is `system_rom` or `program_ram`. `irq` includes the CD mask,
+  board status and pending sources. `drive` reports the applied tray state,
+  inserted disc index, track, LBA and audio playback. `no_disc` means a
+  closed, empty tray. Queued tray changes take effect only when run.
+- `decoder` includes the register selector, interface and control registers,
+  latched header, PT and WA ring positions, and decode request (`deci`).
+  `decoder.transfer` reports DAC, raw DBC (byte count minus one when armed),
+  `armed` and the transfer-end latch. `dma.status` is the raw busy register.
+  `dma.held` and `release_edge` come directly from the pending bus release at
+  `cut`, even with capture off.
+
+`history.records` pages the host's opt-in Neo bus DMA log, newest first.
+The query never starts capture. When disabled, `available` is false and
+`gaps` and `dropped_dma` are null. An enabled log can be empty. It reports
+its `epoch`, continuity gaps, evicted DMA count and `retained` count. Each
+record gives the outcome (`applied`, `unarmed`, `unsupported` or `zero_count`),
+source, target, programmed count, iterations, stored words and bus timing.
+Null LBAs indicate missing attribution. Null `parked_ticks` means the wait
+has not been paired. Use `next` as the next zero-based `from` offset until
+null, keeping the same cut and epoch. The default `limit` is 16 (1–64).
 
 ### Neo Geo video snapshots
 
@@ -447,6 +487,38 @@ bytes and the NMI gate, and leaves the Z80 released. It preserves the
 68000, its hold and the injection log. Other systems and sessions under
 an integrity claim refuse the tools.
 
+### YM2610 register capture
+
+On AES, MVS and Neo Geo CD, `ym2610.vgm` shares the debugger's capture
+log. Start a fresh log, run the guest explicitly, then inspect the result.
+
+```text
+ym2610.vgm {"action":"start"}
+run.step_frames {"frames":3}
+ym2610.vgm {"action":"status"}
+ym2610.vgm {"action":"stop"}
+ym2610.vgm {"action":"writes","offset":0,"limit":128}
+ym2610.vgm {"action":"clear"}
+```
+
+Every action returns the current `board` and absolute `tick`, `tick_hz`,
+`chip_hz`, `has_adpcm_b`, `available`, `recording`, `duration_ticks`,
+`write_count`, `capacity` and `dropped`. The first 1,048,576 resolved
+writes are kept. Later writes increment `dropped`. None of the actions
+advances time or returns PCM data.
+
+`start` replaces any prior log and remembers the already selected register.
+`stop` freezes the duration and retains the log. `clear` stops and discards
+it. Loading a state also discards it. With no log, `available` is false
+and `writes` returns an empty list. Integrity claims block all actions.
+
+Only `writes` accepts a zero-based `offset` (default 0) and `limit` (1–1024,
+default 128). It adds `offset`, `writes` and `next_offset` to the response.
+Pass `next_offset` as the next offset until it is null. Each row has a
+`tick` relative to capture start, `bank` (0 or 1), `reg` and `value`.
+Only data writes matching the selected bank appear. Read during capture
+or after stopping for a fixed set of pages.
+
 ### Controllers, keyboards and console switches
 
 `input.set` replaces everything held on a port. Use `{"buttons":[]}` to
@@ -507,6 +579,60 @@ same size. `Cart RAM` and `PVC RAM` expose the cartridge's battery and protectio
 RAM. Cartridge views follow the active MVS slot. Absent stores have size zero.
 Use byte offsets from zero through `size - 1` for nonempty views.
 
+### Scoped symbol maps
+
+`symbols.load` replaces the user labels and source rows of one stopped CPU
+window. Supply the contents inline. The optional `origin` is a provenance
+label, defaulting to `inline`. Neither it nor a source path opens a file.
+For example, a synthetic 256-byte mapping might accept this request.
+
+```json
+{
+  "cpu": "m68k",
+  "scope": {
+    "producer": 12, "store": 6, "logical_start": 0,
+    "physical_start": 0, "physical_end": 256,
+    "segment": "1", "ordinal": "1"
+  },
+  "format": "nm",
+  "origin": "demo.nm",
+  "input": "0020 T Entry main.s:9\n0020 t .alias"
+}
+```
+
+Use a CPU from `cpu.list` and the composition's exact
+[ADR-0086](../adr/0086-debug-location-history.md) mapping. The producer
+selects a CPU instance and its logical address unit. Physical offsets are
+bytes in the store, with an exclusive end. The segment and installation
+ordinal distinguish identical reloads. Use decimal strings for wide
+integers. Both the dictionary and the current mapping must be available.
+Debuggers without that evidence refuse the call. A bank register or PC
+alone cannot verify a mapping.
+
+| Format | Accepted input |
+| --- | --- |
+| `map` | Hex address and name per row, e.g. `0020 Entry`. A `#` starts a comment. The CPU comes from the request. |
+| `nm` | GNU BSD-style defined symbols, e.g. `0020 t .local main.s:9`. Types `AaBbDdGgRrSsTtVW`. An optional whitespace-free `file:line` supplies an exact start only. |
+| `ld` | Optional `Linker script and memory map` heading, then output sections such as `.text 0x20 0x10 load address 0x8000` followed by linked rows such as `0x24 Entry`. Use the section's virtual addresses. The load address never relocates a symbol. Omit script expressions, input objects and unrelated linker output. |
+
+Names use ASCII letters, digits, `_`, `$` and `.` and cannot start with a
+digit. The first alias at an address is displayed. Multiple distinct
+targets for one name are ambiguous. The session accepts up to 4 MiB of
+input and 65,536 rows across its windows, with 256 rows per address.
+A successful call returns `loaded` (row count), `cpu` and `scope`. Any bad
+row, empty import or rejected mapping leaves the entire table intact.
+
+Give `cpu.disassemble` the same `cpu` and `scope` and use
+`"address": "sym:.alias"` to start at that label. Rows in the window show
+the nearest imported label and exact source coordinates when available.
+The scope is checked again. Scoped listings omit flat names and branch
+target labels because those have no mapping evidence. Use a numeric
+address or `sym:name`. Unscoped calls keep their existing behavior.
+Breakpoint conditions and other address tools cannot enforce the guard
+and refuse `sym:` references. Reset, state restore and accepted media or
+option changes clear the imports. Imports never advance time or enter
+saved state.
+
 ### Breakpoints and watchpoints
 
 - `address_end` is inclusive. `length` can replace it.
@@ -549,6 +675,55 @@ within the named storage block. The log does not retain the CPU address of each
 execution. PC-relative instructions therefore show their bytes and mnemonic
 with an unresolved operand. An absolute address encoded in the instruction
 remains visible.
+
+#### Physical evidence (version 2)
+
+Omit `version` or use `1` for the formats above. On a probe that supplies
+[ADR-0085](../adr/0085-disassembly-interchange.md) freeze inputs, set
+`version` to `2` on `cdl.get` or `cdl.export` for a
+[CDL page](cdl-v2.schema.json), or on `disasm.export` for a
+[graph page](disassembly-v2.schema.json). Unsupported probes return an
+error. V2 accepts JSON only. V1 memory, offset, length, gap and region
+options do not apply. The v1 configured range has no effect on v2.
+
+A first request while logging freezes a view without stopping capture.
+`cdl.stop` pins the final view before dropping the log. A failed freeze
+leaves logging on. A read at the same cut with unchanged inputs keeps its
+snapshot ID. A rejected request leaves the previous view and its cursors
+intact. On a physical-only probe, `cdl.status` and `cdl.stop` report counts
+per selected occurrence even without a v1 summary. V1 exports still require
+v1 support. Later RAM edits, remaps and label changes leave a stopped
+snapshot unchanged. Starting another capture, clearing, changing history,
+replacing the session or revoking debugger access invalidates the view.
+
+For example, to read at most 32 observed ranges overlapping bytes
+[4095, 4097) of store 6 on producer 9, pass these arguments.
+
+```json
+{"version":2,"limit":32,"filter":{"producer":9,"store":6,"start":"4095","end":"4097"}}
+```
+
+All filters are optional and intersect. Use dictionary IDs from the
+snapshot, or pass `cpu` outside the filter to select a CPU by debugger ID
+or unique producer name. A generation and a paired byte window each
+require a store. Write `generation`, `start` and `end` as canonical unsigned
+decimal strings. The `evidence` filter accepts the schema's evidence names.
+This initial graph has analysis revision zero, observed byte regions,
+frozen byte values in hexadecimal in `text`, and no inferred edges.
+Overlapping producers and roles remain separate. Check both loss lists
+even on an empty page.
+
+The MCP result includes `_meta["topemu/totals"]` for the full selection.
+Each physical byte of an occurrence counts once, with code taking priority
+over data. `page.total` counts rows. While `page.next` is present, repeat
+the selection with `cursor` set to `_meta["topemu/cursor"]` from the last
+result. It carries the snapshot ID, schema, effective filter, next offset
+and graph revision when applicable. Pagination uses only frozen data.
+`limit` defaults to 256 rows and accepts 1 through 1024. Inline pages fit
+256 KiB. On either export, `path` writes all selected rows from offset zero
+(up to 64 MiB) independently of the inline page. The freeze accepts up to
+1024 pinned images totaling 64 MiB and 32,768 physical labels of at most
+256 UTF-8 bytes each, in addition to the ADR-0084 event bounds.
 
 These exports hold bytes and code from the game. Do not commit or publish them.
 

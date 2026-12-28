@@ -23,6 +23,7 @@ const SIZE: usize = 0x100;
 const NOP: [u8; 2] = [0x4e, 0x71];
 
 struct Fake {
+    symbol_fixture: bool,
     cpus: Vec<DebugCpu>,
     spaces: Vec<(AddressSpace, &'static str)>,
     storage: std::collections::BTreeMap<u32, Vec<u8>>,
@@ -36,6 +37,7 @@ struct Fake {
     next: RuleId,
     trace: TraceLogView,
     av: Option<crate::AvSummary>,
+    physical: Option<evidence::Adapter>,
     cdl_config: Option<CdlConfig>,
     /// One flag byte per memory byte, empty while the logger is off.
     cdl: Vec<CdlFlags>,
@@ -44,6 +46,7 @@ struct Fake {
 impl Fake {
     fn new() -> Self {
         Self {
+            symbol_fixture: false,
             cpus: vec![DebugCpu {
                 source: CPU,
                 name: "68000",
@@ -62,6 +65,7 @@ impl Fake {
             next: 0,
             trace: TraceLogView::default(),
             av: None,
+            physical: None,
             cdl_config: None,
             cdl: Vec::new(),
         }
@@ -210,9 +214,9 @@ impl Probe for Fake {
             .map(|row| ListingLine {
                 pc: pc + u32::try_from(row).unwrap() * 2,
                 bytes: NOP.to_vec(),
-                label: None,
+                label: self.symbol_fixture.then(|| ("PreviousBank".into(), 0)),
                 text: "nop".into(),
-                target: None,
+                target: self.symbol_fixture.then(|| ("OldTarget".into(), 0)),
             })
             .collect())
     }
@@ -246,6 +250,9 @@ impl Probe for Fake {
             .get_mut(start..start + bytes.len())
             .ok_or(DebugError::InvalidTarget)?
             .copy_from_slice(bytes);
+        if let Some(adapter) = &mut self.physical {
+            adapter.remap(&self.memory);
+        }
         Ok(())
     }
     fn write(
@@ -295,6 +302,12 @@ impl Probe for Fake {
         let config = self.trace.config.ok_or(DebugError::Unavailable)?;
         self.set_trace_logging(Some(config))
     }
+    fn physical_evidence(&self) -> Option<&dyn top_host_api::evidence::PhysicalEvidence> {
+        if let Some(adapter) = &self.physical {
+            return Some(adapter);
+        }
+        self.symbol_fixture.then_some(self)
+    }
     fn cdl_config(&self) -> Option<CdlConfig> {
         self.cdl_config
     }
@@ -304,6 +317,9 @@ impl Probe for Fake {
     ) -> std::result::Result<(), DebugError> {
         if config.is_some_and(|config| !config.cpus.is_valid_for(self.trace_cpus())) {
             return Err(DebugError::InvalidTarget);
+        }
+        if let Some(adapter) = &mut self.physical {
+            adapter.logging(config.is_some());
         }
         self.cdl_config = config;
         self.cdl = config.map_or_else(Vec::new, |_| vec![CdlFlags::NONE; SIZE]);
@@ -326,6 +342,9 @@ impl Probe for Fake {
             .ok_or(DebugError::InvalidTarget)
     }
     fn cdl_summary(&self) -> std::result::Result<CdlSummary, DebugError> {
+        if let Some(adapter) = &self.physical {
+            adapter.check_summary()?;
+        }
         let count = |wanted: CdlFlags| {
             let bytes = self.cdl.iter().filter(|flags| flags.contains(wanted));
             bytes.count() as u64
@@ -442,6 +461,9 @@ impl Machine for Fake {
         Ok(())
     }
     fn probe(&mut self, operation: ProbeOperation) -> Result<()> {
+        if let Some(adapter) = &self.physical {
+            adapter.note_probe();
+        }
         operation(self);
         Ok(())
     }
@@ -2209,11 +2231,13 @@ fn audio_analyze_and_compare_mcp_json_backward_compatibility() {
 }
 
 mod controllers;
+mod evidence;
 mod interchange;
 #[cfg(all(unix, target_endian = "little"))]
 mod mame;
 pub(crate) mod native;
 mod neogeo;
+mod symbols;
 mod trace_diff;
 
 #[test]

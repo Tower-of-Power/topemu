@@ -71,10 +71,10 @@
 //! gave 1.184 and 1.273; a second Model 2 VA1.8 gave 1.256; Model 3
 //! VA1/VA2 recordings and the VA3 mono AV tap combine both panned patches
 //! and cannot supply a directly comparable single-patch measurement.
-//! All presets apply relative levels only (chip ladder transfer,
-//! board filters and absolute DAC-to-jack calibration are separate
-//! fields); Custom begins with the selected preset's gains; source
-//! enables and gain choices are presentation settings.
+//! These are the bypass levels. [Board filters](md::filter) compensate
+//! the PSG gain for the FM prefilter. Custom starts with the selected
+//! preset's gains and filter. Source enables and gain choices are
+//! presentation settings.
 //!
 //! ```text
 //! Key           Profile                       PSG%  FM/PSG  Output      MDFourier recording
@@ -296,11 +296,9 @@
 //!    each source toward zero once at its base conversion, then apply its
 //!    existing integer percentage; retain the full slot count under source
 //!    mutes; sum stereo expansion inputs in their own units and saturate
-//!    once per side. The standalone SMS/GG PSG mixer shares today's
-//!    constants and needs its existing scale. Desktop master volume and
-//!    soft knee are downstream of canonical PCM; MD-family desktop makeup
-//!    is unity, standalone 8-bit systems use 79/15 makeup. Remeasure
-//!    desktop headroom separately at 100%.
+//!    once per side. Standalone PSG boards use [`PsgMixer`] with their
+//!    own digital full scale. Both families use unity desktop gain at
+//!    100% before the host soft knee.
 //! 2. Bind the canonical projection to emulation/output compatibility
 //!    (ADR-0005 §4). Preserve old File continuation with its old gain for
 //!    both raw-slot and reference-649 complete-frame formats; a new File
@@ -433,8 +431,8 @@ impl MdAudioMix {
     /// at 48 kHz stereo. Mark the first rising sync edge. FM starts 40
     /// NTSC fields later and lasts 96 notes of 20 fields each. The PSG
     /// run follows directly, so its first block starts 40 + 96 × 20 =
-    /// 1960 fields after that edge, also in 20-field blocks (output
-    /// filter spec, `docs/specs/md/output-filter.md:72`). Zero-based FM
+    /// 1960 fields after that edge, also in 20-field blocks (see
+    /// [the measurement method](md::filter)). Zero-based FM
     /// block n therefore starts at field 40 + 20n and PSG block n at
     /// field 1960 + 20n. Pair FM blocks 43, 55 and 62 with PSG blocks
     /// 0, 1 and 2, which start at fields 900, 1140 and 1280 and at
@@ -467,8 +465,6 @@ impl MdAudioMix {
 use top_state::{pod_enum, pod_struct};
 
 pub const RATE: u32 = 48_000;
-const PSG_GAIN_NUMERATOR: i32 = 32_767;
-const PSG_GAIN_DENOMINATOR: i32 = 48_000;
 
 /// Canonical MD output contract, retained across File loads and rewind.
 /// Unlike source percentages, this is emulation state and replay compatibility.
@@ -704,6 +700,22 @@ impl MdMixer {
 #[cfg(test)]
 mod mix_tests {
     use super::*;
+
+    #[test]
+    fn va3_reference_keeps_the_fm_and_psg_projection() {
+        // A complete 24-slot frame at mean pins +15 and -15 contributes
+        // ±2528 counts. The VA3 PSG ratio applies before quantization.
+        for (level, expected) in [
+            (0, [2528, -2528]),
+            (1000, [6123, 1067]),
+            (4000, [16909, 11853]),
+        ] {
+            let mut mixer = MdMixer::power_on();
+            mixer.fm_slot([360, -360]);
+            let (_, frame) = mixer.sample_frame_mix(level, [0; 2], MdAudioMix::VA3, mixer.fm_sum());
+            assert_eq!(frame, expected);
+        }
+    }
 
     #[test]
     fn cd_pwm_mixes_all_five_stems_before_clipping() {
