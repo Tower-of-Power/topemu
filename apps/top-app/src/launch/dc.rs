@@ -422,9 +422,15 @@ pub(crate) mod tests {
         assert_eq!(all[0].unwrap().units[0], a.units[0]);
         let own = config.game_options.entry("game".into()).or_default();
         own.insert("dc.port_a".into(), "off".into());
+        // Stale game values fall back to the device defaults even if
+        // the corresponding global preferences are both on.
+        own.insert("dc.port_b".into(), "invalid".into());
+        own.insert("dc.vmu_c2".into(), "invalid".into());
         own.insert("dc.vmu_d1".into(), "off".into());
         let custom = controllers(&config, "game");
         assert_eq!(custom[0], None);
+        assert_eq!(custom[1], None);
+        assert_eq!(custom[2].unwrap().units, [all[2].unwrap().units[0], None]);
         assert_eq!(custom[3].unwrap().units, [None, all[3].unwrap().units[1]]);
         assert_eq!(controllers(&config, "other"), all);
     }

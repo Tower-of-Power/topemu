@@ -39,35 +39,35 @@ option-category-dc-ports = Controles e unidades de memória
 option-dc-port-a = Controle A
     .help = Conecta um controle na próxima inicialização. As unidades de memória dele só ficam disponíveis enquanto ele estiver conectado.
 # Context: Enable the shared VMU in controller socket A1 at launch. Room: ~30 characters.
-option-dc-vmu-a1 = Unidade de memória A1
+option-dc-vmu-a1 = Unidade de memória em A1
     .help = Todos os jogos compartilham uma unidade de memória neste encaixe. Para carregar um estado, use a mesma configuração de encaixes usada ao salvar. Reinicie o jogo para aplicar as alterações.
 # Context: Enable the shared VMU in controller socket A2 at launch. Room: ~30 characters.
-option-dc-vmu-a2 = Unidade de memória A2
+option-dc-vmu-a2 = Unidade de memória em A2
     .help = { option-dc-vmu-a1.help }
 # Context: Connect the standard Dreamcast controller to port B at launch. Room: ~28 characters.
 option-dc-port-b = Controle B
     .help = { option-dc-port-a.help }
 # Context: Enable the shared VMU in controller socket B1 at launch. Room: ~30 characters.
-option-dc-vmu-b1 = Unidade de memória B1
+option-dc-vmu-b1 = Unidade de memória em B1
     .help = { option-dc-vmu-a1.help }
 # Context: Enable the shared VMU in controller socket B2 at launch. Room: ~30 characters.
-option-dc-vmu-b2 = Unidade de memória B2
+option-dc-vmu-b2 = Unidade de memória em B2
     .help = { option-dc-vmu-a1.help }
 # Context: Connect the standard Dreamcast controller to port C at launch. Room: ~28 characters.
 option-dc-port-c = Controle C
     .help = { option-dc-port-a.help }
 # Context: Enable the shared VMU in controller socket C1 at launch. Room: ~30 characters.
-option-dc-vmu-c1 = Unidade de memória C1
+option-dc-vmu-c1 = Unidade de memória em C1
     .help = { option-dc-vmu-a1.help }
 # Context: Enable the shared VMU in controller socket C2 at launch. Room: ~30 characters.
-option-dc-vmu-c2 = Unidade de memória C2
+option-dc-vmu-c2 = Unidade de memória em C2
     .help = { option-dc-vmu-a1.help }
 # Context: Connect the standard Dreamcast controller to port D at launch. Room: ~28 characters.
 option-dc-port-d = Controle D
     .help = { option-dc-port-a.help }
 # Context: Enable the shared VMU in controller socket D1 at launch. Room: ~30 characters.
-option-dc-vmu-d1 = Unidade de memória D1
+option-dc-vmu-d1 = Unidade de memória em D1
     .help = { option-dc-vmu-a1.help }
 # Context: Enable the shared VMU in controller socket D2 at launch. Room: ~30 characters.
-option-dc-vmu-d2 = Unidade de memória D2
+option-dc-vmu-d2 = Unidade de memória em D2
     .help = { option-dc-vmu-a1.help }
