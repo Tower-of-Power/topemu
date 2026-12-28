@@ -151,7 +151,7 @@ fn writing_the_output_format_keeps_the_playing_volume() {
     bench.set_word(RESULT, 0x2000_2000);
     for (offset, value) in [
         (0x04, 0x1000),
-        (0x0C, 1), // Loop end is the last sample index.
+        (0x0C, 2), // Two PCM16 samples in the word.
         (0x10, 31),
         (0x14, 0x3FFF),
         (0x24, 0x0F00),

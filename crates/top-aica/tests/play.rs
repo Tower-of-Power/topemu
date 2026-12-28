@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Sample playback and timers. The expected values are worked out by hand from
-//! the formulas and tables of the system architecture document.
+//! Sample playback and timers. The expected values are worked out by hand
+//! from the playback rules and the system architecture document.
 use top_aica::common::{ARM_PENDING, ARM_RESET_PENDING, CommonRegs, Interrupt, TIMER_A, TIMER_B};
 use top_aica::play::{Adpcm, Playback};
 use top_aica::slot::SlotRegs;
@@ -41,9 +41,38 @@ fn order(slot: &SlotRegs, count: usize) -> Vec<i16> {
 }
 
 #[test]
-fn a_loop_reads_the_end_and_goes_on_after_the_start() {
+fn a_pcm_loop_restarts_at_the_start_in_place_of_the_end() {
     let looped = order(&slot(PCM8 | LOOP, 4, 0xA, 0), 14);
-    assert_eq!(looped, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 5, 6, 7]);
+    assert_eq!(looped, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 4, 5, 6, 7]);
+}
+
+#[test]
+fn pcm16_wraps_without_playing_the_word_past_the_buffer() {
+    let slot = slot(LOOP, 0, 3, 0);
+    let memory = memory(&[1, 0, 2, 0, 3, 0, 0xFF, 0x7F]);
+    let mut voice = Playback::start(&slot, &memory);
+    for _ in 0..3 {
+        assert_eq!(voice.step(&slot, &memory), 1);
+        assert_eq!(voice.step(&slot, &memory), 2);
+        assert!(!voice.take_looped(), "lookahead cannot raise the flag");
+        assert_eq!(voice.step(&slot, &memory), 3);
+        assert_eq!(voice.position(), 0);
+        assert!(voice.take_looped());
+    }
+}
+
+#[test]
+fn interpolation_crosses_the_pcm_seam_and_keeps_fractional_phase() {
+    // At 1.5 samples per tick, positions are 0, 1.5, 3, 1.5, 3.
+    let samples = play(&slot(PCM8 | LOOP, 1, 4, 512), &memory(&[0, 2, 4, 8, 99]), 5);
+    assert_eq!(samples, [0, 768, 2048, 768, 2048]);
+    // Half speed mixes the final sample with the first loop sample.
+    let slow = slot(PCM8 | LOOP, 1, 3, 15 << 11);
+    assert_eq!(
+        play(&slow, &memory(&[0, 2, 8, 99]), 7),
+        [0, 256, 512, 1280, 2048, 1280, 512]
+    );
+    assert_eq!(order(&slot(PCM8 | LOOP, 1, 2, 1 << 11), 4), [0, 1, 1, 1]);
 }
 
 #[test]
