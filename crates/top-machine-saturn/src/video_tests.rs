@@ -267,6 +267,8 @@ fn the_native_field_blends_direct_sprites_with_the_back_screen_before_offset() {
         vdp2.write(reg::CLOFEN, 0x40);
         vdp2.write(reg::COAB, 0x1FC);
     });
+    let mut before_swap = system.slot();
+    system.save(&mut before_swap).unwrap();
     let field = system
         .run_saturn_field(1, &mut video, &mut recovery)
         .unwrap();
@@ -274,6 +276,23 @@ fn the_native_field_blends_direct_sprites_with_the_back_screen_before_offset() {
     let active = row(&field, 8);
     assert_eq!(active[80], PixelCode::rgb888(SOURCE, Some([124, 0, 120])));
     assert_eq!(active[81], PixelCode::rgb888(SOURCE, Some([0, 124, 120])));
+
+    // Replay the same buffer swap with green line colour in place of blue BACK.
+    system.load(&mut before_swap).unwrap();
+    system.access(&owner::KEY).drive(|machine| {
+        let vdp2 = &mut machine.devices.hw.vdp2;
+        vdp2.write(reg::LNCLEN, 0x20);
+        vdp2.write(reg::LCTAL, 0x120);
+        assert!(vdp2.write_vram(0x240, &3_u16.to_be_bytes()));
+        assert!(vdp2.write_colour_ram(6, 0x03E0));
+    });
+    let field = system
+        .run_saturn_field(1, &mut video, &mut recovery)
+        .unwrap();
+    assert!(field.digest().is_some());
+    let active = row(&field, 8);
+    assert_eq!(active[80], PixelCode::rgb888(SOURCE, Some([124, 124, 0])));
+    assert_eq!(active[81], PixelCode::rgb888(SOURCE, Some([0, 248, 0])));
 }
 
 #[test]
@@ -285,7 +304,6 @@ fn unsupported_video_modes_suppress_the_digest_until_a_supported_field() {
         .run_saturn_field(0, &mut video, &mut recovery)
         .unwrap();
     for (index, (tvmd, tvmr, bgon, ccctl)) in (1..).zip([
-        (0, 0, 0, 0x0020), // line colour calculation
         (0, 0, 0, 0x0400), // extended calculation
         (0, 0, 0, 0x8000), // gradation
         (2, 0, 0x10, 0),   // high-resolution RBG0
@@ -313,7 +331,8 @@ fn unsupported_video_modes_suppress_the_digest_until_a_supported_field() {
         let hw = &mut machine.devices.hw;
         hw.vdp2.write(reg::TVMD, 0x8000);
         hw.vdp2.write(reg::BGON, 0x10); // fixed-set RBG0 cells
-        hw.vdp2.write(reg::CCCTL, 0x0042); // ordinary sprite and NBG1 calculation
+        hw.vdp2.write(reg::CCCTL, 0x0062); // sprite, NBG1 and line colour
+        hw.vdp2.write(reg::LNCLEN, 0x22);
     });
     let supported = system
         .run_saturn_field(10, &mut video, &mut recovery)

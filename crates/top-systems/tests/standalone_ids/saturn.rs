@@ -29,7 +29,7 @@ const PROGRAM: [u16; 8] = [
 fn saturn_tables_identities_and_files() {
     assert_eq!(MACHINE_TAG, *b"SATN");
     assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"SABD", 8));
-    assert_eq!(BEHAVIOUR_EPOCH, 16);
+    assert_eq!(BEHAVIOUR_EPOCH, 17);
     let rom = test_rom();
     let ids = [Area::Japan, Area::EuropePal].map(|area| {
         let boot = || {
@@ -69,7 +69,7 @@ fn saturn_tables_identities_and_files() {
             .unwrap();
         assert_eq!(report.compatibility, Compatibility::Exact);
         (
-            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].map(|epoch| {
+            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16].map(|epoch| {
                 u128::from_be_bytes(system.machine().prior_file_fingerprint(epoch).unwrap())
             }),
             u128::from_be_bytes(system.machine().config().identity().fingerprint),
@@ -98,9 +98,10 @@ fn saturn_tables_identities_and_files() {
                         0x428d_372c_d6f4_d359_f1c9_e312_508e_8534,
                         0x4c3d_c096_c238_fe93_32ad_2d0b_02d8_817d,
                         0x5685_2fd4_9962_6850_9464_ae69_6710_96f7,
+                        0xefe0_100e_baec_6ae7_b3fa_84a5_6096_3470,
                     ],
-                    0xefe0_100e_baec_6ae7_b3fa_84a5_6096_3470,
-                    0xe18b_75fc_55a2_6fb0,
+                    0x74cb_a95f_355f_b178_f172_0beb_336c_2b33,
+                    0x989f_dfae_ee61_6d38,
                 ),
                 (
                     [
@@ -119,9 +120,10 @@ fn saturn_tables_identities_and_files() {
                         0xa801_4d25_99db_2b70_1c7f_d122_e4aa_1660,
                         0x8afa_09c6_f6f2_69ee_15ee_5237_055a_465c,
                         0x6b04_68aa_344a_8c33_771c_5b77_6838_891e,
+                        0xe6c9_c0b2_3acb_70d8_3dfe_2df1_ea90_13e0,
                     ],
-                    0xe6c9_c0b2_3acb_70d8_3dfe_2df1_ea90_13e0,
-                    0xd396_c501_2e3a_cb33,
+                    0xde8f_0354_af98_5b10_b3ff_3b5e_eaf1_35fe,
+                    0x1554_69af_2aee_7222,
                 ),
             ]
         )

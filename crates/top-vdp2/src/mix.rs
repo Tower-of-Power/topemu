@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Which layer shows at each dot. The rules and their sources are in the
-//! crate header, quirks 18 to 25. Shadow and extended calculation remain open.
+//! crate header, quirks 18 to 27. Extended calculation remains open.
 
 use super::{Colour, Layer, PlaneDot, Registers, SpriteDot, SpriteKind, Vdp2, reg};
 
@@ -103,7 +103,23 @@ impl Pair {
         }
     }
 
-    fn result(self, registers: &Registers) -> Colour {
+    fn shadowed(self, registers: &Registers, sprite: &SpriteDot) -> bool {
+        let control = registers.get(reg::SDCTL);
+        match sprite.kind {
+            SpriteKind::Transparent => return false,
+            SpriteKind::Colour => {
+                return self.top.screen == 6
+                    && sprite.shadow
+                    && registers.get(reg::SPCTL) & 0x10 == 0;
+            }
+            SpriteKind::BitShadow if control & 0x100 == 0 => return false,
+            SpriteKind::NormalShadow | SpriteKind::BitShadow => {}
+        }
+        let priority = registers.sprite_priority(sprite.priority_register);
+        priority != 0 && priority >= self.top.priority && control >> self.top.screen & 1 != 0
+    }
+
+    fn result(self, registers: &Registers, sprite: &SpriteDot) -> Colour {
         let control = registers.get(reg::CCCTL);
         let ratio = u16::from(if control & 0x200 == 0 {
             self.top.ratio
@@ -116,6 +132,7 @@ impl Pair {
         } else {
             reg::COBR
         };
+        let shift = u8::from(self.shadowed(registers, sprite));
         let channel = |a: u8, b: u8, component| {
             let mixed = if !self.top.calculate {
                 a
@@ -126,11 +143,11 @@ impl Pair {
                 (sum >> 5).to_le_bytes()[0]
             };
             if registers.get(reg::CLOFEN) & mask == 0 {
-                return mixed;
+                return mixed >> shift;
             }
             let raw = registers.get(offset + component);
             let delta = i16::from_ne_bytes((raw << 7).to_ne_bytes()) >> 7;
-            (i16::from(mixed) + delta).clamp(0, 255).to_le_bytes()[0]
+            (i16::from(mixed) + delta).clamp(0, 255).to_le_bytes()[0] >> shift
         };
         let a = self.top.colour;
         let b = self.second.colour;
@@ -144,7 +161,7 @@ impl Pair {
 }
 
 impl Registers {
-    /// Ordinary two-image calculation, without line insertion, windows,
+    /// Ordinary two-image calculation, without windows,
     /// extended calculation, gradation or high-resolution restrictions.
     #[must_use]
     pub fn colour_supported(&self) -> bool {
@@ -152,10 +169,8 @@ impl Registers {
             return true;
         }
         let control = self.get(reg::CCCTL);
-        let line = self.get(reg::LNCLEN) & 0x3F;
         let windows = self.get(reg::WCTLD) & 0x2A00;
-        if control & 0x8420 != 0
-            || line != 0
+        if control & 0x8400 != 0
             || windows != 0
             || self.high_resolution()
             || self.exclusive_monitor()
@@ -217,7 +232,7 @@ impl Registers {
 }
 
 impl Vdp2 {
-    /// Resolve priority, two-image colour calculation and colour offset
+    /// Resolve priority, colour calculation, offset and shadow
     /// over `back`. `sprites` and `bytes` are as for [`Vdp2::draw_sprites`].
     /// Returns the number of dots drawn.
     pub fn draw_line(
@@ -266,8 +281,25 @@ impl Vdp2 {
                 }
             }
         }
-        for (colour, pair) in line[..width].iter_mut().zip(&pairs) {
-            *colour = pair.result(registers);
+        let insert = registers.get(reg::LNCLEN) & 0x3F;
+        if insert != 0 {
+            let colour = self.line_colour();
+            let ratio = registers.ratio(reg::CCRLB, 0);
+            for pair in &mut pairs[..width] {
+                // LNCLEN has no BACK field. Its sprite bit is one lower.
+                let bit = match pair.top.screen {
+                    5 => continue,
+                    6 => 5,
+                    plane => plane,
+                };
+                if insert >> bit & 1 != 0 {
+                    pair.second.colour = colour;
+                    pair.second.ratio = ratio;
+                }
+            }
+        }
+        for ((colour, pair), sprite) in line[..width].iter_mut().zip(&pairs).zip(&sprite_line) {
+            *colour = pair.result(registers, sprite);
         }
         width
     }

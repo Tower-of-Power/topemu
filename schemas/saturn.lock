@@ -45,3 +45,5 @@
 53415632 3 ebf28ceb442a84ea
 # SAV2 keeps the active field's back screen word address across BKTA writes.
 53415632 4 73d8a2e90492b642
+# SAV2 keeps the active field's line colour word address across LCTA writes.
+53415632 5 0f99f306ff9010fe

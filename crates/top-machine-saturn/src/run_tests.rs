@@ -1076,7 +1076,19 @@ fn an_epoch_eleven_file_starts_a_pending_query_from_the_saved_host_words() {
     assert_eq!(state.hirq, hirq::CMOK);
 }
 
+fn restore_vdp2_v4_layout(bytes: &mut Vec<u8>) {
+    remove_last_field(
+        bytes,
+        b"SAV2\x05\0\0\0\x01",
+        4,
+        0x73d8_a2e9_0492_b642,
+        &[0, 16, 3],
+        7 + u32::FILE_LEN,
+    );
+}
+
 fn restore_vdp2_v3_layout(bytes: &mut Vec<u8>) {
+    restore_vdp2_v4_layout(bytes);
     remove_last_field(
         bytes,
         b"SAV2\x05\0\0\0\x01",
@@ -1088,7 +1100,12 @@ fn restore_vdp2_v3_layout(bytes: &mut Vec<u8>) {
 }
 
 #[test]
-fn legacy_back_screen_counts_each_line_once_across_horizontal_sync() {
+fn legacy_line_tables_count_each_line_once_across_horizontal_sync() {
+    check_legacy_tables(15);
+    check_legacy_tables(16);
+}
+
+fn check_legacy_tables(epoch: u32) {
     use top_vdp2::reg as video;
     let image = reset_button_rom(false);
     for mode in [0x8000, 0x8080, 0x80C0] {
@@ -1098,10 +1115,12 @@ fn legacy_back_screen_counts_each_line_once_across_horizontal_sync() {
         chip.write(video::TVMD, mode);
         chip.write(video::BKTAU, 0x8000);
         chip.write(video::BKTAL, 100);
+        chip.write(video::LCTAU, 0x8007);
+        chip.write(video::LCTAL, 0xFFF0);
         let params = machine.params.detached();
         let mut identity = params.identity();
-        identity.behaviour_epoch = 15;
-        identity.fingerprint = machine.prior_file_fingerprint(15).unwrap();
+        identity.behaviour_epoch = epoch;
+        identity.fingerprint = machine.prior_file_fingerprint(epoch).unwrap();
         let mut synced = Synced::new(machine, NonZeroU64::MIN, &identity).unwrap();
         synced.set_cut(Time::saturn(0));
         let mut old = System::<Saturn>::from_synced(synced);
@@ -1120,11 +1139,18 @@ fn legacy_back_screen_counts_each_line_once_across_horizontal_sync() {
             assert_eq!(old.machine().vdp2().horizontal_sync_age().is_some(), sync);
             let mut bytes = vec![0; size];
             let length = params.with_file_identity(|id| {
-                let prior = file::Identity { release: 15, ..*id };
+                let prior = file::Identity {
+                    release: epoch,
+                    ..*id
+                };
                 file::encode(old.state(), &prior, &mut bytes, &mut scratch).unwrap()
             });
             bytes.truncate(length);
-            restore_vdp2_v3_layout(&mut bytes);
+            if epoch == 15 {
+                restore_vdp2_v3_layout(&mut bytes);
+            } else {
+                restore_vdp2_v4_layout(&mut bytes);
+            }
             let mut fresh = power_on(&image);
             let report = fresh
                 .saturn_load_file(&bytes, &mut scratch, &mut Directory::new(count))
@@ -1138,6 +1164,7 @@ fn legacy_back_screen_counts_each_line_once_across_horizontal_sync() {
             } else {
                 u32::from(next)
             };
+            assert_eq!(chip.state().line_word, (0x3_FFF0 + row) & 0x3_FFFF);
             assert_eq!(
                 chip.state().back_word,
                 100 + row,

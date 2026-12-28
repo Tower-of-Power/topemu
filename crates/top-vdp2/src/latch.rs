@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! When a register write takes effect. The rules and their sources are in
-//! the crate header, quirks 2 and 25.
+//! the crate header, quirks 2, 25 and 26.
 
 use super::{Interlace, Registers, Vdp2, index, reg};
 
@@ -20,7 +20,7 @@ pub enum LatchClass {
 ///
 /// TVMD has two: every field acts at once except that DISP going from 0 to 1
 /// waits for the next field. A write to SCYN2 or SCYN3 also restarts the row
-/// count of its plane: the next line shows the row written. BKTAU is
+/// count of its plane: the next line shows the row written. BKTAU and LCTAU are
 /// field-latched for the address, but bit 15 controls the per-line step.
 #[must_use]
 pub const fn latch_class(offset: u32) -> LatchClass {
@@ -43,8 +43,8 @@ pub const fn latch_class(offset: u32) -> LatchClass {
 }
 
 impl Registers {
-    fn back_step(&self) -> u32 {
-        if self.get(reg::BKTAU) & 0x8000 == 0 {
+    fn table_step(&self, upper: u32) -> u32 {
+        if self.get(upper) & 0x8000 == 0 {
             0
         } else if self.interlace() == Interlace::DoubleDensity {
             2
@@ -53,9 +53,9 @@ impl Registers {
         }
     }
 
-    pub(crate) fn back_address(&self, line: u16, odd: bool) -> u32 {
-        let base = u32::from(self.get(reg::BKTAU) & 3) << 16 | u32::from(self.get(reg::BKTAL));
-        let step = self.back_step();
+    pub(crate) fn table_address(&self, upper: u32, line: u16, odd: bool) -> u32 {
+        let base = u32::from(self.get(upper) & 3) << 16 | u32::from(self.get(upper + 2));
+        let step = self.table_step(upper);
         (base + u32::from(line) * step + u32::from(step == 2 && !odd)) & 0x3_FFFF
     }
 
@@ -95,11 +95,16 @@ impl Vdp2 {
         let double = registers.interlace() == Interlace::DoubleDensity;
         let lower = double && !self.state.odd_field;
         let s = &mut self.state;
-        s.back_word = if s.line == 0 {
-            registers.back_address(0, s.odd_field)
-        } else {
-            (s.back_word + registers.back_step()) & 0x3_FFFF
-        };
+        for (upper, word) in [
+            (reg::BKTAU, &mut s.back_word),
+            (reg::LCTAU, &mut s.line_word),
+        ] {
+            *word = if s.line == 0 {
+                registers.table_address(upper, 0, s.odd_field)
+            } else {
+                (*word + registers.table_step(upper)) & 0x3_FFFF
+            };
+        }
         for plane in 0..4 {
             let step = if plane < 2 {
                 registers.y_increment(plane)
