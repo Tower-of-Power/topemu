@@ -321,6 +321,7 @@
 //! 5. Machine identity and core inputs for the resolved BIOS: `crates/top-core/src/mcd/bios.rs`. BRAM contract: `crates/top-core/src/mcd/bram.rs`.
 pub mod a2600;
 pub mod a8;
+pub mod catalogue;
 pub mod channelf;
 pub mod dc;
 pub mod fds;
