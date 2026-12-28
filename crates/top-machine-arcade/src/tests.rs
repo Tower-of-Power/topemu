@@ -507,6 +507,60 @@ fn cps3_exact_split_at_reset_mid_scan_and_blank_preserves_stereo_and_pixels() {
 }
 
 #[test]
+fn cps3_refuses_a_pre_revision_identity_at_an_instruction_boundary() {
+    use crate::{ArcadeMachine, drivers::cps3};
+    use top_state::{Synced, file};
+
+    // Recreate the diagnostic's former envelope, which omitted the CPU.
+    // File checks its fingerprint, positional checks the schema first.
+    let game = REGISTRY.game("cps3_test").unwrap();
+    let regions = assemble_regions(&REGISTRY.resolve(game.set).unwrap(), &[][..]).unwrap();
+    let cabinet = cps3::Cabinet::new(game, &regions, cps3::Saves::default()).unwrap();
+    let params = cabinet.params;
+    let mut legacy = params.identity();
+    assert_eq!(
+        legacy.continuations,
+        &[top_arcade_cps3::Config::cpu_revisions()]
+    );
+    legacy.continuations = &[];
+    legacy.fingerprint = 0xf7b3_906a_3317_90a9_0c48_0b48_ba23_c45f_u128.to_be_bytes();
+    let mut synced = Synced::new(
+        ArcadeMachine::Cps3(cabinet),
+        NonZeroU64::new(2).unwrap(),
+        &legacy,
+    )
+    .unwrap();
+    synced.set_cut(Time::arcade(0));
+    let mut old = System::<Arcade>::from_synced(synced);
+    // After 88 instructions the diagnostic reaches an idle boundary.
+    // The SH-2 chunk carries zero continuation keys at this cut.
+    run(&mut old, 4_600);
+    let ArcadeMachine::Cps3(board) = old.machine() else {
+        unreachable!()
+    };
+    let cpu = board.board.cpu();
+    assert_eq!(cpu.retired(), 88);
+    assert!(cpu.state().pending_transfers().iter().all(Option::is_none));
+
+    let mut scratch = old.state_scratch();
+    let (size, count) = old.arcade_file_requirements(&mut scratch).unwrap();
+    let mut bytes = vec![0; size];
+    let len = old.arcade_save_file(&mut bytes, &mut scratch, &[]).unwrap();
+    let mut rewind = vec![0; old.arcade_positional_len()];
+    old.arcade_encode(&mut rewind, &mut scratch).unwrap();
+    let mut live = cps3_boot();
+    assert_eq!(
+        live.arcade_load_file(&bytes[..len], &mut scratch, &mut Directory::new(count)),
+        Err(file::Error::Identity("fingerprint"))
+    );
+    assert_eq!(
+        live.arcade_decode(&rewind, &mut scratch),
+        Err(StateError::Layout)
+    );
+    assert_eq!(live.cut(), Time::arcade(0));
+}
+
+#[test]
 fn cps3_restore_pending_reset_and_partial_raster_in_file_and_positional_state() {
     let mut system = cps3_boot();
     run(&mut system, 8);

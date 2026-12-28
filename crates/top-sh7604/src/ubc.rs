@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! H §6 table 6.1. Breakpoints compare the CPU's logical address.
+//! Official, Hitachi SH7604 Hardware Manual rev. 4.0, table 6.1 p. 109
+//! and appendix B.1 pp. 568–569. BAR, BAMR, BDR and BDMR expose the
+//! high word at the base address and the low word two bytes later.
 use top_bus::{CycleKind, Size};
 // tablegen: selector
 #[derive(Clone, Copy)]
@@ -37,13 +40,19 @@ impl Ubc {
         control: 0,
         armed: false,
     };
-    pub(crate) fn access(&mut self, offset: u32, write: bool, value: u32) -> Option<u32> {
+    pub(crate) fn access(
+        &mut self,
+        offset: u32,
+        size: Size,
+        write: bool,
+        value: u32,
+    ) -> Option<u32> {
         let i = usize::from(offset >= 0x60);
         let reg = match offset {
-            0x40 | 0x60 => &mut self.address[i],
-            0x44 | 0x64 => &mut self.mask[i],
-            0x70 => &mut self.data,
-            0x74 => &mut self.data_mask,
+            0x40 | 0x42 | 0x60 | 0x62 => &mut self.address[i],
+            0x44 | 0x46 | 0x64 | 0x66 => &mut self.mask[i],
+            0x70 | 0x72 => &mut self.data,
+            0x74 | 0x76 => &mut self.data_mask,
             0x48 | 0x68 | 0x78 => {
                 let word = if offset == 0x78 {
                     &mut self.control
@@ -57,6 +66,13 @@ impl Ubc {
             }
             _ => return None,
         };
+        if size == Size::Word {
+            let shift = if offset & 2 == 0 { 16 } else { 0 };
+            if write {
+                *reg = (*reg & !(0xffff << shift)) | ((value & 0xffff) << shift);
+            }
+            return Some((*reg >> shift) & 0xffff);
+        }
         if write {
             *reg = value;
         }

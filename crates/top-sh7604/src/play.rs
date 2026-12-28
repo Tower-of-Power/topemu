@@ -7,6 +7,11 @@
 //! The last vector read commits the handler PC. An interrupt ends there
 //! without retiring an instruction. A synchronous exception instead ends
 //! the trapping instruction there. A sleeping pass has no such boundary.
+//!
+//! Official, Hitachi SH7604 Hardware Manual rev. 4.0, tables 4.3 and
+//! 4.6, §§4.3.1–2. CPU word and longword operands must be aligned.
+//! The FE register page excludes longwords and FF excludes bytes. An
+//! invalid width or alignment raises vector 9 before a register strobe.
 #![allow(clippy::cast_possible_truncation)]
 use super::{Action, CycleKind, Operand, Sh7604, Size, cache};
 use crate::decode::{class, classes, decode};
@@ -731,6 +736,16 @@ impl Sh7604 {
         let dma = matches!(p.resume, Phase::Read | Phase::Write);
         let physical = addr & 0x1fff_ffff & !(op.size as u32 - 1);
         if p.beat == Beat::Start {
+            if p.resume == Phase::Execute
+                && addr >= 0xffff_fe00
+                && (addr & (op.size as u32 - 1) != 0
+                    || (addr < 0xffff_ff00 && op.size == Size::Long)
+                    || (addr >= 0xffff_ff00 && op.size == Size::Byte))
+            {
+                p.op = None;
+                self.play_exception(p, port, 0, 9, self.s.regs.pc.wrapping_add(2));
+                return false;
+            }
             let c = &mut self.s.cache;
             let value = if dma {
                 None
@@ -784,7 +799,11 @@ impl Sh7604 {
                         }
                         Some(u32::from(c.ccr))
                     }
-                    7 => Some(self.s.peripherals.play_access(addr, write, op.data)),
+                    7 => Some(
+                        self.s
+                            .peripherals
+                            .play_access(addr, op.size, write, op.data),
+                    ),
                     4 | 5 => Some(0),
                     _ => None,
                 }

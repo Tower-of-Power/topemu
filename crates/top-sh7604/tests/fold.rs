@@ -3347,3 +3347,58 @@ fn store_keeps_the_bus_data_a_write_returns() {
         }
     }
 }
+
+#[test]
+fn icr_low_byte_selects_external_acknowledge_in_both_bus_modes() {
+    for io_bus_wait in [false, true] {
+        for (initial, low, expected) in [(0, 1, 0x41), (1, 0, 0x47)] {
+            let config = Config {
+                io_bus_wait,
+                external_vectors: true,
+                ..CONFIG
+            };
+            let mut cpu = chip_with(config, false);
+            let mut s = *cpu.state();
+            s.regs.r[1] = 0xffff_fee0;
+            s.regs.r[2] = initial;
+            s.regs.r[3] = low;
+            s.regs.r[4] = 0xffff_fee1;
+            cpu.load_scalars(&s);
+            let mut bus = Ram::program(
+                &[
+                    0x2121, // mov.w r2,@r1
+                    0x2430, // mov.b r3,@r4 (VECMD)
+                    0x2100, // mov.b r0,@r1 (NMIE)
+                    0x400e, // ldc r0,sr
+                    0x0009, 0x001b, 0x0009,
+                ],
+                true,
+            );
+            // The test bus indexes the IACK byte by level. At level 14
+            // automatic vectoring instead fetches the entry for 47h.
+            bus.bytes[14] = 0x41;
+            for (vector, entry) in [(0x41, 0x180_u32), (0x47, 0x1a0)] {
+                bus.bytes[4 * vector..4 * vector + 4].copy_from_slice(&entry.to_be_bytes());
+                let pc = entry as usize;
+                bus.bytes[pc..pc + 2].copy_from_slice(&0x001b_u16.to_be_bytes());
+            }
+            let mut inputs = INPUTS;
+            inputs.irl.level = 1;
+            cpu.run(
+                &mut bus,
+                &inputs,
+                Limit {
+                    until: 10_000,
+                    steps: 128,
+                },
+            );
+            let target = if expected == 0x41 { 0x180 } else { 0x1a0 };
+            assert_eq!(
+                cpu.state().regs.pc,
+                target + 2,
+                "bus wait {io_bus_wait}, VECMD {low}"
+            );
+            assert_eq!(cpu.state().regs.r[15], 1024 - 8);
+        }
+    }
+}

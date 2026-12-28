@@ -73,6 +73,15 @@ pub struct Config {
 }
 
 impl Config {
+    /// Ordered CPU revisions for the machine's save and rewind identities.
+    /// Keep these separate from the base image used by persistent SIMM patches.
+    #[must_use]
+    pub fn cpu_revisions() -> u64 {
+        top_sh7604::CONTINUATION_REVISIONS
+            .into_iter()
+            .fold(0, |packed, revision| (packed << 16) | u64::from(revision))
+    }
+
     /// Includes the mounted cartridge, wiring, timing and original SIMM bytes.
     #[must_use]
     pub const fn identity(&self) -> u64 {

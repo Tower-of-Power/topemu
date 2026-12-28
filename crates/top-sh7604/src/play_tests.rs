@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::super::drain_latches::{CONFIG, REGS};
 use super::*;
+use crate::peripheral_tests::fixture_size;
 use core::cell::Cell;
 
 #[derive(Default)]
@@ -259,14 +260,20 @@ fn blocked_dma_zero_holds_off_one_until_the_next_scan() {
 fn unwired_sci_accepts_back_to_back_bytes() {
     let (mut cpu, _) = machine(0);
     let devices = &mut cpu.s.peripherals;
-    devices.play_access(0xffff_fe02, true, 0x20); // SCR.TE
+    devices.play_access(0xffff_fe02, Size::Byte, true, 0x20); // SCR.TE
     for byte in [0x55, 0xaa] {
-        devices.play_access(0xffff_fe03, true, byte);
-        let status = devices.play_access(0xffff_fe04, false, 0);
-        devices.play_access(0xffff_fe04, true, status & !0x80);
-        assert_eq!(devices.play_access(0xffff_fe04, false, 0) & 0x80, 0x80);
+        devices.play_access(0xffff_fe03, Size::Byte, true, byte);
+        let status = devices.play_access(0xffff_fe04, Size::Byte, false, 0);
+        devices.play_access(0xffff_fe04, Size::Byte, true, status & !0x80);
+        assert_eq!(
+            devices.play_access(0xffff_fe04, Size::Byte, false, 0) & 0x80,
+            0x80
+        );
     }
-    assert_eq!(devices.play_access(0xffff_fe04, false, 0) & 4, 4); // TEND
+    assert_eq!(
+        devices.play_access(0xffff_fe04, Size::Byte, false, 0) & 4,
+        4
+    ); // TEND
 }
 
 #[test]
@@ -284,14 +291,14 @@ fn timer_service_uses_the_updated_mask_and_keyed_clear() {
         (0xffff_fe80, 0xa520),
         (0xffff_fe80, 0x5aff),
     ] {
-        devices.play_access(reg, true, value);
+        devices.play_access(reg, fixture_size(reg - 0xffff_fe00, true), true, value);
     }
     devices.play_step(8);
     assert_eq!(devices.play_irq(0, 0), Some((3, 61, 1)));
     assert_eq!(devices.play_irq(3, 1), Some((9, 72, 3)));
     assert_eq!(devices.play_irq(9, 0), None);
-    devices.play_access(0xffff_fe80, true, 0xa520);
-    devices.play_access(0xffff_fe11, true, 0);
+    devices.play_access(0xffff_fe80, Size::Word, true, 0xa520);
+    devices.play_access(0xffff_fe11, Size::Byte, true, 0);
     assert_eq!(devices.play_irq(0, 0), None);
 }
 
@@ -648,7 +655,9 @@ fn observed_timer_interrupt_follows_the_retiring_instruction() {
         (0xffff_fe14, 0),
         (0xffff_fe15, 1),
     ] {
-        cpu.s.peripherals.play_access(reg, true, value);
+        cpu.s
+            .peripherals
+            .play_access(reg, fixture_size(reg - 0xffff_fe00, true), true, value);
     }
     cpu.s.peripherals.play_step(8);
     bus.ram.0[0x10f4..0x10f8].copy_from_slice(&0x0600_0100_u32.to_be_bytes());
@@ -868,7 +877,9 @@ fn quiet_program<const TURN: bool>(
         (0xffff_fe15, u32::from(compare & 255)),
         (0xffff_fe11, u32::from(status)),
     ] {
-        cpu.s.peripherals.play_access(address, true, value);
+        cpu.s
+            .peripherals
+            .play_access(address, Size::Byte, true, value);
     }
     let mut ram = Ram::words(0, program);
     // Level 8 takes autovector 68: the handler is the same loop elsewhere.
@@ -1131,4 +1142,64 @@ fn a_quiet_run_steps_the_free_running_timer_like_the_turn_loop() {
             }
         }
     }
+}
+
+#[test]
+fn play_faults_before_strobing_a_misaligned_or_wrong_width_register() {
+    for (word, address) in [
+        (0x2121, 0xffff_ff0b), // mov.w r2,@r1
+        (0x6211, 0xffff_ff0b), // mov.w @r1,r2
+        (0x2121, 0xffff_fee1), // odd INTC word
+        (0x2122, 0xffff_ff0a), // unaligned long
+        (0x2122, 0xffff_fee0), // long on the FE page
+        (0x2120, 0xffff_ff08), // byte on the FF page
+    ] {
+        let (mut cpu, mut p, mut bus) = watched(&[word, 0x001b]);
+        cpu.s.regs.r[1] = address;
+        cpu.s.regs.r[2] = 3;
+        bus.ram.0[0x1024..0x1028].copy_from_slice(&0x0600_0100_u32.to_be_bytes());
+        bus.ram.0[0x100..0x102].copy_from_slice(&0x001b_u16.to_be_bytes());
+        let mut line = FetchLine::default();
+        let mut at = 0;
+        while bus.log.len() < 3 && at < 100 * TICK {
+            at = cpu.play_turn(&mut p, &mut bus, &mut line, at, at + TICK, true);
+        }
+        assert_eq!(bus.log.get(2), Some(&Some(0x0600_0100)), "{address:x}");
+        assert_eq!(&bus.ram.0[0x1ff8..0x1ffc], &0x0600_0002_u32.to_be_bytes());
+        assert_eq!(cpu.s.regs.r[2], 3);
+        assert!(!cpu.s.peripherals.external_vectors());
+        assert_eq!(
+            cpu.s
+                .peripherals
+                .play_access(0xffff_ff0a, Size::Word, false, 0),
+            0
+        );
+    }
+}
+
+#[test]
+fn play_reads_modifies_and_writes_one_intc_lane() {
+    // Program the edge select by word and set the vector mode through the
+    // low byte. Reading the word must still find the high byte intact.
+    let (mut cpu, mut p, mut bus) = watched(&[
+        0x2121, // mov.w r2,@r1
+        0x6030, // mov.b @r3,r0
+        0xcb01, // or #1,r0
+        0x2300, // mov.b r0,@r3
+        0x6411, // mov.w @r1,r4
+        0x6510, // mov.b @r1,r5
+        0x001b,
+    ]);
+    cpu.s.regs.r[1] = 0xffff_fee0;
+    cpu.s.regs.r[2] = 0x0100;
+    cpu.s.regs.r[3] = 0xffff_fee1;
+    let mut line = FetchLine::default();
+    let mut at = 0;
+    while cpu.retired < 6 && at < 100 * TICK {
+        at = cpu.play_turn(&mut p, &mut bus, &mut line, at, at + TICK, true);
+    }
+    assert_eq!(cpu.s.regs.r[4], 0x0101);
+    assert_eq!(cpu.s.regs.r[5], 1);
+    assert!(cpu.s.peripherals.external_vectors());
+    assert!(cpu.s.peripherals.nmi_rising());
 }

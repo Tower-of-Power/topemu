@@ -3,9 +3,27 @@ use crate::{
     ProcessorRequest, ProcessorTime, dma::Dma, peripherals::PeripheralState, serial::Sci, ubc::Ubc,
 };
 use top_bus::{Access, Bus, Cycle, CycleKind, CycleStatus, Finish, Limit, SampleAt, Size};
+
+// Default width when seeding whole registers in device fixtures.
+pub(crate) const fn fixture_size(offset: u32, write: bool) -> Size {
+    match offset {
+        0x100.. => Size::Long,
+        0x60..=0x69 | 0xe0..=0xe5 => Size::Word,
+        0x80 | 0x82 if write => Size::Word,
+        _ => Size::Byte,
+    }
+}
+
 fn io(p: &mut PeripheralState, addr: u32, w: bool, v: u32) -> u32 {
-    p.access(0xffff_fe00 + addr, w, v, false, [0x8000_0001, 0xabcd])
-        .unwrap()
+    p.access(
+        0xffff_fe00 + addr,
+        fixture_size(addr, w),
+        w,
+        v,
+        false,
+        [0x8000_0001, 0xabcd],
+    )
+    .unwrap()
 }
 
 #[test]
@@ -51,8 +69,8 @@ fn manual_divu_busy_and_overflow_deadlines() {
 fn hypothesis_divu_negative_remainders_and_partial() {
     for floor in [false, true] {
         let mut p = PeripheralState::POWER;
-        p.access(0xffff_ff00, true, 3, floor, [0; 2]);
-        p.access(0xffff_ff04, true, 0xffff_fff8, floor, [0; 2]);
+        p.access(0xffff_ff00, Size::Long, true, 3, floor, [0; 2]);
+        p.access(0xffff_ff04, Size::Long, true, 0xffff_fff8, floor, [0; 2]);
         p.advance(39 * 7, false);
         let expected = if floor {
             (0xffff_fffd, 1)
@@ -248,12 +266,12 @@ fn manual_serial_link_lsb_first_and_receive_overrun() {
 #[test]
 fn manual_break_conditions_and_sequential_comparators() {
     let mut u = Ubc::POWER;
-    u.access(0x40, true, 0x100);
-    u.access(0x48, true, 0x56);
-    u.access(0x60, true, 0x200);
-    u.access(0x68, true, 0x6b);
-    u.access(0x70, true, 0x1234);
-    u.access(0x78, true, 0x18);
+    u.access(0x40, Size::Long, true, 0x100);
+    u.access(0x48, Size::Long, true, 0x56);
+    u.access(0x60, Size::Long, true, 0x200);
+    u.access(0x68, Size::Long, true, 0x6b);
+    u.access(0x70, Size::Long, true, 0x1234);
+    u.access(0x78, Size::Long, true, 0x18);
     assert!(!u.compare(
         0x200,
         CycleKind::Write,
@@ -355,10 +373,10 @@ fn manual_short_final_dma_block_four_reads_two_writes() {
         until: 1000,
     };
     let mut ubc = Ubc::POWER;
-    ubc.access(0x60, true, 0x204);
-    ubc.access(0x68, true, 0xab); // peripheral, data write, long
-    ubc.access(0x70, true, 0x104);
-    ubc.access(0x78, true, 8);
+    ubc.access(0x60, Size::Long, true, 0x204);
+    ubc.access(0x68, Size::Long, true, 0xab); // peripheral, data write, long
+    ubc.access(0x70, Size::Long, true, 0x104);
+    ubc.access(0x78, Size::Long, true, 8);
     d.sample_dreq(0, true, 0);
     d.run(
         &mut bus,
@@ -446,4 +464,68 @@ fn manual_frt_write_contention() {
     assert_eq!(io(&mut p, 0x13, false, 0), 1);
     p.advance(24 * 7, false);
     assert_eq!(io(&mut p, 0x11, false, 0), 9);
+}
+
+#[test]
+fn intc_words_and_independent_big_endian_bytes_share_the_same_register() {
+    let mut p = PeripheralState::POWER;
+    for (offset, initial, changed) in [
+        (0x60, 0xab00, 0x3400),
+        (0x62, 0x1234, 0x5678),
+        (0x64, 0x2345, 0x6756),
+        (0x66, 0x3456, 0x7654),
+        (0x68, 0x5600, 0x2300),
+        (0xe0, 0x0100, 0x0001),
+        (0xe2, 0xabc0, 0xdef0),
+        (0xe4, 0x1234, 0x5678),
+    ] {
+        io(&mut p, offset, true, initial);
+        assert_eq!(io(&mut p, offset, false, 0), initial);
+        let addr = 0xffff_fe00 + offset;
+        let mut byte = |lane, write, value| {
+            p.access(addr + lane, Size::Byte, write, value, false, [0; 2])
+                .unwrap()
+        };
+        assert_eq!(byte(0, false, 0), initial >> 8);
+        assert_eq!(byte(1, false, 0), initial & 255);
+        byte(1, true, changed & 255);
+        assert_eq!(byte(0, false, 0), initial >> 8);
+        byte(0, true, changed >> 8);
+        assert_eq!(io(&mut p, offset, false, 0), changed);
+    }
+    assert!(p.external_vectors());
+    assert!(!p.nmi_rising());
+}
+
+#[test]
+fn divu_control_words_and_ubc_halves_preserve_the_other_lane() {
+    let mut p = PeripheralState::POWER;
+    for (offset, bits) in [(0x108, 2), (0x10c, 0x62), (0x128, 2), (0x12c, 0x47)] {
+        let base = 0xffff_fe00 + offset;
+        io(&mut p, offset, true, bits);
+        assert_eq!(p.access(base, Size::Word, false, 0, false, [0; 2]), Some(0));
+        p.access(base, Size::Word, true, 0, false, [0; 2]);
+        assert_eq!(
+            p.access(base + 2, Size::Word, false, 0, false, [0; 2]),
+            Some(bits)
+        );
+        p.access(base + 2, Size::Word, true, 0, false, [0; 2]);
+        assert_eq!(io(&mut p, offset, false, 0), 0);
+    }
+    for offset in [0x140, 0x144, 0x160, 0x164, 0x170, 0x174] {
+        let base = 0xffff_fe00 + offset;
+        io(&mut p, offset, true, 0x1234_5678);
+        assert_eq!(
+            p.access(base, Size::Word, false, 0, false, [0; 2]),
+            Some(0x1234)
+        );
+        assert_eq!(
+            p.access(base + 2, Size::Word, false, 0, false, [0; 2]),
+            Some(0x5678)
+        );
+        p.access(base, Size::Word, true, 0xabcd, false, [0; 2]);
+        assert_eq!(io(&mut p, offset, false, 0), 0xabcd_5678);
+        p.access(base + 2, Size::Word, true, 0x9abc, false, [0; 2]);
+        assert_eq!(io(&mut p, offset, false, 0), 0xabcd_9abc);
+    }
 }

@@ -5,6 +5,29 @@
 //! the documented contract (official) from the adopted undocumented-window
 //! behaviour (owner ruling: follow ares until hardware measurement).
 //!
+//! #### On-chip register access widths
+//!
+//! **Official.** Hitachi SH7604 Hardware Manual, ADE-602-085C rev. 4.0
+//! (\[2] below), fig. 2.5 p. 18, §4.3.1 p. 71, table 5.2 p. 82,
+//! §5.3.8 pp. 95–96 and appendix B.1 pp. 565–567.
+//!
+//! 1. In the FFFFFE page, IPRB and VCRA–D (60h–69h), ICR, IPRA and
+//!    VCRWDT (E0h–E5h) take bytes and aligned words. The even address
+//!    selects bits 15–8 and the odd address selects bits 7–0. A byte
+//!    write preserves the other half. In particular ICR.NMIE is in the
+//!    even byte and ICR.VECMD in the odd byte. This describes lane
+//!    selection only. Word readback and reserved-bit handling are unchanged.
+//! 2. In the FFFFFF page, bytes cause an address error. UBC address,
+//!    mask and data pairs take a longword or either 16-bit half (table 6.1
+//!    p. 109 and appendix B.1 pp. 568–569). The individual bus-cycle and
+//!    control registers have distinct addresses. For DIVU see table 10.1
+//!    below. BSC word reads are at the longword address plus two and
+//!    writes require a keyed longword (table 7.2).
+//! 3. Other interfaces have their own rules. DMAC uses byte DRCRs and
+//!    longwords elsewhere (table 9.2 p. 235). FRT uses separate byte
+//!    ports (table 11.2). WDT uses byte reads and keyed word writes
+//!    (§12.2.4). CCR is a byte (§8). None is a pair of INTC lanes.
+//!
 //! #### Division-unit window, FFFFFF00–FFFFFF3F
 //!
 //! Research amendment, 2026-12-09. This section separates the documented contract
@@ -37,10 +60,10 @@
 //! **Official · \[2] §10.4.1 p.293 and table 10.1 p.289.** Use longword accesses
 //! for all operand registers. Word accesses to operands read/write undefined
 //! values. Byte accesses are outside the permitted sizes, including for DVCR and
-//! VCRDIV: the manual supplies no defined byte result or byte-write effect.
-//! Do not promise byte-lane merging, ignored writes, zero reads, or a particular
-//! exception for these unsupported accesses. DVCR/VCRDIV permit word accesses;
-//! their active bits are in the low halfword (big-endian addresses FF0A/FF0E,
+//! VCRDIV. For a CPU byte access the page rule in §4.3.1 p. 71 applies.
+//! DVCR/VCRDIV permit word accesses under the DIVU-specific table 10.1,
+//! which refines the 32-bit VCRDIV entry in the INTC summary (table 5.2).
+//! Their active bits are in the low halfword (big-endian addresses FF0A/FF0E,
 //! respectively; address placement derived from H register bit diagrams and the
 //! big-endian programmer model). Upper-half reserved bits read zero. The same operand-width restriction applies to 18/1C and their mirrors
 //! (**single-source (Ymir)** register declarations, Y below). Unsupported narrow
@@ -196,6 +219,7 @@
     clippy::cast_possible_wrap,
     clippy::cast_sign_loss
 )]
+use top_bus::Size;
 use top_state::pod_struct;
 use top_time::SH2_TICKS;
 
@@ -1008,6 +1032,7 @@ impl PeripheralState {
     pub(crate) fn access(
         &mut self,
         address: u32,
+        size: Size,
         write: bool,
         value: u32,
         floor: bool,
@@ -1025,7 +1050,7 @@ impl PeripheralState {
         let offset = address.wrapping_sub(0xffff_fe00);
         let data = match offset {
             0..=5 => u32::from(self.serial.access(offset as usize, write, value as u8)),
-            0x140..=0x178 => return self.ubc.access(offset - 0x100, write, value),
+            0x140..=0x178 => return self.ubc.access(offset - 0x100, size, write, value),
             0x10..=0x19 => u32::from(self.frt.access(offset - 0x10, write, value as u8)),
             0x80..=0x83 => self.wdt.access(offset, write, value),
             0x91 => {
@@ -1040,22 +1065,42 @@ impl PeripheralState {
                 }
                 u32::from(self.standby)
             }
+            // DVCR and VCRDIV (also in the U-0536 mirror). Word writes
+            // to their reserved upper half must not touch the live bits.
+            0x108..=0x10f | 0x128..=0x12f if size == Size::Word => {
+                if offset & 2 == 0 {
+                    0
+                } else {
+                    self.divu
+                        .access(offset & 0x1c, write, value, floor, partial)
+                }
+            }
             0x100..=0x13c if offset.trailing_zeros() >= 2 => {
                 self.divu
                     .access(offset - 0x100, write, value, floor, partial)
             }
-            0x60 | 0xe2 | 0xe0 | 0xe4 | 0x62 | 0x64 | 0x66 | 0x68 => {
-                let reg = match offset {
+            0x60..=0x69 | 0xe0..=0xe5 => {
+                let reg = match offset & !1 {
                     0xe2 => &mut self.ipr[0],
                     0x60 => &mut self.ipr[1],
                     0xe0 => &mut self.icr,
                     0xe4 => &mut self.vectors[4],
                     _ => &mut self.vectors[((offset - 0x62) / 2) as usize],
                 };
-                if write {
-                    *reg = value as u16;
+                if size == Size::Byte {
+                    let mut bytes = reg.to_be_bytes();
+                    let lane = (offset & 1) as usize;
+                    if write {
+                        bytes[lane] = value as u8;
+                        *reg = u16::from_be_bytes(bytes);
+                    }
+                    u32::from(bytes[lane])
+                } else {
+                    if write {
+                        *reg = value as u16;
+                    }
+                    u32::from(*reg)
                 }
-                u32::from(*reg)
             }
             0x1e0..=0x1fa => {
                 let reg = &mut self.bsc[((offset - 0x1e0) / 4) as usize];
@@ -1163,7 +1208,7 @@ impl PeripheralState {
         None
     }
 
-    pub(crate) fn play_access(&mut self, address: u32, write: bool, value: u32) -> u32 {
+    pub(crate) fn play_access(&mut self, address: u32, size: Size, write: bool, value: u32) -> u32 {
         let frt = &mut self.frt;
         let sel = usize::from((frt.output >> 4) & 1);
         let reg = match address {
@@ -1182,7 +1227,7 @@ impl PeripheralState {
             frt.seen = 0xff;
         }
         let data = self
-            .access(address, write, value, false, [0; 2])
+            .access(address, size, write, value, false, [0; 2])
             .unwrap_or(0);
         if write && address == 0xffff_fe04 {
             self.serial.finish_unwired();
@@ -1272,9 +1317,9 @@ mod tests {
         state.standby = 4;
         assert!(state.boundary_frt_only());
         state = power;
-        state.access(0xffff_fe02, true, 32, false, [0; 2]);
-        state.access(0xffff_fe04, false, 0, false, [0; 2]);
-        state.access(0xffff_fe04, true, 0, false, [0; 2]);
+        state.access(0xffff_fe02, top_bus::Size::Byte, true, 32, false, [0; 2]);
+        state.access(0xffff_fe04, top_bus::Size::Byte, false, 0, false, [0; 2]);
+        state.access(0xffff_fe04, top_bus::Size::Byte, true, 0, false, [0; 2]);
         assert!(state.serial.clocking());
         assert!(!state.boundary_frt_only());
         state.standby = 1;

@@ -2,7 +2,8 @@
 # Rev 10: the DMAC reads DS from CHCR bit 6 and DL from bit 5 (#203).
 # Rev 11: SH2 v7 records power-on reset exit for warm-restart vector selection (#280).
 # Rev 12: SH2 v8 saves CPU and DMA local stamps and accepted pin identities (#3684).
-behaviour_rev 12 0f61a9751eb77ba2 Both interpreters report the word and delay target already latched at execution and the completed operand to an optional observer (#4946). No execution, timing or saved state changes.
+# Rev 13: the saved size selects INTC byte lanes and DIVU and UBC word halves even for a pending I/O strobe.
+behaviour_rev 13
 Instruction 1 Next 74e2fa2cae21645e The register effects of multiplies, CLRMAC and system register moves are shared with quiet runs. The architectural dispatcher retains the same slot counts, access sequence and PC update.
-Transfer 9 Next cd62def55b6dc4f7 The observer reads the original operand and result on completion, after the last fill beat (#4946). Requests, grant receipts, transfer latches and resume phases are unchanged.
+Transfer 9 Next 41170660cb4e5e8f The strobe consumes the size already held in the operand or granted request. Transfer steps, request layout and retry order stay the same. Behaviour revision 13 covers the changed register effect.
 Dma 5 Next

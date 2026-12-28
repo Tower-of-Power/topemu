@@ -365,7 +365,7 @@ fn cps3_arcade_identity_and_file_restore_bind_the_mounted_lanes() {
     assert_eq!(system.arcade_fingerprint(), other.arcade_fingerprint());
     assert_eq!(
         u128::from_be_bytes(system.arcade_fingerprint()),
-        0xf7b3_906a_3317_90a9_0c48_0b48_ba23_c45f
+        0x5267_675a_ffa0_02c0_e200_108c_0934_7913
     );
     let mut input = CabinetInput::IDLE;
     input.players[0].bits = PlayerInput::LEFT | PlayerInput::BUTTONS;
