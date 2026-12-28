@@ -499,7 +499,6 @@ fn batched_play_matches_the_single_step_schedule_around_device_edges() {
 /// window retires the same instructions; time `batched_play_one_field` and
 /// divide this count by each wall-clock duration.
 #[test]
-#[ignore = "gate measurement: print the single-step instruction count"]
 fn instruction_count_single_step_one_field() {
     for board in BOARDS {
         let mut sys = boot(board);
@@ -521,7 +520,6 @@ fn instruction_count_single_step_one_field() {
 
 /// The batched Play window over the same field as the single-step count.
 #[test]
-#[ignore = "gate measurement: time this against the single-step count"]
 fn batched_play_one_field() {
     for board in BOARDS {
         let mut sys = boot(board);

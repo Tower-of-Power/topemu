@@ -929,6 +929,7 @@ fn ngcd_idle_run(kind: TableKind) -> (u64, u64, u64) {
 #[test]
 fn ngcd_tables_files_and_probes() {
     let runs = KINDS.map(ngcd_idle_run);
+    eprintln!("NGCD idle File {:016x}", runs[0].2);
     assert_eq!(
         runs.map(|(table, trace, _)| (table, trace)),
         [(0xee55_c4ad_52ef_b11c, 0x417d_c24c_ad61_5c52); 3]

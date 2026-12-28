@@ -170,6 +170,7 @@ fn baseline_file_digests() {
 #[test]
 fn baseline_mode1_volume_boot_and_uploads() {
     let actual = volume_run();
+    std::eprintln!("NGCD volume File {:016x}", actual.file);
     assert_eq!(
         actual,
         Baseline {
@@ -188,6 +189,7 @@ fn baseline_mode1_volume_boot_and_uploads() {
 #[test]
 fn baseline_video_dma_sound_and_reset() {
     let actual = video_run();
+    std::eprintln!("NGCD video File {:016x}", actual.file);
     assert_eq!(
         actual,
         Baseline {
@@ -205,6 +207,7 @@ fn baseline_video_dma_sound_and_reset() {
 #[test]
 fn baseline_opnb_sound_rig_parity_program() {
     let actual = sound_run();
+    std::eprintln!("NGCD sound File {:016x}", actual.file);
     assert_eq!(
         actual,
         Baseline {
