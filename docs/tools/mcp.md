@@ -232,6 +232,7 @@ session.close      {"session":"ref"}
 | Input and media | `input.set`, `input.tap`, `input.key`, `input.console`, `input.get`, `media.tray`, `media.insert` |
 | Picture | `video.screenshot` (PNG, with optional `crop`, `scale`, `grid`), `video.analyze`, `video.export_frame` (PPM), `video.lspc` (passive Neo Geo LSPC counters) |
 | Neo Geo video | `lspc.inspect`, `lspc.hit_test`, `lspc.sprites`, `lspc.fix`, `lspc.palette` |
+| Neo Geo sound | `ym2610.inspect`, `ym2610.send_command`, `ym2610.hold_68000`, `ym2610.reset_sound` |
 | Audio | `audio.status`, `audio.capture`, `audio.clear`, `audio.analyze`, `audio.export_wav` |
 | Side-by-side compare | `compare.step`, `compare.frames`, `compare.audio`, `compare.filmstrip`, `compare.find_frame`, `compare.pixel`, `compare.palette` |
 | States | `state.save`, `state.list`, `state.load` |
@@ -366,6 +367,42 @@ pen's word is for inspection only. The backdrop uses index 4095.
   within each byte. For `s`, `sfix` or CD `fix_ram`, it gives the 32-byte
   tile base, byte and nibble (0 low, 1 high). An absent store or a hole
   beyond the last populated C tile yields null and a transparent pen.
+
+### Neo Geo sound player
+
+On AES, MVS and Neo Geo CD, `ym2610.inspect` reads one stopped snapshot.
+It preserves the mailbox, NMI gate, CPUs and hold. It reports the board,
+`tick`, clock rates, `selected_bank` and `selected_reg`, busy and IRQ state,
+both timers, LFO, four FM channels with operators, SSG and six ADPCM-A
+voices. Cartridges also expose the ADPCM-B voice. CD has no ADPCM-B
+engine and returns `"has_adpcm_b": false` and `"adpcm_b": null`.
+
+`player` shows the live `command`, `reply`, `nmi_enabled`, `z80_released`,
+`sound_bus_held` and `hold_68000`. Its `recent_commands` lists up to 32
+accepted debugger injections, oldest first, with `source` set to `host`,
+the injection `tick`, `command` and `reply_before`. Guest 68000 writes
+change the live mailbox without adding history entries. A matching byte
+alone cannot identify the writer.
+
+Once the guest has started its Z80 driver, park the 68000 and give the
+driver time to respond by stepping explicitly.
+
+```text
+ym2610.hold_68000 {"held":true}
+ym2610.send_command {"command":"0x2a"}
+ym2610.inspect {}
+run.step_frames {"frames":1}
+ym2610.inspect {}
+ym2610.hold_68000 {"held":false}
+```
+
+The controls return `{"ok":true}` on acceptance. None advances time.
+`send_command` takes one byte (0–255) and does not wait for a reply.
+`hold_68000` parks or releases the main CPU on subsequent execution.
+`ym2610.reset_sound {}` resets the Z80 and YM2610, clears both mailbox
+bytes and the NMI gate, and leaves the Z80 released. It preserves the
+68000, its hold and the injection log. Other systems and sessions under
+an integrity claim refuse the tools.
 
 ### Controllers, keyboards and console switches
 
