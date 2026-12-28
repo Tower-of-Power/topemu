@@ -543,6 +543,54 @@ fn demand_trace_uses_private_code_after_a_dma_overwrite() {
     );
 }
 
+#[test]
+fn demand_trace_separates_fill_hit_and_uncached_operands_in_a_slot() {
+    use top_bus::observe::Sh2TraceKind;
+
+    let (mut cpu, mut p, mut bus) = watched(&[
+        0x6010, 0x6210, // MOV.B @R1,R0 then MOV.B @R1,R2 (fill, hit)
+        0x2300, // MOV.B R0,@R3 (cache-through)
+        0xa000, 0x6430, // BRA +0 with MOV.B @R3,R4 in the slot
+        0x001b,
+    ]);
+    cpu.s.regs.r[1] = 0x0600_0105;
+    cpu.s.regs.r[3] = 0x2600_0109;
+    bus.ram.0[0x105] = 0x5a;
+    let mut line = FetchLine::default();
+    let mut at = 0;
+    while cpu.retired < 5 && at < 80 * TICK {
+        at = cpu.play_turn(&mut p, &mut bus, &mut line, at, at + TICK, true);
+    }
+    assert_eq!(cpu.s.regs.r[4], 0x5a);
+    assert_eq!(bus.trace.len(), 9);
+    let operands: alloc::vec::Vec<_> = bus
+        .trace
+        .iter()
+        .filter_map(|event| {
+            let Sh2TraceKind::Operand {
+                address,
+                size,
+                kind,
+                data,
+            } = event.kind
+            else {
+                return None;
+            };
+            assert_eq!((size, data), (Size::Byte, 0x5a));
+            Some((event.pc, event.slot_target, kind, address))
+        })
+        .collect();
+    assert_eq!(
+        operands,
+        [
+            (0x0600_0000, None, CycleKind::Read, 0x0600_0105),
+            (0x0600_0002, None, CycleKind::Read, 0x0600_0105),
+            (0x0600_0004, None, CycleKind::Write, 0x2600_0109),
+            (0x0600_0008, Some(0x0600_000a), CycleKind::Read, 0x2600_0109),
+        ]
+    );
+}
+
 // ADR-0013: the boundary after a synchronous exception is the end of its
 // entry sequence, so a step over TRAPA stops before the handler starts.
 #[test]
@@ -582,6 +630,10 @@ fn observed_irq_survives_a_cut_in_the_vector_fill() {
     assert_eq!(bus.accepted, [0]);
     assert_eq!(bus.handlers, [(0x0600_0100, end - 1)]);
     assert!(bus.log.is_empty());
+    assert!(
+        bus.trace.is_empty(),
+        "interrupt entry has no instruction operands"
+    );
     assert_eq!(cpu.s.regs.pc, 0x0600_0100);
 }
 

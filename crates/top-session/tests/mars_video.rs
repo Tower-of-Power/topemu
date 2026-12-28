@@ -315,6 +315,10 @@ fn gate_p_conformance_s32x() {
         assert!(s.layers().is_none());
         assert_eq!(Probe::pause(&mut s), Err(DebugError::Refused));
         assert_eq!(Probe::registers(&s, SH_MASTER), Err(DebugError::Refused));
+        assert!(matches!(
+            top_host_api::MdProbeExt::md_sh2_trace(&s),
+            Err(DebugError::Refused)
+        ));
         let mut saved = Bytes(Vec::new());
         assert_eq!(
             s.save_state(StateContext::File, &mut saved),
@@ -1461,5 +1465,66 @@ fn sh2_trace_keeps_executed_sdram_across_rewrite_and_stop_replay() {
                 ))
             .count(),
         1
+    );
+}
+
+#[test]
+fn clearing_a_stopped_peer_trace_keeps_the_uninterrupted_suffix() {
+    use top_host_api::{Rule, RuleSelector, TraceConfig};
+    use top_session::SH_MASTER;
+
+    let mut direct = self_modifying_sh2_session();
+    let mut stopped = self_modifying_sh2_session();
+    for session in [&mut direct, &mut stopped] {
+        let probe = session.probe().unwrap();
+        let mask = probe.trace_cpu_choices()[0].0;
+        probe
+            .set_trace_logging(Some(TraceConfig::for_cpus(mask)))
+            .unwrap();
+    }
+    let id = stopped
+        .probe()
+        .unwrap()
+        .set_rule(Rule {
+            source: SH_MASTER,
+            selector: RuleSelector::Instruction { pc: 0x16 },
+        })
+        .unwrap();
+    let RunOutcome::Stopped(stop) = run_field(&mut stopped) else {
+        panic!("no stop in the delay slot");
+    };
+    let probe = stopped.probe().unwrap();
+    probe.clear_rule(id).unwrap();
+    assert!(!probe.trace_log().unwrap().entries.is_empty());
+    probe.clear_trace_log().unwrap();
+    assert!(
+        probe
+            .md_ext()
+            .unwrap()
+            .md_sh2_trace()
+            .unwrap()
+            .events
+            .is_empty()
+    );
+    for session in [&mut direct, &mut stopped] {
+        assert_eq!(run_field(session), RunOutcome::FrameDone);
+    }
+    let full = direct.probe().unwrap();
+    let resumed = stopped.probe().unwrap();
+    let expected = full.md_ext().unwrap().md_sh2_trace().unwrap();
+    let actual = resumed.md_ext().unwrap().md_sh2_trace().unwrap();
+    assert!(!actual.events.is_empty());
+    assert!(
+        actual
+            .events
+            .iter()
+            .eq(expected.events.iter().filter(|e| e.at >= stop.cut.edge))
+    );
+    let log = full.trace_log().unwrap();
+    let tail = resumed.trace_log().unwrap();
+    assert!(
+        tail.entries
+            .iter()
+            .eq(log.entries.iter().filter(|e| e.cut.edge >= stop.cut.edge))
     );
 }

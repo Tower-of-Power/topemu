@@ -141,11 +141,20 @@ const EVENT_LIMIT: usize = top_host_api::evidence::MAX_RECORDS / 2;
 const _: () =
     assert!(2 * EVENT_LIMIT * size_of::<Sh2TraceEvent>() <= top_host_api::evidence::MAX_BYTES);
 
+// Even on exhaustion, keep peer lead private. Publish the aggregate only
+// after the last lost edge. The legacy instruction ring counts evictions
+// of recorded rows separately from losses at this capture boundary.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct TraceLoss {
+    last: u64,
+    count: u64,
+}
+
 struct Journal {
     cpus: TraceCpuMask,
     capacity: usize,
     staged: Vec<Sh2TraceEvent>,
-    lost: u64,
+    lost: TraceLoss,
     retained: VecDeque<Sh2TraceEvent>,
     dropped: u64,
 }
@@ -212,7 +221,8 @@ impl<const CD: bool> Observer for Breakpoints<CD> {
             if trace.staged.len() < EVENT_LIMIT {
                 trace.staged.push(event);
             } else {
-                trace.lost = trace.lost.saturating_add(1);
+                trace.lost.last = trace.lost.last.max(event.at);
+                trace.lost.count = trace.lost.count.saturating_add(1);
             }
         }
     }
@@ -319,13 +329,15 @@ impl<const CD: bool> Observer for Breakpoints<CD> {
     }
 }
 impl<const CD: bool> Rewind for Breakpoints<CD> {
-    type Mark = (Option<crate::mdcd::WordWriterMark>, usize, u64);
+    type Mark = (Option<crate::mdcd::WordWriterMark>, usize, TraceLoss);
 
     fn mark(&mut self) -> Self::Mark {
         (
             self.writers.as_ref().map(crate::mdcd::WordWriters::mark),
             self.trace.as_ref().map_or(0, |trace| trace.staged.len()),
-            self.trace.as_ref().map_or(0, |trace| trace.lost),
+            self.trace
+                .as_ref()
+                .map_or(TraceLoss::default(), |trace| trace.lost),
         )
     }
 
@@ -387,6 +399,10 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
         self.exec.obs.step = None;
         self.exec.obs.writers = None;
         self.exec.invalidate_history();
+        if let Some(journal) = &mut self.exec.obs.trace {
+            journal.staged.clear();
+            journal.lost = TraceLoss::default();
+        }
         let _ = self.clear_trace();
     }
 
@@ -436,7 +452,7 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
             cpus: config.cpus,
             capacity: config.capacity.min(EVENT_LIMIT),
             staged: Vec::new(),
-            lost: 0,
+            lost: TraceLoss::default(),
             retained: VecDeque::new(),
             dropped: 0,
         });
@@ -449,8 +465,8 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
         self.trace_epoch = self.trace_epoch.wrapping_add(1);
         trace.clear(self.trace_epoch);
         if let Some(journal) = &mut self.exec.obs.trace {
-            journal.staged.clear();
-            journal.lost = 0;
+            // The live machine already ran the staged peer suffix. Clearing
+            // published history must not erase events still due at this cut.
             journal.retained.clear();
             journal.dropped = 0;
         }
@@ -489,9 +505,11 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
         // Stable for multiple effects of one producer at the same instant.
         journal.staged.sort_by_key(|event| (event.at, event.master));
         let end = journal.staged.partition_point(|event| event.at < until);
-        journal.dropped = journal
-            .dropped
-            .saturating_add(core::mem::take(&mut journal.lost));
+        if journal.lost.count != 0 && journal.lost.last < until {
+            journal.dropped = journal
+                .dropped
+                .saturating_add(core::mem::take(&mut journal.lost).count);
+        }
         for event in journal.staged.drain(..end) {
             if journal.retained.len() == journal.capacity {
                 journal.retained.pop_front();
@@ -1106,6 +1124,7 @@ fn unarmed_sh2_debugger_leaves_play_unobserved() {
     const _: () = {
         assert!(!Play::OBSERVED);
         assert!(!<<Play as Exec>::Obs as Observer>::SH2_DATA);
+        assert!(!<<Play as Exec>::Obs as Observer>::SH2_TRACE);
     };
     let mut debug = MarsDebugger::<top_core::S32xMachine>::default();
     assert!(!debug.active());
@@ -1157,7 +1176,7 @@ fn sh2_trace_withdraws_discovery_and_keeps_missing_words_unavailable() {
     for _ in 0..=EVENT_LIMIT {
         obs.sh2_trace(event);
     }
-    assert_eq!(obs.trace.as_ref().unwrap().lost, 1);
+    assert_eq!(obs.trace.as_ref().unwrap().lost.count, 1);
     obs.rewind(&entry);
     obs.sh2_trace(event);
     let at_cut = obs.mark();
@@ -1177,4 +1196,63 @@ fn sh2_trace_withdraws_discovery_and_keeps_missing_words_unavailable() {
     assert!(log.entries[0].instruction_bytes().is_empty());
     debug.reset_timeline();
     assert!(debug.sh2_trace().unwrap().events.is_empty());
+}
+
+#[test]
+fn live_clear_keeps_peer_lead_but_timeline_reset_discards_it() {
+    let mut debug = MarsDebugger::<top_core::S32xMachine>::default();
+    debug
+        .set_trace_logging(Some(TraceConfig::for_cpus(TRACE_CPUS)))
+        .unwrap();
+    let event = Sh2TraceEvent {
+        master: 4,
+        at: 21,
+        pc: 0x82,
+        slot_target: Some(0x90),
+        kind: Sh2TraceKind::Instruction { word: Some(0x6010) },
+    };
+    let operand = Sh2TraceEvent {
+        kind: Sh2TraceKind::Operand {
+            address: 0x0600_0105,
+            size: Size::Byte,
+            kind: CycleKind::Read,
+            data: 0x5a,
+        },
+        ..event
+    };
+    debug.exec.obs.sh2_trace(Sh2TraceEvent { at: 14, ..event });
+    debug.exec.obs.sh2_trace(event);
+    debug.exec.obs.sh2_trace(operand);
+    debug.commit_trace(21);
+    assert_eq!(debug.trace_log().entries.len(), 1);
+    debug.clear_trace().unwrap();
+    assert!(debug.trace_log().entries.is_empty());
+    assert!(debug.sh2_trace().unwrap().events.is_empty());
+    debug.commit_trace(22);
+    debug.commit_trace(23);
+    assert_eq!(debug.trace_log().entries.len(), 1);
+    assert_eq!(
+        debug.trace_log().entries[0].instruction_bytes(),
+        &[0x60, 0x10]
+    );
+    assert!(
+        debug
+            .sh2_trace()
+            .unwrap()
+            .events
+            .iter()
+            .copied()
+            .eq([event, operand])
+    );
+
+    for _ in 0..=EVENT_LIMIT {
+        debug.exec.obs.sh2_trace(Sh2TraceEvent { at: 28, ..event });
+    }
+    debug.commit_trace(28);
+    assert_eq!(debug.sh2_trace().unwrap().dropped, 0);
+    debug.reset_timeline();
+    debug.commit_trace(29);
+    assert_eq!(debug.sh2_trace().unwrap().dropped, 0);
+    assert!(debug.sh2_trace().unwrap().events.is_empty());
+    assert!(debug.trace_log().entries.is_empty());
 }
