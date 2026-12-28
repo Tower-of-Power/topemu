@@ -52,6 +52,39 @@ mod tests {
 
     use super::*;
     use crate::family::check_ports;
+    use crate::input::{
+        Button, Control, ControlChange, Input, Layout, ScriptedInput, declared_devices,
+        default_bindings,
+    };
+
+    #[test]
+    fn desktop_controls_reach_the_controller_and_release() {
+        let mut session = crate::launch::dc::tests::session();
+        let mut desk = ScriptedInput::default();
+        for control in [
+            Control::Key(0x28), // Enter for Start
+            Control::Gamepad(0, Button::Right),
+            Control::Gamepad(0, Button::B),
+            Control::Gamepad(0, Button::L),
+        ] {
+            for (field, pressed) in [(0, true), (1, false)] {
+                desk.push(field, ControlChange { control, pressed });
+            }
+        }
+        let mut input = Input::for_layout(desk, default_bindings(), Layout::Declared);
+        for (field, actions, left) in [(0, 0x89, 255), (1, 0, 0)] {
+            input.observe_declared(&declared_devices(session.ports()));
+            let devices = [session.ports().device(0), session.ports().device(1)];
+            input
+                .latch(field, session.cut(), devices, |event| {
+                    session.push_event(event)
+                })
+                .unwrap();
+            let sample = session.ports().device_state(DevicePath::port(0)).unwrap();
+            assert_eq!(sample.actions, actions);
+            assert_eq!(sample.axes[..4], [128, 128, left, 0]);
+        }
+    }
 
     #[test]
     fn the_list_is_what_the_session_answers() {

@@ -112,6 +112,7 @@ pub(crate) enum Layout {
     Atari5200,
     Xegs,
     Coleco,
+    Dreamcast,
     Intv,
     Odyssey2,
     Pad,
@@ -126,6 +127,7 @@ impl Layout {
             "Atari 5200" | "a52" => Self::Atari5200,
             "Atari XEGS" | "a8" => Self::Xegs,
             "ColecoVision" | "coleco" => Self::Coleco,
+            "Dreamcast" | "dc" => Self::Dreamcast,
             "Intellivision" | "intv" => Self::Intv,
             "Odyssey² / Videopac" | "odyssey2" => Self::Odyssey2,
             _ => Self::Pad,
@@ -259,6 +261,10 @@ impl Layout {
                 input: disc(mask)?,
             },
             Self::Coleco => device(path, u32::from(buttons)),
+            Self::Dreamcast => HostEventKind::Device {
+                path,
+                input: dreamcast(mask)?,
+            },
             _ => HostEventKind::Pad { port, buttons },
         })
     }
@@ -312,6 +318,39 @@ fn device(path: DevicePath, actions: u32) -> HostEventKind {
             ..DeviceInput::default()
         },
     }
+}
+
+/// Use the same positions and spring values as the desktop. A digital
+/// shoulder press pulls its trigger all the way. The D-pad is independent
+/// of the stick, whose zero position would be the upper left corner.
+fn dreamcast(mut mask: u64) -> Result<DeviceInput> {
+    use top_host_api::controls::{ControlKind, Hint, Rest, Side};
+
+    let mut input = DeviceInput::default();
+    for control in top_session::dc::CONTROLS.controls {
+        let button = match control.hint {
+            Hint::Pad(id) => 1 << id,
+            Hint::Trigger(Side::Left) => 1 << 10,
+            Hint::Trigger(Side::Right) => 1 << 11,
+            _ => 0,
+        };
+        let pressed = mask & button != 0;
+        mask &= !button;
+        match control.kind {
+            ControlKind::Action { bit, .. } if pressed => input.actions |= 1 << bit,
+            ControlKind::Absolute {
+                slot,
+                high,
+                rest: Rest::Springs(rest),
+                ..
+            } => input.axes[usize::from(slot)] = if pressed { high } else { rest },
+            _ => {}
+        }
+    }
+    if mask != 0 {
+        return Err(ToolError::new("Unsupported button on this controller."));
+    }
+    Ok(input)
 }
 
 fn disc(mask: u64) -> Result<DeviceInput> {
@@ -369,7 +408,9 @@ impl Session {
             return pad_mask(&json!(pressed(names, mask)), port.buttons());
         }
         let layout = self.layout();
-        if buttons.is_some() && !matches!(layout, Layout::Pad | Layout::Atari2600) {
+        if buttons.is_some()
+            && !matches!(layout, Layout::Pad | Layout::Atari2600 | Layout::Dreamcast)
+        {
             return layout.mask(value);
         }
         if value.is_number() {

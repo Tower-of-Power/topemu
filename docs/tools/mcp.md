@@ -702,6 +702,7 @@ and `{"key":"1","pressed":false}` to release it. Port numbers start at 0.
 | `a52` | `fire` (lower), `upper-fire`, digits, `*`, `#`, `start`, `pause`, `reset` | `start`, `pause`, `reset` on the first CX52 |
 | `a8` | `fire`, `start`, `select`, `option`, `reset` | `start`, `select`, `option`, `reset` |
 | `coleco` | `fire` (left), `right-fire`, digits, `*`, `#` | None |
+| Dreamcast (auto-detected disc) | `start`, RetroPad `b`, `a`, `y`, `x` for Dreamcast A, B, X, Y respectively. `l` and `r` pull the triggers fully. The stick stays centred. | None |
 | `intv` | One of the 16 compass points (`n`, `nne`, `ne`, …), `top`, `bottom-left`, `bottom-right`, digits, `clear`, `enter` | None |
 | `odyssey2` | `fire` and keyboard digits on port 0. Use `input.key` for letters and other key labels. | None |
 

@@ -268,6 +268,21 @@ impl Opener for Host {
                 self.board("Atari 5200", core, A5200Session::cut)
             }
             "a8" => self.board("Atari XEGS", xegs(request)?, A8Session::cut),
+            "dc" => {
+                let mut boot = vec![0; 0x20_0000];
+                // BRA to the reset vector, NOP in its delay slot.
+                boot[..4].copy_from_slice(&[0xfe, 0xaf, 0x09, 0x00]);
+                let core = top_session::DcSession::boot_console(
+                    top_core::dc::ConsoleProfile::default(),
+                    boot.into(),
+                    top_core::dc::DiscSet::default(),
+                    top_host_api::clock::CivilTime::Y2000,
+                    INSTANCE,
+                    &top_core::work::Serial,
+                )
+                .unwrap();
+                self.board("Dreamcast", core, top_session::DcSession::cut)
+            }
             "coleco" => {
                 let mut core = ColecoSession::boot(
                     ColecoBoot {
@@ -335,6 +350,44 @@ fn open(system: &str) -> (Server, Record) {
     )
     .unwrap();
     (server, record)
+}
+
+#[test]
+fn dreamcast_pad_uses_the_declared_buttons_and_centres_the_stick() {
+    let (mut server, record) = open("dc");
+    call(
+        &mut server,
+        "input.set",
+        json!({"buttons":["start", "right", "b", "l"]}),
+    )
+    .unwrap();
+    let held = record.borrow().now.stick;
+    assert_eq!(held.actions, 0x89);
+    assert_eq!(held.axes[..4], [128, 128, 255, 0]);
+
+    call(
+        &mut server,
+        "input.set",
+        json!({"buttons":["a", "x", "y", "r"]}),
+    )
+    .unwrap();
+    let changed = record.borrow().now.stick;
+    assert_eq!(changed.actions, 0x302);
+    assert_eq!(changed.axes[..4], [128, 128, 0, 255]);
+
+    call(&mut server, "input.set", json!({"buttons":[]})).unwrap();
+    let released = record.borrow().now.stick;
+    assert_eq!(released.actions, 0);
+    assert_eq!(released.axes[..4], [128, 128, 0, 0]);
+    assert!(call(&mut server, "input.set", json!({"buttons":["select"]})).is_err());
+    assert!(
+        call(
+            &mut server,
+            "input.set",
+            json!({"port":1,"buttons":["start"]})
+        )
+        .is_err()
+    );
 }
 
 #[test]
