@@ -1729,6 +1729,133 @@ fn neogeo_probe_ext_exposes_passive_lspc_counters_without_side_effects() {
 }
 
 #[test]
+fn banked_cdl_branch_has_a_physical_position_and_no_guessed_target() {
+    use top_host_api::CdlConfig;
+
+    let mut cart = synthetic_cartridge();
+    let mut p = cart.p.into_vec();
+    p.resize(0x20_0000, 0);
+    // Bank zero places the second MiB of P at $200000.
+    words(&mut p, 0x120, &[0x4ef9, 0x0020, 0x0100]); // JMP $200100
+    words(&mut p, 0x10_0100, &[0x7000, 0x60fc]); // MOVEQ #0,D0 / BRA.S $200100
+    cart.p = p.into_boxed_slice();
+    let mut session =
+        NeoGeoSession::boot(Board::Aes, synthetic_firmware_exec(Board::Aes), Some(cart)).unwrap();
+    session.set_cdl_logging(Some(CdlConfig::default())).unwrap();
+    assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
+    let cut = session.cut();
+    let listing = session.cdl_export_source().unwrap();
+    assert_eq!(session.cut(), cut);
+    assert!(listing.contains("physical byte offsets"));
+    assert!(listing.contains("JMP $00200100.L"));
+    assert!(listing.contains("MOVEQ #0,D0"));
+    let branch = listing
+        .lines()
+        .find(|line| line.trim_start().starts_with("$100102  60FC"))
+        .expect("the instruction spans the code and operand flag runs");
+    assert!(branch.contains("BRA") && branch.ends_with("<PC-relative unresolved>"));
+    assert!(!branch.contains("$100100"));
+    assert_eq!(branch.matches('$').count(), 1);
+}
+
+#[test]
+fn cartridge_writers_follow_the_board_clock_across_stops_and_resume() {
+    use crate::debug::neo::{NEO_M68K, NEO_M68K_SPACE};
+    use top_host_api::{
+        AccessKind, AccessPhase, AccessSpace, LastWriter, Rule, RuleAction, RuleSelector,
+    };
+
+    for board in [Board::Aes, Board::Mvs] {
+        let boot = || {
+            NeoGeoSession::boot(
+                board,
+                synthetic_firmware_exec(board),
+                Some(synthetic_cartridge()),
+            )
+            .unwrap()
+        };
+        let mut session = boot();
+        let start = session.cut();
+        session.set_last_writer_tracking(true).unwrap();
+        let id = session
+            .set_rule(Rule {
+                source: NEO_M68K,
+                selector: RuleSelector::Access {
+                    space: AccessSpace::Architectural(NEO_M68K_SPACE),
+                    addresses: 0x10_0000..=0x10_0001,
+                    kind: AccessKind::Write,
+                    lanes: 3,
+                    phase: AccessPhase::Post,
+                    value: None,
+                    status: None,
+                    action: RuleAction::Stop,
+                },
+            })
+            .unwrap();
+        for value in 1..=2 {
+            let RunOutcome::Stopped(reason) = run_one_field(&mut session).0 else {
+                panic!("expected a work RAM write");
+            };
+            let cut = session.cut();
+            assert_eq!(reason.cut, cut);
+            assert_eq!(reason.stops.len(), 1);
+            let (space, offset) = session
+                .last_writer_storage(NEO_M68K_SPACE, 0x10_0001)
+                .unwrap();
+            let LastWriter::Covered {
+                from,
+                through,
+                write,
+            } = session.last_writer(space, offset).unwrap()
+            else {
+                panic!("the stopped write must be retained");
+            };
+            assert_eq!((from, through), (start, cut));
+            assert_eq!(write.at, reason.stops[0].at);
+            assert_eq!(write.at.domain, cut.domain);
+            assert_eq!(write.at.edge + 1, cut.edge);
+            assert_eq!(write.value, value);
+            assert_eq!(session.cut(), cut);
+        }
+        session.clear_rule(id).unwrap();
+        session.set_last_writer_tracking(false).unwrap();
+        let mut plain = boot();
+        assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
+        assert_eq!(run_one_field(&mut plain).0, RunOutcome::FrameDone);
+        assert_eq!(session.cut(), plain.cut());
+        assert_eq!(session.digests(), plain.digests());
+        assert_eq!(session.state_hash().unwrap(), plain.state_hash().unwrap());
+    }
+}
+
+#[test]
+fn writer_ring_discards_staged_writes_at_and_beyond_the_cut() {
+    use top_core::{CycleKind, Observer, ProbeEvent, Size};
+
+    let mut session = boot_aes();
+    let cut = session.cut();
+    let debug = &mut session.debug;
+    debug.set_writer_tracking(true);
+    debug.observe_from(&session.system, cut);
+    for at in [cut.edge, cut.edge + 1] {
+        let _ = debug.exec.obs.probe(
+            &ProbeEvent::After {
+                master: 0,
+                addr: 0x10_0000,
+                size: Size::Word,
+                pc: None,
+                kind: CycleKind::Write,
+                data: 1,
+                at,
+            },
+            false,
+        );
+    }
+    debug.finish_run(&session.system, cut, true);
+    assert_eq!(debug.writer_runs_at(AddressSpace(2), 0), 0);
+}
+
+#[test]
 fn m68k_trace_captures_ordered_pc_clock_and_registers() {
     use crate::debug::neo::NEO_M68K;
     use top_host_api::{StepUnit, TraceConfig, TraceCpuMask, TraceRegisters};
