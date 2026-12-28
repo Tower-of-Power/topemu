@@ -542,6 +542,7 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
                 bytes[..2].copy_from_slice(&word.to_be_bytes());
             }
             trace.record(TraceEntry {
+                context: None,
                 seq: 0,
                 cut: Time::md(event.at),
                 source: SourceId(u32::from(event.master)),
@@ -725,6 +726,12 @@ impl<const PEER: bool> MdProbeExt for NativeSession<top_core::S32xProfile<false,
         self.admit_s32x_debug()?;
         self.staging.debugger.sh2_trace()
     }
+
+    fn md_sound_ram(&self) -> Result<(Time, &[u8]), DebugError> {
+        self.admit_s32x_debug()?;
+        Ok((self.cut(), self.system.sound_ram()))
+    }
+
     fn md_raster_line(&self) -> Option<u16> {
         None
     }

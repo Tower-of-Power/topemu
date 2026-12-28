@@ -619,6 +619,7 @@ fn profiler_tracks_functions_and_banks_distinctly() {
         .find(|f| {
             f.entry
                 == ProfileAddress {
+                    context: None,
                     pc: 0x4000,
                     bank: Some(1),
                 }
@@ -630,6 +631,7 @@ fn profiler_tracks_functions_and_banks_distinctly() {
         .find(|f| {
             f.entry
                 == ProfileAddress {
+                    context: None,
                     pc: 0x4000,
                     bank: Some(2),
                 }

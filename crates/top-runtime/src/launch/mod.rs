@@ -22,5 +22,6 @@ pub mod n64;
 pub mod odyssey;
 pub mod pce;
 pub mod psx;
+pub(crate) mod tower;
 pub mod vb;
 pub mod vb_pack;

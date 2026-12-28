@@ -131,6 +131,7 @@ impl GbTrace {
                         im: 0,
                     });
                     self.ring.record(TraceEntry {
+                        context: None,
                         seq,
                         cut: Time::gb(at),
                         source: SM83,
@@ -560,6 +561,7 @@ impl GbTools {
     pub(crate) fn trace_log(&self) -> TraceLogView {
         self.trace.as_deref().map_or_else(
             || TraceLogView {
+                contexts: top_host_api::evidence::ContextDictionary::default(),
                 config: None,
                 entries: Vec::new(),
                 total_recorded: 0,

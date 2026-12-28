@@ -71,8 +71,7 @@ pub mod video;
 #[cfg(test)]
 mod tests;
 
-/// The family machine tag for chunked state files. Provisional: the guardian assigns the
-/// registered value at integration.
+/// Family machine tag for chunked state files (ADR-0062 §4 and ADR-0094).
 pub const MACHINE_TAG: [u8; 4] = *b"ZEBO";
 
 /// Sales region. It selects the colour encoding of the composite output and nothing a game

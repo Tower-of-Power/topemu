@@ -439,7 +439,7 @@ mod tests {
         Ratio, SnesTimebase, TdoStandard, TdoTimebase, gcd,
     };
 
-    const FOREIGN: [DomainId; 27] = [
+    const FOREIGN: [DomainId; 29] = [
         DomainId::Md,
         DomainId::Cd,
         DomainId::Drive,
@@ -467,6 +467,8 @@ mod tests {
         DomainId::Marty,
         DomainId::Arcade,
         DomainId::HyperScan,
+        DomainId::Zeebo,
+        DomainId::Ngage,
     ];
 
     const CLOCK: ClockDef = ClockDef {

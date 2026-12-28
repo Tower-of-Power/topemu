@@ -2,12 +2,14 @@
 //! Bounded, read-only physical debug evidence (ADR-0084). A view borrows a
 //! single retained history. No dictionary key indexes a legacy CPU mask.
 
-use super::{AddressSpace, DebugError, SourceId};
+use super::{AddressSpace, DebugError, ProfileAddress, SourceId};
 use alloc::{
     string::String,
     sync::{Arc, Weak},
+    vec::Vec,
 };
 use core::num::NonZeroU8;
+use top_bus::observe::InstructionStart;
 pub use top_bus::observe::{
     EvidenceBacking, EvidenceKey, EvidenceKind, EvidencePart, EvidenceRecord, PhysicalSpan,
     ProducerId, StoreId,
@@ -113,6 +115,16 @@ impl LocationScope {
         self.occurrence
     }
 
+    #[must_use]
+    pub const fn unit(self) -> NonZeroU8 {
+        self.unit
+    }
+
+    #[must_use]
+    pub const fn physical_start(self) -> u64 {
+        self.physical_start
+    }
+
     /// Half-open window in producer address units.
     #[must_use]
     pub const fn logical(self) -> core::ops::Range<u64> {
@@ -154,6 +166,122 @@ impl QualifiedLocation {
     pub fn physical_offset(self) -> u64 {
         self.scope.physical_start
             + (self.logical - self.scope.first) * u64::from(self.scope.unit.get())
+    }
+}
+
+/// Maximum distinct windows per trace epoch or per CPU profile. Admission is
+/// first-seen. Eviction from a rolling trace never renumbers the dictionary.
+pub const MAX_INSTRUCTION_CONTEXTS: usize = 1024;
+
+/// Complete event-time identity. Slot and selector are independent of the
+/// physical byte base, even on boards with several identical cartridges.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct InstructionMapping {
+    pub scope: LocationScope,
+    pub slot: Option<u64>,
+    pub bank: Option<u64>,
+}
+
+impl InstructionMapping {
+    #[must_use]
+    pub fn legacy_bank(self) -> Option<u16> {
+        self.bank.and_then(|bank| u16::try_from(bank).ok())
+    }
+}
+
+/// Keep the original callback and its sampled mapping together until retention.
+/// This sidecar leaves the MD observer payload and Play unchanged.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MappedStart {
+    pub start: InstructionStart,
+    pub mapping: Option<InstructionMapping>,
+}
+
+/// A reference in one capture. LOST is distinct from an unqualified start.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct ContextId(u16);
+
+impl ContextId {
+    /// Only trace rows can carry this marker. Never aggregate on it.
+    pub const LOST: Self = Self(u16::MAX);
+
+    #[must_use]
+    pub const fn index(self) -> u16 {
+        self.0
+    }
+}
+
+/// The sorted index contains only IDs. Equality uses all mapping fields,
+/// including the producer, logical window, physical base and occurrence.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ContextDictionary {
+    rows: Vec<InstructionMapping>,
+    sorted: Vec<ContextId>,
+    dropped: u64,
+}
+
+impl ContextDictionary {
+    #[must_use]
+    pub fn get(&self, id: ContextId) -> Option<InstructionMapping> {
+        self.rows.get(usize::from(id.0)).copied()
+    }
+
+    #[must_use]
+    pub fn rows(&self) -> &[InstructionMapping] {
+        &self.rows
+    }
+
+    /// Retained projections lost to capacity or an out-of-window PC.
+    #[must_use]
+    pub const fn dropped(&self) -> u64 {
+        self.dropped
+    }
+
+    fn intern(&mut self, pc: u32, mapping: InstructionMapping) -> ContextId {
+        if mapping.scope.at(u64::from(pc)).is_some() {
+            match self
+                .sorted
+                .binary_search_by_key(&mapping, |id| self.rows[usize::from(id.0)])
+            {
+                Ok(index) => return self.sorted[index],
+                Err(index) if self.rows.len() < MAX_INSTRUCTION_CONTEXTS => {
+                    let id = ContextId(u16::try_from(self.rows.len()).expect("bounded dictionary"));
+                    self.rows.push(mapping);
+                    self.sorted.insert(index, id);
+                    return id;
+                }
+                Err(_) => {}
+            }
+        }
+        self.dropped = self.dropped.saturating_add(1);
+        ContextId::LOST
+    }
+
+    /// Project once after withdrawal and replay. A full selector supersedes
+    /// the compatibility field, even when it cannot fit in that field.
+    #[must_use]
+    pub fn project(&mut self, sample: MappedStart) -> ProfileAddress {
+        let pc = sample.start.pc;
+        if let Some(mapping) = sample.mapping {
+            return self.project_mapping(pc, mapping);
+        }
+        ProfileAddress {
+            pc,
+            bank: sample.start.bank,
+            context: None,
+        }
+    }
+
+    /// Independently sampled location, for example a saved return site.
+    #[must_use]
+    pub fn project_mapping(&mut self, pc: u32, mapping: InstructionMapping) -> ProfileAddress {
+        let context = self.intern(pc, mapping);
+        ProfileAddress {
+            pc,
+            // Only an admitted mapping can attest to the bank at this PC.
+            bank: self.get(context).and_then(InstructionMapping::legacy_bank),
+            context: Some(context),
+        }
     }
 }
 

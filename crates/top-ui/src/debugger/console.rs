@@ -309,7 +309,7 @@ fn line_text(line: &ConsoleLine) -> String {
     let unit = match line.at.domain {
         DomainId::Gb => "GB ticks",
         DomainId::Gba => "GBA edges",
-        DomainId::Ngp => "ticks",
+        DomainId::Ngp | DomainId::Zeebo | DomainId::Ngage => "ticks",
         DomainId::Jag => "Jaguar ticks",
         DomainId::A7800 => "Atari 7800 ticks",
         DomainId::Odyssey2 => "Odyssey² ticks",
@@ -398,6 +398,17 @@ mod tests {
             .find(|(_, node)| node.role() == Role::Label && node.value() == Some("7 lines dropped"))
             .unwrap();
         assert_eq!(label.live(), Some(Live::Polite));
+    }
+
+    #[test]
+    fn zeebo_and_ngage_use_neutral_ticks() {
+        for at in [top_host_api::Time::zeebo(64), top_host_api::Time::ngage(64)] {
+            let line = ConsoleLine {
+                at,
+                text: "Scan".into(),
+            };
+            assert_eq!(line_text(&line), "[64 ticks] Scan");
+        }
     }
 
     #[test]

@@ -9,6 +9,7 @@
   Amended by [ADR-0014](0014-frontend-toolkit.md) (accepted) — §4.1: the crate list and the banned set; reading notes for §§2.5, 3.1, 3.2, R4, P7: the desktop shell is `top-app`.
   Amended by [ADR-0065](0065-controls-pointers-and-vibration.md) (accepted) — §1.7: a vibration level names a device path.
   Amended by [ADR-0078](0078-auxiliary-screen-parts.md) (accepted) — §1.2: optional `CoreSession::aux` host boundary for docked auxiliary-screen parts.
+  Amended by [ADR-0089](0089-machine-status-orientation-and-icons.md) (accepted) — §1.2 adds the optional `CoreSession::machine_status` query for screen orientation and panel lights.
 - Date: 2026-11-29
 - prior discussion (E3.0). Author: fable-5.2. Independent review:
   `docs/research/reviews/adr-0006-review-astra.md` (gpt-6.2-astra, verdict

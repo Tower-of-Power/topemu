@@ -187,6 +187,7 @@ mod tests {
     fn only_observed_eligible_pulses_that_disappear_inside_the_block_are_reported() {
         let mut faults = Faults::default();
         let pc = ProfileAddress {
+            context: None,
             pc: 0xe000,
             bank: Some(0),
         };
@@ -234,6 +235,7 @@ mod tests {
     fn a_data_access_to_an_empty_bank_is_reported_and_a_probe_of_optional_hardware_is_not() {
         let mut faults = Faults::default();
         let pc = ProfileAddress {
+            context: None,
             pc: 0xe000,
             bank: Some(0),
         };

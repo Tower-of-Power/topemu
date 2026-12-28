@@ -2141,6 +2141,7 @@ impl TraceObserver for NgpObserver {
                     f_alt: regs.f_alt,
                 });
         pass.entries.record(TraceEntry {
+            context: None,
             snes: None,
             seq: 0,
             cut: event.at,
@@ -2208,6 +2209,7 @@ impl TraceObserver for NgpObserver {
             let mut bytes = [0; MAX_TRACE_BYTES];
             bytes[0] = event.byte;
             pass.entries.record(TraceEntry {
+                context: None,
                 snes: None,
                 seq: 0,
                 cut: event.at,

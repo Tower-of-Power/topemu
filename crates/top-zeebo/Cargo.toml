@@ -10,5 +10,8 @@ description = "Zeebo console profile (limits, clocks, video surface, gamepad) fo
 [lints]
 workspace = true
 
+[dependencies]
+top-time = { path = "../top-time" }
+
 [package.metadata.top-arch]
 layer = "family"
