@@ -502,6 +502,13 @@ classified: a byte that did not run is unknown, not data.
   (`"dialect": "source"`). Elsewhere it is a readable listing that does not
   assemble (`"dialect": "listing"`).
 
+Neo Geo AES, MVS and Neo Geo CD return their native `listing` both while logging
+and after `cdl.stop`. Ranges and instruction positions are physical byte offsets
+within the named storage block. The log does not retain the CPU address of each
+execution. PC-relative instructions therefore show their bytes and mnemonic
+with an unresolved operand. An absolute address encoded in the instruction
+remains visible.
+
 These exports hold bytes and code from the game. Do not commit or publish them.
 
 ## Scripts
