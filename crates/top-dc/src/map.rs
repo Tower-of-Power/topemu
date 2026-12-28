@@ -98,6 +98,11 @@ pub const fn decode(address: u32) -> Target {
 }
 
 const fn decode_other(physical: u32) -> Target {
+    // No device image may fold into either range handled before fold_images.
+    debug_assert!(!matches!(
+        physical,
+        0x0000_0000..=0x001F_FFFF | 0x0C00_0000..=0x0FFF_FFFF
+    ));
     match physical {
         0x0020_0000..=0x0021_FFFF => Target::Flash(physical - 0x0020_0000),
         0x005F_6800..=0x005F_69FF => Target::SystemBus(physical - 0x005F_6800),
