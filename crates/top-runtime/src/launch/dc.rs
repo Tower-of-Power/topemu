@@ -25,7 +25,7 @@ use top_content::{
     dreamcast_area_symbols,
     firmware::{Folder, Slot, dc},
 };
-pub use top_core::dc::{Cable, ConsoleProfile, ConsoleRegion};
+pub use top_core::dc::{Broadcast, Cable, ConsoleProfile, ConsoleRegion};
 use top_core::{CdToc, dc::DiscSet};
 use top_session::DcSession;
 pub use top_time::civil::CivilTime;
@@ -46,6 +46,37 @@ pub const REGIONS: [(&str, &str); 4] = [
 pub const CABLE_KEY: &str = "dc.cable";
 /// The values of [`CABLE_KEY`] and their names.
 pub const CABLES: [(&str, &str); 3] = [("composite", "Composite"), ("rgb", "RGB"), ("vga", "VGA")];
+
+/// The broadcast standard stored in the factory partition (plan D15).
+pub const BROADCAST_KEY: &str = "dc.broadcast";
+pub const BROADCASTS: [(&str, &str); 3] = [
+    ("auto", "Automatic"),
+    ("pal", "50 Hz (PAL)"),
+    ("ntsc", "60 Hz (NTSC)"),
+];
+
+/// The console's television standard. Automatic follows the sales region.
+/// This selects the factory profile, not a forced output rate. VGA has
+/// its own timing and software can reprogram the display.
+#[must_use]
+pub fn chosen_broadcast(value: Option<&str>) -> Option<Broadcast> {
+    match value? {
+        "pal" => Some(Broadcast::Pal),
+        "ntsc" => Some(Broadcast::Ntsc),
+        _ => None,
+    }
+}
+
+/// Construct the same factory profile for a launch and for the saves page.
+/// Unless explicitly overridden, keep the region's original TV standard.
+#[must_use]
+pub const fn console_profile(region: ConsoleRegion, standard: Option<Broadcast>) -> ConsoleProfile {
+    let mut profile = ConsoleProfile::retail(region);
+    if let Some(standard) = standard {
+        profile.broadcast = standard;
+    }
+    profile
+}
 
 /// The region the player chose. `None` follows the disc.
 #[must_use]
@@ -298,6 +329,40 @@ pub(crate) mod tests {
         let chosen = resolve_firmware(Some(&path), dir.path()).err().unwrap();
         assert!(matches!(chosen, FirmwareError::Unusable { .. }));
         assert!(!chosen.to_string().contains("private-name"), "{chosen}");
+    }
+
+    #[test]
+    fn television_standard_selects_the_starting_rate_without_overriding_vga() {
+        use top_host_api::CoreSession as _;
+        assert_eq!(chosen_broadcast(Some("invalid")), None);
+        assert_eq!(chosen_broadcast(None), None);
+        assert_eq!(
+            BROADCASTS.map(|(key, _)| chosen_broadcast(Some(key))),
+            [None, Some(Broadcast::Pal), Some(Broadcast::Ntsc)]
+        );
+        let mut start = start();
+        for (region, choice, cable, fifty) in [
+            (ConsoleRegion::Japan, None, Cable::Composite, false),
+            (ConsoleRegion::NorthAmerica, None, Cable::Rgb, false),
+            (ConsoleRegion::Europe, None, Cable::Composite, true),
+            (ConsoleRegion::Europe, Some("auto"), Cable::Vga, false),
+            (ConsoleRegion::NorthAmerica, Some("pal"), Cable::Rgb, true),
+            (ConsoleRegion::Europe, Some("ntsc"), Cable::Composite, false),
+            (ConsoleRegion::Europe, Some("pal"), Cable::Vga, false),
+        ] {
+            start.profile = console_profile(region, chosen_broadcast(choice));
+            if choice.is_none() || choice == Some("auto") {
+                assert_eq!(start.profile, ConsoleProfile::retail(region));
+            }
+            start.profile.cable = cable;
+            let fps = start.open().unwrap().av_info().fps;
+            let denominator = fps.denominator.get();
+            if fifty {
+                assert_eq!(fps.numerator, 50 * denominator);
+            } else {
+                assert_eq!(fps.numerator * 1001, 60_000 * denominator);
+            }
+        }
     }
 
     #[test]

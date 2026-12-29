@@ -3,7 +3,7 @@
 
 use crate::{
     config::Config,
-    launch::dc::{REGION_KEY, chosen_region},
+    launch::dc::{BROADCAST_KEY, REGION_KEY, chosen_broadcast, chosen_region, console_profile},
 };
 use top_core::dc::{Broadcast, ConsoleProfile, ConsoleRegion};
 use top_host_api::{
@@ -139,13 +139,20 @@ impl FamilyRuntime for Dreamcast {
     fn console(&self, config: &Config, key: &str) -> &'static str {
         // With automatic region selection the library cannot safely pick
         // a flash file to reset until the disc has been opened.
-        let name = config
-            .game_options
-            .get(key)
-            .and_then(|options| options.get(REGION_KEY))
-            .or_else(|| config.options.get(REGION_KEY));
-        chosen_region(name.map(String::as_str))
-            .map_or("", |region| console_key(ConsoleProfile::retail(region)))
+        let setting = |name: &str| {
+            config
+                .game_options
+                .get(key)
+                .and_then(|options| options.get(name))
+                .or_else(|| config.options.get(name))
+                .map(String::as_str)
+        };
+        chosen_region(setting(REGION_KEY)).map_or("", |region| {
+            console_key(console_profile(
+                region,
+                chosen_broadcast(setting(BROADCAST_KEY)),
+            ))
+        })
     }
 
     fn has_console_memory(&self, _: &Config, _: &str) -> bool {
@@ -163,6 +170,24 @@ mod tests {
         Button, Control, ControlChange, Input, Layout, ScriptedInput, declared_devices,
         default_bindings,
     };
+
+    #[test]
+    fn flash_selection_follows_the_global_and_game_television_standard() {
+        let mut config = Config::default();
+        config.options.insert(BROADCAST_KEY.into(), "ntsc".into());
+        assert_eq!(RUNTIME.console(&config, "game"), "");
+        config.options.insert(REGION_KEY.into(), "europe".into());
+        assert_eq!(RUNTIME.console(&config, "game"), "eu-ntsc");
+        for (value, expected) in [("pal", "eu-pal"), ("auto", "eu-pal"), ("unknown", "eu-pal")] {
+            config
+                .game_options
+                .entry("game".into())
+                .or_default()
+                .insert(BROADCAST_KEY.into(), value.into());
+            assert_eq!(RUNTIME.console(&config, "game"), expected);
+            assert_eq!(RUNTIME.console(&config, "other"), "eu-ntsc");
+        }
+    }
 
     #[test]
     fn desktop_controls_reach_the_controller_and_release() {
