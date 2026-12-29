@@ -339,12 +339,12 @@ fn mouse_buttons_accumulation_clamping_and_reset_on_read() {
     let mut mouse = running_mouse();
     mouse.set_button(Buttons::A, true);
     mouse.set_button(Buttons::START, true);
-    assert_eq!(mouse.buttons(), 0xFF & !(Buttons::A | Buttons::START));
+    assert_eq!(mouse.buttons(), !(Buttons::A | Buttons::START));
     assert!(Buttons(mouse.buttons()).is_pressed(Buttons::A));
     assert!(!Buttons(mouse.buttons()).is_pressed(Buttons::B));
     mouse.set_buttons(0x00); // Upper unused bits 4..=7 forced high.
     assert_eq!(mouse.buttons(), 0xF0);
-    mouse.set_buttons(0xFF & !(Buttons::B | Buttons::C));
+    mouse.set_buttons(!(Buttons::B | Buttons::C));
 
     // Accumulate deltas across multiple calls before reading.
     mouse.add_motion(1, -1, 5);
@@ -366,7 +366,7 @@ fn mouse_buttons_accumulation_clamping_and_reset_on_read() {
     let (cmd, words) = ask(&mut mouse, Command::GetCondition, &[ft9()]);
     assert_eq!(cmd, Command::DataTransfer);
     let bytes = words_to_bytes(&words);
-    assert_eq!(bytes[4], 0xFF & !(Buttons::B | Buttons::C));
+    assert_eq!(bytes[4], !(Buttons::B | Buttons::C));
     assert_eq!(bytes[5..8], [0, 0, 0]);
     assert_eq!(u16::from_le_bytes([bytes[8], bytes[9]]), NEUTRAL_AXIS + 11);
     assert_eq!(
@@ -380,7 +380,7 @@ fn mouse_buttons_accumulation_clamping_and_reset_on_read() {
 
     // Relative deltas are cleared upon read; buttons stay held.
     assert_eq!(mouse.pending_deltas(), (0, 0, 0));
-    assert_eq!(mouse.buttons(), 0xFF & !(Buttons::B | Buttons::C));
+    assert_eq!(mouse.buttons(), !(Buttons::B | Buttons::C));
 
     // +1 encodes as LE bytes [0x01, 0x02] per Maple spec.
     mouse.add_motion(1, 0, 0);
