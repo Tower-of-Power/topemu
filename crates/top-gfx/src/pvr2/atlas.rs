@@ -145,6 +145,10 @@ pub struct GpuTextureEntry {
 }
 
 impl GpuTextureEntry {
+    fn byte_len(&self) -> usize {
+        self.rgba8.len() + self.mip_chain.iter().map(|m| m.rgba8.len()).sum::<usize>()
+    }
+
     /// Return the decoded RGBA8 texel at `(x, y)`, or `None` if out of bounds.
     #[must_use]
     pub fn pixel(&self, x: u32, y: u32) -> Option<[u8; 4]> {
@@ -236,7 +240,17 @@ impl AtlasSheet {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AtlasStats {
     pub texture_hits: u64,
+    /// One miss per complete texture, irrespective of mip count.
     pub texture_decodes: u64,
+    /// Resident RGBA8 level data including pinned entries and mip tails.
+    pub rgba_bytes: usize,
+    /// Separate decoded texel storage in the backing cache.
+    pub cache_bytes: usize,
+    pub cache_budget: usize,
+    /// Number of multi-level uploads and total additional levels uploaded.
+    pub mip_chains: u64,
+    pub mip_levels_uploaded: u64,
+    pub uploaded_bytes: u64,
     pub binding_hits: u64,
     pub binding_inserts: u64,
     pub invalidations: u64,
@@ -362,6 +376,7 @@ pub struct GpuTextureAtlas {
     revisions: BTreeMap<TextureKey, u64>,
     epoch: u64,
     stats: AtlasStats,
+    pub(super) binding_time: Option<std::time::Duration>,
 }
 
 impl Default for GpuTextureAtlas {
@@ -390,6 +405,7 @@ impl GpuTextureAtlas {
             revisions: BTreeMap::new(),
             epoch: 0,
             stats: AtlasStats::default(),
+            binding_time: None,
         }
     }
 
@@ -406,7 +422,11 @@ impl GpuTextureAtlas {
     /// Current atlas hit, decode, binding, invalidation, and eviction counters.
     #[must_use]
     pub const fn stats(&self) -> AtlasStats {
-        self.stats
+        AtlasStats {
+            cache_bytes: self.cache.used_bytes(),
+            cache_budget: self.cache.max_bytes(),
+            ..self.stats
+        }
     }
 
     /// Monotonic dirty-invalidation epoch counter.
@@ -467,6 +487,21 @@ impl GpuTextureAtlas {
     /// `(isp, tsp, control)` against `snapshot` and return its deterministic
     /// [`GpuTextureBinding`].
     pub fn bind_texture(
+        &mut self,
+        snapshot: &Snapshot<'_>,
+        isp: IspTspWord,
+        tsp: TspWord,
+        control: TextureControl,
+    ) -> GpuTextureBinding {
+        let start = self.binding_time.map(|_| std::time::Instant::now());
+        let binding = self.bind(snapshot, isp, tsp, control);
+        if let (Some(total), Some(start)) = (&mut self.binding_time, start) {
+            *total += start.elapsed();
+        }
+        binding
+    }
+
+    fn bind(
         &mut self,
         snapshot: &Snapshot<'_>,
         isp: IspTspWord,
@@ -573,6 +608,7 @@ impl GpuTextureAtlas {
         self.epoch = self.epoch.wrapping_add(1);
         self.cache.invalidate_all();
         let removed = u64::try_from(self.entries.len()).unwrap_or(u64::MAX);
+        self.stats.rgba_bytes = 0;
         self.entries.clear();
         self.bindings.clear();
         self.binding_ids.clear();
@@ -719,6 +755,11 @@ impl GpuTextureAtlas {
             mip_chain,
             mip_keys,
         };
+        let bytes = entry.byte_len();
+        self.stats.rgba_bytes += bytes;
+        self.stats.uploaded_bytes += bytes as u64;
+        self.stats.mip_chains += u64::from(!entry.mip_chain.is_empty());
+        self.stats.mip_levels_uploaded += entry.mip_chain.len() as u64;
         self.entries.insert(key, entry);
         self.stats.texture_decodes += 1;
         (width, height, mip_levels, invalidation)
@@ -773,6 +814,7 @@ impl GpuTextureAtlas {
             if keep {
                 true
             } else {
+                self.stats.rgba_bytes -= entry.byte_len();
                 removed += 1;
                 false
             }

@@ -419,8 +419,15 @@ const SINGLE_PASS_CORPUS: [SinglePassSpec; 10] = [
 pub fn run_pvr2_parity_corpus_with_probe(
     probe: &dyn MetalProbe,
 ) -> Result<CorpusReport, Pvr2VramRenderError> {
+    run_with_workers(probe, 1)
+}
+
+fn run_with_workers(
+    probe: &dyn MetalProbe,
+    workers: usize,
+) -> Result<CorpusReport, Pvr2VramRenderError> {
     let mut report = CorpusReport::new();
-    let mut backend = SoftwareFallbackBackend::default();
+    let mut backend = SoftwareFallbackBackend::default().with_tile_workers(workers);
 
     for spec in SINGLE_PASS_CORPUS {
         let scene = (spec.build)();
@@ -1862,4 +1869,124 @@ fn populate_combined_pt_translucent_and_volumes(scene: &mut CorpusScene) {
     );
     scene.push_all(TRANSLUCENT_MOD, tmod_a);
     scene.push_all(TRANSLUCENT_MOD, tmod_b);
+}
+
+#[test]
+fn worker_bands_match_the_same_reference_including_rtt() {
+    for workers in [1, 2, 3, 4] {
+        let report = run_with_workers(&NullMetalProbe, workers).unwrap();
+        assert_eq!(report.total_scenes(), 12);
+        assert!(
+            report.parity_report().all_exact() && report.all_exact(),
+            "{workers}: {report}"
+        );
+    }
+}
+
+#[test]
+fn hot_frames_reuse_all_levels_until_their_vram_page_changes() {
+    let mut scene = build_textures_formats_and_mipmap();
+    let mut atlas = GpuTextureAtlas::new();
+    let config = TranslateConfig::native(64, 32);
+    let bind = |scene: &CorpusScene, atlas: &mut GpuTextureAtlas| {
+        translate_snapshot_with_atlas(&scene.snapshot(), config, atlas).unwrap();
+    };
+    bind(&scene, &mut atlas);
+    let cold = atlas.stats();
+    assert_eq!(cold.mip_chains, 1);
+    assert!(cold.mip_levels_uploaded > 1);
+    assert_eq!(cold.uploaded_bytes, cold.rgba_bytes as u64);
+    for _ in 0..32 {
+        bind(&scene, &mut atlas);
+    }
+    let hot = atlas.stats();
+    assert_eq!(hot.texture_decodes, cold.texture_decodes);
+    assert!(hot.texture_hits >= 32 * cold.texture_decodes);
+    assert_eq!(hot.uploaded_bytes, cold.uploaded_bytes);
+    let touched = 0x0008_0000 + level_byte_offset(4, PixelFormat::Argb4444);
+    scene.put_wide_u16(touched, 0xF123);
+    atlas.invalidate_vram_range(touched, 2);
+    assert_eq!(atlas.stats().invalidations, 1);
+    assert!(atlas.stats().rgba_bytes < cold.rgba_bytes);
+    bind(&scene, &mut atlas);
+    let fresh = atlas.stats();
+    assert_eq!(fresh.texture_decodes, cold.texture_decodes + 1);
+    assert_eq!(fresh.mip_chains, 2);
+    let mip = atlas.entries().find(|entry| entry.mip_levels > 1).unwrap();
+    assert_eq!(mip.pixel(0, 0), Some([0x11, 0x22, 0x33, 0xff]));
+    assert_eq!(fresh.rgba_bytes, cold.rgba_bytes);
+    atlas.invalidate_all();
+    assert_eq!(atlas.stats().rgba_bytes, 0);
+}
+
+/// Frozen 640×480 workload for the Dreamcast speed census. One textured
+/// quad per tile, alternating raster, twiddled and mipmapped materials.
+pub struct CensusScene(CorpusScene);
+
+impl CensusScene {
+    pub const SIZE: [u32; 2] = [640, 480];
+
+    #[must_use]
+    pub fn textured() -> Self {
+        let mut scene = CorpusScene::new(20, 15, 0.25, 0xff00_0000);
+        populate_format_textures(&mut scene);
+        let materials = [
+            (REPLACE, RASTER | (0x0001_0000 / 8)),
+            (REPLACE, RGB565 | (0x0002_0000 / 8)),
+            (
+                REPLACE | MIP_D_ONE | tex_size(1, 1),
+                MIP_MAPPED | ARGB4444 | (0x0008_0000 / 8),
+            ),
+        ];
+        for y in 0..15_u16 {
+            for x in 0..20_u16 {
+                let (tsp, tex) = materials[usize::from((x + y) % 3)];
+                let entry = scene.store_textured_quad(TexQuadSpec {
+                    isp: ALWAYS | TEXTURED,
+                    tsp,
+                    tex,
+                    rect: [32 * x, 32 * y, 32 * x + 32, 32 * y + 32],
+                    uv: [0., 0., 1., 1.],
+                    z: 0.5,
+                    base: 0xffff_ffff,
+                    offset: None,
+                    shadow: false,
+                });
+                scene.push_tile(usize::from(20 * y + x), OPAQUE, entry);
+            }
+        }
+        scene.finalize_regions();
+        Self(scene)
+    }
+
+    #[must_use]
+    pub fn snapshot(&self) -> Snapshot<'_> {
+        self.0.snapshot()
+    }
+
+    /// Render via the hardware model and unpack the native framebuffer.
+    #[must_use]
+    pub fn exact(&self) -> Vec<u8> {
+        render_pvr2_rgba8(&self.snapshot(), Self::SIZE[0], Self::SIZE[1])
+    }
+}
+
+#[test]
+fn measured_tiles_match_the_model_and_do_not_leak_instrumentation() {
+    let scene = CensusScene::textured();
+    let mut atlas = GpuTextureAtlas::new();
+    let (frame, report) = super::RendererBudgetReport::measure(
+        &scene.snapshot(),
+        CensusScene::SIZE,
+        Pvr2RenderOptions::play_factor(1).unwrap(),
+        &mut atlas,
+        4,
+    )
+    .unwrap();
+    assert!(atlas.binding_time.is_none());
+    assert_eq!(report.passes, 300);
+    assert_eq!(report.cache.texture_decodes, 3);
+    assert_eq!(report.cache.mip_chains, 1);
+    let diff = compare_rgba8(&scene.exact(), &frame.rgba8, 640, 480, CompareMask::Full).unwrap();
+    assert!(diff.is_full_frame_exact(), "{diff:?}");
 }
