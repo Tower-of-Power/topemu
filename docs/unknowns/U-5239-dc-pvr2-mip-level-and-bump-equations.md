@@ -19,13 +19,14 @@ Without the level, mip-mapped surfaces far away flicker, and a two-pass trilinea
 
 ## What the references say
 
-- Sega, *Dreamcast / Dev.Box System Architecture*, §3.4.7.1 and §3.4.7.3.1: give both sets of equations, but as pictures that the text copy used here does not contain (official). The level adjustment multiplies D; D of 1 means the full resolution and 2 half of it (§3.7.9.2).
-- [R-03](../research/dc/pvr2.md#texture-levels-and-filtering) pins the evidence (`single-source` each). `refsw-offline` always uses the largest level and has neither trilinear filtering nor bump maps. Flycast's GL path can delegate selection to the host and weights the passes from the adjustment field. Neither settles the hardware equations.
+- Sega, *Dreamcast / Dev.Box System Architecture*, §3.4.7.1, §3.4.7.3.1, and §3.6.1.3: describe mip-map level adjustment (`D = 1` at full resolution, `D = 2` at half resolution, §3.7.9.2) and 16-bit bump-map polar angles `(S, R)` combined with offset colour `(K1, K2, K3, Q)` (official). The text copy used here omits the inline equation figures.
+- [R-03](../research/dc/pvr2.md#texture-levels-and-filtering) pins the evidence (`single-source` each). `refsw-offline` always uses the largest level and implements neither trilinear filtering nor bump maps. Flycast (`6c97987589022eb883dcdc02c02ed69f1c44d247`, `core/rend/gles/gles.cpp`) evaluates `clamp(K1 + K2 * sin(S) + K3 * cos(S) * cos(R - Q), 0, 1)` into texture alpha with white RGB, and KallistiOS's `pvr_pack_bump` packs `K1, K2, K3, Q` into the 32-bit offset colour accordingly. Neither settles the silicon sine/cosine table bit width, angle scaling (`255` vs `256`), or rounding mode, nor the hardware mip-level `D` equations.
 
 ## How it could be settled
 
-Read the equations from a copy of the document with its pictures. The rounding needs a test program that draws a gradient of levels and reads it back.
+Read the equations from an illustrated copy of the document and verify both mip-level selection and bump-map LUT quantization/rounding with a render-to-texture gradient test on console hardware.
 
 ## Current implementation choice
 
-The largest level, bilinear colour in trilinear pass A and nothing in pass B, and a brightness of 255.
+- Mip-map level selection (`PVR-17`): uses the largest level (`MipSelection::BASE`), bilinear colour in trilinear pass A, and zero in trilinear pass B.
+- Bump-map brightness (`PVR-16`): evaluates `clamp(round(K1 + K2 * sin(S) + K3 * cos(S) * cos(R - Q)), 0, 255)` deterministically in Q15 integer arithmetic (`SIN_ELEV` over `S / 255` and quarter-wave `COS_Q64` over `(R - Q) mod 256`), outputting `[I, 255, 255, 255]`. See also U-5246 for bump-map pipeline interactions.

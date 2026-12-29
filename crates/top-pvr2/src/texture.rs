@@ -4,8 +4,13 @@
 //! ## Overview
 //!
 //! [`Texture::texel`] gives one texel as a colour of 8 bits per component,
-//! [`Texture::sample`] the filtered colour at a texture position. The layout of
-//! the formats is in `texture.rs` of `top-pvr2-format`.
+//! [`Texture::sample`] the filtered colour at a texture position, and
+//! [`Texture::bump_texel`] / [`Texture::sample_bump`] /
+//! [`Texture::sample_mip_with_offset`] evaluate bump-map brightness against
+//! per-pixel offset parameters `[K1, K2, K3, Q]`. Pure conversion helpers
+//! [`yuv_to_rgb`], [`bump_angles`], [`bump_intensity`], and [`bump_colour`]
+//! expose the exact software arithmetic. The layout of the formats is in
+//! `texture.rs` of `top-pvr2-format`.
 //!
 //! ## Behaviour and quirks
 //!
@@ -13,10 +18,16 @@
 //!    their own high bits in a twiddled texture, with zeros in raster order. A
 //!    component of one bit is repeated in both. (official \[1] §3.6.3,
 //!    confidence high)
-//! 2. YUV texels turn into `R = Y + 11/8 V'`, `G = Y - 11/32 U' - 22/32 V'` and
-//!    `B = Y + 55/32 U'`, with `U'` and `V'` counted from 128, clamped to 8
-//!    bits. (official \[1] §3.6.1.2, confidence high) The fractions are cut off
-//!    towards zero, one per component. (confidence low, U-5223)
+//! 2. YUV 4:2:2 texels pair each even column `(2k, y)` (`Y0` in bits 15:8, `U`
+//!    in bits 7:0) with its odd neighbour `(2k + 1, y)` (`Y1` in bits 15:8,
+//!    `V` in bits 7:0) across raster, stride, twiddled, VQ (one 2×2 twiddled
+//!    code-book entry holds `(0,0)`, `(0,1)`, `(1,0)`, `(1,1)`), and
+//!    mip-mapped (`2×2..1024×1024`) layouts. Conversion computes
+//!    `R = Y + 11/8 V'`, `G = Y - (11 U' + 22 V') / 32`, and
+//!    `B = Y + 55/32 U'`, with `U'` and `V'` centred at 128, clamped to
+//!    `0..=255` with alpha `255`. (official \[1] §§3.6.1.2, 3.6.2.2, 3.6.2.4,
+//!    confidence high) Each chroma correction is truncated toward zero before
+//!    adding to `Y`. (confidence low, U-5223)
 //! 3. The code book of a compressed texture has 64 bits (8 bytes) per entry in
 //!    every format: four texels of 16 bits (2×2 twiddled block), eight of 8
 //!    bits or sixteen of 4 bits. Small VQ textures need no separate mode: base
@@ -46,26 +57,46 @@
 //!    [`Texture::sample_mip`] (hooks for `PVR-17`). The 1×1 level of a YUV
 //!    texture holds a single RGB565 word in place of a YUV pair. (official \[1]
 //!    §3.6.2.4, confidence high, U-5222 resolved)
+//! 10. Bump-map texels store two 8-bit polar angles in 16 bits: elevation `S`
+//!     in bits 15:8 (`0..=255` over `[0, π/2]`, where `255` is a flat surface
+//!     normal) and azimuth `R` in bits 7:0 (`0..=255` over `[0, 2π)`), across
+//!     twiddled, raster, stride, VQ, and mip-mapped layouts (including `1×1`).
+//!     With per-pixel offset parameters `[K1, K2, K3, Q]` (`A, R, G, B`), the
+//!     texel outputs RGB `[255, 255, 255]` and alpha
+//!     `I = clamp(K1 + K2 * sin(S) + K3 * cos(S) * cos(R - Q), 0, 255)`,
+//!     computed deterministically via Q15 integer lookup tables (`S / 255` for
+//!     elevation and `(R - Q) mod 256` for azimuth, rounded to nearest).
+//!     Bilinear filtering blends the four decoded texel intensities, and
+//!     `ignore_texture_alpha` does not overwrite bump-map alpha. Without
+//!     offset parameters ([`Texture::texel`] / [`Texture::sample`]), bump maps
+//!     return `[255; 4]`. (official \[1] §§3.4.7.3.1, 3.6.1.3 for layout and
+//!     equation; single-source \[3] for white RGB and `ignore_texture_alpha`;
+//!     silicon LUT precision/quantization and filter ordering in U-5239 and
+//!     U-5246)
 //!
 //! ## Not implemented
 //!
 //! - Automatic choice of the mip-map level (`PVR-17`): drawing passes
 //!   [`MipSelection::BASE`], using the largest level. Trilinear pass A then
 //!   gives the bilinear colour and pass B gives nothing. (U-5239)
-//! - The brightness of bump maps: alpha is 255. (U-5239)
 //! - Super-sampling, big-endian code books and indices, and the bank bit of
 //!   `TEXT_CONTROL`.
 //!
 //! ## References
 //!
 //! 1. Sega Enterprises, *Dreamcast / `Dev.Box` System Architecture*,
-//!    2 September 1999: §§3.4.7, 3.6.1.2, 3.6.2.1, 3.6.2.2, 3.6.2.4, 3.6.3,
-//!    3.6.4, 3.7.9.2, 3.7.9.3, and 8.4.2.
+//!    2 September 1999: §§3.4.7, 3.4.7.3.1, 3.6.1.2, 3.6.1.3, 3.6.2.1,
+//!    3.6.2.2, 3.6.2.4, 3.6.3, 3.6.4, 3.7.9.2, 3.7.9.3, and 8.4.2.
 //! 2. `refsw-offline` (`cd4551565257e3f567e9d87f3d518be6b45d05b2`),
 //!    `src/refsw_pixel.cpp:72-147`, `src/TexCacheEntry.cpp:104-294`, and
 //!    `src/TexConv.h:105-420`. <https://github.com/skmp/refsw-offline>
-//! 3. `docs/research/dc/pvr2-rounding-and-sorting.md` (§4.3) and
-//!    `docs/unknowns/U-5222-dc-texture-mipmap-offsets-and-reserved-format.md`.
+//! 3. `Flycast` (`6c97987589022eb883dcdc02c02ed69f1c44d247`),
+//!    `core/rend/gles/gles.cpp` (`pp_BumpMap` lighting and offset handling).
+//!    <https://github.com/flyinghead/flycast>
+//! 4. `docs/research/dc/pvr2-rounding-and-sorting.md` (§4.3),
+//!    `docs/unknowns/U-5222-dc-texture-mipmap-offsets-and-reserved-format.md`,
+//!    `docs/unknowns/U-5239-dc-pvr2-mip-level-and-bump-equations.md`, and
+//!    `docs/unknowns/U-5246-dc-pvr2-bump-and-yuv-pipeline-edges.md`.
 
 use top_pvr2_format::param::FilterMode;
 pub use top_pvr2_format::param::{TextureControl, TspWord};
@@ -292,6 +323,26 @@ impl<'a> Texture<'a> {
         self.decode(x, y).1
     }
 
+    /// Raw `(S, R)` polar angles of a bump-map texel at `(x, y)` (quirk 10).
+    #[must_use]
+    pub fn bump_angles(&self, x: u32, y: u32) -> (u8, u8) {
+        let [rotation, elevation, ..] = self.stored(x, y).to_le_bytes();
+        (elevation, rotation)
+    }
+
+    /// Decodes the texel at `(x, y)` with bump-map offset parameters
+    /// `[K1, K2, K3, Q]` when the format is [`PixelFormat::BumpMap`]; behaves
+    /// like [`Self::texel`] for all other formats (quirk 10).
+    #[must_use]
+    pub fn bump_texel(&self, x: u32, y: u32, offset: Colour) -> Colour {
+        if self.format() == PixelFormat::BumpMap {
+            let (elevation, rotation) = self.bump_angles(x, y);
+            bump_colour(elevation, rotation, offset)
+        } else {
+            self.texel(x, y)
+        }
+    }
+
     /// Raw texels and their unfiltered colours in row order. The raw value
     /// is the code book output for VQ and the bank index for paletted data.
     pub fn texels(&self) -> impl Iterator<Item = (u32, Colour)> + '_ {
@@ -313,7 +364,11 @@ impl<'a> Texture<'a> {
                 } else {
                     (word, other)
                 };
-                yuv(word >> 8, even & 0xFF, odd & 0xFF)
+                yuv_to_rgb(
+                    word.to_le_bytes()[1],
+                    even.to_le_bytes()[0],
+                    odd.to_le_bytes()[0],
+                )
             }
             PixelFormat::BumpMap => [0xFF; 4],
             PixelFormat::Palette4 => {
@@ -337,6 +392,14 @@ impl<'a> Texture<'a> {
         self.sample_mip(u, v, MipSelection::exact(self.mip_level()))
     }
 
+    /// The filtered colour at a position in texels of the current level,
+    /// evaluating bump-map brightness against `[K1, K2, K3, Q]` when the
+    /// format is [`PixelFormat::BumpMap`] (quirk 10).
+    #[must_use]
+    pub fn sample_bump(&self, u: Real, v: Real, offset: Colour) -> Colour {
+        self.sample_mip_with_offset(u, v, MipSelection::exact(self.mip_level()), offset)
+    }
+
     /// The filtered colour at `(u, v)` (in texels of the current level) sampled
     /// from mip-map `level`, clamped to the stored chain.
     ///
@@ -351,6 +414,30 @@ impl<'a> Texture<'a> {
     /// calculation and trilinear pass weighting remain open in U-5239).
     #[must_use]
     pub fn sample_mip(&self, u: Real, v: Real, selection: MipSelection) -> Colour {
+        self.sample_mip_inner(u, v, selection, None)
+    }
+
+    /// The filtered colour at `(u, v)` (in texels of the current level) using
+    /// an explicit [`MipSelection`] and bump-map offset parameters
+    /// `[K1, K2, K3, Q]` (quirk 10).
+    #[must_use]
+    pub fn sample_mip_with_offset(
+        &self,
+        u: Real,
+        v: Real,
+        selection: MipSelection,
+        offset: Colour,
+    ) -> Colour {
+        self.sample_mip_inner(u, v, selection, Some(offset))
+    }
+
+    fn sample_mip_inner(
+        &self,
+        u: Real,
+        v: Real,
+        selection: MipSelection,
+        bump_offset: Option<Colour>,
+    ) -> Colour {
         if self.is_mipmapped() {
             let target = selection.level.min(self.levels() - 1);
             if target != self.mip_level() {
@@ -358,13 +445,13 @@ impl<'a> Texture<'a> {
                 let shift = i32::try_from(self.mip_level()).unwrap_or(0)
                     - i32::try_from(target).unwrap_or(0);
                 let scale = Real::power_of_two(shift);
-                return selected.sample_current(u * scale, v * scale);
+                return selected.sample_current(u * scale, v * scale, bump_offset);
             }
         }
-        self.sample_current(u, v)
+        self.sample_current(u, v, bump_offset)
     }
 
-    fn sample_current(&self, u: Real, v: Real) -> Colour {
+    fn sample_current(&self, u: Real, v: Real, bump_offset: Option<Colour>) -> Colour {
         let half = bit(self.snapshot.registers.half_offset, 2);
         let fixed = |position: Real| {
             let scaled = position * Real::from_whole(256);
@@ -376,6 +463,7 @@ impl<'a> Texture<'a> {
             moved.truncated()
         };
         let (u, v) = (fixed(u), fixed(v));
+        let is_bump = self.format() == PixelFormat::BumpMap;
         let texel = |right: i32, down: i32| {
             let x = place(
                 (u >> 8) + right,
@@ -389,7 +477,10 @@ impl<'a> Texture<'a> {
                 self.tsp.clamp_v(),
                 self.tsp.flip_v(),
             );
-            self.texel(x, y)
+            match bump_offset {
+                Some(offset) if is_bump => self.bump_texel(x, y, offset),
+                _ => self.texel(x, y),
+            }
         };
         let mip_mapped = self.is_mipmapped();
         let mut colour = match self.tsp.filter() {
@@ -401,7 +492,7 @@ impl<'a> Texture<'a> {
             }
             FilterMode::TrilinearB => [0; 4],
         };
-        if self.tsp.ignore_texture_alpha() {
+        if !is_bump && self.tsp.ignore_texture_alpha() {
             colour[0] = 0xFF;
         }
         colour
@@ -475,14 +566,119 @@ fn argb4444(word: u32, repeat: bool) -> Colour {
     [12, 8, 4, 0].map(|low| component(word, low, 4, repeat))
 }
 
-/// Quirk 2.
-fn yuv(y: u32, u: u32, v: u32) -> Colour {
-    let [y, u, v] = [y, u, v].map(|part| i32::from(part.to_le_bytes()[0]));
-    let (u, v) = (u - 128, v - 128);
+/// Converts one YUV 4:2:2 sample `(y, u, v)` to opaque ARGB8888 (quirk 2).
+#[must_use]
+pub fn yuv_to_rgb(y: u8, u: u8, v: u8) -> Colour {
+    let y = i32::from(y);
+    let u = i32::from(u) - 128;
+    let v = i32::from(v) - 128;
     [
         0xFF,
         clamped(y + 11 * v / 8),
         clamped(y - (11 * u + 22 * v) / 32),
         clamped(y + 55 * u / 32),
     ]
+}
+
+/// Unpacks the 8-bit polar angles `(S, R)` from a 16-bit bump-map texel word:
+/// elevation `S` in bits 15:8 and azimuth `R` in bits 7:0 (quirk 10).
+#[must_use]
+pub const fn bump_angles(word: u16) -> (u8, u8) {
+    let [rotation, elevation] = word.to_le_bytes();
+    (elevation, rotation)
+}
+
+/// Evaluates the `PowerVR2` bump-map brightness `I` from texel angles
+/// `(elevation, rotation)` (`S`, `R`) and offset parameters
+/// `[K1, K2, K3, Q]` using deterministic Q15 lookup tables (quirk 10, U-5239).
+#[must_use]
+pub fn bump_intensity(elevation: u8, rotation: u8, offset: Colour) -> u8 {
+    let [k1, k2, k3, azimuth] = offset;
+    let sin_elev = i64::from(SIN_ELEV[usize::from(elevation)]);
+    let cos_elev = i64::from(SIN_ELEV[usize::from(255 - elevation)]);
+    let cos_delta = i64::from(cos_azimuth(rotation.wrapping_sub(azimuth)));
+    let sum = (i64::from(k1) << 30)
+        + ((i64::from(k2) * sin_elev) << 15)
+        + i64::from(k3) * cos_elev * cos_delta;
+    if sum <= 0 {
+        return 0;
+    }
+    let rounded = (sum + (1_i64 << 29)) >> 30;
+    u8::try_from(rounded).unwrap_or(0xFF)
+}
+
+/// Converts a bump-map texel `(elevation, rotation)` and offset parameters
+/// `[K1, K2, K3, Q]` to its ARGB8888 texture colour `[I, 255, 255, 255]`
+/// (quirk 10).
+#[must_use]
+pub fn bump_colour(elevation: u8, rotation: u8, offset: Colour) -> Colour {
+    [
+        bump_intensity(elevation, rotation, offset),
+        0xFF,
+        0xFF,
+        0xFF,
+    ]
+}
+
+/// `round(sin((pi / 2) * s / 255) * 32768)` for elevation `s` in `0..=255`.
+/// `cos` reuses this table in reverse (`255 - s`).
+#[rustfmt::skip]
+const SIN_ELEV: [u16; 256] = [
+         0,    202,    404,    606,    807,   1009,   1211,   1413,
+      1614,   1816,   2017,   2219,   2420,   2621,   2822,   3023,
+      3224,   3425,   3626,   3826,   4027,   4227,   4427,   4627,
+      4827,   5026,   5226,   5425,   5624,   5823,   6021,   6219,
+      6417,   6615,   6813,   7010,   7207,   7404,   7600,   7797,
+      7993,   8188,   8383,   8578,   8773,   8967,   9161,   9355,
+      9548,   9741,   9934, 10_126, 10_318, 10_509, 10_700, 10_891,
+    11_081, 11_271, 11_460, 11_649, 11_837, 12_025, 12_213, 12_400,
+    12_586, 12_773, 12_958, 13_143, 13_328, 13_512, 13_696, 13_879,
+    14_061, 14_243, 14_425, 14_606, 14_786, 14_966, 15_145, 15_324,
+    15_502, 15_680, 15_857, 16_033, 16_209, 16_384, 16_558, 16_732,
+    16_906, 17_078, 17_250, 17_421, 17_592, 17_762, 17_931, 18_100,
+    18_268, 18_435, 18_602, 18_767, 18_932, 19_097, 19_261, 19_423,
+    19_586, 19_747, 19_908, 20_068, 20_227, 20_385, 20_543, 20_700,
+    20_856, 21_011, 21_166, 21_319, 21_472, 21_624, 21_776, 21_926,
+    22_076, 22_224, 22_372, 22_519, 22_666, 22_811, 22_955, 23_099,
+    23_242, 23_384, 23_525, 23_665, 23_804, 23_942, 24_079, 24_216,
+    24_351, 24_486, 24_620, 24_752, 24_884, 25_015, 25_145, 25_274,
+    25_402, 25_529, 25_655, 25_780, 25_904, 26_027, 26_149, 26_271,
+    26_391, 26_510, 26_628, 26_745, 26_861, 26_976, 27_090, 27_203,
+    27_315, 27_426, 27_536, 27_645, 27_753, 27_860, 27_966, 28_070,
+    28_174, 28_276, 28_378, 28_478, 28_578, 28_676, 28_773, 28_869,
+    28_964, 29_058, 29_151, 29_242, 29_333, 29_422, 29_510, 29_598,
+    29_684, 29_769, 29_852, 29_935, 30_017, 30_097, 30_176, 30_254,
+    30_331, 30_407, 30_482, 30_555, 30_628, 30_699, 30_769, 30_838,
+    30_905, 30_972, 31_037, 31_101, 31_164, 31_226, 31_287, 31_346,
+    31_404, 31_461, 31_517, 31_572, 31_625, 31_677, 31_728, 31_778,
+    31_827, 31_874, 31_921, 31_966, 32_009, 32_052, 32_093, 32_133,
+    32_172, 32_210, 32_247, 32_282, 32_316, 32_349, 32_380, 32_411,
+    32_440, 32_468, 32_494, 32_520, 32_544, 32_567, 32_588, 32_609,
+    32_628, 32_646, 32_663, 32_679, 32_693, 32_706, 32_718, 32_728,
+    32_738, 32_746, 32_752, 32_758, 32_762, 32_766, 32_767, 32_768,
+];
+
+/// `round(cos((pi / 2) * i / 64) * 32768)` for quarter-wave azimuth `i` in `0..=64`.
+#[rustfmt::skip]
+const COS_Q64: [u16; 65] = [
+    32_768, 32_758, 32_729, 32_679, 32_610, 32_522, 32_413, 32_286,
+    32_138, 31_972, 31_786, 31_581, 31_357, 31_114, 30_853, 30_572,
+    30_274, 29_957, 29_622, 29_269, 28_899, 28_511, 28_106, 27_684,
+    27_246, 26_791, 26_320, 25_833, 25_330, 24_812, 24_279, 23_732,
+    23_170, 22_595, 22_006, 21_403, 20_788, 20_160, 19_520, 18_868,
+    18_205, 17_531, 16_846, 16_151, 15_447, 14_733, 14_010, 13_279,
+    12_540, 11_793, 11_039, 10_279,   9512,   8740,   7962,   7180,
+      6393,   5602,   4808,   4011,   3212,   2411,   1608,    804,
+         0,
+];
+
+/// Signed Q15 cosine of `2 * pi * delta / 256` (`-32768..=32768`).
+fn cos_azimuth(delta: u8) -> i32 {
+    let index = usize::from(delta);
+    match index {
+        0..=64 => i32::from(COS_Q64[index]),
+        65..=128 => -i32::from(COS_Q64[128 - index]),
+        129..=192 => -i32::from(COS_Q64[index - 128]),
+        _ => i32::from(COS_Q64[256 - index]),
+    }
 }

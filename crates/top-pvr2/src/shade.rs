@@ -61,16 +61,30 @@
 //!     not count at all. (official \[1] §3.7.9.2, confidence high)
 //! 15. A visible punch-through pixel has alpha 255. (official \[1] §3.4.3,
 //!     confidence high)
+//! 16. When a primitive's texture has [`PixelFormat::BumpMap`], its offset
+//!     colour carries the bump-lighting parameters `[K1, K2, K3, Q]` instead
+//!     of a specular RGB term and vertex fog factor. The offset parameters are
+//!     passed unscaled by `FPU_SHAD_SCALE` into the bump-map sampler (or zeroed
+//!     when the offset bit is clear), specular RGB addition is suppressed, and
+//!     per-vertex fog is skipped. Table fog, colour clamping, and blending
+//!     proceed normally on the resulting shaded colour. (official \[1]
+//!     §3.4.7.3.1 for offset repurposing; single-source \[3] for offset/fog
+//!     suppression; U-5239, U-5246)
 //!
 //! ## Known unknowns
 //!
-//! U-5223: the chip's own precision.
+//! U-5223 (the chip's own precision), U-5239 (mip-map level and bump-map
+//! precision), and U-5246 (bump-map `FPU_SHAD_SCALE`, `ignore_texture_alpha`,
+//! and filter ordering).
 //!
 //! ## References
 //!
 //! 1. Sega Enterprises, *Dreamcast / `Dev.Box` System Architecture*.
 //! 2. `refsw-offline`, `src/refsw_pixel.cpp` and `src/refsw_tile.h`.
 //!    <https://github.com/skmp/refsw-offline>
+//! 3. `Flycast` (`6c97987589022eb883dcdc02c02ed69f1c44d247`),
+//!    `core/rend/gles/gles.cpp` (`pp_BumpMap` offset and vertex-fog rules).
+//!    <https://github.com/flyinghead/flycast>
 
 use top_pvr2_format::param::{BlendFactor, FogMode, ShadeMode, TspWord};
 use top_pvr2_format::region::TILE_PIXELS;
@@ -81,7 +95,7 @@ use crate::number::Real;
 use crate::params::{Primitive, Tag};
 use crate::scene::{Registers, Snapshot};
 use crate::setup::Plane;
-use crate::texture::{Colour, MipSelection, Texture};
+use crate::texture::{Colour, MipSelection, PixelFormat, Texture};
 
 /// The two accumulation buffers at one pixel: primary, then secondary.
 pub type Accumulators = [Colour; 2];
@@ -213,6 +227,9 @@ impl<'a> Shader<'a> {
         let point = [column, row].map(|place| Real::from_whole(place) + self.sample);
         let depth = self.depth.at(point[0], point[1]);
         let darker = |part: u8| saturated((u32::from(part) * area.intensity) >> 8);
+        let is_bump = area
+            .texture
+            .is_some_and(|(texture, _)| texture.format() == PixelFormat::BumpMap);
 
         let mut base = area.base.at(point, depth).map(darker);
         if !area.tsp.use_alpha() {
@@ -220,14 +237,29 @@ impl<'a> Shader<'a> {
         }
         let offset = area.offset.map(|shades| {
             let [alpha, red, green, blue] = shades.at(point, depth);
-            [alpha, darker(red), darker(green), darker(blue)]
+            if is_bump {
+                [alpha, red, green, blue]
+            } else {
+                [alpha, darker(red), darker(green), darker(blue)]
+            }
         });
         let colour = match &area.texture {
             None => base,
             Some((texture, position)) => {
                 let [u, v] = position.map(|plane| plane.at(point[0], point[1]) / depth);
-                let texel = texture.sample_mip(u, v, MipSelection::BASE);
-                combine(area.tsp.shade(), base, texel, offset.unwrap_or_default())
+                let (texel, specular) = if is_bump {
+                    let bump_offset = offset.unwrap_or_default();
+                    (
+                        texture.sample_mip_with_offset(u, v, MipSelection::BASE, bump_offset),
+                        [0; 4],
+                    )
+                } else {
+                    (
+                        texture.sample_mip(u, v, MipSelection::BASE),
+                        offset.unwrap_or_default(),
+                    )
+                };
+                combine(area.tsp.shade(), base, texel, specular)
             }
         };
         let registers = &self.snapshot.registers;
@@ -241,7 +273,11 @@ impl<'a> Shader<'a> {
         } else {
             colour
         };
-        let alpha = offset.map(|offset| offset[0]);
+        let alpha = if is_bump {
+            None
+        } else {
+            offset.map(|offset| offset[0])
+        };
         (self.fog(area.tsp.fog(), colour, depth, alpha), area.tsp)
     }
 

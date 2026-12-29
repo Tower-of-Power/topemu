@@ -1,21 +1,31 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Vector quantisation (VQ), mip-map level chains, stride textures, and VRAM
-//! wrapping after §3.6, §3.7.9 and §8.4.2 of the system architecture document
-//! (`PVR-15`).
+//! Vector quantisation (VQ), mip-map level chains, stride textures, VRAM
+//! wrapping (`PVR-15`), YUV422 textures, and bump-map textures (`PVR-16`)
+//! after §§3.4.7.3, 3.6, 3.7.9 and 8.4.2 of the system architecture document.
 
 use top_pvr2::frame::render;
 use top_pvr2::number::Real;
+use top_pvr2::params::{Attributes, Material, Primitive, Vertex};
 use top_pvr2::scene::{Registers, Snapshot};
-use top_pvr2::texture::{MipSelection, Texture};
-use top_pvr2_format::param::{TextureControl, TspWord};
+use top_pvr2::shade::Shader;
+use top_pvr2::texture::{
+    MipSelection, Texture, bump_angles, bump_colour, bump_intensity, yuv_to_rgb,
+};
+use top_pvr2_format::param::{IspTspWord, TextureControl, TspWord};
 use top_pvr2_format::texture::{
     MAX_MIP_LOG2, PixelFormat, SIZE, VQ_CODEBOOK_BYTES, level_byte_offset, level_start,
     twiddled_index, view32_to_view64, vq_codebook_offset, vq_level_byte_offset,
 };
 
 const TEXTURED: u32 = 1 << 25;
+const OFFSET: u32 = 1 << 24;
+const GOURAUD: u32 = 1 << 23;
 const REPLACE: u32 = 1 << 29;
+const SRC_DST_ALPHA: u32 = 6 << 29;
+const VERTEX_FOG: u32 = 1 << 22;
 const NO_FOG: u32 = 2 << 22;
+const USE_ALPHA: u32 = 1 << 20;
+const IGNORE_TEX_ALPHA: u32 = 1 << 19;
 const BILINEAR: u32 = 1 << 13;
 const TRILINEAR_A: u32 = 2 << 13;
 const TRILINEAR_B: u32 = 3 << 13;
@@ -26,6 +36,8 @@ const RASTER: u32 = 1 << 26;
 const STRIDE: u32 = 1 << 25;
 const RGB565: u32 = 1 << 27;
 const ARGB4444: u32 = 2 << 27;
+const YUV422: u32 = 3 << 27;
+const BUMP_MAP: u32 = 4 << 27;
 const PALETTE4: u32 = 5 << 27;
 const PALETTE8: u32 = 6 << 27;
 const RESERVED_FMT: u32 = 7 << 27;
@@ -669,4 +681,679 @@ fn render_pipeline_vq_mipmap_and_stride_polygons() {
     // Tile 2: stride RGB565 with stride = 96 -> pixels (64, 1) and (69, 3).
     assert_eq!(pixel(64, 1), 0xFF00_FC00);
     assert_eq!(pixel(69, 3), 0xFFF8_0000);
+}
+
+const fn yuv_word(y: u8, chroma: u8) -> u16 {
+    u16::from_le_bytes([chroma, y])
+}
+
+const fn bump_word(elevation: u8, rotation: u8) -> u16 {
+    u16::from_le_bytes([rotation, elevation])
+}
+
+fn shade_triangle(
+    isp: u32,
+    tsp: u32,
+    tex_ctrl: u32,
+    sets: [Attributes; 3],
+    shadow: bool,
+) -> Primitive {
+    let corners = [(0.0, 0.0), (16.0, 0.0), (0.0, 16.0)];
+    let mut vertices = [Vertex::default(); 4];
+    for ((vertex, (x, y)), set) in vertices.iter_mut().zip(corners).zip(sets) {
+        *vertex = Vertex {
+            position: [x, y, 1.0].map(real),
+            areas: [set; 2],
+        };
+    }
+    Primitive {
+        material: Material {
+            isp: IspTspWord(isp),
+            tsp: [TspWord(tsp); 2],
+            texture: [TextureControl(tex_ctrl); 2],
+        },
+        vertices,
+        shadow,
+        ..Primitive::default()
+    }
+}
+
+#[test]
+fn yuv422_conversion_neutral_clamping_and_truncation() {
+    // Neutral chroma (U = 128, V = 128) reproduces every luma level verbatim.
+    for y in 0..=255_u8 {
+        assert_eq!(yuv_to_rgb(y, 128, 128), [0xFF, y, y, y]);
+    }
+
+    // Known reference pairs (§3.6.1.2).
+    assert_eq!(yuv_to_rgb(100, 128, 136), [0xFF, 111, 95, 100]);
+    assert_eq!(yuv_to_rgb(50, 128, 136), [0xFF, 61, 45, 50]);
+    assert_eq!(yuv_to_rgb(100, 160, 128), [0xFF, 100, 89, 155]);
+
+    // Fractional chroma corrections truncate toward zero on both signs (U-5223).
+    assert_eq!(yuv_to_rgb(128, 129, 129), [0xFF, 129, 127, 129]);
+    assert_eq!(yuv_to_rgb(128, 127, 127), [0xFF, 127, 129, 127]);
+    assert_eq!(yuv_to_rgb(128, 129, 128), [0xFF, 128, 128, 129]);
+    assert_eq!(yuv_to_rgb(128, 127, 128), [0xFF, 128, 128, 127]);
+
+    // Clamping at 0 and 255 across all three channels.
+    assert_eq!(yuv_to_rgb(255, 255, 255), [0xFF, 255, 125, 255]);
+    assert_eq!(yuv_to_rgb(0, 0, 0), [0xFF, 0, 132, 0]);
+    assert_eq!(yuv_to_rgb(0, 255, 255), [0xFF, 174, 0, 218]);
+    assert_eq!(yuv_to_rgb(255, 0, 0), [0xFF, 79, 255, 35]);
+}
+
+#[test]
+fn yuv422_twiddled_vq_and_rectangular_chroma_pairing() {
+    let mut bench = Bench::new();
+    let twid_base: u32 = 0x10_0000;
+    let vq_base: u32 = 0x12_0000;
+
+    // 2×2 twiddled block: (0,0)=[U0,Y00], (0,1)=[U1,Y01], (1,0)=[V0,Y10], (1,1)=[V1,Y11].
+    let block = [
+        yuv_word(200, 192),
+        yuv_word(160, 64),
+        yuv_word(80, 160),
+        yuv_word(40, 96),
+    ];
+    let expected = [
+        [0xFF, 244, 156, 255], // (0, 0): Y=200, U=192, V=160
+        [0xFF, 124, 36, 190],  // (1, 0): Y=80,  U=192, V=160
+        [0xFF, 116, 204, 50],  // (0, 1): Y=160, U=64,  V=96
+        [0xFF, 0, 84, 0],      // (1, 1): Y=40,  U=64,  V=96
+    ];
+
+    // Write block at origin and at (8, 0) of a rectangular 16×8 twiddled texture.
+    for (slot, word) in block.into_iter().enumerate() {
+        let s = u32::try_from(slot).unwrap();
+        bench.write_u16(twid_base + 2 * s, word);
+        let rect_idx = twiddled_index(8, 0, 4, 3) + s;
+        bench.write_u16(twid_base + 2 * rect_idx, word);
+    }
+
+    // Same 2×2 YUV422 block inside VQ codebook entry 12 at block (2, 0).
+    bench.write_vq_entry16(vq_base, 12, block);
+    bench.memory[(vq_base + VQ_CODEBOOK_BYTES + 2) as usize] = 12;
+
+    let scene = bench.snapshot();
+    let rect_tsp = TspWord(1 << 3); // 16×8
+    let twid = Texture::new(&scene, rect_tsp, TextureControl(YUV422 | (twid_base / 8)));
+    assert_eq!(
+        [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(x, y)| twid.texel(x, y)),
+        expected
+    );
+    assert_eq!(
+        [(8, 0), (9, 0), (8, 1), (9, 1)].map(|(x, y)| twid.texel(x, y)),
+        expected
+    );
+
+    let vq = Texture::new(
+        &scene,
+        TspWord(0),
+        TextureControl(VQ | YUV422 | (vq_base / 8)),
+    );
+    assert!(vq.is_vq());
+    assert_eq!(
+        [(2, 0), (3, 0), (2, 1), (3, 1)].map(|(x, y)| vq.texel(x, y)),
+        expected
+    );
+}
+
+#[test]
+fn yuv422_stride_filtering_and_vram_wrap() {
+    let mut bench = Bench::new();
+    bench.registers.texture_control = 3; // stride = 96 texels
+
+    // Stride YUV422 pair at row 1 col 0..=1 and row 0 col 6..=7.
+    let stride_base: u32 = 0x14_0000;
+    bench.write_u16(stride_base + 2 * 96, yuv_word(200, 192));
+    bench.write_u16(stride_base + 2 * 97, yuv_word(80, 160));
+    bench.write_u16(stride_base + 2 * 6, yuv_word(160, 64));
+    bench.write_u16(stride_base + 2 * 7, yuv_word(40, 96));
+
+    // Stride YUV422 pair spanning the 8 MiB VRAM wrap boundary (SIZE - 8 + 4..=10).
+    let wrap_base: u32 = SIZE - 8;
+    bench.write_u16(SIZE - 4, yuv_word(200, 192)); // col 2 (even): Y0=200, U=192
+    bench.write_u16(SIZE - 2, yuv_word(80, 160)); // col 3 (odd):  Y1=80,  V=160
+    bench.write_u16(0, yuv_word(160, 64)); // col 4 (even, wrapped to 0): Y0=160, U=64
+    bench.write_u16(2, yuv_word(40, 96)); // col 5 (odd, wrapped to 2):  Y1=40,  V=96
+
+    let scene = bench.snapshot();
+    let stride_ctrl =
+        TextureControl(RASTER | STRIDE | VQ | MIP_MAPPED | YUV422 | (stride_base / 8));
+    let stride_tex = Texture::new(&scene, TspWord(BILINEAR | CLAMP_U | CLAMP_V), stride_ctrl);
+    assert!(stride_tex.is_stride());
+    assert!(!stride_tex.is_vq());
+    assert!(!stride_tex.is_mipmapped());
+    assert_eq!(stride_tex.texel(0, 1), [0xFF, 244, 156, 255]);
+    assert_eq!(stride_tex.texel(1, 1), [0xFF, 124, 36, 190]);
+    // Bilinear midpoint between (0, 1) and (1, 1) averages decoded RGB and keeps alpha 255.
+    assert_eq!(
+        stride_tex.sample(real(0.5), real(1.0)),
+        [0xFF, 184, 96, 222]
+    );
+    // Clamping past x = 7 still pairs odd texel 7 with even texel 6.
+    assert_eq!(stride_tex.sample(real(12.0), real(0.0)), [0xFF, 0, 84, 0]);
+
+    // VRAM wrap across SIZE boundary for stride YUV422.
+    let wrap_tex = Texture::new(
+        &scene,
+        TspWord(0),
+        TextureControl(RASTER | STRIDE | YUV422 | (wrap_base / 8)),
+    );
+    assert_eq!(wrap_tex.texel(2, 0), [0xFF, 244, 156, 255]);
+    assert_eq!(wrap_tex.texel(3, 0), [0xFF, 124, 36, 190]);
+    assert_eq!(wrap_tex.texel(4, 0), [0xFF, 116, 204, 50]);
+    assert_eq!(wrap_tex.texel(5, 0), [0xFF, 0, 84, 0]);
+}
+
+#[test]
+fn yuv422_mipmap_non_vq_and_vq() {
+    let mut bench = Bench::new();
+
+    // Mip-mapped YUV422 (8×8 down to 1×1): 1×1 is RGB565, 2×2..8×8 are YUV422.
+    let mip_base: u32 = 0x16_0000;
+    bench.write_u16(mip_base + level_byte_offset(0, PixelFormat::Yuv422), 0x07E0); // 1×1 RGB565 green
+    let off2 = mip_base + level_byte_offset(1, PixelFormat::Yuv422);
+    bench.write_u16(off2, yuv_word(200, 192)); // (0, 0)
+    bench.write_u16(off2 + 4, yuv_word(80, 160)); // (1, 0)
+    let off8 = mip_base + level_byte_offset(3, PixelFormat::Yuv422);
+    bench.write_u16(off8, yuv_word(100, 128)); // (0, 0)
+    bench.write_u16(off8 + 4, yuv_word(50, 136)); // (1, 0)
+
+    // VQ mip-mapped YUV422: entry 1 holds 1×1 RGB565 red at slot 3; entry 2 holds 2×2 YUV422.
+    let vq_mip_base: u32 = 0x18_0000;
+    bench.write_vq_entry16(vq_mip_base, 1, [0, 0, 0, 0xF800]);
+    bench.write_vq_entry16(
+        vq_mip_base,
+        2,
+        [
+            yuv_word(200, 192),
+            yuv_word(160, 64),
+            yuv_word(80, 160),
+            yuv_word(40, 96),
+        ],
+    );
+    bench.memory[(vq_mip_base + VQ_CODEBOOK_BYTES) as usize] = 1; // 1×1 (slot 3)
+    bench.memory[(vq_mip_base + VQ_CODEBOOK_BYTES + 1) as usize] = 2; // 2×2
+
+    let scene = bench.snapshot();
+    let mip = Texture::new(
+        &scene,
+        TspWord(0),
+        TextureControl(MIP_MAPPED | YUV422 | (mip_base / 8)),
+    );
+    assert_eq!(
+        mip.sample_level(real(0.0), real(0.0), 0),
+        [0xFF, 111, 95, 100]
+    );
+    assert_eq!(
+        mip.sample_level(real(4.0), real(0.0), 2),
+        [0xFF, 124, 36, 190]
+    );
+    assert_eq!(
+        mip.sample_level(real(0.0), real(0.0), 3),
+        [0xFF, 0, 0xFF, 0]
+    );
+
+    let vq_mip = Texture::new(
+        &scene,
+        TspWord(0),
+        TextureControl(MIP_MAPPED | VQ | YUV422 | (vq_mip_base / 8)),
+    );
+    assert_eq!(
+        vq_mip.sample_level(real(0.0), real(0.0), 2),
+        [0xFF, 244, 156, 255]
+    );
+    assert_eq!(
+        vq_mip.sample_level(real(0.0), real(0.0), 3),
+        [0xFF, 0xFF, 0, 0]
+    );
+}
+
+#[test]
+fn bump_map_angles_lighting_equation_and_clamping() {
+    assert_eq!(bump_angles(0xFF00), (255, 0));
+    assert_eq!(bump_angles(0x0080), (0, 128));
+    assert_eq!(bump_angles(0xABCD), (0xAB, 0xCD));
+
+    // Ambient term K1 alone is independent of angles.
+    for (s, r, q) in [(0, 0, 0), (85, 64, 192), (255, 255, 128)] {
+        assert_eq!(bump_intensity(s, r, [123, 0, 0, q]), 123);
+    }
+
+    // Flat normal (S = 255): sin = 1, cos = 0 -> clamp(K1 + K2, 0, 255), independent of K3, R, Q.
+    for (r, q) in [(0, 0), (0, 128), (200, 37)] {
+        assert_eq!(bump_intensity(255, r, [40, 130, 255, q]), 170);
+        assert_eq!(bump_intensity(255, r, [200, 150, 255, q]), 255);
+    }
+
+    // Vertical surface (S = 0): sin = 0, cos = 1 -> clamp(K1 + K3 * cos(R - Q), 0, 255).
+    assert_eq!(bump_intensity(0, 64, [0, 255, 200, 64]), 200); // facing light
+    assert_eq!(bump_intensity(0, 128, [100, 255, 200, 64]), 100); // +90 deg
+    assert_eq!(bump_intensity(0, 0, [100, 255, 200, 64]), 100); // -90 deg
+    assert_eq!(bump_intensity(0, 192, [100, 255, 60, 64]), 40); // opposite light
+    assert_eq!(bump_intensity(0, 192, [50, 255, 200, 64]), 0); // clamped low
+    assert_eq!(bump_intensity(0, 64, [150, 0, 200, 64]), 255); // clamped high
+
+    // Exact elevation landmarks: 30 deg (S = 85 -> sin = 0.5) and 60 deg (S = 170 -> cos = 0.5).
+    assert_eq!(bump_intensity(85, 0, [0, 200, 0, 0]), 100);
+    assert_eq!(bump_intensity(170, 42, [0, 0, 200, 42]), 100);
+
+    // Azimuth wrap symmetry across 0 / 256.
+    assert_eq!(
+        bump_intensity(60, 250, [30, 80, 140, 10]),
+        bump_intensity(60, 10, [30, 80, 140, 250])
+    );
+    assert_eq!(bump_intensity(0, 255, [0, 0, 200, 0]), 200);
+
+    // Combined terms and zero offset.
+    assert_eq!(bump_intensity(128, 32, [40, 120, 100, 0]), 175);
+    assert_eq!(bump_intensity(128, 32, [0, 0, 0, 0]), 0);
+    assert_eq!(
+        bump_colour(128, 32, [40, 120, 100, 0]),
+        [175, 0xFF, 0xFF, 0xFF]
+    );
+}
+
+#[test]
+fn bump_map_layouts_filtering_and_ignore_alpha() {
+    let mut bench = Bench::new();
+    bench.registers.texture_control = 2; // stride = 64 texels
+
+    // Raster / stride bump map with wrap seam R = 255 beside R = 0, plus dark texel at (2, 0).
+    let stride_base: u32 = 0x20_0000;
+    bench.write_u16(stride_base, bump_word(0, 255)); // (0, 0)
+    bench.write_u16(stride_base + 2, bump_word(0, 0)); // (1, 0)
+    bench.write_u16(stride_base + 4, bump_word(0, 128)); // (2, 0)
+    bench.write_u16(stride_base + 2 * 64, bump_word(255, 0)); // (0, 1)
+
+    // Mip-mapped VQ bump map (8×8 down to 1×1): entry 3 has 1×1 at slot 3; entry 4 has 2×2.
+    let vq_mip_base: u32 = 0x22_0000;
+    bench.write_vq_entry16(vq_mip_base, 3, [0, 0, 0, bump_word(255, 0)]);
+    bench.write_vq_entry16(
+        vq_mip_base,
+        4,
+        [
+            bump_word(0, 64),
+            bump_word(0, 128),
+            bump_word(0, 192),
+            bump_word(85, 0),
+        ],
+    );
+    bench.memory[(vq_mip_base + VQ_CODEBOOK_BYTES) as usize] = 3; // 1×1
+    bench.memory[(vq_mip_base + VQ_CODEBOOK_BYTES + 1) as usize] = 4; // 2×2
+
+    let scene = bench.snapshot();
+    let offset = [0, 0, 200, 0];
+    let stride_tex = Texture::new(
+        &scene,
+        TspWord(BILINEAR | IGNORE_TEX_ALPHA),
+        TextureControl(RASTER | STRIDE | BUMP_MAP | (stride_base / 8)),
+    );
+    assert_eq!(stride_tex.bump_angles(0, 0), (0, 255));
+    assert_eq!(stride_tex.bump_angles(0, 1), (255, 0));
+    assert_eq!(stride_tex.bump_texel(0, 0, offset), [200, 0xFF, 0xFF, 0xFF]);
+    assert_eq!(stride_tex.bump_texel(2, 0, offset), [0, 0xFF, 0xFF, 0xFF]);
+    // Without offset parameters, texel() and sample() keep the default [0xFF; 4].
+    assert_eq!(stride_tex.texel(2, 0), [0xFF; 4]);
+    assert_eq!(stride_tex.sample(real(2.0), real(0.0)), [0xFF; 4]);
+
+    // Bilinear across R = 255 -> R = 0 has no wrap-around dark seam.
+    assert_eq!(
+        stride_tex.sample_bump(real(0.5), real(0.0), offset),
+        [200, 0xFF, 0xFF, 0xFF]
+    );
+    // Bilinear midpoint between I = 200 and I = 0 gives I = 100; ignore_texture_alpha does not clobber it.
+    assert_eq!(
+        stride_tex.sample_bump(real(1.5), real(0.0), offset),
+        [100, 0xFF, 0xFF, 0xFF]
+    );
+
+    // Mip-mapped VQ bump map preserves PixelFormat::BumpMap at all levels including 1×1.
+    let vq_mip = Texture::new(
+        &scene,
+        TspWord(0),
+        TextureControl(MIP_MAPPED | VQ | BUMP_MAP | (vq_mip_base / 8)),
+    );
+    assert_eq!(vq_mip.level(3).unwrap().format(), PixelFormat::BumpMap);
+    assert_eq!(
+        vq_mip.sample_mip_with_offset(
+            real(0.0),
+            real(0.0),
+            MipSelection::exact(2),
+            [10, 0, 150, 64]
+        ),
+        [160, 0xFF, 0xFF, 0xFF]
+    );
+    assert_eq!(
+        vq_mip.sample_mip_with_offset(
+            real(0.0),
+            real(0.0),
+            MipSelection::exact(3),
+            [10, 140, 99, 0]
+        ),
+        [150, 0xFF, 0xFF, 0xFF]
+    );
+}
+
+#[test]
+fn bump_map_shading_modes_and_offset_suppression() {
+    let mut bench = Bench::new();
+    for i in 0..64_u32 {
+        bench.write_u16(2 * i, bump_word(0, 64));
+    }
+    let scene = bench.snapshot();
+
+    // Offset [K1=32, K2=0, K3=96, Q=64] -> I = 128 on (S=0, R=64).
+    let set = Attributes {
+        base: 0x8040_2010,
+        offset: 0x2000_6040,
+        ..Attributes::default()
+    };
+    let run = |mode: u32, isp: u32| {
+        let tsp = NO_FOG | USE_ALPHA | (mode << 6);
+        let prim = shade_triangle(isp, tsp, BUMP_MAP, [set; 3], false);
+        Shader::new(&scene, &prim, [0, 0]).pixel(2, 2, false).0
+    };
+
+    // Specular RGB is NOT added; all four shading modes use [I, 255, 255, 255].
+    // For base < 128, `product(255, base) = (255 * base) >> 8 = base - 1`.
+    assert_eq!(run(0, TEXTURED | OFFSET), [128, 0xFF, 0xFF, 0xFF]);
+    assert_eq!(run(1, TEXTURED | OFFSET), [128, 63, 31, 15]);
+    assert_eq!(run(2, TEXTURED | OFFSET), [0x80, 160, 144, 136]);
+    assert_eq!(run(3, TEXTURED | OFFSET), [64, 63, 31, 15]);
+
+    // Offset disabled -> K1 = K2 = K3 = Q = 0 -> I = 0.
+    assert_eq!(run(0, TEXTURED), [0, 0xFF, 0xFF, 0xFF]);
+}
+
+#[test]
+fn bump_map_fog_volumes_and_gouraud() {
+    let mut bench = Bench::new();
+    bench.registers.shadow_scale = (1 << 8) | 0x80; // cheap-shadow 50%
+    bench.registers.fog_density = 0x8000;
+    bench.fog_table[0] = 0x8080;
+    bench.registers.fog_table_colour = 0x0000_4080;
+    bench.registers.fog_vertex_colour = 0x00FF_00FF;
+    for i in 0..64_u32 {
+        bench.write_u16(2 * i, bump_word(0, 64));
+    }
+    let scene = bench.snapshot();
+
+    let set = Attributes {
+        base: 0x8040_2010,
+        offset: 0x2000_6040,
+        ..Attributes::default()
+    };
+    // Per-vertex fog is skipped for bump maps.
+    let vfog = shade_triangle(
+        TEXTURED | OFFSET,
+        VERTEX_FOG | USE_ALPHA | (1 << 6),
+        BUMP_MAP,
+        [set; 3],
+        false,
+    );
+    assert_eq!(
+        Shader::new(&scene, &vfog, [0, 0]).pixel(2, 2, false).0,
+        [128, 63, 31, 15]
+    );
+
+    // Table fog still applies to bump-mapped polygons.
+    let table_set = Attributes {
+        base: 0xFF80_4020,
+        offset: 0x2000_8040, // K1=32, K3=128, Q=64 -> I = 160
+        ..Attributes::default()
+    };
+    let tfog = shade_triangle(
+        TEXTURED | OFFSET,
+        USE_ALPHA | (1 << 6),
+        BUMP_MAP,
+        [table_set; 3],
+        false,
+    );
+    assert_eq!(
+        Shader::new(&scene, &tfog, [0, 0]).pixel(2, 2, false).0,
+        [160, 63, 63, 79]
+    );
+
+    // Intensity modifier volume scales base RGBA but preserves bump offset [K1, K2, K3, Q].
+    let shadowed = shade_triangle(
+        TEXTURED | OFFSET,
+        NO_FOG | USE_ALPHA | (1 << 6),
+        BUMP_MAP,
+        [set; 3],
+        true,
+    );
+    assert_eq!(
+        Shader::new(&scene, &shadowed, [0, 0]).pixel(2, 2, true).0,
+        [128, 31, 15, 7]
+    );
+
+    // Gouraud interpolation of bump offset parameters across a triangle.
+    let mut flat_bench = Bench::new();
+    for i in 0..64_u32 {
+        flat_bench.write_u16(2 * i, bump_word(255, 0));
+    }
+    let flat_scene = flat_bench.snapshot();
+    let v0 = Attributes {
+        base: 0xFFFF_FFFF,
+        offset: 0x0000_0000,
+        ..Attributes::default()
+    };
+    let v1 = Attributes {
+        base: 0xFFFF_FFFF,
+        offset: 0x00FF_0000, // K2 = 255
+        ..Attributes::default()
+    };
+    let gouraud = shade_triangle(
+        TEXTURED | OFFSET | GOURAUD,
+        NO_FOG,
+        BUMP_MAP,
+        [v0, v1, v0],
+        false,
+    );
+    assert_eq!(
+        Shader::new(&flat_scene, &gouraud, [0, 0])
+            .pixel(8, 0, false)
+            .0,
+        [128, 0xFF, 0xFF, 0xFF]
+    );
+}
+
+fn bump_tri(tsp: u32, tex_ctrl: u32, offset: u32, verts: [(f32, f32, f32, f32); 3]) -> Vec<u32> {
+    let mut words = vec![(7 << 29) | TEXTURED | OFFSET, tsp, tex_ctrl];
+    for (x, y, u, v) in verts {
+        words.extend([
+            x.to_bits(),
+            y.to_bits(),
+            1.0_f32.to_bits(),
+            u.to_bits(),
+            v.to_bits(),
+            0xFFFF_FFFF,
+            offset,
+        ]);
+    }
+    words
+}
+
+fn untextured_tri(tsp: u32, z: f32, colour: u32, verts: [(f32, f32); 3]) -> Vec<u32> {
+    let mut words = vec![7 << 29, tsp, 0];
+    for (x, y) in verts {
+        words.extend([x.to_bits(), y.to_bits(), z.to_bits(), colour]);
+    }
+    words
+}
+
+fn populate_yuv_bump_textures(bench: &mut Bench, tex_yuv_vq: u32, tex_bump: u32) {
+    // Tile 0: 64×64 VQ YUV422; block (1, 0) uses entry 5.
+    bench.write_vq_entry16(
+        tex_yuv_vq,
+        5,
+        [
+            yuv_word(200, 192),
+            yuv_word(160, 64),
+            yuv_word(80, 160),
+            yuv_word(40, 96),
+        ],
+    );
+    bench.memory[(tex_yuv_vq + VQ_CODEBOOK_BYTES + 2) as usize] = 5;
+
+    // Tile 1: 64×64 twiddled bump map at (0..2, 0..2).
+    let bump_texels = [
+        bump_word(0, 64),
+        bump_word(0, 192),
+        bump_word(255, 0),
+        bump_word(0, 128),
+    ];
+    for (slot, word) in bump_texels.into_iter().enumerate() {
+        bench.write_u16(tex_bump + 2 * u32::try_from(slot).unwrap(), word);
+    }
+}
+
+fn build_yuv_bump_scene(regions: u32, frame: u32) -> Bench {
+    const TEX_YUV_VQ: u32 = 0x50_0000;
+    const TEX_BUMP: u32 = 0x52_0000;
+
+    let mut bench = Bench::new();
+    populate_yuv_bump_textures(&mut bench, TEX_YUV_VQ, TEX_BUMP);
+
+    // Background plane, tile 0 VQ YUV422, tile 1 pass 1 bump map + pass 2 diffuse modulate.
+    write32(
+        &mut bench.memory,
+        0,
+        &untextured_tri(
+            REPLACE | NO_FOG,
+            0.5,
+            0xFF00_0000,
+            [(0.0, 0.0), (64.0, 0.0), (0.0, 64.0)],
+        ),
+    );
+    write32(
+        &mut bench.memory,
+        0x100,
+        &textured_tri(
+            REPLACE | NO_FOG | (3 << 3) | 3,
+            VQ | YUV422 | (TEX_YUV_VQ / 8),
+            [
+                (0.0, 0.0, 0.0, 0.0),
+                (64.0, 0.0, 1.0, 0.0),
+                (0.0, 64.0, 0.0, 1.0),
+            ],
+        ),
+    );
+    write32(
+        &mut bench.memory,
+        0x200,
+        &bump_tri(
+            REPLACE | NO_FOG | (3 << 3) | 3,
+            BUMP_MAP | (TEX_BUMP / 8),
+            0x2040_8040,
+            [
+                (32.0, 0.0, 0.0, 0.0),
+                (96.0, 0.0, 1.0, 0.0),
+                (32.0, 64.0, 0.0, 1.0),
+            ],
+        ),
+    );
+    write32(
+        &mut bench.memory,
+        0x300,
+        &untextured_tri(
+            SRC_DST_ALPHA | NO_FOG,
+            2.0,
+            0xFF64_A0C8,
+            [(32.0, 0.0), (96.0, 0.0), (32.0, 64.0)],
+        ),
+    );
+
+    let tri_entry = |skip: u32, addr: u32| (4 << 29) | (skip << 21) | (addr / 4);
+    for (list, entry) in [
+        (0x1000, tri_entry(3, 0x100)),
+        (0x1010, tri_entry(4, 0x200)),
+        (0x1020, tri_entry(1, 0x300)),
+    ] {
+        write32(&mut bench.memory, list, &[entry, 0xF000_0000]);
+    }
+
+    let empty = 1 << 31;
+    write32(
+        &mut bench.memory,
+        regions,
+        &[0, 0x1000, empty, empty, empty],
+    );
+    write32(
+        &mut bench.memory,
+        regions + 20,
+        &[empty | (1 << 2), 0x1010, empty, 0x1020, empty],
+    );
+
+    bench.registers = Registers {
+        region_base: regions,
+        background_tag: 1 << 24,
+        write_control: 6, // ARGB8888
+        write_stride: 32, // 32 * 8 = 256 bytes = 64 pixels/line
+        write_start: [frame, 0],
+        clip_x: 63 << 16,
+        clip_y: 31 << 16,
+        ..Registers::default()
+    };
+    bench
+}
+
+#[test]
+fn render_pipeline_yuv422_and_bump_map_two_pass() {
+    const REGIONS: u32 = 0x10_0000;
+    const FRAME: u32 = 0x20_0000;
+
+    let bench = build_yuv_bump_scene(REGIONS, FRAME);
+    let snapshot = bench.snapshot();
+    let mut output = bench.memory.clone();
+    render(&snapshot, &mut output);
+
+    let pixel = |x: u32, y: u32| {
+        let place = view32_to_view64(FRAME + 256 * y + 4 * x) as usize;
+        u32::from_le_bytes([
+            output[place],
+            output[place + 1],
+            output[place + 2],
+            output[place + 3],
+        ])
+    };
+
+    // Tile 0: VQ YUV422 block (1, 0) -> pixels (2..=3, 0..=1).
+    assert_eq!(pixel(2, 0), 0xFFF4_9CFF);
+    assert_eq!(pixel(3, 0), 0xFF7C_24BE);
+    assert_eq!(pixel(2, 1), 0xFF74_CC32);
+    assert_eq!(pixel(3, 1), 0xFF00_5400);
+
+    // Tile 1: two-pass bump map (I = 160, 0, 96, 32) modulated onto diffuse 0xFF64_A0C8.
+    assert_eq!(pixel(32, 0), 0xA03E_647D);
+    assert_eq!(pixel(32, 1), 0x0000_0000);
+    assert_eq!(pixel(33, 0), 0x5F25_3C4B);
+    assert_eq!(pixel(33, 1), 0x1F0C_1419);
+}
+
+#[test]
+fn yuv422_and_bump_map_are_bit_deterministic() {
+    let mut hash: u64 = 0xCBF2_9CE4_8422_2325;
+    let prime: u64 = 0x0100_0000_01B3;
+
+    for luma in (0..=255_u8).step_by(17) {
+        for u in (0..=255_u8).step_by(17) {
+            for v in (0..=255_u8).step_by(17) {
+                for channel in yuv_to_rgb(luma, u, v) {
+                    hash = (hash ^ u64::from(channel)).wrapping_mul(prime);
+                }
+            }
+        }
+    }
+    for elev in (0..=255_u8).step_by(5) {
+        for rot in (0..=255_u8).step_by(7) {
+            let intensity = bump_intensity(elev, rot, [32, 120, 110, 45]);
+            hash = (hash ^ u64::from(intensity)).wrapping_mul(prime);
+        }
+    }
+
+    assert_eq!(hash, 0x0B00_3A9C_E337_4E19);
 }
