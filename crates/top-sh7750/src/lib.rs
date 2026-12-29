@@ -55,8 +55,10 @@
 //! Shared via the zero-dependency `top-sh-int` library crate (Decision D2,
 //! SH4-26), verified behaviour- and speed-neutral for `top-sh7604`:
 //!
-//! 1. **Instruction word field extractors.** `rn`, `rm`, `disp4`, `imm8`,
-//!    `simm8`, `simm12`, and the shared SR bit constants (`T`, `S`, `Q`, `M`).
+//! 1. **Instruction word field extractors.** `rn`, `rm`, `imm8`, and `simm8`
+//!    (plus `disp4` and `simm12`, currently used by SH-4 while `top-sh7604`
+//!    retains its local inline extractions), and the shared SR bit constants
+//!    (`T`, `S`, `Q`, `M`).
 //! 2. **Pure SuperH integer semantics.** `SWAP.B`, `SWAP.W`, `XTRCT`,
 //!    `EXTS.B/W`, `EXTU.B/W`, `ADDC`, `ADDV`, `SUBC`, `SUBV`, `NEG`, `NEGC`,
 //!    `DT`, `CMP/EQ`, `CMP/HS`, `CMP/HI`, `CMP/GE`, `CMP/GT`, `CMP/PZ`,
