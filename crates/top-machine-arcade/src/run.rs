@@ -4,7 +4,8 @@
 
 use crate::{
     ArcadeMachine as Machine, BoardId, CabinetInput, LoadedRegions, Parameters, Scalars, Sink,
-    drivers::model1, frogger, test_board,
+    drivers::{atomiswave, model1},
+    frogger, test_board,
 };
 use core::num::NonZeroU64;
 use top_core::{
@@ -116,7 +117,11 @@ impl Arcade {
                 )?),
                 instance,
             ),
-            // Unimplemented boards (including Atomiswave M0 and NAOMI M1) refuse execution cleanly.
+            (BoardId::Atomiswave, [bank]) => Self::start(
+                Machine::Atomiswave(atomiswave::Cabinet::new(game, regions, *bank, kept)?),
+                instance,
+            ),
+            // Unimplemented boards (including NAOMI M1) refuse execution cleanly.
             _ => Err(StateError::InvalidScalar),
         }
     }
@@ -154,9 +159,17 @@ impl Arcade {
             | BoardId::Cps3
             | BoardId::System32
             | BoardId::Model1
-            | BoardId::Atomiswave
             | BoardId::Naomi => {
                 return Err(StateError::InvalidScalar);
+            }
+            BoardId::Atomiswave => {
+                return Self::from_game(
+                    &atomiswave::DIAGNOSTIC_GAME,
+                    regions,
+                    &[dips],
+                    kept,
+                    instance,
+                );
             }
             BoardId::Frogger => {
                 return Self::from_game(&frogger::GAME, regions, &[dips], kept, instance);

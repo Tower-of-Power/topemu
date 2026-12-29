@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Closed board dispatch. Select the driver once per interval.
 
+pub mod atomiswave;
 pub mod cps1;
 pub mod cps2;
 pub mod cps3;
@@ -97,10 +98,12 @@ pub static REGISTRY: DriverRegistry = DriverRegistry {
         system32::SPIDMAN,
         system32::SPIDMANU,
         system32::HOLO,
+        atomiswave::DIAGNOSTIC_GAME,
     ],
     auxiliary: &[
         top_arcade::romset::cps2::TEST_DEVICE,
         top_arcade::romset::cps2::QSOUND,
+        atomiswave::AWBIOS_DIAGNOSTIC,
     ],
 };
 
@@ -128,6 +131,7 @@ pub enum ArcadeMachine {
     Frogger(alloc::boxed::Box<frogger::Frogger>),
     System32(alloc::boxed::Box<system32::Cabinet>),
     Model1(alloc::boxed::Box<model1::Cabinet>),
+    Atomiswave(alloc::boxed::Box<atomiswave::Cabinet>),
 }
 
 impl ArcadeMachine {
@@ -141,6 +145,7 @@ impl ArcadeMachine {
             Self::Frogger(c) => c.game,
             Self::System32(c) => c.game,
             Self::Model1(c) => c.game,
+            Self::Atomiswave(c) => c.game,
         }
     }
     #[must_use]
@@ -153,6 +158,7 @@ impl ArcadeMachine {
             Self::Frogger(c) => Time::arcade(c.board.tick()),
             Self::System32(c) => Time::arcade(c.board.tick()),
             Self::Model1(c) => Time::arcade(c.board.tick()),
+            Self::Atomiswave(c) => Time::arcade(c.tick()),
         }
     }
     #[must_use]
@@ -165,6 +171,7 @@ impl ArcadeMachine {
             Self::Frogger(c) => Some(c.board.frame_rgb()),
             Self::System32(c) => Some(c.board.frame_rgb()),
             Self::Model1(c) => Some(c.board.frame_rgb()),
+            Self::Atomiswave(c) => Some(c.frame_rgb()),
         }
     }
     #[must_use]
@@ -176,6 +183,7 @@ impl ArcadeMachine {
             Self::Cps3(c) => c.board.settings(),
             Self::System32(c) => c.board.eeprom(),
             Self::Model1(c) => c.board.battery(),
+            Self::Atomiswave(c) => c.sram(),
         }
     }
     #[must_use]
@@ -195,6 +203,7 @@ impl ArcadeMachine {
             Self::Frogger(c) => c.input,
             Self::System32(c) => c.inputs(),
             Self::Model1(c) => c.inputs(),
+            Self::Atomiswave(c) => c.inputs(),
         }
     }
     pub(crate) const fn params(&self) -> &Parameters {
@@ -206,6 +215,7 @@ impl ArcadeMachine {
             Self::Frogger(c) => &c.params,
             Self::System32(c) => &c.params,
             Self::Model1(c) => &c.params,
+            Self::Atomiswave(c) => &c.params,
         }
     }
     pub(crate) fn set_inputs(&mut self, inputs: CabinetInput) -> Result<(), StateError> {
@@ -220,6 +230,7 @@ impl ArcadeMachine {
             Self::Frogger(c) => c.set_inputs(inputs),
             Self::System32(c) => c.set_inputs(inputs),
             Self::Model1(c) => c.set_inputs(inputs),
+            Self::Atomiswave(c) => c.set_inputs(inputs),
         }
         Ok(())
     }
@@ -232,6 +243,7 @@ impl ArcadeMachine {
             Self::Frogger(c) => c.board.reset(),
             Self::System32(c) => c.board.reset(),
             Self::Model1(c) => c.board.reset(),
+            Self::Atomiswave(c) => c.reset(),
         }
     }
     pub(crate) fn advance<X: Exec>(&mut self, exec: &mut Execution<'_, X>, sink: &mut impl Sink) {
@@ -243,6 +255,7 @@ impl ArcadeMachine {
             Self::Frogger(c) => c.advance(exec, sink),
             Self::System32(c) => c.advance(exec, sink),
             Self::Model1(c) => c.advance(exec, sink),
+            Self::Atomiswave(c) => c.advance(exec, sink),
         }
     }
 }

@@ -446,6 +446,7 @@ fn cps2_refuses_wrong_board_media_dips_and_battery_before_execution() {
     }
 }
 
+mod atomiswave;
 mod cps2;
 mod system32;
 

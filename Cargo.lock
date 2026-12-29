@@ -4324,14 +4324,23 @@ name = "top-machine-arcade"
 version = "0.1.0"
 dependencies = [
  "sha2 0.10.9",
+ "top-aica",
  "top-arcade",
+ "top-arcade-atomiswave",
  "top-arcade-cps1",
  "top-arcade-cps2",
  "top-arcade-cps3",
  "top-arcade-frogger",
  "top-arcade-model1",
  "top-arcade-system32",
+ "top-arm",
+ "top-audio",
  "top-core",
+ "top-holly",
+ "top-holly-board",
+ "top-maple",
+ "top-pvr2",
+ "top-sh7750",
  "top-state",
  "top-time",
 ]

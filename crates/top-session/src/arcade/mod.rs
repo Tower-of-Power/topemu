@@ -8,7 +8,7 @@ use crate::{
     set_output::Output,
     system::stopped,
 };
-use alloc::{format, string::String, vec, vec::Vec};
+use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use core::num::NonZeroU64;
 use top_core::{
     Slot, System,
@@ -80,7 +80,7 @@ const fn ratio(numerator: u64, denominator: u64) -> Ratio {
 
 pub struct ArcadeSession {
     system: System<Arcade>,
-    recovery: Slot<ArcadeMachine>,
+    recovery: Box<Slot<ArcadeMachine>>,
     video: Output,
     info: CoreInfo,
     options: Vec<OptionDef>,
@@ -178,7 +178,7 @@ impl ArcadeSession {
             BoardId::Model1 => ratio(u64::from(width), u64::from(height)),
         };
         Self {
-            recovery: system.slot(),
+            recovery: Box::new(system.slot()),
             system,
             video: Output {
                 width,
