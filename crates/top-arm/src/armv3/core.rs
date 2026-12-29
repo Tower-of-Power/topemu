@@ -566,6 +566,46 @@ impl Arm60 {
         true
     }
 
+    /// Returns `true` when the core sits cleanly at an instruction boundary
+    /// with no pending transfer or queued prefetch abort.
+    #[must_use]
+    pub const fn is_at_boundary(&self) -> bool {
+        matches!(self.s.stage, Stage::Boundary)
+            && matches!(self.s.pending.receipt, Receipt::Idle)
+            && !self.s.pipe_abort[0]
+            && !self.s.pipe_abort[1]
+    }
+
+    /// Advances internal synchronous-bus bookkeeping after a proved idle-loop
+    /// collapse (`cycles` bus cycles and `transfers` bus transfers ending with
+    /// a branch `last_op` at `last_insn_pc` back to `target_pc`).
+    ///
+    /// Returns `false` without mutating state if the core is not cleanly at an
+    /// instruction boundary.
+    #[must_use]
+    pub fn advance_idle_bookkeeping(
+        &mut self,
+        cycles: u64,
+        transfers: u32,
+        last_insn_pc: u32,
+        last_op: u32,
+        target_pc: u32,
+    ) -> bool {
+        if !self.is_at_boundary() {
+            return false;
+        }
+        if cycles > 0 {
+            self.s.now = self.s.now.saturating_add(cycles);
+            self.s.phase_floor = self.s.phase_floor.max(self.s.now.saturating_sub(1));
+            self.s.seq = self.s.seq.wrapping_add(transfers);
+            self.s.insn_pc = self.pc(last_insn_pc);
+            self.s.op = last_op;
+            self.s.refill_pc = self.pc(target_pc);
+            self.s.refill = Refill::Instruction;
+        }
+        true
+    }
+
     /// `mode().is_26bit()` without decoding the mode.
     pub(super) const fn in_26bit_mode(&self) -> bool {
         self.s.cpsr & 0x1C == 0

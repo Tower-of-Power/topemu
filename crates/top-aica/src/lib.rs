@@ -111,7 +111,10 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+extern crate alloc;
+
 pub mod arm_bus;
+pub mod arm_play;
 pub mod chip;
 pub mod clock;
 pub mod common;
@@ -126,6 +129,11 @@ pub mod play;
 pub mod slot;
 
 pub use arm_bus::{ArmClock, ArmTarget, Side};
+pub use arm_play::{
+    AicaArmBlock, AicaArmBlockExecutor, AicaArmDecodedOp, AicaArmHost, AicaArmOpClass,
+    AicaArmPlayEngine, AicaArmStepResult, AicaPlayConfig, AicaPlayStats, IdleLoopKind,
+    IdleLoopMatch, pack_arm_mode,
+};
 pub use chip::Chip;
 pub use clock::Clock;
 pub use common::{CommonRegs, Effect, Interrupt};

@@ -344,7 +344,7 @@ fn load<const N: usize>(memory: &[u8], at: u32) -> [u8; N] {
 }
 
 /// The whole DMA inside the chip (quirk 4).
-fn run_dma<M: SoundMemory + ?Sized>(chip: &mut Chip, memory: &mut M) {
+pub(crate) fn run_dma<M: SoundMemory + ?Sized>(chip: &mut Chip, memory: &mut M) {
     let [high, low, register, length] = chip.common.dma;
     let start = (u32::from(high >> 9) << 16) | u32::from(low);
     let first = u32::from(register & 0x7FFC);

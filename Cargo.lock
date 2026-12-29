@@ -3307,6 +3307,7 @@ dependencies = [
 name = "top-aica"
 version = "0.1.0"
 dependencies = [
+ "top-block",
  "top-state",
  "top-time",
 ]
@@ -3814,6 +3815,7 @@ version = "0.1.0"
 dependencies = [
  "top-aica",
  "top-arm",
+ "top-block",
  "top-disc",
  "top-gdrom",
  "top-holly",
