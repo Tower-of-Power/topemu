@@ -17,13 +17,17 @@
 //!    `B = Y + 55/32 U'`, with `U'` and `V'` counted from 128, clamped to 8
 //!    bits. (official \[1] §3.6.1.2, confidence high) The fractions are cut off
 //!    towards zero, one per component. (confidence low, U-5223)
-//! 3. The code book of a compressed texture has 64 bits per entry in every
-//!    format: four texels of 16 bits, eight of 8 bits or sixteen of 4 bits.
-//!    (official \[1] §3.7.9.3, confidence high)
-//! 4. Raster order ignores the mip-map bit. (official \[1] §3.6.4, confidence
-//!    high) It ignores the code book bit too. (\[2], confidence low) A
-//!    mip-mapped texture is square with the U size. (official \[1] §3.6.4,
-//!    confidence high)
+//! 3. The code book of a compressed texture has 64 bits (8 bytes) per entry in
+//!    every format: four texels of 16 bits (2×2 twiddled block), eight of 8
+//!    bits or sixteen of 4 bits. Small VQ textures need no separate mode: base
+//!    addresses and index offsets wrap modulo the 8 MiB VRAM window.
+//!    (official \[1] §3.6.2.2, §3.7.9.3, confidence high)
+//! 4. Raster and stride textures ignore the mip-map bit (official \[1] §3.6.4,
+//!    confidence high) and the code book bit (\[2], confidence low). A stride
+//!    texture takes its line pitch from `TEXT_CONTROL[4:0] * 32` texels while
+//!    still using `u_size` and `v_size` for coordinate scaling and wrapping.
+//!    A mip-mapped texture is square with `u_size`. (official \[1] §3.6.2.1,
+//!    §3.6.4, §8.4.2, confidence high)
 //! 5. A position is cut to 1/256 of a texel. With bit 2 of `HALF_OFFSET` texels
 //!    are sampled at their centres, which moves the position by almost half a
 //!    texel. (official \[1] §8.4.2 for the bit; the arithmetic from \[2],
@@ -34,32 +38,41 @@
 //! 7. The four weights of the bilinear filter add up to exactly one, so four
 //!    texels of alpha 255 give 255. The document needs that for punch-through
 //!    polygons. (§3.4.7.2.2, confidence medium; \[2] loses up to two steps)
-//! 8. The trilinear passes act as point sampling without mip maps. (official
-//!    \[1] §3.7.9.2, confidence high)
-//! 9. Stored levels can be inspected independently of the filter. The 1×1
-//!    level of a YUV texture holds a single RGB565 word in place of a YUV
-//!    pair. (official \[1] §3.6.2.4, confidence high, U-5222)
+//! 8. The trilinear passes act as point sampling without mip maps (including
+//!    on raster and stride textures, which ignore the mip-map bit). (official
+//!    \[1] §3.6.4, §3.7.9.2, confidence high)
+//! 9. Stored levels can be inspected independently of the filter via
+//!    [`Texture::level`] and sampled via [`Texture::sample_level`] /
+//!    [`Texture::sample_mip`] (hooks for `PVR-17`). The 1×1 level of a YUV
+//!    texture holds a single RGB565 word in place of a YUV pair. (official \[1]
+//!    §3.6.2.4, confidence high, U-5222 resolved)
 //!
 //! ## Not implemented
 //!
-//! - Automatic choice of the mip-map level: drawing uses the largest. Trilinear
-//!   pass A then gives the bilinear colour and pass B gives nothing. (U-5239)
+//! - Automatic choice of the mip-map level (`PVR-17`): drawing passes
+//!   [`MipSelection::BASE`], using the largest level. Trilinear pass A then
+//!   gives the bilinear colour and pass B gives nothing. (U-5239)
 //! - The brightness of bump maps: alpha is 255. (U-5239)
 //! - Super-sampling, big-endian code books and indices, and the bank bit of
 //!   `TEXT_CONTROL`.
 //!
 //! ## References
 //!
-//! 1. Sega Enterprises, *Dreamcast / `Dev.Box` System Architecture*.
-//! 2. `refsw-offline`, `src/refsw_pixel.cpp` and `src/TexCacheEntry.cpp`.
-//!    <https://github.com/skmp/refsw-offline>
+//! 1. Sega Enterprises, *Dreamcast / `Dev.Box` System Architecture*,
+//!    2 September 1999: §§3.4.7, 3.6.1.2, 3.6.2.1, 3.6.2.2, 3.6.2.4, 3.6.3,
+//!    3.6.4, 3.7.9.2, 3.7.9.3, and 8.4.2.
+//! 2. `refsw-offline` (`cd4551565257e3f567e9d87f3d518be6b45d05b2`),
+//!    `src/refsw_pixel.cpp:72-147`, `src/TexCacheEntry.cpp:104-294`, and
+//!    `src/TexConv.h:105-420`. <https://github.com/skmp/refsw-offline>
+//! 3. `docs/research/dc/pvr2-rounding-and-sorting.md` (§4.3) and
+//!    `docs/unknowns/U-5222-dc-texture-mipmap-offsets-and-reserved-format.md`.
 
 use top_pvr2_format::param::FilterMode;
 pub use top_pvr2_format::param::{TextureControl, TspWord};
 pub use top_pvr2_format::texture::PixelFormat;
 use top_pvr2_format::texture::{
-    SIZE, VQ_CODEBOOK_BYTES, level_start, palette4_index, palette8_index, stride_width,
-    twiddled_index,
+    SIZE, level_start, palette4_index, palette8_index, stride_width, twiddled_index,
+    vq_codebook_offset, vq_index_location,
 };
 use top_pvr2_format::{bit, bits};
 
@@ -68,6 +81,34 @@ use crate::scene::Snapshot;
 
 /// Alpha, red, green and blue.
 pub type Colour = [u8; 4];
+
+/// Mip-map level selection passed to [`Texture::sample_mip`].
+///
+/// `PVR-17` will compute this per pixel or per polygon from the texture
+/// coordinate derivatives, `ISP/TSP.dcalc_ctrl` and `TSP.mipmap_d_adjust`
+/// (U-5239). Until those equations are settled, shading passes [`Self::BASE`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MipSelection {
+    /// Zero-based mip-map level (`0` = largest, `levels - 1` = 1×1).
+    pub level: u32,
+    /// Fractional blend weight (`0..=255`) towards `level + 1` for two-pass
+    /// trilinear filtering (`PVR-17`, U-5239).
+    pub fraction: u8,
+}
+
+impl MipSelection {
+    /// Largest stored level (`level = 0`, `fraction = 0`).
+    pub const BASE: Self = Self {
+        level: 0,
+        fraction: 0,
+    };
+
+    /// Creates a whole-level selection with zero trilinear fraction.
+    #[must_use]
+    pub const fn exact(level: u32) -> Self {
+        Self { level, fraction: 0 }
+    }
+}
 
 /// Decode a palette RAM word using the current `PAL_RAM_CTRL`.
 #[must_use]
@@ -144,6 +185,24 @@ impl<'a> Texture<'a> {
         }
     }
 
+    /// Whether vector quantisation is active for this texture (quirks 3 and 4).
+    #[must_use]
+    pub const fn is_vq(&self) -> bool {
+        self.stride().is_none() && self.control.vq()
+    }
+
+    /// Whether mip-mapping is active for this texture (quirk 4).
+    #[must_use]
+    pub const fn is_mipmapped(&self) -> bool {
+        self.levels() > 1
+    }
+
+    /// Whether this texture uses the `TEXT_CONTROL` stride width (quirk 4).
+    #[must_use]
+    pub const fn is_stride(&self) -> bool {
+        self.stride().is_some() && self.control.stride_select()
+    }
+
     /// Number of stored levels, including the full resolution.
     #[must_use]
     pub const fn levels(&self) -> u32 {
@@ -151,6 +210,16 @@ impl<'a> Texture<'a> {
             self.tsp.u_size().trailing_zeros() + 1
         } else {
             1
+        }
+    }
+
+    /// Zero-based index of the currently selected mip-map level (`0` = largest).
+    #[must_use]
+    pub const fn mip_level(&self) -> u32 {
+        if self.is_mipmapped() {
+            (self.levels() - 1) - self.size[0].trailing_zeros()
+        } else {
+            0
         }
     }
 
@@ -186,26 +255,32 @@ impl<'a> Texture<'a> {
 
     /// The stored bits of a texel inside the texture.
     fn stored(&self, x: u32, y: u32) -> u32 {
-        let width = self.control.pixel_format().bits_per_texel();
+        let format = self.control.pixel_format();
+        let width = format.bits_per_texel();
         let mut address = 8 * self.control.address();
         let index = match self.layout {
-            Layout::Raster { stride } => y * stride + x,
+            Layout::Raster { stride } => y.wrapping_mul(stride).wrapping_add(x),
             Layout::Twiddled { start } => {
                 let [log2_width, log2_height] = self.size.map(u32::trailing_zeros);
                 let index = start + twiddled_index(x, y, log2_width, log2_height);
                 if self.control.vq() {
-                    let texels = 64 / width;
-                    let code = self.byte(address + VQ_CODEBOOK_BYTES + index / texels);
-                    address += 8 * code;
-                    index % texels
+                    let (index_offset, sub) = vq_index_location(index, format);
+                    let code = self.byte(address.wrapping_add(index_offset));
+                    address = address.wrapping_add(vq_codebook_offset(code));
+                    sub
                 } else {
                     index
                 }
             }
         };
-        let place = address + index * width / 8;
+        let byte_offset = match width {
+            16 => index.wrapping_shl(1),
+            8 => index,
+            _ => index >> 1,
+        };
+        let place = address.wrapping_add(byte_offset);
         match width {
-            16 => self.byte(place) | self.byte(place + 1) << 8,
+            16 => self.byte(place) | self.byte(place.wrapping_add(1)) << 8,
             8 => self.byte(place),
             _ => bits(self.byte(place), 4 * (index & 1), 4),
         }
@@ -256,9 +331,40 @@ impl<'a> Texture<'a> {
         palette_colour(self.snapshot.registers.palette_control, entry)
     }
 
-    /// The filtered colour at a position in texels.
+    /// The filtered colour at a position in texels of the current level.
     #[must_use]
     pub fn sample(&self, u: Real, v: Real) -> Colour {
+        self.sample_mip(u, v, MipSelection::exact(self.mip_level()))
+    }
+
+    /// The filtered colour at `(u, v)` (in texels of the current level) sampled
+    /// from mip-map `level`, clamped to the stored chain.
+    ///
+    /// For non-mip-mapped textures `level` is ignored.
+    #[must_use]
+    pub fn sample_level(&self, u: Real, v: Real, level: u32) -> Colour {
+        self.sample_mip(u, v, MipSelection::exact(level))
+    }
+
+    /// The filtered colour at `(u, v)` (in texels of the current level) using
+    /// an explicit [`MipSelection`] (hook for `PVR-17`; automatic level
+    /// calculation and trilinear pass weighting remain open in U-5239).
+    #[must_use]
+    pub fn sample_mip(&self, u: Real, v: Real, selection: MipSelection) -> Colour {
+        if self.is_mipmapped() {
+            let target = selection.level.min(self.levels() - 1);
+            if target != self.mip_level() {
+                let selected = self.level(target).unwrap_or(*self);
+                let shift = i32::try_from(self.mip_level()).unwrap_or(0)
+                    - i32::try_from(target).unwrap_or(0);
+                let scale = Real::power_of_two(shift);
+                return selected.sample_current(u * scale, v * scale);
+            }
+        }
+        self.sample_current(u, v)
+    }
+
+    fn sample_current(&self, u: Real, v: Real) -> Colour {
         let half = bit(self.snapshot.registers.half_offset, 2);
         let fixed = |position: Real| {
             let scaled = position * Real::from_whole(256);
@@ -285,7 +391,7 @@ impl<'a> Texture<'a> {
             );
             self.texel(x, y)
         };
-        let mip_mapped = self.control.mipmapped();
+        let mip_mapped = self.is_mipmapped();
         let mut colour = match self.tsp.filter() {
             FilterMode::Point => texel(0, 0),
             FilterMode::TrilinearA | FilterMode::TrilinearB if !mip_mapped => texel(0, 0),

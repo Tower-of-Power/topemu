@@ -30,42 +30,55 @@
 //!    `(1,1)`. For a non-square texture only the low bits common to both
 //!    sides interleave; the remaining high bits of the longer side go above
 //!    them. (official \[1] §3.6, homebrew \[2], confidence high)
-//! 2. Palette textures are always twiddled. (official \[1], confidence high)
-//! 3. A VQ texture starts with a code book of 256 entries. Each entry is a 2
-//!    by 2 block of four 16-bit texels in twiddled order, 2048 bytes in all.
-//!    The index image follows: one byte per 2 by 2 block, twiddled.
-//!    (official \[1] §3.6, confidence high)
+//! 2. Palette textures are always twiddled: bits 26:21 (4-bit) or 26:25
+//!    (8-bit) of the texture control word carry the palette bank selector and
+//!    overlap the scan-order and stride bits. (official \[1] §3.7.9.3,
+//!    confidence high)
+//! 3. A VQ texture starts with a code book of 256 entries, 64 bits (8 bytes)
+//!    per entry, 2048 bytes in all: four 16-bit texels in a 2 by 2 twiddled
+//!    block, eight 8-bit texels, or sixteen 4-bit texels. The index image
+//!    follows: one byte per code-book entry in twiddled order. Small VQ
+//!    textures have no separate hardware flag; software points the base address
+//!    before the indices (wrapping across the 8 MiB VRAM window) or leaves
+//!    unused code-book entries unreferenced. (official \[1] §3.6.2.2,
+//!    §3.7.9.3, confidence high)
 //! 4. A YUV 4:2:2 texel pair is two 16-bit words: the first has Y0 in bits
 //!    15:8 and U in bits 7:0, the second has Y1 in bits 15:8 and V in bits
-//!    7:0. (official \[1], confidence high)
-//! 5. A stride texture is in raster order, has no mip-map levels, and takes
-//!    its width from `TEXT_CONTROL` in units of 32 texels. (official \[1],
-//!    confidence high)
+//!    7:0. (official \[1] §3.6.1.2, confidence high)
+//! 5. A stride texture is in raster order, ignores the mip-map and VQ bits,
+//!    cannot be paletted, and takes its line stride from `TEXT_CONTROL` bits
+//!    4:0 in units of 32 texels (0 to 992). (official \[1] §3.6.2.1, §3.6.4,
+//!    §8.4.2, confidence high)
 //! 6. A mip-mapped texture stores its levels from 1 by 1 upward and must be
-//!    square and twiddled. [`level_start`] gives the first texel of a level.
-//!    The table of the document has one column per format; all of them follow
-//!    from this one rule. A code book comes before the levels and does not
-//!    count. (official \[1] §3.6.2.4, confidence high)
+//!    square (sized by `u_size`) and twiddled. [`level_start`] and
+//!    [`MIP_LEVEL_STARTS`] give the first texel slot of each level (slot 3 for
+//!    1 by 1, `4 + (s * s - 4) / 3` for side `s >= 2`); [`level_byte_offset`]
+//!    and [`vq_level_byte_offset`] convert that rule to the byte-offset table
+//!    of §3.6.2.4. A code book comes before the levels and does not count.
+//!    (official \[1] §3.6.2.4, §3.6.4, confidence high, U-5222 resolved)
 //! 7. The palette RAM has 1024 entries. A 4-bit texture selects entry
 //!    `selector * 16 + texel` with a 6-bit selector; an 8-bit texture selects
-//!    `selector * 256 + texel` with a 2-bit selector. (official \[1],
+//!    `selector * 256 + texel` with a 2-bit selector. (official \[1] §3.7.9.3,
 //!    confidence high)
 //! 8. Format code 7 is reserved and regarded as ARGB 1555. (official \[1]
-//!    §3.7.9.3, confidence high)
+//!    §3.7.9.3, confidence high, U-5222 resolved)
 //! 9. The 1 by 1 level of a YUV texture is stored as RGB 565. (official \[1]
-//!    §3.6.2.4, confidence high)
+//!    §3.6.2.4, confidence high, U-5222 resolved)
 //!
 //! ## References
 //!
 //! 1. Sega Enterprises, *Dreamcast / `Dev.Box` System Architecture*,
-//!    developer documentation, §2.4 "Texture memory" and §3.6 "Textures".
-//!    Quoted from memory in this pass; re-read against the document before
-//!    the first build.
+//!    developer documentation, 2 September 1999: §2.4 "Texture memory",
+//!    §3.6 "Textures" (§3.6.1.2, §3.6.2.1, §3.6.2.2, §3.6.2.4, §3.6.4),
+//!    §3.7.9.3 "Texture Control Word", and §8.4.2 (`TEXT_CONTROL`).
 //! 2. `KallistiOS`, the homebrew system library, texture loader
-//!    (`hardware/pvr/pvr_texture.c`) and texture format codes
-//!    (`dc/pvr/pvr_header.h`). <https://github.com/KallistiOS/KallistiOS>
+//!    (`kernel/arch/dreamcast/hardware/pvr/pvr_texture.c`) and texture format
+//!    codes (`include/dc/pvr/pvr_header.h`).
+//!    <https://github.com/KallistiOS/KallistiOS>
 //! 3. Marcus Comstedt, *Dreamcast Programming*, "`PowerVR`", section on the
 //!    two views of texture memory. <https://mc.pp.se/dc/pvr.html>
+//! 4. `docs/unknowns/U-5222-dc-texture-mipmap-offsets-and-reserved-format.md`
+//!    and `docs/research/dc/pvr2-rounding-and-sorting.md` (§4.3).
 
 /// Physical address of the 64-bit view of texture memory.
 pub const VIEW64_BASE: u32 = 0x0400_0000;
@@ -75,10 +88,31 @@ pub const VIEW32_BASE: u32 = 0x0500_0000;
 pub const SIZE: u32 = 0x0080_0000;
 /// Size of one SDRAM bank in bytes.
 pub const BANK_SIZE: u32 = 0x0040_0000;
-/// Size in bytes of the code book at the start of a VQ texture.
-pub const VQ_CODEBOOK_BYTES: u32 = 2048;
+/// Size in bytes of one code-book entry (64 bits) of a VQ texture.
+pub const VQ_ENTRY_BYTES: u32 = 8;
 /// Number of code-book entries of a VQ texture.
 pub const VQ_CODEBOOK_ENTRIES: u32 = 256;
+/// Size in bytes of the code book at the start of a VQ texture.
+pub const VQ_CODEBOOK_BYTES: u32 = VQ_CODEBOOK_ENTRIES * VQ_ENTRY_BYTES;
+/// Log base 2 of the largest texture side (1024 texels).
+pub const MAX_MIP_LOG2: u32 = 10;
+/// Number of mip-map levels in a full 1024×1024 chain (1×1 through 1024×1024).
+pub const MAX_MIP_LEVELS: u32 = MAX_MIP_LOG2 + 1;
+/// First texel slot of each mip-map level, indexed by `log2(side)` from `0`
+/// (1×1) to `10` (1024×1024) (quirk 6, U-5222).
+pub const MIP_LEVEL_STARTS: [u32; 11] = [
+    level_start(0),
+    level_start(1),
+    level_start(2),
+    level_start(3),
+    level_start(4),
+    level_start(5),
+    level_start(6),
+    level_start(7),
+    level_start(8),
+    level_start(9),
+    level_start(10),
+];
 
 /// Texel format, texture control word bits 29:27.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,6 +163,12 @@ impl PixelFormat {
     #[must_use]
     pub const fn is_palette(self) -> bool {
         matches!(self, Self::Palette4 | Self::Palette8)
+    }
+
+    /// Number of texels packed into one 64-bit VQ code-book entry (quirk 3).
+    #[must_use]
+    pub const fn vq_texels_per_entry(self) -> u32 {
+        (VQ_ENTRY_BYTES * 8) / self.bits_per_texel()
     }
 }
 
@@ -193,6 +233,44 @@ pub const fn level_start(log2_side: u32) -> u32 {
     4 + ((1 << (2 * log2_side)) - 4) / 3
 }
 
+/// Byte offset from the start of an uncompressed mip-map chain to the byte
+/// containing the first texel of the level whose side is `1 << log2_side`
+/// (quirk 6, U-5222).
+///
+/// For 4-bit palette textures at `log2_side == 0` (1×1), texel slot 3 lies in
+/// the high nibble of byte 1.
+#[must_use]
+pub const fn level_byte_offset(log2_side: u32, format: PixelFormat) -> u32 {
+    level_start(log2_side) * format.bits_per_texel() / 8
+}
+
+/// Byte offset from the start of the VQ index stream (immediately after the
+/// 2048-byte code book) to the index byte containing the first texel of the
+/// mip-map level whose side is `1 << log2_side` (quirk 6, U-5222).
+#[must_use]
+pub const fn vq_level_byte_offset(log2_side: u32, format: PixelFormat) -> u32 {
+    level_start(log2_side) / format.vq_texels_per_entry()
+}
+
+/// Byte offset of VQ code-book entry `code` (masked to 8 bits) relative to the
+/// texture base address (quirk 3).
+#[must_use]
+pub const fn vq_codebook_offset(code: u32) -> u32 {
+    VQ_ENTRY_BYTES * (code & (VQ_CODEBOOK_ENTRIES - 1))
+}
+
+/// Index-byte offset (from the texture base address, past the 2048-byte code
+/// book) and texel slot inside the 64-bit code-book entry for a linear
+/// twiddled `texel_index` (quirk 3).
+#[must_use]
+pub const fn vq_index_location(texel_index: u32, format: PixelFormat) -> (u32, u32) {
+    let texels = format.vq_texels_per_entry();
+    (
+        VQ_CODEBOOK_BYTES + texel_index / texels,
+        texel_index % texels,
+    )
+}
+
 /// Palette RAM index of a 4-bit palette texel (quirk 7).
 #[must_use]
 pub const fn palette4_index(selector: u32, texel: u32) -> u32 {
@@ -205,8 +283,8 @@ pub const fn palette8_index(selector: u32, texel: u32) -> u32 {
     ((selector & 3) << 8) | (texel & 0xFF)
 }
 
-/// Width in texels of a stride texture for a `TEXT_CONTROL` stride value
-/// (quirk 5).
+/// Width in texels of a stride texture for a `TEXT_CONTROL` register value (or
+/// its bits 4:0) (quirk 5).
 #[must_use]
 pub const fn stride_width(stride: u32) -> u32 {
     (stride & 0x1F) * 32

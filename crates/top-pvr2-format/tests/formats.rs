@@ -8,8 +8,10 @@ use top_pvr2_format::param::{
 };
 use top_pvr2_format::region::{ObjectEntry, RegionEntry, vertex_words};
 use top_pvr2_format::texture::{
-    BANK_SIZE, PixelFormat, SIZE, level_start, palette4_index, palette8_index, stride_width,
-    twiddled_index, view32_to_view64, view64_to_view32,
+    BANK_SIZE, MAX_MIP_LEVELS, MAX_MIP_LOG2, MIP_LEVEL_STARTS, PixelFormat, SIZE,
+    VQ_CODEBOOK_BYTES, VQ_CODEBOOK_ENTRIES, VQ_ENTRY_BYTES, level_byte_offset, level_start,
+    palette4_index, palette8_index, stride_width, twiddled_index, view32_to_view64,
+    view64_to_view32, vq_codebook_offset, vq_index_location, vq_level_byte_offset,
 };
 
 #[test]
@@ -52,30 +54,109 @@ fn twiddled_order() {
 fn palette_and_stride() {
     assert_eq!(palette4_index(63, 15), 1023);
     assert_eq!(palette8_index(3, 255), 1023);
+    assert_eq!(stride_width(0), 0);
+    assert_eq!(stride_width(1), 32);
+    assert_eq!(stride_width(10), 320);
     assert_eq!(stride_width(20), 640);
+    assert_eq!(stride_width(31), 992);
+    assert_eq!(stride_width(0xFFFF_FFE0 | 20), 640);
     assert_eq!(PixelFormat::from_bits(5).bits_per_texel(), 4);
     assert_eq!(PixelFormat::from_bits(7).bits_per_texel(), 16);
 }
 
+#[test]
+fn vq_codebook_and_index_locations() {
+    assert_eq!(VQ_CODEBOOK_ENTRIES, 256);
+    assert_eq!(VQ_ENTRY_BYTES, 8);
+    assert_eq!(VQ_CODEBOOK_BYTES, 2048);
+    assert_eq!(VQ_CODEBOOK_ENTRIES * VQ_ENTRY_BYTES, VQ_CODEBOOK_BYTES);
+
+    for format in [
+        PixelFormat::Argb1555,
+        PixelFormat::Rgb565,
+        PixelFormat::Argb4444,
+        PixelFormat::Yuv422,
+        PixelFormat::BumpMap,
+        PixelFormat::Reserved,
+    ] {
+        assert_eq!(format.vq_texels_per_entry(), 4);
+    }
+    assert_eq!(PixelFormat::Palette8.vq_texels_per_entry(), 8);
+    assert_eq!(PixelFormat::Palette4.vq_texels_per_entry(), 16);
+
+    assert_eq!(vq_codebook_offset(0), 0);
+    assert_eq!(vq_codebook_offset(1), 8);
+    assert_eq!(vq_codebook_offset(255), 2040);
+    assert_eq!(vq_codebook_offset(256), 0);
+
+    assert_eq!(vq_index_location(0, PixelFormat::Argb1555), (2048, 0));
+    assert_eq!(vq_index_location(3, PixelFormat::Argb1555), (2048, 3));
+    assert_eq!(vq_index_location(4, PixelFormat::Argb1555), (2049, 0));
+    assert_eq!(
+        vq_index_location(twiddled_index(2, 0, 3, 3), PixelFormat::Rgb565),
+        (2050, 0)
+    );
+    assert_eq!(
+        vq_index_location(level_start(10), PixelFormat::Argb4444),
+        (2048 + 0x1_5556, 0)
+    );
+    assert_eq!(vq_index_location(7, PixelFormat::Palette8), (2048, 7));
+    assert_eq!(vq_index_location(8, PixelFormat::Palette8), (2049, 0));
+    assert_eq!(vq_index_location(15, PixelFormat::Palette4), (2048, 15));
+    assert_eq!(vq_index_location(16, PixelFormat::Palette4), (2049, 0));
+}
+
 /// The table of §3.6.2.4: byte offsets for 8-bit texels, which are also the
-/// offsets in texels of the other formats.
+/// offsets in texels of the other formats, plus byte offsets for 16-bit,
+/// 4-bit and VQ textures across all 11 levels (1×1..1024×1024).
 #[test]
 fn mip_map_levels() {
+    assert_eq!(MAX_MIP_LOG2, 10);
+    assert_eq!(MAX_MIP_LEVELS, 11);
     let table = [
         0x3, 0x4, 0x8, 0x18, 0x58, 0x158, 0x558, 0x1558, 0x5558, 0x1_5558, 0x5_5558,
     ];
+    assert_eq!(MIP_LEVEL_STARTS, table);
     for (level, expected) in (0..).zip(table) {
         assert_eq!(level_start(level), expected);
     }
-    // 16-bit texels, then indices of a code book for four texels each.
-    assert_eq!(
-        [0, 1, 2, 10].map(|n| 2 * level_start(n)),
-        [6, 8, 0x10, 0xA_AAB0]
-    );
-    assert_eq!(
-        [0, 1, 2, 3, 10].map(|n| level_start(n) / 4),
-        [0, 1, 2, 6, 0x1_5556]
-    );
+
+    let bytes_16 = [
+        0x6, 0x8, 0x10, 0x30, 0xB0, 0x2B0, 0xAB0, 0x2AB0, 0xAAB0, 0x2_AAB0, 0xA_AAB0,
+    ];
+    let bytes_4 = [
+        0x1, 0x2, 0x4, 0xC, 0x2C, 0xAC, 0x2AC, 0xAAC, 0x2AAC, 0xAAAC, 0x2_AAAC,
+    ];
+    let bytes_vq16 = [
+        0x0, 0x1, 0x2, 0x6, 0x16, 0x56, 0x156, 0x556, 0x1556, 0x5556, 0x1_5556,
+    ];
+    for level in 0..=MAX_MIP_LOG2 {
+        let index = level as usize;
+        assert_eq!(
+            level_byte_offset(level, PixelFormat::Argb1555),
+            bytes_16[index]
+        );
+        assert_eq!(
+            level_byte_offset(level, PixelFormat::Rgb565),
+            bytes_16[index]
+        );
+        assert_eq!(
+            level_byte_offset(level, PixelFormat::Argb4444),
+            bytes_16[index]
+        );
+        assert_eq!(
+            level_byte_offset(level, PixelFormat::Palette8),
+            table[index]
+        );
+        assert_eq!(
+            level_byte_offset(level, PixelFormat::Palette4),
+            bytes_4[index]
+        );
+        assert_eq!(
+            vq_level_byte_offset(level, PixelFormat::Argb1555),
+            bytes_vq16[index]
+        );
+    }
 }
 
 #[test]

@@ -81,7 +81,7 @@ use crate::number::Real;
 use crate::params::{Primitive, Tag};
 use crate::scene::{Registers, Snapshot};
 use crate::setup::Plane;
-use crate::texture::{Colour, Texture};
+use crate::texture::{Colour, MipSelection, Texture};
 
 /// The two accumulation buffers at one pixel: primary, then secondary.
 pub type Accumulators = [Colour; 2];
@@ -226,7 +226,7 @@ impl<'a> Shader<'a> {
             None => base,
             Some((texture, position)) => {
                 let [u, v] = position.map(|plane| plane.at(point[0], point[1]) / depth);
-                let texel = texture.sample(u, v);
+                let texel = texture.sample_mip(u, v, MipSelection::BASE);
                 combine(area.tsp.shade(), base, texel, offset.unwrap_or_default())
             }
         };
