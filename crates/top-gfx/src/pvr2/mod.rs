@@ -946,11 +946,8 @@ mod tests {
 
         // Scale > 1x is forbidden under Exact.
         let scale2 = InternalScale::new(2).unwrap();
-        let exact_scaled = TranslateConfig::native(32, 32).with_exact_profile(true);
-        let bad_cfg = TranslateConfig {
-            scale: scale2,
-            ..exact_scaled
-        };
+        let mut bad_cfg = TranslateConfig::native(32, 32).with_exact_profile(true);
+        bad_cfg.scale = scale2;
         assert_eq!(
             translate_snapshot(&snap, bad_cfg).unwrap_err(),
             TranslateError::ScaleForbiddenInExact(scale2)
