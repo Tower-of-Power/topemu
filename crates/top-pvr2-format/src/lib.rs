@@ -19,7 +19,8 @@
 //!
 //! ## Known unknowns
 //!
-//! - U-5222: mip-map level offsets and texture format code 7.
+//! - U-5222: mip-map level offsets and texture format code 7 (resolved by
+//!   Sega's *System Architecture* §§3.6.2.4, 3.7.9.3).
 //! - U-5225: object-list entry code 110.
 //!
 //! ## References
