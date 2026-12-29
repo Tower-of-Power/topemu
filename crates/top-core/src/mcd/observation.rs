@@ -173,6 +173,14 @@ impl<X: Exec> CdEvents<'_, '_, X> {
         }
     }
 
+    pub(super) fn instruction_bytes(&mut self, master: u8, address: u32, bytes: &[u8]) {
+        if X::OBSERVED
+            && let Some(obs) = self.0.exec.observer()
+        {
+            obs.md_bytes(master, address, bytes);
+        }
+    }
+
     fn history_slot(&self, slot: u8) -> Option<u8> {
         self.0.second_bank()?.source(slot)?.history
     }

@@ -448,9 +448,10 @@ impl TraceLog {
                         carry.dirty = false;
                     }
                     if let Some(entry) = self.entry_mut(carry.seq) {
+                        let master = u8::try_from(m).expect("CPU slot");
                         top_up_bytes(
-                            system,
-                            u8::try_from(m).expect("CPU slot"),
+                            |address| system.debug_byte(master_slot(master), address),
+                            master,
                             entry.pc,
                             &mut entry.bytes,
                             &mut entry.len,
@@ -474,8 +475,9 @@ impl TraceLog {
                             expected,
                             pc,
                         });
+                        let slot = master_slot(entry.master);
                         top_up_bytes(
-                            system,
+                            |address| system.debug_byte(slot, address),
                             entry.master,
                             entry.pc,
                             &mut entry.bytes,
@@ -729,6 +731,14 @@ impl<O: Observer, const REGISTERS: bool> Observer for TraceObserver<'_, O, REGIS
     }
 }
 
+const fn master_slot(master: u8) -> MasterSlot {
+    if master == 0 {
+        MasterSlot::M68000
+    } else {
+        MasterSlot::Z80
+    }
+}
+
 const fn pc_mask(master: u8) -> u32 {
     if master == 0 { 0x00ff_ffff } else { 0xffff }
 }
@@ -742,7 +752,7 @@ const fn max_bytes(master: u8) -> u8 {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn append_bytes(
+pub(crate) fn append_bytes(
     master: u8,
     mask: u32,
     max_len: u8,
@@ -778,31 +788,22 @@ fn append_bytes(
 }
 
 /// Opportunistically fill remaining bytes of an instruction still in-flight at a stop
-/// cut using side-effect-free `debug_byte` peeks, without crossing into the next instruction.
-fn top_up_bytes(
-    system: &System<Md>,
+/// cut using side-effect-free `peek` reads, without crossing into the next instruction.
+pub(crate) fn top_up_bytes(
+    peek: impl Fn(u32) -> Option<u8>,
     master: u8,
     pc: u32,
     buf: &mut [u8; MAX_TRACE_BYTES],
     len: &mut u8,
     mut expected: Option<u8>,
 ) {
-    let (cpu, slot, mask, max_len) = if master == 0 {
-        (
-            Cpu::M68k,
-            MasterSlot::M68000,
-            0x00ff_ffff_u32,
-            M68K_MAX_BYTES,
-        )
-    } else {
-        (Cpu::Z80, MasterSlot::Z80, 0xffff_u32, Z80_MAX_BYTES)
-    };
+    let (mask, max_len) = (pc_mask(master), max_bytes(master));
     if master == 0 && expected.is_none() && *len >= 2 {
         expected = Some(listing::m68k_bytes(u16::from_be_bytes([buf[0], buf[1]])).min(max_len));
     }
     if master == 1
         && *len > 0
-        && let Some(row) = listing::decode(cpu, pc, &buf[..usize::from(*len)])
+        && let Some(row) = listing::decode(Cpu::Z80, pc, &buf[..usize::from(*len)])
     {
         *len = u8::try_from(row.bytes.len()).expect("Z80 instruction bytes <= 4");
         buf[usize::from(*len)..].fill(0);
@@ -811,7 +812,7 @@ fn top_up_bytes(
     let mut cap = expected.unwrap_or(max_len).min(max_len);
     while *len < cap {
         let addr = pc.wrapping_add(u32::from(*len)) & mask;
-        let Some(byte) = system.debug_byte(slot, addr) else {
+        let Some(byte) = peek(addr) else {
             break;
         };
         buf[usize::from(*len)] = byte;
@@ -823,7 +824,7 @@ fn top_up_bytes(
             cap = decoded_len;
         }
         if master == 1
-            && let Some(row) = listing::decode(cpu, pc, &buf[..usize::from(*len)])
+            && let Some(row) = listing::decode(Cpu::Z80, pc, &buf[..usize::from(*len)])
         {
             *len = u8::try_from(row.bytes.len()).expect("Z80 instruction bytes <= 4");
             break;

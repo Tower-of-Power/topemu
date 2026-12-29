@@ -1082,8 +1082,8 @@ require a game started with Accurate. The available tools depend on the system.
 | Atari 7800 | Breakpoints, watchpoints and steps. No generic trace or code and data log. |
 | Master System, Game Gear, Jaguar | Breakpoints, watchpoints and steps. No trace or code and data log. |
 | Mega CD | Main 68000, Z80 and sub 68000: breakpoints, watchpoints, instruction and field steps, trace and memory writes to RAM. No code and data log. Mega LD has no debugger. |
-| 32X cartridge | Registers, current instruction, storage reads, disassembly, breakpoints, read and write watchpoints and instruction steps on the Main 68000, Z80 and both SH-2s. Bounded instruction trace on the two SH-2s. Memory writes to SDRAM and the frame buffer page being drawn. No code and data log. |
-| 32X CD | Breakpoints, read and write watchpoints and steps on the main 68000, Z80, sub 68000 and both SH-2s. Both SH-2s support bounded instruction trace. A cache miss can stop on a neighbouring address as the processor fills a 16-byte line. Integrity mode and CartFX-HUR disable the probe. Only physical Sub 68000 PRG RAM accepts writes. No code and data log. |
+| 32X cartridge | Registers, current instruction, storage reads, disassembly, breakpoints, read and write watchpoints and instruction steps on the Main 68000, Z80 and both SH-2s. Bounded instruction trace on any set of the four. Memory writes to SDRAM and the frame buffer page being drawn. No code and data log. |
+| 32X CD | Breakpoints, read and write watchpoints and steps on the main 68000, Z80, sub 68000 and both SH-2s. Bounded instruction trace on any set of the five. A cache miss can stop on a neighbouring address as the processor fills a 16-byte line. Integrity mode and CartFX-HUR disable the probe. Only physical Sub 68000 PRG RAM accepts writes. No code and data log. |
 | SNES | S-CPU and SPC700: breakpoints, watchpoints, steps, trace, code and data log, except `line`, `beam` and `source` steps. Cartridge processors: execution breakpoints on all but the SGB's, steps on the DSP-n, Cx4 and ST018, `run_to` also on the Super FX, and trace on the SA-1. |
 | NES, Famicom Disk System | Breakpoints, watchpoints, steps, trace, code and data log. A memory write needs the processor between instructions, so step one instruction first. |
 | 3DO | The ARM60 and the DSPP: breakpoints, watchpoints, steps, disassembly, trace, code and data log, last writer, memory writes, memory search and freezes. No conditions. DSPP breakpoints and watchpoints take word addresses, and its memory views take byte offsets. |
@@ -1103,6 +1103,11 @@ cycle. A 68000 word can match either byte address, and a long uses two
 word cycles. A Z80 transfer uses one byte. For example,
 `watchpoint.create {"cpu":"z80","access":"write","address":"0x1000"}`
 watches the Z80's own writes to that address.
+
+On both 32X systems, `trace.enable` without `cpu` records every processor in
+one list, in the order their instructions started. That is four on a
+cartridge and five on 32X CD. Name a `cpu` to record only that one. Trace
+rows on these systems do not include registers.
 
 On both 32X systems, an SH-2 cache hit reports the processor's data read
 at its original address, with the size and value it read. A watch can match

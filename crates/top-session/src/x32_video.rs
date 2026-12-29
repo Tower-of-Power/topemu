@@ -483,7 +483,7 @@ pub(crate) fn debug_field<const PEER: bool>(
                     pair,
                     &mut complete,
                 );
-                debug.commit_trace(sys.cut().edge);
+                debug.commit_trace(sys);
                 if !matches!(out, RunOutcome::Reached(t) if t == next && next != end) {
                     return (out, complete);
                 }
@@ -537,7 +537,7 @@ pub(crate) fn debug_x32cd_field(
                 if let Some(writers) = &mut debug.exec.obs.writers {
                     writers.retain();
                 }
-                debug.commit_trace(sys.next_md_tick().edge);
+                debug.commit_trace(sys);
                 if !matches!(outcome, RunOutcome::Reached(t) if t == next && next != end) {
                     return (outcome, complete);
                 }
