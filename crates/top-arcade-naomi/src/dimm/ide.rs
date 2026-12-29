@@ -150,6 +150,8 @@ impl Ide {
                 }
                 if opcode == 0xa0 {
                     self.interrupted = false;
+                    // A pending first grant belonged to the abandoned packet.
+                    self.bus = self.grant_delay();
                 }
             }
             0
@@ -249,12 +251,13 @@ impl Ide {
             if self.wait == Some(0) {
                 let motion = self.drive.motion();
                 let phase = self.drive.wait();
-                self.drive
-                    .elapse(Some(media))
-                    .map_err(|e| Error::MediaRead {
+                if let Err(e) = self.drive.elapse(Some(media)) {
+                    self.stop(bridge, true);
+                    return Err(Error::MediaRead {
                         frame: e.frame,
                         code: e.code,
-                    })?;
+                    });
+                }
                 self.refresh(motion);
                 if self.drive.state().regs.interrupt {
                     self.status |= IRQ;
@@ -397,6 +400,9 @@ impl Progress {
 
     fn fetch(&mut self, bridge: &Bridge) -> Result<(), Error> {
         let [addr, flags] = bridge.ram.descriptor(self.descriptor)?;
+        if addr == 0 && flags == 0 {
+            return Err(Error::Descriptor);
+        }
         let count = match flags & 0xffff {
             0 => 65536,
             n => n,

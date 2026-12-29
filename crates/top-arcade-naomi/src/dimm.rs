@@ -257,8 +257,8 @@ impl<P: Pic> Dimm<P> {
     /// cut is left pending. Schedule CPU parts separately between cuts.
     ///
     /// # Errors
-    /// A frame fault stops at the failed edge. Other faults stop DMA
-    /// without exposing any part of an interrupted load to G1.
+    /// A frame fault leaves the failed edge pending. Frame and transfer
+    /// faults abort DMA and revoke G1 access until a fresh load succeeds.
     pub fn advance_media(&mut self, ticks: u64) -> Result<(), Error> {
         let result = self.ide.advance(
             ticks,

@@ -451,24 +451,64 @@ fn cuts_inside_motion_sector_staging_and_acknowledgement() {
 }
 
 #[test]
-fn failed_late_hunk_refused_beat_and_interrupted_load_never_publish() {
+fn packet_restart_before_first_grant_uses_only_the_replacement_sector() {
+    let mut d = board();
+    load(&mut d, 1);
+    edge(&mut d);
+    assert_eq!(d.ide.drive.dma_ready(), 2048);
+    assert_eq!(d.pic.accepted, 0);
+    // The shared drive normally holds BSY during DMA. Exercise the bridge
+    // with an accepting task file while the first grant is still pending.
+    let mut state = *d.ide.drive.state();
+    state.regs.status &= !top_gdrom::regs::STATUS_BSY;
+    d.ide.drive.restore(&state).unwrap();
+    let [_, a, b, c] = (HD + 1).to_be_bytes();
+    packet(&mut d, [0x30, 0x20, a, b, c, 0, 0, 0, 0, 0, 1, 0]);
+    assert_eq!(d.local_access(BM + 2, 1, None), Ok(1));
+    assert_eq!(d.pic.accepted, 0);
+    finish(&mut d);
+    assert_eq!(d.pic.accepted, 2048);
+    assert_eq!(d.host_read(8), Ok(0x6160));
+}
+
+#[test]
+fn late_hunk_fault_revokes_the_prefix_and_requires_a_new_packet() {
     let mut d = mount(Density::MiB256, Some(HD + 1));
     load(&mut d, 2);
+    // The global ready gate alone cannot prove that the prefix was revoked.
+    for _ in 0..3 {
+        edge(&mut d);
+    }
+    assert_eq!(d.bridge.ram.host(0, d.profile.density), Ok(0x5f));
     let fault = Err(Error::MediaRead {
         frame: HD + 1,
         code: 17,
     });
     assert_eq!(d.advance_media(529_200_000_000), fault);
     assert_eq!(d.progress().committed, 2048);
+    assert_eq!(
+        d.bridge.ram.host(0, d.profile.density),
+        Err(Error::NotReady)
+    );
+    assert_eq!(d.local_access(BM + 2, 1, None), Ok(2));
     assert_eq!(d.next_media_edge(), Some(0));
     let cut = d.save_state();
     assert_eq!(d.advance_media(1), fault);
     same(&d, &cut);
     assert_eq!(d.host_read(8), Err(Error::NotReady));
     byte(&mut d, BM, 0);
-    assert!(!d.ready());
-    d.cold_load();
-    write(&mut d, BANK, 0x7810_c000);
+    byte(&mut d, BM + 2, 2);
+    assert_eq!(d.local_access(BM, 1, Some(9)), Err(Error::NotReady));
+    byte(&mut d, STATUS, 0); // NOP cancels the stalled sector read.
+    edge(&mut d);
+    byte(&mut d, STATUS, 0xa0);
+    byte(&mut d, BM, 9);
+    assert_eq!(d.local_access(BM + 2, 1, None), Ok(1));
+}
+
+#[test]
+fn refused_beat_never_publishes() {
+    let mut d = board();
     d.pic.refuse = true;
     load(&mut d, 1);
     assert_eq!(d.advance_media(529_200_000_000), Err(Error::DeviceFault));
@@ -477,6 +517,19 @@ fn failed_late_hunk_refused_beat_and_interrupted_load_never_publish() {
     assert_eq!(d.local_access(BM + 2, 1, None), Ok(2));
     byte(&mut d, BM + 2, 2);
     assert_eq!(d.local_access(BM + 2, 1, None), Ok(0));
+}
+
+#[test]
+fn empty_prd_is_rejected_but_a_zero_count_still_means_64_kib() {
+    let mut d = board();
+    write(&mut d, BM + 4, TABLE_PCI);
+    assert_eq!(d.local_access(BM, 1, Some(9)), Err(Error::Descriptor));
+    assert_eq!(d.progress(), Progress::default());
+    assert_eq!(d.local_access(BM, 1, None), Ok(0));
+    assert_eq!(d.local_access(BM + 2, 1, None), Ok(0));
+    write(&mut d, TABLE, FIRST);
+    byte(&mut d, BM, 9);
+    assert_eq!(d.progress().remaining, 65536);
 }
 
 #[test]
