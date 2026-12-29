@@ -849,6 +849,9 @@ impl MieHardware {
         self.state.tx_complete_at = None;
         self.state.xfer_ctrl &= !XFER_CTRL_TX_BUSY;
         if self.state.maple_flags & MAPLE_FLAG_TX_FINAL != 0 {
+            self.state.xfer_ctrl &= !(XFER_CTRL_RX_READY | XFER_CTRL_RX_CONT);
+            self.state.maple_in_len = 0;
+            self.state.maple_in_cursor = 0;
             self.state.maple_flags &= !MAPLE_FLAG_TX_FINAL;
             self.state.maple_flags |= MAPLE_FLAG_OUT_READY;
             self.state.maple_timeout_at = None;
