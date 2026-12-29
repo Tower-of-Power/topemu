@@ -189,8 +189,10 @@ impl Sh4PlayEngine {
         removed
     }
 
-    /// Moves one on-chip DMAC unit on `chip` and surgically invalidates any
-    /// physical code pages written by the transfer.
+    /// Moves one on-chip DMAC unit on `chip` and invalidates affected cached
+    /// blocks: surgically by physical code-page span for external RAM writes,
+    /// and conservatively (`invalidate_all`) when targeting Area-7 or P4
+    /// control/TLB space (`0x1C00_0000..`, `0xE000_0000..`).
     pub fn dma_unit<E: External + ?Sized>(
         &mut self,
         chip: &mut Sh7750,
@@ -198,7 +200,9 @@ impl Sh4PlayEngine {
     ) -> Option<Unit> {
         let unit = chip.dma_unit(external)?;
         if let Some(dest) = unit.destination {
-            if !in_area_7(dest & EXTERNAL_MASK) {
+            if in_area_7(dest & EXTERNAL_MASK) || dest >= 0xE000_0000 {
+                let _ = self.invalidate_all();
+            } else {
                 let _ = self.notify_dma_write(dest, unit.bytes);
             }
         }
@@ -481,7 +485,7 @@ impl<E: External + ?Sized, F: CodeMemoryPolicy> Sh4BlockExecutor<'_, E, F> {
                         return OpControl::Stop(BlockExit::BudgetExhausted);
                     }
                     let (exact_cost, exact_insns) =
-                        predict_exact_step_cost(self.chip, self.external);
+                        predict_exact_step_cost(self.chip, &*self.external);
                     if exact_cost > remaining_cycles || exact_insns > remaining_insns {
                         return OpControl::Stop(BlockExit::BudgetExhausted);
                     }
@@ -529,7 +533,7 @@ impl<E: External + ?Sized, F: CodeMemoryPolicy> Sh4BlockExecutor<'_, E, F> {
                         return OpControl::Stop(BlockExit::BudgetExhausted);
                     }
                     let (exact_cost, exact_insns) =
-                        predict_exact_step_cost(self.chip, self.external);
+                        predict_exact_step_cost(self.chip, &*self.external);
                     if exact_cost > remaining_cycles || exact_insns > remaining_insns {
                         return OpControl::Stop(BlockExit::BudgetExhausted);
                     }
@@ -547,17 +551,10 @@ impl<E: External + ?Sized, F: CodeMemoryPolicy> Sh4BlockExecutor<'_, E, F> {
                         run.consumed += issue;
                         run.retired += 1;
                         run.committed = true;
-                        if let Some(p4_addr) = effects.p4_access {
+                        if let Some(sync_addr) = effects.device_sync_addr(&self.policy) {
                             return OpControl::Stop(BlockExit::DeviceSync {
-                                address: u64::from(p4_addr),
+                                address: u64::from(sync_addr),
                             });
-                        }
-                        if let Some(phys) = effects.ext_access {
-                            if self.policy.is_mmio(phys) {
-                                return OpControl::Stop(BlockExit::DeviceSync {
-                                    address: u64::from(phys),
-                                });
-                            }
                         }
                         if self_inv
                             || matches!(dop.kind, OpKind::ModeMemory | OpKind::CacheBlock)
@@ -632,14 +629,14 @@ impl<E: External + ?Sized, F: CodeMemoryPolicy> Sh4BlockExecutor<'_, E, F> {
             base_cost
         };
 
-        if remaining_cycles < base_cost || remaining_insns < 2 {
+        if remaining_cycles < base_cost || remaining_insns == 0 {
             return BlockExit::BudgetExhausted;
         }
-        if remaining_cycles < worst_cost {
+        if remaining_cycles < worst_cost || remaining_insns < 2 {
             if run.retired > 0 {
                 return BlockExit::BudgetExhausted;
             }
-            let (exact_cost, exact_insns) = predict_exact_step_cost(self.chip, self.external);
+            let (exact_cost, exact_insns) = predict_exact_step_cost(self.chip, &*self.external);
             if exact_cost > remaining_cycles || exact_insns > remaining_insns {
                 return BlockExit::BudgetExhausted;
             }
@@ -737,8 +734,14 @@ impl<E: External + ?Sized, F: CodeMemoryPolicy> Sh4BlockExecutor<'_, E, F> {
                         run.consumed += base_cost;
                         run.retired += 2;
                         run.committed = true;
-                        BlockExit::Branch {
-                            target: u64::from(target),
+                        if let Some(sync_addr) = effects.device_sync_addr(&self.policy) {
+                            BlockExit::DeviceSync {
+                                address: u64::from(sync_addr),
+                            }
+                        } else {
+                            BlockExit::Branch {
+                                target: u64::from(target),
+                            }
                         }
                     }
                     Ok(false) => BlockExit::BudgetExhausted,
@@ -844,12 +847,15 @@ impl<E: External + ?Sized, F: CodeMemoryPolicy> BlockScheduler for Sh4BlockExecu
             return None;
         }
 
-        // Fast path: inspect the already-cached compiled block's pre-analyzed pattern.
+        // Fast path: inspect the already-cached compiled block's pre-analyzed pattern,
+        // accepting the hit only if its physical address still matches `phys`.
         if let Some(block) = self.engine.cache.peek(&key) {
-            if let Some(pattern) = block.idle_pattern {
-                return self.hint_for_pattern(pc, pattern);
+            if block.phys_start == phys {
+                if let Some(pattern) = block.idle_pattern {
+                    return self.hint_for_pattern(pc, pattern);
+                }
+                return None;
             }
-            return None;
         }
 
         // Secondary path for cold cache / 0-capacity cache when the bus allows passive peek.
@@ -933,7 +939,13 @@ impl<E: External + ?Sized, F: CodeMemoryPolicy> BlockScheduler for Sh4BlockExecu
             .tracker
             .key_for_span(u64::from(pc), key.mode, key.asid, span);
 
-        let block = if let Some(&cached) = self.engine.cache.get(&lookup_key) {
+        let cached_hit = self
+            .engine
+            .cache
+            .get(&lookup_key)
+            .copied()
+            .filter(|b| b.phys_start == phys_pc);
+        let block = if let Some(cached) = cached_hit {
             cached
         } else {
             let compiled = compile_block(
@@ -1014,6 +1026,7 @@ impl<E: External + ?Sized, F: CodeMemoryPolicy> BlockScheduler for Sh4BlockExecu
         })
     }
 
+    #[allow(clippy::too_many_lines)]
     fn step_exact_fallback(
         &mut self,
         _reason: FallbackReason,
@@ -1048,7 +1061,7 @@ impl<E: External + ?Sized, F: CodeMemoryPolicy> BlockScheduler for Sh4BlockExecu
         }
 
         if budget.max_cycles < MAX_SINGLE_STEP_CYCLES || budget.max_instructions < 2 {
-            let (exact_cost, exact_insns) = predict_exact_step_cost(self.chip, self.external);
+            let (exact_cost, exact_insns) = predict_exact_step_cost(self.chip, &*self.external);
             if exact_cost > budget.max_cycles || exact_insns > budget.max_instructions {
                 return Ok(BlockStepOutcome {
                     key,
@@ -1070,7 +1083,7 @@ impl<E: External + ?Sized, F: CodeMemoryPolicy> BlockScheduler for Sh4BlockExecu
         let (cycles, retired, exit, committed) = match event {
             Event::Executed => {
                 let next_pc = self.chip.cpu.regs.pc;
-                let exit = if let Some(addr) = effects.p4_access {
+                let exit = if let Some(addr) = effects.device_sync_addr(&self.policy) {
                     BlockExit::DeviceSync {
                         address: u64::from(addr),
                     }
@@ -1083,14 +1096,18 @@ impl<E: External + ?Sized, F: CodeMemoryPolicy> BlockScheduler for Sh4BlockExecu
                 };
                 (u64::from(self.chip.cpu.clocks()), 1_u32, exit, true)
             }
-            Event::ExecutedPair => (
-                u64::from(self.chip.cpu.clocks()),
-                2_u32,
-                BlockExit::Branch {
-                    target: u64::from(self.chip.cpu.regs.pc),
-                },
-                true,
-            ),
+            Event::ExecutedPair => {
+                let exit = if let Some(addr) = effects.device_sync_addr(&self.policy) {
+                    BlockExit::DeviceSync {
+                        address: u64::from(addr),
+                    }
+                } else {
+                    BlockExit::Branch {
+                        target: u64::from(self.chip.cpu.regs.pc),
+                    }
+                };
+                (u64::from(self.chip.cpu.clocks()), 2_u32, exit, true)
+            }
             Event::Slept => (
                 u64::from(self.chip.cpu.clocks()),
                 1_u32,
@@ -1126,76 +1143,142 @@ impl<E: External + ?Sized, F: CodeMemoryPolicy> BlockScheduler for Sh4BlockExecu
     }
 }
 
+/// Outcome of a purely passive instruction fetch during step-cost prediction.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PassiveFetch {
+    /// Address error or MMU fetch fault (raises exception: 7 cycles).
+    Fault,
+    /// Passively inspected instruction word.
+    Word(u16),
+    /// External target whose bus does not provide passive [`External::peek16`]
+    /// inspection (e.g. MMIO register): never call side-effectful `fetch16`/`read16`.
+    Opaque,
+}
+
 /// Predicts the exact `(cycles, instructions_retired)` of the next atomic
-/// `Sh7750::step` without mutating `chip` or issuing any data bus reads/writes.
+/// `Sh7750::step` without mutating `chip` or issuing any side-effectful bus
+/// reads or writes (uses [`External::peek16`] exclusively, falling back to a
+/// conservative bound when passive inspection is unavailable).
 ///
 /// Used near a tight [`BlockBudget`] horizon (`< MAX_SINGLE_STEP_CYCLES`) so
 /// both Exact and Play stop at the exact same instruction boundary without ever
 /// overshooting `budget.max_cycles` or `budget.max_instructions`.
 #[allow(clippy::too_many_lines)]
-pub fn predict_exact_step_cost<E: External + ?Sized>(
-    chip: &Sh7750,
-    external: &mut E,
-) -> (u64, u32) {
-    let (cost, insns) = predict_exact_step_cost_inner(chip, external);
-    if chip.ubc.active() {
+pub fn predict_exact_step_cost<E: External + ?Sized>(chip: &Sh7750, external: &E) -> (u64, u32) {
+    if chip.cpu.asleep() {
+        return (1, 0);
+    }
+
+    let pc = chip.cpu.regs.pc;
+    let asid = chip.on_chip.mmu.asid();
+    let blocked = chip.cpu.regs.sr & sr::BL != 0;
+
+    // A matching UBC break-before fires without executing the instruction at
+    // `pc`, consuming exactly `ENTRY_CLOCKS` (7) cycles and 1 instruction.
+    if !chip.cpu.mid_step()
+        && chip.ubc.active()
+        && !blocked
+        && chip.ubc.would_break_before(pc, asid)
+    {
+        return (ENTRY_CLOCKS, 1);
+    }
+
+    let (cost, insns, raises_exception, touches_data_or_slot, may_unblock_bl) =
+        predict_exact_step_cost_inner(chip, external);
+
+    if chip.ubc.active()
+        && !raises_exception
+        && (!blocked || may_unblock_bl)
+        && chip.ubc.may_break_after(pc, asid, touches_data_or_slot)
+    {
         (cost.saturating_add(ENTRY_CLOCKS), insns)
     } else {
         (cost, insns)
     }
 }
 
-#[allow(clippy::too_many_lines)]
+/// Returns `(cycles, instructions_retired, raises_exception, touches_data_or_slot, may_unblock_bl)`.
+#[allow(clippy::too_many_lines, clippy::cast_possible_truncation)]
 fn predict_exact_step_cost_inner<E: External + ?Sized>(
     chip: &Sh7750,
-    external: &mut E,
-) -> (u64, u32) {
-    if chip.cpu.asleep() {
-        return (1, 0);
-    }
-
+    external: &E,
+) -> (u64, u32, bool, bool, bool) {
     let pc = chip.cpu.regs.pc;
     let user = !chip.cpu.regs.privileged();
     let double = chip.cpu.regs.fpscr & fpscr::PR != 0;
+    let pending = chip.cpu.pending();
 
-    let Some(word) = passive_fetch_word(chip, external, pc, user) else {
-        return (ENTRY_CLOCKS, 1);
+    // When resuming a suspended `Cpu::part` step, use the saved pending word
+    // instead of re-reading RAM that DMA may have overwritten.
+    let first_fetch = if let Some(&saved) = pending.first() {
+        PassiveFetch::Word(saved as u16)
+    } else {
+        passive_fetch_word(chip, external, pc, user)
+    };
+    let word = match first_fetch {
+        PassiveFetch::Fault => return (ENTRY_CLOCKS, 1, true, false, false),
+        PassiveFetch::Opaque => return (MAX_SINGLE_STEP_CYCLES, 2, false, true, true),
+        PassiveFetch::Word(w) => w,
     };
     let Some(entry) = decode::lookup(word) else {
-        return (ENTRY_CLOCKS, 1);
+        return (ENTRY_CLOCKS, 1, true, false, false);
     };
     let has = |bit: u8| entry.flags & bit != 0;
     if (has(flag::PRIVILEGED) && user) || (has(flag::FPU) && chip.cpu.regs.sr & sr::FD != 0) {
-        return (ENTRY_CLOCKS, 1);
+        return (ENTRY_CLOCKS, 1, true, false, false);
     }
 
     let issue = u64::from(timing::of(entry.op, double).map_or(1, |t| t.issue));
+    let may_unblock_bl = matches!(entry.op, Op::LdcSr | Op::LdcLSr | Op::Rte);
 
     if entry.op == Op::Trapa {
-        return (ENTRY_CLOCKS, 1);
+        return (ENTRY_CLOCKS, 1, true, false, false);
     }
-    if entry.op == Op::Sleep || entry.op == Op::Ldtlb || entry.op == Op::Mova {
-        return (issue, 1);
+    if entry.op == Op::Sleep {
+        // UBC does not raise a break after SLEEP (ubc.rs:361).
+        return (issue, 1, true, false, false);
+    }
+    if entry.op == Op::Ldtlb || entry.op == Op::Mova {
+        return (issue, 1, false, false, false);
     }
     if matches!(entry.op, Op::Bt | Op::Bf) {
         let t = chip.cpu.regs.sr & sr::T != 0;
         let taken = (entry.op == Op::Bt) == t;
         let target = decode::branch8_target(pc, word);
-        return (issue + u64::from(taken && target != pc.wrapping_add(4)), 1);
+        return (
+            issue + u64::from(taken && target != pc.wrapping_add(4)),
+            1,
+            false,
+            false,
+            false,
+        );
     }
     if has(flag::MEMORY) {
         let faults = predict_memory_fault(chip, &chip.cpu.regs, entry.op, word, pc, user);
-        return (issue + if faults { ENTRY_CLOCKS } else { 0 }, 1);
+        return (
+            issue + if faults { ENTRY_CLOCKS } else { 0 },
+            1,
+            faults,
+            true,
+            may_unblock_bl,
+        );
     }
     if has(flag::DELAYED) {
         let t = chip.cpu.regs.sr & sr::T != 0;
         if (entry.op == Op::Bts && !t) || (entry.op == Op::Bfs && t) {
-            return (issue, 1);
+            return (issue, 1, false, false, false);
         }
         let slot_pc = pc.wrapping_add(2);
         // RTE fetches its slot with the old SR, then restores SSR before executing it.
-        let Some(slot_word) = passive_fetch_word(chip, external, slot_pc, user) else {
-            return (issue + ENTRY_CLOCKS, 1);
+        let slot_fetch = if let Some(&saved_slot) = pending.get(1) {
+            PassiveFetch::Word(saved_slot as u16)
+        } else {
+            passive_fetch_word(chip, external, slot_pc, user)
+        };
+        let slot_word = match slot_fetch {
+            PassiveFetch::Fault => return (issue + ENTRY_CLOCKS, 1, true, true, false),
+            PassiveFetch::Opaque => return (MAX_SINGLE_STEP_CYCLES, 2, false, true, true),
+            PassiveFetch::Word(w) => w,
         };
         let mut slot_regs = chip.cpu.regs;
         if entry.op == Op::Rte {
@@ -1204,14 +1287,14 @@ fn predict_exact_step_cost_inner<E: External + ?Sized>(
         let slot_user = !slot_regs.privileged();
         let slot_double = slot_regs.fpscr & fpscr::PR != 0;
         let Some(slot_entry) = decode::lookup(slot_word) else {
-            return (issue + ENTRY_CLOCKS, 1);
+            return (issue + ENTRY_CLOCKS, 1, true, true, false);
         };
         let slot_has = |bit: u8| slot_entry.flags & bit != 0;
         if slot_has(flag::SLOT_ILLEGAL)
             || (slot_has(flag::PRIVILEGED) && slot_user)
             || (slot_has(flag::FPU) && slot_regs.sr & sr::FD != 0)
         {
-            return (issue + ENTRY_CLOCKS, 1);
+            return (issue + ENTRY_CLOCKS, 1, true, true, false);
         }
         let slot_issue = u64::from(timing::of(slot_entry.op, slot_double).map_or(1, |t| t.issue));
         if slot_has(flag::MEMORY) {
@@ -1224,57 +1307,85 @@ fn predict_exact_step_cost_inner<E: External + ?Sized>(
                 slot_user,
             );
             return if faults {
-                (issue + slot_issue + ENTRY_CLOCKS, 1)
+                (issue + slot_issue + ENTRY_CLOCKS, 1, true, true, false)
             } else {
-                (issue + slot_issue, 2)
+                (issue + slot_issue, 2, false, true, may_unblock_bl)
             };
         }
         let fpu_faults = slot_has(flag::FPU)
             && fpu::execute_fpu(&mut slot_regs, slot_entry.op, slot_word).is_err();
         return if fpu_faults {
-            (issue + slot_issue + ENTRY_CLOCKS, 1)
+            (issue + slot_issue + ENTRY_CLOCKS, 1, true, true, false)
         } else {
-            (issue + slot_issue, 2)
+            (
+                issue + slot_issue,
+                2,
+                slot_entry.op == Op::Sleep,
+                true,
+                may_unblock_bl,
+            )
         };
     }
 
     if has(flag::FPU) {
         let mut tmp_regs = chip.cpu.regs;
         if fpu::execute_fpu(&mut tmp_regs, entry.op, word).is_err() {
-            return (issue + ENTRY_CLOCKS, 1);
+            return (issue + ENTRY_CLOCKS, 1, true, false, false);
         }
     }
-    (issue, 1)
+    (issue, 1, false, false, may_unblock_bl)
 }
 
 fn passive_fetch_word<E: External + ?Sized>(
     chip: &Sh7750,
-    external: &mut E,
+    external: &E,
     pc: u32,
     user: bool,
-) -> Option<u16> {
+) -> PassiveFetch {
     if pc & 1 != 0 || (pc >= PRIVILEGED_START && user) {
-        return None;
+        return PassiveFetch::Fault;
     }
     match pc >> 29 {
         4 | 5 => {
             let p = pc & EXTERNAL_MASK;
-            Some(if in_area_7(p) { 0 } else { external.fetch16(p) })
+            if in_area_7(p) {
+                PassiveFetch::Word(0)
+            } else {
+                external
+                    .peek16(p)
+                    .map_or(PassiveFetch::Opaque, PassiveFetch::Word)
+            }
         }
-        7 => Some(0),
+        7 => PassiveFetch::Word(0),
         _ if chip.on_chip.mmu.on() => {
-            let p = chip.on_chip.mmu.peek_fetch(pc, user).ok()? & EXTERNAL_MASK;
-            Some(if in_area_7(p) { 0 } else { external.fetch16(p) })
+            let Ok(raw) = chip.on_chip.mmu.peek_fetch(pc, user) else {
+                return PassiveFetch::Fault;
+            };
+            let p = raw & EXTERNAL_MASK;
+            if in_area_7(p) {
+                PassiveFetch::Word(0)
+            } else {
+                external
+                    .peek16(p)
+                    .map_or(PassiveFetch::Opaque, PassiveFetch::Word)
+            }
         }
         _ => {
             let p = pc & EXTERNAL_MASK;
-            Some(if in_area_7(p) { 0 } else { external.fetch16(p) })
+            if in_area_7(p) {
+                PassiveFetch::Word(0)
+            } else {
+                external
+                    .peek16(p)
+                    .map_or(PassiveFetch::Opaque, PassiveFetch::Word)
+            }
         }
     }
 }
 
-/// Checks whether a memory instruction would raise a data address or TLB fault
-/// without mutating chip state or touching external data memory.
+/// Checks whether a memory instruction would raise a data address, TLB, or
+/// associative UTLB multiple-hit fault without mutating chip state or touching
+/// external data memory.
 #[allow(clippy::too_many_lines)]
 fn predict_memory_fault(
     chip: &Sh7750,
@@ -1290,7 +1401,7 @@ fn predict_memory_fault(
     let double = regs.fpscr & fpscr::SZ != 0;
     let fpu_size = if double { 8 } else { 4 };
 
-    let check = |addr: u32, size: u32, access: Access| -> bool {
+    let check = |addr: u32, size: u32, access: Access, write_val: Option<u32>| -> bool {
         if addr & (size - 1) != 0 {
             return true;
         }
@@ -1308,6 +1419,14 @@ fn predict_memory_fault(
                     false
                 }
             }
+            // Privileged associative UTLB array writes (`0xF6xxxx80`) can raise
+            // `DataTlbMultipleHit` (+7 cycles) when multiple UTLB entries match.
+            7 if access == Access::Write && !user && (addr >> 24) == 0xF6 && (addr & 0x80) != 0 => {
+                write_val.is_none_or(|val| {
+                    let shifted = val << (8 * (addr & 3));
+                    chip.on_chip.mmu.peek_associative_write_multihit(shifted)
+                })
+            }
             4 | 5 | 7 => false,
             _ => {
                 if chip.on_chip.cache.ram_offset(addr).is_some() {
@@ -1323,18 +1442,19 @@ fn predict_memory_fault(
     };
 
     match op {
-        Op::MovPcW => check(decode::pc_relative_word(pc, word), 2, Access::Read),
-        Op::MovPcL => check(decode::pc_relative_long(pc, word), 4, Access::Read),
-        Op::StoreB | Op::Ocbi => check(rn, 1, Access::Write),
-        Op::StoreW => check(rn, 2, Access::Write),
-        Op::StoreL | Op::MovcaL => check(rn, 4, Access::Write),
-        Op::LoadB | Op::PopB => check(rm, 1, Access::Read),
-        Op::LoadW | Op::PopW => check(rm, 2, Access::Read),
-        Op::LoadL | Op::PopL => check(rm, 4, Access::Read),
-        Op::PushB => check(rn.wrapping_sub(1), 1, Access::Write),
-        Op::PushW => check(rn.wrapping_sub(2), 2, Access::Write),
-        Op::PushL
-        | Op::StcLSr
+        Op::MovPcW => check(decode::pc_relative_word(pc, word), 2, Access::Read, None),
+        Op::MovPcL => check(decode::pc_relative_long(pc, word), 4, Access::Read, None),
+        Op::StoreB => check(rn, 1, Access::Write, Some(rm & 0xFF)),
+        Op::StoreW => check(rn, 2, Access::Write, Some(rm & 0xFFFF)),
+        Op::StoreL => check(rn, 4, Access::Write, Some(rm)),
+        Op::MovcaL => check(rn, 4, Access::Write, Some(r0)),
+        Op::LoadB | Op::PopB => check(rm, 1, Access::Read, None),
+        Op::LoadW | Op::PopW => check(rm, 2, Access::Read, None),
+        Op::LoadL | Op::PopL => check(rm, 4, Access::Read, None),
+        Op::PushB => check(rn.wrapping_sub(1), 1, Access::Write, Some(rm & 0xFF)),
+        Op::PushW => check(rn.wrapping_sub(2), 2, Access::Write, Some(rm & 0xFFFF)),
+        Op::PushL => check(rn.wrapping_sub(4), 4, Access::Write, Some(rm)),
+        Op::StcLSr
         | Op::StcLGbr
         | Op::StcLVbr
         | Op::StcLSsr
@@ -1346,7 +1466,7 @@ fn predict_memory_fault(
         | Op::StsLMacl
         | Op::StsLPr
         | Op::StsLFpscr
-        | Op::StsLFpul => check(rn.wrapping_sub(4), 4, Access::Write),
+        | Op::StsLFpul => check(rn.wrapping_sub(4), 4, Access::Write, None),
         Op::LdcLSr
         | Op::LdcLGbr
         | Op::LdcLVbr
@@ -1358,30 +1478,89 @@ fn predict_memory_fault(
         | Op::LdsLMacl
         | Op::LdsLPr
         | Op::LdsLFpscr
-        | Op::LdsLFpul => check(rn, 4, Access::Read),
-        Op::StoreDispB => check(rm.wrapping_add(decode::disp4(word)), 1, Access::Write),
-        Op::StoreDispW => check(rm.wrapping_add(decode::disp4(word) << 1), 2, Access::Write),
-        Op::StoreDispL => check(rn.wrapping_add(decode::disp4(word) << 2), 4, Access::Write),
-        Op::LoadDispB => check(rm.wrapping_add(decode::disp4(word)), 1, Access::Read),
-        Op::LoadDispW => check(rm.wrapping_add(decode::disp4(word) << 1), 2, Access::Read),
-        Op::LoadDispL => check(rm.wrapping_add(decode::disp4(word) << 2), 4, Access::Read),
-        Op::StoreIndexB => check(rn.wrapping_add(r0), 1, Access::Write),
-        Op::StoreIndexW => check(rn.wrapping_add(r0), 2, Access::Write),
-        Op::StoreIndexL => check(rn.wrapping_add(r0), 4, Access::Write),
-        Op::LoadIndexB => check(rm.wrapping_add(r0), 1, Access::Read),
-        Op::LoadIndexW => check(rm.wrapping_add(r0), 2, Access::Read),
-        Op::LoadIndexL => check(rm.wrapping_add(r0), 4, Access::Read),
-        Op::StoreGbrB => check(gbr.wrapping_add(decode::imm8(word)), 1, Access::Write),
-        Op::StoreGbrW => check(gbr.wrapping_add(decode::imm8(word) << 1), 2, Access::Write),
-        Op::StoreGbrL => check(gbr.wrapping_add(decode::imm8(word) << 2), 4, Access::Write),
-        Op::LoadGbrB => check(gbr.wrapping_add(decode::imm8(word)), 1, Access::Read),
-        Op::LoadGbrW => check(gbr.wrapping_add(decode::imm8(word) << 1), 2, Access::Read),
-        Op::LoadGbrL => check(gbr.wrapping_add(decode::imm8(word) << 2), 4, Access::Read),
+        | Op::LdsLFpul => check(rn, 4, Access::Read, None),
+        Op::StoreDispB => check(
+            rm.wrapping_add(decode::disp4(word)),
+            1,
+            Access::Write,
+            Some(r0 & 0xFF),
+        ),
+        Op::StoreDispW => check(
+            rm.wrapping_add(decode::disp4(word) << 1),
+            2,
+            Access::Write,
+            Some(r0 & 0xFFFF),
+        ),
+        Op::StoreDispL => check(
+            rn.wrapping_add(decode::disp4(word) << 2),
+            4,
+            Access::Write,
+            Some(rm),
+        ),
+        Op::LoadDispB => check(rm.wrapping_add(decode::disp4(word)), 1, Access::Read, None),
+        Op::LoadDispW => check(
+            rm.wrapping_add(decode::disp4(word) << 1),
+            2,
+            Access::Read,
+            None,
+        ),
+        Op::LoadDispL => check(
+            rm.wrapping_add(decode::disp4(word) << 2),
+            4,
+            Access::Read,
+            None,
+        ),
+        Op::StoreIndexB => check(rn.wrapping_add(r0), 1, Access::Write, Some(rm & 0xFF)),
+        Op::StoreIndexW => check(rn.wrapping_add(r0), 2, Access::Write, Some(rm & 0xFFFF)),
+        Op::StoreIndexL => check(rn.wrapping_add(r0), 4, Access::Write, Some(rm)),
+        Op::LoadIndexB => check(rm.wrapping_add(r0), 1, Access::Read, None),
+        Op::LoadIndexW => check(rm.wrapping_add(r0), 2, Access::Read, None),
+        Op::LoadIndexL => check(rm.wrapping_add(r0), 4, Access::Read, None),
+        Op::StoreGbrB => check(
+            gbr.wrapping_add(decode::imm8(word)),
+            1,
+            Access::Write,
+            Some(r0 & 0xFF),
+        ),
+        Op::StoreGbrW => check(
+            gbr.wrapping_add(decode::imm8(word) << 1),
+            2,
+            Access::Write,
+            Some(r0 & 0xFFFF),
+        ),
+        Op::StoreGbrL => check(
+            gbr.wrapping_add(decode::imm8(word) << 2),
+            4,
+            Access::Write,
+            Some(r0),
+        ),
+        Op::LoadGbrB => check(gbr.wrapping_add(decode::imm8(word)), 1, Access::Read, None),
+        Op::LoadGbrW => check(
+            gbr.wrapping_add(decode::imm8(word) << 1),
+            2,
+            Access::Read,
+            None,
+        ),
+        Op::LoadGbrL => check(
+            gbr.wrapping_add(decode::imm8(word) << 2),
+            4,
+            Access::Read,
+            None,
+        ),
         Op::Pref => {
             if is_store_queue(rn) {
-                check(rn, 1, Access::Read)
+                check(rn, 1, Access::Read, None)
             } else {
                 false
+            }
+        }
+        Op::Ocbi => {
+            if user && rn >= PRIVILEGED_START && !is_store_queue(rn) {
+                true
+            } else if is_store_queue(rn) {
+                false
+            } else {
+                check(rn, 1, Access::Write, None)
             }
         }
         Op::Ocbp | Op::Ocbwb => {
@@ -1390,28 +1569,28 @@ fn predict_memory_fault(
             } else if is_store_queue(rn) {
                 false
             } else {
-                check(rn, 1, Access::Read)
+                check(rn, 1, Access::Read, None)
             }
         }
         Op::AndByte | Op::OrByte | Op::XorByte => {
             let addr = gbr.wrapping_add(r0);
-            check(addr, 1, Access::Read) || check(addr, 1, Access::Write)
+            check(addr, 1, Access::Read, None) || check(addr, 1, Access::Write, None)
         }
-        Op::TstByte => check(gbr.wrapping_add(r0), 1, Access::Read),
-        Op::TasB => check(rn, 1, Access::Read) || check(rn, 1, Access::Write),
+        Op::TstByte => check(gbr.wrapping_add(r0), 1, Access::Read, None),
+        Op::TasB => check(rn, 1, Access::Read, None) || check(rn, 1, Access::Write, None),
         Op::MacL => {
             let second = if m == n { rn.wrapping_add(4) } else { rm };
-            check(rn, 4, Access::Read) || check(second, 4, Access::Read)
+            check(rn, 4, Access::Read, None) || check(second, 4, Access::Read, None)
         }
         Op::MacW => {
             let second = if m == n { rn.wrapping_add(2) } else { rm };
-            check(rn, 2, Access::Read) || check(second, 2, Access::Read)
+            check(rn, 2, Access::Read, None) || check(second, 2, Access::Read, None)
         }
-        Op::FmovLoad | Op::FmovPop => check(rm, fpu_size, Access::Read),
-        Op::FmovLoadIndex => check(rm.wrapping_add(r0), fpu_size, Access::Read),
-        Op::FmovStore => check(rn, fpu_size, Access::Write),
-        Op::FmovStoreIndex => check(rn.wrapping_add(r0), fpu_size, Access::Write),
-        Op::FmovPush => check(rn.wrapping_sub(fpu_size), fpu_size, Access::Write),
+        Op::FmovLoad | Op::FmovPop => check(rm, fpu_size, Access::Read, None),
+        Op::FmovLoadIndex => check(rm.wrapping_add(r0), fpu_size, Access::Read, None),
+        Op::FmovStore => check(rn, fpu_size, Access::Write, None),
+        Op::FmovStoreIndex => check(rn.wrapping_add(r0), fpu_size, Access::Write, None),
+        Op::FmovPush => check(rn.wrapping_sub(fpu_size), fpu_size, Access::Write, None),
         _ => false,
     }
 }

@@ -461,6 +461,17 @@ impl Mmu {
         (lrui & clear == 0) && (lrui & set == set)
     }
 
+    /// Returns `true` if a privileged associative UTLB write with `value`
+    /// would match multiple UTLB entries and raise
+    /// [`Exception::DataTlbMultipleHit`].
+    #[must_use]
+    pub fn peek_associative_write_multihit(&self, value: u32) -> bool {
+        matches!(
+            find(&self.unified, value, self.asid(), self.any_space(false)),
+            Found::Several
+        )
+    }
+
     /// Passive instruction address translation without filling `ITLB` or
     /// modifying `LRUI` or `URC`.
     ///

@@ -38,8 +38,8 @@ use top_sh7750::peripherals::ccn::{CCR, CCR_ICI, MMUCR, MMUCR_AT, PTEH, PTEL, PT
 use top_sh7750::peripherals::dmac::{CHCR0, DAR0, DMAOR, DMATCR0, SAR0};
 use top_sh7750::peripherals::ubc::{BAMRA, BARA, BBRA};
 use top_sh7750::play::{
-    CodeMemoryPolicy, MAX_SINGLE_STEP_CYCLES, Sh4PlayConfig, Sh4PlayEngine, effective_asid,
-    pack_mode, predict_exact_step_cost,
+    AllRamCodeMemory, CodeMemoryPolicy, DefaultCodeMemory, MAX_SINGLE_STEP_CYCLES, Sh4PlayConfig,
+    Sh4PlayEngine, effective_asid, pack_mode, predict_exact_step_cost,
 };
 use top_sh7750::regs::{fpscr, sr};
 use top_time::{DcTimebase, Time};
@@ -124,8 +124,17 @@ const fn mov_l_pop(rm: u16, rn: u16) -> u16 {
 const fn mov_l_pc(rn: u16, disp8: u8) -> u16 {
     0xD000 | ((rn & 0xF) << 8) | (disp8 as u16)
 }
+const fn ocbi(rn: u16) -> u16 {
+    0x0093 | ((rn & 0xF) << 8)
+}
 const fn ocbwb(rn: u16) -> u16 {
     0x00B3 | ((rn & 0xF) << 8)
+}
+const fn mac_l(rm: u16, rn: u16) -> u16 {
+    0x000F | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
+}
+const fn tas_b(rn: u16) -> u16 {
+    0x401B | ((rn & 0xF) << 8)
 }
 const fn bra(disp12: i16) -> u16 {
     0xA000 | ((disp12 as u16) & 0x0FFF)
@@ -556,7 +565,7 @@ impl LockstepSubject for ExactSh4Subject {
             }
 
             if remaining_cycles < MAX_SINGLE_STEP_CYCLES || remaining_insns < 2 {
-                let (cost, insns) = predict_exact_step_cost(&self.chip, &mut self.bus);
+                let (cost, insns) = predict_exact_step_cost(&self.chip, &self.bus);
                 if cost > remaining_cycles || insns > remaining_insns {
                     break;
                 }
@@ -1590,7 +1599,7 @@ fn lockstep_forced_fallback_cross_page_delay_slot_mmio_and_ubc() {
     mmio_bus.mmio[0..2].copy_from_slice(&nop().to_le_bytes());
     let mut mmio_harness = make_harness(&mmio_fetch_chip, mmio_bus, Sh4PlayConfig::new());
     mmio_harness
-        .step(LockstepStep::new(4, 4))
+        .step(LockstepStep::new(20, 4))
         .expect("non-executable MMIO fetch must fall back cleanly to Exact");
     assert_eq!(mmio_harness.exact().chip, mmio_harness.play().chip);
     assert!(mmio_harness.play().engine.stats().exact_fallbacks >= 1);
@@ -1779,4 +1788,505 @@ fn lockstep_p2_physical_and_p3_translated_execution() {
 
     assert_eq!(harness.exact().chip, harness.play().chip);
     assert_eq!(harness.exact().chip.cpu.regs.r[0], 22);
+}
+
+// ---------------------------------------------------------------------------
+// 9. Review regression tests (Muse Spark 1.3 & CodeRabbit items 1..11)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn regression_default_code_memory_policy_is_fail_safe_conservative() {
+    assert!(!DefaultCodeMemory.is_executable(RAM_BASE));
+    assert!(DefaultCodeMemory.is_mmio(RAM_BASE));
+    assert!(AllRamCodeMemory.is_executable(RAM_BASE));
+    assert!(!AllRamCodeMemory.is_mmio(RAM_BASE));
+
+    let start_pc = P1_BASE + 0x1000;
+    let mut bus = Sh4TestBus::new();
+    bus.write_words_phys(RAM_BASE + 0x1000, &[add_imm(0, 5), nop()]);
+    let mut chip = fresh_chip(start_pc, P1_BASE + 0x2000);
+    let mut engine = Sh4PlayEngine::with_defaults();
+    let mut driver = BlockDriver::new();
+
+    let budget = BlockBudget::new(Time::dc(0), NonZeroU64::new(CYCLE_TICKS).unwrap(), 10, 4);
+    let step = {
+        let mut exec = engine.bind(&mut chip, &mut bus);
+        driver.step(&mut exec, budget).expect("clean fallback")
+    };
+    assert!(step.fell_back_to_exact);
+    assert_eq!(
+        step.fallback_reason,
+        Some(FallbackReason::UnmappedOrMmioFetch)
+    );
+    assert_eq!(engine.stats().blocks_compiled, 0);
+    assert_eq!(chip.cpu.regs.r[0], 5);
+}
+
+#[test]
+fn regression_mac_l_mmio_then_ram_preserves_device_sync() {
+    let start_pc = P1_BASE + 0x1000;
+    let ram_word = P1_BASE + 0x8000;
+    let mmio_word = 0xA05F_0010_u32;
+
+    let mut bus = Sh4TestBus::new();
+    // MAC.L @R4+, @R5+ reads @R5 (MMIO) first, then @R4 (RAM), followed by ADD #1, R0.
+    // Must exit immediately with DeviceSync(0x005F_0010) before running ADD #1, R0!
+    bus.write_words_phys(
+        RAM_BASE + 0x1000,
+        &[mac_l(4, 5), add_imm(0, 1), bra(-2), nop()],
+    );
+    bus.write_u32_phys(RAM_BASE + 0x8000, 3);
+    bus.mmio[0x10..0x14].copy_from_slice(&7_u32.to_le_bytes());
+
+    let mut chip = fresh_chip(start_pc, P1_BASE + 0x2000);
+    chip.cpu.regs.r[5] = mmio_word;
+    chip.cpu.regs.r[4] = ram_word;
+
+    let mut engine = Sh4PlayEngine::with_defaults();
+    let mut driver = BlockDriver::new();
+    let budget = BlockBudget::new(Time::dc(0), NonZeroU64::new(CYCLE_TICKS).unwrap(), 20, 8);
+    let step = {
+        let mut exec = engine.bind_with_policy(&mut chip, &mut bus, TestMemoryPolicy);
+        driver.step(&mut exec, budget).expect("block step")
+    };
+    assert_eq!(
+        step.outcome.exit,
+        BlockExit::DeviceSync {
+            address: u64::from(MMIO_BASE + 0x10),
+        }
+    );
+    assert_eq!(step.outcome.instructions_retired, 1);
+    assert_eq!(chip.cpu.regs.macl, 21);
+    assert_eq!(
+        chip.cpu.regs.r[0], 0,
+        "must stop for DeviceSync before ADD #1, R0"
+    );
+
+    // Also verify full lockstep parity with Exact.
+    let mut chip_ls = fresh_chip(start_pc, P1_BASE + 0x2000);
+    chip_ls.cpu.regs.r[5] = mmio_word;
+    chip_ls.cpu.regs.r[4] = ram_word;
+    let mut bus_ls = Sh4TestBus::new();
+    bus_ls.write_words_phys(
+        RAM_BASE + 0x1000,
+        &[mac_l(4, 5), add_imm(0, 1), bra(-2), nop()],
+    );
+    bus_ls.write_u32_phys(RAM_BASE + 0x8000, 3);
+    bus_ls.mmio[0x10..0x14].copy_from_slice(&7_u32.to_le_bytes());
+    let mut harness = make_harness(&chip_ls, bus_ls, Sh4PlayConfig::new());
+    harness
+        .run_script(&[LockstepStep::new(20, 16)])
+        .expect("MAC.L MMIO+RAM must lockstep bit-identically");
+    assert_eq!(harness.exact().chip, harness.play().chip);
+}
+
+#[test]
+fn regression_dma_unit_into_area7_or_p4_invalidates_cached_blocks() {
+    let start_pc = P1_BASE + 0x1000;
+    let mut bus = Sh4TestBus::new();
+    bus.write_words_phys(RAM_BASE + 0x1000, &[add_imm(0, 1), bra(-3), nop()]);
+    // Source word in RAM: MMUCR value with TI=1 to invalidate TLB via DMA into P4/Area-7!
+    let dma_src = RAM_BASE + 0x5000;
+    bus.write_u32_phys(dma_src, 1 << 2);
+
+    let mut chip = fresh_chip(start_pc, P1_BASE + 0x2000);
+    let mut engine = Sh4PlayEngine::with_defaults();
+    let mut driver = BlockDriver::new();
+
+    // Warm the block cache at 0x8C00_1000.
+    let budget = BlockBudget::new(Time::dc(0), NonZeroU64::new(CYCLE_TICKS).unwrap(), 10, 8);
+    {
+        let mut exec = engine.bind_with_policy(&mut chip, &mut bus, TestMemoryPolicy);
+        let _ = driver.step(&mut exec, budget).expect("warm block");
+    }
+    assert!(!engine.cache().is_empty(), "block cache should be warm");
+
+    // Program DMAC channel 0 to write 4 bytes from RAM to Area-7 MMUCR (`0x1F00_0010`).
+    // RS=5 selects auto-request Memory -> Register (Area-7/P4).
+    let _ = chip.on_chip.dmac.write(SAR0, dma_src);
+    let _ = chip.on_chip.dmac.write(DAR0, 0x1F00_0010);
+    let _ = chip.on_chip.dmac.write(DMATCR0, 1);
+    let _ = chip.on_chip.dmac.write(CHCR0, (3 << 4) | (5 << 8) | 1); // TS=3 (longword), RS=5 (mem->reg), DE=1
+    let _ = chip.on_chip.dmac.write(DMAOR, 1);
+
+    let before_globals = engine.stats().global_invalidations;
+    let unit = engine.dma_unit(&mut chip, &mut bus);
+    assert!(unit.is_some());
+    assert!(
+        engine.cache().is_empty(),
+        "DMA into Area-7/P4 must invalidate cached blocks"
+    );
+    assert_eq!(engine.stats().global_invalidations, before_globals + 1);
+}
+
+#[test]
+fn regression_cache_hit_rejects_mismatched_phys_start_after_ldtlb_and_itlb_eviction() {
+    let p0_pc = 0x0000_1000_u32;
+    let phys_a = RAM_BASE + 0x1_0000;
+    let phys_b = RAM_BASE + 0x1_1000;
+    let page_4k_open = PTEL_V | PTEL_D | (1 << 4) | (3 << 5);
+
+    let mut bus = Sh4TestBus::new();
+    bus.write_words_phys(phys_a, &[add_imm(0, 10), rts(), nop()]);
+    bus.write_words_phys(phys_b, &[add_imm(0, 55), rts(), nop()]);
+
+    let mut chip = fresh_chip(p0_pc, P1_BASE + 0x2000);
+    chip.cpu.regs.pr = p0_pc;
+    // Map P0 0x1000 (ASID 1) -> phys_a in UTLB[0].
+    let _ = chip.on_chip.mmu.write(0xF600_0000, p0_pc | 1 | (1 << 8));
+    let _ = chip.on_chip.mmu.write(0xF700_0000, phys_a | page_4k_open);
+    let _ = chip.on_chip.mmu.write(PTEH, 1);
+    let _ = chip.on_chip.mmu.write(MMUCR, MMUCR_AT);
+
+    let mut engine = Sh4PlayEngine::with_defaults();
+    let mut driver = BlockDriver::new();
+    let budget = BlockBudget::new(Time::dc(0), NonZeroU64::new(CYCLE_TICKS).unwrap(), 10, 8);
+
+    // Warm BlockCache at (pc=0x1000, asid=1) -> phys_a.
+    {
+        let mut exec = engine.bind_with_policy(&mut chip, &mut bus, TestMemoryPolicy);
+        let _ = driver.step(&mut exec, budget).expect("run phys_a");
+    }
+    assert_eq!(chip.cpu.regs.r[0], 10);
+
+    // Simulate UTLB remap + ITLB eviction resolving the same virtual PC to phys_b
+    // without bumping the tracker's ASID epoch (so lookup_key could alias).
+    let _ = chip.on_chip.mmu.write(0xF700_0000, phys_b | page_4k_open);
+    // Evict all 4 ITLB entries (first fill used oldest entry 3 under reset LRUI=0).
+    for idx in 0..4_u32 {
+        let _ = chip.on_chip.mmu.write(0xF200_0000 | (idx << 8), 0);
+    }
+
+    // Next step must reject the cached phys_a block because cached.phys_start != phys_b!
+    {
+        let mut exec = engine.bind_with_policy(&mut chip, &mut bus, TestMemoryPolicy);
+        let _ = driver.step(&mut exec, budget).expect("run phys_b");
+    }
+    assert_eq!(
+        chip.cpu.regs.r[0], 65,
+        "must compile & execute phys_b (+55), not stale cached phys_a (+10)"
+    );
+}
+
+#[test]
+fn regression_cost_prediction_never_reads_mmio_speculatively() {
+    #[derive(Default)]
+    struct ReadCountingMmioBus {
+        read16_calls: u32,
+        fetch16_calls: u32,
+    }
+
+    impl External for ReadCountingMmioBus {
+        fn read8(&mut self, _address: u32) -> u8 {
+            0
+        }
+        fn read16(&mut self, _address: u32) -> u16 {
+            self.read16_calls += 1;
+            nop()
+        }
+        fn fetch16(&mut self, _address: u32) -> u16 {
+            self.fetch16_calls += 1;
+            nop()
+        }
+        fn peek16(&self, _address: u32) -> Option<u16> {
+            // Read-to-clear MMIO does not support passive peek.
+            None
+        }
+        fn read32(&mut self, _address: u32) -> u32 {
+            0
+        }
+        fn read_burst(&mut self, _address: u32) -> [u8; BURST] {
+            [0; BURST]
+        }
+        fn write8(&mut self, _address: u32, _value: u8) {}
+        fn write16(&mut self, _address: u32, _value: u16) {}
+        fn write32(&mut self, _address: u32, _value: u32) {}
+        fn write_burst(&mut self, _address: u32, _data: &[u8; BURST]) {}
+    }
+
+    let mut chip = fresh_chip(0xA05F_0000, P1_BASE + 0x2000);
+    let mut bus = ReadCountingMmioBus::default();
+    let mut engine = Sh4PlayEngine::with_defaults();
+    let mut driver = BlockDriver::new();
+
+    // Direct cost prediction must be conservative and perform ZERO bus reads.
+    assert_eq!(
+        predict_exact_step_cost(&chip, &bus),
+        (MAX_SINGLE_STEP_CYCLES, 2)
+    );
+    assert_eq!(bus.read16_calls, 0);
+    assert_eq!(bus.fetch16_calls, 0);
+
+    // Tight budget (< 18 cycles): refuses admission with ZERO speculative reads!
+    let tight = BlockBudget::new(Time::dc(0), NonZeroU64::new(CYCLE_TICKS).unwrap(), 4, 4);
+    let step_tight = {
+        let mut exec = engine.bind_with_policy(&mut chip, &mut bus, TestMemoryPolicy);
+        driver.step(&mut exec, tight).expect("tight budget")
+    };
+    assert_eq!(step_tight.outcome.cycles_consumed, 0);
+    assert_eq!(bus.read16_calls, 0);
+    assert_eq!(bus.fetch16_calls, 0);
+
+    // Sufficient budget (>= 18 cycles): Exact executes the MMIO fetch exactly ONCE.
+    let ample = BlockBudget::new(Time::dc(0), NonZeroU64::new(CYCLE_TICKS).unwrap(), 20, 4);
+    let step_ample = {
+        let mut exec = engine.bind_with_policy(&mut chip, &mut bus, TestMemoryPolicy);
+        driver.step(&mut exec, ample).expect("ample budget")
+    };
+    assert!(step_ample.fell_back_to_exact);
+    assert_eq!(step_ample.outcome.cycles_consumed, 1);
+    assert_eq!(bus.fetch16_calls, 1);
+    assert_eq!(bus.read16_calls, 0);
+}
+
+#[test]
+fn regression_associative_utlb_multihit_on_tight_budget_never_overshoots() {
+    let start_pc = P1_BASE + 0x1000;
+    let vbr = P1_BASE + 0x2000;
+    let page_4k_open = PTEL_V | PTEL_D | (1 << 4) | (3 << 5);
+
+    let mut bus = Sh4TestBus::new();
+    // MOV.L R5, @R4 where R4 = 0xF600_0080 (associative UTLB write), R5 = 0x0000_1001.
+    bus.write_words_phys(RAM_BASE + 0x1000, &[mov_l_store(5, 4), nop()]);
+
+    let mut chip = fresh_chip(start_pc, vbr);
+    chip.cpu.regs.r[4] = 0xF600_0080;
+    chip.cpu.regs.r[5] = 0x0000_1001;
+    // Duplicate matching UTLB entries 0 and 1 for VPN 0x1000, ASID 1!
+    let _ = chip
+        .on_chip
+        .mmu
+        .write(0xF600_0000, 0x0000_1000 | 1 | (1 << 8));
+    let _ = chip
+        .on_chip
+        .mmu
+        .write(0xF700_0000, (RAM_BASE + 0x1_0000) | page_4k_open);
+    let _ = chip
+        .on_chip
+        .mmu
+        .write(0xF600_0100, 0x0000_1000 | 1 | (1 << 8));
+    let _ = chip
+        .on_chip
+        .mmu
+        .write(0xF700_0100, (RAM_BASE + 0x1_1000) | page_4k_open);
+    let _ = chip.on_chip.mmu.write(PTEH, 1);
+
+    // Predicted cost must include the +7 exception entry clocks (1 + 7 = 8)!
+    assert_eq!(predict_exact_step_cost(&chip, &bus), (8, 1));
+
+    // Tight 4-cycle budget: neither Play nor Exact may overshoot or mutate state.
+    let mut harness = make_harness(&chip, bus, Sh4PlayConfig::new());
+    harness
+        .run_script(&[LockstepStep::new(4, 4), LockstepStep::new(8, 4)])
+        .expect("associative UTLB DataTlbMultipleHit must lockstep without budget overrun");
+    assert_eq!(harness.exact().chip, harness.play().chip);
+    assert_eq!(harness.exact().chip.cpu.expevt, 0x140);
+}
+
+#[test]
+fn regression_faulting_delay_slot_fits_in_one_instruction_budget() {
+    let start_pc = P1_BASE + 0x1000;
+    let vbr = P1_BASE + 0x2000;
+
+    let mut bus = Sh4TestBus::new();
+    // BRA +4; MOV.L @R4, R0 with misaligned R4 -> delay slot faults (1+1+7 = 9 cycles, 1 insn).
+    bus.write_words_phys(RAM_BASE + 0x1000, &[bra(4), mov_l_load(4, 0), nop()]);
+    bus.write_words_phys(RAM_BASE + 0x2100, &[nop(), bra(-2), nop()]);
+
+    let mut chip = fresh_chip(start_pc, vbr);
+    chip.cpu.regs.r[4] = P1_BASE + 0x8001; // misaligned 32-bit read -> DataAddressErrorRead
+
+    assert_eq!(predict_exact_step_cost(&chip, &bus), (9, 1));
+
+    let mut harness = make_harness(&chip, bus, Sh4PlayConfig::new());
+    let summary = harness
+        .run_script(&[LockstepStep::new(10, 1)])
+        .expect("faulting delay slot must retire cleanly under max_instructions=1");
+    assert_eq!(harness.exact().chip, harness.play().chip);
+    assert_eq!(summary.total_exceptions, 1);
+    assert_eq!(harness.exact().chip.cpu.expevt, 0x0E0);
+    assert_eq!(harness.exact().chip.cpu.regs.pc, vbr + 0x100);
+}
+
+#[test]
+fn regression_delay_slot_and_exact_fallback_preserve_device_sync() {
+    let start_pc = P1_BASE + 0x1000;
+    let target_pc = P1_BASE + 0x1010;
+    let mmio_addr = 0xA05F_0020_u32;
+
+    let mut bus = Sh4TestBus::new();
+    // 0x1000: BRA target_pc (disp = (0x1010 - 0x1004)/2 = 6); slot: MOV.L R0, @R4 (MMIO!)
+    bus.write_words_phys(RAM_BASE + 0x1000, &[bra(6), mov_l_store(0, 4)]);
+    // 0x1010: MOV.L R0, @R4 (MMIO single instruction)
+    bus.write_words_phys(RAM_BASE + 0x1010, &[mov_l_store(0, 4), nop()]);
+
+    // Case A: Block path delayed branch with MMIO delay slot.
+    let mut chip_a = fresh_chip(start_pc, P1_BASE + 0x2000);
+    chip_a.cpu.regs.r[0] = 0xCAFE_BABE;
+    chip_a.cpu.regs.r[4] = mmio_addr;
+    let mut engine_a = Sh4PlayEngine::with_defaults();
+    let mut driver_a = BlockDriver::new();
+    let budget = BlockBudget::new(Time::dc(0), NonZeroU64::new(CYCLE_TICKS).unwrap(), 20, 8);
+    let step_a = {
+        let mut exec = engine_a.bind_with_policy(&mut chip_a, &mut bus, TestMemoryPolicy);
+        driver_a
+            .step(&mut exec, budget)
+            .expect("block delay-slot MMIO")
+    };
+    assert!(!step_a.fell_back_to_exact);
+    assert_eq!(
+        step_a.outcome.exit,
+        BlockExit::DeviceSync {
+            address: u64::from(MMIO_BASE + 0x20),
+        }
+    );
+    assert_eq!(step_a.outcome.next_pc, u64::from(target_pc));
+
+    // Case B: Exact fallback path on BOTH delayed pair (`ExecutedPair`) and single op (`Executed`).
+    let mut chip_b = fresh_chip(start_pc, P1_BASE + 0x2000);
+    chip_b.cpu.regs.r[0] = 0xDEAD_BEEF;
+    chip_b.cpu.regs.r[4] = mmio_addr;
+    let mut engine_b = Sh4PlayEngine::with_defaults();
+    engine_b.set_forced_fallback(Some(FallbackReason::ForcedByTest));
+    let mut driver_b = BlockDriver::new();
+
+    let step_pair = {
+        let mut exec = engine_b.bind_with_policy(&mut chip_b, &mut bus, TestMemoryPolicy);
+        driver_b
+            .step(&mut exec, budget)
+            .expect("exact fallback ExecutedPair MMIO")
+    };
+    assert!(step_pair.fell_back_to_exact);
+    assert_eq!(
+        step_pair.outcome.exit,
+        BlockExit::DeviceSync {
+            address: u64::from(MMIO_BASE + 0x20),
+        }
+    );
+    assert_eq!(step_pair.outcome.next_pc, u64::from(target_pc));
+
+    let step_single = {
+        let mut exec = engine_b.bind_with_policy(&mut chip_b, &mut bus, TestMemoryPolicy);
+        driver_b
+            .step(&mut exec, budget)
+            .expect("exact fallback Executed MMIO")
+    };
+    assert!(step_single.fell_back_to_exact);
+    assert_eq!(
+        step_single.outcome.exit,
+        BlockExit::DeviceSync {
+            address: u64::from(MMIO_BASE + 0x20),
+        }
+    );
+}
+
+#[test]
+fn regression_suspended_part_step_predicts_from_saved_pending_word() {
+    let start_pc = P1_BASE + 0x1000;
+    let mut bus = Sh4TestBus::new();
+    // TAS.B @R4 costs 5 cycles (fetch, read8, write8).
+    bus.write_words_phys(RAM_BASE + 0x1000, &[tas_b(4), nop()]);
+
+    let mut chip = fresh_chip(start_pc, P1_BASE + 0x2000);
+    chip.cpu.regs.r[4] = P1_BASE + 0x8000;
+
+    // Run 1 part (fetches TAS.B word and suspends before read8).
+    assert_eq!(chip.part(&mut bus), None);
+    assert!(chip.cpu.mid_step());
+
+    // Simulate DMA overwriting code at start_pc with NOP (1 cycle)!
+    bus.write_words_phys(RAM_BASE + 0x1000, &[nop()]);
+
+    // Cost predictor must use the saved pending TAS.B (5 cycles), NOT overwritten NOP (1 cycle)!
+    assert_eq!(predict_exact_step_cost(&chip, &bus), (5, 1));
+
+    let mut engine = Sh4PlayEngine::with_defaults();
+    let mut driver = BlockDriver::new();
+
+    // Tight 3-cycle budget must refuse cleanly without budget overrun.
+    let tight = BlockBudget::new(Time::dc(0), NonZeroU64::new(CYCLE_TICKS).unwrap(), 3, 4);
+    let step_tight = {
+        let mut exec = engine.bind_with_policy(&mut chip, &mut bus, TestMemoryPolicy);
+        driver.step(&mut exec, tight).expect("no budget overrun")
+    };
+    assert_eq!(step_tight.outcome.cycles_consumed, 0);
+    assert!(chip.cpu.mid_step());
+
+    // 5-cycle budget completes the suspended TAS.B cleanly.
+    let ok = BlockBudget::new(Time::dc(0), NonZeroU64::new(CYCLE_TICKS).unwrap(), 5, 4);
+    let step_ok = {
+        let mut exec = engine.bind_with_policy(&mut chip, &mut bus, TestMemoryPolicy);
+        driver
+            .step(&mut exec, ok)
+            .expect("completes suspended TAS.B")
+    };
+    assert!(step_ok.fell_back_to_exact);
+    assert_eq!(step_ok.outcome.cycles_consumed, 5);
+    assert!(!chip.cpu.mid_step());
+    assert_eq!(
+        bus.ram[0x8000], 0x80,
+        "saved TAS.B ran, not overwritten NOP"
+    );
+}
+
+#[test]
+fn regression_ubc_break_before_delivers_on_7_cycle_budget() {
+    let start_pc = P1_BASE + 0x1000;
+    let vbr = P1_BASE + 0x2000;
+
+    let mut bus = Sh4TestBus::new();
+    bus.write_words_phys(RAM_BASE + 0x1000, &[nop(), nop()]);
+    bus.write_words_phys(RAM_BASE + 0x2100, &[nop()]);
+
+    let mut chip = fresh_chip(start_pc, vbr);
+    // Arm channel A break-before (PCB=0) on start_pc + 2 (0x8C00_1002).
+    let _ = chip.ubc.write(BARA, start_pc + 2);
+    let _ = chip.ubc.write(BAMRA, 4); // ignore ASID
+    let _ = chip.ubc.write(BBRA, 0x14); // FETCH | READ
+
+    // At start_pc (unmatched NOP), UBC does not fire -> exact cost is 1 cycle!
+    assert_eq!(predict_exact_step_cost(&chip, &bus), (1, 1));
+
+    // Step 1 cycle to start_pc + 2 (matched break-before NOP) -> exact cost is 7 cycles (not 8)!
+    let mut harness = make_harness(&chip, bus, Sh4PlayConfig::new());
+    harness
+        .step(LockstepStep::new(1, 1))
+        .expect("unmatched NOP executes in 1 cycle");
+    assert_eq!(
+        predict_exact_step_cost(&harness.exact().chip, &harness.exact().bus),
+        (7, 1)
+    );
+
+    // Exact 7-cycle budget MUST deliver UserBreakBefore instead of stalling!
+    let summary = harness
+        .run_script(&[LockstepStep::new(7, 1)])
+        .expect("UBC break-before must deliver cleanly on 7-cycle budget");
+    assert_eq!(harness.exact().chip, harness.play().chip);
+    assert_eq!(summary.total_exceptions, 1);
+    assert_eq!(harness.exact().chip.cpu.expevt, 0x1E0);
+    assert_eq!(harness.exact().chip.cpu.regs.pc, vbr + 0x100);
+}
+
+#[test]
+fn regression_ocbi_on_store_queue_does_not_mispredict_tlb_fault() {
+    let start_pc = P1_BASE + 0x1000;
+    let vbr = P1_BASE + 0x2000;
+
+    let mut bus = Sh4TestBus::new();
+    bus.write_words_phys(RAM_BASE + 0x1000, &[ocbi(4), nop()]);
+
+    let mut chip = fresh_chip(start_pc, vbr);
+    chip.cpu.regs.r[4] = 0xE000_0000; // store-queue area
+    // Enable MMUCR.AT = 1 with empty UTLB (non-SQ address would fault, SQ OCBI does not).
+    let _ = chip.on_chip.mmu.write(MMUCR, MMUCR_AT);
+
+    assert_eq!(predict_exact_step_cost(&chip, &bus), (1, 1));
+
+    let mut harness = make_harness(&chip, bus, Sh4PlayConfig::new());
+    let summary = harness
+        .run_script(&[LockstepStep::new(1, 1)])
+        .expect("OCBI on store queue must retire in 1 cycle with no TLB fault");
+    assert_eq!(harness.exact().chip, harness.play().chip);
+    assert_eq!(summary.total_exceptions, 0);
+    assert_eq!(harness.exact().chip.cpu.regs.pc, start_pc + 2);
 }

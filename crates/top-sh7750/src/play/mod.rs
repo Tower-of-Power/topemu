@@ -185,31 +185,59 @@ pub const fn effective_asid(pc: u32, mmu: &Mmu) -> u16 {
 
 /// Classifies 29-bit external physical addresses for Play block compilation
 /// and observable device synchronisation.
+///
+/// The default trait methods are **fail-safe / conservative**: every external
+/// address defaults to non-executable (`is_executable = false`) and observable
+/// MMIO (`is_mmio = true`), so an unconfigured policy always falls back cleanly
+/// to Exact and never compiles MMIO as cacheable RAM or suppresses
+/// `BlockExit::DeviceSync`. Boards and test fixtures implement this trait to
+/// whitelist their RAM/ROM regions and identify MMIO ranges explicitly.
 pub trait CodeMemoryPolicy {
     /// Returns `true` if `phys_addr` (29-bit external address) is
     /// side-effect-free RAM/ROM that may be pre-decoded and cached.
     ///
-    /// Returning `false` causes [`Sh4BlockExecutor`] to exit with
-    /// `BlockExit::FallbackToExact(FallbackReason::UnmappedOrMmioFetch)`
-    /// before committing any side effect.
+    /// Defaults to `false` (fail-safe: falls back to Exact with
+    /// `FallbackReason::UnmappedOrMmioFetch` before any side effect).
     fn is_executable(&self, _phys_addr: u32) -> bool {
-        true
+        false
     }
 
     /// Returns `true` if a data access to `phys_addr` (29-bit external
     /// address) touches an observable external MMIO device whose state must
     /// terminate the block with `BlockExit::DeviceSync`.
+    ///
+    /// Defaults to `true` (fail-safe: synchronises on external data accesses).
     fn is_mmio(&self, _phys_addr: u32) -> bool {
-        false
+        true
     }
 }
 
-/// Default memory policy treating all non-Area-7 external addresses as
-/// cacheable code RAM and non-MMIO.
+/// Fail-safe default memory policy using the conservative [`CodeMemoryPolicy`]
+/// defaults (`is_executable = false`, `is_mmio = true`).
+///
+/// Machines and boards should bind via [`Sh4PlayEngine::bind_with_policy`] with
+/// their real RAM/ROM/MMIO map (or opt into [`AllRamCodeMemory`] for flat-RAM
+/// tests without external MMIO).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct DefaultCodeMemory;
 
 impl CodeMemoryPolicy for DefaultCodeMemory {}
+
+/// Opt-in flat-RAM memory policy treating all non-Area-7 29-bit external
+/// addresses as executable RAM and non-MMIO (intended for flat-RAM tests and
+/// isolated micro-benchmarks without external MMIO devices).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct AllRamCodeMemory;
+
+impl CodeMemoryPolicy for AllRamCodeMemory {
+    fn is_executable(&self, _phys_addr: u32) -> bool {
+        true
+    }
+
+    fn is_mmio(&self, _phys_addr: u32) -> bool {
+        false
+    }
+}
 
 /// Runtime configuration for [`Sh4PlayEngine`] (transient, never serialised).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

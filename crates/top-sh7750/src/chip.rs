@@ -843,8 +843,9 @@ pub(crate) enum TlbInvalidation {
 pub(crate) struct MemoryEffects {
     /// External 29-bit physical writes `(phys_addr, byte_len)`.
     pub ext_writes: [Option<(u32, u32)>; 2],
-    /// Last 29-bit external physical data address accessed (read or write).
-    pub ext_access: Option<u32>,
+    /// External 29-bit physical data addresses accessed (read or write; up to
+    /// two distinct accesses for `MAC.L`/`MAC.W`/`FMOV` 64-bit).
+    pub ext_accesses: [Option<u32>; 2],
     /// External 29-bit physical address of an `OCBI`/`OCBP`/`OCBWB` op.
     pub cache_block_phys: Option<u32>,
     /// P4 register or array address accessed (read or write).
@@ -860,12 +861,40 @@ pub(crate) struct MemoryEffects {
 }
 
 impl MemoryEffects {
+    /// Returns the first observable device/MMIO address accessed during this
+    /// step (preferring on-chip P4 registers, then any external address marked
+    /// as MMIO by `policy`).
+    pub(crate) fn device_sync_addr<F: crate::play::CodeMemoryPolicy>(
+        &self,
+        policy: &F,
+    ) -> Option<u32> {
+        if let Some(p4) = self.p4_access {
+            return Some(p4);
+        }
+        self.ext_accesses
+            .into_iter()
+            .flatten()
+            .find(|&phys| policy.is_mmio(phys))
+    }
+
+    fn push_access(&mut self, phys: u32) {
+        if self.ext_accesses[0].is_none() {
+            self.ext_accesses[0] = Some(phys);
+        } else if self.ext_accesses[0] != Some(phys) && self.ext_accesses[1].is_none() {
+            self.ext_accesses[1] = Some(phys);
+        }
+    }
+
     fn push_write(&mut self, phys: u32, len: u32) {
         if let Some((prev_addr, prev_len)) = self.ext_writes[0] {
             if prev_addr.wrapping_add(prev_len) == phys {
                 self.ext_writes[0] = Some((prev_addr, prev_len.saturating_add(len)));
                 return;
             }
+            debug_assert!(
+                self.ext_writes[1].is_none(),
+                "single SH-4 step cannot exceed two non-contiguous external writes"
+            );
             self.ext_writes[1] = Some((phys, len));
         } else {
             self.ext_writes[0] = Some((phys, len));
@@ -903,11 +932,11 @@ struct RecordEffects(MemoryEffects);
 
 impl EffectsSink for RecordEffects {
     fn on_ext_read(&mut self, phys: u32) {
-        self.0.ext_access = Some(phys);
+        self.0.push_access(phys);
     }
 
     fn on_ext_write(&mut self, phys: u32, len: u32) {
-        self.0.ext_access = Some(phys);
+        self.0.push_access(phys);
         self.0.push_write(phys, len);
     }
 
