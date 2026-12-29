@@ -240,6 +240,7 @@ session.close      {"session":"ref"}
 | Symbols | `symbols.load`, `symbols.export` |
 | Processors | `cpu.list`, `cpu.registers`, `cpu.write_registers`, `cpu.read_memory`, `cpu.write_memory`, `cpu.disassemble` |
 | Memory | `mem.spaces`, `mem.read`, `mem.write`, `memory.list`, `memory.read`, `memory.write`, `memory.track_writers`, `memory.last_writer` |
+| Transfer provenance | `provenance.control`, `provenance.query`, `provenance.chain` |
 | Mega Drive family | `md.dump_z80_driver` |
 | Neo Geo debugger logs | `debug.events`, `debug.faults`, `debug.profile`, `debug.call_history` |
 | Neo Geo AES/MVS | `neogeo.banks`, `neogeo.system`, `neogeo.driver_fingerprint` |
@@ -940,6 +941,62 @@ each address.
   logs 68000 data reads at $00923A through $009245, including the instruction
   PC, bus address and frame. Read watches cover the 24-bit bus and exclude
   instruction fetches. Write watches remain limited to RAM and supported ports.
+
+### Transfer and writer provenance
+
+On a session whose debugger exposes the family-neutral
+[ADR-0084](../adr/0084-physical-debug-evidence.md) /
+[ADR-0086](../adr/0086-debug-location-history.md) transfer provenance
+capability, `provenance.control`, `provenance.query` and `provenance.chain`
+record and inspect committed writes, DMA copies, DMA fills and device transfers
+in retained semantic application order without advancing emulated time.
+Capture is opt-in and allocates nothing while disabled. Provenance metadata
+never enters saved states, rewind images, hashes or movie identity.
+
+```text
+provenance.control {"action":"enable","capacity":256}
+run.step_frames    {"frames":1}
+provenance.query   {"filter":{"destination_store":3,"destination_start":"64","destination_end":"68"},"limit":32}
+provenance.chain   {"store":3,"start":"66","end":"68","segment":"1","ordinal":"3","max_depth":16}
+provenance.control {"action":"clear"}
+provenance.control {"action":"disable"}
+```
+
+- `provenance.control` defaults `action` to `status`. Use `enable` with an
+  optional ring `capacity` from 1 to 256 (default 256) to start recording on
+  subsequent runs, `clear` to drop retained rows and advance to a fresh
+  continuity segment while staying enabled, or `disable` to discard the ring
+  and restore zero-overhead execution. Clearing a disabled collector or passing
+  `capacity` with any action other than `enable` is an error.
+- `provenance.query` reads retained records at the stopped cut
+  (`schema: "topemu.provenance/1"`). It never enables capture. Pass optional
+  `order` (`oldest_first`, default, or `newest_first`), zero-based `from`
+  (default 0), `limit` (1–256, default 64) and an intersection `filter` object
+  accepting `producer`, `kind` (`cpu_write`, `dma_copy`, `dma_fill`,
+  `device_transfer`, `debug_mutation`, `unknown`), `destination_store`, paired
+  `destination_start`/`destination_end`, paired
+  `destination_segment`/`destination_ordinal`, `source_store`, paired
+  `source_start`/`source_end`, paired `source_segment`/`source_ordinal`,
+  `min_seq` and `max_seq`. Inline pages fit 256 KiB; when more rows remain,
+  `page.next` gives the next zero-based offset to pass as `from`. Offsets past
+  `page.matched` are rejected.
+- `provenance.chain` traces a destination physical range (`store`, `start`,
+  `end`, with optional paired `segment`/`ordinal` generation) backward across
+  retained multi-hop transfers up to `max_depth` hops (1–64, default 16;
+  `schema: "topemu.provenance-chain/1"`). For 1:1 linear copies where source
+  and destination lengths match, each hop narrows the queried subrange
+  proportionally (`exact_subrange: true`); non-1:1 transfers conservatively
+  follow the full source span (`exact_subrange: false`). `stop_reason` is
+  `no_source_range`, `origin_not_written`, `truncated_by_loss` or
+  `depth_limit`.
+- Wide counters, sequence numbers, continuity segments, generation ordinals,
+  byte offsets, PCs and clock edges are encoded as canonical unsigned decimal
+  strings per [ADR-0085 §4](../adr/0085-disassembly-interchange.md). Signs,
+  leading zeroes, whitespace, hex and overflow are rejected.
+- `counters` explicitly reports `capacity`, `retained`, `total_recorded`,
+  `evicted`, `dropped`, `gaps` and `truncated`. `complete` on
+  `provenance.chain` is true only when no eviction, drop or gap occurred and
+  traversal did not stop at `depth_limit` or `truncated_by_loss`.
 
 ### Code and data log
 

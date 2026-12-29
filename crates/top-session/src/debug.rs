@@ -72,6 +72,7 @@ pub(crate) mod pcfx;
 pub(crate) mod pcfx_audio_cd;
 pub(crate) mod pcfx_events;
 mod profiler;
+pub(crate) mod provenance;
 pub(crate) mod snes;
 mod snes_capture;
 pub(crate) mod snes_cdl;

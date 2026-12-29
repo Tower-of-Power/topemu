@@ -31,6 +31,7 @@ mod neo_debug;
 mod neogeo;
 mod ngcd;
 mod protocol;
+mod provenance;
 mod regions;
 mod run;
 mod script;

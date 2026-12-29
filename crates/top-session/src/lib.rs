@@ -91,6 +91,7 @@ pub use debug::ngp::{
 pub use debug::overlays::{
     OverlayExtent, OverlayHistory, OverlayImage, OverlayOrigin, OverlayPass, OverlayRange,
 };
+pub use debug::provenance::{ProvenanceMark, ProvenancePass, ProvenanceRecorder, ProvenanceSlot};
 pub use debug::tdo_audio::tdo_audio_view;
 pub use debug::tdo_portfolio::{TdoPortfolioDebugger, tdo_portfolio_view};
 pub use debug::tdo_system::{

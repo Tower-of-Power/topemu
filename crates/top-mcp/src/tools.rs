@@ -5,7 +5,7 @@ use crate::{
     Result, Server,
     args::{Args, Kind, Param},
     audio, breakpoints, compare, coverage, input, inspect, io_tools, lspc, native, neo_debug,
-    neogeo, ngcd, run, script,
+    neogeo, ngcd, provenance, run, script,
     server::Output,
     symbols, trace, ym2610,
 };
@@ -620,6 +620,85 @@ pub(crate) const TOOLS: &[Tool] = &[
         "What last wrote a byte. Needs memory.track_writers before the run.",
         &[CPU, MEMORY, ADDRESS.required()],
         inspect::last_writer,
+    ),
+    tool(
+        "provenance.control",
+        "Inspect, enable, disable, or clear bounded ordered transfer and writer provenance capture.",
+        &[
+            Param::new(
+                "action",
+                Kind::Text,
+                "status (default), enable, disable, or clear.",
+            ),
+            Param::new(
+                "capacity",
+                Kind::Integer,
+                "Ring capacity, 1 to 256 (default 256). Valid only with action enable.",
+            ),
+        ],
+        provenance::control,
+    ),
+    tool(
+        "provenance.query",
+        "Query retained ordered transfer and writer provenance records at a stopped cut with lossless decimal offsets and overflow reporting.",
+        &[
+            Param::new(
+                "filter",
+                Kind::Any,
+                "Optional filter object: producer, kind, destination_store, destination_start, destination_end, destination_segment, destination_ordinal, source_store, source_start, source_end, source_segment, source_ordinal, min_seq, max_seq.",
+            ),
+            Param::new(
+                "from",
+                Kind::Integer,
+                "Zero-based offset within matched records (default 0).",
+            ),
+            Param::new(
+                "limit",
+                Kind::Integer,
+                "Records per page, 1 to 256 (default 64).",
+            ),
+            Param::new(
+                "order",
+                Kind::Text,
+                "oldest_first (default) or newest_first.",
+            ),
+        ],
+        provenance::query,
+    ),
+    tool(
+        "provenance.chain",
+        "Trace backward multi-hop transfer provenance for a destination physical range and optional ADR-0086 generation.",
+        &[
+            Param::new("store", Kind::Integer, "Destination physical store id.").required(),
+            Param::new(
+                "start",
+                Kind::Text,
+                "Inclusive destination byte offset as a canonical unsigned decimal string.",
+            )
+            .required(),
+            Param::new(
+                "end",
+                Kind::Text,
+                "Exclusive destination byte offset as a canonical unsigned decimal string.",
+            )
+            .required(),
+            Param::new(
+                "segment",
+                Kind::Text,
+                "Optional continuity segment as a canonical unsigned decimal string (requires ordinal).",
+            ),
+            Param::new(
+                "ordinal",
+                Kind::Text,
+                "Optional generation ordinal as a canonical unsigned decimal string (requires segment).",
+            ),
+            Param::new(
+                "max_depth",
+                Kind::Integer,
+                "Maximum backward hops to follow, 1 to 64 (default 16).",
+            ),
+        ],
+        provenance::chain,
     ),
     tool(
         "breakpoint.create",

@@ -39,6 +39,7 @@ struct Fake {
     profiler_enabled: bool,
     av: Option<crate::AvSummary>,
     physical: Option<evidence::Adapter>,
+    provenance: Option<top_session::ProvenanceSlot<'static>>,
     cdl_config: Option<CdlConfig>,
     /// One flag byte per memory byte, empty while the logger is off.
     cdl: Vec<CdlFlags>,
@@ -68,6 +69,7 @@ impl Fake {
             profiler_enabled: false,
             av: None,
             physical: None,
+            provenance: None,
             cdl_config: None,
             cdl: Vec::new(),
         }
@@ -325,6 +327,18 @@ impl Probe for Fake {
             return Some(adapter);
         }
         self.symbol_fixture.then_some(self)
+    }
+    fn transfer_provenance(&self) -> Option<&dyn top_host_api::provenance::TransferProvenance> {
+        self.provenance
+            .as_ref()
+            .map(|slot| slot as &dyn top_host_api::provenance::TransferProvenance)
+    }
+    fn transfer_provenance_mut(
+        &mut self,
+    ) -> Option<&mut dyn top_host_api::provenance::TransferProvenance> {
+        self.provenance
+            .as_mut()
+            .map(|slot| slot as &mut dyn top_host_api::provenance::TransferProvenance)
     }
     fn cdl_config(&self) -> Option<CdlConfig> {
         self.cdl_config
@@ -2294,6 +2308,7 @@ mod mars;
 mod md;
 pub(crate) mod native;
 mod neogeo;
+mod provenance;
 mod symbols;
 mod trace_diff;
 
