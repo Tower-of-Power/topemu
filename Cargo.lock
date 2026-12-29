@@ -3950,6 +3950,8 @@ version = "0.1.0"
 dependencies = [
  "crossbeam-queue",
  "top-host-api",
+ "top-pvr2",
+ "top-pvr2-format",
 ]
 
 [[package]]

@@ -21,6 +21,7 @@ pub mod draw3d;
 mod frame;
 pub mod hdr;
 mod light;
+pub mod pvr2;
 pub mod reference;
 pub mod refresh;
 pub mod scenes;

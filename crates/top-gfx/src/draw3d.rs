@@ -405,6 +405,70 @@ pub struct DrawCommand {
     pub alpha_ref: u8,
 }
 
+/// Texture coordinate addressing along one axis.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TextureAddressMode {
+    #[default]
+    Repeat,
+    Clamp,
+    Mirror,
+}
+
+/// Texture magnification/minification filter mode for 3D draw commands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TextureFilter3d {
+    #[default]
+    Point,
+    Bilinear,
+    Trilinear,
+}
+
+/// How sampled texels combine with interpolated vertex base and offset colours.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TextureCombineMode {
+    /// Output `texel.rgb + offset.rgb`, alpha `texel.a` (`PowerVR2` Decal).
+    Decal,
+    /// Output `texel.rgb * base.rgb + offset.rgb`, alpha `texel.a` (`PowerVR2` Modulate).
+    #[default]
+    Modulate,
+    /// Output `lerp(base.rgb, texel.rgb, texel.a) + offset.rgb`, alpha `base.a`
+    /// (`PowerVR2` `DecalAlpha`).
+    DecalAlpha,
+    /// Output `texel.rgb * base.rgb + offset.rgb`, alpha `texel.a * base.a`
+    /// (`PowerVR2` `ModulateAlpha`).
+    ModulateAlpha,
+}
+
+/// Sampler and combine state bound to a [`DrawCommand::texture_id`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct TextureSampler3d {
+    pub address_u: TextureAddressMode,
+    pub address_v: TextureAddressMode,
+    pub filter: TextureFilter3d,
+    pub combine: TextureCombineMode,
+    pub ignore_texture_alpha: bool,
+    /// Subtract `127/256` texel before truncation (`PowerVR2` `HALF_OFFSET` bit 2).
+    pub half_texel_offset: bool,
+}
+
+/// Immutable RGBA8 texture payload bound to a `texture_id` for CPU reference
+/// evaluation or host GPU upload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BoundTextureRef<'a> {
+    pub width: u32,
+    pub height: u32,
+    /// Tightly packed row-major RGBA8 texels (`width * height * 4` bytes).
+    pub rgba8: &'a [u8],
+    pub sampler: TextureSampler3d,
+}
+
+/// Read-only texture binding table queried by [`SoftwareFallbackBackend`] when
+/// a [`DrawCommand`] references `texture_id: Some(id)`.
+pub trait TextureBindingLookup {
+    /// Resolve `texture_id` to an immutable RGBA8 texture and sampler descriptor.
+    fn lookup_texture(&self, texture_id: u64) -> Option<BoundTextureRef<'_>>;
+}
+
 /// Errors returned by 3D draw-path validation, negotiation, or execution.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Draw3dError {
@@ -436,6 +500,10 @@ pub enum Draw3dError {
     InvalidClipRect { command_index: usize },
     /// Readback pixel buffer length does not match `width * height * 4`.
     InvalidReadbackLength { expected: usize, actual: usize },
+    /// Referenced texture id is missing from the bound texture table.
+    UnknownTexture { texture_id: u64 },
+    /// Bound texture has zero dimensions or a mismatched RGBA8 buffer length.
+    InvalidTextureData { texture_id: u64 },
     /// Backend does not support the requested internal resolution scale.
     UnsupportedScale {
         requested: InternalScale,
@@ -509,6 +577,15 @@ impl fmt::Display for Draw3dError {
                 f,
                 "readback buffer length {actual} does not match expected {expected} bytes"
             ),
+            Self::UnknownTexture { texture_id } => {
+                write!(f, "no texture is bound for id {texture_id}")
+            }
+            Self::InvalidTextureData { texture_id } => {
+                write!(
+                    f,
+                    "bound texture {texture_id} has invalid dimensions or byte length"
+                )
+            }
             Self::UnsupportedScale {
                 requested,
                 max_supported,
@@ -1362,6 +1439,93 @@ impl SoftwareFallbackBackend {
             max_target_dim,
         }
     }
+
+    /// Execute `list` with an optional texture binding table and synchronously
+    /// read back the rendered RGBA8 frame.
+    ///
+    /// When `textures` is `None`, any command with `texture_id: Some(_)` or any
+    /// non-zero vertex offset colour is explicitly rejected with
+    /// [`Draw3dError::UnsupportedFeature`]. When `textures` is `Some(_)`, every
+    /// referenced `texture_id` must resolve to a valid RGBA8 texture.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`Draw3dError`] if `list` fails validation, exceeds backend
+    /// limits, uses an unsupported pass/format, or references an unknown or
+    /// malformed texture.
+    pub fn submit_and_readback_with_textures(
+        &mut self,
+        list: &DrawList,
+        textures: Option<&dyn TextureBindingLookup>,
+    ) -> Result<ReadbackFrame, Draw3dError> {
+        list.validate()?;
+        let (width, height) = self.caps().check_target(list.target())?;
+        if list.target().pixel_format != TargetPixelFormat::Rgba8888 {
+            return Err(Draw3dError::UnsupportedPixelFormat(
+                list.target().pixel_format,
+            ));
+        }
+        for &cmd in list.commands() {
+            if cmd.pass == DrawPassKind::ModifierVolume {
+                return Err(Draw3dError::UnsupportedPass(cmd.pass));
+            }
+            if let Some(texture_id) = cmd.texture_id {
+                let Some(store) = textures else {
+                    return Err(Draw3dError::UnsupportedFeature("textured draws"));
+                };
+                let bound = store
+                    .lookup_texture(texture_id)
+                    .ok_or(Draw3dError::UnknownTexture { texture_id })?;
+                let expected = expected_rgba8_len(bound.width, bound.height)
+                    .map_err(|_| Draw3dError::InvalidTextureData { texture_id })?;
+                if bound.rgba8.len() != expected {
+                    return Err(Draw3dError::InvalidTextureData { texture_id });
+                }
+            }
+        }
+        if textures.is_none()
+            && list
+                .vertices()
+                .iter()
+                .any(|v| v.offset_color != [0, 0, 0, 0])
+        {
+            return Err(Draw3dError::UnsupportedFeature(
+                "non-zero vertex offset colour",
+            ));
+        }
+        let mut frame = ReadbackFrame::filled(width, height, list.clear_color())?;
+        let pixel_count = frame.rgba8.len() / 4;
+        let mut depth_buf = vec![list.clear_depth(); pixel_count];
+        let scale = f64::from(list.target().scale.factor());
+
+        for &cmd in list.commands() {
+            let start = usize::try_from(cmd.first_index).unwrap_or(0);
+            let count = usize::try_from(cmd.index_count).unwrap_or(0);
+            let indices = &list.indices()[start..start + count];
+            let clip = scaled_clip_bounds(cmd.clip, list.target().scale.factor(), width, height);
+            let bound = cmd
+                .texture_id
+                .and_then(|id| textures.and_then(|store| store.lookup_texture(id)));
+            for tri in indices.chunks_exact(3) {
+                let verts = [
+                    list.vertices()[tri[0] as usize],
+                    list.vertices()[tri[1] as usize],
+                    list.vertices()[tri[2] as usize],
+                ];
+                rasterize_triangle(
+                    &mut frame,
+                    &mut depth_buf,
+                    verts,
+                    scale,
+                    clip,
+                    cmd,
+                    bound,
+                    textures.is_some(),
+                );
+            }
+        }
+        Ok(frame)
+    }
 }
 
 impl Default for SoftwareFallbackBackend {
@@ -1387,50 +1551,7 @@ impl GpuDraw3dBackend for SoftwareFallbackBackend {
     }
 
     fn submit_and_readback(&mut self, list: &DrawList) -> Result<ReadbackFrame, Draw3dError> {
-        list.validate()?;
-        let (width, height) = self.caps().check_target(list.target())?;
-        if list.target().pixel_format != TargetPixelFormat::Rgba8888 {
-            return Err(Draw3dError::UnsupportedPixelFormat(
-                list.target().pixel_format,
-            ));
-        }
-        for &cmd in list.commands() {
-            if cmd.pass == DrawPassKind::ModifierVolume {
-                return Err(Draw3dError::UnsupportedPass(cmd.pass));
-            }
-            if cmd.texture_id.is_some() {
-                return Err(Draw3dError::UnsupportedFeature("textured draws"));
-            }
-        }
-        if list
-            .vertices()
-            .iter()
-            .any(|v| v.offset_color != [0, 0, 0, 0])
-        {
-            return Err(Draw3dError::UnsupportedFeature(
-                "non-zero vertex offset colour",
-            ));
-        }
-        let mut frame = ReadbackFrame::filled(width, height, list.clear_color())?;
-        let pixel_count = frame.rgba8.len() / 4;
-        let mut depth_buf = vec![list.clear_depth(); pixel_count];
-        let scale = f64::from(list.target().scale.factor());
-
-        for &cmd in list.commands() {
-            let start = usize::try_from(cmd.first_index).unwrap_or(0);
-            let count = usize::try_from(cmd.index_count).unwrap_or(0);
-            let indices = &list.indices()[start..start + count];
-            let clip = scaled_clip_bounds(cmd.clip, list.target().scale.factor(), width, height);
-            for tri in indices.chunks_exact(3) {
-                let verts = [
-                    list.vertices()[tri[0] as usize],
-                    list.vertices()[tri[1] as usize],
-                    list.vertices()[tri[2] as usize],
-                ];
-                rasterize_triangle(&mut frame, &mut depth_buf, verts, scale, clip, cmd);
-            }
-        }
-        Ok(frame)
+        self.submit_and_readback_with_textures(list, None)
     }
 }
 
@@ -1527,7 +1648,8 @@ fn edge_fn(a: [f64; 2], b: [f64; 2], p: [f64; 2]) -> f64 {
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    clippy::float_cmp
+    clippy::float_cmp,
+    clippy::too_many_arguments
 )]
 fn rasterize_triangle(
     frame: &mut ReadbackFrame,
@@ -1536,6 +1658,8 @@ fn rasterize_triangle(
     scale: f64,
     clip: (u32, u32, u32, u32),
     cmd: DrawCommand,
+    bound: Option<BoundTextureRef<'_>>,
+    perspective_color: bool,
 ) {
     let mut pts = verts.map(|v| {
         [
@@ -1563,17 +1687,12 @@ fn rasterize_triangle(
     let edges = [(1, 2), (2, 0), (0, 1)];
     let top_left = edges
         .map(|(i, j)| pts[j][1] < pts[i][1] || (pts[j][1] == pts[i][1] && pts[j][0] > pts[i][0]));
+    let (start_x, start_y, end_x, end_y) = triangle_bounds(pts, clip);
 
-    let (clip_min_x, clip_min_y, clip_max_x, clip_max_y) = clip;
-    let min_x = pts[0][0].min(pts[1][0]).min(pts[2][0]).floor().max(0.0) as u32;
-    let min_y = pts[0][1].min(pts[1][1]).min(pts[2][1]).floor().max(0.0) as u32;
-    let max_x = pts[0][0].max(pts[1][0]).max(pts[2][0]).ceil().max(0.0) as u32;
-    let max_y = pts[0][1].max(pts[1][1]).max(pts[2][1]).ceil().max(0.0) as u32;
-
-    let start_x = min_x.max(clip_min_x);
-    let start_y = min_y.max(clip_min_y);
-    let end_x = max_x.min(clip_max_x);
-    let end_y = max_y.min(clip_max_y);
+    let depths = verts.map(|v| f64::from(v.position[2]));
+    let base_colors = verts.map(|v| v.base_color);
+    let offset_colors = verts.map(|v| v.offset_color);
+    let uvs = verts.map(|v| v.uv);
 
     for y in start_y..end_y {
         for x in start_x..end_x {
@@ -1582,24 +1701,25 @@ fn rasterize_triangle(
             if (0..3).any(|i| weights[i] < 0.0 || (weights[i] == 0.0 && !top_left[i])) {
                 continue;
             }
-            let z = ((weights[0] * f64::from(verts[0].position[2])
-                + weights[1] * f64::from(verts[1].position[2])
-                + weights[2] * f64::from(verts[2].position[2]))
+            let z = ((weights[0] * depths[0] + weights[1] * depths[1] + weights[2] * depths[2])
                 / area) as f32;
             let pixel_idx = (y as usize) * (frame.width as usize) + (x as usize);
             if !cmd.depth_compare.passes(z, depth_buf[pixel_idx]) {
                 continue;
             }
-            let src = std::array::from_fn(|ch| {
-                let val = (weights[0] * f64::from(verts[0].base_color[ch])
-                    + weights[1] * f64::from(verts[1].base_color[ch])
-                    + weights[2] * f64::from(verts[2].base_color[ch]))
-                    / area;
-                val.round().clamp(0.0, 255.0) as u8
-            });
-            if cmd.pass == DrawPassKind::PunchThrough && src[3] < cmd.alpha_ref {
+            let Some(src) = shade_fragment(
+                base_colors,
+                offset_colors,
+                uvs,
+                depths,
+                weights,
+                area,
+                cmd,
+                bound,
+                perspective_color,
+            ) else {
                 continue;
-            }
+            };
             if cmd.depth_write {
                 depth_buf[pixel_idx] = z;
             }
@@ -1614,6 +1734,247 @@ fn rasterize_triangle(
             frame.rgba8[byte_idx..byte_idx + 4].copy_from_slice(&blended);
         }
     }
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn triangle_bounds(pts: [[f64; 2]; 3], clip: (u32, u32, u32, u32)) -> (u32, u32, u32, u32) {
+    let (clip_min_x, clip_min_y, clip_max_x, clip_max_y) = clip;
+    let min_x = pts[0][0].min(pts[1][0]).min(pts[2][0]).floor().max(0.0) as u32;
+    let min_y = pts[0][1].min(pts[1][1]).min(pts[2][1]).floor().max(0.0) as u32;
+    let max_x = pts[0][0].max(pts[1][0]).max(pts[2][0]).ceil().max(0.0) as u32;
+    let max_y = pts[0][1].max(pts[1][1]).max(pts[2][1]).ceil().max(0.0) as u32;
+    (
+        min_x.max(clip_min_x),
+        min_y.max(clip_min_y),
+        max_x.min(clip_max_x),
+        max_y.min(clip_max_y),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn shade_fragment(
+    base_colors: [[u8; 4]; 3],
+    offset_colors: [[u8; 4]; 3],
+    uvs: [[f32; 2]; 3],
+    depths: [f64; 3],
+    weights: [f64; 3],
+    area: f64,
+    cmd: DrawCommand,
+    bound: Option<BoundTextureRef<'_>>,
+    perspective_color: bool,
+) -> Option<[u8; 4]> {
+    let base = interpolate_rgba(base_colors, depths, weights, area, perspective_color);
+    let mut src = if let Some(tex) = bound {
+        let uv = interpolate_uv(uvs, depths, weights, area);
+        let texel = sample_bound_texture(tex, uv);
+        let offset = interpolate_rgba(offset_colors, depths, weights, area, perspective_color);
+        combine_texel_rgba(tex.sampler.combine, base, texel, offset)
+    } else {
+        base
+    };
+    if cmd.pass == DrawPassKind::PunchThrough {
+        if src[3] < cmd.alpha_ref {
+            return None;
+        }
+        if !cmd.blend.enabled {
+            src[3] = 255;
+        }
+    }
+    Some(src)
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::float_cmp
+)]
+fn interpolate_rgba(
+    colors: [[u8; 4]; 3],
+    depths: [f64; 3],
+    weights: [f64; 3],
+    area: f64,
+    perspective: bool,
+) -> [u8; 4] {
+    let uniform_z = depths[0] == depths[1] && depths[1] == depths[2];
+    let denom = if !perspective || uniform_z {
+        area
+    } else {
+        weights[0] * depths[0] + weights[1] * depths[1] + weights[2] * depths[2]
+    };
+    let use_affine = !perspective || uniform_z || denom == 0.0 || !denom.is_finite();
+    std::array::from_fn(|ch| {
+        let val = if use_affine {
+            (weights[0] * f64::from(colors[0][ch])
+                + weights[1] * f64::from(colors[1][ch])
+                + weights[2] * f64::from(colors[2][ch]))
+                / area
+        } else {
+            (weights[0] * f64::from(colors[0][ch]) * depths[0]
+                + weights[1] * f64::from(colors[1][ch]) * depths[1]
+                + weights[2] * f64::from(colors[2][ch]) * depths[2])
+                / denom
+        };
+        val.round().clamp(0.0, 255.0) as u8
+    })
+}
+
+#[allow(clippy::float_cmp)]
+fn interpolate_uv(uvs: [[f32; 2]; 3], depths: [f64; 3], weights: [f64; 3], area: f64) -> [f64; 2] {
+    let uniform_z = depths[0] == depths[1] && depths[1] == depths[2];
+    let denom = if uniform_z {
+        area
+    } else {
+        weights[0] * depths[0] + weights[1] * depths[1] + weights[2] * depths[2]
+    };
+    let use_affine = uniform_z || denom == 0.0 || !denom.is_finite();
+    std::array::from_fn(|axis| {
+        if use_affine {
+            (weights[0] * f64::from(uvs[0][axis])
+                + weights[1] * f64::from(uvs[1][axis])
+                + weights[2] * f64::from(uvs[2][axis]))
+                / area
+        } else {
+            (weights[0] * f64::from(uvs[0][axis]) * depths[0]
+                + weights[1] * f64::from(uvs[1][axis]) * depths[1]
+                + weights[2] * f64::from(uvs[2][axis]) * depths[2])
+                / denom
+        }
+    })
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+fn fixed_texel_coord(coord: f64, size: u32, half_texel_offset: bool) -> i32 {
+    let scaled = (coord as f32) * (size as f32) * 256.0_f32;
+    let moved = if half_texel_offset {
+        scaled - 127.0_f32
+    } else {
+        scaled
+    };
+    if moved.is_nan() {
+        0
+    } else {
+        moved.clamp(-2_147_483_648.0_f32, 2_147_483_520.0_f32) as i32
+    }
+}
+
+fn address_texel(pos: i32, size: u32, mode: TextureAddressMode) -> u32 {
+    let last = size - 1;
+    match mode {
+        TextureAddressMode::Clamp => u32::try_from(pos).unwrap_or(0).min(last),
+        TextureAddressMode::Repeat => {
+            if size.is_power_of_two() {
+                u32::from_ne_bytes(pos.to_ne_bytes()) & last
+            } else {
+                let s = i64::from(size);
+                u32::try_from(i64::from(pos).rem_euclid(s)).unwrap_or(0)
+            }
+        }
+        TextureAddressMode::Mirror => {
+            if size.is_power_of_two() {
+                let p = u32::from_ne_bytes(pos.to_ne_bytes());
+                if p & size != 0 { !p & last } else { p & last }
+            } else {
+                let s = i64::from(size);
+                let period = s * 2;
+                let wrapped = i64::from(pos).rem_euclid(period);
+                let idx = if wrapped >= s {
+                    period - 1 - wrapped
+                } else {
+                    wrapped
+                };
+                u32::try_from(idx).unwrap_or(0)
+            }
+        }
+    }
+}
+
+fn fetch_bound_rgba8(tex: BoundTextureRef<'_>, x: u32, y: u32) -> [u8; 4] {
+    let offset = ((y as usize) * (tex.width as usize) + (x as usize)) * 4;
+    [
+        tex.rgba8[offset],
+        tex.rgba8[offset + 1],
+        tex.rgba8[offset + 2],
+        tex.rgba8[offset + 3],
+    ]
+}
+
+fn sample_bound_texture(tex: BoundTextureRef<'_>, uv: [f64; 2]) -> [u8; 4] {
+    let sampler = tex.sampler;
+    let u_fixed = fixed_texel_coord(uv[0], tex.width, sampler.half_texel_offset);
+    let v_fixed = fixed_texel_coord(uv[1], tex.height, sampler.half_texel_offset);
+    let fetch = |dx: i32, dy: i32| {
+        let tx = address_texel(
+            (u_fixed >> 8).saturating_add(dx),
+            tex.width,
+            sampler.address_u,
+        );
+        let ty = address_texel(
+            (v_fixed >> 8).saturating_add(dy),
+            tex.height,
+            sampler.address_v,
+        );
+        fetch_bound_rgba8(tex, tx, ty)
+    };
+    let mut color = match sampler.filter {
+        TextureFilter3d::Point => fetch(0, 0),
+        TextureFilter3d::Bilinear | TextureFilter3d::Trilinear => {
+            let texels = [fetch(0, 0), fetch(1, 0), fetch(0, 1), fetch(1, 1)];
+            let right = u_fixed.rem_euclid(256);
+            let down = v_fixed.rem_euclid(256);
+            let left = 256 - right;
+            let up = 256 - down;
+            let weights = [left * up, right * up, left * down, right * down];
+            std::array::from_fn(|ch| {
+                let sum: i32 = texels
+                    .iter()
+                    .zip(weights)
+                    .map(|(t, w)| i32::from(t[ch]) * w)
+                    .sum();
+                u8::try_from((sum >> 16).clamp(0, 255)).unwrap_or(0xFF)
+            })
+        }
+    };
+    if sampler.ignore_texture_alpha {
+        color[3] = 255;
+    }
+    color
+}
+
+fn pvr2_scaled(value: u8, factor: u8) -> u32 {
+    let factor = u32::from(factor);
+    u32::from(value) * (factor + (factor >> 7))
+}
+
+fn pvr2_product(value: u8, factor: u8) -> u8 {
+    u8::try_from(pvr2_scaled(value, factor) >> 8).unwrap_or(0xFF)
+}
+
+fn pvr2_mix(one: u8, other: u8, factor: u8) -> u8 {
+    u8::try_from((pvr2_scaled(one, factor) + pvr2_scaled(other, !factor)) >> 8).unwrap_or(0xFF)
+}
+
+fn combine_texel_rgba(
+    mode: TextureCombineMode,
+    base: [u8; 4],
+    texel: [u8; 4],
+    offset: [u8; 4],
+) -> [u8; 4] {
+    let alpha = match mode {
+        TextureCombineMode::Decal | TextureCombineMode::Modulate => texel[3],
+        TextureCombineMode::DecalAlpha => base[3],
+        TextureCombineMode::ModulateAlpha => pvr2_product(texel[3], base[3]),
+    };
+    let channel = |idx: usize| {
+        let mixed = match mode {
+            TextureCombineMode::Decal => texel[idx],
+            TextureCombineMode::Modulate | TextureCombineMode::ModulateAlpha => {
+                pvr2_product(texel[idx], base[idx])
+            }
+            TextureCombineMode::DecalAlpha => pvr2_mix(texel[idx], base[idx], texel[3]),
+        };
+        mixed.saturating_add(offset[idx])
+    };
+    [channel(0), channel(1), channel(2), alpha]
 }
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -2166,5 +2527,144 @@ mod tests {
                 "per-pixel translucent sorting"
             ))
         );
+    }
+
+    struct SingleTexture {
+        id: u64,
+        width: u32,
+        height: u32,
+        rgba8: Vec<u8>,
+        sampler: TextureSampler3d,
+    }
+
+    impl TextureBindingLookup for SingleTexture {
+        fn lookup_texture(&self, texture_id: u64) -> Option<BoundTextureRef<'_>> {
+            (texture_id == self.id).then_some(BoundTextureRef {
+                width: self.width,
+                height: self.height,
+                rgba8: &self.rgba8,
+                sampler: self.sampler,
+            })
+        }
+    }
+
+    fn textured_quad_list(texture_id: u64) -> DrawList {
+        let mut builder = DrawListBuilder::new(TargetDesc::native_rgba8(4, 4));
+        let coords = [
+            (0.0, 0.0, 0.0, 0.0),
+            (4.0, 0.0, 1.0, 0.0),
+            (4.0, 4.0, 1.0, 1.0),
+            (0.0, 4.0, 0.0, 1.0),
+        ];
+        let ids: Vec<u32> = coords
+            .into_iter()
+            .map(|(x, y, u, v)| {
+                builder
+                    .push_vertex(Vertex3d {
+                        position: [x, y, 1.0],
+                        uv: [u, v],
+                        base_color: [255, 255, 255, 255],
+                        offset_color: [0, 0, 0, 0],
+                    })
+                    .unwrap()
+            })
+            .collect();
+        let first = builder.push_triangle(ids[0], ids[1], ids[2]).unwrap();
+        let _ = builder.push_triangle(ids[0], ids[2], ids[3]).unwrap();
+        builder.push_command(DrawCommand {
+            texture_id: Some(texture_id),
+            ..sample_triangle_command(first, 6)
+        });
+        builder.build().unwrap()
+    }
+
+    #[test]
+    fn software_fallback_with_textures_renders_bound_and_rejects_missing() {
+        let list = textured_quad_list(42);
+        let mut backend = SoftwareFallbackBackend::default();
+        // Unbound call must reject textured draws per PR #5087.
+        assert_eq!(
+            backend.submit_and_readback(&list),
+            Err(Draw3dError::UnsupportedFeature("textured draws"))
+        );
+
+        let missing = SingleTexture {
+            id: 99,
+            width: 2,
+            height: 2,
+            rgba8: vec![255; 16],
+            sampler: TextureSampler3d::default(),
+        };
+        assert_eq!(
+            backend.submit_and_readback_with_textures(&list, Some(&missing)),
+            Err(Draw3dError::UnknownTexture { texture_id: 42 })
+        );
+
+        let malformed = SingleTexture {
+            id: 42,
+            width: 2,
+            height: 2,
+            rgba8: vec![255; 8],
+            sampler: TextureSampler3d::default(),
+        };
+        assert_eq!(
+            backend.submit_and_readback_with_textures(&list, Some(&malformed)),
+            Err(Draw3dError::InvalidTextureData { texture_id: 42 })
+        );
+
+        let valid = SingleTexture {
+            id: 42,
+            width: 2,
+            height: 2,
+            rgba8: vec![
+                255, 0, 0, 255, 0, 0, 255, 255, 255, 0, 0, 255, 0, 0, 255, 255,
+            ],
+            sampler: TextureSampler3d {
+                combine: TextureCombineMode::Decal,
+                ..TextureSampler3d::default()
+            },
+        };
+        let frame = backend
+            .submit_and_readback_with_textures(&list, Some(&valid))
+            .unwrap();
+        assert_eq!(frame.pixel(0, 0), Some([255, 0, 0, 255]));
+        assert_eq!(frame.pixel(3, 3), Some([0, 0, 255, 255]));
+    }
+
+    #[test]
+    fn software_fallback_unbound_preserves_affine_color_with_unequal_depths() {
+        struct EmptyLookup;
+        impl TextureBindingLookup for EmptyLookup {
+            fn lookup_texture(&self, _: u64) -> Option<BoundTextureRef<'_>> {
+                None
+            }
+        }
+
+        let mut builder = DrawListBuilder::new(TargetDesc::native_rgba8(4, 4));
+        let v0 = builder
+            .push_vertex(Vertex3d::colored(0.0, 0.0, 1.0, [200, 0, 0, 255]))
+            .unwrap();
+        let v1 = builder
+            .push_vertex(Vertex3d::colored(4.0, 0.0, 0.25, [0, 200, 0, 255]))
+            .unwrap();
+        let v2 = builder
+            .push_vertex(Vertex3d::colored(0.0, 4.0, 0.25, [0, 0, 200, 255]))
+            .unwrap();
+        let first = builder.push_triangle(v0, v1, v2).unwrap();
+        builder.push_command(sample_triangle_command(first, 3));
+        let list = builder.build().unwrap();
+
+        let mut backend = SoftwareFallbackBackend::default();
+        // Unbound submit_and_readback preserves affine K-07 base-colour interpolation:
+        // at (1.5, 1.5), barycentric weights are (0.25, 0.375, 0.375) -> [50, 75, 75, 255].
+        let affine = backend.submit_and_readback(&list).unwrap();
+        assert_eq!(affine.pixel(1, 1), Some([50, 75, 75, 255]));
+
+        // Bound submit_and_readback_with_textures uses perspective-correct 1/W interpolation:
+        // denom = 7/16 -> R = round(800/7) = 114, G = B = round(300/7) = 43.
+        let perspective = backend
+            .submit_and_readback_with_textures(&list, Some(&EmptyLookup))
+            .unwrap();
+        assert_eq!(perspective.pixel(1, 1), Some([114, 43, 43, 255]));
     }
 }

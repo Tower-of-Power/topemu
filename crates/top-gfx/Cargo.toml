@@ -9,6 +9,8 @@ rust-version.workspace = true
 [dependencies]
 crossbeam-queue = "0.3"
 top-host-api = { path = "../top-host-api" }
+top-pvr2 = { path = "../top-pvr2" }
+top-pvr2-format = { path = "../top-pvr2-format" }
 
 [lints]
 workspace = true
