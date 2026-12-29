@@ -1984,7 +1984,7 @@ impl SoftwareFallbackBackend {
     }
 
     fn validate_submission(
-        &self,
+        self,
         list: &DrawList,
         textures: Option<&dyn TextureBindingLookup>,
     ) -> Result<(u32, u32), Draw3dError> {
@@ -2163,7 +2163,7 @@ struct RenderCtx<'a> {
     perspective_color: bool,
 }
 
-impl<'a> RenderCtx<'a> {
+impl RenderCtx<'_> {
     fn command_clip(&self, clip: Option<Rect>) -> (u32, u32, u32, u32) {
         scaled_clip_bounds(clip, self.scale_factor, self.width, self.height)
     }

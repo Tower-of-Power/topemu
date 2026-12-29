@@ -526,11 +526,7 @@ fn horizontal_scale_line(row: &[[u8; 4]], half_x: bool) -> Vec<[u8; 4]> {
         return row.to_vec();
     }
     row.chunks_exact(2)
-        .map(|pair| {
-            std::array::from_fn(|ch| {
-                ((u16::from(pair[0][ch]) + u16::from(pair[1][ch])) >> 1).to_le_bytes()[0]
-            })
-        })
+        .map(|pair| std::array::from_fn(|ch| u8::midpoint(pair[0][ch], pair[1][ch])))
         .collect()
 }
 
