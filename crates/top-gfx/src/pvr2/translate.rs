@@ -96,7 +96,7 @@ use top_pvr2::scene::{ListPointer, Registers, Snapshot, TILE_PIXELS};
 use top_pvr2::setup::Plane;
 use top_pvr2_format::param::{
     BlendFactor as Pvr2BlendFactor, CullMode as Pvr2CullMode, DepthCompare as Pvr2DepthCompare,
-    TspWord,
+    FogMode as Pvr2FogMode, TspWord,
 };
 use top_pvr2_format::{bit, bits};
 
@@ -307,7 +307,7 @@ pub fn translate_snapshot_with_atlas(
 
     let bg_depth = background_depth(&snapshot.registers);
     let bg = snapshot.background();
-    ensure_replace_blend(bg.material.tsp[0])?;
+    ensure_supported_tsp(bg.material.tsp[0], &snapshot.registers)?;
     let bg_flat_untextured = !bg.material.isp.texture() && !bg.material.isp.gouraud();
     let clear_color = if bg_flat_untextured {
         argb_u32_to_rgba8(bg.vertices[2].areas[0].base, bg.material.tsp[0].use_alpha())
@@ -586,7 +586,7 @@ fn emit_primitive(
         stats.primitives_culled += 1;
         return Ok(());
     };
-    ensure_replace_blend(tsp)?;
+    ensure_supported_tsp(tsp, &snapshot.registers)?;
 
     let Some(first_three) = build_first_three_vertices(primitive, offsets) else {
         stats.primitives_culled += 1;
@@ -1144,7 +1144,7 @@ const fn map_cull_mode(mode: Pvr2CullMode) -> CullMode {
     }
 }
 
-fn ensure_replace_blend(tsp: TspWord) -> Result<(), TranslateError> {
+fn ensure_supported_tsp(tsp: TspWord, registers: &Registers) -> Result<(), TranslateError> {
     if tsp.src_factor() != Pvr2BlendFactor::One
         || tsp.dst_factor() != Pvr2BlendFactor::Zero
         || tsp.src_select()
@@ -1153,6 +1153,12 @@ fn ensure_replace_blend(tsp: TspWord) -> Result<(), TranslateError> {
         return Err(TranslateError::UnsupportedFeature(
             "opaque TSP blend factors",
         ));
+    }
+    if tsp.fog() != Pvr2FogMode::NoFog {
+        return Err(TranslateError::UnsupportedFeature("fog mode"));
+    }
+    if tsp.colour_clamp() && (registers.clamp_min != 0 || registers.clamp_max != 0xFFFF_FFFF) {
+        return Err(TranslateError::UnsupportedFeature("colour clamp"));
     }
     Ok(())
 }

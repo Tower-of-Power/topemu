@@ -85,7 +85,9 @@ mod tests {
     const GOURAUD: u32 = 1 << 23;
 
     const SRC_ONE: u32 = 1 << 29;
+    const FOG_VERTEX: u32 = 1 << 22;
     const NO_FOG: u32 = 2 << 22;
+    const COLOUR_CLAMP: u32 = 1 << 21;
     const USE_ALPHA: u32 = 1 << 20;
     const IGNORE_TEX_ALPHA: u32 = 1 << 19;
     const FLIP_U: u32 = 1 << 18;
@@ -1203,6 +1205,50 @@ mod tests {
             translate_snapshot(&blend_snap, TranslateConfig::native(32, 32)).unwrap_err(),
             TranslateError::UnsupportedFeature("opaque TSP blend factors")
         );
+    }
+
+    #[test]
+    fn gpu01_rejects_unsupported_fog_mode_and_active_colour_clamp() {
+        // Fog enabled (`PerVertex` instead of `NoFog`) must fail explicitly.
+        let mut fog_scene = SceneBuilder::new(1, 0.25, 0xFF10_2030);
+        let fog_quad = fog_scene.store_flat_quad(
+            ALWAYS,
+            SRC_ONE | FOG_VERTEX,
+            [0, 0, 32, 32],
+            0.5,
+            0xFFE0_4020,
+        );
+        fog_scene.push_all(OPAQUE, fog_quad);
+        fog_scene.finalize_regions();
+        let fog_snap = fog_scene.snapshot();
+        assert_eq!(
+            translate_snapshot(&fog_snap, TranslateConfig::native(32, 32)).unwrap_err(),
+            TranslateError::UnsupportedFeature("fog mode")
+        );
+
+        // Active colour clamp with non-full-range limits must fail explicitly.
+        let mut clamp_scene = SceneBuilder::new(1, 0.25, 0xFF10_2030);
+        clamp_scene.registers.clamp_min = 0x0010_1010;
+        clamp_scene.registers.clamp_max = 0xFFFF_FFFF;
+        let clamp_quad = clamp_scene.store_flat_quad(
+            ALWAYS,
+            REPLACE | COLOUR_CLAMP,
+            [0, 0, 32, 32],
+            0.5,
+            0xFFE0_4020,
+        );
+        clamp_scene.push_all(OPAQUE, clamp_quad);
+        clamp_scene.finalize_regions();
+        let clamp_snap = clamp_scene.snapshot();
+        assert_eq!(
+            translate_snapshot(&clamp_snap, TranslateConfig::native(32, 32)).unwrap_err(),
+            TranslateError::UnsupportedFeature("colour clamp")
+        );
+
+        // Full-range no-op clamp (`0x0000_0000..=0xFFFF_FFFF`) translates cleanly.
+        clamp_scene.registers.clamp_min = 0;
+        let noop_snap = clamp_scene.snapshot();
+        assert!(translate_snapshot(&noop_snap, TranslateConfig::native(32, 32)).is_ok());
     }
 
     #[test]
