@@ -240,6 +240,10 @@ impl CachedLevel {
     /// When `x >= self.width()` or `y >= self.height()`.
     #[must_use]
     pub fn texel(&self, x: u32, y: u32) -> Colour {
+        assert!(
+            x < self.width && y < self.height,
+            "texel coordinate out of bounds"
+        );
         if self.is_bump {
             [0xFF; 4]
         } else {
@@ -254,6 +258,10 @@ impl CachedLevel {
     /// When `x >= self.width()` or `y >= self.height()`.
     #[must_use]
     pub fn bump_angles(&self, x: u32, y: u32) -> (u8, u8) {
+        assert!(
+            x < self.width && y < self.height,
+            "texel coordinate out of bounds"
+        );
         let entry = self.texels[(y * self.width + x) as usize];
         (entry[0], entry[1])
     }
@@ -337,6 +345,7 @@ struct CacheEntry {
 #[derive(Debug)]
 pub struct TextureCache {
     entries: BTreeMap<TextureKey, CacheEntry>,
+    lru_order: BTreeMap<u64, TextureKey>,
     page_generations: Vec<u64>,
     palette_bank_generations: [u64; PALETTE_BANKS],
     palette_version: u64,
@@ -365,6 +374,7 @@ impl TextureCache {
     pub fn with_budget(max_bytes: usize) -> Self {
         Self {
             entries: BTreeMap::new(),
+            lru_order: BTreeMap::new(),
             page_generations: vec![0; MAX_VRAM_PAGES],
             palette_bank_generations: [0; PALETTE_BANKS],
             palette_version: 0,
@@ -442,26 +452,13 @@ impl TextureCache {
         let dc_page = page_index(u64::from(page & 0x07FF));
         let slot = &mut self.page_generations[usize::from(naomi_page)];
         *slot = slot.wrapping_add(1);
-        if self.entries.is_empty() {
-            return;
-        }
-        let mut removed_bytes = 0_usize;
-        let mut removed_count = 0_u64;
-        self.entries.retain(|key, entry| {
+        self.retain_entries(|key, entry| {
             let target = match key.geometry {
                 VramGeometry::Mib8 => dc_page,
                 VramGeometry::Mib16 => naomi_page,
             };
-            if entry.footprint.contains_page(target) {
-                removed_bytes += entry.level.byte_len();
-                removed_count += 1;
-                false
-            } else {
-                true
-            }
+            entry.footprint.contains_page(target)
         });
-        self.used_bytes = self.used_bytes.saturating_sub(removed_bytes);
-        self.stats.invalidations += removed_count;
     }
 
     /// Invalidates all cached texture levels overlapping the 64-bit wide-VRAM
@@ -482,23 +479,13 @@ impl TextureCache {
             return;
         }
         let dc_ranges = page_ranges_for_span(offset, len, VramGeometry::DREAMCAST);
-        let mut removed_bytes = 0_usize;
-        let mut removed_count = 0_u64;
-        self.entries.retain(|key, entry| {
+        self.retain_entries(|key, entry| {
             let affected = match key.geometry {
                 VramGeometry::Mib8 => dc_ranges,
                 VramGeometry::Mib16 => naomi_ranges,
             };
-            if entry.footprint.overlaps(affected) {
-                removed_bytes += entry.level.byte_len();
-                removed_count += 1;
-                false
-            } else {
-                true
-            }
+            entry.footprint.overlaps(affected)
         });
-        self.used_bytes = self.used_bytes.saturating_sub(removed_bytes);
-        self.stats.invalidations += removed_count;
     }
 
     /// Invalidates all cached texture levels overlapping a write to the 32-bit
@@ -531,22 +518,7 @@ impl TextureCache {
         for generation in &mut self.palette_bank_generations {
             *generation = generation.wrapping_add(1);
         }
-        if self.entries.is_empty() {
-            return;
-        }
-        let mut removed_bytes = 0_usize;
-        let mut removed_count = 0_u64;
-        self.entries.retain(|_, entry| {
-            if entry.palette_banks.is_some() {
-                removed_bytes += entry.level.byte_len();
-                removed_count += 1;
-                false
-            } else {
-                true
-            }
-        });
-        self.used_bytes = self.used_bytes.saturating_sub(removed_bytes);
-        self.stats.invalidations += removed_count;
+        self.retain_entries(|_, entry| entry.palette_banks.is_some());
     }
 
     /// Invalidates only cached palette-dependent texture levels whose palette
@@ -559,25 +531,11 @@ impl TextureCache {
         self.palette_version = self.palette_version.wrapping_add(1);
         let slot = &mut self.palette_bank_generations[usize::from(bank)];
         *slot = slot.wrapping_add(1);
-        if self.entries.is_empty() {
-            return;
-        }
-        let mut removed_bytes = 0_usize;
-        let mut removed_count = 0_u64;
-        self.entries.retain(|_, entry| {
-            let hit = entry
+        self.retain_entries(|_, entry| {
+            entry
                 .palette_banks
-                .is_some_and(|(start, count)| (start..start + count).contains(&bank));
-            if hit {
-                removed_bytes += entry.level.byte_len();
-                removed_count += 1;
-                false
-            } else {
-                true
-            }
+                .is_some_and(|(start, count)| (start..start + count).contains(&bank))
         });
-        self.used_bytes = self.used_bytes.saturating_sub(removed_bytes);
-        self.stats.invalidations += removed_count;
     }
 
     /// Clears all cached texture levels and bumps all page and palette
@@ -592,6 +550,7 @@ impl TextureCache {
         }
         let removed = u64::try_from(self.entries.len()).unwrap_or(u64::MAX);
         self.entries.clear();
+        self.lru_order.clear();
         self.used_bytes = 0;
         self.stats.invalidations += removed;
     }
@@ -604,8 +563,10 @@ impl TextureCache {
     pub fn get_or_decode(&mut self, texture: &Texture<'_>) -> Option<&CachedLevel> {
         let key = TextureKey::from_texture(texture);
         if let Some(entry) = self.entries.get_mut(&key) {
+            self.lru_order.remove(&entry.last_used);
             self.access_clock = self.access_clock.wrapping_add(1);
             entry.last_used = self.access_clock;
+            self.lru_order.insert(self.access_clock, key);
             self.stats.hits += 1;
         } else {
             self.stats.misses += 1;
@@ -619,6 +580,7 @@ impl TextureCache {
             let palette_banks = palette_bank_span(key.control);
             self.access_clock = self.access_clock.wrapping_add(1);
             self.used_bytes += level.byte_len();
+            self.lru_order.insert(self.access_clock, key);
             self.entries.insert(
                 key,
                 CacheEntry {
@@ -632,11 +594,30 @@ impl TextureCache {
         self.entries.get(&key).map(|entry| &entry.level)
     }
 
+    fn retain_entries(&mut self, mut should_remove: impl FnMut(&TextureKey, &CacheEntry) -> bool) {
+        if self.entries.is_empty() {
+            return;
+        }
+        let lru_order = &mut self.lru_order;
+        let mut removed_bytes = 0_usize;
+        let mut removed_count = 0_u64;
+        self.entries.retain(|key, entry| {
+            if should_remove(key, entry) {
+                lru_order.remove(&entry.last_used);
+                removed_bytes += entry.level.byte_len();
+                removed_count += 1;
+                false
+            } else {
+                true
+            }
+        });
+        self.used_bytes = self.used_bytes.saturating_sub(removed_bytes);
+        self.stats.invalidations += removed_count;
+    }
+
     fn evict_for(&mut self, needed: usize) {
         while self.used_bytes.saturating_add(needed) > self.max_bytes {
-            let Some((&victim_key, _)) =
-                self.entries.iter().min_by_key(|(_, entry)| entry.last_used)
-            else {
+            let Some((_, victim_key)) = self.lru_order.pop_first() else {
                 break;
             };
             if let Some(removed) = self.entries.remove(&victim_key) {

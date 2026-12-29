@@ -454,9 +454,23 @@ fn read_argb8888_frame(memory: &[u8], width: u32, height: u32, stride_bytes: u32
     pixels
 }
 
+fn assert_vram_equal(label: &str, exact: &[u8], cached: &[u8]) {
+    assert_eq!(exact.len(), cached.len(), "{label}: VRAM length mismatch");
+    if let Some((offset, (&exp, &act))) = exact
+        .iter()
+        .zip(cached)
+        .enumerate()
+        .find(|(_, (a, b))| a != b)
+    {
+        panic!(
+            "{label}: cached VRAM diverged from exact oracle at byte offset 0x{offset:06X}: expected 0x{exp:02X}, actual 0x{act:02X}"
+        );
+    }
+}
+
 /// Renders `scene` through BOTH the uncached exact renderer and `cache`,
-/// asserts 100% VRAM byte equality (`FAST-PATHS.md`), and verifies exact pixels
-/// and recorded `FNV-1a` 64-bit digest.
+/// verifies exact pixels and recorded `FNV-1a` 64-bit digest, and asserts 100%
+/// VRAM byte equality (`FAST-PATHS.md`).
 fn run_fixture_and_verify(
     scene: &mut SceneBuilder,
     expected: ExpectedFrame<'_>,
@@ -469,11 +483,6 @@ fn run_fixture_and_verify(
 
     render(&snap, &mut exact_mem);
     render_cached(&snap, &mut cached_mem, cache);
-    assert_eq!(
-        exact_mem, cached_mem,
-        "{}: cached render diverged from uncached exact oracle",
-        expected.name
-    );
 
     let stride_bytes = scene.registers.write_stride * 8;
     let exact_pixels =
@@ -499,6 +508,7 @@ fn run_fixture_and_verify(
         expected.digest,
     )
     .unwrap_or_else(|err| panic!("cached render failed: {err}"));
+    assert_vram_equal(expected.name, &exact_mem, &cached_mem);
 }
 
 #[test]
