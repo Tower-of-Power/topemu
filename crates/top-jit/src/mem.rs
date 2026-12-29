@@ -616,6 +616,106 @@ unsafe fn fill_trap_padding(arch: TargetArch, dst: *mut u8, len: usize) {
     }
 }
 
+/// Deterministic free-list suballocator with immediate adjacent-block
+/// coalescing.
+///
+/// Used on macOS ARM64 (`MAP_JIT`) to carve multiple independent
+/// [`ExecutableArena`] slices out of the single process-wide `MAP_JIT`
+/// reservation permitted under Apple Hardened Runtime (ADR-0095 §5.2), and
+/// tested unconditionally on every platform.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg_attr(
+    not(any(test, all(target_os = "macos", target_arch = "aarch64"))),
+    allow(dead_code)
+)]
+pub(crate) struct RangePool {
+    total: usize,
+    /// Sorted, non-overlapping, maximally coalesced free ranges `(offset, len)`.
+    free: Vec<(usize, usize)>,
+}
+
+#[cfg_attr(
+    not(any(test, all(target_os = "macos", target_arch = "aarch64"))),
+    allow(dead_code)
+)]
+impl RangePool {
+    /// Creates a pool covering `[0, total)`.
+    #[must_use]
+    pub(crate) fn new(total: usize) -> Self {
+        let free = if total > 0 {
+            vec![(0, total)]
+        } else {
+            Vec::new()
+        };
+        Self { total, free }
+    }
+
+    /// Allocates a contiguous range of `len` bytes using deterministic
+    /// first-fit placement, returning its starting byte offset.
+    pub(crate) fn allocate(&mut self, len: usize) -> Option<usize> {
+        if len == 0 {
+            return None;
+        }
+        for i in 0..self.free.len() {
+            let (off, avail) = self.free[i];
+            if avail >= len {
+                if avail == len {
+                    self.free.remove(i);
+                } else {
+                    self.free[i] = (off + len, avail - len);
+                }
+                return Some(off);
+            }
+        }
+        None
+    }
+
+    /// Returns `[offset, offset + len)` to the pool and immediately coalesces
+    /// with any adjacent free neighbors.
+    pub(crate) fn deallocate(&mut self, offset: usize, len: usize) {
+        if len == 0 || offset.checked_add(len) > Some(self.total) {
+            return;
+        }
+        let insert_idx = self
+            .free
+            .binary_search_by_key(&offset, |&(o, _)| o)
+            .unwrap_or_else(|idx| idx);
+        self.free.insert(insert_idx, (offset, len));
+
+        // Coalesce with the next range if contiguous.
+        if insert_idx + 1 < self.free.len() {
+            let (cur_off, cur_len) = self.free[insert_idx];
+            let (next_off, next_len) = self.free[insert_idx + 1];
+            if cur_off.checked_add(cur_len) == Some(next_off) {
+                self.free[insert_idx] = (cur_off, cur_len + next_len);
+                self.free.remove(insert_idx + 1);
+            }
+        }
+
+        // Coalesce with the previous range if contiguous.
+        if insert_idx > 0 {
+            let (prev_off, prev_len) = self.free[insert_idx - 1];
+            let (cur_off, cur_len) = self.free[insert_idx];
+            if prev_off.checked_add(prev_len) == Some(cur_off) {
+                self.free[insert_idx - 1] = (prev_off, prev_len + cur_len);
+                self.free.remove(insert_idx);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn free_bytes(&self) -> usize {
+        self.free.iter().map(|&(_, len)| len).sum()
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn fragment_count(&self) -> usize {
+        self.free.len()
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Audited OS virtual-memory & W^X FFI wrappers (zero external dependencies)
 // ---------------------------------------------------------------------------
@@ -624,6 +724,7 @@ unsafe fn fill_trap_padding(arch: TargetArch, dst: *mut u8, len: usize) {
 #[allow(unsafe_code)]
 mod os {
     use core::ffi::{c_int, c_void};
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
     use core::ptr;
 
     use super::MemError;
@@ -675,7 +776,9 @@ mod os {
             fd: c_int,
             offset: isize,
         ) -> *mut c_void;
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
         fn munmap(addr: *mut c_void, len: usize) -> c_int;
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
         fn mprotect(addr: *mut c_void, len: usize, prot: c_int) -> c_int;
         fn sysconf(name: c_int) -> isize;
 
@@ -708,7 +811,89 @@ mod os {
         }
     }
 
-    /// Allocates an anonymous arena mapping.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    mod macos_pool {
+        use core::ffi::c_void;
+        use core::ptr;
+        use std::sync::{Mutex, OnceLock};
+
+        use super::{
+            MAP_ANONYMOUS, MAP_JIT, MAP_PRIVATE, MemError, PROT_EXEC, PROT_READ, PROT_WRITE, mmap,
+            pthread_jit_write_protect_np,
+        };
+        use crate::mem::RangePool;
+
+        /// Single process-wide `MAP_JIT` reservation (64 MiB, 16 KiB aligned)
+        /// shared by all live [`crate::mem::ExecutableArena`] instances on
+        /// Apple Silicon under Hardened Runtime (ADR-0095 §5.2).
+        const MAP_JIT_RESERVATION_BYTES: usize = 64 * 1024 * 1024;
+
+        struct MapJitPool {
+            base: usize,
+            pool: RangePool,
+        }
+
+        static POOL: OnceLock<Result<Mutex<MapJitPool>, MemError>> = OnceLock::new();
+
+        fn shared_pool() -> Result<&'static Mutex<MapJitPool>, MemError> {
+            let entry = POOL.get_or_init(|| {
+                // SAFETY: Reserves one process-wide anonymous `MAP_JIT` region
+                // as required by Apple Silicon Hardened Runtime, then
+                // immediately enables per-thread RX write protection.
+                let ptr = unsafe {
+                    mmap(
+                        ptr::null_mut(),
+                        MAP_JIT_RESERVATION_BYTES,
+                        PROT_READ | PROT_WRITE | PROT_EXEC,
+                        MAP_PRIVATE | MAP_ANONYMOUS | MAP_JIT,
+                        -1,
+                        0,
+                    )
+                };
+                if ptr.is_null() || ptr == (usize::MAX as *mut c_void) {
+                    return Err(MemError::AllocationFailed);
+                }
+                // SAFETY: Enforce RX mode immediately after `MAP_JIT` creation.
+                unsafe {
+                    pthread_jit_write_protect_np(1);
+                }
+                Ok(Mutex::new(MapJitPool {
+                    base: ptr as usize,
+                    pool: RangePool::new(MAP_JIT_RESERVATION_BYTES),
+                }))
+            });
+            match entry {
+                Ok(mutex) => Ok(mutex),
+                Err(err) => Err(*err),
+            }
+        }
+
+        pub(super) fn alloc_slice(len: usize) -> Result<*mut u8, MemError> {
+            let mutex = shared_pool()?;
+            let mut guard = mutex.lock().map_err(|_| MemError::AllocationFailed)?;
+            let offset = guard.pool.allocate(len).ok_or(MemError::AllocationFailed)?;
+            // SAFETY: Ensure the calling thread starts in RX mode even if
+            // another thread originally initialized `POOL`.
+            unsafe {
+                pthread_jit_write_protect_np(1);
+            }
+            Ok((guard.base + offset) as *mut u8)
+        }
+
+        pub(super) fn free_slice(base: *mut u8, len: usize) {
+            if let Some(Ok(mutex)) = POOL.get() {
+                if let Ok(mut guard) = mutex.lock() {
+                    let addr = base as usize;
+                    if addr >= guard.base {
+                        guard.pool.deallocate(addr - guard.base, len);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Allocates an anonymous arena mapping (or suballocates from the shared
+    /// process-wide `MAP_JIT` pool on macOS ARM64).
     ///
     /// # Safety
     /// `len` must be non-zero and page-aligned.
@@ -721,28 +906,7 @@ mod os {
 
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         {
-            // SAFETY: Apple Silicon hardened W^X contract (ADR-0095 §5.2):
-            // `MAP_JIT` requires `PROT_READ | PROT_WRITE | PROT_EXEC` at mmap
-            // time, with hardware APRR enforcing per-thread W^X via
-            // `pthread_jit_write_protect_np`. Immediately enable write-protect
-            // (RX mode) before returning.
-            let ptr = unsafe {
-                mmap(
-                    ptr::null_mut(),
-                    len,
-                    PROT_READ | PROT_WRITE | PROT_EXEC,
-                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_JIT,
-                    -1,
-                    0,
-                )
-            };
-            if ptr.is_null() || ptr == (usize::MAX as *mut c_void) {
-                return Err(MemError::AllocationFailed);
-            }
-            unsafe {
-                pthread_jit_write_protect_np(1);
-            }
-            return Ok(ptr.cast::<u8>());
+            return macos_pool::alloc_slice(len);
         }
 
         #[cfg(not(any(target_os = "ios", all(target_os = "macos", target_arch = "aarch64"))))]
@@ -856,13 +1020,21 @@ mod os {
         }
     }
 
-    /// Releases the arena mapping.
+    /// Releases the arena mapping (or returns the slice to the shared
+    /// `MAP_JIT` pool on macOS ARM64).
     ///
     /// # Safety
     /// `base` and `len` must match a live mapping returned by `alloc_arena`.
     pub(super) unsafe fn free_arena(base: *mut u8, len: usize) {
-        // SAFETY: Releases the owned `mmap` region exactly once.
-        let _ = unsafe { munmap(base.cast::<c_void>(), len) };
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
+            macos_pool::free_slice(base, len);
+        }
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        {
+            // SAFETY: Releases the owned `mmap` region exactly once.
+            let _ = unsafe { munmap(base.cast::<c_void>(), len) };
+        }
     }
 }
 
@@ -981,6 +1153,51 @@ mod os {
     }
 
     pub(super) unsafe fn free_arena(_base: *mut u8, _len: usize) {}
+}
+
+#[cfg(test)]
+mod range_pool_tests {
+    use super::RangePool;
+
+    #[test]
+    fn range_pool_suballocates_coalesces_and_reuses_deterministically() {
+        let mut pool = RangePool::new(64 * 1024);
+        assert_eq!(pool.free_bytes(), 64 * 1024);
+        assert_eq!(pool.fragment_count(), 1);
+        assert_eq!(pool.allocate(0), None);
+        assert_eq!(pool.allocate(128 * 1024), None);
+
+        // Allocate three concurrent arenas (16 KiB each).
+        let a = pool.allocate(16 * 1024).unwrap();
+        let b = pool.allocate(16 * 1024).unwrap();
+        let c = pool.allocate(16 * 1024).unwrap();
+        assert_eq!((a, b, c), (0, 16 * 1024, 32 * 1024));
+        assert_eq!(pool.free_bytes(), 16 * 1024);
+        assert_eq!(pool.fragment_count(), 1);
+
+        // Free middle first -> two fragments ([16K..32K) and [48K..64K)).
+        pool.deallocate(b, 16 * 1024);
+        assert_eq!(pool.free_bytes(), 32 * 1024);
+        assert_eq!(pool.fragment_count(), 2);
+
+        // Free first -> coalesces left ([0..32K) and [48K..64K)).
+        pool.deallocate(a, 16 * 1024);
+        assert_eq!(pool.free_bytes(), 48 * 1024);
+        assert_eq!(pool.fragment_count(), 2);
+
+        // Reallocate a 32 KiB block -> fits cleanly into coalesced [0..32K).
+        let d = pool.allocate(32 * 1024).unwrap();
+        assert_eq!(d, 0);
+        assert_eq!(pool.free_bytes(), 16 * 1024);
+        assert_eq!(pool.fragment_count(), 1);
+
+        // Free c then d -> coalesces into one single 64 KiB fragment.
+        pool.deallocate(c, 16 * 1024);
+        assert_eq!(pool.fragment_count(), 1);
+        pool.deallocate(d, 32 * 1024);
+        assert_eq!(pool.free_bytes(), 64 * 1024);
+        assert_eq!(pool.fragment_count(), 1);
+    }
 }
 
 #[cfg(test)]

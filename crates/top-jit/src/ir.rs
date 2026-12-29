@@ -546,43 +546,86 @@ impl IrBlock {
         Ok(())
     }
 
-    /// Forward must-analysis ensuring every reachable `VReg` read is
-    /// definitely assigned on all incoming control-flow paths from entry.
+    fn collect_block_leaders(&self, label_pos: &BTreeMap<LabelId, usize>) -> Vec<usize> {
+        let n = self.ops.len();
+        let mut leader_set = BTreeSet::new();
+        leader_set.insert(0usize);
+        for &pos in label_pos.values() {
+            leader_set.insert(pos);
+        }
+        for (i, op) in self.ops.iter().enumerate() {
+            if matches!(
+                op,
+                IrOp::Jump { .. }
+                    | IrOp::CondBranch { .. }
+                    | IrOp::Exit { .. }
+                    | IrOp::ExitDynamic { .. }
+            ) && i + 1 < n
+            {
+                leader_set.insert(i + 1);
+            }
+        }
+        leader_set.into_iter().collect()
+    }
+
+    /// Forward must-analysis using basic-block `u64` bitsets ensuring every
+    /// reachable `VReg` read is definitely assigned on all incoming
+    /// control-flow paths from entry in `O(B * (V / 64) + N)` space/time.
     fn validate_definite_assignment(
         &self,
         label_pos: &BTreeMap<LabelId, usize>,
     ) -> Result<(), IrValidateError> {
         let n = self.ops.len();
-        let mut def_in: Vec<Option<BTreeSet<VReg>>> = vec![None; n];
-        def_in[0] = Some(BTreeSet::new());
+        let words = usize::from(self.vreg_count).div_ceil(64);
+        let leaders = self.collect_block_leaders(label_pos);
+        let num_blocks = leaders.len();
+
+        let block_range = |b: usize| -> (usize, usize) {
+            let start = leaders[b];
+            let end = leaders.get(b + 1).copied().unwrap_or(n);
+            (start, end)
+        };
+        let block_of_label = |target: LabelId| -> Option<usize> {
+            let pos = label_pos.get(&target).copied()?;
+            leaders.binary_search(&pos).ok()
+        };
+
+        let mut def_in: Vec<Option<Vec<u64>>> = vec![None; num_blocks];
+        def_in[0] = Some(vec![0u64; words]);
+        let mut work = vec![0u64; words];
 
         let mut changed = true;
         while changed {
             changed = false;
-            for i in 0..n {
-                let Some(in_set) = def_in[i].clone() else {
+            for b in 0..num_blocks {
+                let Some(in_bits) = def_in[b].as_deref() else {
                     continue;
                 };
-                let mut out_set = in_set;
-                if let Some(def) = self.ops[i].def() {
-                    out_set.insert(def);
+                work.copy_from_slice(in_bits);
+
+                let (start, end) = block_range(b);
+                for op in &self.ops[start..end] {
+                    if let Some(def) = op.def() {
+                        let idx = def.index();
+                        work[idx / 64] |= 1u64 << (idx % 64);
+                    }
                 }
 
                 let mut succs = [None, None];
-                match self.ops[i] {
+                match self.ops[end - 1] {
                     IrOp::Exit { .. } | IrOp::ExitDynamic { .. } => {}
                     IrOp::Jump { target } => {
-                        succs[0] = label_pos.get(&target).copied();
+                        succs[0] = block_of_label(target);
                     }
                     IrOp::CondBranch { target, .. } => {
-                        if i + 1 < n {
-                            succs[0] = Some(i + 1);
+                        if b + 1 < num_blocks {
+                            succs[0] = Some(b + 1);
                         }
-                        succs[1] = label_pos.get(&target).copied();
+                        succs[1] = block_of_label(target);
                     }
                     _ => {
-                        if i + 1 < n {
-                            succs[0] = Some(i + 1);
+                        if b + 1 < num_blocks {
+                            succs[0] = Some(b + 1);
                         }
                     }
                 }
@@ -590,14 +633,16 @@ impl IrBlock {
                 for s in succs.into_iter().flatten() {
                     match &mut def_in[s] {
                         None => {
-                            def_in[s] = Some(out_set.clone());
+                            def_in[s] = Some(work.clone());
                             changed = true;
                         }
                         Some(existing) => {
-                            let before = existing.len();
-                            existing.retain(|v| out_set.contains(v));
-                            if existing.len() != before {
-                                changed = true;
+                            for (slot, &w) in existing.iter_mut().zip(work.iter()) {
+                                let intersected = *slot & w;
+                                if intersected != *slot {
+                                    *slot = intersected;
+                                    changed = true;
+                                }
                             }
                         }
                     }
@@ -605,18 +650,34 @@ impl IrBlock {
             }
         }
 
-        for (op_index, op) in self.ops.iter().enumerate() {
-            let Some(in_set) = &def_in[op_index] else {
+        for (b, in_opt) in def_in.iter().enumerate() {
+            let Some(in_bits) = in_opt.as_deref() else {
                 continue;
             };
-            let mut undef = None;
-            op.for_each_use(|reg| {
-                if undef.is_none() && !in_set.contains(&reg) {
-                    undef = Some(reg);
+            work.copy_from_slice(in_bits);
+
+            let (start, end) = block_range(b);
+            for (op_index, op) in self.ops[start..end].iter().enumerate() {
+                let abs_index = start + op_index;
+                let mut undef = None;
+                op.for_each_use(|reg| {
+                    if undef.is_none() {
+                        let idx = reg.index();
+                        if (work[idx / 64] & (1u64 << (idx % 64))) == 0 {
+                            undef = Some(reg);
+                        }
+                    }
+                });
+                if let Some(reg) = undef {
+                    return Err(IrValidateError::UndefinedVReg {
+                        op_index: abs_index,
+                        reg,
+                    });
                 }
-            });
-            if let Some(reg) = undef {
-                return Err(IrValidateError::UndefinedVReg { op_index, reg });
+                if let Some(def) = op.def() {
+                    let idx = def.index();
+                    work[idx / 64] |= 1u64 << (idx % 64);
+                }
             }
         }
 
