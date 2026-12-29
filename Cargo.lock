@@ -4188,6 +4188,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-jit"
+version = "0.1.0"
+dependencies = [
+ "top-block",
+ "top-time",
+]
+
+[[package]]
 name = "top-joybus"
 version = "0.1.0"
 dependencies = [

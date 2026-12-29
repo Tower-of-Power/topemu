@@ -228,6 +228,8 @@ UNSAFE_ALLOWLIST = {
     "top-libretro", "top-libretro-host", "top-rcheevos", "top-gfx-sdl", "top-gfx-gl", "top-platform-sdl",
     # Two audited macOS-only FFI sites (thread_priority.rs, macos_activity.rs).
     "top-runtime",
+    # Host-only x86-64 and ARM64 W^X executable memory and block-entry trampoline (ADR-0095 §5).
+    "top-jit",
 }
 DEVICE_CRATES = {"top-gfx-sdl", "top-gfx-gl", "top-shader", "top-platform-sdl", "top-app", "top-rcheevos", "top-achievements"}
 SDL_PACKAGES = {"sdl3", "sdl3-sys"}

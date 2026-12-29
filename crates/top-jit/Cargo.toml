@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-jit"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Host-only x86-64 and ARM64 W^X recompiler back-ends for Foundation B (ADR-0095 §5)"
+
+[dependencies]
+top-block = { path = "../top-block" }
+
+[dev-dependencies]
+top-time = { path = "../top-time" }
+
+# Workspace forbids unsafe_code; top-jit is allowlisted in tools/arch_lint.py
+# (UNSAFE_ALLOWLIST) and enforces #![deny(unsafe_code)] at its crate root so
+# unsafe stays confined to audited W^X OS wrappers and the block trampoline.
+[lints.rust]
+warnings = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
