@@ -164,7 +164,7 @@ const fn high_density_sps(fad: u32) -> u32 {
     let mut low = HIGH_DENSITY_MIN_SPS;
     let mut high = HIGH_DENSITY_MAX_SPS;
     while low < high {
-        let mid = (low + high + 1) / 2;
+        let mid = (low + high).div_ceil(2);
         if (mid as u64) * (mid as u64) <= target {
             low = mid;
         } else {
@@ -212,7 +212,7 @@ const fn travel_ns(distance: u32) -> u64 {
     let mut low = 0_u64;
     let mut high = max_us;
     while low < high {
-        let mid = (low + high + 1) / 2;
+        let mid = (low + high).div_ceil(2);
         if mid * mid <= target {
             low = mid;
         } else {
