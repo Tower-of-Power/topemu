@@ -51,6 +51,7 @@
 //!   `src/devices/machine/jvsdev.cpp:40-190`,
 //!   `src/mame/sega/jvs13551.cpp:27-53,105-195` (`single-source`).
 
+use crate::cabinets::Panel;
 use crate::io::{
     JVS_115200_PERIOD, JVS_BROADCAST_ADDR, JVS_CMD_ADD_COIN, JVS_CMD_CMD_REV, JVS_CMD_COMM_REV,
     JVS_CMD_FEATURES, JVS_CMD_IO_IDENT, JVS_CMD_JVS_REV, JVS_CMD_MAIN_ID, JVS_CMD_READ_ANALOG,
@@ -340,6 +341,15 @@ impl JvsBusNode {
         packet: &JvsPacket,
         downstream_unassigned: bool,
     ) -> Option<Vec<u8>> {
+        self.handle_panel_packet(packet, downstream_unassigned, None)
+    }
+
+    fn handle_panel_packet(
+        &mut self,
+        packet: &JvsPacket,
+        downstream_unassigned: bool,
+        mut panel: Option<&mut Panel>,
+    ) -> Option<Vec<u8>> {
         let is_broadcast = packet.node == JVS_BROADCAST_ADDR;
         if !is_broadcast && self.address() != Some(packet.node) {
             return None;
@@ -357,7 +367,10 @@ impl JvsBusNode {
         while cursor < data.len() {
             let cmd = data[cursor];
             cursor += 1;
-            if !self.dispatch_command(cmd, data, &mut cursor, &mut reply) {
+            let handled = panel
+                .as_deref_mut()
+                .is_some_and(|p| p.command(self, cmd, data, &mut cursor, &mut reply));
+            if !handled && !self.dispatch_command(cmd, data, &mut cursor, &mut reply) {
                 return Some(vec![JVS_STATUS_UNKNOWN_CMD]);
             }
             produced = true;
@@ -779,6 +792,16 @@ impl JvsBus {
     /// per-node stall/timeout budgets.
     #[must_use]
     pub fn transact_timed(&mut self, now: u64, wire: &[u8], timeout_ticks: u64) -> JvsBusExchange {
+        self.transact_panel(now, wire, timeout_ticks, None)
+    }
+
+    pub(crate) fn transact_panel(
+        &mut self,
+        now: u64,
+        wire: &[u8],
+        timeout_ticks: u64,
+        panel: Option<&mut Panel>,
+    ) -> JvsBusExchange {
         let outbound_ticks = u64::try_from(wire.len())
             .unwrap_or(u64::MAX)
             .saturating_mul(JVS_TICKS_PER_BYTE);
@@ -800,9 +823,9 @@ impl JvsBus {
         }
 
         if packet.node == JVS_BROADCAST_ADDR {
-            self.handle_broadcast(&packet, wire_end, timeout_ticks)
+            self.handle_broadcast(&packet, wire_end, timeout_ticks, panel)
         } else {
-            self.handle_addressed(&packet, wire_end, timeout_ticks)
+            self.handle_addressed(&packet, wire_end, timeout_ticks, panel)
         }
     }
 
@@ -857,6 +880,7 @@ impl JvsBus {
         packet: &JvsPacket,
         wire_end: u64,
         timeout_ticks: u64,
+        mut panel: Option<&mut Panel>,
     ) -> JvsBusExchange {
         let count = self.node_count();
         let data = &packet.payload;
@@ -881,6 +905,9 @@ impl JvsBus {
                         node: JVS_BROADCAST_ADDR,
                         payload: vec![JVS_CMD_RESET, JVS_CMD_RESET_ARG],
                     };
+                    if let Some(p) = panel.as_deref_mut() {
+                        p.reset_link(&mut self.nodes);
+                    }
                     for idx in 0..count {
                         let _ = self.nodes[idx].handle_packet(&sub_pkt, false);
                     }
@@ -987,6 +1014,7 @@ impl JvsBus {
         packet: &JvsPacket,
         wire_end: u64,
         timeout_ticks: u64,
+        panel: Option<&mut Panel>,
     ) -> JvsBusExchange {
         let count = self.node_count();
         let Some(idx) = (0..count).find(|&i| self.nodes[i].address() == Some(packet.node)) else {
@@ -1008,7 +1036,9 @@ impl JvsBus {
         }
 
         let downstream = self.downstream_unassigned_for(idx);
-        let Some(payload) = self.nodes[idx].handle_packet(packet, downstream) else {
+        let Some(payload) =
+            self.nodes[idx].handle_panel_packet(packet, downstream, panel.filter(|_| idx == 0))
+        else {
             self.last_exchange_end = wire_end;
             return JvsBusExchange::NoResponse {
                 complete_at: wire_end,
