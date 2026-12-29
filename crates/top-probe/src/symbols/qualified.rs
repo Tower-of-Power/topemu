@@ -15,10 +15,6 @@ use top_host_api::evidence::{LocationScope, QualifiedLocation};
 mod mlb;
 pub use mlb::{MlbExport, MlbImport};
 
-const MAX_BYTES: usize = 4 * 1024 * 1024;
-const MAX_ROWS: usize = 65_536;
-const MAX_ALIASES: usize = 256;
-
 /// Display order at one address. Ties preserve insertion order.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum LabelKind {
@@ -28,11 +24,31 @@ pub enum LabelKind {
     Generated,
 }
 
+/// What supports a name. Independent of its display order.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum Provenance {
+    Observed,
+    Inferred,
+    User,
+    Unknown,
+}
+
+impl From<LabelKind> for Provenance {
+    fn from(kind: LabelKind) -> Self {
+        match kind {
+            LabelKind::ScopedUser | LabelKind::FlatUser => Self::User,
+            LabelKind::Documented => Self::Unknown,
+            LabelKind::Generated => Self::Inferred,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct QualifiedLabel {
     pub name: Arc<str>,
     pub origin: Arc<str>,
     pub kind: LabelKind,
+    pub provenance: Provenance,
 }
 
 /// Separate from flat imports so a legacy lookup never chooses a bank.
@@ -46,15 +62,22 @@ pub struct QualifiedSymbols {
 impl QualifiedSymbols {
     /// Keep aliases and their provenance. Repeating a binding is idempotent.
     pub fn insert(&mut self, at: QualifiedLocation, kind: LabelKind, name: &str, origin: &str) {
+        self.bind(
+            at,
+            QualifiedLabel {
+                name: name.into(),
+                origin: origin.into(),
+                kind,
+                provenance: kind.into(),
+            },
+        );
+    }
+
+    fn bind(&mut self, at: QualifiedLocation, label: QualifiedLabel) {
         let labels = self.labels.entry(at).or_default();
-        let label = QualifiedLabel {
-            name: name.into(),
-            origin: origin.into(),
-            kind,
-        };
         if !labels.contains(&label) {
             self.names.entry(label.name.clone()).or_default().insert(at);
-            let index = labels.partition_point(|prior| prior.kind <= kind);
+            let index = labels.partition_point(|prior| prior.kind <= label.kind);
             labels.insert(index, label);
         }
     }
@@ -128,6 +151,19 @@ pub enum SymbolFormat {
     Map,
     Nm,
     Ld,
+}
+
+/// Shared by every import format, across all windows of one table.
+pub(super) const MAX_BYTES: usize = 4 * 1024 * 1024;
+pub(super) const MAX_ROWS: usize = 65_536;
+pub(super) const MAX_ALIASES: usize = 256;
+
+/// A validated row, not yet visible to lookups.
+pub(super) struct Pending<'a> {
+    pub at: QualifiedLocation,
+    pub name: &'a str,
+    pub origin: &'a str,
+    pub provenance: Provenance,
 }
 
 #[derive(Clone, Debug)]
@@ -217,24 +253,58 @@ impl QualifiedSymbols {
                     .add_listing_row(path, number, pc, 1)
                     .map_err(|why| error(&why))?;
             }
-            pending.push((at, row.name));
+            pending.push(Pending {
+                at,
+                name: row.name,
+                origin,
+                provenance: Provenance::User,
+            });
         }
         if pending.is_empty() {
             return Err(format!("{origin}: no symbols"));
         }
-        // Normalize unsorted nm output, including duplicate breakpoint starts.
+        self.replace(scope, &pending, text.len(), lines)
+    }
+
+    /// Rows and bytes charged to every window except this one.
+    pub(super) fn retained_elsewhere(&self, scope: LocationScope) -> (usize, usize) {
+        self.imports
+            .iter()
+            .filter(|(key, _)| **key != scope)
+            .fold((0, 0), |(rows, bytes), (_, prior)| {
+                (rows + prior.rows, bytes + prior.bytes)
+            })
+    }
+
+    /// Commit validated rows. The only fallible step precedes every change.
+    pub(super) fn replace(
+        &mut self,
+        scope: LocationScope,
+        pending: &[Pending<'_>],
+        bytes: usize,
+        lines: SourceLines,
+    ) -> Result<usize, String> {
+        // Normalize unsorted rows, including duplicate breakpoint starts.
         let mut sorted = SourceLines::linear();
         sorted.append(lines)?;
         let rows = pending.len();
         self.remove_user_labels(scope);
-        for (at, name) in pending {
-            self.insert(at, LabelKind::ScopedUser, name, origin);
+        for row in pending {
+            self.bind(
+                row.at,
+                QualifiedLabel {
+                    name: row.name.into(),
+                    origin: row.origin.into(),
+                    kind: LabelKind::ScopedUser,
+                    provenance: row.provenance,
+                },
+            );
         }
         self.imports.insert(
             scope,
             Import {
                 rows,
-                bytes: text.len(),
+                bytes,
                 lines: sorted,
                 notes: Vec::new(),
             },
@@ -245,19 +315,29 @@ impl QualifiedSymbols {
     /// Check the origin and the byte budget shared by all windows. Returns the
     /// rows that the other windows already hold.
     fn admit(&self, scope: LocationScope, origin: &str, len: usize) -> Result<usize, String> {
-        if origin.is_empty() || origin.len() > 256 || origin.chars().any(char::is_control) {
+        if !valid_origin(origin) {
             return Err("invalid symbol origin".into());
         }
-        let mut bytes = len;
-        let mut count = 0;
-        for (_, prior) in self.imports.iter().filter(|(key, _)| **key != scope) {
-            bytes = bytes.saturating_add(prior.bytes);
-            count += prior.rows;
-        }
-        if bytes > MAX_BYTES {
+        let (count, bytes) = self.retained_elsewhere(scope);
+        if bytes.saturating_add(len) > MAX_BYTES {
             return Err("symbol input exceeds 4 MiB".into());
         }
         Ok(count)
+    }
+
+    /// This window's imported labels by address, then in display order.
+    pub(super) fn imported(
+        &self,
+        scope: LocationScope,
+    ) -> impl Iterator<Item = (QualifiedLocation, &QualifiedLabel)> {
+        let window = scope.logical();
+        scope
+            .at(window.start)
+            .zip(scope.at(window.end - 1))
+            .into_iter()
+            .flat_map(move |(first, last)| self.labels.range(first..=last))
+            .flat_map(|(at, labels)| labels.iter().map(move |label| (*at, label)))
+            .filter(|(_, label)| label.kind == LabelKind::ScopedUser)
     }
 
     fn remove_user_labels(&mut self, scope: LocationScope) {
@@ -278,6 +358,10 @@ impl QualifiedSymbols {
             !targets.is_empty()
         });
     }
+}
+
+pub(super) fn valid_origin(origin: &str) -> bool {
+    !origin.is_empty() && origin.len() <= 256 && !origin.chars().any(char::is_control)
 }
 
 pub(super) fn valid_name(name: &str) -> bool {

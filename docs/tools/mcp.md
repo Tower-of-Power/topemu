@@ -827,9 +827,10 @@ alone cannot verify a mapping.
 | `nm` | GNU BSD-style defined symbols, e.g. `0020 t .local main.s:9`. Types `AaBbDdGgRrSsTtVW`. An optional whitespace-free `file:line` supplies an exact start only. |
 | `ld` | Optional `Linker script and memory map` heading, then output sections such as `.text 0x20 0x10 load address 0x8000` followed by linked rows such as `0x24 Entry`. Use the section's virtual addresses. The load address never relocates a symbol. Omit script expressions, input objects and unrelated linker output. |
 | `mlb` | Mesen labels, e.g. `NesPrgRom:0020-002F:Entry:First line\nsecond line`. Needs `space`. See [Mesen label files](#mesen-label-files). |
+| `json` | A [`topemu.symbols/1`](symbols-v1.schema.json) document, as written by `symbols.export`. Refuses `origin`, because each symbol carries its own. |
 
-Except in `mlb`, names use ASCII letters, digits, `_`, `$` and `.` and
-cannot start with a digit. The first alias at an address is displayed. Multiple distinct
+Except in `mlb` and `json`, names use ASCII letters, digits, `_`, `$` and `.`
+and cannot start with a digit. The first alias at an address is displayed. Multiple distinct
 targets for one name are ambiguous. The session accepts up to 4 MiB of
 input and 65,536 rows across its windows, with 256 rows per address.
 A successful call returns `loaded` (row count), `cpu` and `scope`. Any bad
@@ -845,6 +846,33 @@ Breakpoint conditions and other address tools cannot enforce the guard
 and refuse `sym:` references. Reset, state restore and accepted media or
 option changes clear the imports. Imports never advance time or enter
 saved state.
+
+`symbols.export` returns the loaded labels of one window as text for
+`symbols.load`. It takes the same `cpu` and `scope` and checks them the same
+way. `format` is `json` (the default) or `mlb`. Either can export labels that
+came from any import format.
+
+#### JSON symbol documents
+
+`json` returns the labels and source rows as `document`, or writes them to
+`path` and omits `document`. It refuses `space`. A window without named labels
+is an error. The format has no ranges or comments, so `omitted` counts the
+rows of a Mesen import that lose one or have no name.
+
+- `mapping` identifies the whole window, including its address space, unit
+  size, segment and ordinal. A document for any other window or occurrence is
+  refused. Rows are never rebased.
+- `provenance` is `observed`, `inferred`, `user` or `unknown`. Text imports
+  are `user`. It records a claim only and changes neither lookup nor display.
+- Rows are written by ascending address and may be read in any order. At one
+  address the first label and the first source row are the displayed ones, so
+  their order is kept. Exact duplicate rows are refused.
+- Offsets, addresses and occurrence numbers are canonical decimal strings.
+  Unknown, repeated and missing fields are refused.
+- Names can also contain `@`, as in Mesen labels.
+- A document can be up to 16 MiB. Its names, distinct origins and source paths
+  count towards the 4 MiB shared by all windows. The row and alias limits
+  above apply, with up to 65,536 source rows.
 
 #### Mesen label files
 
@@ -865,9 +893,9 @@ the mapping are left out and counted in `skipped`. A malformed row still
 rejects the file with its line number. The import keeps ranges, comments and
 rows with only a comment. Lines starting with `#` or `;` are not kept.
 
-`symbols.export` returns `text`, `rows` and `omitted`. It covers the user labels
-of that one mapping, from any import format. The same labels always give the
-same bytes: rows sorted by address, no duplicates, LF line ends. Mesen labels
+`symbols.export` refuses `path` and returns `text`, `rows` and `omitted`. It
+covers the user labels of that one mapping, from any import format. The same
+labels always give the same bytes: rows sorted by address, no duplicates, LF line ends. Mesen labels
 use only ASCII letters, digits, `_` and `@`, so other names such as `.local`
 count as `omitted`. Aliases stay separate rows, but Mesen keeps one label for
 each address.

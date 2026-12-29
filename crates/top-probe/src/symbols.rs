@@ -16,6 +16,7 @@ mod asm68k;
 mod cc65;
 pub mod gba;
 mod gnu;
+mod json;
 pub(crate) mod ld65;
 mod lyxass;
 pub mod nes;
@@ -28,7 +29,7 @@ pub mod v810;
 mod vasm;
 mod z80;
 pub use qualified::{
-    LabelKind, MlbExport, MlbImport, QualifiedLabel, QualifiedSymbols, SymbolFormat,
+    LabelKind, MlbExport, MlbImport, Provenance, QualifiedLabel, QualifiedSymbols, SymbolFormat,
 };
 pub use source::{QualifiedSourceLines, SourceLines};
 

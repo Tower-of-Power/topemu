@@ -132,6 +132,19 @@ impl QualifiedSymbols {
         Ok(MlbImport { loaded, skipped })
     }
 
+    /// Rows of this window whose range, comment or missing name only a label
+    /// file can hold.
+    #[must_use]
+    pub fn mlb_only_rows(&self, scope: LocationScope) -> usize {
+        self.imports.get(&scope).map_or(0, |import| {
+            import
+                .notes
+                .iter()
+                .filter(|note| note.extra != 0 || note.name.is_none() || note.comment.is_some())
+                .count()
+        })
+    }
+
     /// Write the user bindings of one window as a canonical Mesen label file,
     /// whatever format they came from. Extents and comments survive from a
     /// label file import. Flat, documented and generated names stay out.

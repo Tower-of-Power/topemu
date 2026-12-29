@@ -11,6 +11,7 @@ use crate::{
     Result, Server, ToolError,
     args::{Args, Kind, Param},
     catalog,
+    inspect::write_file,
     server::{Output, Session},
 };
 
@@ -96,9 +97,38 @@ fn mlb_space(args: &Args) -> Result<&str> {
         .ok_or_else(|| ToolError::new("Format mlb requires a space, such as NesPrgRom."))
 }
 
+/// Text that `symbols.load` accepts in the same format.
 pub(crate) fn export(server: &mut Server, args: &Args) -> Result<Output> {
-    if args.text("format") != Some("mlb") {
-        return Err(ToolError::new("Expected format mlb."));
+    match args.text("format") {
+        None | Some("json") => export_json(server, args),
+        Some("mlb") => export_mlb(server, args),
+        Some(_) => Err(ToolError::new("Expected format json or mlb.")),
+    }
+}
+
+fn export_json(server: &mut Server, args: &Args) -> Result<Output> {
+    if args.has("space") {
+        return Err(ToolError::new("Only format mlb takes a space."));
+    }
+    let session = server.session()?;
+    let (scope, cpu) = checked_scope(session, args)?;
+    let document = session.symbols.export_json(scope).map_err(ToolError)?;
+    let mut value = json!({
+        "format": "json", "omitted": session.symbols.mlb_only_rows(scope),
+        "cpu": cpu, "scope": args.any("scope"),
+    });
+    if let Some(path) = args.text("path") {
+        write_file(path, document.as_bytes())?;
+        value["path"] = path.into();
+    } else {
+        value["document"] = document.into();
+    }
+    Ok(value.into())
+}
+
+fn export_mlb(server: &mut Server, args: &Args) -> Result<Output> {
+    if args.has("path") {
+        return Err(ToolError::new("Only format json takes a path."));
     }
     let space = mlb_space(args)?;
     let session = server.session()?;
@@ -114,16 +144,28 @@ pub(crate) fn export(server: &mut Server, args: &Args) -> Result<Output> {
     .into())
 }
 
+enum Import {
+    Rows(SymbolFormat),
+    Json,
+    Mlb,
+}
+
 pub(crate) fn load(server: &mut Server, args: &Args) -> Result<Output> {
     let format = match args.text("format") {
-        Some("map") => Some(SymbolFormat::Map),
-        Some("nm") => Some(SymbolFormat::Nm),
-        Some("ld") => Some(SymbolFormat::Ld),
-        Some("mlb") => None,
-        _ => return Err(ToolError::new("Expected format map, nm, ld or mlb.")),
+        Some("map") => Import::Rows(SymbolFormat::Map),
+        Some("nm") => Import::Rows(SymbolFormat::Nm),
+        Some("ld") => Import::Rows(SymbolFormat::Ld),
+        Some("json") => Import::Json,
+        Some("mlb") => Import::Mlb,
+        _ => {
+            return Err(ToolError::new("Expected format map, nm, ld, mlb or json."));
+        }
     };
-    if format.is_some() && args.has("space") {
+    if !matches!(format, Import::Mlb) && args.has("space") {
         return Err(ToolError::new("Only format mlb takes a space."));
+    }
+    if matches!(format, Import::Json) && args.has("origin") {
+        return Err(ToolError::new("Each JSON symbol carries its own origin."));
     }
     let input = args
         .text("input")
@@ -131,20 +173,21 @@ pub(crate) fn load(server: &mut Server, args: &Args) -> Result<Output> {
     let origin = args.text("origin").unwrap_or("inline");
     let session = server.session()?;
     let (scope, cpu) = checked_scope(session, args)?;
-    let Some(format) = format else {
-        let result = session
-            .symbols
-            .load_mlb(scope, mlb_space(args)?, origin, input)
-            .map_err(ToolError)?;
-        return Ok(json!({
-            "loaded": result.loaded, "skipped": result.skipped,
-            "cpu": cpu, "scope": args.any("scope"),
-        })
-        .into());
-    };
-    let rows = session
-        .symbols
-        .load(scope, format, origin, input)
-        .map_err(ToolError)?;
+    let rows = match format {
+        Import::Rows(format) => session.symbols.load(scope, format, origin, input),
+        Import::Json => session.symbols.load_json(scope, input),
+        Import::Mlb => {
+            let result = session
+                .symbols
+                .load_mlb(scope, mlb_space(args)?, origin, input)
+                .map_err(ToolError)?;
+            return Ok(json!({
+                "loaded": result.loaded, "skipped": result.skipped,
+                "cpu": cpu, "scope": args.any("scope"),
+            })
+            .into());
+        }
+    }
+    .map_err(ToolError)?;
     Ok(json!({"loaded": rows, "cpu": cpu, "scope": args.any("scope")}).into())
 }

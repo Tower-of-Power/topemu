@@ -63,7 +63,7 @@ fn graph() -> Value {
 
 // Check field shapes against local definitions, including the stricter u64
 // bound. dictionaries and check_filter handle the cross-field constraints.
-fn shape(root: &Value, cdl_schema: &Value, rule: &Value, value: &Value) -> Check {
+pub(super) fn shape(root: &Value, cdl_schema: &Value, rule: &Value, value: &Value) -> Check {
     if let Some(reference) = rule["$ref"].as_str() {
         let (file, pointer) = reference.split_once('#').unwrap();
         let resource = match file {
@@ -100,7 +100,8 @@ fn shape(root: &Value, cdl_schema: &Value, rule: &Value, value: &Value) -> Check
             for item in values {
                 shape(root, cdl_schema, &rule["items"], item)?;
             }
-            values.len() as u64 <= rule["maxItems"].as_u64().unwrap_or(u64::MAX)
+            values.len() as u64 >= rule["minItems"].as_u64().unwrap_or(0)
+                && values.len() as u64 <= rule["maxItems"].as_u64().unwrap_or(u64::MAX)
         }
         Some("integer") => {
             let number = value.as_u64().ok_or("integer")?;
@@ -109,7 +110,10 @@ fn shape(root: &Value, cdl_schema: &Value, rule: &Value, value: &Value) -> Check
         Some("boolean") => value.is_boolean(),
         Some("string") => {
             let text = value.as_str().ok_or("string")?;
-            match rule["pattern"].as_str() {
+            // ADR-0084 additionally limits names by UTF-8 byte length.
+            let bounded = text.len() as u64 >= rule["minLength"].as_u64().unwrap_or(0)
+                && text.len() as u64 <= rule["maxLength"].as_u64().unwrap_or(u64::MAX);
+            let matched = match rule["pattern"].as_str() {
                 Some("^(0|[1-9][0-9]{0,19})$") => {
                     text.parse::<u64>().is_ok_and(|n| n.to_string() == text)
                 }
@@ -119,13 +123,20 @@ fn shape(root: &Value, cdl_schema: &Value, rule: &Value, value: &Value) -> Check
                 Some("^[0-9a-f]{64}$") => {
                     text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
                 }
-                // ADR-0084 additionally limits names by UTF-8 byte length.
-                None => {
-                    text.len() as u64 >= rule["minLength"].as_u64().unwrap_or(0)
-                        && text.len() as u64 <= rule["maxLength"].as_u64().unwrap_or(u64::MAX)
+                Some(r"^([A-Za-z_$@]|\.[A-Za-z0-9_.$@])[A-Za-z0-9_.$@]*$") => {
+                    let word =
+                        |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'$' | b'@');
+                    text != "."
+                        && text.bytes().all(word)
+                        && text.starts_with(|c: char| !c.is_ascii_digit())
                 }
+                Some(r"^[^\u0000-\u001f\u007f-\u009f]+$") => {
+                    !text.is_empty() && !text.chars().any(char::is_control)
+                }
+                None => true,
                 Some(other) => panic!("unexpected pattern {other}"),
-            }
+            };
+            bounded && matched
         }
         None if rule.get("const").is_some() => rule["const"] == *value,
         None if rule["enum"].is_array() => rows(&rule["enum"]).contains(value),
