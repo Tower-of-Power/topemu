@@ -17,9 +17,9 @@ use top_runtime::{
     config::Config,
     content_key,
     launch::dc::{
-        BootFirmware, CABLE_KEY, CABLES, CivilTime, ConsoleProfile, ConsoleRegion, DcStart,
-        REGION_KEY, REGIONS, cable_label, chosen_cable, chosen_region, disc_region, region_label,
-        resolve_firmware,
+        BootFirmware, CABLE_KEY, CABLES, CivilTime, ConsoleProfile, ConsoleRegion, DcController,
+        DcStart, REGION_KEY, REGIONS, cable_label, chosen_cable, chosen_region, disc_region,
+        region_label, resolve_firmware,
     },
     mdcd::CdToc,
 };
@@ -37,7 +37,13 @@ use crate::{
 
 const GENERAL: &str = "general";
 const CLOCK_KEY: &str = "dc.rtc";
-const VMU_KEY: &str = "dc.vmu_a1";
+const PORTS: &str = "dc.ports";
+const PORT_KEYS: [(&str, [&str; 2]); 4] = [
+    ("dc.port_a", ["dc.vmu_a1", "dc.vmu_a2"]),
+    ("dc.port_b", ["dc.vmu_b1", "dc.vmu_b2"]),
+    ("dc.port_c", ["dc.vmu_c1", "dc.vmu_c2"]),
+    ("dc.port_d", ["dc.vmu_d1", "dc.vmu_d2"]),
+];
 
 pub(crate) fn game_key(key: &str) -> bool {
     content_key::is_dc(key)
@@ -87,20 +93,63 @@ pub(crate) fn options() -> (Vec<OptionCategory>, Vec<OptionDef>) {
         enhancement: Some(EnhancementClass::Configuration),
     };
     let clock = top_runtime::family::clock_start_option(CLOCK_KEY, Family::Dc);
-    let vmu = OptionDef {
-        key: VMU_KEY.into(),
-        label: "Memory unit in A1".into(),
-        description: "Share a memory unit across games in the first socket of controller A. Turn it off to load states saved with that socket empty. Restart the game to apply changes.".into(),
-        category: Some(GENERAL.into()),
-        values: [("off", "Off"), ("on", "On")].map(|(key, label)| OptionValue {
-            key: key.into(),
-            label: label.into(),
-        }).into(),
-        default: "on".into(),
+    let ports = OptionCategory {
+        key: PORTS.into(),
+        label: "Controllers and memory units".into(),
+        description: String::new(),
+    };
+    let mut rows = vec![region, cable, clock];
+    for (letter, (pad, sockets)) in ('A'..='D').zip(PORT_KEYS) {
+        rows.push(toggle(pad, format!("Controller {letter}"), letter == 'A',
+            "Connect a controller on the next start. Its memory units are available only while it is connected."));
+        for (number, key) in (1..).zip(sockets) {
+            rows.push(toggle(key, format!("Memory unit in {letter}{number}"), letter == 'A' && number == 1,
+                "Share a memory unit across games in this socket. Match the socket settings used when saving a state before loading it. Restart the game to apply changes."));
+        }
+    }
+    (vec![general, ports], rows)
+}
+
+fn toggle(key: &str, label: String, on: bool, help: &str) -> OptionDef {
+    OptionDef {
+        key: key.into(),
+        label,
+        description: help.into(),
+        category: Some(PORTS.into()),
+        values: [("off", "Off"), ("on", "On")]
+            .map(|(key, label)| OptionValue {
+                key: key.into(),
+                label: label.into(),
+            })
+            .into(),
+        default: if on { "on" } else { "off" }.into(),
         takes_effect_on_load: true,
         enhancement: Some(EnhancementClass::Configuration),
+    }
+}
+
+/// Each socket has its own shared card (ADR-0070 U6). Turning off a
+/// controller leaves both files alone and preserves the socket preferences.
+fn controllers(config: &Config, game: &str) -> [Option<DcController>; 4] {
+    let enabled = |key, default| match ngcd::option(config, game, key) {
+        Some("on") => true,
+        Some("off") => false,
+        _ => default,
     };
-    (vec![general], vec![region, cable, clock, vmu])
+    std::array::from_fn(|index| {
+        let (key, sockets) = PORT_KEYS[index];
+        enabled(key, index == 0).then(|| DcController {
+            units: std::array::from_fn(|slot| {
+                enabled(sockets[slot], index == 0 && slot == 0).then(|| {
+                    let path = DevicePath {
+                        port: u32::try_from(index).expect("four ports"),
+                        sockets: [u8::try_from(slot + 1).expect("two sockets"), 0, 0],
+                    };
+                    top_runtime::save_names::default_unit("dc", "memory-unit", path)
+                })
+            }),
+        })
+    })
 }
 
 struct ConsoleChoice<'a> {
@@ -143,7 +192,7 @@ pub(super) struct Media {
     /// The disc in the drive when the power comes on.
     initial: usize,
     fixed: Option<CivilTime>,
-    vmu: bool,
+    ports: [Option<DcController>; 4],
     pub titles: Vec<String>,
 }
 
@@ -160,12 +209,6 @@ impl Media {
             .parent()
             .ok_or_else(|| io::Error::other("Missing Dreamcast saves folder"))?;
         let choice = super::clock::start(self.fixed)?;
-        // ADR-0070 U6: all games share the default card in controller A.
-        let path = DevicePath {
-            port: 0,
-            sockets: [1, 0, 0],
-        };
-        let unit = top_runtime::save_names::default_unit("dc", "memory-unit", path);
         DcStart {
             firmware: self.firmware.clone(),
             profile: self.profile,
@@ -173,13 +216,7 @@ impl Media {
             initial: self.initial,
             date: CivilTime::Y2000,
         }
-        .spawn_saved(
-            clock,
-            options,
-            folder.to_owned().into(),
-            choice,
-            self.vmu.then_some((path, unit)).into_iter().collect(),
-        )
+        .spawn_saved(clock, options, folder.to_owned().into(), choice, self.ports)
         .map(GameRuntime::new)
     }
 
@@ -257,7 +294,7 @@ pub(crate) fn stage(
         discs,
         initial: set.initial,
         fixed: super::clock::fixed(config, &key, CLOCK_KEY, Family::Dc),
-        vmu: ngcd::option(config, &key, VMU_KEY) != Some("off"),
+        ports: controllers(config, &key),
         titles: set.titles,
     };
     Ok(staged(source, key, files, media, choice.source, trace))
@@ -347,7 +384,7 @@ pub(crate) mod tests {
             discs: Vec::new(),
             initial: 0,
             fixed: Some(CivilTime::Y2000),
-            vmu: ngcd::option(config, &key, VMU_KEY) != Some("off"),
+            ports: controllers(config, &key),
             titles: vec!["Disc 1".into()],
         };
         let files = save_files(folders, config, &key);
@@ -362,6 +399,43 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn port_defaults_and_game_overrides_keep_the_same_cards() {
+        let mut config = Config::default();
+        let defaults = controllers(&config, "game");
+        let a = defaults[0].unwrap();
+        assert!(a.units[0].is_some());
+        assert_eq!(a.units[1], None);
+        assert_eq!(&defaults[1..], &[None; 3]);
+        for (key, sockets) in PORT_KEYS {
+            for setting in [key, sockets[0], sockets[1]] {
+                config.options.insert(setting.into(), "on".into());
+            }
+        }
+        let all = controllers(&config, "game");
+        let units: std::collections::BTreeSet<_> = all
+            .iter()
+            .flatten()
+            .flat_map(|pad| pad.units)
+            .flatten()
+            .collect();
+        assert_eq!(units.len(), 8);
+        assert_eq!(all[0].unwrap().units[0], a.units[0]);
+        let own = config.game_options.entry("game".into()).or_default();
+        own.insert("dc.port_a".into(), "off".into());
+        // Stale game values fall back to the device defaults even if
+        // the corresponding global preferences are both on.
+        own.insert("dc.port_b".into(), "invalid".into());
+        own.insert("dc.vmu_c2".into(), "invalid".into());
+        own.insert("dc.vmu_d1".into(), "off".into());
+        let custom = controllers(&config, "game");
+        assert_eq!(custom[0], None);
+        assert_eq!(custom[1], None);
+        assert_eq!(custom[2].unwrap().units, [all[2].unwrap().units[0], None]);
+        assert_eq!(custom[3].unwrap().units, [None, all[3].unwrap().units[1]]);
+        assert_eq!(controllers(&config, "other"), all);
+    }
+
+    #[test]
     fn empty_a1_loads_a_state_from_the_original_cardless_launch() {
         use crate::launch::tests::{command, state};
         use top_runtime::{Command, MonotonicClock, Reply};
@@ -369,7 +443,7 @@ pub(crate) mod tests {
         let root = tempfile::tempdir().unwrap();
         let folders = Folders::legacy(root.path().to_owned());
         let mut config = Config::default();
-        config.options.insert(VMU_KEY.into(), "off".into());
+        config.options.insert("dc.vmu_a1".into(), "off".into());
         let staged = synthetic(&folders, &config);
         let Launch::Dc(media) = &staged.launch else {
             panic!("expected Dreamcast");

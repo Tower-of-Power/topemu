@@ -33,6 +33,41 @@ option-dc-cable-rgb = RGB
 option-dc-cable-vga = VGA
 # Context: Saves tab. Console settings shared across games in the same region and video standard. Room: ~30 characters.
 console-memory-dc-flash = Flash de la consola
-# Context: Dreamcast switch for the default VMU in the first socket of controller A. Room: ~30 characters.
+# Context: Dreamcast settings category for four controller ports and eight VMU sockets. Room: ~32 characters.
+option-category-dc-ports = Mandos y unidades de memoria
+# Context: Connect the standard Dreamcast controller to port A at launch. Room: ~28 characters.
+option-dc-port-a = Mando A
+    .help = Conecta un mando al iniciar el juego. Sus unidades de memoria solo están disponibles mientras esté conectado.
+# Context: Enable the shared VMU in controller socket A1 at launch. Room: ~30 characters.
 option-dc-vmu-a1 = Unidad de memoria en A1
-    .help = Todos los juegos comparten una unidad de memoria en la primera ranura del mando A. Desactívala para cargar estados guardados con la ranura vacía. Reinicia el juego para aplicar los cambios.
+    .help = Todos los juegos comparten una unidad de memoria en esta ranura. Para cargar un estado, usa la misma configuración de ranuras que al guardarlo. Reinicia el juego para aplicar los cambios.
+# Context: Enable the shared VMU in controller socket A2 at launch. Room: ~30 characters.
+option-dc-vmu-a2 = Unidad de memoria en A2
+    .help = { option-dc-vmu-a1.help }
+# Context: Connect the standard Dreamcast controller to port B at launch. Room: ~28 characters.
+option-dc-port-b = Mando B
+    .help = { option-dc-port-a.help }
+# Context: Enable the shared VMU in controller socket B1 at launch. Room: ~30 characters.
+option-dc-vmu-b1 = Unidad de memoria en B1
+    .help = { option-dc-vmu-a1.help }
+# Context: Enable the shared VMU in controller socket B2 at launch. Room: ~30 characters.
+option-dc-vmu-b2 = Unidad de memoria en B2
+    .help = { option-dc-vmu-a1.help }
+# Context: Connect the standard Dreamcast controller to port C at launch. Room: ~28 characters.
+option-dc-port-c = Mando C
+    .help = { option-dc-port-a.help }
+# Context: Enable the shared VMU in controller socket C1 at launch. Room: ~30 characters.
+option-dc-vmu-c1 = Unidad de memoria en C1
+    .help = { option-dc-vmu-a1.help }
+# Context: Enable the shared VMU in controller socket C2 at launch. Room: ~30 characters.
+option-dc-vmu-c2 = Unidad de memoria en C2
+    .help = { option-dc-vmu-a1.help }
+# Context: Connect the standard Dreamcast controller to port D at launch. Room: ~28 characters.
+option-dc-port-d = Mando D
+    .help = { option-dc-port-a.help }
+# Context: Enable the shared VMU in controller socket D1 at launch. Room: ~30 characters.
+option-dc-vmu-d1 = Unidad de memoria en D1
+    .help = { option-dc-vmu-a1.help }
+# Context: Enable the shared VMU in controller socket D2 at launch. Room: ~30 characters.
+option-dc-vmu-d2 = Unidad de memoria en D2
+    .help = { option-dc-vmu-a1.help }
