@@ -15,7 +15,7 @@ use core::{cmp::Ordering, slice};
 use top_time::Time;
 
 use super::{Image, Slot, Synced};
-use crate::{PAGE, Put, StateError, Stateful, memory::origin};
+use crate::{PAGE, Put, ScalarState, StateError, Stateful, memory::origin};
 
 /// Which page a difference belongs to: the place of its block in the order of
 /// [`Stateful::blocks`], and its number in the block.
@@ -30,7 +30,8 @@ pub(super) struct Place {
 pub struct UndoRecord {
     pub(super) from: Time,
     to: Time,
-    /// Length of the scalars in their Positional encoding.
+    schema: u64,
+    /// Width of the scalar XOR. Shorter endpoints are zero-extended.
     pub(super) scalars: usize,
     /// In ascending order, each with the length of its bytes in `bytes`.
     pub(super) places: Vec<(Place, usize)>,
@@ -100,19 +101,20 @@ impl UndoRecord {
     /// Refuses records that do not meet at a cut, or of two layouts, or without
     /// their bytes.
     pub fn join(&self, older: &Self) -> Result<Self, StateError> {
-        if self.to != older.from || self.scalars != older.scalars || !self.whole() || !older.whole()
-        {
+        if self.to != older.from || self.schema != older.schema || !self.whole() || !older.whole() {
             return Err(StateError::Layout);
         }
         let mut joined = Self {
             from: self.from,
             to: older.to,
-            scalars: self.scalars,
+            schema: self.schema,
+            scalars: self.scalars.max(older.scalars),
             places: Vec::with_capacity(self.places.len().max(older.places.len())),
             bytes: Vec::with_capacity(self.bytes.len().max(older.bytes.len())),
         };
         joined.bytes.extend_from_slice(&self.bytes[..self.scalars]);
-        xor(&mut joined.bytes, &older.bytes[..self.scalars]);
+        joined.bytes.resize(joined.scalars, 0);
+        xor(&mut joined.bytes, &older.bytes[..older.scalars]);
         let (mut left, mut right) = (self.differences(), older.differences());
         let (mut a, mut b) = (left.next(), right.next());
         loop {
@@ -219,7 +221,7 @@ impl<S: Stateful> Slot<S> {
             }
             image.back[page] = true;
         }
-        slice::from_mut(&mut self.scalars).copy_from_slice(&held.scalars);
+        self.scalars.clone_from(&held.scalars[0]);
         self.cut = held.cut;
         self.wire.clear();
     }
@@ -229,7 +231,7 @@ impl<S: Stateful> Slot<S> {
     pub fn held_bytes(&self) -> usize {
         let Some(held) = &self.held else { return 0 };
         let pages = held.pages.values().flatten().map(|page| page.len());
-        size_of_val(held.scalars.as_ref()) + pages.sum::<usize>()
+        size_of_val(held.scalars.as_ref()) + held.scalars[0].heap_bytes() + pages.sum::<usize>()
     }
 }
 
@@ -268,11 +270,13 @@ pub fn save_with_undo<S: Stateful>(
     let mut kept = kept.into_iter().peekable();
     machine.sys.save_scalars(&mut slot.scalars);
     slot.wire = positional(&machine.sys, &slot.scalars);
+    bytes.resize(bytes.len().max(slot.wire.len()), 0);
     xor(&mut bytes, &slot.wire);
     bytes.reserve_exact(slot.record_len.saturating_sub(bytes.len()));
     let mut record = UndoRecord {
         from: machine.cut,
         to,
+        schema: slot.schema,
         scalars: bytes.len(),
         places: Vec::new(),
         bytes,
@@ -349,9 +353,14 @@ pub fn undo<S: Stateful>(
         slot.wire = positional(&machine.sys, &slot.scalars);
     }
     let mut wire = slot.wire.clone();
-    if wire.len() != record.scalars || !record.whole() {
+    if slot.schema != record.schema
+        || wire.len() > record.scalars
+        || (S::Scalars::FIXED_LEN.is_some() && wire.len() != record.scalars)
+        || !record.whole()
+    {
         return Err(StateError::Layout);
     }
+    wire.resize(record.scalars, 0);
     xor(&mut wire, &record.bytes[..record.scalars]);
     for (place, bytes) in record.differences() {
         let image = slot.blocks.get(place.block).ok_or(StateError::Layout)?;
@@ -359,10 +368,13 @@ pub fn undo<S: Stateful>(
             return Err(StateError::Layout);
         }
     }
-    let mut scalars = slot.scalars;
-    machine
-        .sys
-        .get_positional(&mut scalars, &mut wire.as_slice())?;
+    let mut scalars = slot.scalars.clone();
+    let mut padding = wire.as_slice();
+    machine.sys.get_positional(&mut scalars, &mut padding)?;
+    if padding.iter().any(|&byte| byte != 0) {
+        return Err(StateError::Layout);
+    }
+    wire.truncate(wire.len() - padding.len());
 
     slot.scalars = scalars;
     slot.wire = wire;

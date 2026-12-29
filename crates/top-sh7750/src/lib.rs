@@ -52,38 +52,54 @@
 //!
 //! # What is shared with the SH-2 core (`top-sh7604`), and what is not
 //!
-//! Shareable:
+//! Shared via the zero-dependency `top-sh-int` library crate (Decision D2,
+//! SH4-26), verified behaviour- and speed-neutral for `top-sh7604`:
 //!
-//! 1. The instruction format. Both use fixed 16-bit words with the same
-//!    nibble fields (`n`, `m`, 4/8/12-bit immediates and displacements), and
-//!    the SH-2 instruction set is a strict subset of the SH-4 one with
-//!    identical encodings and architectural results for the user-mode integer
-//!    instructions (**Official · \[1] instruction set chapter against the SH-1/SH-2
-//!    programming manual; high**). The decode of that common subset can come
-//!    from one table generator later: `top-sh7604::decode` classifies with
-//!    `match` arms, this crate carries the same forms as data in
-//!    [`decode::ENTRIES`]. A shared generator is a refactor to do once this
-//!    crate executes; nothing is shared yet, on purpose, so the SH-2 crate's
-//!    pinned behaviour is not disturbed.
-//! 2. The integer semantics of the common subset (DIV1, MAC saturation, ADDC,
-//!    SUBC, rotates, TAS read-modify-write, delayed-branch target latching).
+//! 1. **Instruction word field extractors.** `rn`, `rm`, `imm8`, and `simm8`
+//!    (plus `disp4` and `simm12`, currently used by SH-4 while `top-sh7604`
+//!    retains its local inline extractions), and the shared SR bit constants
+//!    (`T`, `S`, `Q`, `M`).
+//! 2. **Pure SuperH integer semantics.** `SWAP.B`, `SWAP.W`, `XTRCT`,
+//!    `EXTS.B/W`, `EXTU.B/W`, `ADDC`, `ADDV`, `SUBC`, `SUBV`, `NEG`, `NEGC`,
+//!    `DT`, `CMP/EQ`, `CMP/HS`, `CMP/HI`, `CMP/GE`, `CMP/GT`, `CMP/PZ`,
+//!    `CMP/PL`, `CMP/STR`, `TST`, `TAS.B` byte update, fixed shifts and
+//!    rotates (`SHLL`, `SHAL`, `SHLR`, `SHAR`, `ROTL`, `ROTR`, `ROTCL`,
+//!    `ROTCR`, `SHLL2/8/16`, `SHLR2/8/16`), `DIV0U`, `DIV0S`, core `DIV1`
+//!    step arithmetic, `MULU.W`, `MULS.W`, `MUL.L`, `DMULU.L`, `DMULS.L`,
+//!    unsaturated `MAC.W` and `MAC.L`, and the 32-bit saturating accumulate
+//!    and overflow detection of `MAC.W`.
 //!
-//! Not shareable:
+//! Kept intentionally separate:
 //!
-//! 1. The pipeline and timing. SH-2 is a five-stage scalar pipeline that
+//! 1. **Subtle integer edge differences.**
+//!    - `DIV1` with aliased operands (`m == n`): `top-sh7604` shifts `Rn`
+//!      before reading the divisor per the SH-1/SH-2 manual (§6.19) and calls
+//!      `top_sh_int::div1_step`; `top-sh7750` reads `Rm` before the shift via
+//!      `top_sh_int::div1`.
+//!    - `MAC.W` saturation `MACH` bit 0: `top-sh7604` conditionally sets
+//!      `MACH |= 1` under `IsaHypotheses::macw_overflow_flag` (U-0182);
+//!      `top-sh7750` leaves `MACH` unchanged (U-5206).
+//!    - `MAC.L` with `SR.S = 1`: `top-sh7604` saturates the full 64-bit
+//!      `MACH:MACL` into `[-2^47, 2^47 - 1]`; `top-sh7750` sign-extends the
+//!      low 48 bits first before saturating (U-5206).
+//!    - SH-4-only integer forms (`SHAD`, `SHLD`, `CLRS`, `SETS`).
+//! 2. **Decode tables.** `top-sh7604::decode` classifies into contiguous
+//!    ranges tuned for `quiet_run`; this crate carries the SH-4 table as data
+//!    in [`decode::ENTRIES`].
+//! 3. **Pipeline and timing.** SH-2 is a five-stage scalar pipeline that
 //!    `top-sh7604` models at stage level; SH-4 is two-way superscalar with
 //!    instruction groups and parallel-execution rules (\[1] pipelining
 //!    chapter). Cycle counts differ per instruction.
-//! 2. The exception model. SH-2 pushes SR and PC on the stack and reads a
+//! 4. **Exception model.** SH-2 pushes SR and PC on the stack and reads a
 //!    vector table through VBR; SH-4 saves to SSR/SPC/SGR, sets MD/RB/BL and
 //!    jumps to one of three fixed offsets from VBR with a cause code in
 //!    EXPEVT or INTEVT ([`exception`]).
-//! 3. Privileged state: SR.MD, register banks, SSR, SPC, SGR, DBR, and the
-//!    privileged forms of LDC/STC.
-//! 4. The FPU, the MMU and the store queues, which the SH7604 does not have.
-//! 5. The cache (different organisation and control register) and every
-//!    on-chip peripheral (different modules at different addresses; the
-//!    SH7604 DIVU, FRT and its DMAC/SCI register layouts do not exist here).
+//! 5. **Privileged state:** SR.MD, register banks, SSR, SPC, SGR, DBR, and
+//!    the privileged forms of LDC/STC.
+//! 6. **FPU, MMU and store queues,** which the SH7604 does not have.
+//! 7. **Cache and on-chip peripherals** (different organisation and control
+//!    registers; the SH7604 DIVU, FRT and its DMAC/SCI register layouts do
+//!    not exist here).
 //!
 //! # Register / port map
 //!

@@ -16,9 +16,7 @@ use crate::regs::{
     INT_MASK, INT_WV, INT_X1, INT_X2, INTPEND_SW_CLEARABLE, IO_BASE, IO_MASK, Interrupt, IoReg,
     ST_C, ST_IE, ST_MASK, ST_N, ST_PB, ST_V, ST_Z, b_reg, vector,
 };
-use crate::state::{
-    Config, CoreState, GFX_STACK_MAX, GfxContinuation, GfxOpKind, Registers, State,
-};
+use crate::state::{Config, CoreState, GfxContinuation, GfxOpKind, Registers, State};
 use alloc::vec::Vec;
 use top_state::{MemBlock, StateError, Stateful};
 
@@ -41,7 +39,7 @@ pub enum StepOutcome {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Tms34010 {
     pub(crate) state: CoreState,
-    pub(crate) gfx_stack: Vec<GfxContinuation>,
+    pub(crate) gfx_stack: Vec<Option<GfxContinuation>>,
 }
 
 impl Tms34010 {
@@ -79,6 +77,12 @@ impl Tms34010 {
     pub fn set_b(&mut self, index: usize, value: u32) {
         if index < 15 {
             self.state.regs.b[index] = value;
+            if index == b_reg::COUNT
+                && value as u16 == 0
+                && matches!(self.state.gfx.kind, GfxOpKind::Line0 | GfxOpKind::Line1)
+            {
+                self.set_st(self.state.regs.st & !ST_PB);
+            }
         } else if index == 15 {
             self.state.regs.sp = value;
         }
@@ -93,6 +97,9 @@ impl Tms34010 {
     /// Set `ST` (masked to implemented bits).
     pub fn set_st(&mut self, st: u32) {
         self.state.regs.st = st & ST_MASK;
+        if st & ST_PB == 0 {
+            self.state.gfx = GfxContinuation::IDLE;
+        }
     }
 
     /// Cumulative `LOCALCLK` machine states executed since reset.
@@ -119,8 +126,7 @@ impl Tms34010 {
         (self.state.io[IoReg::Hstctll.index()] & HSTCTLL_INTOUT) != 0
     }
 
-    /// Number of suspended outer `ST.PB` graphics continuations currently on
-    /// the nested interrupt stack.
+    /// Interrupt frame depth, including frames with no suspended graphics.
     #[must_use]
     pub fn gfx_stack_len(&self) -> usize {
         self.gfx_stack.len()
@@ -737,24 +743,17 @@ impl Tms34010 {
             self.push_u32(bus, old_pc);
             self.push_u32(bus, old_st);
 
-            // Preserve any active ST.PB graphics continuation on the nested
-            // continuation stack so an ISR can execute its own FILL/PIXBLT/LINE
-            // without overwriting the interrupted outer operation.
-            if (old_st & ST_PB) != 0 && self.state.gfx.kind != GfxOpKind::None {
-                let mut suspended = self.state.gfx;
-                suspended.in_flight = false;
-                self.gfx_stack.push(suspended);
-                self.state.gfx = GfxContinuation::IDLE;
-            }
-        } else {
-            self.state.gfx = GfxContinuation::IDLE;
-            if matches!(irq, Interrupt::Trap(0)) {
-                self.gfx_stack.clear();
-            }
+            // PB can also be set by PUTST. Only the matching PC/ST frame
+            // may resume an operation, even when a nested ISR sets PB.
+            let mut gfx = self.state.gfx;
+            gfx.in_flight = false;
+            self.gfx_stack
+                .push((old_st & ST_PB != 0 && gfx.kind != GfxOpKind::None).then_some(gfx));
+        } else if matches!(irq, Interrupt::Trap(0)) {
+            self.gfx_stack.clear();
         }
 
-        // Clear IE and PB upon entering the ISR.
-        self.state.regs.st &= !(ST_IE | ST_PB);
+        self.set_st(old_st & !(ST_IE | ST_PB));
         let vec_addr = irq.vector_address();
         let target = self.read_u32_aligned(bus, vec_addr, AccessKind::Data) & !0xF;
         self.state.regs.pc = target;
@@ -1019,15 +1018,13 @@ impl Tms34010 {
             0x0940 if op == 0x0940 => {
                 let new_st = self.pop_u32(bus) & ST_MASK;
                 let new_pc = self.pop_u32(bus) & !0xF;
-                self.state.regs.st = new_st;
                 self.state.regs.pc = new_pc;
-                if (new_st & ST_PB) != 0 {
-                    if let Some(suspended) = self.gfx_stack.pop() {
-                        self.state.gfx = suspended;
-                    }
-                } else {
-                    self.state.gfx = GfxContinuation::IDLE;
-                }
+                self.state.gfx = self
+                    .gfx_stack
+                    .pop()
+                    .flatten()
+                    .unwrap_or(GfxContinuation::IDLE);
+                self.set_st(new_st);
                 self.advance_cycles(2);
             }
             // MMTM Rd, RegList (bit 15 = R0 .. bit 0 = R15/SP, scanned R0 -> R15)
@@ -2008,44 +2005,17 @@ impl Stateful for Tms34010 {
     }
 
     fn save_scalars(&self, out: &mut State) {
-        out.config = self.state.config;
-        out.regs = self.state.regs;
-        out.io = self.state.io;
-        out.cache = self.state.cache;
-        out.int1_line = self.state.int1_line;
-        out.int2_line = self.state.int2_line;
-        out.halted = self.state.halted;
-        out.nmi_pending = self.state.nmi_pending;
-        out.reset_pending = self.state.reset_pending;
-        out.refresh_accum = self.state.refresh_accum;
-        out.cycles = self.state.cycles;
-        out.gfx = self.state.gfx;
-        out.gfx_stack = [GfxContinuation::IDLE; GFX_STACK_MAX];
-        let total = self.gfx_stack.len();
-        let saved = total.min(GFX_STACK_MAX);
-        let start = total - saved;
-        out.gfx_stack[..saved].copy_from_slice(&self.gfx_stack[start..]);
-        out.gfx_stack_len = saved as u16;
+        out.core = self.state;
+        out.gfx_stack.clone_from(&self.gfx_stack);
     }
 
     fn load_scalars(&mut self, src: &State) {
-        self.state = CoreState {
-            config: src.config,
-            regs: src.regs,
-            io: src.io,
-            cache: src.cache,
-            int1_line: src.int1_line,
-            int2_line: src.int2_line,
-            halted: src.halted,
-            nmi_pending: src.nmi_pending,
-            reset_pending: src.reset_pending,
-            refresh_accum: src.refresh_accum,
-            cycles: src.cycles,
-            gfx: src.gfx,
-        };
-        let len = usize::from(src.gfx_stack_len).min(GFX_STACK_MAX);
-        self.gfx_stack.clear();
-        self.gfx_stack.extend_from_slice(&src.gfx_stack[..len]);
+        self.state = src.core;
+        self.gfx_stack.clone_from(&src.gfx_stack);
+    }
+
+    fn positional_scalar_len(&self) -> usize {
+        State::wire_len(self.gfx_stack.len())
     }
 
     fn validate(scalars: &State, config: &Config) -> Result<(), StateError> {
@@ -2060,4 +2030,21 @@ impl Stateful for Tms34010 {
 
     fn blocks<F: FnMut(&MemBlock)>(&self, _: F) {}
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, _: F) {}
+}
+
+impl top_state::file::FileMachine for Tms34010 {
+    fn visit<V: top_state::file::Visitor>(
+        s: &mut State,
+        v: &mut V,
+    ) -> Result<(), top_state::file::Error> {
+        v.section(
+            [0; 4],
+            &top_state::file::Schema {
+                tag: Self::CHUNK,
+                version: Self::VERSION,
+                previous: None,
+            },
+            s,
+        )
+    }
 }

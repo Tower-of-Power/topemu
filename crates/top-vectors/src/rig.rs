@@ -57,7 +57,7 @@ pub struct RigInputs {
 
 /// An adapter supplies setup, pin mapping and final introspection. The CPU
 /// itself remains generic over `Bus` and knows nothing about the corpus.
-pub trait VectorMaster: Master + Stateful
+pub trait VectorMaster: Master + Stateful<Scalars: Pod>
 where
     Self::Config: Clone,
 {
@@ -129,7 +129,7 @@ impl<S: Pod> Pod for RigScalars<S> {
     }
 }
 
-impl<M: Master + Stateful> Stateful for Rig<M> {
+impl<M: Master + Stateful<Scalars: Pod>> Stateful for Rig<M> {
     type Scalars = RigScalars<M::Scalars>;
     type Config = RigConfig<M::Config>;
     const CHUNK: [u8; 4] = *b"VRIG";
@@ -504,7 +504,7 @@ fn earliest(left: Option<Difference>, right: Option<Difference>) -> Option<Diffe
     }
 }
 
-fn write_image<M: Master + Stateful>(
+fn write_image<M: Master + Stateful<Scalars: Pod>>(
     machine: &Synced<Rig<M>>,
     bytes: &mut [u8],
     scratch: &mut Scratch<Rig<M>>,

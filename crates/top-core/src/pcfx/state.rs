@@ -773,7 +773,7 @@ pub struct PcfxFileTools {
 impl System<Pcfx> {
     #[must_use]
     pub const fn pcfx_positional_len(&self) -> usize {
-        top_state::size_bound(&self.machine)
+        top_state::fixed_size_bound(&self.machine)
     }
 
     #[must_use]

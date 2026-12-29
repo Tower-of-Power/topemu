@@ -3539,7 +3539,9 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "top-content",
+ "top-gfx",
  "top-host-api",
+ "top-jit",
  "top-runtime",
  "top-session",
  "top-systems",
@@ -4312,6 +4314,13 @@ dependencies = [
 
 [[package]]
 name = "top-m68020"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
+name = "top-m6809"
 version = "0.1.0"
 dependencies = [
  "top-state",
@@ -5457,6 +5466,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-sh-int"
+version = "0.1.0"
+
+[[package]]
 name = "top-sh2-lockstep"
 version = "0.1.0"
 dependencies = [
@@ -5475,6 +5488,7 @@ name = "top-sh7604"
 version = "0.1.0"
 dependencies = [
  "top-bus",
+ "top-sh-int",
  "top-state",
  "top-time",
 ]
@@ -5484,6 +5498,7 @@ name = "top-sh7750"
 version = "0.1.0"
 dependencies = [
  "top-block",
+ "top-sh-int",
  "top-softfloat",
  "top-state",
  "top-time",

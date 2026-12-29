@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
-//! # `PowerVR2` GPU draw-list translator, texture atlas, and RTT readback (`GPU-01`–`GPU-06`)
+//! # `PowerVR2` GPU draw-list translator, texture atlas, RTT, resolution scaling, and parity corpus (`GPU-01`–`GPU-08`)
 //!
 //! ## Overview
 //!
 //! Host-side bridge translating immutable [`top_pvr2::scene::Snapshot`] frames
 //! into validated [`crate::draw3d::DrawList`] command buffers (`GPU-01`,
 //! `GPU-03`–`GPU-05`), deterministic RGBA8 texture & palette bindings
-//! (`GPU-02`), and byte-exact render-to-texture / framebuffer readback
-//! (`GPU-06`) for `ADR-0096` backends.
+//! (`GPU-02`), byte-exact render-to-texture / framebuffer readback
+//! (`GPU-06`), `Play`-only internal resolution options (`GPU-07`), and the
+//! per-feature pixel equality verification corpus (`GPU-08`) for `ADR-0096`
+//! backends.
 //!
 //! - [`translate`]: `GPU-01`, `GPU-03`, `GPU-04`, and `GPU-05` snapshot
 //!   translator (opaque, punch-through, auto-sorted & pre-sorted translucent,
@@ -19,11 +21,18 @@
 //!   `texture_id` binding table reusing [`top_pvr2::texture::Texture`] and
 //!   [`top_pvr2::cache::TextureCache`] for direct (`ARGB1555`, `RGB565`,
 //!   `ARGB4444`), twiddled, raster/stride, 4-bit/8-bit paletted, VQ
-//!   compressed, `YUV422`, and mip-map base levels with surgical VRAM page and
+//!   compressed, `YUV422`, and full mip-map chains with surgical VRAM page and
 //!   palette bank dirty invalidation.
 //! - [`rtt`]: `GPU-06` deterministic `FB_W_CTRL` / `SCALER_CTL` / `Y_COEFF`
-//!   pack-to-VRAM writeback with immediate [`GpuTextureAtlas`] invalidation
-//!   and `FB_R_CTRL` (`fb_concat`) display readout.
+//!   pack-to-VRAM writeback with native-resolution downsampling for `Play`
+//!   scales (`GPU-07`), immediate [`GpuTextureAtlas`] invalidation, and
+//!   `FB_R_CTRL` (`fb_concat`) display readout.
+//! - [`options`]: `GPU-07` validated [`Pvr2RenderOptions`] pairing
+//!   `ExecutionProfile` with `ResolutionScale`, enforcing `Play`-only scaling
+//!   above `1x` and wiring end-to-end scaled rendering and native VRAM RTT
+//!   writeback.
+//! - [`corpus`]: `GPU-08` per-feature pixel equality verification corpus and
+//!   [`CorpusReport`] against `top-pvr2`.
 //!
 //! This module lives strictly outside `top-core`, enforces
 //! `#![forbid(unsafe_code)]`, introduces zero external crate dependencies, and
@@ -38,6 +47,9 @@
 #![forbid(unsafe_code)]
 
 pub mod atlas;
+pub mod budget;
+pub mod corpus;
+pub mod options;
 pub mod rtt;
 pub mod translate;
 
@@ -47,6 +59,14 @@ mod tests_gpu03_06;
 pub use atlas::{
     AtlasSheet, AtlasStats, DirtyInvalidationKey, GpuTextureAtlas, GpuTextureBinding,
     GpuTextureEntry, decode_texture_level_rgba8, sampler_from_pvr2,
+};
+pub use budget::{RendererBudgetReport, TileScalingReport};
+pub use corpus::{
+    CorpusEntry, CorpusFallbackStatus, CorpusReport, run_pvr2_parity_corpus,
+    run_pvr2_parity_corpus_with_probe,
+};
+pub use options::{
+    Pvr2PlayConfig, Pvr2RenderOptions, Pvr2RenderOutput, Pvr2VramRenderError, Pvr2VramRenderOutput,
 };
 pub use rtt::{RttConfig, RttPackFormat, RttReadback, RttReadbackError, RttWritebackReport};
 pub use translate::{
@@ -928,11 +948,8 @@ mod tests {
 
         // Scale > 1x is forbidden under Exact.
         let scale2 = InternalScale::new(2).unwrap();
-        let exact_scaled = TranslateConfig::native(32, 32).with_exact_profile(true);
-        let bad_cfg = TranslateConfig {
-            scale: scale2,
-            ..exact_scaled
-        };
+        let mut bad_cfg = TranslateConfig::native(32, 32).with_exact_profile(true);
+        bad_cfg.scale = scale2;
         assert_eq!(
             translate_snapshot(&snap, bad_cfg).unwrap_err(),
             TranslateError::ScaleForbiddenInExact(scale2)
@@ -1040,8 +1057,12 @@ mod tests {
         );
 
         // Starting the next frame releases previous-frame pins back to budget.
+        assert_eq!(atlas.stats().rgba_bytes, 512);
+        assert_eq!(atlas.stats().cache_bytes, 256);
         atlas.begin_frame();
-        assert!(atlas.texture_count() <= 1);
+        assert_eq!(atlas.texture_count(), 1);
+        assert_eq!(atlas.stats().evictions, 1);
+        assert_eq!(atlas.stats().rgba_bytes, 256);
     }
 
     #[test]

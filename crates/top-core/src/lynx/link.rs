@@ -1164,7 +1164,7 @@ impl System<LynxLink> {
 
     #[must_use]
     pub const fn lynx_link_positional_len(&self) -> usize {
-        top_state::size_bound(&self.machine)
+        top_state::fixed_size_bound(&self.machine)
     }
 
     /// # Errors

@@ -9,16 +9,18 @@ pub use top_state_derive::Pod;
 
 mod codec;
 mod memory;
+mod scalars;
 mod snapshot;
 mod xxh64;
 
 pub use codec::{FieldDef, Get, Pod, Put};
 pub use memory::{MemBlock, MemClass, MemId, PAGE};
+pub use scalars::{ScalarState, get_section, put_section};
 pub use snapshot::{
     BlockHash, Cursor, DeltaSink, Form, HashCache, HashTree, Lineage, MachineIdentity,
     POSITIONAL_MAGIC, PageImportError, Pending, ScalarDigest, Scratch, Slot, StateHash, Synced,
-    UndoRecord, ack, decode, decode_checked, delta, encode, hash, hash_slot, load,
-    positional_epoch, save, save_with_undo, size_bound, undo,
+    UndoRecord, ack, decode, decode_checked, delta, encode, fixed_size_bound, hash, hash_slot,
+    load, positional_epoch, save, save_with_undo, size_bound, undo,
 };
 pub use xxh64::{Xxh64, xxh64};
 
@@ -36,7 +38,7 @@ pub enum StateError {
 pub type ChunkId = [u8; 4];
 
 pub trait Stateful {
-    type Scalars: Pod;
+    type Scalars: ScalarState;
     type Config;
 
     const CHUNK: ChunkId;
@@ -103,11 +105,11 @@ pub trait Stateful {
     }
 
     fn positional_scalar_len(&self) -> usize {
-        Self::Scalars::WIRE_LEN
+        Self::Scalars::FIXED_LEN.expect("variable snapshots must supply their positional length")
     }
 
     fn put_positional<W: Put>(&self, scalars: &Self::Scalars, w: &mut W) {
-        scalars.put(w);
+        scalars.write_scalars(w);
     }
 
     /// # Errors
@@ -117,7 +119,7 @@ pub trait Stateful {
         scalars: &mut Self::Scalars,
         r: &mut R,
     ) -> Result<(), StateError> {
-        scalars.get(r)
+        scalars.read_scalars(r)
     }
 
     fn scalar_instances<F: FnMut([u8; 4], ChunkId, u64)>(scalars: &Self::Scalars, mut f: F) {
@@ -133,15 +135,15 @@ pub fn describe_instance<S: Stateful + ?Sized, W: Put>(path: [u8; 4], w: &mut W)
     w.put(&path);
     w.put(&S::CHUNK);
     S::VERSION.put(w);
-    S::Scalars::describe(w);
+    S::Scalars::describe_scalars(w);
 }
 
 #[must_use]
-pub fn scalar_hash<P: Pod>(path: [u8; 4], chunk: ChunkId, scalars: &P) -> u64 {
+pub fn scalar_hash<P: ScalarState>(path: [u8; 4], chunk: ChunkId, scalars: &P) -> u64 {
     let mut h = xxh64::Xxh64::new(0);
     h.put(&path);
     h.put(&chunk);
-    scalars.put(&mut h);
+    scalars.write_scalars(&mut h);
     h.finish()
 }
 

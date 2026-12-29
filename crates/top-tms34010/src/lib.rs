@@ -128,7 +128,8 @@
 //!    continuations across nested ISR graphics operations until `RETI`.
 //! 7. **Savestate identity (`T340` v1)**: Serializes all registers, 28 I/O
 //!    registers, 256-byte cache tags/LRU/words, IRQ/host state, refresh
-//!    accumulator, cycle count, and active + stacked `ST.PB` continuations.
+//!    accumulator, cycle count, active graphics and a length-prefixed stack
+//!    of optional continuations, one per saved interrupt frame.
 //!
 //! # Known unknowns
 //!
@@ -186,4 +187,4 @@ pub use regs::{
     INTPEND_SW_CLEARABLE, IO_BASE, IO_MASK, Interrupt, IoReg, ST_C, ST_FE0, ST_FE1, ST_FS0_MASK,
     ST_FS1_MASK, ST_IE, ST_MASK, ST_N, ST_PB, ST_RESET, ST_V, ST_Z, b_reg, vector,
 };
-pub use state::{Config, GFX_STACK_MAX, GfxContinuation, GfxOpKind, Registers, State};
+pub use state::{Config, CoreState, GfxContinuation, GfxOpKind, Registers, State};

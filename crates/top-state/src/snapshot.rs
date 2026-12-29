@@ -5,7 +5,9 @@ use top_time::Time;
 
 use crate::memory::origin;
 use crate::xxh64::{Xxh64, xxh64};
-use crate::{ChunkId, Get, MemBlock, MemClass, MemId, Pod, Put, StateError, Stateful, zeros};
+use crate::{
+    ChunkId, Get, MemBlock, MemClass, MemId, Pod, Put, ScalarState, StateError, Stateful, zeros,
+};
 
 include!(concat!(env!("OUT_DIR"), "/schemas.rs"));
 const WIRE: u16 = 1;
@@ -84,8 +86,13 @@ impl<S: Stateful> Synced<S> {
         let mut schema = Xxh64::new(0);
         WIRE.put(&mut schema);
         sys.describe_positional(&mut schema);
+        // Cache the entire fixed layout. A variable section is measured at each cut.
         let mut len = HEADER
-            .checked_add(sys.positional_scalar_len())
+            .checked_add(if S::Scalars::FIXED_LEN.is_some() {
+                sys.positional_scalar_len()
+            } else {
+                0
+            })
             .ok_or(StateError::Layout);
         let mut ids = Vec::new();
         sys.blocks(|block| {
@@ -459,8 +466,21 @@ pub enum Form {
 /// Length of the Positional form, fixed for a built machine. A buffer that must
 /// also hold the File form is sized by [`file::buffer_requirements`].
 #[must_use]
-pub const fn size_bound<S: Stateful>(machine: &Synced<S>) -> usize {
+pub const fn fixed_size_bound<S: Stateful<Scalars: Pod>>(machine: &Synced<S>) -> usize {
     machine.len
+}
+
+/// Positional length at this cut. Recheck after stepping a machine whose
+/// scalars contain a variable section.
+#[must_use]
+pub fn size_bound<S: Stateful>(machine: &Synced<S>) -> usize {
+    if S::Scalars::FIXED_LEN.is_some() {
+        machine.len
+    } else {
+        machine
+            .len
+            .saturating_add(machine.sys.positional_scalar_len())
+    }
 }
 
 struct SliceWriter<'a>(&'a mut [u8]);
@@ -482,11 +502,12 @@ pub fn encode<S: Stateful>(
     scratch: &mut Scratch<S>,
 ) -> Result<(), StateError> {
     machine.canonical()?;
-    if out.len() < machine.len {
+    let len = u32::try_from(size_bound(machine)).map_err(|_| StateError::Layout)?;
+    if out.len() < len as usize {
         return Err(StateError::Truncated);
     }
     let mut w = SliceWriter(out);
-    put_positional_prefix(machine, scratch, &mut w);
+    put_positional_prefix(machine, scratch, len, &mut w);
     machine.sys.blocks(|block| block.put(&mut w));
     let spare = w.0.len();
     zeros(&mut w, spare);
@@ -544,13 +565,12 @@ fn get_cut(r: &mut impl Get) -> Result<Time, StateError> {
 fn put_positional_prefix<S: Stateful>(
     machine: &Synced<S>,
     scratch: &mut Scratch<S>,
+    len: u32,
     w: &mut impl Put,
 ) {
     w.put(&POSITIONAL_MAGIC);
     WIRE.put(w);
-    u32::try_from(machine.len)
-        .expect("validated wire length")
-        .put(w);
+    len.put(w);
     machine.behaviour_epoch.put(w);
     machine.schema.put(w);
     w.put(&machine.identity);
@@ -607,11 +627,13 @@ pub fn decode_checked<S: Stateful>(
     scratch: &mut Scratch<S>,
     validate: impl FnOnce(&S::Scalars, &S::Config, Time) -> Result<(), StateError>,
 ) -> Result<(), StateError> {
-    let mut bytes = input.get(..machine.len).ok_or(StateError::Truncated)?;
+    let mut bytes = input;
     let (len, epoch) = positional_header(&mut bytes)?;
-    if len != machine.len {
+    if len < machine.len || (S::Scalars::FIXED_LEN.is_some() && len != machine.len) {
         return Err(StateError::Envelope);
     }
+    let consumed = input.len() - bytes.len();
+    bytes = input.get(consumed..len).ok_or(StateError::Truncated)?;
     if epoch != machine.behaviour_epoch
         || u64::from_be_bytes(<&[u8] as Get>::get(&mut bytes)?) != machine.schema
     {

@@ -10,7 +10,7 @@ use top_state::{
 use top_time::{ClockDef, DomainId, Ratio};
 use top_z80::{Silicon, Z80, Z80Config};
 
-fn roundtrip<S: FileMachine>(cpu: S, seed: S::Scalars) -> Vec<u8> {
+fn roundtrip<S: FileMachine<Scalars: top_state::Pod>>(cpu: S, seed: S::Scalars) -> Vec<u8> {
     let descriptor = MachineIdentity {
         fingerprint: [0; 16],
         behaviour_epoch: 0,

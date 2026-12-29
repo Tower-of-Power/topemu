@@ -8,13 +8,13 @@ use std::vec::Vec;
 
 use crate::{
     AccessKind, CONTROL_CD, CONTROL_PBH, CONTROL_PBV, CONTROL_PPOP_SHIFT, CONTROL_RM_MASK,
-    CONTROL_T, CONTROL_W_SHIFT, Config, DPYCTL_ORG, DPYCTL_SRE, DPYCTL_SRT, GFX_STACK_MAX,
-    GfxContinuation, GfxOpKind, HSTCTLH_CF, HSTCTLH_HLT, HSTCTLH_INCR, HSTCTLH_INCW, HSTCTLH_NMI,
-    HSTCTLH_NMIM, HSTCTLL_INTIN, HSTCTLL_INTOUT, HostReg, INT_DI, INT_HI, INT_WV, INT_X1, INT_X2,
-    Interrupt, IoReg, ST_C, ST_IE, ST_N, ST_PB, ST_RESET, ST_V, ST_Z, State, StepOutcome, Tms34010,
+    CONTROL_T, CONTROL_W_SHIFT, Config, DPYCTL_ORG, DPYCTL_SRE, DPYCTL_SRT, GfxContinuation,
+    GfxOpKind, HSTCTLH_CF, HSTCTLH_HLT, HSTCTLH_INCR, HSTCTLH_INCW, HSTCTLH_NMI, HSTCTLH_NMIM,
+    HSTCTLL_INTIN, HSTCTLL_INTOUT, HostReg, INT_DI, INT_HI, INT_WV, INT_X1, INT_X2, Interrupt,
+    IoReg, ST_C, ST_IE, ST_N, ST_PB, ST_RESET, ST_V, ST_Z, State, StepOutcome, Tms34010,
     Tms34010Bus, apply_ppop, b_reg, vector,
 };
-use top_state::{Pod, StateError, Stateful, file};
+use top_state::{ScalarState, StateError, Stateful, file};
 
 /// Deterministic sparse 16-bit word memory bus recording fetches, data, pixel,
 /// and SRT transfer events.
@@ -243,12 +243,12 @@ fn savestate_roundtrip_validation_and_determinism() {
 
     // Serialize to wire bytes and deserialize back.
     let mut writer = VecPut(Vec::new());
-    saved.put(&mut writer);
-    assert_eq!(writer.0.len(), State::WIRE_LEN);
+    saved.write_scalars(&mut writer);
+    assert_eq!(writer.0.len(), cpu.positional_scalar_len());
 
     let mut slice: &[u8] = &writer.0;
     let mut decoded = State::reset(Config::STANDALONE);
-    decoded.get(&mut slice).unwrap();
+    decoded.read_scalars(&mut slice).unwrap();
     assert!(slice.is_empty());
     assert_eq!(decoded, saved);
 
@@ -271,13 +271,13 @@ fn savestate_roundtrip_validation_and_determinism() {
         Tms34010::validate(&saved, &Config::HOST_HALTED),
         Err(StateError::Identity)
     );
-    let mut bad_pc = saved;
+    let mut bad_pc = saved.clone();
     bad_pc.regs.pc |= 0x4;
     assert_eq!(
         Tms34010::validate(&bad_pc, &Config::STANDALONE),
         Err(StateError::InvalidScalar)
     );
-    let mut bad_lru = saved;
+    let mut bad_lru = saved.clone();
     bad_lru.cache.lru = [0, 0, 2, 3];
     assert_eq!(
         Tms34010::validate(&bad_lru, &Config::STANDALONE),
@@ -1967,13 +1967,13 @@ fn fully_clipped_fill_advances_refcnt() {
 }
 
 #[test]
-fn five_nested_interrupted_fills_restore_every_continuation() {
+fn deep_interrupt_stack_round_trips_and_resumes_every_fill() {
+    const DEPTH: u32 = 260;
     let mut bus = TestBus::new();
 
-    // 6 distinct FILL L operations (level 0 main + 5 nested ISRs 1..=5), so
-    // 5 suspended continuations are live on `gfx_stack` simultaneously.
+    // Give each nested FILL a distinct address and color, including level zero.
     let dst_for = |lvl: u32| 0x0020_0000u32 + lvl * 0x1000;
-    let color_for = |lvl: u32| ((lvl + 1) as u16) * 0x1111;
+    let color_for = |lvl: u32| 0x5000 + lvl as u16;
 
     let mut cpu = cpu_at(0x0000_1000);
     cpu.set_b(b_reg::DADDR, dst_for(0));
@@ -1994,8 +1994,8 @@ fn five_nested_interrupted_fills_restore_every_continuation() {
 
     let push_b: u16 = (0x8000 >> 2) | (0x8000 >> 3) | (0x8000 >> 7) | (0x8000 >> 9);
     let pop_b: u16 = (1 << 2) | (1 << 3) | (1 << 7) | (1 << 9);
-    for lvl in 1..=5u32 {
-        let isr_pc = 0x0000_5000 + (lvl - 1) * 0x100;
+    for lvl in 1..=DEPTH {
+        let isr_pc = 0x0000_5000 + (lvl - 1) * 0x200;
         let dst = dst_for(lvl);
         let col = color_for(lvl);
         bus.load_program(
@@ -2031,9 +2031,9 @@ fn five_nested_interrupted_fills_restore_every_continuation() {
     assert_ne!(cpu.registers().st & ST_PB, 0);
     assert_eq!(bus.read_word_raw(dst_for(0)), color_for(0));
 
-    // Nest 5 interrupted FILL L operations (levels 1..=5).
-    for lvl in 1..=5u32 {
-        let isr_pc = 0x0000_5000 + (lvl - 1) * 0x100;
+    // Each ISR takes another interrupt after its first pixel.
+    for lvl in 1..=DEPTH {
+        let isr_pc = 0x0000_5000 + (lvl - 1) * 0x200;
         bus.set_vector(vector::INT1, isr_pc);
         cpu.set_int1(true);
         assert!(matches!(
@@ -2055,24 +2055,26 @@ fn five_nested_interrupted_fills_restore_every_continuation() {
         assert_eq!(bus.read_word_raw(dst_for(lvl)), color_for(lvl));
     }
 
-    // Round-trip a savestate right at nesting depth 5 and unwind from the restored CPU.
-    let mut saved = State::reset(Config::STANDALONE);
-    cpu.save_scalars(&mut saved);
-    Tms34010::validate(&saved, cpu.config()).unwrap();
-    let mut restored = Tms34010::power_on(Config::STANDALONE);
-    restored.load_scalars(&saved);
-    assert_eq!(restored.gfx_stack_len(), 5);
+    let mut restored = roundtrip(&cpu);
+    assert_eq!(restored.gfx_stack_len(), DEPTH as usize);
+    assert_eq!(
+        restored.snapshot().gfx_stack[0].unwrap().dst_origin,
+        dst_for(0)
+    );
 
     let mut steps = 0usize;
     while restored.registers().pc != 0x0000_10C0 {
         restored.step(&mut bus);
         steps += 1;
-        assert!(steps < 200, "nested FILL L unwind failed to terminate");
+        assert!(
+            steps < 5 * DEPTH as usize,
+            "nested FILL L unwind failed to terminate"
+        );
     }
     assert_eq!(restored.gfx_stack_len(), 0);
     assert_eq!(restored.registers().st & ST_PB, 0);
 
-    for lvl in 0..=5u32 {
+    for lvl in 0..=DEPTH {
         let base = dst_for(lvl);
         let expected = color_for(lvl);
         for col in 0..3u32 {
@@ -2082,14 +2084,7 @@ fn five_nested_interrupted_fills_restore_every_continuation() {
 }
 
 #[test]
-fn savestate_rejects_non_progressing_gfx_cursors_and_overflow_stack() {
-    struct Bytes<'a>(&'a mut Vec<u8>);
-    impl top_state::Put for Bytes<'_> {
-        fn put(&mut self, bytes: &[u8]) {
-            self.0.extend_from_slice(bytes);
-        }
-    }
-
+fn savestate_rejects_non_progressing_gfx_cursors_and_invalid_frames() {
     let valid_fill = GfxContinuation {
         kind: GfxOpKind::FillL,
         cur_x: 0,
@@ -2116,7 +2111,7 @@ fn savestate_rejects_non_progressing_gfx_cursors_and_overflow_stack() {
         (0, 0, 2, 0), // height == 0
         (0, 2, 2, 2), // cur_y == height
     ] {
-        let mut bad = ok;
+        let mut bad = ok.clone();
         bad.gfx.cur_x = cur_x;
         bad.gfx.cur_y = cur_y;
         bad.gfx.width = width;
@@ -2162,35 +2157,300 @@ fn savestate_rejects_non_progressing_gfx_cursors_and_overflow_stack() {
     // Stacked entries with non-progressing cursors/dims must also be rejected.
     for (cur_x, width) in [(2u16, 2u16), (0, 0)] {
         let mut bad_stack = State::reset(Config::STANDALONE);
-        bad_stack.gfx_stack_len = 1;
-        bad_stack.gfx_stack[0] = valid_fill;
-        bad_stack.gfx_stack[0].cur_x = cur_x;
-        bad_stack.gfx_stack[0].width = width;
+        bad_stack.gfx_stack.push(Some(GfxContinuation {
+            cur_x,
+            width,
+            ..valid_fill
+        }));
         assert_eq!(
             Tms34010::validate(&bad_stack, &Config::STANDALONE),
             Err(StateError::InvalidScalar)
         );
     }
 
-    // Corrupted gfx_stack_len > GFX_STACK_MAX rejected both by validate and wire decode.
-    let mut overflow = State::reset(Config::STANDALONE);
-    overflow.gfx_stack_len = (GFX_STACK_MAX + 1) as u16;
-    assert_eq!(
-        Tms34010::validate(&overflow, &Config::STANDALONE),
-        Err(StateError::InvalidScalar)
-    );
+    for invalid in [
+        GfxContinuation::IDLE,
+        GfxContinuation {
+            in_flight: true,
+            ..valid_fill
+        },
+    ] {
+        let mut bad = State::reset(Config::STANDALONE);
+        bad.gfx_stack.push(Some(invalid));
+        assert_eq!(
+            Tms34010::validate(&bad, &Config::STANDALONE),
+            Err(StateError::InvalidScalar)
+        );
+    }
+}
 
-    let mut wire = Vec::new();
-    let clean = State::reset(Config::STANDALONE);
-    clean.put(&mut Bytes(&mut wire));
-    let len = wire.len();
-    // `gfx_stack_len` is the final big-endian u16 field in `State`.
-    let bad_len = ((GFX_STACK_MAX + 1) as u16).to_be_bytes();
-    wire[len - 2] = bad_len[0];
-    wire[len - 1] = bad_len[1];
-    let mut decoded = State::reset(Config::STANDALONE);
+#[test]
+fn positional_stack_rejects_impossible_counts_truncation_and_invalid_tags() {
+    let mut clean = State::reset(Config::STANDALONE);
+    let mut wire = VecPut(Vec::new());
+    clean.write_scalars(&mut wire);
+    let count = wire.0.len() - 8;
+    wire.0[count..].copy_from_slice(&u64::MAX.to_be_bytes());
     assert_eq!(
-        decoded.get(&mut wire.as_slice()),
+        clean.read_scalars(&mut wire.0.as_slice()),
         Err(StateError::InvalidScalar)
     );
+    wire.0[count..].copy_from_slice(&1u64.to_be_bytes());
+    assert_eq!(
+        clean.read_scalars(&mut wire.0.as_slice()),
+        Err(StateError::Truncated)
+    );
+    wire.0.push(2);
+    assert_eq!(
+        clean.read_scalars(&mut wire.0.as_slice()),
+        Err(StateError::InvalidScalar)
+    );
+}
+
+fn synced(cpu: Tms34010) -> top_state::Synced<Tms34010> {
+    top_state::Synced::new(
+        cpu,
+        core::num::NonZeroU64::MIN,
+        &top_state::MachineIdentity {
+            fingerprint: [0; 16],
+            behaviour_epoch: 0,
+            tables: 0,
+            continuations: &[],
+            host_event_capacity: 0,
+        },
+    )
+    .unwrap()
+}
+
+fn roundtrip(cpu: &Tms34010) -> Tms34010 {
+    use top_state::{Form, Scratch, decode, encode, size_bound};
+
+    let saved = cpu.snapshot();
+    Tms34010::validate(&saved, cpu.config()).unwrap();
+    let mut machine = synced(Tms34010::power_on(*cpu.config()));
+    let mut scratch = Scratch::new(State::reset(*cpu.config()));
+    let initial_size = size_bound(&machine);
+    machine.sys.load_scalars(&saved);
+    let mut positional = std::vec![0; size_bound(&machine)];
+    if !saved.gfx_stack.is_empty() {
+        assert!(positional.len() > initial_size);
+        assert_eq!(
+            encode(
+                &machine,
+                Form::Positional,
+                &mut positional[..initial_size],
+                &mut scratch
+            ),
+            Err(StateError::Truncated)
+        );
+    }
+    encode(&machine, Form::Positional, &mut positional, &mut scratch).unwrap();
+    machine.sys.reset();
+    decode(&mut machine, Form::Positional, &positional, &mut scratch).unwrap();
+    assert_eq!(&machine.sys, cpu);
+
+    let id = file::Identity {
+        major: 0,
+        release: 1,
+        power: file::PowerOn::default(),
+        fields: &[],
+        manifest: &[],
+    };
+    let (size, count) = file::buffer_requirements(&machine, &id, &mut scratch).unwrap();
+    let mut bytes = std::vec![0; size];
+    let used = file::encode(&machine, &id, &mut bytes, &mut scratch).unwrap();
+    machine.sys.reset();
+    file::decode(
+        &mut machine,
+        &id,
+        &bytes[..used],
+        &mut scratch,
+        &mut file::Directory::new(count),
+        file::MediaPolicy::Require,
+    )
+    .unwrap();
+    assert_eq!(&machine.sys, cpu);
+    machine.sys
+}
+
+fn paused_fill(bus: &mut TestBus) -> Tms34010 {
+    let mut cpu = cpu_at(0x1000);
+    cpu.set_b(b_reg::SADDR, 0x0030_0000);
+    cpu.set_b(b_reg::DADDR, 0x0020_0000);
+    cpu.set_b(b_reg::DPTCH, 64);
+    cpu.set_b(b_reg::DYDX, pack_xy(3, 2));
+    cpu.set_b(b_reg::COLOR1, 0xABCD);
+    bus.load_program(
+        0x1000,
+        &[
+            0x09C0,
+            16,
+            0x0580,
+            0x0150,
+            0xC000, // PSIZE = 16
+            0x09C0,
+            INT_X1 | INT_X2,
+            0x0580,
+            0x0110,
+            0xC000, // INTENB
+            0x0D60,
+            0x0FC0, // EINT, FILL L
+        ],
+    );
+    // Finish row zero and the first pixel of row one.
+    for _ in 0..9 {
+        cpu.step(bus);
+    }
+    let gfx = cpu.snapshot().gfx;
+    assert_eq!((gfx.cur_x, gfx.cur_y), (1, 1));
+    cpu
+}
+
+#[test]
+fn nested_putst_pb_does_not_claim_outer_fill() {
+    let mut bus = TestBus::new();
+    let mut cpu = paused_fill(&mut bus);
+    let mut suspended = cpu.snapshot().gfx;
+    suspended.in_flight = false;
+    bus.set_vector(vector::INT1, 0x5000);
+    bus.set_vector(vector::INT2, 0x6000);
+    bus.load_program(0x5000, &[0x01A1, 0x0940]); // PUTST A1, RETI
+    bus.load_program(0x6000, &[0x0940]); // RETI
+    cpu.set_a(1, ST_RESET | ST_PB | ST_IE);
+    cpu.set_int1(true);
+    cpu.step(&mut bus);
+    cpu.set_int1(false);
+    cpu.step(&mut bus);
+    assert_eq!(cpu.registers().st & (ST_IE | ST_PB), ST_IE | ST_PB);
+    cpu.set_int2(true);
+    cpu.step(&mut bus);
+    cpu.set_int2(false);
+    assert_eq!(cpu.registers().pc, 0x6000);
+    assert_eq!(cpu.snapshot().gfx_stack, [Some(suspended), None]);
+    let mut restored = roundtrip(&cpu);
+    restored.step(&mut bus);
+    assert_eq!(restored.registers().pc, 0x5010);
+    assert_ne!(restored.registers().st & ST_PB, 0);
+    assert_eq!(restored.snapshot().gfx, GfxContinuation::IDLE);
+    assert_eq!(restored.snapshot().gfx_stack, [Some(suspended)]);
+    restored.step(&mut bus);
+    assert_eq!(restored.snapshot().gfx, suspended);
+    assert_eq!(restored.gfx_stack_len(), 0);
+    step_gfx_to_completion(&mut restored, &mut bus);
+    assert_eq!(bus.pixel_writes.len(), 6);
+    assert_eq!(
+        bus.pixel_writes[4..],
+        [(0x0020_0050, 0xABCD), (0x0020_0060, 0xABCD)]
+    );
+    cpu.reset();
+    assert_eq!(cpu.gfx_stack_len(), 0);
+}
+
+#[test]
+fn host_writes_preserve_or_cancel_paused_graphics_before_save() {
+    let mut bus = TestBus::new();
+    let mut cpu = paused_fill(&mut bus);
+    let fill = cpu.snapshot().gfx;
+    cpu.set_st(cpu.registers().st | ST_C);
+    cpu.set_b(b_reg::COUNT, 0);
+    assert_eq!(roundtrip(&cpu).snapshot().gfx, fill);
+    cpu.set_st(cpu.registers().st & !ST_PB);
+    assert_eq!(roundtrip(&cpu).snapshot().gfx, GfxContinuation::IDLE);
+
+    for opcode in [0xDF1A, 0xDF9A] {
+        let mut cpu = cpu_at(0x7000);
+        bus.load_program(0x7000, &[opcode]);
+        cpu.set_b(b_reg::COUNT, 4);
+        cpu.step(&mut bus);
+        let line = cpu.snapshot().gfx;
+        assert!(matches!(line.kind, GfxOpKind::Line0 | GfxOpKind::Line1));
+        cpu.set_b(b_reg::COUNT, 2);
+        assert_eq!(roundtrip(&cpu).snapshot().gfx, line);
+        cpu.set_b(b_reg::COUNT, 0x1234_0000);
+        let saved = roundtrip(&cpu).snapshot();
+        assert_eq!(saved.gfx, GfxContinuation::IDLE);
+        assert_eq!(saved.regs.st & ST_PB, 0);
+    }
+}
+
+#[test]
+fn rewind_handles_growing_and_shrinking_interrupt_stacks() {
+    use top_state::{Slot, load, save, save_with_undo, undo};
+
+    let mut bus = TestBus::new();
+    let mut live = synced(paused_fill(&mut bus));
+    let before = live.sys.clone();
+    let mut slot = Slot::new(&live, before.snapshot());
+    save(&mut live, &mut slot).unwrap();
+    bus.set_vector(vector::INT1, 0x5000);
+    bus.load_program(0x5000, &[0x0940]);
+    live.sys.set_int1(true);
+    live.sys.step(&mut bus);
+    live.sys.set_int1(false);
+    let interrupted = live.sys.clone();
+    let enter = save_with_undo(&mut live, &mut slot).unwrap();
+
+    live.sys.step(&mut bus);
+    let leave = save_with_undo(&mut live, &mut slot).unwrap();
+    let after = live.sys.clone();
+    undo(&live, &mut slot, &leave).unwrap();
+    load(&mut live, &mut slot).unwrap();
+    assert_eq!(live.sys, interrupted);
+    undo(&live, &mut slot, &enter).unwrap();
+    load(&mut live, &mut slot).unwrap();
+    assert_eq!(live.sys, before);
+
+    live.sys = after;
+    save(&mut live, &mut slot).unwrap();
+    undo(&live, &mut slot, &leave.join(&enter).unwrap()).unwrap();
+    load(&mut live, &mut slot).unwrap();
+    assert_eq!(live.sys, before);
+}
+
+#[test]
+fn reti_discards_its_frame_when_the_handler_clears_saved_pb() {
+    let mut bus = TestBus::new();
+    let mut cpu = paused_fill(&mut bus);
+    bus.set_vector(vector::INT1, 0x5000);
+    bus.load_program(0x5000, &[0x0940]);
+    cpu.set_int1(true);
+    cpu.step(&mut bus);
+    cpu.set_int1(false);
+    assert_eq!(cpu.gfx_stack_len(), 1);
+    let sp = cpu.registers().sp;
+    bus.write_u32_raw(sp, bus.read_u32_raw(sp) & !ST_PB);
+    cpu.step(&mut bus);
+    assert_eq!(cpu.gfx_stack_len(), 0);
+    assert_eq!(cpu.registers().st & ST_PB, 0);
+    assert_eq!(cpu.snapshot().gfx, GfxContinuation::IDLE);
+}
+
+#[test]
+fn malformed_file_frame_section_does_not_replace_the_snapshot() {
+    let mut saved = State::reset(Config::STANDALONE);
+    saved.gfx_stack.push(None);
+    let mut wire = VecPut(Vec::new());
+    saved.write_file_scalars(&mut wire);
+    assert_eq!(wire.0.len(), saved.file_len());
+    let mut target = State::reset(Config::HOST_HALTED);
+    let before = target.clone();
+    let end = wire.0.len();
+    assert_eq!(
+        target.read_file_scalars(&mut &wire.0[..end - 1]),
+        Err(StateError::Truncated)
+    );
+    // A None frame must carry a zero payload.
+    wire.0[end - 1] = 1;
+    assert_eq!(
+        target.read_file_scalars(&mut wire.0.as_slice()),
+        Err(StateError::InvalidScalar)
+    );
+    // The byte length must cover a whole number of frames.
+    let start = end - file::section_len(&saved.gfx_stack);
+    wire.0[start + 3..start + 7].copy_from_slice(&1u32.to_be_bytes());
+    assert_eq!(
+        target.read_file_scalars(&mut wire.0.as_slice()),
+        Err(StateError::Layout)
+    );
+    assert_eq!(target, before);
 }

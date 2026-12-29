@@ -674,14 +674,14 @@ pub fn decode(word: u16) -> Op {
 #[inline]
 #[must_use]
 pub const fn n(word: u16) -> usize {
-    ((word >> 8) & 0xF) as usize
+    top_sh_int::rn(word)
 }
 
 /// Register field `m`, bits 7:4.
 #[inline]
 #[must_use]
 pub const fn m(word: u16) -> usize {
-    ((word >> 4) & 0xF) as usize
+    top_sh_int::rm(word)
 }
 
 /// Bank register number of the `Rb_BANK` forms, bits 6:4.
@@ -695,28 +695,28 @@ pub const fn bank(word: u16) -> usize {
 #[inline]
 #[must_use]
 pub const fn imm8(word: u16) -> u32 {
-    (word & 0xFF) as u32
+    top_sh_int::imm8(word)
 }
 
 /// Sign-extended 8-bit immediate or branch displacement.
 #[inline]
 #[must_use]
 pub const fn simm8(word: u16) -> i32 {
-    word as u8 as i8 as i32
+    top_sh_int::simm8(word)
 }
 
 /// Sign-extended 12-bit branch displacement (BRA, BSR), before scaling.
 #[inline]
 #[must_use]
 pub const fn simm12(word: u16) -> i32 {
-    ((word as i32) << 20) >> 20
+    top_sh_int::simm12(word)
 }
 
 /// Zero-extended 4-bit displacement, before scaling.
 #[inline]
 #[must_use]
 pub const fn disp4(word: u16) -> u32 {
-    (word & 0xF) as u32
+    top_sh_int::disp4(word)
 }
 
 /// Vector register number `FVn` of FIPR and FTRV, bits 11:10 (FV0, FV4, FV8,

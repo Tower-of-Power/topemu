@@ -2860,7 +2860,7 @@ impl Stateful for CdMachine {
 impl System<MdCd> {
     #[must_use]
     pub const fn cd_positional_len(&self) -> usize {
-        top_state::size_bound(self.state())
+        top_state::fixed_size_bound(self.state())
     }
     /// # Errors
     /// Refuses a short buffer or provisional state.

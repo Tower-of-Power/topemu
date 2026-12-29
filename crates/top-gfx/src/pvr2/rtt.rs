@@ -195,7 +195,8 @@ impl RttConfig {
     /// # Errors
     ///
     /// Returns [`RttReadbackError::InvalidConfig`] when `base_address`,
-    /// `stride_bytes`, `vertical_step`, or clip bounds violate hardware limits.
+    /// `stride_bytes`, `vertical_step`, `y_coeff_middle`, `y_coeff_outer`, or
+    /// clip bounds violate hardware limits.
     pub const fn validate(self) -> Result<(), RttReadbackError> {
         if self.base_address % 4 != 0 || self.base_address > 0x00FF_FFFC {
             return Err(RttReadbackError::InvalidConfig(
@@ -210,6 +211,11 @@ impl RttConfig {
         if self.vertical_step > 0xFFFF {
             return Err(RttReadbackError::InvalidConfig(
                 "vertical_step exceeds 16-bit SCALER_CTL range",
+            ));
+        }
+        if self.y_coeff_middle > 0xFF || self.y_coeff_outer > 0xFF {
+            return Err(RttReadbackError::InvalidConfig(
+                "y_coeff weights exceed 8-bit Y_COEFF range",
             ));
         }
         if self.clip_x_max > 0x07FF || self.clip_y_max > 0x03FF {
@@ -352,6 +358,33 @@ impl RttReadback {
             RttPackFormat::Argb8888 => Some(((alpha << 24) | full, 4)),
             RttPackFormat::Reserved => None,
         }
+    }
+
+    /// Resolve an upscaled `Play` [`ReadbackFrame`] back to native dimensions
+    /// via deterministic `scale × scale` box averaging (`ADR-0096` §3.3).
+    ///
+    /// At [`InternalScale::NATIVE`] (`1x`), validates and clones `frame`
+    /// without resampling.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RttReadbackError::InvalidFrameDimensions`],
+    /// [`RttReadbackError::InvalidFrameBufferLength`], or
+    /// [`RttReadbackError::ScaleMismatch`].
+    pub fn downsample_to_native(
+        frame: &ReadbackFrame,
+        scale: InternalScale,
+    ) -> Result<ReadbackFrame, RttReadbackError> {
+        let (native_w, native_h, native_pixels) = resolve_native_pixels(frame, scale)?;
+        let mut rgba8 = Vec::with_capacity(native_pixels.len() * 4);
+        for px in &native_pixels {
+            rgba8.extend_from_slice(px);
+        }
+        Ok(ReadbackFrame {
+            width: native_w,
+            height: native_h,
+            rgba8,
+        })
     }
 
     /// Pack `frame` (resolving back to native resolution if `scale > 1x`) into
@@ -551,6 +584,7 @@ fn resolve_native_pixels(
     }
 
     let area = factor * factor;
+    let half_area = area / 2;
     let src_stride = frame.width as usize;
     for ny in 0..native_h {
         for nx in 0..native_w {
@@ -564,7 +598,7 @@ fn resolve_native_pixels(
                     }
                 }
             }
-            pixels.push(sums.map(|sum| (sum / area).to_le_bytes()[0]));
+            pixels.push(sums.map(|sum| ((sum + half_area) / area).to_le_bytes()[0]));
         }
     }
     Ok((native_w, native_h, pixels))
@@ -683,17 +717,22 @@ impl VerticalScalerState {
         lower: Vec<[u8; 4]>,
         sink: &mut VramWriteSink<'_>,
     ) {
-        let step = config.vertical_step;
-        let phase = if config.second_field { SCALER_ONE } else { 0 };
+        let step = u64::from(config.vertical_step);
+        let phase = if config.second_field {
+            u64::from(SCALER_ONE)
+        } else {
+            0
+        };
+        let end_scaled = u64::from(end) * u64::from(SCALER_ONE);
         while self.destination <= config.clip_y_max {
-            let position = self.destination * step + phase;
-            if position >= end * SCALER_ONE {
+            let position = u64::from(self.destination) * step + phase;
+            if position >= end_scaled {
                 break;
             }
             if let Some(ref line) = self.pending {
                 sink.store_line(self.destination - 1, line);
             }
-            let frac = position % SCALER_ONE;
+            let frac = u32::try_from(position % u64::from(SCALER_ONE)).unwrap_or(0);
             let blended: Vec<[u8; 4]> = self
                 .filtered
                 .iter()
@@ -742,7 +781,9 @@ fn run_vertical_scaler(
         scaler.interpolate(config, native_h - 1, last.clone(), sink);
         scaler.interpolate(config, native_h, last, sink);
         if let Some(line) = scaler.pending.take() {
-            if scaler.destination * config.vertical_step <= native_h * SCALER_ONE {
+            if u64::from(scaler.destination) * u64::from(config.vertical_step)
+                <= u64::from(native_h) * u64::from(SCALER_ONE)
+            {
                 sink.store_line(scaler.destination - 1, &line);
             }
         }

@@ -98,7 +98,7 @@ pub struct Registers {
     audio: audio::Registers,
 }
 
-fn chip<S: Stateful>(
+fn chip<S: Stateful<Scalars: top_state::Pod>>(
     path: [u8; 4],
     state: &mut S::Scalars,
     visitor: &mut impl Visitor,

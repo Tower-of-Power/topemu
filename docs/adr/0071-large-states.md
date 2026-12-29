@@ -6,6 +6,7 @@
   edits (O11, F1 and its table, `forget`, the bench in §5.3, Z6, step 5, the
   amendment lines) and five more to R1 and §6 from the ADR-0068 thread's reading,
   which were all made after that read. See the 2026-12-28 measurement note in §5.5.
+  Proposed amendment to §3 in [ADR-0097](0097-variable-scalar-sections.md).
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: #3388, #2313, epic #3062; [ADR-0003](0003-state-model.md),

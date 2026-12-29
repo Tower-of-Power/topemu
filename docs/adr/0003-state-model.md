@@ -14,6 +14,7 @@
   (proposed).
   Amended by [ADR-0013](0013-debugger-stop-and-replay.md) (accepted r2) — §10: session-lent slot for debugger replay. Amended by [ADR-0042](0042-movie-container.md) (accepted) — §10: in a movie, a turn admits no more events for a machine than its queue holds, and nothing is admitted inside a turn.
   Amended by [ADR-0071](0071-large-states.md) (accepted) — §4, §5.4 and §11: a page stamp of 0, what rewind and rollback keep, who compresses a file.
+  Proposed amendment to §§2.2, 4 and 5 in [ADR-0097](0097-variable-scalar-sections.md).
   Note of 2026-12-23 in §11: the ARM64 Rust-versus-C++ tripwire is retired.
 - Date: 2026-11-29
 - Author: fable-5.2 (design sub-agent). Deciders: owner.

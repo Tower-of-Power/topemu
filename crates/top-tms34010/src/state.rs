@@ -3,13 +3,11 @@
 
 use crate::cache::CacheState;
 use crate::regs::{HSTCTLH_HLT, INT_MASK, IoReg, ST_MASK, ST_PB, ST_RESET, b_reg};
-use top_state::{pod_enum, pod_struct};
-
-/// Maximum number of suspended `ST.PB` graphics continuations serialized in
-/// a `T340` v1 savestate. At runtime [`crate::Tms34010`] stores suspended
-/// continuations in a dynamically grown `Vec` so nested interrupts never drop
-/// entries.
-pub const GFX_STACK_MAX: usize = 256;
+use alloc::vec::Vec;
+use top_state::file;
+use top_state::{
+    Get, Pod, Put, ScalarState, StateError, get_section, pod_enum, pod_struct, put_section,
+};
 
 /// Static hardware strap configuration of a TMS34010 instance.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -119,6 +117,12 @@ pub struct GfxContinuation {
     pub in_flight: bool,
 }
 
+impl Default for GfxContinuation {
+    fn default() -> Self {
+        Self::IDLE
+    }
+}
+
 impl GfxContinuation {
     pub const IDLE: Self = Self {
         kind: GfxOpKind::None,
@@ -172,7 +176,7 @@ pod_struct!(GfxContinuation {
     clippy::struct_excessive_bools,
     reason = "models independent hardware pin and latch lines"
 )]
-pub(crate) struct CoreState {
+pub struct CoreState {
     pub config: Config,
     pub regs: Registers,
     pub io: [u16; 32],
@@ -211,34 +215,7 @@ impl CoreState {
     }
 }
 
-/// Complete serialized scalar state of chunk `T340` v1.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "models independent hardware pin and latch lines"
-)]
-pub struct State {
-    pub config: Config,
-    pub regs: Registers,
-    pub io: [u16; 32],
-    pub cache: CacheState,
-    pub int1_line: bool,
-    pub int2_line: bool,
-    pub halted: bool,
-    pub nmi_pending: bool,
-    pub reset_pending: bool,
-    pub refresh_accum: u16,
-    pub cycles: u64,
-    pub gfx: GfxContinuation,
-    /// Suspended outer graphics continuations pushed when an interrupt preempts
-    /// an active `ST.PB = 1` graphics instruction, allowing ISRs to run their
-    /// own `FILL`/`PIXBLT`/`LINE` without clobbering the interrupted op.
-    pub gfx_stack: [GfxContinuation; GFX_STACK_MAX],
-    /// Number of valid entries in `gfx_stack` (`0..=GFX_STACK_MAX`).
-    pub gfx_stack_len: u16,
-}
-
-pod_struct!(State {
+pod_struct!(CoreState {
     1 => config: Config,
     2 => regs: Registers,
     3 => io: [u16; 32],
@@ -251,34 +228,95 @@ pod_struct!(State {
     10 => refresh_accum: u16,
     11 => cycles: u64,
     12 => gfx: GfxContinuation,
-    13 => gfx_stack: [GfxContinuation; 256],
-    14 => gfx_stack_len: u16 => 0..257,
 });
+
+/// Complete T340 snapshot. Each saved PC/ST pair owns one slot, including
+/// frames that interrupted ordinary instructions with PB set by software.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct State {
+    pub core: CoreState,
+    pub gfx_stack: Vec<Option<GfxContinuation>>,
+}
+
+impl core::ops::Deref for State {
+    type Target = CoreState;
+    fn deref(&self) -> &CoreState {
+        &self.core
+    }
+}
+
+impl core::ops::DerefMut for State {
+    fn deref_mut(&mut self) -> &mut CoreState {
+        &mut self.core
+    }
+}
+
+impl ScalarState for State {
+    const FIXED_LEN: Option<usize> = None;
+
+    fn write_scalars<W: Put>(&self, w: &mut W) {
+        self.core.put(w);
+        put_section(&self.gfx_stack, w);
+    }
+
+    fn read_scalars<R: Get>(&mut self, r: &mut R) -> Result<(), StateError> {
+        let mut core = self.core;
+        core.get(r)?;
+        *self = Self {
+            core,
+            gfx_stack: get_section(r)?,
+        };
+        Ok(())
+    }
+
+    fn describe_scalars<W: Put>(w: &mut W) {
+        CoreState::describe(w);
+        w.put(b"section(u64;");
+        Option::<GfxContinuation>::describe(w);
+        w.put(b")");
+    }
+
+    fn describe_file_scalars<W: Put>(w: &mut W) {
+        CoreState::describe_file(w);
+        file::describe_section::<Option<GfxContinuation>>(13, w);
+    }
+
+    fn file_len(&self) -> usize {
+        CoreState::FILE_LEN.saturating_add(file::section_len(&self.gfx_stack))
+    }
+
+    fn write_file_scalars<W: Put>(&self, w: &mut W) {
+        self.core.put_file(w);
+        file::put_section(13, &self.gfx_stack, w);
+    }
+
+    fn read_file_scalars<R: Get>(&mut self, r: &mut R) -> Result<(), StateError> {
+        let mut core = self.core;
+        core.get_file(r)?;
+        *self = Self {
+            core,
+            gfx_stack: file::get_section(13, r)?,
+        };
+        Ok(())
+    }
+
+    fn heap_bytes(&self) -> usize {
+        self.gfx_stack.capacity() * size_of::<Option<GfxContinuation>>()
+    }
+}
 
 impl State {
     /// Construct a cold-reset state for `config`.
     #[must_use]
     pub const fn reset(config: Config) -> Self {
-        let mut io = [0u16; 32];
-        if config.halt_on_reset {
-            io[IoReg::Hstctlh.index()] = HSTCTLH_HLT;
-        }
         Self {
-            config,
-            regs: Registers::reset(),
-            io,
-            cache: CacheState::reset(),
-            int1_line: false,
-            int2_line: false,
-            halted: config.halt_on_reset,
-            nmi_pending: false,
-            reset_pending: true,
-            refresh_accum: 0,
-            cycles: 0,
-            gfx: GfxContinuation::IDLE,
-            gfx_stack: [GfxContinuation::IDLE; GFX_STACK_MAX],
-            gfx_stack_len: 0,
+            core: CoreState::reset(config),
+            gfx_stack: Vec::new(),
         }
+    }
+
+    pub(crate) fn wire_len(depth: usize) -> usize {
+        CoreState::WIRE_LEN + u64::WIRE_LEN + depth * Option::<GfxContinuation>::WIRE_LEN
     }
 
     /// Structural validation invoked prior to savestate restore.
@@ -310,17 +348,8 @@ impl State {
         {
             return false;
         }
-        let stack_len = usize::from(self.gfx_stack_len);
-        if stack_len > GFX_STACK_MAX {
-            return false;
-        }
-        for i in 0..GFX_STACK_MAX {
-            if i < stack_len {
-                let entry = &self.gfx_stack[i];
-                if entry.kind == GfxOpKind::None || entry.in_flight || !entry.valid() {
-                    return false;
-                }
-            } else if self.gfx_stack[i] != GfxContinuation::IDLE {
+        for entry in self.gfx_stack.iter().flatten() {
+            if entry.kind == GfxOpKind::None || entry.in_flight || !entry.valid() {
                 return false;
             }
         }

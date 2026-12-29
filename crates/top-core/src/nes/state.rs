@@ -2059,7 +2059,7 @@ impl Nes {
     /// Length of a Positional snapshot, for callers in a const context.
     #[must_use]
     pub const fn positional_len(system: &System<Self>) -> usize {
-        top_state::size_bound(system.state())
+        top_state::fixed_size_bound(system.state())
     }
 }
 

@@ -9,6 +9,7 @@ description = "Hitachi SH7750-series (SH-4) core skeleton for TopEmu."
 
 [dependencies]
 top-block = { path = "../top-block" }
+top-sh-int = { path = "../top-sh-int" }
 top-softfloat = { path = "../top-softfloat" }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
@@ -18,4 +19,4 @@ workspace = true
 
 [package.metadata.top-arch]
 layer = "chip"
-deps = ["top-block", "top-softfloat"]
+deps = ["top-block", "top-sh-int", "top-softfloat"]

@@ -13,23 +13,15 @@ use crate::schedule::{self, BUS, CORE, MODULE, SAMPLE, arm, take};
 const NO_REQUEST: u32 = 15;
 
 impl Console {
-    /// Does the work of `tick`, in the order of tie revision 1. Returns the
-    /// reset that the watchdog asks for.
-    ///
-    /// # Errors
-    /// The host could not read the disc. Nothing has changed.
-    pub fn events(&mut self, chip: &mut Sh7750, tick: u64) -> Result<Option<Reset>, MediaFault> {
-        self.events_with_dma(chip, tick, &mut |_, _, _| {})
-    }
-
-    /// Like [`Self::events`], invoking
-    /// `on_dma_write(phys_addr, byte_len, drive_dma_busy)` for every Maple,
-    /// Holly bus DMA, and SH-4 DMAC write into memory so transient Play block
-    /// caches stay 100% coherent.
+    /// Run one tick in tie order, notifying Play of DMA writes. Only
+    /// the fixed census workload supplies an ARM cache (immutable driver,
+    /// no external sound writes). Normal runs retain the model.
     pub(crate) fn events_with_dma(
         &mut self,
         chip: &mut Sh7750,
         tick: u64,
+        caller: &impl crate::machine::Caller,
+        arm: Option<&mut top_aica::AicaArmPlayEngine>,
         on_dma_write: &mut impl FnMut(u32, u32, bool),
     ) -> Result<Option<Reset>, MediaFault> {
         let read = self.read_disc(tick)?;
@@ -38,7 +30,18 @@ impl Console {
         let pixel = self.pixel();
         if self.schedule.sample == tick {
             let disc = self.disc_sample(read.as_ref());
-            let sample = self.board.sample(disc, &mut self.memory.lend());
+            caller.sample_start();
+            let sample = if let Some(engine) = arm {
+                let output =
+                    self.board
+                        .sound
+                        .sample_play(disc, &mut self.memory.sound, engine, tick);
+                self.board.update_lines();
+                output
+            } else {
+                self.board.sample(disc, &mut self.memory.lend())
+            };
+            caller.sample_end(sample);
             self.sample(tick, sample);
             self.schedule.sample += SAMPLE;
         }

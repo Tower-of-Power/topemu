@@ -9,6 +9,11 @@
 //! receive a tightly packed RGBA8 [`ReadbackFrame`]. Host GPU state never enters
 //! `top-core` or `top-state` savestates.
 //!
+//! The optional parallel path partitions the serial `run_tile_pass` model
+//! by output rows. Tile passes read immutable inputs and earlier values of
+//! the same pixel only. Each worker therefore runs all overlapping passes
+//! in order. Immediate draws and the default single worker stay serial.
+//!
 //! ## Conventions
 //!
 //! - **Coordinates:** screen-space pixels with `(0, 0)` at top-left, `+X` right,
@@ -37,6 +42,8 @@
 
 use std::cmp::Ordering;
 use std::fmt;
+
+pub use top_host_api::ExecutionProfile;
 
 use crate::{PixelFormat, Rect};
 
@@ -82,6 +89,38 @@ impl InternalScale {
         self.0 == Self::MIN
     }
 
+    /// Return `true` when this scale is allowed under `profile`.
+    ///
+    /// Per `ADR-0096` §3.3, internal resolution scaling above `1x` is a
+    /// `Play`-only enhancement: [`ExecutionProfile::Play`] allows `1x..=8x`,
+    /// while [`ExecutionProfile::Exact`] and [`ExecutionProfile::Fast`] allow
+    /// only [`Self::NATIVE`] (`1x`).
+    #[must_use]
+    pub const fn is_allowed_in_profile(self, profile: ExecutionProfile) -> bool {
+        matches!(profile, ExecutionProfile::Play) || self.is_exact_compatible()
+    }
+
+    /// Validate that this scale is permitted under `profile`, returning an
+    /// explicit error rather than clamping or downgrading.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Draw3dError::ScaleRequiresPlayProfile`] when `profile` is not
+    /// [`ExecutionProfile::Play`] and `self` exceeds `1x`.
+    pub const fn validate_for_profile(
+        self,
+        profile: ExecutionProfile,
+    ) -> Result<Self, Draw3dError> {
+        if self.is_allowed_in_profile(profile) {
+            Ok(self)
+        } else {
+            Err(Draw3dError::ScaleRequiresPlayProfile {
+                scale: self,
+                profile,
+            })
+        }
+    }
+
     /// Multiply a native pixel dimension by this scale factor with overflow
     /// checking.
     #[must_use]
@@ -89,6 +128,10 @@ impl InternalScale {
         base.checked_mul(u32::from(self.0))
     }
 }
+
+/// Alias for [`InternalScale`] used by frontend internal-resolution options
+/// (`GPU-07`, `DESK-04`).
+pub type ResolutionScale = InternalScale;
 
 impl Default for InternalScale {
     fn default() -> Self {
@@ -356,6 +399,19 @@ pub enum CullMode {
     Back,
 }
 
+/// Edge tie-breaking rule when a pixel centre sits exactly on a triangle edge
+/// (`edge_fn == 0`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum EdgeRule {
+    /// Standard top-left fill rule (excludes bottom and right edges so shared
+    /// edges between adjacent triangles are covered once).
+    #[default]
+    TopLeft,
+    /// Inclusive edge coverage (`>= 0` on exterior edges), matching `top-pvr2`
+    /// (`crates/top-pvr2/src/setup.rs:181-184`, `U-5238`).
+    Inclusive,
+}
+
 /// Logical 3D render pass category matching `PowerVR2` ISP/TSP passes and
 /// general 3D console pipelines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -569,6 +625,11 @@ pub struct DrawCommand {
     pub modifier_target: ModifierVolumeTarget,
     /// Modifier-volume area-1 shading effect (`None`, `CheapShadow`, `TwoVolume`).
     pub modifier_effect: ModifierEffect,
+    /// When `true`, consecutive triangle pairs (`index_count % 6 == 0`) encode
+    /// split quads whose shared interior diagonal uses top-left tie-breaking
+    /// even under [`EdgeRule::Inclusive`] so translucent quads are never
+    /// double-blended along their interior diagonal.
+    pub is_quad_pairs: bool,
 }
 
 impl DrawCommand {
@@ -594,6 +655,7 @@ impl DrawCommand {
             modifier_op: ModifierVolumeOp::Normal,
             modifier_target: ModifierVolumeTarget::Opaque,
             modifier_effect: ModifierEffect::None,
+            is_quad_pairs: false,
         }
     }
 }
@@ -655,11 +717,46 @@ pub struct BoundTextureRef<'a> {
     pub sampler: TextureSampler3d,
 }
 
+/// Immutable RGBA8 mip-map sub-level payload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MipLevelRef<'a> {
+    pub width: u32,
+    pub height: u32,
+    /// Tightly packed row-major RGBA8 texels (`width * height * 4` bytes).
+    pub rgba8: &'a [u8],
+}
+
+/// Mip-map LOD selection parameters matching `PowerVR2` `TSP`/`ISP`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct MipmapParams3d {
+    /// Total number of stored mip-map levels (`1` = non-mipmapped).
+    pub levels: u32,
+    /// `TSP[11:8]` unsigned 2.2 fixed-point `D` adjust (`4` = `1.0`).
+    pub d_adjust: u8,
+    /// `ISP/TSP[20]` (`dcalc_ctrl`): exact max-axis length vs determinant area.
+    pub dcalc_exact: bool,
+    /// `PowerVR2` two-pass trilinear weighting: `None` for single-level
+    /// `Point`/`Bilinear`, `Some(false)` for `TrilinearA`, `Some(true)` for
+    /// `TrilinearB`.
+    pub trilinear_pass_b: Option<bool>,
+}
+
 /// Read-only texture binding table queried by [`SoftwareFallbackBackend`] when
 /// a [`DrawCommand`] references `texture_id: Some(id)`.
-pub trait TextureBindingLookup {
+pub trait TextureBindingLookup: Sync {
     /// Resolve `texture_id` to an immutable RGBA8 texture and sampler descriptor.
     fn lookup_texture(&self, texture_id: u64) -> Option<BoundTextureRef<'_>>;
+
+    /// Optional mip-map LOD parameters for `texture_id`.
+    fn lookup_mipmap_params(&self, _texture_id: u64) -> Option<MipmapParams3d> {
+        None
+    }
+
+    /// Optional mip-map sub-level RGBA8 payload (`0` = base, `1..levels` =
+    /// smaller levels) for `texture_id`.
+    fn lookup_mip_level(&self, _texture_id: u64, _level: u32) -> Option<MipLevelRef<'_>> {
+        None
+    }
 }
 
 /// Errors returned by 3D draw-path validation, negotiation, or execution.
@@ -667,6 +764,12 @@ pub trait TextureBindingLookup {
 pub enum Draw3dError {
     /// Requested internal scale is outside `1..=8`.
     InvalidScale(u8),
+    /// Internal resolution scaling above `1x` is only permitted in
+    /// [`ExecutionProfile::Play`] (`ADR-0096` §3.3).
+    ScaleRequiresPlayProfile {
+        scale: InternalScale,
+        profile: ExecutionProfile,
+    },
     /// Render target has zero width or height.
     InvalidTargetDimensions { width: u32, height: u32 },
     /// Scaled target dimensions or buffer size overflowed.
@@ -743,6 +846,11 @@ impl fmt::Display for Draw3dError {
                 "invalid internal scale {factor}: expected {}..={}",
                 InternalScale::MIN,
                 InternalScale::MAX
+            ),
+            Self::ScaleRequiresPlayProfile { scale, profile } => write!(
+                f,
+                "internal scale {scale} requires ExecutionProfile::Play (rejected in `{}` profile; requires 1x)",
+                profile.key()
             ),
             Self::InvalidTargetDimensions { width, height } => {
                 write!(f, "invalid target dimensions {width}x{height}")
@@ -862,6 +970,7 @@ pub struct DrawList {
     clear_color: [u8; 4],
     clear_depth: f32,
     shade_sample_delta: [f32; 2],
+    edge_rule: EdgeRule,
     clamp_min: [u8; 4],
     clamp_max: [u8; 4],
     fog: FogState,
@@ -895,6 +1004,7 @@ impl DrawList {
             clear_color,
             clear_depth,
             shade_sample_delta: [0.0, 0.0],
+            edge_rule: EdgeRule::TopLeft,
             clamp_min: [0, 0, 0, 0],
             clamp_max: [255, 255, 255, 255],
             fog: FogState::default(),
@@ -957,7 +1067,8 @@ impl DrawList {
     }
 
     fn validate_command(&self, command_index: usize, cmd: DrawCommand) -> Result<(), Draw3dError> {
-        if cmd.index_count == 0 || cmd.index_count % 3 != 0 {
+        let index_multiple = if cmd.is_quad_pairs { 6 } else { 3 };
+        if cmd.index_count == 0 || cmd.index_count % index_multiple != 0 {
             return Err(Draw3dError::InvalidIndexCount {
                 command_index,
                 count: cmd.index_count,
@@ -1116,6 +1227,12 @@ impl DrawList {
         self.shade_sample_delta
     }
 
+    /// Edge tie-breaking rule applied when rasterizing triangles.
+    #[must_use]
+    pub const fn edge_rule(&self) -> EdgeRule {
+        self.edge_rule
+    }
+
     /// Per-channel colour clamp lower bound (`FOG_CLAMP_MIN` as RGBA8).
     #[must_use]
     pub const fn clamp_min(&self) -> [u8; 4] {
@@ -1203,6 +1320,7 @@ pub struct DrawListBuilder {
     clear_color: [u8; 4],
     clear_depth: f32,
     shade_sample_delta: [f32; 2],
+    edge_rule: EdgeRule,
     clamp_min: [u8; 4],
     clamp_max: [u8; 4],
     fog: FogState,
@@ -1224,6 +1342,7 @@ impl DrawListBuilder {
             clear_color: [0, 0, 0, 255],
             clear_depth: 0.0,
             shade_sample_delta: [0.0, 0.0],
+            edge_rule: EdgeRule::TopLeft,
             clamp_min: [0, 0, 0, 0],
             clamp_max: [255, 255, 255, 255],
             fog: FogState {
@@ -1260,6 +1379,13 @@ impl DrawListBuilder {
     #[must_use]
     pub const fn shade_sample_delta(mut self, delta: [f32; 2]) -> Self {
         self.shade_sample_delta = delta;
+        self
+    }
+
+    /// Set the edge tie-breaking rule for triangle rasterization.
+    #[must_use]
+    pub const fn edge_rule(mut self, edge_rule: EdgeRule) -> Self {
+        self.edge_rule = edge_rule;
         self
     }
 
@@ -1389,6 +1515,7 @@ impl DrawListBuilder {
             clear_color: self.clear_color,
             clear_depth: self.clear_depth,
             shade_sample_delta: self.shade_sample_delta,
+            edge_rule: self.edge_rule,
             clamp_min: self.clamp_min,
             clamp_max: self.clamp_max,
             fog: self.fog,
@@ -1845,6 +1972,17 @@ pub struct MetalBackendPlan {
 
 impl MetalBackendPlan {
     /// Negotiate whether `pipeline` can run on Metal or must fall back to
+    /// [`BackendKind::SoftwareReference`] for `profile`.
+    #[must_use]
+    pub fn negotiate_for_profile(
+        probe: &dyn MetalProbe,
+        pipeline: MetalPipelineSpec,
+        profile: ExecutionProfile,
+    ) -> Self {
+        Self::negotiate(probe, pipeline, matches!(profile, ExecutionProfile::Exact))
+    }
+
+    /// Negotiate whether `pipeline` can run on Metal or must fall back to
     /// [`BackendKind::SoftwareReference`].
     ///
     /// When `exact_profile` is `true`, negotiation always selects
@@ -1955,21 +2093,31 @@ impl MetalBackendPlan {
 /// or missing fog lookup tables) rather than silently dropping them.
 #[derive(Clone, Copy, Debug)]
 pub struct SoftwareFallbackBackend {
+    tile_workers: usize,
     max_scale: InternalScale,
     max_target_dim: u32,
 }
 
 impl SoftwareFallbackBackend {
-    /// Default maximum target dimension (`4096x4096`).
-    pub const DEFAULT_MAX_TARGET_DIM: u32 = 4096;
+    /// Default maximum target dimension (`8192x8192`, covering `640x480` up to `8x`).
+    pub const DEFAULT_MAX_TARGET_DIM: u32 = 8192;
 
     /// Construct a software fallback backend with explicit limits.
     #[must_use]
     pub const fn new(max_scale: InternalScale, max_target_dim: u32) -> Self {
         Self {
+            tile_workers: 1,
             max_scale,
             max_target_dim,
         }
+    }
+
+    /// Split tile passes among up to 64 workers including the calling thread.
+    /// One (the default) and zero both select serial execution.
+    #[must_use]
+    pub fn with_tile_workers(mut self, workers: usize) -> Self {
+        self.tile_workers = workers.clamp(1, 64);
+        self
     }
 
     /// Execute `list` with an optional texture binding table and synchronously
@@ -1999,12 +2147,13 @@ impl SoftwareFallbackBackend {
             height,
             scale_factor: list.target().scale.factor(),
             scale: f64::from(list.target().scale.factor()),
+            first_row: 0,
             perspective_color: textures.is_some() || !list.tile_passes().is_empty(),
         };
         if list.tile_passes().is_empty() {
             execute_immediate(&ctx)
         } else {
-            execute_tile_passes(&ctx)
+            execute_tile_passes(&ctx, self.tile_workers)
         }
     }
 
@@ -2083,6 +2232,7 @@ fn validate_texture_id(
 impl Default for SoftwareFallbackBackend {
     fn default() -> Self {
         Self {
+            tile_workers: 1,
             max_scale: InternalScale(InternalScale::MAX),
             max_target_dim: Self::DEFAULT_MAX_TARGET_DIM,
         }
@@ -2116,6 +2266,16 @@ pub struct MetalFallbackBridge {
 }
 
 impl MetalFallbackBridge {
+    /// Negotiate a bridge from `probe`, `pipeline`, and `profile`.
+    #[must_use]
+    pub fn negotiate_for_profile(
+        probe: &dyn MetalProbe,
+        pipeline: MetalPipelineSpec,
+        profile: ExecutionProfile,
+    ) -> Self {
+        Self::negotiate(probe, pipeline, matches!(profile, ExecutionProfile::Exact))
+    }
+
     /// Negotiate a bridge from `probe` and `pipeline`.
     ///
     /// When `exact_profile` is `true`, the fallback backend is capped at
@@ -2184,7 +2344,9 @@ impl GpuDraw3dBackend for MetalFallbackBridge {
     }
 }
 
+#[derive(Clone, Copy)]
 struct RenderCtx<'a> {
+    first_row: u32,
     list: &'a DrawList,
     textures: Option<&'a dyn TextureBindingLookup>,
     width: u32,
@@ -2211,6 +2373,27 @@ impl RenderCtx<'_> {
             verts[indices[index_offset + 1] as usize],
             verts[indices[index_offset + 2] as usize],
         ]
+    }
+
+    fn triangle_edge_inclusive(
+        &self,
+        cmd: DrawCommand,
+        tri_offset: usize,
+        force_inclusive: bool,
+    ) -> [bool; 3] {
+        let base_inclusive = force_inclusive || self.list.edge_rule() == EdgeRule::Inclusive;
+        if !base_inclusive || !cmd.is_quad_pairs {
+            return [base_inclusive; 3];
+        }
+        let start = usize::try_from(cmd.first_index).unwrap_or(0);
+        let pair_start = start + (tri_offset / 6) * 6;
+        let is_first = (tri_offset / 3) % 2 == 0;
+        let indices = self.list.indices();
+        let tri_off = start + tri_offset;
+        let sib_off = if is_first { pair_start + 3 } else { pair_start };
+        let tri = [indices[tri_off], indices[tri_off + 1], indices[tri_off + 2]];
+        let sibling = [indices[sib_off], indices[sib_off + 1], indices[sib_off + 2]];
+        shared_diagonal_edge_mask(tri, sibling)
     }
 }
 
@@ -2296,37 +2479,73 @@ fn execute_immediate_opaque_or_pt(ctx: &RenderCtx<'_>, cmd_idx: usize, bufs: &mu
 
     for tri_offset in (0..count).step_by(3) {
         let verts = ctx.triangle_verts(start + tri_offset, false);
-        for_each_covered_pixel(verts, ctx.scale, clip, cmd.cull, |px, py, z| {
-            let global_idx = (py as usize) * stride + (px as usize);
-            if !cmd.depth_compare.passes(z, bufs.depth[global_idx]) {
-                return;
-            }
-            let (mut color, blend) = shade_triangle_at(ctx, cmd_idx, tri_offset, px, py, false);
-            if cmd.pass == DrawPassKind::PunchThrough {
-                if color[3] < cmd.alpha_ref {
+        let edge_inclusive = ctx.triangle_edge_inclusive(cmd, tri_offset, false);
+        for_each_covered_pixel_with_edges(
+            verts,
+            ctx.scale,
+            clip,
+            cmd.cull,
+            edge_inclusive,
+            |px, py, z| {
+                let global_idx = (py as usize) * stride + (px as usize);
+                if !cmd.depth_compare.passes(z, bufs.depth[global_idx]) {
                     return;
                 }
-                bufs.punched[global_idx] = true;
-                if !blend.enabled {
+                let (mut color, blend) = shade_triangle_at(ctx, cmd_idx, tri_offset, px, py, false);
+                if cmd.pass == DrawPassKind::PunchThrough {
+                    if color[3] < cmd.alpha_ref {
+                        return;
+                    }
+                    bufs.punched[global_idx] = true;
                     color[3] = 255;
                 }
-            }
-            if cmd.depth_write {
-                bufs.depth[global_idx] = z;
-            }
-            apply_blend_accumulators(
-                color,
-                &mut bufs.primary[global_idx],
-                &mut bufs.secondary[global_idx],
-                blend,
-            );
-        });
+                if cmd.depth_write {
+                    bufs.depth[global_idx] = z;
+                }
+                apply_blend_accumulators(
+                    color,
+                    &mut bufs.primary[global_idx],
+                    &mut bufs.secondary[global_idx],
+                    blend,
+                );
+            },
+        );
     }
 }
 
-fn execute_tile_passes(ctx: &RenderCtx<'_>) -> Result<ReadbackFrame, Draw3dError> {
+// Each pixel depends only on earlier passes at the same coordinate. A band
+// owns all four buffers for its rows and visits overlapping/continuation
+// passes in submission order. Only storage indices are local to the band.
+// Sampling, edges and interpolation always use absolute pixel coordinates.
+fn execute_tile_passes(ctx: &RenderCtx<'_>, workers: usize) -> Result<ReadbackFrame, Draw3dError> {
     let mut frame = ReadbackFrame::filled(ctx.width, ctx.height, ctx.list.clear_color())?;
-    let pixel_count = frame.rgba8.len() / 4;
+    let workers = workers.min(ctx.height as usize);
+    if workers == 1 {
+        render_band(ctx, ctx.height, &mut frame.rgba8);
+    } else {
+        std::thread::scope(|scope| {
+            let mut remaining = frame.rgba8.as_mut_slice();
+            let mut first_row = 0;
+            for i in 1..=workers {
+                let end = u32::try_from(ctx.height as usize * i / workers).unwrap_or(ctx.height);
+                let bytes = (end - first_row) as usize * ctx.width as usize * 4;
+                let (pixels, rest) = remaining.split_at_mut(bytes);
+                remaining = rest;
+                let band = RenderCtx { first_row, ..*ctx };
+                if i == workers {
+                    render_band(&band, end, pixels);
+                } else {
+                    scope.spawn(move || render_band(&band, end, pixels));
+                }
+                first_row = end;
+            }
+        });
+    }
+    Ok(frame)
+}
+
+fn render_band(ctx: &RenderCtx<'_>, end: u32, pixels: &mut [u8]) {
+    let pixel_count = pixels.len() / 4;
     let mut bufs = FrameBuffers {
         primary: vec![[0, 0, 0, 0]; pixel_count],
         secondary: vec![[0, 0, 0, 0]; pixel_count],
@@ -2335,18 +2554,21 @@ fn execute_tile_passes(ctx: &RenderCtx<'_>) -> Result<ReadbackFrame, Draw3dError
     };
 
     for &tile_pass in ctx.list.tile_passes() {
-        run_tile_pass(ctx, tile_pass, &mut bufs, &mut frame);
+        let clip = ctx.command_clip(Some(tile_pass.clip));
+        let clip = (clip.0, clip.1.max(ctx.first_row), clip.2, clip.3.min(end));
+        if clip.1 < clip.3 {
+            run_tile_pass(ctx, tile_pass, clip, &mut bufs, pixels);
+        }
     }
-    Ok(frame)
 }
 
 fn run_tile_pass(
     ctx: &RenderCtx<'_>,
     tile_pass: TilePassDesc,
+    tile_clip: (u32, u32, u32, u32),
     bufs: &mut FrameBuffers,
-    frame: &mut ReadbackFrame,
+    frame: &mut [u8],
 ) {
-    let tile_clip = ctx.command_clip(Some(tile_pass.clip));
     let (x0, y0, x1, y1) = tile_clip;
     if x1 <= x0 || y1 <= y0 {
         return;
@@ -2398,7 +2620,7 @@ fn run_tile_pass(
         eval_modifier_volumes(ctx, &opaque_mod_cmds, tile_clip, |local_idx| {
             let lx = local_idx % tw;
             let ly = local_idx / tw;
-            let global_idx = ((y0 as usize) + ly) * stride + (x0 as usize) + lx;
+            let global_idx = ((y0 - ctx.first_row) as usize + ly) * stride + (x0 as usize) + lx;
             Some(bufs.depth[global_idx])
         })
     };
@@ -2425,23 +2647,23 @@ fn run_tile_pass(
     }
 
     if tile_pass.flush {
-        flush_tile_primary(ctx.width, tile_clip, &bufs.primary, frame);
+        flush_tile_primary(ctx, tile_clip, &bufs.primary, frame);
     }
 }
 
 fn flush_tile_primary(
-    width: u32,
+    ctx: &RenderCtx<'_>,
     tile_clip: (u32, u32, u32, u32),
     primary: &[[u8; 4]],
-    frame: &mut ReadbackFrame,
+    frame: &mut [u8],
 ) {
     let (x0, y0, x1, y1) = tile_clip;
-    let stride = width as usize;
+    let stride = ctx.width as usize;
     for py in y0..y1 {
         for px in x0..x1 {
-            let global_idx = (py as usize) * stride + (px as usize);
+            let global_idx = (py - ctx.first_row) as usize * stride + (px as usize);
             let byte_idx = global_idx * 4;
-            frame.rgba8[byte_idx..byte_idx + 4].copy_from_slice(&primary[global_idx]);
+            frame[byte_idx..byte_idx + 4].copy_from_slice(&primary[global_idx]);
         }
     }
 }
@@ -2456,7 +2678,7 @@ fn reset_tile_buffers(
     let stride = ctx.width as usize;
     let clear_depth = ctx.list.clear_depth();
     for py in y0..y1 {
-        let row_base = (py as usize) * stride;
+        let row_base = (py - ctx.first_row) as usize * stride;
         for px in x0..x1 {
             let global_idx = row_base + (px as usize);
             if !tile_pass.keep_accumulators {
@@ -2490,19 +2712,27 @@ fn rasterize_tile_opaque(
     for tri_offset in (0..count).step_by(3) {
         let tri_u32 = u32::try_from(tri_offset).unwrap_or(0);
         let verts = ctx.triangle_verts(start + tri_offset, false);
-        for_each_covered_pixel(verts, ctx.scale, clip, cmd.cull, |px, py, z| {
-            let global_idx = (py as usize) * stride + (px as usize);
-            if cmd.depth_compare.passes(z, depth_buf[global_idx]) {
-                let local_idx = ((py - top) as usize) * tw + ((px - left) as usize);
-                vis[local_idx] = DeferredHit::Triangle {
-                    cmd_idx: cmd_u32,
-                    tri_offset: tri_u32,
-                };
-                if cmd.depth_write {
-                    depth_buf[global_idx] = z;
+        let edge_inclusive = ctx.triangle_edge_inclusive(cmd, tri_offset, false);
+        for_each_covered_pixel_with_edges(
+            verts,
+            ctx.scale,
+            clip,
+            cmd.cull,
+            edge_inclusive,
+            |px, py, z| {
+                let global_idx = (py - ctx.first_row) as usize * stride + (px as usize);
+                if cmd.depth_compare.passes(z, depth_buf[global_idx]) {
+                    let local_idx = ((py - top) as usize) * tw + ((px - left) as usize);
+                    vis[local_idx] = DeferredHit::Triangle {
+                        cmd_idx: cmd_u32,
+                        tri_offset: tri_u32,
+                    };
+                    if cmd.depth_write {
+                        depth_buf[global_idx] = z;
+                    }
                 }
-            }
-        });
+            },
+        );
     }
 }
 
@@ -2533,18 +2763,26 @@ fn rasterize_tile_punch_through(
             let current_order = order;
             order = order.wrapping_add(1);
             let verts = ctx.triangle_verts(start + tri_offset, false);
-            for_each_covered_pixel(verts, ctx.scale, clip, cmd.cull, |px, py, z| {
-                let global_idx = (py as usize) * stride + (px as usize);
-                if z >= bufs.depth[global_idx] {
-                    let local_idx = ((py - top) as usize) * tw + ((px - left) as usize);
-                    buckets[local_idx].push(SortedFragment {
-                        depth: z,
-                        order: current_order,
-                        cmd_idx: cmd_u32,
-                        tri_offset: tri_u32,
-                    });
-                }
-            });
+            let edge_inclusive = ctx.triangle_edge_inclusive(cmd, tri_offset, false);
+            for_each_covered_pixel_with_edges(
+                verts,
+                ctx.scale,
+                clip,
+                cmd.cull,
+                edge_inclusive,
+                |px, py, z| {
+                    let global_idx = (py - ctx.first_row) as usize * stride + (px as usize);
+                    if z >= bufs.depth[global_idx] {
+                        let local_idx = ((py - top) as usize) * tw + ((px - left) as usize);
+                        buckets[local_idx].push(SortedFragment {
+                            depth: z,
+                            order: current_order,
+                            cmd_idx: cmd_u32,
+                            tri_offset: tri_u32,
+                        });
+                    }
+                },
+            );
         }
     }
 
@@ -2561,7 +2799,7 @@ fn rasterize_tile_punch_through(
         });
         let px = left + u32::try_from(local_idx % tw).unwrap_or(0);
         let py = top + u32::try_from(local_idx / tw).unwrap_or(0);
-        let global_idx = (py as usize) * stride + (px as usize);
+        let global_idx = (py - ctx.first_row) as usize * stride + (px as usize);
         for &frag in &*frags {
             let cmd_idx = frag.cmd_idx as usize;
             let tri_offset = frag.tri_offset as usize;
@@ -2614,14 +2852,24 @@ fn apply_modifier_command(
 
     for tri_offset in (0..count).step_by(3) {
         let verts = ctx.triangle_verts(start + tri_offset, false);
+        let edge_inclusive = ctx.triangle_edge_inclusive(cmd, tri_offset, true);
         // Modifier volumes match `top-pvr2` inclusive (`>= 0`) edge coverage so
-        // samples on shared diagonals toggle parity twice and cancel (U-5238).
-        for_each_covered_pixel_with_rule(verts, ctx.scale, clip, cmd.cull, true, |px, py, z| {
-            let local_idx = ((py - top) as usize) * tw + ((px - left) as usize);
-            if target_depth(local_idx).is_some_and(|pixel_z| z >= pixel_z) {
-                odd[local_idx] = !odd[local_idx];
-            }
-        });
+        // samples on shared diagonals between separate triangles toggle parity
+        // twice and cancel (U-5238), while split modifier quads cover their
+        // interior diagonal once.
+        for_each_covered_pixel_with_edges(
+            verts,
+            ctx.scale,
+            clip,
+            cmd.cull,
+            edge_inclusive,
+            |px, py, z| {
+                let local_idx = ((py - top) as usize) * tw + ((px - left) as usize);
+                if target_depth(local_idx).is_some_and(|pixel_z| z >= pixel_z) {
+                    odd[local_idx] = !odd[local_idx];
+                }
+            },
+        );
     }
 
     match cmd.modifier_op {
@@ -2655,7 +2903,7 @@ fn shade_tile_deferred(
 
     for py in top..bottom {
         let local_row = ((py - top) as usize) * tw;
-        let global_row = (py as usize) * stride;
+        let global_row = (py - ctx.first_row) as usize * stride;
         for px in left..right {
             let local_idx = local_row + ((px - left) as usize);
             let global_idx = global_row + (px as usize);
@@ -2706,22 +2954,30 @@ fn rasterize_tile_translucent_presort(
 
     for tri_offset in (0..count).step_by(3) {
         let verts = ctx.triangle_verts(start + tri_offset, false);
-        for_each_covered_pixel(verts, ctx.scale, clip, cmd.cull, |px, py, z| {
-            let global_idx = (py as usize) * stride + (px as usize);
-            if !cmd.depth_compare.passes(z, bufs.depth[global_idx]) {
-                return;
-            }
-            if cmd.depth_write {
-                bufs.depth[global_idx] = z;
-            }
-            let (color, blend) = shade_triangle_at(ctx, cmd_idx, tri_offset, px, py, false);
-            apply_blend_accumulators(
-                color,
-                &mut bufs.primary[global_idx],
-                &mut bufs.secondary[global_idx],
-                blend,
-            );
-        });
+        let edge_inclusive = ctx.triangle_edge_inclusive(cmd, tri_offset, false);
+        for_each_covered_pixel_with_edges(
+            verts,
+            ctx.scale,
+            clip,
+            cmd.cull,
+            edge_inclusive,
+            |px, py, z| {
+                let global_idx = (py - ctx.first_row) as usize * stride + (px as usize);
+                if !cmd.depth_compare.passes(z, bufs.depth[global_idx]) {
+                    return;
+                }
+                if cmd.depth_write {
+                    bufs.depth[global_idx] = z;
+                }
+                let (color, blend) = shade_triangle_at(ctx, cmd_idx, tri_offset, px, py, false);
+                apply_blend_accumulators(
+                    color,
+                    &mut bufs.primary[global_idx],
+                    &mut bufs.secondary[global_idx],
+                    blend,
+                );
+            },
+        );
     }
 }
 
@@ -2751,7 +3007,7 @@ fn rasterize_tile_translucent_autosort(
             };
             let px = left + u32::try_from(local_idx % tw).unwrap_or(0);
             let py = top + u32::try_from(local_idx / tw).unwrap_or(0);
-            let global_idx = (py as usize) * stride + (px as usize);
+            let global_idx = (py - ctx.first_row) as usize * stride + (px as usize);
             let is_inside = layer_inside.get(local_idx).copied().unwrap_or(false);
             let (color, blend) = shade_triangle_at(
                 ctx,
@@ -2797,24 +3053,32 @@ fn collect_sorted_translucent(
             let current_order = order;
             order = order.wrapping_add(1);
             let verts = ctx.triangle_verts(start + tri_offset, false);
-            for_each_covered_pixel(verts, ctx.scale, clip, cmd.cull, |px, py, z| {
-                let global_idx = (py as usize) * stride + (px as usize);
-                // PowerVR2 quirk 5: translucent at exact depth of a punched pixel is skipped.
-                let visible = if bufs.punched[global_idx] {
-                    z > bufs.depth[global_idx]
-                } else {
-                    z >= bufs.depth[global_idx]
-                };
-                if visible {
-                    let local_idx = ((py - top) as usize) * tw + ((px - left) as usize);
-                    buckets[local_idx].push(SortedFragment {
-                        depth: z,
-                        order: current_order,
-                        cmd_idx: cmd_u32,
-                        tri_offset: tri_u32,
-                    });
-                }
-            });
+            let edge_inclusive = ctx.triangle_edge_inclusive(cmd, tri_offset, false);
+            for_each_covered_pixel_with_edges(
+                verts,
+                ctx.scale,
+                clip,
+                cmd.cull,
+                edge_inclusive,
+                |px, py, z| {
+                    let global_idx = (py - ctx.first_row) as usize * stride + (px as usize);
+                    // PowerVR2 quirk 5: translucent at exact depth of a punched pixel is skipped.
+                    let visible = if bufs.punched[global_idx] {
+                        z > bufs.depth[global_idx]
+                    } else {
+                        z >= bufs.depth[global_idx]
+                    };
+                    if visible {
+                        let local_idx = ((py - top) as usize) * tw + ((px - left) as usize);
+                        buckets[local_idx].push(SortedFragment {
+                            depth: z,
+                            order: current_order,
+                            cmd_idx: cmd_u32,
+                            tri_offset: tri_u32,
+                        });
+                    }
+                },
+            );
         }
     }
 
@@ -2875,14 +3139,22 @@ fn edge_fn(a: [f64; 2], b: [f64; 2], p: [f64; 2]) -> f64 {
     (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
 }
 
-fn for_each_covered_pixel(
-    verts: [Vertex3d; 3],
-    scale: f64,
-    clip: (u32, u32, u32, u32),
-    cull: CullMode,
-    visit: impl FnMut(u32, u32, f32),
-) {
-    for_each_covered_pixel_with_rule(verts, scale, clip, cull, false, visit);
+fn shared_diagonal_edge_mask(tri: [u32; 3], sibling: [u32; 3]) -> [bool; 3] {
+    let mut mask = [true; 3];
+    let mut unique_slot = None;
+    let mut unique_count = 0_u8;
+    for (slot, &idx) in tri.iter().enumerate() {
+        if !sibling.contains(&idx) {
+            unique_slot = Some(slot);
+            unique_count += 1;
+        }
+    }
+    if unique_count == 1 {
+        if let Some(slot) = unique_slot {
+            mask[slot] = false;
+        }
+    }
+    mask
 }
 
 #[allow(
@@ -2890,12 +3162,12 @@ fn for_each_covered_pixel(
     clippy::cast_sign_loss,
     clippy::float_cmp
 )]
-fn for_each_covered_pixel_with_rule(
+fn for_each_covered_pixel_with_edges(
     mut verts: [Vertex3d; 3],
     scale: f64,
     clip: (u32, u32, u32, u32),
     cull: CullMode,
-    inclusive_edges: bool,
+    mut edge_inclusive: [bool; 3],
     mut visit: impl FnMut(u32, u32, f32),
 ) {
     let mut pts = verts.map(|v| {
@@ -2919,6 +3191,7 @@ fn for_each_covered_pixel_with_rule(
     if area < 0.0 {
         verts.swap(1, 2);
         pts.swap(1, 2);
+        edge_inclusive.swap(1, 2);
         area = -area;
     }
     let edges = [(1, 2), (2, 0), (0, 1)];
@@ -2931,11 +3204,9 @@ fn for_each_covered_pixel_with_rule(
         for px in start_x..end_x {
             let sample = [f64::from(px) + 0.5, f64::from(py) + 0.5];
             let weights = edges.map(|(i, j)| edge_fn(pts[i], pts[j], sample));
-            let outside = if inclusive_edges {
-                weights.iter().any(|&w| w < 0.0)
-            } else {
-                (0..3).any(|i| weights[i] < 0.0 || (weights[i] == 0.0 && !top_left[i]))
-            };
+            let outside = (0..3).any(|i| {
+                weights[i] < 0.0 || (weights[i] == 0.0 && !edge_inclusive[i] && !top_left[i])
+            });
             if outside {
                 continue;
             }
@@ -3071,6 +3342,53 @@ fn select_shade_params(
     }
 }
 
+#[allow(clippy::cast_possible_truncation)]
+fn compute_tsp_depths(eval: &TriangleEval, delta: [f32; 2]) -> ([f32; 3], [f64; 3], f32) {
+    let raw_depths = eval.verts.map(|v| v.position[2]);
+    if delta[0].to_bits() == 0 && delta[1].to_bits() == 0 {
+        return (raw_depths, eval.depths, eval.depth);
+    }
+    let corners = eval.verts.map(|v| [v.position[0], v.position[1]]);
+    let z_deriv = plane_derivatives(corners, raw_depths);
+    let z_shift = z_deriv[0] * delta[0] + z_deriv[1] * delta[1];
+    if !z_shift.is_finite() {
+        return (raw_depths, eval.depths, eval.depth);
+    }
+    let tsp_depths = raw_depths.map(|z| z + z_shift);
+    let tsp_depths_f64 = tsp_depths.map(f64::from);
+    let tsp_depth = ((eval.weights[0] * tsp_depths_f64[0]
+        + eval.weights[1] * tsp_depths_f64[1]
+        + eval.weights[2] * tsp_depths_f64[2])
+        / eval.area) as f32;
+    (tsp_depths, tsp_depths_f64, tsp_depth)
+}
+
+fn eval_fog_depth(
+    ctx: &RenderCtx<'_>,
+    params: &ActiveShadeParams,
+    eval_depth: f32,
+    px: u32,
+    py: u32,
+) -> f32 {
+    if !matches!(
+        params.fog_mode,
+        FogMode3d::LookUpTable | FogMode3d::LookUpTable2
+    ) {
+        return eval_depth;
+    }
+    let delta = ctx.list.shade_sample_delta();
+    if delta[0].to_bits() == 0 && delta[1].to_bits() == 0 {
+        eval_depth
+    } else {
+        eval_triangle_depth_at(
+            params.verts,
+            ctx.scale,
+            f64::from(px) + 0.5 + f64::from(delta[0]) * ctx.scale,
+            f64::from(py) + 0.5 + f64::from(delta[1]) * ctx.scale,
+        )
+    }
+}
+
 fn shade_triangle_at(
     ctx: &RenderCtx<'_>,
     cmd_idx: usize,
@@ -3081,13 +3399,15 @@ fn shade_triangle_at(
 ) -> ([u8; 4], BlendState) {
     let params = select_shade_params(ctx, cmd_idx, tri_offset, inside);
     let eval = eval_triangle_at(params.verts, ctx.scale, px, py);
+    let (tsp_depths_f32, tsp_depths_f64, tsp_depth) =
+        compute_tsp_depths(&eval, ctx.list.shade_sample_delta());
     let base_colors = eval.verts.map(|v| v.base_color);
     let offset_colors = eval.verts.map(|v| v.offset_color);
     let uvs = eval.verts.map(|v| v.uv);
 
     let mut base = interpolate_rgba(
         base_colors,
-        eval.depths,
+        tsp_depths_f64,
         eval.weights,
         eval.area,
         ctx.perspective_color,
@@ -3102,7 +3422,7 @@ fn shade_triangle_at(
     let offset = if params.has_offset {
         let raw = interpolate_rgba(
             offset_colors,
-            eval.depths,
+            tsp_depths_f64,
             eval.weights,
             eval.area,
             ctx.perspective_color,
@@ -3121,12 +3441,21 @@ fn shade_triangle_at(
         [0, 0, 0, 0]
     };
 
-    let bound = params
-        .texture_id
-        .and_then(|id| ctx.textures.and_then(|store| store.lookup_texture(id)));
-    let mut color = if let Some(tex) = bound {
-        let uv = interpolate_uv(uvs, eval.depths, eval.weights, eval.area);
-        let texel = sample_bound_texture(tex, uv);
+    let bound = params.texture_id.and_then(|id| {
+        ctx.textures
+            .and_then(|store| store.lookup_texture(id).map(|tex| (id, tex)))
+    });
+    let mut color = if let Some((tex_id, tex)) = bound {
+        let uv = interpolate_uv(uvs, tsp_depths_f64, eval.weights, eval.area);
+        let texel = sample_bound_texture_with_mip(
+            ctx,
+            tex_id,
+            tex,
+            eval.verts,
+            tsp_depths_f32,
+            uv,
+            tsp_depth,
+        );
         combine_texel_rgba(tex.sampler.combine, base, texel, offset)
     } else {
         base
@@ -3136,24 +3465,7 @@ fn shade_triangle_at(
         color = apply_color_clamp(color, ctx.list.clamp_min(), ctx.list.clamp_max());
     }
     let offset_alpha = params.has_offset.then_some(offset[3]);
-    let fog_depth = if matches!(
-        params.fog_mode,
-        FogMode3d::LookUpTable | FogMode3d::LookUpTable2
-    ) {
-        let delta = ctx.list.shade_sample_delta();
-        if delta[0].to_bits() == 0 && delta[1].to_bits() == 0 {
-            eval.depth
-        } else {
-            eval_triangle_depth_at(
-                params.verts,
-                ctx.scale,
-                f64::from(px) + 0.5 + f64::from(delta[0]) * ctx.scale,
-                f64::from(py) + 0.5 + f64::from(delta[1]) * ctx.scale,
-            )
-        }
-    } else {
-        eval.depth
-    };
+    let fog_depth = eval_fog_depth(ctx, &params, eval.depth, px, py);
     color = apply_fog(
         params.fog_mode,
         color,
@@ -3363,6 +3675,164 @@ fn fetch_bound_rgba8(tex: BoundTextureRef<'_>, x: u32, y: u32) -> [u8; 4] {
         tex.rgba8[offset + 2],
         tex.rgba8[offset + 3],
     ]
+}
+
+#[allow(clippy::float_cmp)]
+fn plane_derivatives(corners: [[f32; 2]; 3], values: [f32; 3]) -> [f32; 2] {
+    let [a, b, c] = corners;
+    let first = [b[0] - a[0], b[1] - a[1]];
+    let second = [c[0] - a[0], c[1] - a[1]];
+    let area = first[0] * second[1] - second[0] * first[1];
+    if area == 0.0 || !area.is_finite() {
+        return [0.0, 0.0];
+    }
+    let rise1 = values[1] - values[0];
+    let rise2 = values[2] - values[0];
+    let dx = (rise1 * second[1] - rise2 * first[1]) / area;
+    let dy = (rise2 * first[0] - rise1 * second[0]) / area;
+    [dx, dy]
+}
+
+/// Evaluate mip-map LOD level and trilinear blend fraction in **native** target
+/// pixel coordinates using perspective-consistent TSP vertex depths so internal
+/// resolution scaling (`2x..=8x`) and nonzero `shade_sample_delta` preserve
+/// native texel density (`GPU-07`, `ADR-0096` §3).
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::float_cmp
+)]
+fn eval_mip_selection(
+    verts: [Vertex3d; 3],
+    tsp_depths: [f32; 3],
+    tex_width: u32,
+    tex_height: u32,
+    uv: [f64; 2],
+    depth: f32,
+    params: MipmapParams3d,
+) -> (u32, u8) {
+    let adjust = u32::from(params.d_adjust & 0xF);
+    if params.levels <= 1 || adjust == 0 || depth == 0.0 || !depth.is_finite() {
+        return (0, 0);
+    }
+    let corners = verts.map(|v| [v.position[0], v.position[1]]);
+    let dims = [tex_width as f32, tex_height as f32];
+    let z_deriv = plane_derivatives(corners, tsp_depths);
+    let jac: [[f32; 2]; 2] = std::array::from_fn(|axis| {
+        let vals = [
+            verts[0].uv[axis] * dims[axis] * tsp_depths[0],
+            verts[1].uv[axis] * dims[axis] * tsp_depths[1],
+            verts[2].uv[axis] * dims[axis] * tsp_depths[2],
+        ];
+        let p_deriv = plane_derivatives(corners, vals);
+        let coord = (uv[axis] as f32) * dims[axis];
+        [
+            (p_deriv[0] - coord * z_deriv[0]) / depth,
+            (p_deriv[1] - coord * z_deriv[1]) / depth,
+        ]
+    });
+
+    let d_sq = if params.dcalc_exact {
+        let along_x = jac[0][0] * jac[0][0] + jac[1][0] * jac[1][0];
+        let along_y = jac[0][1] * jac[0][1] + jac[1][1] * jac[1][1];
+        if along_x.is_nan() || along_y.is_nan() {
+            0.0_f32
+        } else {
+            along_x.max(along_y)
+        }
+    } else {
+        (jac[0][0] * jac[1][1] - jac[0][1] * jac[1][0]).abs()
+    };
+
+    let adjust_sq = u16::try_from(adjust * adjust).unwrap_or(225);
+    let scale_sq = f32::from(adjust_sq) * f32_power_of_two(-4);
+    let adj_sq = d_sq * scale_sq;
+    if adj_sq.is_nan() || adj_sq <= 1.0_f32 {
+        return (0, 0);
+    }
+    let max_level = params.levels - 1;
+    let raw = adj_sq.to_bits();
+    let raw_exp = (raw >> 23) & 0xFF;
+    if raw_exp == 0xFF {
+        return (max_level, 0);
+    }
+    let unbiased = raw_exp - 127;
+    let level = unbiased >> 1;
+    if level >= max_level {
+        return (max_level, 0);
+    }
+    let odd = unbiased & 1;
+    let sig = 0x0080_0000_u64 | u64::from(raw & 0x007F_FFFF);
+    let root = (sig << (9 + odd)).isqrt();
+    let frac_q16 = root.saturating_sub(65_536);
+    let fraction = u8::try_from(frac_q16 >> 8).unwrap_or(0xFF);
+    (level, fraction)
+}
+
+fn sample_bound_texture_with_mip(
+    ctx: &RenderCtx<'_>,
+    texture_id: u64,
+    tex: BoundTextureRef<'_>,
+    verts: [Vertex3d; 3],
+    tsp_depths: [f32; 3],
+    uv: [f64; 2],
+    depth: f32,
+) -> [u8; 4] {
+    let Some(store) = ctx.textures else {
+        return sample_bound_texture(tex, uv);
+    };
+    let Some(mip_params) = store.lookup_mipmap_params(texture_id) else {
+        return sample_bound_texture(tex, uv);
+    };
+    if mip_params.levels <= 1 {
+        return sample_bound_texture(tex, uv);
+    }
+    let (level, fraction) = eval_mip_selection(
+        verts, tsp_depths, tex.width, tex.height, uv, depth, mip_params,
+    );
+    let max_level = mip_params.levels - 1;
+    let (target_level, weight, force_bilinear) = match mip_params.trilinear_pass_b {
+        None => (level.min(max_level), 256_u32, false),
+        Some(false) => (level.min(max_level), 256 - u32::from(fraction), true),
+        Some(true) => {
+            let weight = u32::from(fraction);
+            if weight == 0 {
+                return [0, 0, 0, 0];
+            }
+            (level.saturating_add(1).min(max_level), weight, true)
+        }
+    };
+    let mut effective_tex = if target_level == 0 {
+        tex
+    } else if let Some(mip_ref) = store.lookup_mip_level(texture_id, target_level) {
+        let valid_mip = mip_ref.width > 0
+            && mip_ref.height > 0
+            && (mip_ref.width as usize)
+                .checked_mul(mip_ref.height as usize)
+                .and_then(|px| px.checked_mul(4))
+                == Some(mip_ref.rgba8.len());
+        if valid_mip {
+            BoundTextureRef {
+                width: mip_ref.width,
+                height: mip_ref.height,
+                rgba8: mip_ref.rgba8,
+                sampler: tex.sampler,
+            }
+        } else {
+            tex
+        }
+    } else {
+        tex
+    };
+    if force_bilinear {
+        effective_tex.sampler.filter = TextureFilter3d::Bilinear;
+    }
+    let sampled = sample_bound_texture(effective_tex, uv);
+    if weight == 256 {
+        sampled
+    } else {
+        sampled.map(|ch| u8::try_from((u32::from(ch) * weight) >> 8).unwrap_or(0xFF))
+    }
 }
 
 fn sample_bound_texture(tex: BoundTextureRef<'_>, uv: [f64; 2]) -> [u8; 4] {
@@ -4269,5 +4739,90 @@ mod tests {
         // Diagonal pixels sit on both edges -> toggled twice -> outside ([200, 100, 80, 255]).
         assert_eq!(frame.pixel(1, 1), Some([200, 100, 80, 255]));
         assert_eq!(frame.pixel(2, 2), Some([200, 100, 80, 255]));
+    }
+
+    #[test]
+    fn immediate_punch_through_with_blending_forces_opaque_alpha() {
+        let target = TargetDesc::native_rgba8(4, 4);
+        let mut builder = DrawListBuilder::new(target).clear_color([20, 40, 60, 255]);
+        let v0 = builder
+            .push_vertex(Vertex3d::colored(0.0, 0.0, 0.8, [200, 100, 50, 0x90]))
+            .unwrap();
+        let v1 = builder
+            .push_vertex(Vertex3d::colored(4.0, 0.0, 0.8, [200, 100, 50, 0x90]))
+            .unwrap();
+        let v2 = builder
+            .push_vertex(Vertex3d::colored(4.0, 4.0, 0.8, [200, 100, 50, 0x90]))
+            .unwrap();
+        let v3 = builder
+            .push_vertex(Vertex3d::colored(0.0, 4.0, 0.8, [200, 100, 50, 0x90]))
+            .unwrap();
+        let first = builder.push_triangle(v0, v1, v2).unwrap();
+        let _ = builder.push_triangle(v0, v2, v3).unwrap();
+        builder.push_command(DrawCommand {
+            pass: DrawPassKind::PunchThrough,
+            blend: BlendState::ALPHA,
+            alpha_ref: 0x80,
+            ..sample_triangle_command(first, 6)
+        });
+        let list = builder.build().unwrap();
+        let mut backend = SoftwareFallbackBackend::default();
+        let frame = backend.submit_and_readback(&list).unwrap();
+        // Visible punch-through pixels must unconditionally force alpha = 255
+        // before blending, so SRC_ALPHA / ONE_MINUS_SRC_ALPHA writes full RGB + A=255.
+        assert_eq!(frame.pixel(1, 1), Some([200, 100, 50, 255]));
+    }
+
+    #[test]
+    fn internal_scale_profile_validation_rejects_non_play_scaled() {
+        let scale2 = ResolutionScale::new(2).unwrap();
+        assert_eq!(
+            ResolutionScale::NATIVE.validate_for_profile(ExecutionProfile::Exact),
+            Ok(ResolutionScale::NATIVE)
+        );
+        assert_eq!(
+            ResolutionScale::NATIVE.validate_for_profile(ExecutionProfile::Fast),
+            Ok(ResolutionScale::NATIVE)
+        );
+        assert_eq!(
+            scale2.validate_for_profile(ExecutionProfile::Exact),
+            Err(Draw3dError::ScaleRequiresPlayProfile {
+                scale: scale2,
+                profile: ExecutionProfile::Exact,
+            })
+        );
+        assert_eq!(
+            scale2.validate_for_profile(ExecutionProfile::Fast),
+            Err(Draw3dError::ScaleRequiresPlayProfile {
+                scale: scale2,
+                profile: ExecutionProfile::Fast,
+            })
+        );
+        assert_eq!(
+            scale2.validate_for_profile(ExecutionProfile::Play),
+            Ok(scale2)
+        );
+        assert!(ResolutionScale::NATIVE.is_allowed_in_profile(ExecutionProfile::Exact));
+        assert!(ResolutionScale::NATIVE.is_allowed_in_profile(ExecutionProfile::Fast));
+        assert!(!scale2.is_allowed_in_profile(ExecutionProfile::Exact));
+        assert!(!scale2.is_allowed_in_profile(ExecutionProfile::Fast));
+        assert!(scale2.is_allowed_in_profile(ExecutionProfile::Play));
+
+        let spec = MetalPipelineSpec::for_pvr2_exact(TargetDesc::native_rgba8(640, 480)).unwrap();
+        let exact_plan = MetalBackendPlan::negotiate_for_profile(
+            &StaticMetalProbe(MetalDeviceCapabilities::APPLE_SILICON_REFERENCE),
+            spec.clone(),
+            ExecutionProfile::Exact,
+        );
+        assert_eq!(
+            exact_plan.fallback_reason,
+            Some(MetalFallbackReason::ExactProfileRequiresSoftware)
+        );
+        let play_plan = MetalBackendPlan::negotiate_for_profile(
+            &StaticMetalProbe(MetalDeviceCapabilities::APPLE_SILICON_REFERENCE),
+            spec,
+            ExecutionProfile::Play,
+        );
+        assert!(play_plan.uses_metal());
     }
 }
