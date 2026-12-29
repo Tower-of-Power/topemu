@@ -134,6 +134,7 @@ static const rc_disallowed_setting_t _rc_disallowed_topemu_settings[] = {
   /* MachineAltering — clock / ROM wait-state / audio synthesis overrides */
   { "HACK-0021", "!1" },                    /* SVP clock multiplier (default: "1") */
   { "HACK-0027", "on" },                    /* 32X fast cartridge ROM access (default: "off") */
+  { "md_m68k_clock", "!100" },              /* Mega Drive 68000 clock % (default: "100") */
   { "sms_enhanced_psg", "!off" },           /* Global Enhanced PSG override (default: "game") */
   { "sms_enhanced_psg_game", "!off" },      /* Per-game Enhanced PSG override (default: "saved") */
 
@@ -175,6 +176,7 @@ Verified against `all_exported_options_carry_expected_enhancement_class` (`crate
 |---|---|---|---|---|
 | `HACK-0021` (`SVP_CLOCK_KEY`) | `MachineAltering` | **`1`**, `1.5`, `2`, `3`, `4` | `"!1"` | `crates/top-host-api/src/lib.rs:27`, `crates/top-session/src/settings.rs:183-199` |
 | `HACK-0027` (`X32_FAST_CARTRIDGE_ROM_KEY`) | `MachineAltering` | **`off`**, `on` | `"on"` | `crates/top-host-api/src/lib.rs:25`, `crates/top-session/src/settings.rs:123-127,584-600` |
+| `md_m68k_clock` (`MD_M68K_CLOCK_KEY`) | `MachineAltering` | **`100`**, `150`, `200` | `"!100"` | `crates/top-host-api/src/lib.rs`, `crates/top-session/src/settings.rs` (`md_m68k_clock_option`) |
 | `sms_enhanced_psg` (`ENHANCED_PSG_KEY`) | `MachineAltering` | **`game`**, `on`, `off` | `"!off"` (strict; `"game"` may resolve to on) | `crates/top-host-api/src/lib.rs:27,41-45`, `crates/top-libretro/src/ffi/options.rs:199-235` |
 | `sms_enhanced_psg_game` | `MachineAltering` | **`saved`**, `off`, `on` | `"!off"` (strict; `"saved"` may resolve to on) | `crates/top-libretro/src/ffi/options.rs:197,205-235` |
 | `run_ahead` | `InformedPresentation` | **`0`** (future-proofed) | `"!0"` | `crates/top-session/src/settings.rs:236-238,806-815` |

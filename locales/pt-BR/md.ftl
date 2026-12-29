@@ -31,6 +31,16 @@ option-md-board-export = Exportação
 # Context: Console board choice; a console sold in Japan. Room: ~32 characters.
 option-md-board-domestic = Japonesa
 
+# Context: Mega Drive General tab, the clock of the main processor (an enhancement). "Strict video" is the option of that name. Room: ~24 characters.
+option-md-m68k-clock = Multiplicador do 68000
+    .help = Roda o processador principal do Mega Drive mais rápido que o hardware real. Pode eliminar lentidão em cenas carregadas. Vídeo e som mantêm a velocidade real. Não é preciso; alguns jogos podem se comportar mal. Só para cartuchos de Mega Drive: não tem efeito com “Vídeo estrito” nem em jogos de Mega CD e 32X.
+# Context: 68000 clock choice, a percentage of the real clock. Room: ~32 characters.
+option-md-m68k-clock-100 = 100% (hardware)
+# Context: 68000 clock choice, a percentage of the real clock. Room: ~32 characters.
+option-md-m68k-clock-150 = 150%
+# Context: 68000 clock choice, a percentage of the real clock. Room: ~32 characters.
+option-md-m68k-clock-200 = 200%
+
 ## Saved states.
 
 # Context: Message when a saved state belongs to a console of another region or with other settings. "Region" is the option of that name. $slot is the slot number.

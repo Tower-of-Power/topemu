@@ -83,11 +83,12 @@ pub use md::benchmark::{MdCpuOnly, MdWithDormantMaster};
 pub use md::{
     Board, DebugMemoryChange, DebugMemorySpace, DebugMemoryWrite, DebugRegisterChange,
     DebugRegisterId, DebugRegisterPoke, DebugRegisterPokeError, DebugWriteMemoryError, DeviceEdges,
-    DeviceView, FieldInterval, HackId, Md, MdExt, MdFileTools, MdIsland, MdLoadError, MdMachine,
-    MdMedium, MdMediumRole, MdMemoryRegion, MdOptions, MdOutput, MdScalars, OPEN_TMSS_ROM,
-    Occupancy, OpenWait, PBC_VIDEO_ACCURACY, PbcHost, PbcLoadError, PbcMedia, PeekError, RamImport,
-    RamImportError, Refresh, RenderError, SvpClockMultiplier, VideoHackDefaults, VideoHackFirings,
-    VideoHacks, VideoObservations, application_rank, cartridge_ticks_per_ms,
+    DeviceView, FieldInterval, HackId, MainClock, Md, MdExt, MdFileTools, MdIsland, MdLoadError,
+    MdMachine, MdMedium, MdMediumRole, MdMemoryRegion, MdOptions, MdOutput, MdScalars,
+    OPEN_TMSS_ROM, Occupancy, OpenWait, PBC_VIDEO_ACCURACY, PbcHost, PbcLoadError, PbcMedia,
+    PeekError, RamImport, RamImportError, Refresh, RenderError, SvpClockMultiplier,
+    VideoHackDefaults, VideoHackFirings, VideoHacks, VideoObservations, application_rank,
+    cartridge_ticks_per_ms,
 };
 pub use top_a8::MACHINE_TAG as A8_MACHINE_TAG;
 pub(crate) use top_bus::telemetry as diagnostics;

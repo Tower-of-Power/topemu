@@ -178,7 +178,7 @@ pub fn fired_video_hack_titles(
             (bits & bit != 0).then_some((key, title))
         })
 }
-pub use top_host_api::{SVP_CLOCK_KEY, X32_FAST_CARTRIDGE_ROM_KEY};
+pub use top_host_api::{MD_M68K_CLOCK_KEY, SVP_CLOCK_KEY, X32_FAST_CARTRIDGE_ROM_KEY};
 const SVP_CLOCK_VALUES: &[(&str, &str)] = &[
     ("1", "1× (hardware)"),
     ("1.5", "1.5×"),
@@ -194,6 +194,30 @@ pub fn svp_clock_option() -> OptionDef {
         description: "Runs the SVP chip faster than real hardware. It can raise the frame rate of 3-D scenes when the SVP is the bottleneck. Not accurate; may break timing-sensitive code. 1× matches hardware.".into(),
         enhancement: Some(EnhancementClass::MachineAltering),
         ..option(SVP_CLOCK_KEY, "SVP clock multiplier", "hacks", SVP_CLOCK_VALUES, 0)
+    }
+}
+
+const MD_M68K_CLOCK_VALUES: &[(&str, &str)] =
+    &[("100", "100% (hardware)"), ("150", "150%"), ("200", "200%")];
+const MAIN_CLOCKS: [top_core::MainClock; 3] = [
+    top_core::MainClock::Stock,
+    top_core::MainClock::OneAndHalf,
+    top_core::MainClock::Double,
+];
+
+/// The Mega Drive 68000 clock multiplier, for portable registration.
+#[must_use]
+pub fn md_m68k_clock_option() -> OptionDef {
+    OptionDef {
+        description: "Runs the Mega Drive's main processor faster than real hardware. It can remove slowdown in busy scenes. Video and sound keep their real speed. Not accurate; some games may misbehave. Mega Drive cartridges only: no effect with Strict video or on Mega CD and 32X games.".into(),
+        enhancement: Some(EnhancementClass::MachineAltering),
+        ..option(
+            MD_M68K_CLOCK_KEY,
+            "68000 clock multiplier",
+            "general",
+            MD_M68K_CLOCK_VALUES,
+            0,
+        )
     }
 }
 
@@ -719,6 +743,9 @@ impl MdSettings {
         if kind == Schema::Converter {
             schema.push(converter_pad_option());
             selected.push(0);
+        } else {
+            schema.push(md_m68k_clock_option());
+            selected.push(machine.main_clock as usize);
         }
         let devices = DEVICE_IDS
             .into_iter()
@@ -881,6 +908,16 @@ impl MdSettings {
     /// Narrow the pre-load catalog once the machine's cartridge is known.
     pub(crate) fn scope_svp(&mut self, present: bool) {
         if !present && let Some(index) = self.index(SVP_CLOCK_KEY) {
+            self.schema.remove(index);
+            self.selected.remove(index);
+            self.active.remove(index);
+        }
+    }
+
+    /// Remove the 68000 multiplier from a session whose machine ignores it:
+    /// only a native cartridge machine has it.
+    pub(crate) fn remove_m68k_clock(&mut self) {
+        if let Some(index) = self.index(MD_M68K_CLOCK_KEY) {
             self.schema.remove(index);
             self.selected.remove(index);
             self.active.remove(index);
@@ -1226,6 +1263,14 @@ impl MdSettings {
             top_core::SvpClockMultiplier::Hardware
         } else {
             svp_clock(self.value(SVP_CLOCK_KEY).unwrap_or("1"))
+        };
+        options.main_clock = if options.strict_video {
+            top_core::MainClock::Stock
+        } else {
+            self.index(MD_M68K_CLOCK_KEY)
+                .map_or(top_core::MainClock::Stock, |index| {
+                    MAIN_CLOCKS[self.selected[index]]
+                })
         };
         options.video_hacks = Some(
             self.selected_hacks(MdOptions::DEFAULT_HACKS)
@@ -1705,6 +1750,10 @@ impl MdSettings {
         svp_cartridge_boot: bool,
         forced: bool,
     ) -> IntegrityReport {
+        // Strict video runs the hardware clock whatever is selected.
+        let strict = self
+            .index("md_strict_video")
+            .is_some_and(|index| self.active[index] == 1);
         let options = self
             .schema
             .iter()
@@ -1713,6 +1762,7 @@ impl MdSettings {
                 let value = if (forced
                     && (option.category.as_deref() == Some("audio")
                         || option.key == MCD_RESOLUTION_KEY))
+                    || (option.key == MD_M68K_CLOCK_KEY && strict)
                     || (option.key == SVP_CLOCK_KEY
                         && !video_hacks.used(HackId::SvpClockMultiplier))
                     || (option.key == X32_FAST_CARTRIDGE_ROM_KEY
@@ -1736,14 +1786,21 @@ impl MdSettings {
             })
             .map(|(_, key, _, _)| (*key).into())
             .collect();
+        let mut enhancements = Vec::new();
+        if !strict
+            && self
+                .index(MD_M68K_CLOCK_KEY)
+                .is_some_and(|index| self.active[index] != 0)
+        {
+            enhancements.push(EnhancementClass::MachineAltering);
+        }
+        if !forced && self.enhanced_mix {
+            enhancements.push(EnhancementClass::InformedPresentation);
+        }
         IntegrityReport {
             options,
             hacks,
-            enhancements: if !forced && self.enhanced_mix {
-                vec![EnhancementClass::InformedPresentation]
-            } else {
-                Vec::new()
-            },
+            enhancements,
         }
     }
 }

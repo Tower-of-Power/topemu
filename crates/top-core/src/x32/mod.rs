@@ -2100,7 +2100,9 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool>
             .video_hacks
             .is_some_and(|bits| bits.used(HackId::X32FastCartridgeRom));
         // Adapter-only bits, two of them retired, stay out of the MD VDP profile.
+        // The 68000 multiplier belongs to the native cartridge machine.
         let mut options = options;
+        options.main_clock = crate::MainClock::Stock;
         options.video_hacks = options.video_hacks.map(|bits| {
             bits.with(crate::HackId::X32PreEnableComm, false)
                 .with(crate::HackId::X32ResetEnable, false)

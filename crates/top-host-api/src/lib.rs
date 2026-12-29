@@ -55,6 +55,8 @@ pub mod a8;
 
 /// Registered SVP clock enhancement, shared by session and host settings.
 pub const SVP_CLOCK_KEY: &str = "HACK-0021";
+/// Clock multiplier of the Mega Drive's 68000, in percent.
+pub const MD_M68K_CLOCK_KEY: &str = "md_m68k_clock";
 pub const X32_FAST_CARTRIDGE_ROM_KEY: &str = "HACK-0027";
 /// Construction-time execution profile for the Jaguar.
 pub const JAG_EXECUTION_PROFILE_KEY: &str = "jag_execution_profile";

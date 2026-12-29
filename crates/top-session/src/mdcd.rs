@@ -249,6 +249,7 @@ impl NativeSession<MdCd> {
         mut settings: MdSettings,
         fingerprint: [u8; 32],
     ) -> Self {
+        settings.remove_m68k_clock();
         settings.scope_svp(system.cartridge_board().mapper == top_core::cartridge::Mapper::Svp);
         system.set_audio_mix(settings.audio_mix());
         system.set_board_filter(settings.board_filter());

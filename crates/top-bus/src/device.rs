@@ -96,4 +96,6 @@ pub enum DeviceError {
     },
     PsgOverride(u16),
     PbcTransferBusy,
+    /// Exact mode has no result for a CPU that runs off its hardware clock.
+    CpuClockMultiplier,
 }

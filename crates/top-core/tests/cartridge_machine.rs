@@ -11,6 +11,9 @@ use top_core::{
 mod support;
 use support::{emit, header, machine, sound_boot, write};
 
+#[path = "support/m68k_clock.rs"]
+mod m68k_clock;
+
 #[derive(Default, Debug, PartialEq, Eq)]
 struct Video(Vec<(u16, u64, u64, u32)>);
 

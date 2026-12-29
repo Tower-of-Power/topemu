@@ -26,6 +26,7 @@ use top_time::{DomainId, M68000_TICKS, Time, Timebase, Z80_TICKS};
 #[cfg(test)]
 use crate::exec::SchedulerPath;
 
+use super::overclock::own_work;
 use super::{
     BUSREQ, MAIN, MdExt, MdIsland, RESETS, Resource, ResourceTable, SOUND, TIMEBASE,
     board::{BoardState, HostInput, PinChange, resources},
@@ -1196,6 +1197,12 @@ fn timing_with_refresh<const N: usize>(
         (true, _) => 3,
     };
     let nominal = base + u64::from(req.extra_clocks) + 3 * u64::from(bridged);
+    let nominal = match &board.overclock {
+        Some(overclock) => {
+            own_work(route, req).map_or(nominal, |own| u64::from(overclock.peek(own)))
+        }
+        None => nominal,
+    };
     let overlap = 8 * M;
     let fixed_bank = ordinary_bank(route, req);
     let refresh = match route.address {
@@ -2904,6 +2911,14 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
         }
     }
 
+    /// An overclocked 68000 reaches the effect of its cycle earlier.
+    fn cycle_lead(&self, writer: usize, stock: u64) -> u64 {
+        match &self.island.board.overclock {
+            Some(overclock) if writer == usize::from(MAIN) => overclock.lead(),
+            _ => stock,
+        }
+    }
+
     fn input_floor(
         &self,
         i: usize,
@@ -2931,6 +2946,7 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
                 let wake = self.scheduling.wakes[writer].min(self.semantic_deadline());
                 start = start.max(wake);
             }
+            let lead = self.cycle_lead(writer, lead);
             floor = floor.min(start.saturating_add(lead));
             for writer in 0..2 {
                 let record = &state.transactions[writer];
@@ -2978,6 +2994,7 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
                 if let Some(lead) = input.cycle_lead(i) {
                     // A future grant of the receiver can lower its batch
                     // limit. Promise only as far as such an effect here.
+                    let lead = self.cycle_lead(i, lead);
                     floor = floor.min(self.start_frontier(i).saturating_add(lead));
                 }
                 self.scheduling.floor_audit.changes[input as usize].extend(at, floor);
@@ -4136,8 +4153,10 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
 
     #[inline]
     fn play_composition(&self) -> bool {
+        // The Play kernel folds stock 68000 costs.
         E::PLAY_CENSUS
             && !PBC
+            && self.island.board.overclock.is_none()
             && if self.island.board.svp {
                 !E::LIVE_CROSSINGS && self.decode.svp_rom
             } else {
@@ -5655,6 +5674,13 @@ impl<E: PortResponses<N>, X: Exec, const N: usize, const SLOT: usize> Port<'_, '
             );
         }
         self.reserve(req, route, timing, main_end);
+        if response.is_none()
+            && let Some(overclock) = &mut self.board.overclock
+            && let Some(own) = own_work(route, req)
+        {
+            // Every refusal is behind: this is the one charge of the cycle.
+            overclock.charge(own);
+        }
         // A full FIFO may add a separate stall after this grant.
         if X::Obs::BUS_IRQ_TELEMETRY
             && self.exec.md_wants_bus_irq
@@ -5929,7 +5955,10 @@ impl<E: PortResponses<N>, X: Exec, const N: usize, const SLOT: usize> top_bus::B
     }
 
     fn charge(&mut self, nominal: u16) -> u32 {
-        let clocks = u32::from(nominal.max(1));
+        let clocks = match &mut self.board.overclock {
+            Some(overclock) if self.i == usize::from(MAIN) => overclock.charge(nominal),
+            _ => u32::from(nominal.max(1)),
+        };
         self.exec
             .count(|c| c.masters[self.i].internal_clocks += u64::from(clocks));
         clocks

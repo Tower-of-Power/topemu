@@ -169,6 +169,7 @@ impl Fault {
             RenderError::DmaCopyCd4Clear => ("dma_copy_cd4_clear", &["U-0300"]),
             RenderError::Slot => ("slot", &["U-0002"]),
             RenderError::PbcTransferBusy => ("pbc_transfer_busy", &["U-0503"]),
+            RenderError::CpuClockMultiplier => ("cpu_clock_multiplier", &[]),
             RenderError::LegacySchedule => ("legacy_schedule", &["U-0002"]),
             RenderError::UnsupportedPlaneSize => ("plane_size", &["U-0105"]),
             RenderError::DebugWrite { required, .. } if required.bits() != 0 => {

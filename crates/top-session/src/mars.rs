@@ -99,6 +99,7 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
         mut settings: MdSettings,
     ) -> Self {
         settings.scope_svp(false);
+        settings.remove_m68k_clock();
         let accelerated = system.accelerator().is_some();
         system.set_audio_mix(settings.audio_mix());
         system.set_board_filter(settings.board_filter());
