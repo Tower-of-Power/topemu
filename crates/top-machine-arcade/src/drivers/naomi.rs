@@ -2051,7 +2051,6 @@ impl Cabinet {
             let lines = pic
                 .height
                 .saturating_mul(pic.line_repeat.max(1))
-                .max(u32::try_from(HEIGHT).unwrap_or(u32::MAX))
                 .min(u32::try_from(HEIGHT).unwrap_or(u32::MAX));
             for offset in 0..lines {
                 let line = pic.first_line.saturating_add(offset);
