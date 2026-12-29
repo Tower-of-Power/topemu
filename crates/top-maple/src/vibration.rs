@@ -667,12 +667,11 @@ impl VibrationPack {
             requested_ramp
         };
         let duration_ms = match ramp {
-            Ramp::None if effect.continuous => max_ms,
+            Ramp::None | Ramp::Divergent if effect.continuous => max_ms,
             Ramp::None => cycle_ms.min(max_ms),
             Ramp::Convergent => u32::from(power)
                 .saturating_mul(step_interval_ms)
                 .min(max_ms),
-            Ramp::Divergent if effect.continuous => max_ms,
             Ramp::Divergent => u32::from(MAX_POWER - power + 1)
                 .saturating_mul(step_interval_ms)
                 .min(max_ms),
