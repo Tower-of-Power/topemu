@@ -409,9 +409,10 @@ impl DebugState {
         }
 
         let port = native_md && port_watch(master, start, end);
-        // Native 68000 data probes see the issued 24-bit address regardless
-        // of the board's mapping. Status filters remain specific to ports.
-        let bus_read = native_md && main && kind == AccessKind::Read;
+        // Native 68000 and Z80 read probes see the issued bus address
+        // regardless of the board's mapping. Status filters remain specific
+        // to ports.
+        let bus_read = native_md && kind == AccessKind::Read;
         if !bus_read && !port && (!ram.contains(&start) || !ram.contains(&end)) {
             return Err(DebugError::Unsupported);
         }

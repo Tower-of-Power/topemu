@@ -163,6 +163,27 @@ fn native_bus_reads_keep_address_and_status_limits() {
         pbc_battery().set_rule(read(0x923a..=0x9245, None)),
         Err(DebugError::Unsupported)
     );
+    let z80_read = |addresses, filter| {
+        let mut rule = ram_watch(Z80, addresses, None, Stop);
+        if let RuleSelector::Access { kind, status, .. } = &mut rule.selector {
+            *kind = Read;
+            *status = filter;
+        }
+        rule
+    };
+    debug.set_rule(z80_read(0..=0xffff, None)).unwrap();
+    assert_eq!(
+        debug.set_rule(z80_read(0..=0x1_0000, None)),
+        Err(DebugError::InvalidTarget)
+    );
+    assert_eq!(
+        debug.set_rule(z80_read(0x8300..=0x8310, Some(CycleStatus::Ok as u32))),
+        Err(DebugError::Unsupported)
+    );
+    assert_eq!(
+        pbc_battery().set_rule(z80_read(0x8300..=0x8310, None)),
+        Err(DebugError::Unsupported)
+    );
 }
 
 #[test]
