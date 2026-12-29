@@ -8,11 +8,11 @@ use std::vec::Vec;
 
 use crate::{
     AccessKind, CONTROL_CD, CONTROL_PBH, CONTROL_PBV, CONTROL_PPOP_SHIFT, CONTROL_RM_MASK,
-    CONTROL_T, CONTROL_W_SHIFT, Config, DPYCTL_ORG, DPYCTL_SRE, DPYCTL_SRT, HSTCTLH_CF,
-    HSTCTLH_HLT, HSTCTLH_INCR, HSTCTLH_INCW, HSTCTLH_NMI, HSTCTLH_NMIM, HSTCTLL_INTIN,
-    HSTCTLL_INTOUT, HostReg, INT_DI, INT_HI, INT_WV, INT_X1, INT_X2, Interrupt, IoReg, ST_C, ST_IE,
-    ST_N, ST_PB, ST_RESET, ST_V, ST_Z, State, StepOutcome, Tms34010, Tms34010Bus, apply_ppop,
-    b_reg, vector,
+    CONTROL_T, CONTROL_W_SHIFT, Config, DPYCTL_ORG, DPYCTL_SRE, DPYCTL_SRT, GFX_STACK_MAX,
+    GfxContinuation, GfxOpKind, HSTCTLH_CF, HSTCTLH_HLT, HSTCTLH_INCR, HSTCTLH_INCW, HSTCTLH_NMI,
+    HSTCTLH_NMIM, HSTCTLL_INTIN, HSTCTLL_INTOUT, HostReg, INT_DI, INT_HI, INT_WV, INT_X1, INT_X2,
+    Interrupt, IoReg, ST_C, ST_IE, ST_N, ST_PB, ST_RESET, ST_V, ST_Z, State, StepOutcome, Tms34010,
+    Tms34010Bus, apply_ppop, b_reg, vector,
 };
 use top_state::{Pod, StateError, Stateful, file};
 
@@ -1594,13 +1594,13 @@ fn refcnt_handles_large_wait_state_counts_without_truncation() {
     cpu.step(&mut bus); // MOVI
     cpu.step(&mut bus); // MOVE to CONTROL
     let ref_before = cpu.io_reg(IoReg::Refcnt);
-    let accum_before = cpu.state().refresh_accum;
+    let accum_before = cpu.refresh_accum();
     cpu.step(&mut bus); // NOP: 70_002 states
     let total = u32::from(accum_before) + 70_002;
     let expected_ticks = total / 32;
     let expected_ref = ref_before.wrapping_add((expected_ticks.wrapping_mul(4)) as u16);
     assert_eq!(cpu.io_reg(IoReg::Refcnt), expected_ref);
-    assert_eq!(cpu.state().refresh_accum, (total % 32) as u16);
+    assert_eq!(cpu.refresh_accum(), (total % 32) as u16);
 }
 
 #[test]
@@ -1764,7 +1764,7 @@ fn pixblt_yields_preempts_mid_row_and_between_rows_with_isr_fill() {
     ));
     assert_eq!(cpu.registers().pc, 0x0000_5000);
     assert_eq!(cpu.registers().st & ST_PB, 0);
-    assert_eq!(cpu.state().gfx_stack_len, 1);
+    assert_eq!(cpu.gfx_stack_len(), 1);
 
     // Validate & round-trip savestate RIGHT INSIDE the ISR before ISR runs FILL L.
     let mut isr_state = State::reset(Config::STANDALONE);
@@ -1780,7 +1780,7 @@ fn pixblt_yields_preempts_mid_row_and_between_rows_with_isr_fill() {
     }
     assert_eq!(restored.registers().a[8], 1);
     assert_ne!(restored.registers().st & ST_PB, 0);
-    assert_eq!(restored.state().gfx_stack_len, 0);
+    assert_eq!(restored.gfx_stack_len(), 0);
     assert_eq!(bus.read_word_raw(isr_dst), 0x7777);
     assert_eq!(bus.read_word_raw(isr_dst + 16), 0x7777);
 
@@ -1963,5 +1963,234 @@ fn fully_clipped_fill_advances_refcnt() {
         cpu.io_reg(IoReg::Refcnt),
         ref_before,
         "REFCNT must advance during clipped graphics pixel states"
+    );
+}
+
+#[test]
+fn five_nested_interrupted_fills_restore_every_continuation() {
+    let mut bus = TestBus::new();
+
+    // 6 distinct FILL L operations (level 0 main + 5 nested ISRs 1..=5), so
+    // 5 suspended continuations are live on `gfx_stack` simultaneously.
+    let dst_for = |lvl: u32| 0x0020_0000u32 + lvl * 0x1000;
+    let color_for = |lvl: u32| ((lvl + 1) as u16) * 0x1111;
+
+    let mut cpu = cpu_at(0x0000_1000);
+    cpu.set_b(b_reg::DADDR, dst_for(0));
+    cpu.set_b(b_reg::DPTCH, 48);
+    cpu.set_b(b_reg::DYDX, (1u32 << 16) | 3);
+    cpu.set_b(b_reg::COLOR1, u32::from(color_for(0)));
+
+    bus.load_program(
+        0x0000_1000,
+        &[
+            0x09C0, 16, 0x0580, 0x0150, 0xC000, // PSIZE = 16
+            0x09C0, INT_X1, 0x0580, 0x0110, 0xC000, // INTENB = INT1
+            0x0D60, // EINT
+            0x0FC0, // FILL L (level 0, at 0x10B0)
+            0x0300, // NOP (at 0x10C0)
+        ],
+    );
+
+    let push_b: u16 = (0x8000 >> 2) | (0x8000 >> 3) | (0x8000 >> 7) | (0x8000 >> 9);
+    let pop_b: u16 = (1 << 2) | (1 << 3) | (1 << 7) | (1 << 9);
+    for lvl in 1..=5u32 {
+        let isr_pc = 0x0000_5000 + (lvl - 1) * 0x100;
+        let dst = dst_for(lvl);
+        let col = color_for(lvl);
+        bus.load_program(
+            isr_pc,
+            &[
+                0x099F,
+                push_b,
+                0x09F2,
+                dst as u16,
+                (dst >> 16) as u16,
+                0x09D3,
+                48,
+                0x09F7,
+                0x0003,
+                0x0001,
+                0x09D9,
+                col,
+                0x0D60, // EINT (allow further nesting)
+                0x0FC0, // FILL L (level `lvl`)
+                0x09BF,
+                pop_b,
+                0x0940, // RETI
+            ],
+        );
+    }
+
+    // Reach level 0 FILL L and draw 1 of its 3 pixels.
+    for _ in 0..5 {
+        cpu.step(&mut bus);
+    }
+    assert_eq!(cpu.registers().pc, 0x0000_10B0);
+    cpu.step(&mut bus);
+    assert_ne!(cpu.registers().st & ST_PB, 0);
+    assert_eq!(bus.read_word_raw(dst_for(0)), color_for(0));
+
+    // Nest 5 interrupted FILL L operations (levels 1..=5).
+    for lvl in 1..=5u32 {
+        let isr_pc = 0x0000_5000 + (lvl - 1) * 0x100;
+        bus.set_vector(vector::INT1, isr_pc);
+        cpu.set_int1(true);
+        assert!(matches!(
+            cpu.step(&mut bus),
+            StepOutcome::Interrupt {
+                kind: Interrupt::Int1,
+                ..
+            }
+        ));
+        cpu.set_int1(false);
+        assert_eq!(cpu.registers().pc, isr_pc);
+        assert_eq!(cpu.gfx_stack_len(), lvl as usize);
+
+        // Execute prologue (MMTM + 4 MOVI + EINT = 6 instructions) then 1 pixel of FILL L.
+        for _ in 0..7 {
+            cpu.step(&mut bus);
+        }
+        assert_ne!(cpu.registers().st & ST_PB, 0);
+        assert_eq!(bus.read_word_raw(dst_for(lvl)), color_for(lvl));
+    }
+
+    // Round-trip a savestate right at nesting depth 5 and unwind from the restored CPU.
+    let mut saved = State::reset(Config::STANDALONE);
+    cpu.save_scalars(&mut saved);
+    Tms34010::validate(&saved, cpu.config()).unwrap();
+    let mut restored = Tms34010::power_on(Config::STANDALONE);
+    restored.load_scalars(&saved);
+    assert_eq!(restored.gfx_stack_len(), 5);
+
+    let mut steps = 0usize;
+    while restored.registers().pc != 0x0000_10C0 {
+        restored.step(&mut bus);
+        steps += 1;
+        assert!(steps < 200, "nested FILL L unwind failed to terminate");
+    }
+    assert_eq!(restored.gfx_stack_len(), 0);
+    assert_eq!(restored.registers().st & ST_PB, 0);
+
+    for lvl in 0..=5u32 {
+        let base = dst_for(lvl);
+        let expected = color_for(lvl);
+        for col in 0..3u32 {
+            assert_eq!(bus.read_word_raw(base + col * 16), expected);
+        }
+    }
+}
+
+#[test]
+fn savestate_rejects_non_progressing_gfx_cursors_and_overflow_stack() {
+    struct Bytes<'a>(&'a mut Vec<u8>);
+    impl top_state::Put for Bytes<'_> {
+        fn put(&mut self, bytes: &[u8]) {
+            self.0.extend_from_slice(bytes);
+        }
+    }
+
+    let valid_fill = GfxContinuation {
+        kind: GfxOpKind::FillL,
+        cur_x: 0,
+        cur_y: 0,
+        width: 2,
+        height: 2,
+        src_origin: 0,
+        dst_origin: 0x0020_0000,
+        insn_pc: 0x0000_1000,
+        opcode: 0x0FC0,
+        in_flight: false,
+    };
+
+    // Baseline valid active continuation passes.
+    let mut ok = State::reset(Config::STANDALONE);
+    ok.regs.st |= ST_PB;
+    ok.gfx = valid_fill;
+    assert_eq!(Tms34010::validate(&ok, &Config::STANDALONE), Ok(()));
+
+    // Active raster continuations with non-progressing dimensions or cursors.
+    for (cur_x, cur_y, width, height) in [
+        (2, 0, 2, 2), // cur_x == width
+        (0, 0, 0, 2), // width == 0
+        (0, 0, 2, 0), // height == 0
+        (0, 2, 2, 2), // cur_y == height
+    ] {
+        let mut bad = ok;
+        bad.gfx.cur_x = cur_x;
+        bad.gfx.cur_y = cur_y;
+        bad.gfx.width = width;
+        bad.gfx.height = height;
+        assert_eq!(
+            Tms34010::validate(&bad, &Config::STANDALONE),
+            Err(StateError::InvalidScalar),
+            "expected rejection for cur=({cur_x},{cur_y}) dim=({width},{height})"
+        );
+    }
+
+    // Active continuation without ST.PB set must be rejected.
+    let mut no_pb = ok;
+    no_pb.regs.st &= !ST_PB;
+    assert_eq!(
+        Tms34010::validate(&no_pb, &Config::STANDALONE),
+        Err(StateError::InvalidScalar)
+    );
+
+    // Active LINE continuation with COUNT == 0 must be rejected (would not progress).
+    let mut bad_line = State::reset(Config::STANDALONE);
+    bad_line.regs.st |= ST_PB;
+    bad_line.regs.b[b_reg::COUNT] = 0;
+    bad_line.gfx = GfxContinuation {
+        kind: GfxOpKind::Line0,
+        cur_x: 0,
+        cur_y: 0,
+        width: 0,
+        height: 0,
+        src_origin: 0,
+        dst_origin: 0,
+        insn_pc: 0x0000_1000,
+        opcode: 0xDF1A,
+        in_flight: false,
+    };
+    assert_eq!(
+        Tms34010::validate(&bad_line, &Config::STANDALONE),
+        Err(StateError::InvalidScalar)
+    );
+    bad_line.regs.b[b_reg::COUNT] = 3;
+    assert_eq!(Tms34010::validate(&bad_line, &Config::STANDALONE), Ok(()));
+
+    // Stacked entries with non-progressing cursors/dims must also be rejected.
+    for (cur_x, width) in [(2u16, 2u16), (0, 0)] {
+        let mut bad_stack = State::reset(Config::STANDALONE);
+        bad_stack.gfx_stack_len = 1;
+        bad_stack.gfx_stack[0] = valid_fill;
+        bad_stack.gfx_stack[0].cur_x = cur_x;
+        bad_stack.gfx_stack[0].width = width;
+        assert_eq!(
+            Tms34010::validate(&bad_stack, &Config::STANDALONE),
+            Err(StateError::InvalidScalar)
+        );
+    }
+
+    // Corrupted gfx_stack_len > GFX_STACK_MAX rejected both by validate and wire decode.
+    let mut overflow = State::reset(Config::STANDALONE);
+    overflow.gfx_stack_len = (GFX_STACK_MAX + 1) as u16;
+    assert_eq!(
+        Tms34010::validate(&overflow, &Config::STANDALONE),
+        Err(StateError::InvalidScalar)
+    );
+
+    let mut wire = Vec::new();
+    let clean = State::reset(Config::STANDALONE);
+    clean.put(&mut Bytes(&mut wire));
+    let len = wire.len();
+    // `gfx_stack_len` is the final big-endian u16 field in `State`.
+    let bad_len = ((GFX_STACK_MAX + 1) as u16).to_be_bytes();
+    wire[len - 2] = bad_len[0];
+    wire[len - 1] = bad_len[1];
+    let mut decoded = State::reset(Config::STANDALONE);
+    assert_eq!(
+        decoded.get(&mut wire.as_slice()),
+        Err(StateError::InvalidScalar)
     );
 }

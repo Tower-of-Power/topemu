@@ -519,63 +519,83 @@ impl Tms34010 {
         let src_origin = self.state.gfx.src_origin;
         let dst_origin = self.state.gfx.dst_origin;
 
-        if self.state.gfx.cur_y < height && self.state.gfx.cur_x < width {
-            let row = self.state.gfx.cur_y;
-            let col = self.state.gfx.cur_x;
-            let row_delta = if pbv { -i32::from(row) } else { i32::from(row) };
-            let col_delta = if pbh { -i32::from(col) } else { i32::from(col) };
-
-            let mut draw_this_pixel = true;
-            let dst_bit_addr = if dst_is_xy {
-                let dx = (dst_origin as i16).wrapping_add(col_delta as i16);
-                let dy = ((dst_origin >> 16) as i16).wrapping_add(row_delta as i16);
-                if wmode == 3 && !self.point_in_window(dx, dy) {
-                    draw_this_pixel = false;
+        // Defensive guard against non-progressing cursors (validated on
+        // savestate restore, and also guaranteed to advance or finish here).
+        if width == 0 || height == 0 || self.state.gfx.cur_y >= height {
+            self.finish_gfx(insn_pc);
+            return;
+        }
+        if self.state.gfx.cur_x >= width {
+            self.state.gfx.cur_x = 0;
+            self.state.gfx.cur_y = self.state.gfx.cur_y.wrapping_add(1);
+            if self.state.gfx.cur_y >= height {
+                self.state.regs.b[b_reg::DYDX] = u32::from(width);
+                if !is_fill {
+                    self.state.regs.b[b_reg::SADDR] =
+                        row_advanced_addr(src_origin, height, src_is_xy, src_pitch, pbv);
                 }
-                let dxy = (u32::from(dy as u16) << 16) | u32::from(dx as u16);
-                xy_to_linear(dxy, offset, dst_conv, psize_reg)
+                self.state.regs.b[b_reg::DADDR] =
+                    row_advanced_addr(dst_origin, height, dst_is_xy, dst_pitch, pbv);
+                self.finish_gfx(insn_pc);
+                return;
+            }
+        }
+
+        let row = self.state.gfx.cur_y;
+        let col = self.state.gfx.cur_x;
+        let row_delta = if pbv { -i32::from(row) } else { i32::from(row) };
+        let col_delta = if pbh { -i32::from(col) } else { i32::from(col) };
+
+        let mut draw_this_pixel = true;
+        let dst_bit_addr = if dst_is_xy {
+            let dx = (dst_origin as i16).wrapping_add(col_delta as i16);
+            let dy = ((dst_origin >> 16) as i16).wrapping_add(row_delta as i16);
+            if wmode == 3 && !self.point_in_window(dx, dy) {
+                draw_this_pixel = false;
+            }
+            let dxy = (u32::from(dy as u16) << 16) | u32::from(dx as u16);
+            xy_to_linear(dxy, offset, dst_conv, psize_reg)
+        } else {
+            let row_off = (row_delta as u32).wrapping_mul(dst_pitch);
+            let col_off = (col_delta as u32).wrapping_mul(psize);
+            dst_origin.wrapping_add(row_off).wrapping_add(col_off)
+        };
+
+        if draw_this_pixel {
+            let src_pixel = if is_fill {
+                color1
+            } else if is_expand {
+                let bit_pos = src_origin
+                    .wrapping_add(u32::from(row).wrapping_mul(src_pitch))
+                    .wrapping_add(u32::from(col));
+                let bit = self.read_pixel_field(bus, bit_pos, 1) & 1;
+                if bit != 0 { color1 } else { color0 }
+            } else if src_is_xy {
+                let sx = (src_origin as i16).wrapping_add(col_delta as i16);
+                let sy = ((src_origin >> 16) as i16).wrapping_add(row_delta as i16);
+                let sxy = (u32::from(sy as u16) << 16) | u32::from(sx as u16);
+                let saddr = xy_to_linear(sxy, offset, src_conv, psize_reg);
+                self.read_pixel_linear(bus, saddr)
             } else {
-                let row_off = (row_delta as u32).wrapping_mul(dst_pitch);
+                let row_off = (row_delta as u32).wrapping_mul(src_pitch);
                 let col_off = (col_delta as u32).wrapping_mul(psize);
-                dst_origin.wrapping_add(row_off).wrapping_add(col_off)
+                let saddr = src_origin.wrapping_add(row_off).wrapping_add(col_off);
+                self.read_pixel_linear(bus, saddr)
             };
 
-            if draw_this_pixel {
-                let src_pixel = if is_fill {
-                    color1
-                } else if is_expand {
-                    let bit_pos = src_origin
-                        .wrapping_add(u32::from(row).wrapping_mul(src_pitch))
-                        .wrapping_add(u32::from(col));
-                    let bit = self.read_pixel_field(bus, bit_pos, 1) & 1;
-                    if bit != 0 { color1 } else { color0 }
-                } else if src_is_xy {
-                    let sx = (src_origin as i16).wrapping_add(col_delta as i16);
-                    let sy = ((src_origin >> 16) as i16).wrapping_add(row_delta as i16);
-                    let sxy = (u32::from(sy as u16) << 16) | u32::from(sx as u16);
-                    let saddr = xy_to_linear(sxy, offset, src_conv, psize_reg);
-                    self.read_pixel_linear(bus, saddr)
-                } else {
-                    let row_off = (row_delta as u32).wrapping_mul(src_pitch);
-                    let col_off = (col_delta as u32).wrapping_mul(psize);
-                    let saddr = src_origin.wrapping_add(row_off).wrapping_add(col_off);
-                    self.read_pixel_linear(bus, saddr)
-                };
+            self.write_pixel_linear(bus, dst_bit_addr, src_pixel);
+        }
 
-                self.write_pixel_linear(bus, dst_bit_addr, src_pixel);
-            }
+        // Route internal pixel cycle through `advance_cycles` so REFCNT
+        // advances even for clipped pixels.
+        self.advance_cycles(1);
 
-            // Route internal pixel cycle through `advance_cycles` so REFCNT
-            // advances even for clipped pixels.
-            self.advance_cycles(1);
-
-            let next_x = col.wrapping_add(1);
-            if next_x >= width {
-                self.state.gfx.cur_x = 0;
-                self.state.gfx.cur_y = row.wrapping_add(1);
-            } else {
-                self.state.gfx.cur_x = next_x;
-            }
+        let next_x = col.wrapping_add(1);
+        if next_x >= width {
+            self.state.gfx.cur_x = 0;
+            self.state.gfx.cur_y = row.wrapping_add(1);
+        } else {
+            self.state.gfx.cur_x = next_x;
         }
 
         // Publish consistent architectural row progress (derived purely from

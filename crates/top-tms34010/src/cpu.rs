@@ -16,7 +16,10 @@ use crate::regs::{
     INT_MASK, INT_WV, INT_X1, INT_X2, INTPEND_SW_CLEARABLE, IO_BASE, IO_MASK, Interrupt, IoReg,
     ST_C, ST_IE, ST_MASK, ST_N, ST_PB, ST_V, ST_Z, b_reg, vector,
 };
-use crate::state::{Config, GFX_STACK_DEPTH, GfxContinuation, GfxOpKind, Registers, State};
+use crate::state::{
+    Config, CoreState, GFX_STACK_MAX, GfxContinuation, GfxOpKind, Registers, State,
+};
+use alloc::vec::Vec;
 use top_state::{MemBlock, StateError, Stateful};
 
 /// Result of executing one [`Tms34010::step`].
@@ -37,7 +40,8 @@ pub enum StepOutcome {
 /// Clean-room Texas Instruments TMS34010 Graphics System Processor.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Tms34010 {
-    pub(crate) state: State,
+    pub(crate) state: CoreState,
+    pub(crate) gfx_stack: Vec<GfxContinuation>,
 }
 
 impl Tms34010 {
@@ -45,13 +49,15 @@ impl Tms34010 {
     #[must_use]
     pub const fn power_on(config: Config) -> Self {
         Self {
-            state: State::reset(config),
+            state: CoreState::reset(config),
+            gfx_stack: Vec::new(),
         }
     }
 
     /// Assert hardware reset, preserving static [`Config`].
     pub fn reset(&mut self) {
-        self.state = State::reset(self.state.config);
+        self.state = CoreState::reset(self.state.config);
+        self.gfx_stack.clear();
     }
 
     /// Read-only view of programmer-visible registers.
@@ -113,10 +119,25 @@ impl Tms34010 {
         (self.state.io[IoReg::Hstctll.index()] & HSTCTLL_INTOUT) != 0
     }
 
-    /// Read-only view of the complete serializable state.
+    /// Number of suspended outer `ST.PB` graphics continuations currently on
+    /// the nested interrupt stack.
     #[must_use]
-    pub const fn state(&self) -> &State {
-        &self.state
+    pub fn gfx_stack_len(&self) -> usize {
+        self.gfx_stack.len()
+    }
+
+    /// Current DRAM refresh sub-period accumulator (in `LOCALCLK` states).
+    #[must_use]
+    pub const fn refresh_accum(&self) -> u16 {
+        self.state.refresh_accum
+    }
+
+    /// Build a complete serializable [`State`] snapshot of the CPU.
+    #[must_use]
+    pub fn snapshot(&self) -> State {
+        let mut out = State::reset(self.state.config);
+        self.save_scalars(&mut out);
+        out
     }
 
     /// Drive external level-sensitive `INT1` pin (wired to Midway DMA IRQ).
@@ -722,17 +743,14 @@ impl Tms34010 {
             if (old_st & ST_PB) != 0 && self.state.gfx.kind != GfxOpKind::None {
                 let mut suspended = self.state.gfx;
                 suspended.in_flight = false;
-                let depth = usize::from(self.state.gfx_stack_len);
-                if depth < GFX_STACK_DEPTH {
-                    self.state.gfx_stack[depth] = suspended;
-                    self.state.gfx_stack_len += 1;
-                }
+                self.gfx_stack.push(suspended);
                 self.state.gfx = GfxContinuation::IDLE;
             }
-        } else if matches!(irq, Interrupt::Trap(0)) {
+        } else {
             self.state.gfx = GfxContinuation::IDLE;
-            self.state.gfx_stack = [GfxContinuation::IDLE; GFX_STACK_DEPTH];
-            self.state.gfx_stack_len = 0;
+            if matches!(irq, Interrupt::Trap(0)) {
+                self.gfx_stack.clear();
+            }
         }
 
         // Clear IE and PB upon entering the ISR.
@@ -1003,11 +1021,12 @@ impl Tms34010 {
                 let new_pc = self.pop_u32(bus) & !0xF;
                 self.state.regs.st = new_st;
                 self.state.regs.pc = new_pc;
-                if (new_st & ST_PB) != 0 && self.state.gfx_stack_len > 0 {
-                    self.state.gfx_stack_len -= 1;
-                    let idx = usize::from(self.state.gfx_stack_len);
-                    self.state.gfx = self.state.gfx_stack[idx];
-                    self.state.gfx_stack[idx] = GfxContinuation::IDLE;
+                if (new_st & ST_PB) != 0 {
+                    if let Some(suspended) = self.gfx_stack.pop() {
+                        self.state.gfx = suspended;
+                    }
+                } else {
+                    self.state.gfx = GfxContinuation::IDLE;
                 }
                 self.advance_cycles(2);
             }
@@ -1989,11 +2008,44 @@ impl Stateful for Tms34010 {
     }
 
     fn save_scalars(&self, out: &mut State) {
-        *out = self.state;
+        out.config = self.state.config;
+        out.regs = self.state.regs;
+        out.io = self.state.io;
+        out.cache = self.state.cache;
+        out.int1_line = self.state.int1_line;
+        out.int2_line = self.state.int2_line;
+        out.halted = self.state.halted;
+        out.nmi_pending = self.state.nmi_pending;
+        out.reset_pending = self.state.reset_pending;
+        out.refresh_accum = self.state.refresh_accum;
+        out.cycles = self.state.cycles;
+        out.gfx = self.state.gfx;
+        out.gfx_stack = [GfxContinuation::IDLE; GFX_STACK_MAX];
+        let total = self.gfx_stack.len();
+        let saved = total.min(GFX_STACK_MAX);
+        let start = total - saved;
+        out.gfx_stack[..saved].copy_from_slice(&self.gfx_stack[start..]);
+        out.gfx_stack_len = saved as u16;
     }
 
     fn load_scalars(&mut self, src: &State) {
-        self.state = *src;
+        self.state = CoreState {
+            config: src.config,
+            regs: src.regs,
+            io: src.io,
+            cache: src.cache,
+            int1_line: src.int1_line,
+            int2_line: src.int2_line,
+            halted: src.halted,
+            nmi_pending: src.nmi_pending,
+            reset_pending: src.reset_pending,
+            refresh_accum: src.refresh_accum,
+            cycles: src.cycles,
+            gfx: src.gfx,
+        };
+        let len = usize::from(src.gfx_stack_len).min(GFX_STACK_MAX);
+        self.gfx_stack.clear();
+        self.gfx_stack.extend_from_slice(&src.gfx_stack[..len]);
     }
 
     fn validate(scalars: &State, config: &Config) -> Result<(), StateError> {

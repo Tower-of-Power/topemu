@@ -160,6 +160,8 @@
     reason = "TMS34010 instructions reinterpret fixed-width 16/32-bit bitfields and signed displacements"
 )]
 
+extern crate alloc;
+
 mod alu;
 mod bus;
 mod cache;
@@ -184,4 +186,4 @@ pub use regs::{
     INTPEND_SW_CLEARABLE, IO_BASE, IO_MASK, Interrupt, IoReg, ST_C, ST_FE0, ST_FE1, ST_FS0_MASK,
     ST_FS1_MASK, ST_IE, ST_MASK, ST_N, ST_PB, ST_RESET, ST_V, ST_Z, b_reg, vector,
 };
-pub use state::{Config, GFX_STACK_DEPTH, GfxContinuation, GfxOpKind, Registers, State};
+pub use state::{Config, GFX_STACK_MAX, GfxContinuation, GfxOpKind, Registers, State};

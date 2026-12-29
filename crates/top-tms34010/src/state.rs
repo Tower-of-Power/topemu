@@ -2,12 +2,14 @@
 //! Serializable `T340` savestate layout for [`crate::Tms34010`].
 
 use crate::cache::CacheState;
-use crate::regs::{HSTCTLH_HLT, INT_MASK, IoReg, ST_MASK, ST_RESET};
+use crate::regs::{HSTCTLH_HLT, INT_MASK, IoReg, ST_MASK, ST_PB, ST_RESET, b_reg};
 use top_state::{pod_enum, pod_struct};
 
-/// Maximum nesting depth of suspended `ST.PB` graphics continuations across
-/// nested interrupts.
-pub const GFX_STACK_DEPTH: usize = 4;
+/// Maximum number of suspended `ST.PB` graphics continuations serialized in
+/// a `T340` v1 savestate. At runtime [`crate::Tms34010`] stores suspended
+/// continuations in a dynamically grown `Vec` so nested interrupts never drop
+/// entries.
+pub const GFX_STACK_MAX: usize = 256;
 
 /// Static hardware strap configuration of a TMS34010 instance.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -138,9 +140,14 @@ impl GfxContinuation {
         } else if (self.insn_pc & 0xF) != 0 {
             false
         } else if matches!(self.kind, GfxOpKind::Line0 | GfxOpKind::Line1) {
-            self.cur_x == 0 && self.cur_y == 0 && self.width == 0 && self.height == 0
+            self.cur_x == 0
+                && self.cur_y == 0
+                && self.width == 0
+                && self.height == 0
+                && self.src_origin == 0
+                && self.dst_origin == 0
         } else {
-            self.cur_x <= self.width && self.cur_y <= self.height
+            self.width > 0 && self.height > 0 && self.cur_x < self.width && self.cur_y < self.height
         }
     }
 }
@@ -157,6 +164,52 @@ pod_struct!(GfxContinuation {
     9 => opcode: u16,
     10 => in_flight: bool,
 });
+
+/// Compact runtime scalar state owned by [`crate::Tms34010`] (the nested
+/// graphics continuation stack is stored in a dynamic `Vec` on the CPU).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "models independent hardware pin and latch lines"
+)]
+pub(crate) struct CoreState {
+    pub config: Config,
+    pub regs: Registers,
+    pub io: [u16; 32],
+    pub cache: CacheState,
+    pub int1_line: bool,
+    pub int2_line: bool,
+    pub halted: bool,
+    pub nmi_pending: bool,
+    pub reset_pending: bool,
+    pub refresh_accum: u16,
+    pub cycles: u64,
+    pub gfx: GfxContinuation,
+}
+
+impl CoreState {
+    #[must_use]
+    pub(crate) const fn reset(config: Config) -> Self {
+        let mut io = [0u16; 32];
+        if config.halt_on_reset {
+            io[IoReg::Hstctlh.index()] = HSTCTLH_HLT;
+        }
+        Self {
+            config,
+            regs: Registers::reset(),
+            io,
+            cache: CacheState::reset(),
+            int1_line: false,
+            int2_line: false,
+            halted: config.halt_on_reset,
+            nmi_pending: false,
+            reset_pending: true,
+            refresh_accum: 0,
+            cycles: 0,
+            gfx: GfxContinuation::IDLE,
+        }
+    }
+}
 
 /// Complete serialized scalar state of chunk `T340` v1.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -180,9 +233,9 @@ pub struct State {
     /// Suspended outer graphics continuations pushed when an interrupt preempts
     /// an active `ST.PB = 1` graphics instruction, allowing ISRs to run their
     /// own `FILL`/`PIXBLT`/`LINE` without clobbering the interrupted op.
-    pub gfx_stack: [GfxContinuation; GFX_STACK_DEPTH],
-    /// Number of valid entries in `gfx_stack` (`0..=GFX_STACK_DEPTH`).
-    pub gfx_stack_len: u8,
+    pub gfx_stack: [GfxContinuation; GFX_STACK_MAX],
+    /// Number of valid entries in `gfx_stack` (`0..=GFX_STACK_MAX`).
+    pub gfx_stack_len: u16,
 }
 
 pod_struct!(State {
@@ -198,8 +251,8 @@ pod_struct!(State {
     10 => refresh_accum: u16,
     11 => cycles: u64,
     12 => gfx: GfxContinuation,
-    13 => gfx_stack: [GfxContinuation; 4],
-    14 => gfx_stack_len: u8 => 0..5,
+    13 => gfx_stack: [GfxContinuation; 256],
+    14 => gfx_stack_len: u16 => 0..257,
 });
 
 impl State {
@@ -223,7 +276,7 @@ impl State {
             refresh_accum: 0,
             cycles: 0,
             gfx: GfxContinuation::IDLE,
-            gfx_stack: [GfxContinuation::IDLE; GFX_STACK_DEPTH],
+            gfx_stack: [GfxContinuation::IDLE; GFX_STACK_MAX],
             gfx_stack_len: 0,
         }
     }
@@ -249,11 +302,20 @@ impl State {
         if !self.gfx.valid() {
             return false;
         }
-        if usize::from(self.gfx_stack_len) > GFX_STACK_DEPTH {
+        if self.gfx.kind != GfxOpKind::None && (self.regs.st & ST_PB) == 0 {
             return false;
         }
-        for i in 0..GFX_STACK_DEPTH {
-            if i < usize::from(self.gfx_stack_len) {
+        if matches!(self.gfx.kind, GfxOpKind::Line0 | GfxOpKind::Line1)
+            && (self.regs.b[b_reg::COUNT] as u16) == 0
+        {
+            return false;
+        }
+        let stack_len = usize::from(self.gfx_stack_len);
+        if stack_len > GFX_STACK_MAX {
+            return false;
+        }
+        for i in 0..GFX_STACK_MAX {
+            if i < stack_len {
                 let entry = &self.gfx_stack[i];
                 if entry.kind == GfxOpKind::None || entry.in_flight || !entry.valid() {
                     return false;
