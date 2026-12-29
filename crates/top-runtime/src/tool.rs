@@ -270,7 +270,11 @@ mod tests {
                 prepare(family, image, folder.path()).err()
             };
             let error = error.expect("no firmware is here").to_string();
-            assert!(error.contains("needs firmware"), "{family:?}: {error}");
+            assert!(
+                error.contains("needs firmware")
+                    || (error.contains("firmware,") && error.contains("missing")),
+                "{family:?}: {error}"
+            );
             assert!(error.contains("SHA-1"), "{family:?}: {error}");
         }
         assert!(super::family("md").unwrap_err().contains("gamecom"));

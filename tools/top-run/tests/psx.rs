@@ -75,8 +75,12 @@ fn psx_cli_requires_verified_firmware_even_for_homebrew() {
         .unwrap();
     let error = String::from_utf8(result.stderr).unwrap();
     assert!(!result.status.success() && result.stdout.is_empty());
-    assert!(error.contains("Unusable PlayStation firmware"), "{error}");
-    assert!(error.contains("psx-bios-usa") && error.contains("SHA-1"));
+    assert!(
+        error.contains("psx retail (north-america) firmware"),
+        "{error}"
+    );
+    assert!(error.contains("wrong image for psx-bios-usa"), "{error}");
+    assert!(error.contains("SHA-1"), "{error}");
     assert!(!out.exists());
 }
 
@@ -104,7 +108,10 @@ fn psx_cli_uses_the_disc_region_unless_overridden() {
         let result = command.output().unwrap();
         let error = String::from_utf8(result.stderr).unwrap();
         assert!(!result.status.success() && result.stdout.is_empty());
-        assert!(error.contains("Missing PlayStation firmware"), "{error}");
+        assert!(
+            error.contains("psx retail") && error.contains("missing"),
+            "{error}"
+        );
         assert!(error.contains(slot), "{error}");
     }
 }
