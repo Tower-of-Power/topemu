@@ -566,8 +566,10 @@ pub struct G1Progress {
     pub start_address: u32,
     /// Current memory address (`SB_GDSTARD`).
     pub current_address: u32,
-    /// Total programmed transfer size in bytes (0 before any transfer starts;
-    /// 32 MiB when a started transfer latched `SB_GDLEN == 0`).
+    /// Total programmed transfer size in bytes (`0` after reset, or when a
+    /// zero-encoded 32 MiB length was stopped before any unit committed;
+    /// otherwise retains the latched programmed length even if stopped or
+    /// faulted before the first commit).
     pub total_bytes: u32,
     /// Bytes committed so far (`SB_GDLEND`).
     pub moved_bytes: u32,
@@ -1247,7 +1249,7 @@ impl BusDma {
     #[must_use]
     pub const fn g1_progress(&self) -> G1Progress {
         let state = &self.channels[Channel::Drive as usize];
-        let total_bytes = if state.busy || state.moved != 0 {
+        let total_bytes = if state.busy || state.moved != 0 || state.used.length != 0 {
             bytes(Channel::Drive, state.used.length)
         } else {
             0
@@ -1270,24 +1272,25 @@ impl BusDma {
         }
     }
 
-    /// Side-effect-free readiness check for the next G1 DMA unit (quirk 8).
+    /// Side-effect-free readiness check for the next G1 DMA unit under
+    /// [`Reachability::DREAMCAST`] (quirk 8).
     ///
-    /// Checks `SB_GDAPRO` bounds for main-memory targets before consulting
+    /// Checks `SB_GDAPRO` and destination reachability before consulting
     /// `endpoint`, and never consumes endpoint data or mutates memory.
     #[must_use]
     pub fn g1_readiness<E: G1Endpoint>(&self, endpoint: &E) -> G1Poll {
+        self.g1_readiness_with(endpoint, &Reachability::DREAMCAST)
+    }
+
+    /// As [`BusDma::g1_readiness`], validating non-main destination addresses
+    /// against `policy` before every unit.
+    #[must_use]
+    pub fn g1_readiness_with<E: G1Endpoint>(&self, endpoint: &E, policy: &Reachability) -> G1Poll {
         let Some(request) = self.next(Channel::Drive) else {
             return G1Poll::Idle;
         };
-        if is_main(request.memory)
-            && !self
-                .protection(Channel::Drive)
-                .contains_main_unit(request.memory)
-        {
-            return G1Poll::Fault {
-                request,
-                fault: G1Fault::ProtectionOverrun,
-            };
+        if let Some(fault) = self.check_g1_destination(request.memory, policy) {
+            return G1Poll::Fault { request, fault };
         }
         match endpoint.readiness(request) {
             G1Readiness::Pending { retry_at } => G1Poll::Pending { request, retry_at },
@@ -1307,30 +1310,36 @@ impl BusDma {
         }
     }
 
-    /// Attempts one atomic 32-byte G1 DMA unit transfer (quirk 8).
+    /// Attempts one atomic 32-byte G1 DMA unit transfer under
+    /// [`Reachability::DREAMCAST`] (quirk 8).
     ///
-    /// Protection bounds and endpoint readiness are checked before any memory
-    /// mutation occurs. [`G1Endpoint::commit_unit`] and [`BusDma::moved`] run
-    /// strictly once after memory transfer succeeds.
+    /// Protection bounds, destination reachability, and endpoint readiness are
+    /// checked before any memory mutation occurs. [`G1Endpoint::commit_unit`]
+    /// and [`BusDma::moved`] run strictly once after memory transfer succeeds.
     pub fn g1_step<E: G1Endpoint, M: G1Memory>(
         &mut self,
         endpoint: &mut E,
         memory: &mut M,
         irq: &mut Interrupts,
     ) -> G1StepOutcome {
+        self.g1_step_with(endpoint, memory, &Reachability::DREAMCAST, irq)
+    }
+
+    /// As [`BusDma::g1_step`], validating non-main destination addresses
+    /// against `policy` before every unit.
+    pub fn g1_step_with<E: G1Endpoint, M: G1Memory>(
+        &mut self,
+        endpoint: &mut E,
+        memory: &mut M,
+        policy: &Reachability,
+        irq: &mut Interrupts,
+    ) -> G1StepOutcome {
         let Some(request) = self.next(Channel::Drive) else {
             return G1StepOutcome::Idle;
         };
-        if is_main(request.memory)
-            && !self
-                .protection(Channel::Drive)
-                .contains_main_unit(request.memory)
-        {
-            self.apply_g1_fault(G1Fault::ProtectionOverrun, irq);
-            return G1StepOutcome::Fault {
-                request,
-                fault: G1Fault::ProtectionOverrun,
-            };
+        if let Some(fault) = self.check_g1_destination(request.memory, policy) {
+            self.apply_g1_fault(fault, irq);
+            return G1StepOutcome::Fault { request, fault };
         }
         match endpoint.readiness(request) {
             G1Readiness::Pending { retry_at } => G1StepOutcome::Pending { request, retry_at },
@@ -1373,6 +1382,24 @@ impl BusDma {
                 irq,
             ),
         }
+    }
+
+    fn check_g1_destination(&self, address: u32, policy: &Reachability) -> Option<G1Fault> {
+        if is_main(address) {
+            if !self.protection(Channel::Drive).contains_main_unit(address) {
+                return Some(G1Fault::ProtectionOverrun);
+            }
+        } else {
+            let Some(end) = address.checked_add(UNIT - 1) else {
+                return Some(G1Fault::IllegalAddress);
+            };
+            if !(self.allows_memory_with(Channel::Drive, address, policy)
+                && self.allows_memory_with(Channel::Drive, end, policy))
+            {
+                return Some(G1Fault::IllegalAddress);
+            }
+        }
+        None
     }
 
     fn commit_g1_unit<E: G1Endpoint, M: G1Memory>(

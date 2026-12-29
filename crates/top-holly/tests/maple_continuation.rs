@@ -510,6 +510,7 @@ fn silent_endpoint_waits_for_timeout_without_repolling() {
         MapleStepOutcome::TimedOut { port: 0 }
     );
     assert_eq!(endpoint.poll_count, 1);
+    assert_eq!(endpoint.timeouts, vec![(0, 700)]);
     assert_eq!(ram.read_slice(REPLY_A, 1), vec![NO_RESPONSE]);
     assert_eq!(irq.read(SB_ISTNRM), Some(DONE_BIT));
 }
@@ -700,5 +701,147 @@ fn vblank_delay_reports_waiting_delay_until_delay_over() {
             total_words: 1,
         }
     );
+    assert_eq!(irq.read(SB_ISTNRM), Some(DONE_BIT));
+}
+
+#[test]
+fn scheduler_loop_drains_back_to_back_chunks_without_timeout() {
+    let mut ram = Ram::new();
+    ram.load_words(TABLE, &[LAST, REPLY_A, 0x0000_2086]);
+    ram.fill_words(REPLY_A, 4, SENTINEL);
+
+    let mut ep = ScriptedEndpoint::new(vec![vec![
+        ScriptStep::Chunk {
+            words: vec![0x1111_0001],
+            is_final: false,
+        },
+        ScriptStep::Chunk {
+            words: vec![0x2222_0002],
+            is_final: false,
+        },
+        ScriptStep::Chunk {
+            words: vec![0x3333_0003],
+            is_final: true,
+        },
+    ]]);
+    let (mut host, mut irq) = started_host(TABLE, 0x6155_407F);
+    let mut cont = MapleContinuation::default();
+
+    let mut now = 1_000;
+    assert_eq!(
+        cont.step(&mut host, &mut ep, &mut ram, &mut irq, clk(now, 300)),
+        MapleStepOutcome::ChunkReceived {
+            port: 0,
+            chunk_words: 1,
+            total_words: 1,
+            deadline: 1_300,
+        }
+    );
+    // next_poll_at stays at `now` for immediate drain, not `deadline`.
+    now = cont.next_poll_at().expect("chunk 2 due immediately");
+    assert_eq!(now, 1_000);
+    assert_eq!(
+        cont.step(&mut host, &mut ep, &mut ram, &mut irq, clk(now, 300)),
+        MapleStepOutcome::ChunkReceived {
+            port: 0,
+            chunk_words: 1,
+            total_words: 2,
+            deadline: 1_300,
+        }
+    );
+    now = cont.next_poll_at().expect("chunk 3 due immediately");
+    assert_eq!(now, 1_000);
+    assert_eq!(
+        cont.step(&mut host, &mut ep, &mut ram, &mut irq, clk(now, 300)),
+        MapleStepOutcome::Completed {
+            port: 0,
+            total_words: 3,
+        }
+    );
+    assert_eq!(cont.next_poll_at(), None);
+    assert!(ep.timeouts.is_empty());
+    assert_eq!(
+        ram.read_slice(REPLY_A, 3),
+        vec![0x1111_0001, 0x2222_0002, 0x3333_0003]
+    );
+    assert_eq!(irq.read(SB_ISTNRM), Some(DONE_BIT));
+}
+
+#[test]
+fn retry_at_skips_early_repoll_and_enforces_deadline() {
+    let mut ram = Ram::new();
+    ram.load_words(TABLE, &[LAST, REPLY_A, 0x0000_2086]);
+    ram.fill_words(REPLY_A, 2, SENTINEL);
+
+    let mut ep = ScriptedEndpoint::new(vec![vec![
+        ScriptStep::PendingUntil(1_020),
+        ScriptStep::Chunk {
+            words: vec![0x0020_0007],
+            is_final: true,
+        },
+    ]]);
+    let (mut host, mut irq) = started_host(TABLE, 0x6155_407F);
+    let mut cont = MapleContinuation::default();
+
+    assert_eq!(
+        cont.step(&mut host, &mut ep, &mut ram, &mut irq, clk(1_000, 15)),
+        MapleStepOutcome::Pending {
+            port: 0,
+            retry_at: Some(1_020),
+            deadline: 1_015,
+        }
+    );
+    assert_eq!(ep.poll_count, 1);
+
+    // Stepping before retry_at must not re-poll the endpoint.
+    assert_eq!(
+        cont.step(&mut host, &mut ep, &mut ram, &mut irq, clk(1_010, 15)),
+        MapleStepOutcome::Pending {
+            port: 0,
+            retry_at: Some(1_020),
+            deadline: 1_015,
+        }
+    );
+    assert_eq!(ep.poll_count, 1);
+
+    // Deadline at 1_015 still fires even though retry_at is 1_020.
+    assert_eq!(cont.next_poll_at(), Some(1_015));
+    assert_eq!(
+        cont.step(&mut host, &mut ep, &mut ram, &mut irq, clk(1_015, 15)),
+        MapleStepOutcome::TimedOut { port: 0 }
+    );
+    assert_eq!(ep.poll_count, 1);
+    assert_eq!(ep.timeouts, vec![(0, 1_015)]);
+    assert_eq!(ram.read_slice(REPLY_A, 1), vec![NO_RESPONSE]);
+}
+
+#[test]
+fn late_final_chunk_at_or_after_deadline_is_rejected_without_payload_write() {
+    let mut ram = Ram::new();
+    ram.load_words(TABLE, &[LAST, REPLY_A, 0x0000_2086]);
+    ram.fill_words(REPLY_A, 4, SENTINEL);
+
+    // Reply becomes ready exactly at the deadline (1_100) and must be rejected.
+    let mut late = ScriptedEndpoint::new(vec![vec![
+        ScriptStep::PendingUntil(1_100),
+        ScriptStep::Chunk {
+            words: vec![0x0020_0008, 0x9999_8888],
+            is_final: true,
+        },
+    ]]);
+    let (mut host, mut irq) = started_host(TABLE, 0x6155_407F);
+    let mut cont = MapleContinuation::default();
+
+    assert!(matches!(
+        cont.step(&mut host, &mut late, &mut ram, &mut irq, clk(1_000, 100)),
+        MapleStepOutcome::Pending { .. }
+    ));
+    assert_eq!(
+        cont.step(&mut host, &mut late, &mut ram, &mut irq, clk(1_100, 100)),
+        MapleStepOutcome::TimedOut { port: 0 }
+    );
+    assert_eq!(late.poll_count, 1);
+    assert_eq!(late.timeouts, vec![(0, 1_100)]);
+    assert_eq!(ram.read_slice(REPLY_A, 2), vec![NO_RESPONSE, SENTINEL]);
     assert_eq!(irq.read(SB_ISTNRM), Some(DONE_BIT));
 }

@@ -679,3 +679,86 @@ fn parameterized_reachability_dreamcast_vs_naomi() {
     assert_eq!(irq.read(SB_ISTERR), Some(0));
     assert!(dma.is_valid());
 }
+
+#[test]
+fn non_main_reachability_is_rechecked_before_every_unit() {
+    let mut dma = BusDma::default();
+    let mut irq = Interrupts::default();
+    let mut mem = SparseMemory::new();
+    let edge = 0x07FF_FFE0;
+    mem.fill(edge, 64, SENTINEL);
+
+    for (offset, value) in [
+        (SB_GDSTAR, edge),
+        (SB_GDLEN, 64),
+        (SB_GDDIR, 1),
+        (SB_GDEN, 1),
+        (SB_GDST, 1),
+    ] {
+        dma.write_with_reachability(offset, value, &Reachability::NAOMI, &mut irq);
+    }
+    assert_eq!(irq.read(SB_ISTERR), Some(0));
+    let payload: Vec<u8> = (0u8..64).map(|i| i.wrapping_add(0x10)).collect();
+    let mut endpoint = SyntheticEndpoint::new(payload.clone(), 64);
+
+    // First unit at 0x07FF_FFE0 is legal under NAOMI and commits once.
+    assert_eq!(
+        dma.g1_step_with(&mut endpoint, &mut mem, &Reachability::NAOMI, &mut irq),
+        G1StepOutcome::Committed {
+            request: g1_move(edge, true),
+            valid_bytes: 32,
+            transfer_ticks: 64,
+            state: G1TransferState::InProgress,
+        }
+    );
+    assert_eq!(mem.slice(edge, 32), payload[0..32]);
+
+    // Second unit at 0x0800_0000 leaves NAOMI reachability and faults before mutation.
+    assert_eq!(
+        dma.g1_readiness_with(&endpoint, &Reachability::NAOMI),
+        G1Poll::Fault {
+            request: g1_move(0x0800_0000, true),
+            fault: G1Fault::IllegalAddress,
+        }
+    );
+    assert_eq!(
+        dma.g1_step_with(&mut endpoint, &mut mem, &Reachability::NAOMI, &mut irq),
+        G1StepOutcome::Fault {
+            request: g1_move(0x0800_0000, true),
+            fault: G1Fault::IllegalAddress,
+        }
+    );
+    assert_eq!(mem.slice(0x0800_0000, 32), vec![SENTINEL; 32]);
+    assert_eq!((endpoint.commit_calls, endpoint.cursor), (1, 32));
+    assert_eq!(irq.read(SB_ISTERR), Some(1 << error::G1_ILLEGAL_ADDRESS));
+    assert!(!dma.busy(Channel::Drive));
+    assert_eq!(dma.read(SB_GDEN), Some(0));
+}
+
+#[test]
+fn g1_progress_retains_programmed_total_when_stopped_before_first_commit() {
+    let mut dma = BusDma::default();
+    let mut irq = Interrupts::default();
+    let base = 0x0C00_2000;
+    assert_eq!(dma.g1_progress().total_bytes, 0);
+
+    open_g1(&mut dma, &mut irq, 0x40, 0x7F);
+    start_g1(&mut dma, &mut irq, base, 64, true);
+    assert_eq!(dma.g1_progress().total_bytes, 64);
+
+    // Disable before any unit commits: total_bytes stays 64, remaining clears to 0.
+    dma.write(SB_GDEN, 0, &mut irq);
+    assert_eq!(
+        dma.g1_progress(),
+        G1Progress {
+            enabled: false,
+            busy: false,
+            to_memory: true,
+            start_address: base,
+            current_address: base,
+            total_bytes: 64,
+            moved_bytes: 0,
+            remaining_bytes: 0,
+        }
+    );
+}
