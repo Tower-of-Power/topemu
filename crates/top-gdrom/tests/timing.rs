@@ -131,6 +131,8 @@ impl TimedRig {
         assert_eq!(rig.packet_pio(&[0]).1, 6);
         assert_eq!(rig.sense(), Sense::LID_CLOSED);
         assert_eq!(rig.packet_pio(&[0]).1, 0);
+        rig.drive.write(Register::ByteCountLow, 0);
+        rig.drive.write(Register::ByteCountHigh, 0);
         rig
     }
 
@@ -390,7 +392,9 @@ fn seek_curve_scales_monotonically_and_meets_official_one_third_stroke_bound() {
     assert_eq!(rig.place(), (DriveStatus::Seek as u8, 45_150));
     let short_dur = rig.drive.motion_duration_ns().expect("short seek");
     assert_eq!(short_dur, short);
-    rig.advance_ns(short_dur - 1);
+    let remaining = rig.motion_due.expect("short seek due") - rig.now_ns;
+    assert!(remaining > 1);
+    rig.advance_ns(remaining - 1);
     assert_eq!(rig.status() & STATUS_DSC, 0);
     rig.advance_ns(1);
     assert_eq!(rig.status() & STATUS_DSC, STATUS_DSC);
