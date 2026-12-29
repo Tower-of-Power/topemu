@@ -296,6 +296,21 @@ pub enum Cause {
     },
 }
 
+impl Diagnostic {
+    /// The key of the part at fault, or of the machine when the cause is not
+    /// one part.
+    #[must_use]
+    pub const fn key(&self) -> &'static str {
+        match self.cause {
+            Cause::UnknownRole(role)
+            | Cause::Mismatch { role, .. }
+            | Cause::Missing { role, .. }
+            | Cause::Conflict { role, .. } => role,
+            Cause::Unsupported | Cause::InvalidSet => self.target.machine,
+        }
+    }
+}
+
 impl fmt::Display for Choice {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

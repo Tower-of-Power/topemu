@@ -1214,7 +1214,6 @@ impl Problem {
 
     /// The words of [`Problem::family`] for a launcher whose family is not
     /// declared.
-    #[cfg_attr(not(test), allow(dead_code))] // The next families use it (#3401).
     pub(crate) fn firmware_catalogue(family: Family, diagnostic: Box<Diagnostic>) -> Self {
         let detail = diagnostic.to_string();
         Self {
@@ -1770,6 +1769,15 @@ pub(crate) fn from_start(error: &io::Error, save: &Path) -> Problem {
     {
         let detail = format!("{}: {}", tmss.path.display(), tmss.error);
         return Problem::new(tmss.to_string(), detail);
+    }
+    if let Some(FirmwareError {
+        family,
+        fault: FirmwareFault::Catalogue(diagnostic),
+    }) = error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<FirmwareError>())
+    {
+        return Problem::firmware_catalogue(*family, diagnostic.clone());
     }
     #[cfg(any(unix, windows))]
     if let Some(libretro) = error
@@ -2603,6 +2611,60 @@ pub(crate) mod tests {
                 );
             }
         }
+    }
+
+    /// The error of a real console start keeps its catalogue facts.
+    #[test]
+    fn a_pippin_start_without_firmware_names_the_board_and_no_path() {
+        use top_host_api::clock::{ClockChoice, HostInstant};
+        use top_runtime::{
+            config::Config,
+            family::pippin::{Console, MODEL_KEY, ROM_KEY},
+            start::{Content, StartRequest},
+        };
+
+        let scratch = crate::launch::tests::Scratch::new("pippin-firmware");
+        let saves = scratch.0.join("saves");
+        let mut config = Config::default();
+        config.options.insert(ROM_KEY.into(), "1.0".into());
+        config.options.insert(MODEL_KEY.into(), "atmark".into());
+        let profile = top_content::Profile::from_key("apple.pippin").unwrap();
+        let request = StartRequest {
+            config: &config,
+            key: "disc",
+            content: &Content::new(profile, []),
+            firmware: &scratch.0,
+        };
+        let clock = ClockChoice::Host(HostInstant {
+            utc: 15,
+            offset_seconds: 0,
+        });
+        let error = Console::open(
+            &request,
+            top_core::pippin::DiscSet::default(),
+            clock,
+            Some(saves.clone().into()),
+        )
+        .err()
+        .unwrap();
+        let problem = from_start(&error, &saves);
+        assert!(matches!(problem.kind, ProblemKind::FirmwareCatalogue(_)));
+        assert!(problem.firmware);
+        assert_eq!(problem.firmware_system, Some(Family::Pippin.system()));
+        assert_eq!(
+            problem.summary,
+            "Pippin Atmark (Japan) needs lane 1 for ROM 1.0. \
+             Add the missing file in Settings → BIOS."
+        );
+        let portuguese = problem.message_in(&LocaleSnapshot::for_tag("pt-BR"));
+        assert!(
+            portuguese.contains("Pippin Atmark (Japão) precisa de faixa 1 para ROM 1.0"),
+            "{portuguese}"
+        );
+        for text in [&problem.summary, &problem.detail, &portuguese] {
+            assert!(!text.contains(['/', '\\']), "{text}");
+        }
+        assert!(!saves.exists());
     }
 
     #[test]

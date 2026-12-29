@@ -36,6 +36,7 @@ fn run(family: Family, image: &[u8], settings: &Settings, report: &mut Report) {
                 FirmwareFault::Wrong { image, .. } | FirmwareFault::Unusable { image, .. } => {
                     vec![image.slot.key()]
                 }
+                FirmwareFault::Catalogue(diagnostic) => vec![diagnostic.key()],
             };
             return;
         }

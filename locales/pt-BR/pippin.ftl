@@ -42,13 +42,13 @@ firmware-model-pippin-atworld = @WORLD
 # Context: Pippin console model, $model in error-firmware-catalogue-board. A product name. Room: ~15 characters.
 firmware-model-pippin-kmp2000 = KMP 2000
 # Context: One of the four ROM chips, which together fill the data bus, $role in a sentence such as “needs lane 1 for ROM 1.0”. Room: ~20 characters.
-firmware-role-pippin-lane-1 = lane 1
+firmware-role-pippin-lane-1 = faixa 1
 # Context: One of the four ROM chips, which together fill the data bus, $role in a sentence such as “needs lane 2 for ROM 1.0”. Room: ~20 characters.
-firmware-role-pippin-lane-2 = lane 2
+firmware-role-pippin-lane-2 = faixa 2
 # Context: One of the four ROM chips, which together fill the data bus, $role in a sentence such as “needs lane 3 for ROM 1.0”. Room: ~20 characters.
-firmware-role-pippin-lane-3 = lane 3
+firmware-role-pippin-lane-3 = faixa 3
 # Context: One of the four ROM chips, which together fill the data bus, $role in a sentence such as “needs lane 4 for ROM 1.0”. Room: ~20 characters.
-firmware-role-pippin-lane-4 = lane 4
+firmware-role-pippin-lane-4 = faixa 4
 # Context: The one file with the whole system ROM, $role in a sentence such as “needs the complete ROM image for ROM 1.3”. Room: ~30 characters.
 firmware-role-pippin-image = imagem completa da ROM
 # Context: Pippin system ROM revision, $revision in the firmware messages. Room: ~20 characters.

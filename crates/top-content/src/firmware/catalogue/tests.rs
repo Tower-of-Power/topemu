@@ -626,3 +626,44 @@ fn every_diagnostic_states_its_board_candidate_role_and_images() {
         format!("{board}revision b (stock): invalid catalogue entry")
     );
 }
+
+#[test]
+fn a_diagnostic_is_keyed_by_the_part_or_by_the_machine() {
+    let role = "left";
+    let image = Measured::file(b"abc").image();
+    for (cause, key) in [
+        (Cause::UnknownRole(role), role),
+        (
+            Cause::Mismatch {
+                role,
+                expected: vec![image],
+                found: image,
+            },
+            role,
+        ),
+        (
+            Cause::Missing {
+                role,
+                expected: vec![image],
+            },
+            role,
+        ),
+        (
+            Cause::Conflict {
+                role,
+                other: Choice::Automatic,
+            },
+            role,
+        ),
+        (Cause::Unsupported, "example"),
+        (Cause::InvalidSet, "example"),
+    ] {
+        let diagnostic = Diagnostic {
+            target: TARGET,
+            requested: Choice::Automatic,
+            choice: Choice::Automatic,
+            cause,
+        };
+        assert_eq!(diagnostic.key(), key);
+    }
+}
