@@ -117,15 +117,18 @@
 //!    `0` = disabled, `1` = pick/hit-detect (inhibit all writes, set `WVP` on
 //!    inside hit), `2` = abort `PIXBLT`/`FILL` and set `WVP` if any corner is
 //!    outside, `3` = clip silently per pixel.
-//! 6. **Interrupts and `ST.PB` resume** \[1] §9: Vectors occupy
-//!    `0xFFFF_FC00..=0xFFFF_FFE0` (`RESET` `FFE0`, `INT1` `FFC0`, `INT2`
-//!    `FFA0`, `NMI` `FEE0`, `HI` `FEC0`, `DI` `FEA0`, `WV` `FE80`, `ILLOP`
-//!    `FC20`, `TRAP n` `FFE0 - 0x20*n`). `INTPEND.DIP` and `INTPEND.WVP` clear
-//!    on writing `0`. Interruptible `PIXBLT`/`FILL`/`LINE` save continuation
-//!    state with `ST.PB = 1` and resume seamlessly on `RETI`.
+//! 6. **Interrupts and `ST.PB` resume** \[1] §9 (Table 8-1): Priority order is
+//!    `RESET > NMI > HI > DI > WV > INT1 > INT2` (internal interrupts outrank
+//!    external). Vectors occupy `0xFFFF_FC00..=0xFFFF_FFE0` (`RESET` `FFE0`,
+//!    `INT1` `FFC0`, `INT2` `FFA0`, `NMI` `FEE0`, `HI` `FEC0`, `DI` `FEA0`,
+//!    `WV` `FE80`, `ILLOP` `FC20`, `TRAP n` `FFE0 - 0x20*n`). `TRAP 0` jumps
+//!    to the reset vector without pushing `PC`/`ST` onto `SP`. `INTPEND.DIP`
+//!    and `INTPEND.WVP` clear on writing `0`. Interruptible `PIXBLT`/`FILL`/
+//!    `LINE` yield per pixel with `ST.PB = 1` and preserve suspended
+//!    continuations across nested ISR graphics operations until `RETI`.
 //! 7. **Savestate identity (`T340` v1)**: Serializes all registers, 28 I/O
 //!    registers, 256-byte cache tags/LRU/words, IRQ/host state, refresh
-//!    accumulator, cycle count, and active `ST.PB` graphics continuation.
+//!    accumulator, cycle count, and active + stacked `ST.PB` continuations.
 //!
 //! # Known unknowns
 //!
@@ -181,4 +184,4 @@ pub use regs::{
     INTPEND_SW_CLEARABLE, IO_BASE, IO_MASK, Interrupt, IoReg, ST_C, ST_FE0, ST_FE1, ST_FS0_MASK,
     ST_FS1_MASK, ST_IE, ST_MASK, ST_N, ST_PB, ST_RESET, ST_V, ST_Z, b_reg, vector,
 };
-pub use state::{Config, GfxContinuation, GfxOpKind, Registers, State};
+pub use state::{Config, GFX_STACK_DEPTH, GfxContinuation, GfxOpKind, Registers, State};

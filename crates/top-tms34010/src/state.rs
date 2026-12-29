@@ -2,8 +2,12 @@
 //! Serializable `T340` savestate layout for [`crate::Tms34010`].
 
 use crate::cache::CacheState;
-use crate::regs::{HSTCTLH_HLT, IoReg, ST_MASK, ST_RESET};
+use crate::regs::{HSTCTLH_HLT, INT_MASK, IoReg, ST_MASK, ST_RESET};
 use top_state::{pod_enum, pod_struct};
+
+/// Maximum nesting depth of suspended `ST.PB` graphics continuations across
+/// nested interrupts.
+pub const GFX_STACK_DEPTH: usize = 4;
 
 /// Static hardware strap configuration of a TMS34010 instance.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -61,7 +65,8 @@ pod_struct!(Registers {
     5 => st: u32,
 });
 
-/// Active interruptible graphics operation kind saved across `ST.PB` interrupts.
+/// Active interruptible graphics operation kind saved across `ST.PB` yields
+/// and interrupts.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
 pub enum GfxOpKind {
@@ -103,6 +108,13 @@ pub struct GfxContinuation {
     pub height: u16,
     pub src_origin: u32,
     pub dst_origin: u32,
+    /// Word-aligned bit address of the graphics instruction being executed.
+    pub insn_pc: u32,
+    /// Primary 16-bit opcode word of the graphics instruction.
+    pub opcode: u16,
+    /// `true` while executing continuously between pixel slices (no refetch);
+    /// cleared to `false` when pushed across an interrupt so `RETI` re-fetches.
+    pub in_flight: bool,
 }
 
 impl GfxContinuation {
@@ -114,12 +126,17 @@ impl GfxContinuation {
         height: 0,
         src_origin: 0,
         dst_origin: 0,
+        insn_pc: 0,
+        opcode: 0,
+        in_flight: false,
     };
 
     #[must_use]
     pub fn valid(&self) -> bool {
         if self.kind == GfxOpKind::None {
             *self == Self::IDLE
+        } else if (self.insn_pc & 0xF) != 0 {
+            false
         } else if matches!(self.kind, GfxOpKind::Line0 | GfxOpKind::Line1) {
             self.cur_x == 0 && self.cur_y == 0 && self.width == 0 && self.height == 0
         } else {
@@ -136,6 +153,9 @@ pod_struct!(GfxContinuation {
     5 => height: u16,
     6 => src_origin: u32,
     7 => dst_origin: u32,
+    8 => insn_pc: u32,
+    9 => opcode: u16,
+    10 => in_flight: bool,
 });
 
 /// Complete serialized scalar state of chunk `T340` v1.
@@ -157,6 +177,12 @@ pub struct State {
     pub refresh_accum: u16,
     pub cycles: u64,
     pub gfx: GfxContinuation,
+    /// Suspended outer graphics continuations pushed when an interrupt preempts
+    /// an active `ST.PB = 1` graphics instruction, allowing ISRs to run their
+    /// own `FILL`/`PIXBLT`/`LINE` without clobbering the interrupted op.
+    pub gfx_stack: [GfxContinuation; GFX_STACK_DEPTH],
+    /// Number of valid entries in `gfx_stack` (`0..=GFX_STACK_DEPTH`).
+    pub gfx_stack_len: u8,
 }
 
 pod_struct!(State {
@@ -172,6 +198,8 @@ pod_struct!(State {
     10 => refresh_accum: u16,
     11 => cycles: u64,
     12 => gfx: GfxContinuation,
+    13 => gfx_stack: [GfxContinuation; 4],
+    14 => gfx_stack_len: u8 => 0..5,
 });
 
 impl State {
@@ -195,6 +223,8 @@ impl State {
             refresh_accum: 0,
             cycles: 0,
             gfx: GfxContinuation::IDLE,
+            gfx_stack: [GfxContinuation::IDLE; GFX_STACK_DEPTH],
+            gfx_stack_len: 0,
         }
     }
 
@@ -219,10 +249,23 @@ impl State {
         if !self.gfx.valid() {
             return false;
         }
+        if usize::from(self.gfx_stack_len) > GFX_STACK_DEPTH {
+            return false;
+        }
+        for i in 0..GFX_STACK_DEPTH {
+            if i < usize::from(self.gfx_stack_len) {
+                let entry = &self.gfx_stack[i];
+                if entry.kind == GfxOpKind::None || entry.in_flight || !entry.valid() {
+                    return false;
+                }
+            } else if self.gfx_stack[i] != GfxContinuation::IDLE {
+                return false;
+            }
+        }
         if (self.io[IoReg::Hstadrl.index()] & 0xF) != 0 {
             return false;
         }
-        if (self.io[IoReg::Intenb.index()] & !crate::regs::INT_MASK) != 0 {
+        if (self.io[IoReg::Intenb.index()] & !INT_MASK) != 0 {
             return false;
         }
         true

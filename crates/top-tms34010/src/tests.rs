@@ -143,6 +143,18 @@ fn cpu_at(pc: u32) -> Tms34010 {
     cpu
 }
 
+/// Step a multi-pixel interruptible graphics instruction (`FILL`/`PIXBLT`/`LINE`)
+/// to completion across its bounded pixel slices.
+fn step_gfx_to_completion(cpu: &mut Tms34010, bus: &mut impl Tms34010Bus) {
+    cpu.step(bus);
+    let mut guard = 0usize;
+    while (cpu.registers().st & ST_PB) != 0 {
+        cpu.step(bus);
+        guard += 1;
+        assert!(guard < 10_000, "graphics instruction did not terminate");
+    }
+}
+
 /// Pack 16-bit `(x, y)` coordinates into a TMS34010 XY register value.
 const fn pack_xy(x: u16, y: u16) -> u32 {
     ((y as u32) << 16) | (x as u32)
@@ -741,7 +753,7 @@ fn pixblt_fill_pixt_line_window_modes_pmask_and_post_ppop_transparency() {
         cpu.set_b(b_reg::DYDX, (6u32 << 16) | 6);
         cpu.set_b(b_reg::COLOR1, 0x5A);
         bus.load_program(0x0000_1000, &[0x0FE0]); // FILL XY
-        cpu.step(&mut bus);
+        step_gfx_to_completion(&mut cpu, &mut bus);
         assert_eq!(
             cpu.io_reg(IoReg::Intpend) & INT_WV,
             0,
@@ -802,7 +814,7 @@ fn pixblt_fill_pixt_line_window_modes_pmask_and_post_ppop_transparency() {
         cpu.set_b(b_reg::COLOR0, 0x00); // transparent when T=1
         cpu.set_b(b_reg::COLOR1, 0xEE);
         bus.load_program(0x0000_1000, &[0x0FA0]); // PIXBLT B,XY
-        cpu.step(&mut bus);
+        step_gfx_to_completion(&mut cpu, &mut bus);
         assert_eq!(
             bus.read_byte_raw(px_addr(0, 0)),
             0x11,
@@ -829,7 +841,7 @@ fn pixblt_fill_pixt_line_window_modes_pmask_and_post_ppop_transparency() {
         cpu.set_b(b_reg::DADDR, (2u32 << 16) | 7); // right-most dest (7, 2)
         cpu.set_b(b_reg::DYDX, (1u32 << 16) | 2);
         bus.load_program(0x0000_1000, &[0x0F60]); // PIXBLT XY,XY
-        cpu.step(&mut bus);
+        step_gfx_to_completion(&mut cpu, &mut bus);
         assert_eq!(bus.read_byte_raw(px_addr(7, 2)), 50, "MAX(50, 20) = 50");
         assert_eq!(bus.read_byte_raw(px_addr(6, 2)), 30, "MAX(10, 30) = 30");
     }
@@ -846,7 +858,7 @@ fn pixblt_fill_pixt_line_window_modes_pmask_and_post_ppop_transparency() {
         cpu.set_b(b_reg::INC2, 1); // major (+1, 0)
         cpu.set_b(b_reg::PATTRN, 0xFFFF_FFFF);
         bus.load_program(0x0000_1000, &[0xDF1A]); // LINE 0
-        cpu.step(&mut bus);
+        step_gfx_to_completion(&mut cpu, &mut bus);
         for i in 0..4 {
             assert_eq!(bus.read_byte_raw(px_addr(i, i)), 0xCC);
         }
@@ -1226,37 +1238,10 @@ fn interrupts_crt_dpyint_dpytap_refcnt_and_host_interface() {
         0x1000u16.wrapping_sub(230 * 0x10)
     );
 
-    // Assert INT1 and INT2 simultaneously with DI -> INT1 > INT2 > DI priority!
+    // Assert INT1 and INT2 simultaneously with DI -> per TI Table 8-1,
+    // internal DI outranks external INT1, and INT1 outranks INT2!
     cpu.set_int1(true);
     cpu.set_int2(true);
-    let out = cpu.step(&mut bus);
-    assert!(matches!(
-        out,
-        StepOutcome::Interrupt {
-            kind: Interrupt::Int1,
-            ..
-        }
-    ));
-    cpu.set_int1(false);
-    cpu.step(&mut bus); // MOVK 1, A11
-    cpu.step(&mut bus); // RETI
-    assert_eq!(cpu.registers().a[11], 1);
-
-    // Next step takes INT2 (higher priority than DI).
-    let out = cpu.step(&mut bus);
-    assert!(matches!(
-        out,
-        StepOutcome::Interrupt {
-            kind: Interrupt::Int2,
-            ..
-        }
-    ));
-    cpu.set_int2(false);
-    cpu.step(&mut bus); // MOVK 3, A14
-    cpu.step(&mut bus); // RETI
-    assert_eq!(cpu.registers().a[14], 3);
-
-    // Next step takes DI, clears DIP via write-0-to-clear, and returns.
     let out = cpu.step(&mut bus);
     assert!(matches!(
         out,
@@ -1270,6 +1255,34 @@ fn interrupts_crt_dpyint_dpytap_refcnt_and_host_interface() {
     }
     assert_eq!(cpu.registers().a[12], 2);
     assert_eq!(cpu.io_reg(IoReg::Intpend) & INT_DI, 0);
+
+    // Next step takes INT1 (higher priority than INT2).
+    let out = cpu.step(&mut bus);
+    assert!(matches!(
+        out,
+        StepOutcome::Interrupt {
+            kind: Interrupt::Int1,
+            ..
+        }
+    ));
+    cpu.set_int1(false);
+    cpu.step(&mut bus); // MOVK 1, A11
+    cpu.step(&mut bus); // RETI
+    assert_eq!(cpu.registers().a[11], 1);
+
+    // Next step takes INT2.
+    let out = cpu.step(&mut bus);
+    assert!(matches!(
+        out,
+        StepOutcome::Interrupt {
+            kind: Interrupt::Int2,
+            ..
+        }
+    ));
+    cpu.set_int2(false);
+    cpu.step(&mut bus); // MOVK 3, A14
+    cpu.step(&mut bus); // RETI
+    assert_eq!(cpu.registers().a[14], 3);
 
     // Host Interface test: HSTDATA auto-increment, HSTCTLL asymmetry, HLT, CF, NMI.
     cpu.host_write_reg(&mut bus, HostReg::Hstadrh, 0x0003);
@@ -1339,85 +1352,411 @@ fn interrupts_crt_dpyint_dpytap_refcnt_and_host_interface() {
 }
 
 #[test]
-fn mid_pixblt_interrupt_resume_and_savestate_in_isr() {
-    /// Custom bus that asserts INT1 on the 3rd pixel write so FILL L is
-    /// preempted mid-operation via `ST.PB = 1`!
-    struct PreemptBus {
-        inner: TestBus,
-        trigger_count: usize,
-        triggered: bool,
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies full 6-level hardware interrupt priority sequence NMI > HI > DI > WV > INT1 > INT2"
+)]
+fn interrupt_priority_order_nmi_hi_di_wv_int1_int2() {
+    let mut bus = TestBus::new();
+    let mut cpu = cpu_at(0x0000_1000);
+    bus.set_vector(vector::NMI, 0x0000_4000);
+    bus.set_vector(vector::HI, 0x0000_4100);
+    bus.set_vector(vector::DI, 0x0000_4200);
+    bus.set_vector(vector::WV, 0x0000_4300);
+    bus.set_vector(vector::INT1, 0x0000_4400);
+    bus.set_vector(vector::INT2, 0x0000_4500);
+    for addr in [
+        0x0000_4000u32,
+        0x0000_4100,
+        0x0000_4200,
+        0x0000_4300,
+        0x0000_4400,
+        0x0000_4500,
+    ] {
+        bus.load_program(addr, &[0x0940]); // RETI
     }
 
-    impl Tms34010Bus for PreemptBus {
-        fn read_word(&mut self, bit_addr: u32, kind: AccessKind) -> u16 {
-            self.inner.read_word(bit_addr, kind)
-        }
-        fn write_word(&mut self, bit_addr: u32, data: u16, kind: AccessKind) {
-            self.inner.write_word(bit_addr, data, kind);
-            if kind == AccessKind::Pixel {
-                self.trigger_count += 1;
-            }
-        }
+    // Enable all maskable IRQs (HI, DI, WV, INT1, INT2) + global IE.
+    // Trigger WV via mode-2 PIXT outside window [0..0, 0..0].
+    cpu.set_b(b_reg::WSTART, 0);
+    cpu.set_b(b_reg::WEND, 0);
+    cpu.set_a(1, pack_xy(5, 5)); // outside window
+    bus.load_program(
+        0x0000_1000,
+        &[
+            0x09C0,
+            2 << CONTROL_W_SHIFT,
+            0x0580,
+            0x00B0,
+            0xC000, // CONTROL W=2
+            0xF001, // PIXT A0, *A1.XY -> sets INTPEND.WVP
+            0x09C0,
+            INT_HI | INT_DI | INT_WV | INT_X1 | INT_X2,
+            0x0580,
+            0x0110,
+            0xC000, // INTENB = all
+            0x0D60, // EINT
+            0x0300, // NOP
+        ],
+    );
+    for _ in 0..6 {
+        cpu.step(&mut bus);
     }
 
-    // Exercise mid-FILL preemption by asserting DI before a resumed FILL step,
-    // verifying ST.PB=1 is saved on stack, savestate validates INSIDE the ISR
-    // (where ST.PB=0 while gfx continuation is active!), and RETI finishes the fill.
-    let mut pbus = PreemptBus {
-        inner: TestBus::new(),
-        trigger_count: 0,
-        triggered: false,
-    };
-    pbus.inner.set_vector(vector::INT1, 0x0000_5000);
+    // Assert NMI, HI, DI, INT1, INT2 simultaneously (WV is already pending).
+    cpu.advance_scanline(); // VCOUNT==DPYINT==0 sets DIP
+    cpu.host_write_reg(&mut bus, HostReg::Hstctl, HSTCTLH_NMI | HSTCTLL_INTIN);
+    cpu.set_int1(true);
+    cpu.set_int2(true);
+
+    // 1. NMI
+    assert!(matches!(
+        cpu.step(&mut bus),
+        StepOutcome::Interrupt {
+            kind: Interrupt::Nmi,
+            ..
+        }
+    ));
+    cpu.step(&mut bus); // RETI
+
+    // 2. HI
+    assert!(matches!(
+        cpu.step(&mut bus),
+        StepOutcome::Interrupt {
+            kind: Interrupt::Host,
+            ..
+        }
+    ));
+    cpu.host_write_reg(&mut bus, HostReg::Hstctl, 0); // clear INTIN / HIP
+    cpu.step(&mut bus); // RETI
+
+    // 3. DI
+    assert!(matches!(
+        cpu.step(&mut bus),
+        StepOutcome::Interrupt {
+            kind: Interrupt::Display,
+            ..
+        }
+    ));
+    cpu.step(&mut bus); // RETI
+    // Clear DIP via CPU write-0-to-clear.
+    let mut s = State::reset(Config::STANDALONE);
+    cpu.save_scalars(&mut s);
+    s.io[IoReg::Intpend.index()] &= !INT_DI;
+    cpu.load_scalars(&s);
+
+    // 4. WV
+    assert!(matches!(
+        cpu.step(&mut bus),
+        StepOutcome::Interrupt {
+            kind: Interrupt::WindowViolation,
+            ..
+        }
+    ));
+    cpu.step(&mut bus); // RETI
+    cpu.save_scalars(&mut s);
+    s.io[IoReg::Intpend.index()] &= !INT_WV;
+    cpu.load_scalars(&s);
+
+    // 5. INT1
+    assert!(matches!(
+        cpu.step(&mut bus),
+        StepOutcome::Interrupt {
+            kind: Interrupt::Int1,
+            ..
+        }
+    ));
+    cpu.set_int1(false);
+    cpu.step(&mut bus); // RETI
+
+    // 6. INT2
+    assert!(matches!(
+        cpu.step(&mut bus),
+        StepOutcome::Interrupt {
+            kind: Interrupt::Int2,
+            ..
+        }
+    ));
+    cpu.set_int2(false);
+    cpu.step(&mut bus); // RETI
+}
+
+#[test]
+fn trap0_jumps_to_reset_vector_without_stack_push() {
+    let mut bus = TestBus::new();
+    bus.set_vector(vector::RESET, 0x0000_2000);
+    bus.set_vector(vector::INT1, 0x0000_3000);
+    bus.load_program(0x0000_1000, &[0x0900]); // TRAP 0
+    bus.load_program(0x0000_2000, &[0x0901]); // TRAP 1
+
+    let mut cpu = Tms34010::power_on(Config::STANDALONE);
+    cpu.set_pc(0x0000_1000);
+    cpu.set_a(15, 0x0000_0000); // SP = 0!
+    cpu.set_st(ST_RESET | ST_IE | ST_PB);
+
+    cpu.step(&mut bus);
+    assert_eq!(cpu.registers().pc, 0x0000_2000);
+    assert_eq!(cpu.registers().sp, 0, "TRAP 0 must not push onto SP");
+    assert_eq!(cpu.registers().st & (ST_IE | ST_PB), 0);
+    assert_eq!(
+        bus.read_u32_raw(vector::RESET),
+        0x0000_2000,
+        "TRAP 0 must not overwrite vector 0 at 0xFFFF_FFE0"
+    );
+    assert_eq!(
+        bus.read_u32_raw(vector::INT1),
+        0x0000_3000,
+        "TRAP 0 must not overwrite vector 1 at 0xFFFF_FFC0"
+    );
+
+    // Confirm TRAP 1 still pushes PC and ST onto SP.
+    cpu.set_a(15, 0x0010_0000);
+    cpu.step(&mut bus);
+    assert_eq!(cpu.registers().pc, 0x0000_3000);
+    assert_eq!(cpu.registers().sp, 0x000F_FFC0);
+    assert_eq!(bus.read_u32_raw(0x000F_FFE0), 0x0000_2010);
+}
+
+#[test]
+fn mpy_and_div_register_14_pairs_with_sp() {
+    let mut bus = TestBus::new();
+    let mut cpu = cpu_at(0x0000_1000);
+    // FS1 = 32 (0), A0 = 0x1_0000, A14 = 0x0002_0003 -> product = 0x0000_0002_0003_0000
+    cpu.set_a(0, 0x0001_0000);
+    cpu.set_a(14, 0x0002_0003);
+    cpu.set_a(1, 0x0001_0000); // divisor for DIVU
+    bus.load_program(
+        0x0000_1000,
+        &[
+            enc_setf(32, false, 1),
+            // MPYU A0, A14 (`0101 111 0000 0 1110` = 0x5E0E) -> A14 = hi, SP = lo
+            0x5E0E,
+            // DIVU A1, A14 (`0101 101 0001 0 1110` = 0x5A2E) -> (A14:SP) / A1 -> A14=quot, SP=rem
+            0x5A2E,
+        ],
+    );
+
+    cpu.step(&mut bus); // SETF
+    cpu.step(&mut bus); // MPYU A0, A14
+    assert_eq!(cpu.registers().a[14], 0x0000_0002, "MPYU high word in A14");
+    assert_eq!(cpu.registers().sp, 0x0003_0000, "MPYU low word in SP (R15)");
+
+    // Add remainder 7 into SP before dividing back by 0x1_0000.
+    cpu.set_a(15, 0x0003_0007);
+    cpu.step(&mut bus); // DIVU A1, A14
+    assert_eq!(cpu.registers().a[14], 0x0002_0003, "DIVU quotient in A14");
+    assert_eq!(cpu.registers().sp, 7, "DIVU remainder in SP (R15)");
+}
+
+#[test]
+fn illegal_opcodes_return_interrupt_outcome_including_group_e_sub5() {
+    let mut bus = TestBus::new();
+    bus.set_vector(vector::ILLOP, 0x0000_6000);
+    for (i, opcode) in [0x7000u16, 0xEA00, 0xEBFF, 0x3400, 0xFE00, 0x0000]
+        .iter()
+        .enumerate()
+    {
+        let pc = 0x0000_1000 + ((i as u32) << 8);
+        bus.load_program(pc, &[*opcode]);
+        let mut cpu = cpu_at(pc);
+        let out = cpu.step(&mut bus);
+        assert!(
+            matches!(
+                out,
+                StepOutcome::Interrupt {
+                    kind: Interrupt::IllegalOpcode,
+                    ..
+                }
+            ),
+            "opcode 0x{opcode:04X} must return StepOutcome::Interrupt(IllegalOpcode), got {out:?}"
+        );
+        assert_eq!(cpu.registers().pc, 0x0000_6000);
+    }
+}
+
+#[test]
+fn refcnt_handles_large_wait_state_counts_without_truncation() {
+    let mut bus = TestBus::new();
+    bus.wait_fetch = 70_000; // exceeds u16::MAX (65,535)!
+    let mut cpu = cpu_at(0x0000_1000);
+    // Enable CONTROL.RM != 0 (period = 32 states) and CONTROL.CD = 1 (direct 1-word fetch).
+    bus.load_program(
+        0x0000_1000,
+        &[
+            0x09C0,
+            CONTROL_CD | CONTROL_RM_MASK,
+            0x0580,
+            0x00B0,
+            0xC000, // CONTROL = CD | RM
+            0x0300, // NOP (fetches with 2 + 70_000 = 70_002 states)
+        ],
+    );
+    cpu.step(&mut bus); // MOVI
+    cpu.step(&mut bus); // MOVE to CONTROL
+    let ref_before = cpu.io_reg(IoReg::Refcnt);
+    let accum_before = cpu.state().refresh_accum;
+    cpu.step(&mut bus); // NOP: 70_002 states
+    let total = u32::from(accum_before) + 70_002;
+    let expected_ticks = total / 32;
+    let expected_ref = ref_before.wrapping_add((expected_ticks.wrapping_mul(4)) as u16);
+    assert_eq!(cpu.io_reg(IoReg::Refcnt), expected_ref);
+    assert_eq!(cpu.state().refresh_accum, (total % 32) as u16);
+}
+
+#[test]
+fn instruction_fetch_in_io_window_bypasses_bus_and_cache() {
+    let mut bus = TestBus::new();
+    let mut cpu = cpu_at(0x0000_1000);
+    // Store NOP opcode (0x0300) into DPYTAP (0xC000_01B0), then jump PC there.
+    bus.load_program(
+        0x0000_1000,
+        &[0x09C0, 0x0300, 0x0580, 0x01B0, 0xC000], // DPYTAP = 0x0300
+    );
+    cpu.step(&mut bus);
+    cpu.step(&mut bus);
+    bus.fetch_reads.clear();
+
+    cpu.set_pc(0xC000_01B0);
+    let out = cpu.step(&mut bus);
+    assert_eq!(
+        out,
+        StepOutcome::Instruction {
+            opcode: 0x0300,
+            cycles: 1,
+            cache_hit: false
+        }
+    );
+    assert!(
+        bus.fetch_reads.is_empty(),
+        "fetching from on-chip I/O space must never hit external bus"
+    );
+    assert_eq!(cpu.registers().pc, 0xC000_01C0);
+}
+
+#[test]
+fn pixt_xy_source_uses_convsp_distinct_from_convdp() {
+    let mut bus = TestBus::new();
+    let mut cpu = cpu_at(0x0000_1000);
+    let base = 0x0010_0000u32;
+    // CONVSP = pitch 256 bits (1 << 8 -> ~8 & 0x1F = 23)
+    // CONVDP = pitch 512 bits (1 << 9 -> ~9 & 0x1F = 22)
+    let conv_256 = (!8u16) & 0x1F;
+    let conv_512 = (!9u16) & 0x1F;
+
+    // Place source pixel 0xAB at (x=1, y=2) under CONVSP (pitch 256):
+    // base + 2*256 + 1*8 = base + 520
+    bus.write_byte_raw(base + 2 * 256 + 8, 0xAB);
+    // Place decoy 0xDE at (x=1, y=2) under CONVDP (pitch 512):
+    bus.write_byte_raw(base + 2 * 512 + 8, 0xDE);
+
+    cpu.set_b(b_reg::OFFSET, base);
+    cpu.set_a(1, pack_xy(1, 2)); // source XY (1, 2)
+    cpu.set_a(3, pack_xy(3, 1)); // dest XY (3, 1) -> under CONVDP: base + 512 + 24
+    bus.load_program(
+        0x0000_1000,
+        &[
+            0x09C0, 8, 0x0580, 0x0150, 0xC000, // PSIZE = 8
+            0x09C0, conv_256, 0x0580, 0x0130, 0xC000, // CONVSP = 256-bit pitch
+            0x09C0, conv_512, 0x0580, 0x0140, 0xC000, // CONVDP = 512-bit pitch
+            // PIXT *A1.XY, A2 (`1111 001 0001 0 0010` = 0xF222) -> must use CONVSP!
+            0xF222,
+            // PIXT A2, *A3.XY (`1111 000 0010 0 0011` = 0xF043) -> must use CONVDP!
+            0xF043,
+        ],
+    );
+    for _ in 0..8 {
+        cpu.step(&mut bus);
+    }
+
+    assert_eq!(
+        cpu.registers().a[2],
+        0xAB,
+        "PIXT *Rs.XY, Rd must convert source XY with CONVSP, not CONVDP"
+    );
+    assert_eq!(
+        bus.read_byte_raw(base + 512 + 24),
+        0xAB,
+        "PIXT Rs, *Rd.XY must convert destination XY with CONVDP"
+    );
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end mid-row and completed-row PIXBLT preemption with ISR graphics and savestate"
+)]
+fn pixblt_yields_preempts_mid_row_and_between_rows_with_isr_fill() {
+    let mut bus = TestBus::new();
+    bus.set_vector(vector::INT1, 0x0000_5000);
+
+    // 4x2 16-bpp PIXBLT L,L: src 0x0020_0000 (pitch 64) -> dst 0x0030_0000 (pitch 64).
+    let src_base = 0x0020_0000u32;
+    let dst_base = 0x0030_0000u32;
+    let isr_dst = 0x0040_0000u32;
+    for row in 0..2u32 {
+        for col in 0..4u32 {
+            let val = ((row + 1) << 8 | (col + 1)) as u16;
+            bus.write_word_raw(src_base + row * 64 + col * 16, val);
+        }
+    }
 
     let mut cpu = cpu_at(0x0000_1000);
-    // Setup PSIZE = 16, INTENB = INT_X1, EINT, then FILL L (4x1 pixels at 0x20_0000).
-    cpu.set_b(b_reg::DADDR, 0x0020_0000);
+    cpu.set_b(b_reg::SADDR, src_base);
+    cpu.set_b(b_reg::SPTCH, 64);
+    cpu.set_b(b_reg::DADDR, dst_base);
     cpu.set_b(b_reg::DPTCH, 64);
-    cpu.set_b(b_reg::DYDX, (1u32 << 16) | 4);
-    cpu.set_b(b_reg::COLOR1, 0xBEEF);
+    cpu.set_b(b_reg::DYDX, (2u32 << 16) | 4);
 
-    pbus.inner.load_program(
+    bus.load_program(
         0x0000_1000,
         &[
             0x09C0, 16, 0x0580, 0x0150, 0xC000, // PSIZE = 16
             0x09C0, INT_X1, 0x0580, 0x0110, 0xC000, // INTENB = INT1
             0x0D60, // EINT
-            0x0FC0, // FILL L (at 0x10B0)
+            0x0F00, // PIXBLT L,L (at 0x10B0)
             0x0300, // NOP (at 0x10C0)
         ],
     );
-    // INT1 ISR: MOVK 1, A8; RETI
-    pbus.inner.load_program(0x0000_5000, &[0x1828, 0x0940]);
 
+    // ISR at 0x5000: saves B2, B3, B7, B9 via MMTM SP (B-file), runs its own 2x1 FILL L
+    // to 0x0040_0000 with 0x7777, restores B regs via MMFM SP, increments A8, and RETI!
+    // MMTM B-file SP: 0x099F, mask for B2/B3/B7/B9 (bit 15-r)
+    let isr_push_b: u16 = (0x8000 >> 2) | (0x8000 >> 3) | (0x8000 >> 7) | (0x8000 >> 9);
+    let isr_pop_b: u16 = (1 << 2) | (1 << 3) | (1 << 7) | (1 << 9);
+    bus.load_program(
+        0x0000_5000,
+        &[
+            0x099F, isr_push_b, // MMTM SP, B2,B3,B7,B9
+            0x09F2, 0x0000, 0x0040, // MOVI 0x0040_0000, B2 (DADDR)
+            0x09D3, 32, // MOVI 32, B3 (DPTCH)
+            0x09F7, 0x0002, 0x0001, // MOVI (1<<16)|2, B7 (DYDX = 2x1)
+            0x09D9, 0x7777, // MOVI 0x7777, B9 (COLOR1)
+            0x0FC0, // FILL L (ISR's own graphics op!)
+            0x09BF, isr_pop_b, // MMFM SP, B2,B3,B7,B9
+            0x1028,    // ADDK 1, A8
+            0x0940,    // RETI
+        ],
+    );
+
+    // Run setup (5 instructions) to reach PIXBLT L,L at 0x10B0.
     for _ in 0..5 {
-        cpu.step(&mut pbus);
+        cpu.step(&mut bus);
     }
     assert_eq!(cpu.registers().pc, 0x0000_10B0);
 
-    // Manually seed an active mid-FILL continuation (1 of 4 pixels done) and assert INT1
-    // to test the exact preemption -> ISR -> savestate inside ISR -> RETI -> resume flow!
-    pbus.inner.write_word_raw(0x0020_0000, 0xBEEF);
-    let mut mid_state = State::reset(Config::STANDALONE);
-    cpu.save_scalars(&mut mid_state);
-    mid_state.regs.st |= ST_PB;
-    mid_state.gfx = crate::GfxContinuation {
-        kind: crate::GfxOpKind::FillL,
-        cur_x: 1,
-        cur_y: 0,
-        width: 4,
-        height: 1,
-        src_origin: 0,
-        dst_origin: 0x0020_0000,
-    };
-    Tms34010::validate(&mid_state, cpu.config()).unwrap();
-    cpu.load_scalars(&mid_state);
+    // Step 2 pixels (MID-ROW: row 0, cols 0..1 completed; cur_x = 2, cur_y = 0).
+    cpu.step(&mut bus);
+    cpu.step(&mut bus);
+    assert_eq!(cpu.registers().pc, 0x0000_10B0);
+    assert_ne!(cpu.registers().st & ST_PB, 0);
+    assert_eq!(cpu.registers().b[b_reg::SADDR], src_base);
+    assert_eq!(cpu.registers().b[b_reg::DADDR], dst_base);
+    assert_eq!(cpu.registers().b[b_reg::DYDX], (2u32 << 16) | 4);
 
-    // Assert INT1 -> CPU enters ISR, pushing PC=0x10B0 and ST with PB=1, clearing ST.PB!
+    // Preempt MID-ROW with external INT1!
     cpu.set_int1(true);
-    let irq_out = cpu.step(&mut pbus);
     assert!(matches!(
-        irq_out,
+        cpu.step(&mut bus),
         StepOutcome::Interrupt {
             kind: Interrupt::Int1,
             ..
@@ -1425,31 +1764,204 @@ fn mid_pixblt_interrupt_resume_and_savestate_in_isr() {
     ));
     assert_eq!(cpu.registers().pc, 0x0000_5000);
     assert_eq!(cpu.registers().st & ST_PB, 0);
+    assert_eq!(cpu.state().gfx_stack_len, 1);
 
-    // Capture and validate a savestate RIGHT INSIDE THE ISR while gfx continuation is pending!
+    // Validate & round-trip savestate RIGHT INSIDE the ISR before ISR runs FILL L.
     let mut isr_state = State::reset(Config::STANDALONE);
     cpu.save_scalars(&mut isr_state);
     Tms34010::validate(&isr_state, cpu.config()).unwrap();
     let mut restored = Tms34010::power_on(Config::STANDALONE);
     restored.load_scalars(&isr_state);
-
-    // Clear INT1, finish ISR (MOVK + RETI), and verify FILL L resumes and completes pixels 1..3!
     restored.set_int1(false);
-    restored.step(&mut pbus); // MOVK 1, A8
-    restored.step(&mut pbus); // RETI -> restores PC=0x10B0 and ST.PB=1!
-    assert_eq!(restored.registers().pc, 0x0000_10B0);
-    assert_ne!(restored.registers().st & ST_PB, 0);
 
-    restored.step(&mut pbus); // Resumes FILL L and finishes remaining 3 pixels!
-    assert_eq!(restored.registers().st & ST_PB, 0);
-    assert_eq!(restored.registers().pc, 0x0000_10C0);
-    assert_eq!(restored.registers().a[8], 1);
-    assert_eq!(
-        pbus.trigger_count, 3,
-        "only remaining 3 pixels should be written"
-    );
-    for col in 0..4u32 {
-        assert_eq!(pbus.inner.read_word_raw(0x0020_0000 + col * 16), 0xBEEF);
+    // Execute entire ISR (including its 2-pixel FILL L) until RETI returns to 0x10B0!
+    while restored.registers().pc != 0x0000_10B0 {
+        restored.step(&mut bus);
     }
-    let _ = pbus.triggered;
+    assert_eq!(restored.registers().a[8], 1);
+    assert_ne!(restored.registers().st & ST_PB, 0);
+    assert_eq!(restored.state().gfx_stack_len, 0);
+    assert_eq!(bus.read_word_raw(isr_dst), 0x7777);
+    assert_eq!(bus.read_word_raw(isr_dst + 16), 0x7777);
+
+    // Step 2 more pixels to complete row 0 (now cur_x = 0, cur_y = 1)!
+    restored.step(&mut bus);
+    restored.step(&mut bus);
+    assert_eq!(restored.registers().pc, 0x0000_10B0);
+    assert_eq!(
+        restored.registers().b[b_reg::SADDR],
+        src_base + 64,
+        "completed row 0 must publish SADDR advanced by 1 row"
+    );
+    assert_eq!(
+        restored.registers().b[b_reg::DADDR],
+        dst_base + 64,
+        "completed row 0 must publish DADDR advanced by 1 row"
+    );
+    assert_eq!(restored.registers().b[b_reg::DYDX], (1u32 << 16) | 4);
+
+    // Preempt AGAIN at the completed-row boundary!
+    restored.set_int1(true);
+    assert!(matches!(
+        restored.step(&mut bus),
+        StepOutcome::Interrupt {
+            kind: Interrupt::Int1,
+            ..
+        }
+    ));
+    restored.set_int1(false);
+    while restored.registers().pc != 0x0000_10B0 {
+        restored.step(&mut bus);
+    }
+    assert_eq!(restored.registers().a[8], 2);
+
+    // Finish remaining 4 pixels of row 1.
+    step_gfx_to_completion(&mut restored, &mut bus);
+    assert_eq!(restored.registers().pc, 0x0000_10C0);
+    assert_eq!(restored.registers().st & ST_PB, 0);
+    assert_eq!(
+        restored.registers().b[b_reg::SADDR],
+        src_base + 128,
+        "final SADDR must advance by exactly 2 rows with zero double-advance"
+    );
+    assert_eq!(
+        restored.registers().b[b_reg::DADDR],
+        dst_base + 128,
+        "final DADDR must advance by exactly 2 rows with zero double-advance"
+    );
+    assert_eq!(restored.registers().b[b_reg::DYDX], 4);
+
+    // Verify all 8 pixels of the outer PIXBLT completed bit-identically.
+    for row in 0..2u32 {
+        for col in 0..4u32 {
+            let expected = ((row + 1) << 8 | (col + 1)) as u16;
+            assert_eq!(
+                bus.read_word_raw(dst_base + row * 64 + col * 16),
+                expected,
+                "pixel ({col},{row}) mismatch"
+            );
+        }
+    }
+}
+
+#[test]
+fn line_yields_preempts_with_isr_graphics_and_resumes_cleanly() {
+    let mut bus = TestBus::new();
+    bus.set_vector(vector::INT1, 0x0000_5000);
+
+    let fb_base = 0x0010_0000u32;
+    let conv_512 = (!9u16) & 0x1F;
+    let px_addr = |x: u32, y: u32| fb_base + y * 512 + x * 8;
+
+    let mut cpu = cpu_at(0x0000_1000);
+    cpu.set_b(b_reg::OFFSET, fb_base);
+    cpu.set_b(b_reg::SADDR, 5); // d = 2*5 - 5 = 5
+    cpu.set_b(b_reg::DADDR, 0); // start (0, 0)
+    cpu.set_b(b_reg::DYDX, pack_xy(5, 5)); // a=5, b=5
+    cpu.set_b(b_reg::COLOR1, 0xDD);
+    cpu.set_b(b_reg::COUNT, 6); // 6 pixels: (0,0)..(5,5)
+    cpu.set_b(b_reg::INC1, pack_xy(1, 1));
+    cpu.set_b(b_reg::INC2, 1);
+    cpu.set_b(b_reg::PATTRN, 0xFFFF_FFFF);
+
+    bus.load_program(
+        0x0000_1000,
+        &[
+            0x09C0, 8, 0x0580, 0x0150, 0xC000, // PSIZE = 8
+            0x09C0, conv_512, 0x0580, 0x0140, 0xC000, // CONVDP
+            0x09C0, INT_X1, 0x0580, 0x0110, 0xC000, // INTENB = INT1
+            0x0D60, // EINT
+            0xDF1A, // LINE 0 (at 0x1100)
+            0x0300, // NOP (at 0x1110)
+        ],
+    );
+
+    // ISR saves B2, B3, B7, B9, runs a 2x1 FILL L at 0x0040_0000, restores B regs, RETI.
+    let isr_push_b: u16 = (0x8000 >> 2) | (0x8000 >> 3) | (0x8000 >> 7) | (0x8000 >> 9);
+    let isr_pop_b: u16 = (1 << 2) | (1 << 3) | (1 << 7) | (1 << 9);
+    bus.load_program(
+        0x0000_5000,
+        &[
+            0x099F, isr_push_b, 0x09F2, 0x0000, 0x0040, 0x09D3, 16, 0x09F7, 0x0002, 0x0001, 0x09D9,
+            0x0055, 0x0FC0, 0x09BF, isr_pop_b, 0x0940,
+        ],
+    );
+
+    for _ in 0..7 {
+        cpu.step(&mut bus);
+    }
+    assert_eq!(cpu.registers().pc, 0x0000_1100);
+
+    // Draw first 2 pixels of LINE, then preempt with INT1!
+    cpu.step(&mut bus);
+    cpu.step(&mut bus);
+    assert_eq!(cpu.registers().b[b_reg::COUNT] & 0xFFFF, 4);
+    assert_ne!(cpu.registers().st & ST_PB, 0);
+
+    cpu.set_int1(true);
+    assert!(matches!(
+        cpu.step(&mut bus),
+        StepOutcome::Interrupt {
+            kind: Interrupt::Int1,
+            ..
+        }
+    ));
+    cpu.set_int1(false);
+
+    while cpu.registers().pc != 0x0000_1100 {
+        cpu.step(&mut bus);
+    }
+    assert_eq!(bus.read_byte_raw(0x0040_0000), 0x55);
+    assert_eq!(bus.read_byte_raw(0x0040_0008), 0x55);
+
+    // Resume LINE and draw remaining 4 pixels.
+    step_gfx_to_completion(&mut cpu, &mut bus);
+    assert_eq!(cpu.registers().pc, 0x0000_1110);
+    assert_eq!(cpu.registers().st & ST_PB, 0);
+    for i in 0..6u32 {
+        assert_eq!(bus.read_byte_raw(px_addr(i, i)), 0xDD);
+    }
+}
+
+#[test]
+fn fully_clipped_fill_advances_refcnt() {
+    let mut bus = TestBus::new();
+    let mut cpu = cpu_at(0x0000_1000);
+    cpu.set_b(b_reg::OFFSET, 0x0010_0000);
+    cpu.set_b(b_reg::WSTART, 0);
+    cpu.set_b(b_reg::WEND, 0);
+    cpu.set_b(b_reg::DADDR, pack_xy(10, 10)); // completely outside window [0..0]
+    cpu.set_b(b_reg::DYDX, pack_xy(8, 8)); // 64 clipped pixels
+    cpu.set_b(b_reg::COLOR1, 0xFF);
+
+    bus.load_program(
+        0x0000_1000,
+        &[
+            0x09C0,
+            8,
+            0x0580,
+            0x0150,
+            0xC000, // PSIZE = 8
+            0x09C0,
+            (3 << CONTROL_W_SHIFT) | CONTROL_RM_MASK,
+            0x0580,
+            0x00B0,
+            0xC000, // W=3 clip + RM!=0
+            0x0FE0, // FILL XY (64 clipped pixels)
+        ],
+    );
+    for _ in 0..4 {
+        cpu.step(&mut bus);
+    }
+    let ref_before = cpu.io_reg(IoReg::Refcnt);
+    step_gfx_to_completion(&mut cpu, &mut bus);
+    assert!(
+        bus.pixel_writes.is_empty(),
+        "all 64 pixels should be clipped"
+    );
+    assert_ne!(
+        cpu.io_reg(IoReg::Refcnt),
+        ref_before,
+        "REFCNT must advance during clipped graphics pixel states"
+    );
 }

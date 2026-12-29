@@ -92,6 +92,23 @@ pub const fn xy_to_linear(xy: u32, offset: u32, conv_reg: u16, psize_reg: u16) -
         .wrapping_add(x.wrapping_shl(pshift))
 }
 
+/// Compute row-advanced architectural `SADDR`/`DADDR` from immutable `origin`
+/// for completed row count `rows_done`, avoiding double-advancement across
+/// mid-row or between-row yields.
+const fn row_advanced_addr(origin: u32, rows_done: u16, is_xy: bool, pitch: u32, pbv: bool) -> u32 {
+    let dy = if pbv {
+        -(rows_done as i32)
+    } else {
+        rows_done as i32
+    };
+    if is_xy {
+        let y = ((origin >> 16) as i16).wrapping_add(dy as i16);
+        (((y as u16) as u32) << 16) | (origin & 0xFFFF)
+    } else {
+        origin.wrapping_add((dy as u32).wrapping_mul(pitch))
+    }
+}
+
 impl Tms34010 {
     #[inline]
     pub(crate) fn srt_enabled(&self) -> bool {
@@ -145,8 +162,9 @@ impl Tms34010 {
         let active_mask = (!pmask) & pixel_mask;
         let transparency = self.control_transparency();
 
-        // Fast/SRT path: when SRT is active, a pixel write triggers a
-        // shift-register-to-memory transfer directly without a preceding read.
+        // When SRT is active, a pixel write issues a single VRAM shift-register-
+        // to-memory transfer cycle without a preceding pixel read (which would
+        // spuriously trigger `to_shiftreg`). See TI SPVU001A §8.5 and `U-6451`.
         if self.srt_enabled() {
             let s = src_pixel & pixel_mask;
             let out = apply_ppop(ppop, s, 0, pixel_mask) & active_mask;
@@ -233,7 +251,6 @@ impl Tms34010 {
         let src_val = self.read_reg(file, src_reg);
         let dst_val = self.read_reg(file, dst_reg);
         let offset = self.state.regs.b[b_reg::OFFSET];
-        let dst_conv = self.state.io[IoReg::Convdp.index()];
         let src_conv = self.state.io[IoReg::Convsp.index()];
         let psize = self.state.io[IoReg::Psize.index()];
 
@@ -244,8 +261,8 @@ impl Tms34010 {
                 let _ = self.write_pixel_xy(bus, dst_val, src_val as u16);
             }
             1 => {
-                // 1111 001: PIXT *Rs.XY, Rd
-                let addr = xy_to_linear(src_val, offset, dst_conv, psize);
+                // 1111 001: PIXT *Rs.XY, Rd (source XY uses CONVSP!)
+                let addr = xy_to_linear(src_val, offset, src_conv, psize);
                 let px = self.read_pixel_linear(bus, addr);
                 self.write_reg(file, dst_reg, u32::from(px));
             }
@@ -282,10 +299,31 @@ impl Tms34010 {
         elapsed.max(1)
     }
 
-    /// Execute `LINE Z` (`0xDF1A` for `Z=0`, `0xDF9A` for `Z=1`).
-    ///
-    /// Supports mid-line interruptibility via `ST.PB`.
-    pub(crate) fn exec_line(&mut self, bus: &mut impl Tms34010Bus, z_alg: bool, insn_pc: u32) {
+    /// Continue an in-flight `FILL` / `PIXBLT` / `LINE` slice without
+    /// re-fetching the opcode word.
+    pub(crate) fn continue_in_flight_gfx(&mut self, bus: &mut impl Tms34010Bus) -> u16 {
+        let kind = self.state.gfx.kind;
+        let opcode = self.state.gfx.opcode;
+        let insn_pc = self.state.gfx.insn_pc;
+        match kind {
+            GfxOpKind::Line0 => self.exec_line(bus, false, insn_pc, opcode),
+            GfxOpKind::Line1 => self.exec_line(bus, true, insn_pc, opcode),
+            GfxOpKind::None => {}
+            _ => self.exec_pixblt_or_fill(bus, kind, insn_pc, opcode),
+        }
+        opcode
+    }
+
+    /// Execute one bounded pixel slice of `LINE Z` (`0xDF1A` for `Z=0`, `0xDF9A`
+    /// for `Z=1`), yielding after each pixel so callers can advance CRT/board
+    /// timing and assert external interrupts between pixels.
+    pub(crate) fn exec_line(
+        &mut self,
+        bus: &mut impl Tms34010Bus,
+        z_alg: bool,
+        insn_pc: u32,
+        opcode: u16,
+    ) {
         let expected_kind = if z_alg {
             GfxOpKind::Line1
         } else {
@@ -300,8 +338,21 @@ impl Tms34010 {
                 height: 0,
                 src_origin: 0,
                 dst_origin: 0,
+                insn_pc,
+                opcode,
+                in_flight: true,
             };
             self.state.regs.st |= ST_PB;
+        } else {
+            self.state.gfx.insn_pc = insn_pc;
+            self.state.gfx.opcode = opcode;
+            self.state.gfx.in_flight = true;
+        }
+
+        let count = self.state.regs.b[b_reg::COUNT] as u16;
+        if count == 0 {
+            self.finish_gfx(insn_pc);
+            return;
         }
 
         let a = i32::from(self.state.regs.b[b_reg::DYDX] as u16);
@@ -312,55 +363,50 @@ impl Tms34010 {
         let two_b = b.wrapping_mul(2);
         let two_b_minus_a = b.wrapping_sub(a).wrapping_mul(2);
 
-        loop {
-            let count = self.state.regs.b[b_reg::COUNT] as u16;
-            if count == 0 {
-                self.finish_gfx();
-                return;
-            }
+        let daddr = self.state.regs.b[b_reg::DADDR];
+        let aborted = self.write_pixel_xy(bus, daddr, color1);
+        self.advance_cycles(1);
+        if aborted {
+            self.finish_gfx(insn_pc);
+            return;
+        }
 
-            // Check interrupt between pixels when already mid-operation.
-            if self.has_pending_interrupt() {
-                self.state.regs.pc = insn_pc;
-                return;
-            }
+        let d = self.state.regs.b[b_reg::SADDR] as i32;
+        let take_major_only = if z_alg { d <= 0 } else { d < 0 };
+        let (next_daddr, next_d) = if take_major_only {
+            (add_xy_raw(daddr, inc2), d.wrapping_add(two_b))
+        } else {
+            (add_xy_raw(daddr, inc1), d.wrapping_add(two_b_minus_a))
+        };
+        self.state.regs.b[b_reg::DADDR] = next_daddr;
+        self.state.regs.b[b_reg::SADDR] = next_d as u32;
+        let rem = count.wrapping_sub(1);
+        self.state.regs.b[b_reg::COUNT] =
+            (self.state.regs.b[b_reg::COUNT] & 0xFFFF_0000) | u32::from(rem);
 
-            let daddr = self.state.regs.b[b_reg::DADDR];
-            let aborted = self.write_pixel_xy(bus, daddr, color1);
-            self.state.cycles = self.state.cycles.saturating_add(1);
-            if aborted {
-                self.finish_gfx();
-                return;
-            }
-
-            let d = self.state.regs.b[b_reg::SADDR] as i32;
-            let take_major_only = if z_alg { d <= 0 } else { d < 0 };
-            let (next_daddr, next_d) = if take_major_only {
-                (add_xy_raw(daddr, inc2), d.wrapping_add(two_b))
-            } else {
-                (add_xy_raw(daddr, inc1), d.wrapping_add(two_b_minus_a))
-            };
-            self.state.regs.b[b_reg::DADDR] = next_daddr;
-            self.state.regs.b[b_reg::SADDR] = next_d as u32;
-            let rem = count.wrapping_sub(1);
-            self.state.regs.b[b_reg::COUNT] =
-                (self.state.regs.b[b_reg::COUNT] & 0xFFFF_0000) | u32::from(rem);
+        if rem == 0 {
+            self.finish_gfx(insn_pc);
+        } else {
+            // Yield with PC still pointing at LINE so interrupts can preempt
+            // cleanly between pixels and RETI resumes seamlessly.
+            self.state.regs.pc = insn_pc;
         }
     }
 
-    /// Execute `FILL L`/`XY` or `PIXBLT` (`L,L`, `L,XY`, `XY,L`, `XY,XY`, `B,L`, `B,XY`).
-    ///
-    /// Supports all 4 window modes, `PBH`/`PBV`, `PMASK`, post-`PPOP` transparency,
-    /// `SRT`, and `ST.PB` interrupt-and-resume.
+    /// Execute one bounded pixel slice of `FILL L`/`XY` or `PIXBLT` (`L,L`,
+    /// `L,XY`, `XY,L`, `XY,XY`, `B,L`, `B,XY`), yielding between pixels so
+    /// external interrupts can preempt cleanly with consistent architectural
+    /// `SADDR`/`DADDR`/`DYDX` progress.
     #[expect(
         clippy::too_many_lines,
-        reason = "unified resumable PIXBLT/FILL raster loop across L/XY/B modes"
+        reason = "unified resumable PIXBLT/FILL raster step across L/XY/B modes"
     )]
     pub(crate) fn exec_pixblt_or_fill(
         &mut self,
         bus: &mut impl Tms34010Bus,
         kind: GfxOpKind,
         insn_pc: u32,
+        opcode: u16,
     ) {
         let is_fill = matches!(kind, GfxOpKind::FillL | GfxOpKind::FillXy);
         let is_expand = matches!(kind, GfxOpKind::PixBltBL | GfxOpKind::PixBltBXy);
@@ -376,12 +422,16 @@ impl Tms34010 {
         let pbv = !is_fill && !is_expand && (ctrl & CONTROL_PBV) != 0;
 
         let resuming = (self.state.regs.st & ST_PB) != 0 && self.state.gfx.kind == kind;
-        if !resuming {
+        if resuming {
+            self.state.gfx.insn_pc = insn_pc;
+            self.state.gfx.opcode = opcode;
+            self.state.gfx.in_flight = true;
+        } else {
             let dydx = self.state.regs.b[b_reg::DYDX];
             let width = dydx as u16;
             let height = (dydx >> 16) as u16;
             if width == 0 || height == 0 {
-                self.finish_gfx();
+                self.finish_gfx(insn_pc);
                 return;
             }
 
@@ -421,7 +471,7 @@ impl Tms34010 {
                         if overlaps {
                             self.state.io[IoReg::Intpend.index()] |= INT_WV;
                         }
-                        self.finish_gfx();
+                        self.finish_gfx(insn_pc);
                         return;
                     }
                     // Mode 2: abort entire PIXBLT/FILL and set WVP if ANY corner
@@ -432,7 +482,7 @@ impl Tms34010 {
                         || rect_bottom > win_bottom;
                     if outside {
                         self.state.io[IoReg::Intpend.index()] |= INT_WV;
-                        self.finish_gfx();
+                        self.finish_gfx(insn_pc);
                         return;
                     }
                 }
@@ -446,6 +496,9 @@ impl Tms34010 {
                 height,
                 src_origin: self.state.regs.b[b_reg::SADDR],
                 dst_origin: self.state.regs.b[b_reg::DADDR],
+                insn_pc,
+                opcode,
+                in_flight: true,
             };
             self.state.regs.st |= ST_PB;
         }
@@ -466,107 +519,90 @@ impl Tms34010 {
         let src_origin = self.state.gfx.src_origin;
         let dst_origin = self.state.gfx.dst_origin;
 
-        while self.state.gfx.cur_y < height {
+        if self.state.gfx.cur_y < height && self.state.gfx.cur_x < width {
             let row = self.state.gfx.cur_y;
-            let row_i32 = i32::from(row);
-            let row_delta = if pbv { -row_i32 } else { row_i32 };
+            let col = self.state.gfx.cur_x;
+            let row_delta = if pbv { -i32::from(row) } else { i32::from(row) };
+            let col_delta = if pbh { -i32::from(col) } else { i32::from(col) };
 
-            while self.state.gfx.cur_x < width {
-                // Check for pending interrupts between pixels so long blits
-                // preempt cleanly and resume via RETI with ST.PB = 1.
-                if (self.state.gfx.cur_x > 0 || self.state.gfx.cur_y > 0)
-                    && self.has_pending_interrupt()
-                {
-                    self.state.regs.pc = insn_pc;
-                    return;
+            let mut draw_this_pixel = true;
+            let dst_bit_addr = if dst_is_xy {
+                let dx = (dst_origin as i16).wrapping_add(col_delta as i16);
+                let dy = ((dst_origin >> 16) as i16).wrapping_add(row_delta as i16);
+                if wmode == 3 && !self.point_in_window(dx, dy) {
+                    draw_this_pixel = false;
                 }
+                let dxy = (u32::from(dy as u16) << 16) | u32::from(dx as u16);
+                xy_to_linear(dxy, offset, dst_conv, psize_reg)
+            } else {
+                let row_off = (row_delta as u32).wrapping_mul(dst_pitch);
+                let col_off = (col_delta as u32).wrapping_mul(psize);
+                dst_origin.wrapping_add(row_off).wrapping_add(col_off)
+            };
 
-                let col = self.state.gfx.cur_x;
-                let col_i32 = i32::from(col);
-                let col_delta = if pbh { -col_i32 } else { col_i32 };
-
-                // Compute destination coordinate / clip check (mode 3).
-                let mut draw_this_pixel = true;
-                let dst_bit_addr = if dst_is_xy {
-                    let dx = (dst_origin as i16).wrapping_add(col_delta as i16);
-                    let dy = ((dst_origin >> 16) as i16).wrapping_add(row_delta as i16);
-                    if wmode == 3 && !self.point_in_window(dx, dy) {
-                        draw_this_pixel = false;
-                    }
-                    let dxy = (u32::from(dy as u16) << 16) | u32::from(dx as u16);
-                    xy_to_linear(dxy, offset, dst_conv, psize_reg)
+            if draw_this_pixel {
+                let src_pixel = if is_fill {
+                    color1
+                } else if is_expand {
+                    let bit_pos = src_origin
+                        .wrapping_add(u32::from(row).wrapping_mul(src_pitch))
+                        .wrapping_add(u32::from(col));
+                    let bit = self.read_pixel_field(bus, bit_pos, 1) & 1;
+                    if bit != 0 { color1 } else { color0 }
+                } else if src_is_xy {
+                    let sx = (src_origin as i16).wrapping_add(col_delta as i16);
+                    let sy = ((src_origin >> 16) as i16).wrapping_add(row_delta as i16);
+                    let sxy = (u32::from(sy as u16) << 16) | u32::from(sx as u16);
+                    let saddr = xy_to_linear(sxy, offset, src_conv, psize_reg);
+                    self.read_pixel_linear(bus, saddr)
                 } else {
-                    let row_off = (row_delta as u32).wrapping_mul(dst_pitch);
+                    let row_off = (row_delta as u32).wrapping_mul(src_pitch);
                     let col_off = (col_delta as u32).wrapping_mul(psize);
-                    dst_origin.wrapping_add(row_off).wrapping_add(col_off)
+                    let saddr = src_origin.wrapping_add(row_off).wrapping_add(col_off);
+                    self.read_pixel_linear(bus, saddr)
                 };
 
-                if draw_this_pixel {
-                    let src_pixel = if is_fill {
-                        color1
-                    } else if is_expand {
-                        let bit_pos = src_origin
-                            .wrapping_add(u32::from(row).wrapping_mul(src_pitch))
-                            .wrapping_add(u32::from(col));
-                        let bit = self.read_pixel_field(bus, bit_pos, 1) & 1;
-                        if bit != 0 { color1 } else { color0 }
-                    } else if src_is_xy {
-                        let sx = (src_origin as i16).wrapping_add(col_delta as i16);
-                        let sy = ((src_origin >> 16) as i16).wrapping_add(row_delta as i16);
-                        let sxy = (u32::from(sy as u16) << 16) | u32::from(sx as u16);
-                        let saddr = xy_to_linear(sxy, offset, src_conv, psize_reg);
-                        self.read_pixel_linear(bus, saddr)
-                    } else {
-                        let row_off = (row_delta as u32).wrapping_mul(src_pitch);
-                        let col_off = (col_delta as u32).wrapping_mul(psize);
-                        let saddr = src_origin.wrapping_add(row_off).wrapping_add(col_off);
-                        self.read_pixel_linear(bus, saddr)
-                    };
-
-                    self.write_pixel_linear(bus, dst_bit_addr, src_pixel);
-                }
-
-                self.state.cycles = self.state.cycles.saturating_add(1);
-                self.state.gfx.cur_x = col.wrapping_add(1);
+                self.write_pixel_linear(bus, dst_bit_addr, src_pixel);
             }
 
-            self.state.gfx.cur_x = 0;
-            self.state.gfx.cur_y = row.wrapping_add(1);
+            // Route internal pixel cycle through `advance_cycles` so REFCNT
+            // advances even for clipped pixels.
+            self.advance_cycles(1);
 
-            // Keep B-file live progress registers updated row by row.
-            let rem_rows = height.wrapping_sub(self.state.gfx.cur_y);
-            self.state.regs.b[b_reg::DYDX] = (u32::from(rem_rows) << 16) | u32::from(width);
-        }
-
-        // Update B0/B2 to post-blit row addresses per TI SPVU001A §12.
-        let total_dy = if pbv {
-            -(i32::from(height))
-        } else {
-            i32::from(height)
-        };
-        if !is_fill {
-            if src_is_xy {
-                let sy = ((src_origin >> 16) as i16).wrapping_add(total_dy as i16);
-                self.state.regs.b[b_reg::SADDR] =
-                    (u32::from(sy as u16) << 16) | (src_origin & 0xFFFF);
+            let next_x = col.wrapping_add(1);
+            if next_x >= width {
+                self.state.gfx.cur_x = 0;
+                self.state.gfx.cur_y = row.wrapping_add(1);
             } else {
-                self.state.regs.b[b_reg::SADDR] =
-                    src_origin.wrapping_add((total_dy as u32).wrapping_mul(src_pitch));
+                self.state.gfx.cur_x = next_x;
             }
         }
-        if dst_is_xy {
-            let dy = ((dst_origin >> 16) as i16).wrapping_add(total_dy as i16);
-            self.state.regs.b[b_reg::DADDR] = (u32::from(dy as u16) << 16) | (dst_origin & 0xFFFF);
-        } else {
-            self.state.regs.b[b_reg::DADDR] =
-                dst_origin.wrapping_add((total_dy as u32).wrapping_mul(dst_pitch));
-        }
 
-        self.finish_gfx();
+        // Publish consistent architectural row progress (derived purely from
+        // immutable `src_origin`/`dst_origin` + completed `cur_y` so repeated
+        // yields or ISR interrupts never double-advance addresses).
+        let rows_done = self.state.gfx.cur_y;
+        let rem_rows = height.wrapping_sub(rows_done);
+        self.state.regs.b[b_reg::DYDX] = (u32::from(rem_rows) << 16) | u32::from(width);
+        if !is_fill {
+            self.state.regs.b[b_reg::SADDR] =
+                row_advanced_addr(src_origin, rows_done, src_is_xy, src_pitch, pbv);
+        }
+        self.state.regs.b[b_reg::DADDR] =
+            row_advanced_addr(dst_origin, rows_done, dst_is_xy, dst_pitch, pbv);
+
+        if rows_done >= height {
+            self.finish_gfx(insn_pc);
+        } else {
+            // Yield with PC still pointing at the graphics instruction so
+            // external interrupts can preempt before the next pixel.
+            self.state.regs.pc = insn_pc;
+        }
     }
 
-    fn finish_gfx(&mut self) {
+    fn finish_gfx(&mut self, insn_pc: u32) {
         self.state.gfx = GfxContinuation::IDLE;
         self.state.regs.st &= !ST_PB;
+        self.state.regs.pc = insn_pc.wrapping_add(0x10);
     }
 }

@@ -16,7 +16,7 @@ use crate::regs::{
     INT_MASK, INT_WV, INT_X1, INT_X2, INTPEND_SW_CLEARABLE, IO_BASE, IO_MASK, Interrupt, IoReg,
     ST_C, ST_IE, ST_MASK, ST_N, ST_PB, ST_V, ST_Z, b_reg, vector,
 };
-use crate::state::{Config, GfxOpKind, Registers, State};
+use crate::state::{Config, GFX_STACK_DEPTH, GfxContinuation, GfxOpKind, Registers, State};
 use top_state::{MemBlock, StateError, Stateful};
 
 /// Result of executing one [`Tms34010::step`].
@@ -293,10 +293,29 @@ impl Tms34010 {
             return StepOutcome::Interrupt { kind: irq, cycles };
         }
 
+        // Continue an un-preempted multi-pixel FILL/PIXBLT/LINE slice without
+        // charging a redundant opcode fetch.
+        if self.state.gfx.in_flight
+            && (self.state.regs.st & ST_PB) != 0
+            && self.state.gfx.kind != GfxOpKind::None
+            && self.state.regs.pc == self.state.gfx.insn_pc
+        {
+            let opcode = self.continue_in_flight_gfx(bus);
+            let cycles = (self.state.cycles - start_cycles) as u32;
+            return StepOutcome::Instruction {
+                opcode,
+                cycles: cycles.max(1),
+                cache_hit: true,
+            };
+        }
+
         // Fetch primary 16-bit opcode word via the 256-byte I-cache.
         let insn_pc = self.state.regs.pc;
         let (opcode, cache_hit) = self.fetch_word(bus);
-        self.execute_opcode(bus, opcode, insn_pc);
+        if let Some(irq) = self.execute_opcode(bus, opcode, insn_pc) {
+            let cycles = (self.state.cycles - start_cycles) as u32;
+            return StepOutcome::Interrupt { kind: irq, cycles };
+        }
 
         let cycles = (self.state.cycles - start_cycles) as u32;
         StepOutcome::Instruction {
@@ -350,19 +369,22 @@ impl Tms34010 {
     // Cycle accounting & DRAM refresh counter (`REFCNT`)
     // ------------------------------------------------------------------
 
-    fn advance_cycles(&mut self, states: u32) {
+    pub(crate) fn advance_cycles(&mut self, states: u32) {
         self.state.cycles = self.state.cycles.saturating_add(u64::from(states));
-        // Advance REFCNT (bits 15:2) when DRAM refresh mode (CONTROL.RM) != 0.
+        // Advance REFCNT (bits 15:2) when DRAM refresh mode (CONTROL.RM) != 0,
+        // accumulating in full u64 precision so large state deltas never truncate.
         let ctrl = self.state.io[IoReg::Control.index()];
         if (ctrl & CONTROL_RM_MASK) != 0 {
-            let period: u16 = if (ctrl & CONTROL_RR) != 0 { 64 } else { 32 };
-            let mut acc = self.state.refresh_accum.saturating_add(states as u16);
-            while acc >= period {
-                acc -= period;
+            let period: u64 = if (ctrl & CONTROL_RR) != 0 { 64 } else { 32 };
+            let total = u64::from(self.state.refresh_accum) + u64::from(states);
+            let ticks = total / period;
+            let rem = (total % period) as u16;
+            if ticks > 0 {
                 let cur = self.state.io[IoReg::Refcnt.index()];
-                self.state.io[IoReg::Refcnt.index()] = cur.wrapping_add(4);
+                let delta = ((ticks as u32).wrapping_mul(4)) as u16;
+                self.state.io[IoReg::Refcnt.index()] = cur.wrapping_add(delta);
             }
-            self.state.refresh_accum = acc;
+            self.state.refresh_accum = rem;
         }
     }
 
@@ -373,6 +395,13 @@ impl Tms34010 {
     fn fetch_word(&mut self, bus: &mut impl Tms34010Bus) -> (u16, bool) {
         let pc = self.state.regs.pc & !0xF;
         self.state.regs.pc = pc.wrapping_add(0x10);
+        // On-chip I/O register space (0xC000_0000..=0xC000_01FF) is intercepted
+        // internally and never reaches the external bus or instruction cache.
+        if (pc & IO_MASK) == IO_BASE {
+            self.advance_cycles(1);
+            let index = ((pc >> 4) & 0x1F) as usize;
+            return (self.read_io_word(index), false);
+        }
         let disabled = (self.state.io[IoReg::Control.index()] & CONTROL_CD) != 0;
         let (word, cycles, hit) = self.state.cache.fetch_word(bus, pc, disabled);
         self.advance_cycles(cycles);
@@ -603,15 +632,25 @@ impl Tms34010 {
 
     /// Direct shift-register-to-memory pixel write without issuing a spurious
     /// read (`to_shiftreg`) before `from_shiftreg`.
+    ///
+    /// On TMS34010 silicon (TI SPVU001A §8.5), VRAM shift-register-to-memory
+    /// cycles transfer the entire shift register into the addressed VRAM row
+    /// using a single write strobe; the pixel payload is masked to `width` bits
+    /// and shifted to its word bit offset (tracked in `U-6451`).
     pub(crate) fn write_pixel_field_srt(
         &mut self,
         bus: &mut impl Tms34010Bus,
         bit_addr: u32,
-        _width: u32,
+        width: u32,
         value: u32,
     ) {
         let bit_off = bit_addr & 0xF;
-        let shifted = (value as u16).wrapping_shl(bit_off);
+        let mask = if width >= 16 {
+            0xFFFFu16
+        } else {
+            ((1u32 << width) - 1) as u16
+        };
+        let shifted = ((value as u16) & mask).wrapping_shl(bit_off);
         self.write_word_internal(bus, bit_addr & !0xF, shifted, AccessKind::Pixel);
     }
 
@@ -632,11 +671,8 @@ impl Tms34010 {
         val
     }
 
-    #[must_use]
-    pub(crate) fn has_pending_interrupt(&self) -> bool {
-        self.next_pending_interrupt().is_some()
-    }
-
+    /// Hardware interrupt priority order per TI TMS34010 User's Guide Table 8-1:
+    /// `NMI > HI > DI > WV > INT1 > INT2` (internal interrupts outrank external).
     #[must_use]
     fn next_pending_interrupt(&self) -> Option<Interrupt> {
         if self.state.nmi_pending {
@@ -646,16 +682,16 @@ impl Tms34010 {
             return None;
         }
         let active = self.state.io[IoReg::Intpend.index()] & self.state.io[IoReg::Intenb.index()];
-        if (active & INT_X1) != 0 {
-            Some(Interrupt::Int1)
-        } else if (active & INT_X2) != 0 {
-            Some(Interrupt::Int2)
-        } else if (active & INT_HI) != 0 {
+        if (active & INT_HI) != 0 {
             Some(Interrupt::Host)
         } else if (active & INT_DI) != 0 {
             Some(Interrupt::Display)
         } else if (active & INT_WV) != 0 {
             Some(Interrupt::WindowViolation)
+        } else if (active & INT_X1) != 0 {
+            Some(Interrupt::Int1)
+        } else if (active & INT_X2) != 0 {
+            Some(Interrupt::Int2)
         } else {
             None
         }
@@ -668,14 +704,35 @@ impl Tms34010 {
                 self.state.io[IoReg::Hstctlh.index()] &= !HSTCTLH_NMI;
                 (self.state.io[IoReg::Hstctlh.index()] & HSTCTLH_NMIM) == 0
             }
+            // Per TI TMS34010 User's Guide ("Software Interrupts"), TRAP 0
+            // vectors to the reset vector without pushing PC/ST onto SP.
+            Interrupt::Trap(0) => false,
             _ => true,
         };
 
+        let old_st = self.state.regs.st;
         if push_frame {
             let old_pc = self.state.regs.pc;
-            let old_st = self.state.regs.st;
             self.push_u32(bus, old_pc);
             self.push_u32(bus, old_st);
+
+            // Preserve any active ST.PB graphics continuation on the nested
+            // continuation stack so an ISR can execute its own FILL/PIXBLT/LINE
+            // without overwriting the interrupted outer operation.
+            if (old_st & ST_PB) != 0 && self.state.gfx.kind != GfxOpKind::None {
+                let mut suspended = self.state.gfx;
+                suspended.in_flight = false;
+                let depth = usize::from(self.state.gfx_stack_len);
+                if depth < GFX_STACK_DEPTH {
+                    self.state.gfx_stack[depth] = suspended;
+                    self.state.gfx_stack_len += 1;
+                }
+                self.state.gfx = GfxContinuation::IDLE;
+            }
+        } else if matches!(irq, Interrupt::Trap(0)) {
+            self.state.gfx = GfxContinuation::IDLE;
+            self.state.gfx_stack = [GfxContinuation::IDLE; GFX_STACK_DEPTH];
+            self.state.gfx_stack_len = 0;
         }
 
         // Clear IE and PB upon entering the ISR.
@@ -691,33 +748,66 @@ impl Tms34010 {
     // ------------------------------------------------------------------
 
     #[allow(clippy::too_many_lines)]
-    fn execute_opcode(&mut self, bus: &mut impl Tms34010Bus, op: u16, insn_pc: u32) {
+    fn execute_opcode(
+        &mut self,
+        bus: &mut impl Tms34010Bus,
+        op: u16,
+        insn_pc: u32,
+    ) -> Option<Interrupt> {
         let top4 = op >> 12;
         match top4 {
             0x0 => self.exec_group0(bus, op, insn_pc),
-            0x1 => self.exec_group1(op),
-            0x2 => self.exec_group2(op),
-            0x3 => self.exec_group3(op),
-            0x4 => self.exec_group4(op),
-            0x5 => self.exec_group5(op),
-            0x6 => self.exec_group6(op),
+            0x1 => {
+                self.exec_group1(op);
+                None
+            }
+            0x2 => {
+                self.exec_group2(op);
+                None
+            }
+            0x3 => self.exec_group3(bus, op),
+            0x4 => {
+                self.exec_group4(op);
+                None
+            }
+            0x5 => {
+                self.exec_group5(op);
+                None
+            }
+            0x6 => {
+                self.exec_group6(op);
+                None
+            }
             0x8..=0xB => self.exec_move_mem(bus, op),
-            0xC => self.exec_jump_cond(bus, op),
+            0xC => {
+                self.exec_jump_cond(bus, op);
+                None
+            }
             0xD => self.exec_group_d(bus, op, insn_pc),
-            0xE => self.exec_group_e(op),
+            0xE => self.exec_group_e(bus, op),
             0xF => {
                 if ((op >> 9) & 7) == 7 {
                     self.enter_interrupt(bus, Interrupt::IllegalOpcode);
+                    Some(Interrupt::IllegalOpcode)
                 } else {
                     let _ = self.exec_pixt_or_drav(bus, op);
+                    None
                 }
             }
-            _ => self.enter_interrupt(bus, Interrupt::IllegalOpcode),
+            _ => {
+                self.enter_interrupt(bus, Interrupt::IllegalOpcode);
+                Some(Interrupt::IllegalOpcode)
+            }
         }
     }
 
     #[allow(clippy::too_many_lines)]
-    fn exec_group0(&mut self, bus: &mut impl Tms34010Bus, op: u16, insn_pc: u32) {
+    fn exec_group0(
+        &mut self,
+        bus: &mut impl Tms34010Bus,
+        op: u16,
+        insn_pc: u32,
+    ) -> Option<Interrupt> {
         let file = ((op >> 4) & 1) as u8;
         let rd = (op & 0x0F) as usize;
         let upper = op & 0xFFE0;
@@ -731,14 +821,14 @@ impl Tms34010 {
             } else {
                 self.state.regs.st = (self.state.regs.st & !(0x003F << 6)) | (fe_fs << 6);
             }
-            return;
+            return None;
         }
 
         // Check TRAP N (`0000 1001 000N NNNN`: 0x0900..=0x091F)
         if (op & 0xFFE0) == 0x0900 {
             let n = (op & 0x1F) as u8;
             self.enter_interrupt(bus, Interrupt::Trap(n));
-            return;
+            return None;
         }
 
         // Check RETS N (`0000 1001 011N NNNN`: 0x0960..=0x097F)
@@ -748,7 +838,7 @@ impl Tms34010 {
             self.state.regs.sp = self.state.regs.sp.wrapping_add(n << 4);
             self.state.regs.pc = ret_pc;
             self.advance_cycles(2);
-            return;
+            return None;
         }
 
         match upper {
@@ -913,6 +1003,12 @@ impl Tms34010 {
                 let new_pc = self.pop_u32(bus) & !0xF;
                 self.state.regs.st = new_st;
                 self.state.regs.pc = new_pc;
+                if (new_st & ST_PB) != 0 && self.state.gfx_stack_len > 0 {
+                    self.state.gfx_stack_len -= 1;
+                    let idx = usize::from(self.state.gfx_stack_len);
+                    self.state.gfx = self.state.gfx_stack[idx];
+                    self.state.gfx_stack[idx] = GfxContinuation::IDLE;
+                }
                 self.advance_cycles(2);
             }
             // MMTM Rd, RegList (bit 15 = R0 .. bit 0 = R15/SP, scanned R0 -> R15)
@@ -1099,31 +1195,35 @@ impl Tms34010 {
             }
             // PIXBLT & FILL family (`0x0F00..=0x0FE0`)
             0x0F00 if op == 0x0F00 => {
-                self.exec_pixblt_or_fill(bus, GfxOpKind::PixBltLL, insn_pc);
+                self.exec_pixblt_or_fill(bus, GfxOpKind::PixBltLL, insn_pc, op);
             }
             0x0F20 if op == 0x0F20 => {
-                self.exec_pixblt_or_fill(bus, GfxOpKind::PixBltLXy, insn_pc);
+                self.exec_pixblt_or_fill(bus, GfxOpKind::PixBltLXy, insn_pc, op);
             }
             0x0F40 if op == 0x0F40 => {
-                self.exec_pixblt_or_fill(bus, GfxOpKind::PixBltXyL, insn_pc);
+                self.exec_pixblt_or_fill(bus, GfxOpKind::PixBltXyL, insn_pc, op);
             }
             0x0F60 if op == 0x0F60 => {
-                self.exec_pixblt_or_fill(bus, GfxOpKind::PixBltXyXy, insn_pc);
+                self.exec_pixblt_or_fill(bus, GfxOpKind::PixBltXyXy, insn_pc, op);
             }
             0x0F80 if op == 0x0F80 => {
-                self.exec_pixblt_or_fill(bus, GfxOpKind::PixBltBL, insn_pc);
+                self.exec_pixblt_or_fill(bus, GfxOpKind::PixBltBL, insn_pc, op);
             }
             0x0FA0 if op == 0x0FA0 => {
-                self.exec_pixblt_or_fill(bus, GfxOpKind::PixBltBXy, insn_pc);
+                self.exec_pixblt_or_fill(bus, GfxOpKind::PixBltBXy, insn_pc, op);
             }
             0x0FC0 if op == 0x0FC0 => {
-                self.exec_pixblt_or_fill(bus, GfxOpKind::FillL, insn_pc);
+                self.exec_pixblt_or_fill(bus, GfxOpKind::FillL, insn_pc, op);
             }
             0x0FE0 if op == 0x0FE0 => {
-                self.exec_pixblt_or_fill(bus, GfxOpKind::FillXy, insn_pc);
+                self.exec_pixblt_or_fill(bus, GfxOpKind::FillXy, insn_pc, op);
             }
-            _ => self.enter_interrupt(bus, Interrupt::IllegalOpcode),
+            _ => {
+                self.enter_interrupt(bus, Interrupt::IllegalOpcode);
+                return Some(Interrupt::IllegalOpcode);
+            }
         }
+        None
     }
 
     /// `0x1xxx`: `ADDK`, `SUBK`, `MOVK`, `BTST K`.
@@ -1185,7 +1285,7 @@ impl Tms34010 {
     }
 
     /// `0x3xxx`: `RL K` (`0x3000..=0x33FF`) and `DSJS` (`0x3800..=0x3FFF`).
-    fn exec_group3(&mut self, op: u16) {
+    fn exec_group3(&mut self, bus: &mut impl Tms34010Bus, op: u16) -> Option<Interrupt> {
         let file = ((op >> 4) & 1) as u8;
         let rd = (op & 0x0F) as usize;
         if (op & 0xFC00) == 0x3000 {
@@ -1194,6 +1294,7 @@ impl Tms34010 {
             let (res, st) = op_rl(dst, k, self.state.regs.st);
             self.write_reg(file, rd, res);
             self.state.regs.st = st;
+            None
         } else if (op & 0xF800) == 0x3800 {
             // DSJS Rd, disp5 (`0011 1 D KKKKK R DDDD`)
             let backward = (op & 0x0400) != 0;
@@ -1209,6 +1310,10 @@ impl Tms34010 {
                 }
                 self.advance_cycles(1);
             }
+            None
+        } else {
+            self.enter_interrupt(bus, Interrupt::IllegalOpcode);
+            Some(Interrupt::IllegalOpcode)
         }
     }
 
@@ -1327,8 +1432,9 @@ impl Tms34010 {
             self.state.regs.st |= ST_V;
             return;
         }
-        if (rd_idx & 1) == 0 && rd_idx < 14 {
-            // Even Rd: 64-bit signed dividend (Rd:Rd+1) / Rs -> Rd = quot, Rd+1 = rem.
+        if (rd_idx & 1) == 0 {
+            // Even Rd (0, 2, ..., 14; R14 pairs with R15/SP):
+            // 64-bit signed dividend (Rd:Rd+1) / Rs -> Rd = quot, Rd+1 = rem.
             let hi = self.read_reg(file, rd_idx);
             let lo = self.read_reg(file, rd_idx + 1);
             let dividend = ((u64::from(hi) << 32) | u64::from(lo)) as i64;
@@ -1381,8 +1487,9 @@ impl Tms34010 {
             self.state.regs.st |= ST_V;
             return;
         }
-        if (rd_idx & 1) == 0 && rd_idx < 14 {
-            // Even Rd: 64-bit unsigned dividend (Rd:Rd+1) / Rs -> Rd = quot, Rd+1 = rem.
+        if (rd_idx & 1) == 0 {
+            // Even Rd (0, 2, ..., 14; R14 pairs with R15/SP):
+            // 64-bit unsigned dividend (Rd:Rd+1) / Rs -> Rd = quot, Rd+1 = rem.
             let hi = self.read_reg(file, rd_idx);
             let lo = self.read_reg(file, rd_idx + 1);
             let dividend = (u64::from(hi) << 32) | u64::from(lo);
@@ -1426,7 +1533,7 @@ impl Tms34010 {
         let rd_val = self.read_reg(file, rd_idx) as i32;
         let prod = i64::from(rs_ext) * i64::from(rd_val);
 
-        if (rd_idx & 1) == 0 && rd_idx < 14 {
+        if (rd_idx & 1) == 0 {
             self.write_reg(file, rd_idx, (prod >> 32) as u32);
             self.write_reg(file, rd_idx + 1, prod as u32);
             self.state.regs.st = flags_nz(self.state.regs.st, prod < 0, prod == 0);
@@ -1449,7 +1556,7 @@ impl Tms34010 {
         let rd_val = self.read_reg(file, rd_idx);
         let prod = u64::from(rs_ext) * u64::from(rd_val);
 
-        if (rd_idx & 1) == 0 && rd_idx < 14 {
+        if (rd_idx & 1) == 0 {
             self.write_reg(file, rd_idx, (prod >> 32) as u32);
             self.write_reg(file, rd_idx + 1, prod as u32);
             self.state.regs.st = flags_z(self.state.regs.st, prod == 0);
@@ -1553,7 +1660,7 @@ impl Tms34010 {
         clippy::too_many_lines,
         reason = "flat dispatch table over all 18 MOVE/MOVB indirect addressing modes"
     )]
-    fn exec_move_mem(&mut self, bus: &mut impl Tms34010Bus, op: u16) {
+    fn exec_move_mem(&mut self, bus: &mut impl Tms34010Bus, op: u16) -> Option<Interrupt> {
         let mode = (op >> 12) & 3; // 0 = *R, 1 = *R+, 2 = *-R, 3 = *R(Disp)
         let dir = (op >> 10) & 3; // 0 = Rs->mem, 1 = mem->Rd, 2 = mem->mem, 3 = MOVB
         let f_or_sub = ((op >> 9) & 1) as u8;
@@ -1616,9 +1723,12 @@ impl Tms34010 {
                     let val = self.read_field(bus, saddr, 8, false, AccessKind::Data);
                     self.write_field(bus, daddr, 8, val, AccessKind::Data);
                 }
-                _ => self.enter_interrupt(bus, Interrupt::IllegalOpcode),
+                _ => {
+                    self.enter_interrupt(bus, Interrupt::IllegalOpcode);
+                    return Some(Interrupt::IllegalOpcode);
+                }
             }
-            return;
+            return None;
         }
 
         let w = field_width(self.state.regs.st, f_or_sub);
@@ -1719,6 +1829,7 @@ impl Tms34010 {
             }
             _ => unreachable!(),
         }
+        None
     }
 
     /// `0xCxxx`: `JRcc` (short 8-bit, long 16-bit when low byte == `0x00`) and
@@ -1755,14 +1866,19 @@ impl Tms34010 {
     }
 
     /// `0xDxxx`: `MOVE *Rs(Disp), *Rd+, F`, `MOVE @SAddr, *Rd+, F`, and `LINE Z`.
-    fn exec_group_d(&mut self, bus: &mut impl Tms34010Bus, op: u16, insn_pc: u32) {
+    fn exec_group_d(
+        &mut self,
+        bus: &mut impl Tms34010Bus,
+        op: u16,
+        insn_pc: u32,
+    ) -> Option<Interrupt> {
         if op == 0xDF1A {
-            self.exec_line(bus, false, insn_pc);
-            return;
+            self.exec_line(bus, false, insn_pc, op);
+            return None;
         }
         if op == 0xDF9A {
-            self.exec_line(bus, true, insn_pc);
-            return;
+            self.exec_line(bus, true, insn_pc, op);
+            return None;
         }
         let file = ((op >> 4) & 1) as u8;
         let dst_reg = (op & 0x0F) as usize;
@@ -1779,6 +1895,7 @@ impl Tms34010 {
             self.write_reg(file, dst_reg, daddr.wrapping_add(w));
             let val = self.read_field(bus, saddr, w, false, AccessKind::Data);
             self.write_field(bus, daddr, w, val, AccessKind::Data);
+            None
         } else if (op & 0xFDE0) == 0xD400 {
             // MOVE @SAddr, *Rd+, F (`1101 01F0 000R DDDD`)
             let f = ((op >> 9) & 1) as u8;
@@ -1788,13 +1905,15 @@ impl Tms34010 {
             self.write_reg(file, dst_reg, daddr.wrapping_add(w));
             let val = self.read_field(bus, saddr, w, false, AccessKind::Data);
             self.write_field(bus, daddr, w, val, AccessKind::Data);
+            None
         } else {
             self.enter_interrupt(bus, Interrupt::IllegalOpcode);
+            Some(Interrupt::IllegalOpcode)
         }
     }
 
     /// `0xExxx`: `ADDXY`, `SUBXY`, `CMPXY`, `CPW`, `CVXYL`, `MOVX`, `MOVY`.
-    fn exec_group_e(&mut self, op: u16) {
+    fn exec_group_e(&mut self, bus: &mut impl Tms34010Bus, op: u16) -> Option<Interrupt> {
         let sub = (op >> 9) & 7;
         let src_reg = ((op >> 5) & 0x0F) as usize;
         let file = ((op >> 4) & 1) as u8;
@@ -1849,8 +1968,13 @@ impl Tms34010 {
                 let res = (s & 0xFFFF_0000) | (d & 0x0000_FFFF);
                 self.write_reg(file, dst_reg, res);
             }
-            _ => {}
+            _ => {
+                // Reserved subcode 5 (`0xEA00..=0xEBFF`) vectors to ILLOP.
+                self.enter_interrupt(bus, Interrupt::IllegalOpcode);
+                return Some(Interrupt::IllegalOpcode);
+            }
         }
+        None
     }
 }
 
