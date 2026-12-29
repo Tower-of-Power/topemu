@@ -32,8 +32,16 @@ impl Fpu {
         file: [0; 32],
         control: 0,
     };
+    pub(crate) fn wide_result(fmt: u32, func: u32) -> bool {
+        match func {
+            8..=11 | 33 | 37 => true,
+            12..=15 | 32 | 36 => false,
+            _ => fmt & 1 != 0,
+        }
+    }
+
     fn lane(n: u32, double: bool, fr: bool) -> (usize, u32, u64) {
-        let index = if fr { n & 31 } else { n & 30 };
+        let index = if fr { n & 31 } else { n & 0x1e };
         let shift = if fr || double { 0 } else { (n & 1) * 32 };
         (
             index as usize,
@@ -80,9 +88,10 @@ impl Fpu {
             2 => self.result(env.mul::<F, F>(a, b)),
             3 => self.result(env.div::<F, F>(a, b)),
             4 => self.result(env.sqrt::<F, F>(a)),
-            5..=7 => {
+            6 => Ok(a.raw()),
+            5 | 7 => {
                 self.flags(Flags::NONE)?;
-                Ok(if func == 7 || (func == 5 && a.is_negative()) {
+                Ok(if func == 7 || a.is_negative() {
                     a.negate()
                 } else {
                     a
@@ -209,13 +218,9 @@ impl Cpu {
                 if func >= 48 {
                     self.timing.condition = latency;
                 } else {
-                    let wide = match func {
-                        8..=11 | 33 | 37 => true,
-                        12..=15 | 32 | 36 => false,
-                        _ => double,
-                    };
+                    let wide = Fpu::wide_result(fmt, func);
                     self.fpu.write(fd, wide, fr, result);
-                    self.timing.fp_ready[fd as usize] = latency;
+                    self.timing.fp_write(fd, wide, fr, latency);
                 }
             }
             _ => return Err(Fault::Code(10)),

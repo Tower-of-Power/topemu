@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Processor clock, instruction issue, traps and control flow.
-use crate::bus::{Port, R4600Bus, Reset};
+use crate::bus::{Port, R4600Bus, Reset, WRITEBACK};
 use crate::cache::Cache;
-use crate::cp0::{BEV, CU1, ERL, ERROR_EPC, STATUS};
+use crate::cp0::{BEV, CU1, ERL, ERROR_EPC, FR, STATUS};
 use crate::{Cp0, Fpu, Registers, Tlb};
 use top_state::Pod;
 
@@ -42,7 +42,7 @@ pub(crate) struct Timing {
     #[id(4)]
     pub multiply: u8,
     #[id(5)]
-    pub fp_ready: [u8; 32],
+    fp_ready: [u8; 32],
     #[id(6)]
     pub condition: u8,
     #[id(7)]
@@ -89,7 +89,19 @@ impl Timing {
             && self.condition <= 4
             && self.fp_ready.iter().all(|&wait| wait <= 61)
     }
-    fn blocked(&self, word: u32) -> bool {
+    // A wide operand in paired mode aliases two independently usable singles.
+    fn lanes(reg: u32, wide: bool, fr: bool) -> core::ops::RangeInclusive<usize> {
+        let n = reg as usize;
+        if wide && !fr {
+            (n & !1)..=(n | 1)
+        } else {
+            n..=n
+        }
+    }
+    pub fn fp_write(&mut self, reg: u32, wide: bool, fr: bool, latency: u8) {
+        self.fp_ready[Self::lanes(reg, wide, fr)].fill(latency);
+    }
+    fn blocked(&self, word: u32, fr: bool) -> bool {
         let op = word >> 26;
         let rs = (word >> 21) & 31;
         let rt = (word >> 16) & 31;
@@ -110,7 +122,7 @@ impl Timing {
                 return true;
             }
         }
-        let fp = |n: u32| self.fp_ready[n as usize] != 0;
+        let fp = |n, wide| Self::lanes(n, wide, fr).any(|i| self.fp_ready[i] != 0);
         match op {
             0 => match func {
                 16 | 17 => self.hi != 0,
@@ -120,16 +132,17 @@ impl Timing {
             },
             17 => match rs {
                 8 | 2 => self.condition != 0,
-                0 | 1 | 4 | 5 => fp(rd),
+                0 | 1 | 4 | 5 => fp(rd, rs & 1 != 0),
                 16 | 17 | 20 | 21 => {
-                    fp(rd)
-                        || (!(4..48).contains(&func) && fp(rt))
-                        || (func < 48 && fp((word >> 6) & 31))
+                    let wide = rs & 1 != 0;
+                    fp(rd, wide)
+                        || (!(4..48).contains(&func) && fp(rt, wide))
+                        || (func < 48 && fp((word >> 6) & 31, Fpu::wide_result(rs, func)))
                         || (matches!(func, 2..=4) && self.multiply != 0)
                 }
                 _ => false,
             },
-            49 | 53 | 57 | 61 => fp(rt),
+            49 | 53 | 57 | 61 => fp(rt, matches!(op, 53 | 61)),
             _ => false,
         }
     }
@@ -190,8 +203,8 @@ impl Cpu {
             waiting: false,
         }
     }
-    /// Reset cancels the outstanding processor transaction. The board
-    /// should drop the matching handshake on the same reset edge.
+    /// Cold reset cancels every transaction. On soft reset or NMI the board
+    /// must keep the handshake for a pending writeback and drop other requests.
     pub fn reset(&mut self, reset: Reset) {
         if reset == Reset::ColdReset {
             *self = Self::with_mode(self.cp0.mode);
@@ -209,7 +222,11 @@ impl Cpu {
         self.redirect(RESET_VECTOR);
         self.icache.cancel_fill();
         self.dcache.cancel_fill();
-        self.port = Port::EMPTY;
+        // The buffer owns the dirty bytes even if the victim has already
+        // been invalidated. Keep its beat number and acceptance state too.
+        if self.port.req.kind != WRITEBACK {
+            self.port = Port::EMPTY;
+        }
         self.timing = Timing::CLEAR;
     }
     fn restart_pc(&self) -> u64 {
@@ -309,7 +326,7 @@ impl Cpu {
                 Err(fault) => return self.finish(Err(fault)),
             }
         };
-        if self.timing.blocked(word) {
+        if self.timing.blocked(word, self.cp0.r[STATUS] & FR != 0) {
             return Step::Busy;
         }
         let result = self.execute(word);

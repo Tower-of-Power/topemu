@@ -25,7 +25,9 @@ impl Entry {
     };
     fn matches(self, key: u64) -> bool {
         let diff = self.hi ^ key;
-        self.present && diff & VPN & !self.mask == 0 && (self.lo[0] & 1 != 0 || diff & 255 == 0)
+        self.present
+            && diff & VPN & !self.mask == 0
+            && (self.lo[0] & 1 != 0 || diff.trailing_zeros() >= 8)
     }
     fn valid(self) -> bool {
         self.hi & !(VPN | 255) == 0

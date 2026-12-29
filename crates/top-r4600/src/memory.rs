@@ -100,16 +100,21 @@ impl Cpu {
             return Err(self.address_error(va, access));
         }
         let map = self.translate(va, access)?;
-        let address = map.pa & !u64::from(width - 1);
+        // RE mirrors virtual byte lanes within each physical doubleword.
+        // Transfer bytes still use the bus strap. Mirror the offset inside
+        // a merge separately so byte enables address the same bytes as SB.
+        let reverse = self.cp0.privilege() == 2 && status & (1 << 25) != 0;
+        let lane_xor = if reverse { 8 - width } else { 0 };
+        let address = (map.pa & !u64::from(width - 1)) ^ u64::from(lane_xor);
         if conditional && self.regs.reservation != Some(address) {
             self.regs.reservation = None;
             self.regs.set(rt, 0);
             return Ok(());
         }
-        let be = self.cp0.big_endian() ^ (self.cp0.privilege() == 2 && status & (1 << 25) != 0);
+        let be = self.cp0.big_endian();
         let shift = if !merge {
             0
-        } else if left == be {
+        } else if left == (be ^ reverse) {
             offset * 8
         } else {
             (width - 1 - offset) * 8
@@ -139,7 +144,7 @@ impl Cpu {
         let mut value = swap(raw, width, be);
         if float {
             self.fpu.write(rt, width == 8, fr, value);
-            self.timing.fp_ready[rt as usize] = 2;
+            self.timing.fp_write(rt, width == 8, fr, 2);
             return Ok(());
         }
         if merge {

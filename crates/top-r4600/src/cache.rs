@@ -71,6 +71,10 @@ fn beat(pa: u64) -> usize {
 }
 
 impl Cache {
+    #[allow(
+        clippy::large_stack_arrays,
+        reason = "The two ways are inline cache SRAM in the fixed-size Pod snapshot."
+    )]
     pub const EMPTY: Self = Self {
         lines: [Line::EMPTY; 512],
         next: [false; 256],
@@ -100,7 +104,7 @@ impl Cache {
             beats
                 && (!l.dirty || kind == D_FILL)
                 && l.base < 1 << 36
-                && l.base & 31 == 0
+                && l.base.trailing_zeros() >= 5
                 && (l.resident == 0 || (l.base >> 5) & 127 == (slot as u64 >> 1) & 127)
                 && l.parity <= 1
                 && (!l.dirty || l.resident == 15)
@@ -198,7 +202,7 @@ impl Cpu {
             self.port.explicit_fill = false;
             return Ok(());
         }
-        let instruction = op & 3 == 0;
+        let instruction = op.trailing_zeros() >= 2;
         if op & 3 > 1 {
             return Ok(());
         }

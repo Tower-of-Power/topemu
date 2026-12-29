@@ -118,11 +118,11 @@ fn shifts_signed_product_and_unsigned_divide() {
         special(60, 3, 7),
         special(63, 4, 0),
         special(28, 0, 0),
-        18 | (5 << 11),
-        16 | (6 << 11),
+        0x12 | (5 << 11),
+        0x10 | (6 << 11),
         special(31, 0, 0),
-        18 | (7 << 11),
-        16 | (8 << 11),
+        0x12 | (7 << 11),
+        0x10 | (8 << 11),
     ]);
     let mut cpu = Cpu::new();
     cpu.regs.set(1, u64::MAX);
@@ -144,7 +144,7 @@ fn multiply_interlocks_release_lo_before_hi() {
     let mut bus = Board::default();
     bus.program(
         0,
-        &[special(29, 0, 0), 18 | (3 << 11), 16 | (4 << 11)],
+        &[special(29, 0, 0), 0x12 | (3 << 11), 0x10 | (4 << 11)],
         false,
     );
     cpu.regs.set(1, u64::MAX);
@@ -647,5 +647,214 @@ fn all_joint_slots_are_independently_addressable() {
         assert_eq!(cpu.cp0.read(INDEX), index);
         cpu.tlb.operation(&mut cpu.cp0, 1);
         assert_eq!(cpu.cp0.read(LO0), (index << 6) | 6);
+    }
+}
+
+#[test]
+fn warm_reset_preserves_writeback_after_clean_or_invalidate() {
+    for reset in [Reset::Nmi, Reset::SoftReset] {
+        for (operation, completed) in [(25, 0), (21, 2)] {
+            let mut cpu = Cpu::new();
+            let mut bus = Board::boot(&[mem(43, 2, 0), mem(43, 2, 24), mem(47, operation, 0)]);
+            cpu.regs.set(1, CACHED);
+            cpu.regs.set(2, 0x1122_3344);
+            run(&mut cpu, &mut bus, 3);
+            for _ in 0..completed {
+                assert_eq!(cpu.clock(&mut bus), Step::Busy);
+            }
+            // Stall after acceptance. Reset must neither replay this grant
+            // nor drop the remaining beats when the tag is already invalid.
+            bus.delay = 1;
+            assert_eq!(cpu.clock(&mut bus), Step::Busy);
+            let accepted = bus.accepts;
+            bus.pins.reset = Some(reset);
+            assert_eq!(cpu.clock(&mut bus), Step::Reset);
+            bus.pins.reset = None;
+            Cpu::validate(&cpu, cpu.config()).unwrap();
+            bus.program(BOOT, &[mem(47, 25, 0), 15], false);
+            run(&mut cpu, &mut bus, 2);
+            assert_eq!(bus.accepts, accepted + 3 - completed + 2);
+            let writes: Vec<_> = bus
+                .log
+                .iter()
+                .filter(|r| r.is_write())
+                .map(|r| r.address)
+                .collect();
+            assert_eq!(writes, [0, 8, 16, 24]);
+            for base in [0, 24] {
+                for (offset, byte) in 0x1122_3344_u32.to_le_bytes().into_iter().enumerate() {
+                    assert_eq!(bus.byte(base + offset as u64), byte);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn nmi_during_dirty_victim_eviction_keeps_buffered_data() {
+    let mut cpu = Cpu::new();
+    let mut bus = Board::boot(&[mem(43, 2, 0), mem(43, 2, 8192), mem(35, 3, 16384)]);
+    cpu.regs.set(1, CACHED);
+    cpu.regs.set(2, 0x1122_3344);
+    run(&mut cpu, &mut bus, 2);
+    // Fetch the third access and let its miss queue the first victim.
+    assert_eq!(cpu.clock(&mut bus), Step::Busy);
+    assert_eq!(cpu.clock(&mut bus), Step::Busy);
+    assert!(cpu.port.req.is_burst() && cpu.port.req.is_write());
+    cpu.reset(Reset::Nmi);
+    bus.program(BOOT, &[15, mem(35, 3, 0)], false);
+    cpu.regs.set(1, DIRECT);
+    run(&mut cpu, &mut bus, 2);
+    assert_eq!(cpu.regs.get(3), 0x1122_3344);
+}
+
+#[test]
+fn floating_moves_preserve_cause_and_sticky_flags() {
+    for fmt in [16, 17] {
+        let mut cpu = Cpu::new();
+        cpu.cp0.write(STATUS, CU1);
+        let control = (0x3f << 12) | (0x15 << 2);
+        cpu.fpu.control = control;
+        cpu.fpu.write(0, true, false, 0x8000_0000_8000_0000);
+        let mut bus = Board::boot(&[fp(fmt, 6, 4), 0x4443_f800, fp(fmt, 5, 6)]);
+        run(&mut cpu, &mut bus, 2);
+        assert_eq!(cpu.regs.get(3), u64::from(control));
+        assert_eq!(
+            cpu.fpu.read(4, fmt == 17, false),
+            cpu.fpu.read(0, fmt == 17, false)
+        );
+        run(&mut cpu, &mut bus, 1);
+        assert_eq!(cpu.fpu.control, 0x15 << 2);
+    }
+}
+
+#[test]
+fn paired_divide_blocks_move_from_upper_half() {
+    let mut cpu = Cpu::new();
+    cpu.regs.pc = CACHED;
+    cpu.cp0.write(STATUS, CU1);
+    cpu.fpu.write(0, true, false, 0x4010_0000_0000_0000);
+    cpu.fpu.write(2, true, false, 0x4000_0000_0000_0000);
+    let mut bus = Board::default();
+    bus.program(0, &[fp(17, 3, 0), 0x4403_0800], false);
+    run(&mut cpu, &mut bus, 1);
+    for _ in 1..61 {
+        assert_eq!(cpu.clock(&mut bus), Step::Busy);
+    }
+    assert_eq!(cpu.clock(&mut bus), Step::Retired);
+    assert_eq!(cpu.regs.get(3), 0x4000_0000);
+}
+
+#[test]
+fn paired_load_and_doubleword_read_interlock_in_both_directions() {
+    for (load, reader) in [(mem(53, 0, 0), 0x4403_0800), (mem(49, 1, 4), 0x4423_0000)] {
+        let mut cpu = Cpu::new();
+        cpu.regs.pc = CACHED;
+        cpu.cp0.write(STATUS, CU1);
+        cpu.regs.set(1, DIRECT + 256);
+        let mut bus = Board::default();
+        bus.program(0, &[load, reader], false);
+        bus.put(260, &[0, 0, 0, 64]);
+        run(&mut cpu, &mut bus, 1);
+        assert_eq!(cpu.clock(&mut bus), Step::Busy);
+        assert_eq!(cpu.clock(&mut bus), Step::Retired);
+        assert_eq!(
+            cpu.regs.get(3),
+            if load >> 26 == 53 {
+                0x4000_0000
+            } else {
+                0x4000_0000_0000_0000
+            }
+        );
+    }
+}
+
+// One user page for data, the odd page for the instruction stream.
+// RE changes data lanes only. The instruction stream uses the board strap.
+fn user_program(be: bool, policy: u64, words: &[u32]) -> (Cpu, Board) {
+    let mut cpu = Cpu::with_mode(u16::from(be) << 8);
+    cpu.regs.pc = 0x5000;
+    cpu.regs.set(1, 0x4000);
+    cpu.cp0.write(ENTRY_HI, 0x4000);
+    cpu.cp0.write(LO0, (policy << 3) | 6);
+    cpu.cp0.write(LO1, 0x56);
+    cpu.tlb.operation(&mut cpu.cp0, 2);
+    cpu.cp0.write(STATUS, (1 << 25) | 0x30);
+    let mut bus = Board::default();
+    bus.program(0x1000, words, be);
+    bus.put(0, &[1, 2, 3, 4, 5, 6, 7, 8]);
+    (cpu, bus)
+}
+
+#[test]
+fn user_reverse_endian_mirrors_subword_lanes_on_both_bus_orders() {
+    for be in [false, true] {
+        for policy in [1, 2] {
+            let words = [
+                mem(36, 2, 0),
+                mem(37, 3, 0),
+                mem(35, 4, 0),
+                mem(55, 5, 0),
+                mem(40, 2, 8),
+                mem(41, 3, 16),
+                mem(43, 4, 24),
+                mem(63, 5, 32),
+                15,
+            ];
+            let (mut cpu, mut bus) = user_program(be, policy, &words);
+            run(&mut cpu, &mut bus, words.len());
+            assert_eq!(cpu.regs.get(2), 8);
+            assert_eq!(cpu.regs.get(3), if be { 0x0708 } else { 0x0807 });
+            assert_eq!(cpu.regs.get(4), if be { 0x0506_0708 } else { 0x0807_0605 });
+            assert_eq!(
+                cpu.regs.get(5),
+                if be {
+                    0x0102_0304_0506_0708
+                } else {
+                    0x0807_0605_0403_0201
+                }
+            );
+            let stores: Vec<_> = bus
+                .log
+                .iter()
+                .filter(|r| r.is_write())
+                .map(|r| (r.address, r.mask))
+                .collect();
+            assert_eq!(stores, [(15, 1), (22, 3), (28, 15), (32, 255)]);
+            assert_eq!(bus.byte(15), 8);
+            assert_eq!(bus.byte(22), 7);
+            assert_eq!(bus.byte(28), 5);
+            assert_eq!(bus.byte(32), 1);
+        }
+    }
+}
+
+#[test]
+fn user_reverse_endian_merge_enables_match_individual_byte_lanes() {
+    for be in [false, true] {
+        for policy in [1, 2] {
+            let (left, right) = if be { (4, 1) } else { (1, 4) };
+            let words = [
+                mem(34, 2, left),
+                mem(38, 2, right),
+                mem(42, 2, left + 8),
+                mem(46, 2, right + 8),
+                15,
+            ];
+            let (mut cpu, mut bus) = user_program(be, policy, &words);
+            bus.put(8, &[0xaa; 8]);
+            run(&mut cpu, &mut bus, words.len());
+            assert_eq!(cpu.regs.get(2), if be { 0x0405_0607 } else { 0x0706_0504 });
+            let mut stores: Vec<_> = bus
+                .log
+                .iter()
+                .filter(|r| r.is_write())
+                .map(|r| (r.address, r.mask))
+                .collect();
+            stores.sort_unstable();
+            assert_eq!(stores, [(8, 8), (12, 7)]);
+            let bytes: Vec<_> = (8..16).map(|p| bus.byte(p)).collect();
+            assert_eq!(bytes, [0xaa, 0xaa, 0xaa, 4, 5, 6, 7, 0xaa]);
+        }
     }
 }

@@ -45,7 +45,7 @@ impl Cpu {
             if (8..=15).contains(&rt) {
                 return trap(rt & 7, a, i64::from(word as i16) as u64);
             }
-            if rt & 12 != 0 {
+            if rt & 0x0c != 0 {
                 return Err(Fault::Code(10));
             }
             if rt & 16 != 0 {
