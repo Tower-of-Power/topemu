@@ -1,0 +1,942 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Atomiswave ROM cartridge and G1 DMA endpoint model.
+//!
+//! Models sparse up-to-320 MiB ROM socket backing with an explicit erase fill
+//! byte, the `0x005F_7000` device selector registers, PIO reads, Type 2 bank
+//! switching (`0x007F_FFFF`) and deterministic 32-byte-unit G1 DMA scheduling
+//! with tail boundaries, protection checks and cancellation (`README.md` §4,
+//! `plan.md` §§2.3, 6, U-5910..U-5912).
+
+use crate::io::CORE_PERIOD;
+use alloc::{boxed::Box, vec::Vec};
+use top_state::{Pod, StateError};
+
+/// Maximum cartridge address space (320 MiB, matching Type 2 `ngbc` layout).
+pub const MAX_CART_BYTES: usize = 320 * 1024 * 1024;
+/// Number of 128 MiB banks selectable on Type 2 cartridges (`0..=3`).
+pub const BANK_COUNT: u8 = 4;
+/// Stride between Type 2 data banks (128 MiB).
+pub const BANK_STRIDE: u32 = 0x0800_0000;
+/// 27-bit local data/file offset mask within a 128 MiB bank (`README.md` §4).
+pub const LOCAL_DATA_MASK: u32 = BANK_STRIDE - 1;
+/// Program word index whose `+0x80` write latches Type 2 bank bits `1..=0`.
+pub const TYPE2_BANK_SELECT_WORD: u32 = 0x007F_FFFF;
+/// Default Type 1 data-area base (`IC11` at 16 MiB).
+pub const TYPE1_DATA_BASE: u32 = 0x0100_0000;
+/// Default Type 2 data-area base (slot 1 at 32 MiB within each 128 MiB bank).
+pub const TYPE2_DATA_BASE: u32 = 0x0200_0000;
+/// Directory record stride in bytes.
+pub const RECORD_BYTES: u32 = 64;
+/// Byte offset of the LE `u32` file-data byte origin inside a directory record.
+pub const RECORD_ORIGIN_OFFSET: u32 = 8;
+/// Standard aligned Holly G1 DMA unit size in bytes.
+pub const G1_UNIT_BYTES: usize = 32;
+/// Provisional G1 byte transfer period (27 SH-4 core clocks/byte, Flycast
+/// comparison point; U-5910).
+pub const G1_TICKS_PER_BYTE: u64 = 27 * CORE_PERIOD;
+/// Provisional G1 transfer period for a full 32-byte unit (`864` core clocks).
+pub const G1_TICKS_PER_UNIT: u64 = G1_UNIT_BYTES as u64 * G1_TICKS_PER_BYTE;
+
+/// Register offsets relative to `0x005F_7000` (low 16 bits of 32-bit slots).
+pub const REG_PROG_LO: u16 = 0x00;
+pub const REG_PROG_HI: u16 = 0x04;
+pub const REG_RECORD: u16 = 0x0C;
+pub const REG_FILE_RECORD: u16 = 0x10;
+pub const REG_FILE_LO: u16 = 0x14;
+pub const REG_FILE_HI: u16 = 0x18;
+pub const REG_PIO_DATA: u16 = 0x80;
+
+/// Cartridge PCB family (`README.md` §4).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+#[repr(u8)]
+pub enum CartridgeBoard {
+    Unpopulated = 0,
+    /// `AM3AGB-04`: 8 MiB program flash + up to eight 16 MiB mask parts.
+    Type1 = 1,
+    /// `AM3ALW-02`: 4 × 128 MiB data banks switched via `+0x80` at word `0x007F_FFFF`.
+    Type2 = 2,
+    /// Sega `171-8355A`: up to eight 16 MiB `MirrorFlash` parts.
+    Type3 = 3,
+    /// `SYSTEMX 3MODE Rev.B`: sixteen 8 MiB flash slots.
+    Development = 4,
+}
+
+/// Active cartridge stream selected by the latest offset register write.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+#[repr(u8)]
+pub enum StreamSource {
+    /// Program space at `prog_addr * 2` (fixed socket; bank never applied).
+    Program = 0,
+    /// Directory record space at `data_base + record_index * 64` (banked).
+    Record = 1,
+    /// File space at `data_base + record_origin + file_word_offset * 2` (banked).
+    File = 2,
+}
+
+/// Errors building a sparse cartridge image.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CartError {
+    /// Declared cartridge size or data base exceeds `MAX_CART_BYTES`.
+    ExceedsMaxSize,
+    /// Socket slice is empty or extends past the cartridge size.
+    SocketOutOfBounds,
+    /// Two socket slices overlap in cartridge byte space.
+    OverlappingSocket,
+}
+
+/// Direction of a Holly G1 DMA request (`GDDIR`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+#[repr(u8)]
+pub enum G1Direction {
+    /// Host RAM to cartridge (reverse transfer, not a cartridge read).
+    ToCart = 0,
+    /// Cartridge to host RAM (`GDDIR = 1`).
+    FromCart = 1,
+}
+
+/// Errors returned by the G1 DMA endpoint.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+#[repr(u8)]
+pub enum G1Error {
+    None = 0,
+    /// Reverse direction (`ToCart`) was refused rather than treated as a read.
+    ReverseDirection = 1,
+    /// Destination address falls outside the `GDAPRO` allowed interval.
+    ProtectionViolation = 2,
+    /// A new DMA was requested while a transfer is still busy.
+    AlreadyBusy = 3,
+    /// Commit was attempted while idle or before the unit deadline.
+    NotReady = 4,
+    /// Caller supplied an output slice shorter than the ready unit.
+    BufferTooSmall = 5,
+    /// Deadline arithmetic overflowed `u64`.
+    TickOverflow = 6,
+}
+
+/// Parameters captured when `GDST` starts a G1 DMA transfer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct G1DmaRequest {
+    /// Starting main-memory destination (`GDSTAR`).
+    pub dest: u32,
+    /// Requested transfer length in bytes (`GDLEN`).
+    pub length: u32,
+    /// Transfer direction (`GDDIR`).
+    pub direction: G1Direction,
+    /// Optional inclusive-start, exclusive-end `GDAPRO` destination window.
+    pub allowed_range: Option<(u32, u32)>,
+}
+
+/// Side-effect-free readiness poll of the G1 DMA endpoint.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum G1Poll {
+    Idle,
+    Pending {
+        next_deadline: u64,
+    },
+    Ready {
+        dest: u32,
+        len: usize,
+        is_final: bool,
+    },
+    Completed,
+    Error(G1Error),
+}
+
+/// Result of committing one G1 DMA unit into host memory.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct G1Commit {
+    pub dest: u32,
+    pub len: usize,
+    pub completed: bool,
+}
+
+/// Observational view of the first 256-byte cartridge header (`README.md` §4).
+/// Never used to bypass firmware boot or checksum verification.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CartridgeHeader {
+    pub board_id: [u8; 16],
+    pub vendor: [u8; 32],
+    pub title: [u8; 32],
+    pub year: [u8; 4],
+    pub month: [u8; 2],
+    pub day: [u8; 2],
+    pub game_entry: u32,
+    pub test_entry: u32,
+}
+
+impl CartridgeHeader {
+    /// Parse the observational header at byte offset 0 of a cartridge image.
+    #[must_use]
+    pub fn parse(image: &CartridgeImage) -> Option<Self> {
+        if (image.size() as usize) < 0x100 {
+            return None;
+        }
+        let mut raw = [0u8; 0x70];
+        image.read_slice(0, &mut raw);
+        let mut board_id = [0u8; 16];
+        board_id.copy_from_slice(&raw[0x00..0x10]);
+        let mut vendor = [0u8; 32];
+        vendor.copy_from_slice(&raw[0x10..0x30]);
+        let mut title = [0u8; 32];
+        title.copy_from_slice(&raw[0x30..0x50]);
+        let mut year = [0u8; 4];
+        year.copy_from_slice(&raw[0x50..0x54]);
+        let mut month = [0u8; 2];
+        month.copy_from_slice(&raw[0x54..0x56]);
+        let mut day = [0u8; 2];
+        day.copy_from_slice(&raw[0x56..0x58]);
+        let game_entry = u32::from_le_bytes([raw[0x64], raw[0x65], raw[0x66], raw[0x67]]);
+        let test_entry = u32::from_le_bytes([raw[0x6C], raw[0x6D], raw[0x6E], raw[0x6F]]);
+        Some(Self {
+            board_id,
+            vendor,
+            title,
+            year,
+            month,
+            day,
+            game_entry,
+            test_entry,
+        })
+    }
+}
+
+struct SocketSlice {
+    base: u32,
+    bytes: Box<[u8]>,
+}
+
+impl SocketSlice {
+    fn end(&self) -> u64 {
+        u64::from(self.base) + self.bytes.len() as u64
+    }
+}
+
+/// Immutable sparse ROM image backing up to 320 MiB with an explicit erase byte.
+///
+/// Only populated sockets are allocated; gaps and out-of-range reads yield
+/// `erased`. This image lives outside [`CartridgeState`] so rewind snapshots
+/// never copy ROM bytes (`plan.md` §3.1).
+pub struct CartridgeImage {
+    board: CartridgeBoard,
+    size: u32,
+    data_base: u32,
+    erased: u8,
+    sockets: Vec<SocketSlice>,
+}
+
+impl CartridgeImage {
+    /// Construct an empty sparse cartridge backing with the given capacity and
+    /// unpopulated erase byte.
+    ///
+    /// # Errors
+    /// Returns [`CartError::ExceedsMaxSize`] if `size` or `data_base` exceeds
+    /// [`MAX_CART_BYTES`].
+    pub fn new(
+        board: CartridgeBoard,
+        size: usize,
+        data_base: u32,
+        erased: u8,
+    ) -> Result<Self, CartError> {
+        if size > MAX_CART_BYTES || (data_base as usize) > MAX_CART_BYTES {
+            return Err(CartError::ExceedsMaxSize);
+        }
+        let size = u32::try_from(size).map_err(|_| CartError::ExceedsMaxSize)?;
+        Ok(Self {
+            board,
+            size,
+            data_base,
+            erased,
+            sockets: Vec::new(),
+        })
+    }
+
+    /// Construct an unpopulated cartridge slot returning `erased` everywhere.
+    #[must_use]
+    pub const fn unpopulated(erased: u8) -> Self {
+        Self {
+            board: CartridgeBoard::Unpopulated,
+            size: 0,
+            data_base: 0,
+            erased,
+            sockets: Vec::new(),
+        }
+    }
+
+    /// Place a non-overlapping populated socket at `base`.
+    ///
+    /// # Errors
+    /// Rejects empty, out-of-bounds, or overlapping socket slices.
+    pub fn place_socket(&mut self, base: u32, bytes: Box<[u8]>) -> Result<(), CartError> {
+        if bytes.is_empty() {
+            return Err(CartError::SocketOutOfBounds);
+        }
+        let end = u64::from(base)
+            .checked_add(bytes.len() as u64)
+            .ok_or(CartError::SocketOutOfBounds)?;
+        if end > u64::from(self.size) {
+            return Err(CartError::SocketOutOfBounds);
+        }
+        let pos = self.sockets.partition_point(|s| s.base < base);
+        if pos > 0 && self.sockets[pos - 1].end() > u64::from(base) {
+            return Err(CartError::OverlappingSocket);
+        }
+        if pos < self.sockets.len() && end > u64::from(self.sockets[pos].base) {
+            return Err(CartError::OverlappingSocket);
+        }
+        self.sockets.insert(pos, SocketSlice { base, bytes });
+        Ok(())
+    }
+
+    #[must_use]
+    pub const fn board(&self) -> CartridgeBoard {
+        self.board
+    }
+
+    #[must_use]
+    pub const fn size(&self) -> u32 {
+        self.size
+    }
+
+    #[must_use]
+    pub const fn data_base(&self) -> u32 {
+        self.data_base
+    }
+
+    #[must_use]
+    pub const fn erased(&self) -> u8 {
+        self.erased
+    }
+
+    /// Number of populated socket slices stored in the sparse backing.
+    #[must_use]
+    pub fn socket_count(&self) -> usize {
+        self.sockets.len()
+    }
+
+    /// Read one byte at physical cartridge offset `addr`, returning `erased`
+    /// for sparse holes and addresses at or past `size`.
+    #[must_use]
+    pub fn read_byte(&self, addr: u64) -> u8 {
+        if addr >= u64::from(self.size) {
+            return self.erased;
+        }
+        let pos = self.sockets.partition_point(|s| u64::from(s.base) <= addr);
+        if pos == 0 {
+            return self.erased;
+        }
+        let slice = &self.sockets[pos - 1];
+        if addr < slice.end() {
+            let off = usize::try_from(addr - u64::from(slice.base)).unwrap_or(usize::MAX);
+            slice.bytes.get(off).copied().unwrap_or(self.erased)
+        } else {
+            self.erased
+        }
+    }
+
+    /// Read a little-endian 16-bit word at byte offset `addr`.
+    #[must_use]
+    pub fn read_u16_le(&self, addr: u64) -> u16 {
+        let lo = self.read_byte(addr);
+        let hi = self.read_byte(addr.saturating_add(1));
+        u16::from_le_bytes([lo, hi])
+    }
+
+    /// Read a little-endian 32-bit word at byte offset `addr`.
+    #[must_use]
+    pub fn read_u32_le(&self, addr: u64) -> u32 {
+        let mut buf = [0u8; 4];
+        self.read_slice(addr, &mut buf);
+        u32::from_le_bytes(buf)
+    }
+
+    /// Fill `dst` starting at physical cartridge offset `addr`.
+    pub fn read_slice(&self, mut addr: u64, mut dst: &mut [u8]) {
+        while !dst.is_empty() {
+            if addr >= u64::from(self.size) {
+                dst.fill(self.erased);
+                return;
+            }
+            let pos = self.sockets.partition_point(|s| u64::from(s.base) <= addr);
+            if pos > 0 {
+                let slice = &self.sockets[pos - 1];
+                if addr < slice.end() {
+                    let off = usize::try_from(addr - u64::from(slice.base)).unwrap_or(0);
+                    let avail = slice.bytes.len() - off;
+                    let take = avail.min(dst.len());
+                    dst[..take].copy_from_slice(&slice.bytes[off..off + take]);
+                    addr = addr.saturating_add(take as u64);
+                    dst = &mut dst[take..];
+                    continue;
+                }
+            }
+            let next_base = self
+                .sockets
+                .get(pos)
+                .map_or(u64::from(self.size), |s| u64::from(s.base));
+            let gap = next_base.saturating_sub(addr);
+            let fill_len = usize::try_from(gap).unwrap_or(dst.len()).min(dst.len());
+            dst[..fill_len].fill(self.erased);
+            addr = addr.saturating_add(fill_len as u64);
+            dst = &mut dst[fill_len..];
+        }
+    }
+}
+
+/// Serializable POD state of the cartridge selectors, bank latch and G1 DMA
+/// channel (path 5 in `plan.md` §4).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+pub struct CartridgeState {
+    #[id(1)]
+    pub prog_addr: u32,
+    #[id(2)]
+    pub record_index: u16,
+    #[id(3)]
+    pub file_record: u16,
+    #[id(4)]
+    pub file_word_offset: u32,
+    #[id(5)]
+    pub file_origin: u32,
+    #[id(6)]
+    pub bank: u8,
+    #[id(7)]
+    pub source: StreamSource,
+    #[id(8)]
+    pub stream_pos: u64,
+    #[id(9)]
+    pub dma_busy: bool,
+    #[id(10)]
+    pub dma_completed: bool,
+    #[id(11)]
+    pub dma_error: G1Error,
+    #[id(12)]
+    pub dma_dest: u32,
+    #[id(13)]
+    pub dma_remaining: u32,
+    #[id(14)]
+    pub dma_transferred: u32,
+    #[id(15)]
+    pub dma_unit_deadline: u64,
+    #[id(16)]
+    pub dma_protect_enabled: bool,
+    #[id(17)]
+    pub dma_protect_start: u32,
+    #[id(18)]
+    pub dma_protect_end: u32,
+    #[id(19)]
+    pub ignored_write_count: u32,
+}
+
+impl CartridgeState {
+    /// Reset state with all selectors, bank, stream cursor and DMA cleared.
+    #[must_use]
+    pub const fn reset_state() -> Self {
+        Self {
+            prog_addr: 0,
+            record_index: 0,
+            file_record: 0,
+            file_word_offset: 0,
+            file_origin: 0,
+            bank: 0,
+            source: StreamSource::Program,
+            stream_pos: 0,
+            dma_busy: false,
+            dma_completed: false,
+            dma_error: G1Error::None,
+            dma_dest: 0,
+            dma_remaining: 0,
+            dma_transferred: 0,
+            dma_unit_deadline: 0,
+            dma_protect_enabled: false,
+            dma_protect_start: 0,
+            dma_protect_end: 0,
+            ignored_write_count: 0,
+        }
+    }
+
+    /// Validate state invariants against the mounted board type before restore.
+    ///
+    /// # Errors
+    /// Returns [`StateError::InvalidScalar`] when bank, stream bounds or DMA
+    /// fields violate hardware invariants.
+    pub const fn validate(&self, board: CartridgeBoard) -> Result<(), StateError> {
+        if self.bank >= BANK_COUNT {
+            return Err(StateError::InvalidScalar);
+        }
+        if !matches!(board, CartridgeBoard::Type2) && self.bank != 0 {
+            return Err(StateError::InvalidScalar);
+        }
+        if matches!(self.source, StreamSource::Record | StreamSource::File)
+            && self.stream_pos > LOCAL_DATA_MASK as u64
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        if self.dma_busy {
+            if self.dma_remaining == 0 || self.dma_completed {
+                return Err(StateError::InvalidScalar);
+            }
+            if !matches!(self.dma_error, G1Error::None) {
+                return Err(StateError::InvalidScalar);
+            }
+        } else if self.dma_remaining != 0 || self.dma_unit_deadline != 0 {
+            return Err(StateError::InvalidScalar);
+        }
+        if self.dma_protect_enabled && self.dma_protect_start > self.dma_protect_end {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
+    }
+}
+
+/// Atomiswave G1 ROM board endpoint combining immutable sparse ROM backing
+/// with mutable selectors and G1 DMA state.
+pub struct Cartridge {
+    image: CartridgeImage,
+    state: CartridgeState,
+}
+
+impl Cartridge {
+    /// Mount a sparse cartridge image in reset state.
+    #[must_use]
+    pub const fn new(image: CartridgeImage) -> Self {
+        Self {
+            image,
+            state: CartridgeState::reset_state(),
+        }
+    }
+
+    /// Reset selectors, bank latch, stream position and DMA state.
+    pub const fn reset(&mut self) {
+        self.state = CartridgeState::reset_state();
+    }
+
+    #[must_use]
+    pub const fn image(&self) -> &CartridgeImage {
+        &self.image
+    }
+
+    #[must_use]
+    pub const fn state(&self) -> &CartridgeState {
+        &self.state
+    }
+
+    /// Capture POD state for `top-state` snapshots.
+    #[must_use]
+    pub const fn save_state(&self) -> CartridgeState {
+        self.state
+    }
+
+    /// Validate and restore POD state without altering live state on error.
+    ///
+    /// # Errors
+    /// Returns [`StateError::InvalidScalar`] if `state` fails validation.
+    pub const fn load_state(&mut self, state: CartridgeState) -> Result<(), StateError> {
+        if let Err(err) = state.validate(self.image.board) {
+            return Err(err);
+        }
+        self.state = state;
+        Ok(())
+    }
+
+    /// Current G1 DMA destination address (`GDSTARD`).
+    #[must_use]
+    pub const fn gdstard(&self) -> u32 {
+        self.state.dma_dest
+    }
+
+    /// Cumulative bytes committed by the current/last G1 DMA (`GDLEND`).
+    #[must_use]
+    pub const fn gdlend(&self) -> u32 {
+        self.state.dma_transferred
+    }
+
+    #[must_use]
+    pub const fn is_dma_busy(&self) -> bool {
+        self.state.dma_busy
+    }
+
+    #[must_use]
+    pub const fn dma_completed(&self) -> bool {
+        self.state.dma_completed
+    }
+
+    #[must_use]
+    pub const fn dma_error(&self) -> G1Error {
+        self.state.dma_error
+    }
+
+    /// Next scheduled G1 DMA unit deadline, if busy.
+    #[must_use]
+    pub const fn next_dma_deadline(&self) -> Option<u64> {
+        if self.state.dma_busy {
+            Some(self.state.dma_unit_deadline)
+        } else {
+            None
+        }
+    }
+
+    /// Acknowledge a latched DMA completion or error status.
+    pub const fn ack_dma_status(&mut self) {
+        if !self.state.dma_busy {
+            self.state.dma_completed = false;
+            self.state.dma_error = G1Error::None;
+        }
+    }
+
+    /// Write a 16-bit cartridge port at offset relative to `0x005F_7000`.
+    ///
+    /// Returns `true` if `offset` maps to a known cartridge register.
+    pub fn write_reg(&mut self, offset: u16, value: u16) -> bool {
+        match offset {
+            REG_PROG_LO => {
+                self.state.prog_addr = (self.state.prog_addr & 0xFFFF_0000) | u32::from(value);
+                self.select_program_stream();
+                true
+            }
+            REG_PROG_HI => {
+                self.state.prog_addr =
+                    (self.state.prog_addr & 0x0000_FFFF) | (u32::from(value) << 16);
+                self.select_program_stream();
+                true
+            }
+            REG_RECORD => {
+                self.state.record_index = value;
+                self.select_record_stream();
+                true
+            }
+            REG_FILE_RECORD => {
+                self.state.file_record = value;
+                self.state.file_origin = self.read_record_origin(value);
+                true
+            }
+            REG_FILE_LO => {
+                self.state.file_word_offset =
+                    (self.state.file_word_offset & 0xFFFF_0000) | u32::from(value);
+                self.select_file_stream();
+                true
+            }
+            REG_FILE_HI => {
+                self.state.file_word_offset =
+                    (self.state.file_word_offset & 0x0000_FFFF) | (u32::from(value) << 16);
+                self.select_file_stream();
+                true
+            }
+            REG_PIO_DATA => {
+                if matches!(self.image.board, CartridgeBoard::Type2)
+                    && self.state.prog_addr == TYPE2_BANK_SELECT_WORD
+                {
+                    self.state.bank = (value & 0x3) as u8;
+                } else {
+                    // Cartridge flash programming is unverified (U-5912); keep
+                    // mounted socket ROM bytes immutable.
+                    self.state.ignored_write_count =
+                        self.state.ignored_write_count.saturating_add(1);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Read a 16-bit cartridge port at offset relative to `0x005F_7000`.
+    ///
+    /// Only `+0x80` (`REG_PIO_DATA`) returns data; the program address latch
+    /// remains stationary (`README.md` §4).
+    #[must_use]
+    pub fn read_reg(&self, offset: u16) -> Option<u16> {
+        if offset == REG_PIO_DATA {
+            Some(self.read_pio())
+        } else {
+            None
+        }
+    }
+
+    /// PIO 16-bit read at the latched program word address (`prog_addr * 2`).
+    /// Leaves `prog_addr` stationary and ignores the data bank latch.
+    #[must_use]
+    pub fn read_pio(&self) -> u16 {
+        self.image.read_u16_le(u64::from(self.state.prog_addr) * 2)
+    }
+
+    /// Side-effect-free debugger peek of the current PIO word.
+    #[must_use]
+    pub fn peek_pio(&self) -> u16 {
+        self.read_pio()
+    }
+
+    /// Side-effect-free debugger peek from the active stream without advancing
+    /// `stream_pos` or mutating any register.
+    pub fn peek_stream(&self, offset_from_cursor: u32, dst: &mut [u8]) {
+        self.read_stream_at(self.state.stream_pos, u64::from(offset_from_cursor), dst);
+    }
+
+    /// Physical byte address of the next stream byte, given the active source
+    /// and bank latch.
+    #[must_use]
+    pub const fn current_stream_physical_addr(&self) -> u64 {
+        self.resolve_stream_addr(self.state.stream_pos, 0)
+    }
+
+    /// Start a G1 DMA transfer on the board timeline (`now` in Arcade ticks).
+    ///
+    /// Zero-length requests complete immediately without advancing the stream.
+    /// Reverse-direction requests (`G1Direction::ToCart`) are rejected cleanly
+    /// without touching the cartridge stream (`README.md` §4).
+    ///
+    /// # Errors
+    /// Returns [`G1Error::AlreadyBusy`], [`G1Error::ReverseDirection`],
+    /// [`G1Error::ProtectionViolation`] (for an inverted protection window), or
+    /// [`G1Error::TickOverflow`].
+    pub fn start_dma(&mut self, now: u64, req: G1DmaRequest) -> Result<(), G1Error> {
+        if self.state.dma_busy {
+            return Err(G1Error::AlreadyBusy);
+        }
+        if req.direction != G1Direction::FromCart {
+            self.state.dma_completed = false;
+            self.state.dma_error = G1Error::ReverseDirection;
+            return Err(G1Error::ReverseDirection);
+        }
+        let (protect_enabled, protect_start, protect_end) = match req.allowed_range {
+            Some((start, end)) if start <= end => (true, start, end),
+            Some(_) => {
+                self.state.dma_completed = false;
+                self.state.dma_error = G1Error::ProtectionViolation;
+                return Err(G1Error::ProtectionViolation);
+            }
+            None => (false, 0, 0),
+        };
+
+        self.state.dma_dest = req.dest;
+        self.state.dma_transferred = 0;
+        self.state.dma_error = G1Error::None;
+        self.state.dma_protect_enabled = protect_enabled;
+        self.state.dma_protect_start = protect_start;
+        self.state.dma_protect_end = protect_end;
+
+        if req.length == 0 {
+            self.state.dma_busy = false;
+            self.state.dma_remaining = 0;
+            self.state.dma_unit_deadline = 0;
+            self.state.dma_completed = true;
+            return Ok(());
+        }
+
+        let first_unit = req.length.min(Self::unit_bytes_u32());
+        let deadline = now
+            .checked_add(u64::from(first_unit) * G1_TICKS_PER_BYTE)
+            .ok_or(G1Error::TickOverflow)?;
+
+        self.state.dma_busy = true;
+        self.state.dma_completed = false;
+        self.state.dma_remaining = req.length;
+        self.state.dma_unit_deadline = deadline;
+        Ok(())
+    }
+
+    /// Side-effect-free readiness poll at `now`. Never consumes stream bytes.
+    #[must_use]
+    pub const fn poll_dma(&self, now: u64) -> G1Poll {
+        if !self.state.dma_busy {
+            if !matches!(self.state.dma_error, G1Error::None) {
+                return G1Poll::Error(self.state.dma_error);
+            }
+            if self.state.dma_completed {
+                return G1Poll::Completed;
+            }
+            return G1Poll::Idle;
+        }
+        if now < self.state.dma_unit_deadline {
+            return G1Poll::Pending {
+                next_deadline: self.state.dma_unit_deadline,
+            };
+        }
+        let unit_len = self.next_unit_len();
+        if !self.unit_within_protection(self.state.dma_dest, unit_len) {
+            return G1Poll::Error(G1Error::ProtectionViolation);
+        }
+        G1Poll::Ready {
+            dest: self.state.dma_dest,
+            len: unit_len as usize,
+            is_final: self.state.dma_remaining == unit_len,
+        }
+    }
+
+    /// Commit one ready G1 DMA unit (up to 32 bytes, or final 1..=31 byte tail)
+    /// into `out` and advance stream/host cursors exactly once.
+    ///
+    /// Protection violations abort the transfer before copying bytes or
+    /// advancing `stream_pos`, `GDSTARD`, or `GDLEND` (`plan.md` §4).
+    ///
+    /// # Errors
+    /// Returns [`G1Error::NotReady`], [`G1Error::BufferTooSmall`],
+    /// [`G1Error::ProtectionViolation`], or [`G1Error::TickOverflow`].
+    pub fn commit_dma_unit(&mut self, now: u64, out: &mut [u8]) -> Result<G1Commit, G1Error> {
+        if !self.state.dma_busy || now < self.state.dma_unit_deadline {
+            return Err(G1Error::NotReady);
+        }
+        let unit_len = self.next_unit_len();
+        let unit_usize = unit_len as usize;
+        if out.len() < unit_usize {
+            return Err(G1Error::BufferTooSmall);
+        }
+        if !self.unit_within_protection(self.state.dma_dest, unit_len) {
+            self.state.dma_busy = false;
+            self.state.dma_remaining = 0;
+            self.state.dma_unit_deadline = 0;
+            self.state.dma_completed = false;
+            self.state.dma_error = G1Error::ProtectionViolation;
+            return Err(G1Error::ProtectionViolation);
+        }
+
+        let remaining_after = self.state.dma_remaining - unit_len;
+        let next_deadline = if remaining_after == 0 {
+            0
+        } else {
+            let next_len = remaining_after.min(Self::unit_bytes_u32());
+            now.checked_add(u64::from(next_len) * G1_TICKS_PER_BYTE)
+                .ok_or(G1Error::TickOverflow)?
+        };
+
+        let dest = self.state.dma_dest;
+        self.read_stream_at(self.state.stream_pos, 0, &mut out[..unit_usize]);
+        self.advance_stream(u64::from(unit_len));
+
+        self.state.dma_dest = self.state.dma_dest.wrapping_add(unit_len);
+        self.state.dma_transferred = self.state.dma_transferred.saturating_add(unit_len);
+        self.state.dma_remaining = remaining_after;
+
+        if remaining_after == 0 {
+            self.state.dma_busy = false;
+            self.state.dma_completed = true;
+            self.state.dma_unit_deadline = 0;
+        } else {
+            self.state.dma_unit_deadline = next_deadline;
+        }
+
+        Ok(G1Commit {
+            dest,
+            len: unit_usize,
+            completed: remaining_after == 0,
+        })
+    }
+
+    /// Cancel an active G1 DMA transfer (`GDEN` cleared while busy).
+    /// Already-committed bytes, `GDSTARD`, `GDLEND` and `stream_pos` are kept.
+    pub const fn cancel_dma(&mut self) {
+        if self.state.dma_busy {
+            self.state.dma_busy = false;
+            self.state.dma_remaining = 0;
+            self.state.dma_unit_deadline = 0;
+            self.state.dma_completed = false;
+        }
+    }
+
+    const fn unit_bytes_u32() -> u32 {
+        // G1_UNIT_BYTES is 32, always fits in u32.
+        32
+    }
+
+    const fn next_unit_len(&self) -> u32 {
+        let max_unit = Self::unit_bytes_u32();
+        if self.state.dma_remaining < max_unit {
+            self.state.dma_remaining
+        } else {
+            max_unit
+        }
+    }
+
+    const fn unit_within_protection(&self, dest: u32, len: u32) -> bool {
+        if !self.state.dma_protect_enabled {
+            return true;
+        }
+        let Some(end) = dest.checked_add(len) else {
+            return false;
+        };
+        dest >= self.state.dma_protect_start && end <= self.state.dma_protect_end
+    }
+
+    const fn select_program_stream(&mut self) {
+        self.state.source = StreamSource::Program;
+        self.state.stream_pos = (self.state.prog_addr as u64) * 2;
+    }
+
+    const fn select_record_stream(&mut self) {
+        self.state.source = StreamSource::Record;
+        let offset = self
+            .image
+            .data_base
+            .wrapping_add((self.state.record_index as u32).wrapping_mul(RECORD_BYTES));
+        self.state.stream_pos = (offset & LOCAL_DATA_MASK) as u64;
+    }
+
+    fn select_file_stream(&mut self) {
+        self.state.source = StreamSource::File;
+        self.state.file_origin = self.read_record_origin(self.state.file_record);
+        let byte_disp = self.state.file_word_offset.wrapping_mul(2);
+        let local = self
+            .image
+            .data_base
+            .wrapping_add(self.state.file_origin)
+            .wrapping_add(byte_disp)
+            & LOCAL_DATA_MASK;
+        self.state.stream_pos = u64::from(local);
+    }
+
+    fn read_record_origin(&self, record_index: u16) -> u32 {
+        let local = self
+            .image
+            .data_base
+            .wrapping_add(u32::from(record_index).wrapping_mul(RECORD_BYTES))
+            .wrapping_add(RECORD_ORIGIN_OFFSET)
+            & LOCAL_DATA_MASK;
+        let phys = u64::from(self.state.bank) * u64::from(BANK_STRIDE) + u64::from(local);
+        self.image.read_u32_le(phys)
+    }
+
+    const fn resolve_stream_addr(&self, cursor: u64, delta: u64) -> u64 {
+        match self.state.source {
+            StreamSource::Program => cursor.saturating_add(delta),
+            StreamSource::Record | StreamSource::File => {
+                let bank_base = (self.state.bank as u64) * (BANK_STRIDE as u64);
+                let local = cursor.wrapping_add(delta) & (LOCAL_DATA_MASK as u64);
+                bank_base + local
+            }
+        }
+    }
+
+    fn read_stream_at(&self, cursor: u64, delta: u64, dst: &mut [u8]) {
+        if dst.is_empty() {
+            return;
+        }
+        match self.state.source {
+            StreamSource::Program => {
+                self.image.read_slice(cursor.saturating_add(delta), dst);
+            }
+            StreamSource::Record | StreamSource::File => {
+                let bank_base = u64::from(self.state.bank) * u64::from(BANK_STRIDE);
+                let stride = u64::from(BANK_STRIDE);
+                let mut local = cursor.wrapping_add(delta) & u64::from(LOCAL_DATA_MASK);
+                let mut rem = dst;
+                while !rem.is_empty() {
+                    let avail = usize::try_from(stride - local)
+                        .unwrap_or(rem.len())
+                        .min(rem.len());
+                    self.image.read_slice(bank_base + local, &mut rem[..avail]);
+                    local = (local + avail as u64) & u64::from(LOCAL_DATA_MASK);
+                    rem = &mut rem[avail..];
+                }
+            }
+        }
+    }
+
+    const fn advance_stream(&mut self, bytes: u64) {
+        match self.state.source {
+            StreamSource::Program => {
+                self.state.stream_pos = self.state.stream_pos.saturating_add(bytes);
+            }
+            StreamSource::Record | StreamSource::File => {
+                self.state.stream_pos =
+                    self.state.stream_pos.wrapping_add(bytes) & (LOCAL_DATA_MASK as u64);
+            }
+        }
+    }
+}

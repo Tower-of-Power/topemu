@@ -4,6 +4,7 @@
 //! and both preserve the original lane and grouping. Fill ends the chain.
 //! The high-water mark of the cursor is the exact file length.
 
+pub mod atomiswave;
 pub mod cps1;
 pub mod cps2;
 pub mod cps3;
