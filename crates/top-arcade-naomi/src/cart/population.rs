@@ -186,6 +186,8 @@ impl Board {
     /// # Errors
     /// Rejects nested stacks, occupied selects and incompatible PCBs.
     pub fn stack(&mut self, slave: Self) -> Result<(), PopulationError> {
+        // Only the 171-7885A has verified slave straps [1]. A 171-7919A
+        // remains unverified as the secondary PCB.
         if self.profile() != MediaProfile::M2
             || self.slave.is_some()
             || slave.layout != Layout::Flash7885A

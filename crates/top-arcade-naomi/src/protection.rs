@@ -374,7 +374,7 @@ impl<D: Device> PopulatedCart<D> {
                 return Ok(());
             }
             REG_PIO_ADDR_HI | REG_PIO_ADDR_LO if self.board.profile() == MediaProfile::M4 => {
-                self.restart()
+                self.restart();
             }
             _ => {}
         }
@@ -466,6 +466,8 @@ impl<D: Device> PopulatedCart<D> {
                     let pos = (word as usize & 0x7fff) * 2;
                     u16::from_be_bytes([self.controller.ram[pos], self.controller.ram[pos + 1]])
                 } else {
+                    // The 315-5881 addresses ROM linearly, so use the full
+                    // 8 MiB banks regardless of the host's PIO mapping [2].
                     let addr = word.wrapping_mul(2);
                     u16::from_le_bytes([
                         self.board.byte(addr, M2_MAP_MODE_BIT),
