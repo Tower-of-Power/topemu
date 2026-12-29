@@ -192,7 +192,7 @@ fn modem_slot_registers_and_external_irq() {
 }
 
 #[test]
-fn broadband_adapter_gaps_bridge_id_pci_config_rtl_and_irq() {
+fn broadband_adapter_gaps_bridge_id_and_control() {
     let mut rig = Rig::new();
     let mut bba = BroadbandAdapter::new();
 
@@ -244,6 +244,12 @@ fn broadband_adapter_gaps_bridge_id_pci_config_rtl_and_irq() {
             value
         );
     }
+}
+
+#[test]
+fn broadband_adapter_pci_config_rtl_dma_irq_and_reset() {
+    let mut rig = Rig::new();
+    let mut bba = BroadbandAdapter::new();
 
     // PCI configuration header identifies RTL8139C (10EC:8139).
     let expected_id = u32::from(RTL8139_VENDOR_ID) | (u32::from(RTL8139_DEVICE_ID) << 16);
@@ -307,12 +313,18 @@ fn broadband_adapter_gaps_bridge_id_pci_config_rtl_and_irq() {
         1 << normal::EXT1_DMA_DONE
     );
 
-    // Expansion IRQ propagates onto SB_ISTEXT bit 3.
+    // Enable the bridge and assert expansion IRQ (SB_ISTEXT bit 3), then reset.
+    rig.board.write32_with_expansion(
+        GAPS_REGS_BASE + GAPS_OFF_ENABLE,
+        GAPS_ENABLE_MAGIC,
+        mem!(rig),
+        &mut bba,
+    );
+    assert!(bba.is_initialized());
     bba.set_irq(true);
     rig.board.step_with_expansion(16, &mut bba);
     assert_eq!(rig.read32(EXTERNAL), 1 << external::EXPANSION);
 
-    // System reset clears attachment state.
     let mut serial = EmptySerial;
     rig.board
         .reset_with_attachments(GdRom::new(Identity::BLANK, None), &mut serial, &mut bba);
