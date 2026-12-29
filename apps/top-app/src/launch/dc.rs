@@ -11,6 +11,7 @@ use std::{io, path::Path};
 use top_content::{
     ContentId, DiscFamily, Family, MediumId, MediumScheme, Profile, ResidentDisc, firmware,
 };
+use top_gfx::draw3d::{ExecutionProfile, MetalProbe, NullMetalProbe, ResolutionScale};
 use top_host_api::{DevicePath, EnhancementClass, OptionCategory, OptionDef, OptionValue};
 use top_runtime::{
     Clock, RuntimeOptions,
@@ -18,9 +19,11 @@ use top_runtime::{
     content_key,
     launch::dc::{
         BROADCAST_KEY, BROADCASTS, BootFirmware, Broadcast, CABLE_KEY, CABLES, CivilTime,
-        ConsoleProfile, ConsoleRegion, DcController, DcStart, REGION_KEY, REGIONS, cable_label,
-        chosen_broadcast, chosen_cable, chosen_region, console_profile, disc_region, region_label,
-        resolve_firmware,
+        ConsoleProfile, ConsoleRegion, DcController, DcStart, INTERNAL_RESOLUTION_KEY,
+        INTERNAL_RESOLUTIONS, REGION_KEY, REGIONS, RENDERER_KEY, RENDERERS, RenderFallback,
+        RendererChoice, ResolvedRenderConfig, cable_label, chosen_broadcast, chosen_cable,
+        chosen_internal_resolution, chosen_region, chosen_renderer, console_profile, disc_region,
+        region_label, renderer_label, resolve_firmware,
     },
     mdcd::CdToc,
     save_units::{Choice, choice_key},
@@ -38,6 +41,7 @@ use crate::{
 };
 
 const GENERAL: &str = "general";
+const VIDEO: &str = "video";
 const CLOCK_KEY: &str = "dc.rtc";
 const PORTS: &str = "dc.ports";
 const PORT_KEYS: [(&str, [&str; 2]); 4] = [
@@ -122,7 +126,44 @@ pub(crate) fn options() -> (Vec<OptionCategory>, Vec<OptionDef>) {
                 "Share a memory unit across games in this socket. Match the socket settings used when saving a state before loading it. Restart the game to apply changes."));
         }
     }
+    rows.extend(video_options());
     (vec![general, ports], rows)
+}
+
+fn video_options() -> [OptionDef; 2] {
+    let renderer = OptionDef {
+        key: RENDERER_KEY.into(),
+        label: "3D renderer".into(),
+        description: "Chooses the PowerVR2 3D renderer. Accurate always uses the 1× software reference renderer; GPU applies only in Balanced and falls back to software when unavailable. Restart the game to apply changes.".into(),
+        category: Some(VIDEO.into()),
+        values: RENDERERS
+            .iter()
+            .map(|&(key, label)| OptionValue {
+                key: key.into(),
+                label: label.into(),
+            })
+            .collect(),
+        default: RENDERERS[0].0.into(),
+        takes_effect_on_load: true,
+        enhancement: Some(EnhancementClass::InformedPresentation),
+    };
+    let internal_resolution = OptionDef {
+        key: INTERNAL_RESOLUTION_KEY.into(),
+        label: "Internal resolution".into(),
+        description: "Multiplies PowerVR2 internal rendering resolution (1× to 8×). Active only in Balanced with the GPU renderer; Accurate enforces native 1×. Suspended while integrity mode is on. Restart the game to apply changes.".into(),
+        category: Some(VIDEO.into()),
+        values: INTERNAL_RESOLUTIONS
+            .iter()
+            .map(|&(key, label)| OptionValue {
+                key: key.into(),
+                label: label.into(),
+            })
+            .collect(),
+        default: INTERNAL_RESOLUTIONS[0].0.into(),
+        takes_effect_on_load: true,
+        enhancement: Some(EnhancementClass::InformedPresentation),
+    };
+    [renderer, internal_resolution]
 }
 
 fn toggle(key: &str, label: String, on: bool, help: &str) -> OptionDef {
@@ -218,6 +259,46 @@ fn controllers(config: &Config, game: &str) -> [Option<DcController>; 4] {
     })
 }
 
+/// Read the player's Dreamcast renderer preference (game override before
+/// global), defaulting to [`RendererChoice::Software`].
+pub(crate) fn requested_renderer(config: &Config, key: &str) -> RendererChoice {
+    chosen_renderer(ngcd::option(config, key, RENDERER_KEY))
+}
+
+/// Read the player's Dreamcast internal resolution preference (game override
+/// before global), defaulting to `1x` native.
+pub(crate) fn requested_internal_resolution(config: &Config, key: &str) -> ResolutionScale {
+    chosen_internal_resolution(ngcd::option(config, key, INTERNAL_RESOLUTION_KEY))
+}
+
+/// Resolve and validate the Dreamcast renderer and internal resolution under
+/// an explicit execution `profile` and Metal `probe`.
+pub(crate) fn render_config_with_probe(
+    config: &Config,
+    key: &str,
+    profile: ExecutionProfile,
+    probe: &dyn MetalProbe,
+) -> ResolvedRenderConfig {
+    ResolvedRenderConfig::resolve(
+        profile,
+        requested_renderer(config, key),
+        requested_internal_resolution(config, key),
+        probe,
+    )
+}
+
+/// Resolve and validate the Dreamcast renderer and internal resolution for the
+/// configured launch profile using the default platform-neutral host probe.
+pub(crate) fn render_config(config: &Config, key: &str) -> ResolvedRenderConfig {
+    let profile = config.launch_profile(System::Dc, key);
+    render_config_with_probe(config, key, profile, &NullMetalProbe)
+}
+
+/// Localized explanation for an active Dreamcast renderer/resolution fallback.
+pub(crate) fn fallback_text(locale: &top_i18n::LocaleSnapshot, fallback: RenderFallback) -> String {
+    locale.t(fallback.message_id())
+}
+
 struct ConsoleChoice<'a> {
     profile: ConsoleProfile,
     bios: Option<&'a Path>,
@@ -260,6 +341,7 @@ pub(super) struct Media {
     initial: usize,
     fixed: Option<CivilTime>,
     ports: [Option<DcController>; 4],
+    render: ResolvedRenderConfig,
     pub titles: Vec<String>,
 }
 
@@ -362,6 +444,7 @@ pub(crate) fn stage(
         initial: set.initial,
         fixed: super::clock::fixed(config, &key, CLOCK_KEY, Family::Dc),
         ports: controllers(config, &key),
+        render: render_config(config, &key),
         titles: set.titles,
     };
     Ok(staged(source, key, files, media, choice.source, trace))
@@ -389,7 +472,7 @@ fn staged(
 ) -> Staged {
     let name = Family::Dc.label();
     let short = format!(
-        "{} · {} · {} · {}",
+        "{} · {} · {} · {} · {} {}",
         region_label(media.profile.region),
         match media.profile.broadcast {
             Broadcast::Ntsc => "NTSC",
@@ -398,9 +481,15 @@ fn staged(
             Broadcast::PalN => "PAL-N",
         },
         cable_label(media.profile.cable),
-        media.firmware.revision
+        media.firmware.revision,
+        renderer_label(media.render.effective_renderer),
+        media.render.effective_scale(),
     );
     let mut full = format!("{name} · {short}");
+    if let Some(fallback) = media.render.fallback {
+        full.push('\n');
+        full.push_str(&fallback_text(&top_i18n::active(), fallback));
+    }
     if let Some(title) = media.titles.get(media.initial) {
         full.push('\n');
         full.push_str(title);
@@ -458,6 +547,7 @@ pub(crate) mod tests {
             initial: 0,
             fixed: Some(CivilTime::Y2000),
             ports: controllers(config, &key),
+            render: render_config(config, &key),
             titles: vec!["Disc 1".into()],
         };
         let files = save_files(folders, config, &key);
@@ -671,5 +761,217 @@ pub(crate) mod tests {
         let staged = synthetic(&folders, &Config::default());
         assert_eq!(staged.dc_titles().unwrap(), ["Disc 1"]);
         assert!(!staged.save_enabled);
+    }
+
+    #[test]
+    fn renderer_and_resolution_options_default_to_exact_native_software() {
+        let (_, rows) = options();
+        let renderer = rows
+            .iter()
+            .find(|row| row.key == RENDERER_KEY)
+            .expect("dc.renderer option");
+        assert_eq!(renderer.category.as_deref(), Some(VIDEO));
+        assert_eq!(renderer.default, "software");
+        assert!(renderer.takes_effect_on_load);
+        assert_eq!(
+            renderer.enhancement,
+            Some(EnhancementClass::InformedPresentation)
+        );
+        assert!(!renderer.allowed_in_integrity_mode());
+        let renderer_keys: Vec<&str> = renderer.values.iter().map(|v| v.key.as_str()).collect();
+        assert_eq!(renderer_keys, ["software", "gpu"]);
+
+        let resolution = rows
+            .iter()
+            .find(|row| row.key == INTERNAL_RESOLUTION_KEY)
+            .expect("dc.internal_resolution option");
+        assert_eq!(resolution.category.as_deref(), Some(VIDEO));
+        assert_eq!(resolution.default, "1x");
+        assert!(resolution.takes_effect_on_load);
+        assert_eq!(
+            resolution.enhancement,
+            Some(EnhancementClass::InformedPresentation)
+        );
+        assert!(!resolution.allowed_in_integrity_mode());
+        let scale_keys: Vec<&str> = resolution.values.iter().map(|v| v.key.as_str()).collect();
+        assert_eq!(scale_keys, ["1x", "2x", "3x", "4x", "5x", "6x", "7x", "8x"]);
+
+        let config = Config::default();
+        assert_eq!(
+            requested_renderer(&config, "game"),
+            RendererChoice::Software
+        );
+        assert_eq!(
+            requested_internal_resolution(&config, "game"),
+            ResolutionScale::NATIVE
+        );
+        let resolved = render_config(&config, "game");
+        assert_eq!(resolved.effective_renderer, RendererChoice::Software);
+        assert_eq!(resolved.effective_scale(), ResolutionScale::NATIVE);
+        assert_eq!(resolved.fallback, None);
+    }
+
+    #[test]
+    fn renderer_and_resolution_parse_round_trip_and_respect_game_overrides() {
+        let mut config = Config::default();
+        config.options.insert(RENDERER_KEY.into(), "gpu".into());
+        config
+            .options
+            .insert(INTERNAL_RESOLUTION_KEY.into(), "4x".into());
+        assert_eq!(requested_renderer(&config, "other"), RendererChoice::Gpu);
+        assert_eq!(
+            requested_internal_resolution(&config, "other"),
+            ResolutionScale::new(4).unwrap()
+        );
+
+        let own = config.game_options.entry("game".into()).or_default();
+        own.insert(RENDERER_KEY.into(), "software".into());
+        own.insert(INTERNAL_RESOLUTION_KEY.into(), "8x".into());
+        assert_eq!(
+            requested_renderer(&config, "game"),
+            RendererChoice::Software
+        );
+        assert_eq!(
+            requested_internal_resolution(&config, "game"),
+            ResolutionScale::new(8).unwrap()
+        );
+
+        // Invalid values fall back safely to software / 1x native.
+        own.insert(RENDERER_KEY.into(), "invalid".into());
+        own.insert(INTERNAL_RESOLUTION_KEY.into(), "16x".into());
+        assert_eq!(
+            requested_renderer(&config, "game"),
+            RendererChoice::Software
+        );
+        assert_eq!(
+            requested_internal_resolution(&config, "game"),
+            ResolutionScale::NATIVE
+        );
+
+        // Every published choice round-trips cleanly.
+        for (key, _) in RENDERERS {
+            own.insert(RENDERER_KEY.into(), key.into());
+            assert_eq!(requested_renderer(&config, "game").key(), key);
+        }
+        for (key, _) in INTERNAL_RESOLUTIONS {
+            own.insert(INTERNAL_RESOLUTION_KEY.into(), key.into());
+            assert_eq!(
+                requested_internal_resolution(&config, "game").to_string(),
+                key
+            );
+        }
+    }
+
+    #[test]
+    fn exact_profile_forces_native_software_and_reports_fallback_while_play_scales() {
+        use top_gfx::draw3d::{
+            BackendKind, MetalDeviceCapabilities, MetalFallbackReason, StaticMetalProbe,
+        };
+        use top_gfx::pvr2::{Pvr2RenderOptions, TranslateError};
+
+        let mut config = Config::default();
+        config.options.insert(RENDERER_KEY.into(), "gpu".into());
+        config
+            .options
+            .insert(INTERNAL_RESOLUTION_KEY.into(), "4x".into());
+
+        let scale_4x = ResolutionScale::new(4).unwrap();
+        assert_eq!(
+            Pvr2RenderOptions::new(ExecutionProfile::Exact, scale_4x),
+            Err(TranslateError::ScaleForbiddenInExact(scale_4x))
+        );
+        assert_eq!(
+            Pvr2RenderOptions::new(ExecutionProfile::Fast, scale_4x),
+            Err(TranslateError::ScaleRequiresPlayProfile {
+                scale: scale_4x,
+                profile: ExecutionProfile::Fast,
+            })
+        );
+
+        let metal_probe = StaticMetalProbe(MetalDeviceCapabilities::APPLE_SILICON_REFERENCE);
+
+        // Exact rejects >1x and GPU, enforcing 1x software with clear fallback status.
+        let exact =
+            render_config_with_probe(&config, "game", ExecutionProfile::Exact, &metal_probe);
+        assert_eq!(exact.effective_renderer, RendererChoice::Software);
+        assert_eq!(exact.effective_backend, BackendKind::SoftwareReference);
+        assert_eq!(exact.effective_scale(), ResolutionScale::NATIVE);
+        assert_eq!(exact.render_options, Pvr2RenderOptions::exact());
+        assert_eq!(
+            exact.fallback,
+            Some(RenderFallback::ExactProfileForcesSoftwareNative)
+        );
+        let exact_translate = exact.to_translate_config(640, 480).unwrap();
+        assert!(exact_translate.exact_profile);
+        assert_eq!(exact_translate.scale, ResolutionScale::NATIVE);
+
+        // Staged board status in Exact reflects software 1x and includes the fallback note.
+        let folders = Folders::legacy("root".into());
+        let staged = synthetic(&folders, &config);
+        assert!(
+            staged.board.short.contains("Software 1x"),
+            "{}",
+            staged.board.short
+        );
+        assert!(
+            staged.board.full.contains(&fallback_text(
+                &top_i18n::LocaleSnapshot::source(),
+                RenderFallback::ExactProfileForcesSoftwareNative,
+            )),
+            "{}",
+            staged.board.full
+        );
+
+        // Play permits the full 1x..=8x scale ladder and builds matching TranslateConfig.
+        for (key, _) in INTERNAL_RESOLUTIONS {
+            config
+                .options
+                .insert(INTERNAL_RESOLUTION_KEY.into(), key.into());
+            let play =
+                render_config_with_probe(&config, "game", ExecutionProfile::Play, &metal_probe);
+            let expected_scale = requested_internal_resolution(&config, "game");
+            assert_eq!(play.effective_renderer, RendererChoice::Gpu);
+            assert_eq!(play.effective_backend, BackendKind::Metal);
+            assert_eq!(play.effective_scale(), expected_scale);
+            assert_eq!(play.fallback, None);
+            let cfg = play.to_translate_config(640, 480).unwrap();
+            assert_eq!(cfg.scale, expected_scale);
+            assert!(!cfg.exact_profile);
+        }
+
+        // Play with NullMetalProbe honestly falls back to SoftwareReference.
+        let no_metal =
+            render_config_with_probe(&config, "game", ExecutionProfile::Play, &NullMetalProbe);
+        assert_eq!(no_metal.effective_renderer, RendererChoice::Software);
+        assert_eq!(no_metal.effective_backend, BackendKind::SoftwareReference);
+        assert_eq!(
+            no_metal.fallback,
+            Some(RenderFallback::GpuBackendFallback(
+                MetalFallbackReason::NoMetalDevice
+            ))
+        );
+    }
+
+    #[test]
+    fn fallback_messages_exist_in_all_shipped_locales() {
+        use top_gfx::draw3d::MetalFallbackReason;
+
+        let cases = [
+            RenderFallback::ExactProfileForcesSoftwareNative,
+            RenderFallback::ScaleRequiresPlayProfile,
+            RenderFallback::SoftwareRendererNativeOnly,
+            RenderFallback::GpuBackendFallback(MetalFallbackReason::NoMetalDevice),
+            RenderFallback::GpuBackendFallback(MetalFallbackReason::MissingFloat32DepthStencil),
+            RenderFallback::GpuBackendFallback(MetalFallbackReason::InvalidTarget),
+        ];
+        for tag in ["en-US", "de", "es", "ja", "pt-BR"] {
+            let locale = top_i18n::LocaleSnapshot::for_tag(tag);
+            for fallback in cases {
+                let id = fallback.message_id();
+                assert!(locale.has_message(id), "{tag} missing {id}");
+                let text = fallback_text(&locale, fallback);
+                assert!(!text.is_empty(), "{tag} empty {id}");
+            }
+        }
     }
 }

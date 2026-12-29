@@ -629,7 +629,8 @@ fn psx_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOptio
     }
 }
 
-/// Dreamcast settings: the console region, video cable and shader.
+/// Dreamcast settings: console region, broadcast, video cable, controllers,
+/// renderer, internal resolution and shader.
 fn dc_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOptions {
     let (mut categories, mut rows) = crate::launch::dc::options();
     categories.push(video_category);
@@ -2004,6 +2005,50 @@ mod tests {
         assert!(hle.takes_effect_on_load);
         assert_eq!(hle.enhancement, Some(EnhancementClass::MachineAltering));
         assert!(!hle.allowed_in_integrity_mode());
+    }
+
+    #[test]
+    fn dreamcast_desktop_options_expose_video_renderer_and_play_resolution() {
+        use top_runtime::launch::dc::{INTERNAL_RESOLUTION_KEY, RENDERER_KEY};
+
+        let options = DesktopOptions::default();
+        let (set, meta) = options.resolve(System::Dc);
+        assert_eq!(meta.id, System::Dc);
+        assert_eq!(meta.shader_key, "shader.sega.dc");
+        assert!(
+            set.categories()
+                .iter()
+                .any(|category| category.key == "video"),
+            "Dreamcast has a Video tab"
+        );
+        let row = |key: &str| {
+            set.schema()
+                .iter()
+                .find(|opt| opt.key == key)
+                .unwrap_or_else(|| panic!("{key} is on the Dreamcast page"))
+        };
+        let renderer = row(RENDERER_KEY);
+        assert_eq!(renderer.default, "software");
+        assert_eq!(renderer.category.as_deref(), Some("video"));
+        assert!(renderer.takes_effect_on_load);
+        assert_eq!(
+            renderer.enhancement,
+            Some(EnhancementClass::InformedPresentation)
+        );
+        assert!(!renderer.allowed_in_integrity_mode());
+        assert_eq!(set.value(RENDERER_KEY), Some("software"));
+
+        let resolution = row(INTERNAL_RESOLUTION_KEY);
+        assert_eq!(resolution.default, "1x");
+        assert_eq!(resolution.category.as_deref(), Some("video"));
+        assert!(resolution.takes_effect_on_load);
+        assert_eq!(
+            resolution.enhancement,
+            Some(EnhancementClass::InformedPresentation)
+        );
+        assert!(!resolution.allowed_in_integrity_mode());
+        assert_eq!(set.value(INTERNAL_RESOLUTION_KEY), Some("1x"));
+        assert_eq!(resolution.values.len(), 8);
     }
 
     const FIELD: Duration = Duration::from_micros(16_683);
