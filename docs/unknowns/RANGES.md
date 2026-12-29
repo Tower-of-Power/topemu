@@ -59,6 +59,7 @@ one plan take numbers from the sub-range of their own component.
 | U-5900..U-5939 | [Sammy Atomiswave](../research/atomiswave/plan.md) | — | arcade | Motherboard and boot U-5900..U-5909, cartridge and G1 U-5910..U-5919, cabinet and expansion I/O U-5920..U-5929, A/V and communications U-5930..U-5939 |
 | U-5940..U-5979 | [IGS PGM](../research/pgm/plan.md) | — | arcade | Motherboard and I/O U-5940..U-5949, IGS023 video U-5950..U-5959, ICS2115 U-5960..U-5969, cartridges and protection U-5970..U-5979 |
 | U-6230..U-6249 | [American Laser Games 3DO arcade](../research/tdo-arcade/plan.md) | — | arcade | Board, BIOS and Coyote I/O U-6230..U-6235; lightgun, trackball and cabinet inputs U-6236..U-6241; media, NVRAM and A/V U-6242..U-6246; spare U-6247..U-6249 |
+| U-6270..U-6289 | [Cubo CD32](../research/cubo-cd32/plan.md) | — | arcade | Board, clocks, BIOS and boot U-6270..U-6274; expansion, NVRAM, RTC and DIPs U-6275..U-6279; JAMMA, coin, hopper and touchscreen I/O U-6280..U-6284; PIC security and board revisions U-6285..U-6289 |
 | U-6295 | OKI MSM6295 shared chip | — | msm6295 | |
 
 ## Notes
