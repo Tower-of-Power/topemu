@@ -29,12 +29,12 @@ use crate::{
     },
     memory::{
         BOOT_ROM_BASE, BOOT_ROM_BYTES, BOOT_ROM_END, BoardConfig, BoardGeneration, BoardMemory,
-        BoardMemoryState, BoardRegion, ClxUnit, ELAN_RAM_BASE, ELAN_RAM_END, MAIN_RAM_BASE,
-        MAIN_RAM_END, MAIN_RAM_MIRROR_BASE, MAIN_RAM_MIRROR_END, MemoryError, MemoryTarget,
-        MonitorMode, SRAM_BASE, SRAM_END, SW1_MONITOR_31KHZ_BIT, VRAM_A_NARROW_BASE,
-        VRAM_A_NARROW_END, VRAM_A_WIDE_BASE, VRAM_A_WIDE_END, VRAM_B_NARROW_END, VRAM_B_WIDE_BASE,
-        VRAM_B_WIDE_END, VramView, WAVE_RAM_BASE, WAVE_RAM_END, WriteOutcome, decode_address,
-        narrow_to_wide_vram_offset,
+        BoardMemoryState, BoardRegion, ClxUnit, ELAN_RAM_BASE, ELAN_RAM_END, HOLLY_DMA_B_BASE,
+        HOLLY_DMA_B_END, MAIN_RAM_BASE, MAIN_RAM_END, MAIN_RAM_MIRROR_BASE, MAIN_RAM_MIRROR_END,
+        MemoryError, MemoryTarget, MonitorMode, SRAM_BASE, SRAM_END, SW1_MONITOR_31KHZ_BIT,
+        VRAM_A_NARROW_BASE, VRAM_A_NARROW_END, VRAM_A_WIDE_BASE, VRAM_A_WIDE_END,
+        VRAM_B_NARROW_END, VRAM_B_WIDE_BASE, VRAM_B_WIDE_END, VramView, WAVE_RAM_BASE,
+        WAVE_RAM_END, WriteOutcome, decode_address, narrow_to_wide_vram_offset,
     },
 };
 use alloc::{vec, vec::Vec};
@@ -232,6 +232,52 @@ fn first_and_last_byte_of_every_ram_block_and_image_edge_naomi1() {
     mem.visit_blocks(|b| ids.push(b.id()));
     assert_eq!(ids.len(), 4);
     assert!(MemId::ordered(&ids));
+}
+
+#[test]
+fn holly_dma_b_decodes_consistently_on_naomi1_and_naomi2() {
+    // NAOMI 1 mirrors +0x0200_0000 windows (including 0x025F_7C00..=0x025F_7FFF) to CLX2 A
+    // with the same chip-A DMA offset (0x0800..=0x0BFF), while NAOMI 2 decodes CLX2 B.
+    assert_eq!(
+        decode_address(BoardGeneration::Naomi1, HOLLY_DMA_B_BASE),
+        MemoryTarget::HollyDma {
+            chip: ClxUnit::A,
+            offset: 0x0800,
+            mirror: true,
+        }
+    );
+    assert_eq!(
+        decode_address(BoardGeneration::Naomi1, HOLLY_DMA_B_END),
+        MemoryTarget::HollyDma {
+            chip: ClxUnit::A,
+            offset: 0x0BFF,
+            mirror: true,
+        }
+    );
+    assert_eq!(
+        decode_address(BoardGeneration::Naomi1, 0x005F_7C00),
+        MemoryTarget::HollyDma {
+            chip: ClxUnit::A,
+            offset: 0x0800,
+            mirror: false,
+        }
+    );
+    assert_eq!(
+        decode_address(BoardGeneration::Naomi2, HOLLY_DMA_B_BASE),
+        MemoryTarget::HollyDma {
+            chip: ClxUnit::B,
+            offset: 0x0000,
+            mirror: false,
+        }
+    );
+    assert_eq!(
+        decode_address(BoardGeneration::Naomi2, HOLLY_DMA_B_END),
+        MemoryTarget::HollyDma {
+            chip: ClxUnit::B,
+            offset: 0x03FF,
+            mirror: false,
+        }
+    );
 }
 
 #[test]

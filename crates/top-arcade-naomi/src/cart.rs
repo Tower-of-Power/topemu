@@ -33,7 +33,8 @@ pub const REG_CART_ID_IN: u16 = 0x7C;
 pub const ADDR_AUTO_ADVANCE_BIT: u32 = 1 << 31;
 /// Bit 30 of the DMA address latch participates in endpoint selection (`README.md` §4).
 pub const DMA_ENDPOINT_BIT: u32 = 1 << 30;
-/// Bit 29 of an M2 PIO address selects 4 MiB vs. 8 MiB mapping (`README.md` §4).
+/// Bit 29 of an M2 PIO address selects 4 MiB vs. 8 MiB mapping (`README.md` §4);
+/// preserved across auto-advance while M2 4 MiB / 8 MiB bank decode is deferred to M3.
 pub const M2_MAP_MODE_BIT: u32 = 1 << 29;
 /// Bit 28 of an M2 PIO address selects the second stacked PCB at `+0x1000_0000`.
 pub const M2_STACK_SELECT_BIT: u32 = 1 << 28;

@@ -370,6 +370,7 @@ pub enum MemoryTarget {
     HollyDma {
         chip: ClxUnit,
         offset: u16,
+        mirror: bool,
     },
     ClxCore {
         chip: ClxUnit,
@@ -463,10 +464,15 @@ const fn decode_dual_clx_and_elan(generation: BoardGeneration, addr: u32) -> Mem
             },
         },
         HOLLY_DMA_B_BASE..=HOLLY_DMA_B_END => match generation {
-            BoardGeneration::Naomi1 => MemoryTarget::Unmapped,
+            BoardGeneration::Naomi1 => MemoryTarget::HollyDma {
+                chip: ClxUnit::A,
+                offset: offset_u16(addr - 0x0200_0000, HOLLY_DMA_A_BASE),
+                mirror: true,
+            },
             BoardGeneration::Naomi2 => MemoryTarget::HollyDma {
                 chip: ClxUnit::B,
                 offset: offset_u16(addr, HOLLY_DMA_B_BASE),
+                mirror: false,
             },
         },
         CLX_CORE_B_BASE..=CLX_CORE_B_END => match generation {
@@ -567,6 +573,7 @@ pub const fn decode_address(generation: BoardGeneration, addr: u32) -> MemoryTar
         HOLLY_DMA_A_BASE..=HOLLY_DMA_A_END => MemoryTarget::HollyDma {
             chip: ClxUnit::A,
             offset: offset_u16(addr, HOLLY_DMA_A_BASE),
+            mirror: false,
         },
         CLX_CORE_A_BASE..=CLX_CORE_A_END => MemoryTarget::ClxCore {
             chip: ClxUnit::A,
