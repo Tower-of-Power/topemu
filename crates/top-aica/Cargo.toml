@@ -11,8 +11,10 @@ description = "Yamaha AICA sound chip register model for TopEmu"
 workspace = true
 
 [dependencies]
+top-block = { path = "../top-block" }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
 
 [package.metadata.top-arch]
 layer = "chip"
+deps = ["top-block"]

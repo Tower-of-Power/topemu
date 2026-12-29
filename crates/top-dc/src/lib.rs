@@ -114,6 +114,7 @@ pub mod map;
 pub mod profile;
 pub mod serial;
 pub mod sound;
+pub mod sound_play;
 pub mod timing;
 pub mod traffic;
 
