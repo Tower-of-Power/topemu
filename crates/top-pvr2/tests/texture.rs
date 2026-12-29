@@ -425,7 +425,7 @@ fn non_vq_mipmap_direct_and_palette_all_sizes() {
 fn stride_texture_addressing_bounds_vram_wrap_and_ignored_flags() {
     let mut bench = Bench::new();
     // High bits of TEXT_CONTROL (bank bit, endian flags) must not affect stride_width.
-    bench.registers.texture_control = 0x0003_1F00 | 20; // 20 * 32 = 640 texels/row.
+    bench.registers.texture_control = 0x0003_1F00 | 0x14; // 20 * 32 = 640 texels/row.
 
     let base: u32 = 0x8000;
     let addr = base / 8;

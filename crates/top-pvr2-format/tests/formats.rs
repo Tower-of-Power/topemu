@@ -59,7 +59,7 @@ fn palette_and_stride() {
     assert_eq!(stride_width(10), 320);
     assert_eq!(stride_width(20), 640);
     assert_eq!(stride_width(31), 992);
-    assert_eq!(stride_width(0xFFFF_FFE0 | 20), 640);
+    assert_eq!(stride_width(0xFFFF_FFE0 | 0x14), 640);
     assert_eq!(PixelFormat::from_bits(5).bits_per_texel(), 4);
     assert_eq!(PixelFormat::from_bits(7).bits_per_texel(), 16);
 }
