@@ -4196,6 +4196,7 @@ name = "top-jit"
 version = "0.1.0"
 dependencies = [
  "top-block",
+ "top-sh7750",
  "top-time",
 ]
 

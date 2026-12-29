@@ -20,6 +20,7 @@
 //! | [`x86_64`] | Always-compiled x86-64 instruction encoder and IR lowerer (`SysV` AMD64 & Win64 ABIs) (`K-04`) |
 //! | [`aarch64`] | Always-compiled ARM64 (A64) instruction encoder and IR lowerer (AAPCS64 / Darwin) (`K-05`) |
 //! | [`backend`] | Unified [`NativeCompiler`] tying IR validation, register allocation, emission, and W^X execution |
+//! | [`sh4`] | SH-4 recompiler front-end (`PERF-05`), FPU mode tracking, and [`Sh4JitEngine`] (`PERF-06`/`PERF-07`) |
 //!
 //! # Fast-Path Contract (`docs/process/FAST-PATHS.md`)
 //!
@@ -61,6 +62,7 @@ pub mod ir;
 pub mod ir_interp;
 pub mod mem;
 pub mod regalloc;
+pub mod sh4;
 pub mod x86_64;
 
 pub use aarch64::{A64Assembler, A64Cond, A64Reg, compile_aarch64};
@@ -78,5 +80,9 @@ pub use mem::{
 pub use regalloc::{
     HostLocation, HostRegClass, LiveInterval, RegAllocError, RegAllocPlan, TargetArch, X64Abi,
     allocate_registers,
+};
+pub use sh4::{
+    CompiledSh4Block, LoweredSh4Block, Sh4JitConfig, Sh4JitEngine, Sh4JitExecutor,
+    Sh4JitGuestState, Sh4JitStats, Sh4LowerResult, lower_sh4_block, lower_sh4_words,
 };
 pub use x86_64::{X64Assembler, X64Cond, X64Reg, compile_x86_64};
