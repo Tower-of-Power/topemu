@@ -203,7 +203,8 @@ fn status_bits() {
         gpu.write_port1(0x0800_0000 | mode);
         assert_eq!(gpu.read_status(), STATUS_RESET | status, "{mode:02x}");
     }
-    // With interlace, bit 13 is 1 on the even/top field and 0 on the odd/bottom field.
+    // On GPU-2, bit 13 shows the held/active field flag (1 = long, 0 = short)
+    // and stays held when interlace is turned off until GP1(00h) resets it.
     gpu.write_port1(0x0800_0020);
     assert_eq!(gpu.read_status(), STATUS_RESET | (1 << 22));
     gpu.set_position(true, true);
@@ -211,15 +212,28 @@ fn status_bits() {
         gpu.read_status(),
         (STATUS_RESET & !0x2000) | (1 << 22) | (1 << 31)
     );
-    gpu.set_position(false, false);
+    // Odd GP1(05h) Y inverts bit 31 both inside and outside the display range.
+    gpu.write_port1(0x0500_0400);
+    assert_eq!(gpu.read_status() & (1 << 31), 0);
+    gpu.set_position(true, false);
+    assert_eq!(gpu.read_status() & (1 << 31), 1 << 31);
+    gpu.write_port1(0x0500_0000);
+    // Turning interlace off retains bit 13 until GP1(00h) resets it to 1.
     gpu.write_port1(0x0800_0000);
+    assert_eq!(gpu.read_status() & 0x2000, 0);
+    gpu.write_port1(0);
+    assert_eq!(gpu.read_status(), STATUS_RESET);
 
+    // On GPU-0, bit 13 is always 0 with or without interlace.
     let mut early = Gpu::new(Generation::Early);
     assert_eq!(early.read_status() & 0x2000, 0);
     early.write_port1(0x0800_0020);
-    assert_eq!(early.read_status() & 0x2000, 0x2000);
+    assert_eq!(early.read_status() & 0x2000, 0);
     early.set_position(true, true);
     assert_eq!(early.read_status() & 0x2000, 0);
+    assert_eq!(early.read_status() & (1 << 31), 1 << 31);
+    early.write_port1(0x0500_0400);
+    assert_eq!(early.read_status() & (1 << 31), 0);
     early.write_port1(0x0800_0000);
     assert_eq!(early.read_status() & 0x2000, 0);
 

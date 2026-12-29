@@ -38,14 +38,19 @@
 //!    of a line are the horizontal blank that the timers see. The next line
 //!    begins when it ends. The dot counter restarts with each line and counts
 //!    whole dots.
-//! 5. **Vertical blank** (`single-source (Mednafen)` \[3]). It begins at the
-//!    line the display range ends at and ends at the line the range starts
-//!    at. Both are tested at the start of a line only. In interlaced mode
-//!    the display readout field parity reported to the graphics chip
-//!    switches when vertical blank begins so a VBlank-triggered drawing
-//!    list targets one field across line zero.
-//! 6. **Lines per field.** 263 or 314; interlaced, 263 and 262 or 313 and 312
-//!    in turn. The mode is read at line zero.
+//! 5. **Vertical blank** (`single-source (Mednafen)` \[3], `doc (psx-spx)` \[5]).
+//!    It begins at the line the display range ends at (`Y2`) and ends at the
+//!    line the range starts at (`Y1`). Both are tested at the start of a line
+//!    only. Outside the display range, `GPUSTAT.31` holds `Y & 1`; inside it,
+//!    `GPUSTAT.31` holds the LSB of the VRAM row being scanned out
+//!    (`(Y + row) & 1` in 240-line mode, `(Y + short_frame) & 1` in 480i),
+//!    which also selects the rows skipped when `GP0(E1h).10 = 0`.
+//! 6. **Lines per field** (`doc (psx-spx)` \[5]). 263 or 314; interlaced, 263
+//!    and 262 or 313 and 312 in turn. The mode is read at line zero. The field
+//!    flag (`1` = long 263/313-line frame, `0` = short 262/312-line frame) is
+//!    retained while interlace is off, reset to long by `GP1(00h)`, and
+//!    toggles on the last scanline of each interlaced frame (before line zero)
+//!    in `GPUSTAT.13` on GPU-2 (always `0` on GPU-0).
 //! 7. **Edges between two system clocks** take effect at the later one
 //!    (`choice`).
 //! 8. **DMA.** One uninterrupted part is served after each instruction: a
@@ -144,6 +149,10 @@
 //! 3. The same, `mednafen/psx/gpu.c:1227-1350`.
 //! 4. `psx-spx`, "CDROM Drive" (test command),
 //!    <https://psx-spx.consoledev.net/cdromdrive/>. Community specification.
+//! 5. `psx-spx`, hardware-measured GPU status and draw-to-display pages:
+//!    <https://psx-spx.consoledev.net/dev/ps1/gpu/status-register/> and
+//!    <https://psx-spx.consoledev.net/dev/ps1/gpu/misc/>. Community
+//!    specification, measured on v0 and v2 consoles.
 //!
 //! The first three were read for behaviour.
 
@@ -195,6 +204,6 @@ pub use top_time::{PsxTimebase, PsxTimingProfile};
 
 /// Machine tag in saved states (ADR-0053 §3).
 pub const MACHINE_TAG: [u8; 4] = *b"PSX1";
-/// Epoch 4 fixes interlaced field polarity (GPUSTAT.13) and VBlank-entry
-/// readout parity for 480i draw-to-display line skipping (note 5).
+/// Epoch 4 aligns `GPUSTAT.13`, `GPUSTAT.31`, and 480i `dfe = 0` row skipping
+/// with hardware-measured PSX-SPX rules (notes 5–6, GPU note 22).
 pub const BEHAVIOUR_EPOCH: u16 = 4;

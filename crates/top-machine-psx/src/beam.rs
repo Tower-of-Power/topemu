@@ -106,7 +106,9 @@ impl FieldFacts {
     fn next(&self, start: u64, display: &Display) -> Self {
         let standard = standard(display);
         let interlaced = display.mode & MODE_INTERLACE != 0;
-        let odd = interlaced && !self.odd;
+        // When interlace is turned off, the GPU retains the field flag of the
+        // frame in progress (psx-spx `gpu/status-register`).
+        let odd = if interlaced { !self.odd } else { self.odd };
         Self {
             start,
             lines: if interlaced {
@@ -229,20 +231,21 @@ impl Beam {
         self.present.odd
     }
 
-    /// Field parity of the display readout for GPU status bit 13 and 480i
-    /// draw-to-display line skipping (crate note 5, GPU note 22).
+    /// Resets the held interlace field flag to the long frame (`GP1(00h)`).
+    pub(crate) const fn reset_field_flag(&mut self) {
+        self.present.odd = false;
+    }
+
+    /// Field parity reported in `GPUSTAT.13` on GPU-2 (inverted: `false` =
+    /// long 263/313-line frame, `true` = short 262/312-line frame).
     ///
-    /// At vertical blank entry (`line == last`), the completed field stops
-    /// scanning out and readout switches to the upcoming field (`!odd`),
-    /// staying on that same parity across line zero through the next active
-    /// period.
+    /// Uses the latched `shown` display mode. When interlace is enabled, the
+    /// bit switches on the last scanline of the frame (`line + 1 == lines`,
+    /// right before scanline 0); when interlace is disabled it keeps the held
+    /// field flag (`doc (psx-spx)`).
     #[must_use]
-    pub const fn readout_odd(&self, display: &Display) -> bool {
-        if display.mode & MODE_INTERLACE == 0 {
-            return false;
-        }
-        let last = (display.vertical >> 10 & 0x3ff) as u16;
-        if last > 0 && self.in_vblank && self.line >= last {
+    pub const fn status_field_odd(&self) -> bool {
+        if self.shown.mode & MODE_INTERLACE != 0 && self.line + 1 == self.present.lines {
             !self.present.odd
         } else {
             self.present.odd

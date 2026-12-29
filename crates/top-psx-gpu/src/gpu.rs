@@ -415,10 +415,12 @@ impl Gpu {
         }
     }
 
-    /// Sets the two display position bits of the status: the interlace
-    /// readout field (false on the even/top field, true on the odd/bottom
-    /// field), and whether an odd line is drawn (false in the vertical
-    /// blank).
+    /// Sets the display position bits supplied by the beam: whether the
+    /// held/active interlace field is the short frame (`false` = long
+    /// 263/313-line frame, `true` = short 262/312-line frame), and the
+    /// relative odd-row parity from `GP1(05h)` Y (`false` in VBlank and on
+    /// active 480i long frames, `true` on active 480i short frames, or
+    /// `row & 1` on active 240-line modes).
     pub const fn set_position(&mut self, odd_field: bool, odd_line: bool) {
         self.s.odd_field = odd_field;
         self.s.odd_line = odd_line;
@@ -506,11 +508,19 @@ impl Gpu {
         primitive
     }
 
+    /// Status bit 31: LSB of the VRAM row being scanned out (`Y & 1` outside
+    /// the display range, `(Y + row_offset) & 1` inside it; note 22).
+    const fn status_odd_line(&self) -> bool {
+        ((self.s.display.start >> 10) & 1 != 0) ^ self.s.odd_line
+    }
+
     /// Parity of the rows reserved for display (note 22).
+    ///
+    /// In 480-line interlaced mode with `GP0(E1h).10 = 0`, any row whose Y
+    /// parity equals `GPUSTAT.31` at draw time is skipped (`doc (psx-spx)`).
     fn skipped_parity(&self) -> Option<u32> {
-        let display = &self.s.display;
-        (display.shows_half_the_lines() && self.s.environment.draw_mode & 0x400 == 0)
-            .then(|| (display.memory_line(0, self.s.odd_field) & 1) as u32)
+        (self.s.display.shows_half_the_lines() && self.s.environment.draw_mode & 0x400 == 0)
+            .then(|| u32::from(self.status_odd_line()))
     }
 
     /// Draws one packet returned by [`Gpu::step`] and charges its time.
@@ -634,6 +644,8 @@ impl Gpu {
                 self.s.environment = Environment::RESET;
                 self.s.cache = Cache::COLD;
                 self.s.request = false;
+                self.s.odd_field = false;
+                self.s.odd_line = false;
                 self.clear_queue();
             }
             0x01 => self.clear_queue(),
@@ -716,11 +728,7 @@ impl Gpu {
         let later = self.s.generation == Generation::Later;
         let environment = &self.s.environment;
         let mode = u32::from(self.s.display.mode);
-        let field = if mode & 0x20 == 0 {
-            later
-        } else {
-            !self.s.odd_field
-        };
+        let field = later && !self.s.odd_field;
         let flag = |value: bool, bit: u32| u32::from(value) << bit;
         (environment.draw_mode & 0x7ff)
             | (environment.mask << 11)
@@ -736,6 +744,6 @@ impl Gpu {
             | flag(self.s.download.is_active(), 27)
             | flag(self.ready_for_block(), 28)
             | (u32::from(self.s.display.dma) << 29)
-            | flag(self.s.odd_line, 31)
+            | flag(self.status_odd_line(), 31)
     }
 }

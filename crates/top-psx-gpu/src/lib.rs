@@ -80,7 +80,7 @@
 //! |---|---|
 //! | 10..0 | draw mode bits 10..0 |
 //! | 12..11 | mask settings |
-//! | 13 | interlace field: 1 on the even/top field, 0 on the odd/bottom field; without interlace 1 on the later chip, 0 on the early one |
+//! | 13 | interlace field on GPU-2: 1 for the long (263/313-line) frame, 0 for the short (262/312-line) frame, switching on the last scanline before scanline 0 and held while interlace is off (reset to 1 by `GP1(00h)`); always 0 on GPU-0 |
 //! | 14 | display mode bit 7 (later chip) |
 //! | 15 | draw mode bit 11 (later chip) |
 //! | 16 | display mode bit 6: 368 dots |
@@ -92,7 +92,7 @@
 //! | 27 | copy data waits to be read |
 //! | 28 | ready for a DMA block |
 //! | 30..29 | DMA request selection |
-//! | 31 | odd line; zero in the vertical blank |
+//! | 31 | LSB of the VRAM row being displayed: `Y & 1` outside the display range, `(Y + row) & 1` in 240-line mode, `(Y + short_frame) & 1` in 480i |
 //!
 //! # Behaviour and quirks
 //!
@@ -198,12 +198,14 @@
 //!     rectangles. A pixel without a texture is written with bit 15 clear
 //!     before the mask setting acts.
 //! 22. **Draw to display.** In interlaced 480-line mode, unless draw mode
-//!     bit 10 is set, drawing and fills skip rows of the field being read
-//!     out, including the parity of the display start (`single-source
-//!     (Mednafen)` \[4]). The readout field parity switches when the
-//!     vertical blank begins so a drawing list started on the vertical
-//!     blank interrupt targets one field consistently across line zero. A
-//!     copy still moves every pixel.
+//!     bit 10 is set, drawing and fills skip rows whose Y parity equals
+//!     status bit 31 at the moment they are drawn (`doc (psx-spx)` \[8]).
+//!     Because bit 31 holds `Y & 1` throughout vertical blanking regardless
+//!     of `Y2`, draws between VBlank and `Y1` skip the same parity in both
+//!     fields (even rows with even `Y`, odd rows with odd `Y`). During
+//!     active display, bit 31 matches the displayed row parity (`(Y + 0) & 1`
+//!     on the long frame, `(Y + 1) & 1` on the short frame). A copy still
+//!     moves every pixel.
 //! 23. **Shown lines.** Rows are counted from the end of the vertical blank
 //!     and added to the start line, modulo 512. With 480 lines and interlace
 //!     on, a field shows every second line, and the field bit selects which
@@ -284,6 +286,14 @@
 //!    GP0(E1h), GP1(09h), GP1(10h) and "Semi-transparency" in \[1].
 //!    High confidence for register widths and the illustrated fills, medium
 //!    for modulation and retail chip selection.
+//! 8. psx-spx, hardware-measured GPU pages (`dev/ps1/gpu/`):
+//!    <https://psx-spx.consoledev.net/dev/ps1/gpu/misc/> ("Draw to display
+//!    enable"), <https://psx-spx.consoledev.net/dev/ps1/gpu/status-register/>
+//!    ("Bits 13 and 31 in 480-line interlaced mode", "Switching interlace on
+//!    and off"), and <https://psx-spx.consoledev.net/dev/ps1/gpu/versions/>.
+//!    Measured on v0 (`SCPH-1000`, `SCPH-3000`, `DTL-H2700`) and v2
+//!    (`SCPH-1001`, `SCPH-5501`, `SCPH-7001`, `SCPH-9002`) consoles.
+//!    Confidence: high.
 
 #![no_std]
 #![forbid(unsafe_code)]
