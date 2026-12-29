@@ -15,6 +15,7 @@ pub enum BoardId {
     System32 = 6,
     Model1 = 7,
     Atomiswave = 8,
+    Naomi = 9,
 }
 
 impl BoardId {
@@ -29,6 +30,7 @@ impl BoardId {
             Self::System32 => "system32",
             Self::Model1 => "model1",
             Self::Atomiswave => "atomiswave",
+            Self::Naomi => "naomi",
         }
     }
 }

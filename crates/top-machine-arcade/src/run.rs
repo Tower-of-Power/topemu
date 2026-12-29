@@ -116,7 +116,7 @@ impl Arcade {
                 )?),
                 instance,
             ),
-            // Unimplemented boards (including Atomiswave M0) refuse execution cleanly.
+            // Unimplemented boards (including Atomiswave M0 and NAOMI M1) refuse execution cleanly.
             _ => Err(StateError::InvalidScalar),
         }
     }
@@ -154,7 +154,8 @@ impl Arcade {
             | BoardId::Cps3
             | BoardId::System32
             | BoardId::Model1
-            | BoardId::Atomiswave => {
+            | BoardId::Atomiswave
+            | BoardId::Naomi => {
                 return Err(StateError::InvalidScalar);
             }
             BoardId::Frogger => {
