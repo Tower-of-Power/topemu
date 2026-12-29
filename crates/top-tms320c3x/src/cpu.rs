@@ -554,7 +554,7 @@ impl<B: Tms320c3xBus> Cycle<'_, B> {
         }
     }
 
-    fn fetch(&mut self, s: &mut Scalars) {
+    fn fetch(&mut self, s: &mut Scalars, config: Config) {
         let address = s.fetch;
         let req = Request::read(address, Access::Program);
         let external = req.resource(s.mcbl) == 32;
@@ -563,7 +563,9 @@ impl<B: Tms320c3xBus> Cycle<'_, B> {
             let control_in_flight = [s.read, s.execute.map(|x| x.slot)]
                 .into_iter()
                 .flatten()
-                .any(|slot| decode(slot.word, true).is_some_and(|(op, _)| op.control()));
+                .any(|slot| {
+                    decode(slot.word, config.revision_2).is_some_and(|(op, _)| op.control())
+                });
             let irq = if control_in_flight { 0 } else { s.irq() };
             if irq != 0 {
                 s.enqueue(0, irq);
@@ -619,7 +621,7 @@ impl<B: Tms320c3xBus> Cycle<'_, B> {
             s.idle = 0;
         }
         if s.external.is_some_and(|t| t.owner == Requester::Fetch) {
-            self.fetch(s);
+            self.fetch(s, config);
             return None;
         }
         let decoded = |slot: Slot| {
@@ -671,10 +673,15 @@ impl<B: Tms320c3xBus> Cycle<'_, B> {
             if s.delay != 0 && op.control() {
                 return boundary.or(Some(invalid));
             }
-            let mut issue = s
-                .operand
-                .take()
-                .unwrap_or_else(|| Issue::new(slot, &s.regs, op, form));
+            let mut issue = s.operand.take().unwrap_or_else(|| {
+                // Older writes have retired. A resumed vector read must not
+                // acknowledge a second edge on the same input (U-6345).
+                if slot.irq != 0 {
+                    s.regs.low[ST] &= !GIE;
+                    s.regs.low[IF] &= !(1 << (slot.irq - 1));
+                }
+                Issue::new(slot, &s.regs, op, form)
+            });
             if !self.memory(s, &mut issue, false) {
                 s.operand = Some(issue);
                 return boundary;
@@ -682,14 +689,8 @@ impl<B: Tms320c3xBus> Cycle<'_, B> {
             s.execute = Some(issue);
         }
         s.read = s.decode.take();
-        if let Some(slot) = s.read {
-            if slot.irq != 0 {
-                s.regs.low[ST] &= !GIE;
-                s.regs.low[IF] &= !(1 << (slot.irq - 1));
-            }
-        }
         if !s.fetch_blocked() {
-            self.fetch(s);
+            self.fetch(s, config);
         }
         boundary
     }

@@ -40,6 +40,44 @@ option-dc-cable-composite = Composite
 option-dc-cable-rgb = RGB
 # Context: Dreamcast video cable choice: VGA 480p video. Room: ~28 characters.
 option-dc-cable-vga = VGA
+# Context: Dreamcast Video tab: selects the PowerVR2 3D renderer backend. Room: ~28 characters.
+option-dc-renderer = 3D renderer
+    .help = Uses the 1× PowerVR2 software reference renderer. GPU rendering applies in Balanced once the GPU 3D backend is enabled, and falls back to software when unavailable.
+# Context: Dreamcast renderer choice: exact software reference renderer (top-pvr2). Room: ~28 characters.
+option-dc-renderer-software = Software
+# Context: Dreamcast renderer choice: host GPU renderer in Balanced profile. Room: ~28 characters.
+option-dc-renderer-gpu = GPU
+# Context: Dreamcast Video tab: Play-only internal rendering resolution multiplier (1× to 8×). Room: ~28 characters.
+option-dc-internal-resolution = Internal resolution
+    .help = Multiplies PowerVR2 internal resolution (1× to 8×). Unlocks in Balanced with the GPU renderer; Accurate and Fastest enforce native 1×. Suspended while integrity mode is on.
+# Context: Dreamcast internal resolution choice: native 1× resolution. Room: ~28 characters.
+option-dc-internal-resolution-1x = 1× (Native)
+# Context: Dreamcast internal resolution choice: 2× native resolution. Room: ~12 characters.
+option-dc-internal-resolution-2x = 2×
+# Context: Dreamcast internal resolution choice: 3× native resolution. Room: ~12 characters.
+option-dc-internal-resolution-3x = 3×
+# Context: Dreamcast internal resolution choice: 4× native resolution. Room: ~12 characters.
+option-dc-internal-resolution-4x = 4×
+# Context: Dreamcast internal resolution choice: 5× native resolution. Room: ~12 characters.
+option-dc-internal-resolution-5x = 5×
+# Context: Dreamcast internal resolution choice: 6× native resolution. Room: ~12 characters.
+option-dc-internal-resolution-6x = 6×
+# Context: Dreamcast internal resolution choice: 7× native resolution. Room: ~12 characters.
+option-dc-internal-resolution-7x = 7×
+# Context: Dreamcast internal resolution choice: 8× native resolution. Room: ~12 characters.
+option-dc-internal-resolution-8x = 8×
+# Context: Dreamcast board status fallback note when Accurate profile overrides GPU or >1× internal resolution. Room: ~72 characters.
+dc-render-fallback-exact = Accurate enforces 1× native software rendering.
+# Context: Dreamcast board status fallback note when GPU rendering or internal resolution >1× is requested outside Balanced profile. Room: ~72 characters.
+dc-render-fallback-play-only = GPU rendering and scales above 1× require Balanced; using 1× software.
+# Context: Dreamcast board status fallback note when >1× scale is configured with the software reference renderer. Room: ~72 characters.
+dc-render-fallback-software-native = The software renderer runs at 1× native resolution.
+# Context: Dreamcast board status fallback note when no host GPU 3D backend is available. Room: ~72 characters.
+dc-render-fallback-gpu-unavailable = GPU renderer unavailable; falling back to software.
+# Context: Dreamcast board status fallback note when the host GPU lacks required PowerVR2 features. Room: ~72 characters.
+dc-render-fallback-gpu-features = GPU lacks required PowerVR2 features; falling back to software.
+# Context: Dreamcast board status fallback note when the requested internal resolution exceeds GPU limits. Room: ~72 characters.
+dc-render-fallback-gpu-limits = Requested scale exceeds GPU limits; falling back to software.
 # Context: Saves tab. Console settings shared across games in the same region and video standard. Room: ~30 characters.
 console-memory-dc-flash = Console flash memory
 # Context: Dreamcast settings category for four controller ports and eight VMU sockets. Room: ~32 characters.

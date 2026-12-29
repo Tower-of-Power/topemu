@@ -89,7 +89,7 @@ impl Registers {
         }
     }
 
-    /// Return the effective word and optional replacement for ARn.
+    /// Return the effective word and optional replacement for `ARn`.
     /// Both address generators run against the same register snapshot.
     #[must_use]
     pub fn indirect(&self, field: u8, displacement: u8) -> Option<(u32, Option<u32>)> {

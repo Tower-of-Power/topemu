@@ -257,7 +257,7 @@ impl Serial {
     fn write(&mut self, reg: usize, value: u32) {
         match reg {
             0 => {
-                self.global = (value & 0x0fff_ffe4) | (self.global & 27);
+                self.global = (value & 0x0fff_ffe4) | (self.global & 0x001b);
                 if self.global & (1 << 26) == 0 {
                     self.remaining[0] = 0;
                     self.ready_delay[0] = 0;
@@ -266,7 +266,7 @@ impl Serial {
                 if self.global & (1 << 27) == 0 {
                     self.remaining[1] = 0;
                     self.ready_delay[1] = 0;
-                    self.global &= !17;
+                    self.global &= !0x0011;
                 }
             }
             2 | 3 => self.pins[reg - 2] = value,
@@ -415,7 +415,7 @@ impl Peripherals {
                 match reg {
                     0 => {
                         d.control = value & 0x7ff3;
-                        if value & 3 == 0 && !d.active {
+                        if value.trailing_zeros() >= 2 && !d.active {
                             d.buffered = None;
                             d.synced = false;
                         }

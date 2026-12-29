@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Texas Instruments TMS320C3x floating-point DSP, TMS320C32.
+//! Texas Instruments `TMS320C3x` floating-point DSP, TMS320C32.
 //!
 //! # Used in
 //!
@@ -70,6 +70,8 @@
 //! - U-6342 External timer source and phase.
 //! - U-6343 Board waits and bus turnaround.
 //! - U-6344 Silicon revision and register extensions.
+//! - U-6345 Interrupt entry takes priority over an older ST or IF write
+//!   at issue. This differs from the staggered GIE writes in \[1] table 7-10.
 //!
 //! The model advances at H1 boundaries. Subcycle pin timing, pipeline
 //! refetch conflicts, interrupting a pending interlock, serial framing
@@ -78,7 +80,7 @@
 //!
 //! # References
 //!
-//! 1. Texas Instruments, *TMS320C3x User's Guide*, SPRU031F, March 2004,
+//! 1. Texas Instruments, *`TMS320C3x` User's Guide*, SPRU031F, March 2004,
 //!    <https://www.ti.com/lit/pdf/spru031f>.
 //! 2. `docs/research/midway-zeus/README.md:35–49,55–295,807` and
 //!    `docs/research/midway-zeus/plan.md:52–85`.

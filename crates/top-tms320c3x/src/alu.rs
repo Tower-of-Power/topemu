@@ -122,41 +122,41 @@ fn integer(op: Op, a: u32, b: u32, st: u32) -> Output {
     }
 }
 
-fn compute(op: Op, a: u64, b: u64, st: u32) -> Output {
-    let x = Extended::raw(a);
-    let y = Extended::raw(b);
+fn compute(op: Op, lhs: u64, rhs: u64, st: u32) -> Output {
+    let left = Extended::raw(lhs);
+    let right = Extended::raw(rhs);
     let result = match op {
-        Addf => x.addf(y),
-        Subf | Cmpf => x.subf(y),
-        Subrf => y.subf(x),
-        Mpyf => x.mpyf(y),
-        Negf => y.negf(),
-        Absf => y.absf(),
-        Norm => y.norm(),
-        Rnd => y.rnd(),
-        Float => Extended::from_i32(b as i32).result(),
+        Addf => left.addf(right),
+        Subf | Cmpf => left.subf(right),
+        Subrf => right.subf(left),
+        Mpyf => left.mpyf(right),
+        Negf => right.negf(),
+        Absf => right.absf(),
+        Norm => right.norm(),
+        Rnd => right.rnd(),
+        Float => Extended::from_i32(rhs as i32).result(),
         Lde => {
-            return Output::plain(if y.is_zero() {
+            return Output::plain(if right.is_zero() {
                 Extended::ZERO.bits()
             } else {
-                (b & 0x00ff_0000_0000) | u64::from(a as u32)
+                (rhs & 0x00ff_0000_0000) | u64::from(lhs as u32)
             });
         }
-        Ldm => return Output::plain((a & 0x00ff_0000_0000) | u64::from(b as u32)),
-        Ldf | Ldfi | Popf => y.result(),
+        Ldm => return Output::plain((lhs & 0x00ff_0000_0000) | u64::from(rhs as u32)),
+        Ldf | Ldfi | Popf => right.result(),
         Fix => {
-            let (n, flags) = y.fix();
-            let mut r = Output::integer(n as u32);
-            r.flags |= flags;
-            return r;
+            let (fixed, flags) = right.fix();
+            let mut out = Output::integer(fixed as u32);
+            out.flags |= flags;
+            return out;
         }
-        _ => return integer(op, a as u32, b as u32, st),
+        _ => return integer(op, lhs as u32, rhs as u32, st),
     };
-    let mut r = Output::floating(result);
+    let mut out = Output::floating(result);
     if op == Rnd {
-        r.affected &= !Z;
+        out.affected &= !Z;
     }
-    r
+    out
 }
 
 impl Registers {

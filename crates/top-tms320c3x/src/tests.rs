@@ -400,6 +400,87 @@ fn serial_shift_and_ready_edges() {
 }
 
 #[test]
+fn interrupt_issue_masks_an_older_status_load_before_the_handler() {
+    // U-6345 covers the difference between this model and TI table 7-10.
+    let (mut cpu, mut bus) = rig(&[0x0875_2000]); // LDI #GIE, ST
+    cpu.state.regs.low[ST] = GIE | EDGE;
+    cpu.state.regs.low[IE] = 3;
+    cpu.state.regs.low[SP] = RAM;
+    bus.words[1] = 200;
+    bus.words[2] = 300;
+
+    for cycle in 1..=5 {
+        let pins = Pins {
+            int: u8::from(cycle == 2),
+            ..Pins::default()
+        };
+        let event = cpu.clock(&mut bus, pins);
+        match cycle {
+            3 => {
+                assert_eq!(cpu.registers().low[ST], GIE | EDGE);
+                assert_eq!(cpu.registers().low[IF], 1);
+            }
+            4 => {
+                assert_eq!(
+                    event,
+                    Some(Boundary::Instruction {
+                        pc: START,
+                        word: 0x0875_2000
+                    })
+                );
+                assert_eq!(cpu.registers().low[IF], 0);
+            }
+            5 => assert_eq!(event, Some(Boundary::Interrupt(1))),
+            _ => assert_eq!(event, None),
+        }
+    }
+    assert_eq!(cpu.registers().low[ST] & GIE, 0);
+    assert_eq!(cpu.inspect(RAM + 1), Some(START + 1));
+    cpu.clock(
+        &mut bus,
+        Pins {
+            int: 2,
+            ..Pins::default()
+        },
+    );
+    for pc in 200..204 {
+        assert_eq!(step(&mut cpu, &mut bus), pc);
+    }
+    assert_eq!(cpu.registers().low[IF], 2);
+    assert_eq!(cpu.registers().low[SP], RAM + 1);
+    assert_eq!(bus.accepts[2], 0);
+}
+
+#[test]
+fn resumed_vector_read_preserves_a_second_edge_on_the_same_pin() {
+    let (mut cpu, mut bus) = rig(&[]);
+    cpu.state.regs.low[ST] = GIE | EDGE;
+    cpu.state.regs.low[IE] = 1;
+    cpu.state.regs.low[SP] = RAM;
+    bus.words[1] = 200;
+    write(&mut cpu, 0x64, 0x000f_0048); // Two software wait states.
+    let pulse = Pins {
+        int: 1,
+        ..Pins::default()
+    };
+    cpu.clock(&mut bus, pulse);
+    for _ in 0..2 {
+        cpu.clock(&mut bus, Pins::default());
+    }
+    assert_eq!(cpu.registers().low[IF], 0);
+    assert_eq!(cpu.pipeline().external.unwrap().access, Access::Vector);
+    cpu.clock(&mut bus, pulse);
+    cpu = round_trip(&cpu);
+    cpu.clock(&mut bus, Pins::default());
+    assert_eq!(
+        cpu.clock(&mut bus, Pins::default()),
+        Some(Boundary::Interrupt(1))
+    );
+    assert_eq!(cpu.registers().low[IF], 1);
+    assert_eq!(bus.accepts[1], 1);
+}
+
+#[test]
 fn interrupt_is_deferred_across_each_delay_slot_and_reti_restores_pc() {
     for arrival in 0..3 {
         let (mut cpu, mut bus) = rig(&[0x6100_006c, NOP, NOP, NOP]);
