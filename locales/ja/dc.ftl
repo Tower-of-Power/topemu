@@ -42,14 +42,14 @@ option-dc-cable-rgb = RGB
 option-dc-cable-vga = VGA
 # Context: Dreamcast Video tab: selects the PowerVR2 3D renderer backend. Room: ~28 characters.
 option-dc-renderer = 3D レンダラー
-    .help = PowerVR2 の 3D レンダラーを選びます。高精度では常に 1× のソフトウェア基準レンダラーを使います。GPU はバランスでのみ有効で、利用できない場合はソフトウェアへ戻ります。
+    .help = 1× の PowerVR2 ソフトウェア基準レンダラーを使います。GPU 描画は GPU 3D バックエンド有効時のバランスでのみ使われ、利用できない場合はソフトウェアへ戻ります。
 # Context: Dreamcast renderer choice: exact software reference renderer (top-pvr2). Room: ~28 characters.
 option-dc-renderer-software = ソフトウェア
 # Context: Dreamcast renderer choice: host GPU renderer in Balanced profile. Room: ~28 characters.
 option-dc-renderer-gpu = GPU
 # Context: Dreamcast Video tab: Play-only internal rendering resolution multiplier (1× to 8×). Room: ~28 characters.
 option-dc-internal-resolution = 内部解像度
-    .help = PowerVR2 の内部レンダリング解像度を 1×〜8× に引き上げます。バランスで GPU 選択時のみ有効で、高精度ではネイティブ 1× に固定されます。整合性モード中は無効です。
+    .help = PowerVR2 の内部解像度を 1×〜8× に引き上げます。バランスと GPU レンダラーで有効になり、高精度と最速ではネイティブ 1× に固定されます。整合性モード中は無効です。
 # Context: Dreamcast internal resolution choice: native 1× resolution. Room: ~28 characters.
 option-dc-internal-resolution-1x = 1× (ネイティブ)
 # Context: Dreamcast internal resolution choice: 2× native resolution. Room: ~12 characters.
@@ -68,8 +68,8 @@ option-dc-internal-resolution-7x = 7×
 option-dc-internal-resolution-8x = 8×
 # Context: Dreamcast board status fallback note when Accurate profile overrides GPU or >1× internal resolution. Room: ~72 characters.
 dc-render-fallback-exact = 高精度ではネイティブ 1× のソフトウェア描画に固定されます。
-# Context: Dreamcast board status fallback note when internal resolution >1× is requested outside Balanced profile. Room: ~72 characters.
-dc-render-fallback-play-only = 1× を超える内部解像度にはバランスが必要です。1× を使用します。
+# Context: Dreamcast board status fallback note when GPU rendering or internal resolution >1× is requested outside Balanced profile. Room: ~72 characters.
+dc-render-fallback-play-only = GPU 描画と 1× を超える解像度にはバランスが必要です。1× ソフトウェアを使用します。
 # Context: Dreamcast board status fallback note when >1× scale is configured with the software reference renderer. Room: ~72 characters.
 dc-render-fallback-software-native = ソフトウェアレンダラーはネイティブ 1× で動作します。
 # Context: Dreamcast board status fallback note when no host GPU 3D backend is available. Room: ~72 characters.

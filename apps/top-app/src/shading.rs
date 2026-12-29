@@ -2037,6 +2037,7 @@ mod tests {
         );
         assert!(!renderer.allowed_in_integrity_mode());
         assert_eq!(set.value(RENDERER_KEY), Some("software"));
+        assert_eq!(renderer.values.len(), 1);
 
         let resolution = row(INTERNAL_RESOLUTION_KEY);
         assert_eq!(resolution.default, "1x");
@@ -2048,7 +2049,12 @@ mod tests {
         );
         assert!(!resolution.allowed_in_integrity_mode());
         assert_eq!(set.value(INTERNAL_RESOLUTION_KEY), Some("1x"));
-        assert_eq!(resolution.values.len(), 8);
+        assert_eq!(resolution.values.len(), 1);
+
+        let [unlocked_renderer, unlocked_resolution] =
+            crate::launch::dc::render_options_for_availability(true, true);
+        assert_eq!(unlocked_renderer.values.len(), 2);
+        assert_eq!(unlocked_resolution.values.len(), 8);
     }
 
     const FIELD: Duration = Duration::from_micros(16_683);

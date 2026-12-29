@@ -42,14 +42,14 @@ option-dc-cable-rgb = RGB
 option-dc-cable-vga = VGA
 # Context: Dreamcast Video tab: selects the PowerVR2 3D renderer backend. Room: ~28 characters.
 option-dc-renderer = 3D renderer
-    .help = Chooses the PowerVR2 3D renderer. Accurate always uses the 1× software reference renderer; GPU applies only in Balanced and falls back to software when unavailable.
+    .help = Uses the 1× PowerVR2 software reference renderer. GPU rendering applies in Balanced once the GPU 3D backend is enabled, and falls back to software when unavailable.
 # Context: Dreamcast renderer choice: exact software reference renderer (top-pvr2). Room: ~28 characters.
 option-dc-renderer-software = Software
 # Context: Dreamcast renderer choice: host GPU renderer in Balanced profile. Room: ~28 characters.
 option-dc-renderer-gpu = GPU
 # Context: Dreamcast Video tab: Play-only internal rendering resolution multiplier (1× to 8×). Room: ~28 characters.
 option-dc-internal-resolution = Internal resolution
-    .help = Multiplies PowerVR2 internal rendering resolution (1× to 8×). Active only in Balanced with the GPU renderer; Accurate enforces native 1×. Suspended while integrity mode is on.
+    .help = Multiplies PowerVR2 internal resolution (1× to 8×). Unlocks in Balanced with the GPU renderer; Accurate and Fastest enforce native 1×. Suspended while integrity mode is on.
 # Context: Dreamcast internal resolution choice: native 1× resolution. Room: ~28 characters.
 option-dc-internal-resolution-1x = 1× (Native)
 # Context: Dreamcast internal resolution choice: 2× native resolution. Room: ~12 characters.
@@ -68,8 +68,8 @@ option-dc-internal-resolution-7x = 7×
 option-dc-internal-resolution-8x = 8×
 # Context: Dreamcast board status fallback note when Accurate profile overrides GPU or >1× internal resolution. Room: ~72 characters.
 dc-render-fallback-exact = Accurate enforces 1× native software rendering.
-# Context: Dreamcast board status fallback note when internal resolution >1× is requested outside Balanced profile. Room: ~72 characters.
-dc-render-fallback-play-only = Internal resolution above 1× requires Balanced; using 1×.
+# Context: Dreamcast board status fallback note when GPU rendering or internal resolution >1× is requested outside Balanced profile. Room: ~72 characters.
+dc-render-fallback-play-only = GPU rendering and scales above 1× require Balanced; using 1× software.
 # Context: Dreamcast board status fallback note when >1× scale is configured with the software reference renderer. Room: ~72 characters.
 dc-render-fallback-software-native = The software renderer runs at 1× native resolution.
 # Context: Dreamcast board status fallback note when no host GPU 3D backend is available. Room: ~72 characters.
