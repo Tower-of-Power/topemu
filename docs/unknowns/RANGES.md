@@ -59,6 +59,7 @@ one plan take numbers from the sub-range of their own component.
 | U-5900..U-5939 | [Sammy Atomiswave](../research/atomiswave/plan.md) | — | arcade | Motherboard and boot U-5900..U-5909, cartridge and G1 U-5910..U-5919, cabinet and expansion I/O U-5920..U-5929, A/V and communications U-5930..U-5939 |
 | U-5940..U-5979 | [IGS PGM](../research/pgm/plan.md) | — | arcade | Motherboard and I/O U-5940..U-5949, IGS023 video U-5950..U-5959, ICS2115 U-5960..U-5969, cartridges and protection U-5970..U-5979 |
 | U-6295 | OKI MSM6295 shared chip | — | msm6295 | |
+| U-6390..U-6449 | [SNK Hyper Neo Geo 64](../research/hyper-neogeo-64/plan.md) | — | arcade | Board, VR4300 and cartridge U-6390..U-6399, 3D U-6400..U-6409, 2D and mixing U-6410..U-6419, sound U-6420..U-6429, MCU and cabinet U-6430..U-6439, communications U-6440..U-6449 |
 
 ## Notes
 
