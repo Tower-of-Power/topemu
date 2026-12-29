@@ -64,7 +64,8 @@ fn generated_header_metadata_refusals() {
         (56, 1u32.to_be_bytes().to_vec(), "hunk"),
         (56, (UNIT * 429).to_be_bytes().to_vec(), "1 MiB"),
         (104, vec![1], "parent"),
-        (16, b"cdzs".to_vec(), "codec"),
+        (16, b"huff".to_vec(), "codec"),
+        (16, b"zstd".to_vec(), "codec"),
         (8, 120u32.to_be_bytes().to_vec(), "header"),
     ] {
         synthetic(&path, &[AUDIO], 4);
@@ -197,7 +198,14 @@ fn s1_chdman_cue_equivalence_for_all_cd_codecs() {
     fs::write(dir.path().join("authored.bin"), raw).unwrap();
     fs::write(&cue, "FILE \"authored.bin\" BINARY\nTRACK 01 MODE1/2352\nINDEX 01 00:00:00\nTRACK 02 AUDIO\nINDEX 00 00:00:13\nINDEX 01 00:00:16\nTRACK 03 AUDIO\nPREGAP 00:00:02\nINDEX 01 00:00:23\nPOSTGAP 00:00:03\n").unwrap();
     let resident = super::super::super::import_cue(&cue, &ImportOptions::new()).unwrap();
-    for codec in ["cdlz", "cdzl", "cdfl", "cdlz,cdzl,cdfl"] {
+    for codec in [
+        "cdlz",
+        "cdzl",
+        "cdfl",
+        "cdzs",
+        "cdlz,cdzl,cdfl",
+        "cdzs,cdzl,cdfl",
+    ] {
         let chd = dir.path().join(format!("{codec}.chd"));
         if !chdman(&cue, &chd, codec) {
             return;
@@ -240,7 +248,14 @@ fn chdman_cooked_mode1_equivalence() {
     .unwrap();
     for frames in [17] {
         fs::write(dir.path().join("cooked.bin"), vec![0x42; frames * 2048]).unwrap();
-        for codec in ["cdlz", "cdzl", "cdfl", "cdlz,cdzl,cdfl"] {
+        for codec in [
+            "cdlz",
+            "cdzl",
+            "cdfl",
+            "cdzs",
+            "cdlz,cdzl,cdfl",
+            "cdzs,cdzl,cdfl",
+        ] {
             let chd = dir.path().join(format!("cooked-{frames}-{codec}.chd"));
             if !chdman(&cue, &chd, codec) {
                 return;
@@ -1132,4 +1147,328 @@ fn preloaded_chd_opens_uncached_hunks_after_source_removal() {
     let mut actual = Frame::default();
     ram.toc().read_frame(157, &mut actual).unwrap();
     assert_frame(&expected, &actual);
+}
+
+fn chd_crc16(bytes: &[u8]) -> u16 {
+    let mut crc = 0xffffu16;
+    for &byte in bytes {
+        crc ^= u16::from(byte) << 8;
+        for _ in 0..8 {
+            let polynomial = if crc & 0x8000 != 0 { 0x1021 } else { 0 };
+            crc = (crc << 1) ^ polynomial;
+        }
+    }
+    crc
+}
+
+// Build a standards-compliant RFC 8878 Zstandard frame using RLE blocks for
+// repeated byte runs and raw blocks for literal spans (no external encoder).
+pub(super) fn zstd_frame(input: &[u8]) -> Vec<u8> {
+    const MAX_BLOCK: usize = 128 * 1024;
+    let mut out = Vec::new();
+    out.extend_from_slice(&0xFD2F_B528_u32.to_le_bytes());
+    // FCS_Flag = 2 (4-byte exact size), Single_Segment_Flag = 1.
+    out.push(0b1010_0000);
+    out.extend_from_slice(&u32::try_from(input.len()).unwrap().to_le_bytes());
+
+    let mut pos = 0;
+    while pos < input.len() {
+        let rest = &input[pos..];
+        let byte = rest[0];
+        let run = rest
+            .iter()
+            .take(MAX_BLOCK)
+            .take_while(|&&b| b == byte)
+            .count();
+        if run >= 8 {
+            let last = u32::from(pos + run == input.len());
+            let header = last | (1 << 1) | (u32::try_from(run).unwrap() << 3);
+            out.extend_from_slice(&header.to_le_bytes()[..3]);
+            out.push(byte);
+            pos += run;
+        } else {
+            let mut end = pos + run;
+            while end < input.len() && end - pos < MAX_BLOCK {
+                let b = input[end];
+                let next_run = input[end..].iter().take(8).take_while(|&&x| x == b).count();
+                if next_run >= 8 {
+                    break;
+                }
+                end += next_run;
+            }
+            let len = end - pos;
+            let last = u32::from(end == input.len());
+            let header = last | (u32::try_from(len).unwrap() << 3);
+            out.extend_from_slice(&header.to_le_bytes()[..3]);
+            out.extend_from_slice(&input[pos..end]);
+            pos = end;
+        }
+    }
+    if input.is_empty() {
+        out.extend_from_slice(&1u32.to_le_bytes()[..3]);
+    }
+    out
+}
+
+fn cdzs_hunk<const FRAMES: usize>(raw: &[u8], strip_ecc_mask: u8) -> Vec<u8> {
+    assert_eq!(raw.len(), FRAMES * UNIT as usize);
+    assert!(FRAMES <= 8);
+    let mut main = Vec::with_capacity(FRAMES * SECTOR);
+    let mut sub = Vec::with_capacity(FRAMES * 96);
+    for (frame, unit) in raw.as_chunks::<{ UNIT as usize }>().0.iter().enumerate() {
+        let mut sector = [0u8; SECTOR];
+        sector.copy_from_slice(&unit[..SECTOR]);
+        if (strip_ecc_mask >> frame) & 1 != 0 {
+            // Strip sync header and Mode 1 P/Q ECC parity so CdZstdCodec must regenerate them.
+            sector[..12].fill(0);
+            sector[2076..SECTOR].fill(0);
+        }
+        main.extend_from_slice(&sector);
+        sub.extend_from_slice(&unit[SECTOR..]);
+    }
+    let main_zstd = zstd_frame(&main);
+    let sub_zstd = zstd_frame(&sub);
+    let mut out = vec![strip_ecc_mask];
+    out.extend_from_slice(&u16::try_from(main_zstd.len()).unwrap().to_be_bytes());
+    out.extend(main_zstd);
+    out.extend(sub_zstd);
+    out
+}
+
+fn pack_cdzs_chd<const FRAMES: usize>(
+    codecs: [[u8; 4]; 4],
+    tracks: &[&str],
+    hunks: &[(&[u8], u8)],
+) -> Vec<u8> {
+    let hunk_bytes = FRAMES * UNIT as usize;
+    assert_eq!(hunks.len() % 2, 0);
+    let mut file = vec![0u8; 124];
+    file[..8].copy_from_slice(b"MComprHD");
+    file[8..12].copy_from_slice(&124u32.to_be_bytes());
+    file[12..16].copy_from_slice(&5u32.to_be_bytes());
+    for (slot, tag) in codecs.iter().enumerate() {
+        file[16 + slot * 4..20 + slot * 4].copy_from_slice(tag);
+    }
+    file[32..40].copy_from_slice(&((hunks.len() * hunk_bytes) as u64).to_be_bytes());
+    file[56..60].copy_from_slice(&u32::try_from(hunk_bytes).unwrap().to_be_bytes());
+    file[60..64].copy_from_slice(&UNIT.to_be_bytes());
+    file[84..104].fill(0x5a);
+
+    // Flat 4-bit Huffman table for the 16 CHD v5 map entry types.
+    let mut map = vec![0x44u8; 8 + hunks.len() / 2];
+    let mut entries = Vec::new();
+    let mut values = Vec::new();
+    for (index, &(raw, ecc_mask)) in hunks.iter().enumerate() {
+        let compressed = cdzs_hunk::<FRAMES>(raw, ecc_mask);
+        assert!(
+            compressed.len() < hunk_bytes,
+            "synthetic cdzs hunk must compress smaller than raw hunk"
+        );
+        let offset = file.len() as u64;
+        let length = u16::try_from(compressed.len()).unwrap();
+        let crc = chd_crc16(raw);
+        file.extend(compressed);
+        values.extend_from_slice(&length.to_be_bytes());
+        values.extend_from_slice(&crc.to_be_bytes());
+
+        // Codec slot 0 (`cdzs`).
+        let kind = 0u8;
+        if index.is_multiple_of(2) {
+            map[8 + index / 2] = kind << 4;
+        } else {
+            map[8 + index / 2] |= kind;
+        }
+        entries.extend_from_slice(&[kind, 0]);
+        entries.extend_from_slice(&length.to_be_bytes());
+        entries.extend_from_slice(&offset.to_be_bytes()[2..]);
+        entries.extend_from_slice(&crc.to_be_bytes());
+    }
+    map.extend(values);
+
+    let meta_offset = file.len() as u64;
+    file[48..56].copy_from_slice(&meta_offset.to_be_bytes());
+    for (index, row) in tracks.iter().enumerate() {
+        let length = u32::try_from(row.len() + 1).unwrap();
+        let next = if index + 1 == tracks.len() {
+            0
+        } else {
+            file.len() as u64 + 16 + u64::from(length)
+        };
+        file.extend_from_slice(b"CHT2");
+        file.extend_from_slice(&(0x0100_0000 | length).to_be_bytes());
+        file.extend_from_slice(&next.to_be_bytes());
+        file.extend_from_slice(row.as_bytes());
+        file.push(0);
+    }
+
+    let map_offset = file.len() as u64;
+    file[40..48].copy_from_slice(&map_offset.to_be_bytes());
+    file.extend_from_slice(&u32::try_from(map.len()).unwrap().to_be_bytes());
+    file.extend_from_slice(&124u64.to_be_bytes()[2..]);
+    file.extend_from_slice(&chd_crc16(&entries).to_be_bytes());
+    file.extend_from_slice(&[16, 16, 0, 0]);
+    file.extend(map);
+    file
+}
+
+fn cdzs_two_track_layout() -> Vec<BuiltTrack> {
+    vec![
+        BuiltTrack {
+            number: 1,
+            control: 4,
+            data: true,
+            mode2: false,
+            start: 0,
+            index_one: 150,
+            indices: vec![
+                IndexPoint {
+                    number: 0,
+                    absolute: 0,
+                },
+                IndexPoint {
+                    number: 1,
+                    absolute: 150,
+                },
+            ],
+            pregap: 150,
+            declared_pregap: None,
+            virtual_status: top_core::CdRawStatus::Synthesized,
+            stored_gap: 0,
+            program: 4,
+            postgap: 0,
+            file_index: 0,
+            stored_frame: 0,
+        },
+        BuiltTrack {
+            number: 2,
+            control: 0,
+            data: false,
+            mode2: false,
+            start: 154,
+            index_one: 154,
+            indices: vec![IndexPoint {
+                number: 1,
+                absolute: 154,
+            }],
+            pregap: 0,
+            declared_pregap: None,
+            virtual_status: top_core::CdRawStatus::Synthesized,
+            stored_gap: 0,
+            program: 4,
+            postgap: 0,
+            file_index: 0,
+            stored_frame: 4,
+        },
+    ]
+}
+
+#[test]
+fn generated_cdzs_hunks_decode_raw_data_audio_and_subcode() {
+    const FRAMES: usize = 4;
+    let dir = tempfile::tempdir().unwrap();
+    let cdzs_path = dir.path().join("disc_cdzs.chd");
+    let raw_path = dir.path().join("disc_raw.chd");
+
+    let track1_meta =
+        "TRACK:1 TYPE:MODE1_RAW SUBTYPE:RW_RAW FRAMES:4 PREGAP:0 PGTYPE:MODE1 PGSUB:NONE POSTGAP:0";
+    let track2_meta =
+        "TRACK:2 TYPE:AUDIO SUBTYPE:NONE FRAMES:4 PREGAP:0 PGTYPE:AUDIO PGSUB:NONE POSTGAP:0";
+    let built_tracks = cdzs_two_track_layout();
+
+    // Hunk 0: 4 raw Mode 1 sectors (with valid sync+ECC) + packed RW_RAW subcode
+    // (valid Q CRC + deterministic R-W payload).
+    let mut hunk0 = vec![0u8; FRAMES * UNIT as usize];
+    let mut expected_mode1 = Vec::with_capacity(FRAMES);
+    let mut expected_subcode = Vec::with_capacity(FRAMES);
+    for lba in 0..FRAMES {
+        let abs = 150 + u32::try_from(lba).unwrap();
+        let mut user = [0u8; 2048];
+        if lba == 0 {
+            user[..14].copy_from_slice(b"SEGADISCSYSTEM");
+        }
+        user[16..20].copy_from_slice(&abs.to_be_bytes());
+        user[20..36].fill(0xa5 ^ u8::try_from(lba).unwrap());
+        let sector = coding::cook_mode1(&user, abs).unwrap();
+
+        let mut sub = coding::subcode(&built_tracks, abs).unwrap();
+        for (i, byte) in sub.iter_mut().enumerate() {
+            let rw = (u8::try_from(i + lba * 7).unwrap()) & 0x3f;
+            *byte = (*byte & 0xc0) | rw;
+        }
+        assert!(q_valid(&sub));
+
+        let base = lba * UNIT as usize;
+        hunk0[base..base + SECTOR].copy_from_slice(&sector);
+        hunk0[base + SECTOR..base + UNIT as usize].copy_from_slice(&sub);
+        expected_mode1.push(sector);
+        expected_subcode.push(sub);
+    }
+
+    // Hunk 1: 4 raw Audio frames stored big-endian in CHD (normalized to little-endian).
+    let mut hunk1 = vec![0u8; FRAMES * UNIT as usize];
+    for frame in 0..FRAMES {
+        let base = frame * UNIT as usize;
+        let tag = u8::try_from(frame + 1).unwrap();
+        hunk1[base..base + 8].copy_from_slice(&[0x12, tag, 0xab, 0xcd, 0x55, 0xaa, 0x01, 0xfe]);
+    }
+
+    let cdzs_bytes = pack_cdzs_chd::<FRAMES>(
+        [*b"cdzs", *b"cdzl", *b"cdfl", [0; 4]],
+        &[track1_meta, track2_meta],
+        &[(&hunk0, 0x0f), (&hunk1, 0x00)],
+    );
+    fs::write(&cdzs_path, cdzs_bytes).unwrap();
+
+    // Equivalent uncompressed CHD for exact fingerprint & frame parity.
+    let mut all_units = Vec::with_capacity(hunk0.len() + hunk1.len());
+    all_units.extend_from_slice(&hunk0);
+    all_units.extend_from_slice(&hunk1);
+    synthetic_with_data(&raw_path, &[track1_meta, track2_meta], &all_units);
+
+    let cdzs_disc = open(&cdzs_path).unwrap();
+    let raw_disc = open(&raw_path).unwrap();
+    assert_eq!(cdzs_disc.fingerprint(), raw_disc.fingerprint());
+    assert_eq!(
+        cdzs_disc.toc().media_digest(),
+        raw_disc.toc().media_digest()
+    );
+
+    // Verify Mode 1 raw sectors (including regenerated sync & ECC) and RW_RAW subcode.
+    for lba in 0..FRAMES {
+        let abs = 150 + u32::try_from(lba).unwrap();
+        let mut out = Frame::default();
+        FrameSource::read(cdzs_disc.toc(), abs, &mut out).unwrap();
+        assert_eq!(out.kind, SectorKind::Mode1);
+        assert_eq!(out.raw, expected_mode1[lba]);
+        assert_eq!(out.subcode, expected_subcode[lba]);
+        assert!(matches!(
+            cdzs_disc
+                .ngcd_media()
+                .unwrap()
+                .sector_evidence(abs)
+                .unwrap()
+                .subcode,
+            SubcodeEvidence::SuppliedValidQ(_)
+        ));
+    }
+
+    // Verify Audio track decompression and big-endian -> little-endian PCM swap.
+    for frame in 0..FRAMES {
+        let abs = 154 + u32::try_from(frame).unwrap();
+        let tag = u8::try_from(frame + 1).unwrap();
+        let mut out = Frame::default();
+        FrameSource::read(cdzs_disc.toc(), abs, &mut out).unwrap();
+        assert_eq!(out.kind, SectorKind::Audio);
+        assert_eq!(
+            out.raw[..8],
+            [tag, 0x12, 0xcd, 0xab, 0xaa, 0x55, 0xfe, 0x01]
+        );
+    }
+
+    // Verify fast library probe also accepts and decodes cdzs.
+    let probe = crate::probe_disc_file(&cdzs_path, &ImportOptions::new()).unwrap();
+    assert_eq!(
+        probe.evidence.identification,
+        crate::DiscIdentification::Identified(crate::DiscFamily::Sega)
+    );
 }
