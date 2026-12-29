@@ -5,7 +5,7 @@
 - Cabinet family: `arcade` ([ADR-0075](../../adr/0075-arcade-family.md))
 - Target generations: **Midway Y-Unit** (*Mortal Kombat*, 1992 — `mkla4`..`mkla1`), **Midway T-Unit** (*Mortal Kombat* rev 5.0 `mk`, 1993; *Mortal Kombat II* `mk2`, 1993), and **Midway Wolf Unit** (*Mortal Kombat 3* `mk3` and *Ultimate Mortal Kombat 3* `umk3`, 1995)
 - Proposed family crate: `crates/top-arcade-midway`
-- Proposed shared chip crates: `crates/top-tms34010`, `crates/top-m6809`, `crates/top-adsp2105` (coordinated with `top-adsp21xx` / `top-dcs`), `crates/top-pic16c5x`
+- Proposed shared chip crates: `crates/top-tms34010`, `crates/top-m6809`, `crates/top-adsp21xx`, `crates/top-dcs` (shared with [Killer Instinct](../killer-instinct/plan.md) and [Midway Zeus](../midway-zeus/plan.md)), `crates/top-pic16c5x`
 - Existing shared chip crates reused: [`top-ym2151`](../../../crates/top-ym2151/src/lib.rs), [`top-msm6295`](../../../crates/top-msm6295/src/lib.rs)
 - Reserved unknown range: `U-6450..U-6489` in [RANGES.md](../../unknowns/RANGES.md)
 - Implementation roadmap: [plan.md](plan.md)
@@ -20,7 +20,7 @@ This document is a Phase 0 clean-room hardware specification written in our own 
 - **`hw-measured`**: Directly measured on physical PCB pins or hardware captures (e.g., physical sync rates or PCB surveys where reported).
 - **`consensus`**: Independently corroborated across silicon documentation and emulator models or multiple independent implementations.
 - **`single-source (MAME)`**: Behaviour observed in the pinned MAME reference (`7713cf7196a5f412c206117ce2c0d01320e5379f`) without independent hardware verification.
-- **`unknown`**: Unsettled detail tracked in the [initial unknowns list](#9-initial-unknowns-list) (`U-6450..U-6489`).
+- **`unknown`**: Unsettled detail tracked in the [initial unknowns list](#9-initial-unknowns-list-u-6450u-6489) (`U-6450..U-6489`).
 
 Unless stated otherwise, hexadecimal values carry a `0x` prefix; bit indices, sizes with units, clock rates, and counts are decimal. Because the TMS34010 is **bit-addressed**, main CPU address maps use **32-bit bit addresses** (`0x0000_0000..0xFFFF_FFFF`), where adjacent 16-bit words sit `0x10` apart.
 
@@ -86,7 +86,7 @@ Unless stated otherwise, hexadecimal values carry a `0x` prefix; bit indices, si
 | `0xC000_0050` | 5 | `VEBLNK` | R/W | Vertical end blank (first visible scanline) |
 | `0xC000_0060` | 6 | `VSBLNK` | R/W | Vertical start blank (first blanked scanline after active) |
 | `0xC000_0070` | 7 | `VTOTAL` | R/W | Vertical total (`VTOTAL + 1` scanlines per frame) |
-| `0xC000_0080` | 8 | `DPYCTL` | R/W | Display control: bit 15 `ENV` (video enable), 14 `NIL` (non-interlace), 13 `DXV` (external video), 12 `SRE` (screen refresh enable), 11 `SRT` (shift-register transfer mode), 10 `ENV` / `DUDATE` bits 9:2 (display update stride), 1 `ORG` (origin top/bottom), 0 `HSD` |
+| `0xC000_0080` | 8 | `DPYCTL` | R/W | Display control: bit 15 `ENV` (video enable), 14 `NIL` (non-interlace), 13 `DXV` (disable external video), 12 `SRE` (screen refresh enable), 11 `SRT` (shift-register transfer enable), 10 `ORG` (screen origin: `0` = upper-left, `1` = lower-left), 9..2 `DUDATE` (display update stride), 1 reserved, 0 `HSD` (horizontal sync direction) |
 | `0xC000_0090` | 9 | `DPYSTRT` | R/W | Display start address loaded into `DPYADR` at vertical blank |
 | `0xC000_00A0` | 10 | `DPYINT` | R/W | Display interrupt scanline compare (`VCOUNT == DPYINT` sets `DIP`) |
 | `0xC000_00B0` | 11 | `CONTROL` | R/W | Bit 15 `CD` (instruction cache disable), 14..10 `PPOP` (5-bit pixel processing ROP), 9..8 `PBH`/`PBV` (PixBlt H/V direction), 7..6 `W` (window checking mode 0..3), 5 `T` (transparency enable), 4 `RR` (refresh rate), 3..2 `RM` (refresh mode) |
@@ -101,24 +101,24 @@ Unless stated otherwise, hexadecimal values carry a `0x` prefix; bit indices, si
 | `0xC000_0140` | 20 | `CONVDP` | R/W | Destination XY-to-linear pitch factor (`pitch = 1 << (~CONVDP & 0x1F)`) |
 | `0xC000_0150` | 21 | `PSIZE` | R/W | Pixel size in bits: legal values `1`, `2`, `4`, `8`, `16` (`shift = log2(PSIZE)`) |
 | `0xC000_0160` | 22 | `PMASK` | R/W | Plane mask: bits set to `1` inhibit writing the corresponding bit plane in pixel ops |
-| `0xC000_0170..0xC000_0190` | 23..26 | Reserved | — | Unimplemented on TMS34010 |
-| `0xC000_01A0` | 27 | `DPYTAP` | R/W | Display VRAM shift-register tap point (horizontal pan) |
-| `0xC000_01B0` | 28 | `HCOUNT` | R/W | Current horizontal video clock counter |
-| `0xC000_01C0` | 29 | `VCOUNT` | R/W | Current scanline counter |
-| `0xC000_01D0` | 30 | `DPYADR` | R/W | Current VRAM display refresh address (row + column counters) |
-| `0xC000_01E0` | 31 | `REFCNT` | R/W | DRAM refresh address counter (bits 15:2 increment per refresh cycle) |
+| `0xC000_0170..0xC000_01A0` | 23..26 | Reserved | — | Unimplemented on TMS34010 |
+| `0xC000_01B0` | 27 | `DPYTAP` | R/W | Display VRAM shift-register tap point (horizontal pan) |
+| `0xC000_01C0` | 28 | `HCOUNT` | R/W | Current horizontal video clock counter |
+| `0xC000_01D0` | 29 | `VCOUNT` | R/W | Current scanline counter |
+| `0xC000_01E0` | 30 | `DPYADR` | R/W | Current VRAM display refresh address (row + column counters) |
+| `0xC000_01F0` | 31 | `REFCNT` | R/W | DRAM refresh address counter (bits 15:2 increment per refresh cycle) |
 
 ### 2.4 Instruction cache, SRT, pixel pipeline, and interrupts
 
 - **256-byte instruction cache** (**official** [TI §4]): Organized as **4 segments × 8 subsegments × 4 words** (128 × 16-bit words = 256 bytes). Each segment holds a 21-bit Segment Start Address (`SSA`, bits `31:11` of the bit address) and 8 per-subsegment `P` (present) bits. Replacement uses a 4-way LRU stack. Setting `CONTROL` bit 15 (`CD`) disables cache lookups; writing `1` to `HSTCTLH` bit 14 (`CF`) flushes all present bits.
   - **Midway hardware significance** (**single-source (MAME)** [W3 173–195]): *Ultimate Mortal Kombat 3* queues pending palette updates in a 17-entry circular buffer flushed on `DPYINT`. Without instruction-cache miss penalties, an overly optimistic TMS34010 executes too quickly between display interrupts and overflows that circular buffer, forcing MAME to attach a per-title cycle-penalty hack (`umk3_palette_hack_w`). Modelling the real 256-byte cache and local memory wait states in `crates/top-tms34010` eliminates the need for any per-title hack (see `U-6450`).
-- **Shift-Register Transfers (`SRT`)** (**official** [TI §8.5], [YV 152–163], [TV 297–309]): When `DPYCTL` bit 11 (`SRT`) is set, ordinary memory reads/writes to VRAM trigger dual-port VRAM memory-to-shift-register (read) or shift-register-to-memory (write) bulk row transfers of a full VRAM row (512 × 16-bit words = 1,024 bytes on Midway boards). Y/T/Wolf Unit games use `SRT` for fast screen clears and page copies.
+- **Shift-Register Transfers (`SRT`)** (**official** [TI §8.5, p. 111], [YV 152–163], [TV 297–309]): When `DPYCTL` bit 11 (`SRT`) is set, ordinary instruction fetches and non-pixel data accesses remain normal memory cycles, while **pixel accesses** to VRAM trigger dual-port VRAM memory-to-shift-register (read) or shift-register-to-memory (write) bulk row transfers of a full VRAM row (512 × 16-bit words = 1,024 bytes on Midway boards). Y/T/Wolf Unit games use `SRT` for fast screen clears and page copies.
 - **Field extraction/insertion** (**official** [TI §5]): `MOVE` with field selector `0` or `1` reads or writes `FS0`/`FS1` (1..32) bits starting at any arbitrary bit address across 16-bit word boundaries, applying `FE0`/`FE1` sign extension on reads and preserving surrounding bits on read-modify-write stores.
-- **Graphics operations (`PIXBLT`, `FILL`, `LINE`, `PIXT`, `DRAV`, `CPW`, `CVXYL`)** (**official** [TI §§7, 11]):
+- **Graphics operations (`PIXBLT`, `FILL`, `LINE`, `PIXT`, `DRAV`, `CPW`, `CVXYL`)** (**official** [TI §§7, 11, p. 170], [TS 570–595]):
   - Support `L` (linear) and `XY` addressing modes, bit-expansion (`B` mode expanding 1-bpp monochrome bitmaps using `COLOR0`/`COLOR1`), and `PBH`/`PBV` horizontal/vertical stepping directions.
-  - **Window clipping** (`CONTROL` bits 7:6): `0` = disabled; `1` = interrupt on violation without writing; `2` = interrupt on violation after drawing; `3` = clip silently to `[WSTART, WEND]`.
-  - **Transparency** (`CONTROL` bit 5): skips destination write when the source pixel (or expanded bit) equals zero.
-  - **Pixel Processing (`PPOP`, `CONTROL` bits 14:10)**: 16 Boolean ROPs (`00000`–`01111`: replace, AND, AND-not, zero, OR-not, XNOR, negate, NOR, OR, NOP, XOR, NAND, one, XNOR-src, OR-not-dst, replace-not) plus arithmetic/saturated pixel ops (`10000`–`10101`: `ADD`, `ADDS`, `SUB`, `SUBS`, `MIN`, `MAX`).
+  - **Window clipping** (`CONTROL` bits 7:6): `0` = disabled; `1` = request a window-violation interrupt (`WV`) on a write **inside** `[WSTART, WEND]` and inhibit all pixel writes (pick/hit-detection mode); `2` = inhibit drawing of any `PIXBLT` or `FILL` that extends **outside** `[WSTART, WEND]` and request `WV`; `3` = clip silently to `[WSTART, WEND]`.
+  - **Transparency** (`CONTROL` bit 5): tests the **processed pixel** (after colour expansion for `PIXBLT B`, plane masking, and `PPOP`) for zero and inhibits the destination write when zero (`PPOP = 00000` replace is the special case where the source pixel alone decides zero).
+  - **Pixel Processing (`PPOP`, `CONTROL` bits 14:10)**: 16 Boolean ROPs (`00000`–`01111`: `S`, `S & D`, `S & ~D`, `0`, `S | ~D`, `~(S ^ D)`, `~D`, `~(S | D)`, `S | D`, `D` [NOP], `S ^ D`, `~S & D`, `1`, `~S | D`, `~(S & D)` [NAND], `~S`) plus 6 arithmetic pixel ops (`10000`–`10101`: `ADD` [`S + D`], `ADDS` [unsigned saturating add], `SUB` [`D - S`], `SUBS` [unsigned saturating subtract], `MAX(S, D)`, `MIN(S, D)`).
   - **Interruptibility**: Long `PIXBLT`/`FILL` instructions check pending interrupts at pixel/word boundaries, saving progress in `B`-file registers and setting `ST.PB` so `RETI` resumes cleanly.
 - **Interrupt vectors** (**official** [TI §9.1]): 32-bit vector pointers sit at the top of memory (`0xFFFF_FC00..0xFFFF_FFFF`):
   - Reset: `0xFFFF_FFE0`
@@ -294,7 +294,7 @@ Unless stated otherwise, hexadecimal values carry a `0x` prefix; bit indices, si
 - **MK2 T-Unit (`mk2`) security PAL** (**single-source (MAME)** [TM 165–185, 456–467]): **MK2 does not use a PIC16C57.** Its PAL decodes seven sparse TMS34010 windows: writes to `0x00F2_0C60..7F` or `0x00F4_2820..3F` store a 16-bit latch; reads at `0x01A1_90E0..FF` and `0x01A3_D0C0..FF` return the latch; reads at `0x01A1_91C0..DF` return `latch >> 1`; reads at `0x01D9_D1E0..FF` and `0x01DE_F920..3F` return constant `0x0002` (`U-6482`).
 - **MK2 cabinet inputs** (**single-source (MAME)** [T1 182–255]): `IN0` matches MK1 (8-way stick + HP/Block/HK per player); `IN1` moves Volume Down/Up to bits `11..12` and removes extra attack buttons; `IN2` (`0x0160_0020`) holds the 6-button extra harness (`0..2`: P1 LP/LK/Block 2; `4..6`: P2 LP/LK/Block 2).
 
-### 4.4 Midway DCS Sound Board (ADSP-2105 @ 10 MHz — `crates/top-adsp2105`)
+### 4.4 Midway DCS Sound Board (`crates/top-adsp21xx` + `crates/top-dcs`)
 
 **Official** [ADSP §§1–8], **single-source (MAME)** [D 267–330, 476–599, 755–939, 1456–2094]. Detailed DCS specifications are also shared with the [Killer Instinct](../killer-instinct/README.md#5-dcs-sound-computer) and [Midway Zeus](../midway-zeus/README.md#6-dcs-and-dcs2) research documents so all Midway arcade boards share one ADSP-21xx core and DCS glue contract.
 
@@ -474,7 +474,7 @@ All source files below are from MAME commit [`7713cf7196a5f412c206117ce2c0d01320
 
 | Key | File & Cited Lines | Evidence Scope |
 |---|---|---|
-| **[TS]** | `devices/cpu/tms34010/tms34010.cpp:34–40,121–215,1320–1760` | TMS34010 internal map, `ST`, implied `B`-regs, I/O register read/write, host interface |
+| **[TS]** | `devices/cpu/tms34010/tms34010.cpp:34–40,121–215,570–595,975–991,1320–1760` | TMS34010 internal map, `ST`, implied `B`-regs, `PPOP` table, I/O register read/write, host interface |
 | **[TH]** | `devices/cpu/tms34010/tms34010.h:58–125` | TMS34010 I/O register enum, interrupt bits, SRT/scanline interface |
 | **[Y1]** | `mame/williams/midyunit.cpp:35–116,184–235,855–965,1235–1405,2918–2960,3901–3907` | Y-Unit PCB layout, memory maps, clocks, MK1 Y-Unit inputs, `mkla4` ROMs |
 | **[YM]** | `mame/williams/midyunit_m.cpp:34–116,232–290,437–465,608–680` | Y-Unit CMOS, `P5C090` protection, 6-bpp ROM unpacking, sound latch |
