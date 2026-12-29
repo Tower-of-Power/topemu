@@ -49,7 +49,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use top_host_api::{DebugError, HostEvent, Probe, StopReason, Time, Ym2610VgmCapture};
+use top_host_api::{DebugError, HostEvent, Probe, StopReason, TapeStatus, Time, Ym2610VgmCapture};
 
 pub use protocol::serve;
 pub use regions::{Region, RegionMemory};
@@ -212,6 +212,11 @@ pub trait Machine {
 
     /// Exact nominal video/audio rates and native geometry, when known.
     fn av_info(&self) -> Option<AvSummary> {
+        None
+    }
+
+    /// The cassette deck at the current cut, for a game that loads from one.
+    fn tape(&self) -> Option<TapeStatus> {
         None
     }
 

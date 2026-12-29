@@ -1000,6 +1000,24 @@ pub(crate) const TOOLS: &[Tool] = &[
         io_tools::insert,
     ),
     tool(
+        "media.tape",
+        "Press a key of the cassette deck (Atari 2600 Supercharger). The tape starts stopped, so the BIOS loader waits until `play`. The key takes effect when the game next runs. `run.status` shows the deck under `tape`.",
+        &[
+            Param::new(
+                "action",
+                Kind::Text,
+                "play, stop, rewind or cue. rewind and cue leave the tape stopped.",
+            )
+            .required(),
+            Param::new(
+                "load",
+                Kind::Integer,
+                "For cue: position of the load on the tape, from 0.",
+            ),
+        ],
+        io_tools::tape,
+    ),
+    tool(
         "video.screenshot",
         "The last completed frame as PNG, optionally cropped, nearest-neighbor scaled, or overlaid with a pixel coordinate grid.",
         &[

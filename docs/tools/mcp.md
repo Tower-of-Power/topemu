@@ -251,7 +251,7 @@ session.close      {"session":"ref"}
 | Time window | `trace.start`, `trace.stop`, `trace.list` |
 | Code and data log | `cdl.start`, `cdl.stop`, `cdl.clear`, `cdl.status`, `cdl.get`, `cdl.export` |
 | Disassembly | `disasm.configure`, `disasm.start`, `disasm.stop`, `disasm.analyze`, `disasm.status`, `disasm.export` |
-| Input and media | `input.set`, `input.tap`, `input.key`, `input.console`, `input.get`, `media.tray`, `media.insert` |
+| Input and media | `input.set`, `input.tap`, `input.key`, `input.console`, `input.get`, `media.tray`, `media.insert`, `media.tape` |
 | Picture | `video.screenshot` (PNG, with optional `crop`, `scale`, `grid`), `video.analyze`, `video.export_frame` (PPM), `video.lspc` (passive Neo Geo LSPC counters) |
 | Neo Geo CD | `ngcd.state` (current controller state and recent DMA starts) |
 | Neo Geo video | `lspc.inspect`, `lspc.hit_test`, `lspc.sprites`, `lspc.fix`, `lspc.palette` |
@@ -734,6 +734,17 @@ The 2600 samples queued switch changes on the next tick. To observe
 SWCHB during a press, read $0282 in the guest or watch that address.
 Unsupported actions return an error. On the Intellivision, holding
 `["up","right"]` also presses the disc to the northeast.
+
+An Atari 2600 Supercharger tape starts stopped, as on the console. Without
+the `a2600_fast_load` option the BIOS loader waits, near `$FA9F`, until
+`media.tape` with `{"action":"play"}` starts the deck. The other actions are
+`stop`, `rewind` and `cue` with `load`, the position of a load on the tape
+from 0. `rewind` and `cue` leave the deck stopped. A key takes effect when the
+game next runs. `run.status` and the other status results show the deck under
+`tape`: `playing`, `position` and `length` in samples at `sample_rate`,
+`loads`, `selected`, `loader_entries` (it goes up when the guest enters the
+loader at `$F800`) and `requested_id`, the ID of the load it wants. Games
+without a deck have no `tape` field and refuse `media.tape`.
 
 For a PAL Videopac G7000, pass `"system":"odyssey2"` and
 `"options":{"odyssey2.model":"g7000"}` to `session.load_rom`. The default

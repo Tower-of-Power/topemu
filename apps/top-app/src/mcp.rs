@@ -17,7 +17,8 @@ use tempfile::TempDir;
 use top_content::{Family, Source};
 use top_gfx::{Rotation, reference::Reference};
 use top_host_api::{
-    DeviceInput, DevicePath, DomainId, HostEvent, HostEventKind, StopReason, Time, Ym2610VgmCapture,
+    DeviceInput, DevicePath, DomainId, HostEvent, HostEventKind, StopReason, TapeStatus, Time,
+    Ym2610VgmCapture,
 };
 use top_mcp::{
     AudioChunk, AvSummary, LoadRequest, Machine, MachineInfo, Opener, OptionSummary, Picture,
@@ -629,6 +630,10 @@ impl Machine for Session {
             aspect_num: av.aspect.numerator,
             aspect_den: av.aspect.denominator.get(),
         })
+    }
+
+    fn tape(&self) -> Option<TapeStatus> {
+        self.game.runtime.status().tape
     }
 
     fn take_audio(&mut self) -> Vec<AudioChunk> {

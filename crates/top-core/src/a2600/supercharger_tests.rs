@@ -231,7 +231,7 @@ fn real_bios() -> Option<Box<[u8]>> {
 fn run_until_bios_unmapped(machine: &mut System<A2600>, mut at: u64, limit: u64) -> Option<u64> {
     let step = config().ticks_per_second() / 10;
     while at < limit {
-        at += step;
+        at = (at + step).min(limit);
         play(machine, at);
         let [_, upper, ..] = machine.a2600_cartridge().banks();
         if !matches!(upper.map(|window| window.bank), Some(cart::Bank::Rom(_))) {
@@ -267,6 +267,39 @@ fn the_real_bios_boots_the_first_load_of_a_cassette() {
         .unwrap();
     let started = run_until_bios_unmapped(&mut machine, 0, limit);
     assert!(started.is_some(), "the first load did not start its game");
+}
+
+/// Issue #4941: a stopped deck leaves the real BIOS at its wait for a signal,
+/// however long it runs, and Play alone lets the same console load and start.
+#[test]
+#[ignore = "requires the SHA-1 verified NTSC BIOS in TOP_A2600_SUPERCHARGER_BIOS"]
+fn the_real_bios_waits_for_play_and_then_loads() {
+    let Some(bios) = real_bios() else {
+        return;
+    };
+    let image = super::cart::tape::test_program(
+        0,
+        0xf100,
+        CONTROL,
+        MAP,
+        &[
+            0xa9, 0xa5, // LDA #$A5
+            0x85, 0x81, // STA $81
+            0x4c, 0x04, 0xf1, // JMP $F104
+        ],
+    );
+    let media = TapeMedia::A26(image.into());
+    let mut machine =
+        System::<A2600>::a2600_power_on_supercharger(config(), &media, bios, INSTANCE).unwrap();
+    let tps = config().ticks_per_second();
+    let idle = 20 * tps;
+    assert_eq!(run_until_bios_unmapped(&mut machine, 0, idle), None);
+    machine
+        .a2600_submit_input(Time::md(idle), Input::Tape(TapeKey::Play))
+        .unwrap();
+    let started = run_until_bios_unmapped(&mut machine, idle, idle + 8 * tps);
+    assert!(started.is_some(), "the load did not start");
+    assert_eq!(machine.a2600_peek(0x81), 0xa5);
 }
 
 /// A two-load image of our own whose first load asks the BIOS for the second
