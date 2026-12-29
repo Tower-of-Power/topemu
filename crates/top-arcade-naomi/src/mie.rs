@@ -196,8 +196,8 @@ const _: () = {
 
 /// UART FIFO and Maple frame buffer capacities.
 ///
-/// `520` bytes holds the worst-case escaped JVS wire frame (`1` sync + `2` node
-/// + `2` length + `254 × 2` escaped payload + `2` escaped checksum = `515` B)
+/// `520` bytes holds the worst-case escaped JVS wire frame (`1` sync, `2` node,
+/// `2` length, `254 × 2` escaped payload, and `2` escaped checksum = `515` B)
 /// without dropping bytes.
 pub const MIE_FIFO_CAP: usize = 520;
 const MIE_FIFO_CAP_U16: u16 = 520;
