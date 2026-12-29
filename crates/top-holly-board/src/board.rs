@@ -1011,6 +1011,12 @@ impl HollyBoard {
         &self.bus.yuv
     }
 
+    /// Read-only access to Holly TA channel 2 and sort DMA state.
+    #[must_use]
+    pub const fn ta_dma(&self) -> &TaDma {
+        &self.bus.ta_dma
+    }
+
     /// Read-only access to Holly bus DMA channels.
     #[must_use]
     pub const fn bus_dma(&self) -> &BusDma {
@@ -1045,6 +1051,17 @@ impl HollyBoard {
     #[must_use]
     pub const fn rtc(&self) -> &Clock {
         &self.bus.rtc
+    }
+
+    /// Mutable access to the AICA real-time clock.
+    #[must_use]
+    pub const fn rtc_mut(&mut self) -> &mut Clock {
+        &mut self.bus.rtc
+    }
+
+    /// Advances the AICA real-time clock by `cycles` ticks of its 32.768 kHz crystal.
+    pub fn advance_rtc(&mut self, cycles: u64) {
+        self.bus.rtc.run(cycles);
     }
 
     /// Read-only access to the deterministic 44.1 -> 48 kHz resampler.
@@ -1143,6 +1160,26 @@ impl HollyBoard {
             let mut ext = Sh4External {
                 bus: &mut self.bus,
                 endpoints,
+            };
+            self.sh4.part(&mut ext)
+        };
+        self.sync_lines(endpoints);
+        event
+    }
+
+    /// Executes one fine-grained SH-4 part while supplying on-chip module
+    /// clocks lazily via `owed` whenever the processor accesses an on-chip
+    /// peripheral register (`External::owed`).
+    pub fn part_cpu_with_owed<E: BoardEndpoints>(
+        &mut self,
+        endpoints: &mut E,
+        owed: impl FnMut() -> Owed,
+    ) -> Option<Event> {
+        let event = {
+            let mut ext = Sh4ExternalOwed {
+                bus: &mut self.bus,
+                endpoints,
+                owed,
             };
             self.sh4.part(&mut ext)
         };
@@ -1629,6 +1666,59 @@ impl<E: BoardEndpoints> External for Sh4External<'_, E> {
         if let Ok(unit) = data.try_into() {
             self.bus.channel_2_unit(unit, self.endpoints);
         }
+    }
+}
+
+struct Sh4ExternalOwed<'a, E: BoardEndpoints, F: FnMut() -> Owed> {
+    bus: &'a mut HollyBus,
+    endpoints: &'a mut E,
+    owed: F,
+}
+
+impl<E: BoardEndpoints, F: FnMut() -> Owed> External for Sh4ExternalOwed<'_, E, F> {
+    fn read8(&mut self, address: u32) -> u8 {
+        self.bus.read8(address, self.endpoints)
+    }
+
+    fn read16(&mut self, address: u32) -> u16 {
+        self.bus.read16(address, self.endpoints)
+    }
+
+    fn read32(&mut self, address: u32) -> u32 {
+        self.bus.read32(address, self.endpoints)
+    }
+
+    fn read_burst(&mut self, address: u32) -> [u8; BURST] {
+        self.bus.read_burst(address, self.endpoints)
+    }
+
+    fn write8(&mut self, address: u32, value: u8) {
+        self.bus.write8(address, value, self.endpoints);
+    }
+
+    fn write16(&mut self, address: u32, value: u16) {
+        self.bus.write16(address, value, self.endpoints);
+    }
+
+    fn write32(&mut self, address: u32, value: u32) {
+        self.bus.write32(address, value, self.endpoints);
+    }
+
+    fn write_burst(&mut self, address: u32, data: &[u8; BURST]) {
+        self.bus.write_burst(address, data, self.endpoints);
+    }
+
+    fn device_write(&mut self, channel: usize, data: &[u8]) {
+        if channel != TA_DMA_CHANNEL {
+            return;
+        }
+        if let Ok(unit) = data.try_into() {
+            self.bus.channel_2_unit(unit, self.endpoints);
+        }
+    }
+
+    fn owed(&mut self) -> Owed {
+        (self.owed)()
     }
 }
 

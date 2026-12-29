@@ -561,3 +561,145 @@ fn cps1_sf2m7_state_preserves_board_identity_even_with_identical_media() {
         );
     }
 }
+
+#[test]
+fn atomiswave_board_eight_identity_chunks_and_file_restore() {
+    use top_systems::arcade::{
+        CabinetInput, CabinetSwitches, PlayerInput,
+        romset::atomiswave::{DIAGNOSTIC_BIOS_BYTES, DIAGNOSTIC_CART_BYTES},
+    };
+
+    let game = REGISTRY.game("aw_diag").unwrap();
+    assert_eq!(
+        (BoardId::Atomiswave as u16, BoardId::Atomiswave.key()),
+        (8, "atomiswave")
+    );
+    assert_eq!(game.driver.board_id, BoardId::Atomiswave);
+    assert_eq!(game.driver.epoch, 1);
+    assert_eq!(game.driver.clock.numerator.get(), 529_200_000_000);
+    assert_eq!(game.driver.dips.len(), 1);
+    assert_eq!(game.driver.nvram.len(), 2);
+    assert_eq!(game.driver.nvram[0].length, 131_072);
+    assert_eq!(game.driver.nvram[1].length, 131_072);
+
+    let bank = &game.driver.dips[0];
+    assert_eq!(bank.pack(&[]), Some(0));
+    assert_eq!(bank.pack(&[("sw1", "31khz")]), Some(1));
+    assert_eq!(bank.pack(&[("sw2", "on")]), Some(2));
+    assert!((0..=255).all(|n| bank.accepts(n) == (n < 4)));
+
+    let layout = REGISTRY.resolve(game.set).unwrap();
+    let regions = assemble_regions(
+        &layout,
+        &[
+            ("awbios_diag.ic23", DIAGNOSTIC_BIOS_BYTES),
+            ("aw_diag.prog", DIAGNOSTIC_CART_BYTES),
+        ][..],
+    )
+    .unwrap();
+    let boot = |dips: u8, sram: Option<&[u8]>| {
+        Arcade::power_on(BoardId::Atomiswave, &regions, dips, sram, INSTANCE)
+    };
+    assert!(boot(4, None).is_err());
+    assert!(boot(0, Some(&[0; 128])).is_err());
+
+    let mut live = boot(0, None).unwrap();
+    let via_game = Arcade::from_game(game, &regions, &[0], None, INSTANCE).unwrap();
+    assert_eq!(live.arcade_fingerprint(), via_game.arcade_fingerprint());
+    assert_eq!(live.machine().nvram().len(), 131_072);
+
+    let mut held = CabinetInput::IDLE;
+    held.players[0].bits = PlayerInput::START | (1 << 4) | (1 << 6); // Start + Push 1 + C
+    held.switches.bits = CabinetSwitches::COIN1 | CabinetSwitches::SERVICE1 | CabinetSwitches::TEST;
+    live.arcade_set_inputs(held).unwrap();
+
+    let mut slot = live.slot();
+    let cut = Time::arcade(12_345_678);
+    assert_eq!(
+        live.run_until(&mut Play, cut, &mut slot),
+        RunOutcome::Reached(cut)
+    );
+
+    let mut scratch = live.state_scratch();
+    let (size, count) = live.arcade_file_requirements(&mut scratch).unwrap();
+    // IDEN + 10 scalar instances + 5 memory blocks.
+    assert_eq!(count, 16);
+    let mut file = vec![0u8; size];
+    let len = live.arcade_save_file(&mut file, &mut scratch, &[]).unwrap();
+    file.truncate(len);
+
+    // Inspect v2 file directory: verify exact Atomiswave scalar paths/tags/versions
+    // and memory block (path, key) ordering.
+    let mut offset = 22;
+    let mut scalars = Vec::new();
+    let mut blocks = Vec::new();
+    while offset < len {
+        let header = &file[offset..offset + 23];
+        let tag: [u8; 4] = header[..4].try_into().unwrap();
+        let path: [u8; 4] = header[4..8].try_into().unwrap();
+        let version = u16::from_be_bytes(header[9..11].try_into().unwrap());
+        let chunk_len = u32::from_be_bytes(header[19..23].try_into().unwrap()) as usize;
+        let end = offset + 23 + chunk_len;
+        match header[8] {
+            1 => scalars.push((tag, path, version)),
+            2 => {
+                assert_eq!(&tag[..3], b"MEM");
+                blocks.push((path, tag[3]));
+            }
+            _ => assert!(tag == *b"IDEN" || tag == *b"END "),
+        }
+        offset = end + 8;
+    }
+    assert_eq!(offset, len);
+    assert_eq!(
+        scalars,
+        [
+            (*b"ARC0", [0, 0, 0, 0], 1),
+            (*b"AAWB", [1, 0, 0, 0], 1),
+            (*b"AAWS", [2, 0, 0, 0], 1),
+            (*b"AAWH", [3, 0, 0, 0], 1),
+            (*b"AAWA", [4, 0, 0, 0], 1),
+            (*b"AR60", [4, 1, 0, 0], 1),
+            (*b"AAWC", [5, 0, 0, 0], 1),
+            (*b"AAWF", [6, 0, 0, 0], 1),
+            (*b"AAWM", [7, 0, 0, 0], 1),
+            (*b"AAWR", [9, 0, 0, 0], 1),
+        ]
+    );
+    assert_eq!(
+        blocks,
+        [
+            ([0, 0, 0, 0], 1),
+            ([1, 0, 0, 0], 1),
+            ([2, 0, 0, 0], 1),
+            ([6, 0, 0, 0], 1),
+            ([6, 0, 0, 0], 2),
+        ]
+    );
+
+    let mut dir = Directory::new(count);
+    let mut wrong_dip = boot(1, None).unwrap();
+    assert_ne!(wrong_dip.arcade_fingerprint(), live.arcade_fingerprint());
+    assert!(
+        wrong_dip
+            .arcade_load_file(&file, &mut scratch, &mut dir)
+            .is_err()
+    );
+    assert_eq!(wrong_dip.cut(), Time::arcade(0));
+
+    let dirty_sram = vec![0x5Au8; 131_072];
+    let mut restored = boot(0, Some(&dirty_sram)).unwrap();
+    assert_eq!(restored.arcade_fingerprint(), live.arcade_fingerprint());
+    restored
+        .arcade_load_file(&file, &mut scratch, &mut dir)
+        .unwrap();
+    assert_eq!(restored.cut(), cut);
+    assert_eq!(restored.machine().inputs(), held);
+    assert_eq!(restored.machine().nvram(), live.machine().nvram());
+
+    let mut second = vec![0u8; size];
+    let used = restored
+        .arcade_save_file(&mut second, &mut scratch, &[])
+        .unwrap();
+    assert_eq!(file[..], second[..used]);
+}
