@@ -1058,10 +1058,11 @@ fn bump_map_shading_modes_and_offset_suppression() {
     };
 
     // Specular RGB is NOT added; all four shading modes use [I, 255, 255, 255].
+    // For base < 128, `product(255, base) = (255 * base) >> 8 = base - 1`.
     assert_eq!(run(0, TEXTURED | OFFSET), [128, 0xFF, 0xFF, 0xFF]);
-    assert_eq!(run(1, TEXTURED | OFFSET), [128, 0x40, 0x20, 0x10]);
+    assert_eq!(run(1, TEXTURED | OFFSET), [128, 63, 31, 15]);
     assert_eq!(run(2, TEXTURED | OFFSET), [0x80, 160, 144, 136]);
-    assert_eq!(run(3, TEXTURED | OFFSET), [64, 0x40, 0x20, 0x10]);
+    assert_eq!(run(3, TEXTURED | OFFSET), [64, 63, 31, 15]);
 
     // Offset disabled -> K1 = K2 = K3 = Q = 0 -> I = 0.
     assert_eq!(run(0, TEXTURED), [0, 0xFF, 0xFF, 0xFF]);
@@ -1095,7 +1096,7 @@ fn bump_map_fog_volumes_and_gouraud() {
     );
     assert_eq!(
         Shader::new(&scene, &vfog, [0, 0]).pixel(2, 2, false).0,
-        [128, 0x40, 0x20, 0x10]
+        [128, 63, 31, 15]
     );
 
     // Table fog still applies to bump-mapped polygons.
@@ -1113,7 +1114,7 @@ fn bump_map_fog_volumes_and_gouraud() {
     );
     assert_eq!(
         Shader::new(&scene, &tfog, [0, 0]).pixel(2, 2, false).0,
-        [160, 63, 64, 80]
+        [160, 63, 63, 79]
     );
 
     // Intensity modifier volume scales base RGBA but preserves bump offset [K1, K2, K3, Q].
@@ -1126,7 +1127,7 @@ fn bump_map_fog_volumes_and_gouraud() {
     );
     assert_eq!(
         Shader::new(&scene, &shadowed, [0, 0]).pixel(2, 2, true).0,
-        [128, 0x20, 0x10, 0x08]
+        [128, 31, 15, 7]
     );
 
     // Gouraud interpolation of bump offset parameters across a triangle.
