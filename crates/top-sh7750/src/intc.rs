@@ -295,6 +295,31 @@ impl Intc {
             .map(|pin| IRL_SEPARATE[pin])
     }
 
+    /// Returns `true` if [`Self::offer`] would accept an NMI or maskable
+    /// interrupt for `cpu` right now, without mutating either controller or
+    /// core.
+    #[must_use]
+    pub fn would_accept(&self, cpu: &Cpu) -> bool {
+        if cpu.mid_step() {
+            return false;
+        }
+        let through_block = self.icr & u32::from(ICR_NMIB) != 0;
+        if self.nmi_pending()
+            && (through_block || cpu.asleep() || cpu.regs.sr & crate::regs::sr::BL == 0)
+        {
+            return true;
+        }
+        let Some(request) = self.request() else {
+            return false;
+        };
+        let sr = if cpu.asleep() {
+            cpu.regs.sr & !crate::regs::sr::BL
+        } else {
+            cpu.regs.sr
+        };
+        crate::exception::accepts(sr, request.level)
+    }
+
     /// Offers the NMI, then the picked request, to the core between two steps.
     /// Returns the INTEVT code of what it accepted.
     pub fn offer(&mut self, cpu: &mut Cpu) -> Option<u32> {

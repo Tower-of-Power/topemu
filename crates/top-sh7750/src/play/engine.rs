@@ -1,0 +1,1421 @@
+// SPDX-License-Identifier: MPL-2.0
+//! SH-4 Play block scheduler, pre-decoded block cache engine, and exact
+//! step-cost predictor (`PERF-01`, `PERF-03`).
+
+use core::convert::Infallible;
+use core::num::NonZeroU64;
+
+use top_block::{
+    BlockBudget, BlockCache, BlockExit, BlockKey, BlockScheduler, BlockStepOutcome, CacheStats,
+    CodePageTracker, FallbackReason, IdleLoopHint, PageSpan,
+};
+
+use crate::chip::{External, MemoryEffects, Sh7750, TlbInvalidation};
+use crate::cpu::Event;
+use crate::decode::{self, Op, flag};
+use crate::dmac::Unit;
+use crate::exception::Exception;
+use crate::fpu::{self, FpuTrap};
+use crate::isa;
+use crate::mmu::Access;
+use crate::peripherals::{EXTERNAL_MASK, is_store_queue};
+use crate::play::block::{
+    BlockTail, CompiledBlock, DecodedOp, DelayedPair, IdlePattern, OpKind, analyze_idle_from_words,
+    compile_block, eval_pure_cmp,
+};
+use crate::play::{
+    CACHE_LINE_BYTES, CodeMemoryPolicy, DefaultCodeMemory, MAX_SINGLE_STEP_CYCLES, PAGE_SHIFT,
+    Sh4PlayConfig, Sh4PlayStats, effective_asid, is_translated_pc, pack_mode,
+};
+use crate::regs::{Registers, fpscr, sr};
+use crate::timing;
+
+/// Core clocks of an exception or interrupt entry (mirrors `cpu::ENTRY_CLOCKS`).
+const ENTRY_CLOCKS: u64 = 7;
+
+/// First address user mode cannot access.
+const PRIVILEGED_START: u32 = 0x8000_0000;
+
+/// Transient SH-4 Play execution engine owning the pre-decoded block cache and
+/// surgical code-page/ASID invalidation tracker (ADR-0095 §3).
+///
+/// This struct is strictly transient runtime state: it MUST NEVER enter
+/// `top-state` layouts or savestate hashes. Call [`Self::on_state_restore`] or
+/// [`Self::reset`] after every reset or state load.
+#[derive(Clone, Debug)]
+pub struct Sh4PlayEngine {
+    config: Sh4PlayConfig,
+    tracker: CodePageTracker,
+    cache: BlockCache<CompiledBlock>,
+    forced_fallback: Option<FallbackReason>,
+    stats: Sh4PlayStats,
+}
+
+impl Sh4PlayEngine {
+    /// Creates a new Play engine with explicit configuration.
+    #[must_use]
+    pub fn new(config: Sh4PlayConfig) -> Self {
+        let tracker = CodePageTracker::new(PAGE_SHIFT);
+        let cache = BlockCache::new(config.cache_capacity, config.eviction_policy);
+        Self {
+            config,
+            tracker,
+            cache,
+            forced_fallback: None,
+            stats: Sh4PlayStats::default(),
+        }
+    }
+
+    /// Creates a new Play engine with [`Sh4PlayConfig::default`].
+    #[must_use]
+    pub fn with_defaults() -> Self {
+        Self::new(Sh4PlayConfig::new())
+    }
+
+    /// Returns the active Play configuration.
+    #[must_use]
+    pub const fn config(&self) -> &Sh4PlayConfig {
+        &self.config
+    }
+
+    /// Switches the Play fast path on or off (`FAST-PATHS.md` rule 4).
+    pub const fn set_enabled(&mut self, enabled: bool) {
+        self.config.enabled = enabled;
+    }
+
+    /// Returns whether the Play fast path is currently enabled.
+    #[must_use]
+    pub const fn is_enabled(&self) -> bool {
+        self.config.enabled
+    }
+
+    /// Arms or clears deterministic forced-guard-failure fallback for testing
+    /// and lockstep verification (ADR-0095 §4.4).
+    pub const fn set_forced_fallback(&mut self, reason: Option<FallbackReason>) {
+        self.forced_fallback = reason;
+    }
+
+    /// Returns the currently armed forced fallback reason, if any.
+    #[must_use]
+    pub const fn forced_fallback(&self) -> Option<FallbackReason> {
+        self.forced_fallback
+    }
+
+    /// Returns cumulative Play execution and invalidation telemetry.
+    #[must_use]
+    pub const fn stats(&self) -> Sh4PlayStats {
+        self.stats
+    }
+
+    /// Returns underlying [`BlockCache`] hit/miss/eviction statistics.
+    #[must_use]
+    pub const fn cache_stats(&self) -> CacheStats {
+        self.cache.stats()
+    }
+
+    /// Borrows the underlying [`CodePageTracker`].
+    #[must_use]
+    pub const fn tracker(&self) -> &CodePageTracker {
+        &self.tracker
+    }
+
+    /// Borrows the underlying [`BlockCache`].
+    #[must_use]
+    pub const fn cache(&self) -> &BlockCache<CompiledBlock> {
+        &self.cache
+    }
+
+    /// Drops all cached blocks and resets the epoch tracker (call on power-on,
+    /// manual reset, or savestate restore per ADR-0095 §3.4).
+    pub fn reset(&mut self) {
+        self.cache.clear();
+        self.tracker.reset();
+        self.stats.global_invalidations = self.stats.global_invalidations.saturating_add(1);
+    }
+
+    /// Drops all cached blocks and resets epochs after loading a savestate or
+    /// rewind checkpoint (ADR-0095 §3.4).
+    pub fn on_state_restore(&mut self) {
+        self.reset();
+    }
+
+    /// Surgically invalidates all cached blocks whose physical code page
+    /// intersects `[phys_addr, phys_addr + byte_len)`.
+    pub fn invalidate_write(&mut self, phys_addr: u32, byte_len: u32) -> usize {
+        if byte_len == 0 {
+            return 0;
+        }
+        let phys = u64::from(phys_addr & EXTERNAL_MASK);
+        let removed = self
+            .cache
+            .invalidate_write(&mut self.tracker, phys, u64::from(byte_len));
+        self.stats.write_invalidations = self.stats.write_invalidations.saturating_add(1);
+        removed
+    }
+
+    /// Surgically invalidates cached blocks touched by an external DMA transfer
+    /// to `[phys_addr, phys_addr + byte_len)`.
+    pub fn notify_dma_write(&mut self, phys_addr: u32, byte_len: u32) -> usize {
+        self.invalidate_write(phys_addr, byte_len)
+    }
+
+    /// Surgically invalidates the 32-byte instruction-cache line containing
+    /// `phys_addr` (for `ICBI`, `OCBWB`, `OCBI`, `OCBP`).
+    pub fn invalidate_icbi(&mut self, phys_addr: u32) -> usize {
+        let line_base = u64::from((phys_addr & EXTERNAL_MASK) & !(CACHE_LINE_BYTES - 1));
+        let removed = self.cache.invalidate_cache_flush(
+            &mut self.tracker,
+            line_base,
+            u64::from(CACHE_LINE_BYTES),
+        );
+        self.stats.cache_flush_invalidations =
+            self.stats.cache_flush_invalidations.saturating_add(1);
+        removed
+    }
+
+    /// Surgically invalidates every cached block tagged with `asid` (for
+    /// `LDTLB` and single-ASID UTLB/ITLB writes).
+    pub fn invalidate_asid(&mut self, asid: u16) -> usize {
+        let removed = self.cache.invalidate_asid(&mut self.tracker, asid);
+        self.stats.asid_invalidations = self.stats.asid_invalidations.saturating_add(1);
+        removed
+    }
+
+    /// Performs a global cache and epoch invalidation (`MMUCR.TI`, `CCR.ICI`,
+    /// shared-page TLB updates).
+    pub fn invalidate_all(&mut self) -> usize {
+        let removed = self.cache.invalidate_all(&mut self.tracker);
+        self.stats.global_invalidations = self.stats.global_invalidations.saturating_add(1);
+        removed
+    }
+
+    /// Moves one on-chip DMAC unit on `chip` and surgically invalidates any
+    /// physical code pages written by the transfer.
+    pub fn dma_unit<E: External + ?Sized>(
+        &mut self,
+        chip: &mut Sh7750,
+        external: &mut E,
+    ) -> Option<Unit> {
+        let unit = chip.dma_unit(external)?;
+        if let Some(dest) = unit.destination {
+            if !in_area_7(dest & EXTERNAL_MASK) {
+                let _ = self.notify_dma_write(dest, unit.bytes);
+            }
+        }
+        Some(unit)
+    }
+
+    /// Computes the canonical [`BlockKey`] for `chip`'s current architectural
+    /// state `(pc, mode, asid, page_epoch)`.
+    #[must_use]
+    pub fn current_key(&self, chip: &Sh7750) -> BlockKey {
+        let pc = chip.cpu.regs.pc;
+        let mode = pack_mode(&chip.cpu.regs, &chip.on_chip.mmu);
+        let asid = effective_asid(pc, &chip.on_chip.mmu);
+        let phys_page = chip.peek_instruction_address(pc).map_or_else(
+            || u64::from(pc) >> PAGE_SHIFT,
+            |p| u64::from(p) >> PAGE_SHIFT,
+        );
+        let epoch = self.tracker.effective_epoch(phys_page, asid);
+        BlockKey::new(u64::from(pc), mode, asid, epoch.get())
+    }
+
+    /// Binds this engine to `chip` and `external` with [`DefaultCodeMemory`] so
+    /// it can be driven by [`top_block::BlockDriver`].
+    pub fn bind<'a, E: External + ?Sized>(
+        &'a mut self,
+        chip: &'a mut Sh7750,
+        external: &'a mut E,
+    ) -> Sh4BlockExecutor<'a, E, DefaultCodeMemory> {
+        Sh4BlockExecutor {
+            chip,
+            engine: self,
+            external,
+            policy: DefaultCodeMemory,
+        }
+    }
+
+    /// Binds this engine to `chip`, `external`, and a custom
+    /// [`CodeMemoryPolicy`] (to guard non-executable MMIO ranges or mark
+    /// device-sync regions).
+    pub fn bind_with_policy<'a, E: External + ?Sized, F: CodeMemoryPolicy>(
+        &'a mut self,
+        chip: &'a mut Sh7750,
+        external: &'a mut E,
+        policy: F,
+    ) -> Sh4BlockExecutor<'a, E, F> {
+        Sh4BlockExecutor {
+            chip,
+            engine: self,
+            external,
+            policy,
+        }
+    }
+
+    /// Applies all write, cache-maintenance, TLB, and reset invalidations
+    /// recorded in `effects`. Returns `true` if `active_page` (the executing
+    /// block's own physical page) was written or globally invalidated.
+    fn apply_effects(&mut self, effects: MemoryEffects, active_page: Option<u64>) -> bool {
+        let mut self_invalidated = false;
+
+        if effects.chip_reset {
+            self.reset();
+            return true;
+        }
+        if effects.ccr_ici || effects.mmucr_ti {
+            let _ = self.invalidate_all();
+            self_invalidated = true;
+        }
+        if let Some(tlb) = effects.tlb {
+            match tlb {
+                TlbInvalidation::All => {
+                    let _ = self.invalidate_all();
+                    self_invalidated = true;
+                }
+                TlbInvalidation::Asid(asid) => {
+                    let _ = self.invalidate_asid(asid);
+                    self_invalidated = true;
+                }
+                TlbInvalidation::TwoAsids(a, b) => {
+                    let _ = self.invalidate_asid(a);
+                    let _ = self.invalidate_asid(b);
+                    self_invalidated = true;
+                }
+            }
+        }
+        for write in effects.ext_writes.into_iter().flatten() {
+            let (phys, len) = write;
+            if let Some(page) = active_page {
+                let span = self
+                    .tracker
+                    .span_for_range(u64::from(phys & EXTERNAL_MASK), u64::from(len));
+                if span.contains_page(page) {
+                    self_invalidated = true;
+                }
+            }
+            let _ = self.invalidate_write(phys, len);
+        }
+        if let Some(phys) = effects.cache_block_phys {
+            if let Some(page) = active_page {
+                if u64::from(phys & EXTERNAL_MASK) >> PAGE_SHIFT == page {
+                    self_invalidated = true;
+                }
+            }
+            let _ = self.invalidate_icbi(phys);
+        }
+        self_invalidated
+    }
+}
+
+/// Borrowing [`top_block::BlockScheduler`] adapter joining [`Sh7750`],
+/// [`Sh4PlayEngine`], and an [`External`] bus.
+pub struct Sh4BlockExecutor<'a, E: External + ?Sized, F: CodeMemoryPolicy = DefaultCodeMemory> {
+    chip: &'a mut Sh7750,
+    engine: &'a mut Sh4PlayEngine,
+    external: &'a mut E,
+    policy: F,
+}
+
+impl<E: External + ?Sized, F: CodeMemoryPolicy> Sh4BlockExecutor<'_, E, F> {
+    /// Checks all pre-side-effect guards and resolves `pc` to an executable
+    /// 29-bit physical address without mutating any chip or bus state.
+    fn preflight_fetch(&self, pc: u32) -> Result<u32, FallbackReason> {
+        if !self.engine.config.enabled {
+            return Err(FallbackReason::GuardFailed);
+        }
+        if self.chip.cpu.mid_step() {
+            return Err(FallbackReason::GuardFailed);
+        }
+        if self.chip.ubc.active() {
+            return Err(FallbackReason::BreakpointOrWatchpoint);
+        }
+        if self.chip.cpu.asleep() {
+            return Err(FallbackReason::GuardFailed);
+        }
+        let user = !self.chip.cpu.regs.privileged();
+        if pc & 1 != 0 || (pc >= PRIVILEGED_START && user) {
+            return Err(FallbackReason::PendingFault);
+        }
+        let phys = match pc >> 29 {
+            4 | 5 => {
+                let p = pc & EXTERNAL_MASK;
+                if in_area_7(p) {
+                    return Err(FallbackReason::UnmappedOrMmioFetch);
+                }
+                p
+            }
+            7 => return Err(FallbackReason::UnmappedOrMmioFetch),
+            _ if self.chip.on_chip.mmu.on() => {
+                let Ok(p) = self.chip.on_chip.mmu.peek_fetch(pc, user) else {
+                    return Err(FallbackReason::PendingFault);
+                };
+                let p = p & EXTERNAL_MASK;
+                if in_area_7(p) {
+                    return Err(FallbackReason::UnmappedOrMmioFetch);
+                }
+                p
+            }
+            _ => {
+                let p = pc & EXTERNAL_MASK;
+                if in_area_7(p) {
+                    return Err(FallbackReason::UnmappedOrMmioFetch);
+                }
+                p
+            }
+        };
+        if !self.policy.is_executable(phys) {
+            return Err(FallbackReason::UnmappedOrMmioFetch);
+        }
+        Ok(phys)
+    }
+
+    /// Evaluates whether `pattern` is currently a provably pure idle loop at
+    /// `pc` and returns its [`IdleLoopHint`].
+    fn hint_for_pattern(&self, pc: u32, pattern: IdlePattern) -> Option<IdleLoopHint> {
+        let t = self.chip.cpu.regs.sr & sr::T != 0;
+        match pattern {
+            IdlePattern::BraSelfNop => Some(IdleLoopHint {
+                loop_cycles: NonZeroU64::new(2).expect("nonzero"),
+                instructions_per_iter: 2,
+                next_pc: u64::from(pc),
+            }),
+            IdlePattern::BranchSelf { on_t } if t == on_t => Some(IdleLoopHint {
+                loop_cycles: NonZeroU64::new(2).expect("nonzero"),
+                instructions_per_iter: 1,
+                next_pc: u64::from(pc),
+            }),
+            IdlePattern::DelayedBranchSelfNop { on_t } if t == on_t => Some(IdleLoopHint {
+                loop_cycles: NonZeroU64::new(2).expect("nonzero"),
+                instructions_per_iter: 2,
+                next_pc: u64::from(pc),
+            }),
+            IdlePattern::CmpBranchSelf {
+                cmp_word,
+                cmp_op,
+                on_t,
+                has_delay_slot,
+            } if t == on_t
+                && eval_pure_cmp(&self.chip.cpu.regs, cmp_op, cmp_word) == Some(on_t) =>
+            {
+                Some(IdleLoopHint {
+                    loop_cycles: NonZeroU64::new(3).expect("nonzero"),
+                    instructions_per_iter: if has_delay_slot { 3 } else { 2 },
+                    next_pc: u64::from(pc),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// Executes one pre-decoded straight-line instruction inside a block.
+    #[allow(clippy::too_many_lines)]
+    fn exec_decoded_op(
+        &mut self,
+        dop: DecodedOp,
+        cur_pc: u32,
+        budget: BlockBudget,
+        run: &mut BlockRunState,
+    ) -> OpControl {
+        let remaining_cycles = budget.max_cycles.saturating_sub(run.consumed);
+        let remaining_insns = budget.max_instructions.saturating_sub(run.retired);
+        if remaining_insns == 0 || remaining_cycles == 0 {
+            return OpControl::Stop(BlockExit::BudgetExhausted);
+        }
+
+        // Check exact budget before committing this instruction.
+        let issue = u64::from(dop.issue_cycles);
+        match dop.kind {
+            OpKind::ConditionalBranch => {
+                let t = self.chip.cpu.regs.sr & sr::T != 0;
+                let taken = matches!(dop.op, Op::Bt) == t;
+                let target = decode::branch8_target(cur_pc, dop.word);
+                let step_clocks = issue + u64::from(taken && target != cur_pc.wrapping_add(4));
+                if step_clocks > remaining_cycles {
+                    return OpControl::Stop(BlockExit::BudgetExhausted);
+                }
+                self.ensure_translated_fetch(cur_pc, &mut run.translated_fetched);
+                let next_pc = if taken {
+                    target
+                } else {
+                    cur_pc.wrapping_add(2)
+                };
+                self.chip.cpu.regs.pc = next_pc;
+                #[allow(clippy::cast_possible_truncation)]
+                self.chip.cpu.set_clocks(step_clocks as u32);
+                run.consumed += step_clocks;
+                run.retired += 1;
+                run.committed = true;
+                OpControl::Stop(BlockExit::Branch {
+                    target: u64::from(next_pc),
+                })
+            }
+            OpKind::Register | OpKind::Mova | OpKind::ModeRegister => {
+                if issue > remaining_cycles {
+                    return OpControl::Stop(BlockExit::BudgetExhausted);
+                }
+                self.ensure_translated_fetch(cur_pc, &mut run.translated_fetched);
+                if dop.kind == OpKind::Mova {
+                    self.chip.cpu.regs.r[0] = decode::pc_relative_long(cur_pc, dop.word);
+                } else {
+                    let ok = isa::execute_register(&mut self.chip.cpu.regs, dop.op, dop.word);
+                    debug_assert!(ok, "classified Register op must be handled by isa");
+                }
+                self.chip.cpu.regs.pc = cur_pc.wrapping_add(2);
+                self.chip.cpu.set_clocks(u32::from(dop.issue_cycles));
+                run.consumed += issue;
+                run.retired += 1;
+                run.committed = true;
+                if dop.kind == OpKind::ModeRegister {
+                    OpControl::Stop(BlockExit::BudgetExhausted)
+                } else {
+                    OpControl::Continue
+                }
+            }
+            OpKind::FpuArith => {
+                let worst = issue + ENTRY_CLOCKS;
+                if remaining_cycles < issue {
+                    return OpControl::Stop(BlockExit::BudgetExhausted);
+                }
+                if remaining_cycles < worst {
+                    if run.retired > 0 {
+                        return OpControl::Stop(BlockExit::BudgetExhausted);
+                    }
+                    let (exact_cost, exact_insns) =
+                        predict_exact_step_cost(self.chip, self.external);
+                    if exact_cost > remaining_cycles || exact_insns > remaining_insns {
+                        return OpControl::Stop(BlockExit::BudgetExhausted);
+                    }
+                }
+                self.ensure_translated_fetch(cur_pc, &mut run.translated_fetched);
+                match fpu::execute_fpu(&mut self.chip.cpu.regs, dop.op, dop.word) {
+                    Ok(true) => {
+                        self.chip.cpu.regs.pc = cur_pc.wrapping_add(2);
+                        self.chip.cpu.set_clocks(u32::from(dop.issue_cycles));
+                        run.consumed += issue;
+                        run.retired += 1;
+                        run.committed = true;
+                        OpControl::Continue
+                    }
+                    Ok(false) => {
+                        // Should never happen for classified FpuArith.
+                        OpControl::Stop(BlockExit::BudgetExhausted)
+                    }
+                    Err(FpuTrap) => {
+                        let (_, chip_reset) = self.chip.enter_exception_from_play(
+                            Exception::FpuException,
+                            None,
+                            false,
+                            u32::from(dop.issue_cycles),
+                        );
+                        if chip_reset {
+                            self.engine.reset();
+                        }
+                        run.consumed += u64::from(self.chip.cpu.clocks());
+                        run.retired += 1;
+                        run.committed = true;
+                        OpControl::Stop(BlockExit::Exception {
+                            vector: Exception::FpuException.code(),
+                        })
+                    }
+                }
+            }
+            OpKind::Memory | OpKind::ModeMemory | OpKind::CacheBlock => {
+                let worst = issue + ENTRY_CLOCKS;
+                if remaining_cycles < issue {
+                    return OpControl::Stop(BlockExit::BudgetExhausted);
+                }
+                if remaining_cycles < worst {
+                    if run.retired > 0 {
+                        return OpControl::Stop(BlockExit::BudgetExhausted);
+                    }
+                    let (exact_cost, exact_insns) =
+                        predict_exact_step_cost(self.chip, self.external);
+                    if exact_cost > remaining_cycles || exact_insns > remaining_insns {
+                        return OpControl::Stop(BlockExit::BudgetExhausted);
+                    }
+                }
+                self.ensure_translated_fetch(cur_pc, &mut run.translated_fetched);
+                self.external.set_block_cycle_offset(run.consumed);
+                let (res, effects) =
+                    self.chip
+                        .execute_memory_play(self.external, dop.op, dop.word, cur_pc);
+                let self_inv = self.engine.apply_effects(effects, Some(run.active_page));
+                match res {
+                    Ok(true) => {
+                        self.chip.cpu.regs.pc = cur_pc.wrapping_add(2);
+                        self.chip.cpu.set_clocks(u32::from(dop.issue_cycles));
+                        run.consumed += issue;
+                        run.retired += 1;
+                        run.committed = true;
+                        if let Some(p4_addr) = effects.p4_access {
+                            return OpControl::Stop(BlockExit::DeviceSync {
+                                address: u64::from(p4_addr),
+                            });
+                        }
+                        if let Some(phys) = effects.ext_access {
+                            if self.policy.is_mmio(phys) {
+                                return OpControl::Stop(BlockExit::DeviceSync {
+                                    address: u64::from(phys),
+                                });
+                            }
+                        }
+                        if self_inv
+                            || matches!(dop.kind, OpKind::ModeMemory | OpKind::CacheBlock)
+                            || self.chip.ubc.active()
+                        {
+                            OpControl::Stop(BlockExit::BudgetExhausted)
+                        } else {
+                            OpControl::Continue
+                        }
+                    }
+                    Ok(false) => OpControl::Stop(BlockExit::BudgetExhausted),
+                    Err(fault) => {
+                        let (_, chip_reset) = self.chip.enter_exception_from_play(
+                            fault.exception,
+                            Some(fault.address),
+                            false,
+                            u32::from(dop.issue_cycles),
+                        );
+                        if chip_reset {
+                            self.engine.reset();
+                        }
+                        run.consumed += u64::from(self.chip.cpu.clocks());
+                        run.retired += 1;
+                        run.committed = true;
+                        OpControl::Stop(BlockExit::Exception {
+                            vector: fault.exception.code(),
+                        })
+                    }
+                }
+            }
+            OpKind::DelayedBranch => OpControl::Stop(BlockExit::BudgetExhausted),
+        }
+    }
+
+    /// Executes a pre-decoded delayed branch and its delay slot at `branch_pc`.
+    #[allow(clippy::too_many_lines)]
+    fn exec_delayed_pair(
+        &mut self,
+        pair: DelayedPair,
+        branch_pc: u32,
+        budget: BlockBudget,
+        run: &mut BlockRunState,
+    ) -> BlockExit {
+        let remaining_cycles = budget.max_cycles.saturating_sub(run.consumed);
+        let remaining_insns = budget.max_instructions.saturating_sub(run.retired);
+
+        let t = self.chip.cpu.regs.sr & sr::T != 0;
+        let not_taken = (pair.branch.op == Op::Bts && !t) || (pair.branch.op == Op::Bfs && t);
+        if not_taken {
+            let cost = u64::from(pair.branch.issue_cycles);
+            if cost > remaining_cycles || remaining_insns == 0 {
+                return BlockExit::BudgetExhausted;
+            }
+            self.ensure_translated_fetch(branch_pc, &mut run.translated_fetched);
+            let next_pc = branch_pc.wrapping_add(2);
+            self.chip.cpu.regs.pc = next_pc;
+            self.chip
+                .cpu
+                .set_clocks(u32::from(pair.branch.issue_cycles));
+            run.consumed += cost;
+            run.retired += 1;
+            run.committed = true;
+            return BlockExit::Branch {
+                target: u64::from(next_pc),
+            };
+        }
+
+        let base_cost = u64::from(pair.branch.issue_cycles) + u64::from(pair.slot.issue_cycles);
+        let worst_cost = if pair.slot.can_fault() {
+            base_cost + ENTRY_CLOCKS
+        } else {
+            base_cost
+        };
+
+        if remaining_cycles < base_cost || remaining_insns < 2 {
+            return BlockExit::BudgetExhausted;
+        }
+        if remaining_cycles < worst_cost {
+            if run.retired > 0 {
+                return BlockExit::BudgetExhausted;
+            }
+            let (exact_cost, exact_insns) = predict_exact_step_cost(self.chip, self.external);
+            if exact_cost > remaining_cycles || exact_insns > remaining_insns {
+                return BlockExit::BudgetExhausted;
+            }
+        }
+
+        self.ensure_translated_fetch(branch_pc, &mut run.translated_fetched);
+
+        // Compute branch target and write PR before running the slot (cpu.rs quirk 3).
+        let after_slot = branch_pc.wrapping_add(4);
+        let reg_val = self.chip.cpu.regs.r[decode::n(pair.branch.word)];
+        let target = match pair.branch.op {
+            Op::Bts | Op::Bfs => decode::branch8_target(branch_pc, pair.branch.word),
+            Op::Bra => decode::branch12_target(branch_pc, pair.branch.word),
+            Op::Braf => after_slot.wrapping_add(reg_val),
+            Op::Jmp => reg_val,
+            Op::Bsr => {
+                self.chip.cpu.regs.pr = after_slot;
+                decode::branch12_target(branch_pc, pair.branch.word)
+            }
+            Op::Bsrf => {
+                self.chip.cpu.regs.pr = after_slot;
+                after_slot.wrapping_add(reg_val)
+            }
+            Op::Jsr => {
+                self.chip.cpu.regs.pr = after_slot;
+                reg_val
+            }
+            Op::Rts => self.chip.cpu.regs.pr,
+            _ => unreachable!("exact-only or non-delayed branch excluded at compile time"),
+        };
+
+        let slot_pc = branch_pc.wrapping_add(2);
+        #[allow(clippy::cast_possible_truncation)]
+        let base_clocks_u32 = base_cost as u32;
+
+        match pair.slot.kind {
+            OpKind::Register | OpKind::ModeRegister => {
+                let ok =
+                    isa::execute_register(&mut self.chip.cpu.regs, pair.slot.op, pair.slot.word);
+                debug_assert!(ok);
+                self.chip.cpu.regs.pc = target;
+                self.chip.cpu.set_clocks(base_clocks_u32);
+                run.consumed += base_cost;
+                run.retired += 2;
+                run.committed = true;
+                BlockExit::Branch {
+                    target: u64::from(target),
+                }
+            }
+            OpKind::FpuArith => {
+                match fpu::execute_fpu(&mut self.chip.cpu.regs, pair.slot.op, pair.slot.word) {
+                    Ok(true) => {
+                        self.chip.cpu.regs.pc = target;
+                        self.chip.cpu.set_clocks(base_clocks_u32);
+                        run.consumed += base_cost;
+                        run.retired += 2;
+                        run.committed = true;
+                        BlockExit::Branch {
+                            target: u64::from(target),
+                        }
+                    }
+                    Ok(false) => BlockExit::BudgetExhausted,
+                    Err(FpuTrap) => {
+                        let (_, chip_reset) = self.chip.enter_exception_from_play(
+                            Exception::FpuException,
+                            None,
+                            true,
+                            base_clocks_u32,
+                        );
+                        if chip_reset {
+                            self.engine.reset();
+                        }
+                        run.consumed += u64::from(self.chip.cpu.clocks());
+                        run.retired += 1;
+                        run.committed = true;
+                        BlockExit::Exception {
+                            vector: Exception::FpuException.code(),
+                        }
+                    }
+                }
+            }
+            OpKind::Memory | OpKind::ModeMemory | OpKind::CacheBlock => {
+                self.external.set_block_cycle_offset(run.consumed);
+                let (res, effects) = self.chip.execute_memory_play(
+                    self.external,
+                    pair.slot.op,
+                    pair.slot.word,
+                    slot_pc,
+                );
+                let _ = self.engine.apply_effects(effects, Some(run.active_page));
+                match res {
+                    Ok(true) => {
+                        self.chip.cpu.regs.pc = target;
+                        self.chip.cpu.set_clocks(base_clocks_u32);
+                        run.consumed += base_cost;
+                        run.retired += 2;
+                        run.committed = true;
+                        BlockExit::Branch {
+                            target: u64::from(target),
+                        }
+                    }
+                    Ok(false) => BlockExit::BudgetExhausted,
+                    Err(fault) => {
+                        let (_, chip_reset) = self.chip.enter_exception_from_play(
+                            fault.exception,
+                            Some(fault.address),
+                            true,
+                            base_clocks_u32,
+                        );
+                        if chip_reset {
+                            self.engine.reset();
+                        }
+                        run.consumed += u64::from(self.chip.cpu.clocks());
+                        run.retired += 1;
+                        run.committed = true;
+                        BlockExit::Exception {
+                            vector: fault.exception.code(),
+                        }
+                    }
+                }
+            }
+            OpKind::Mova | OpKind::ConditionalBranch | OpKind::DelayedBranch => {
+                unreachable!("slot-illegal ops excluded at compile time")
+            }
+        }
+    }
+
+    /// Updates `ITLB`, `URC`, and `LRUI` once on the first committed
+    /// instruction of a translated (`P0`/`P3`, `MMUCR.AT = 1`) block.
+    ///
+    /// Because every instruction in a [`CompiledBlock`] lies in the same 1 KiB
+    /// page (SH-4's minimum TLB page size) and `preflight_fetch` already proved
+    /// translation succeeds, calling `mmu.fetch` once produces bit-identical
+    /// `ITLB`/`URC`/`LRUI` state across the entire block.
+    fn ensure_translated_fetch(&mut self, pc: u32, translated_fetched: &mut bool) {
+        if *translated_fetched {
+            return;
+        }
+        *translated_fetched = true;
+        if is_translated_pc(pc, &self.chip.on_chip.mmu) {
+            let user = !self.chip.cpu.regs.privileged();
+            let res = self.chip.on_chip.mmu.fetch(pc, user);
+            debug_assert!(res.is_ok(), "preflight_fetch guaranteed translation");
+        }
+    }
+}
+
+struct BlockRunState {
+    active_page: u64,
+    consumed: u64,
+    retired: u32,
+    committed: bool,
+    translated_fetched: bool,
+}
+
+enum OpControl {
+    Continue,
+    Stop(BlockExit),
+}
+
+impl<E: External + ?Sized, F: CodeMemoryPolicy> BlockScheduler for Sh4BlockExecutor<'_, E, F> {
+    type Error = Infallible;
+
+    fn current_key(&self) -> BlockKey {
+        self.engine.current_key(self.chip)
+    }
+
+    fn detect_idle_loop(&self, key: BlockKey, budget: BlockBudget) -> Option<IdleLoopHint> {
+        if !self.engine.config.enabled || !self.engine.config.allow_idle_collapse {
+            return None;
+        }
+        if self.chip.cpu.mid_step()
+            || self.chip.ubc.active()
+            || self.chip.has_acceptable_interrupt()
+        {
+            return None;
+        }
+
+        // Pattern 1: Core is asleep after SLEEP; 1 cycle per idle tick, 0 instructions.
+        if self.chip.cpu.asleep() {
+            if budget.max_cycles == 0 {
+                return None;
+            }
+            return Some(IdleLoopHint {
+                loop_cycles: NonZeroU64::new(1).expect("nonzero"),
+                instructions_per_iter: 0,
+                next_pc: u64::from(self.chip.cpu.regs.pc),
+            });
+        }
+
+        let pc = self.chip.cpu.regs.pc;
+        let phys = self.preflight_fetch(pc).ok()?;
+        // For MMU-translated code, only collapse once ITLB already holds the
+        // entry as MRU so repeated fetches leave ITLB, URC, and LRUI unchanged.
+        if is_translated_pc(pc, &self.chip.on_chip.mmu)
+            && !self
+                .chip
+                .on_chip
+                .mmu
+                .is_itlb_mru_hit(pc, !self.chip.cpu.regs.privileged())
+        {
+            return None;
+        }
+
+        // Fast path: inspect the already-cached compiled block's pre-analyzed pattern.
+        if let Some(block) = self.engine.cache.peek(&key) {
+            if let Some(pattern) = block.idle_pattern {
+                return self.hint_for_pattern(pc, pattern);
+            }
+            return None;
+        }
+
+        // Secondary path for cold cache / 0-capacity cache when the bus allows passive peek.
+        let w0 = self.external.peek16(phys)?;
+        let same_page_next = ((pc.wrapping_add(2)) >> PAGE_SHIFT) == (pc >> PAGE_SHIFT);
+        let w1 = if same_page_next && self.policy.is_executable(phys.wrapping_add(2)) {
+            self.external.peek16(phys.wrapping_add(2))
+        } else {
+            None
+        };
+        let pattern = analyze_idle_from_words(pc, w0, w1)?;
+        self.hint_for_pattern(pc, pattern)
+    }
+
+    fn advance_idle(
+        &mut self,
+        hint: IdleLoopHint,
+        cycles_skipped: u64,
+        budget: BlockBudget,
+    ) -> Result<BlockStepOutcome, Self::Error> {
+        let key = self.current_key();
+        let iters = cycles_skipped / hint.loop_cycles.get();
+        let retired = if hint.instructions_per_iter == 0 {
+            0
+        } else {
+            u32::try_from(iters.saturating_mul(u64::from(hint.instructions_per_iter)))
+                .unwrap_or(u32::MAX)
+        };
+
+        // Keep `Cpu::clocks()` bit-identical to Exact's last finished step.
+        if self.chip.cpu.asleep() {
+            self.chip.cpu.set_clocks(0);
+        } else {
+            // Every active pure spin loop ends on a 2-clock branch (BRA+NOP, BT/BF, BT/S+NOP).
+            self.chip.cpu.set_clocks(2);
+        }
+
+        self.engine.stats.idle_collapses = self.engine.stats.idle_collapses.saturating_add(1);
+        self.engine.stats.idle_cycles_skipped = self
+            .engine
+            .stats
+            .idle_cycles_skipped
+            .saturating_add(cycles_skipped);
+        self.engine.stats.instructions_retired = self
+            .engine
+            .stats
+            .instructions_retired
+            .saturating_add(u64::from(retired));
+
+        let end_time = budget.end_time(cycles_skipped).unwrap_or(budget.start);
+        Ok(BlockStepOutcome {
+            key,
+            next_pc: hint.next_pc,
+            cycles_consumed: cycles_skipped,
+            instructions_retired: retired,
+            end_time,
+            exit: BlockExit::IdleWait { cycles_skipped },
+            committed_side_effects: false,
+        })
+    }
+
+    fn forced_fallback_reason(&self, _key: BlockKey, _step_index: u64) -> Option<FallbackReason> {
+        self.engine.forced_fallback
+    }
+
+    fn execute_block(
+        &mut self,
+        key: BlockKey,
+        budget: BlockBudget,
+    ) -> Result<BlockStepOutcome, Self::Error> {
+        let pc = self.chip.cpu.regs.pc;
+        let phys_pc = match self.preflight_fetch(pc) {
+            Ok(phys) => phys,
+            Err(reason) => return Ok(BlockStepOutcome::fallback(key, budget, reason)),
+        };
+
+        let phys_page = u64::from(phys_pc) >> PAGE_SHIFT;
+        let span = PageSpan::single(phys_page);
+        let lookup_key = self
+            .engine
+            .tracker
+            .key_for_span(u64::from(pc), key.mode, key.asid, span);
+
+        let block = if let Some(&cached) = self.engine.cache.get(&lookup_key) {
+            cached
+        } else {
+            let compiled = compile_block(
+                pc,
+                phys_pc,
+                key.mode,
+                self.engine.config.max_block_instructions,
+                self.external,
+                &self.policy,
+            );
+            if compiled.len == 0 {
+                if let BlockTail::Fallback(reason) = compiled.tail {
+                    return Ok(BlockStepOutcome::fallback(key, budget, reason));
+                }
+            }
+            self.engine.stats.blocks_compiled = self.engine.stats.blocks_compiled.saturating_add(1);
+            let _ = self
+                .engine
+                .cache
+                .insert(lookup_key, compiled.span, compiled);
+            compiled
+        };
+
+        if block.len == 0 {
+            if let BlockTail::Fallback(reason) = block.tail {
+                return Ok(BlockStepOutcome::fallback(key, budget, reason));
+            }
+        }
+
+        let mut run = BlockRunState {
+            active_page: phys_page,
+            consumed: 0,
+            retired: 0,
+            committed: false,
+            translated_fetched: false,
+        };
+        let mut exit = BlockExit::BudgetExhausted;
+        let mut stopped_early = false;
+
+        for i in 0..usize::from(block.len) {
+            let dop = block.ops[i];
+            let cur_pc = self.chip.cpu.regs.pc;
+            match self.exec_decoded_op(dop, cur_pc, budget, &mut run) {
+                OpControl::Continue => {}
+                OpControl::Stop(stop_exit) => {
+                    exit = stop_exit;
+                    stopped_early = true;
+                    break;
+                }
+            }
+        }
+
+        if !stopped_early {
+            if let BlockTail::DelayedBranch(pair) = block.tail {
+                let branch_pc = self.chip.cpu.regs.pc;
+                exit = self.exec_delayed_pair(pair, branch_pc, budget, &mut run);
+            }
+        }
+
+        if run.retired > 0 {
+            self.engine.stats.blocks_executed = self.engine.stats.blocks_executed.saturating_add(1);
+            self.engine.stats.instructions_retired = self
+                .engine
+                .stats
+                .instructions_retired
+                .saturating_add(u64::from(run.retired));
+        }
+
+        let end_time = budget.end_time(run.consumed).unwrap_or(budget.start);
+        Ok(BlockStepOutcome {
+            key,
+            next_pc: u64::from(self.chip.cpu.regs.pc),
+            cycles_consumed: run.consumed,
+            instructions_retired: run.retired,
+            end_time,
+            exit,
+            committed_side_effects: run.committed,
+        })
+    }
+
+    fn step_exact_fallback(
+        &mut self,
+        _reason: FallbackReason,
+        budget: BlockBudget,
+    ) -> Result<BlockStepOutcome, Self::Error> {
+        let key = self.current_key();
+        self.engine.stats.exact_fallbacks = self.engine.stats.exact_fallbacks.saturating_add(1);
+
+        if self.chip.cpu.asleep() {
+            if budget.max_cycles == 0 {
+                return Ok(BlockStepOutcome {
+                    key,
+                    next_pc: key.pc,
+                    cycles_consumed: 0,
+                    instructions_retired: 0,
+                    end_time: budget.start,
+                    exit: BlockExit::BudgetExhausted,
+                    committed_side_effects: false,
+                });
+            }
+            self.chip.cpu.set_clocks(0);
+            let end_time = budget.end_time(1).unwrap_or(budget.start);
+            return Ok(BlockStepOutcome {
+                key,
+                next_pc: u64::from(self.chip.cpu.regs.pc),
+                cycles_consumed: 1,
+                instructions_retired: 0,
+                end_time,
+                exit: BlockExit::BudgetExhausted,
+                committed_side_effects: false,
+            });
+        }
+
+        if budget.max_cycles < MAX_SINGLE_STEP_CYCLES || budget.max_instructions < 2 {
+            let (exact_cost, exact_insns) = predict_exact_step_cost(self.chip, self.external);
+            if exact_cost > budget.max_cycles || exact_insns > budget.max_instructions {
+                return Ok(BlockStepOutcome {
+                    key,
+                    next_pc: key.pc,
+                    cycles_consumed: 0,
+                    instructions_retired: 0,
+                    end_time: budget.start,
+                    exit: BlockExit::BudgetExhausted,
+                    committed_side_effects: false,
+                });
+            }
+        }
+
+        let old_pc = self.chip.cpu.regs.pc;
+        self.external.set_block_cycle_offset(0);
+        let (event, effects) = self.chip.step_with_effects(self.external);
+        let _ = self.engine.apply_effects(effects, None);
+
+        let (cycles, retired, exit, committed) = match event {
+            Event::Executed => {
+                let next_pc = self.chip.cpu.regs.pc;
+                let exit = if let Some(addr) = effects.p4_access {
+                    BlockExit::DeviceSync {
+                        address: u64::from(addr),
+                    }
+                } else if next_pc != old_pc.wrapping_add(2) {
+                    BlockExit::Branch {
+                        target: u64::from(next_pc),
+                    }
+                } else {
+                    BlockExit::BudgetExhausted
+                };
+                (u64::from(self.chip.cpu.clocks()), 1_u32, exit, true)
+            }
+            Event::ExecutedPair => (
+                u64::from(self.chip.cpu.clocks()),
+                2_u32,
+                BlockExit::Branch {
+                    target: u64::from(self.chip.cpu.regs.pc),
+                },
+                true,
+            ),
+            Event::Slept => (
+                u64::from(self.chip.cpu.clocks()),
+                1_u32,
+                BlockExit::BudgetExhausted,
+                true,
+            ),
+            Event::Asleep => (1_u64, 0_u32, BlockExit::BudgetExhausted, false),
+            Event::Exception(exc) | Event::Blocked(exc) => (
+                u64::from(self.chip.cpu.clocks()),
+                1_u32,
+                BlockExit::Exception { vector: exc.code() },
+                true,
+            ),
+            Event::Unimplemented(_) => (0_u64, 0_u32, BlockExit::BudgetExhausted, false),
+        };
+
+        self.engine.stats.instructions_retired = self
+            .engine
+            .stats
+            .instructions_retired
+            .saturating_add(u64::from(retired));
+
+        let end_time = budget.end_time(cycles).unwrap_or(budget.start);
+        Ok(BlockStepOutcome {
+            key,
+            next_pc: u64::from(self.chip.cpu.regs.pc),
+            cycles_consumed: cycles,
+            instructions_retired: retired,
+            end_time,
+            exit,
+            committed_side_effects: committed,
+        })
+    }
+}
+
+/// Predicts the exact `(cycles, instructions_retired)` of the next atomic
+/// `Sh7750::step` without mutating `chip` or issuing any data bus reads/writes.
+///
+/// Used near a tight [`BlockBudget`] horizon (`< MAX_SINGLE_STEP_CYCLES`) so
+/// both Exact and Play stop at the exact same instruction boundary without ever
+/// overshooting `budget.max_cycles` or `budget.max_instructions`.
+#[allow(clippy::too_many_lines)]
+pub fn predict_exact_step_cost<E: External + ?Sized>(
+    chip: &Sh7750,
+    external: &mut E,
+) -> (u64, u32) {
+    let (cost, insns) = predict_exact_step_cost_inner(chip, external);
+    if chip.ubc.active() {
+        (cost.saturating_add(ENTRY_CLOCKS), insns)
+    } else {
+        (cost, insns)
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn predict_exact_step_cost_inner<E: External + ?Sized>(
+    chip: &Sh7750,
+    external: &mut E,
+) -> (u64, u32) {
+    if chip.cpu.asleep() {
+        return (1, 0);
+    }
+
+    let pc = chip.cpu.regs.pc;
+    let user = !chip.cpu.regs.privileged();
+    let double = chip.cpu.regs.fpscr & fpscr::PR != 0;
+
+    let Some(word) = passive_fetch_word(chip, external, pc, user) else {
+        return (ENTRY_CLOCKS, 1);
+    };
+    let Some(entry) = decode::lookup(word) else {
+        return (ENTRY_CLOCKS, 1);
+    };
+    let has = |bit: u8| entry.flags & bit != 0;
+    if (has(flag::PRIVILEGED) && user) || (has(flag::FPU) && chip.cpu.regs.sr & sr::FD != 0) {
+        return (ENTRY_CLOCKS, 1);
+    }
+
+    let issue = u64::from(timing::of(entry.op, double).map_or(1, |t| t.issue));
+
+    if entry.op == Op::Trapa {
+        return (ENTRY_CLOCKS, 1);
+    }
+    if entry.op == Op::Sleep || entry.op == Op::Ldtlb || entry.op == Op::Mova {
+        return (issue, 1);
+    }
+    if matches!(entry.op, Op::Bt | Op::Bf) {
+        let t = chip.cpu.regs.sr & sr::T != 0;
+        let taken = (entry.op == Op::Bt) == t;
+        let target = decode::branch8_target(pc, word);
+        return (issue + u64::from(taken && target != pc.wrapping_add(4)), 1);
+    }
+    if has(flag::MEMORY) {
+        let faults = predict_memory_fault(chip, &chip.cpu.regs, entry.op, word, pc, user);
+        return (issue + if faults { ENTRY_CLOCKS } else { 0 }, 1);
+    }
+    if has(flag::DELAYED) {
+        let t = chip.cpu.regs.sr & sr::T != 0;
+        if (entry.op == Op::Bts && !t) || (entry.op == Op::Bfs && t) {
+            return (issue, 1);
+        }
+        let slot_pc = pc.wrapping_add(2);
+        // RTE fetches its slot with the old SR, then restores SSR before executing it.
+        let Some(slot_word) = passive_fetch_word(chip, external, slot_pc, user) else {
+            return (issue + ENTRY_CLOCKS, 1);
+        };
+        let mut slot_regs = chip.cpu.regs;
+        if entry.op == Op::Rte {
+            slot_regs.set_sr(slot_regs.ssr);
+        }
+        let slot_user = !slot_regs.privileged();
+        let slot_double = slot_regs.fpscr & fpscr::PR != 0;
+        let Some(slot_entry) = decode::lookup(slot_word) else {
+            return (issue + ENTRY_CLOCKS, 1);
+        };
+        let slot_has = |bit: u8| slot_entry.flags & bit != 0;
+        if slot_has(flag::SLOT_ILLEGAL)
+            || (slot_has(flag::PRIVILEGED) && slot_user)
+            || (slot_has(flag::FPU) && slot_regs.sr & sr::FD != 0)
+        {
+            return (issue + ENTRY_CLOCKS, 1);
+        }
+        let slot_issue = u64::from(timing::of(slot_entry.op, slot_double).map_or(1, |t| t.issue));
+        if slot_has(flag::MEMORY) {
+            let faults = predict_memory_fault(
+                chip,
+                &slot_regs,
+                slot_entry.op,
+                slot_word,
+                slot_pc,
+                slot_user,
+            );
+            return if faults {
+                (issue + slot_issue + ENTRY_CLOCKS, 1)
+            } else {
+                (issue + slot_issue, 2)
+            };
+        }
+        let fpu_faults = slot_has(flag::FPU)
+            && fpu::execute_fpu(&mut slot_regs, slot_entry.op, slot_word).is_err();
+        return if fpu_faults {
+            (issue + slot_issue + ENTRY_CLOCKS, 1)
+        } else {
+            (issue + slot_issue, 2)
+        };
+    }
+
+    if has(flag::FPU) {
+        let mut tmp_regs = chip.cpu.regs;
+        if fpu::execute_fpu(&mut tmp_regs, entry.op, word).is_err() {
+            return (issue + ENTRY_CLOCKS, 1);
+        }
+    }
+    (issue, 1)
+}
+
+fn passive_fetch_word<E: External + ?Sized>(
+    chip: &Sh7750,
+    external: &mut E,
+    pc: u32,
+    user: bool,
+) -> Option<u16> {
+    if pc & 1 != 0 || (pc >= PRIVILEGED_START && user) {
+        return None;
+    }
+    match pc >> 29 {
+        4 | 5 => {
+            let p = pc & EXTERNAL_MASK;
+            Some(if in_area_7(p) { 0 } else { external.fetch16(p) })
+        }
+        7 => Some(0),
+        _ if chip.on_chip.mmu.on() => {
+            let p = chip.on_chip.mmu.peek_fetch(pc, user).ok()? & EXTERNAL_MASK;
+            Some(if in_area_7(p) { 0 } else { external.fetch16(p) })
+        }
+        _ => {
+            let p = pc & EXTERNAL_MASK;
+            Some(if in_area_7(p) { 0 } else { external.fetch16(p) })
+        }
+    }
+}
+
+/// Checks whether a memory instruction would raise a data address or TLB fault
+/// without mutating chip state or touching external data memory.
+#[allow(clippy::too_many_lines)]
+fn predict_memory_fault(
+    chip: &Sh7750,
+    regs: &Registers,
+    op: Op,
+    word: u16,
+    pc: u32,
+    user: bool,
+) -> bool {
+    let n = decode::n(word);
+    let m = decode::m(word);
+    let (rn, rm, r0, gbr) = (regs.r[n], regs.r[m], regs.r[0], regs.gbr);
+    let double = regs.fpscr & fpscr::SZ != 0;
+    let fpu_size = if double { 8 } else { 4 };
+
+    let check = |addr: u32, size: u32, access: Access| -> bool {
+        if addr & (size - 1) != 0 {
+            return true;
+        }
+        if user && addr >= PRIVILEGED_START && !is_store_queue(addr) {
+            return true;
+        }
+        match addr >> 29 {
+            7 if is_store_queue(addr) => {
+                if user && chip.on_chip.mmu.queues_privileged() {
+                    return true;
+                }
+                if chip.on_chip.mmu.on() {
+                    chip.on_chip.mmu.peek_data(addr, access, user).is_err()
+                } else {
+                    false
+                }
+            }
+            4 | 5 | 7 => false,
+            _ => {
+                if chip.on_chip.cache.ram_offset(addr).is_some() {
+                    return false;
+                }
+                if chip.on_chip.mmu.on() {
+                    chip.on_chip.mmu.peek_data(addr, access, user).is_err()
+                } else {
+                    false
+                }
+            }
+        }
+    };
+
+    match op {
+        Op::MovPcW => check(decode::pc_relative_word(pc, word), 2, Access::Read),
+        Op::MovPcL => check(decode::pc_relative_long(pc, word), 4, Access::Read),
+        Op::StoreB | Op::Ocbi => check(rn, 1, Access::Write),
+        Op::StoreW => check(rn, 2, Access::Write),
+        Op::StoreL | Op::MovcaL => check(rn, 4, Access::Write),
+        Op::LoadB | Op::PopB => check(rm, 1, Access::Read),
+        Op::LoadW | Op::PopW => check(rm, 2, Access::Read),
+        Op::LoadL | Op::PopL => check(rm, 4, Access::Read),
+        Op::PushB => check(rn.wrapping_sub(1), 1, Access::Write),
+        Op::PushW => check(rn.wrapping_sub(2), 2, Access::Write),
+        Op::PushL
+        | Op::StcLSr
+        | Op::StcLGbr
+        | Op::StcLVbr
+        | Op::StcLSsr
+        | Op::StcLSpc
+        | Op::StcLSgr
+        | Op::StcLDbr
+        | Op::StcLBank
+        | Op::StsLMach
+        | Op::StsLMacl
+        | Op::StsLPr
+        | Op::StsLFpscr
+        | Op::StsLFpul => check(rn.wrapping_sub(4), 4, Access::Write),
+        Op::LdcLSr
+        | Op::LdcLGbr
+        | Op::LdcLVbr
+        | Op::LdcLSsr
+        | Op::LdcLSpc
+        | Op::LdcLDbr
+        | Op::LdcLBank
+        | Op::LdsLMach
+        | Op::LdsLMacl
+        | Op::LdsLPr
+        | Op::LdsLFpscr
+        | Op::LdsLFpul => check(rn, 4, Access::Read),
+        Op::StoreDispB => check(rm.wrapping_add(decode::disp4(word)), 1, Access::Write),
+        Op::StoreDispW => check(rm.wrapping_add(decode::disp4(word) << 1), 2, Access::Write),
+        Op::StoreDispL => check(rn.wrapping_add(decode::disp4(word) << 2), 4, Access::Write),
+        Op::LoadDispB => check(rm.wrapping_add(decode::disp4(word)), 1, Access::Read),
+        Op::LoadDispW => check(rm.wrapping_add(decode::disp4(word) << 1), 2, Access::Read),
+        Op::LoadDispL => check(rm.wrapping_add(decode::disp4(word) << 2), 4, Access::Read),
+        Op::StoreIndexB => check(rn.wrapping_add(r0), 1, Access::Write),
+        Op::StoreIndexW => check(rn.wrapping_add(r0), 2, Access::Write),
+        Op::StoreIndexL => check(rn.wrapping_add(r0), 4, Access::Write),
+        Op::LoadIndexB => check(rm.wrapping_add(r0), 1, Access::Read),
+        Op::LoadIndexW => check(rm.wrapping_add(r0), 2, Access::Read),
+        Op::LoadIndexL => check(rm.wrapping_add(r0), 4, Access::Read),
+        Op::StoreGbrB => check(gbr.wrapping_add(decode::imm8(word)), 1, Access::Write),
+        Op::StoreGbrW => check(gbr.wrapping_add(decode::imm8(word) << 1), 2, Access::Write),
+        Op::StoreGbrL => check(gbr.wrapping_add(decode::imm8(word) << 2), 4, Access::Write),
+        Op::LoadGbrB => check(gbr.wrapping_add(decode::imm8(word)), 1, Access::Read),
+        Op::LoadGbrW => check(gbr.wrapping_add(decode::imm8(word) << 1), 2, Access::Read),
+        Op::LoadGbrL => check(gbr.wrapping_add(decode::imm8(word) << 2), 4, Access::Read),
+        Op::Pref => {
+            if is_store_queue(rn) {
+                check(rn, 1, Access::Read)
+            } else {
+                false
+            }
+        }
+        Op::Ocbp | Op::Ocbwb => {
+            if user && rn >= PRIVILEGED_START && !is_store_queue(rn) {
+                true
+            } else if is_store_queue(rn) {
+                false
+            } else {
+                check(rn, 1, Access::Read)
+            }
+        }
+        Op::AndByte | Op::OrByte | Op::XorByte => {
+            let addr = gbr.wrapping_add(r0);
+            check(addr, 1, Access::Read) || check(addr, 1, Access::Write)
+        }
+        Op::TstByte => check(gbr.wrapping_add(r0), 1, Access::Read),
+        Op::TasB => check(rn, 1, Access::Read) || check(rn, 1, Access::Write),
+        Op::MacL => {
+            let second = if m == n { rn.wrapping_add(4) } else { rm };
+            check(rn, 4, Access::Read) || check(second, 4, Access::Read)
+        }
+        Op::MacW => {
+            let second = if m == n { rn.wrapping_add(2) } else { rm };
+            check(rn, 2, Access::Read) || check(second, 2, Access::Read)
+        }
+        Op::FmovLoad | Op::FmovPop => check(rm, fpu_size, Access::Read),
+        Op::FmovLoadIndex => check(rm.wrapping_add(r0), fpu_size, Access::Read),
+        Op::FmovStore => check(rn, fpu_size, Access::Write),
+        Op::FmovStoreIndex => check(rn.wrapping_add(r0), fpu_size, Access::Write),
+        Op::FmovPush => check(rn.wrapping_sub(fpu_size), fpu_size, Access::Write),
+        _ => false,
+    }
+}
+
+const fn in_area_7(address: u32) -> bool {
+    (address >> 26) & 7 == 7
+}

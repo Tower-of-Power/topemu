@@ -69,11 +69,16 @@ use crate::bus::{Bus, CacheOp, Fault};
 use crate::cache::Cache;
 use crate::cpg::{Block, Cpg, Overflow, Reset};
 use crate::cpu::{Cpu, Event};
+use crate::decode::Op;
 use crate::dmac::{Dmac, Unit};
 use crate::exception::Exception;
 use crate::intc::Intc;
+use crate::mem::execute_memory;
 use crate::mmu::{Access, Mmu};
-use crate::peripherals::ccn::{EXPEVT, INTEVT, PVR, QACR_AREA, QACR0, QACR1, TEA, TRA};
+use crate::peripherals::ccn::{
+    CCR, CCR_ICI, EXPEVT, INTEVT, MMUCR, MMUCR_SV, MMUCR_TI, MMUCR_URC_SHIFT, PTEH_ASID, PTEL_SH,
+    PTEL_V, PVR, QACR_AREA, QACR0, QACR1, TEA, TRA,
+};
 use crate::peripherals::sci::{SCRDR1, SCTDR1};
 use crate::peripherals::scif::{SCFRDR2, SCFTDR2};
 use crate::peripherals::{
@@ -100,6 +105,20 @@ const TRA_MASK: u32 = 0x3FC;
 pub trait External {
     fn read8(&mut self, address: u32) -> u8;
     fn read16(&mut self, address: u32) -> u16;
+    /// Instruction fetch of one 16-bit word from a 29-bit external address.
+    /// Defaults to [`Self::read16`].
+    fn fetch16(&mut self, address: u32) -> u16 {
+        self.read16(address)
+    }
+    /// Side-effect-free inspection of a 16-bit word at a 29-bit external
+    /// address, if the bus supports passive reads. Defaults to `None`.
+    fn peek16(&self, _address: u32) -> Option<u16> {
+        None
+    }
+    /// Notifies the external bus of the core cycle offset elapsed so far
+    /// within an executing Play block right before a data or register access.
+    /// Defaults to a no-op.
+    fn set_block_cycle_offset(&mut self, _cycles: u64) {}
     fn read32(&mut self, address: u32) -> u32;
     fn read_burst(&mut self, address: u32) -> [u8; BURST];
     fn write8(&mut self, address: u32, value: u8);
@@ -350,11 +369,100 @@ impl Sh7750 {
         self.on_chip.intc.offer(&mut self.cpu)
     }
 
+    /// Returns `true` if [`Self::interrupt`] would accept an NMI or maskable
+    /// interrupt right now without mutating state.
+    #[must_use]
+    pub fn has_acceptable_interrupt(&self) -> bool {
+        self.on_chip.intc.would_accept(&self.cpu)
+    }
+
     /// Runs one instruction, or a delayed branch and its slot.
     pub fn step<E: External + ?Sized>(&mut self, external: &mut E) -> Event {
         self.run(external, |ubc, cpu, inside, asid| {
             ubc.step(cpu, inside, asid)
         })
+    }
+
+    /// Runs one Exact step while recording writes, cache-maintenance ops,
+    /// TLB changes, and P4 accesses for the Play cache invalidator.
+    pub(crate) fn step_with_effects<E: External + ?Sized>(
+        &mut self,
+        external: &mut E,
+    ) -> (Event, MemoryEffects) {
+        let mut sink = RecordEffects::default();
+        let event = self.run_with_sink(external, &mut sink, |ubc, cpu, inside, asid| {
+            ubc.step(cpu, inside, asid)
+        });
+        let mut effects = sink.0;
+        if matches!(event, Event::Blocked(_))
+            || matches!(event, Event::Exception(e) if e.is_reset())
+        {
+            effects.chip_reset = true;
+        }
+        (event, effects)
+    }
+
+    /// Executes one decoded memory instruction on the chip's `Inside` bus,
+    /// applying late register writes and request-line updates identically to
+    /// [`Self::step`] while recording invalidation effects for Play.
+    pub(crate) fn execute_memory_play<E: External + ?Sized>(
+        &mut self,
+        external: &mut E,
+        op: Op,
+        word: u16,
+        pc: u32,
+    ) -> (Result<bool, Fault>, MemoryEffects) {
+        let mut sink = RecordEffects::default();
+        let mut inside = Inside {
+            external,
+            user: !self.cpu.regs.privileged(),
+            causes: Causes::of(&self.cpu),
+            ubc: self.ubc,
+            on_chip: &mut self.on_chip,
+            late: [None; 2],
+            touched: false,
+            fetched: None,
+            sink: &mut sink,
+        };
+        let result = execute_memory(&mut self.cpu.regs, &mut inside, op, word, pc);
+        let Inside { late, touched, .. } = inside;
+        for (address, value) in late.into_iter().flatten() {
+            self.write_late(address, value);
+        }
+        if touched {
+            self.on_chip.update_lines();
+        }
+        (result, sink.0)
+    }
+
+    /// Enters an exception from Play block execution using the exact same
+    /// post-exception hooks (`after_exception`, `Blocked` manual reset) as
+    /// [`Self::step`]. Returns `(event, chip_reset)`.
+    pub(crate) fn enter_exception_from_play(
+        &mut self,
+        exception: Exception,
+        address: Option<u32>,
+        in_slot: bool,
+        clocks_so_far: u32,
+    ) -> (Event, bool) {
+        let event = self
+            .cpu
+            .raise_exception_from_play(exception, address, in_slot, clocks_so_far);
+        let mut chip_reset = false;
+        match event {
+            Event::Exception(exc) => {
+                self.after_exception(exc);
+                if exc.is_reset() {
+                    chip_reset = true;
+                }
+            }
+            Event::Blocked(_) => {
+                self.reset(Reset::Manual);
+                chip_reset = true;
+            }
+            _ => {}
+        }
+        (event, chip_reset)
     }
 
     /// Runs the step up to and including its next access; `None` when the step
@@ -429,6 +537,7 @@ impl Sh7750 {
     /// view. Module reads see the latched values without advancing clocks.
     pub fn peek_data(&self, address: u32, out: &mut [u8], external: impl Fn(u32) -> u8) {
         let mut modules = self.on_chip;
+        let mut sink = NoEffects;
         let mut inside = Inside {
             external: &mut (),
             user: !self.cpu.regs.privileged(),
@@ -438,6 +547,7 @@ impl Sh7750 {
             late: [None; 2],
             touched: false,
             fetched: None,
+            sink: &mut sink,
         };
         for (at, byte) in (address..=u32::MAX).zip(out) {
             *byte = match inside.data(at, Access::Read) {
@@ -457,7 +567,17 @@ impl Sh7750 {
     fn run<E: External + ?Sized, R: Copy + Into<Option<Event>>>(
         &mut self,
         external: &mut E,
-        run: impl FnOnce(&mut Ubc, &mut Cpu, &mut Inside<'_, E>, u32) -> R,
+        run: impl FnOnce(&mut Ubc, &mut Cpu, &mut Inside<'_, E, NoEffects>, u32) -> R,
+    ) -> R {
+        let mut sink = NoEffects;
+        self.run_with_sink(external, &mut sink, run)
+    }
+
+    fn run_with_sink<E: External + ?Sized, S: EffectsSink, R: Copy + Into<Option<Event>>>(
+        &mut self,
+        external: &mut E,
+        sink: &mut S,
+        run: impl FnOnce(&mut Ubc, &mut Cpu, &mut Inside<'_, E, S>, u32) -> R,
     ) -> R {
         let asid = self.on_chip.mmu.asid();
         let mut inside = Inside {
@@ -469,6 +589,7 @@ impl Sh7750 {
             late: [None; 2],
             touched: false,
             fetched: None,
+            sink,
         };
         let event = run(&mut self.ubc, &mut self.cpu, &mut inside, asid);
         let Inside { late, touched, .. } = inside;
@@ -708,8 +829,168 @@ enum Target {
     Nothing,
 }
 
+/// Surgical TLB invalidation scope recorded during a Play step.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum TlbInvalidation {
+    All,
+    Asid(u16),
+    TwoAsids(u16, u16),
+}
+
+/// Side-effect summary captured during a Play memory operation or Exact
+/// fallback step so the block cache can invalidate surgically.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct MemoryEffects {
+    /// External 29-bit physical writes `(phys_addr, byte_len)`.
+    pub ext_writes: [Option<(u32, u32)>; 2],
+    /// Last 29-bit external physical data address accessed (read or write).
+    pub ext_access: Option<u32>,
+    /// External 29-bit physical address of an `OCBI`/`OCBP`/`OCBWB` op.
+    pub cache_block_phys: Option<u32>,
+    /// P4 register or array address accessed (read or write).
+    pub p4_access: Option<u32>,
+    /// `CCR.ICI` was written (global instruction cache invalidation).
+    pub ccr_ici: bool,
+    /// `MMUCR.TI` was written (global TLB invalidation).
+    pub mmucr_ti: bool,
+    /// Surgical TLB invalidation from `LDTLB` or TLB array writes.
+    pub tlb: Option<TlbInvalidation>,
+    /// A chip reset occurred (`Blocked` or TLB multiple hit).
+    pub chip_reset: bool,
+}
+
+impl MemoryEffects {
+    fn push_write(&mut self, phys: u32, len: u32) {
+        if let Some((prev_addr, prev_len)) = self.ext_writes[0] {
+            if prev_addr.wrapping_add(prev_len) == phys {
+                self.ext_writes[0] = Some((prev_addr, prev_len.saturating_add(len)));
+                return;
+            }
+            self.ext_writes[1] = Some((phys, len));
+        } else {
+            self.ext_writes[0] = Some((phys, len));
+        }
+    }
+
+    fn merge_tlb(&mut self, next: TlbInvalidation) {
+        self.tlb = Some(match (self.tlb, next) {
+            (None, n) => n,
+            (Some(TlbInvalidation::Asid(a)), TlbInvalidation::Asid(b)) if a == b => {
+                TlbInvalidation::Asid(a)
+            }
+            (Some(TlbInvalidation::Asid(a)), TlbInvalidation::Asid(b)) => {
+                TlbInvalidation::TwoAsids(a, b)
+            }
+            _ => TlbInvalidation::All,
+        });
+    }
+}
+
+trait EffectsSink {
+    fn on_ext_read(&mut self, _phys: u32) {}
+    fn on_ext_write(&mut self, _phys: u32, _len: u32) {}
+    fn on_p4_read(&mut self, _addr: u32) {}
+    fn on_p4_write(&mut self, _place: u32, _value: u32, _mmu_before: &Mmu) {}
+    fn on_cache_block(&mut self, _phys: u32) {}
+    fn on_ldtlb(&mut self, _mmu_before: &Mmu) {}
+}
+
+struct NoEffects;
+impl EffectsSink for NoEffects {}
+
+#[derive(Default)]
+struct RecordEffects(MemoryEffects);
+
+impl EffectsSink for RecordEffects {
+    fn on_ext_read(&mut self, phys: u32) {
+        self.0.ext_access = Some(phys);
+    }
+
+    fn on_ext_write(&mut self, phys: u32, len: u32) {
+        self.0.ext_access = Some(phys);
+        self.0.push_write(phys, len);
+    }
+
+    fn on_p4_read(&mut self, addr: u32) {
+        self.0.p4_access = Some(addr);
+    }
+
+    fn on_p4_write(&mut self, place: u32, value: u32, mmu_before: &Mmu) {
+        self.0.p4_access = Some(place);
+        if place == CCR && value & CCR_ICI != 0 {
+            self.0.ccr_ici = true;
+        }
+        if place == MMUCR && value & MMUCR_TI != 0 {
+            self.0.mmucr_ti = true;
+        }
+        let bank = place >> 24;
+        if !matches!(bank, 0xF2 | 0xF3 | 0xF6 | 0xF7) {
+            return;
+        }
+        if mmu_before.mmucr() & MMUCR_SV != 0 {
+            self.0.merge_tlb(TlbInvalidation::All);
+            return;
+        }
+        // Associative UTLB write (bit 7 set on 0xF6xxxxxx).
+        if bank == 0xF6 && place & 0x80 != 0 {
+            let has_shared = mmu_before
+                .unified()
+                .iter()
+                .chain(mmu_before.instruction())
+                .any(|e| e.ptel & (PTEL_V | PTEL_SH) == (PTEL_V | PTEL_SH));
+            if has_shared {
+                self.0.merge_tlb(TlbInvalidation::All);
+            } else {
+                self.0
+                    .merge_tlb(TlbInvalidation::Asid((mmu_before.asid() & 0xFF) as u16));
+            }
+            return;
+        }
+        let entry = match bank {
+            0xF2 | 0xF3 => mmu_before.instruction()[((place >> 8) as usize) % 4],
+            _ => mmu_before.unified()[((place >> 8) as usize) % 64],
+        };
+        let old_sh = entry.ptel & PTEL_SH != 0;
+        let old_asid = (entry.pteh & PTEH_ASID) as u16;
+        let (new_asid, new_sh) = match bank {
+            0xF2 | 0xF6 => ((value & PTEH_ASID) as u16, old_sh),
+            _ => (old_asid, (place & (1 << 23) == 0) && (value & PTEL_SH != 0)),
+        };
+        if old_sh || new_sh {
+            self.0.merge_tlb(TlbInvalidation::All);
+        } else if old_asid == new_asid {
+            self.0.merge_tlb(TlbInvalidation::Asid(old_asid));
+        } else {
+            self.0
+                .merge_tlb(TlbInvalidation::TwoAsids(old_asid, new_asid));
+        }
+    }
+
+    fn on_cache_block(&mut self, phys: u32) {
+        self.0.cache_block_phys = Some(phys);
+    }
+
+    fn on_ldtlb(&mut self, mmu_before: &Mmu) {
+        let index = ((mmu_before.mmucr() >> MMUCR_URC_SHIFT) & 0x3F) as usize;
+        let old = mmu_before.unified()[index];
+        let old_valid = old.ptel & PTEL_V != 0;
+        let old_sh = old_valid && (old.ptel & PTEL_SH != 0);
+        let old_asid = (old.pteh & PTEH_ASID) as u16;
+        let new_sh = mmu_before.ptel() & PTEL_SH != 0;
+        let new_asid = (mmu_before.pteh() & PTEH_ASID) as u16;
+        if (mmu_before.mmucr() & MMUCR_SV != 0) || old_sh || new_sh {
+            self.0.merge_tlb(TlbInvalidation::All);
+        } else if old_valid && old_asid != new_asid {
+            self.0
+                .merge_tlb(TlbInvalidation::TwoAsids(old_asid, new_asid));
+        } else {
+            self.0.merge_tlb(TlbInvalidation::Asid(new_asid));
+        }
+    }
+}
+
 /// The memory system as the core sees it during one step.
-struct Inside<'a, E: ?Sized> {
+struct Inside<'a, E: ?Sized, S = NoEffects> {
     external: &'a mut E,
     on_chip: &'a mut OnChip,
     user: bool,
@@ -722,9 +1003,10 @@ struct Inside<'a, E: ?Sized> {
     touched: bool,
     /// At most one new bus access per part.
     fetched: Option<(u32, u16)>,
+    sink: &'a mut S,
 }
 
-impl<E: ?Sized> Inside<'_, E> {
+impl<E: ?Sized, S> Inside<'_, E, S> {
     /// The target of an external address that the program names itself.
     const fn direct(address: u32) -> Target {
         let physical = address & EXTERNAL_MASK;
@@ -819,7 +1101,7 @@ impl<E: ?Sized> Inside<'_, E> {
     }
 }
 
-impl<E: External + ?Sized> Inside<'_, E> {
+impl<E: External + ?Sized, S: EffectsSink> Inside<'_, E, S> {
     /// Brings the modules up to date before the first use of a register.
     fn touch(&mut self) {
         if self.touched {
@@ -837,6 +1119,7 @@ impl<E: External + ?Sized> Inside<'_, E> {
     }
 
     fn register(&mut self, address: u32) -> u32 {
+        self.sink.on_p4_read(address);
         self.touch();
         self.register_value(address)
     }
@@ -846,6 +1129,7 @@ impl<E: External + ?Sized> Inside<'_, E> {
         self.touch();
         let place = address & !3;
         let value = value << (8 * (address & 3));
+        self.sink.on_p4_write(place, value, &self.on_chip.mmu);
         if matches!(place, TEA | TRA | EXPEVT | INTEVT) || self.ubc.read(place).is_some() {
             let free = usize::from(self.late[0].is_some());
             self.late[free] = Some((place, value));
@@ -859,7 +1143,11 @@ impl<E: External + ?Sized> Inside<'_, E> {
 
     fn long(&mut self, target: &Target, offset: u32) -> u32 {
         match *target {
-            Target::External(address) => self.external.read32(address + offset),
+            Target::External(address) => {
+                let phys = address + offset;
+                self.sink.on_ext_read(phys);
+                self.external.read32(phys)
+            }
             Target::Ram(at) => self.on_chip.cache.ram_read32(at + offset as usize),
             Target::Register(address) => self.register(address + offset),
             Target::Nothing => 0,
@@ -874,7 +1162,11 @@ impl<E: External + ?Sized> Inside<'_, E> {
         logical: u32,
     ) -> Result<(), Fault> {
         match *target {
-            Target::External(address) => self.external.write32(address + offset, value),
+            Target::External(address) => {
+                let phys = address + offset;
+                self.sink.on_ext_write(phys, 4);
+                self.external.write32(phys, value);
+            }
             Target::Ram(at) => self.on_chip.cache.ram_write32(at + offset as usize, value),
             Target::Register(address) => {
                 return self.set_register(address + offset, value, logical);
@@ -888,11 +1180,11 @@ impl<E: External + ?Sized> Inside<'_, E> {
     }
 }
 
-impl<E: External + ?Sized> Bus for Inside<'_, E> {
+impl<E: External + ?Sized, S: EffectsSink> Bus for Inside<'_, E, S> {
     fn fetch(&mut self, address: u32) -> Result<u16, Fault> {
         let target = Self::instruction(&mut self.on_chip.mmu, address, self.user)?;
         let word = match target {
-            Target::External(address) => self.external.read16(address),
+            Target::External(address) => self.external.fetch16(address),
             _ => 0,
         };
         self.fetched = Some((address, word));
@@ -901,7 +1193,10 @@ impl<E: External + ?Sized> Bus for Inside<'_, E> {
 
     fn read8(&mut self, address: u32) -> Result<u8, Fault> {
         Ok(match self.data(address, Access::Read)? {
-            Target::External(address) => self.external.read8(address),
+            Target::External(address) => {
+                self.sink.on_ext_read(address);
+                self.external.read8(address)
+            }
             Target::Ram(offset) => self.on_chip.cache.ram_read8(offset),
             Target::Register(address) => self.register(address) as u8,
             Target::Nothing => 0,
@@ -910,7 +1205,10 @@ impl<E: External + ?Sized> Bus for Inside<'_, E> {
 
     fn read16(&mut self, address: u32) -> Result<u16, Fault> {
         Ok(match self.data(address, Access::Read)? {
-            Target::External(address) => self.external.read16(address),
+            Target::External(address) => {
+                self.sink.on_ext_read(address);
+                self.external.read16(address)
+            }
             Target::Ram(offset) => self.on_chip.cache.ram_read16(offset),
             Target::Register(address) => self.register(address) as u16,
             Target::Nothing => 0,
@@ -931,7 +1229,10 @@ impl<E: External + ?Sized> Bus for Inside<'_, E> {
 
     fn write8(&mut self, address: u32, value: u8) -> Result<(), Fault> {
         match self.data(address, Access::Write)? {
-            Target::External(address) => self.external.write8(address, value),
+            Target::External(address) => {
+                self.sink.on_ext_write(address, 1);
+                self.external.write8(address, value);
+            }
             Target::Ram(offset) => self.on_chip.cache.ram_write8(offset, value),
             Target::Register(at) => return self.set_register(at, value.into(), address),
             Target::Nothing => {}
@@ -941,7 +1242,10 @@ impl<E: External + ?Sized> Bus for Inside<'_, E> {
 
     fn write16(&mut self, address: u32, value: u16) -> Result<(), Fault> {
         match self.data(address, Access::Write)? {
-            Target::External(address) => self.external.write16(address, value),
+            Target::External(address) => {
+                self.sink.on_ext_write(address, 2);
+                self.external.write16(address, value);
+            }
             Target::Ram(offset) => self.on_chip.cache.ram_write16(offset, value),
             Target::Register(at) => return self.set_register(at, value.into(), address),
             Target::Nothing => {}
@@ -969,6 +1273,7 @@ impl<E: External + ?Sized> Bus for Inside<'_, E> {
             None => store_queue_target(address, self.on_chip.qacr[store_queue_index(address)]),
         };
         let data = self.on_chip.queues.block(address);
+        self.sink.on_ext_write(target, BURST as u32);
         self.external.write_burst(target, &data);
         Ok(())
     }
@@ -979,12 +1284,15 @@ impl<E: External + ?Sized> Bus for Inside<'_, E> {
             CacheOp::Purge | CacheOp::WriteBack => Access::Read,
         };
         if !is_store_queue(address) {
-            self.data(address, access)?;
+            if let Target::External(phys) = self.data(address, access)? {
+                self.sink.on_cache_block(phys);
+            }
         }
         Ok(())
     }
 
     fn load_tlb(&mut self) {
+        self.sink.on_ldtlb(&self.on_chip.mmu);
         self.on_chip.mmu.load();
     }
 

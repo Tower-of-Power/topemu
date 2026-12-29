@@ -204,6 +204,8 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::doc_markdown)]
 
+extern crate alloc;
+
 pub mod bsc;
 pub mod bus;
 pub mod cache;
@@ -221,6 +223,7 @@ pub mod isa;
 pub mod mem;
 pub mod mmu;
 pub mod peripherals;
+pub mod play;
 pub mod port;
 pub mod regs;
 pub mod rtc;
@@ -238,6 +241,7 @@ pub use disasm::{Disassembly, FpuMode};
 pub use dmac::Dmac;
 pub use exception::{Exception, Interrupt, Vector};
 pub use intc::Intc;
+pub use play::{Sh4BlockExecutor, Sh4PlayConfig, Sh4PlayEngine, Sh4PlayStats};
 pub use regs::Registers;
 pub use scif::Scif;
 pub use tmu::Tmu;

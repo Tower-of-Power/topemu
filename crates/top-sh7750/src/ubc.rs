@@ -268,6 +268,13 @@ impl Ubc {
         self.channels[A].on() || self.channels[B].on()
     }
 
+    /// True when UBC comparators are enabled or have pending match hits from a
+    /// step in progress.
+    #[must_use]
+    pub(crate) const fn active(&self) -> bool {
+        self.on() || self.hits != 0
+    }
+
     /// [`Cpu::step`] with the break conditions. `asid` is PTEH.ASID.
     pub fn step<M: Bus + ?Sized>(&mut self, cpu: &mut Cpu, bus: &mut M, asid: u32) -> Event {
         if !self.on() && self.hits == 0 {

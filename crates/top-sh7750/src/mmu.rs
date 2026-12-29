@@ -417,6 +417,50 @@ impl Mmu {
         Ok(entry.translate(address))
     }
 
+    /// Passive data address translation without incrementing `URC`.
+    ///
+    /// # Errors
+    ///
+    /// The exception that the data access would raise.
+    pub fn peek_data(&self, address: u32, access: Access, user: bool) -> Result<u32, Exception> {
+        let entry = match find(&self.unified, address, self.asid(), self.any_space(user)) {
+            Found::One(index) => self.unified[index],
+            Found::None => {
+                return Err(access.pick(Exception::DataTlbMissRead, Exception::DataTlbMissWrite));
+            }
+            Found::Several => return Err(Exception::DataTlbMultipleHit),
+        };
+        let write = access == Access::Write;
+        if (user && entry.ptel & PR_USER == 0) || (write && entry.ptel & PR_WRITE == 0) {
+            return Err(access.pick(
+                Exception::DataTlbProtectionRead,
+                Exception::DataTlbProtectionWrite,
+            ));
+        }
+        if write && entry.ptel & PTEL_D == 0 {
+            return Err(Exception::InitialPageWrite);
+        }
+        Ok(entry.translate(address))
+    }
+
+    /// Returns `true` when `address` already hits in the ITLB without faulting
+    /// and is already the most-recently-used entry, so repeated fetches leave
+    /// `ITLB`, `URC`, and `LRUI` unchanged.
+    #[must_use]
+    pub fn is_itlb_mru_hit(&self, address: u32, user: bool) -> bool {
+        let (asid, any_space) = (self.asid(), self.any_space(user));
+        let Found::One(index) = find(&self.instruction, address, asid, any_space) else {
+            return false;
+        };
+        let entry = self.instruction[index];
+        if user && entry.ptel & PR_USER == 0 {
+            return false;
+        }
+        let (set, clear) = USED[index];
+        let lrui = (self.mmucr >> MMUCR_LRUI_SHIFT) & COUNTER;
+        (lrui & clear == 0) && (lrui & set == set)
+    }
+
     /// Passive instruction address translation without filling `ITLB` or
     /// modifying `LRUI` or `URC`.
     ///

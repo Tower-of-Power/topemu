@@ -5467,8 +5467,10 @@ dependencies = [
 name = "top-sh7750"
 version = "0.1.0"
 dependencies = [
+ "top-block",
  "top-softfloat",
  "top-state",
+ "top-time",
 ]
 
 [[package]]
