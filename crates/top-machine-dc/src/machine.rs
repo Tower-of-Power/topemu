@@ -685,7 +685,12 @@ impl Machine {
         if start >= DcTimebase::HORIZON {
             return Err(Halt::Horizon);
         }
-        self.events_to(start, workers)?;
+        // Keep the event loop's stack frame off the path of a processor
+        // access between events. Match the `due <= tick` loop in `events_to`
+        // so an event tied with the access still goes first.
+        if self.due <= start {
+            self.events_to(start, workers)?;
+        }
         if !self.chip.cpu.mid_step() {
             self.step = start;
             if self.chip.interrupt().is_some() {
@@ -754,4 +759,30 @@ impl Machine {
         console.arm(&mut self.chip);
         self.due = console.due(&self.chip);
     }
+}
+
+#[test]
+fn a_part_runs_the_event_at_its_start() {
+    let mut boot = vec![0; map::BOOT_ROM_LEN as usize];
+    // Three NOPs. Place a sample at the start of the third fetch.
+    boot[..6].copy_from_slice(&[9, 0, 9, 0, 9, 0]);
+    let mut machine = Machine::new(Setup {
+        profile: ConsoleProfile::default(),
+        boot: boot.into(),
+        flash: None,
+        discs: DiscSet::default(),
+        date: CivilTime::new(0).unwrap(),
+        power: PowerOn::default(),
+    })
+    .unwrap();
+    let tie = 2 * CORE;
+    machine.console.schedule.sample = tie;
+    machine.refresh(&Serial);
+    machine.run_until(Time::dc(tie)).unwrap();
+    assert_eq!((machine.next, machine.due), (tie, tie));
+
+    // Call the part directly so the final drain of a run cannot hide a late event.
+    machine.part(tie + CORE, &Serial).unwrap();
+    assert_eq!(machine.console.schedule.sample, tie + schedule::SAMPLE);
+    assert!(machine.due > tie);
 }
