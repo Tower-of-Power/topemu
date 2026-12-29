@@ -371,7 +371,7 @@ impl SceneBuilder {
         let [x0, y0, x1, y1] = quad.rect.map(f32::from);
         let [u0, v0, u1, v1] = quad.uv;
         let skip = if quad.offset.is_some() { 4_u32 } else { 3_u32 };
-        let mut words = vec![quad.isp & !SHADOW, quad.tsp, quad.tex];
+        let mut words = vec![quad.isp, quad.tsp, quad.tex];
         for (x, y, u, v) in [
             (x0, y0, u0, v0),
             (x1, y0, u1, v0),
@@ -385,7 +385,7 @@ impl SceneBuilder {
             }
         }
         let start = self.append_params(&words);
-        0xA000_0000 | (quad.isp & SHADOW) | (skip << 21) | start
+        0xA000_0000 | (skip << 21) | start
     }
 
     fn push_all(&mut self, list: usize, entry: u32) {
