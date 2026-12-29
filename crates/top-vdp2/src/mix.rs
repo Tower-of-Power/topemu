@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Which layer shows at each dot. The rules and their sources are in the
-//! crate header, quirks 18 to 27. Extended calculation remains open.
+//! crate header, quirks 18 to 29.
 
-use super::{Colour, Layer, PlaneDot, Registers, SpriteDot, SpriteKind, Vdp2, reg};
+use super::{Colour, ColourRamMode, Layer, PlaneDot, Registers, SpriteDot, SpriteKind, Vdp2, reg};
 
 /// The most dots a line has.
 pub const LINE_WIDTH: usize = 704;
@@ -20,7 +20,7 @@ const ORDER: [Layer; 7] = [
     Layer::Nbg3,
 ];
 
-/// The front layer among `dots`, pairs of a layer and its priority number at
+/// The front layer among `dots`, stacks of a layer and its priority number at
 /// one dot. A priority number of 0 is transparent; the back screen shows when
 /// nothing else does.
 #[must_use]
@@ -75,7 +75,7 @@ impl Registers {
     }
 }
 
-/// A candidate for the two visible images. The screen number is the bit
+/// One image in priority order. The screen number is the bit
 /// index in CLOFEN, including 5 for BACK and 6 for sprites.
 #[derive(Clone, Copy)]
 struct Image {
@@ -86,20 +86,124 @@ struct Image {
     calculate: bool,
 }
 
+/// The third image can only contribute to a fixed-ratio operation.
+/// It needs neither a programmable ratio nor a per-dot enable.
 #[derive(Clone, Copy)]
-struct Pair {
-    top: Image,
-    second: Image,
+struct Third {
+    priority: u8,
+    screen: u8,
+    colour: Colour,
 }
 
-impl Pair {
+impl From<Image> for Third {
+    fn from(image: Image) -> Self {
+        Self {
+            priority: image.priority,
+            screen: image.screen,
+            colour: image.colour,
+        }
+    }
+}
+
+impl Third {
+    fn direct(self, registers: &Registers, sprite: &SpriteDot) -> bool {
+        match self.screen {
+            5 => true, // BACK
+            6 => sprite.direct,
+            plane => registers.direct(plane),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Stack {
+    top: Image,
+    second: Image,
+    third: Third,
+}
+
+impl Colour {
+    fn mean(self, other: Self) -> Self {
+        Self {
+            red: self.red.midpoint(other.red),
+            green: self.green.midpoint(other.green),
+            blue: self.blue.midpoint(other.blue),
+            flag: self.flag,
+        }
+    }
+}
+
+/// Filter in source-screen order, even while other screens hide the sample.
+fn gradation(line: &mut [Colour], mut samples: impl Iterator<Item = Colour>) {
+    let Some(first) = samples.next() else { return };
+    let mut previous = [first; 2];
+    for (out, current) in line.iter_mut().zip(core::iter::once(first).chain(samples)) {
+        *out = current.mean(previous[0].mean(previous[1]));
+        previous = [previous[1], current];
+    }
+}
+
+impl Stack {
     /// Insert front to back in tie order. Zero never displaces BACK.
     fn insert(&mut self, image: Image) {
         if image.priority > self.top.priority {
+            self.third = self.second.into();
             self.second = self.top;
             self.top = image;
         } else if image.priority > self.second.priority {
+            self.third = self.second.into();
             self.second = image;
+        } else if image.priority > self.third.priority {
+            self.third = image.into();
+        }
+    }
+
+    fn prepare(
+        &mut self,
+        registers: &Registers,
+        sprite: &SpriteDot,
+        graded: Option<u8>,
+        sample: Colour,
+        line: Option<Colour>,
+    ) {
+        if let Some(screen) = graded {
+            if self.top.screen == screen {
+                self.second = self.top;
+            }
+            if self.second.screen == screen {
+                self.second.colour = sample;
+            }
+            return;
+        }
+
+        let control = registers.get(reg::CCCTL);
+        let extended = control & 0x400 != 0;
+        let mode_zero = registers.colour_ram_mode() == ColourRamMode::Rgb555x1024;
+        // BACK shares bit 5 with line colour elsewhere but cannot enable a mix.
+        let enabled = self.second.priority != 0 && control >> self.second.screen & 1 != 0;
+        if let Some(colour) = line {
+            self.second.ratio = registers.ratio(reg::CCRLB, 0);
+            let third = Third::from(self.second);
+            self.second.colour = if extended
+                && control & 0x20 != 0
+                && (mode_zero || third.direct(registers, sprite))
+            {
+                // In table 12.2, mode 0 uses 2:1:0 with denominator four.
+                let lower = if !enabled {
+                    third.colour
+                } else if mode_zero {
+                    third.colour.mean(Colour::default())
+                } else if self.third.direct(registers, sprite) {
+                    third.colour.mean(self.third.colour)
+                } else {
+                    third.colour
+                };
+                colour.mean(lower)
+            } else {
+                colour
+            };
+        } else if extended && enabled && (mode_zero || self.third.direct(registers, sprite)) {
+            self.second.colour = self.second.colour.mean(self.third.colour);
         }
     }
 
@@ -116,7 +220,10 @@ impl Pair {
             SpriteKind::NormalShadow | SpriteKind::BitShadow => {}
         }
         let priority = registers.sprite_priority(sprite.priority_register);
-        priority != 0 && priority >= self.top.priority && control >> self.top.screen & 1 != 0
+        self.top.screen != 6
+            && priority != 0
+            && priority >= self.top.priority
+            && control >> self.top.screen & 1 != 0
     }
 
     fn result(self, registers: &Registers, sprite: &SpriteDot) -> Colour {
@@ -161,8 +268,19 @@ impl Pair {
 }
 
 impl Registers {
-    /// Ordinary two-image calculation, without windows,
-    /// extended calculation, gradation or high-resolution restrictions.
+    fn graded_screen(&self) -> Option<u8> {
+        match self.get(reg::CCCTL) >> 12 {
+            8 => Some(6),
+            9 => Some(4),
+            10 => Some(0),
+            12 => Some(1),
+            13 => Some(2),
+            14 => Some(3),
+            _ => None,
+        }
+    }
+
+    /// Whether the mixer implements the requested display mode, operands and calculation window settings.
     #[must_use]
     pub fn colour_supported(&self) -> bool {
         if !self.colour_calculation_enabled() {
@@ -170,7 +288,9 @@ impl Registers {
         }
         let control = self.get(reg::CCCTL);
         let windows = self.get(reg::WCTLD) & 0x2A00;
-        if control & 0x8400 != 0
+        if control & 0x8000 != 0
+            && (self.graded_screen().is_none()
+                || self.colour_ram_mode() != ColourRamMode::Rgb555x1024)
             || windows != 0
             || self.high_resolution()
             || self.exclusive_monitor()
@@ -251,15 +371,20 @@ impl Vdp2 {
             ratio: registers.ratio(reg::CCRLB, 1),
             calculate: false,
         };
-        let mut pairs = [Pair {
+        let mut stacks = [Stack {
             top: base,
             second: base,
+            third: base.into(),
         }; LINE_WIDTH];
         let mut sprite_line = [SpriteDot::default(); LINE_WIDTH];
         self.draw_sprites(sprites, bytes, &mut sprite_line[..width]);
-        for (pair, sprite) in pairs.iter_mut().zip(&sprite_line[..width]) {
+        let graded = registers.graded_screen();
+        if graded == Some(6) {
+            gradation(&mut line[..width], sprite_line.iter().map(|dot| dot.colour));
+        }
+        for (stack, sprite) in stacks.iter_mut().zip(&sprite_line[..width]) {
             if sprite.kind == SpriteKind::Colour {
-                pair.insert(registers.sprite_image(sprite));
+                stack.insert(registers.sprite_image(sprite));
             }
         }
         let mut dots = [PlaneDot::default(); LINE_WIDTH];
@@ -275,31 +400,24 @@ impl Vdp2 {
                 }
                 self.draw_plane(plane, &mut dots[..width]);
             }
-            for (pair, dot) in pairs.iter_mut().zip(&dots[..width]) {
+            if graded == Some(plane) {
+                gradation(&mut line[..width], dots.iter().map(|dot| dot.colour));
+            }
+            for (stack, dot) in stacks.iter_mut().zip(&dots[..width]) {
                 if dot.opaque {
-                    pair.insert(registers.scroll_image(plane, *dot));
+                    stack.insert(registers.scroll_image(plane, *dot));
                 }
             }
         }
-        let insert = registers.get(reg::LNCLEN) & 0x3F;
-        if insert != 0 {
-            let colour = self.line_colour();
-            let ratio = registers.ratio(reg::CCRLB, 0);
-            for pair in &mut pairs[..width] {
-                // LNCLEN has no BACK field. Its sprite bit is one lower.
-                let bit = match pair.top.screen {
-                    5 => continue,
-                    6 => 5,
-                    plane => plane,
-                };
-                if insert >> bit & 1 != 0 {
-                    pair.second.colour = colour;
-                    pair.second.ratio = ratio;
-                }
-            }
-        }
-        for ((colour, pair), sprite) in line[..width].iter_mut().zip(&pairs).zip(&sprite_line) {
-            *colour = pair.result(registers, sprite);
+        // Align LNCLEN with the image indices. Bit 5 selects sprites, never BACK.
+        let insert = registers.get(reg::LNCLEN);
+        let mask = insert & 0x1F | (insert & 0x20) << 1;
+        let line_colour = (mask != 0 && graded.is_none()).then(|| self.line_colour());
+        for ((colour, stack), sprite) in line[..width].iter_mut().zip(&mut stacks).zip(&sprite_line)
+        {
+            let inserted = line_colour.filter(|_| mask >> stack.top.screen & 1 != 0);
+            stack.prepare(registers, sprite, graded, *colour, inserted);
+            *colour = stack.result(registers, sprite);
         }
         width
     }

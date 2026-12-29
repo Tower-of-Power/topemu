@@ -220,9 +220,9 @@
 //!     115–116, 149–150, 214–217, 224–229. Missing bank assignments give
 //!     zero data as for normal cells (U-4820).
 //!
-//! 23. **Two-image colour calculation.** Keep the first two visible dots
-//!     in priority order, with BACK below the layers. Only the top enables
-//!     the operation. For scroll layers SFCCMD 0 adds no test, 1 requires
+//! 23. **Colour calculation.** Keep the first three visible dots in priority
+//!     order, with BACK below the layers. Only the top enables the final
+//!     operation. For scroll layers SFCCMD 0 adds no test, 1 requires
 //!     the special bit, 2 also tests SFCODE (palette only), and 3 checks the palette MSB
 //!     or direct RGB. SPCTL tests the sprite's resolved priority against
 //!     SPCCN (less or equal, equal, greater or equal), or the colour MSB
@@ -258,12 +258,34 @@
 //!     with the shadow bit set shades itself independently of SDCTL.
 //!     Normal shadow takes precedence and sprite windows disable MSB
 //!     shadow. Official \[1] pp. 225, 256–260.
+//! 28. **Extended calculation.** In normal display, CCCTL bit 10
+//!     can replace the second colour with the mean of the second and
+//!     third before the ordinary calculation. The second screen must
+//!     enable calculation. In colour RAM modes 1 and 2, the third must
+//!     be RGB. BACK is RGB and has no calculation enable. Lower images
+//!     use the screen enable alone. SFCCMD only tests the winner.
+//!     With line insertion the line becomes second, and the previous
+//!     second and third become third and fourth. Apply the same rule,
+//!     then if the third also enables calculation, halve its contribution
+//!     in mode 0 (weights 2:1:0 over four). In modes 1 and 2, replace
+//!     the third by its mean with the fourth only for an RGB fourth.
+//!     Official \[1] pp. 236–238, 241–242, 246. Truncate each mean
+//!     (single-source \[5] M9).
+//! 29. **Gradation.** CCCTL bit 15 overrides extended calculation
+//!     and line insertion in normal display with colour RAM mode 0. Bits 14–12 select
+//!     sprite, RBG0, NBG0, reserved, NBG1, NBG2, NBG3 or reserved.
+//!     When that screen ranks first or second its filtered colour takes
+//!     second place. Average the two preceding samples of the screen,
+//!     then average with the current one. Official \[1] pp. 238–241.
+//!     Repeat the first sample at the left edge and truncate each mean
+//!     (single-source \[5] M9). See U-4873 for boundaries and ratios.
 //!
 //! ## Known unknowns
 //!
 //! - U-4820: display result of illegal or late VRAM cycle patterns.
 //! - U-4821: which registers latch per line, per field or at once.
 //! - U-4802: the dot of each blanking edge on a console.
+//! - U-4873: gradation at boundaries and second-image ratio selection.
 //! - U-4822: the bit position of the line in VCNT without double density.
 //!
 //! ## References

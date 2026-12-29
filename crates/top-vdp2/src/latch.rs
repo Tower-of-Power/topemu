@@ -54,6 +54,7 @@ impl Registers {
     }
 
     pub(crate) fn table_address(&self, upper: u32, line: u16, odd: bool) -> u32 {
+        // Both LCTA and BKTA place the low word immediately after the high word.
         let base = u32::from(self.get(upper) & 3) << 16 | u32::from(self.get(upper + 2));
         let step = self.table_step(upper);
         (base + u32::from(line) * step + u32::from(step == 2 && !odd)) & 0x3_FFFF

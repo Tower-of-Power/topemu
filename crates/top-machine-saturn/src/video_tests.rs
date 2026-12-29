@@ -296,6 +296,29 @@ fn the_native_field_blends_direct_sprites_with_the_back_screen_before_offset() {
 }
 
 #[test]
+fn the_native_field_uses_sprite_gradation_in_preference_to_extended_calculation() {
+    let mut system = launch(Area::Japan, 0);
+    let mut video = Video::default();
+    let mut recovery = system.slot();
+    system
+        .run_saturn_field(0, &mut video, &mut recovery)
+        .unwrap();
+    system.access(&owner::KEY).drive(|machine| {
+        let vdp2 = &mut machine.devices.hw.vdp2;
+        vdp2.write(reg::SPCTL, 0x3020);
+        vdp2.write(reg::CCCTL, 0x8440);
+        vdp2.write(reg::CCRSA, 31);
+    });
+    let field = system
+        .run_saturn_field(1, &mut video, &mut recovery)
+        .unwrap();
+    assert!(field.digest().is_some());
+    let active = row(&field, 8);
+    assert_eq!(active[80], PixelCode::rgb888(SOURCE, Some([248, 0, 0])));
+    assert_eq!(active[81], PixelCode::rgb888(SOURCE, Some([124, 124, 0])));
+}
+
+#[test]
 fn unsupported_video_modes_suppress_the_digest_until_a_supported_field() {
     let mut system = launch(Area::Japan, 0);
     let mut recovery = system.slot();
@@ -304,8 +327,8 @@ fn unsupported_video_modes_suppress_the_digest_until_a_supported_field() {
         .run_saturn_field(0, &mut video, &mut recovery)
         .unwrap();
     for (index, (tvmd, tvmr, bgon, ccctl)) in (1..).zip([
-        (0, 0, 0, 0x0400), // extended calculation
-        (0, 0, 0, 0x8000), // gradation
+        (2, 0, 0, 0x0400), // high-resolution extended calculation
+        (0, 0, 0, 0xB000), // reserved gradation screen
         (2, 0, 0x10, 0),   // high-resolution RBG0
         (0, 0, 0x20, 0),   // RBG1
         (0, 2, 0, 0),      // rotated word buffer
