@@ -51,15 +51,19 @@ impl State {
         .0
     }
 
-    fn reserve(&mut self, stack: usize) -> Option<usize> {
-        let d = &mut self.depth[stack];
-        if *d == [16, 4, 4, 4][stack] {
+    fn available_slot(&mut self, stack: usize) -> Option<usize> {
+        let depth = self.depth[stack];
+        if depth == [16, 4, 4, 4][stack] {
             self.overflow |= 2 << (stack * 2);
             None
         } else {
-            *d += 1;
-            Some(usize::from(*d - 1))
+            Some(usize::from(depth))
         }
+    }
+    fn reserve(&mut self, stack: usize) -> Option<usize> {
+        let slot = self.available_slot(stack)?;
+        self.depth[stack] += 1;
+        Some(slot)
     }
     fn pop(&mut self, stack: usize) -> Option<usize> {
         let d = &mut self.depth[stack];
@@ -109,10 +113,14 @@ impl State {
     }
 
     pub(super) fn start_loop(&mut self, descriptor: u32) {
-        if let Some(i) = self.reserve(LOOP) {
-            self.loops[i] = descriptor;
-            self.push_pc(self.pc);
-        }
+        // Check both overflow latches before committing either push.
+        let (Some(end), Some(start)) = (self.available_slot(LOOP), self.available_slot(PC)) else {
+            return;
+        };
+        self.loops[end] = descriptor;
+        self.pc_stack[start] = self.pc;
+        self.depth[LOOP] += 1;
+        self.depth[PC] += 1;
     }
 
     pub(super) fn sequence(&mut self) {
@@ -259,10 +267,12 @@ impl State {
                 7 => self.px = value.to_le_bytes()[0],
                 9 | 11 => {
                     let port = &mut self.ports[(n - 9) / 2];
-                    if port.tx.is_none() {
+                    if port.tx_shift.is_some() {
+                        port.tx_holding = Some(value);
+                    } else {
                         port.phase = 0;
+                        port.tx_shift = Some(value);
                     }
-                    port.tx = Some(value);
                 }
                 12 => self.pending = ((self.pending & !value) | (value >> 8)) & 63,
                 13 => self.cntr = value & MASK,

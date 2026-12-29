@@ -27,6 +27,13 @@ use top_content::{
 };
 pub use top_core::dc::{Broadcast, Cable, ConsoleProfile, ConsoleRegion};
 use top_core::{CdToc, dc::DiscSet};
+use top_gfx::{
+    draw3d::{
+        BackendKind, ExecutionProfile, MetalBackendPlan, MetalFallbackReason, MetalPipelineSpec,
+        MetalProbe, NullMetalProbe, ResolutionScale, TargetDesc, TargetPixelFormat,
+    },
+    pvr2::{Pvr2RenderOptions, TranslateConfig, TranslateError},
+};
 use top_session::DcSession;
 pub use top_time::civil::CivilTime;
 
@@ -54,6 +61,378 @@ pub const BROADCASTS: [(&str, &str); 3] = [
     ("pal", "50 Hz (PAL)"),
     ("ntsc", "60 Hz (NTSC)"),
 ];
+
+/// The settings key of the `PowerVR2` 3D renderer choice (`DESK-04`, ADR-0096).
+pub const RENDERER_KEY: &str = "dc.renderer";
+/// The values of [`RENDERER_KEY`] and their names.
+pub const RENDERERS: [(&str, &str); 2] = [("software", "Software"), ("gpu", "GPU")];
+
+/// The settings key of the `Play`-only internal resolution multiplier
+/// (`DESK-04`, `GPU-07`, ADR-0096 §3.3).
+pub const INTERNAL_RESOLUTION_KEY: &str = "dc.internal_resolution";
+/// The values of [`INTERNAL_RESOLUTION_KEY`] and their names, matching
+/// [`Pvr2RenderOptions::SUPPORTED_FACTORS`] (`1x`..=`8x`).
+pub const INTERNAL_RESOLUTIONS: [(&str, &str); 8] = [
+    ("1x", "1× (Native)"),
+    ("2x", "2×"),
+    ("3x", "3×"),
+    ("4x", "4×"),
+    ("5x", "5×"),
+    ("6x", "6×"),
+    ("7x", "7×"),
+    ("8x", "8×"),
+];
+
+/// Native Dreamcast framebuffer size used when negotiating host 3D backend
+/// capabilities (`640x480`).
+const NEGOTIATION_NATIVE_SIZE: (u32, u32) = (640, 480);
+
+/// Selected Dreamcast `PowerVR2` renderer preference (`DESK-04`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum RendererChoice {
+    /// Exact software reference renderer (`top-pvr2`, mandatory in `Exact`).
+    #[default]
+    Software,
+    /// Host 3D GPU renderer (`top-gfx` `Draw3d` translator + Metal/fallback
+    /// bridge, eligible in `Play` with honest `K-07` fallback).
+    Gpu,
+}
+
+impl RendererChoice {
+    /// Stable configuration key (`"software"` or `"gpu"`).
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Software => "software",
+            Self::Gpu => "gpu",
+        }
+    }
+
+    /// English name for board status lines.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Software => "Software",
+            Self::Gpu => "GPU",
+        }
+    }
+
+    /// Parse a stored option value (`"software"` or `"gpu"`).
+    #[must_use]
+    pub fn parse(value: Option<&str>) -> Option<Self> {
+        match value? {
+            "software" => Some(Self::Software),
+            "gpu" => Some(Self::Gpu),
+            _ => None,
+        }
+    }
+}
+
+/// The renderer the player chose, defaulting to [`RendererChoice::Software`].
+#[must_use]
+pub fn chosen_renderer(value: Option<&str>) -> RendererChoice {
+    RendererChoice::parse(value).unwrap_or_default()
+}
+
+/// Name of a renderer choice in the board status.
+#[must_use]
+pub const fn renderer_label(renderer: RendererChoice) -> &'static str {
+    renderer.label()
+}
+
+/// Parse a stored internal resolution option key (`"1x"`..=`"8x"`) via
+/// [`Pvr2RenderOptions::parse_scale_key`].
+#[must_use]
+pub fn parse_internal_resolution(value: Option<&str>) -> Option<ResolutionScale> {
+    Pvr2RenderOptions::parse_scale_key(value?)
+}
+
+/// The internal resolution scale the player chose, defaulting to `1x` native.
+#[must_use]
+pub fn chosen_internal_resolution(value: Option<&str>) -> ResolutionScale {
+    parse_internal_resolution(value).unwrap_or(ResolutionScale::NATIVE)
+}
+
+/// Validate a Dreamcast `(profile, scale)` pair strictly via
+/// [`Pvr2RenderOptions::new`], refusing scales above `1x` outside `Play`
+/// (`ADR-0096` §3.3).
+///
+/// # Errors
+///
+/// Returns [`TranslateError::ScaleForbiddenInExact`] when `profile` is
+/// [`ExecutionProfile::Exact`] and `scale > 1x`, or
+/// [`TranslateError::ScaleRequiresPlayProfile`] for any other non-`Play`
+/// profile paired with `scale > 1x`.
+pub const fn validate_render_options(
+    profile: ExecutionProfile,
+    scale: ResolutionScale,
+) -> Result<Pvr2RenderOptions, TranslateError> {
+    Pvr2RenderOptions::new(profile, scale)
+}
+
+/// Whether this host currently has a live Dreamcast GPU 3D backend capable of
+/// exact `PowerVR2` parity (`K-07`, ADR-0096 §2).
+///
+/// Returns `false` until the platform-specific `top-gfx-metal` device crate is
+/// wired into the host.
+#[must_use]
+pub fn host_gpu_available() -> bool {
+    NullMetalProbe.probe().available
+}
+
+/// Explicit reason why the effective Dreamcast renderer or internal resolution
+/// differs from the player's saved preference (`DESK-04`, `K-07`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RenderFallback {
+    /// `ExecutionProfile::Exact` forbids GPU rendering and scales above `1x`,
+    /// enforcing native `1x` software reference rendering (`ADR-0096` §3.1).
+    ExactProfileForcesSoftwareNative,
+    /// A non-`Play` profile (such as `Fast`) forbids GPU rendering and internal
+    /// resolution scaling above `1x` (`ADR-0096` §3.3), forcing native `1x`
+    /// software rendering.
+    PlayProfileRequired,
+    /// The reference `top-pvr2` software renderer runs at native `1x` only;
+    /// scales above `1x` require the GPU renderer in `Play`.
+    SoftwareRendererNativeOnly,
+    /// Requested GPU renderer fell back honestly to native `1x` software via
+    /// `K-07` [`MetalBackendPlan`] negotiation.
+    GpuBackendFallback(MetalFallbackReason),
+}
+
+impl RenderFallback {
+    /// Fluent message id in `locales/<lang>/dc.ftl` explaining this fallback.
+    #[must_use]
+    pub const fn message_id(self) -> &'static str {
+        match self {
+            Self::ExactProfileForcesSoftwareNative
+            | Self::GpuBackendFallback(MetalFallbackReason::ExactProfileRequiresSoftware) => {
+                "dc-render-fallback-exact"
+            }
+            Self::PlayProfileRequired => "dc-render-fallback-play-only",
+            Self::SoftwareRendererNativeOnly => "dc-render-fallback-software-native",
+            Self::GpuBackendFallback(MetalFallbackReason::NoMetalDevice) => {
+                "dc-render-fallback-gpu-unavailable"
+            }
+            Self::GpuBackendFallback(
+                MetalFallbackReason::MissingFloat32DepthStencil
+                | MetalFallbackReason::MissingTileMemoryForPerPixelSort,
+            ) => "dc-render-fallback-gpu-features",
+            Self::GpuBackendFallback(
+                MetalFallbackReason::ScaleExceedsDeviceLimit { .. }
+                | MetalFallbackReason::TargetExceedsDeviceLimit { .. }
+                | MetalFallbackReason::InvalidTarget,
+            ) => "dc-render-fallback-gpu-limits",
+        }
+    }
+
+    /// Plain English fallback note for non-localized status reporting.
+    #[must_use]
+    pub const fn note(self) -> &'static str {
+        match self {
+            Self::ExactProfileForcesSoftwareNative
+            | Self::GpuBackendFallback(MetalFallbackReason::ExactProfileRequiresSoftware) => {
+                "Accurate enforces 1× native software rendering."
+            }
+            Self::PlayProfileRequired => {
+                "GPU rendering and scales above 1× require Balanced; using 1× software."
+            }
+            Self::SoftwareRendererNativeOnly => {
+                "The software renderer runs at 1× native resolution."
+            }
+            Self::GpuBackendFallback(MetalFallbackReason::NoMetalDevice) => {
+                "GPU renderer unavailable; falling back to software."
+            }
+            Self::GpuBackendFallback(
+                MetalFallbackReason::MissingFloat32DepthStencil
+                | MetalFallbackReason::MissingTileMemoryForPerPixelSort,
+            ) => "GPU lacks required PowerVR2 features; falling back to software.",
+            Self::GpuBackendFallback(
+                MetalFallbackReason::ScaleExceedsDeviceLimit { .. }
+                | MetalFallbackReason::TargetExceedsDeviceLimit { .. }
+                | MetalFallbackReason::InvalidTarget,
+            ) => "Requested scale exceeds GPU limits; falling back to software.",
+        }
+    }
+}
+
+/// Validated effective Dreamcast renderer and internal resolution configuration
+/// (`DESK-04`, `GPU-07`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ResolvedRenderConfig {
+    pub requested_renderer: RendererChoice,
+    pub requested_scale: ResolutionScale,
+    pub effective_renderer: RendererChoice,
+    pub effective_backend: BackendKind,
+    pub render_options: Pvr2RenderOptions,
+    pub fallback: Option<RenderFallback>,
+}
+
+impl Default for ResolvedRenderConfig {
+    fn default() -> Self {
+        Self {
+            requested_renderer: RendererChoice::Software,
+            requested_scale: ResolutionScale::NATIVE,
+            effective_renderer: RendererChoice::Software,
+            effective_backend: BackendKind::SoftwareReference,
+            render_options: Pvr2RenderOptions::exact(),
+            fallback: None,
+        }
+    }
+}
+
+impl ResolvedRenderConfig {
+    /// Resolve and validate a Dreamcast renderer and internal resolution
+    /// preference under `profile` against `probe`.
+    ///
+    /// Never silently claims GPU execution or upscaling under `Exact`, `Fast`,
+    /// or when the probed backend lacks required capabilities (`ADR-0096`
+    /// §§2–3). Whenever software fallback is selected, `effective_scale()` is
+    /// downgraded to `1x` native (`ResolutionScale::NATIVE`) while preserving
+    /// `requested_scale` and the explicit [`RenderFallback`] reason.
+    #[must_use]
+    pub fn resolve(
+        profile: ExecutionProfile,
+        requested_renderer: RendererChoice,
+        requested_scale: ResolutionScale,
+        probe: &dyn MetalProbe,
+    ) -> Self {
+        if matches!(profile, ExecutionProfile::Exact) {
+            let fallback = (requested_renderer == RendererChoice::Gpu
+                || !requested_scale.is_exact_compatible())
+            .then_some(RenderFallback::ExactProfileForcesSoftwareNative);
+            return Self {
+                requested_renderer,
+                requested_scale,
+                effective_renderer: RendererChoice::Software,
+                effective_backend: BackendKind::SoftwareReference,
+                render_options: Pvr2RenderOptions::exact(),
+                fallback,
+            };
+        }
+
+        let native_options = || {
+            Pvr2RenderOptions::new(profile, ResolutionScale::NATIVE)
+                .unwrap_or_else(|_| Pvr2RenderOptions::exact())
+        };
+
+        // Per ADR-0096 §3.3, both GPU rendering and >1x internal resolution are
+        // strictly Play-only; Fast falls back honestly to native 1x software.
+        if !matches!(profile, ExecutionProfile::Play) {
+            let fallback = (requested_renderer == RendererChoice::Gpu
+                || !requested_scale.is_exact_compatible())
+            .then_some(RenderFallback::PlayProfileRequired);
+            return Self {
+                requested_renderer,
+                requested_scale,
+                effective_renderer: RendererChoice::Software,
+                effective_backend: BackendKind::SoftwareReference,
+                render_options: native_options(),
+                fallback,
+            };
+        }
+
+        if requested_renderer == RendererChoice::Software {
+            let fallback = if requested_scale.is_exact_compatible() {
+                None
+            } else {
+                Some(RenderFallback::SoftwareRendererNativeOnly)
+            };
+            return Self {
+                requested_renderer,
+                requested_scale,
+                effective_renderer: RendererChoice::Software,
+                effective_backend: BackendKind::SoftwareReference,
+                render_options: native_options(),
+                fallback,
+            };
+        }
+
+        let play_options = Pvr2RenderOptions::play(requested_scale);
+        let target = TargetDesc::new(
+            NEGOTIATION_NATIVE_SIZE.0,
+            NEGOTIATION_NATIVE_SIZE.1,
+            play_options.resolution_scale(),
+            TargetPixelFormat::Rgba8888,
+        );
+        let plan = MetalPipelineSpec::for_pvr2_exact(target)
+            .map(|spec| MetalBackendPlan::negotiate_for_profile(probe, spec, profile));
+        match plan {
+            Ok(plan) if plan.uses_metal() => Self {
+                requested_renderer,
+                requested_scale,
+                effective_renderer: RendererChoice::Gpu,
+                effective_backend: BackendKind::Metal,
+                render_options: play_options,
+                fallback: None,
+            },
+            Ok(plan) => Self {
+                requested_renderer,
+                requested_scale,
+                effective_renderer: RendererChoice::Software,
+                effective_backend: BackendKind::SoftwareReference,
+                render_options: native_options(),
+                fallback: plan.fallback_reason.map(RenderFallback::GpuBackendFallback),
+            },
+            Err(_) => Self {
+                requested_renderer,
+                requested_scale,
+                effective_renderer: RendererChoice::Software,
+                effective_backend: BackendKind::SoftwareReference,
+                render_options: native_options(),
+                fallback: Some(RenderFallback::GpuBackendFallback(
+                    MetalFallbackReason::InvalidTarget,
+                )),
+            },
+        }
+    }
+
+    /// Resolve using the default platform-neutral [`NullMetalProbe`] until a
+    /// live host `top-gfx-metal` device crate is wired.
+    #[must_use]
+    pub fn resolve_host(
+        profile: ExecutionProfile,
+        requested_renderer: RendererChoice,
+        requested_scale: ResolutionScale,
+    ) -> Self {
+        Self::resolve(
+            profile,
+            requested_renderer,
+            requested_scale,
+            &NullMetalProbe,
+        )
+    }
+
+    /// Effective internal resolution scale after profile and backend checks.
+    #[must_use]
+    pub const fn effective_scale(self) -> ResolutionScale {
+        self.render_options.resolution_scale()
+    }
+
+    /// Build a validated [`TranslateConfig`] for native render target
+    /// `(width, height)`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any validation error from
+    /// [`Pvr2RenderOptions::to_translate_config`].
+    pub const fn to_translate_config(
+        self,
+        width: u32,
+        height: u32,
+    ) -> Result<TranslateConfig, TranslateError> {
+        self.render_options.to_translate_config(width, height)
+    }
+
+    /// English fallback note when the effective configuration differs from the
+    /// requested preference, or `None` when running as requested.
+    #[must_use]
+    pub const fn fallback_note(self) -> Option<&'static str> {
+        match self.fallback {
+            Some(reason) => Some(reason.note()),
+            None => None,
+        }
+    }
+}
 
 /// The console's television standard. Automatic follows the sales region.
 /// This selects the factory profile, not a forced output rate. VGA has
@@ -222,6 +601,9 @@ pub struct DcStart {
     pub initial: usize,
     /// Initial date for the console's real-time clock and flash witness.
     pub date: CivilTime,
+    /// Validated host renderer and internal resolution configuration
+    /// (`DESK-04`, ADR-0096 §3.4 — never enters `top-core` or savestate identity).
+    pub render: ResolvedRenderConfig,
 }
 
 impl DcStart {
@@ -300,6 +682,7 @@ pub(crate) mod tests {
             discs: Vec::new(),
             initial: 0,
             date: CivilTime::Y2000,
+            render: ResolvedRenderConfig::default(),
         }
     }
 
@@ -382,5 +765,199 @@ pub(crate) mod tests {
             [Cable::Composite, Cable::Rgb, Cable::Vga]
         );
         assert_eq!(chosen_cable(None), Cable::Composite);
+    }
+
+    #[test]
+    fn renderer_and_internal_resolution_parsers_round_trip_every_choice() {
+        assert_eq!(chosen_renderer(None), RendererChoice::Software);
+        assert_eq!(chosen_renderer(Some("invalid")), RendererChoice::Software);
+        assert_eq!(RendererChoice::parse(Some("invalid")), None);
+        assert_eq!(
+            RENDERERS.map(|(key, _)| chosen_renderer(Some(key))),
+            [RendererChoice::Software, RendererChoice::Gpu]
+        );
+        for renderer in [RendererChoice::Software, RendererChoice::Gpu] {
+            assert_eq!(RendererChoice::parse(Some(renderer.key())), Some(renderer));
+            assert_eq!(renderer_label(renderer), renderer.label());
+        }
+
+        assert_eq!(chosen_internal_resolution(None), ResolutionScale::NATIVE);
+        assert_eq!(
+            chosen_internal_resolution(Some("invalid")),
+            ResolutionScale::NATIVE
+        );
+        assert_eq!(parse_internal_resolution(Some("0x")), None);
+        assert_eq!(parse_internal_resolution(Some("9x")), None);
+        assert_eq!(
+            INTERNAL_RESOLUTIONS.len(),
+            Pvr2RenderOptions::SUPPORTED_FACTORS.len()
+        );
+        for ((key, _), factor) in INTERNAL_RESOLUTIONS
+            .iter()
+            .zip(Pvr2RenderOptions::SUPPORTED_FACTORS)
+        {
+            let scale = parse_internal_resolution(Some(key)).expect("valid scale key");
+            assert_eq!(scale.factor(), factor);
+            assert_eq!(scale.to_string(), *key);
+            assert_eq!(chosen_internal_resolution(Some(key)), scale);
+        }
+    }
+
+    #[test]
+    fn exact_and_fast_profiles_refuse_scaled_options_and_play_allows_full_ladder() {
+        use top_gfx::draw3d::{MetalDeviceCapabilities, StaticMetalProbe};
+
+        let scale_4x = ResolutionScale::new(4).unwrap();
+        assert_eq!(
+            validate_render_options(ExecutionProfile::Exact, ResolutionScale::NATIVE),
+            Ok(Pvr2RenderOptions::exact())
+        );
+        assert_eq!(
+            validate_render_options(ExecutionProfile::Exact, scale_4x),
+            Err(TranslateError::ScaleForbiddenInExact(scale_4x))
+        );
+        assert_eq!(
+            validate_render_options(ExecutionProfile::Fast, scale_4x),
+            Err(TranslateError::ScaleRequiresPlayProfile {
+                scale: scale_4x,
+                profile: ExecutionProfile::Fast,
+            })
+        );
+        for factor in Pvr2RenderOptions::SUPPORTED_FACTORS {
+            let scale = ResolutionScale::new(factor).unwrap();
+            let opts = validate_render_options(ExecutionProfile::Play, scale).unwrap();
+            assert_eq!(opts.profile(), ExecutionProfile::Play);
+            assert_eq!(opts.resolution_scale(), scale);
+            let cfg = opts.to_translate_config(640, 480).unwrap();
+            assert_eq!(cfg.scale, scale);
+            assert!(!cfg.exact_profile);
+        }
+
+        let metal_probe = StaticMetalProbe(MetalDeviceCapabilities::APPLE_SILICON_REFERENCE);
+
+        // Exact enforces 1x software even when Metal is available.
+        let exact_forced = ResolvedRenderConfig::resolve(
+            ExecutionProfile::Exact,
+            RendererChoice::Gpu,
+            scale_4x,
+            &metal_probe,
+        );
+        assert_eq!(exact_forced.effective_renderer, RendererChoice::Software);
+        assert_eq!(
+            exact_forced.effective_backend,
+            BackendKind::SoftwareReference
+        );
+        assert_eq!(exact_forced.effective_scale(), ResolutionScale::NATIVE);
+        assert_eq!(
+            exact_forced.fallback,
+            Some(RenderFallback::ExactProfileForcesSoftwareNative)
+        );
+        assert!(exact_forced.fallback_note().is_some());
+
+        // Play + GPU + Apple Silicon Metal enables Metal at requested scale.
+        let play_metal = ResolvedRenderConfig::resolve(
+            ExecutionProfile::Play,
+            RendererChoice::Gpu,
+            scale_4x,
+            &metal_probe,
+        );
+        assert_eq!(play_metal.effective_renderer, RendererChoice::Gpu);
+        assert_eq!(play_metal.effective_backend, BackendKind::Metal);
+        assert_eq!(play_metal.effective_scale(), scale_4x);
+        assert_eq!(play_metal.fallback, None);
+        assert_eq!(
+            play_metal.to_translate_config(640, 480).unwrap().scale,
+            scale_4x
+        );
+    }
+
+    #[test]
+    fn fast_and_unavailable_gpu_fall_back_to_native_software() {
+        use top_gfx::draw3d::{MetalDeviceCapabilities, StaticMetalProbe};
+
+        let scale_4x = ResolutionScale::new(4).unwrap();
+        let metal_probe = StaticMetalProbe(MetalDeviceCapabilities::APPLE_SILICON_REFERENCE);
+
+        // Play + GPU without Metal honestly falls back to native 1x SoftwareReference
+        // while preserving requested_scale and the fallback reason.
+        let play_fallback = ResolvedRenderConfig::resolve_host(
+            ExecutionProfile::Play,
+            RendererChoice::Gpu,
+            scale_4x,
+        );
+        assert_eq!(play_fallback.requested_renderer, RendererChoice::Gpu);
+        assert_eq!(play_fallback.requested_scale, scale_4x);
+        assert_eq!(play_fallback.effective_renderer, RendererChoice::Software);
+        assert_eq!(
+            play_fallback.effective_backend,
+            BackendKind::SoftwareReference
+        );
+        assert_eq!(play_fallback.effective_scale(), ResolutionScale::NATIVE);
+        assert_eq!(
+            play_fallback.fallback,
+            Some(RenderFallback::GpuBackendFallback(
+                MetalFallbackReason::NoMetalDevice
+            ))
+        );
+
+        // Fast enforces 1x software for both GPU and >1x scaling even when Metal is available.
+        let fast_gpu = ResolvedRenderConfig::resolve(
+            ExecutionProfile::Fast,
+            RendererChoice::Gpu,
+            ResolutionScale::NATIVE,
+            &metal_probe,
+        );
+        assert_eq!(fast_gpu.effective_renderer, RendererChoice::Software);
+        assert_eq!(fast_gpu.effective_backend, BackendKind::SoftwareReference);
+        assert_eq!(fast_gpu.effective_scale(), ResolutionScale::NATIVE);
+        assert_eq!(fast_gpu.fallback, Some(RenderFallback::PlayProfileRequired));
+
+        let fast_scaled = ResolvedRenderConfig::resolve(
+            ExecutionProfile::Fast,
+            RendererChoice::Gpu,
+            scale_4x,
+            &metal_probe,
+        );
+        assert_eq!(fast_scaled.effective_renderer, RendererChoice::Software);
+        assert_eq!(
+            fast_scaled.effective_backend,
+            BackendKind::SoftwareReference
+        );
+        assert_eq!(fast_scaled.effective_scale(), ResolutionScale::NATIVE);
+        assert_eq!(
+            fast_scaled.fallback,
+            Some(RenderFallback::PlayProfileRequired)
+        );
+
+        let fast_software_native = ResolvedRenderConfig::resolve(
+            ExecutionProfile::Fast,
+            RendererChoice::Software,
+            ResolutionScale::NATIVE,
+            &metal_probe,
+        );
+        assert_eq!(
+            fast_software_native.effective_renderer,
+            RendererChoice::Software
+        );
+        assert_eq!(
+            fast_software_native.effective_scale(),
+            ResolutionScale::NATIVE
+        );
+        assert_eq!(fast_software_native.fallback, None);
+
+        // Play + Software stays native 1x with an honest note when scale > 1x is configured.
+        let play_sw = ResolvedRenderConfig::resolve(
+            ExecutionProfile::Play,
+            RendererChoice::Software,
+            scale_4x,
+            &metal_probe,
+        );
+        assert_eq!(play_sw.effective_renderer, RendererChoice::Software);
+        assert_eq!(play_sw.effective_scale(), ResolutionScale::NATIVE);
+        assert_eq!(
+            play_sw.fallback,
+            Some(RenderFallback::SoftwareRendererNativeOnly)
+        );
+        assert!(!host_gpu_available());
     }
 }

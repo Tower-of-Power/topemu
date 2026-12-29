@@ -18,6 +18,7 @@ const ID: MemId = MemId {
 struct Fixture {
     boot: [u8; 4096],
     tx: Vec<(u8, u16)>,
+    bits: Vec<(u8, bool, bool)>,
     input: Option<u16>,
     pm: u32,
     dm: u16,
@@ -32,6 +33,7 @@ impl Fixture {
         Self {
             boot,
             tx: Vec::new(),
+            bits: Vec::new(),
             input: None,
             pm: 0,
             dm: 0,
@@ -53,6 +55,9 @@ impl Adsp21xxBus for Fixture {
     }
     fn boot_rom_read(&mut self, offset: u16) -> u8 {
         self.boot[usize::from(offset)]
+    }
+    fn sport_tx_bit(&mut self, port: u8, data: bool, last: bool) {
+        self.bits.push((port, data, last));
     }
     fn sport_tx(&mut self, port: u8, word: u16) {
         self.tx.push((port, word));
@@ -437,4 +442,65 @@ fn indirect_call_flags_and_conditional_execution() {
     }
     assert_eq!(cpu.flags(), 1);
     assert_eq!(cpu.read_reg(0, 10), 1);
+}
+
+#[test]
+fn sport_write_mid_word_preserves_both_words_across_restore() {
+    let (mut cpu, mut bus) = start(&[0x02_8000]);
+    cpu.write_dm(&mut bus, 0x3ff2, 0x400f);
+    cpu.write_dm(&mut bus, 0x3fff, 0x800);
+    cpu.write_reg(3, 11, 0xffff);
+    for _ in 0..16 {
+        cpu.step(&mut bus);
+    }
+    cpu.write_reg(3, 11, 0);
+    assert_eq!(bus.bits, [(1, true, false); 8]);
+    let mut cut = State::power_on();
+    cpu.save_scalars(&mut cut);
+    for restore in [false, true] {
+        if restore {
+            cpu.reset_line(true);
+            cpu.load_scalars(&cut);
+            bus.bits.truncate(8);
+            bus.tx.clear();
+        }
+        for _ in 0..16 {
+            cpu.step(&mut bus);
+        }
+        assert_eq!(bus.tx, [(1, 0xffff)]);
+        for _ in 0..32 {
+            cpu.step(&mut bus);
+        }
+        assert_eq!(bus.tx, [(1, 0xffff), (1, 0)]);
+        assert_eq!(bus.bits.len(), 32);
+        for (i, &edge) in bus.bits.iter().enumerate() {
+            assert_eq!(edge, (1, i < 16, i % 16 == 15));
+        }
+    }
+}
+
+#[test]
+fn do_requires_space_on_both_stacks() {
+    let mut state = State::power_on();
+    state.start_loop(0x10f);
+    for pc in 1..16 {
+        state.push_pc(pc);
+    }
+    let before = state;
+    state.start_loop(0x20e);
+    assert_eq!(state.depth, before.depth);
+    assert_eq!(state.loops, before.loops);
+    assert_eq!(state.pc_stack, before.pc_stack);
+    assert_eq!(state.read_reg(3, 2) & 0xaa, 2);
+
+    let mut state = State::power_on();
+    for end in 1..=4 {
+        state.start_loop(end << 4);
+    }
+    let before = state;
+    state.start_loop(0x50e);
+    assert_eq!(state.depth, before.depth);
+    assert_eq!(state.loops, before.loops);
+    assert_eq!(state.pc_stack, before.pc_stack);
+    assert_eq!(state.read_reg(3, 2) & 0xaa, 0x80);
 }

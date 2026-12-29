@@ -139,7 +139,9 @@
 # Refused fetches in the pipelines of the ARM920T and the ARMv6 core (ADR-0072 §6).
 41393230 2 0df7b02e2dba030a
 41525636 2 c2736145570876fe
+# Motorola MC6809 / MC6809E 8-bit CPU (Midway Williams ADPCM sound board).
+4d363839 1 8b082904cc28d99f
 # Midway mono DCS 2K and 8K sound board.
 44435330 1 b7aa7273a872b85d
 # Analog Devices ADSP-2105 / ADSP-2115.
-41443231 1 84e7d31edce04c35
+41443231 1 6230a53294a96290

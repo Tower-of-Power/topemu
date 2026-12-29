@@ -157,7 +157,7 @@ impl Adsp21xx {
             let number = u8::from(p == 1);
             let port = &mut self.s.ports[p];
             port.phase += 1;
-            if let Some(word) = port.tx {
+            if let Some(word) = port.tx_shift {
                 let ctrl = self.s.control[base + 3];
                 let width = u64::from(ctrl & 15) + 1;
                 // Frame padding follows the data. A supplied external
@@ -180,13 +180,15 @@ impl Adsp21xx {
             port.phase = 0;
             let tx_irq = 16 >> (2 * p);
             let rx_irq = tx_irq >> 1;
-            if let Some(word) = port.tx.take() {
+            if let Some(word) = port.tx_shift.take() {
                 bus.sport_tx(number, word);
-                if auto & 2 != 0 {
-                    let a = self.transfer_address(auto >> 7, tx_irq);
-                    self.s.ports[p].tx = Some(self.read_dm(bus, a));
-                } else {
+                port.tx_shift = port.tx_holding.take();
+                if auto & 2 == 0 {
                     self.s.pending |= tx_irq;
+                } else if port.tx_shift.is_none() {
+                    // A queued TX write already supplies the next word.
+                    let a = self.transfer_address(auto >> 7, tx_irq);
+                    self.s.ports[p].tx_shift = Some(self.read_dm(bus, a));
                 }
             }
             if let Some(word) = bus.sport_rx(number) {

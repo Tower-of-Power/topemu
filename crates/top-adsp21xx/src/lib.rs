@@ -56,6 +56,11 @@
 //!    timer. Accepted interrupts save PC, ASTAT, MSTAT and IMASK. \[1]
 //! 7. The decoder reports reserved major opcodes 01 and 08 to the caller
 //!    as traps. It does not assign a guest interrupt vector to them.
+//! 8. SPORT transmits the shift register while TX holds its successor. \[1]
+//!    A pending CPU write takes precedence over a new autobuffer fetch
+//!    at the boundary here. The exact timing remains open (U-6474).
+//! 9. DO uses the loop and PC stacks together. \[1] On overflow the model
+//!    sets the affected SSTAT bits and leaves both stacks intact.
 //!
 //! ## Known unknowns
 //! * U-6474 / U-6331 — first serial word and wrap phase.
@@ -148,9 +153,11 @@ struct Port {
     #[id(1)]
     phase: u64,
     #[id(2)]
-    tx: Option<u16>,
+    tx_shift: Option<u16>,
     #[id(3)]
     rx: u16,
+    #[id(4)]
+    tx_holding: Option<u16>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
@@ -222,7 +229,8 @@ pub struct State {
 impl Port {
     const RESET: Self = Self {
         phase: 0,
-        tx: None,
+        tx_shift: None,
+        tx_holding: None,
         rx: 0,
     };
 }
@@ -402,7 +410,9 @@ impl Stateful for Adsp21xx {
                         .any(|&v| v != u16::from_ne_bytes(registers::signed(v, 8).to_ne_bytes()))
             })
             || s.prescale > 255
-            || s.ports.iter().any(|p| p.phase > 1 << 36)
+            || s.ports
+                .iter()
+                .any(|p| p.phase > 1 << 36 || (p.tx_holding.is_some() && p.tx_shift.is_none()))
         {
             return Err(StateError::InvalidScalar);
         }
