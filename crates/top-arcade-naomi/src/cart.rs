@@ -4,6 +4,8 @@
 //! and byte tails, interrupt status and protection-device boundary checks
 //! (`README.md` §4, `plan.md` §§2.4, 5 M1 & M3, `U-5842`, `U-5843`).
 
+pub mod population;
+
 use crate::io::CORE_PERIOD;
 use alloc::{boxed::Box, vec::Vec};
 use top_state::{Pod, StateError};
@@ -34,7 +36,7 @@ pub const ADDR_AUTO_ADVANCE_BIT: u32 = 1 << 31;
 /// Bit 30 of the DMA address latch participates in endpoint selection (`README.md` §4).
 pub const DMA_ENDPOINT_BIT: u32 = 1 << 30;
 /// Bit 29 of an M2 PIO address selects 4 MiB vs. 8 MiB mapping (`README.md` §4);
-/// preserved across auto-advance while M2 4 MiB / 8 MiB bank decode is deferred to M3.
+/// preserved across auto-advance and decoded by [`population::Board`].
 pub const M2_MAP_MODE_BIT: u32 = 1 << 29;
 /// Bit 28 of an M2 PIO address selects the second stacked PCB at `+0x1000_0000`.
 pub const M2_STACK_SELECT_BIT: u32 = 1 << 28;
@@ -826,13 +828,21 @@ impl Cartridge {
     pub fn read_pio(&mut self) -> Result<u16, G1Error> {
         self.image.descriptor.check_pio_access()?;
         let word = self.peek_pio_word();
+        self.finish_pio();
+        Ok(word)
+    }
+
+    pub(crate) fn finish_pio(&mut self) {
         self.state.pio_word_count = self.state.pio_word_count.saturating_add(1);
+        self.advance_pio();
+    }
+
+    pub(crate) fn advance_pio(&mut self) {
         if self.state.pio_advancing() {
             let mode = self.state.pio_addr & !CART_OFFSET_MASK;
             let next = (self.state.pio_addr & CART_OFFSET_MASK).wrapping_add(2) & CART_OFFSET_MASK;
             self.state.pio_addr = mode | next;
         }
-        Ok(word)
     }
 
     /// Strictly side-effect-free debugger peek of any G1 board register.
@@ -908,6 +918,14 @@ impl Cartridge {
             self.state.dma_completed = false;
             self.state.dma_error = err;
             return Err(err);
+        }
+        self.begin_dma(now, req)
+    }
+
+    // Only the descriptor gate above or a qualified populated board may enter.
+    pub(crate) fn begin_dma(&mut self, now: u64, req: G1DmaRequest) -> Result<(), G1Error> {
+        if self.state.dma_busy {
+            return Err(G1Error::AlreadyBusy);
         }
         if req.direction != G1Direction::FromCart {
             self.state.dma_completed = false;
@@ -997,12 +1015,22 @@ impl Cartridge {
     /// Returns [`G1Error::NotReady`], [`G1Error::BufferTooSmall`],
     /// [`G1Error::ProtectionViolation`], or [`G1Error::TickOverflow`].
     pub fn commit_dma_unit(&mut self, now: u64, out: &mut [u8]) -> Result<G1Commit, G1Error> {
+        let (length, deadline) = self.prepare_unit(now, out.len())?;
+        self.read_dma_source(0, &mut out[..length as usize]);
+        Ok(self.finish_unit(length, deadline))
+    }
+
+    pub(crate) fn prepare_unit(
+        &mut self,
+        now: u64,
+        capacity: usize,
+    ) -> Result<(u32, u64), G1Error> {
         if !self.state.dma_busy || now < self.state.dma_unit_deadline {
             return Err(G1Error::NotReady);
         }
         let unit_len = self.next_unit_len();
         let unit_usize = unit_len as usize;
-        if out.len() < unit_usize {
+        if capacity < unit_usize {
             return Err(G1Error::BufferTooSmall);
         }
         if !self.unit_within_protection(self.state.dma_dest, unit_len) {
@@ -1023,8 +1051,12 @@ impl Cartridge {
                 .ok_or(G1Error::TickOverflow)?
         };
 
+        Ok((unit_len, next_deadline))
+    }
+
+    pub(crate) fn finish_unit(&mut self, unit_len: u32, next_deadline: u64) -> G1Commit {
+        let remaining_after = self.state.dma_remaining - unit_len;
         let dest = self.state.dma_dest;
-        self.read_dma_source(0, &mut out[..unit_usize]);
 
         if self.state.dma_advancing() {
             let mode = self.state.dma_addr & !CART_OFFSET_MASK;
@@ -1047,12 +1079,12 @@ impl Cartridge {
             self.state.dma_unit_deadline = next_deadline;
         }
 
-        Ok(G1Commit {
+        G1Commit {
             dest,
-            len: unit_usize,
+            len: unit_len as usize,
             completed,
             dma_irq_raised: completed,
-        })
+        }
     }
 
     /// Cancel an active G1 DMA transfer (`GDEN` cleared while busy) without
