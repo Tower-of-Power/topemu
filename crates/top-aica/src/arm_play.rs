@@ -748,8 +748,11 @@ pub const fn exact_instruction_cycles(op: &AicaArmDecodedOp, cpsr: u32, rs_val: 
         }
         AicaArmOpClass::DpReg => 1 + (op.reg_shift as u64) + if op.writes_pc { 2 } else { 0 },
         AicaArmOpClass::Mrs | AicaArmOpClass::MsrReg | AicaArmOpClass::MsrImm => 1,
-        AicaArmOpClass::Mul => 1 + booth_multiply_cycles(rs_val) as u64,
-        AicaArmOpClass::Swp | AicaArmOpClass::Coprocessor | AicaArmOpClass::Undefined => 4,
+        AicaArmOpClass::Mul => {
+            1 + booth_multiply_cycles(rs_val) as u64 + if op.writes_pc { 2 } else { 0 }
+        }
+        AicaArmOpClass::Swp => 4 + if op.writes_pc { 2 } else { 0 },
+        AicaArmOpClass::Coprocessor | AicaArmOpClass::Undefined => 4,
         AicaArmOpClass::Single => {
             if op.is_store {
                 if op.writes_pc { 4 } else { 2 }
@@ -1952,5 +1955,37 @@ impl<H: AicaArmHost> BlockScheduler for AicaArmBlockExecutor<'_, H> {
                 || step.exception_vector.is_some()
                 || step.cycles > 0,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AicaArmOpClass, decode_arm7di_op, exact_instruction_cycles};
+
+    #[test]
+    fn mul_and_swp_writing_pc_charge_pipeline_refill_surcharge() {
+        const CPSR_SVC: u32 = 0x13;
+
+        // MUL r1, r2, r3 vs MUL pc, r2, r3 (Rd is bits 19:16 on ARMv3 MUL).
+        let mul_r1 = decode_arm7di_op(0x100, 0x100, 0xE001_0392);
+        let mul_pc = decode_arm7di_op(0x100, 0x100, 0xE00F_0392);
+        assert_eq!(mul_r1.class, AicaArmOpClass::Mul);
+        assert!(!mul_r1.writes_pc);
+        assert_eq!(mul_pc.class, AicaArmOpClass::Mul);
+        assert!(mul_pc.writes_pc);
+        assert_eq!(exact_instruction_cycles(&mul_r1, CPSR_SVC, 0), 2);
+        assert_eq!(exact_instruction_cycles(&mul_pc, CPSR_SVC, 0), 4);
+        assert_eq!(exact_instruction_cycles(&mul_r1, CPSR_SVC, 0x100), 6);
+        assert_eq!(exact_instruction_cycles(&mul_pc, CPSR_SVC, 0x100), 8);
+
+        // SWP r1, r2, [r0] vs SWP pc, r2, [r0] (Rd is bits 15:12 on SWP).
+        let swp_r1 = decode_arm7di_op(0x100, 0x100, 0xE100_1092);
+        let swp_pc = decode_arm7di_op(0x100, 0x100, 0xE100_F092);
+        assert_eq!(swp_r1.class, AicaArmOpClass::Swp);
+        assert!(!swp_r1.writes_pc);
+        assert_eq!(swp_pc.class, AicaArmOpClass::Swp);
+        assert!(swp_pc.writes_pc);
+        assert_eq!(exact_instruction_cycles(&swp_r1, CPSR_SVC, 0), 4);
+        assert_eq!(exact_instruction_cycles(&swp_pc, CPSR_SVC, 0), 6);
     }
 }
