@@ -688,6 +688,28 @@ fn fft_in_place(real: &mut [f64], imag: &mut [f64]) {
     }
 }
 
+/// Remove the DC offset as a series capacitor does: a first-order high-pass
+/// at 5 Hz, charged to the first frame. For listening only.
+///
+/// `top-runtime` has the same filter on its device output. This crate may not
+/// depend on it (`tools/arch_lint.py`).
+#[allow(clippy::cast_possible_truncation)] // Clamped to the sample range.
+pub(crate) fn ac_couple(samples: &mut [[i16; 2]]) {
+    let step = -(-2.0 * PI * 5.0 / f64::from(CAPTURE_RATE)).exp_m1();
+    let Some(mut charge) = samples.first().map(|frame| frame.map(f64::from)) else {
+        return;
+    };
+    for frame in samples {
+        for (sample, charge) in frame.iter_mut().zip(&mut charge) {
+            let output = f64::from(*sample) - *charge;
+            *charge += step * output;
+            *sample = output
+                .round()
+                .clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16;
+        }
+    }
+}
+
 /// Encode 16-bit stereo PCM at [`CAPTURE_RATE`] as a standard RIFF WAV file.
 pub(crate) fn encode_wav(samples: &[[i16; 2]]) -> Result<Vec<u8>> {
     let data_bytes = u32::try_from(samples.len().saturating_mul(4))
@@ -921,12 +943,16 @@ pub(crate) fn export_wav(server: &mut Server, args: &Args) -> Result<Output> {
     crate::compare::preflight_output_path(path)?;
     let start_ms = args.int("start_ms");
     let end_ms = args.int("end_ms");
+    let ac_coupled = args.flag("ac_coupled", false);
     let session = server.session()?;
-    let samples = session.audio.slice_ms(start_ms, end_ms)?;
+    let mut samples = session.audio.slice_ms(start_ms, end_ms)?;
     if samples.is_empty() {
         return Err(ToolError::new(
             "No audio captured in that window. Step frames with run.step_frames first.",
         ));
+    }
+    if ac_coupled {
+        ac_couple(&mut samples);
     }
     let wav = encode_wav(&samples)?;
     write_file(path, &wav)?;
@@ -935,6 +961,7 @@ pub(crate) fn export_wav(server: &mut Server, args: &Args) -> Result<Output> {
         "path": path,
         "bytes": wav.len(),
         "sha256": hex(&Sha256::digest(&wav)),
+        "ac_coupled": ac_coupled,
         "stats": stats.to_json(session.audio.native_rate_hz, false),
     })
     .into())
