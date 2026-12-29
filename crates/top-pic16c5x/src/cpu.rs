@@ -215,7 +215,8 @@ impl Pic16c5x {
         Ok(())
     }
 
-    /// Write a single 12-bit instruction word at `address` (masked to the variant's PC width).
+    /// Write a single 12-bit instruction word at `address`, wrapping `address`
+    /// with `& self.config.variant.pc_mask()` and masking `word` to 12 bits.
     pub fn write_rom_word(&mut self, address: u16, word: u16) {
         let index = usize::from(address & self.config.variant.pc_mask());
         self.rom[index] = word & OPCODE_MASK;
@@ -336,7 +337,7 @@ impl Pic16c5x {
         for cycle_index in 0..outcome.cycles {
             // Writing TMR0 in Q4 of cycle 0 inhibits increments for the next 2
             // cycles without ticking TMR0 on cycle 0 itself. SLEEP stops TMR0.
-            if !self.state.sleeping && !(outcome.wrote_tmr0 && cycle_index == 0) {
+            if !(self.state.sleeping || outcome.wrote_tmr0 && cycle_index == 0) {
                 self.tick_tmr0_cycle();
             }
             if !(outcome.cleared_wdt && cycle_index == 0) {
@@ -527,16 +528,15 @@ impl Pic16c5x {
                 self.state.tris[1] = tris;
                 bus.write_port(Port::B, self.state.port_latch[1], tris);
             }
-            0x0007 => {
-                // TRIS 7 (PORTC on PIC16C55/57; ignored on PIC16C54/56)
-                if self.config.variant.has_port_c() {
-                    let tris = self.state.w;
-                    self.state.tris[2] = tris;
-                    bus.write_port(Port::C, self.state.port_latch[2], tris);
-                }
+            0x0007 if self.config.variant.has_port_c() => {
+                // TRIS 7 (PORTC on PIC16C55/57)
+                let tris = self.state.w;
+                self.state.tris[2] = tris;
+                bus.write_port(Port::C, self.state.port_latch[2], tris);
             }
             _ => {
-                // 0x0000 (NOP) and unimplemented 0x0001 / 0x0008..=0x001F decode as NOP.
+                // 0x0000 (NOP), TRIS 7 on PIC16C54/56, and unimplemented
+                // 0x0001 / 0x0008..=0x001F decode as NOP (Microchip DS30453D Table 9-1).
             }
         }
         StepOutcome {
