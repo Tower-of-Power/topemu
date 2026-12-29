@@ -1,24 +1,41 @@
 // SPDX-License-Identifier: MPL-2.0
 //! # DMA of the G1, G2 and graphics interfaces
 //!
+//! **Used in:** Sega Dreamcast (HKT-3000), Sega NAOMI / NAOMI 2, and Sammy
+//! Atomiswave. (Dreamcast: official \[1]; arcade G1 and wider reachability:
+//! single-source \[2]\[3])
+//!
 //! ## Overview
 //!
 //! Holly has six DMA channels that move data between memory and a device
-//! without the processor: one for the GD-ROM drive (G1), four for the sound
-//! chip and the expansion devices (G2), and one for the registers and the
-//! memory of the graphics core. All have the same registers. [`BusDma`] holds
-//! them and says which 32 bytes to move next; the owner moves them and keeps
-//! the time.
+//! without the processor: one for the G1 interface (Dreamcast GD-ROM drive,
+//! Atomiswave ROM board, NAOMI cartridge or DIMM), four for the sound chip
+//! and the expansion devices (G2), and one for the registers and the memory
+//! of the graphics core. All have the same channel registers. [`BusDma`]
+//! holds them and says which 32 bytes to move next; the owner moves them and
+//! keeps the time.
+//!
+//! Companion types separate board-specific G1 concerns from Dreamcast's
+//! [`BusDma`] saved-state layout:
+//!
+//! - [`G1Timing`] latches the G1 bus cycle-timing, system-mode, and
+//!   `G1IORDY` control registers (`005F_7480..=005F_74B4`).
+//! - [`G1Endpoint`] and [`G1Memory`] let a board separate side-effect-free
+//!   readiness inspection ([`BusDma::g1_readiness`]), transfer deadline
+//!   scheduling, and atomic post-commit advancement ([`BusDma::g1_step`]).
+//! - [`Reachability`] parameterises allowed device and non-main memory ranges
+//!   between Dreamcast (2 MiB wave RAM / 8 MiB VRAM) and NAOMI (8 MiB wave
+//!   RAM / 16 MiB VRAM).
 //!
 //! ## Register map
 //!
-//! Offsets from [`BASE`]. The GD-ROM channel is at `000`, the G2 channels at
+//! Offsets from [`BASE`]. The G1 channel is at `000`, the G2 channels at
 //! `400`, `420`, `440` and `460` (sound chip, external 1, external 2,
 //! development port), and the graphics channel at `800`.
 //!
 //! | Offset in a channel | Name in the sound channel | Function |
 //! |---|---|---|
-//! | `00` | `SB_ADSTAG` | device address; the GD-ROM channel has none |
+//! | `00` | `SB_ADSTAG` | device address; the G1 channel has none |
 //! | `04` | `SB_ADSTAR` | memory address |
 //! | `08` | `SB_ADLEN` | bytes, 0 is the maximum; G2 bit 31: disable at the end |
 //! | `0C` | `SB_ADDIR` | 0: memory to device, 1: device to memory |
@@ -29,6 +46,12 @@
 //!
 //! | Offset | Name | Function |
 //! |---|---|---|
+//! | `080`, `084` | `SB_G1RRC`, `SB_G1RWC` | G1 system ROM read/write cycle control, write only (low 16 bits) |
+//! | `088`, `08C` | `SB_G1FRC`, `SB_G1FWC` | G1 flash ROM read/write cycle control, write only (low 16 bits) |
+//! | `090`, `094` | `SB_G1CRC`, `SB_G1CWC` | G1 device PIO read/write cycle control, write only (low 16 bits) |
+//! | `0A0`, `0A4` | `SB_G1GDRC`, `SB_G1GDWC` | G1 DMA read/write cycle control, write only (low 16 bits) |
+//! | `0B0` | `SB_G1SYSM` | G1 system mode strap register, read only |
+//! | `0B4` | `SB_G1CRDYC` | `G1IORDY` ready-signal control, write only |
 //! | `0B8`, `4BC`, `880` | `SB_GDAPRO`, `SB_G2APRO`, `SB_PDAPRO` | allowed main memory, first and last MiB; the high half is a key |
 //! | `0F4`, `0F8` | `SB_GDSTARD`, `SB_GDLEND` | memory address now, bytes moved |
 //! | `480` | `SB_G2ID` | version of the G2 block, read only |
@@ -40,7 +63,8 @@
 //! `SB_PDTNRM`, `SB_PDTEXT`, `SB_G2DTNRM` and `SB_G2DTEXT` of the system block
 //! choose the interrupts that start a transfer; see [`BusDma::read_select`].
 //! (all official \[1] §8.4.1.3 to §8.4.1.5, confidence high; the names of the
-//! last three graphics registers are from memory, confidence medium)
+//! last three graphics registers are from memory, confidence medium; arcade
+//! G1 cycle-register usage single-source \[2]\[3])
 //!
 //! ## Behaviour and quirks
 //!
@@ -54,8 +78,8 @@
 //!    \[1] §2.6.3 and §4.2, confidence high)
 //! 3. **Overrun.** A transfer that leaves the allowed main memory stops with
 //!    the "overrun" error. (official \[1], confidence high)
-//! 4. **After an error** the GD-ROM and graphics channels are disabled.
-//!    (official \[1] §2.6.3 for the GD-ROM, confidence high; inferred for the
+//! 4. **After an error** the G1 and graphics channels are disabled.
+//!    (official \[1] §2.6.3 for G1, confidence high; inferred for the
 //!    graphics channel)
 //! 5. **Protection** changes only with the right key, and allows nothing after
 //!    a reset. It covers addresses `0C000000` to `0FFFFFFF`. (official \[1],
@@ -65,16 +89,40 @@
 //!    for the bit, confidence high; the idle level is inferred, U-5244)
 //! 7. **Suspend** pauses a transfer, which goes on when the bit is cleared.
 //!    (provisional, U-5244)
+//! 8. **G1 endpoint readiness and post-commit advancement.** Probing an
+//!    endpoint via [`BusDma::g1_readiness`] (`&self`) never mutates guest
+//!    memory, endpoint cursors, or channel counters. A stalled endpoint
+//!    returns [`G1Readiness::Pending`] with an optional retry deadline, a
+//!    fault stops the channel before any memory write or source advance, and
+//!    [`G1Endpoint::commit_unit`] runs exactly once after memory commit
+//!    succeeds. (Dreamcast §4.1 zero-padded final unit: official \[1]; arcade
+//!    stalled-endpoint/cancellation boundary: single-source \[2]\[3],
+//!    U-5842, U-5843, U-5910)
+//! 9. **G1 cycle registers.** `SB_G1RRC` through `SB_G1GDWC` and `SB_G1CRDYC`
+//!    are write-only and latch in [`G1Timing`] without altering [`BusDma`]'s
+//!    saved-state layout. Exact hardware wait-cycle curves remain unmeasured
+//!    (U-5244, U-5843, U-5910).
 //!
 //! ## Known unknowns
 //!
-//! U-5244: the time of a transfer and the points marked above.
+//! - U-5244: the time of a transfer and the points marked above.
+//! - U-5842: NAOMI G1 partial tail and count disagreement between cartridge
+//!   and Holly lengths.
+//! - U-5843: NAOMI G1 arbitration edges and cycle-register timing.
+//! - U-5910: Atomiswave G1 transfer visibility, cancellation and cycle
+//!   controls.
 //!
 //! ## References
 //!
 //! 1. Sega Enterprises, *Dreamcast / `Dev.Box` System Architecture*, 2
-//!    September 1999: §2.6 (DMA procedures), §4.2 (G2 bus), §8.4.1.3 to
-//!    §8.4.1.5 (registers).
+//!    September 1999: §2.6 (DMA procedures), §4.1 (G1 bus), §4.2 (G2 bus),
+//!    §8.4.1.3 to §8.4.1.5 (registers).
+//! 2. MAME contributors, `src/mame/sega/naomig1.cpp:7–27,48–64,117–241` and
+//!    `src/mame/sega/naomibd.cpp:7–58,105–131` at commits
+//!    `163c0f30944484b8689670514e2d4e06ffbf1f40` and
+//!    `7713cf7196a5f412c206117ce2c0d01320e5379f` (single-source).
+//! 3. Flycast contributors, `core/hw/naomi/naomi.cpp:118–205` at commit
+//!    `6c97987589022eb883dcdc02c02ed69f1c44d247` (single-source).
 
 use top_state::Pod;
 
@@ -84,6 +132,53 @@ use crate::sb::{self, Interrupts, error, normal};
 pub const BASE: u32 = 0x005F_7400;
 /// Bytes that one step moves.
 pub const UNIT: u32 = 32;
+/// [`UNIT`] as a `usize`, for fixed-size burst buffers.
+pub const UNIT_BYTES: usize = 32;
+const UNIT_U8: u8 = 32;
+
+/// G1 channel register offsets from [`BASE`].
+pub const SB_GDSTAR: u32 = 0x004;
+pub const SB_GDLEN: u32 = 0x008;
+pub const SB_GDDIR: u32 = 0x00C;
+pub const SB_GDEN: u32 = 0x014;
+pub const SB_GDST: u32 = 0x018;
+/// System boot ROM read cycle timing (write only, low 16 bits).
+pub const SB_G1RRC: u32 = 0x080;
+/// System boot ROM write cycle timing (write only, low 16 bits).
+pub const SB_G1RWC: u32 = 0x084;
+/// Flash ROM read cycle timing (write only, low 16 bits).
+pub const SB_G1FRC: u32 = 0x088;
+/// Flash ROM write cycle timing (write only, low 16 bits).
+pub const SB_G1FWC: u32 = 0x08C;
+/// G1 device PIO read cycle timing (write only, low 16 bits).
+pub const SB_G1CRC: u32 = 0x090;
+/// G1 device PIO write cycle timing (write only, low 16 bits).
+pub const SB_G1CWC: u32 = 0x094;
+/// G1 DMA read cycle timing (write only, low 16 bits).
+pub const SB_G1GDRC: u32 = 0x0A0;
+/// G1 DMA write cycle timing (write only, low 16 bits).
+pub const SB_G1GDWC: u32 = 0x0A4;
+/// G1 system mode strap register (read only).
+pub const SB_G1SYSM: u32 = 0x0B0;
+/// `G1IORDY` ready-signal control (write only).
+pub const SB_G1CRDYC: u32 = 0x0B4;
+/// G1 DMA main-memory address protection (write only, key [`GDAPRO_KEY`]).
+pub const SB_GDAPRO: u32 = 0x0B8;
+/// G1 DMA current memory address (read only).
+pub const SB_GDSTARD: u32 = 0x0F4;
+/// G1 DMA bytes transferred (read only).
+pub const SB_GDLEND: u32 = 0x0F8;
+/// G2 DMA main-memory address protection (write only, key [`G2APRO_KEY`]).
+pub const SB_G2APRO: u32 = 0x4BC;
+/// Graphics DMA main-memory address protection (write only, key [`PDAPRO_KEY`]).
+pub const SB_PDAPRO: u32 = 0x880;
+
+/// High-half write key for `SB_GDAPRO`.
+pub const GDAPRO_KEY: u16 = 0x8843;
+/// High-half write key for `SB_G2APRO`.
+pub const G2APRO_KEY: u16 = 0x4659;
+/// High-half write key for `SB_PDAPRO`.
+pub const PDAPRO_KEY: u16 = 0x6702;
 
 /// The version of the G2 block in a retail console. (official \[1])
 const G2_VERSION: u32 = 0x12;
@@ -110,8 +205,533 @@ const ENABLE: u32 = 0x14;
 const START: u32 = 0x18;
 const SUSPEND: u32 = 0x1C;
 
-/// First and last address of some areas.
-type Areas = &'static [(u32, u32)];
+/// Inclusive physical address intervals `(first, last)`.
+pub type Areas = &'static [(u32, u32)];
+
+/// Physical address areas reachable by the bus DMA channels for a board's
+/// memory population.
+///
+/// [`Reachability::DREAMCAST`] preserves the console's 2 MiB sound RAM and
+/// 8 MiB graphics windows. [`Reachability::NAOMI`] widens those windows to
+/// NAOMI's 8 MiB wave RAM and 16 MiB texture memory banks.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Reachability {
+    /// Device areas reachable by [`Channel::Sound`].
+    pub sound_devices: Areas,
+    /// Device areas reachable by [`Channel::Graphics`].
+    pub graphics_devices: Areas,
+    /// Device areas reachable by [`Channel::External1`], [`Channel::External2`]
+    /// and [`Channel::Debug`].
+    pub g2_external_devices: Areas,
+    /// Non-main memory areas reachable by [`Channel::Drive`] (G1).
+    pub drive_memories: Areas,
+    /// Non-main memory areas reachable by the G2 channels.
+    pub g2_memories: Areas,
+}
+
+impl Reachability {
+    /// Retail Sega Dreamcast (and Atomiswave 16/8/2 MiB) DMA reachability.
+    pub const DREAMCAST: Self = Self {
+        sound_devices: &[
+            (0x0070_0000, 0x0070_7FFF),
+            (0x0080_0000, 0x009F_FFFF),
+            (0x0270_0000, 0x02FF_FFFF),
+        ],
+        graphics_devices: &[
+            (0x005F_8000, 0x005F_9FFF),
+            (0x025F_8000, 0x025F_9FFF),
+            (0x0400_0000, 0x047F_FFFF),
+            (0x0500_0000, 0x057F_FFFF),
+            (0x0600_0000, 0x067F_FFFF),
+            (0x0700_0000, 0x077F_FFFF),
+        ],
+        g2_external_devices: &[
+            (0x0100_0000, 0x01FF_FFFF),
+            (0x0300_0000, 0x03FF_FFFF),
+            (0x1400_0000, 0x17FF_FFFF),
+        ],
+        drive_memories: &[
+            (0x0070_0000, 0x0070_7FFF),
+            (0x0080_0000, 0x009F_FFFF),
+            (0x0100_0000, 0x01FF_FFFF),
+            (0x0270_0000, 0x03FF_FFFF),
+            (0x0400_0000, 0x047F_FFFF),
+            (0x0500_0000, 0x057F_FFFF),
+            (0x0600_0000, 0x067F_FFFF),
+            (0x0700_0000, 0x077F_FFFF),
+            (0x1400_0000, 0x17FF_FFFF),
+        ],
+        g2_memories: &[(0x0400_0000, 0x05FF_FFFF)],
+    };
+
+    /// Sega NAOMI / NAOMI 2 (32/16/8 MiB) DMA reachability.
+    pub const NAOMI: Self = Self {
+        sound_devices: &[
+            (0x0070_0000, 0x0070_7FFF),
+            (0x0080_0000, 0x00FF_FFFF),
+            (0x0270_0000, 0x02FF_FFFF),
+        ],
+        graphics_devices: &[
+            (0x005F_8000, 0x005F_9FFF),
+            (0x025F_8000, 0x025F_9FFF),
+            (0x0400_0000, 0x04FF_FFFF),
+            (0x0500_0000, 0x05FF_FFFF),
+            (0x0600_0000, 0x06FF_FFFF),
+            (0x0700_0000, 0x07FF_FFFF),
+        ],
+        g2_external_devices: &[
+            (0x0100_0000, 0x01FF_FFFF),
+            (0x0300_0000, 0x03FF_FFFF),
+            (0x1400_0000, 0x17FF_FFFF),
+        ],
+        drive_memories: &[
+            (0x0070_0000, 0x0070_7FFF),
+            (0x0080_0000, 0x00FF_FFFF),
+            (0x0100_0000, 0x01FF_FFFF),
+            (0x0270_0000, 0x03FF_FFFF),
+            (0x0400_0000, 0x04FF_FFFF),
+            (0x0500_0000, 0x05FF_FFFF),
+            (0x0600_0000, 0x06FF_FFFF),
+            (0x0700_0000, 0x07FF_FFFF),
+            (0x1400_0000, 0x17FF_FFFF),
+        ],
+        g2_memories: &[(0x0400_0000, 0x07FF_FFFF)],
+    };
+
+    /// Device areas reachable by `channel`.
+    #[must_use]
+    pub const fn devices(&self, channel: Channel) -> Areas {
+        match channel {
+            Channel::Drive => &[(0, u32::MAX)],
+            Channel::Sound => self.sound_devices,
+            Channel::Graphics => self.graphics_devices,
+            Channel::External1 | Channel::External2 | Channel::Debug => self.g2_external_devices,
+        }
+    }
+
+    /// Non-main memory areas reachable by `channel`.
+    #[must_use]
+    pub const fn memories(&self, channel: Channel) -> Areas {
+        match channel {
+            Channel::Graphics => &[],
+            Channel::Drive => self.drive_memories,
+            Channel::Sound | Channel::External1 | Channel::External2 | Channel::Debug => {
+                self.g2_memories
+            }
+        }
+    }
+}
+
+/// Decoded main-memory protection interval from `SB_GDAPRO`, `SB_G2APRO` or
+/// `SB_PDAPRO`.
+///
+/// Bits `14:8` give the first allowed MiB and bits `6:0` the last inclusive
+/// MiB, counted from `0800_0000` (so SH-4 main memory `0C00_0000..=0FFF_FFFF`
+/// maps to MiB indices `0x40..=0x7F`). When `first > last` (such as the reset
+/// value `0x7F00`), no main-memory address is allowed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProtectionRange {
+    raw: u32,
+}
+
+impl ProtectionRange {
+    /// Protection state after reset: allows no main memory.
+    pub const CLOSED: Self = Self { raw: CLOSED };
+
+    /// Constructs a range from the low 15 bits of a protection register.
+    #[must_use]
+    pub const fn from_raw(raw: u32) -> Self {
+        Self {
+            raw: raw & PROTECTION_MASK,
+        }
+    }
+
+    /// Encodes a register write value with its upper-half `key` and inclusive
+    /// MiB bounds (`0..=0x7F`).
+    #[must_use]
+    pub const fn encode(key: u16, first_mib: u8, last_mib: u8) -> u32 {
+        let [key_lo, key_hi] = key.to_le_bytes();
+        u32::from_le_bytes([last_mib & 0x7F, first_mib & 0x7F, key_lo, key_hi])
+    }
+
+    /// Stored low 15 bits (`first_mib << 8 | last_mib`).
+    #[must_use]
+    pub const fn raw(self) -> u32 {
+        self.raw
+    }
+
+    /// First permitted MiB index (`0..=0x7F`, counted from `0800_0000`).
+    #[must_use]
+    pub const fn first_mib(self) -> u8 {
+        self.raw.to_le_bytes()[1] & 0x7F
+    }
+
+    /// Last inclusive permitted MiB index (`0..=0x7F`, counted from `0800_0000`).
+    #[must_use]
+    pub const fn last_mib(self) -> u8 {
+        self.raw.to_le_bytes()[0] & 0x7F
+    }
+
+    /// True when the interval permits no main-memory addresses.
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.first_mib() > self.last_mib()
+    }
+
+    /// True when `address` lies inside SH-4 main memory (`0C00_0000..=0FFF_FFFF`)
+    /// and within this protection interval.
+    #[must_use]
+    pub const fn contains_main(self, address: u32) -> bool {
+        if !is_main(address) {
+            return false;
+        }
+        let mib = ((address >> 20) & 0x7F).to_le_bytes()[0];
+        let first = self.first_mib();
+        let last = self.last_mib();
+        first <= mib && mib <= last
+    }
+
+    /// True when the entire non-empty byte span `address..address + len` lies
+    /// inside SH-4 main memory and within this protection interval.
+    #[must_use]
+    pub const fn contains_main_span(self, address: u32, len: u32) -> bool {
+        if len == 0 {
+            return false;
+        }
+        let Some(end) = address.checked_add(len - 1) else {
+            return false;
+        };
+        self.contains_main(address) && self.contains_main(end)
+    }
+
+    /// True when the 32-byte DMA unit at `address` lies inside SH-4 main
+    /// memory and within this protection interval.
+    #[must_use]
+    pub const fn contains_main_unit(self, address: u32) -> bool {
+        self.contains_main_span(address, UNIT)
+    }
+}
+
+/// G1 bus target controlled by a pair of read/write cycle-timing registers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum G1Target {
+    /// System boot ROM (`SB_G1RRC` / `SB_G1RWC`).
+    Rom,
+    /// Flash ROM (`SB_G1FRC` / `SB_G1FWC`).
+    Flash,
+    /// Device PIO ports (`SB_G1CRC` / `SB_G1CWC`).
+    Pio,
+    /// Device DMA channel (`SB_G1GDRC` / `SB_G1GDWC`).
+    Dma,
+}
+
+/// G1 bus cycle-timing, system-mode, and `G1IORDY` control registers
+/// (`005F_7480..=005F_74B4`).
+///
+/// Stored separately from [`BusDma`] so arcade boards can persist and inspect
+/// G1 cycle controls without changing Dreamcast's saved-state layout for
+/// [`BusDma`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+pub struct G1Timing {
+    /// `SB_G1RRC`, `SB_G1RWC` (low 16 bits).
+    #[id(1)]
+    rom: [u16; 2],
+    /// `SB_G1FRC`, `SB_G1FWC` (low 16 bits).
+    #[id(2)]
+    flash: [u16; 2],
+    /// `SB_G1CRC`, `SB_G1CWC` (low 16 bits).
+    #[id(3)]
+    pio: [u16; 2],
+    /// `SB_G1GDRC`, `SB_G1GDWC` (low 16 bits).
+    #[id(4)]
+    dma: [u16; 2],
+    /// `SB_G1SYSM` (read-only board strap register).
+    #[id(5)]
+    system_mode: u32,
+    /// `SB_G1CRDYC` (`G1IORDY` ready-signal control).
+    #[id(6)]
+    ready_control: u32,
+}
+
+impl G1Timing {
+    /// Reset state with zeroed cycle latches and `system_mode` straps. Exact
+    /// board reset values for the write-only cycle registers are unverified
+    /// (U-5220, U-5910).
+    #[must_use]
+    pub const fn with_system_mode(system_mode: u32) -> Self {
+        Self {
+            rom: [0; 2],
+            flash: [0; 2],
+            pio: [0; 2],
+            dma: [0; 2],
+            system_mode,
+            ready_control: 0,
+        }
+    }
+
+    /// Reads a G1 timing/mode register at `offset` from [`BASE`]. Only
+    /// `SB_G1SYSM` is readable; write-only cycle and ready registers return
+    /// `None`.
+    #[must_use]
+    pub const fn read(&self, offset: u32) -> Option<u32> {
+        match offset {
+            SB_G1SYSM => Some(self.system_mode),
+            _ => None,
+        }
+    }
+
+    /// Applies a program write at `offset` from [`BASE`]. Returns `true` when
+    /// `offset` belongs to this register group (including read-only
+    /// `SB_G1SYSM`, which ignores writes), `false` otherwise.
+    pub const fn write(&mut self, offset: u32, value: u32) -> bool {
+        match offset {
+            SB_G1RRC => self.rom[0] = low_u16(value),
+            SB_G1RWC => self.rom[1] = low_u16(value),
+            SB_G1FRC => self.flash[0] = low_u16(value),
+            SB_G1FWC => self.flash[1] = low_u16(value),
+            SB_G1CRC => self.pio[0] = low_u16(value),
+            SB_G1CWC => self.pio[1] = low_u16(value),
+            SB_G1GDRC => self.dma[0] = low_u16(value),
+            SB_G1GDWC => self.dma[1] = low_u16(value),
+            SB_G1SYSM => {}
+            SB_G1CRDYC => self.ready_control = value,
+            _ => return false,
+        }
+        true
+    }
+
+    /// Latched 16-bit read cycle control for `target` (side-effect-free).
+    #[must_use]
+    pub const fn read_cycle(&self, target: G1Target) -> u16 {
+        match target {
+            G1Target::Rom => self.rom[0],
+            G1Target::Flash => self.flash[0],
+            G1Target::Pio => self.pio[0],
+            G1Target::Dma => self.dma[0],
+        }
+    }
+
+    /// Latched 16-bit write cycle control for `target` (side-effect-free).
+    #[must_use]
+    pub const fn write_cycle(&self, target: G1Target) -> u16 {
+        match target {
+            G1Target::Rom => self.rom[1],
+            G1Target::Flash => self.flash[1],
+            G1Target::Pio => self.pio[1],
+            G1Target::Dma => self.dma[1],
+        }
+    }
+
+    /// Read-only `SB_G1SYSM` strap value.
+    #[must_use]
+    pub const fn system_mode(&self) -> u32 {
+        self.system_mode
+    }
+
+    /// Updates the board-supplied `SB_G1SYSM` strap value.
+    pub const fn set_system_mode(&mut self, system_mode: u32) {
+        self.system_mode = system_mode;
+    }
+
+    /// Latched `SB_G1CRDYC` value (side-effect-free).
+    #[must_use]
+    pub const fn ready_control(&self) -> u32 {
+        self.ready_control
+    }
+
+    /// Whether bit 0 of `SB_G1CRDYC` enables `G1IORDY` wait insertion.
+    #[must_use]
+    pub const fn iordy_enabled(&self) -> bool {
+        self.ready_control & 1 != 0
+    }
+}
+
+impl Default for G1Timing {
+    fn default() -> Self {
+        Self::with_system_mode(0)
+    }
+}
+
+/// Side-effect-free snapshot of the G1 DMA channel's programmed and live
+/// transfer progress.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct G1Progress {
+    /// `SB_GDEN` bit 0.
+    pub enabled: bool,
+    /// `SB_GDST` bit 0.
+    pub busy: bool,
+    /// True for device-to-memory (`SB_GDDIR == 1`), false for memory-to-device.
+    pub to_memory: bool,
+    /// Latched starting memory address (`SB_GDSTAR`).
+    pub start_address: u32,
+    /// Current memory address (`SB_GDSTARD`).
+    pub current_address: u32,
+    /// Total programmed transfer size in bytes (`0` after reset, or when a
+    /// zero-encoded 32 MiB length was stopped before any unit committed;
+    /// otherwise retains the latched programmed length even if stopped or
+    /// faulted before the first commit).
+    pub total_bytes: u32,
+    /// Bytes committed so far (`SB_GDLEND`).
+    pub moved_bytes: u32,
+    /// Remaining bytes while busy (0 when idle).
+    pub remaining_bytes: u32,
+}
+
+/// Fault reported before or during a G1 DMA unit transfer.
+///
+/// Faults are always reported before any endpoint cursor advancement occurs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum G1Fault {
+    /// `SB_GDAPRO` denies the target main-memory unit (`error::G1_DMA_OVERRUN`).
+    ProtectionOverrun,
+    /// Address lies outside legal G1 areas (`error::G1_ILLEGAL_ADDRESS`).
+    IllegalAddress,
+    /// The endpoint does not accept the requested transfer direction (for
+    /// example memory-to-device on a read-only ROM board or GD-ROM drive).
+    UnsupportedDirection,
+    /// Unrecoverable endpoint or media error reported before memory mutation.
+    EndpointFault,
+    /// The board memory port rejected the burst before commit.
+    MemoryFault,
+}
+
+/// Outcome of a side-effect-free readiness check on a [`G1Endpoint`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum G1Readiness {
+    /// The endpoint is stalled and cannot service a unit yet; retry no earlier
+    /// than `retry_at` in the board's tick domain (or wait for an external
+    /// wake event when `None`).
+    Pending { retry_at: Option<u64> },
+    /// A full 32-byte unit is ready; `transfer_ticks` is the board-domain
+    /// deadline budget for committing the unit.
+    Ready { transfer_ticks: u64 },
+    /// The endpoint reached end-of-stream with `valid_bytes` in `0..=32`.
+    /// `0` means no bytes remain (zero mutation); `1..=32` commits the final
+    /// partial unit (zero-padded to 32 bytes for device-to-memory transfers).
+    End {
+        valid_bytes: u8,
+        transfer_ticks: u64,
+    },
+    /// The endpoint reports an unrecoverable fault before any memory mutation.
+    Error(G1Fault),
+}
+
+/// Side-effect-free result of [`BusDma::g1_readiness`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum G1Poll {
+    /// The G1 DMA channel is idle.
+    Idle,
+    /// The endpoint is stalled until `retry_at`.
+    Pending {
+        request: Move,
+        retry_at: Option<u64>,
+    },
+    /// A full 32-byte unit is ready to transfer.
+    Ready { request: Move, transfer_ticks: u64 },
+    /// The endpoint reached end-of-stream (`valid_bytes` in `0..=32`).
+    End {
+        request: Move,
+        valid_bytes: u8,
+        transfer_ticks: u64,
+    },
+    /// Protection or endpoint fault detected before any mutation.
+    Fault { request: Move, fault: G1Fault },
+}
+
+/// State of the G1 DMA channel immediately after committing one 32-byte unit.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum G1TransferState {
+    /// More units remain; `SB_GDST` stays set.
+    InProgress,
+    /// The final programmed unit committed; `SB_GDST` cleared and
+    /// `normal::G1_DMA_DONE` was raised.
+    Completed,
+    /// The current unit committed, then the next unit's address crossed out of
+    /// `SB_GDAPRO`; `error::G1_DMA_OVERRUN` was raised and the channel stopped.
+    Overrun,
+}
+
+/// Outcome of one atomic [`BusDma::g1_step`] attempt.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum G1StepOutcome {
+    /// The G1 DMA channel is idle.
+    Idle,
+    /// The endpoint is stalled; zero memory mutation and zero consumption
+    /// occurred.
+    Pending {
+        request: Move,
+        retry_at: Option<u64>,
+    },
+    /// One full 32-byte unit committed to memory and advanced the endpoint
+    /// exactly once.
+    Committed {
+        request: Move,
+        valid_bytes: u8,
+        transfer_ticks: u64,
+        state: G1TransferState,
+    },
+    /// The endpoint reached end-of-stream. When `valid_bytes == 0`, `state` is
+    /// `None` and neither memory nor the endpoint mutated; otherwise the
+    /// partial unit committed and `state` reports the post-commit channel
+    /// state.
+    End {
+        request: Move,
+        valid_bytes: u8,
+        transfer_ticks: u64,
+        state: Option<G1TransferState>,
+    },
+    /// A protection, endpoint, or memory fault occurred before committing;
+    /// zero endpoint advancement occurred.
+    Fault { request: Move, fault: G1Fault },
+}
+
+/// Board-supplied G1 DMA endpoint (Dreamcast GD-ROM, Atomiswave ROM board,
+/// NAOMI M1/M2/M4 cartridge or DIMM).
+///
+/// Readiness and unit peeking take `&self`, guaranteeing that scheduler
+/// checks and debugger peeks never consume stream data. Only
+/// [`G1Endpoint::commit_unit`] advances stream state, and it is called
+/// strictly once after a unit's memory transfer succeeds.
+pub trait G1Endpoint {
+    /// Inspects whether `request` can be serviced now without consuming data.
+    fn readiness(&self, request: Move) -> G1Readiness;
+
+    /// Copies up to 32 bytes for a device-to-memory `request` into `out`
+    /// without advancing the endpoint. Returns the count of valid bytes
+    /// written (`0..=32`); bytes beyond that count are zero-padded by Holly.
+    fn peek_unit(&self, request: Move, out: &mut [u8; UNIT_BYTES]) -> u8;
+
+    /// Post-commit advancement called exactly once after a unit's memory
+    /// transfer succeeds. For device-to-memory transfers this advances the
+    /// source stream by `valid_bytes`; for memory-to-device transfers `data`
+    /// holds the 32 bytes read from memory.
+    fn commit_unit(&mut self, request: Move, data: &[u8; UNIT_BYTES], valid_bytes: u8);
+}
+
+/// Memory port used by [`BusDma::g1_step`] to read or write 32-byte bursts.
+pub trait G1Memory {
+    /// Reads one 32-byte unit from `address` (memory-to-device G1 DMA).
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`G1Fault`] if the board bus rejects the read before commit.
+    fn read_g1_unit(&mut self, address: u32, out: &mut [u8; UNIT_BYTES]) -> Result<(), G1Fault>;
+
+    /// Writes one 32-byte unit to `address` (device-to-memory G1 DMA).
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`G1Fault`] if the board bus rejects the write before commit.
+    fn write_g1_unit(&mut self, address: u32, data: &[u8; UNIT_BYTES]) -> Result<(), G1Fault>;
+}
+
+#[derive(Clone, Copy)]
+struct G1PendingUnit {
+    request: Move,
+    max_valid: u8,
+    transfer_ticks: u64,
+    is_end: bool,
+}
 
 /// The six channels.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -208,50 +828,6 @@ impl Channel {
         match self {
             Self::Graphics => 0x00FF_FFE0,
             _ => 0x01FF_FFE0,
-        }
-    }
-
-    /// The device areas that the channel reaches.
-    const fn devices(self) -> Areas {
-        match self {
-            Self::Drive => &[(0, u32::MAX)],
-            Self::Sound => &[
-                (0x0070_0000, 0x0070_7FFF),
-                (0x0080_0000, 0x009F_FFFF),
-                (0x0270_0000, 0x02FF_FFFF),
-            ],
-            Self::Graphics => &[
-                (0x005F_8000, 0x005F_9FFF),
-                (0x025F_8000, 0x025F_9FFF),
-                (0x0400_0000, 0x047F_FFFF),
-                (0x0500_0000, 0x057F_FFFF),
-                (0x0600_0000, 0x067F_FFFF),
-                (0x0700_0000, 0x077F_FFFF),
-            ],
-            _ => &[
-                (0x0100_0000, 0x01FF_FFFF),
-                (0x0300_0000, 0x03FF_FFFF),
-                (0x1400_0000, 0x17FF_FFFF),
-            ],
-        }
-    }
-
-    /// The memory areas that the channel reaches besides main memory.
-    const fn memories(self) -> Areas {
-        match self {
-            Self::Graphics => &[],
-            Self::Drive => &[
-                (0x0070_0000, 0x0070_7FFF),
-                (0x0080_0000, 0x009F_FFFF),
-                (0x0100_0000, 0x01FF_FFFF),
-                (0x0270_0000, 0x03FF_FFFF),
-                (0x0400_0000, 0x047F_FFFF),
-                (0x0500_0000, 0x057F_FFFF),
-                (0x0600_0000, 0x067F_FFFF),
-                (0x0700_0000, 0x077F_FFFF),
-                (0x1400_0000, 0x17FF_FFFF),
-            ],
-            _ => &[(0x0400_0000, 0x05FF_FFFF)],
         }
     }
 }
@@ -455,16 +1031,29 @@ impl BusDma {
         state.used.memory.wrapping_add(state.moved) & channel.address_mask()
     }
 
-    /// Applies a program write. Unknown offsets ignore it.
+    /// Applies a program write using the Dreamcast reachability ranges.
+    /// Unknown offsets ignore it.
     pub fn write(&mut self, offset: u32, value: u32, irq: &mut Interrupts) {
+        self.write_with_reachability(offset, value, &Reachability::DREAMCAST, irq);
+    }
+
+    /// Applies a program write using the board's `policy` reachability ranges.
+    /// Unknown offsets ignore it.
+    pub fn write_with_reachability(
+        &mut self,
+        offset: u32,
+        value: u32,
+        policy: &Reachability,
+        irq: &mut Interrupts,
+    ) {
         if let Some((channel, register)) = Channel::at(offset) {
-            self.write_channel(channel, register, value, irq);
+            self.write_channel(channel, register, value, policy, irq);
             return;
         }
         match (offset, value >> 16) {
-            (0x0B8, 0x8843) => self.allowed[0] = value & PROTECTION_MASK,
-            (0x4BC, 0x4659) => self.allowed[1] = value & PROTECTION_MASK,
-            (0x880, 0x6702) => self.allowed[2] = value & PROTECTION_MASK,
+            (SB_GDAPRO, 0x8843) => self.allowed[0] = value & PROTECTION_MASK,
+            (SB_G2APRO, 0x4659) => self.allowed[1] = value & PROTECTION_MASK,
+            (SB_PDAPRO, 0x6702) => self.allowed[2] = value & PROTECTION_MASK,
             (0x490, _) => self.g2_waits[0] = value & 0xFFF,
             (0x494, _) => self.g2_waits[1] = value & 0xFFF,
             (0x498, _) => self.g2_waits[2] = value & 0xFF,
@@ -473,20 +1062,27 @@ impl BusDma {
         }
     }
 
-    fn write_channel(&mut self, channel: Channel, register: u32, value: u32, irq: &mut Interrupts) {
+    fn write_channel(
+        &mut self,
+        channel: Channel,
+        register: u32,
+        value: u32,
+        policy: &Reachability,
+        irq: &mut Interrupts,
+    ) {
         let bit = value & 1 != 0;
         let state = &mut self.channels[channel as usize];
         match register {
             DEVICE if channel != Channel::Drive => {
                 let address = value & channel.address_mask();
                 state.set.device = address;
-                let legal = channel.on_g2() || inside(channel.devices(), address);
+                let legal = channel.on_g2() || inside(policy.devices(channel), address);
                 Self::check(channel, legal, irq);
             }
             MEMORY => {
                 let address = value & channel.address_mask();
                 state.set.memory = address;
-                let legal = channel.on_g2() || self.memory_legal(channel, address);
+                let legal = channel.on_g2() || self.memory_legal_with(channel, address, policy);
                 Self::check(channel, legal, irq);
             }
             LENGTH if channel.on_g2() => {
@@ -502,11 +1098,11 @@ impl BusDma {
                 state.busy &= bit;
                 if channel.on_g2() && starts {
                     state.used = state.set;
-                    self.legal(channel, irq);
+                    self.legal_with(channel, policy, irq);
                 }
             }
             START if bit && state.enabled && !state.busy && state.by_processor(channel) => {
-                self.start(channel, irq);
+                self.start_with(channel, policy, irq);
             }
             SUSPEND if channel.on_g2() => state.suspend = value & 3,
             _ => {}
@@ -521,38 +1117,63 @@ impl BusDma {
         }
     }
 
-    /// Whether the memory address is allowed (quirk 2).
-    fn memory_legal(&self, channel: Channel, address: u32) -> bool {
+    /// Decoded main-memory protection interval for `channel`
+    /// (`SB_GDAPRO`, `SB_G2APRO` or `SB_PDAPRO`), without side effects.
+    #[must_use]
+    pub const fn protection(&self, channel: Channel) -> ProtectionRange {
+        ProtectionRange::from_raw(self.allowed[channel.guard()])
+    }
+
+    /// Whether `address` is legal for `channel` under Dreamcast reachability
+    /// and the active protection register (quirk 2).
+    #[must_use]
+    pub fn allows_memory(&self, channel: Channel, address: u32) -> bool {
+        self.memory_legal_with(channel, address, &Reachability::DREAMCAST)
+    }
+
+    /// Whether `address` is legal for `channel` under `policy` reachability
+    /// and the active protection register (quirk 2).
+    #[must_use]
+    pub fn allows_memory_with(
+        &self,
+        channel: Channel,
+        address: u32,
+        policy: &Reachability,
+    ) -> bool {
+        self.memory_legal_with(channel, address, policy)
+    }
+
+    /// Whether the memory address is allowed under `policy` (quirk 2).
+    fn memory_legal_with(&self, channel: Channel, address: u32, policy: &Reachability) -> bool {
         if is_main(address) {
             self.allows(channel, address)
         } else {
-            inside(channel.memories(), address)
+            inside(policy.memories(channel), address)
         }
     }
 
     /// Whether the protection allows an address of main memory (quirk 5).
     fn allows(&self, channel: Channel, address: u32) -> bool {
-        let range = self.allowed[channel.guard()];
-        ((range >> 8)..=(range & 0x7F)).contains(&((address >> 20) & 0x7F))
+        self.protection(channel).contains_main(address)
     }
 
     /// Looks at both addresses that count. True when they are allowed.
-    fn legal(&self, channel: Channel, irq: &mut Interrupts) -> bool {
+    fn legal_with(&self, channel: Channel, policy: &Reachability, irq: &mut Interrupts) -> bool {
         let used = self.channels[channel as usize].used;
-        let legal =
-            inside(channel.devices(), used.device) && self.memory_legal(channel, used.memory);
+        let legal = inside(policy.devices(channel), used.device)
+            && self.memory_legal_with(channel, used.memory, policy);
         Self::check(channel, legal, irq);
         legal
     }
 
-    fn start(&mut self, channel: Channel, irq: &mut Interrupts) {
+    fn start_with(&mut self, channel: Channel, policy: &Reachability, irq: &mut Interrupts) {
         let state = &mut self.channels[channel as usize];
         if !channel.on_g2() {
             state.used = state.set;
         }
         state.moved = 0;
         state.busy = true;
-        if !self.legal(channel, irq) {
+        if !self.legal_with(channel, policy, irq) {
             self.fail(channel);
         }
     }
@@ -624,9 +1245,252 @@ impl BusDma {
         }
     }
 
+    /// Side-effect-free snapshot of the G1 DMA channel's progress.
+    #[must_use]
+    pub const fn g1_progress(&self) -> G1Progress {
+        let state = &self.channels[Channel::Drive as usize];
+        let total_bytes = if state.busy || state.moved != 0 || state.used.length != 0 {
+            bytes(Channel::Drive, state.used.length)
+        } else {
+            0
+        };
+        let remaining_bytes = if state.busy {
+            total_bytes.saturating_sub(state.moved)
+        } else {
+            0
+        };
+        G1Progress {
+            enabled: state.enabled,
+            busy: state.busy,
+            to_memory: state.used.direction != 0,
+            start_address: state.used.memory,
+            current_address: state.used.memory.wrapping_add(state.moved)
+                & Channel::Drive.address_mask(),
+            total_bytes,
+            moved_bytes: state.moved,
+            remaining_bytes,
+        }
+    }
+
+    /// Side-effect-free readiness check for the next G1 DMA unit under
+    /// [`Reachability::DREAMCAST`] (quirk 8).
+    ///
+    /// Checks `SB_GDAPRO` and destination reachability before consulting
+    /// `endpoint`, and never consumes endpoint data or mutates memory.
+    #[must_use]
+    pub fn g1_readiness<E: G1Endpoint>(&self, endpoint: &E) -> G1Poll {
+        self.g1_readiness_with(endpoint, &Reachability::DREAMCAST)
+    }
+
+    /// As [`BusDma::g1_readiness`], validating non-main destination addresses
+    /// against `policy` before every unit.
+    #[must_use]
+    pub fn g1_readiness_with<E: G1Endpoint>(&self, endpoint: &E, policy: &Reachability) -> G1Poll {
+        let Some(request) = self.next(Channel::Drive) else {
+            return G1Poll::Idle;
+        };
+        if let Some(fault) = self.check_g1_destination(request.memory, policy) {
+            return G1Poll::Fault { request, fault };
+        }
+        match endpoint.readiness(request) {
+            G1Readiness::Pending { retry_at } => G1Poll::Pending { request, retry_at },
+            G1Readiness::Ready { transfer_ticks } => G1Poll::Ready {
+                request,
+                transfer_ticks,
+            },
+            G1Readiness::End {
+                valid_bytes,
+                transfer_ticks,
+            } => G1Poll::End {
+                request,
+                valid_bytes: valid_bytes.min(UNIT_U8),
+                transfer_ticks,
+            },
+            G1Readiness::Error(fault) => G1Poll::Fault { request, fault },
+        }
+    }
+
+    /// Attempts one atomic 32-byte G1 DMA unit transfer under
+    /// [`Reachability::DREAMCAST`] (quirk 8).
+    ///
+    /// Protection bounds, destination reachability, and endpoint readiness are
+    /// checked before any memory mutation occurs. [`G1Endpoint::commit_unit`]
+    /// and [`BusDma::moved`] run strictly once after memory transfer succeeds.
+    pub fn g1_step<E: G1Endpoint, M: G1Memory>(
+        &mut self,
+        endpoint: &mut E,
+        memory: &mut M,
+        irq: &mut Interrupts,
+    ) -> G1StepOutcome {
+        self.g1_step_with(endpoint, memory, &Reachability::DREAMCAST, irq)
+    }
+
+    /// As [`BusDma::g1_step`], validating non-main destination addresses
+    /// against `policy` before every unit.
+    pub fn g1_step_with<E: G1Endpoint, M: G1Memory>(
+        &mut self,
+        endpoint: &mut E,
+        memory: &mut M,
+        policy: &Reachability,
+        irq: &mut Interrupts,
+    ) -> G1StepOutcome {
+        let Some(request) = self.next(Channel::Drive) else {
+            return G1StepOutcome::Idle;
+        };
+        if let Some(fault) = self.check_g1_destination(request.memory, policy) {
+            self.apply_g1_fault(fault, irq);
+            return G1StepOutcome::Fault { request, fault };
+        }
+        match endpoint.readiness(request) {
+            G1Readiness::Pending { retry_at } => G1StepOutcome::Pending { request, retry_at },
+            G1Readiness::Error(fault) => {
+                self.apply_g1_fault(fault, irq);
+                G1StepOutcome::Fault { request, fault }
+            }
+            G1Readiness::End {
+                valid_bytes: 0,
+                transfer_ticks,
+            } => G1StepOutcome::End {
+                request,
+                valid_bytes: 0,
+                transfer_ticks,
+                state: None,
+            },
+            G1Readiness::Ready { transfer_ticks } => self.commit_g1_unit(
+                G1PendingUnit {
+                    request,
+                    max_valid: UNIT_U8,
+                    transfer_ticks,
+                    is_end: false,
+                },
+                endpoint,
+                memory,
+                irq,
+            ),
+            G1Readiness::End {
+                valid_bytes,
+                transfer_ticks,
+            } => self.commit_g1_unit(
+                G1PendingUnit {
+                    request,
+                    max_valid: valid_bytes.min(UNIT_U8),
+                    transfer_ticks,
+                    is_end: true,
+                },
+                endpoint,
+                memory,
+                irq,
+            ),
+        }
+    }
+
+    fn check_g1_destination(&self, address: u32, policy: &Reachability) -> Option<G1Fault> {
+        if is_main(address) {
+            if !self.protection(Channel::Drive).contains_main_unit(address) {
+                return Some(G1Fault::ProtectionOverrun);
+            }
+        } else {
+            let Some(end) = address.checked_add(UNIT - 1) else {
+                return Some(G1Fault::IllegalAddress);
+            };
+            if !(self.allows_memory_with(Channel::Drive, address, policy)
+                && self.allows_memory_with(Channel::Drive, end, policy))
+            {
+                return Some(G1Fault::IllegalAddress);
+            }
+        }
+        None
+    }
+
+    fn commit_g1_unit<E: G1Endpoint, M: G1Memory>(
+        &mut self,
+        unit: G1PendingUnit,
+        endpoint: &mut E,
+        memory: &mut M,
+        irq: &mut Interrupts,
+    ) -> G1StepOutcome {
+        let mut buf = [0u8; UNIT_BYTES];
+        let valid_bytes = if unit.request.to_memory {
+            let peeked = endpoint
+                .peek_unit(unit.request, &mut buf)
+                .min(unit.max_valid)
+                .min(UNIT_U8);
+            buf[usize::from(peeked)..].fill(0);
+            if let Err(fault) = memory.write_g1_unit(unit.request.memory, &buf) {
+                self.apply_g1_fault(fault, irq);
+                return G1StepOutcome::Fault {
+                    request: unit.request,
+                    fault,
+                };
+            }
+            peeked
+        } else {
+            if let Err(fault) = memory.read_g1_unit(unit.request.memory, &mut buf) {
+                self.apply_g1_fault(fault, irq);
+                return G1StepOutcome::Fault {
+                    request: unit.request,
+                    fault,
+                };
+            }
+            unit.max_valid
+        };
+        endpoint.commit_unit(unit.request, &buf, valid_bytes);
+        let state = self.advance_g1_unit(irq);
+        if unit.is_end {
+            G1StepOutcome::End {
+                request: unit.request,
+                valid_bytes,
+                transfer_ticks: unit.transfer_ticks,
+                state: Some(state),
+            }
+        } else {
+            G1StepOutcome::Committed {
+                request: unit.request,
+                valid_bytes,
+                transfer_ticks: unit.transfer_ticks,
+                state,
+            }
+        }
+    }
+
+    fn advance_g1_unit(&mut self, irq: &mut Interrupts) -> G1TransferState {
+        let state = &self.channels[Channel::Drive as usize];
+        let will_complete =
+            state.moved.saturating_add(UNIT) >= bytes(Channel::Drive, state.used.length);
+        self.moved(Channel::Drive, irq);
+        if will_complete {
+            G1TransferState::Completed
+        } else if !self.busy(Channel::Drive) {
+            G1TransferState::Overrun
+        } else {
+            G1TransferState::InProgress
+        }
+    }
+
+    fn apply_g1_fault(&mut self, fault: G1Fault, irq: &mut Interrupts) {
+        match fault {
+            G1Fault::IllegalAddress => irq.raise_error(error::G1_ILLEGAL_ADDRESS),
+            G1Fault::ProtectionOverrun => irq.raise_error(error::G1_GD_DMA_OVERRUN),
+            G1Fault::UnsupportedDirection | G1Fault::EndpointFault | G1Fault::MemoryFault => {}
+        }
+        self.fail(Channel::Drive);
+    }
+
     /// Interrupts were just raised, as bits of `SB_ISTNRM` and `SB_ISTEXT`.
-    /// Starts the channels that wait for one of them.
+    /// Starts the channels that wait for one of them under Dreamcast
+    /// reachability.
     pub fn interrupted(&mut self, raised: [u32; 2], irq: &mut Interrupts) {
+        self.interrupted_with_reachability(raised, &Reachability::DREAMCAST, irq);
+    }
+
+    /// As [`BusDma::interrupted`], using the board's `policy` reachability
+    /// ranges.
+    pub fn interrupted_with_reachability(
+        &mut self,
+        raised: [u32; 2],
+        policy: &Reachability,
+        irq: &mut Interrupts,
+    ) {
         for channel in Channel::ALL {
             let (select, by_interrupt) = match channel {
                 Channel::Drive => continue,
@@ -641,7 +1505,7 @@ impl BusDma {
             };
             let chosen = raised[0] & select[0] != 0 || raised[1] & select[1] != 0;
             if chosen && trigger & by_interrupt != 0 && state.enabled && !state.busy {
-                self.start(channel, irq);
+                self.start_with(channel, policy, irq);
             }
         }
     }
@@ -698,6 +1562,12 @@ fn inside(areas: Areas, address: u32) -> bool {
 /// Whether an address is in the area of main memory.
 const fn is_main(address: u32) -> bool {
     address >> 26 == 3
+}
+
+/// Low 16 bits of a 32-bit register write without narrowing casts.
+const fn low_u16(value: u32) -> u16 {
+    let [lo, hi, ..] = value.to_le_bytes();
+    u16::from_le_bytes([lo, hi])
 }
 
 /// Bytes of a transfer: a length of zero is the maximum.

@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! # Maple host: peripheral bus DMA
 //!
+//! **Used in:** Sega Dreamcast (HKT-3000), Sega NAOMI / NAOMI 2 (315-6146
+//! MIE / JVS bridge and direct filter-board ports), and Sammy Atomiswave
+//! (JAMMA Maple I/O). (Dreamcast: official \[1]; NAOMI MIE and Atomiswave:
+//! single-source \[3]\[4])
+//!
 //! ## Overview
 //!
 //! Maple is the serial bus of the four controller ports. A program puts a
@@ -18,7 +23,20 @@
 //!   [`MapleHost::done`].
 //! - [`Step::Line`]: send the pattern to the port, call [`MapleHost::done`].
 //!
-//! The formats of the frames are in the crate `top-maple`.
+//! For raw vendor commands and programmable endpoints (such as NAOMI's
+//! 315-6146 MIE microcontroller streaming command `0x86` replies through its
+//! 32-byte staging window, or Atomiswave's Maple I/O bridge),
+//! [`MapleContinuation`] drives [`MapleHost`] against a [`MapleEndpoint`] and
+//! [`MapleMemory`] without changing [`MapleHost`]'s saved-state layout:
+//!
+//! - Transmitted words follow the DMA descriptor length independently of the
+//!   header's payload-word byte, keeping raw command bytes unmodified.
+//! - Replies may stay [`MapleReplyPoll::Pending`] while the endpoint runs
+//!   firmware, arrive incrementally as [`MapleReplyPoll::Chunk`] segments
+//!   across buffer boundaries, stay [`MapleReplyPoll::Silent`] until the
+//!   `SB_MSYS` timeout expires, or terminate with [`MapleReplyPoll::ParityError`].
+//!
+//! Console peripheral frame formats live in the crate `top-maple`.
 //!
 //! ## Register map
 //!
@@ -86,12 +104,25 @@
 //! 13. The undefined patterns 1, 5 and 6 raise the illegal command interrupt
 //!     and end the transfer. (the interrupt is official \[1] §8.5.2; that these
 //!     patterns are the case is inferred, U-5271)
+//! 14. Raw vendor frames and programmable endpoints: the DMA table walker
+//!     forwards `N + 1` transmitted words per descriptor without interpreting
+//!     the command byte, so vendor commands (e.g. NAOMI MIE command `0x86`)
+//!     and multi-buffer replies (32-byte staging chunks) share the same host
+//!     contract. Every written reply word is checked against `SB_MDAPRO`, and
+//!     a pending or silent endpoint that passes the `SB_MSYS` deadline stores
+//!     [`NO_RESPONSE`] (official host framing \[1]; MIE staging and command
+//!     `0x86` single-source \[3]\[4], U-5860, U-5920).
 //!
 //! ## Known unknowns
 //!
-//! U-5271 for the duration of the exchanges, U-5273 for replies outside the
-//! range and the bytes after a reply. The bit order of `SB_MMSEL`, the state
-//! fields of `SB_MST` and the test registers are not modelled.
+//! - U-5271: duration of exchanges and undefined patterns.
+//! - U-5273: replies outside `SB_MDAPRO` and bytes written past a reply.
+//! - U-5860: NAOMI 315-6146 MIE instruction timing, buffer transitions and
+//!   reply deadlines.
+//! - U-5920: Atomiswave JAMMA Maple bridge timing and identification details.
+//!
+//! The bit order of `SB_MMSEL`, the state fields of `SB_MST` and the test
+//! registers are not modelled.
 //!
 //! ## References
 //!
@@ -100,6 +131,10 @@
 //!    "Maple peripheral interface", §8.5.2 "List of interrupt sources".
 //! 2. Marcus Comstedt, *Dreamcast Programming*, "Maple bus".
 //!    <https://mc.pp.se/dc/maplebus.html>
+//! 3. MAME contributors, `src/mame/sega/mie.cpp:8–73,129–179,264–295,332–381`
+//!    at commit `163c0f30944484b8689670514e2d4e06ffbf1f40` (single-source).
+//! 4. Flycast contributors, `core/hw/maple/maple_jvs.cpp:1865–2069` at commit
+//!    `fca27f0acddac84e997ecf4bfb2e6e12a8df8ecc` (single-source).
 
 use top_state::Pod;
 
@@ -129,6 +164,10 @@ pub const PARITY_ERROR: u32 = 0xFFFF_FF00;
 pub const TIMEOUT_UNIT_NS: u32 = 20;
 /// Unit of [`MapleHost::delay`] in nanoseconds.
 pub const DELAY_UNIT_NS: u32 = 1_300_000;
+/// Maximum number of 32-bit words in one Maple frame (1 header + 255 payload
+/// words = 1024 bytes).
+pub const MAX_FRAME_WORDS: usize = 256;
+const MAX_FRAME_WORDS_U16: u16 = 256;
 
 /// `SB_MSYS` after reset: a timeout of 300 microseconds.
 const MSYS_RESET: u32 = 0x3A98_0000;
@@ -319,11 +358,31 @@ impl MapleHost {
         self.system >> 16
     }
 
+    /// Longest wait for a reply in nanoseconds (`timeout() * TIMEOUT_UNIT_NS`).
+    #[must_use]
+    pub const fn timeout_ns(&self) -> u64 {
+        widen_u32(self.timeout()) * widen_u32(TIMEOUT_UNIT_NS)
+    }
+
     /// Wait before a transfer that vertical blanking started, in units of
     /// [`DELAY_UNIT_NS`].
     #[must_use]
     pub const fn delay(&self) -> u32 {
         self.system & 0xF
+    }
+
+    /// Wait before a vertical-blanking transfer in nanoseconds
+    /// (`delay() * DELAY_UNIT_NS`).
+    #[must_use]
+    pub const fn delay_ns(&self) -> u64 {
+        widen_u32(self.delay()) * widen_u32(DELAY_UNIT_NS)
+    }
+
+    /// Whether `address` lies inside the range permitted by `SB_MDAPRO`
+    /// (side-effect-free).
+    #[must_use]
+    pub const fn permits_address(&self, address: u32) -> bool {
+        self.permits(address)
     }
 
     /// Bits per second on the wire. The two codes without a meaning give the
@@ -509,4 +568,573 @@ impl MapleHost {
             _ => None,
         }
     }
+}
+
+/// Raw 32-bit Maple frame header, keeping the command byte uninterpreted so
+/// vendor commands (such as NAOMI MIE command `0x86`) pass through unmodified.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+pub struct RawHeader {
+    /// Raw command byte (standard console code or vendor command).
+    #[id(1)]
+    pub command: u8,
+    /// Recipient address byte (bits `7:6` port, bit 5 main, bits `4:0` sockets).
+    #[id(2)]
+    pub recipient: u8,
+    /// Sender address byte.
+    #[id(3)]
+    pub sender: u8,
+    /// Declared additional payload words (`0..=255`), independent of the DMA
+    /// descriptor's transmitted word count.
+    #[id(4)]
+    pub payload_words: u8,
+}
+
+impl RawHeader {
+    /// Decodes a little-endian header word as stored in guest RAM.
+    #[must_use]
+    pub const fn from_word(word: u32) -> Self {
+        let [command, recipient, sender, payload_words] = word.to_le_bytes();
+        Self {
+            command,
+            recipient,
+            sender,
+            payload_words,
+        }
+    }
+
+    /// Encodes this header into its little-endian word representation.
+    #[must_use]
+    pub const fn to_word(self) -> u32 {
+        u32::from_le_bytes([
+            self.command,
+            self.recipient,
+            self.sender,
+            self.payload_words,
+        ])
+    }
+
+    /// Port index (`0..=3`) encoded in bits `7:6` of [`Self::recipient`].
+    #[must_use]
+    pub const fn port(self) -> u8 {
+        self.recipient >> 6
+    }
+
+    /// Builds a reply header with `sender` and `recipient` swapped.
+    #[must_use]
+    pub const fn reply(self, command: u8, payload_words: u8) -> Self {
+        Self {
+            command,
+            recipient: self.sender,
+            sender: self.recipient,
+            payload_words,
+        }
+    }
+}
+
+/// Computes the Maple wire XOR check byte over all header and payload words.
+///
+/// Because XOR is commutative and associative, folding little-endian RAM bytes
+/// gives the exact same check byte as folding reversed wire byte order.
+#[must_use]
+pub fn xor_checksum(words: &[u32]) -> u8 {
+    let mut check = 0u8;
+    for &word in words {
+        for byte in word.to_le_bytes() {
+            check ^= byte;
+        }
+    }
+    check
+}
+
+/// Result of polling a [`MapleEndpoint`] for the next reply chunk of an
+/// in-flight frame.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MapleReplyPoll {
+    /// The endpoint is still running or preparing its next staging buffer.
+    /// Re-poll no earlier than `retry_at` unless the `SB_MSYS` timeout expires
+    /// first.
+    Pending { retry_at: Option<u64> },
+    /// The endpoint wrote `words` reply words into the caller's slice. When
+    /// `is_final` is `false`, continuation remains active for subsequent
+    /// buffer chunks; when `true`, the frame finishes.
+    Chunk { words: usize, is_final: bool },
+    /// The endpoint will not answer this frame (disconnected port or ignored
+    /// command). Wait until the `SB_MSYS` timeout expires, then store
+    /// [`NO_RESPONSE`].
+    Silent,
+    /// Wire reply failed XOR/parity verification; store [`PARITY_ERROR`] and
+    /// finish the entry.
+    ParityError,
+}
+
+/// Programmable or synchronous Maple bus endpoint (e.g. NAOMI 315-6146 MIE or
+/// Atomiswave JAMMA Maple I/O).
+pub trait MapleEndpoint {
+    /// Delivers the raw transmitted frame words (`1..=256`, matching the DMA
+    /// descriptor length) sent to `port` at tick `now`.
+    fn submit_frame(&mut self, port: u8, words: &[u32], now: u64);
+
+    /// Polls `port` at tick `now` for the next reply chunk, writing produced
+    /// words into `out` (up to `out.len()` words).
+    fn poll_reply(&mut self, port: u8, now: u64, out: &mut [u32]) -> MapleReplyPoll;
+
+    /// Handles a non-frame line pattern (`Reset`, `LightGun`, `LightGunReturn`,
+    /// `Nop`) on `port` at tick `now`.
+    fn line_pattern(&mut self, _port: u8, _pattern: Pattern, _now: u64) {}
+
+    /// Notifies `port` that the host timed out waiting for a reply at `now`.
+    fn on_timeout(&mut self, _port: u8, _now: u64) {}
+}
+
+/// Memory port used by [`MapleContinuation`] to read DMA table words/frames
+/// and write replies.
+pub trait MapleMemory {
+    /// Reads one 32-bit little-endian word from physical `address`.
+    fn read_word(&mut self, address: u32) -> u32;
+
+    /// Writes one 32-bit little-endian word to physical `address`.
+    fn write_word(&mut self, address: u32, value: u32);
+}
+
+/// Timing context for one [`MapleContinuation::step`] call in the board's
+/// local tick domain.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MapleClock {
+    /// Current emulated tick.
+    pub now: u64,
+    /// Timeout duration converted from [`MapleHost::timeout`] into the board's
+    /// tick domain.
+    pub timeout_ticks: u64,
+}
+
+/// Phase of [`MapleContinuation`].
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[repr(u8)]
+pub enum ContinuationPhase {
+    /// No frame is currently in flight.
+    #[default]
+    Idle = 0,
+    /// A raw frame was submitted and the host is waiting for initial or
+    /// subsequent reply chunks across staging buffer boundaries.
+    AwaitingReply = 1,
+    /// The endpoint declared silence and the host is waiting for the
+    /// `SB_MSYS` timeout deadline before storing [`NO_RESPONSE`].
+    WaitingSilence = 2,
+}
+
+/// Result of one [`MapleContinuation::step`] call.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MapleStepOutcome {
+    /// No Maple DMA transfer is active.
+    Idle,
+    /// A `VBlank`-triggered transfer is waiting for [`MapleHost::delay_over`].
+    WaitingDelay,
+    /// An in-flight frame is still waiting for a reply chunk or silence
+    /// timeout.
+    Pending {
+        port: u8,
+        retry_at: Option<u64>,
+        deadline: u64,
+    },
+    /// A non-final reply chunk was stored; continuation remains active for
+    /// further chunks across buffer boundaries.
+    ChunkReceived {
+        port: u8,
+        chunk_words: u16,
+        total_words: u16,
+        deadline: u64,
+    },
+    /// The final reply chunk committed and [`MapleHost::done`] was called.
+    Completed { port: u8, total_words: u16 },
+    /// The reply timed out; [`NO_RESPONSE`] was stored (if permitted by
+    /// `SB_MDAPRO`) and [`MapleHost::done`] was called.
+    TimedOut { port: u8 },
+    /// A parity error occurred; [`PARITY_ERROR`] was stored (if permitted by
+    /// `SB_MDAPRO`) and [`MapleHost::done`] was called.
+    ParityError { port: u8 },
+    /// A line pattern entry executed and [`MapleHost::done`] was called.
+    LinePattern { port: u8, pattern: Pattern },
+}
+
+#[derive(Clone, Copy)]
+struct FrameStart {
+    port: u8,
+    address: u32,
+    words: u32,
+    reply: Option<u32>,
+}
+
+#[derive(Clone, Copy)]
+struct ChunkReply<'a> {
+    now: u64,
+    words: &'a [u32],
+    is_final: bool,
+}
+
+/// Resumable host-side continuation state for raw Maple frame exchanges.
+///
+/// Kept as a companion [`Pod`] block to [`MapleHost`] so arcade boards can
+/// persist multi-buffer vendor replies and pending deadlines without altering
+/// Dreamcast's saved-state layout for [`MapleHost`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+pub struct MapleContinuation {
+    #[id(1)]
+    phase: ContinuationPhase,
+    #[id(2)]
+    port: u8,
+    #[id(3)]
+    has_reply_addr: bool,
+    #[id(4)]
+    reply_addr: u32,
+    #[id(5)]
+    received_words: u16,
+    #[id(6)]
+    deadline: u64,
+    #[id(7)]
+    retry_at: Option<u64>,
+}
+
+impl Default for MapleContinuation {
+    fn default() -> Self {
+        Self::blank()
+    }
+}
+
+impl MapleContinuation {
+    const fn blank() -> Self {
+        Self {
+            phase: ContinuationPhase::Idle,
+            port: 0,
+            has_reply_addr: false,
+            reply_addr: 0,
+            received_words: 0,
+            deadline: 0,
+            retry_at: None,
+        }
+    }
+
+    /// Validates a restored continuation state.
+    #[must_use]
+    pub const fn is_valid(&self) -> bool {
+        self.received_words <= MAX_FRAME_WORDS_U16
+            && self.port <= 3
+            && (!matches!(self.phase, ContinuationPhase::Idle) || self.received_words == 0)
+    }
+
+    /// Current continuation phase (side-effect-free).
+    #[must_use]
+    pub const fn phase(&self) -> ContinuationPhase {
+        self.phase
+    }
+
+    /// Port of the in-flight frame when active (side-effect-free).
+    #[must_use]
+    pub const fn port(&self) -> u8 {
+        self.port
+    }
+
+    /// Reply words received so far for the current frame (side-effect-free).
+    #[must_use]
+    pub const fn received_words(&self) -> u16 {
+        self.received_words
+    }
+
+    /// Timeout deadline of the current frame (side-effect-free).
+    #[must_use]
+    pub const fn deadline(&self) -> u64 {
+        self.deadline
+    }
+
+    /// Earliest tick at which the scheduler should re-poll this continuation,
+    /// bounded by [`Self::deadline`]. `None` when idle.
+    #[must_use]
+    pub const fn next_poll_at(&self) -> Option<u64> {
+        match self.phase {
+            ContinuationPhase::Idle => None,
+            ContinuationPhase::WaitingSilence => Some(self.deadline),
+            ContinuationPhase::AwaitingReply => match self.retry_at {
+                Some(retry) if retry < self.deadline => Some(retry),
+                _ => Some(self.deadline),
+            },
+        }
+    }
+
+    /// Clears any in-flight exchange state.
+    pub const fn reset(&mut self) {
+        *self = Self::blank();
+    }
+
+    /// Advances the Maple table walk or polls an in-flight raw frame exchange.
+    pub fn step<E: MapleEndpoint, M: MapleMemory>(
+        &mut self,
+        host: &mut MapleHost,
+        endpoint: &mut E,
+        memory: &mut M,
+        irq: &mut Interrupts,
+        clock: MapleClock,
+    ) -> MapleStepOutcome {
+        if self.phase != ContinuationPhase::Idle {
+            if !matches!(host.step(), Some(Step::Frame { .. })) {
+                self.reset();
+            } else if self.phase == ContinuationPhase::WaitingSilence {
+                return self.step_silence(host, endpoint, memory, irq, clock.now);
+            } else {
+                return self.poll_active_reply(host, endpoint, memory, irq, clock.now);
+            }
+        }
+        loop {
+            match host.step() {
+                None => {
+                    return if host.busy() {
+                        MapleStepOutcome::WaitingDelay
+                    } else {
+                        MapleStepOutcome::Idle
+                    };
+                }
+                Some(Step::Word { address }) => {
+                    let word = memory.read_word(address);
+                    host.word(word, irq);
+                }
+                Some(Step::Line { port, pattern }) => {
+                    endpoint.line_pattern(port, pattern, clock.now);
+                    host.done(irq);
+                    return MapleStepOutcome::LinePattern { port, pattern };
+                }
+                Some(Step::Frame {
+                    port,
+                    address,
+                    words,
+                    reply,
+                }) => {
+                    return self.begin_frame(
+                        host,
+                        endpoint,
+                        memory,
+                        irq,
+                        clock,
+                        FrameStart {
+                            port,
+                            address,
+                            words,
+                            reply,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    fn step_silence<E: MapleEndpoint, M: MapleMemory>(
+        &mut self,
+        host: &mut MapleHost,
+        endpoint: &mut E,
+        memory: &mut M,
+        irq: &mut Interrupts,
+        now: u64,
+    ) -> MapleStepOutcome {
+        let port = self.port;
+        if now >= self.deadline {
+            endpoint.on_timeout(port, now);
+            self.finish_status_word(host, memory, irq, NO_RESPONSE);
+            MapleStepOutcome::TimedOut { port }
+        } else {
+            MapleStepOutcome::Pending {
+                port,
+                retry_at: Some(self.deadline),
+                deadline: self.deadline,
+            }
+        }
+    }
+
+    fn begin_frame<E: MapleEndpoint, M: MapleMemory>(
+        &mut self,
+        host: &mut MapleHost,
+        endpoint: &mut E,
+        memory: &mut M,
+        irq: &mut Interrupts,
+        clock: MapleClock,
+        frame: FrameStart,
+    ) -> MapleStepOutcome {
+        let mut tx = [0u32; MAX_FRAME_WORDS];
+        let count = usize::try_from(frame.words)
+            .unwrap_or(MAX_FRAME_WORDS)
+            .min(MAX_FRAME_WORDS);
+        for (index, slot) in tx.iter_mut().take(count).enumerate() {
+            let offset = u32::try_from(index).unwrap_or(0).wrapping_mul(4);
+            *slot = memory.read_word(frame.address.wrapping_add(offset));
+        }
+        self.phase = ContinuationPhase::AwaitingReply;
+        self.port = frame.port;
+        self.has_reply_addr = frame.reply.is_some();
+        self.reply_addr = frame.reply.unwrap_or(0);
+        self.received_words = 0;
+        self.deadline = clock.now.saturating_add(clock.timeout_ticks);
+        self.retry_at = None;
+        endpoint.submit_frame(frame.port, &tx[..count], clock.now);
+        self.poll_active_reply(host, endpoint, memory, irq, clock.now)
+    }
+
+    fn poll_active_reply<E: MapleEndpoint, M: MapleMemory>(
+        &mut self,
+        host: &mut MapleHost,
+        endpoint: &mut E,
+        memory: &mut M,
+        irq: &mut Interrupts,
+        now: u64,
+    ) -> MapleStepOutcome {
+        let port = self.port;
+        if now >= self.deadline {
+            endpoint.on_timeout(port, now);
+            self.finish_status_word(host, memory, irq, NO_RESPONSE);
+            return MapleStepOutcome::TimedOut { port };
+        }
+        if self.retry_at.is_some_and(|retry| now < retry) {
+            return MapleStepOutcome::Pending {
+                port,
+                retry_at: self.retry_at,
+                deadline: self.deadline,
+            };
+        }
+        let mut rx = [0u32; MAX_FRAME_WORDS];
+        match endpoint.poll_reply(port, now, &mut rx) {
+            MapleReplyPoll::Pending { retry_at } => {
+                self.handle_pending(host, endpoint, memory, irq, now, retry_at)
+            }
+            MapleReplyPoll::Silent => self.handle_silent(host, endpoint, memory, irq, now),
+            MapleReplyPoll::ParityError => {
+                self.finish_status_word(host, memory, irq, PARITY_ERROR);
+                MapleStepOutcome::ParityError { port }
+            }
+            MapleReplyPoll::Chunk { words, is_final } => {
+                let count = words.min(rx.len());
+                self.handle_chunk(
+                    host,
+                    endpoint,
+                    memory,
+                    irq,
+                    ChunkReply {
+                        now,
+                        words: &rx[..count],
+                        is_final,
+                    },
+                )
+            }
+        }
+    }
+
+    fn handle_pending<E: MapleEndpoint, M: MapleMemory>(
+        &mut self,
+        host: &mut MapleHost,
+        endpoint: &mut E,
+        memory: &mut M,
+        irq: &mut Interrupts,
+        now: u64,
+        retry_at: Option<u64>,
+    ) -> MapleStepOutcome {
+        let port = self.port;
+        if now >= self.deadline {
+            endpoint.on_timeout(port, now);
+            self.finish_status_word(host, memory, irq, NO_RESPONSE);
+            MapleStepOutcome::TimedOut { port }
+        } else {
+            self.retry_at = retry_at;
+            MapleStepOutcome::Pending {
+                port,
+                retry_at,
+                deadline: self.deadline,
+            }
+        }
+    }
+
+    fn handle_silent<E: MapleEndpoint, M: MapleMemory>(
+        &mut self,
+        host: &mut MapleHost,
+        endpoint: &mut E,
+        memory: &mut M,
+        irq: &mut Interrupts,
+        now: u64,
+    ) -> MapleStepOutcome {
+        let port = self.port;
+        if now >= self.deadline {
+            endpoint.on_timeout(port, now);
+            self.finish_status_word(host, memory, irq, NO_RESPONSE);
+            MapleStepOutcome::TimedOut { port }
+        } else {
+            self.phase = ContinuationPhase::WaitingSilence;
+            self.retry_at = Some(self.deadline);
+            MapleStepOutcome::Pending {
+                port,
+                retry_at: Some(self.deadline),
+                deadline: self.deadline,
+            }
+        }
+    }
+
+    fn handle_chunk<E: MapleEndpoint, M: MapleMemory>(
+        &mut self,
+        host: &mut MapleHost,
+        endpoint: &mut E,
+        memory: &mut M,
+        irq: &mut Interrupts,
+        reply: ChunkReply<'_>,
+    ) -> MapleStepOutcome {
+        let port = self.port;
+        if reply.now >= self.deadline {
+            endpoint.on_timeout(port, reply.now);
+            self.finish_status_word(host, memory, irq, NO_RESPONSE);
+            return MapleStepOutcome::TimedOut { port };
+        }
+        if reply.words.is_empty() && !reply.is_final {
+            return self.handle_pending(host, endpoint, memory, irq, reply.now, None);
+        }
+        if reply.words.is_empty() && self.received_words == 0 {
+            return self.handle_silent(host, endpoint, memory, irq, reply.now);
+        }
+        let mut written = 0u16;
+        for &word in reply.words {
+            if self.received_words >= MAX_FRAME_WORDS_U16 {
+                break;
+            }
+            let byte_offset = u32::from(self.received_words).wrapping_mul(4);
+            let word_addr = self.reply_addr.wrapping_add(byte_offset);
+            if self.has_reply_addr && host.permits_address(word_addr) {
+                memory.write_word(word_addr, word);
+            }
+            self.received_words += 1;
+            written += 1;
+        }
+        if reply.is_final {
+            let total_words = self.received_words;
+            self.reset();
+            host.done(irq);
+            MapleStepOutcome::Completed { port, total_words }
+        } else {
+            self.retry_at = Some(reply.now);
+            MapleStepOutcome::ChunkReceived {
+                port,
+                chunk_words: written,
+                total_words: self.received_words,
+                deadline: self.deadline,
+            }
+        }
+    }
+
+    fn finish_status_word<M: MapleMemory>(
+        &mut self,
+        host: &mut MapleHost,
+        memory: &mut M,
+        irq: &mut Interrupts,
+        word: u32,
+    ) {
+        if self.has_reply_addr && host.permits_address(self.reply_addr) {
+            memory.write_word(self.reply_addr, word);
+        }
+        self.reset();
+        host.done(irq);
+    }
+}
+
+const fn widen_u32(value: u32) -> u64 {
+    let [b0, b1, b2, b3] = value.to_le_bytes();
+    u64::from_le_bytes([b0, b1, b2, b3, 0, 0, 0, 0])
 }

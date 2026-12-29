@@ -2,8 +2,11 @@
 //! # Sega Dreamcast Holly system chip
 //!
 //! **Used in:** every Sega Dreamcast console board (HKT-3000 family and
-//! later revisions). The NAOMI arcade boards carry a related part and are out
-//! of scope. (official \[1])
+//! later revisions), Sega NAOMI / NAOMI 2 (315-6267 / 315-6318A), and Sammy
+//! Atomiswave (315-6267 / 315-6318A). Shared bus DMA, G1, interrupt and Maple
+//! contracts serve all three boards while keeping Dreamcast defaults intact.
+//! (Dreamcast: official \[1]; NAOMI and Atomiswave: single-source via the
+//! board studies)
 //!
 //! **Status:** skeleton. This crate holds the register map and the bit
 //! fields, the interrupt block (`sb.rs`), the sync generator (`spg.rs`), the
