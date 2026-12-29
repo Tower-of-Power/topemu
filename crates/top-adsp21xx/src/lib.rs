@@ -343,6 +343,10 @@ impl Adsp21xx {
         }
         self.tick_timer();
         self.tick_ports(bus);
+        // RX autobuffering can write SYS. Boot byte zero is due next clock.
+        if self.s.boot.is_some() {
+            return Cycle::Boot;
+        }
         if self.s.wait != 0 {
             self.s.wait -= 1;
             return Cycle::Wait;

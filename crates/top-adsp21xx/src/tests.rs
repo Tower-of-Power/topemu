@@ -504,3 +504,52 @@ fn do_requires_space_on_both_stacks() {
     assert_eq!(state.pc_stack, before.pc_stack);
     assert_eq!(state.read_reg(3, 2) & 0xaa, 0x80);
 }
+
+#[test]
+fn sport_rx_reboot_suppresses_stale_instruction_issue() {
+    // The old PM starts with AX0 = 0x1234. The replacement sets AX0 = 0x5678.
+    let (mut cpu, mut bus) = start(&[0x41_2340, 0x02_8000]);
+    bus.boot = Fixture::new(&[0x45_6780]).boot;
+    cpu.write_reg(1, 0, 0x3fff); // I0 points at system control
+    cpu.write_dm(&mut bus, 0x3fef, 1);
+    cpu.write_dm(&mut bus, 0x3ff2, 0x400f);
+    cpu.write_dm(&mut bus, 0x3fff, 0x800);
+    bus.input = Some(0x200);
+    for _ in 0..31 {
+        cpu.step(&mut bus);
+    }
+    assert_eq!(cpu.read_reg(0, 0), 0x1234);
+    assert_eq!(cpu.step(&mut bus), Cycle::Boot);
+    assert_eq!(cpu.pc(), 0);
+    assert_eq!(cpu.read_reg(0, 0), 0);
+    assert_eq!(cpu.s.boot, Some(0));
+    for _ in 0..32 {
+        assert_eq!(cpu.step(&mut bus), Cycle::Boot);
+    }
+    assert_eq!(cpu.step(&mut bus), Cycle::Instruction(0));
+    assert_eq!(cpu.read_reg(0, 0), 0x5678);
+}
+
+#[test]
+fn sport_tx_word_matches_serial_bits_at_each_width() {
+    for width in 3..=16 {
+        let (mut cpu, mut bus) = start(&[0x02_8000]);
+        cpu.write_dm(&mut bus, 0x3ff2, 0x4000 | (width - 1));
+        cpu.write_dm(&mut bus, 0x3fff, 0x800);
+        cpu.write_reg(3, 11, 0xabcd);
+        for _ in 0..2 * width {
+            cpu.step(&mut bus);
+        }
+        let serial = bus
+            .bits
+            .iter()
+            .fold(0_u16, |word, &(_, data, _)| (word << 1) | u16::from(data));
+        assert_eq!(bus.bits.len(), usize::from(width));
+        assert_eq!(bus.tx, [(1, serial)], "width {width}");
+        match width {
+            8 => assert_eq!(serial, 0x00cd),
+            16 => assert_eq!(serial, 0xabcd),
+            _ => {}
+        }
+    }
+}

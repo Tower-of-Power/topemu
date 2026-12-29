@@ -155,11 +155,11 @@ impl Adsp21xx {
                 continue;
             }
             let number = u8::from(p == 1);
+            let ctrl = self.s.control[base + 3];
+            let width = u64::from(ctrl & 15) + 1;
             let port = &mut self.s.ports[p];
             port.phase += 1;
             if let Some(word) = port.tx_shift {
-                let ctrl = self.s.control[base + 3];
-                let width = u64::from(ctrl & 15) + 1;
                 // Frame padding follows the data. A supplied external
                 // frame clock is divided evenly over the active bits.
                 let clocks = if ctrl & 0x4000 == 0 {
@@ -181,7 +181,7 @@ impl Adsp21xx {
             let tx_irq = 16 >> (2 * p);
             let rx_irq = tx_irq >> 1;
             if let Some(word) = port.tx_shift.take() {
-                bus.sport_tx(number, word);
+                bus.sport_tx(number, word & (u16::MAX >> (16 - width)));
                 port.tx_shift = port.tx_holding.take();
                 if auto & 2 == 0 {
                     self.s.pending |= tx_irq;
