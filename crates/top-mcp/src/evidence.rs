@@ -811,6 +811,36 @@ fn select_layout_image<'a>(
     Ok((store, image))
 }
 
+fn build_layout_output(
+    prefix: &Prefix,
+    projection: &Projection,
+    filter: &Filter,
+    want_file: bool,
+) -> Result<(top_probe::layout::SourceLayout, Option<Vec<u8>>)> {
+    let (store, image) = select_layout_image(prefix, filter)?;
+    let (store_id, generation, producer) = (store.id, image.generation, filter.producer);
+    let claims = projection
+        .claims
+        .iter()
+        .filter(move |(location, ..)| {
+            location.store == store_id
+                && location.generation == generation
+                && producer.is_none_or(|p| p == location.producer)
+        })
+        .map(|&(at, flags, _, _)| layout::ByteClaim {
+            producer: at.producer,
+            start: at.start,
+            logical: at.logical,
+            flags,
+        });
+    let built = layout::build(store, image, claims)?;
+    let file = want_file
+        .then(|| built.manifest_json().map(String::into_bytes))
+        .transpose()
+        .map_err(|error| ToolError(error.to_string()))?;
+    Ok((built, file))
+}
+
 pub(crate) fn export(
     session: &mut Session,
     args: &Args,
@@ -859,28 +889,8 @@ pub(crate) fn export(
         let (output, bytes) = mesen_file(prefix, projection, &filter, snapshot, effective)?;
         (output, path.map(|_| bytes))
     } else if is_layout(args) {
-        let (store, image) = select_layout_image(prefix, &filter)?;
-        let (store_id, generation, producer) = (store.id, image.generation, filter.producer);
-        let claims = projection
-            .claims
-            .iter()
-            .filter(move |(location, ..)| {
-                location.store == store_id
-                    && location.generation == generation
-                    && producer.is_none_or(|p| p == location.producer)
-            })
-            .map(|&(at, flags, _, _)| layout::ByteClaim {
-                producer: at.producer,
-                start: at.start,
-                logical: at.logical,
-                flags,
-            });
-        let built = layout::build(store, image, claims)?;
+        let (built, file) = build_layout_output(prefix, projection, &filter, path.is_some())?;
         let output = layout::export_page(&built, snapshot, effective, cursor, limit)?;
-        let file = path
-            .map(|_| built.manifest_json().map(String::into_bytes))
-            .transpose()
-            .map_err(|error| ToolError(error.to_string()))?;
         (output, file)
     } else {
         let selection = Selection::new(projection, &filter, graph);

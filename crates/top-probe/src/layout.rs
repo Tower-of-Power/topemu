@@ -692,7 +692,7 @@ fn check_span_bounds(image_len: u64, span: &SpanSpec) -> Result<(), LayoutError>
         });
     }
     if let Some(align) = span.align
-        && (align == 0 || !align.is_power_of_two() || !span.start.is_multiple_of(u64::from(align)))
+        && (align == 0 || !align.is_power_of_two() || span.start % u64::from(align) != 0)
     {
         return Err(LayoutError::InvalidAlignment {
             start: span.start,
