@@ -64,8 +64,10 @@ impl FunctionSet {
     pub const GUN: Self = Self(1 << 7);
     /// Vibration function.
     pub const VIBRATION: Self = Self(1 << 8);
-    /// Pointing function.
+    /// Pointing function (`FT9`: mouse, trackball).
     pub const POINTING: Self = Self(1 << 9);
+    /// Alias for [`Self::POINTING`] (`FT9`, `0x0000_0200`).
+    pub const MOUSE: Self = Self::POINTING;
 
     /// The union of two sets.
     #[must_use]
