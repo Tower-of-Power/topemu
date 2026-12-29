@@ -104,37 +104,38 @@ impl MapleEndpoint for ScriptedEndpoint {
         self.active = self.responses.pop_front().unwrap_or_default();
     }
 
-    fn poll_reply(&mut self, port: u8, now: u64, out: &mut [u32]) -> MapleReplyPoll {
+    fn poll_reply(&mut self, _port: u8, now: u64, out: &mut [u32]) -> MapleReplyPoll {
         self.poll_count += 1;
-        match self.active.front() {
-            None => MapleReplyPoll::Silent,
-            Some(&ScriptStep::PendingUntil(ready_at)) => {
-                if now < ready_at {
-                    MapleReplyPoll::Pending {
-                        retry_at: Some(ready_at),
+        loop {
+            match self.active.front() {
+                None => return MapleReplyPoll::Silent,
+                Some(&ScriptStep::PendingUntil(ready_at)) => {
+                    if now < ready_at {
+                        return MapleReplyPoll::Pending {
+                            retry_at: Some(ready_at),
+                        };
                     }
-                } else {
                     self.active.pop_front();
-                    self.poll_reply(port, now, out)
                 }
-            }
-            Some(ScriptStep::Silent) => {
-                self.active.pop_front();
-                MapleReplyPoll::Silent
-            }
-            Some(ScriptStep::ParityError) => {
-                self.active.pop_front();
-                MapleReplyPoll::ParityError
-            }
-            Some(ScriptStep::Chunk { .. }) => {
-                let Some(ScriptStep::Chunk { words, is_final }) = self.active.pop_front() else {
-                    unreachable!();
-                };
-                let count = words.len().min(out.len());
-                out[..count].copy_from_slice(&words[..count]);
-                MapleReplyPoll::Chunk {
-                    words: count,
-                    is_final,
+                Some(ScriptStep::Silent) => {
+                    self.active.pop_front();
+                    return MapleReplyPoll::Silent;
+                }
+                Some(ScriptStep::ParityError) => {
+                    self.active.pop_front();
+                    return MapleReplyPoll::ParityError;
+                }
+                Some(ScriptStep::Chunk { .. }) => {
+                    let Some(ScriptStep::Chunk { words, is_final }) = self.active.pop_front()
+                    else {
+                        unreachable!();
+                    };
+                    let count = words.len().min(out.len());
+                    out[..count].copy_from_slice(&words[..count]);
+                    return MapleReplyPoll::Chunk {
+                        words: count,
+                        is_final,
+                    };
                 }
             }
         }
