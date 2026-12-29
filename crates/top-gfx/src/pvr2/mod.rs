@@ -976,44 +976,231 @@ mod tests {
     }
 
     #[test]
+    fn gpu02_frame_pins_prevent_mid_frame_eviction_under_small_budget() {
+        let mut scene = SceneBuilder::new(1, 0.25, 0xFF00_0000);
+        // Two distinct 8x8 RGBA8 textures = 256 bytes each (512 bytes > 256-byte budget).
+        for ty in 0..8_u32 {
+            for tx in 0..8_u32 {
+                scene.put_wide_u16(0x0001_0000 + 2 * twiddled_index(tx, ty, 3, 3), 0xFF00);
+                scene.put_wide_u16(0x0002_0000 + 2 * twiddled_index(tx, ty, 3, 3), 0xF0F0);
+            }
+        }
+        let left = scene.store_textured_quad(TexturedQuadDesc {
+            isp: ALWAYS | TEXTURED,
+            tsp: REPLACE,
+            tex: ARGB4444 | (0x0001_0000 / 8),
+            rect: [0, 0, 16, 32],
+            uv: [0.0, 0.0, 1.0, 1.0],
+            z: 0.5,
+            base: 0xFFFF_FFFF,
+            offset: None,
+        });
+        let right = scene.store_textured_quad(TexturedQuadDesc {
+            isp: ALWAYS | TEXTURED,
+            tsp: REPLACE,
+            tex: ARGB4444 | (0x0002_0000 / 8),
+            rect: [16, 0, 32, 32],
+            uv: [0.0, 0.0, 1.0, 1.0],
+            z: 0.5,
+            base: 0xFFFF_FFFF,
+            offset: None,
+        });
+        scene.push_all(OPAQUE, left);
+        scene.push_all(OPAQUE, right);
+        scene.finalize_regions();
+
+        let snap = scene.snapshot();
+        let expected = render_pvr2_rgba8(&snap, 32, 32);
+
+        let mut atlas = GpuTextureAtlas::with_budget(256);
+        let translated =
+            translate_snapshot_with_atlas(&snap, TranslateConfig::native(32, 32), &mut atlas)
+                .expect("translation succeeds under tight budget");
+        assert_eq!(atlas.texture_count(), 2);
+        assert_eq!(atlas.binding_count(), 2);
+
+        let mut backend = SoftwareFallbackBackend::default();
+        let actual = backend
+            .submit_and_readback_with_textures(&translated.draw_list, Some(&atlas))
+            .expect("pinned frame bindings remain resolvable without UnknownTexture");
+        let diff = compare_rgba8(&expected, &actual.rgba8, 32, 32, CompareMask::Full).unwrap();
+        assert!(
+            diff.is_full_frame_exact(),
+            "small-budget textured scene diverged: {diff:?}"
+        );
+
+        // Starting the next frame releases previous-frame pins back to budget.
+        atlas.begin_frame();
+        assert!(atlas.texture_count() <= 1);
+    }
+
+    #[test]
+    fn gpu01_revisited_tile_flat_background_reset_and_keep_z_parity() {
+        let mut scene = SceneBuilder::new(2, 0.25, 0xFF10_2030);
+        let t0_first =
+            scene.store_flat_quad(GREATER_OR_EQUAL, REPLACE, [0, 0, 32, 32], 0.8, 0xFFE0_2020);
+        let t0_second =
+            scene.store_flat_quad(GREATER_OR_EQUAL, REPLACE, [8, 8, 24, 24], 0.5, 0xFF20_E040);
+        let t1_first =
+            scene.store_flat_quad(GREATER_OR_EQUAL, REPLACE, [32, 0, 64, 32], 0.8, 0xFF20_40E0);
+        let t1_occluded =
+            scene.store_flat_quad(GREATER_OR_EQUAL, REPLACE, [40, 8, 56, 24], 0.5, 0xFFF0_E010);
+        let t1_near = scene.store_flat_quad(
+            GREATER_OR_EQUAL,
+            REPLACE,
+            [44, 12, 52, 20],
+            0.9,
+            0xFF20_E0E0,
+        );
+
+        // Build 4 explicit region entries:
+        // 0: tile 0 (keep_z = false), draws red at z=0.8
+        // 1: tile 0 revisited (keep_z = false -> resets colour & depth), draws green at z=0.5
+        // 2: tile 1 (keep_z = false, no_flush = true), draws blue at z=0.8
+        // 3: tile 1 revisited (keep_z = true -> keeps colour & depth), draws yellow (z=0.5) + cyan (z=0.9)
+        let entries: [(u32, &[u32]); 4] = [
+            (0_u32, &[t0_first]),
+            (0_u32, &[t0_second]),
+            ((1_u32 << 28) | (1 << 2), &[t1_first]),
+            (
+                (1_u32 << 31) | (1 << 30) | (1 << 2),
+                &[t1_occluded, t1_near],
+            ),
+        ];
+        let mut region_addr = REGIONS;
+        let mut list_addr = LISTS;
+        for (control, opaque_items) in entries {
+            scene.put_word(region_addr, control);
+            scene.put_word(region_addr + 4, list_addr);
+            for &word in opaque_items {
+                scene.put_word(list_addr, word);
+                list_addr += 4;
+            }
+            scene.put_word(list_addr, 0xF000_0000);
+            list_addr += 4;
+            for empty_slot in 1..5_u32 {
+                scene.put_word(region_addr + 4 + 4 * empty_slot, 1 << 31);
+            }
+            region_addr += 24;
+        }
+
+        let snap = scene.snapshot();
+        let expected = render_pvr2_rgba8(&snap, 64, 32);
+        let (translated, _) = translate_snapshot(&snap, TranslateConfig::native(64, 32)).unwrap();
+        assert_eq!(translated.stats.regions_visited, 4);
+        assert_eq!(translated.stats.background_draws, 1);
+
+        let mut backend = SoftwareFallbackBackend::default();
+        let actual = backend.submit_and_readback(&translated.draw_list).unwrap();
+        let diff = compare_rgba8(&expected, &actual.rgba8, 64, 32, CompareMask::Full).unwrap();
+        assert!(
+            diff.is_full_frame_exact(),
+            "revisited tile background reset / keep_z diverged: {diff:?}"
+        );
+    }
+
+    #[test]
+    fn gpu01_half_offset_split_isp_tsp_and_negative_quad_clamp_parity() {
+        let mut scene = SceneBuilder::new(1, 0.25, 0xFF00_0000);
+        scene.registers.half_offset = 1; // ISP pixel centres (0.5), TSP pixel corners (0.0)
+        scene.param_end = 0;
+        let _ = scene.store_gouraud_tri(
+            0,
+            REPLACE,
+            [
+                (0.0, 0.0, 0.25, 0xFF20_2040),
+                (32.0, 0.0, 0.25, 0xFF60_2040),
+                (0.0, 32.0, 0.25, 0xFF20_6040),
+            ],
+        );
+
+        let tri = scene.store_gouraud_tri(
+            GREATER_OR_EQUAL,
+            REPLACE,
+            [
+                (8.0, 8.0, 0.75, 0xFF20_2020),
+                (24.0, 8.0, 0.75, 0xFFE0_2020),
+                (24.0, 24.0, 0.75, 0xFFE0_E020),
+            ],
+        );
+        scene.push_all(OPAQUE, tri);
+        scene.finalize_regions();
+
+        let snap = scene.snapshot();
+        let expected = render_pvr2_rgba8(&snap, 32, 32);
+        let (translated, _) = translate_snapshot(&snap, TranslateConfig::native(32, 32)).unwrap();
+        let mut backend = SoftwareFallbackBackend::default();
+        let actual = backend.submit_and_readback(&translated.draw_list).unwrap();
+        let diff = compare_rgba8(&expected, &actual.rgba8, 32, 32, CompareMask::Full).unwrap();
+        assert!(
+            diff.is_full_frame_exact(),
+            "HALF_OFFSET=1 split ISP/TSP parity diverged: {diff:?}"
+        );
+
+        // Verify negative extrapolated quad corner 3 clamps to 0 (never wraps to 255):
+        // plane R(x,y) = c0 + (c1 - c0)*(x/16) + (c2 - c1)*(y/16), so at (0, 16)
+        // R = 10 + 10 - 200 = -180 < 0.
+        let mut clamp_scene = SceneBuilder::new(1, 0.25, 0xFF00_0000);
+        let mut words = vec![ALWAYS | GOURAUD, REPLACE, 0];
+        for (x, y, z, col) in [
+            (0.0_f32, 0.0_f32, 0.5_f32, 0xFF0A_0A0A_u32),
+            (16.0, 0.0, 0.5, 0xFFC8_C8C8),
+            (16.0, 16.0, 0.5, 0xFF0A_0A0A),
+            (0.0, 16.0, 0.5, 0x0000_0000),
+        ] {
+            words.extend([x, y, z].map(f32::to_bits));
+            words.push(col);
+        }
+        let start = clamp_scene.append_params(&words);
+        clamp_scene.push_all(OPAQUE, 0xA020_0000 | start);
+        clamp_scene.finalize_regions();
+        let clamp_snap = clamp_scene.snapshot();
+        let (clamp_frame, _) =
+            translate_snapshot(&clamp_snap, TranslateConfig::native(32, 32)).unwrap();
+        let corner3 = clamp_frame.draw_list.vertices()[3];
+        assert_eq!(corner3.base_color, [0, 0, 0, 255]);
+    }
+
+    #[test]
     fn gpu01_02_parity_report_verifies_all_exact() {
         let mut report = ParityReport::new();
         let mut backend = SoftwareFallbackBackend::default();
 
-        let cases: [(&str, SceneBuilder, u32, u32); 5] = [
+        let cases: [(&str, fn() -> SceneBuilder, u32, u32); 5] = [
             (
                 "gpu01_opaque_depth_cull_strip",
-                build_opaque_depth_cull_strip_scene(),
+                build_opaque_depth_cull_strip_scene,
                 32,
                 32,
             ),
             (
                 "gpu01_gouraud_and_bg_plane",
-                build_gouraud_and_bg_scene(),
+                build_gouraud_and_bg_scene,
                 32,
                 32,
             ),
             (
                 "gpu01_punch_through_pt_alpha_ref",
-                build_punch_through_scene(),
+                build_punch_through_scene,
                 32,
                 32,
             ),
             (
                 "gpu02_all_texture_formats",
-                build_all_texture_formats_scene(),
+                build_all_texture_formats_scene,
                 64,
                 32,
             ),
             (
                 "gpu02_uv_address_and_bilinear_filter",
-                build_uv_address_and_filter_scene(),
+                build_uv_address_and_filter_scene,
                 64,
                 32,
             ),
         ];
 
-        for (name, scene, width, height) in cases {
+        for (name, build_scene, width, height) in cases {
+            let scene = build_scene();
             let snap = scene.snapshot();
             let expected = render_pvr2_rgba8(&snap, width, height);
             let (translated, atlas) =

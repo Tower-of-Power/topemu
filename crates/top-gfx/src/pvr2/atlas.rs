@@ -69,7 +69,7 @@
 #![forbid(unsafe_code)]
 
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use top_pvr2::cache::{DEFAULT_CACHE_BUDGET_BYTES, TextureCache, TextureKey};
 use top_pvr2::scene::Snapshot;
@@ -318,12 +318,24 @@ impl BindingSignature {
 /// surgical VRAM/palette dirty invalidation while maintaining deduplicated
 /// RGBA8 payloads and deterministic `texture_id` bindings for `DrawList`
 /// submission.
+///
+/// ## Frame lifecycle
+///
+/// Every texture bound during a frame is pinned in the atlas until
+/// [`Self::begin_frame`] is called for the next frame (which
+/// [`super::translate::translate_snapshot_with_atlas`] invokes automatically).
+/// Pinning ensures `TextureCache` LRU evictions never drop a `texture_id`
+/// mid-frame even when a single frame references more bytes than the cache
+/// budget. Callers should follow the lifecycle:
+/// **translate → submit → invalidate (on subsequent VRAM/palette writes) →
+/// next frame**.
 #[derive(Debug)]
 pub struct GpuTextureAtlas {
     cache: TextureCache,
     entries: BTreeMap<TextureKey, GpuTextureEntry>,
     bindings: BTreeMap<u64, GpuTextureBinding>,
     binding_ids: BTreeMap<BindingSignature, u64>,
+    pinned_keys: BTreeSet<TextureKey>,
     revisions: BTreeMap<TextureKey, u64>,
     epoch: u64,
     stats: AtlasStats,
@@ -351,10 +363,21 @@ impl GpuTextureAtlas {
             entries: BTreeMap::new(),
             bindings: BTreeMap::new(),
             binding_ids: BTreeMap::new(),
+            pinned_keys: BTreeSet::new(),
             revisions: BTreeMap::new(),
             epoch: 0,
             stats: AtlasStats::default(),
         }
+    }
+
+    /// Release texture pins held for the previous frame and evict any entries
+    /// that were already dropped from the underlying [`TextureCache`].
+    ///
+    /// Called automatically at the start of
+    /// [`super::translate::translate_snapshot_with_atlas`].
+    pub fn begin_frame(&mut self) {
+        self.pinned_keys.clear();
+        self.prune_uncached_entries(true);
     }
 
     /// Current atlas hit, decode, binding, invalidation, and eviction counters.
@@ -530,6 +553,7 @@ impl GpuTextureAtlas {
         self.entries.clear();
         self.bindings.clear();
         self.binding_ids.clear();
+        self.pinned_keys.clear();
         self.stats.invalidations += removed;
     }
 
@@ -606,6 +630,7 @@ impl GpuTextureAtlas {
         key: TextureKey,
     ) -> (u32, u32, u32, DirtyInvalidationKey) {
         if let Some(entry) = self.entries.get(&key) {
+            self.pinned_keys.insert(key);
             self.stats.texture_hits += 1;
             return (
                 entry.width,
@@ -671,6 +696,7 @@ impl GpuTextureAtlas {
             invalidation,
         };
         self.entries.insert(key, entry);
+        self.pinned_keys.insert(key);
         self.stats.texture_decodes += 1;
         (width, height, mip_levels, invalidation)
     }
@@ -688,9 +714,11 @@ impl GpuTextureAtlas {
 
     fn prune_uncached_entries(&mut self, is_eviction: bool) {
         let cache = &self.cache;
+        let pinned = &self.pinned_keys;
         let mut removed = 0_u64;
         self.entries.retain(|key, _| {
-            if cache.contains(key) {
+            let keep = cache.contains(key) || (is_eviction && pinned.contains(key));
+            if keep {
                 true
             } else {
                 removed += 1;
@@ -703,6 +731,9 @@ impl GpuTextureAtlas {
                 .retain(|_, binding| entries.contains_key(&binding.key));
             self.binding_ids
                 .retain(|sig, _| entries.contains_key(&sig.key));
+            if !is_eviction {
+                self.pinned_keys.retain(|key| entries.contains_key(key));
+            }
             if is_eviction {
                 self.stats.evictions += removed;
             } else {

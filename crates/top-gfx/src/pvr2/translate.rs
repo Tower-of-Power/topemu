@@ -21,7 +21,7 @@
 //! | `PARAM_BASE` | Base address for stored polygon/sprite parameter blocks |
 //! | `ISP_BACKGND_T`, `ISP_BACKGND_D` | Background plane colour/shading and initial `1/W` depth (`& !0xF`) |
 //! | `FPU_CULL_VAL` | Determinant area threshold for `CullMode::{Small, Negative, Positive}` |
-//! | `HALF_OFFSET[0]` | ISP pixel-centre vs pixel-corner sampling (`+0.5` vertex shift when `0`) |
+//! | `HALF_OFFSET[1:0]` | Independent ISP (`[0]`) coverage and TSP (`[1]`) shading half-pixel offsets |
 //! | `PT_ALPHA_REF[7:0]` | Punch-through alpha threshold (`alpha >= ref` passes and writes depth) |
 //! | `FB_X_CLIP`, `FB_Y_CLIP` | Hardware inclusive pixel clip window |
 //!
@@ -38,17 +38,33 @@
 //!    using exact `top_pvr2::number::Real` arithmetic.
 //! 3. **Quads derive corner 3 from corners 0..=2.** Matching `PowerVR2`
 //!    hardware (`crates/top-pvr2/src/params.rs` quirk 6), a quad's fourth
-//!    vertex contributes only `(X, Y)`; its `1/W`, UV, base colour, and offset
-//!    colour are evaluated on the plane through corners `(0, 1, 2)`.
-//! 4. **Punch-through ignores ISP depth compare and Z-write disable.** Every
+//!    vertex contributes only `(X, Y)`; its `1/W` and UV are evaluated
+//!    unclamped on the plane through corners `(0, 1, 2)`. Because
+//!    [`Vertex3d::base_color`] and [`Vertex3d::offset_color`] are ABI-fixed
+//!    `[u8; 4]` (`size_of::<Vertex3d>() == 28`, `ADR-0096` §1), extrapolated
+//!    corner-3 colours (and vertex colours shifted for split
+//!    `HALF_OFFSET[1] != HALF_OFFSET[0]`) clamp to `0..=255` at vertex
+//!    boundaries; arbitrary out-of-gamut colour-plane extrapolation is left to
+//!    dedicated plane-equation GPU shaders (`GPU-05+`).
+//! 4. **Background plane & revisited tiles.** Flat untextured backgrounds use
+//!    `DrawList::clear_color` / `clear_depth` on a tile's first visit; any
+//!    revisited tile with `RegionControl::keep_z() == false` (and every
+//!    non-flat/textured background tile) emits a tile-clipped background quad
+//!    with `DepthCompare::Always` and `depth_write = true` to reset both colour
+//!    and `ISP_BACKGND_D & !0xF`. Because `Vertex3d` carries one `position[2]`
+//!    slot (`bg_depth` for the depth buffer), tilted perspective background
+//!    planes evaluate exact corner colours/UVs at tile corners using the
+//!    background triangle's own `1/W` plane and interpolate linearly across the
+//!    tile quad.
+//! 5. **Punch-through ignores ISP depth compare and Z-write disable.** Every
 //!    punch-through draw uses [`DepthCompare::GreaterOrEqual`],
 //!    `depth_write = true`, [`BlendState::REPLACE`], and
 //!    `alpha_ref = PT_ALPHA_REF & 0xFF` (`crates/top-pvr2/src/passes.rs`
 //!    quirks 1, 3).
-//! 5. **Play-only internal scale guard.** Scales above [`InternalScale::NATIVE`]
+//! 6. **Play-only internal scale guard.** Scales above [`InternalScale::NATIVE`]
 //!    are rejected when `TranslateConfig::exact_profile` is `true`
 //!    (`ADR-0096` §3).
-//! 6. **Translucent & modifier-volume lists.** Reserved for `GPU-03` and
+//! 7. **Translucent & modifier-volume lists.** Reserved for `GPU-03` and
 //!    `GPU-04`; non-empty translucent or modifier-volume list pointers are
 //!    counted in [`TranslateStats`] and skipped cleanly.
 //!
@@ -71,6 +87,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use top_pvr2::number::Real;
@@ -268,6 +285,10 @@ pub fn translate_snapshot_with_atlas(
         validate_user_clip(clip, config.width, config.height)?;
     }
 
+    // Release pins from any previous frame; all textures bound during this
+    // translation stay pinned in `atlas` until the next `begin_frame` call.
+    atlas.begin_frame();
+
     let fb_clip = fb_clip_rect(&snapshot.registers, config.width, config.height);
     let global_clip = match (fb_clip, config.user_clip) {
         (Some(fb), Some(user)) => intersect_rect(fb, user),
@@ -289,12 +310,9 @@ pub fn translate_snapshot_with_atlas(
         .clear_depth(bg_depth);
     let mut batcher = CommandBatcher::new(builder);
     let mut stats = TranslateStats::default();
-    let half_shift = if bit(snapshot.registers.half_offset, 0) {
-        0.0_f32
-    } else {
-        0.5_f32
-    };
+    let offsets = SampleOffsets::from_half_offset(snapshot.registers.half_offset);
     let alpha_ref = snapshot.registers.alpha_reference.to_le_bytes()[0];
+    let mut visited_tiles = BTreeSet::new();
 
     for region in snapshot.regions() {
         translate_region(
@@ -304,8 +322,9 @@ pub fn translate_snapshot_with_atlas(
             &bg,
             bg_flat_untextured,
             bg_depth,
-            half_shift,
+            offsets,
             alpha_ref,
+            &mut visited_tiles,
             atlas,
             &mut batcher,
             &mut stats,
@@ -316,6 +335,38 @@ pub fn translate_snapshot_with_atlas(
     Ok(TranslatedFrame { draw_list, stats })
 }
 
+/// Pixel sampling shifts derived from `HALF_OFFSET[1:0]`.
+#[derive(Clone, Copy, Debug)]
+struct SampleOffsets {
+    /// Added to vertex `(x, y)` so `draw3d` pixel centres `(x + 0.5, y + 0.5)`
+    /// evaluate ISP edges and depth at `(x + isp_half, y + isp_half)`.
+    isp_shift: f32,
+    /// Subtracted from background tile corners so plane evaluation matches TSP
+    /// `(x + tsp_half, y + tsp_half)`.
+    tsp_shift: f32,
+    /// `tsp_half - isp_half` (`0.0`, `-0.5`, or `+0.5`).
+    tsp_delta: Real,
+}
+
+impl SampleOffsets {
+    const fn from_half_offset(half_offset: u32) -> Self {
+        let isp_center = bit(half_offset, 0);
+        let tsp_center = bit(half_offset, 1);
+        let isp_shift = if isp_center { 0.0_f32 } else { 0.5_f32 };
+        let tsp_shift = if tsp_center { 0.0_f32 } else { 0.5_f32 };
+        let delta_bits = match (isp_center, tsp_center) {
+            (true, false) => 0xBF00_0000_u32,   // -0.5_f32
+            (false, true) => 0x3F00_0000_u32,   // +0.5_f32
+            (true, true) | (false, false) => 0, //  0.0_f32
+        };
+        Self {
+            isp_shift,
+            tsp_shift,
+            tsp_delta: Real::from_bits(delta_bits),
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn translate_region(
     snapshot: &Snapshot<'_>,
@@ -324,8 +375,9 @@ fn translate_region(
     bg: &Primitive,
     bg_flat_untextured: bool,
     bg_depth: f32,
-    half_shift: f32,
+    offsets: SampleOffsets,
     alpha_ref: u8,
+    visited_tiles: &mut BTreeSet<(u32, u32)>,
     atlas: &mut GpuTextureAtlas,
     batcher: &mut CommandBatcher,
     stats: &mut TranslateStats,
@@ -341,9 +393,10 @@ fn translate_region(
         stats.modifier_volume_lists_skipped += 1;
     }
 
+    let tile_coord = (region.control.tile_x(), region.control.tile_y());
     let tile_rect = Rect {
-        x: region.control.tile_x() * TILE_PIXELS,
-        y: region.control.tile_y() * TILE_PIXELS,
+        x: tile_coord.0 * TILE_PIXELS,
+        y: tile_coord.1 * TILE_PIXELS,
         width: TILE_PIXELS,
         height: TILE_PIXELS,
     };
@@ -352,13 +405,14 @@ fn translate_region(
         return Ok(());
     };
 
-    if !bg_flat_untextured && !region.control.keep_z() {
+    let revisited = !visited_tiles.insert(tile_coord);
+    if !region.control.keep_z() && (!bg_flat_untextured || revisited) {
         emit_background_quad(
             snapshot,
             bg,
             bg_depth,
             effective_clip,
-            half_shift,
+            offsets.tsp_shift,
             atlas,
             batcher,
             stats,
@@ -370,7 +424,7 @@ fn translate_region(
         region.lists[0],
         DrawPassKind::Opaque,
         effective_clip,
-        half_shift,
+        offsets,
         0,
         atlas,
         batcher,
@@ -382,7 +436,7 @@ fn translate_region(
         region.lists[4],
         DrawPassKind::PunchThrough,
         effective_clip,
-        half_shift,
+        offsets,
         alpha_ref,
         atlas,
         batcher,
@@ -473,7 +527,7 @@ fn emit_object_list(
     list: ListPointer,
     pass: DrawPassKind,
     clip: Rect,
-    half_shift: f32,
+    offsets: SampleOffsets,
     alpha_ref: u8,
     atlas: &mut GpuTextureAtlas,
     batcher: &mut CommandBatcher,
@@ -485,7 +539,7 @@ fn emit_object_list(
     for object in snapshot.objects(list) {
         for primitive in snapshot.primitives(object) {
             emit_primitive(
-                snapshot, &primitive, pass, clip, half_shift, alpha_ref, atlas, batcher, stats,
+                snapshot, &primitive, pass, clip, offsets, alpha_ref, atlas, batcher, stats,
             )?;
         }
     }
@@ -498,7 +552,7 @@ fn emit_primitive(
     primitive: &Primitive,
     pass: DrawPassKind,
     clip: Rect,
-    half_shift: f32,
+    offsets: SampleOffsets,
     alpha_ref: u8,
     atlas: &mut GpuTextureAtlas,
     batcher: &mut CommandBatcher,
@@ -511,13 +565,13 @@ fn emit_primitive(
         return Ok(());
     };
 
-    let Some(first_three) = build_first_three_vertices(primitive, half_shift) else {
+    let Some(first_three) = build_first_three_vertices(primitive, offsets) else {
         stats.primitives_culled += 1;
         return Ok(());
     };
 
     let fourth = if primitive.quad {
-        let Some(vertex) = build_fourth_quad_vertex(primitive, &first_three, half_shift) else {
+        let Some(vertex) = build_fourth_quad_vertex(primitive, &first_three, offsets) else {
             stats.primitives_culled += 1;
             return Ok(());
         };
@@ -592,7 +646,7 @@ fn emit_background_quad(
     bg: &Primitive,
     bg_depth: f32,
     clip: Rect,
-    half_shift: f32,
+    tsp_shift: f32,
     atlas: &mut GpuTextureAtlas,
     batcher: &mut CommandBatcher,
     stats: &mut TranslateStats,
@@ -612,9 +666,8 @@ fn emit_background_quad(
     let y1 = clip.y.saturating_add(clip.height) as f32;
 
     let corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
-    let verts = corners.map(|(px, py)| {
-        evaluate_background_vertex(bg, px, py, bg_depth, half_shift, isp.texture())
-    });
+    let verts = corners
+        .map(|(px, py)| evaluate_background_vertex(bg, px, py, bg_depth, tsp_shift, isp.texture()));
 
     let key = BatchKey {
         pass: DrawPassKind::Opaque,
@@ -642,7 +695,7 @@ fn evaluate_background_vertex(
     screen_x: f32,
     screen_y: f32,
     bg_depth: f32,
-    half_shift: f32,
+    tsp_shift: f32,
     textured: bool,
 ) -> Vertex3d {
     let isp = bg.material.isp;
@@ -657,8 +710,8 @@ fn evaluate_background_vertex(
     };
 
     let sample_pt = [
-        Real::from_bits((screen_x - half_shift).to_bits()),
-        Real::from_bits((screen_y - half_shift).to_bits()),
+        Real::from_bits((screen_x - tsp_shift).to_bits()),
+        Real::from_bits((screen_y - tsp_shift).to_bits()),
     ];
 
     let [a, b, c] = first_three_corners(bg);
@@ -750,7 +803,10 @@ fn surviving_area(primitive: &Primitive, registers: &Registers) -> Option<f64> {
     }
 }
 
-fn build_first_three_vertices(primitive: &Primitive, half_shift: f32) -> Option<[Vertex3d; 3]> {
+fn build_first_three_vertices(
+    primitive: &Primitive,
+    offsets: SampleOffsets,
+) -> Option<[Vertex3d; 3]> {
     let isp = primitive.material.isp;
     let tsp = primitive.material.tsp[0];
     let textured = isp.texture();
@@ -760,10 +816,10 @@ fn build_first_three_vertices(primitive: &Primitive, half_shift: f32) -> Option<
 
     let mut out = [Vertex3d::colored(0.0, 0.0, 0.0, [0, 0, 0, 255]); 3];
     for (vertex, slot) in primitive.vertices[..3].iter().copied().zip(&mut out) {
-        let x = real_coord_f32(vertex.position[0]) + half_shift;
-        let y = real_coord_f32(vertex.position[1]) + half_shift;
-        let z = f32::from_bits(vertex.position[2].bits());
-        if !(x.is_finite() && y.is_finite() && z.is_finite()) {
+        let pos_x = real_coord_f32(vertex.position[0]) + offsets.isp_shift;
+        let pos_y = real_coord_f32(vertex.position[1]) + offsets.isp_shift;
+        let pos_z = f32::from_bits(vertex.position[2].bits());
+        if !(pos_x.is_finite() && pos_y.is_finite() && pos_z.is_finite()) {
             return None;
         }
         let color_src = if gouraud {
@@ -786,32 +842,80 @@ fn build_first_three_vertices(primitive: &Primitive, half_shift: f32) -> Option<
             [0.0, 0.0]
         };
         *slot = Vertex3d {
-            position: [x, y, z],
+            position: [pos_x, pos_y, pos_z],
             uv,
             base_color,
             offset_color,
         };
     }
+
+    // When HALF_OFFSET[1] (TSP) differs from HALF_OFFSET[0] (ISP), evaluate
+    // Gouraud/UV planes shifted by `tsp_delta = tsp_half - isp_half` so
+    // sampling at the ISP position matches `top-pvr2`'s TSP sample point.
+    if offsets.tsp_delta != Real::ZERO && (gouraud || textured) {
+        apply_tsp_sample_delta(primitive, offsets.tsp_delta, &mut out);
+    }
     Some(out)
+}
+
+fn apply_tsp_sample_delta(primitive: &Primitive, delta: Real, out: &mut [Vertex3d; 3]) {
+    let isp = primitive.material.isp;
+    let textured = isp.texture();
+    let has_offset = textured && isp.offset();
+    let gouraud = isp.gouraud();
+    let corners = first_three_corners(primitive);
+    let depths = [
+        primitive.vertices[0].position[2],
+        primitive.vertices[1].position[2],
+        primitive.vertices[2].position[2],
+    ];
+    let depth_plane = Plane::through(corners, depths);
+    let raw_base = [out[0].base_color, out[1].base_color, out[2].base_color];
+    let raw_offset = [
+        out[0].offset_color,
+        out[1].offset_color,
+        out[2].offset_color,
+    ];
+    let raw_uvs = [
+        primitive.vertices[0].areas[0].uv,
+        primitive.vertices[1].areas[0].uv,
+        primitive.vertices[2].areas[0].uv,
+    ];
+
+    for (corner, slot) in corners.into_iter().zip(out.iter_mut()) {
+        let shifted = [corner[0] + delta, corner[1] + delta];
+        let eval_z = depth_plane.at(shifted[0], shifted[1]);
+        if gouraud {
+            slot.base_color = eval_plane_rgba(corners, depths, raw_base, shifted, eval_z);
+        }
+        if has_offset && gouraud {
+            slot.offset_color = eval_plane_rgba(corners, depths, raw_offset, shifted, eval_z);
+        }
+        if textured {
+            slot.uv = eval_plane_uv(corners, depths, raw_uvs, shifted, eval_z);
+        }
+    }
 }
 
 fn build_fourth_quad_vertex(
     primitive: &Primitive,
     first_three: &[Vertex3d; 3],
-    half_shift: f32,
+    offsets: SampleOffsets,
 ) -> Option<Vertex3d> {
     let isp = primitive.material.isp;
+    let tsp = primitive.material.tsp[0];
     let textured = isp.texture();
     let has_offset = textured && isp.offset();
     let gouraud = isp.gouraud();
+    let use_alpha = tsp.use_alpha();
 
     let corners = first_three_corners(primitive);
     let d_real = [
         nan_to_zero_real(primitive.vertices[3].position[0]),
         nan_to_zero_real(primitive.vertices[3].position[1]),
     ];
-    let pos_x = f32::from_bits(d_real[0].bits()) + half_shift;
-    let pos_y = f32::from_bits(d_real[1].bits()) + half_shift;
+    let pos_x = f32::from_bits(d_real[0].bits()) + offsets.isp_shift;
+    let pos_y = f32::from_bits(d_real[1].bits()) + offsets.isp_shift;
     if !(pos_x.is_finite() && pos_y.is_finite()) {
         return None;
     }
@@ -828,34 +932,31 @@ fn build_fourth_quad_vertex(
         return None;
     }
 
+    let d_tsp = [d_real[0] + offsets.tsp_delta, d_real[1] + offsets.tsp_delta];
+    let z_tsp = if offsets.tsp_delta == Real::ZERO {
+        z_real
+    } else {
+        depth_plane.at(d_tsp[0], d_tsp[1])
+    };
+
     let base_color = if gouraud {
-        eval_plane_rgba(
-            corners,
-            depths,
-            [
-                first_three[0].base_color,
-                first_three[1].base_color,
-                first_three[2].base_color,
-            ],
-            d_real,
-            z_real,
-        )
+        let raw_base = [
+            argb_u32_to_rgba8(primitive.vertices[0].areas[0].base, use_alpha),
+            argb_u32_to_rgba8(primitive.vertices[1].areas[0].base, use_alpha),
+            argb_u32_to_rgba8(primitive.vertices[2].areas[0].base, use_alpha),
+        ];
+        eval_plane_rgba(corners, depths, raw_base, d_tsp, z_tsp)
     } else {
         first_three[2].base_color
     };
 
     let offset_color = if has_offset && gouraud {
-        eval_plane_rgba(
-            corners,
-            depths,
-            [
-                first_three[0].offset_color,
-                first_three[1].offset_color,
-                first_three[2].offset_color,
-            ],
-            d_real,
-            z_real,
-        )
+        let raw_offset = [
+            argb_u32_to_rgba8(primitive.vertices[0].areas[0].offset, true),
+            argb_u32_to_rgba8(primitive.vertices[1].areas[0].offset, true),
+            argb_u32_to_rgba8(primitive.vertices[2].areas[0].offset, true),
+        ];
+        eval_plane_rgba(corners, depths, raw_offset, d_tsp, z_tsp)
     } else if has_offset {
         first_three[2].offset_color
     } else {
@@ -868,7 +969,7 @@ fn build_fourth_quad_vertex(
             primitive.vertices[1].areas[0].uv,
             primitive.vertices[2].areas[0].uv,
         ];
-        eval_plane_uv(corners, depths, uvs, d_real, z_real)
+        eval_plane_uv(corners, depths, uvs, d_tsp, z_tsp)
     } else {
         [0.0, 0.0]
     };
@@ -911,7 +1012,12 @@ fn eval_plane_rgba(
             );
             plane.at(point[0], point[1])
         };
-        u8::try_from((value + Real::HALF).whole()).unwrap_or(0xFF)
+        if value.is_nan() || value <= Real::ZERO {
+            0
+        } else {
+            let clamped = (value + Real::HALF).whole().min(0xFF);
+            u8::try_from(clamped).unwrap_or(0xFF)
+        }
     })
 }
 

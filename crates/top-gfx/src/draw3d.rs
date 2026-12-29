@@ -1512,7 +1512,16 @@ impl SoftwareFallbackBackend {
                     list.vertices()[tri[1] as usize],
                     list.vertices()[tri[2] as usize],
                 ];
-                rasterize_triangle(&mut frame, &mut depth_buf, verts, scale, clip, cmd, bound);
+                rasterize_triangle(
+                    &mut frame,
+                    &mut depth_buf,
+                    verts,
+                    scale,
+                    clip,
+                    cmd,
+                    bound,
+                    textures.is_some(),
+                );
             }
         }
         Ok(frame)
@@ -1639,7 +1648,8 @@ fn edge_fn(a: [f64; 2], b: [f64; 2], p: [f64; 2]) -> f64 {
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    clippy::float_cmp
+    clippy::float_cmp,
+    clippy::too_many_arguments
 )]
 fn rasterize_triangle(
     frame: &mut ReadbackFrame,
@@ -1649,6 +1659,7 @@ fn rasterize_triangle(
     clip: (u32, u32, u32, u32),
     cmd: DrawCommand,
     bound: Option<BoundTextureRef<'_>>,
+    perspective_color: bool,
 ) {
     let mut pts = verts.map(|v| {
         [
@@ -1705,6 +1716,7 @@ fn rasterize_triangle(
                 area,
                 cmd,
                 bound,
+                perspective_color,
             ) else {
                 continue;
             };
@@ -1749,12 +1761,13 @@ fn shade_fragment(
     area: f64,
     cmd: DrawCommand,
     bound: Option<BoundTextureRef<'_>>,
+    perspective_color: bool,
 ) -> Option<[u8; 4]> {
-    let base = interpolate_rgba(base_colors, depths, weights, area);
+    let base = interpolate_rgba(base_colors, depths, weights, area, perspective_color);
     let mut src = if let Some(tex) = bound {
         let uv = interpolate_uv(uvs, depths, weights, area);
         let texel = sample_bound_texture(tex, uv);
-        let offset = interpolate_rgba(offset_colors, depths, weights, area);
+        let offset = interpolate_rgba(offset_colors, depths, weights, area, perspective_color);
         combine_texel_rgba(tex.sampler.combine, base, texel, offset)
     } else {
         base
@@ -1780,14 +1793,15 @@ fn interpolate_rgba(
     depths: [f64; 3],
     weights: [f64; 3],
     area: f64,
+    perspective: bool,
 ) -> [u8; 4] {
     let uniform_z = depths[0] == depths[1] && depths[1] == depths[2];
-    let denom = if uniform_z {
+    let denom = if !perspective || uniform_z {
         area
     } else {
         weights[0] * depths[0] + weights[1] * depths[1] + weights[2] * depths[2]
     };
-    let use_affine = uniform_z || denom == 0.0 || !denom.is_finite();
+    let use_affine = !perspective || uniform_z || denom == 0.0 || !denom.is_finite();
     std::array::from_fn(|ch| {
         let val = if use_affine {
             (weights[0] * f64::from(colors[0][ch])
@@ -2615,5 +2629,42 @@ mod tests {
             .unwrap();
         assert_eq!(frame.pixel(0, 0), Some([255, 0, 0, 255]));
         assert_eq!(frame.pixel(3, 3), Some([0, 0, 255, 255]));
+    }
+
+    #[test]
+    fn software_fallback_unbound_preserves_affine_color_with_unequal_depths() {
+        struct EmptyLookup;
+        impl TextureBindingLookup for EmptyLookup {
+            fn lookup_texture(&self, _: u64) -> Option<BoundTextureRef<'_>> {
+                None
+            }
+        }
+
+        let mut builder = DrawListBuilder::new(TargetDesc::native_rgba8(4, 4));
+        let v0 = builder
+            .push_vertex(Vertex3d::colored(0.0, 0.0, 1.0, [200, 0, 0, 255]))
+            .unwrap();
+        let v1 = builder
+            .push_vertex(Vertex3d::colored(4.0, 0.0, 0.25, [0, 200, 0, 255]))
+            .unwrap();
+        let v2 = builder
+            .push_vertex(Vertex3d::colored(0.0, 4.0, 0.25, [0, 0, 200, 255]))
+            .unwrap();
+        let first = builder.push_triangle(v0, v1, v2).unwrap();
+        builder.push_command(sample_triangle_command(first, 3));
+        let list = builder.build().unwrap();
+
+        let mut backend = SoftwareFallbackBackend::default();
+        // Unbound submit_and_readback preserves affine K-07 base-colour interpolation:
+        // at (1.5, 1.5), barycentric weights are (0.25, 0.375, 0.375) -> [50, 75, 75, 255].
+        let affine = backend.submit_and_readback(&list).unwrap();
+        assert_eq!(affine.pixel(1, 1), Some([50, 75, 75, 255]));
+
+        // Bound submit_and_readback_with_textures uses perspective-correct 1/W interpolation:
+        // denom = 7/16 -> R = round(800/7) = 114, G = B = round(300/7) = 43.
+        let perspective = backend
+            .submit_and_readback_with_textures(&list, Some(&EmptyLookup))
+            .unwrap();
+        assert_eq!(perspective.pixel(1, 1), Some([114, 43, 43, 255]));
     }
 }
