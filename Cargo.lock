@@ -3457,6 +3457,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-arcade-ki"
+version = "0.1.0"
+dependencies = [
+ "top-adsp21xx",
+ "top-audio",
+ "top-dcs",
+ "top-overlay",
+ "top-r4600",
+ "top-state",
+]
+
+[[package]]
 name = "top-arcade-model1"
 version = "0.1.0"
 dependencies = [
