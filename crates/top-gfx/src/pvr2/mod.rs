@@ -27,9 +27,10 @@
 //!   pack-to-VRAM writeback with native-resolution downsampling for `Play`
 //!   scales (`GPU-07`), immediate [`GpuTextureAtlas`] invalidation, and
 //!   `FB_R_CTRL` (`fb_concat`) display readout.
-//! - [`options`]: `GPU-07` validated [`Pvr2RenderOptions`] (`ExecutionProfile`
-//!   + `ResolutionScale`) enforcing `Exact` rejection of scales above `1x` and
-//!   wiring end-to-end scaled rendering and native VRAM RTT writeback.
+//! - [`options`]: `GPU-07` validated [`Pvr2RenderOptions`] pairing
+//!   `ExecutionProfile` with `ResolutionScale`, enforcing `Play`-only scaling
+//!   above `1x` and wiring end-to-end scaled rendering and native VRAM RTT
+//!   writeback.
 //! - [`corpus`]: `GPU-08` per-feature pixel equality verification corpus and
 //!   [`CorpusReport`] against `top-pvr2`.
 //!

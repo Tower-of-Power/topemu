@@ -1149,71 +1149,82 @@ fn build_textures_formats_and_mipmap() -> CorpusScene {
 // Corpus Scene 4: U/V clamp/flip/repeat + nearest & bilinear filtering.
 // ---------------------------------------------------------------------------
 
+struct AddressingQuad {
+    rect: [u16; 4],
+    isp: u32,
+    tsp: u32,
+    uv: [f32; 4],
+    base: u32,
+    offset: Option<u32>,
+}
+
 fn build_textures_addressing_and_filtering() -> CorpusScene {
     let mut scene = CorpusScene::new(2, 1, 0.25, 0xFF00_0000);
     scene.registers.half_offset = 7; // ISP + TSP pixel centres + texel centre
+    // Non-opaque ARGB4444 texels (alpha nibble 0x7 -> 0x77) so IGNORE_TEX_ALPHA
+    // produces a genuinely distinct alpha channel (0xFF vs 0x77).
     for ty in 0..8_u32 {
         for tx in 0..8_u32 {
             let word = match (tx < 4, ty < 4) {
-                (true, true) => 0xFF00,
-                (false, true) => 0xF0F0,
-                (true, false) => 0xF00F,
-                (false, false) => 0xFFF0,
+                (true, true) => 0x7F00,
+                (false, true) => 0x70F0,
+                (true, false) => 0x700F,
+                (false, false) => 0x7FF0,
             };
             scene.put_wide_u16(0x0001_0000 + 2 * twiddled_index(tx, ty, 3, 3), word);
         }
     }
     let tex = ARGB4444 | (0x0001_0000 / 8);
 
-    let quads: [([u16; 4], u32, u32, [f32; 4], u32, Option<u32>); 4] = [
+    let quads = [
         // Repeat U/V + Nearest (Point).
-        (
-            [0, 0, 16, 32],
-            ALWAYS | TEXTURED,
-            REPLACE,
-            [0.0, 0.0, 2.0, 2.0],
-            0xFFFF_FFFF,
-            None,
-        ),
+        AddressingQuad {
+            rect: [0, 0, 16, 32],
+            isp: ALWAYS | TEXTURED,
+            tsp: REPLACE,
+            uv: [0.0, 0.0, 2.0, 2.0],
+            base: 0xFFFF_FFFF,
+            offset: None,
+        },
         // Clamp U/V + Bilinear.
-        (
-            [16, 0, 32, 32],
-            ALWAYS | TEXTURED,
-            REPLACE | CLAMP_U | CLAMP_V | BILINEAR,
-            [0.0, 0.0, 2.0, 2.0],
-            0xFFFF_FFFF,
-            None,
-        ),
+        AddressingQuad {
+            rect: [16, 0, 32, 32],
+            isp: ALWAYS | TEXTURED,
+            tsp: REPLACE | CLAMP_U | CLAMP_V | BILINEAR,
+            uv: [0.0, 0.0, 2.0, 2.0],
+            base: 0xFFFF_FFFF,
+            offset: None,
+        },
         // Flip (Mirror) U/V + Nearest.
-        (
-            [32, 0, 48, 32],
-            ALWAYS | TEXTURED,
-            REPLACE | FLIP_U | FLIP_V,
-            [0.0, 0.0, 2.0, 2.0],
-            0xFFFF_FFFF,
-            None,
-        ),
+        AddressingQuad {
+            rect: [32, 0, 48, 32],
+            isp: ALWAYS | TEXTURED,
+            tsp: REPLACE | FLIP_U | FLIP_V,
+            uv: [0.0, 0.0, 2.0, 2.0],
+            base: 0xFFFF_FFFF,
+            offset: None,
+        },
         // Clamp U + Repeat V + Bilinear + Modulate + Offset + IgnoreTextureAlpha.
-        (
-            [48, 0, 64, 32],
-            ALWAYS | TEXTURED | OFFSET,
-            REPLACE | SHADE_MODULATE | IGNORE_TEX_ALPHA | CLAMP_U | BILINEAR,
-            [0.0, 0.0, 2.0, 2.0],
-            0xFF80_8080,
-            Some(0x0010_2030),
-        ),
+        AddressingQuad {
+            rect: [48, 0, 64, 32],
+            isp: ALWAYS | TEXTURED | OFFSET,
+            tsp: REPLACE | SHADE_MODULATE | IGNORE_TEX_ALPHA | CLAMP_U | BILINEAR,
+            uv: [0.0, 0.0, 2.0, 2.0],
+            base: 0xFF80_8080,
+            offset: Some(0x0010_2030),
+        },
     ];
 
-    for (rect, isp, tsp, uv, base, offset) in quads {
+    for quad in quads {
         let entry = scene.store_textured_quad(TexQuadSpec {
-            isp,
-            tsp,
+            isp: quad.isp,
+            tsp: quad.tsp,
             tex,
-            rect,
-            uv,
+            rect: quad.rect,
+            uv: quad.uv,
             z: 0.5,
-            base,
-            offset,
+            base: quad.base,
+            offset: quad.offset,
             shadow: false,
         });
         scene.push_all(OPAQUE, entry);

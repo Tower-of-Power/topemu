@@ -167,6 +167,22 @@ impl MiniScene {
         0xA060_0000 | start
     }
 
+    fn store_textured_tri(
+        &mut self,
+        isp: u32,
+        tsp: u32,
+        tex: u32,
+        verts: [(f32, f32, f32, f32, f32); 3],
+    ) -> u32 {
+        let mut words = vec![isp, tsp, tex];
+        for (x, y, z, u, v) in verts {
+            words.extend([x, y, z, u, v].map(f32::to_bits));
+            words.push(0xFFFF_FFFF);
+        }
+        let start = self.append_params(&words);
+        0x8060_0000 | start
+    }
+
     fn store_modifier_tri(&mut self, isp: u32, corners: [(f32, f32); 3], z: f32) -> u32 {
         let mut words = vec![isp, 0, 0];
         for (x, y) in corners {
@@ -362,10 +378,15 @@ fn gpu08_full_pvr2_feature_parity_corpus_is_bit_for_bit_exact() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn gpu07_exact_profile_strictly_rejects_any_scale_above_1x() {
+fn gpu07_non_play_profiles_strictly_reject_any_scale_above_1x() {
     assert_eq!(Pvr2RenderOptions::default(), Pvr2RenderOptions::exact());
     assert!(Pvr2RenderOptions::exact().is_exact_profile());
     assert!(!Pvr2RenderOptions::exact().is_enhancement());
+    assert!(Pvr2RenderOptions::new(ExecutionProfile::Fast, ResolutionScale::NATIVE).is_ok());
+    assert!(
+        TranslateConfig::for_profile(32, 32, ExecutionProfile::Fast, ResolutionScale::NATIVE)
+            .is_ok()
+    );
 
     for factor in 2..=8_u8 {
         let scale = ResolutionScale::new(factor).unwrap();
@@ -380,6 +401,27 @@ fn gpu07_exact_profile_strictly_rejects_any_scale_above_1x() {
         assert_eq!(
             TranslateConfig::for_profile(32, 32, ExecutionProfile::Exact, scale),
             Err(TranslateError::ScaleForbiddenInExact(scale))
+        );
+        assert_eq!(
+            Pvr2RenderOptions::new(ExecutionProfile::Fast, scale),
+            Err(TranslateError::ScaleRequiresPlayProfile {
+                scale,
+                profile: ExecutionProfile::Fast,
+            })
+        );
+        assert_eq!(
+            Pvr2RenderOptions::for_profile_and_factor(ExecutionProfile::Fast, factor),
+            Err(TranslateError::ScaleRequiresPlayProfile {
+                scale,
+                profile: ExecutionProfile::Fast,
+            })
+        );
+        assert_eq!(
+            TranslateConfig::for_profile(32, 32, ExecutionProfile::Fast, scale),
+            Err(TranslateError::ScaleRequiresPlayProfile {
+                scale,
+                profile: ExecutionProfile::Fast,
+            })
         );
 
         let play_opts = Pvr2RenderOptions::for_profile_and_factor(ExecutionProfile::Play, factor)
@@ -645,4 +687,92 @@ fn pr5097_followup_fixes_y_coeff_bounds_and_immediate_pt_blend() {
     let mut backend = SoftwareFallbackBackend::default();
     let rendered = backend.submit_and_readback(&list).unwrap();
     assert_eq!(rendered.pixel(2, 2), Some([180, 90, 45, 255]));
+}
+
+#[test]
+fn gpu08_sloped_depth_nonzero_tsp_delta_mipmap_lod_exact_parity() {
+    let mut scene = MiniScene::new(1, 1, 0xFF10_2030);
+    // ISP pixel centre (0.5), TSP pixel corner (0.0) -> tsp_delta = -0.5.
+    scene.registers.half_offset = 1;
+
+    // 16x16 mip-mapped ARGB4444 texture with distinct solid colour per mip level.
+    for (log_side, word) in [
+        (4_u32, 0xF48C_u16), // level 0 (16x16)
+        (3, 0xF0F0),         // level 1 (8x8)
+        (2, 0xF00F),         // level 2 (4x4)
+        (1, 0xFFF0),         // level 3 (2x2)
+        (0, 0xFFFF),         // level 4 (1x1)
+    ] {
+        let side = 1_u32 << log_side;
+        let off = 0x0002_0000 + level_byte_offset(log_side, PixelFormat::Argb4444);
+        for idx in 0..(side * side) {
+            scene.put_wide_u16(off + 2 * idx, word);
+        }
+    }
+
+    // Sloped-depth triangle (z = 0.25, 1.0, 0.5) spanning mip levels 0, 1, and 2.
+    let tri = scene.store_textured_tri(
+        ALWAYS | TEXTURED,
+        REPLACE | MIP_D_ONE | tex_size(1, 1),
+        MIP_MAPPED | ARGB4444 | (0x0002_0000 / 8),
+        [
+            (0.0, 0.0, 0.25, 0.0, 0.0),
+            (16.0, 0.0, 1.0, 2.0, 0.0),
+            (0.0, 16.0, 0.5, 0.0, 2.0),
+        ],
+    );
+    scene.push_all(OPAQUE, tri);
+    scene.finalize_regions();
+
+    let snap = scene.snapshot();
+    let mut ref_mem = scene.memory.clone();
+    render(&snap, &mut ref_mem);
+    let stride_bytes = snap.registers.write_stride * 8;
+    let mut expected = Vec::with_capacity(32 * 32 * 4);
+    for py in 0..32_u32 {
+        for px in 0..32_u32 {
+            let place = view32_to_view64(FRAME + py * stride_bytes + px * 4) as usize;
+            expected.extend_from_slice(&[
+                ref_mem[place + 2],
+                ref_mem[place + 1],
+                ref_mem[place],
+                ref_mem[place + 3],
+            ]);
+        }
+    }
+
+    let mut atlas = GpuTextureAtlas::new();
+    let mut backend = SoftwareFallbackBackend::default();
+    let actual = Pvr2RenderOptions::exact()
+        .render_snapshot(&snap, [32, 32], &mut atlas, &mut backend)
+        .unwrap();
+
+    // Confirm multiple mip levels were actually produced across the sloped triangle.
+    assert!(
+        actual
+            .frame
+            .rgba8
+            .chunks_exact(4)
+            .any(|px| px == [0x44, 0x88, 0xCC, 0xFF])
+    );
+    assert!(
+        actual
+            .frame
+            .rgba8
+            .chunks_exact(4)
+            .any(|px| px == [0x00, 0xFF, 0x00, 0xFF])
+    );
+    assert!(
+        actual
+            .frame
+            .rgba8
+            .chunks_exact(4)
+            .any(|px| px == [0x00, 0x00, 0xFF, 0xFF])
+    );
+
+    let diff = compare_rgba8(&expected, &actual.frame.rgba8, 32, 32, CompareMask::Full).unwrap();
+    assert!(
+        diff.is_full_frame_exact(),
+        "sloped-depth nonzero tsp_delta mipmap LOD diverged: {diff:?}"
+    );
 }

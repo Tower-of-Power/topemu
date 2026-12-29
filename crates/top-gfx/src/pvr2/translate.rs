@@ -119,9 +119,9 @@ use top_pvr2_format::{bit, bits};
 use crate::Rect;
 use crate::draw3d::{
     BlendFactor, BlendState, CullMode, DepthCompare, Draw3dError, DrawCommand, DrawList,
-    DrawListBuilder, DrawPassKind, ExecutionProfile, FogMode3d, FogState, InsideShadeSpec,
-    InternalScale, ModifierEffect, ModifierVolumeOp, ModifierVolumeTarget, TargetDesc,
-    TargetPixelFormat, TilePassDesc, TranslucentSortMode, Vertex3d,
+    DrawListBuilder, DrawPassKind, EdgeRule, ExecutionProfile, FogMode3d, FogState,
+    InsideShadeSpec, InternalScale, ModifierEffect, ModifierVolumeOp, ModifierVolumeTarget,
+    TargetDesc, TargetPixelFormat, TilePassDesc, TranslucentSortMode, Vertex3d,
 };
 use crate::pvr2::atlas::GpuTextureAtlas;
 use crate::pvr2::rtt::RttConfig;
@@ -132,6 +132,12 @@ use crate::pvr2::rtt::RttConfig;
 pub enum TranslateError {
     /// Internal resolution scaling above `1x` was requested under `Exact`.
     ScaleForbiddenInExact(InternalScale),
+    /// Internal resolution scaling above `1x` was requested under a non-`Play`
+    /// profile such as [`ExecutionProfile::Fast`] (`ADR-0096` §3.3).
+    ScaleRequiresPlayProfile {
+        scale: InternalScale,
+        profile: ExecutionProfile,
+    },
     /// Caller-supplied user clip rectangle is empty or exceeds target bounds.
     InvalidUserClip { clip: Rect, width: u32, height: u32 },
     /// Snapshot uses an unmodeled `PowerVR2` feature that requires falling back
@@ -147,6 +153,11 @@ impl fmt::Display for TranslateError {
             Self::ScaleForbiddenInExact(scale) => write!(
                 f,
                 "internal scale {scale} is forbidden under ExecutionProfile::Exact (requires 1x)"
+            ),
+            Self::ScaleRequiresPlayProfile { scale, profile } => write!(
+                f,
+                "internal scale {scale} requires ExecutionProfile::Play (rejected in `{}` profile; requires 1x)",
+                profile.key()
             ),
             Self::InvalidUserClip {
                 clip,
@@ -170,7 +181,13 @@ impl std::error::Error for TranslateError {}
 impl From<Draw3dError> for TranslateError {
     fn from(err: Draw3dError) -> Self {
         match err {
-            Draw3dError::ScaleForbiddenInExact(scale) => Self::ScaleForbiddenInExact(scale),
+            Draw3dError::ScaleRequiresPlayProfile {
+                scale,
+                profile: ExecutionProfile::Exact,
+            } => Self::ScaleForbiddenInExact(scale),
+            Draw3dError::ScaleRequiresPlayProfile { scale, profile } => {
+                Self::ScaleRequiresPlayProfile { scale, profile }
+            }
             other => Self::DrawList(other),
         }
     }
@@ -183,7 +200,7 @@ pub struct TranslateConfig {
     pub width: u32,
     /// Native render target height in pixels (must be non-zero).
     pub height: u32,
-    /// Internal resolution scale (`1x` for `Exact`, `1x..=8x` for `Play`).
+    /// Internal resolution scale (`1x` for `Exact`/`Fast`, `1x..=8x` for `Play`).
     pub scale: InternalScale,
     /// Render target pixel format (defaults to [`TargetPixelFormat::Rgba8888`]).
     pub pixel_format: TargetPixelFormat,
@@ -193,6 +210,7 @@ pub struct TranslateConfig {
     /// Optional explicit user clip rectangle in native target pixels,
     /// intersected with each region tile and `FB_X_CLIP`/`FB_Y_CLIP`.
     pub user_clip: Option<Rect>,
+    execution_profile: ExecutionProfile,
 }
 
 impl TranslateConfig {
@@ -207,6 +225,7 @@ impl TranslateConfig {
             pixel_format: TargetPixelFormat::Rgba8888,
             exact_profile: true,
             user_clip: None,
+            execution_profile: ExecutionProfile::Exact,
         }
     }
 
@@ -221,6 +240,7 @@ impl TranslateConfig {
             pixel_format: TargetPixelFormat::Rgba8888,
             exact_profile: false,
             user_clip: None,
+            execution_profile: ExecutionProfile::Play,
         }
     }
 
@@ -229,24 +249,32 @@ impl TranslateConfig {
     /// # Errors
     ///
     /// Returns [`TranslateError::ScaleForbiddenInExact`] when `profile` is
-    /// [`ExecutionProfile::Exact`] and `scale > 1x`.
+    /// [`ExecutionProfile::Exact`] and `scale > 1x`, or
+    /// [`TranslateError::ScaleRequiresPlayProfile`] for any other non-`Play`
+    /// profile paired with `scale > 1x` (`ADR-0096` §3.3).
     pub const fn for_profile(
         width: u32,
         height: u32,
         profile: ExecutionProfile,
         scale: InternalScale,
     ) -> Result<Self, TranslateError> {
-        let exact_profile = matches!(profile, ExecutionProfile::Exact);
-        if exact_profile && !scale.is_exact_compatible() {
-            return Err(TranslateError::ScaleForbiddenInExact(scale));
+        if !scale.is_allowed_in_profile(profile) {
+            return Err(match profile {
+                ExecutionProfile::Exact => TranslateError::ScaleForbiddenInExact(scale),
+                other => TranslateError::ScaleRequiresPlayProfile {
+                    scale,
+                    profile: other,
+                },
+            });
         }
         Ok(Self {
             width,
             height,
             scale,
             pixel_format: TargetPixelFormat::Rgba8888,
-            exact_profile,
+            exact_profile: matches!(profile, ExecutionProfile::Exact),
             user_clip: None,
+            execution_profile: profile,
         })
     }
 
@@ -256,7 +284,7 @@ impl TranslateConfig {
         if self.exact_profile {
             ExecutionProfile::Exact
         } else {
-            ExecutionProfile::Play
+            self.execution_profile
         }
     }
 
@@ -264,6 +292,7 @@ impl TranslateConfig {
     #[must_use]
     pub const fn with_profile(mut self, profile: ExecutionProfile) -> Self {
         self.exact_profile = matches!(profile, ExecutionProfile::Exact);
+        self.execution_profile = profile;
         self
     }
 
@@ -286,6 +315,11 @@ impl TranslateConfig {
     #[must_use]
     pub const fn with_exact_profile(mut self, exact_profile: bool) -> Self {
         self.exact_profile = exact_profile;
+        self.execution_profile = if exact_profile {
+            ExecutionProfile::Exact
+        } else {
+            ExecutionProfile::Play
+        };
         self
     }
 }
@@ -335,21 +369,15 @@ pub fn translate_snapshot(
     Ok((frame, atlas))
 }
 
-/// Translate `snapshot` into a validated [`DrawList`], binding any referenced
-/// textures through the caller's persistent host [`GpuTextureAtlas`].
-///
-/// # Errors
-///
-/// Returns [`TranslateError`] if `config` violates `Exact`-profile scale rules,
-/// specifies an invalid target or user clip rectangle, uses an unsupported
-/// hardware continuation, or produces an invalid draw list.
-pub fn translate_snapshot_with_atlas(
-    snapshot: &Snapshot<'_>,
-    config: TranslateConfig,
-    atlas: &mut GpuTextureAtlas,
-) -> Result<TranslatedFrame, TranslateError> {
+fn validate_translate_config(config: TranslateConfig) -> Result<TargetDesc, TranslateError> {
     if config.exact_profile && !config.scale.is_exact_compatible() {
         return Err(TranslateError::ScaleForbiddenInExact(config.scale));
+    }
+    if !config.scale.is_allowed_in_profile(config.profile()) {
+        return Err(TranslateError::ScaleRequiresPlayProfile {
+            scale: config.scale,
+            profile: config.profile(),
+        });
     }
     let target = TargetDesc::new(
         config.width,
@@ -358,10 +386,26 @@ pub fn translate_snapshot_with_atlas(
         config.pixel_format,
     );
     target.validate()?;
-
     if let Some(clip) = config.user_clip {
         validate_user_clip(clip, config.width, config.height)?;
     }
+    Ok(target)
+}
+
+/// Translate `snapshot` into a validated [`DrawList`], binding any referenced
+/// textures through the caller's persistent host [`GpuTextureAtlas`].
+///
+/// # Errors
+///
+/// Returns [`TranslateError`] if `config` violates `Play`-only scale rules,
+/// specifies an invalid target or user clip rectangle, uses an unsupported
+/// hardware continuation, or produces an invalid draw list.
+pub fn translate_snapshot_with_atlas(
+    snapshot: &Snapshot<'_>,
+    config: TranslateConfig,
+    atlas: &mut GpuTextureAtlas,
+) -> Result<TranslatedFrame, TranslateError> {
+    let target = validate_translate_config(config)?;
 
     // Release pins from any previous frame; all textures bound during this
     // translation stay pinned in `atlas` until the next `begin_frame` call.
@@ -388,6 +432,7 @@ pub fn translate_snapshot_with_atlas(
         .clear_color(clear_color)
         .clear_depth(bg_depth)
         .shade_sample_delta([tsp_delta_f32, tsp_delta_f32])
+        .edge_rule(EdgeRule::Inclusive)
         .clamp_range(
             argb_u32_to_rgba8_full(snapshot.registers.clamp_min),
             argb_u32_to_rgba8_full(snapshot.registers.clamp_max),
@@ -717,6 +762,7 @@ impl TranslatorState<'_> {
             modifier_target: ModifierVolumeTarget::Opaque,
             cheap_shadow,
             inside_material: inside_payload.as_ref().map(|(mat, _, _)| *mat),
+            is_quad_pairs: fourth.is_some(),
         };
 
         self.emit_geometry_triangles(
@@ -897,6 +943,7 @@ impl TranslatorState<'_> {
                 modifier_target: target,
                 cheap_shadow: false,
                 inside_material: None,
+                is_quad_pairs: fourth.is_some(),
             };
             self.emit_geometry_triangles(key, primitive.odd, area, first_three, fourth, None)?;
             if is_closing {
@@ -934,6 +981,7 @@ impl TranslatorState<'_> {
                     modifier_target: target,
                     cheap_shadow: false,
                     inside_material: None,
+                    is_quad_pairs: false,
                 };
                 self.batcher
                     .push_triangle(key, dummy, dummy, dummy, &mut self.stats)?;
@@ -1004,6 +1052,7 @@ impl TranslatorState<'_> {
             modifier_target: ModifierVolumeTarget::Opaque,
             cheap_shadow,
             inside_material: inside_info.as_ref().map(|(mat, _)| *mat),
+            is_quad_pairs: true,
         };
 
         let i0 = self.batcher.push_vertex(verts0[0])?;
@@ -1068,6 +1117,7 @@ struct BatchKey {
     modifier_target: ModifierVolumeTarget,
     cheap_shadow: bool,
     inside_material: Option<InsideMaterialKey>,
+    is_quad_pairs: bool,
 }
 
 struct ActiveBatch {
@@ -1211,6 +1261,7 @@ impl CommandBatcher {
             modifier_op: key.modifier_op,
             modifier_target: key.modifier_target,
             modifier_effect,
+            is_quad_pairs: key.is_quad_pairs,
         });
         stats.commands_emitted += 1;
         if key.texture_id.is_some()

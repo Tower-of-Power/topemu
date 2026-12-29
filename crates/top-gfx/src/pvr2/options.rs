@@ -16,9 +16,11 @@
 //!
 //! ## Behaviour and quirks
 //!
-//! 1. **Explicit refusal under `Exact`, never silent clamping.** Passing any
+//! 1. **Explicit refusal outside `Play`, never silent clamping.** Passing any
 //!    [`ResolutionScale`] above `1x` with [`ExecutionProfile::Exact`] returns
-//!    `Err(TranslateError::ScaleForbiddenInExact(_))`.
+//!    `Err(TranslateError::ScaleForbiddenInExact(_))`, and with any other
+//!    non-`Play` profile (such as [`ExecutionProfile::Fast`]) returns
+//!    `Err(TranslateError::ScaleRequiresPlayProfile { .. })` (`ADR-0096` §3.3).
 //! 2. **Savestate isolation.** [`Pvr2RenderOptions`] lives strictly in the
 //!    host graphics layer (`top-gfx`) and never enters `top-core` or
 //!    `top-state` savestate identity (`ADR-0096` §3.4).
@@ -105,13 +107,21 @@ impl Pvr2RenderOptions {
     /// # Errors
     ///
     /// Returns [`TranslateError::ScaleForbiddenInExact`] when `profile` is
-    /// [`ExecutionProfile::Exact`] and `resolution_scale > 1x`.
+    /// [`ExecutionProfile::Exact`] and `resolution_scale > 1x`, or
+    /// [`TranslateError::ScaleRequiresPlayProfile`] for any other non-`Play`
+    /// profile paired with `resolution_scale > 1x` (`ADR-0096` §3.3).
     pub const fn new(
         profile: ExecutionProfile,
         resolution_scale: ResolutionScale,
     ) -> Result<Self, TranslateError> {
-        if matches!(profile, ExecutionProfile::Exact) && !resolution_scale.is_exact_compatible() {
-            return Err(TranslateError::ScaleForbiddenInExact(resolution_scale));
+        if !resolution_scale.is_allowed_in_profile(profile) {
+            return Err(match profile {
+                ExecutionProfile::Exact => TranslateError::ScaleForbiddenInExact(resolution_scale),
+                other => TranslateError::ScaleRequiresPlayProfile {
+                    scale: resolution_scale,
+                    profile: other,
+                },
+            });
         }
         Ok(Self {
             profile,
@@ -217,11 +227,20 @@ impl Pvr2RenderOptions {
     ///
     /// # Errors
     ///
-    /// Returns [`TranslateError::ScaleForbiddenInExact`] if `Exact` is paired
-    /// with a scale above `1x`.
+    /// Returns [`TranslateError::ScaleForbiddenInExact`] when `Exact` is paired
+    /// with a scale above `1x`, or [`TranslateError::ScaleRequiresPlayProfile`]
+    /// when any other non-`Play` profile is paired with a scale above `1x`.
     pub const fn validate(self) -> Result<(), TranslateError> {
-        if self.is_exact_profile() && !self.resolution_scale.is_exact_compatible() {
-            return Err(TranslateError::ScaleForbiddenInExact(self.resolution_scale));
+        if !self.resolution_scale.is_allowed_in_profile(self.profile) {
+            return Err(match self.profile {
+                ExecutionProfile::Exact => {
+                    TranslateError::ScaleForbiddenInExact(self.resolution_scale)
+                }
+                other => TranslateError::ScaleRequiresPlayProfile {
+                    scale: self.resolution_scale,
+                    profile: other,
+                },
+            });
         }
         Ok(())
     }
@@ -231,24 +250,26 @@ impl Pvr2RenderOptions {
     ///
     /// # Errors
     ///
-    /// Returns [`TranslateError::ScaleForbiddenInExact`] if `Exact` is paired
-    /// with a scale above `1x`.
+    /// Returns [`TranslateError::ScaleForbiddenInExact`] when `Exact` is paired
+    /// with a scale above `1x`, or [`TranslateError::ScaleRequiresPlayProfile`]
+    /// when any other non-`Play` profile is paired with a scale above `1x`.
     pub const fn to_translate_config(
         self,
         width: u32,
         height: u32,
     ) -> Result<TranslateConfig, TranslateError> {
-        if let Err(err) = self.validate() {
-            return Err(err);
-        }
-        Ok(TranslateConfig {
+        let mut config = match TranslateConfig::for_profile(
             width,
             height,
-            scale: self.resolution_scale,
-            pixel_format: self.pixel_format,
-            exact_profile: self.is_exact_profile(),
-            user_clip: self.user_clip,
-        })
+            self.profile,
+            self.resolution_scale,
+        ) {
+            Ok(cfg) => cfg,
+            Err(err) => return Err(err),
+        };
+        config.pixel_format = self.pixel_format;
+        config.user_clip = self.user_clip;
+        Ok(config)
     }
 
     /// Translate `snapshot` under `self` and execute it on `backend` using
