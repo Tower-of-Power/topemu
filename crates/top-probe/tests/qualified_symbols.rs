@@ -453,3 +453,102 @@ fn linked_map_uses_section_vma_and_never_rebases_load_addresses() {
         assert_eq!(index.lookup("Boot", None), scope.at(0x204));
     }
 }
+
+#[test]
+fn mlb_rows_bind_physical_offsets_and_export_the_same_text() {
+    let scope = view()
+        .location_scope(
+            LEFT,
+            0x8000,
+            PhysicalSpan {
+                start: 0x100,
+                end: 0x200,
+                ..BANK
+            },
+            LOAD,
+        )
+        .unwrap();
+    let mut index = QualifiedSymbols::default();
+    let text = "R:0:Elsewhere\nP:20:PreviousBank\nP:0110:Main:one\\ntwo: three\n\
+                P:0110:Alias\nP:0120-013F:Table\nP:0130::inside\nP:200:NextBank\n";
+    let result = index.load_mlb(scope, "P", "game.mlb", text).unwrap();
+    assert_eq!((result.loaded, result.skipped), (4, 3));
+    assert_eq!(index.lookup("Main", Some(scope)), scope.at(0x8010));
+    assert_eq!(index.lookup("PreviousBank", None), None);
+    let first = &index.aliases(scope.at(0x8010).unwrap())[0];
+    assert_eq!(
+        (first.name.as_ref(), first.origin.as_ref()),
+        ("Main", "game.mlb")
+    );
+    let output = index.export_mlb(scope, "NesPrgRom").unwrap();
+    assert_eq!(
+        output.text,
+        "NesPrgRom:0110:Alias\nNesPrgRom:0110:Main:one\\ntwo: three\n\
+         NesPrgRom:0120-013F:Table\nNesPrgRom:0130::inside\n"
+    );
+    assert_eq!((output.rows, output.omitted), (4, 0));
+    index
+        .load_mlb(scope, "NesPrgRom", "again", &output.text)
+        .unwrap();
+    assert_eq!(index.export_mlb(scope, "P").unwrap(), output);
+    // The bus view of the same bindings uses the CPU window.
+    let bus = index.export_mlb(scope, "NesMemory").unwrap().text;
+    assert!(bus.contains("NesMemory:8020-803F:Table\n"));
+    index.load_mlb(scope, "G", "bus", &bus).unwrap();
+    assert_eq!(index.export_mlb(scope, "P").unwrap(), output);
+}
+
+#[test]
+fn mlb_errors_keep_bindings_and_other_formats_export_without_stale_notes() {
+    use top_probe::symbols::SymbolFormat::Map;
+    let scope = window(0x200, LOAD);
+    let mut index = QualifiedSymbols::default();
+    index
+        .load_mlb(scope, "P", "a.mlb", "P:4:entry:note")
+        .unwrap();
+    let before = format!("{index:?}");
+    let error = index
+        .load_mlb(scope, "P", "b.mlb", "P:0:new\nP:zz:bad")
+        .unwrap_err();
+    assert_eq!(error, "b.mlb:2: invalid address");
+    for (space, text) in [
+        ("P", ""),
+        ("P", "W:0:other"),
+        ("P", "P:100:past"),
+        ("a:b", "P:0:x"),
+    ] {
+        assert!(index.load_mlb(scope, space, "b.mlb", text).is_err());
+    }
+    assert_eq!(format!("{index:?}"), before);
+    index
+        .load(scope, Map, "a.map", "204 entry\n204 .local\n200 start")
+        .unwrap();
+    index.insert(
+        scope.at(0x208).unwrap(),
+        LabelKind::Generated,
+        "auto",
+        "analysis",
+    );
+    let output = index.export_mlb(scope, "P").unwrap();
+    assert_eq!(output.text, "NesPrgRom:0000:start\nNesPrgRom:0004:entry\n");
+    assert_eq!(output.omitted, 1);
+}
+
+#[test]
+fn mlb_offsets_respect_the_producer_address_unit() {
+    let scope = view().location_scope(WORD, 0x100, BANK, LOAD).unwrap();
+    let mut index = QualifiedSymbols::default();
+    let result = index
+        .load_mlb(scope, "Rom", "w.mlb", "Rom:4-7:pair\nRom:5:odd")
+        .unwrap();
+    assert_eq!((result.loaded, result.skipped), (1, 1));
+    assert_eq!(index.lookup("pair", None), scope.at(0x102));
+    assert_eq!(
+        index.export_mlb(scope, "Rom").unwrap().text,
+        "Rom:0004-0007:pair\n"
+    );
+    assert_eq!(
+        index.export_mlb(scope, "WordMemory").unwrap().text,
+        "WordMemory:0102-0103:pair\n"
+    );
+}

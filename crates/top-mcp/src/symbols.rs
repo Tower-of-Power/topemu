@@ -14,6 +14,12 @@ use crate::{
     server::{Output, Session},
 };
 
+pub(crate) const SPACE: Param = Param::new(
+    "space",
+    Kind::Text,
+    "Mesen memory type of the mapped store, such as NesPrgRom. Required by format mlb. Types ending in Memory count CPU addresses, others count physical bytes.",
+);
+
 pub(crate) const SCOPE: Param = Param::new(
     "scope",
     Kind::Any,
@@ -85,19 +91,57 @@ pub(crate) fn checked_scope(session: &mut Session, args: &Args) -> Result<(Locat
     })
 }
 
+fn mlb_space(args: &Args) -> Result<&str> {
+    args.text("space")
+        .ok_or_else(|| ToolError::new("Format mlb requires a space, such as NesPrgRom."))
+}
+
+pub(crate) fn export(server: &mut Server, args: &Args) -> Result<Output> {
+    if args.text("format") != Some("mlb") {
+        return Err(ToolError::new("Expected format mlb."));
+    }
+    let space = mlb_space(args)?;
+    let session = server.session()?;
+    let (scope, cpu) = checked_scope(session, args)?;
+    let result = session
+        .symbols
+        .export_mlb(scope, space)
+        .map_err(ToolError)?;
+    Ok(json!({
+        "format": "mlb", "text": result.text, "rows": result.rows,
+        "omitted": result.omitted, "cpu": cpu, "scope": args.any("scope"),
+    })
+    .into())
+}
+
 pub(crate) fn load(server: &mut Server, args: &Args) -> Result<Output> {
     let format = match args.text("format") {
-        Some("map") => SymbolFormat::Map,
-        Some("nm") => SymbolFormat::Nm,
-        Some("ld") => SymbolFormat::Ld,
-        _ => return Err(ToolError::new("Expected format map, nm or ld.")),
+        Some("map") => Some(SymbolFormat::Map),
+        Some("nm") => Some(SymbolFormat::Nm),
+        Some("ld") => Some(SymbolFormat::Ld),
+        Some("mlb") => None,
+        _ => return Err(ToolError::new("Expected format map, nm, ld or mlb.")),
     };
+    if format.is_some() && args.has("space") {
+        return Err(ToolError::new("Only format mlb takes a space."));
+    }
     let input = args
         .text("input")
         .ok_or_else(|| ToolError::new("Missing symbol input."))?;
     let origin = args.text("origin").unwrap_or("inline");
     let session = server.session()?;
     let (scope, cpu) = checked_scope(session, args)?;
+    let Some(format) = format else {
+        let result = session
+            .symbols
+            .load_mlb(scope, mlb_space(args)?, origin, input)
+            .map_err(ToolError)?;
+        return Ok(json!({
+            "loaded": result.loaded, "skipped": result.skipped,
+            "cpu": cpu, "scope": args.any("scope"),
+        })
+        .into());
+    };
     let rows = session
         .symbols
         .load(scope, format, origin, input)
