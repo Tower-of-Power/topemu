@@ -69,6 +69,12 @@ class Attribution(unittest.TestCase):
             ("top_core::exec::deadline", "engine.kernel"),
             ("top_core::scheduler::tick", "engine.kernel"),
             ("top_core::md::scheduler::tick", "system.board_io"),
+            ("top_core::md::scheduler::Port<E,X,3,0>::trace_inline", "engine.instrumentation"),
+            ("top_core::md::Port<Vec<top_bus::trace::Event>>::run", "system.board_io"),
+            ("<top_core::md::Port<fn() -> ()> as top_bus::Port<T>>::trace_inline",
+             "engine.instrumentation"),
+            ("top_core::x32::run", "system.board_io"),
+            ("top_core::x32cd::run", "system.board_io"),
             ("top_core::ngcd::dma::transfer", "system.board_io"),
             ("top_core::neogeo::audio::mix", "system.audio"),
             ("top_core::psx::cpu::step", "system.cpu"),
@@ -143,6 +149,17 @@ top-bench 218 [002] 123.000120: 42 cycles:u: 000ff top_vdp::render+0x1 (/bin/top
 
 
 class Parsers(unittest.TestCase):
+    def test_perf_parentheses_in_symbol_and_image(self):
+        symbol = "<fn(&str) -> () as top_gfx::Draw>::draw"
+        stacks = cost.perf_script([
+            f"  02100 {symbol}+0x8 (/bin/top-bench)", "",
+            "  02101 top_core::exec::run+0x9 (/tmp/bin (deleted))", "",
+            f"  02102 {symbol}+0xa (/tmp/libc.so.6 (deleted))",
+        ])
+        self.assertEqual(list(stacks), [
+            ([symbol], 1), (["top_core::exec::run"], 1), ([symbol + " [runtime]"], 1),
+        ])
+
     def test_perf_leaf_first_adjacent_headers_single_line_eof(self):
         stacks = list(cost.perf_script(PERF.splitlines()))
         self.assertEqual(len(stacks), 3)
@@ -266,6 +283,21 @@ class Reports(unittest.TestCase):
             self.assertEqual(json.loads(source.read_text())["functions"], {})
             self.assertIn("Candidate minus baseline", comparison.getvalue())
 
+    def test_offline_profile_retains_workload_for_comparison(self):
+        with tempfile.TemporaryDirectory() as directory, redirect_stdout(io.StringIO()), \
+                patch.object(cost, "Taxonomy", return_value=WORKSPACE):
+            source = Path(directory) / "stacks"
+            source.write_text("top_arm::step 1\n")
+            output = Path(directory) / "report.json"
+            reports = []
+            for workload in ("gba-light", "gba-heavy"):
+                cost.main(["profile", "--folded", str(source), "--workload", workload,
+                           "--json", str(output)])
+                reports.append(json.loads(output.read_text()))
+                self.assertEqual(reports[-1]["workload"], workload)
+            with self.assertRaisesRegex(ValueError, "incompatible workload"):
+                cost.compare(*reports)
+
     def test_missing_time_and_invalid_cli(self):
         self.assertIn("ms/frame unavailable", cost.render(report("foo 1", frames=60), 2))
         for argv in (["analyze"], ["analyze", "--folded", "a", "--frames", "0"],
@@ -329,8 +361,12 @@ class LiveProtocol(unittest.TestCase):
             calls.append(argv)
             if argv[1] == "stat" and "-o" in argv:
                 Path(argv[argv.index("-o") + 1]).write_text(STAT)
-                if "--json" in argv:
-                    Path(argv[argv.index("--json") + 1]).write_text('{"fields": 200, "plain_ms_per_field": 6.5}')
+            if "--json" in argv:
+                # The record run overwrites the same file after stat.
+                state = 0 if argv[1] == "stat" else 42
+                Path(argv[argv.index("--json") + 1]).write_text(json.dumps(
+                    {"fields": 200, "plain_ms_per_field": 6.5, "state": state}
+                ))
             if argv[1] == "script":
                 kwargs["stdout"].write(PERF)
             return subprocess.CompletedProcess(argv, 0, stderr=STAT)
@@ -343,6 +379,7 @@ class LiveProtocol(unittest.TestCase):
             cost.main([*base, "--system", "md"])
             data = json.loads(path.read_text())
             self.assertEqual(data["ms_per_frame"], 6.5)
+            self.assertEqual(data["state"], 0)
             self.assertEqual(data["counters"]["IPC"], 2)
             self.assertEqual(data["samples"], 3)
             self.assertEqual([cmd[1] for cmd in calls], ["stat", "stat", "record", "script"])
@@ -351,6 +388,7 @@ class LiveProtocol(unittest.TestCase):
             cost.main([*base, "--", "/path with spaces", "-v"])
             self.assertEqual(calls[-2][-2:], ["/path with spaces", "-v"])
             self.assertEqual(json.loads(path.read_text())["ms_per_frame"], 10)
+            self.assertNotIn("state", json.loads(path.read_text()))
 
     def test_failed_workload_never_retried(self):
         with patch.object(cost.sys, "platform", "linux"), patch.object(cost.shutil, "which", return_value="perf"), \

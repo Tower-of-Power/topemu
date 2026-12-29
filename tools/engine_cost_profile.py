@@ -126,11 +126,31 @@ RUNTIME_FN = re.compile(
 )
 
 
+def owner_path(symbol):
+    """Keep the implementing type and method, excluding generic and trait paths."""
+    path = symbol.lstrip("<& ").removeprefix("mut ")
+    pieces = []
+    start = depth = 0
+    # In <Type<T> as Trait<U>>::method, skip both <T> and ' as Trait<U>>'.
+    # A function pointer's return arrow does not close a generic argument.
+    for token in re.finditer(r"<|(?<!-)>| as ", path):
+        if not depth:
+            pieces.append(path[start:token.start()])
+        if token[0] == ">":
+            depth = max(0, depth - 1)
+        elif token[0] == "<" or not depth:
+            depth += 1
+        start = token.end()
+    if not depth:
+        pieces.append(path[start:])
+    return "".join(pieces)
+
+
 class Taxonomy:
     def __init__(self, root=ROOT):
         self.crates = {}
         # Some legacy in-core modules have no corresponding family crate.
-        self.families = {"jag", "pcfx", "x32cd", "atari8_bus", "32x"}
+        self.families = {"jag", "pcfx", "x32cd", "atari8_bus"}
         for directory in ("crates", "apps", "tools"):
             for path in sorted((root / directory).glob("*/Cargo.toml")):
                 manifest = tomllib.loads(path.read_text(encoding="utf-8"))
@@ -149,9 +169,7 @@ class Taxonomy:
 
     def classify(self, symbol):
         symbol = normalize(symbol)
-        # A type used as a generic argument does not own the enclosing function.
-        path = symbol.lstrip("<& ").removeprefix("mut ").split(" as ", 1)[0].split("<", 1)[0]
-        crate, *parts = path.replace("-", "_").split("::")
+        crate, *parts = owner_path(symbol).replace("-", "_").split("::")
         if crate in ("std", "core", "alloc", "libc", "libm", "kernel", "compiler_builtins"):
             return RUNTIME
         if symbol.endswith((" [kernel]", " [runtime]")) or LIBRARY.match(symbol):
@@ -201,8 +219,27 @@ def folded(lines):
         yield [normalize(s) or "[unknown]" for s in match[1].split(";")], int(match[2])
 
 
-PERF_FRAME = re.compile(r"^\s*(?:0x)?[0-9a-fA-F]+\s+(.+?)\s+\((.*)\)\s*$")
+PERF_ADDRESS = re.compile(r"^\s*(?:0x)?[0-9a-fA-F]+\s+")
 PERF_HEADER = re.compile(r"\b\d+(?:\.\d+)?:\s+(?:\d+\s+)?\S+:\s*(.*)$")
+
+
+def perf_frame(line):
+    """Split the final balanced image group, leaving Rust function types intact."""
+    line = line.rstrip()
+    address = PERF_ADDRESS.match(line)
+    if not address or not line.endswith(")"):
+        return None
+    depth = 0
+    for i in range(len(line) - 1, address.end(), -1):
+        if line[i] == ")":
+            depth += 1
+        elif line[i] == "(":
+            depth -= 1
+            if not depth:
+                if line[i - 1].isspace():
+                    return frame(line[address.end():i], line[i + 1:-1])
+                break
+    return None
 
 
 def perf_script(lines):
@@ -221,8 +258,8 @@ def perf_script(lines):
             if not header:
                 continue
             line = header[1]  # Single-line sample without a call chain.
-        if match := PERF_FRAME.match(line):
-            stack.append(frame(*match.groups()))
+        if symbol := perf_frame(line):
+            stack.append(symbol)
     if stack or pending:
         yield stack[::-1] or ["[unknown]"], 1
 
@@ -525,6 +562,8 @@ def capture(args, directory):
         report["ms_per_frame"] = plain
     if not args.command:
         report["workload"] = command[1]
+        if "state" in result:
+            report["state"] = result["state"]
     report.update(event=event, counters=counters, timing=timing if frames else None,
                   frequency=args.frequency, call_graph=args.call_graph)
     return report
@@ -583,6 +622,8 @@ def main(argv=None):
                 with getattr(args, reader).open(encoding="utf-8", errors="replace") as lines:
                     report = analyze(readers[reader](lines), frames=args.frames, wall_seconds=wall)
                 report["source"] = reader
+                if args.mode == "profile" and args.workload:
+                    report["workload"] = args.workload
             else:
                 if args.wall_seconds is not None:
                     raise ValueError("--wall-seconds is only for offline stacks")

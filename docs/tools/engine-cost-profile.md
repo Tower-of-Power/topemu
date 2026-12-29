@@ -13,12 +13,12 @@ point `--binary` at an existing build. Use a quiet host and the same CPU,
 compiler, flags, firmware and workload for both revisions.
 
 ```sh
-export CARGO_TARGET_DIR="$TMPDIR/topemu-profile"
+export CARGO_TARGET_DIR="${TMPDIR:-/tmp}/topemu-profile"
 CARGO_BUILD_JOBS=2 CARGO_PROFILE_RELEASE_DEBUG=line-tables-only \
   cargo build --locked --release -p top-bench --bin top-bench
 bench="$CARGO_TARGET_DIR/release/top-bench"
 tools/engine_cost_profile.py profile --system md --binary "$bench" \
-  --frames 600 --json "$TMPDIR/baseline.json"
+  --frames 600 --json "${TMPDIR:-/tmp}/baseline.json"
 tools/engine_cost_profile.py profile --system gba --workload gba-heavy \
   --binary "$bench" --frames 900 --top 15
 ```
@@ -31,7 +31,9 @@ measure **rewind**. Both default to 1,200 fields and NGCD requires at least
 that many. Other fixtures default to 600. Use `--workload` for another row.
 For a family that supports a single cartridge, supply its key and the SHA-1
 of an image in `$TOP_BENCH_CORPUS/<sha1>.bin`. This passes `--family` for
-non-MD cartridges. Add `--bios-dir` where required.
+non-MD cartridges. Add `--bios-dir` where required. The SHA-1 form of
+`--workload` cannot load multi-ROM arcade sets. For those, use the headless
+command form below with a runner that can load the set.
 
 For any system, including 32X, Dreamcast, Saturn, Neo Geo or an arcade
 board without a suitable fixture, pass a repeatable headless command after
@@ -65,10 +67,10 @@ DWARF is the default. For `--call-graph fp`, build with
 ## Analyze existing stacks on any OS
 
 ```sh
-perf script -i "$TMPDIR/perf.data" > "$TMPDIR/stacks.txt"
-tools/engine_cost_profile.py analyze --perf-script "$TMPDIR/stacks.txt" --system psx
-tools/engine_cost_profile.py analyze --folded "$TMPDIR/stacks.folded" \
-  --frames 600 --wall-seconds 8.4 --json "$TMPDIR/baseline.json"
+perf script -i "${TMPDIR:-/tmp}/perf.data" > "${TMPDIR:-/tmp}/stacks.txt"
+tools/engine_cost_profile.py analyze --perf-script "${TMPDIR:-/tmp}/stacks.txt" --system psx
+tools/engine_cost_profile.py analyze --folded "${TMPDIR:-/tmp}/stacks.folded" \
+  --frames 600 --wall-seconds 8.4 --json "${TMPDIR:-/tmp}/baseline.json"
 ```
 
 Use a single event and the default `perf script` format. Each sample has
@@ -76,14 +78,15 @@ weight one. Folded input uses the stackcollapse-perf.pl convention
 `root;caller;leaf count`. Keep demangled symbols. The tool also handles
 legacy Rust paths and simple nested v0 names. Complex mangled names can
 remain unattributed. `profile` accepts the same file options offline.
+Pass `--workload` to label a saved capture for comparison.
 
 On macOS, attach `sample` to a running headless workload that lasts longer
 than the capture. The example samples for 10 seconds at 1 ms intervals.
 
 ```sh
-sample "$pid" 10 1 -file "$TMPDIR/topemu.sample"
-tools/engine_cost_profile.py analyze --sample "$TMPDIR/topemu.sample" \
-  --system dc --json "$TMPDIR/dc.json"
+sample "$pid" 10 1 -file "${TMPDIR:-/tmp}/topemu.sample"
+tools/engine_cost_profile.py analyze --sample "${TMPDIR:-/tmp}/topemu.sample" \
+  --system dc --json "${TMPDIR:-/tmp}/dc.json"
 ```
 
 Only the call graph is used. Each thread contributes its own samples.
@@ -122,15 +125,17 @@ on the same host. A sample count alone gives no frame duration. Supply
 Repeat the same capture on the candidate build with a different JSON path.
 
 ```sh
-tools/engine_cost_profile.py compare "$TMPDIR/baseline.json" "$TMPDIR/candidate.json" \
-  --top 12 --json "$TMPDIR/delta.json" > "$TMPDIR/delta.md"
+tools/engine_cost_profile.py compare "${TMPDIR:-/tmp}/baseline.json" "${TMPDIR:-/tmp}/candidate.json" \
+  --top 12 --json "${TMPDIR:-/tmp}/delta.json" > "${TMPDIR:-/tmp}/delta.md"
 ```
 
 Deltas are candidate minus baseline. A positive ms/frame delta means added
 cost. A larger share in percentage points (pp) can coincide with a speedup
 if other work shrank. Without two timings only shares are compared. Check
-that the workload and final state match before drawing conclusions. The
-tool rejects conflicting recorded systems, benchmark rows or live events.
+that the workload and final state match before drawing conclusions. When
+`top-bench` supplies a final-state hash, the profile JSON retains it as
+`state` from the `perf stat` run. Compare those values manually. The tool
+rejects conflicting recorded systems, workload labels or live events.
 Hot functions rank by caller weight. Movers rank by absolute caller time
 change when available, otherwise by absolute share change.
 
