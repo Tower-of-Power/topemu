@@ -2287,6 +2287,7 @@ mod cdl_mesen;
 mod controllers;
 mod evidence;
 mod interchange;
+mod layout;
 mod machine;
 #[cfg(all(unix, target_endian = "little"))]
 mod mame;

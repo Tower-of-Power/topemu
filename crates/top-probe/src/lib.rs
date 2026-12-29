@@ -17,6 +17,7 @@ pub mod gb;
 pub mod gb_export;
 pub mod gb_symbols;
 pub mod huc6280;
+pub mod layout;
 pub mod listing;
 pub mod lspc;
 pub mod lynx_export;

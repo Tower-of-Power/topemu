@@ -23,6 +23,7 @@ mod evidence;
 mod input;
 mod inspect;
 mod io_tools;
+mod layout;
 mod lspc;
 mod mame;
 mod md;

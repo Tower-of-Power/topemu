@@ -858,7 +858,11 @@ pub(crate) const TOOLS: &[Tool] = &[
         &[
             VERSION, FILTER, LIMIT, CURSOR, CPU,
             MEMORY,
-            Param::new("format", Kind::Text, "json, text or asm. Defaults to json."),
+            Param::new(
+                "format",
+                Kind::Text,
+                "json, text or asm in v1; json or layout (topemu.layout/1 placement manifest) in v2. Defaults to json.",
+            ),
             Param::new("path", Kind::Text, "File for the full export."),
             Param::new(
                 "max_regions",

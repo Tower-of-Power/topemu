@@ -635,3 +635,95 @@ fn mesen_export_filters_claims_and_refuses_incompatible_arguments() {
             .contains("refused")
     );
 }
+
+#[test]
+fn layout_export_is_deterministic_paginated_and_validates_filters() {
+    let (mut server, controls) = capture();
+    call(&mut server, "cdl.stop", json!({})).unwrap();
+    let before = controls.probes.load(Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!("topemu-layout-{}.json", std::process::id()));
+    let args = json!({"version":2,"format":"layout","path":path});
+    let full = call(&mut server, "disasm.export", args.clone()).unwrap();
+    let file_a = std::fs::read(&path).unwrap();
+    assert_eq!(call(&mut server, "disasm.export", args).unwrap(), full);
+    let file_b = std::fs::read(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+
+    assert_eq!(file_a, file_b);
+    let manifest: Value = serde_json::from_slice(&file_a).unwrap();
+    assert_eq!(manifest["schema"], "topemu.layout/1");
+    assert_eq!(manifest["store"]["id"], 6);
+    assert_eq!(manifest["store"]["byte_len"], "8192");
+    assert_eq!(manifest["totals"]["total_bytes"], "8192");
+    assert_eq!(manifest["totals"]["code_bytes"], "2");
+    assert_eq!(manifest["totals"]["raw_fallback_bytes"], "8190");
+    assert_eq!(manifest["totals"]["observed_bytes"], "2");
+    assert_eq!(manifest["totals"]["unknown_bytes"], "8190");
+    assert_eq!(manifest["totals"]["label_count"], "1");
+    assert_eq!(manifest["spans"], full["spans"]);
+
+    // Verify pagination yields the same complete span list.
+    let (p1, meta1) = page(
+        &mut server,
+        "disasm.export",
+        &json!({"version":2,"format":"layout","limit":1}),
+    );
+    let cursor1 = meta1["topemu/cursor"].clone();
+    assert_eq!(p1["page"]["next"], "1");
+    let (p2, meta2) = page(
+        &mut server,
+        "disasm.export",
+        &json!({"version":2,"format":"layout","limit":1,"cursor":cursor1}),
+    );
+    let cursor2 = meta2["topemu/cursor"].clone();
+    let (p3, meta3) = page(
+        &mut server,
+        "disasm.export",
+        &json!({"version":2,"format":"layout","limit":1,"cursor":cursor2}),
+    );
+    assert!(meta3.get("topemu/cursor").is_none());
+    let joined = json!([p1["spans"][0], p2["spans"][0], p3["spans"][0]]);
+    assert_eq!(joined, manifest["spans"]);
+    assert_eq!(controls.probes.load(Ordering::Relaxed), before);
+
+    // Filtering by CPU keeps only that producer's observations.
+    let right = call(
+        &mut server,
+        "disasm.export",
+        json!({"version":2,"format":"layout","cpu":"right"}),
+    )
+    .unwrap();
+    assert_eq!(right["totals"]["code_bytes"], "0");
+    assert_eq!(right["totals"]["data_bytes"], "2");
+
+    // Reject invalid combinations and revoked access.
+    for (tool, args) in [
+        ("disasm.export", json!({"format":"layout"})),
+        ("disasm.export", json!({"version":1,"format":"layout"})),
+        ("cdl.export", json!({"version":2,"format":"layout"})),
+        ("cdl.get", json!({"version":2,"format":"layout"})),
+        (
+            "disasm.export",
+            json!({"version":2,"format":"layout","filter":{"store":6,"start":"0","end":"4"}}),
+        ),
+        (
+            "disasm.export",
+            json!({"version":2,"format":"layout","filter":{"evidence":"observed"}}),
+        ),
+    ] {
+        assert!(
+            call(&mut server, tool, args.clone()).is_err(),
+            "{tool} {args}"
+        );
+    }
+    controls.access.lock().unwrap().take();
+    assert!(
+        call(
+            &mut server,
+            "disasm.export",
+            json!({"version":2,"format":"layout"})
+        )
+        .unwrap_err()
+        .contains("refused")
+    );
+}
