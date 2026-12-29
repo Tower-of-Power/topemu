@@ -532,3 +532,28 @@ error-attached-unreadable = No se puede leer el ajuste de «{ $slot }». Vuelve 
 error-action-choose-attached = Elegir el archivo…
 # Context: Launch-failure dialog button: empty the slot and start the game. Room: ~20 characters.
 error-action-start-without = Iniciar sin él
+
+## Firmware catalogue (ADR-0091). A family's machine, model, role and revision names are in its own file.
+
+# Context: A console in the firmware messages below: $machine is a brand such as “Pippin”, $model a model such as “Atmark”, $region a place such as “Japan”. Room: ~40 characters.
+error-firmware-catalogue-board = { $machine } { $model } ({ $region })
+# Context: Takes the place of $revision in the firmware messages below when no revision was chosen. Room: ~30 characters.
+error-firmware-catalogue-any-revision = cualquier revisión conocida
+# Context: Launch-failure reason: a firmware file is missing; $board is error-firmware-catalogue-board, $role a part of the firmware such as “lane 4”, $revision a revision such as “ROM 1.0”. Room: a paragraph.
+error-firmware-catalogue-missing = { $board } necesita { $role } para { $revision }. Añade el archivo que falta en Ajustes → BIOS.
+# Context: Launch-failure reason: the firmware files belong to different revisions; $board is error-firmware-catalogue-board, $role a part of the firmware such as “lane 4”, $revision a revision such as “ROM 1.0”, $other the revision of the file that was found. Room: a paragraph.
+error-firmware-catalogue-conflict = { $board } necesita { $role } para { $revision }, pero el archivo encontrado es de { $other }. No se pueden mezclar archivos de revisiones distintas. Añade el archivo correcto en Ajustes → BIOS.
+# Context: Launch-failure reason: the file chosen for a part of the firmware is another one; $board is error-firmware-catalogue-board, $role a part of the firmware such as “lane 4”, $revision a revision such as “ROM 1.0”. Room: a paragraph.
+error-firmware-catalogue-mismatch = { $board } no puede usar el archivo elegido para { $role }: no es el de { $revision }. Elige el archivo correcto en Ajustes → BIOS.
+# Context: Launch-failure reason: a file was chosen for a part that this revision does not have; $board is error-firmware-catalogue-board, $role a part of the firmware such as “lane 4”, $revision a revision such as “ROM 1.0”. Room: a paragraph.
+error-firmware-catalogue-unknown-role = { $board } no tiene lugar para { $role } con { $revision }. Quita ese archivo en Ajustes → BIOS.
+# Context: Launch-failure reason: the console cannot use the chosen firmware; $board is error-firmware-catalogue-board, $revision a revision such as “ROM 1.0”. Room: a paragraph.
+error-firmware-catalogue-unsupported = { $board } no puede iniciarse con { $revision }. Elige otra revisión y revisa sus archivos en Ajustes → BIOS.
+# Context: Launch-failure reason: the program's own firmware list is wrong, not the player's files; $board is error-firmware-catalogue-board, $revision a revision such as “ROM 1.0”. Room: a paragraph.
+error-firmware-catalogue-invalid = { -product-name } tiene una entrada de firmware incorrecta para { $board }, { $revision }. Tus archivos de Ajustes → BIOS no son la causa. Copia los detalles e informa del problema.
+# Context: Region of a console, $region in error-firmware-catalogue-board. Room: ~20 characters.
+firmware-region-japan = Japón
+# Context: Region of a console, $region in error-firmware-catalogue-board. Room: ~20 characters.
+firmware-region-usa = EE. UU.
+# Context: Region of a console, $region in error-firmware-catalogue-board. Room: ~20 characters.
+firmware-region-europe-canada = Europa y Canadá

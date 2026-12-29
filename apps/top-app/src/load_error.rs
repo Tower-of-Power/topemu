@@ -10,9 +10,16 @@ use std::{
 
 #[cfg(test)]
 use top_content::identify;
-use top_content::{Family, FamilyError, Foreign, MediumId, MediumScheme};
+use top_content::{
+    Family, FamilyError, Foreign, MediumId, MediumScheme,
+    firmware::catalogue::{Cause, Choice, Diagnostic},
+};
 use top_i18n::{LocaleSnapshot, t};
-use top_runtime::{attachment::Missing, content::family_label, start::StartError};
+use top_runtime::{
+    attachment::Missing,
+    content::family_label,
+    start::{FirmwareError, FirmwareFault, StartError},
+};
 use top_session::{CartError, ImageError, MdLoadError, ProfileReason};
 
 use crate::attached::{Slot, slots};
@@ -115,6 +122,9 @@ pub(crate) enum ProblemKind {
     LynxFirmware(top_runtime::launch::lynx::LynxFirmwareError),
     /// What a declared family refuses. `crate::family` has its words.
     Family(FamilyProblem),
+    /// The firmware catalogue has no complete set for this console
+    /// (ADR-0091), from a launcher that does not start a declared family.
+    FirmwareCatalogue(Box<Diagnostic>),
     /// Media the player attached to the game, with the slot of each, that are
     /// neither where they were nor in the library (ADR-0066 rule B7).
     AttachedMissing(Vec<(&'static Slot, MediumId)>),
@@ -345,8 +355,16 @@ impl ProblemKind {
             Self::GbFirmware(error) => gb_firmware_text(locale, error),
             Self::LynxFirmware(error) => lynx_firmware_text(locale, error),
             Self::Family(FamilyProblem { family, error }) => {
-                return crate::family::of(*family).problem(error, locale);
+                let words = crate::family::of(*family).problem(error, locale);
+                return words.or_else(|| match error {
+                    StartError::Firmware(FirmwareError {
+                        fault: FirmwareFault::Catalogue(diagnostic),
+                        ..
+                    }) => Some(catalogue_firmware_text(locale, diagnostic)),
+                    _ => None,
+                });
             }
+            Self::FirmwareCatalogue(diagnostic) => catalogue_firmware_text(locale, diagnostic),
             Self::AttachedMissing(media) => attached_missing_text(locale, media),
             Self::AttachedUnreadable(slot) => {
                 t!(locale => "error-attached-unreadable", slot = locale.t(slot.label))
@@ -437,6 +455,73 @@ impl ProblemKind {
                 t!(locale => "error-libretro-core-incompatible", detail = detail.as_str())
             }
         })
+    }
+}
+
+/// Why the firmware catalogue has no set to start with (ADR-0091 §5). The
+/// names come from the catalogue's stable keys, so a family adds only its
+/// strings. A key without one shows as it is.
+fn catalogue_firmware_text(locale: &LocaleSnapshot, diagnostic: &Diagnostic) -> String {
+    use top_ui::settings::option_text::id_part;
+
+    let target = diagnostic.target;
+    let machine = id_part(target.machine);
+    let name = |id: String, key: &str| keyed(locale, &id, key);
+    let role = |key: &str| name(format!("firmware-role-{machine}-{}", id_part(key)), key);
+    let revision = |choice: &Choice| match choice {
+        Choice::Exact { revision, .. } => name(
+            format!("firmware-revision-{machine}-{}", id_part(revision)),
+            revision,
+        ),
+        Choice::Automatic => t!(locale => "error-firmware-catalogue-any-revision"),
+    };
+    let model = id_part(target.model);
+    let board = t!(
+        locale => "error-firmware-catalogue-board",
+        machine = name(format!("firmware-machine-{machine}"), target.machine),
+        model = name(format!("firmware-model-{machine}-{model}"), target.model),
+        region = name(
+            format!("firmware-region-{}", id_part(target.region)),
+            target.region
+        )
+    );
+    let wanted = revision(&diagnostic.choice);
+    match &diagnostic.cause {
+        Cause::Missing { role: key, .. } => t!(
+            locale => "error-firmware-catalogue-missing",
+            board = board,
+            role = role(key),
+            revision = wanted
+        ),
+        Cause::Conflict { role: key, other } => t!(
+            locale => "error-firmware-catalogue-conflict",
+            board = board,
+            role = role(key),
+            revision = wanted,
+            other = revision(other)
+        ),
+        Cause::Mismatch { role: key, .. } => t!(
+            locale => "error-firmware-catalogue-mismatch",
+            board = board,
+            role = role(key),
+            revision = wanted
+        ),
+        Cause::UnknownRole(key) => t!(
+            locale => "error-firmware-catalogue-unknown-role",
+            board = board,
+            role = role(key),
+            revision = wanted
+        ),
+        Cause::Unsupported => t!(
+            locale => "error-firmware-catalogue-unsupported",
+            board = board,
+            revision = wanted
+        ),
+        Cause::InvalidSet => t!(
+            locale => "error-firmware-catalogue-invalid",
+            board = board,
+            revision = wanted
+        ),
     }
 }
 
@@ -1127,6 +1212,17 @@ impl Problem {
         }
     }
 
+    /// The words of [`Problem::family`] for a launcher whose family is not
+    /// declared.
+    pub(crate) fn firmware_catalogue(family: Family, diagnostic: Box<Diagnostic>) -> Self {
+        let detail = diagnostic.to_string();
+        Self {
+            firmware: true,
+            firmware_system: Some(family.system()),
+            ..Self::typed(ProblemKind::FirmwareCatalogue(diagnostic), "", detail)
+        }
+    }
+
     /// A game does not start without the media the player attached to it: it
     /// would show other states.
     pub(crate) fn attached_missing(family: Family, missing: &Missing) -> Self {
@@ -1673,6 +1769,15 @@ pub(crate) fn from_start(error: &io::Error, save: &Path) -> Problem {
     {
         let detail = format!("{}: {}", tmss.path.display(), tmss.error);
         return Problem::new(tmss.to_string(), detail);
+    }
+    if let Some(FirmwareError {
+        family,
+        fault: FirmwareFault::Catalogue(diagnostic),
+    }) = error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<FirmwareError>())
+    {
+        return Problem::firmware_catalogue(*family, diagnostic.clone());
     }
     #[cfg(any(unix, windows))]
     if let Some(libretro) = error
@@ -2416,6 +2521,190 @@ pub(crate) mod tests {
         assert_eq!(other.message_in(&pseudo), "A tape is open elsewhere.");
     }
 
+    /// One diagnostic of each cause for a Pippin Atmark that wants ROM 1.0.
+    fn pippin_diagnostics() -> [Diagnostic; 6] {
+        use top_content::firmware::{
+            catalogue::{Class, Measured},
+            pippin,
+        };
+        use top_core::pippin::Model;
+
+        let target = pippin::target(Model::Atmark);
+        let exact = |revision| Choice::Exact {
+            class: Class::Stock,
+            revision,
+        };
+        let row = pippin::sets()
+            .iter()
+            .find(|row| row.target == target && row.revision == "1.0")
+            .unwrap();
+        let lane = &row.roles[3];
+        [
+            Cause::Missing {
+                role: lane.key,
+                expected: lane.accepted.clone(),
+            },
+            Cause::Conflict {
+                role: lane.key,
+                other: exact("1.3"),
+            },
+            Cause::Mismatch {
+                role: lane.key,
+                expected: lane.accepted.clone(),
+                found: Measured::file(b"other").image(),
+            },
+            Cause::UnknownRole("lane-9"),
+            Cause::Unsupported,
+            Cause::InvalidSet,
+        ]
+        .map(|cause| Diagnostic {
+            target,
+            requested: exact("1.0"),
+            choice: exact("1.0"),
+            cause,
+        })
+    }
+
+    /// Both routes to the dialog give the same words, name the board, and
+    /// have no path.
+    #[test]
+    fn firmware_catalogue_problems_name_the_board_in_every_language() {
+        let source = LocaleSnapshot::source();
+        let pseudo = LocaleSnapshot::for_tag("en-XA");
+        for diagnostic in pippin_diagnostics() {
+            let detail = diagnostic.to_string();
+            let with_role = !matches!(diagnostic.cause, Cause::Unsupported | Cause::InvalidSet);
+            let direct = Problem::firmware_catalogue(Family::Pippin, Box::new(diagnostic.clone()));
+            let declared = Problem::family(
+                Family::Pippin,
+                StartError::Firmware(FirmwareError {
+                    family: Family::Pippin,
+                    fault: FirmwareFault::Catalogue(Box::new(diagnostic)),
+                }),
+            );
+            assert_eq!(direct.summary, declared.summary);
+            for problem in [&direct, &declared] {
+                assert!(problem.firmware);
+                assert_eq!(problem.firmware_system, Some(Family::Pippin.system()));
+                assert_eq!(problem.detail, detail);
+                let text = problem.message_in(&source);
+                assert_eq!(text, problem.summary);
+                assert!(text.contains("Pippin Atmark (Japan)"), "{text}");
+                assert!(text.contains("ROM 1.0"), "{text}");
+                assert!(text.contains("Settings → BIOS"), "{text}");
+                assert_eq!(text.contains("lane"), with_role, "{text}");
+                for id in ["error-firmware", "firmware-"] {
+                    assert!(!text.contains(id), "{text}");
+                }
+                assert!(!format!("{text}{detail}").contains(['/', '\\']), "{text}");
+                let shown = problem.message_in(&pseudo);
+                assert!(top_ui::i18n::is_pseudo_text(&shown), "{shown}");
+                assert_ne!(shown, text);
+            }
+            for tag in ["de", "es", "ja", "pt-BR"] {
+                let text = direct.message_in(&LocaleSnapshot::for_tag(tag));
+                assert_ne!(text, direct.summary);
+                assert!(text.contains("Pippin Atmark"), "{tag}: {text}");
+                assert!(
+                    text.contains("1.0") && text.contains("BIOS"),
+                    "{tag}: {text}"
+                );
+            }
+        }
+    }
+
+    /// The error of a real console start keeps its catalogue facts.
+    #[test]
+    fn a_pippin_start_without_firmware_names_the_board_and_no_path() {
+        use top_host_api::clock::{ClockChoice, HostInstant};
+        use top_runtime::{
+            config::Config,
+            family::pippin::{Console, MODEL_KEY, ROM_KEY},
+            start::{Content, StartRequest},
+        };
+
+        let scratch = crate::launch::tests::Scratch::new("pippin-firmware");
+        let saves = scratch.0.join("saves");
+        let mut config = Config::default();
+        config.options.insert(ROM_KEY.into(), "1.0".into());
+        config.options.insert(MODEL_KEY.into(), "atmark".into());
+        let profile = top_content::Profile::from_key("apple.pippin").unwrap();
+        let request = StartRequest {
+            config: &config,
+            key: "disc",
+            content: &Content::new(profile, []),
+            firmware: &scratch.0,
+        };
+        let clock = ClockChoice::Host(HostInstant {
+            utc: 15,
+            offset_seconds: 0,
+        });
+        let error = Console::open(
+            &request,
+            top_core::pippin::DiscSet::default(),
+            clock,
+            Some(saves.clone().into()),
+        )
+        .err()
+        .unwrap();
+        let problem = from_start(&error, &saves);
+        assert!(matches!(problem.kind, ProblemKind::FirmwareCatalogue(_)));
+        assert!(problem.firmware);
+        assert_eq!(problem.firmware_system, Some(Family::Pippin.system()));
+        assert_eq!(
+            problem.summary,
+            "Pippin Atmark (Japan) needs lane 1 for ROM 1.0. \
+             Add the missing file in Settings → BIOS."
+        );
+        let portuguese = problem.message_in(&LocaleSnapshot::for_tag("pt-BR"));
+        assert!(
+            portuguese.contains("Pippin Atmark (Japão) precisa de faixa 1 para ROM 1.0"),
+            "{portuguese}"
+        );
+        for text in [&problem.summary, &problem.detail, &portuguese] {
+            assert!(!text.contains(['/', '\\']), "{text}");
+        }
+        assert!(!saves.exists());
+    }
+
+    #[test]
+    fn a_missing_pippin_lane_and_a_split_set_read_as_whole_sentences() {
+        let [missing, conflict, ..] = pippin_diagnostics();
+        let text =
+            |diagnostic| Problem::firmware_catalogue(Family::Pippin, Box::new(diagnostic)).summary;
+        assert_eq!(
+            text(missing),
+            "Pippin Atmark (Japan) needs lane 4 for ROM 1.0. \
+             Add the missing file in Settings → BIOS."
+        );
+        assert_eq!(
+            text(conflict),
+            "Pippin Atmark (Japan) needs lane 4 for ROM 1.0, but the one found belongs to \
+             ROM 1.3. Files of different revisions cannot be mixed. \
+             Add the matching file in Settings → BIOS."
+        );
+    }
+
+    /// A family without strings yet still names everything by its keys, and
+    /// an automatic choice has no revision to name.
+    #[test]
+    fn firmware_catalogue_text_falls_back_to_the_catalogue_keys() {
+        let [mut missing, .., mut unsupported, _] = pippin_diagnostics();
+        for diagnostic in [&mut missing, &mut unsupported] {
+            diagnostic.target.machine = "example";
+            diagnostic.target.region = "moon";
+        }
+        unsupported.choice = Choice::Automatic;
+        let source = LocaleSnapshot::source();
+        let text = catalogue_firmware_text(&source, &missing);
+        assert!(
+            text.starts_with("example atmark (moon) needs lane-4 for 1.0."),
+            "{text}"
+        );
+        let text = catalogue_firmware_text(&source, &unsupported);
+        assert!(text.contains("any known revision"), "{text}");
+    }
+
     /// UX-B3: every typed kind has a whole message in the source catalogue,
     /// so no dialog falls back to an id.
     #[test]
@@ -2494,7 +2783,10 @@ pub(crate) mod tests {
             ProblemKind::Unidentified,
             ProblemKind::LaunchSetup(SetupStep::MegaCdSystem),
             ProblemKind::LaunchSetup(SetupStep::AttachDisc(PathBuf::from("game.cue"))),
-        ] {
+        ]
+        .into_iter()
+        .chain(pippin_diagnostics().map(|row| ProblemKind::FirmwareCatalogue(Box::new(row))))
+        {
             let text = kind.format(&source).unwrap_or_default();
             assert!(
                 !text.is_empty() && !text.starts_with("error-") && !text.starts_with("a8-"),

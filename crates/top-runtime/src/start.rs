@@ -235,6 +235,8 @@ pub enum FirmwareFault {
     },
     /// The file chosen for a slot is not its image, or cannot be read.
     Unusable { image: Image, detail: String },
+    /// No set of the firmware catalogue is complete (ADR-0091 §5).
+    Catalogue(Box<top_content::firmware::catalogue::Diagnostic>),
 }
 
 impl fmt::Display for FirmwareError {
@@ -254,6 +256,8 @@ impl fmt::Display for FirmwareError {
             FirmwareFault::Unusable { image, detail } => {
                 write!(f, "Unusable {family} firmware: {image}: {detail}")
             }
+            // It names the machine itself.
+            FirmwareFault::Catalogue(diagnostic) => diagnostic.fmt(f),
         }
     }
 }

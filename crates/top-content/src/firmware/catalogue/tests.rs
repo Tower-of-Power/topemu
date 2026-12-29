@@ -505,3 +505,165 @@ fn independent_optional_revisions_and_required_aliases_preserve_the_board_pin() 
         older.image()
     );
 }
+
+#[test]
+fn a_reopened_image_is_measured_again_without_naming_its_path() {
+    use std::{fs, io::Write as _};
+    use zip::{ZipWriter, write::SimpleFileOptions};
+
+    let archive = |path: &Path, bytes: &[u8]| {
+        let mut zip = ZipWriter::new(fs::File::create(path).unwrap());
+        zip.start_file("sub/part.bin", SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(bytes).unwrap();
+        zip.finish().unwrap();
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let loose = dir.path().join("secret-loose.bin");
+    let set = dir.path().join("secret-set.zip");
+    fs::write(&loose, b"left").unwrap();
+    archive(&set, b"right");
+    let rows = [stock(
+        "one",
+        vec![required("l", "left"), required("r", "right")],
+    )];
+    let paths = Inventory::default().scan(dir.path(), &rows).unwrap();
+    let [left, right] = [b"left".as_slice(), b"right"].map(|b| Measured::file(b).image());
+    assert_eq!(paths[&right], set.join("sub/part.bin"));
+    assert_eq!(read_verified(&paths[&left], left).unwrap(), b"left");
+    assert_eq!(read_verified(&paths[&right], right).unwrap(), b"right");
+
+    // The same length first, then another one.
+    for bytes in [&b"LEFT!"[1..], b"longer than before"] {
+        fs::write(&loose, bytes).unwrap();
+        archive(&set, bytes);
+        for image in [left, right] {
+            let error = read_verified(&paths[&image], image).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            let text = error.to_string();
+            assert!(text.contains(&hex_lower(&image.sha1)), "{text}");
+            assert!(!text.contains("secret"), "{text}");
+        }
+    }
+    fs::remove_file(&loose).unwrap();
+    let error = read_verified(&paths[&left], left).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    assert!(!error.to_string().contains("secret"));
+}
+
+#[test]
+fn every_diagnostic_states_its_board_candidate_role_and_images() {
+    let rows = pair();
+    let image = Measured::file(b"abc").image();
+    let sha1 = "a9993e364706816aba3e25717850c26c9cd0d89d";
+    let text = |choice, cause| {
+        Diagnostic {
+            target: TARGET,
+            requested: Choice::Automatic,
+            choice,
+            cause,
+        }
+        .to_string()
+    };
+    let board = "example board-1 (east) firmware, ";
+    let expected = vec![image, image];
+    let missing = Cause::Missing {
+        role: "left",
+        expected: expected.clone(),
+    };
+    assert_eq!(
+        text(rows[0].choice(), missing),
+        format!(
+            "{board}revision b (stock): missing left: \
+             expected 3 bytes, SHA-1 {sha1} or 3 bytes, SHA-1 {sha1}"
+        )
+    );
+    let found = Image {
+        kind: Kind::Package,
+        ..image
+    };
+    let mismatch = Cause::Mismatch {
+        role: "left",
+        expected: vec![image],
+        found,
+    };
+    let open = Choice::Exact {
+        class: Class::OpenReplacement,
+        revision: "b",
+    };
+    assert_eq!(
+        text(open, mismatch),
+        format!(
+            "{board}revision b (open replacement): wrong image for left: \
+             expected 3 bytes, SHA-1 {sha1}; found package of 3 bytes, SHA-1 {sha1}"
+        )
+    );
+    let conflict = Cause::Conflict {
+        role: "right",
+        other: rows[1].choice(),
+    };
+    assert_eq!(
+        text(rows[0].choice(), conflict),
+        format!(
+            "{board}revision b (stock): missing right, \
+             which is present only for revision a (stock)"
+        )
+    );
+    let prototype = Choice::Exact {
+        class: Class::ExplicitOnly("prototype"),
+        revision: "p",
+    };
+    assert_eq!(
+        text(prototype, Cause::UnknownRole("top")),
+        format!("{board}revision p (prototype): unknown role top")
+    );
+    assert_eq!(
+        text(Choice::Automatic, Cause::Unsupported),
+        format!("{board}automatic revision: unsupported selection")
+    );
+    assert_eq!(
+        text(rows[0].choice(), Cause::InvalidSet),
+        format!("{board}revision b (stock): invalid catalogue entry")
+    );
+}
+
+#[test]
+fn a_diagnostic_is_keyed_by_the_part_or_by_the_machine() {
+    let role = "left";
+    let image = Measured::file(b"abc").image();
+    for (cause, key) in [
+        (Cause::UnknownRole(role), role),
+        (
+            Cause::Mismatch {
+                role,
+                expected: vec![image],
+                found: image,
+            },
+            role,
+        ),
+        (
+            Cause::Missing {
+                role,
+                expected: vec![image],
+            },
+            role,
+        ),
+        (
+            Cause::Conflict {
+                role,
+                other: Choice::Automatic,
+            },
+            role,
+        ),
+        (Cause::Unsupported, "example"),
+        (Cause::InvalidSet, "example"),
+    ] {
+        let diagnostic = Diagnostic {
+            target: TARGET,
+            requested: Choice::Automatic,
+            choice: Choice::Automatic,
+            cause,
+        };
+        assert_eq!(diagnostic.key(), key);
+    }
+}
