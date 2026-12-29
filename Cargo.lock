@@ -3469,9 +3469,11 @@ dependencies = [
 name = "top-arcade-naomi"
 version = "0.1.0"
 dependencies = [
+ "top-bus",
  "top-eeprom-93c46",
  "top-state",
  "top-time",
+ "top-z80",
 ]
 
 [[package]]

@@ -11,10 +11,12 @@ description = "Sega NAOMI and NAOMI 2 board memory, G1 cartridge and JVS/EEPROM 
 workspace = true
 
 [dependencies]
+top-bus = { path = "../top-bus" }
 top-eeprom-93c46 = { path = "../top-eeprom-93c46" }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
+top-z80 = { path = "../top-z80" }
 
 [package.metadata.top-arch]
 layer = "family"
-deps = ["top-eeprom-93c46"]
+deps = ["top-eeprom-93c46", "top-z80"]
