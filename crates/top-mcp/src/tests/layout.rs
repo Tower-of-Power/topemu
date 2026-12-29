@@ -131,17 +131,17 @@ fn claims_coalesce_code_over_data_and_clear_shared_producer() {
 
     // Paging matches the manifest spans byte-for-byte.
     let snapshot = json!({"id": "s-1"});
-    let first = export_page(&built, snapshot.clone(), json!({}), None, 2).unwrap();
+    let first = export_page(&built, &snapshot, &json!({}), None, 2).unwrap();
     let cursor = first.meta.as_ref().unwrap()["topemu/cursor"].clone();
     assert_eq!(first.value["page"]["next"], "2");
     assert_eq!(first.value["spans"].as_array().unwrap().len(), 2);
 
-    let second = export_page(&built, snapshot, json!({}), Some(&cursor), 10).unwrap();
+    let second = export_page(&built, &snapshot, &json!({}), Some(&cursor), 10).unwrap();
     assert!(second.value["page"].get("next").is_none());
     assert_eq!(second.value["spans"].as_array().unwrap().len(), 4);
 
     // Mismatched cursor is rejected.
-    assert!(export_page(&built, json!({"id": "s-2"}), json!({}), Some(&cursor), 10).is_err());
+    assert!(export_page(&built, &json!({"id": "s-2"}), &json!({}), Some(&cursor), 10).is_err());
 }
 
 #[test]

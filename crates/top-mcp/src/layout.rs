@@ -234,8 +234,8 @@ fn cursor_offset(cursor: &Value) -> Result<usize> {
 /// single span exceeds the inline response budget.
 pub(crate) fn export_page(
     layout: &SourceLayout,
-    snapshot: Value,
-    effective: Value,
+    snapshot: &Value,
+    effective: &Value,
     cursor: Option<&Value>,
     limit: usize,
 ) -> Result<Output> {

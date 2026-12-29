@@ -890,7 +890,7 @@ pub(crate) fn export(
         (output, path.map(|_| bytes))
     } else if is_layout(args) {
         let (built, file) = build_layout_output(prefix, projection, &filter, path.is_some())?;
-        let output = layout::export_page(&built, snapshot, effective, cursor, limit)?;
+        let output = layout::export_page(&built, &snapshot, &effective, cursor, limit)?;
         (output, file)
     } else {
         let selection = Selection::new(projection, &filter, graph);
