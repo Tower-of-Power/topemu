@@ -139,3 +139,5 @@
 # Refused fetches in the pipelines of the ARM920T and the ARMv6 core (ADR-0072 §6).
 41393230 2 0df7b02e2dba030a
 41525636 2 c2736145570876fe
+# Texas Instruments TMS320C32, including pipeline, bus and peripheral state.
+43333258 1 d3014d9e03804b22
