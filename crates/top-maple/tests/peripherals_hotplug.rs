@@ -184,7 +184,7 @@ fn lightgun_beam_latch_and_sockets() {
         .trigger_latch()
         .expect("on-screen gun mode trigger latches");
     assert_eq!(latch, BeamLatch { h: 320, v: 240 });
-    assert_eq!(latch.to_spg_trigger_pos(), (240u32 << 16) | 320u32);
+    assert_eq!(latch.to_spg_trigger_pos(), (0x00F0_u32 << 16) | 0x0140_u32);
 
     // Off-screen trigger pull supplies no latch coordinate.
     gun.set_aim(500, 100, true);
