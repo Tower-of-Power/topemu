@@ -921,9 +921,54 @@ pub(crate) const TOOLS: &[Tool] = &[
     tool("disasm.stop", "Same as cdl.stop.", &[CPU], coverage::stop),
     tool(
         "disasm.analyze",
-        "Nothing to wait for. Returns cdl.status.",
-        &[CPU],
-        coverage::status,
+        "Run deterministic bounded control-flow analysis on frozen v2 evidence or v1 logged memory. Preserves observed facts and tags static discoveries as static_reachable.",
+        &[
+            VERSION,
+            CPU,
+            FILTER,
+            MEMORY,
+            Param::new(
+                "start",
+                Kind::Integer,
+                "V1 only. First byte offset to analyze. Defaults to configured start or 0.",
+            ),
+            Param::new(
+                "end",
+                Kind::Integer,
+                "V1 only. Exclusive end offset to analyze.",
+            ),
+            Param::new(
+                "entry_points",
+                Kind::Any,
+                "Optional explicit user entry points. V1: array of addresses. V2: array of objects {producer, store, generation, offset, logical?, mapping_revision?}.",
+            ),
+            Param::new(
+                "windows",
+                Kind::Any,
+                "V2 only. Optional array of linear mapping windows {producer, store, generation, logical_start, logical_end, physical_start, mapping_revision?}.",
+            ),
+            Param::new(
+                "max_instructions",
+                Kind::Integer,
+                "Maximum instructions decoded by the worklist (1 to 65536, default 4096).",
+            ),
+            Param::new(
+                "max_regions",
+                Kind::Integer,
+                "Maximum regions admitted by analysis (1 to 65536, default 8192).",
+            ),
+            Param::new(
+                "max_xrefs",
+                Kind::Integer,
+                "Maximum xrefs admitted by analysis (1 to 131072, default 16384).",
+            ),
+            Param::new(
+                "max_worklist",
+                Kind::Integer,
+                "Maximum pending worklist entries (1 to 65536, default 8192).",
+            ),
+        ],
+        coverage::analyze,
     ),
     tool(
         "disasm.status",

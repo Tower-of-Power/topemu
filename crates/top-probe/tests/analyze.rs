@@ -1,0 +1,994 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Unit tests for the deterministic bounded control-flow worklist analyzer (RE-CORE-09).
+
+use std::{num::NonZeroU8, sync::Arc};
+
+use top_host_api::{
+    AddressSpace, SourceId, Time,
+    evidence::{
+        ContinuitySegment, EdgeKey, EdgeKind, EvidenceImage, EvidencePlane, EvidenceView,
+        ObservedEdge, OccurrenceId, PhysicalSpan, ProducerDescriptor, ProducerId, ProducerKind,
+        StoreDescriptor, StoreId,
+    },
+};
+use top_probe::analyze::{
+    AnalysisInput, AnalysisLimits, Evidence, LogicalAlias, LossReason, LossUnit, MappingWindow,
+    ObservedClaim, ObservedClaimKind, ObservedTransition, RegionKind, Seed, SeedProvenance,
+    XrefKind, analyze,
+};
+
+const M68K_ID: ProducerId = ProducerId(1);
+const Z80_ID: ProducerId = ProducerId(2);
+const OTHER_ID: ProducerId = ProducerId(3);
+const ROM_ID: StoreId = StoreId(10);
+const RAM_ID: StoreId = StoreId(11);
+
+const M68K: ProducerDescriptor = ProducerDescriptor {
+    id: M68K_ID,
+    name: "m68k",
+    kind: ProducerKind::Cpu { isa: "m68000" },
+    source: Some(SourceId(1)),
+    space: AddressSpace(0),
+    unit: NonZeroU8::MIN,
+};
+
+const Z80: ProducerDescriptor = ProducerDescriptor {
+    id: Z80_ID,
+    name: "z80",
+    kind: ProducerKind::Cpu { isa: "z80" },
+    source: Some(SourceId(2)),
+    space: AddressSpace(1),
+    unit: NonZeroU8::MIN,
+};
+
+const OTHER_CPU: ProducerDescriptor = ProducerDescriptor {
+    id: OTHER_ID,
+    name: "mystery",
+    kind: ProducerKind::Cpu { isa: "test16" },
+    source: Some(SourceId(3)),
+    space: AddressSpace(2),
+    unit: NonZeroU8::MIN,
+};
+
+fn image(store: StoreId, generation: u64, bytes: &[u8], labels: &[(u64, &str)]) -> EvidenceImage {
+    EvidenceImage {
+        store,
+        generation,
+        writable: false,
+        bytes: Arc::from(bytes),
+        labels: Arc::from(
+            labels
+                .iter()
+                .map(|&(at, name)| (at, name.to_owned()))
+                .collect::<Vec<_>>(),
+        ),
+    }
+}
+
+fn flat_window(
+    producer: ProducerId,
+    store: StoreId,
+    generation: u64,
+    rev: Option<u64>,
+    logical_start: u64,
+    len: u64,
+    physical_start: u64,
+) -> MappingWindow {
+    MappingWindow {
+        producer,
+        store,
+        generation,
+        mapping_revision: rev,
+        logical_start,
+        logical_end: logical_start + len,
+        physical_start,
+        unit: NonZeroU8::MIN,
+    }
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn m68k_branches_calls_returns_barriers_and_data_xrefs() {
+    // 0x00: 67 06       BEQ.S $000008     (cond branch -> 0x08, fallthrough -> 0x02)
+    // 0x02: 61 0A       BSR.S $00000E     (call -> 0x0E, fallthrough -> 0x04)
+    // 0x04: 30 38 00 18 MOVE.W $0018.W,D0 (read data at 0x18, fallthrough -> 0x08)
+    // 0x08: 41 FA 00 10 LEA $001A(PC),A0  (pointer -> 0x1A, fallthrough -> 0x0C)
+    // 0x0C: 4E 75       RTS               (unconditional return barrier)
+    // 0x0E: 4E 71       NOP               (callee, fallthrough -> 0x10)
+    // 0x10: 4E 75       RTS               (unconditional return barrier)
+    // 0x12: 4E 71       NOP               (unreachable trailing bytes after RTS!)
+    // 0x14: 4E D0       JMP (A0)          (unreachable unless seeded)
+    // 0x16: 00 00       padding
+    // 0x18: 12 34       word data read by MOVE.W
+    // 0x1A: 56 78       anchor target of LEA
+    let mut rom = vec![0u8; 0x20];
+    rom[0x00..0x02].copy_from_slice(&[0x67, 0x06]);
+    rom[0x02..0x04].copy_from_slice(&[0x61, 0x0a]);
+    rom[0x04..0x08].copy_from_slice(&[0x30, 0x38, 0x00, 0x18]);
+    rom[0x08..0x0c].copy_from_slice(&[0x41, 0xfa, 0x00, 0x10]);
+    rom[0x0c..0x0e].copy_from_slice(&[0x4e, 0x75]);
+    rom[0x0e..0x10].copy_from_slice(&[0x4e, 0x71]);
+    rom[0x10..0x12].copy_from_slice(&[0x4e, 0x75]);
+    rom[0x12..0x14].copy_from_slice(&[0x4e, 0x71]);
+    rom[0x14..0x16].copy_from_slice(&[0x4e, 0xd0]);
+    rom[0x18..0x1a].copy_from_slice(&[0x12, 0x34]);
+    rom[0x1a..0x1c].copy_from_slice(&[0x56, 0x78]);
+
+    let stores = [StoreDescriptor {
+        id: ROM_ID,
+        name: "rom",
+        byte_len: rom.len() as u64,
+    }];
+    let planes = [EvidencePlane {
+        producer: M68K_ID,
+        store: ROM_ID,
+    }];
+    let images = [image(ROM_ID, 1, &rom, &[(0x00, "start"), (0x0e, "helper")])];
+    let windows = [flat_window(
+        M68K_ID,
+        ROM_ID,
+        1,
+        Some(1),
+        0,
+        rom.len() as u64,
+        0,
+    )];
+    let seeds = [Seed {
+        producer: M68K_ID,
+        store: ROM_ID,
+        generation: 1,
+        offset: 0,
+        logical: Some(LogicalAlias {
+            mapping_revision: 1,
+            index: 0,
+            lane: 0,
+        }),
+        provenance: SeedProvenance::User,
+    }];
+
+    let result = analyze(&AnalysisInput {
+        producers: &[M68K],
+        stores: &stores,
+        planes: &planes,
+        images: &images,
+        windows: &windows,
+        observed_claims: &[],
+        observed_edges: &[],
+        seeds: &seeds,
+        seed_filter: None,
+        limits: AnalysisLimits::default(),
+    });
+
+    assert!(!result.stats.truncated);
+    assert_eq!(result.stats.instructions_decoded, 7);
+    assert_eq!(result.stats.observed_regions, 0);
+    assert_eq!(result.stats.user_regions, 1);
+    // 6 static code instructions + 2 synthesized data/pointer targets (0x18, 0x1a)
+    assert_eq!(result.stats.inferred_regions, 8);
+    assert!(result.losses.is_empty(), "losses: {:?}", result.losses);
+
+    // Unreachable 0x12 and 0x14 must not be decoded because RTS is a barrier.
+    assert!(!result.regions.iter().any(|r| r.location.start == 0x12));
+    assert!(!result.regions.iter().any(|r| r.location.start == 0x14));
+
+    // Entry point is User with label "start"; callee is StaticReachable with label "helper".
+    let start = result
+        .regions
+        .iter()
+        .find(|r| r.location.start == 0x00)
+        .unwrap();
+    assert_eq!(start.evidence, Evidence::User);
+    assert_eq!(start.label.as_deref(), Some("start"));
+
+    let helper = result
+        .regions
+        .iter()
+        .find(|r| r.location.start == 0x0e)
+        .unwrap();
+    assert_eq!(helper.evidence, Evidence::StaticReachable);
+    assert_eq!(helper.label.as_deref(), Some("helper"));
+
+    // Static Read target at 0x18 (Data) and Pointer target at 0x1a (Unknown).
+    let data = result
+        .regions
+        .iter()
+        .find(|r| r.location.start == 0x18)
+        .unwrap();
+    assert_eq!(data.kind, RegionKind::Data);
+    assert_eq!(data.evidence, Evidence::StaticReachable);
+    assert_eq!(data.location.end, 0x1a);
+
+    let ptr = result
+        .regions
+        .iter()
+        .find(|r| r.location.start == 0x1a)
+        .unwrap();
+    assert_eq!(ptr.kind, RegionKind::Unknown);
+    assert_eq!(ptr.evidence, Evidence::StaticReachable);
+
+    // Verify expected xrefs exist and NEVER carry hits or Observed evidence.
+    let region_start = |id: u64| result.regions[usize::try_from(id).unwrap()].location.start;
+    let edges: Vec<(u64, u64, XrefKind, Evidence)> = result
+        .xrefs
+        .iter()
+        .map(|x| {
+            assert_eq!(x.hits, None);
+            (
+                region_start(x.from.region),
+                region_start(x.to.region),
+                x.kind,
+                x.evidence,
+            )
+        })
+        .collect();
+    assert!(edges.contains(&(0x00, 0x08, XrefKind::Branch, Evidence::StaticReachable)));
+    assert!(edges.contains(&(0x00, 0x02, XrefKind::Fallthrough, Evidence::StaticReachable)));
+    assert!(edges.contains(&(0x02, 0x0e, XrefKind::Call, Evidence::StaticReachable)));
+    assert!(edges.contains(&(0x02, 0x04, XrefKind::Fallthrough, Evidence::StaticReachable)));
+    assert!(edges.contains(&(0x04, 0x18, XrefKind::Read, Evidence::StaticReachable)));
+    assert!(edges.contains(&(0x08, 0x1a, XrefKind::Pointer, Evidence::StaticReachable)));
+}
+
+#[test]
+fn z80_control_flow_cycles_barriers_and_prefix_train_bounds() {
+    // 0x00: CD 0A 00   CALL $000A    (call -> 0x0A, fallthrough -> 0x03)
+    // 0x03: 20 FE      JR NZ,$0003   (self-loop cycle! + fallthrough -> 0x05)
+    // 0x05: 2A 18 00   LD HL,($0018) (static word Read at 0x18, fallthrough -> 0x08)
+    // 0x08: 76         HALT          (barrier!)
+    // 0x09: 00         NOP           (unreachable after HALT)
+    // 0x0A: C0         RET NZ        (conditional return -> falls through to 0x0B)
+    // 0x0B: C9         RET           (unconditional return barrier)
+    // 0x0C: 00         NOP           (unreachable after RET)
+    // 0x10: E9         JP (HL)       (seeded separately -> indirect jump loss)
+    // 0x18: 34 12      data word
+    // 0x20..0x40:      32 bytes of 0xDD prefix train (must not hang!)
+    let mut rom = vec![0u8; 0x40];
+    rom[0x00..0x03].copy_from_slice(&[0xcd, 0x0a, 0x00]);
+    rom[0x03..0x05].copy_from_slice(&[0x20, 0xfe]);
+    rom[0x05..0x08].copy_from_slice(&[0x2a, 0x18, 0x00]);
+    rom[0x08] = 0x76;
+    rom[0x09] = 0x00;
+    rom[0x0a] = 0xc0;
+    rom[0x0b] = 0xc9;
+    rom[0x0c] = 0x00;
+    rom[0x10] = 0xe9;
+    rom[0x18..0x1a].copy_from_slice(&[0x34, 0x12]);
+    rom[0x20..0x40].fill(0xdd);
+
+    let stores = [StoreDescriptor {
+        id: ROM_ID,
+        name: "zrom",
+        byte_len: rom.len() as u64,
+    }];
+    let planes = [EvidencePlane {
+        producer: Z80_ID,
+        store: ROM_ID,
+    }];
+    let images = [image(ROM_ID, 1, &rom, &[])];
+    let windows = [flat_window(
+        Z80_ID,
+        ROM_ID,
+        1,
+        Some(1),
+        0,
+        rom.len() as u64,
+        0,
+    )];
+    let seeds = [
+        Seed {
+            producer: Z80_ID,
+            store: ROM_ID,
+            generation: 1,
+            offset: 0x00,
+            logical: None,
+            provenance: SeedProvenance::User,
+        },
+        Seed {
+            producer: Z80_ID,
+            store: ROM_ID,
+            generation: 1,
+            offset: 0x10,
+            logical: None,
+            provenance: SeedProvenance::User,
+        },
+        Seed {
+            producer: Z80_ID,
+            store: ROM_ID,
+            generation: 1,
+            offset: 0x20,
+            logical: None,
+            provenance: SeedProvenance::User,
+        },
+    ];
+
+    let result = analyze(&AnalysisInput {
+        producers: &[Z80],
+        stores: &stores,
+        planes: &planes,
+        images: &images,
+        windows: &windows,
+        observed_claims: &[],
+        observed_edges: &[],
+        seeds: &seeds,
+        seed_filter: None,
+        limits: AnalysisLimits::default(),
+    });
+
+    // Decoded: 0x00, 0x03, 0x05, 0x08, 0x0A, 0x0B, 0x10 = 7 instructions.
+    // 0x20 (32x 0xDD) hits max_instruction_bytes=16 -> Truncated -> Unavailable loss.
+    assert_eq!(result.stats.instructions_decoded, 7);
+    assert!(!result.regions.iter().any(|r| r.location.start == 0x09));
+    assert!(!result.regions.iter().any(|r| r.location.start == 0x0c));
+    assert_eq!(
+        result
+            .losses
+            .get(&(LossReason::Unsupported, LossUnit::Xref)),
+        Some(&1),
+        "JP (HL) indirect jump must report Unsupported xref loss"
+    );
+    assert_eq!(
+        result
+            .losses
+            .get(&(LossReason::Unavailable, LossUnit::Region)),
+        Some(&1),
+        "0xDD prefix train must fail cleanly as truncated/unavailable"
+    );
+
+    // Self-loop back-edge 0x03 -> 0x03 is preserved without looping forever.
+    let region_start = |id: u64| result.regions[usize::try_from(id).unwrap()].location.start;
+    assert!(result.xrefs.iter().any(|x| {
+        region_start(x.from.region) == 0x03
+            && region_start(x.to.region) == 0x03
+            && x.kind == XrefKind::Branch
+            && x.evidence == Evidence::StaticReachable
+    }));
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn overlapping_and_unaligned_instructions_handled_deterministically() {
+    // Z80 overlapping:
+    // 0x00: 01 C9 00  LD BC,$00C9  (falls through to 0x03)
+    // 0x03: C3 01 00  JP $0001     (jumps into byte 1 of LD BC -> 0x01 = C9 = RET!)
+    let z80_rom = [0x01, 0xc9, 0x00, 0xc3, 0x01, 0x00];
+    let z_stores = [StoreDescriptor {
+        id: ROM_ID,
+        name: "zrom",
+        byte_len: z80_rom.len() as u64,
+    }];
+    let z_planes = [EvidencePlane {
+        producer: Z80_ID,
+        store: ROM_ID,
+    }];
+    let z_images = [image(ROM_ID, 1, &z80_rom, &[])];
+    let z_windows = [flat_window(
+        Z80_ID,
+        ROM_ID,
+        1,
+        Some(1),
+        0,
+        z80_rom.len() as u64,
+        0,
+    )];
+    let z_seeds = [Seed {
+        producer: Z80_ID,
+        store: ROM_ID,
+        generation: 1,
+        offset: 0,
+        logical: None,
+        provenance: SeedProvenance::User,
+    }];
+    let z_res = analyze(&AnalysisInput {
+        producers: &[Z80],
+        stores: &z_stores,
+        planes: &z_planes,
+        images: &z_images,
+        windows: &z_windows,
+        observed_claims: &[],
+        observed_edges: &[],
+        seeds: &z_seeds,
+        seed_filter: None,
+        limits: AnalysisLimits::default(),
+    });
+    assert_eq!(z_res.stats.instructions_decoded, 3);
+    assert_eq!(z_res.stats.overlapping_instructions, 1);
+    assert_eq!(
+        z_res.losses.get(&(LossReason::Ambiguous, LossUnit::Region)),
+        Some(&1)
+    );
+    assert!(
+        z_res
+            .regions
+            .iter()
+            .any(|r| r.location.start == 0 && r.location.end == 3)
+    );
+    assert!(
+        z_res.regions.iter().any(|r| r.location.start == 1
+            && r.location.end == 2
+            && r.text.as_deref() == Some("RET"))
+    );
+
+    // 68000 overlapping + odd address error:
+    // 0x00: 30 3C 4E 75  MOVE.W #$4E75,D0 (4 bytes; interior 0x02..0x04 is 4E 75 = RTS!)
+    // 0x04: 67 FC        BEQ.S $000002    (branches to 0x02, falls through to 0x06)
+    // 0x06: 60 01        BRA.S $000009    (odd target -> AddressError! must NOT enqueue)
+    // 0x08: 4E 75        RTS
+    let m68k_rom = [0x30, 0x3c, 0x4e, 0x75, 0x67, 0xfc, 0x60, 0x01, 0x4e, 0x75];
+    let m_stores = [StoreDescriptor {
+        id: ROM_ID,
+        name: "mrom",
+        byte_len: m68k_rom.len() as u64,
+    }];
+    let m_planes = [EvidencePlane {
+        producer: M68K_ID,
+        store: ROM_ID,
+    }];
+    let m_images = [image(ROM_ID, 1, &m68k_rom, &[])];
+    let m_windows = [flat_window(
+        M68K_ID,
+        ROM_ID,
+        1,
+        Some(1),
+        0,
+        m68k_rom.len() as u64,
+        0,
+    )];
+    let m_seeds = [
+        Seed {
+            producer: M68K_ID,
+            store: ROM_ID,
+            generation: 1,
+            offset: 0,
+            logical: None,
+            provenance: SeedProvenance::User,
+        },
+        // Explicit odd seed on 68000 must be rejected!
+        Seed {
+            producer: M68K_ID,
+            store: ROM_ID,
+            generation: 1,
+            offset: 1,
+            logical: None,
+            provenance: SeedProvenance::User,
+        },
+    ];
+    let m_res = analyze(&AnalysisInput {
+        producers: &[M68K],
+        stores: &m_stores,
+        planes: &m_planes,
+        images: &m_images,
+        windows: &m_windows,
+        observed_claims: &[],
+        observed_edges: &[],
+        seeds: &m_seeds,
+        seed_filter: None,
+        limits: AnalysisLimits::default(),
+    });
+    assert_eq!(m_res.stats.seeds_accepted, 1);
+    assert_eq!(m_res.stats.seeds_rejected, 1);
+    assert_eq!(m_res.stats.overlapping_instructions, 1);
+    assert!(
+        m_res.regions.iter().any(|r| r.location.start == 2
+            && r.location.end == 4
+            && r.text.as_deref() == Some("RTS"))
+    );
+    assert!(!m_res.regions.iter().any(|r| r.location.start == 9));
+    assert_eq!(
+        m_res.losses.get(&(LossReason::Unsupported, LossUnit::Xref)),
+        Some(&1),
+        "odd 68000 branch target must emit Unsupported xref loss"
+    );
+    assert_eq!(
+        m_res
+            .losses
+            .get(&(LossReason::Unsupported, LossUnit::Region)),
+        Some(&1),
+        "odd 68000 user seed must emit Unsupported region loss"
+    );
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn strict_observed_vs_inferred_separation_and_observed_edges() {
+    // 0x00: 67 04  BEQ.S $000006 (observed executed; observed edge took fallthrough -> 0x02!)
+    // 0x02: 4E 75  RTS           (observed executed)
+    // 0x04: 00 00  (not reached)
+    // 0x06: 30 38 00 0C MOVE.W $000C.W,D0 (NOT observed -> inferred StaticReachable via BEQ!)
+    // 0x0A: 4E 75  RTS           (inferred StaticReachable)
+    // 0x0C..0x10:  observed data bytes (0x0C read by inferred MOVE.W -> splits cleanly!)
+    let mut rom = vec![0u8; 0x10];
+    rom[0x00..0x02].copy_from_slice(&[0x67, 0x04]);
+    rom[0x02..0x04].copy_from_slice(&[0x4e, 0x75]);
+    rom[0x06..0x0a].copy_from_slice(&[0x30, 0x38, 0x00, 0x0c]);
+    rom[0x0a..0x0c].copy_from_slice(&[0x4e, 0x75]);
+    rom[0x0c..0x10].copy_from_slice(&[0xaa, 0xbb, 0xcc, 0xdd]);
+
+    let stores = [StoreDescriptor {
+        id: ROM_ID,
+        name: "rom",
+        byte_len: rom.len() as u64,
+    }];
+    let planes = [EvidencePlane {
+        producer: M68K_ID,
+        store: ROM_ID,
+    }];
+    let images = [image(ROM_ID, 7, &rom, &[(0x0e, "mid_data")])];
+    let rev = Some(3);
+    let alias = |pc: u64| {
+        Some(LogicalAlias {
+            mapping_revision: 3,
+            index: pc,
+            lane: 0,
+        })
+    };
+
+    let observed_claims = [
+        ObservedClaim {
+            producer: M68K_ID,
+            store: ROM_ID,
+            generation: 7,
+            start: 0x00,
+            end: 0x01,
+            logical: alias(0x00),
+            kind: ObservedClaimKind::Opcode,
+            hits: Some(5),
+        },
+        ObservedClaim {
+            producer: M68K_ID,
+            store: ROM_ID,
+            generation: 7,
+            start: 0x01,
+            end: 0x02,
+            logical: alias(0x01),
+            kind: ObservedClaimKind::Operand,
+            hits: Some(5),
+        },
+        ObservedClaim {
+            producer: M68K_ID,
+            store: ROM_ID,
+            generation: 7,
+            start: 0x02,
+            end: 0x03,
+            logical: alias(0x02),
+            kind: ObservedClaimKind::Opcode,
+            hits: Some(5),
+        },
+        ObservedClaim {
+            producer: M68K_ID,
+            store: ROM_ID,
+            generation: 7,
+            start: 0x03,
+            end: 0x04,
+            logical: alias(0x03),
+            kind: ObservedClaimKind::Operand,
+            hits: Some(5),
+        },
+        ObservedClaim {
+            producer: M68K_ID,
+            store: ROM_ID,
+            generation: 7,
+            start: 0x0c,
+            end: 0x10,
+            logical: alias(0x0c),
+            kind: ObservedClaimKind::DataRead,
+            hits: Some(2),
+        },
+    ];
+
+    // Build an RE-CORE-07 ObservedEdge for the fallthrough 0x00 -> 0x02.
+    let view = EvidenceView::new(&[M68K], &stores, &planes, &[], 0).unwrap();
+    let scope = view
+        .location_scope(
+            M68K_ID,
+            0,
+            PhysicalSpan {
+                store: ROM_ID,
+                start: 0,
+                end: rom.len() as u64,
+            },
+            OccurrenceId {
+                segment: ContinuitySegment(1),
+                ordinal: 7,
+            },
+        )
+        .unwrap();
+    let obs_edge = ObservedEdge {
+        key: EdgeKey {
+            origin: scope.at(0x00).unwrap(),
+            destination: scope.at(0x02).unwrap(),
+            kind: EdgeKind::Fallthrough,
+        },
+        count: 5,
+        saturated: false,
+        first: Time::md(10),
+        last: Time::md(50),
+        read: None,
+        delay_slot: None,
+    };
+    let observed_edges = [ObservedTransition::from_edge(obs_edge, rev)];
+
+    // Note: no explicit windows passed — the analyzer automatically derives the
+    // window from ObservedEdge's LocationScope!
+    let result = analyze(&AnalysisInput {
+        producers: &[M68K],
+        stores: &stores,
+        planes: &planes,
+        images: &images,
+        windows: &[],
+        observed_claims: &observed_claims,
+        observed_edges: &observed_edges,
+        seeds: &[],
+        seed_filter: None,
+        limits: AnalysisLimits::default(),
+    });
+
+    assert!(result.losses.is_empty(), "losses: {:?}", result.losses);
+    // Observed regions: 0x00..0x02 (code), 0x02..0x04 (code), 0x0c..0x0e (data), 0x0e..0x10 (data split at label!)
+    assert_eq!(result.stats.observed_regions, 4);
+    // Inferred regions: 0x06..0x0a (code), 0x0a..0x0c (code)
+    assert_eq!(result.stats.inferred_regions, 2);
+    assert_eq!(result.stats.observed_xrefs, 1);
+    assert_eq!(result.stats.inferred_xrefs, 3); // 0x00->0x06 branch, 0x06->0x0a fallthrough, 0x06->0x0c read
+
+    // Check observed regions were never downgraded.
+    for start in [0x00, 0x02, 0x0c, 0x0e] {
+        let r = result
+            .regions
+            .iter()
+            .find(|r| r.location.start == start)
+            .unwrap();
+        assert_eq!(r.evidence, Evidence::Observed);
+    }
+    // Check inferred code regions are strictly StaticReachable.
+    for start in [0x06, 0x0a] {
+        let r = result
+            .regions
+            .iter()
+            .find(|r| r.location.start == start)
+            .unwrap();
+        assert_eq!(r.evidence, Evidence::StaticReachable);
+    }
+
+    // Observed edge 0x00 -> 0x02 stays Observed with hits = 5 and is NOT duplicated as StaticReachable.
+    let region_start = |id: u64| result.regions[usize::try_from(id).unwrap()].location.start;
+    let ft_edges: Vec<_> = result
+        .xrefs
+        .iter()
+        .filter(|x| region_start(x.from.region) == 0x00 && region_start(x.to.region) == 0x02)
+        .collect();
+    assert_eq!(ft_edges.len(), 1);
+    assert_eq!(ft_edges[0].evidence, Evidence::Observed);
+    assert_eq!(ft_edges[0].hits, Some(5));
+
+    // Inferred branch 0x00 -> 0x06 is StaticReachable with hits = None.
+    let br = result
+        .xrefs
+        .iter()
+        .find(|x| region_start(x.from.region) == 0x00 && region_start(x.to.region) == 0x06)
+        .unwrap();
+    assert_eq!(br.kind, XrefKind::Branch);
+    assert_eq!(br.evidence, Evidence::StaticReachable);
+    assert_eq!(br.hits, None);
+}
+
+#[test]
+fn partial_observed_instruction_never_promotes_unobserved_bytes_to_observed() {
+    // 2-byte BRA.S $000004 at 0x00..0x02, 2-byte RTS at 0x04..0x06.
+    // Only byte 0x00 was observed (byte 0x01 was NOT observed).
+    let rom = [0x60, 0x02, 0x00, 0x00, 0x4e, 0x75];
+    let stores = [StoreDescriptor {
+        id: ROM_ID,
+        name: "rom",
+        byte_len: rom.len() as u64,
+    }];
+    let planes = [EvidencePlane {
+        producer: M68K_ID,
+        store: ROM_ID,
+    }];
+    let images = [image(ROM_ID, 1, &rom, &[])];
+    let windows = [flat_window(
+        M68K_ID,
+        ROM_ID,
+        1,
+        Some(1),
+        0,
+        rom.len() as u64,
+        0,
+    )];
+    let observed_claims = [ObservedClaim {
+        producer: M68K_ID,
+        store: ROM_ID,
+        generation: 1,
+        start: 0x00,
+        end: 0x01,
+        logical: Some(LogicalAlias {
+            mapping_revision: 1,
+            index: 0,
+            lane: 0,
+        }),
+        kind: ObservedClaimKind::Opcode,
+        hits: Some(1),
+    }];
+
+    let result = analyze(&AnalysisInput {
+        producers: &[M68K],
+        stores: &stores,
+        planes: &planes,
+        images: &images,
+        windows: &windows,
+        observed_claims: &observed_claims,
+        observed_edges: &[],
+        seeds: &[],
+        seed_filter: None,
+        limits: AnalysisLimits::default(),
+    });
+
+    // The ONLY Observed region must cover strictly [0, 1), never [0, 2)!
+    let obs: Vec<_> = result
+        .regions
+        .iter()
+        .filter(|r| r.evidence == Evidence::Observed)
+        .collect();
+    assert_eq!(obs.len(), 1);
+    assert_eq!((obs[0].location.start, obs[0].location.end), (0, 1));
+    // And the decoded 2-byte instruction [0, 2) is StaticReachable!
+    assert!(result.regions.iter().any(|r| {
+        r.location.start == 0 && r.location.end == 2 && r.evidence == Evidence::StaticReachable
+    }));
+}
+
+#[test]
+fn budgets_truncate_deterministically_with_no_orphan_xrefs() {
+    // Chain of 8 Z80 NOPs followed by RET (9 instructions total).
+    let rom = [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc9];
+    let stores = [StoreDescriptor {
+        id: ROM_ID,
+        name: "zrom",
+        byte_len: rom.len() as u64,
+    }];
+    let planes = [EvidencePlane {
+        producer: Z80_ID,
+        store: ROM_ID,
+    }];
+    let images = [image(ROM_ID, 1, &rom, &[])];
+    let windows = [flat_window(
+        Z80_ID,
+        ROM_ID,
+        1,
+        Some(1),
+        0,
+        rom.len() as u64,
+        0,
+    )];
+    let seeds = [Seed {
+        producer: Z80_ID,
+        store: ROM_ID,
+        generation: 1,
+        offset: 0,
+        logical: None,
+        provenance: SeedProvenance::User,
+    }];
+
+    // Cap instructions at 3.
+    let res = analyze(&AnalysisInput {
+        producers: &[Z80],
+        stores: &stores,
+        planes: &planes,
+        images: &images,
+        windows: &windows,
+        observed_claims: &[],
+        observed_edges: &[],
+        seeds: &seeds,
+        seed_filter: None,
+        limits: AnalysisLimits {
+            max_instructions: 3,
+            ..AnalysisLimits::default()
+        },
+    });
+    assert!(res.stats.truncated);
+    assert!(res.stats.hit_instruction_limit);
+    assert_eq!(res.stats.instructions_decoded, 3);
+    assert_eq!(res.regions.len(), 3);
+    assert!(
+        res.losses
+            .contains_key(&(LossReason::Budget, LossUnit::Region))
+    );
+    assert!(
+        res.losses
+            .contains_key(&(LossReason::Budget, LossUnit::Xref))
+    );
+    // Zero orphan xrefs: every endpoint names an existing region ID.
+    for x in &res.xrefs {
+        assert!(usize::try_from(x.from.region).unwrap() < res.regions.len());
+        assert!(usize::try_from(x.to.region).unwrap() < res.regions.len());
+    }
+
+    // Cap xrefs at 2.
+    let res_x = analyze(&AnalysisInput {
+        producers: &[Z80],
+        stores: &stores,
+        planes: &planes,
+        images: &images,
+        windows: &windows,
+        observed_claims: &[],
+        observed_edges: &[],
+        seeds: &seeds,
+        seed_filter: None,
+        limits: AnalysisLimits {
+            max_xrefs: 2,
+            ..AnalysisLimits::default()
+        },
+    });
+    assert!(res_x.stats.truncated);
+    assert!(res_x.stats.hit_xref_limit);
+    assert_eq!(res_x.xrefs.len(), 2);
+    assert_eq!(
+        res_x.losses.get(&(LossReason::Budget, LossUnit::Xref)),
+        Some(&6)
+    );
+}
+
+#[test]
+fn deterministic_output_independent_of_seed_and_window_order() {
+    let rom = [0xcd, 0x04, 0x00, 0xc9, 0x00, 0xc9, 0x00, 0xc9];
+    let stores = [StoreDescriptor {
+        id: ROM_ID,
+        name: "zrom",
+        byte_len: rom.len() as u64,
+    }];
+    let planes = [EvidencePlane {
+        producer: Z80_ID,
+        store: ROM_ID,
+    }];
+    let images = [image(ROM_ID, 1, &rom, &[])];
+    let windows = [flat_window(
+        Z80_ID,
+        ROM_ID,
+        1,
+        Some(1),
+        0,
+        rom.len() as u64,
+        0,
+    )];
+    let seeds_a = [
+        Seed {
+            producer: Z80_ID,
+            store: ROM_ID,
+            generation: 1,
+            offset: 0,
+            logical: None,
+            provenance: SeedProvenance::User,
+        },
+        Seed {
+            producer: Z80_ID,
+            store: ROM_ID,
+            generation: 1,
+            offset: 6,
+            logical: None,
+            provenance: SeedProvenance::User,
+        },
+    ];
+    let seeds_b = [seeds_a[1], seeds_a[0]];
+
+    let a = analyze(&AnalysisInput {
+        producers: &[Z80],
+        stores: &stores,
+        planes: &planes,
+        images: &images,
+        windows: &windows,
+        observed_claims: &[],
+        observed_edges: &[],
+        seeds: &seeds_a,
+        seed_filter: None,
+        limits: AnalysisLimits::default(),
+    });
+    let b = analyze(&AnalysisInput {
+        producers: &[Z80],
+        stores: &stores,
+        planes: &planes,
+        images: &images,
+        windows: &windows,
+        observed_claims: &[],
+        observed_edges: &[],
+        seeds: &seeds_b,
+        seed_filter: None,
+        limits: AnalysisLimits::default(),
+    });
+    assert_eq!(a, b);
+}
+
+#[test]
+fn window_boundaries_cross_window_calls_and_unsupported_isa() {
+    // Store ROM_ID mapped at 0x0000..0x0004: CALL $8000; RET
+    // Store RAM_ID mapped at 0x8000..0x8004: JP $F000 (unmapped!); NOP
+    let rom = [0xcd, 0x00, 0x80, 0xc9];
+    let ram = [0xc3, 0x00, 0xf0, 0x00];
+    let stores = [
+        StoreDescriptor {
+            id: ROM_ID,
+            name: "rom",
+            byte_len: rom.len() as u64,
+        },
+        StoreDescriptor {
+            id: RAM_ID,
+            name: "ram",
+            byte_len: ram.len() as u64,
+        },
+    ];
+    let planes = [
+        EvidencePlane {
+            producer: Z80_ID,
+            store: ROM_ID,
+        },
+        EvidencePlane {
+            producer: Z80_ID,
+            store: RAM_ID,
+        },
+        EvidencePlane {
+            producer: OTHER_ID,
+            store: ROM_ID,
+        },
+    ];
+    let images = [image(ROM_ID, 1, &rom, &[]), image(RAM_ID, 2, &ram, &[])];
+    let windows = [
+        flat_window(Z80_ID, ROM_ID, 1, Some(5), 0x0000, 4, 0),
+        flat_window(Z80_ID, RAM_ID, 2, Some(5), 0x8000, 4, 0),
+    ];
+    let observed_claims = [ObservedClaim {
+        producer: OTHER_ID,
+        store: ROM_ID,
+        generation: 1,
+        start: 0,
+        end: 2,
+        logical: None,
+        kind: ObservedClaimKind::Opcode,
+        hits: Some(1),
+    }];
+    let seeds = [Seed {
+        producer: Z80_ID,
+        store: ROM_ID,
+        generation: 1,
+        offset: 0,
+        logical: None,
+        provenance: SeedProvenance::User,
+    }];
+
+    let res = analyze(&AnalysisInput {
+        producers: &[Z80, OTHER_CPU],
+        stores: &stores,
+        planes: &planes,
+        images: &images,
+        windows: &windows,
+        observed_claims: &observed_claims,
+        observed_edges: &[],
+        seeds: &seeds,
+        seed_filter: None,
+        limits: AnalysisLimits::default(),
+    });
+
+    // Cross-window call from (ROM_ID, gen 1) -> (RAM_ID, gen 2) succeeded!
+    let call = res
+        .xrefs
+        .iter()
+        .find(|x| x.kind == XrefKind::Call)
+        .expect("cross-window call xref");
+    assert_eq!(call.from.generation, 1);
+    assert_eq!(call.to.generation, 2);
+
+    // JP $F000 outside any window produced an Unmapped xref loss.
+    assert_eq!(
+        res.losses.get(&(LossReason::Unmapped, LossUnit::Xref)),
+        Some(&1)
+    );
+    // Unsupported ISA producer kept its Observed region intact and emitted Unsupported plane loss.
+    assert_eq!(
+        res.losses.get(&(LossReason::Unsupported, LossUnit::Plane)),
+        Some(&1)
+    );
+    assert!(res.regions.iter().any(|r| {
+        r.location.producer == OTHER_ID
+            && r.evidence == Evidence::Observed
+            && r.location.start == 0
+            && r.location.end == 2
+    }));
+}

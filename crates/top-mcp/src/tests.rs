@@ -2299,6 +2299,7 @@ fn audio_analyze_and_compare_mcp_json_backward_compatibility() {
 
 mod cdl_mesen;
 mod controllers;
+mod disasm_analyze;
 mod evidence;
 mod interchange;
 mod layout;
