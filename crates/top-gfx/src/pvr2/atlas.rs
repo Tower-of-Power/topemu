@@ -81,8 +81,8 @@ use top_pvr2_format::{VramGeometry, bit};
 
 use crate::Rect;
 use crate::draw3d::{
-    BoundTextureRef, TextureAddressMode, TextureBindingLookup, TextureCombineMode, TextureFilter3d,
-    TextureSampler3d,
+    BoundTextureRef, MipLevelRef, MipmapParams3d, TextureAddressMode, TextureBindingLookup,
+    TextureCombineMode, TextureFilter3d, TextureSampler3d,
 };
 
 const FNV_OFFSET_BASIS: u64 = 0xCBF2_9CE4_8422_2325;
@@ -108,6 +108,13 @@ pub struct DirtyInvalidationKey {
     pub vram_geometry: VramGeometry,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DecodedMipLevel {
+    width: u32,
+    height: u32,
+    rgba8: Vec<u8>,
+}
+
 /// Decoded RGBA8 host-side texture payload deduplicated by [`TextureKey`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GpuTextureEntry {
@@ -131,6 +138,10 @@ pub struct GpuTextureEntry {
     pub rgba8: Vec<u8>,
     /// Dirty-invalidation metadata for host GPU upload tracking.
     pub invalidation: DirtyInvalidationKey,
+    /// Decoded sub-levels `1..mip_levels` (empty when non-mipmapped).
+    mip_chain: Vec<DecodedMipLevel>,
+    /// Cache keys for `mip_chain` so VRAM invalidation catches sub-level edits.
+    mip_keys: Vec<TextureKey>,
 }
 
 impl GpuTextureEntry {
@@ -143,6 +154,18 @@ impl GpuTextureEntry {
         let offset = ((y as usize) * (self.width as usize) + (x as usize)) * 4;
         let slice = self.rgba8.get(offset..offset + 4)?;
         Some([slice[0], slice[1], slice[2], slice[3]])
+    }
+
+    /// Return `(width, height, rgba8)` for mip-map `level` (`0` = base level),
+    /// or `None` when `level >= self.mip_levels`.
+    #[must_use]
+    pub fn mip_level(&self, level: u32) -> Option<(u32, u32, &[u8])> {
+        if level == 0 {
+            return Some((self.width, self.height, &self.rgba8));
+        }
+        let idx = usize::try_from(level.checked_sub(1)?).ok()?;
+        let sub = self.mip_chain.get(idx)?;
+        Some((sub.width, sub.height, &sub.rgba8))
     }
 }
 
@@ -642,9 +665,69 @@ impl GpuTextureAtlas {
 
         let prev_evictions = self.cache.stats().evictions;
         let [width, height] = texture.size();
+        let rgba8 = self.decode_texture_rgba8(texture);
+
+        let mip_levels = texture.levels();
+        let mut mip_chain = Vec::new();
+        let mut mip_keys = Vec::new();
+        if mip_levels > 1 {
+            for level in 1..mip_levels {
+                if let Some(sub) = texture.level(level) {
+                    let [lw, lh] = sub.size();
+                    let sub_key = TextureKey::from_texture(&sub);
+                    let sub_rgba8 = self.decode_texture_rgba8(&sub);
+                    mip_chain.push(DecodedMipLevel {
+                        width: lw,
+                        height: lh,
+                        rgba8: sub_rgba8,
+                    });
+                    mip_keys.push(sub_key);
+                }
+            }
+        }
+
+        self.pinned_keys.insert(key);
+        if self.cache.stats().evictions > prev_evictions {
+            self.prune_uncached_entries(true);
+        }
+
+        let rev_slot = self.revisions.entry(key).or_insert(0);
+        *rev_slot = rev_slot.wrapping_add(1);
+        let revision = *rev_slot;
+        let invalidation = DirtyInvalidationKey {
+            decode_epoch: self.epoch,
+            revision,
+            palette_version: self.cache.palette_version(),
+            palette_format: key.palette_format,
+            vram_geometry: key.geometry,
+        };
+        let entry = GpuTextureEntry {
+            key,
+            width,
+            height,
+            mip_levels,
+            pixel_format: texture.format(),
+            twiddled: texture.stride().is_none(),
+            vq: texture.is_vq(),
+            stride: if texture.is_stride() {
+                texture.stride()
+            } else {
+                None
+            },
+            rgba8,
+            invalidation,
+            mip_chain,
+            mip_keys,
+        };
+        self.entries.insert(key, entry);
+        self.stats.texture_decodes += 1;
+        (width, height, mip_levels, invalidation)
+    }
+
+    fn decode_texture_rgba8(&mut self, texture: &Texture<'_>) -> Vec<u8> {
+        let [width, height] = texture.size();
         let pixel_count = (width as usize) * (height as usize);
         let mut rgba8 = Vec::with_capacity(pixel_count * 4);
-
         if let Some(cached) = self.cache.get_or_decode(texture) {
             if cached.is_bump() {
                 for _ in 0..cached.texels().len() {
@@ -663,42 +746,7 @@ impl GpuTextureAtlas {
                 }
             }
         }
-
-        if self.cache.stats().evictions > prev_evictions {
-            self.prune_uncached_entries(true);
-        }
-
-        let rev_slot = self.revisions.entry(key).or_insert(0);
-        *rev_slot = rev_slot.wrapping_add(1);
-        let revision = *rev_slot;
-        let invalidation = DirtyInvalidationKey {
-            decode_epoch: self.epoch,
-            revision,
-            palette_version: self.cache.palette_version(),
-            palette_format: key.palette_format,
-            vram_geometry: key.geometry,
-        };
-        let mip_levels = texture.levels();
-        let entry = GpuTextureEntry {
-            key,
-            width,
-            height,
-            mip_levels,
-            pixel_format: texture.format(),
-            twiddled: texture.stride().is_none(),
-            vq: texture.is_vq(),
-            stride: if texture.is_stride() {
-                texture.stride()
-            } else {
-                None
-            },
-            rgba8,
-            invalidation,
-        };
-        self.entries.insert(key, entry);
-        self.pinned_keys.insert(key);
-        self.stats.texture_decodes += 1;
-        (width, height, mip_levels, invalidation)
+        rgba8
     }
 
     fn allocate_deterministic_id(&self, signature: BindingSignature) -> u64 {
@@ -716,8 +764,12 @@ impl GpuTextureAtlas {
         let cache = &self.cache;
         let pinned = &self.pinned_keys;
         let mut removed = 0_u64;
-        self.entries.retain(|key, _| {
-            let keep = cache.contains(key) || (is_eviction && pinned.contains(key));
+        self.entries.retain(|key, entry| {
+            let keep = if is_eviction {
+                cache.contains(key) || pinned.contains(key)
+            } else {
+                cache.contains(key) && entry.mip_keys.iter().all(|sub_key| cache.contains(sub_key))
+            };
             if keep {
                 true
             } else {
@@ -752,6 +804,35 @@ impl TextureBindingLookup for GpuTextureAtlas {
             height: entry.height,
             rgba8: &entry.rgba8,
             sampler: binding.sampler,
+        })
+    }
+
+    fn lookup_mipmap_params(&self, texture_id: u64) -> Option<MipmapParams3d> {
+        let binding = self.bindings.get(&texture_id)?;
+        if binding.mip_levels <= 1 {
+            return None;
+        }
+        let trilinear_pass_b = match binding.pvr2_filter {
+            Pvr2FilterMode::TrilinearA => Some(false),
+            Pvr2FilterMode::TrilinearB => Some(true),
+            Pvr2FilterMode::Point | Pvr2FilterMode::Bilinear => None,
+        };
+        Some(MipmapParams3d {
+            levels: binding.mip_levels,
+            d_adjust: binding.mipmap_d_adjust,
+            dcalc_exact: binding.dcalc_ctrl,
+            trilinear_pass_b,
+        })
+    }
+
+    fn lookup_mip_level(&self, texture_id: u64, level: u32) -> Option<MipLevelRef<'_>> {
+        let binding = self.bindings.get(&texture_id)?;
+        let entry = self.entries.get(&binding.key)?;
+        let (width, height, rgba8) = entry.mip_level(level)?;
+        Some(MipLevelRef {
+            width,
+            height,
+            rgba8,
         })
     }
 }
