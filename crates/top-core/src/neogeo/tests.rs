@@ -4573,10 +4573,188 @@ fn telemetry_cartridge() -> Cartridge {
     }
 }
 
-#[test]
-fn cartridge_bus_telemetry_reports_all_classes_without_perturbing_execution() {
+fn assert_irq_and_video_events(events: &[top_bus::NeoBusEvent]) {
     use top_bus::{NeoBusEvent, neo_irq};
 
+    let has = |pred: &dyn Fn(&NeoBusEvent) -> bool| events.iter().any(pred);
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::Ipl { level: 3, sources, at: 0 } if sources & neo_irq::POWER_ON != 0
+    )));
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::IrqAccept {
+            level: 3,
+            vector: Some(27),
+            ..
+        }
+    )));
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::Ipl { level: 1, sources, .. } if sources & neo_irq::VBLANK != 0
+    )));
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::IrqAccept {
+            level: 1,
+            vector: Some(25),
+            ..
+        }
+    )));
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::Ipl { level: 2, sources, .. } if sources & neo_irq::TIMER != 0
+    )));
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::IrqAccept {
+            level: 2,
+            vector: Some(26),
+            ..
+        }
+    )));
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::Ipl {
+            level: 0,
+            sources: 0,
+            ..
+        }
+    )));
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::LspcWrite {
+            port: 0,
+            value: 0x1234,
+            ..
+        }
+    )));
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::LspcWrite {
+            port: 2,
+            value: 0x5678,
+            ..
+        }
+    )));
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::LspcWrite {
+            port: 12,
+            value: 7,
+            ..
+        }
+    )));
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::PaletteWrite {
+            offset: 0,
+            value: 0x1234,
+            lanes: 0b11,
+            ..
+        }
+    )));
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::PaletteWrite {
+            offset: 2,
+            value: 0xab00,
+            lanes: 0b10,
+            ..
+        }
+    )));
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::PaletteWrite {
+            offset: 3,
+            value: 0x00cd,
+            lanes: 0b01,
+            ..
+        }
+    )));
+}
+
+fn assert_mailbox_watchdog_and_reset_events(
+    board: Board,
+    events: &[top_bus::NeoBusEvent],
+    reset_at: u64,
+) {
+    use top_bus::NeoBusEvent;
+
+    let has = |pred: &dyn Fn(&NeoBusEvent) -> bool| events.iter().any(pred);
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::CommandPost {
+            value: 0x5a,
+            nmi: true,
+            ..
+        }
+    )));
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::CommandRead { value: 0x5a, .. }
+    )));
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::ReplyPost { value: 0x5a, .. }
+    )));
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::ReplyRead { value: 0x5a, .. }
+    )));
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::NmiGate { enabled: true, .. }
+    )));
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::NmiGate { enabled: false, .. }
+    )));
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::YmWrite {
+            port: 0,
+            value: 0x5a,
+            ..
+        }
+    )));
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::YmWrite {
+            port: 1,
+            value: 0x5a,
+            ..
+        }
+    )));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, NeoBusEvent::WatchdogKick { .. }))
+            .count(),
+        2,
+        "{board:?}: byte and word watchdog kicks"
+    );
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::Reset {
+            cause: NeoResetCause::Host,
+            at,
+        } if *at == reset_at
+    )));
+    // Cartridge boards have no DMA hold, sound-bus request or CD decoder.
+    assert!(!has(&|e| matches!(
+        e,
+        NeoBusEvent::Wait { .. }
+            | NeoBusEvent::SoundBus { .. }
+            | NeoBusEvent::Dma { .. }
+            | NeoBusEvent::CdSector { .. }
+            | NeoBusEvent::CdDma { .. }
+            | NeoBusEvent::CdSectorBuffered { .. }
+    )));
+}
+
+#[test]
+fn cartridge_bus_telemetry_reports_all_classes_without_perturbing_execution() {
     let z80 = telemetry_z80();
     let cart = telemetry_cartridge();
     for board in BOARDS {
@@ -4628,171 +4806,8 @@ fn cartridge_bus_telemetry_reports_all_classes_without_perturbing_execution() {
             events.windows(2).all(|w| w[0].at() <= w[1].at()),
             "{board:?}: events must be timestamp-monotonic"
         );
-        let has = |pred: &dyn Fn(&NeoBusEvent) -> bool| events.iter().any(pred);
-        assert!(has(&|e| matches!(
-            e,
-            NeoBusEvent::Ipl { level: 3, sources, at: 0 } if sources & neo_irq::POWER_ON != 0
-        )));
-        assert!(has(&|e| matches!(
-            e,
-            NeoBusEvent::IrqAccept {
-                level: 3,
-                vector: Some(27),
-                ..
-            }
-        )));
-        assert!(has(&|e| matches!(
-            e,
-            NeoBusEvent::Ipl { level: 1, sources, .. } if sources & neo_irq::VBLANK != 0
-        )));
-        assert!(has(&|e| matches!(
-            e,
-            NeoBusEvent::IrqAccept {
-                level: 1,
-                vector: Some(25),
-                ..
-            }
-        )));
-        assert!(has(&|e| matches!(
-            e,
-            NeoBusEvent::Ipl { level: 2, sources, .. } if sources & neo_irq::TIMER != 0
-        )));
-        assert!(has(&|e| matches!(
-            e,
-            NeoBusEvent::IrqAccept {
-                level: 2,
-                vector: Some(26),
-                ..
-            }
-        )));
-        assert!(has(&|e| matches!(
-            e,
-            NeoBusEvent::Ipl {
-                level: 0,
-                sources: 0,
-                ..
-            }
-        )));
-        assert!(has(&|e| matches!(
-            e,
-            NeoBusEvent::LspcWrite {
-                port: 0,
-                value: 0x1234,
-                ..
-            }
-        )));
-        assert!(has(&|e| matches!(
-            e,
-            NeoBusEvent::LspcWrite {
-                port: 2,
-                value: 0x5678,
-                ..
-            }
-        )));
-        assert!(has(&|e| matches!(
-            e,
-            NeoBusEvent::LspcWrite {
-                port: 12,
-                value: 7,
-                ..
-            }
-        )));
-        assert!(has(&|e| matches!(
-            e,
-            NeoBusEvent::PaletteWrite {
-                offset: 0,
-                value: 0x1234,
-                lanes: 0b11,
-                ..
-            }
-        )));
-        assert!(has(&|e| matches!(
-            e,
-            NeoBusEvent::PaletteWrite {
-                offset: 2,
-                value: 0xab00,
-                lanes: 0b10,
-                ..
-            }
-        )));
-        assert!(has(&|e| matches!(
-            e,
-            NeoBusEvent::PaletteWrite {
-                offset: 3,
-                value: 0x00cd,
-                lanes: 0b01,
-                ..
-            }
-        )));
-        assert!(has(&|e| matches!(
-            e,
-            NeoBusEvent::CommandPost {
-                value: 0x5a,
-                nmi: true,
-                ..
-            }
-        )));
-        assert!(has(&|e| matches!(
-            e,
-            NeoBusEvent::CommandRead { value: 0x5a, .. }
-        )));
-        assert!(has(&|e| matches!(
-            e,
-            NeoBusEvent::ReplyPost { value: 0x5a, .. }
-        )));
-        assert!(has(&|e| matches!(
-            e,
-            NeoBusEvent::ReplyRead { value: 0x5a, .. }
-        )));
-        assert!(has(&|e| matches!(
-            e,
-            NeoBusEvent::NmiGate { enabled: true, .. }
-        )));
-        assert!(has(&|e| matches!(
-            e,
-            NeoBusEvent::NmiGate { enabled: false, .. }
-        )));
-        assert!(has(&|e| matches!(
-            e,
-            NeoBusEvent::YmWrite {
-                port: 0,
-                value: 0x5a,
-                ..
-            }
-        )));
-        assert!(has(&|e| matches!(
-            e,
-            NeoBusEvent::YmWrite {
-                port: 1,
-                value: 0x5a,
-                ..
-            }
-        )));
-        assert_eq!(
-            events
-                .iter()
-                .filter(|e| matches!(e, NeoBusEvent::WatchdogKick { .. }))
-                .count(),
-            2,
-            "{board:?}: byte and word watchdog kicks"
-        );
-        assert!(has(&|e| matches!(
-            e,
-            NeoBusEvent::Reset {
-                cause: NeoResetCause::Host,
-                at,
-            } if *at == reset_at
-        )));
-        // Cartridge boards have no DMA hold, sound-bus request or CD decoder.
-        assert!(!has(&|e| matches!(
-            e,
-            NeoBusEvent::Wait { .. }
-                | NeoBusEvent::SoundBus { .. }
-                | NeoBusEvent::Dma { .. }
-                | NeoBusEvent::CdSector { .. }
-                | NeoBusEvent::CdDma { .. }
-                | NeoBusEvent::CdSectorBuffered { .. }
-        )));
+        assert_irq_and_video_events(events);
+        assert_mailbox_watchdog_and_reset_events(board, events, reset_at);
     }
 }
 

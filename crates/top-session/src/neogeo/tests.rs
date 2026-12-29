@@ -2611,12 +2611,90 @@ fn telemetry_session_cartridge() -> Cartridge {
     }
 }
 
-#[test]
-fn cartridge_session_events_and_bus_views_cover_all_classes_without_changing_hash() {
+fn assert_session_telemetry_views(
+    board: Board,
+    bus: &top_host_api::NeoBusView,
+    events: &top_host_api::NeoEventsView,
+) {
     use top_host_api::{
         MAX_NEO_BUS_RECORDS, MAX_NEO_EVENTS, NeoEventKind, NeoMailboxKind, NeoResetCause,
     };
 
+    assert!(bus.enabled && events.enabled);
+    assert_eq!(bus.gaps, 0);
+    assert_eq!(events.gaps, 0);
+    assert!(bus.mailbox.len() <= MAX_NEO_BUS_RECORDS);
+    assert!(events.events.len() <= MAX_NEO_EVENTS);
+    assert!(
+        events
+            .events
+            .windows(2)
+            .all(|w| w[0].at.domain == board.domain() && w[0].at.edge <= w[1].at.edge)
+    );
+    assert!(bus.totals.irqs_asserted >= 3);
+    assert!(bus.totals.irqs_accepted >= 3);
+    assert!(bus.totals.commands_posted >= 1);
+    assert!(bus.totals.commands_read >= 1);
+    assert!(bus.totals.nmis_raised >= 1);
+    assert!(bus.totals.replies_posted >= 1);
+    assert!(bus.totals.replies_read >= 1);
+    assert!(bus.totals.watchdog_kicks >= 2);
+    assert_eq!(bus.totals.host_resets, 1);
+    assert!(
+        bus.mailbox
+            .iter()
+            .any(|m| matches!(m.kind, NeoMailboxKind::NmiGate { enabled: true }))
+    );
+    assert!(
+        bus.mailbox
+            .iter()
+            .any(|m| matches!(m.kind, NeoMailboxKind::NmiGate { enabled: false }))
+    );
+    assert!(events.events.iter().any(|e| matches!(
+        e.kind,
+        NeoEventKind::LspcWrite {
+            port: 0,
+            value: 0x1234
+        }
+    )));
+    assert!(events.events.iter().any(|e| matches!(
+        e.kind,
+        NeoEventKind::PaletteWrite {
+            offset: 0,
+            value: 0x1234,
+            lanes: 0b11
+        }
+    )));
+    assert!(events.events.iter().any(|e| matches!(
+        e.kind,
+        NeoEventKind::YmWrite {
+            port: 0,
+            value: 0x5a
+        }
+    )));
+    assert!(
+        events
+            .events
+            .iter()
+            .any(|e| matches!(e.kind, NeoEventKind::Irq { level: 3, .. }))
+    );
+    assert!(events.events.iter().any(|e| matches!(
+        e.kind,
+        NeoEventKind::IrqAccepted {
+            level: 3,
+            vector: Some(27)
+        }
+    )));
+    assert!(events.events.iter().any(|e| matches!(
+        e.kind,
+        NeoEventKind::Reset {
+            cause: NeoResetCause::Host
+        }
+    )));
+}
+
+#[test]
+fn cartridge_session_events_and_bus_views_cover_all_classes_without_changing_hash() {
     let z80 = telemetry_session_z80();
     let cart = telemetry_session_cartridge();
     for board in [Board::Aes, Board::Mvs] {
@@ -2648,77 +2726,7 @@ fn cartridge_session_events_and_bus_views_cover_all_classes_without_changing_has
 
         let bus = observed.neo_bus_view().unwrap();
         let events = observed.neo_events_view().unwrap();
-        assert!(bus.enabled && events.enabled);
-        assert_eq!(bus.gaps, 0);
-        assert_eq!(events.gaps, 0);
-        assert!(bus.mailbox.len() <= MAX_NEO_BUS_RECORDS);
-        assert!(events.events.len() <= MAX_NEO_EVENTS);
-        assert!(
-            events
-                .events
-                .windows(2)
-                .all(|w| w[0].at.domain == board.domain() && w[0].at.edge <= w[1].at.edge)
-        );
-        assert!(bus.totals.irqs_asserted >= 3);
-        assert!(bus.totals.irqs_accepted >= 3);
-        assert!(bus.totals.commands_posted >= 1);
-        assert!(bus.totals.commands_read >= 1);
-        assert!(bus.totals.nmis_raised >= 1);
-        assert!(bus.totals.replies_posted >= 1);
-        assert!(bus.totals.replies_read >= 1);
-        assert!(bus.totals.watchdog_kicks >= 2);
-        assert_eq!(bus.totals.host_resets, 1);
-        assert!(
-            bus.mailbox
-                .iter()
-                .any(|m| matches!(m.kind, NeoMailboxKind::NmiGate { enabled: true }))
-        );
-        assert!(
-            bus.mailbox
-                .iter()
-                .any(|m| matches!(m.kind, NeoMailboxKind::NmiGate { enabled: false }))
-        );
-        assert!(events.events.iter().any(|e| matches!(
-            e.kind,
-            NeoEventKind::LspcWrite {
-                port: 0,
-                value: 0x1234
-            }
-        )));
-        assert!(events.events.iter().any(|e| matches!(
-            e.kind,
-            NeoEventKind::PaletteWrite {
-                offset: 0,
-                value: 0x1234,
-                lanes: 0b11
-            }
-        )));
-        assert!(events.events.iter().any(|e| matches!(
-            e.kind,
-            NeoEventKind::YmWrite {
-                port: 0,
-                value: 0x5a
-            }
-        )));
-        assert!(
-            events
-                .events
-                .iter()
-                .any(|e| matches!(e.kind, NeoEventKind::Irq { level: 3, .. }))
-        );
-        assert!(events.events.iter().any(|e| matches!(
-            e.kind,
-            NeoEventKind::IrqAccepted {
-                level: 3,
-                vector: Some(27)
-            }
-        )));
-        assert!(events.events.iter().any(|e| matches!(
-            e.kind,
-            NeoEventKind::Reset {
-                cause: NeoResetCause::Host
-            }
-        )));
+        assert_session_telemetry_views(board, &bus, &events);
     }
 }
 
