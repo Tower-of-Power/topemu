@@ -664,7 +664,7 @@ fn fixture_03_translucent_sorted_and_presorted_blending() {
     scene.push_tile(0, OPAQUE, bg0);
     let t0_front = scene.store_flat_quad(0, ALPHA_BLEND, [0, 0, 32, 32], 0.75, 0x8000_00FF);
     let t0_mid = scene.store_flat_quad(0, ALPHA_BLEND, [0, 0, 16, 32], 0.5, 0x80FF_0000);
-    let t0_tie = scene.store_flat_quad(0, ADD, [0, 16, 32, 32], 0.5, 0x0000_4000);
+    let t0_tie = scene.store_flat_quad(0, ADD | USE_ALPHA, [0, 16, 32, 32], 0.5, 0x0000_4000);
     for entry in [t0_front, t0_mid, t0_tie] {
         scene.push_tile(0, TRANSLUCENT, entry);
     }
