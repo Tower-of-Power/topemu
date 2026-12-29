@@ -16,6 +16,21 @@ pub struct MdSh2Trace<'a> {
 
 /// Debugger methods of the Mega Drive, Mega-CD and 32X.
 pub trait MdProbeExt: Probe {
+    /// Read native cartridge coverage, optionally for one producing CPU.
+    /// Store and producer IDs come from the physical evidence dictionary.
+    ///
+    /// # Errors
+    /// Returns an admission error, or `InvalidTarget` for an invalid range or plane.
+    fn md_cartridge_cdl(
+        &self,
+        _store: crate::evidence::StoreId,
+        _producer: Option<crate::evidence::ProducerId>,
+        _offset: u64,
+        _out: &mut [crate::CdlFlags],
+    ) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Retained logical SH-2 events at the current cut.
     ///
     /// # Errors

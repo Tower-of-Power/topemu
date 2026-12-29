@@ -40,6 +40,8 @@ pub(super) trait Collectors {
     fn finish(&mut self, from: Time, until: Time, stop: &mut Stop<'_>) -> Time;
     fn probe(&mut self, event: &ProbeEvent, resumed: bool) -> Flow<Matches>;
     fn stack(&mut self, master: u8, event: StackBoundary, bank: u16);
+    fn wants_origins(&self) -> bool;
+    fn origin(&mut self, origin: top_core::observe::MdOrigin);
     fn latches(&mut self, latches: MdLatches);
     fn ram_write(&mut self, write: MdRamWrite);
     fn instruction(&self, master: u8, start: InstructionStart);
@@ -107,6 +109,12 @@ where
     }
     fn stack(&mut self, master: u8, event: StackBoundary, bank: u16) {
         self.md_stack(master, event, bank);
+    }
+    fn wants_origins(&self) -> bool {
+        O::ENABLED && O::PHYSICAL_EVIDENCE && self.wants_physical_evidence()
+    }
+    fn origin(&mut self, origin: top_core::observe::MdOrigin) {
+        self.md_origin(origin);
     }
     fn latches(&mut self, latches: MdLatches) {
         self.md_latches(latches);
@@ -177,6 +185,15 @@ impl Observer for SharedObserver<'_> {
     // `wants_vdp_fifo()` gates per-dot FIFO tracking at runtime.
     const VDP_DMA_FIFO: bool = true;
     const STACK_BOUNDARIES: bool = true;
+    const PHYSICAL_EVIDENCE: bool = true;
+    fn wants_physical_evidence(&self) -> bool {
+        matches!(&self.0, Target::Md(base) if base.wants_origins())
+    }
+    fn md_origin(&mut self, origin: top_core::observe::MdOrigin) {
+        if let Target::Md(base) = &mut self.0 {
+            base.origin(origin);
+        }
+    }
     const MD_LATCHES: bool = true;
     const MD_RAM_WRITES: bool = true;
     const MD_EVENTS: bool = true;

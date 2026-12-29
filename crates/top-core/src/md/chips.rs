@@ -2244,6 +2244,15 @@ impl Devices<3> for Chips {
         self.slot.linear_rom(route)
     }
 
+    fn cart_origins(&self, req: &CycleReq) -> [top_bus::observe::MdCartByte; 2] {
+        self.slot
+            .cart
+            .native()
+            .map_or([top_bus::observe::MdCartByte::Unknown; 2], |cart| {
+                cart.debug_origins(req)
+            })
+    }
+
     fn debug_sram_gate(&self) -> (bool, bool) {
         self.slot
             .cart

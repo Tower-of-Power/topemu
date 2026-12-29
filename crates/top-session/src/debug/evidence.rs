@@ -30,7 +30,7 @@ mod edges;
 pub use edges::{EdgeMark, EdgePass, EdgeRecorder};
 
 use super::{cdl::modified_code, overlays::OverlayHistory};
-use alloc::{boxed::Box, vec, vec::Vec};
+use alloc::{borrow::Cow, boxed::Box, vec, vec::Vec};
 use top_core::{InputKind, ProbeEvent, Rewind, Time, observe::DecodeEvent};
 use top_host_api::{
     CdlFlags, DebugError,
@@ -555,7 +555,7 @@ struct Page {
 /// `MODIFIED_CODE` to the writer's plane and thus to the store union.
 pub struct SparseCdl<'a> {
     producers: &'a [ProducerDescriptor],
-    stores: &'a [StoreDescriptor],
+    stores: Cow<'a, [StoreDescriptor]>,
     planes: &'a [EvidencePlane],
     writable: &'a [StoreId],
     pages: Vec<Page>,
@@ -589,7 +589,16 @@ impl<'a> SparseCdl<'a> {
         planes: &'a [EvidencePlane],
         writable: &'a [StoreId],
     ) -> Result<Self, DebugError> {
-        EvidenceView::new(producers, stores, planes, &[], 0)?;
+        Self::with_stores(producers, Cow::Borrowed(stores), planes, writable)
+    }
+
+    pub(super) fn with_stores(
+        producers: &'a [ProducerDescriptor],
+        stores: Cow<'a, [StoreDescriptor]>,
+        planes: &'a [EvidencePlane],
+        writable: &'a [StoreId],
+    ) -> Result<Self, DebugError> {
+        EvidenceView::new(producers, &stores, planes, &[], 0)?;
         if writable.len() > stores.len()
             || !writable.is_sorted_by(|a, b| a < b)
             || writable
@@ -609,6 +618,14 @@ impl<'a> SparseCdl<'a> {
         })
     }
 
+    pub(super) fn view<'b>(
+        &'b self,
+        records: &'b [EvidenceRecord],
+        dropped: u64,
+    ) -> Result<EvidenceView<'b>, DebugError> {
+        EvidenceView::new(self.producers, &self.stores, self.planes, records, dropped)
+    }
+
     /// Start an independent, opt-in RAM history using the same validated
     /// composition. The workspace supplies a fresh segment on every attach.
     #[must_use]
@@ -619,7 +636,7 @@ impl<'a> SparseCdl<'a> {
         OverlayHistory::new(
             segment,
             self.producers,
-            self.stores,
+            self.stores.clone(),
             self.planes,
             self.writable,
         )
@@ -635,8 +652,8 @@ impl<'a> SparseCdl<'a> {
         segment: top_host_api::evidence::ContinuitySegment,
         cut: Time,
         config: top_host_api::provenance::ProvenanceConfig,
-    ) -> Result<super::provenance::ProvenanceRecorder<'a>, DebugError> {
-        let dictionary = EvidenceView::new(self.producers, self.stores, self.planes, &[], 0)?;
+    ) -> Result<super::provenance::ProvenanceRecorder<'_>, DebugError> {
+        let dictionary = self.view(&[], 0)?;
         super::provenance::ProvenanceRecorder::new(dictionary, segment, cut, config)
     }
 
@@ -647,8 +664,8 @@ impl<'a> SparseCdl<'a> {
     /// # Errors
     /// Invalid evidence rejects the entire batch before changing any flags.
     pub fn retain(&mut self, records: &[EvidenceRecord]) -> Result<(), DebugError> {
-        let view = EvidenceView::new(self.producers, self.stores, self.planes, records, 0)?;
-        for event in view.records().chunk_by(|a, b| a.part.event == b.part.event) {
+        self.view(records, 0)?;
+        for event in records.chunk_by(|a, b| a.part.event == b.part.event) {
             if !self.admit(event) {
                 self.dropped = self.dropped.saturating_add(event.len() as u64);
                 continue;

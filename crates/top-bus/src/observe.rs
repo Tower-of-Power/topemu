@@ -94,6 +94,44 @@ pub fn emit_evidence<O: super::Observer>(observer: &mut O, build: impl FnOnce() 
     }
 }
 
+/// One selected MD cartridge lane. Offsets are physical bytes, before any
+/// debugger table limit. Only banked program storage supplies a trace bank.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MdCartByte {
+    Program { offset: u32, bank: Option<u16> },
+    Sram(u32),
+    IgnoredWrite,
+    Unbacked,
+    Unknown,
+}
+
+/// Inputs to the MD observer's private fetch shadow. A transaction sequence
+/// identifies a receipt only until that CPU's next bus operation.
+#[derive(Clone, Copy, Debug)]
+pub enum MdOrigin {
+    Cartridge {
+        req: CycleReq,
+        at: u64,
+        data: u32,
+        status: CycleStatus,
+        lanes: [MdCartByte; 2],
+    },
+    /// Advance the two-word queue even when a fetch selected another target.
+    OtherFetch,
+    /// The 68000 reports latched instruction bytes at the current phase.
+    MainByte {
+        at: u64,
+    },
+    /// A Z80 result is delivered to its CPU. Only an instruction byte
+    /// callback between this receipt and completion makes it a fetch.
+    SoundReceipt {
+        at: u64,
+        seq: u32,
+    },
+    SoundByte,
+    SoundEnd,
+}
+
 /// Logical SH-2 observations. The producer's clock is in local ticks (MD
 /// reference ticks on both 32X boards). These make no physical backing claim.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

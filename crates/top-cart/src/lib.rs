@@ -182,6 +182,7 @@ pub mod n64;
 pub mod neogeo;
 pub mod nes;
 pub mod ngp;
+mod origin;
 mod paprium;
 pub mod pce;
 mod pier_spi;
@@ -1412,6 +1413,12 @@ impl Cartridge {
         let Some(addr) = self.logical_address(bus) else {
             return false;
         };
+        self.selected_read_port(addr)
+    }
+
+    // A read-triggered mapper window can still supply ROM. Only classify
+    // the peripheral that actually drives this decoded address here.
+    fn selected_read_port(&self, addr: u32) -> bool {
         self.config.board.jcart && (0x38_0000..APERTURE).contains(&addr)
             || self.serial_drive(addr).1 != 0
             || self.paprium.is_some() && self.scalars.paprium.selects_sdram(addr)
@@ -1634,12 +1641,16 @@ impl Cartridge {
         {
             return self.backup.as_ref()?.get(offset as usize);
         }
-        let index =
-            self.scalars
-                .mapper
-                .rom_index(self.config.board.mapper, addr, self.rom.len())?
-                & self.config.board.rom_mask;
-        self.mapped_rom(index, replacement)
+        self.mapped_rom(self.program_index(addr)?, replacement)
+    }
+
+    fn program_index(&self, addr: u32) -> Option<u32> {
+        let board = self.config.board;
+        let index = self
+            .scalars
+            .mapper
+            .rom_index(board.mapper, addr, self.rom.len())?;
+        Some(index & board.rom_mask)
     }
 
     fn mapped_rom(&self, index: u32, replacement: Option<u8>) -> Option<u8> {
