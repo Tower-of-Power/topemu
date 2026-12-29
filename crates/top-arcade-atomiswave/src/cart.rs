@@ -1,18 +1,76 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Atomiswave ROM cartridge and G1 DMA endpoint model.
+//! Atomiswave ROM cartridge PCB profiles and G1 DMA endpoint model.
 //!
-//! Models sparse up-to-320 MiB ROM socket backing with an explicit erase fill
-//! byte, the `0x005F_7000` device selector registers, PIO reads, Type 2 bank
-//! switching (`0x007F_FFFF`) and deterministic 32-byte-unit G1 DMA scheduling
-//! with tail boundaries, protection checks and cancellation (`README.md` §4,
-//! `plan.md` §§2.3, 6, U-5910..U-5912).
+//! # Cartridge PCB coverage (`README.md` §4, `plan.md` §5 M3b)
+//!
+//! | PCB | Part / CPLD | Population | Addressing |
+//! |---|---|---|---|
+//! | Type 1 | `AM3AGB-04` (`XC9536`) | 8 MiB program flash (`IC18`) + up to 8 × 16 MiB mask ROMs (`IC10..IC17`) | Program at `0x0000_0000`; optional upper-half reflection or `IC10` at `0x0080_0000`; `IC11..IC17` at `0x0100_0000..0x0700_0000` (128 MiB) |
+//! | Type 2 | `AM3ALW-02` (`XCR3128XL`) | `FMEM1`/`FMEM2` 8 MiB flash in 16 MiB mirrored slots + 4 × 128 MiB banks of 3 × 32 MiB mask slots (`0x0200_0000`, `0x0400_0000`, `0x0600_0000`) | Bank bits `1..=0` latched by writing `+0x80` when `prog_addr == 0x007F_FFFF`; up to 320 MiB populated (`ngbc`) |
+//! | Type 3 | Sega `171-8355A` (`XC9536`) | Up to 8 × 16 MiB `MirrorFlash` parts (`U3, U1, U4, U2, U15, U17, U14, U16`) | Consecutive 16 MiB slots from `0x0000_0000` (128 MiB) + presentation rotation metadata (`blokpong`) |
+//! | Dev | `SYSTEMX 3MODE Rev.B` (`XC9536XL` + Spartan-II) | 16 × 8 MiB flash slots (`IC12..=IC27`) | Consecutive 8 MiB slots from `0x0000_0000` (128 MiB; replacement prototype layouts such as `rumblefp`) |
+//!
+//! # Register map (`0x005F_7000` base, low 16 bits of 32-bit slots)
+//!
+//! ```text
+//! +0x00 / +0x04  W    Program word address low / high (2 bytes per unit)
+//! +0x0C          W    Directory record index (64-byte stride from data_base)
+//! +0x10          W    File-origin record index (reads LE u32 at record +8)
+//! +0x14 / +0x18  W    File word displacement low / high (re-selects stream)
+//! +0x80          R/W  PIO word at prog_addr * 2 (stationary latch); Type 2
+//!                     write at prog_addr == 0x007F_FFFF latches bank 0..=3
+//! ```
+//!
+//! # Behaviour and quirks
+//!
+//! 1. **Sparse sockets and explicit erase byte.** Only populated sockets are
+//!    allocated; unpopulated holes, absent banks, and reads past `size` return
+//!    the recipe's explicit `erased` byte (`0x00` for `dolphin`, `0xFF` for
+//!    `ngbc`). `is_populated` distinguishes a populated byte equal to `erased`
+//!    from a true unpopulated hole (`choice`, U-5911).
+//! 2. **Mirrored flash slots without byte duplication.** `place_socket_mirrored`
+//!    models Type 2 8 MiB `FMEM1`/`FMEM2` chips mirrored across 16 MiB slots
+//!    and Type 1 optional upper-half reflection without doubling backing memory
+//!    (`single-source`, U-5911).
+//! 3. **Bank boundary and fixed program space.** Data and file streams mask
+//!    local byte offsets to 27 bits (`LOCAL_DATA_MASK`, 128 MiB) within the
+//!    selected bank, while program PIO and program DMA ignore the bank latch
+//!    (`single-source`, U-5911).
+//! 4. **PIO vs. protected G1 DMA separation.** PIO reads (`read_pio`) and
+//!    protected G1 DMA commits (`commit_dma_unit_protected`) are separate
+//!    transactions. Protected DMA stages and transforms every 16-bit word
+//!    through [`crate::protection::ProtectionDevice`] before mutating output or
+//!    advancing cursors (`README.md` §4, `plan.md` §5 M2).
+//! 5. **Presentation rotation metadata.** Vertical cabinets (such as Type 3
+//!    `blokpong`) store [`DisplayRotation`] on [`CartridgeImage`] as pure
+//!    presentation metadata; ROM/DMA addressing is never altered (`README.md`
+//!    §6, `plan.md` §4).
+//!
+//! # Known unknowns
+//!
+//! - `U-5910` — G1 transfer visibility and cycle-register timing.
+//! - `U-5911` — Bank and socket boundary behaviour across PCB populations.
+//! - `U-5912` — Cartridge write capability and flash overlays.
+//!
+//! # References
+//!
+//! - \[1] `docs/research/atomiswave/README.md:148–256`.
+//! - \[2] `docs/research/atomiswave/plan.md:274–302`.
+//! - \[3] MAME `src/mame/sega/dc_atomiswave.cpp:97–320,1008–1096,1539`,
+//!   `src/mame/sega/awboard.cpp:10–157,284–397`.
+//! - \[4] Flycast `core/hw/naomi/awcartridge.cpp:16–93,170–232,410–487`.
 
-use crate::io::CORE_PERIOD;
+use crate::{
+    io::CORE_PERIOD,
+    protection::{ProtectionDevice, ProtectionError},
+};
 use alloc::{boxed::Box, vec::Vec};
 use top_state::{Pod, StateError};
 
 /// Maximum cartridge address space (320 MiB, matching Type 2 `ngbc` layout).
 pub const MAX_CART_BYTES: usize = 320 * 1024 * 1024;
+/// Standard 128 MiB single-bank cartridge address space (Type 1, Type 3, Dev).
+pub const SINGLE_BANK_CART_BYTES: usize = 128 * 1024 * 1024;
 /// Number of 128 MiB banks selectable on Type 2 cartridges (`0..=3`).
 pub const BANK_COUNT: u8 = 4;
 /// Stride between Type 2 data banks (128 MiB).
@@ -21,10 +79,61 @@ pub const BANK_STRIDE: u32 = 0x0800_0000;
 pub const LOCAL_DATA_MASK: u32 = BANK_STRIDE - 1;
 /// Program word index whose `+0x80` write latches Type 2 bank bits `1..=0`.
 pub const TYPE2_BANK_SELECT_WORD: u32 = 0x007F_FFFF;
+
+/// Type 1 (`AM3AGB-04`) program flash capacity (`IC18`, 8 MiB).
+pub const TYPE1_PROGRAM_BYTES: u32 = 0x0080_0000;
+/// Type 1 (`AM3AGB-04`) optional upper-half mask socket base (`IC10`, 8 MiB).
+pub const TYPE1_IC10_BASE: u32 = 0x0080_0000;
 /// Default Type 1 data-area base (`IC11` at 16 MiB).
 pub const TYPE1_DATA_BASE: u32 = 0x0100_0000;
-/// Default Type 2 data-area base (slot 1 at 32 MiB within each 128 MiB bank).
+/// Type 1 (`AM3AGB-04`) mask ROM socket stride (`16 MiB`).
+pub const TYPE1_SLOT_BYTES: u32 = 0x0100_0000;
+/// Maximum number of mask ROM sockets on Type 1 (`IC10..=IC17`).
+pub const TYPE1_MAX_MASK_SOCKETS: u8 = 8;
+/// Silkscreen mask ROM labels on Type 1 (`AM3AGB-04`).
+pub const TYPE1_MASK_SOCKET_LABELS: [&str; 8] = [
+    "IC10", "IC11", "IC12", "IC13", "IC14", "IC15", "IC16", "IC17",
+];
+
+/// Type 2 (`AM3ALW-02`) flash chip size (`FMEM1`/`FMEM2`, 8 MiB).
+pub const TYPE2_FLASH_CHIP_BYTES: u32 = 0x0080_0000;
+/// Type 2 (`AM3ALW-02`) mirrored flash slot span (`16 MiB`).
+pub const TYPE2_FLASH_SLOT_BYTES: u32 = 0x0100_0000;
+/// Type 2 (`AM3ALW-02`) primary program flash slot base (`FMEM1`).
+pub const TYPE2_FMEM1_BASE: u32 = 0x0000_0000;
+/// Type 2 (`AM3ALW-02`) secondary flash slot base (`FMEM2`).
+pub const TYPE2_FMEM2_BASE: u32 = 0x0100_0000;
+/// Default Type 2 data-area base (slot 0 at 32 MiB within each 128 MiB bank).
 pub const TYPE2_DATA_BASE: u32 = 0x0200_0000;
+/// Type 2 (`AM3ALW-02`) mask ROM slot size (`32 MiB`).
+pub const TYPE2_SLOT_BYTES: u32 = 0x0200_0000;
+/// Number of 32 MiB data slots per 128 MiB Type 2 bank.
+pub const TYPE2_SLOTS_PER_BANK: u8 = 3;
+/// Intra-bank byte bases of the three 32 MiB data slots on Type 2 (`AM3ALW-02`).
+pub const TYPE2_DATA_SLOT_OFFSETS: [u32; 3] = [0x0200_0000, 0x0400_0000, 0x0600_0000];
+/// Maximum number of 32 MiB mask ROM sockets across 4 banks on Type 2.
+pub const TYPE2_MAX_MASK_SOCKETS: u8 = 12;
+
+/// Default Type 3 (`171-8355A`) data-area base (`U1` at 16 MiB).
+pub const TYPE3_DATA_BASE: u32 = 0x0100_0000;
+/// Type 3 (`171-8355A`) `MirrorFlash` slot size (`16 MiB`).
+pub const TYPE3_SLOT_BYTES: u32 = 0x0100_0000;
+/// Maximum number of `MirrorFlash` sockets on Type 3 (`171-8355A`).
+pub const TYPE3_MAX_SOCKETS: u8 = 8;
+/// Physical socket population order for Type 3 (`171-8355A`, `README.md` §4).
+pub const TYPE3_SOCKET_ORDER: [&str; 8] = ["U3", "U1", "U4", "U2", "U15", "U17", "U14", "U16"];
+
+/// Default Development (`SYSTEMX 3MODE Rev.B`) data-area base (`IC13` at 8 MiB).
+pub const DEV_DATA_BASE: u32 = 0x0080_0000;
+/// Development (`SYSTEMX 3MODE Rev.B`) flash slot size (`8 MiB`).
+pub const DEV_SLOT_BYTES: u32 = 0x0080_0000;
+/// Maximum number of 8 MiB flash slots on Development (`IC12..=IC27`).
+pub const DEV_MAX_SOCKETS: u8 = 16;
+/// Silkscreen flash socket labels on `SYSTEMX 3MODE Rev.B` (`README.md` §4).
+pub const DEV_SOCKET_LABELS: [&str; 16] = [
+    "IC12", "IC13", "IC14", "IC15", "IC16", "IC17", "IC18", "IC19", "IC20", "IC21", "IC22", "IC23",
+    "IC24", "IC25", "IC26", "IC27",
+];
 /// Directory record stride in bytes.
 pub const RECORD_BYTES: u32 = 64;
 /// Byte offset of the LE `u32` file-data byte origin inside a directory record.
@@ -61,6 +170,129 @@ pub enum CartridgeBoard {
     Development = 4,
 }
 
+/// Presentation-only cabinet monitor rotation metadata (`README.md` §6, `plan.md` §4).
+///
+/// Rotation affects host presentation only and never alters cartridge or DMA
+/// addressing (e.g., Type 3 `blokpong`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[repr(u8)]
+pub enum DisplayRotation {
+    #[default]
+    Rot0 = 0,
+    Rot90 = 1,
+    Rot180 = 2,
+    Rot270 = 3,
+}
+
+impl DisplayRotation {
+    /// Clockwise rotation angle in degrees (`0`, `90`, `180`, or `270`).
+    #[must_use]
+    pub const fn degrees(self) -> u16 {
+        match self {
+            Self::Rot0 => 0,
+            Self::Rot90 => 90,
+            Self::Rot180 => 180,
+            Self::Rot270 => 270,
+        }
+    }
+
+    /// Whether the cabinet monitor is mounted vertically (`90°` or `270°`).
+    #[must_use]
+    pub const fn is_vertical(self) -> bool {
+        matches!(self, Self::Rot90 | Self::Rot270)
+    }
+}
+
+/// Static hardware geometry profile of an Atomiswave cartridge PCB (`README.md` §4).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CartridgePcbProfile {
+    pub board: CartridgeBoard,
+    pub pcb_id: &'static str,
+    pub cpld: &'static str,
+    pub max_bytes: usize,
+    pub default_data_base: u32,
+    pub bank_count: u8,
+    pub program_slot_bytes: u32,
+    pub data_slot_bytes: u32,
+    pub max_data_sockets: u8,
+    pub supports_bank_select: bool,
+    pub supports_flash_mirror: bool,
+}
+
+impl CartridgeBoard {
+    /// Return the static PCB hardware profile for this cartridge board family.
+    #[must_use]
+    pub const fn profile(self) -> CartridgePcbProfile {
+        match self {
+            Self::Unpopulated => CartridgePcbProfile {
+                board: Self::Unpopulated,
+                pcb_id: "unpopulated",
+                cpld: "",
+                max_bytes: 0,
+                default_data_base: 0,
+                bank_count: 0,
+                program_slot_bytes: 0,
+                data_slot_bytes: 0,
+                max_data_sockets: 0,
+                supports_bank_select: false,
+                supports_flash_mirror: false,
+            },
+            Self::Type1 => CartridgePcbProfile {
+                board: Self::Type1,
+                pcb_id: "AM3AGB-04",
+                cpld: "XC9536",
+                max_bytes: SINGLE_BANK_CART_BYTES,
+                default_data_base: TYPE1_DATA_BASE,
+                bank_count: 1,
+                program_slot_bytes: TYPE1_PROGRAM_BYTES,
+                data_slot_bytes: TYPE1_SLOT_BYTES,
+                max_data_sockets: TYPE1_MAX_MASK_SOCKETS,
+                supports_bank_select: false,
+                supports_flash_mirror: true,
+            },
+            Self::Type2 => CartridgePcbProfile {
+                board: Self::Type2,
+                pcb_id: "AM3ALW-02",
+                cpld: "XCR3128XL",
+                max_bytes: MAX_CART_BYTES,
+                default_data_base: TYPE2_DATA_BASE,
+                bank_count: BANK_COUNT,
+                program_slot_bytes: TYPE2_FLASH_CHIP_BYTES,
+                data_slot_bytes: TYPE2_SLOT_BYTES,
+                max_data_sockets: TYPE2_MAX_MASK_SOCKETS,
+                supports_bank_select: true,
+                supports_flash_mirror: true,
+            },
+            Self::Type3 => CartridgePcbProfile {
+                board: Self::Type3,
+                pcb_id: "171-8355A",
+                cpld: "XC9536",
+                max_bytes: SINGLE_BANK_CART_BYTES,
+                default_data_base: TYPE3_DATA_BASE,
+                bank_count: 1,
+                program_slot_bytes: TYPE3_SLOT_BYTES,
+                data_slot_bytes: TYPE3_SLOT_BYTES,
+                max_data_sockets: TYPE3_MAX_SOCKETS,
+                supports_bank_select: false,
+                supports_flash_mirror: false,
+            },
+            Self::Development => CartridgePcbProfile {
+                board: Self::Development,
+                pcb_id: "SYSTEMX 3MODE Rev.B",
+                cpld: "XC9536XL + Spartan-II",
+                max_bytes: SINGLE_BANK_CART_BYTES,
+                default_data_base: DEV_DATA_BASE,
+                bank_count: 1,
+                program_slot_bytes: DEV_SLOT_BYTES,
+                data_slot_bytes: DEV_SLOT_BYTES,
+                max_data_sockets: DEV_MAX_SOCKETS,
+                supports_bank_select: false,
+                supports_flash_mirror: false,
+            },
+        }
+    }
+}
+
 /// Active cartridge stream selected by the latest offset register write.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 #[repr(u8)]
@@ -82,6 +314,21 @@ pub enum CartError {
     SocketOutOfBounds,
     /// Two socket slices overlap in cartridge byte space.
     OverlappingSocket,
+    /// PCB-specific helper was called on a different [`CartridgeBoard`].
+    WrongBoard,
+    /// Socket or bank index is out of range for the PCB profile.
+    InvalidSlot,
+    /// Mirrored slot span must be a non-zero multiple of the backing slice length.
+    InvalidMirrorSpan,
+}
+
+/// Errors returned when committing a protected G1 DMA unit.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum G1ProtectedError {
+    /// Underlying G1 DMA timing, buffer, or `GDAPRO` failure.
+    Dma(G1Error),
+    /// Protection device board mismatch or transform failure.
+    Protection(ProtectionError),
 }
 
 /// Direction of a Holly G1 DMA request (`GDDIR`).
@@ -202,12 +449,13 @@ impl CartridgeHeader {
 
 struct SocketSlice {
     base: u32,
+    span: u32,
     bytes: Box<[u8]>,
 }
 
 impl SocketSlice {
-    fn end(&self) -> u64 {
-        u64::from(self.base) + self.bytes.len() as u64
+    const fn end(&self) -> u64 {
+        (self.base as u64) + (self.span as u64)
     }
 }
 
@@ -221,6 +469,7 @@ pub struct CartridgeImage {
     size: u32,
     data_base: u32,
     erased: u8,
+    rotation: DisplayRotation,
     sockets: Vec<SocketSlice>,
 }
 
@@ -246,8 +495,69 @@ impl CartridgeImage {
             size,
             data_base,
             erased,
+            rotation: DisplayRotation::Rot0,
             sockets: Vec::new(),
         })
+    }
+
+    /// Construct an empty Type 1 (`AM3AGB-04`, 128 MiB) sparse cartridge image.
+    ///
+    /// # Errors
+    /// Infallible for valid constants; returns [`CartError`] for API uniformity.
+    pub fn for_type1(erased: u8) -> Result<Self, CartError> {
+        Self::new(
+            CartridgeBoard::Type1,
+            SINGLE_BANK_CART_BYTES,
+            TYPE1_DATA_BASE,
+            erased,
+        )
+    }
+
+    /// Construct an empty Type 2 (`AM3ALW-02`, 320 MiB banked) sparse cartridge
+    /// image.
+    ///
+    /// # Errors
+    /// Infallible for valid constants; returns [`CartError`] for API uniformity.
+    pub fn for_type2(erased: u8) -> Result<Self, CartError> {
+        Self::new(
+            CartridgeBoard::Type2,
+            MAX_CART_BYTES,
+            TYPE2_DATA_BASE,
+            erased,
+        )
+    }
+
+    /// Construct an empty Type 3 (`171-8355A`, 128 MiB `MirrorFlash`) sparse
+    /// cartridge image carrying presentation rotation metadata.
+    ///
+    /// # Errors
+    /// Infallible for valid constants; returns [`CartError`] for API uniformity.
+    pub fn for_type3(erased: u8, rotation: DisplayRotation) -> Result<Self, CartError> {
+        let mut img = Self::new(
+            CartridgeBoard::Type3,
+            SINGLE_BANK_CART_BYTES,
+            TYPE3_DATA_BASE,
+            erased,
+        )?;
+        img.rotation = rotation;
+        Ok(img)
+    }
+
+    /// Construct an empty Development (`SYSTEMX 3MODE Rev.B`, 128 MiB, 16 × 8 MiB
+    /// flash slots) sparse cartridge image.
+    ///
+    /// # Errors
+    /// Returns [`CartError::ExceedsMaxSize`] if `data_base` exceeds 128 MiB.
+    pub fn for_development(erased: u8, data_base: u32) -> Result<Self, CartError> {
+        if (data_base as usize) > SINGLE_BANK_CART_BYTES {
+            return Err(CartError::ExceedsMaxSize);
+        }
+        Self::new(
+            CartridgeBoard::Development,
+            SINGLE_BANK_CART_BYTES,
+            data_base,
+            erased,
+        )
     }
 
     /// Construct an unpopulated cartridge slot returning `erased` everywhere.
@@ -258,6 +568,7 @@ impl CartridgeImage {
             size: 0,
             data_base: 0,
             erased,
+            rotation: DisplayRotation::Rot0,
             sockets: Vec::new(),
         }
     }
@@ -267,11 +578,36 @@ impl CartridgeImage {
     /// # Errors
     /// Rejects empty, out-of-bounds, or overlapping socket slices.
     pub fn place_socket(&mut self, base: u32, bytes: Box<[u8]>) -> Result<(), CartError> {
-        if bytes.is_empty() {
+        let span = u32::try_from(bytes.len()).map_err(|_| CartError::SocketOutOfBounds)?;
+        self.place_socket_mirrored(base, span, bytes)
+    }
+
+    /// Place a non-overlapping socket at `base` spanning `span` bytes by
+    /// repeating `bytes` (`span` must be a non-zero multiple of `bytes.len()`).
+    ///
+    /// Used to model 8 MiB flash chips mirrored across 16 MiB slots (`AM3ALW-02`
+    /// `FMEM1`/`FMEM2`, or `AM3AGB-04` optional upper-half reflection) without
+    /// duplicating backing memory.
+    ///
+    /// # Errors
+    /// Rejects empty slices, invalid mirror spans, out-of-bounds spans, or
+    /// overlapping sockets.
+    pub fn place_socket_mirrored(
+        &mut self,
+        base: u32,
+        span: u32,
+        bytes: Box<[u8]>,
+    ) -> Result<(), CartError> {
+        let len = bytes.len();
+        if len == 0 {
             return Err(CartError::SocketOutOfBounds);
         }
+        let span_usize = span as usize;
+        if span_usize < len || span_usize % len != 0 {
+            return Err(CartError::InvalidMirrorSpan);
+        }
         let end = u64::from(base)
-            .checked_add(bytes.len() as u64)
+            .checked_add(u64::from(span))
             .ok_or(CartError::SocketOutOfBounds)?;
         if end > u64::from(self.size) {
             return Err(CartError::SocketOutOfBounds);
@@ -283,13 +619,246 @@ impl CartridgeImage {
         if pos < self.sockets.len() && end > u64::from(self.sockets[pos].base) {
             return Err(CartError::OverlappingSocket);
         }
-        self.sockets.insert(pos, SocketSlice { base, bytes });
+        self.sockets.insert(pos, SocketSlice { base, span, bytes });
         Ok(())
+    }
+
+    /// Populate Type 1 (`AM3AGB-04`) program flash (`IC18`) at `0x0000_0000`.
+    ///
+    /// When `mirror_upper_half` is `true`, `bytes` is mirrored across the full
+    /// first 16 MiB (`0x0000_0000..0x0100_0000`) as long as `TYPE1_SLOT_BYTES`
+    /// is a multiple of `bytes.len()`; otherwise it occupies `0..bytes.len()`,
+    /// leaving `0x0080_0000` free for `IC10` or erased fill (`U-5911`).
+    ///
+    /// # Errors
+    /// Rejects non-Type 1 images, oversized payloads (`> 8 MiB`), invalid mirror
+    /// spans, or overlaps.
+    pub fn place_type1_program(
+        &mut self,
+        bytes: Box<[u8]>,
+        mirror_upper_half: bool,
+    ) -> Result<(), CartError> {
+        if self.board != CartridgeBoard::Type1 {
+            return Err(CartError::WrongBoard);
+        }
+        if bytes.len() > TYPE1_PROGRAM_BYTES as usize {
+            return Err(CartError::SocketOutOfBounds);
+        }
+        if mirror_upper_half {
+            self.place_socket_mirrored(0, TYPE1_SLOT_BYTES, bytes)
+        } else {
+            self.place_socket(0, bytes)
+        }
+    }
+
+    /// Populate Type 1 (`AM3AGB-04`) mask ROM slot `slot` (`0` = `IC10` at
+    /// `0x0080_0000` up to 8 MiB; `1..=7` = `IC11..=IC17` at `slot * 16 MiB`
+    /// up to 16 MiB each).
+    ///
+    /// # Errors
+    /// Rejects non-Type 1 images, invalid slots (`>= 8`), oversized payloads,
+    /// or overlaps.
+    pub fn place_type1_mask_slot(&mut self, slot: u8, bytes: Box<[u8]>) -> Result<(), CartError> {
+        if self.board != CartridgeBoard::Type1 {
+            return Err(CartError::WrongBoard);
+        }
+        let (base, max_len) = match slot {
+            0 => (TYPE1_IC10_BASE, TYPE1_PROGRAM_BYTES as usize),
+            1..=7 => (
+                u32::from(slot) * TYPE1_SLOT_BYTES,
+                TYPE1_SLOT_BYTES as usize,
+            ),
+            _ => return Err(CartError::InvalidSlot),
+        };
+        if bytes.len() > max_len {
+            return Err(CartError::SocketOutOfBounds);
+        }
+        self.place_socket(base, bytes)
+    }
+
+    /// Compute the physical byte base of Type 2 (`AM3ALW-02`) data mask slot
+    /// `(bank, slot)` (`bank` in `0..4`, `slot` in `0..3`), or `None` if out of
+    /// range.
+    #[must_use]
+    pub const fn type2_data_slot_base(bank: u8, slot: u8) -> Option<u64> {
+        if bank >= BANK_COUNT || slot >= TYPE2_SLOTS_PER_BANK {
+            return None;
+        }
+        Some((bank as u64) * (BANK_STRIDE as u64) + (TYPE2_DATA_SLOT_OFFSETS[slot as usize] as u64))
+    }
+
+    /// Populate Type 2 (`AM3ALW-02`) `FMEM1` flash socket at `0x0000_0000`.
+    /// When `mirror_16mib` is `true`, mirrors across the full 16 MiB slot.
+    ///
+    /// # Errors
+    /// Rejects non-Type 2 images, payloads `> 8 MiB`, invalid mirror spans, or
+    /// overlaps.
+    pub fn place_type2_fmem1(
+        &mut self,
+        bytes: Box<[u8]>,
+        mirror_16mib: bool,
+    ) -> Result<(), CartError> {
+        if self.board != CartridgeBoard::Type2 {
+            return Err(CartError::WrongBoard);
+        }
+        if bytes.len() > TYPE2_FLASH_CHIP_BYTES as usize {
+            return Err(CartError::SocketOutOfBounds);
+        }
+        if mirror_16mib {
+            self.place_socket_mirrored(TYPE2_FMEM1_BASE, TYPE2_FLASH_SLOT_BYTES, bytes)
+        } else {
+            self.place_socket(TYPE2_FMEM1_BASE, bytes)
+        }
+    }
+
+    /// Populate Type 2 (`AM3ALW-02`) optional `FMEM2` flash socket at
+    /// `0x0100_0000`. When `mirror_16mib` is `true`, mirrors across the full
+    /// 16 MiB slot (`0x0100_0000..0x0200_0000`).
+    ///
+    /// # Errors
+    /// Rejects non-Type 2 images, payloads `> 8 MiB`, invalid mirror spans, or
+    /// overlaps.
+    pub fn place_type2_fmem2(
+        &mut self,
+        bytes: Box<[u8]>,
+        mirror_16mib: bool,
+    ) -> Result<(), CartError> {
+        if self.board != CartridgeBoard::Type2 {
+            return Err(CartError::WrongBoard);
+        }
+        if bytes.len() > TYPE2_FLASH_CHIP_BYTES as usize {
+            return Err(CartError::SocketOutOfBounds);
+        }
+        if mirror_16mib {
+            self.place_socket_mirrored(TYPE2_FMEM2_BASE, TYPE2_FLASH_SLOT_BYTES, bytes)
+        } else {
+            self.place_socket(TYPE2_FMEM2_BASE, bytes)
+        }
+    }
+
+    /// Populate Type 2 (`AM3ALW-02`) 32 MiB data mask slot `(bank, slot)`.
+    ///
+    /// # Errors
+    /// Rejects non-Type 2 images, invalid `bank`/`slot`, payloads `> 32 MiB`,
+    /// addresses beyond `self.size` (e.g., bank 2 slot 1/2 or bank 3 past
+    /// 320 MiB), or overlaps.
+    pub fn place_type2_data_slot(
+        &mut self,
+        bank: u8,
+        slot: u8,
+        bytes: Box<[u8]>,
+    ) -> Result<(), CartError> {
+        if self.board != CartridgeBoard::Type2 {
+            return Err(CartError::WrongBoard);
+        }
+        let Some(base_u64) = Self::type2_data_slot_base(bank, slot) else {
+            return Err(CartError::InvalidSlot);
+        };
+        if bytes.len() > TYPE2_SLOT_BYTES as usize {
+            return Err(CartError::SocketOutOfBounds);
+        }
+        let base = u32::try_from(base_u64).map_err(|_| CartError::SocketOutOfBounds)?;
+        self.place_socket(base, bytes)
+    }
+
+    /// Byte base of Type 3 (`171-8355A`) `MirrorFlash` slot `0..8`
+    /// (`U3, U1, U4, U2, U15, U17, U14, U16`).
+    #[must_use]
+    pub const fn type3_slot_base(slot: u8) -> Option<u32> {
+        if slot >= TYPE3_MAX_SOCKETS {
+            return None;
+        }
+        Some((slot as u32) * TYPE3_SLOT_BYTES)
+    }
+
+    /// Silkscreen socket label for Type 3 (`171-8355A`) slot `0..8`.
+    #[must_use]
+    pub const fn type3_socket_label(slot: u8) -> Option<&'static str> {
+        if slot >= TYPE3_MAX_SOCKETS {
+            return None;
+        }
+        Some(TYPE3_SOCKET_ORDER[slot as usize])
+    }
+
+    /// Populate Type 3 (`171-8355A`) 16 MiB `MirrorFlash` slot `0..8`.
+    ///
+    /// # Errors
+    /// Rejects non-Type 3 images, invalid slots (`>= 8`), payloads `> 16 MiB`,
+    /// or overlaps.
+    pub fn place_type3_slot(&mut self, slot: u8, bytes: Box<[u8]>) -> Result<(), CartError> {
+        if self.board != CartridgeBoard::Type3 {
+            return Err(CartError::WrongBoard);
+        }
+        let Some(base) = Self::type3_slot_base(slot) else {
+            return Err(CartError::InvalidSlot);
+        };
+        if bytes.len() > TYPE3_SLOT_BYTES as usize {
+            return Err(CartError::SocketOutOfBounds);
+        }
+        self.place_socket(base, bytes)
+    }
+
+    /// Byte base of Development (`SYSTEMX 3MODE Rev.B`) flash slot `0..16`
+    /// (`IC12..=IC27`).
+    #[must_use]
+    pub const fn dev_slot_base(slot: u8) -> Option<u32> {
+        if slot >= DEV_MAX_SOCKETS {
+            return None;
+        }
+        Some((slot as u32) * DEV_SLOT_BYTES)
+    }
+
+    /// Silkscreen socket label for Development (`SYSTEMX 3MODE Rev.B`) slot
+    /// `0..16`.
+    #[must_use]
+    pub const fn dev_socket_label(slot: u8) -> Option<&'static str> {
+        if slot >= DEV_MAX_SOCKETS {
+            return None;
+        }
+        Some(DEV_SOCKET_LABELS[slot as usize])
+    }
+
+    /// Populate Development (`SYSTEMX 3MODE Rev.B`) 8 MiB flash slot `0..16`.
+    ///
+    /// # Errors
+    /// Rejects non-Development images, invalid slots (`>= 16`), payloads
+    /// `> 8 MiB`, or overlaps.
+    pub fn place_dev_slot(&mut self, slot: u8, bytes: Box<[u8]>) -> Result<(), CartError> {
+        if self.board != CartridgeBoard::Development {
+            return Err(CartError::WrongBoard);
+        }
+        let Some(base) = Self::dev_slot_base(slot) else {
+            return Err(CartError::InvalidSlot);
+        };
+        if bytes.len() > DEV_SLOT_BYTES as usize {
+            return Err(CartError::SocketOutOfBounds);
+        }
+        self.place_socket(base, bytes)
     }
 
     #[must_use]
     pub const fn board(&self) -> CartridgeBoard {
         self.board
+    }
+
+    #[must_use]
+    pub const fn pcb_profile(&self) -> CartridgePcbProfile {
+        self.board.profile()
+    }
+
+    #[must_use]
+    pub const fn rotation(&self) -> DisplayRotation {
+        self.rotation
+    }
+
+    pub const fn set_rotation(&mut self, rotation: DisplayRotation) {
+        self.rotation = rotation;
+    }
+
+    #[must_use]
+    pub const fn with_rotation(mut self, rotation: DisplayRotation) -> Self {
+        self.rotation = rotation;
+        self
     }
 
     #[must_use]
@@ -313,6 +882,47 @@ impl CartridgeImage {
         self.sockets.len()
     }
 
+    /// Whether physical cartridge offset `addr` falls inside a populated socket
+    /// (distinguishing real media bytes equal to `erased` from unpopulated holes
+    /// or absent banks).
+    #[must_use]
+    pub fn is_populated(&self, addr: u64) -> bool {
+        if addr >= u64::from(self.size) {
+            return false;
+        }
+        let pos = self.sockets.partition_point(|s| u64::from(s.base) <= addr);
+        pos > 0 && addr < self.sockets[pos - 1].end()
+    }
+
+    /// Physical `(base, end_exclusive)` range of the lowest populated socket.
+    #[must_use]
+    pub fn first_populated_range(&self) -> Option<(u32, u64)> {
+        self.sockets.first().map(|s| (s.base, s.end()))
+    }
+
+    /// Physical `(base, end_exclusive)` range of the highest populated socket.
+    #[must_use]
+    pub fn last_populated_range(&self) -> Option<(u32, u64)> {
+        self.sockets.last().map(|s| (s.base, s.end()))
+    }
+
+    /// Whether any socket populates the data space (`>= data_base`) of `bank`.
+    #[must_use]
+    pub fn bank_has_data(&self, bank: u8) -> bool {
+        if bank >= BANK_COUNT {
+            return false;
+        }
+        if bank > 0 && self.board != CartridgeBoard::Type2 {
+            return false;
+        }
+        let bank_start = u64::from(bank) * u64::from(BANK_STRIDE);
+        let data_start = bank_start + u64::from(self.data_base);
+        let bank_end = bank_start + u64::from(BANK_STRIDE);
+        self.sockets
+            .iter()
+            .any(|s| s.end() > data_start && u64::from(s.base) < bank_end)
+    }
+
     /// Read one byte at physical cartridge offset `addr`, returning `erased`
     /// for sparse holes and addresses at or past `size`.
     #[must_use]
@@ -326,7 +936,8 @@ impl CartridgeImage {
         }
         let slice = &self.sockets[pos - 1];
         if addr < slice.end() {
-            let off = usize::try_from(addr - u64::from(slice.base)).unwrap_or(usize::MAX);
+            let rel = usize::try_from(addr - u64::from(slice.base)).unwrap_or(usize::MAX);
+            let off = rel % slice.bytes.len();
             slice.bytes.get(off).copied().unwrap_or(self.erased)
         } else {
             self.erased
@@ -360,9 +971,11 @@ impl CartridgeImage {
             if pos > 0 {
                 let slice = &self.sockets[pos - 1];
                 if addr < slice.end() {
-                    let off = usize::try_from(addr - u64::from(slice.base)).unwrap_or(0);
-                    let avail = slice.bytes.len() - off;
-                    let take = avail.min(dst.len());
+                    let rel = usize::try_from(addr - u64::from(slice.base)).unwrap_or(0);
+                    let span_avail = (slice.span as usize).saturating_sub(rel);
+                    let off = rel % slice.bytes.len();
+                    let chunk_avail = slice.bytes.len() - off;
+                    let take = span_avail.min(chunk_avail).min(dst.len());
                     dst[..take].copy_from_slice(&slice.bytes[off..off + take]);
                     addr = addr.saturating_add(take as u64);
                     dst = &mut dst[take..];
@@ -798,6 +1411,104 @@ impl Cartridge {
 
         let dest = self.state.dma_dest;
         self.read_stream_at(self.state.stream_pos, 0, &mut out[..unit_usize]);
+        self.advance_stream(u64::from(unit_len));
+
+        self.state.dma_dest = self.state.dma_dest.wrapping_add(unit_len);
+        self.state.dma_transferred = self.state.dma_transferred.saturating_add(unit_len);
+        self.state.dma_remaining = remaining_after;
+
+        if remaining_after == 0 {
+            self.state.dma_busy = false;
+            self.state.dma_completed = true;
+            self.state.dma_unit_deadline = 0;
+        } else {
+            self.state.dma_unit_deadline = next_deadline;
+        }
+
+        Ok(G1Commit {
+            dest,
+            len: unit_usize,
+            completed: remaining_after == 0,
+        })
+    }
+
+    /// Commit one ready G1 DMA unit through an authorized [`ProtectionDevice`].
+    ///
+    /// Keeps PIO reads (`read_pio`) and immutable socket bytes separate from
+    /// protected G1 DMA reads (`README.md` §4). Every 16-bit LE word in the
+    /// unit is staged and transformed before `out` or any DMA/stream cursor is
+    /// mutated; any protection error fails cleanly without partial mutation.
+    ///
+    /// # Errors
+    /// Returns [`G1ProtectedError::Dma`] on timing, buffer, or `GDAPRO` errors,
+    /// or [`G1ProtectedError::Protection`] on board mismatch or transform
+    /// refusal.
+    pub fn commit_dma_unit_protected<D: ProtectionDevice>(
+        &mut self,
+        now: u64,
+        out: &mut [u8],
+        device: &D,
+    ) -> Result<G1Commit, G1ProtectedError> {
+        if device.board() != self.image.board {
+            return Err(G1ProtectedError::Protection(
+                ProtectionError::BoardMismatch {
+                    expected: self.image.board,
+                    actual: device.board(),
+                },
+            ));
+        }
+        if !self.state.dma_busy || now < self.state.dma_unit_deadline {
+            return Err(G1ProtectedError::Dma(G1Error::NotReady));
+        }
+        let unit_len = self.next_unit_len();
+        let unit_usize = unit_len as usize;
+        if out.len() < unit_usize {
+            return Err(G1ProtectedError::Dma(G1Error::BufferTooSmall));
+        }
+        if !self.unit_within_protection(self.state.dma_dest, unit_len) {
+            self.state.dma_busy = false;
+            self.state.dma_remaining = 0;
+            self.state.dma_unit_deadline = 0;
+            self.state.dma_completed = false;
+            self.state.dma_error = G1Error::ProtectionViolation;
+            return Err(G1ProtectedError::Dma(G1Error::ProtectionViolation));
+        }
+
+        let remaining_after = self.state.dma_remaining - unit_len;
+        let next_deadline = if remaining_after == 0 {
+            0
+        } else {
+            let next_len = remaining_after.min(Self::unit_bytes_u32());
+            now.checked_add(u64::from(next_len) * G1_TICKS_PER_BYTE)
+                .ok_or(G1ProtectedError::Dma(G1Error::TickOverflow))?
+        };
+
+        let mut staged = [0u8; G1_UNIT_BYTES];
+        let mut idx = 0usize;
+        while idx < unit_usize {
+            let byte_phys = self.resolve_stream_addr(self.state.stream_pos, idx as u64);
+            let aligned_phys = byte_phys & !1;
+            let raw_word = self.image.read_u16_le(aligned_phys);
+            let transformed = device
+                .transform_dma_word(aligned_phys, raw_word)
+                .map_err(G1ProtectedError::Protection)?;
+            let [lo, hi] = transformed.to_le_bytes();
+            if byte_phys & 1 == 0 {
+                staged[idx] = lo;
+                if idx + 1 < unit_usize {
+                    staged[idx + 1] = hi;
+                    idx += 2;
+                } else {
+                    idx += 1;
+                }
+            } else {
+                staged[idx] = hi;
+                idx += 1;
+            }
+        }
+
+        let dest = self.state.dma_dest;
+        out[..unit_usize].copy_from_slice(&staged[..unit_usize]);
         self.advance_stream(u64::from(unit_len));
 
         self.state.dma_dest = self.state.dma_dest.wrapping_add(unit_len);
