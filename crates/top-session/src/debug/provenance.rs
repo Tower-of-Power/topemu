@@ -557,9 +557,11 @@ impl<'a> ProvenanceSlot<'a> {
     /// Returns [`DebugError::QueueFull`] if continuity segments are exhausted.
     pub fn discontinuity(&mut self, cut: Time) -> Result<(), DebugError> {
         self.cut = cut;
-        if let Some(recorder) = self.active.as_deref_mut() {
+        if self.active.is_some() {
             let segment = self.allocate_segment()?;
-            recorder.discontinuity(segment, cut)?;
+            if let Some(recorder) = self.active.as_deref_mut() {
+                recorder.discontinuity(segment, cut)?;
+            }
         }
         Ok(())
     }
