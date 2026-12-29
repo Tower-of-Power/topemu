@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Analog Devices ADSP-2105 / ADSP-2115 fixed-point DSP.
+//! Analog Devices ADSP-2104 / ADSP-2105 / ADSP-2115 fixed-point DSP.
 //!
 //! ## Used in
 //! Midway DCS mono (2105 at 10 MHz), Seattle DCS2 (2115). Zeus uses
@@ -13,7 +13,7 @@
 //!
 //! ## Register / port map
 //! ```text
-//! PM 0000–03ff  internal 24-bit program RAM
+//! PM 0000–03ff  internal 24-bit program RAM (ends at 01ff on 2104)
 //! DM 3800–39ff  internal 16-bit data RAM
 //! DM 3fe0–3fee  control storage only (U-6476)
 //! DM 3fef–3ff2  SPORT1 autobuffer, frame divider, SCLK divider, control
@@ -112,6 +112,7 @@ pub trait Adsp21xxBus {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Model {
+    Adsp2104,
     Adsp2105,
     Adsp2115,
 }
@@ -287,6 +288,15 @@ pub struct Adsp21xx {
     ram: MemBlock,
 }
 
+impl Model {
+    const fn pm_words(self) -> u16 {
+        match self {
+            Self::Adsp2104 => 512,
+            Self::Adsp2105 | Self::Adsp2115 => 1024,
+        }
+    }
+}
+
 impl Adsp21xx {
     /// Start a reset boot. The board supplies the memory identity and
     /// keeps external reset and ROM page selection in sync.
@@ -294,13 +304,17 @@ impl Adsp21xx {
     pub fn new(model: Model, id: MemId) -> Self {
         Self {
             model,
-            s: State::power_on(),
+            s: State {
+                boot_end: model.pm_words() * 4,
+                ..State::power_on()
+            },
             ram: MemBlock::new(id, MemClass::Volatile, 4096),
         }
     }
 
     fn restart(&mut self) {
         self.s = State::power_on();
+        self.s.boot_end = self.model.pm_words() * 4;
     }
     pub fn reset_line(&mut self, asserted: bool) {
         if asserted && !self.s.reset {
@@ -380,7 +394,7 @@ impl Stateful for Adsp21xx {
     fn load_scalars(&mut self, src: &State) {
         self.s = *src;
     }
-    fn validate(s: &State, _: &Model) -> Result<(), StateError> {
+    fn validate(s: &State, model: &Model) -> Result<(), StateError> {
         if s.pc > MASK
             || s.cntr > MASK
             || s.depth.iter().zip([16, 4, 4, 4]).any(|(&n, max)| n > max)
@@ -391,7 +405,7 @@ impl Stateful for Adsp21xx {
                 .chain(&s.counters)
                 .any(|&v| v > MASK)
             || s.modify.iter().any(|&m| !(-8192..8192).contains(&m))
-            || s.boot_end > 4096
+            || s.boot_end > model.pm_words() * 4
             || s.boot_end == 0
             || s.boot_end & 31 != 0
             || s.boot.is_some_and(|a| a >= s.boot_end)

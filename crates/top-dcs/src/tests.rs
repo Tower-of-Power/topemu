@@ -136,3 +136,33 @@ fn snapshot_after_fifo_wrap() {
 fn schema() {
     file::assert_locked_layout(DcsBoard::CHUNK, DcsBoard::VERSION, file::layout::<State>());
 }
+
+#[test]
+fn stereo_ack_remap_and_independent_reset() {
+    let mut sound = board(Variant::Dcs2Rom);
+    sound.post_command(42);
+    assert_eq!(sound.read_dm(0x400), 42);
+    assert_eq!(sound.read_dm(0x403), 0xc8);
+    sound.write_dm(0x401, 21);
+    sound.write_dm(0x400, 0);
+    assert!(!sound.irq2());
+    assert_eq!(sound.peek_reply(), Some(21));
+    assert_eq!(sound.take_reply(), Some(21));
+    sound.write_dm(0x480, 0x821);
+    sound.write_dm(0x482, 1);
+    assert_eq!(sound.read_dm(0x3000), 0xff13);
+    assert_eq!(sound.boot_rom_read(0), 0x13);
+    sound.write_pm(0x3fff, 0x12_3456);
+    sound.write_dm(0x1800, 7);
+    sound.write_dm(0x2800, 8);
+    sound.write_dm(0x480, 0x1800);
+    sound.write_dm(0x1800, 9);
+    assert_eq!(sound.read_dm(0x800), 0xffff);
+    assert_eq!(sound.read_dm(0x2800), 8);
+    sound.write_dm(0x480, 0x800);
+    assert_eq!(sound.read_dm(0x1800), 7);
+    assert_eq!(sound.read_pm(0x3fff), 0x12_3456);
+    sound.reset_line(true);
+    assert_eq!(sound.boot_rom_read(0), 0x42);
+    assert_eq!(sound.read_pm(0x3fff), 0xff_ffff);
+}

@@ -553,3 +553,24 @@ fn sport_tx_word_matches_serial_bits_at_each_width() {
         }
     }
 }
+
+#[test]
+fn smaller_boot_and_external_boundary() {
+    let mut cpu = Adsp21xx::new(Model::Adsp2104, ID);
+    let mut bus = Fixture::new(&[0; 513]);
+    for _ in 0..3 {
+        assert_eq!(cpu.step(&mut bus), Cycle::Boot);
+    }
+    assert_eq!(cpu.step(&mut bus), Cycle::InvalidBoot);
+    cpu.reset_line(true);
+    cpu.reset_line(false);
+    bus.boot[3] = 63;
+    for _ in 0..2048 {
+        assert_eq!(cpu.step(&mut bus), Cycle::Boot);
+    }
+    cpu.write_pm(&mut bus, 511, 1);
+    cpu.write_pm(&mut bus, 512, 2);
+    assert_eq!(bus.pm, 2);
+    assert_eq!(cpu.read_pm(&mut bus, 511), 1);
+    assert_eq!(cpu.read_pm(&mut bus, 512), 2);
+}
