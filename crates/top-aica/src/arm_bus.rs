@@ -12,15 +12,18 @@
 //!
 //! | Address | Contents |
 //! |---|---|
-//! | `0000_0000..=007F_FFFF` | sound memory; the console has the first 2 MiB |
+//! | `0000_0000..=007F_FFFF` | sound memory: 2 MiB repeated on Dreamcast, full 8 MiB on NAOMI |
 //! | `0080_0000..=0080_7FFF` | registers |
 //!
-//! (official \[5] §4.2.2.1, confidence high)
+//! (official \[5] §4.2.2.1, confidence high; 8 MiB NAOMI population
+//! single-source \[7]\[8])
 //!
 //! ## Behaviour and quirks
 //!
-//! 1. The 2 MiB repeat over the space for 8 MiB, and the whole map repeats
-//!    every 16 MiB. (inferred, U-5251)
+//! 1. On Dreamcast the 2 MiB wave RAM repeats four times over `0000_0000..=007F_FFFF`;
+//!    on NAOMI and NAOMI 2 the full 8 MiB is uniquely addressed without aliasing.
+//!    The 16 MiB map repeats across the 32-bit address space. (inferred, U-5251;
+//!    8 MiB NAOMI decode single-source \[7]\[8])
 //! 2. The clock block at `0071_0000` of the main processor's map is out of the
 //!    ARM's reach. (official \[5] §4.2.3, confidence high)
 //! 3. A register occupies the low 16 bits of its 32-bit word; the rest reads
@@ -32,7 +35,8 @@
 //!
 //! References are those of the crate header.
 
-use crate::{ARM_REGISTER_BASE, SOUND_RAM_LEN};
+use crate::ARM_REGISTER_BASE;
+use crate::geometry::WaveRamGeometry;
 
 /// The two processors that reach the chip.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -60,13 +64,20 @@ pub enum ArmTarget {
 }
 
 impl ArmTarget {
-    /// Decodes an address of the sound processor. The low two bits stay in
-    /// the offset.
+    /// Decodes an address of the sound processor using the Dreamcast 2 MiB
+    /// wave RAM geometry. The low two bits stay in the offset.
     #[must_use]
     pub const fn of(address: u32) -> Self {
+        Self::of_with(address, WaveRamGeometry::DREAMCAST)
+    }
+
+    /// Decodes an address of the sound processor for `geometry`.
+    /// The low two bits stay in the offset.
+    #[must_use]
+    pub const fn of_with(address: u32, geometry: WaveRamGeometry) -> Self {
         let address = address & ADDRESS_MASK;
         if address < ARM_REGISTER_BASE {
-            Self::Memory(address % SOUND_RAM_LEN)
+            Self::Memory(geometry.wrap(address))
         } else if address - ARM_REGISTER_BASE < REGISTER_LEN {
             Self::Register(address - ARM_REGISTER_BASE)
         } else {

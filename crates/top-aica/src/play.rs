@@ -61,6 +61,11 @@
 //! 5. **Alignment.** The low bit of a PCM 16 address and the low two bits of
 //!    an ADPCM address must be zero (official \[5]); here they are ignored
 //!    (inferred).
+//! 6. **Wave RAM geometry.** Slot sample addresses carry all 23 address bits
+//!    (`0000_0000..=007F_FFFF`). Under [`WaveRamGeometry::DREAMCAST`] fetches
+//!    wrap at 2 MiB (`001F_FFFF`); under [`WaveRamGeometry::NAOMI`] they reach
+//!    the full 8 MiB and wrap at `0080_0000`. Official \[5] §8.4.5,
+//!    single-source \[7]\[8].
 //!
 //! ## Known unknowns
 //!
@@ -74,6 +79,7 @@
 
 use top_state::pod_struct;
 
+use crate::geometry::WaveRamGeometry;
 use crate::slot::{SampleFormat, SlotRegs};
 
 /// Bits of the position below one sample: octave -8 needs all of them.
@@ -174,15 +180,27 @@ impl Playback {
         loop_decoder: Adpcm::START,
     };
 
-    /// Key on: plays from the first sample. `memory` is the sound memory.
+    /// Key on: plays from the first sample. `memory` is the sound memory,
+    /// wrapping modulo `memory.len()`.
     #[must_use]
     pub fn start(regs: &SlotRegs, memory: &[u8]) -> Self {
+        Self::start_inner(regs, memory, None)
+    }
+
+    /// Key on: plays from the first sample with an explicit physical
+    /// [`WaveRamGeometry`].
+    #[must_use]
+    pub fn start_with(regs: &SlotRegs, memory: &[u8], geometry: WaveRamGeometry) -> Self {
+        Self::start_inner(regs, memory, Some(geometry))
+    }
+
+    fn start_inner(regs: &SlotRegs, memory: &[u8], geometry: Option<WaveRamGeometry>) -> Self {
         let mut play = Self {
             active: true,
             ..Self::SILENT
         };
-        play.current = play.fetch(regs, memory, 0);
-        play.next = play.following(regs, memory);
+        play.current = play.fetch(regs, memory, 0, geometry);
+        play.next = play.following(regs, memory, geometry);
         play
     }
 
@@ -222,8 +240,36 @@ impl Playback {
         self.step_bent(regs, memory, 0)
     }
 
+    /// As [`Self::step`], wrapping wave RAM addresses with an explicit
+    /// [`WaveRamGeometry`].
+    pub fn step_with(&mut self, regs: &SlotRegs, memory: &[u8], geometry: WaveRamGeometry) -> i16 {
+        self.step_bent_with(regs, memory, 0, geometry)
+    }
+
     /// As [`Self::step`], with the pitch raised by `bend` parts of 1024.
     pub fn step_bent(&mut self, regs: &SlotRegs, memory: &[u8], bend: i32) -> i16 {
+        self.step_bent_inner(regs, memory, bend, None)
+    }
+
+    /// As [`Self::step_bent`], wrapping wave RAM addresses with an explicit
+    /// [`WaveRamGeometry`].
+    pub fn step_bent_with(
+        &mut self,
+        regs: &SlotRegs,
+        memory: &[u8],
+        bend: i32,
+        geometry: WaveRamGeometry,
+    ) -> i16 {
+        self.step_bent_inner(regs, memory, bend, Some(geometry))
+    }
+
+    fn step_bent_inner(
+        &mut self,
+        regs: &SlotRegs,
+        memory: &[u8],
+        bend: i32,
+        geometry: Option<WaveRamGeometry>,
+    ) -> i16 {
         if !self.active {
             return 0;
         }
@@ -237,14 +283,14 @@ impl Playback {
         self.fraction += u32::try_from(move_by).unwrap_or(ONE);
         while self.fraction >= ONE && self.active {
             self.fraction -= ONE;
-            self.advance(regs, memory);
+            self.advance(regs, memory, geometry);
         }
         // Between two 16-bit values.
         i16::try_from(output).unwrap_or_default()
     }
 
     /// Moves to the next sample.
-    fn advance(&mut self, regs: &SlotRegs, memory: &[u8]) {
+    fn advance(&mut self, regs: &SlotRegs, memory: &[u8], geometry: Option<WaveRamGeometry>) {
         let (position, crossed) = after(regs, self.position);
         if crossed {
             self.looped = true;
@@ -255,11 +301,16 @@ impl Playback {
         }
         self.position = position;
         self.current = self.next;
-        self.next = self.following(regs, memory);
+        self.next = self.following(regs, memory, geometry);
     }
 
     /// Reads the sample that follows `position`.
-    fn following(&mut self, regs: &SlotRegs, memory: &[u8]) -> i16 {
+    fn following(
+        &mut self,
+        regs: &SlotRegs,
+        memory: &[u8],
+        geometry: Option<WaveRamGeometry>,
+    ) -> i16 {
         let (position, crossed) = after(regs, self.position);
         if crossed {
             if !regs.looped() {
@@ -270,20 +321,31 @@ impl Playback {
                 self.decoder = self.loop_decoder;
             }
         }
-        self.fetch(regs, memory, position)
+        self.fetch(regs, memory, position, geometry)
     }
 
     /// Reads and decodes sample `at`.
-    fn fetch(&mut self, regs: &SlotRegs, memory: &[u8], at: u32) -> i16 {
+    fn fetch(
+        &mut self,
+        regs: &SlotRegs,
+        memory: &[u8],
+        at: u32,
+        geometry: Option<WaveRamGeometry>,
+    ) -> i16 {
         let start = regs.sample_address();
         match regs.format() {
             SampleFormat::Pcm16 => {
-                let address = (start & !1) + 2 * at;
-                i16::from_le_bytes([byte(memory, address), byte(memory, address + 1)])
+                let address = (start & !1).wrapping_add(2 * at);
+                i16::from_le_bytes([
+                    byte(memory, address, geometry),
+                    byte(memory, address.wrapping_add(1), geometry),
+                ])
             }
-            SampleFormat::Pcm8 => i16::from_le_bytes([0, byte(memory, start + at)]),
+            SampleFormat::Pcm8 => {
+                i16::from_le_bytes([0, byte(memory, start.wrapping_add(at), geometry)])
+            }
             SampleFormat::Adpcm | SampleFormat::AdpcmStream => {
-                let pair = byte(memory, (start & !3) + at / 2);
+                let pair = byte(memory, (start & !3).wrapping_add(at / 2), geometry);
                 let code = if at % 2 == 0 { pair } else { pair >> 4 };
                 let value = self.decoder.decode(code);
                 if at == u32::from(regs.loop_start()) {
@@ -319,8 +381,12 @@ fn pitch(regs: &SlotRegs) -> u32 {
     (1024 + u32::from(regs.frequency_number())) << octave
 }
 
-/// A byte of the sound memory, which repeats over the address space.
-fn byte(memory: &[u8], address: u32) -> u8 {
-    let at = address as usize % memory.len().max(1);
+/// A byte of the sound memory, wrapped to `geometry` when given or to
+/// `memory.len()` otherwise.
+fn byte(memory: &[u8], address: u32, geometry: Option<WaveRamGeometry>) -> u8 {
+    let at = match geometry {
+        Some(geometry) => geometry.wrap(address) as usize,
+        None => address as usize % memory.len().max(1),
+    };
     memory.get(at).copied().unwrap_or(0)
 }
