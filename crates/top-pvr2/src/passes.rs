@@ -57,6 +57,7 @@
 use top_pvr2_format::param::VolumeInstruction;
 use top_pvr2_format::region::ListPointer;
 
+use crate::cache::TextureCache;
 use crate::isp::{PIXELS, Tile, covered, passes};
 use crate::number::Real;
 use crate::params::{Primitive, Tag};
@@ -142,6 +143,26 @@ impl Tile {
     /// Finds the visible pixels of a punch-through list. It follows the opaque
     /// list.
     pub fn punch_through(&mut self, snapshot: &Snapshot<'_>, list: ListPointer) {
+        self.punch_through_inner(snapshot, list, None);
+    }
+
+    /// Like [`Self::punch_through`], serving decoded texture levels through
+    /// `cache`.
+    pub fn punch_through_cached(
+        &mut self,
+        snapshot: &Snapshot<'_>,
+        list: ListPointer,
+        cache: &mut TextureCache,
+    ) {
+        self.punch_through_inner(snapshot, list, Some(cache));
+    }
+
+    pub(crate) fn punch_through_inner(
+        &mut self,
+        snapshot: &Snapshot<'_>,
+        list: ListPointer,
+        mut cache: Option<&mut TextureCache>,
+    ) {
         let limit = snapshot.registers.alpha_reference & 0xFF;
         let mut shaders = Shaders::new(snapshot, self.corner);
         // The fragment that failed last at each pixel. A pixel that is done
@@ -166,7 +187,8 @@ impl Tile {
                     continue;
                 };
                 tried[place] = Some(fragment);
-                let (colour, _) = shaders.pixel(fragment.tag, place, false);
+                let (colour, _) =
+                    shaders.pixel_with_cache(fragment.tag, place, false, cache.as_deref_mut());
                 if u32::from(colour[0]) >= limit {
                     done[place] = true;
                     let pixel = &mut self.pixels[place];
@@ -198,8 +220,34 @@ impl Tile {
     pub fn translucent_sorted(
         &self,
         snapshot: &Snapshot<'_>,
+        lists: [ListPointer; 2],
+        buffers: &mut [Accumulators],
+    ) {
+        self.translucent_sorted_inner(snapshot, lists, buffers, None);
+    }
+
+    /// Like [`Self::translucent_sorted`], serving decoded texture levels
+    /// through `cache`.
+    ///
+    /// # Panics
+    ///
+    /// When there are fewer than 1024 buffers.
+    pub fn translucent_sorted_cached(
+        &self,
+        snapshot: &Snapshot<'_>,
+        lists: [ListPointer; 2],
+        buffers: &mut [Accumulators],
+        cache: &mut TextureCache,
+    ) {
+        self.translucent_sorted_inner(snapshot, lists, buffers, Some(cache));
+    }
+
+    pub(crate) fn translucent_sorted_inner(
+        &self,
+        snapshot: &Snapshot<'_>,
         [list, volumes]: [ListPointer; 2],
         buffers: &mut [Accumulators],
+        mut cache: Option<&mut TextureCache>,
     ) {
         let mut shaders = Shaders::new(snapshot, self.corner);
         let mut drawn: Layer = [None; PIXELS];
@@ -227,7 +275,12 @@ impl Tile {
                     continue;
                 };
                 drawn[place] = Some(fragment);
-                let (colour, tsp) = shaders.pixel(fragment.tag, place, inside[place]);
+                let (colour, tsp) = shaders.pixel_with_cache(
+                    fragment.tag,
+                    place,
+                    inside[place],
+                    cache.as_deref_mut(),
+                );
                 blend(tsp, colour, &mut buffers[place]);
             }
         }
@@ -244,6 +297,32 @@ impl Tile {
         list: ListPointer,
         buffers: &mut [Accumulators],
     ) {
+        self.translucent_in_order_inner(snapshot, list, buffers, None);
+    }
+
+    /// Like [`Self::translucent_in_order`], serving decoded texture levels
+    /// through `cache`.
+    ///
+    /// # Panics
+    ///
+    /// When there are fewer than 1024 buffers.
+    pub fn translucent_in_order_cached(
+        &mut self,
+        snapshot: &Snapshot<'_>,
+        list: ListPointer,
+        buffers: &mut [Accumulators],
+        cache: &mut TextureCache,
+    ) {
+        self.translucent_in_order_inner(snapshot, list, buffers, Some(cache));
+    }
+
+    pub(crate) fn translucent_in_order_inner(
+        &mut self,
+        snapshot: &Snapshot<'_>,
+        list: ListPointer,
+        buffers: &mut [Accumulators],
+        mut cache: Option<&mut TextureCache>,
+    ) {
         let mut shaders = Shaders::new(snapshot, self.corner);
         for (_, primitive) in listed(snapshot, list) {
             let isp = primitive.material.isp;
@@ -255,7 +334,8 @@ impl Tile {
                 if !isp.z_write_disable() {
                     pixel.depth = depth;
                 }
-                let (colour, tsp) = shaders.pixel(primitive.tag, place, false);
+                let (colour, tsp) =
+                    shaders.pixel_with_cache(primitive.tag, place, false, cache.as_deref_mut());
                 blend(tsp, colour, &mut buffers[place]);
             });
         }

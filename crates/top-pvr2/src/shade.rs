@@ -99,6 +99,7 @@ use top_pvr2_format::param::{BlendFactor, FogMode, ShadeMode, TspWord};
 use top_pvr2_format::region::TILE_PIXELS;
 use top_pvr2_format::{bit, bits};
 
+use crate::cache::TextureCache;
 use crate::isp::{PIXELS, Tile};
 use crate::number::Real;
 use crate::params::{Primitive, Tag};
@@ -256,6 +257,28 @@ impl<'a> Shader<'a> {
     /// area 1. The second part is the instruction word for [`blend`].
     #[must_use]
     pub fn pixel(&self, column: u32, row: u32, inside: bool) -> (Colour, TspWord) {
+        self.pixel_with_cache(column, row, inside, None)
+    }
+
+    /// Like [`Self::pixel`], serving decoded texture levels through `cache`.
+    #[must_use]
+    pub fn pixel_cached(
+        &self,
+        column: u32,
+        row: u32,
+        inside: bool,
+        cache: &mut TextureCache,
+    ) -> (Colour, TspWord) {
+        self.pixel_with_cache(column, row, inside, Some(cache))
+    }
+
+    pub(crate) fn pixel_with_cache(
+        &self,
+        column: u32,
+        row: u32,
+        inside: bool,
+        cache: Option<&mut TextureCache>,
+    ) -> (Colour, TspWord) {
         let area = &self.areas[usize::from(inside)];
         let point = [column, row].map(|place| Real::from_whole(place) + self.sample);
         let depth = self.depth.at(point[0], point[1]);
@@ -294,12 +317,12 @@ impl<'a> Shader<'a> {
                 let (texel, specular) = if is_bump {
                     let bump_offset = offset.unwrap_or_default();
                     (
-                        texture.sample_mip_with_offset(u, v, selection, bump_offset),
+                        texture.sample_mip_inner(u, v, selection, Some(bump_offset), cache),
                         [0; 4],
                     )
                 } else {
                     (
-                        texture.sample_mip(u, v, selection),
+                        texture.sample_mip_inner(u, v, selection, None, cache),
                         offset.unwrap_or_default(),
                     )
                 };
@@ -459,7 +482,13 @@ impl<'a> Shaders<'a> {
 
     /// Colour and instruction word at a place of the tile, for the primitive
     /// that `tag` names.
-    pub(crate) fn pixel(&mut self, tag: Tag, place: usize, inside: bool) -> (Colour, TspWord) {
+    pub(crate) fn pixel_with_cache(
+        &mut self,
+        tag: Tag,
+        place: usize,
+        inside: bool,
+        cache: Option<&mut TextureCache>,
+    ) -> (Colour, TspWord) {
         if self.last.as_ref().is_some_and(|(known, _)| *known != tag) {
             self.last = None;
         }
@@ -470,7 +499,7 @@ impl<'a> Shaders<'a> {
         let width = TILE_PIXELS as usize;
         let [column, row] =
             [place % width, place / width].map(|part| u32::try_from(part).unwrap_or(0));
-        shader.pixel(column, row, inside)
+        shader.pixel_with_cache(column, row, inside, cache)
     }
 }
 
@@ -482,13 +511,37 @@ impl Tile {
     ///
     /// When there are fewer than 1024 buffers.
     pub fn shade(&mut self, snapshot: &Snapshot<'_>, buffers: &mut [Accumulators]) {
+        self.shade_inner(snapshot, buffers, None);
+    }
+
+    /// Like [`Self::shade`], serving decoded texture levels through `cache`.
+    ///
+    /// # Panics
+    ///
+    /// When there are fewer than 1024 buffers.
+    pub fn shade_cached(
+        &mut self,
+        snapshot: &Snapshot<'_>,
+        buffers: &mut [Accumulators],
+        cache: &mut TextureCache,
+    ) {
+        self.shade_inner(snapshot, buffers, Some(cache));
+    }
+
+    pub(crate) fn shade_inner(
+        &mut self,
+        snapshot: &Snapshot<'_>,
+        buffers: &mut [Accumulators],
+        mut cache: Option<&mut TextureCache>,
+    ) {
         let buffers = &mut buffers[..PIXELS];
         let mut shaders = Shaders::new(snapshot, self.corner);
         for (place, (pixel, buffer)) in self.pixels.iter_mut().zip(buffers).enumerate() {
             let Some(tag) = pixel.tag.take() else {
                 continue;
             };
-            let (mut colour, tsp) = shaders.pixel(tag, place, pixel.inside);
+            let (mut colour, tsp) =
+                shaders.pixel_with_cache(tag, place, pixel.inside, cache.as_deref_mut());
             if pixel.punched {
                 colour[0] = 0xFF;
             }

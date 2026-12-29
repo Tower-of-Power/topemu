@@ -145,6 +145,7 @@ use top_pvr2_format::texture::{
 };
 use top_pvr2_format::{bit, bits};
 
+use crate::cache::{CachedLevel, TextureCache};
 use crate::number::Real;
 use crate::scene::Snapshot;
 
@@ -404,6 +405,21 @@ impl<'a> Texture<'a> {
         }
     }
 
+    pub(crate) const fn control(&self) -> TextureControl {
+        self.control
+    }
+
+    pub(crate) const fn snapshot(&self) -> &'a Snapshot<'a> {
+        self.snapshot
+    }
+
+    pub(crate) const fn level_start_texel(&self) -> u32 {
+        match self.layout {
+            Layout::Twiddled { start } => start,
+            Layout::Raster { .. } => 0,
+        }
+    }
+
     fn byte(&self, address: u32) -> u32 {
         u32::from(self.snapshot.memory[self.snapshot.geometry().place_wide(address)])
     }
@@ -537,7 +553,7 @@ impl<'a> Texture<'a> {
     /// an explicit [`MipSelection`] (quirks 8, 10, and 11).
     #[must_use]
     pub fn sample_mip(&self, u: Real, v: Real, selection: MipSelection) -> Colour {
-        self.sample_mip_inner(u, v, selection, None)
+        self.sample_mip_inner(u, v, selection, None, None)
     }
 
     /// The filtered colour at `(u, v)` (in texels of the current level) using
@@ -551,21 +567,78 @@ impl<'a> Texture<'a> {
         selection: MipSelection,
         offset: Colour,
     ) -> Colour {
-        self.sample_mip_inner(u, v, selection, Some(offset))
+        self.sample_mip_inner(u, v, selection, Some(offset), None)
     }
 
-    fn sample_mip_inner(
+    /// Like [`Self::sample`], serving decoded texels through `cache`.
+    #[must_use]
+    pub fn sample_cached(&self, u: Real, v: Real, cache: &mut TextureCache) -> Colour {
+        self.sample_mip_cached(u, v, MipSelection::exact(self.mip_level()), cache)
+    }
+
+    /// Like [`Self::sample_bump`], serving decoded bump angles through `cache`.
+    #[must_use]
+    pub fn sample_bump_cached(
+        &self,
+        u: Real,
+        v: Real,
+        offset: Colour,
+        cache: &mut TextureCache,
+    ) -> Colour {
+        self.sample_mip_with_offset_cached(
+            u,
+            v,
+            MipSelection::exact(self.mip_level()),
+            offset,
+            cache,
+        )
+    }
+
+    /// Like [`Self::sample_mip`], serving decoded texels through `cache`.
+    #[must_use]
+    pub fn sample_mip_cached(
+        &self,
+        u: Real,
+        v: Real,
+        selection: MipSelection,
+        cache: &mut TextureCache,
+    ) -> Colour {
+        self.sample_mip_inner(u, v, selection, None, Some(cache))
+    }
+
+    /// Like [`Self::sample_mip_with_offset`], serving decoded texels through
+    /// `cache`.
+    #[must_use]
+    pub fn sample_mip_with_offset_cached(
+        &self,
+        u: Real,
+        v: Real,
+        selection: MipSelection,
+        offset: Colour,
+        cache: &mut TextureCache,
+    ) -> Colour {
+        self.sample_mip_inner(u, v, selection, Some(offset), Some(cache))
+    }
+
+    pub(crate) fn sample_mip_inner(
         &self,
         u: Real,
         v: Real,
         selection: MipSelection,
         bump_offset: Option<Colour>,
+        cache: Option<&mut TextureCache>,
     ) -> Colour {
         let filter = self.tsp.filter();
         if !self.is_mipmapped() {
             // Non-mip-mapped textures (including raster/stride) ignore mip level
             // and treat both trilinear passes as point sampling (quirks 4 and 8).
-            return self.sample_filtered(u, v, filter == FilterMode::Bilinear, bump_offset);
+            return self.sample_level_filtered(
+                u,
+                v,
+                filter == FilterMode::Bilinear,
+                bump_offset,
+                cache,
+            );
         }
 
         let max_level = self.levels() - 1;
@@ -586,13 +659,13 @@ impl<'a> Texture<'a> {
 
         let bilinear_mode = filter != FilterMode::Point;
         let colour = if target == self.mip_level() {
-            self.sample_filtered(u, v, bilinear_mode, bump_offset)
+            self.sample_level_filtered(u, v, bilinear_mode, bump_offset, cache)
         } else {
             let selected = self.level(target).unwrap_or(*self);
             let shift =
                 i32::try_from(self.mip_level()).unwrap_or(0) - i32::try_from(target).unwrap_or(0);
             let scale = Real::power_of_two(shift);
-            selected.sample_filtered(u * scale, v * scale, bilinear_mode, bump_offset)
+            selected.sample_level_filtered(u * scale, v * scale, bilinear_mode, bump_offset, cache)
         };
 
         if weight == 256 {
@@ -602,12 +675,46 @@ impl<'a> Texture<'a> {
         }
     }
 
-    fn sample_filtered(
+    fn sample_level_filtered(
         &self,
         u: Real,
         v: Real,
         bilinear_mode: bool,
         bump_offset: Option<Colour>,
+        cache: Option<&mut TextureCache>,
+    ) -> Colour {
+        let is_bump = self.format() == PixelFormat::BumpMap;
+        if let Some(level) = cache.and_then(|tex_cache| tex_cache.get_or_decode(self)) {
+            self.sample_filtered_with(u, v, bilinear_mode, |x, y| {
+                Self::fetch_cached(level, x, y, is_bump, bump_offset)
+            })
+        } else {
+            self.sample_filtered_with(u, v, bilinear_mode, |x, y| match bump_offset {
+                Some(offset) if is_bump => self.bump_texel(x, y, offset),
+                _ => self.texel(x, y),
+            })
+        }
+    }
+
+    fn fetch_cached(
+        level: &CachedLevel,
+        x: u32,
+        y: u32,
+        is_bump: bool,
+        bump_offset: Option<Colour>,
+    ) -> Colour {
+        match bump_offset {
+            Some(offset) if is_bump => level.bump_texel(x, y, offset),
+            _ => level.texel(x, y),
+        }
+    }
+
+    fn sample_filtered_with(
+        &self,
+        u: Real,
+        v: Real,
+        bilinear_mode: bool,
+        mut fetch: impl FnMut(u32, u32) -> Colour,
     ) -> Colour {
         let half = bit(self.snapshot.registers.half_offset, 2);
         let fixed = |position: Real| {
@@ -621,7 +728,7 @@ impl<'a> Texture<'a> {
         };
         let (u, v) = (fixed(u), fixed(v));
         let is_bump = self.format() == PixelFormat::BumpMap;
-        let texel = |right: i32, down: i32| {
+        let mut texel = |right: i32, down: i32| {
             let x = place(
                 (u >> 8) + right,
                 self.size[0],
@@ -634,10 +741,7 @@ impl<'a> Texture<'a> {
                 self.tsp.clamp_v(),
                 self.tsp.flip_v(),
             );
-            match bump_offset {
-                Some(offset) if is_bump => self.bump_texel(x, y, offset),
-                _ => self.texel(x, y),
-            }
+            fetch(x, y)
         };
         let mut colour = if bilinear_mode {
             let texels = [texel(0, 0), texel(1, 0), texel(0, 1), texel(1, 1)];

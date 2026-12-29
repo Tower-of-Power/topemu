@@ -31,6 +31,7 @@
 use top_pvr2_format::VramGeometry;
 use top_pvr2_format::region::{RegionControl, RegionEntry};
 
+use crate::cache::TextureCache;
 use crate::frame::into;
 use crate::isp::{PIXELS, Tile};
 use crate::scale::Scaler;
@@ -113,7 +114,23 @@ impl Series {
     ///
     /// When a memory is shorter than 8 MiB.
     pub fn collect(&mut self, snapshot: &Snapshot<'_>, canvases: &mut [Canvas], memory: &mut [u8]) {
-        self.collect_with(snapshot, canvases, &mut into(memory));
+        self.collect_with_inner(snapshot, canvases, &mut into(memory), None);
+    }
+
+    /// Like [`Self::collect`], serving any continuation tile draws through
+    /// `cache`.
+    ///
+    /// # Panics
+    ///
+    /// When a memory is shorter than 8 MiB.
+    pub fn collect_cached(
+        &mut self,
+        snapshot: &Snapshot<'_>,
+        canvases: &mut [Canvas],
+        memory: &mut [u8],
+        cache: &mut TextureCache,
+    ) {
+        self.collect_with_inner(snapshot, canvases, &mut into(memory), Some(cache));
     }
 
     /// Like [`Self::collect`], for a memory that keeps track of its changes.
@@ -128,6 +145,32 @@ impl Series {
         canvases: &mut [Canvas],
         store: &mut impl FnMut(usize, &[u8]),
     ) {
+        self.collect_with_inner(snapshot, canvases, store, None);
+    }
+
+    /// Like [`Self::collect_with`], serving any continuation tile draws
+    /// through `cache`.
+    ///
+    /// # Panics
+    ///
+    /// When the memory of the snapshot is shorter than 8 MiB.
+    pub fn collect_with_cache(
+        &mut self,
+        snapshot: &Snapshot<'_>,
+        canvases: &mut [Canvas],
+        store: &mut impl FnMut(usize, &[u8]),
+        cache: &mut TextureCache,
+    ) {
+        self.collect_with_inner(snapshot, canvases, store, Some(cache));
+    }
+
+    fn collect_with_inner(
+        &mut self,
+        snapshot: &Snapshot<'_>,
+        canvases: &mut [Canvas],
+        store: &mut impl FnMut(usize, &[u8]),
+        mut cache: Option<&mut TextureCache>,
+    ) {
         for canvas in canvases {
             while let Some(control) = canvas.picture.take() {
                 self.scaler.tile(
@@ -137,7 +180,7 @@ impl Series {
                     self.geometry,
                     store,
                 );
-                canvas.draw(snapshot);
+                canvas.draw_inner(snapshot, cache.as_deref_mut());
             }
         }
         if self.remaining.left == 0 {
@@ -221,11 +264,24 @@ impl Canvas {
     ///
     /// When the memory of the snapshot is shorter than 8 MiB.
     pub fn draw(&mut self, snapshot: &Snapshot<'_>) {
+        self.draw_inner(snapshot, None);
+    }
+
+    /// Like [`Self::draw`], serving decoded texture levels through `cache`.
+    ///
+    /// # Panics
+    ///
+    /// When the memory of the snapshot is shorter than 8 MiB.
+    pub fn draw_cached(&mut self, snapshot: &Snapshot<'_>, cache: &mut TextureCache) {
+        self.draw_inner(snapshot, Some(cache));
+    }
+
+    fn draw_inner(&mut self, snapshot: &Snapshot<'_>, mut cache: Option<&mut TextureCache>) {
         self.picture = None;
         while self.entries > 0 && self.picture.is_none() {
             self.entries -= 1;
             if let Some(region) = self.cursor.entry(snapshot) {
-                self.entry(snapshot, &region);
+                self.entry(snapshot, &region, cache.as_deref_mut());
                 if !region.control.no_flush() {
                     self.picture = Some(region.control);
                 }
@@ -235,7 +291,12 @@ impl Canvas {
 
     /// The volumes of the opaque list also apply to punch-through polygons.
     /// (official \[1] §3.4.5.3, confidence high)
-    fn entry(&mut self, snapshot: &Snapshot<'_>, region: &RegionEntry) {
+    fn entry(
+        &mut self,
+        snapshot: &Snapshot<'_>,
+        region: &RegionEntry,
+        mut cache: Option<&mut TextureCache>,
+    ) {
         let [
             opaque,
             opaque_volumes,
@@ -246,13 +307,18 @@ impl Canvas {
         let (tile, buffers) = (&mut self.tile, &mut self.buffers);
         tile.begin(snapshot, region);
         tile.opaque(snapshot, opaque);
-        tile.punch_through(snapshot, punch_through);
+        tile.punch_through_inner(snapshot, punch_through, cache.as_deref_mut());
         tile.volumes(snapshot, opaque_volumes);
-        tile.shade(snapshot, buffers);
+        tile.shade_inner(snapshot, buffers, cache.as_deref_mut());
         if snapshot.pre_sorted(region) {
-            tile.translucent_in_order(snapshot, translucent, buffers);
+            tile.translucent_in_order_inner(snapshot, translucent, buffers, cache);
         } else {
-            tile.translucent_sorted(snapshot, [translucent, translucent_volumes], buffers);
+            tile.translucent_sorted_inner(
+                snapshot,
+                [translucent, translucent_volumes],
+                buffers,
+                cache,
+            );
         }
     }
 }

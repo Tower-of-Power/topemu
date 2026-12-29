@@ -30,6 +30,7 @@
 //! | [`isp`] | depth and visible primitive of each pixel of a tile |
 //! | [`passes`] | punch-through and translucent polygons, modifier volumes |
 //! | [`texture`] | texel formats and filters |
+//! | [`cache`] | decoded texture cache with VRAM page and palette invalidation |
 //! | [`shade`] | colours, fog and the blend unit |
 //! | [`series`] | a render as jobs of one tile each |
 //! | `scale` | horizontal averaging, vertical filtering and interlace |
@@ -58,8 +59,11 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+extern crate alloc;
+
 pub use top_pvr2_format::VramGeometry;
 
+pub mod cache;
 pub mod frame;
 pub mod isp;
 pub mod number;
@@ -72,3 +76,5 @@ pub mod series;
 pub mod setup;
 pub mod shade;
 pub mod texture;
+
+pub use cache::{CacheStats, TextureCache};
