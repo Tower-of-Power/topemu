@@ -3391,6 +3391,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-arcade-atomiswave"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+ "top-time",
+]
+
+[[package]]
 name = "top-arcade-cps1"
 version = "0.1.0"
 dependencies = [

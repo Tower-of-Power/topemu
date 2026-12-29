@@ -116,6 +116,7 @@ impl Arcade {
                 )?),
                 instance,
             ),
+            // Unimplemented boards (including Atomiswave M0) refuse execution cleanly.
             _ => Err(StateError::InvalidScalar),
         }
     }
@@ -148,7 +149,12 @@ impl Arcade {
         instance: NonZeroU64,
     ) -> Result<System<Self>, StateError> {
         let machine = match board {
-            BoardId::Cps1 | BoardId::Cps2 | BoardId::Cps3 | BoardId::System32 | BoardId::Model1 => {
+            BoardId::Cps1
+            | BoardId::Cps2
+            | BoardId::Cps3
+            | BoardId::System32
+            | BoardId::Model1
+            | BoardId::Atomiswave => {
                 return Err(StateError::InvalidScalar);
             }
             BoardId::Frogger => {
