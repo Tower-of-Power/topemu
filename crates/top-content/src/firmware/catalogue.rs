@@ -164,6 +164,39 @@ pub struct Set {
     pub without_firmware_plan: Option<&'static str>,
 }
 
+pub(super) fn digest_bytes(hex: &str) -> [u8; 20] {
+    std::array::from_fn(|i| {
+        u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).expect("a hexadecimal digest")
+    })
+}
+
+impl Role {
+    pub(super) fn required(slot: super::Slot, digest: &str) -> Self {
+        Self {
+            key: slot.key(),
+            processor: None,
+            requirement: Requirement::Required,
+            accepted: vec![Image {
+                kind: Kind::File,
+                bytes: slot.size(),
+                sha1: digest_bytes(digest),
+            }],
+        }
+    }
+}
+
+impl Set {
+    pub(super) fn stock(target: Target, revision: &'static str, roles: Vec<Role>) -> Self {
+        Self {
+            target,
+            revision,
+            class: Class::Stock,
+            roles,
+            without_firmware_plan: None,
+        }
+    }
+}
+
 /// Discovered duplicates are immaterial. An assignment is a single explicit
 /// user choice for a role and cannot be filled from the discovery pool.
 #[derive(Debug, Default)]

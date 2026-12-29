@@ -42,3 +42,40 @@ option-psx-interlace-bob = Bob
 option-psx-interlace-weave = Weave
 # Context: Interlace presentation choice; Bob and Weave are technical names. Room: ~32 characters.
 option-psx-interlace-single = Ein Halbbild
+
+# Context: Console firmware machine in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-machine-psx = PlayStation
+# Context: Console firmware model in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-model-psx-retail = Serienmodell
+# Context: Console firmware region in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-region-psx-north-america = Nordamerika
+# Context: Console firmware region in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-region-psx-europe = Europa
+# Context: Console firmware role in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-role-psx-psx-bios-japan = das System-BIOS
+# Context: Console firmware role in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-role-psx-psx-bios-usa = das System-BIOS
+# Context: Console firmware role in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-role-psx-psx-bios-europe = das System-BIOS
+# Context: Console firmware revision in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-revision-psx-version-1-0 = Version 1.0
+# Context: Console firmware revision in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-revision-psx-version-1-1 = Version 1.1
+# Context: Console firmware revision in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-revision-psx-version-2-0 = Version 2.0
+# Context: Console firmware revision in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-revision-psx-version-2-1 = Version 2.1
+# Context: Console firmware revision in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-revision-psx-version-2-2 = Version 2.2
+# Context: Console firmware revision in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-revision-psx-version-3-0 = Version 3.0
+# Context: Console firmware revision in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-revision-psx-version-4-0 = Version 4.0
+# Context: Console firmware revision in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-revision-psx-version-4-1 = Version 4.1
+# Context: Console firmware revision in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-revision-psx-version-4-3 = Version 4.3
+# Context: Console firmware revision in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-revision-psx-version-4-4 = Version 4.4
+# Context: Console firmware revision in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-revision-psx-version-4-5 = Version 4.5

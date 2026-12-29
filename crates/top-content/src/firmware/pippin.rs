@@ -178,7 +178,7 @@ fn set(target: Target, revision: &'static str, digests: &[&str]) -> Set {
         accepted: vec![Image {
             kind: Kind::File,
             bytes,
-            sha1: digest_bytes(digest),
+            sha1: super::catalogue::digest_bytes(digest),
         }],
     };
     Set {
@@ -188,12 +188,6 @@ fn set(target: Target, revision: &'static str, digests: &[&str]) -> Set {
         roles: keys.iter().zip(digests).map(role).collect(),
         without_firmware_plan: None,
     }
-}
-
-fn digest_bytes(hex: &str) -> [u8; 20] {
-    std::array::from_fn(|i| {
-        u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).expect("a hexadecimal digest")
-    })
 }
 
 fn load(

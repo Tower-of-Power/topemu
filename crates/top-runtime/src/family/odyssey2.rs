@@ -6,14 +6,14 @@
 //! its length and SHA-1 and never names a file, because the file is the
 //! player's own choice and the ROM is what they have to find.
 
-use std::{fmt, io, num::NonZeroU64, path::Path};
+use std::{fmt, io, num::NonZeroU64};
 
 use sha1::{Digest as _, Sha1};
 use top_content::{
     Family,
     facts::Odyssey2Facts,
     firmware::{
-        Folder, Slot, images,
+        Slot,
         odyssey2::{self as firmware, firmware_slot},
     },
     odyssey2,
@@ -349,44 +349,32 @@ fn console(
     model: Model,
     voice: bool,
 ) -> Result<Odyssey2Boot, FirmwareError> {
-    let folder = Folder::scan(start.firmware).unwrap_or_default();
-    let processor = firmware_slot(model);
-    let read = |slot| rom(slot, &folder, start.chosen_firmware(slot).as_deref());
-    let mut boot = Odyssey2Boot::original(
-        model,
-        read(processor)?.as_deref(),
-        read(Slot::Odyssey2Characters)?.as_deref(),
-        None,
+    use crate::launch::catalogue::{Error, load};
+    let slots: Vec<_> = firmware::slots(ConsoleModel::Base(model), voice).collect();
+    let files = load(
+        Family::Odyssey2,
+        &[firmware::set(model, voice)],
+        &slots,
+        start.firmware,
+        |slot| start.chosen_firmware(slot),
     )
-    .map_err(|error| firmware_error(processor, &error))?;
+    .map_err(|error| match error {
+        Error::Catalogue(error) => error,
+        Error::Read(slot, detail) => refuse(FirmwareFault::Unusable {
+            image: image(slot),
+            detail,
+        }),
+    })?;
+    let processor = firmware_slot(model);
+    let mut parts = files.iter().map(|file| file.bytes.as_slice());
+    let mut boot = Odyssey2Boot::original(model, parts.next(), parts.next(), None)
+        .map_err(|error| firmware_error(processor, &error))?;
     if voice {
         boot = boot
-            .with_voice(
-                read(Slot::VoiceInternal)?.as_deref(),
-                read(Slot::VoiceSpeech)?.as_deref(),
-            )
+            .with_voice(parts.next(), parts.next())
             .map_err(|error| firmware_error(processor, &error))?;
     }
     Ok(boot)
-}
-
-fn rom(
-    slot: Slot,
-    folder: &Folder,
-    chosen: Option<&Path>,
-) -> Result<Option<Vec<u8>>, FirmwareError> {
-    let Some(path) = folder.resolve(slot, chosen, None) else {
-        return Ok(None);
-    };
-    // Eight times the size is enough to identify a wrong image by content.
-    match images::read(&path, slot.size() * 8) {
-        Ok((bytes, _)) => Ok(Some(bytes)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(refuse(FirmwareFault::Unusable {
-            image: image(slot),
-            detail: error.kind().to_string(),
-        })),
-    }
 }
 
 fn image(slot: Slot) -> Image {
@@ -535,6 +523,8 @@ impl RuntimeSession for Odyssey2Session {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use top_content::{
         Profile,
         facts::{Fact, Origin},
@@ -583,7 +573,9 @@ mod tests {
             ("c52", Slot::C52Firmware),
         ] {
             let error = refused(key, None, dir.path());
-            assert_eq!(error.fault, FirmwareFault::Missing(vec![image(slot)]));
+            assert!(
+                matches!(&error.fault, FirmwareFault::Catalogue(diagnostic) if diagnostic.key() == slot.key())
+            );
             let text = error.to_string();
             let sha1 = model(Some(key)).firmware().sha1();
             assert!(text.contains("1024 bytes") && text.contains(sha1), "{text}");
@@ -644,14 +636,14 @@ mod tests {
         std::fs::write(&path, [0; 1024]).unwrap();
         let error = refused("g7000", Some(&path), dir.path());
         assert!(matches!(
-            error.fault,
-            FirmwareFault::Wrong { found: 1024, .. }
+            &error.fault,
+            FirmwareFault::Catalogue(diagnostic) if matches!(diagnostic.cause, top_content::firmware::catalogue::Cause::Mismatch { found, .. } if found.bytes == 1024)
         ));
         assert!(!error.to_string().contains("my-rom"));
-        // A file that is gone is a missing ROM.
+        // A vanished explicit file is an I/O failure.
         std::fs::remove_file(&path).unwrap();
         let error = refused("g7000", Some(&path), dir.path());
-        assert!(matches!(error.fault, FirmwareFault::Missing(_)));
+        assert!(matches!(error.fault, FirmwareFault::Unusable { .. }));
     }
 
     #[test]

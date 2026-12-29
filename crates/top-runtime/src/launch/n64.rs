@@ -26,7 +26,7 @@ use sha1::Sha1;
 use sha2::{Digest as _, Sha256};
 use top_content::{
     firmware::{
-        Folder, Slot,
+        Slot,
         n64::{BOOT_ROM_LEN, sha1, slot},
     },
     n64::{DeclaredSave, Television, declared_save, in_console_order, television},
@@ -60,11 +60,12 @@ const SLUG: &str = "n64";
 pub struct FirmwareError {
     pub slot: Slot,
     pub detail: String,
+    pub catalogue: Option<crate::start::FirmwareError>,
 }
 
 impl fmt::Display for FirmwareError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self { slot, detail } = self;
+        let Self { slot, detail, .. } = self;
         let sha1 = sha1(*slot).unwrap_or_default();
         write!(
             f,
@@ -86,22 +87,48 @@ pub fn resolve_boot<'a>(
     explicit: impl Fn(Slot) -> Option<&'a Path>,
     bios_dir: &Path,
 ) -> Result<(Boot, Option<PathBuf>), FirmwareError> {
+    use super::catalogue::{Error, load};
+    use top_content::firmware::{catalogue::Cause, n64};
+
     let slot = slot(standard);
-    let path = explicit(slot).map(Path::to_owned).or_else(|| {
-        let folder = Folder::scan(bios_dir).ok()?;
-        folder.detected(slot).map(|dump| dump.path.clone())
-    });
-    let Some(path) = path else {
-        return Ok((Boot::Direct, None));
+    let chosen = explicit(slot);
+    let unusable = |detail| FirmwareError {
+        slot,
+        detail,
+        catalogue: None,
     };
-    let unusable = |detail| FirmwareError { slot, detail };
-    let bytes = slot
-        .read(&path)
-        .map_err(|error| unusable(error.to_string()))?;
-    let image = Box::<[u8]>::from(bytes)
+    let mut files = match load(
+        top_content::Family::N64,
+        &[n64::set(standard)],
+        &[slot],
+        bios_dir,
+        |_| chosen.map(Path::to_owned),
+    ) {
+        Ok(files) => files,
+        // Direct start remains the cartridge's decision (ADR-0059). There
+        // is no empty PIF set or firmware-free proof in the catalogue.
+        Err(Error::Catalogue(error))
+            if chosen.is_none()
+                && matches!(&error.fault, crate::start::FirmwareFault::Catalogue(diagnostic) if matches!(diagnostic.cause, Cause::Missing { .. })) =>
+        {
+            return Ok((Boot::Direct, None));
+        }
+        Err(Error::Catalogue(error)) => {
+            return Err(FirmwareError {
+                slot,
+                detail: error.to_string(),
+                catalogue: Some(error),
+            });
+        }
+        Err(Error::Read(_, detail)) => return Err(unusable(detail)),
+    };
+    let file = files
+        .pop()
+        .ok_or_else(|| unusable("Missing PIF ROM".into()))?;
+    let image = Box::<[u8]>::from(file.bytes)
         .try_into()
         .map_err(|_| unusable("wrong size".into()))?;
-    Ok((Boot::Rom(image), Some(path)))
+    Ok((Boot::Rom(image), Some(file.path)))
 }
 
 /// Where a cartridge's [`SaveKind`] came from.

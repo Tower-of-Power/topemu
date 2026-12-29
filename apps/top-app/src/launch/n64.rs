@@ -304,7 +304,11 @@ mod tests {
         assert_ne!(short.summary, unknown.summary);
         // The boot ROM would not start either of them.
         assert!(!short.firmware && !unknown.firmware);
+    }
 
+    #[test]
+    fn an_explicit_pif_mismatch_stops_before_opening_saves() {
+        let dir = tempfile::tempdir().unwrap();
         let image = dir.path().join("private-name.bin");
         std::fs::write(&image, [0; 1984]).unwrap();
         let mut config = Config::default();
@@ -313,7 +317,20 @@ mod tests {
             .bios
             .insert(slot.key().into(), image.to_str().unwrap().into());
         let wrong = stage_file(&config, dir.path(), vec![0; 0x1000]);
-        assert!(wrong.firmware);
+        let saves = Folders::legacy(dir.path().to_owned()).path(DataFolder::Saves, &config);
+        crate::load_error::assert_catalogue(
+            &wrong,
+            Family::N64,
+            &[
+                "machine-n64",
+                "model-n64-console",
+                "region-n64-ntsc",
+                "role-n64-n64-pif-ntsc",
+                "revision-n64-stock",
+            ],
+        );
+        assert!(!saves.exists());
+
         assert!(wrong.summary.contains(sha1(slot).unwrap()));
         assert!(!wrong.summary.contains("private-name"));
     }

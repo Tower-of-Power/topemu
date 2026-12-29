@@ -476,14 +476,17 @@ fn catalogue_firmware_text(locale: &LocaleSnapshot, diagnostic: &Diagnostic) -> 
         Choice::Automatic => t!(locale => "error-firmware-catalogue-any-revision"),
     };
     let model = id_part(target.model);
+    let region = id_part(target.region);
+    let regional = format!("firmware-region-{machine}-{region}");
     let board = t!(
         locale => "error-firmware-catalogue-board",
         machine = name(format!("firmware-machine-{machine}"), target.machine),
         model = name(format!("firmware-model-{machine}-{model}"), target.model),
-        region = name(
-            format!("firmware-region-{}", id_part(target.region)),
-            target.region
-        )
+        region = if locale.has_message(&regional) {
+            locale.t(&regional)
+        } else {
+            name(format!("firmware-region-{region}"), target.region)
+        }
     );
     let wanted = revision(&diagnostic.choice);
     match &diagnostic.cause {
@@ -500,10 +503,18 @@ fn catalogue_firmware_text(locale: &LocaleSnapshot, diagnostic: &Diagnostic) -> 
             revision = wanted,
             other = revision(other)
         ),
-        Cause::Mismatch { role: key, .. } => t!(
+        Cause::Mismatch {
+            role: key,
+            expected,
+            ..
+        } => t!(
             locale => "error-firmware-catalogue-mismatch",
             board = board,
-            role = role(key),
+            role = match expected.as_slice() {
+                [image] if top_content::firmware::Slot::ALL.iter().any(|slot| slot.key() == *key) =>
+                    format!("{} (SHA-1 {})", role(key), top_content::neogeo::qualify::hex_lower(&image.sha1)),
+                _ => role(key),
+            },
             revision = wanted
         ),
         Cause::UnknownRole(key) => t!(
@@ -674,12 +685,7 @@ fn psx_firmware_text(
     let name = slot_name(locale, slot);
     let (size, sha1) = (slot.size().to_string(), digests(slot).join(", "));
     match error {
-        FirmwareError::Missing(_) => t!(
-            locale => "error-psx-firmware-missing",
-            slot = name.as_str(),
-            size = size.as_str(),
-            sha1 = sha1.as_str()
-        ),
+        FirmwareError::Catalogue { error, .. } => error.to_string(),
         FirmwareError::Unusable { detail, .. } => t!(
             locale => "error-psx-firmware-unusable",
             slot = name.as_str(),
@@ -730,10 +736,7 @@ fn channelf_firmware_text(
         )
     };
     match error {
-        FirmwareError::Missing { model, slots } => {
-            let names: Vec<_> = slots.iter().map(|&slot| name(*model, slot)).collect();
-            t!(locale => "error-channelf-firmware-missing", images = names.join("; "))
-        }
+        FirmwareError::Catalogue { error, .. } => error.to_string(),
         FirmwareError::Unusable {
             model,
             slot,
@@ -1196,6 +1199,13 @@ impl Problem {
     }
 
     pub(crate) fn family(family: Family, error: StartError) -> Self {
+        if let StartError::Firmware(FirmwareError {
+            fault: FirmwareFault::Catalogue(diagnostic),
+            ..
+        }) = error
+        {
+            return Self::firmware_catalogue(family, diagnostic);
+        }
         let firmware = matches!(error, StartError::Firmware(_));
         let detail = match &error {
             StartError::Content(error) => format!("{} cartridge: {error:?}", family.label()),
@@ -1212,8 +1222,7 @@ impl Problem {
         }
     }
 
-    /// The words of [`Problem::family`] for a launcher whose family is not
-    /// declared.
+    /// One path-free diagnostic for declared and standalone launchers.
     pub(crate) fn firmware_catalogue(family: Family, diagnostic: Box<Diagnostic>) -> Self {
         let detail = diagnostic.to_string();
         Self {
@@ -1258,6 +1267,10 @@ impl Problem {
     }
 
     pub(crate) fn channelf_firmware(error: top_runtime::launch::channelf::FirmwareError) -> Self {
+        if let top_runtime::launch::channelf::FirmwareError::Catalogue { error: inner, .. } = error
+        {
+            return Self::family(Family::Channelf, StartError::Firmware(inner));
+        }
         let detail = error.to_string();
         Self {
             firmware: true,
@@ -1275,6 +1288,9 @@ impl Problem {
     }
 
     pub(crate) fn n64_firmware(error: top_runtime::launch::n64::FirmwareError) -> Self {
+        if let Some(inner) = error.catalogue {
+            return Self::family(Family::N64, StartError::Firmware(inner));
+        }
         let detail = error.to_string();
         Self {
             firmware: true,
@@ -1303,6 +1319,9 @@ impl Problem {
     }
 
     pub(crate) fn psx_firmware(error: top_runtime::launch::psx::FirmwareError) -> Self {
+        if let top_runtime::launch::psx::FirmwareError::Catalogue { error: inner, .. } = error {
+            return Self::family(Family::Psx, StartError::Firmware(inner));
+        }
         let detail = error.to_string();
         Self {
             firmware: true,
@@ -1970,6 +1989,25 @@ fn board_feature(reason: ProfileReason) -> &'static str {
         ProfileReason::LargeImage => "more than 32 MiB of ROM, beyond the default mappers",
         ProfileReason::KnownUnresolved => "a known unresolved board",
         ProfileReason::WideSsfCapacityExceeded => "more than 128 MiB of ROM",
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn assert_catalogue(problem: &Problem, family: Family, labels: &[&str]) {
+    assert!(matches!(problem.kind, ProblemKind::FirmwareCatalogue(_)));
+    assert!(problem.firmware);
+    assert_eq!(problem.firmware_system, Some(family.system()));
+    assert!(!problem.detail.contains(['/', '\\']), "{}", problem.detail);
+    for tag in ["en-US", "de", "es", "ja", "pt-BR"] {
+        let locale = LocaleSnapshot::for_tag(tag);
+        let text = problem.message_in(&locale);
+        assert!(!text.contains(['/', '\\']), "{tag}: {text}");
+        for label in labels {
+            let id = format!("firmware-{label}");
+            assert!(locale.has_message(&id), "{tag}: {id}");
+            let part = locale.t(&id);
+            assert!(text.contains(&part), "{tag}: {part} in {text}");
+        }
     }
 }
 

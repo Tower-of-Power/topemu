@@ -109,3 +109,22 @@ settings-bios-detail-channelf-2 = Alle Modelle benötigen SL31254.
 settings-bios-channelf-system2 = System II benötigt SL90025.
 # Context: Reason a RAM cheat cannot be enabled on this Channel F cartridge. Room: two lines.
 cheats-channelf-unmounted = An dieser Adresse hat das Modul keinen beschreibbaren RAM.
+
+# Context: Console firmware machine in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-machine-channelf = Channel F
+# Context: Console firmware model in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-model-channelf-original = erste Generation
+# Context: Console firmware model in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-model-channelf-system2 = System II
+# Context: Console firmware region in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-region-channelf-ntsc = NTSC
+# Context: Console firmware region in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-region-channelf-pal = PAL
+# Context: Console firmware role in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-role-channelf-channelf-1 = ROM 1
+# Context: Console firmware role in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-role-channelf-channelf-2 = ROM 2
+# Context: Console firmware revision in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-revision-channelf-sl31253 = SL31253 + SL31254
+# Context: Console firmware revision in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-revision-channelf-sl90025 = SL90025 + SL31254

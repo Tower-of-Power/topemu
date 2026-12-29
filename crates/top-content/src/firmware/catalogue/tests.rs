@@ -667,3 +667,136 @@ fn a_diagnostic_is_keyed_by_the_part_or_by_the_machine() {
         assert_eq!(diagnostic.key(), key);
     }
 }
+
+// Synthetic inventories stand in for measured files. Compare the selected
+// identities with the pre-catalogue board and settings tables.
+fn known(slot: crate::firmware::Slot, sha1: &str) -> Measured {
+    Measured(Image {
+        kind: Kind::File,
+        bytes: slot.size(),
+        sha1: digest_bytes(sha1),
+    })
+}
+
+#[test]
+fn channel_f_keeps_chip_order_and_model_preference() {
+    use crate::firmware::channelf::{SLOTS, accepted, sets};
+    use top_core::channelf::{Firmware, Model};
+
+    for model in [
+        Model::FirstNtsc,
+        Model::FirstPal,
+        Model::SecondNtsc,
+        Model::SecondPal,
+    ] {
+        let rows = sets(model);
+        let [first, second] = SLOTS;
+        let common = known(second, accepted(model, second).next().unwrap().sha1);
+        let mut files = Inventory::default();
+        files.discover(common);
+        assert_eq!(rows.len(), accepted(model, first).count());
+        for chip in accepted(model, first) {
+            let one = known(first, chip.sha1);
+            files.discover(one);
+            files.assign(first.key(), one);
+            let pair = resolve(&rows, rows[0].target, Choice::Automatic, &files).unwrap();
+            assert_eq!(pair.set.revision, chip.name);
+            assert_eq!(pair.present[0].image, one.image());
+            assert_eq!(pair.present[1].image, common.image());
+        }
+        files.assigned.clear();
+        let preferred = resolve(&rows, rows[0].target, Choice::Automatic, &files).unwrap();
+        assert_eq!(preferred.set.revision, Firmware::preferred(model).name);
+    }
+}
+
+#[test]
+fn playstation_keeps_each_settings_rank_and_console_profile() {
+    use crate::firmware::psx::{digests, profile, sets, slot};
+    use top_core::psx::ConsoleRegion::{Asia, Europe, Japan, NorthAmerica};
+
+    assert_eq!(sets(Asia), sets(NorthAmerica));
+    for region in [Japan, NorthAmerica, Europe] {
+        let rows = sets(region);
+        let slot = slot(region);
+        let mut files = Inventory::default();
+        assert!(resolve(&rows, rows[0].target, Choice::Automatic, &files).is_err());
+        let order = digests(slot);
+        assert_eq!(rows.len(), order.len());
+        for digest in order.into_iter().rev() {
+            files.discover(known(slot, digest));
+            let bios = resolve(&rows, rows[0].target, Choice::Automatic, &files).unwrap();
+            let found = hex_lower(&bios.present[0].image.sha1);
+            assert_eq!(found, digest);
+            assert_eq!(profile(&found).unwrap().region, region);
+            assert_eq!(
+                bios.set.revision,
+                crate::firmware::psx::identify(slot.size(), digest)
+                    .unwrap()
+                    .revision
+            );
+        }
+    }
+}
+
+#[test]
+fn odyssey_keeps_board_order_and_rejects_either_half_of_the_voice() {
+    use crate::firmware::odyssey2::{VOICE_SLOTS, set, sha1, slots};
+    use top_core::odyssey2::{ConsoleModel, Model};
+
+    for model in [
+        Model::Odyssey2,
+        Model::VideopacG7000,
+        Model::PhilipsC52,
+        Model::OdysseyBrazil,
+    ] {
+        let base = set(model, false);
+        let fitted = set(model, true);
+        let rows = [base, fitted];
+        assert_ne!(rows[0].target, rows[1].target);
+        for omitted in VOICE_SLOTS {
+            let mut files = Inventory::default();
+            let parts: Vec<_> = slots(ConsoleModel::Base(model), true).collect();
+            for &slot in &parts {
+                if slot != omitted {
+                    files.discover(known(slot, sha1(slot).unwrap()));
+                }
+            }
+            let plain = resolve(&rows, rows[0].target, Choice::Automatic, &files).unwrap();
+            assert_eq!(plain.present.len(), 2);
+            assert_eq!(plain.present[0].role.processor, Some("8048"));
+            let missing = resolve(&rows, rows[1].target, Choice::Automatic, &files).unwrap_err();
+            assert_eq!(missing.key(), omitted.key());
+            files.discover(known(omitted, sha1(omitted).unwrap()));
+            let full = resolve(&rows, rows[1].target, Choice::Automatic, &files).unwrap();
+            assert_eq!(full.present.len(), parts.len());
+            for (part, slot) in full.present.iter().zip(&parts) {
+                assert_eq!(part.role.key, slot.key());
+                assert_eq!(part.image, known(*slot, sha1(*slot).unwrap()).image());
+            }
+        }
+    }
+}
+
+#[test]
+fn n64_pif_keeps_regional_identity_and_has_no_empty_set() {
+    use crate::firmware::n64::{IMAGES, set, sha1, slot};
+    use top_core::n64::Standard;
+
+    for standard in [Standard::Ntsc, Standard::Pal, Standard::Mpal] {
+        let rows = [set(standard)];
+        let slot = slot(standard);
+        let mut files = Inventory::default();
+        assert!(rows[0].without_firmware_plan.is_none());
+        assert!(resolve(&rows, rows[0].target, Choice::Automatic, &files).is_err());
+        for (other, digest) in IMAGES {
+            files.discover(known(other, digest));
+        }
+        let rom = resolve(&rows, rows[0].target, Choice::Automatic, &files).unwrap();
+        assert_eq!(rom.present[0].role.key, slot.key());
+        assert_eq!(
+            rom.present[0].image,
+            known(slot, sha1(slot).unwrap()).image()
+        );
+    }
+}

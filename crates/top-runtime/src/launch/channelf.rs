@@ -17,8 +17,10 @@ use top_core::channelf::{Firmware, Model};
 /// and digest and never by a file path.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FirmwareError {
-    /// No image was found for these chips.
-    Missing { model: Model, slots: Vec<Slot> },
+    Catalogue {
+        model: Model,
+        error: crate::start::FirmwareError,
+    },
     /// The file chosen for a chip is not one of its images, or cannot be read.
     Unusable {
         model: Model,
@@ -44,9 +46,9 @@ impl fmt::Display for FirmwareError {
             write!(f, " {key} ({bytes} bytes, {})", accepted(model, slot))
         };
         match self {
-            Self::Missing { model, slots } => {
-                f.write_str("Missing Channel F firmware:")?;
-                slots.iter().try_for_each(|&slot| name(f, *model, slot))
+            Self::Catalogue { model, error } => {
+                write!(f, "{error}. Accepted chips:")?;
+                SLOTS.into_iter().try_for_each(|slot| name(f, *model, slot))
             }
             Self::Unusable {
                 model,
@@ -67,52 +69,36 @@ impl std::error::Error for FirmwareError {}
 /// The paths are in the order of [`SLOTS`].
 ///
 /// # Errors
-/// Lists every chip without an image, or says why a chosen file is refused.
+/// Names the incomplete pair or says why a file could not be read.
 pub fn resolve_firmware<'a>(
     model: Model,
     explicit: impl Fn(Slot) -> Option<&'a Path>,
     bios_dir: &Path,
 ) -> Result<(Firmware, [PathBuf; 2]), FirmwareError> {
-    let folder = Folder::scan(bios_dir).unwrap_or_default();
-    let paths = SLOTS.map(|slot| {
-        explicit(slot)
-            .map(Path::to_owned)
-            .or_else(|| channelf::detected(&folder, model, slot).map(|dump| dump.path.clone()))
-    });
-    let [Some(first), Some(second)] = paths else {
-        let missing = SLOTS.into_iter().zip(paths);
-        return Err(FirmwareError::Missing {
+    use super::catalogue::{Error, load};
+    let files = load(
+        top_content::Family::Channelf,
+        &channelf::sets(model),
+        &SLOTS,
+        bios_dir,
+        |slot| explicit(slot).map(Path::to_owned),
+    )
+    .map_err(|error| match error {
+        Error::Catalogue(error) => FirmwareError::Catalogue { model, error },
+        Error::Read(slot, detail) => FirmwareError::Unusable {
             model,
-            slots: missing
-                .filter_map(|(slot, path)| path.is_none().then_some(slot))
-                .collect(),
-        });
+            slot,
+            detail,
+        },
+    })?;
+    let invalid = || FirmwareError::Unusable {
+        model,
+        slot: SLOTS[0],
+        detail: "Invalid firmware pair".into(),
     };
-    let read = |slot: Slot, path: &Path| {
-        let (bytes, dump) =
-            slot.read_identified(path)
-                .map_err(|error| FirmwareError::Unusable {
-                    model,
-                    slot,
-                    detail: error.to_string(),
-                })?;
-        if !channelf::accepted(model, slot).any(|image| image.sha1 == dump.sha1) {
-            return Err(FirmwareError::Unusable {
-                model,
-                slot,
-                detail: format!("SHA-1 {}", dump.sha1),
-            });
-        }
-        Ok(bytes)
-    };
-    let chips = [read(SLOTS[0], &first)?, read(SLOTS[1], &second)?];
-    // Each slot has verified its image, so the console takes both.
-    Firmware::new(Some(&chips[0]), Some(&chips[1]))
-        .map(|firmware| (firmware, [first, second]))
-        .map_err(|_| FirmwareError::Missing {
-            model,
-            slots: SLOTS.to_vec(),
-        })
+    let [first, second]: [_; 2] = files.try_into().map_err(|_| invalid())?;
+    let firmware = Firmware::new(Some(&first.bytes), Some(&second.bytes)).map_err(|_| invalid())?;
+    Ok((firmware, [first.path, second.path]))
 }
 
 /// Select the recorded console without changing the user's settings. Use
@@ -243,12 +229,8 @@ pub(crate) mod tests {
         let model = Model::FirstNtsc;
         let dir = tempfile::tempdir().unwrap();
         let error = resolve_firmware(model, |_| None, dir.path()).err().unwrap();
-        assert_eq!(
-            error,
-            FirmwareError::Missing {
-                model,
-                slots: SLOTS.to_vec()
-            }
+        assert!(
+            matches!(&error, FirmwareError::Catalogue { error: crate::start::FirmwareError { fault: crate::start::FirmwareFault::Catalogue(diagnostic), .. }, .. } if diagnostic.key() == SLOTS[0].key())
         );
         let text = error.to_string();
         for image in SLOTS.into_iter().flat_map(images) {
@@ -262,24 +244,19 @@ pub(crate) mod tests {
         std::fs::write(&path, [0; 1024]).unwrap();
         assert_eq!(
             resolve_firmware(model, |_| None, dir.path()).err().unwrap(),
-            FirmwareError::Missing {
-                model,
-                slots: SLOTS.to_vec()
-            }
+            error
         );
-        let [first, second] = SLOTS;
+        let first = SLOTS[0];
         let one = |slot| (slot == first).then_some(path.as_path());
-        assert_eq!(
-            resolve_firmware(model, one, dir.path()).err().unwrap(),
-            FirmwareError::Missing {
-                model,
-                slots: vec![second]
-            }
+        let error = resolve_firmware(model, one, dir.path()).err().unwrap();
+        assert!(
+            matches!(&error, FirmwareError::Catalogue { error: crate::start::FirmwareError { fault: crate::start::FirmwareFault::Catalogue(diagnostic), .. }, .. }
+            if matches!(diagnostic.cause, top_content::firmware::catalogue::Cause::Mismatch { role, .. } if role == first.key()))
         );
-        let error = resolve_firmware(model, |_| Some(path.as_path()), dir.path())
+        let both = resolve_firmware(model, |_| Some(path.as_path()), dir.path())
             .err()
             .unwrap();
-        assert!(matches!(&error, FirmwareError::Unusable { slot, .. } if *slot == first));
+        assert_eq!(both, error);
         assert!(!error.to_string().contains("private-name"), "{error}");
     }
 

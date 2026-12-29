@@ -302,10 +302,7 @@ pub(crate) fn cartridge_text(locale: &top_i18n::LocaleSnapshot, error: ImageErro
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use top_content::{
-        FamilyProvenance,
-        firmware::channelf::{SLOTS, images},
-    };
+    use top_content::FamilyProvenance;
     use top_ui::game_list::System;
 
     use super::*;
@@ -392,16 +389,23 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_launch_without_firmware_names_every_image_of_both_chips() {
+    fn missing_pair_names_the_preferred_board_before_saves() {
         let dir = tempfile::tempdir().unwrap();
         let problem = stage_file(dir.path(), vec![0; 0x800]);
-        assert!(problem.firmware);
-        assert_eq!(problem.firmware_system, Some(System::Channelf));
-        for image in SLOTS.into_iter().flat_map(images) {
-            assert!(problem.summary.contains(image.sha1), "{}", problem.summary);
-        }
-        let folder = dir.path().to_string_lossy();
-        assert!(!problem.summary.contains(&*folder));
+        let saves =
+            Folders::legacy(dir.path().to_owned()).path(DataFolder::Saves, &Config::default());
+        crate::load_error::assert_catalogue(
+            &problem,
+            Family::Channelf,
+            &[
+                "machine-channelf",
+                "model-channelf-original",
+                "region-channelf-ntsc",
+                "role-channelf-channelf-1",
+                "revision-channelf-sl31253",
+            ],
+        );
+        assert!(!saves.exists());
     }
 
     #[test]
@@ -431,9 +435,7 @@ pub(crate) mod tests {
         let refusal = refusal.err().expect("refused without firmware");
         assert_eq!(*refusal.locator, Locator::BuiltIn(entry.id));
         assert_eq!(refusal.problem.firmware_system, Some(System::Channelf));
-        for image in SLOTS.into_iter().flat_map(images) {
-            assert!(refusal.problem.summary.contains(image.sha1));
-        }
+        assert!(refusal.problem.summary.contains("SL31253 + SL31254"));
     }
 
     #[test]

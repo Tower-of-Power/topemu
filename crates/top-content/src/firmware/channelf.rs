@@ -5,6 +5,7 @@
 pub use top_core::channelf::KnownImage;
 use top_core::channelf::{Chip, Firmware, KNOWN, Model};
 
+use super::catalogue::{Role, Set, Target};
 use super::{Dump, Folder, Known, Slot};
 
 /// The slots in the order of the chips' addresses.
@@ -48,6 +49,42 @@ pub(super) fn identify(size: u64, sha1: &str) -> Option<Known> {
         revision: known.name,
         cd: None,
     })
+}
+
+/// Complete pairs in the same preference order as the settings picker.
+///
+/// # Panics
+/// If the built-in identity table omits the common second chip.
+#[must_use]
+pub fn sets(model: Model) -> Vec<Set> {
+    let (board, region) = match model {
+        Model::FirstNtsc => ("original", "ntsc"),
+        Model::FirstPal => ("original", "pal"),
+        Model::SecondNtsc => ("system2", "ntsc"),
+        Model::SecondPal => ("system2", "pal"),
+    };
+    let target = Target {
+        machine: "channelf",
+        model: board,
+        region,
+    };
+    let [first, second] = SLOTS;
+    let mut revisions: Vec<_> = accepted(model, first).collect();
+    revisions.sort_by_key(|image| **image != Firmware::preferred(model));
+    let common = accepted(model, second).next().expect("the second chip");
+    revisions
+        .into_iter()
+        .map(|image| {
+            Set::stock(
+                target,
+                image.name,
+                vec![
+                    Role::required(first, image.sha1),
+                    Role::required(second, common.sha1),
+                ],
+            )
+        })
+        .collect()
 }
 
 #[cfg(test)]

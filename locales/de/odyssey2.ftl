@@ -188,3 +188,42 @@ error-odyssey2-speech-missing = Dieses Modul benötigt bei aktiviertem The Voice
 error-odyssey2-speech-wrong = Die für { $slot } ({ $role }) angehängte Datei hat { $found } Bytes und SHA-1 { $found_sha1 }. Erforderlich sind { $bytes } Bytes mit SHA-1 { $sha1 }. Wähle die passende Datei auf der Spieleseite aus.
 # Context: Launch-failure reason: the chosen speech ROM file is empty or larger than the 32 KiB serial speech window; $size is the size in bytes as plain digits. Room: a paragraph.
 error-odyssey2-speech-size = Diese Datei hat { $size } Bytes und keine gültige Größe für ein Odyssey²-Sprach-ROM.
+
+# Context: Console firmware machine in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-machine-odyssey2 = Odyssey²
+# Context: Console firmware model in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-model-odyssey2-magnavox = Magnavox
+# Context: Console firmware model in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-model-odyssey2-magnavox-voice = Magnavox mit The Voice
+# Context: Console firmware model in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-model-odyssey2-g7000 = Videopac G7000
+# Context: Console firmware model in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-model-odyssey2-g7000-voice = Videopac G7000 mit The Voice
+# Context: Console firmware model in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-model-odyssey2-c52 = Philips C52
+# Context: Console firmware model in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-model-odyssey2-c52-voice = Philips C52 mit The Voice
+# Context: Console firmware model in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-model-odyssey2-brazil = Philips Odyssey
+# Context: Console firmware model in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-model-odyssey2-brazil-voice = Philips Odyssey mit The Voice
+# Context: Console firmware region in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-region-odyssey2-north-america = Nordamerika
+# Context: Console firmware region in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-region-odyssey2-europe = Europa
+# Context: Console firmware region in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-region-odyssey2-france = Frankreich
+# Context: Console firmware region in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-region-odyssey2-brazil = Brasilien
+# Context: Console firmware revision in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-revision-odyssey2-stock = die Originalfirmware
+# Context: Console firmware role in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-role-odyssey2-odyssey2-firmware = das interne Programm-ROM des 8048
+# Context: Console firmware role in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-role-odyssey2-odyssey2-c52-firmware = das interne Programm-ROM des 8048
+# Context: Console firmware role in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-role-odyssey2-odyssey2-characters = das Zeichen-ROM
+# Context: Console firmware role in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-role-odyssey2-odyssey2-voice-processor = das interne ROM von The Voice
+# Context: Console firmware role in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-role-odyssey2-odyssey2-voice-speech = das Sprach-ROM von The Voice
