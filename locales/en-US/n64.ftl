@@ -114,3 +114,22 @@ option-n64-save-sram = SRAM, 256 Kbit
 option-n64-save-sram-banked = SRAM, 768 Kbit
 # Context: Nintendo 64 cartridge save memory choice: a flash memory chip and its size. Room: ~28 characters.
 option-n64-save-flash = Flash memory, 1 Mbit
+
+# Context: Console firmware machine in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-machine-n64 = Nintendo 64
+# Context: Console firmware model in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-model-n64-console = standard model
+# Context: Console firmware region in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-region-n64-ntsc = NTSC
+# Context: Console firmware region in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-region-n64-pal = PAL
+# Context: Console firmware region in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-region-n64-mpal = PAL-M
+# Context: Console firmware revision in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-revision-n64-stock = the original firmware
+# Context: Console firmware role in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-role-n64-n64-pif-ntsc = the PIF boot ROM
+# Context: Console firmware role in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-role-n64-n64-pif-pal = the PIF boot ROM
+# Context: Console firmware role in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-role-n64-n64-pif-mpal = the PIF boot ROM

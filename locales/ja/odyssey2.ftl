@@ -188,3 +188,42 @@ error-odyssey2-speech-missing = The Voice が有効な場合、このカート�
 error-odyssey2-speech-wrong = { $slot }（{ $role }）に添付されたファイルは { $found } バイト（SHA-1 { $found_sha1 }）です。{ $bytes } バイト（SHA-1 { $sha1 }）の画像が必要です。ゲームページで正しい画像を選択してください。
 # Context: Launch-failure reason: the chosen speech ROM file is empty or larger than the 32 KiB serial speech window; $size is the size in bytes as plain digits. Room: a paragraph.
 error-odyssey2-speech-size = このファイルは { $size } バイトであり、Odyssey² カートリッジの音声 ROM として有効なサイズではありません。
+
+# Context: Console firmware machine in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-machine-odyssey2 = Odyssey²
+# Context: Console firmware model in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-model-odyssey2-magnavox = Magnavox
+# Context: Console firmware model in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-model-odyssey2-magnavox-voice = Magnavox （The Voice 装着）
+# Context: Console firmware model in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-model-odyssey2-g7000 = Videopac G7000
+# Context: Console firmware model in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-model-odyssey2-g7000-voice = Videopac G7000 （The Voice 装着）
+# Context: Console firmware model in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-model-odyssey2-c52 = Philips C52
+# Context: Console firmware model in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-model-odyssey2-c52-voice = Philips C52 （The Voice 装着）
+# Context: Console firmware model in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-model-odyssey2-brazil = Philips Odyssey
+# Context: Console firmware model in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-model-odyssey2-brazil-voice = Philips Odyssey （The Voice 装着）
+# Context: Console firmware region in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-region-odyssey2-north-america = 北米
+# Context: Console firmware region in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-region-odyssey2-europe = ヨーロッパ
+# Context: Console firmware region in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-region-odyssey2-france = フランス
+# Context: Console firmware region in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-region-odyssey2-brazil = ブラジル
+# Context: Console firmware revision in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-revision-odyssey2-stock = 純正ファームウェア
+# Context: Console firmware role in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-role-odyssey2-odyssey2-firmware = 8048 内蔵プログラム ROM
+# Context: Console firmware role in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-role-odyssey2-odyssey2-c52-firmware = 8048 内蔵プログラム ROM
+# Context: Console firmware role in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-role-odyssey2-odyssey2-characters = 文字 ROM
+# Context: Console firmware role in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-role-odyssey2-odyssey2-voice-processor = The Voice の内蔵 ROM
+# Context: Console firmware role in the launch error for a missing or mismatched ROM. Room: ~40 characters.
+firmware-role-odyssey2-odyssey2-voice-speech = The Voice の音声 ROM

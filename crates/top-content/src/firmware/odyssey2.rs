@@ -12,6 +12,7 @@
 //! 3. The Voice adds both module ROMs only when fitted. Cartridge speech
 //!    belongs to the cartridge and never fills a module slot.
 
+use super::catalogue::{Role, Set, Target};
 use super::{Known, Slot};
 
 use sha1::{Digest, Sha1};
@@ -129,6 +130,35 @@ pub fn sha1(slot: Slot) -> Option<&'static str> {
         .iter()
         .find(|entry| entry.slot == slot)
         .map(|entry| entry.sha1)
+}
+
+/// The fitted module changes the board and requires both of its ROMs.
+///
+/// # Panics
+/// If the built-in identity table omits a required board ROM.
+#[must_use]
+pub fn set(model: Model, voice: bool) -> Set {
+    let (base, fitted, region) = match model {
+        Model::Odyssey2 => ("magnavox", "magnavox-voice", "north-america"),
+        Model::VideopacG7000 => ("g7000", "g7000-voice", "europe"),
+        Model::PhilipsC52 => ("c52", "c52-voice", "france"),
+        Model::OdysseyBrazil => ("brazil", "brazil-voice", "brazil"),
+    };
+    let target = Target {
+        machine: "odyssey2",
+        model: if voice { fitted } else { base },
+        region,
+    };
+    let roles = slots(ConsoleModel::Base(model), voice)
+        .map(|slot| {
+            let mut role = Role::required(slot, sha1(slot).expect("board ROM"));
+            if slot == firmware_slot(model) {
+                role.processor = Some("8048");
+            }
+            role
+        })
+        .collect();
+    Set::stock(target, "stock", roles)
 }
 
 #[cfg(test)]

@@ -10,6 +10,7 @@ use top_core::psx::{
     firmware::{FIRMWARE, Firmware},
 };
 
+use super::catalogue::{Role, Set, Target};
 use super::{Known, Slot};
 use crate::neogeo::qualify::hex_lower;
 
@@ -50,9 +51,16 @@ pub const fn slot(region: ConsoleRegion) -> Slot {
 /// of another system.
 #[must_use]
 pub fn digests(slot: Slot) -> Vec<&'static str> {
+    ranked(slot)
+        .into_iter()
+        .map(|entry| entry.sha1.as_str())
+        .collect()
+}
+
+fn ranked(slot: Slot) -> Vec<&'static Entry> {
     let mut entries: Vec<_> = ENTRIES.iter().filter(|entry| entry.slot == slot).collect();
     entries.sort_by_key(|entry| rank(entry.image));
-    entries.iter().map(|entry| entry.sha1.as_str()).collect()
+    entries
 }
 
 /// The console that shipped with an image: the first model the table names.
@@ -96,6 +104,32 @@ pub(super) fn identify(size: u64, sha1: &str) -> Option<Known> {
             revision: &entry.revision,
             cd: None,
         })
+}
+
+/// Retail BIOS choices in settings order. Asia shares the American target.
+#[must_use]
+pub fn sets(region: ConsoleRegion) -> Vec<Set> {
+    let slot = slot(region);
+    let region = match region {
+        ConsoleRegion::Japan => "japan",
+        ConsoleRegion::NorthAmerica | ConsoleRegion::Asia => "north-america",
+        ConsoleRegion::Europe => "europe",
+    };
+    let target = Target {
+        machine: "psx",
+        model: "retail",
+        region,
+    };
+    ranked(slot)
+        .into_iter()
+        .map(|entry| {
+            Set::stock(
+                target,
+                &entry.revision,
+                vec![Role::required(slot, &entry.sha1)],
+            )
+        })
+        .collect()
 }
 
 #[cfg(test)]

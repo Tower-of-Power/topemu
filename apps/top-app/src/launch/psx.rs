@@ -177,6 +177,31 @@ fn state_stem(key: &str, discs: &[CdToc], fingerprints: &[[u8; 32]]) -> String {
     ContentId { profile, media }.set_key(Family::Psx.key())
 }
 
+/// Resolve the BIOS before inspecting either memory card.
+fn prepare_console(
+    config: &Config,
+    folders: &Folders,
+    source: &Source,
+    key: &str,
+    choice: &ConsoleChoice<'_>,
+) -> Result<(ConsoleFirmware, [Choice; 2]), Refusal> {
+    let refuse = |problem| Refusal::new(source, Some(key.to_owned()), problem);
+    let firmware = resolve_firmware(
+        choice.region,
+        choice.bios,
+        &folders.path(DataFolder::Bios, config),
+    )
+    .map_err(|error| refuse(Problem::psx_firmware(error)))?;
+    // An unreadable card must not close the game that runs now.
+    let cards = chosen_cards(|name| ngcd::option(config, key, name))
+        .and_then(|cards| {
+            check_cards(&folders.path(DataFolder::Saves, config), &cards)?;
+            Ok(cards)
+        })
+        .map_err(|error| refuse(load_error::from_start(&error, &source.path)))?;
+    Ok((firmware, cards))
+}
+
 /// Stage the console for an opened disc.
 ///
 /// # Errors
@@ -206,20 +231,8 @@ pub(crate) fn stage(
         .collect::<Result<Vec<_>, top_content::DiscError>>()
         .map_err(|error| refuse(Problem::new(error.to_string(), "Disc import")))?;
     let choice = console(config, &key, &discs[set.initial]);
-    let firmware = resolve_firmware(
-        choice.region,
-        choice.bios,
-        &folders.path(DataFolder::Bios, config),
-    )
-    .map_err(|error| refuse(Problem::psx_firmware(error)))?;
+    let (firmware, cards) = prepare_console(config, folders, source, &key, &choice)?;
     let files = save_files(folders, config, &state_stem(&key, &discs, &fingerprints));
-    // An unreadable card must not close the game that runs now.
-    let cards = chosen_cards(|name| ngcd::option(config, &key, name))
-        .and_then(|cards| {
-            check_cards(files.save.parent().unwrap_or(Path::new("")), &cards)?;
-            Ok(cards)
-        })
-        .map_err(|error| refuse(load_error::from_start(&error, &source.path)))?;
     let media = Media {
         region: choice.region,
         firmware,
@@ -339,6 +352,32 @@ pub(crate) mod tests {
         // Opened from the second disc.
         assert_eq!(set, state_stem("psx-disc-y", &discs, &[[1; 32], [2; 32]]));
         assert_ne!(set, state_stem("psx-disc-x", &discs, &[[2; 32], [1; 32]]));
+    }
+
+    #[test]
+    fn regional_bios_is_required_before_cards() {
+        let dir = tempfile::tempdir().unwrap();
+        let folders = Folders::legacy(dir.path().to_owned());
+        let mut config = Config::default();
+        config.options.insert(REGION_KEY.into(), "europe".into());
+        let choice = console(&config, "game", &CdToc::default());
+        let source = Source::file(dir.path().join("private.cue"));
+        let refusal = prepare_console(&config, &folders, &source, "game", &choice)
+            .err()
+            .unwrap();
+        let saves = folders.path(DataFolder::Saves, &config);
+        crate::load_error::assert_catalogue(
+            &refusal.problem,
+            Family::Psx,
+            &[
+                "machine-psx",
+                "model-psx-retail",
+                "region-psx-europe",
+                "role-psx-psx-bios-europe",
+                "revision-psx-version-3-0",
+            ],
+        );
+        assert!(!saves.exists());
     }
 
     #[test]

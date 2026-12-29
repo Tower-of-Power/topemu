@@ -7,6 +7,7 @@ pub mod a7800;
 pub mod a8;
 /// The Atari 5200 cold-entry types its hosts name.
 pub use top_core::a5200 as a5200_board;
+pub(crate) mod catalogue;
 pub mod channelf;
 /// `ColecoVision`: board, firmware image and controllers.
 pub mod coleco;

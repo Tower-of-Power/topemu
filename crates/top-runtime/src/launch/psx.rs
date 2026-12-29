@@ -24,7 +24,7 @@ use std::{
     sync::Arc,
 };
 
-use top_content::firmware::{Folder, Slot, psx};
+use top_content::firmware::{Slot, psx};
 pub use top_core::psx::{CARD_LEN, ConsoleProfile, ConsoleRegion};
 use top_core::{CdToc, psx::DiscSet};
 use top_session::{
@@ -88,8 +88,10 @@ pub const fn region_label(region: ConsoleRegion) -> &'static str {
 /// never by a file path.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FirmwareError {
-    /// No image of this region was found.
-    Missing(Slot),
+    Catalogue {
+        slot: Slot,
+        error: crate::start::FirmwareError,
+    },
     /// The file chosen for the region is no image of it, or cannot be read.
     Unusable { slot: Slot, detail: String },
 }
@@ -98,7 +100,7 @@ impl FirmwareError {
     #[must_use]
     pub const fn slot(&self) -> Slot {
         match self {
-            Self::Missing(slot) | Self::Unusable { slot, .. } => *slot,
+            Self::Catalogue { slot, .. } | Self::Unusable { slot, .. } => *slot,
         }
     }
 }
@@ -107,7 +109,7 @@ impl fmt::Display for FirmwareError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let slot = self.slot();
         match self {
-            Self::Missing(_) => f.write_str("Missing PlayStation firmware")?,
+            Self::Catalogue { error, .. } => error.fmt(f)?,
             Self::Unusable { detail, .. } => {
                 write!(f, "Unusable PlayStation firmware: {detail}")?;
             }
@@ -144,26 +146,28 @@ pub fn resolve_firmware(
     explicit: Option<&Path>,
     bios_dir: &Path,
 ) -> Result<ConsoleFirmware, FirmwareError> {
+    use super::catalogue::{Error, load};
     let slot = psx::slot(region);
-    let path = explicit
-        .map(Path::to_owned)
-        .or_else(|| {
-            let folder = Folder::scan(bios_dir).ok()?;
-            folder.detected(slot).map(|dump| dump.path.clone())
-        })
-        .ok_or(FirmwareError::Missing(slot))?;
     let unusable = |detail: String| FirmwareError::Unusable { slot, detail };
-    let (bytes, dump) = slot
-        .read_identified(&path)
-        .map_err(|error| unusable(error.to_string()))?;
-    let (profile, version) = psx::profile(&dump.sha1)
-        .zip(dump.revision())
-        .ok_or_else(|| unusable("Not a known image.".into()))?;
+    let mut files = load(
+        top_content::Family::Psx,
+        &psx::sets(region),
+        &[slot],
+        bios_dir,
+        |_| explicit.map(Path::to_owned),
+    )
+    .map_err(|error| match error {
+        Error::Catalogue(error) => FirmwareError::Catalogue { slot, error },
+        Error::Read(_, detail) => unusable(detail),
+    })?;
+    let file = files.pop().ok_or_else(|| unusable("Missing BIOS".into()))?;
+    let digest = top_content::neogeo::qualify::hex_lower(&file.sha1);
+    let profile = psx::profile(&digest).ok_or_else(|| unusable("Unknown console".into()))?;
     Ok(ConsoleFirmware {
-        bytes: bytes.into(),
+        bytes: file.bytes.into(),
         profile,
-        version,
-        path,
+        version: file.revision,
+        path: file.path,
     })
 }
 
@@ -462,7 +466,8 @@ pub(crate) mod tests {
             (ConsoleRegion::Europe, Slot::PsxEurope),
         ] {
             let error = resolve_firmware(region, None, dir.path()).err().unwrap();
-            assert_eq!(error, FirmwareError::Missing(slot));
+            assert_eq!(error.slot(), slot);
+            assert!(matches!(error, FirmwareError::Catalogue { .. }));
             let text = error.to_string();
             assert!(
                 text.contains(slot.key()) && text.contains("524288"),
@@ -477,10 +482,13 @@ pub(crate) mod tests {
         std::fs::write(&path, vec![0; 0x8_0000]).unwrap();
         let region = ConsoleRegion::Europe;
         let found = resolve_firmware(region, None, dir.path()).err().unwrap();
-        assert_eq!(found, FirmwareError::Missing(Slot::PsxEurope));
+        assert_eq!(found.slot(), Slot::PsxEurope);
+        assert!(matches!(found, FirmwareError::Catalogue { .. }));
         let chosen = resolve_firmware(region, Some(&path), dir.path());
         let chosen = chosen.err().unwrap();
-        assert!(matches!(chosen, FirmwareError::Unusable { .. }));
+        assert!(
+            matches!(&chosen, FirmwareError::Catalogue { error: crate::start::FirmwareError { fault: crate::start::FirmwareFault::Catalogue(diagnostic), .. }, .. } if matches!(diagnostic.cause, top_content::firmware::catalogue::Cause::Mismatch { .. }))
+        );
         assert!(!chosen.to_string().contains("private-name"), "{chosen}");
     }
 

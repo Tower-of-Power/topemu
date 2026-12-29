@@ -10,6 +10,7 @@
 
 use top_core::n64::Standard;
 
+use super::catalogue::{Role, Set, Target};
 use super::{Known, Slot};
 
 /// Bytes of the ROM.
@@ -49,6 +50,30 @@ pub(super) fn identify(size: u64, sha1: &str) -> Option<Known> {
         revision: "Stock",
         cd: None,
     })
+}
+
+/// The PIF boot configuration always requires its regional chip.
+///
+/// # Panics
+/// If the built-in identity table omits a regional PIF image.
+#[must_use]
+pub fn set(standard: Standard) -> Set {
+    let region = match standard {
+        Standard::Ntsc => "ntsc",
+        Standard::Pal => "pal",
+        Standard::Mpal => "mpal",
+    };
+    let target = Target {
+        machine: "n64",
+        model: "console",
+        region,
+    };
+    let slot = slot(standard);
+    Set::stock(
+        target,
+        "stock",
+        vec![Role::required(slot, sha1(slot).expect("PIF ROM"))],
+    )
 }
 
 #[cfg(test)]

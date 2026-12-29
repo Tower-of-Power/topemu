@@ -213,11 +213,30 @@ fn odyssey2_refusal(config: &Config, bytes: Vec<u8>) -> Problem {
 #[test]
 fn an_odyssey2_without_the_console_rom_names_it_and_points_to_the_settings() {
     let mut config = Config::default();
-    let problem = odyssey2_refusal(&config, vec![0; 2048]);
-    assert!(problem.firmware);
-    assert_eq!(problem.firmware_system, Some(System::Odyssey2));
+    let dir = tempfile::tempdir().unwrap();
+    let refusal = stage_as(
+        Family::Odyssey2,
+        "cart.o2",
+        &config,
+        dir.path(),
+        vec![0; 2048],
+    );
+    let problem = *refusal.err().unwrap().problem;
+    let saves = Folders::legacy(dir.path().to_owned()).path(DataFolder::Saves, &config);
+    crate::load_error::assert_catalogue(
+        &problem,
+        Family::Odyssey2,
+        &[
+            "machine-odyssey2",
+            "model-odyssey2-magnavox",
+            "region-odyssey2-north-america",
+            "role-odyssey2-odyssey2-firmware",
+            "revision-odyssey2-stock",
+        ],
+    );
+    assert!(!saves.exists());
     let sha1 = |slot| odyssey2::sha1(slot).unwrap();
-    let text = problem.message();
+    let text = &problem.detail;
     assert!(
         text.contains(sha1(FirmwareSlot::Odyssey2Firmware)),
         "{text}"
@@ -227,7 +246,7 @@ fn an_odyssey2_without_the_console_rom_names_it_and_points_to_the_settings() {
     let model = ODYSSEY2_MODEL_KEY.into();
     config.options.insert(model, "c52".into());
     let problem = odyssey2_refusal(&config, vec![0; 2048]);
-    assert!(problem.message().contains(sha1(FirmwareSlot::C52Firmware)));
+    assert!(problem.detail.contains(sha1(FirmwareSlot::C52Firmware)));
 }
 
 #[test]
