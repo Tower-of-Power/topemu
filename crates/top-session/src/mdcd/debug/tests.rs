@@ -242,6 +242,70 @@ fn a_field_step_ends_with_the_field() {
     assert!(run(&mut session).is_none());
 }
 
+pub(crate) fn check_prg_edits(probe: &mut dyn Probe, cut: Time) {
+    let space = PRG_RAM_SPACE;
+    assert!(probe.editable_spaces().contains(&space));
+    assert_eq!(probe.memory_len(space), Some(0x8_0000));
+    let mut before = [0; 2];
+    probe.peek(space, 0x1a668, &mut before).unwrap();
+    let bytes = [0x2b, 0xc0];
+    probe.edit_memory(space, 0x1a668, &bytes).unwrap();
+    let mut back = [0; 2];
+    for view in [space, crate::SUB_68K_SPACE] {
+        probe.peek(view, 0x1a668, &mut back).unwrap();
+        assert_eq!(back, bytes);
+    }
+    probe.write_bytes(space, 0x1a668, &bytes, cut).unwrap();
+    probe.write_bytes(space, 0x7_ffff, &[0x35], cut).unwrap();
+    for offset in [0x7_ffff, 0x8_0000, u64::MAX] {
+        assert_eq!(
+            probe.edit_memory(space, offset, &[1, 2]),
+            Err(DebugError::InvalidTarget)
+        );
+    }
+    assert_eq!(
+        probe.write_bytes(space, 0x7_ffff, &[1], Time::md(1)),
+        Err(DebugError::InvalidTarget)
+    );
+    probe.peek(space, 0x7_ffff, &mut back[..1]).unwrap();
+    assert_eq!(back[0], 0x35);
+    let log = probe.mutation_transcript().unwrap();
+    assert_eq!(log.entries.len(), 2);
+    let first = &log.entries[0];
+    assert_eq!(first.cut, cut);
+    assert_eq!(first.origin, MutationOrigin::UserEdit);
+    assert_eq!(
+        first.changes,
+        [MutationChange::Memory {
+            space,
+            address: 0x1a668,
+            before: before.to_vec(),
+            after: bytes.to_vec(),
+        }]
+    );
+    assert_eq!(log.entries[1].origin, MutationOrigin::GdbWrite);
+    assert_eq!(log.entries[1].epoch, first.epoch + 1);
+    assert!(!log.can_undo && !log.can_redo);
+}
+
+#[test]
+fn physical_prg_edits_are_atomic_and_gated() {
+    let mut live = session();
+    let cut = live.cut();
+    check_prg_edits(&mut live, cut);
+    assert_eq!(live.cut(), cut);
+    assert_eq!(live.outside_writes(), 2);
+    let mut claimed = session();
+    claimed
+        .enter_integrity_claim(crate::IntegrityClaim::Hardcore)
+        .unwrap();
+    assert_eq!(
+        claimed.edit_memory(PRG_RAM_SPACE, 0x1a668, &[1]),
+        Err(DebugError::Refused)
+    );
+    assert_eq!(claimed.outside_writes(), 0);
+}
+
 #[test]
 fn writes_count_as_outside_and_integrity_closes_the_debugger() {
     let mut session = session();
@@ -328,7 +392,7 @@ fn memory_search_finds_a_stored_byte_and_ends_with_the_timeline() {
             CD_BRAM_SPACE,
         ]
     );
-    assert_eq!(probe.editable_spaces(), [WORD_RAM_SPACE]);
+    assert_eq!(probe.editable_spaces(), [WORD_RAM_SPACE, PRG_RAM_SPACE]);
     for space in probe.searchable_spaces() {
         let mut byte = [0];
         probe.peek(space, 0, &mut byte).unwrap();

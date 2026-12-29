@@ -25,6 +25,7 @@ use top_host_api::{
 use top_probe::listing::{self, Cpu};
 
 use super::{SUB_CPU, WORD_RAM_SPACE, WordWriterMark, WordWriters};
+use crate::debug::mutation::{EntryKind, MAX_SINGLE_TXN_BYTES, MutationLog};
 use crate::{
     NativeSession,
     debug::{
@@ -36,10 +37,11 @@ use crate::{
     },
     system::{MdCdStaging, cd_outcome, stopped},
 };
+use top_host_api::{MutationChange, MutationOrigin, TranscriptEntry, TranscriptView};
 
 const WORK_RAM_SPACE: AddressSpace = AddressSpace(7);
 const Z80_RAM_SPACE: AddressSpace = AddressSpace(8);
-const PRG_RAM_SPACE: AddressSpace = AddressSpace(10);
+pub(crate) const PRG_RAM_SPACE: AddressSpace = AddressSpace(10);
 const CD_BRAM_SPACE: AddressSpace = AddressSpace(11);
 const SRAM_SPACE: AddressSpace = AddressSpace(12);
 
@@ -478,6 +480,7 @@ impl Rewind for McdObserver {
 }
 
 pub(crate) struct McdDebugger {
+    mutations: MutationLog,
     exec: Inspect<McdObserver>,
     equality: Option<Slot<CdMachine>>,
     trace: Option<TraceBuffer>,
@@ -501,6 +504,7 @@ impl Default for McdDebugger {
         exec.stopping = true;
         Self {
             exec,
+            mutations: MutationLog::default(),
             equality: None,
             trace: None,
             trace_epoch: 0,
@@ -821,6 +825,76 @@ fn location(system: &System<MdCd>, slot: usize) -> Result<Location, DebugError> 
     ))
 }
 
+/// Capture the physical before-image before touching a page or a CPU.
+pub(crate) fn prg_edit(
+    ram: &[u8],
+    address: u64,
+    bytes: &[u8],
+) -> Result<(usize, MutationChange), DebugError> {
+    let start = usize::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
+    let before = ram
+        .get(start..)
+        .and_then(|tail| tail.get(..bytes.len()))
+        .filter(|_| bytes.len() <= MAX_SINGLE_TXN_BYTES)
+        .ok_or(DebugError::InvalidTarget)?;
+    Ok((
+        start,
+        MutationChange::Memory {
+            space: PRG_RAM_SPACE,
+            address,
+            before: before.to_vec(),
+            after: bytes.to_vec(),
+        },
+    ))
+}
+
+pub(crate) fn record_prg(
+    log: &mut MutationLog,
+    cut: Time,
+    epoch: u64,
+    origin: MutationOrigin,
+    change: MutationChange,
+) {
+    log.append(
+        TranscriptEntry {
+            seq: 0,
+            cut,
+            epoch,
+            origin,
+            changes: alloc::vec![change],
+        },
+        EntryKind::Normal,
+    );
+    // Neither CD probe offers undo or redo.
+    log.mark_historical();
+}
+
+pub(crate) fn write_lanes(lanes: u8, value: u64) -> Result<Vec<u8>, DebugError> {
+    if lanes == 0 || lanes > 3 || value > 0xffff {
+        return Err(DebugError::InvalidTarget);
+    }
+    // Bit 1 selects the high byte, bit 0 the low byte, high byte first.
+    let [.., high, low] = value.to_be_bytes();
+    let bytes: Vec<u8> = [(2, high), (1, low)]
+        .into_iter()
+        .filter(|(lane, _)| lanes & lane != 0)
+        .map(|(_, byte)| byte)
+        .collect();
+    Ok(bytes)
+}
+
+pub(crate) fn write_error(error: DebugWriteMemoryError) -> DebugError {
+    match error {
+        DebugWriteMemoryError::Provisional | DebugWriteMemoryError::Unavailable => {
+            DebugError::Unavailable
+        }
+        DebugWriteMemoryError::Refused => {
+            DebugError::RefusedBecause("Only RAM that this processor can reach now accepts writes.")
+        }
+        DebugWriteMemoryError::InvalidTarget => DebugError::InvalidTarget,
+    }
+}
+
 impl NativeSession<MdCd> {
     /// Whether the session offers a debugger. The `LaserActive`'s laser output
     /// has no staging for a stop inside a field, so Mega LD has none.
@@ -854,28 +928,48 @@ impl NativeSession<MdCd> {
             .ok_or(DebugError::Unsupported)
     }
 
-    fn store(&mut self, space: AddressSpace, address: u64, bytes: &[u8]) -> Result<(), DebugError> {
+    fn store(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+        origin: MutationOrigin,
+    ) -> Result<(), DebugError> {
         self.admit_debugger()?;
-        let view = Self::view(space)?;
-        let address = u32::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
-        let changed =
-            self.system
+        let change = if space == PRG_RAM_SPACE {
+            let (start, change) = prg_edit(self.system.cd_prg_ram(), address, bytes)?;
+            if !self
+                .system
+                .debug_write_prg_ram(start, bytes)
+                .map_err(write_error)?
+            {
+                return Ok(());
+            }
+            Some(change)
+        } else {
+            let view = Self::view(space)?;
+            let address = u32::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
+            if !self
+                .system
                 .debug_write_ram(view, address, bytes)
-                .map_err(|error| match error {
-                    DebugWriteMemoryError::Provisional | DebugWriteMemoryError::Unavailable => {
-                        DebugError::Unavailable
-                    }
-                    DebugWriteMemoryError::Refused => DebugError::RefusedBecause(
-                        "Only RAM that this processor can reach now accepts writes.",
-                    ),
-                    DebugWriteMemoryError::InvalidTarget => DebugError::InvalidTarget,
-                })?;
-        if changed {
-            self.integrity_gate.record_outside_write();
-            // The recorded inputs no longer lead to this state.
-            self.staging.swap_movie = None;
-            self.port_movie = None;
+                .map_err(write_error)?
+            {
+                return Ok(());
+            }
+            None
+        };
+        if let Some(change) = change {
+            let cut = self.cut();
+            let epoch = self.system.debug_epoch();
+            let debug = self.staging.debug.get_or_insert_with(Box::default);
+            debug.reset_timeline();
+            record_prg(&mut debug.mutations, cut, epoch, origin, change);
+            self.clear_rewind();
         }
+        self.integrity_gate.record_outside_write();
+        // The recorded inputs no longer lead to this state.
+        self.staging.swap_movie = None;
+        self.port_movie = None;
         Ok(())
     }
 
@@ -1022,7 +1116,7 @@ impl Probe for NativeSession<MdCd> {
     }
 
     fn editable_spaces(&self) -> Vec<AddressSpace> {
-        alloc::vec![WORD_RAM_SPACE]
+        alloc::vec![WORD_RAM_SPACE, PRG_RAM_SPACE]
     }
 
     fn searchable_spaces(&self) -> Vec<AddressSpace> {
@@ -1235,17 +1329,8 @@ impl Probe for NativeSession<MdCd> {
         at: Time,
     ) -> Result<(), DebugError> {
         self.check_write_time(at)?;
-        if lanes == 0 || lanes > 3 || value > 0xffff {
-            return Err(DebugError::InvalidTarget);
-        }
-        // Bit 1 selects the high byte, bit 0 the low byte, high byte first.
-        let [.., high, low] = value.to_be_bytes();
-        let bytes: Vec<u8> = [(2, high), (1, low)]
-            .into_iter()
-            .filter(|(lane, _)| lanes & lane != 0)
-            .map(|(_, byte)| byte)
-            .collect();
-        self.store(space, address, &bytes)
+        let bytes = write_lanes(lanes, value)?;
+        self.store(space, address, &bytes, MutationOrigin::GdbWrite)
     }
 
     fn write_bytes(
@@ -1256,7 +1341,7 @@ impl Probe for NativeSession<MdCd> {
         at: Time,
     ) -> Result<(), DebugError> {
         self.check_write_time(at)?;
-        self.store(space, address, bytes)
+        self.store(space, address, bytes, MutationOrigin::GdbWrite)
     }
 
     fn edit_memory(
@@ -1265,7 +1350,19 @@ impl Probe for NativeSession<MdCd> {
         address: u64,
         bytes: &[u8],
     ) -> Result<(), DebugError> {
-        self.store(space, address, bytes)
+        self.store(space, address, bytes, MutationOrigin::UserEdit)
+    }
+
+    fn mutation_transcript(&self) -> Option<TranscriptView> {
+        self.admit_debugger().ok()?;
+        Some(
+            self.staging
+                .debug
+                .as_ref()
+                .map_or_else(TranscriptView::default, |debug| {
+                    debug.mutations.view(self.cut(), self.system.debug_epoch())
+                }),
+        )
     }
 
     fn trace_cpus(&self) -> TraceCpuMask {
@@ -1330,4 +1427,4 @@ impl Probe for NativeSession<MdCd> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -61,6 +61,7 @@ pub struct Staging {
     pub(crate) pcb: Option<PcbBatterySave>,
     pub(crate) states: crate::state::X32CdStates,
     fired_video_hacks: u16,
+    mutations: crate::debug::mutation::MutationLog,
     debugger: Option<MarsDebugger<S32xCdMachine, true>>,
     spaces: Vec<(top_host_api::AddressSpace, &'static str)>,
     pending_pcb: BTreeSet<usize>,
@@ -86,6 +87,7 @@ impl Staging {
                 .map(|_| PcbBatterySave::default()),
             states: crate::state::X32CdStates::default(),
             fired_video_hacks: 0,
+            mutations: crate::debug::mutation::MutationLog::default(),
             debugger: (system.x32cd_profile() == S32xCdProfile::Exact).then(MarsDebugger::default),
             spaces: debug::spaces(system),
             pending_pcb: BTreeSet::new(),
@@ -1614,6 +1616,30 @@ mod tests {
     }
 
     #[test]
+    fn x32cd_physical_prg_edits_are_atomic_and_gated() {
+        let mut live = exact(&debugger_program());
+        let cut = live.cut();
+        crate::mdcd::debug::tests::check_prg_edits(&mut live, cut);
+        assert_eq!(live.cut(), cut);
+        assert_eq!(live.outside_writes(), 2);
+        let mut claimed = exact(&debugger_program());
+        claimed
+            .enter_integrity_claim(crate::IntegrityClaim::Hardcore)
+            .unwrap();
+        assert_eq!(
+            top_host_api::Probe::write_bytes(
+                &mut claimed,
+                debug::PRG_RAM_SPACE,
+                0x1a668,
+                &[1],
+                cut
+            ),
+            Err(top_host_api::DebugError::Refused)
+        );
+        assert_eq!(claimed.outside_writes(), 0);
+    }
+
+    #[test]
     fn x32cd_debugger_peeks_storage_and_refuses_ports_without_mutation() {
         use crate::debug::{M68K_SPACE, Z80_SPACE};
         use top_host_api::DebugError;
@@ -2439,7 +2465,7 @@ mod tests {
                 debug::PALETTE_SPACE,
             ]
         );
-        assert!(probe.editable_spaces().is_empty());
+        assert_eq!(probe.editable_spaces(), [debug::PRG_RAM_SPACE]);
         for space in probe.searchable_spaces() {
             let mut byte = [0];
             probe.peek(space, 0, &mut byte).unwrap();

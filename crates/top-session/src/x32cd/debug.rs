@@ -4,8 +4,8 @@ use top_core::{S32xCd, System, Time};
 use top_host_api::{
     AddressSpace, DebugCpu, DebugError, LastWriter, ListingLine, Location, MdProbeExt,
     MemorySearchPage, MemorySearchRefinement, MemorySearchRequest, MemorySearchRevision,
-    MemorySearchSummary, Probe, Register, Rule, RuleId, SourceId, StepUnit, TraceConfig,
-    TraceCpuMask, TraceLogView,
+    MemorySearchSummary, MutationOrigin, Probe, Register, Rule, RuleId, SourceId, StepUnit,
+    TraceConfig, TraceCpuMask, TraceLogView, TranscriptView,
 };
 use top_probe::listing::{self, Cpu};
 
@@ -19,7 +19,7 @@ use crate::{
 pub(super) const WORK_RAM_SPACE: AddressSpace = AddressSpace(7);
 pub(super) const Z80_RAM_SPACE: AddressSpace = AddressSpace(8);
 pub(super) const SDRAM_SPACE: AddressSpace = AddressSpace(9);
-pub(super) const PRG_RAM_SPACE: AddressSpace = AddressSpace(10);
+pub(super) const PRG_RAM_SPACE: AddressSpace = cd::PRG_RAM_SPACE;
 pub(super) const CD_BRAM_SPACE: AddressSpace = AddressSpace(11);
 pub(super) const SRAM_SPACE: AddressSpace = AddressSpace(12);
 
@@ -114,6 +114,47 @@ impl NativeSession<S32xCd> {
             return Err(DebugError::Refused);
         }
         Ok(())
+    }
+
+    fn store(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+        origin: MutationOrigin,
+    ) -> Result<(), DebugError> {
+        self.admit_x32cd_debugger()?;
+        if space != PRG_RAM_SPACE {
+            return Err(DebugError::Unsupported);
+        }
+        let (start, change) = cd::prg_edit(self.system.cd_prg_ram(), address, bytes)?;
+        if self
+            .system
+            .debug_write_prg_ram(start, bytes)
+            .map_err(cd::write_error)?
+        {
+            let cut = self.cut();
+            self.staging.debugger.as_mut().unwrap().reset_timeline();
+            cd::record_prg(
+                &mut self.staging.mutations,
+                cut,
+                self.system.debug_epoch(),
+                origin,
+                change,
+            );
+            self.integrity_gate.record_outside_write();
+            self.port_movie = None;
+            self.clear_rewind();
+        }
+        Ok(())
+    }
+
+    fn check_write_time(&self, at: Time) -> Result<(), DebugError> {
+        match self.system.compare_cd_cuts(at, self.cut()) {
+            Some(core::cmp::Ordering::Equal) => Ok(()),
+            Some(core::cmp::Ordering::Less) => Err(DebugError::Refused),
+            _ => Err(DebugError::InvalidTarget),
+        }
     }
 
     fn location_at(&self, source: SourceId, pc: u32) -> Result<Location, DebugError> {
@@ -252,7 +293,10 @@ impl Probe for NativeSession<S32xCd> {
     }
 
     fn editable_spaces(&self) -> Vec<AddressSpace> {
-        Vec::new()
+        if self.admit_x32cd_debugger().is_err() {
+            return Vec::new();
+        }
+        alloc::vec![PRG_RAM_SPACE]
     }
 
     fn searchable_spaces(&self) -> Vec<AddressSpace> {
@@ -498,9 +542,46 @@ impl Probe for NativeSession<S32xCd> {
             ))
     }
 
-    fn write(&mut self, _: AddressSpace, _: u64, _: u8, _: u64, _: Time) -> Result<(), DebugError> {
-        self.admit_x32cd_debugger()?;
-        Err(DebugError::Unsupported)
+    fn write(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        lanes: u8,
+        value: u64,
+        at: Time,
+    ) -> Result<(), DebugError> {
+        self.check_write_time(at)?;
+        let bytes = cd::write_lanes(lanes, value)?;
+        self.store(space, address, &bytes, MutationOrigin::GdbWrite)
+    }
+
+    fn write_bytes(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+        at: Time,
+    ) -> Result<(), DebugError> {
+        self.check_write_time(at)?;
+        self.store(space, address, bytes, MutationOrigin::GdbWrite)
+    }
+
+    fn edit_memory(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+    ) -> Result<(), DebugError> {
+        self.store(space, address, bytes, MutationOrigin::UserEdit)
+    }
+
+    fn mutation_transcript(&self) -> Option<TranscriptView> {
+        self.admit_x32cd_debugger().ok()?;
+        Some(
+            self.staging
+                .mutations
+                .view(self.cut(), self.system.debug_epoch()),
+        )
     }
 
     fn field(&self) -> Option<top_host_api::Field<'_>> {

@@ -19,9 +19,10 @@ use top_bus::av;
 use top_state::{MemId, Slot, StateError, Stateful, Synced};
 use top_time::{DomainTimebase, Time, Timebase};
 
-use super::{CdBoard, CdMachine, MdCd};
+use super::{CdBoard, CdMachine, MdCd, MegaCdUnit};
 use crate::exec::{DebugHistory, Hit, JointReceipts, Pass, RunMark, take_ties_by};
 use crate::md::{MdPass, OWNER_KEY};
+use crate::md::{Shape, SlotSide, Tower, TowerOf};
 use crate::x32::decode::MdSelect;
 use crate::x32cd::debugger::{after_instant, earlier, matching_receipts, ordered_stops};
 use crate::{
@@ -48,6 +49,7 @@ const SUB: u8 = super::sub::SUB_ACTIVITY;
 
 /// One backing byte of a RAM block.
 type RamByte = (MemId, usize);
+type CpuView<S, T> = fn(&System<TowerOf<S, MegaCdUnit>>, u8, u32) -> Option<T>;
 
 impl CdMachine {
     /// The driver entry of every debugger pass. Naming the board here keeps the
@@ -146,7 +148,7 @@ impl System<MdCd> {
     }
 
     /// The RAM byte a CPU address selects now, if it selects RAM.
-    fn debug_ram_byte(&self, master: u8, address: u32) -> Option<RamByte> {
+    pub(super) fn debug_ram_byte(&self, master: u8, address: u32) -> Option<RamByte> {
         let m = self.machine();
         if master == SUB {
             return m.expansion.island.c.debug_sub_ram(address);
@@ -155,6 +157,7 @@ impl System<MdCd> {
             md_slot(master)?,
             address,
             m.config.boot,
+            None,
             |select, address| {
                 (select == MdSelect::CdPort)
                     .then(|| m.expansion.island.c.debug_main_ram(&m.config, address))
@@ -182,7 +185,6 @@ impl System<MdCd> {
     ///
     /// # Panics
     /// Panics only if a validated range disagrees with its own storage.
-    #[allow(clippy::too_many_lines)] // One validated transaction.
     pub fn debug_write_ram(
         &mut self,
         master: Option<u8>,
@@ -227,80 +229,7 @@ impl System<MdCd> {
             writes.push((target, value));
         }
 
-        // Resolve all three CPUs' aliases before any CPU or page changes.
-        let changed_byte = |master, at| {
-            let target = self.debug_ram_byte(master, at)?;
-            let &(_, value) = writes.iter().find(|(byte, _)| *byte == target)?;
-            (self.debug_cpu_byte(master, at) != Some(value)).then_some(value)
-        };
-        if self
-            .machine()
-            .md
-            .debug_consumed_z80_bytes()
-            .any(|at| changed_byte(MasterSlot::Z80 as u8, at).is_some())
-        {
-            return Err(DebugWriteMemoryError::Unavailable);
-        }
-        let main = self
-            .machine()
-            .md
-            .debug_main_prefetch_edit(|at| changed_byte(0, at), |at| self.debug_cpu_byte(0, at))
-            .map_err(|_| DebugWriteMemoryError::Unavailable)?;
-        let sub = self
-            .machine()
-            .expansion
-            .island
-            .c
-            .cpu
-            .debug_prefetch_edit(
-                |at| changed_byte(SUB, at),
-                |at| self.debug_cpu_byte(SUB, at),
-            )
-            .map_err(|_| DebugWriteMemoryError::Unavailable)?;
-
-        // The write barrier takes whole pages, so merge each page once.
-        let mut pages: Vec<(MemId, usize)> = Vec::new();
-        for &((id, offset), _) in &writes {
-            let page = (id, offset / top_state::PAGE);
-            if !pages.contains(&page) {
-                pages.push(page);
-            }
-        }
-        let mut changed = false;
-        for (id, page) in pages {
-            let start = page * top_state::PAGE;
-            let mut image = Vec::new();
-            self.machine().blocks(|block| {
-                if block.id() == id {
-                    let end = (start + top_state::PAGE).min(block.bytes().len());
-                    image = block.bytes()[start..end].to_vec();
-                }
-            });
-            for &((at, offset), value) in &writes {
-                if at == id && offset / top_state::PAGE == page {
-                    image[offset - start] = value;
-                }
-            }
-            changed |= self
-                .access(&crate::md::OWNER_KEY)
-                .patch_page(id, page, &image)
-                .expect("validated RAM page");
-        }
-        if !changed {
-            return Ok(false);
-        }
-        self.access(&crate::md::OWNER_KEY).edit_with(
-            |_| DebugWriteMemoryError::Provisional,
-            |m| {
-                if let Some(edit) = &main {
-                    m.md.debug_refill_main(edit);
-                }
-                if let Some(edit) = &sub {
-                    m.expansion.island.c.cpu.debug_apply_prefetch_edit(edit);
-                }
-                Ok((true, true))
-            },
-        )
+        apply_ram(self, &writes, Self::debug_ram_byte, Self::debug_cpu_byte)
     }
 
     /// Run an armed debugger command up to an exclusive target. Both slots must
@@ -512,6 +441,122 @@ impl System<MdCd> {
         self.machine.sys.md.replace_output(output);
         Ok(Some(instant))
     }
+}
+
+// A physical edit bypasses bus grants and gate-array write protection. Resolve
+// CPU aliases only for prefetch safety, never to select the destination.
+pub(crate) fn write_prg<S: SlotSide, C>(
+    system: &mut System<TowerOf<S, MegaCdUnit>>,
+    address: usize,
+    bytes: &[u8],
+    resolve: CpuView<S, RamByte>,
+    peek: CpuView<S, u8>,
+) -> Result<bool, DebugWriteMemoryError>
+where
+    (S, MegaCdUnit): Shape<Machine = Tower<S, MegaCdUnit, C>>,
+    Tower<S, MegaCdUnit, C>: Stateful,
+{
+    if system.state().canonical().is_err() {
+        return Err(DebugWriteMemoryError::Provisional);
+    }
+    let ram = &system.machine().expansion.island.c.ram;
+    let range = ram
+        .bytes()
+        .get(address..)
+        .and_then(|tail| tail.get(..bytes.len()))
+        .ok_or(DebugWriteMemoryError::InvalidTarget)?;
+    if range == bytes {
+        return Ok(false);
+    }
+    let writes: Vec<_> = bytes
+        .iter()
+        .enumerate()
+        .map(|(i, &byte)| ((ram.id(), address + i), byte))
+        .collect();
+    apply_ram(system, &writes, resolve, peek)
+}
+
+fn apply_ram<S: SlotSide, C>(
+    system: &mut System<TowerOf<S, MegaCdUnit>>,
+    writes: &[(RamByte, u8)],
+    resolve: CpuView<S, RamByte>,
+    peek: CpuView<S, u8>,
+) -> Result<bool, DebugWriteMemoryError>
+where
+    (S, MegaCdUnit): Shape<Machine = Tower<S, MegaCdUnit, C>>,
+    Tower<S, MegaCdUnit, C>: Stateful,
+{
+    // Resolve all three CPUs' aliases before any CPU or page changes.
+    let changed_byte = |master, at| {
+        let target = resolve(system, master, at)?;
+        let &(_, value) = writes.iter().find(|(byte, _)| *byte == target)?;
+        (peek(system, master, at) != Some(value)).then_some(value)
+    };
+    if system
+        .machine()
+        .md
+        .debug_consumed_z80_bytes()
+        .any(|at| changed_byte(MasterSlot::Z80 as u8, at).is_some())
+    {
+        return Err(DebugWriteMemoryError::Unavailable);
+    }
+    let main = system
+        .machine()
+        .md
+        .debug_main_prefetch_edit(|at| changed_byte(0, at), |at| peek(system, 0, at))
+        .map_err(|_| DebugWriteMemoryError::Unavailable)?;
+    let sub = system
+        .machine()
+        .expansion
+        .island
+        .c
+        .cpu
+        .debug_prefetch_edit(|at| changed_byte(SUB, at), |at| peek(system, SUB, at))
+        .map_err(|_| DebugWriteMemoryError::Unavailable)?;
+
+    // The write barrier takes whole pages, so merge each page once.
+    let mut pages: Vec<(MemId, usize)> = Vec::new();
+    for &((id, offset), _) in writes {
+        let page = (id, offset / top_state::PAGE);
+        if !pages.contains(&page) {
+            pages.push(page);
+        }
+    }
+    let mut changed = false;
+    for (id, page) in pages {
+        let start = page * top_state::PAGE;
+        let mut image = Vec::new();
+        system.machine().blocks(|block| {
+            if block.id() == id {
+                let end = (start + top_state::PAGE).min(block.bytes().len());
+                image = block.bytes()[start..end].to_vec();
+            }
+        });
+        for &((at, offset), value) in writes {
+            if at == id && offset / top_state::PAGE == page {
+                image[offset - start] = value;
+            }
+        }
+        changed |= system
+            .access(&crate::md::OWNER_KEY)
+            .patch_page(id, page, &image)
+            .expect("validated RAM page");
+    }
+    if !changed {
+        return Ok(false);
+    }
+    system.access(&crate::md::OWNER_KEY).edit_with(
+        |_| DebugWriteMemoryError::Provisional,
+        |m| {
+            if let Some(edit) = &main {
+                m.md.debug_refill_main(edit);
+            }
+            if let Some(edit) = &sub {
+                m.expansion.island.c.cpu.debug_apply_prefetch_edit(edit);
+            }
+            Ok((true, true))
+        },
+    )
 }
 
 const fn md_slot(master: u8) -> Option<MasterSlot> {
@@ -800,12 +845,16 @@ mod tests {
             system.debug_write_ram(Some(SUB), LOOP - 1, &[0xab, 0x12, 0x20]),
             Err(DebugWriteMemoryError::Unavailable)
         );
+        assert_eq!(
+            system.debug_write_prg_ram(LOOP as usize - 1, &[0xab, 0x12, 0x20]),
+            Err(DebugWriteMemoryError::Unavailable)
+        );
         assert_eq!(system.cut(), cut);
         assert_eq!(system.debug_epoch(), epoch);
         assert_eq!(system.state_hash(&mut scratch, &mut cache).unwrap(), hash);
         // A refusal leaves the same stop usable for a compatible edit.
         assert_eq!(
-            system.debug_write_ram(Some(SUB), LOOP, &[0x76, 5]),
+            system.debug_write_prg_ram(LOOP as usize, &[0x76, 5]),
             Ok(true)
         );
         exec.obs.at = Some((SUB, LOOP + 2));
