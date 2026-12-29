@@ -1207,12 +1207,24 @@ impl Driver<'_> {
             None => Attached::default(),
         };
         let key = SaveKey::Unit(unit.tag);
-        let set = self.session.saves().ok_or_else(unsupported)?;
-        let image = found
-            .memory
-            .or_else(|| set.image(key).map(<[u8]>::to_vec))
-            .unwrap_or_else(|| unit.first.clone());
-        let image = set.shelve(image.into());
+        let prepared = match self.session.prepare_unit(unit, &found, save_media::utc()) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                if let Some(media) = &mut self.media {
+                    let _ = media.refused(unit.tag, &mut *self.session);
+                }
+                return Err(CommandError::Io(error));
+            }
+        };
+        let image = {
+            let Some(set) = self.session.saves() else {
+                if let Some(media) = &mut self.media {
+                    let _ = media.refused(unit.tag, &mut *self.session);
+                }
+                return Err(unsupported());
+            };
+            set.shelve(prepared.image.into())
+        };
         let result = self.input(HostEvent {
             at: None,
             kind: HostEventKind::Insert {
@@ -1221,7 +1233,7 @@ impl Driver<'_> {
                 medium: unit.tag,
                 image,
                 protected: unit.protected,
-                away: 0,
+                away: prepared.away,
             },
         });
         if result.is_ok() {

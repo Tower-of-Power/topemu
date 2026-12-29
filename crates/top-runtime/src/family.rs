@@ -159,6 +159,15 @@ pub trait FamilyRuntime: Sync {
         &[]
     }
 
+    /// Generated initial bytes for a [`SaveOwner::Unit`] row with
+    /// [`FirstImage::Generated`](top_host_api::saves::FirstImage::Generated)
+    /// (ADR-0070 §2.2, §2.9 G1). Must be pure and deterministic. Returns `None`
+    /// for families whose units use `FirstImage::Fill` or have no generated
+    /// image for `id`.
+    fn unit_first_image(&self, _id: SaveId) -> Option<Vec<u8>> {
+        None
+    }
+
     /// What is on a unit of the row `decl` with these contents. `None` for a
     /// kind that has no list of files, and for contents of a wrong length.
     fn unit_files(&self, _decl: u8, _image: &[u8]) -> Option<UnitFiles> {

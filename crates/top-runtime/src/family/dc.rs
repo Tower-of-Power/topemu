@@ -5,15 +5,15 @@ use crate::{
     config::Config,
     launch::dc::{BROADCAST_KEY, REGION_KEY, chosen_broadcast, chosen_region, console_profile},
 };
-use top_core::dc::{Broadcast, ConsoleProfile, ConsoleRegion};
+use top_core::dc::{Broadcast, ConsoleProfile, ConsoleRegion, VMU_FLASH_LEN, format_default_flash};
 use top_host_api::{
-    DevicePath, SaveDecl,
+    DevicePath, SaveDecl, SaveId,
     clock::{CivilTime, ClockDecl, ClockKind},
     saves::{ClockPart, FirstImage, SaveForm, SaveOwner, SaveSize},
 };
-use top_session::dc::{CONTROLLER, CONTROLS, EMPTY};
+use top_session::dc::{CONTROLLER, CONTROLS, EMPTY, VMU, memory_unit};
 
-use super::{DeviceDecl, FamilyRuntime, PortDecl};
+use super::{DeviceDecl, FamilyRuntime, PortDecl, UnitSlot};
 
 pub static RUNTIME: &dyn FamilyRuntime = &Dreamcast;
 
@@ -106,6 +106,28 @@ const CLOCKS: &[ClockDecl] = &[
     socket(3, 2),
 ];
 
+const fn unit_slot(port: u32, socket: u8, label: &'static str) -> UnitSlot {
+    UnitSlot {
+        at: memory_unit(DevicePath {
+            port,
+            sockets: [socket, 0, 0],
+        }),
+        device: VMU,
+        label,
+    }
+}
+
+pub(crate) const SLOTS: &[UnitSlot; 8] = &[
+    unit_slot(0, 1, "Memory unit socket A1"),
+    unit_slot(0, 2, "Memory unit socket A2"),
+    unit_slot(1, 1, "Memory unit socket B1"),
+    unit_slot(1, 2, "Memory unit socket B2"),
+    unit_slot(2, 1, "Memory unit socket C1"),
+    unit_slot(2, 2, "Memory unit socket C2"),
+    unit_slot(3, 1, "Memory unit socket D1"),
+    unit_slot(3, 2, "Memory unit socket D2"),
+];
+
 pub(crate) const fn console_key(profile: ConsoleProfile) -> &'static str {
     match (profile.region, profile.broadcast) {
         (ConsoleRegion::Japan, Broadcast::Ntsc) => "jp-ntsc",
@@ -130,6 +152,20 @@ impl FamilyRuntime for Dreamcast {
 
     fn saves(&self) -> &'static [SaveDecl] {
         SAVES
+    }
+
+    fn unit_slots(&self) -> &'static [UnitSlot] {
+        SLOTS
+    }
+
+    fn unit_first_image(&self, id: SaveId) -> Option<Vec<u8>> {
+        if id.decl != 1 || id.validate(SAVES).is_err() {
+            return None;
+        }
+        let mut flash = vec![0; VMU_FLASH_LEN];
+        let formatted = format_default_flash(flash.as_mut_slice());
+        debug_assert!(formatted);
+        Some(flash)
     }
 
     fn clocks(&self) -> &'static [ClockDecl] {
@@ -222,11 +258,17 @@ mod tests {
     fn the_list_is_what_the_session_answers() {
         let mut session = crate::launch::dc::tests::session();
         assert_eq!(check_ports(PORTS, session.ports()), Ok(()));
+        assert_eq!(crate::family::check_saves("dc", SAVES), Ok(()));
+        assert_eq!(crate::family::check_unit_slots(SLOTS, SAVES), Ok(()));
         for port in 0..4 {
             for device in DEVICES {
                 session.ports().set_device(port, device.id).unwrap();
                 assert_eq!(check_ports(PORTS, session.ports()), Ok(()));
             }
         }
+        let generated = RUNTIME.unit_first_image(SLOTS[0].at).unwrap();
+        assert_eq!(generated.len(), VMU_FLASH_LEN);
+        assert_eq!(&generated[255 * 512..255 * 512 + 16], &[0x55; 16]);
+        assert_eq!(RUNTIME.unit_first_image(top_session::dc::FLASH), None);
     }
 }

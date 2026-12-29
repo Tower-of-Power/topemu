@@ -136,7 +136,10 @@ pub use top_aica::{SLOTS as AICA_SLOTS, SampleFormat, filter::is_bypassed as fil
 pub use top_arm::armv3::{Arm60Mode, ArmInstruction};
 pub use top_dc::{Broadcast, Cable, ConsoleProfile, ConsoleRegion, Language, firmware, traffic};
 pub use top_disc::{DiscSet, LidAction, LidError};
-pub use top_maple::{ControllerCondition, Header as MapleHeader, VMU_FLASH_LEN, Vmu, VmuButtons};
+pub use top_maple::{
+    ControllerCondition, Header as MapleHeader, VMU_FLASH_LEN, Vmu, VmuButtons,
+    format_default_flash,
+};
 pub use top_sh7750::mmu::{
     Entry as Sh4TlbEntry, INSTRUCTION as SH4_ITLB_ENTRIES, UNIFIED as SH4_UTLB_ENTRIES,
 };

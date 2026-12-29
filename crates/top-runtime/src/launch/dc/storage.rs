@@ -11,11 +11,14 @@ use std::{collections::BTreeMap, io, num::NonZeroU64};
 use top_core::dc::{FillProfile, PowerOn, Setup};
 use top_host_api::{
     CoreSession, DevicePath, FrameRef, PortSet, SaveId, StateError, Time,
-    clock::{self, CivilTime, ClockChoice, ClockOrigin, ClockReading, ClockSource, ClockValue},
+    clock::{
+        self, CivilTime, ClockChoice, ClockOrigin, ClockReading, ClockSource, ClockValue,
+        HostInstant,
+    },
 };
 use top_session::{
     DcSession, FrameDigests,
-    dc::{Battery, CONTROLLER, EMPTY, FLASH, VmuConfig, memory_unit},
+    dc::{Battery, CONTROLLER, EMPTY, FLASH, VmuConfig, memory_unit, pack_unit_image},
     save_set::{DetachReason, SaveKey, SaveSet, UnitTag},
 };
 
@@ -26,6 +29,8 @@ use crate::{
     render_pool,
     save_media::{Attached, FileSize, SaveFolder, SaveStore, utc},
     save_names::{Holder, save_files, unit_tag},
+    save_units::Unit,
+    session::PreparedUnit,
 };
 
 struct Mount {
@@ -128,10 +133,12 @@ fn mount(
 struct Console {
     session: Box<DcSession>,
     files: Option<SaveStore>,
-    origins: Vec<(SaveId, ClockOrigin)>,
+    clock_source: ClockSource,
+    start_date: CivilTime,
+    origins: BTreeMap<SaveKey, ClockOrigin>,
     // At most one offer per medium is in flight. Its stamp and date must
-    // survive a retry, even after a load or an explicit keep.
-    offered: BTreeMap<SaveId, (u64, Vec<u8>)>,
+    // survive a retry, even after a load, eject, swap or an explicit keep.
+    offered: BTreeMap<SaveKey, (u64, Vec<u8>)>,
 }
 
 impl DcStart {
@@ -170,10 +177,10 @@ impl DcStart {
                 })
             })
             .collect();
-        let (date, base) = match choice {
-            ClockChoice::Host(host) => (host.civil(), Some(host.utc)),
-            ClockChoice::Fixed(date) => (date, None),
-            ClockChoice::Entered(date) => (date, Some(utc())),
+        let (clock_source, date, base) = match choice {
+            ClockChoice::Host(host) => (ClockSource::Host, host.civil(), Some(host.utc)),
+            ClockChoice::Fixed(date) => (ClockSource::Fixed, date, None),
+            ClockChoice::Entered(date) => (ClockSource::Entered, date, Some(utc())),
         };
         let setup = Setup {
             profile: self.profile,
@@ -202,16 +209,21 @@ impl DcStart {
         )
         .map_err(io::Error::other)?;
         self.select_disc(&mut session)?;
-        let mut origins = Vec::new();
+        let mut origins = BTreeMap::new();
         for mounted in std::iter::once(flash).chain(mounts) {
+            let key = mounted
+                .tag
+                .map_or(SaveKey::Place(mounted.id), SaveKey::Unit);
             if let Some(reason) = mounted.image.detached {
-                session.saves().detach(mounted.id, reason);
+                session.saves().detach(key, reason);
             }
-            origins.push((mounted.id, mounted.origin));
+            origins.insert(key, mounted.origin);
         }
         Ok(Console {
             session: Box::new(session),
             files: Some(files),
+            clock_source,
+            start_date: date,
             origins,
             offered: BTreeMap::new(),
         })
@@ -310,64 +322,175 @@ impl RuntimeSession for Console {
         self.files.take()
     }
     fn finish_field(&mut self) {
-        if self
-            .origins
-            .first()
-            .is_some_and(|(_, origin)| origin.source != ClockSource::Fixed)
-        {
+        if self.clock_source != ClockSource::Fixed {
             self.session.follow_clocks(utc());
         }
     }
     fn clock_readings(&self) -> Vec<ClockReading> {
         let machine = self.session.system().machine();
-        self.origins
-            .iter()
-            .map(|&(id, origin)| {
-                let path = id.at;
-                let date = if id == FLASH {
-                    machine.board().clock.date()
-                } else {
-                    machine
-                        .vmu(path.port as usize, usize::from(path.sockets[0] - 1))
-                        .map(top_core::dc::Vmu::calendar)
+        let mut readings = Vec::new();
+        if let Some(&origin) = self.origins.get(&SaveKey::Place(FLASH)) {
+            readings.push(ClockReading {
+                path: DevicePath::CONSOLE,
+                origin: Some(origin),
+                value: ClockValue::Date(machine.board().clock.date()),
+            });
+        }
+        for port in 0..4_u32 {
+            for socket in 1..=2_u8 {
+                let path = DevicePath {
+                    port,
+                    sockets: [socket, 0, 0],
                 };
-                ClockReading {
+                let Some(vmu) = machine.vmu(port as usize, usize::from(socket - 1)) else {
+                    continue;
+                };
+                let origin = machine
+                    .vmu_unit(port as usize, usize::from(socket - 1))
+                    .and_then(|tag| self.origins.get(&SaveKey::Unit(tag)).copied());
+                readings.push(ClockReading {
                     path,
-                    origin: Some(origin),
-                    value: ClockValue::Date(date),
-                }
-            })
-            .collect()
+                    origin,
+                    value: ClockValue::Date(Some(vmu.calendar())),
+                });
+            }
+        }
+        readings
     }
     fn save_clock(&mut self, id: SaveId, now: u64) -> Option<Vec<u8>> {
-        let (battery, stamp) = self.session.clock_for_save(id, now)?;
-        Some(
-            [battery.seconds, battery.phase, stamp]
-                .into_iter()
-                .flat_map(u64::to_be_bytes)
-                .collect(),
-        )
+        let key = self
+            .session
+            .saves()
+            .unit(id)
+            .map_or(SaveKey::Place(id), SaveKey::Unit);
+        self.save_clock_key(key, now)
     }
 
     fn save_clock_revision(
         &mut self,
         id: SaveId,
         revision: u64,
+        sidecar: &[u8],
+        now: u64,
+    ) -> Option<Vec<u8>> {
+        let key = self
+            .session
+            .saves()
+            .unit(id)
+            .map_or(SaveKey::Place(id), SaveKey::Unit);
+        self.save_clock_key_revision(key, revision, sidecar, now)
+    }
+
+    fn save_clock_key(&mut self, key: SaveKey, now: u64) -> Option<Vec<u8>> {
+        let (battery, stamp) = self.session.clock_for_save_key(key, now)?;
+        Some(encode_clock(battery, stamp))
+    }
+
+    fn save_clock_key_revision(
+        &mut self,
+        key: SaveKey,
+        revision: u64,
         _sidecar: &[u8],
         now: u64,
     ) -> Option<Vec<u8>> {
-        if let Some((old, bytes)) = self.offered.get(&id)
+        if let Some((old, bytes)) = self.offered.get(&key)
             && *old == revision
         {
             return Some(bytes.clone());
         }
-        if self.session.saves().revision(id) != Some(revision) {
-            return None;
-        }
-        let bytes = self.save_clock(id, now)?;
-        self.offered.insert(id, (revision, bytes.clone()));
+        let (battery, stamp) = self.session.clock_for_revision(key, revision, now)?;
+        let bytes = encode_clock(battery, stamp);
+        self.offered.insert(key, (revision, bytes.clone()));
         Some(bytes)
     }
+
+    fn prepare_unit(
+        &mut self,
+        unit: &Unit,
+        found: &Attached,
+        now: u64,
+    ) -> io::Result<PreparedUnit> {
+        let key = SaveKey::Unit(unit.tag);
+        let role = unit.at.role(SAVES);
+        let choice = match self.clock_source {
+            ClockSource::Host => ClockChoice::Host(HostInstant {
+                utc: now,
+                offset_seconds: 0,
+            }),
+            ClockSource::Fixed => ClockChoice::Fixed(self.start_date),
+            ClockSource::Entered => ClockChoice::Entered(self.start_date),
+        };
+        if let Some(memory) = self.session.saves().image(key).map(<[u8]>::to_vec) {
+            if let Some((battery, stamp)) = self.session.clock_for_reinsert(unit.tag, now) {
+                let kept = (role.as_str(), stamp);
+                let (start, notices) =
+                    clock::resolve(choice, &[kept]).map_err(|why| io::Error::other(why.0))?;
+                if self.session.saves().socket_of(unit.tag).is_none() {
+                    self.origins
+                        .insert(key, ClockOrigin::of(&start, &notices, &role));
+                }
+                let away = start.away(&role).unwrap_or_default();
+                return Ok(PreparedUnit {
+                    image: pack_unit_image(&memory, Some(battery)),
+                    away,
+                });
+            }
+            return Ok(PreparedUnit {
+                image: memory,
+                away: 0,
+            });
+        }
+        let memory = found.memory.clone().unwrap_or_else(|| unit.first.clone());
+        let saved = found
+            .clock
+            .as_deref()
+            .map(|bytes| {
+                decode(unit.at, bytes).ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "Invalid Dreamcast clock file")
+                })
+            })
+            .transpose()?;
+        let stamp = saved.map(|(_, stamp)| (role.as_str(), stamp));
+        let (start, notices) =
+            clock::resolve(choice, stamp.as_slice()).map_err(|why| io::Error::other(why.0))?;
+        self.origins
+            .insert(key, ClockOrigin::of(&start, &notices, &role));
+        let Some((battery, _)) = saved else {
+            return Ok(PreparedUnit {
+                image: memory,
+                away: 0,
+            });
+        };
+        let away = start.away(&role).unwrap_or_default();
+        Ok(PreparedUnit {
+            image: pack_unit_image(&memory, Some(battery)),
+            away,
+        })
+    }
+
+    fn save_kept(&mut self, id: SaveId, revision: u64) {
+        let key = self
+            .session
+            .saves()
+            .unit(id)
+            .map_or(SaveKey::Place(id), SaveKey::Unit);
+        self.offered.remove(&key);
+        self.session.save_kept(id, revision);
+    }
+
+    fn save_unit_forgotten(&mut self, unit: UnitTag) {
+        let key = SaveKey::Unit(unit);
+        self.offered.remove(&key);
+        self.origins.remove(&key);
+        self.session.forget_unit(unit);
+    }
+}
+
+fn encode_clock(battery: Battery, stamp: u64) -> Vec<u8> {
+    [battery.seconds, battery.phase, stamp]
+        .into_iter()
+        .flat_map(u64::to_be_bytes)
+        .collect()
 }
 
 #[cfg(test)]
@@ -563,5 +686,154 @@ mod tests {
             );
             assert_eq!(fs::read(&unit).unwrap(), invalid);
         }
+    }
+
+    fn live_insert_vmu(
+        writer: &mut SaveMedia,
+        console: &mut Console,
+        unit: &Unit,
+        now: u64,
+        events: &crate::events::EventSender,
+    ) -> PreparedUnit {
+        use top_host_api::{HostEvent, HostEventKind};
+        use top_session::dc::VMU;
+
+        let found = writer
+            .open_unit(unit, Duration::ZERO, console, events)
+            .unwrap();
+        let prepared = console.prepare_unit(unit, &found, now).unwrap();
+        let digest = console
+            .session
+            .saves()
+            .shelve(prepared.image.clone().into());
+        console
+            .session
+            .push_event(HostEvent {
+                at: None,
+                kind: HostEventKind::Insert {
+                    path: unit.at.at,
+                    device: VMU,
+                    medium: unit.tag,
+                    image: digest,
+                    protected: false,
+                    away: prepared.away,
+                },
+            })
+            .unwrap();
+        prepared
+    }
+
+    #[test]
+    fn live_vmu_prepare_eject_swap_and_early_reinsertion_preserve_clock_and_flash() {
+        use top_host_api::{HostEvent, HostEventKind};
+        use top_session::dc::VMU;
+
+        let dir = tempfile::tempdir().unwrap();
+        let folder = || dir.path().to_owned().into();
+        let start = start();
+        let dc_runtime = crate::family::runtime(top_content::Family::Dc).unwrap();
+        let first_unit =
+            Unit::for_family("dc", dc_runtime, memory_unit(A1), VMU, [0x11; 16], false).unwrap();
+        let second_unit =
+            Unit::for_family("dc", dc_runtime, memory_unit(A1), VMU, [0x22; 16], false).unwrap();
+
+        // Pre-seed the first VMU on disk with custom flash and a clock stamped 90s earlier.
+        let mut first_flash = first_unit.first.clone();
+        first_flash[0x400] = 0xAB;
+        let now = CivilTime::Y2000.seconds() + 500;
+        let saved_clock = Battery {
+            seconds: CivilTime::Y2000.seconds() + 300,
+            phase: 42,
+        };
+        let first_sav = dir.path().join(first_unit.files.memory.as_ref().unwrap());
+        let first_rtc = dir.path().join(first_unit.files.clock.as_ref().unwrap());
+        fs::write(&first_sav, &first_flash).unwrap();
+        fs::write(&first_rtc, encode_clock(saved_clock, now - 90)).unwrap();
+
+        let mut console = start.open_saved(folder(), host(500), &[]).unwrap();
+        let mut writer = SaveMedia::take(&mut console).unwrap().unwrap();
+        let (events, _rx) = crate::events::channel();
+
+        // Live insert resolves away = 90 and deterministic flash + clock.
+        let prepared_first = live_insert_vmu(&mut writer, &mut console, &first_unit, now, &events);
+        assert_eq!(
+            (prepared_first.away, prepared_first.image.len()),
+            (90, 0x2_0010)
+        );
+        let vmu = console.session.system().machine().vmu(0, 0).unwrap();
+        assert_eq!(
+            vmu.calendar(),
+            CivilTime::new(saved_clock.seconds + 90).unwrap()
+        );
+        assert_eq!(vmu.calendar_phase(), 42);
+        assert_eq!(console.session.vmu_flash(A1).unwrap()[0x400], 0xAB);
+
+        // Touch clock, eject first VMU, and immediately swap fresh second VMU into A1.
+        console.session.saves().touch(memory_unit(A1));
+        let eject = HostEvent {
+            at: None,
+            kind: HostEventKind::Attach {
+                path: A1,
+                device: EMPTY,
+            },
+        };
+        console.session.push_event(eject.clone()).unwrap();
+        let prepared_second =
+            live_insert_vmu(&mut writer, &mut console, &second_unit, now, &events);
+        assert_eq!(prepared_second.away, 0);
+        assert_eq!(prepared_second.image, second_unit.first);
+        assert_eq!(
+            console.session.vmu_flash(A1),
+            Some(second_unit.first.as_slice())
+        );
+
+        // Flush first VMU while second occupies A1: both .sav and .rtc persist.
+        for _ in 0..3 {
+            writer.poll(Duration::ZERO, &mut console, &events).unwrap();
+            writer.settle(Duration::ZERO, &mut console, &events);
+        }
+        assert_eq!(fs::read(&first_sav).unwrap()[0x400], 0xAB);
+        let (decoded, _) = decode(memory_unit(A1), &fs::read(&first_rtc).unwrap()).unwrap();
+        assert_eq!(
+            (decoded.seconds, decoded.phase),
+            (saved_clock.seconds + 90, 42)
+        );
+
+        // Eject second VMU and reinsert early before flush: retains session image + clock.
+        console.session.push_event(eject).unwrap();
+        let early = live_insert_vmu(&mut writer, &mut console, &second_unit, now + 15, &events);
+        assert_eq!(early.image.len(), 0x2_0010);
+
+        // Corrupt .rtc sidecar is rejected by prepare_unit.
+        let bad = Attached {
+            memory: None,
+            clock: Some(vec![0xFF; 16]),
+            detached: None,
+        };
+        assert_eq!(
+            console
+                .prepare_unit(&first_unit, &bad, now)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+        writer.commit(Duration::ZERO, &mut console).unwrap();
+        writer.close(&mut console).unwrap();
+
+        // Under Fixed clock, prepare_unit resolves away = 0.
+        let mut fixed = start.open_saved(folder(), FIXED, &[]).unwrap();
+        let mut fixed_writer = SaveMedia::take(&mut fixed).unwrap().unwrap();
+        let found = fixed_writer
+            .open_unit(&first_unit, Duration::ZERO, &mut fixed, &events)
+            .unwrap();
+        assert_eq!(
+            fixed
+                .prepare_unit(&first_unit, &found, now + 1000)
+                .unwrap()
+                .away,
+            0
+        );
+        fixed_writer.refused(first_unit.tag, &mut fixed).unwrap();
+        fixed_writer.close(&mut fixed).unwrap();
     }
 }

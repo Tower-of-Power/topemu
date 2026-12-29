@@ -33,6 +33,18 @@ pub(crate) fn debug_probe(
     core.probe().ok_or(top_host_api::DebugError::Unsupported)
 }
 
+/// Deterministic unit image and clock-away duration ready for
+/// `HostEventKind::Insert` (ADR-0070 U8).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PreparedUnit {
+    /// Complete deterministic bytes to shelve in
+    /// [`SaveSet`](top_session::save_set::SaveSet) (memory plus any
+    /// deterministic clock registers/phase, without host stamps).
+    pub image: Vec<u8>,
+    /// Seconds the unit's clock was away (`HostEventKind::Insert::away`).
+    pub away: u64,
+}
+
 /// What a session says about its own settings, read at one command boundary.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Inspected {
@@ -743,6 +755,73 @@ pub trait RuntimeSession {
             .is_some_and(|set| set.detached(id).is_none() && set.revision(id) == Some(revision));
         if live { self.save_clock(id, utc) } else { None }
     }
+
+    /// The clock part for any medium key, including an ejected unit flushing
+    /// under [`SaveKey::Unit`](top_session::save_set::SaveKey::Unit) after
+    /// leaving its socket (ADR-0070 U10).
+    ///
+    /// The default resolves [`SaveKey::Place`](top_session::save_set::SaveKey::Place)
+    /// directly and [`SaveKey::Unit`](top_session::save_set::SaveKey::Unit) via
+    /// its current socket.
+    fn save_clock_key(&mut self, key: top_session::save_set::SaveKey, utc: u64) -> Option<Vec<u8>> {
+        let id = match key {
+            top_session::save_set::SaveKey::Place(id) => id,
+            top_session::save_set::SaveKey::Unit(tag) => self.saves()?.socket_of(tag)?,
+        };
+        self.save_clock(id, utc)
+    }
+
+    /// The clock part for a specific confirmed revision of `key`, including an
+    /// ejected or retrying unit under
+    /// [`SaveKey::Unit`](top_session::save_set::SaveKey::Unit).
+    ///
+    /// The default resolves `key` to its current socket and delegates to
+    /// [`Self::save_clock_revision`].
+    fn save_clock_key_revision(
+        &mut self,
+        key: top_session::save_set::SaveKey,
+        revision: u64,
+        sidecar: &[u8],
+        utc: u64,
+    ) -> Option<Vec<u8>> {
+        let id = match key {
+            top_session::save_set::SaveKey::Place(id) => id,
+            top_session::save_set::SaveKey::Unit(tag) => self.saves()?.socket_of(tag)?,
+        };
+        self.save_clock_revision(id, revision, sidecar, utc)
+    }
+
+    /// Resolves an opened unit's files into a deterministic shelf image and
+    /// `HostEventKind::Insert::away` seconds (ADR-0070 U8 and U10).
+    ///
+    /// The default keeps the memory image alone with `away = 0`, preserving
+    /// byte-identical behaviour for non-clocked units.
+    ///
+    /// # Errors
+    /// Refuses an unreadable or invalid clock sidecar.
+    fn prepare_unit(
+        &mut self,
+        unit: &crate::save_units::Unit,
+        found: &crate::save_media::Attached,
+        _utc: u64,
+    ) -> io::Result<PreparedUnit> {
+        let key = top_session::save_set::SaveKey::Unit(unit.tag);
+        let image = found
+            .memory
+            .clone()
+            .or_else(|| {
+                self.saves()
+                    .and_then(|set| set.image(key))
+                    .map(<[u8]>::to_vec)
+            })
+            .unwrap_or_else(|| unit.first.clone());
+        Ok(PreparedUnit { image, away: 0 })
+    }
+
+    /// Called after [`SaveMedia`](crate::save_media::SaveMedia) forgets an
+    /// ejected unit whose files are closed and unlocked, so the session can
+    /// drop retired unit clock state.
+    fn save_unit_forgotten(&mut self, _unit: top_session::save_set::UnitTag) {}
 
     /// Called after the player re-attaches a detached medium with *Keep these
     /// saves* (ADR-0070 T5), giving the session the new [`SaveSet`](top_session::save_set::SaveSet)

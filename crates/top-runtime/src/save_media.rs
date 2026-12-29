@@ -41,7 +41,6 @@ use std::{
 };
 
 use sha2::{Digest as _, Sha256};
-use top_host_api::SaveId;
 use top_session::{
     WriteAck,
     save_set::{DetachReason, SaveKey, SaveSet, UnitTag, Waiting},
@@ -372,7 +371,7 @@ impl SaveStore {
     }
 
     pub(crate) fn start_with(mut self, mut replace: Box<Replace>) -> io::Result<SaveMedia> {
-        let clocks = self
+        let clocks: BTreeSet<SaveKey> = self
             .media
             .iter()
             .filter(|(_, medium)| medium.clock.is_some())
@@ -406,12 +405,14 @@ impl SaveStore {
                             Done {
                                 key,
                                 write: None,
+                                wrote_clock: false,
                                 result: Ok(None),
                             }
                         }
                         Order::Write(job) => Done {
                             key: job.key,
                             write: job.write,
+                            wrote_clock: job.clock.is_some(),
                             result: match self.media.get_mut(&job.key) {
                                 Some(medium) => medium.write(&job, &mut *replace),
                                 None => Err(io::Error::new(
@@ -434,6 +435,7 @@ impl SaveStore {
             join,
             clocks,
             units,
+            ejected_clock_done: BTreeSet::new(),
             under_way: BTreeSet::new(),
             waits: BTreeMap::new(),
             failed: BTreeMap::new(),
@@ -465,6 +467,7 @@ struct Job {
 struct Done {
     key: SaveKey,
     write: Option<u64>,
+    wrote_clock: bool,
     result: io::Result<Option<DetachReason>>,
 }
 
@@ -578,9 +581,12 @@ pub(crate) struct SaveMedia {
     replies: Receiver<Done>,
     join: thread::JoinHandle<()>,
     /// The media with a clock part in a file of its own.
-    clocks: Vec<SaveKey>,
+    clocks: BTreeSet<SaveKey>,
     /// The units whose files are open.
     units: BTreeSet<UnitTag>,
+    /// Ejected clocked units whose final post-eject clock write has succeeded
+    /// (or had no clock to write) and are ready to forget and close.
+    ejected_clock_done: BTreeSet<UnitTag>,
     /// Writes, and files that close.
     under_way: BTreeSet<SaveKey>,
     waits: BTreeMap<SaveKey, Wait>,
@@ -610,7 +616,10 @@ impl SaveMedia {
                 Err(error) => return Err(worker_gone(error)),
             }
         }
-        self.close_units(session)?;
+        if let Some(set) = session.saves() {
+            self.ejected_clock_done
+                .retain(|&unit| set.socket_of(unit).is_none());
+        }
         let waiting = waiting(session);
         self.waits
             .retain(|key, _| waiting.iter().any(|waiting| waiting.key == *key));
@@ -631,16 +640,44 @@ impl SaveMedia {
                 self.offer(session, key)?;
             }
         }
+        self.close_units(now, session)?;
         Ok(())
     }
 
-    /// Closes the files of the units that are out and have nothing to write.
-    fn close_units(&mut self, session: &mut dyn RuntimeSession) -> io::Result<()> {
-        let Some(set) = session.saves() else {
-            return Ok(());
-        };
+    /// Closes the files of the units that are out and have nothing left to
+    /// write, flushing a clocked unit's `.rtc` once before releasing its lock
+    /// (ADR-0070 C4 and U10).
+    fn close_units(&mut self, now: Duration, session: &mut dyn RuntimeSession) -> io::Result<()> {
         for unit in self.units.clone() {
-            if set.forget(unit) {
+            let key = SaveKey::Unit(unit);
+            if self.under_way.contains(&key) {
+                continue;
+            }
+            let Some(set) = session.saves() else {
+                return Ok(());
+            };
+            if set.socket_of(unit).is_some()
+                || set.detached(key).is_some()
+                || set.pending_revision(key).is_some()
+                || set.waiting().any(|waiting| waiting.key == key)
+            {
+                continue;
+            }
+            if self.clocks.contains(&key) && !self.ejected_clock_done.contains(&unit) {
+                if self
+                    .failed
+                    .get(&key)
+                    .is_some_and(|failed| now < failed.retry_at)
+                {
+                    continue;
+                }
+                if self.send_clock(session, key)? {
+                    continue;
+                }
+                self.ejected_clock_done.insert(unit);
+            }
+            if session.saves().is_some_and(|set| set.forget(unit)) {
+                session.save_unit_forgotten(unit);
                 self.close_unit(unit)?;
             }
         }
@@ -650,6 +687,9 @@ impl SaveMedia {
     fn close_unit(&mut self, unit: UnitTag) -> io::Result<()> {
         let key = SaveKey::Unit(unit);
         self.units.remove(&unit);
+        self.clocks.remove(&key);
+        self.ejected_clock_done.remove(&unit);
+        self.failed.remove(&key);
         self.orders.send(Order::Close(key)).map_err(worker_gone)?;
         self.under_way.insert(key);
         Ok(())
@@ -683,10 +723,15 @@ impl SaveMedia {
             report(result, events);
         }
         let (medium, found) = Medium::open(&self.dir, &unit.files, unit.size)?;
+        let has_clock = medium.clock.is_some();
         self.orders
             .send(Order::Open(key, Box::new(medium)))
             .map_err(worker_gone)?;
         self.units.insert(unit.tag);
+        if has_clock {
+            self.clocks.insert(key);
+        }
+        self.ejected_clock_done.remove(&unit.tag);
         Ok(found)
     }
 
@@ -718,7 +763,13 @@ impl SaveMedia {
 
     /// When to call [`Self::poll`] again if nothing else happens.
     pub(crate) fn deadline(&self) -> Option<Duration> {
-        self.waits.keys().filter_map(|&key| self.due(key)).min()
+        let waits = self.waits.keys().filter_map(|&key| self.due(key));
+        let clock_retries = self
+            .failed
+            .iter()
+            .filter(|(key, _)| !self.waits.contains_key(key) && self.clocks.contains(key))
+            .map(|(_, failed)| failed.retry_at);
+        waits.chain(clock_retries).min()
     }
 
     /// How often the worst medium failed in a row.
@@ -776,11 +827,12 @@ impl SaveMedia {
             }
         }
         for key in self.clocks.clone() {
+            let skip = matches!(key, SaveKey::Unit(tag) if self.ejected_clock_done.contains(&tag));
             let attached = session
                 .saves()
                 .is_some_and(|set| set.image(key).is_some() && set.detached(key).is_none());
-            if attached && !touched.contains(&key) {
-                self.send_clock(session, key)?;
+            if !skip && attached && !touched.contains(&key) {
+                let _ = self.send_clock(session, key)?;
             }
         }
         while !self.under_way.is_empty() {
@@ -819,9 +871,9 @@ impl SaveMedia {
         })
     }
 
-    fn send_clock(&mut self, session: &mut dyn RuntimeSession, key: SaveKey) -> io::Result<()> {
+    fn send_clock(&mut self, session: &mut dyn RuntimeSession, key: SaveKey) -> io::Result<bool> {
         let Some(clock) = self.clock(session, key) else {
-            return Ok(());
+            return Ok(false);
         };
         self.send(Job {
             key,
@@ -829,22 +881,15 @@ impl SaveMedia {
             memory: None,
             clock: Some(clock),
             keep: false,
-        })
-    }
-
-    fn clock_id(&self, session: &mut dyn RuntimeSession, key: SaveKey) -> Option<SaveId> {
-        if !self.clocks.contains(&key) {
-            return None;
-        }
-        match key {
-            SaveKey::Place(id) => Some(id),
-            SaveKey::Unit(tag) => session.saves()?.socket_of(tag),
-        }
+        })?;
+        Ok(true)
     }
 
     fn clock(&self, session: &mut dyn RuntimeSession, key: SaveKey) -> Option<Vec<u8>> {
-        let id = self.clock_id(session, key)?;
-        session.save_clock(id, utc())
+        if !self.clocks.contains(&key) {
+            return None;
+        }
+        session.save_clock_key(key, utc())
     }
 
     fn clock_for_offer(
@@ -854,8 +899,10 @@ impl SaveMedia {
         revision: u64,
         sidecar: &[u8],
     ) -> Option<Vec<u8>> {
-        let id = self.clock_id(session, key)?;
-        session.save_clock_revision(id, revision, sidecar, utc())
+        if !self.clocks.contains(&key) {
+            return None;
+        }
+        session.save_clock_key_revision(key, revision, sidecar, utc())
     }
 
     fn send(&mut self, job: Job) -> io::Result<()> {
@@ -884,7 +931,12 @@ impl SaveMedia {
     fn finish(
         &mut self,
         session: &mut dyn RuntimeSession,
-        Done { key, write, result }: Done,
+        Done {
+            key,
+            write,
+            wrote_clock,
+            result,
+        }: Done,
         now: Duration,
     ) -> io::Result<()> {
         self.under_way.remove(&key);
@@ -895,8 +947,16 @@ impl SaveMedia {
                 if let Some(set) = set {
                     if let Some(why) = why {
                         set.detach(key, why);
-                    } else if let Some(write) = write {
-                        set.acknowledge(key, write, WriteAck::Complete);
+                    } else {
+                        if let Some(write) = write {
+                            set.acknowledge(key, write, WriteAck::Complete);
+                        }
+                        if wrote_clock
+                            && let SaveKey::Unit(tag) = key
+                            && set.socket_of(tag).is_none()
+                        {
+                            self.ejected_clock_done.insert(tag);
+                        }
                     }
                 }
                 Ok(())
