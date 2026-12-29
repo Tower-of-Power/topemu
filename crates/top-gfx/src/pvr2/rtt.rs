@@ -187,6 +187,38 @@ impl RttConfig {
     pub const fn is_scaler_identity(self) -> bool {
         !self.half_x && (self.vertical_step == 0 || self.vertical_step == SCALER_ONE)
     }
+
+    /// Validate that explicit register fields lie within `PowerVR2` hardware
+    /// bounds and alignment requirements so VRAM writes cannot overflow or
+    /// straddle the end of backing memory.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RttReadbackError::InvalidConfig`] when `base_address`,
+    /// `stride_bytes`, `vertical_step`, or clip bounds violate hardware limits.
+    pub const fn validate(self) -> Result<(), RttReadbackError> {
+        if self.base_address % 4 != 0 || self.base_address > 0x00FF_FFFC {
+            return Err(RttReadbackError::InvalidConfig(
+                "base_address must be 4-byte aligned within 16 MiB",
+            ));
+        }
+        if self.stride_bytes % 8 != 0 || self.stride_bytes > 8 * 511 {
+            return Err(RttReadbackError::InvalidConfig(
+                "stride_bytes must be a multiple of 8 in 0..=4088",
+            ));
+        }
+        if self.vertical_step > 0xFFFF {
+            return Err(RttReadbackError::InvalidConfig(
+                "vertical_step exceeds 16-bit SCALER_CTL range",
+            ));
+        }
+        if self.clip_x_max > 0x07FF || self.clip_y_max > 0x03FF {
+            return Err(RttReadbackError::InvalidConfig(
+                "clip bounds exceed hardware register range",
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Errors returned by [`RttReadback`] VRAM writeback or readout operations.
@@ -194,10 +226,14 @@ impl RttConfig {
 pub enum RttReadbackError {
     /// Backing VRAM buffer is shorter than `geometry.bytes()`.
     MemoryTooShort { expected: usize, actual: usize },
-    /// Frame dimensions are zero or overflow.
+    /// Frame dimensions are zero or overflow buffer bounds.
     InvalidFrameDimensions { width: u32, height: u32 },
+    /// Frame RGBA8 buffer length does not match `width * height * 4`.
+    InvalidFrameBufferLength { expected: usize, actual: usize },
     /// Frame dimensions are not evenly divisible by `scale`.
     ScaleMismatch { width: u32, height: u32, scale: u8 },
+    /// Explicit [`RttConfig`] violates hardware alignment or range constraints.
+    InvalidConfig(&'static str),
 }
 
 impl fmt::Display for RttReadbackError {
@@ -212,6 +248,12 @@ impl fmt::Display for RttReadbackError {
             Self::InvalidFrameDimensions { width, height } => {
                 write!(f, "invalid RTT frame dimensions {width}x{height}")
             }
+            Self::InvalidFrameBufferLength { expected, actual } => {
+                write!(
+                    f,
+                    "frame RGBA8 buffer has {actual} bytes, expected {expected}"
+                )
+            }
             Self::ScaleMismatch {
                 width,
                 height,
@@ -220,6 +262,7 @@ impl fmt::Display for RttReadbackError {
                 f,
                 "frame {width}x{height} is not evenly divisible by internal scale {scale}x"
             ),
+            Self::InvalidConfig(reason) => write!(f, "invalid RTT config: {reason}"),
         }
     }
 }
@@ -326,6 +369,7 @@ impl RttReadback {
         geometry: VramGeometry,
         memory: &mut [u8],
     ) -> Result<RttWritebackReport, RttReadbackError> {
+        self.config.validate()?;
         let required = geometry.bytes_usize();
         if memory.len() < required {
             return Err(RttReadbackError::MemoryTooShort {
@@ -414,9 +458,7 @@ impl RttReadback {
                 actual: memory.len(),
             });
         }
-        if width == 0 || height == 0 {
-            return Err(RttReadbackError::InvalidFrameDimensions { width, height });
-        }
+        let total = checked_rgba8_len(width, height)?;
         let depth_code = bits(fb_r_ctrl, 2, 2);
         let concat = bits(fb_r_ctrl, 4, 3);
         let bpp = match depth_code {
@@ -424,8 +466,6 @@ impl RttReadback {
             2 => 3_u32,
             _ => 4_u32,
         };
-        let total = usize::try_from(u64::from(width) * u64::from(height) * 4)
-            .map_err(|_| RttReadbackError::InvalidFrameDimensions { width, height })?;
         let mut rgba8 = Vec::with_capacity(total);
 
         for row in 0..height {
@@ -467,14 +507,28 @@ fn unpack_fb_read_pixel(depth_code: u32, concat: u32, pixel: u32) -> [u8; 4] {
     }
 }
 
+fn checked_rgba8_len(width: u32, height: u32) -> Result<usize, RttReadbackError> {
+    if width == 0 || height == 0 {
+        return Err(RttReadbackError::InvalidFrameDimensions { width, height });
+    }
+    let bytes = u64::from(width)
+        .checked_mul(u64::from(height))
+        .and_then(|px| px.checked_mul(4))
+        .ok_or(RttReadbackError::InvalidFrameDimensions { width, height })?;
+    isize::try_from(bytes)
+        .map_err(|_| RttReadbackError::InvalidFrameDimensions { width, height })?;
+    usize::try_from(bytes).map_err(|_| RttReadbackError::InvalidFrameDimensions { width, height })
+}
+
 fn resolve_native_pixels(
     frame: &ReadbackFrame,
     scale: InternalScale,
 ) -> Result<(u32, u32, Vec<[u8; 4]>), RttReadbackError> {
-    if frame.width == 0 || frame.height == 0 {
-        return Err(RttReadbackError::InvalidFrameDimensions {
-            width: frame.width,
-            height: frame.height,
+    let expected_bytes = checked_rgba8_len(frame.width, frame.height)?;
+    if frame.rgba8.len() != expected_bytes {
+        return Err(RttReadbackError::InvalidFrameBufferLength {
+            expected: expected_bytes,
+            actual: frame.rgba8.len(),
         });
     }
     let factor = u32::from(scale.factor());
@@ -557,7 +611,9 @@ impl VramWriteSink<'_> {
             let Some((word, byte_len)) = self.packer.pack_pixel(rgba, dst_x, dst_y) else {
                 return;
             };
-            let address = base.wrapping_add(dst_y * stride + dst_x * byte_len);
+            let row_offset = dst_y.wrapping_mul(stride);
+            let col_offset = dst_x.wrapping_mul(byte_len);
+            let address = base.wrapping_add(row_offset.wrapping_add(col_offset));
             let encoded = word.to_le_bytes();
             if byte_len == 3 {
                 for (offset, byte) in (0..3_u32).zip(encoded) {

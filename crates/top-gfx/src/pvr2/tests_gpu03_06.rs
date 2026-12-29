@@ -833,6 +833,87 @@ fn gpu05_fog_blend_secondary_accum_and_colour_clamp_exact_parity() {
     verify_exact_parity(&clamp, 32, 32, "gpu05_colour_clamp");
 }
 
+#[test]
+fn gpu05_half_offset_split_table_fog_and_rtt_validation_guards() {
+    // Sloped-depth triangle with HALF_OFFSET = 1 (ISP pixel centre 0.5, TSP corner 0.0)
+    // and LookUpTable fog: fog depth must evaluate at the TSP sample point!
+    let mut scene = TestScene::new(1, 1, 0.25, 0xFF10_2030);
+    scene.registers.half_offset = 1;
+    scene.registers.fog_table_colour = 0x00E0_F0FF;
+    scene.registers.fog_density = 0x0000_8002; // density = 4.0
+    for (idx, entry) in scene.fog_table.iter_mut().enumerate() {
+        let this = u32::try_from((idx * 2).min(255)).unwrap();
+        let next = u32::try_from((idx * 2 + 1).min(255)).unwrap();
+        *entry = (this << 8) | next;
+    }
+    let mut words = vec![ALWAYS, SRC_ONE, 0];
+    for (x, y, z) in [
+        (0.0_f32, 0.0_f32, 0.25_f32),
+        (32.0, 0.0, 1.0),
+        (32.0, 32.0, 0.25),
+    ] {
+        words.extend([x, y, z].map(f32::to_bits));
+        words.push(0xFFD0_4020);
+    }
+    let start = scene.append_params(&words);
+    scene.push_all(OPAQUE, 0x8020_0000 | start);
+    scene.finalize_regions();
+    verify_exact_parity(&scene, 32, 32, "gpu05_half_offset1_table_fog");
+
+    // Verify RttReadback rejects oversized readout dimensions, mismatched frame buffers,
+    // and unaligned explicit RttConfig before mutating VRAM.
+    let mut vram = vec![0x5A_u8; SIZE as usize];
+    assert_eq!(
+        RttReadback::read_framebuffer_rgba8(
+            &vram,
+            0,
+            0,
+            0,
+            0x8000_0000,
+            0x4000_0000,
+            VramGeometry::DREAMCAST,
+        ),
+        Err(RttReadbackError::InvalidFrameDimensions {
+            width: 0x8000_0000,
+            height: 0x4000_0000,
+        })
+    );
+
+    let short_frame = crate::draw3d::ReadbackFrame {
+        width: 4,
+        height: 4,
+        rgba8: vec![0; 8],
+    };
+    let valid_rtt = RttReadback::from_registers(&scene.registers);
+    assert_eq!(
+        valid_rtt.write_to_vram(
+            &short_frame,
+            InternalScale::NATIVE,
+            VramGeometry::DREAMCAST,
+            &mut vram,
+        ),
+        Err(RttReadbackError::InvalidFrameBufferLength {
+            expected: 64,
+            actual: 8,
+        })
+    );
+
+    let mut bad_cfg = RttConfig::from_registers(&scene.registers);
+    bad_cfg.base_address = 0x007F_FFFF;
+    let full_frame = crate::draw3d::ReadbackFrame::filled(4, 4, [1, 2, 3, 255]).unwrap();
+    assert!(matches!(
+        RttReadback::from_config(bad_cfg).write_to_vram(
+            &full_frame,
+            InternalScale::NATIVE,
+            VramGeometry::DREAMCAST,
+            &mut vram,
+        ),
+        Err(RttReadbackError::InvalidConfig(_))
+    ));
+    // VRAM must remain completely untouched after rejected writes.
+    assert!(vram.iter().all(|&byte| byte == 0x5A));
+}
+
 // ---------------------------------------------------------------------------
 // GPU-06: Render to texture (RTT) pack-to-VRAM, surgical TextureAtlas
 // invalidation, Pass 2 sampling rendered RTT texture, scaler/interlace,

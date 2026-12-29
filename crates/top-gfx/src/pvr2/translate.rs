@@ -336,9 +336,12 @@ pub fn translate_snapshot_with_atlas(
     } else {
         u16::try_from(bits(snapshot.registers.shadow_scale, 0, 8)).unwrap_or(255)
     };
+    let offsets = SampleOffsets::from_half_offset(snapshot.registers.half_offset);
+    let tsp_delta_f32 = f32::from_bits(offsets.tsp_delta.bits());
     let builder = DrawListBuilder::new(target)
         .clear_color(clear_color)
         .clear_depth(bg_depth)
+        .shade_sample_delta([tsp_delta_f32, tsp_delta_f32])
         .clamp_range(
             argb_u32_to_rgba8_full(snapshot.registers.clamp_min),
             argb_u32_to_rgba8_full(snapshot.registers.clamp_max),
@@ -351,7 +354,7 @@ pub fn translate_snapshot_with_atlas(
         bg,
         bg_can_use_clear,
         bg_depth,
-        offsets: SampleOffsets::from_half_offset(snapshot.registers.half_offset),
+        offsets,
         alpha_ref: snapshot.registers.alpha_reference.to_le_bytes()[0],
         visited_tiles: BTreeSet::new(),
         atlas,

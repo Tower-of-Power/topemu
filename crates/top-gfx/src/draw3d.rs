@@ -673,6 +673,8 @@ pub enum Draw3dError {
     TargetSizeOverflow { width: u32, height: u32, scale: u8 },
     /// Clear depth is `NaN` or infinite.
     NonFiniteClearDepth,
+    /// Shading sample delta is `NaN` or infinite.
+    NonFiniteShadeSampleDelta,
     /// Vertex contains a `NaN` or infinite floating-point coordinate.
     NonFiniteVertex { vertex_index: usize },
     /// Command index count is zero or not a multiple of 3.
@@ -754,6 +756,7 @@ impl fmt::Display for Draw3dError {
                 "target size {width}x{height} at {scale}x overflows buffer bounds"
             ),
             Self::NonFiniteClearDepth => f.write_str("clear depth must be finite"),
+            Self::NonFiniteShadeSampleDelta => f.write_str("shading sample delta must be finite"),
             Self::NonFiniteVertex { vertex_index } => {
                 write!(f, "vertex {vertex_index} has non-finite coordinates")
             }
@@ -858,6 +861,7 @@ pub struct DrawList {
     target: TargetDesc,
     clear_color: [u8; 4],
     clear_depth: f32,
+    shade_sample_delta: [f32; 2],
     clamp_min: [u8; 4],
     clamp_max: [u8; 4],
     fog: FogState,
@@ -890,6 +894,7 @@ impl DrawList {
             target,
             clear_color,
             clear_depth,
+            shade_sample_delta: [0.0, 0.0],
             clamp_min: [0, 0, 0, 0],
             clamp_max: [255, 255, 255, 255],
             fog: FogState::default(),
@@ -914,6 +919,9 @@ impl DrawList {
         self.target.validate()?;
         if !self.clear_depth.is_finite() {
             return Err(Draw3dError::NonFiniteClearDepth);
+        }
+        if !(self.shade_sample_delta[0].is_finite() && self.shade_sample_delta[1].is_finite()) {
+            return Err(Draw3dError::NonFiniteShadeSampleDelta);
         }
         if self.shadow_scale_intensity > 256 {
             return Err(Draw3dError::InvalidShadowScale(self.shadow_scale_intensity));
@@ -1101,6 +1109,13 @@ impl DrawList {
         self.clear_depth
     }
 
+    /// Per-pixel TSP-vs-ISP sampling offset (`tsp_half - isp_half`) applied
+    /// when evaluating shading/fog depth independently of ISP coverage.
+    #[must_use]
+    pub const fn shade_sample_delta(&self) -> [f32; 2] {
+        self.shade_sample_delta
+    }
+
     /// Per-channel colour clamp lower bound (`FOG_CLAMP_MIN` as RGBA8).
     #[must_use]
     pub const fn clamp_min(&self) -> [u8; 4] {
@@ -1187,6 +1202,7 @@ pub struct DrawListBuilder {
     target: TargetDesc,
     clear_color: [u8; 4],
     clear_depth: f32,
+    shade_sample_delta: [f32; 2],
     clamp_min: [u8; 4],
     clamp_max: [u8; 4],
     fog: FogState,
@@ -1207,6 +1223,7 @@ impl DrawListBuilder {
             target,
             clear_color: [0, 0, 0, 255],
             clear_depth: 0.0,
+            shade_sample_delta: [0.0, 0.0],
             clamp_min: [0, 0, 0, 0],
             clamp_max: [255, 255, 255, 255],
             fog: FogState {
@@ -1236,6 +1253,13 @@ impl DrawListBuilder {
     #[must_use]
     pub const fn clear_depth(mut self, depth: f32) -> Self {
         self.clear_depth = depth;
+        self
+    }
+
+    /// Set the TSP-vs-ISP shading/fog sample delta in native pixels.
+    #[must_use]
+    pub const fn shade_sample_delta(mut self, delta: [f32; 2]) -> Self {
+        self.shade_sample_delta = delta;
         self
     }
 
@@ -1364,6 +1388,7 @@ impl DrawListBuilder {
             target: self.target,
             clear_color: self.clear_color,
             clear_depth: self.clear_depth,
+            shade_sample_delta: self.shade_sample_delta,
             clamp_min: self.clamp_min,
             clamp_max: self.clamp_max,
             fog: self.fog,
@@ -1996,7 +2021,13 @@ impl SoftwareFallbackBackend {
             ));
         }
         let mut needs_fog_table = false;
+        let has_tile_passes = !list.tile_passes().is_empty();
         for &cmd in list.commands() {
+            if !has_tile_passes && cmd.pass == DrawPassKind::ModifierVolume {
+                return Err(Draw3dError::UnsupportedFeature(
+                    "modifier volumes require tile passes",
+                ));
+            }
             validate_texture_id(cmd.texture_id, textures)?;
             if matches!(cmd.fog, FogMode3d::LookUpTable | FogMode3d::LookUpTable2) {
                 needs_fog_table = true;
@@ -2213,8 +2244,6 @@ fn execute_immediate(ctx: &RenderCtx<'_>) -> Result<ReadbackFrame, Draw3dError> 
         depth: vec![ctx.list.clear_depth(); pixel_count],
         punched: vec![false; pixel_count],
     };
-    let mut inside = vec![false; pixel_count];
-    let mut odd = vec![false; pixel_count];
     let full_clip = (0, 0, ctx.width, ctx.height);
 
     let commands = ctx.list.commands();
@@ -2223,14 +2252,13 @@ fn execute_immediate(ctx: &RenderCtx<'_>) -> Result<ReadbackFrame, Draw3dError> 
         let cmd = commands[idx];
         match cmd.pass {
             DrawPassKind::Opaque | DrawPassKind::PunchThrough => {
-                execute_immediate_opaque_or_pt(ctx, idx, &mut bufs, &inside);
+                execute_immediate_opaque_or_pt(ctx, idx, &mut bufs);
                 idx += 1;
             }
             DrawPassKind::ModifierVolume => {
-                apply_modifier_command(ctx, cmd, full_clip, &mut inside, &mut odd, |local| {
-                    Some(bufs.depth[local])
-                });
-                idx += 1;
+                return Err(Draw3dError::UnsupportedFeature(
+                    "modifier volumes require tile passes",
+                ));
             }
             DrawPassKind::Translucent
                 if cmd.translucent_sort == TranslucentSortMode::PerPixelAutoSort =>
@@ -2246,7 +2274,7 @@ fn execute_immediate(ctx: &RenderCtx<'_>) -> Result<ReadbackFrame, Draw3dError> 
                 rasterize_tile_translucent_autosort(ctx, &trans_indices, &[], full_clip, &mut bufs);
             }
             DrawPassKind::Translucent => {
-                rasterize_tile_translucent_presort(ctx, idx, full_clip, &mut bufs, Some(&inside));
+                rasterize_tile_translucent_presort(ctx, idx, full_clip, &mut bufs);
                 idx += 1;
             }
         }
@@ -2259,12 +2287,7 @@ fn execute_immediate(ctx: &RenderCtx<'_>) -> Result<ReadbackFrame, Draw3dError> 
     ReadbackFrame::new(ctx.width, ctx.height, rgba8)
 }
 
-fn execute_immediate_opaque_or_pt(
-    ctx: &RenderCtx<'_>,
-    cmd_idx: usize,
-    bufs: &mut FrameBuffers,
-    inside: &[bool],
-) {
+fn execute_immediate_opaque_or_pt(ctx: &RenderCtx<'_>, cmd_idx: usize, bufs: &mut FrameBuffers) {
     let cmd = ctx.list.commands()[cmd_idx];
     let clip = ctx.command_clip(cmd.clip);
     let start = usize::try_from(cmd.first_index).unwrap_or(0);
@@ -2278,17 +2301,13 @@ fn execute_immediate_opaque_or_pt(
             if !cmd.depth_compare.passes(z, bufs.depth[global_idx]) {
                 return;
             }
+            let (mut color, blend) = shade_triangle_at(ctx, cmd_idx, tri_offset, px, py, false);
             if cmd.pass == DrawPassKind::PunchThrough {
-                let (test_color, _) = shade_triangle_at(ctx, cmd_idx, tri_offset, px, py, false);
-                if test_color[3] < cmd.alpha_ref {
+                if color[3] < cmd.alpha_ref {
                     return;
                 }
-            }
-            let (mut color, blend) =
-                shade_triangle_at(ctx, cmd_idx, tri_offset, px, py, inside[global_idx]);
-            if cmd.pass == DrawPassKind::PunchThrough {
                 bufs.punched[global_idx] = true;
-                if !blend.enabled || !ctx.list.tile_passes().is_empty() {
+                if !blend.enabled {
                     color[3] = 255;
                 }
             }
@@ -2390,7 +2409,7 @@ fn run_tile_pass(
         match tile_pass.translucent_sort {
             TranslucentSortMode::SubmissionOrder => {
                 for &cmd_idx in &trans_cmds {
-                    rasterize_tile_translucent_presort(ctx, cmd_idx, tile_clip, bufs, None);
+                    rasterize_tile_translucent_presort(ctx, cmd_idx, tile_clip, bufs);
                 }
             }
             TranslucentSortMode::PerPixelAutoSort => {
@@ -2595,7 +2614,9 @@ fn apply_modifier_command(
 
     for tri_offset in (0..count).step_by(3) {
         let verts = ctx.triangle_verts(start + tri_offset, false);
-        for_each_covered_pixel(verts, ctx.scale, clip, cmd.cull, |px, py, z| {
+        // Modifier volumes match `top-pvr2` inclusive (`>= 0`) edge coverage so
+        // samples on shared diagonals toggle parity twice and cancel (U-5238).
+        for_each_covered_pixel_with_rule(verts, ctx.scale, clip, cmd.cull, true, |px, py, z| {
             let local_idx = ((py - top) as usize) * tw + ((px - left) as usize);
             if target_depth(local_idx).is_some_and(|pixel_z| z >= pixel_z) {
                 odd[local_idx] = !odd[local_idx];
@@ -2676,7 +2697,6 @@ fn rasterize_tile_translucent_presort(
     cmd_idx: usize,
     tile_clip: (u32, u32, u32, u32),
     bufs: &mut FrameBuffers,
-    inside_override: Option<&[bool]>,
 ) {
     let cmd = ctx.list.commands()[cmd_idx];
     let clip = intersect_bounds(tile_clip, ctx.command_clip(cmd.clip));
@@ -2694,8 +2714,7 @@ fn rasterize_tile_translucent_presort(
             if cmd.depth_write {
                 bufs.depth[global_idx] = z;
             }
-            let is_inside = inside_override.is_some_and(|flags| flags[global_idx]);
-            let (color, blend) = shade_triangle_at(ctx, cmd_idx, tri_offset, px, py, is_inside);
+            let (color, blend) = shade_triangle_at(ctx, cmd_idx, tri_offset, px, py, false);
             apply_blend_accumulators(
                 color,
                 &mut bufs.primary[global_idx],
@@ -2856,16 +2875,27 @@ fn edge_fn(a: [f64; 2], b: [f64; 2], p: [f64; 2]) -> f64 {
     (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
 }
 
+fn for_each_covered_pixel(
+    verts: [Vertex3d; 3],
+    scale: f64,
+    clip: (u32, u32, u32, u32),
+    cull: CullMode,
+    visit: impl FnMut(u32, u32, f32),
+) {
+    for_each_covered_pixel_with_rule(verts, scale, clip, cull, false, visit);
+}
+
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     clippy::float_cmp
 )]
-fn for_each_covered_pixel(
+fn for_each_covered_pixel_with_rule(
     mut verts: [Vertex3d; 3],
     scale: f64,
     clip: (u32, u32, u32, u32),
     cull: CullMode,
+    inclusive_edges: bool,
     mut visit: impl FnMut(u32, u32, f32),
 ) {
     let mut pts = verts.map(|v| {
@@ -2901,7 +2931,12 @@ fn for_each_covered_pixel(
         for px in start_x..end_x {
             let sample = [f64::from(px) + 0.5, f64::from(py) + 0.5];
             let weights = edges.map(|(i, j)| edge_fn(pts[i], pts[j], sample));
-            if (0..3).any(|i| weights[i] < 0.0 || (weights[i] == 0.0 && !top_left[i])) {
+            let outside = if inclusive_edges {
+                weights.iter().any(|&w| w < 0.0)
+            } else {
+                (0..3).any(|i| weights[i] < 0.0 || (weights[i] == 0.0 && !top_left[i]))
+            };
+            if outside {
                 continue;
             }
             let z = ((weights[0] * depths[0] + weights[1] * depths[1] + weights[2] * depths[2])
@@ -2909,6 +2944,32 @@ fn for_each_covered_pixel(
             visit(px, py, z);
         }
     }
+}
+
+#[allow(clippy::cast_possible_truncation)]
+fn eval_triangle_depth_at(
+    mut verts: [Vertex3d; 3],
+    scale: f64,
+    sample_x: f64,
+    sample_y: f64,
+) -> f32 {
+    let mut pts = verts.map(|v| {
+        [
+            f64::from(v.position[0]) * scale,
+            f64::from(v.position[1]) * scale,
+        ]
+    });
+    let mut area = edge_fn(pts[0], pts[1], pts[2]);
+    if area < 0.0 {
+        verts.swap(1, 2);
+        pts.swap(1, 2);
+        area = -area;
+    }
+    let edges = [(1, 2), (2, 0), (0, 1)];
+    let sample = [sample_x, sample_y];
+    let weights = edges.map(|(i, j)| edge_fn(pts[i], pts[j], sample));
+    let depths = verts.map(|v| f64::from(v.position[2]));
+    ((weights[0] * depths[0] + weights[1] * depths[1] + weights[2] * depths[2]) / area) as f32
 }
 
 struct TriangleEval {
@@ -3033,9 +3094,9 @@ fn shade_triangle_at(
     );
     if params.intensity < 256 {
         base = base.map(|ch| darken_channel(ch, params.intensity));
-        if !params.use_alpha {
-            base[3] = 0xFF;
-        }
+    }
+    if !params.use_alpha {
+        base[3] = 0xFF;
     }
 
     let offset = if params.has_offset {
@@ -3075,10 +3136,28 @@ fn shade_triangle_at(
         color = apply_color_clamp(color, ctx.list.clamp_min(), ctx.list.clamp_max());
     }
     let offset_alpha = params.has_offset.then_some(offset[3]);
+    let fog_depth = if matches!(
+        params.fog_mode,
+        FogMode3d::LookUpTable | FogMode3d::LookUpTable2
+    ) {
+        let delta = ctx.list.shade_sample_delta();
+        if delta[0].to_bits() == 0 && delta[1].to_bits() == 0 {
+            eval.depth
+        } else {
+            eval_triangle_depth_at(
+                params.verts,
+                ctx.scale,
+                f64::from(px) + 0.5 + f64::from(delta[0]) * ctx.scale,
+                f64::from(py) + 0.5 + f64::from(delta[1]) * ctx.scale,
+            )
+        }
+    } else {
+        eval.depth
+    };
     color = apply_fog(
         params.fog_mode,
         color,
-        eval.depth,
+        fog_depth,
         offset_alpha,
         ctx.list.fog(),
     );
@@ -4057,5 +4136,138 @@ mod tests {
             .submit_and_readback_with_textures(&list, Some(&EmptyLookup))
             .unwrap();
         assert_eq!(perspective.pixel(1, 1), Some([114, 43, 43, 255]));
+    }
+
+    #[test]
+    fn immediate_path_rejects_modifier_volumes_without_tile_passes() {
+        let target = TargetDesc::native_rgba8(4, 4);
+        let mut builder = DrawListBuilder::new(target);
+        let v0 = builder
+            .push_vertex(Vertex3d::colored(0.0, 0.0, 1.0, [255, 255, 255, 255]))
+            .unwrap();
+        let v1 = builder
+            .push_vertex(Vertex3d::colored(4.0, 0.0, 1.0, [255, 255, 255, 255]))
+            .unwrap();
+        let v2 = builder
+            .push_vertex(Vertex3d::colored(4.0, 4.0, 1.0, [255, 255, 255, 255]))
+            .unwrap();
+        let first = builder.push_triangle(v0, v1, v2).unwrap();
+        builder.push_command(DrawCommand {
+            pass: DrawPassKind::ModifierVolume,
+            modifier_op: ModifierVolumeOp::IncludeLast,
+            ..sample_triangle_command(first, 3)
+        });
+        let list = builder.build().unwrap();
+        let mut backend = SoftwareFallbackBackend::default();
+        assert_eq!(
+            backend.submit_and_readback(&list),
+            Err(Draw3dError::UnsupportedFeature(
+                "modifier volumes require tile passes"
+            ))
+        );
+    }
+
+    #[test]
+    fn use_alpha_false_forces_opaque_alpha_even_at_full_intensity() {
+        let target = TargetDesc::native_rgba8(4, 4);
+        let mut builder = DrawListBuilder::new(target).shadow_scale_intensity(256);
+        let v0 = builder
+            .push_vertex(Vertex3d::colored(0.0, 0.0, 0.5, [100, 120, 140, 40]))
+            .unwrap();
+        let v1 = builder
+            .push_vertex(Vertex3d::colored(4.0, 0.0, 0.5, [100, 120, 140, 40]))
+            .unwrap();
+        let v2 = builder
+            .push_vertex(Vertex3d::colored(4.0, 4.0, 0.5, [100, 120, 140, 40]))
+            .unwrap();
+        let first = builder.push_triangle(v0, v1, v2).unwrap();
+        builder.push_command(DrawCommand {
+            use_alpha: false,
+            ..sample_triangle_command(first, 3)
+        });
+        let list = builder.build().unwrap();
+        let mut backend = SoftwareFallbackBackend::default();
+        let frame = backend.submit_and_readback(&list).unwrap();
+        assert_eq!(frame.pixel(2, 1), Some([100, 120, 140, 255]));
+    }
+
+    #[test]
+    fn modifier_volumes_use_inclusive_edges_on_shared_diagonal() {
+        let target = TargetDesc::native_rgba8(4, 4);
+        let mut builder = DrawListBuilder::new(target)
+            .clear_color([0, 0, 0, 255])
+            .clear_depth(0.1)
+            .shadow_scale_intensity(128);
+        // Opaque quad covering 4x4 at z = 0.5 with CheapShadow.
+        let q0 = builder
+            .push_vertex(Vertex3d::colored(0.0, 0.0, 0.5, [200, 100, 80, 255]))
+            .unwrap();
+        let q1 = builder
+            .push_vertex(Vertex3d::colored(4.0, 0.0, 0.5, [200, 100, 80, 255]))
+            .unwrap();
+        let q2 = builder
+            .push_vertex(Vertex3d::colored(4.0, 4.0, 0.5, [200, 100, 80, 255]))
+            .unwrap();
+        let q3 = builder
+            .push_vertex(Vertex3d::colored(0.0, 4.0, 0.5, [200, 100, 80, 255]))
+            .unwrap();
+        let quad_first = builder.push_triangle(q0, q1, q2).unwrap();
+        let _ = builder.push_triangle(q0, q2, q3).unwrap();
+        builder.push_command(DrawCommand {
+            modifier_effect: ModifierEffect::CheapShadow,
+            ..sample_triangle_command(quad_first, 6)
+        });
+
+        // Two diagonal-splitting modifier triangles covering (0,0)..(4,4) at z = 0.8.
+        let m0 = builder
+            .push_vertex(Vertex3d::colored(0.0, 0.0, 0.8, [0, 0, 0, 0]))
+            .unwrap();
+        let m1 = builder
+            .push_vertex(Vertex3d::colored(4.0, 0.0, 0.8, [0, 0, 0, 0]))
+            .unwrap();
+        let m2 = builder
+            .push_vertex(Vertex3d::colored(4.0, 4.0, 0.8, [0, 0, 0, 0]))
+            .unwrap();
+        let m3 = builder
+            .push_vertex(Vertex3d::colored(0.0, 4.0, 0.8, [0, 0, 0, 0]))
+            .unwrap();
+        let mod_t0 = builder.push_triangle(m0, m1, m2).unwrap();
+        builder.push_command(DrawCommand {
+            pass: DrawPassKind::ModifierVolume,
+            modifier_op: ModifierVolumeOp::Normal,
+            ..sample_triangle_command(mod_t0, 3)
+        });
+        let mod_t1 = builder.push_triangle(m0, m2, m3).unwrap();
+        builder.push_command(DrawCommand {
+            pass: DrawPassKind::ModifierVolume,
+            modifier_op: ModifierVolumeOp::IncludeLast,
+            ..sample_triangle_command(mod_t1, 3)
+        });
+
+        builder.push_tile_pass(TilePassDesc {
+            clip: Rect {
+                x: 0,
+                y: 0,
+                width: 4,
+                height: 4,
+            },
+            keep_z: false,
+            keep_accumulators: false,
+            flush: true,
+            clear_background: true,
+            translucent_sort: TranslucentSortMode::PerPixelAutoSort,
+            first_command: 0,
+            command_count: 3,
+        });
+
+        let list = builder.build().unwrap();
+        let mut backend = SoftwareFallbackBackend::default();
+        let frame = backend.submit_and_readback(&list).unwrap();
+        // Off-diagonal pixels are inside once -> darkened to 0.5x ([100, 50, 40, 127]).
+        assert_eq!(frame.pixel(3, 0), Some([100, 50, 40, 127]));
+        assert_eq!(frame.pixel(0, 3), Some([100, 50, 40, 127]));
+        // Diagonal pixels sit on both edges -> toggled twice -> outside ([200, 100, 80, 255]).
+        assert_eq!(frame.pixel(1, 1), Some([200, 100, 80, 255]));
+        assert_eq!(frame.pixel(2, 2), Some([200, 100, 80, 255]));
     }
 }
