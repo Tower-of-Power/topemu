@@ -65,12 +65,22 @@ impl Console {
 
     /// The time in the schedule is over.
     pub fn maple_event(&mut self, at: u64) {
+        let _ = self.maple_event_notifying(at);
+    }
+
+    /// Like [`Self::maple_event`], returning `(phys_addr, byte_len)` when a
+    /// Maple reply or timeout wrote into main memory so transient Play block
+    /// caches can invalidate surgically.
+    pub(crate) fn maple_event_notifying(&mut self, at: u64) -> Option<(u32, u32)> {
         let exchange = self.schedule.exchange;
         self.set_exchange(Exchange::None, None);
         let step = self.board.maple.step();
         match (exchange, step) {
-            (Exchange::None, _) => {}
-            (Exchange::Delay, _) => self.board.maple_delay_over(),
+            (Exchange::None, _) => None,
+            (Exchange::Delay, _) => {
+                self.board.maple_delay_over();
+                None
+            }
             (
                 Exchange::Request,
                 Some(Step::Frame {
@@ -81,6 +91,10 @@ impl Console {
                 }),
             ) => {
                 let answered = self.request(port, address, words, reply, at);
+                let written = match (reply, answered) {
+                    (Some(dest), Some(reply_words)) => Some((dest, reply_words.saturating_mul(4))),
+                    _ => None,
+                };
                 let (exchange, time) = if let Some(words) = answered {
                     (Exchange::Reply, self.frame(words))
                 } else {
@@ -89,6 +103,7 @@ impl Console {
                     (Exchange::Silence, left.max(1))
                 };
                 self.set_exchange(exchange, Some(at + time));
+                written
             }
             (
                 Exchange::Silence,
@@ -108,6 +123,7 @@ impl Console {
                 });
                 self.store(reply, 0, NO_RESPONSE);
                 self.board.maple_done();
+                reply.map(|dest| (dest, 4))
             }
             (Exchange::Pattern, Some(Step::Line { port, pattern })) => {
                 if pattern == Pattern::Reset {
@@ -128,9 +144,11 @@ impl Console {
                     }
                 }
                 self.board.maple_done();
+                None
             }
             (Exchange::Request | Exchange::Reply | Exchange::Silence | Exchange::Pattern, _) => {
                 self.board.maple_done();
+                None
             }
         }
     }

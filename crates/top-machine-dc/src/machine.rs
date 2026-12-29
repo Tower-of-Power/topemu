@@ -723,7 +723,7 @@ impl Machine {
     }
 
     /// Ticks of the step that ended last.
-    fn clocks(&self) -> u64 {
+    pub(crate) fn clocks(&self) -> u64 {
         u64::from(self.chip.cpu.clocks()) * CORE
     }
 
@@ -739,15 +739,56 @@ impl Machine {
         Ok(())
     }
 
+    /// Drives events up to `tick` for a Play runner, forwarding every DMA
+    /// memory write to `on_dma_write` and signalling `on_reset` on watchdog or
+    /// `SB_SFRES` resets.
+    pub(crate) fn events_to_for_caller(
+        &mut self,
+        tick: u64,
+        caller: &impl Caller,
+        on_dma_write: &mut impl FnMut(u32, u32, bool),
+        on_reset: &mut impl FnMut(),
+    ) -> Result<(), Halt> {
+        let workers = caller.workers();
+        while self.due <= tick {
+            let watchdog = self
+                .console
+                .events_with_dma(&mut self.chip, self.due, on_dma_write)
+                .map_err(Halt::Media)?;
+            if let Some(kind) = watchdog {
+                self.chip.reset(kind);
+                on_reset();
+            }
+            if self.refresh_reporting_reset(workers) {
+                on_reset();
+            }
+        }
+        Ok(())
+    }
+
+    /// Runs [`Self::refresh_reporting_reset`] using `caller`'s render worker
+    /// executor so Play code does not name `Workers` directly.
+    pub(crate) fn refresh_for_caller(&mut self, caller: &impl Caller) -> bool {
+        self.refresh_reporting_reset(caller.workers())
+    }
+
     /// Does what the last part or event asked for and finds the next event.
     fn refresh(&mut self, workers: &dyn Workers) {
+        let _ = self.refresh_reporting_reset(workers);
+    }
+
+    /// Like [`Self::refresh`], returning `true` when `SB_SFRES` triggered a
+    /// console reset so transient Play caches can flush.
+    pub(crate) fn refresh_reporting_reset(&mut self, workers: &dyn Workers) -> bool {
         let console = &mut self.console;
         console.touched = false;
         let requests = console.board.take_requests();
         if requests.render {
             console.start_render(workers);
         }
+        let mut did_reset = false;
         if requests.reset {
+            did_reset = true;
             let pixel = console.pixel();
             console.picture_restarts();
             console.disc.silence();
@@ -760,6 +801,7 @@ impl Machine {
         }
         console.arm(&mut self.chip);
         self.due = console.due(&self.chip);
+        did_reset
     }
 }
 

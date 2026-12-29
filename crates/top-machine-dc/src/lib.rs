@@ -124,11 +124,15 @@ mod inspect;
 pub mod machine;
 mod maple;
 mod output;
+pub mod play;
 pub mod run;
 mod schedule;
 pub mod state;
 
 pub use machine::{BuildError, Halt, Machine, Setup, VmuError, VmuMount};
+pub use play::{
+    DcFastBus, DcMachineSlot, DcPlayMemoryPolicy, DcPlayRunSummary, DcPlayRunner, dc_canonical_phys,
+};
 pub use run::{Dc, DcExt, HostError, PowerOnError};
 pub use state::OTHER_VMU;
 pub use top_aica::clock::Clock as BatteryClock;

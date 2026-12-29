@@ -84,6 +84,7 @@ use crate::peripherals::scif::{SCFRDR2, SCFTDR2};
 use crate::peripherals::{
     EXTERNAL_MASK, StoreQueues, is_store_queue, store_queue_index, store_queue_target,
 };
+use crate::play::fast_mem::{FastMemoryBus, FastMemoryConfig};
 use crate::port::Port;
 use crate::rtc::Rtc;
 use crate::sci::Sci;
@@ -383,16 +384,67 @@ impl Sh7750 {
         })
     }
 
-    /// Runs one Exact step while recording writes, cache-maintenance ops,
+    /// Runs one Exact part step while recording writes, cache-maintenance ops,
     /// TLB changes, and P4 accesses for the Play cache invalidator.
-    pub(crate) fn step_with_effects<E: External + ?Sized>(
+    pub(crate) fn part_with_fetch_and_effects<E: External + ?Sized>(
+        &mut self,
+        external: &mut E,
+    ) -> (Option<Event>, Option<(u32, u16)>, MemoryEffects) {
+        let mut sink = RecordEffects::default();
+        let mut fetched = None;
+        let event = self.run_with_sink(external, &mut sink, |ubc, cpu, inside, asid| {
+            let event = ubc.part(cpu, inside, asid);
+            if event != Some(Event::Exception(Exception::UserBreakBefore)) {
+                fetched = inside.fetched;
+            }
+            event
+        });
+        let mut effects = sink.0;
+        if matches!(event, Some(Event::Blocked(_)))
+            || matches!(event, Some(Event::Exception(e)) if e.is_reset())
+        {
+            effects.chip_reset = true;
+        }
+        (event, fetched, effects)
+    }
+
+    /// Runs one Exact step on a [`FastMemoryBus`] (always routing accesses
+    /// through the slow [`External`] path) while updating per-part access
+    /// offsets and recording invalidation effects for Play fallback.
+    pub(crate) fn step_with_effects_fast<E: FastMemoryBus + ?Sized>(
         &mut self,
         external: &mut E,
     ) -> (Event, MemoryEffects) {
         let mut sink = RecordEffects::default();
-        let event = self.run_with_sink(external, &mut sink, |ubc, cpu, inside, asid| {
-            ubc.step(cpu, inside, asid)
-        });
+        let asid = self.on_chip.mmu.asid();
+        let mut inside = InsideFast {
+            external,
+            user: !self.cpu.regs.privileged(),
+            causes: Causes::of(&self.cpu),
+            ubc: self.ubc,
+            on_chip: &mut self.on_chip,
+            late: [None; 2],
+            touched: false,
+            part_synced: false,
+            fetched: None,
+            sink: &mut sink,
+            fast_config: FastMemoryConfig::disabled(),
+            counts: FastAccessCounts::default(),
+            part_offset: 0,
+        };
+        let event = self.ubc.step(&mut self.cpu, &mut inside, asid);
+        let InsideFast { late, touched, .. } = inside;
+        for (address, value) in late.into_iter().flatten() {
+            self.write_late(address, value);
+        }
+        if touched {
+            self.on_chip.update_lines();
+        }
+        match event {
+            Event::Exception(exception) => self.after_exception(exception),
+            Event::Blocked(_) => self.reset(Reset::Manual),
+            _ => {}
+        }
         let mut effects = sink.0;
         if matches!(event, Event::Blocked(_))
             || matches!(event, Event::Exception(e) if e.is_reset())
@@ -402,18 +454,22 @@ impl Sh7750 {
         (event, effects)
     }
 
-    /// Executes one decoded memory instruction on the chip's `Inside` bus,
-    /// applying late register writes and request-line updates identically to
-    /// [`Self::step`] while recording invalidation effects for Play.
-    pub(crate) fn execute_memory_play<E: External + ?Sized>(
+    /// Executes one decoded memory instruction using the direct-RAM fast path
+    /// and fast Store Queue burst path when `fast_config.enabled` is set,
+    /// keeping operand-cache RAM (`CCR.OCE && CCR.ORA`), P4 registers, MMU
+    /// translation, late writes, and surgical invalidation bit-identical to
+    /// [`Self::step`].
+    pub(crate) fn execute_memory_play_fast<E: FastMemoryBus + ?Sized>(
         &mut self,
         external: &mut E,
         op: Op,
         word: u16,
         pc: u32,
-    ) -> (Result<bool, Fault>, MemoryEffects) {
+        fast_config: FastMemoryConfig,
+        initial_part_offset: u64,
+    ) -> (Result<bool, Fault>, MemoryEffects, FastAccessCounts) {
         let mut sink = RecordEffects::default();
-        let mut inside = Inside {
+        let mut inside = InsideFast {
             external,
             user: !self.cpu.regs.privileged(),
             causes: Causes::of(&self.cpu),
@@ -421,18 +477,27 @@ impl Sh7750 {
             on_chip: &mut self.on_chip,
             late: [None; 2],
             touched: false,
+            part_synced: false,
             fetched: None,
             sink: &mut sink,
+            fast_config,
+            counts: FastAccessCounts::default(),
+            part_offset: initial_part_offset,
         };
         let result = execute_memory(&mut self.cpu.regs, &mut inside, op, word, pc);
-        let Inside { late, touched, .. } = inside;
+        let InsideFast {
+            late,
+            touched,
+            counts,
+            ..
+        } = inside;
         for (address, value) in late.into_iter().flatten() {
             self.write_late(address, value);
         }
         if touched {
             self.on_chip.update_lines();
         }
-        (result, sink.0)
+        (result, sink.0, counts)
     }
 
     /// Enters an exception from Play block execution using the exact same
@@ -1308,6 +1373,420 @@ impl<E: External + ?Sized, S: EffectsSink> Bus for Inside<'_, E, S> {
     }
 
     fn cache_block(&mut self, op: CacheOp, address: u32) -> Result<(), Fault> {
+        let access = match op {
+            CacheOp::Invalidate => Access::Write,
+            CacheOp::Purge | CacheOp::WriteBack => Access::Read,
+        };
+        if !is_store_queue(address) {
+            if let Target::External(phys) = self.data(address, access)? {
+                self.sink.on_cache_block(phys);
+            }
+        }
+        Ok(())
+    }
+
+    fn load_tlb(&mut self) {
+        self.sink.on_ldtlb(&self.on_chip.mmu);
+        self.on_chip.mmu.load();
+    }
+
+    fn set_privileged(&mut self, privileged: bool) {
+        self.user = !privileged;
+    }
+}
+
+/// Per-instruction fast-memory telemetry deltas returned by
+/// [`Sh7750::execute_memory_play_fast`].
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct FastAccessCounts {
+    pub fast_reads: u64,
+    pub fast_writes: u64,
+    pub slow_fallbacks: u64,
+    pub sq_fast_ram_bursts: u64,
+    pub sq_slow_bursts: u64,
+}
+
+/// Play-profile memory adapter wrapping a [`FastMemoryBus`].
+///
+/// Resolves on-chip OC-RAM (`0x7C00_0000..=0x7FFF_FFFF` with `CCR.OCE &&
+/// CCR.ORA`), P4 registers/arrays, Store Queue fills, and MMU translations
+/// identically to [`Inside`], and routes `Target::External(phys)` reads,
+/// writes, and 32-byte Store Queue `PREF` bursts through the direct fast path
+/// when `fast_config.enabled` is set.
+struct InsideFast<'a, E: ?Sized, S> {
+    external: &'a mut E,
+    on_chip: &'a mut OnChip,
+    user: bool,
+    causes: Causes,
+    ubc: Ubc,
+    late: [Option<(u32, u32)>; 2],
+    /// Step-wide flag: at least one on-chip register was touched, so
+    /// `on_chip.update_lines()` must run at the end of the step.
+    touched: bool,
+    /// Per-part flag: resets on every `begin_part_access()` so multi-access
+    /// instructions (such as `MAC.L`, `TAS.B`, `AND.B`) synchronise on-chip
+    /// clocks via `external.owed()` before EACH register-access part.
+    part_synced: bool,
+    fetched: Option<(u32, u16)>,
+    sink: &'a mut S,
+    fast_config: FastMemoryConfig,
+    counts: FastAccessCounts,
+    part_offset: u64,
+}
+
+impl<E: ?Sized, S> InsideFast<'_, E, S> {
+    const fn direct(address: u32) -> Target {
+        let physical = address & EXTERNAL_MASK;
+        if in_area_7(physical) {
+            Target::Nothing
+        } else {
+            Target::External(physical)
+        }
+    }
+
+    const fn translated(physical: u32) -> Target {
+        if in_area_7(physical) {
+            Target::Register(physical | P4)
+        } else {
+            Target::External(physical)
+        }
+    }
+
+    fn instruction(mmu: &mut Mmu, address: u32, user: bool) -> Result<Target, Fault> {
+        Ok(match address >> 29 {
+            4 | 5 => Self::direct(address),
+            7 => Target::Nothing,
+            _ if mmu.on() => {
+                let physical = mmu
+                    .fetch(address, user)
+                    .map_err(|exception| Fault { exception, address })?;
+                Self::direct(physical)
+            }
+            _ => Self::direct(address),
+        })
+    }
+
+    fn data(&mut self, address: u32, access: Access) -> Result<Target, Fault> {
+        match address >> 29 {
+            4 | 5 => Ok(Self::direct(address)),
+            7 if is_store_queue(address) => {
+                self.check_queue(address, access)?;
+                Ok(Target::Nothing)
+            }
+            7 if address >= REGISTERS || address >> 27 == 0xF000_0000 >> 27 => {
+                Ok(Target::Register(address))
+            }
+            7 => Ok(Target::Nothing),
+            _ => {
+                // Operand-cache RAM (CCR.OCE && CCR.ORA) always takes priority
+                // over external RAM and MMU translation.
+                if let Some(offset) = self.on_chip.cache.ram_offset(address) {
+                    return Ok(Target::Ram(offset));
+                }
+                if !self.on_chip.mmu.on() {
+                    return Ok(Self::direct(address));
+                }
+                self.translate(address, access).map(Self::translated)
+            }
+        }
+    }
+
+    fn translate(&mut self, address: u32, access: Access) -> Result<u32, Fault> {
+        self.on_chip
+            .mmu
+            .data(address, access, self.user)
+            .map_err(|exception| Fault { exception, address })
+    }
+
+    fn check_queue(&mut self, address: u32, access: Access) -> Result<Option<u32>, Fault> {
+        if self.user && self.on_chip.mmu.queues_privileged() {
+            let exception = match access {
+                Access::Read => Exception::DataAddressErrorRead,
+                Access::Write => Exception::DataAddressErrorWrite,
+            };
+            return Err(Fault { exception, address });
+        }
+        if !self.on_chip.mmu.on() {
+            return Ok(None);
+        }
+        self.translate(address, access).map(Some)
+    }
+
+    fn register_value(&mut self, address: u32) -> u32 {
+        let place = address & !3;
+        let value = match place {
+            TEA => self.causes.tea,
+            TRA => self.causes.tra,
+            EXPEVT => self.causes.expevt,
+            INTEVT => self.causes.intevt,
+            _ => match self.ubc.read(place) {
+                Some(value) => value,
+                None => self.on_chip.read(place),
+            },
+        };
+        value >> (8 * (address & 3))
+    }
+}
+
+impl<E: FastMemoryBus + ?Sized, S: EffectsSink> InsideFast<'_, E, S> {
+    #[inline]
+    fn begin_part_access(&mut self) {
+        self.external.set_access_part_offset(self.part_offset);
+        self.part_offset += 1;
+        self.part_synced = false;
+    }
+
+    fn touch(&mut self) {
+        self.touched = true;
+        if self.part_synced {
+            return;
+        }
+        self.part_synced = true;
+        let owed = self.external.owed();
+        if owed != Owed::default() {
+            let _ = self.on_chip.cpg.advance(owed.core);
+            self.on_chip.bsc.advance(owed.bus);
+            self.on_chip
+                .peripheral_clocks(owed.peripheral, self.external);
+        }
+    }
+
+    fn register(&mut self, address: u32) -> u32 {
+        self.sink.on_p4_read(address);
+        self.touch();
+        self.register_value(address)
+    }
+
+    fn set_register(&mut self, address: u32, value: u32, logical: u32) -> Result<(), Fault> {
+        self.touch();
+        let place = address & !3;
+        let value = value << (8 * (address & 3));
+        self.sink.on_p4_write(place, value, &self.on_chip.mmu);
+        if matches!(place, TEA | TRA | EXPEVT | INTEVT) || self.ubc.read(place).is_some() {
+            let free = usize::from(self.late[0].is_some());
+            self.late[free] = Some((place, value));
+            return Ok(());
+        }
+        self.on_chip.write(place, value).map_err(|exception| Fault {
+            exception,
+            address: logical,
+        })
+    }
+
+    fn long(&mut self, target: &Target, offset: u32) -> u32 {
+        match *target {
+            Target::External(address) => {
+                let phys = address + offset;
+                if self.fast_config.enabled {
+                    if let Some(val) = self.external.fast_read32(phys) {
+                        self.counts.fast_reads += 1;
+                        return val;
+                    }
+                }
+                self.counts.slow_fallbacks += 1;
+                self.sink.on_ext_read(phys);
+                self.external.read32(phys)
+            }
+            Target::Ram(at) => self.on_chip.cache.ram_read32(at + offset as usize),
+            Target::Register(address) => self.register(address + offset),
+            Target::Nothing => 0,
+        }
+    }
+
+    fn set_long(
+        &mut self,
+        target: &Target,
+        offset: u32,
+        value: u32,
+        logical: u32,
+    ) -> Result<(), Fault> {
+        match *target {
+            Target::External(address) => {
+                let phys = address + offset;
+                self.sink.on_ext_write(phys, 4);
+                if self.fast_config.enabled && self.external.fast_write32(phys, value) {
+                    self.counts.fast_writes += 1;
+                    return Ok(());
+                }
+                self.counts.slow_fallbacks += 1;
+                self.external.write32(phys, value);
+            }
+            Target::Ram(at) => self.on_chip.cache.ram_write32(at + offset as usize, value),
+            Target::Register(address) => {
+                return self.set_register(address + offset, value, logical);
+            }
+            Target::Nothing if is_store_queue(logical) => {
+                self.on_chip.queues.write(logical + offset, value);
+            }
+            Target::Nothing => {}
+        }
+        Ok(())
+    }
+}
+
+impl<E: FastMemoryBus + ?Sized, S: EffectsSink> Bus for InsideFast<'_, E, S> {
+    fn fetch(&mut self, address: u32) -> Result<u16, Fault> {
+        self.begin_part_access();
+        let target = Self::instruction(&mut self.on_chip.mmu, address, self.user)?;
+        let word = match target {
+            Target::External(address) => self.external.fetch16(address),
+            _ => 0,
+        };
+        self.fetched = Some((address, word));
+        Ok(word)
+    }
+
+    fn read8(&mut self, address: u32) -> Result<u8, Fault> {
+        self.begin_part_access();
+        Ok(match self.data(address, Access::Read)? {
+            Target::External(phys) => {
+                if self.fast_config.enabled {
+                    if let Some(val) = self.external.fast_read8(phys) {
+                        self.counts.fast_reads += 1;
+                        return Ok(val);
+                    }
+                }
+                self.counts.slow_fallbacks += 1;
+                self.sink.on_ext_read(phys);
+                self.external.read8(phys)
+            }
+            Target::Ram(offset) => self.on_chip.cache.ram_read8(offset),
+            Target::Register(address) => self.register(address) as u8,
+            Target::Nothing => 0,
+        })
+    }
+
+    fn read16(&mut self, address: u32) -> Result<u16, Fault> {
+        self.begin_part_access();
+        Ok(match self.data(address, Access::Read)? {
+            Target::External(phys) => {
+                if self.fast_config.enabled {
+                    if let Some(val) = self.external.fast_read16(phys) {
+                        self.counts.fast_reads += 1;
+                        return Ok(val);
+                    }
+                }
+                self.counts.slow_fallbacks += 1;
+                self.sink.on_ext_read(phys);
+                self.external.read16(phys)
+            }
+            Target::Ram(offset) => self.on_chip.cache.ram_read16(offset),
+            Target::Register(address) => self.register(address) as u16,
+            Target::Nothing => 0,
+        })
+    }
+
+    fn read32(&mut self, address: u32) -> Result<u32, Fault> {
+        self.begin_part_access();
+        let target = self.data(address, Access::Read)?;
+        Ok(self.long(&target, 0))
+    }
+
+    fn read64(&mut self, address: u32) -> Result<u64, Fault> {
+        self.begin_part_access();
+        let target = self.data(address, Access::Read)?;
+        if let Target::External(phys) = target {
+            if self.fast_config.enabled {
+                if let Some(val) = self.external.fast_read64(phys) {
+                    self.counts.fast_reads += 1;
+                    return Ok(val);
+                }
+            }
+        }
+        let high = self.long(&target, 0);
+        let low = self.long(&target, 4);
+        Ok((u64::from(high) << 32) | u64::from(low))
+    }
+
+    fn write8(&mut self, address: u32, value: u8) -> Result<(), Fault> {
+        self.begin_part_access();
+        match self.data(address, Access::Write)? {
+            Target::External(phys) => {
+                self.sink.on_ext_write(phys, 1);
+                if self.fast_config.enabled && self.external.fast_write8(phys, value) {
+                    self.counts.fast_writes += 1;
+                    return Ok(());
+                }
+                self.counts.slow_fallbacks += 1;
+                self.external.write8(phys, value);
+            }
+            Target::Ram(offset) => self.on_chip.cache.ram_write8(offset, value),
+            Target::Register(at) => return self.set_register(at, value.into(), address),
+            Target::Nothing => {}
+        }
+        Ok(())
+    }
+
+    fn write16(&mut self, address: u32, value: u16) -> Result<(), Fault> {
+        self.begin_part_access();
+        match self.data(address, Access::Write)? {
+            Target::External(phys) => {
+                self.sink.on_ext_write(phys, 2);
+                if self.fast_config.enabled && self.external.fast_write16(phys, value) {
+                    self.counts.fast_writes += 1;
+                    return Ok(());
+                }
+                self.counts.slow_fallbacks += 1;
+                self.external.write16(phys, value);
+            }
+            Target::Ram(offset) => self.on_chip.cache.ram_write16(offset, value),
+            Target::Register(at) => return self.set_register(at, value.into(), address),
+            Target::Nothing => {}
+        }
+        Ok(())
+    }
+
+    fn write32(&mut self, address: u32, value: u32) -> Result<(), Fault> {
+        self.begin_part_access();
+        let target = self.data(address, Access::Write)?;
+        self.set_long(&target, 0, value, address)
+    }
+
+    fn write64(&mut self, address: u32, value: u64) -> Result<(), Fault> {
+        self.begin_part_access();
+        let target = self.data(address, Access::Write)?;
+        if let Target::External(phys) = target {
+            if self.fast_config.enabled {
+                self.sink.on_ext_write(phys, 8);
+                if self.external.fast_write64(phys, value) {
+                    self.counts.fast_writes += 1;
+                    return Ok(());
+                }
+                self.counts.slow_fallbacks += 1;
+                self.external.write32(phys, (value >> 32) as u32);
+                self.external.write32(phys + 4, value as u32);
+                return Ok(());
+            }
+        }
+        self.set_long(&target, 0, (value >> 32) as u32, address)?;
+        self.set_long(&target, 4, value as u32, address)
+    }
+
+    fn prefetch(&mut self, address: u32) -> Result<(), Fault> {
+        self.begin_part_access();
+        if !is_store_queue(address) {
+            return Ok(());
+        }
+        let target = match self.check_queue(address, Access::Read)? {
+            Some(physical) => physical & !(BURST as u32 - 1),
+            None => store_queue_target(address, self.on_chip.qacr[store_queue_index(address)]),
+        };
+        let data = self.on_chip.queues.block(address);
+        self.sink.on_ext_write(target, BURST as u32);
+        if self.fast_config.enabled
+            && self.fast_config.fast_store_queues
+            && self.external.fast_write_burst(target, &data)
+        {
+            self.counts.sq_fast_ram_bursts += 1;
+            return Ok(());
+        }
+        self.counts.sq_slow_bursts += 1;
+        self.external.write_burst(target, &data);
+        Ok(())
+    }
+
+    fn cache_block(&mut self, op: CacheOp, address: u32) -> Result<(), Fault> {
+        self.begin_part_access();
         let access = match op {
             CacheOp::Invalidate => Access::Write,
             CacheOp::Purge | CacheOp::WriteBack => Access::Read,
