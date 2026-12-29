@@ -19,8 +19,11 @@
 //! selects the area in the get-TOC packet. Official \[2] §6.1.1, §8.2.
 //!
 //! [`GdRom`] is the drive. The disc is a [`top_disc::CdMedia`] that stays
-//! with the owner. The crate has no clock: [`Wait`] and [`Motion`] say what
-//! is going on and the owner decides how long it takes (U-5261).
+//! with the owner. The drive holds no internal clock; [`Wait`] and [`Motion`]
+//! describe active electronics and mechanical phases, and [`timing`] provides
+//! the deterministic GD-ROM timing model (spin-up, distance and
+//! density-crossing seek curve, CAV/CLV read cadence, and G1 DMA mode
+//! pacing) in nanoseconds (U-5261).
 //!
 //! ## Register map
 //!
@@ -192,12 +195,34 @@
 //! These rates describe the emulator scheduler. `WashingtonDC` delays
 //! PIO reads by 1/1024 s and limits blocks to 32 KiB (`single-source` \[7]).
 //!
-//! **Current model** \[8]. The machine allows 1 ms for reset, 10 µs for
-//! command, block and final status waits and 100 µs for packet execution.
-//! A sector costs 1/900 s plus 100 ms if the head must move and 1 s if
-//! stopped. Consecutive sectors start at the updated head. G1 costs
-//! another 192 bus clocks per 32 bytes. These are placeholders. Actual
-//! motion and command latencies remain `unknown` (U-5261).
+//! **Current model (GD-08)** \[8]. [`timing`] supplies deterministic integer
+//! durations used by [`GdRom::wait_duration_ns`], [`GdRom::motion_duration_ns`]
+//! and `top-machine-dc`:
+//!
+//! - Electronics waits: 1 ms for reset, 10 µs for command, PIO inter-block and
+//!   final status handoffs, and 100 µs for packet decode.
+//! - Spin-up: 1,000 ms for a cold disc load (tray close / reset with TOC read)
+//!   and 800 ms to restart the spindle from standby.
+//! - Seek curve: zero seek cost for consecutive sector streaming (`from == to`
+//!   in [`Wait::Sector`]); 100 µs for an explicit zero-distance seek command;
+//!   for non-zero seeks, 80 ms head settle and rotational latency plus a
+//!   square-root sled curve up to 220 ms over full stroke (`549,150` frames,
+//!   ~207 ms at one-third stroke, within Sega's 250 ms official bound \[1]
+//!   §4.1.1), plus 150 ms when crossing the GD-ROM single-/high-density
+//!   boundary (`45,150` FAD).
+//! - Read rate: 4× (300 sectors/s) in single-density areas (all CD media and
+//!   below `45,150` FAD on GD-ROM), and 6×–12× CAV (450–900 sectors/s, growing
+//!   with spiral radius) across the GD-ROM high-density area (`45,150`..=
+//!   `549,300` FAD), capped by the `SetMode` (`0x12`) speed setting when set.
+//! - G1 DMA pacing: 32-byte burst durations from 15.36 µs (SWDMA mode 0,
+//!   2.1 MB/s) down to 1.92 µs (MWDMA mode 2, 16.6 MB/s default) per the
+//!   `SetFeatures` (`0xEF`) transfer mode.
+//! - Cancellation: opening the lid clears any active [`Motion`] and shortens
+//!   an invalidated in-flight [`Wait::Sector`] to 10 µs so `Sense::NO_DISC` is
+//!   reported promptly; ATA soft reset and `NOP` abort active waits.
+//!
+//! Hardware measurements for the seek curve, spin-up, density switch and
+//! phase handoff delays remain `unknown` (U-5261).
 //!
 //! A useful trace distinguishes the two completions. Request two
 //! 2048-byte sectors by DMA and fetch them in two 2048-byte transfers.
@@ -243,8 +268,9 @@
 //!    `crates/top-gdrom/src/lib.rs:105-108`, `crates/top-gdrom/src/command.rs:142-159`,
 //!    `crates/top-gdrom/src/reply.rs:94-137`, `crates/top-gdrom/src/sector.rs:22-25,65-74`,
 //!    `crates/top-gdrom/src/drive.rs:314-325,392-435,575-631,757-769`,
+//!    `crates/top-gdrom/src/timing.rs` (GD-08 timing model),
 //!    `crates/top-gdrom/tests/drive.rs:669-688`,
-//!    `crates/top-holly/src/sb.rs:156,181`, `crates/top-machine-dc/src/schedule.rs:36-38,219-246`,
+//!    `crates/top-holly/src/sb.rs:156,181`, `crates/top-machine-dc/src/schedule.rs`,
 //!    `crates/top-time/src/dc.rs:37,114`.
 
 #![no_std]
@@ -258,6 +284,7 @@ pub mod regs;
 pub mod reply;
 pub mod sector;
 pub mod sense;
+pub mod timing;
 
 pub use drive::{DriveState, GdRom, Motion, Submission, Wait};
 pub use modes::Identity;

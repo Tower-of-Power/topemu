@@ -6,7 +6,7 @@ use alloc::boxed::Box;
 
 use top_disc::{CdMedia, DiscSet, Lid, LidAction, LidError, MediaFault};
 use top_gdrom::sector::SECTOR_LEN;
-use top_gdrom::{GdRom, Identity};
+use top_gdrom::{GdRom, Identity, Wait};
 use top_state::Pod;
 
 use crate::console::Console;
@@ -165,6 +165,9 @@ impl Console {
                     drive.open_lid();
                 }
             });
+            if lid.is_open() && matches!(self.board.drive.wait(), Some(Wait::Sector { .. })) {
+                self.schedule.drive_wait = None;
+            }
         }
         Ok(())
     }

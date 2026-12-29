@@ -12,7 +12,7 @@ use top_bus::work::{Job, Workers};
 use top_dc::board::{Board, Memories};
 use top_dc::{ConsoleProfile, graphics, map};
 use top_disc::DiscSet;
-use top_gdrom::Motion;
+use top_gdrom::{Motion, Wait};
 use top_holly::bus_dma::Channel;
 use top_holly::core_regs::{FB_R_CTRL, FbRCtrl};
 use top_holly::render::Duration;
@@ -69,6 +69,8 @@ pub struct Console {
     /// ADR-0070 T2 unit tags of docked VMUs (zeros when empty or unnamed).
     pub vmu_units: [[[u8; 32]; SOCKETS]; PORTS],
     pub schedule: Schedule,
+    /// The electronics wait of the drive that the schedule waits for.
+    pub wait: Option<Wait>,
     /// The motion of the drive that the schedule waits for.
     pub motion: Option<Motion>,
     pub discs: DiscSet,
@@ -105,6 +107,7 @@ impl Console {
             vmus: array::from_fn(|_| array::from_fn(|_| None)),
             vmu_units: [[[0; 32]; SOCKETS]; PORTS],
             schedule: Schedule::power_on(),
+            wait: None,
             motion: None,
             discs,
             disc,

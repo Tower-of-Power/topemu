@@ -4,7 +4,7 @@
 //! The values marked `choice` stand for durations that no document gives. They
 //! have the right order of magnitude, no more.
 
-use top_gdrom::{Motion, Wait};
+use top_gdrom::{GdRom, Wait, timing};
 use top_holly::bus_dma::Channel;
 use top_holly::maple::{DELAY_UNIT_NS, Pattern, TIMEOUT_UNIT_NS};
 use top_state::Pod;
@@ -33,9 +33,6 @@ pub const ROOT_UNIT: u64 = 4 * BUS;
 /// 32 bytes over the G2 bus, 16 bits wide at 25 MHz (\[1] §4.2), without the
 /// time for the address.
 const G2_UNIT: u64 = 16 * 4 * BUS;
-/// 32 bytes from the drive, at the 16.6 MB/s of its fastest transfer mode
-/// (`choice`, U-5244).
-const G1_UNIT: u64 = 192 * BUS;
 
 /// More than any piece of work takes. The longest are 65,535 seconds until
 /// the drive goes to standby.
@@ -196,15 +193,22 @@ pub const fn nanoseconds(tick: u64) -> u64 {
     tick / MICROSECOND * 1_000 + tick % MICROSECOND * 1_000 / MICROSECOND
 }
 
+/// Converts nanoseconds to board ticks without overflowing.
+pub const fn ticks_from_ns(ns: u64) -> u64 {
+    let seconds = ns / 1_000_000_000;
+    let rem = ns % 1_000_000_000;
+    seconds * SECOND + rem / 1_000 * MICROSECOND + rem % 1_000 * MICROSECOND / 1_000
+}
+
 /// Whole cycles of the crystal at `tick`.
 pub const fn crystal_cycles(tick: u64) -> u64 {
     tick / SECOND * CRYSTAL_HZ + tick % SECOND * CRYSTAL_HZ / SECOND
 }
 
 /// 32 bytes on a channel of Holly's bus DMA.
-pub const fn channel_unit(channel: Channel) -> u64 {
+pub const fn channel_unit(channel: Channel, drive: &GdRom) -> u64 {
     match channel {
-        Channel::Drive => G1_UNIT,
+        Channel::Drive => ticks_from_ns(drive.dma_burst_ns()),
         Channel::Sound | Channel::External1 | Channel::External2 | Channel::Debug => G2_UNIT,
         Channel::Graphics => ROOT_UNIT,
     }
@@ -216,33 +220,37 @@ pub fn dmac_unit(bytes: u32, both: bool) -> u64 {
     u64::from(bytes.div_ceil(8)) * if both { 2 * BUS } else { BUS }
 }
 
-/// Work of the drive's electronics (`choice`, U-5261).
-pub const fn drive_wait(wait: Wait) -> u64 {
-    match wait {
-        Wait::Reset => MILLISECOND,
-        Wait::Command | Wait::Block | Wait::Status => 10 * MICROSECOND,
-        Wait::Packet => 100 * MICROSECOND,
-        Wait::Sector { from, to, spin_up } => {
-            DcTimebase::DISC_SECTOR_12X + seek(from, to) + spin(spin_up)
+/// Work of the drive's electronics (`top_gdrom::timing`, U-5261).
+pub const fn drive_wait(drive: &GdRom) -> Option<u64> {
+    let Some(wait) = drive.wait() else {
+        return None;
+    };
+    let Some(ns) = drive.wait_duration_ns() else {
+        return None;
+    };
+    let ticks = match wait {
+        Wait::Sector { to, .. } => {
+            let period_ns = timing::sector_period_ns(drive.disc_format(), to, drive.read_speed());
+            if ns >= period_ns {
+                let sps = timing::sectors_per_second(drive.disc_format(), to, drive.read_speed());
+                ticks_from_ns(ns - period_ns) + SECOND / (sps as u64)
+            } else {
+                ticks_from_ns(ns)
+            }
         }
-    }
+        Wait::Reset | Wait::Command | Wait::Packet | Wait::Block | Wait::Status => {
+            ticks_from_ns(ns)
+        }
+    };
+    Some(ticks)
 }
 
-/// Work of the drive's mechanism (`choice`, U-5261).
-pub fn drive_motion(motion: Motion) -> u64 {
-    match motion {
-        Motion::Load => spin(true),
-        Motion::Seek { from, to, spin_up } => seek(from, to) + spin(spin_up),
-        Motion::Idle { seconds } => u64::from(seconds.max(1)) * SECOND,
-    }
-}
-
-const fn seek(from: u32, to: u32) -> u64 {
-    if from == to { 0 } else { 100 * MILLISECOND }
-}
-
-const fn spin(needed: bool) -> u64 {
-    if needed { SECOND } else { 0 }
+/// Work of the drive's mechanism (`top_gdrom::timing`, U-5261).
+pub const fn drive_motion(drive: &GdRom) -> Option<u64> {
+    let Some(ns) = drive.motion_duration_ns() else {
+        return None;
+    };
+    Some(ticks_from_ns(ns))
 }
 
 /// A Maple frame of `words` words with its parity byte.
@@ -281,6 +289,10 @@ mod tests {
     #[test]
     fn conversions_do_not_lose_a_unit() {
         assert_eq!(nanoseconds(SECOND), 1_000_000_000);
+        assert_eq!(ticks_from_ns(1_000_000_000), SECOND);
+        assert_eq!(ticks_from_ns(1_000_000), MILLISECOND);
+        assert_eq!(ticks_from_ns(10_000), 10 * MICROSECOND);
+        assert_eq!(ticks_from_ns(65_535_000_000_000), 65_535 * SECOND);
         assert_eq!(nanoseconds(CORE * 1_995), 10_000);
         assert_eq!(nanoseconds(DcTimebase::HORIZON) / 1_000_000_000, 45_865_516);
         assert_eq!(crystal_cycles(SECOND - 1), CRYSTAL_HZ - 1);
