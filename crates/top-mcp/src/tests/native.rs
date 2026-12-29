@@ -359,6 +359,16 @@ fn native_compares_frames_audio_and_restores_best() {
     let pcm = fs::read(&wav).unwrap();
     assert_eq!(&pcm[44..48], &[0x34, 0x12, 0xff, 0xff]);
     call(&mut s, "audio.export_wav", json!({"path":wav})).unwrap();
+    assert_eq!(fs::read(&wav).unwrap(), pcm);
+    let args = json!({"path":wav,"ac_coupled":true});
+    let coupled = call(&mut s, "audio.export_wav", args).unwrap();
+    assert_eq!(coupled["ac_coupled"], true);
+    let bytes = fs::read(&wav).unwrap();
+    assert_eq!(bytes.len(), pcm.len());
+    assert_eq!(&bytes[..48], &[&pcm[..44], &[0; 4]].concat());
+    // The retained capture is not changed by an export.
+    let raw = call(&mut s, "audio.export_wav", json!({"path":wav})).unwrap();
+    assert_eq!(raw["ac_coupled"], false);
     assert_eq!(fs::read(wav).unwrap(), pcm);
 }
 

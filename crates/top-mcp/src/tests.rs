@@ -2323,3 +2323,37 @@ fn libretro_requires_explicit_session_open_and_host_support() {
         1
     );
 }
+
+#[test]
+#[allow(clippy::cast_possible_truncation)]
+fn ac_coupling_removes_an_offset_and_keeps_a_tone() {
+    let mut idle = vec![[505, -505]; 4800];
+    crate::audio::ac_couple(&mut idle);
+    assert!(idle.iter().all(|&frame| frame == [0; 2]));
+
+    let mut step = vec![[505, 0]; 24_001];
+    step[0] = [0; 2];
+    crate::audio::ac_couple(&mut step);
+    assert_eq!((step[1], step[24_000]), ([505, 0], [0; 2]));
+    assert!(step[1..].windows(2).all(|pair| pair[1][0] <= pair[0][0]));
+
+    let rate = f64::from(crate::audio::CAPTURE_RATE);
+    for hz in [100.0, 1000.0] {
+        let mut tone: Vec<_> = (0..48_000)
+            .map(|n| {
+                let sine = (std::f64::consts::TAU * hz * f64::from(n) / rate).sin();
+                [(505.0 + 10_000.0 * sine).round() as i16; 2]
+            })
+            .collect();
+        crate::audio::ac_couple(&mut tone);
+        let tail = tone[24_000..].iter().map(|frame| frame[0]);
+        let (low, high) = (tail.clone().min().unwrap(), tail.max().unwrap());
+        assert!((9_950..=10_050).contains(&high), "{hz}: {high}");
+        assert!((-10_050..=-9_950).contains(&low), "{hz}: {low}");
+    }
+
+    let mut swing = [[i16::MIN, i16::MAX], [i16::MAX, i16::MIN]];
+    crate::audio::ac_couple(&mut swing);
+    assert_eq!(swing, [[0; 2], [i16::MAX, i16::MIN]]);
+    crate::audio::ac_couple(&mut []);
+}

@@ -211,7 +211,8 @@ fn device_gain_is_applied_after_canonical_pcm() {
         .iter()
         .map(|&frame| frame.map(|sample| volume.sample(sample, AudioFamily::MegaDrive)))
         .collect();
-    let (mut worker, mut output) = EditorAudio::spawn(volume).unwrap();
+    let (mut worker, output) = EditorAudio::spawn(volume).unwrap();
+    let mut output = output.without_dc_blocker();
     worker.play(generation, 0).unwrap();
     wait_for_fill(&worker.ring, CAPACITY);
     let mut device = vec![[0; 2]; expected.len()];

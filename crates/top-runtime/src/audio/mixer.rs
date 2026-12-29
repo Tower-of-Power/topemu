@@ -247,7 +247,7 @@ impl Mixer {
     clippy::cast_possible_truncation,
     reason = "clamped to the sample range"
 )]
-fn to_sample(value: f64) -> i16 {
+pub(super) fn to_sample(value: f64) -> i16 {
     value.round().clamp(-32768.0, 32767.0) as i16
 }
 

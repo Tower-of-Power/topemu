@@ -72,6 +72,11 @@
 //!    Frames that do not fit in the queue are dropped as a last resort, and
 //!    counted in [`AudioStatus::dropped`].
 //!
+//! # The coupling capacitor
+//!
+//! Canonical PCM keeps the offset of the machine's mix. `AudioOutput::pull`
+//! removes it from what the device plays, and from nothing else (`dc_block`).
+//!
 //! # What the status reports
 //!
 //! [`AudioStatus::band`] says what a player can hear, not what the law does.
@@ -91,6 +96,7 @@
 //! saturates. The first fields of following therefore move the pitch more
 //! than the steady state needs.
 
+mod dc_block;
 pub mod editor;
 pub mod gba_gsf;
 mod mixer;
@@ -114,6 +120,7 @@ use std::{
 };
 use top_host_api::{AudioSink, PcmBatch, Ratio};
 
+use dc_block::DcBlocker;
 use resampler::Resampler;
 use ring::{DRAINING, PLAYING, PRIMING, QUIET, Ring};
 
@@ -246,6 +253,8 @@ pub struct AudioOutput {
     starved: bool,
     /// Frames left of the fade in after a shortage.
     rise_left: u32,
+    /// Always present outside tests that follow single samples.
+    dc: Option<DcBlocker>,
     gain: GainRamp,
     family: AudioFamily,
 }
@@ -262,8 +271,22 @@ impl AudioOutput {
             fade_frames: ramp_frames,
             starved: false,
             rise_left: 0,
+            dc: Some(DcBlocker::new(rate)),
             gain: GainRamp::new(volume.gain(family), ramp_frames),
             family,
+        }
+    }
+
+    /// Deliver the queued samples as they are, offset included.
+    #[cfg(test)]
+    pub(crate) fn without_dc_blocker(mut self) -> Self {
+        self.dc = None;
+        self
+    }
+
+    fn reset_dc(&mut self) {
+        if let Some(dc) = &mut self.dc {
+            dc.reset();
         }
     }
 
@@ -271,6 +294,7 @@ impl AudioOutput {
     /// Device adapters must also discard their own buffered audio.
     pub fn discard_pending(&mut self) {
         self.ring.discard_pending();
+        self.reset_dc();
         self.last = [0; 2];
         self.fade_left = 0;
         self.starved = false;
@@ -284,6 +308,11 @@ impl AudioOutput {
         let gate = self.ring.gate();
         let playing = matches!(Ring::mode(gate), PLAYING | DRAINING);
         if gate != self.gate {
+            // A user pause changes the mode alone: the stream goes on after
+            // it, and so does its offset.
+            if Ring::epoch(gate) != Ring::epoch(self.gate) {
+                self.reset_dc();
+            }
             self.last = [0; 2];
             self.fade_left = 0;
             self.starved = false;
@@ -313,6 +342,10 @@ impl AudioOutput {
             self.starved = false;
             self.rise_left = 0;
             return;
+        }
+        // Ahead of the fades, so that they end on silence and not on the offset.
+        if let Some(dc) = &mut self.dc {
+            dc.process(&mut output[..count]);
         }
         for frame in &mut output[..count] {
             if self.rise_left == 0 {

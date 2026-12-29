@@ -2018,7 +2018,8 @@ impl AudioDevice for RecordingNull {
     }
 
     fn start(&mut self, output: AudioOutput) {
-        self.device.start(output);
+        // These tests encode field IDs as DC levels and need the exact sample values.
+        self.device.start(output.without_dc_blocker());
     }
 
     fn poll(&mut self, now: Duration) {

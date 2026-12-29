@@ -1267,6 +1267,11 @@ pub(crate) const TOOLS: &[Tool] = &[
                 Kind::Integer,
                 "End offset in milliseconds. Defaults to buffer end.",
             ),
+            Param::new(
+                "ac_coupled",
+                Kind::Boolean,
+                "Remove the DC offset with a 5 Hz high-pass, for listening. The returned stats describe the written samples. Defaults to false: the captured PCM as it is.",
+            ),
         ],
         audio::export_wav,
     ),

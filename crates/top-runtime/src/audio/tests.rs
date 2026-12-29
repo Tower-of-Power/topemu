@@ -1019,6 +1019,7 @@ fn a_shortage_is_one_faded_gap_until_the_queue_refills() {
         fade_frames: 4,
         starved: false,
         rise_left: 0,
+        dc: None,
         gain: GainRamp::new(MasterVolume::default().gain(AudioFamily::Sega8Bit), 1),
         family: AudioFamily::Sega8Bit,
     };
@@ -1138,6 +1139,7 @@ fn underrun_fades_the_last_sample_and_a_discontinuity_cuts_it() {
         fade_frames: 4,
         starved: false,
         rise_left: 0,
+        dc: None,
         gain: GainRamp::new(MasterVolume::default().gain(AudioFamily::Sega8Bit), 1),
         family: AudioFamily::Sega8Bit,
     };
@@ -1192,6 +1194,7 @@ fn muted_null_device_delivers_each_elapsed_quantum_as_silence() {
         fade_frames: 240,
         starved: false,
         rise_left: 0,
+        dc: None,
         gain: GainRamp::new(MasterVolume::default().gain(AudioFamily::Sega8Bit), 240),
         family: AudioFamily::Sega8Bit,
     });
@@ -1215,6 +1218,7 @@ fn output_gain_changes_queued_audio_and_does_not_compound_the_underrun_fade() {
         fade_frames: 4,
         starved: false,
         rise_left: 0,
+        dc: None,
         gain: GainRamp::new(MasterVolume::default().gain(AudioFamily::Sega8Bit), 1),
         family: AudioFamily::Sega8Bit,
     };
@@ -1249,6 +1253,7 @@ fn output_gain_ramp_spans_callbacks_and_fades_mute() {
         fade_frames: 4,
         starved: false,
         rise_left: 0,
+        dc: None,
         gain: GainRamp::new(MasterVolume::default().gain(AudioFamily::Sega8Bit), 4),
         family: AudioFamily::Sega8Bit,
     };
@@ -1306,6 +1311,7 @@ fn both_families_apply_master_volume_once() {
             fade_frames: 4,
             starved: false,
             rise_left: 0,
+            dc: None,
             gain: GainRamp::new(MasterVolume::default().gain(family), 1),
             family,
         };
@@ -1321,4 +1327,63 @@ fn both_families_apply_master_volume_once() {
         output.pull(&mut heard);
         assert_eq!(heard, [[1500, -1500]]);
     }
+}
+
+#[test]
+fn an_offset_is_silent_across_start_shortage_pause_and_reopening() {
+    let (mut audio, mut output) = with_target(RATE, AudioBufferTarget::Ms30, 256);
+    let mut heard = vec![[1; 2]; 6000];
+    for idle in [505, -2000, 505] {
+        // A discontinuity to another offset is a new stream.
+        audio.discontinuity(false);
+        let idle = pcm(SOURCE_RATE, &[[idle; 2]; 3000]);
+        audio.submit(Some(1.0), &idle);
+        assert!(audio.status().primed);
+        output.pull(&mut heard[..500]);
+        audio.pause_after_pending();
+        output.pull(&mut heard[500..700]);
+        assert!(audio.resume_after_user_pause(false));
+        // Runs dry, fades, and plays again.
+        output.pull(&mut heard[700..5000]);
+        audio.submit(Some(1.0), &idle);
+        output.pull(&mut heard[5000..]);
+        assert!(heard.iter().all(|&frame| frame == [0; 2]));
+        assert!(audio.status().underruns > 0);
+        assert_eq!(audio.dropped, 0);
+    }
+    audio.submit(Some(1.0), &pcm(SOURCE_RATE, &[[505; 2]; 3000]));
+    output.discard_pending();
+    audio.submit(Some(1.0), &pcm(SOURCE_RATE, &[[-900; 2]; 3000]));
+    output.pull(&mut heard[..1]);
+    assert_eq!(heard[0], [0; 2]);
+}
+
+#[test]
+fn a_user_pause_keeps_the_charge_of_the_coupling_capacitor() {
+    let (mut audio, mut output) = with_target(RATE, AudioBufferTarget::Ms30, 256);
+    let mut frames = vec![[0; 2]; 100];
+    frames.extend([[1000; 2]; 2900]);
+    audio.submit(Some(1.0), &pcm(SOURCE_RATE, &frames));
+    let mut heard = [[0; 2]; 200];
+    output.pull(&mut heard);
+    let before = heard[199][0];
+    assert!((800..1000).contains(&before), "{before}");
+    audio.pause_after_pending();
+    output.pull(&mut heard);
+    // The decay goes on. A reset would jump to zero.
+    assert!((before - 2..=before).contains(&heard[0][0]), "{heard:?}");
+}
+
+#[test]
+fn canonical_and_queued_pcm_keep_the_offset() {
+    let (mut audio, mut output) = with_target(RATE, AudioBufferTarget::Ms30, 256);
+    let source = [[505, -505]; 3000];
+    let canonical = pcm(SOURCE_RATE, &source);
+    audio.submit(Some(1.0), &canonical);
+    let mut queued = [[0; 2]; 256];
+    assert_eq!(audio.ring.pop(audio.ring.gate(), &mut queued), 256);
+    assert_eq!(queued, [[505, -505]; 256]);
+    output.pull(&mut queued);
+    assert_eq!(queued, [[0; 2]; 256]);
+    assert_eq!(canonical.frames, source);
 }

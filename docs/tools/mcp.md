@@ -264,6 +264,10 @@ session.close      {"session":"ref"}
 `tools/list` gives the arguments of each. An argument a tool does not declare is
 an error, never ignored.
 
+`audio.export_wav` writes the captured PCM as it is, with the DC offset of the
+machine's mix. Pass `"ac_coupled":true` to remove the offset with a 5 Hz
+high-pass, as the desktop playback does. Keep the default for comparisons.
+
 ### Find the first instruction difference
 
 Use `trace.enable` on each session and run each to the desired stop. Pick

@@ -142,7 +142,8 @@ impl AudioDevice for Device {
         NonZeroU32::new(48_000).unwrap()
     }
     fn start(&mut self, output: AudioOutput) {
-        *self.0.lock().unwrap() = Some(output);
+        // The marked samples are positions, not a sound.
+        *self.0.lock().unwrap() = Some(output.without_dc_blocker());
     }
 }
 impl Device {
