@@ -575,6 +575,61 @@ fn round_trip(cpu: &Tms320c3x) -> Tms320c3x {
 }
 
 #[test]
+fn restore_requires_a_matching_external_operation() {
+    let (cpu, mut bus) = rig(&[]);
+    let mut invalid = cpu.scalars();
+    invalid.external = Some(Transfer::new(
+        Requester::Cpu,
+        Request::read(16, Access::Integer),
+        0x000f_0000,
+        false,
+        false,
+    ));
+    assert_eq!(
+        Tms320c3x::validate(&invalid, cpu.config()),
+        Err(StateError::InvalidScalar)
+    );
+
+    // Power-on strobe waits allow snapshots during both the vector and
+    // the first program read, before any instruction reaches decode.
+    let mut cpu = Tms320c3x::power_on(Config::default());
+    assert_eq!(cpu.clock(&mut bus, Pins::default()), None);
+    assert_eq!(cpu.pipeline().external.unwrap().access, Access::Vector);
+    cpu = round_trip(&cpu);
+    for _ in 0..7 {
+        cpu.clock(&mut bus, Pins::default());
+    }
+    assert_eq!(cpu.clock(&mut bus, Pins::default()), None);
+    assert_eq!(cpu.pipeline().external.unwrap().access, Access::Program);
+    cpu = round_trip(&cpu);
+    let mut invalid = cpu.scalars();
+    invalid.external.as_mut().unwrap().request.address = START + 1;
+    assert_eq!(
+        Tms320c3x::validate(&invalid, cpu.config()),
+        Err(StateError::InvalidScalar)
+    );
+}
+
+#[test]
+fn restore_checks_pending_store_data() {
+    let (mut cpu, mut bus) = rig(&[0x1520_0010]); // STI R0, @16
+    cpu.state.regs.low[0] = 123;
+    for _ in 0..4 {
+        cpu.clock(&mut bus, Pins::default());
+    }
+    assert_eq!(cpu.pipeline().external.unwrap().write, Some(123));
+    cpu = round_trip(&cpu);
+    let mut invalid = cpu.scalars();
+    invalid.external.as_mut().unwrap().request.write = Some(456);
+    assert_eq!(
+        Tms320c3x::validate(&invalid, cpu.config()),
+        Err(StateError::InvalidScalar)
+    );
+    assert_eq!(step(&mut cpu, &mut bus), START);
+    assert_eq!(bus.words[16], 123);
+}
+
+#[test]
 fn state_layout_and_refused_second_beat() {
     file::assert_locked_layout(
         Tms320c3x::CHUNK,
@@ -635,6 +690,85 @@ fn packed_lane_extension_and_program_width() {
     );
     assert_eq!(fetch.clock(&mut bus), None);
     assert_eq!(fetch.clock(&mut bus), Some(0x8090_1020));
+}
+
+#[test]
+fn dma_source_reload_preserves_the_partial_read() {
+    let (mut cpu, mut bus) = rig(&[]);
+    cpu.state.idle = 1;
+    bus.words[12] = 0x1234_abcd;
+    bus.words[20] = 0x5678_ef90;
+    write(&mut cpu, 0x64, 0x0007_0000);
+    write(&mut cpu, 4, 12);
+    write(&mut cpu, 6, RAM);
+    write(&mut cpu, 8, 2);
+    write(&mut cpu, 0, 0x453);
+    bus.stall = true;
+    for _ in 0..3 {
+        cpu.clock(&mut bus, Pins::default());
+    }
+    assert_eq!(bus.accepts[12], 1);
+    write(&mut cpu, 4, 18);
+    write(&mut cpu, 4, 20);
+    write(&mut cpu, 0x64, 0x000f_0000);
+    assert_eq!(cpu.inspect(0x80_8004), Some(20));
+    let beat = cpu.pipeline().external.unwrap();
+    assert_eq!((beat.address, beat.phase, beat.width), (12, 1, 2));
+    cpu = round_trip(&cpu);
+    let mut invalid = cpu.scalars();
+    invalid.external.as_mut().unwrap().request.address = 20;
+    assert_eq!(
+        Tms320c3x::validate(&invalid, cpu.config()),
+        Err(StateError::InvalidScalar)
+    );
+    bus.stall = false;
+    for _ in 0..8 {
+        cpu.clock(&mut bus, Pins::default());
+    }
+    assert_eq!(&cpu.state.ram[..2], &[bus.words[12], bus.words[20]]);
+    assert_eq!(
+        (bus.accepts[12], bus.accepts[18], bus.accepts[20]),
+        (2, 0, 1)
+    );
+    assert_eq!(cpu.dma()[0].source, 21);
+}
+
+#[test]
+fn dma_destination_reload_preserves_the_partial_write() {
+    let (mut cpu, mut bus) = rig(&[]);
+    cpu.state.idle = 1;
+    cpu.state.ram[0] = 0x1234_abcd;
+    cpu.state.ram[1] = 0x5678_ef90;
+    write(&mut cpu, 0x64, 0x0007_0000);
+    write(&mut cpu, 0x14, RAM);
+    write(&mut cpu, 0x16, 12);
+    write(&mut cpu, 0x18, 2);
+    write(&mut cpu, 0x10, 0x453);
+    bus.stall = true;
+    for _ in 0..6 {
+        cpu.clock(&mut bus, Pins::default());
+    }
+    assert_eq!(bus.accepts[12], 1);
+    write(&mut cpu, 0x16, 20);
+    write(&mut cpu, 0x64, 0x000f_0000);
+    assert_eq!(cpu.inspect(0x80_8016), Some(20));
+    let beat = cpu.pipeline().external.unwrap();
+    assert_eq!((beat.address, beat.phase, beat.width), (12, 1, 2));
+    cpu = round_trip(&cpu);
+    let mut invalid = cpu.scalars();
+    invalid.external.as_mut().unwrap().owner = Requester::Dma0;
+    assert_eq!(
+        Tms320c3x::validate(&invalid, cpu.config()),
+        Err(StateError::InvalidScalar)
+    );
+    bus.stall = false;
+    for _ in 0..8 {
+        cpu.clock(&mut bus, Pins::default());
+    }
+    assert_eq!(bus.words[12], 0x1234_abcd);
+    assert_eq!(bus.words[20], 0x5678_ef90);
+    assert_eq!((bus.accepts[12], bus.accepts[20]), (2, 1));
+    assert_eq!(cpu.dma()[1].destination, 21);
 }
 
 #[test]
@@ -735,6 +869,58 @@ fn repeat_block_survives_interrupt_and_return() {
         assert_eq!(step(&mut cpu, &mut bus), expected);
     }
     assert_eq!(&cpu.registers().low[..2], &[2, 2]);
+}
+
+#[test]
+fn reti_rebuilds_outer_repeat_after_handler_runs_its_own_block() {
+    let (mut cpu, mut bus) = rig(&[0x6400_0066, 0x0260_0001, 0x0261_0001]);
+    cpu.state.regs.low[RC] = 2;
+    cpu.state.regs.low[ST] = GIE | EDGE;
+    cpu.state.regs.low[IE] = 1;
+    cpu.state.regs.low[SP] = RAM;
+    bus.words[1] = 200;
+    bus.words[200..212].copy_from_slice(&[
+        0x0f35_0000,
+        0x0f39_0000,
+        0x0f3a_0000,
+        0x0f3b_0000, // PUSH ST, RS, RE, RC
+        0x087b_0000, // LDI 0, RC
+        0x6400_00ce, // RPTB 206
+        0x0262_0001, // ADDI 1, R2
+        0x0e3b_0000,
+        0x0e3a_0000,
+        0x0e39_0000,
+        0x0e35_0000, // POP RC, RE, RS, ST
+        0x7800_0000, // RETI
+    ]);
+    assert_eq!(step(&mut cpu, &mut bus), START);
+    cpu.clock(&mut bus, Pins::default());
+    cpu.clock(
+        &mut bus,
+        Pins {
+            int: 1,
+            ..Pins::default()
+        },
+    );
+    cpu.clock(&mut bus, Pins::default());
+    assert_eq!(step(&mut cpu, &mut bus), 101);
+    assert_eq!(
+        cpu.clock(&mut bus, Pins::default()),
+        Some(Boundary::Interrupt(1))
+    );
+    assert_eq!(cpu.inspect(RAM + 1), Some(102));
+    for pc in 200..212 {
+        assert_eq!(step(&mut cpu, &mut bus), pc);
+    }
+    assert_eq!(&cpu.registers().low[RS..=RC], &[101, 102, 2]);
+    assert_ne!(cpu.registers().low[ST] & RM, 0);
+    cpu = round_trip(&cpu);
+    for expected in [102, 101, 102, 101, 102, 103] {
+        assert_eq!(step(&mut cpu, &mut bus), expected);
+    }
+    assert_eq!(&cpu.registers().low[..3], &[3, 3, 1]);
+    assert_eq!(cpu.registers().low[ST] & RM, 0);
+    assert_eq!(cpu.registers().low[RC], u32::MAX);
 }
 
 #[test]

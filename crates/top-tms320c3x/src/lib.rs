@@ -46,7 +46,9 @@
 //! 3. Relative targets use P+1 or P+3. Delay inhibits interrupt acceptance
 //!    for three instructions even on a failed condition. Repeat end is
 //!    inclusive. RPTS holds its word. Interrupt entry pushes PC and reads
-//!    a vector based on IF bits 31..16. \[1] §§3.1, 7.1–3, ch. 8.
+//!    a vector based on IF bits 31..16. An interrupt handler can nest
+//!    a block repeat by saving ST, RS, RE and RC and restoring them in
+//!    reverse order before RETI. \[1] §§3.1, 7.1–3, especially §7.1.7, ch. 8.
 //! 4. Only external instruction reads fill the two 32-word segments.
 //!    Freeze allows hits without replacement. A write takes at least two
 //!    cycles. SWW selects external, internal, either or both ready signals.
@@ -72,6 +74,8 @@
 //! - U-6344 Silicon revision and register extensions.
 //! - U-6345 Interrupt entry takes priority over an older ST or IF write
 //!   at issue. This differs from the staggered GIE writes in \[1] table 7-10.
+//! - U-6346 A DMA address reload during an access is visible immediately
+//!   and replaces the automatic step at completion (provisional).
 //!
 //! The model advances at H1 boundaries. Subcycle pin timing, pipeline
 //! refetch conflicts, interrupting a pending interlock, serial framing

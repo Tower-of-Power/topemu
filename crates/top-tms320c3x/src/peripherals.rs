@@ -21,6 +21,10 @@ pub struct Dma {
     pub active: bool,
     #[id(7)]
     synced: bool,
+    // The bus latches the request at launch. Preserve its address here
+    // if a register write separates the visible value from that request.
+    #[id(8)]
+    replaced_address: Option<u32>,
 }
 
 impl Dma {
@@ -32,6 +36,7 @@ impl Dma {
         buffered: None,
         active: false,
         synced: false,
+        replaced_address: None,
     };
     fn running(self) -> bool {
         match self.control & 3 {
@@ -58,9 +63,27 @@ impl Dma {
             return None;
         }
         Some(match self.buffered {
-            None => Request::read(self.source, Access::Integer),
-            Some(data) => Request::store(self.destination, Access::Integer, data),
+            None => Request::read(
+                self.replaced_address.unwrap_or(self.source),
+                Access::Integer,
+            ),
+            Some(data) => Request::store(
+                self.replaced_address.unwrap_or(self.destination),
+                Access::Integer,
+                data,
+            ),
         })
+    }
+    fn reload(&mut self, destination: bool, value: u32) {
+        let address = if destination {
+            &mut self.destination
+        } else {
+            &mut self.source
+        };
+        if self.active && destination == self.buffered.is_some() {
+            self.replaced_address.get_or_insert(*address);
+        }
+        *address = value & MASK;
     }
     pub(crate) fn begin(&mut self) {
         if !self.active {
@@ -73,16 +96,22 @@ impl Dma {
     }
     pub(crate) fn complete(&mut self, data: u32) -> bool {
         self.active = false;
+        // A reload supersedes the step even when it wrote the same value.
+        let reloaded = self.replaced_address.take().is_some();
         let step = |address: u32, mode: u32| match mode & 3 {
             1 => address.wrapping_add(1) & MASK,
             2 => address.wrapping_sub(1) & MASK,
             _ => address,
         };
         if self.buffered.take().is_some() {
-            self.destination = step(self.destination, self.control >> 6);
+            if !reloaded {
+                self.destination = step(self.destination, self.control >> 6);
+            }
             self.count == 0 && self.control & 0x800 != 0
         } else {
-            self.source = step(self.source, self.control >> 4);
+            if !reloaded {
+                self.source = step(self.source, self.control >> 4);
+            }
             if self.control & 3 != 0 {
                 self.buffered = Some(data);
             }
@@ -335,10 +364,11 @@ impl Peripherals {
     pub(crate) fn valid(&self) -> bool {
         self.next_dma < 2
             && self.serial.remaining.iter().all(|&n| n <= 32)
-            && self
-                .dma
-                .iter()
-                .all(|d| (d.source | d.destination | d.count) <= MASK)
+            && self.dma.iter().all(|d| {
+                (d.source | d.destination | d.count) <= MASK
+                    && d.replaced_address
+                        .is_none_or(|address| d.active && address <= MASK)
+            })
     }
     pub(crate) fn tx(&self) -> bool {
         self.serial.output
@@ -420,8 +450,8 @@ impl Peripherals {
                             d.synced = false;
                         }
                     }
-                    4 => d.source = value & MASK,
-                    6 => d.destination = value & MASK,
+                    4 => d.reload(false, value),
+                    6 => d.reload(true, value),
                     8 => d.count = value & MASK,
                     _ => {}
                 }

@@ -206,6 +206,53 @@ impl Scalars {
             .flatten()
             .any(|slot| slot.irq != 0)
     }
+    fn valid_external(&self) -> bool {
+        // A launched external DMA phase owns the shared port until its
+        // last beat, including when START has since been cleared.
+        for (channel, owner) in self
+            .ports
+            .dma
+            .iter()
+            .zip([Requester::Dma0, Requester::Dma1])
+        {
+            let pending = channel
+                .request()
+                .filter(|req| channel.active && req.resource(self.mcbl) == 32);
+            let latched = self.external.filter(|transfer| transfer.owner == owner);
+            if pending != latched.map(|transfer| transfer.request) {
+                return false;
+            }
+        }
+        let Some(transfer) = self.external else {
+            return true;
+        };
+        let req = transfer.request;
+        if !transfer.valid() || req.access == Access::Signal || req.resource(self.mcbl) != 32 {
+            return false;
+        }
+        if self.reset {
+            return transfer.owner == Requester::Cpu && req == Request::read(0, Access::Vector);
+        }
+        match transfer.owner {
+            Requester::Dma0 | Requester::Dma1 => true,
+            Requester::Fetch => {
+                self.idle == 0
+                    && self.decode.is_none()
+                    && self.operand.is_none()
+                    && !self.fetch_blocked()
+                    && req == Request::read(self.fetch, Access::Program)
+            }
+            Requester::Cpu => {
+                let write = req.write.is_some();
+                let issue = if write { self.execute } else { self.operand };
+                self.idle == 0
+                    && (write || self.execute.is_none())
+                    && issue
+                        .and_then(|issue| issue.pending(write))
+                        .is_some_and(|(_, pending)| pending == req)
+            }
+        }
+    }
     fn enqueue(&mut self, word: u32, irq: u8) {
         let pc = self.fetch;
         self.decode = Some(Slot { pc, word, irq });
@@ -274,6 +321,9 @@ impl Scalars {
                     self.regs.low[SP] = self.regs.low[SP].wrapping_sub(1);
                     if op == Op::Reti {
                         self.regs.low[ST] |= GIE;
+                        // The handler may have consumed its own RPTB. The
+                        // refill uses the restored RS/RE and committed RC.
+                        self.repeats = (self.regs.low[ST] & RM != 0).then_some(self.regs.low[RC]);
                     }
                     self.flush(target);
                 }
@@ -415,7 +465,7 @@ impl Stateful for Tms320c3x {
             || s.operand.is_some_and(|issue| Some(issue.slot) != s.read)
             || s.regs.pc > MASK
             || !s.ports.valid()
-            || s.external.is_some_and(|x| !x.valid())
+            || !s.valid_external()
             || s.operand.is_some_and(|x| !valid_issue(x))
             || s.execute.is_some_and(|x| !valid_issue(x))
             || [s.decode, s.read]
@@ -593,16 +643,11 @@ impl<B: Tms320c3xBus> Cycle<'_, B> {
     }
 
     fn memory(&mut self, s: &mut Scalars, issue: &mut Issue, write: bool) -> bool {
-        for i in 0..2 {
-            if let Some(req) = issue.requests[i] {
-                if req.write.is_some() != write {
-                    continue;
-                }
-                let Some(data) = self.access(s, Requester::Cpu, req) else {
-                    return false;
-                };
-                issue.accept(i, data);
-            }
+        while let Some((i, req)) = issue.pending(write) {
+            let Some(data) = self.access(s, Requester::Cpu, req) else {
+                return false;
+            };
+            issue.accept(i, data);
         }
         true
     }

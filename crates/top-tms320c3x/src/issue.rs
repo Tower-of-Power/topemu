@@ -27,7 +27,7 @@ pub(crate) struct Issue {
     #[id(2)]
     pub args: [u64; 2],
     #[id(3)]
-    pub requests: [Option<Request>; 2],
+    requests: [Option<Request>; 2],
     #[id(4)]
     updates: [Option<u32>; 2],
     #[id(5)]
@@ -228,6 +228,17 @@ impl Issue {
             }
         }
         issue
+    }
+
+    /// The memory stage retries the first unaccepted request in field order.
+    pub(crate) fn pending(&self, write: bool) -> Option<(usize, Request)> {
+        self.requests
+            .into_iter()
+            .enumerate()
+            .find_map(|(i, request)| {
+                let req = request?;
+                (req.write.is_some() == write).then_some((i, req))
+            })
     }
 
     pub(crate) fn accept(&mut self, i: usize, data: u32) {
