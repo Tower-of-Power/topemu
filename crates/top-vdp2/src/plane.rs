@@ -115,6 +115,22 @@ struct Cells {
 }
 
 impl Cells {
+    fn pattern_row(self, pattern: Pattern, format: Format, [x, y]: [u32; 2]) -> (u32, Pattern) {
+        let bits = format.bits();
+        let mut character = u32::from(pattern.character);
+        if self.large {
+            let right = ((x / 8) & 1) ^ u32::from(pattern.flip_horizontal);
+            let below = ((y / 8) & 1) ^ u32::from(pattern.flip_vertical);
+            character += (below * 2 + right) * (bits / 4);
+        }
+        let row = if pattern.flip_vertical {
+            7 - y % 8
+        } else {
+            y % 8
+        };
+        (character * 32 + row * bits, pattern)
+    }
+
     /// Bytes of one page of 64 x 64 cells. Official \[1] p. 64, table 4.4.
     const fn page_bytes(self) -> u32 {
         0x4000 >> (self.one_word as u32) >> (2 * self.large as u32)
@@ -184,10 +200,11 @@ impl Registers {
     /// Official \[1] p. 62.
     #[must_use]
     pub const fn bitmap(&self, plane: u8) -> Option<(u32, u32)> {
-        if plane > 1 {
-            return None;
-        }
-        let control = self.get(reg::CHCTLA) >> (8 * plane);
+        let control = match plane {
+            0 | 1 => self.get(reg::CHCTLA) >> (8 * plane),
+            4 => self.get(reg::CHCTLB) >> 8 & 7,
+            _ => return None,
+        };
         if control & 2 == 0 {
             return None;
         }
@@ -281,6 +298,24 @@ impl Registers {
     }
 }
 
+/// Row-major bitmap data, addressed in groups of eight dots.
+fn bitmap_row(
+    (width, height): (u32, u32),
+    offset: u32,
+    settings: u16,
+    format: Format,
+    [x, y]: [u32; 2],
+) -> (u32, Pattern) {
+    let row = (y % height) * width + ((x % width) & !7);
+    let pattern = Pattern {
+        palette: (settings & 7) << 4,
+        special_priority: settings & 0x20 != 0,
+        special_colour: settings & 0x10 != 0,
+        ..Pattern::default()
+    };
+    (offset * 0x2_0000 + row / 8 * format.bits(), pattern)
+}
+
 /// What a plane reads for the eight dots around a coordinate.
 #[derive(Clone, Copy)]
 struct Source {
@@ -313,19 +348,13 @@ impl Vdp2 {
     fn source(&self, plane: u8, access: PlaneAccess, x: u32, y: u32) -> Source {
         let registers = &self.state.registers;
         let format = registers.format(plane);
-        let bits = format.bits();
-        let (address, pattern) = if let Some((width, height)) = registers.bitmap(plane) {
-            let row = (y % height) * width + ((x % width) & !7);
-            let settings = registers.get(reg::BMPNA) >> (8 * plane);
-            let pattern = Pattern {
-                palette: (settings & 7) << 4,
-                special_priority: settings & 0x20 != 0,
-                special_colour: settings & 0x10 != 0,
-                ..Pattern::default()
-            };
-            (
-                registers.map_offset(plane) * 0x2_0000 + row / 8 * bits,
-                pattern,
+        let (address, pattern) = if let Some(size) = registers.bitmap(plane) {
+            bitmap_row(
+                size,
+                registers.map_offset(plane),
+                registers.get(reg::BMPNA) >> (8 * plane),
+                format,
+                [x, y],
             )
         } else {
             let cells = registers.cells(plane, 2 * plane);
@@ -357,24 +386,12 @@ impl Vdp2 {
         readable: bool,
         [x, y]: [u32; 2],
     ) -> (u32, Pattern) {
-        let bits = format.bits();
         let pattern = if readable {
             cells.decode(self.vram_word(name), self.vram_word(name + 2), format)
         } else {
             cells.decode(0, 0, format)
         };
-        let mut character = u32::from(pattern.character);
-        if cells.large {
-            let right = ((x / 8) & 1) ^ u32::from(pattern.flip_horizontal);
-            let below = ((y / 8) & 1) ^ u32::from(pattern.flip_vertical);
-            character += (below * 2 + right) * (bits / 4);
-        }
-        let row = if pattern.flip_vertical {
-            7 - y % 8
-        } else {
-            y % 8
-        };
-        (character * 32 + row * bits, pattern)
+        cells.pattern_row(pattern, format, [x, y])
     }
 
     /// One dot of a plane from its source.

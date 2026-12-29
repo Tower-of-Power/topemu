@@ -61,8 +61,8 @@ pub use top_saturn::profile::{BOOT_ROMS, BootRom, FirmwareError, FirmwareGroup, 
 pub use top_smpc::Area;
 pub use top_smpc::rtc::{Battery, Start};
 
-/// Epoch 20 streams CD frames and reads root files.
-pub const BEHAVIOUR_EPOCH: u16 = 20;
+/// Epoch 21 renders RBG0 bitmaps and the repeated screen-over character.
+pub const BEHAVIOUR_EPOCH: u16 = 21;
 
 mod audio;
 

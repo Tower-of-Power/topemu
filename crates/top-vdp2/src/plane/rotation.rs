@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Fixed-set RBG0 cell coordinates and map fetches. See quirks 21 and 22.
+//! Fixed-set RBG0 projection, cell maps and bitmaps. See quirks 21 and 22.
 
-use super::{PlaneDot, Registers, Source, Vdp2, bank, reg};
+use super::{Cells, PlaneDot, Registers, Source, Vdp2, bank, bitmap_row, reg};
 use crate::{Interlace, Layer, index};
 
 impl Registers {
@@ -17,8 +17,7 @@ impl Registers {
         let set = self.get(reg::RPMD) & 3;
         set < 2
             && self.get(reg::KTCTL) >> (8 * set) & 1 == 0
-            && self.get(reg::CHCTLB) & 0x200 == 0
-            && self.get(reg::PLSZ) >> (10 + 4 * set) & 3 != 1
+            && (self.bitmap(4).is_none() || self.get(reg::PLSZ) >> (10 + 4 * set) & 3 != 1)
             && self.get(reg::WCTLC) & 0x2A == 0
             && self.get(reg::MZCTL) & 0x10 == 0
             && !self.high_resolution()
@@ -32,10 +31,13 @@ impl Registers {
         (high << 16 | low | set << 6) * 2
     }
 
+    fn rotation_offset(&self, set: u32) -> u32 {
+        u32::from(self.get(reg::MPOFR) >> (set * 4) & 7)
+    }
+
     fn rotation_map(&self, set: u32, part: u32) -> u32 {
-        let offset = self.get(reg::MPOFR) >> (set * 4) & 7;
         let pair = self.get(reg::MPABRA + set * 16 + (part & !1));
-        u32::from(offset << 6 | (pair >> (8 * (part & 1)) & 0x3F))
+        self.rotation_offset(set) << 6 | u32::from(pair >> (8 * (part & 1)) & 0x3F)
     }
 
     fn rotation_access(&self, address: u32) -> u16 {
@@ -133,24 +135,43 @@ impl Vdp2 {
         let format = registers.format(4);
         let width = if cells.wide { 1024 } else { 512 };
         let height = if cells.tall { 1024 } else { 512 };
+        let bitmap = registers.bitmap(4);
+        let (limit_x, limit_y) = bitmap.unwrap_or((4 * width, 4 * height));
         let over = registers.get(reg::PLSZ) >> (shift + 2) & 3;
         for (i, dot) in (0..).zip(line) {
             let x = horizontal.coordinate(i);
             let y = vertical.coordinate(i);
-            if (over == 2 && (x >= 4 * width || y >= 4 * height))
-                || (over == 3 && (x >= 512 || y >= 512))
-            {
+            let outside = x >= limit_x || y >= limit_y;
+            if (over == 2 && outside) || (over == 3 && (x >= 512 || y >= 512)) {
                 continue;
             }
-            let part = ((x / width) & 3) | ((y / height) & 3) << 2;
-            let name = cells.name_address(registers.rotation_map(set, part), x, y);
-            let (address, pattern) = self.cell_row(
-                cells,
-                format,
-                name,
-                registers.rotation_access(name) == 2,
-                [x, y],
-            );
+            let (address, pattern) = if let Some(size) = bitmap {
+                bitmap_row(
+                    size,
+                    registers.rotation_offset(set),
+                    registers.get(reg::BMPNB),
+                    format,
+                    [x, y],
+                )
+            } else if over == 1 && outside {
+                let name = registers.get(reg::OVPNRA + 2 * set);
+                let pattern = Cells {
+                    one_word: true,
+                    ..cells
+                }
+                .decode(name, 0, format);
+                cells.pattern_row(pattern, format, [x, y])
+            } else {
+                let part = ((x / width) & 3) | ((y / height) & 3) << 2;
+                let name = cells.name_address(registers.rotation_map(set, part), x, y);
+                self.cell_row(
+                    cells,
+                    format,
+                    name,
+                    registers.rotation_access(name) == 2,
+                    [x, y],
+                )
+            };
             let source = Source {
                 address,
                 readable: registers.rotation_access(address) == 3,
