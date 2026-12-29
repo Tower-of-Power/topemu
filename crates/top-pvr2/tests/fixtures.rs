@@ -253,6 +253,7 @@ fn argb4444_rep(word: u16) -> [u8; 4] {
     })
 }
 
+#[derive(Clone, Copy)]
 struct TexturedQuad {
     isp: u32,
     tsp: u32,
@@ -264,6 +265,7 @@ struct TexturedQuad {
     offset: Option<u32>,
 }
 
+#[derive(Clone, Copy)]
 struct ExpectedFrame<'a> {
     name: &'static str,
     width: u32,
