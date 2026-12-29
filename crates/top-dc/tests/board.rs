@@ -40,12 +40,17 @@ fn every_block_at_its_first_and_last_byte() {
 
 #[test]
 fn images() {
-    // Main memory repeats four times in its area.
-    for image in 0..4 {
-        assert_eq!(
-            decode(0x0C00_0010 + image * 0x0100_0000),
-            Target::MainRam(0x10)
-        );
+    // Main memory repeats four times in its area, in every processor region.
+    for region in 0..8 {
+        let prefix = region << 29;
+        for image in 0..4 {
+            let base = prefix | (0x0C00_0000 + image * 0x0100_0000);
+            assert_eq!(decode(base), Target::MainRam(0));
+            assert_eq!(decode(base + 0x00FF_FFFF), Target::MainRam(0x00FF_FFFF));
+        }
+        assert_eq!(decode(prefix | 0x001F_FFFF), Target::BootRom(0x001F_FFFF));
+        assert_eq!(decode(prefix | 0x0020_0000), Target::Flash(0));
+        assert_eq!(decode(prefix | 0x0200_0000), Target::Unmapped(0x0200_0000));
     }
     // The upper halves of areas 0, 1 and 4 repeat the lower ones, except for
     // the boot and flash ROM.

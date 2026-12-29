@@ -84,11 +84,26 @@ const fn fold_images(physical: u32) -> u32 {
 }
 
 /// Decodes a physical address.
+#[inline]
 #[must_use]
 pub const fn decode(address: u32) -> Target {
-    let physical = fold_images(address & PHYSICAL_MASK);
+    let physical = address & PHYSICAL_MASK;
+    // The two usual instruction sources need no image folding. Area 3
+    // repeats main RAM four times and area 0 does not mirror the boot ROM.
     match physical {
+        0x0C00_0000..=0x0FFF_FFFF => Target::MainRam(physical & (MAIN_RAM_LEN - 1)),
         0x0000_0000..=0x001F_FFFF => Target::BootRom(physical),
+        _ => decode_other(fold_images(physical)),
+    }
+}
+
+const fn decode_other(physical: u32) -> Target {
+    // No device image may fold into either range handled before fold_images.
+    debug_assert!(!matches!(
+        physical,
+        0x0000_0000..=0x001F_FFFF | 0x0C00_0000..=0x0FFF_FFFF
+    ));
+    match physical {
         0x0020_0000..=0x0021_FFFF => Target::Flash(physical - 0x0020_0000),
         0x005F_6800..=0x005F_69FF => Target::SystemBus(physical - 0x005F_6800),
         0x005F_6C00..=0x005F_6CFF => Target::Maple(physical - 0x005F_6C00),
@@ -104,7 +119,6 @@ pub const fn decode(address: u32) -> Target {
         0x0100_0000..=0x01FF_FFFF | 0x1400_0000..=0x17FF_FFFF => Target::Expansion(physical),
         0x0400_0000..=0x047F_FFFF => Target::Texture64(physical - 0x0400_0000),
         0x0500_0000..=0x057F_FFFF => Target::Texture32(physical - 0x0500_0000),
-        0x0C00_0000..=0x0FFF_FFFF => Target::MainRam(physical & (MAIN_RAM_LEN - 1)),
         0x1000_0000..=0x107F_FFFF => Target::TaParameters(physical - 0x1000_0000),
         0x1080_0000..=0x10FF_FFFF => Target::TaYuv(physical - 0x1080_0000),
         0x1100_0000..=0x11FF_FFFF => Target::TaTexture(physical - 0x1100_0000),
