@@ -964,6 +964,9 @@ and graph revision when applicable. Pagination uses only frozen data.
 1024 pinned images totaling 64 MiB and 32,768 physical labels of at most
 256 UTF-8 bytes each, in addition to the ADR-0084 event bounds.
 
+To read `topemu.cdl/2` and `topemu.disassembly/2` files in Ghidra or IDA, see
+[Importing v2 evidence](disassembly-v2.md).
+
 ##### Mesen-style `CDLv2` file
 
 `topemu.cdl/2` is the lossless export. For tools that read Mesen's code and
