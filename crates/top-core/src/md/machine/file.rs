@@ -67,6 +67,7 @@ pub(super) struct Configuration {
     video_hacks: Option<[u8; 2]>,
     tables: [u8; 32],
     svp_clock: Option<[u8; 1]>,
+    main_clock: Option<[u8; 1]>,
     media: Vec<Medium>,
     media_roles: Vec<MdMediumRole>,
     pbc: Option<PbcIdentity>,
@@ -164,6 +165,10 @@ impl Configuration {
             svp_clock: (pcb.mapper == top_cart::Mapper::Svp
                 && options.svp_clock() != super::SvpClockMultiplier::Hardware)
                 .then_some([options.svp_clock() as u8]),
+            main_clock: match options.effective_main_clock() {
+                super::MainClock::Stock => None,
+                clock => Some([clock as u8]),
+            },
             board: straps,
             pcb: cartridge,
             strict_video: [u8::from(options.strict_video)],
@@ -189,6 +194,7 @@ impl Configuration {
         };
         Self {
             svp_clock: None,
+            main_clock: None,
             board: straps,
             pcb: ConfigBytes(mounted.board.identity_bytes().to_vec()),
             strict_video: [u8::from(options.strict_video)],
@@ -330,6 +336,12 @@ impl Configuration {
         if let Some(clock) = &self.svp_clock {
             fields.push(IdentityField {
                 name: "SVP clock multiplier (HACK-0021)",
+                bytes: clock,
+            });
+        }
+        if let Some(clock) = &self.main_clock {
+            fields.push(IdentityField {
+                name: "M68000 clock multiplier",
                 bytes: clock,
             });
         }
@@ -810,7 +822,8 @@ impl FileMachine for MdMachine {
     }
 
     fn needs_block_wire(&self, id: top_state::MemId) -> bool {
-        self.config.is_pbc() && (id == pbc::STATE || id == top_vdp::Ports::PBC_STATE)
+        id == super::overclock::REMAINDER
+            || self.config.is_pbc() && (id == pbc::STATE || id == top_vdp::Ports::PBC_STATE)
     }
 }
 

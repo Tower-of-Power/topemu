@@ -379,6 +379,7 @@ fn register_legacy(environment: Environment) {
     ];
     for option in [
         top_session::svp_clock_option(),
+        top_session::md_m68k_clock_option(),
         top_gfx::dither::option(top_gfx::dither::KEY),
         top_session::sms_3d_option(),
         top_session::sms_swap_eyes_option(),
@@ -1126,6 +1127,7 @@ mod enhancement_audit_tests {
         for option in settings.schema().iter().filter(|option| exported(option)) {
             match option.key.as_str() {
                 "md_strict_video"
+                | top_session::MD_M68K_CLOCK_KEY
                 | top_session::SVP_CLOCK_KEY
                 | top_session::X32_FAST_CARTRIDGE_ROM_KEY => {
                     assert_eq!(

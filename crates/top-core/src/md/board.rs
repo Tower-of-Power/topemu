@@ -1446,6 +1446,7 @@ use crate::{Exec, Execution, Storage, exec::SubmitError};
 pub use top_md::board::{Board, Refresh};
 use top_md::decode::Target;
 
+use super::overclock::Overclock;
 use super::{
     BUSREQ, MAIN, MAIN_CLOCK, RESETS, Resource, SOUND, TIMEBASE,
     decode::{MASTERS, Map, Route, RouteExt, bus_word, byte_value, lower, upper},
@@ -1896,6 +1897,8 @@ pub(super) struct BoardState<const N: usize> {
     pub grant_classes: [Option<GrantClass>; N],
     pub work: MemBlock,
     pub sound: MemBlock,
+    /// Present only in a machine whose 68000 runs above the hardware rate.
+    pub overclock: Option<Overclock>,
     pub(super) fixture_rom: Arc<[u8]>,
     firmware: Box<[u8]>,
 }
@@ -1917,6 +1920,7 @@ impl<const N: usize> BoardState<N> {
         copy.grant_classes = self.grant_classes;
         assert!(copy.work.write(0, self.work.bytes()));
         assert!(copy.sound.write(0, self.sound.bytes()));
+        copy.overclock = self.overclock.as_ref().map(Overclock::oracle_copy);
         #[cfg(test)]
         {
             copy.capture_host_reset_at_write = self.capture_host_reset_at_write;
@@ -1939,6 +1943,7 @@ impl<const N: usize> BoardState<N> {
             firmware,
             work: block(1, 0x10000),
             sound: block(2, 0x2000),
+            overclock: None,
             schedule_dirty: 0,
             grant_classes: [None; N],
             #[cfg(test)]

@@ -92,6 +92,7 @@ impl<'a, X: crate::Exec> MdPass<'a, X> for Execution<'a, X> {
 mod effects;
 mod guest;
 mod machine;
+mod overclock;
 mod pbc;
 pub use machine::{
     FieldInterval, HackId, MdFileTools, MdLoadError, MdMachine, MdMedium, MdMediumRole,
@@ -99,6 +100,7 @@ pub use machine::{
     SvpClockMultiplier, VideoHackDefaults, VideoHackFirings, VideoHacks, VideoObservations,
     cartridge_ticks_per_ms,
 };
+pub use overclock::MainClock;
 pub use pbc::{PBC_VIDEO_ACCURACY, PbcHost, PbcLoadError, PbcMedia};
 mod scheduler;
 
@@ -310,6 +312,10 @@ impl Shape for (ConsoleSlot, NoExpansion) {
                     VideoHacks::STRICT.with(HackId::SvpClockMultiplier, true),
                 ),
             );
+            return Ok(());
+        }
+        if exec.exact() && machine.island.board.overclock.is_some() {
+            exec.stop_device(from, VDP_FAULT_SOURCE, RenderError::CpuClockMultiplier);
             return Ok(());
         }
         machine.chips.console.observation = 0;
@@ -568,6 +574,9 @@ impl<const N: usize> Stateful for MdIsland<N> {
             f(&self.board.work);
         }
         f(&self.board.sound);
+        if let Some(overclock) = &self.board.overclock {
+            f(overclock.block());
+        }
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
@@ -575,6 +584,9 @@ impl<const N: usize> Stateful for MdIsland<N> {
             f(&mut self.board.work);
         }
         f(&mut self.board.sound);
+        if let Some(overclock) = &mut self.board.overclock {
+            f(overclock.block_mut());
+        }
     }
 
     fn describe_instances<W: Put>(w: &mut W) {

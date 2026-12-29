@@ -945,6 +945,7 @@ pub(crate) fn device_stop(
                     RenderError::DmaCopyCd4Clear => (2, Vec::new()),
                     RenderError::Slot => (3, Vec::new()),
                     RenderError::PbcTransferBusy => (7, vec![Diagnostic::Evidence("U-0503")]),
+                    RenderError::CpuClockMultiplier => (8, Vec::new()),
                     RenderError::LegacySchedule => (4, Vec::new()),
                     RenderError::UnsupportedPlaneSize => (5, vec![Diagnostic::Evidence("U-0105")]),
                     RenderError::DebugMode => (6, vec![Diagnostic::Evidence("U-0003")]),

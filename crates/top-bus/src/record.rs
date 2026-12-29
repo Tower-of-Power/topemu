@@ -312,6 +312,17 @@ pub struct Cost {
 pod_struct!(Cost { 1 => remainder: u16 });
 
 impl Cost {
+    /// A cost whose remainder a composition keeps in its own state.
+    #[must_use]
+    pub const fn with_remainder(remainder: u16) -> Self {
+        Self { remainder }
+    }
+
+    #[must_use]
+    pub const fn remainder(self) -> u16 {
+        self.remainder
+    }
+
     #[must_use]
     pub fn is_valid(self, ratio: Ratio) -> bool {
         self.remainder < ratio.parts().1

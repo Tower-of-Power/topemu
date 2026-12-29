@@ -28,6 +28,7 @@ use super::{
     Board, MAIN_CONFIG, Md, MdIsland, SOUND_CONFIG, VDP_FAULT_SOURCE, board,
     chips::{self, Chips, TimingState},
     continuation_identity, initial_main,
+    overclock::{self, MainClock, Overclock},
 };
 use crate::{
     Exec, RunOutcome, System,
@@ -39,6 +40,9 @@ use crate::{
 pub struct MdOptions {
     /// HACK-0021; ignored for non-SVP cartridges and strict hardware mode.
     pub svp_clock_multiplier: SvpClockMultiplier,
+    /// Execution rate of the 68000 in a native cartridge machine. Ignored in
+    /// strict hardware mode and by the PBC, Mega CD and 32X compositions.
+    pub main_clock: MainClock,
     pub strict_video: bool,
     /// Explicit registry selection used outside strict video.
     pub video_hacks: Option<VideoHacks>,
@@ -73,6 +77,16 @@ impl MdOptions {
             self.svp_clock_multiplier
         } else {
             SvpClockMultiplier::Hardware
+        }
+    }
+
+    /// The rate the 68000 runs at under these options.
+    #[must_use]
+    pub const fn effective_main_clock(self) -> MainClock {
+        if self.strict_video {
+            MainClock::Stock
+        } else {
+            self.main_clock
         }
     }
 
@@ -1008,6 +1022,7 @@ impl MdMachine {
             .map_or(profile, |config| {
                 xxh64(profile, &[config.clock_multiplier as u8])
             });
+        let profile = options.effective_main_clock().fingerprint(profile);
         // HACK-0010 boot model: replays from the older direct entry differ.
         let profile = svp_config
             .filter(|config| config.cartridge_boot)
@@ -1051,6 +1066,7 @@ impl MdMachine {
             board: board::BoardState::new(board, Box::new([]), tmss_rom, &chips::RECEIVERS),
         };
         island.board.svp = svp_board;
+        island.board.overclock = Overclock::new(options.effective_main_clock());
         island.board.state.mode[usize::from(chips::DMA)] = super::scheduler::Mode::Dormant;
         let machine = Self {
             island,
@@ -2083,6 +2099,10 @@ impl Stateful for MdMachine {
         s: &MdScalars,
         cut: Time,
     ) -> Result<(), StateError> {
+        if id == overclock::REMAINDER {
+            let overclock = self.island.board.overclock.as_ref();
+            return overclock.ok_or(StateError::InvalidScalar)?.validate(wire);
+        }
         if let MediaConfig::Pbc { cart: board, .. } = self.config.media {
             if id == pbc::STATE {
                 let ([_, _, sampled], accepted) = s.island.sound.sampled_inputs();
@@ -2474,6 +2494,11 @@ impl System<Md> {
         options: MdOptions,
         instance: NonZeroU64,
     ) -> Result<Self, pbc::PbcLoadError> {
+        // The converter holds the 68000 in reset, so its rate selects nothing.
+        let options = MdOptions {
+            main_clock: MainClock::Stock,
+            ..options
+        };
         let board = host.board(pal);
         let pad = if md_pad {
             top_io::Accessory::Pad3

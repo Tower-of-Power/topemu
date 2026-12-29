@@ -1865,3 +1865,193 @@ mod svp_clock_tests {
         }
     }
 }
+
+mod m68k_clock_tests {
+    use super::*;
+    use crate::{IntegrityClaim, MD_M68K_CLOCK_KEY};
+    use alloc::string::String;
+    use top_host_api::{DebugError, EnhancementClass};
+
+    /// ADDQ.W #1,$FF0000 / BRA.S: the count shows how far the 68000 ran.
+    fn counter() -> Vec<u8> {
+        let mut rom = idle();
+        rom[0x200..0x208].copy_from_slice(&[0x52, 0x79, 0x00, 0xff, 0, 0, 0x60, 0xf8]);
+        rom
+    }
+
+    fn session(value: &str, strict: bool, id: u64) -> NativeSession<Md> {
+        let mut settings = MdSettings::default();
+        settings.select(MD_M68K_CLOCK_KEY, value).unwrap();
+        settings
+            .select("md_strict_video", if strict { "on" } else { "off" })
+            .unwrap();
+        settings
+            .load(
+                &counter(),
+                Format::Auto,
+                Box::new([]),
+                &[],
+                NonZeroU64::new(id).unwrap(),
+            )
+            .unwrap()
+    }
+
+    fn hash(session: &mut NativeSession<Md>) -> u64 {
+        let (mut scratch, mut cache) = session.system.hash_tools();
+        session.system.state_hash(&mut scratch, &mut cache).unwrap()
+    }
+
+    fn reported(session: &NativeSession<Md>) -> String {
+        let options = session.integrity().options;
+        let (_, value) = options
+            .into_iter()
+            .find(|(key, _)| key == MD_M68K_CLOCK_KEY)
+            .unwrap();
+        value
+    }
+
+    #[test]
+    fn the_option_is_machine_altering_and_applies_at_the_next_load() {
+        let settings = MdSettings::default();
+        assert_eq!(settings.value(MD_M68K_CLOCK_KEY), Some("100"));
+        let definition = settings
+            .schema()
+            .iter()
+            .find(|def| def.key == MD_M68K_CLOCK_KEY)
+            .unwrap();
+        assert_eq!(definition.default, "100");
+        assert_eq!(
+            definition.enhancement,
+            Some(EnhancementClass::MachineAltering)
+        );
+        assert!(!definition.allowed_in_integrity_mode());
+        assert!(definition.takes_effect_on_load);
+        let keys: Vec<_> = definition.values.iter().map(|v| v.key.as_str()).collect();
+        assert_eq!(keys, ["100", "150", "200"]);
+        for value in keys {
+            let active = session(value, false, 1);
+            assert_eq!(active.settings().value(MD_M68K_CLOCK_KEY), Some(value));
+            assert_eq!(reported(&active), value);
+            assert_eq!(
+                active
+                    .integrity()
+                    .enhancements
+                    .contains(&EnhancementClass::MachineAltering),
+                value != "100"
+            );
+        }
+        // A converter session has no 68000 program to speed up.
+        assert_eq!(
+            MdSettings::for_pbc(top_core::PbcHost::Md1, false).value(MD_M68K_CLOCK_KEY),
+            None
+        );
+    }
+
+    #[test]
+    fn every_claim_and_integrity_mode_refuse_an_overclocked_machine() {
+        let claims = [
+            IntegrityClaim::Hardcore,
+            IntegrityClaim::Ranked,
+            IntegrityClaim::Verify,
+        ];
+        for value in ["150", "200"] {
+            for claim in claims {
+                let mut active = session(value, false, 1);
+                assert!(matches!(
+                    active.enter_integrity_claim(claim),
+                    Err(DebugError::IntegrityOption(text)) if text.contains("68000")
+                ));
+                assert_eq!(active.active_integrity_claim(), None);
+            }
+            let mut active = session(value, false, 1);
+            assert!(matches!(
+                active.set_integrity_mode(true),
+                Err(DebugError::IntegrityOption(text)) if text.contains("68000")
+            ));
+            assert!(!active.integrity_mode());
+
+            // Strict video runs the hardware clock, so nothing is altered.
+            let mut strict = session(value, true, 2);
+            assert_eq!(reported(&strict), "100");
+            assert!(strict.integrity().enhancements.is_empty());
+            strict.set_integrity_mode(true).unwrap();
+        }
+        let mut stock = session("100", false, 3);
+        stock.set_integrity_mode(true).unwrap();
+        assert!(stock.integrity_mode());
+        assert!(
+            stock
+                .push_event(HostEvent {
+                    at: None,
+                    kind: HostEventKind::Option {
+                        key: MD_M68K_CLOCK_KEY.into(),
+                        value: "200".into(),
+                    }
+                })
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn rewind_replay_and_run_ahead_keep_the_rate_and_its_remainder() {
+        let mut counts = Vec::new();
+        for value in ["100", "150", "200"] {
+            let (mut ahead, mut straight) = (session(value, false, 1), session(value, false, 2));
+            ahead.defer_video(None);
+            straight.defer_video(None);
+            assert!(ahead.enable_rewind(8 * 1024 * 1024));
+            ahead.capture_rewind().unwrap().unwrap();
+            let mut journal = crate::EffectJournal::default();
+            let mut audio = Sink {
+                first: 0,
+                frames: Vec::new(),
+            };
+            let ctl = RunControl {
+                audio: false,
+                ..RUN
+            };
+            for index in 0..2 {
+                let mut outputs = FrameOutputs {
+                    video: VideoOut::None,
+                    audio: &mut audio,
+                    effects: &mut Effects,
+                };
+                assert_eq!(
+                    ahead.run_native_field(
+                        core::num::NonZeroU8::new(1),
+                        &mut journal,
+                        index,
+                        ctl,
+                        &mut outputs
+                    ),
+                    RunOutcome::FrameDone
+                );
+                assert_eq!(straight.run_frame(ctl, &mut outputs), RunOutcome::FrameDone);
+                assert_eq!(hash(&mut ahead), hash(&mut straight));
+                ahead.capture_rewind().unwrap().unwrap();
+            }
+            let expected = hash(&mut ahead);
+            ahead.rewind(1).unwrap();
+            assert_eq!(
+                ahead.run_frame(
+                    RunControl {
+                        phase: ExecutionPhase::Replay,
+                        ..ctl
+                    },
+                    &mut FrameOutputs {
+                        video: VideoOut::None,
+                        audio: &mut audio,
+                        effects: &mut Effects,
+                    }
+                ),
+                RunOutcome::FrameDone
+            );
+            assert_eq!(hash(&mut ahead), expected);
+            let ram = ahead.system.work_ram();
+            counts.push(u32::from(u16::from_be_bytes([ram[0], ram[1]])));
+        }
+        // Refresh waits keep their length, so the gain is a little smaller.
+        assert!(counts[1] * 100 > counts[0] * 140 && counts[1] * 100 <= counts[0] * 151);
+        assert!(counts[2] * 100 > counts[0] * 180 && counts[2] * 100 <= counts[0] * 201);
+    }
+}

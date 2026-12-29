@@ -3763,6 +3763,11 @@ impl System<MdCd> {
         }
         let epoch =
             top_audio::rf5c164::epoch(board.pal, phase).ok_or(CdLoadError::InvalidProfile)?;
+        // The 68000 multiplier belongs to the native cartridge machine.
+        let options = MdOptions {
+            main_clock: crate::MainClock::Stock,
+            ..options
+        };
         let (mut md, mut identity) =
             MdMachine::build_with_attachment(board, cartridge, tmss_rom, irom, options, true)?;
         let slot = md.cartridge_board().map_err(MdLoadError::Cartridge)?;

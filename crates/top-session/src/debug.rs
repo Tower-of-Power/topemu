@@ -142,6 +142,8 @@ const SPACES: &[(AddressSpace, &str)] = &[
     (SRAM, "SRAM"),
 ];
 
+const M68K_CLOCK_REFUSAL: &str = "68000 clock multiplier requires a new load at 100% (hardware).";
+
 /// Asynchronous pause requests. The session returns the admitted cut through
 /// `run_frame`, then the driver controls when to continue.
 #[derive(Clone, Default)]
@@ -1890,6 +1892,9 @@ impl DebugSession {
         &mut self,
         claim: crate::IntegrityClaim,
     ) -> Result<(), DebugError> {
+        if self.system.md_options().effective_main_clock() != top_core::MainClock::Stock {
+            return Err(DebugError::IntegrityOption(M68K_CLOCK_REFUSAL));
+        }
         if self
             .system
             .video_hacks()
@@ -1953,8 +1958,12 @@ impl DebugSession {
     /// mutation gate without minting an [`crate::IntegrityClaim`].
     ///
     /// # Errors
-    /// An SVP clock enhancement requires a new load at hardware speed.
+    /// An SVP or 68000 clock enhancement requires a new load at hardware speed.
     pub fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if enabled && self.system.md_options().effective_main_clock() != top_core::MainClock::Stock
+        {
+            return Err(DebugError::IntegrityOption(M68K_CLOCK_REFUSAL));
+        }
         if enabled
             && self
                 .system

@@ -267,15 +267,15 @@ impl Input {
 /// BUSACK release can follow the Z80's asynchronous decision immediately.
 /// W6 defaults any other decision lead to zero.
 pub(super) const BUSACK_RELEASE_LEAD: u64 = 0;
-pub(super) const MAIN_CONTROL_LEAD: u64 = minimum_lead(MAIN_CLOCK, 4);
+pub(super) const MAIN_CONTROL_LEAD: u64 = minimum_lead(MAIN_CLOCK.period.get(), MAIN_CLOCK.cost, 4);
 // U-0120. The bridged effect is three physical Z80 clocks after its grant.
 pub(super) const SOUND_BRIDGE_LEAD: u64 = 3 * Z80_TICKS as u64;
 
-const fn minimum_lead(clock: top_time::ClockDef, nominal: u16) -> u64 {
-    let (p, q) = clock.cost.parts();
+pub(super) const fn minimum_lead(period: u64, cost: top_time::Ratio, nominal: u16) -> u64 {
+    let (p, q) = cost.parts();
     let scaled = nominal as u64 * p as u64 / q as u64;
     let clocks = if scaled == 0 { 1 } else { scaled };
-    clocks * clock.period.get()
+    clocks * period
 }
 
 pub(super) fn fingerprint(mut seed: u64) -> u64 {
@@ -690,7 +690,7 @@ mod tests {
                 ..MAIN_CLOCK
             };
             let ticks = clock.period.get();
-            let lead = minimum_lead(clock, 4);
+            let lead = minimum_lead(clock.period.get(), clock.cost, 4);
             let mut cost = top_bus::Cost::default();
             for _ in 0..q {
                 let charge = cost.charge(ratio, 4);

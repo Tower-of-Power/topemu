@@ -323,7 +323,8 @@ impl NativeSession<S32xCd> {
         Self::configured_x32cd(system, settings)
     }
 
-    pub(crate) fn configured_x32cd(mut system: System<S32xCd>, settings: MdSettings) -> Self {
+    pub(crate) fn configured_x32cd(mut system: System<S32xCd>, mut settings: MdSettings) -> Self {
+        settings.remove_m68k_clock();
         system.set_audio_mix(settings.audio_mix());
         system.set_board_filter(settings.board_filter());
         let crop_active = settings.value(APERTURE_KEY) == Some("active");
