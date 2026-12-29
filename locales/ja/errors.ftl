@@ -530,3 +530,28 @@ error-attached-unreadable = 「{ $slot }」の設定を読み取れません。�
 error-action-choose-attached = ファイルを選択…
 # Context: Launch-failure dialog button: empty the slot and start the game. Room: ~20 characters.
 error-action-start-without = なしで起動
+
+## Firmware catalogue (ADR-0091). A family's machine, model, role and revision names are in its own file.
+
+# Context: A console in the firmware messages below: $machine is a brand such as “Pippin”, $model a model such as “Atmark”, $region a place such as “Japan”. Room: ~40 characters.
+error-firmware-catalogue-board = { $machine } { $model }（{ $region }）
+# Context: Takes the place of $revision in the firmware messages below when no revision was chosen. Room: ~30 characters.
+error-firmware-catalogue-any-revision = 既知のリビジョン
+# Context: Launch-failure reason: a firmware file is missing; $board is error-firmware-catalogue-board, $role a part of the firmware such as “lane 4”, $revision a revision such as “ROM 1.0”. Room: a paragraph.
+error-firmware-catalogue-missing = { $board } の { $revision } には { $role } が必要です。「設定 → BIOS」で足りないファイルを追加してください。
+# Context: Launch-failure reason: the firmware files belong to different revisions; $board is error-firmware-catalogue-board, $role a part of the firmware such as “lane 4”, $revision a revision such as “ROM 1.0”, $other the revision of the file that was found. Room: a paragraph.
+error-firmware-catalogue-conflict = { $board } の { $revision } には { $role } が必要ですが、見つかったファイルは { $other } のものです。異なるリビジョンのファイルは組み合わせられません。「設定 → BIOS」で正しいファイルを追加してください。
+# Context: Launch-failure reason: the file chosen for a part of the firmware is another one; $board is error-firmware-catalogue-board, $role a part of the firmware such as “lane 4”, $revision a revision such as “ROM 1.0”. Room: a paragraph.
+error-firmware-catalogue-mismatch = { $board } では { $role } に選んだファイルを使えません。{ $revision } のファイルではありません。「設定 → BIOS」で正しいファイルを選んでください。
+# Context: Launch-failure reason: a file was chosen for a part that this revision does not have; $board is error-firmware-catalogue-board, $role a part of the firmware such as “lane 4”, $revision a revision such as “ROM 1.0”. Room: a paragraph.
+error-firmware-catalogue-unknown-role = { $board } の { $revision } には { $role } を入れる場所がありません。「設定 → BIOS」でそのファイルを外してください。
+# Context: Launch-failure reason: the console cannot use the chosen firmware; $board is error-firmware-catalogue-board, $revision a revision such as “ROM 1.0”. Room: a paragraph.
+error-firmware-catalogue-unsupported = { $board } は { $revision } では起動できません。別のリビジョンを選び、「設定 → BIOS」でそのファイルを確認してください。
+# Context: Launch-failure reason: the program's own firmware list is wrong, not the player's files; $board is error-firmware-catalogue-board, $revision a revision such as “ROM 1.0”. Room: a paragraph.
+error-firmware-catalogue-invalid = { -product-name } の { $board }、{ $revision } のファームウェア情報に誤りがあります。「設定 → BIOS」のファイルが原因ではありません。詳細をコピーして、この問題を報告してください。
+# Context: Region of a console, $region in error-firmware-catalogue-board. Room: ~20 characters.
+firmware-region-japan = 日本
+# Context: Region of a console, $region in error-firmware-catalogue-board. Room: ~20 characters.
+firmware-region-usa = アメリカ
+# Context: Region of a console, $region in error-firmware-catalogue-board. Room: ~20 characters.
+firmware-region-europe-canada = ヨーロッパ・カナダ

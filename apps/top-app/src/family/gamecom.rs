@@ -45,7 +45,7 @@ impl FamilyDesktop for Gamecom {
 
     fn problem(&self, error: &StartError, locale: &LocaleSnapshot) -> Option<String> {
         Some(match error {
-            StartError::Firmware(error) => firmware_text(locale, &error.fault),
+            StartError::Firmware(error) => firmware_text(locale, &error.fault)?,
             StartError::NoSlot { role } => {
                 let slot = SLOTS.iter().find(|slot| slot.role == role)?;
                 t!(locale => "error-gamecom-no-slot", slot = locale.t(slot.label))
@@ -59,7 +59,7 @@ impl FamilyDesktop for Gamecom {
     }
 }
 
-fn firmware_text(locale: &LocaleSnapshot, fault: &FirmwareFault) -> String {
+fn firmware_text(locale: &LocaleSnapshot, fault: &FirmwareFault) -> Option<String> {
     let name = |image: &Image| {
         let slot = slot_name(locale, image.slot);
         t!(
@@ -69,7 +69,7 @@ fn firmware_text(locale: &LocaleSnapshot, fault: &FirmwareFault) -> String {
             sha1 = image.sha1
         )
     };
-    match fault {
+    Some(match fault {
         FirmwareFault::Missing(images) => {
             let names: Vec<_> = images.iter().map(name).collect();
             t!(locale => "error-gamecom-firmware-missing", images = names.join("; "))
@@ -85,7 +85,8 @@ fn firmware_text(locale: &LocaleSnapshot, fault: &FirmwareFault) -> String {
             image = name(image),
             detail = detail.as_str()
         ),
-    }
+        FirmwareFault::Catalogue(_) => return None,
+    })
 }
 
 /// The words for a cartridge image the slot cannot hold.

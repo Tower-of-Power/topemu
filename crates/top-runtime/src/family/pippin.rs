@@ -14,7 +14,10 @@
 
 use std::{io, num::NonZeroU64};
 
-use top_content::firmware::pippin::{CATALOG, Revision};
+use top_content::{
+    Family,
+    firmware::pippin::{CATALOG, LoadError, Revision},
+};
 use top_core::pippin::{DiscSet, Kept, Model, PippinExt};
 use top_host_api::{
     CoreSession, DevicePath, FrameRef, SaveDecl, SaveId, StateError, Time,
@@ -37,7 +40,7 @@ use crate::{
     config::Config,
     save_media::{Attached, FileSize, SaveFolder, SaveStore},
     save_names::{Holder, save_files},
-    start::StartRequest,
+    start::{FirmwareError, FirmwareFault, StartError, StartRequest},
 };
 
 // Callers of Console::open can query the launch options directly. Publishing
@@ -66,6 +69,27 @@ pub fn revision(start: &StartRequest<'_>) -> io::Result<Revision> {
         .into_iter()
         .find(|row| row.key() == key)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Unknown Pippin ROM revision."))
+}
+
+/// Read the ROM of `revision` for `model` from the firmware folder.
+///
+/// # Errors
+/// Names the part the board lacks, or reports a folder or file that cannot
+/// be read.
+pub fn firmware(
+    start: &StartRequest<'_>,
+    model: Model,
+    revision: Revision,
+) -> Result<Box<[u8]>, StartError> {
+    revision
+        .load_for_model(model, start.firmware)
+        .map_err(|error| match error {
+            LoadError::Io(error) => StartError::Start(error),
+            LoadError::Catalogue(diagnostic) => StartError::Firmware(FirmwareError {
+                family: Family::Pippin,
+                fault: FirmwareFault::Catalogue(diagnostic),
+            }),
+        })
 }
 
 fn model_from_config(config: &Config, key: &str) -> io::Result<Model> {
@@ -242,7 +266,8 @@ impl Console {
     ///
     /// # Errors
     /// Refuses an unknown model or memory module, missing or unknown
-    /// firmware, unreadable or damaged saves and invalid launch media.
+    /// firmware, unreadable or damaged saves and invalid launch media. A
+    /// [`FirmwareError`] inside the error has the facts of missing firmware.
     pub fn open(
         start: &StartRequest<'_>,
         discs: DiscSet,
@@ -252,7 +277,11 @@ impl Console {
         let model = model(start)?;
         let module = module_mib(start, model)?;
         let revision = revision(start)?;
-        let rom = revision.load(start.firmware)?;
+        let rom = firmware(start, model, revision).map_err(|error| match error {
+            StartError::Start(error) => error,
+            StartError::Firmware(error) => io::Error::new(io::ErrorKind::NotFound, error),
+            error => io::Error::other(error),
+        })?;
         Self::open_rom(model, revision, rom, module, discs, choice, folder)
     }
 
@@ -621,6 +650,67 @@ mod tests {
                 .contains(revision(&request).unwrap().sha1()[0])
         );
         assert!(!saves.exists());
+    }
+
+    #[test]
+    fn pippin_missing_lane_reports_the_chosen_console_before_opening_saves() {
+        use top_content::firmware::catalogue::{Cause, Choice, Class};
+
+        let dir = Scratch::new();
+        let saves = dir.0.join("saves");
+        let profile = top_content::Profile::from_key("apple.pippin").unwrap();
+        let content = crate::start::Content::new(profile, []);
+        for (chosen, region) in [
+            (Model::Atmark, "japan"),
+            (Model::AtWorld, "usa"),
+            (Model::Kmp2000, "europe-canada"),
+        ] {
+            let mut config = Config::default();
+            config.options.insert(ROM_KEY.into(), "1.0".into());
+            config.options.insert(MODEL_KEY.into(), chosen.id().into());
+            let request = StartRequest {
+                config: &config,
+                key: "disc",
+                content: &content,
+                firmware: &dir.0,
+            };
+            let error = Console::open(
+                &request,
+                DiscSet::default(),
+                HOST,
+                Some(saves.clone().into()),
+            )
+            .err()
+            .unwrap();
+            assert_eq!(error.kind(), io::ErrorKind::NotFound);
+            assert!(!error.to_string().contains(dir.0.to_str().unwrap()));
+            let refused = error
+                .get_ref()
+                .unwrap()
+                .downcast_ref::<FirmwareError>()
+                .unwrap();
+            assert_eq!(refused.family, Family::Pippin);
+            let FirmwareFault::Catalogue(diagnostic) = &refused.fault else {
+                panic!("{refused:?}")
+            };
+            assert_eq!(diagnostic.target.machine, "pippin");
+            assert_eq!(diagnostic.target.model, chosen.id());
+            assert_eq!(diagnostic.target.region, region);
+            let retail = Choice::Exact {
+                class: Class::Stock,
+                revision: "1.0",
+            };
+            assert_eq!(diagnostic.choice, retail);
+            assert!(matches!(
+                diagnostic.cause,
+                Cause::Missing { role: "lane-1", .. }
+            ));
+            assert!(!saves.exists());
+
+            let typed = firmware(&request, chosen, CATALOG[1]).unwrap_err();
+            assert_eq!(typed.to_string(), diagnostic.to_string());
+            assert!(matches!(typed, StartError::Firmware(error) if error == *refused));
+        }
     }
 
     fn foreign_state(parameters: [u8; 256], seconds: u32) -> Vec<u8> {

@@ -171,6 +171,7 @@ fn firmware_text(locale: &LocaleSnapshot, fault: &FirmwareFault) -> Option<Strin
         // The first one alone is asked for.
         FirmwareFault::Missing(images) => images.first()?,
         FirmwareFault::Wrong { image, .. } | FirmwareFault::Unusable { image, .. } => image,
+        FirmwareFault::Catalogue(_) => return None,
     };
     let slot = slot_name(locale, image.slot);
     let bytes = image.len.to_string();
@@ -194,6 +195,7 @@ fn firmware_text(locale: &LocaleSnapshot, fault: &FirmwareFault) -> Option<Strin
             slot = slot.as_str(),
             detail = detail.as_str()
         ),
+        FirmwareFault::Catalogue(_) => return None,
     })
 }
 

@@ -6,11 +6,13 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io,
+    fmt, io,
     path::{Path, PathBuf},
 };
 
 use sha1::{Digest, Sha1};
+
+use crate::neogeo::qualify::hex_lower;
 
 #[cfg(test)]
 mod tests;
@@ -54,6 +56,17 @@ pub struct Image {
     pub kind: Kind,
     pub bytes: u64,
     pub sha1: [u8; 20],
+}
+
+impl fmt::Display for Image {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let package = match self.kind {
+            Kind::File => "",
+            Kind::Package => "package of ",
+        };
+        let (bytes, sha1) = (self.bytes, hex_lower(&self.sha1));
+        write!(f, "{package}{bytes} bytes, SHA-1 {sha1}")
+    }
 }
 
 /// Only measurements can enter the inventory.
@@ -216,6 +229,30 @@ impl Inventory {
     }
 }
 
+/// Read the file or ZIP member that [`Inventory::scan`] found for `expected`
+/// and measure it again, since it can change after the scan (ADR-0091 §2).
+///
+/// # Errors
+/// Reports a missing or unreadable image, and `InvalidData` when the content
+/// is no longer `expected`. No message has the path.
+pub fn read_verified(path: &Path, expected: Image) -> io::Result<Vec<u8>> {
+    let changed = || {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("A firmware file changed while it was read. Expected {expected}."),
+        )
+    };
+    let file = super::images::open(path)?;
+    if file.size() != expected.bytes {
+        return Err(changed());
+    }
+    let bytes = super::images::read_exact(file, expected.bytes)?;
+    if Measured::file(&bytes).image() != expected {
+        return Err(changed());
+    }
+    Ok(bytes)
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Matched<'a> {
     pub role: &'a Role,
@@ -230,7 +267,7 @@ pub struct Resolved<'a> {
 }
 
 /// Path-free facts for a single frontend diagnostic.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Diagnostic {
     pub target: Target,
     pub requested: Choice,
@@ -239,7 +276,7 @@ pub struct Diagnostic {
     pub cause: Cause,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Cause {
     Unsupported,
     InvalidSet,
@@ -258,6 +295,66 @@ pub enum Cause {
         other: Choice,
     },
 }
+
+impl fmt::Display for Choice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Automatic => f.write_str("automatic revision"),
+            Self::Exact { class, revision } => {
+                write!(f, "revision {revision} (")?;
+                match class {
+                    Class::Stock => f.write_str("stock)"),
+                    Class::OpenReplacement => f.write_str("open replacement)"),
+                    Class::ExplicitOnly(key) => write!(f, "{key})"),
+                }
+            }
+        }
+    }
+}
+
+/// The technical detail of a failure, with the stable keys of the catalogue.
+/// The words for a player belong to the frontend.
+impl fmt::Display for Diagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Target {
+            machine,
+            model,
+            region,
+        } = self.target;
+        write!(
+            f,
+            "{machine} {model} ({region}) firmware, {}: ",
+            self.choice
+        )?;
+        let expected = |images: &[Image]| {
+            let images: Vec<_> = images.iter().map(Image::to_string).collect();
+            images.join(" or ")
+        };
+        match &self.cause {
+            Cause::Unsupported => f.write_str("unsupported selection"),
+            Cause::InvalidSet => f.write_str("invalid catalogue entry"),
+            Cause::UnknownRole(role) => write!(f, "unknown role {role}"),
+            Cause::Mismatch {
+                role,
+                expected: images,
+                found,
+            } => write!(
+                f,
+                "wrong image for {role}: expected {}; found {found}",
+                expected(images)
+            ),
+            Cause::Missing {
+                role,
+                expected: images,
+            } => write!(f, "missing {role}: expected {}", expected(images)),
+            Cause::Conflict { role, other } => {
+                write!(f, "missing {role}, which is present only for {other}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for Diagnostic {}
 
 impl Set {
     fn choice(&self) -> Choice {

@@ -20,6 +20,7 @@ impl FamilyDesktop for Saturn {
         let image = match &error.fault {
             FirmwareFault::Missing(missing) => missing.first()?,
             FirmwareFault::Wrong { image, .. } | FirmwareFault::Unusable { image, .. } => image,
+            FirmwareFault::Catalogue(_) => return None,
         };
         let slot = slot_name(locale, image.slot);
         let hashes = images(image.slot)
