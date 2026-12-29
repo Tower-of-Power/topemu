@@ -518,7 +518,8 @@ mod native_mmu_lockstep {
         let mut snap = ArchStateSnapshot::new(u64::from(regs.pc), cycles, time)
             .with_mode(pack_sh4_mode(regs, mmu))
             .with_asid(effective_sh4_asid(regs.pc, mmu))
-            .with_flags(u64::from(regs.sr));
+            .with_flags(u64::from(regs.sr))
+            .with_reg("clocks", u64::from(chip.cpu.clocks()));
 
         for (name, &val) in GPR_NAMES.iter().zip(&regs.r) {
             snap = snap.with_reg(name, u64::from(val));

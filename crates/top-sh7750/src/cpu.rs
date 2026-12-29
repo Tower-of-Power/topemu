@@ -217,9 +217,9 @@ impl Cpu {
     }
 
     /// Sets the core clock count of the last finished step (used by the
-    /// crate-internal Play block executor to keep `Cpu::clocks` bit-identical
+    /// cached and native Play block executors to keep `Cpu::clocks` bit-identical
     /// to Exact).
-    pub(crate) const fn set_clocks(&mut self, clocks: u32) {
+    pub const fn set_clocks(&mut self, clocks: u32) {
         self.clocks = clocks;
     }
 

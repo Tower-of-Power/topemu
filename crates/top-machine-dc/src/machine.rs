@@ -56,6 +56,11 @@ pub trait Caller {
     /// A part of the processor has ended at this tick.
     fn step(&mut self, _: u64) {}
 
+    /// Bracket one board sound sample for host-side measurement.
+    fn sample_start(&self) {}
+    /// The stereo sample before resampling.
+    fn sample_end(&self, _pcm: [i16; 2]) {}
+
     /// Who runs the render jobs (crate note 19).
     fn workers(&self) -> &dyn Workers {
         &Serial
@@ -643,7 +648,7 @@ impl Machine {
                 target = self.next;
                 break;
             }
-            result = self.part(target, caller.workers());
+            result = self.part(target, caller);
             if result.is_ok() {
                 caller.step(self.next);
             }
@@ -654,7 +659,7 @@ impl Machine {
         if result.is_ok()
             && let Some(last) = target.checked_sub(1)
         {
-            result = self.events_to(last, caller.workers());
+            result = self.events_to(last, caller);
         }
         let end = match result {
             Ok(()) => target,
@@ -680,7 +685,7 @@ impl Machine {
 
     /// Runs the next part of a step, after the events up to its start. A core
     /// that sleeps does so until the next event or `target`.
-    fn part(&mut self, target: u64, workers: &dyn Workers) -> Result<(), Halt> {
+    fn part(&mut self, target: u64, caller: &impl Caller) -> Result<(), Halt> {
         let start = self.next;
         if start >= DcTimebase::HORIZON {
             return Err(Halt::Horizon);
@@ -689,7 +694,7 @@ impl Machine {
         // access between events. Match the `due <= tick` loop in `events_to`
         // so an event tied with the access still goes first.
         if self.due <= start {
-            self.events_to(start, workers)?;
+            self.events_to(start, caller)?;
         }
         if !self.chip.cpu.mid_step() {
             self.step = start;
@@ -717,7 +722,7 @@ impl Machine {
             });
         }
         if self.console.touched {
-            self.refresh(workers);
+            self.refresh(caller.workers());
         }
         Ok(())
     }
@@ -727,14 +732,20 @@ impl Machine {
         u64::from(self.chip.cpu.clocks()) * CORE
     }
 
-    fn events_to(&mut self, tick: u64, workers: &dyn Workers) -> Result<(), Halt> {
+    fn events_to(&mut self, tick: u64, caller: &impl Caller) -> Result<(), Halt> {
         while self.due <= tick {
-            let watchdog = self.console.events(&mut self.chip, self.due);
+            let watchdog = self.console.events_with_dma(
+                &mut self.chip,
+                self.due,
+                caller,
+                None,
+                &mut |_, _, _| {},
+            );
             let watchdog = watchdog.map_err(Halt::Media)?;
             if let Some(kind) = watchdog {
                 self.chip.reset(kind);
             }
-            self.refresh(workers);
+            self.refresh(caller.workers());
         }
         Ok(())
     }
@@ -746,6 +757,7 @@ impl Machine {
         &mut self,
         tick: u64,
         caller: &impl Caller,
+        mut arm: Option<&mut top_aica::AicaArmPlayEngine>,
         on_dma_write: &mut impl FnMut(u32, u32, bool),
         on_reset: &mut impl FnMut(),
     ) -> Result<(), Halt> {
@@ -753,7 +765,13 @@ impl Machine {
         while self.due <= tick {
             let watchdog = self
                 .console
-                .events_with_dma(&mut self.chip, self.due, on_dma_write)
+                .events_with_dma(
+                    &mut self.chip,
+                    self.due,
+                    caller,
+                    arm.as_deref_mut(),
+                    on_dma_write,
+                )
                 .map_err(Halt::Media)?;
             if let Some(kind) = watchdog {
                 self.chip.reset(kind);
@@ -826,7 +844,7 @@ fn a_part_runs_the_event_at_its_start() {
     assert_eq!((machine.next, machine.due), (tie, tie));
 
     // Call the part directly so the final drain of a run cannot hide a late event.
-    machine.part(tie + CORE, &Serial).unwrap();
+    machine.part(tie + CORE, &()).unwrap();
     assert_eq!(machine.console.schedule.sample, tie + schedule::SAMPLE);
     assert!(machine.due > tie);
 }

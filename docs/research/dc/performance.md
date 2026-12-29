@@ -184,3 +184,106 @@ A block must respect interrupts, a cut inside an instruction, translation
 changes and writes to code. On the graphics side, measure texture reuse
 within each immutable tile job before adding a cache. The serial figures
 alone cannot predict the benefit of adding workers.
+
+## Media-free speed census (PERF-09 and PERF-10)
+
+The `dc` workload measures one synthetic title. It runs one sixtieth of a
+second on the machine clock grid and renders a frozen scene once per field.
+It needs no BIOS, disc, saved state or graphics device. To reproduce the
+fixed run with the session dependencies disabled, use
+
+```sh
+CARGO_BUILD_JOBS=2 cargo run --release -p top-bench --no-default-features --bin dc-field
+```
+
+The regular CLI runs the same code with configurable field counts and a
+JSON destination. Both entry points leave CPU affinity unchanged so that
+the renderer can use multiple cores.
+
+```sh
+CARGO_BUILD_JOBS=2 cargo run --release -p top-bench --bin top-bench -- dc \
+    --warmup 2 --fields 12 --wall-only --json "$TMPDIR/dc.json"
+```
+
+### What each column measures
+
+- **SH-4** covers 3,200,000 core clocks in a translated, register-only
+  loop with a delayed branch. **Memory/SQ** covers the remaining 125,000
+  clocks. This loop loads and stores main RAM and issues two translated
+  32-byte store queues to RAM and the TA FIFO. The host selects the next
+  loop only after completing a pending instruction. Both columns include
+  scheduling and other board events, with sound time subtracted.
+- **AICA** measures ARM execution and mixing inside the board's sample
+  event. The ARM program sets master volume and branches to itself while
+  a looping PCM voice plays. The block engine carries the last instruction's
+  excess clocks into the next sample. Raw stereo samples are compared
+  before resampling.
+- **Tiles** includes rendering and RGBA8 readback. The Exact path uses
+  `top_pvr2::frame::render` and the corpus VRAM copy and unpacking code.
+  Play uses software Draw3d, including buffer allocation and worker startup
+  and join. **Translation** covers scene conversion excluding **Atlas**,
+  which measures texture binding, lookup and any required decoding.
+  The scene has 300 tiles at 640×480 with raster, twiddled and mipmapped
+  textures. The TA bursts are end-of-list packets. The renderer input is
+  independent of that stream.
+- **Total** sums elapsed host time for the two machine runs and one
+  render. It includes instrumentation and submission overhead. State
+  hashing, comparisons, machine creation and warm-up are outside the
+  measurement. The 60 Hz target is 16.67 ms.
+
+Cached Play uses the cached SH-4 interpreter with direct RAM, store queues
+and code-page tracking, the model ARM, and one renderer worker. Native
+Play uses the host JIT for the immutable translated loop, the cached
+fast-memory engine for the RAM/SQ loop, and ARM Play with idle collapse.
+Both paths keep the board's event and cut guards. The workload checks for
+actual native block execution, skipped idle cycles, both burst routes,
+RAM reads and writes, and bitmap skips before publishing a result.
+
+For every field including warm-up, both cut hashes and raw stereo samples
+must match Exact. The frozen 1× frame must match the model byte for byte.
+The optional 2× row compares 1280×960 RGBA8 against serial 2× Play. The
+enhancement has no Exact counterpart. These measurements describe the
+synthetic workload only. The retail field windows above include different
+instruction mixes, scene complexity and device traffic.
+
+### Shiki results, 2026-12-29
+
+Intel N100, four cores, x86-64 Linux, Rust 1.98.1, release with fat LTO
+and one codegen unit. Each row is the arithmetic mean in host milliseconds
+over 12 fields after two warm-up fields. The table uses the repeat run
+after local builds and checks finished. Shiki is shared and the rows run
+sequentially, so small timing differences are inconclusive. Speedup divides
+the 1× Exact total by the row total, including for the 2× enhancement.
+Exact has no separate translation or atlas stage.
+
+| Mode | Workers | Scale | SH-4 | Memory/SQ | AICA | Tiles | Translation | Atlas | Total | Over 60 Hz budget | Speedup |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Exact | 1 | 1× | 151.87 | 14.64 | 9.49 | 23.94 | — | — | 199.95 | 183.28 | 1.00× |
+| Cached | 1 | 1× | 44.21 | 17.65 | 9.80 | 42.34 | 0.149 | 0.022 | 114.17 | 97.51 | 1.75× |
+| Native | 1 | 1× | 28.53 | 15.96 | 1.25 | 41.04 | 0.142 | 0.022 | 86.94 | 70.28 | 2.30× |
+| Native | 2 | 1× | 28.05 | 16.01 | 1.21 | 21.02 | 0.143 | 0.021 | 66.46 | 49.79 | 3.01× |
+| Native | 4 | 1× | 28.41 | 15.95 | 1.24 | 12.62 | 0.144 | 0.021 | 58.39 | 41.72 | 3.42× |
+| Native | 4 | 2× | 28.75 | 16.10 | 1.25 | 53.57 | 0.148 | 0.022 | 99.83 | 83.17 | 2.00× |
+
+At 1×, two and four workers cut native tile time by factors of 1.95 and
+3.25 relative to one worker. Serial Draw3d cost more than the model on
+this scene. Four workers brought tiles below 16.67 ms, but SH-4 alone
+still took 28.41 ms. The full field missed the target by 41.72 ms.
+Memory/SQ also cost more than Exact in every Play row. The next useful
+measurements would separate scheduling from block dispatch and queue
+delivery within those two phases.
+
+Counters include the two warm-up fields. Each Play run recorded 4,197
+atlas hits and three cold misses (99.93% hits), 1,876 bytes of resident
+RGBA8 and 1,876 bytes in the separate 16 MiB backing cache. One upload
+included four additional mip levels. No entries were evicted or invalidated
+in this frozen scene. The dirty-range test changes two VRAM bytes after
+32 hot frames and verifies a single texture is decoded again.
+
+Each Play row issued 249,547 RAM bursts and 249,535 TA bursts and skipped
+750,033 invalidation checks through the code-page bitmap. Each native row
+executed 1,413,360 native blocks and skipped 5,247,384 ARM idle clocks.
+Both runs matched at every cut and produced the same final state hash
+`14839305755754466994` and counters. The 12-scene GPU-08 suite also
+matched the model at one, two, three and four workers, including render
+to texture. ARM64 was not measured on this host.

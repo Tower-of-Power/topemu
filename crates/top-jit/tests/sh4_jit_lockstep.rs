@@ -789,6 +789,8 @@ fn ir_interpreter_matches_exact_on_bsr_rts_and_fpu_bit_ops() {
     }
 
     assert_eq!(outcome.cycles_consumed, exact_cycles);
+    assert_eq!(decoded_guest.clocks, chip.cpu.clocks());
+    assert!(u64::from(decoded_guest.clocks) < exact_cycles);
     assert_eq!(outcome.instructions_retired, exact_insns);
     assert_eq!(ir_regs, chip.cpu.regs);
 }
@@ -824,7 +826,8 @@ mod native_lockstep {
         let mut snap = ArchStateSnapshot::new(u64::from(regs.pc), cycles, time)
             .with_mode(pack_sh4_mode(regs, mmu))
             .with_asid(effective_sh4_asid(regs.pc, mmu))
-            .with_flags(u64::from(regs.sr));
+            .with_flags(u64::from(regs.sr))
+            .with_reg("clocks", u64::from(chip.cpu.clocks()));
 
         for (name, &val) in GPR_NAMES.iter().zip(&regs.r) {
             snap = snap.with_reg(name, u64::from(val));

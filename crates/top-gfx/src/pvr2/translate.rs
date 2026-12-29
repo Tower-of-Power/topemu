@@ -283,8 +283,10 @@ impl TranslateConfig {
     pub const fn profile(self) -> ExecutionProfile {
         if self.exact_profile {
             ExecutionProfile::Exact
+        } else if matches!(self.execution_profile, ExecutionProfile::Fast) {
+            ExecutionProfile::Fast
         } else {
-            self.execution_profile
+            ExecutionProfile::Play
         }
     }
 
@@ -315,12 +317,28 @@ impl TranslateConfig {
     #[must_use]
     pub const fn with_exact_profile(mut self, exact_profile: bool) -> Self {
         self.exact_profile = exact_profile;
-        self.execution_profile = if exact_profile {
-            ExecutionProfile::Exact
-        } else {
-            ExecutionProfile::Play
-        };
         self
+    }
+}
+
+#[test]
+fn public_exact_flag_matches_builder_without_promoting_fast() {
+    for profile in [
+        ExecutionProfile::Exact,
+        ExecutionProfile::Play,
+        ExecutionProfile::Fast,
+    ] {
+        let base = TranslateConfig::native(32, 32).with_profile(profile);
+        let mut direct = base;
+        direct.scale = InternalScale::new(2).unwrap();
+        for flag in [true, false] {
+            direct.exact_profile = flag;
+            assert_eq!(direct.profile(), base.with_exact_profile(flag).profile());
+            assert_eq!(
+                validate_translate_config(direct).is_ok(),
+                !flag && profile != ExecutionProfile::Fast
+            );
+        }
     }
 }
 

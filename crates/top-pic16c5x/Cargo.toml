@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-pic16c5x"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Microchip PIC16C5x baseline 12-bit microcontroller core (PIC16C54/55/56/57)"
+
+[dependencies]
+top-state = { path = "../top-state" }
+
+[lints]
+workspace = true
+
+[package.metadata.top-arch]
+layer = "chip"
