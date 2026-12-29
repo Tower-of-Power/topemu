@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-arcade-midway"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Midway Y-Unit, T-Unit and Wolf Unit arcade boards"
+
+[lints]
+workspace = true
+
+[dependencies]
+top-adsp21xx = { path = "../top-adsp21xx" }
+top-audio = { path = "../top-audio" }
+top-dcs = { path = "../top-dcs" }
+top-m6809 = { path = "../top-m6809" }
+top-msm6295 = { path = "../top-msm6295" }
+top-pic16c5x = { path = "../top-pic16c5x" }
+top-state = { path = "../top-state" }
+top-time = { path = "../top-time" }
+top-tms34010 = { path = "../top-tms34010" }
+top-ym2151 = { path = "../top-ym2151" }
+
+[package.metadata.top-arch]
+layer = "family"
+foundation = ["top-state", "top-time"]
+deps = ["top-adsp21xx", "top-audio", "top-dcs", "top-m6809", "top-msm6295", "top-pic16c5x", "top-tms34010", "top-ym2151"]
