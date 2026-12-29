@@ -149,6 +149,9 @@ fn stereo_ack_remap_and_independent_reset() {
     assert_eq!(sound.peek_reply(), Some(21));
     assert_eq!(sound.take_reply(), Some(21));
     sound.write_dm(0x480, 0x821);
+    sound.write_dm(0x482, 0xffff);
+    assert_eq!(sound.bank(), 0x1fff);
+    assert_eq!(sound.boot_rom_read(0), 0xff);
     sound.write_dm(0x482, 1);
     assert_eq!(sound.read_dm(0x3000), 0xff13);
     assert_eq!(sound.boot_rom_read(0), 0x13);

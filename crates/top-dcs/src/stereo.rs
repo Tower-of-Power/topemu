@@ -2,20 +2,20 @@
 //! ROM DCS2 external word selects. See the register map in the crate root.
 use super::DcsBoard;
 
-// The new population keeps its five memory-mapped control words in the
+// The new population keeps its four memory-mapped control words in the
 // block after the two SRAMs. No change to mono block sizes or scalar IDs.
 const PM: usize = 0x4000 * 2;
 const SDRC: usize = PM + 0x3800 * 3;
-const OUTPUT: usize = SDRC + 8;
+const OUTPUT: usize = SDRC + 6;
 pub(super) const BYTES: usize = OUTPUT + 2;
 
 impl DcsBoard {
     pub(super) fn clear_controls(&mut self) {
-        self.store(SDRC, &[0; 10]);
+        self.store(SDRC, &[0; 8]);
     }
 
     pub(super) fn stereo_rom(&self, size: usize, offset: u16) -> u16 {
-        let page = usize::from(self.pair(SDRC + 4) & 0x1fff);
+        let page = usize::from(self.bank());
         let at = (page * size + usize::from(offset)) * 2;
         u16::from_le_bytes([
             self.rom.get(at).copied().unwrap_or(0xff),
@@ -61,7 +61,10 @@ impl DcsBoard {
             0x400 => self.state.command.unwrap_or(0xffff),
             0x402 => self.pair(OUTPUT),
             0x403 => (u16::from(self.irq2()) << 7) | (u16::from(!self.output_full()) << 6) | 0x08,
-            0x480..=0x483 => self.pair(SDRC + 2 * usize::from(address - 0x480)),
+            0x480 => self.pair(SDRC),
+            0x481 => self.pair(SDRC + 2),
+            0x482 => self.bank(),
+            0x483 => self.pair(SDRC + 4),
             _ => self
                 .overlay(address)
                 .or_else(|| self.data_offset(address).map(|pos| self.pair(pos)))
@@ -75,7 +78,10 @@ impl DcsBoard {
             0x400 => self.state.command = None,
             0x401 => self.state.reply = Some(value),
             0x402 => self.store(OUTPUT, &bytes),
-            0x480..=0x483 => self.store(SDRC + 2 * usize::from(address - 0x480), &bytes),
+            0x480 => self.store(SDRC, &bytes),
+            0x481 => self.store(SDRC + 2, &bytes),
+            0x482 => self.state.bank = value & 0x1fff,
+            0x483 => self.store(SDRC + 4, &bytes),
             _ => {
                 if let Some(pos) = self.data_offset(address) {
                     self.store(pos, &bytes);

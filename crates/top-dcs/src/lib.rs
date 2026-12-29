@@ -36,11 +36,11 @@
 //! Unpopulated bytes read high. U-6360 covers overlay and ACK timing.
 //!
 //! ## Behaviour and quirks
-//! 1. PM and DM see the same three byte lanes. A DM store changes only
+//! 1. On mono boards PM and DM see the same three byte lanes. A DM store changes only
 //!    the upper pair. Neither private DM nor internal DSP PM aliases this
 //!    array. \[1]\[2] (single-source)
 //! 2. A posted command replaces the pending word and holds IRQ2 until
-//!    consumed. The reply latch has its own read acknowledgement. Host
+//!    acknowledged (by a read on mono, a write on DCS2). The reply latch has its own read acknowledgement. Host
 //!    strobes belong to the family. \[1] (single-source)
 //! 3. External reset clears the bank, both full flags and DAC queue.
 //!    A software reboot takes bytes from the selected bank. \[1] (single-source)
@@ -388,8 +388,13 @@ impl Stateful for DcsBoard {
     fn load_scalars(&mut self, src: &State) {
         self.state = *src;
     }
-    fn validate(s: &State, _: &Variant) -> Result<(), StateError> {
-        if s.bank > 0x7ff
+    fn validate(s: &State, variant: &Variant) -> Result<(), StateError> {
+        let last_bank = if *variant == Variant::Dcs2Rom {
+            0x1fff
+        } else {
+            0x7ff
+        };
+        if s.bank > last_bank
             || s.head >= FIFO
             || s.count > FIFO
             || (s.reset
