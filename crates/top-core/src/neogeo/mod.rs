@@ -77,6 +77,7 @@ mod evidence;
 mod ext;
 mod memory;
 mod state;
+mod telemetry;
 
 #[cfg(test)]
 mod tests;
@@ -139,8 +140,8 @@ use memory::{Controls, Memory};
 use sha2::{Digest, Sha256};
 use state::{FileConfig, validate_cut};
 use top_bus::{
-    EdgeRule, Event, Filter, InputKind, Limit, Master, ProbeEvent, Received, Receiver, RecordPhase,
-    Stop,
+    EdgeRule, Event, Filter, InputKind, Limit, Master, NeoResetCause, ProbeEvent, Received,
+    Receiver, RecordPhase, Stop,
 };
 use top_m68000::{Config, Inputs, M68000};
 use top_state::{
@@ -932,13 +933,14 @@ impl NeoGeoMachine {
         };
         let sound_inputs = self.sound_inputs(at);
 
-        self.apply_host(exec, at);
+        let mut reset_occurred = self.apply_host(exec, at);
         // An expiry wins over a coincident kick: the kick is a 68000 effect, later.
         if self.controls.regs.watchdog.expires(at) {
             if self.hold_68000 {
                 self.controls.regs.watchdog.kick(board.grid(), at);
             } else {
-                self.reset(exec, at);
+                self.reset(exec, NeoResetCause::Watchdog, at);
+                reset_occurred = true;
             }
         }
         let hooks = exec.policy().hooks();
@@ -958,10 +960,14 @@ impl NeoGeoMachine {
         self.effect_with(exec, SOUND, at, rom_source);
 
         let level = self.controls.regs.irq.level();
-        if level != self.controls.ipl.level {
+        let changed = level != self.controls.ipl.level;
+        if changed {
             self.controls
                 .ipl
                 .drive(&self.grid(), &ipl_receiver(board), level, self.time(at));
+        }
+        if changed || ((at == 0 || reset_occurred) && level != 0) {
+            Self::telemetry_ipl(exec, level, self.controls.regs.irq.flops(), at);
         }
         // Deadlines after this tick. The one being serviced has moved on,
         // so the CPU window is the open interval up to the next one.
@@ -1140,7 +1146,8 @@ impl NeoGeoMachine {
             .service(at, board.ym_clock(), &pcm::CartridgePcm(regions), hooks);
     }
 
-    fn apply_host<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) {
+    fn apply_host<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) -> bool {
+        let mut reset = false;
         let count = self
             .host
             .iter()
@@ -1150,7 +1157,10 @@ impl NeoGeoMachine {
             let event = self.host[index].take().expect("due host event");
             let inputs = &mut self.controls.regs.inputs;
             match event.source {
-                InputSource::Reset => self.reset(exec, at),
+                InputSource::Reset => {
+                    self.reset(exec, NeoResetCause::Host, at);
+                    reset = true;
+                }
                 InputSource::Pad1 => inputs.pads[0] = event.data,
                 InputSource::Pad2 => inputs.pads[1] = event.data,
                 InputSource::StartSelect => inputs.start_select = event.data,
@@ -1214,10 +1224,12 @@ impl NeoGeoMachine {
             );
         }
         self.host.rotate_left(count);
+        reset
     }
 
     /// A host reset or a watchdog expiry (ADR-0021 tie step 1, SYS 13 and 14).
-    fn reset<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) {
+    fn reset<X: Exec>(&mut self, exec: &mut Execution<'_, X>, cause: NeoResetCause, at: u64) {
+        Self::telemetry_reset(exec, cause, at);
         self.hold_68000 = false;
         let board = self.config.board;
         let grid = board.grid();

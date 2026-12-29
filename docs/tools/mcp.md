@@ -540,10 +540,12 @@ own order below.
   gives no eviction count, so `dropped` is null. A transfer reports its
   destination PC, stack level, raw bank sample and any observed frame.
 
-On AES/MVS, `missing_cartridge_events` lists missing board notifications
-until RE-NG-09. Only YM writes reach the raster log. Empty mailbox, IRQ,
-watchdog, reset, LSPC and palette histories cannot establish inactivity.
-The watchdog and command NMI detectors also depend on missing notifications.
+On AES/MVS, the cartridge board reports mailbox (`command_posted`,
+`command_read`, `reply_posted`, `reply_read`, `nmi_gate`), `watchdog` kick,
+`reset` (host and watchdog), `irq` / `irq_accepted` (VBlank, raster timer and
+cold-boot IRQ3), `lspc_write`, `palette_write` and `ym_write` notifications
+(RE-NG-09). Cartridge boards have no program DMA hold, sound-bus request latch
+or CD decoder, so those streams remain empty.
 Profile addresses remain `logical_only` without sampled mapping evidence.
 Raw bank samples cannot establish full cartridge mappings (RE-NG-12) or
 identify a CD program generation. When a selected CPU has sampled or lost

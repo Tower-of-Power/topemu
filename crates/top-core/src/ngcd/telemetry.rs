@@ -71,15 +71,11 @@
 //! # Cartridge board
 //!
 //! The cartridge `System<NeoGeo>` (I-NG-CORE1) emits the same [`NeoBusEvent`] values
-//! from its own run loop. It needs: the `Ipl` edge with the `neo_irq::VBLANK`,
-//! `TIMER` and `POWER_ON` bits, `IrqAccept` from its acknowledge write and cycle,
-//! the same mailbox and watchdog facts (the latch addresses are shared), and
-//! `Reset` from the expiry edge and the host reset. It has no DMA hold and no sound-bus
-//! request, so it emits no `Wait` and no `SoundBus`. For the line × dot event viewer
-//! (T-NEO-DBG4) it also emits `LspcWrite` and `PaletteWrite` from its own decode of the
-//! LSPC ports and the palette aperture, and `YmWrite` from the Z80's chip ports. It has
-//! no program DMA and no decoder, so it emits no `Dma`, `CdSector`, `CdDma` and
-//! `CdSectorBuffered`.
+//! from `crates/top-core/src/neogeo/telemetry.rs`: `Ipl` (with `neo_irq::VBLANK`,
+//! `TIMER` and `POWER_ON` bits), `IrqAccept`, mailbox and `NmiGate`, `WatchdogKick`,
+//! `Reset`, `LspcWrite`, `PaletteWrite` and `YmWrite`. It has no program DMA, no
+//! sound-bus request and no decoder, so it emits no `Wait`, `SoundBus`, `Dma`,
+//! `CdSector`, `CdDma` or `CdSectorBuffered`.
 use super::{MAIN, NgcdMachine, SOUND, decoder::Decoder, dma::Provenance};
 use crate::{Exec, Execution};
 use top_bus::{

@@ -377,13 +377,8 @@ fn neo_logs_keep_reads_passive_and_controls_independent() {
             assert_eq!(view["cut"], cut.edge);
             if tool == "debug.profile" {
                 assert_eq!(view["address_qualification"], "logical_only");
-            } else if board != "ngcd" {
-                assert!(
-                    view["missing_cartridge_events"]
-                        .as_array()
-                        .unwrap()
-                        .contains(&json!("irq"))
-                );
+            } else {
+                assert!(view.get("missing_cartridge_events").is_none());
             }
             args["action"] = json!("clear");
             assert!(call(&mut server, tool, args.clone()).is_err());

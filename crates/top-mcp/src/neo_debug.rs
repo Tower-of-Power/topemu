@@ -149,21 +149,6 @@ fn capture(
         result["cut"] = json!(cut.edge);
         result["clock_domain"] = json!(format!("{:?}", cut.domain));
         result["cd"] = json!(cd);
-        if !cd && !matches!(log, Log::Profile) {
-            result["missing_cartridge_events"] = json!([
-                "command_posted",
-                "command_read",
-                "reply_posted",
-                "reply_read",
-                "nmi_gate",
-                "watchdog",
-                "reset",
-                "irq",
-                "irq_accepted",
-                "lspc_write",
-                "palette_write"
-            ]);
-        }
         Ok(result)
     })
 }
