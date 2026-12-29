@@ -39,8 +39,9 @@
 //! U-5223 (precision), U-5239 (mip-map level and bump maps), U-5225 (object
 //! code `110`), U-5227 (sort, fog, dither, scaler), U-5237 (lists without an
 //! end), U-5238 (coverage of edges), U-5242 (`fb_concat` for green), U-5243
-//! (buffers at the start of a tile), and U-5246 (bump-map and YUV422 pipeline
-//! edge cases).
+//! (buffers at the start of a tile), U-5246 (bump-map and `YUV422` pipeline
+//! edge cases), and U-5247 (`SuperSample`, `mipmap_d_adjust = 0`, and
+//! trilinear pass weighting edge cases).
 //!
 //! ## References
 //!
