@@ -177,7 +177,7 @@ impl<P: RewindPicture> Step<P> {
 }
 
 pub(crate) struct History<S: Stateful, P = SealedPicture> {
-    mirror: Slot<S>,
+    mirror: Box<Slot<S>>,
     /// The cut that the mirror holds. `None` when no cut is kept: the mirror
     /// then only saves the next capture a full copy.
     newest: Option<Cut<P>>,
@@ -221,7 +221,7 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
         field_limit: usize,
     ) -> Self {
         Self {
-            mirror: system.slot(),
+            mirror: Box::new(system.slot()),
             newest: None,
             steps: VecDeque::new(),
             reach: 0,
@@ -263,7 +263,7 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
     /// one does not fit it.
     pub(crate) fn restart<C: Composition<Machine = S>>(&mut self, system: &System<C>) {
         self.forget();
-        self.mirror = system.slot();
+        *self.mirror = system.slot();
     }
 
     /// The mirror, for saves of confirmed cuts between two captures. The newest
