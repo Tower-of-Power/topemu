@@ -4,6 +4,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    num::NonZeroU8,
     sync::{OnceLock, Weak},
 };
 
@@ -16,11 +17,18 @@ use top_host_api::{
         StoreDescriptor, StoreId,
     },
 };
+use top_probe::analyze::{
+    AnalysisInput, AnalysisLimits, AnalysisResult, AnalyzedRegion, AnalyzedXref,
+    DEFAULT_MAX_INSTRUCTIONS, DEFAULT_MAX_REGIONS, DEFAULT_MAX_WORKLIST, DEFAULT_MAX_XREFS, Isa,
+    LogicalAlias, LossReason, LossUnit, MAX_INSTRUCTIONS_CAP, MAX_REGIONS_CAP, MAX_WORKLIST_CAP,
+    MAX_XREFS_CAP, MappingWindow, ObservedClaim, ObservedClaimKind, RegionKind, Seed, SeedFilter,
+    SeedProvenance,
+};
 use top_session::SparseCdl;
 
 use crate::{
     Result, ToolError,
-    args::Args,
+    args::{Args, parse_number},
     catalog::Cpu,
     cdl_mesen,
     inspect::write_file,
@@ -55,6 +63,10 @@ impl Cache {
         self.snapshot.as_ref()
     }
 
+    fn current_mut(&mut self) -> Option<&mut Frozen> {
+        self.snapshot.as_mut()
+    }
+
     fn unchanged(&self, new: &Frozen) -> bool {
         self.current()
             .is_some_and(|old| old.access.ptr_eq(&new.access) && old.data == new.data)
@@ -74,10 +86,16 @@ impl Cache {
     }
 }
 
+struct AnalyzedGraph {
+    revision: u64,
+    result: AnalysisResult,
+}
+
 pub(crate) struct Frozen {
     access: Weak<()>,
     data: Prefix,
     projection: OnceLock<Projection>,
+    analysis: Option<AnalyzedGraph>,
 }
 
 #[derive(PartialEq)]
@@ -141,6 +159,7 @@ pub(crate) fn freeze(probe: &dyn Probe) -> Result<Option<Frozen>> {
     Ok(Some(Frozen {
         access: input.access,
         projection: OnceLock::new(),
+        analysis: None,
         data: Prefix {
             cut: input.cut,
             mapping: input.mapping_revision,
@@ -841,6 +860,775 @@ fn build_layout_output(
     Ok((built, file))
 }
 
+fn analyzed_losses_json(losses: &BTreeMap<(LossReason, LossUnit), u64>) -> Vec<Value> {
+    losses
+        .iter()
+        .map(|(&(reason, unit), &count)| {
+            let mut loss = json!({"reason": reason.as_str(), "unit": unit.as_str()});
+            if count != u64::MAX {
+                loss["count"] = count.to_string().into();
+            }
+            loss
+        })
+        .collect()
+}
+
+fn analyzed_region_json(r: &AnalyzedRegion) -> Value {
+    let loc = &r.location;
+    let mut location = json!({
+        "producer": loc.producer.0,
+        "store": loc.store.0,
+        "generation": loc.generation.to_string(),
+        "start": loc.start.to_string(),
+        "end": loc.end.to_string(),
+    });
+    if let Some(logical) = loc.logical {
+        location["logical"] = json!({
+            "index": logical.index.to_string(),
+            "lane": logical.lane,
+            "mapping_revision": logical.mapping_revision.to_string(),
+        });
+    }
+    let mut row = json!({
+        "id": r.id.to_string(),
+        "location": location,
+        "kind": r.kind.as_str(),
+        "evidence": r.evidence.as_str(),
+    });
+    if let Some(label) = &r.label {
+        row["label"] = label.as_str().into();
+    }
+    if let Some(text) = &r.text {
+        row["text"] = text.as_str().into();
+    }
+    row
+}
+
+fn analyzed_xref_json(x: &AnalyzedXref) -> Value {
+    let mut row = json!({
+        "from": {
+            "region": x.from.region.to_string(),
+            "generation": x.from.generation.to_string(),
+        },
+        "to": {
+            "region": x.to.region.to_string(),
+            "generation": x.to.generation.to_string(),
+        },
+        "kind": x.kind.as_str(),
+        "evidence": x.evidence.as_str(),
+    });
+    if let Some(hits) = x.hits {
+        row["hits"] = hits.to_string().into();
+    }
+    row
+}
+
+fn interval_union_len(intervals: &mut [(u64, u64)]) -> u64 {
+    if intervals.is_empty() {
+        return 0;
+    }
+    intervals.sort_unstable();
+    let mut total = 0u64;
+    let (mut cur_s, mut cur_e) = intervals[0];
+    for &(s, e) in &intervals[1..] {
+        if s <= cur_e {
+            cur_e = cur_e.max(e);
+        } else {
+            total = total.saturating_add(cur_e - cur_s);
+            cur_s = s;
+            cur_e = e;
+        }
+    }
+    total.saturating_add(cur_e - cur_s)
+}
+
+fn analyzed_totals(regions: &[&AnalyzedRegion]) -> Value {
+    let mut code_by_img: BTreeMap<(StoreId, u64), Vec<(u64, u64)>> = BTreeMap::new();
+    let mut both_by_img: BTreeMap<(StoreId, u64), Vec<(u64, u64)>> = BTreeMap::new();
+    for r in regions {
+        let key = (r.location.store, r.location.generation);
+        let span = (r.location.start, r.location.end);
+        match r.kind {
+            RegionKind::Code => {
+                code_by_img.entry(key).or_default().push(span);
+                both_by_img.entry(key).or_default().push(span);
+            }
+            RegionKind::Data | RegionKind::Table => {
+                both_by_img.entry(key).or_default().push(span);
+            }
+            RegionKind::Unknown => {}
+        }
+    }
+    let mut code_bytes = 0u64;
+    let mut total_bytes = 0u64;
+    for spans in code_by_img.values_mut() {
+        code_bytes = code_bytes.saturating_add(interval_union_len(spans));
+    }
+    for spans in both_by_img.values_mut() {
+        total_bytes = total_bytes.saturating_add(interval_union_len(spans));
+    }
+    let data_bytes = total_bytes.saturating_sub(code_bytes);
+    json!({
+        "code_bytes": code_bytes.to_string(),
+        "data_bytes": data_bytes.to_string(),
+        "recorded_items": total_bytes.to_string(),
+    })
+}
+
+impl Filter {
+    fn includes_region(&self, r: &AnalyzedRegion) -> bool {
+        let loc = &r.location;
+        self.producer.is_none_or(|id| id == loc.producer)
+            && self.store.is_none_or(|id| id == loc.store)
+            && self.generation.is_none_or(|g| g == loc.generation)
+            && self
+                .window
+                .is_none_or(|(lo, hi)| loc.end > lo && loc.start < hi)
+            && self
+                .evidence
+                .as_deref()
+                .is_none_or(|e| e == r.evidence.as_str())
+    }
+}
+
+struct AnalyzedDocument<'a> {
+    header: Value,
+    regions: Vec<&'a AnalyzedRegion>,
+    xrefs: Vec<&'a AnalyzedXref>,
+    totals: Value,
+}
+
+impl AnalyzedDocument<'_> {
+    fn total(&self) -> usize {
+        self.regions.len() + self.xrefs.len()
+    }
+
+    fn cursor(&self, offset: usize) -> Value {
+        json!({
+            "snapshot": self.header["snapshot"]["id"],
+            "schema": self.header["schema"],
+            "filter": self.header["filter"],
+            "offset": offset.to_string(),
+            "analysis_revision": self.header["analysis_revision"],
+        })
+    }
+
+    fn page(&self, cursor: Option<&Value>, limit: usize) -> Result<Output> {
+        let total = self.total();
+        let mut offset = 0usize;
+        if let Some(cursor) = cursor {
+            offset = usize::try_from(decimal(&cursor["offset"])?).map_err(|_| invalid_filter())?;
+            if *cursor != self.cursor(offset) || offset > total {
+                return Err(ToolError::new("Stale or incompatible evidence cursor."));
+            }
+        }
+        let mut page = self.header.clone();
+        page["page"]["offset"] = offset.to_string().into();
+        page["regions"] = Value::Array(Vec::new());
+        page["xrefs"] = Value::Array(Vec::new());
+        let mut size = page.to_string().len() + 64;
+        if size > MAX_INLINE {
+            return Err(ToolError::new(
+                "Evidence header exceeds the response budget.",
+            ));
+        }
+        let mut out_regions = Vec::new();
+        let mut out_xrefs = Vec::new();
+        let end = offset.saturating_add(limit).min(total);
+        for idx in offset..end {
+            if idx < self.regions.len() {
+                let value = analyzed_region_json(self.regions[idx]);
+                size += value.to_string().len() + 1;
+                if size > MAX_INLINE {
+                    break;
+                }
+                out_regions.push(value);
+            } else {
+                let value = analyzed_xref_json(self.xrefs[idx - self.regions.len()]);
+                size += value.to_string().len() + 1;
+                if size > MAX_INLINE {
+                    break;
+                }
+                out_xrefs.push(value);
+            }
+        }
+        let emitted = out_regions.len() + out_xrefs.len();
+        let mut meta = json!({"topemu/totals": self.totals});
+        let next = offset + emitted;
+        if next < total {
+            if emitted == 0 {
+                return Err(ToolError::new("Evidence row exceeds the response budget."));
+            }
+            page["page"]["next"] = next.to_string().into();
+            meta["topemu/cursor"] = self.cursor(next);
+        }
+        page["regions"] = Value::Array(out_regions);
+        page["xrefs"] = Value::Array(out_xrefs);
+        Ok(Output {
+            value: page,
+            image: None,
+            meta: Some(meta),
+        })
+    }
+
+    fn file(&self) -> Result<Vec<u8>> {
+        let mut bytes = self.header.to_string().into_bytes();
+        bytes.pop(); // closing brace
+        bytes.extend_from_slice(b",\"regions\":[");
+        for (idx, region) in self.regions.iter().enumerate() {
+            let value = analyzed_region_json(region).to_string();
+            if bytes.len() + value.len() + 16 > MAX_FILE {
+                return Err(ToolError::new(
+                    "Evidence file exceeds 64 MiB. Narrow the filter.",
+                ));
+            }
+            if idx != 0 {
+                bytes.push(b',');
+            }
+            bytes.extend_from_slice(value.as_bytes());
+        }
+        bytes.extend_from_slice(b"],\"xrefs\":[");
+        for (idx, xref) in self.xrefs.iter().enumerate() {
+            let value = analyzed_xref_json(xref).to_string();
+            if bytes.len() + value.len() + 4 > MAX_FILE {
+                return Err(ToolError::new(
+                    "Evidence file exceeds 64 MiB. Narrow the filter.",
+                ));
+            }
+            if idx != 0 {
+                bytes.push(b',');
+            }
+            bytes.extend_from_slice(value.as_bytes());
+        }
+        bytes.extend_from_slice(b"]}");
+        Ok(bytes)
+    }
+}
+
+fn decimal_or_int(value: &Value) -> Result<u64> {
+    match value {
+        Value::Number(n) => n.as_u64().ok_or_else(|| {
+            ToolError::new("Expected a non-negative integer or canonical decimal string.")
+        }),
+        Value::String(s) => {
+            if s.starts_with("0x") || s.starts_with("0X") || s.starts_with('$') {
+                parse_number(s).ok_or_else(|| ToolError::new("Invalid hexadecimal integer."))
+            } else {
+                decimal(value)
+            }
+        }
+        _ => Err(ToolError::new(
+            "Expected a non-negative integer or canonical decimal string.",
+        )),
+    }
+}
+
+fn parse_u16_field(map: &serde_json::Map<String, Value>, key: &str) -> Result<u16> {
+    map.get(key)
+        .and_then(Value::as_u64)
+        .and_then(|v| u16::try_from(v).ok())
+        .ok_or_else(|| ToolError(format!("Invalid or missing `{key}` id.")))
+}
+
+fn parse_windows(args: &Args, prefix: &Prefix) -> Result<Vec<MappingWindow>> {
+    let Some(raw) = args.any("windows") else {
+        return Ok(Vec::new());
+    };
+    let list = raw
+        .as_array()
+        .ok_or_else(|| ToolError::new("`windows` must be an array of mapping window objects."))?;
+    let mut windows = Vec::with_capacity(list.len());
+    for item in list {
+        let map = item
+            .as_object()
+            .ok_or_else(|| ToolError::new("Each entry in `windows` must be an object."))?;
+        for key in map.keys() {
+            if !matches!(
+                key.as_str(),
+                "producer"
+                    | "store"
+                    | "generation"
+                    | "logical_start"
+                    | "logical_end"
+                    | "physical_start"
+                    | "mapping_revision"
+            ) {
+                return Err(ToolError(format!("Unknown field `{key}` in `windows`.")));
+            }
+        }
+        let producer = ProducerId(parse_u16_field(map, "producer")?);
+        let store = StoreId(parse_u16_field(map, "store")?);
+        let generation = decimal(
+            map.get("generation")
+                .ok_or_else(|| ToolError::new("Missing `generation` in `windows`."))?,
+        )?;
+        let logical_start = decimal_or_int(
+            map.get("logical_start")
+                .ok_or_else(|| ToolError::new("Missing `logical_start` in `windows`."))?,
+        )?;
+        let logical_end = decimal_or_int(
+            map.get("logical_end")
+                .ok_or_else(|| ToolError::new("Missing `logical_end` in `windows`."))?,
+        )?;
+        let physical_start = decimal_or_int(
+            map.get("physical_start")
+                .ok_or_else(|| ToolError::new("Missing `physical_start` in `windows`."))?,
+        )?;
+        let mapping_revision = map
+            .get("mapping_revision")
+            .map(decimal_or_int)
+            .transpose()?;
+
+        let desc = prefix
+            .producers
+            .iter()
+            .find(|p| p.id == producer)
+            .ok_or_else(|| ToolError::new("Unknown producer in `windows`."))?;
+        if !prefix.planes.contains(&EvidencePlane { producer, store }) {
+            return Err(ToolError::new("Unsupported plane in `windows`."));
+        }
+        let image = prefix
+            .image(store, generation)
+            .ok_or_else(|| ToolError::new("Unselected image generation in `windows`."))?;
+        let w = MappingWindow {
+            producer,
+            store,
+            generation,
+            mapping_revision,
+            logical_start,
+            logical_end,
+            physical_start,
+            unit: desc.unit,
+        };
+        if w.physical_end()
+            .is_none_or(|end| end > image.bytes.len() as u64)
+        {
+            return Err(ToolError::new(
+                "Mapping window exceeds selected image bounds.",
+            ));
+        }
+        windows.push(w);
+    }
+    Ok(windows)
+}
+
+fn parse_v2_seeds(args: &Args, prefix: &Prefix) -> Result<Vec<Seed>> {
+    let Some(raw) = args.any("entry_points") else {
+        return Ok(Vec::new());
+    };
+    let list = raw
+        .as_array()
+        .ok_or_else(|| ToolError::new("`entry_points` must be an array."))?;
+    let mut seeds = Vec::with_capacity(list.len());
+    for item in list {
+        let map = item
+            .as_object()
+            .ok_or_else(|| ToolError::new("Each v2 entry point must be an object."))?;
+        for key in map.keys() {
+            if !matches!(
+                key.as_str(),
+                "producer" | "store" | "generation" | "offset" | "logical" | "mapping_revision"
+            ) {
+                return Err(ToolError(format!(
+                    "Unknown field `{key}` in `entry_points`."
+                )));
+            }
+        }
+        let producer = ProducerId(parse_u16_field(map, "producer")?);
+        let store = StoreId(parse_u16_field(map, "store")?);
+        let generation = decimal(
+            map.get("generation")
+                .ok_or_else(|| ToolError::new("Missing `generation` in `entry_points`."))?,
+        )?;
+        let offset = decimal_or_int(
+            map.get("offset")
+                .ok_or_else(|| ToolError::new("Missing `offset` in `entry_points`."))?,
+        )?;
+        let logical_val = map.get("logical").map(decimal_or_int).transpose()?;
+        let rev_val = map
+            .get("mapping_revision")
+            .map(decimal_or_int)
+            .transpose()?;
+        if logical_val.is_some() != rev_val.is_some() {
+            return Err(ToolError::new(
+                "Entry point `logical` and `mapping_revision` must be supplied together.",
+            ));
+        }
+        if !prefix.planes.contains(&EvidencePlane { producer, store }) {
+            return Err(ToolError::new("Unsupported plane in `entry_points`."));
+        }
+        let image = prefix
+            .image(store, generation)
+            .ok_or_else(|| ToolError::new("Unselected image generation in `entry_points`."))?;
+        if offset >= image.bytes.len() as u64 {
+            return Err(ToolError::new("Entry point offset exceeds image bounds."));
+        }
+        let logical = logical_val
+            .zip(rev_val)
+            .map(|(index, mapping_revision)| LogicalAlias {
+                mapping_revision,
+                index,
+                lane: 0,
+            });
+        seeds.push(Seed {
+            producer,
+            store,
+            generation,
+            offset,
+            logical,
+            provenance: SeedProvenance::User,
+        });
+    }
+    Ok(seeds)
+}
+
+fn prefix_observed_claims(prefix: &Prefix) -> Vec<ObservedClaim> {
+    let mut claims = Vec::new();
+    for (record, origin) in prefix.records.iter().zip(&prefix.origins) {
+        let EvidenceBacking::Physical(span) = record.backing else {
+            continue;
+        };
+        let Some(generation) = origin.generation else {
+            continue;
+        };
+        if prefix.image(span.store, generation).is_none() {
+            continue;
+        }
+        let producer = record.part.event.producer;
+        let Some(desc) = prefix.producers.iter().find(|p| p.id == producer) else {
+            continue;
+        };
+        let unit = u64::from(desc.unit.get());
+        for start in span.start..span.end {
+            let position = u64::from(record.part.byte) + (start - span.start);
+            let kind = match record.kind {
+                EvidenceKind::Instruction { .. } if position == 0 => ObservedClaimKind::Opcode,
+                EvidenceKind::Instruction { .. } => ObservedClaimKind::Operand,
+                EvidenceKind::Cycle { kind, .. } if kind.is_write() => ObservedClaimKind::DataWrite,
+                EvidenceKind::Cycle {
+                    kind,
+                    role: CycleRole::Data,
+                    ..
+                } if kind != CycleKind::Fetch => ObservedClaimKind::DataRead,
+                EvidenceKind::Cycle { .. } => continue,
+            };
+            let logical = origin.mapping_revision.and_then(|mapping_revision| {
+                let index = record.logical.checked_add(position / unit)?;
+                let lane = u8::try_from(position % unit).ok()?;
+                Some(LogicalAlias {
+                    mapping_revision,
+                    index,
+                    lane,
+                })
+            });
+            claims.push(ObservedClaim {
+                producer,
+                store: span.store,
+                generation,
+                start,
+                end: start + 1,
+                logical,
+                kind,
+                hits: Some(1),
+            });
+        }
+    }
+    claims
+}
+
+/// Synthesize flat linear windows for (producer, store, generation, revision)
+/// groups that have observed instruction mappings agreeing on a single linear
+/// base inside the CPU's address space, unless explicit windows already cover them.
+fn synthesize_flat_windows(
+    prefix: &Prefix,
+    claims: &[ObservedClaim],
+    seeds: &[Seed],
+    explicit: &[MappingWindow],
+) -> Vec<MappingWindow> {
+    let mut windows = explicit.to_vec();
+    let covered: BTreeSet<(ProducerId, StoreId, u64, Option<u64>)> = explicit
+        .iter()
+        .map(|w| (w.producer, w.store, w.generation, w.mapping_revision))
+        .collect();
+
+    // Map (producer, store, generation, mapping_revision) -> Option<i128> (None = conflicting deltas)
+    let mut deltas: BTreeMap<(ProducerId, StoreId, u64, u64), Option<i128>> = BTreeMap::new();
+    let mut observe_pair = |producer: ProducerId,
+                            store: StoreId,
+                            generation: u64,
+                            offset: u64,
+                            logical: Option<LogicalAlias>| {
+        let Some(alias) = logical else { return };
+        if alias.lane != 0
+            || covered.contains(&(producer, store, generation, Some(alias.mapping_revision)))
+        {
+            return;
+        }
+        let delta = i128::from(alias.index) - i128::from(offset);
+        deltas
+            .entry((producer, store, generation, alias.mapping_revision))
+            .and_modify(|existing| {
+                if *existing != Some(delta) {
+                    *existing = None;
+                }
+            })
+            .or_insert(Some(delta));
+    };
+
+    for claim in claims {
+        if claim.kind == ObservedClaimKind::Opcode {
+            observe_pair(
+                claim.producer,
+                claim.store,
+                claim.generation,
+                claim.start,
+                claim.logical,
+            );
+        }
+    }
+    for seed in seeds {
+        observe_pair(
+            seed.producer,
+            seed.store,
+            seed.generation,
+            seed.offset,
+            seed.logical,
+        );
+    }
+
+    for ((producer, store, generation, rev), delta_opt) in deltas {
+        if let Some(window) = flat_window_for(prefix, producer, store, generation, rev, delta_opt) {
+            windows.push(window);
+        }
+    }
+    windows
+}
+
+fn flat_window_for(
+    prefix: &Prefix,
+    producer: ProducerId,
+    store: StoreId,
+    generation: u64,
+    rev: u64,
+    delta_opt: Option<i128>,
+) -> Option<MappingWindow> {
+    let delta = delta_opt?;
+    let base = u64::try_from(delta).ok()?;
+    let desc = prefix.producers.iter().find(|p| p.id == producer)?;
+    if desc.unit.get() != 1 {
+        return None;
+    }
+    let ProducerKind::Cpu { isa } = desc.kind else {
+        return None;
+    };
+    let isa = Isa::from_name(isa)?;
+    let image = prefix.image(store, generation)?;
+    let len = image.bytes.len() as u64;
+    if len == 0 {
+        return None;
+    }
+    let bus_end = u64::from(isa.bus_mask()) + 1;
+    let logical_end = base.checked_add(len)?;
+    if logical_end > bus_end {
+        return None;
+    }
+    Some(MappingWindow {
+        producer,
+        store,
+        generation,
+        mapping_revision: Some(rev),
+        logical_start: base,
+        logical_end,
+        physical_start: 0,
+        unit: NonZeroU8::MIN,
+    })
+}
+
+pub(crate) fn parse_limits(args: &Args) -> Result<AnalysisLimits> {
+    let max_instructions = usize::try_from(args.count(
+        "max_instructions",
+        DEFAULT_MAX_INSTRUCTIONS as u64,
+        MAX_INSTRUCTIONS_CAP as u64,
+    )?)
+    .map_err(|_| ToolError::new("Invalid `max_instructions`."))?;
+    let max_regions = usize::try_from(args.count(
+        "max_regions",
+        DEFAULT_MAX_REGIONS as u64,
+        MAX_REGIONS_CAP as u64,
+    )?)
+    .map_err(|_| ToolError::new("Invalid `max_regions`."))?;
+    let max_xrefs =
+        usize::try_from(args.count("max_xrefs", DEFAULT_MAX_XREFS as u64, MAX_XREFS_CAP as u64)?)
+            .map_err(|_| ToolError::new("Invalid `max_xrefs`."))?;
+    let max_worklist = usize::try_from(args.count(
+        "max_worklist",
+        DEFAULT_MAX_WORKLIST as u64,
+        MAX_WORKLIST_CAP as u64,
+    )?)
+    .map_err(|_| ToolError::new("Invalid `max_worklist`."))?;
+    Ok(AnalysisLimits {
+        max_instructions,
+        max_regions,
+        max_xrefs,
+        max_worklist,
+        ..AnalysisLimits::default()
+    })
+}
+
+fn analysis_summary_json(
+    id: &str,
+    snapshot_complete: bool,
+    revision: u64,
+    effective: &Value,
+    limits: AnalysisLimits,
+    result: &AnalysisResult,
+) -> Value {
+    json!({
+        "version": 2,
+        "snapshot_id": id,
+        "snapshot_complete": snapshot_complete,
+        "analysis_revision": revision.to_string(),
+        "filter": effective,
+        "limits": {
+            "max_instructions": limits.max_instructions,
+            "max_regions": limits.max_regions,
+            "max_xrefs": limits.max_xrefs,
+            "max_worklist": limits.max_worklist,
+        },
+        "stats": {
+            "seeds_accepted": result.stats.seeds_accepted,
+            "seeds_rejected": result.stats.seeds_rejected,
+            "instructions_decoded": result.stats.instructions_decoded,
+            "observed_regions": result.stats.observed_regions,
+            "inferred_regions": result.stats.inferred_regions,
+            "user_regions": result.stats.user_regions,
+            "observed_xrefs": result.stats.observed_xrefs,
+            "inferred_xrefs": result.stats.inferred_xrefs,
+            "overlapping_instructions": result.stats.overlapping_instructions,
+        },
+        "totals": {
+            "regions": result.regions.len(),
+            "xrefs": result.xrefs.len(),
+        },
+        "truncated": result.stats.truncated,
+        "budget_exceeded": {
+            "instructions": result.stats.hit_instruction_limit,
+            "regions": result.stats.hit_region_limit,
+            "xrefs": result.stats.hit_xref_limit,
+            "worklist": result.stats.hit_worklist_limit,
+        },
+        "losses": analyzed_losses_json(&result.losses),
+    })
+}
+
+pub(crate) fn analyze(session: &mut Session, args: &Args, running: bool) -> Result<Output> {
+    if ["memory", "start", "end"].iter().any(|k| args.has(k)) {
+        return Err(ToolError::new(
+            "Version 2 disasm.analyze requires physical filters and windows, not v1 memory/start/end.",
+        ));
+    }
+    let limits = parse_limits(args)?;
+    let empty = json!({});
+    let given = args.any("filter").unwrap_or(&empty);
+    let mut filter = Filter::parse(given)?;
+    let mut effective = given.clone();
+
+    let unavailable = || ToolError::new("No frozen v2 evidence is available.");
+    let mut pending = if running {
+        session.evidence.reserve()?;
+        let fresh = session
+            .probe(|probe| freeze(probe))?
+            .ok_or_else(unavailable)?;
+        (!session.evidence.unchanged(&fresh)).then_some(fresh)
+    } else {
+        None
+    };
+
+    let (serial, result, next_revision, snapshot_complete) = {
+        let frozen = pending
+            .as_ref()
+            .or_else(|| session.evidence.current())
+            .ok_or_else(unavailable)?;
+        check_access(&frozen.access)?;
+        let prefix = &frozen.data;
+        if let Some(name) = args.text("cpu") {
+            let producer = prefix.cpu(&session.cpus, name)?;
+            if filter.producer.is_some_and(|p| p != producer) {
+                return Err(invalid_filter());
+            }
+            filter.producer = Some(producer);
+            effective["producer"] = producer.0.into();
+        }
+        filter.validate(prefix)?;
+        let next_revision = if pending.is_some() {
+            1u64
+        } else {
+            frozen
+                .analysis
+                .as_ref()
+                .map_or(0u64, |a| a.revision)
+                .checked_add(1)
+                .ok_or_else(|| ToolError::new("Analysis revisions exhausted."))?
+        };
+        let explicit_windows = parse_windows(args, prefix)?;
+        let seeds = parse_v2_seeds(args, prefix)?;
+        let observed_claims = prefix_observed_claims(prefix);
+        let windows = synthesize_flat_windows(prefix, &observed_claims, &seeds, &explicit_windows);
+        let seed_filter = (filter.producer.is_some()
+            || filter.store.is_some()
+            || filter.generation.is_some()
+            || filter.window.is_some())
+        .then_some(SeedFilter {
+            producer: filter.producer,
+            store: filter.store,
+            generation: filter.generation,
+            window: filter.window,
+        });
+        let result = top_probe::analyze::analyze(&AnalysisInput {
+            producers: &prefix.producers,
+            stores: &prefix.stores,
+            planes: &prefix.planes,
+            images: &prefix.images,
+            windows: &windows,
+            observed_claims: &observed_claims,
+            observed_edges: &[],
+            seeds: &seeds,
+            seed_filter,
+            limits,
+        });
+        let projection = frozen.projection.get_or_init(|| Projection::new(prefix));
+        check_access(&frozen.access)?;
+        let serial = session.evidence.serial + u64::from(pending.is_some());
+        (serial, result, next_revision, projection.losses.is_empty())
+    };
+
+    let id = format!("{}-cdl-{serial}", session.handle);
+    let summary = analysis_summary_json(
+        &id,
+        snapshot_complete,
+        next_revision,
+        &effective,
+        limits,
+        &result,
+    );
+
+    if let Some(mut new) = pending.take() {
+        new.analysis = Some(AnalyzedGraph {
+            revision: next_revision,
+            result,
+        });
+        session.evidence.replace(new);
+    } else if let Some(current) = session.evidence.current_mut() {
+        current.analysis = Some(AnalyzedGraph {
+            revision: next_revision,
+            result,
+        });
+    }
+
+    Ok(summary.into())
+}
+
+#[allow(clippy::too_many_lines)]
 pub(crate) fn export(
     session: &mut Session,
     args: &Args,
@@ -892,6 +1680,45 @@ pub(crate) fn export(
         let (built, file) = build_layout_output(prefix, projection, &filter, path.is_some())?;
         let output = layout::export_page(&built, &snapshot, &effective, cursor, limit)?;
         (output, file)
+    } else if graph && let Some(analyzed) = &frozen.analysis {
+        let regions: Vec<&AnalyzedRegion> = analyzed
+            .result
+            .regions
+            .iter()
+            .filter(|r| filter.includes_region(r))
+            .collect();
+        let surviving: BTreeSet<u64> = regions.iter().map(|r| r.id).collect();
+        let xrefs: Vec<&AnalyzedXref> = analyzed
+            .result
+            .xrefs
+            .iter()
+            .filter(|x| {
+                surviving.contains(&x.from.region)
+                    && surviving.contains(&x.to.region)
+                    && filter
+                        .evidence
+                        .as_deref()
+                        .is_none_or(|e| e == x.evidence.as_str())
+            })
+            .collect();
+        let totals = analyzed_totals(&regions);
+        let total_rows = regions.len() + xrefs.len();
+        let header = json!({
+            "schema": "topemu.disassembly/2",
+            "snapshot": snapshot,
+            "analysis_revision": analyzed.revision.to_string(),
+            "filter": effective,
+            "page": {"offset": "0", "total": total_rows.to_string()},
+            "losses": analyzed_losses_json(&analyzed.result.losses),
+        });
+        let document = AnalyzedDocument {
+            header,
+            regions,
+            xrefs,
+            totals,
+        };
+        let output = document.page(cursor, limit)?;
+        (output, path.map(|_| document.file()).transpose()?)
     } else {
         let selection = Selection::new(projection, &filter, graph);
         let schema = if graph {

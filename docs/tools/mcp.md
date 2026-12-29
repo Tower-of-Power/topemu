@@ -1103,6 +1103,46 @@ and graph revision when applicable. Pagination uses only frozen data.
 To read `topemu.cdl/2` and `topemu.disassembly/2` files in Ghidra or IDA, see
 [Importing v2 evidence](disassembly-v2.md).
 
+##### Bounded worklist analysis (`disasm.analyze`)
+
+`disasm.analyze` runs a deterministic, bounded static worklist pass (currently
+68000 and Z80) seeded from observed executed instructions and optional explicit
+`entry_points`, without advancing machine time. Observed claims and observed
+control-flow edges are never overwritten or downgraded; explicit caller seeds
+carry `evidence: "user"`, and statically discovered instructions, data targets
+and xrefs carry `evidence: "static_reachable"` (never `hits`).
+
+Both versions enforce explicit caps and report truncation via `truncated`,
+`budget_exceeded` (`instructions`, `regions`, `xrefs`, `worklist`), `stats`,
+and ADR-0085 `losses`:
+
+- `max_instructions`: 1–65,536 (default 4,096)
+- `max_regions`: 1–65,536 (default 8,192)
+- `max_xrefs`: 1–131,072 (default 16,384)
+- `max_worklist`: 1–65,536 (default 8,192)
+
+With `version: 2`, `disasm.analyze` operates exclusively on the frozen ADR-0085
+snapshot (refusing `memory`, `start` and `end`). Optional `filter` and `cpu`
+scope which observed roots seed traversal while keeping all observed snapshot
+facts intact. Optional `windows` (`producer`, `store`, `generation`,
+`logical_start`, `logical_end`, `physical_start`, optional `mapping_revision`)
+declare explicit linear mapping windows; flat unbanked mappings agreed upon by
+observed instructions are synthesized automatically when omitted. Optional
+`entry_points` take `{producer, store, generation, offset, logical?, mapping_revision?}`.
+Each successful run advances `analysis_revision` monotonically (starting at 1),
+invalidates earlier `disasm.export` cursors while leaving `cdl.get` and
+`cdl.export` unchanged, and updates the graph served and paged by
+`disasm.export {"version": 2}`.
+
+With `version: 1` (the default), `disasm.analyze` keeps the v1 status fields
+(`running`, `code_bytes`, `data_bytes`, `recorded_items`, `memories`) alongside
+the bounded analysis result (`analyzed`, `cpu`, `isa`, `stats`, `totals`,
+`truncated`, `budget_exceeded`, `regions`, `xrefs`, `losses`). It accepts
+optional `cpu`, `memory`, `start`, `end`, and an array of address
+`entry_points`, and refuses v2-only `filter` and `windows`. Unsupported ISAs
+return `analyzed: false` with an `unsupported` loss. V1 `disasm.export` remains
+unchanged.
+
 ##### Mesen-style `CDLv2` file
 
 `topemu.cdl/2` is the lossless export. For tools that read Mesen's code and

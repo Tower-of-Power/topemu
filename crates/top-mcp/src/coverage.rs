@@ -4,14 +4,24 @@
 //! The probe drops its log when logging stops. `cdl.stop` therefore keeps a
 //! copy, so a client can stop first and export afterwards.
 
-use std::fmt::Write;
+use std::{fmt::Write, num::NonZeroU8, sync::Arc};
 
 use serde_json::{Value, json};
-use top_host_api::{AddressSpace, CdlConfig, CdlFlags, CdlSummary, DebugError, GBA_ARM_BUS, Probe};
+use top_host_api::{
+    AddressSpace, CdlConfig, CdlFlags, CdlSummary, DebugError, GBA_ARM_BUS, Probe,
+    evidence::{
+        EvidenceImage, EvidencePlane, ProducerDescriptor, ProducerId, ProducerKind,
+        StoreDescriptor, StoreId,
+    },
+};
+use top_probe::analyze::{
+    AnalysisInput, Isa, LogicalAlias, MappingWindow, ObservedClaim, ObservedClaimKind, Seed,
+    SeedProvenance,
+};
 
 use crate::{
     Result, Server, ToolError,
-    args::Args,
+    args::{Args, parse_hex},
     catalog::{self, Cpu},
     evidence,
     inspect::{hex, write_file},
@@ -566,6 +576,457 @@ pub(crate) fn configure(server: &mut Server, args: &Args) -> Result<Output> {
     }
     server.session()?.coverage.range = Some((start, end));
     Ok(json!({"start": start, "end": args.int("end")}).into())
+}
+
+const MAX_V1_ANALYZE_BYTES: u64 = 1024 * 1024;
+
+fn parse_v1_entry_points(args: &Args) -> Result<Vec<u64>> {
+    let Some(raw) = args.any("entry_points") else {
+        return Ok(Vec::new());
+    };
+    let list = raw
+        .as_array()
+        .ok_or_else(|| ToolError::new("`entry_points` must be an array of addresses."))?;
+    let mut out = Vec::with_capacity(list.len());
+    for item in list {
+        let addr = match item {
+            Value::Number(n) => n.as_u64(),
+            Value::String(s) => s
+                .trim()
+                .strip_prefix("0x")
+                .or_else(|| s.trim().strip_prefix("0X"))
+                .or_else(|| s.trim().strip_prefix('$'))
+                .and_then(parse_hex),
+            _ => None,
+        }
+        .ok_or_else(|| {
+            ToolError::new(
+                "Each v1 entry point must be a non-negative integer or 0x/$ hex address.",
+            )
+        })?;
+        out.push(addr);
+    }
+    Ok(out)
+}
+
+fn read_v1_bytes(
+    probe: &dyn Probe,
+    space: AddressSpace,
+    start: u64,
+    explicit_end: Option<u64>,
+    hint_len: Option<u64>,
+    bus_end: u64,
+) -> Result<(Vec<u8>, bool)> {
+    let max_end = start.saturating_add(MAX_V1_ANALYZE_BYTES).min(bus_end);
+    let target_end = match explicit_end {
+        Some(end) => end.min(max_end),
+        None => hint_len.map_or(max_end, |len| len.min(max_end)),
+    };
+    if target_end <= start {
+        return Ok((Vec::new(), false));
+    }
+    let clipped = explicit_end.or(hint_len).is_some_and(|want| want > max_end);
+    let wanted = usize::try_from(target_end - start).unwrap_or(1024 * 1024);
+    // Try a direct contiguous read first; fall back to bounded 256-byte chunks if
+    // the probe's backing is smaller than the guessed bus limit.
+    let mut buf = vec![0u8; wanted];
+    if probe.peek(space, start, &mut buf).is_ok() {
+        return Ok((buf, clipped));
+    }
+    if explicit_end.is_some() {
+        return Err(ToolError(format!(
+            "Cannot read 0x{start:x}..0x{target_end:x} from the selected memory."
+        )));
+    }
+    let mut out = Vec::new();
+    let mut at = start;
+    while at < target_end {
+        let step = usize::try_from((target_end - at).min(256)).unwrap_or(256);
+        let mut chunk = vec![0u8; step];
+        if probe.peek(space, at, &mut chunk).is_err() {
+            break;
+        }
+        out.extend_from_slice(&chunk);
+        at += step as u64;
+    }
+    Ok((out, clipped))
+}
+
+#[allow(clippy::too_many_lines)]
+pub(crate) fn analyze(server: &mut Server, args: &Args) -> Result<Output> {
+    match args.int("version").unwrap_or(1) {
+        2 => {
+            let session = server.session()?;
+            let running = session.coverage.running;
+            return evidence::analyze(session, args, running);
+        }
+        1 => {
+            if args.has("filter") || args.has("windows") {
+                return Err(ToolError::new("These arguments require version 2."));
+            }
+        }
+        _ => return Err(ToolError::new("Unsupported version. Choose 1 or 2.")),
+    }
+
+    let limits = evidence::parse_limits(args)?;
+    let entry_points = parse_v1_entry_points(args)?;
+    let arg_start = args.int("start");
+    let arg_end = args.int("end");
+    if let (Some(s), Some(e)) = (arg_start, arg_end)
+        && e <= s
+    {
+        return Err(ToolError::new("`end` must be above `start`."));
+    }
+
+    let status_out = status(server, args)?;
+    let mut value = status_out.value;
+    let session = server.session()?;
+
+    let cpu = if let Some(want) = args.text("cpu").map(str::to_owned) {
+        session.probe(move |probe| catalog::find_cpu(probe, Some(&want)))?
+    } else if let Some(found) = session
+        .cpus
+        .iter()
+        .find(|c| {
+            Isa::from_name(c.name)
+                .or_else(|| Isa::from_name(&c.id))
+                .is_some()
+        })
+        .cloned()
+    {
+        found
+    } else if let Some(first) = session.cpus.first().cloned() {
+        first
+    } else {
+        return Err(ToolError::new("This session has no processor debugger."));
+    };
+
+    let isa = Isa::from_name(cpu.name).or_else(|| Isa::from_name(&cpu.id));
+    let Some(isa) = isa else {
+        value["version"] = 1.into();
+        value["cpu"] = cpu.id.into();
+        value["isa"] = cpu.name.into();
+        value["analyzed"] = false.into();
+        value["limits"] = json!({
+            "max_instructions": limits.max_instructions,
+            "max_regions": limits.max_regions,
+            "max_xrefs": limits.max_xrefs,
+            "max_worklist": limits.max_worklist,
+        });
+        value["stats"] = json!({
+            "seeds_accepted": 0,
+            "seeds_rejected": entry_points.len(),
+            "instructions_decoded": 0,
+            "observed_regions": 0,
+            "inferred_regions": 0,
+            "user_regions": 0,
+            "observed_xrefs": 0,
+            "inferred_xrefs": 0,
+            "overlapping_instructions": 0,
+        });
+        value["totals"] =
+            json!({"regions": 0, "xrefs": 0, "regions_returned": 0, "xrefs_returned": 0});
+        value["truncated"] = false.into();
+        value["budget_exceeded"] = json!({
+            "instructions": false,
+            "regions": false,
+            "xrefs": false,
+            "worklist": false,
+        });
+        value["regions"] = json!([]);
+        value["xrefs"] = json!([]);
+        value["losses"] = json!([{"reason": "unsupported", "unit": "plane", "count": "1"}]);
+        return Ok(value.into());
+    };
+
+    // Gather logged v1 CDL map if available; explicit `memory` requires either a logged
+    // map or a readable address space on the probe.
+    let maps = if session.coverage.running {
+        session.probe(|probe| match probe.cdl_summary() {
+            Ok(summary) => collect_maps(probe, &summary),
+            Err(DebugError::Unsupported) => Ok(Vec::new()),
+            Err(error) => Err(error.into()),
+        })?
+    } else {
+        session.coverage.maps.clone()
+    };
+
+    let (space, base, hint_len, matched_map) =
+        if let Some(want) = args.text("memory").map(str::to_owned) {
+            let prefix = session.memory_prefix();
+            let found = session.probe(move |probe| catalog::find_space(probe, &prefix, &want))?;
+            let map = maps.iter().find(|m| m.space == found.id.0).cloned();
+            let len = found.len.or_else(|| map.as_ref().map(|m| m.len));
+            (found.id, found.base, len, map)
+        } else if let Some(map) = maps
+            .iter()
+            .find(|m| m.space == cpu.space.0)
+            .or_else(|| {
+                maps.iter()
+                    .find(|m| catalog::plain(&m.name).contains("rom"))
+            })
+            .or_else(|| maps.first())
+            .cloned()
+        {
+            (AddressSpace(map.space), 0, Some(map.len), Some(map))
+        } else {
+            let space = cpu.space;
+            let len = session.probe(move |probe| Ok(probe.memory_len(space)))?;
+            (space, 0, len, None)
+        };
+
+    let configured = session.coverage.range;
+    let range_start = arg_start
+        .or_else(|| configured.map(|(s, _)| s))
+        .unwrap_or(0);
+    let range_end = arg_end.or_else(|| configured.and_then(|(_, e)| (e != u64::MAX).then_some(e)));
+    if let Some(end) = range_end
+        && end <= range_start
+    {
+        return Err(ToolError::new("`end` must be above `start`."));
+    }
+
+    let bus_end = (cpu.mask + 1).min(u64::from(isa.bus_mask()) + 1);
+    let read_start = base.saturating_add(range_start);
+    let read_end = range_end.map(|e| base.saturating_add(e));
+    let hint_end = hint_len.map(|l| base.saturating_add(l));
+    let (bytes, range_clipped) = session
+        .probe(move |probe| read_v1_bytes(probe, space, read_start, read_end, hint_end, bus_end))?;
+
+    let actual_end = range_start + bytes.len() as u64;
+    let producer_id = ProducerId(0);
+    let store_id = StoreId(0);
+    let generation = 1u64;
+    let rev = Some(0u64);
+
+    let producer = ProducerDescriptor {
+        id: producer_id,
+        name: "cpu",
+        kind: ProducerKind::Cpu { isa: isa.as_str() },
+        source: Some(cpu.source),
+        space: cpu.space,
+        unit: NonZeroU8::MIN,
+    };
+    let store = StoreDescriptor {
+        id: store_id,
+        name: "memory",
+        byte_len: bytes.len().max(1) as u64,
+    };
+    let plane = EvidencePlane {
+        producer: producer_id,
+        store: store_id,
+    };
+
+    // Convert v1 CDL flags in [read_start, read_start + bytes.len()) into observed claims.
+    let mut observed_claims = Vec::new();
+    let cpus = session.cpus.clone();
+    if let Some(map) = &matched_map {
+        let abs_end = read_start + bytes.len() as u64;
+        for (chunk_start, flags) in &map.chunks {
+            for (at, &flag) in (*chunk_start..).zip(flags) {
+                if at < read_start || at >= abs_end || flag == 0 {
+                    continue;
+                }
+                if let Some(who) = owner(&cpus, flag)
+                    && who.id != cpu.id
+                {
+                    continue;
+                }
+                let rel = at - read_start;
+                let logical = Some(LogicalAlias {
+                    mapping_revision: 0,
+                    index: range_start + rel,
+                    lane: 0,
+                });
+                let mut push_claim = |kind: ObservedClaimKind| {
+                    observed_claims.push(ObservedClaim {
+                        producer: producer_id,
+                        store: store_id,
+                        generation,
+                        start: rel,
+                        end: rel + 1,
+                        logical,
+                        kind,
+                        hits: Some(1),
+                    });
+                };
+                if flag & CdlFlags::CODE.bits() != 0 {
+                    push_claim(ObservedClaimKind::Opcode);
+                } else if flag & CdlFlags::OPERAND.bits() != 0 {
+                    push_claim(ObservedClaimKind::Operand);
+                }
+                if flag & CdlFlags::DATA_WRITE.bits() != 0 {
+                    push_claim(ObservedClaimKind::DataWrite);
+                } else if flag & CdlFlags::DATA_READ.bits() != 0 {
+                    push_claim(ObservedClaimKind::DataRead);
+                }
+            }
+        }
+    }
+
+    let mut seeds = Vec::with_capacity(entry_points.len());
+    for addr in entry_points {
+        if addr < range_start || addr >= actual_end {
+            return Err(ToolError(format!(
+                "Entry point 0x{addr:x} lies outside the analyzed range 0x{range_start:x}..0x{actual_end:x}."
+            )));
+        }
+        let rel = addr - range_start;
+        seeds.push(Seed {
+            producer: producer_id,
+            store: store_id,
+            generation,
+            offset: rel,
+            logical: Some(LogicalAlias {
+                mapping_revision: 0,
+                index: addr,
+                lane: 0,
+            }),
+            provenance: SeedProvenance::User,
+        });
+    }
+
+    let result = if bytes.is_empty() {
+        top_probe::analyze::AnalysisResult {
+            regions: Vec::new(),
+            xrefs: Vec::new(),
+            losses: std::collections::BTreeMap::new(),
+            stats: top_probe::analyze::AnalysisStats::default(),
+        }
+    } else {
+        let image = EvidenceImage {
+            store: store_id,
+            generation,
+            writable: true,
+            bytes: Arc::from(bytes),
+            labels: Arc::from([]),
+        };
+        let window = MappingWindow {
+            producer: producer_id,
+            store: store_id,
+            generation,
+            mapping_revision: rev,
+            logical_start: range_start,
+            logical_end: actual_end,
+            physical_start: 0,
+            unit: NonZeroU8::MIN,
+        };
+        top_probe::analyze::analyze(&AnalysisInput {
+            producers: &[producer],
+            stores: &[store],
+            planes: &[plane],
+            images: &[image],
+            windows: &[window],
+            observed_claims: &observed_claims,
+            observed_edges: &[],
+            seeds: &seeds,
+            seed_filter: None,
+            limits,
+        })
+    };
+
+    let mut out_regions = Vec::new();
+    let mut out_xrefs = Vec::new();
+    let mut budget = MAX_INLINE_TEXT.saturating_sub(2048);
+    for r in &result.regions {
+        let start = range_start + r.location.start;
+        let end = range_start + r.location.end;
+        let mut row = json!({
+            "id": r.id,
+            "kind": r.kind.as_str(),
+            "evidence": r.evidence.as_str(),
+            "start": start,
+            "start_hex": format!("0x{start:06x}"),
+            "end": end,
+            "end_hex": format!("0x{end:06x}"),
+            "size": end - start,
+        });
+        if let Some(text) = &r.text {
+            row["text"] = text.as_str().into();
+        }
+        let len = row.to_string().len() + 1;
+        if len > budget {
+            break;
+        }
+        budget -= len;
+        out_regions.push(row);
+    }
+    for x in &result.xrefs {
+        let row = json!({
+            "from": x.from.region,
+            "to": x.to.region,
+            "kind": x.kind.as_str(),
+            "evidence": x.evidence.as_str(),
+        });
+        let len = row.to_string().len() + 1;
+        if len > budget {
+            break;
+        }
+        budget -= len;
+        out_xrefs.push(row);
+    }
+
+    let mut losses: Vec<Value> = result
+        .losses
+        .iter()
+        .map(|(&(reason, unit), &count)| {
+            let mut loss = json!({"reason": reason.as_str(), "unit": unit.as_str()});
+            if count != u64::MAX {
+                loss["count"] = count.to_string().into();
+            }
+            loss
+        })
+        .collect();
+    if range_clipped {
+        losses.push(json!({"reason": "budget", "unit": "byte"}));
+    }
+
+    value["version"] = 1.into();
+    value["cpu"] = cpu.id.into();
+    value["isa"] = isa.as_str().into();
+    value["analyzed"] = true.into();
+    value["range"] = json!({
+        "start": range_start,
+        "end": actual_end,
+    });
+    value["limits"] = json!({
+        "max_instructions": limits.max_instructions,
+        "max_regions": limits.max_regions,
+        "max_xrefs": limits.max_xrefs,
+        "max_worklist": limits.max_worklist,
+    });
+    value["stats"] = json!({
+        "seeds_accepted": result.stats.seeds_accepted,
+        "seeds_rejected": result.stats.seeds_rejected,
+        "instructions_decoded": result.stats.instructions_decoded,
+        "observed_regions": result.stats.observed_regions,
+        "inferred_regions": result.stats.inferred_regions,
+        "user_regions": result.stats.user_regions,
+        "observed_xrefs": result.stats.observed_xrefs,
+        "inferred_xrefs": result.stats.inferred_xrefs,
+        "overlapping_instructions": result.stats.overlapping_instructions,
+    });
+    value["totals"] = json!({
+        "regions": result.regions.len(),
+        "xrefs": result.xrefs.len(),
+        "regions_returned": out_regions.len(),
+        "xrefs_returned": out_xrefs.len(),
+    });
+    value["truncated"] = (result.stats.truncated
+        || range_clipped
+        || out_regions.len() < result.regions.len()
+        || out_xrefs.len() < result.xrefs.len())
+    .into();
+    value["budget_exceeded"] = json!({
+        "instructions": result.stats.hit_instruction_limit,
+        "regions": result.stats.hit_region_limit,
+        "xrefs": result.stats.hit_xref_limit,
+        "worklist": result.stats.hit_worklist_limit,
+    });
+    value["regions"] = Value::Array(out_regions);
+    value["xrefs"] = Value::Array(out_xrefs);
+    value["losses"] = Value::Array(losses);
+    Ok(value.into())
 }
 
 /// Keep the probe's native output when available, including Neo's physical listing.

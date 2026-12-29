@@ -10,6 +10,7 @@ pub mod a5200;
 pub mod a8;
 pub use a2600::a7800;
 pub mod access;
+pub mod analyze;
 pub mod expression;
 pub mod flow;
 pub use expression::nes::{NesExpression, NesExpressionContext};
