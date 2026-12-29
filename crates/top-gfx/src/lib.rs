@@ -14,8 +14,10 @@
 //! - **Rows.** Uploads and read-backs are tightly packed, top row first.
 //! - **Rotation** is counter-clockwise, as libretro counts it ([`Rotation`]).
 
+pub mod compare;
 pub mod deinterlace;
 pub mod dither;
+pub mod draw3d;
 mod frame;
 pub mod hdr;
 mod light;
