@@ -747,6 +747,19 @@ pub struct Ym2610Capture<'a> {
     pub notes: &'a str,
 }
 
+impl Ym2610Capture<'_> {
+    /// Length on the 44.1 kHz VGM sample grid, as stored in the header.
+    ///
+    /// # Errors
+    /// Returns [`Error::Length`] for a zero tick rate or a sample overflow.
+    pub fn total_samples(&self) -> Result<u32, Error> {
+        if self.tick_hz == 0 {
+            return Err(Error::Length);
+        }
+        sample(self.duration_ticks, self.tick_hz)
+    }
+}
+
 /// Encode a captured YM2610 write log and its ADPCM-A / ADPCM-B ROM blocks into
 /// VGM 1.71 or VGZ bytes, reusing the shared header, wait, data-block and GD3
 /// writer.
@@ -758,10 +771,7 @@ pub fn encode_ym2610_capture(
     capture: &Ym2610Capture<'_>,
     format: Format,
 ) -> Result<Vec<u8>, Error> {
-    if capture.tick_hz == 0 {
-        return Err(Error::Length);
-    }
-    let total_samples = sample(capture.duration_ticks, capture.tick_hz)?;
+    let total_samples = capture.total_samples()?;
     let size = 0x50;
     let mut bytes = vec![0; size];
     if !capture.adpcm_a.is_empty() {

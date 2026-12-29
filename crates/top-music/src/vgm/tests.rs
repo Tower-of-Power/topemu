@@ -409,6 +409,7 @@ fn ym2610_capture_encodes_adpcm_a_and_adpcm_b_data_blocks_and_vgz() {
     check_header(&vgm);
     assert_eq!(read_u32(&vgm, 0x4c), 8_000_000);
     assert_eq!(read_u32(&vgm, 0x18), 2_205); // 44100 / 20
+    assert_eq!(capture.total_samples().unwrap(), 2_205);
     assert_eq!(read_u32(&vgm, 0x34), 0x50 - 0x34);
 
     let a_len = u32::try_from(adpcm_a.len()).unwrap();

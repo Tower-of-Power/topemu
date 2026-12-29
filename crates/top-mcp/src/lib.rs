@@ -44,9 +44,12 @@ mod ym2610;
 #[cfg(test)]
 mod tests;
 
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
-use top_host_api::{DebugError, HostEvent, Probe, StopReason, Time};
+use top_host_api::{DebugError, HostEvent, Probe, StopReason, Time, Ym2610VgmCapture};
 
 pub use protocol::serve;
 pub use regions::{Region, RegionMemory};
@@ -268,6 +271,21 @@ pub trait Machine {
     /// The state does not fit this session.
     fn load_state(&mut self, state: Vec<u8>) -> Result<()>;
 }
+
+/// What a host wrote for one `ym2610.vgm` export.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct VgmExport {
+    /// Size of the finished file.
+    pub bytes: usize,
+    /// Length on the 44.1 kHz VGM sample grid.
+    pub samples: u32,
+}
+
+/// Encodes a YM2610 capture and writes it to a checked `.vgm` or `.vgz` path.
+/// `.vgz` asks for gzip. A failed call must leave any previous file intact.
+///
+/// The encoder stays in the host, so this crate needs no music dependency.
+pub type Ym2610VgmExporter = Box<dyn Fn(&Ym2610VgmCapture, &Path) -> Result<VgmExport>>;
 
 /// A library discovered without executing any of its code.
 pub struct LibretroCore {

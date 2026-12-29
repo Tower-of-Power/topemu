@@ -8,7 +8,11 @@
 //!   `trace.disable`) with and without registers, across stepped execution,
 //!   ring-buffer wrap, and deterministic parity vs an untraced twin.
 
-use std::cell::RefCell;
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
 use serde_json::{Value, json};
 use top_core::{
@@ -20,11 +24,11 @@ use top_core::{
         SYSTEM_ROM_LEN, ZOOM_ROM_LEN,
     },
 };
-use top_host_api::CoreSession;
+use top_host_api::{CoreSession, Ym2610VgmCapture};
 use top_session::{NeoGeoSession, NgcdSession};
 
 use super::{call, machine::TestMachine as NeoMachine};
-use crate::{LoadRequest, Machine, Opener, Result, Server, ToolError};
+use crate::{LoadRequest, Machine, Opener, Result, Server, ToolError, VgmExport};
 
 fn words(out: &mut [u8], at: usize, code: &[u16]) {
     for (i, word) in code.iter().enumerate() {
@@ -2222,4 +2226,121 @@ fn ym2610_vgm_rejects_invalid_requests_before_mutation_and_obeys_admission() {
                 .contains("does not support")
         );
     }
+}
+
+type ExportCalls = Rc<RefCell<Vec<(Ym2610VgmCapture, PathBuf)>>>;
+
+/// A server whose exporter records its arguments and writes nothing.
+fn exporting_server() -> (Server, ExportCalls) {
+    let calls = ExportCalls::default();
+    let seen = Rc::clone(&calls);
+    let server = Server::new(Box::new(NeoOpener)).with_ym2610_vgm_exporter(Box::new(
+        move |capture: &Ym2610VgmCapture, path: &Path| {
+            seen.borrow_mut().push((capture.clone(), path.to_owned()));
+            Ok(VgmExport {
+                bytes: 321,
+                samples: 735,
+            })
+        },
+    ));
+    (server, calls)
+}
+
+fn export(server: &mut Server, path: &Path) -> std::result::Result<Value, String> {
+    call(
+        server,
+        "ym2610.vgm",
+        json!({"action":"export","path":path.to_str().unwrap()}),
+    )
+}
+
+#[test]
+fn ym2610_vgm_export_hands_the_retained_log_to_the_host() {
+    let (mut server, calls) = exporting_server();
+    open_neo_session(&mut server, "vgm", "aes");
+    call(&mut server, "run.step_frames", json!({})).unwrap();
+    let path = std::env::temp_dir().join(format!("top-mcp-{}.VGZ", std::process::id()));
+    assert!(
+        export(&mut server, &path)
+            .unwrap_err()
+            .contains("no YM2610 capture")
+    );
+
+    vgm(&mut server, "start");
+    call(&mut server, "ym2610.send_command", json!({"command":11})).unwrap();
+    call(&mut server, "run.step_frames", json!({})).unwrap();
+    let stopped = vgm(&mut server, "stop");
+    let state = saved_state(&mut server, "aes");
+    let result = export(&mut server, &path).unwrap();
+    assert_eq!(result["bytes"], 321);
+    assert_eq!(result["samples"], 735);
+    assert_eq!(result["truncated"], false);
+    for key in [
+        "board",
+        "tick",
+        "recording",
+        "write_count",
+        "duration_ticks",
+        "tick_hz",
+        "chip_hz",
+    ] {
+        assert_eq!(result[key], stopped[key], "{key}");
+    }
+    {
+        let calls = calls.borrow();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0.writes.len(), 2);
+        assert_eq!(calls[0].1, path);
+    }
+    assert_eq!(vgm(&mut server, "status"), stopped);
+    assert_same_state(&state, &saved_state(&mut server, "aes"));
+}
+
+#[test]
+fn ym2610_vgm_export_refuses_a_missing_encoder_bad_paths_and_claims() {
+    let folder = std::env::temp_dir();
+    let good = folder.join("top-mcp-refused.vgm");
+    let mut plain = Server::new(Box::new(NeoOpener));
+    open_neo_session(&mut plain, "sound", "aes");
+    vgm(&mut plain, "start");
+    assert!(
+        export(&mut plain, &good)
+            .unwrap_err()
+            .contains("export is unavailable")
+    );
+    assert_eq!(vgm(&mut plain, "status")["recording"], true);
+
+    let (mut server, calls) = exporting_server();
+    open_neo_session(&mut server, "sound", "aes");
+    vgm(&mut server, "start");
+    let mut folder_name = folder.join("top-mcp-new.vgm").into_os_string();
+    folder_name.push("/");
+    for path in [
+        PathBuf::new(),
+        PathBuf::from(" "),
+        folder.clone(),
+        PathBuf::from(folder_name),
+        folder.join("top-mcp-missing-folder").join("a.vgm"),
+        folder.join("top-mcp-refused.wav"),
+        folder.join("top-mcp-refused"),
+    ] {
+        assert!(export(&mut server, &path).is_err(), "{}", path.display());
+    }
+    let good_text = good.to_str().unwrap();
+    for args in [
+        json!({"action":"export"}),
+        json!({"action":"export","path":good_text,"limit":1}),
+        json!({"action":"clear","path":good_text}),
+    ] {
+        assert!(call(&mut server, "ym2610.vgm", args).is_err());
+    }
+    assert_eq!(vgm(&mut server, "status")["recording"], true);
+
+    open_neo_session(&mut server, "claimed", "verified");
+    assert!(
+        export(&mut server, &good)
+            .unwrap_err()
+            .contains("No debugger probe")
+    );
+    assert!(calls.borrow().is_empty());
 }

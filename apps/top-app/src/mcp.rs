@@ -16,11 +16,14 @@ use std::{
 use tempfile::TempDir;
 use top_content::{Family, Source};
 use top_gfx::{Rotation, reference::Reference};
-use top_host_api::{DeviceInput, DevicePath, DomainId, HostEvent, HostEventKind, StopReason, Time};
+use top_host_api::{
+    DeviceInput, DevicePath, DomainId, HostEvent, HostEventKind, StopReason, Time, Ym2610VgmCapture,
+};
 use top_mcp::{
     AudioChunk, AvSummary, LoadRequest, Machine, MachineInfo, Opener, OptionSummary, Picture,
-    ProbeOperation, Result, Server, ToolError,
+    ProbeOperation, Result, Server, ToolError, VgmExport,
 };
+use top_music::vgm::{self, OpnbBank, Ym2610Capture, Ym2610CaptureWrite};
 use top_runtime::{
     Command, CommandError, Event, MonotonicClock, NeoGeoCabinetAction, PlaybackConfig, Reply,
     RuntimeOptions,
@@ -40,9 +43,59 @@ use crate::{
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Both desktop MCP entry points accept trusted local native ports.
+/// Both desktop MCP entry points accept trusted local native ports and export
+/// YM2610 captures with the desktop's VGM encoder.
 fn server(options: &[OsString]) -> io::Result<Server> {
-    Ok(Server::new(Box::new(Host::parse(options)?)).with_native_ports())
+    Ok(Server::new(Box::new(Host::parse(options)?))
+        .with_native_ports()
+        .with_ym2610_vgm_exporter(Box::new(export_ym2610_vgm)))
+}
+
+/// Encode the whole file first, then replace the target in one step.
+fn export_ym2610_vgm(capture: &Ym2610VgmCapture, path: &Path) -> Result<VgmExport> {
+    let failed = |error: vgm::Error| ToolError(format!("VGM export failed: {error}"));
+    let writes: Vec<_> = capture
+        .writes
+        .iter()
+        .map(|write| Ym2610CaptureWrite {
+            tick: write.tick,
+            bank: if write.bank == 0 {
+                OpnbBank::A
+            } else {
+                OpnbBank::B
+            },
+            reg: write.reg,
+            value: write.value,
+        })
+        .collect();
+    let payload = Ym2610Capture {
+        tick_hz: capture.tick_hz,
+        chip_hz: capture.chip_hz,
+        duration_ticks: capture.duration_ticks,
+        writes: &writes,
+        adpcm_a: &capture.adpcm_a,
+        adpcm_b: &capture.adpcm_b,
+        system: capture.board_name,
+        system_ja: capture.board_name_ja,
+        title: "YM2610 Capture",
+        notes: "Captured with TopEmu YM2610 debugger",
+    };
+    let compressed = path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("vgz"));
+    let format = if compressed {
+        vgm::Format::Vgz
+    } else {
+        vgm::Format::Vgm
+    };
+    let samples = payload.total_samples().map_err(failed)?;
+    let image = vgm::encode_ym2610_capture(&payload, format).map_err(failed)?;
+    top_runtime::atomic_replace(path, &image)
+        .map_err(|error| ToolError(format!("Could not write {}: {error}", path.display())))?;
+    Ok(VgmExport {
+        bytes: image.len(),
+        samples,
+    })
 }
 
 /// Serve the standard streams until the client closes them.
@@ -732,6 +785,8 @@ impl Machine for Session {
 
 #[cfg(test)]
 mod tests {
+    use top_host_api::Ym2610VgmWrite;
+
     use super::*;
 
     #[test]
@@ -761,6 +816,96 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("timeout_ms")
+        );
+    }
+
+    fn capture() -> Ym2610VgmCapture {
+        let write = |tick, bank, reg, value| Ym2610VgmWrite {
+            tick,
+            bank,
+            reg,
+            value,
+        };
+        Ym2610VgmCapture {
+            board_name: "Synthetic board",
+            board_name_ja: "",
+            tick_hz: 60,
+            chip_hz: 8_000_000,
+            duration_ticks: 2,
+            writes: vec![write(0, 0, 8, 15), write(1, 1, 1, 0x3f)],
+            adpcm_a: vec![0x12; 4],
+            adpcm_b: Vec::new(),
+            dropped: 0,
+        }
+    }
+
+    #[test]
+    fn ym2610_export_writes_vgm_and_vgz() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.vgm");
+        let written = export_ym2610_vgm(&capture(), &path).unwrap();
+        let image = std::fs::read(&path).unwrap();
+        assert_eq!(written.bytes, image.len());
+        assert_eq!(written.samples, 1470);
+        assert!(image.starts_with(b"Vgm "));
+        assert_eq!(image[0x18..0x1c], 1470_u32.to_le_bytes());
+        // The sample block, then both writes one 60 Hz wait apart.
+        assert_eq!(image[0x50..0x53], [0x67, 0x66, 0x82]);
+        assert_eq!(
+            image[0x63..0x6c],
+            [0x58, 8, 15, 0x62, 0x59, 1, 0x3f, 0x62, 0x66]
+        );
+
+        let path = folder.path().join("a.VGZ");
+        let written = export_ym2610_vgm(&capture(), &path).unwrap();
+        let image = std::fs::read(&path).unwrap();
+        assert_eq!(written.bytes, image.len());
+        assert_eq!(written.samples, 1470);
+        assert!(image.starts_with(&[0x1f, 0x8b]));
+    }
+
+    #[test]
+    fn a_failed_ym2610_export_keeps_the_previous_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.vgm");
+        std::fs::write(&path, b"previous").unwrap();
+        let mut late = capture();
+        late.duration_ticks = 0;
+        let mut clockless = capture();
+        clockless.tick_hz = 0;
+        for bad in [late, clockless] {
+            assert!(
+                export_ym2610_vgm(&bad, &path)
+                    .unwrap_err()
+                    .0
+                    .contains("VGM export failed")
+            );
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), b"previous");
+        assert!(export_ym2610_vgm(&capture(), &folder.path().join("no/a.vgm")).is_err());
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn the_desktop_server_registers_the_ym2610_exporter() {
+        let folder = tempfile::tempdir().unwrap();
+        let request = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "ym2610.vgm", "arguments": {
+                "action": "export", "path": folder.path().join("a.vgm"),
+            }},
+        })
+        .to_string();
+        let mut reply = Vec::new();
+        top_mcp::serve(&mut server(&[]).unwrap(), request.as_bytes(), &mut reply).unwrap();
+        let reply: serde_json::Value = serde_json::from_slice(&reply).unwrap();
+        assert_eq!(reply["result"]["isError"], true);
+        // Past the encoder check, so only the game is missing.
+        assert!(
+            reply["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("No game is open")
         );
     }
 
