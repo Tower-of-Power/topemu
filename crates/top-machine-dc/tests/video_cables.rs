@@ -53,6 +53,83 @@ const fn colour(red: u8, green: u8, blue: u8) -> PixelCode {
     PixelCode::rgb888(SourceId::DcHolly, Some([red, green, blue]))
 }
 
+const VGA_480P_REGS: [(u32, u32); 12] = [
+    (CORE_REGS + 0x0D8, pair(524, 857)), // SPG_LOAD: 525 lines, 858 clocks
+    (CORE_REGS + 0x0D0, 0x100),          // SPG_CONTROL: progressive sync out
+    (CORE_REGS + 0x0D4, pair(126, 837)), // SPG_HBLANK: visible 126..837
+    (CORE_REGS + 0x0DC, pair(36, 516)),  // SPG_VBLANK: visible 36..516
+    (CORE_REGS + 0x0CC, pair(10, 520)),  // SPG_VBLANK_INT
+    (CORE_REGS + 0x0EC, 172),            // VO_STARTX
+    (CORE_REGS + 0x0F0, pair(40, 40)),   // VO_STARTY
+    (CORE_REGS + 0x0E8, 0x0016_0000),    // VO_CONTROL: single pixel
+    (CORE_REGS + 0x05C, fb_size(1, 479, 319)),
+    (CORE_REGS + 0x050, 0),
+    (CORE_REGS + 0x040, BORDER_REG),
+    (FB_R_CTRL, 0x0080_0005), // 27 MHz undivided clock, RGB565, enable
+];
+
+const NTSC_480I_REGS: [(u32, u32); 13] = [
+    (CORE_REGS + 0x0D8, pair(524, 857)), // SPG_LOAD: 525 frame lines, 858 clocks
+    (CORE_REGS + 0x0D0, 0x150),          // SPG_CONTROL: NTSC + interlace
+    (CORE_REGS + 0x0D4, pair(126, 837)),
+    (CORE_REGS + 0x0DC, pair(36, 516)),
+    (CORE_REGS + 0x0CC, pair(10, 260)),
+    (CORE_REGS + 0x0EC, 164),
+    (CORE_REGS + 0x0F0, pair(18, 18)),
+    (CORE_REGS + 0x0E8, 0x0016_0100), // pixel double (320 px -> 640 clocks)
+    (CORE_REGS + 0x05C, fb_size(161, 239, 159)),
+    (CORE_REGS + 0x050, 0),
+    (CORE_REGS + 0x054, 640),
+    (CORE_REGS + 0x040, BORDER_REG),
+    (FB_R_CTRL, 0x0000_0005), // 13.5 MHz divided clock, RGB565, enable
+];
+
+const NTSC_240P_REGS: [(u32, u32); 12] = [
+    (CORE_REGS + 0x0D8, pair(262, 857)), // SPG_LOAD: 263 progressive lines
+    (CORE_REGS + 0x0D0, 0x140),          // SPG_CONTROL: NTSC, non-interlaced
+    (CORE_REGS + 0x0D4, pair(126, 837)),
+    (CORE_REGS + 0x0DC, pair(16, 258)), // lines 16..18 top overscan border
+    (CORE_REGS + 0x0CC, pair(10, 258)),
+    (CORE_REGS + 0x0EC, 164),
+    (CORE_REGS + 0x0F0, pair(18, 18)),
+    (CORE_REGS + 0x0E8, 0x0016_0100),
+    (CORE_REGS + 0x05C, fb_size(1, 239, 159)),
+    (CORE_REGS + 0x050, 0),
+    (CORE_REGS + 0x040, BORDER_REG),
+    (FB_R_CTRL, 0x0000_0005),
+];
+
+const PAL_576I_REGS: [(u32, u32); 13] = [
+    (CORE_REGS + 0x0D8, pair(624, 863)), // SPG_LOAD: 625 frame lines, 864 clocks
+    (CORE_REGS + 0x0D0, 0x190),          // SPG_CONTROL: PAL + interlace
+    (CORE_REGS + 0x0D4, pair(126, 843)),
+    (CORE_REGS + 0x0DC, pair(40, 616)), // frame lines 40..616 -> field 20..308
+    (CORE_REGS + 0x0CC, pair(10, 308)),
+    (CORE_REGS + 0x0EC, 164),
+    (CORE_REGS + 0x0F0, pair(44, 44)), // 240 active lines centered in 288
+    (CORE_REGS + 0x0E8, 0x0016_0100),
+    (CORE_REGS + 0x05C, fb_size(161, 239, 159)),
+    (CORE_REGS + 0x050, 0),
+    (CORE_REGS + 0x054, 640),
+    (CORE_REGS + 0x040, BORDER_REG),
+    (FB_R_CTRL, 0x0000_0005),
+];
+
+const PAL_288P_REGS: [(u32, u32); 12] = [
+    (CORE_REGS + 0x0D8, pair(312, 863)), // SPG_LOAD: 313 progressive lines
+    (CORE_REGS + 0x0D0, 0x180),          // SPG_CONTROL: PAL, non-interlaced
+    (CORE_REGS + 0x0D4, pair(126, 843)),
+    (CORE_REGS + 0x0DC, pair(20, 308)), // visible lines 20..308 (288 lines)
+    (CORE_REGS + 0x0CC, pair(10, 308)),
+    (CORE_REGS + 0x0EC, 164),
+    (CORE_REGS + 0x0F0, pair(44, 44)), // 240 active lines (44..284), 24-line borders
+    (CORE_REGS + 0x0E8, 0x0016_0100),
+    (CORE_REGS + 0x05C, fb_size(1, 239, 159)),
+    (CORE_REGS + 0x050, 0),
+    (CORE_REGS + 0x040, BORDER_REG),
+    (FB_R_CTRL, 0x0000_0005),
+];
+
 /// Offered `SPG` video modes for the synthetic cable test program.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum VideoMode {
@@ -80,78 +157,11 @@ impl VideoMode {
 
     const fn registers(self) -> &'static [(u32, u32)] {
         match self {
-            Self::Vga480p60 => &[
-                (CORE_REGS + 0x0D8, pair(524, 857)), // SPG_LOAD: 525 lines, 858 clocks
-                (CORE_REGS + 0x0D0, 0x100),          // SPG_CONTROL: progressive sync out
-                (CORE_REGS + 0x0D4, pair(126, 837)), // SPG_HBLANK: visible 126..837
-                (CORE_REGS + 0x0DC, pair(36, 516)),  // SPG_VBLANK: visible 36..516
-                (CORE_REGS + 0x0CC, pair(10, 520)),  // SPG_VBLANK_INT
-                (CORE_REGS + 0x0EC, 172),            // VO_STARTX
-                (CORE_REGS + 0x0F0, pair(40, 40)),   // VO_STARTY
-                (CORE_REGS + 0x0E8, 0x0016_0000),    // VO_CONTROL: single pixel
-                (CORE_REGS + 0x05C, fb_size(1, 479, 319)),
-                (CORE_REGS + 0x050, 0),
-                (CORE_REGS + 0x040, BORDER_REG),
-                (FB_R_CTRL, 0x0080_0005), // 27 MHz undivided clock, RGB565, enable
-            ],
-            Self::Ntsc480i60 => &[
-                (CORE_REGS + 0x0D8, pair(524, 857)), // SPG_LOAD: 525 frame lines, 858 clocks
-                (CORE_REGS + 0x0D0, 0x150),          // SPG_CONTROL: NTSC + interlace
-                (CORE_REGS + 0x0D4, pair(126, 837)),
-                (CORE_REGS + 0x0DC, pair(36, 516)),
-                (CORE_REGS + 0x0CC, pair(10, 260)),
-                (CORE_REGS + 0x0EC, 164),
-                (CORE_REGS + 0x0F0, pair(18, 18)),
-                (CORE_REGS + 0x0E8, 0x0016_0100), // pixel double (320 px -> 640 clocks)
-                (CORE_REGS + 0x05C, fb_size(161, 239, 159)),
-                (CORE_REGS + 0x050, 0),
-                (CORE_REGS + 0x054, 640),
-                (CORE_REGS + 0x040, BORDER_REG),
-                (FB_R_CTRL, 0x0000_0005), // 13.5 MHz divided clock, RGB565, enable
-            ],
-            Self::Ntsc240p60 => &[
-                (CORE_REGS + 0x0D8, pair(262, 857)), // SPG_LOAD: 263 progressive lines
-                (CORE_REGS + 0x0D0, 0x140),          // SPG_CONTROL: NTSC, non-interlaced
-                (CORE_REGS + 0x0D4, pair(126, 837)),
-                (CORE_REGS + 0x0DC, pair(16, 258)), // lines 16..18 top overscan border
-                (CORE_REGS + 0x0CC, pair(10, 258)),
-                (CORE_REGS + 0x0EC, 164),
-                (CORE_REGS + 0x0F0, pair(18, 18)),
-                (CORE_REGS + 0x0E8, 0x0016_0100),
-                (CORE_REGS + 0x05C, fb_size(1, 239, 159)),
-                (CORE_REGS + 0x050, 0),
-                (CORE_REGS + 0x040, BORDER_REG),
-                (FB_R_CTRL, 0x0000_0005),
-            ],
-            Self::Pal576i50 => &[
-                (CORE_REGS + 0x0D8, pair(624, 863)), // SPG_LOAD: 625 frame lines, 864 clocks
-                (CORE_REGS + 0x0D0, 0x190),          // SPG_CONTROL: PAL + interlace
-                (CORE_REGS + 0x0D4, pair(126, 843)),
-                (CORE_REGS + 0x0DC, pair(40, 616)), // frame lines 40..616 -> field 20..308
-                (CORE_REGS + 0x0CC, pair(10, 308)),
-                (CORE_REGS + 0x0EC, 164),
-                (CORE_REGS + 0x0F0, pair(44, 44)), // 240 active lines centered in 288
-                (CORE_REGS + 0x0E8, 0x0016_0100),
-                (CORE_REGS + 0x05C, fb_size(161, 239, 159)),
-                (CORE_REGS + 0x050, 0),
-                (CORE_REGS + 0x054, 640),
-                (CORE_REGS + 0x040, BORDER_REG),
-                (FB_R_CTRL, 0x0000_0005),
-            ],
-            Self::Pal288p50 => &[
-                (CORE_REGS + 0x0D8, pair(312, 863)), // SPG_LOAD: 313 progressive lines
-                (CORE_REGS + 0x0D0, 0x180),          // SPG_CONTROL: PAL, non-interlaced
-                (CORE_REGS + 0x0D4, pair(126, 843)),
-                (CORE_REGS + 0x0DC, pair(20, 308)), // visible lines 20..308 (288 lines)
-                (CORE_REGS + 0x0CC, pair(10, 308)),
-                (CORE_REGS + 0x0EC, 164),
-                (CORE_REGS + 0x0F0, pair(44, 44)), // 240 active lines (44..284), 24-line borders
-                (CORE_REGS + 0x0E8, 0x0016_0100),
-                (CORE_REGS + 0x05C, fb_size(1, 239, 159)),
-                (CORE_REGS + 0x050, 0),
-                (CORE_REGS + 0x040, BORDER_REG),
-                (FB_R_CTRL, 0x0000_0005),
-            ],
+            Self::Vga480p60 => &VGA_480P_REGS,
+            Self::Ntsc480i60 => &NTSC_480I_REGS,
+            Self::Ntsc240p60 => &NTSC_240P_REGS,
+            Self::Pal576i50 => &PAL_576I_REGS,
+            Self::Pal288p50 => &PAL_288P_REGS,
         }
     }
 
@@ -255,12 +265,12 @@ fn next_field(system: &mut System<Dc>, check: impl FnOnce(&Field<'_>)) {
 
 fn line_spans<'a>(field: &'a Field<'_>, line: usize) -> Vec<(u64, u64, &'a [PixelCode])> {
     let line_ref = &field.lines[line];
-    let first = usize::try_from(line_ref.first_span).unwrap();
-    let count = usize::from(line_ref.span_count);
+    let first = usize::try_from(line_ref.first_span).expect("first_span fits usize");
+    let count = usize::try_from(line_ref.span_count).expect("span_count fits usize");
     field.spans[first..first + count]
         .iter()
         .map(|span| {
-            let from = usize::try_from(span.first).unwrap();
+            let from = usize::try_from(span.first).expect("span.first fits usize");
             let codes = &field.codes[from..from + usize::from(span.count)];
             (span.start, span.period, codes)
         })
@@ -543,7 +553,7 @@ impl FrameSink for AudioVideoSyncSink {
 }
 
 /// Builds a synthetic Audio Sync test program that keeps both picture and audio
-/// silent until VBlank #2, then simultaneously flashes bright white pixels in
+/// silent until `VBlank` #2, then simultaneously flashes bright white pixels in
 /// the framebuffer and keys on an AICA square-wave cue.
 fn build_audio_sync_program(mode: VideoMode) -> Program {
     let mut program = Program::new();
