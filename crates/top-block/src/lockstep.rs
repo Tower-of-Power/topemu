@@ -200,6 +200,8 @@ pub struct StepTrace {
     pub fell_back_to_exact: bool,
     /// Last fallback reason recorded during this step, if any.
     pub fallback_reason: Option<FallbackReason>,
+    /// Every fallback reason observed during this horizon, in order.
+    pub fallback_reasons: Vec<FallbackReason>,
     /// Total guest cycles skipped via idle-loop collapse during this step.
     pub idle_cycles_skipped: u64,
 }
@@ -214,8 +216,25 @@ impl StepTrace {
             exceptions: Vec::new(),
             fell_back_to_exact: false,
             fallback_reason: None,
+            fallback_reasons: Vec::new(),
             idle_cycles_skipped: 0,
         }
+    }
+
+    /// Records a fallback to Exact with `reason` during this horizon.
+    pub fn record_fallback(&mut self, reason: FallbackReason) {
+        self.fell_back_to_exact = true;
+        self.fallback_reason = Some(reason);
+        self.fallback_reasons.push(reason);
+    }
+
+    /// Returns `true` if `requested` was specifically observed as a fallback
+    /// reason during this horizon.
+    #[must_use]
+    pub fn observed_fallback(&self, requested: FallbackReason) -> bool {
+        self.fell_back_to_exact
+            && (self.fallback_reason == Some(requested)
+                || self.fallback_reasons.contains(&requested))
     }
 }
 
@@ -523,20 +542,21 @@ where
         }
 
         let start_time = self.exact.snapshot().time;
-        let budget = BlockBudget::new(
+        let exact_budget = BlockBudget::new(
             start_time,
             self.cycle_ticks,
             spec.horizon_cycles,
             spec.max_instructions,
         )
-        .with_idle_collapse(spec.allow_idle_collapse);
+        .with_idle_collapse(false);
+        let play_budget = exact_budget.with_idle_collapse(spec.allow_idle_collapse);
 
         self.play.set_forced_fallback(spec.force_play_fallback);
         let exact_trace = self
             .exact
-            .run_to_horizon(budget)
+            .run_to_horizon(exact_budget)
             .map_err(LockstepError::ExactFailed)?;
-        let play_result = self.play.run_to_horizon(budget);
+        let play_result = self.play.run_to_horizon(play_budget);
         self.play.set_forced_fallback(None);
         let play_trace = play_result.map_err(LockstepError::PlayFailed)?;
 
@@ -613,12 +633,6 @@ fn compare_traces(
         return Some(make_report(kind));
     }
 
-    if exact.bus_events.len() != play.bus_events.len() {
-        return Some(make_report(DivergenceKind::BusEventCountMismatch {
-            expected: exact.bus_events.len(),
-            actual: play.bus_events.len(),
-        }));
-    }
     for (event_index, (&expected, &actual)) in exact
         .bus_events
         .iter()
@@ -633,13 +647,13 @@ fn compare_traces(
             }));
         }
     }
-
-    if exact.exceptions.len() != play.exceptions.len() {
-        return Some(make_report(DivergenceKind::ExceptionCountMismatch {
-            expected: exact.exceptions.len(),
-            actual: play.exceptions.len(),
+    if exact.bus_events.len() != play.bus_events.len() {
+        return Some(make_report(DivergenceKind::BusEventCountMismatch {
+            expected: exact.bus_events.len(),
+            actual: play.bus_events.len(),
         }));
     }
+
     for (event_index, (&expected, &actual)) in exact
         .exceptions
         .iter()
@@ -654,9 +668,15 @@ fn compare_traces(
             }));
         }
     }
+    if exact.exceptions.len() != play.exceptions.len() {
+        return Some(make_report(DivergenceKind::ExceptionCountMismatch {
+            expected: exact.exceptions.len(),
+            actual: play.exceptions.len(),
+        }));
+    }
 
     if let Some(requested) = forced_fallback {
-        if !play.fell_back_to_exact {
+        if !play.observed_fallback(requested) {
             return Some(make_report(DivergenceKind::ForcedFallbackNotTaken {
                 requested,
             }));
@@ -664,4 +684,166 @@ fn compare_traces(
     }
 
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec;
+    use core::convert::Infallible;
+    use core::num::NonZeroU64;
+
+    use top_time::Time;
+
+    use super::{
+        ArchStateSnapshot, BusEvent, BusEventKind, DivergenceKind, ExceptionEvent, LockstepError,
+        LockstepHarness, LockstepStep, LockstepSubject, StepTrace, compare_traces,
+    };
+    use crate::budget::{BlockBudget, FallbackReason};
+
+    struct RecordingSubject {
+        last_allow_idle: Option<bool>,
+        snap: ArchStateSnapshot,
+        forced: Option<FallbackReason>,
+        report_unrelated_fallback: bool,
+    }
+
+    impl RecordingSubject {
+        fn new() -> Self {
+            Self {
+                last_allow_idle: None,
+                snap: ArchStateSnapshot::new(0x1000, 0, Time::dc(0)),
+                forced: None,
+                report_unrelated_fallback: false,
+            }
+        }
+    }
+
+    impl LockstepSubject for RecordingSubject {
+        type Input = ();
+        type Error = Infallible;
+
+        fn apply_input(&mut self, (): Self::Input) {}
+
+        fn run_to_horizon(&mut self, budget: BlockBudget) -> Result<StepTrace, Self::Error> {
+            self.last_allow_idle = Some(budget.allow_idle_collapse);
+            let mut trace = StepTrace::from_snapshot(self.snap.clone());
+            if self.report_unrelated_fallback {
+                trace.record_fallback(FallbackReason::GuardFailed);
+            } else if let Some(reason) = self.forced {
+                trace.record_fallback(reason);
+            }
+            Ok(trace)
+        }
+
+        fn snapshot(&self) -> ArchStateSnapshot {
+            self.snap.clone()
+        }
+
+        fn set_forced_fallback(&mut self, reason: Option<FallbackReason>) {
+            self.forced = reason;
+        }
+    }
+
+    #[test]
+    fn exact_always_disables_idle_collapse_while_play_keeps_step_setting() {
+        let mut harness = LockstepHarness::new(
+            RecordingSubject::new(),
+            RecordingSubject::new(),
+            NonZeroU64::new(10).unwrap(),
+        );
+        harness
+            .step(LockstepStep::new(10, 8).with_idle_collapse(true))
+            .expect("lockstep pass");
+        assert_eq!(harness.exact().last_allow_idle, Some(false));
+        assert_eq!(harness.play().last_allow_idle, Some(true));
+    }
+
+    #[test]
+    fn unrelated_fallback_does_not_satisfy_forced_fallback_requirement() {
+        let mut play = RecordingSubject::new();
+        play.report_unrelated_fallback = true;
+        let mut harness =
+            LockstepHarness::new(RecordingSubject::new(), play, NonZeroU64::new(10).unwrap());
+        let LockstepError::Divergence(report) = harness
+            .step(LockstepStep::new(10, 8).with_forced_fallback(FallbackReason::ForcedByTest))
+            .unwrap_err();
+        assert_eq!(
+            report.kind,
+            DivergenceKind::ForcedFallbackNotTaken {
+                requested: FallbackReason::ForcedByTest,
+            }
+        );
+    }
+
+    #[test]
+    fn common_event_prefix_is_compared_before_event_count_mismatch() {
+        let snap = ArchStateSnapshot::new(0x1000, 10, Time::dc(100));
+        let ev_a = BusEvent {
+            cycle: 1,
+            kind: BusEventKind::Write,
+            address: 0x10,
+            width: 4,
+            value: 1,
+        };
+        let ev_b = BusEvent {
+            cycle: 2,
+            kind: BusEventKind::Write,
+            address: 0x14,
+            width: 4,
+            value: 2,
+        };
+        let ev_x = BusEvent {
+            cycle: 1,
+            kind: BusEventKind::Write,
+            address: 0x10,
+            width: 4,
+            value: 99,
+        };
+
+        let mut exact = StepTrace::from_snapshot(snap.clone());
+        exact.bus_events = vec![ev_a, ev_b];
+        let mut play = StepTrace::from_snapshot(snap.clone());
+        play.bus_events = vec![ev_x];
+
+        let report = compare_traces(0, &exact, &play, None).expect("must report divergence");
+        assert_eq!(
+            report.kind,
+            DivergenceKind::BusEventMismatch {
+                event_index: 0,
+                expected: ev_a,
+                actual: ev_x,
+            }
+        );
+
+        let exc_a = ExceptionEvent {
+            cycle: 3,
+            vector: 0x100,
+            fault_address: Some(0x20),
+        };
+        let exc_b = ExceptionEvent {
+            cycle: 4,
+            vector: 0x120,
+            fault_address: None,
+        };
+        let exc_x = ExceptionEvent {
+            cycle: 3,
+            vector: 0x140,
+            fault_address: Some(0x20),
+        };
+        let mut exact_exc = StepTrace::from_snapshot(snap.clone());
+        exact_exc.exceptions = vec![exc_a, exc_b];
+        let mut play_exc = StepTrace::from_snapshot(snap);
+        play_exc.exceptions = vec![exc_x];
+
+        let exc_report =
+            compare_traces(0, &exact_exc, &play_exc, None).expect("must report divergence");
+        assert_eq!(
+            exc_report.kind,
+            DivergenceKind::ExceptionMismatch {
+                event_index: 0,
+                expected: exc_a,
+                actual: exc_x,
+            }
+        );
+    }
 }

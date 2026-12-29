@@ -49,6 +49,24 @@ impl IdleLoopHint {
     pub const fn collapse_cycles(self, remaining_cycles: u64) -> u64 {
         self.collapsed_iterations(remaining_cycles) * self.loop_cycles.get()
     }
+    /// Maximum whole iterations that fit inside both `max_cycles` and
+    /// `max_instructions`. When `instructions_per_iter == 0`, only
+    /// `max_cycles` bounds the iteration count.
+    #[must_use]
+    pub const fn collapsed_iterations_within(self, max_cycles: u64, max_instructions: u32) -> u64 {
+        let by_cycles = self.collapsed_iterations(max_cycles);
+        match max_instructions.checked_div(self.instructions_per_iter) {
+            Some(by_instr) if (by_instr as u64) < by_cycles => by_instr as u64,
+            _ => by_cycles,
+        }
+    }
+
+    /// Exact number of guest cycles that can be skipped while staying within
+    /// both `max_cycles` and `max_instructions`.
+    #[must_use]
+    pub const fn collapse_cycles_within(self, max_cycles: u64, max_instructions: u32) -> u64 {
+        self.collapsed_iterations_within(max_cycles, max_instructions) * self.loop_cycles.get()
+    }
 }
 
 /// Contract error detected by [`BlockDriver`] when a [`BlockScheduler`]
@@ -71,6 +89,9 @@ pub enum ScheduleError<E> {
         instructions_retired: u32,
         committed_side_effects: bool,
     },
+    /// The terminal Exact fallback step itself returned
+    /// [`BlockExit::FallbackToExact`], leaving the step unresolved.
+    UnresolvedExactFallback { reason: FallbackReason },
     /// Advancing `budget.start` overflowed `u64` domain ticks.
     TimeOverflow,
 }
@@ -237,41 +258,20 @@ impl BlockDriver {
 
         let current_step = self.step_index;
         if let Some(reason) = scheduler.forced_fallback_reason(key, current_step) {
-            let exact = scheduler
-                .step_exact_fallback(reason, budget)
-                .map_err(ScheduleError::Executor)?;
-            validate_outcome(exact, budget)?;
-            self.step_index = self.step_index.saturating_add(1);
-            self.total_fallbacks = self.total_fallbacks.saturating_add(1);
-            return Ok(ScheduledStep {
-                outcome: exact,
-                fell_back_to_exact: true,
-                fallback_reason: Some(reason),
-                idle_collapsed: false,
-            });
+            return self.run_exact_fallback(scheduler, reason, budget);
         }
 
         if budget.allow_idle_collapse {
             if let Some(hint) = scheduler.detect_idle_loop(key, budget) {
-                let skipped = hint.collapse_cycles(budget.max_cycles);
+                let skipped =
+                    hint.collapse_cycles_within(budget.max_cycles, budget.max_instructions);
                 if skipped > 0 {
                     let idle_outcome = scheduler
                         .advance_idle(hint, skipped, budget)
                         .map_err(ScheduleError::Executor)?;
                     if let BlockExit::FallbackToExact(reason) = idle_outcome.exit {
                         check_clean_fallback(idle_outcome, reason)?;
-                        let exact = scheduler
-                            .step_exact_fallback(reason, budget)
-                            .map_err(ScheduleError::Executor)?;
-                        validate_outcome(exact, budget)?;
-                        self.step_index = self.step_index.saturating_add(1);
-                        self.total_fallbacks = self.total_fallbacks.saturating_add(1);
-                        return Ok(ScheduledStep {
-                            outcome: exact,
-                            fell_back_to_exact: true,
-                            fallback_reason: Some(reason),
-                            idle_collapsed: false,
-                        });
+                        return self.run_exact_fallback(scheduler, reason, budget);
                     }
                     validate_outcome(idle_outcome, budget)?;
                     self.step_index = self.step_index.saturating_add(1);
@@ -295,18 +295,7 @@ impl BlockDriver {
 
         if let BlockExit::FallbackToExact(reason) = outcome.exit {
             check_clean_fallback(outcome, reason)?;
-            let exact = scheduler
-                .step_exact_fallback(reason, budget)
-                .map_err(ScheduleError::Executor)?;
-            validate_outcome(exact, budget)?;
-            self.step_index = self.step_index.saturating_add(1);
-            self.total_fallbacks = self.total_fallbacks.saturating_add(1);
-            return Ok(ScheduledStep {
-                outcome: exact,
-                fell_back_to_exact: true,
-                fallback_reason: Some(reason),
-                idle_collapsed: false,
-            });
+            return self.run_exact_fallback(scheduler, reason, budget);
         }
 
         validate_outcome(outcome, budget)?;
@@ -315,6 +304,29 @@ impl BlockDriver {
             outcome,
             fell_back_to_exact: false,
             fallback_reason: None,
+            idle_collapsed: false,
+        })
+    }
+
+    fn run_exact_fallback<S: BlockScheduler>(
+        &mut self,
+        scheduler: &mut S,
+        reason: FallbackReason,
+        budget: BlockBudget,
+    ) -> Result<ScheduledStep, ScheduleError<S::Error>> {
+        let exact = scheduler
+            .step_exact_fallback(reason, budget)
+            .map_err(ScheduleError::Executor)?;
+        if let BlockExit::FallbackToExact(unresolved) = exact.exit {
+            return Err(ScheduleError::UnresolvedExactFallback { reason: unresolved });
+        }
+        validate_outcome(exact, budget)?;
+        self.step_index = self.step_index.saturating_add(1);
+        self.total_fallbacks = self.total_fallbacks.saturating_add(1);
+        Ok(ScheduledStep {
+            outcome: exact,
+            fell_back_to_exact: true,
+            fallback_reason: Some(reason),
             idle_collapsed: false,
         })
     }
@@ -540,5 +552,180 @@ mod tests {
                 retired: 4,
             }
         );
+    }
+
+    struct UnresolvedFallbackExecutor;
+
+    impl BlockScheduler for UnresolvedFallbackExecutor {
+        type Error = Infallible;
+
+        fn current_key(&self) -> BlockKey {
+            BlockKey::physical(0x4000, 0, 1)
+        }
+
+        fn execute_block(
+            &mut self,
+            key: BlockKey,
+            budget: BlockBudget,
+        ) -> Result<BlockStepOutcome, Self::Error> {
+            Ok(BlockStepOutcome::fallback(
+                key,
+                budget,
+                FallbackReason::GuardFailed,
+            ))
+        }
+
+        fn step_exact_fallback(
+            &mut self,
+            reason: FallbackReason,
+            budget: BlockBudget,
+        ) -> Result<BlockStepOutcome, Self::Error> {
+            // Bug: terminal Exact fallback refuses to resolve and returns FallbackToExact again.
+            Ok(BlockStepOutcome::fallback(
+                self.current_key(),
+                budget,
+                reason,
+            ))
+        }
+    }
+
+    #[test]
+    fn driver_rejects_unresolved_exact_fallback() {
+        let mut driver = BlockDriver::new();
+        let mut exec = UnresolvedFallbackExecutor;
+        let budget = BlockBudget::new(Time::dc(0), NonZeroU64::new(10).unwrap(), 4, 4);
+        let err = driver.step(&mut exec, budget).unwrap_err();
+        assert_eq!(
+            err,
+            ScheduleError::UnresolvedExactFallback {
+                reason: FallbackReason::GuardFailed,
+            }
+        );
+    }
+
+    struct IdleTestExecutor {
+        instructions_per_iter: u32,
+        last_idle_skipped: Option<u64>,
+    }
+
+    impl BlockScheduler for IdleTestExecutor {
+        type Error = Infallible;
+
+        fn current_key(&self) -> BlockKey {
+            BlockKey::physical(0x5000, 0, 1)
+        }
+
+        fn detect_idle_loop(
+            &self,
+            _key: BlockKey,
+            _budget: BlockBudget,
+        ) -> Option<super::IdleLoopHint> {
+            Some(super::IdleLoopHint {
+                loop_cycles: NonZeroU64::new(2).unwrap(),
+                instructions_per_iter: self.instructions_per_iter,
+                next_pc: 0x5000,
+            })
+        }
+
+        fn advance_idle(
+            &mut self,
+            hint: super::IdleLoopHint,
+            cycles_skipped: u64,
+            budget: BlockBudget,
+        ) -> Result<BlockStepOutcome, Self::Error> {
+            self.last_idle_skipped = Some(cycles_skipped);
+            let iters = cycles_skipped / hint.loop_cycles.get();
+            let retired =
+                u32::try_from(iters * u64::from(hint.instructions_per_iter)).unwrap_or(u32::MAX);
+            Ok(BlockStepOutcome {
+                key: self.current_key(),
+                next_pc: hint.next_pc,
+                cycles_consumed: cycles_skipped,
+                instructions_retired: retired,
+                end_time: budget.end_time(cycles_skipped).unwrap(),
+                exit: BlockExit::IdleWait { cycles_skipped },
+                committed_side_effects: false,
+            })
+        }
+
+        fn execute_block(
+            &mut self,
+            key: BlockKey,
+            budget: BlockBudget,
+        ) -> Result<BlockStepOutcome, Self::Error> {
+            Ok(BlockStepOutcome {
+                key,
+                next_pc: key.pc,
+                cycles_consumed: 2,
+                instructions_retired: 1,
+                end_time: budget.end_time(2).unwrap(),
+                exit: BlockExit::BudgetExhausted,
+                committed_side_effects: false,
+            })
+        }
+
+        fn step_exact_fallback(
+            &mut self,
+            _reason: FallbackReason,
+            budget: BlockBudget,
+        ) -> Result<BlockStepOutcome, Self::Error> {
+            Ok(BlockStepOutcome {
+                key: self.current_key(),
+                next_pc: 0x5000,
+                cycles_consumed: 1,
+                instructions_retired: 1,
+                end_time: budget.end_time(1).unwrap(),
+                exit: BlockExit::BudgetExhausted,
+                committed_side_effects: false,
+            })
+        }
+    }
+
+    #[test]
+    fn idle_collapse_respects_instruction_budget_and_handles_zero_instr_per_iter() {
+        let mut driver = BlockDriver::new();
+
+        // 20 cycles available (10 iters) but only 7 instructions (3/iter => at most 2 iters = 4 cycles).
+        let mut exec = IdleTestExecutor {
+            instructions_per_iter: 3,
+            last_idle_skipped: None,
+        };
+        let step = driver
+            .step(
+                &mut exec,
+                BlockBudget::new(Time::dc(0), NonZeroU64::new(10).unwrap(), 20, 7),
+            )
+            .expect("clamped idle collapse succeeds");
+        assert!(step.idle_collapsed);
+        assert_eq!(exec.last_idle_skipped, Some(4));
+        assert_eq!(step.outcome.instructions_retired, 6);
+
+        // max_instructions=2 < instructions_per_iter=3 => 0 complete iters => skip idle collapse.
+        let mut exec_skip = IdleTestExecutor {
+            instructions_per_iter: 3,
+            last_idle_skipped: None,
+        };
+        let step_skip = driver
+            .step(
+                &mut exec_skip,
+                BlockBudget::new(Time::dc(0), NonZeroU64::new(10).unwrap(), 20, 2),
+            )
+            .expect("falls through to execute_block cleanly");
+        assert!(!step_skip.idle_collapsed);
+        assert_eq!(exec_skip.last_idle_skipped, None);
+
+        // instructions_per_iter=0 must not divide by zero and clamps only by cycles.
+        let mut exec_zero = IdleTestExecutor {
+            instructions_per_iter: 0,
+            last_idle_skipped: None,
+        };
+        let step_zero = driver
+            .step(
+                &mut exec_zero,
+                BlockBudget::new(Time::dc(0), NonZeroU64::new(10).unwrap(), 9, 1),
+            )
+            .expect("zero instructions_per_iter works without division by zero");
+        assert!(step_zero.idle_collapsed);
+        assert_eq!(exec_zero.last_idle_skipped, Some(8));
     }
 }

@@ -117,10 +117,10 @@ impl PageSpan {
         page - self.first_page < self.page_count as u64
     }
 
-    /// Iterates every page index covered by this span in ascending order.
+    /// Iterates every page index covered by this span in ascending order,
+    /// including `u64::MAX` when the span reaches the top of the address space.
     pub fn pages(self) -> impl Iterator<Item = u64> {
-        let end = self.first_page.saturating_add(u64::from(self.page_count));
-        self.first_page..end
+        (0..self.page_count).map_while(move |offset| self.first_page.checked_add(u64::from(offset)))
     }
 }
 
@@ -859,6 +859,26 @@ mod tests {
         assert_eq!(cache.invalidate_write(&mut tracker, 0x9000, 4), 1);
         assert!(cache.is_empty());
         assert_eq!(tracker.global_epoch(), InvalidationEpoch::INITIAL);
+        assert_eq!(cache.verify_internal_consistency(), Ok(()));
+    }
+
+    #[test]
+    fn page_span_includes_u64_max_page_and_invalidates_cleanly() {
+        let span = PageSpan::single(u64::MAX);
+        assert!(span.contains_page(u64::MAX));
+        assert_eq!(
+            span.pages().collect::<alloc::vec::Vec<_>>(),
+            alloc::vec![u64::MAX]
+        );
+
+        let mut tracker = CodePageTracker::new(0);
+        let mut cache = BlockCache::new(4, EvictionPolicy::Lru);
+        let key = tracker.key_for_span(u64::MAX, 0, 0, span);
+        assert_eq!(cache.insert(key, span, 77_u32), None);
+        assert_eq!(cache.get(&key), Some(&77));
+        assert_eq!(cache.invalidate_write(&mut tracker, u64::MAX, 1), 1);
+        assert_eq!(cache.peek(&key), None);
+        assert_ne!(tracker.key_for_span(u64::MAX, 0, 0, span), key);
         assert_eq!(cache.verify_internal_consistency(), Ok(()));
     }
 }

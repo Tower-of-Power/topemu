@@ -129,6 +129,7 @@ enum PlayMutant {
     CorruptBusValue,
     MissException,
     IgnoreForcedFallback,
+    UnrelatedFallbackInsteadOfForced,
 }
 
 #[derive(Clone, Debug)]
@@ -390,16 +391,16 @@ impl LockstepSubject for ExactSubject {
 
     fn run_to_horizon(&mut self, budget: BlockBudget) -> Result<StepTrace, Self::Error> {
         let mut remaining = budget.max_cycles;
-        let mut instrs = 0_u32;
-        while remaining > 0 && instrs < budget.max_instructions {
-            let phys_pc = self.core.translate(self.core.pc, self.core.asid);
-            let next_cost = op_cycles(decode(self.core.read_word_phys(phys_pc)));
-            if next_cost > remaining {
-                break;
+        if budget.max_instructions > 0 {
+            while remaining > 0 {
+                let phys_pc = self.core.translate(self.core.pc, self.core.asid);
+                let next_cost = op_cycles(decode(self.core.read_word_phys(phys_pc)));
+                if next_cost > remaining {
+                    break;
+                }
+                let (used, _, _, _) = self.core.step_one_exact(PlayMutant::None);
+                remaining -= used;
             }
-            let (used, _, _, _) = self.core.step_one_exact(PlayMutant::None);
-            remaining -= used;
-            instrs += 1;
         }
         Ok(StepTrace {
             snapshot: self.core.snapshot(),
@@ -407,6 +408,7 @@ impl LockstepSubject for ExactSubject {
             exceptions: core::mem::take(&mut self.core.exc_log),
             fell_back_to_exact: false,
             fallback_reason: None,
+            fallback_reasons: Vec::new(),
             idle_cycles_skipped: 0,
         })
     }
@@ -559,10 +561,14 @@ impl BlockScheduler for PlayEngine {
     }
 
     fn forced_fallback_reason(&self, _key: BlockKey, _step_index: u64) -> Option<FallbackReason> {
-        if self.mutant == PlayMutant::IgnoreForcedFallback {
-            return None;
+        match self.mutant {
+            PlayMutant::IgnoreForcedFallback => None,
+            PlayMutant::UnrelatedFallbackInsteadOfForced => {
+                // Bug: ignores the requested forced fallback and substitutes an unrelated reason.
+                self.forced_fallback.map(|_| FallbackReason::GuardFailed)
+            }
+            _ => self.forced_fallback,
         }
-        self.forced_fallback
     }
 
     fn execute_block(
@@ -712,49 +718,43 @@ impl LockstepSubject for PlaySubject {
 
     fn run_to_horizon(&mut self, budget: BlockBudget) -> Result<StepTrace, Self::Error> {
         let mut remaining_cycles = budget.max_cycles;
-        let mut remaining_instrs = budget.max_instructions;
-        let mut fell_back = false;
-        let mut last_reason = None;
-        let mut idle_skipped = 0_u64;
+        let mut trace = StepTrace::from_snapshot(self.engine.core.snapshot());
 
-        while remaining_cycles > 0 && remaining_instrs > 0 {
-            let step_budget = BlockBudget::new(
-                self.engine.core.time,
-                budget.cycle_ticks,
-                remaining_cycles,
-                remaining_instrs,
-            )
-            .with_idle_collapse(budget.allow_idle_collapse);
+        if budget.max_instructions > 0 {
+            while remaining_cycles > 0 {
+                // `budget.max_instructions` caps each individual block step, not the whole horizon.
+                let step_budget = BlockBudget::new(
+                    self.engine.core.time,
+                    budget.cycle_ticks,
+                    remaining_cycles,
+                    budget.max_instructions,
+                )
+                .with_idle_collapse(budget.allow_idle_collapse);
 
-            let step = self
-                .driver
-                .step(&mut self.engine, step_budget)
-                .expect("PlayEngine obeys BlockDriver contract");
+                let step = self
+                    .driver
+                    .step(&mut self.engine, step_budget)
+                    .expect("PlayEngine obeys BlockDriver contract");
 
-            if step.fell_back_to_exact {
-                fell_back = true;
-                last_reason = step.fallback_reason;
-                // Consume one-shot forced fallback after it fires once in this horizon.
-                self.engine.forced_fallback = None;
+                if let Some(reason) = step.fallback_reason {
+                    trace.record_fallback(reason);
+                    // Consume one-shot forced fallback after it fires once in this horizon.
+                    self.engine.forced_fallback = None;
+                }
+                if let BlockExit::IdleWait { cycles_skipped } = step.outcome.exit {
+                    trace.idle_cycles_skipped += cycles_skipped;
+                }
+                if step.outcome.cycles_consumed == 0 && step.outcome.instructions_retired == 0 {
+                    break;
+                }
+                remaining_cycles = remaining_cycles.saturating_sub(step.outcome.cycles_consumed);
             }
-            if let BlockExit::IdleWait { cycles_skipped } = step.outcome.exit {
-                idle_skipped += cycles_skipped;
-            }
-            if step.outcome.cycles_consumed == 0 && step.outcome.instructions_retired == 0 {
-                break;
-            }
-            remaining_cycles = remaining_cycles.saturating_sub(step.outcome.cycles_consumed);
-            remaining_instrs = remaining_instrs.saturating_sub(step.outcome.instructions_retired);
         }
 
-        Ok(StepTrace {
-            snapshot: self.engine.core.snapshot(),
-            bus_events: core::mem::take(&mut self.engine.core.bus_log),
-            exceptions: core::mem::take(&mut self.engine.core.exc_log),
-            fell_back_to_exact: fell_back,
-            fallback_reason: last_reason,
-            idle_cycles_skipped: idle_skipped,
-        })
+        trace.snapshot = self.engine.core.snapshot();
+        trace.bus_events = core::mem::take(&mut self.engine.core.bus_log);
+        trace.exceptions = core::mem::take(&mut self.engine.core.exc_log);
+        Ok(trace)
     }
 
     fn snapshot(&self) -> ArchStateSnapshot {
@@ -1109,6 +1109,23 @@ fn lockstep_detects_cycle_bus_exception_and_ignored_forced_fallback_mutants() {
     assert_eq!(rep_fb.step_index, 1);
     assert_eq!(
         rep_fb.kind,
+        DivergenceKind::ForcedFallbackNotTaken {
+            requested: FallbackReason::ForcedByTest,
+        }
+    );
+
+    // 6. Unrelated fallback occurring while ignoring the requested forced fallback.
+    let base = build_fixture_core();
+    let mut h_unrel = LockstepHarness::new(
+        ExactSubject { core: base.clone() },
+        PlaySubject::new(base, 8, EvictionPolicy::Lru)
+            .with_mutant(PlayMutant::UnrelatedFallbackInsteadOfForced),
+        NonZeroU64::new(CYCLE_TICKS).unwrap(),
+    );
+    let LockstepError::Divergence(rep_unrel) = h_unrel.run_script(&build_script()).unwrap_err();
+    assert_eq!(rep_unrel.step_index, 1);
+    assert_eq!(
+        rep_unrel.kind,
         DivergenceKind::ForcedFallbackNotTaken {
             requested: FallbackReason::ForcedByTest,
         }
