@@ -174,7 +174,13 @@ impl Sh4PlayEngine {
     }
 
     /// Surgically invalidates all cached blocks whose canonical physical code
-    /// page intersects `[phys_addr, phys_addr + byte_len)`.
+    /// page intersects `[phys_addr, phys_addr + byte_len)` (modulo the 29-bit
+    /// physical address space).
+    ///
+    /// Ranges that wrap the 29-bit boundary (`0x2000_0000`) are split into two
+    /// non-wrapping segments (`[start, 0x2000_0000)` and `[0, end]`) before
+    /// invalidating both `CodePageTracker` and [`CodePageBitmap`] so their
+    /// tracked pages never diverge.
     ///
     /// When [`FastMemoryConfig::use_code_page_bitmap`] is enabled and none of
     /// the touched pages contain cached code, skips `CodePageTracker` work in
@@ -183,7 +189,24 @@ impl Sh4PlayEngine {
         if byte_len == 0 {
             return 0;
         }
-        let phys = phys_addr & EXTERNAL_MASK;
+        if byte_len > EXTERNAL_MASK {
+            return self.invalidate_all();
+        }
+        let start = phys_addr & EXTERNAL_MASK;
+        let end = start.wrapping_add(byte_len - 1) & EXTERNAL_MASK;
+        if end < start {
+            let tail_len = (EXTERNAL_MASK - start) + 1;
+            let head_len = end + 1;
+            return self.invalidate_write_non_wrapping(start, tail_len)
+                + self.invalidate_write_non_wrapping(0, head_len);
+        }
+        self.invalidate_write_non_wrapping(start, byte_len)
+    }
+
+    fn invalidate_write_non_wrapping(&mut self, phys: u32, byte_len: u32) -> usize {
+        if byte_len == 0 {
+            return 0;
+        }
         if self.config.fast_memory.use_code_page_bitmap {
             if !self.code_pages.intersects_range(phys, byte_len) {
                 self.fast_mem_stats.bitmap_skipped_invalidations = self
@@ -207,8 +230,8 @@ impl Sh4PlayEngine {
 
     /// Surgically invalidates all cached blocks whose canonical physical code
     /// page (via `policy.canonical_phys`) intersects
-    /// `[phys_addr, phys_addr + byte_len)`, handling mirror aliases and
-    /// mirror-boundary crossings cleanly.
+    /// `[phys_addr, phys_addr + byte_len)`, handling mirror aliases,
+    /// mirror-boundary crossings, and 29-bit wraparound cleanly.
     pub fn invalidate_write_with_policy<F: CodeMemoryPolicy>(
         &mut self,
         phys_addr: u32,
@@ -218,14 +241,20 @@ impl Sh4PlayEngine {
         if byte_len == 0 {
             return 0;
         }
+        if byte_len > EXTERNAL_MASK {
+            return self.invalidate_all();
+        }
         let raw_start = phys_addr & EXTERNAL_MASK;
         let canon_start = policy.canonical_phys(raw_start);
         if byte_len == 1 {
             return self.invalidate_write(canon_start, 1);
         }
-        let raw_end = raw_start.saturating_add(byte_len - 1) & EXTERNAL_MASK;
+        let raw_end = raw_start.wrapping_add(byte_len - 1) & EXTERNAL_MASK;
         let canon_end = policy.canonical_phys(raw_end);
-        if canon_end >= canon_start && (canon_end - canon_start) == (byte_len - 1) {
+        if raw_end >= raw_start
+            && canon_end >= canon_start
+            && (canon_end - canon_start) == (byte_len - 1)
+        {
             self.invalidate_write(canon_start, byte_len)
         } else {
             let mut removed = 0;

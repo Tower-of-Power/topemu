@@ -1300,3 +1300,36 @@ fn multi_part_p4_register_op_syncs_on_chip_clocks_before_each_part() {
     assert_eq!(play.cpu.regs.mach, exact.cpu.regs.mach);
     assert_eq!(play.on_chip.tmu, exact.on_chip.tmu);
 }
+
+#[test]
+fn invalidate_write_29bit_wraparound_evicts_cached_block_on_page_zero() {
+    let mut chip = Sh7750::power_on(0, VERSION);
+    let mut mem = PlatformMemory::new();
+    let mut engine = Sh4PlayEngine::new(Sh4PlayConfig::new());
+    let mut driver = BlockDriver::new();
+
+    // Compile and cache a block on physical page 0 (`0x0000_0000`, reached via P1 `0x8000_0000`).
+    chip.cpu.regs.pc = 0x8000_0000;
+    chip.cpu.regs.sr = sr::MD | sr::BL;
+    mem.write_rom_words(0, &[add_imm(0, 1), bra(-2), nop()]);
+
+    let budget = BlockBudget::new(Time::dc(0), NonZeroU64::new(CYCLE_TICKS).unwrap(), 10, 16);
+    {
+        let mut bridge = mem.as_fast_bridge();
+        let mut exec = engine.bind_fast(&mut chip, &mut bridge, FastPolicy);
+        let _ = driver.step(&mut exec, budget).unwrap();
+    }
+    assert!(!engine.cache().is_empty());
+    assert!(engine.code_page_bitmap().has_code(0));
+
+    // A write spanning the 29-bit wraparound (`0x1FFF_FC00`, len `0x800`) wraps
+    // onto page 0 and MUST evict the cached block on page 0 as well as clearing
+    // its bitmap bit!
+    let evicted = engine.invalidate_write(0x1FFF_FC00, 0x800);
+    assert_eq!(
+        evicted, 1,
+        "wrapped write must evict cached block on page 0"
+    );
+    assert!(engine.cache().is_empty());
+    assert!(!engine.code_page_bitmap().has_code(0));
+}

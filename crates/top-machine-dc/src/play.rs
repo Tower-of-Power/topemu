@@ -624,13 +624,12 @@ impl<M: DcMachineSlot> DcPlayRunner<M> {
         core::mem::replace(&mut self.owner, next)
     }
 
-    /// Runs an arbitrary mutation `f` on the owned [`Machine`] and
-    /// unconditionally flushes the transient block cache afterward so external
-    /// RAM/CPU/state changes can never leave stale cached blocks.
+    /// Flushes the transient block cache and then runs an arbitrary mutation
+    /// `f` on the owned [`Machine`], ensuring cached blocks cannot survive even
+    /// if `f` panics and unwinds.
     pub fn with_machine_mut<R>(&mut self, f: impl FnOnce(&mut Machine) -> R) -> R {
-        let out = f(self.owner.machine_mut());
         self.engine.on_state_restore();
-        out
+        f(self.owner.machine_mut())
     }
 
     /// Plugs or updates a controller on `port` (`0..4`) without invalidating
