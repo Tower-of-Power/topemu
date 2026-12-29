@@ -56,17 +56,10 @@
 )]
 use crate::decode::{self, Op};
 use crate::regs::{Registers, fpscr, sr};
+use top_sh_int as sh;
 
 fn set_t(regs: &mut Registers, value: bool) {
     regs.sr = (regs.sr & !sr::T) | u32::from(value);
-}
-
-fn set_flag(regs: &mut Registers, flag: u32, value: bool) {
-    if value {
-        regs.sr |= flag;
-    } else {
-        regs.sr &= !flag;
-    }
 }
 
 /// Applies one register-only instruction. Returns `false`, with nothing
@@ -78,112 +71,74 @@ pub fn execute_register(regs: &mut Registers, op: Op, word: u16) -> bool {
     let lhs = regs.r[n];
     let rhs = regs.r[m];
     let carry = regs.sr & sr::T;
+    let carry_bool = carry != 0;
     match op {
         // Transfers.
         Op::MovImm => regs.r[n] = decode::simm8(word) as u32,
         Op::Mov => regs.r[n] = rhs,
         Op::Movt => regs.r[n] = carry,
-        Op::SwapB => {
-            regs.r[n] = (rhs & 0xFFFF_0000) | ((rhs & 0xFF) << 8) | ((rhs >> 8) & 0xFF);
-        }
-        Op::SwapW => regs.r[n] = rhs.rotate_left(16),
-        Op::Xtrct => regs.r[n] = (rhs << 16) | (lhs >> 16),
+        Op::SwapB => regs.r[n] = sh::swap_b(rhs),
+        Op::SwapW => regs.r[n] = sh::swap_w(rhs),
+        Op::Xtrct => regs.r[n] = sh::xtrct(lhs, rhs),
         // Arithmetic.
         Op::Add => regs.r[n] = lhs.wrapping_add(rhs),
         Op::AddImm => regs.r[n] = lhs.wrapping_add(decode::simm8(word) as u32),
         Op::Addc => {
-            let (partial, first) = lhs.overflowing_add(rhs);
-            let (sum, second) = partial.overflowing_add(carry);
+            let (sum, t) = sh::addc(lhs, rhs, carry_bool);
             regs.r[n] = sum;
-            set_t(regs, first | second);
+            set_t(regs, t);
         }
         Op::Addv => {
-            let (sum, overflow) = (lhs as i32).overflowing_add(rhs as i32);
-            regs.r[n] = sum as u32;
+            let (sum, overflow) = sh::addv(lhs, rhs);
+            regs.r[n] = sum;
             set_t(regs, overflow);
         }
-        Op::CmpEqImm => {
-            let equal = regs.r[0] == decode::simm8(word) as u32;
-            set_t(regs, equal);
-        }
-        Op::CmpEq => set_t(regs, lhs == rhs),
-        Op::CmpHs => set_t(regs, lhs >= rhs),
-        Op::CmpGe => set_t(regs, lhs as i32 >= rhs as i32),
-        Op::CmpHi => set_t(regs, lhs > rhs),
-        Op::CmpGt => set_t(regs, lhs as i32 > rhs as i32),
-        Op::CmpPz => set_t(regs, lhs as i32 >= 0),
-        Op::CmpPl => set_t(regs, lhs as i32 > 0),
-        Op::CmpStr => {
-            let any_equal = lhs
-                .to_be_bytes()
-                .iter()
-                .zip(rhs.to_be_bytes())
-                .any(|(left, right)| *left == right);
-            set_t(regs, any_equal);
-        }
-        Op::Div0u => regs.sr &= !(sr::M | sr::Q | sr::T),
-        Op::Div0s => {
-            let q = lhs >> 31 != 0;
-            let divisor_sign = rhs >> 31 != 0;
-            set_flag(regs, sr::Q, q);
-            set_flag(regs, sr::M, divisor_sign);
-            set_t(regs, q != divisor_sign);
-        }
+        Op::CmpEqImm => set_t(regs, sh::cmp_eq(regs.r[0], decode::simm8(word) as u32)),
+        Op::CmpEq => set_t(regs, sh::cmp_eq(lhs, rhs)),
+        Op::CmpHs => set_t(regs, sh::cmp_hs(lhs, rhs)),
+        Op::CmpGe => set_t(regs, sh::cmp_ge(lhs, rhs)),
+        Op::CmpHi => set_t(regs, sh::cmp_hi(lhs, rhs)),
+        Op::CmpGt => set_t(regs, sh::cmp_gt(lhs, rhs)),
+        Op::CmpPz => set_t(regs, sh::cmp_pz(lhs)),
+        Op::CmpPl => set_t(regs, sh::cmp_pl(lhs)),
+        Op::CmpStr => set_t(regs, sh::cmp_str(lhs, rhs)),
+        Op::Div0u => regs.sr = sh::div0u(regs.sr),
+        Op::Div0s => regs.sr = sh::div0s(lhs, rhs, regs.sr),
         Op::Div1 => {
-            let old_q = regs.sr & sr::Q != 0;
-            let divisor_sign = regs.sr & sr::M != 0;
-            let top = lhs >> 31 != 0;
-            let shifted = (lhs << 1) | carry;
             // `rhs` is Rm before the shift, also when Rm and Rn are the same.
-            let (result, edge) = if old_q == divisor_sign {
-                shifted.overflowing_sub(rhs)
-            } else {
-                shifted.overflowing_add(rhs)
-            };
+            let (result, next_sr) = sh::div1(lhs, rhs, regs.sr);
             regs.r[n] = result;
-            let q = top ^ edge ^ divisor_sign;
-            set_flag(regs, sr::Q, q);
-            set_t(regs, q == divisor_sign);
+            regs.sr = next_sr;
         }
-        Op::DmulsL => {
-            let product = i64::from(lhs as i32) * i64::from(rhs as i32);
-            regs.mach = (product >> 32) as u32;
-            regs.macl = product as u32;
-        }
-        Op::DmuluL => {
-            let product = u64::from(lhs) * u64::from(rhs);
-            regs.mach = (product >> 32) as u32;
-            regs.macl = product as u32;
-        }
+        Op::DmulsL => (regs.mach, regs.macl) = sh::dmuls_l(lhs, rhs),
+        Op::DmuluL => (regs.mach, regs.macl) = sh::dmulu_l(lhs, rhs),
         Op::Dt => {
-            let value = lhs.wrapping_sub(1);
+            let (value, zero) = sh::dt(lhs);
             regs.r[n] = value;
-            set_t(regs, value == 0);
+            set_t(regs, zero);
         }
-        Op::ExtsB => regs.r[n] = rhs as u8 as i8 as u32,
-        Op::ExtsW => regs.r[n] = rhs as u16 as i16 as u32,
-        Op::ExtuB => regs.r[n] = rhs & 0xFF,
-        Op::ExtuW => regs.r[n] = rhs & 0xFFFF,
-        Op::MulL => regs.macl = lhs.wrapping_mul(rhs),
-        Op::MulsW => regs.macl = (i32::from(lhs as i16) * i32::from(rhs as i16)) as u32,
-        Op::MuluW => regs.macl = (lhs & 0xFFFF) * (rhs & 0xFFFF),
-        Op::Neg => regs.r[n] = 0_u32.wrapping_sub(rhs),
+        Op::ExtsB => regs.r[n] = sh::exts_b(rhs),
+        Op::ExtsW => regs.r[n] = sh::exts_w(rhs),
+        Op::ExtuB => regs.r[n] = sh::extu_b(rhs),
+        Op::ExtuW => regs.r[n] = sh::extu_w(rhs),
+        Op::MulL => regs.macl = sh::mul_l(lhs, rhs),
+        Op::MulsW => regs.macl = sh::muls_w(lhs, rhs),
+        Op::MuluW => regs.macl = sh::mulu_w(lhs, rhs),
+        Op::Neg => regs.r[n] = sh::neg(rhs),
         Op::Negc => {
-            let (partial, first) = 0_u32.overflowing_sub(rhs);
-            let (difference, second) = partial.overflowing_sub(carry);
+            let (difference, borrow) = sh::negc(rhs, carry_bool);
             regs.r[n] = difference;
-            set_t(regs, first | second);
+            set_t(regs, borrow);
         }
         Op::Sub => regs.r[n] = lhs.wrapping_sub(rhs),
         Op::Subc => {
-            let (partial, first) = lhs.overflowing_sub(rhs);
-            let (difference, second) = partial.overflowing_sub(carry);
+            let (difference, borrow) = sh::subc(lhs, rhs, carry_bool);
             regs.r[n] = difference;
-            set_t(regs, first | second);
+            set_t(regs, borrow);
         }
         Op::Subv => {
-            let (difference, overflow) = (lhs as i32).overflowing_sub(rhs as i32);
-            regs.r[n] = difference as u32;
+            let (difference, overflow) = sh::subv(lhs, rhs);
+            regs.r[n] = difference;
             set_t(regs, overflow);
         }
         // Logic.
@@ -192,29 +147,30 @@ pub fn execute_register(regs: &mut Registers, op: Op, word: u16) -> bool {
         Op::Not => regs.r[n] = !rhs,
         Op::Or => regs.r[n] = lhs | rhs,
         Op::OrImm => regs.r[0] |= decode::imm8(word),
-        Op::Tst => set_t(regs, lhs & rhs == 0),
-        Op::TstImm => {
-            let zero = regs.r[0] & decode::imm8(word) == 0;
-            set_t(regs, zero);
-        }
+        Op::Tst => set_t(regs, sh::tst(lhs, rhs)),
+        Op::TstImm => set_t(regs, sh::tst(regs.r[0], decode::imm8(word))),
         Op::Xor => regs.r[n] = lhs ^ rhs,
         Op::XorImm => regs.r[0] ^= decode::imm8(word),
         // Shifts.
         Op::Rotl => {
-            regs.r[n] = lhs.rotate_left(1);
-            set_t(regs, lhs >> 31 != 0);
+            let (value, t) = sh::rotl(lhs);
+            regs.r[n] = value;
+            set_t(regs, t);
         }
         Op::Rotr => {
-            regs.r[n] = lhs.rotate_right(1);
-            set_t(regs, lhs & 1 != 0);
+            let (value, t) = sh::rotr(lhs);
+            regs.r[n] = value;
+            set_t(regs, t);
         }
         Op::Rotcl => {
-            regs.r[n] = (lhs << 1) | carry;
-            set_t(regs, lhs >> 31 != 0);
+            let (value, t) = sh::rotcl(lhs, carry_bool);
+            regs.r[n] = value;
+            set_t(regs, t);
         }
         Op::Rotcr => {
-            regs.r[n] = (lhs >> 1) | (carry << 31);
-            set_t(regs, lhs & 1 != 0);
+            let (value, t) = sh::rotcr(lhs, carry_bool);
+            regs.r[n] = value;
+            set_t(regs, t);
         }
         Op::Shad => {
             let amount = rhs & 0x1F;
@@ -237,23 +193,26 @@ pub fn execute_register(regs: &mut Registers, op: Op, word: u16) -> bool {
             };
         }
         Op::Shal | Op::Shll => {
-            regs.r[n] = lhs << 1;
-            set_t(regs, lhs >> 31 != 0);
+            let (value, t) = sh::shll(lhs);
+            regs.r[n] = value;
+            set_t(regs, t);
         }
         Op::Shar => {
-            regs.r[n] = ((lhs as i32) >> 1) as u32;
-            set_t(regs, lhs & 1 != 0);
+            let (value, t) = sh::shar(lhs);
+            regs.r[n] = value;
+            set_t(regs, t);
         }
         Op::Shlr => {
-            regs.r[n] = lhs >> 1;
-            set_t(regs, lhs & 1 != 0);
+            let (value, t) = sh::shlr(lhs);
+            regs.r[n] = value;
+            set_t(regs, t);
         }
-        Op::Shll2 => regs.r[n] = lhs << 2,
-        Op::Shlr2 => regs.r[n] = lhs >> 2,
-        Op::Shll8 => regs.r[n] = lhs << 8,
-        Op::Shlr8 => regs.r[n] = lhs >> 8,
-        Op::Shll16 => regs.r[n] = lhs << 16,
-        Op::Shlr16 => regs.r[n] = lhs >> 16,
+        Op::Shll2 => regs.r[n] = sh::shll2(lhs),
+        Op::Shlr2 => regs.r[n] = sh::shlr2(lhs),
+        Op::Shll8 => regs.r[n] = sh::shll8(lhs),
+        Op::Shlr8 => regs.r[n] = sh::shlr8(lhs),
+        Op::Shll16 => regs.r[n] = sh::shll16(lhs),
+        Op::Shlr16 => regs.r[n] = sh::shlr16(lhs),
         // Flags and no operation.
         Op::Clrmac => {
             regs.mach = 0;

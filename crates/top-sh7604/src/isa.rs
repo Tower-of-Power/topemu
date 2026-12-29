@@ -8,6 +8,7 @@
 )]
 use crate::decode::{Instruction as I, decode};
 use top_bus::{CycleKind, Size};
+use top_sh_int as sh;
 use top_state::pod_struct;
 
 // Shared by line predecode and the exhaustive architectural dispatch.
@@ -320,55 +321,48 @@ impl Load {
 
 fn sign(v: u32, s: Size) -> u32 {
     match s {
-        Size::Byte => v as i8 as u32,
-        Size::Word => v as i16 as u32,
+        Size::Byte => sh::exts_b(v),
+        Size::Word => sh::exts_w(v),
         Size::Long => v,
     }
 }
 impl Registers {
     fn t(&mut self, flag: bool) {
-        self.sr = (self.sr & !1) | u32::from(flag);
+        self.sr = (self.sr & !sh::sr::T) | u32::from(flag);
     }
     fn divide_step(&mut self, n: usize, m: usize) {
         let sign = self.r[n] >> 31;
-        let mode = (self.sr >> 9) & 1;
-        let subtract = (self.sr >> 8) & 1 == mode;
-        self.r[n] = (self.r[n] << 1) | (self.sr & 1);
-        let (result, event) = if subtract {
-            self.r[n].overflowing_sub(self.r[m])
-        } else {
-            self.r[n].overflowing_add(self.r[m])
-        };
+        // SH-1/SH-2 manual §6.19 reads the divisor after the shift when m == n.
+        self.r[n] = (self.r[n] << 1) | (self.sr & sh::sr::T);
+        let (result, sr) = sh::div1_step(sign, self.r[n], self.r[m], self.sr);
         self.r[n] = result;
-        let q = sign ^ u32::from(event) ^ mode;
-        self.sr = (self.sr & !0x101) | (q << 8) | u32::from(q == mode);
+        self.sr = sr;
     }
     fn mac(&mut self, word: bool, left: u32, right: u32, h: IsaHypotheses) {
-        let value = |v: u32| {
-            if word {
-                i64::from(v as i16)
+        let saturated = self.sr & sh::sr::S != 0;
+        if word {
+            if saturated {
+                let (macl, overflow) = sh::mac_w_sat(self.macl, left, right);
+                if h.macw_overflow_flag && overflow {
+                    self.mach |= 1;
+                }
+                self.macl = macl;
             } else {
-                i64::from(v as i32)
+                (self.mach, self.macl) = sh::mac_w_unsat(self.mach, self.macl, left, right);
             }
-        };
-        let product = value(left) * value(right);
-        let acc = (u64::from(self.mach) << 32 | u64::from(self.macl)) as i64;
-        if word && self.sr & 2 != 0 {
-            let sum = i64::from(self.macl as i32) + product;
-            let clamped = sum.clamp(i64::from(i32::MIN), i64::from(i32::MAX));
-            if h.macw_overflow_flag && sum != clamped {
-                self.mach |= 1;
-            }
-            self.macl = clamped as u32;
-        } else {
-            let sum = if self.sr & 2 != 0 {
-                acc.saturating_add(product)
-                    .clamp(-(1_i64 << 47), (1_i64 << 47) - 1)
-            } else {
-                acc.wrapping_add(product)
-            };
+        } else if saturated {
+            // Kept separate from top-sh7750: SH-2 saturates the full 64-bit
+            // accumulator into [-2^47, 2^47 - 1], while SH-4 sign-extends the
+            // low 48 bits first (U-5206).
+            let product = i64::from(left as i32) * i64::from(right as i32);
+            let acc = (u64::from(self.mach) << 32 | u64::from(self.macl)) as i64;
+            let sum = acc
+                .saturating_add(product)
+                .clamp(-(1_i64 << 47), (1_i64 << 47) - 1);
             self.mach = (sum >> 32) as u32;
             self.macl = sum as u32;
+        } else {
+            (self.mach, self.macl) = sh::mac_l_unsat(self.mach, self.macl, left, right);
         }
     }
     #[inline]
@@ -422,100 +416,98 @@ impl Registers {
         clippy::many_single_char_names
     )]
     pub(crate) fn apply_register_form(&mut self, op: I, word: u16) {
-        let n = usize::from(word >> 8 & 15);
-        let m = usize::from(word >> 4 & 15);
+        let n = sh::rn(word);
+        let m = sh::rm(word);
         let (a, b) = (self.r[n], self.r[m]);
-        let t = self.sr & 1;
-        let imm = u32::from(word as u8);
-        let signed = imm as i8 as u32;
+        let t = self.sr & sh::sr::T;
+        let imm = sh::imm8(word);
+        let signed = sh::simm8(word) as u32;
         match op {
             I::MovImm => self.r[n] = signed,
             I::Mov => self.r[n] = b,
             I::Movt => self.r[n] = t,
-            I::SwapB => self.r[n] = (b & 0xffff_0000) | u32::from((b as u16).swap_bytes()),
-            I::SwapW => self.r[n] = b.rotate_left(16),
-            I::Xtrct => self.r[n] = (b << 16) | (a >> 16),
+            I::SwapB => self.r[n] = sh::swap_b(b),
+            I::SwapW => self.r[n] = sh::swap_w(b),
+            I::Xtrct => self.r[n] = sh::xtrct(a, b),
             I::Add => self.r[n] = a.wrapping_add(b),
             I::Sub => self.r[n] = a.wrapping_sub(b),
             I::AddImm => self.r[n] = a.wrapping_add(signed),
             I::Addc => {
-                let s = u64::from(a) + u64::from(b) + u64::from(t);
-                self.r[n] = s as u32;
-                self.t(s >> 32 != 0);
+                let (v, carry) = sh::addc(a, b, t != 0);
+                self.r[n] = v;
+                self.t(carry);
             }
             I::Subc | I::Negc => {
                 let lhs = if matches!(op, I::Negc) { 0 } else { a };
-                self.r[n] = lhs.wrapping_sub(b).wrapping_sub(t);
-                self.t(u64::from(lhs) < u64::from(b) + u64::from(t));
+                let (v, borrow) = sh::subc(lhs, b, t != 0);
+                self.r[n] = v;
+                self.t(borrow);
             }
             I::Addv | I::Subv => {
                 let (v, overflow) = if matches!(op, I::Addv) {
-                    (a as i32).overflowing_add(b as i32)
+                    sh::addv(a, b)
                 } else {
-                    (a as i32).overflowing_sub(b as i32)
+                    sh::subv(a, b)
                 };
-                self.r[n] = v as u32;
+                self.r[n] = v;
                 self.t(overflow);
             }
-            I::Neg => self.r[n] = b.wrapping_neg(),
-            I::Eq => self.t(a == b),
-            I::EqImm => self.t(self.r[0] == signed),
-            I::Hs => self.t(a >= b),
-            I::Hi => self.t(a > b),
-            I::Ge => self.t(a as i32 >= b as i32),
-            I::Gt => self.t(a as i32 > b as i32),
-            I::Pz => self.t(a as i32 >= 0),
-            I::Pl => self.t(a as i32 > 0),
-            I::Str => self.t((a ^ b).to_ne_bytes().contains(&0)),
+            I::Neg => self.r[n] = sh::neg(b),
+            I::Eq => self.t(sh::cmp_eq(a, b)),
+            I::EqImm => self.t(sh::cmp_eq(self.r[0], signed)),
+            I::Hs => self.t(sh::cmp_hs(a, b)),
+            I::Hi => self.t(sh::cmp_hi(a, b)),
+            I::Ge => self.t(sh::cmp_ge(a, b)),
+            I::Gt => self.t(sh::cmp_gt(a, b)),
+            I::Pz => self.t(sh::cmp_pz(a)),
+            I::Pl => self.t(sh::cmp_pl(a)),
+            I::Str => self.t(sh::cmp_str(a, b)),
             I::Dt => {
-                self.r[n] = a.wrapping_sub(1);
-                self.t(a == 1);
+                let (v, zero) = sh::dt(a);
+                self.r[n] = v;
+                self.t(zero);
             }
-            I::Extub => self.r[n] = b & 255,
-            I::Extuw => self.r[n] = b & 65535,
-            I::Extsb => self.r[n] = sign(b, Size::Byte),
-            I::Extsw => self.r[n] = sign(b, Size::Word),
-            I::Div0u => self.sr &= !0x301,
-            I::Div0s => {
-                self.sr =
-                    (self.sr & !0x301) | ((a >> 31) << 8) | ((b >> 31) << 9) | ((a ^ b) >> 31);
-            }
+            I::Extub => self.r[n] = sh::extu_b(b),
+            I::Extuw => self.r[n] = sh::extu_w(b),
+            I::Extsb => self.r[n] = sh::exts_b(b),
+            I::Extsw => self.r[n] = sh::exts_w(b),
+            I::Div0u => self.sr = sh::div0u(self.sr),
+            I::Div0s => self.sr = sh::div0s(a, b, self.sr),
             I::Div1 => self.divide_step(n, m),
             I::And => self.r[n] = a & b,
             I::Xor => self.r[n] = a ^ b,
             I::Or => self.r[n] = a | b,
-            I::Tst => self.t(a & b == 0),
+            I::Tst => self.t(sh::tst(a, b)),
             I::Not => self.r[n] = !b,
             I::Andi => self.r[0] &= imm,
             I::Xori => self.r[0] ^= imm,
             I::Ori => self.r[0] |= imm,
-            I::Tsti => self.t(self.r[0] & imm == 0),
+            I::Tsti => self.t(sh::tst(self.r[0], imm)),
             I::Shll | I::Shal | I::Rotl | I::Rotcl => {
-                let bit = a >> 31;
-                self.r[n] = (a << 1)
-                    | match op {
-                        I::Rotl => bit,
-                        I::Rotcl => t,
-                        _ => 0,
-                    };
-                self.t(bit != 0);
+                let (v, carry) = match op {
+                    I::Rotl => sh::rotl(a),
+                    I::Rotcl => sh::rotcl(a, t != 0),
+                    _ => sh::shll(a),
+                };
+                self.r[n] = v;
+                self.t(carry);
             }
             I::Shlr | I::Shar | I::Rotr | I::Rotcr => {
-                self.r[n] = (a >> 1)
-                    | match op {
-                        I::Rotr => a << 31,
-                        I::Rotcr => t << 31,
-                        I::Shar => a & 0x8000_0000,
-                        _ => 0,
-                    };
-                self.t(a & 1 != 0);
+                let (v, carry) = match op {
+                    I::Rotr => sh::rotr(a),
+                    I::Rotcr => sh::rotcr(a, t != 0),
+                    I::Shar => sh::shar(a),
+                    _ => sh::shlr(a),
+                };
+                self.r[n] = v;
+                self.t(carry);
             }
-            I::Shll2 => self.r[n] = a << 2,
-            I::Shll8 => self.r[n] = a << 8,
-            I::Shll16 => self.r[n] = a << 16,
-            I::Shlr2 => self.r[n] = a >> 2,
-            I::Shlr8 => self.r[n] = a >> 8,
-            I::Shlr16 => self.r[n] = a >> 16,
+            I::Shll2 => self.r[n] = sh::shll2(a),
+            I::Shll8 => self.r[n] = sh::shll8(a),
+            I::Shll16 => self.r[n] = sh::shll16(a),
+            I::Shlr2 => self.r[n] = sh::shlr2(a),
+            I::Shlr8 => self.r[n] = sh::shlr8(a),
+            I::Shlr16 => self.r[n] = sh::shlr16(a),
             I::Clrt => self.t(false),
             I::Sett => self.t(true),
             I::Nop => {}
@@ -526,24 +518,22 @@ impl Registers {
     /// slot count. Play charges one issue and resolves the delay slot itself.
     #[inline]
     pub(crate) fn apply_internal_form(&mut self, op: I, word: u16) -> u16 {
-        let n = usize::from(word >> 8 & 15);
-        let m = usize::from(word >> 4 & 15);
+        let n = sh::rn(word);
+        let m = sh::rm(word);
         let (a, b) = (self.r[n], self.r[m]);
         match op {
-            I::Mulu => self.macl = (a & 65535) * (b & 65535),
-            I::Muls => self.macl = (i32::from(a as i16) * i32::from(b as i16)) as u32,
+            I::Mulu => self.macl = sh::mulu_w(a, b),
+            I::Muls => self.macl = sh::muls_w(a, b),
             I::Mul => {
-                self.macl = a.wrapping_mul(b);
+                self.macl = sh::mul_l(a, b);
                 return 2;
             }
-            I::Dmulu | I::Dmuls => {
-                let prod = if matches!(op, I::Dmuls) {
-                    (i64::from(a as i32) * i64::from(b as i32)) as u64
-                } else {
-                    u64::from(a) * u64::from(b)
-                };
-                self.mach = (prod >> 32) as u32;
-                self.macl = prod as u32;
+            I::Dmulu => {
+                (self.mach, self.macl) = sh::dmulu_l(a, b);
+                return 2;
+            }
+            I::Dmuls => {
+                (self.mach, self.macl) = sh::dmuls_l(a, b);
                 return 2;
             }
             I::Clrmac => {
@@ -801,11 +791,12 @@ impl Registers {
                         I::XorByte => v ^ imm,
                         I::OrByte => v | imm,
                         I::Tas => {
-                            self.t(v == 0);
-                            v | 128
+                            let (written, zero) = sh::tas_byte(v as u8);
+                            self.t(zero);
+                            u32::from(written)
                         }
                         _ => {
-                            self.t(v & imm == 0);
+                            self.t(sh::tst(v, imm));
                             v
                         }
                     };

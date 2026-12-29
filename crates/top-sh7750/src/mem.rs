@@ -59,6 +59,7 @@ use crate::bus::{Bus, CacheOp, Fault};
 use crate::decode::{self, Op};
 use crate::exception::Exception;
 use crate::regs::{Registers, fpscr, sr};
+use top_sh_int as sh;
 
 /// First address user mode cannot reach.
 const PRIVILEGED_START: u32 = 0x8000_0000;
@@ -120,37 +121,38 @@ impl<B: Bus + ?Sized> Checked<'_, B> {
         self.bus.write64(address, value)
     }
     fn signed8(&mut self, address: u32) -> Result<u32, Fault> {
-        Ok(self.read8(address)? as i8 as u32)
+        Ok(sh::exts_b(u32::from(self.read8(address)?)))
     }
     fn signed16(&mut self, address: u32) -> Result<u32, Fault> {
-        Ok(self.read16(address)? as i16 as u32)
+        Ok(sh::exts_w(u32::from(self.read16(address)?)))
     }
 }
 
 /// Adds a MAC.L product to MACH:MACL (quirk 5).
-fn accumulate_long(regs: &mut Registers, product: i64) {
+fn accumulate_long(regs: &mut Registers, left: u32, right: u32) {
+    if regs.sr & sr::S == 0 {
+        (regs.mach, regs.macl) = sh::mac_l_unsat(regs.mach, regs.macl, left, right);
+        return;
+    }
+    // Kept separate from top-sh7604: SH-4 sign-extends the low 48 bits of
+    // MACH:MACL before saturating (U-5206).
+    let product = i64::from(left as i32) * i64::from(right as i32);
     let old = ((u64::from(regs.mach) << 32) | u64::from(regs.macl)) as i64;
-    let sum = if regs.sr & sr::S == 0 {
-        old.wrapping_add(product)
-    } else {
-        // Only the low 48 bits of the register take part.
-        let old = (old << 16) >> 16;
-        old.saturating_add(product).clamp(-(1 << 47), (1 << 47) - 1)
-    };
+    let old = (old << 16) >> 16;
+    let sum = old.saturating_add(product).clamp(-(1 << 47), (1 << 47) - 1);
     regs.mach = (sum >> 32) as u32;
     regs.macl = sum as u32;
 }
 
 /// Adds a MAC.W product to MACH:MACL, or to MACL with saturation (quirk 5).
-fn accumulate_word(regs: &mut Registers, product: i32) {
+fn accumulate_word(regs: &mut Registers, left: u32, right: u32) {
     if regs.sr & sr::S != 0 {
-        regs.macl = (regs.macl as i32).saturating_add(product) as u32;
+        // U-5206: SH-4 leaves MACH unchanged on saturated MAC.W overflow.
+        let (macl, _overflow) = sh::mac_w_sat(regs.macl, left, right);
+        regs.macl = macl;
         return;
     }
-    let old = (u64::from(regs.mach) << 32) | u64::from(regs.macl);
-    let sum = old.wrapping_add(i64::from(product) as u64);
-    regs.mach = (sum >> 32) as u32;
-    regs.macl = sum as u32;
+    (regs.mach, regs.macl) = sh::mac_w_unsat(regs.mach, regs.macl, left, right);
 }
 
 /// The FMOV pair register a four-bit field names with FPSCR.SZ set.
@@ -277,29 +279,30 @@ pub fn execute_memory<B: Bus + ?Sized>(
         }
         Op::TstByte => {
             let value = u32::from(mem.read8(gbr.wrapping_add(r0))?);
-            set_t(regs, value & decode::imm8(word) == 0);
+            set_t(regs, sh::tst(value, decode::imm8(word)));
         }
         Op::TasB => {
             let value = mem.read8(rn)?;
-            mem.write8(rn, u32::from(value | 0x80))?;
-            set_t(regs, value == 0);
+            let (written, zero) = sh::tas_byte(value);
+            mem.write8(rn, u32::from(written))?;
+            set_t(regs, zero);
         }
         // Multiply and accumulate.
         Op::MacL => {
-            let left = mem.read32(rn)? as i32;
+            let left = mem.read32(rn)?;
             let second = if m == n { rn.wrapping_add(4) } else { rm };
-            let right = mem.read32(second)? as i32;
+            let right = mem.read32(second)?;
             regs.r[n] = regs.r[n].wrapping_add(4);
             regs.r[m] = regs.r[m].wrapping_add(4);
-            accumulate_long(regs, i64::from(left) * i64::from(right));
+            accumulate_long(regs, left, right);
         }
         Op::MacW => {
-            let left = mem.read16(rn)? as i16;
+            let left = u32::from(mem.read16(rn)?);
             let second = if m == n { rn.wrapping_add(2) } else { rm };
-            let right = mem.read16(second)? as i16;
+            let right = u32::from(mem.read16(second)?);
             regs.r[n] = regs.r[n].wrapping_add(2);
             regs.r[m] = regs.r[m].wrapping_add(2);
-            accumulate_word(regs, i32::from(left) * i32::from(right));
+            accumulate_word(regs, left, right);
         }
         // Control and system registers. The register field is bits 11:8.
         Op::LdcLSr => {
