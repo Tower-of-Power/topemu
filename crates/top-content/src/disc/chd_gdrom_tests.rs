@@ -44,6 +44,21 @@ fn cdzl_hunk(raw: &[u8; HUNK_BYTES]) -> Vec<u8> {
     out
 }
 
+fn cdzs_hunk(raw: &[u8; HUNK_BYTES]) -> Vec<u8> {
+    let mut main = Vec::new();
+    let mut sub = Vec::new();
+    for unit in raw.as_chunks::<{ UNIT as usize }>().0 {
+        main.extend_from_slice(&unit[..SECTOR]);
+        sub.extend_from_slice(&unit[SECTOR..]);
+    }
+    let main = super::tests::zstd_frame(&main);
+    let mut out = vec![0]; // No reconstructed ECC sectors.
+    out.extend_from_slice(&u16::try_from(main.len()).unwrap().to_be_bytes());
+    out.extend(main);
+    out.extend(super::tests::zstd_frame(&sub));
+    out
+}
+
 fn append_metadata(file: &mut Vec<u8>, tag: [u8; 4]) {
     let rows = [
         "TRACK:1 TYPE:MODE1 SUBTYPE:NONE FRAMES:4 PAD:0 PREGAP:0 PGTYPE:MODE1 PGSUB:NONE POSTGAP:0",
@@ -67,12 +82,12 @@ fn append_metadata(file: &mut Vec<u8>, tag: [u8; 4]) {
     }
 }
 
-fn packed_chd(tag: [u8; 4]) -> Vec<u8> {
+fn packed_chd(tag: [u8; 4], codec_tag: [u8; 4]) -> Vec<u8> {
     let mut file = vec![0; 124];
     file[..8].copy_from_slice(b"MComprHD");
     file[8..12].copy_from_slice(&124u32.to_be_bytes());
     file[12..16].copy_from_slice(&5u32.to_be_bytes());
-    file[16..20].copy_from_slice(b"cdzl");
+    file[16..20].copy_from_slice(&codec_tag);
     file[32..40].copy_from_slice(&((HUNKS * HUNK_BYTES) as u64).to_be_bytes());
     file[56..60].copy_from_slice(&u32::try_from(HUNK_BYTES).unwrap().to_be_bytes());
     file[60..64].copy_from_slice(&UNIT.to_be_bytes());
@@ -95,7 +110,11 @@ fn packed_chd(tag: [u8; 4]) -> Vec<u8> {
             if hunk == FIRST_HIGH_HUNK {
                 raw[..16].copy_from_slice(b"SEGA SEGAKATANA ");
             }
-            let compressed = cdzl_hunk(&raw);
+            let compressed = if codec_tag == *b"cdzs" {
+                cdzs_hunk(&raw)
+            } else {
+                cdzl_hunk(&raw)
+            };
             let offset = file.len() as u64;
             let length = u16::try_from(compressed.len()).unwrap();
             let crc = crc16(&raw);
@@ -150,31 +169,33 @@ fn compressed_gdrom_matches_gdi_and_identifies_dreamcast() {
     let options = ImportOptions::new();
     let gd = crate::disc::stream_disc(&gdi, &options, &StreamOptions::default()).unwrap();
 
-    for tag in [*b"CHGD", *b"CHGT"] {
-        let path = root.join("disc.chd");
-        std::fs::write(&path, packed_chd(tag)).unwrap();
-        let scan = crate::disc::probe_disc_file(&path, &options).unwrap();
-        let chd = scan.disc.unwrap();
-        assert_eq!(
-            scan.evidence.identification,
-            crate::DiscIdentification::Identified(crate::DiscFamily::Dreamcast)
-        );
-        assert_eq!(scan.fingerprint, Some(gd.fingerprint()));
-        assert_eq!(chd.toc().media_kind(), MediaKind::GdRom);
-        assert!(!chd.has_cd_audio());
-        assert_eq!(chd.toc().layout(), gd.toc().layout());
-        assert_eq!(chd.toc().media_digest(), gd.toc().media_digest());
-        let layout = chd.toc().layout().unwrap();
-        assert_eq!(layout.area_toc(Density::High).unwrap().lead_out, 45_158);
-        assert!(!chd.toc().contains_frame(158));
+    for codec_tag in [*b"cdzl", *b"cdzs"] {
+        for tag in [*b"CHGD", *b"CHGT"] {
+            let path = root.join("disc.chd");
+            std::fs::write(&path, packed_chd(tag, codec_tag)).unwrap();
+            let scan = crate::disc::probe_disc_file(&path, &options).unwrap();
+            let chd = scan.disc.unwrap();
+            assert_eq!(
+                scan.evidence.identification,
+                crate::DiscIdentification::Identified(crate::DiscFamily::Dreamcast)
+            );
+            assert_eq!(scan.fingerprint, Some(gd.fingerprint()));
+            assert_eq!(chd.toc().media_kind(), MediaKind::GdRom);
+            assert!(!chd.has_cd_audio());
+            assert_eq!(chd.toc().layout(), gd.toc().layout());
+            assert_eq!(chd.toc().media_digest(), gd.toc().media_digest());
+            let layout = chd.toc().layout().unwrap();
+            assert_eq!(layout.area_toc(Density::High).unwrap().lead_out, 45_158);
+            assert!(!chd.toc().contains_frame(158));
 
-        for at in [0, 150, 154, 45_000, 45_150, 45_157] {
-            let mut actual = Frame::default();
-            let mut expected = Frame::default();
-            chd.toc().read_normalized(at, &mut actual).unwrap();
-            gd.toc().read_normalized(at, &mut expected).unwrap();
-            assert_eq!(actual.raw, expected.raw);
-            assert_eq!(actual.subcode, expected.subcode);
+            for at in [0, 150, 154, 45_000, 45_150, 45_157] {
+                let mut actual = Frame::default();
+                let mut expected = Frame::default();
+                chd.toc().read_normalized(at, &mut actual).unwrap();
+                gd.toc().read_normalized(at, &mut expected).unwrap();
+                assert_eq!(actual.raw, expected.raw);
+                assert_eq!(actual.subcode, expected.subcode);
+            }
         }
     }
 }

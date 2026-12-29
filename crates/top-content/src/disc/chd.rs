@@ -53,7 +53,7 @@
 //! | Subcode | `SUBTYPE:NONE` (the Redump case) means the 96 bytes are absent or zero. Synthesize P/Q with DC `pq-position-v1` exactly as for CUE+BIN. `RW` or `RW_RAW` means the CHD carries subcode. The two layouts are uncited (U-0571). R–W come from the file, converted to the packed form DC uses. P/Q (and CONTROL) come from the file only when the stored Q passes its CRC-16; otherwise keep the synthesized P/Q. Record the provenance. |
 //! | Control flags | CHT2 has no PRE/DCP/4CH field. CONTROL is data (4) for data tracks and 0 for audio unless the CHD's own subcode Q says otherwise. A CUE with `FLAGS PRE` and its CHD conversion therefore differ in identity. That is correct: the information is lost in the container. |
 //! | Parent CHD | Refused in M2 (`parent` SHA-1 non-zero, or any map entry that references a parent hunk). Redump sets are standalone. |
-//! | Header checks | Validate the v5 header, hunk size a multiple of 2,448 and at most 1 MiB (chdman CD hunks are 19,584 bytes), unit size 2,448, and logical size equal to the sum of padded track units. Bound the map length by the file before it is read. At admission, check every map entry: a compressed hunk needs room for its CD codec header plus data, at most the hunk size plus that header, inside the file; an uncompressed hunk must lie inside the file; a self reference must name an earlier hunk that holds data (no self or parent chain). Refuse the file otherwise. During play, a short read of an uncompressed hunk or a decoder panic is a media fault, never zero-filled data. Verify each decompressed hunk's CRC from the CHD map, and refuse a mismatch (§2.4). |
+//! | Header checks | Validate the v5 header (CD codecs `cdlz`, `cdzl`, `cdfl`, `cdzs`, or uncompressed), hunk size a multiple of 2,448 and at most 1 MiB (chdman CD hunks are 19,584 bytes), unit size 2,448, and logical size equal to the sum of padded track units. Bound the map length by the file before it is read. At admission, check every map entry: a compressed hunk needs room for its CD codec header plus data, at most the hunk size plus that header, inside the file; an uncompressed hunk must lie inside the file; a self reference must name an earlier hunk that holds data (no self or parent chain). Refuse the file otherwise. During play, a short read of an uncompressed hunk or a decoder panic is a media fault, never zero-filled data. Verify each decompressed hunk's CRC from the CHD map, and refuse a mismatch (§2.4). |
 //! ```
 //!
 //!
@@ -216,12 +216,13 @@ fn header(file: &mut (impl Read + Seek), path: &Path) -> Result<Header, DiscErro
             u32::from_be_bytes(*b"cdlz"),
             u32::from_be_bytes(*b"cdzl"),
             u32::from_be_bytes(*b"cdfl"),
+            u32::from_be_bytes(*b"cdzs"),
         ]
         .contains(&codec)
         {
             return Err(invalid(
                 path,
-                "unsupported CHD codec (expected cdlz/cdzl/cdfl)",
+                "unsupported CHD codec (expected cdlz/cdzl/cdfl/cdzs)",
             ));
         }
     }
