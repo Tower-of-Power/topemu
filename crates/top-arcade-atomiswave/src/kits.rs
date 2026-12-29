@@ -813,14 +813,13 @@ impl LightGunKitState {
         let mut i = 0;
         while i < 2 {
             let gun = &self.guns[i];
-            if gun.last_latch.field_parity > 1 {
+            if gun.last_latch.field_parity > 1
+                || gun.last_latch.x >= self.raster.width
+                || gun.last_latch.y >= self.raster.height
+            {
                 return Err(StateError::InvalidScalar);
             }
-            if gun.latched
-                && (gun.effective_offscreen
-                    || gun.last_latch.x >= self.raster.width
-                    || gun.last_latch.y >= self.raster.height)
-            {
+            if gun.latched && gun.effective_offscreen {
                 return Err(StateError::InvalidScalar);
             }
             i += 1;
@@ -885,7 +884,9 @@ impl LightGunKit {
     }
 
     /// Update active raster dimensions (e.g., on SPG mode change between
-    /// 15 kHz and 31 kHz). Re-evaluates onscreen/offscreen state immediately.
+    /// 15 kHz and 31 kHz). Re-evaluates onscreen/offscreen state immediately
+    /// and invalidates any stored latch coordinates that fall outside the new
+    /// raster bounds.
     ///
     /// # Errors
     /// Returns [`StateError::InvalidScalar`] on invalid raster bounds.
@@ -900,13 +901,28 @@ impl LightGunKit {
             let off = gun.input.offscreen
                 || gun.input.aim_x >= raster.width
                 || gun.input.aim_y >= raster.height;
+            let latch_oob = gun.last_latch.x >= raster.width || gun.last_latch.y >= raster.height;
             gun.effective_offscreen = off;
-            if off {
+            if off || latch_oob {
                 gun.latched = false;
+            }
+            if latch_oob {
+                gun.last_latch = GunPulseLatch {
+                    x: 0,
+                    y: 0,
+                    field_parity: 0,
+                    tick: 0,
+                };
             }
             i += 1;
         }
         Ok(())
+    }
+
+    /// Update active raster bounds from a cabinet [`VideoMode`] (`Rgb15kHz`
+    /// 640×240 or `Vga31kHz` 640×480), invalidating any out-of-bounds latch.
+    pub const fn set_video_mode(&mut self, mode: VideoMode) {
+        let _ = self.set_raster(RasterGeometry::for_video_mode(mode));
     }
 
     #[must_use]

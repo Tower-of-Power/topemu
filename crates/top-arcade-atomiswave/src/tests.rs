@@ -1258,6 +1258,10 @@ impl crate::protection::ProtectionDevice for SyntheticXorDevice {
         self.board
     }
 
+    fn scheme(&self) -> crate::protection::ProtectionScheme {
+        crate::protection::ProtectionScheme::BoardLogicTransform
+    }
+
     fn transform_dma_word(
         &self,
         cart_addr: u64,
@@ -2085,4 +2089,242 @@ fn m4b_offline_link_peer_deterministic_latency_unplug_and_reconnect() {
     let mut bad_peer = decoded_peer;
     bad_peer.latency_ticks = 0;
     assert_eq!(peer.load_state(bad_peer), Err(StateError::InvalidScalar));
+}
+
+#[test]
+fn m2_protection_scheme_compatibility_and_unchecked_program_digest() {
+    use crate::protection::{
+        PassthroughProtection, ProtectionError, ProtectionMaterial, ProtectionProfile,
+        ProtectionReadiness, evaluate_readiness, sha256, verify_execution,
+    };
+
+    let prog_bytes: Vec<u8> = (0u8..64).collect();
+    let prog_digest = sha256(&prog_bytes);
+    let mut img = CartridgeImage::for_type1(0xFF).unwrap();
+    img.place_type1_program(prog_bytes.into_boxed_slice(), false)
+        .unwrap();
+
+    // Construct a valid Type 1 PassthroughProtection via an Unprotected profile.
+    let unprot = ProtectionProfile::unprotected(CartridgeBoard::Type1);
+    let verified_unprot = verify_execution(
+        &img,
+        &unprot,
+        Some(prog_digest),
+        None,
+        None::<&PassthroughProtection>,
+    )
+    .unwrap();
+    let passthrough = PassthroughProtection::from_verified(verified_unprot).unwrap();
+
+    // PassthroughProtection is accepted for Unprotected on the same board.
+    assert!(
+        evaluate_readiness(&img, &unprot, Some(prog_digest), None, Some(&passthrough)).is_ready()
+    );
+
+    // PassthroughProtection for the SAME board MUST be rejected for BoardLogicTransform!
+    let valid_mat = ProtectionMaterial::new(
+        CartridgeBoard::Type1,
+        prog_digest,
+        vec![0xA5u8; 32].into_boxed_slice(),
+    );
+    let prot_checked = ProtectionProfile::protected(
+        CartridgeBoard::Type1,
+        16,
+        Some(prog_digest),
+        Some(valid_mat.material_digest()),
+    );
+    assert_eq!(
+        evaluate_readiness(
+            &img,
+            &prot_checked,
+            Some(prog_digest),
+            Some(&valid_mat),
+            Some(&passthrough)
+        ),
+        ProtectionReadiness::InventoryOnly(ProtectionError::UnverifiedDevice)
+    );
+
+    // A BoardLogicTransform device is rejected for an Unprotected profile.
+    let xform_dev = SyntheticXorDevice {
+        board: CartridgeBoard::Type1,
+        fail_at: None,
+    };
+    assert_eq!(
+        verify_execution(&img, &unprot, Some(prog_digest), None, Some(&xform_dev)),
+        Err(ProtectionError::UnverifiedDevice)
+    );
+
+    // Unchecked program_digest stays None on VerifiedProtection when neither
+    // profile.expected_program_digest nor actual_program_digest is supplied.
+    let prot_unchecked = ProtectionProfile::protected(
+        CartridgeBoard::Type1,
+        16,
+        None,
+        Some(valid_mat.material_digest()),
+    );
+    let verified_unchecked = verify_execution(
+        &img,
+        &prot_unchecked,
+        None,
+        Some(&valid_mat),
+        Some(&xform_dev),
+    )
+    .unwrap();
+    assert_eq!(verified_unchecked.program_digest(), None);
+
+    // Checked program_digest is reported when validated.
+    let verified_checked = verify_execution(
+        &img,
+        &prot_checked,
+        Some(prog_digest),
+        Some(&valid_mat),
+        Some(&xform_dev),
+    )
+    .unwrap();
+    assert_eq!(verified_checked.program_digest(), Some(prog_digest));
+}
+
+#[test]
+fn m4_light_gun_raster_shrink_invalidates_out_of_bounds_latch() {
+    use crate::kits::{LightGunInput, LightGunKit, RasterGeometry};
+
+    let mut kit = LightGunKit::new(DipSwitches::new(VideoMode::Vga31kHz, false));
+    kit.set_gun_mode(0, true).unwrap();
+    kit.set_gun_input(
+        0,
+        LightGunInput {
+            trigger: true,
+            reload: false,
+            start: false,
+            aim_x: 320,
+            aim_y: 400,
+            offscreen: false,
+        },
+    )
+    .unwrap();
+    let latch = kit.sample_optical_pulse(0, 1_000, 0).unwrap();
+    assert_eq!((latch.x, latch.y), (320, 400));
+
+    // Move aim to y=100 (onscreen in 15 kHz) while keeping trigger held and prior
+    // y=400 latch stored, then shrink raster from 640x480 to 640x240 (15 kHz).
+    kit.set_gun_input(
+        0,
+        LightGunInput {
+            trigger: true,
+            reload: false,
+            start: false,
+            aim_x: 320,
+            aim_y: 100,
+            offscreen: false,
+        },
+    )
+    .unwrap();
+    kit.set_video_mode(VideoMode::Rgb15kHz);
+    assert_eq!(kit.raster(), RasterGeometry::RGB_15KHZ);
+    assert_eq!(kit.latched_pulse(0), None);
+    let gun0 = kit.gun_state(0).unwrap();
+    assert!(!gun0.latched);
+    assert_eq!((gun0.last_latch.x, gun0.last_latch.y), (0, 0));
+
+    // Saved state after raster shrink passes validation cleanly.
+    let saved = kit.save_state();
+    let mut restored = LightGunKit::new(DipSwitches::OPERATOR_DEFAULT);
+    restored.load_state(saved).unwrap();
+    assert_eq!(restored.save_state(), saved);
+
+    // Corrupt snapshot carrying an out-of-bounds stored latch (even when !latched)
+    // is rejected cleanly without mutating live state.
+    let mut bad = saved;
+    bad.guns[0].latched = false;
+    bad.guns[0].last_latch.y = 400;
+    assert_eq!(restored.load_state(bad), Err(StateError::InvalidScalar));
+    assert_eq!(restored.save_state(), saved);
+}
+
+#[test]
+fn m4b_snapshots_preserve_inflight_frames_tx_rx_queues_and_rx_irq() {
+    use crate::comm::{
+        COMM_IRQ_RX_READY, COMM_REG_IRQ_MASK, COMM_REG_IRQ_STATUS, COMM_REG_STATUS,
+        COMM_STATUS_RX_AVAIL, CommModule, LinkCableState, OfflineLinkPeer, SAMLAN_EEPROM_BYTES,
+        exchange_pair,
+    };
+
+    // (a) Frame sent at tick 1 with latency 10 survives save_snapshot + load_snapshot
+    // and arrives at tick 11 (not at tick 10).
+    let mut peer = OfflineLinkPeer::plugged(0, 10).unwrap();
+    assert_eq!(peer.send_packet(1, 0, b"IN-FLIGHT").unwrap(), 11);
+    let peer_snap = peer.save_snapshot();
+
+    // Mutate live peer (unplug drops its live in-flight frame), then restore snapshot.
+    peer.unplug(5);
+    assert_eq!(peer.in_flight_count(1), 0);
+    peer.load_snapshot(peer_snap.clone()).unwrap();
+    assert_eq!(peer.in_flight_count(1), 1);
+    assert_eq!(peer.recv_ready(10, 1), None);
+    let delivered = peer.recv_ready(11, 1).unwrap();
+    assert_eq!(delivered.payload, b"IN-FLIGHT");
+    assert_eq!(delivered.deliver_at, 11);
+
+    // Corrupt peer snapshot (frames present while Unplugged) rejected cleanly.
+    let mut bad_peer_snap = peer_snap;
+    bad_peer_snap.state.cable = LinkCableState::Unplugged;
+    assert_eq!(
+        peer.load_snapshot(bad_peer_snap),
+        Err(StateError::InvalidScalar)
+    );
+
+    // (b) Queued RX packet + COMM_IRQ_RX_READY + TX queue + Sega shared RAM survive
+    // save_snapshot + pop/mutate + load_snapshot cleanly.
+    let mut peer2 = OfflineLinkPeer::plugged(0, 10).unwrap();
+    let mut cab_a = CommModule::sega_comm_board();
+    let mut cab_b = CommModule::sega_comm_board();
+    assert!(cab_b.write_g2(0, COMM_REG_IRQ_MASK, COMM_IRQ_RX_READY));
+    assert!(cab_b.write_shared_ram(0x20, b"MAILBOX"));
+    cab_a.queue_tx(b"FROM-A").unwrap();
+    exchange_pair(1, &mut cab_a, &mut cab_b, &mut peer2).unwrap();
+    exchange_pair(11, &mut cab_a, &mut cab_b, &mut peer2).unwrap();
+    cab_b.queue_tx(b"PENDING-TX").unwrap();
+    assert_eq!(cab_b.rx_queued(), 1);
+    assert_eq!(cab_b.tx_queued(), 1);
+    assert!(cab_b.irq_pending());
+    assert_ne!(
+        cab_b.peek_g2(COMM_REG_IRQ_STATUS, Some(&peer2)).unwrap() & COMM_IRQ_RX_READY,
+        0
+    );
+
+    let mod_snap = cab_b.save_snapshot();
+    // Pop RX, overwrite shared RAM, and verify load_snapshot restores everything!
+    assert_eq!(cab_b.pop_rx().as_deref(), Some(b"FROM-A".as_slice()));
+    assert!(!cab_b.irq_pending());
+    assert!(cab_b.write_shared_ram(0x20, b"WIPED!!"));
+
+    cab_b.load_snapshot(mod_snap.clone()).unwrap();
+    assert_eq!(cab_b.rx_queued(), 1);
+    assert_eq!(cab_b.tx_queued(), 1);
+    assert!(cab_b.irq_pending());
+    assert_ne!(
+        cab_b.peek_g2(COMM_REG_STATUS, Some(&peer2)).unwrap() & COMM_STATUS_RX_AVAIL,
+        0
+    );
+    let mut ram_buf = [0u8; 7];
+    assert!(cab_b.read_shared_ram(0x20, &mut ram_buf));
+    assert_eq!(&ram_buf, b"MAILBOX");
+    assert_eq!(cab_b.pop_rx().as_deref(), Some(b"FROM-A".as_slice()));
+    assert!(!cab_b.irq_pending());
+
+    // Corrupt module snapshot (COMM_IRQ_RX_READY set with empty rx_queue) rejected cleanly.
+    let mut bad_mod_snap = mod_snap;
+    bad_mod_snap.rx_queue.clear();
+    assert_eq!(
+        cab_b.load_snapshot(bad_mod_snap),
+        Err(StateError::InvalidScalar)
+    );
+
+    // SAMLAN EEPROM survives CommModule::save_snapshot + load_snapshot.
+    let mut samlan = CommModule::samlan(Some(&[0x11; SAMLAN_EEPROM_BYTES]));
+    assert!(samlan.write_samlan_eeprom_word(2, 0xABCD));
+    let samlan_snap = samlan.save_snapshot();
+    assert!(samlan.write_samlan_eeprom_word(2, 0x0000));
+    samlan.load_snapshot(samlan_snap).unwrap();
+    assert_eq!(&samlan.samlan_eeprom().unwrap()[4..6], &[0xCD, 0xAB]);
 }

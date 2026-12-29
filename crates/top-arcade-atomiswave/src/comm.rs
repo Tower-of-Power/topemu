@@ -240,6 +240,47 @@ impl OfflineLinkPeerState {
     }
 }
 
+/// Full snapshot of [`OfflineLinkPeer`] preserving both scalar link state and
+/// all in-flight frames (payloads, sequence numbers, and delivery deadlines).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OfflineLinkPeerSnapshot {
+    pub state: OfflineLinkPeerState,
+    pub queues: [Vec<LinkFrame>; 2],
+}
+
+impl OfflineLinkPeerSnapshot {
+    /// Validate snapshot invariants before restoring into an [`OfflineLinkPeer`].
+    ///
+    /// # Errors
+    /// Returns [`StateError::InvalidScalar`] if scalar invariants fail, frames
+    /// exist while unplugged, queues exceed `max_queued_frames`, or any frame
+    /// has an invalid endpoint, empty/oversized payload, or inverted deadline.
+    pub fn validate(&self, max_queued_frames: usize) -> Result<(), StateError> {
+        self.state.validate()?;
+        if !matches!(self.state.cable, LinkCableState::Plugged)
+            && (!self.queues[0].is_empty() || !self.queues[1].is_empty())
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        for (dest, queue) in self.queues.iter().enumerate() {
+            if queue.len() > max_queued_frames {
+                return Err(StateError::InvalidScalar);
+            }
+            let expected_sender = u8::try_from(1 - dest).unwrap_or(0);
+            for frame in queue {
+                if frame.from_endpoint != expected_sender
+                    || frame.payload.is_empty()
+                    || frame.payload.len() > MAX_LINK_FRAME_BYTES
+                    || frame.deliver_at < frame.sent_at
+                {
+                    return Err(StateError::InvalidScalar);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Deterministic offline two-endpoint local-link peer (`0 <-> 1`).
 ///
 /// Zero host sockets, zero wall-clock time, zero randomness: every frame is
@@ -340,12 +381,15 @@ impl OfflineLinkPeer {
         self.state.delivered_frames
     }
 
+    /// Capture scalar link state only (omits in-flight frames; prefer
+    /// [`Self::save_snapshot`] for full save/restore).
     #[must_use]
     pub const fn save_state(&self) -> OfflineLinkPeerState {
         self.state
     }
 
-    /// Validate and restore peer scalar state (clearing in-flight queues).
+    /// Validate and restore peer scalar state only, clearing any in-flight
+    /// frames. Prefer [`Self::load_snapshot`] to preserve in-flight frames.
     ///
     /// # Errors
     /// Returns [`StateError::InvalidScalar`] if `state` is invalid.
@@ -354,6 +398,32 @@ impl OfflineLinkPeer {
         self.state = state;
         self.queues[0].clear();
         self.queues[1].clear();
+        Ok(())
+    }
+
+    /// Capture a complete snapshot of scalar state and all in-flight frames.
+    #[must_use]
+    pub fn save_snapshot(&self) -> OfflineLinkPeerSnapshot {
+        OfflineLinkPeerSnapshot {
+            state: self.state,
+            queues: [
+                self.queues[0].iter().cloned().collect(),
+                self.queues[1].iter().cloned().collect(),
+            ],
+        }
+    }
+
+    /// Validate and restore complete peer state including all in-flight frames
+    /// without mutating live state on error.
+    ///
+    /// # Errors
+    /// Returns [`StateError::InvalidScalar`] if snapshot validation fails.
+    pub fn load_snapshot(&mut self, snapshot: OfflineLinkPeerSnapshot) -> Result<(), StateError> {
+        snapshot.validate(self.max_queued_frames)?;
+        let [q0, q1] = snapshot.queues;
+        self.state = snapshot.state;
+        self.queues[0] = q0.into();
+        self.queues[1] = q1.into();
         Ok(())
     }
 
@@ -529,6 +599,65 @@ impl CommModuleState {
     }
 }
 
+/// Full snapshot of [`CommModule`] preserving scalar registers/IRQs, local
+/// TX/RX packet buffers, SAMLAN `L46R` EEPROM, and Sega `837-14508R` 32 KiB
+/// shared mailbox RAM.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CommModuleSnapshot {
+    pub state: CommModuleState,
+    pub tx_queue: Vec<Vec<u8>>,
+    pub rx_queue: Vec<Vec<u8>>,
+    pub samlan_eeprom: Option<Box<[u8; SAMLAN_EEPROM_BYTES]>>,
+    pub sega_shared_ram: Option<Box<[u8]>>,
+}
+
+impl CommModuleSnapshot {
+    /// Validate snapshot invariants against `expected_kind` and queue limits
+    /// before restoring into a [`CommModule`].
+    ///
+    /// # Errors
+    /// Returns [`StateError::InvalidScalar`] if board kind, IRQ bits, queue
+    /// bounds, RX-IRQ coherence, or board-specific backing memory fail checks.
+    pub fn validate(
+        &self,
+        expected_kind: CommBoardKind,
+        max_queue_depth: usize,
+    ) -> Result<(), StateError> {
+        self.state.validate(expected_kind)?;
+        if matches!(expected_kind, CommBoardKind::None)
+            && (!self.tx_queue.is_empty() || !self.rx_queue.is_empty())
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        if self.tx_queue.len() > max_queue_depth || self.rx_queue.len() > max_queue_depth {
+            return Err(StateError::InvalidScalar);
+        }
+        if self.rx_queue.is_empty() && (self.state.irq_status & COMM_IRQ_RX_READY) != 0 {
+            return Err(StateError::InvalidScalar);
+        }
+        for pkt in self.tx_queue.iter().chain(self.rx_queue.iter()) {
+            if pkt.is_empty() || pkt.len() > MAX_LINK_FRAME_BYTES {
+                return Err(StateError::InvalidScalar);
+            }
+        }
+        let eeprom_ok = match expected_kind {
+            CommBoardKind::SamLan => self.samlan_eeprom.is_some(),
+            _ => self.samlan_eeprom.is_none(),
+        };
+        let shared_ok = match expected_kind {
+            CommBoardKind::SegaCommBoard => self
+                .sega_shared_ram
+                .as_deref()
+                .is_some_and(|ram| ram.len() == SEGA_COMM_SHARED_BYTES),
+            _ => self.sega_shared_ram.is_none(),
+        };
+        if !eeprom_ok || !shared_ok {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
+    }
+}
+
 /// Atomiswave G2 communication module stub covering absent, Serial, SAMLAN
 /// (`AM3AJG-01`), and Sega `837-14508R` network board options.
 pub struct CommModule {
@@ -620,19 +749,55 @@ impl CommModule {
         self.is_installed() && (self.state.irq_status & self.state.irq_mask) != 0
     }
 
+    /// Capture scalar register/IRQ state only (omits TX/RX packet buffers and
+    /// module memory; prefer [`Self::save_snapshot`] for full save/restore).
     #[must_use]
     pub const fn save_state(&self) -> CommModuleState {
         self.state
     }
 
-    /// Validate and restore communication module scalar state.
+    /// Validate and restore communication module scalar state only, clearing
+    /// stale TX/RX queues and clearing `COMM_IRQ_RX_READY` so IRQ state stays
+    /// coherent with empty queues. Prefer [`Self::load_snapshot`] to preserve
+    /// buffered packets and board RAM/EEPROM.
     ///
     /// # Errors
     /// Returns [`StateError::InvalidScalar`] if board kind or IRQ fields fail
     /// validation.
-    pub fn load_state(&mut self, state: CommModuleState) -> Result<(), StateError> {
+    pub fn load_state(&mut self, mut state: CommModuleState) -> Result<(), StateError> {
         state.validate(self.state.kind)?;
+        self.tx_queue.clear();
+        self.rx_queue.clear();
+        state.irq_status &= !COMM_IRQ_RX_READY;
         self.state = state;
+        Ok(())
+    }
+
+    /// Capture a complete snapshot of scalar state, TX/RX packet queues, and
+    /// module backing storage (SAMLAN EEPROM / Sega shared RAM).
+    #[must_use]
+    pub fn save_snapshot(&self) -> CommModuleSnapshot {
+        CommModuleSnapshot {
+            state: self.state,
+            tx_queue: self.tx_queue.iter().cloned().collect(),
+            rx_queue: self.rx_queue.iter().cloned().collect(),
+            samlan_eeprom: self.samlan_eeprom.clone(),
+            sega_shared_ram: self.sega_shared_ram.clone(),
+        }
+    }
+
+    /// Validate and restore complete module state including TX/RX queues and
+    /// backing storage without mutating live state on error.
+    ///
+    /// # Errors
+    /// Returns [`StateError::InvalidScalar`] if snapshot validation fails.
+    pub fn load_snapshot(&mut self, snapshot: CommModuleSnapshot) -> Result<(), StateError> {
+        snapshot.validate(self.state.kind, self.max_queue_depth)?;
+        self.state = snapshot.state;
+        self.tx_queue = snapshot.tx_queue.into();
+        self.rx_queue = snapshot.rx_queue.into();
+        self.samlan_eeprom = snapshot.samlan_eeprom;
+        self.sega_shared_ram = snapshot.sega_shared_ram;
         Ok(())
     }
 

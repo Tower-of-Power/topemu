@@ -292,6 +292,13 @@ pub trait ProtectionDevice {
     /// Cartridge PCB family this protection device belongs to.
     fn board(&self) -> CartridgeBoard;
 
+    /// Protection scheme implemented by this device.
+    ///
+    /// [`PassthroughProtection`] reports [`ProtectionScheme::Unprotected`];
+    /// authorized board-logic hardware devices report
+    /// [`ProtectionScheme::BoardLogicTransform`].
+    fn scheme(&self) -> ProtectionScheme;
+
     /// Transform one little-endian 16-bit word read from physical cartridge
     /// byte address `cart_addr` during a G1 DMA transfer.
     ///
@@ -328,6 +335,10 @@ impl PassthroughProtection {
 impl ProtectionDevice for PassthroughProtection {
     fn board(&self) -> CartridgeBoard {
         self.board
+    }
+
+    fn scheme(&self) -> ProtectionScheme {
+        ProtectionScheme::Unprotected
     }
 
     fn transform_dma_word(&self, _cart_addr: u64, raw_word: u16) -> Result<u16, ProtectionError> {
@@ -452,13 +463,16 @@ pub fn verify_execution<D: ProtectionDevice>(
 
     match profile.scheme {
         ProtectionScheme::Unprotected => {
-            if let Some(dev) = device
-                && dev.board() != profile.board
-            {
-                return Err(ProtectionError::BoardMismatch {
-                    expected: profile.board,
-                    actual: dev.board(),
-                });
+            if let Some(dev) = device {
+                if dev.board() != profile.board {
+                    return Err(ProtectionError::BoardMismatch {
+                        expected: profile.board,
+                        actual: dev.board(),
+                    });
+                }
+                if dev.scheme() != ProtectionScheme::Unprotected {
+                    return Err(ProtectionError::UnverifiedDevice);
+                }
             }
             Ok(VerifiedProtection {
                 board: profile.board,
@@ -478,11 +492,14 @@ pub fn verify_execution<D: ProtectionDevice>(
                     actual: dev.board(),
                 });
             }
+            if dev.scheme() != ProtectionScheme::BoardLogicTransform {
+                return Err(ProtectionError::UnverifiedDevice);
+            }
             let mat = material.ok_or(ProtectionError::MissingMaterial)?;
             Ok(VerifiedProtection {
                 board: profile.board,
                 scheme: ProtectionScheme::BoardLogicTransform,
-                program_digest: Some(mat.program_digest),
+                program_digest: actual_program_digest.or(profile.expected_program_digest),
                 material_digest: Some(mat.material_digest),
                 pio_bypasses_transform: profile.pio_bypasses_transform,
             })

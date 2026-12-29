@@ -484,7 +484,8 @@ impl BootMemory {
     /// (`README.md` §3, U-5902).
     ///
     /// # Errors
-    /// Returns [`MemoryError::InvalidTiming`] or [`MemoryError::InvalidSlice`].
+    /// Returns [`MemoryError::InvalidTiming`], [`MemoryError::InvalidSlice`],
+    /// or [`MemoryError::WrongLength`].
     pub fn from_ic48_slices(
         config: BootFlashConfig,
         slices: &[&[u8]; IC48_SLICES as usize],
