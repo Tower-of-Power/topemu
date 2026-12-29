@@ -27,7 +27,9 @@ mod source;
 pub mod v810;
 mod vasm;
 mod z80;
-pub use qualified::{LabelKind, QualifiedLabel, QualifiedSymbols, SymbolFormat};
+pub use qualified::{
+    LabelKind, MlbExport, MlbImport, QualifiedLabel, QualifiedSymbols, SymbolFormat,
+};
 pub use source::{QualifiedSourceLines, SourceLines};
 
 type DwarfReader<'a> = EndianSlice<'a, RunTimeEndian>;

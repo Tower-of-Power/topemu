@@ -527,12 +527,24 @@ pub(crate) const TOOLS: &[Tool] = &[
         "Replace one current mapping's user labels and source rows atomically. Inline text only.",
         &[
             Param::new("input", Kind::Text, "Symbol file contents.").required(),
-            Param::new("format", Kind::Text, "map, nm or ld.").required(),
+            Param::new("format", Kind::Text, "map, nm, ld or mlb.").required(),
             Param::new("cpu", Kind::Text, "Processor id from cpu.list.").required(),
             symbols::SCOPE.required(),
+            symbols::SPACE,
             Param::new("origin", Kind::Text, "Provenance label. Defaults to inline."),
         ],
         symbols::load,
+    ),
+    tool(
+        "symbols.export",
+        "Return one current mapping's user labels as symbol file text, in a stable order.",
+        &[
+            Param::new("format", Kind::Text, "mlb.").required(),
+            Param::new("cpu", Kind::Text, "Processor id from cpu.list.").required(),
+            symbols::SCOPE.required(),
+            symbols::SPACE.required(),
+        ],
+        symbols::export,
     ),
     tool(
         "cpu.disassemble",

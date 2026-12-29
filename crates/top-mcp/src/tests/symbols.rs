@@ -222,3 +222,56 @@ fn symbols_require_a_probe_with_mapping_evidence() {
             .contains("cannot guard")
     );
 }
+
+#[test]
+fn mlb_symbols_round_trip_without_moving_the_cut() {
+    let mut server = mapped_session();
+    let before = call(&mut server, "run.status", json!({})).unwrap();
+    let text = "MdPrgRom:0020:Entry:Power-on: start\\nsecond\nMdPrgRom:0030-003F:Table\n";
+    let mut load = json!({"cpu":"m68k", "format":"mlb", "space":"MdPrgRom", "scope":scope(),
+        "origin":"app.mlb", "input":format!("MdRam:0:Other\n{text}")});
+    let loaded = call(&mut server, "symbols.load", load.clone()).unwrap();
+    assert_eq!(
+        (&loaded["loaded"], &loaded["skipped"]),
+        (&json!(2), &json!(1))
+    );
+    let list = json!({"cpu":"m68k","address":"sym:Entry","scope":scope(),"count":1});
+    let listed = call(&mut server, "cpu.disassemble", list).unwrap();
+    assert_eq!(listed["instructions"][0]["label"], "Entry");
+
+    let export = json!({"cpu":"m68k", "format":"mlb", "space":"MdPrgRom", "scope":scope()});
+    let output = call(&mut server, "symbols.export", export.clone()).unwrap();
+    assert_eq!(output["text"], text);
+    assert_eq!(
+        (&output["rows"], &output["omitted"]),
+        (&json!(2), &json!(0))
+    );
+    load["input"] = json!("MdPrgRom:0:New\nMdPrgRom:nope:Bad");
+    assert!(
+        call(&mut server, "symbols.load", load.clone())
+            .unwrap_err()
+            .contains("app.mlb:2")
+    );
+    assert_eq!(
+        call(&mut server, "symbols.export", export.clone()).unwrap(),
+        output
+    );
+    assert_eq!(call(&mut server, "run.status", json!({})).unwrap(), before);
+
+    load.as_object_mut().unwrap().remove("space");
+    assert!(call(&mut server, "symbols.load", load.clone()).is_err());
+    load["space"] = json!("MdPrgRom");
+    load["format"] = json!("nm");
+    assert!(call(&mut server, "symbols.load", load).is_err());
+    for (key, value) in [("format", json!("nm")), ("space", json!("a:b"))] {
+        let mut wrong = export.clone();
+        wrong[key] = value;
+        assert!(call(&mut server, "symbols.export", wrong).is_err());
+    }
+    call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    assert!(
+        call(&mut server, "symbols.export", export)
+            .unwrap_err()
+            .contains("stale")
+    );
+}

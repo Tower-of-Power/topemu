@@ -237,7 +237,7 @@ session.close      {"session":"ref"}
 | --- | --- |
 | Session | `session.open`, `session.close`, `session.load_rom`, `session.list`, `session.select`, `session.info`, `session.options`, `session.reset`, `session.set_option`, `session.shutdown`, `session.load_module` (does nothing) |
 | Time | `run.step_frames`, `run.step_until`, `run.step`, `run.step_device`, `run.status`, `run.stop` (returns the status), `run.start` (refused) |
-| Symbols | `symbols.load` |
+| Symbols | `symbols.load`, `symbols.export` |
 | Processors | `cpu.list`, `cpu.registers`, `cpu.write_registers`, `cpu.read_memory`, `cpu.write_memory`, `cpu.disassemble` |
 | Memory | `mem.spaces`, `mem.read`, `mem.write`, `memory.list`, `memory.read`, `memory.write`, `memory.track_writers`, `memory.last_writer` |
 | Mega Drive family | `md.dump_z80_driver` |
@@ -822,9 +822,10 @@ alone cannot verify a mapping.
 | `map` | Hex address and name per row, e.g. `0020 Entry`. A `#` starts a comment. The CPU comes from the request. |
 | `nm` | GNU BSD-style defined symbols, e.g. `0020 t .local main.s:9`. Types `AaBbDdGgRrSsTtVW`. An optional whitespace-free `file:line` supplies an exact start only. |
 | `ld` | Optional `Linker script and memory map` heading, then output sections such as `.text 0x20 0x10 load address 0x8000` followed by linked rows such as `0x24 Entry`. Use the section's virtual addresses. The load address never relocates a symbol. Omit script expressions, input objects and unrelated linker output. |
+| `mlb` | Mesen labels, e.g. `NesPrgRom:0020-002F:Entry:First line\nsecond line`. Needs `space`. See [Mesen label files](#mesen-label-files). |
 
-Names use ASCII letters, digits, `_`, `$` and `.` and cannot start with a
-digit. The first alias at an address is displayed. Multiple distinct
+Except in `mlb`, names use ASCII letters, digits, `_`, `$` and `.` and
+cannot start with a digit. The first alias at an address is displayed. Multiple distinct
 targets for one name are ambiguous. The session accepts up to 4 MiB of
 input and 65,536 rows across its windows, with 256 rows per address.
 A successful call returns `loaded` (row count), `cpu` and `scope`. Any bad
@@ -840,6 +841,32 @@ Breakpoint conditions and other address tools cannot enforce the guard
 and refuse `sym:` references. Reset, state restore and accepted media or
 option changes clear the imports. Imports never advance time or enter
 saved state.
+
+#### Mesen label files
+
+`symbols.load` and `symbols.export` read and write `.mlb` text with
+`"format": "mlb"`. `space` gives the Mesen memory type of the store behind the
+mapping, such as `NesPrgRom`. Its offsets are physical bytes in the store. For
+a type ending in `Memory`, such as `NesMemory`, they are the CPU's logical
+addresses. The short names of older files, such as `P`, also work. A system
+that Mesen does not support can use any name of letters and digits.
+
+```text
+symbols.load   {"cpu":"cpu","scope":{...},"format":"mlb","space":"NesPrgRom","input":"P:0020:Entry:Power-on"}
+symbols.export {"cpu":"cpu","scope":{...},"format":"mlb","space":"NesPrgRom"}
+```
+
+A label file covers a whole cartridge, so valid rows of another type or outside
+the mapping are left out and counted in `skipped`. A malformed row still
+rejects the file with its line number. The import keeps ranges, comments and
+rows with only a comment. Lines starting with `#` or `;` are not kept.
+
+`symbols.export` returns `text`, `rows` and `omitted`. It covers the user labels
+of that one mapping, from any import format. The same labels always give the
+same bytes: rows sorted by address, no duplicates, LF line ends. Mesen labels
+use only ASCII letters, digits, `_` and `@`, so other names such as `.local`
+count as `omitted`. Aliases stay separate rows, but Mesen keeps one label for
+each address.
 
 ### Breakpoints and watchpoints
 

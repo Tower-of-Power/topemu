@@ -12,6 +12,13 @@ use alloc::{
 };
 use top_host_api::evidence::{LocationScope, QualifiedLocation};
 
+mod mlb;
+pub use mlb::{MlbExport, MlbImport};
+
+const MAX_BYTES: usize = 4 * 1024 * 1024;
+const MAX_ROWS: usize = 65_536;
+const MAX_ALIASES: usize = 256;
+
 /// Display order at one address. Ties preserve insertion order.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum LabelKind {
@@ -128,6 +135,7 @@ struct Import {
     rows: usize,
     bytes: usize,
     lines: SourceLines,
+    notes: Vec<mlb::Note>,
 }
 
 fn map_row(line: &str) -> Result<Option<gnu::Row<'_>>, &'static str> {
@@ -166,20 +174,7 @@ impl QualifiedSymbols {
         origin: &str,
         text: &str,
     ) -> Result<usize, String> {
-        const MAX_BYTES: usize = 4 * 1024 * 1024;
-        const MAX_ROWS: usize = 65_536;
-        if origin.is_empty() || origin.len() > 256 || origin.chars().any(char::is_control) {
-            return Err("invalid symbol origin".into());
-        }
-        let mut bytes = text.len();
-        let mut count = 0;
-        for (_, prior) in self.imports.iter().filter(|(key, _)| **key != scope) {
-            bytes = bytes.saturating_add(prior.bytes);
-            count += prior.rows;
-        }
-        if bytes > MAX_BYTES {
-            return Err("symbol input exceeds 4 MiB".into());
-        }
+        let count = self.admit(scope, origin, text.len())?;
         let mut linker = gnu::LinkMap::default();
         let mut lines = SourceLines::linear();
         let mut pending = Vec::new();
@@ -210,7 +205,7 @@ impl QualifiedSymbols {
             }
             let n = aliases.entry(at).or_insert(0);
             *n += 1;
-            if *n > 256 || count + pending.len() >= MAX_ROWS {
+            if *n > MAX_ALIASES || count + pending.len() >= MAX_ROWS {
                 return Err(error("too many aliases or symbols"));
             }
             if let Some((path, number)) = row.source {
@@ -241,9 +236,28 @@ impl QualifiedSymbols {
                 rows,
                 bytes: text.len(),
                 lines: sorted,
+                notes: Vec::new(),
             },
         );
         Ok(rows)
+    }
+
+    /// Check the origin and the byte budget shared by all windows. Returns the
+    /// rows that the other windows already hold.
+    fn admit(&self, scope: LocationScope, origin: &str, len: usize) -> Result<usize, String> {
+        if origin.is_empty() || origin.len() > 256 || origin.chars().any(char::is_control) {
+            return Err("invalid symbol origin".into());
+        }
+        let mut bytes = len;
+        let mut count = 0;
+        for (_, prior) in self.imports.iter().filter(|(key, _)| **key != scope) {
+            bytes = bytes.saturating_add(prior.bytes);
+            count += prior.rows;
+        }
+        if bytes > MAX_BYTES {
+            return Err("symbol input exceeds 4 MiB".into());
+        }
+        Ok(count)
     }
 
     fn remove_user_labels(&mut self, scope: LocationScope) {
