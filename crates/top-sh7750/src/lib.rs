@@ -241,7 +241,10 @@ pub use disasm::{Disassembly, FpuMode};
 pub use dmac::Dmac;
 pub use exception::{Exception, Interrupt, Vector};
 pub use intc::Intc;
-pub use play::{Sh4BlockExecutor, Sh4PlayConfig, Sh4PlayEngine, Sh4PlayStats};
+pub use play::{
+    FastBusBridge, FastMemTable, FastMemoryBus, FastMemoryConfig, FastMemoryStats, FastRamMap,
+    Sh4BlockExecutor, Sh4FastBlockExecutor, Sh4PlayConfig, Sh4PlayEngine, Sh4PlayStats,
+};
 pub use regs::Registers;
 pub use scif::Scif;
 pub use tmu::Tmu;

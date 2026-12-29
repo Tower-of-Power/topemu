@@ -4447,6 +4447,7 @@ dependencies = [
  "top-aica",
  "top-arm",
  "top-audio",
+ "top-block",
  "top-bus",
  "top-core",
  "top-dc",

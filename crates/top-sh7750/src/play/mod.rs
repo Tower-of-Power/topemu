@@ -55,13 +55,20 @@
 
 pub mod block;
 pub mod engine;
+pub mod fast_mem;
 
 pub use block::{BlockTail, CompiledBlock, DecodedOp, DelayedPair, IdlePattern, OpKind};
-pub use engine::{Sh4BlockExecutor, Sh4PlayEngine, predict_exact_step_cost};
+pub use engine::{Sh4BlockExecutor, Sh4FastBlockExecutor, Sh4PlayEngine, predict_exact_step_cost};
+pub use fast_mem::{
+    CodePageBitmap, FastBusBridge, FastLookup, FastMemError, FastMemTable, FastMemoryBus,
+    FastMemoryConfig, FastMemoryStats, FastRamMap, FastRegion, FastRegionDesc, FastRegionKind,
+    SlowOnlyBus,
+};
 
 use top_block::EvictionPolicy;
 
 use crate::mmu::Mmu;
+use crate::peripherals::EXTERNAL_MASK;
 use crate::peripherals::ccn::{MMUCR_AT, MMUCR_SQMD, MMUCR_SV};
 use crate::regs::{Registers, fpscr, sr};
 
@@ -210,6 +217,30 @@ pub trait CodeMemoryPolicy {
     fn is_mmio(&self, _phys_addr: u32) -> bool {
         true
     }
+
+    /// Canonicalises a 29-bit external physical address for code-page tracking
+    /// and surgical invalidation so mirror aliases of the same backing RAM
+    /// (such as Dreamcast Area 3's 4× 16 MiB mirrors `0x0C00_0000..=0x0FFF_FFFF`)
+    /// always resolve to the same physical code page.
+    ///
+    /// Defaults to masking to 29 bits (`phys_addr & 0x1FFF_FFFF`).
+    fn canonical_phys(&self, phys_addr: u32) -> u32 {
+        phys_addr & EXTERNAL_MASK
+    }
+}
+
+impl<F: CodeMemoryPolicy + ?Sized> CodeMemoryPolicy for &F {
+    fn is_executable(&self, phys_addr: u32) -> bool {
+        (**self).is_executable(phys_addr)
+    }
+
+    fn is_mmio(&self, phys_addr: u32) -> bool {
+        (**self).is_mmio(phys_addr)
+    }
+
+    fn canonical_phys(&self, phys_addr: u32) -> u32 {
+        (**self).canonical_phys(phys_addr)
+    }
 }
 
 /// Fail-safe default memory policy using the conservative [`CodeMemoryPolicy`]
@@ -255,11 +286,14 @@ pub struct Sh4PlayConfig {
     /// Permits proved idle-loop collapse when `BlockBudget::allow_idle_collapse`
     /// is also `true`.
     pub allow_idle_collapse: bool,
+    /// Direct-RAM and Store Queue fast-memory configuration (`PERF-04`).
+    pub fast_memory: FastMemoryConfig,
 }
 
 impl Sh4PlayConfig {
     /// Default configuration for SH-4 Play execution: enabled, 4096-entry LRU
-    /// cache, 32-instruction basic blocks, idle-loop collapse enabled.
+    /// cache, 32-instruction basic blocks, idle-loop collapse and direct-RAM
+    /// fast memory enabled.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -268,6 +302,7 @@ impl Sh4PlayConfig {
             eviction_policy: EvictionPolicy::Lru,
             max_block_instructions: MAX_BLOCK_OPS,
             allow_idle_collapse: true,
+            fast_memory: FastMemoryConfig::new(),
         }
     }
 
@@ -277,6 +312,7 @@ impl Sh4PlayConfig {
     pub const fn disabled() -> Self {
         Self {
             enabled: false,
+            fast_memory: FastMemoryConfig::disabled(),
             ..Self::new()
         }
     }
@@ -313,6 +349,13 @@ impl Sh4PlayConfig {
     #[must_use]
     pub const fn with_idle_collapse(mut self, allow: bool) -> Self {
         self.allow_idle_collapse = allow;
+        self
+    }
+
+    /// Configures the direct-RAM and Store Queue fast-memory path (`PERF-04`).
+    #[must_use]
+    pub const fn with_fast_memory(mut self, fast_memory: FastMemoryConfig) -> Self {
+        self.fast_memory = fast_memory;
         self
     }
 }

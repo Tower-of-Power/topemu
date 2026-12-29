@@ -10,7 +10,7 @@ use top_block::{
     CodePageTracker, FallbackReason, IdleLoopHint, PageSpan,
 };
 
-use crate::chip::{External, MemoryEffects, Sh7750, TlbInvalidation};
+use crate::chip::{External, FastAccessCounts, MemoryEffects, Sh7750, TlbInvalidation};
 use crate::cpu::Event;
 use crate::decode::{self, Op, flag};
 use crate::dmac::Unit;
@@ -21,11 +21,14 @@ use crate::mmu::Access;
 use crate::peripherals::{EXTERNAL_MASK, is_store_queue};
 use crate::play::block::{
     BlockTail, CompiledBlock, DecodedOp, DelayedPair, IdlePattern, OpKind, analyze_idle_from_words,
-    compile_block, eval_pure_cmp,
+    compile_block_fast, eval_pure_cmp,
+};
+use crate::play::fast_mem::{
+    CodePageBitmap, FastMemoryBus, FastMemoryConfig, FastMemoryStats, SlowOnlyBus,
 };
 use crate::play::{
     CACHE_LINE_BYTES, CodeMemoryPolicy, DefaultCodeMemory, MAX_SINGLE_STEP_CYCLES, PAGE_SHIFT,
-    Sh4PlayConfig, Sh4PlayStats, effective_asid, is_translated_pc, pack_mode,
+    PAGE_SIZE, Sh4PlayConfig, Sh4PlayStats, effective_asid, is_translated_pc, pack_mode,
 };
 use crate::regs::{Registers, fpscr, sr};
 use crate::timing;
@@ -47,8 +50,10 @@ pub struct Sh4PlayEngine {
     config: Sh4PlayConfig,
     tracker: CodePageTracker,
     cache: BlockCache<CompiledBlock>,
+    code_pages: CodePageBitmap,
     forced_fallback: Option<FallbackReason>,
     stats: Sh4PlayStats,
+    fast_mem_stats: FastMemoryStats,
 }
 
 impl Sh4PlayEngine {
@@ -61,8 +66,10 @@ impl Sh4PlayEngine {
             config,
             tracker,
             cache,
+            code_pages: CodePageBitmap::new(),
             forced_fallback: None,
             stats: Sh4PlayStats::default(),
+            fast_mem_stats: FastMemoryStats::default(),
         }
     }
 
@@ -76,6 +83,18 @@ impl Sh4PlayEngine {
     #[must_use]
     pub const fn config(&self) -> &Sh4PlayConfig {
         &self.config
+    }
+
+    /// Returns the active direct-RAM / Store Queue fast-memory configuration.
+    #[must_use]
+    pub const fn fast_memory_config(&self) -> FastMemoryConfig {
+        self.config.fast_memory
+    }
+
+    /// Updates the direct-RAM / Store Queue fast-memory configuration at
+    /// runtime (`FAST-PATHS.md` rule 4 off-switch).
+    pub const fn set_fast_memory_config(&mut self, fast_memory: FastMemoryConfig) {
+        self.config.fast_memory = fast_memory;
     }
 
     /// Switches the Play fast path on or off (`FAST-PATHS.md` rule 4).
@@ -107,6 +126,19 @@ impl Sh4PlayEngine {
         self.stats
     }
 
+    /// Returns cumulative direct-RAM, Store Queue burst, and code-page bitmap
+    /// telemetry (`PERF-04`).
+    #[must_use]
+    pub const fn fast_mem_stats(&self) -> FastMemoryStats {
+        self.fast_mem_stats
+    }
+
+    /// Borrows the dense 1-bit-per-page code presence bitmap.
+    #[must_use]
+    pub const fn code_page_bitmap(&self) -> &CodePageBitmap {
+        &self.code_pages
+    }
+
     /// Returns underlying [`BlockCache`] hit/miss/eviction statistics.
     #[must_use]
     pub const fn cache_stats(&self) -> CacheStats {
@@ -125,11 +157,13 @@ impl Sh4PlayEngine {
         &self.cache
     }
 
-    /// Drops all cached blocks and resets the epoch tracker (call on power-on,
-    /// manual reset, or savestate restore per ADR-0095 §3.4).
+    /// Drops all cached blocks, clears the code-page bitmap, and resets the
+    /// epoch tracker (call on power-on, manual reset, or savestate restore per
+    /// ADR-0095 §3.4).
     pub fn reset(&mut self) {
         self.cache.clear();
         self.tracker.reset();
+        self.code_pages.clear();
         self.stats.global_invalidations = self.stats.global_invalidations.saturating_add(1);
     }
 
@@ -139,18 +173,72 @@ impl Sh4PlayEngine {
         self.reset();
     }
 
-    /// Surgically invalidates all cached blocks whose physical code page
-    /// intersects `[phys_addr, phys_addr + byte_len)`.
+    /// Surgically invalidates all cached blocks whose canonical physical code
+    /// page intersects `[phys_addr, phys_addr + byte_len)`.
+    ///
+    /// When [`FastMemoryConfig::use_code_page_bitmap`] is enabled and none of
+    /// the touched pages contain cached code, skips `CodePageTracker` work in
+    /// O(1).
     pub fn invalidate_write(&mut self, phys_addr: u32, byte_len: u32) -> usize {
         if byte_len == 0 {
             return 0;
         }
-        let phys = u64::from(phys_addr & EXTERNAL_MASK);
-        let removed = self
-            .cache
-            .invalidate_write(&mut self.tracker, phys, u64::from(byte_len));
+        let phys = phys_addr & EXTERNAL_MASK;
+        if self.config.fast_memory.use_code_page_bitmap {
+            if !self.code_pages.intersects_range(phys, byte_len) {
+                self.fast_mem_stats.bitmap_skipped_invalidations = self
+                    .fast_mem_stats
+                    .bitmap_skipped_invalidations
+                    .saturating_add(1);
+                return 0;
+            }
+            self.fast_mem_stats.bitmap_triggered_invalidations = self
+                .fast_mem_stats
+                .bitmap_triggered_invalidations
+                .saturating_add(1);
+        }
+        let removed =
+            self.cache
+                .invalidate_write(&mut self.tracker, u64::from(phys), u64::from(byte_len));
+        self.code_pages.clear_range(phys, byte_len);
         self.stats.write_invalidations = self.stats.write_invalidations.saturating_add(1);
         removed
+    }
+
+    /// Surgically invalidates all cached blocks whose canonical physical code
+    /// page (via `policy.canonical_phys`) intersects
+    /// `[phys_addr, phys_addr + byte_len)`, handling mirror aliases and
+    /// mirror-boundary crossings cleanly.
+    pub fn invalidate_write_with_policy<F: CodeMemoryPolicy>(
+        &mut self,
+        phys_addr: u32,
+        byte_len: u32,
+        policy: &F,
+    ) -> usize {
+        if byte_len == 0 {
+            return 0;
+        }
+        let raw_start = phys_addr & EXTERNAL_MASK;
+        let canon_start = policy.canonical_phys(raw_start);
+        if byte_len == 1 {
+            return self.invalidate_write(canon_start, 1);
+        }
+        let raw_end = raw_start.saturating_add(byte_len - 1) & EXTERNAL_MASK;
+        let canon_end = policy.canonical_phys(raw_end);
+        if canon_end >= canon_start && (canon_end - canon_start) == (byte_len - 1) {
+            self.invalidate_write(canon_start, byte_len)
+        } else {
+            let mut removed = 0;
+            let mut offset = 0_u32;
+            while offset < byte_len {
+                let cur = raw_start.wrapping_add(offset) & EXTERNAL_MASK;
+                let page_rem = PAGE_SIZE - (cur & (PAGE_SIZE - 1));
+                let chunk = page_rem.min(byte_len - offset);
+                removed += self.invalidate_write(policy.canonical_phys(cur), chunk);
+                offset += chunk;
+            }
+            removed
+        }
     }
 
     /// Surgically invalidates cached blocks touched by an external DMA transfer
@@ -159,15 +247,27 @@ impl Sh4PlayEngine {
         self.invalidate_write(phys_addr, byte_len)
     }
 
+    /// Surgically invalidates cached blocks touched by an external DMA transfer
+    /// using `policy.canonical_phys` so mirror aliases stay coherent.
+    pub fn notify_dma_write_with_policy<F: CodeMemoryPolicy>(
+        &mut self,
+        phys_addr: u32,
+        byte_len: u32,
+        policy: &F,
+    ) -> usize {
+        self.invalidate_write_with_policy(phys_addr, byte_len, policy)
+    }
+
     /// Surgically invalidates the 32-byte instruction-cache line containing
     /// `phys_addr` (for `ICBI`, `OCBWB`, `OCBI`, `OCBP`).
     pub fn invalidate_icbi(&mut self, phys_addr: u32) -> usize {
-        let line_base = u64::from((phys_addr & EXTERNAL_MASK) & !(CACHE_LINE_BYTES - 1));
+        let line_base = (phys_addr & EXTERNAL_MASK) & !(CACHE_LINE_BYTES - 1);
         let removed = self.cache.invalidate_cache_flush(
             &mut self.tracker,
-            line_base,
+            u64::from(line_base),
             u64::from(CACHE_LINE_BYTES),
         );
+        self.code_pages.clear_range(line_base, CACHE_LINE_BYTES);
         self.stats.cache_flush_invalidations =
             self.stats.cache_flush_invalidations.saturating_add(1);
         removed
@@ -185,8 +285,23 @@ impl Sh4PlayEngine {
     /// shared-page TLB updates).
     pub fn invalidate_all(&mut self) -> usize {
         let removed = self.cache.invalidate_all(&mut self.tracker);
+        self.code_pages.clear();
         self.stats.global_invalidations = self.stats.global_invalidations.saturating_add(1);
         removed
+    }
+
+    /// Runs one Exact part step (`Sh7750::part_with_fetch`) while keeping the
+    /// block cache and code-page bitmap coherent with any writes, cache ops,
+    /// TLB updates, or resets performed during that part.
+    pub fn step_part_with_policy<E: External + ?Sized, F: CodeMemoryPolicy>(
+        &mut self,
+        chip: &mut Sh7750,
+        external: &mut E,
+        policy: &F,
+    ) -> (Option<Event>, Option<(u32, u16)>) {
+        let (event, issued, effects) = chip.part_with_fetch_and_effects(external);
+        let _ = self.apply_effects_with_policy(effects, None, policy);
+        (event, issued)
     }
 
     /// Moves one on-chip DMAC unit on `chip` and invalidates affected cached
@@ -213,12 +328,23 @@ impl Sh4PlayEngine {
     /// state `(pc, mode, asid, page_epoch)`.
     #[must_use]
     pub fn current_key(&self, chip: &Sh7750) -> BlockKey {
+        self.current_key_with_policy(chip, &DefaultCodeMemory)
+    }
+
+    /// Computes the canonical [`BlockKey`] using `policy.canonical_phys` so
+    /// mirrored physical regions resolve to the same physical code-page epoch.
+    #[must_use]
+    pub fn current_key_with_policy<F: CodeMemoryPolicy>(
+        &self,
+        chip: &Sh7750,
+        policy: &F,
+    ) -> BlockKey {
         let pc = chip.cpu.regs.pc;
         let mode = pack_mode(&chip.cpu.regs, &chip.on_chip.mmu);
         let asid = effective_asid(pc, &chip.on_chip.mmu);
         let phys_page = chip.peek_instruction_address(pc).map_or_else(
             || u64::from(pc) >> PAGE_SHIFT,
-            |p| u64::from(p) >> PAGE_SHIFT,
+            |p| u64::from(policy.canonical_phys(p)) >> PAGE_SHIFT,
         );
         let epoch = self.tracker.effective_epoch(phys_page, asid);
         BlockKey::new(u64::from(pc), mode, asid, epoch.get())
@@ -256,10 +382,56 @@ impl Sh4PlayEngine {
         }
     }
 
+    /// Binds this engine to `chip`, a [`FastMemoryBus`] (direct RAM/ROM and
+    /// fast Store Queue bursts), and a [`CodeMemoryPolicy`] so it can be driven
+    /// by [`top_block::BlockDriver`].
+    pub fn bind_fast<'a, E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy>(
+        &'a mut self,
+        chip: &'a mut Sh7750,
+        external: &'a mut E,
+        policy: F,
+    ) -> Sh4FastBlockExecutor<'a, E, F> {
+        Sh4FastBlockExecutor {
+            chip,
+            engine: self,
+            external,
+            policy,
+        }
+    }
+
+    fn record_fast_counts(&mut self, counts: FastAccessCounts) {
+        self.fast_mem_stats.fast_reads = self
+            .fast_mem_stats
+            .fast_reads
+            .saturating_add(counts.fast_reads);
+        self.fast_mem_stats.fast_writes = self
+            .fast_mem_stats
+            .fast_writes
+            .saturating_add(counts.fast_writes);
+        self.fast_mem_stats.slow_fallbacks = self
+            .fast_mem_stats
+            .slow_fallbacks
+            .saturating_add(counts.slow_fallbacks);
+        self.fast_mem_stats.sq_fast_ram_bursts = self
+            .fast_mem_stats
+            .sq_fast_ram_bursts
+            .saturating_add(counts.sq_fast_ram_bursts);
+        self.fast_mem_stats.sq_slow_bursts = self
+            .fast_mem_stats
+            .sq_slow_bursts
+            .saturating_add(counts.sq_slow_bursts);
+    }
+
     /// Applies all write, cache-maintenance, TLB, and reset invalidations
     /// recorded in `effects`. Returns `true` if `active_page` (the executing
-    /// block's own physical page) was written or globally invalidated.
-    fn apply_effects(&mut self, effects: MemoryEffects, active_page: Option<u64>) -> bool {
+    /// block's own canonical physical page) was written or globally
+    /// invalidated.
+    fn apply_effects_with_policy<F: CodeMemoryPolicy>(
+        &mut self,
+        effects: MemoryEffects,
+        active_page: Option<u64>,
+        policy: &F,
+    ) -> bool {
         let mut self_invalidated = false;
 
         if effects.chip_reset {
@@ -290,22 +462,24 @@ impl Sh4PlayEngine {
         for write in effects.ext_writes.into_iter().flatten() {
             let (phys, len) = write;
             if let Some(page) = active_page {
+                let canon_start = policy.canonical_phys(phys);
                 let span = self
                     .tracker
-                    .span_for_range(u64::from(phys & EXTERNAL_MASK), u64::from(len));
+                    .span_for_range(u64::from(canon_start), u64::from(len));
                 if span.contains_page(page) {
                     self_invalidated = true;
                 }
             }
-            let _ = self.invalidate_write(phys, len);
+            let _ = self.invalidate_write_with_policy(phys, len, policy);
         }
         if let Some(phys) = effects.cache_block_phys {
+            let canon = policy.canonical_phys(phys);
             if let Some(page) = active_page {
-                if u64::from(phys & EXTERNAL_MASK) >> PAGE_SHIFT == page {
+                if u64::from(canon) >> PAGE_SHIFT == page {
                     self_invalidated = true;
                 }
             }
-            let _ = self.invalidate_icbi(phys);
+            let _ = self.invalidate_icbi(canon);
         }
         self_invalidated
     }
@@ -320,97 +494,239 @@ pub struct Sh4BlockExecutor<'a, E: External + ?Sized, F: CodeMemoryPolicy = Defa
     policy: F,
 }
 
-impl<E: External + ?Sized, F: CodeMemoryPolicy> Sh4BlockExecutor<'_, E, F> {
-    /// Checks all pre-side-effect guards and resolves `pc` to an executable
-    /// 29-bit physical address without mutating any chip or bus state.
-    fn preflight_fetch(&self, pc: u32) -> Result<u32, FallbackReason> {
-        if !self.engine.config.enabled {
-            return Err(FallbackReason::GuardFailed);
-        }
-        if self.chip.cpu.mid_step() {
-            return Err(FallbackReason::GuardFailed);
-        }
-        if self.chip.ubc.active() {
-            return Err(FallbackReason::BreakpointOrWatchpoint);
-        }
-        if self.chip.cpu.asleep() {
-            return Err(FallbackReason::GuardFailed);
-        }
-        let user = !self.chip.cpu.regs.privileged();
-        if pc & 1 != 0 || (pc >= PRIVILEGED_START && user) {
-            return Err(FallbackReason::PendingFault);
-        }
-        let phys = match pc >> 29 {
-            4 | 5 => {
-                let p = pc & EXTERNAL_MASK;
-                if in_area_7(p) {
-                    return Err(FallbackReason::UnmappedOrMmioFetch);
-                }
-                p
-            }
-            7 => return Err(FallbackReason::UnmappedOrMmioFetch),
-            _ if self.chip.on_chip.mmu.on() => {
-                let Ok(p) = self.chip.on_chip.mmu.peek_fetch(pc, user) else {
-                    return Err(FallbackReason::PendingFault);
-                };
-                let p = p & EXTERNAL_MASK;
-                if in_area_7(p) {
-                    return Err(FallbackReason::UnmappedOrMmioFetch);
-                }
-                p
-            }
-            _ => {
-                let p = pc & EXTERNAL_MASK;
-                if in_area_7(p) {
-                    return Err(FallbackReason::UnmappedOrMmioFetch);
-                }
-                p
-            }
+impl<E: External + ?Sized, F: CodeMemoryPolicy> BlockScheduler for Sh4BlockExecutor<'_, E, F> {
+    type Error = Infallible;
+
+    fn current_key(&self) -> BlockKey {
+        self.engine.current_key_with_policy(self.chip, &self.policy)
+    }
+
+    fn detect_idle_loop(&self, key: BlockKey, budget: BlockBudget) -> Option<IdleLoopHint> {
+        detect_idle_loop_impl(self.chip, self.engine, &self.policy, key, budget, |p| {
+            self.external.peek16(p)
+        })
+    }
+
+    fn advance_idle(
+        &mut self,
+        hint: IdleLoopHint,
+        cycles_skipped: u64,
+        budget: BlockBudget,
+    ) -> Result<BlockStepOutcome, Self::Error> {
+        let mut slow = SlowOnlyBus(self.external);
+        let mut fast = Sh4FastBlockExecutor {
+            chip: self.chip,
+            engine: self.engine,
+            external: &mut slow,
+            policy: &self.policy,
         };
-        if !self.policy.is_executable(phys) {
-            return Err(FallbackReason::UnmappedOrMmioFetch);
-        }
-        Ok(phys)
+        fast.advance_idle(hint, cycles_skipped, budget)
     }
 
-    /// Evaluates whether `pattern` is currently a provably pure idle loop at
-    /// `pc` and returns its [`IdleLoopHint`].
-    fn hint_for_pattern(&self, pc: u32, pattern: IdlePattern) -> Option<IdleLoopHint> {
-        let t = self.chip.cpu.regs.sr & sr::T != 0;
-        match pattern {
-            IdlePattern::BraSelfNop => Some(IdleLoopHint {
-                loop_cycles: NonZeroU64::new(2).expect("nonzero"),
-                instructions_per_iter: 2,
-                next_pc: u64::from(pc),
-            }),
-            IdlePattern::BranchSelf { on_t } if t == on_t => Some(IdleLoopHint {
-                loop_cycles: NonZeroU64::new(2).expect("nonzero"),
-                instructions_per_iter: 1,
-                next_pc: u64::from(pc),
-            }),
-            IdlePattern::DelayedBranchSelfNop { on_t } if t == on_t => Some(IdleLoopHint {
-                loop_cycles: NonZeroU64::new(2).expect("nonzero"),
-                instructions_per_iter: 2,
-                next_pc: u64::from(pc),
-            }),
-            IdlePattern::CmpBranchSelf {
-                cmp_word,
-                cmp_op,
-                on_t,
-                has_delay_slot,
-            } if t == on_t
-                && eval_pure_cmp(&self.chip.cpu.regs, cmp_op, cmp_word) == Some(on_t) =>
-            {
-                Some(IdleLoopHint {
-                    loop_cycles: NonZeroU64::new(3).expect("nonzero"),
-                    instructions_per_iter: if has_delay_slot { 3 } else { 2 },
-                    next_pc: u64::from(pc),
-                })
+    fn forced_fallback_reason(&self, key: BlockKey, step_index: u64) -> Option<FallbackReason> {
+        let _ = (key, step_index);
+        self.engine.forced_fallback
+    }
+
+    fn execute_block(
+        &mut self,
+        key: BlockKey,
+        budget: BlockBudget,
+    ) -> Result<BlockStepOutcome, Self::Error> {
+        let mut slow = SlowOnlyBus(self.external);
+        let mut fast = Sh4FastBlockExecutor {
+            chip: self.chip,
+            engine: self.engine,
+            external: &mut slow,
+            policy: &self.policy,
+        };
+        fast.execute_block(key, budget)
+    }
+
+    fn step_exact_fallback(
+        &mut self,
+        reason: FallbackReason,
+        budget: BlockBudget,
+    ) -> Result<BlockStepOutcome, Self::Error> {
+        let mut slow = SlowOnlyBus(self.external);
+        let mut fast = Sh4FastBlockExecutor {
+            chip: self.chip,
+            engine: self.engine,
+            external: &mut slow,
+            policy: &self.policy,
+        };
+        fast.step_exact_fallback(reason, budget)
+    }
+}
+
+/// Borrowing [`top_block::BlockScheduler`] adapter joining [`Sh7750`],
+/// [`Sh4PlayEngine`], and a [`FastMemoryBus`] (`PERF-04`: direct RAM access,
+/// fast Store Queue 32-byte bursts, and code-page bitmap invalidation).
+pub struct Sh4FastBlockExecutor<
+    'a,
+    E: FastMemoryBus + ?Sized,
+    F: CodeMemoryPolicy = DefaultCodeMemory,
+> {
+    chip: &'a mut Sh7750,
+    engine: &'a mut Sh4PlayEngine,
+    external: &'a mut E,
+    policy: F,
+}
+
+fn preflight_fetch_impl<F: CodeMemoryPolicy>(
+    chip: &Sh7750,
+    engine: &Sh4PlayEngine,
+    policy: &F,
+    pc: u32,
+) -> Result<u32, FallbackReason> {
+    if !engine.config.enabled {
+        return Err(FallbackReason::GuardFailed);
+    }
+    if chip.cpu.mid_step() {
+        return Err(FallbackReason::GuardFailed);
+    }
+    if chip.ubc.active() {
+        return Err(FallbackReason::BreakpointOrWatchpoint);
+    }
+    if chip.cpu.asleep() {
+        return Err(FallbackReason::GuardFailed);
+    }
+    let user = !chip.cpu.regs.privileged();
+    if pc & 1 != 0 || (pc >= PRIVILEGED_START && user) {
+        return Err(FallbackReason::PendingFault);
+    }
+    let phys = match pc >> 29 {
+        4 | 5 => {
+            let p = pc & EXTERNAL_MASK;
+            if in_area_7(p) {
+                return Err(FallbackReason::UnmappedOrMmioFetch);
             }
-            _ => None,
+            p
+        }
+        7 => return Err(FallbackReason::UnmappedOrMmioFetch),
+        _ if chip.on_chip.mmu.on() => {
+            let Ok(p) = chip.on_chip.mmu.peek_fetch(pc, user) else {
+                return Err(FallbackReason::PendingFault);
+            };
+            let p = p & EXTERNAL_MASK;
+            if in_area_7(p) {
+                return Err(FallbackReason::UnmappedOrMmioFetch);
+            }
+            p
+        }
+        _ => {
+            let p = pc & EXTERNAL_MASK;
+            if in_area_7(p) {
+                return Err(FallbackReason::UnmappedOrMmioFetch);
+            }
+            p
+        }
+    };
+    if !policy.is_executable(phys) {
+        return Err(FallbackReason::UnmappedOrMmioFetch);
+    }
+    Ok(phys)
+}
+
+fn hint_for_pattern_impl(chip: &Sh7750, pc: u32, pattern: IdlePattern) -> Option<IdleLoopHint> {
+    let t = chip.cpu.regs.sr & sr::T != 0;
+    match pattern {
+        IdlePattern::BraSelfNop => Some(IdleLoopHint {
+            loop_cycles: NonZeroU64::new(2).expect("nonzero"),
+            instructions_per_iter: 2,
+            next_pc: u64::from(pc),
+        }),
+        IdlePattern::BranchSelf { on_t } if t == on_t => Some(IdleLoopHint {
+            loop_cycles: NonZeroU64::new(2).expect("nonzero"),
+            instructions_per_iter: 1,
+            next_pc: u64::from(pc),
+        }),
+        IdlePattern::DelayedBranchSelfNop { on_t } if t == on_t => Some(IdleLoopHint {
+            loop_cycles: NonZeroU64::new(2).expect("nonzero"),
+            instructions_per_iter: 2,
+            next_pc: u64::from(pc),
+        }),
+        IdlePattern::CmpBranchSelf {
+            cmp_word,
+            cmp_op,
+            on_t,
+            has_delay_slot,
+        } if t == on_t && eval_pure_cmp(&chip.cpu.regs, cmp_op, cmp_word) == Some(on_t) => {
+            Some(IdleLoopHint {
+                loop_cycles: NonZeroU64::new(3).expect("nonzero"),
+                instructions_per_iter: if has_delay_slot { 3 } else { 2 },
+                next_pc: u64::from(pc),
+            })
+        }
+        _ => None,
+    }
+}
+
+fn detect_idle_loop_impl<F: CodeMemoryPolicy>(
+    chip: &Sh7750,
+    engine: &Sh4PlayEngine,
+    policy: &F,
+    key: BlockKey,
+    budget: BlockBudget,
+    peek: impl Fn(u32) -> Option<u16>,
+) -> Option<IdleLoopHint> {
+    if !engine.config.enabled || !engine.config.allow_idle_collapse {
+        return None;
+    }
+    if chip.cpu.mid_step() || chip.ubc.active() || chip.has_acceptable_interrupt() {
+        return None;
+    }
+
+    // Pattern 1: Core is asleep after SLEEP; 1 cycle per idle tick, 0 instructions.
+    if chip.cpu.asleep() {
+        if budget.max_cycles == 0 {
+            return None;
+        }
+        return Some(IdleLoopHint {
+            loop_cycles: NonZeroU64::new(1).expect("nonzero"),
+            instructions_per_iter: 0,
+            next_pc: u64::from(chip.cpu.regs.pc),
+        });
+    }
+
+    let pc = chip.cpu.regs.pc;
+    let phys = preflight_fetch_impl(chip, engine, policy, pc).ok()?;
+    let canon_phys = policy.canonical_phys(phys);
+    // For MMU-translated code, only collapse once ITLB already holds the
+    // entry as MRU so repeated fetches leave ITLB, URC, and LRUI unchanged.
+    if is_translated_pc(pc, &chip.on_chip.mmu)
+        && !chip
+            .on_chip
+            .mmu
+            .is_itlb_mru_hit(pc, !chip.cpu.regs.privileged())
+    {
+        return None;
+    }
+
+    // Fast path: inspect the already-cached compiled block's pre-analyzed pattern,
+    // accepting the hit only if its canonical physical address still matches.
+    if let Some(block) = engine.cache.peek(&key) {
+        if block.phys_start == canon_phys {
+            if let Some(pattern) = block.idle_pattern {
+                return hint_for_pattern_impl(chip, pc, pattern);
+            }
+            return None;
         }
     }
 
+    // Secondary path for cold cache / 0-capacity cache when the bus allows passive peek.
+    let w0 = peek(phys)?;
+    let same_page_next = ((pc.wrapping_add(2)) >> PAGE_SHIFT) == (pc >> PAGE_SHIFT);
+    let w1 = if same_page_next && policy.is_executable(phys.wrapping_add(2)) {
+        peek(phys.wrapping_add(2))
+    } else {
+        None
+    };
+    let pattern = analyze_idle_from_words(pc, w0, w1)?;
+    hint_for_pattern_impl(chip, pc, pattern)
+}
+
+impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> Sh4FastBlockExecutor<'_, E, F> {
     /// Executes one pre-decoded straight-line instruction inside a block.
     #[allow(clippy::too_many_lines)]
     fn exec_decoded_op(
@@ -540,10 +856,20 @@ impl<E: External + ?Sized, F: CodeMemoryPolicy> Sh4BlockExecutor<'_, E, F> {
                 }
                 self.ensure_translated_fetch(cur_pc, &mut run.translated_fetched);
                 self.external.set_block_cycle_offset(run.consumed);
-                let (res, effects) =
-                    self.chip
-                        .execute_memory_play(self.external, dop.op, dop.word, cur_pc);
-                let self_inv = self.engine.apply_effects(effects, Some(run.active_page));
+                let (res, effects, counts) = self.chip.execute_memory_play_fast(
+                    self.external,
+                    dop.op,
+                    dop.word,
+                    cur_pc,
+                    self.engine.config.fast_memory,
+                    1,
+                );
+                self.engine.record_fast_counts(counts);
+                let self_inv = self.engine.apply_effects_with_policy(
+                    effects,
+                    Some(run.active_page),
+                    &self.policy,
+                );
                 match res {
                     Ok(true) => {
                         self.chip.cpu.regs.pc = cur_pc.wrapping_add(2);
@@ -720,13 +1046,20 @@ impl<E: External + ?Sized, F: CodeMemoryPolicy> Sh4BlockExecutor<'_, E, F> {
             }
             OpKind::Memory | OpKind::ModeMemory | OpKind::CacheBlock => {
                 self.external.set_block_cycle_offset(run.consumed);
-                let (res, effects) = self.chip.execute_memory_play(
+                let (res, effects, counts) = self.chip.execute_memory_play_fast(
                     self.external,
                     pair.slot.op,
                     pair.slot.word,
                     slot_pc,
+                    self.engine.config.fast_memory,
+                    2,
                 );
-                let _ = self.engine.apply_effects(effects, Some(run.active_page));
+                self.engine.record_fast_counts(counts);
+                let _ = self.engine.apply_effects_with_policy(
+                    effects,
+                    Some(run.active_page),
+                    &self.policy,
+                );
                 match res {
                     Ok(true) => {
                         self.chip.cpu.regs.pc = target;
@@ -772,11 +1105,6 @@ impl<E: External + ?Sized, F: CodeMemoryPolicy> Sh4BlockExecutor<'_, E, F> {
 
     /// Updates `ITLB`, `URC`, and `LRUI` once on the first committed
     /// instruction of a translated (`P0`/`P3`, `MMUCR.AT = 1`) block.
-    ///
-    /// Because every instruction in a [`CompiledBlock`] lies in the same 1 KiB
-    /// page (SH-4's minimum TLB page size) and `preflight_fetch` already proved
-    /// translation succeeds, calling `mmu.fetch` once produces bit-identical
-    /// `ITLB`/`URC`/`LRUI` state across the entire block.
     fn ensure_translated_fetch(&mut self, pc: u32, translated_fetched: &mut bool) {
         if *translated_fetched {
             return;
@@ -803,71 +1131,26 @@ enum OpControl {
     Stop(BlockExit),
 }
 
-impl<E: External + ?Sized, F: CodeMemoryPolicy> BlockScheduler for Sh4BlockExecutor<'_, E, F> {
+impl<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy> BlockScheduler
+    for Sh4FastBlockExecutor<'_, E, F>
+{
     type Error = Infallible;
 
     fn current_key(&self) -> BlockKey {
-        self.engine.current_key(self.chip)
+        self.engine.current_key_with_policy(self.chip, &self.policy)
     }
 
     fn detect_idle_loop(&self, key: BlockKey, budget: BlockBudget) -> Option<IdleLoopHint> {
-        if !self.engine.config.enabled || !self.engine.config.allow_idle_collapse {
-            return None;
-        }
-        if self.chip.cpu.mid_step()
-            || self.chip.ubc.active()
-            || self.chip.has_acceptable_interrupt()
-        {
-            return None;
-        }
-
-        // Pattern 1: Core is asleep after SLEEP; 1 cycle per idle tick, 0 instructions.
-        if self.chip.cpu.asleep() {
-            if budget.max_cycles == 0 {
-                return None;
+        let use_fast = self.engine.config.fast_memory.enabled;
+        detect_idle_loop_impl(self.chip, self.engine, &self.policy, key, budget, |p| {
+            if use_fast {
+                self.external
+                    .fast_fetch16(p)
+                    .or_else(|| self.external.peek16(p))
+            } else {
+                self.external.peek16(p)
             }
-            return Some(IdleLoopHint {
-                loop_cycles: NonZeroU64::new(1).expect("nonzero"),
-                instructions_per_iter: 0,
-                next_pc: u64::from(self.chip.cpu.regs.pc),
-            });
-        }
-
-        let pc = self.chip.cpu.regs.pc;
-        let phys = self.preflight_fetch(pc).ok()?;
-        // For MMU-translated code, only collapse once ITLB already holds the
-        // entry as MRU so repeated fetches leave ITLB, URC, and LRUI unchanged.
-        if is_translated_pc(pc, &self.chip.on_chip.mmu)
-            && !self
-                .chip
-                .on_chip
-                .mmu
-                .is_itlb_mru_hit(pc, !self.chip.cpu.regs.privileged())
-        {
-            return None;
-        }
-
-        // Fast path: inspect the already-cached compiled block's pre-analyzed pattern,
-        // accepting the hit only if its physical address still matches `phys`.
-        if let Some(block) = self.engine.cache.peek(&key) {
-            if block.phys_start == phys {
-                if let Some(pattern) = block.idle_pattern {
-                    return self.hint_for_pattern(pc, pattern);
-                }
-                return None;
-            }
-        }
-
-        // Secondary path for cold cache / 0-capacity cache when the bus allows passive peek.
-        let w0 = self.external.peek16(phys)?;
-        let same_page_next = ((pc.wrapping_add(2)) >> PAGE_SHIFT) == (pc >> PAGE_SHIFT);
-        let w1 = if same_page_next && self.policy.is_executable(phys.wrapping_add(2)) {
-            self.external.peek16(phys.wrapping_add(2))
-        } else {
-            None
-        };
-        let pattern = analyze_idle_from_words(pc, w0, w1)?;
-        self.hint_for_pattern(pc, pattern)
+        })
     }
 
     fn advance_idle(
@@ -927,12 +1210,13 @@ impl<E: External + ?Sized, F: CodeMemoryPolicy> BlockScheduler for Sh4BlockExecu
         budget: BlockBudget,
     ) -> Result<BlockStepOutcome, Self::Error> {
         let pc = self.chip.cpu.regs.pc;
-        let phys_pc = match self.preflight_fetch(pc) {
+        let phys_pc = match preflight_fetch_impl(self.chip, self.engine, &self.policy, pc) {
             Ok(phys) => phys,
             Err(reason) => return Ok(BlockStepOutcome::fallback(key, budget, reason)),
         };
 
-        let phys_page = u64::from(phys_pc) >> PAGE_SHIFT;
+        let canon_phys_pc = self.policy.canonical_phys(phys_pc);
+        let phys_page = u64::from(canon_phys_pc) >> PAGE_SHIFT;
         let span = PageSpan::single(phys_page);
         let lookup_key = self
             .engine
@@ -944,18 +1228,24 @@ impl<E: External + ?Sized, F: CodeMemoryPolicy> BlockScheduler for Sh4BlockExecu
             .cache
             .get(&lookup_key)
             .copied()
-            .filter(|b| b.phys_start == phys_pc);
+            .filter(|b| b.phys_start == canon_phys_pc);
         let block = if let Some(cached) = cached_hit {
             cached
         } else {
-            let compiled = compile_block(
+            let (compiled, fast_fetches) = compile_block_fast(
                 pc,
                 phys_pc,
                 key.mode,
                 self.engine.config.max_block_instructions,
                 self.external,
                 &self.policy,
+                self.engine.config.fast_memory.enabled,
             );
+            self.engine.fast_mem_stats.fast_fetches = self
+                .engine
+                .fast_mem_stats
+                .fast_fetches
+                .saturating_add(fast_fetches);
             if compiled.len == 0 {
                 if let BlockTail::Fallback(reason) = compiled.tail {
                     return Ok(BlockStepOutcome::fallback(key, budget, reason));
@@ -966,6 +1256,9 @@ impl<E: External + ?Sized, F: CodeMemoryPolicy> BlockScheduler for Sh4BlockExecu
                 .engine
                 .cache
                 .insert(lookup_key, compiled.span, compiled);
+            if self.engine.config.cache_capacity > 0 {
+                self.engine.code_pages.mark_page(phys_page);
+            }
             compiled
         };
 
@@ -1077,8 +1370,10 @@ impl<E: External + ?Sized, F: CodeMemoryPolicy> BlockScheduler for Sh4BlockExecu
 
         let old_pc = self.chip.cpu.regs.pc;
         self.external.set_block_cycle_offset(0);
-        let (event, effects) = self.chip.step_with_effects(self.external);
-        let _ = self.engine.apply_effects(effects, None);
+        let (event, effects) = self.chip.step_with_effects_fast(self.external);
+        let _ = self
+            .engine
+            .apply_effects_with_policy(effects, None, &self.policy);
 
         let (cycles, retired, exit, committed) = match event {
             Event::Executed => {

@@ -19,6 +19,18 @@ impl Console {
     /// # Errors
     /// The host could not read the disc. Nothing has changed.
     pub fn events(&mut self, chip: &mut Sh7750, tick: u64) -> Result<Option<Reset>, MediaFault> {
+        self.events_with_dma(chip, tick, &mut |_, _| {})
+    }
+
+    /// Like [`Self::events`], invoking `on_dma_write(phys_addr, byte_len)` for
+    /// every Maple, Holly bus DMA, and SH-4 DMAC write into memory so
+    /// transient Play block caches stay 100% coherent.
+    pub(crate) fn events_with_dma(
+        &mut self,
+        chip: &mut Sh7750,
+        tick: u64,
+        on_dma_write: &mut impl FnMut(u32, u32),
+    ) -> Result<Option<Reset>, MediaFault> {
         let read = self.read_disc(tick)?;
         self.now = tick;
         self.settle(tick);
@@ -37,14 +49,23 @@ impl Console {
             self.settle_drive();
         }
         if self.schedule.maple == Some(tick) {
-            self.maple_event(tick);
+            if let Some((addr, len)) = self.maple_event_notifying(tick) {
+                on_dma_write(addr, len);
+            }
         }
         if chip.cpu.holds_bus() {
             self.schedule.hold_dma(tick);
         }
         for (n, channel) in Channel::ALL.into_iter().enumerate() {
             if take(&mut self.schedule.channels[n], tick) {
-                self.board.bus_unit(channel, &mut self.memory.lend());
+                let pending = self.board.bus_dma.next(channel);
+                if self.board.bus_unit(channel, &mut self.memory.lend()) {
+                    if let Some(mv) = pending {
+                        if mv.to_memory {
+                            on_dma_write(mv.memory, top_holly::bus_dma::UNIT);
+                        }
+                    }
+                }
             }
         }
         if take(&mut self.schedule.sort, tick) {
@@ -54,11 +75,14 @@ impl Console {
         let overflow = chip.core_clocks(owed.core);
         chip.bus_clocks(owed.bus);
         chip.peripheral_clocks(owed.peripheral, self);
-        if take(&mut self.schedule.dmac, tick)
-            && let Some(unit) = chip.dma_unit(self)
-        {
-            let both = unit.source.is_some() && unit.destination.is_some();
-            self.schedule.dmac = Some(tick + schedule::dmac_unit(unit.bytes, both));
+        if take(&mut self.schedule.dmac, tick) {
+            if let Some(unit) = chip.dma_unit(self) {
+                if let Some(dest) = unit.destination {
+                    on_dma_write(dest, unit.bytes);
+                }
+                let both = unit.source.is_some() && unit.destination.is_some();
+                self.schedule.dmac = Some(tick + schedule::dmac_unit(unit.bytes, both));
+            }
         }
         self.keep_pace(pixel);
         Ok(match overflow {

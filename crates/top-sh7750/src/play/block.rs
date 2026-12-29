@@ -10,6 +10,7 @@ use top_block::{FallbackReason, PageSpan};
 
 use crate::chip::External;
 use crate::decode::{self, Op, flag};
+use crate::play::fast_mem::{FastMemoryBus, SlowOnlyBus};
 use crate::play::{CodeMemoryPolicy, MAX_BLOCK_OPS, PAGE_SHIFT, PAGE_SIZE, mode_bits};
 use crate::regs::Registers;
 use crate::timing;
@@ -154,7 +155,6 @@ impl CompiledBlock {
 
 /// Compiles a pre-decoded SH-4 basic block starting at `(start_pc, phys_start)`
 /// under `mode`, staying strictly within a single 1 KiB physical page.
-#[allow(clippy::too_many_lines)]
 pub fn compile_block<E: External + ?Sized, F: CodeMemoryPolicy>(
     start_pc: u32,
     phys_start: u32,
@@ -163,17 +163,43 @@ pub fn compile_block<E: External + ?Sized, F: CodeMemoryPolicy>(
     external: &mut E,
     policy: &F,
 ) -> CompiledBlock {
+    let mut slow = SlowOnlyBus(external);
+    compile_block_fast(
+        start_pc, phys_start, mode, max_ops, &mut slow, policy, false,
+    )
+    .0
+}
+
+/// Compiles a pre-decoded SH-4 basic block using [`FastMemoryBus::fast_fetch16`]
+/// when `fast_mem_enabled` is `true` (falling back to [`External::fetch16`] on
+/// miss), returning `(block, fast_fetch_count)`.
+///
+/// The block's [`PageSpan`] is keyed by `policy.canonical_phys(phys_start)` so
+/// mirrored physical aliases of the same backing RAM share one invalidation
+/// page.
+#[allow(clippy::too_many_lines)]
+pub fn compile_block_fast<E: FastMemoryBus + ?Sized, F: CodeMemoryPolicy>(
+    start_pc: u32,
+    phys_start: u32,
+    mode: u32,
+    max_ops: usize,
+    external: &mut E,
+    policy: &F,
+    fast_mem_enabled: bool,
+) -> (CompiledBlock, u64) {
     let privileged = mode & mode_bits::SR_MD != 0;
     let sr_fd = mode & mode_bits::SR_FD != 0;
     let double = mode & mode_bits::FPSCR_PR != 0;
     let cap = max_ops.clamp(1, MAX_BLOCK_OPS);
     let page_base = start_pc & !(PAGE_SIZE - 1);
     let page_end = page_base.wrapping_add(PAGE_SIZE);
-    let phys_page = u64::from(phys_start) >> PAGE_SHIFT;
+    let canon_start = policy.canonical_phys(phys_start);
+    let phys_page = u64::from(canon_start) >> PAGE_SHIFT;
+    let mut fast_fetches = 0_u64;
 
     let mut block = CompiledBlock {
         start_pc,
-        phys_start,
+        phys_start: canon_start,
         span: PageSpan::single(phys_page),
         len: 0,
         ops: [DecodedOp::EMPTY; MAX_BLOCK_OPS],
@@ -192,7 +218,16 @@ pub fn compile_block<E: External + ?Sized, F: CodeMemoryPolicy>(
             break;
         }
 
-        let word = external.fetch16(cur_phys);
+        let word = if fast_mem_enabled {
+            if let Some(w) = external.fast_fetch16(cur_phys) {
+                fast_fetches += 1;
+                w
+            } else {
+                external.fetch16(cur_phys)
+            }
+        } else {
+            external.fetch16(cur_phys)
+        };
         let Some(entry) = decode::lookup(word) else {
             if block.len == 0 {
                 block.tail = BlockTail::Fallback(FallbackReason::PendingFault);
@@ -234,7 +269,16 @@ pub fn compile_block<E: External + ?Sized, F: CodeMemoryPolicy>(
                 }
                 break;
             }
-            let slot_word = external.fetch16(slot_phys);
+            let slot_word = if fast_mem_enabled {
+                if let Some(w) = external.fast_fetch16(slot_phys) {
+                    fast_fetches += 1;
+                    w
+                } else {
+                    external.fetch16(slot_phys)
+                }
+            } else {
+                external.fetch16(slot_phys)
+            };
             let Some(slot_decoded) = decode_delay_slot(slot_word, privileged, sr_fd, double) else {
                 if block.len == 0 {
                     block.tail = BlockTail::Fallback(FallbackReason::PendingFault);
@@ -281,7 +325,7 @@ pub fn compile_block<E: External + ?Sized, F: CodeMemoryPolicy>(
     }
 
     block.idle_pattern = analyze_idle_pattern(&block);
-    block
+    (block, fast_fetches)
 }
 
 const fn exact_only_reason(op: Op) -> Option<FallbackReason> {

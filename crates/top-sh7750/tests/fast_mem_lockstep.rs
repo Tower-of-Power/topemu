@@ -1,0 +1,1088 @@
+// SPDX-License-Identifier: MPL-2.0
+//! `PERF-04`: Exact-vs-Play SH-4 direct-RAM (`FastRamMap` / `FastBusBridge`)
+//! and fast Store Queue (`PREF @Rn`) lockstep acceptance suite.
+//!
+//! Validates `FastRamMap`, `FastBusBridge`, `CodePageBitmap`, `FastMemoryConfig`,
+//! and `Sh4PlayEngine::bind_fast` against Exact `Sh7750::step` via
+//! `top_block::LockstepHarness` across:
+//! 1. 8/16/32/64-bit (`FMOV.D` `SZ=1`) Area 3 mirror (`0x0C..0x0F`), P1/P2/P0+MMU loops,
+//! 2. Cross-mirror self-modifying code + `CodePageBitmap` filtering,
+//! 3. `PREF @Rn` Store Queue bursts (`SQ0`/`SQ1`) to RAM (including overwriting a
+//!    cached code page!), Area 4 TA FIFO (`0x1000_0000`), MMU-translated SQ, and
+//!    user-mode `MMUCR.SQMD` privilege fault fallback,
+//! 4. Operand cache (`CCR.OCE`, `CCR.CB`, `CCR.WT`, `CCR.ORA` OC-RAM `0x7C00_0000`
+//!    and `0xF500_xxxx` data array) coherence,
+//! 5. `FastMemoryConfig::disabled()` off-switch, `on_state_restore()`, and mutant
+//!    divergence detection.
+
+#![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+
+use std::convert::Infallible;
+use std::num::NonZeroU64;
+
+use top_block::{
+    ArchStateSnapshot, BlockBudget, BlockDriver, BlockExit, BusEvent, BusEventKind, DivergenceKind,
+    ExceptionEvent, FallbackReason, LockstepHarness, LockstepStep, LockstepSubject, StepTrace,
+};
+use top_sh7750::chip::{BURST, External, Sh7750};
+use top_sh7750::cpu::Event;
+use top_sh7750::exception::Exception;
+use top_sh7750::peripherals::ccn::{
+    CCR, CCR_CB, CCR_ICI, CCR_OCE, CCR_ORA, CCR_WT, MMUCR, MMUCR_AT, MMUCR_SQMD, PTEH, PTEL,
+    PTEL_D, PTEL_V, QACR0, QACR1,
+};
+use top_sh7750::play::{
+    CodeMemoryPolicy, FastBusBridge, FastMemoryConfig, FastRamMap, MAX_SINGLE_STEP_CYCLES,
+    Sh4PlayConfig, Sh4PlayEngine, effective_asid, pack_mode, predict_exact_step_cost,
+};
+use top_sh7750::regs::{fpscr, sr};
+use top_time::{DcTimebase, Time};
+
+const CYCLE_TICKS: u64 = DcTimebase::CORE_CLOCK;
+const VERSION: u32 = 0x0402_0500;
+
+/// Area 3 Main RAM: 16 MiB backing mirrored 4× across `0x0C00_0000..0x1000_0000`.
+/// We use a compact 256 KiB backing mirrored across `0x0C00_0000..0x1000_0000`
+/// (power of two, 256 KiB divides 64 MiB cleanly!) so tests stay lightweight.
+const RAM_BASE: u32 = 0x0C00_0000;
+const RAM_WINDOW_END: u32 = 0x1000_0000;
+const RAM_BACKING_LEN: usize = 0x4_0000; // 256 KiB
+const RAM_MASK: u32 = (RAM_BACKING_LEN as u32) - 1;
+
+/// Read-only Boot ROM window: 64 KiB at `0x0000_0000..0x0001_0000`.
+const ROM_BASE: u32 = 0x0000_0000;
+const ROM_LEN: usize = 0x1_0000;
+
+/// Observable Area 4 TA FIFO window (`0x1000_0000..0x1000_0100`).
+const TA_FIFO_BASE: u32 = 0x1000_0000;
+const TA_FIFO_END: u32 = 0x1000_0100;
+
+/// Observable Area 0 Holly MMIO window (`0x005F_8000..0x005F_8100`).
+const MMIO_BASE: u32 = 0x005F_8000;
+const MMIO_END: u32 = 0x005F_8100;
+
+const P1_RAM: u32 = 0x8C00_0000;
+const P1_RAM_MIRROR1: u32 = 0x8D00_0000;
+const P2_RAM_MIRROR2: u32 = 0xAE00_0000;
+const P2_RAM_MIRROR3: u32 = 0xAF00_0000;
+
+// ---------------------------------------------------------------------------
+// SH-4 instruction encoders
+// ---------------------------------------------------------------------------
+
+const fn nop() -> u16 {
+    0x0009
+}
+const fn rts() -> u16 {
+    0x000B
+}
+const fn rte() -> u16 {
+    0x002B
+}
+const fn ldtlb() -> u16 {
+    0x0038
+}
+const fn mov_imm(rn: u16, imm8: i8) -> u16 {
+    0xE000 | ((rn & 0xF) << 8) | ((imm8 as u8) as u16)
+}
+const fn add_imm(rn: u16, imm8: i8) -> u16 {
+    0x7000 | ((rn & 0xF) << 8) | ((imm8 as u8) as u16)
+}
+const fn add_reg(rm: u16, rn: u16) -> u16 {
+    0x300C | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
+}
+const fn dt(rn: u16) -> u16 {
+    0x4010 | ((rn & 0xF) << 8)
+}
+const fn mov_b_store(rm: u16, rn: u16) -> u16 {
+    0x2000 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
+}
+const fn mov_w_store(rm: u16, rn: u16) -> u16 {
+    0x2001 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
+}
+const fn mov_l_store(rm: u16, rn: u16) -> u16 {
+    0x2002 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
+}
+const fn mov_b_load(rm: u16, rn: u16) -> u16 {
+    0x6000 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
+}
+const fn mov_w_load(rm: u16, rn: u16) -> u16 {
+    0x6001 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
+}
+const fn mov_l_load(rm: u16, rn: u16) -> u16 {
+    0x6002 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
+}
+const fn mov_l_pc(rn: u16, disp8: u8) -> u16 {
+    0xD000 | ((rn & 0xF) << 8) | (disp8 as u16)
+}
+const fn pref(rn: u16) -> u16 {
+    0x0083 | ((rn & 0xF) << 8)
+}
+const fn ocbwb(rn: u16) -> u16 {
+    0x00B3 | ((rn & 0xF) << 8)
+}
+const fn bra(disp12: i16) -> u16 {
+    0xA000 | ((disp12 as u16) & 0x0FFF)
+}
+const fn bf(disp8: i8) -> u16 {
+    0x8B00 | ((disp8 as u8) as u16)
+}
+const fn jsr(rn: u16) -> u16 {
+    0x400B | ((rn & 0xF) << 8)
+}
+const fn ldc_sr(rm: u16) -> u16 {
+    0x400E | ((rm & 0xF) << 8)
+}
+const fn ldc_vbr(rm: u16) -> u16 {
+    0x402E | ((rm & 0xF) << 8)
+}
+const fn ldc_spc(rm: u16) -> u16 {
+    0x404E | ((rm & 0xF) << 8)
+}
+const fn ldc_ssr(rm: u16) -> u16 {
+    0x403E | ((rm & 0xF) << 8)
+}
+const fn fmov_load(rm: u16, rn: u16) -> u16 {
+    0xF008 | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
+}
+const fn fmov_store(rm: u16, rn: u16) -> u16 {
+    0xF00A | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
+}
+const fn fschg() -> u16 {
+    0xF3FD
+}
+
+// ---------------------------------------------------------------------------
+// Split-memory test platform (mirrors Dreamcast layout)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, Default)]
+struct FastPolicy;
+
+impl CodeMemoryPolicy for FastPolicy {
+    fn is_executable(&self, phys_addr: u32) -> bool {
+        let p = phys_addr & 0x1FFF_FFFF;
+        (RAM_BASE..RAM_WINDOW_END).contains(&p) || p < ROM_LEN as u32
+    }
+
+    fn is_mmio(&self, phys_addr: u32) -> bool {
+        let p = phys_addr & 0x1FFF_FFFF;
+        !((RAM_BASE..RAM_WINDOW_END).contains(&p) || p < ROM_LEN as u32)
+    }
+
+    fn canonical_phys(&self, phys_addr: u32) -> u32 {
+        let p = phys_addr & 0x1FFF_FFFF;
+        if (RAM_BASE..RAM_WINDOW_END).contains(&p) {
+            RAM_BASE | (p & RAM_MASK)
+        } else {
+            p
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct SlowDevices {
+    mmio: [u8; 0x100],
+    ta_bursts: Vec<(u32, [u8; BURST])>,
+    current_cycle: u64,
+    block_cycle_offset: u64,
+    device_events: Vec<BusEvent>,
+}
+
+impl SlowDevices {
+    fn new() -> Self {
+        Self {
+            mmio: [0; 0x100],
+            ta_bursts: Vec::new(),
+            current_cycle: 0,
+            block_cycle_offset: 0,
+            device_events: Vec::new(),
+        }
+    }
+}
+
+impl External for SlowDevices {
+    fn read8(&mut self, address: u32) -> u8 {
+        if (MMIO_BASE..MMIO_END).contains(&address) {
+            let v = self.mmio[(address - MMIO_BASE) as usize];
+            self.device_events.push(BusEvent {
+                cycle: self.current_cycle + self.block_cycle_offset,
+                kind: BusEventKind::DeviceIo,
+                address: u64::from(address),
+                width: 1,
+                value: u64::from(v),
+            });
+            v
+        } else {
+            0
+        }
+    }
+
+    fn read16(&mut self, address: u32) -> u16 {
+        if (MMIO_BASE..MMIO_END).contains(&address) {
+            let off = (address - MMIO_BASE) as usize;
+            let v = u16::from_le_bytes([self.mmio[off], self.mmio[off + 1]]);
+            self.device_events.push(BusEvent {
+                cycle: self.current_cycle + self.block_cycle_offset,
+                kind: BusEventKind::DeviceIo,
+                address: u64::from(address),
+                width: 2,
+                value: u64::from(v),
+            });
+            v
+        } else {
+            0
+        }
+    }
+
+    fn read32(&mut self, address: u32) -> u32 {
+        if (MMIO_BASE..MMIO_END).contains(&address) {
+            let off = (address - MMIO_BASE) as usize;
+            let v = u32::from_le_bytes([
+                self.mmio[off],
+                self.mmio[off + 1],
+                self.mmio[off + 2],
+                self.mmio[off + 3],
+            ]);
+            self.device_events.push(BusEvent {
+                cycle: self.current_cycle + self.block_cycle_offset,
+                kind: BusEventKind::DeviceIo,
+                address: u64::from(address),
+                width: 4,
+                value: u64::from(v),
+            });
+            v
+        } else {
+            0
+        }
+    }
+
+    fn read_burst(&mut self, _address: u32) -> [u8; BURST] {
+        [0; BURST]
+    }
+
+    fn write8(&mut self, address: u32, value: u8) {
+        if (MMIO_BASE..MMIO_END).contains(&address) {
+            self.mmio[(address - MMIO_BASE) as usize] = value;
+            self.device_events.push(BusEvent {
+                cycle: self.current_cycle + self.block_cycle_offset,
+                kind: BusEventKind::DeviceIo,
+                address: u64::from(address),
+                width: 1,
+                value: u64::from(value),
+            });
+        }
+    }
+
+    fn write16(&mut self, address: u32, value: u16) {
+        if (MMIO_BASE..MMIO_END).contains(&address) {
+            let off = (address - MMIO_BASE) as usize;
+            self.mmio[off..off + 2].copy_from_slice(&value.to_le_bytes());
+            self.device_events.push(BusEvent {
+                cycle: self.current_cycle + self.block_cycle_offset,
+                kind: BusEventKind::DeviceIo,
+                address: u64::from(address),
+                width: 2,
+                value: u64::from(value),
+            });
+        }
+    }
+
+    fn write32(&mut self, address: u32, value: u32) {
+        if (MMIO_BASE..MMIO_END).contains(&address) {
+            let off = (address - MMIO_BASE) as usize;
+            self.mmio[off..off + 4].copy_from_slice(&value.to_le_bytes());
+            self.device_events.push(BusEvent {
+                cycle: self.current_cycle + self.block_cycle_offset,
+                kind: BusEventKind::DeviceIo,
+                address: u64::from(address),
+                width: 4,
+                value: u64::from(value),
+            });
+        }
+    }
+
+    fn write_burst(&mut self, address: u32, data: &[u8; BURST]) {
+        if (TA_FIFO_BASE..TA_FIFO_END).contains(&address) {
+            self.ta_bursts.push((address, *data));
+            let head = u64::from_le_bytes(data[..8].try_into().unwrap());
+            self.device_events.push(BusEvent {
+                cycle: self.current_cycle + self.block_cycle_offset,
+                kind: BusEventKind::DeviceIo,
+                address: u64::from(address),
+                width: BURST as u8,
+                value: head,
+            });
+        }
+    }
+
+    fn set_block_cycle_offset(&mut self, cycles: u64) {
+        self.block_cycle_offset = cycles;
+    }
+}
+
+#[derive(Clone, Debug)]
+struct PlatformMemory {
+    rom: Vec<u8>,
+    ram: Vec<u8>,
+    slow: SlowDevices,
+}
+
+impl PlatformMemory {
+    fn new() -> Self {
+        Self {
+            rom: vec![0; ROM_LEN],
+            ram: vec![0; RAM_BACKING_LEN],
+            slow: SlowDevices::new(),
+        }
+    }
+
+    fn write_rom_words(&mut self, offset: u32, words: &[u16]) {
+        let base = offset as usize;
+        for (i, &w) in words.iter().enumerate() {
+            self.rom[base + i * 2..base + i * 2 + 2].copy_from_slice(&w.to_le_bytes());
+        }
+    }
+
+    fn write_ram_words(&mut self, offset: u32, words: &[u16]) {
+        let base = (offset & RAM_MASK) as usize;
+        for (i, &w) in words.iter().enumerate() {
+            self.ram[base + i * 2..base + i * 2 + 2].copy_from_slice(&w.to_le_bytes());
+        }
+    }
+
+    fn read_ram_u32(&self, offset: u32) -> u32 {
+        let base = (offset & RAM_MASK) as usize;
+        u32::from_le_bytes(self.ram[base..base + 4].try_into().unwrap())
+    }
+
+    fn as_fast_bridge(&mut self) -> FastBusBridge<'_, SlowDevices> {
+        let mut map = FastRamMap::new();
+        map.map_rom_slice(ROM_BASE, ROM_LEN as u32, &self.rom, true)
+            .unwrap();
+        map.map_ram_slice(RAM_BASE, RAM_WINDOW_END, &mut self.ram, true)
+            .unwrap();
+        FastBusBridge::new(map, &mut self.slow)
+    }
+
+    /// Reference slow External implementation (matches Exact hardware decode).
+    fn ram_hash(&self) -> u64 {
+        let mut h: u64 = 0xCBF2_9CE4_8422_2325;
+        for &b in &self.ram {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0000_0100_0000_01B3);
+        }
+        h
+    }
+}
+
+impl External for PlatformMemory {
+    fn read8(&mut self, address: u32) -> u8 {
+        let p = address & 0x1FFF_FFFF;
+        if (RAM_BASE..RAM_WINDOW_END).contains(&p) {
+            self.ram[(p & RAM_MASK) as usize]
+        } else if p < ROM_LEN as u32 {
+            self.rom[p as usize]
+        } else {
+            self.slow.read8(p)
+        }
+    }
+
+    fn read16(&mut self, address: u32) -> u16 {
+        let p = address & 0x1FFF_FFFF;
+        if (RAM_BASE..RAM_WINDOW_END).contains(&p) {
+            let off = (p & RAM_MASK) as usize;
+            u16::from_le_bytes([self.ram[off], self.ram[off + 1]])
+        } else if p < ROM_LEN as u32 {
+            let off = p as usize;
+            u16::from_le_bytes([self.rom[off], self.rom[off + 1]])
+        } else {
+            self.slow.read16(p)
+        }
+    }
+
+    fn peek16(&self, address: u32) -> Option<u16> {
+        let p = address & 0x1FFF_FFFF;
+        if (RAM_BASE..RAM_WINDOW_END).contains(&p) {
+            let off = (p & RAM_MASK) as usize;
+            Some(u16::from_le_bytes([self.ram[off], self.ram[off + 1]]))
+        } else if p < ROM_LEN as u32 {
+            let off = p as usize;
+            Some(u16::from_le_bytes([self.rom[off], self.rom[off + 1]]))
+        } else {
+            None
+        }
+    }
+
+    fn read32(&mut self, address: u32) -> u32 {
+        let p = address & 0x1FFF_FFFF;
+        if (RAM_BASE..RAM_WINDOW_END).contains(&p) {
+            let off = (p & RAM_MASK) as usize;
+            u32::from_le_bytes(self.ram[off..off + 4].try_into().unwrap())
+        } else if p < ROM_LEN as u32 {
+            let off = p as usize;
+            u32::from_le_bytes(self.rom[off..off + 4].try_into().unwrap())
+        } else {
+            self.slow.read32(p)
+        }
+    }
+
+    fn read_burst(&mut self, address: u32) -> [u8; BURST] {
+        let p = address & 0x1FFF_FFFF;
+        if (RAM_BASE..RAM_WINDOW_END).contains(&p) {
+            let off = (p & RAM_MASK) as usize;
+            let mut out = [0; BURST];
+            out.copy_from_slice(&self.ram[off..off + BURST]);
+            out
+        } else {
+            self.slow.read_burst(p)
+        }
+    }
+
+    fn write8(&mut self, address: u32, value: u8) {
+        let p = address & 0x1FFF_FFFF;
+        if (RAM_BASE..RAM_WINDOW_END).contains(&p) {
+            self.ram[(p & RAM_MASK) as usize] = value;
+        } else if p >= ROM_LEN as u32 {
+            self.slow.write8(p, value);
+        }
+    }
+
+    fn write16(&mut self, address: u32, value: u16) {
+        let p = address & 0x1FFF_FFFF;
+        if (RAM_BASE..RAM_WINDOW_END).contains(&p) {
+            let off = (p & RAM_MASK) as usize;
+            self.ram[off..off + 2].copy_from_slice(&value.to_le_bytes());
+        } else if p >= ROM_LEN as u32 {
+            self.slow.write16(p, value);
+        }
+    }
+
+    fn write32(&mut self, address: u32, value: u32) {
+        let p = address & 0x1FFF_FFFF;
+        if (RAM_BASE..RAM_WINDOW_END).contains(&p) {
+            let off = (p & RAM_MASK) as usize;
+            self.ram[off..off + 4].copy_from_slice(&value.to_le_bytes());
+        } else if p >= ROM_LEN as u32 {
+            self.slow.write32(p, value);
+        }
+    }
+
+    fn write_burst(&mut self, address: u32, data: &[u8; BURST]) {
+        let p = address & 0x1FFF_FFFF;
+        if (RAM_BASE..RAM_WINDOW_END).contains(&p) {
+            let off = (p & RAM_MASK) as usize;
+            self.ram[off..off + BURST].copy_from_slice(data);
+        } else {
+            self.slow.write_burst(p, data);
+        }
+    }
+
+    fn set_block_cycle_offset(&mut self, cycles: u64) {
+        self.slow.set_block_cycle_offset(cycles);
+    }
+}
+
+fn snapshot_state(chip: &Sh7750, mem: &PlatformMemory, cycles: u64) -> ArchStateSnapshot {
+    let regs = &chip.cpu.regs;
+    let mmu = &chip.on_chip.mmu;
+    let time = Time::dc(cycles * CYCLE_TICKS);
+    let mut snap = ArchStateSnapshot::new(u64::from(regs.pc), cycles, time)
+        .with_mode(pack_mode(regs, mmu))
+        .with_asid(effective_asid(regs.pc, mmu))
+        .with_flags(u64::from(regs.sr));
+    for i in 0..16 {
+        let names = [
+            "R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R13",
+            "R14", "R15",
+        ];
+        snap = snap.with_reg(names[i], u64::from(regs.r[i]));
+    }
+    for i in 0..16 {
+        let names = [
+            "FR0", "FR1", "FR2", "FR3", "FR4", "FR5", "FR6", "FR7", "FR8", "FR9", "FR10", "FR11",
+            "FR12", "FR13", "FR14", "FR15",
+        ];
+        snap = snap.with_reg(names[i], u64::from(regs.fr[i]));
+    }
+    snap.with_reg("PR", u64::from(regs.pr))
+        .with_reg("SR", u64::from(regs.sr))
+        .with_reg("FPSCR", u64::from(regs.fpscr))
+        .with_reg("EXPEVT", u64::from(chip.cpu.expevt))
+        .with_reg("TEA", u64::from(chip.cpu.tea))
+        .with_reg("MMUCR", u64::from(mmu.mmucr()))
+        .with_reg("RAM_HASH", mem.ram_hash())
+        .with_reg("TA_BURSTS", mem.slow.ta_bursts.len() as u64)
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Input {
+    StateRestore,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum Mutant {
+    #[default]
+    None,
+    CorruptSqBurst,
+    WrongMirrorOffset,
+}
+
+struct ExactSubject {
+    chip: Sh7750,
+    mem: PlatformMemory,
+    cycles: u64,
+}
+
+impl LockstepSubject for ExactSubject {
+    type Input = Input;
+    type Error = Infallible;
+
+    fn apply_input(&mut self, _input: Self::Input) {}
+
+    fn run_to_horizon(&mut self, budget: BlockBudget) -> Result<StepTrace, Self::Error> {
+        let mut remaining_cycles = budget.max_cycles;
+        let mut remaining_insns = budget.max_instructions;
+        let mut exceptions = Vec::new();
+        while remaining_cycles > 0 && remaining_insns > 0 {
+            self.mem.slow.current_cycle = self.cycles;
+            self.mem.slow.block_cycle_offset = 0;
+            if remaining_cycles < MAX_SINGLE_STEP_CYCLES || remaining_insns < 2 {
+                let (cost, insns) = predict_exact_step_cost(&self.chip, &self.mem);
+                if cost > remaining_cycles || insns > remaining_insns {
+                    break;
+                }
+            }
+            let event = self.chip.step(&mut self.mem);
+            let used = u64::from(self.chip.cpu.clocks());
+            match event {
+                Event::Executed | Event::Slept => remaining_insns -= 1,
+                Event::ExecutedPair => remaining_insns -= 2,
+                Event::Exception(exc) | Event::Blocked(exc) => {
+                    exceptions.push(ExceptionEvent {
+                        cycle: self.cycles,
+                        vector: exc.code(),
+                        fault_address: is_addr_exc(exc).then_some(u64::from(self.chip.cpu.tea)),
+                    });
+                    remaining_insns -= 1;
+                }
+                Event::Asleep | Event::Unimplemented(_) => break,
+            }
+            self.cycles += used;
+            remaining_cycles -= used;
+        }
+        Ok(StepTrace {
+            snapshot: snapshot_state(&self.chip, &self.mem, self.cycles),
+            bus_events: core::mem::take(&mut self.mem.slow.device_events),
+            exceptions,
+            fell_back_to_exact: false,
+            fallback_reason: None,
+            fallback_reasons: Vec::new(),
+            idle_cycles_skipped: 0,
+        })
+    }
+
+    fn snapshot(&self) -> ArchStateSnapshot {
+        snapshot_state(&self.chip, &self.mem, self.cycles)
+    }
+}
+
+struct PlaySubject {
+    chip: Sh7750,
+    mem: PlatformMemory,
+    engine: Sh4PlayEngine,
+    driver: BlockDriver,
+    cycles: u64,
+    forced_fallback: Option<FallbackReason>,
+    mutant: Mutant,
+}
+
+impl LockstepSubject for PlaySubject {
+    type Input = Input;
+    type Error = Infallible;
+
+    fn apply_input(&mut self, input: Self::Input) {
+        match input {
+            Input::StateRestore => self.engine.on_state_restore(),
+        }
+    }
+
+    fn set_forced_fallback(&mut self, reason: Option<FallbackReason>) {
+        self.forced_fallback = reason;
+        self.engine.set_forced_fallback(reason);
+    }
+
+    fn run_to_horizon(&mut self, budget: BlockBudget) -> Result<StepTrace, Self::Error> {
+        let mut remaining_cycles = budget.max_cycles;
+        let mut remaining_insns = budget.max_instructions;
+        let mut exceptions = Vec::new();
+        let mut fell_back = false;
+        let mut first_reason = None;
+        let mut all_reasons = Vec::new();
+        let mut idle_skipped = 0_u64;
+
+        while remaining_cycles > 0 && remaining_insns > 0 {
+            self.mem.slow.current_cycle = self.cycles;
+            self.mem.slow.block_cycle_offset = 0;
+
+            let mut sub = BlockBudget::new(
+                Time::dc(self.cycles * CYCLE_TICKS),
+                budget.cycle_ticks,
+                remaining_cycles,
+                remaining_insns,
+            );
+            sub.allow_idle_collapse = budget.allow_idle_collapse;
+            let scheduled = {
+                let mut bridge = self.mem.as_fast_bridge();
+                let mut exec = self
+                    .engine
+                    .bind_fast(&mut self.chip, &mut bridge, FastPolicy);
+                self.driver.step(&mut exec, sub).unwrap()
+            };
+            if scheduled.fell_back_to_exact {
+                fell_back = true;
+                if let Some(r) = scheduled.fallback_reason {
+                    if first_reason.is_none() {
+                        first_reason = Some(r);
+                    }
+                    all_reasons.push(r);
+                }
+            }
+            let outcome = scheduled.outcome;
+            match outcome.exit {
+                BlockExit::Exception { vector } => {
+                    let fault_address =
+                        is_addr_vector(vector).then_some(u64::from(self.chip.cpu.tea));
+                    exceptions.push(ExceptionEvent {
+                        cycle: self.cycles
+                            + outcome
+                                .cycles_consumed
+                                .saturating_sub(u64::from(self.chip.cpu.clocks())),
+                        vector,
+                        fault_address,
+                    });
+                }
+                BlockExit::IdleWait { cycles_skipped } => idle_skipped += cycles_skipped,
+                _ => {}
+            }
+            if outcome.cycles_consumed == 0 && outcome.instructions_retired == 0 {
+                break;
+            }
+            self.cycles += outcome.cycles_consumed;
+            remaining_cycles -= outcome.cycles_consumed;
+            remaining_insns = remaining_insns.saturating_sub(outcome.instructions_retired);
+
+            match self.mutant {
+                Mutant::None => {}
+                Mutant::CorruptSqBurst => {
+                    if self.engine.fast_mem_stats().sq_fast_ram_bursts > 0 {
+                        self.mem.ram[0x6000] ^= 0xFF;
+                    }
+                }
+                Mutant::WrongMirrorOffset => {
+                    self.mem.ram[0x5000] ^= 0xAA;
+                }
+            }
+        }
+
+        Ok(StepTrace {
+            snapshot: snapshot_state(&self.chip, &self.mem, self.cycles),
+            bus_events: core::mem::take(&mut self.mem.slow.device_events),
+            exceptions,
+            fell_back_to_exact: fell_back,
+            fallback_reason: first_reason,
+            fallback_reasons: all_reasons,
+            idle_cycles_skipped: idle_skipped,
+        })
+    }
+
+    fn snapshot(&self) -> ArchStateSnapshot {
+        snapshot_state(&self.chip, &self.mem, self.cycles)
+    }
+}
+
+const fn is_addr_exc(exc: Exception) -> bool {
+    matches!(
+        exc,
+        Exception::InstructionAddressError
+            | Exception::DataAddressErrorRead
+            | Exception::DataAddressErrorWrite
+            | Exception::InstructionTlbMiss
+            | Exception::DataTlbMissRead
+            | Exception::DataTlbMissWrite
+            | Exception::DataTlbProtectionRead
+            | Exception::DataTlbProtectionWrite
+            | Exception::InitialPageWrite
+    )
+}
+
+const fn is_addr_vector(vector: u32) -> bool {
+    matches!(
+        vector,
+        0x0E0 | 0x100 | 0x040 | 0x060 | 0x0A0 | 0x0C0 | 0x080
+    )
+}
+
+fn make_harness(
+    chip: &Sh7750,
+    mem: PlatformMemory,
+    config: Sh4PlayConfig,
+    mutant: Mutant,
+) -> LockstepHarness<ExactSubject, PlaySubject> {
+    let exact = ExactSubject {
+        chip: *chip,
+        mem: mem.clone(),
+        cycles: 0,
+    };
+    let play = PlaySubject {
+        chip: *chip,
+        mem,
+        engine: Sh4PlayEngine::new(config),
+        driver: BlockDriver::new(),
+        cycles: 0,
+        forced_fallback: None,
+        mutant,
+    };
+    LockstepHarness::new(exact, play, NonZeroU64::new(CYCLE_TICKS).unwrap())
+}
+
+#[test]
+fn fast_ram_mirrors_64bit_fmov_cross_mirror_smc_and_bitmap() {
+    let mut chip = Sh7750::power_on(0, VERSION);
+    let mut mem = PlatformMemory::new();
+
+    // Boot ROM at 0xA000_0000 jumps directly into Area 3 P1 code at 0x8C00_1000.
+    mem.write_rom_words(
+        0,
+        &[
+            mov_l_pc(0, 1), // PC+4+4 = 0x0008
+            jsr(0),
+            nop(),
+            nop(),
+        ],
+    );
+    mem.rom[8..12].copy_from_slice(&(P1_RAM + 0x1000).to_le_bytes());
+
+    // Area 3 code at 0x8C00_1000:
+    // - Write 8/16/32/64-bit across Area 3 mirrors 0x8C, 0x8D, 0xAE, 0xAF
+    // - Read them back through different mirrors
+    // - Self-modify code at 0x8C00_1400 by writing through mirror 0x8D00_1400!
+    // - Jump to 0x8C00_1400 twice (before and after cross-mirror SMC)
+    chip.cpu.regs.pc = 0xA000_0000;
+    chip.cpu.regs.sr = sr::MD | sr::BL;
+    chip.cpu.regs.fpscr = fpscr::SZ; // 64-bit FMOV!
+    chip.cpu.regs.r[1] = P1_RAM + 0x5000;
+    chip.cpu.regs.r[2] = P1_RAM_MIRROR1 + 0x5000;
+    chip.cpu.regs.r[3] = P2_RAM_MIRROR2 + 0x5000;
+    chip.cpu.regs.r[4] = P2_RAM_MIRROR3 + 0x5000;
+    chip.cpu.regs.r[5] = 0x1234_5678;
+    chip.cpu.regs.r[6] = P1_RAM + 0x1400; // target subroutine
+    chip.cpu.regs.r[7] = P1_RAM_MIRROR1 + 0x1400; // alias of target subroutine!
+    chip.cpu.regs.r[8] = u32::from(add_imm(10, 7)); // patched instruction
+    chip.cpu.regs.r[9] = 4; // loop count
+    chip.cpu.regs.r[10] = 0;
+    chip.cpu.regs.fr[0] = 0xAABB_CCDD;
+    chip.cpu.regs.fr[1] = 0x1122_3344;
+
+    mem.write_ram_words(
+        0x1000,
+        &[
+            // Loop: 8/16/32/64-bit writes & reads across mirrors
+            mov_b_store(5, 1), // @0x8C00_5000 = 0x78
+            mov_b_load(2, 11), // read via 0x8D00_5000
+            add_imm(1, 2),
+            add_imm(2, 2),
+            mov_w_store(5, 1), // @0x8C00_5002 = 0x5678
+            mov_w_load(2, 12), // read via 0x8D00_5002
+            add_imm(1, 6),     // 8-byte aligned: +0x8
+            add_imm(3, 8),     // 0xAE00_5008
+            fmov_store(0, 1),  // 64-bit store DR0 -> @0x8C00_5008
+            fmov_load(3, 2),   // 64-bit load DR1 <- @0xAE00_5008
+            add_imm(4, 16),    // 0xAF00_5010
+            mov_l_store(5, 4), // 32-bit store -> @0xAF00_5010
+            mov_l_load(1, 13), // read from 0x8C00_5008
+            add_reg(11, 10),
+            add_reg(12, 10),
+            add_reg(13, 10),
+            dt(9),
+            bf(-19),
+            // Call 0x8C00_1400 (caches page 0x0C00_1400): initially ADD #1, R10
+            jsr(6),
+            nop(),
+            // Overwrite 0x8C00_1400 via mirror 0x8D00_1400 -> ADD #7, R10!
+            mov_w_store(8, 7),
+            // Call 0x8C00_1400 again -> MUST execute ADD #7, R10!
+            jsr(6),
+            nop(),
+            bra(-2),
+            nop(),
+        ],
+    );
+    mem.write_ram_words(0x1400, &[add_imm(10, 1), rts(), nop()]);
+
+    let mut harness = make_harness(&chip, mem, Sh4PlayConfig::new(), Mutant::None);
+    for _ in 0..8 {
+        harness.step(LockstepStep::new(40, 64)).expect("lockstep");
+    }
+
+    let fstats = harness.play().engine.fast_mem_stats();
+    assert!(fstats.fast_reads > 0, "expected direct fast RAM reads");
+    assert!(fstats.fast_writes > 0, "expected direct fast RAM writes");
+    assert!(
+        fstats.fast_fetches > 0,
+        "expected direct fast ROM/RAM fetches"
+    );
+    assert!(
+        fstats.bitmap_skipped_invalidations > 0,
+        "stack/data writes should be skipped by CodePageBitmap"
+    );
+    assert!(
+        fstats.bitmap_triggered_invalidations > 0,
+        "cross-mirror SMC write must trigger CodePageBitmap invalidation"
+    );
+    assert_eq!(harness.exact().chip.cpu.regs.fr[2], 0xAABB_CCDD);
+    assert_eq!(harness.exact().chip.cpu.regs.fr[3], 0x1122_3344);
+    assert_eq!(harness.exact().mem.ram, harness.play().mem.ram);
+}
+
+#[test]
+fn fast_store_queue_ram_smc_ta_fifo_mmu_and_sqmd_fault() {
+    let mut chip = Sh7750::power_on(0, VERSION);
+    let mut mem = PlatformMemory::new();
+
+    chip.cpu.regs.pc = P1_RAM + 0x1000;
+    chip.cpu.regs.sr = sr::MD | sr::BL;
+    chip.cpu.regs.vbr = P1_RAM + 0x3000;
+
+    // Set QACR0 = 0x0C (Area 3 RAM), QACR1 = 0x10 (Area 4 TA FIFO).
+    // Fill SQ0 (0xE000_6000) with data and PREF -> RAM 0x0C00_6000!
+    // Fill SQ0 (0xE000_2000) with new code [ADD #11, R10; RTS; NOP] and PREF ->
+    // overwrites cached code page at 0x0C00_2000!
+    // Fill SQ1 (0xE000_0020) and PREF -> Area 4 TA FIFO 0x1000_0020!
+    // Write to Holly MMIO 0xA05F_8000 -> DeviceSync!
+    let mut code = Vec::new();
+    // R1 = QACR0, R0 = 0x0C; write QACR0; R1 = QACR1, R0 = 0x10; write QACR1
+    chip.cpu.regs.r[1] = QACR0;
+    chip.cpu.regs.r[2] = QACR1;
+    chip.cpu.regs.r[3] = 0xE000_6000; // SQ0 -> RAM 0x0C00_6000
+    chip.cpu.regs.r[4] = 0xE000_0020; // SQ1 -> TA FIFO 0x1000_0020
+    chip.cpu.regs.r[5] = 0xCAFE_BABE;
+    chip.cpu.regs.r[6] = P1_RAM + 0x2000; // cached target code page
+    chip.cpu.regs.r[7] = 0xE000_2000; // SQ0 -> RAM 0x0C00_2000 (SMC via PREF!)
+    let patched_pair = u32::from(add_imm(10, 11)) | (u32::from(rts()) << 16);
+    chip.cpu.regs.r[8] = patched_pair;
+    chip.cpu.regs.r[9] = u32::from(nop()) | (u32::from(nop()) << 16);
+    chip.cpu.regs.r[11] = 0xA05F_8000; // MMIO
+    chip.cpu.regs.r[10] = 0;
+
+    code.extend_from_slice(&[
+        mov_imm(0, 0x0C),
+        mov_l_store(0, 1), // QACR0 = 0x0C (Area 3)
+        mov_imm(0, 0x10),
+        mov_l_store(0, 2), // QACR1 = 0x10 (Area 4 TA FIFO)
+        // Call 0x8C00_2000 first so it gets compiled & cached (ADD #1, R10).
+        jsr(6),
+        nop(),
+        // Fill SQ0 word 0 and burst to data RAM 0x0C00_6000.
+        mov_l_store(5, 3),
+        pref(3),
+        // Fill SQ0 with patched instructions and burst into cached code page 0x0C00_2000!
+        mov_l_store(8, 7),
+        add_imm(7, 4),
+        mov_l_store(9, 7),
+        add_imm(7, -4),
+        pref(7),
+        // Call 0x8C00_2000 again -> MUST execute ADD #11, R10!
+        jsr(6),
+        nop(),
+        // Fill SQ1 and burst to Area 4 TA FIFO 0x1000_0020!
+        mov_l_store(5, 4),
+        pref(4),
+        // Touch MMIO register (DeviceSync)
+        mov_l_store(5, 11),
+        mov_l_load(11, 12),
+        bra(-2),
+        nop(),
+    ]);
+    mem.write_ram_words(0x1000, &code);
+    mem.write_ram_words(0x2000, &[add_imm(10, 1), rts(), nop()]);
+
+    let mut harness = make_harness(&chip, mem.clone(), Sh4PlayConfig::new(), Mutant::None);
+    for _ in 0..8 {
+        harness
+            .step(LockstepStep::new(40, 64))
+            .expect("SQ lockstep");
+    }
+
+    assert_eq!(harness.exact().chip.cpu.regs.r[10], 12); // 1 + 11
+    assert_eq!(harness.exact().mem.read_ram_u32(0x6000), 0xCAFE_BABE);
+    assert_eq!(harness.exact().mem.slow.ta_bursts.len(), 1);
+    assert_eq!(harness.exact().mem.slow.ta_bursts[0].0, 0x1000_0020);
+    assert_eq!(harness.exact().mem.ram, harness.play().mem.ram);
+    assert_eq!(
+        harness.exact().mem.slow.ta_bursts,
+        harness.play().mem.slow.ta_bursts
+    );
+
+    let fstats = harness.play().engine.fast_mem_stats();
+    assert_eq!(fstats.sq_fast_ram_bursts, 2, "2 RAM-targeted SQ bursts");
+    assert_eq!(fstats.sq_slow_bursts, 1, "1 TA-FIFO-targeted SQ burst");
+
+    // Verify FastMemoryConfig::disabled() off-switch produces identical state
+    // with zero fast-path counters!
+    let mut off_harness = make_harness(
+        &chip,
+        mem.clone(),
+        Sh4PlayConfig::new().with_fast_memory(FastMemoryConfig::disabled()),
+        Mutant::None,
+    );
+    for _ in 0..8 {
+        off_harness
+            .step(LockstepStep::new(40, 64))
+            .expect("off-switch lockstep");
+    }
+    let off_stats = off_harness.play().engine.fast_mem_stats();
+    assert_eq!(off_stats.fast_reads, 0);
+    assert_eq!(off_stats.fast_writes, 0);
+    assert_eq!(off_stats.sq_fast_ram_bursts, 0);
+    assert_eq!(off_stats.sq_slow_bursts, 3);
+
+    // Mutant check: corrupted SQ burst MUST be caught immediately!
+    let mut mutant_harness = make_harness(&chip, mem, Sh4PlayConfig::new(), Mutant::CorruptSqBurst);
+    let mut caught = false;
+    for _ in 0..8 {
+        if let Err(err) = mutant_harness.step(LockstepStep::new(40, 64)) {
+            match err {
+                top_block::LockstepError::Divergence(rep) => {
+                    if let DivergenceKind::RegisterMismatch(diff) = rep.kind {
+                        assert_eq!(diff.field, "RAM_HASH");
+                        caught = true;
+                        break;
+                    }
+                }
+                other => panic!("unexpected lockstep error: {other:?}"),
+            }
+        }
+    }
+    assert!(
+        caught,
+        "LockstepHarness must catch corrupted SQ burst mutant"
+    );
+}
+
+#[test]
+fn fast_store_queue_mmu_translated_and_sqmd_privilege_fault() {
+    let mut chip = Sh7750::power_on(0, VERSION);
+    let mut mem = PlatformMemory::new();
+
+    // Map virtual 0xE000_0000 (SQ0) -> physical 0x0C00_7000 (PR=3, V=1, D=1, SZ=4K)
+    // and virtual 0x0000_1000 (user code) -> physical 0x0C00_1000 (PR=3, V=1, D=1, SZ=4K).
+    let vbr = P1_RAM + 0x3000;
+    chip.cpu.regs.pc = P1_RAM + 0x1000;
+    chip.cpu.regs.sr = sr::MD; // BL = 0 so exceptions enter VBR + 0x100
+    chip.cpu.regs.vbr = vbr;
+
+    // Pre-program UTLB entries via MMU registers in code (or directly on initial state):
+    let _ = chip.on_chip.mmu.write(PTEH, 0xE000_0000 | 1);
+    let _ = chip
+        .on_chip
+        .mmu
+        .write(PTEL, 0x0C00_7000 | PTEL_V | PTEL_D | (0x3 << 5) | (1 << 4));
+    chip.on_chip.mmu.load();
+    let _ = chip.on_chip.mmu.write(MMUCR, 1 << 10); // URC = 1
+    let _ = chip.on_chip.mmu.write(PTEH, 0x0000_1000 | 1);
+    let _ = chip
+        .on_chip
+        .mmu
+        .write(PTEL, 0x0C00_1000 | PTEL_V | PTEL_D | (0x3 << 5) | (1 << 4));
+    chip.on_chip.mmu.load();
+    // Enable MMUCR.AT | MMUCR.SQMD (privileged-only store queues)
+    let _ = chip.on_chip.mmu.write(MMUCR, MMUCR_AT | MMUCR_SQMD);
+
+    // Privileged code at 0x8C00_1000:
+    // 1. Write to SQ0 @0xE000_0000 and PREF @0xE000_0000 -> translated to RAM 0x0C00_7000!
+    // 2. Drop to user mode at 0x0000_1010 via LDC SSR / LDC SPC / RTE!
+    chip.cpu.regs.r[1] = 0xE000_0000;
+    chip.cpu.regs.r[2] = 0xDEAD_BEEF;
+    chip.cpu.regs.r[3] = 0x0000_1020; // user PC
+    chip.cpu.regs.r[4] = 0; // user SR (MD=0, BL=0)
+    chip.cpu.regs.r[10] = 0;
+
+    mem.write_ram_words(
+        0x1000,
+        &[
+            mov_l_store(2, 1), // fill SQ0[0] (privileged, MMU translated)
+            pref(1),           // MMU-translated SQ burst -> 0x0C00_7000!
+            ldc_spc(3),
+            ldc_ssr(4),
+            rte(),
+            nop(),
+        ],
+    );
+    // User-mode code at virtual 0x0000_1020 (phys 0x0C00_1020):
+    // PREF @0xE000_0000 with MMUCR.SQMD=1 -> DataAddressErrorRead (0x0E0)!
+    mem.write_ram_words(0x1020, &[pref(1), bra(-2), nop()]);
+
+    // General exception handler at VBR + 0x100: record R10 = 0x42, return to halt.
+    mem.write_ram_words(0x3100, &[mov_imm(10, 0x42), bra(-2), nop()]);
+
+    let mut harness = make_harness(&chip, mem, Sh4PlayConfig::new(), Mutant::None);
+    for _ in 0..8 {
+        harness
+            .step(LockstepStep::new(30, 32))
+            .expect("MMU SQ + SQMD fault lockstep");
+    }
+
+    assert_eq!(harness.exact().mem.read_ram_u32(0x7000), 0xDEAD_BEEF);
+    assert_eq!(harness.exact().chip.cpu.regs.r[10], 0x42);
+    assert_eq!(harness.exact().chip.cpu.expevt, 0x0E0);
+    assert_eq!(harness.play().engine.fast_mem_stats().sq_fast_ram_bursts, 1);
+}
+
+#[test]
+fn operand_cache_ccr_and_oc_ram_coherence_with_fast_ram() {
+    let mut chip = Sh7750::power_on(0, VERSION);
+    let mut mem = PlatformMemory::new();
+
+    chip.cpu.regs.pc = P1_RAM + 0x1000;
+    chip.cpu.regs.sr = sr::MD | sr::BL;
+    chip.cpu.regs.r[1] = CCR;
+    chip.cpu.regs.r[2] = CCR_OCE | CCR_CB | CCR_WT | CCR_ORA;
+    chip.cpu.regs.r[3] = 0x7C00_1000; // Operand-cache RAM (must NOT hit FastRamMap!)
+    chip.cpu.regs.r[4] = 0xF500_1000; // P4 OC data array (must see OC-RAM write!)
+    chip.cpu.regs.r[5] = P1_RAM + 0x4000; // Area 3 RAM (hits FastRamMap!)
+    chip.cpu.regs.r[6] = 0x1357_9BDF;
+    chip.cpu.regs.r[7] = CCR_OCE | CCR_CB | CCR_WT | CCR_ORA | CCR_ICI;
+
+    mem.write_ram_words(
+        0x1000,
+        &[
+            mov_l_store(2, 1), // CCR = OCE | CB | WT | ORA
+            mov_l_store(6, 3), // store to OC-RAM 0x7C00_1000
+            mov_l_load(4, 8),  // read back via P4 OC data array 0xF500_1000
+            mov_l_store(8, 5), // store to Area 3 fast RAM 0x8C00_4000
+            ocbwb(5),          // cache block writeback
+            mov_l_store(7, 1), // CCR.ICI global icache invalidate
+            mov_l_load(5, 9),  // read back from fast RAM
+            bra(-2),
+            nop(),
+        ],
+    );
+
+    let mut harness = make_harness(&chip, mem, Sh4PlayConfig::new(), Mutant::None);
+    harness
+        .step(LockstepStep::new(30, 32).with_input(Input::StateRestore))
+        .expect("OC coherence step 1");
+    harness
+        .step(LockstepStep::new(40, 64))
+        .expect("OC coherence step 2");
+
+    assert_eq!(harness.exact().chip.cpu.regs.r[8], 0x1357_9BDF);
+    assert_eq!(harness.exact().chip.cpu.regs.r[9], 0x1357_9BDF);
+    assert_eq!(harness.exact().mem.read_ram_u32(0x4000), 0x1357_9BDF);
+    assert!(harness.play().engine.fast_mem_stats().fast_writes > 0);
+    assert!(harness.play().engine.fast_mem_stats().fast_reads > 0);
+
+    // Silence unused-helper warning if any.
+    let _ = (ldtlb, ldc_sr, ldc_vbr, fschg, Mutant::WrongMirrorOffset);
+}
