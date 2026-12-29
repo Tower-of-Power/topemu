@@ -625,6 +625,21 @@ impl<'a> SparseCdl<'a> {
         )
     }
 
+    /// Start an independent, opt-in transfer and writer provenance recorder
+    /// using the same validated composition.
+    ///
+    /// # Errors
+    /// Returns [`DebugError::InvalidTarget`] for an invalid provenance configuration.
+    pub fn provenance(
+        &self,
+        segment: top_host_api::evidence::ContinuitySegment,
+        cut: Time,
+        config: top_host_api::provenance::ProvenanceConfig,
+    ) -> Result<super::provenance::ProvenanceRecorder<'a>, DebugError> {
+        let dictionary = EvidenceView::new(self.producers, self.stores, self.planes, &[], 0)?;
+        super::provenance::ProvenanceRecorder::new(dictionary, segment, cut, config)
+    }
+
     /// Apply a newly retained batch once, in semantic order. Supply all
     /// fragments of each event together, after discovery/replay is settled.
     /// A full directory drops the whole offending event, never an old page.

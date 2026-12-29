@@ -9,6 +9,7 @@ pub use top_bus::av::{ViewId, ViewSet};
 
 pub mod evidence;
 mod family;
+pub mod provenance;
 pub use family::*;
 use family::{family_accessors, with_families};
 mod workspace;
@@ -3733,6 +3734,16 @@ pub trait Probe {
 
     /// Optional read-only, family-neutral physical evidence (ADR-0084).
     fn physical_evidence(&self) -> Option<&dyn evidence::PhysicalEvidence> {
+        None
+    }
+
+    /// Optional family-neutral ordered transfer and writer provenance (RE-CORE-14).
+    fn transfer_provenance(&self) -> Option<&dyn provenance::TransferProvenance> {
+        None
+    }
+
+    /// Optional mutable access to ordered transfer and writer provenance (RE-CORE-14).
+    fn transfer_provenance_mut(&mut self) -> Option<&mut dyn provenance::TransferProvenance> {
         None
     }
 

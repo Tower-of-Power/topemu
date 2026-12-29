@@ -106,8 +106,12 @@ const fn edit(level: u8) -> FamilyCommand {
 
 #[test]
 fn legacy_probe_has_no_physical_evidence() {
-    let probe: &dyn Probe = &Bare;
+    let mut bare = Bare;
+    let probe: &dyn Probe = &bare;
     assert!(probe.physical_evidence().is_none());
+    assert!(probe.transfer_provenance().is_none());
+    let probe_mut: &mut dyn Probe = &mut bare;
+    assert!(probe_mut.transfer_provenance_mut().is_none());
 }
 
 #[test]
