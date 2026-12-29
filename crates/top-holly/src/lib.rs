@@ -56,21 +56,26 @@
 //! | `005F7400–005F74FF` | G1 bus: GD-ROM DMA | `bus_dma.rs` |
 //! | `005F7800–005F7CFF` | G2 bus and graphics: DMA channels | `bus_dma.rs` |
 //! | `005F8000–005F9FFF` | `PowerVR2` CORE registers | `core_regs.rs`, `render.rs` |
-//! | `04000000–047FFFFF` | Texture memory, 64-bit access path, 8 MiB | `vram.rs` |
-//! | `05000000–057FFFFF` | Texture memory, 32-bit access path, 8 MiB | `vram.rs` |
+//! | `04000000–047FFFFF` | Texture memory, 64-bit access path (8 MiB DC; `04000000–04FFFFFF` 16 MiB NAOMI) | `vram.rs` |
+//! | `05000000–057FFFFF` | Texture memory, 32-bit access path (8 MiB DC; `05000000–05FFFFFF` 16 MiB NAOMI) | `vram.rs` |
 //! | `10000000–107FFFFF` | TA FIFO: polygon path | `ta.rs` |
 //! | `10800000–10FFFFFF` | TA FIFO: YUV converter path | `yuv.rs` |
 //! | `11000000–11FFFFFF` | TA FIFO: direct texture path | `ta_dma.rs`, `vram.rs` |
 //!
 //! ## Behaviour and quirks
 //!
-//! 1. Texture memory is two 4 MiB SDRAM banks. The 32-bit path sees bank 0 at
-//!    offsets `000000–3FFFFF` and bank 1 at `400000–7FFFFF`. The 64-bit path
-//!    interleaves them: 32-bit word `n` of the 64-bit view is word `n / 2` of
-//!    bank `n % 2`. Textures use the 64-bit view. Frame buffers and display
+//! 1. Texture memory on Dreamcast is two 4 MiB SDRAM banks (8 MiB total,
+//!    [`vram::VramGeometry::DREAMCAST`]). On NAOMI and each NAOMI 2 CLX2 it is
+//!    two 8 MiB pages of two 4 MiB banks (16 MiB total,
+//!    [`vram::VramGeometry::NAOMI`], U-5841). Within each 8 MiB page the 32-bit
+//!    path sees bank 0 at offsets `000000–3FFFFF` and bank 1 at
+//!    `400000–7FFFFF`, while bit 23 selects the page on 16 MiB. The 64-bit path
+//!    interleaves the banks: 32-bit word `n` of the 64-bit view is word `n / 2`
+//!    of bank `n % 2`. Textures use the 64-bit view. Frame buffers and display
 //!    lists (region array, object lists, parameters) use the 32-bit view.
 //!    (banks: official \[1] §2.4; display lists: \[4] and the measurements
-//!    that `ta_bin.rs` cites; confidence high)
+//!    that `ta_bin.rs` cites, confidence high; 16 MiB NAOMI page/bank layout:
+//!    single-source \[5], U-5841)
 //! 2. The TA accepts input in units of 32 bytes. A 64-byte parameter is two
 //!    consecutive units. (official \[1] §3.4, confidence high)
 //! 3. A list is open from its first global parameter to its end-of-list
@@ -97,6 +102,7 @@
 //! - U-5244: time and edge cases of the G1, G2 and graphics DMA.
 //! - U-5228: how long a render takes.
 //! - U-5223: internal depth and colour precision of the ISP and the TSP.
+//! - U-5841: bank and page bit assignment in the 16 MiB NAOMI narrow VRAM view.
 //!
 //! ## References
 //!
@@ -110,6 +116,10 @@
 //!    "`PowerVR`". <https://mc.pp.se/dc/pvr.html>
 //! 4. `KallistiOS`, the homebrew system library: register, interrupt event
 //!    and parameter declarations. <https://github.com/KallistiOS/KallistiOS>
+//! 5. `docs/research/naomi/README.md` §§1, 3, `docs/research/naomi/plan.md`
+//!    §2.2, and `docs/unknowns/U-5841-naomi-vram-banks.md` (16 MiB CLX2 VRAM
+//!    geometry, citing MAME `src/mame/sega/naomi.cpp:1313–1320,1532–1537` and
+//!    Flycast `core/hw/pvr/pvr_mem.h:21–34`).
 
 #![no_std]
 #![forbid(unsafe_code)]

@@ -28,6 +28,7 @@
 //!
 //! See the crate root.
 
+use top_pvr2_format::VramGeometry;
 use top_pvr2_format::region::{RegionControl, RegionEntry};
 
 use crate::frame::into;
@@ -41,6 +42,7 @@ use crate::shade::Accumulators;
 pub struct Series {
     remaining: Cursor,
     scaler: Scaler,
+    geometry: VramGeometry,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -50,14 +52,34 @@ struct Cursor {
 }
 
 impl Series {
-    /// All tiles of a render.
+    /// All tiles of a render using Dreamcast 8 MiB VRAM geometry.
     #[must_use]
     pub fn new(registers: &Registers) -> Self {
-        let (next, left) = Regions::start(registers);
+        Self::new_with(registers, VramGeometry::DREAMCAST)
+    }
+
+    /// All tiles of a render under `geometry` (`8 MiB` Dreamcast or `16 MiB`
+    /// NAOMI).
+    #[must_use]
+    pub fn new_with(registers: &Registers, geometry: VramGeometry) -> Self {
+        let (next, left) = Regions::start_with(registers, geometry);
         Self {
             remaining: Cursor { next, left },
             scaler: Scaler::default(),
+            geometry,
         }
+    }
+
+    /// All tiles of a render sized to [`Snapshot::geometry`].
+    #[must_use]
+    pub fn for_snapshot(snapshot: &Snapshot<'_>) -> Self {
+        Self::new_with(&snapshot.registers, snapshot.geometry())
+    }
+
+    /// VRAM geometry used for region walks and frame-buffer writeback.
+    #[must_use]
+    pub const fn geometry(&self) -> VramGeometry {
+        self.geometry
     }
 
     /// Gives the next tiles to `canvases`, one each. Returns the canvases that
@@ -108,13 +130,19 @@ impl Series {
     ) {
         for canvas in canvases {
             while let Some(control) = canvas.picture.take() {
-                self.scaler
-                    .tile(&snapshot.registers, control, &canvas.buffers, store);
+                self.scaler.tile(
+                    &snapshot.registers,
+                    control,
+                    &canvas.buffers,
+                    self.geometry,
+                    store,
+                );
                 canvas.draw(snapshot);
             }
         }
         if self.remaining.left == 0 {
-            self.scaler.finish(&snapshot.registers, store);
+            self.scaler
+                .finish(&snapshot.registers, self.geometry, store);
         }
     }
 }

@@ -25,14 +25,19 @@
 //! 6. Reads are always on the 32-bit path. (official \[1] §8.4.2: the start
 //!    address has no path bit; confidence high)
 //!
+//! ## Known unknowns
+//!
+//! U-5242 and U-5841 (16 MiB NAOMI narrow-view page/bank layout).
+//!
 //! ## References
 //!
 //! 1. Sega Enterprises, *Dreamcast / `Dev.Box` System Architecture*.
 //! 2. `refsw-offline`, `src/refsw_lists.cpp`.
 //!    <https://github.com/skmp/refsw-offline>
+//! 3. `docs/research/naomi/README.md` §§1, 3, `docs/research/naomi/plan.md`
+//!    §2.2, and `docs/unknowns/U-5841-naomi-vram-banks.md`.
 
-use top_pvr2_format::bits;
-use top_pvr2_format::texture::{SIZE, view32_to_view64};
+use top_pvr2_format::{VramGeometry, bits};
 
 /// A pixel on its way to the screen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -54,7 +59,9 @@ pub const fn pixel_bytes(control: u32) -> u32 {
     }
 }
 
-/// Reads one pixel for each element of `line`, the first at `address`.
+/// Reads one pixel for each element of `line`, the first at `address`, using
+/// the VRAM geometry inferred from `memory` (`8 MiB` Dreamcast or `16 MiB`
+/// NAOMI).
 ///
 /// `memory` has the layout of [`crate::scene::Snapshot::memory`], `control` is
 /// the value of `FB_R_CTRL`.
@@ -63,20 +70,33 @@ pub const fn pixel_bytes(control: u32) -> u32 {
 ///
 /// When `memory` is shorter than 8 MiB.
 pub fn read_line(memory: &[u8], control: u32, address: u32, line: &mut [Output]) {
+    let geometry = VramGeometry::from_memory_len(memory.len());
+    read_line_with(memory, control, address, line, geometry);
+}
+
+/// Reads one pixel for each element of `line`, the first at `address`, under
+/// an explicit `geometry`.
+///
+/// # Panics
+///
+/// When `memory` is shorter than `geometry.bytes()`.
+pub fn read_line_with(
+    memory: &[u8],
+    control: u32,
+    address: u32,
+    line: &mut [Output],
+    geometry: VramGeometry,
+) {
     let size = pixel_bytes(control);
     let mut address = address;
     for output in line {
         let mut bytes = [0; 4];
         for (n, byte) in (0..size).zip(&mut bytes) {
-            *byte = memory[place(address.wrapping_add(n))];
+            *byte = memory[geometry.place_narrow(address.wrapping_add(n))];
         }
         *output = convert(control, u32::from_le_bytes(bytes));
         address = address.wrapping_add(size);
     }
-}
-
-const fn place(address: u32) -> usize {
-    view32_to_view64(address & (SIZE - 1)) as usize
 }
 
 fn convert(control: u32, pixel: u32) -> Output {

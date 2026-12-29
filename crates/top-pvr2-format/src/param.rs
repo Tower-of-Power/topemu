@@ -116,6 +116,7 @@
 
 use top_state::Pod;
 
+use crate::geometry::VramGeometry;
 use crate::texture::PixelFormat;
 use crate::{bit, bits};
 
@@ -685,6 +686,13 @@ impl TextureControl {
     pub const fn address(self) -> u32 {
         bits(self.0, 0, 21)
     }
+
+    /// Byte offset of the texture base in the 64-bit view, wrapped to
+    /// `geometry` (`8 MiB` on Dreamcast, `16 MiB` on NAOMI).
+    #[must_use]
+    pub const fn byte_address(self, geometry: VramGeometry) -> u32 {
+        geometry.wrap(self.address() << 3)
+    }
 }
 
 /// Layout of a polygon global parameter.
@@ -1089,4 +1097,10 @@ impl TileRect {
 #[must_use]
 pub const fn object_list_set_pointer(w: &[u32; 8]) -> u32 {
     w[1] & 0x00FF_FFFC
+}
+
+/// Word 1 of an object list set parameter wrapped to `geometry`.
+#[must_use]
+pub const fn object_list_set_pointer_in(w: &[u32; 8], geometry: VramGeometry) -> u32 {
+    geometry.wrap_word(w[1])
 }

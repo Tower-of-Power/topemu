@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! # `PowerVR2` memory and parameter formats
 //!
-//! **Used in:** the graphics block of the Sega Dreamcast system chip.
+//! **Used in:** the graphics block of the Sega Dreamcast (8 MiB VRAM), Sega
+//! NAOMI / NAOMI 2 (16 MiB VRAM per CLX2), and Sammy Atomiswave (8 MiB VRAM).
+//! (Dreamcast: official; NAOMI 16 MiB population: single-source via
+//! `docs/research/naomi/README.md`, `docs/research/naomi/plan.md` §2.2, and
+//! `docs/unknowns/U-5841-naomi-vram-banks.md`)
 //!
 //! ## Overview
 //!
@@ -13,6 +17,7 @@
 //!
 //! | Module | Content |
 //! |---|---|
+//! | [`geometry`] | Physical VRAM capacity (8 MiB / 16 MiB) and wide/narrow bank translation |
 //! | [`param`] | Tile accelerator input: control word, global and vertex parameters |
 //! | [`region`] | Region array and object lists |
 //! | [`texture`] | The two views of texture memory, texture formats, twiddled order |
@@ -22,6 +27,8 @@
 //! - U-5222: mip-map level offsets and texture format code 7 (resolved by
 //!   Sega's *System Architecture* §§3.6.2.4, 3.7.9.3).
 //! - U-5225: object-list entry code 110.
+//! - U-5841: bank and page bit assignment in the 16 MiB NAOMI narrow VRAM
+//!   view.
 //!
 //! ## References
 //!
@@ -30,9 +37,12 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod geometry;
 pub mod param;
 pub mod region;
 pub mod texture;
+
+pub use geometry::VramGeometry;
 
 /// Extracts `width` bits (1 to 31) of `word` starting at bit `lo`.
 #[must_use]

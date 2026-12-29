@@ -67,7 +67,8 @@
 //! ## Known unknowns
 //!
 //! U-5226 for the duration of both transfers, U-5235 for what sort DMA does
-//! with malformed blocks and what `SB_SDSTAW` shows on the way.
+//! with malformed blocks and what `SB_SDSTAW` shows on the way, and U-5841 for
+//! 16 MiB NAOMI direct texture bank/page addressing.
 //!
 //! ## References
 //!
@@ -75,6 +76,11 @@
 //!    developer documentation, 2 September 1999: §2.6.4 "Texture data
 //!    transfers", §2.6.5 "Display list transfers", §8.4.1.1 "System
 //!    registers".
+//! 2. `docs/research/naomi/README.md` §§1, 3, `docs/research/naomi/plan.md`
+//!    §2.2, and `docs/unknowns/U-5841-naomi-vram-banks.md` (16 MiB direct
+//!    texture window `11000000–11FFFFFF` / `13000000–13FFFFFF`, citing MAME
+//!    `src/mame/sega/naomi.cpp:1313–1320,1532–1537` and Flycast
+//!    `core/hw/pvr/pvr_mem.h:21–34`).
 
 use top_pvr2_format::param::{ParaType, Pcw};
 use top_state::Pod;
@@ -84,7 +90,7 @@ use crate::sb::{
     SB_SDLAS, SB_SDST, SB_SDSTAW, SB_SDWLT, error, normal,
 };
 use crate::ta::{FIFO_POLYGON, UNIT_WORDS};
-use crate::vram::Path;
+use crate::vram::{Path, VramGeometry};
 
 /// Bytes in one unit.
 pub const UNIT: u32 = 32;
@@ -285,6 +291,14 @@ impl TaDma {
         } else {
             Path::Narrow
         }
+    }
+
+    /// Layout and wrapped VRAM byte offset of a direct texture write to
+    /// `address` (`1100_0000..=11FF_FFFF` or `1300_0000..=13FF_FFFF`) under
+    /// `geometry` (`8 MiB` Dreamcast or `16 MiB` NAOMI).
+    #[must_use]
+    pub const fn texture_destination(&self, address: u32, geometry: VramGeometry) -> (Path, u32) {
+        (self.texture_path(address), geometry.wrap(address))
     }
 
     /// Destination of the next channel 2 unit; `None` when the channel does

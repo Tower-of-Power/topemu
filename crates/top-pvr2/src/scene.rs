@@ -8,7 +8,9 @@
 //! `top_pvr2_format::region`. (official \[1] §3.7.7, §3.7.8, confidence high)
 //!
 //! All addresses are on the 32-bit path of the texture memory. The memory is
-//! one block in the order of the 64-bit path, as `top-holly` keeps it.
+//! one block in the order of the 64-bit path, as `top-holly` keeps it: 8 MiB
+//! on Dreamcast ([`VramGeometry::DREAMCAST`]) or 16 MiB on NAOMI / NAOMI 2
+//! ([`VramGeometry::NAOMI`], U-5841).
 //!
 //! ## Behaviour and quirks
 //!
@@ -22,23 +24,20 @@
 //! 3. An object list goes on in another block at a link, and ends at a link
 //!    with the end bit. (official \[1] §3.7.8, confidence high)
 //! 4. An entry with the code `110` draws nothing. (U-5225)
-//! 5. A walk stops when it has read as many words as the memory has. The chip
-//!    would not stop. (U-5237)
+//! 5. A walk stops when it has read as many words as the populated VRAM has
+//!    (`geometry.words()`). The chip would not stop. (U-5237)
 //!
 //! ## Known unknowns
 //!
-//! U-5225 and U-5237.
+//! U-5225, U-5237, and U-5841 (16 MiB NAOMI narrow-view page/bank layout).
 //!
 //! ## References
 //!
-//! See the crate root.
+//! See the crate root (`docs/research/naomi/README.md`, `plan.md` §2.2, and
+//! `U-5841`).
 
-use top_pvr2_format::bit;
 pub use top_pvr2_format::region::{ListPointer, ObjectEntry, RegionEntry, TILE_PIXELS};
-use top_pvr2_format::texture::{SIZE, view32_to_view64};
-
-/// Words in the texture memory.
-const WORDS: u32 = SIZE / 4;
+use top_pvr2_format::{VramGeometry, bit};
 
 /// Raw values of the registers that a render reads.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -111,7 +110,8 @@ impl Registers {
 /// Everything a render reads.
 #[derive(Clone, Copy, Debug)]
 pub struct Snapshot<'a> {
-    /// The 8 MiB of texture memory, in the order of the 64-bit path.
+    /// Texture memory (8 MiB on Dreamcast, 16 MiB on NAOMI), in the order of
+    /// the 64-bit path.
     pub memory: &'a [u8],
     /// `PALETTE_RAM`.
     pub palette: &'a [u32; 1024],
@@ -121,14 +121,54 @@ pub struct Snapshot<'a> {
 }
 
 impl<'a> Snapshot<'a> {
-    /// The word at `address` on the 32-bit path.
+    /// Builds a snapshot explicitly bounded to `geometry` (`8 MiB` Dreamcast
+    /// or `16 MiB` NAOMI), slicing `memory` to `geometry.bytes_usize()`.
     ///
     /// # Panics
     ///
-    /// When the memory is shorter than 8 MiB.
+    /// When `memory` is shorter than `geometry.bytes()`.
+    #[must_use]
+    pub fn with_geometry(
+        memory: &'a [u8],
+        palette: &'a [u32; 1024],
+        fog_table: &'a [u32; 128],
+        registers: Registers,
+        geometry: VramGeometry,
+    ) -> Self {
+        Self {
+            memory: &memory[..geometry.bytes_usize()],
+            palette,
+            fog_table,
+            registers,
+        }
+    }
+
+    /// Physical VRAM geometry inferred from [`Self::memory`]:
+    /// [`VramGeometry::NAOMI`] when `memory.len() >= 16 MiB`, otherwise
+    /// [`VramGeometry::DREAMCAST`].
+    #[must_use]
+    pub const fn geometry(&self) -> VramGeometry {
+        VramGeometry::from_memory_len(self.memory.len())
+    }
+
+    /// The word at `address` on the 32-bit path, using [`Self::geometry`].
+    ///
+    /// # Panics
+    ///
+    /// When the memory is shorter than `self.geometry().bytes()`.
     #[must_use]
     pub fn word(&self, address: u32) -> u32 {
-        let place = view32_to_view64(address & !3) as usize;
+        self.word_with(address, self.geometry())
+    }
+
+    /// The word at `address` on the 32-bit path under an explicit `geometry`.
+    ///
+    /// # Panics
+    ///
+    /// When the memory is shorter than `geometry.bytes()`.
+    #[must_use]
+    pub fn word_with(&self, address: u32, geometry: VramGeometry) -> u32 {
+        let place = geometry.place_narrow(address & !3);
         let mut bytes = [0; 4];
         bytes.copy_from_slice(&self.memory[place..place + 4]);
         u32::from_le_bytes(bytes)
@@ -137,7 +177,7 @@ impl<'a> Snapshot<'a> {
     /// The entries of the region array, in drawing order.
     #[must_use]
     pub const fn regions(self) -> Regions<'a> {
-        let (next, left) = Regions::start(&self.registers);
+        let (next, left) = Regions::start_with(&self.registers, self.geometry());
         Regions::resume(self, next, left)
     }
 
@@ -145,7 +185,7 @@ impl<'a> Snapshot<'a> {
     #[must_use]
     pub const fn objects(self, list: ListPointer) -> Objects<'a> {
         let (next, left) = match list.address() {
-            Some(address) => (address, WORDS),
+            Some(address) => (address, self.geometry().words()),
             None => (0, 0),
         };
         Objects {
@@ -177,9 +217,10 @@ pub struct Regions<'a> {
 }
 
 impl<'a> Regions<'a> {
-    /// Address of the first entry, and the words that a walk may read.
-    pub(crate) const fn start(registers: &Registers) -> (u32, u32) {
-        (registers.region_base & 0x00FF_FFFC, WORDS)
+    /// Address of the first entry, and the words that a walk may read under
+    /// `geometry`.
+    pub(crate) const fn start_with(registers: &Registers, geometry: VramGeometry) -> (u32, u32) {
+        (registers.region_base & 0x00FF_FFFC, geometry.words())
     }
 
     /// The walk from a [`position`](Self::position) on.

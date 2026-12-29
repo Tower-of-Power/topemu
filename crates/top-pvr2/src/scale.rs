@@ -56,7 +56,7 @@
 use core::array;
 
 use top_pvr2_format::region::{RegionControl, TILE_PIXELS};
-use top_pvr2_format::{bit, bits};
+use top_pvr2_format::{VramGeometry, bit, bits};
 
 use crate::frame::store_line;
 use crate::isp::PIXELS;
@@ -86,6 +86,7 @@ impl Scaler {
         regs: &Registers,
         control: RegionControl,
         buffers: &[Accumulators],
+        geometry: VramGeometry,
         store: &mut impl FnMut(usize, &[u8]),
     ) {
         let x = control.tile_x();
@@ -95,13 +96,13 @@ impl Scaler {
         let rows = &buffers[..PIXELS];
         if step == 0 || step == ONE {
             for (y, row) in (top..).zip(rows.chunks_exact(TILE_PIXELS as usize)) {
-                store_line(regs, x, y, &horizontal(row, half), store);
+                store_line(regs, x, y, &horizontal(row, half), geometry, store);
             }
             return;
         }
 
         if self.next != Some((x, top)) {
-            self.finish(regs, store);
+            self.finish(regs, geometry, store);
         }
         for (y, row) in (top..).zip(rows.chunks_exact(TILE_PIXELS as usize)) {
             let below = horizontal(row, half);
@@ -113,7 +114,7 @@ impl Scaler {
                 self.destination = first.max(bits(regs.clip_y, 0, 10));
             } else {
                 let filtered = self.filter(regs, &below);
-                self.interpolate(regs, x, y - 1, filtered, store);
+                self.interpolate(regs, x, y - 1, filtered, geometry, store);
                 self.above = self.centre;
             }
             self.centre = below;
@@ -122,17 +123,22 @@ impl Scaler {
     }
 
     /// Complete the column by repeating its bottom line for both stages.
-    pub fn finish(&mut self, regs: &Registers, store: &mut impl FnMut(usize, &[u8])) {
+    pub fn finish(
+        &mut self,
+        regs: &Registers,
+        geometry: VramGeometry,
+        store: &mut impl FnMut(usize, &[u8]),
+    ) {
         let Some((x, end)) = self.next.take() else {
             return;
         };
         let last = self.filter(regs, &self.centre);
-        self.interpolate(regs, x, end - 1, last, store);
-        self.interpolate(regs, x, end, last, store);
+        self.interpolate(regs, x, end - 1, last, geometry, store);
+        self.interpolate(regs, x, end, last, geometry, store);
         if let Some(line) = self.pending.take() {
             // A step ending exactly at the column boundary is complete.
             if self.destination * bits(regs.scaler, 0, 16) <= end * ONE {
-                store_line(regs, x, self.destination - 1, &line, store);
+                store_line(regs, x, self.destination - 1, &line, geometry, store);
             }
         }
     }
@@ -159,6 +165,7 @@ impl Scaler {
         x: u32,
         end: u32,
         lower: Line,
+        geometry: VramGeometry,
         store: &mut impl FnMut(usize, &[u8]),
     ) {
         let step = bits(regs.scaler, 0, 16);
@@ -170,7 +177,7 @@ impl Scaler {
             // Reaching this sample proves that the previous step fits in
             // the column. Only the very last sample can be incomplete.
             if let Some(line) = &self.pending {
-                store_line(regs, x, self.destination - 1, line, store);
+                store_line(regs, x, self.destination - 1, line, geometry, store);
             }
             let fraction = position % ONE;
             self.pending = Some(array::from_fn(|column| {
