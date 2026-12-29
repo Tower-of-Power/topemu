@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
 //! # Holly system bus block: registers and interrupts
 //!
+//! **Used in:** Sega Dreamcast (HKT-3000), Sega NAOMI / NAOMI 2, and Sammy
+//! Atomiswave. (Dreamcast: official \[1]; NAOMI and Atomiswave: single-source
+//! \[3]\[4])
+//!
 //! ## Overview
 //!
 //! The system bus block starts at physical address `005F6800`. It gathers
-//! every interrupt source of the console outside the SH-4's own on-chip
-//! peripherals into three status registers, routes them through three mask
-//! sets to three interrupt levels, and controls the two DMA paths that feed
-//! the tile accelerator: channel 2 DMA and sort DMA. (official \[1] §8.4.1,
+//! every interrupt source outside the SH-4's own on-chip peripherals into
+//! three status registers, routes them through three mask sets to three
+//! interrupt levels, and controls the two DMA paths that feed the tile
+//! accelerator: channel 2 DMA and sort DMA. (official \[1] §8.4.1,
 //! confidence high)
 //!
 //! ## Register map
@@ -65,6 +69,12 @@
 //!    confidence high)
 //! 6. `SB_SFRES` resets the system when `7611` is written. (official \[1],
 //!    confidence medium)
+//! 7. G1 DMA completion (`SB_ISTNRM` bit 14, [`normal::G1_DMA_DONE`]) and the
+//!    external G1 device interrupt (`SB_ISTEXT` bit 0,
+//!    [`external::G1_EXTERNAL`]) are tracked independently on Dreamcast, NAOMI
+//!    and Atomiswave so cartridge, DIMM and optical-drive completion edges
+//!    never conflate with level-triggered external requests. (Dreamcast:
+//!    official \[1]; arcade boards: single-source \[3]\[4])
 //!
 //! The two DMA paths into the tile accelerator are in `ta_dma.rs`, the other
 //! DMA channels and the registers `140` to `154` in `bus_dma.rs`.
@@ -76,6 +86,11 @@
 //!    registers".
 //! 2. Hitachi / Renesas, *SH7750 Series Hardware Manual*, §19 "Interrupt
 //!    controller (INTC)", table of IRL interrupt codes and `INTEVT` values.
+//! 3. MAME contributors, `src/mame/sega/naomi.cpp:1297–1304,1346–1407` and
+//!    `src/mame/sega/naomig1.cpp:48–64` at commit
+//!    `163c0f30944484b8689670514e2d4e06ffbf1f40` (single-source).
+//! 4. MAME contributors, `src/mame/sega/dc_atomiswave.cpp:796–807` at commit
+//!    `7713cf7196a5f412c206117ce2c0d01320e5379f` (single-source).
 
 use top_state::Pod;
 
@@ -152,8 +167,11 @@ pub mod normal {
     pub const MAPLE_DMA_DONE: u32 = 12;
     /// Maple transfer ran into `VBlank`.
     pub const MAPLE_VBLANK_OVER: u32 = 13;
-    /// End of DMA: GD-ROM.
+    /// End of DMA: GD-ROM / G1 bus.
     pub const GD_DMA_DONE: u32 = 14;
+    /// Board-neutral alias of [`GD_DMA_DONE`] for G1 DMA completion (normal
+    /// bit 14, tracked separately from [`super::external::G1_EXTERNAL`]).
+    pub const G1_DMA_DONE: u32 = GD_DMA_DONE;
     /// End of DMA: AICA (G2 channel 0).
     pub const AICA_DMA_DONE: u32 = 15;
     /// End of DMA: G2 external device 1.
@@ -179,9 +197,12 @@ pub mod normal {
 /// Bit numbers of `SB_ISTEXT`. (official \[1], confidence high)
 pub mod external {
     pub const GD_ROM: u32 = 0;
+    /// Board-neutral alias of [`GD_ROM`] for the external G1 interrupt line.
+    pub const G1_EXTERNAL: u32 = GD_ROM;
     pub const AICA: u32 = 1;
     pub const MODEM: u32 = 2;
-    /// Expansion (G2 external) device, for example the broadband adapter.
+    /// Expansion (G2 external) device, for example the broadband adapter or
+    /// NAOMI DIMM mailbox external source 3.
     pub const EXPANSION: u32 = 3;
     pub const SOURCE_MASK: u32 = 0x0000_000F;
 }
@@ -202,6 +223,8 @@ pub mod error {
     pub const MAPLE_ILLEGAL_COMMAND: u32 = 11;
     pub const G1_ILLEGAL_ADDRESS: u32 = 12;
     pub const G1_GD_DMA_OVERRUN: u32 = 13;
+    /// Board-neutral alias of [`G1_GD_DMA_OVERRUN`] for G1 DMA overrun.
+    pub const G1_DMA_OVERRUN: u32 = G1_GD_DMA_OVERRUN;
     pub const G1_ROM_FLASH_ACCESS_DURING_DMA: u32 = 14;
     /// First of four bits: AICA, external 1, external 2, development port.
     pub const G2_ILLEGAL_ADDRESS_FIRST: u32 = 15;
