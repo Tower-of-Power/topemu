@@ -95,12 +95,10 @@
 //! - `U-5244`: G2 DMA step timing, suspend/abort edges, and transfer errors.
 //! - `U-5283`: open-bus return values and unmapped area mirroring.
 //! - `U-5286`: behaviour of unsupported access widths on G2 devices.
-//! - `U-5290` (named in `docs/research/dc/README.md`, not yet filed): modem
-//!   data-pump registers, ID byte, AT/line peer model, and regional 33.6k/56k
-//!   differences.
-//! - Unfiled (network sub-range `U-5290..=U-5299`): exact `GAPS PCI` revision
-//!   and auxiliary control registers (`0100_1410..=0100_14FF`), `RTL8139C`
-//!   PHY/ring/EEPROM behaviour, and `HIT-0300` (`MB86967`) register timing.
+//! - `U-5290`: modem data-pump registers, ID byte, AT/line peer model, and
+//!   regional 33.6k/56k differences; exact `GAPS PCI` revision and auxiliary
+//!   control registers (`0100_1410..=0100_14FF`); `RTL8139C` PHY/ring/EEPROM
+//!   behaviour; and `HIT-0300` (`MB86967`) register timing.
 //!
 //! ## References
 //!

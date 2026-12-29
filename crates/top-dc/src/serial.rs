@@ -74,9 +74,9 @@
 //!   an unconnected serial jack.
 //! - `U-5203`: `SH7091` `SCIF` differences relative to the `SH7750` manual.
 //! - `U-5204`: observable `SH-4` peripheral timing relative to bus clocks.
-//! - Unfiled (link sub-range `U-5290..=U-5299`): exact bit-level rise/fall
-//!   skew on the rear 3.3 V connector and whether retail titles require
-//!   hardware `CTS2`/`RTS2` pacing beyond byte ordering.
+//! - `U-5291`: exact bit-level rise/fall skew on the rear 3.3 V connector and
+//!   whether retail titles require hardware `CTS2`/`RTS2` pacing beyond byte
+//!   ordering.
 //!
 //! ## References
 //!
