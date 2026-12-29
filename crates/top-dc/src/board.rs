@@ -57,7 +57,9 @@ use top_holly::ta_dma::TaDma;
 use top_holly::yuv::YuvConverter;
 use top_state::{MemBlock, Pod};
 
+use crate::expansion::G2Expansion;
 use crate::flash::Flash;
+use crate::serial::{SerialByte, SerialEndpoint, SerialLines};
 use crate::sound::Sound;
 use crate::traffic::Traffic;
 
@@ -233,6 +235,134 @@ impl Board {
     /// Passes the lines of the drive and of the sound chip on (quirk 2).
     pub fn update_lines(&mut self) {
         self.raise(Interrupts::default());
+    }
+
+    /// Drives `SB_ISTEXT` bits for the modem and expansion bay from `expansion`.
+    ///
+    /// Leaves `Board`'s default behaviour and savestate layout unchanged when
+    /// callers do not attach an expansion device.
+    pub fn sync_expansion_lines<E: G2Expansion>(&mut self, expansion: &E) {
+        let mut lines = 0;
+        for (bit, level) in [
+            (external::MODEM, expansion.modem_irq()),
+            (external::EXPANSION, expansion.expansion_irq()),
+        ] {
+            if level && !self.irq.external(bit) {
+                lines |= 1 << bit;
+            }
+            self.irq.set_external(bit, level);
+        }
+        if lines != 0 {
+            let mut raised = Interrupts::default();
+            self.bus_dma.interrupted([0, lines], &mut raised);
+            self.raise(raised);
+        }
+    }
+
+    /// Resets the board along with attached serial and G2 expansion endpoints.
+    pub fn reset_with_attachments<S: SerialEndpoint, E: G2Expansion>(
+        &mut self,
+        drive: GdRom,
+        serial: &mut S,
+        expansion: &mut E,
+    ) {
+        self.reset(drive);
+        serial.reset();
+        expansion.reset();
+        self.sync_expansion_lines(expansion);
+    }
+
+    /// Samples all four serial connector pins against `endpoint` without
+    /// mutating the endpoint or board.
+    #[must_use]
+    pub fn serial_lines<S: SerialEndpoint>(
+        endpoint: &S,
+        host_rts: bool,
+        host_txd: bool,
+    ) -> SerialLines {
+        SerialLines::new(host_rts, endpoint.cts(), host_txd, endpoint.rxd())
+    }
+
+    /// Side-effect-free peek of the next incoming byte from `endpoint`.
+    #[must_use]
+    pub fn serial_peek<S: SerialEndpoint>(endpoint: &S) -> Option<SerialByte> {
+        endpoint.peek_receive()
+    }
+
+    /// Forwards bytes shifted out of the `SCIF` transmit FIFO to `endpoint`.
+    pub fn serial_tx<S: SerialEndpoint>(endpoint: &mut S, bytes: &[u8]) {
+        for &byte in bytes {
+            endpoint.transmit(byte);
+        }
+    }
+
+    /// Drains up to `dst.len()` incoming bytes from `endpoint` into `dst`.
+    pub fn serial_rx<S: SerialEndpoint>(endpoint: &mut S, dst: &mut [u8]) -> usize {
+        let mut count = 0;
+        for slot in dst {
+            let Some(frame) = endpoint.poll_receive() else {
+                break;
+            };
+            *slot = frame.byte;
+            count += 1;
+        }
+        count
+    }
+
+    /// Drains up to `dst.len()` incoming frames (with error flags) from `endpoint`.
+    pub fn serial_rx_with_errors<S: SerialEndpoint>(
+        endpoint: &mut S,
+        dst: &mut [SerialByte],
+    ) -> usize {
+        let mut count = 0;
+        for slot in dst {
+            let Some(frame) = endpoint.poll_receive() else {
+                break;
+            };
+            *slot = frame;
+            count += 1;
+        }
+        count
+    }
+
+    /// Performs one deterministic `SCIF` hand-off cycle with `endpoint`.
+    ///
+    /// Updates observed host `RTS2`/`TxD2` lines, transmits `tx_byte` if
+    /// present, polls one incoming frame when `host_rts` is low (ready to
+    /// receive), and returns the received frame alongside the resulting pin
+    /// levels.
+    pub fn serial_exchange<S: SerialEndpoint>(
+        endpoint: &mut S,
+        host_rts: bool,
+        host_txd: bool,
+        tx_byte: Option<u8>,
+    ) -> (Option<SerialByte>, SerialLines) {
+        endpoint.set_rts(host_rts);
+        endpoint.set_txd(host_txd);
+        if let Some(byte) = tx_byte {
+            endpoint.transmit(byte);
+        }
+        let received = if host_rts {
+            None
+        } else {
+            endpoint.poll_receive()
+        };
+        let lines = Self::serial_lines(endpoint, host_rts, host_txd);
+        (received, lines)
+    }
+
+    /// Advances an attached serial peer by `elapsed_ns` of emulated time and
+    /// returns the current pin snapshot.
+    pub fn serial_step<S: SerialEndpoint>(
+        endpoint: &mut S,
+        elapsed_ns: u64,
+        host_rts: bool,
+        host_txd: bool,
+    ) -> SerialLines {
+        endpoint.set_rts(host_rts);
+        endpoint.set_txd(host_txd);
+        endpoint.advance(elapsed_ns);
+        Self::serial_lines(endpoint, host_rts, host_txd)
     }
 
     /// Runs an action that can raise interrupts.
