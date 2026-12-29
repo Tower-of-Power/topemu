@@ -453,3 +453,41 @@ fn shapes_below_video_memory_wrap() {
     screen.send(&[0xe400_0000 | 1023 | (1023 << 10), 0x68ff_ffff, at(7, 515)]);
     assert_eq!(screen.at(7, 515 - HEIGHT), WHITE);
 }
+
+#[test]
+fn interlaced_draw_to_display_skips_the_readout_field() {
+    let mut screen = Screen::later();
+    screen.gpu.write_port1(0x0800_0027); // 640 x 480 interlaced.
+    screen.send(&[0xe100_0000]); // dfe = 0: draw to display prohibited.
+
+    // Even readout field (odd_field = false): even rows skipped, odd rows drawn.
+    screen.gpu.set_position(false, false);
+    screen.send(&[0x6000_00f8, at(0, 0), at(4, 4)]);
+    assert_eq!(
+        (0..4).map(|y| screen.at(0, y)).collect::<Vec<_>>(),
+        [0, 31, 0, 31]
+    );
+
+    // Odd readout field (odd_field = true): odd rows skipped, even rows drawn.
+    screen.gpu.set_position(true, true);
+    screen.send(&[0x6000_f800, at(0, 0), at(4, 4)]);
+    assert_eq!(
+        (0..4).map(|y| screen.at(0, y)).collect::<Vec<_>>(),
+        [0x03e0, 31, 0x03e0, 31]
+    );
+
+    // Odd display start Y flips the skipped parity.
+    screen.gpu.write_port1(0x0500_0400); // YStart = 1.
+    screen.send(&[0x02ff_ffff, at(0, 0), at(16, 4)]);
+    assert_eq!(
+        (0..4).map(|y| screen.at(0, y)).collect::<Vec<_>>(),
+        [0x03e0, WHITE, 0x03e0, WHITE]
+    );
+
+    // With dfe = 1, both parities are drawn.
+    screen.send(&[0xe100_0400, 0x60f8_0000, at(0, 0), at(4, 4)]);
+    assert_eq!(
+        (0..4).map(|y| screen.at(0, y)).collect::<Vec<_>>(),
+        [0x7c00; 4]
+    );
+}

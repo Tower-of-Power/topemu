@@ -80,7 +80,7 @@
 //! |---|---|
 //! | 10..0 | draw mode bits 10..0 |
 //! | 12..11 | mask settings |
-//! | 13 | interlace field; without interlace 1 on the later chip, 0 on the early one |
+//! | 13 | interlace field: 1 on the even/top field, 0 on the odd/bottom field; without interlace 1 on the later chip, 0 on the early one |
 //! | 14 | display mode bit 7 (later chip) |
 //! | 15 | draw mode bit 11 (later chip) |
 //! | 16 | display mode bit 6: 368 dots |
@@ -200,7 +200,10 @@
 //! 22. **Draw to display.** In interlaced 480-line mode, unless draw mode
 //!     bit 10 is set, drawing and fills skip rows of the field being read
 //!     out, including the parity of the display start (`single-source
-//!     (Mednafen)` \[4]). A copy still moves every pixel.
+//!     (Mednafen)` \[4]). The readout field parity switches when the
+//!     vertical blank begins so a drawing list started on the vertical
+//!     blank interrupt targets one field consistently across line zero. A
+//!     copy still moves every pixel.
 //! 23. **Shown lines.** Rows are counted from the end of the vertical blank
 //!     and added to the start line, modulo 512. With 480 lines and interlace
 //!     on, a field shows every second line, and the field bit selects which

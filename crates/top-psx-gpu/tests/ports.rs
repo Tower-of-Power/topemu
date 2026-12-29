@@ -203,13 +203,25 @@ fn status_bits() {
         gpu.write_port1(0x0800_0000 | mode);
         assert_eq!(gpu.read_status(), STATUS_RESET | status, "{mode:02x}");
     }
-    // With interlace, bit 13 follows the field.
+    // With interlace, bit 13 is 1 on the even/top field and 0 on the odd/bottom field.
     gpu.write_port1(0x0800_0020);
-    assert_eq!(gpu.read_status(), (STATUS_RESET & !0x2000) | (1 << 22));
+    assert_eq!(gpu.read_status(), STATUS_RESET | (1 << 22));
     gpu.set_position(true, true);
-    assert_eq!(gpu.read_status(), STATUS_RESET | (1 << 22) | (1 << 31));
+    assert_eq!(
+        gpu.read_status(),
+        (STATUS_RESET & !0x2000) | (1 << 22) | (1 << 31)
+    );
     gpu.set_position(false, false);
     gpu.write_port1(0x0800_0000);
+
+    let mut early = Gpu::new(Generation::Early);
+    assert_eq!(early.read_status() & 0x2000, 0);
+    early.write_port1(0x0800_0020);
+    assert_eq!(early.read_status() & 0x2000, 0x2000);
+    early.set_position(true, true);
+    assert_eq!(early.read_status() & 0x2000, 0);
+    early.write_port1(0x0800_0000);
+    assert_eq!(early.read_status() & 0x2000, 0);
 
     gpu.write_port1(0x0300_0000);
     assert_eq!(gpu.read_status(), STATUS_RESET & !(1 << 23));

@@ -416,7 +416,8 @@ impl Gpu {
     }
 
     /// Sets the two display position bits of the status: the interlace
-    /// field, and whether an odd line is drawn (false in the vertical
+    /// readout field (false on the even/top field, true on the odd/bottom
+    /// field), and whether an odd line is drawn (false in the vertical
     /// blank).
     pub const fn set_position(&mut self, odd_field: bool, odd_line: bool) {
         self.s.odd_field = odd_field;
@@ -718,7 +719,7 @@ impl Gpu {
         let field = if mode & 0x20 == 0 {
             later
         } else {
-            self.s.odd_field
+            !self.s.odd_field
         };
         let flag = |value: bool, bit: u32| u32::from(value) << bit;
         (environment.draw_mode & 0x7ff)

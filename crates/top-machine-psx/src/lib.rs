@@ -40,7 +40,10 @@
 //!    whole dots.
 //! 5. **Vertical blank** (`single-source (Mednafen)` \[3]). It begins at the
 //!    line the display range ends at and ends at the line the range starts
-//!    at. Both are tested at the start of a line only.
+//!    at. Both are tested at the start of a line only. In interlaced mode
+//!    the display readout field parity reported to the graphics chip
+//!    switches when vertical blank begins so a VBlank-triggered drawing
+//!    list targets one field across line zero.
 //! 6. **Lines per field.** 263 or 314; interlaced, 263 and 262 or 313 and 312
 //!    in turn. The mode is read at line zero.
 //! 7. **Edges between two system clocks** take effect at the later one
@@ -192,5 +195,6 @@ pub use top_time::{PsxTimebase, PsxTimingProfile};
 
 /// Machine tag in saved states (ADR-0053 §3).
 pub const MACHINE_TAG: [u8; 4] = *b"PSX1";
-/// Epoch 3 distinguishes GPU revisions and their video memory addressing (note 21).
-pub const BEHAVIOUR_EPOCH: u16 = 3;
+/// Epoch 4 fixes interlaced field polarity (GPUSTAT.13) and VBlank-entry
+/// readout parity for 480i draw-to-display line skipping (note 5).
+pub const BEHAVIOUR_EPOCH: u16 = 4;
