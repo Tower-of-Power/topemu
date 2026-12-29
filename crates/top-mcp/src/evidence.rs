@@ -24,6 +24,7 @@ use crate::{
     catalog::Cpu,
     cdl_mesen,
     inspect::write_file,
+    layout,
     server::{Output, Session},
 };
 
@@ -174,12 +175,15 @@ pub(crate) fn v2(args: &Args, graph: bool) -> Result<bool> {
         ]
         .iter()
         .any(|key| args.has(key))
-            || args
-                .text("format")
-                .is_some_and(|format| format != "json" && (graph || format != "mesen")) =>
+            || args.text("format").is_some_and(|format| {
+                !matches!(
+                    (graph, format),
+                    (_, "json") | (false, "mesen") | (true, "layout")
+                )
+            }) =>
         {
             Err(ToolError::new(
-                "Version 2 requires JSON and physical filters. cdl.export also accepts the mesen format.",
+                "Version 2 requires JSON and physical filters. cdl.export also accepts mesen and disasm.export also accepts layout.",
             ))
         }
         2 if mesen(args) && (args.has("limit") || args.has("cursor")) => Err(ToolError::new(
@@ -192,6 +196,10 @@ pub(crate) fn v2(args: &Args, graph: bool) -> Result<bool> {
 
 fn mesen(args: &Args) -> bool {
     args.text("format") == Some("mesen")
+}
+
+fn is_layout(args: &Args) -> bool {
+    args.text("format") == Some("layout")
 }
 
 fn decimal(value: &Value) -> Result<u64> {
@@ -766,6 +774,73 @@ fn mesen_file(
     Ok((report.into(), file))
 }
 
+fn select_layout_image<'a>(
+    prefix: &'a Prefix,
+    filter: &Filter,
+) -> Result<(&'a StoreDescriptor, &'a EvidenceImage)> {
+    if filter.window.is_some() || filter.evidence.is_some() {
+        return Err(ToolError::new(
+            "The layout format partitions a full store image. Filter by store, generation, or producer only.",
+        ));
+    }
+    let mut matches = prefix.images.iter().filter(|image| {
+        filter.store.is_none_or(|id| id == image.store)
+            && filter
+                .generation
+                .is_none_or(|generation| generation == image.generation)
+            && filter.producer.is_none_or(|producer| {
+                prefix.planes.contains(&EvidencePlane {
+                    producer,
+                    store: image.store,
+                })
+            })
+    });
+    let image = matches
+        .next()
+        .ok_or_else(|| ToolError::new("No selected image matches the layout filter."))?;
+    if matches.next().is_some() {
+        return Err(ToolError::new(
+            "Multiple images match the layout filter. Specify store (and generation if needed).",
+        ));
+    }
+    let store = prefix
+        .stores
+        .iter()
+        .find(|store| store.id == image.store)
+        .ok_or_else(invalid_filter)?;
+    Ok((store, image))
+}
+
+fn build_layout_output(
+    prefix: &Prefix,
+    projection: &Projection,
+    filter: &Filter,
+    want_file: bool,
+) -> Result<(top_probe::layout::SourceLayout, Option<Vec<u8>>)> {
+    let (store, image) = select_layout_image(prefix, filter)?;
+    let (store_id, generation, producer) = (store.id, image.generation, filter.producer);
+    let claims = projection
+        .claims
+        .iter()
+        .filter(move |(location, ..)| {
+            location.store == store_id
+                && location.generation == generation
+                && producer.is_none_or(|p| p == location.producer)
+        })
+        .map(|&(at, flags, _, _)| layout::ByteClaim {
+            producer: at.producer,
+            start: at.start,
+            logical: at.logical,
+            flags,
+        });
+    let built = layout::build(store, image, claims)?;
+    let file = want_file
+        .then(|| built.manifest_json().map(String::into_bytes))
+        .transpose()
+        .map_err(|error| ToolError(error.to_string()))?;
+    Ok((built, file))
+}
+
 pub(crate) fn export(
     session: &mut Session,
     args: &Args,
@@ -813,6 +888,10 @@ pub(crate) fn export(
     let (output, bytes) = if mesen(args) {
         let (output, bytes) = mesen_file(prefix, projection, &filter, snapshot, effective)?;
         (output, path.map(|_| bytes))
+    } else if is_layout(args) {
+        let (built, file) = build_layout_output(prefix, projection, &filter, path.is_some())?;
+        let output = layout::export_page(&built, &snapshot, &effective, cursor, limit)?;
+        (output, file)
     } else {
         let selection = Selection::new(projection, &filter, graph);
         let schema = if graph {

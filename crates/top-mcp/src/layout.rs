@@ -1,0 +1,311 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Projection of one frozen ADR-0085 store image onto a gapless, verified
+//! [`SourceLayout`] (`topemu.layout/1`, `RE-CORE-15`).
+
+use std::collections::BTreeMap;
+
+use serde_json::{Value, json};
+use top_host_api::{
+    CdlFlags,
+    evidence::{EvidenceImage, ProducerId, StoreDescriptor},
+};
+use top_probe::{
+    layout::{
+        AttachedLabel, PlacedSpan, PlacementTotals, SourceLayout, SpanKind, SpanSpec,
+        StoreIdentity, crc32_hex, sha256_hex,
+    },
+    symbols::Provenance,
+};
+
+use crate::{Result, ToolError, server::Output};
+
+pub(crate) const SCHEMA: &str = top_probe::layout::SCHEMA;
+const MAX_INLINE: usize = 256 * 1024;
+const EXECUTED: CdlFlags = CdlFlags::CODE.union(CdlFlags::OPERAND);
+const DATA: CdlFlags = CdlFlags::DATA_READ.union(CdlFlags::DATA_WRITE);
+
+/// One producer's combined classification of a single physical byte.
+#[derive(Clone, Copy)]
+pub(crate) struct ByteClaim {
+    pub producer: ProducerId,
+    pub start: u64,
+    /// `(mapping_revision, logical_index, lane)` when event-time mapping exists.
+    pub logical: Option<(u64, u64, u8)>,
+    pub flags: CdlFlags,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Cell {
+    flags: CdlFlags,
+    producer: Option<ProducerId>,
+    shared: bool,
+    logical: Option<(u64, u64, u8)>,
+    logical_conflict: bool,
+}
+
+impl Cell {
+    fn record(&mut self, claim: ByteClaim) {
+        let seen_before = self.producer.is_some() || self.shared;
+        self.flags |= claim.flags;
+        if !self.shared {
+            match self.producer {
+                None => self.producer = Some(claim.producer),
+                Some(prior) if prior == claim.producer => {}
+                Some(_) => {
+                    self.producer = None;
+                    self.shared = true;
+                    self.logical = None;
+                    self.logical_conflict = true;
+                }
+            }
+        }
+        if !self.logical_conflict {
+            match (self.logical, claim.logical) {
+                (None, Some(next)) if !seen_before => self.logical = Some(next),
+                (Some(prior), Some(next)) if prior == next => {}
+                _ => {
+                    self.logical = None;
+                    self.logical_conflict = true;
+                }
+            }
+        }
+    }
+
+    const fn classify(self) -> Option<(SpanKind, Provenance)> {
+        if self.flags.intersects(EXECUTED) {
+            Some((SpanKind::Code, Provenance::Observed))
+        } else if self.flags.intersects(DATA) {
+            Some((SpanKind::Data, Provenance::Observed))
+        } else {
+            None
+        }
+    }
+
+    const fn logical_start(self) -> Option<u64> {
+        match self.logical {
+            Some((_, index, 0)) => Some(index),
+            _ => None,
+        }
+    }
+}
+
+/// Partition one frozen store image into a validated, gapless [`SourceLayout`].
+///
+/// Executed bytes become [`SpanKind::Code`] (`observed`), read/written data
+/// bytes become [`SpanKind::Data`] (`observed`), and untouched bytes become
+/// [`SpanKind::RawFallback`] (`unknown`). Frozen physical labels attach at
+/// their exact byte offset with [`Provenance::Unknown`] because `EvidenceCut`
+/// does not carry symbol-source provenance.
+///
+/// # Errors
+/// Returns [`ToolError`] if the image length mismatches the store, a claim is
+/// out of bounds, or the resulting partition violates any [`SourceLayout`]
+/// invariant.
+pub(crate) fn build(
+    store: &StoreDescriptor,
+    image: &EvidenceImage,
+    claims: impl IntoIterator<Item = ByteClaim>,
+) -> Result<SourceLayout> {
+    let image_len = u64::try_from(image.bytes.len())
+        .map_err(|_| ToolError::new("Frozen image length exceeds u64."))?;
+    if store.byte_len != image_len || store.byte_len == 0 {
+        return Err(ToolError::new(
+            "Store length does not match frozen image bytes.",
+        ));
+    }
+
+    let mut cells = BTreeMap::<u64, Cell>::new();
+    for claim in claims {
+        if claim.start >= store.byte_len {
+            return Err(ToolError::new("Evidence claim lies outside store image."));
+        }
+        if !claim.flags.intersects(EXECUTED.union(DATA)) {
+            continue;
+        }
+        cells.entry(claim.start).or_default().record(claim);
+    }
+
+    let mut spans = build_spans(store.byte_len, &cells);
+    attach_labels(&mut spans, &image.labels)?;
+
+    let identity = StoreIdentity {
+        store: store.id,
+        name: store.name.to_owned(),
+        generation: image.generation,
+        byte_len: store.byte_len,
+    };
+    SourceLayout::new(identity, &image.bytes, spans).map_err(|error| ToolError(error.to_string()))
+}
+
+fn build_spans(byte_len: u64, cells: &BTreeMap<u64, Cell>) -> Vec<SpanSpec> {
+    let mut spans: Vec<SpanSpec> = Vec::new();
+    let mut cursor = 0u64;
+    for (&offset, &cell) in cells {
+        let Some((kind, provenance)) = cell.classify() else {
+            continue;
+        };
+        if offset > cursor {
+            spans.push(SpanSpec::new(
+                cursor,
+                offset,
+                SpanKind::RawFallback,
+                Provenance::Unknown,
+            ));
+        }
+        if let Some(last) = spans.last_mut()
+            && last.end == offset
+            && last.kind == kind
+            && last.provenance == provenance
+            && last.producer == cell.producer
+        {
+            last.end = offset + 1;
+        } else {
+            let mut spec = SpanSpec::new(offset, offset + 1, kind, provenance);
+            spec.producer = cell.producer;
+            spec.logical_start = cell.logical_start();
+            spans.push(spec);
+        }
+        cursor = offset + 1;
+    }
+    if cursor < byte_len {
+        spans.push(SpanSpec::new(
+            cursor,
+            byte_len,
+            SpanKind::RawFallback,
+            Provenance::Unknown,
+        ));
+    }
+    spans
+}
+
+fn attach_labels(spans: &mut [SpanSpec], labels: &[(u64, String)]) -> Result<()> {
+    for (offset, name) in labels {
+        let index = spans
+            .partition_point(|span| span.start <= *offset)
+            .checked_sub(1)
+            .ok_or_else(|| ToolError::new("Frozen label lies outside layout spans."))?;
+        spans[index].labels.push(AttachedLabel {
+            offset: *offset,
+            name: name.clone(),
+            provenance: Provenance::Unknown,
+            producer: None,
+            logical_address: None,
+            origin: None,
+        });
+    }
+    Ok(())
+}
+
+fn totals_json(totals: PlacementTotals) -> Value {
+    json!({
+        "span_count": totals.span_count.to_string(),
+        "total_bytes": totals.total_bytes.to_string(),
+        "code_bytes": totals.code_bytes.to_string(),
+        "typed_data_bytes": totals.typed_data_bytes.to_string(),
+        "data_bytes": totals.data_bytes.to_string(),
+        "raw_fallback_bytes": totals.raw_fallback_bytes.to_string(),
+        "padding_bytes": totals.padding_bytes.to_string(),
+        "observed_bytes": totals.observed_bytes.to_string(),
+        "inferred_bytes": totals.inferred_bytes.to_string(),
+        "user_bytes": totals.user_bytes.to_string(),
+        "unknown_bytes": totals.unknown_bytes.to_string(),
+        "label_count": totals.label_count.to_string(),
+        "comment_count": totals.comment_count.to_string(),
+    })
+}
+
+fn span_json(span: &PlacedSpan) -> Result<Value> {
+    serde_json::from_str(&span.to_json_string())
+        .map_err(|error| ToolError(format!("Could not encode layout span: {error}")))
+}
+
+fn cursor_offset(cursor: &Value) -> Result<usize> {
+    let raw = cursor["offset"]
+        .as_str()
+        .and_then(|s| s.parse::<u64>().ok().filter(|n| n.to_string() == s))
+        .ok_or_else(|| ToolError::new("Stale or incompatible evidence cursor."))?;
+    usize::try_from(raw).map_err(|_| ToolError::new("Stale or incompatible evidence cursor."))
+}
+
+/// Emit one bounded JSON page of a validated [`SourceLayout`].
+///
+/// # Errors
+/// Returns [`ToolError`] on a stale/incompatible cursor or when the header or
+/// single span exceeds the inline response budget.
+pub(crate) fn export_page(
+    layout: &SourceLayout,
+    snapshot: &Value,
+    effective: &Value,
+    cursor: Option<&Value>,
+    limit: usize,
+) -> Result<Output> {
+    let spans = layout.spans();
+    let totals = totals_json(layout.totals());
+    let identity = layout.identity();
+    let digests = layout.digests();
+    let make_cursor = |page: &Value, offset: usize| {
+        json!({
+            "snapshot": page["snapshot"]["id"],
+            "schema": SCHEMA,
+            "filter": page["filter"],
+            "offset": offset.to_string(),
+        })
+    };
+    let mut page = json!({
+        "schema": SCHEMA,
+        "snapshot": snapshot,
+        "filter": effective,
+        "store": {
+            "id": identity.store.0,
+            "name": identity.name,
+            "generation": identity.generation.to_string(),
+            "byte_len": identity.byte_len.to_string(),
+        },
+        "digests": {
+            "sha256": sha256_hex(&digests.sha256),
+            "crc32": crc32_hex(digests.crc32),
+        },
+        "totals": totals.clone(),
+        "page": {
+            "offset": "0",
+            "total": spans.len().to_string(),
+        },
+        "losses": [],
+    });
+    let mut offset = 0;
+    if let Some(given) = cursor {
+        offset = cursor_offset(given)?;
+        if *given != make_cursor(&page, offset) || offset > spans.len() {
+            return Err(ToolError::new("Stale or incompatible evidence cursor."));
+        }
+    }
+    page["page"]["offset"] = offset.to_string().into();
+    let mut size = page.to_string().len() + 64;
+    if size > MAX_INLINE {
+        return Err(ToolError::new("Layout header exceeds the response budget."));
+    }
+    let mut result = Vec::new();
+    for span in spans[offset..].iter().take(limit) {
+        let value = span_json(span)?;
+        size += value.to_string().len() + 1;
+        if size > MAX_INLINE {
+            break;
+        }
+        result.push(value);
+    }
+    let mut meta = json!({"topemu/totals": totals});
+    let next = offset + result.len();
+    if next < spans.len() {
+        if result.is_empty() {
+            return Err(ToolError::new("Layout span exceeds the response budget."));
+        }
+        page["page"]["next"] = next.to_string().into();
+        meta["topemu/cursor"] = make_cursor(&page, next);
+    }
+    page["spans"] = Value::Array(result);
+    Ok(Output {
+        value: page,
+        image: None,
+        meta: Some(meta),
+    })
+}

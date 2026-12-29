@@ -1088,6 +1088,31 @@ entries and the system-specific bits, such as the SNES register widths.
 
 These exports hold bytes and code from the game. Do not commit or publish them.
 
+##### Immutable source layout (`topemu.layout/1`)
+
+For deterministic, byte-exact reassembly profiles (`vasm`, `asl`),
+`disasm.export` also accepts `format: "layout"` with `version: 2`:
+
+```json
+{"version":2,"format":"layout","filter":{"store":6},"limit":64,"path":"/tmp/layout.json"}
+```
+
+This partitions the entire selected frozen store image `[0, byte_len)` into
+contiguous, non-overlapping, gapless spans (`code`, `typed_data`, `data`,
+`raw_fallback`, and `padding`). Untouched bytes become `raw_fallback` with
+provenance `unknown`; executed bytes become `code` (`observed`); read/written
+data bytes become `data` (`observed`). Frozen physical labels attach at their
+exact byte offset with provenance `unknown` because `EvidenceCut` does not
+distinguish symbol origins. Each span and the whole image carry lowercase
+SHA-256 and IEEE CRC-32 digests, and wide integers serialize as canonical
+unsigned decimal strings.
+
+Only `store`, `generation`, and `producer` (or `cpu`) filters apply because a
+layout always covers a full image. Inline responses paginate with `limit`
+(1–1024, default 256) and `cursor` within the 256 KiB budget; `path` writes the
+full canonical `topemu.layout/1` manifest (up to 64 MiB). When multiple frozen
+images exist, specify `filter.store` (and `filter.generation` if needed).
+
 ## Scripts
 
 A script is a JSON file with `steps`. Each step calls a tool:
