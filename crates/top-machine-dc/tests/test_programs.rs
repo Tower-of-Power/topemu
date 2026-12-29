@@ -622,7 +622,7 @@ fn build_single_tile_blend_scene() -> Vec<u32> {
     let mut push_quad = |tsp: u32, z: f32, colour: u32| -> u32 {
         let start = param_cursor;
         let mut block = vec![GREATER, tsp, 0];
-        for (x, y) in [(0.0_f32, 0.0), (32.0, 0.0), (32.0, 32.0), (0.0, 32.0)] {
+        for (x, y) in [(0.0_f32, 0.0_f32), (32.0, 0.0), (32.0, 32.0), (0.0, 32.0)] {
             block.extend([x.to_bits(), y.to_bits(), z.to_bits(), colour]);
         }
         words[start..start + block.len()].copy_from_slice(&block);
