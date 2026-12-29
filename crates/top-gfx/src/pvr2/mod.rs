@@ -765,8 +765,8 @@ mod tests {
             assert_eq!(tex.size(), [entry.width, entry.height]);
             for y in 0..entry.height {
                 for x in 0..entry.width {
-                    let [a, r, g, b] = tex.texel(x, y);
-                    assert_eq!(entry.pixel(x, y), Some([r, g, b, a]));
+                    let [alpha, red, green, blue] = tex.texel(x, y);
+                    assert_eq!(entry.pixel(x, y), Some([red, green, blue, alpha]));
                 }
             }
         }

@@ -734,7 +734,12 @@ fn surviving_area(primitive: &Primitive, registers: &Registers) -> Option<f64> {
         Pvr2CullMode::Negative => size < cull_val || turned < Real::ZERO,
         Pvr2CullMode::Positive => size < cull_val || turned > Real::ZERO,
     };
-    if culled || !(size > Real::ZERO) {
+    if culled
+        || !matches!(
+            size.partial_cmp(&Real::ZERO),
+            Some(core::cmp::Ordering::Greater)
+        )
+    {
         return None;
     }
     let area_f64 = f64::from(f32::from_bits(area.bits()));
@@ -754,8 +759,7 @@ fn build_first_three_vertices(primitive: &Primitive, half_shift: f32) -> Option<
     let use_alpha = tsp.use_alpha();
 
     let mut out = [Vertex3d::colored(0.0, 0.0, 0.0, [0, 0, 0, 255]); 3];
-    for idx in 0..3 {
-        let vertex = primitive.vertices[idx];
+    for (vertex, slot) in primitive.vertices[..3].iter().copied().zip(&mut out) {
         let x = real_coord_f32(vertex.position[0]) + half_shift;
         let y = real_coord_f32(vertex.position[1]) + half_shift;
         let z = f32::from_bits(vertex.position[2].bits());
@@ -781,7 +785,7 @@ fn build_first_three_vertices(primitive: &Primitive, half_shift: f32) -> Option<
         } else {
             [0.0, 0.0]
         };
-        out[idx] = Vertex3d {
+        *slot = Vertex3d {
             position: [x, y, z],
             uv,
             base_color,
@@ -801,14 +805,14 @@ fn build_fourth_quad_vertex(
     let has_offset = textured && isp.offset();
     let gouraud = isp.gouraud();
 
-    let [a, b, c] = first_three_corners(primitive);
+    let corners = first_three_corners(primitive);
     let d_real = [
         nan_to_zero_real(primitive.vertices[3].position[0]),
         nan_to_zero_real(primitive.vertices[3].position[1]),
     ];
-    let x = f32::from_bits(d_real[0].bits()) + half_shift;
-    let y = f32::from_bits(d_real[1].bits()) + half_shift;
-    if !(x.is_finite() && y.is_finite()) {
+    let pos_x = f32::from_bits(d_real[0].bits()) + half_shift;
+    let pos_y = f32::from_bits(d_real[1].bits()) + half_shift;
+    if !(pos_x.is_finite() && pos_y.is_finite()) {
         return None;
     }
 
@@ -817,16 +821,16 @@ fn build_fourth_quad_vertex(
         primitive.vertices[1].position[2],
         primitive.vertices[2].position[2],
     ];
-    let depth_plane = Plane::through([a, b, c], depths);
+    let depth_plane = Plane::through(corners, depths);
     let z_real = depth_plane.at(d_real[0], d_real[1]);
-    let z = f32::from_bits(z_real.bits());
-    if !z.is_finite() {
+    let pos_z = f32::from_bits(z_real.bits());
+    if !pos_z.is_finite() {
         return None;
     }
 
     let base_color = if gouraud {
         eval_plane_rgba(
-            [a, b, c],
+            corners,
             depths,
             [
                 first_three[0].base_color,
@@ -842,7 +846,7 @@ fn build_fourth_quad_vertex(
 
     let offset_color = if has_offset && gouraud {
         eval_plane_rgba(
-            [a, b, c],
+            corners,
             depths,
             [
                 first_three[0].offset_color,
@@ -864,13 +868,13 @@ fn build_fourth_quad_vertex(
             primitive.vertices[1].areas[0].uv,
             primitive.vertices[2].areas[0].uv,
         ];
-        eval_plane_uv([a, b, c], depths, uvs, d_real, z_real)
+        eval_plane_uv(corners, depths, uvs, d_real, z_real)
     } else {
         [0.0, 0.0]
     };
 
     Some(Vertex3d {
-        position: [x, y, z],
+        position: [pos_x, pos_y, pos_z],
         uv,
         base_color,
         offset_color,
