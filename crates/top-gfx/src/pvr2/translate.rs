@@ -119,9 +119,9 @@ use top_pvr2_format::{bit, bits};
 use crate::Rect;
 use crate::draw3d::{
     BlendFactor, BlendState, CullMode, DepthCompare, Draw3dError, DrawCommand, DrawList,
-    DrawListBuilder, DrawPassKind, FogMode3d, FogState, InsideShadeSpec, InternalScale,
-    ModifierEffect, ModifierVolumeOp, ModifierVolumeTarget, TargetDesc, TargetPixelFormat,
-    TilePassDesc, TranslucentSortMode, Vertex3d,
+    DrawListBuilder, DrawPassKind, ExecutionProfile, FogMode3d, FogState, InsideShadeSpec,
+    InternalScale, ModifierEffect, ModifierVolumeOp, ModifierVolumeTarget, TargetDesc,
+    TargetPixelFormat, TilePassDesc, TranslucentSortMode, Vertex3d,
 };
 use crate::pvr2::atlas::GpuTextureAtlas;
 use crate::pvr2::rtt::RttConfig;
@@ -169,7 +169,10 @@ impl std::error::Error for TranslateError {}
 
 impl From<Draw3dError> for TranslateError {
     fn from(err: Draw3dError) -> Self {
-        Self::DrawList(err)
+        match err {
+            Draw3dError::ScaleForbiddenInExact(scale) => Self::ScaleForbiddenInExact(scale),
+            other => Self::DrawList(other),
+        }
     }
 }
 
@@ -219,6 +222,49 @@ impl TranslateConfig {
             exact_profile: false,
             user_clip: None,
         }
+    }
+
+    /// Construct a validated translation config for `profile` and `scale`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TranslateError::ScaleForbiddenInExact`] when `profile` is
+    /// [`ExecutionProfile::Exact`] and `scale > 1x`.
+    pub const fn for_profile(
+        width: u32,
+        height: u32,
+        profile: ExecutionProfile,
+        scale: InternalScale,
+    ) -> Result<Self, TranslateError> {
+        let exact_profile = matches!(profile, ExecutionProfile::Exact);
+        if exact_profile && !scale.is_exact_compatible() {
+            return Err(TranslateError::ScaleForbiddenInExact(scale));
+        }
+        Ok(Self {
+            width,
+            height,
+            scale,
+            pixel_format: TargetPixelFormat::Rgba8888,
+            exact_profile,
+            user_clip: None,
+        })
+    }
+
+    /// Return the effective [`ExecutionProfile`] enforced by this config.
+    #[must_use]
+    pub const fn profile(self) -> ExecutionProfile {
+        if self.exact_profile {
+            ExecutionProfile::Exact
+        } else {
+            ExecutionProfile::Play
+        }
+    }
+
+    /// Override the execution profile enforced by this config.
+    #[must_use]
+    pub const fn with_profile(mut self, profile: ExecutionProfile) -> Self {
+        self.exact_profile = matches!(profile, ExecutionProfile::Exact);
+        self
     }
 
     /// Restrict emitted draw calls to `clip` (intersected with tile bounds and
