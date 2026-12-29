@@ -18,6 +18,7 @@ fold-coverage = []
 
 [dependencies]
 top-bus = { path = "../top-bus" }
+top-sh-int = { path = "../top-sh-int" }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
 
@@ -26,3 +27,4 @@ workspace = true
 
 [package.metadata.top-arch]
 layer = "chip"
+deps = ["top-sh-int"]
