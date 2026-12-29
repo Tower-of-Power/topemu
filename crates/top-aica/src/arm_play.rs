@@ -1227,6 +1227,10 @@ pub struct AicaArmPlayEngine {
     driver: BlockDriver,
     stats: AicaPlayStats,
     forced_fallback: Option<FallbackReason>,
+    /// Entry PC of the immediately preceding concrete self-looping block,
+    /// proving that internal core transfer state (`TransferContext`) has
+    /// already converged for mailbox-poll idle collapse.
+    primed_idle_pc: Option<u32>,
 }
 
 impl Default for AicaArmPlayEngine {
@@ -1260,6 +1264,7 @@ impl AicaArmPlayEngine {
             driver: BlockDriver::new(),
             stats: AicaPlayStats::default(),
             forced_fallback: None,
+            primed_idle_pc: None,
         }
     }
 
@@ -1348,6 +1353,7 @@ impl AicaArmPlayEngine {
     pub fn notify_arm_ram_write(&mut self, addr: u32, len: u32) -> usize {
         let removed = self.invalidate_wrapped_ram_range(addr, len);
         if len > 0 {
+            self.primed_idle_pc = None;
             self.stats.arm_write_invalidations =
                 self.stats.arm_write_invalidations.saturating_add(1);
         }
@@ -1359,6 +1365,7 @@ impl AicaArmPlayEngine {
     pub fn notify_host_ram_write(&mut self, addr: u32, len: u32) -> usize {
         let removed = self.invalidate_wrapped_ram_range(addr, len);
         if len > 0 {
+            self.primed_idle_pc = None;
             self.stats.host_write_invalidations =
                 self.stats.host_write_invalidations.saturating_add(1);
         }
@@ -1373,6 +1380,7 @@ impl AicaArmPlayEngine {
     /// Performs a full cache flush and global epoch bump.
     pub fn invalidate_all(&mut self) -> usize {
         let removed = self.cache.invalidate_all(&mut self.tracker);
+        self.primed_idle_pc = None;
         self.stats.reset_flushes = self.stats.reset_flushes.saturating_add(1);
         removed
     }
@@ -1384,6 +1392,7 @@ impl AicaArmPlayEngine {
         self.tracker.reset();
         self.driver = BlockDriver::new();
         self.forced_fallback = None;
+        self.primed_idle_pc = None;
         self.stats.state_restore_flushes = self.stats.state_restore_flushes.saturating_add(1);
     }
 
@@ -1394,6 +1403,7 @@ impl AicaArmPlayEngine {
         self.driver = BlockDriver::new();
         self.stats = AicaPlayStats::default();
         self.forced_fallback = None;
+        self.primed_idle_pc = None;
     }
 
     /// Executes one scheduled Play block step against `host` within `budget`,
@@ -1463,6 +1473,16 @@ impl<'a, H: AicaArmHost> AicaArmBlockExecutor<'a, H> {
         Self { engine, host }
     }
 
+    /// Exact operand value for `Rs` in `MUL`/`MLA` (when `Rs == R15`, ARM7DI
+    /// reads `PC + 12`, matching `crates/top-arm/src/armv3/execute.rs:276-289`).
+    fn rs_operand_value(&self, pc: u32, rs: u8) -> u32 {
+        if rs == 15 {
+            (pc & !3).wrapping_add(12)
+        } else {
+            self.host.reg(usize::from(rs))
+        }
+    }
+
     /// Exact cycle cost of the next Exact step (instruction, pending interrupt,
     /// or post-reset initial pipeline refill + first instruction).
     fn next_exact_step_cycles(&self) -> Option<u64> {
@@ -1479,7 +1499,7 @@ impl<'a, H: AicaArmHost> AicaArmBlockExecutor<'a, H> {
                 _ => 0,
             };
             let decoded = decode_arm7di_op(pc, pc, word);
-            let rs_val = self.host.reg(usize::from(decoded.rs));
+            let rs_val = self.rs_operand_value(pc, decoded.rs);
             return Some(2 + exact_instruction_cycles(&decoded, self.host.cpsr(), rs_val));
         }
         if self.host.has_unmasked_interrupt() {
@@ -1489,7 +1509,7 @@ impl<'a, H: AicaArmHost> AicaArmBlockExecutor<'a, H> {
         let pc = self.host.pc()?;
         let word = self.host.pipe()[0];
         let decoded = decode_arm7di_op(pc, pc, word);
-        let rs_val = self.host.reg(usize::from(decoded.rs));
+        let rs_val = self.rs_operand_value(pc, decoded.rs);
         Some(exact_instruction_cycles(&decoded, self.host.cpsr(), rs_val))
     }
 }
@@ -1509,6 +1529,16 @@ impl<H: AicaArmHost> BlockScheduler for AicaArmBlockExecutor<'_, H> {
             return None;
         }
         let matched = detect_aica_idle_loop(self.host)?;
+        // A mailbox-poll loop performs a memory load (`LDR`/`LDRB`), which
+        // updates internal `TransferContext.{addr, base, value}` even when the
+        // architectural destination register and CPSR flags already match.
+        // Require one concrete full iteration of the loop first so raw core
+        // savestate fields are provably at their exact fixed point.
+        if matches!(matched.kind, IdleLoopKind::MailboxPoll { .. })
+            && self.engine.primed_idle_pc != Some(matched.target_pc)
+        {
+            return None;
+        }
         let skipped = matched
             .hint
             .collapse_cycles_within(budget.max_cycles, budget.max_instructions);
@@ -1696,6 +1726,8 @@ impl<H: AicaArmHost> BlockScheduler for AicaArmBlockExecutor<'_, H> {
         let mut committed = false;
         let mut exit = BlockExit::BudgetExhausted;
         let page_shift = self.engine.config.page_shift;
+        let arm_writes_before = self.engine.stats.arm_write_invalidations;
+        let host_writes_before = self.engine.stats.host_write_invalidations;
 
         for op in &block.ops {
             if self.host.has_unmasked_interrupt() {
@@ -1761,11 +1793,7 @@ impl<H: AicaArmHost> BlockScheduler for AicaArmBlockExecutor<'_, H> {
                 }
             }
 
-            let rs_val = if op.rs == 15 {
-                (op.pc & !3).wrapping_add(12)
-            } else {
-                self.host.reg(usize::from(op.rs))
-            };
+            let rs_val = self.rs_operand_value(op.pc, op.rs);
             let cost = exact_instruction_cycles(op, cpsr, rs_val);
             if consumed.saturating_add(cost) > budget.max_cycles
                 || retired >= budget.max_instructions
@@ -1777,6 +1805,8 @@ impl<H: AicaArmHost> BlockScheduler for AicaArmBlockExecutor<'_, H> {
             consumed = consumed.saturating_add(step.cycles);
             if step.retired {
                 retired = retired.saturating_add(1);
+                committed = true;
+            } else if step.exception_vector.is_some() || step.cycles > 0 {
                 committed = true;
             }
 
@@ -1807,6 +1837,21 @@ impl<H: AicaArmHost> BlockScheduler for AicaArmBlockExecutor<'_, H> {
             if will_execute && op.is_store {
                 break;
             }
+        }
+
+        // Track whether this concrete block completed a clean self-loop back
+        // to its own entry PC (proving internal load TransferContext parity).
+        if committed {
+            self.engine.primed_idle_pc = match exit {
+                BlockExit::Branch { target }
+                    if target == u64::from(block.entry_pc)
+                        && self.engine.stats.arm_write_invalidations == arm_writes_before
+                        && self.engine.stats.host_write_invalidations == host_writes_before =>
+                {
+                    Some(block.entry_pc)
+                }
+                _ => None,
+            };
         }
 
         if retired > 0 {
@@ -1863,6 +1908,7 @@ impl<H: AicaArmHost> BlockScheduler for AicaArmBlockExecutor<'_, H> {
         }
 
         let step = self.host.step_exact_instruction();
+        self.engine.primed_idle_pc = None;
         if let Some((phys_addr, byte_len)) = step.arm_ram_write {
             let _ = self.engine.notify_arm_ram_write(phys_addr, byte_len);
         }
@@ -1902,7 +1948,9 @@ impl<H: AicaArmHost> BlockScheduler for AicaArmBlockExecutor<'_, H> {
             instructions_retired: retired,
             end_time,
             exit,
-            committed_side_effects: step.retired || step.cycles > 0,
+            committed_side_effects: step.retired
+                || step.exception_vector.is_some()
+                || step.cycles > 0,
         })
     }
 }

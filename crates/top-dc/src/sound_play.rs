@@ -146,7 +146,7 @@ impl<'a, M: SoundMemory + ?Sized> DcAicaArmHost<'a, M> {
 
         AicaArmStepResult {
             cycles: clocks,
-            retired: obs.retired || exception_vector.is_some(),
+            retired: obs.retired,
             exception_vector,
             arm_ram_write,
             dma_ram_write,
@@ -360,7 +360,7 @@ impl<M: SoundMemory + ?Sized> DcPlayBus<'_, M> {
         }
     }
 
-    fn read_bus(&mut self, address: u32, size: Size, fetch: bool) -> u32 {
+    fn read_bus(&mut self, address: u32, size: Size) -> u32 {
         let is_byte = size == Size::Byte;
         match ArmTarget::of_with(address, self.geometry) {
             ArmTarget::Memory(_) => {
@@ -384,17 +384,15 @@ impl<M: SoundMemory + ?Sized> DcPlayBus<'_, M> {
                     self.chip
                         .read_arm_word(address, self.geometry, self.memory.bytes())
                 };
-                if !fetch {
-                    self.mmio_address.get_or_insert(address);
-                    if let Some(trace) = self.trace.as_deref_mut() {
-                        trace.bus_events.push(BusEvent {
-                            cycle: self.base_cycle + u64::from(self.clocks.saturating_sub(1)),
-                            kind: BusEventKind::DeviceIo,
-                            address: u64::from(address),
-                            width: if is_byte { 1 } else { 4 },
-                            value: u64::from(val),
-                        });
-                    }
+                self.mmio_address.get_or_insert(address);
+                if let Some(trace) = self.trace.as_deref_mut() {
+                    trace.bus_events.push(BusEvent {
+                        cycle: self.base_cycle + u64::from(self.clocks.saturating_sub(1)),
+                        kind: BusEventKind::DeviceIo,
+                        address: u64::from(address),
+                        width: if is_byte { 1 } else { 4 },
+                        value: u64::from(val),
+                    });
                 }
                 val
             }
@@ -468,9 +466,15 @@ impl<M: SoundMemory + ?Sized> DcPlayBus<'_, M> {
                 };
                 if effect == Effect::StartDma {
                     let req = self.chip.common.dma_request();
-                    self.chip.run_dma(self.geometry, self.memory);
+                    // Preserve exact Dreamcast `Sound::run_dma` unwrapped
+                    // address semantics (`crates/top-dc/src/sound.rs:344-371`).
+                    crate::sound::run_dma(self.chip, self.memory);
                     if req.to_memory && req.length > 0 {
-                        self.dma_ram_write = Some((req.memory_address, req.length));
+                        let ram_len = u32::try_from(self.memory.bytes().len()).unwrap_or(u32::MAX);
+                        if req.memory_address < ram_len {
+                            let written_len = req.length.min(ram_len - req.memory_address);
+                            self.dma_ram_write = Some((req.memory_address, written_len));
+                        }
                     }
                 }
             }
@@ -484,7 +488,7 @@ impl<M: SoundMemory + ?Sized> Bus for DcPlayBus<'_, M> {
         self.clocks = self.clocks.saturating_add(1);
         match (cycle.kind, cycle.dir) {
             (Kind::I, _) => 0,
-            (_, Dir::Read) => self.read_bus(cycle.address, cycle.size, cycle.fetch),
+            (_, Dir::Read) => self.read_bus(cycle.address, cycle.size),
             (_, Dir::Write) => {
                 self.write_bus(cycle.address, cycle.size, value);
                 0

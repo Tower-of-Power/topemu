@@ -374,7 +374,12 @@ impl AicaArmSystem {
                 0
             };
             let d = decode_arm7di_op(0, 0, w0);
-            return Some(2 + exact_instruction_cycles(&d, self.cpsr, self.r[usize::from(d.rs)]));
+            let rs_val = if d.rs == 15 {
+                12
+            } else {
+                self.r[usize::from(d.rs)]
+            };
+            return Some(2 + exact_instruction_cycles(&d, self.cpsr, rs_val));
         }
         if (self.chip.common.arm_interrupt() && (self.cpsr & BIT_F) == 0)
             || (self.irq_line && (self.cpsr & BIT_I) == 0)
@@ -418,7 +423,7 @@ impl AicaArmSystem {
             self.advance_time(cycles);
             return AicaArmStepResult {
                 cycles,
-                retired: true,
+                retired: false,
                 exception_vector: Some(0x1C),
                 nonsequential_pc: true,
                 ..AicaArmStepResult::default()
@@ -437,7 +442,7 @@ impl AicaArmSystem {
             self.advance_time(cycles);
             return AicaArmStepResult {
                 cycles,
-                retired: true,
+                retired: false,
                 exception_vector: Some(0x18),
                 nonsequential_pc: true,
                 ..AicaArmStepResult::default()

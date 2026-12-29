@@ -1585,9 +1585,9 @@ Instruction 1 74e2fa2cae21645e
 Transfer 9 41170660cb4e5e8f
 # arm60 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
 # pending means the action body has yet to be implemented.
-behaviour_rev 1 f444b0740fdac876
+behaviour_rev 1 e6efa5d9a2d40ce3
 Bus 1 bf655badc53e36a9
-Core 1 0ff682cbdbf1a85f
+Core 1 e89c7e42745d9646
 Decode 1 c1e735393b960dc0
 Execute 1 16a4eedb9a528d4a
 # v810 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
