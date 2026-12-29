@@ -109,12 +109,27 @@
 //!    M4 (`PIC16C621A`) media profiles validate declared vs. attached protection
 //!    devices and return explicit missing, mismatched, readout-only or
 //!    unsupported errors rather than substituting raw bytes or carrying keys.
-//! 6. **JVS wire framing and single-edge coin counting (`io.rs`).** JVS frames
-//!    start with unescaped `0xE0`, escape `0xD0`/`0xE0` in body and checksum as
-//!    `0xD0, byte - 1`, and count length after unescaping (`payload + 1`). Coin
+//! 6. **JVS wire framing, multi-node daisy-chain and single-edge coin counting
+//!    (`io.rs`, `jvs.rs`).** JVS frames start with unescaped `0xE0`, escape
+//!    `0xD0`/`0xE0` in body and checksum as `0xD0, byte - 1`, and count length
+//!    after unescaping (`payload + 1`). [`jvs::JvsBus`] models `0`, `1`, or `2`
+//!    daisy-chained nodes with authentic `SENSE` progression (`5 V` open ->
+//!    `2.5 V` unaddressed -> `0 V` addressed), far-to-near `0xF1` assignment,
+//!    addressed bad-checksum rejection (`JVS_STATUS_CHECKSUM_ERR`), rotary
+//!    channel reads (`0x23`) and stalled-node timeouts (`U-5861`). Coin
 //!    counters (`mod 16,384` on Type 1 `837-13551`) increment strictly on
 //!    `0 -> 1` input edges; repeated JVS `0x21` polls or held switches never
 //!    mint a duplicate credit (`single-source` \[1]\[3]).
+//! 7. **`315-6146` MIE hardware execution model (`mie.rs`).** Models the Z80
+//!    internal 2 KiB ROM (`0x0000..=0x07FF`), 2 KiB internal RAM
+//!    (`0x7800..=0x7FFF`), optional 32 KiB external RAM (`0x8000..=0xFFFF`),
+//!    32-byte Maple staging window (`0x7004..=0x7023`) with multi-chunk RX/TX
+//!    continuation, `20 µs` provisional transfer timing, Maple reset/timeout
+//!    latches, UART/JVS FIFOs (`0x10..=0x15`, `0x90..=0x91`), GPIO/ADC
+//!    (`0x00..=0x0F`, including `93C46` ×8 pins and `SW1`/Test/Service on
+//!    GPIO 5), 7-level IM 2 interrupt priority (`0xF2..=0xFE`), and an
+//!    executable `top-z80` [`mie::MieController`] (`single-source` \[1]\[3],
+//!    `U-5860`).
 //!
 //! # Known unknowns
 //!
@@ -150,7 +165,11 @@ extern crate alloc;
 
 pub mod cart;
 pub mod io;
+pub mod jvs;
 pub mod memory;
+pub mod mie;
 
+#[cfg(test)]
+mod m2_tests;
 #[cfg(test)]
 mod tests;

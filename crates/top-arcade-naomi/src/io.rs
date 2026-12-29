@@ -81,6 +81,10 @@ pub const MIE_GPIO3_DI_BIT: u8 = 1 << 6;
 pub const MIE_GPIO5_DO_BIT: u8 = 1 << 7;
 /// MIE GPIO 5 bit 0 reflects `SW1:1` (`1` = 31 kHz, `0` = 15 kHz; `README.md` §2).
 pub const MIE_GPIO5_MONITOR_31KHZ_BIT: u8 = 1 << 0;
+/// MIE GPIO 5 bit 5 reports active-low cabinet Test switch (`0` = pressed; `README.md` §6).
+pub const MIE_GPIO5_TEST_N_BIT: u8 = 1 << 5;
+/// MIE GPIO 5 bit 6 reports active-low cabinet Service switch (`0` = pressed; `README.md` §6).
+pub const MIE_GPIO5_SERVICE_N_BIT: u8 = 1 << 6;
 
 /// Provisional 5 V 93C46 programming timing in Arcade ticks (`5 ms` per write /
 /// erase, `10 ms` for whole-chip ops; `U-5642`).
@@ -305,6 +309,8 @@ pub const JVS_CMD_MAIN_ID: u8 = 0x15;
 pub const JVS_CMD_READ_SWITCHES: u8 = 0x20;
 pub const JVS_CMD_READ_COINS: u8 = 0x21;
 pub const JVS_CMD_READ_ANALOG: u8 = 0x22;
+pub const JVS_CMD_READ_ROTARY: u8 = 0x23;
+pub const JVS_CMD_READ_SCREEN_POS: u8 = 0x25;
 pub const JVS_CMD_SUB_COIN: u8 = 0x30;
 pub const JVS_CMD_ADD_COIN: u8 = 0x31;
 pub const JVS_CMD_WRITE_GPO: u8 = 0x32;
