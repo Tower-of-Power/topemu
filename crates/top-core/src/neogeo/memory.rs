@@ -12,7 +12,6 @@
 //! LSPC, the palette, work RAM, the cartridge link window and the cartridge latch.
 
 use super::{MAIN, NeoGeoConfig, NeoGeoDebugMemory as Store, NeoGeoMachine, evidence::Selection};
-use crate::ngcd::NeoBusObserve;
 use crate::{
     Exec, Execution, Resource,
     profile::{Hooks, Stage},
@@ -932,6 +931,7 @@ impl NeoGeoMachine {
             return None;
         }
         let req = *record.req();
+        let nmi_mark = self.telemetry_nmi_mark(exec);
         let mut selected = (X::OBSERVED
             && X::Obs::ENABLED
             && X::Obs::PHYSICAL_EVIDENCE
@@ -952,23 +952,12 @@ impl NeoGeoMachine {
                 (CycleKind::IoRead | CycleKind::IoWrite, 4..=7) => Stage::Ym2610,
                 _ => Stage::BusDecode,
             });
-            let result = self.sound_bus(&req, at, rom_from_cartridge, selected.as_mut());
-            // Report a committed YM2610 port write to the observer.
-            if exec.wants_neo_bus() && req.kind == CycleKind::IoWrite {
-                let port = req.addr.to_le_bytes()[0];
-                if (4..=7).contains(&port) {
-                    exec.neo_bus(top_bus::NeoBusEvent::YmWrite {
-                        port: port - 4,
-                        value: req.data.to_le_bytes()[0],
-                        at,
-                    });
-                }
-            }
-            result
+            self.sound_bus(&req, at, rom_from_cartridge, selected.as_mut())
         };
         let record = &mut self.controls.records[index];
         record.mark_sample_taken();
         assert!(record.apply_effect(data, status));
+        self.telemetry_effect(exec, master, &req, (data, status), nmi_mark, at);
         let time = exec.time(at);
         if let Some(tap) = selected
             && let Some(observer) = exec.policy_mut().observer()

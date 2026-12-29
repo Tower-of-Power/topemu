@@ -2556,3 +2556,209 @@ fn out_of_band_edits_restart_cycle_history_at_the_current_cut() {
         assert_eq!(view.dropped, 0);
     }
 }
+
+fn telemetry_session_z80() -> Vec<u8> {
+    let mut m = vec![0; 0x1_0000];
+    // LD A,0; OUT (08),A (enable NMI); HALT; JR -3
+    m[..7].copy_from_slice(&[0x3e, 0x00, 0xd3, 0x08, 0x76, 0x18, 0xfd]);
+    // NMI: IN A,(00); OUT (0C),A; OUT (04),A; OUT (05),A; OUT (18),A; RETN
+    m[0x66..0x72].copy_from_slice(&[
+        0xdb, 0x00, 0xd3, 0x0c, 0xd3, 0x04, 0xd3, 0x05, 0xd3, 0x18, 0xed, 0x45,
+    ]);
+    m
+}
+
+fn telemetry_session_cartridge() -> Cartridge {
+    let mut p = vec![0; 0x10_0000];
+    p[0x100..0x107].copy_from_slice(b"NEO-GEO");
+    for vector in [0x64, 0x68, 0x6c] {
+        p[vector..vector + 4].copy_from_slice(&0x0000_0200u32.to_be_bytes());
+    }
+    words(
+        &mut p,
+        0x120,
+        &[
+            0x46fc, 0x2000, // MOVE #$2000,SR (allows cold-boot IRQ3)
+            0x33fc, 0x1234, 0x003c, 0x0000, // MOVE.W #$1234,$3C0000.l (VRAMADDR)
+            0x33fc, 0x5678, 0x003c, 0x0002, // MOVE.W #$5678,$3C0002.l (VRAMRW)
+            0x33fc, 0x1234, 0x0040, 0x0000, // MOVE.W #$1234,$400000.l (palette word)
+            0x13fc, 0x00ab, 0x0040, 0x0002, // MOVE.B #$AB,$400002.l (palette high lane)
+            0x13fc, 0x00cd, 0x0040, 0x0003, // MOVE.B #$CD,$400003.l (palette low lane)
+            0x13fc, 0x005a, 0x0032, 0x0000, // MOVE.B #$5A,$320000.l (sound command)
+            0x13fc, 0x0001, 0x0030, 0x0001, // MOVE.B #1,$300001.l (byte watchdog kick)
+            0x33fc, 0x0000, 0x0030, 0x0000, // MOVE.W #0,$300000.l (word watchdog kick)
+            0x33fc, 0x0030, 0x003c, 0x0006, // MOVE.W #$0030,$3C0006.l (IRQ2 enable + reload)
+            0x33fc, 0x0000, 0x003c, 0x0008, // MOVE.W #0,$3C0008.l (timer high)
+            0x33fc, 0x0200, 0x003c, 0x000a, // MOVE.W #$0200,$3C000A.l (timer low: 512 dots)
+            0x1239, 0x0032, 0x0000, // MOVE.B $320000.l,D1 (reply byte read)
+            0x3439, 0x0032, 0x0000, // MOVE.W $320000.l,D2 (reply word read)
+            0x60f2, // BRA.S $017C
+        ],
+    );
+    words(
+        &mut p,
+        0x200,
+        &[
+            0x5279, 0x0010, 0x0002, // ADDQ.W #1,$100002.l
+            0x33fc, 0x0007, 0x003c, 0x000c, // MOVE.W #7,$3C000C.l (ack all IRQs)
+            0x4e73, // RTE
+        ],
+    );
+    Cartridge {
+        p: p.into_boxed_slice(),
+        m1: telemetry_session_z80().into_boxed_slice(),
+        ..Cartridge::default()
+    }
+}
+
+fn assert_session_telemetry_views(
+    board: Board,
+    bus: &top_host_api::NeoBusView,
+    events: &top_host_api::NeoEventsView,
+) {
+    use top_host_api::{
+        MAX_NEO_BUS_RECORDS, MAX_NEO_EVENTS, NeoEventKind, NeoMailboxKind, NeoResetCause,
+    };
+
+    assert!(bus.enabled && events.enabled);
+    assert_eq!(bus.gaps, 0);
+    assert_eq!(events.gaps, 0);
+    assert!(bus.mailbox.len() <= MAX_NEO_BUS_RECORDS);
+    assert!(events.events.len() <= MAX_NEO_EVENTS);
+    assert!(
+        events
+            .events
+            .windows(2)
+            .all(|w| w[0].at.domain == board.domain() && w[0].at.edge <= w[1].at.edge)
+    );
+    assert!(bus.totals.irqs_asserted >= 3);
+    assert!(bus.totals.irqs_accepted >= 3);
+    assert!(bus.totals.commands_posted >= 1);
+    assert!(bus.totals.commands_read >= 1);
+    assert!(bus.totals.nmis_raised >= 1);
+    assert!(bus.totals.replies_posted >= 1);
+    assert!(bus.totals.replies_read >= 1);
+    assert!(bus.totals.watchdog_kicks >= 2);
+    assert_eq!(bus.totals.host_resets, 1);
+    assert!(
+        bus.mailbox
+            .iter()
+            .any(|m| matches!(m.kind, NeoMailboxKind::NmiGate { enabled: true }))
+    );
+    assert!(
+        bus.mailbox
+            .iter()
+            .any(|m| matches!(m.kind, NeoMailboxKind::NmiGate { enabled: false }))
+    );
+    assert!(events.events.iter().any(|e| matches!(
+        e.kind,
+        NeoEventKind::LspcWrite {
+            port: 0,
+            value: 0x1234
+        }
+    )));
+    assert!(events.events.iter().any(|e| matches!(
+        e.kind,
+        NeoEventKind::PaletteWrite {
+            offset: 0,
+            value: 0x1234,
+            lanes: 0b11
+        }
+    )));
+    assert!(events.events.iter().any(|e| matches!(
+        e.kind,
+        NeoEventKind::YmWrite {
+            port: 0,
+            value: 0x5a
+        }
+    )));
+    assert!(
+        events
+            .events
+            .iter()
+            .any(|e| matches!(e.kind, NeoEventKind::Irq { level: 3, .. }))
+    );
+    assert!(events.events.iter().any(|e| matches!(
+        e.kind,
+        NeoEventKind::IrqAccepted {
+            level: 3,
+            vector: Some(27)
+        }
+    )));
+    assert!(events.events.iter().any(|e| matches!(
+        e.kind,
+        NeoEventKind::Reset {
+            cause: NeoResetCause::Host
+        }
+    )));
+}
+
+#[test]
+fn cartridge_session_events_and_bus_views_cover_all_classes_without_changing_hash() {
+    let z80 = telemetry_session_z80();
+    let cart = telemetry_session_cartridge();
+    for board in [Board::Aes, Board::Mvs] {
+        let make = || {
+            NeoGeoSession::boot(
+                board,
+                synthetic_firmware_with_sound(board, z80.clone()),
+                Some(cart.clone()),
+            )
+            .unwrap()
+        };
+
+        let mut plain = make();
+        let mut observed = make();
+        observed.set_neo_bus(true).unwrap();
+        observed.set_neo_events(true).unwrap();
+
+        let reset_at = plain.cut();
+        assert_eq!(run_one_field(&mut plain).0, RunOutcome::FrameDone);
+        assert_eq!(run_one_field(&mut observed).0, RunOutcome::FrameDone);
+        assert_ne!(reset_at, plain.cut());
+
+        let host_reset_at = plain.cut();
+        plain.submit_input(host_reset_at, Input::Reset).unwrap();
+        observed.submit_input(host_reset_at, Input::Reset).unwrap();
+        assert_eq!(run_one_field(&mut plain).0, RunOutcome::FrameDone);
+        assert_eq!(run_one_field(&mut observed).0, RunOutcome::FrameDone);
+        assert_eq!(observed.state_hash().unwrap(), plain.state_hash().unwrap());
+
+        let bus = observed.neo_bus_view().unwrap();
+        let events = observed.neo_events_view().unwrap();
+        assert_session_telemetry_views(board, &bus, &events);
+    }
+}
+
+#[test]
+fn cartridge_session_watchdog_ring_evicts_past_bound() {
+    use top_host_api::MAX_NEO_BUS_RECORDS;
+
+    let mut p = vec![0; 0x10_0000];
+    p[0x100..0x107].copy_from_slice(b"NEO-GEO");
+    words(
+        &mut p,
+        0x120,
+        &[
+            0x46fc, 0x2700, // MOVE #$2700,SR
+            0x13fc, 0x0000, 0x0030, 0x0001, // MOVE.B #0,$300001.l (kick watchdog)
+            0x60f6, // BRA.S $0124
+        ],
+    );
+    let cart = Cartridge {
+        p: p.into_boxed_slice(),
+        m1: synthetic_z80().into_boxed_slice(),
+        ..Cartridge::default()
+    };
+    let mut session =
+        NeoGeoSession::boot(Board::Aes, synthetic_firmware_exec(Board::Aes), Some(cart)).unwrap();
+    session.set_neo_bus(true).unwrap();
+    assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
+    let bus = session.neo_bus_view().unwrap();
+    assert_eq!(bus.watchdog.len(), MAX_NEO_BUS_RECORDS);
+    assert!(bus.dropped_watchdog > 0);
+    assert_eq!(
+        bus.totals.watchdog_kicks,
+        u64::try_from(MAX_NEO_BUS_RECORDS).unwrap() + bus.dropped_watchdog
+    );
+}

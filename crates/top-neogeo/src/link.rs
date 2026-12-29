@@ -137,6 +137,12 @@ impl Link {
         self.enabled
     }
 
+    /// Rising edges of the command NMI level since the last reset.
+    #[must_use]
+    pub const fn nmi_id(self) -> u64 {
+        self.edges
+    }
+
     /// The NMI input as a Z80 sampling at `at` sees it: the history strictly
     /// before the tick.
     #[must_use]

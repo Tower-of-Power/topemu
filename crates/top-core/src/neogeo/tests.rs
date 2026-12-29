@@ -4473,3 +4473,363 @@ fn pal_timer_stop_register_survives_file_round_trip() {
     );
     assert_eq!(hash(&mut ntsc), before);
 }
+
+struct BusTrace {
+    enabled: bool,
+    events: Vec<top_bus::NeoBusEvent>,
+}
+
+impl BusTrace {
+    const fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            events: Vec::new(),
+        }
+    }
+}
+
+impl Observer for BusTrace {
+    type Reason = Vec<RuleMatch<()>>;
+    const ENABLED: bool = true;
+    const NEO_BUS_TELEMETRY: bool = true;
+
+    fn wants_neo_bus(&self) -> bool {
+        self.enabled
+    }
+
+    fn neo_bus(&mut self, event: top_bus::NeoBusEvent) {
+        self.events.push(event);
+    }
+
+    fn event(&mut self, _: u8, _: &Event) {}
+    fn apply(&mut self, _: u16, _: &Apply) {}
+    fn probe(&mut self, _: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
+        Flow::Continue
+    }
+}
+
+impl Rewind for BusTrace {
+    type Mark = usize;
+
+    fn mark(&mut self) -> Self::Mark {
+        self.events.len()
+    }
+
+    fn rewind(&mut self, mark: &Self::Mark) {
+        self.events.truncate(*mark);
+    }
+}
+
+fn telemetry_z80() -> Vec<u8> {
+    let mut m = vec![0; 0x1_0000];
+    // LD A,0; OUT (08),A (enable NMI); HALT; JR -3
+    m[..7].copy_from_slice(&[0x3e, 0x00, 0xd3, 0x08, 0x76, 0x18, 0xfd]);
+    // NMI: IN A,(00); OUT (0C),A; OUT (04),A; OUT (05),A; OUT (18),A; RETN
+    m[0x66..0x72].copy_from_slice(&[
+        0xdb, 0x00, 0xd3, 0x0c, 0xd3, 0x04, 0xd3, 0x05, 0xd3, 0x18, 0xed, 0x45,
+    ]);
+    m
+}
+
+fn telemetry_cartridge() -> Cartridge {
+    let mut p = vec![0; 0x10_0000];
+    for vector in [0x64, 0x68, 0x6c] {
+        p[vector..vector + 4].copy_from_slice(&0x0000_0200u32.to_be_bytes());
+    }
+    words(
+        &mut p,
+        0x100,
+        &[
+            0x46fc, 0x2000, // MOVE #$2000,SR (allows cold-boot IRQ3)
+            0x33fc, 0x1234, 0x003c, 0x0000, // MOVE.W #$1234,$3C0000.l (VRAMADDR)
+            0x33fc, 0x5678, 0x003c, 0x0002, // MOVE.W #$5678,$3C0002.l (VRAMRW)
+            0x33fc, 0x1234, 0x0040, 0x0000, // MOVE.W #$1234,$400000.l (palette word)
+            0x13fc, 0x00ab, 0x0040, 0x0002, // MOVE.B #$AB,$400002.l (palette high lane)
+            0x13fc, 0x00cd, 0x0040, 0x0003, // MOVE.B #$CD,$400003.l (palette low lane)
+            0x13fc, 0x005a, 0x0032, 0x0000, // MOVE.B #$5A,$320000.l (sound command)
+            0x13fc, 0x0001, 0x0030, 0x0001, // MOVE.B #1,$300001.l (byte watchdog kick)
+            0x33fc, 0x0000, 0x0030, 0x0000, // MOVE.W #0,$300000.l (word watchdog kick)
+            0x33fc, 0x0030, 0x003c, 0x0006, // MOVE.W #$0030,$3C0006.l (IRQ2 enable + reload)
+            0x33fc, 0x0000, 0x003c, 0x0008, // MOVE.W #0,$3C0008.l (timer high)
+            0x33fc, 0x0200, 0x003c, 0x000a, // MOVE.W #$0200,$3C000A.l (timer low: 512 dots)
+            0x1239, 0x0032, 0x0000, // MOVE.B $320000.l,D1 (reply byte read)
+            0x3439, 0x0032, 0x0000, // MOVE.W $320000.l,D2 (reply word read)
+            0x60f2, // BRA.S $015C
+        ],
+    );
+    words(
+        &mut p,
+        0x200,
+        &[
+            0x5279, 0x0010, 0x0002, // ADDQ.W #1,$100002.l
+            0x33fc, 0x0007, 0x003c, 0x000c, // MOVE.W #7,$3C000C.l (ack all IRQs)
+            0x4e73, // RTE
+        ],
+    );
+    Cartridge {
+        p: p.into_boxed_slice(),
+        m1: telemetry_z80().into_boxed_slice(),
+        ..Cartridge::default()
+    }
+}
+
+fn assert_irq_and_video_events(events: &[top_bus::NeoBusEvent]) {
+    use top_bus::{NeoBusEvent, neo_irq};
+
+    let has = |pred: &dyn Fn(&NeoBusEvent) -> bool| events.iter().any(pred);
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::Ipl { level: 3, sources, at: 0 } if sources & neo_irq::POWER_ON != 0
+    )));
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::IrqAccept {
+            level: 3,
+            vector: Some(27),
+            ..
+        }
+    )));
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::Ipl { level: 1, sources, .. } if sources & neo_irq::VBLANK != 0
+    )));
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::IrqAccept {
+            level: 1,
+            vector: Some(25),
+            ..
+        }
+    )));
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::Ipl { level: 2, sources, .. } if sources & neo_irq::TIMER != 0
+    )));
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::IrqAccept {
+            level: 2,
+            vector: Some(26),
+            ..
+        }
+    )));
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::Ipl {
+            level: 0,
+            sources: 0,
+            ..
+        }
+    )));
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::LspcWrite {
+            port: 0,
+            value: 0x1234,
+            ..
+        }
+    )));
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::LspcWrite {
+            port: 2,
+            value: 0x5678,
+            ..
+        }
+    )));
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::LspcWrite {
+            port: 12,
+            value: 7,
+            ..
+        }
+    )));
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::PaletteWrite {
+            offset: 0,
+            value: 0x1234,
+            lanes: 0b11,
+            ..
+        }
+    )));
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::PaletteWrite {
+            offset: 2,
+            value: 0xab00,
+            lanes: 0b10,
+            ..
+        }
+    )));
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::PaletteWrite {
+            offset: 3,
+            value: 0x00cd,
+            lanes: 0b01,
+            ..
+        }
+    )));
+}
+
+fn assert_mailbox_watchdog_and_reset_events(
+    board: Board,
+    events: &[top_bus::NeoBusEvent],
+    reset_at: u64,
+) {
+    use top_bus::NeoBusEvent;
+
+    let has = |pred: &dyn Fn(&NeoBusEvent) -> bool| events.iter().any(pred);
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::CommandPost {
+            value: 0x5a,
+            nmi: true,
+            ..
+        }
+    )));
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::CommandRead { value: 0x5a, .. }
+    )));
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::ReplyPost { value: 0x5a, .. }
+    )));
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::ReplyRead { value: 0x5a, .. }
+    )));
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::NmiGate { enabled: true, .. }
+    )));
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::NmiGate { enabled: false, .. }
+    )));
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::YmWrite {
+            port: 0,
+            value: 0x5a,
+            ..
+        }
+    )));
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::YmWrite {
+            port: 1,
+            value: 0x5a,
+            ..
+        }
+    )));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, NeoBusEvent::WatchdogKick { .. }))
+            .count(),
+        2,
+        "{board:?}: byte and word watchdog kicks"
+    );
+    assert!(has(&|e| matches!(
+        e,
+        NeoBusEvent::Reset {
+            cause: NeoResetCause::Host,
+            at,
+        } if *at == reset_at
+    )));
+    // Cartridge boards have no DMA hold, sound-bus request or CD decoder.
+    assert!(!has(&|e| matches!(
+        e,
+        NeoBusEvent::Wait { .. }
+            | NeoBusEvent::SoundBus { .. }
+            | NeoBusEvent::Dma { .. }
+            | NeoBusEvent::CdSector { .. }
+            | NeoBusEvent::CdDma { .. }
+            | NeoBusEvent::CdSectorBuffered { .. }
+    )));
+}
+
+#[test]
+fn cartridge_bus_telemetry_reports_all_classes_without_perturbing_execution() {
+    let z80 = telemetry_z80();
+    let cart = telemetry_cartridge();
+    for board in BOARDS {
+        let field = board.grid().field();
+        let reset_at = field;
+        let end = at(board, field + 1_000);
+        let make = || {
+            let mut sys = System::neogeo_boot(
+                board,
+                firmware_z80(board, &z80),
+                Some(cart.clone()),
+                NonZeroU64::MIN,
+            )
+            .unwrap();
+            sys.submit_neogeo(at(board, reset_at), Input::Reset)
+                .unwrap();
+            sys
+        };
+
+        let mut plain = make();
+        let mut plain_slot = plain.slot();
+        assert_eq!(
+            plain.run_until(&mut Play, end, &mut plain_slot),
+            RunOutcome::Reached(end)
+        );
+        let expected_hash = hash(&mut plain);
+
+        let mut disabled = make();
+        let mut disabled_slot = disabled.slot();
+        let mut disabled_inspect = Inspect::trace(BusTrace::new(false), TableKind::Exact);
+        assert_eq!(
+            disabled.run_until(&mut disabled_inspect, end, &mut disabled_slot),
+            RunOutcome::Reached(end)
+        );
+        assert!(disabled_inspect.obs.events.is_empty());
+        assert_eq!(hash(&mut disabled), expected_hash);
+
+        let mut active = make();
+        let mut active_slot = active.slot();
+        let mut active_inspect = Inspect::trace(BusTrace::new(true), TableKind::Exact);
+        assert_eq!(
+            active.run_until(&mut active_inspect, end, &mut active_slot),
+            RunOutcome::Reached(end)
+        );
+        assert_eq!(hash(&mut active), expected_hash);
+
+        let events = &active_inspect.obs.events;
+        assert!(
+            events.windows(2).all(|w| w[0].at() <= w[1].at()),
+            "{board:?}: events must be timestamp-monotonic"
+        );
+        assert_irq_and_video_events(events);
+        assert_mailbox_watchdog_and_reset_events(board, events, reset_at);
+    }
+}
+
+#[test]
+fn cartridge_watchdog_expiry_emits_reset_event() {
+    use top_bus::NeoBusEvent;
+
+    let mut sys = boot_with(Board::Mvs, false);
+    let due = sys.machine().controls.regs.watchdog.due();
+    run(&mut sys, due - 10_000);
+    let mut slot = sys.slot();
+    let mut inspect = Inspect::trace(BusTrace::new(true), TableKind::Exact);
+    let end = at(Board::Mvs, due + 10_000);
+    assert_eq!(
+        sys.run_until(&mut inspect, end, &mut slot),
+        RunOutcome::Reached(end)
+    );
+    assert!(inspect.obs.events.iter().any(|e| matches!(
+        e,
+        NeoBusEvent::Reset {
+            cause: NeoResetCause::Watchdog,
+            at,
+        } if *at == due
+    )));
+}
