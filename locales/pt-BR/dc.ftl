@@ -80,3 +80,19 @@ option-dc-vmu-d1 = Unidade de memória em D1
 # Context: Enable the shared VMU in controller socket D2 at launch. Room: ~30 characters.
 option-dc-vmu-d2 = Unidade de memória em D2
     .help = { option-dc-vmu-a1.help }
+# Context: Dreamcast: name of a controller expansion socket in the Memory Cards window. Room: ~32 characters.
+memory-card-slot-dc-1 = Entrada de memória A1
+# Context: Dreamcast: name of a controller expansion socket in the Memory Cards window. Room: ~32 characters.
+memory-card-slot-dc-2 = Entrada de memória A2
+# Context: Dreamcast: name of a controller expansion socket in the Memory Cards window. Room: ~32 characters.
+memory-card-slot-dc-3 = Entrada de memória B1
+# Context: Dreamcast: name of a controller expansion socket in the Memory Cards window. Room: ~32 characters.
+memory-card-slot-dc-4 = Entrada de memória B2
+# Context: Dreamcast: name of a controller expansion socket in the Memory Cards window. Room: ~32 characters.
+memory-card-slot-dc-5 = Entrada de memória C1
+# Context: Dreamcast: name of a controller expansion socket in the Memory Cards window. Room: ~32 characters.
+memory-card-slot-dc-6 = Entrada de memória C2
+# Context: Dreamcast: name of a controller expansion socket in the Memory Cards window. Room: ~32 characters.
+memory-card-slot-dc-7 = Entrada de memória D1
+# Context: Dreamcast: name of a controller expansion socket in the Memory Cards window. Room: ~32 characters.
+memory-card-slot-dc-8 = Entrada de memória D2

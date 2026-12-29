@@ -27,8 +27,8 @@ use core::{fmt, num::NonZeroU64};
 use top_core::{
     Play, Slot, System, WithWorkers, av,
     dc::{
-        Broadcast, Cable, ConsoleProfile, Dc, DcExt, DiscSet, LidAction, Machine, PowerOnError,
-        Setup,
+        Broadcast, Cable, ConsoleProfile, Dc, DcExt, DiscSet, LidAction, Machine, OTHER_VMU,
+        PowerOnError, Setup,
         run::{RunSinks, TrafficLog},
     },
     work::Workers,
@@ -53,7 +53,7 @@ mod debug;
 mod input;
 mod present;
 mod saves;
-pub use saves::{Battery, FLASH, memory_unit};
+pub use saves::{Battery, CLOCK_PART_LEN, FLASH, memory_unit, pack_unit_image};
 #[cfg(test)]
 mod tests;
 mod vmu;
@@ -468,9 +468,20 @@ impl DcSession {
             .dc_file_requirements(&mut scratch)
             .map_err(file_error)?;
         let mut directory = Directory::try_new(chunks).map_err(file_error)?;
-        self.system
+        if let Err(error) = self
+            .system
             .dc_load_file(bytes, &mut scratch, &mut directory)
-            .map_err(file_error)?;
+        {
+            if error == file::Error::Scalar(top_state::StateError::IncompatibleOption(OTHER_VMU)) {
+                let vmus = scratch.scalars().vmus();
+                self.media.set.same_units(saves::all_sockets().map(|path| {
+                    let port = path.port as usize;
+                    let slot = usize::from(path.sockets[0] - 1);
+                    (memory_unit(path), vmus[port][slot])
+                }))?;
+            }
+            return Err(file_error(error));
+        }
         self.media
             .restored(self.system.machine(), self.cut(), context);
         self.after_restore();
@@ -599,6 +610,18 @@ impl CoreSession for DcSession {
         }
         match event.kind {
             HostEventKind::Reset(kind) => self.reset(kind),
+            HostEventKind::Insert {
+                path,
+                device: VMU,
+                medium,
+                image,
+                protected: false,
+                away,
+            } => self.insert_vmu(path, medium, &image, away),
+            HostEventKind::Attach {
+                path,
+                device: EMPTY,
+            } => self.take_vmu(path),
             HostEventKind::DiscEjected(ejected) => self.set_ejected(ejected).map_err(event_error),
             HostEventKind::DiscIndex(index) => self.set_image_index(index).map_err(event_error),
             _ => Err(EventError::Unsupported),

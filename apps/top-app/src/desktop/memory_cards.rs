@@ -154,6 +154,11 @@ impl Place {
     fn choice(&self, config: &Config, slot: &UnitSlot) -> io::Result<Choice> {
         let options = config.game_options.get(&self.key);
         let value = options.and_then(|options| options.get(&choice_key(self.decls(), slot)));
+        if value.is_none() && self.family == Family::Dc {
+            return Ok(crate::launch::dc::default_slot_choice(
+                config, &self.key, slot.at.at,
+            ));
+        }
         Choice::parse(value.map(String::as_str))
     }
 
@@ -167,7 +172,7 @@ impl Place {
 
     fn unit(&self, slot: &UnitSlot, id: [u8; 16], protected: bool) -> io::Result<Unit> {
         let slug = self.family.key();
-        Unit::new(slug, self.decls(), slot.at, slot.device, id, protected)
+        Unit::for_family(slug, self.runtime, slot.at, slot.device, id, protected)
             .map_err(|error| io::Error::other(format!("Memory card names: {error:?}")))
     }
 
@@ -378,7 +383,7 @@ impl Place {
     fn import(&self, slot: &UnitSlot, path: &Path) -> io::Result<[u8; 16]> {
         let refuse = |text| Err(io::Error::new(io::ErrorKind::InvalidData, text));
         let decl = self.decl(slot);
-        let (SaveSize::Fixed(size), FirstImage::Fill(fill)) = (decl.size, decl.first) else {
+        let SaveSize::Fixed(size) = decl.size else {
             return Err(io::ErrorKind::Unsupported.into());
         };
         let source = fs::File::open(path)?;
@@ -393,8 +398,16 @@ impl Place {
         let mut image = Vec::new();
         source.take(u64::from(size) + 1).read_to_end(&mut image)?;
         let list = self.runtime.unit_files(slot.at.decl, &image);
-        if list.is_some_and(|list| !list.formatted) && image.iter().any(|&byte| byte != fill) {
-            return refuse(t!("memory-cards-import-other"));
+        if list.is_some_and(|list| !list.formatted) {
+            let matches_first = match decl.first {
+                FirstImage::Fill(fill) => image.iter().all(|&byte| byte == fill),
+                FirstImage::Generated => {
+                    self.runtime.unit_first_image(slot.at).as_deref() == Some(image.as_slice())
+                }
+            };
+            if !matches_first {
+                return refuse(t!("memory-cards-import-other"));
+            }
         }
         let id = save_units::import(&self.saves, self.family.key(), decl, &image)
             .map_err(io::Error::other)?;
@@ -566,8 +579,18 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     fn save_card_choice(&mut self, place: &Place, index: usize, choice: Choice) -> io::Result<()> {
-        let name = choice_key(place.decls(), &place.slots()[index]);
-        self.save_mdplus_option(&place.key, &name, choice.text().as_deref())?;
+        let slot = &place.slots()[index];
+        let name = choice_key(place.decls(), slot);
+        let stored = if place.family == Family::Dc
+            && choice == Choice::Default
+            && crate::launch::dc::default_slot_choice(&self.config.settings, &place.key, slot.at.at)
+                == Choice::Empty
+        {
+            place.id(Choice::Default, slot).map_or(choice, Choice::Unit)
+        } else {
+            choice
+        };
+        self.save_mdplus_option(&place.key, &name, stored.text().as_deref())?;
         self.memory_cards.due = None;
         self.invalidate_library_details();
         Ok(())

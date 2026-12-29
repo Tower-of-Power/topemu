@@ -371,3 +371,130 @@ fn a_date_write_dirties_only_its_battery_and_ticking_dirties_neither() {
     assert_eq!(session.saves().waiting().count(), 1);
     assert_eq!(session.clock_for_save(memory_unit(A1), 130).unwrap().1, 100);
 }
+
+fn insert_event(
+    session: &mut DcSession,
+    path: DevicePath,
+    medium: [u8; 32],
+    image: [u8; 32],
+    away: u64,
+) -> Result<(), EventError> {
+    event(
+        session,
+        HostEventKind::Insert {
+            path,
+            device: VMU,
+            medium,
+            image,
+            protected: false,
+            away,
+        },
+    )
+}
+
+#[test]
+fn live_vmu_insert_eject_swap_clock_away_and_state_unit_mismatch() {
+    use crate::save_set::SaveKey;
+    use top_core::dc::format_default_flash;
+
+    let mut session = DcSession::boot_saved(
+        setup(ConsoleProfile::default(), write_batteries()),
+        NonZeroU64::MIN,
+        &Serial,
+        None,
+        &[],
+        |_| None,
+        Some(1_000),
+    )
+    .unwrap();
+    assert!(session.aux().is_none());
+
+    let mut formatted = vec![0; VMU_FLASH_LEN];
+    assert!(format_default_flash(formatted.as_mut_slice()));
+    let (tag_a, tag_b) = ([0xA1; 32], [0xB2; 32]);
+
+    // Raw 128 KiB image without a clock part requires away == 0.
+    let raw_digest = session.saves().shelve(formatted.clone().into());
+    assert_eq!(
+        insert_event(&mut session, A1, tag_a, raw_digest, 1),
+        Err(EventError::Refused)
+    );
+    insert_event(&mut session, A1, tag_a, raw_digest, 0).unwrap();
+    assert_eq!(session.vmu_flash(A1), Some(formatted.as_slice()));
+    assert_eq!(session.aux().unwrap().surfaces().len(), 1);
+
+    // Deterministic flash + clock image applies `away` and preserves phase.
+    let base_date = CivilTime::Y2000.seconds() + 300;
+    let saved_clock = Battery {
+        seconds: base_date,
+        phase: 77,
+    };
+    let digest_b = session
+        .saves()
+        .shelve(pack_unit_image(&formatted, Some(saved_clock)).into());
+    insert_event(&mut session, A2, tag_b, digest_b, 120).unwrap();
+    let vmu_b = session.system().machine().vmu(0, 1).unwrap();
+    assert_eq!(vmu_b.calendar(), CivilTime::new(base_date + 120).unwrap());
+    assert_eq!(vmu_b.calendar_phase(), 77);
+
+    // Invalid socket, occupied socket, unplugged controller and duplicate tag are refused.
+    assert_eq!(
+        insert_event(&mut session, DevicePath::port(0), [0xCC; 32], raw_digest, 0),
+        Err(EventError::Unsupported)
+    );
+    for (path, medium) in [(A1, [0xCC; 32]), (D2, [0xCC; 32]), (A2, tag_a)] {
+        assert_eq!(
+            insert_event(&mut session, path, medium, raw_digest, 0),
+            Err(EventError::Refused)
+        );
+    }
+
+    // Save state with A1=tag_a, run so guest writes block 1 on A1, then eject A1.
+    let state_with_a = session.save_bytes(StateContext::File).unwrap();
+    run(&mut session);
+    session.follow_clocks(1_010);
+    assert_eq!(&session.vmu_flash(A1).unwrap()[512..1024], &[0x5A; 512]);
+    let rev_a = session.saves().revision(SaveKey::Unit(tag_a)).unwrap();
+    let eject = HostEventKind::Attach {
+        path: A1,
+        device: EMPTY,
+    };
+    event(&mut session, eject).unwrap();
+    assert_eq!(session.vmu_flash(A1), None);
+    assert_eq!(session.aux().unwrap().surfaces().len(), 1);
+    assert!(
+        session
+            .saves()
+            .waiting()
+            .any(|w| w.key == SaveKey::Unit(tag_a) && w.out)
+    );
+    let (eject_bat, eject_stamp) = session
+        .clock_for_revision(SaveKey::Unit(tag_a), rev_a, 1_015)
+        .unwrap();
+    assert_eq!(eject_stamp, 1_010);
+    assert_eq!(
+        session.load_bytes(StateContext::File, &state_with_a),
+        Err(StateError::OtherUnit {
+            at: A1,
+            unit: Some(tag_a),
+        })
+    );
+
+    // Early reinsertion restores the session's newest flash and clock + away.
+    let (re_bat, _) = session.clock_for_reinsert(tag_a, 1_020).unwrap();
+    assert_eq!(re_bat, eject_bat);
+    let last_flash = session
+        .saves()
+        .image(SaveKey::Unit(tag_a))
+        .unwrap()
+        .to_vec();
+    let re_digest = session
+        .saves()
+        .shelve(pack_unit_image(&last_flash, Some(re_bat)).into());
+    insert_event(&mut session, A1, tag_a, re_digest, 10).unwrap();
+    assert_eq!(&session.vmu_flash(A1).unwrap()[512..1024], &[0x5A; 512]);
+    assert_eq!(
+        session.system().machine().vmu(0, 0).unwrap().calendar(),
+        CivilTime::new(re_bat.seconds + 10).unwrap()
+    );
+}

@@ -1124,3 +1124,188 @@ fn sector_attachments_check_the_geometry_and_preserve_an_external_replacement() 
     writer.close(&mut session).unwrap();
     assert_eq!(read(&dir.0, "card.topw"), b"replacement");
 }
+
+struct ClockedUnitSession {
+    core: TestPatternSession,
+    set: SaveSet,
+    store: Option<SaveStore>,
+    clocks: BTreeMap<SaveKey, Vec<u8>>,
+    revisions: BTreeMap<(SaveKey, u64), Vec<u8>>,
+    forgotten: Vec<UnitTag>,
+}
+
+impl ClockedUnitSession {
+    fn new(dir: &Path) -> Self {
+        Self {
+            core: TestPatternSession::new(),
+            set: SaveSet::new(),
+            store: Some(SaveStore::open(dir.to_owned()).unwrap()),
+            clocks: BTreeMap::new(),
+            revisions: BTreeMap::new(),
+            forgotten: Vec::new(),
+        }
+    }
+
+    fn confirm(&mut self, id: SaveId, tag: UnitTag, image: &[u8], clock: Vec<u8>) {
+        let key = SaveKey::Unit(tag);
+        self.set.confirm(id, image);
+        let rev = self.set.revision(key).unwrap();
+        self.clocks.insert(key, clock.clone());
+        self.revisions.insert((key, rev), clock);
+    }
+}
+
+impl RuntimeSession for ClockedUnitSession {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        &mut self.core
+    }
+    fn cut(&self) -> Time {
+        Time::md(0)
+    }
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        NonZeroU64::MIN
+    }
+    fn saves(&mut self) -> Option<&mut SaveSet> {
+        Some(&mut self.set)
+    }
+    fn take_save_store(&mut self) -> Option<SaveStore> {
+        self.store.take()
+    }
+    fn save_clock_key(&mut self, key: SaveKey, _: u64) -> Option<Vec<u8>> {
+        self.clocks.get(&key).cloned()
+    }
+    fn save_clock_key_revision(
+        &mut self,
+        key: SaveKey,
+        revision: u64,
+        _: &[u8],
+        _: u64,
+    ) -> Option<Vec<u8>> {
+        self.revisions.get(&(key, revision)).cloned()
+    }
+    fn save_unit_forgotten(&mut self, unit: UnitTag) {
+        self.forgotten.push(unit);
+        self.clocks.remove(&SaveKey::Unit(unit));
+    }
+}
+
+fn clocked_card(number: u8, slot: u8) -> Unit {
+    struct ClockedFamily;
+    const DECL: &[SaveDecl] = &[SaveDecl {
+        key: "vmu",
+        label: "Clocked unit",
+        owner: SaveOwner::Unit,
+        size: SaveSize::Fixed(4),
+        form: SaveForm::Raw,
+        clock: ClockPart::Beside,
+        extension: "sav",
+        first: FirstImage::Generated,
+    }];
+    impl crate::family::FamilyRuntime for ClockedFamily {
+        fn ports(&self) -> &'static [crate::family::PortDecl] {
+            &[]
+        }
+        fn saves(&self) -> &'static [SaveDecl] {
+            DECL
+        }
+        fn unit_first_image(&self, _: SaveId) -> Option<Vec<u8>> {
+            Some(vec![0xAA; 4])
+        }
+    }
+    let at = SaveId {
+        console: 0,
+        decl: 0,
+        at: DevicePath::port(slot.into()),
+    };
+    Unit::for_family("vb", &ClockedFamily, at, 1, [number; 16], false).unwrap()
+}
+
+#[test]
+fn a_clocked_unit_flushes_its_clock_across_eject_swap_retry_and_early_reinsertion() {
+    let dir = Scratch::new();
+    let mut session = ClockedUnitSession::new(&dir.0);
+    let mut fail_first_sav = true;
+    let store = session.store.take().unwrap();
+    let mut media = store
+        .start_with(Box::new(move |path, bytes| {
+            if path.extension().and_then(|ext| ext.to_str()) == Some("sav")
+                && std::mem::take(&mut fail_first_sav)
+            {
+                return Err(io::Error::other("transient write failure"));
+            }
+            atomic_replace(path, bytes)
+        }))
+        .unwrap();
+    let (events, _inbox) = crate::events::channel();
+
+    let one = clocked_card(1, 2);
+    let two = clocked_card(2, 2);
+    let one_sav = one.files.memory.clone().unwrap();
+    let one_rtc = one.files.clock.clone().unwrap();
+    let two_rtc = two.files.clock.clone().unwrap();
+
+    // Open and insert unit 1.
+    let found = media
+        .open_unit(&one, Duration::ZERO, &mut session, &events)
+        .unwrap();
+    assert_eq!(found.memory, None);
+    assert!(media.clocks.contains(&SaveKey::Unit(one.tag)));
+    assert!(session.set.put_in(one.at, one.tag, &one.first));
+
+    // Confirm revision 1, start write (fails on .sav), then advance to revision 2.
+    session.confirm(one.at, one.tag, &[1; 4], vec![10, 11]);
+    media.poll(Duration::ZERO, &mut session, &events).unwrap();
+    media.poll(REST, &mut session, &events).unwrap();
+    session.confirm(one.at, one.tag, &[2; 4], vec![20, 21]);
+    media.settle(REST, &mut session, &events);
+    assert_eq!(
+        session.set.pending_revision(SaveKey::Unit(one.tag)),
+        Some(1)
+    );
+
+    // Eject unit 1 and immediately swap unit 2 into the same socket before retry.
+    assert_eq!(session.set.take_out(one.at), Some(one.tag));
+    let found_two = media.open_unit(&two, REST, &mut session, &events).unwrap();
+    assert!(session.set.put_in(
+        two.at,
+        two.tag,
+        &found_two.memory.unwrap_or(two.first.clone())
+    ));
+    session.clocks.insert(SaveKey::Unit(two.tag), vec![99, 99]);
+
+    // Retry unit 1 (rev 1) then flush unit 1 (rev 2) even though socket 2 holds unit 2!
+    let retry_at = media.deadline().unwrap();
+    media.poll(retry_at, &mut session, &events).unwrap();
+    media.settle(retry_at, &mut session, &events);
+    assert_eq!(read(&dir.0, &one_sav), [1; 4]);
+    assert_eq!(read(&dir.0, &one_rtc), [10, 11]);
+
+    media.poll(retry_at, &mut session, &events).unwrap();
+    media.settle(retry_at, &mut session, &events);
+    assert_eq!(read(&dir.0, &one_sav), [2; 4]);
+    assert_eq!(read(&dir.0, &one_rtc), [20, 21]);
+
+    // Next poll forgets unit 1 and closes its lock + clock membership.
+    media.poll(retry_at, &mut session, &events).unwrap();
+    media.settle(retry_at, &mut session, &events);
+    assert!(free(&dir.0, &one));
+    assert!(!media.clocks.contains(&SaveKey::Unit(one.tag)));
+    assert_eq!(session.forgotten, [one.tag]);
+
+    // Eject unit 2 with no flash writes: its clock-only write flushes before close.
+    assert_eq!(session.set.take_out(two.at), Some(two.tag));
+    media.poll(retry_at, &mut session, &events).unwrap();
+    media.settle(retry_at, &mut session, &events);
+    assert_eq!(read(&dir.0, &two_rtc), [99, 99]);
+    // Early reinsertion before the forget poll keeps unit 2 open and locked.
+    let re = media
+        .open_unit(&two, retry_at, &mut session, &events)
+        .unwrap();
+    assert_eq!(re.memory.as_deref(), Some(&[0xAA; 4][..]));
+    assert!(session.set.put_in(two.at, two.tag, &two.first));
+    media.poll(retry_at, &mut session, &events).unwrap();
+    assert!(media.clocks.contains(&SaveKey::Unit(two.tag)));
+    assert!(!free(&dir.0, &two));
+
+    media.close(&mut session).unwrap();
+}

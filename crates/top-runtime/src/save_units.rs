@@ -27,7 +27,7 @@ use top_session::save_set::UnitTag;
 
 use crate::{
     content_key::hex,
-    family::UnitSlot,
+    family::{FamilyRuntime, UnitSlot},
     io_worker::{at_path, atomic_replace, read_optional},
     save_media::{FileSize, StoredMedium},
     save_names::{Holder, NoName, SaveFiles, default_unit, new_unit, save_files, unit_tag},
@@ -83,6 +83,52 @@ impl Unit {
             files,
             size: FileSize::Exactly(size.into()),
             first: vec![fill; usize::try_from(size).map_err(|_| NoName::Declaration)?],
+        })
+    }
+
+    /// Builds a unit using `family` for generated initial contents, keeping
+    /// `FirstImage::Fill` as fallback, and allowing a `ClockPart::Beside` clock
+    /// file (ADR-0070 §2.2, §2.4, §2.9 G1).
+    ///
+    /// # Errors
+    /// Refuses a row that is not a fixed-size unit, an invalid `at`, or a
+    /// `FirstImage::Generated` row whose family supplies no image of the
+    /// declared length.
+    pub fn for_family(
+        slug: &str,
+        family: &dyn FamilyRuntime,
+        at: SaveId,
+        device: u32,
+        id: [u8; 16],
+        protected: bool,
+    ) -> Result<Self, NoName> {
+        let decls = family.saves();
+        let row = usize::from(at.decl);
+        let files = save_files(slug, decls, row, Holder::Unit(id))?;
+        let decl = &decls[row];
+        let SaveSize::Fixed(size) = decl.size else {
+            return Err(NoName::Declaration);
+        };
+        at.validate(decls).map_err(|_| NoName::Declaration)?;
+        let expected = usize::try_from(size).map_err(|_| NoName::Declaration)?;
+        let first = match decl.first {
+            FirstImage::Fill(fill) => vec![fill; expected],
+            FirstImage::Generated => {
+                let bytes = family.unit_first_image(at).ok_or(NoName::Declaration)?;
+                if bytes.len() != expected {
+                    return Err(NoName::Declaration);
+                }
+                bytes
+            }
+        };
+        Ok(Self {
+            at,
+            device,
+            tag: unit_tag(slug, decl.key, id),
+            protected,
+            files,
+            size: FileSize::Exactly(size.into()),
+            first,
         })
     }
 }
@@ -439,6 +485,53 @@ mod tests {
                 Err(NoName::Declaration)
             );
         }
+    }
+
+    #[test]
+    fn unit_for_family_supports_clocked_generated_units_and_fill_fallback() {
+        struct MissingGenerator;
+        impl FamilyRuntime for MissingGenerator {
+            fn ports(&self) -> &'static [crate::family::PortDecl] {
+                &[]
+            }
+            fn saves(&self) -> &'static [SaveDecl] {
+                const DECL: &[SaveDecl] = &[SaveDecl {
+                    first: FirstImage::Generated,
+                    clock: ClockPart::Beside,
+                    ..LIST[0]
+                }];
+                DECL
+            }
+        }
+
+        let id = [0x42; 16];
+        let psx = crate::family::runtime(top_content::Family::Psx).unwrap();
+        let psx_slot = psx.unit_slots()[0];
+        assert_eq!(
+            Unit::for_family("psx", psx, psx_slot.at, psx_slot.device, id, false).unwrap(),
+            Unit::new("psx", psx.saves(), psx_slot.at, psx_slot.device, id, false).unwrap(),
+        );
+
+        let dc = crate::family::runtime(top_content::Family::Dc).unwrap();
+        let dc_slot = dc.unit_slots()[0];
+        let vmu = Unit::for_family("dc", dc, dc_slot.at, dc_slot.device, id, false).unwrap();
+        assert_eq!(
+            vmu.files.memory.as_deref(),
+            Some("dc-memory-unit-42424242424242424242424242424242.sav")
+        );
+        assert_eq!(
+            vmu.files.clock.as_deref(),
+            Some("dc-memory-unit-42424242424242424242424242424242.rtc")
+        );
+        assert_eq!(vmu.size, FileSize::Exactly(0x2_0000));
+        let mut expected = vec![0; top_core::dc::VMU_FLASH_LEN];
+        assert!(top_core::dc::format_default_flash(expected.as_mut_slice()));
+        assert_eq!(vmu.first, expected);
+
+        assert_eq!(
+            Unit::for_family("psx", &MissingGenerator, AT, 7, id, false),
+            Err(NoName::Declaration)
+        );
     }
 
     #[test]

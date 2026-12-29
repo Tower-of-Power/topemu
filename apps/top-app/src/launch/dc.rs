@@ -23,6 +23,7 @@ use top_runtime::{
         resolve_firmware,
     },
     mdcd::CdToc,
+    save_units::{Choice, choice_key},
 };
 use top_ui::{game_list::System, settings::DataFolder};
 
@@ -142,25 +143,76 @@ fn toggle(key: &str, label: String, on: bool, help: &str) -> OptionDef {
     }
 }
 
+/// Default launch choice for one Dreamcast VMU socket when no explicit
+/// `unit.memory-unit@<port>.<socket>` override is stored.
+pub(crate) fn default_slot_choice(config: &Config, game: &str, path: DevicePath) -> Choice {
+    let enabled = |key, default| match ngcd::option(config, game, key) {
+        Some("on") => true,
+        Some("off") => false,
+        _ => default,
+    };
+    let Ok(port) = usize::try_from(path.port) else {
+        return Choice::Empty;
+    };
+    let [socket @ 1..=2, 0, 0] = path.sockets else {
+        return Choice::Empty;
+    };
+    let Some(&(pad_key, sockets)) = PORT_KEYS.get(port) else {
+        return Choice::Empty;
+    };
+    let slot = usize::from(socket - 1);
+    if enabled(pad_key, port == 0) && enabled(sockets[slot], port == 0 && slot == 0) {
+        Choice::Default
+    } else {
+        Choice::Empty
+    }
+}
+
 /// Each socket has its own shared card (ADR-0070 U6). Turning off a
 /// controller leaves both files alone and preserves the socket preferences.
+/// An explicit `unit.memory-unit@<port>.<socket>` choice from the Memory Cards
+/// UI overrides the on/off default for that socket.
 fn controllers(config: &Config, game: &str) -> [Option<DcController>; 4] {
     let enabled = |key, default| match ngcd::option(config, game, key) {
         Some("on") => true,
         Some("off") => false,
         _ => default,
     };
+    let runtime = top_runtime::family::runtime(Family::Dc);
+    let mut used = std::collections::BTreeSet::new();
     std::array::from_fn(|index| {
         let (key, sockets) = PORT_KEYS[index];
         enabled(key, index == 0).then(|| DcController {
             units: std::array::from_fn(|slot| {
-                enabled(sockets[slot], index == 0 && slot == 0).then(|| {
-                    let path = DevicePath {
-                        port: u32::try_from(index).expect("four ports"),
-                        sockets: [u8::try_from(slot + 1).expect("two sockets"), 0, 0],
-                    };
-                    top_runtime::save_names::default_unit("dc", "memory-unit", path)
-                })
+                let path = DevicePath {
+                    port: u32::try_from(index).expect("four ports"),
+                    sockets: [u8::try_from(slot + 1).expect("two sockets"), 0, 0],
+                };
+                let choice = runtime
+                    .and_then(|rt| {
+                        let slot_decl = rt.unit_slots().get(index * 2 + slot)?;
+                        let opt_key = choice_key(rt.saves(), slot_decl);
+                        config
+                            .game_options
+                            .get(game)
+                            .and_then(|opts| opts.get(&opt_key))
+                            .map(|raw| Choice::parse(Some(raw.as_str())))
+                    })
+                    .transpose()
+                    .ok()
+                    .flatten();
+                let id = match choice {
+                    Some(Choice::Empty) => None,
+                    Some(Choice::Unit(id)) => Some(id),
+                    Some(Choice::Default) => Some(top_runtime::save_names::default_unit(
+                        "dc",
+                        "memory-unit",
+                        path,
+                    )),
+                    None => enabled(sockets[slot], index == 0 && slot == 0)
+                        .then(|| top_runtime::save_names::default_unit("dc", "memory-unit", path)),
+                }?;
+                used.insert(id).then_some(id)
             }),
         })
     })

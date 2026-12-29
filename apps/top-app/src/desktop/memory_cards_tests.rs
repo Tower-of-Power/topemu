@@ -299,3 +299,92 @@ fn a_card_changes_in_the_running_game_without_a_pause() {
     }
     app.close().unwrap();
 }
+
+#[test]
+fn a_dreamcast_vmu_changes_live_without_a_pause() {
+    let scratch = Scratch::new("dc-memory-cards-live");
+    let mut app = desktop(&scratch.0.join("config"));
+    let staged = crate::launch::dc::tests::synthetic(&app.folders, &app.config.settings);
+    let key = staged.key.clone();
+    let dc_place = Place::new(
+        Family::Dc,
+        &key,
+        "Dreamcast Sample".to_owned(),
+        &app.folders,
+        &app.config.settings,
+    )
+    .unwrap();
+    app.switch(staged, None, None).unwrap();
+    let chosen = |app: &Desktop, name: &str| {
+        let options = app.config.settings.game_options.get(&key);
+        options.and_then(|options| options.get(name).cloned())
+    };
+    let first = game(&mut app).core.runtime.status().cut;
+    wait_for("a dc field", || {
+        game(&mut app).core.runtime.status().cut != first
+    });
+    let slot = SlotNumber::new(1).unwrap();
+    app.game_command(ShellCommand::SaveSlot(slot)).unwrap();
+    wait_for("the dc state", || {
+        events(&mut app);
+        game(&mut app).slots[slot.index()].is_some()
+    });
+
+    app.toggle_memory_cards();
+    assert_eq!(app.memory_cards.rows.len(), 8);
+    wait_for("initial dc vmu rows", || {
+        events(&mut app);
+        app.memory_cards.rows[0].contents == Contents::Unlisted
+            && app.memory_cards.rows[1].contents == Contents::Empty
+    });
+
+    // Live swap in A1 via import, live insert into A2 with shared card,
+    // and refusal on unplugged controller port B1.
+    let vmu_file = write(&scratch.0, "Custom.sav", &vec![0x55; CARD_LEN]);
+    app.import_card(&dc_place, 0, &vmu_file).unwrap();
+    app.choose_card(&dc_place, 1, Pick::Shared).unwrap();
+    wait_for("live dc vmu swap and insert", || {
+        events(&mut app);
+        app.memory_cards.rows[0].contents == Contents::Unlisted
+            && app.memory_cards.rows[1].contents == Contents::Unlisted
+            && chosen(&app, "unit.memory-unit@0.1").is_some_and(|id| id.len() == 32)
+            && chosen(&app, "unit.memory-unit@0.2").is_some_and(|id| id.len() == 32)
+    });
+    assert!(!game(&mut app).core.runtime.status().paused);
+
+    // Eject A2 live.
+    app.choose_card(&dc_place, 1, Pick::Empty).unwrap();
+    wait_for("live dc vmu eject", || {
+        events(&mut app);
+        app.memory_cards.rows[1].contents == Contents::Empty
+            && chosen(&app, "unit.memory-unit@0.2").as_deref() == Some("none")
+    });
+
+    // Unplugged controller B refuses a live insert and leaves settings untouched.
+    app.notice = None;
+    app.choose_card(&dc_place, 2, Pick::Shared).unwrap();
+    wait_for("refusal on unplugged dc port", || {
+        events(&mut app);
+        app.notice.is_some()
+    });
+    assert_eq!(chosen(&app, "unit.memory-unit@1.1"), None);
+
+    // Loading the state saved with the shared A1 VMU offers a one-click swap.
+    app.game_command(ShellCommand::LoadSlot(slot)).unwrap();
+    wait_for("dc state mismatch dialog", || {
+        events(&mut app);
+        app.dialog.is_some()
+    });
+    let dialog = app.dialog.take().unwrap();
+    let offer = dialog.card_for_state.unwrap();
+    app.notice = None;
+    app.change_card_for_state(offer).unwrap();
+    wait_for("dc state loaded after live swap", || {
+        events(&mut app);
+        app.notice.is_some()
+    });
+    let message = app.notice.as_ref().unwrap().0.clone();
+    assert!(message.contains("Loaded"), "{message}");
+    assert_eq!(chosen(&app, "unit.memory-unit@0.1"), None);
+    app.close().unwrap();
+}
