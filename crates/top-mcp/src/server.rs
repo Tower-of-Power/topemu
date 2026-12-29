@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 use top_host_api::{DomainId, Probe};
 
 use crate::{
-    Machine, MachineInfo, Opener, Picture, Result, ToolError,
+    Machine, MachineInfo, Opener, Picture, Result, ToolError, Ym2610VgmExporter,
     args::{self, Args},
     audio::AudioBuffer,
     breakpoints::Point,
@@ -236,6 +236,7 @@ impl Session {
 pub struct Server {
     pub(crate) opener: Box<dyn Opener>,
     pub(crate) native_ports: bool,
+    pub(crate) ym2610_vgm_exporter: Option<Ym2610VgmExporter>,
     pub(crate) sessions: BTreeMap<String, Session>,
     /// Default session handle when a call omits `session`.
     pub(crate) active: Option<String>,
@@ -252,6 +253,7 @@ impl Server {
         Self {
             opener,
             native_ports: false,
+            ym2610_vgm_exporter: None,
             sessions: BTreeMap::new(),
             active: None,
             target: None,
@@ -266,6 +268,13 @@ impl Server {
     #[must_use]
     pub fn with_native_ports(mut self) -> Self {
         self.native_ports = true;
+        self
+    }
+
+    /// Let `ym2610.vgm` export captures to local files through the host.
+    #[must_use]
+    pub fn with_ym2610_vgm_exporter(mut self, exporter: Ym2610VgmExporter) -> Self {
+        self.ym2610_vgm_exporter = Some(exporter);
         self
     }
 

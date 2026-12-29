@@ -1181,11 +1181,12 @@ pub(crate) const TOOLS: &[Tool] = &[
     ),
     tool(
         "ym2610.vgm",
-        "Control Neo Geo YM2610 register capture or read retained writes without sample data.",
+        "Control Neo Geo YM2610 register capture, read retained writes or export a local VGM file.",
         &[
-            Param::new("action", Kind::Text, "start (replace), status, stop (retain), writes or clear.").required(),
+            Param::new("action", Kind::Text, "start (replace), status, stop (retain), writes, export or clear.").required(),
             Param::new("offset", Kind::Integer, "For writes only. First write index, default 0."),
             Param::new("limit", Kind::Integer, "For writes only. Default 128, range 1 through 1024."),
+            Param::new("path", Kind::Text, "For export only, and required there. Output .vgm or .vgz (gzip) file."),
         ],
         ym2610::vgm,
     ),

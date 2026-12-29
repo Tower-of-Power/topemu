@@ -668,10 +668,11 @@ run.step_frames {"frames":3}
 ym2610.vgm {"action":"status"}
 ym2610.vgm {"action":"stop"}
 ym2610.vgm {"action":"writes","offset":0,"limit":128}
+ym2610.vgm {"action":"export","path":"/tmp/sound.vgm"}
 ym2610.vgm {"action":"clear"}
 ```
 
-Every action returns the current `board` and absolute `tick`, `tick_hz`,
+Every action except `export` returns the current `board` and absolute `tick`, `tick_hz`,
 `chip_hz`, `has_adpcm_b`, `available`, `recording`, `duration_ticks`,
 `write_count`, `capacity` and `dropped`. The first 1,048,576 resolved
 writes are kept. Later writes increment `dropped`. None of the actions
@@ -688,6 +689,19 @@ Pass `next_offset` as the next offset until it is null. Each row has a
 `tick` relative to capture start, `bank` (0 or 1), `reg` and `value`.
 Only data writes matching the selected bank appear. Read during capture
 or after stopping for a fixed set of pages.
+
+`export` writes the retained log and the board's ADPCM sample data to a
+local VGM 1.71 file. `path` is required and must end in `.vgm`, or `.vgz` for
+gzip. Its folder must exist. An existing file is replaced only after the new
+one is complete. The log stays as it was, and a running capture keeps
+recording. The response has `path`, `bytes`, `samples` (at `sample_rate`,
+44,100 Hz), `write_count`, `capacity`, `dropped`, `duration_ticks`, `tick_hz`,
+`chip_hz`, `board`, `tick`, `recording` and the sizes of both sample blocks
+(`adpcm_a_bytes`, `adpcm_b_bytes`). `truncated` is true
+when the log filled and later writes are missing from the file. The file
+holds only writes made during the capture, so start before the sound driver
+sets up its voices. The host supplies the encoder: `topemu --mcp` has one, and
+a host without one refuses `export` as unavailable.
 
 ### Controllers, keyboards and console switches
 
