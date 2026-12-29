@@ -122,6 +122,7 @@ enum PlayMutant {
     #[default]
     None,
     SkipSelfModInvalidation,
+    SkipTlbRemapInvalidation,
     WrongAluResult,
     OffByOneCycle,
     DropDeviceWrite,
@@ -376,6 +377,13 @@ impl LockstepSubject for ExactSubject {
                 phys_page,
             } => {
                 self.core.tlb.insert((asid, vpage), phys_page);
+                self.core.bus_log.push(BusEvent {
+                    cycle: self.core.cycles,
+                    kind: BusEventKind::TlbFlush,
+                    address: u64::from(asid),
+                    width: 0,
+                    value: (vpage << 16) | phys_page,
+                });
             }
         }
     }
@@ -422,6 +430,7 @@ struct PlayEngine {
     cache: BlockCache<DecodedBlock>,
     forced_fallback: Option<FallbackReason>,
     mutant: PlayMutant,
+    blocks_executed: u64,
 }
 
 /// Play candidate subject wrapping `PlayEngine` and `BlockDriver`.
@@ -440,6 +449,7 @@ impl PlaySubject {
                 cache: BlockCache::new(cache_capacity, policy),
                 forced_fallback: None,
                 mutant: PlayMutant::None,
+                blocks_executed: 0,
             },
             driver: BlockDriver::new(),
         }
@@ -600,6 +610,10 @@ impl BlockScheduler for PlayEngine {
             }
         }
 
+        if retired > 0 {
+            self.blocks_executed += 1;
+        }
+
         Ok(BlockStepOutcome {
             key,
             next_pc: self.core.pc,
@@ -679,6 +693,19 @@ impl LockstepSubject for PlaySubject {
                 phys_page,
             } => {
                 self.engine.core.tlb.insert((asid, vpage), phys_page);
+                self.engine.core.bus_log.push(BusEvent {
+                    cycle: self.engine.core.cycles,
+                    kind: BusEventKind::TlbFlush,
+                    address: u64::from(asid),
+                    width: 0,
+                    value: (vpage << 16) | phys_page,
+                });
+                if self.engine.mutant != PlayMutant::SkipTlbRemapInvalidation {
+                    let _ = self
+                        .engine
+                        .cache
+                        .invalidate_asid(&mut self.engine.tracker, asid);
+                }
             }
         }
     }
@@ -874,12 +901,16 @@ fn build_script() -> Vec<LockstepStep<CpuInput>> {
             phys_addr: 0x040,
             value: dma_patch,
         }),
-        // Step 7: remap ASID 1 vpage 4 -> phys 5 and keep stepping.
+        // Step 7: remap ASID 1 vpage 4 -> phys 5 (invalidating cached ASID 1 blocks)
+        // and execute back through Page 2 -> SwitchAsid(1) -> Jump(0x100) so the remapped
+        // (asid 1, vpage 4) -> phys 5 path actually executes!
         LockstepStep::new(24, 16).with_input(CpuInput::RemapTlb {
             asid: 1,
             vpage: 4,
             phys_page: 5,
         }),
+        // Step 8: continue executing through the remapped ASID 1 vpage 4 block & trap handler.
+        LockstepStep::new(24, 16),
     ]
 }
 
@@ -887,24 +918,32 @@ fn build_script() -> Vec<LockstepStep<CpuInput>> {
 fn lockstep_passes_with_branches_idle_collapse_self_mod_asid_mode_and_forced_fallback() {
     let base = build_fixture_core();
     let exact = ExactSubject { core: base.clone() };
-    let play = PlaySubject::new(base, 8, EvictionPolicy::Lru);
+    let play = PlaySubject::new(base, 16, EvictionPolicy::Lru);
 
     let mut harness = LockstepHarness::new(exact, play, NonZeroU64::new(CYCLE_TICKS).unwrap());
     let summary = harness
         .run_script(&build_script())
         .expect("Proved Play must match Exact bit-for-bit");
 
-    assert_eq!(summary.steps_verified, 8);
+    assert_eq!(summary.steps_verified, 9);
+    assert_eq!(
+        summary.play_fallbacks, 2,
+        "only the 2 scripted forced fallbacks should fire (no gratuitous fallbacks)"
+    );
     assert!(
-        summary.play_fallbacks >= 2,
-        "forced fallbacks must be counted"
+        harness.play().engine.blocks_executed > 0,
+        "Play must actually execute cached blocks"
+    );
+    assert!(
+        harness.play().engine.cache.stats().hits > 0,
+        "Play must hit the block cache"
     );
     assert!(
         summary.idle_cycles_skipped >= 20,
         "Play should collapse idle-loop cycles cleanly, got {}",
         summary.idle_cycles_skipped
     );
-    assert!(summary.total_bus_events >= 4);
+    assert!(summary.total_bus_events >= 5);
     assert!(summary.total_exceptions >= 1);
     assert_eq!(
         harness.play().engine.cache.verify_internal_consistency(),
@@ -924,6 +963,8 @@ fn lockstep_passes_with_branches_idle_collapse_self_mod_asid_mode_and_forced_fal
     let summary_fifo = harness_fifo
         .run_script(&build_script())
         .expect("Eviction capacity/policy must never affect guest state");
+    assert_eq!(summary_fifo.play_fallbacks, 2);
+    assert!(harness_fifo.play().engine.blocks_executed > 0);
     assert_eq!(summary_fifo.final_pc, summary.final_pc);
     assert_eq!(summary_fifo.final_cycle, summary.final_cycle);
     assert_eq!(summary_fifo.final_time, summary.final_time);
@@ -936,6 +977,27 @@ fn lockstep_passes_with_branches_idle_collapse_self_mod_asid_mode_and_forced_fal
             .verify_internal_consistency(),
         Ok(())
     );
+}
+
+#[test]
+fn lockstep_detects_stale_block_when_same_asid_tlb_remap_invalidation_is_skipped() {
+    let base = build_fixture_core();
+    let mut harness = LockstepHarness::new(
+        ExactSubject { core: base.clone() },
+        PlaySubject::new(base, 16, EvictionPolicy::Lru)
+            .with_mutant(PlayMutant::SkipTlbRemapInvalidation),
+        NonZeroU64::new(CYCLE_TICKS).unwrap(),
+    );
+    let LockstepError::Divergence(report) = harness.run_script(&build_script()).unwrap_err();
+    // After Step 7 remaps (asid 1, vpage 4) -> phys 5, executing 0x100 under ASID 1 without
+    // invalidating ASID 1 hits the stale phys-4 block (+11 instead of +22).
+    assert!(report.step_index >= 7);
+    assert!(matches!(
+        report.kind,
+        DivergenceKind::RegisterMismatch(StateDiff { field: "R1", .. })
+            | DivergenceKind::PcMismatch { .. }
+            | DivergenceKind::AsidMismatch { .. }
+    ));
 }
 
 #[test]

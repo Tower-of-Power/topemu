@@ -59,6 +59,8 @@ pub enum ScheduleError<E> {
     Executor(E),
     /// A step reported more cycles than `budget.max_cycles`.
     BudgetExceeded { allowed: u64, consumed: u64 },
+    /// A step retired more instructions than `budget.max_instructions`.
+    InstructionBudgetExceeded { allowed: u32, retired: u32 },
     /// `outcome.end_time` disagreed with `budget.end_time(cycles_consumed)`.
     EndTimeMismatch { expected: Time, actual: Time },
     /// A block returned [`BlockExit::FallbackToExact`] after committing side
@@ -346,6 +348,12 @@ fn validate_outcome<E>(
             consumed: outcome.cycles_consumed,
         });
     }
+    if outcome.instructions_retired > budget.max_instructions {
+        return Err(ScheduleError::InstructionBudgetExceeded {
+            allowed: budget.max_instructions,
+            retired: outcome.instructions_retired,
+        });
+    }
     let expected_time = budget.end_time(outcome.cycles_consumed)?;
     if outcome.end_time != expected_time {
         return Err(ScheduleError::EndTimeMismatch {
@@ -449,6 +457,44 @@ mod tests {
         }
     }
 
+    struct RetiringTooManyExecutor;
+
+    impl BlockScheduler for RetiringTooManyExecutor {
+        type Error = Infallible;
+
+        fn current_key(&self) -> BlockKey {
+            BlockKey::physical(0x3000, 0, 1)
+        }
+
+        fn execute_block(
+            &mut self,
+            key: BlockKey,
+            budget: BlockBudget,
+        ) -> Result<BlockStepOutcome, Self::Error> {
+            Ok(BlockStepOutcome {
+                key,
+                next_pc: 0x3010,
+                cycles_consumed: budget.max_cycles,
+                instructions_retired: budget.max_instructions + 1,
+                end_time: budget.end_time(budget.max_cycles).unwrap(),
+                exit: BlockExit::BudgetExhausted,
+                committed_side_effects: true,
+            })
+        }
+
+        fn step_exact_fallback(
+            &mut self,
+            _reason: FallbackReason,
+            budget: BlockBudget,
+        ) -> Result<BlockStepOutcome, Self::Error> {
+            Ok(BlockStepOutcome::fallback(
+                self.current_key(),
+                budget,
+                FallbackReason::GuardFailed,
+            ))
+        }
+    }
+
     #[test]
     fn driver_rejects_fallback_after_side_effect() {
         let mut driver = BlockDriver::new();
@@ -477,6 +523,21 @@ mod tests {
             ScheduleError::BudgetExceeded {
                 allowed: 4,
                 consumed: 5,
+            }
+        );
+    }
+
+    #[test]
+    fn driver_rejects_instruction_budget_overshoot() {
+        let mut driver = BlockDriver::new();
+        let mut exec = RetiringTooManyExecutor;
+        let budget = BlockBudget::new(Time::dc(0), NonZeroU64::new(10).unwrap(), 4, 3);
+        let err = driver.step(&mut exec, budget).unwrap_err();
+        assert_eq!(
+            err,
+            ScheduleError::InstructionBudgetExceeded {
+                allowed: 3,
+                retired: 4,
             }
         );
     }

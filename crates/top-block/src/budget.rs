@@ -67,13 +67,13 @@ impl BlockBudget {
     /// # Errors
     /// Returns [`BudgetError::DomainMismatch`] if `start` and `horizon` belong
     /// to different clock domains.
-    pub const fn from_horizon(
+    pub fn from_horizon(
         start: Time,
         horizon: Time,
         cycle_ticks: NonZeroU64,
         max_instructions: u32,
     ) -> Result<Self, BudgetError> {
-        if start.domain as u8 != horizon.domain as u8 {
+        if start.domain != horizon.domain {
             return Err(BudgetError::DomainMismatch {
                 expected: start.domain,
                 found: horizon.domain,

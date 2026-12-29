@@ -55,7 +55,7 @@ fast engine and hitting four concrete failure modes:
    order, randomised hash seeds, or eviction timing influence guest execution,
    or serialising decoded/recompiled blocks into `top-state` layouts, violates
    ADR-0003 and breaks ADR-0076 §3 shared identity for Proved fast paths.
-4. **Core-layer safety and W^X violations.** Root `Cargo.toml:38` sets
+4. **Core-layer safety and W^X violations.** Root `Cargo.toml:39` sets
    `unsafe_code = "forbid"`, and `tools/arch_lint.py:800–830` enforces
    `#![no_std]` + `#![forbid(unsafe_code)]` across every crate in `CORE_LAYER`.
    Emitting native x86-64 or ARM64 machine code inside a chip crate or
@@ -265,7 +265,7 @@ these rules so `CORE_LAYER` stays 100% safe and `no_std`:
      `top-block`, `top-core`, chip crates, family crates, or machine crates.
    - They live in dedicated host-only crates above the core boundary (for
      example `top-jit-mem`, `top-jit-x86_64`, `top-jit-aarch64`) that are
-     explicitly added to `UNSAFE_ALLOWLIST` in `tools/arch_lint.py:300`,
+     explicitly added to `UNSAFE_ALLOWLIST` in `tools/arch_lint.py:227`,
      declare `#![deny(unsafe_code)]` at crate root, and confine `unsafe` to
      audited OS virtual-memory, icache-flush, and block-entry trampoline
      wrappers.
