@@ -571,6 +571,14 @@ struct SubBus<'a, 'b, X: Exec, const PAC: bool> {
 impl<X: Exec, const PAC: bool> Bus for SubBus<'_, '_, X, PAC> {
     const OBSERVED: bool = X::OBSERVED;
     const RULE_REGISTERS: bool = X::OBSERVED && X::Obs::RULE_EVENTS;
+    const INSTRUCTION_BYTES: bool = X::OBSERVED && X::Obs::MD_BYTES;
+    fn instruction_bytes(&mut self, address: u32, bytes: &[u8]) {
+        if Self::INSTRUCTION_BYTES {
+            self.exec
+                .cd_events()
+                .instruction_bytes(SUB_ACTIVITY, address, bytes);
+        }
+    }
     const COUNT_STEPS: bool = X::COUNTED;
     fn step(&mut self) {
         self.exec.cd_events().count(SUB, |c| c.steps += 1);

@@ -8,10 +8,21 @@
 //! or not. DMA is not reported. The 32X CD runs the serial driver, which also
 //! shows the bus: there a cached read that misses fills a 16-byte line, and the
 //! watch reports each read of the fill ([`READ_WATCH_NOTE`]).
+//!
+//! The instruction trace takes any set of the board's processors: the main
+//! 68000, the Z80 and both SH-2s, plus the sub 68000 on 32X CD. Rows are in the
+//! order the instructions started on the joint timeline. At one instant they
+//! follow the core's master numbers (main, Z80, master SH-2, slave SH-2, sub),
+//! which says nothing about cause. A row carries the MD tick at or after its
+//! start, because a sub 68000 edge can fall between two of them. The bytes of
+//! the 68000s and the Z80 are those the instruction consumed. One still in
+//! flight at a commit takes the rest from storage. No row holds registers.
 use crate::{
     NativeSession,
     debug::{
-        M68K, Z80, decode_location, m68k_registers, memory_search::Search, trace::TraceBuffer,
+        M68K, Z80, decode_location, m68k_registers,
+        memory_search::Search,
+        trace::{TraceBuffer, append_bytes, top_up_bytes},
         z80_registers,
     },
     mdcd::debug as cd,
@@ -22,6 +33,7 @@ use alloc::{
     string::String,
     vec::Vec,
 };
+use core::{cell::RefCell, cmp::Ordering};
 use top_core::{
     CycleKind, DebugWriteMemoryError, Flow, Inspect, Observer, ProbeEvent, Rewind, RuleMatch,
     S32xCd, Size, Slot, System, TableKind,
@@ -56,11 +68,30 @@ pub(crate) const READ_WATCH_NOTE: &str =
     "A read that misses the cache loads 16 bytes, so the watch can stop on a neighbour.";
 /// Every byte lane of the 32-bit bus.
 const LANES: u8 = 0xf;
-const TRACE: [TraceCpuMask; 2] = [
+const SH_TRACE: [TraceCpuMask; 2] = [
     TraceCpuMask::from_bits(1 << 4),
     TraceCpuMask::from_bits(1 << 5),
 ];
-pub(crate) const TRACE_CPUS: TraceCpuMask = TRACE[0].union(TRACE[1]);
+/// Bit 4 belongs to the master SH-2 here, unlike on Mega CD.
+const SUB_TRACE: TraceCpuMask = TraceCpuMask::from_bits(1 << 6);
+
+const fn trace_mask(source: SourceId) -> TraceCpuMask {
+    match source {
+        M68K => TraceCpuMask::M68K,
+        Z80 => TraceCpuMask::Z80,
+        SH_MASTER => SH_TRACE[0],
+        SH_SLAVE => SH_TRACE[1],
+        crate::SUB_68K => SUB_TRACE,
+        _ => TraceCpuMask::NONE,
+    }
+}
+
+/// Every processor of a board's CPU list.
+pub(crate) fn trace_cpus(cpus: &[DebugCpu]) -> TraceCpuMask {
+    cpus.iter().fold(TraceCpuMask::NONE, |mask, cpu| {
+        mask.union(trace_mask(cpu.source))
+    })
+}
 
 /// Bus access of an SH-2, with one lane bit per byte: bit 3 for the byte at a
 /// multiple of four, bit 0 for the last byte of that long.
@@ -156,10 +187,167 @@ pub(crate) struct TraceLoss {
     count: u64,
 }
 
+/// The joint timeline and storage of the machine a trace is committed from.
+pub(crate) trait Timeline {
+    /// Exclusive end of the retained run.
+    fn cut(&self) -> Time;
+    /// Exact order of two instants, each in its own CPU's time domain.
+    fn order(&self, a: Time, b: Time) -> Ordering;
+    /// First MD tick at or after an instant.
+    fn md_time(&self, at: Time) -> Time;
+    /// Read storage without side effects.
+    fn peek(&self, master: u8, address: u32) -> Option<u8>;
+}
+
+impl<const PEER: bool> Timeline for System<top_core::S32xProfile<false, true, PEER>> {
+    fn cut(&self) -> Time {
+        self.cut()
+    }
+    fn order(&self, a: Time, b: Time) -> Ordering {
+        a.edge.cmp(&b.edge)
+    }
+    fn md_time(&self, at: Time) -> Time {
+        at
+    }
+    fn peek(&self, master: u8, address: u32) -> Option<u8> {
+        self.debug_cpu_byte(master, address)
+    }
+}
+
+impl Timeline for System<S32xCd> {
+    fn cut(&self) -> Time {
+        self.cut()
+    }
+    fn order(&self, a: Time, b: Time) -> Ordering {
+        self.debug_cmp(a, b)
+    }
+    fn md_time(&self, at: Time) -> Time {
+        self.debug_md_time(at)
+    }
+    fn peek(&self, master: u8, address: u32) -> Option<u8> {
+        self.debug_cpu_byte(master, address)
+    }
+}
+
+/// An instruction of the main 68000, the Z80 or the sub 68000.
+#[derive(Clone, Copy)]
+struct Started {
+    master: u8,
+    /// In the CPU's own domain, so that a sub 68000 edge keeps its fraction.
+    at: Time,
+    pc: u32,
+    bytes: [u8; MAX_TRACE_BYTES],
+    len: u8,
+    expected: Option<u8>,
+}
+
+impl Started {
+    /// Both 68000s share the byte rules of the main one.
+    const fn decoder(master: u8) -> u8 {
+        if master == 1 { 1 } else { 0 }
+    }
+
+    fn append(&mut self, address: u32, bytes: &[u8]) {
+        append_bytes(
+            Self::decoder(self.master),
+            address_mask(self.master),
+            if self.master == 1 { 4 } else { 10 },
+            self.pc,
+            &mut self.bytes,
+            &mut self.len,
+            &mut self.expected,
+            address,
+            bytes,
+        );
+    }
+
+    fn top_up(&mut self, system: &impl Timeline) {
+        top_up_bytes(
+            |address| system.peek(self.master, address),
+            Self::decoder(self.master),
+            self.pc,
+            &mut self.bytes,
+            &mut self.len,
+            self.expected,
+        );
+    }
+}
+
+const fn address_mask(master: u8) -> u32 {
+    if master == 1 { 0xffff } else { 0x00ff_ffff }
+}
+
+/// Instructions of the MD and CD processors since the last commit. The field
+/// driver commits every three raster lines, which bounds the list.
+#[derive(Default)]
+struct Instructions {
+    open: [Option<Started>; 3],
+    done: Vec<Started>,
+}
+
+impl Instructions {
+    fn slot(master: u8) -> Option<usize> {
+        [0, 1, 7].iter().position(|&id| id == master)
+    }
+
+    fn start(&mut self, master: u8, pc: u32, at: u64) {
+        self.end(master);
+        if let Some(slot) = Self::slot(master) {
+            self.open[slot] = Some(Started {
+                master,
+                at: Time {
+                    domain: if master == 7 {
+                        top_host_api::DomainId::Cd
+                    } else {
+                        top_host_api::DomainId::Md
+                    },
+                    edge: at,
+                },
+                pc: pc & address_mask(master),
+                bytes: [0; MAX_TRACE_BYTES],
+                len: 0,
+                expected: None,
+            });
+        }
+    }
+
+    fn end(&mut self, master: u8) {
+        if let Some(started) = Self::slot(master).and_then(|slot| self.open[slot].take()) {
+            self.done.push(started);
+        }
+    }
+
+    fn append(&mut self, master: u8, address: u32, bytes: &[u8]) {
+        if let Some(started) = Self::slot(master).and_then(|slot| self.open[slot].as_mut()) {
+            started.append(address, bytes);
+        }
+    }
+
+    /// Remove what started before the cut, in time order. A CPU can already
+    /// have announced an instruction at or beyond the cut. That one stays.
+    fn take_retained(&mut self, system: &impl Timeline) -> Vec<Started> {
+        let cut = system.cut();
+        for open in &mut self.open {
+            if let Some(mut started) = open.take_if(|open| system.order(open.at, cut).is_lt()) {
+                started.top_up(system);
+                self.done.push(started);
+            }
+        }
+        self.done
+            .sort_by(|a, b| system.order(a.at, b.at).then(a.master.cmp(&b.master)));
+        let end = self
+            .done
+            .partition_point(|started| system.order(started.at, cut).is_lt());
+        self.done.drain(..end).collect()
+    }
+}
+
 struct Journal {
     cpus: TraceCpuMask,
     capacity: usize,
     staged: Vec<Sh2TraceEvent>,
+    // The core reports instruction bytes through a shared reference.
+    instructions: RefCell<Instructions>,
     lost: TraceLoss,
     retained: VecDeque<Sh2TraceEvent>,
     dropped: u64,
@@ -180,7 +368,7 @@ pub(crate) const CPUS: [DebugCpu; 2] = [
         ram_start: 0x0600_0000,
     },
 ];
-// The first CPU is the default. Trace choices still use only the SH pair.
+// The first CPU is the default, and the trace choices keep this order.
 const CART_CPUS: [DebugCpu; 4] = [CPUS[0], CPUS[1], cd::CPUS[0], cd::CPUS[1]];
 
 fn master(source: SourceId) -> Result<u8, DebugError> {
@@ -219,6 +407,19 @@ impl<const CD: bool> Breakpoints<CD> {
             _ => None,
         }
     }
+
+    fn traces(&self, master: u8) -> bool {
+        self.trace.as_ref().is_some_and(|trace| {
+            Self::source(master).is_some_and(|source| {
+                let mask = trace_mask(source);
+                !mask.is_empty() && trace.cpus.contains(mask)
+            })
+        })
+    }
+
+    fn instructions(&mut self) -> Option<&mut Instructions> {
+        Some(self.trace.as_mut()?.instructions.get_mut())
+    }
 }
 
 impl<const CD: bool> Observer for Breakpoints<CD> {
@@ -230,9 +431,7 @@ impl<const CD: bool> Observer for Breakpoints<CD> {
     const SH2_DATA: bool = true;
     const SH2_TRACE: bool = true;
     fn wants_sh2_trace(&self, master: u8) -> bool {
-        self.trace.as_ref().is_some_and(|trace| {
-            matches!(master, 3 | 4) && trace.cpus.contains(TRACE[usize::from(master - 3)])
-        })
+        matches!(master, 3 | 4) && self.traces(master)
     }
     fn sh2_trace(&mut self, event: Sh2TraceEvent) {
         if let Some(trace) = &mut self.trace {
@@ -242,6 +441,16 @@ impl<const CD: bool> Observer for Breakpoints<CD> {
                 trace.lost.last = trace.lost.last.max(event.at);
                 trace.lost.count = trace.lost.count.saturating_add(1);
             }
+        }
+    }
+    // The bytes each 68000 and the Z80 consumed, for the instruction trace.
+    const MD_BYTES: bool = true;
+    fn md_bytes(&self, master: u8, address: u32, bytes: &[u8]) {
+        if let Some(trace) = &self.trace {
+            trace
+                .instructions
+                .borrow_mut()
+                .append(master, address, bytes);
         }
     }
     // No batched MD events or register samples are needed for these rules.
@@ -258,7 +467,7 @@ impl<const CD: bool> Observer for Breakpoints<CD> {
 
     fn probe(&mut self, p: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
         let matches = match *p {
-            ProbeEvent::Insn { master, pc, .. } => {
+            ProbeEvent::Insn { master, pc, at } => {
                 let Some(source) = Self::source(master) else {
                     return Flow::Continue;
                 };
@@ -269,6 +478,12 @@ impl<const CD: bool> Observer for Breakpoints<CD> {
                 };
                 if let Some(writers) = &mut self.writers {
                     writers.pc(source, pc);
+                }
+                if !matches!(master, 3 | 4)
+                    && self.traces(master)
+                    && let Some(instructions) = self.instructions()
+                {
+                    instructions.start(master, pc, at);
                 }
                 self.rules
                     .iter()
@@ -290,18 +505,22 @@ impl<const CD: bool> Observer for Breakpoints<CD> {
                     })
                     .collect::<Vec<_>>()
             }
-            ProbeEvent::InsnEnd { master, .. } | ProbeEvent::HandlerEntry { master, .. } => self
-                .step
-                .filter(|(_, unit)| {
-                    matches!(unit, StepUnit::Instruction { master: src }
-                    if Some(*src) == Self::source(master))
-                })
-                .map(|(id, unit)| RuleMatch {
-                    rule_id: id,
-                    reason: StopDetail::Step(unit),
-                })
-                .into_iter()
-                .collect(),
+            ProbeEvent::InsnEnd { master, .. } | ProbeEvent::HandlerEntry { master, .. } => {
+                if let Some(instructions) = self.instructions() {
+                    instructions.end(master);
+                }
+                self.step
+                    .filter(|(_, unit)| {
+                        matches!(unit, StepUnit::Instruction { master: src }
+                        if Some(*src) == Self::source(master))
+                    })
+                    .map(|(id, unit)| RuleMatch {
+                        rule_id: id,
+                        reason: StopDetail::Step(unit),
+                    })
+                    .into_iter()
+                    .collect()
+            }
             ProbeEvent::AfterWithStatus {
                 master,
                 addr,
@@ -346,26 +565,46 @@ impl<const CD: bool> Observer for Breakpoints<CD> {
         }
     }
 }
+
+/// Everything a discarded pass can add to the journal.
+#[derive(Default)]
+pub(crate) struct TraceMark {
+    staged: usize,
+    lost: TraceLoss,
+    done: usize,
+    open: [Option<Started>; 3],
+}
+
 impl<const CD: bool> Rewind for Breakpoints<CD> {
-    type Mark = (Option<crate::mdcd::WordWriterMark>, usize, TraceLoss);
+    type Mark = (Option<crate::mdcd::WordWriterMark>, TraceMark);
 
     fn mark(&mut self) -> Self::Mark {
         (
             self.writers.as_ref().map(crate::mdcd::WordWriters::mark),
-            self.trace.as_ref().map_or(0, |trace| trace.staged.len()),
             self.trace
-                .as_ref()
-                .map_or(TraceLoss::default(), |trace| trace.lost),
+                .as_mut()
+                .map_or_else(TraceMark::default, |trace| {
+                    let instructions = trace.instructions.get_mut();
+                    TraceMark {
+                        staged: trace.staged.len(),
+                        lost: trace.lost,
+                        done: instructions.done.len(),
+                        open: instructions.open,
+                    }
+                }),
         )
     }
 
-    fn rewind(&mut self, (writers, seen, lost): &Self::Mark) {
-        if let Some((live, mark)) = self.writers.as_mut().zip(writers.as_ref()) {
-            live.rewind(mark);
+    fn rewind(&mut self, (writers, mark): &Self::Mark) {
+        if let Some((live, writers)) = self.writers.as_mut().zip(writers.as_ref()) {
+            live.rewind(writers);
         }
         if let Some(trace) = &mut self.trace {
-            trace.staged.truncate(*seen);
-            trace.lost = *lost;
+            trace.staged.truncate(mark.staged);
+            trace.lost = mark.lost;
+            let instructions = trace.instructions.get_mut();
+            instructions.done.truncate(mark.done);
+            instructions.open = mark.open;
         }
     }
 }
@@ -420,6 +659,7 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
         if let Some(journal) = &mut self.exec.obs.trace {
             journal.staged.clear();
             journal.lost = TraceLoss::default();
+            *journal.instructions.get_mut() = Instructions::default();
         }
         let _ = self.clear_trace();
     }
@@ -444,12 +684,13 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
     }
 
     /// # Errors
-    /// Refuses a capacity or processor selection outside the SH-2s.
+    /// Refuses a capacity or processor selection outside the board's `cpus`.
     pub(crate) fn set_trace_logging(
         &mut self,
         config: Option<TraceConfig>,
+        cpus: TraceCpuMask,
     ) -> Result<(), DebugError> {
-        if config.is_some_and(|config| !config.is_valid_for(TRACE_CPUS)) {
+        if config.is_some_and(|config| !config.is_valid_for(cpus)) {
             return Err(DebugError::InvalidTarget);
         }
         self.set_trace(config);
@@ -470,6 +711,7 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
             cpus: config.cpus,
             capacity: config.capacity.min(EVENT_LIMIT),
             staged: Vec::new(),
+            instructions: RefCell::default(),
             lost: TraceLoss::default(),
             retained: VecDeque::new(),
             dropped: 0,
@@ -507,6 +749,7 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
             .obs
             .trace
             .as_ref()
+            .filter(|trace| SH_TRACE.iter().any(|&cpu| trace.cpus.contains(cpu)))
             .ok_or(DebugError::Unavailable)?;
         Ok(MdSh2Trace {
             events: &journal.retained,
@@ -516,14 +759,39 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
 
     /// Publish only the retained prefix. A peer can already have completed
     /// private work at or beyond this cut. Keep that suffix across calls.
-    pub(crate) fn commit_trace(&mut self, until: u64) {
+    pub(crate) fn commit_trace(&mut self, system: &impl Timeline) {
         let (Some(trace), Some(journal)) = (&mut self.trace, &mut self.exec.obs.trace) else {
             return;
         };
+        let cut = system.cut();
+        let before = |at| system.order(Time::md(at), cut).is_lt();
+        let mut record = |master: u8, at, pc, bytes, len| {
+            let Some(source) = Breakpoints::<CD>::source(master) else {
+                return;
+            };
+            trace.record(TraceEntry {
+                context: None,
+                seq: 0,
+                cut: system.md_time(at),
+                source,
+                pc,
+                bank: None,
+                bytes,
+                len,
+                registers: None,
+                snes: None,
+            });
+        };
+        let mut others = journal
+            .instructions
+            .get_mut()
+            .take_retained(system)
+            .into_iter()
+            .peekable();
         // Stable for multiple effects of one producer at the same instant.
         journal.staged.sort_by_key(|event| (event.at, event.master));
-        let end = journal.staged.partition_point(|event| event.at < until);
-        if journal.lost.count != 0 && journal.lost.last < until {
+        let end = journal.staged.partition_point(|event| before(event.at));
+        if journal.lost.count != 0 && before(journal.lost.last) {
             journal.dropped = journal
                 .dropped
                 .saturating_add(core::mem::take(&mut journal.lost).count);
@@ -537,22 +805,24 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
             let Sh2TraceKind::Instruction { word } = event.kind else {
                 continue;
             };
+            let at = Time::md(event.at);
+            while let Some(other) = others.next_if(|other| {
+                system
+                    .order(other.at, at)
+                    .then(other.master.cmp(&event.master))
+                    .is_lt()
+            }) {
+                record(other.master, other.at, other.pc, other.bytes, other.len);
+            }
             let mut bytes = [0; MAX_TRACE_BYTES];
             if let Some(word) = word {
                 bytes[..2].copy_from_slice(&word.to_be_bytes());
             }
-            trace.record(TraceEntry {
-                context: None,
-                seq: 0,
-                cut: Time::md(event.at),
-                source: SourceId(u32::from(event.master)),
-                pc: event.pc,
-                bank: None,
-                bytes,
-                len: if word.is_some() { 2 } else { 0 },
-                registers: None,
-                snes: None,
-            });
+            let len = if word.is_some() { 2 } else { 0 };
+            record(event.master, at, event.pc, bytes, len);
+        }
+        for other in others {
+            record(other.master, other.at, other.pc, other.bytes, other.len);
         }
     }
 
@@ -707,11 +977,9 @@ pub(crate) fn read_watch_note(source: SourceId) -> Option<&'static str> {
     chip(source).ok().map(|_| READ_WATCH_NOTE)
 }
 
-pub(crate) fn trace_cpu_choices() -> Vec<(TraceCpuMask, &'static str)> {
-    TRACE
-        .into_iter()
-        .zip(CPUS)
-        .map(|(mask, cpu)| (mask, cpu.name))
+pub(crate) fn trace_cpu_choices(cpus: &[DebugCpu]) -> Vec<(TraceCpuMask, &'static str)> {
+    cpus.iter()
+        .map(|cpu| (trace_mask(cpu.source), cpu.name))
         .collect()
 }
 
@@ -759,14 +1027,14 @@ impl<const PEER: bool> Probe for NativeSession<top_core::S32xProfile<false, true
         if self.admit_s32x_debug().is_err() {
             TraceCpuMask::NONE
         } else {
-            TRACE_CPUS
+            trace_cpus(&CART_CPUS)
         }
     }
     fn trace_cpu_choices(&self) -> Vec<(TraceCpuMask, &'static str)> {
         if self.trace_cpus().is_empty() {
             Vec::new()
         } else {
-            trace_cpu_choices()
+            trace_cpu_choices(&CART_CPUS)
         }
     }
     fn trace_config(&self) -> Option<TraceConfig> {
@@ -775,7 +1043,9 @@ impl<const PEER: bool> Probe for NativeSession<top_core::S32xProfile<false, true
     }
     fn set_trace_logging(&mut self, config: Option<TraceConfig>) -> Result<(), DebugError> {
         self.admit_s32x_debug()?;
-        self.staging.debugger.set_trace_logging(config)
+        self.staging
+            .debugger
+            .set_trace_logging(config, trace_cpus(&CART_CPUS))
     }
     fn trace_log(&self) -> Result<TraceLogView, DebugError> {
         self.admit_s32x_debug()?;
@@ -1226,10 +1496,15 @@ fn unarmed_sh2_debugger_leaves_play_unobserved() {
     assert!(!debug.active());
 
     debug
-        .set_trace_logging(Some(TraceConfig::for_cpus(TRACE_CPUS)))
+        .set_trace_logging(
+            Some(TraceConfig::for_cpus(trace_cpus(&CART_CPUS))),
+            trace_cpus(&CART_CPUS),
+        )
         .unwrap();
     assert!(debug.active());
-    debug.set_trace_logging(None).unwrap();
+    debug
+        .set_trace_logging(None, trace_cpus(&CART_CPUS))
+        .unwrap();
     assert!(!debug.active());
 }
 
@@ -1324,6 +1599,42 @@ fn cartridge_main_failed_transfer_is_distinct_from_a_successful_write() {
     }
 }
 
+/// Two units per MD tick and three per CD edge, so odd CD edges fall between
+/// MD ticks. Storage reads back the low address byte.
+#[cfg(test)]
+struct Joint(Time);
+
+#[cfg(test)]
+impl Joint {
+    fn md(edge: u64) -> Self {
+        Self(Time::md(edge))
+    }
+
+    fn units(at: Time) -> u64 {
+        if at.domain == top_host_api::DomainId::Cd {
+            at.edge * 3
+        } else {
+            at.edge * 2
+        }
+    }
+}
+
+#[cfg(test)]
+impl Timeline for Joint {
+    fn cut(&self) -> Time {
+        self.0
+    }
+    fn order(&self, a: Time, b: Time) -> Ordering {
+        Self::units(a).cmp(&Self::units(b))
+    }
+    fn md_time(&self, at: Time) -> Time {
+        Time::md(Self::units(at).div_ceil(2))
+    }
+    fn peek(&self, _: u8, address: u32) -> Option<u8> {
+        Some(address.to_le_bytes()[0])
+    }
+}
+
 #[test]
 fn sh2_trace_withdraws_discovery_and_keeps_missing_words_unavailable() {
     let mut debug = MarsDebugger::<top_core::S32xMachine>::default();
@@ -1336,7 +1647,7 @@ fn sh2_trace_withdraws_discovery_and_keeps_missing_words_unavailable() {
     };
     assert!(!debug.exec.obs.wants_sh2_trace(3));
     debug
-        .set_trace_logging(Some(TraceConfig::for_cpus(TRACE[0])))
+        .set_trace_logging(Some(TraceConfig::for_cpus(SH_TRACE[0])), trace_cpus(&CPUS))
         .unwrap();
     let obs = &mut debug.exec.obs;
     assert!(obs.wants_sh2_trace(3));
@@ -1351,10 +1662,10 @@ fn sh2_trace_withdraws_discovery_and_keeps_missing_words_unavailable() {
     let at_cut = obs.mark();
     obs.sh2_trace(event);
     obs.rewind(&at_cut);
-    debug.commit_trace(12);
+    debug.commit_trace(&Joint::md(12));
     assert!(debug.sh2_trace().unwrap().events.is_empty());
     assert!(debug.trace_log().entries.is_empty());
-    debug.commit_trace(13);
+    debug.commit_trace(&Joint::md(13));
     let view = debug.sh2_trace().unwrap();
     assert_eq!(view.dropped, 0);
     assert_eq!(view.events.len(), 1);
@@ -1371,7 +1682,10 @@ fn sh2_trace_withdraws_discovery_and_keeps_missing_words_unavailable() {
 fn live_clear_keeps_peer_lead_but_timeline_reset_discards_it() {
     let mut debug = MarsDebugger::<top_core::S32xMachine>::default();
     debug
-        .set_trace_logging(Some(TraceConfig::for_cpus(TRACE_CPUS)))
+        .set_trace_logging(
+            Some(TraceConfig::for_cpus(trace_cpus(&CPUS))),
+            trace_cpus(&CPUS),
+        )
         .unwrap();
     let event = Sh2TraceEvent {
         master: 4,
@@ -1392,13 +1706,13 @@ fn live_clear_keeps_peer_lead_but_timeline_reset_discards_it() {
     debug.exec.obs.sh2_trace(Sh2TraceEvent { at: 14, ..event });
     debug.exec.obs.sh2_trace(event);
     debug.exec.obs.sh2_trace(operand);
-    debug.commit_trace(21);
+    debug.commit_trace(&Joint::md(21));
     assert_eq!(debug.trace_log().entries.len(), 1);
     debug.clear_trace().unwrap();
     assert!(debug.trace_log().entries.is_empty());
     assert!(debug.sh2_trace().unwrap().events.is_empty());
-    debug.commit_trace(22);
-    debug.commit_trace(23);
+    debug.commit_trace(&Joint::md(22));
+    debug.commit_trace(&Joint::md(23));
     assert_eq!(debug.trace_log().entries.len(), 1);
     assert_eq!(
         debug.trace_log().entries[0].instruction_bytes(),
@@ -1417,11 +1731,126 @@ fn live_clear_keeps_peer_lead_but_timeline_reset_discards_it() {
     for _ in 0..=EVENT_LIMIT {
         debug.exec.obs.sh2_trace(Sh2TraceEvent { at: 28, ..event });
     }
-    debug.commit_trace(28);
+    debug.commit_trace(&Joint::md(28));
     assert_eq!(debug.sh2_trace().unwrap().dropped, 0);
     debug.reset_timeline();
-    debug.commit_trace(29);
+    debug.commit_trace(&Joint::md(29));
     assert_eq!(debug.sh2_trace().unwrap().dropped, 0);
     assert!(debug.sh2_trace().unwrap().events.is_empty());
+    assert!(debug.trace_log().entries.is_empty());
+}
+
+#[cfg(test)]
+fn starts(log: &TraceLogView) -> Vec<(u32, u64, u32)> {
+    log.entries
+        .iter()
+        .map(|entry| (entry.source.0, entry.cut.edge, entry.pc))
+        .collect()
+}
+
+#[test]
+fn five_sources_commit_in_exact_order_up_to_a_fractional_cut() {
+    use alloc::vec;
+
+    const ALL: TraceCpuMask = TraceCpuMask::from_bits(0b111_0011);
+    let mut debug = MarsDebugger::<top_core::S32xCdMachine, true>::default();
+    debug
+        .set_trace_logging(Some(TraceConfig::for_cpus(ALL)), ALL)
+        .unwrap();
+    let insn = |master, at, pc| ProbeEvent::Insn { master, pc, at };
+    let sh = |master, at| Sh2TraceEvent {
+        master,
+        at,
+        pc: 0x0600_0000 + u32::from(master),
+        slot_target: None,
+        kind: Sh2TraceKind::Instruction { word: Some(9) },
+    };
+    let obs = &mut debug.exec.obs;
+    // CD edges 5, 7 and 9 are MD ticks 7.5, 10.5 and 13.5.
+    for (at, pc) in [(5, 0x10), (7, 0x12), (9, 0x14)] {
+        let _ = obs.probe(&insn(7, at, pc), false);
+    }
+    for at in [13, 10, 8, 7] {
+        obs.sh2_trace(sh(4, at));
+        obs.sh2_trace(sh(3, at));
+    }
+    for at in [8, 10, 13] {
+        let _ = obs.probe(&insn(1, at, 0x40), false);
+        let _ = obs.probe(&insn(0, at, 0xff00_0200), false);
+    }
+    // CD edge 7 is the exclusive cut, although it rounds up to tick 11.
+    debug.commit_trace(&Joint(Time {
+        domain: top_host_api::DomainId::Cd,
+        edge: 7,
+    }));
+    let ids = [M68K, Z80, SH_MASTER, SH_SLAVE, crate::SUB_68K].map(|source| source.0);
+    let [main, sound, master, slave, sub] = ids;
+    let at = |edge| {
+        [
+            (main, edge, 0x200),
+            (sound, edge, 0x40),
+            (master, edge, 0x0600_0003),
+            (slave, edge, 0x0600_0004),
+        ]
+    };
+    let mut expected = Vec::from(&at(7)[2..]);
+    expected.push((sub, 8, 0x10)); // Tick 7.5, before the others of tick 8.
+    expected.extend(at(8));
+    expected.extend(at(10));
+    assert_eq!(starts(&debug.trace_log()), expected);
+
+    debug.clear_trace().unwrap();
+    debug.commit_trace(&Joint::md(20));
+    let mut suffix = vec![(sub, 11, 0x12)];
+    suffix.extend(at(13));
+    suffix.push((sub, 14, 0x14));
+    assert_eq!(starts(&debug.trace_log()), suffix);
+}
+
+#[test]
+fn a_rewound_pass_leaves_no_instruction_or_bytes_behind() {
+    let cpus = trace_cpus(&CART_CPUS);
+    let mut debug = MarsDebugger::<top_core::S32xMachine>::default();
+    debug
+        .set_trace_logging(Some(TraceConfig::for_cpus(TraceCpuMask::M68K)), cpus)
+        .unwrap();
+    let insn = |master, at, pc| ProbeEvent::Insn { master, pc, at };
+    let obs = &mut debug.exec.obs;
+    let _ = obs.probe(&insn(0, 10, 0x200), false);
+    obs.md_bytes(0, 0x200, &[0x33, 0xfc]); // MOVE.W #imm,(xxx).L
+    obs.md_bytes(0, 0x202, &[0x12, 0x34]);
+    let mark = obs.mark();
+    // Only the discarded pass sees these words, the end and the next start.
+    obs.md_bytes(0, 0x204, &[0xde, 0xad]);
+    let _ = obs.probe(&ProbeEvent::InsnEnd { master: 0, at: 30 }, false);
+    let _ = obs.probe(&insn(0, 30, 0x208), false);
+    obs.rewind(&mark);
+    let _ = obs.probe(&insn(1, 12, 0x40), false); // Not selected.
+    obs.md_bytes(1, 0x40, &[0]);
+    obs.md_bytes(0, 0x204, &[0x00, 0xff]);
+    // The next instruction starts at the cut and belongs to the next commit.
+    let cut = 30;
+    debug.commit_trace(&Joint::md(cut));
+    let obs = &mut debug.exec.obs;
+    obs.md_bytes(0, 0x206, &[0xbe, 0xef]); // Already published.
+    let _ = obs.probe(&insn(0, cut, 0x208), false);
+    obs.md_bytes(0, 0x208, &[0x60, 0xfe]);
+    obs.md_bytes(0, 0x20a, &[0x4e, 0x71]); // Lookahead past the branch.
+    debug.commit_trace(&Joint::md(cut));
+    let log = debug.trace_log();
+    assert_eq!(starts(&log), [(M68K.0, 10, 0x200)]);
+    assert_eq!(
+        log.entries[0].instruction_bytes(),
+        [0x33, 0xfc, 0x12, 0x34, 0x00, 0xff, 0x06, 0x07]
+    );
+    assert!(matches!(debug.sh2_trace(), Err(DebugError::Unavailable)));
+    debug.commit_trace(&Joint::md(cut + 1));
+    let log = debug.trace_log();
+    assert_eq!(starts(&log)[1..], [(M68K.0, cut, 0x208)]);
+    assert_eq!(log.entries[1].instruction_bytes(), [0x60, 0xfe]);
+
+    let _ = debug.exec.obs.probe(&insn(0, 40, 0x208), false);
+    debug.reset_timeline();
+    debug.commit_trace(&Joint::md(50));
     assert!(debug.trace_log().entries.is_empty());
 }

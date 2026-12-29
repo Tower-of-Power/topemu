@@ -231,7 +231,7 @@ impl Probe for NativeSession<S32xCd> {
 
     fn trace_cpus(&self) -> TraceCpuMask {
         if self.admit_x32cd_debugger().is_ok() {
-            mars_debug::TRACE_CPUS
+            mars_debug::trace_cpus(&CPUS)
         } else {
             TraceCpuMask::NONE
         }
@@ -241,7 +241,7 @@ impl Probe for NativeSession<S32xCd> {
         if self.trace_cpus().is_empty() {
             Vec::new()
         } else {
-            mars_debug::trace_cpu_choices()
+            mars_debug::trace_cpu_choices(&CPUS)
         }
     }
 
@@ -255,7 +255,7 @@ impl Probe for NativeSession<S32xCd> {
             .debugger
             .as_mut()
             .unwrap()
-            .set_trace_logging(config)
+            .set_trace_logging(config, mars_debug::trace_cpus(&CPUS))
     }
 
     fn trace_log(&self) -> Result<TraceLogView, DebugError> {

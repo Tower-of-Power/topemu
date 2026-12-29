@@ -5,11 +5,12 @@ use top_core::{CD_BIOS_LEN, CdBios, CdBiosStatus, CdModel, CdRegion, S32xCdFirmw
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, AudioSink, CoreSession, DebugError, Effect,
     EffectSink, ExecutionPhase, FrameOutputs, PcmBatch, Rule, RuleAction, RuleSelector, RunControl,
-    RunOutcome, SourceId, StepUnit, StopDetail, StopReason, Time, TraceConfig, VideoOut,
+    RunOutcome, SourceId, StepUnit, StopDetail, StopReason, Time, TraceConfig, TraceCpuMask,
+    TraceLogView, VideoOut,
 };
 use top_session::{
     Format, M68K, M68K_SPACE, MdSettings, S32xFirmware, SH_MASTER, SH_MASTER_SPACE, SH_SLAVE,
-    SH_SLAVE_SPACE, X32CD_PROFILE_KEY, Z80, Z80_SPACE,
+    SH_SLAVE_SPACE, SUB_68K, X32CD_PROFILE_KEY, Z80, Z80_SPACE,
 };
 
 #[path = "support/mars_cartridge.rs"]
@@ -95,10 +96,188 @@ fn check_listing(session: &mut dyn CoreSession) {
     }
 }
 
+/// The selection bits of the named sources, found through the CPU list.
+fn trace_mask(probe: &dyn top_host_api::Probe, sources: &[SourceId]) -> TraceCpuMask {
+    let choices = probe.trace_cpu_choices();
+    sources.iter().fold(TraceCpuMask::NONE, |mask, &source| {
+        let cpu = probe.cpus().iter().find(|cpu| cpu.source == source);
+        let name = cpu.unwrap().name;
+        mask | choices.iter().find(|choice| choice.1 == name).unwrap().0
+    })
+}
+
+/// Trace every source of a board, then parts of them, and step through the
+/// same fields. Each run must leave the machine where the untraced one does.
+fn check_sources<S: CoreSession, D: PartialEq + std::fmt::Debug>(
+    load: impl Fn() -> S,
+    state: impl Fn(&mut S) -> D,
+    all: &[SourceId],
+    parts: &[&[SourceId]],
+) -> TraceLogView {
+    let start = |sources: &[SourceId]| {
+        let mut session = load();
+        let probe = session.probe().unwrap();
+        assert_eq!(probe.trace_cpus(), trace_mask(probe, all));
+        assert_eq!(probe.trace_cpu_choices().len(), all.len());
+        if !sources.is_empty() {
+            let config = TraceConfig {
+                capacity: top_host_api::MAX_TRACE_CAPACITY,
+                ..TraceConfig::for_cpus(trace_mask(probe, sources))
+            };
+            probe.set_trace_logging(Some(config)).unwrap();
+        }
+        assert_eq!(run(&mut session), RunOutcome::FrameDone);
+        session
+    };
+    let mut plain = start(&[]);
+    assert_eq!(run(&mut plain), RunOutcome::FrameDone);
+    let plain = state(&mut plain);
+
+    let mut traced = start(all);
+    assert_eq!(run(&mut traced), RunOutcome::FrameDone);
+    assert_eq!(state(&mut traced), plain);
+    let probe = traced.probe().unwrap();
+    let full = probe.trace_log().unwrap();
+    for pair in full.entries.windows(2) {
+        assert!(pair[0].cut.edge <= pair[1].cut.edge, "{pair:?}");
+        assert_eq!(pair[0].seq + 1, pair[1].seq);
+    }
+    // Every CPU is in its final loop by now, so storage still has the code.
+    let mut sites = std::collections::BTreeMap::new();
+    for entry in &full.entries {
+        let bytes = entry.instruction_bytes().to_vec();
+        let first = sites.entry((entry.source.0, entry.pc)).or_insert_with(|| {
+            let lines = probe.listing(entry.source, entry.pc, 1).unwrap();
+            let line = lines.first().unwrap_or_else(|| panic!("{entry:?}"));
+            assert_eq!(probe.disassemble_trace(entry).as_ref(), Some(&line.text));
+            line.bytes.clone()
+        });
+        assert_eq!(bytes, *first, "{entry:?}");
+    }
+    for source in all {
+        assert!(sites.keys().any(|site| site.0 == source.0), "{source:?}");
+    }
+
+    let rows = |log: &TraceLogView, sources: &[SourceId]| {
+        log.entries
+            .iter()
+            .filter(|entry| sources.contains(&entry.source))
+            .map(|entry| (entry.cut, entry.source, entry.pc, entry.bytes, entry.len))
+            .collect::<Vec<_>>()
+    };
+    for &sources in parts {
+        let mut session = start(sources);
+        assert_eq!(run(&mut session), RunOutcome::FrameDone);
+        assert_eq!(state(&mut session), plain, "{sources:?}");
+        let probe = session.probe().unwrap();
+        let log = probe.trace_log().unwrap();
+        let kept = rows(&log, sources);
+        assert_eq!(kept.len(), log.entries.len(), "{sources:?}");
+        // The smaller selection reaches further back in the same history.
+        let same = rows(&full, sources);
+        assert!(!same.is_empty() && kept.ends_with(&same), "{sources:?}");
+        let sh2 = sources.contains(&SH_MASTER) || sources.contains(&SH_SLAVE);
+        assert_eq!(probe.md_ext().unwrap().md_sh2_trace().is_ok(), sh2);
+    }
+
+    // Each stop discards a discovery pass and a tie pass, then resumes.
+    let mut stepped = start(all);
+    for &source in all {
+        let unit = StepUnit::Instruction { master: source };
+        stepped.probe().unwrap().step(unit).unwrap();
+        let RunOutcome::Stopped(reason) = run(&mut stepped) else {
+            panic!("{source:?} did not step");
+        };
+        assert_eq!(reason.stops[0].source, source);
+        let log = stepped.probe().unwrap().trace_log().unwrap();
+        assert!(log.entries.last().unwrap().cut.edge <= reason.cut.edge);
+    }
+    assert_eq!(run(&mut stepped), RunOutcome::FrameDone);
+    assert_eq!(state(&mut stepped), plain);
+    let log = stepped.probe().unwrap().trace_log().unwrap();
+    assert_eq!(log.total_recorded, full.total_recorded);
+    assert!(log.entries == full.entries, "the stops changed the trace");
+    full
+}
+
+fn check_four_sources<const PEER: bool>(load: impl Fn() -> Cartridge<PEER>) {
+    let log = check_sources(
+        load,
+        |session| {
+            (
+                session.cut(),
+                session.state_hash().unwrap(),
+                session.digests(),
+            )
+        },
+        &[SH_MASTER, SH_SLAVE, M68K, Z80],
+        &[&[M68K], &[Z80, SH_SLAVE], &[M68K, Z80]],
+    );
+    // At one tick, rows follow the master numbers.
+    for pair in log.entries.windows(2) {
+        let [a, b] = [&pair[0], &pair[1]].map(|entry| (entry.cut.edge, entry.source.0));
+        assert!(a < b, "{pair:?}");
+    }
+}
+
+#[test]
+fn serial_cartridge_traces_four_sources_in_time_order() {
+    let cart = stops::cartridge();
+    check_four_sources(|| stops::serial(&cart, stops::firmware()));
+}
+
+#[test]
+fn peer_cartridge_traces_four_sources_in_time_order() {
+    let cart = stops::cartridge();
+    check_four_sources(|| {
+        MdSettings::default()
+            .load_s32x_profile::<true>(
+                &cart,
+                Format::Raw,
+                Box::default(),
+                stops::firmware(),
+                NonZeroU64::MIN,
+                None,
+            )
+            .unwrap()
+    });
+}
+
+#[test]
+fn exact_cd_traces_five_sources_in_time_order() {
+    let main = [
+        0x33fc_u16, 1, 0xa1, 0x5100, // Enable MARS.
+        0x33fc, 3, 0xa1, 0x5100, // Release both SH-2s.
+        0x33fc, 0x100, 0xa1, 0x1100, // Request the Z80 bus.
+        0x33fc, 0x100, 0xa1, 0x1200, // Release the Z80 reset.
+        0x13fc, 0x18, 0xa0, 0, 0x13fc, 0xfe, 0xa0, 1, // Z80: JR back.
+        0x33fc, 0, 0xa1, 0x1100, // Release the Z80 bus.
+        0x13fc, 2, 0xa1, 0x2001, // Request the Sub bus.
+        0x23fc, 7, 0xfff0, 2, 0, // Sub reset stack.
+        0x23fc, 0, 8, 2, 4, // Sub reset PC.
+        0x23fc, 0x0640, 1, 2, 8, // ADDI.W #1,D0
+        0x33fc, 0x60fa, 2, 12, // BRA back.
+        0x13fc, 1, 0xa1, 0x2001, // Release the Sub CPU.
+        0x5280, 0x60fc, // ADDQ.L #1,D0; BRA back.
+    ];
+    check_sources(
+        || exact_cd(&main),
+        |session| {
+            (
+                session.cut(),
+                session.x32cd_state_hash().unwrap(),
+                session.digests(),
+            )
+        },
+        &[M68K, Z80, SH_MASTER, SH_SLAVE, SUB_68K],
+        &[&[SUB_68K], &[M68K, Z80, SUB_68K], &[SH_MASTER, SUB_68K]],
+    );
+}
+
 fn check_trace(session: &mut dyn CoreSession) {
     use top_host_api::observe::{CycleKind, Sh2TraceKind};
     let probe = session.probe().unwrap();
-    let cpus = probe.trace_cpus();
+    let cpus = trace_mask(probe, &[SH_MASTER, SH_SLAVE]);
     probe
         .set_trace_logging(Some(TraceConfig {
             capacity: 32,
@@ -246,7 +425,15 @@ fn check_cartridge_cpus(probe: &mut dyn top_host_api::Probe) {
         probe.peek(space, u64::from(loc.pc), &mut bytes).unwrap();
         assert_eq!(bytes, line.bytes);
     }
-    assert_eq!(probe.trace_cpu_choices().len(), 2);
+    // The master SH-2 stays the first choice, as it is the default CPU.
+    assert_eq!(
+        probe
+            .trace_cpu_choices()
+            .iter()
+            .map(|choice| choice.1)
+            .collect::<Vec<_>>(),
+        ["SH-2 master", "SH-2 slave", "Main 68000", "Z80"]
+    );
     assert_eq!(probe.ram_write_watch(M68K), Some((0..=0xff_ffff, 3)));
     assert_eq!(probe.ram_write_watch(Z80), Some((0..=0xffff, 1)));
     for source in [SourceId(0), SourceId(5), top_session::SUB_68K] {
@@ -415,12 +602,9 @@ fn cartridge_traces_and_watches_both_sh2s_and_writes_at_the_stop() {
     }
 }
 
-#[test]
-fn exact_cd_traces_and_watches_both_sh2s() {
+fn exact_cd(main: &[u16]) -> top_session::NativeSession<top_core::S32xCd> {
     let mut bios = vec![0; CD_BIOS_LEN];
     bios[..8].copy_from_slice(&0xff_ff00_0000_0200_u64.to_be_bytes());
-    // Enable MARS, release both processors, then spin.
-    let main = [0x33fc_u16, 1, 0xa1, 0x5100, 0x33fc, 3, 0xa1, 0x5100, 0x60fe];
     for (pair, word) in bios[0x200..].chunks_exact_mut(2).zip(main) {
         pair.copy_from_slice(&word.to_be_bytes());
     }
@@ -434,7 +618,7 @@ fn exact_cd_traces_and_watches_both_sh2s() {
     let mut settings = MdSettings::default();
     settings.add_x32cd_options();
     settings.select(X32CD_PROFILE_KEY, "exact").unwrap();
-    let mut session = settings
+    settings
         .load_x32cd_disc(
             S32xCdFirmware {
                 cd,
@@ -444,7 +628,13 @@ fn exact_cd_traces_and_watches_both_sh2s() {
             None,
             NonZeroU64::MIN,
         )
-        .unwrap();
+        .unwrap()
+}
+
+#[test]
+fn exact_cd_traces_and_watches_both_sh2s() {
+    // Enable MARS, release both processors, then spin.
+    let mut session = exact_cd(&[0x33fc, 1, 0xa1, 0x5100, 0x33fc, 3, 0xa1, 0x5100, 0x60fe]);
     check_listing(&mut session);
     check_trace(&mut session);
     check_watches(&mut session);

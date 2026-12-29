@@ -195,7 +195,20 @@ impl System<S32xCd> {
     /// Compare a reported stop cut with an MD field target on the joint timeline.
     #[must_use]
     pub fn debug_same_instant(&self, a: Time, b: Time) -> bool {
-        self.machine().config.cd.timebase().cmp(a, b).is_eq()
+        self.debug_cmp(a, b).is_eq()
+    }
+
+    /// Order two instants of any CPU on the joint timeline, without rounding.
+    #[must_use]
+    pub fn debug_cmp(&self, a: Time, b: Time) -> core::cmp::Ordering {
+        self.machine().config.cd.timebase().cmp(a, b)
+    }
+
+    /// First MD tick at or after an instant of any CPU.
+    #[must_use]
+    pub fn debug_md_time(&self, at: Time) -> Time {
+        let timebase = self.machine().config.cd.timebase();
+        Time::md(timebase.align_up(&crate::mcd::MD, at))
     }
 
     /// Run an armed Exact debugger command. Both slots must belong to this machine.
