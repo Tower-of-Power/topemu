@@ -35,6 +35,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::cmp::Ordering;
 use std::fmt;
 
 use crate::{PixelFormat, Rect};
@@ -249,6 +250,12 @@ pub struct BlendState {
     pub enabled: bool,
     pub src_factor: BlendFactor,
     pub dst_factor: BlendFactor,
+    /// Read blend source from the secondary accumulation buffer instead of the
+    /// shaded fragment colour (`PowerVR2` `TSP[25]`).
+    pub src_select_secondary: bool,
+    /// Write blend output to the secondary accumulation buffer instead of the
+    /// primary accumulation buffer (`PowerVR2` `TSP[24]`).
+    pub dst_select_secondary: bool,
 }
 
 impl BlendState {
@@ -257,25 +264,45 @@ impl BlendState {
         enabled: false,
         src_factor: BlendFactor::One,
         dst_factor: BlendFactor::Zero,
+        src_select_secondary: false,
+        dst_select_secondary: false,
     };
     /// Standard straight-alpha blend (`src * src.a + dst * (1 - src.a)`).
     pub const ALPHA: Self = Self {
         enabled: true,
         src_factor: BlendFactor::SrcAlpha,
         dst_factor: BlendFactor::OneMinusSrcAlpha,
+        src_select_secondary: false,
+        dst_select_secondary: false,
     };
     /// Premultiplied-alpha blend (`src + dst * (1 - src.a)`).
     pub const PREMULTIPLIED: Self = Self {
         enabled: true,
         src_factor: BlendFactor::One,
         dst_factor: BlendFactor::OneMinusSrcAlpha,
+        src_select_secondary: false,
+        dst_select_secondary: false,
     };
     /// Additive blend (`src + dst`).
     pub const ADDITIVE: Self = Self {
         enabled: true,
         src_factor: BlendFactor::One,
         dst_factor: BlendFactor::One,
+        src_select_secondary: false,
+        dst_select_secondary: false,
     };
+
+    /// Select primary vs secondary accumulation buffers for blend source and
+    /// destination (`PowerVR2` `TSP[25:24]`).
+    #[must_use]
+    pub const fn with_accumulators(mut self, src_secondary: bool, dst_secondary: bool) -> Self {
+        self.src_select_secondary = src_secondary;
+        self.dst_select_secondary = dst_secondary;
+        if src_secondary || dst_secondary {
+            self.enabled = true;
+        }
+        self
+    }
 }
 
 impl Default for BlendState {
@@ -339,6 +366,127 @@ pub enum DrawPassKind {
     ModifierVolume,
 }
 
+/// Per-command fog equation (`PowerVR2` `TSP[23:22]`, `GPU-05`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FogMode3d {
+    /// Fog disabled.
+    #[default]
+    NoFog,
+    /// `FOG_TABLE` indexed by `1/W * FOG_DENSITY`, mixed towards `FOG_COL_RAM`.
+    LookUpTable,
+    /// Vertex offset alpha mixed towards `FOG_COL_VERT` (no-op without offset).
+    PerVertex,
+    /// `FOG_TABLE` alpha replaces fragment alpha and `FOG_COL_RAM` replaces RGB.
+    LookUpTable2,
+}
+
+/// Translucent pass ordering mode (`GPU-03`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TranslucentSortMode {
+    /// Blend translucent primitives in submission order using each command's
+    /// `depth_compare` and `depth_write` (pre-sort mode; ignores volumes).
+    #[default]
+    SubmissionOrder,
+    /// Sort translucent fragments per pixel back-to-front by `(depth, order)`
+    /// against opaque/punch-through depth with per-layer modifier volumes.
+    PerPixelAutoSort,
+}
+
+/// Stencil operation applied by a [`DrawPassKind::ModifierVolume`] command
+/// (`GPU-04`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ModifierVolumeOp {
+    /// Non-closing volume triangle: toggles per-pixel parity on `z >= depth`.
+    #[default]
+    Normal,
+    /// Closing triangle of an inclusion volume: toggles parity, then commits
+    /// `inside |= parity; parity = false`.
+    IncludeLast,
+    /// Closing triangle of an exclusion volume: toggles parity, then commits
+    /// `inside &= parity; parity = false`.
+    ExcludeLast,
+}
+
+/// Which geometry pass a [`DrawPassKind::ModifierVolume`] command affects.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ModifierVolumeTarget {
+    /// Applies to opaque and punch-through surfaces in the current tile pass.
+    #[default]
+    Opaque,
+    /// Applies per sorted layer to auto-sorted translucent surfaces.
+    Translucent,
+}
+
+/// How modifier-volume area-1 coverage modifies a shaded primitive (`GPU-04`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ModifierEffect {
+    /// Primitive ignores modifier volumes.
+    #[default]
+    None,
+    /// Cheap-shadow mode (`FPU_SHAD_SCALE[8] == 1`): scale base RGBA and offset
+    /// RGB by `shadow_scale_intensity / 256` inside area 1.
+    CheapShadow,
+    /// Two-volume parameter selection (`FPU_SHAD_SCALE[8] == 0`): shade with
+    /// [`DrawList::inside_variants`] entry at this index inside area 1.
+    TwoVolume(u32),
+}
+
+/// Area-1 shading and blending parameters for a two-volume primitive (`GPU-04`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InsideShadeSpec {
+    /// Starting offset in [`DrawList::inside_indices`] for the parallel Area-1
+    /// triangles (must match the owning command's `index_count`).
+    pub first_index: u32,
+    /// Area-1 colour blending state (including accumulation buffer selection).
+    pub blend: BlendState,
+    /// Optional Area-1 texture binding id.
+    pub texture_id: Option<u64>,
+    /// Area-1 fog mode.
+    pub fog: FogMode3d,
+    /// Whether Area-1 applies `clamp_min..=clamp_max` before fog.
+    pub color_clamp: bool,
+    /// Whether Area-1 uses vertex/base alpha (`false` forces base alpha `255`).
+    pub use_alpha: bool,
+    /// Whether Area-1 carries a vertex offset colour (specular + vertex fog).
+    pub has_offset: bool,
+}
+
+/// Per-frame fog colours, density, and optional 128-entry lookup table (`GPU-05`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FogState {
+    /// `FOG_COL_RAM` as RGBA8 (`[R, G, B, A]`).
+    pub table_color: [u8; 4],
+    /// `FOG_COL_VERT` as RGBA8 (`[R, G, B, A]`).
+    pub vertex_color: [u8; 4],
+    /// Raw `FOG_DENSITY` register (byte 0 = signed exponent, byte 1 = unsigned mantissa).
+    pub density: u32,
+    /// Optional 128-entry `FOG_TABLE` (low 16 bits of each register: `[next, this]`).
+    pub table: Option<Box<[u16; 128]>>,
+}
+
+/// Deferred per-tile render pass grouping a slice of [`DrawList::commands`]
+/// matching one `PowerVR2` region-array entry (`GPU-03`–`GPU-05`).
+#[allow(clippy::struct_excessive_bools)] // Independent PowerVR2 region-control flags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TilePassDesc {
+    /// Native-pixel clip rectangle of this tile pass.
+    pub clip: Rect,
+    /// Keep depth buffer and punch-through markers from the previous pass.
+    pub keep_z: bool,
+    /// Keep primary and secondary accumulation buffers from the previous pass.
+    pub keep_accumulators: bool,
+    /// Flush primary accumulation buffer to the output frame at pass end.
+    pub flush: bool,
+    /// Initialize tile visibility with `DrawList::clear_color` when `!keep_z`.
+    pub clear_background: bool,
+    /// Translucent list ordering mode for this tile pass.
+    pub translucent_sort: TranslucentSortMode,
+    /// First index in [`DrawList::commands`] belonging to this tile pass.
+    pub first_command: u32,
+    /// Number of consecutive commands belonging to this tile pass.
+    pub command_count: u32,
+}
+
 /// Per-vertex 3D input layout shared across backends.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -380,11 +528,12 @@ impl Vertex3d {
 }
 
 /// One indexed triangle-list draw call inside a [`DrawList`].
+#[allow(clippy::struct_excessive_bools)] // Independent per-command pipeline flags.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DrawCommand {
     /// Pass category (`Opaque`, `PunchThrough`, `Translucent`, `ModifierVolume`).
     pub pass: DrawPassKind,
-    /// Colour blending state.
+    /// Colour blending state (including accumulation buffer selection).
     pub blend: BlendState,
     /// Depth buffer comparison predicate.
     pub depth_compare: DepthCompare,
@@ -403,6 +552,50 @@ pub struct DrawCommand {
     /// Alpha reference threshold (`0..=255`) for [`DrawPassKind::PunchThrough`]
     /// (`alpha >= alpha_ref` passes).
     pub alpha_ref: u8,
+    /// Per-command fog equation (`GPU-05`).
+    pub fog: FogMode3d,
+    /// Whether `clamp_min..=clamp_max` clamping runs before fog (`GPU-05`).
+    pub color_clamp: bool,
+    /// Whether base alpha comes from vertex data (`false` forces `255` even
+    /// under cheap shadow darkening).
+    pub use_alpha: bool,
+    /// Whether vertices carry a valid offset colour (specular + `PerVertex` fog).
+    pub has_offset: bool,
+    /// Translucent ordering mode (`SubmissionOrder` vs `PerPixelAutoSort`).
+    pub translucent_sort: TranslucentSortMode,
+    /// Modifier-volume stencil operation (only used by `ModifierVolume` pass).
+    pub modifier_op: ModifierVolumeOp,
+    /// Modifier-volume target pass (`Opaque` vs `Translucent`).
+    pub modifier_target: ModifierVolumeTarget,
+    /// Modifier-volume area-1 shading effect (`None`, `CheapShadow`, `TwoVolume`).
+    pub modifier_effect: ModifierEffect,
+}
+
+impl DrawCommand {
+    /// Construct a default unclipped, unfogged draw command for `pass`.
+    #[must_use]
+    pub const fn basic(pass: DrawPassKind, first_index: u32, index_count: u32) -> Self {
+        Self {
+            pass,
+            blend: BlendState::REPLACE,
+            depth_compare: DepthCompare::GreaterOrEqual,
+            depth_write: true,
+            cull: CullMode::None,
+            first_index,
+            index_count,
+            texture_id: None,
+            clip: None,
+            alpha_ref: 0,
+            fog: FogMode3d::NoFog,
+            color_clamp: false,
+            use_alpha: true,
+            has_offset: false,
+            translucent_sort: TranslucentSortMode::SubmissionOrder,
+            modifier_op: ModifierVolumeOp::Normal,
+            modifier_target: ModifierVolumeTarget::Opaque,
+            modifier_effect: ModifierEffect::None,
+        }
+    }
 }
 
 /// Texture coordinate addressing along one axis.
@@ -480,6 +673,8 @@ pub enum Draw3dError {
     TargetSizeOverflow { width: u32, height: u32, scale: u8 },
     /// Clear depth is `NaN` or infinite.
     NonFiniteClearDepth,
+    /// Shading sample delta is `NaN` or infinite.
+    NonFiniteShadeSampleDelta,
     /// Vertex contains a `NaN` or infinite floating-point coordinate.
     NonFiniteVertex { vertex_index: usize },
     /// Command index count is zero or not a multiple of 3.
@@ -498,6 +693,22 @@ pub enum Draw3dError {
     },
     /// Command clip rectangle is empty or extends outside the native target.
     InvalidClipRect { command_index: usize },
+    /// Two-volume modifier variant index is out of bounds.
+    InvalidInsideVariant {
+        command_index: usize,
+        variant_index: u32,
+        available: usize,
+    },
+    /// Two-volume Area-1 index range extends past `DrawList::inside_indices`.
+    InsideIndexRangeOutOfBounds {
+        variant_index: usize,
+        end: usize,
+        available: usize,
+    },
+    /// Tile pass clip rectangle or command range is invalid.
+    InvalidTilePass { pass_index: usize },
+    /// Cheap-shadow intensity exceeds `256` (`1.0` in 1/256 units).
+    InvalidShadowScale(u16),
     /// Readback pixel buffer length does not match `width * height * 4`.
     InvalidReadbackLength { expected: usize, actual: usize },
     /// Referenced texture id is missing from the bound texture table.
@@ -524,6 +735,7 @@ pub enum Draw3dError {
 }
 
 impl fmt::Display for Draw3dError {
+    #[allow(clippy::too_many_lines)] // Exhaustive formatting of every Draw3dError variant.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
             Self::InvalidScale(factor) => write!(
@@ -544,6 +756,7 @@ impl fmt::Display for Draw3dError {
                 "target size {width}x{height} at {scale}x overflows buffer bounds"
             ),
             Self::NonFiniteClearDepth => f.write_str("clear depth must be finite"),
+            Self::NonFiniteShadeSampleDelta => f.write_str("shading sample delta must be finite"),
             Self::NonFiniteVertex { vertex_index } => {
                 write!(f, "vertex {vertex_index} has non-finite coordinates")
             }
@@ -572,6 +785,34 @@ impl fmt::Display for Draw3dError {
             ),
             Self::InvalidClipRect { command_index } => {
                 write!(f, "command {command_index} has an invalid clip rectangle")
+            }
+            Self::InvalidInsideVariant {
+                command_index,
+                variant_index,
+                available,
+            } => write!(
+                f,
+                "command {command_index} references inside variant {variant_index} out of {available}"
+            ),
+            Self::InsideIndexRangeOutOfBounds {
+                variant_index,
+                end,
+                available,
+            } => write!(
+                f,
+                "inside variant {variant_index} index range end {end} exceeds {available} indices"
+            ),
+            Self::InvalidTilePass { pass_index } => {
+                write!(
+                    f,
+                    "tile pass {pass_index} has an invalid clip or command range"
+                )
+            }
+            Self::InvalidShadowScale(scale) => {
+                write!(
+                    f,
+                    "invalid shadow scale intensity {scale}: expected 0..=256"
+                )
             }
             Self::InvalidReadbackLength { expected, actual } => write!(
                 f,
@@ -620,9 +861,17 @@ pub struct DrawList {
     target: TargetDesc,
     clear_color: [u8; 4],
     clear_depth: f32,
+    shade_sample_delta: [f32; 2],
+    clamp_min: [u8; 4],
+    clamp_max: [u8; 4],
+    fog: FogState,
+    shadow_scale_intensity: u16,
     vertices: Vec<Vertex3d>,
     indices: Vec<u32>,
+    inside_indices: Vec<u32>,
+    inside_variants: Vec<InsideShadeSpec>,
     commands: Vec<DrawCommand>,
+    tile_passes: Vec<TilePassDesc>,
 }
 
 impl DrawList {
@@ -645,9 +894,17 @@ impl DrawList {
             target,
             clear_color,
             clear_depth,
+            shade_sample_delta: [0.0, 0.0],
+            clamp_min: [0, 0, 0, 0],
+            clamp_max: [255, 255, 255, 255],
+            fog: FogState::default(),
+            shadow_scale_intensity: 256,
             vertices,
             indices,
+            inside_indices: Vec::new(),
+            inside_variants: Vec::new(),
             commands,
+            tile_passes: Vec::new(),
         };
         list.validate()?;
         Ok(list)
@@ -663,13 +920,38 @@ impl DrawList {
         if !self.clear_depth.is_finite() {
             return Err(Draw3dError::NonFiniteClearDepth);
         }
+        if !(self.shade_sample_delta[0].is_finite() && self.shade_sample_delta[1].is_finite()) {
+            return Err(Draw3dError::NonFiniteShadeSampleDelta);
+        }
+        if self.shadow_scale_intensity > 256 {
+            return Err(Draw3dError::InvalidShadowScale(self.shadow_scale_intensity));
+        }
         for (vertex_index, vertex) in self.vertices.iter().enumerate() {
             if !vertex.is_finite() {
                 return Err(Draw3dError::NonFiniteVertex { vertex_index });
             }
         }
+        let available = self.vertices.len();
+        for &vertex_index in &self.inside_indices {
+            let idx =
+                usize::try_from(vertex_index).map_err(|_| Draw3dError::VertexIndexOutOfBounds {
+                    command_index: 0,
+                    vertex_index,
+                    available,
+                })?;
+            if idx >= available {
+                return Err(Draw3dError::VertexIndexOutOfBounds {
+                    command_index: 0,
+                    vertex_index,
+                    available,
+                });
+            }
+        }
         for (command_index, cmd) in self.commands.iter().enumerate() {
             self.validate_command(command_index, *cmd)?;
+        }
+        for (pass_index, tile_pass) in self.tile_passes.iter().enumerate() {
+            self.validate_tile_pass(pass_index, *tile_pass)?;
         }
         Ok(())
     }
@@ -724,17 +1006,89 @@ impl DrawList {
             }
         }
         if let Some(clip) = cmd.clip {
-            let right = clip.x.checked_add(clip.width);
-            let bottom = clip.y.checked_add(clip.height);
-            let valid = clip.width > 0
-                && clip.height > 0
-                && right.is_some_and(|r| r <= self.target.width)
-                && bottom.is_some_and(|b| b <= self.target.height);
-            if !valid {
+            if !self.is_valid_clip(clip) {
                 return Err(Draw3dError::InvalidClipRect { command_index });
             }
         }
+        if let ModifierEffect::TwoVolume(variant_index) = cmd.modifier_effect {
+            self.validate_inside_variant(command_index, variant_index, count)?;
+        }
         Ok(())
+    }
+
+    fn validate_inside_variant(
+        &self,
+        command_index: usize,
+        variant_index: u32,
+        count: usize,
+    ) -> Result<(), Draw3dError> {
+        let v_idx =
+            usize::try_from(variant_index).map_err(|_| Draw3dError::InvalidInsideVariant {
+                command_index,
+                variant_index,
+                available: self.inside_variants.len(),
+            })?;
+        let variant =
+            self.inside_variants
+                .get(v_idx)
+                .copied()
+                .ok_or(Draw3dError::InvalidInsideVariant {
+                    command_index,
+                    variant_index,
+                    available: self.inside_variants.len(),
+                })?;
+        let v_start = usize::try_from(variant.first_index).map_err(|_| {
+            Draw3dError::InsideIndexRangeOutOfBounds {
+                variant_index: v_idx,
+                end: usize::MAX,
+                available: self.inside_indices.len(),
+            }
+        })?;
+        let v_end = v_start
+            .checked_add(count)
+            .ok_or(Draw3dError::InsideIndexRangeOutOfBounds {
+                variant_index: v_idx,
+                end: usize::MAX,
+                available: self.inside_indices.len(),
+            })?;
+        if v_end > self.inside_indices.len() {
+            return Err(Draw3dError::InsideIndexRangeOutOfBounds {
+                variant_index: v_idx,
+                end: v_end,
+                available: self.inside_indices.len(),
+            });
+        }
+        Ok(())
+    }
+
+    fn validate_tile_pass(
+        &self,
+        pass_index: usize,
+        tile_pass: TilePassDesc,
+    ) -> Result<(), Draw3dError> {
+        if !self.is_valid_clip(tile_pass.clip) {
+            return Err(Draw3dError::InvalidTilePass { pass_index });
+        }
+        let first = usize::try_from(tile_pass.first_command)
+            .map_err(|_| Draw3dError::InvalidTilePass { pass_index })?;
+        let count = usize::try_from(tile_pass.command_count)
+            .map_err(|_| Draw3dError::InvalidTilePass { pass_index })?;
+        let end = first
+            .checked_add(count)
+            .ok_or(Draw3dError::InvalidTilePass { pass_index })?;
+        if end > self.commands.len() {
+            return Err(Draw3dError::InvalidTilePass { pass_index });
+        }
+        Ok(())
+    }
+
+    fn is_valid_clip(&self, clip: Rect) -> bool {
+        let right = clip.x.checked_add(clip.width);
+        let bottom = clip.y.checked_add(clip.height);
+        clip.width > 0
+            && clip.height > 0
+            && right.is_some_and(|r| r <= self.target.width)
+            && bottom.is_some_and(|b| b <= self.target.height)
     }
 
     /// Target descriptor for this frame.
@@ -755,6 +1109,37 @@ impl DrawList {
         self.clear_depth
     }
 
+    /// Per-pixel TSP-vs-ISP sampling offset (`tsp_half - isp_half`) applied
+    /// when evaluating shading/fog depth independently of ISP coverage.
+    #[must_use]
+    pub const fn shade_sample_delta(&self) -> [f32; 2] {
+        self.shade_sample_delta
+    }
+
+    /// Per-channel colour clamp lower bound (`FOG_CLAMP_MIN` as RGBA8).
+    #[must_use]
+    pub const fn clamp_min(&self) -> [u8; 4] {
+        self.clamp_min
+    }
+
+    /// Per-channel colour clamp upper bound (`FOG_CLAMP_MAX` as RGBA8).
+    #[must_use]
+    pub const fn clamp_max(&self) -> [u8; 4] {
+        self.clamp_max
+    }
+
+    /// Per-frame fog colours, density, and optional lookup table.
+    #[must_use]
+    pub const fn fog(&self) -> &FogState {
+        &self.fog
+    }
+
+    /// Cheap-shadow intensity factor in `1/256` units (`0..=256`, `256` = unscaled).
+    #[must_use]
+    pub const fn shadow_scale_intensity(&self) -> u16 {
+        self.shadow_scale_intensity
+    }
+
     /// Immutable vertex buffer.
     #[must_use]
     pub fn vertices(&self) -> &[Vertex3d] {
@@ -767,16 +1152,47 @@ impl DrawList {
         &self.indices
     }
 
+    /// Immutable Area-1 index buffer for two-volume modifier primitives.
+    #[must_use]
+    pub fn inside_indices(&self) -> &[u32] {
+        &self.inside_indices
+    }
+
+    /// Immutable Area-1 shading/blending specs for two-volume modifier primitives.
+    #[must_use]
+    pub fn inside_variants(&self) -> &[InsideShadeSpec] {
+        &self.inside_variants
+    }
+
     /// Immutable ordered draw commands.
     #[must_use]
     pub fn commands(&self) -> &[DrawCommand] {
         &self.commands
     }
 
+    /// Optional deferred per-tile render pass descriptors (`PowerVR2` regions).
+    #[must_use]
+    pub fn tile_passes(&self) -> &[TilePassDesc] {
+        &self.tile_passes
+    }
+
     /// Return `true` when at least one command belongs to `pass`.
     #[must_use]
     pub fn has_pass(&self, pass: DrawPassKind) -> bool {
         self.commands.iter().any(|cmd| cmd.pass == pass)
+    }
+
+    /// Return `true` when any tile pass or translucent command requests
+    /// per-pixel translucent sorting.
+    #[must_use]
+    pub fn uses_per_pixel_translucent_sort(&self) -> bool {
+        self.tile_passes
+            .iter()
+            .any(|pass| pass.translucent_sort == TranslucentSortMode::PerPixelAutoSort)
+            || self.commands.iter().any(|cmd| {
+                cmd.pass == DrawPassKind::Translucent
+                    && cmd.translucent_sort == TranslucentSortMode::PerPixelAutoSort
+            })
     }
 }
 
@@ -786,9 +1202,17 @@ pub struct DrawListBuilder {
     target: TargetDesc,
     clear_color: [u8; 4],
     clear_depth: f32,
+    shade_sample_delta: [f32; 2],
+    clamp_min: [u8; 4],
+    clamp_max: [u8; 4],
+    fog: FogState,
+    shadow_scale_intensity: u16,
     vertices: Vec<Vertex3d>,
     indices: Vec<u32>,
+    inside_indices: Vec<u32>,
+    inside_variants: Vec<InsideShadeSpec>,
     commands: Vec<DrawCommand>,
+    tile_passes: Vec<TilePassDesc>,
 }
 
 impl DrawListBuilder {
@@ -799,9 +1223,22 @@ impl DrawListBuilder {
             target,
             clear_color: [0, 0, 0, 255],
             clear_depth: 0.0,
+            shade_sample_delta: [0.0, 0.0],
+            clamp_min: [0, 0, 0, 0],
+            clamp_max: [255, 255, 255, 255],
+            fog: FogState {
+                table_color: [0, 0, 0, 0],
+                vertex_color: [0, 0, 0, 0],
+                density: 0,
+                table: None,
+            },
+            shadow_scale_intensity: 256,
             vertices: Vec::new(),
             indices: Vec::new(),
+            inside_indices: Vec::new(),
+            inside_variants: Vec::new(),
             commands: Vec::new(),
+            tile_passes: Vec::new(),
         }
     }
 
@@ -817,6 +1254,46 @@ impl DrawListBuilder {
     pub const fn clear_depth(mut self, depth: f32) -> Self {
         self.clear_depth = depth;
         self
+    }
+
+    /// Set the TSP-vs-ISP shading/fog sample delta in native pixels.
+    #[must_use]
+    pub const fn shade_sample_delta(mut self, delta: [f32; 2]) -> Self {
+        self.shade_sample_delta = delta;
+        self
+    }
+
+    /// Set the RGBA8 per-channel colour clamp bounds (`FOG_CLAMP_MIN`, `FOG_CLAMP_MAX`).
+    #[must_use]
+    pub const fn clamp_range(mut self, min: [u8; 4], max: [u8; 4]) -> Self {
+        self.clamp_min = min;
+        self.clamp_max = max;
+        self
+    }
+
+    /// Set per-frame fog colours, density, and optional lookup table.
+    #[must_use]
+    pub fn fog_state(mut self, fog: FogState) -> Self {
+        self.fog = fog;
+        self
+    }
+
+    /// Set the cheap-shadow intensity multiplier in `1/256` units (`0..=256`).
+    #[must_use]
+    pub const fn shadow_scale_intensity(mut self, intensity: u16) -> Self {
+        self.shadow_scale_intensity = intensity;
+        self
+    }
+
+    /// Update the per-frame fog state in place.
+    pub fn set_fog_state(&mut self, fog: FogState) {
+        self.fog = fog;
+    }
+
+    /// Current number of commands pushed so far.
+    #[must_use]
+    pub fn command_count(&self) -> u32 {
+        u32::try_from(self.commands.len()).unwrap_or(u32::MAX)
     }
 
     /// Append a vertex and return its index.
@@ -854,25 +1331,77 @@ impl DrawListBuilder {
         Ok(first)
     }
 
+    /// Append three Area-1 triangle indices for a two-volume primitive and
+    /// return the starting index offset in `inside_indices`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Draw3dError::InsideIndexRangeOutOfBounds`] if `inside_indices`
+    /// exceeds `u32::MAX` entries.
+    pub fn push_inside_triangle(&mut self, a: u32, b: u32, c: u32) -> Result<u32, Draw3dError> {
+        let first = u32::try_from(self.inside_indices.len()).map_err(|_| {
+            Draw3dError::InsideIndexRangeOutOfBounds {
+                variant_index: self.inside_variants.len(),
+                end: self.inside_indices.len(),
+                available: self.inside_indices.len(),
+            }
+        })?;
+        self.inside_indices.extend_from_slice(&[a, b, c]);
+        Ok(first)
+    }
+
+    /// Append an [`InsideShadeSpec`] and return its variant index.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Draw3dError::InvalidInsideVariant`] if the variant table
+    /// exceeds `u32::MAX` entries.
+    pub fn push_inside_variant(&mut self, spec: InsideShadeSpec) -> Result<u32, Draw3dError> {
+        let index = u32::try_from(self.inside_variants.len()).map_err(|_| {
+            Draw3dError::InvalidInsideVariant {
+                command_index: self.commands.len(),
+                variant_index: u32::MAX,
+                available: self.inside_variants.len(),
+            }
+        })?;
+        self.inside_variants.push(spec);
+        Ok(index)
+    }
+
     /// Append a draw command.
     pub fn push_command(&mut self, command: DrawCommand) {
         self.commands.push(command);
+    }
+
+    /// Append a deferred per-tile render pass descriptor.
+    pub fn push_tile_pass(&mut self, tile_pass: TilePassDesc) {
+        self.tile_passes.push(tile_pass);
     }
 
     /// Validate and freeze the builder into an immutable [`DrawList`].
     ///
     /// # Errors
     ///
-    /// Returns any validation [`Draw3dError`] reported by [`DrawList::new`].
+    /// Returns any validation [`Draw3dError`] reported by [`DrawList::validate`].
     pub fn build(self) -> Result<DrawList, Draw3dError> {
-        DrawList::new(
-            self.target,
-            self.clear_color,
-            self.clear_depth,
-            self.vertices,
-            self.indices,
-            self.commands,
-        )
+        let list = DrawList {
+            target: self.target,
+            clear_color: self.clear_color,
+            clear_depth: self.clear_depth,
+            shade_sample_delta: self.shade_sample_delta,
+            clamp_min: self.clamp_min,
+            clamp_max: self.clamp_max,
+            fog: self.fog,
+            shadow_scale_intensity: self.shadow_scale_intensity,
+            vertices: self.vertices,
+            indices: self.indices,
+            inside_indices: self.inside_indices,
+            inside_variants: self.inside_variants,
+            commands: self.commands,
+            tile_passes: self.tile_passes,
+        };
+        list.validate()?;
+        Ok(list)
     }
 }
 
@@ -1414,13 +1943,16 @@ impl MetalBackendPlan {
     }
 }
 
-/// Deterministic CPU bring-up fallback implementation of [`GpuDraw3dBackend`].
+/// Deterministic CPU reference implementation of [`GpuDraw3dBackend`].
 ///
-/// Handles untextured `Rgba8888` opaque, punch-through, and submission-order
-/// translucent draws for cross-platform contract verification (`K-07`). It
-/// explicitly rejects unsupported features (modifier volumes, textured draws,
-/// non-zero vertex offset colours, and non-`Rgba8888` target formats) rather
-/// than silently dropping them; full `PowerVR2` parity lives in `top-pvr2`.
+/// Supports opaque, punch-through (`PT_ALPHA_REF`), submission-order and
+/// per-pixel depth-sorted translucent passes (`GPU-03`), inclusion/exclusion
+/// modifier volumes with cheap-shadow (`FPU_SHAD_SCALE`) and two-volume
+/// Area-1 shading (`GPU-04`), all four `PowerVR2` fog modes, all blend factors
+/// with primary/secondary accumulation buffers, and `FOG_CLAMP_MIN..=MAX`
+/// colour clamping (`GPU-05`). Explicitly rejects unsupported features (such as
+/// non-`Rgba8888` target formats, textured draws without a bound texture table,
+/// or missing fog lookup tables) rather than silently dropping them.
 #[derive(Clone, Copy, Debug)]
 pub struct SoftwareFallbackBackend {
     max_scale: InternalScale,
@@ -1443,21 +1975,44 @@ impl SoftwareFallbackBackend {
     /// Execute `list` with an optional texture binding table and synchronously
     /// read back the rendered RGBA8 frame.
     ///
-    /// When `textures` is `None`, any command with `texture_id: Some(_)` or any
-    /// non-zero vertex offset colour is explicitly rejected with
-    /// [`Draw3dError::UnsupportedFeature`]. When `textures` is `Some(_)`, every
-    /// referenced `texture_id` must resolve to a valid RGBA8 texture.
+    /// When `textures` is `None`, any command or two-volume variant with
+    /// `texture_id: Some(_)` or any non-zero vertex offset colour is explicitly
+    /// rejected with [`Draw3dError::UnsupportedFeature`]. When `textures` is
+    /// `Some(_)`, every referenced `texture_id` must resolve to a valid RGBA8
+    /// texture.
     ///
     /// # Errors
     ///
     /// Returns a [`Draw3dError`] if `list` fails validation, exceeds backend
-    /// limits, uses an unsupported pass/format, or references an unknown or
-    /// malformed texture.
+    /// limits, uses an unsupported format or missing fog table, or references
+    /// an unknown or malformed texture.
     pub fn submit_and_readback_with_textures(
         &mut self,
         list: &DrawList,
         textures: Option<&dyn TextureBindingLookup>,
     ) -> Result<ReadbackFrame, Draw3dError> {
+        let (width, height) = self.validate_submission(list, textures)?;
+        let ctx = RenderCtx {
+            list,
+            textures,
+            width,
+            height,
+            scale_factor: list.target().scale.factor(),
+            scale: f64::from(list.target().scale.factor()),
+            perspective_color: textures.is_some() || !list.tile_passes().is_empty(),
+        };
+        if list.tile_passes().is_empty() {
+            execute_immediate(&ctx)
+        } else {
+            execute_tile_passes(&ctx)
+        }
+    }
+
+    fn validate_submission(
+        self,
+        list: &DrawList,
+        textures: Option<&dyn TextureBindingLookup>,
+    ) -> Result<(u32, u32), Draw3dError> {
         list.validate()?;
         let (width, height) = self.caps().check_target(list.target())?;
         if list.target().pixel_format != TargetPixelFormat::Rgba8888 {
@@ -1465,23 +2020,30 @@ impl SoftwareFallbackBackend {
                 list.target().pixel_format,
             ));
         }
+        let mut needs_fog_table = false;
+        let has_tile_passes = !list.tile_passes().is_empty();
         for &cmd in list.commands() {
-            if cmd.pass == DrawPassKind::ModifierVolume {
-                return Err(Draw3dError::UnsupportedPass(cmd.pass));
+            if !has_tile_passes && cmd.pass == DrawPassKind::ModifierVolume {
+                return Err(Draw3dError::UnsupportedFeature(
+                    "modifier volumes require tile passes",
+                ));
             }
-            if let Some(texture_id) = cmd.texture_id {
-                let Some(store) = textures else {
-                    return Err(Draw3dError::UnsupportedFeature("textured draws"));
-                };
-                let bound = store
-                    .lookup_texture(texture_id)
-                    .ok_or(Draw3dError::UnknownTexture { texture_id })?;
-                let expected = expected_rgba8_len(bound.width, bound.height)
-                    .map_err(|_| Draw3dError::InvalidTextureData { texture_id })?;
-                if bound.rgba8.len() != expected {
-                    return Err(Draw3dError::InvalidTextureData { texture_id });
-                }
+            validate_texture_id(cmd.texture_id, textures)?;
+            if matches!(cmd.fog, FogMode3d::LookUpTable | FogMode3d::LookUpTable2) {
+                needs_fog_table = true;
             }
+        }
+        for &variant in list.inside_variants() {
+            validate_texture_id(variant.texture_id, textures)?;
+            if matches!(
+                variant.fog,
+                FogMode3d::LookUpTable | FogMode3d::LookUpTable2
+            ) {
+                needs_fog_table = true;
+            }
+        }
+        if needs_fog_table && list.fog().table.is_none() {
+            return Err(Draw3dError::UnsupportedFeature("fog lookup table missing"));
         }
         if textures.is_none()
             && list
@@ -1493,39 +2055,29 @@ impl SoftwareFallbackBackend {
                 "non-zero vertex offset colour",
             ));
         }
-        let mut frame = ReadbackFrame::filled(width, height, list.clear_color())?;
-        let pixel_count = frame.rgba8.len() / 4;
-        let mut depth_buf = vec![list.clear_depth(); pixel_count];
-        let scale = f64::from(list.target().scale.factor());
-
-        for &cmd in list.commands() {
-            let start = usize::try_from(cmd.first_index).unwrap_or(0);
-            let count = usize::try_from(cmd.index_count).unwrap_or(0);
-            let indices = &list.indices()[start..start + count];
-            let clip = scaled_clip_bounds(cmd.clip, list.target().scale.factor(), width, height);
-            let bound = cmd
-                .texture_id
-                .and_then(|id| textures.and_then(|store| store.lookup_texture(id)));
-            for tri in indices.chunks_exact(3) {
-                let verts = [
-                    list.vertices()[tri[0] as usize],
-                    list.vertices()[tri[1] as usize],
-                    list.vertices()[tri[2] as usize],
-                ];
-                rasterize_triangle(
-                    &mut frame,
-                    &mut depth_buf,
-                    verts,
-                    scale,
-                    clip,
-                    cmd,
-                    bound,
-                    textures.is_some(),
-                );
-            }
-        }
-        Ok(frame)
+        Ok((width, height))
     }
+}
+
+fn validate_texture_id(
+    texture_id: Option<u64>,
+    textures: Option<&dyn TextureBindingLookup>,
+) -> Result<(), Draw3dError> {
+    let Some(texture_id) = texture_id else {
+        return Ok(());
+    };
+    let Some(store) = textures else {
+        return Err(Draw3dError::UnsupportedFeature("textured draws"));
+    };
+    let bound = store
+        .lookup_texture(texture_id)
+        .ok_or(Draw3dError::UnknownTexture { texture_id })?;
+    let expected = expected_rgba8_len(bound.width, bound.height)
+        .map_err(|_| Draw3dError::InvalidTextureData { texture_id })?;
+    if bound.rgba8.len() != expected {
+        return Err(Draw3dError::InvalidTextureData { texture_id });
+    }
+    Ok(())
 }
 
 impl Default for SoftwareFallbackBackend {
@@ -1543,8 +2095,8 @@ impl GpuDraw3dBackend for SoftwareFallbackBackend {
             kind: BackendKind::SoftwareReference,
             max_scale: self.max_scale,
             max_target_dim: self.max_target_dim,
-            supports_modifier_volumes: false,
-            supports_per_pixel_sort: false,
+            supports_modifier_volumes: true,
+            supports_per_pixel_sort: true,
             supports_rtt_readback: true,
             exact_pvr2_parity: false,
         }
@@ -1591,14 +2143,20 @@ impl MetalFallbackBridge {
     pub const fn plan(&self) -> &MetalBackendPlan {
         &self.plan
     }
-}
 
-impl GpuDraw3dBackend for MetalFallbackBridge {
-    fn caps(&self) -> BackendCaps {
-        self.software.caps()
-    }
-
-    fn submit_and_readback(&mut self, list: &DrawList) -> Result<ReadbackFrame, Draw3dError> {
+    /// Execute `list` with an optional texture binding table through the
+    /// negotiated fallback backend.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Draw3dError::BackendUnavailable`] when Metal was negotiated
+    /// without a live device executor, or any error from
+    /// [`SoftwareFallbackBackend::submit_and_readback_with_textures`].
+    pub fn submit_and_readback_with_textures(
+        &mut self,
+        list: &DrawList,
+        textures: Option<&dyn TextureBindingLookup>,
+    ) -> Result<ReadbackFrame, Draw3dError> {
         if self.plan.uses_metal() {
             return Err(Draw3dError::BackendUnavailable(
                 "live Metal execution requires the host top-gfx-metal device crate",
@@ -1611,8 +2169,672 @@ impl GpuDraw3dBackend for MetalFallbackBridge {
                 "per-pixel translucent sorting",
             ));
         }
-        self.software.submit_and_readback(list)
+        self.software
+            .submit_and_readback_with_textures(list, textures)
     }
+}
+
+impl GpuDraw3dBackend for MetalFallbackBridge {
+    fn caps(&self) -> BackendCaps {
+        self.software.caps()
+    }
+
+    fn submit_and_readback(&mut self, list: &DrawList) -> Result<ReadbackFrame, Draw3dError> {
+        self.submit_and_readback_with_textures(list, None)
+    }
+}
+
+struct RenderCtx<'a> {
+    list: &'a DrawList,
+    textures: Option<&'a dyn TextureBindingLookup>,
+    width: u32,
+    height: u32,
+    scale_factor: u8,
+    scale: f64,
+    perspective_color: bool,
+}
+
+impl RenderCtx<'_> {
+    fn command_clip(&self, clip: Option<Rect>) -> (u32, u32, u32, u32) {
+        scaled_clip_bounds(clip, self.scale_factor, self.width, self.height)
+    }
+
+    fn triangle_verts(&self, index_offset: usize, use_inside: bool) -> [Vertex3d; 3] {
+        let indices = if use_inside {
+            self.list.inside_indices()
+        } else {
+            self.list.indices()
+        };
+        let verts = self.list.vertices();
+        [
+            verts[indices[index_offset] as usize],
+            verts[indices[index_offset + 1] as usize],
+            verts[indices[index_offset + 2] as usize],
+        ]
+    }
+}
+
+#[derive(Clone, Copy)]
+enum DeferredHit {
+    None,
+    ClearColor,
+    Triangle { cmd_idx: u32, tri_offset: u32 },
+}
+
+#[derive(Clone, Copy)]
+struct SortedFragment {
+    depth: f32,
+    order: u32,
+    cmd_idx: u32,
+    tri_offset: u32,
+}
+
+struct FrameBuffers {
+    primary: Vec<[u8; 4]>,
+    secondary: Vec<[u8; 4]>,
+    depth: Vec<f32>,
+    punched: Vec<bool>,
+}
+
+fn execute_immediate(ctx: &RenderCtx<'_>) -> Result<ReadbackFrame, Draw3dError> {
+    let pixel_count = expected_rgba8_len(ctx.width, ctx.height)? / 4;
+    let mut bufs = FrameBuffers {
+        primary: vec![ctx.list.clear_color(); pixel_count],
+        secondary: vec![[0, 0, 0, 0]; pixel_count],
+        depth: vec![ctx.list.clear_depth(); pixel_count],
+        punched: vec![false; pixel_count],
+    };
+    let full_clip = (0, 0, ctx.width, ctx.height);
+
+    let commands = ctx.list.commands();
+    let mut idx = 0;
+    while idx < commands.len() {
+        let cmd = commands[idx];
+        match cmd.pass {
+            DrawPassKind::Opaque | DrawPassKind::PunchThrough => {
+                execute_immediate_opaque_or_pt(ctx, idx, &mut bufs);
+                idx += 1;
+            }
+            DrawPassKind::ModifierVolume => {
+                return Err(Draw3dError::UnsupportedFeature(
+                    "modifier volumes require tile passes",
+                ));
+            }
+            DrawPassKind::Translucent
+                if cmd.translucent_sort == TranslucentSortMode::PerPixelAutoSort =>
+            {
+                let start = idx;
+                while idx < commands.len()
+                    && commands[idx].pass == DrawPassKind::Translucent
+                    && commands[idx].translucent_sort == TranslucentSortMode::PerPixelAutoSort
+                {
+                    idx += 1;
+                }
+                let trans_indices: Vec<usize> = (start..idx).collect();
+                rasterize_tile_translucent_autosort(ctx, &trans_indices, &[], full_clip, &mut bufs);
+            }
+            DrawPassKind::Translucent => {
+                rasterize_tile_translucent_presort(ctx, idx, full_clip, &mut bufs);
+                idx += 1;
+            }
+        }
+    }
+
+    let mut rgba8 = Vec::with_capacity(pixel_count * 4);
+    for px in &bufs.primary {
+        rgba8.extend_from_slice(px);
+    }
+    ReadbackFrame::new(ctx.width, ctx.height, rgba8)
+}
+
+fn execute_immediate_opaque_or_pt(ctx: &RenderCtx<'_>, cmd_idx: usize, bufs: &mut FrameBuffers) {
+    let cmd = ctx.list.commands()[cmd_idx];
+    let clip = ctx.command_clip(cmd.clip);
+    let start = usize::try_from(cmd.first_index).unwrap_or(0);
+    let count = usize::try_from(cmd.index_count).unwrap_or(0);
+    let stride = ctx.width as usize;
+
+    for tri_offset in (0..count).step_by(3) {
+        let verts = ctx.triangle_verts(start + tri_offset, false);
+        for_each_covered_pixel(verts, ctx.scale, clip, cmd.cull, |px, py, z| {
+            let global_idx = (py as usize) * stride + (px as usize);
+            if !cmd.depth_compare.passes(z, bufs.depth[global_idx]) {
+                return;
+            }
+            let (mut color, blend) = shade_triangle_at(ctx, cmd_idx, tri_offset, px, py, false);
+            if cmd.pass == DrawPassKind::PunchThrough {
+                if color[3] < cmd.alpha_ref {
+                    return;
+                }
+                bufs.punched[global_idx] = true;
+                if !blend.enabled {
+                    color[3] = 255;
+                }
+            }
+            if cmd.depth_write {
+                bufs.depth[global_idx] = z;
+            }
+            apply_blend_accumulators(
+                color,
+                &mut bufs.primary[global_idx],
+                &mut bufs.secondary[global_idx],
+                blend,
+            );
+        });
+    }
+}
+
+fn execute_tile_passes(ctx: &RenderCtx<'_>) -> Result<ReadbackFrame, Draw3dError> {
+    let mut frame = ReadbackFrame::filled(ctx.width, ctx.height, ctx.list.clear_color())?;
+    let pixel_count = frame.rgba8.len() / 4;
+    let mut bufs = FrameBuffers {
+        primary: vec![[0, 0, 0, 0]; pixel_count],
+        secondary: vec![[0, 0, 0, 0]; pixel_count],
+        depth: vec![ctx.list.clear_depth(); pixel_count],
+        punched: vec![false; pixel_count],
+    };
+
+    for &tile_pass in ctx.list.tile_passes() {
+        run_tile_pass(ctx, tile_pass, &mut bufs, &mut frame);
+    }
+    Ok(frame)
+}
+
+fn run_tile_pass(
+    ctx: &RenderCtx<'_>,
+    tile_pass: TilePassDesc,
+    bufs: &mut FrameBuffers,
+    frame: &mut ReadbackFrame,
+) {
+    let tile_clip = ctx.command_clip(Some(tile_pass.clip));
+    let (x0, y0, x1, y1) = tile_clip;
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    let tw = (x1 - x0) as usize;
+    let th = (y1 - y0) as usize;
+    let stride = ctx.width as usize;
+
+    reset_tile_buffers(ctx, tile_pass, tile_clip, bufs);
+
+    let init_hit = if !tile_pass.keep_z && tile_pass.clear_background {
+        DeferredHit::ClearColor
+    } else {
+        DeferredHit::None
+    };
+    let mut vis = vec![init_hit; tw * th];
+
+    let first = usize::try_from(tile_pass.first_command).unwrap_or(0);
+    let count = usize::try_from(tile_pass.command_count).unwrap_or(0);
+    let pass_range = first..first + count;
+
+    let mut pt_cmds = Vec::new();
+    let mut opaque_mod_cmds = Vec::new();
+    let mut trans_cmds = Vec::new();
+    let mut trans_mod_cmds = Vec::new();
+
+    for cmd_idx in pass_range {
+        let cmd = ctx.list.commands()[cmd_idx];
+        match cmd.pass {
+            DrawPassKind::Opaque => {
+                rasterize_tile_opaque(ctx, cmd_idx, tile_clip, &mut vis, &mut bufs.depth);
+            }
+            DrawPassKind::PunchThrough => pt_cmds.push(cmd_idx),
+            DrawPassKind::Translucent => trans_cmds.push(cmd_idx),
+            DrawPassKind::ModifierVolume => match cmd.modifier_target {
+                ModifierVolumeTarget::Opaque => opaque_mod_cmds.push(cmd_idx),
+                ModifierVolumeTarget::Translucent => trans_mod_cmds.push(cmd_idx),
+            },
+        }
+    }
+
+    if !pt_cmds.is_empty() {
+        rasterize_tile_punch_through(ctx, &pt_cmds, tile_clip, &mut vis, bufs);
+    }
+
+    let opaque_inside = if opaque_mod_cmds.is_empty() {
+        Vec::new()
+    } else {
+        eval_modifier_volumes(ctx, &opaque_mod_cmds, tile_clip, |local_idx| {
+            let lx = local_idx % tw;
+            let ly = local_idx / tw;
+            let global_idx = ((y0 as usize) + ly) * stride + (x0 as usize) + lx;
+            Some(bufs.depth[global_idx])
+        })
+    };
+
+    shade_tile_deferred(ctx, tile_clip, &vis, &opaque_inside, bufs);
+
+    if !trans_cmds.is_empty() {
+        match tile_pass.translucent_sort {
+            TranslucentSortMode::SubmissionOrder => {
+                for &cmd_idx in &trans_cmds {
+                    rasterize_tile_translucent_presort(ctx, cmd_idx, tile_clip, bufs);
+                }
+            }
+            TranslucentSortMode::PerPixelAutoSort => {
+                rasterize_tile_translucent_autosort(
+                    ctx,
+                    &trans_cmds,
+                    &trans_mod_cmds,
+                    tile_clip,
+                    bufs,
+                );
+            }
+        }
+    }
+
+    if tile_pass.flush {
+        flush_tile_primary(ctx.width, tile_clip, &bufs.primary, frame);
+    }
+}
+
+fn flush_tile_primary(
+    width: u32,
+    tile_clip: (u32, u32, u32, u32),
+    primary: &[[u8; 4]],
+    frame: &mut ReadbackFrame,
+) {
+    let (x0, y0, x1, y1) = tile_clip;
+    let stride = width as usize;
+    for py in y0..y1 {
+        for px in x0..x1 {
+            let global_idx = (py as usize) * stride + (px as usize);
+            let byte_idx = global_idx * 4;
+            frame.rgba8[byte_idx..byte_idx + 4].copy_from_slice(&primary[global_idx]);
+        }
+    }
+}
+
+fn reset_tile_buffers(
+    ctx: &RenderCtx<'_>,
+    tile_pass: TilePassDesc,
+    tile_clip: (u32, u32, u32, u32),
+    bufs: &mut FrameBuffers,
+) {
+    let (x0, y0, x1, y1) = tile_clip;
+    let stride = ctx.width as usize;
+    let clear_depth = ctx.list.clear_depth();
+    for py in y0..y1 {
+        let row_base = (py as usize) * stride;
+        for px in x0..x1 {
+            let global_idx = row_base + (px as usize);
+            if !tile_pass.keep_accumulators {
+                bufs.primary[global_idx] = [0, 0, 0, 0];
+                bufs.secondary[global_idx] = [0, 0, 0, 0];
+            }
+            if !tile_pass.keep_z {
+                bufs.depth[global_idx] = clear_depth;
+                bufs.punched[global_idx] = false;
+            }
+        }
+    }
+}
+
+fn rasterize_tile_opaque(
+    ctx: &RenderCtx<'_>,
+    cmd_idx: usize,
+    tile_clip: (u32, u32, u32, u32),
+    vis: &mut [DeferredHit],
+    depth_buf: &mut [f32],
+) {
+    let cmd = ctx.list.commands()[cmd_idx];
+    let clip = intersect_bounds(tile_clip, ctx.command_clip(cmd.clip));
+    let start = usize::try_from(cmd.first_index).unwrap_or(0);
+    let count = usize::try_from(cmd.index_count).unwrap_or(0);
+    let (left, top, right, _) = tile_clip;
+    let tw = (right - left) as usize;
+    let stride = ctx.width as usize;
+    let cmd_u32 = u32::try_from(cmd_idx).unwrap_or(0);
+
+    for tri_offset in (0..count).step_by(3) {
+        let tri_u32 = u32::try_from(tri_offset).unwrap_or(0);
+        let verts = ctx.triangle_verts(start + tri_offset, false);
+        for_each_covered_pixel(verts, ctx.scale, clip, cmd.cull, |px, py, z| {
+            let global_idx = (py as usize) * stride + (px as usize);
+            if cmd.depth_compare.passes(z, depth_buf[global_idx]) {
+                let local_idx = ((py - top) as usize) * tw + ((px - left) as usize);
+                vis[local_idx] = DeferredHit::Triangle {
+                    cmd_idx: cmd_u32,
+                    tri_offset: tri_u32,
+                };
+                if cmd.depth_write {
+                    depth_buf[global_idx] = z;
+                }
+            }
+        });
+    }
+}
+
+fn rasterize_tile_punch_through(
+    ctx: &RenderCtx<'_>,
+    pt_cmds: &[usize],
+    tile_clip: (u32, u32, u32, u32),
+    vis: &mut [DeferredHit],
+    bufs: &mut FrameBuffers,
+) {
+    let (left, top, right, bottom) = tile_clip;
+    let tw = (right - left) as usize;
+    let th = (bottom - top) as usize;
+    let stride = ctx.width as usize;
+
+    let mut buckets: Vec<Vec<SortedFragment>> = vec![Vec::new(); tw * th];
+    let mut order = 0_u32;
+
+    for &cmd_idx in pt_cmds {
+        let cmd = ctx.list.commands()[cmd_idx];
+        let clip = intersect_bounds(tile_clip, ctx.command_clip(cmd.clip));
+        let start = usize::try_from(cmd.first_index).unwrap_or(0);
+        let count = usize::try_from(cmd.index_count).unwrap_or(0);
+        let cmd_u32 = u32::try_from(cmd_idx).unwrap_or(0);
+
+        for tri_offset in (0..count).step_by(3) {
+            let tri_u32 = u32::try_from(tri_offset).unwrap_or(0);
+            let current_order = order;
+            order = order.wrapping_add(1);
+            let verts = ctx.triangle_verts(start + tri_offset, false);
+            for_each_covered_pixel(verts, ctx.scale, clip, cmd.cull, |px, py, z| {
+                let global_idx = (py as usize) * stride + (px as usize);
+                if z >= bufs.depth[global_idx] {
+                    let local_idx = ((py - top) as usize) * tw + ((px - left) as usize);
+                    buckets[local_idx].push(SortedFragment {
+                        depth: z,
+                        order: current_order,
+                        cmd_idx: cmd_u32,
+                        tri_offset: tri_u32,
+                    });
+                }
+            });
+        }
+    }
+
+    for (local_idx, frags) in buckets.iter_mut().enumerate() {
+        if frags.is_empty() {
+            continue;
+        }
+        // Front-to-back: larger depth first; ties broken by later list order first.
+        frags.sort_by(|a, b| {
+            b.depth
+                .partial_cmp(&a.depth)
+                .unwrap_or(Ordering::Equal)
+                .then_with(|| b.order.cmp(&a.order))
+        });
+        let px = left + u32::try_from(local_idx % tw).unwrap_or(0);
+        let py = top + u32::try_from(local_idx / tw).unwrap_or(0);
+        let global_idx = (py as usize) * stride + (px as usize);
+        for &frag in &*frags {
+            let cmd_idx = frag.cmd_idx as usize;
+            let tri_offset = frag.tri_offset as usize;
+            let cmd = ctx.list.commands()[cmd_idx];
+            // PowerVR2 punch-through alpha test always evaluates Area 0 (inside = false).
+            let (shaded, _) = shade_triangle_at(ctx, cmd_idx, tri_offset, px, py, false);
+            if shaded[3] >= cmd.alpha_ref {
+                bufs.depth[global_idx] = frag.depth;
+                bufs.punched[global_idx] = true;
+                vis[local_idx] = DeferredHit::Triangle {
+                    cmd_idx: frag.cmd_idx,
+                    tri_offset: frag.tri_offset,
+                };
+                break;
+            }
+        }
+    }
+}
+
+fn eval_modifier_volumes(
+    ctx: &RenderCtx<'_>,
+    mod_cmds: &[usize],
+    tile_clip: (u32, u32, u32, u32),
+    target_depth: impl Fn(usize) -> Option<f32>,
+) -> Vec<bool> {
+    let (x0, y0, x1, y1) = tile_clip;
+    let count = ((x1 - x0) as usize) * ((y1 - y0) as usize);
+    let mut inside = vec![false; count];
+    let mut odd = vec![false; count];
+    for &cmd_idx in mod_cmds {
+        let cmd = ctx.list.commands()[cmd_idx];
+        apply_modifier_command(ctx, cmd, tile_clip, &mut inside, &mut odd, &target_depth);
+    }
+    inside
+}
+
+fn apply_modifier_command(
+    ctx: &RenderCtx<'_>,
+    cmd: DrawCommand,
+    tile_clip: (u32, u32, u32, u32),
+    inside: &mut [bool],
+    odd: &mut [bool],
+    target_depth: impl Fn(usize) -> Option<f32>,
+) {
+    let clip = intersect_bounds(tile_clip, ctx.command_clip(cmd.clip));
+    let start = usize::try_from(cmd.first_index).unwrap_or(0);
+    let count = usize::try_from(cmd.index_count).unwrap_or(0);
+    let (left, top, right, _) = tile_clip;
+    let tw = (right - left) as usize;
+
+    for tri_offset in (0..count).step_by(3) {
+        let verts = ctx.triangle_verts(start + tri_offset, false);
+        // Modifier volumes match `top-pvr2` inclusive (`>= 0`) edge coverage so
+        // samples on shared diagonals toggle parity twice and cancel (U-5238).
+        for_each_covered_pixel_with_rule(verts, ctx.scale, clip, cmd.cull, true, |px, py, z| {
+            let local_idx = ((py - top) as usize) * tw + ((px - left) as usize);
+            if target_depth(local_idx).is_some_and(|pixel_z| z >= pixel_z) {
+                odd[local_idx] = !odd[local_idx];
+            }
+        });
+    }
+
+    match cmd.modifier_op {
+        ModifierVolumeOp::Normal => {}
+        ModifierVolumeOp::IncludeLast => {
+            for (flag, parity) in inside.iter_mut().zip(odd.iter_mut()) {
+                *flag |= *parity;
+                *parity = false;
+            }
+        }
+        ModifierVolumeOp::ExcludeLast => {
+            for (flag, parity) in inside.iter_mut().zip(odd.iter_mut()) {
+                *flag &= *parity;
+                *parity = false;
+            }
+        }
+    }
+}
+
+fn shade_tile_deferred(
+    ctx: &RenderCtx<'_>,
+    tile_clip: (u32, u32, u32, u32),
+    vis: &[DeferredHit],
+    opaque_inside: &[bool],
+    bufs: &mut FrameBuffers,
+) {
+    let (left, top, right, bottom) = tile_clip;
+    let tw = (right - left) as usize;
+    let stride = ctx.width as usize;
+    let clear_color = ctx.list.clear_color();
+
+    for py in top..bottom {
+        let local_row = ((py - top) as usize) * tw;
+        let global_row = (py as usize) * stride;
+        for px in left..right {
+            let local_idx = local_row + ((px - left) as usize);
+            let global_idx = global_row + (px as usize);
+            match vis[local_idx] {
+                DeferredHit::None => {}
+                DeferredHit::ClearColor => {
+                    bufs.primary[global_idx] = clear_color;
+                }
+                DeferredHit::Triangle {
+                    cmd_idx,
+                    tri_offset,
+                } => {
+                    let is_inside = opaque_inside.get(local_idx).copied().unwrap_or(false);
+                    let (mut color, blend) = shade_triangle_at(
+                        ctx,
+                        cmd_idx as usize,
+                        tri_offset as usize,
+                        px,
+                        py,
+                        is_inside,
+                    );
+                    if bufs.punched[global_idx] {
+                        color[3] = 255;
+                    }
+                    apply_blend_accumulators(
+                        color,
+                        &mut bufs.primary[global_idx],
+                        &mut bufs.secondary[global_idx],
+                        blend,
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn rasterize_tile_translucent_presort(
+    ctx: &RenderCtx<'_>,
+    cmd_idx: usize,
+    tile_clip: (u32, u32, u32, u32),
+    bufs: &mut FrameBuffers,
+) {
+    let cmd = ctx.list.commands()[cmd_idx];
+    let clip = intersect_bounds(tile_clip, ctx.command_clip(cmd.clip));
+    let start = usize::try_from(cmd.first_index).unwrap_or(0);
+    let count = usize::try_from(cmd.index_count).unwrap_or(0);
+    let stride = ctx.width as usize;
+
+    for tri_offset in (0..count).step_by(3) {
+        let verts = ctx.triangle_verts(start + tri_offset, false);
+        for_each_covered_pixel(verts, ctx.scale, clip, cmd.cull, |px, py, z| {
+            let global_idx = (py as usize) * stride + (px as usize);
+            if !cmd.depth_compare.passes(z, bufs.depth[global_idx]) {
+                return;
+            }
+            if cmd.depth_write {
+                bufs.depth[global_idx] = z;
+            }
+            let (color, blend) = shade_triangle_at(ctx, cmd_idx, tri_offset, px, py, false);
+            apply_blend_accumulators(
+                color,
+                &mut bufs.primary[global_idx],
+                &mut bufs.secondary[global_idx],
+                blend,
+            );
+        });
+    }
+}
+
+fn rasterize_tile_translucent_autosort(
+    ctx: &RenderCtx<'_>,
+    trans_cmds: &[usize],
+    trans_mod_cmds: &[usize],
+    tile_clip: (u32, u32, u32, u32),
+    bufs: &mut FrameBuffers,
+) {
+    let (left, top, right, _) = tile_clip;
+    let tw = (right - left) as usize;
+    let stride = ctx.width as usize;
+    let (buckets, max_layers) = collect_sorted_translucent(ctx, trans_cmds, tile_clip, bufs);
+
+    for layer in 0..max_layers {
+        let layer_inside = if trans_mod_cmds.is_empty() {
+            Vec::new()
+        } else {
+            eval_modifier_volumes(ctx, trans_mod_cmds, tile_clip, |local_idx| {
+                buckets[local_idx].get(layer).map(|frag| frag.depth)
+            })
+        };
+        for (local_idx, frags) in buckets.iter().enumerate() {
+            let Some(&frag) = frags.get(layer) else {
+                continue;
+            };
+            let px = left + u32::try_from(local_idx % tw).unwrap_or(0);
+            let py = top + u32::try_from(local_idx / tw).unwrap_or(0);
+            let global_idx = (py as usize) * stride + (px as usize);
+            let is_inside = layer_inside.get(local_idx).copied().unwrap_or(false);
+            let (color, blend) = shade_triangle_at(
+                ctx,
+                frag.cmd_idx as usize,
+                frag.tri_offset as usize,
+                px,
+                py,
+                is_inside,
+            );
+            apply_blend_accumulators(
+                color,
+                &mut bufs.primary[global_idx],
+                &mut bufs.secondary[global_idx],
+                blend,
+            );
+        }
+    }
+}
+
+fn collect_sorted_translucent(
+    ctx: &RenderCtx<'_>,
+    trans_cmds: &[usize],
+    tile_clip: (u32, u32, u32, u32),
+    bufs: &FrameBuffers,
+) -> (Vec<Vec<SortedFragment>>, usize) {
+    let (left, top, right, bottom) = tile_clip;
+    let tw = (right - left) as usize;
+    let th = (bottom - top) as usize;
+    let stride = ctx.width as usize;
+
+    let mut buckets: Vec<Vec<SortedFragment>> = vec![Vec::new(); tw * th];
+    let mut order = 0_u32;
+
+    for &cmd_idx in trans_cmds {
+        let cmd = ctx.list.commands()[cmd_idx];
+        let clip = intersect_bounds(tile_clip, ctx.command_clip(cmd.clip));
+        let start = usize::try_from(cmd.first_index).unwrap_or(0);
+        let count = usize::try_from(cmd.index_count).unwrap_or(0);
+        let cmd_u32 = u32::try_from(cmd_idx).unwrap_or(0);
+
+        for tri_offset in (0..count).step_by(3) {
+            let tri_u32 = u32::try_from(tri_offset).unwrap_or(0);
+            let current_order = order;
+            order = order.wrapping_add(1);
+            let verts = ctx.triangle_verts(start + tri_offset, false);
+            for_each_covered_pixel(verts, ctx.scale, clip, cmd.cull, |px, py, z| {
+                let global_idx = (py as usize) * stride + (px as usize);
+                // PowerVR2 quirk 5: translucent at exact depth of a punched pixel is skipped.
+                let visible = if bufs.punched[global_idx] {
+                    z > bufs.depth[global_idx]
+                } else {
+                    z >= bufs.depth[global_idx]
+                };
+                if visible {
+                    let local_idx = ((py - top) as usize) * tw + ((px - left) as usize);
+                    buckets[local_idx].push(SortedFragment {
+                        depth: z,
+                        order: current_order,
+                        cmd_idx: cmd_u32,
+                        tri_offset: tri_u32,
+                    });
+                }
+            });
+        }
+    }
+
+    let mut max_layers = 0_usize;
+    for frags in &mut buckets {
+        if frags.is_empty() {
+            continue;
+        }
+        // Back-to-front: smaller depth first; ties broken by earlier list order first.
+        frags.sort_by(|a, b| {
+            a.depth
+                .partial_cmp(&b.depth)
+                .unwrap_or(Ordering::Equal)
+                .then_with(|| a.order.cmp(&b.order))
+        });
+        if frags.len() > max_layers {
+            max_layers = frags.len();
+        }
+    }
+    (buckets, max_layers)
 }
 
 fn scaled_clip_bounds(
@@ -1641,25 +2863,40 @@ fn scaled_clip_bounds(
     }
 }
 
+fn intersect_bounds(a: (u32, u32, u32, u32), b: (u32, u32, u32, u32)) -> (u32, u32, u32, u32) {
+    let min_x = a.0.max(b.0);
+    let min_y = a.1.max(b.1);
+    let max_x = a.2.min(b.2).max(min_x);
+    let max_y = a.3.min(b.3).max(min_y);
+    (min_x, min_y, max_x, max_y)
+}
+
 fn edge_fn(a: [f64; 2], b: [f64; 2], p: [f64; 2]) -> f64 {
     (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+}
+
+fn for_each_covered_pixel(
+    verts: [Vertex3d; 3],
+    scale: f64,
+    clip: (u32, u32, u32, u32),
+    cull: CullMode,
+    visit: impl FnMut(u32, u32, f32),
+) {
+    for_each_covered_pixel_with_rule(verts, scale, clip, cull, false, visit);
 }
 
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    clippy::float_cmp,
-    clippy::too_many_arguments
+    clippy::float_cmp
 )]
-fn rasterize_triangle(
-    frame: &mut ReadbackFrame,
-    depth_buf: &mut [f32],
+fn for_each_covered_pixel_with_rule(
     mut verts: [Vertex3d; 3],
     scale: f64,
     clip: (u32, u32, u32, u32),
-    cmd: DrawCommand,
-    bound: Option<BoundTextureRef<'_>>,
-    perspective_color: bool,
+    cull: CullMode,
+    inclusive_edges: bool,
+    mut visit: impl FnMut(u32, u32, f32),
 ) {
     let mut pts = verts.map(|v| {
         [
@@ -1671,7 +2908,7 @@ fn rasterize_triangle(
     if area == 0.0 || !area.is_finite() {
         return;
     }
-    let culled = match cmd.cull {
+    let culled = match cull {
         CullMode::None => false,
         CullMode::Front => area > 0.0,
         CullMode::Back => area < 0.0,
@@ -1688,51 +2925,313 @@ fn rasterize_triangle(
     let top_left = edges
         .map(|(i, j)| pts[j][1] < pts[i][1] || (pts[j][1] == pts[i][1] && pts[j][0] > pts[i][0]));
     let (start_x, start_y, end_x, end_y) = triangle_bounds(pts, clip);
-
     let depths = verts.map(|v| f64::from(v.position[2]));
-    let base_colors = verts.map(|v| v.base_color);
-    let offset_colors = verts.map(|v| v.offset_color);
-    let uvs = verts.map(|v| v.uv);
 
-    for y in start_y..end_y {
-        for x in start_x..end_x {
-            let sample = [f64::from(x) + 0.5, f64::from(y) + 0.5];
+    for py in start_y..end_y {
+        for px in start_x..end_x {
+            let sample = [f64::from(px) + 0.5, f64::from(py) + 0.5];
             let weights = edges.map(|(i, j)| edge_fn(pts[i], pts[j], sample));
-            if (0..3).any(|i| weights[i] < 0.0 || (weights[i] == 0.0 && !top_left[i])) {
+            let outside = if inclusive_edges {
+                weights.iter().any(|&w| w < 0.0)
+            } else {
+                (0..3).any(|i| weights[i] < 0.0 || (weights[i] == 0.0 && !top_left[i]))
+            };
+            if outside {
                 continue;
             }
             let z = ((weights[0] * depths[0] + weights[1] * depths[1] + weights[2] * depths[2])
                 / area) as f32;
-            let pixel_idx = (y as usize) * (frame.width as usize) + (x as usize);
-            if !cmd.depth_compare.passes(z, depth_buf[pixel_idx]) {
-                continue;
-            }
-            let Some(src) = shade_fragment(
-                base_colors,
-                offset_colors,
-                uvs,
-                depths,
-                weights,
-                area,
-                cmd,
-                bound,
-                perspective_color,
-            ) else {
-                continue;
-            };
-            if cmd.depth_write {
-                depth_buf[pixel_idx] = z;
-            }
-            let byte_idx = pixel_idx * 4;
-            let dst = [
-                frame.rgba8[byte_idx],
-                frame.rgba8[byte_idx + 1],
-                frame.rgba8[byte_idx + 2],
-                frame.rgba8[byte_idx + 3],
-            ];
-            let blended = apply_blend(src, dst, cmd.blend);
-            frame.rgba8[byte_idx..byte_idx + 4].copy_from_slice(&blended);
+            visit(px, py, z);
         }
+    }
+}
+
+#[allow(clippy::cast_possible_truncation)]
+fn eval_triangle_depth_at(
+    mut verts: [Vertex3d; 3],
+    scale: f64,
+    sample_x: f64,
+    sample_y: f64,
+) -> f32 {
+    let mut pts = verts.map(|v| {
+        [
+            f64::from(v.position[0]) * scale,
+            f64::from(v.position[1]) * scale,
+        ]
+    });
+    let mut area = edge_fn(pts[0], pts[1], pts[2]);
+    if area < 0.0 {
+        verts.swap(1, 2);
+        pts.swap(1, 2);
+        area = -area;
+    }
+    let edges = [(1, 2), (2, 0), (0, 1)];
+    let sample = [sample_x, sample_y];
+    let weights = edges.map(|(i, j)| edge_fn(pts[i], pts[j], sample));
+    let depths = verts.map(|v| f64::from(v.position[2]));
+    ((weights[0] * depths[0] + weights[1] * depths[1] + weights[2] * depths[2]) / area) as f32
+}
+
+struct TriangleEval {
+    verts: [Vertex3d; 3],
+    depths: [f64; 3],
+    weights: [f64; 3],
+    area: f64,
+    depth: f32,
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::float_cmp)]
+fn eval_triangle_at(mut verts: [Vertex3d; 3], scale: f64, px: u32, py: u32) -> TriangleEval {
+    let mut pts = verts.map(|v| {
+        [
+            f64::from(v.position[0]) * scale,
+            f64::from(v.position[1]) * scale,
+        ]
+    });
+    let mut area = edge_fn(pts[0], pts[1], pts[2]);
+    if area < 0.0 {
+        verts.swap(1, 2);
+        pts.swap(1, 2);
+        area = -area;
+    }
+    let edges = [(1, 2), (2, 0), (0, 1)];
+    let sample = [f64::from(px) + 0.5, f64::from(py) + 0.5];
+    let weights = edges.map(|(i, j)| edge_fn(pts[i], pts[j], sample));
+    let depths = verts.map(|v| f64::from(v.position[2]));
+    let depth =
+        ((weights[0] * depths[0] + weights[1] * depths[1] + weights[2] * depths[2]) / area) as f32;
+    TriangleEval {
+        verts,
+        depths,
+        weights,
+        area,
+        depth,
+    }
+}
+
+struct ActiveShadeParams {
+    verts: [Vertex3d; 3],
+    texture_id: Option<u64>,
+    blend: BlendState,
+    fog_mode: FogMode3d,
+    color_clamp: bool,
+    use_alpha: bool,
+    has_offset: bool,
+    intensity: u16,
+}
+
+fn select_shade_params(
+    ctx: &RenderCtx<'_>,
+    cmd_idx: usize,
+    tri_offset: usize,
+    inside: bool,
+) -> ActiveShadeParams {
+    let cmd = ctx.list.commands()[cmd_idx];
+    match (inside, cmd.modifier_effect) {
+        (true, ModifierEffect::TwoVolume(variant_idx)) => {
+            let variant = ctx.list.inside_variants()[variant_idx as usize];
+            let v_start = usize::try_from(variant.first_index).unwrap_or(0);
+            ActiveShadeParams {
+                verts: ctx.triangle_verts(v_start + tri_offset, true),
+                texture_id: variant.texture_id,
+                blend: variant.blend,
+                fog_mode: variant.fog,
+                color_clamp: variant.color_clamp,
+                use_alpha: variant.use_alpha,
+                has_offset: variant.has_offset,
+                intensity: 256,
+            }
+        }
+        (true, ModifierEffect::CheapShadow) => {
+            let start = usize::try_from(cmd.first_index).unwrap_or(0);
+            ActiveShadeParams {
+                verts: ctx.triangle_verts(start + tri_offset, false),
+                texture_id: cmd.texture_id,
+                blend: cmd.blend,
+                fog_mode: cmd.fog,
+                color_clamp: cmd.color_clamp,
+                use_alpha: cmd.use_alpha,
+                has_offset: cmd.has_offset,
+                intensity: ctx.list.shadow_scale_intensity(),
+            }
+        }
+        _ => {
+            let start = usize::try_from(cmd.first_index).unwrap_or(0);
+            ActiveShadeParams {
+                verts: ctx.triangle_verts(start + tri_offset, false),
+                texture_id: cmd.texture_id,
+                blend: cmd.blend,
+                fog_mode: cmd.fog,
+                color_clamp: cmd.color_clamp,
+                use_alpha: cmd.use_alpha,
+                has_offset: cmd.has_offset,
+                intensity: 256,
+            }
+        }
+    }
+}
+
+fn shade_triangle_at(
+    ctx: &RenderCtx<'_>,
+    cmd_idx: usize,
+    tri_offset: usize,
+    px: u32,
+    py: u32,
+    inside: bool,
+) -> ([u8; 4], BlendState) {
+    let params = select_shade_params(ctx, cmd_idx, tri_offset, inside);
+    let eval = eval_triangle_at(params.verts, ctx.scale, px, py);
+    let base_colors = eval.verts.map(|v| v.base_color);
+    let offset_colors = eval.verts.map(|v| v.offset_color);
+    let uvs = eval.verts.map(|v| v.uv);
+
+    let mut base = interpolate_rgba(
+        base_colors,
+        eval.depths,
+        eval.weights,
+        eval.area,
+        ctx.perspective_color,
+    );
+    if params.intensity < 256 {
+        base = base.map(|ch| darken_channel(ch, params.intensity));
+    }
+    if !params.use_alpha {
+        base[3] = 0xFF;
+    }
+
+    let offset = if params.has_offset {
+        let raw = interpolate_rgba(
+            offset_colors,
+            eval.depths,
+            eval.weights,
+            eval.area,
+            ctx.perspective_color,
+        );
+        if params.intensity < 256 {
+            [
+                darken_channel(raw[0], params.intensity),
+                darken_channel(raw[1], params.intensity),
+                darken_channel(raw[2], params.intensity),
+                raw[3],
+            ]
+        } else {
+            raw
+        }
+    } else {
+        [0, 0, 0, 0]
+    };
+
+    let bound = params
+        .texture_id
+        .and_then(|id| ctx.textures.and_then(|store| store.lookup_texture(id)));
+    let mut color = if let Some(tex) = bound {
+        let uv = interpolate_uv(uvs, eval.depths, eval.weights, eval.area);
+        let texel = sample_bound_texture(tex, uv);
+        combine_texel_rgba(tex.sampler.combine, base, texel, offset)
+    } else {
+        base
+    };
+
+    if params.color_clamp {
+        color = apply_color_clamp(color, ctx.list.clamp_min(), ctx.list.clamp_max());
+    }
+    let offset_alpha = params.has_offset.then_some(offset[3]);
+    let fog_depth = if matches!(
+        params.fog_mode,
+        FogMode3d::LookUpTable | FogMode3d::LookUpTable2
+    ) {
+        let delta = ctx.list.shade_sample_delta();
+        if delta[0].to_bits() == 0 && delta[1].to_bits() == 0 {
+            eval.depth
+        } else {
+            eval_triangle_depth_at(
+                params.verts,
+                ctx.scale,
+                f64::from(px) + 0.5 + f64::from(delta[0]) * ctx.scale,
+                f64::from(py) + 0.5 + f64::from(delta[1]) * ctx.scale,
+            )
+        }
+    } else {
+        eval.depth
+    };
+    color = apply_fog(
+        params.fog_mode,
+        color,
+        fog_depth,
+        offset_alpha,
+        ctx.list.fog(),
+    );
+
+    (color, params.blend)
+}
+
+fn darken_channel(value: u8, intensity: u16) -> u8 {
+    u8::try_from((u32::from(value) * u32::from(intensity)) >> 8).unwrap_or(0xFF)
+}
+
+fn apply_color_clamp(color: [u8; 4], clamp_min: [u8; 4], clamp_max: [u8; 4]) -> [u8; 4] {
+    // PowerVR2 quirk: lower limit wins when clamp_min > clamp_max.
+    std::array::from_fn(|ch| color[ch].min(clamp_max[ch]).max(clamp_min[ch]))
+}
+
+const fn f32_power_of_two(exponent: i32) -> f32 {
+    let place = exponent + 126;
+    f32::from_bits(if place >= 0 {
+        (place.unsigned_abs() + 1) << 23
+    } else {
+        0x0080_0000 >> place.unsigned_abs()
+    })
+}
+
+fn eval_fog_table(fog: &FogState, depth: f32) -> u8 {
+    let Some(table) = fog.table.as_deref() else {
+        return 0;
+    };
+    let [exp_byte, mantissa, ..] = fog.density.to_le_bytes();
+    let exponent = i32::from(i8::from_le_bytes([exp_byte]));
+    let density = f32::from(mantissa) * f32_power_of_two(-7) * f32_power_of_two(exponent);
+    let below_256 = f32::from_bits(0x437F_FFFF);
+    let scaled = depth * density;
+    let clamped_low = if scaled > 1.0_f32 { scaled } else { 1.0_f32 };
+    let clamped = if below_256 < clamped_low {
+        below_256
+    } else {
+        clamped_low
+    };
+    let word = clamped.to_bits();
+    let exp_low3 = (word >> 23) & 7;
+    let mant_hi4 = (word >> 19) & 0xF;
+    let index = (((exp_low3 + 1) & 7) << 4) | mant_hi4;
+    let [next, this] = table[index as usize].to_le_bytes();
+    let frac = ((word >> 11) & 0xFF).to_le_bytes()[0];
+    pvr2_mix(next, this, frac)
+}
+
+fn apply_fog(
+    mode: FogMode3d,
+    color: [u8; 4],
+    depth: f32,
+    offset_alpha: Option<u8>,
+    fog: &FogState,
+) -> [u8; 4] {
+    let towards = |target: [u8; 4], factor: u8| {
+        [
+            pvr2_mix(target[0], color[0], factor),
+            pvr2_mix(target[1], color[1], factor),
+            pvr2_mix(target[2], color[2], factor),
+            color[3],
+        ]
+    };
+    match (mode, offset_alpha) {
+        (FogMode3d::NoFog, _) | (FogMode3d::PerVertex, None) => color,
+        (FogMode3d::PerVertex, Some(alpha)) => towards(fog.vertex_color, alpha),
+        (FogMode3d::LookUpTable, _) => towards(fog.table_color, eval_fog_table(fog, depth)),
+        (FogMode3d::LookUpTable2, _) => [
+            fog.table_color[0],
+            fog.table_color[1],
+            fog.table_color[2],
+            eval_fog_table(fog, depth),
+        ],
     }
 }
 
@@ -1749,38 +3248,6 @@ fn triangle_bounds(pts: [[f64; 2]; 3], clip: (u32, u32, u32, u32)) -> (u32, u32,
         max_x.min(clip_max_x),
         max_y.min(clip_max_y),
     )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn shade_fragment(
-    base_colors: [[u8; 4]; 3],
-    offset_colors: [[u8; 4]; 3],
-    uvs: [[f32; 2]; 3],
-    depths: [f64; 3],
-    weights: [f64; 3],
-    area: f64,
-    cmd: DrawCommand,
-    bound: Option<BoundTextureRef<'_>>,
-    perspective_color: bool,
-) -> Option<[u8; 4]> {
-    let base = interpolate_rgba(base_colors, depths, weights, area, perspective_color);
-    let mut src = if let Some(tex) = bound {
-        let uv = interpolate_uv(uvs, depths, weights, area);
-        let texel = sample_bound_texture(tex, uv);
-        let offset = interpolate_rgba(offset_colors, depths, weights, area, perspective_color);
-        combine_texel_rgba(tex.sampler.combine, base, texel, offset)
-    } else {
-        base
-    };
-    if cmd.pass == DrawPassKind::PunchThrough {
-        if src[3] < cmd.alpha_ref {
-            return None;
-        }
-        if !cmd.blend.enabled {
-            src[3] = 255;
-        }
-    }
-    Some(src)
 }
 
 #[allow(
@@ -1977,30 +3444,48 @@ fn combine_texel_rgba(
     [channel(0), channel(1), channel(2), alpha]
 }
 
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn apply_blend(src: [u8; 4], dst: [u8; 4], state: BlendState) -> [u8; 4] {
-    if !state.enabled {
-        return src;
+fn blend_factor_u8(factor: BlendFactor, src: [u8; 4], dst: [u8; 4], ch: usize) -> u8 {
+    match factor {
+        BlendFactor::Zero => 0,
+        BlendFactor::One => 0xFF,
+        BlendFactor::SrcAlpha => src[3],
+        BlendFactor::OneMinusSrcAlpha => !src[3],
+        BlendFactor::DstAlpha => dst[3],
+        BlendFactor::OneMinusDstAlpha => !dst[3],
+        BlendFactor::SrcColor => src[ch],
+        BlendFactor::OneMinusSrcColor => !src[ch],
+        BlendFactor::DstColor => dst[ch],
+        BlendFactor::OneMinusDstColor => !dst[ch],
     }
-    let factor = |f: BlendFactor, ch: usize| -> f64 {
-        match f {
-            BlendFactor::Zero => 0.0,
-            BlendFactor::One => 1.0,
-            BlendFactor::SrcAlpha => f64::from(src[3]) / 255.0,
-            BlendFactor::OneMinusSrcAlpha => 1.0 - f64::from(src[3]) / 255.0,
-            BlendFactor::DstAlpha => f64::from(dst[3]) / 255.0,
-            BlendFactor::OneMinusDstAlpha => 1.0 - f64::from(dst[3]) / 255.0,
-            BlendFactor::SrcColor => f64::from(src[ch]) / 255.0,
-            BlendFactor::OneMinusSrcColor => 1.0 - f64::from(src[ch]) / 255.0,
-            BlendFactor::DstColor => f64::from(dst[ch]) / 255.0,
-            BlendFactor::OneMinusDstColor => 1.0 - f64::from(dst[ch]) / 255.0,
-        }
+}
+
+fn apply_blend_accumulators(
+    fragment: [u8; 4],
+    primary: &mut [u8; 4],
+    secondary: &mut [u8; 4],
+    state: BlendState,
+) {
+    let source = if state.src_select_secondary {
+        *secondary
+    } else {
+        fragment
     };
-    std::array::from_fn(|ch| {
-        let s = f64::from(src[ch]) * factor(state.src_factor, ch);
-        let d = f64::from(dst[ch]) * factor(state.dst_factor, ch);
-        (s + d).round().clamp(0.0, 255.0) as u8
-    })
+    let target = if state.dst_select_secondary {
+        secondary
+    } else {
+        primary
+    };
+    if !state.enabled {
+        *target = source;
+        return;
+    }
+    let destination = *target;
+    *target = std::array::from_fn(|ch| {
+        let src_w = blend_factor_u8(state.src_factor, source, destination, ch);
+        let dst_w = blend_factor_u8(state.dst_factor, source, destination, ch);
+        let sum = pvr2_scaled(source[ch], src_w) + pvr2_scaled(destination[ch], dst_w);
+        u8::try_from(sum >> 8).unwrap_or(0xFF)
+    });
 }
 
 #[cfg(test)]
@@ -2008,18 +3493,7 @@ mod tests {
     use super::*;
 
     fn sample_triangle_command(first_index: u32, index_count: u32) -> DrawCommand {
-        DrawCommand {
-            pass: DrawPassKind::Opaque,
-            blend: BlendState::REPLACE,
-            depth_compare: DepthCompare::GreaterOrEqual,
-            depth_write: true,
-            cull: CullMode::None,
-            first_index,
-            index_count,
-            texture_id: None,
-            clip: None,
-            alpha_ref: 0,
-        }
+        DrawCommand::basic(DrawPassKind::Opaque, first_index, index_count)
     }
 
     fn full_screen_list(target: TargetDesc, color: [u8; 4]) -> DrawList {
@@ -2414,8 +3888,8 @@ mod tests {
         );
         let caps = exact_bridge.caps();
         assert_eq!(caps.max_scale, InternalScale::NATIVE);
-        assert!(!caps.supports_modifier_volumes);
-        assert!(!caps.supports_per_pixel_sort);
+        assert!(caps.supports_modifier_volumes);
+        assert!(caps.supports_per_pixel_sort);
         assert!(!caps.exact_pvr2_parity);
 
         let scaled_target = TargetDesc::new(
@@ -2450,26 +3924,26 @@ mod tests {
             ))
         );
 
-        // Modifier-volume pass.
+        // Missing fog lookup table for LookUpTable fog mode.
         let target = TargetDesc::native_rgba8(4, 4);
-        let mut mod_builder = DrawListBuilder::new(target);
-        let v0 = mod_builder
+        let mut fog_builder = DrawListBuilder::new(target);
+        let v0 = fog_builder
             .push_vertex(Vertex3d::colored(0.0, 0.0, 1.0, [255, 255, 255, 255]))
             .unwrap();
-        let v1 = mod_builder
+        let v1 = fog_builder
             .push_vertex(Vertex3d::colored(4.0, 0.0, 1.0, [255, 255, 255, 255]))
             .unwrap();
-        let v2 = mod_builder
+        let v2 = fog_builder
             .push_vertex(Vertex3d::colored(0.0, 4.0, 1.0, [255, 255, 255, 255]))
             .unwrap();
-        let first = mod_builder.push_triangle(v0, v1, v2).unwrap();
-        mod_builder.push_command(DrawCommand {
-            pass: DrawPassKind::ModifierVolume,
+        let first = fog_builder.push_triangle(v0, v1, v2).unwrap();
+        fog_builder.push_command(DrawCommand {
+            fog: FogMode3d::LookUpTable,
             ..sample_triangle_command(first, 3)
         });
         assert_eq!(
-            backend.submit_and_readback(&mod_builder.build().unwrap()),
-            Err(Draw3dError::UnsupportedPass(DrawPassKind::ModifierVolume))
+            backend.submit_and_readback(&fog_builder.build().unwrap()),
+            Err(Draw3dError::UnsupportedFeature("fog lookup table missing"))
         );
 
         // Textured draw command.
@@ -2515,18 +3989,14 @@ mod tests {
     }
 
     #[test]
-    fn metal_bridge_rejects_per_pixel_sort_on_software_fallback() {
+    fn metal_bridge_executes_per_pixel_sort_on_software_fallback() {
         let target = TargetDesc::native_rgba8(4, 4);
         let list = full_screen_list(target, [10, 20, 30, 255]);
         let spec = MetalPipelineSpec::for_pvr2_exact(target).unwrap();
         let mut bridge = MetalFallbackBridge::negotiate(&NullMetalProbe, spec, false);
         assert!(!bridge.plan().uses_metal());
-        assert_eq!(
-            bridge.submit_and_readback(&list),
-            Err(Draw3dError::UnsupportedFeature(
-                "per-pixel translucent sorting"
-            ))
-        );
+        let frame = bridge.submit_and_readback(&list).unwrap();
+        assert_eq!(frame.pixel(0, 0), Some([10, 20, 30, 255]));
     }
 
     struct SingleTexture {
@@ -2666,5 +4136,138 @@ mod tests {
             .submit_and_readback_with_textures(&list, Some(&EmptyLookup))
             .unwrap();
         assert_eq!(perspective.pixel(1, 1), Some([114, 43, 43, 255]));
+    }
+
+    #[test]
+    fn immediate_path_rejects_modifier_volumes_without_tile_passes() {
+        let target = TargetDesc::native_rgba8(4, 4);
+        let mut builder = DrawListBuilder::new(target);
+        let v0 = builder
+            .push_vertex(Vertex3d::colored(0.0, 0.0, 1.0, [255, 255, 255, 255]))
+            .unwrap();
+        let v1 = builder
+            .push_vertex(Vertex3d::colored(4.0, 0.0, 1.0, [255, 255, 255, 255]))
+            .unwrap();
+        let v2 = builder
+            .push_vertex(Vertex3d::colored(4.0, 4.0, 1.0, [255, 255, 255, 255]))
+            .unwrap();
+        let first = builder.push_triangle(v0, v1, v2).unwrap();
+        builder.push_command(DrawCommand {
+            pass: DrawPassKind::ModifierVolume,
+            modifier_op: ModifierVolumeOp::IncludeLast,
+            ..sample_triangle_command(first, 3)
+        });
+        let list = builder.build().unwrap();
+        let mut backend = SoftwareFallbackBackend::default();
+        assert_eq!(
+            backend.submit_and_readback(&list),
+            Err(Draw3dError::UnsupportedFeature(
+                "modifier volumes require tile passes"
+            ))
+        );
+    }
+
+    #[test]
+    fn use_alpha_false_forces_opaque_alpha_even_at_full_intensity() {
+        let target = TargetDesc::native_rgba8(4, 4);
+        let mut builder = DrawListBuilder::new(target).shadow_scale_intensity(256);
+        let v0 = builder
+            .push_vertex(Vertex3d::colored(0.0, 0.0, 0.5, [100, 120, 140, 40]))
+            .unwrap();
+        let v1 = builder
+            .push_vertex(Vertex3d::colored(4.0, 0.0, 0.5, [100, 120, 140, 40]))
+            .unwrap();
+        let v2 = builder
+            .push_vertex(Vertex3d::colored(4.0, 4.0, 0.5, [100, 120, 140, 40]))
+            .unwrap();
+        let first = builder.push_triangle(v0, v1, v2).unwrap();
+        builder.push_command(DrawCommand {
+            use_alpha: false,
+            ..sample_triangle_command(first, 3)
+        });
+        let list = builder.build().unwrap();
+        let mut backend = SoftwareFallbackBackend::default();
+        let frame = backend.submit_and_readback(&list).unwrap();
+        assert_eq!(frame.pixel(2, 1), Some([100, 120, 140, 255]));
+    }
+
+    #[test]
+    fn modifier_volumes_use_inclusive_edges_on_shared_diagonal() {
+        let target = TargetDesc::native_rgba8(4, 4);
+        let mut builder = DrawListBuilder::new(target)
+            .clear_color([0, 0, 0, 255])
+            .clear_depth(0.1)
+            .shadow_scale_intensity(128);
+        // Opaque quad covering 4x4 at z = 0.5 with CheapShadow.
+        let q0 = builder
+            .push_vertex(Vertex3d::colored(0.0, 0.0, 0.5, [200, 100, 80, 255]))
+            .unwrap();
+        let q1 = builder
+            .push_vertex(Vertex3d::colored(4.0, 0.0, 0.5, [200, 100, 80, 255]))
+            .unwrap();
+        let q2 = builder
+            .push_vertex(Vertex3d::colored(4.0, 4.0, 0.5, [200, 100, 80, 255]))
+            .unwrap();
+        let q3 = builder
+            .push_vertex(Vertex3d::colored(0.0, 4.0, 0.5, [200, 100, 80, 255]))
+            .unwrap();
+        let quad_first = builder.push_triangle(q0, q1, q2).unwrap();
+        let _ = builder.push_triangle(q0, q2, q3).unwrap();
+        builder.push_command(DrawCommand {
+            modifier_effect: ModifierEffect::CheapShadow,
+            ..sample_triangle_command(quad_first, 6)
+        });
+
+        // Two diagonal-splitting modifier triangles covering (0,0)..(4,4) at z = 0.8.
+        let m0 = builder
+            .push_vertex(Vertex3d::colored(0.0, 0.0, 0.8, [0, 0, 0, 0]))
+            .unwrap();
+        let m1 = builder
+            .push_vertex(Vertex3d::colored(4.0, 0.0, 0.8, [0, 0, 0, 0]))
+            .unwrap();
+        let m2 = builder
+            .push_vertex(Vertex3d::colored(4.0, 4.0, 0.8, [0, 0, 0, 0]))
+            .unwrap();
+        let m3 = builder
+            .push_vertex(Vertex3d::colored(0.0, 4.0, 0.8, [0, 0, 0, 0]))
+            .unwrap();
+        let mod_t0 = builder.push_triangle(m0, m1, m2).unwrap();
+        builder.push_command(DrawCommand {
+            pass: DrawPassKind::ModifierVolume,
+            modifier_op: ModifierVolumeOp::Normal,
+            ..sample_triangle_command(mod_t0, 3)
+        });
+        let mod_t1 = builder.push_triangle(m0, m2, m3).unwrap();
+        builder.push_command(DrawCommand {
+            pass: DrawPassKind::ModifierVolume,
+            modifier_op: ModifierVolumeOp::IncludeLast,
+            ..sample_triangle_command(mod_t1, 3)
+        });
+
+        builder.push_tile_pass(TilePassDesc {
+            clip: Rect {
+                x: 0,
+                y: 0,
+                width: 4,
+                height: 4,
+            },
+            keep_z: false,
+            keep_accumulators: false,
+            flush: true,
+            clear_background: true,
+            translucent_sort: TranslucentSortMode::PerPixelAutoSort,
+            first_command: 0,
+            command_count: 3,
+        });
+
+        let list = builder.build().unwrap();
+        let mut backend = SoftwareFallbackBackend::default();
+        let frame = backend.submit_and_readback(&list).unwrap();
+        // Off-diagonal pixels are inside once -> darkened to 0.5x ([100, 50, 40, 127]).
+        assert_eq!(frame.pixel(3, 0), Some([100, 50, 40, 127]));
+        assert_eq!(frame.pixel(0, 3), Some([100, 50, 40, 127]));
+        // Diagonal pixels sit on both edges -> toggled twice -> outside ([200, 100, 80, 255]).
+        assert_eq!(frame.pixel(1, 1), Some([200, 100, 80, 255]));
+        assert_eq!(frame.pixel(2, 2), Some([200, 100, 80, 255]));
     }
 }

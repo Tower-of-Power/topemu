@@ -1,24 +1,29 @@
 // SPDX-License-Identifier: MPL-2.0
-//! # `PowerVR2` GPU draw-list translator & texture atlas (`GPU-01` & `GPU-02`)
+//! # `PowerVR2` GPU draw-list translator, texture atlas, and RTT readback (`GPU-01`–`GPU-06`)
 //!
 //! ## Overview
 //!
 //! Host-side bridge translating immutable [`top_pvr2::scene::Snapshot`] frames
-//! into validated [`crate::draw3d::DrawList`] command buffers (`GPU-01`) and
-//! deterministic RGBA8 texture & palette bindings (`GPU-02`) for `ADR-0096`
-//! backends.
+//! into validated [`crate::draw3d::DrawList`] command buffers (`GPU-01`,
+//! `GPU-03`–`GPU-05`), deterministic RGBA8 texture & palette bindings
+//! (`GPU-02`), and byte-exact render-to-texture / framebuffer readback
+//! (`GPU-06`) for `ADR-0096` backends.
 //!
-//! - [`translate`]: `GPU-01` opaque & punch-through snapshot translator
-//!   (triangle strips/arrays, quads, flat & Gouraud vertex colours, all 8 ISP
-//!   depth compare modes, `FPU_CULL_VAL` & face culling, `PT_ALPHA_REF`
-//!   punch-through alpha test, background plane, tile / `FB_X_CLIP` /
-//!   `FB_Y_CLIP` / user clip rects, and Play-only `InternalScale` guards).
+//! - [`translate`]: `GPU-01`, `GPU-03`, `GPU-04`, and `GPU-05` snapshot
+//!   translator (opaque, punch-through, auto-sorted & pre-sorted translucent,
+//!   opaque & translucent modifier volumes with cheap-shadow & two-volume
+//!   parameters, all 4 fog modes, all 8 TSP blend factors with primary &
+//!   secondary accumulation buffers, colour clamp, clipping, and Play-only
+//!   `InternalScale` guards).
 //! - [`atlas`]: `GPU-02` host-side RGBA8 texture atlas & deterministic
 //!   `texture_id` binding table reusing [`top_pvr2::texture::Texture`] and
 //!   [`top_pvr2::cache::TextureCache`] for direct (`ARGB1555`, `RGB565`,
 //!   `ARGB4444`), twiddled, raster/stride, 4-bit/8-bit paletted, VQ
 //!   compressed, `YUV422`, and mip-map base levels with surgical VRAM page and
 //!   palette bank dirty invalidation.
+//! - [`rtt`]: `GPU-06` deterministic `FB_W_CTRL` / `SCALER_CTL` / `Y_COEFF`
+//!   pack-to-VRAM writeback with immediate [`GpuTextureAtlas`] invalidation
+//!   and `FB_R_CTRL` (`fb_concat`) display readout.
 //!
 //! This module lives strictly outside `top-core`, enforces
 //! `#![forbid(unsafe_code)]`, introduces zero external crate dependencies, and
@@ -27,18 +32,23 @@
 //! ## References
 //!
 //! 1. `docs/adr/0096-gpu-3d-draw-path-and-frame-comparison.md`
-//! 2. `docs/research/dc/plan.md` (tickets `K-07`, `GPU-01`, `GPU-02`, `GPU-08`)
+//! 2. `docs/research/dc/plan.md` (tickets `K-07`, `GPU-01`–`GPU-08`)
 //! 3. `crates/top-pvr2/src/lib.rs:1-80`
 
 #![forbid(unsafe_code)]
 
 pub mod atlas;
+pub mod rtt;
 pub mod translate;
+
+#[cfg(test)]
+mod tests_gpu03_06;
 
 pub use atlas::{
     AtlasSheet, AtlasStats, DirtyInvalidationKey, GpuTextureAtlas, GpuTextureBinding,
     GpuTextureEntry, decode_texture_level_rgba8, sampler_from_pvr2,
 };
+pub use rtt::{RttConfig, RttPackFormat, RttReadback, RttReadbackError, RttWritebackReport};
 pub use translate::{
     TranslateConfig, TranslateError, TranslateStats, TranslatedFrame, translate_snapshot,
     translate_snapshot_with_atlas,
@@ -85,9 +95,7 @@ mod tests {
     const GOURAUD: u32 = 1 << 23;
 
     const SRC_ONE: u32 = 1 << 29;
-    const FOG_VERTEX: u32 = 1 << 22;
     const NO_FOG: u32 = 2 << 22;
-    const COLOUR_CLAMP: u32 = 1 << 21;
     const USE_ALPHA: u32 = 1 << 20;
     const IGNORE_TEX_ALPHA: u32 = 1 << 19;
     const FLIP_U: u32 = 1 << 18;
@@ -1164,7 +1172,7 @@ mod tests {
     }
 
     #[test]
-    fn gpu01_rejects_cross_coordinate_continuation_and_non_replace_opaque_blend() {
+    fn gpu01_rejects_cross_coordinate_continuation() {
         // Cross-coordinate tile buffer continuation (`no_flush` on tile 0 -> `keep_z` on tile 1).
         let mut cont_scene = SceneBuilder::new(2, 0.25, 0xFF10_2030);
         let quad = cont_scene.store_flat_quad(ALWAYS, REPLACE, [0, 0, 32, 32], 0.5, 0xFFE0_4020);
@@ -1193,62 +1201,6 @@ mod tests {
             translate_snapshot(&cont_snap, TranslateConfig::native(64, 32)).unwrap_err(),
             TranslateError::UnsupportedFeature("cross-coordinate tile buffer continuation")
         );
-
-        // Non-replace opaque TSP blend factors (`Zero` / `Zero` instead of `One` / `Zero`).
-        let mut blend_scene = SceneBuilder::new(1, 0.25, 0xFF10_2030);
-        let zero_blend_quad =
-            blend_scene.store_flat_quad(ALWAYS, NO_FOG, [0, 0, 32, 32], 0.5, 0xFFE0_4020);
-        blend_scene.push_all(OPAQUE, zero_blend_quad);
-        blend_scene.finalize_regions();
-        let blend_snap = blend_scene.snapshot();
-        assert_eq!(
-            translate_snapshot(&blend_snap, TranslateConfig::native(32, 32)).unwrap_err(),
-            TranslateError::UnsupportedFeature("opaque TSP blend factors")
-        );
-    }
-
-    #[test]
-    fn gpu01_rejects_unsupported_fog_mode_and_active_colour_clamp() {
-        // Fog enabled (`PerVertex` instead of `NoFog`) must fail explicitly.
-        let mut fog_scene = SceneBuilder::new(1, 0.25, 0xFF10_2030);
-        let fog_quad = fog_scene.store_flat_quad(
-            ALWAYS,
-            SRC_ONE | FOG_VERTEX,
-            [0, 0, 32, 32],
-            0.5,
-            0xFFE0_4020,
-        );
-        fog_scene.push_all(OPAQUE, fog_quad);
-        fog_scene.finalize_regions();
-        let fog_snap = fog_scene.snapshot();
-        assert_eq!(
-            translate_snapshot(&fog_snap, TranslateConfig::native(32, 32)).unwrap_err(),
-            TranslateError::UnsupportedFeature("fog mode")
-        );
-
-        // Active colour clamp with non-full-range limits must fail explicitly.
-        let mut clamp_scene = SceneBuilder::new(1, 0.25, 0xFF10_2030);
-        clamp_scene.registers.clamp_min = 0x0010_1010;
-        clamp_scene.registers.clamp_max = 0xFFFF_FFFF;
-        let clamp_quad = clamp_scene.store_flat_quad(
-            ALWAYS,
-            REPLACE | COLOUR_CLAMP,
-            [0, 0, 32, 32],
-            0.5,
-            0xFFE0_4020,
-        );
-        clamp_scene.push_all(OPAQUE, clamp_quad);
-        clamp_scene.finalize_regions();
-        let clamp_snap = clamp_scene.snapshot();
-        assert_eq!(
-            translate_snapshot(&clamp_snap, TranslateConfig::native(32, 32)).unwrap_err(),
-            TranslateError::UnsupportedFeature("colour clamp")
-        );
-
-        // Full-range no-op clamp (`0x0000_0000..=0xFFFF_FFFF`) translates cleanly.
-        clamp_scene.registers.clamp_min = 0;
-        let noop_snap = clamp_scene.snapshot();
-        assert!(translate_snapshot(&noop_snap, TranslateConfig::native(32, 32)).is_ok());
     }
 
     #[test]
