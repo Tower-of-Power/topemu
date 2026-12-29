@@ -33,8 +33,9 @@
 //! # Behaviour and quirks
 //!
 //! 1. Word results sign extend. Branches delay one instruction. A false
-//!    likely condition annuls it even if fetching it would fault. BD points
-//!    EPC back to the branch. ERET selects `ErrorEPC` under ERL and breaks
+//!    likely condition annuls it even if fetching it would fault. A restart
+//!    skips an annulled slot but replays the branch for a real delay slot.
+//!    BD points EPC back to the branch. ERET selects `ErrorEPC` under ERL and breaks
 //!    the linked-load reservation. Official \[2], chapters 2, 4 and 5.
 //! 2. A joint entry covers two pages of 4 KiB through 16 MiB. Both G bits
 //!    must be set to ignore ASID. A matched invalid page uses the general
@@ -46,8 +47,10 @@
 //!    Single-source \[3]. IDT omits `WatchLo`, `WatchHi` and Watch exceptions
 //!    despite the generic MIPS register assignments, official \[1] table 10.
 //! 4. FR selects packed or independent registers. MIPS III uses the older
-//!    inverted signalling NaN bit. Enabled exceptions suppress destination
-//!    writes. Multiply and divide share execution resources with CP1.
+//!    inverted signalling NaN bit. ABS and NEG signal invalid operation
+//!    on signalling NaNs. Enabled exceptions suppress destination writes.
+//!    Compare results take three cycles and integer-to-float conversions
+//!    take six. Multiply and divide share execution resources with CP1.
 //!    Official \[1] pp. 3–4,12–13 and \[2] chapter 6.
 //!
 //! # Known unknowns

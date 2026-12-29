@@ -858,3 +858,66 @@ fn user_reverse_endian_merge_enables_match_individual_byte_lanes() {
         }
     }
 }
+
+#[test]
+fn warm_reset_after_untaken_bnel_skips_annulled_syscall() {
+    for reset in [Reset::Nmi, Reset::SoftReset] {
+        let mut cpu = Cpu::new();
+        let mut bus = Board::boot(&[0x5400_0001, 12, 0x2402_002a]);
+        run(&mut cpu, &mut bus, 1);
+        assert!(cpu.regs.nullify_next);
+        bus.pins.reset = Some(reset);
+        assert_eq!(cpu.clock(&mut bus), Step::Reset);
+        assert_eq!(cpu.cp0.read(ERROR_EPC), RESET_VECTOR + 8);
+        bus.pins.reset = None;
+        bus.program(BOOT, &[0x4200_0018], false);
+        run(&mut cpu, &mut bus, 2);
+        assert_eq!(cpu.regs.get(2), 42);
+        assert!(bus.log.iter().all(|r| r.address != BOOT + 4));
+    }
+}
+
+#[test]
+fn abs_and_neg_trap_before_writeback_on_legacy_signalling_nan() {
+    for (fmt, bits) in [(16, 0x7fc0_0001), (17, 0x7ff8_0000_0000_0001)] {
+        for func in [5, 7] {
+            let mut cpu = Cpu::new();
+            cpu.cp0.write(STATUS, CU1 | FR);
+            cpu.fpu.control = 1 << 11; // Enable invalid operation.
+            cpu.fpu.write(0, fmt == 17, true, bits);
+            let sentinel = 0x1234_5678_9abc_def0;
+            cpu.fpu.write(4, true, true, sentinel);
+            let mut bus = Board::boot(&[fp(fmt, func, 4)]);
+            assert_eq!(cpu.step(&mut bus), Step::Exception(15));
+            assert_eq!(cpu.cp0.read(EPC), RESET_VECTOR);
+            assert_eq!(cpu.fpu.control, (1 << 11) | (1 << 16));
+            assert_eq!(cpu.fpu.read(4, true, true), sentinel);
+        }
+    }
+}
+
+#[test]
+fn compare_and_float_consumers_retire_at_the_published_latency() {
+    // Keep both instructions in one warm line so fetch waits cannot
+    // obscure the first cycle when BC1T or a register move can issue.
+    for (producer, consumer, latency) in [
+        (fp(16, 50, 0), 0x4501_0001, 3),
+        (fp(17, 50, 0), 0x4501_0001, 3),
+        (fp(20, 32, 4), 0x4403_2000, 6),
+        (fp(20, 33, 4), 0x4423_2000, 6),
+        (fp(21, 32, 4), 0x4403_2000, 6),
+        (fp(21, 33, 4), 0x4423_2000, 6),
+        (fp(16, 33, 4), 0x4423_2000, 4), // CVT.D.S retains normal latency.
+    ] {
+        let mut cpu = Cpu::new();
+        cpu.regs.pc = CACHED;
+        cpu.cp0.write(STATUS, CU1 | FR);
+        let mut bus = Board::default();
+        bus.program(0, &[producer, consumer], false);
+        run(&mut cpu, &mut bus, 1);
+        for _ in 1..latency {
+            assert_eq!(cpu.clock(&mut bus), Step::Busy);
+        }
+        assert_eq!(cpu.clock(&mut bus), Step::Retired);
+    }
+}

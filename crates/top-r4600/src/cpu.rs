@@ -230,9 +230,14 @@ impl Cpu {
         self.timing = Timing::CLEAR;
     }
     fn restart_pc(&self) -> u64 {
-        self.regs
-            .pc
-            .wrapping_sub(if self.regs.delay_slot { 4 } else { 0 })
+        let pc = self.regs.pc;
+        if self.regs.delay_slot {
+            pc.wrapping_sub(4)
+        } else if self.regs.nullify_next {
+            pc.wrapping_add(4)
+        } else {
+            pc
+        }
     }
     fn redirect(&mut self, target: u64) {
         self.regs.pc = target;

@@ -90,7 +90,11 @@ impl Fpu {
             4 => self.result(env.sqrt::<F, F>(a)),
             6 => Ok(a.raw()),
             5 | 7 => {
-                self.flags(Flags::NONE)?;
+                self.flags(if env.is_signalling(a) {
+                    Flags::INVALID
+                } else {
+                    Flags::NONE
+                })?;
                 Ok(if func == 7 || a.is_negative() {
                     a.negate()
                 } else {
@@ -210,6 +214,8 @@ impl Cpu {
                         }
                     }
                     5..=7 => 1,
+                    32 | 33 if matches!(fmt, 20 | 21) => 6,
+                    48..=63 => 3,
                     _ => 4,
                 };
                 if matches!(func, 2..=4) {
