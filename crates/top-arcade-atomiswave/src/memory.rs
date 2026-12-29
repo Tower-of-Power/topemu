@@ -2,12 +2,57 @@
 //! Atomiswave mutable boot flash (`IC23` / `IC48` 4-slice view) and 128 KiB
 //! battery-backed SRAM (`BS62LV1023TC`).
 //!
-//! Models exact SH-4 physical boundary decoding (`0x0000_0000..=0x0001_FFFF`
-//! boot flash vs. `0x0020_0000..=0x0021_FFFF` direct SRAM), the JEDEC
-//! `0x555`/`0x2AA` flash command and busy state machine, optional provisional
-//! lower-half write protection (`U-5902`), `IC48` four-slice indexing, and
-//! strictly side-effect-free debugger peek (`README.md` §§2–3, `U-5902`,
-//! `U-5903`).
+//! # Hardware coverage
+//!
+//! - Sammy `AM3AGA-04` motherboard: `HD6417091RA` SH-4, Macronix `29L001MC`
+//!   128 KiB byte-mode boot flash at `IC23` (1 slice, 8 × 16 KiB sectors),
+//!   `BS62LV1023TC` 128 KiB battery-backed SRAM (`single-source` \[1]\[3],
+//!   `official` credit retention \[5]).
+//! - Sega `837-14624R` motherboard: `HD6417091T` SH-4, AMIC `A29L004A`
+//!   512 KiB boot flash at `IC48` (4 × 128 KiB slices, 8 × 64 KiB sectors),
+//!   `BS62LV1023TC` 128 KiB battery-backed SRAM (`single-source` \[1]\[3]).
+//!
+//! # Register / address map
+//!
+//! ```text
+//! 0000_0000..=0001_FFFF  Boot flash aperture (IC23 128 KiB, or active
+//!                        128 KiB bank/slice 0..=3 of IC48 512 KiB)
+//! 0002_0000..=001F_FFFF  Unmapped in early boot decode (U-5902)
+//! 0020_0000..=0021_FFFF  128 KiB battery-backed SRAM (direct R/W, no unlock)
+//! ```
+//!
+//! # Behaviour and quirks
+//!
+//! 1. **JEDEC command FSM.** Boot flash accepts `0x555`/`0x2AA` unlock
+//!    sequences for software ID (`0x90`), byte program (`0xA0`, bit-clearing
+//!    AND), sector erase (`0x80` -> `0x30`), chip erase (`0x80` -> `0x10`)
+//!    and read-array reset (`0xF0`). Busy operations settle deterministically
+//!    at `busy_until` on the Arcade tick grid and report `DQ7`/`DQ6`/`DQ2`
+//!    status toggles on guest reads (`single-source`, U-5902).
+//! 2. **`IC48` four-slice banking.** Switching the active 128 KiB bank on
+//!    `IC48` changes the visible window without discarding the full 512 KiB
+//!    image. Any in-flight program or sector erase already captured its full
+//!    raw 19-bit byte address (`op_addr`) and completes in the originally
+//!    addressed slice (`choice`, U-5902).
+//! 3. **Provisional lower-half protection.** Optional `lower_half_protected`
+//!    protects the lower 64 KiB of each 128 KiB window (sector 0 of each
+//!    `IC48` slice, or sectors 0..4 of `IC23`) per Flycast's provisional split
+//!    (`single-source`, U-5902).
+//! 4. **Side-effect-free debugger peek.** `peek_*` methods read underlying
+//!    flash/SRAM bytes directly without settling busy operations, toggling
+//!    `DQ6`, or advancing the command state machine.
+//!
+//! # Known unknowns
+//!
+//! - `U-5902` — Boot flash decoding, sector geometry, and persistence.
+//! - `U-5903` — Ownership of retained settings between SRAM and flash.
+//!
+//! # References
+//!
+//! - \[1] `docs/research/atomiswave/README.md:30–145`.
+//! - \[3] MAME `src/mame/sega/dc_atomiswave.cpp:66–82,500–503,796–856`.
+//! - \[4] Flycast `core/hw/flashrom/nvmem.cpp:285–293,320–326,352–382`.
+//! - \[5] Sammy *Atomiswave System Board Instruction Manual*, pp. 20–23.
 
 use alloc::vec;
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError};
@@ -58,6 +103,63 @@ pub const SRAM_MEM_ID: MemId = MemId {
     path: [6, 0, 0, 0],
     key: 2,
 };
+
+/// Atomiswave motherboard hardware revision (`README.md` §§1, 3).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+#[repr(u8)]
+pub enum BoardRevision {
+    /// Early 2002 Sammy motherboard (`AM3AGA-04`, `HD6417091RA`, `IC23` 128 KiB).
+    SammyAm3Aga04 = 0,
+    /// Later Sega motherboard (`837-14624R`, `HD6417091T`, `IC48` 512 KiB).
+    Sega837_14624R = 1,
+}
+
+impl BoardRevision {
+    /// Silkscreen motherboard part number (`README.md` §1).
+    #[must_use]
+    pub const fn part_number(self) -> &'static str {
+        match self {
+            Self::SammyAm3Aga04 => "AM3AGA-04",
+            Self::Sega837_14624R => "837-14624R",
+        }
+    }
+
+    /// SH-4 CPU marking documented in the PCB survey (`README.md` §1).
+    #[must_use]
+    pub const fn cpu_marking(self) -> &'static str {
+        match self {
+            Self::SammyAm3Aga04 => "HD6417091RA",
+            Self::Sega837_14624R => "HD6417091T",
+        }
+    }
+
+    /// Boot flash part marking and socket (`README.md` §§1, 3).
+    #[must_use]
+    pub const fn boot_flash_part(self) -> &'static str {
+        match self {
+            Self::SammyAm3Aga04 => "IC23 Macronix 29L001MC (128 KiB)",
+            Self::Sega837_14624R => "IC48 AMIC A29L004A (512 KiB)",
+        }
+    }
+
+    /// Fitted boot flash device kind for this motherboard revision.
+    #[must_use]
+    pub const fn boot_flash_kind(self) -> BootFlashKind {
+        match self {
+            Self::SammyAm3Aga04 => BootFlashKind::Ic23,
+            Self::Sega837_14624R => BootFlashKind::Ic48,
+        }
+    }
+
+    /// Nominal boot flash configuration for this motherboard revision.
+    #[must_use]
+    pub const fn default_flash_config(self) -> BootFlashConfig {
+        match self {
+            Self::SammyAm3Aga04 => BootFlashConfig::ic23_default(),
+            Self::Sega837_14624R => BootFlashConfig::ic48_default(),
+        }
+    }
+}
 
 /// Fitted motherboard boot flash device (`README.md` §§1, 3).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
@@ -363,6 +465,99 @@ impl BootMemory {
     pub fn erased(config: BootFlashConfig, active_slice: u8) -> Result<Self, MemoryError> {
         let image = vec![FLASH_ERASED; config.kind.total_bytes()];
         Self::new(config, &image, active_slice)
+    }
+
+    /// Construct boot memory using the default flash geometry for `revision`.
+    ///
+    /// # Errors
+    /// Returns [`MemoryError::InvalidSlice`] or [`MemoryError::WrongLength`].
+    pub fn new_for_revision(
+        revision: BoardRevision,
+        flash_image: &[u8],
+        active_slice: u8,
+    ) -> Result<Self, MemoryError> {
+        Self::new(revision.default_flash_config(), flash_image, active_slice)
+    }
+
+    /// Construct Sega `837-14624R` `IC48` boot memory from four explicit
+    /// 128 KiB bank slices (`0..4`), preserving full 512 KiB media identity
+    /// (`README.md` §3, U-5902).
+    ///
+    /// # Errors
+    /// Returns [`MemoryError::InvalidTiming`], [`MemoryError::InvalidSlice`],
+    /// or [`MemoryError::WrongLength`].
+    pub fn from_ic48_slices(
+        config: BootFlashConfig,
+        slices: &[&[u8]; IC48_SLICES as usize],
+        active_slice: u8,
+    ) -> Result<Self, MemoryError> {
+        if config.kind != BootFlashKind::Ic48 {
+            return Err(MemoryError::WrongLength);
+        }
+        let mut image = vec![FLASH_ERASED; IC48_BYTES];
+        for (idx, slice) in slices.iter().enumerate() {
+            if slice.len() != BOOT_FLASH_WINDOW {
+                return Err(MemoryError::WrongLength);
+            }
+            let base = idx * BOOT_FLASH_WINDOW;
+            image[base..base + BOOT_FLASH_WINDOW].copy_from_slice(slice);
+        }
+        Self::new(config, &image, active_slice)
+    }
+
+    /// Return the currently visible 128 KiB bank/slice index (`0` on `IC23`,
+    /// `0..=3` on `IC48`).
+    #[must_use]
+    pub const fn active_slice(&self) -> u8 {
+        self.state.active_slice
+    }
+
+    /// Whether an embedded program or erase operation is currently in progress.
+    #[must_use]
+    pub const fn is_busy(&self) -> bool {
+        !matches!(self.state.busy, FlashBusy::Idle)
+    }
+
+    /// Return the full 128 KiB byte slice for bank `slice`, if valid.
+    #[must_use]
+    pub fn flash_slice(&self, slice: u8) -> Option<&[u8]> {
+        if slice >= self.config.kind.slice_count() {
+            return None;
+        }
+        let start = usize::from(slice) * BOOT_FLASH_WINDOW;
+        self.flash.bytes().get(start..start + BOOT_FLASH_WINDOW)
+    }
+
+    /// Return whether `window_offset` within bank `slice` is currently
+    /// write-protected by `lower_half_protected`.
+    #[must_use]
+    pub const fn is_sector_protected(&self, slice: u8, window_offset: u32) -> bool {
+        if slice >= self.config.kind.slice_count() || (window_offset as usize) >= BOOT_FLASH_WINDOW
+        {
+            return false;
+        }
+        let raw = (slice as usize) * BOOT_FLASH_WINDOW + window_offset as usize;
+        self.is_raw_offset_protected(raw)
+    }
+
+    /// Return the `(start, len)` raw byte bounds of the erase sector covering
+    /// `window_offset` inside `slice`, or `None` if out of range.
+    #[must_use]
+    pub const fn sector_bounds(&self, slice: u8, window_offset: u32) -> Option<(usize, usize)> {
+        if slice >= self.config.kind.slice_count() || (window_offset as usize) >= BOOT_FLASH_WINDOW
+        {
+            return None;
+        }
+        let sector_len = self.config.kind.sector_bytes();
+        let raw = (slice as usize) * BOOT_FLASH_WINDOW + window_offset as usize;
+        let start = raw & !(sector_len - 1);
+        Some((start, sector_len))
+    }
+
+    /// Reset the JEDEC command state machine to read-array mode (power cycle
+    /// or hardware reset), preserving committed flash and SRAM bytes.
+    pub const fn reset_command_fsm(&mut self) {
+        self.state = BootFlashState::reset_state(self.state.active_slice);
     }
 
     #[must_use]

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Sammy Atomiswave (System X) — motherboard boot storage, G1 ROM cartridge
-//! and JAMMA / G2 cabinet I/O.
+//! PCB profiles, M2 authorized protection boundary, JAMMA / G2 / specialized
+//! M4 cabinet control kits, and M4b deterministic communication modules.
 //!
 //! # Used in
 //!
@@ -49,7 +50,14 @@
 //! 00600000 +280                  R        Active-low coin chutes 1..4 (bits 0..3)
 //! 00600000 +284                  R/W      Extension port 2/3 type ID (bits 7..4)
 //! 00600000 +288                  W (R?)   Coin meters (bits 0..1), lockouts (2..3)
-//! 00600000 +28C                  R/W?     Expansion parallel output latch
+//! 00600000 +28C                  R/W?     Expansion parallel output latch (4P
+//!                                         CN304 meters/lockouts, driving lamps/motor)
+//! 01000000 +00 / +30             R        Optional G2 communication board ID
+//!                                         (+00) and status (+30)
+//! 01000000 +20..+2C              R/W      Optional G2 communication IRQ status
+//!                                         (W1C +20), doorbell (+24), mask (+28),
+//!                                         and control/reset (+2C)
+//! 01010000..=01017FFF            R/W      Sega 837-14508R 32 KiB shared RAM
 //!
 //! FT0 controller mask (16-bit active-low LE on Maple ports 0 and 1):
 //!   Player bits 0..=3 (U/D/L/R)   -> FT0 bits 4, 5, 6, 7
@@ -100,9 +108,22 @@
 //!    Maple FT0 reports and never force a boot-time RAM-check shortcut
 //!    (`choice`, U-5921). Coin closures and meter outputs track rising edges
 //!    and timestamps so steady levels never double-count.
-//! 5. **No keys or title switches.** This crate implements observable hardware
-//!    interfaces only. It contains no encryption keys, substitution tables,
-//!    ROM images or per-title workarounds.
+//! 5. **Authorized protection boundary (`protection.rs`).** Inventory metadata
+//!    ([`protection::ProtectionProfile`]) and verified execution readiness are
+//!    strictly separated. Protected cartridges remain `InventoryOnly` until
+//!    board-matching external [`protection::ProtectionMaterial`] (with any
+//!    configured program and material SHA-256 digests verified) and a
+//!    scheme-compatible authorized [`protection::ProtectionDevice`] are bound.
+//!    This crate contains no encryption keys, substitution tables, ROM images
+//!    or per-title workarounds (`plan.md` §5 M2).
+//! 6. **Specialized M4 cabinet kits (`kits.rs`) and M4b comms (`comm.rs`).**
+//!    4-player/4-chute (`ggisuka`), driving (`maxspeed`/`ftspeed`), light-gun
+//!    (`sprtshot`), and relative-encoder (`basschal`) kits live independently
+//!    behind the extension/Maple/G2 boundary, setting explicit `0x0060_0284`
+//!    extension IDs (`U-5922`). Communication board options (`None`, `Serial`,
+//!    `SamLan`, `SegaCommBoard`) and [`comm::OfflineLinkPeer`] operate purely
+//!    on Arcade ticks with zero host sockets or wall-clock time, preserving
+//!    absent vs. present-offline vs. linked diagnostics (`U-5931..U-5932`).
 //!
 //! # Known unknowns
 //!
@@ -151,8 +172,11 @@
 extern crate alloc;
 
 pub mod cart;
+pub mod comm;
 pub mod io;
+pub mod kits;
 pub mod memory;
+pub mod protection;
 
 #[cfg(test)]
 mod tests;

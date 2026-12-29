@@ -938,3 +938,1393 @@ fn pod_snapshot_roundtrips_and_validation_refuses_corrupt_state() {
     assert_eq!(io2.load_state(bad_io), Err(StateError::InvalidScalar));
     assert_eq!(io2.save_state(), saved_io);
 }
+
+// ---------------------------------------------------------------------------
+// M3b: IC48 512 KiB boot flash, board revisions & full 4-PCB cartridge suite
+// ---------------------------------------------------------------------------
+
+#[test]
+fn m3b_ic48_board_revision_bank_switch_during_busy_and_erases() {
+    use crate::memory::{BoardRevision, IC48_SLICES};
+
+    assert_eq!(BoardRevision::SammyAm3Aga04.part_number(), "AM3AGA-04");
+    assert_eq!(BoardRevision::SammyAm3Aga04.cpu_marking(), "HD6417091RA");
+    assert_eq!(
+        BoardRevision::SammyAm3Aga04.boot_flash_kind(),
+        BootFlashKind::Ic23
+    );
+    assert_eq!(BoardRevision::Sega837_14624R.part_number(), "837-14624R");
+    assert_eq!(BoardRevision::Sega837_14624R.cpu_marking(), "HD6417091T");
+    assert_eq!(
+        BoardRevision::Sega837_14624R.boot_flash_kind(),
+        BootFlashKind::Ic48
+    );
+
+    let s0 = vec![0xF0u8; BOOT_FLASH_WINDOW];
+    let s1 = vec![0xF1u8; BOOT_FLASH_WINDOW];
+    let s2 = vec![0xF2u8; BOOT_FLASH_WINDOW];
+    let mut s3 = vec![FLASH_ERASED; BOOT_FLASH_WINDOW];
+    s3[0x1_0000] = 0xAA;
+
+    let cfg = BootFlashConfig {
+        kind: BootFlashKind::Ic48,
+        program_ticks: 100,
+        sector_erase_ticks: 400,
+        chip_erase_ticks: 900,
+        lower_half_protected: true,
+    };
+    assert_eq!(IC48_SLICES, 4);
+    assert_eq!(
+        BootMemory::from_ic48_slices(BootFlashConfig::ic23_default(), &[&s0, &s1, &s2, &s3], 0)
+            .err(),
+        Some(MemoryError::WrongLength)
+    );
+
+    let mut mem = BootMemory::from_ic48_slices(cfg, &[&s0, &s1, &s2, &s3], 3).unwrap();
+    assert_eq!(mem.active_slice(), 3);
+    assert_eq!(mem.flash_slice(0).unwrap()[0], 0xF0);
+    assert_eq!(mem.flash_slice(3).unwrap()[0x1_0000], 0xAA);
+    assert_eq!(mem.flash_slice(4), None);
+
+    // Lower 64 KiB of each IC48 slice is protected when lower_half_protected is set.
+    assert!(mem.is_sector_protected(3, 0x0000));
+    assert!(mem.is_sector_protected(3, 0xFFFF));
+    assert!(!mem.is_sector_protected(3, 0x1_0000));
+    assert_eq!(
+        mem.sector_bounds(3, 0x1_0020),
+        Some((3 * BOOT_FLASH_WINDOW + 0x1_0000, IC48_SECTOR_BYTES))
+    );
+
+    // Start byte program in slice 3 upper half (0x1_0004 = 0x5C) at tick 1_000,
+    // then switch visible bank to slice 0 BEFORE deadline!
+    mem.write_byte(1_000, 0x0555, 0xAA);
+    mem.write_byte(1_000, 0x02AA, 0x55);
+    mem.write_byte(1_000, 0x0555, 0xA0);
+    mem.write_byte(1_000, 0x1_0004, 0x5C);
+    assert!(mem.is_busy());
+    assert_eq!(mem.next_deadline(), Some(1_100));
+
+    mem.set_active_slice(0).unwrap();
+    assert_eq!(mem.active_slice(), 0);
+    // Guest reads while busy still report DQ6 toggle regardless of visible slice.
+    let p1 = mem.read_byte(1_050, 0).unwrap();
+    let p2 = mem.read_byte(1_060, 0).unwrap();
+    assert_ne!(p1 & 0x40, p2 & 0x40);
+    // Writes while busy are ignored and do not shift deadline.
+    mem.write_byte(1_070, 0x0555, 0xAA);
+    assert_eq!(mem.next_deadline(), Some(1_100));
+
+    // Settle at deadline: slice 3 received 0x5C, slice 0 stayed 0xF0.
+    assert_eq!(mem.read_byte(1_100, 0), Some(0xF0));
+    assert!(!mem.is_busy());
+    assert_eq!(mem.peek_flash_slice(3, 0x1_0004), Some(0x5C));
+    assert_eq!(mem.peek_flash_slice(0, 0x1_0004), Some(0xF0));
+
+    // Sector erase on slice 3 upper 64 KiB clears 0x1_0000 and 0x1_0004 to 0xFF.
+    mem.set_active_slice(3).unwrap();
+    mem.write_byte(2_000, 0x0555, 0xAA);
+    mem.write_byte(2_000, 0x02AA, 0x55);
+    mem.write_byte(2_000, 0x0555, 0x80);
+    mem.write_byte(2_000, 0x0555, 0xAA);
+    mem.write_byte(2_000, 0x02AA, 0x55);
+    mem.write_byte(2_000, 0x1_0000, 0x30);
+    assert_eq!(mem.state().busy(), FlashBusy::SectorErase);
+    assert_eq!(mem.read_byte(2_400, 0x1_0000), Some(FLASH_ERASED));
+    assert_eq!(mem.peek_flash_slice(3, 0x1_0004), Some(FLASH_ERASED));
+    assert_eq!(mem.peek_flash_slice(2, 0x1_0000), Some(0xF2));
+
+    // Chip erase clears every unprotected upper 64 KiB sector across all 4 slices
+    // while preserving protected lower halves!
+    mem.write_byte(3_000, 0x0555, 0xAA);
+    mem.write_byte(3_000, 0x02AA, 0x55);
+    mem.write_byte(3_000, 0x0555, 0x80);
+    mem.write_byte(3_000, 0x0555, 0xAA);
+    mem.write_byte(3_000, 0x02AA, 0x55);
+    mem.write_byte(3_000, 0x0555, 0x10);
+    assert_eq!(mem.state().busy(), FlashBusy::ChipErase);
+    mem.settle(3_900);
+    assert!(!mem.is_busy());
+    for slice in 0..4u8 {
+        assert_eq!(mem.peek_flash_slice(slice, 0x1_0000), Some(FLASH_ERASED));
+    }
+    assert_eq!(mem.peek_flash_slice(0, 0x0000), Some(0xF0));
+    assert_eq!(mem.peek_flash_slice(1, 0x0000), Some(0xF1));
+    assert_eq!(mem.peek_flash_slice(2, 0x0000), Some(0xF2));
+
+    // Reset command FSM leaves committed flash and SRAM untouched.
+    mem.write_byte(4_000, SRAM_BASE + 12, 0x99);
+    mem.write_byte(4_000, 0x0555, 0xAA);
+    mem.reset_command_fsm();
+    assert!(!mem.is_busy());
+    assert_eq!(mem.peek_sram_byte(12), Some(0x99));
+    assert_eq!(mem.peek_flash_slice(0, 0), Some(0xF0));
+
+    // `new_for_revision` validates length for IC48.
+    let img512 = vec![0x42u8; IC48_BYTES];
+    let rev_mem = BootMemory::new_for_revision(BoardRevision::Sega837_14624R, &img512, 1).unwrap();
+    assert_eq!(rev_mem.peek_flash_byte(0), Some(0x42));
+}
+
+#[test]
+fn m3b_type1_pcb_profile_sockets_and_mirror() {
+    use crate::cart::{SINGLE_BANK_CART_BYTES, TYPE1_IC10_BASE, TYPE1_SLOT_BYTES};
+
+    // 1. Type 1 (`AM3AGB-04`): dolphin-style 8 MiB program + 5x16 MiB data sockets, 0x00 fill.
+    let mut t1 = CartridgeImage::for_type1(0x00).unwrap();
+    assert_eq!(t1.pcb_profile().pcb_id, "AM3AGB-04");
+    assert_eq!(t1.size() as usize, SINGLE_BANK_CART_BYTES);
+    t1.place_type1_program(vec![0x11; 64].into_boxed_slice(), false)
+        .unwrap();
+    t1.place_type1_mask_slot(0, vec![0x10; 32].into_boxed_slice())
+        .unwrap(); // IC10 at 0x0080_0000
+    for slot in 1..=5u8 {
+        t1.place_type1_mask_slot(slot, vec![0x20 + slot; 64].into_boxed_slice())
+            .unwrap();
+    }
+    assert_eq!(
+        t1.place_type1_mask_slot(8, vec![1; 4].into_boxed_slice()),
+        Err(CartError::InvalidSlot)
+    );
+    assert_eq!(
+        t1.place_type2_data_slot(0, 0, vec![1; 4].into_boxed_slice()),
+        Err(CartError::WrongBoard)
+    );
+    assert_eq!(t1.first_populated_range(), Some((0, 64)));
+    assert_eq!(
+        t1.last_populated_range(),
+        Some((5 * TYPE1_SLOT_BYTES, u64::from(5 * TYPE1_SLOT_BYTES) + 64))
+    );
+    assert!(t1.is_populated(u64::from(TYPE1_IC10_BASE)));
+    assert_eq!(t1.read_byte(u64::from(TYPE1_IC10_BASE)), 0x10);
+    assert!(!t1.is_populated(u64::from(6 * TYPE1_SLOT_BYTES)));
+    assert_eq!(t1.read_byte(u64::from(6 * TYPE1_SLOT_BYTES)), 0x00);
+    assert!(t1.bank_has_data(0));
+    assert!(!t1.bank_has_data(1));
+
+    // Type 1 mirrored program flash across upper half (0x0000_0000..0x0100_0000).
+    let mut t1_mirror = CartridgeImage::for_type1(0xFF).unwrap();
+    t1_mirror
+        .place_type1_program(vec![0xDE, 0xAD, 0xBE, 0xEF].into_boxed_slice(), true)
+        .unwrap();
+    assert_eq!(t1_mirror.read_byte(0x0080_0000), 0xDE);
+    assert_eq!(t1_mirror.read_byte(0x00FF_FFFF), 0xEF);
+    assert_eq!(
+        t1_mirror.place_type1_mask_slot(0, vec![0xAA; 4].into_boxed_slice()),
+        Err(CartError::OverlappingSocket)
+    );
+}
+
+#[test]
+fn m3b_type2_pcb_profile_banks_fmem_mirror_and_boundary_wrap() {
+    use crate::cart::TYPE2_FMEM2_BASE;
+
+    // 2. Type 2 (`AM3ALW-02`): FMEM1 mirrored, FMEM2 absent, 7 data slots (ngbc-style),
+    // bank 3 absent, and 128 MiB intra-bank boundary wrap.
+    let mut t2 = CartridgeImage::for_type2(0xFF).unwrap();
+    assert_eq!(t2.pcb_profile().pcb_id, "AM3ALW-02");
+    assert!(t2.pcb_profile().supports_bank_select);
+    t2.place_type2_fmem1(vec![0x34, 0x12, 0x78, 0x56].into_boxed_slice(), true)
+        .unwrap();
+    // FMEM1 mirrors into 0x0080_0000..0x00FF_FFFF; FMEM2 at 0x0100_0000 is absent (0xFF).
+    assert_eq!(t2.read_u16_le(0x0080_0000), 0x1234);
+    assert!(!t2.is_populated(u64::from(TYPE2_FMEM2_BASE)));
+    assert_eq!(t2.read_byte(u64::from(TYPE2_FMEM2_BASE)), 0xFF);
+    // Populate 7 ngbc-class data slots: bank 0 (slots 0,1,2), bank 1 (slots 0,1,2), bank 2 (slot 0 = 288 MiB).
+    let ngbc_slots = [(0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2), (2, 0)];
+    for (idx, &(bank, slot)) in ngbc_slots.iter().enumerate() {
+        let marker = u8::try_from(0x40 + idx).unwrap();
+        t2.place_type2_data_slot(bank, slot, vec![marker; 64].into_boxed_slice())
+            .unwrap();
+    }
+    // Bank 2 slot 1 (320 MiB) and bank 3 are past 320 MiB -> SocketOutOfBounds.
+    assert_eq!(
+        t2.place_type2_data_slot(2, 1, vec![0xAA; 16].into_boxed_slice()),
+        Err(CartError::SocketOutOfBounds)
+    );
+    assert_eq!(
+        t2.place_type2_data_slot(3, 0, vec![0xAA; 16].into_boxed_slice()),
+        Err(CartError::SocketOutOfBounds)
+    );
+    assert!(t2.bank_has_data(0));
+    assert!(t2.bank_has_data(1));
+    assert!(t2.bank_has_data(2));
+    assert!(!t2.bank_has_data(3));
+    assert_eq!(
+        CartridgeImage::type2_data_slot_base(2, 0),
+        Some(288 * 1024 * 1024)
+    );
+    // Place bytes at the end of bank 0 (`0x07FF_FFF0..0x0800_0000`) to verify
+    // 27-bit bank-boundary wrap stays inside bank 0 rather than bleeding into bank 1!
+    t2.place_socket(BANK_STRIDE - 16, vec![0xB0; 16].into_boxed_slice())
+        .unwrap();
+
+    let mut cart2 = Cartridge::new(t2);
+    // Latch prog_addr = TYPE2_BANK_SELECT_WORD first, then select Record 0.
+    // Writing +0x80 switches bank BEFORE reselect without changing StreamSource::Record!
+    cart2.write_reg(REG_PROG_HI, (TYPE2_BANK_SELECT_WORD >> 16) as u16);
+    cart2.write_reg(REG_PROG_LO, (TYPE2_BANK_SELECT_WORD & 0xFFFF) as u16);
+    cart2.write_reg(REG_RECORD, 0);
+    let mut peek4 = [0u8; 4];
+    cart2.peek_stream(0, &mut peek4);
+    assert_eq!(peek4, [0x40; 4]); // bank 0 slot 0
+    cart2.write_reg(REG_PIO_DATA, 1); // switch to bank 1 without reselecting record
+    cart2.peek_stream(0, &mut peek4);
+    assert_eq!(peek4, [0x43; 4]); // bank 1 slot 0
+
+    // Writing REG_PROG_HI/LO switches active stream to Program at 0x00FF_FFFE
+    // (last 2 bytes of mirrored FMEM1 + 2 bytes of absent FMEM2 = [0x78, 0x56, 0xFF, 0xFF]);
+    // reselecting Record 0 returns to bank 1 slot 0.
+    cart2.write_reg(REG_PROG_HI, (TYPE2_BANK_SELECT_WORD >> 16) as u16);
+    cart2.write_reg(REG_PROG_LO, (TYPE2_BANK_SELECT_WORD & 0xFFFF) as u16);
+    cart2.peek_stream(0, &mut peek4);
+    assert_eq!(peek4, [0x78, 0x56, 0xFF, 0xFF]);
+    cart2.write_reg(REG_RECORD, 0);
+    cart2.peek_stream(0, &mut peek4);
+    assert_eq!(peek4, [0x43; 4]);
+
+    // Verify 128 MiB wrap on bank 0: start DMA at local offset BANK_STRIDE - 16 for 32 bytes.
+    cart2.write_reg(REG_PIO_DATA, 0); // back to bank 0
+    let mut wrap_st = cart2.save_state();
+    wrap_st.source = StreamSource::Record;
+    wrap_st.stream_pos = u64::from(BANK_STRIDE - 16);
+    cart2.load_state(wrap_st).unwrap();
+    let mut wrap_buf = [0u8; 32];
+    cart2.peek_stream(0, &mut wrap_buf);
+    assert_eq!(&wrap_buf[..16], &[0xB0; 16]);
+    // Wrapped 16 bytes read from bank 0 local 0x0000_0000 (FMEM1 repeating 34 12 78 56)!
+    assert_eq!(&wrap_buf[16..20], &[0x34, 0x12, 0x78, 0x56]);
+}
+
+#[test]
+fn m3b_type3_and_development_pcb_profiles_sockets_and_rotation() {
+    use crate::cart::{
+        DEV_DATA_BASE, DEV_MAX_SOCKETS, DEV_SLOT_BYTES, DisplayRotation, TYPE3_DATA_BASE,
+        TYPE3_MAX_SOCKETS, TYPE3_SLOT_BYTES,
+    };
+
+    // 3. Type 3 (`171-8355A`): MirrorFlash U3..U16 + vertical rotation metadata (`blokpong`).
+    assert_eq!(CartridgeImage::type3_socket_label(0), Some("U3"));
+    assert_eq!(CartridgeImage::type3_socket_label(7), Some("U16"));
+    assert_eq!(CartridgeImage::type3_socket_label(8), None);
+    let mut t3 = CartridgeImage::for_type3(0xFF, DisplayRotation::Rot90).unwrap();
+    assert_eq!(t3.pcb_profile().pcb_id, "171-8355A");
+    assert_eq!(t3.rotation(), DisplayRotation::Rot90);
+    assert!(t3.rotation().is_vertical());
+    assert_eq!(t3.rotation().degrees(), 90);
+    assert_eq!(t3.data_base(), TYPE3_DATA_BASE);
+    t3.place_type3_slot(0, vec![0x31; 32].into_boxed_slice())
+        .unwrap(); // U3
+    t3.place_type3_slot(TYPE3_MAX_SOCKETS - 1, vec![0x38; 32].into_boxed_slice())
+        .unwrap(); // U16 (last slot at 112 MiB)
+    assert_eq!(
+        t3.place_type3_slot(TYPE3_MAX_SOCKETS, vec![1; 4].into_boxed_slice()),
+        Err(CartError::InvalidSlot)
+    );
+    assert_eq!(t3.read_byte(0), 0x31);
+    assert_eq!(t3.read_byte(u64::from(TYPE3_SLOT_BYTES)), 0xFF); // unpopulated U1
+    assert_eq!(t3.read_byte(u64::from(7 * TYPE3_SLOT_BYTES)), 0x38); // U16
+
+    // 4. Development (`SYSTEMX 3MODE Rev.B`): 16x8 MiB flash slots (`IC12..=IC27`, `rumblefp`).
+    assert_eq!(CartridgeImage::dev_socket_label(0), Some("IC12"));
+    assert_eq!(CartridgeImage::dev_socket_label(15), Some("IC27"));
+    assert_eq!(CartridgeImage::dev_socket_label(16), None);
+    let mut dev = CartridgeImage::for_development(0xFF, DEV_DATA_BASE).unwrap();
+    assert_eq!(dev.pcb_profile().pcb_id, "SYSTEMX 3MODE Rev.B");
+    dev.place_dev_slot(0, vec![0xD0; 32].into_boxed_slice())
+        .unwrap(); // IC12
+    dev.place_dev_slot(DEV_MAX_SOCKETS - 1, vec![0xDF; 32].into_boxed_slice())
+        .unwrap(); // IC27 at 120 MiB
+    assert_eq!(
+        dev.place_dev_slot(DEV_MAX_SOCKETS, vec![1; 4].into_boxed_slice()),
+        Err(CartError::InvalidSlot)
+    );
+    assert_eq!(dev.read_byte(0), 0xD0);
+    assert_eq!(dev.read_byte(u64::from(DEV_SLOT_BYTES)), 0xFF); // unpopulated IC13
+    assert_eq!(dev.read_byte(u64::from(15 * DEV_SLOT_BYTES)), 0xDF); // IC27
+}
+
+// ---------------------------------------------------------------------------
+// M2: Authorized protection-device boundary tests
+// ---------------------------------------------------------------------------
+
+// Synthetic clean-room test transform device (no real keys; purely unit-test XOR).
+struct SyntheticXorDevice {
+    board: CartridgeBoard,
+    fail_at: Option<u64>,
+}
+
+impl crate::protection::ProtectionDevice for SyntheticXorDevice {
+    fn board(&self) -> CartridgeBoard {
+        self.board
+    }
+
+    fn scheme(&self) -> crate::protection::ProtectionScheme {
+        crate::protection::ProtectionScheme::BoardLogicTransform
+    }
+
+    fn transform_dma_word(
+        &self,
+        cart_addr: u64,
+        raw_word: u16,
+    ) -> Result<u16, crate::protection::ProtectionError> {
+        if self.fail_at == Some(cart_addr) {
+            return Err(crate::protection::ProtectionError::TransformFailed);
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        let mask = ((cart_addr as u16) ^ 0xA55A).wrapping_add(1);
+        Ok(raw_word ^ mask)
+    }
+}
+
+#[test]
+fn m2_sha256_vectors_and_unprotected_profile_boundary() {
+    use crate::protection::{
+        PassthroughProtection, ProtectionDevice, ProtectionError, ProtectionMaterial,
+        ProtectionProfile, sha256, validate_inventory, verify_execution,
+    };
+
+    // Standard FIPS 180-4 SHA-256 test vectors ("" and "abc").
+    assert_eq!(
+        sha256(b""),
+        [
+            0xe3, 0xb0, 0xc4, 0x42, 0x98, 0xfc, 0x1c, 0x14, 0x9a, 0xfb, 0xf4, 0xc8, 0x99, 0x6f,
+            0xb9, 0x24, 0x27, 0xae, 0x41, 0xe4, 0x64, 0x9b, 0x93, 0x4c, 0xa4, 0x95, 0x99, 0x1b,
+            0x78, 0x52, 0xb8, 0x55,
+        ]
+    );
+    assert_eq!(
+        sha256(b"abc"),
+        [
+            0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae,
+            0x22, 0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61,
+            0xf2, 0x00, 0x15, 0xad,
+        ]
+    );
+
+    // Build a synthetic Type 1 cartridge with deterministic test program bytes.
+    let prog_bytes: Vec<u8> = (0u8..64).collect();
+    let prog_digest = sha256(&prog_bytes);
+    let mut img = CartridgeImage::for_type1(0xFF).unwrap();
+    img.place_type1_program(prog_bytes.clone().into_boxed_slice(), false)
+        .unwrap();
+
+    // 1. Unprotected profile: passes inventory + execution, rejects unexpected material.
+    let unprot = ProtectionProfile::unprotected(CartridgeBoard::Type1);
+    assert_eq!(
+        validate_inventory(&img, &unprot, Some(prog_digest), None),
+        Ok(())
+    );
+    let verified_unprot = verify_execution(
+        &img,
+        &unprot,
+        Some(prog_digest),
+        None,
+        None::<&PassthroughProtection>,
+    )
+    .unwrap();
+    let passthrough = PassthroughProtection::from_verified(verified_unprot).unwrap();
+    assert_eq!(passthrough.board(), CartridgeBoard::Type1);
+
+    let dummy_mat = ProtectionMaterial::new(
+        CartridgeBoard::Type1,
+        prog_digest,
+        vec![1; 16].into_boxed_slice(),
+    );
+    assert_eq!(
+        validate_inventory(&img, &unprot, Some(prog_digest), Some(&dummy_mat)),
+        Err(ProtectionError::UnexpectedMaterial)
+    );
+}
+
+#[test]
+fn m2_protection_boundary_refuses_missing_truncated_and_mismatched_material() {
+    use crate::protection::{
+        ProtectionError, ProtectionMaterial, ProtectionProfile, ProtectionReadiness,
+        evaluate_readiness, sha256, validate_inventory,
+    };
+
+    let prog_bytes: Vec<u8> = (0u8..64).collect();
+    let prog_digest = sha256(&prog_bytes);
+    let mut img = CartridgeImage::for_type1(0xFF).unwrap();
+    img.place_type1_program(prog_bytes.into_boxed_slice(), false)
+        .unwrap();
+
+    // Protected profile: strictly refuses missing, truncated, or mismatched inputs.
+    let valid_payload = vec![0xA5u8; 32];
+    let valid_mat = ProtectionMaterial::new(
+        CartridgeBoard::Type1,
+        prog_digest,
+        valid_payload.into_boxed_slice(),
+    );
+    let profile = ProtectionProfile::protected(
+        CartridgeBoard::Type1,
+        16,
+        Some(prog_digest),
+        Some(valid_mat.material_digest()),
+    );
+
+    // Inventory-only refusal when neither material nor device is supplied.
+    assert_eq!(
+        evaluate_readiness(
+            &img,
+            &profile,
+            Some(prog_digest),
+            None,
+            None::<&SyntheticXorDevice>
+        ),
+        ProtectionReadiness::InventoryOnly(ProtectionError::InventoryOnly)
+    );
+    assert_eq!(
+        validate_inventory(&img, &profile, Some(prog_digest), None),
+        Err(ProtectionError::MissingMaterial)
+    );
+
+    // Truncated material refused explicitly.
+    let short_mat = ProtectionMaterial::new(
+        CartridgeBoard::Type1,
+        prog_digest,
+        vec![0xA5; 8].into_boxed_slice(),
+    );
+    assert_eq!(
+        validate_inventory(&img, &profile, Some(prog_digest), Some(&short_mat)),
+        Err(ProtectionError::TruncatedMaterial {
+            expected_min: 16,
+            actual: 8,
+        })
+    );
+
+    // Material board mismatch refused explicitly.
+    let wrong_board_mat = ProtectionMaterial::new(
+        CartridgeBoard::Type2,
+        prog_digest,
+        vec![0xA5; 32].into_boxed_slice(),
+    );
+    assert_eq!(
+        validate_inventory(&img, &profile, Some(prog_digest), Some(&wrong_board_mat)),
+        Err(ProtectionError::BoardMismatch {
+            expected: CartridgeBoard::Type1,
+            actual: CartridgeBoard::Type2,
+        })
+    );
+
+    // Program digest mismatch refused explicitly.
+    let bad_prog_digest = sha256(b"different program");
+    assert_eq!(
+        validate_inventory(&img, &profile, Some(bad_prog_digest), Some(&valid_mat)),
+        Err(ProtectionError::ProgramDigestMismatch)
+    );
+
+    // Material digest mismatch refused explicitly.
+    let tampered_mat = ProtectionMaterial::new(
+        CartridgeBoard::Type1,
+        prog_digest,
+        vec![0x5A; 32].into_boxed_slice(),
+    );
+    assert_eq!(
+        validate_inventory(&img, &profile, Some(prog_digest), Some(&tampered_mat)),
+        Err(ProtectionError::MaterialDigestMismatch)
+    );
+
+    // Valid inventory material WITHOUT authorized ProtectionDevice still refuses execution!
+    assert_eq!(
+        validate_inventory(&img, &profile, Some(prog_digest), Some(&valid_mat)),
+        Ok(())
+    );
+    assert_eq!(
+        evaluate_readiness(
+            &img,
+            &profile,
+            Some(prog_digest),
+            Some(&valid_mat),
+            None::<&SyntheticXorDevice>
+        ),
+        ProtectionReadiness::InventoryOnly(ProtectionError::UnverifiedDevice)
+    );
+}
+
+#[test]
+fn m2_protection_device_execution_and_pio_vs_protected_dma_separation() {
+    use crate::{
+        cart::G1ProtectedError,
+        protection::{
+            PassthroughProtection, ProtectionError, ProtectionMaterial, ProtectionProfile,
+            evaluate_readiness, sha256, verify_execution,
+        },
+    };
+
+    let prog_bytes: Vec<u8> = (0u8..64).collect();
+    let prog_digest = sha256(&prog_bytes);
+    let mut img = CartridgeImage::for_type1(0xFF).unwrap();
+    img.place_type1_program(prog_bytes.into_boxed_slice(), false)
+        .unwrap();
+    let valid_mat = ProtectionMaterial::new(
+        CartridgeBoard::Type1,
+        prog_digest,
+        vec![0xA5u8; 32].into_boxed_slice(),
+    );
+    let profile = ProtectionProfile::protected(
+        CartridgeBoard::Type1,
+        16,
+        Some(prog_digest),
+        Some(valid_mat.material_digest()),
+    );
+
+    // Wrong-board device refused explicitly.
+    let wrong_dev = SyntheticXorDevice {
+        board: CartridgeBoard::Type2,
+        fail_at: None,
+    };
+    assert_eq!(
+        verify_execution(
+            &img,
+            &profile,
+            Some(prog_digest),
+            Some(&valid_mat),
+            Some(&wrong_dev)
+        ),
+        Err(ProtectionError::BoardMismatch {
+            expected: CartridgeBoard::Type1,
+            actual: CartridgeBoard::Type2,
+        })
+    );
+
+    // Authorized matching device passes verification; PassthroughProtection still refuses it.
+    let good_dev = SyntheticXorDevice {
+        board: CartridgeBoard::Type1,
+        fail_at: None,
+    };
+    let readiness = evaluate_readiness(
+        &img,
+        &profile,
+        Some(prog_digest),
+        Some(&valid_mat),
+        Some(&good_dev),
+    );
+    assert!(readiness.is_ready());
+    let verified_prot = readiness.verified().unwrap();
+    assert_eq!(
+        PassthroughProtection::from_verified(verified_prot),
+        Err(ProtectionError::UnverifiedDevice)
+    );
+
+    // Verify protected G1 DMA transforms words while PIO stays raw and sockets stay immutable.
+    let mut cart = Cartridge::new(img);
+    assert_eq!(cart.read_pio(), 0x0100); // raw untransformed word at byte 0..2
+    cart.start_dma(
+        1_000,
+        G1DmaRequest {
+            dest: 0x0C01_0000,
+            length: 32,
+            direction: G1Direction::FromCart,
+            allowed_range: None,
+        },
+    )
+    .unwrap();
+    let mut dma_out = [0xCCu8; 32];
+    let due = 1_000 + G1_TICKS_PER_UNIT;
+
+    // A failing protection device must abort BEFORE mutating `dma_out` or advancing cursors!
+    let failing_dev = SyntheticXorDevice {
+        board: CartridgeBoard::Type1,
+        fail_at: Some(4),
+    };
+    assert_eq!(
+        cart.commit_dma_unit_protected(due, &mut dma_out, &failing_dev),
+        Err(G1ProtectedError::Protection(
+            ProtectionError::TransformFailed
+        ))
+    );
+    assert_eq!(dma_out, [0xCCu8; 32]);
+    assert_eq!(cart.gdlend(), 0);
+    assert_eq!(cart.state().stream_pos, 0);
+
+    // With the valid device, commit succeeds and transforms every 16-bit word.
+    let commit = cart
+        .commit_dma_unit_protected(due, &mut dma_out, &good_dev)
+        .unwrap();
+    assert!(commit.completed);
+    let expected_word0 = 0x0100u16 ^ (0xA55Au16.wrapping_add(1));
+    assert_eq!(u16::from_le_bytes([dma_out[0], dma_out[1]]), expected_word0);
+    // Underlying socket and PIO remain completely immutable.
+    assert_eq!(cart.read_pio(), 0x0100);
+    assert_eq!(cart.image().read_u16_le(0), 0x0100);
+}
+
+// ---------------------------------------------------------------------------
+// M4: Specialized cabinet control kits (4P, driving, light-gun, relative encoder)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn m4_four_player_kit_ports_chutes_and_four_coin_counters() {
+    use crate::kits::{CabinetKitKind, FourPlayerKit, FourPlayerState};
+
+    assert_eq!(CabinetKitKind::FourPlayer.expected_ext_id_byte(), 0x00);
+    let mut kit = FourPlayerKit::new(DipSwitches::OPERATOR_DEFAULT);
+    assert_eq!(kit.read_g2(G2_EXT_ID_OFFSET), Some(0x00));
+
+    // All 4 players and 4 coin chutes independently.
+    kit.set_inputs(
+        100,
+        [PLAYER_PUSH1, PLAYER_PUSH2, PLAYER_PUSH3, PLAYER_START],
+        SWITCH_COIN1 | SWITCH_COIN2 | SWITCH_COIN3 | SWITCH_COIN4,
+    )
+    .unwrap();
+    assert_eq!(
+        kit.ft0_condition(0).buttons_active_low,
+        FT0_IDLE_MASK & !FT0_PUSH1_BIT
+    );
+    assert_eq!(
+        kit.ft0_condition(1).buttons_active_low,
+        FT0_IDLE_MASK & !FT0_PUSH2_BIT
+    );
+    assert_eq!(
+        kit.ft0_condition(2).buttons_active_low,
+        FT0_IDLE_MASK & !FT0_PUSH3_BIT
+    );
+    assert_eq!(
+        kit.ft0_condition(3).buttons_active_low,
+        FT0_IDLE_MASK & !FT0_START_BIT
+    );
+    assert_eq!(kit.read_g2(G2_COIN_OFFSET), Some(0xF0));
+    assert_eq!(kit.coin_edges(), [1, 1, 1, 1]);
+
+    // Base meters 1-2 (+288) and expansion meters 3-4 (+28C CN304) with lockouts.
+    assert!(kit.write_g2(200, G2_METER_LOCKOUT_OFFSET, 0x05)); // meter 1 + lockout 1
+    assert!(kit.write_g2(210, G2_METER_LOCKOUT_OFFSET, 0x05)); // steady high -> no double count
+    assert!(kit.write_g2(220, G2_EXT_OUT_OFFSET, 0x0B)); // meters 3&4 + lockout 4
+    assert!(kit.write_g2(230, G2_EXT_OUT_OFFSET, 0x0B)); // steady high -> no double count
+    assert!(kit.write_g2(240, G2_EXT_OUT_OFFSET, 0x00));
+    assert!(kit.write_g2(250, G2_EXT_OUT_OFFSET, 0x01)); // meter 3 second pulse
+    assert_eq!(kit.meter_edges(), [1, 0, 2, 1]);
+    assert_eq!(kit.last_meter_ticks(), [200, 0, 250, 220]);
+    assert_eq!(kit.lockouts(), 0x01); // lockout 1 still latched on +288, +28C lockouts cleared
+
+    // Pod snapshot round-trip.
+    let saved = kit.save_state();
+    let decoded = pod_roundtrip(saved, FourPlayerState::new(DipSwitches::OPERATOR_DEFAULT));
+    assert_eq!(decoded, saved);
+    let mut restored = FourPlayerKit::new(DipSwitches::OPERATOR_DEFAULT);
+    restored.load_state(decoded).unwrap();
+    assert_eq!(restored.save_state(), saved);
+}
+
+#[test]
+fn m4_driving_kit_extrema_calibration_gears_and_outputs() {
+    use crate::kits::{
+        CabinetKitKind, DrivingCalibration, DrivingInput, DrivingKit, DrivingKitState, GearPosition,
+    };
+
+    assert_eq!(CabinetKitKind::Driving.expected_ext_id_byte(), 0x00);
+    let mut kit = DrivingKit::new(DipSwitches::OPERATOR_DEFAULT);
+    assert_eq!(kit.read_g2(G2_EXT_ID_OFFSET), Some(0x00));
+
+    // Extrema sweep: full left + full throttle + zero brake + 2nd gear.
+    kit.set_input(
+        100,
+        DrivingInput {
+            steering: 0x00,
+            accelerator: 0xFF,
+            brake: 0x00,
+            gear: GearPosition::Second,
+            buttons: PLAYER_START,
+            switches: 0,
+        },
+    )
+    .unwrap();
+    let port0 = kit.ft0_condition(0);
+    assert_eq!(
+        port0.buttons_active_low,
+        FT0_IDLE_MASK & !(FT0_PUSH2_BIT | FT0_START_BIT)
+    );
+    let port2 = kit.ft0_condition(2);
+    assert_eq!(port2.axes, [0xFF, 0x00, 0x00, 0x80, 0x80, 0x80]);
+
+    // Full right + full brake + ShiftUp.
+    kit.set_input(
+        200,
+        DrivingInput {
+            steering: 0xFF,
+            accelerator: 0x00,
+            brake: 0xFF,
+            gear: GearPosition::ShiftUp,
+            buttons: 0,
+            switches: SWITCH_COIN1,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        kit.ft0_condition(0).buttons_active_low,
+        FT0_IDLE_MASK & !FT0_UP_BIT
+    );
+    assert_eq!(
+        kit.ft0_condition(2).axes,
+        [0x00, 0xFF, 0xFF, 0x80, 0x80, 0x80]
+    );
+    assert_eq!(kit.read_g2(G2_COIN_OFFSET), Some(0xFE));
+
+    // Dead zone + polarity inversion (integer-only).
+    assert_eq!(
+        kit.set_calibration(DrivingCalibration {
+            steering_dead_zone: 65,
+            ..DrivingCalibration::default()
+        }),
+        Err(StateError::InvalidScalar)
+    );
+    kit.set_calibration(DrivingCalibration {
+        steering_dead_zone: 8,
+        invert_steering: true,
+        invert_accelerator: true,
+        invert_brake: false,
+    })
+    .unwrap();
+    // Steering near center snaps to 0x80; full left (0x00) inverts to 0xFF.
+    kit.set_input(
+        300,
+        DrivingInput {
+            steering: 0x7B, // inverted = 0x84, diff from 0x80 = 4 <= 8 -> 0x80
+            accelerator: 0x00,
+            brake: 0x40,
+            gear: GearPosition::Neutral,
+            buttons: 0,
+            switches: 0,
+        },
+    )
+    .unwrap();
+    assert_eq!(kit.effective_steering(), 0x80);
+    assert_eq!(kit.effective_accelerator(), 0xFF);
+    assert_eq!(kit.effective_brake(), 0x40);
+
+    // Lamps & motor output decoded from G2 +28C.
+    assert!(kit.write_g2(400, G2_EXT_OUT_OFFSET, 0x003A_0055 & 0xFFFF));
+    assert!(kit.write_g2(410, G2_EXT_OUT_OFFSET, 0x7F_15));
+    assert_eq!(kit.output().lamps, 0x15);
+    assert_eq!(kit.output().motor_command, 0x7F);
+    assert_eq!(kit.output().last_update_tick, 410);
+
+    // Pod snapshot round-trip.
+    let saved = kit.save_state();
+    let decoded = pod_roundtrip(
+        saved,
+        DrivingKit::new(DipSwitches::OPERATOR_DEFAULT).save_state(),
+    );
+    assert_eq!(decoded, saved);
+    let mut bad: DrivingKitState = decoded;
+    bad.calibration.steering_dead_zone = 99;
+    assert_eq!(kit.load_state(bad), Err(StateError::InvalidScalar));
+}
+
+#[test]
+fn m4_light_gun_kit_ext_id_spg_latch_and_offscreen_transitions() {
+    use crate::kits::{CabinetKitKind, LightGunInput, LightGunKit, RasterGeometry};
+
+    assert_eq!(CabinetKitKind::LightGun.expected_ext_id_byte(), 0x50);
+    let mut kit = LightGunKit::new(DipSwitches::new(VideoMode::Vga31kHz, false));
+    assert_eq!(kit.read_g2(G2_EXT_ID_OFFSET), Some(0x50));
+    assert_eq!(kit.raster(), RasterGeometry::VGA_31KHZ);
+
+    // Unarmed gun mode produces no latch even when aimed onscreen with trigger held.
+    kit.set_gun_input(
+        0,
+        LightGunInput {
+            trigger: true,
+            reload: false,
+            start: true,
+            aim_x: 320,
+            aim_y: 240,
+            offscreen: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(kit.sample_optical_pulse(0, 1_000, 0), None);
+    assert_eq!(
+        kit.ft0_condition(2).buttons_active_low,
+        FT0_IDLE_MASK & !(FT0_PUSH1_BIT | FT0_START_BIT)
+    );
+
+    // Arm gun mode -> optical pulse latches exact SPG_TRIGGER_POS ((240 << 16) | 320).
+    kit.set_gun_mode(0, true).unwrap();
+    let latch = kit.sample_optical_pulse(0, 1_500, 0).unwrap();
+    assert_eq!((latch.x, latch.y, latch.tick), (320, 240, 1_500));
+    assert_eq!(latch.to_spg_trigger_pos(), (0x00F0u32 << 16) | 0x0140);
+    assert_eq!(kit.latched_pulse(0), Some(latch));
+
+    // Transition onscreen -> offscreen: clears stale latch, suppresses pulse, counts offscreen shot.
+    kit.set_gun_input(
+        0,
+        LightGunInput {
+            trigger: false,
+            reload: false,
+            start: false,
+            aim_x: 320,
+            aim_y: 240,
+            offscreen: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(kit.latched_pulse(0), None);
+    kit.set_gun_input(
+        0,
+        LightGunInput {
+            trigger: true,
+            reload: true,
+            start: false,
+            aim_x: 320,
+            aim_y: 240,
+            offscreen: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(kit.sample_optical_pulse(0, 2_000, 0), None);
+    assert_eq!(kit.gun_state(0).unwrap().offscreen_shots, 1);
+    assert_eq!(
+        kit.ft0_condition(2).buttons_active_low,
+        FT0_IDLE_MASK & !(FT0_PUSH1_BIT | FT0_PUSH2_BIT)
+    );
+
+    // Out-of-bounds coordinates on 15 kHz RGB (640x240) automatically count as offscreen.
+    kit.set_raster(RasterGeometry::RGB_15KHZ).unwrap();
+    kit.set_gun_mode(1, true).unwrap();
+    kit.set_gun_input(
+        1,
+        LightGunInput {
+            trigger: true,
+            reload: false,
+            start: false,
+            aim_x: 100,
+            aim_y: 300, // >= 240 height!
+            offscreen: false,
+        },
+    )
+    .unwrap();
+    assert!(kit.gun_state(1).unwrap().effective_offscreen);
+    assert_eq!(kit.sample_optical_pulse(1, 2_500, 1), None);
+
+    // Return onscreen at valid 15 kHz coordinates -> latches with odd field parity.
+    kit.set_gun_input(
+        1,
+        LightGunInput {
+            trigger: true,
+            reload: false,
+            start: false,
+            aim_x: 639,
+            aim_y: 239,
+            offscreen: false,
+        },
+    )
+    .unwrap();
+    let p2_latch = kit.sample_optical_pulse(1, 3_000, 1).unwrap();
+    assert_eq!(p2_latch.field_parity, 1);
+    assert_eq!(p2_latch.to_spg_trigger_pos(), (0x00EFu32 << 16) | 0x027F);
+
+    // Pod snapshot round-trip.
+    let saved = kit.save_state();
+    let decoded = pod_roundtrip(
+        saved,
+        LightGunKit::new(DipSwitches::OPERATOR_DEFAULT).save_state(),
+    );
+    assert_eq!(decoded, saved);
+    let mut restored = LightGunKit::new(DipSwitches::OPERATOR_DEFAULT);
+    restored.load_state(decoded).unwrap();
+    assert_eq!(restored.save_state(), saved);
+}
+
+#[test]
+fn m4_relative_encoder_kit_ext_id_clamping_polarity_and_reset_on_read() {
+    use crate::kits::{
+        CabinetKitKind, ENCODER_AXIS_BIAS, ENCODER_DELTA_MAX, ENCODER_DELTA_MIN, RelativeEncoderKit,
+    };
+
+    assert_eq!(CabinetKitKind::RelativeEncoder.expected_ext_id_byte(), 0xA0);
+    let mut kit = RelativeEncoderKit::new(DipSwitches::OPERATOR_DEFAULT);
+    assert_eq!(kit.read_g2(G2_EXT_ID_OFFSET), Some(0xA0));
+
+    // Accumulate signed deltas and hold button 0 (active-high bit 0 -> active-low 0xFE).
+    kit.set_buttons(0, 0x01).unwrap();
+    kit.add_delta(0, 25, -40, 120).unwrap();
+    kit.add_delta(0, 10, -5, -20).unwrap();
+
+    // Side-effect-free peek sees accumulated totals without clearing them.
+    let peeked = kit.peek_report(0).unwrap();
+    assert_eq!((peeked.dx, peeked.dy, peeked.dreel), (35, -45, 100));
+    assert_eq!(peeked.overflow, 0);
+    assert_eq!(peeked.buttons_active_low, 0xFE);
+
+    // First guest poll emits totals and resets accumulators to 0 while keeping button held!
+    let polled = kit.poll_report(0).unwrap();
+    assert_eq!(polled, peeked);
+    let wire = polled.to_ft9_bytes();
+    assert_eq!(wire[0], 0xFE);
+    assert_eq!(
+        u16::from_le_bytes([wire[4], wire[5]]),
+        ENCODER_AXIS_BIAS + 35
+    );
+    assert_eq!(
+        u16::from_le_bytes([wire[6], wire[7]]),
+        ENCODER_AXIS_BIAS - 45
+    );
+    assert_eq!(
+        u16::from_le_bytes([wire[8], wire[9]]),
+        ENCODER_AXIS_BIAS + 100
+    );
+    assert_eq!(u16::from_le_bytes([wire[10], wire[11]]), ENCODER_AXIS_BIAS);
+
+    // Second poll with no further motion returns exact zero deltas and still-held button!
+    let after = kit.poll_report(0).unwrap();
+    assert_eq!((after.dx, after.dy, after.dreel), (0, 0, 0));
+    assert_eq!(after.buttons_active_low, 0xFE);
+    assert_eq!(kit.channel_state(0).unwrap().poll_count, 2);
+
+    // Extrema clamping + polarity inversion on channel 1.
+    kit.set_polarity(1, true, false, true).unwrap();
+    kit.add_delta(1, 2_000, -2_000, -900).unwrap();
+    let clamped = kit.poll_report(1).unwrap();
+    // dx: +2000 inverted -> -2000 clamped to -512 (0x000)
+    // dy: -2000 clamped to -512 (0x000)
+    // dreel: -900 inverted -> +900 clamped to +511 (0x3FF)
+    assert_eq!(clamped.dx, ENCODER_DELTA_MIN);
+    assert_eq!(clamped.dy, ENCODER_DELTA_MIN);
+    assert_eq!(clamped.dreel, ENCODER_DELTA_MAX);
+    assert_eq!(clamped.overflow, 0x07);
+    let clamped_wire = clamped.to_ft9_bytes();
+    assert_eq!(
+        u16::from_le_bytes([clamped_wire[4], clamped_wire[5]]),
+        0x0000
+    );
+    assert_eq!(
+        u16::from_le_bytes([clamped_wire[8], clamped_wire[9]]),
+        0x03FF
+    );
+
+    // Pod snapshot round-trip.
+    let saved = kit.save_state();
+    let decoded = pod_roundtrip(
+        saved,
+        RelativeEncoderKit::new(DipSwitches::OPERATOR_DEFAULT).save_state(),
+    );
+    assert_eq!(decoded, saved);
+}
+
+// ---------------------------------------------------------------------------
+// M4b: Communications module stubs & deterministic OfflineLinkPeer tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn m4b_comm_board_options_absent_vs_present_offline_vs_linked() {
+    use crate::comm::{
+        COMM_ID_SAMLAN, COMM_ID_SEGA_BOARD, COMM_ID_SERIAL, COMM_IRQ_DOORBELL,
+        COMM_IRQ_LINK_CHANGE, COMM_IRQ_RX_READY, COMM_REG_CONTROL, COMM_REG_DOORBELL, COMM_REG_ID,
+        COMM_REG_IRQ_MASK, COMM_REG_IRQ_STATUS, COMM_REG_STATUS, COMM_STATUS_LINK_UP,
+        COMM_STATUS_READY, COMM_STATUS_RX_AVAIL, CommBoardKind, CommDiagnostic, CommModule,
+        CommModuleState, LinkError, OfflineLinkPeer, SAMLAN_EEPROM_BYTES, SEGA_COMM_SHARED_BASE,
+    };
+
+    // 1. Absent board (`CommBoardKind::None`): unmapped G2, diagnostic = Absent.
+    let mut absent = CommModule::absent();
+    assert_eq!(absent.kind(), CommBoardKind::None);
+    assert!(!absent.is_installed());
+    assert_eq!(absent.diagnostic(None), CommDiagnostic::Absent);
+    assert_eq!(absent.read_g2(COMM_REG_ID, None), None);
+    assert!(!absent.write_g2(10, COMM_REG_CONTROL, 0));
+    assert_eq!(absent.queue_tx(b"hi"), Err(LinkError::BoardAbsent));
+
+    // 2. Sega 837-14508R (`xtrmhnt2`-class): PresentOffline when unplugged, PresentLinked when plugged.
+    let mut sega = CommModule::sega_comm_board();
+    let mut peer = OfflineLinkPeer::new(500).unwrap();
+    assert_eq!(sega.kind(), CommBoardKind::SegaCommBoard);
+    assert_eq!(sega.diagnostic(None), CommDiagnostic::PresentOffline);
+    assert_eq!(sega.diagnostic(Some(&peer)), CommDiagnostic::PresentOffline);
+    assert_eq!(
+        sega.read_g2(COMM_REG_ID, Some(&peer)),
+        Some(COMM_ID_SEGA_BOARD)
+    );
+    let offline_status = sega.read_g2(COMM_REG_STATUS, Some(&peer)).unwrap();
+    assert_ne!(offline_status & COMM_STATUS_READY, 0);
+    assert_eq!(offline_status & COMM_STATUS_LINK_UP, 0);
+
+    // 32 KiB shared mailbox RAM works offline via both helpers and G2 word accesses.
+    assert!(sega.write_g2(100, SEGA_COMM_SHARED_BASE + 0x10, 0xCAFE_BABE));
+    assert_eq!(
+        sega.peek_g2(SEGA_COMM_SHARED_BASE + 0x10, Some(&peer)),
+        Some(0xCAFE_BABE)
+    );
+    let mut shared_check = [0u8; 4];
+    assert!(sega.read_shared_ram(0x10, &mut shared_check));
+    assert_eq!(u32::from_le_bytes(shared_check), 0xCAFE_BABE);
+
+    // Doorbell + IRQ mask + W1C status acknowledge.
+    assert!(sega.write_g2(
+        110,
+        COMM_REG_IRQ_MASK,
+        COMM_IRQ_DOORBELL | COMM_IRQ_RX_READY
+    ));
+    assert!(!sega.irq_pending());
+    assert!(sega.write_g2(120, COMM_REG_DOORBELL, 1));
+    assert!(sega.irq_pending());
+    assert!(sega.write_g2(130, COMM_REG_IRQ_STATUS, COMM_IRQ_DOORBELL));
+    assert!(!sega.irq_pending());
+
+    // Plugging the peer transitions diagnostic to PresentLinked and sets LINK_UP bit.
+    peer.plug(200);
+    assert_eq!(sega.diagnostic(Some(&peer)), CommDiagnostic::PresentLinked);
+    let linked_status = sega.read_g2(COMM_REG_STATUS, Some(&peer)).unwrap();
+    assert_ne!(linked_status & COMM_STATUS_LINK_UP, 0);
+    sega.sync_with_peer(200, 0, &mut peer).unwrap();
+    assert_ne!(
+        sega.peek_g2(COMM_REG_IRQ_STATUS, Some(&peer)).unwrap() & COMM_IRQ_LINK_CHANGE,
+        0
+    );
+
+    // 3. SAMLAN (`AM3AJG-01`): G2 ID + 128-byte L46R EEPROM.
+    let init_eeprom = [0xAAu8; SAMLAN_EEPROM_BYTES];
+    let mut samlan = CommModule::samlan(Some(&init_eeprom));
+    assert_eq!(samlan.read_g2(COMM_REG_ID, None), Some(COMM_ID_SAMLAN));
+    assert_eq!(samlan.samlan_eeprom().unwrap()[0], 0xAA);
+    assert!(samlan.write_samlan_eeprom_word(0, 0x1234));
+    assert_eq!(&samlan.samlan_eeprom().unwrap()[0..2], &[0x34, 0x12]);
+    assert!(!samlan.write_samlan_eeprom_word(64, 0));
+
+    // 4. Serial (`DE-9` / `CN3`): G2 ID + Pod state round-trip.
+    let serial = CommModule::serial();
+    assert_eq!(serial.read_g2(COMM_REG_ID, None), Some(COMM_ID_SERIAL));
+    assert_eq!(serial.diagnostic(None), CommDiagnostic::PresentOffline);
+
+    let saved_sega = sega.save_state();
+    let decoded_sega = pod_roundtrip(
+        saved_sega,
+        CommModuleState::reset_state(CommBoardKind::SegaCommBoard),
+    );
+    assert_eq!(decoded_sega, saved_sega);
+    assert_eq!(
+        sega.load_state(CommModuleState::reset_state(CommBoardKind::SamLan)),
+        Err(StateError::InvalidScalar)
+    );
+    let _ = COMM_STATUS_RX_AVAIL;
+}
+
+#[test]
+fn m4b_offline_link_peer_deterministic_latency_unplug_and_reconnect() {
+    use crate::comm::{
+        COMM_CTRL_RESET, COMM_REG_CONTROL, COMM_REG_STATUS, COMM_STATUS_RX_AVAIL, CommModule,
+        LinkCableState, LinkError, OfflineLinkPeer, OfflineLinkPeerState, exchange_pair,
+    };
+
+    assert_eq!(
+        OfflineLinkPeer::new(0).err(),
+        Some(LinkError::InvalidTiming)
+    );
+    let mut peer = OfflineLinkPeer::new(1_000).unwrap();
+    let mut cab_a = CommModule::sega_comm_board();
+    let mut cab_b = CommModule::sega_comm_board();
+
+    // Unplugged peer refuses direct sends cleanly.
+    assert_eq!(
+        peer.send_packet(100, 0, b"PING"),
+        Err(LinkError::CableUnplugged)
+    );
+
+    // Plug cable at tick 1_000 and queue bidirectional packets.
+    peer.plug(1_000);
+    assert_eq!(peer.cable_state(), LinkCableState::Plugged);
+    cab_a.queue_tx(b"HELLO-B").unwrap();
+    cab_b.queue_tx(b"HELLO-A").unwrap();
+    let (sa, sb) = exchange_pair(1_000, &mut cab_a, &mut cab_b, &mut peer).unwrap();
+    assert_eq!((sa.tx_sent, sb.tx_sent), (1, 1));
+    assert_eq!(peer.next_any_delivery_tick(), Some(2_000));
+
+    // One tick before delivery deadline (1_999): neither cabinet receives yet.
+    let (sa, sb) = exchange_pair(1_999, &mut cab_a, &mut cab_b, &mut peer).unwrap();
+    assert_eq!((sa.rx_received, sb.rx_received), (0, 0));
+    assert_eq!(cab_a.pop_rx(), None);
+    assert_eq!(cab_b.pop_rx(), None);
+
+    // Exact delivery deadline (2_000): both receive their peer's packet deterministically.
+    let (sa, sb) = exchange_pair(2_000, &mut cab_a, &mut cab_b, &mut peer).unwrap();
+    assert_eq!((sa.rx_received, sb.rx_received), (1, 1));
+    assert_ne!(
+        cab_a.peek_g2(COMM_REG_STATUS, Some(&peer)).unwrap() & COMM_STATUS_RX_AVAIL,
+        0
+    );
+    assert_eq!(cab_a.pop_rx().as_deref(), Some(b"HELLO-A".as_slice()));
+    assert_eq!(cab_b.pop_rx().as_deref(), Some(b"HELLO-B".as_slice()));
+    assert_eq!(peer.delivered_frames(), 2);
+
+    // Unplug mid-flight: in-flight frames are dropped and counted cleanly.
+    cab_a.queue_tx(b"LOST-FRAME").unwrap();
+    exchange_pair(3_000, &mut cab_a, &mut cab_b, &mut peer).unwrap();
+    assert_eq!(peer.in_flight_count(1), 1);
+    peer.unplug(3_500);
+    assert_eq!(peer.dropped_frames(), 1);
+    assert_eq!(peer.in_flight_count(1), 0);
+    assert_eq!(peer.last_link_change_tick(), 3_500);
+    exchange_pair(4_000, &mut cab_a, &mut cab_b, &mut peer).unwrap();
+    assert_eq!(cab_b.pop_rx(), None);
+
+    // Reconnect across a cut and confirm clean subsequent exchange.
+    peer.plug(5_000);
+    cab_a.queue_tx(b"RECONNECTED").unwrap();
+    exchange_pair(5_000, &mut cab_a, &mut cab_b, &mut peer).unwrap();
+    exchange_pair(6_000, &mut cab_a, &mut cab_b, &mut peer).unwrap();
+    assert_eq!(cab_b.pop_rx().as_deref(), Some(b"RECONNECTED".as_slice()));
+
+    // Holding board in reset suppresses transmission and clears queues.
+    cab_a.queue_tx(b"FLUSHED").unwrap();
+    assert!(cab_a.write_g2(6_100, COMM_REG_CONTROL, COMM_CTRL_RESET));
+    assert_eq!(cab_a.tx_queued(), 0);
+    assert!(cab_a.write_g2(6_200, COMM_REG_CONTROL, 0));
+
+    // Pod snapshot round-trip for OfflineLinkPeerState.
+    let saved_peer = peer.save_state();
+    let decoded_peer = pod_roundtrip(
+        saved_peer,
+        OfflineLinkPeerState {
+            cable: LinkCableState::Unplugged,
+            latency_ticks: 1,
+            next_seq: 0,
+            last_link_change_tick: 0,
+            dropped_frames: 0,
+            delivered_frames: 0,
+        },
+    );
+    assert_eq!(decoded_peer, saved_peer);
+    let mut bad_peer = decoded_peer;
+    bad_peer.latency_ticks = 0;
+    assert_eq!(peer.load_state(bad_peer), Err(StateError::InvalidScalar));
+}
+
+#[test]
+fn m2_protection_scheme_compatibility_and_unchecked_program_digest() {
+    use crate::protection::{
+        PassthroughProtection, ProtectionError, ProtectionMaterial, ProtectionProfile,
+        ProtectionReadiness, evaluate_readiness, sha256, verify_execution,
+    };
+
+    let prog_bytes: Vec<u8> = (0u8..64).collect();
+    let prog_digest = sha256(&prog_bytes);
+    let mut img = CartridgeImage::for_type1(0xFF).unwrap();
+    img.place_type1_program(prog_bytes.into_boxed_slice(), false)
+        .unwrap();
+
+    // Construct a valid Type 1 PassthroughProtection via an Unprotected profile.
+    let unprot = ProtectionProfile::unprotected(CartridgeBoard::Type1);
+    let verified_unprot = verify_execution(
+        &img,
+        &unprot,
+        Some(prog_digest),
+        None,
+        None::<&PassthroughProtection>,
+    )
+    .unwrap();
+    let passthrough = PassthroughProtection::from_verified(verified_unprot).unwrap();
+
+    // PassthroughProtection is accepted for Unprotected on the same board.
+    assert!(
+        evaluate_readiness(&img, &unprot, Some(prog_digest), None, Some(&passthrough)).is_ready()
+    );
+
+    // PassthroughProtection for the SAME board MUST be rejected for BoardLogicTransform!
+    let valid_mat = ProtectionMaterial::new(
+        CartridgeBoard::Type1,
+        prog_digest,
+        vec![0xA5u8; 32].into_boxed_slice(),
+    );
+    let prot_checked = ProtectionProfile::protected(
+        CartridgeBoard::Type1,
+        16,
+        Some(prog_digest),
+        Some(valid_mat.material_digest()),
+    );
+    assert_eq!(
+        evaluate_readiness(
+            &img,
+            &prot_checked,
+            Some(prog_digest),
+            Some(&valid_mat),
+            Some(&passthrough)
+        ),
+        ProtectionReadiness::InventoryOnly(ProtectionError::UnverifiedDevice)
+    );
+
+    // A BoardLogicTransform device is rejected for an Unprotected profile.
+    let xform_dev = SyntheticXorDevice {
+        board: CartridgeBoard::Type1,
+        fail_at: None,
+    };
+    assert_eq!(
+        verify_execution(&img, &unprot, Some(prog_digest), None, Some(&xform_dev)),
+        Err(ProtectionError::UnverifiedDevice)
+    );
+
+    // Unchecked program_digest stays None on VerifiedProtection when neither
+    // profile.expected_program_digest nor actual_program_digest is supplied.
+    let prot_unchecked = ProtectionProfile::protected(
+        CartridgeBoard::Type1,
+        16,
+        None,
+        Some(valid_mat.material_digest()),
+    );
+    let verified_unchecked = verify_execution(
+        &img,
+        &prot_unchecked,
+        None,
+        Some(&valid_mat),
+        Some(&xform_dev),
+    )
+    .unwrap();
+    assert_eq!(verified_unchecked.program_digest(), None);
+
+    // Checked program_digest is reported when validated.
+    let verified_checked = verify_execution(
+        &img,
+        &prot_checked,
+        Some(prog_digest),
+        Some(&valid_mat),
+        Some(&xform_dev),
+    )
+    .unwrap();
+    assert_eq!(verified_checked.program_digest(), Some(prog_digest));
+}
+
+#[test]
+fn m4_light_gun_raster_shrink_invalidates_out_of_bounds_latch() {
+    use crate::kits::{LightGunInput, LightGunKit, RasterGeometry};
+
+    let mut kit = LightGunKit::new(DipSwitches::new(VideoMode::Vga31kHz, false));
+    kit.set_gun_mode(0, true).unwrap();
+    kit.set_gun_input(
+        0,
+        LightGunInput {
+            trigger: true,
+            reload: false,
+            start: false,
+            aim_x: 320,
+            aim_y: 400,
+            offscreen: false,
+        },
+    )
+    .unwrap();
+    let latch = kit.sample_optical_pulse(0, 1_000, 0).unwrap();
+    assert_eq!((latch.x, latch.y), (320, 400));
+
+    // Move aim to y=100 (onscreen in 15 kHz) while keeping trigger held and prior
+    // y=400 latch stored, then shrink raster from 640x480 to 640x240 (15 kHz).
+    kit.set_gun_input(
+        0,
+        LightGunInput {
+            trigger: true,
+            reload: false,
+            start: false,
+            aim_x: 320,
+            aim_y: 100,
+            offscreen: false,
+        },
+    )
+    .unwrap();
+    kit.set_video_mode(VideoMode::Rgb15kHz);
+    assert_eq!(kit.raster(), RasterGeometry::RGB_15KHZ);
+    assert_eq!(kit.latched_pulse(0), None);
+    let gun0 = kit.gun_state(0).unwrap();
+    assert!(!gun0.latched);
+    assert_eq!((gun0.last_latch.x, gun0.last_latch.y), (0, 0));
+
+    // Saved state after raster shrink passes validation cleanly.
+    let saved = kit.save_state();
+    let mut restored = LightGunKit::new(DipSwitches::OPERATOR_DEFAULT);
+    restored.load_state(saved).unwrap();
+    assert_eq!(restored.save_state(), saved);
+
+    // Corrupt snapshot carrying an out-of-bounds stored latch (even when !latched)
+    // is rejected cleanly without mutating live state.
+    let mut bad = saved;
+    bad.guns[0].latched = false;
+    bad.guns[0].last_latch.y = 400;
+    assert_eq!(restored.load_state(bad), Err(StateError::InvalidScalar));
+    assert_eq!(restored.save_state(), saved);
+}
+
+#[test]
+fn m4b_snapshots_preserve_inflight_frames_tx_rx_queues_and_rx_irq() {
+    use crate::comm::{
+        COMM_IRQ_RX_READY, COMM_REG_IRQ_MASK, COMM_REG_IRQ_STATUS, COMM_REG_STATUS,
+        COMM_STATUS_RX_AVAIL, CommModule, LinkCableState, OfflineLinkPeer, SAMLAN_EEPROM_BYTES,
+        exchange_pair,
+    };
+
+    // (a) Frame sent at tick 1 with latency 10 survives save_snapshot + load_snapshot
+    // and arrives at tick 11 (not at tick 10).
+    let mut peer = OfflineLinkPeer::plugged(0, 10).unwrap();
+    assert_eq!(peer.send_packet(1, 0, b"IN-FLIGHT").unwrap(), 11);
+    let peer_snap = peer.save_snapshot();
+
+    // Mutate live peer (unplug drops its live in-flight frame), then restore snapshot.
+    peer.unplug(5);
+    assert_eq!(peer.in_flight_count(1), 0);
+    peer.load_snapshot(peer_snap.clone()).unwrap();
+    assert_eq!(peer.in_flight_count(1), 1);
+    assert_eq!(peer.recv_ready(10, 1), None);
+    let delivered = peer.recv_ready(11, 1).unwrap();
+    assert_eq!(delivered.payload, b"IN-FLIGHT");
+    assert_eq!(delivered.deliver_at, 11);
+
+    // Corrupt peer snapshot (frames present while Unplugged) rejected cleanly.
+    let mut bad_peer_snap = peer_snap;
+    bad_peer_snap.state.cable = LinkCableState::Unplugged;
+    assert_eq!(
+        peer.load_snapshot(bad_peer_snap),
+        Err(StateError::InvalidScalar)
+    );
+
+    // (b) Queued RX packet + COMM_IRQ_RX_READY + TX queue + Sega shared RAM survive
+    // save_snapshot + pop/mutate + load_snapshot cleanly.
+    let mut peer2 = OfflineLinkPeer::plugged(0, 10).unwrap();
+    let mut cab_a = CommModule::sega_comm_board();
+    let mut cab_b = CommModule::sega_comm_board();
+    assert!(cab_b.write_g2(0, COMM_REG_IRQ_MASK, COMM_IRQ_RX_READY));
+    assert!(cab_b.write_shared_ram(0x20, b"MAILBOX"));
+    cab_a.queue_tx(b"FROM-A").unwrap();
+    exchange_pair(1, &mut cab_a, &mut cab_b, &mut peer2).unwrap();
+    exchange_pair(11, &mut cab_a, &mut cab_b, &mut peer2).unwrap();
+    cab_b.queue_tx(b"PENDING-TX").unwrap();
+    assert_eq!(cab_b.rx_queued(), 1);
+    assert_eq!(cab_b.tx_queued(), 1);
+    assert!(cab_b.irq_pending());
+    assert_ne!(
+        cab_b.peek_g2(COMM_REG_IRQ_STATUS, Some(&peer2)).unwrap() & COMM_IRQ_RX_READY,
+        0
+    );
+
+    let mod_snap = cab_b.save_snapshot();
+    // Pop RX, overwrite shared RAM, and verify load_snapshot restores everything!
+    assert_eq!(cab_b.pop_rx().as_deref(), Some(b"FROM-A".as_slice()));
+    assert!(!cab_b.irq_pending());
+    assert!(cab_b.write_shared_ram(0x20, b"WIPED!!"));
+
+    cab_b.load_snapshot(mod_snap.clone()).unwrap();
+    assert_eq!(cab_b.rx_queued(), 1);
+    assert_eq!(cab_b.tx_queued(), 1);
+    assert!(cab_b.irq_pending());
+    assert_ne!(
+        cab_b.peek_g2(COMM_REG_STATUS, Some(&peer2)).unwrap() & COMM_STATUS_RX_AVAIL,
+        0
+    );
+    let mut ram_buf = [0u8; 7];
+    assert!(cab_b.read_shared_ram(0x20, &mut ram_buf));
+    assert_eq!(&ram_buf, b"MAILBOX");
+    assert_eq!(cab_b.pop_rx().as_deref(), Some(b"FROM-A".as_slice()));
+    assert!(!cab_b.irq_pending());
+
+    // Corrupt module snapshot (COMM_IRQ_RX_READY set with empty rx_queue) rejected cleanly.
+    let mut bad_mod_snap = mod_snap;
+    bad_mod_snap.rx_queue.clear();
+    assert_eq!(
+        cab_b.load_snapshot(bad_mod_snap),
+        Err(StateError::InvalidScalar)
+    );
+
+    // SAMLAN EEPROM survives CommModule::save_snapshot + load_snapshot.
+    let mut samlan = CommModule::samlan(Some(&[0x11; SAMLAN_EEPROM_BYTES]));
+    assert!(samlan.write_samlan_eeprom_word(2, 0xABCD));
+    let samlan_snap = samlan.save_snapshot();
+    assert!(samlan.write_samlan_eeprom_word(2, 0x0000));
+    samlan.load_snapshot(samlan_snap).unwrap();
+    assert_eq!(&samlan.samlan_eeprom().unwrap()[4..6], &[0xCD, 0xAB]);
+}

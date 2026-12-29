@@ -350,6 +350,13 @@ impl CabinetIo {
         self.port3_ext = port3;
     }
 
+    /// Return the currently configured hardware extension types for ports 2
+    /// and 3.
+    #[must_use]
+    pub const fn extension_kinds(&self) -> (ExtensionKind, ExtensionKind) {
+        (self.port2_ext, self.port3_ext)
+    }
+
     #[must_use]
     pub const fn dips(&self) -> DipSwitches {
         self.state.dips
