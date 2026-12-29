@@ -3,7 +3,7 @@
 
 use top_dc::board::Board;
 use top_dc::expansion::{
-    BroadbandAdapter, BroadbandState, DEFAULT_BBA_MAC, EmptyExpansion, ExpansionKind,
+    BroadbandAdapter, BroadbandState, DEFAULT_BBA_MAC, EmptyExpansion, ExpansionKind, G2Expansion,
     GAPS_BRIDGE_ID, GAPS_BRIDGE_REV, GAPS_DMA_BASE, GAPS_ENABLE_MAGIC, GAPS_OFF_CONTROL,
     GAPS_OFF_DMA_BASE, GAPS_OFF_DMA_OFFSET, GAPS_OFF_ENABLE, GAPS_OFF_IRQ_MASK, GAPS_OFF_REV,
     GAPS_PCI_CONFIG_BASE, GAPS_REGS_BASE, GAPS_RTL_REGS_BASE, MODEM_BASE, ModemKind, ModemSlot,
@@ -13,8 +13,8 @@ use top_dc::map::{self, Target};
 use top_dc::serial::EmptySerial;
 use top_dc::{Memories, decode};
 use top_gdrom::{GdRom, Identity};
-use top_holly::bus_dma::Channel;
-use top_holly::sb::{error, external, normal};
+use top_holly::bus_dma::{Channel, Reachability};
+use top_holly::sb::{Interrupts, error, external, normal};
 use top_state::{MemBlock, MemClass, MemId, Pod, Put, StateError};
 
 const SYSTEM: u32 = 0x005F_6800;
@@ -393,4 +393,140 @@ fn pod_big_endian_round_trip_and_invalid_state_rejection() {
     inconsistent_init.initialized = false;
     assert!(!inconsistent_init.is_valid());
     assert!(!adapter.load_state(&inconsistent_init));
+}
+
+#[test]
+fn broadband_adapter_dma_folds_image_address_both_directions() {
+    const GAPS_DMA_IMAGE: u32 = 0x0384_0000;
+    let mut rig = Rig::new();
+    let mut bba = BroadbandAdapter::new();
+
+    // Seed canonical DMA buffer and read it through the area-0 mirror address.
+    let mut rx_pattern = [0u8; 32];
+    for (i, slot) in rx_pattern.iter_mut().enumerate() {
+        *slot = u8::try_from(i + 0x40).expect("value fits in u8");
+    }
+    bba.dma_buffer_mut()[..32].copy_from_slice(&rx_pattern);
+    rig.write32(G2_DMA + 0x20, GAPS_DMA_IMAGE);
+    rig.write32(G2_DMA + 0x24, MAIN);
+    rig.write32(G2_DMA + 0x28, 32);
+    rig.write32(G2_DMA + 0x2C, 1);
+    rig.write32(G2_DMA + 0x34, 1);
+    rig.write32(G2_DMA + 0x38, 1);
+    assert!(
+        rig.board
+            .bus_unit_with_expansion(Channel::External1, mem!(rig), &mut bba)
+    );
+    assert_eq!(rig.clear_errors(), 0);
+    assert_eq!(
+        rig.read32(MAIN),
+        u32::from_le_bytes(rx_pattern[..4].try_into().expect("4 bytes"))
+    );
+
+    // Write from main RAM to the area-0 mirror address and confirm canonical storage updated.
+    rig.write32(MAIN + 0x40, 0xCAFE_BABE);
+    rig.write32(G2_DMA + 0x34, 0);
+    rig.write32(G2_DMA + 0x20, GAPS_DMA_IMAGE + 0x20);
+    rig.write32(G2_DMA + 0x24, MAIN + 0x40);
+    rig.write32(G2_DMA + 0x28, 32);
+    rig.write32(G2_DMA + 0x2C, 0);
+    rig.write32(G2_DMA + 0x34, 1);
+    rig.write32(G2_DMA + 0x38, 1);
+    assert!(
+        rig.board
+            .bus_unit_with_expansion(Channel::External1, mem!(rig), &mut bba)
+    );
+    assert_eq!(rig.clear_errors(), 0);
+    assert_eq!(&bba.dma_buffer()[0x20..0x24], &0xCAFE_BABEu32.to_le_bytes());
+}
+
+#[test]
+fn declined_dma_write_skips_source_read_side_effects() {
+    const POLICY: Reachability = Reachability {
+        g2_memories: &[(0x0040_0000, 0x0040_0FFF)],
+        ..Reachability::DREAMCAST
+    };
+    let setup = |rig: &mut Rig, device: u32| {
+        let mut raised = Interrupts::default();
+        for (offset, value) in [
+            (0x20, device),
+            (0x24, 0x0040_0000),
+            (0x28, 32),
+            (0x2C, 0),
+            (0x34, 1),
+            (0x38, 1),
+        ] {
+            rig.board
+                .bus_dma
+                .write_with_reachability(0x400 | offset, value, &POLICY, &mut raised);
+        }
+        let _ = rig.board.irq.raise_from(&raised);
+    };
+
+    let mut baseline = Rig::new();
+    let mut with_empty = Rig::new();
+    let mut empty = EmptyExpansion;
+    setup(&mut baseline, GAPS_DMA_BASE);
+    setup(&mut with_empty, GAPS_DMA_BASE);
+
+    assert!(baseline.board.bus_unit(Channel::External1, mem!(baseline)));
+    assert!(with_empty.board.bus_unit_with_expansion(
+        Channel::External1,
+        mem!(with_empty),
+        &mut empty
+    ));
+    let timeout = 1 << (error::G2_DMA_TIME_OUT_FIRST + 1);
+    assert_eq!(baseline.clear_errors(), timeout);
+    assert_eq!(with_empty.clear_errors(), timeout);
+    assert!(!empty.accepts_dma_write(GAPS_DMA_BASE, 32));
+    assert!(!ModemSlot::new(ModemKind::Modem56k).accepts_dma_write(GAPS_DMA_BASE, 32));
+
+    // When the device accepts the write, the source burst is read and triggers the error.
+    let mut with_bba = Rig::new();
+    let mut bba = BroadbandAdapter::new();
+    assert!(bba.accepts_dma_write(GAPS_DMA_BASE, 32));
+    assert!(!bba.accepts_dma_write(GAPS_DMA_BASE + 0x7FF0, 32));
+    setup(&mut with_bba, GAPS_DMA_BASE);
+    assert!(
+        with_bba
+            .board
+            .bus_unit_with_expansion(Channel::External1, mem!(with_bba), &mut bba)
+    );
+    assert_eq!(
+        with_bba.clear_errors(),
+        1 << error::SH4_INHIBITED_AREA_ACCESS
+    );
+}
+
+#[test]
+fn broadband_dma_registers_mask_alignment_bits_for_all_widths() {
+    let mut rig = Rig::new();
+    let mut bba = BroadbandAdapter::new();
+
+    for offset in [GAPS_OFF_DMA_BASE, GAPS_OFF_DMA_OFFSET] {
+        let addr = GAPS_REGS_BASE + offset;
+        rig.board
+            .write32_with_expansion(addr, 0x0184_0002, mem!(rig), &mut bba);
+        assert_eq!(
+            rig.board.read32_with_expansion(addr, mem!(rig), &mut bba),
+            GAPS_DMA_BASE
+        );
+        rig.board
+            .write16_with_expansion(addr, 0x0003, mem!(rig), &mut bba);
+        assert_eq!(
+            rig.board.read32_with_expansion(addr, mem!(rig), &mut bba),
+            0x0184_0000
+        );
+        rig.board
+            .write8_with_expansion(addr, 0x0F, mem!(rig), &mut bba);
+        assert_eq!(
+            rig.board.read32_with_expansion(addr, mem!(rig), &mut bba),
+            0x0184_000C
+        );
+    }
+
+    let snapshot = *bba.state();
+    assert!(snapshot.is_valid());
+    let mut reloaded = BroadbandAdapter::new();
+    assert!(reloaded.load_state(&snapshot));
 }

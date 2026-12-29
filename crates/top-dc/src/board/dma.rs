@@ -34,9 +34,10 @@ use top_holly::sb::error;
 use top_holly::ta::FIFO_POLYGON;
 use top_holly::ta_dma::SortStep;
 
-use super::access::{BURST, words};
+use super::access::{BURST, expansion_physical, words};
 use super::{Board, DriveUnit, Memories};
 use crate::expansion::G2Expansion;
+use crate::map::decode;
 
 impl Board {
     /// Moves the next 32 bytes of `channel`. False when it does nothing now:
@@ -105,17 +106,22 @@ impl Board {
         else {
             return false;
         };
-        let handled = if to_memory {
-            let mut data = [0u8; BURST];
-            if expansion.dma_read(device, &mut data) {
-                self.write_burst(address, &data, memory);
-                true
-            } else {
-                false
+        let target = expansion_physical(decode(device));
+        let handled = match (target, to_memory) {
+            (Some(canonical), true) => {
+                let mut data = [0u8; BURST];
+                if expansion.dma_read(canonical, &mut data) {
+                    self.write_burst(address, &data, memory);
+                    true
+                } else {
+                    false
+                }
             }
-        } else {
-            let data = self.read_burst(address, memory);
-            expansion.dma_write(device, &data)
+            (Some(canonical), false) if expansion.accepts_dma_write(canonical, BURST) => {
+                let data = self.read_burst(address, memory);
+                expansion.dma_write(canonical, &data)
+            }
+            _ => false,
         };
         if handled {
             self.sync_expansion_lines(expansion);

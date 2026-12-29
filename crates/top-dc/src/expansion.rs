@@ -222,6 +222,13 @@ pub trait G2Expansion {
         false
     }
 
+    /// Whether this device accepts a G2 DMA write of `len` bytes starting at
+    /// `device`. Checked before source memory is read so declined transfers
+    /// trigger no source-read side effects.
+    fn accepts_dma_write(&self, _device: u32, _len: usize) -> bool {
+        false
+    }
+
     /// Optional G2 DMA write (main memory to device). Returns `false` when
     /// unsupported so the board raises the DMA time-out error.
     fn dma_write(&mut self, _device: u32, _src: &[u8]) -> bool {
@@ -630,7 +637,7 @@ impl BroadbandAdapter {
     fn write_bridge(&mut self, offset: u32, value: u32, width: u8) {
         match offset & !3 {
             GAPS_OFF_DMA_BASE => {
-                self.state.dma_base = merge_lane(self.state.dma_base, value, offset, width);
+                self.state.dma_base = merge_lane(self.state.dma_base, value, offset, width) & !3;
             }
             GAPS_OFF_ENABLE => {
                 let next = merge_lane(self.state.bridge_enable, value, offset, width);
@@ -641,7 +648,8 @@ impl BroadbandAdapter {
                 self.state.irq_mask = merge_lane(self.state.irq_mask, value, offset, width);
             }
             GAPS_OFF_DMA_OFFSET => {
-                self.state.dma_offset = merge_lane(self.state.dma_offset, value, offset, width);
+                self.state.dma_offset =
+                    merge_lane(self.state.dma_offset, value, offset, width) & !3;
             }
             GAPS_OFF_CONTROL => {
                 self.state.control = merge_lane(self.state.control, value, offset, width);
@@ -748,11 +756,7 @@ impl G2Expansion for BroadbandAdapter {
     }
 
     fn dma_read(&mut self, device: u32, dst: &mut [u8]) -> bool {
-        if !(GAPS_DMA_BASE..=GAPS_DMA_END).contains(&device) {
-            return false;
-        }
-        let start = (device - GAPS_DMA_BASE) as usize;
-        let Some(end) = start.checked_add(dst.len()) else {
+        let Some((start, end)) = dma_range(device, dst.len()) else {
             return false;
         };
         let Some(src) = self.dma_buf.get(start..end) else {
@@ -762,12 +766,12 @@ impl G2Expansion for BroadbandAdapter {
         true
     }
 
+    fn accepts_dma_write(&self, device: u32, len: usize) -> bool {
+        dma_range(device, len).is_some()
+    }
+
     fn dma_write(&mut self, device: u32, src: &[u8]) -> bool {
-        if !(GAPS_DMA_BASE..=GAPS_DMA_END).contains(&device) {
-            return false;
-        }
-        let start = (device - GAPS_DMA_BASE) as usize;
-        let Some(end) = start.checked_add(src.len()) else {
+        let Some((start, end)) = dma_range(device, src.len()) else {
             return false;
         };
         let Some(dst) = self.dma_buf.get_mut(start..end) else {
@@ -793,6 +797,15 @@ const fn width_mask(width: u8) -> u32 {
         2 => 0xFFFF,
         _ => u32::MAX,
     }
+}
+
+fn dma_range(device: u32, len: usize) -> Option<(usize, usize)> {
+    if !(GAPS_DMA_BASE..=GAPS_DMA_END).contains(&device) {
+        return None;
+    }
+    let start = (device - GAPS_DMA_BASE) as usize;
+    let end = start.checked_add(len)?;
+    (end <= GAPS_DMA_LEN).then_some((start, end))
 }
 
 fn read_bytes_le(buf: &[u8], offset: usize, width: u8) -> u32 {

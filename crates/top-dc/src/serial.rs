@@ -442,16 +442,21 @@ impl SerialEndpoint for LoopbackSerial {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RxEvent {
+    Byte(SerialByte),
+    Break,
+}
+
 /// Scripted capture/replay serial endpoint for console harnesses and tests.
 ///
 /// Captures every transmitted byte into a log and serves preloaded incoming
-/// bytes and optional error/break events in FIFO order.
+/// bytes and optional error/break events in strict FIFO order.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BufferSerial {
     tx: Vec<u8>,
-    rx: VecDeque<SerialByte>,
+    rx: VecDeque<RxEvent>,
     lines: SerialLines,
-    pending_break: bool,
     tx_breaks: u64,
 }
 
@@ -469,7 +474,6 @@ impl BufferSerial {
             tx: Vec::new(),
             rx: VecDeque::new(),
             lines: SerialLines::IDLE,
-            pending_break: false,
             tx_breaks: 0,
         }
     }
@@ -484,7 +488,7 @@ impl BufferSerial {
 
     /// Queues one clean incoming byte for the host `SCIF`.
     pub fn push_rx(&mut self, byte: u8) {
-        self.rx.push_back(SerialByte::ok(byte));
+        self.rx.push_back(RxEvent::Byte(SerialByte::ok(byte)));
     }
 
     /// Queues a slice of clean incoming bytes in order.
@@ -496,12 +500,13 @@ impl BufferSerial {
 
     /// Queues an incoming byte with explicit framing/parity flags.
     pub fn push_rx_with_errors(&mut self, byte: u8, errors: SerialErrors) {
-        self.rx.push_back(SerialByte::with_errors(byte, errors));
+        self.rx
+            .push_back(RxEvent::Byte(SerialByte::with_errors(byte, errors)));
     }
 
-    /// Queues a break condition to be delivered to the host `SCIF`.
-    pub const fn push_break(&mut self) {
-        self.pending_break = true;
+    /// Queues a break condition in FIFO order with incoming bytes.
+    pub fn push_break(&mut self) {
+        self.rx.push_back(RxEvent::Break);
     }
 
     /// Drives the peer's `CTS2` output toward the host (`false` = clear to send).
@@ -525,13 +530,13 @@ impl BufferSerial {
         core::mem::take(&mut self.tx)
     }
 
-    /// Number of queued incoming bytes waiting to be polled.
+    /// Number of queued incoming events (bytes and breaks) waiting to be polled.
     #[must_use]
     pub fn rx_len(&self) -> usize {
         self.rx.len()
     }
 
-    /// Whether no incoming bytes are queued.
+    /// Whether no incoming events are queued.
     #[must_use]
     pub fn rx_is_empty(&self) -> bool {
         self.rx.is_empty()
@@ -549,11 +554,10 @@ impl BufferSerial {
         self.lines
     }
 
-    /// Clears captured TX bytes, queued RX bytes, and break counters.
+    /// Clears captured TX bytes, queued RX events, and break counters.
     pub fn clear(&mut self) {
         self.tx.clear();
         self.rx.clear();
-        self.pending_break = false;
         self.tx_breaks = 0;
     }
 }
@@ -564,11 +568,20 @@ impl SerialEndpoint for BufferSerial {
     }
 
     fn poll_receive(&mut self) -> Option<SerialByte> {
-        self.rx.pop_front()
+        if !matches!(self.rx.front(), Some(RxEvent::Byte(_))) {
+            return None;
+        }
+        match self.rx.pop_front() {
+            Some(RxEvent::Byte(frame)) => Some(frame),
+            Some(RxEvent::Break) | None => None,
+        }
     }
 
     fn peek_receive(&self) -> Option<SerialByte> {
-        self.rx.front().copied()
+        match self.rx.front() {
+            Some(RxEvent::Byte(frame)) => Some(*frame),
+            Some(RxEvent::Break) | None => None,
+        }
     }
 
     fn cts(&self) -> bool {
@@ -592,11 +605,15 @@ impl SerialEndpoint for BufferSerial {
     }
 
     fn poll_break(&mut self) -> bool {
-        core::mem::take(&mut self.pending_break)
+        if !matches!(self.rx.front(), Some(RxEvent::Break)) {
+            return false;
+        }
+        let _ = self.rx.pop_front();
+        true
     }
 
     fn peek_break(&self) -> bool {
-        self.pending_break
+        matches!(self.rx.front(), Some(RxEvent::Break))
     }
 
     fn reset(&mut self) {

@@ -491,7 +491,7 @@ fn store(memory: &mut MemBlock, at: u32, data: &[u8]) {
 
 /// Physical address presented to a [`G2Expansion`] device, if `target` is
 /// decoded into the modem or expansion window.
-const fn expansion_physical(target: Target) -> Option<u32> {
+pub(super) const fn expansion_physical(target: Target) -> Option<u32> {
     match target {
         Target::Modem(offset) => Some(MODEM_BASE + offset),
         Target::Expansion(physical) => Some(physical),

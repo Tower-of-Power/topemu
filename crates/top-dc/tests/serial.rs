@@ -114,13 +114,13 @@ fn buffer_serial_scripts_rx_errors_breaks_and_captures_tx() {
     assert_eq!(peer.take_tx(), b"DC-OK".to_vec());
     assert!(peer.tx_bytes().is_empty());
 
-    // Side-effect-free peek leaves queue intact.
+    // Side-effect-free peek leaves queue intact (4 bytes + 1 trailing break).
     assert_eq!(Board::serial_peek(&peer), Some(SerialByte::ok(0xFF)));
-    assert_eq!(peer.rx_len(), 4);
+    assert_eq!(peer.rx_len(), 5);
 
     let mut frames = [SerialByte::default(); 4];
     assert_eq!(Board::serial_rx_with_errors(&mut peer, &mut frames), 4);
-    assert!(peer.rx_is_empty());
+    assert_eq!(peer.rx_len(), 1);
     assert!(!frames[0].errors.any());
     assert_eq!(frames[3].byte, 0x5A);
     assert!(frames[3].errors.framing);
@@ -129,9 +129,41 @@ fn buffer_serial_scripts_rx_errors_breaks_and_captures_tx() {
     assert!(peer.peek_break());
     assert!(peer.poll_break());
     assert!(!peer.poll_break());
+    assert!(peer.rx_is_empty());
 
     peer.receive_break();
     assert_eq!(peer.tx_breaks(), 1);
+}
+
+#[test]
+fn buffer_serial_preserves_break_order_and_repeated_breaks() {
+    let mut peer = BufferSerial::new();
+    peer.push_rx(b'A');
+    peer.push_break();
+    peer.push_break();
+    peer.push_rx(b'B');
+    assert_eq!(peer.rx_len(), 4);
+
+    // Byte at head blocks poll_break until consumed.
+    assert!(!peer.peek_break());
+    assert!(!peer.poll_break());
+    assert_eq!(peer.poll_receive(), Some(SerialByte::ok(b'A')));
+
+    // Break at head blocks poll_receive until each break is consumed in turn.
+    assert!(peer.peek_break());
+    assert_eq!(peer.peek_receive(), None);
+    assert_eq!(peer.poll_receive(), None);
+    assert!(peer.poll_break());
+
+    assert!(peer.peek_break());
+    assert_eq!(peer.poll_receive(), None);
+    assert!(peer.poll_break());
+
+    // Final byte becomes visible only after both breaks are drained.
+    assert!(!peer.peek_break());
+    assert_eq!(peer.peek_receive(), Some(SerialByte::ok(b'B')));
+    assert_eq!(peer.poll_receive(), Some(SerialByte::ok(b'B')));
+    assert!(peer.rx_is_empty());
 }
 
 #[test]
