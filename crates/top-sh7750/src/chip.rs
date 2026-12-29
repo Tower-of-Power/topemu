@@ -425,6 +425,7 @@ impl Sh7750 {
             on_chip: &mut self.on_chip,
             late: [None; 2],
             touched: false,
+            part_synced: false,
             fetched: None,
             sink: &mut sink,
             fast_config: FastMemoryConfig::disabled(),
@@ -476,6 +477,7 @@ impl Sh7750 {
             on_chip: &mut self.on_chip,
             late: [None; 2],
             touched: false,
+            part_synced: false,
             fetched: None,
             sink: &mut sink,
             fast_config,
@@ -1418,7 +1420,13 @@ struct InsideFast<'a, E: ?Sized, S> {
     causes: Causes,
     ubc: Ubc,
     late: [Option<(u32, u32)>; 2],
+    /// Step-wide flag: at least one on-chip register was touched, so
+    /// `on_chip.update_lines()` must run at the end of the step.
     touched: bool,
+    /// Per-part flag: resets on every `begin_part_access()` so multi-access
+    /// instructions (such as `MAC.L`, `TAS.B`, `AND.B`) synchronise on-chip
+    /// clocks via `external.owed()` before EACH register-access part.
+    part_synced: bool,
     fetched: Option<(u32, u16)>,
     sink: &'a mut S,
     fast_config: FastMemoryConfig,
@@ -1525,13 +1533,15 @@ impl<E: FastMemoryBus + ?Sized, S: EffectsSink> InsideFast<'_, E, S> {
     fn begin_part_access(&mut self) {
         self.external.set_access_part_offset(self.part_offset);
         self.part_offset += 1;
+        self.part_synced = false;
     }
 
     fn touch(&mut self) {
-        if self.touched {
+        self.touched = true;
+        if self.part_synced {
             return;
         }
-        self.touched = true;
+        self.part_synced = true;
         let owed = self.external.owed();
         if owed != Owed::default() {
             let _ = self.on_chip.cpg.advance(owed.core);

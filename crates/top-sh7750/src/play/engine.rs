@@ -305,20 +305,38 @@ impl Sh4PlayEngine {
     }
 
     /// Moves one on-chip DMAC unit on `chip` and invalidates affected cached
-    /// blocks: surgically by physical code-page span for external RAM writes,
-    /// and conservatively (`invalidate_all`) when targeting Area-7 or P4
-    /// control/TLB space (`0x1C00_0000..`, `0xE000_0000..`).
+    /// blocks using the identity physical address policy ([`DefaultCodeMemory`],
+    /// without mirror canonicalisation).
+    ///
+    /// Boards with mirrored RAM regions (such as Dreamcast Area 3) should call
+    /// [`Self::dma_unit_with_policy`] so writes to mirror aliases invalidate
+    /// cached blocks tracked at their canonical physical page.
     pub fn dma_unit<E: External + ?Sized>(
         &mut self,
         chip: &mut Sh7750,
         external: &mut E,
+    ) -> Option<Unit> {
+        self.dma_unit_with_policy(chip, external, &DefaultCodeMemory)
+    }
+
+    /// Moves one on-chip DMAC unit on `chip` and invalidates affected cached
+    /// blocks using `policy.canonical_phys`: surgically by canonical physical
+    /// code-page span for external RAM writes (including mirrored aliases and
+    /// mirror-boundary crossings), and conservatively ([`Self::invalidate_all`])
+    /// when targeting Area-7 or P4 control/TLB space (`0x1C00_0000..`,
+    /// `0xE000_0000..`).
+    pub fn dma_unit_with_policy<E: External + ?Sized, F: CodeMemoryPolicy>(
+        &mut self,
+        chip: &mut Sh7750,
+        external: &mut E,
+        policy: &F,
     ) -> Option<Unit> {
         let unit = chip.dma_unit(external)?;
         if let Some(dest) = unit.destination {
             if in_area_7(dest & EXTERNAL_MASK) || dest >= 0xE000_0000 {
                 let _ = self.invalidate_all();
             } else {
-                let _ = self.notify_dma_write(dest, unit.bytes);
+                let _ = self.notify_dma_write_with_policy(dest, unit.bytes, policy);
             }
         }
         Some(unit)

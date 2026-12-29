@@ -176,7 +176,10 @@ fn snapshot_machine(
     scratch: &mut Scratch<Machine>,
 ) -> ArchStateSnapshot {
     let state_hash = hash(synced, cache, scratch).expect("state hash valid");
-    let machine = &synced.sys;
+    snapshot_machine_with_hash(&synced.sys, state_hash)
+}
+
+fn snapshot_machine_with_hash(machine: &Machine, state_hash: u64) -> ArchStateSnapshot {
     let chip = machine.processor();
     let regs = &chip.cpu.regs;
     let mmu = &chip.on_chip.mmu;
@@ -306,10 +309,9 @@ impl LockstepSubject for ExactDcSubject {
 }
 
 struct PlayDcSubject {
-    synced: Synced<Machine>,
+    runner: DcPlayRunner<Synced<Machine>>,
     cache: HashCache,
     scratch: Scratch<Machine>,
-    runner: DcPlayRunner,
     mutant: DcPlayMutant,
 }
 
@@ -322,10 +324,9 @@ impl PlayDcSubject {
         let mut scratch = Scratch::new(synced.sys.scalars());
         let cache = HashCache::new(&synced, &mut scratch);
         Self {
-            synced,
+            runner: DcPlayRunner::new(synced, config),
             cache,
             scratch,
-            runner: DcPlayRunner::new(config),
             mutant,
         }
     }
@@ -338,7 +339,7 @@ impl LockstepSubject for PlayDcSubject {
     fn apply_input(&mut self, input: Self::Input) {
         match input {
             DcInput::StateRestore => self.runner.on_state_restore(),
-            DcInput::SetController0(cond) => self.synced.sys.set_controller(0, cond),
+            DcInput::SetController0(cond) => self.runner.set_controller(0, cond),
         }
     }
 
@@ -347,21 +348,25 @@ impl LockstepSubject for PlayDcSubject {
     }
 
     fn run_to_horizon(&mut self, budget: BlockBudget) -> Result<StepTrace, Self::Error> {
-        let target = Time::dc(self.synced.sys.now().edge + budget.max_cycles * CORE);
+        let target = Time::dc(self.runner.machine().now().edge + budget.max_cycles * CORE);
         let summary = self
             .runner
-            .run_with_trace(&mut self.synced.sys, target, &mut (), &mut ())
+            .run_with_trace(target, &mut (), &mut ())
             .expect("Play Dreamcast run succeeded");
-        self.synced.set_cut(target);
+        self.runner.set_cut(target);
 
-        let mut snapshot = snapshot_machine(&mut self.synced, &mut self.cache, &mut self.scratch);
+        let state_hash = self
+            .runner
+            .hash_state(&mut self.cache, &mut self.scratch)
+            .expect("state hash valid");
+        let mut snapshot = snapshot_machine_with_hash(self.runner.machine(), state_hash);
         match self.mutant {
             DcPlayMutant::None => {}
             DcPlayMutant::CorruptCachedCodeRam => {
                 if self.runner.fast_mem_stats().bitmap_triggered_invalidations > 0 {
                     snapshot = snapshot.with_reg(
                         "R10",
-                        u64::from(self.synced.sys.processor().cpu.regs.r[10].wrapping_add(1)),
+                        u64::from(self.runner.machine().processor().cpu.regs.r[10].wrapping_add(1)),
                     );
                 }
             }
@@ -389,7 +394,7 @@ impl LockstepSubject for PlayDcSubject {
     }
 
     fn snapshot(&self) -> ArchStateSnapshot {
-        let machine = &self.synced.sys;
+        let machine = self.runner.machine();
         let chip = machine.processor();
         let regs = &chip.cpu.regs;
         let mmu = &chip.on_chip.mmu;
@@ -513,7 +518,7 @@ fn dc_lockstep_tight_ram_loops_mirrors_64bit_and_p0_mmu() {
     assert_eq!(harness.exact().ram_u32(0x1_0200), 0x5566_7788);
     assert_eq!(
         harness.exact().synced.sys.main_memory(),
-        harness.play().synced.sys.main_memory()
+        harness.play().runner.machine().main_memory()
     );
 
     // Mutant check: wrong Area 3 mirror write caught immediately by STATE_HASH!
@@ -984,14 +989,14 @@ fn dc_lockstep_holly_maple_and_sh4_dmac_dma_code_page_overwrite() {
     assert_eq!(harness.exact().synced.sys.processor().cpu.regs.r[10], 37);
     assert_eq!(
         harness.exact().synced.sys.processor().cpu.regs.r[10],
-        harness.play().synced.sys.processor().cpu.regs.r[10]
+        harness.play().runner.machine().processor().cpu.regs.r[10]
     );
     // Maple wrote a real reply header (non-zero, not original ADD #4) at 0x0C00_7000!
     let original_7000 = u32::from(add_imm(10, 4)) | (u32::from(rts()) << 16);
     assert_ne!(harness.exact().ram_u32(0x7000), original_7000);
     assert_eq!(
         harness.exact().ram_u32(0x7000),
-        harness.play().synced.sys.main_memory()[0x7000..0x7004]
+        harness.play().runner.machine().main_memory()[0x7000..0x7004]
             .try_into()
             .map(u32::from_le_bytes)
             .unwrap()

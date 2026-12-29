@@ -746,7 +746,7 @@ impl Machine {
         &mut self,
         tick: u64,
         caller: &impl Caller,
-        on_dma_write: &mut impl FnMut(u32, u32),
+        on_dma_write: &mut impl FnMut(u32, u32, bool),
         on_reset: &mut impl FnMut(),
     ) -> Result<(), Halt> {
         let workers = caller.workers();

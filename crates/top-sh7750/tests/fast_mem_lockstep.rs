@@ -24,16 +24,19 @@ use top_block::{
     ArchStateSnapshot, BlockBudget, BlockDriver, BlockExit, BusEvent, BusEventKind, DivergenceKind,
     ExceptionEvent, FallbackReason, LockstepHarness, LockstepStep, LockstepSubject, StepTrace,
 };
-use top_sh7750::chip::{BURST, External, Sh7750};
+use top_sh7750::chip::{BURST, External, Owed, Sh7750};
 use top_sh7750::cpu::Event;
 use top_sh7750::exception::Exception;
 use top_sh7750::peripherals::ccn::{
     CCR, CCR_CB, CCR_ICI, CCR_OCE, CCR_ORA, CCR_WT, MMUCR, MMUCR_AT, MMUCR_SQMD, PTEH, PTEL,
     PTEL_D, PTEL_V, QACR0, QACR1,
 };
+use top_sh7750::peripherals::dmac::{CHCR0, DAR0, DMAOR, DMATCR0, SAR0};
+use top_sh7750::peripherals::tmu::{TCNT0, TCOR0, TCR0, TSTR};
 use top_sh7750::play::{
-    CodeMemoryPolicy, FastBusBridge, FastMemoryConfig, FastRamMap, MAX_SINGLE_STEP_CYCLES,
-    Sh4PlayConfig, Sh4PlayEngine, effective_asid, pack_mode, predict_exact_step_cost,
+    CodeMemoryPolicy, FastBusBridge, FastMemoryBus, FastMemoryConfig, FastRamMap,
+    MAX_SINGLE_STEP_CYCLES, Sh4PlayConfig, Sh4PlayEngine, effective_asid, pack_mode,
+    predict_exact_step_cost,
 };
 use top_sh7750::regs::{fpscr, sr};
 use top_time::{DcTimebase, Time};
@@ -1085,4 +1088,215 @@ fn operand_cache_ccr_and_oc_ram_coherence_with_fast_ram() {
 
     // Silence unused-helper warning if any.
     let _ = (ldtlb, ldc_sr, ldc_vbr, fschg, Mutant::WrongMirrorOffset);
+}
+
+const fn mac_l(rm: u16, rn: u16) -> u16 {
+    0x000F | ((rn & 0xF) << 8) | ((rm & 0xF) << 4)
+}
+
+#[test]
+fn dma_unit_with_policy_invalidates_mirrored_and_boundary_crossing_code_pages() {
+    let mut chip = Sh7750::power_on(0, VERSION);
+    let mut mem = PlatformMemory::new();
+    let mut engine = Sh4PlayEngine::new(Sh4PlayConfig::new());
+    let mut driver = BlockDriver::new();
+
+    // Cached subroutine at canonical `0x8C00_1400`: initially `ADD #1, R10; RTS; NOP`.
+    // Also place a cached subroutine at `0x8C00_0000` (start of mirror) to test
+    // mirror-boundary wraparound invalidation (`0x0C03_FFE0`, len 64).
+    mem.write_ram_words(0x1400, &[add_imm(10, 1), rts(), nop()]);
+    mem.write_ram_words(0x0000, &[add_imm(10, 2), rts(), nop()]);
+    // Source buffer at `0x0C00_8000` holds patched `[ADD #15, R10; RTS; NOP; NOP]`.
+    mem.write_ram_words(0x8000, &[add_imm(10, 15), rts(), nop(), nop()]);
+
+    // Driver at `0x8C00_1000` calls `0x8C00_1400` and `0x8C00_0000`.
+    chip.cpu.regs.pc = P1_RAM + 0x1000;
+    chip.cpu.regs.sr = sr::MD | sr::BL;
+    chip.cpu.regs.r[1] = P1_RAM + 0x1400;
+    chip.cpu.regs.r[2] = P1_RAM;
+    chip.cpu.regs.r[10] = 0;
+    mem.write_ram_words(0x1000, &[jsr(1), nop(), jsr(2), nop(), bra(-2), nop()]);
+
+    // Run until both subroutines are compiled and cached.
+    let budget = BlockBudget::new(Time::dc(0), NonZeroU64::new(CYCLE_TICKS).unwrap(), 40, 64);
+    for _ in 0..4 {
+        let mut bridge = mem.as_fast_bridge();
+        let mut exec = engine.bind_fast(&mut chip, &mut bridge, FastPolicy);
+        let _ = driver.step(&mut exec, budget).unwrap();
+    }
+    assert_eq!(chip.cpu.regs.r[10], 3); // 1 + 2
+    assert!(
+        engine
+            .code_page_bitmap()
+            .has_code(u64::from(RAM_BASE + 0x1400) >> 10)
+    );
+    assert!(
+        engine
+            .code_page_bitmap()
+            .has_code(u64::from(RAM_BASE) >> 10)
+    );
+
+    // Configure SH-4 DMAC channel 0 targeting MIRRORED destination `0x0D00_1400`
+    // (mirror 1 alias of canonical `0x0C00_1400`) for 8 longwords (32 bytes).
+    let _ = chip.on_chip.dmac.write(SAR0, RAM_BASE + 0x8000);
+    let _ = chip.on_chip.dmac.write(DAR0, 0x0D00_1400);
+    let _ = chip.on_chip.dmac.write(DMATCR0, 8);
+    let _ = chip
+        .on_chip
+        .dmac
+        .write(CHCR0, (1 << 14) | (1 << 12) | (4 << 8) | (3 << 4) | 1);
+    let _ = chip.on_chip.dmac.write(DMAOR, 1);
+
+    // Drive DMAC via `dma_unit_with_policy` -> MUST invalidate canonical `0x0C00_1400`!
+    while engine
+        .dma_unit_with_policy(&mut chip, &mut mem, &FastPolicy)
+        .is_some()
+    {}
+    assert!(
+        !engine
+            .code_page_bitmap()
+            .has_code(u64::from(RAM_BASE + 0x1400) >> 10),
+        "mirrored DMAC destination 0x0D00_1400 must invalidate canonical page 0x0C00_1400"
+    );
+
+    // Test mirror-boundary wraparound burst (`0x0C03_FFE0`, len 64 -> wraps
+    // past 256 KiB backing end into canonical `0x0C00_0000`!).
+    mem.write_ram_words(0x0000, &[add_imm(10, 9), rts(), nop()]);
+    let _ = engine.invalidate_write_with_policy(RAM_BASE + 0x3_FFE0, 64, &FastPolicy);
+    assert!(
+        !engine
+            .code_page_bitmap()
+            .has_code(u64::from(RAM_BASE) >> 10),
+        "mirror-boundary crossing write must invalidate wrapped canonical page 0x0C00_0000"
+    );
+
+    // Re-run from `0x8C00_1000` -> MUST execute patched `ADD #15` and `ADD #9`!
+    chip.cpu.regs.pc = P1_RAM + 0x1000;
+    chip.cpu.regs.r[10] = 0;
+    for _ in 0..4 {
+        let mut bridge = mem.as_fast_bridge();
+        let mut exec = engine.bind_fast(&mut chip, &mut bridge, FastPolicy);
+        let _ = driver.step(&mut exec, budget).unwrap();
+    }
+    assert_eq!(chip.cpu.regs.r[10], 24); // 15 + 9
+}
+
+/// Bus tracking per-part `owed()` clock sync for multi-part P4 register ops
+/// (such as `MAC.L` reading `TCNT0` twice across a timer clock edge).
+struct PerPartClockBus {
+    ram: Vec<u8>,
+    part_offset: u64,
+    last_synced_part: u64,
+    owed_calls: u32,
+}
+
+impl PerPartClockBus {
+    fn new() -> Self {
+        Self {
+            ram: vec![0; 0x4000],
+            part_offset: 0,
+            last_synced_part: 0,
+            owed_calls: 0,
+        }
+    }
+}
+
+impl External for PerPartClockBus {
+    fn read8(&mut self, address: u32) -> u8 {
+        self.ram[(address & 0x3FFF) as usize]
+    }
+    fn read16(&mut self, address: u32) -> u16 {
+        let off = (address & 0x3FFF) as usize;
+        u16::from_le_bytes([self.ram[off], self.ram[off + 1]])
+    }
+    fn read32(&mut self, address: u32) -> u32 {
+        let off = (address & 0x3FFF) as usize;
+        u32::from_le_bytes(self.ram[off..off + 4].try_into().unwrap())
+    }
+    fn read_burst(&mut self, _address: u32) -> [u8; BURST] {
+        [0; BURST]
+    }
+    fn write8(&mut self, address: u32, value: u8) {
+        self.ram[(address & 0x3FFF) as usize] = value;
+    }
+    fn write16(&mut self, address: u32, value: u16) {
+        let off = (address & 0x3FFF) as usize;
+        self.ram[off..off + 2].copy_from_slice(&value.to_le_bytes());
+    }
+    fn write32(&mut self, address: u32, value: u32) {
+        let off = (address & 0x3FFF) as usize;
+        self.ram[off..off + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    fn write_burst(&mut self, _address: u32, _data: &[u8; BURST]) {}
+    fn owed(&mut self) -> Owed {
+        self.owed_calls += 1;
+        // Advance 4 peripheral clocks per part edge so TMU0 (prescaler /4)
+        // ticks by 1 between part 1 and part 2 of a 2-access instruction!
+        let delta = self.part_offset.saturating_sub(self.last_synced_part);
+        self.last_synced_part = self.part_offset;
+        Owed {
+            core: 0,
+            bus: 0,
+            peripheral: (delta as u32) * 4,
+        }
+    }
+}
+
+impl FastMemoryBus for PerPartClockBus {
+    fn set_access_part_offset(&mut self, part_cycles: u64) {
+        self.part_offset = part_cycles;
+    }
+}
+
+#[test]
+fn multi_part_p4_register_op_syncs_on_chip_clocks_before_each_part() {
+    let mut exact = Sh7750::power_on(0, VERSION);
+    let mut exact_bus = PerPartClockBus::new();
+
+    // Start TMU0 at TCNT0 = 100, prescaler /4 (TCR0 = 0, TSTR = 1).
+    let _ = exact.on_chip.tmu.write(TCOR0, 100);
+    let _ = exact.on_chip.tmu.write(TCNT0, 100);
+    let _ = exact.on_chip.tmu.write(TCR0, 0);
+    let _ = exact.on_chip.tmu.write(TSTR, 1);
+
+    // `MAC.L @R1+, @R2+` with R1 = TCNT0, R2 = TCNT0 reads TCNT0 in part 1
+    // (100 - 1 = 99) and TCNT0 again in part 2 (99 - 1 = 98), accumulating
+    // 99 * 98 = 9702 in MACL!
+    exact.cpu.regs.pc = P1_RAM;
+    exact.cpu.regs.sr = sr::MD | sr::BL;
+    exact.cpu.regs.r[1] = TCNT0;
+    exact.cpu.regs.r[2] = TCNT0;
+    exact_bus.ram[0..2].copy_from_slice(&mac_l(1, 2).to_le_bytes());
+
+    let mut play = exact;
+    let mut play_bus = PerPartClockBus::new();
+    play_bus.ram.copy_from_slice(&exact_bus.ram);
+
+    // Run Exact using part-by-part execution (matching `top-machine-dc::Machine::part`).
+    let mut part_idx = 0_u64;
+    loop {
+        exact_bus.part_offset = part_idx;
+        let ev = exact.part(&mut exact_bus);
+        part_idx += 1;
+        if ev.is_some() {
+            break;
+        }
+    }
+
+    // Run Play via `Sh4PlayEngine::bind_fast`!
+    let mut engine = Sh4PlayEngine::new(Sh4PlayConfig::new());
+    let mut driver = BlockDriver::new();
+    let budget = BlockBudget::new(Time::dc(0), NonZeroU64::new(CYCLE_TICKS).unwrap(), 20, 16);
+    let mut exec = engine.bind_fast(&mut play, &mut play_bus, FastPolicy);
+    let _ = driver.step(&mut exec, budget).unwrap();
+
+    assert_eq!(exact_bus.owed_calls, 2, "Exact synced clocks on both parts");
+    assert_eq!(
+        play_bus.owed_calls, 2,
+        "Play InsideFast MUST sync clocks before EACH register-access part"
+    );
+    assert_eq!(exact.cpu.regs.macl, 99 * 98);
+    assert_eq!(play.cpu.regs.macl, exact.cpu.regs.macl);
+    assert_eq!(play.cpu.regs.mach, exact.cpu.regs.mach);
+    assert_eq!(play.on_chip.tmu, exact.on_chip.tmu);
 }

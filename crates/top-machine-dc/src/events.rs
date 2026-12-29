@@ -19,17 +19,18 @@ impl Console {
     /// # Errors
     /// The host could not read the disc. Nothing has changed.
     pub fn events(&mut self, chip: &mut Sh7750, tick: u64) -> Result<Option<Reset>, MediaFault> {
-        self.events_with_dma(chip, tick, &mut |_, _| {})
+        self.events_with_dma(chip, tick, &mut |_, _, _| {})
     }
 
-    /// Like [`Self::events`], invoking `on_dma_write(phys_addr, byte_len)` for
-    /// every Maple, Holly bus DMA, and SH-4 DMAC write into memory so
-    /// transient Play block caches stay 100% coherent.
+    /// Like [`Self::events`], invoking
+    /// `on_dma_write(phys_addr, byte_len, drive_dma_busy)` for every Maple,
+    /// Holly bus DMA, and SH-4 DMAC write into memory so transient Play block
+    /// caches stay 100% coherent.
     pub(crate) fn events_with_dma(
         &mut self,
         chip: &mut Sh7750,
         tick: u64,
-        on_dma_write: &mut impl FnMut(u32, u32),
+        on_dma_write: &mut impl FnMut(u32, u32, bool),
     ) -> Result<Option<Reset>, MediaFault> {
         let read = self.read_disc(tick)?;
         self.now = tick;
@@ -50,7 +51,8 @@ impl Console {
         }
         if self.schedule.maple == Some(tick) {
             if let Some((addr, len)) = self.maple_event_notifying(tick) {
-                on_dma_write(addr, len);
+                let drive_dma_busy = self.board.bus_dma.busy(Channel::Drive);
+                on_dma_write(addr, len, drive_dma_busy);
             }
         }
         if chip.cpu.holds_bus() {
@@ -62,7 +64,8 @@ impl Console {
                 if self.board.bus_unit(channel, &mut self.memory.lend()) {
                     if let Some(mv) = pending {
                         if mv.to_memory {
-                            on_dma_write(mv.memory, top_holly::bus_dma::UNIT);
+                            let drive_dma_busy = self.board.bus_dma.busy(Channel::Drive);
+                            on_dma_write(mv.memory, top_holly::bus_dma::UNIT, drive_dma_busy);
                         }
                     }
                 }
@@ -78,7 +81,8 @@ impl Console {
         if take(&mut self.schedule.dmac, tick) {
             if let Some(unit) = chip.dma_unit(self) {
                 if let Some(dest) = unit.destination {
-                    on_dma_write(dest, unit.bytes);
+                    let drive_dma_busy = self.board.bus_dma.busy(Channel::Drive);
+                    on_dma_write(dest, unit.bytes, drive_dma_busy);
                 }
                 let both = unit.source.is_some() && unit.destination.is_some();
                 self.schedule.dmac = Some(tick + schedule::dmac_unit(unit.bytes, both));

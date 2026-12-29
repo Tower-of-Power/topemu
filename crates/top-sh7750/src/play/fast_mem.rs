@@ -421,44 +421,61 @@ impl FastMemTable {
         Ok(index)
     }
 
-    /// O(1) lookup of 29-bit physical address `phys` in the fast page table.
+    /// O(1) width-aware lookup of 29-bit physical access `[phys, phys + width)`
+    /// in the fast page table.
     ///
-    /// Returns `None` for MMIO, hardware registers, unmapped windows, and Area 7.
+    /// Returns `None` if `width == 0`, if any byte of `[phys, phys + width)`
+    /// falls outside the registered `[phys_start, phys_end)` window, if the
+    /// access crosses the backing-store end (e.g. an unaligned mirror-boundary
+    /// access), or for MMIO, hardware registers, unmapped windows, and Area 7.
     #[inline]
     #[must_use]
-    pub fn lookup(&self, phys: u32) -> Option<FastLookup> {
+    pub fn lookup(&self, phys: u32, width: u32) -> Option<FastLookup> {
+        if width == 0 {
+            return None;
+        }
         let phys = phys & EXTERNAL_MASK;
+        let access_end = phys.checked_add(width)?;
         let entry = self.page_table[(phys >> FAST_PAGE_SHIFT) as usize];
         if entry == SLOW_SLOT {
             return None;
         }
         if entry != SUB_MB_SLOT {
             let desc = self.regions[usize::from(entry)];
-            if desc.exact_mb || (phys >= desc.phys_start && phys < desc.phys_end) {
-                return Some(FastLookup {
-                    slot: desc.slot,
-                    kind: desc.kind,
-                    offset: desc.offset(phys),
-                    backing_len: desc.backing_len as usize,
-                    executable: desc.executable,
-                });
-            }
+            return Self::match_desc(desc, phys, access_end, width);
+        }
+        self.lookup_sub_mb(phys, access_end, width)
+    }
+
+    #[inline]
+    fn match_desc(
+        desc: FastRegionDesc,
+        phys: u32,
+        access_end: u32,
+        width: u32,
+    ) -> Option<FastLookup> {
+        if phys < desc.phys_start || access_end > desc.phys_end {
             return None;
         }
-        self.lookup_sub_mb(phys)
+        let offset = desc.offset(phys);
+        let backing_len = desc.backing_len as usize;
+        if offset.checked_add(width as usize)? > backing_len {
+            return None;
+        }
+        Some(FastLookup {
+            slot: desc.slot,
+            kind: desc.kind,
+            offset,
+            backing_len,
+            executable: desc.executable,
+        })
     }
 
     #[cold]
-    fn lookup_sub_mb(&self, phys: u32) -> Option<FastLookup> {
-        for desc in &self.regions[..self.count] {
-            if phys >= desc.phys_start && phys < desc.phys_end {
-                return Some(FastLookup {
-                    slot: desc.slot,
-                    kind: desc.kind,
-                    offset: desc.offset(phys),
-                    backing_len: desc.backing_len as usize,
-                    executable: desc.executable,
-                });
+    fn lookup_sub_mb(&self, phys: u32, access_end: u32, width: u32) -> Option<FastLookup> {
+        for &desc in &self.regions[..self.count] {
+            if let Some(hit) = Self::match_desc(desc, phys, access_end, width) {
+                return Some(hit);
             }
         }
         None
@@ -666,7 +683,7 @@ impl<'a> FastRamMap<'a> {
     #[inline]
     #[must_use]
     pub fn read8(&self, phys: u32) -> Option<u8> {
-        let hit = self.table.lookup(phys)?;
+        let hit = self.table.lookup(phys, 1)?;
         let region = self.slots[usize::from(hit.slot)].as_ref()?;
         region.as_bytes().get(hit.offset).copied()
     }
@@ -675,7 +692,7 @@ impl<'a> FastRamMap<'a> {
     #[inline]
     #[must_use]
     pub fn read16(&self, phys: u32) -> Option<u16> {
-        let hit = self.table.lookup(phys)?;
+        let hit = self.table.lookup(phys, 2)?;
         let region = self.slots[usize::from(hit.slot)].as_ref()?;
         let bytes = region.as_bytes().get(hit.offset..hit.offset + 2)?;
         Some(u16::from_le_bytes([bytes[0], bytes[1]]))
@@ -685,7 +702,7 @@ impl<'a> FastRamMap<'a> {
     #[inline]
     #[must_use]
     pub fn read32(&self, phys: u32) -> Option<u32> {
-        let hit = self.table.lookup(phys)?;
+        let hit = self.table.lookup(phys, 4)?;
         let region = self.slots[usize::from(hit.slot)].as_ref()?;
         let bytes = region.as_bytes().get(hit.offset..hit.offset + 4)?;
         Some(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
@@ -697,7 +714,7 @@ impl<'a> FastRamMap<'a> {
     #[inline]
     #[must_use]
     pub fn read64(&self, phys: u32) -> Option<u64> {
-        let hit = self.table.lookup(phys)?;
+        let hit = self.table.lookup(phys, 8)?;
         let region = self.slots[usize::from(hit.slot)].as_ref()?;
         let bytes = region.as_bytes().get(hit.offset..hit.offset + 8)?;
         let high = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
@@ -709,7 +726,7 @@ impl<'a> FastRamMap<'a> {
     #[inline]
     #[must_use]
     pub fn fetch16(&self, phys: u32) -> Option<u16> {
-        let hit = self.table.lookup(phys)?;
+        let hit = self.table.lookup(phys, 2)?;
         if !hit.executable {
             return None;
         }
@@ -722,7 +739,8 @@ impl<'a> FastRamMap<'a> {
     #[inline]
     #[must_use]
     pub fn read_burst(&self, phys: u32) -> Option<[u8; BURST]> {
-        let hit = self.table.lookup(phys)?;
+        #[allow(clippy::cast_possible_truncation)]
+        let hit = self.table.lookup(phys, BURST as u32)?;
         let region = self.slots[usize::from(hit.slot)].as_ref()?;
         let bytes = region.as_bytes().get(hit.offset..hit.offset + BURST)?;
         let mut out = [0_u8; BURST];
@@ -734,7 +752,7 @@ impl<'a> FastRamMap<'a> {
     /// unmapped or read-only regions.
     #[inline]
     pub fn write8(&mut self, phys: u32, value: u8) -> bool {
-        let Some(hit) = self.table.lookup(phys) else {
+        let Some(hit) = self.table.lookup(phys, 1) else {
             return false;
         };
         if hit.kind != FastRegionKind::ReadWrite {
@@ -749,7 +767,7 @@ impl<'a> FastRamMap<'a> {
     /// Direct 16-bit little-endian write to a mapped read-write region.
     #[inline]
     pub fn write16(&mut self, phys: u32, value: u16) -> bool {
-        let Some(hit) = self.table.lookup(phys) else {
+        let Some(hit) = self.table.lookup(phys, 2) else {
             return false;
         };
         if hit.kind != FastRegionKind::ReadWrite {
@@ -764,7 +782,7 @@ impl<'a> FastRamMap<'a> {
     /// Direct 32-bit little-endian write to a mapped read-write region.
     #[inline]
     pub fn write32(&mut self, phys: u32, value: u32) -> bool {
-        let Some(hit) = self.table.lookup(phys) else {
+        let Some(hit) = self.table.lookup(phys, 4) else {
             return false;
         };
         if hit.kind != FastRegionKind::ReadWrite {
@@ -781,7 +799,7 @@ impl<'a> FastRamMap<'a> {
     /// [`crate::chip::Sh7750`] exactly.
     #[inline]
     pub fn write64(&mut self, phys: u32, value: u64) -> bool {
-        let Some(hit) = self.table.lookup(phys) else {
+        let Some(hit) = self.table.lookup(phys, 8) else {
             return false;
         };
         if hit.kind != FastRegionKind::ReadWrite {
@@ -807,7 +825,8 @@ impl<'a> FastRamMap<'a> {
     /// [`External::write_burst`].
     #[inline]
     pub fn write_burst(&mut self, phys: u32, data: &[u8; BURST]) -> bool {
-        let Some(hit) = self.table.lookup(phys) else {
+        #[allow(clippy::cast_possible_truncation)]
+        let Some(hit) = self.table.lookup(phys, BURST as u32) else {
             return false;
         };
         if hit.kind != FastRegionKind::ReadWrite {
@@ -1191,17 +1210,40 @@ impl CodePageBitmap {
     }
 
     /// Returns `true` if any canonical 1 KiB physical page intersecting
-    /// `[canon_phys, canon_phys + byte_len)` holds cached code.
+    /// `[canon_phys, canon_phys + byte_len)` (modulo the 29-bit external
+    /// address space) holds cached code.
     #[inline]
     #[must_use]
     pub fn intersects_range(&self, canon_phys: u32, byte_len: u32) -> bool {
         if self.marked_pages == 0 || byte_len == 0 {
             return false;
         }
+        if byte_len > EXTERNAL_MASK {
+            return true;
+        }
         let start = canon_phys & EXTERNAL_MASK;
+        let end = start.wrapping_add(byte_len - 1) & EXTERNAL_MASK;
         let first_page = u64::from(start) >> PAGE_SHIFT;
-        let end = start.saturating_add(byte_len - 1) & EXTERNAL_MASK;
         let last_page = u64::from(end) >> PAGE_SHIFT;
+        if end < start {
+            // Range wrapped the 29-bit physical space: check both tail and head.
+            let mut page = first_page;
+            let total_pages = PHYSICAL_CODE_PAGES as u64;
+            while page < total_pages {
+                if self.has_code(page) {
+                    return true;
+                }
+                page += 1;
+            }
+            let mut head = 0_u64;
+            while head <= last_page {
+                if self.has_code(head) {
+                    return true;
+                }
+                head += 1;
+            }
+            return false;
+        }
         if first_page == last_page {
             return self.has_code(first_page);
         }
@@ -1216,16 +1258,36 @@ impl CodePageBitmap {
     }
 
     /// Clears every canonical 1 KiB page intersecting
-    /// `[canon_phys, canon_phys + byte_len)`.
+    /// `[canon_phys, canon_phys + byte_len)` (modulo the 29-bit external
+    /// address space).
     #[inline]
     pub fn clear_range(&mut self, canon_phys: u32, byte_len: u32) {
         if self.marked_pages == 0 || byte_len == 0 {
             return;
         }
+        if byte_len > EXTERNAL_MASK {
+            self.clear();
+            return;
+        }
         let start = canon_phys & EXTERNAL_MASK;
+        let end = start.wrapping_add(byte_len - 1) & EXTERNAL_MASK;
         let first_page = u64::from(start) >> PAGE_SHIFT;
-        let end = start.saturating_add(byte_len - 1) & EXTERNAL_MASK;
         let last_page = u64::from(end) >> PAGE_SHIFT;
+        if end < start {
+            // Range wrapped the 29-bit physical space: clear both tail and head.
+            let mut page = first_page;
+            let total_pages = PHYSICAL_CODE_PAGES as u64;
+            while page < total_pages {
+                self.clear_page(page);
+                page += 1;
+            }
+            let mut head = 0_u64;
+            while head <= last_page {
+                self.clear_page(head);
+                head += 1;
+            }
+            return;
+        }
         let mut page = first_page;
         while page <= last_page {
             self.clear_page(page);
@@ -1354,17 +1416,53 @@ mod tests {
             Err(FastMemError::Overlap)
         );
 
-        assert_eq!(table.lookup(0x0000_0010).map(|h| h.slot), Some(0));
-        assert_eq!(table.lookup(0x0004_0000), None);
+        assert_eq!(table.lookup(0x0000_0010, 4).map(|h| h.slot), Some(0));
+        assert_eq!(table.lookup(0x0004_0000, 4), None);
         assert_eq!(
-            table.lookup(0x0008_1234).map(|h| (h.slot, h.offset)),
+            table.lookup(0x0008_1234, 4).map(|h| (h.slot, h.offset)),
             Some((1, 0x1234))
         );
-        assert_eq!(table.lookup(0x000C_0000), None);
+        assert_eq!(table.lookup(0x000C_0000, 4), None);
     }
 
     #[test]
-    fn code_page_bitmap_tracks_and_clears_ranges() {
+    fn fast_mem_table_rejects_multibyte_accesses_crossing_window_or_mirror_end() {
+        let mut backing = vec![0xAA_u8; 64];
+        backing[0..16].fill(0x55);
+        let mut map = FastRamMap::new();
+        // Register a 16-byte sub-window `[0x1000, 0x1010)` backed by a larger 64-byte slice.
+        map.map_ram_slice(0x0000_1000, 0x0000_1010, &mut backing, true)
+            .unwrap();
+
+        // Inside-window reads/writes succeed.
+        assert_eq!(map.read32(0x0000_100C), Some(0x5555_5555));
+        assert!(map.write32(0x0000_100C, 0x1234_5678));
+        assert_eq!(map.read32(0x0000_100C), Some(0x1234_5678));
+
+        // Multibyte accesses straddling or exceeding `[0x1000, 0x1010)` MUST miss to slow path.
+        assert_eq!(map.read32(0x0000_100E), None);
+        assert_eq!(map.read64(0x0000_100C), None);
+        assert_eq!(map.fetch16(0x0000_100F), None);
+        assert!(!map.write32(0x0000_100E, 0xDEAD_BEEF));
+        assert!(!map.write64(0x0000_100C, 0x1122_3344_5566_7788));
+        assert!(!map.write_burst(0x0000_1000, &[0xCC; BURST]));
+        assert_eq!(map.read_burst(0x0000_1000), None);
+        // Backing bytes past the 16-byte window remain completely untouched!
+        assert!(backing[16..].iter().all(|&b| b == 0xAA));
+
+        // Mirrored window: unaligned access crossing the backing mirror end must miss.
+        let mut mirror_ram = vec![0_u8; 0x1000];
+        let mut mirror_map = FastRamMap::new();
+        mirror_map
+            .map_ram_slice(0x0C00_0000, 0x0C00_2000, &mut mirror_ram, true)
+            .unwrap();
+        assert!(mirror_map.write_burst(0x0C00_0FE0, &[0x11; BURST]));
+        assert!(!mirror_map.write_burst(0x0C00_0FF0, &[0x22; BURST]));
+        assert_eq!(mirror_map.read32(0x0C00_0FFE), None);
+    }
+
+    #[test]
+    fn code_page_bitmap_tracks_clears_and_handles_29bit_wraparound() {
         let mut bitmap = CodePageBitmap::new();
         assert!(!bitmap.intersects_range(0x0C00_1000, 4));
         bitmap.mark_page(u64::from(0x0C00_1000_u32) >> 10);
@@ -1376,6 +1474,27 @@ mod tests {
         bitmap.clear_range(0x0C00_1000, 32);
         assert_eq!(bitmap.marked_pages(), 0);
         assert!(!bitmap.intersects_range(0x0C00_1000, 4));
+
+        // 29-bit physical wraparound (`0x1FFF_FC00`, len `0x800` -> last page + page 0).
+        let last_phys_page = (super::PHYSICAL_CODE_PAGES as u64) - 1;
+        bitmap.mark_page(last_phys_page);
+        bitmap.mark_page(0);
+        bitmap.mark_page(2);
+        assert_eq!(bitmap.marked_pages(), 3);
+        assert!(bitmap.intersects_range(0x1FFF_FC00, 0x800));
+        bitmap.clear_range(0x1FFF_FC00, 0x800);
+        assert!(!bitmap.has_code(last_phys_page));
+        assert!(!bitmap.has_code(0));
+        assert!(bitmap.has_code(2));
+        assert_eq!(bitmap.marked_pages(), 1);
+
+        // Wraparound touching only page 0 (tail unmarked, head marked).
+        bitmap.mark_page(0);
+        assert!(bitmap.intersects_range(0x1FFF_FC00, 0x800));
+        // Full 29-bit physical space span covers and clears everything.
+        assert!(bitmap.intersects_range(0x0000_0000, 0x2000_0000));
+        bitmap.clear_range(0x0000_0000, 0x2000_0000);
+        assert_eq!(bitmap.marked_pages(), 0);
     }
 
     #[test]
