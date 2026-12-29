@@ -234,7 +234,7 @@ fn lightgun_lifecycle_and_pod() {
     assert_eq!(LightGun::from_state(state), Err(StateError::InvalidScalar));
 
     let mut bad_aim = encoded.clone();
-    bad_aim[field_value_offset::<lightgun::State>(3) + 1] = 0x04;
+    bad_aim[field_value_offset::<lightgun::State>(3)] = 0x04;
     let state: lightgun::State = decode_pod(&bad_aim).expect("u16 decodes");
     assert_eq!(LightGun::from_state(state), Err(StateError::InvalidScalar));
 
@@ -318,7 +318,7 @@ fn arcade_stick_descriptor_condition_and_pod() {
     assert_eq!(ArcadeStick::from_state(decoded), Ok(arcade));
 
     let mut bad_arcade = encoded;
-    bad_arcade[field_value_offset::<ArcadeStickState>(2) + 1] = 0x00;
+    bad_arcade[field_value_offset::<ArcadeStickState>(2)] = 0x00;
     let state: ArcadeStickState = decode_pod(&bad_arcade).expect("u16 decodes");
     assert_eq!(
         ArcadeStick::from_state(state),
@@ -365,7 +365,7 @@ fn twin_stick_descriptors_conditions_lifecycle_and_pod() {
     assert_eq!(TwinStick::from_state(decoded), Ok(twin));
 
     let mut bad_twin = encoded;
-    bad_twin[field_value_offset::<TwinStickState>(2)] &= !TwinStickButtons::C.to_le_bytes()[0];
+    bad_twin[field_value_offset::<TwinStickState>(2) + 1] &= !TwinStickButtons::C.to_be_bytes()[1];
     let state: TwinStickState = decode_pod(&bad_twin).expect("u16 decodes");
     assert_eq!(TwinStick::from_state(state), Err(StateError::InvalidScalar));
 
