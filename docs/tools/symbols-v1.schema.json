@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Tower-of-Power/topemu/docs/tools/symbols-v1.schema.json",
+  "title": "TopEmu scoped symbols, version 1",
+  "description": "Imported labels and source starts of one mapping window. Register the sibling CDL schema locally. ADR-0086 defines the window. Readers additionally check u64 bounds, UTF-8 byte lengths, window membership, duplicates and the budgets in mcp.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "mapping", "symbols", "sources"],
+  "properties": {
+    "schema": { "const": "topemu.symbols/1" },
+    "mapping": { "$ref": "#/$defs/mapping" },
+    "symbols": {
+      "description": "Written by ascending address. The first row at an address is its display name, so the order there is significant.",
+      "type": "array", "minItems": 1, "maxItems": 65536,
+      "items": { "$ref": "#/$defs/symbol" }
+    },
+    "sources": {
+      "description": "Exact instruction starts, written by ascending address. The first row at an address is displayed.",
+      "type": "array", "maxItems": 65536,
+      "items": { "$ref": "#/$defs/source" }
+    }
+  },
+  "$defs": {
+    "mapping": {
+      "description": "One contiguous window in one installation occurrence. Physical offsets are bytes in the store, [physical_start, physical_end). Address A starts at physical_start + (A - logical_start) * bytes_per_unit.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "producer", "store", "space", "bytes_per_unit", "logical_start",
+        "physical_start", "physical_end", "segment", "ordinal"
+      ],
+      "properties": {
+        "producer": { "$ref": "cdl-v2.schema.json#/$defs/id" },
+        "store": { "$ref": "cdl-v2.schema.json#/$defs/id" },
+        "space": { "$ref": "cdl-v2.schema.json#/$defs/u32" },
+        "bytes_per_unit": { "type": "integer", "minimum": 1, "maximum": 255 },
+        "logical_start": { "$ref": "cdl-v2.schema.json#/$defs/decimal" },
+        "physical_start": { "$ref": "cdl-v2.schema.json#/$defs/decimal" },
+        "physical_end": { "$ref": "cdl-v2.schema.json#/$defs/positive_decimal" },
+        "segment": { "$ref": "cdl-v2.schema.json#/$defs/decimal" },
+        "ordinal": { "$ref": "cdl-v2.schema.json#/$defs/decimal" }
+      }
+    },
+    "symbol": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["address", "name", "origin", "provenance"],
+      "properties": {
+        "address": {
+          "description": "Logical address in producer units.",
+          "$ref": "cdl-v2.schema.json#/$defs/decimal"
+        },
+        "name": {
+          "type": "string", "maxLength": 1024,
+          "pattern": "^([A-Za-z_$@]|\\.[A-Za-z0-9_.$@])[A-Za-z0-9_.$@]*$"
+        },
+        "origin": {
+          "description": "File or tool that supplied the name. At most 256 UTF-8 bytes. Never opened.",
+          "type": "string", "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]+$"
+        },
+        "provenance": {
+          "description": "The claim behind the name. It implies neither execution nor display priority.",
+          "enum": ["observed", "inferred", "user", "unknown"]
+        }
+      }
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["address", "file", "line"],
+      "properties": {
+        "address": {
+          "description": "Logical address in producer units, below 4294967295.",
+          "$ref": "cdl-v2.schema.json#/$defs/decimal"
+        },
+        "file": {
+          "description": "At most 4096 UTF-8 bytes. Never opened.",
+          "type": "string", "maxLength": 4096,
+          "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]+$"
+        },
+        "line": { "type": "integer", "minimum": 1, "maximum": 4294967295 }
+      }
+    }
+  }
+}

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use super::{BUS, CPU, Fake, call, open};
+use super::{BUS, CPU, Fake, call, interchange::shape, open};
 use crate::{LoadRequest, Machine, Opener, Server};
 use core::num::NonZeroU8;
 use serde_json::{Value, json};
@@ -273,5 +273,168 @@ fn mlb_symbols_round_trip_without_moving_the_cut() {
         call(&mut server, "symbols.export", export)
             .unwrap_err()
             .contains("stale")
+    );
+}
+
+const CDL: &str = include_str!("../../../../docs/tools/cdl-v2.schema.json");
+const SYMBOLS: &str = include_str!("../../../../docs/tools/symbols-v1.schema.json");
+
+fn document() -> Value {
+    json!({
+        "schema": "topemu.symbols/1",
+        "mapping": {"producer":12, "store":6, "space":BUS.0, "bytes_per_unit":1,
+            "logical_start":"0", "physical_start":"0", "physical_end":"256",
+            "segment":"1", "ordinal":"1"},
+        "symbols": [
+            {"address":"32", "name":"Entry", "origin":"app.nm", "provenance":"observed"},
+            {"address":"32", "name":".alias", "origin":"notes \"é\"", "provenance":"user"},
+            {"address":"34", "name":"guess", "origin":"scan", "provenance":"inferred"},
+            {"address":"40", "name":"$blob", "origin":"scan", "provenance":"unknown"}
+        ],
+        "sources": [{"address":"32", "file":"src/main file.s", "line":9}]
+    })
+}
+
+fn conforms(document: &Value) -> bool {
+    let cdl: Value = serde_json::from_str(CDL).unwrap();
+    let symbols: Value = serde_json::from_str(SYMBOLS).unwrap();
+    shape(&symbols, &cdl, &symbols, document).is_ok()
+}
+
+#[test]
+fn symbols_json_round_trips_and_conforms_to_the_schema() {
+    let mut server = mapped_session();
+    let before = call(&mut server, "run.status", json!({})).unwrap();
+    let export = json!({"cpu":"m68k", "scope":scope()});
+    assert!(
+        call(&mut server, "symbols.export", export.clone())
+            .unwrap_err()
+            .contains("no symbols loaded")
+    );
+    let doc = document();
+    assert!(conforms(&doc));
+    let mut load = json!({"cpu":"m68k", "format":"json", "scope":scope(),
+        "input":doc.to_string()});
+    let loaded = call(&mut server, "symbols.load", load.clone()).unwrap();
+    assert_eq!(loaded["loaded"], 4);
+    let first = call(&mut server, "symbols.export", export.clone()).unwrap();
+    let text = first["document"].as_str().unwrap();
+    assert_eq!(serde_json::from_str::<Value>(text).unwrap(), doc);
+    load["input"] = text.into();
+    call(&mut server, "symbols.load", load.clone()).unwrap();
+    assert_eq!(
+        call(&mut server, "symbols.export", export.clone()).unwrap(),
+        first
+    );
+    load["origin"] = json!("other");
+    assert!(call(&mut server, "symbols.load", load.clone()).is_err());
+
+    // Text imports reach the same document.
+    load["format"] = json!("nm");
+    load["origin"] = json!("app.nm");
+    load["input"] = json!("0022 T Later\n0020 T Entry main.s:9");
+    call(&mut server, "symbols.load", load).unwrap();
+    let exported = call(&mut server, "symbols.export", export.clone()).unwrap();
+    let doc: Value = serde_json::from_str(exported["document"].as_str().unwrap()).unwrap();
+    assert!(conforms(&doc));
+    assert_eq!(
+        doc["symbols"],
+        json!([
+            {"address":"32", "name":"Entry", "origin":"app.nm", "provenance":"user"},
+            {"address":"34", "name":"Later", "origin":"app.nm", "provenance":"user"}
+        ])
+    );
+    assert_eq!(
+        doc["sources"],
+        json!([{"address":"32", "file":"main.s", "line":9}])
+    );
+    assert_eq!(call(&mut server, "run.status", json!({})).unwrap(), before);
+
+    call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    assert!(
+        call(&mut server, "symbols.export", export)
+            .unwrap_err()
+            .contains("stale")
+    );
+}
+
+#[test]
+fn invalid_symbol_documents_fail_the_schema_and_change_nothing() {
+    let mut server = mapped_session();
+    let mut load = json!({"cpu":"m68k", "format":"json", "scope":scope(),
+        "input":document().to_string()});
+    call(&mut server, "symbols.load", load.clone()).unwrap();
+    let export = json!({"cpu":"m68k", "scope":scope()});
+    let before = call(&mut server, "symbols.export", export.clone()).unwrap();
+    for (pointer, value) in [
+        ("/schema", json!("topemu.symbols/2")),
+        ("/mapping/ordinal", json!(1)),
+        ("/mapping/producer", json!(65536)),
+        ("/symbols", json!([])),
+        ("/symbols/3/address", json!("040")),
+        ("/symbols/3/name", json!(".")),
+        ("/symbols/3/name", json!("two words")),
+        ("/symbols/3/origin", json!("")),
+        ("/symbols/3/provenance", json!("static_reachable")),
+        ("/sources/0/file", json!("a\nb")),
+        ("/sources/0/line", json!(0)),
+        ("/sources/0", json!({"address":"32", "file":"main.s"})),
+    ] {
+        let mut doc = document();
+        *doc.pointer_mut(pointer).unwrap() = value;
+        assert!(!conforms(&doc), "{pointer}");
+        load["input"] = doc.to_string().into();
+        assert!(
+            call(&mut server, "symbols.load", load.clone()).is_err(),
+            "{pointer}"
+        );
+        assert_eq!(
+            call(&mut server, "symbols.export", export.clone()).unwrap(),
+            before
+        );
+    }
+}
+
+#[test]
+fn json_and_mlb_exports_share_one_import() {
+    let mut server = mapped_session();
+    let mut load = json!({"cpu":"m68k", "format":"mlb", "space":"MdPrgRom", "scope":scope(),
+        "input":"MdPrgRom:0020:@Entry:note\nMdPrgRom:0030-003F:Table\nMdPrgRom:0040:Plain\n"});
+    call(&mut server, "symbols.load", load.clone()).unwrap();
+    let json_export = json!({"cpu":"m68k", "scope":scope()});
+    let exported = call(&mut server, "symbols.export", json_export.clone()).unwrap();
+    // JSON holds neither the comment nor the range.
+    assert_eq!(exported["omitted"], 2);
+    let doc: Value = serde_json::from_str(exported["document"].as_str().unwrap()).unwrap();
+    assert!(conforms(&doc));
+    assert_eq!(
+        doc["symbols"][0],
+        json!({"address":"32", "name":"@Entry", "origin":"inline", "provenance":"user"})
+    );
+    let mlb_export = json!({"cpu":"m68k", "format":"mlb", "space":"MdPrgRom", "scope":scope()});
+    for (export, key, value) in [
+        (&json_export, "space", "MdPrgRom"),
+        (&mlb_export, "path", "unused.mlb"),
+    ] {
+        let mut wrong = export.clone();
+        wrong[key] = value.into();
+        assert!(call(&mut server, "symbols.export", wrong).is_err());
+    }
+
+    load["format"] = json!("json");
+    load["input"] = exported["document"].clone();
+    assert!(call(&mut server, "symbols.load", load.clone()).is_err());
+    load.as_object_mut().unwrap().remove("space");
+    assert_eq!(
+        call(&mut server, "symbols.load", load).unwrap()["loaded"],
+        3
+    );
+    let again = call(&mut server, "symbols.export", json_export).unwrap();
+    assert_eq!(again["document"], exported["document"]);
+    assert_eq!(again["omitted"], 0);
+    let output = call(&mut server, "symbols.export", mlb_export).unwrap();
+    assert_eq!(
+        output["text"],
+        "MdPrgRom:0020:@Entry\nMdPrgRom:0030:Table\nMdPrgRom:0040:Plain\n"
     );
 }

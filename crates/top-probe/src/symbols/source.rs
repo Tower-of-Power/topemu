@@ -469,6 +469,15 @@ impl SourceLines {
         Ok(())
     }
 
+    /// Every located row start, by address. The last one at an address is the
+    /// one [`Self::line_for`] reports.
+    pub(super) fn starts(&self) -> impl Iterator<Item = (u32, &str, u32)> {
+        self.spans.iter().filter_map(move |span| {
+            let (file, line) = span.location?;
+            Some((span.row_start, self.files[file].path.as_str(), line))
+        })
+    }
+
     fn push_row(&mut self, address: u32, len: u32, location: Option<Position>) {
         let (pc, limit) = if self.linear {
             (address, address.saturating_add(len))
