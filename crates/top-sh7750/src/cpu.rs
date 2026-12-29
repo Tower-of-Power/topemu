@@ -216,6 +216,32 @@ impl Cpu {
         self.clocks
     }
 
+    /// Sets the core clock count of the last finished step (used by the
+    /// crate-internal Play block executor to keep `Cpu::clocks` bit-identical
+    /// to Exact).
+    pub(crate) const fn set_clocks(&mut self, clocks: u32) {
+        self.clocks = clocks;
+    }
+
+    /// Raises an exception from the crate-internal Play block executor using
+    /// the exact same exception-entry path as [`Cpu::step`].
+    pub(crate) fn raise_exception_from_play(
+        &mut self,
+        exception: Exception,
+        address: Option<u32>,
+        in_slot: bool,
+        clocks_so_far: u32,
+    ) -> Event {
+        self.clocks = clocks_so_far;
+        let stop = Stop::Raise(exception, address);
+        let stopped = if in_slot {
+            StepError::Slot(stop)
+        } else {
+            StepError::Instruction(stop)
+        };
+        self.stop(stopped)
+    }
+
     /// Takes a reset: power-on, manual, H-UDI or a TLB multiple hit. The
     /// registers the documents call undefined keep their values.
     pub fn reset(&mut self, kind: Exception) {

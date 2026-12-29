@@ -268,6 +268,67 @@ impl Ubc {
         self.channels[A].on() || self.channels[B].on()
     }
 
+    /// True when UBC comparators are enabled or have pending match hits from a
+    /// step in progress.
+    #[must_use]
+    pub(crate) const fn active(&self) -> bool {
+        self.on() || self.hits != 0
+    }
+
+    /// Non-mutating check of whether a break-before will trigger at `pc` under
+    /// `asid` (assuming `!cpu.mid_step() && !cpu.asleep() && SR.BL == 0`).
+    #[must_use]
+    pub(crate) fn would_break_before(&self, pc: u32, asid: u32) -> bool {
+        let a = self.brcr & PCB[A] == 0 && self.channels[A].fetch(pc, asid);
+        let b = self.brcr & PCB[B] == 0 && self.channels[B].fetch(pc, asid);
+        if self.brcr & SEQ == 0 {
+            a || b
+        } else {
+            b && self.armed != 0
+        }
+    }
+
+    /// Non-mutating check of whether a break-before will trigger on the delay
+    /// slot at `slot_pc` of a delayed branch at `branch_pc` under `asid`,
+    /// accounting for `SEQ` mode where channel A matching `branch_pc` arms
+    /// channel B before the slot fetch.
+    #[must_use]
+    pub(crate) fn would_break_before_slot(
+        &self,
+        branch_pc: u32,
+        slot_pc: u32,
+        asid: u32,
+        mid_step: bool,
+    ) -> bool {
+        if self.brcr & SEQ == 0 {
+            return self.would_break_before(slot_pc, asid);
+        }
+        let branch_arms_a =
+            !mid_step && self.brcr & PCB[A] == 0 && self.channels[A].fetch(branch_pc, asid);
+        let armed_after_branch = self.armed != 0 || branch_arms_a;
+        let b = self.brcr & PCB[B] == 0 && self.channels[B].fetch(slot_pc, asid);
+        b && armed_after_branch
+    }
+
+    /// Non-mutating check of whether an after-step break (fetch with `PCB = 1`,
+    /// data access break, pending mid-step hits, or delay-slot break) may
+    /// trigger during a step starting at `pc` under `asid`.
+    #[must_use]
+    pub(crate) fn may_break_after(&self, pc: u32, asid: u32, touches_data_or_slot: bool) -> bool {
+        if self.hits != 0 {
+            return true;
+        }
+        for n in [A, B] {
+            if self.brcr & PCB[n] != 0 && self.channels[n].fetch(pc, asid) {
+                return true;
+            }
+            if touches_data_or_slot && self.channels[n].on() {
+                return true;
+            }
+        }
+        false
+    }
+
     /// [`Cpu::step`] with the break conditions. `asid` is PTEH.ASID.
     pub fn step<M: Bus + ?Sized>(&mut self, cpu: &mut Cpu, bus: &mut M, asid: u32) -> Event {
         if !self.on() && self.hits == 0 {
