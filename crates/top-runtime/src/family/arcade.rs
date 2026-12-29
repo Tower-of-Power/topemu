@@ -23,7 +23,7 @@ use top_host_api::{
 use top_session::{
     ArcadeSession, PauseHandle,
     arcade::{
-        BANK_KEYS, JOYSTICK, WHEEL, board_options, cabinet_save,
+        BANK_KEYS, EEPROM, JOYSTICK, MIE_EEPROM, WHEEL, board_options, cabinet_save,
         devices::{ARCADE_CABINET, ARCADE_P1, ARCADE_P2, ARCADE_P3, ARCADE_P4, DRIVING},
         dip_options, option_schema,
     },
@@ -62,6 +62,16 @@ const SAVES: &[SaveDecl] = &[
     cps3::EEPROM,
     cps3::FRAM,
     cps3::SIMMS,
+    SaveDecl {
+        key: "mie-eeprom",
+        label: "MIE I/O EEPROM",
+        owner: SaveOwner::Content { role: "cartridge" },
+        size: SaveSize::Fixed(128),
+        form: SaveForm::Raw,
+        clock: ClockPart::None,
+        extension: "eep",
+        first: FirstImage::Fill(0xFF),
+    },
 ];
 const PORTS: &[PortDecl] = &[
     PortDecl {
@@ -439,16 +449,39 @@ impl Start {
             }
             _ => Attached::default(),
         };
-        let mut session = ArcadeSession::boot(
+        let (eeprom_main, eeprom_mie) = match (&mut files, self.game.driver.board_id) {
+            (Some(store), BoardId::Naomi) => {
+                let main_len = self.game.driver.nvram[1].length as u64;
+                let mie_len = self.game.driver.nvram[2].length as u64;
+                let main =
+                    store.attach(EEPROM, &self.files(EEPROM)?, FileSize::Exactly(main_len))?;
+                let mie = store.attach(
+                    MIE_EEPROM,
+                    &self.files(MIE_EEPROM)?,
+                    FileSize::Exactly(mie_len),
+                )?;
+                (main, mie)
+            }
+            _ => (Attached::default(), Attached::default()),
+        };
+        let mut session = ArcadeSession::boot_with_saves(
             self.game,
             &self.regions,
             &self.dips,
             found.memory.as_deref(),
+            eeprom_main.memory.as_deref(),
+            eeprom_mie.memory.as_deref(),
             NonZeroU64::MIN,
         )
         .map_err(|e| io::Error::other(format!("Arcade boot: {e:?}")))?;
         if let (Some(why), Some(id)) = (found.detached, save) {
             session.saves().detach(id, why);
+        }
+        if let Some(why) = eeprom_main.detached {
+            session.saves().detach(EEPROM, why);
+        }
+        if let Some(why) = eeprom_mie.detached {
+            session.saves().detach(MIE_EEPROM, why);
         }
         Ok(Console { session, files })
     }
@@ -828,5 +861,70 @@ mod tests {
         assert!(frame.visible && frame.peak > 0);
         std::fs::write(sound_path, vec![0; sound.len()]).unwrap();
         assert!(load().is_err());
+    }
+
+    #[test]
+    fn naomi_runtime_persists_mie_eeprom_and_defaults_erased_without_file() {
+        use top_core::arcade::romset::naomi::{DIAGNOSTIC_BIOS_BYTES, DIAGNOSTIC_CART_BYTES};
+
+        let scratch = Scratch::new();
+        let game = REGISTRY.game("naomi_diag").unwrap();
+        let regions = assemble_regions(
+            &REGISTRY.resolve(game.set).unwrap(),
+            &[
+                ("naomi_diag.ic27", DIAGNOSTIC_BIOS_BYTES),
+                ("naomi_diag.cart", DIAGNOSTIC_CART_BYTES),
+            ][..],
+        )
+        .unwrap();
+        let start = Start {
+            game,
+            regions: Arc::new(regions),
+            dips: vec![1],
+            digest: image_medium("cartridge", descriptor(game)).digest,
+        };
+
+        // 1. Fresh boot without any saved files succeeds with erased EEPROMs (0xFF).
+        let mut first = start.boot(Some(scratch.0.clone().into())).unwrap();
+        assert_eq!(first.session.saves().image(EEPROM).unwrap(), &[0xFF; 128]);
+        assert_eq!(
+            first.session.saves().image(MIE_EEPROM).unwrap(),
+            &[0xFF; 128]
+        );
+        drop(first);
+
+        // 2. Write distinct persisted mainboard + MIE EEPROM files and verify restore.
+        let main_name = start.files(EEPROM).unwrap().memory.unwrap();
+        let mie_name = start.files(MIE_EEPROM).unwrap().memory.unwrap();
+        assert_ne!(main_name, mie_name);
+        let mut main_bytes = [0xFFu8; 128];
+        main_bytes[10] = 0xBE;
+        main_bytes[11] = 0xEF;
+        let mut mie_bytes = [0xFFu8; 128];
+        mie_bytes[0x2A] = 0x5A;
+        std::fs::write(scratch.0.join(&main_name), main_bytes).unwrap();
+        std::fs::write(scratch.0.join(&mie_name), mie_bytes).unwrap();
+
+        let mut loaded = start.boot(Some(scratch.0.clone().into())).unwrap();
+        assert_eq!(loaded.session.saves().image(EEPROM).unwrap(), &main_bytes);
+        assert_eq!(
+            loaded.session.saves().image(MIE_EEPROM).unwrap(),
+            &mie_bytes
+        );
+
+        // Flush through SaveMedia and confirm both EEPROM files remain intact on reboot.
+        let mut media = SaveMedia::take(&mut loaded).unwrap().unwrap();
+        media
+            .commit(std::time::Duration::ZERO, &mut loaded)
+            .unwrap();
+        media.close(&mut loaded).unwrap();
+        drop(loaded);
+
+        let mut rebooted = start.boot(Some(scratch.0.clone().into())).unwrap();
+        assert_eq!(rebooted.session.saves().image(EEPROM).unwrap(), &main_bytes);
+        assert_eq!(
+            rebooted.session.saves().image(MIE_EEPROM).unwrap(),
+            &mie_bytes
+        );
     }
 }

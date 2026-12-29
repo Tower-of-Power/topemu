@@ -474,3 +474,117 @@ fn model1_session_keeps_independent_battery_eeprom_and_sample_phase() {
     };
     assert_eq!(c.driving_inputs(), Some([0x7d, 0x39, 0x31]));
 }
+
+fn build_naomi_mie_write_rom(addr: u8, val: u8) -> Vec<u8> {
+    use top_core::arcade::drivers::naomi::{MIE_CMD_SUB, MIE_SUB_EEPROM_WRITE};
+
+    let mie_hdr = u32::from_le_bytes([MIE_CMD_SUB, 0x20, 0x00, 1]);
+    let mie_cmd = u32::from_le_bytes([MIE_SUB_EEPROM_WRITE, addr, val, 0x00]);
+    let writes: [(u32, u32); 9] = [
+        (0xAC01_0000, (1 << 31) | 1),
+        (0xAC01_0004, 0x0C01_1000),
+        (0xAC01_0008, mie_hdr),
+        (0xAC01_000C, mie_cmd),
+        (0xA05F_6C8C, 0x6155_405F), // SB_MDAPRO
+        (0xA05F_6C80, 0x0200_0000), // SB_MSYS
+        (0xA05F_6C04, 0x0C01_0000), // SB_MDSTAR
+        (0xA05F_6C14, 1),           // SB_MDEN
+        (0xA05F_6C18, 1),           // SB_MDST
+    ];
+    let mut code: Vec<u16> = Vec::new();
+    let mut lits: Vec<(usize, u32)> = Vec::new();
+    for (target, word) in writes {
+        lits.push((code.len(), target));
+        code.push(0xD000);
+        lits.push((code.len(), word));
+        code.push(0xD100);
+        code.push(0x2012);
+    }
+    code.extend_from_slice(&[0x001B, 0xAFFD, 0x0009]);
+    if code.len() % 2 != 0 {
+        code.push(0x0009);
+    }
+    let pool_base = code.len() * 2;
+    for (slot, (idx, word)) in lits.into_iter().enumerate() {
+        let base_pc = ((idx * 2) & !3) + 4;
+        let disp = (pool_base + slot * 4 - base_pc) / 4;
+        code[idx] |= u16::try_from(disp).unwrap();
+        let [b0, b1, b2, b3] = word.to_le_bytes();
+        code.push(u16::from_le_bytes([b0, b1]));
+        code.push(u16::from_le_bytes([b2, b3]));
+    }
+    let mut rom = Vec::with_capacity(code.len() * 2);
+    for w in code {
+        rom.extend_from_slice(&w.to_le_bytes());
+    }
+    rom
+}
+
+#[test]
+fn naomi_session_persists_mie_eeprom_and_defaults_erased_without_file() {
+    use top_core::arcade::{
+        LoadOp, RomEntry, RomFlags, RomSetDef, Signature,
+        drivers::naomi,
+        romset::naomi::{self as naomi_sets, DIAGNOSTIC_BIOS_BYTES, DIAGNOSTIC_CART_BYTES},
+    };
+
+    let diag = REGISTRY.game("naomi_diag").unwrap();
+    let diag_regions = assemble_regions(
+        &REGISTRY.resolve(diag.set).unwrap(),
+        &[
+            ("naomi_diag.ic27", DIAGNOSTIC_BIOS_BYTES),
+            ("naomi_diag.cart", DIAGNOSTIC_CART_BYTES),
+        ][..],
+    )
+    .unwrap();
+    let mut fresh = ArcadeSession::boot(diag, &diag_regions, &[1], None, NonZeroU64::MIN).unwrap();
+    assert_eq!(fresh.saves().image(NVRAM).unwrap().len(), 32_768);
+    assert_eq!(fresh.saves().image(EEPROM).unwrap(), &[0xFF; 128]);
+    assert_eq!(fresh.saves().image(MIE_EEPROM).unwrap(), &[0xFF; 128]);
+
+    let rom = build_naomi_mie_write_rom(0x2A, 0x5A);
+    let sig = Signature::of(&rom);
+    let set = Box::leak(Box::new(RomSetDef {
+        regions: Box::leak(Box::new([naomi_sets::boot_eprom_region()])),
+        entries: Box::leak(Box::new([RomEntry {
+            name: "naomi_diag.ic27",
+            region: naomi_sets::BOOT_EPROM,
+            offset: 0,
+            length: rom.len(),
+            sha1: sig.sha1,
+            crc32: sig.crc32,
+            op: LoadOp::Raw,
+            flags: RomFlags::NONE,
+        }])),
+        ..RomSetDef::empty("naomi_diag_mie_save")
+    }));
+    let regions = assemble_regions(
+        &REGISTRY.resolve(set).unwrap(),
+        &[("naomi_diag.ic27", rom.as_slice())][..],
+    )
+    .unwrap();
+    let game = Box::leak(Box::new(GameDef {
+        title: "NAOMI MIE Save Test",
+        driver: &naomi::DRIVER,
+        set,
+    }));
+
+    let mut writer = ArcadeSession::boot(game, &regions, &[1], None, NonZeroU64::MIN).unwrap();
+    run(&mut writer, 1);
+    let saved_mie = writer.saves().image(MIE_EEPROM).unwrap().to_vec();
+    assert_eq!(saved_mie[0x2A], 0x5A);
+    assert_eq!(writer.saves().image(EEPROM).unwrap()[0x2A], 0xFF);
+
+    let mut rebooted = ArcadeSession::boot_with_saves(
+        game,
+        &regions,
+        &[1],
+        None,
+        None,
+        Some(&saved_mie),
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    assert_eq!(rebooted.saves().image(MIE_EEPROM).unwrap()[0x2A], 0x5A);
+    assert_eq!(rebooted.saves().image(EEPROM).unwrap()[0x2A], 0xFF);
+}

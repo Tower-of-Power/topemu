@@ -203,6 +203,13 @@ impl ArcadeMachine {
         }
     }
     #[must_use]
+    pub fn eeprom_mie(&self) -> Option<&[u8]> {
+        match self {
+            Self::Naomi(c) => Some(c.eeprom_mie()),
+            _ => None,
+        }
+    }
+    #[must_use]
     pub fn inputs(&self) -> CabinetInput {
         match self {
             Self::TestBoard(board) => board.state.input,

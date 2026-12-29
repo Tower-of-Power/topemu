@@ -16,9 +16,10 @@ use crate::{
     LoadOp, LoadedRegions, PlayerInput as Player, REGISTRY, RomEntry, RomFlags, RomSetDef,
     Signature, assemble_regions,
     drivers::naomi::{
-        self, HEIGHT, MIE_CMD_SUB, MIE_JVS_STATUS_OK, MIE_SUB_DIP_SAMPLE, MIE_SUB_EEPROM_READ,
-        MIE_SUB_EEPROM_WRITE, MIE_SUB_JVS_RECV, MIE_SUB_JVS_RECV_THEN_SEND, MIE_SUB_JVS_RETAIN,
-        MIE_SUB_JVS_SEND, MIE_SUB_JVS_SEND_RETAINED, NaomiG1, PROTECTED_CART_OPTION, Saves, WIDTH,
+        self, HEIGHT, MIE_CMD_SUB, MIE_JVS_STATUS_OK, MIE_JVS_STATUS_OVERFLOW, MIE_SUB_DIP_SAMPLE,
+        MIE_SUB_EEPROM_READ, MIE_SUB_EEPROM_WRITE, MIE_SUB_JVS_RECV, MIE_SUB_JVS_RECV_THEN_SEND,
+        MIE_SUB_JVS_RETAIN, MIE_SUB_JVS_SEND, MIE_SUB_JVS_SEND_RETAINED, NaomiG1,
+        PROTECTED_CART_OPTION, Saves, WIDTH,
     },
 };
 use alloc::{boxed::Box, vec, vec::Vec};
@@ -1342,4 +1343,206 @@ fn naomi_m1_savestate_file_and_rewind_bit_identical() {
     );
     assert_eq!(wrong_dips.cut(), Time::arcade(0));
     assert_eq!(wrong_dips.machine().nvram()[0x40], 0x00);
+}
+
+#[test]
+fn naomi_m1_mie_jvs_overflow_reports_error_without_truncating() {
+    const TABLE: u32 = 0x0C01_0000;
+    const REPLY_ACK: u32 = 0x0C01_2000;
+    const REPLY_OVERFLOW: u32 = 0x0C01_2200;
+
+    let jvs_reset =
+        encode_jvs_frame(JVS_BROADCAST_ADDR, &[JVS_CMD_RESET, JVS_CMD_RESET_ARG]).unwrap();
+    let jvs_addr = encode_jvs_frame(JVS_BROADCAST_ADDR, &[JVS_CMD_SET_ADDR, 1]).unwrap();
+    // Three stacked IO_IDENT requests exceed MAX_JVS_WIRE (3 * 60 > 128 bytes).
+    let jvs_big =
+        encode_jvs_frame(1, &[JVS_CMD_IO_IDENT, JVS_CMD_IO_IDENT, JVS_CMD_IO_IDENT]).unwrap();
+
+    let mut asm = Sh4Asm::new();
+    asm.write32(P2_MAPLE + SB_MDAPRO, 0x6155_405F);
+    asm.write32(P2_MAPLE + SB_MSYS, 0x0200_0000);
+    asm.write32(P2_MAPLE + SB_MDEN, 1);
+    emit_maple_table_run(
+        &mut asm,
+        TABLE,
+        &[
+            (
+                0,
+                REPLY_ACK,
+                mie_jvs_frame_words(MIE_SUB_JVS_SEND, &jvs_reset),
+            ),
+            (
+                0,
+                REPLY_ACK,
+                mie_jvs_frame_words(MIE_SUB_JVS_SEND, &jvs_addr),
+            ),
+            (
+                0,
+                REPLY_ACK,
+                mie_jvs_frame_words(MIE_SUB_JVS_SEND, &jvs_big),
+            ),
+            (0, REPLY_OVERFLOW, mie_cmd_words(MIE_SUB_JVS_RECV, &[])),
+        ],
+    );
+    asm.sleep_loop();
+
+    let regions = assemble_naomi_regions(&asm.finish(), None);
+    let mut system = Arcade::power_on(BoardId::Naomi, &regions, 1, None, NonZeroU64::MIN).unwrap();
+    run(&mut system, 30_000_000);
+
+    let ram = cabinet(&system).board().main_ram().bytes();
+    let off = (REPLY_OVERFLOW & 0x01FF_FFFF) as usize;
+    let hdr = RawHeader::from_word(u32::from_le_bytes([
+        ram[off],
+        ram[off + 1],
+        ram[off + 2],
+        ram[off + 3],
+    ]));
+    assert_eq!(hdr.command, Command::DataTransfer as u8);
+    let meta = [ram[off + 4], ram[off + 5], ram[off + 6], ram[off + 7]];
+    assert_eq!(meta[0], MIE_JVS_STATUS_OVERFLOW);
+    assert_eq!(meta[1], 0);
+}
+
+#[test]
+fn naomi_m1_rejects_past_deadlines_on_restore() {
+    use top_arcade_naomi::io::NATIVE_SAMPLE_PERIOD;
+    use top_state::xxh64;
+
+    let mut asm = Sh4Asm::new();
+    asm.write8(P2_SRAM + 0x10, 0x77);
+    asm.sleep_loop();
+    let regions = assemble_naomi_regions(&asm.finish(), None);
+    let mut system = Arcade::power_on(BoardId::Naomi, &regions, 1, None, NonZeroU64::MIN).unwrap();
+    let cut_tick = NATIVE_SAMPLE_PERIOD + 500_000;
+    run(&mut system, cut_tick);
+
+    let cab = cabinet(&system);
+    let naomi_cfg = naomi::Config {
+        board: *cab.boot_memory().config(),
+        cart: cab.cartridge().descriptor(),
+    };
+    let good = cab.scalars();
+    assert_eq!(
+        good.validate_cut(&naomi_cfg, Time::arcade(cut_tick)),
+        Ok(())
+    );
+
+    let past = cut_tick - 1;
+    let mutations: [fn(&mut naomi::Scalars, u64); 5] = [
+        |s, _| s.board.schedule.sample = NATIVE_SAMPLE_PERIOD,
+        |s, t| s.board.schedule.channels[0] = Some(t),
+        |s, t| s.board.schedule.sort = Some(t),
+        |s, t| s.board.schedule.dmac = Some(t),
+        |s, t| s.board.schedule.maple = Some(t),
+    ];
+    for mutate in mutations {
+        let mut stale = good;
+        mutate(&mut stale, past);
+        assert_eq!(
+            stale.validate_cut(&naomi_cfg, Time::arcade(cut_tick)),
+            Err(StateError::InvalidScalar)
+        );
+    }
+
+    // Patch `sample` inside a real v2 state file's `ANMB` chunk to a past deadline
+    // with a valid chunk checksum, and confirm `arcade_load_file` rejects it without
+    // mutating live state.
+    let mut scratch = system.state_scratch();
+    let (size, count) = system.arcade_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0u8; size];
+    let len = system
+        .arcade_save_file(&mut file, &mut scratch, &[])
+        .unwrap();
+    file.truncate(len);
+
+    let big_endian = good.board.schedule.sample.to_be_bytes();
+    let little_endian = good.board.schedule.sample.to_le_bytes();
+    let mut offset = 22;
+    let mut patched = false;
+    while offset < file.len() {
+        let header = &file[offset..offset + 23];
+        let tag: [u8; 4] = header[..4].try_into().unwrap();
+        let chunk_len = u32::from_be_bytes(header[19..23].try_into().unwrap()) as usize;
+        let end = offset + 23 + chunk_len;
+        if tag == naomi::CHUNK_BOARD {
+            let body = &mut file[offset + 23..end];
+            if let Some(pos) = body.windows(8).position(|w| w == big_endian) {
+                body[pos..pos + 8].copy_from_slice(&NATIVE_SAMPLE_PERIOD.to_be_bytes());
+                patched = true;
+            } else if let Some(pos) = body.windows(8).position(|w| w == little_endian) {
+                body[pos..pos + 8].copy_from_slice(&NATIVE_SAMPLE_PERIOD.to_le_bytes());
+                patched = true;
+            }
+            let sum = xxh64(0, &file[offset..end]);
+            file[end..end + 8].copy_from_slice(&sum.to_be_bytes());
+            break;
+        }
+        offset = end + 8;
+    }
+    assert!(patched, "located Schedule::sample inside ANMB chunk");
+
+    let mut fresh = Arcade::power_on(BoardId::Naomi, &regions, 1, None, NonZeroU64::MIN).unwrap();
+    assert!(
+        fresh
+            .arcade_load_file(&file, &mut scratch, &mut Directory::new(count))
+            .is_err()
+    );
+    assert_eq!(fresh.cut(), Time::arcade(0));
+    assert_eq!(fresh.machine().nvram()[0x10], 0x00);
+}
+
+#[test]
+fn naomi_m1_interlaced_15khz_and_progressive_31khz_line_mapping() {
+    const FIELD1_FB: u32 = 0x0080_0000;
+    const FIELD2_FB: u32 = 0x0081_0000;
+
+    let mut asm = Sh4Asm::new();
+    // Fill field 1 (even lines) with pure RGB565 blue (0x001F) and field 2 (odd lines) with red (0xF800).
+    for row in 0..8u32 {
+        for word_idx in 0..8u32 {
+            let off = row * 32 + word_idx * 4;
+            asm.write32(P2_VRAM32 + FIELD1_FB + off, 0x001F_001F);
+            asm.write32(P2_VRAM32 + FIELD2_FB + off, 0xF800_F800);
+        }
+        asm.flush_pool();
+    }
+    for (offset, value) in [
+        (reg::SOFTRESET, 0),
+        (reg::SPG_CONTROL, 1 << 4),             // interlace = true
+        (reg::SPG_LOAD, (0x3F << 16) | 0x0359), // 64 frame lines -> 32 lines per field
+        (reg::FB_R_CTRL, (1 << 2) | 1),         // RGB565, enable, line_repeat = 1
+        (reg::FB_R_SOF1, FIELD1_FB),
+        (reg::FB_R_SOF2, FIELD2_FB),
+        (reg::FB_R_SIZE, (1 << 20) | (7 << 10) | 7), // 16 px wide, 8 lines/field
+        (reg::VO_CONTROL, 0),
+        (reg::VO_STARTY, (4 << 16) | 4), // both fields start at line 4
+    ] {
+        asm.write32(P2_CORE + offset, value);
+    }
+    asm.sleep_loop();
+
+    let regions = assemble_naomi_regions(&asm.finish(), None);
+    let mut system = Arcade::power_on(BoardId::Naomi, &regions, 0, None, NonZeroU64::MIN).unwrap();
+    // Advance across two full interlaced fields (32 + 32 = 64 field lines).
+    let two_fields = 64 * 858 * DOT_HALF_PERIOD + 100_000;
+    let out = run(&mut system, two_fields);
+    assert_eq!(out.frames.len(), 2);
+
+    let (_, ref frame) = out.frames[1];
+    assert_eq!(frame[0], 0xFF00_00F8); // y = 0 (field 1, row 0 -> blue)
+    assert_eq!(frame[WIDTH], 0xFFF8_0000); // y = 1 (field 2, row 0 -> red)
+    assert_eq!(frame[2 * WIDTH], 0xFF00_00F8); // y = 2 (field 1, row 1 -> blue)
+    assert_eq!(frame[3 * WIDTH], 0xFFF8_0000); // y = 3 (field 2, row 1 -> red)
+
+    // Verify savestate restore refreshes both interlaced fields cleanly.
+    let mut scratch = system.state_scratch();
+    let mut pos = vec![0u8; system.arcade_positional_len()];
+    system.arcade_encode(&mut pos, &mut scratch).unwrap();
+    let mut restored =
+        Arcade::power_on(BoardId::Naomi, &regions, 0, None, NonZeroU64::MIN).unwrap();
+    restored.arcade_decode(&pos, &mut scratch).unwrap();
+    let rgb = restored.machine().frame_rgb().unwrap();
+    assert_eq!(&rgb[0..3], &[0x00, 0x00, 0xF8]);
+    assert_eq!(&rgb[WIDTH * 3..WIDTH * 3 + 3], &[0xF8, 0x00, 0x00]);
 }

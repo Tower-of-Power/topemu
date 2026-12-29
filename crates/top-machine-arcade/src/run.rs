@@ -54,7 +54,27 @@ impl Arcade {
         eeprom: Option<&[u8]>,
         instance: NonZeroU64,
     ) -> Result<System<Self>, StateError> {
+        Self::from_game_with_saves(game, regions, dips, kept, eeprom, None, instance)
+    }
+
+    /// Start with independent retained battery, mainboard EEPROM and optional
+    /// secondary serial memory (such as NAOMI's MIE ×8 `93C46` EEPROM).
+    ///
+    /// # Errors
+    /// Rejects incompatible storage, switches, media or state layout.
+    pub fn from_game_with_saves(
+        game: &'static crate::GameDef,
+        regions: &LoadedRegions,
+        dips: &[u8],
+        kept: Option<&[u8]>,
+        eeprom: Option<&[u8]>,
+        eeprom_mie: Option<&[u8]>,
+        instance: NonZeroU64,
+    ) -> Result<System<Self>, StateError> {
         if eeprom.is_some() && !matches!(game.driver.board_id, BoardId::Model1 | BoardId::Naomi) {
+            return Err(StateError::InvalidScalar);
+        }
+        if eeprom_mie.is_some() && game.driver.board_id != BoardId::Naomi {
             return Err(StateError::InvalidScalar);
         }
         if crate::REGISTRY
@@ -129,7 +149,7 @@ impl Arcade {
                     naomi::Saves {
                         sram: kept,
                         eeprom_main: eeprom,
-                        eeprom_mie: None,
+                        eeprom_mie,
                     },
                 )?),
                 instance,

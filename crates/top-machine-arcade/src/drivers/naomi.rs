@@ -125,7 +125,7 @@ use top_holly::{
         BusDma, Channel, G1Endpoint, G1Fault, G1Poll, G1Readiness, G1Timing, Move, UNIT_BYTES,
     },
     control::Control,
-    core_regs::{CoreRegs, FB_R_CTRL, FbRCtrl, VO_CONTROL, VoControl},
+    core_regs::{CoreRegs, FB_R_CTRL, FbRCtrl, SPG_CONTROL, SpgControl, VO_CONTROL, VoControl},
     maple::{MapleContinuation, MapleEndpoint, MapleHost, MapleReplyPoll, Pattern, RawHeader},
     render::{Duration, RenderControl},
     sb::Interrupts,
@@ -198,6 +198,7 @@ pub const MIE_SUB_JVS_RECV_THEN_SEND: u8 = 0x33;
 pub const MIE_JVS_STATUS_EMPTY: u8 = 0;
 pub const MIE_JVS_STATUS_OK: u8 = 1;
 pub const MIE_JVS_STATUS_FRAME_ERR: u8 = 2;
+pub const MIE_JVS_STATUS_OVERFLOW: u8 = 3;
 
 /// Refusal label for protected/encrypted NAOMI commercial sets and unverified
 /// media boards (M3/M4 boundary).
@@ -317,7 +318,8 @@ impl MieBridgeState {
         if usize::from(self.reply_len) > MAX_MAPLE_REPLY
             || self.reply_cursor > self.reply_len
             || (!self.reply_active && (self.reply_len != 0 || self.reply_cursor != 0))
-            || self.jvs_reply_status > MIE_JVS_STATUS_FRAME_ERR
+            || self.jvs_reply_status > MIE_JVS_STATUS_OVERFLOW
+            || (self.jvs_reply_status != MIE_JVS_STATUS_OK && self.jvs_reply_len != 0)
             || usize::from(self.jvs_reply_len) > MAX_JVS_WIRE
             || usize::from(self.jvs_retained_len) > MAX_JVS_WIRE
             || !self.held_input.valid()
@@ -534,9 +536,13 @@ impl NaomiMieMaple {
 
     fn dispatch_jvs_wire(&mut self, wire: &[u8]) {
         match self.jvs.handle_wire_frame(wire, false) {
+            Ok(Some(reply_wire)) if reply_wire.len() > MAX_JVS_WIRE => {
+                self.state.jvs_reply_len = 0;
+                self.state.jvs_reply_status = MIE_JVS_STATUS_OVERFLOW;
+            }
             Ok(Some(reply_wire)) => {
-                let len = reply_wire.len().min(MAX_JVS_WIRE);
-                self.state.jvs_reply[..len].copy_from_slice(&reply_wire[..len]);
+                let len = reply_wire.len();
+                self.state.jvs_reply[..len].copy_from_slice(&reply_wire);
                 self.state.jvs_reply_len = u8::try_from(len).unwrap_or(0);
                 self.state.jvs_reply_status = MIE_JVS_STATUS_OK;
             }
@@ -1100,9 +1106,16 @@ impl Schedule {
             && module.checked_mul(MODULE_PERIOD).is_some_and(|t| t <= cut)
             && self.crystal <= crystal_cycles(cut)
             && self.sample >= NATIVE_SAMPLE_PERIOD
+            && self.sample >= cut
             && self.sample % NATIVE_SAMPLE_PERIOD == 0
             && self.sample <= cut.saturating_add(NATIVE_SAMPLE_PERIOD)
             && self.host_sample_index == cut.div_ceil(HOST_SAMPLE_PERIOD)
+            && self
+                .channels
+                .into_iter()
+                .chain([self.sort, self.dmac, self.maple])
+                .flatten()
+                .all(|at| at >= cut)
             && self.next_cpu % CORE_PERIOD == 0
             && self.step_start % CORE_PERIOD == 0
             && self.step_start <= self.next_cpu
@@ -1965,7 +1978,14 @@ impl Cabinet {
         if line < picture.first_line {
             return;
         }
-        let y = (line - picture.first_line) as usize;
+        let repeat = picture.line_repeat.max(1);
+        let row = ((line - picture.first_line) / repeat) as usize;
+        let interlaced = SpgControl(regs.read(SPG_CONTROL)).interlace();
+        let y = if interlaced {
+            row * 2 + usize::from(field2)
+        } else {
+            row
+        };
         if y >= HEIGHT {
             return;
         }
@@ -2015,11 +2035,27 @@ impl Cabinet {
     }
 
     fn refresh_frame_from_vram(&mut self) {
-        let field2 = self.board.spg().field2();
-        let first_line = self.board.picture(field2).first_line;
-        for row in 0..HEIGHT {
-            let line = first_line.saturating_add(u32::try_from(row).unwrap_or(0));
-            self.rasterize_line(field2, line);
+        let interlaced = SpgControl(self.board.core().read(SPG_CONTROL)).interlace();
+        if interlaced {
+            for field2 in [false, true] {
+                let pic = self.board.picture(field2);
+                let repeat = pic.line_repeat.max(1);
+                for row in 0..(HEIGHT / 2) {
+                    let line = pic
+                        .first_line
+                        .saturating_add(u32::try_from(row).unwrap_or(0).saturating_mul(repeat));
+                    self.rasterize_line(field2, line);
+                }
+            }
+        } else {
+            let pic = self.board.picture(false);
+            let repeat = pic.line_repeat.max(1);
+            for row in 0..HEIGHT {
+                let line = pic
+                    .first_line
+                    .saturating_add(u32::try_from(row).unwrap_or(0).saturating_mul(repeat));
+                self.rasterize_line(false, line);
+            }
         }
     }
 }
