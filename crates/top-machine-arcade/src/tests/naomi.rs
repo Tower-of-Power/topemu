@@ -33,7 +33,7 @@ use top_arcade_naomi::{
         REG_PIO_ADDR_LO, REG_PIO_DATA,
     },
     io::{
-        DEFAULT_EEPROM_TIMING, DOT_HALF_PERIOD, EEPROM_BYTES, HOST_SAMPLE_PERIOD,
+        DEFAULT_EEPROM_TIMING, DOT_FULL_PERIOD, DOT_HALF_PERIOD, EEPROM_BYTES, HOST_SAMPLE_PERIOD,
         JVS_BROADCAST_ADDR, JVS_CMD_IO_IDENT, JVS_CMD_READ_COINS, JVS_CMD_READ_SWITCHES,
         JVS_CMD_RESET, JVS_CMD_RESET_ARG, JVS_CMD_SET_ADDR, JVS_REPORT_OK, JVS_STATUS_OK,
         SH4_EEPROM_CLK_BIT, SH4_EEPROM_CS_BIT, SH4_EEPROM_DI_BIT, TYPE1_IO_IDENT, decode_jvs_frame,
@@ -1545,4 +1545,69 @@ fn naomi_m1_interlaced_15khz_and_progressive_31khz_line_mapping() {
     let rgb = restored.machine().frame_rgb().unwrap();
     assert_eq!(&rgb[0..3], &[0x00, 0x00, 0xF8]);
     assert_eq!(&rgb[WIDTH * 3..WIDTH * 3 + 3], &[0xF8, 0x00, 0x00]);
+
+    assert_progressive_31khz_line_double_scanout();
+}
+
+fn assert_progressive_31khz_line_double_scanout() {
+    const PROG_FB: u32 = 0x0082_0000;
+
+    let mut asm = Sh4Asm::new();
+    // 240 source lines doubled to 480 output lines (stride = 32 bytes = 16 RGB565 px):
+    // row 0 -> blue (0x001F), row 1 -> green (0x07E0), row 239 -> red (0xF800).
+    for (row, colour) in [(0u32, 0x001F_001Fu32), (1, 0x07E0_07E0), (239, 0xF800_F800)] {
+        for word_idx in 0..8u32 {
+            asm.write32(P2_VRAM32 + PROG_FB + row * 32 + word_idx * 4, colour);
+        }
+        asm.flush_pool();
+    }
+    for (offset, value) in [
+        (reg::SOFTRESET, 0),
+        (reg::SPG_CONTROL, 0),                    // progressive
+        (reg::SPG_LOAD, (0x020C << 16) | 0x0359), // vcount=524, hcount=857
+        // vclk_undivided (bit 23) | RGB565 (bit 2) | line_double (bit 1) | enable (bit 0)
+        (reg::FB_R_CTRL, (1 << 23) | (1 << 2) | (1 << 1) | 1),
+        (reg::FB_R_SOF1, PROG_FB),
+        (reg::FB_R_SIZE, (1 << 20) | (239 << 10) | 7),
+        (reg::VO_CONTROL, 0),
+        (reg::VO_STARTY, 20),
+    ] {
+        asm.write32(P2_CORE + offset, value);
+    }
+    asm.sleep_loop();
+
+    let regions = assemble_naomi_regions(&asm.finish(), None);
+    let mut system = Arcade::power_on(BoardId::Naomi, &regions, 1, None, NonZeroU64::MIN).unwrap();
+    let one_frame = 525 * 858 * DOT_FULL_PERIOD + 2_000_000;
+    let out = run(&mut system, one_frame);
+    assert_eq!(out.frames.len(), 1);
+
+    let (_, ref frame) = out.frames[0];
+    assert_eq!(frame[0], 0xFF00_00F8); // y = 0 (source row 0)
+    assert_eq!(frame[WIDTH], 0xFF00_00F8); // y = 1 (source row 0 doubled)
+    assert_eq!(frame[2 * WIDTH], 0xFF00_FC00); // y = 2 (source row 1)
+    assert_eq!(frame[3 * WIDTH], 0xFF00_FC00); // y = 3 (source row 1 doubled)
+    assert_eq!(frame[478 * WIDTH], 0xFFF8_0000); // y = 478 (source row 239)
+    assert_eq!(frame[479 * WIDTH], 0xFFF8_0000); // y = 479 (source row 239 doubled)
+
+    // Savestate restore must refresh all 480 lines including line-doubled rows 240..479.
+    let mut scratch = system.state_scratch();
+    let mut pos = vec![0u8; system.arcade_positional_len()];
+    system.arcade_encode(&mut pos, &mut scratch).unwrap();
+    let mut restored =
+        Arcade::power_on(BoardId::Naomi, &regions, 1, None, NonZeroU64::MIN).unwrap();
+    restored.arcade_decode(&pos, &mut scratch).unwrap();
+    let rgb = restored.machine().frame_rgb().unwrap();
+    assert_eq!(&rgb[0..3], &[0x00, 0x00, 0xF8]);
+    assert_eq!(&rgb[WIDTH * 3..WIDTH * 3 + 3], &[0x00, 0x00, 0xF8]);
+    assert_eq!(&rgb[2 * WIDTH * 3..2 * WIDTH * 3 + 3], &[0x00, 0xFC, 0x00]);
+    assert_eq!(&rgb[3 * WIDTH * 3..3 * WIDTH * 3 + 3], &[0x00, 0xFC, 0x00]);
+    assert_eq!(
+        &rgb[478 * WIDTH * 3..478 * WIDTH * 3 + 3],
+        &[0xF8, 0x00, 0x00]
+    );
+    assert_eq!(
+        &rgb[479 * WIDTH * 3..479 * WIDTH * 3 + 3],
+        &[0xF8, 0x00, 0x00]
+    );
 }

@@ -1979,12 +1979,11 @@ impl Cabinet {
             return;
         }
         let repeat = picture.line_repeat.max(1);
-        let row = ((line - picture.first_line) / repeat) as usize;
         let interlaced = SpgControl(regs.read(SPG_CONTROL)).interlace();
         let y = if interlaced {
-            row * 2 + usize::from(field2)
+            (((line - picture.first_line) / repeat) as usize) * 2 + usize::from(field2)
         } else {
-            row
+            (line - picture.first_line) as usize
         };
         if y >= HEIGHT {
             return;
@@ -2049,11 +2048,13 @@ impl Cabinet {
             }
         } else {
             let pic = self.board.picture(false);
-            let repeat = pic.line_repeat.max(1);
-            for row in 0..HEIGHT {
-                let line = pic
-                    .first_line
-                    .saturating_add(u32::try_from(row).unwrap_or(0).saturating_mul(repeat));
+            let lines = pic
+                .height
+                .saturating_mul(pic.line_repeat.max(1))
+                .max(u32::try_from(HEIGHT).unwrap_or(u32::MAX))
+                .min(u32::try_from(HEIGHT).unwrap_or(u32::MAX));
+            for offset in 0..lines {
+                let line = pic.first_line.saturating_add(offset);
                 self.rasterize_line(false, line);
             }
         }
