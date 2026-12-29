@@ -723,6 +723,7 @@ pub trait G1Memory {
     fn write_g1_unit(&mut self, address: u32, data: &[u8; UNIT_BYTES]) -> Result<(), G1Fault>;
 }
 
+#[derive(Clone, Copy)]
 struct G1PendingUnit {
     request: Move,
     max_valid: u8,

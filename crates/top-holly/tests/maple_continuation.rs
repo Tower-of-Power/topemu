@@ -183,10 +183,10 @@ fn raw_header_roundtrip_and_xor_checksum() {
         }
     );
     let frame = [req_hdr.to_word(), 0x0000_0015, 0xCAFE_BABE];
-    assert_eq!(
-        xor_checksum(&frame),
-        0x86 ^ 0x20 ^ 0x00 ^ 0x01 ^ 0x15 ^ 0xBE ^ 0xBA ^ 0xFE ^ 0xCA
-    );
+    let expected = [0x86u8, 0x20, 0x00, 0x01, 0x15, 0xBE, 0xBA, 0xFE, 0xCA]
+        .into_iter()
+        .fold(0u8, |acc, byte| acc ^ byte);
+    assert_eq!(xor_checksum(&frame), expected);
 }
 
 #[test]
@@ -679,10 +679,7 @@ fn vblank_delay_reports_waiting_delay_until_delay_over() {
     host.write(SB_MDTSEL, 1, &mut irq);
     host.write(SB_MDEN, 1, &mut irq);
 
-    assert_eq!(
-        host.timeout_ns(),
-        u64::from(0x3A98u32) * u64::from(TIMEOUT_UNIT_NS)
-    );
+    assert_eq!(host.timeout_ns(), 0x3A98 * u64::from(TIMEOUT_UNIT_NS));
     assert_eq!(host.delay_ns(), 2 * u64::from(DELAY_UNIT_NS));
     assert!(host.vblank_out(&mut irq));
 

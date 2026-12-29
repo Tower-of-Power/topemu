@@ -572,7 +572,7 @@ impl MapleHost {
 
 /// Raw 32-bit Maple frame header, keeping the command byte uninterpreted so
 /// vendor commands (such as NAOMI MIE command `0x86`) pass through unmodified.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
 pub struct RawHeader {
     /// Raw command byte (standard console code or vendor command).
     #[id(1)]
@@ -587,17 +587,6 @@ pub struct RawHeader {
     /// descriptor's transmitted word count.
     #[id(4)]
     pub payload_words: u8,
-}
-
-impl Default for RawHeader {
-    fn default() -> Self {
-        Self {
-            command: 0,
-            recipient: 0,
-            sender: 0,
-            payload_words: 0,
-        }
-    }
 }
 
 impl RawHeader {
@@ -767,6 +756,7 @@ pub enum MapleStepOutcome {
     LinePattern { port: u8, pattern: Pattern },
 }
 
+#[derive(Clone, Copy)]
 struct FrameStart {
     port: u8,
     address: u32,
@@ -774,6 +764,7 @@ struct FrameStart {
     reply: Option<u32>,
 }
 
+#[derive(Clone, Copy)]
 struct ChunkReply<'a> {
     now: u64,
     words: &'a [u32],
