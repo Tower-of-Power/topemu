@@ -16,6 +16,7 @@ mod args;
 mod audio;
 mod breakpoints;
 mod catalog;
+mod cdl_mesen;
 mod compare;
 mod coverage;
 mod evidence;

@@ -22,6 +22,7 @@ use crate::{
     Result, ToolError,
     args::Args,
     catalog::Cpu,
+    cdl_mesen,
     inspect::write_file,
     server::{Output, Session},
 };
@@ -159,7 +160,7 @@ pub(crate) fn v2(args: &Args, graph: bool) -> Result<bool> {
         1 if ["filter", "limit", "cursor"]
             .iter()
             .any(|key| args.has(key))
-            || (!graph && args.has("cpu")) =>
+            || (!graph && (args.has("cpu") || args.has("format"))) =>
         {
             Err(ToolError::new("These arguments require version 2."))
         }
@@ -173,15 +174,24 @@ pub(crate) fn v2(args: &Args, graph: bool) -> Result<bool> {
         ]
         .iter()
         .any(|key| args.has(key))
-            || args.text("format").is_some_and(|format| format != "json") =>
+            || args
+                .text("format")
+                .is_some_and(|format| format != "json" && (graph || format != "mesen")) =>
         {
             Err(ToolError::new(
-                "Version 2 requires JSON and physical filters.",
+                "Version 2 requires JSON and physical filters. cdl.export also accepts the mesen format.",
             ))
         }
+        2 if mesen(args) && (args.has("limit") || args.has("cursor")) => Err(ToolError::new(
+            "The mesen format is one whole file. It takes no limit or cursor.",
+        )),
         2 => Ok(true),
         _ => Err(ToolError::new("Unsupported version. Choose 1 or 2.")),
     }
+}
+
+fn mesen(args: &Args) -> bool {
+    args.text("format") == Some("mesen")
 }
 
 fn decimal(value: &Value) -> Result<u64> {
@@ -541,7 +551,8 @@ const REGIONS: &[(CdlFlags, &str)] = &[(EXECUTED, "code"), (DATA, "data")];
 
 struct Projection {
     losses: Losses,
-    claims: Vec<(Location, CdlFlags, usize)>,
+    /// Location, roles, physical byte ordinal and retained observations.
+    claims: Vec<(Location, CdlFlags, usize, u64)>,
     physical_bytes: usize,
     counts: BTreeMap<(StoreId, u64), (u64, u64)>,
 }
@@ -566,7 +577,7 @@ impl Projection {
                     let flags = group
                         .iter()
                         .fold(CdlFlags::NONE, |mask, item| mask | item.1);
-                    claims.push((group[0].0, flags, physical_bytes));
+                    claims.push((group[0].0, flags, physical_bytes, group.len() as u64));
                 }
                 physical_bytes += 1;
             }
@@ -592,7 +603,7 @@ impl Selection {
         let kinds = if graph { REGIONS } else { RANGES };
         let mut rows = Vec::new();
         let mut index = 0;
-        for &(location, flags, byte) in &projection.claims {
+        for &(location, flags, byte, _) in &projection.claims {
             for &(mask, kind) in kinds {
                 if flags.intersects(mask) {
                     if filter.includes(&location) {
@@ -706,6 +717,55 @@ impl Document<'_> {
     }
 }
 
+/// The whole selection as one external file and its loss report.
+fn mesen_file(
+    prefix: &Prefix,
+    projection: &Projection,
+    filter: &Filter,
+    snapshot: Value,
+    effective: Value,
+) -> Result<(Output, Vec<u8>)> {
+    let stores: Vec<_> = prefix
+        .stores
+        .iter()
+        .filter(|s| filter.store.is_none_or(|id| id == s.id))
+        .filter(|s| {
+            filter.producer.is_none_or(|producer| {
+                let store = s.id;
+                prefix.planes.contains(&EvidencePlane { producer, store })
+            })
+        })
+        .copied()
+        .collect();
+    let images: Vec<_> = prefix
+        .images
+        .iter()
+        .filter(|i| filter.generation.is_none_or(|g| g == i.generation))
+        .collect();
+    let claims = projection
+        .claims
+        .iter()
+        .filter(|(location, ..)| filter.includes(location))
+        .map(|&(at, flags, _, observations)| cdl_mesen::Claim {
+            producer: at.producer,
+            store: at.store,
+            start: at.start,
+            mapped: at.logical.is_some(),
+            flags,
+            observations,
+        });
+    let cdl_mesen::Projected { file, mut report } = cdl_mesen::project(&stores, &images, claims);
+    report["schema"] = cdl_mesen::SCHEMA.into();
+    report["snapshot"] = snapshot;
+    report["filter"] = effective;
+    if report.to_string().len() > MAX_INLINE {
+        return Err(ToolError::new(
+            "Evidence header exceeds the response budget.",
+        ));
+    }
+    Ok((report.into(), file))
+}
+
 pub(crate) fn export(
     session: &mut Session,
     args: &Args,
@@ -748,27 +808,34 @@ pub(crate) fn export(
     let serial = session.evidence.serial + u64::from(pending.is_some());
     let id = format!("{}-cdl-{serial}", session.handle);
     let projection = frozen.projection.get_or_init(|| Projection::new(prefix));
-    let selection = Selection::new(projection, &filter, graph);
-    let schema = if graph {
-        "topemu.disassembly/2"
+    let snapshot = prefix.header(&id, &session.info.system, &projection.losses);
+    let path = args.text("path");
+    let (output, bytes) = if mesen(args) {
+        let (output, bytes) = mesen_file(prefix, projection, &filter, snapshot, effective)?;
+        (output, path.map(|_| bytes))
     } else {
-        "topemu.cdl/2"
+        let selection = Selection::new(projection, &filter, graph);
+        let schema = if graph {
+            "topemu.disassembly/2"
+        } else {
+            "topemu.cdl/2"
+        };
+        let mut header = json!({"schema":schema, "snapshot":snapshot, "filter":effective,
+            "page":{"offset":"0", "total":selection.rows.len().to_string()}, "losses":[]});
+        if graph {
+            header["analysis_revision"] = "0".into();
+            header["xrefs"] = json!([]);
+        }
+        let document = Document {
+            prefix,
+            header,
+            section: if graph { "regions" } else { "ranges" },
+            selection,
+        };
+        let output = document.page(cursor, limit)?;
+        (output, path.map(|_| document.file()).transpose()?)
     };
-    let mut header = json!({"schema":schema, "snapshot":prefix.header(&id, &session.info.system, &projection.losses),
-        "filter":effective, "page":{"offset":"0", "total":selection.rows.len().to_string()}, "losses":[]});
-    if graph {
-        header["analysis_revision"] = "0".into();
-        header["xrefs"] = json!([]);
-    }
-    let document = Document {
-        prefix,
-        header,
-        section: if graph { "regions" } else { "ranges" },
-        selection,
-    };
-    let output = document.page(cursor, limit)?;
-    if let Some(path) = args.text("path") {
-        let bytes = document.file()?;
+    if let Some((path, bytes)) = path.zip(bytes) {
         check_access(&frozen.access)?;
         write_file(path, &bytes)?;
     }
