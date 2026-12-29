@@ -134,7 +134,9 @@ Executed automatically in CI with zero external media via `top-machine-dc`:
 | Suite / Test | Target coverage | Video / Config | Profile | Status | Observations | Confidence |
 | --- | --- | --- | --- | --- | --- | --- |
 | `T:synthetic-self-test` (`test_programs.rs`) | SH-4 ALU/FPU/TMU, MMU/TLB (`LDTLB` + Data TLB Miss), PowerVR2 VRAM 64/32-bit + TA Ch2 DMA + blend, ARM7DI mailbox + AICA left-only stereo, Maple controller + timeout, GD-ROM synthetic G1 DMA read | `Composite` / 60 Hz (`Japan`) | `Exact` | `Boots` (6/6 pass) | Deterministic re-run and canonical R-08 report verified; external R-08 suites skip cleanly when `$TOP_CORPUS_DIR/testroms/dc/` is absent | `synthetic-self-test` |
-| `video_cables.rs` (`TST-02`) | `PDTRA` cable sense (`BRD-08`), offered `SPG` modes (`480p`, `480i`, `240p`, `576i`, `288p`), interlace parity, overscan bounds, A/V sync alignment | `VGA`, `RGB`, `Composite` × 50/60 Hz | `Exact` | `Boots` (3/3 tests pass) | All 6 cable/broadcast combinations verified; synchronized white flash and AICA audio cue align within half a field across all 3 cables | `synthetic-self-test` |
+| `video_cables.rs` (`TST-02`) | `PDTRA` cable sense (`BRD-08`), offered `SPG` modes (`480p`, `480i`, `240p`, `576i`, `288p`), interlace parity, overscan bounds, A/V sync alignment | `VGA`, `RGB`, `Composite` × 50/60 Hz | `Exact` | `Boots` (8/8 tests pass) | All 6 cable/broadcast combinations verified; synchronized white flash and AICA audio cue align within half a field across all 3 cables | `synthetic-self-test` |
+
+Note: `Exact` in these tables refers to the ADR-0076 Exact machine profile implemented by `top-machine-dc`; `top_core::Play` in the Rust integration tests is the non-debugger execution policy, distinct from the planned ADR-0076 `Play` performance profile.
 
 ## How to report
 

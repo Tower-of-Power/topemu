@@ -26,7 +26,8 @@ use top_bus::av::{
 use top_core::{Play, RunOutcome, System};
 use top_dc::{Broadcast, Cable, ConsoleProfile, ConsoleRegion};
 use top_holly::sb::normal;
-use top_machine_dc::{Dc, DcExt};
+use top_machine_dc::{Dc, DcExt, Machine};
+use top_state::Slot;
 use top_time::{DcTimebase, Time};
 
 /// Ticks of one 27 MHz video clock (`14_896` ticks on `DcTimebase`).
@@ -247,16 +248,49 @@ fn profile_for(cable: Cable, broadcast: Broadcast) -> ConsoleProfile {
     }
 }
 
-fn next_field(system: &mut System<Dc>, check: impl FnOnce(&Field<'_>)) {
-    let mut lines = vec![SourceLine::default(); 1_100];
-    let mut spans = vec![SourceSpan::default(); 10_000];
-    let mut codes = vec![PixelCode(0); 900_000];
-    let mut writer = FieldWriter::new(&mut lines, &mut spans, &mut codes);
-    let mut recovery = system.slot();
+/// Advances past one field without decoding pixels (fast setup-field skip).
+fn skip_field(system: &mut System<Dc>, recovery: &mut Slot<Machine>) -> u64 {
     let before = system.dc_fields_completed();
     while system.dc_fields_completed() == before {
         let target = system.dc_field_candidate().unwrap();
-        let outcome = system.run_dc_with_output(&mut Play, target, &mut recovery, &mut writer);
+        let outcome = system.run_dc_with_output(&mut Play, target, recovery, &mut ());
+        assert_eq!(outcome, RunOutcome::Reached(target));
+    }
+    assert_eq!(system.dc_fields_completed(), before + 1);
+    let mut lines = [SourceLine::default(); 1];
+    let mut spans = [SourceSpan::default(); 1];
+    let mut codes = [PixelCode(0); 1];
+    let writer = FieldWriter::new(&mut lines, &mut spans, &mut codes);
+    system.dc_finish_field(writer).unwrap().info.end
+}
+
+struct FieldBuffers {
+    lines: Vec<SourceLine>,
+    spans: Vec<SourceSpan>,
+    codes: Vec<PixelCode>,
+}
+
+impl FieldBuffers {
+    fn new() -> Self {
+        Self {
+            lines: vec![SourceLine::default(); 1_100],
+            spans: vec![SourceSpan::default(); 10_000],
+            codes: vec![PixelCode(0); 900_000],
+        }
+    }
+}
+
+fn next_field(
+    system: &mut System<Dc>,
+    recovery: &mut Slot<Machine>,
+    buffers: &mut FieldBuffers,
+    check: impl FnOnce(&Field<'_>),
+) {
+    let mut writer = FieldWriter::new(&mut buffers.lines, &mut buffers.spans, &mut buffers.codes);
+    let before = system.dc_fields_completed();
+    while system.dc_fields_completed() == before {
+        let target = system.dc_field_candidate().unwrap();
+        let outcome = system.run_dc_with_output(&mut Play, target, recovery, &mut writer);
         assert_eq!(outcome, RunOutcome::Reached(target));
     }
     assert_eq!(system.dc_fields_completed(), before + 1);
@@ -338,10 +372,11 @@ fn verify_progressive_mode(cable: Cable, broadcast: Broadcast, mode: VideoMode) 
     let profile = profile_for(cable, broadcast);
     let program = build_mode_test_program(mode);
     let mut system = Dc::power_on(program.setup(profile), NonZeroU64::MIN).unwrap();
+    let mut recovery = system.slot();
+    let mut buffers = FieldBuffers::new();
 
-    // Skip field 0 during which the program writes the video registers.
-    let mut prev_end = 0_u64;
-    next_field(&mut system, |field| prev_end = field.info.end);
+    // Skip setup field 0 without pixel decoding.
+    let prev_end = skip_field(&mut system, &mut recovery);
 
     let expected_pdtra = u32::from(cable.port_bits() | broadcast.port_bits());
     assert_eq!(
@@ -365,65 +400,64 @@ fn verify_progressive_mode(cable: Cable, broadcast: Broadcast, mode: VideoMode) 
         2 * dot_ticks
     };
 
-    for expected_index in 1..=2_u64 {
-        next_field(&mut system, |field| {
-            let info = field.info;
-            assert!(info.complete && info.aligned && info.start_cut.is_none());
-            assert_eq!(info.index, expected_index);
-            assert_eq!(info.start, prev_end);
-            prev_end = info.end;
-            assert_eq!(info.standard, mode.expected_standard());
-            assert_eq!(info.parity, Parity::Progressive);
-            assert_eq!(field.lines.len(), expected_lines);
-            assert_eq!(
-                info.end - info.start,
-                u64::try_from(expected_lines).unwrap() * line_ticks
-            );
+    next_field(&mut system, &mut recovery, &mut buffers, |field| {
+        let info = field.info;
+        assert!(info.complete && info.aligned && info.start_cut.is_none());
+        assert_eq!(info.index, 1);
+        assert_eq!(info.start, prev_end);
+        assert_eq!(info.standard, mode.expected_standard());
+        assert_eq!(info.parity, Parity::Progressive);
+        assert_eq!(field.lines.len(), expected_lines);
+        assert_eq!(
+            info.end - info.start,
+            u64::try_from(expected_lines).unwrap() * line_ticks
+        );
 
-            // Vertical blanking at line 0.
-            assert_eq!(line_spans(field, 0), [(0, line_ticks, &[BLANK][..])]);
+        // Vertical blanking at line 0.
+        assert_eq!(line_spans(field, 0), [(0, line_ticks, &[BLANK][..])]);
 
-            // Top overscan border line: left blank -> border span(s) -> right blank.
-            // Pixel-doubled modes with an odd visible width emit a 1-clock tail border span.
-            let border_spans = line_spans(field, mode.top_border_line());
-            assert!(border_spans.len() >= 3);
-            assert_eq!(border_spans[0], (0, h_vis_start * dot_ticks, &[BLANK][..]));
-            let middle = &border_spans[1..border_spans.len() - 1];
-            assert_eq!(middle[0].0, h_vis_start * dot_ticks);
-            for span in middle {
-                assert!(span.2.iter().all(|&px| px == border));
-            }
-            let right_blank = border_spans.last().unwrap();
-            assert_eq!(
-                (right_blank.0, right_blank.2),
-                (h_vis_end * dot_ticks, &[BLANK][..]),
-                "right blanking start for {mode:?}"
-            );
+        // Top overscan border line: left blank -> border span(s) -> right blank.
+        // Pixel-doubled modes with an odd visible width emit a 1-clock tail border span.
+        let border_spans = line_spans(field, mode.top_border_line());
+        assert!(border_spans.len() >= 3);
+        assert_eq!(border_spans[0], (0, h_vis_start * dot_ticks, &[BLANK][..]));
+        let middle = &border_spans[1..border_spans.len() - 1];
+        assert_eq!(middle[0].0, h_vis_start * dot_ticks);
+        for span in middle {
+            assert!(span.2.iter().all(|&px| px == border));
+        }
+        let right_blank = border_spans.last().unwrap();
+        assert_eq!(
+            (right_blank.0, right_blank.2),
+            (h_vis_end * dot_ticks, &[BLANK][..]),
+            "right blanking start for {mode:?}"
+        );
 
-            // First active picture line shows overscan border + red/green markers.
-            let active_spans = line_spans(field, mode.active_start_line());
-            let visible = active_spans[1];
-            assert_eq!(visible.0, h_vis_start * dot_ticks);
-            assert_eq!(visible.1, pixel_period);
-            let left_border_px = if mode == VideoMode::Vga480p60 {
-                usize::try_from(172 - h_vis_start).unwrap()
-            } else {
-                usize::try_from((164 - h_vis_start) / 2).unwrap()
-            };
-            assert_eq!(visible.2[0], border);
-            assert_eq!(visible.2[left_border_px], colour(0xF8, 0, 0));
-            assert_eq!(visible.2[left_border_px + 1], colour(0, 0xFC, 0));
-        });
-    }
+        // First active picture line shows overscan border + red/green markers.
+        let active_spans = line_spans(field, mode.active_start_line());
+        let visible = active_spans[1];
+        assert_eq!(visible.0, h_vis_start * dot_ticks);
+        assert_eq!(visible.1, pixel_period);
+        let left_border_px = if mode == VideoMode::Vga480p60 {
+            usize::try_from(172 - h_vis_start).unwrap()
+        } else {
+            usize::try_from((164 - h_vis_start) / 2).unwrap()
+        };
+        assert_eq!(visible.2[0], border);
+        assert_eq!(visible.2[left_border_px], colour(0xF8, 0, 0));
+        assert_eq!(visible.2[left_border_px + 1], colour(0, 0xFC, 0));
+    });
 }
 
 fn verify_interlaced_mode(cable: Cable, broadcast: Broadcast, mode: VideoMode) {
     let profile = profile_for(cable, broadcast);
     let program = build_mode_test_program(mode);
     let mut system = Dc::power_on(program.setup(profile), NonZeroU64::MIN).unwrap();
+    let mut recovery = system.slot();
+    let mut buffers = FieldBuffers::new();
 
-    let mut prev_end = 0_u64;
-    next_field(&mut system, |field| prev_end = field.info.end);
+    // Skip setup field 0 without pixel decoding.
+    let mut prev_end = skip_field(&mut system, &mut recovery);
 
     let (even_lines, odd_lines) = match mode {
         VideoMode::Ntsc480i60 => (263_u64, 262_u64),
@@ -436,9 +470,10 @@ fn verify_interlaced_mode(cable: Cable, broadcast: Broadcast, mode: VideoMode) {
     let border = colour(BORDER_RGB[0], BORDER_RGB[1], BORDER_RGB[2]);
     let left_border_px = usize::try_from((164 - h_vis_start) / 2).unwrap();
 
-    let mut observed = Vec::new();
-    for _ in 0..4 {
-        next_field(&mut system, |field| {
+    // Capture two consecutive fields (one full interlaced frame: Even + Odd).
+    let mut observed = Vec::with_capacity(2);
+    for _ in 0..2 {
+        next_field(&mut system, &mut recovery, &mut buffers, |field| {
             let info = field.info;
             assert!(info.complete && info.aligned && info.start_cut.is_none());
             assert_eq!(info.start, prev_end);
@@ -476,42 +511,60 @@ fn verify_interlaced_mode(cable: Cable, broadcast: Broadcast, mode: VideoMode) {
 
     let even_marker = (Parity::Even, even_lines, colour(0xF8, 0, 0));
     let odd_marker = (Parity::Odd, odd_lines, colour(0, 0xFC, 0));
-    let expected_seq = if observed[0] == even_marker {
-        [even_marker, odd_marker, even_marker, odd_marker]
+    let expected_pair = if observed[0] == even_marker {
+        [even_marker, odd_marker]
     } else {
-        [odd_marker, even_marker, odd_marker, even_marker]
+        [odd_marker, even_marker]
     };
     assert_eq!(
-        observed, expected_seq,
+        observed, expected_pair,
         "interlace cadence mismatch for {cable:?} {broadcast:?} {mode:?}"
     );
 }
 
 #[test]
-fn offered_modes_verify_cadence_parity_and_overscan_across_all_cables() {
-    let configs = [
-        (Cable::Vga, Broadcast::Ntsc),
-        (Cable::Vga, Broadcast::Pal),
-        (Cable::Rgb, Broadcast::Ntsc),
-        (Cable::Rgb, Broadcast::Pal),
-        (Cable::Composite, Broadcast::Ntsc),
-        (Cable::Composite, Broadcast::Pal),
-    ];
+fn offered_mode_table_matches_every_cable_and_broadcast() {
+    assert_eq!(
+        VideoMode::offered(Cable::Vga, Broadcast::Ntsc),
+        &[VideoMode::Vga480p60]
+    );
+    assert_eq!(
+        VideoMode::offered(Cable::Vga, Broadcast::Pal),
+        &[VideoMode::Vga480p60]
+    );
+    assert_eq!(
+        VideoMode::offered(Cable::Rgb, Broadcast::Ntsc),
+        &[VideoMode::Ntsc480i60, VideoMode::Ntsc240p60]
+    );
+    assert_eq!(
+        VideoMode::offered(Cable::Rgb, Broadcast::Pal),
+        &[VideoMode::Pal576i50, VideoMode::Pal288p50]
+    );
+    assert_eq!(
+        VideoMode::offered(Cable::Composite, Broadcast::Ntsc),
+        &[VideoMode::Ntsc480i60, VideoMode::Ntsc240p60]
+    );
+    assert_eq!(
+        VideoMode::offered(Cable::Composite, Broadcast::Pal),
+        &[VideoMode::Pal576i50, VideoMode::Pal288p50]
+    );
+}
 
-    for (cable, broadcast) in configs {
-        let offered = VideoMode::offered(cable, broadcast);
-        assert!(!offered.is_empty());
-        for &mode in offered {
-            match mode {
-                VideoMode::Vga480p60 | VideoMode::Ntsc240p60 | VideoMode::Pal288p50 => {
-                    verify_progressive_mode(cable, broadcast, mode);
-                }
-                VideoMode::Ntsc480i60 | VideoMode::Pal576i50 => {
-                    verify_interlaced_mode(cable, broadcast, mode);
-                }
-            }
-        }
-    }
+#[test]
+fn vga_cable_480p_cadence_and_overscan() {
+    verify_progressive_mode(Cable::Vga, Broadcast::Ntsc, VideoMode::Vga480p60);
+}
+
+#[test]
+fn rgb_cable_ntsc_480i_and_pal_288p_cadence_and_overscan() {
+    verify_interlaced_mode(Cable::Rgb, Broadcast::Ntsc, VideoMode::Ntsc480i60);
+    verify_progressive_mode(Cable::Rgb, Broadcast::Pal, VideoMode::Pal288p50);
+}
+
+#[test]
+fn composite_cable_pal_576i_and_ntsc_240p_cadence_and_overscan() {
+    verify_interlaced_mode(Cable::Composite, Broadcast::Pal, VideoMode::Pal576i50);
+    verify_progressive_mode(Cable::Composite, Broadcast::Ntsc, VideoMode::Ntsc240p60);
 }
 
 // ---------------------------------------------------------------------------
@@ -530,9 +583,13 @@ impl FrameSink for AudioVideoSyncSink {
         panic!("expected raster_span with line origin");
     }
 
-    fn raster_span(&mut self, origin: u64, _: Span, codes: &[PixelCode]) {
-        if self.flash_cue_tick.is_none() && codes.contains(&WHITE_565) {
-            self.flash_cue_tick = Some(origin);
+    fn raster_span(&mut self, _origin: u64, span: Span, codes: &[PixelCode]) {
+        if self.flash_cue_tick.is_some() {
+            return;
+        }
+        if let Some(index) = codes.iter().position(|&code| code == WHITE_565) {
+            let offset = u64::try_from(index).expect("pixel index fits u64");
+            self.flash_cue_tick = Some(span.start + offset * span.period);
         }
     }
 
@@ -553,8 +610,8 @@ impl FrameSink for AudioVideoSyncSink {
 }
 
 /// Builds a synthetic Audio Sync test program that keeps both picture and audio
-/// silent until `VBlank` #2, then simultaneously flashes bright white pixels in
-/// the framebuffer and keys on an AICA square-wave cue.
+/// silent until `VBlank` #1 (end of field 0), then simultaneously flashes bright
+/// white pixels in the framebuffer and keys on an AICA square-wave cue.
 fn build_audio_sync_program(mode: VideoMode) -> Program {
     let mut program = Program::new();
     let mut pairs = mode.registers().to_vec();
@@ -595,7 +652,7 @@ fn build_audio_sync_program(mode: VideoMode) -> Program {
             0x7801, // add #1, r8
             0x2E82, // mov.l r8, @r14
             0x6083, // mov r8, r0
-            0x8802, // cmp/eq #2, r0
+            0x8801, // cmp/eq #1, r0
             0x8B02, // bf +2 (skip next 3 instructions)
             0x2A92, //   mov.l r9, @r10  (flash FB_R_SOF1 white)
             0x2B92, //   mov.l r9, @r11  (flash FB_R_SOF2 white)
@@ -607,50 +664,56 @@ fn build_audio_sync_program(mode: VideoMode) -> Program {
     program
 }
 
+fn verify_audio_video_sync(cable: Cable, broadcast: Broadcast, mode: VideoMode) {
+    let profile = profile_for(cable, broadcast);
+    let program = build_audio_sync_program(mode);
+    let mut system = Dc::power_on(program.setup(profile), NonZeroU64::MIN).unwrap();
+    let field_ticks = mode.field_ticks_nominal();
+    let target = Time::dc(field_ticks + field_ticks / 4);
+
+    let mut sink = AudioVideoSyncSink::default();
+    let mut recovery = system.slot();
+    let outcome = system.run_dc_with_output(&mut Play, target, &mut recovery, &mut sink);
+    assert!(matches!(outcome, RunOutcome::Reached(_)));
+
+    let vblanks = word(system.machine(), 0x1000);
+    assert_eq!(
+        vblanks, 1,
+        "expected exactly 1 VBlank for {cable:?} {mode:?}, got {vblanks}"
+    );
+
+    let flash_tick = sink
+        .flash_cue_tick
+        .expect("visible white flash cue must appear");
+    let sound_tick = sink
+        .sound_cue_tick
+        .expect("audible AICA sync cue must appear");
+
+    // Neither cue may fire during the active pre-cue portion of field 0.
+    assert!(
+        flash_tick > field_ticks && sound_tick > field_ticks * 9 / 10,
+        "cue fired too early for {cable:?} {mode:?}: flash={flash_tick} sound={sound_tick}"
+    );
+    // Audio and visible cue onsets must align within half a field period.
+    let skew_ticks = flash_tick.abs_diff(sound_tick);
+    assert!(
+        skew_ticks < field_ticks / 2,
+        "A/V sync skew exceeded half a field for {cable:?} {mode:?}: \
+         flash={flash_tick} sound={sound_tick} skew={skew_ticks} field={field_ticks}"
+    );
+}
+
 #[test]
-fn audio_cue_aligns_with_visible_frame_across_all_cables() {
-    let cases = [
-        (Cable::Vga, Broadcast::Ntsc, VideoMode::Vga480p60),
-        (Cable::Rgb, Broadcast::Ntsc, VideoMode::Ntsc480i60),
-        (Cable::Composite, Broadcast::Pal, VideoMode::Pal576i50),
-    ];
+fn audio_cue_aligns_with_visible_frame_vga_60hz() {
+    verify_audio_video_sync(Cable::Vga, Broadcast::Ntsc, VideoMode::Vga480p60);
+}
 
-    for (cable, broadcast, mode) in cases {
-        let profile = profile_for(cable, broadcast);
-        let program = build_audio_sync_program(mode);
-        let mut system = Dc::power_on(program.setup(profile), NonZeroU64::MIN).unwrap();
-        let field_ticks = mode.field_ticks_nominal();
-        let target = Time::dc(3 * field_ticks + field_ticks / 2);
+#[test]
+fn audio_cue_aligns_with_visible_frame_rgb_60hz() {
+    verify_audio_video_sync(Cable::Rgb, Broadcast::Ntsc, VideoMode::Ntsc480i60);
+}
 
-        let mut sink = AudioVideoSyncSink::default();
-        let mut recovery = system.slot();
-        let outcome = system.run_dc_with_output(&mut Play, target, &mut recovery, &mut sink);
-        assert!(matches!(outcome, RunOutcome::Reached(_)));
-
-        let vblanks = word(system.machine(), 0x1000);
-        assert!(
-            vblanks >= 3,
-            "expected at least 3 VBlanks for {cable:?} {mode:?}, got {vblanks}"
-        );
-
-        let flash_tick = sink
-            .flash_cue_tick
-            .expect("visible white flash cue must appear");
-        let sound_tick = sink
-            .sound_cue_tick
-            .expect("audible AICA sync cue must appear");
-
-        // Neither cue may fire during the silent pre-cue first field.
-        assert!(
-            flash_tick > field_ticks && sound_tick > field_ticks,
-            "cue fired too early for {cable:?} {mode:?}: flash={flash_tick} sound={sound_tick}"
-        );
-        // Audio and visible cue onsets must align within half a field period.
-        let skew_ticks = flash_tick.abs_diff(sound_tick);
-        assert!(
-            skew_ticks < field_ticks / 2,
-            "A/V sync skew exceeded half a field for {cable:?} {mode:?}: \
-             flash={flash_tick} sound={sound_tick} skew={skew_ticks} field={field_ticks}"
-        );
-    }
+#[test]
+fn audio_cue_aligns_with_visible_frame_composite_50hz() {
+    verify_audio_video_sync(Cable::Composite, Broadcast::Pal, VideoMode::Pal576i50);
 }

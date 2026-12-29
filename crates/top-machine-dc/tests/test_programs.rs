@@ -28,6 +28,7 @@ use top_dc::{Broadcast, Cable, ConsoleProfile, ConsoleRegion};
 use top_disc::{CdMedia, open_gdi};
 use top_gdrom::Register;
 use top_holly::sb::normal;
+use top_holly::vram::{self, Path as VramPath};
 use top_machine_dc::{ControllerCondition, DiscSet, Machine, Setup};
 use top_maple::frame::{Address, Command, Header};
 use top_maple::function::FunctionSet;
@@ -649,10 +650,9 @@ fn build_single_tile_blend_scene() -> Vec<u32> {
     words
 }
 
-fn run_vram_and_ta_probe(profile: ConsoleProfile) -> (u32, u32, bool, Vec<u8>) {
+fn run_vram_and_ta_probe(profile: ConsoleProfile, stop_ticks: u64) -> (u32, u32, bool, Vec<u8>) {
     const LOW_EXPECTED: u32 = 0x1122_3344;
     const HIGH_EXPECTED: u32 = 0x5566_7788;
-    const STOP_TICKS: u64 = SECOND / 1_000;
 
     let mut vram_ta = Program::new();
     let ta_units = build_ta_opaque_triangle_units();
@@ -695,7 +695,7 @@ fn run_vram_and_ta_probe(profile: ConsoleProfile) -> (u32, u32, bool, Vec<u8>) {
     let vram_setup = vram_ta.setup(profile);
     let boot_bytes = vram_setup.boot.to_vec();
     let mut vram_machine = Machine::new(vram_setup).unwrap();
-    run(&mut vram_machine, STOP_TICKS);
+    run(&mut vram_machine, stop_ticks);
 
     (
         word(&vram_machine, 0),
@@ -705,8 +705,12 @@ fn run_vram_and_ta_probe(profile: ConsoleProfile) -> (u32, u32, bool, Vec<u8>) {
     )
 }
 
-fn run_blend_probe(profile: ConsoleProfile, expected_pixel: u32) -> (u32, Option<u32>, Vec<u8>) {
-    const FB_W_SOF1: usize = 0x10_0000;
+fn run_blend_probe(
+    profile: ConsoleProfile,
+    expected_pixel: u32,
+    stop_ticks: u64,
+) -> (u32, Option<u32>, Vec<u8>) {
+    const FB_W_SOF1: u32 = 0x0010_0000;
 
     let mut blend = Program::new();
     let scene = build_single_tile_blend_scene();
@@ -720,7 +724,7 @@ fn run_blend_probe(profile: ConsoleProfile, expected_pixel: u32) -> (u32, Option
             (CORE_REGS + 0x02C, 0x2400),             // REGION_BASE
             (CORE_REGS + 0x048, 5),                  // FB_W_CTRL (RGB0888)
             (CORE_REGS + 0x04C, 160),                // FB_W_LINESTRIDE
-            (CORE_REGS + 0x060, 0x0010_0000),        // FB_W_SOF1
+            (CORE_REGS + 0x060, FB_W_SOF1),          // FB_W_SOF1
             (CORE_REGS + 0x068, 0x07FF_0000),        // FB_X_CLIP
             (CORE_REGS + 0x06C, 0x03FF_0000),        // FB_Y_CLIP
             (CORE_REGS + 0x07C, 1 << 21),            // FPU_PARAM_CFG
@@ -734,14 +738,14 @@ fn run_blend_probe(profile: ConsoleProfile, expected_pixel: u32) -> (u32, Option
     let blend_setup = blend.setup(profile);
     let boot_bytes = blend_setup.boot.to_vec();
     let mut blend_machine = Machine::new(blend_setup).unwrap();
-    run(&mut blend_machine, 400_000 * CORE);
+    run(&mut blend_machine, stop_ticks);
 
+    // `texture_memory()` is stored in 64-bit (`Wide`) order; `FB_W_SOF1` is a 32-bit (`Narrow`) offset.
     let tex = blend_machine.texture_memory();
-    let blended_pixel_0888 = u32::from_le_bytes(tex[FB_W_SOF1..FB_W_SOF1 + 4].try_into().unwrap());
-    let first_diff_offset = (0..32_usize).find_map(|col| {
-        let at = FB_W_SOF1 + col * 4;
-        let pixel = u32::from_le_bytes(tex[at..at + 4].try_into().unwrap());
-        (pixel != expected_pixel).then(|| u32::try_from(col).unwrap())
+    let blended_pixel_0888 = u32::from_le_bytes(vram::read::<4>(tex, VramPath::Narrow, FB_W_SOF1));
+    let first_diff_offset = (0..32_u32).find(|&col| {
+        let pixel = u32::from_le_bytes(vram::read::<4>(tex, VramPath::Narrow, FB_W_SOF1 + col * 4));
+        pixel != expected_pixel
     });
     (blended_pixel_0888, first_diff_offset, boot_bytes)
 }
@@ -750,11 +754,13 @@ fn run_pvr2_vram_ta_blend(profile: ConsoleProfile) -> CaseRecord {
     const LOW_EXPECTED: u32 = 0x1122_3344;
     const HIGH_EXPECTED: u32 = 0x5566_7788;
     const BLEND_EXPECTED: u32 = 0x0080_0040;
-    const STOP_TICKS: u64 = SECOND / 1_000;
+    const VRAM_STOP_TICKS: u64 = SECOND / 1_000;
+    const BLEND_STOP_TICKS: u64 = 400_000 * CORE;
 
-    let (vram_low_bank, vram_high_bank, ta_opaque_done, vram_boot) = run_vram_and_ta_probe(profile);
+    let (vram_low_bank, vram_high_bank, ta_opaque_done, vram_boot) =
+        run_vram_and_ta_probe(profile, VRAM_STOP_TICKS);
     let (blended_pixel_0888, first_diff_offset, blend_boot) =
-        run_blend_probe(profile, BLEND_EXPECTED);
+        run_blend_probe(profile, BLEND_EXPECTED, BLEND_STOP_TICKS);
 
     let mut hasher = Sha256::new();
     hasher.update(&vram_boot);
@@ -780,7 +786,7 @@ fn run_pvr2_vram_ta_blend(profile: ConsoleProfile) -> CaseRecord {
         } else {
             CaseVerdict::Fail
         },
-        stop_ticks: STOP_TICKS,
+        stop_ticks: VRAM_STOP_TICKS + BLEND_STOP_TICKS,
         observation: SubsystemObservation::Pvr2VramTaBlend {
             vram_low_bank,
             vram_high_bank,
@@ -1194,7 +1200,7 @@ const EXTERNAL_SUITES: [ExternalSuiteSpec; 11] = [
     ExternalSuiteSpec {
         suite: SuiteId::SingleStepSh4,
         case_id: "singlestep-sh4-corpus",
-        staging_subdir: "../singlestep/sh4",
+        staging_subdir: "../../singlestep/sh4",
         probe_file: "README.md",
         confidence: Confidence::SingleSource,
         notes: "External SingleStepTests/sh4 vectors (MIT); run top-sh7750 singlestep test",
@@ -1298,24 +1304,37 @@ fn resolve_external_root() -> Option<PathBuf> {
 }
 
 fn probe_external_suite(root: Option<&Path>, spec: &ExternalSuiteSpec) -> CaseRecord {
-    let Some(base) = root else {
-        return CaseRecord {
-            suite: spec.suite,
-            case_id: spec.case_id,
-            program_sha256: String::from("absent"),
-            confidence: spec.confidence,
-            verdict: CaseVerdict::Skipped,
-            stop_ticks: 0,
-            observation: SubsystemObservation::ExternalStaging {
-                staging_subdir: spec.staging_subdir,
-                artifact_sha256: None,
-                detail: String::from("corpus root not configured"),
-            },
-            notes: spec.notes,
-        };
-    };
+    // `SingleStepTests/sh4` lives under `$TOP_CORPUS_DIR/singlestep/sh4` per R-08 §2.
+    let singlestep_direct = (spec.suite == SuiteId::SingleStepSh4)
+        .then(|| {
+            env::var("TOP_CORPUS_DIR")
+                .ok()
+                .map(|dir| Path::new(&dir).join("singlestep").join("sh4"))
+                .filter(|path| path.is_dir())
+        })
+        .flatten();
 
-    let artifact = base.join(spec.staging_subdir).join(spec.probe_file);
+    let artifact = if let Some(dir) = singlestep_direct {
+        dir.join(spec.probe_file)
+    } else {
+        let Some(base) = root else {
+            return CaseRecord {
+                suite: spec.suite,
+                case_id: spec.case_id,
+                program_sha256: String::from("absent"),
+                confidence: spec.confidence,
+                verdict: CaseVerdict::Skipped,
+                stop_ticks: 0,
+                observation: SubsystemObservation::ExternalStaging {
+                    staging_subdir: spec.staging_subdir,
+                    artifact_sha256: None,
+                    detail: String::from("corpus root not configured"),
+                },
+                notes: spec.notes,
+            };
+        };
+        base.join(spec.staging_subdir).join(spec.probe_file)
+    };
     if !artifact.exists() {
         return CaseRecord {
             suite: spec.suite,
@@ -1427,13 +1446,21 @@ fn external_suite_runner_skips_cleanly_when_media_absent() {
     };
 
     let counts = report.counts();
+    if counts.skipped > 0 {
+        eprintln!(
+            "dc test_programs: skipped {}/{} external R-08 suites \
+             (set TOP_CORPUS_DIR or TOP_DC_TEST_PROGRAMS_DIR to stage external images)",
+            counts.skipped,
+            EXTERNAL_SUITES.len()
+        );
+    }
     assert_eq!(counts.fail, 0);
     assert_eq!(counts.timeout, 0);
     assert_eq!(
         counts.pass + counts.skipped + counts.observation_only,
         EXTERNAL_SUITES.len()
     );
-    if root.is_none() {
+    if root.is_none() && env::var_os("TOP_CORPUS_DIR").is_none() {
         assert_eq!(counts.skipped, EXTERNAL_SUITES.len());
     }
     let formatted = report.format_deterministic();
