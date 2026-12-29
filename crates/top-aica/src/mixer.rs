@@ -61,6 +61,7 @@ use top_state::pod_struct;
 
 use crate::envelope::{Amplitude, Filter, RELEASE};
 use crate::filter::{LowPass, SAMPLE_SHIFT, is_bypassed};
+use crate::geometry::WaveRamGeometry;
 use crate::lfo::Lfo;
 use crate::play::Playback;
 use crate::slot::{SLOTS, SlotRegs};
@@ -150,10 +151,13 @@ impl Voice {
     };
 
     /// Applies the key-on bit (quirk 1).
-    fn key(&mut self, regs: &SlotRegs, memory: &[u8]) {
+    fn key(&mut self, regs: &SlotRegs, memory: &[u8], geometry: Option<WaveRamGeometry>) {
         let released = self.amplitude.stage() == RELEASE;
         if regs.key_on() && released {
-            self.play = Playback::start(regs, memory);
+            self.play = match geometry {
+                Some(geometry) => Playback::start_with(regs, memory, geometry),
+                None => Playback::start(regs, memory),
+            };
             self.amplitude.key_on();
             self.filter.key_on(regs);
             self.low_pass = LowPass::RESET;
@@ -166,7 +170,12 @@ impl Voice {
 
     /// The 20-bit sample of the slot and its attenuation, before the envelopes
     /// move on.
-    fn step(&mut self, regs: &SlotRegs, memory: &[u8]) -> (i32, u32) {
+    fn step(
+        &mut self,
+        regs: &SlotRegs,
+        memory: &[u8],
+        geometry: Option<WaveRamGeometry>,
+    ) -> (i32, u32) {
         let attenuation = if regs.attenuation_off() {
             0
         } else {
@@ -174,7 +183,12 @@ impl Voice {
                 + u32::from(regs.total_level()) * 4
                 + self.lfo.attenuation(regs)
         };
-        let raw = i32::from(self.play.step_bent(regs, memory, self.lfo.bend(regs))) << SAMPLE_SHIFT;
+        let bend = self.lfo.bend(regs);
+        let decoded = match geometry {
+            Some(geometry) => self.play.step_bent_with(regs, memory, bend, geometry),
+            None => self.play.step_bent(regs, memory, bend),
+        };
+        let raw = i32::from(decoded) << SAMPLE_SHIFT;
         let bypassed = is_bypassed(regs);
         let sample = if bypassed {
             raw
@@ -210,8 +224,27 @@ fn scaled_shift(sample: i32, gain: i32, shift: u32) -> i32 {
 
 /// Key on execute: applies the key-on bits of all slots.
 pub fn execute_keys(voices: &mut [Voice; SLOTS], slots: &[SlotRegs; SLOTS], memory: &[u8]) {
+    execute_keys_inner(voices, slots, memory, None);
+}
+
+/// Key on execute with an explicit physical [`WaveRamGeometry`].
+pub fn execute_keys_with(
+    voices: &mut [Voice; SLOTS],
+    slots: &[SlotRegs; SLOTS],
+    memory: &[u8],
+    geometry: WaveRamGeometry,
+) {
+    execute_keys_inner(voices, slots, memory, Some(geometry));
+}
+
+fn execute_keys_inner(
+    voices: &mut [Voice; SLOTS],
+    slots: &[SlotRegs; SLOTS],
+    memory: &[u8],
+    geometry: Option<WaveRamGeometry>,
+) {
     for (voice, regs) in voices.iter_mut().zip(slots) {
-        voice.key(regs, memory);
+        voice.key(regs, memory, geometry);
     }
 }
 
@@ -232,12 +265,34 @@ pub fn mix(
     memory: &[u8],
     mono: bool,
 ) -> Mix {
+    mix_inner(voices, slots, memory, mono, None)
+}
+
+/// As [`mix`], wrapping wave RAM sample fetches with an explicit
+/// [`WaveRamGeometry`].
+pub fn mix_with(
+    voices: &mut [Voice; SLOTS],
+    slots: &[SlotRegs; SLOTS],
+    memory: &[u8],
+    mono: bool,
+    geometry: WaveRamGeometry,
+) -> Mix {
+    mix_inner(voices, slots, memory, mono, Some(geometry))
+}
+
+fn mix_inner(
+    voices: &mut [Voice; SLOTS],
+    slots: &[SlotRegs; SLOTS],
+    memory: &[u8],
+    mono: bool,
+    geometry: Option<WaveRamGeometry>,
+) -> Mix {
     let mut mix = Mix::default();
     for (voice, regs) in voices.iter_mut().zip(slots) {
         if !voice.play.active() {
             continue;
         }
-        let (sample, attenuation) = voice.step(regs, memory);
+        let (sample, attenuation) = voice.step(regs, memory, geometry);
         let sides = if mono { [0, 0] } else { pan(regs.pan()) };
         for (sum, side) in mix.direct.iter_mut().zip(sides) {
             let weight = gain(attenuation + level(regs.send_level()) + side);

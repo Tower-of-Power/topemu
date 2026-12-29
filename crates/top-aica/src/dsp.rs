@@ -55,7 +55,11 @@
 //!
 //! 1. **Ring buffer.** A counter goes down by one each sample and starts again
 //!    from the length. Every address outside a table is relative to it, and so
-//!    is the number of every work value. (official \[5], confidence high)
+//!    is the number of every work value. The 12-bit ring base pointer (`RBP`)
+//!    selects 2 KiB pages across the full 8 MiB address space
+//!    (`0000_0000..=007F_F800`), wrapping modulo [`WaveRamGeometry::bytes`]
+//!    (2 MiB on Dreamcast, 8 MiB on NAOMI). (official \[5], confidence high;
+//!    8 MiB wrap single-source \[7]\[8])
 //! 2. **Memory** is reached in the steps 1, 3, 5 and so on; requests in the
 //!    others are ignored here. (official \[5] forbids them)
 //! 3. **Packed data.** Without the linear bit a memory word holds a sign, four
@@ -77,6 +81,7 @@
 
 use top_state::{MemBlock, pod_struct};
 
+use crate::geometry::WaveRamGeometry;
 use crate::mixer::DSP_INPUTS;
 
 /// Steps of the program.
@@ -277,7 +282,7 @@ impl Dsp {
 
     /// Runs the program for one output sample. `inputs` come from the slots,
     /// `external` from the disc drive, and `ring` is the ring buffer register
-    /// (`2804`).
+    /// (`2804`). Wave RAM addresses wrap modulo `memory.bytes().len()`.
     pub fn sample<M: SoundMemory + ?Sized>(
         &mut self,
         inputs: &[i32; DSP_INPUTS],
@@ -285,12 +290,40 @@ impl Dsp {
         ring: u16,
         memory: &mut M,
     ) {
+        self.sample_inner(inputs, external, RingTarget::new(ring, None), memory);
+    }
+
+    /// As [`Self::sample`], wrapping wave RAM ring buffer and table accesses
+    /// with an explicit physical [`WaveRamGeometry`].
+    pub fn sample_with<M: SoundMemory + ?Sized>(
+        &mut self,
+        inputs: &[i32; DSP_INPUTS],
+        external: [i16; 2],
+        ring: u16,
+        geometry: WaveRamGeometry,
+        memory: &mut M,
+    ) {
+        self.sample_inner(
+            inputs,
+            external,
+            RingTarget::new(ring, Some(geometry)),
+            memory,
+        );
+    }
+
+    fn sample_inner<M: SoundMemory + ?Sized>(
+        &mut self,
+        inputs: &[i32; DSP_INPUTS],
+        external: [i16; 2],
+        target: RingTarget,
+        memory: &mut M,
+    ) {
         self.inputs = inputs.map(|input| signed(input, 20));
         self.external = external;
         for step in 0..STEPS {
-            self.step(step, ring, memory);
+            self.step(step, target, memory);
         }
-        let length = ring_length(ring);
+        let length = ring_length(target.ring);
         self.counter = if self.counter == 0 {
             length - 1
         } else {
@@ -314,7 +347,7 @@ impl Dsp {
         (usize::from(number) + self.counter as usize) % STEPS
     }
 
-    fn step<M: SoundMemory + ?Sized>(&mut self, step: usize, ring: u16, memory: &mut M) {
+    fn step<M: SoundMemory + ?Sized>(&mut self, step: usize, target: RingTarget, memory: &mut M) {
         let word = self.program[step];
         let bit = |at: usize, bit: u32| field(word[at], bit, 1) != 0;
 
@@ -360,7 +393,7 @@ impl Dsp {
             self.outputs[usize::from(field(word[2], 8, 4))] = low(result >> 8) as i16;
         }
         if step % 2 != 0 {
-            self.reach_memory(step, word, result, ring, memory);
+            self.reach_memory(step, word, result, target, memory);
         }
         let exact = shift == 3;
         if bit(2, 6) {
@@ -377,7 +410,7 @@ impl Dsp {
         step: usize,
         word: [u16; 4],
         result: i32,
-        ring: u16,
+        target: RingTarget,
         memory: &mut M,
     ) {
         let [_, _, control, access] = word;
@@ -391,10 +424,14 @@ impl Dsp {
         let words = if control & 0x8000 != 0 {
             at as u32 & 0xFFFF
         } else {
-            (at as u32).wrapping_add(self.counter) & (ring_length(ring) - 1)
+            (at as u32).wrapping_add(self.counter) & (ring_length(target.ring) - 1)
         };
-        let start = u32::from(ring & 0xFFF) << 11;
-        let first = (start + words * 2) as usize % memory.bytes().len().max(2);
+        let start = u32::from(target.ring & 0xFFF) << 11;
+        let address = start.wrapping_add(words * 2);
+        let first = match target.geometry {
+            Some(geometry) => geometry.wrap(address) as usize,
+            None => address as usize % memory.bytes().len().max(2),
+        };
         let linear = access & 0x8000 != 0;
         let Some(&[a, b]) = memory.bytes().get(first..first + 2) else {
             return;
@@ -445,6 +482,19 @@ impl SoundMemory for MemBlock {
 
     fn store(&mut self, at: usize, data: &[u8]) {
         let _ = self.write(at, data);
+    }
+}
+
+/// Ring buffer register and optional explicit wave RAM geometry.
+#[derive(Clone, Copy)]
+struct RingTarget {
+    ring: u16,
+    geometry: Option<WaveRamGeometry>,
+}
+
+impl RingTarget {
+    const fn new(ring: u16, geometry: Option<WaveRamGeometry>) -> Self {
+        Self { ring, geometry }
     }
 }
 

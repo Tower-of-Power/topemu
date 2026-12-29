@@ -72,6 +72,7 @@
 use top_state::pod_struct;
 
 use crate::arm_bus::Side;
+use crate::dma::DmaRequest;
 
 /// Master volume and output format.
 pub const MASTER: u32 = 0x2800;
@@ -124,6 +125,8 @@ pub const ARM_REQUEST: u32 = 0x2D00;
 /// ARM interrupt clear.
 pub const ARM_CLEAR: u32 = 0x2D04;
 
+/// Bit 9 of `2800` (`MEM8MB`): programmed 8 MiB wave RAM mode.
+pub const MASTER_MEM8MB: u16 = 1 << 9;
 /// Bit of `2880` that takes the sound memory from the ARM.
 const INHIBIT_ARM: u16 = 1 << 2;
 /// Bit of `2880` that takes the sound memory from the main processor.
@@ -392,6 +395,20 @@ impl CommonRegs {
     pub const fn dma_done(&mut self) {
         self.dma_busy = false;
         self.raise(Interrupt::DmaEnd);
+    }
+
+    /// Decodes the current internal DMA descriptor (`2880..=288C`).
+    #[must_use]
+    pub const fn dma_request(&self) -> DmaRequest {
+        DmaRequest::from_common(self)
+    }
+
+    /// Whether software has set the 8 MiB memory mode control bit (`2800` bit 9).
+    /// This tracks the programmed register bit separately from the physical
+    /// board population ([`crate::WaveRamGeometry`]).
+    #[must_use]
+    pub const fn memory_mode_8mib(&self) -> bool {
+        self.master & MASTER_MEM8MB != 0
     }
 
     /// Whether `side` can read the sound memory now.
