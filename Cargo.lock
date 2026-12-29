@@ -4013,6 +4013,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-holly-board"
+version = "0.1.0"
+dependencies = [
+ "top-aica",
+ "top-arm",
+ "top-audio",
+ "top-holly",
+ "top-maple",
+ "top-pvr2",
+ "top-pvr2-format",
+ "top-sh7750",
+ "top-state",
+ "top-time",
+]
+
+[[package]]
 name = "top-host-api"
 version = "0.1.0"
 dependencies = [
