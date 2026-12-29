@@ -94,7 +94,10 @@ use top_pvr2::number::Real;
 use top_pvr2::params::Primitive;
 use top_pvr2::scene::{ListPointer, Registers, Snapshot, TILE_PIXELS};
 use top_pvr2::setup::Plane;
-use top_pvr2_format::param::{CullMode as Pvr2CullMode, DepthCompare as Pvr2DepthCompare};
+use top_pvr2_format::param::{
+    BlendFactor as Pvr2BlendFactor, CullMode as Pvr2CullMode, DepthCompare as Pvr2DepthCompare,
+    TspWord,
+};
 use top_pvr2_format::{bit, bits};
 
 use crate::Rect;
@@ -112,6 +115,9 @@ pub enum TranslateError {
     ScaleForbiddenInExact(InternalScale),
     /// Caller-supplied user clip rectangle is empty or exceeds target bounds.
     InvalidUserClip { clip: Rect, width: u32, height: u32 },
+    /// Snapshot uses a `PowerVR2` feature outside `GPU-01`/`GPU-02` scope that
+    /// requires falling back to `top-pvr2`.
+    UnsupportedFeature(&'static str),
     /// Underlying `DrawList` construction or validation failed.
     DrawList(Draw3dError),
 }
@@ -132,6 +138,9 @@ impl fmt::Display for TranslateError {
                 "user clip rect ({}, {} + {}x{}) is invalid for target {width}x{height}",
                 clip.x, clip.y, clip.width, clip.height
             ),
+            Self::UnsupportedFeature(feature) => {
+                write!(f, "unsupported PowerVR2 GPU feature: {feature}")
+            }
             Self::DrawList(err) => write!(f, "draw list validation failed: {err}"),
         }
     }
@@ -298,6 +307,7 @@ pub fn translate_snapshot_with_atlas(
 
     let bg_depth = background_depth(&snapshot.registers);
     let bg = snapshot.background();
+    ensure_replace_blend(bg.material.tsp[0])?;
     let bg_flat_untextured = !bg.material.isp.texture() && !bg.material.isp.gouraud();
     let clear_color = if bg_flat_untextured {
         argb_u32_to_rgba8(bg.vertices[2].areas[0].base, bg.material.tsp[0].use_alpha())
@@ -313,8 +323,18 @@ pub fn translate_snapshot_with_atlas(
     let offsets = SampleOffsets::from_half_offset(snapshot.registers.half_offset);
     let alpha_ref = snapshot.registers.alpha_reference.to_le_bytes()[0];
     let mut visited_tiles = BTreeSet::new();
+    let mut prev_tile: Option<(u32, u32)> = None;
+    let mut prev_no_flush = false;
 
     for region in snapshot.regions() {
+        let tile_coord = (region.control.tile_x(), region.control.tile_y());
+        if (prev_no_flush || region.control.keep_z())
+            && prev_tile.is_some_and(|prev| prev != tile_coord)
+        {
+            return Err(TranslateError::UnsupportedFeature(
+                "cross-coordinate tile buffer continuation",
+            ));
+        }
         translate_region(
             snapshot,
             region,
@@ -329,6 +349,8 @@ pub fn translate_snapshot_with_atlas(
             &mut batcher,
             &mut stats,
         )?;
+        prev_tile = Some(tile_coord);
+        prev_no_flush = region.control.no_flush();
     }
 
     let draw_list = batcher.finish(&mut stats)?;
@@ -381,7 +403,7 @@ fn translate_region(
     atlas: &mut GpuTextureAtlas,
     batcher: &mut CommandBatcher,
     stats: &mut TranslateStats,
-) -> Result<(), Draw3dError> {
+) -> Result<(), TranslateError> {
     stats.regions_visited += 1;
     if region.lists[1].address().is_some() {
         stats.modifier_volume_lists_skipped += 1;
@@ -532,7 +554,7 @@ fn emit_object_list(
     atlas: &mut GpuTextureAtlas,
     batcher: &mut CommandBatcher,
     stats: &mut TranslateStats,
-) -> Result<(), Draw3dError> {
+) -> Result<(), TranslateError> {
     if list.address().is_none() {
         return Ok(());
     }
@@ -557,13 +579,14 @@ fn emit_primitive(
     atlas: &mut GpuTextureAtlas,
     batcher: &mut CommandBatcher,
     stats: &mut TranslateStats,
-) -> Result<(), Draw3dError> {
+) -> Result<(), TranslateError> {
     let isp = primitive.material.isp;
     let tsp = primitive.material.tsp[0];
     let Some(area) = surviving_area(primitive, &snapshot.registers) else {
         stats.primitives_culled += 1;
         return Ok(());
     };
+    ensure_replace_blend(tsp)?;
 
     let Some(first_three) = build_first_three_vertices(primitive, offsets) else {
         stats.primitives_culled += 1;
@@ -1119,6 +1142,19 @@ const fn map_cull_mode(mode: Pvr2CullMode) -> CullMode {
         Pvr2CullMode::Negative => CullMode::Back,
         Pvr2CullMode::Positive => CullMode::Front,
     }
+}
+
+fn ensure_replace_blend(tsp: TspWord) -> Result<(), TranslateError> {
+    if tsp.src_factor() != Pvr2BlendFactor::One
+        || tsp.dst_factor() != Pvr2BlendFactor::Zero
+        || tsp.src_select()
+        || tsp.dst_select()
+    {
+        return Err(TranslateError::UnsupportedFeature(
+            "opaque TSP blend factors",
+        ));
+    }
+    Ok(())
 }
 
 fn validate_user_clip(clip: Rect, width: u32, height: u32) -> Result<(), TranslateError> {

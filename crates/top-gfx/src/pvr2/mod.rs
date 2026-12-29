@@ -1162,49 +1162,101 @@ mod tests {
     }
 
     #[test]
+    fn gpu01_rejects_cross_coordinate_continuation_and_non_replace_opaque_blend() {
+        // Cross-coordinate tile buffer continuation (`no_flush` on tile 0 -> `keep_z` on tile 1).
+        let mut cont_scene = SceneBuilder::new(2, 0.25, 0xFF10_2030);
+        let quad = cont_scene.store_flat_quad(ALWAYS, REPLACE, [0, 0, 32, 32], 0.5, 0xFFE0_4020);
+        let entries: [(u32, &[u32]); 2] = [
+            (1_u32 << 28, &[quad]),
+            ((1_u32 << 31) | (1 << 30) | (1 << 2), &[quad]),
+        ];
+        let mut region_addr = REGIONS;
+        let mut list_addr = LISTS;
+        for (control, opaque_items) in entries {
+            cont_scene.put_word(region_addr, control);
+            cont_scene.put_word(region_addr + 4, list_addr);
+            for &word in opaque_items {
+                cont_scene.put_word(list_addr, word);
+                list_addr += 4;
+            }
+            cont_scene.put_word(list_addr, 0xF000_0000);
+            list_addr += 4;
+            for empty_slot in 1..5_u32 {
+                cont_scene.put_word(region_addr + 4 + 4 * empty_slot, 1 << 31);
+            }
+            region_addr += 24;
+        }
+        let cont_snap = cont_scene.snapshot();
+        assert_eq!(
+            translate_snapshot(&cont_snap, TranslateConfig::native(64, 32)).unwrap_err(),
+            TranslateError::UnsupportedFeature("cross-coordinate tile buffer continuation")
+        );
+
+        // Non-replace opaque TSP blend factors (`Zero` / `Zero` instead of `One` / `Zero`).
+        let mut blend_scene = SceneBuilder::new(1, 0.25, 0xFF10_2030);
+        let zero_blend_quad =
+            blend_scene.store_flat_quad(ALWAYS, NO_FOG, [0, 0, 32, 32], 0.5, 0xFFE0_4020);
+        blend_scene.push_all(OPAQUE, zero_blend_quad);
+        blend_scene.finalize_regions();
+        let blend_snap = blend_scene.snapshot();
+        assert_eq!(
+            translate_snapshot(&blend_snap, TranslateConfig::native(32, 32)).unwrap_err(),
+            TranslateError::UnsupportedFeature("opaque TSP blend factors")
+        );
+    }
+
+    #[test]
     fn gpu01_02_parity_report_verifies_all_exact() {
+        struct SceneCase {
+            name: &'static str,
+            build: fn() -> SceneBuilder,
+            width: u32,
+            height: u32,
+        }
+
         let mut report = ParityReport::new();
         let mut backend = SoftwareFallbackBackend::default();
 
-        let cases: [(&str, fn() -> SceneBuilder, u32, u32); 5] = [
-            (
-                "gpu01_opaque_depth_cull_strip",
-                build_opaque_depth_cull_strip_scene,
-                32,
-                32,
-            ),
-            (
-                "gpu01_gouraud_and_bg_plane",
-                build_gouraud_and_bg_scene,
-                32,
-                32,
-            ),
-            (
-                "gpu01_punch_through_pt_alpha_ref",
-                build_punch_through_scene,
-                32,
-                32,
-            ),
-            (
-                "gpu02_all_texture_formats",
-                build_all_texture_formats_scene,
-                64,
-                32,
-            ),
-            (
-                "gpu02_uv_address_and_bilinear_filter",
-                build_uv_address_and_filter_scene,
-                64,
-                32,
-            ),
+        let cases = [
+            SceneCase {
+                name: "gpu01_opaque_depth_cull_strip",
+                build: build_opaque_depth_cull_strip_scene,
+                width: 32,
+                height: 32,
+            },
+            SceneCase {
+                name: "gpu01_gouraud_and_bg_plane",
+                build: build_gouraud_and_bg_scene,
+                width: 32,
+                height: 32,
+            },
+            SceneCase {
+                name: "gpu01_punch_through_pt_alpha_ref",
+                build: build_punch_through_scene,
+                width: 32,
+                height: 32,
+            },
+            SceneCase {
+                name: "gpu02_all_texture_formats",
+                build: build_all_texture_formats_scene,
+                width: 64,
+                height: 32,
+            },
+            SceneCase {
+                name: "gpu02_uv_address_and_bilinear_filter",
+                build: build_uv_address_and_filter_scene,
+                width: 64,
+                height: 32,
+            },
         ];
 
-        for (name, build_scene, width, height) in cases {
-            let scene = build_scene();
+        for case in cases {
+            let scene = (case.build)();
             let snap = scene.snapshot();
-            let expected = render_pvr2_rgba8(&snap, width, height);
+            let expected = render_pvr2_rgba8(&snap, case.width, case.height);
             let (translated, atlas) =
-                translate_snapshot(&snap, TranslateConfig::native(width, height)).unwrap();
+                translate_snapshot(&snap, TranslateConfig::native(case.width, case.height))
+                    .unwrap();
             let actual = if atlas.is_empty() {
                 backend.submit_and_readback(&translated.draw_list).unwrap()
             } else {
@@ -1212,9 +1264,15 @@ mod tests {
                     .submit_and_readback_with_textures(&translated.draw_list, Some(&atlas))
                     .unwrap()
             };
-            let diff =
-                compare_rgba8(&expected, &actual.rgba8, width, height, CompareMask::Full).unwrap();
-            report.record(name, diff);
+            let diff = compare_rgba8(
+                &expected,
+                &actual.rgba8,
+                case.width,
+                case.height,
+                CompareMask::Full,
+            )
+            .unwrap();
+            report.record(case.name, diff);
         }
 
         assert_eq!(report.total_features(), 5);
