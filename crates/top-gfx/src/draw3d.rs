@@ -207,25 +207,13 @@ impl TargetDesc {
                     height: self.height,
                     scale: self.scale.factor(),
                 })?;
-        let pixels = u64::from(scaled_width)
-            .checked_mul(u64::from(scaled_height))
-            .ok_or(Draw3dError::TargetSizeOverflow {
-                width: self.width,
-                height: self.height,
-                scale: self.scale.factor(),
-            })?;
-        let bytes = pixels
-            .checked_mul(4)
-            .ok_or(Draw3dError::TargetSizeOverflow {
-                width: self.width,
-                height: self.height,
-                scale: self.scale.factor(),
-            })?;
-        usize::try_from(bytes).map_err(|_| Draw3dError::TargetSizeOverflow {
-            width: self.width,
-            height: self.height,
-            scale: self.scale.factor(),
-        })?;
+        let _ = checked_rgba8_bytes(
+            scaled_width,
+            scaled_height,
+            self.width,
+            self.height,
+            self.scale.factor(),
+        )?;
         Ok((scaled_width, scaled_height))
     }
 
@@ -457,6 +445,10 @@ pub enum Draw3dError {
     TargetExceedsBackendLimit { requested: u32, max_supported: u32 },
     /// Backend does not support a pass present in the draw list.
     UnsupportedPass(DrawPassKind),
+    /// Backend does not support the requested target pixel format.
+    UnsupportedPixelFormat(TargetPixelFormat),
+    /// Backend does not support a feature required by the draw list or pipeline.
+    UnsupportedFeature(&'static str),
     /// Backend is unavailable on the current host or lacks a live executor.
     BackendUnavailable(&'static str),
     /// Underlying graphics device was lost and must be reinitialized.
@@ -532,6 +524,10 @@ impl fmt::Display for Draw3dError {
                 "scaled target dimension {requested} exceeds backend maximum {max_supported}"
             ),
             Self::UnsupportedPass(pass) => write!(f, "backend does not support pass {pass:?}"),
+            Self::UnsupportedPixelFormat(format) => {
+                write!(f, "backend does not support target pixel format {format:?}")
+            }
+            Self::UnsupportedFeature(feature) => write!(f, "backend does not support {feature}"),
             Self::BackendUnavailable(reason) => write!(f, "3D backend unavailable: {reason}"),
             Self::DeviceLost => f.write_str("3D graphics device was lost"),
         }
@@ -871,23 +867,31 @@ impl ReadbackFrame {
     }
 }
 
+fn checked_rgba8_bytes(
+    scaled_width: u32,
+    scaled_height: u32,
+    report_width: u32,
+    report_height: u32,
+    scale: u8,
+) -> Result<usize, Draw3dError> {
+    let overflow = Draw3dError::TargetSizeOverflow {
+        width: report_width,
+        height: report_height,
+        scale,
+    };
+    let bytes = u64::from(scaled_width)
+        .checked_mul(u64::from(scaled_height))
+        .and_then(|px| px.checked_mul(4))
+        .ok_or(overflow)?;
+    isize::try_from(bytes).map_err(|_| overflow)?;
+    usize::try_from(bytes).map_err(|_| overflow)
+}
+
 fn expected_rgba8_len(width: u32, height: u32) -> Result<usize, Draw3dError> {
     if width == 0 || height == 0 {
         return Err(Draw3dError::InvalidTargetDimensions { width, height });
     }
-    let bytes = u64::from(width)
-        .checked_mul(u64::from(height))
-        .and_then(|px| px.checked_mul(4))
-        .ok_or(Draw3dError::TargetSizeOverflow {
-            width,
-            height,
-            scale: 1,
-        })?;
-    usize::try_from(bytes).map_err(|_| Draw3dError::TargetSizeOverflow {
-        width,
-        height,
-        scale: 1,
-    })
+    checked_rgba8_bytes(width, height, width, height, 1)
 }
 
 /// Host 3D backend family.
@@ -1205,6 +1209,8 @@ impl MetalProbe for StaticMetalProbe {
 pub enum MetalFallbackReason {
     /// `ExecutionProfile::Exact` mandates the software reference model.
     ExactProfileRequiresSoftware,
+    /// Pipeline target description has invalid or overflowing dimensions.
+    InvalidTarget,
     /// No Metal device is available on this host.
     NoMetalDevice,
     /// Device lacks 32-bit float depth + stencil support required for `1/W` ISP
@@ -1285,18 +1291,23 @@ impl MetalBackendPlan {
                 caps.device_name,
             );
         }
-        if let Ok((scaled_width, scaled_height)) = pipeline.target.scaled_dimensions() {
-            let max_dim = scaled_width.max(scaled_height);
-            if max_dim > caps.max_texture_dim {
-                return Self::fallback(
-                    pipeline,
-                    MetalFallbackReason::TargetExceedsDeviceLimit {
-                        requested: max_dim,
-                        max: caps.max_texture_dim,
-                    },
-                    caps.device_name,
-                );
-            }
+        let Ok((scaled_width, scaled_height)) = pipeline.target.scaled_dimensions() else {
+            return Self::fallback(
+                pipeline,
+                MetalFallbackReason::InvalidTarget,
+                caps.device_name,
+            );
+        };
+        let max_dim = scaled_width.max(scaled_height);
+        if max_dim > caps.max_texture_dim {
+            return Self::fallback(
+                pipeline,
+                MetalFallbackReason::TargetExceedsDeviceLimit {
+                    requested: max_dim,
+                    max: caps.max_texture_dim,
+                },
+                caps.device_name,
+            );
         }
         Self {
             selected_backend: BackendKind::Metal,
@@ -1326,10 +1337,13 @@ impl MetalBackendPlan {
     }
 }
 
-/// Deterministic CPU reference implementation of [`GpuDraw3dBackend`].
+/// Deterministic CPU bring-up fallback implementation of [`GpuDraw3dBackend`].
 ///
-/// Serves as the software-fallback adapter and cross-platform test oracle for
-/// the 3D draw-path contract (`DrawList` -> `ReadbackFrame`).
+/// Handles untextured `Rgba8888` opaque, punch-through, and submission-order
+/// translucent draws for cross-platform contract verification (`K-07`). It
+/// explicitly rejects unsupported features (modifier volumes, textured draws,
+/// non-zero vertex offset colours, and non-`Rgba8888` target formats) rather
+/// than silently dropping them; full `PowerVR2` parity lives in `top-pvr2`.
 #[derive(Clone, Copy, Debug)]
 pub struct SoftwareFallbackBackend {
     max_scale: InternalScale,
@@ -1365,25 +1379,44 @@ impl GpuDraw3dBackend for SoftwareFallbackBackend {
             kind: BackendKind::SoftwareReference,
             max_scale: self.max_scale,
             max_target_dim: self.max_target_dim,
-            supports_modifier_volumes: true,
-            supports_per_pixel_sort: true,
+            supports_modifier_volumes: false,
+            supports_per_pixel_sort: false,
             supports_rtt_readback: true,
-            exact_pvr2_parity: true,
+            exact_pvr2_parity: false,
         }
     }
 
     fn submit_and_readback(&mut self, list: &DrawList) -> Result<ReadbackFrame, Draw3dError> {
         list.validate()?;
         let (width, height) = self.caps().check_target(list.target())?;
+        if list.target().pixel_format != TargetPixelFormat::Rgba8888 {
+            return Err(Draw3dError::UnsupportedPixelFormat(
+                list.target().pixel_format,
+            ));
+        }
+        for &cmd in list.commands() {
+            if cmd.pass == DrawPassKind::ModifierVolume {
+                return Err(Draw3dError::UnsupportedPass(cmd.pass));
+            }
+            if cmd.texture_id.is_some() {
+                return Err(Draw3dError::UnsupportedFeature("textured draws"));
+            }
+        }
+        if list
+            .vertices()
+            .iter()
+            .any(|v| v.offset_color != [0, 0, 0, 0])
+        {
+            return Err(Draw3dError::UnsupportedFeature(
+                "non-zero vertex offset colour",
+            ));
+        }
         let mut frame = ReadbackFrame::filled(width, height, list.clear_color())?;
         let pixel_count = frame.rgba8.len() / 4;
         let mut depth_buf = vec![list.clear_depth(); pixel_count];
         let scale = f64::from(list.target().scale.factor());
 
         for &cmd in list.commands() {
-            if cmd.pass == DrawPassKind::ModifierVolume {
-                continue;
-            }
             let start = usize::try_from(cmd.first_index).unwrap_or(0);
             let count = usize::try_from(cmd.index_count).unwrap_or(0);
             let indices = &list.indices()[start..start + count];
@@ -1411,6 +1444,9 @@ pub struct MetalFallbackBridge {
 
 impl MetalFallbackBridge {
     /// Negotiate a bridge from `probe` and `pipeline`.
+    ///
+    /// When `exact_profile` is `true`, the fallback backend is capped at
+    /// [`InternalScale::NATIVE`] (`1x`) so scaled draw lists are rejected.
     #[must_use]
     pub fn negotiate(
         probe: &dyn MetalProbe,
@@ -1418,10 +1454,15 @@ impl MetalFallbackBridge {
         exact_profile: bool,
     ) -> Self {
         let plan = MetalBackendPlan::negotiate(probe, pipeline, exact_profile);
-        Self {
-            plan,
-            software: SoftwareFallbackBackend::default(),
-        }
+        let software = if exact_profile {
+            SoftwareFallbackBackend::new(
+                InternalScale::NATIVE,
+                SoftwareFallbackBackend::DEFAULT_MAX_TARGET_DIM,
+            )
+        } else {
+            SoftwareFallbackBackend::default()
+        };
+        Self { plan, software }
     }
 
     /// Return the negotiated backend plan.
@@ -1440,6 +1481,13 @@ impl GpuDraw3dBackend for MetalFallbackBridge {
         if self.plan.uses_metal() {
             return Err(Draw3dError::BackendUnavailable(
                 "live Metal execution requires the host top-gfx-metal device crate",
+            ));
+        }
+        if self.plan.pipeline.per_pixel_translucent_sort
+            && !self.software.caps().supports_per_pixel_sort
+        {
+            return Err(Draw3dError::UnsupportedFeature(
+                "per-pixel translucent sorting",
             ));
         }
         self.software.submit_and_readback(list)
@@ -1689,6 +1737,24 @@ mod tests {
                 scale: 2,
             })
         );
+        // 0x8000_0000 * 0x4000_0000 * 4 = 2^63 (> isize::MAX on 64-bit hosts).
+        let isize_overflow = TargetDesc::native_rgba8(0x8000_0000, 0x4000_0000);
+        assert_eq!(
+            isize_overflow.validate(),
+            Err(Draw3dError::TargetSizeOverflow {
+                width: 0x8000_0000,
+                height: 0x4000_0000,
+                scale: 1,
+            })
+        );
+        assert_eq!(
+            ReadbackFrame::filled(0x8000_0000, 0x4000_0000, [0, 0, 0, 255]),
+            Err(Draw3dError::TargetSizeOverflow {
+                width: 0x8000_0000,
+                height: 0x4000_0000,
+                scale: 1,
+            })
+        );
         let valid = TargetDesc::new(
             640,
             480,
@@ -1834,6 +1900,24 @@ mod tests {
         assert!(ok_plan.uses_metal());
         assert_eq!(ok_plan.selected_backend, BackendKind::Metal);
         assert_eq!(ok_plan.fallback_reason, None);
+
+        let invalid_spec = MetalPipelineSpec {
+            target: TargetDesc::native_rgba8(0, 480),
+            per_pixel_translucent_sort: false,
+            modifier_volumes: false,
+            rtt_readback: false,
+            stages: Vec::new(),
+        };
+        let invalid_plan = MetalBackendPlan::negotiate(
+            &StaticMetalProbe(MetalDeviceCapabilities::APPLE_SILICON_REFERENCE),
+            invalid_spec,
+            false,
+        );
+        assert!(!invalid_plan.uses_metal());
+        assert_eq!(
+            invalid_plan.fallback_reason,
+            Some(MetalFallbackReason::InvalidTarget)
+        );
     }
 
     #[test]
@@ -1955,5 +2039,132 @@ mod tests {
         assert_eq!(frame.pixel(0, 0), Some([0, 0, 200, 255]));
         assert_eq!(frame.pixel(1, 1), Some([0, 0, 200, 255]));
         assert_eq!(frame.pixel(2, 2), Some([200, 0, 0, 255]));
+    }
+
+    #[test]
+    fn exact_metal_bridge_rejects_scaled_draw_lists_and_reports_honest_caps() {
+        let native_target = TargetDesc::native_rgba8(4, 4);
+        let native_list = full_screen_list(native_target, [10, 20, 30, 255]);
+        let spec = MetalPipelineSpec::for_draw_list(&native_list, false, false).unwrap();
+        let mut exact_bridge = MetalFallbackBridge::negotiate(
+            &StaticMetalProbe(MetalDeviceCapabilities::APPLE_SILICON_REFERENCE),
+            spec,
+            true,
+        );
+        let caps = exact_bridge.caps();
+        assert_eq!(caps.max_scale, InternalScale::NATIVE);
+        assert!(!caps.supports_modifier_volumes);
+        assert!(!caps.supports_per_pixel_sort);
+        assert!(!caps.exact_pvr2_parity);
+
+        let scaled_target = TargetDesc::new(
+            4,
+            4,
+            InternalScale::new(2).unwrap(),
+            TargetPixelFormat::Rgba8888,
+        );
+        let scaled_list = full_screen_list(scaled_target, [10, 20, 30, 255]);
+        assert_eq!(
+            exact_bridge.submit_and_readback(&scaled_list),
+            Err(Draw3dError::UnsupportedScale {
+                requested: InternalScale::new(2).unwrap(),
+                max_supported: InternalScale::NATIVE,
+            })
+        );
+    }
+
+    #[test]
+    fn software_fallback_rejects_unsupported_features_explicitly() {
+        let mut backend = SoftwareFallbackBackend::default();
+
+        // Non-RGBA8 target format.
+        let rgb565_list = full_screen_list(
+            TargetDesc::new(4, 4, InternalScale::NATIVE, TargetPixelFormat::Rgb565),
+            [255, 255, 255, 255],
+        );
+        assert_eq!(
+            backend.submit_and_readback(&rgb565_list),
+            Err(Draw3dError::UnsupportedPixelFormat(
+                TargetPixelFormat::Rgb565
+            ))
+        );
+
+        // Modifier-volume pass.
+        let target = TargetDesc::native_rgba8(4, 4);
+        let mut mod_builder = DrawListBuilder::new(target);
+        let v0 = mod_builder
+            .push_vertex(Vertex3d::colored(0.0, 0.0, 1.0, [255, 255, 255, 255]))
+            .unwrap();
+        let v1 = mod_builder
+            .push_vertex(Vertex3d::colored(4.0, 0.0, 1.0, [255, 255, 255, 255]))
+            .unwrap();
+        let v2 = mod_builder
+            .push_vertex(Vertex3d::colored(0.0, 4.0, 1.0, [255, 255, 255, 255]))
+            .unwrap();
+        let first = mod_builder.push_triangle(v0, v1, v2).unwrap();
+        mod_builder.push_command(DrawCommand {
+            pass: DrawPassKind::ModifierVolume,
+            ..sample_triangle_command(first, 3)
+        });
+        assert_eq!(
+            backend.submit_and_readback(&mod_builder.build().unwrap()),
+            Err(Draw3dError::UnsupportedPass(DrawPassKind::ModifierVolume))
+        );
+
+        // Textured draw command.
+        let mut tex_builder = DrawListBuilder::new(target);
+        let t0 = tex_builder
+            .push_vertex(Vertex3d::colored(0.0, 0.0, 1.0, [255, 255, 255, 255]))
+            .unwrap();
+        let t1 = tex_builder
+            .push_vertex(Vertex3d::colored(4.0, 0.0, 1.0, [255, 255, 255, 255]))
+            .unwrap();
+        let t2 = tex_builder
+            .push_vertex(Vertex3d::colored(0.0, 4.0, 1.0, [255, 255, 255, 255]))
+            .unwrap();
+        let tex_first = tex_builder.push_triangle(t0, t1, t2).unwrap();
+        tex_builder.push_command(DrawCommand {
+            texture_id: Some(7),
+            ..sample_triangle_command(tex_first, 3)
+        });
+        assert_eq!(
+            backend.submit_and_readback(&tex_builder.build().unwrap()),
+            Err(Draw3dError::UnsupportedFeature("textured draws"))
+        );
+
+        // Non-zero vertex offset colour.
+        let mut off_builder = DrawListBuilder::new(target);
+        let mut v_off = Vertex3d::colored(0.0, 0.0, 1.0, [255, 255, 255, 255]);
+        v_off.offset_color = [1, 0, 0, 0];
+        let o0 = off_builder.push_vertex(v_off).unwrap();
+        let o1 = off_builder
+            .push_vertex(Vertex3d::colored(4.0, 0.0, 1.0, [255, 255, 255, 255]))
+            .unwrap();
+        let o2 = off_builder
+            .push_vertex(Vertex3d::colored(0.0, 4.0, 1.0, [255, 255, 255, 255]))
+            .unwrap();
+        let off_first = off_builder.push_triangle(o0, o1, o2).unwrap();
+        off_builder.push_command(sample_triangle_command(off_first, 3));
+        assert_eq!(
+            backend.submit_and_readback(&off_builder.build().unwrap()),
+            Err(Draw3dError::UnsupportedFeature(
+                "non-zero vertex offset colour"
+            ))
+        );
+    }
+
+    #[test]
+    fn metal_bridge_rejects_per_pixel_sort_on_software_fallback() {
+        let target = TargetDesc::native_rgba8(4, 4);
+        let list = full_screen_list(target, [10, 20, 30, 255]);
+        let spec = MetalPipelineSpec::for_pvr2_exact(target).unwrap();
+        let mut bridge = MetalFallbackBridge::negotiate(&NullMetalProbe, spec, false);
+        assert!(!bridge.plan().uses_metal());
+        assert_eq!(
+            bridge.submit_and_readback(&list),
+            Err(Draw3dError::UnsupportedFeature(
+                "per-pixel translucent sorting"
+            ))
+        );
     }
 }

@@ -40,6 +40,8 @@ pub enum CompareError {
     ActualBufferLength { expected: usize, actual: usize },
     /// Comparison mask rectangle extends outside `(width, height)`.
     MaskOutOfBounds { mask: Rect, width: u32, height: u32 },
+    /// Comparison mask selects zero pixels to compare.
+    EmptyMask { mask: Rect },
 }
 
 impl fmt::Display for CompareError {
@@ -74,6 +76,11 @@ impl fmt::Display for CompareError {
                 "mask ({}, {} + {}x{}) exceeds frame bounds {width}x{height}",
                 mask.x, mask.y, mask.width, mask.height
             ),
+            Self::EmptyMask { mask } => write!(
+                f,
+                "mask ({}, {} + {}x{}) leaves zero pixels to compare",
+                mask.x, mask.y, mask.width, mask.height
+            ),
         }
     }
 }
@@ -93,28 +100,37 @@ pub enum CompareMask {
 }
 
 impl CompareMask {
-    /// Validate that any mask rectangle lies inside `(width, height)`.
+    /// Validate that any mask rectangle lies inside `(width, height)` and
+    /// leaves at least one pixel to compare.
     ///
     /// # Errors
     ///
-    /// Returns [`CompareError::MaskOutOfBounds`] if the rectangle extends past
-    /// the frame dimensions or overflows `u32`.
+    /// Returns [`CompareError::EmptyMask`] when a mask rectangle has zero area
+    /// or excludes the entire frame, or [`CompareError::MaskOutOfBounds`] if
+    /// the rectangle extends past the frame dimensions or overflows `u32`.
     pub fn validate(self, width: u32, height: u32) -> Result<(), CompareError> {
-        let rect = match self {
+        let (rect, is_exclude) = match self {
             Self::Full => return Ok(()),
-            Self::Include(rect) | Self::Exclude(rect) => rect,
+            Self::Include(rect) => (rect, false),
+            Self::Exclude(rect) => (rect, true),
         };
+        if rect.width == 0 || rect.height == 0 {
+            return Err(CompareError::EmptyMask { mask: rect });
+        }
         let right = rect.x.checked_add(rect.width);
         let bottom = rect.y.checked_add(rect.height);
-        if right.is_some_and(|r| r <= width) && bottom.is_some_and(|b| b <= height) {
-            Ok(())
-        } else {
-            Err(CompareError::MaskOutOfBounds {
+        if !(right.is_some_and(|r| r <= width) && bottom.is_some_and(|b| b <= height)) {
+            return Err(CompareError::MaskOutOfBounds {
                 mask: rect,
                 width,
                 height,
-            })
+            });
         }
+        if is_exclude && rect.x == 0 && rect.y == 0 && rect.width == width && rect.height == height
+        {
+            return Err(CompareError::EmptyMask { mask: rect });
+        }
+        Ok(())
     }
 
     /// Return `true` when pixel `(x, y)` participates in the comparison.
@@ -147,27 +163,38 @@ pub struct PixelMismatch {
 pub struct FrameDiff {
     pub width: u32,
     pub height: u32,
+    pub total_pixels: u64,
     pub pixels_compared: u64,
+    pub full_frame: bool,
     pub differing_pixels: u64,
     pub max_channel_diff: u8,
     pub first_mismatch: Option<PixelMismatch>,
 }
 
 impl FrameDiff {
-    /// Return `true` when every compared pixel matched bit-for-bit.
+    /// Return `true` when at least one pixel was compared and every compared
+    /// pixel matched bit-for-bit.
     #[must_use]
     pub const fn exact_equal(&self) -> bool {
-        self.differing_pixels == 0
+        self.pixels_compared > 0 && self.differing_pixels == 0
     }
 
-    /// Return `true` when every compared pixel stayed within an explicit
-    /// per-channel diagnostic tolerance (`max_channel_diff <= max_allowed_diff`).
+    /// Return `true` when the entire frame was compared without masking and
+    /// every pixel matched bit-for-bit.
+    #[must_use]
+    pub const fn is_full_frame_exact(&self) -> bool {
+        self.full_frame && self.exact_equal()
+    }
+
+    /// Return `true` when at least one pixel was compared and every compared
+    /// pixel stayed within an explicit per-channel diagnostic tolerance
+    /// (`max_channel_diff <= max_allowed_diff`).
     ///
-    /// Note: Plan D8 requires [`Self::exact_equal`] for acceptance; tolerance
-    /// checks are strictly opt-in diagnostic helpers (ADR-0096 §4.2).
+    /// Note: Plan D8 requires [`Self::is_full_frame_exact`] for acceptance;
+    /// tolerance checks are strictly opt-in diagnostic helpers (ADR-0096 §4.2).
     #[must_use]
     pub const fn within_tolerance(&self, max_allowed_diff: u8) -> bool {
-        self.max_channel_diff <= max_allowed_diff
+        self.pixels_compared > 0 && self.max_channel_diff <= max_allowed_diff
     }
 }
 
@@ -196,6 +223,7 @@ fn validated_element_count(
         .checked_mul(u64::from(height))
         .and_then(|px| px.checked_mul(elements_per_pixel))
         .ok_or(CompareError::DimensionsOverflow { width, height })?;
+    isize::try_from(total).map_err(|_| CompareError::DimensionsOverflow { width, height })?;
     usize::try_from(total).map_err(|_| CompareError::DimensionsOverflow { width, height })
 }
 
@@ -282,10 +310,15 @@ pub fn compare_rgba8(
         }
     }
 
+    let total_pixels = u64::from(width) * u64::from(height);
+    let full_frame = pixels_compared == total_pixels && total_pixels > 0;
+
     Ok(FrameDiff {
         width,
         height,
+        total_pixels,
         pixels_compared,
+        full_frame,
         differing_pixels,
         max_channel_diff,
         first_mismatch,
@@ -359,10 +392,15 @@ pub fn compare_rgb565(
         }
     }
 
+    let total_pixels = u64::from(width) * u64::from(height);
+    let full_frame = pixels_compared == total_pixels && total_pixels > 0;
+
     Ok(FrameDiff {
         width,
         height,
+        total_pixels,
         pixels_compared,
+        full_frame,
         differing_pixels,
         max_channel_diff,
         first_mismatch,
@@ -433,10 +471,11 @@ pub struct ParityEntry {
 }
 
 impl ParityEntry {
-    /// Return `true` when this feature matched pixel for pixel.
+    /// Return `true` when this feature compared the full frame without masking
+    /// and matched pixel for pixel.
     #[must_use]
     pub const fn exact_match(&self) -> bool {
-        self.diff.exact_equal()
+        self.diff.is_full_frame_exact()
     }
 }
 
@@ -487,8 +526,8 @@ impl ParityReport {
         self.total_features() - self.exact_features()
     }
 
-    /// Return `true` when at least one feature was recorded and all matched
-    /// pixel for pixel.
+    /// Return `true` when at least one feature was recorded and all achieved
+    /// full-frame, non-empty pixel-for-pixel equality.
     #[must_use]
     pub fn all_exact(&self) -> bool {
         !self.entries.is_empty() && self.failing_features() == 0
@@ -513,13 +552,15 @@ impl fmt::Display for ParityReport {
         for entry in &self.entries {
             let verdict = if entry.exact_match() { "PASS" } else { "FAIL" };
             let diff = &entry.diff;
+            let mask_tag = if diff.full_frame { "" } else { " [masked]" };
             if let Some(first) = diff.first_mismatch {
                 writeln!(
                     f,
-                    "  [{verdict}] {}: {}/{} px differ, max_diff={}, first=({}, {})",
+                    "  [{verdict}] {}{mask_tag}: {}/{} px differ (total {}), max_diff={}, first=({}, {})",
                     entry.feature,
                     diff.differing_pixels,
                     diff.pixels_compared,
+                    diff.total_pixels,
                     diff.max_channel_diff,
                     first.x,
                     first.y
@@ -527,8 +568,8 @@ impl fmt::Display for ParityReport {
             } else {
                 writeln!(
                     f,
-                    "  [{verdict}] {}: 0/{} px differ, max_diff=0",
-                    entry.feature, diff.pixels_compared
+                    "  [{verdict}] {}{mask_tag}: 0/{} px differ (total {}), max_diff=0",
+                    entry.feature, diff.pixels_compared, diff.total_pixels
                 )?;
             }
         }
@@ -611,6 +652,9 @@ mod tests {
         let included =
             compare_rgba8(&expected, &actual, 4, 4, CompareMask::Include(top_left)).unwrap();
         assert!(included.exact_equal());
+        assert!(!included.full_frame);
+        assert!(!included.is_full_frame_exact());
+        assert_eq!(included.total_pixels, 16);
         assert_eq!(included.pixels_compared, 9);
 
         let bottom_right = Rect {
@@ -622,6 +666,8 @@ mod tests {
         let excluded =
             compare_rgba8(&expected, &actual, 4, 4, CompareMask::Exclude(bottom_right)).unwrap();
         assert!(excluded.exact_equal());
+        assert!(!excluded.full_frame);
+        assert_eq!(excluded.total_pixels, 16);
         assert_eq!(excluded.pixels_compared, 15);
     }
 
@@ -661,6 +707,26 @@ mod tests {
                 width: 2,
                 height: 2,
             })
+        );
+        let zero_area = Rect {
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 2,
+        };
+        assert_eq!(
+            compare_rgba8(&[0; 16], &[0; 16], 2, 2, CompareMask::Include(zero_area)),
+            Err(CompareError::EmptyMask { mask: zero_area })
+        );
+        let full_exclude = Rect {
+            x: 0,
+            y: 0,
+            width: 2,
+            height: 2,
+        };
+        assert_eq!(
+            compare_rgba8(&[0; 16], &[0; 16], 2, 2, CompareMask::Exclude(full_exclude)),
+            Err(CompareError::EmptyMask { mask: full_exclude })
         );
     }
 
@@ -738,7 +804,33 @@ mod tests {
         let summary = report.format_summary();
         assert_eq!(
             summary,
-            "ParityReport: 1/2 exact (1 failing)\n  [PASS] opaque-basic: 0/4 px differ, max_diff=0\n  [FAIL] translucent-sort: 1/4 px differ, max_diff=3, first=(1, 0)\n"
+            "ParityReport: 1/2 exact (1 failing)\n  [PASS] opaque-basic: 0/4 px differ (total 4), max_diff=0\n  [FAIL] translucent-sort: 1/4 px differ (total 4), max_diff=3, first=(1, 0)\n"
+        );
+    }
+
+    #[test]
+    fn masked_exact_diff_cannot_pass_parity_report() {
+        let expected = solid_rgba8(4, 4, [20, 20, 20, 255]);
+        let mut actual = expected.clone();
+        actual[(3 * 4 + 3) * 4] = 99;
+        let mask = CompareMask::Include(Rect {
+            x: 0,
+            y: 0,
+            width: 3,
+            height: 3,
+        });
+        let masked_diff = compare_rgba8(&expected, &actual, 4, 4, mask).unwrap();
+        assert!(masked_diff.exact_equal());
+        assert!(!masked_diff.is_full_frame_exact());
+
+        let mut report = ParityReport::new();
+        report.record("masked-bringup", masked_diff);
+        assert!(!report.all_exact());
+        assert_eq!(report.exact_features(), 0);
+        assert_eq!(report.failing_features(), 1);
+        assert_eq!(
+            report.format_summary(),
+            "ParityReport: 0/1 exact (1 failing)\n  [FAIL] masked-bringup [masked]: 0/9 px differ (total 16), max_diff=0\n"
         );
     }
 }
