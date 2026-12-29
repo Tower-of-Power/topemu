@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! SH-4 native recompiler engine (`Sh4JitEngine`) and `top_block::BlockScheduler`
-//! adapter (`Sh4JitExecutor`) (`PERF-05`, `PERF-06`, `PERF-07`).
+//! adapter (`Sh4JitExecutor`) (`PERF-05`, `PERF-06`, `PERF-07`, `PERF-08`).
 //!
 //! # W^X & Unsafe Confinement
 //!
@@ -27,9 +27,10 @@ use top_sh7750::dmac::Unit;
 use top_sh7750::exception::Exception;
 use top_sh7750::fpu;
 use top_sh7750::isa;
-use top_sh7750::mmu::{Access, Mmu};
+use top_sh7750::mmu::{Access, Entry, Mmu};
 use top_sh7750::peripherals::ccn::{
-    CCR, CCR_ICI, MMUCR, MMUCR_SV, MMUCR_TI, MMUCR_URC_SHIFT, PTEH_ASID, PTEL_SH, PTEL_V,
+    CCR, CCR_ICI, MMUCR, MMUCR_SV, MMUCR_TI, MMUCR_URB_SHIFT, MMUCR_URC_SHIFT, PTEH_ASID, PTEL_SH,
+    PTEL_V,
 };
 use top_sh7750::peripherals::{EXTERNAL_MASK, is_store_queue};
 use top_sh7750::play::{
@@ -47,7 +48,9 @@ use crate::sh4::frontend::{
     HELPER_STATUS_STOP_AFTER, SH4_ENTRY_CLOCKS, Sh4LowerResult, lower_sh4_block,
     unpack_delayed_arg0, unpack_op_arg0,
 };
-use crate::sh4::guest_state::{Sh4JitGuestState, effective_sh4_asid, pack_sh4_mode};
+use crate::sh4::guest_state::{
+    SHARED_BLOCK_ASID, Sh4JitGuestState, effective_block_asid, pack_sh4_mode,
+};
 
 /// Default W^X executable arena capacity for [`Sh4JitEngine`] (2 MiB).
 pub const DEFAULT_ARENA_BYTES: usize = 2 * 1024 * 1024;
@@ -396,7 +399,7 @@ impl Sh4JitEngine {
     pub fn current_key(&self, chip: &Sh7750) -> BlockKey {
         let pc = chip.cpu.regs.pc;
         let mode = pack_sh4_mode(&chip.cpu.regs, &chip.on_chip.mmu);
-        let asid = effective_sh4_asid(pc, &chip.on_chip.mmu);
+        let asid = effective_block_asid(pc, &chip.cpu.regs, &chip.on_chip.mmu);
         let phys_page = chip.peek_instruction_address(pc).map_or_else(
             || u64::from(pc) >> PAGE_SHIFT,
             |p| u64::from(p) >> PAGE_SHIFT,
@@ -565,6 +568,13 @@ impl<E: External + ?Sized, F: CodeMemoryPolicy> Sh4JitExecutor<'_, E, F> {
             return Err(FallbackReason::GuardFailed);
         };
 
+        // Guard against an oversized block that can never fit even in an empty
+        // arena so we never wipe existing hot blocks or reset the arena on
+        // every visit to that PC.
+        if code.bytes.len() > arena.capacity() {
+            return Err(FallbackReason::GuardFailed);
+        }
+
         if arena.reopen_for_write().is_err() {
             return Err(FallbackReason::GuardFailed);
         }
@@ -631,10 +641,12 @@ impl<E: External + ?Sized, F: CodeMemoryPolicy> BlockScheduler for Sh4JitExecuto
 
         let phys_page = u64::from(phys_pc) >> PAGE_SHIFT;
         let span = PageSpan::single(phys_page);
+        let mode = pack_sh4_mode(&self.chip.cpu.regs, &self.chip.on_chip.mmu);
+        let cache_asid = effective_block_asid(pc, &self.chip.cpu.regs, &self.chip.on_chip.mmu);
         let lookup_key = self
             .engine
             .tracker
-            .key_for_span(u64::from(pc), key.mode, key.asid, span);
+            .key_for_span(u64::from(pc), mode, cache_asid, span);
 
         let compiled = match self.get_or_compile_block(pc, phys_pc, lookup_key) {
             Ok(c) => c,
@@ -827,14 +839,17 @@ impl<E: External + ?Sized, F: CodeMemoryPolicy> BlockScheduler for Sh4JitExecuto
 
         let old_pc = self.chip.cpu.regs.pc;
         let mut pending = PendingEffects::default();
-        let pre = inspect_exact_fallback_step(self.chip, &*self.external, old_pc);
+        let mut pre = inspect_exact_fallback_step(self.chip, &*self.external, old_pc);
 
         self.external.set_block_cycle_offset(0);
         let mut guard = JitExternalGuard::new(self.external);
         let event = self.chip.step(&mut guard);
 
-        let device_sync =
-            collect_step_effects(&pre, &guard, &self.policy, event, None, &mut pending);
+        if let Some(ldtlb) = pre.ldtlb {
+            finalize_ldtlb_invalidation(ldtlb, &self.chip.on_chip.mmu, &mut pre);
+        }
+
+        let device_sync = collect_step_effects(&pre, &guard, &self.policy, event, &mut pending);
         self.engine.apply_pending_effects(&pending);
 
         let (cycles, retired, exit, committed) = match event {
@@ -915,6 +930,17 @@ struct PendingEffects {
     helper_calls: u64,
 }
 
+/// Snapshot of candidate UTLB slots before an `LDTLB` step so post-fetch
+/// `URC` increments (when `LDTLB` itself is fetched from a cold `P0`/`P3` page
+/// or a cross-page delay slot) still identify the exact overwritten slot.
+#[derive(Clone, Copy, Debug)]
+struct LdtlbPreInfo {
+    sv: bool,
+    new_sh: bool,
+    new_asid: u16,
+    candidates: [(u8, Entry); 3],
+}
+
 /// Pre-step P4 / TLB / cache-block classification computed strictly from
 /// `top-sh7750`'s public state before invoking `Sh7750::step`.
 #[derive(Clone, Copy, Debug, Default)]
@@ -924,6 +950,7 @@ struct PreStepInfo {
     invalidate_all: bool,
     asid_a: Option<u16>,
     asid_b: Option<u16>,
+    ldtlb: Option<LdtlbPreInfo>,
 }
 
 /// Intercepting [`External`] wrapper that observes external RAM/MMIO reads,
@@ -1053,54 +1080,32 @@ impl<E: External + ?Sized> External for JitExternalGuard<'_, E> {
 }
 
 /// Transfers observed effects from `pre` + `guard` + `event` into `pending`,
-/// returning `device_sync_addr` (if any) and whether `active_page` was
-/// invalidated.
+/// returning `device_sync_addr` (if any).
 fn collect_step_effects<E: External + ?Sized, F: CodeMemoryPolicy>(
     pre: &PreStepInfo,
     guard: &JitExternalGuard<'_, E>,
     policy: &F,
     event: Event,
-    active_page: Option<u64>,
     pending: &mut PendingEffects,
 ) -> Option<u32> {
-    let mut self_inv = false;
     if matches!(event, Event::Blocked(_)) || matches!(event, Event::Exception(e) if e.is_reset()) {
         pending.chip_reset = true;
-        self_inv = true;
     }
     if pre.invalidate_all {
         pending.invalidate_all = true;
-        self_inv = true;
     }
     if let Some(a) = pre.asid_a {
         pending.asid_invalidations.push(a);
-        self_inv = true;
     }
     if let Some(b) = pre.asid_b {
         pending.asid_invalidations.push(b);
-        self_inv = true;
     }
     for (phys, len) in guard.ext_writes.into_iter().flatten() {
         pending.ext_writes.push((phys, len));
-        if let Some(page) = active_page {
-            let start_page = u64::from(phys & EXTERNAL_MASK) >> PAGE_SHIFT;
-            let end_byte =
-                u64::from(phys & EXTERNAL_MASK).saturating_add(u64::from(len).saturating_sub(1));
-            let end_page = end_byte >> PAGE_SHIFT;
-            if page >= start_page && page <= end_page {
-                self_inv = true;
-            }
-        }
     }
     if let Some(phys) = pre.icbi_phys {
         pending.icbi_phys.push(phys);
-        if let Some(page) = active_page {
-            if (u64::from(phys & EXTERNAL_MASK) >> PAGE_SHIFT) == page {
-                self_inv = true;
-            }
-        }
     }
-    let _ = self_inv;
 
     if guard.owed_called {
         if let Some(p4) = pre.p4_access {
@@ -1202,6 +1207,7 @@ unsafe extern "C" fn helper_bus_read<E: External + ?Sized, F: CodeMemoryPolicy>(
     let cycles_so_far = guest
         .initial_cycles
         .saturating_sub(ctx_ref.remaining_cycles);
+    let old_asid = runtime.chip.on_chip.mmu.asid();
     let pre = inspect_op_effects(runtime.chip, &runtime.chip.cpu.regs, op, word, cur_pc);
 
     runtime.external.set_block_cycle_offset(cycles_so_far);
@@ -1211,14 +1217,7 @@ unsafe extern "C" fn helper_bus_read<E: External + ?Sized, F: CodeMemoryPolicy>(
     runtime.pending.stepped_chip = true;
     runtime.pending.helper_calls = runtime.pending.helper_calls.saturating_add(1);
     let self_inv = check_self_invalidated(&pre, &guard, event, runtime.active_page);
-    let device_sync = collect_step_effects(
-        &pre,
-        &guard,
-        runtime.policy,
-        event,
-        Some(runtime.active_page),
-        runtime.pending,
-    );
+    let device_sync = collect_step_effects(&pre, &guard, runtime.policy, event, runtime.pending);
 
     guest.refresh_from_registers(&runtime.chip.cpu.regs);
 
@@ -1237,6 +1236,7 @@ unsafe extern "C" fn helper_bus_read<E: External + ?Sized, F: CodeMemoryPolicy>(
                 || matches!(op, Op::Ocbi | Op::Ocbp | Op::Ocbwb)
                 || runtime.chip.ubc.on()
                 || new_mode != block_mode
+                || runtime.chip.on_chip.mmu.asid() != old_asid
             {
                 HELPER_STATUS_STOP_AFTER
             } else {
@@ -1425,14 +1425,7 @@ unsafe extern "C" fn helper_delayed_pair<E: External + ?Sized, F: CodeMemoryPoli
 
     runtime.pending.stepped_chip = true;
     runtime.pending.helper_calls = runtime.pending.helper_calls.saturating_add(1);
-    let device_sync = collect_step_effects(
-        &pre,
-        &guard,
-        runtime.policy,
-        event,
-        Some(runtime.active_page),
-        runtime.pending,
-    );
+    let device_sync = collect_step_effects(&pre, &guard, runtime.policy, event, runtime.pending);
 
     guest.refresh_from_registers(&runtime.chip.cpu.regs);
 
@@ -1472,6 +1465,10 @@ fn inspect_exact_fallback_step<E: External + ?Sized>(
         return PreStepInfo::default();
     };
     if entry.flags & decode::flag::DELAYED != 0 {
+        let t = chip.cpu.regs.sr & sr::T != 0;
+        if (entry.op == Op::Bts && !t) || (entry.op == Op::Bfs && t) {
+            return PreStepInfo::default();
+        }
         let slot_pc = pc.wrapping_add(2);
         let Some(slot_word) =
             chip.peek_instruction(slot_pc, |phys| external.peek16(phys).unwrap_or(0))
@@ -1493,27 +1490,56 @@ fn inspect_exact_fallback_step<E: External + ?Sized>(
     inspect_op_effects(chip, &chip.cpu.regs, entry.op, word, pc)
 }
 
+const fn advance_urc(urc: u8, urb: u8) -> u8 {
+    let next = urc.wrapping_add(1) & 0x3F;
+    if urb != 0 && next == urb { 0 } else { next }
+}
+
+#[allow(clippy::cast_possible_truncation)]
+fn finalize_ldtlb_invalidation(ldtlb: LdtlbPreInfo, mmu_after: &Mmu, info: &mut PreStepInfo) {
+    if ldtlb.sv || ldtlb.new_sh {
+        info.invalidate_all = true;
+        return;
+    }
+    let actual_urc = ((mmu_after.mmucr() >> MMUCR_URC_SHIFT) & 0x3F) as u8;
+    let Some(&(_, old)) = ldtlb.candidates.iter().find(|&&(idx, _)| idx == actual_urc) else {
+        info.invalidate_all = true;
+        return;
+    };
+    let old_valid = old.ptel & PTEL_V != 0;
+    let old_sh = old_valid && (old.ptel & PTEL_SH != 0);
+    let old_asid = (old.pteh & PTEH_ASID) as u16;
+    if old_sh {
+        info.invalidate_all = true;
+    } else if old_valid && old_asid != ldtlb.new_asid {
+        info.asid_a = Some(old_asid);
+        info.asid_b = Some(ldtlb.new_asid);
+    } else {
+        info.asid_a = Some(ldtlb.new_asid);
+    }
+}
+
 #[allow(clippy::too_many_lines, clippy::cast_possible_truncation)]
 fn inspect_op_effects(chip: &Sh7750, regs: &Registers, op: Op, word: u16, pc: u32) -> PreStepInfo {
     let mut info = PreStepInfo::default();
     let mmu = &chip.on_chip.mmu;
 
     if op == Op::Ldtlb {
-        let index = ((mmu.mmucr() >> MMUCR_URC_SHIFT) & 0x3F) as usize;
-        let old = mmu.unified()[index];
-        let old_valid = old.ptel & PTEL_V != 0;
-        let old_sh = old_valid && (old.ptel & PTEL_SH != 0);
-        let old_asid = (old.pteh & PTEH_ASID) as u16;
-        let new_sh = mmu.ptel() & PTEL_SH != 0;
-        let new_asid = (mmu.pteh() & PTEH_ASID) as u16;
-        if (mmu.mmucr() & MMUCR_SV != 0) || old_sh || new_sh {
-            info.invalidate_all = true;
-        } else if old_valid && old_asid != new_asid {
-            info.asid_a = Some(old_asid);
-            info.asid_b = Some(new_asid);
-        } else {
-            info.asid_a = Some(new_asid);
-        }
+        let urc0 = ((mmu.mmucr() >> MMUCR_URC_SHIFT) & 0x3F) as u8;
+        let urb = ((mmu.mmucr() >> MMUCR_URB_SHIFT) & 0x3F) as u8;
+        let urc1 = advance_urc(urc0, urb);
+        let urc2 = advance_urc(urc1, urb);
+        let unified = mmu.unified();
+        info.ldtlb = Some(LdtlbPreInfo {
+            sv: mmu.mmucr() & MMUCR_SV != 0,
+            new_sh: mmu.ptel() & PTEL_SH != 0,
+            new_asid: (mmu.pteh() & PTEH_ASID) as u16,
+            candidates: [
+                (urc0, unified[usize::from(urc0)]),
+                (urc1, unified[usize::from(urc1)]),
+                (urc2, unified[usize::from(urc2)]),
+            ],
+        });
         return info;
     }
 
@@ -1523,7 +1549,12 @@ fn inspect_op_effects(chip: &Sh7750, regs: &Registers, op: Op, word: u16, pc: u3
     let user = !regs.privileged();
 
     if matches!(op, Op::Ocbi | Op::Ocbp | Op::Ocbwb) {
-        if let Some(phys) = resolve_external_phys(chip, rn, Access::Read, user) {
+        let access = if op == Op::Ocbi {
+            Access::Write
+        } else {
+            Access::Read
+        };
+        if let Some(phys) = resolve_external_phys(chip, rn, access, user) {
             info.icbi_phys = Some(phys);
         }
         return info;
@@ -1602,6 +1633,10 @@ fn inspect_op_effects(chip: &Sh7750, regs: &Registers, op: Op, word: u16, pc: u3
         _ => return info,
     };
 
+    let is_byte_rmw = matches!(op, Op::AndByte | Op::OrByte | Op::XorByte | Op::TasB);
+    let is_fmov64_store = matches!(op, Op::FmovStore | Op::FmovStoreIndex | Op::FmovPush)
+        && (regs.fpscr & fpscr::SZ != 0);
+
     let access = if write_val.is_some() {
         Access::Write
     } else {
@@ -1610,7 +1645,18 @@ fn inspect_op_effects(chip: &Sh7750, regs: &Registers, op: Op, word: u16, pc: u3
 
     if let Some(p4) = resolve_p4_address(chip, addr, access, user) {
         info.p4_access = Some(p4);
-        if let Some(val) = write_val {
+        if is_byte_rmw {
+            let place = p4 & !3;
+            let bank = place >> 24;
+            if place == CCR || place == MMUCR || matches!(bank, 0xF2 | 0xF3 | 0xF6 | 0xF7) {
+                info.invalidate_all = true;
+            }
+        } else if is_fmov64_store {
+            let pair = m & !1;
+            let bank = if m & 1 != 0 { &regs.xf } else { &regs.fr };
+            classify_p4_write(p4 & !3, bank[pair], mmu, &mut info);
+            classify_p4_write(p4.wrapping_add(4) & !3, bank[pair | 1], mmu, &mut info);
+        } else if let Some(val) = write_val {
             classify_p4_write(p4 & !3, val << (8 * (p4 & 3)), mmu, &mut info);
         }
     }
@@ -1662,8 +1708,15 @@ fn classify_p4_write(place: u32, value: u32, mmu: &Mmu, info: &mut PreStepInfo) 
     if place == CCR && value & CCR_ICI != 0 {
         info.invalidate_all = true;
     }
-    if place == MMUCR && value & MMUCR_TI != 0 {
-        info.invalidate_all = true;
+    if place == MMUCR {
+        if value & MMUCR_TI != 0 {
+            info.invalidate_all = true;
+        } else if (mmu.mmucr() & MMUCR_SV == 0) && (value & MMUCR_SV != 0) {
+            // Entering Single Virtual Mode after an SV=0 window where private
+            // TLB entries may have been remapped: surgically drop any cached
+            // SHARED_BLOCK_ASID entries from an earlier SV=1 era.
+            info.asid_a = Some(SHARED_BLOCK_ASID);
+        }
     }
     let bank = place >> 24;
     if !matches!(bank, 0xF2 | 0xF3 | 0xF6 | 0xF7) {
@@ -1708,4 +1761,67 @@ fn classify_p4_write(place: u32, value: u32, mmu: &Mmu, info: &mut PreStepInfo) 
 
 const fn in_area_7(address: u32) -> bool {
     (address >> 26) & 7 == 7
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use top_sh7750::peripherals::ccn::{PTEH, PTEL, PTEL_D};
+
+    #[test]
+    fn advance_urc_matches_sh7750_urb_wraparound() {
+        assert_eq!(advance_urc(0, 0), 1);
+        assert_eq!(advance_urc(63, 0), 0);
+        assert_eq!(advance_urc(31, 32), 0);
+        assert_eq!(advance_urc(32, 32), 33);
+        assert_eq!(advance_urc(63, 32), 0);
+    }
+
+    #[test]
+    fn finalize_ldtlb_invalidation_tracks_post_fetch_urc_increment() {
+        let mut chip = Sh7750::power_on(0, 0x0402_05C1);
+        let page_4k = PTEL_V | PTEL_D | (1 << 4) | (3 << 5);
+        // UTLB[5] = private ASID 1; UTLB[6] = shared (SH=1) page.
+        let _ = chip
+            .on_chip
+            .mmu
+            .write(0xF600_0500, 0x0010_0000 | 1 | (1 << 8));
+        let _ = chip.on_chip.mmu.write(0xF700_0500, 0x0C01_0000 | page_4k);
+        let _ = chip.on_chip.mmu.write(0xF600_0600, 0x0020_0000 | (1 << 8));
+        let _ = chip
+            .on_chip
+            .mmu
+            .write(0xF700_0600, 0x0C02_0000 | page_4k | PTEL_SH);
+
+        // Before step: URC = 5, PTEH/PTEL prepare a private ASID 2 entry.
+        let _ = chip.on_chip.mmu.write(PTEH, 0x0030_0000 | 2);
+        let _ = chip.on_chip.mmu.write(PTEL, 0x0C03_0000 | page_4k);
+        let _ = chip.on_chip.mmu.write(MMUCR, 5 << MMUCR_URC_SHIFT);
+
+        let mut pre = inspect_op_effects(&chip, &chip.cpu.regs, Op::Ldtlb, 0x0038, 0x0010_0000);
+        let ldtlb = pre.ldtlb.expect("LDTLB pre-info captured");
+
+        // Simulate cold-ITLB fetch incrementing URC from 5 -> 6 before LDTLB!
+        let _ = chip.on_chip.mmu.write(MMUCR, 6 << MMUCR_URC_SHIFT);
+        finalize_ldtlb_invalidation(ldtlb, &chip.on_chip.mmu, &mut pre);
+        assert!(
+            pre.invalidate_all,
+            "overwriting UTLB[6] (SH=1) after cold-ITLB URC bump must trigger invalidate_all"
+        );
+    }
+
+    #[test]
+    fn classify_p4_write_invalidates_shared_asid_on_sv_enable() {
+        let mut mmu = Mmu::new();
+        let _ = mmu.write(MMUCR, top_sh7750::peripherals::ccn::MMUCR_AT);
+        let mut info = PreStepInfo::default();
+        classify_p4_write(
+            MMUCR,
+            top_sh7750::peripherals::ccn::MMUCR_AT | MMUCR_SV,
+            &mmu,
+            &mut info,
+        );
+        assert!(!info.invalidate_all);
+        assert_eq!(info.asid_a, Some(SHARED_BLOCK_ASID));
+    }
 }

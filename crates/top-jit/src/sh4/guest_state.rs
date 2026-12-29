@@ -1,14 +1,25 @@
 // SPDX-License-Identifier: MPL-2.0
 //! `#[repr(C)]` SH-4 hot guest register state and `BlockKey` mode/ASID
-//! tracking for `PERF-05` (ADR-0095 §§3.1, 5.4).
+//! tracking for `PERF-05` and `PERF-08` (ADR-0095 §§3.1, 5.4).
 //!
 //! Every field offset used by the SH-4 IR front-end is statically checked
 //! against `core::mem::offset_of!`, and conversion to/from little-endian byte
 //! slices for `crate::ir_interp::interpret_block` is 100% safe.
 
-use top_sh7750::mmu::Mmu;
-use top_sh7750::play::{effective_asid, mode_bits, pack_mode};
+use top_sh7750::mmu::{Entry, Mmu};
+use top_sh7750::peripherals::ccn::{MMUCR_SV, PTEH_ASID, PTEH_VPN, PTEL_SH, PTEL_V};
+use top_sh7750::play::{effective_asid, is_translated_pc, mode_bits, pack_mode};
 use top_sh7750::regs::Registers;
+
+/// Dedicated [`top_block::BlockKey::asid`] namespace above the 8-bit SH-4
+/// `PTEH.ASID` range (`0..=0xFF`) for ASID-independent translated `P0`/`P3`
+/// blocks (`PTEL.SH == 1` shared pages and `MMUCR.SV == 1` privileged space).
+///
+/// Sharing one ASID tag across all address spaces lets Windows CE shared
+/// kernel/DLL pages reuse a single compiled native block across `PTEH.ASID`
+/// switches while keeping non-shared `PTEH.ASID == 0` and physical `P1`/`P2`
+/// (`asid == 0`) blocks isolated from `MMUCR.SV` transitions (`PERF-08`).
+pub const SHARED_BLOCK_ASID: u16 = 0x0100;
 
 /// Byte offset of `Sh4JitGuestState::r` (`r[i]` sits at `OFF_R + 4 * i`).
 pub const OFF_R: u32 = 0;
@@ -277,6 +288,71 @@ pub const fn effective_sh4_asid(pc: u32, mmu: &Mmu) -> u16 {
     effective_asid(pc, mmu)
 }
 
+/// Returns `true` if `entry` matches `(address, asid, any_space)` under the
+/// SH7750 TLB match rules (`crates/top-sh7750/src/mmu.rs` quirk 1).
+#[must_use]
+const fn tlb_entry_matches(entry: &Entry, address: u32, asid: u32, any_space: bool) -> bool {
+    entry.ptel & PTEL_V != 0
+        && (entry.pteh ^ address) & PTEH_VPN & !entry.offset_mask() == 0
+        && (any_space || entry.ptel & PTEL_SH != 0 || entry.pteh & PTEH_ASID == asid)
+}
+
+/// Returns `true` when a translated `P0`/`P3` fetch at `pc` resolves via an
+/// ASID-independent TLB mapping: either Single Virtual Mode (`MMUCR.SV == 1`)
+/// in privileged mode (`SR.MD == 1`), or a matching ITLB/UTLB entry with
+/// `PTEL.SH == 1`.
+#[must_use]
+pub fn translated_pc_is_shared(pc: u32, regs: &Registers, mmu: &Mmu) -> bool {
+    if !is_translated_pc(pc, mmu) {
+        return false;
+    }
+    let user = !regs.privileged();
+    if (mmu.mmucr() & MMUCR_SV != 0) && !user {
+        return true;
+    }
+    let asid = mmu.asid();
+    let mut itlb_match: Option<bool> = None;
+    for entry in mmu.instruction() {
+        if tlb_entry_matches(entry, pc, asid, false) {
+            if itlb_match.is_some() {
+                return false;
+            }
+            itlb_match = Some(entry.ptel & PTEL_SH != 0);
+        }
+    }
+    if let Some(shared) = itlb_match {
+        return shared;
+    }
+    let mut utlb_match: Option<bool> = None;
+    for entry in mmu.unified() {
+        if tlb_entry_matches(entry, pc, asid, false) {
+            if utlb_match.is_some() {
+                return false;
+            }
+            utlb_match = Some(entry.ptel & PTEL_SH != 0);
+        }
+    }
+    utlb_match.unwrap_or(false)
+}
+
+/// Returns the cache [`top_block::BlockKey::asid`] for `pc` under `(regs, mmu)`:
+/// - `0` for physical `P1`/`P2` addresses or when `MMUCR.AT == 0`,
+/// - [`SHARED_BLOCK_ASID`] (`0x0100`) for ASID-independent translated `P0`/`P3`
+///   blocks (`MMUCR.SV == 1` in privileged mode, or a `PTEL.SH == 1` TLB entry),
+/// - `PTEH.ASID` (`0..=0xFF`) for private translated `P0`/`P3` pages (`PERF-08`).
+#[must_use]
+#[allow(clippy::cast_possible_truncation)]
+pub fn effective_block_asid(pc: u32, regs: &Registers, mmu: &Mmu) -> u16 {
+    if !is_translated_pc(pc, mmu) {
+        return 0;
+    }
+    if translated_pc_is_shared(pc, regs, mmu) {
+        SHARED_BLOCK_ASID
+    } else {
+        (mmu.asid() & PTEH_ASID) as u16
+    }
+}
+
 /// Returns `true` if `mode` has `FPSCR.PR` (double-precision) set.
 #[must_use]
 pub const fn mode_is_double(mode: u32) -> bool {
@@ -366,5 +442,70 @@ mod tests {
         assert_eq!(round_tripped.fpul, regs.fpul);
         assert_eq!(round_tripped.fr, regs.fr);
         assert_eq!(round_tripped.xf, regs.xf);
+    }
+
+    #[test]
+    fn effective_block_asid_handles_private_shared_and_sv_modes() {
+        use top_sh7750::peripherals::ccn::{MMUCR, MMUCR_AT, PTEH, PTEL_D};
+        use top_sh7750::regs::sr;
+
+        let mut regs = Registers::power_on();
+        let mut mmu = Mmu::new();
+        regs.set_sr(sr::MD);
+
+        let page_4k = PTEL_V | PTEL_D | (1 << 4) | (3 << 5);
+        // UTLB[0]: private P0 page at 0x0010_0000 for ASID 3.
+        let _ = mmu.write(0xF600_0000, 0x0010_0000 | 3 | (1 << 8));
+        let _ = mmu.write(0xF700_0000, 0x0C01_0000 | page_4k);
+        // UTLB[1]: shared (SH=1) P0 page at 0x0020_0000 (ASID field ignored).
+        let _ = mmu.write(0xF600_0100, 0x0020_0000 | (1 << 8));
+        let _ = mmu.write(0xF700_0100, 0x0C02_0000 | page_4k | PTEL_SH);
+        // UTLB[2]: private P3 page at 0xC010_0000 for ASID 3.
+        let _ = mmu.write(0xF600_0200, 0xC010_0000 | 3 | (1 << 8));
+        let _ = mmu.write(0xF700_0200, 0x0C03_0000 | page_4k);
+        let _ = mmu.write(PTEH, 3);
+
+        // MMU off => always 0.
+        assert_eq!(effective_block_asid(0x0010_0000, &regs, &mmu), 0);
+        assert_eq!(effective_block_asid(0x0020_0000, &regs, &mmu), 0);
+
+        // MMU on, SV = 0: private pages use PTEH.ASID, shared pages use SHARED_BLOCK_ASID,
+        // P1/P2 use 0.
+        let _ = mmu.write(MMUCR, MMUCR_AT);
+        assert_eq!(effective_block_asid(0x8C00_0000, &regs, &mmu), 0);
+        assert_eq!(effective_block_asid(0xAC00_0000, &regs, &mmu), 0);
+        assert_eq!(effective_block_asid(0x0010_0000, &regs, &mmu), 3);
+        assert_eq!(effective_block_asid(0xC010_0000, &regs, &mmu), 3);
+        assert_eq!(
+            effective_block_asid(0x0020_0000, &regs, &mmu),
+            SHARED_BLOCK_ASID
+        );
+
+        // Switch PTEH.ASID = 7: shared page STILL resolves to SHARED_BLOCK_ASID.
+        let _ = mmu.write(PTEH, 7);
+        assert_eq!(
+            effective_block_asid(0x0020_0000, &regs, &mmu),
+            SHARED_BLOCK_ASID
+        );
+
+        // MMU on, SV = 1, kernel mode (SR.MD = 1): all translated pages use SHARED_BLOCK_ASID.
+        let _ = mmu.write(MMUCR, MMUCR_AT | MMUCR_SV);
+        assert_eq!(
+            effective_block_asid(0x0010_0000, &regs, &mmu),
+            SHARED_BLOCK_ASID
+        );
+        assert_eq!(
+            effective_block_asid(0xC010_0000, &regs, &mmu),
+            SHARED_BLOCK_ASID
+        );
+
+        // MMU on, SV = 1, user mode (SR.MD = 0): SV does NOT apply to user mode!
+        // Private page uses PTEH.ASID (7); shared SH=1 page still uses SHARED_BLOCK_ASID.
+        regs.set_sr(0);
+        assert_eq!(effective_block_asid(0x0010_0000, &regs, &mmu), 7);
+        assert_eq!(
+            effective_block_asid(0x0020_0000, &regs, &mmu),
+            SHARED_BLOCK_ASID
+        );
     }
 }
