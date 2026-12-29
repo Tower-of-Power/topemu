@@ -56,6 +56,7 @@ one plan take numbers from the sub-range of their own component.
 | U-5800..U-5819 | [Konami Frogger arcade board](../research/frogger/README.md) | — | arcade | Board, Z80s and 8255 I/O U-5800..U-5806; video, scroll, sprites and color PROM U-5807..U-5813; sound Z80, AY-3-8910 and filters U-5814..U-5819 |
 | U-5820..U-5829 | [Tomy Pyūta Jr.](../research/pyuta/plan.md) | — | pyuta | Q1 through Q10 in research order |
 | U-5900..U-5939 | [Sammy Atomiswave](../research/atomiswave/plan.md) | — | arcade | Motherboard and boot U-5900..U-5909, cartridge and G1 U-5910..U-5919, cabinet and expansion I/O U-5920..U-5929, A/V and communications U-5930..U-5939 |
+| U-5940..U-5979 | [IGS PGM](../research/pgm/plan.md) | — | arcade | Motherboard and I/O U-5940..U-5949, IGS023 video U-5950..U-5959, ICS2115 U-5960..U-5969, cartridges and protection U-5970..U-5979 |
 | U-6295 | OKI MSM6295 shared chip | — | msm6295 | |
 
 ## Notes
