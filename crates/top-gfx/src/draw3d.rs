@@ -2463,8 +2463,8 @@ fn rasterize_tile_opaque(
     let clip = intersect_bounds(tile_clip, ctx.command_clip(cmd.clip));
     let start = usize::try_from(cmd.first_index).unwrap_or(0);
     let count = usize::try_from(cmd.index_count).unwrap_or(0);
-    let (tile_x0, tile_y0, tile_x1, _) = tile_clip;
-    let tw = (tile_x1 - tile_x0) as usize;
+    let (left, top, right, _) = tile_clip;
+    let tw = (right - left) as usize;
     let stride = ctx.width as usize;
     let cmd_u32 = u32::try_from(cmd_idx).unwrap_or(0);
 
@@ -2474,7 +2474,7 @@ fn rasterize_tile_opaque(
         for_each_covered_pixel(verts, ctx.scale, clip, cmd.cull, |px, py, z| {
             let global_idx = (py as usize) * stride + (px as usize);
             if cmd.depth_compare.passes(z, depth_buf[global_idx]) {
-                let local_idx = ((py - tile_y0) as usize) * tw + ((px - tile_x0) as usize);
+                let local_idx = ((py - top) as usize) * tw + ((px - left) as usize);
                 vis[local_idx] = DeferredHit::Triangle {
                     cmd_idx: cmd_u32,
                     tri_offset: tri_u32,
@@ -2494,9 +2494,9 @@ fn rasterize_tile_punch_through(
     vis: &mut [DeferredHit],
     bufs: &mut FrameBuffers,
 ) {
-    let (tile_x0, tile_y0, tile_x1, tile_y1) = tile_clip;
-    let tw = (tile_x1 - tile_x0) as usize;
-    let th = (tile_y1 - tile_y0) as usize;
+    let (left, top, right, bottom) = tile_clip;
+    let tw = (right - left) as usize;
+    let th = (bottom - top) as usize;
     let stride = ctx.width as usize;
 
     let mut buckets: Vec<Vec<SortedFragment>> = vec![Vec::new(); tw * th];
@@ -2517,7 +2517,7 @@ fn rasterize_tile_punch_through(
             for_each_covered_pixel(verts, ctx.scale, clip, cmd.cull, |px, py, z| {
                 let global_idx = (py as usize) * stride + (px as usize);
                 if z >= bufs.depth[global_idx] {
-                    let local_idx = ((py - tile_y0) as usize) * tw + ((px - tile_x0) as usize);
+                    let local_idx = ((py - top) as usize) * tw + ((px - left) as usize);
                     buckets[local_idx].push(SortedFragment {
                         depth: z,
                         order: current_order,
@@ -2540,8 +2540,8 @@ fn rasterize_tile_punch_through(
                 .unwrap_or(Ordering::Equal)
                 .then_with(|| b.order.cmp(&a.order))
         });
-        let px = tile_x0 + u32::try_from(local_idx % tw).unwrap_or(0);
-        let py = tile_y0 + u32::try_from(local_idx / tw).unwrap_or(0);
+        let px = left + u32::try_from(local_idx % tw).unwrap_or(0);
+        let py = top + u32::try_from(local_idx / tw).unwrap_or(0);
         let global_idx = (py as usize) * stride + (px as usize);
         for &frag in &*frags {
             let cmd_idx = frag.cmd_idx as usize;
@@ -2590,13 +2590,13 @@ fn apply_modifier_command(
     let clip = intersect_bounds(tile_clip, ctx.command_clip(cmd.clip));
     let start = usize::try_from(cmd.first_index).unwrap_or(0);
     let count = usize::try_from(cmd.index_count).unwrap_or(0);
-    let (tile_x0, tile_y0, tile_x1, _) = tile_clip;
-    let tw = (tile_x1 - tile_x0) as usize;
+    let (left, top, right, _) = tile_clip;
+    let tw = (right - left) as usize;
 
     for tri_offset in (0..count).step_by(3) {
         let verts = ctx.triangle_verts(start + tri_offset, false);
         for_each_covered_pixel(verts, ctx.scale, clip, cmd.cull, |px, py, z| {
-            let local_idx = ((py - tile_y0) as usize) * tw + ((px - tile_x0) as usize);
+            let local_idx = ((py - top) as usize) * tw + ((px - left) as usize);
             if target_depth(local_idx).is_some_and(|pixel_z| z >= pixel_z) {
                 odd[local_idx] = !odd[local_idx];
             }
@@ -2627,16 +2627,16 @@ fn shade_tile_deferred(
     opaque_inside: &[bool],
     bufs: &mut FrameBuffers,
 ) {
-    let (tile_x0, tile_y0, tile_x1, tile_y1) = tile_clip;
-    let tw = (tile_x1 - tile_x0) as usize;
+    let (left, top, right, bottom) = tile_clip;
+    let tw = (right - left) as usize;
     let stride = ctx.width as usize;
     let clear_color = ctx.list.clear_color();
 
-    for py in tile_y0..tile_y1 {
-        let local_row = ((py - tile_y0) as usize) * tw;
+    for py in top..bottom {
+        let local_row = ((py - top) as usize) * tw;
         let global_row = (py as usize) * stride;
-        for px in tile_x0..tile_x1 {
-            let local_idx = local_row + ((px - tile_x0) as usize);
+        for px in left..right {
+            let local_idx = local_row + ((px - left) as usize);
             let global_idx = global_row + (px as usize);
             match vis[local_idx] {
                 DeferredHit::None => {}
@@ -2713,8 +2713,8 @@ fn rasterize_tile_translucent_autosort(
     tile_clip: (u32, u32, u32, u32),
     bufs: &mut FrameBuffers,
 ) {
-    let (tile_x0, tile_y0, tile_x1, _) = tile_clip;
-    let tw = (tile_x1 - tile_x0) as usize;
+    let (left, top, right, _) = tile_clip;
+    let tw = (right - left) as usize;
     let stride = ctx.width as usize;
     let (buckets, max_layers) = collect_sorted_translucent(ctx, trans_cmds, tile_clip, bufs);
 
@@ -2730,8 +2730,8 @@ fn rasterize_tile_translucent_autosort(
             let Some(&frag) = frags.get(layer) else {
                 continue;
             };
-            let px = tile_x0 + u32::try_from(local_idx % tw).unwrap_or(0);
-            let py = tile_y0 + u32::try_from(local_idx / tw).unwrap_or(0);
+            let px = left + u32::try_from(local_idx % tw).unwrap_or(0);
+            let py = top + u32::try_from(local_idx / tw).unwrap_or(0);
             let global_idx = (py as usize) * stride + (px as usize);
             let is_inside = layer_inside.get(local_idx).copied().unwrap_or(false);
             let (color, blend) = shade_triangle_at(
@@ -2758,9 +2758,9 @@ fn collect_sorted_translucent(
     tile_clip: (u32, u32, u32, u32),
     bufs: &FrameBuffers,
 ) -> (Vec<Vec<SortedFragment>>, usize) {
-    let (tile_x0, tile_y0, tile_x1, tile_y1) = tile_clip;
-    let tw = (tile_x1 - tile_x0) as usize;
-    let th = (tile_y1 - tile_y0) as usize;
+    let (left, top, right, bottom) = tile_clip;
+    let tw = (right - left) as usize;
+    let th = (bottom - top) as usize;
     let stride = ctx.width as usize;
 
     let mut buckets: Vec<Vec<SortedFragment>> = vec![Vec::new(); tw * th];
@@ -2787,7 +2787,7 @@ fn collect_sorted_translucent(
                     z >= bufs.depth[global_idx]
                 };
                 if visible {
-                    let local_idx = ((py - tile_y0) as usize) * tw + ((px - tile_x0) as usize);
+                    let local_idx = ((py - top) as usize) * tw + ((px - left) as usize);
                     buckets[local_idx].push(SortedFragment {
                         depth: z,
                         order: current_order,

@@ -380,9 +380,12 @@ pub fn translate_snapshot_with_atlas(
     let fog_state = build_fog_state(snapshot, state.uses_fog_table);
     state.batcher.set_fog_state(fog_state);
 
-    let mut stats = state.stats;
-    let draw_list = state.batcher.finish(&mut stats)?;
-    Ok(TranslatedFrame { draw_list, stats })
+    let mut counters = state.stats;
+    let draw_list = state.batcher.finish(&mut counters)?;
+    Ok(TranslatedFrame {
+        draw_list,
+        stats: counters,
+    })
 }
 
 fn compute_global_clip(registers: &Registers, config: TranslateConfig) -> Option<Rect> {

@@ -451,7 +451,7 @@ const fn dither_quantize(part: u32, width: u32, added: u32) -> u32 {
     clamped >> (8 - width)
 }
 
-const fn unpack_fb_read_pixel(depth_code: u32, concat: u32, pixel: u32) -> [u8; 4] {
+fn unpack_fb_read_pixel(depth_code: u32, concat: u32, pixel: u32) -> [u8; 4] {
     let five = |shift: u32| ((bits(pixel, shift, 5) << 3) | concat).to_le_bytes()[0];
     let byte = |shift: u32| bits(pixel, shift, 8).to_le_bytes()[0];
     match depth_code {

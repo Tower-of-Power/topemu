@@ -398,10 +398,12 @@ fn build_translucent_autosort_vs_presort_scene() -> TestScene {
         0x80E0_2020,
         false,
     );
-    let t_mid_a = scene.store_flat_quad(0, ALPHA_BLEND, [4, 4, 28, 28], 0.55, 0x8020_E020, false);
-    let t_mid_b = scene.store_flat_quad(0, ALPHA_BLEND, [8, 8, 26, 26], 0.55, 0x8020_20E0, false);
+    let t_mid_first =
+        scene.store_flat_quad(0, ALPHA_BLEND, [4, 4, 28, 28], 0.55, 0x8020_E020, false);
+    let t_mid_second =
+        scene.store_flat_quad(0, ALPHA_BLEND, [8, 8, 26, 26], 0.55, 0x8020_20E0, false);
     let t_back = scene.store_flat_quad(0, ALPHA_BLEND, [0, 0, 32, 32], 0.4, 0x80E0_E020, false);
-    for entry in [t_front, t_mid_a, t_mid_b, t_back] {
+    for entry in [t_front, t_mid_first, t_mid_second, t_back] {
         scene.push_tile(0, TRANSLUCENT, entry);
     }
 
@@ -668,7 +670,8 @@ fn build_all_fog_modes_scene() -> TestScene {
     // Quad 0: NoFog.
     let q_none = scene.store_flat_quad(ALWAYS, REPLACE, [0, 0, 16, 32], 0.5, 0xFFE0_3020, false);
     // Quad 1: LookUpTable fog (bits 23:22 == 0) at depth 0.75 (0.75 * 4 = 3.0).
-    let q_lut = scene.store_flat_quad(ALWAYS, SRC_ONE, [16, 0, 32, 32], 0.75, 0xFFE0_3020, false);
+    let q_table_fog =
+        scene.store_flat_quad(ALWAYS, SRC_ONE, [16, 0, 32, 32], 0.75, 0xFFE0_3020, false);
     // Quad 2: PerVertex fog using offset alpha 0xA0 + specular RGB 0x10_08_04.
     let q_vert = scene.store_textured_quad(TexQuad {
         isp: ALWAYS | TEXTURED | OFFSET,
@@ -681,9 +684,9 @@ fn build_all_fog_modes_scene() -> TestScene {
     });
     // Quad 3: LookUpTable2 (replaces RGB with FOG_COL_RAM and alpha with fog table)
     // blended via SrcAlpha / InvSrcAlpha over opaque green base!
-    let q_lut2_base =
+    let q_table2_backdrop =
         scene.store_flat_quad(ALWAYS, REPLACE, [48, 0, 64, 32], 0.4, 0xFF20_C040, false);
-    let q_lut2 = scene.store_flat_quad(
+    let q_table2_fog = scene.store_flat_quad(
         0,
         SRC_ALPHA | DST_INV_SRC_ALPHA | FOG_TABLE2 | USE_ALPHA,
         [48, 0, 64, 32],
@@ -692,10 +695,10 @@ fn build_all_fog_modes_scene() -> TestScene {
         false,
     );
 
-    for entry in [q_none, q_lut, q_vert, q_lut2_base] {
+    for entry in [q_none, q_table_fog, q_vert, q_table2_backdrop] {
         scene.push_all(OPAQUE, entry);
     }
-    scene.push_all(TRANSLUCENT, q_lut2);
+    scene.push_all(TRANSLUCENT, q_table2_fog);
     scene.finalize_regions();
     scene
 }
