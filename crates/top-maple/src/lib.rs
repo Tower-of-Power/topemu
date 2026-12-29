@@ -17,8 +17,11 @@
 //! ([`function`]), the device contract with the controller condition
 //! ([`device`]), the standard controller ([`controller`]), the
 //! protocol-level Visual Memory Unit ([`vmu`]), the protocol-level vibration
-//! pack ([`vibration`]), the protocol-level keyboard ([`keyboard`]), and the
-//! protocol-level mouse ([`mouse`]).
+//! pack ([`vibration`]), the protocol-level keyboard ([`keyboard`]), the
+//! protocol-level mouse ([`mouse`]), the protocol-level light gun
+//! ([`lightgun`]), the arcade and twin sticks ([`sticks`]), the fishing
+//! controller ([`fishing`]), the maracas controller ([`maracas`]), and the
+//! hot-plug port topology ([`hotplug`]).
 //!
 //! ## Frame format
 //!
@@ -111,26 +114,50 @@
 
 pub mod controller;
 pub mod device;
+pub mod fishing;
 pub mod frame;
 pub mod function;
+pub mod hotplug;
 pub mod keyboard;
+pub mod lightgun;
+pub mod maracas;
 pub mod mouse;
+pub mod sticks;
 pub mod vibration;
 pub mod vmu;
 
 pub use controller::Controller;
 pub use device::{ControllerCondition, Device, Reply};
+pub use fishing::{
+    Condition as FishingCondition, DEFINITION as FISHING_DEFINITION, FishingController,
+    State as FishingState,
+};
 pub use frame::{Address, Command, Header, MAX_PAYLOAD_WORDS, TableEntry, TablePattern};
 pub use function::{DeviceInfo, FunctionSet};
+pub use hotplug::{
+    PORT_COUNT as MAPLE_PORT_COUNT, PortSlot, PortTopology, SUB_SLOT_COUNT, SlotLifecycle,
+};
 pub use keyboard::{
     Condition as KeyboardCondition, KEY_A, KEY_NONE, KEY_ROLLOVER, Keyboard,
     Layout as KeyboardLayout, Leds as KeyboardLeds, Modifiers as KeyboardModifiers,
     State as KeyboardState,
 };
+pub use lightgun::{
+    BeamLatch, DEFINITION_CONTROLLER as LIGHTGUN_CONTROLLER_DEF, DEFINITION_GUN as LIGHTGUN_DEF,
+    LightGun, State as LightGunState,
+};
+pub use maracas::{
+    Buttons as MaracasButtons, Condition as MaracasCondition, DEFINITION as MARACAS_DEFINITION,
+    MaracasController, State as MaracasState,
+};
 pub use mouse::{
     Buttons as MouseButtons, Condition as MouseCondition, DEFINITION as MOUSE_DEFINITION,
     MAX_DELTA as MOUSE_MAX_DELTA, MIN_DELTA as MOUSE_MIN_DELTA, Mouse,
     NEUTRAL_AXIS as MOUSE_NEUTRAL_AXIS, State as MouseState,
+};
+pub use sticks::{
+    ARCADE_STICK_DEFINITION, ArcadeStick, ArcadeStickState, TWIN_STICK_DEFINITION,
+    TWIN_STICK_DEFINITION_EXTENDED, TwinStick, TwinStickButtons, TwinStickState,
 };
 pub use vibration::{
     Direction as VibrationDirection, Effect as VibrationEffect, MEDIA_INFO as VIBRATION_MEDIA_INFO,
