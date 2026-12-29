@@ -161,6 +161,10 @@ while prefix := source.read(4):
         result = stamp() + grid()
         if mode == "badloadgrid":
             result = stamp() + struct.pack("<QIII", period, 0, 1, 48000)
+    elif op == 8 and mode == "badtape":
+        assert body == b"\x01" + text(":cassette")
+        # A success reply to play cannot report a stopped deck.
+        result = b"\x00" + text(":cassette") + struct.pack("<ddBBB", 0, 30, 0, 1, 1)
     elif op == 6 and body == text(":cpu") + text("PC"):
         result = struct.pack("<Q", edge + 0x1234)
     elif op == 7 and body == text(":cpu") + text("program") + struct.pack("<IH", 100, 3):

@@ -8,7 +8,7 @@ use std::{io::Read, num::NonZeroU64};
 
 use top_host_api::{AvInfo, CoreInfo, Ratio};
 
-use crate::{Fault, Launch};
+use crate::{Cassette, Fault, Launch, TapeAction};
 
 pub const HEADER: usize = 4 + 1 + 3 * 8;
 pub const OPEN: u8 = 1;
@@ -18,6 +18,7 @@ pub const SAVE: u8 = 4;
 pub const LOAD: u8 = 5;
 pub const REGISTER: u8 = 6;
 pub const RAM: u8 = 7;
+pub const TAPE: u8 = 8;
 
 pub const MAX_STATE: usize = 32 * 1024 * 1024;
 const MAX_AUDIO: usize = 8192;
@@ -283,6 +284,43 @@ impl Reader<'_> {
         let [byte] = self.take()?;
         Orientation::decode(byte)
     }
+}
+
+pub fn cassette(
+    bytes: &[u8],
+    action: TapeAction,
+    requested: Option<&str>,
+) -> Result<Cassette, Fault> {
+    let mut reader = Reader(bytes);
+    let [status] = reader.take()?;
+    let tag = reader.name()?;
+    let position = f64::from_le_bytes(reader.take()?);
+    let length = f64::from_le_bytes(reader.take()?);
+    let [playing, stopped, motor] = reader.take()?;
+    reader.finish()?;
+    if status != 0
+        || requested.is_some_and(|name| name != tag)
+        || !position.is_finite()
+        || !length.is_finite()
+        || length < 0.0
+        || playing > 1
+        || stopped > 1
+        || motor > 1
+        || (playing == 1 && stopped == 1)
+        || (action == TapeAction::Play && playing != 1)
+        || (matches!(action, TapeAction::Stop | TapeAction::Rewind) && stopped != 1)
+        || (action == TapeAction::Rewind && position != 0.0)
+    {
+        return Err(Fault::Protocol);
+    }
+    Ok(Cassette {
+        tag,
+        position,
+        length,
+        playing: playing == 1,
+        stopped: stopped == 1,
+        motor_state: motor == 1,
+    })
 }
 
 pub fn put_name(body: &mut Vec<u8>, value: &str) -> Result<(), Fault> {

@@ -4,7 +4,7 @@
 local pack, unpack = string.pack, string.unpack
 local requests = assert(io.open("/dev/fd/3", "rb"))
 local replies = assert(io.open("/dev/fd/4", "wb"))
-local OPEN, FIELD, HARD, SAVE, LOAD, REGISTER, RAM = 1, 2, 3, 4, 5, 6, 7
+local OPEN, FIELD, HARD, SAVE, LOAD, REGISTER, RAM, TAPE = 1, 2, 3, 4, 5, 6, 7, 8
 local generation, sequence, edge = nil, 0, 0
 local header, pending, ended
 local bindings, speakers, screen = {}, {}, nil
@@ -231,6 +231,30 @@ local function ram_share(entry)
     return share
 end
 
+-- MAME 0.289 (single-source, high confidence): src/mame/sinclair/zx.cpp:60-64,
+-- 355-365 and zx_m.cpp:16-24. ZX81 allocates anonymous program RAM, then
+-- unmaps its tail. :ram supplies the size, NOT the CPU bytes. Check its
+-- allocation count (src/devices/machine/ram.cpp:173-181) before using the
+-- CPU's registered backing. No save/load or bus access is involved.
+-- src/emu/emumem_aspace.cpp:704-710, emumem.cpp:327-331,377-380, save.cpp:208;
+-- src/frontend/mame/luaengine.cpp:1154-1170,1196-1227,1612-1631.
+local function zx81_ram(dev, tag, name, map, entry, base, size)
+    if manager.machine.system.name ~= "zx81" or tag ~= ":maincpu"
+        or name ~= "program" or map.spacenum ~= 0
+        or entry.address_start ~= 0x4000 or entry.address_end ~= 0xffff
+        or entry.address_mirror ~= 0 or (entry.region and entry.region ~= "")
+        or base < 0x4000 or base + size > 0x8000 then return end
+    local ram = manager.machine.devices[":ram"]
+    local index = ram and ram.items["0/m_pointer"]
+    local backing = dev.items["0/4000-ffff"]
+    if not index or not backing then return end
+    local config, bytes = emu.item(index), emu.item(backing)
+    if config.size ~= 1 or config.count ~= 0x4000
+        or bytes.size ~= 1 or bytes.count ~= 0xc000 then return end
+    local data = bytes:read_block(base - 0x4000, size)
+    if type(data) == "string" and #data == size then return data end
+end
+
 local function inspect(op, body)
     local tag, name, pos = unpack("<s1s1", body)
     local dev = manager.machine.devices[tag]
@@ -258,12 +282,14 @@ local function inspect(op, body)
         if any == nil then return end
         if any then
             if found or not all or entry.address_mask ~= 0
-                or not entry.read or entry.read.handlertype ~= "ram"
-                or not entry.share or entry.share == "" then return end
+                or not entry.read or entry.read.handlertype ~= "ram" then return end
             found = entry
         end
     end
     if not found then return end
+    if not found.share or found.share == "" then
+        return zx81_ram(dev, tag, name, map, found, base, size)
+    end
     local share = ram_share(found)
     if not share then return end
     local keep = ~found.address_mirror
@@ -281,10 +307,45 @@ local function state_path()
     return "sta/" .. manager.machine.system.name .. "/ms01.sta"
 end
 
+-- MAME 0.289 src/frontend/mame/luaengine.cpp:783-787,1498,1972-1988,2060;
+-- src/devices/imagedev/cassette.cpp:204-228 (single-source, high confidence).
+-- seek silently skips empty decks. Require mounted media and verify the result.
+local function tape(body)
+    local action, requested = unpack("<Bs1", body)
+    local cass, tag
+    for key, device in pairs(manager.machine.cassettes) do
+        if requested == "" or key == requested then
+            if cass then return pack("B", 2) end
+            cass, tag = device, key
+        end
+    end
+    if not cass then return pack("B", 1) end
+    if not cass.exists then return pack("B", 3) end
+    if action == 1 then
+        cass:play()
+        if not cass.is_playing then return end
+    elseif action == 2 or action == 3 then
+        if action == 3 and not cass.seek then return end
+        cass:stop()
+        if not cass.is_stopped then return end
+        if action == 3 then
+            cass:seek(0, "set")
+            if cass.position ~= 0 then return end
+        end
+    elseif action ~= 0 then
+        return
+    end
+    return pack("<Bs1ddBBB", 0, tag, cass.position, cass.length,
+        cass.is_playing and 1 or 0, cass.is_stopped and 1 or 0, cass.motor_state and 1 or 0)
+end
+
 local function control(op, body)
     if op == OPEN then
         configure(body)
         hello()
+    elseif op == TAPE then
+        local ok, data = pcall(tape, body)
+        reply(ok and data)
     elseif op == REGISTER or op == RAM then
         local ok, data = pcall(inspect, op, body)
         reply(ok and data)

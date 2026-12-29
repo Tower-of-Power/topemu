@@ -11,7 +11,7 @@ use top_host_api::{
 };
 use top_workbench::{Seat, SeatFault, SeatIdentity, SeatImage, SeatSink, TurnBound, TurnOutcome};
 
-use crate::{Fault, MameSession, wire};
+use crate::{Cassette, Fault, MameSession, TapeAction, wire};
 
 const RETAIN: RunControl = RunControl {
     video: true,
@@ -21,6 +21,27 @@ const RETAIN: RunControl = RunControl {
 };
 
 impl MameSession {
+    /// Select a cassette by exact device tag, or omit it for a sole deck.
+    ///
+    /// # Errors
+    /// Refuses missing, ambiguous or empty decks and unsupported commands.
+    /// A malformed reply or transport fault retires the session.
+    pub fn tape(&mut self, action: TapeAction, tag: Option<&str>) -> Result<Cassette, Fault> {
+        let mut body = vec![action as u8];
+        if let Some(tag) = tag {
+            wire::put_name(&mut body, tag)?;
+        } else {
+            body.push(0);
+        }
+        let reply = self.exchange(wire::TAPE, &body, 1 + 256 + 16 + 3)?;
+        match reply.as_slice() {
+            [1] => Err(Fault::NoCassette),
+            [2] => Err(Fault::AmbiguousCassette),
+            [3] => Err(Fault::EmptyCassette),
+            _ => self.validate(wire::cassette(&reply, action, tag)),
+        }
+    }
+
     fn stage(&mut self, events: &[HostEvent]) -> Result<(), EventError> {
         if self.fault.is_some() {
             return Err(EventError::Refused);

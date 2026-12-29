@@ -365,7 +365,9 @@ impl Peer {
                 mpsc::RecvTimeoutError::Disconnected => gone,
             })?;
         match reply {
-            Err(Fault::Unavailable) if !matches!(op, wire::REGISTER | wire::RAM | wire::SAVE) => {
+            Err(Fault::Unavailable)
+                if !matches!(op, wire::REGISTER | wire::RAM | wire::TAPE | wire::SAVE) =>
+            {
                 Err(Fault::Protocol)
             }
             other => other,

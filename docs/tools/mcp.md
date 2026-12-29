@@ -212,14 +212,43 @@ session.close      {"session":"ref"}
   `input.console {"action":"coin1"}` pulses one unambiguous mapped token for
   one field and restores held levels. `session.reset {"kind":"soft"}` applies
   on the next field. Reopen for power-on.
+- For `zx81`, open with `"media":{"cass":"/absolute/path/to/program.p"}`.
+  The tape starts stopped. After entering `LOAD ""`, send
+  `media.tape {"action":"play"}` and advance fields. Actions `status`, `play`,
+  `stop` and `rewind` return the immediate result in `status.tape` without
+  advancing the guest. Rewind stops and seeks to zero. Omit `tag` for one
+  device or specify an exact tag such as `":cassette"` for multiple devices.
+  Missing, empty or ambiguous decks and unsupported actions are errors.
+  `run.status` includes `tape` for a sole mounted deck opened via cassette
+  media. Fields are `tag`, `position` and `length` in seconds, `playing`,
+  `stopped` and `motor_state`. Play can be selected with the motor disabled.
+  See MAME 0.289 `src/frontend/mame/luaengine.cpp:783-787,1498,1972-1988,2060`
+  and `src/devices/imagedev/cassette.cpp:204-228` (single-source, high confidence).
 - Inspection is read-only at a parked cut. Give a device tag in `cpu`
   (alias `device`) and an exact integer `register` name. For `mem.read`,
   `memory.read` or `cpu.read_memory`, supply `cpu`, an address space name in
   `memory` and a 32-bit `address`. The range (1–4096 bytes, default 16) must
-  lie in an unambiguous named 8-bit RAM share (including mirrored pure RAM
-  shares whose mirror bits do not overlap any non-RAM handler). Reads observe
+  lie in an unambiguous named 8-bit RAM share or the ZX81 range below.
+  Named shares include pure mirrored RAM whose mirror bits do not overlap
+  any non-RAM handler. Reads observe
   backing bytes directly. There is no processor probe, command console,
   expression evaluation or write access.
+- On MAME 0.289 `zx81` with 16K RAM, use
+  `memory.read {"cpu":":maincpu","memory":"program","address":16384,"length":10}`.
+  For a 793-byte D_FILE at `$667D`, set `address` to `26237` and `length` to
+  `793`. Only `$4000..$7FFF` is installed. The driver allocates anonymous RAM
+  through `$FFFF` and unmaps the tail. The seat checks the unambiguous map,
+  the 16K count of `:ram` item `0/m_pointer` and the 48K byte allocation
+  `:maincpu` item `0/4000-ffff`. It reads only the latter with
+  `emu.item(...):read_block(address - 16384, length)`. Missing or mismatched
+  backing, failed reads and short results are refused. No bus or direct
+  address-space reads, arbitrary item selection or save operation is involved.
+  `state.save` remains unsupported for this driver.
+  Sources (single-source, high confidence) are MAME 0.289
+  `src/mame/sinclair/zx.cpp:60-64,355-365`, `zx_m.cpp:16-24`,
+  `src/devices/machine/ram.cpp:173-181`, `src/emu/emumem_aspace.cpp:704-710`,
+  `emumem.cpp:327-331,377-380`, `save.cpp:208` and
+  `src/frontend/mame/luaengine.cpp:1154-1170,1196-1227,1612-1631`.
 - `state.save` and `state.load` offer experimental, same-instance memory
   slots only. A driver may refuse them. Use `restore_best: false` to search
   without checkpoints. If a driver refuses a checkpoint partway through

@@ -2,6 +2,7 @@
 # ADR-0079 — An external MAME reference seat on a native Workbench
 
 - Status: Accepted, with the [dynamic raster amendment](#dynamic-raster-amendment)
+  and [parked command amendment](#parked-command-amendment)
 - Date: 2026-12-27
 - Deciders: Architecture guardian under the owner's delegation, 2026-12-27
 - Inputs: [MAME in the Workbench](../research/mame-in-workbench.md),
@@ -110,6 +111,17 @@ claim follows from agreement between two emulators.
    verify constituent media, firmware, executable, plugin, storage and
    mapping identity and retain those facts with both origins in a separate
    diagnostic log. A driver name alone proves no match.
+
+## Parked command amendment
+
+2026-12-29. Extend §5 at the same parked cut. A mounted cassette accepts
+status, play, stop and rewind without spending a field credit. For the
+0.289 ZX81 16K configuration, `crates/top-mame-seat/src/boot.lua` can also
+inspect an anonymous CPU RAM allocation by its registered item name after
+checking the configured map, allocation geometry and installed extent.
+This grants no arbitrary item access, bus reads or checkpoint support.
+See [the MCP contract](../tools/mcp.md#mame-references) for source evidence.
+Stock-machine qualification remains **UNVERIFIED**.
 
 ## Dynamic raster amendment
 
