@@ -16,8 +16,9 @@
 //! frame codec ([`frame`]), the function codes and the device status block
 //! ([`function`]), the device contract with the controller condition
 //! ([`device`]), the standard controller ([`controller`]), the
-//! protocol-level Visual Memory Unit ([`vmu`]), and the protocol-level
-//! vibration pack ([`vibration`]).
+//! protocol-level Visual Memory Unit ([`vmu`]), the protocol-level vibration
+//! pack ([`vibration`]), the protocol-level keyboard ([`keyboard`]), and the
+//! protocol-level mouse ([`mouse`]).
 //!
 //! ## Frame format
 //!
@@ -112,6 +113,8 @@ pub mod controller;
 pub mod device;
 pub mod frame;
 pub mod function;
+pub mod keyboard;
+pub mod mouse;
 pub mod vibration;
 pub mod vmu;
 
@@ -119,6 +122,16 @@ pub use controller::Controller;
 pub use device::{ControllerCondition, Device, Reply};
 pub use frame::{Address, Command, Header, MAX_PAYLOAD_WORDS, TableEntry, TablePattern};
 pub use function::{DeviceInfo, FunctionSet};
+pub use keyboard::{
+    Condition as KeyboardCondition, KEY_A, KEY_NONE, KEY_ROLLOVER, Keyboard,
+    Layout as KeyboardLayout, Leds as KeyboardLeds, Modifiers as KeyboardModifiers,
+    State as KeyboardState,
+};
+pub use mouse::{
+    Buttons as MouseButtons, Condition as MouseCondition, DEFINITION as MOUSE_DEFINITION,
+    MAX_DELTA as MOUSE_MAX_DELTA, MIN_DELTA as MOUSE_MIN_DELTA, Mouse,
+    NEUTRAL_AXIS as MOUSE_NEUTRAL_AXIS, State as MouseState,
+};
 pub use vibration::{
     Direction as VibrationDirection, Effect as VibrationEffect, MEDIA_INFO as VIBRATION_MEDIA_INFO,
     Ramp as VibrationRamp, State as VibrationState, VibrationPack,
