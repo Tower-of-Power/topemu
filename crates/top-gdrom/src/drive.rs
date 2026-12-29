@@ -356,6 +356,70 @@ impl GdRom {
         }
     }
 
+    /// Disc format detected on spin-up.
+    #[must_use]
+    pub const fn disc_format(&self) -> DiscFormat {
+        self.s.mechanism.format
+    }
+
+    /// DMA transfer mode byte last chosen through `SetFeatures` (`0xEF`), or
+    /// zero before any mode is selected.
+    #[must_use]
+    pub const fn dma_transfer_mode(&self) -> u8 {
+        self.s.transfer_modes[1]
+    }
+
+    /// Duration in nanoseconds of the electronics wait reported by
+    /// [`Self::wait`].
+    ///
+    /// A read invalidated by opening the lid completes in
+    /// [`crate::timing::PHASE_HANDOFF_NS`] so [`Self::elapse`] reports
+    /// [`Sense::NO_DISC`] without waiting for a cancelled seek or spin-up.
+    #[must_use]
+    pub const fn wait_duration_ns(&self) -> Option<u64> {
+        let Some(wait) = self.wait() else {
+            return None;
+        };
+        if matches!(wait, Wait::Sector { .. })
+            && !(matches!(self.s.mechanism.status, DriveStatus::Busy)
+                && matches!(self.s.mechanism.moving, Moving::Still))
+        {
+            return Some(crate::timing::PHASE_HANDOFF_NS);
+        }
+        Some(crate::timing::wait_duration_ns(
+            wait,
+            self.s.mechanism.format,
+            self.s.mode.speed(),
+        ))
+    }
+
+    /// Duration in nanoseconds of the mechanical motion reported by
+    /// [`Self::motion`].
+    #[must_use]
+    pub const fn motion_duration_ns(&self) -> Option<u64> {
+        let Some(motion) = self.motion() else {
+            return None;
+        };
+        Some(crate::timing::motion_duration_ns(
+            motion,
+            self.s.mechanism.format,
+        ))
+    }
+
+    /// Effective sector delivery rate in sectors per second at `fad` for the
+    /// loaded disc format and configured mode speed.
+    #[must_use]
+    pub const fn sector_rate(&self, fad: u32) -> u32 {
+        crate::timing::sectors_per_second(self.s.mechanism.format, fad, self.s.mode.speed())
+    }
+
+    /// Duration in nanoseconds of one 32-byte G1 DMA burst for the active DMA
+    /// transfer mode.
+    #[must_use]
+    pub const fn dma_burst_ns(&self) -> u64 {
+        crate::timing::dma_burst_ns(self.s.transfer_modes[1])
+    }
+
     /// Reads a register. The data register gives 16 bits, the others 8.
     pub fn read(&mut self, register: Register) -> u16 {
         let regs = &mut self.s.regs;

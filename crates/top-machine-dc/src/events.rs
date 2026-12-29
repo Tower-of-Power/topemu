@@ -74,19 +74,32 @@ impl Console {
         self.arm_maple(now);
         let drive = &self.board.drive;
         let (wait, motion) = (drive.wait(), drive.motion());
+        let wait_time = schedule::drive_wait(drive);
+        let motion_time = schedule::drive_motion(drive);
         let schedule = &mut self.schedule;
-        let time = wait.map_or(0, schedule::drive_wait);
-        arm(&mut schedule.drive_wait, wait.is_some(), now + time);
+        // A new wait replaces an interrupted one, such as reset or NOP during a read.
+        if wait != self.wait {
+            self.wait = wait;
+            schedule.drive_wait = None;
+        }
+        arm(
+            &mut schedule.drive_wait,
+            wait_time.is_some(),
+            now + wait_time.unwrap_or(0),
+        );
         // A new motion ends the one before, such as the wait for standby.
         if motion != self.motion {
             self.motion = motion;
             schedule.drive_motion = None;
         }
-        let time = motion.map_or(0, schedule::drive_motion);
-        arm(&mut schedule.drive_motion, motion.is_some(), now + time);
+        arm(
+            &mut schedule.drive_motion,
+            motion_time.is_some(),
+            now + motion_time.unwrap_or(0),
+        );
         for (n, channel) in Channel::ALL.into_iter().enumerate() {
             let active = self.board.bus_dma.next(channel).is_some();
-            let time = schedule::channel_unit(channel);
+            let time = schedule::channel_unit(channel, &self.board.drive);
             arm(&mut schedule.channels[n], active, now + time);
         }
         let sort = self.board.ta_dma.sort().is_some();

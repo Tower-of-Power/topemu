@@ -485,6 +485,7 @@ impl Stateful for Machine {
         board.traffic.clear();
         console.board = board;
         console.schedule = s.board.schedule;
+        console.wait = console.board.drive.wait();
         console.motion = console.board.drive.motion();
         console.ports = [s.port_1, s.port_2, s.port_3, s.port_4];
         for ((dst_port, dst_units), src_port) in console

@@ -754,6 +754,8 @@ impl Machine {
             console.board.reset(console.disc.drive(&console.discs));
             console.keep_pace(pixel);
             console.schedule.reset();
+            console.wait = None;
+            console.motion = None;
             self.chip.reset(Reset::PowerOn);
         }
         console.arm(&mut self.chip);
