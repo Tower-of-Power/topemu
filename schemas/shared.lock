@@ -139,3 +139,5 @@
 # Refused fetches in the pipelines of the ARM920T and the ARMv6 core (ADR-0072 §6).
 41393230 2 0df7b02e2dba030a
 41525636 2 c2736145570876fe
+# IDT 79R4600 processor, primary caches and SysAD transactions.
+52343630 1 c3578f673c19b5e8
