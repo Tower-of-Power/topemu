@@ -5137,6 +5137,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-pic16c5x"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-pippin"
 version = "0.1.0"
 dependencies = [

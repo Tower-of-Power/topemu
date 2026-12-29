@@ -141,3 +141,5 @@
 41525636 2 c2736145570876fe
 # Motorola MC6809 / MC6809E 8-bit CPU (Midway Williams ADPCM sound board).
 4d363839 1 8b082904cc28d99f
+# Microchip PIC16C5x baseline 12-bit microcontroller (PIC16C54/55/56/57).
+50313643 1 3141f865d7898ebd
