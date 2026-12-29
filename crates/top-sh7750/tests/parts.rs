@@ -33,6 +33,7 @@ struct Script {
     fault: Option<usize>,
     data: usize,
     log: Vec<Access>,
+    privilege: Vec<bool>,
 }
 
 impl Script {
@@ -42,6 +43,7 @@ impl Script {
             fault,
             data: 0,
             log: Vec::new(),
+            privilege: Vec::new(),
         }
     }
     fn note(&mut self, address: u32, access: Access) -> Result<u32, Fault> {
@@ -103,6 +105,9 @@ impl Bus for Script {
     fn cache_block(&mut self, op: CacheOp, address: u32) -> Result<(), Fault> {
         self.note(address, Access::Cache(op, address)).map(drop)
     }
+    fn set_privileged(&mut self, value: bool) {
+        self.privilege.push(value);
+    }
     fn load_tlb(&mut self) {
         self.log.push(Access::LoadTlb);
     }
@@ -157,6 +162,8 @@ fn compare(start: &Cpu, code: [u16; 2], fault: Option<usize>) -> usize {
             break event;
         }
         assert!(cpu.mid_step());
+        // A quadword must finish the step. The replay slots only store words.
+        assert!(!matches!(bus.log.last(), Some(Access::Read(_, 8))));
         // What a program can see is still the state before the step.
         assert_eq!(cpu.regs, start.regs, "{code:04X?}");
         assert_eq!(cpu.clocks(), start.clocks(), "{code:04X?}");
@@ -266,4 +273,36 @@ fn nothing_interrupts_a_started_step() {
     let mut cpu = pending;
     cpu.reset(Exception::ManualReset);
     assert!(!cpu.mid_step());
+}
+
+#[test]
+fn rte_repeats_the_slot_privilege_and_keeps_both_fetches() {
+    let mut cpu = core(sr::MD, 0, 0);
+    cpu.regs.ssr = 0;
+    cpu.regs.spc = CODE + 8;
+    let before = cpu;
+    let mut bus = Script::new([0x002B, TAS_R1], None);
+    assert_eq!(cpu.part(&mut bus), None);
+    assert!(bus.privilege.is_empty());
+    bus.code[0] = NOP;
+    assert_eq!(cpu.part(&mut bus), None);
+    assert_eq!(bus.privilege, [false]);
+    bus.code[1] = NOP;
+    assert_eq!(cpu.part(&mut bus), None);
+    assert_eq!(bus.privilege, [false, false]);
+    assert_eq!(cpu.regs, before.regs);
+    assert_eq!((cpu.expevt, cpu.tea), (before.expevt, before.tea));
+    assert_eq!(cpu.part(&mut bus), Some(Event::ExecutedPair));
+    assert_eq!(bus.privilege, [false, false, false]);
+    assert_eq!(cpu.regs.pc, before.regs.spc);
+    assert!(!cpu.regs.privileged());
+    assert!(matches!(
+        bus.log.as_slice(),
+        [
+            Access::Fetch(_),
+            Access::Fetch(_),
+            Access::Read(_, 1),
+            Access::Write(_, 1, _)
+        ]
+    ));
 }

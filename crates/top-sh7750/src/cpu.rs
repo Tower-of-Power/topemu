@@ -152,6 +152,7 @@ pod_struct!(Cpu {
 
 /// How an instruction ended before it completed.
 #[derive(Clone, Copy)]
+#[cfg_attr(test, derive(Debug, Eq, PartialEq))]
 enum Stop {
     Raise(Exception, Option<u32>),
     Unimplemented(Op),
@@ -177,6 +178,7 @@ enum StepError {
 }
 
 /// How an instruction that completed goes on.
+#[cfg_attr(test, derive(Debug, Eq, PartialEq))]
 enum Next {
     /// At the following instruction.
     Follow,
@@ -481,8 +483,19 @@ impl Cpu {
         }
         let double = self.regs.fpscr & fpscr::PR != 0;
         self.clocks += timing::of(entry.op, double).map_or(1, |timing| timing.issue.into());
-        if let Some(next) = self.branch(entry.op, word, pc) {
-            return Ok(next);
+        // The decoder marks every data access and every branch. Route them
+        // directly, including when a part replays an earlier fetch.
+        if has(flag::MEMORY) {
+            return if execute_memory(&mut self.regs, bus, entry.op, word, pc)? {
+                Ok(Next::Follow)
+            } else {
+                Err(Stop::Unimplemented(entry.op))
+            };
+        }
+        if has(flag::DELAYED | flag::CONDITIONAL) {
+            return self
+                .branch(entry.op, word, pc)
+                .ok_or(Stop::Unimplemented(entry.op));
         }
         match entry.op {
             Op::Trapa => {
@@ -503,7 +516,6 @@ impl Cpu {
             }
             op => {
                 if execute_register(&mut self.regs, op, word)
-                    || execute_memory(&mut self.regs, bus, op, word, pc)?
                     || execute_fpu(&mut self.regs, op, word)?
                 {
                     Ok(Next::Follow)
@@ -639,3 +651,6 @@ impl Default for Cpu {
         Self::power_on()
     }
 }
+
+#[cfg(test)]
+mod dispatch_tests;
