@@ -280,7 +280,11 @@ impl Board {
         host_rts: bool,
         host_txd: bool,
     ) -> SerialLines {
-        SerialLines::new(host_rts, endpoint.cts(), host_txd, endpoint.rxd())
+        SerialLines::IDLE
+            .with_rts(host_rts)
+            .with_cts(endpoint.cts())
+            .with_txd(host_txd)
+            .with_rxd(endpoint.rxd())
     }
 
     /// Side-effect-free peek of the next incoming byte from `endpoint`.

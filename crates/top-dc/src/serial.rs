@@ -161,23 +161,42 @@ impl SerialLines {
     /// Default idle snapshot: `RTS2` low, `CTS2` low, `TxD2` high, `RxD2` high.
     pub const IDLE: Self = Self(LINE_TXD | LINE_RXD);
 
-    /// Packs the four pin levels (`true` = logic high).
+    /// Creates a snapshot from a raw four-bit pin mask.
     #[must_use]
-    pub const fn new(rts: bool, cts: bool, txd: bool, rxd: bool) -> Self {
-        let mut bits = 0u8;
-        if rts {
-            bits |= LINE_RTS;
+    pub const fn from_bits(bits: u8) -> Self {
+        Self(bits & (LINE_RTS | LINE_CTS | LINE_TXD | LINE_RXD))
+    }
+
+    /// Returns a copy with `RTS2` set to `high`.
+    #[must_use]
+    pub const fn with_rts(self, high: bool) -> Self {
+        self.with_pin(LINE_RTS, high)
+    }
+
+    /// Returns a copy with `CTS2` set to `high`.
+    #[must_use]
+    pub const fn with_cts(self, high: bool) -> Self {
+        self.with_pin(LINE_CTS, high)
+    }
+
+    /// Returns a copy with `TxD2` set to `high`.
+    #[must_use]
+    pub const fn with_txd(self, high: bool) -> Self {
+        self.with_pin(LINE_TXD, high)
+    }
+
+    /// Returns a copy with `RxD2` set to `high`.
+    #[must_use]
+    pub const fn with_rxd(self, high: bool) -> Self {
+        self.with_pin(LINE_RXD, high)
+    }
+
+    const fn with_pin(self, mask: u8, high: bool) -> Self {
+        if high {
+            Self(self.0 | mask)
+        } else {
+            Self(self.0 & !mask)
         }
-        if cts {
-            bits |= LINE_CTS;
-        }
-        if txd {
-            bits |= LINE_TXD;
-        }
-        if rxd {
-            bits |= LINE_RXD;
-        }
-        Self(bits)
     }
 
     /// Host `RTS2` output level (`false` = low = peer may send).
@@ -345,12 +364,11 @@ impl LoopbackSerial {
     /// Current observed pin levels (`CTS2` mirrors `RTS2`, `RxD2` mirrors `TxD2`).
     #[must_use]
     pub const fn lines(&self) -> SerialLines {
-        SerialLines::new(
-            self.rts_to_cts,
-            self.rts_to_cts,
-            self.txd_level,
-            self.txd_level,
-        )
+        SerialLines::IDLE
+            .with_rts(self.rts_to_cts)
+            .with_cts(self.rts_to_cts)
+            .with_txd(self.txd_level)
+            .with_rxd(self.txd_level)
     }
 
     /// Clears queued bytes, pending break, and drop count.
@@ -432,10 +450,7 @@ impl SerialEndpoint for LoopbackSerial {
 pub struct BufferSerial {
     tx: Vec<u8>,
     rx: VecDeque<SerialByte>,
-    cts: bool,
-    rxd: bool,
-    host_rts: bool,
-    host_txd: bool,
+    lines: SerialLines,
     pending_break: bool,
     tx_breaks: u64,
 }
@@ -453,10 +468,7 @@ impl BufferSerial {
         Self {
             tx: Vec::new(),
             rx: VecDeque::new(),
-            cts: false,
-            rxd: true,
-            host_rts: false,
-            host_txd: true,
+            lines: SerialLines::IDLE,
             pending_break: false,
             tx_breaks: 0,
         }
@@ -494,12 +506,12 @@ impl BufferSerial {
 
     /// Drives the peer's `CTS2` output toward the host (`false` = clear to send).
     pub const fn set_cts(&mut self, high: bool) {
-        self.cts = high;
+        self.lines = self.lines.with_cts(high);
     }
 
     /// Drives the peer's `RxD2` line level toward the host (`true` = idle).
     pub const fn set_rxd(&mut self, high: bool) {
-        self.rxd = high;
+        self.lines = self.lines.with_rxd(high);
     }
 
     /// Borrowed view of all bytes transmitted by the host so far.
@@ -534,7 +546,7 @@ impl BufferSerial {
     /// Snapshot of all four serial lines as observed by this endpoint.
     #[must_use]
     pub const fn lines(&self) -> SerialLines {
-        SerialLines::new(self.host_rts, self.cts, self.host_txd, self.rxd)
+        self.lines
     }
 
     /// Clears captured TX bytes, queued RX bytes, and break counters.
@@ -560,19 +572,19 @@ impl SerialEndpoint for BufferSerial {
     }
 
     fn cts(&self) -> bool {
-        self.cts
+        self.lines.cts()
     }
 
     fn rxd(&self) -> bool {
-        self.rxd
+        self.lines.rxd()
     }
 
     fn set_rts(&mut self, high: bool) {
-        self.host_rts = high;
+        self.lines = self.lines.with_rts(high);
     }
 
     fn set_txd(&mut self, high: bool) {
-        self.host_txd = high;
+        self.lines = self.lines.with_txd(high);
     }
 
     fn receive_break(&mut self) {
@@ -589,9 +601,6 @@ impl SerialEndpoint for BufferSerial {
 
     fn reset(&mut self) {
         self.clear();
-        self.cts = false;
-        self.rxd = true;
-        self.host_rts = false;
-        self.host_txd = true;
+        self.lines = SerialLines::IDLE;
     }
 }

@@ -523,7 +523,8 @@ impl BroadbandState {
     #[must_use]
     pub const fn is_valid(&self) -> bool {
         let unicast_mac = self.mac[0] & 1 == 0;
-        let dma_aligned = self.dma_base & 3 == 0 && self.dma_offset & 3 == 0;
+        let dma_aligned =
+            self.dma_base.trailing_zeros() >= 2 && self.dma_offset.trailing_zeros() >= 2;
         let init_consistent = self.initialized || self.bridge_enable != GAPS_ENABLE_MAGIC;
         unicast_mac && dma_aligned && init_consistent
     }
