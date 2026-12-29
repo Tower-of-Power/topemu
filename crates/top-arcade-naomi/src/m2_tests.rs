@@ -1463,3 +1463,193 @@ fn jvs_service_mode_2p_analog_sweep_no_double_coin_and_reboot() {
     assert_eq!(hw.eeproms().mainboard_bytes()[20..22], [0x4E, 0x41]);
     assert_eq!(board_mem.read_u32_le(SRAM_BASE + 0x100), Some(0xC0FF_EE01));
 }
+
+// ---------------------------------------------------------------------------
+// 8. Edge-case regressions (duplicate broadcast address, compound RESET+SET_ADDR
+//    stall check, Maple timeout vs final TX order, >256 B escaped JVS replies,
+//    and Z80 sample-edge IRQ visibility)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn jvs_duplicate_broadcast_set_addr_preserves_valid_state() {
+    let mut bus =
+        JvsBus::two_node_chain(JvsNodeProfile::Type1Standard, JvsNodeProfile::Type1Rotary);
+    let assign_one = encode_jvs_frame(JVS_BROADCAST_ADDR, &[JVS_CMD_SET_ADDR, 0x01]).unwrap();
+
+    // First F1 01 assigns far node (index 1).
+    assert!(matches!(
+        bus.transact(&assign_one),
+        JvsBusExchange::Reply {
+            responder: 0x01,
+            ..
+        }
+    ));
+    assert_eq!(bus.node(1).unwrap().address(), Some(0x01));
+    assert_eq!(bus.node(0).unwrap().address(), None);
+
+    // Repeating F1 01 MUST NOT assign duplicate address 0x01 to the near node!
+    assert!(matches!(
+        bus.transact(&assign_one),
+        JvsBusExchange::NoResponse { .. }
+    ));
+    assert_eq!(bus.node(0).unwrap().address(), None);
+    assert_eq!(bus.sense_level(), JvsSenseLevel::Unaddressed2V5);
+    assert!(bus.save_state().validate().is_ok());
+
+    // Subsequent distinct F1 02 assigns near node cleanly and grounds SENSE.
+    let assign_two = encode_jvs_frame(JVS_BROADCAST_ADDR, &[JVS_CMD_SET_ADDR, 0x02]).unwrap();
+    assert!(matches!(
+        bus.transact(&assign_two),
+        JvsBusExchange::Reply {
+            responder: 0x02,
+            ..
+        }
+    ));
+    assert_eq!(bus.sense_level(), JvsSenseLevel::Addressed0V);
+    assert!(bus.save_state().validate().is_ok());
+}
+
+#[test]
+fn jvs_compound_broadcast_reset_then_set_addr_enforces_stall_timeout() {
+    let mut bus =
+        JvsBus::two_node_chain(JvsNodeProfile::Type1Standard, JvsNodeProfile::Type1Rotary);
+    bus.node_mut(1).unwrap().set_stalled(true);
+
+    // Single broadcast frame carrying RESET (F0 D9) followed by SET_ADDR (F1 01).
+    let compound = encode_jvs_frame(
+        JVS_BROADCAST_ADDR,
+        &[JVS_CMD_RESET, JVS_CMD_RESET_ARG, JVS_CMD_SET_ADDR, 0x01],
+    )
+    .unwrap();
+    assert!(matches!(
+        bus.transact_timed(1_000, &compound, JVS_DEFAULT_TIMEOUT_TICKS),
+        JvsBusExchange::Timeout {
+            target_node: JVS_BROADCAST_ADDR,
+            ..
+        }
+    ));
+    assert_eq!(bus.node(1).unwrap().address(), None);
+    assert_eq!(bus.node(0).unwrap().address(), None);
+    assert_eq!(bus.timeout_count(), 1);
+    assert!(bus.save_state().validate().is_ok());
+}
+
+#[test]
+fn mie_maple_timeout_wins_over_later_final_tx_completion() {
+    let cfg = MieConfig {
+        sw1_bits: 0x01,
+        external_ram: false,
+        maple_timeout_ticks: 10_000,
+        jvs_timeout_ticks: JVS_DEFAULT_TIMEOUT_TICKS,
+    };
+    let mut hw = MieHardware::new(cfg, &[], NaomiEeproms::erased(), JvsBus::empty()).unwrap();
+    hw.write_io(MIE_PORT_IRQ_ENABLE, 0x7F);
+
+    // Host submits request at t = 1_000 -> timeout deadline at t = 11_000.
+    hw.host_submit_maple(1_000, &[0x1234_5678]).unwrap();
+    // Advance to 1 tick BEFORE timeout (t = 10_999) and start final TX (completes at +20 µs).
+    hw.advance(10_999);
+    hw.write_mem(MIE_XFER_LEN_M1_ADDR, 0);
+    hw.write_mem(MIE_XFER_CTRL_ADDR, XFER_CTRL_TX_START | XFER_CTRL_TX_FINAL);
+    assert_ne!(hw.read_mem(MIE_XFER_CTRL_ADDR) & XFER_CTRL_TX_BUSY, 0);
+
+    // Jump straight past BOTH timeout (11_000) and TX completion (10_999 + 10_584_000):
+    // earlier timeout MUST win rather than publishing a late final reply!
+    hw.advance(10_999 + MIE_MAPLE_XFER_TICKS + 1_000);
+    assert_eq!(hw.host_maple_status(), MieMapleStatus::TimedOut);
+    assert_eq!(hw.take_host_maple_reply(), None);
+    assert_ne!(hw.read_mem(MIE_XFER_CTRL_ADDR) & XFER_CTRL_TIMEOUT, 0);
+    assert_ne!(
+        hw.read_io(MIE_PORT_IRQ_PENDING) & (1u8 << MIE_IRQ_MAPLE_TIMEOUT),
+        0
+    );
+}
+
+#[test]
+fn mie_retains_complete_escaped_jvs_reply_beyond_256_bytes() {
+    let mut hw = MieHardware::new(
+        MieConfig::standard(0x01),
+        &[],
+        NaomiEeproms::erased(),
+        JvsBus::single_type1(),
+    )
+    .unwrap();
+
+    let assign_one = encode_jvs_frame(JVS_BROADCAST_ADDR, &[JVS_CMD_SET_ADDR, 0x01]).unwrap();
+    assert!(mie_uart_exchange(&mut hw, &assign_one).is_some());
+
+    // Set all 8 analog channels to 0xE0E0 so every analog byte requires JVS 0xD0 escaping.
+    hw.jvs_bus_mut()
+        .node_mut(0)
+        .unwrap()
+        .set_inputs([0, 0], 0, [0xE0E0; 8])
+        .unwrap();
+
+    // Eight [READ_ANALOG, 8] commands -> 1 status + 8 * (1 report + 16 data) = 137 unescaped
+    // payload bytes, and 1 + 1 + 1 + 1 + 8 * (1 + 32) + 1 = 269 escaped bytes on the wire!
+    let mut req_payload = Vec::with_capacity(16);
+    for _ in 0..8 {
+        req_payload.push(JVS_CMD_READ_ANALOG);
+        req_payload.push(8);
+    }
+    let req_wire = encode_jvs_frame(0x01, &req_payload).unwrap();
+    let reply_wire = mie_uart_exchange(&mut hw, &req_wire).unwrap();
+    assert!(reply_wire.len() > 256);
+
+    let decoded = decode_jvs_frame(&reply_wire).unwrap();
+    assert_eq!(decoded.node, JVS_HOST_ADDR);
+    assert_eq!(decoded.payload.len(), 1 + 8 * 17);
+    assert_eq!(decoded.payload[0], JVS_STATUS_OK);
+    for chunk in decoded.payload[1..].chunks_exact(17) {
+        assert_eq!(chunk[0], JVS_REPORT_OK);
+        assert!(chunk[1..].iter().all(|&b| b == 0xE0));
+    }
+}
+
+fn run_z80_irq_sample_edge_probe(timeout_t_states: u64) -> u16 {
+    let mut asm = Z80Asm::new();
+    asm.ld_sp_nn(0x7FFF); // 0x0000: 10 T -> 10
+    asm.ld_a_n(0x79); // 0x0003: 7 T  -> 17
+    asm.ld_i_a(); // 0x0005: 9 T  -> 26
+    asm.im2(); // 0x0007: 8 T  -> 34
+    asm.ld_a_n(1u8 << MIE_IRQ_MAPLE_TIMEOUT); // 0x0009: 7 T  -> 41
+    asm.out_n_a(MIE_PORT_IRQ_ENABLE); // 0x000B: 11 T -> 52
+    asm.ei(); // 0x000D: 4 T  -> 56
+    asm.emit(0x00); // 0x000E: NOP #1 (4 T: 56..60, EI shadow)
+    asm.emit(0x00); // 0x000F: NOP #2 (4 T: 60..64, sample at 63)
+    asm.emit(0x00); // 0x0010: NOP #3 (4 T: 64..68, sample at 67)
+    asm.halt(); // 0x0011: HALT
+    let isr_addr = asm.pos();
+    asm.halt();
+
+    let cfg = MieConfig {
+        sw1_bits: 0x01,
+        external_ram: false,
+        maple_timeout_ticks: timeout_t_states * MIE_Z80_TICKS_PER_T,
+        jvs_timeout_ticks: JVS_DEFAULT_TIMEOUT_TICKS,
+    };
+    let mut ctrl =
+        MieController::new(cfg, &asm.code, NaomiEeproms::erased(), JvsBus::empty()).unwrap();
+    let isr_bytes = isr_addr.to_le_bytes();
+    ctrl.hardware_mut().write_mem(0x79FE, isr_bytes[0]);
+    ctrl.hardware_mut().write_mem(0x79FF, isr_bytes[1]);
+
+    // Arm Maple timeout IRQ at `timeout_t_states * MIE_Z80_TICKS_PER_T`.
+    ctrl.host_submit_maple(&[0xCAFE_BABE]).unwrap();
+    ctrl.run_t_states(120);
+
+    u16::from_le_bytes([
+        ctrl.hardware().peek_mem(0x7FFD),
+        ctrl.hardware().peek_mem(0x7FFE),
+    ])
+}
+
+#[test]
+fn mie_z80_samples_irq_at_current_edge_not_next_t_state() {
+    // NOP #2 at 0x000F occupies T=60..64 (samples INT at edge 63, ends at 64).
+    // An IRQ due at T=63 IS seen at sample edge 63 -> ISR pushes return PC 0x0010.
+    assert_eq!(run_z80_irq_sample_edge_probe(63), 0x0010);
+    // An IRQ due at T=64 MUST NOT leak into the sample at edge 63 -> Z80 executes
+    // NOP #3 at 0x0010 and takes the IRQ at edge 67 -> ISR pushes return PC 0x0011.
+    assert_eq!(run_z80_irq_sample_edge_probe(64), 0x0011);
+}

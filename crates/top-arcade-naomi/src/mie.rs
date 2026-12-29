@@ -195,8 +195,12 @@ const _: () = {
 };
 
 /// UART FIFO and Maple frame buffer capacities.
-pub const MIE_FIFO_CAP: usize = 256;
-const MIE_FIFO_CAP_U16: u16 = 256;
+///
+/// `520` bytes holds the worst-case escaped JVS wire frame (`1` sync + `2` node
+/// + `2` length + `254 × 2` escaped payload + `2` escaped checksum = `515` B)
+/// without dropping bytes.
+pub const MIE_FIFO_CAP: usize = 520;
+const MIE_FIFO_CAP_U16: u16 = 520;
 pub const MIE_MAX_MAPLE_WORDS: usize = 64;
 
 /// Internal flag bits inside [`MieHardwareState::maple_flags`].
@@ -798,46 +802,69 @@ impl MieHardware {
             .is_some_and(|reply_at| current >= reply_at)
         {
             self.state.jvs_reply_at = None;
-            let mut pushed_any = false;
-            while let Some(byte) = self.state.jvs_pending_reply.pop() {
-                let _ = self.state.uart_in.push(byte);
-                pushed_any = true;
-            }
-            if pushed_any {
+            if self.pump_jvs_reply_into_uart() {
                 self.raise_irq(MIE_IRQ_UART_RX);
             }
         }
 
-        if self
-            .state
-            .tx_complete_at
-            .is_some_and(|tx_done| current >= tx_done)
-        {
-            self.state.tx_complete_at = None;
-            self.state.xfer_ctrl &= !XFER_CTRL_TX_BUSY;
-            if self.state.maple_flags & MAPLE_FLAG_TX_FINAL != 0 {
-                self.state.maple_flags &= !MAPLE_FLAG_TX_FINAL;
-                self.state.maple_flags |= MAPLE_FLAG_OUT_READY;
-                self.state.maple_timeout_at = None;
-            } else {
-                self.raise_irq(self.state.maple_irq_level);
+        let timeout_first = match (self.state.maple_timeout_at, self.state.tx_complete_at) {
+            (Some(deadline), Some(tx_done)) => current >= deadline && deadline < tx_done,
+            (Some(deadline), None) => current >= deadline,
+            _ => false,
+        };
+        if timeout_first {
+            self.trigger_maple_timeout();
+        } else {
+            if self
+                .state
+                .tx_complete_at
+                .is_some_and(|tx_done| current >= tx_done)
+            {
+                self.complete_maple_tx_chunk();
+            }
+            if self
+                .state
+                .maple_timeout_at
+                .is_some_and(|deadline| current >= deadline)
+                && (self.state.maple_flags & MAPLE_FLAG_OUT_READY == 0)
+            {
+                self.trigger_maple_timeout();
             }
         }
+    }
 
-        if self
-            .state
-            .maple_timeout_at
-            .is_some_and(|deadline| current >= deadline)
-            && (self.state.maple_flags & MAPLE_FLAG_OUT_READY == 0)
-        {
-            self.state.maple_timeout_at = None;
-            self.state.tx_complete_at = None;
-            self.state.xfer_ctrl &= !(XFER_CTRL_RX_READY | XFER_CTRL_RX_CONT | XFER_CTRL_TX_BUSY);
-            self.state.xfer_ctrl |= XFER_CTRL_TIMEOUT;
-            self.state.maple_flags &= !MAPLE_FLAG_TX_FINAL;
-            self.state.maple_flags |= MAPLE_FLAG_TIMED_OUT;
-            self.raise_irq(MIE_IRQ_MAPLE_TIMEOUT);
+    fn pump_jvs_reply_into_uart(&mut self) -> bool {
+        let mut pushed_any = false;
+        while !self.state.uart_in.is_full() {
+            let Some(byte) = self.state.jvs_pending_reply.pop() else {
+                break;
+            };
+            let _ = self.state.uart_in.push(byte);
+            pushed_any = true;
         }
+        pushed_any
+    }
+
+    fn complete_maple_tx_chunk(&mut self) {
+        self.state.tx_complete_at = None;
+        self.state.xfer_ctrl &= !XFER_CTRL_TX_BUSY;
+        if self.state.maple_flags & MAPLE_FLAG_TX_FINAL != 0 {
+            self.state.maple_flags &= !MAPLE_FLAG_TX_FINAL;
+            self.state.maple_flags |= MAPLE_FLAG_OUT_READY;
+            self.state.maple_timeout_at = None;
+        } else {
+            self.raise_irq(self.state.maple_irq_level);
+        }
+    }
+
+    fn trigger_maple_timeout(&mut self) {
+        self.state.maple_timeout_at = None;
+        self.state.tx_complete_at = None;
+        self.state.xfer_ctrl &= !(XFER_CTRL_RX_READY | XFER_CTRL_RX_CONT | XFER_CTRL_TX_BUSY);
+        self.state.xfer_ctrl |= XFER_CTRL_TIMEOUT;
+        self.state.maple_flags &= !MAPLE_FLAG_TX_FINAL;
+        self.state.maple_flags |= MAPLE_FLAG_TIMED_OUT;
+        self.raise_irq(MIE_IRQ_MAPLE_TIMEOUT);
     }
 
     /// Visit all durable (EEPROM) and volatile (internal + optional external RAM)
@@ -980,11 +1007,10 @@ impl MieHardware {
                 let _ = self.state.jvs_pending_reply.push(byte);
             }
             if complete_at <= self.state.now {
-                while let Some(byte) = self.state.jvs_pending_reply.pop() {
-                    let _ = self.state.uart_in.push(byte);
-                }
                 self.state.jvs_reply_at = None;
-                self.raise_irq(MIE_IRQ_UART_RX);
+                if self.pump_jvs_reply_into_uart() {
+                    self.raise_irq(MIE_IRQ_UART_RX);
+                }
             } else {
                 self.state.jvs_reply_at = Some(complete_at);
             }
@@ -1081,7 +1107,13 @@ impl MieBus for MieHardware {
 
     fn read_io(&mut self, port: u8) -> u8 {
         match port {
-            MIE_PORT_UART_DATA => self.state.uart_in.pop().unwrap_or(0x00),
+            MIE_PORT_UART_DATA => {
+                let byte = self.state.uart_in.pop().unwrap_or(0x00);
+                if self.state.jvs_reply_at.is_none() && !self.state.jvs_pending_reply.is_empty() {
+                    let _ = self.pump_jvs_reply_into_uart();
+                }
+                byte
+            }
             _ => self.peek_io(port),
         }
     }
@@ -1428,6 +1460,10 @@ impl MieController {
     /// (`33,075` Arcade ticks).
     pub fn step_t_state(&mut self) {
         let edge = self.z80_clock;
+        // Settle hardware deadlines due at the CPU's current sample edge before
+        // applying bus effects or sampling interrupt lines.
+        self.hw.advance(edge.saturating_mul(MIE_Z80_TICKS_PER_T));
+
         if self.pending.pending_effect() == Some(edge) {
             let value = self.execute_bus_access(*self.pending.req());
             self.pending.mark_sample_taken();
@@ -1435,30 +1471,29 @@ impl MieController {
             debug_assert!(applied);
         }
 
-        self.z80_clock = self.z80_clock.saturating_add(1);
-        self.hw.advance(self.arcade_now());
-
-        if self.cpu.now() > edge {
-            return;
-        }
-        let mut pins = Z80Inputs::default();
-        pins.int.level = u8::from(self.hw.irq_asserted());
         let until = edge.saturating_add(1);
-        let mut local = MieLocalBus {
-            pending: &mut self.pending,
-            until,
-        };
-        if self.cpu.run(
-            &mut local,
-            &pins,
-            Limit {
+        if self.cpu.now() <= edge {
+            let mut pins = Z80Inputs::default();
+            pins.int.level = u8::from(self.hw.irq_asserted());
+            let mut local = MieLocalBus {
+                pending: &mut self.pending,
                 until,
-                steps: u32::MAX,
-            },
-        ) == Stop::Dormant
-        {
-            self.cpu.skip_to(until);
+            };
+            if self.cpu.run(
+                &mut local,
+                &pins,
+                Limit {
+                    until,
+                    steps: u32::MAX,
+                },
+            ) == Stop::Dormant
+            {
+                self.cpu.skip_to(until);
+            }
         }
+
+        self.z80_clock = until;
+        self.hw.advance(self.arcade_now());
     }
 
     /// Advance the MIE Z80 controller by `t_states` T-states.

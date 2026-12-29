@@ -859,60 +859,126 @@ impl JvsBus {
         timeout_ticks: u64,
     ) -> JvsBusExchange {
         let count = self.node_count();
-        // Snapshot downstream sense levels BEFORE mutating any node in this frame.
-        let mut downstream_flags = [false; JVS_MAX_NODES];
-        for (idx, flag) in downstream_flags.iter_mut().enumerate().take(count) {
-            *flag = self.downstream_unassigned_for(idx);
-        }
+        let data = &packet.payload;
+        let mut cursor = 0usize;
+        let mut reply_payload: Option<(Vec<u8>, u8, u64)> = None;
 
-        // Check whether a broadcast SET_ADDR targets a stalled/slow unassigned node.
-        if packet.payload.first() == Some(&JVS_CMD_SET_ADDR) {
-            for (idx, &downstream) in downstream_flags.iter().enumerate().take(count) {
-                if self.nodes[idx].address().is_none() && !downstream {
-                    let turnaround = self.nodes[idx].turnaround_ticks();
-                    if self.nodes[idx].is_stalled() || turnaround > timeout_ticks {
-                        self.timeout_count = self.timeout_count.saturating_add(1);
-                        let deadline = wire_end.saturating_add(timeout_ticks);
-                        self.last_exchange_end = deadline;
-                        return JvsBusExchange::Timeout {
-                            target_node: JVS_BROADCAST_ADDR,
-                            deadline,
-                        };
+        while cursor < data.len() {
+            let cmd = data[cursor];
+            cursor += 1;
+            match cmd {
+                JVS_CMD_RESET => {
+                    if data.get(cursor) != Some(&JVS_CMD_RESET_ARG) {
+                        return self.encode_bus_reply(
+                            &[JVS_STATUS_UNKNOWN_CMD],
+                            JVS_BROADCAST_ADDR,
+                            wire_end,
+                            0,
+                        );
+                    }
+                    cursor += 1;
+                    let sub_pkt = JvsPacket {
+                        node: JVS_BROADCAST_ADDR,
+                        payload: vec![JVS_CMD_RESET, JVS_CMD_RESET_ARG],
+                    };
+                    for idx in 0..count {
+                        let _ = self.nodes[idx].handle_packet(&sub_pkt, false);
                     }
                 }
-            }
-        }
-
-        let mut reply_payload: Option<(Vec<u8>, u8, u64)> = None;
-        for (idx, &downstream) in downstream_flags.iter().enumerate().take(count) {
-            if let Some(payload) = self.nodes[idx].handle_packet(packet, downstream) {
-                let assigned = self.nodes[idx].address().unwrap_or(JVS_BROADCAST_ADDR);
-                let turnaround = self.nodes[idx].turnaround_ticks();
-                reply_payload = Some((payload, assigned, turnaround));
+                JVS_CMD_SET_ADDR => {
+                    let Some(&new_addr) = data.get(cursor) else {
+                        return self.encode_bus_reply(
+                            &[JVS_STATUS_OK, JVS_REPORT_PARAM_ERR],
+                            JVS_BROADCAST_ADDR,
+                            wire_end,
+                            0,
+                        );
+                    };
+                    cursor += 1;
+                    match self.apply_broadcast_set_addr(new_addr, wire_end, timeout_ticks) {
+                        BroadcastSetAddr::Timeout(exchange) => return exchange,
+                        BroadcastSetAddr::Claimed(entry) => reply_payload = Some(entry),
+                        BroadcastSetAddr::Ignored => {}
+                    }
+                }
+                _ => break,
             }
         }
 
         if let Some((payload, responder, turnaround)) = reply_payload {
-            let Ok(reply_wire) = encode_jvs_frame(JVS_HOST_ADDR, &payload) else {
-                return JvsBusExchange::FrameError(JvsFrameError::PayloadTooLarge);
-            };
-            let reply_ticks = u64::try_from(reply_wire.len())
-                .unwrap_or(u64::MAX)
-                .saturating_mul(JVS_TICKS_PER_BYTE);
-            let complete_at = wire_end
-                .saturating_add(turnaround)
-                .saturating_add(reply_ticks);
-            self.last_exchange_end = complete_at;
-            JvsBusExchange::Reply {
-                reply_wire,
-                responder,
-                complete_at,
-            }
+            self.encode_bus_reply(&payload, responder, wire_end, turnaround)
         } else {
             self.last_exchange_end = wire_end;
             JvsBusExchange::NoResponse {
                 complete_at: wire_end,
             }
+        }
+    }
+
+    fn apply_broadcast_set_addr(
+        &mut self,
+        new_addr: u8,
+        wire_end: u64,
+        timeout_ticks: u64,
+    ) -> BroadcastSetAddr {
+        let count = self.node_count();
+        let eligible = (0..count).find(|&idx| {
+            self.nodes[idx].address().is_none() && !self.downstream_unassigned_for(idx)
+        });
+        let Some(idx) = eligible else {
+            return BroadcastSetAddr::Ignored;
+        };
+
+        let turnaround = self.nodes[idx].turnaround_ticks();
+        if self.nodes[idx].is_stalled() || turnaround > timeout_ticks {
+            self.timeout_count = self.timeout_count.saturating_add(1);
+            let deadline = wire_end.saturating_add(timeout_ticks);
+            self.last_exchange_end = deadline;
+            return BroadcastSetAddr::Timeout(JvsBusExchange::Timeout {
+                target_node: JVS_BROADCAST_ADDR,
+                deadline,
+            });
+        }
+
+        if new_addr == JVS_HOST_ADDR
+            || new_addr == JVS_BROADCAST_ADDR
+            || (0..count).any(|j| self.nodes[j].address() == Some(new_addr))
+        {
+            return BroadcastSetAddr::Ignored;
+        }
+
+        let sub_pkt = JvsPacket {
+            node: JVS_BROADCAST_ADDR,
+            payload: vec![JVS_CMD_SET_ADDR, new_addr],
+        };
+        if let Some(payload) = self.nodes[idx].handle_packet(&sub_pkt, false) {
+            BroadcastSetAddr::Claimed((payload, new_addr, turnaround))
+        } else {
+            BroadcastSetAddr::Ignored
+        }
+    }
+
+    fn encode_bus_reply(
+        &mut self,
+        payload: &[u8],
+        responder: u8,
+        wire_end: u64,
+        turnaround: u64,
+    ) -> JvsBusExchange {
+        let Ok(reply_wire) = encode_jvs_frame(JVS_HOST_ADDR, payload) else {
+            return JvsBusExchange::FrameError(JvsFrameError::PayloadTooLarge);
+        };
+        let reply_ticks = u64::try_from(reply_wire.len())
+            .unwrap_or(u64::MAX)
+            .saturating_mul(JVS_TICKS_PER_BYTE);
+        let complete_at = wire_end
+            .saturating_add(turnaround)
+            .saturating_add(reply_ticks);
+        self.last_exchange_end = complete_at;
+        JvsBusExchange::Reply {
+            reply_wire,
+            responder,
+            complete_at,
         }
     }
 
@@ -997,6 +1063,12 @@ impl JvsBus {
         self.checksum_error_count = state.checksum_error_count;
         Ok(())
     }
+}
+
+enum BroadcastSetAddr {
+    Ignored,
+    Claimed((Vec<u8>, u8, u64)),
+    Timeout(JvsBusExchange),
 }
 
 fn peek_unescaped_node(wire: &[u8]) -> Option<u8> {
