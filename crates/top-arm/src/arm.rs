@@ -536,6 +536,9 @@ impl<L: Level> ArmCore<L> {
         };
         self.write(bus, Kind::N, addr, size, stored, true);
         self.internal(bus, self.state.r[15]);
+        if self.data_aborted() {
+            return;
+        }
         self.write_pc_or_reg(bus, rd, loaded);
     }
 
@@ -573,6 +576,10 @@ impl<L: Level> ArmCore<L> {
                 (true, true) => self.load_single_half(bus, Kind::N, addr, true),
             };
             self.internal(bus, self.state.r[15]);
+            if self.data_aborted() {
+                self.abort_base(rn, with, writeback);
+                return;
+            }
             // When the loaded register is the base, the loaded value wins over the write-back.
             if writeback && rn != rd {
                 self.writeback(bus, rn, with);
@@ -582,6 +589,10 @@ impl<L: Level> ArmCore<L> {
             self.record_cost(CostClass::Store);
             self.advance(bus, Kind::N);
             self.store_single_half(bus, Kind::N, addr, store_value);
+            if self.data_aborted() {
+                self.abort_base(rn, with, writeback);
+                return;
+            }
             if writeback {
                 self.writeback(bus, rn, with);
             }
@@ -618,6 +629,10 @@ impl<L: Level> ArmCore<L> {
                 self.load_single_word(bus, Kind::N, addr)
             };
             self.internal(bus, self.state.r[15]);
+            if self.data_aborted() {
+                self.abort_base(rn, with, writeback);
+                return;
+            }
             // When the loaded register is the base, the loaded value wins over the write-back.
             if writeback && rn != rd {
                 self.writeback(bus, rn, with);
@@ -637,6 +652,10 @@ impl<L: Level> ArmCore<L> {
             } else {
                 self.store_single_word(bus, Kind::N, addr, value);
             }
+            if self.data_aborted() {
+                self.abort_base(rn, with, writeback);
+                return;
+            }
             if writeback {
                 self.writeback(bus, rn, with);
             }
@@ -655,6 +674,10 @@ impl<L: Level> ArmCore<L> {
     }
 
     /// LDM/STM and, in Thumb state, PUSH/POP/LDMIA/STMIA (note 8).
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one sequence for each direction, with its abort beside the transfers it undoes"
+    )]
     pub(crate) fn block_transfer<B: Bus>(
         &mut self,
         bus: &mut B,
@@ -690,6 +713,7 @@ impl<L: Level> ArmCore<L> {
         let user_bank = psr && !(load && list & (1 << 15) != 0);
         if load {
             self.advance(bus, Kind::S);
+            let before = self.abort_snapshot();
             if writeback && rn != 15 {
                 self.write_base(rn, final_base, user_bank);
             }
@@ -703,6 +727,10 @@ impl<L: Level> ArmCore<L> {
                 first = false;
                 let value = self.read_word_data(bus, kind, addr);
                 addr = addr.wrapping_add(4);
+                if self.data_aborted() {
+                    // Nothing is loaded from the fault on.
+                    continue;
+                }
                 if reg == 15 {
                     pc = Some(value);
                 } else if user_bank {
@@ -712,6 +740,15 @@ impl<L: Level> ArmCore<L> {
                 }
             }
             self.internal(bus, self.state.r[15]);
+            if self.data_aborted() {
+                if let Some(before) = before {
+                    self.state = before;
+                } else if writeback && rn != 15 {
+                    // The base may have been loaded before the fault.
+                    self.write_base(rn, final_base, user_bank);
+                }
+                return;
+            }
             if let Some(target) = pc {
                 if psr {
                     self.restore_cpsr();
@@ -727,6 +764,7 @@ impl<L: Level> ArmCore<L> {
         } else {
             let pc_value = self.state.r[15].wrapping_add(if self.thumb() { 2 } else { 4 });
             self.advance(bus, Kind::N);
+            let before = self.abort_snapshot();
             let mut first = true;
             for reg in 0..16usize {
                 if list & (1 << reg) == 0 {
@@ -749,6 +787,12 @@ impl<L: Level> ArmCore<L> {
                     self.write_base(rn, final_base, user_bank);
                 }
                 first = false;
+            }
+            if self.data_aborted() {
+                if let Some(before) = before {
+                    self.state = before;
+                }
+                return;
             }
             if writeback && rn == 15 {
                 self.branch(bus, final_base);

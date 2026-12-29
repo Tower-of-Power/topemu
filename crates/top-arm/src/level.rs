@@ -8,6 +8,7 @@
 use core::fmt::Debug;
 
 use crate::CostClass;
+use crate::abort::{AbortModel, Faults};
 use crate::v6::Exclusive;
 use crate::v6::decode::{Added, NOTHING, V6_TABLE};
 
@@ -39,6 +40,13 @@ pub(crate) mod sealed {
         fn unaligned(_extra: &Self::Extra) -> bool {
             false
         }
+        /// The abort latch, for a level that takes aborts.
+        fn faults(_extra: &Self::Extra) -> Option<&super::Faults> {
+            None
+        }
+        fn faults_mut(_extra: &mut Self::Extra) -> Option<&mut super::Faults> {
+            None
+        }
         /// A level without the monitor and instruction costs compiles out both.
         fn v6_mut(_extra: &mut Self::Extra) -> Option<&mut super::V6Extra> {
             None
@@ -52,6 +60,7 @@ pub struct V6Extra {
     /// Whether `CP15 c1` bit `U` is set (unaligned halfword and word accesses).
     pub(crate) unaligned: bool,
     pub(crate) monitor: Option<Exclusive>,
+    pub(crate) faults: Faults,
     /// Only live inside `step`. The instruction handlers override the default ALU cost.
     pub(crate) cost: Option<(CostClass, u32)>,
 }
@@ -63,6 +72,9 @@ pub trait Level: sealed::Sealed + Copy + Eq + Debug + 'static {
     const COPROCESSORS: bool;
     /// Ask the machine before taking a synchronous exception (ADR-0072 §5).
     const TRAPS: bool = false;
+    /// Whether transfers report a fault to the core, and what a data abort leaves in the base
+    /// register (ADR-0072 §6). A level with [`AbortModel::None`] never asks the bus.
+    const ABORTS: AbortModel = AbortModel::None;
 }
 
 /// `ARMv4T` without a coprocessor: the ARM7TDMI and ARM7TDMI-S.
@@ -90,11 +102,20 @@ impl sealed::Sealed for V6 {
     const EMPTY_EXTRA: V6Extra = V6Extra {
         unaligned: false,
         monitor: None,
+        faults: Faults::NONE,
         cost: None,
     };
 
     fn unaligned(extra: &V6Extra) -> bool {
         extra.unaligned
+    }
+
+    fn faults(extra: &V6Extra) -> Option<&Faults> {
+        Some(&extra.faults)
+    }
+
+    fn faults_mut(extra: &mut V6Extra) -> Option<&mut Faults> {
+        Some(&mut extra.faults)
     }
 
     fn v6_mut(extra: &mut V6Extra) -> Option<&mut V6Extra> {
@@ -105,22 +126,33 @@ impl sealed::Sealed for V6 {
 impl Level for V6 {
     const ARCH: Arch = Arch::V6;
     const COPROCESSORS: bool = true;
+    const ABORTS: AbortModel = AbortModel::BaseRestored;
 }
 
-/// ARM920T of the N-Gage. Same instruction set as [`V4T`], with both machine ports.
+/// ARM920T of the N-Gage. Same instruction set as [`V4T`], with both machine ports
+/// and aborts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Arm920T;
 
 impl sealed::Sealed for Arm920T {
     const ADDED: &'static [Added; 4096] = &NOTHING;
-    type Extra = ();
-    const EMPTY_EXTRA: () = ();
+    type Extra = Faults;
+    const EMPTY_EXTRA: Faults = Faults::NONE;
+
+    fn faults(extra: &Faults) -> Option<&Faults> {
+        Some(extra)
+    }
+
+    fn faults_mut(extra: &mut Faults) -> Option<&mut Faults> {
+        Some(extra)
+    }
 }
 
 impl Level for Arm920T {
     const ARCH: Arch = Arch::V4T;
     const COPROCESSORS: bool = true;
     const TRAPS: bool = true;
+    const ABORTS: AbortModel = AbortModel::BaseRestored;
 }
 
 // Run the original port tests on the production ARMv4T level with a coprocessor.

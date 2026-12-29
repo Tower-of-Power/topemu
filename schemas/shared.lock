@@ -136,3 +136,6 @@
 # Sunplus S+core 7 fixed-MMU processor and SPG290A SoC (ADR-0083 §3).
 53435237 1 2fcf47a95533bf8b
 53504732 1 aec0085732569d5f
+# Refused fetches in the pipelines of the ARM920T and the ARMv6 core (ADR-0072 §6).
+41393230 2 0df7b02e2dba030a
+41525636 2 c2736145570876fe

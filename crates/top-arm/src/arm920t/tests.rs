@@ -6,12 +6,13 @@ extern crate alloc;
 use alloc::vec::Vec;
 use top_state::{Pod, Put, StateError, Stateful};
 
+use super::Arm920State;
 use super::cp15::{Effect, Registers};
 use crate::cpu::{BIT_F, BIT_I, BIT_T, FLAG_C};
 use crate::tests::Ram;
 use crate::{
-    Arm920T, ArmCore, Bus, CoprocessorCall, Cycle, Dir, Kind, Lines, Mode, Size, State, Trap,
-    TrapAnswer, TrapKind, V4T, V6,
+    Arm920T, ArmCore, Bus, CoprocessorCall, Cycle, Dir, Kind, Lines, Mode, Size, Trap, TrapAnswer,
+    TrapKind, V4T, V6,
 };
 
 type Core = ArmCore<Arm920T>;
@@ -283,18 +284,18 @@ fn a920_round_trip_retries_the_prefetched_instruction_after_leave() {
         cpu.step(&mut bus, Lines::default());
         let trap = bus.pending.take().unwrap();
         bus.ram.arm(START, &[0; 2]);
-        let mut saved = State::reset();
+        let mut saved = Core::new().snapshot();
         cpu.save_scalars(&mut saved);
         for file in [false, true] {
             let mut bytes = Bytes(Vec::new());
-            let mut decoded = State::reset();
+            let mut decoded = Core::new().snapshot();
             if file {
                 saved.put_file(&mut bytes);
-                assert_eq!(bytes.0.len(), State::FILE_LEN);
+                assert_eq!(bytes.0.len(), Arm920State::FILE_LEN);
                 decoded.get_file(&mut bytes.0.as_slice()).unwrap();
             } else {
                 saved.put(&mut bytes);
-                assert_eq!(bytes.0.len(), State::WIRE_LEN);
+                assert_eq!(bytes.0.len(), Arm920State::WIRE_LEN);
                 decoded.get(&mut bytes.0.as_slice()).unwrap();
             }
             let mut restored = Core::new();
@@ -322,10 +323,10 @@ fn a920_rejects_bad_modes_and_banks_before_changing_the_cpu() {
             0x1B => Some(5),
             _ => None,
         };
-        let mut saved = State::reset();
-        saved.cpsr = bits;
+        let mut saved = Core::new().snapshot();
+        saved.regs.cpsr = bits;
         for slot in 0..=u8::MAX {
-            saved.slot = slot;
+            saved.regs.slot = slot;
             if bank == Some(slot) {
                 assert_eq!(Core::validate(&saved, &()), Ok(()));
             } else {

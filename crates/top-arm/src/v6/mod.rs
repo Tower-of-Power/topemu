@@ -18,7 +18,7 @@
 //! - [`cp15`]: the ARM1136 user register file a machine can put behind its bus.
 //!
 //! - `exec`: the added instructions on the core. `LDC2`/`STC2` stay undefined (ADR-0072 §3 C3).
-//! - `exclusive`: the local word monitor. `state` holds the standalone `ARV6` v1 chunk.
+//! - `exclusive`: the local word monitor. `state` holds the standalone `ARV6` v2 chunk.
 //!
 //! # Numbered quirks
 //!

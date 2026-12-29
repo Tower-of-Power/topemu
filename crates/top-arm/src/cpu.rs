@@ -333,14 +333,15 @@ impl<L: Level> ArmCore<L> {
         if self.thumb() { 2 } else { 4 }
     }
 
-    /// Fetch an instruction at `address` (no state change).
-    pub(crate) fn fetch<B: Bus>(&self, bus: &mut B, address: u32, kind: Kind) -> u32 {
+    /// Fetch an instruction at `address` (no state change) and say whether it aborted.
+    pub(crate) fn fetch<B: Bus>(&self, bus: &mut B, address: u32, kind: Kind) -> (u32, bool) {
         let (size, address) = if self.thumb() {
             (Size::Half, address & !1)
         } else {
             (Size::Word, address & !3)
         };
-        bus.cycle(
+        Self::transfer(
+            bus,
             Cycle {
                 kind,
                 address,
@@ -355,8 +356,11 @@ impl<L: Level> ArmCore<L> {
 
     /// The fetch every instruction performs: shift the pipeline and read the next opcode.
     pub(crate) fn advance<B: Bus>(&mut self, bus: &mut B, kind: Kind) {
-        let next = self.fetch(bus, self.state.r[15], kind);
+        let (next, fault) = self.fetch(bus, self.state.r[15], kind);
         self.state.pipe = [self.state.pipe[1], next];
+        if let Some(faults) = L::faults_mut(&mut self.extra) {
+            faults.fetch = [faults.fetch[1], fault];
+        }
         self.state.r[15] = self.state.r[15].wrapping_add(self.width());
     }
 
@@ -374,9 +378,12 @@ impl<L: Level> ArmCore<L> {
         let w = self.width();
         // Thumb state drops bit 0 of a branch target; ARM state keeps all bits (note 18).
         let target = if self.thumb() { target & !1 } else { target };
-        let a = self.fetch(bus, target, Kind::N);
-        let b = self.fetch(bus, target.wrapping_add(w), Kind::S);
+        let (a, first) = self.fetch(bus, target, Kind::N);
+        let (b, second) = self.fetch(bus, target.wrapping_add(w), Kind::S);
         self.state.pipe = [a, b];
+        if let Some(faults) = L::faults_mut(&mut self.extra) {
+            faults.fetch = [first, second];
+        }
         self.state.r[15] = target.wrapping_add(2 * w);
     }
 
@@ -402,19 +409,16 @@ impl<L: Level> ArmCore<L> {
         );
     }
 
-    #[allow(
-        clippy::unused_self,
-        reason = "bus helpers keep the method form for a later micro-op core"
-    )]
     pub(crate) fn read<B: Bus>(
-        &self,
+        &mut self,
         bus: &mut B,
         kind: Kind,
         address: u32,
         size: Size,
         lock: bool,
     ) -> u32 {
-        bus.cycle(
+        self.data_transfer(
+            bus,
             Cycle {
                 kind,
                 address,
@@ -443,7 +447,8 @@ impl<L: Level> ArmCore<L> {
                 v6.monitor = None;
             }
         }
-        bus.cycle(
+        self.data_transfer(
+            bus,
             Cycle {
                 kind,
                 address,
@@ -471,7 +476,7 @@ impl<L: Level> ArmCore<L> {
 
     /// Read a word respecting `ARMv6` data endianness (`CPSR.E`).
     #[inline]
-    pub(crate) fn read_word_data<B: Bus>(&self, bus: &mut B, kind: Kind, address: u32) -> u32 {
+    pub(crate) fn read_word_data<B: Bus>(&mut self, bus: &mut B, kind: Kind, address: u32) -> u32 {
         let value = self.read(bus, kind, address, Size::Word, false);
         if self.big_endian() {
             value.swap_bytes()
@@ -501,7 +506,12 @@ impl<L: Level> ArmCore<L> {
     /// enabled and `address` is misaligned; otherwise rotates the aligned word (`BE-8`
     /// byte-swapped when `CPSR.E` is set).
     #[inline]
-    pub(crate) fn load_single_word<B: Bus>(&self, bus: &mut B, kind: Kind, address: u32) -> u32 {
+    pub(crate) fn load_single_word<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        kind: Kind,
+        address: u32,
+    ) -> u32 {
         if self.unaligned_data() && address & 3 != 0 {
             let bytes = [
                 self.read(bus, kind, address, Size::Byte, false) as u8,
@@ -570,7 +580,7 @@ impl<L: Level> ArmCore<L> {
     /// Load a halfword for `LDRH` / `LDRSH`, respecting `ARMv6` `U` and `CPSR.E`.
     #[inline]
     pub(crate) fn load_single_half<B: Bus>(
-        &self,
+        &mut self,
         bus: &mut B,
         kind: Kind,
         address: u32,
@@ -706,8 +716,7 @@ impl<L: Level> ArmCore<L> {
     ) {
         let old = self.state.cpsr;
         // The wasted fetch of the sequential instruction after the faulting one.
-        let next = self.fetch(bus, self.state.r[15], Kind::S);
-        let _ = next;
+        let _ = self.fetch(bus, self.state.r[15], Kind::S);
         self.switch_mode(mode as u32);
         if let Some(slot) = mode.spsr_slot() {
             self.state.spsr[slot] = old;
@@ -752,12 +761,16 @@ impl<L: Level> ArmCore<L> {
         } else if lines.irq && !self.flag(BIT_I) {
             let lr = self.state.r[15].wrapping_sub(if self.thumb() { 0 } else { 4 });
             self.enter(bus, Exception::Irq, lr);
+        } else if self.fetch_aborted() {
+            self.prefetch_abort(bus);
         } else if self.thumb() {
-            let op = self.state.pipe[0] & 0xFFFF;
-            self.exec_thumb(bus, op);
+            let op = self.state.pipe[0];
+            self.exec_thumb(bus, op & 0xFFFF);
+            self.finish_data_abort(bus, op);
         } else {
             let op = self.state.pipe[0];
             self.exec_arm(bus, op);
+            self.finish_data_abort(bus, op);
         }
         if let Some((class, beats)) = L::v6_mut(&mut self.extra).and_then(|v| v.cost.take()) {
             bus.cost(class, beats);

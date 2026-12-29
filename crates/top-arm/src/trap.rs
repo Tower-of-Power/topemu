@@ -19,8 +19,10 @@
 //!    retrying the step sees the same instruction, including after a restore.
 //!    Skipping consumes one pipeline slot. Delivering enters the vector once,
 //!    without repeating the question or the coprocessor call. \[2]
-//! 3. Explicit delivery accepts both abort kinds. Detecting faults on transfers,
-//!    their timing and base restoration belong to #4792 after #3071. \[2]
+//! 3. An abort asks the same question after the registers and the pipeline are back at
+//!    the aborted instruction (`abort` header). After a data abort another `step` runs
+//!    the instruction again. A prefetch abort keeps its mark, so after a repair the
+//!    machine fetches again with `jump_to(trap.address)`. \[2]\[3]
 //!
 //! # Known unknowns
 //!
@@ -34,9 +36,10 @@
 //!    `crates/top-arm/src/armv4t.rs:255-267`.
 //! 2. ADR-0072 §§5–6, `docs/adr/0072-top-arm-levels-coprocessors-exits.md:296-359`
 //!    (machine contract).
+//! 3. ADR-0087 §4, `docs/adr/0087-bus-access-exceptions.md` (no implicit retry).
 
 use crate::cpu::Exception;
-use crate::{Arm920T, ArmCore, Bus, Kind, Level, Mode};
+use crate::{Arm920T, ArmCore, Bus, Kind, Level};
 
 /// How the machine wants to handle a synchronous exception.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -53,7 +56,7 @@ pub struct Trap {
     pub kind: TrapKind,
     /// Instruction address, even for a data fault.
     pub address: u32,
-    /// ARM word or zero-extended Thumb halfword.
+    /// ARM word or zero-extended Thumb halfword. Zero for a prefetch abort.
     pub opcode: u32,
 }
 
@@ -95,12 +98,8 @@ impl ArmCore<Arm920T> {
         match trap.kind {
             TrapKind::SoftwareInterrupt => self.enter(bus, Exception::Swi, next),
             TrapKind::Undefined => self.enter(bus, Exception::Undefined, next),
-            TrapKind::PrefetchAbort => {
-                self.enter_at(bus, Mode::Abort, 0x0C, false, trap.address.wrapping_add(4));
-            }
-            TrapKind::DataAbort { .. } => {
-                self.enter_at(bus, Mode::Abort, 0x10, false, trap.address.wrapping_add(8));
-            }
+            TrapKind::PrefetchAbort => self.enter_prefetch_abort(bus, trap.address),
+            TrapKind::DataAbort { .. } => self.enter_data_abort(bus, trap.address),
         }
     }
 }

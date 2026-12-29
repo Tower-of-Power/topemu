@@ -171,7 +171,8 @@ fn exclusive_rejects_bad_operands_alignment_and_later_sizes() {
             cpu.set_unaligned(unaligned);
             cpu.state.r[2] += 1;
             cpu.step(&mut ram, NO_LINES);
-            assert_eq!(cpu.mode(), Some(Mode::Undefined));
+            assert_eq!(cpu.mode(), Some(Mode::Abort));
+            assert_eq!(cpu.next_address(), 0x10);
             assert!(ram.log.iter().all(|c| c.fetch));
         }
     }

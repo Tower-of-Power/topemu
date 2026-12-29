@@ -4,7 +4,7 @@
 //! (issue #418) together with the LPC2103 flash/MAM cost model in `lpc2103`. `harmony` and
 //! `drivers` stay the specification of the cartridge side, which `top-core` implements in
 //! `a2600::cart::tier1::arm` (issue #420). The cartridge treats an unmapped access as a
-//! program fault (U-1462). Fault detection in [`ArmCore`] is tracked by #4792.
+//! program fault (U-1462). [`V6`] and [`Arm920T`] take prefetch and data aborts (`abort`).
 //!
 //! # Used in
 //!
@@ -40,6 +40,7 @@
 //! alu, bus   formats, shifter and adder, the Bus trait
 //! level,     architecture levels of `cpu` and the coprocessor    shared (ADR-0072)
 //! coprocessor port
+//! abort      prefetch and data aborts of `cpu`, by level         shared (ADR-0072)
 //! arm920t,   ARM920T CP15, MMU, cache geometry and the exit     shared (ADR-0072)
 //! trap       before synchronous exception entry
 //! v6         the ARMv5TE and ARMv6 additions: rows, functions, text  shared (ADR-0072)
@@ -103,6 +104,7 @@
               operand names follow the instruction formats"
 )]
 
+mod abort;
 mod alu;
 mod arm;
 pub mod arm7di;
@@ -122,6 +124,7 @@ mod thumb;
 mod trap;
 pub mod v6;
 
+pub use abort::AbortModel;
 pub use bus::{Bus, CostClass, Cycle, Dir, Kind, Size};
 pub use coprocessor::CoprocessorCall;
 pub use cpu::{ArmCore, Cpu, Lines, Mode, State};
