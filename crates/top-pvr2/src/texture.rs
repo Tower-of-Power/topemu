@@ -165,19 +165,19 @@ impl UvJacobian {
     /// gradient `max((∂u/∂x)² + (∂v/∂x)², (∂u/∂y)² + (∂v/∂y)²)`.
     #[must_use]
     pub fn squared_footprint(self, exact: bool) -> Real {
-        let [du_x, du_y] = self.du;
-        let [dv_x, dv_y] = self.dv;
+        let [u_x, u_y] = self.du;
+        let [v_x, v_y] = self.dv;
         if exact {
             let step_sq = |a: Real, b: Real| a * a + b * b;
-            let along_x = step_sq(du_x, dv_x);
-            let along_y = step_sq(du_y, dv_y);
+            let along_x = step_sq(u_x, v_x);
+            let along_y = step_sq(u_y, v_y);
             if along_x.is_nan() || along_y.is_nan() {
                 Real::ZERO
             } else {
                 along_x.max(along_y)
             }
         } else {
-            (du_x * dv_y - du_y * dv_x).abs()
+            (u_x * v_y - u_y * v_x).abs()
         }
     }
 }
