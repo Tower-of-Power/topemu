@@ -2,7 +2,7 @@
 //! ADR-0075 §2. ARC0 retains its original bank and tick. The active
 //! driver owns its additional banks, state and chip continuations.
 
-use crate::drivers::{atomiswave, frogger, test_board};
+use crate::drivers::{atomiswave, frogger, naomi, test_board};
 use crate::{ArcadeMachine, BoardId, DriverInfo, LoadedRegions, MACHINE_TAG};
 use sha2::{Digest, Sha256};
 use top_arcade_cps1::{Board, Config, Scalars as CpsState};
@@ -30,6 +30,7 @@ pub(crate) enum DriverConfig {
     System32(sys32::Config),
     Model1(model1::Config, u8),
     Atomiswave(atomiswave::Config),
+    Naomi(naomi::Config),
 }
 
 #[derive(Clone, Copy)]
@@ -74,6 +75,7 @@ impl Parameters {
             }
             DriverConfig::Cps2(cfg) => hash.update(cfg.wiring()),
             DriverConfig::Atomiswave(cfg) => hash.update(cfg.identity_bytes()),
+            DriverConfig::Naomi(cfg) => hash.update(cfg.identity_bytes()),
         }
         hash.update(regions.digest);
         let mut fingerprint = [0; 16];
@@ -84,7 +86,7 @@ impl Parameters {
             banks,
             config,
             continuations: match config {
-                DriverConfig::Test | DriverConfig::Atomiswave(_) => [0; 2],
+                DriverConfig::Test | DriverConfig::Atomiswave(_) | DriverConfig::Naomi(_) => [0; 2],
                 DriverConfig::Cps3(_) => [Cps3Config::cpu_revisions(), 0],
                 DriverConfig::Cps1(..) | DriverConfig::Cps2(_) | DriverConfig::Model1(..) => {
                     top_core::cpu_identity::continuation_identity()
@@ -137,13 +139,23 @@ impl Parameters {
         Self::new(driver, &[dips], regions, DriverConfig::Atomiswave(config))
     }
 
+    pub(crate) fn naomi(
+        driver: &DriverInfo,
+        dips: u8,
+        regions: &LoadedRegions,
+        config: naomi::Config,
+    ) -> Self {
+        Self::new(driver, &[dips], regions, DriverConfig::Naomi(config))
+    }
+
     pub(crate) fn with_file_identity<T>(&self, f: impl FnOnce(&Identity<'_>) -> T) -> T {
         let wiring;
         let controls = match self.config {
             DriverConfig::Test
             | DriverConfig::Frogger(_)
             | DriverConfig::System32(_)
-            | DriverConfig::Atomiswave(_) => IdentityField {
+            | DriverConfig::Atomiswave(_)
+            | DriverConfig::Naomi(_) => IdentityField {
                 name: "dips",
                 bytes: &self.banks[..1],
             },
@@ -218,6 +230,7 @@ enum Driver {
     System32(sys32::Scalars),
     Model1(model1::Scalars),
     Atomiswave(atomiswave::Scalars),
+    Naomi(naomi::Scalars),
 }
 
 impl Scalars {
@@ -232,6 +245,7 @@ impl Scalars {
             Driver::System32(s) => s.put(w),
             Driver::Model1(s) => s.put(w),
             Driver::Atomiswave(s) => s.put(w),
+            Driver::Naomi(s) => s.put(w),
         }
     }
     fn get_active<R: Get>(&mut self, r: &mut R) -> Result<(), StateError> {
@@ -245,6 +259,7 @@ impl Scalars {
             Driver::System32(s) => s.get(r),
             Driver::Model1(s) => s.get(r),
             Driver::Atomiswave(s) => s.get(r),
+            Driver::Naomi(s) => s.get(r),
         }
     }
     fn len(&self) -> usize {
@@ -258,6 +273,7 @@ impl Scalars {
                 Driver::System32(_) => sys32::Scalars::WIRE_LEN,
                 Driver::Model1(_) => model1::Scalars::WIRE_LEN,
                 Driver::Atomiswave(_) => atomiswave::Scalars::WIRE_LEN,
+                Driver::Naomi(_) => naomi::Scalars::WIRE_LEN,
             }
     }
 }
@@ -275,6 +291,7 @@ impl Pod for Scalars {
             sys32::Scalars::WIRE_LEN,
             model1::Scalars::WIRE_LEN,
             atomiswave::Scalars::WIRE_LEN,
+            naomi::Scalars::WIRE_LEN,
         ];
         let mut i = 0;
         while i < sizes.len() {
@@ -310,6 +327,7 @@ impl Pod for Scalars {
         sys32::Scalars::describe(w);
         model1::Scalars::describe(w);
         atomiswave::Scalars::describe(w);
+        naomi::Scalars::describe(w);
     }
 }
 
@@ -328,7 +346,7 @@ impl Parameters {
             behaviour_epoch: p.epoch,
             tables: ArcadeMachine::resource_table().fingerprint(),
             continuations: match p.config {
-                DriverConfig::Test | DriverConfig::Atomiswave(_) => &[],
+                DriverConfig::Test | DriverConfig::Atomiswave(_) | DriverConfig::Naomi(_) => &[],
                 DriverConfig::Cps3(_) | DriverConfig::System32(_) => &p.continuations[..1],
                 DriverConfig::Cps1(..)
                 | DriverConfig::Cps2(_)
@@ -359,6 +377,7 @@ impl ArcadeMachine {
                 Self::System32(b) => Driver::System32(b.board.scalars()),
                 Self::Model1(b) => Driver::Model1(b.board.scalars()),
                 Self::Atomiswave(b) => Driver::Atomiswave(b.scalars()),
+                Self::Naomi(b) => Driver::Naomi(b.scalars()),
                 Self::Frogger(b) => Driver::Frogger(frogger::State {
                     input: b.input,
                     board: b.board.scalars(),
@@ -391,6 +410,7 @@ impl Stateful for ArcadeMachine {
             (Self::System32(b), Driver::System32(state)) => b.board.load_scalars(state),
             (Self::Model1(b), Driver::Model1(state)) => b.board.load_scalars(state),
             (Self::Atomiswave(b), Driver::Atomiswave(state)) => b.load_scalars(state),
+            (Self::Naomi(b), Driver::Naomi(state)) => b.load_scalars(state),
             (Self::Frogger(b), Driver::Frogger(state)) => {
                 b.input = state.input;
                 b.board.load_scalars(&state.board);
@@ -422,6 +442,9 @@ impl Stateful for ArcadeMachine {
             (Driver::Atomiswave(c), DriverConfig::Atomiswave(cfg)) => {
                 c.validate_cut(cfg, Time::arcade(s.header.tick))
             }
+            (Driver::Naomi(c), DriverConfig::Naomi(cfg)) => {
+                c.validate_cut(cfg, Time::arcade(s.header.tick))
+            }
             (Driver::Frogger(state), DriverConfig::Frogger(cfg))
                 if state.input.valid() && state.board.holds(frogger::contacts(state.input)) =>
             {
@@ -439,7 +462,8 @@ impl Stateful for ArcadeMachine {
     fn validate_attachments(&self, s: &Scalars) -> Result<(), StateError> {
         match (self, &s.driver) {
             (Self::TestBoard(_), Driver::Test(_))
-            | (Self::Atomiswave(_), Driver::Atomiswave(_)) => Ok(()),
+            | (Self::Atomiswave(_), Driver::Atomiswave(_))
+            | (Self::Naomi(_), Driver::Naomi(_)) => Ok(()),
             (Self::Cps1(b), Driver::Cps1(c)) => b.board.validate_attachments(c),
             (Self::Cps2(b), Driver::Cps2(c)) => b.board.validate_attachments(c),
             (Self::Cps3(b), Driver::Cps3(c)) => b.board.validate_attachments(c),
@@ -459,6 +483,7 @@ impl Stateful for ArcadeMachine {
             Self::System32(b) => b.board.blocks(f),
             Self::Model1(b) => b.board.blocks(f),
             Self::Atomiswave(b) => b.blocks(f),
+            Self::Naomi(b) => b.blocks(f),
         }
     }
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, f: F) {
@@ -471,6 +496,7 @@ impl Stateful for ArcadeMachine {
             Self::System32(b) => b.board.blocks_mut(f),
             Self::Model1(b) => b.board.blocks_mut(f),
             Self::Atomiswave(b) => b.blocks_mut(f),
+            Self::Naomi(b) => b.blocks_mut(f),
         }
     }
     // This static hook describes the original test board only. The positional
@@ -512,6 +538,10 @@ impl Stateful for ArcadeMachine {
                 describe::<Header>(w, 0, Self::CHUNK);
                 atomiswave::Scalars::describe_instances(w);
             }
+            Self::Naomi(_) => {
+                describe::<Header>(w, 0, Self::CHUNK);
+                naomi::Scalars::describe_instances(w);
+            }
         }
     }
     fn positional_scalar_len(&self) -> usize {
@@ -525,6 +555,7 @@ impl Stateful for ArcadeMachine {
                 Self::System32(_) => sys32::Scalars::WIRE_LEN,
                 Self::Model1(_) => model1::Scalars::WIRE_LEN,
                 Self::Atomiswave(_) => atomiswave::Scalars::WIRE_LEN,
+                Self::Naomi(_) => naomi::Scalars::WIRE_LEN,
             }
     }
     fn put_positional<W: Put>(&self, s: &Scalars, w: &mut W) {
@@ -550,6 +581,7 @@ impl Stateful for ArcadeMachine {
             Driver::System32(c) => c.hashes(f),
             Driver::Model1(c) => c.hashes(f),
             Driver::Atomiswave(c) => c.hashes(f),
+            Driver::Naomi(c) => c.hashes(f),
             Driver::Frogger(state) => {
                 let path = [1, 0, 0, 0];
                 let tag = FroggerBoard::CHUNK;
@@ -604,6 +636,7 @@ impl FileMachine for ArcadeMachine {
             Driver::System32(c) => c.visit_file(v),
             Driver::Model1(c) => c.visit_file(v),
             Driver::Atomiswave(c) => c.visit_file(v),
+            Driver::Naomi(c) => c.visit_file(v),
             Driver::Frogger(state) => {
                 let mut file = state.file();
                 v.instance(
@@ -686,6 +719,31 @@ fn arcade_layouts_are_locked() {
         1,
         file::layout::<top_audio::CdResampler>(),
     );
+    file::assert_locked_layout(naomi::CHUNK_BOARD, 1, file::layout::<naomi::BoardScalars>());
+    file::assert_locked_layout(naomi::CHUNK_SH4, 1, file::layout::<top_sh7750::Sh7750>());
+    file::assert_locked_layout(naomi::CHUNK_HOLLY, 1, file::layout::<naomi::HollyScalars>());
+    file::assert_locked_layout(naomi::CHUNK_AUDIO, 1, file::layout::<naomi::AudioScalars>());
+    file::assert_locked_layout(
+        naomi::CHUNK_ARM,
+        1,
+        file::layout::<top_arm::armv3::Arm60State>(),
+    );
+    file::assert_locked_layout(
+        naomi::CHUNK_RESAMPLER,
+        1,
+        file::layout::<top_audio::CdResampler>(),
+    );
+    file::assert_locked_layout(
+        naomi::CHUNK_CART,
+        1,
+        file::layout::<top_arcade_naomi::cart::CartridgeState>(),
+    );
+    file::assert_locked_layout(
+        naomi::CHUNK_EEPROMS,
+        1,
+        file::layout::<top_arcade_naomi::io::NaomiEepromsState>(),
+    );
+    file::assert_locked_layout(naomi::CHUNK_MIE, 1, file::layout::<naomi::MieBridgeState>());
 }
 
 #[test]

@@ -4,7 +4,7 @@
 
 use crate::{
     ArcadeMachine as Machine, BoardId, CabinetInput, LoadedRegions, Parameters, Scalars, Sink,
-    drivers::{atomiswave, model1},
+    drivers::{atomiswave, model1, naomi},
     frogger, test_board,
 };
 use core::num::NonZeroU64;
@@ -54,7 +54,7 @@ impl Arcade {
         eeprom: Option<&[u8]>,
         instance: NonZeroU64,
     ) -> Result<System<Self>, StateError> {
-        if eeprom.is_some() && game.driver.board_id != BoardId::Model1 {
+        if eeprom.is_some() && !matches!(game.driver.board_id, BoardId::Model1 | BoardId::Naomi) {
             return Err(StateError::InvalidScalar);
         }
         if crate::REGISTRY
@@ -121,7 +121,19 @@ impl Arcade {
                 Machine::Atomiswave(atomiswave::Cabinet::new(game, regions, *bank, kept)?),
                 instance,
             ),
-            // Unimplemented boards (including NAOMI M1) refuse execution cleanly.
+            (BoardId::Naomi, [bank]) => Self::start(
+                Machine::Naomi(naomi::Cabinet::new(
+                    game,
+                    regions,
+                    *bank,
+                    naomi::Saves {
+                        sram: kept,
+                        eeprom_main: eeprom,
+                        eeprom_mie: None,
+                    },
+                )?),
+                instance,
+            ),
             _ => Err(StateError::InvalidScalar),
         }
     }
@@ -142,6 +154,30 @@ impl Arcade {
         )
     }
 
+    /// Mount a NAOMI cabinet with independent 32 KiB battery SRAM and dual
+    /// 93C46 EEPROM saves (mainboard ×16 and MIE ×8).
+    ///
+    /// # Errors
+    /// Refuses protected commercial sets, invalid SW1 switches, missing boot
+    /// EPROM, or wrong-length save images.
+    pub fn from_naomi(
+        game: &'static crate::GameDef,
+        regions: &LoadedRegions,
+        dips: u8,
+        saves: naomi::Saves<'_>,
+        instance: NonZeroU64,
+    ) -> Result<System<Self>, StateError> {
+        if game.driver.board_id != BoardId::Naomi
+            || !game.driver.dips.first().is_some_and(|b| b.accepts(dips))
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        Self::start(
+            Machine::Naomi(naomi::Cabinet::new(game, regions, dips, saves)?),
+            instance,
+        )
+    }
+
     /// Start a driver on its own time grid with verified regions and battery.
     ///
     /// # Errors
@@ -154,12 +190,7 @@ impl Arcade {
         instance: NonZeroU64,
     ) -> Result<System<Self>, StateError> {
         let machine = match board {
-            BoardId::Cps1
-            | BoardId::Cps2
-            | BoardId::Cps3
-            | BoardId::System32
-            | BoardId::Model1
-            | BoardId::Naomi => {
+            BoardId::Cps1 | BoardId::Cps2 | BoardId::Cps3 | BoardId::System32 | BoardId::Model1 => {
                 return Err(StateError::InvalidScalar);
             }
             BoardId::Atomiswave => {
@@ -170,6 +201,9 @@ impl Arcade {
                     kept,
                     instance,
                 );
+            }
+            BoardId::Naomi => {
+                return Self::from_game(&naomi::DIAGNOSTIC_GAME, regions, &[dips], kept, instance);
             }
             BoardId::Frogger => {
                 return Self::from_game(&frogger::GAME, regions, &[dips], kept, instance);

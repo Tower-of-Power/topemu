@@ -1149,3 +1149,138 @@ impl BoardMemory {
         }
     }
 }
+
+/// Lightweight NAOMI boot-EPROM (`2 MiB` `IC27`, read-only) and battery-backed
+/// SRAM (`32 KiB`, direct R/W) storage for boards whose 32 MiB main RAM,
+/// 16 MiB CLX2 VRAM and 8 MiB AICA wave RAM are owned by `top-holly-board`
+/// (`plan.md` §4: one owner per memory block).
+pub struct BootMemory {
+    state: BoardMemoryState,
+    boot_rom: Box<[u8]>,
+    sram: MemBlock,
+}
+
+impl BootMemory {
+    /// Construct boot EPROM + battery SRAM storage from a verified 2 MiB `IC27`
+    /// image (`README.md` §§2–3).
+    ///
+    /// # Errors
+    /// Returns [`MemoryError::InvalidConfig`] if `config` straps are invalid,
+    /// or [`MemoryError::WrongLength`] if `boot_rom.len() != BOOT_ROM_BYTES`.
+    pub fn new(config: BoardConfig, boot_rom: &[u8]) -> Result<Self, MemoryError> {
+        config.validate()?;
+        if boot_rom.len() != BOOT_ROM_BYTES {
+            return Err(MemoryError::WrongLength);
+        }
+        let mut sram = MemBlock::new(SRAM_MEM_ID, MemClass::Durable, SRAM_BYTES);
+        let filled = sram.fill(0, SRAM_BYTES, SRAM_INITIAL);
+        debug_assert!(filled, "SRAM fill matches block size");
+        Ok(Self {
+            state: BoardMemoryState::reset_state(config),
+            boot_rom: boot_rom.to_vec().into_boxed_slice(),
+            sram,
+        })
+    }
+
+    #[must_use]
+    pub const fn config(&self) -> &BoardConfig {
+        &self.state.config
+    }
+
+    #[must_use]
+    pub const fn state(&self) -> &BoardMemoryState {
+        &self.state
+    }
+
+    #[must_use]
+    pub const fn save_state(&self) -> BoardMemoryState {
+        self.state
+    }
+
+    /// Validate and restore POD state without mutating live state on error.
+    ///
+    /// # Errors
+    /// Returns [`StateError::InvalidScalar`] on generation or strap mismatch.
+    pub const fn load_state(&mut self, state: BoardMemoryState) -> Result<(), StateError> {
+        if let Err(err) = state.validate(self.state.config.generation) {
+            return Err(err);
+        }
+        self.state = state;
+        Ok(())
+    }
+
+    /// Load a persisted 32 KiB battery-backed SRAM image.
+    ///
+    /// # Errors
+    /// Returns [`MemoryError::WrongLength`] if `bytes.len() != SRAM_BYTES`.
+    pub fn load_sram(&mut self, bytes: &[u8]) -> Result<(), MemoryError> {
+        if bytes.len() != SRAM_BYTES || !self.sram.write(0, bytes) {
+            return Err(MemoryError::WrongLength);
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn boot_rom_bytes(&self) -> &[u8] {
+        &self.boot_rom
+    }
+
+    #[must_use]
+    pub fn sram_bytes(&self) -> &[u8] {
+        self.sram.bytes()
+    }
+
+    #[must_use]
+    pub const fn sram_block(&self) -> &MemBlock {
+        &self.sram
+    }
+
+    #[must_use]
+    pub const fn sram_block_mut(&mut self) -> &mut MemBlock {
+        &mut self.sram
+    }
+
+    /// Side-effect-free byte read from the 2 MiB boot EPROM window.
+    #[must_use]
+    pub fn peek_boot_byte(&self, offset: u32) -> Option<u8> {
+        self.boot_rom.get(offset as usize).copied()
+    }
+
+    /// Guest byte read from the 2 MiB boot EPROM window.
+    #[must_use]
+    pub fn read_boot_byte(&self, offset: u32) -> Option<u8> {
+        self.peek_boot_byte(offset)
+    }
+
+    /// Guest write attempt to read-only `IC27` boot EPROM (ignored cleanly).
+    pub fn write_boot_byte(&mut self, offset: u32) -> WriteOutcome {
+        if (offset as usize) < BOOT_ROM_BYTES {
+            self.state.ignored_boot_rom_writes =
+                self.state.ignored_boot_rom_writes.saturating_add(1);
+            WriteOutcome::ReadOnlyIgnored
+        } else {
+            WriteOutcome::Unmapped
+        }
+    }
+
+    /// Side-effect-free byte read from the 32 KiB battery-backed SRAM window.
+    #[must_use]
+    pub fn peek_sram_byte(&self, offset: u32) -> Option<u8> {
+        self.sram.get(offset as usize)
+    }
+
+    /// Guest byte read from the 32 KiB battery-backed SRAM window.
+    #[must_use]
+    pub fn read_sram_byte(&self, offset: u32) -> Option<u8> {
+        self.peek_sram_byte(offset)
+    }
+
+    /// Guest direct byte write to the 32 KiB battery-backed SRAM window.
+    pub fn write_sram_byte(&mut self, offset: u32, value: u8) -> WriteOutcome {
+        if self.sram.set(offset as usize, value) {
+            WriteOutcome::Written
+        } else {
+            WriteOutcome::Unmapped
+        }
+    }
+}
