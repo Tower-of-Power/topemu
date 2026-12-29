@@ -9,7 +9,7 @@ use std::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use top_host_api::{HostEvent, HostEventKind, ResetKind};
+use top_host_api::{HostEvent, HostEventKind, ResetKind, TapeKey, TapeStatus};
 
 use crate::{
     LoadRequest, Picture, Result, Server, ToolError,
@@ -430,6 +430,64 @@ pub(crate) fn insert(server: &mut Server, args: &Args) -> Result<Output> {
     let index = u32::try_from(args.int("index").unwrap_or(0))
         .map_err(|_| ToolError::new("`index` is too large."))?;
     event(server, HostEventKind::DiscIndex(index))
+}
+
+pub(crate) fn deck_json(tape: &TapeStatus) -> Value {
+    json!({
+        "playing": tape.playing,
+        "position": tape.position,
+        "length": tape.length,
+        "sample_rate": tape.rate,
+        "loads": tape.loads,
+        "selected": tape.selected,
+        "loader_entries": tape.cues,
+        "requested_id": tape.requested_id,
+    })
+}
+
+/// Press a key of the cassette deck. The machine reads its input queue when it
+/// next runs, so the returned status still shows the deck before the key.
+pub(crate) fn tape(server: &mut Server, args: &Args) -> Result<Output> {
+    let session = server.session()?;
+    let deck = session
+        .machine
+        .tape()
+        .ok_or_else(|| ToolError::new("This game has no cassette deck."))?;
+    let action = args.text("action").unwrap_or_default();
+    if args.has("load") && action != "cue" {
+        return Err(ToolError::new("`load` goes with the action `cue` only."));
+    }
+    let key = match action {
+        "play" => TapeKey::Play,
+        "stop" => TapeKey::Stop,
+        "rewind" => TapeKey::Rewind,
+        "cue" => {
+            let load = args
+                .int("load")
+                .ok_or_else(|| ToolError::new("The action `cue` needs `load`."))?;
+            TapeKey::Cue(
+                u32::try_from(load)
+                    .ok()
+                    .filter(|&load| load < deck.loads)
+                    .ok_or_else(|| {
+                        ToolError(format!(
+                            "The tape has {} loads, counted from 0. There is no load {load}.",
+                            deck.loads
+                        ))
+                    })?,
+            )
+        }
+        other => {
+            return Err(ToolError(format!(
+                "`action` must be play, stop, rewind or cue, not `{other}`."
+            )));
+        }
+    };
+    session.machine.input(HostEvent {
+        at: None,
+        kind: HostEventKind::AtariTape(key),
+    })?;
+    Ok(json!({"accepted": true, "status": session.status()}).into())
 }
 
 fn picture(server: &mut Server) -> Result<(Picture, Value)> {

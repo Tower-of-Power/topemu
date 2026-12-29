@@ -222,6 +222,9 @@ impl Session {
         if let Backend::Mame(reference) = &self.machine {
             reference.status(&mut value);
         }
+        if let Some(tape) = self.machine.tape() {
+            value["tape"] = crate::io_tools::deck_json(&tape);
+        }
         if let Some(ms) = self.virtual_time_ms() {
             value["virtual_time_ms"] = ms.into();
         }

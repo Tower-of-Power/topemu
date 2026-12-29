@@ -83,6 +83,19 @@ picture: a button the console lacks may do nothing.
 
 `media.tray` and `media.insert` change discs.
 
+An Atari 2600 Supercharger tape starts stopped, as on the console, and the BIOS
+waits for it. Press Play, then run through the load:
+
+```text
+media.tape      {"action": "play"}
+run.step_frames {"frames": 1200}
+```
+
+`run.status` shows the deck under `tape`. When `loader_entries` goes up during
+play, the game wants the load whose ID is `requested_id`: if the deck is
+stopped or past that load, `cue` it by its position on the tape and press
+`play` again.
+
 ## Read and write
 
 ```text

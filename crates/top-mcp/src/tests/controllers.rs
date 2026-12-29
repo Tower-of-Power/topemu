@@ -8,7 +8,8 @@ use serde_json::json;
 use top_core::{a8, a2600, a5200, cartridge, coleco, intv, odyssey2};
 use top_host_api::{
     AudioSink, CoreSession, DeviceInput, DevicePath, Effect, EffectSink, ExecutionPhase,
-    FrameOutputs, HostEvent, KeySet, PcmBatch, RunControl, RunOutcome, StopReason, Time, VideoOut,
+    FrameOutputs, HostEvent, KeySet, PcmBatch, RunControl, RunOutcome, StopReason, TapeStatus,
+    Time, VideoOut,
 };
 use top_session::{
     A8Session, A2600Session, A2600Settings, A5200Seed, A5200Session, ColecoSession, IntvSession,
@@ -118,6 +119,10 @@ impl<C: CoreSession> Machine for Board<C> {
         })
     }
 
+    fn tape(&self) -> Option<TapeStatus> {
+        self.core.borrow_mut().media()?.tape()
+    }
+
     fn available_options(&self) -> Vec<OptionSummary> {
         let mut core = self.core.borrow_mut();
         let options = core.options();
@@ -223,6 +228,35 @@ fn xegs(request: &LoadRequest) -> Result<A8Session> {
     Ok(session)
 }
 
+/// A two-load tape and a BIOS of our own. Like the real loader it waits at
+/// $FA9F for the comparator to rise, then marks RIOT RAM $81 and spins.
+fn supercharger() -> A2600Session {
+    let mut bios = vec![0xea; 2048];
+    let wait = [
+        0xad, 0xf9, 0xff, // $FA9F: LDA $FFF9
+        0x29, 0x01, // AND #1
+        0xf0, 0xf9, // BEQ $FA9F
+        0xa9, 0xa5, // LDA #$A5
+        0x85, 0x81, // STA $81
+        0x4c, 0xaa, 0xfa, // $FAAA: JMP $FAAA
+    ];
+    bios[0x29f..0x29f + wait.len()].copy_from_slice(&wait);
+    bios[0x7fc..0x7fe].copy_from_slice(&0xfa9f_u16.to_le_bytes());
+    let load = |id| a2600::cart::tape::test_program(id, 0xf100, 0x09, 0x06, &[0xea]);
+    let image: Vec<u8> = load(0).into_iter().chain(load(1)).collect();
+    let config = a2600::Config {
+        scheme: a2600::Scheme::Ar,
+        ..a2600::Config::default()
+    };
+    A2600Session::new_supercharger(
+        A2600Settings::new(config),
+        &a2600::TapeMedia::A26(image.into()),
+        bios.into(),
+        INSTANCE,
+    )
+    .unwrap()
+}
+
 impl Host {
     fn board<C: CoreSession + 'static>(
         &self,
@@ -255,6 +289,7 @@ impl Opener for Host {
                         .unwrap();
                 self.board("Atari 2600", core, A2600Session::cut)
             }
+            "supercharger" => self.board("Atari 2600", supercharger(), A2600Session::cut),
             "a52" => {
                 let core = A5200Session::boot(
                     &cartridge::a5200::resolve(&[0; 4096], None).unwrap(),
@@ -350,6 +385,84 @@ fn open(system: &str) -> (Server, Record) {
     )
     .unwrap();
     (server, record)
+}
+
+/// Issue #4941: without `fast_load` the loader waits for a tape signal, which
+/// only a playing deck gives.
+#[test]
+fn a_supercharger_loader_leaves_its_wait_once_the_tape_plays() {
+    let (mut server, _) = open("supercharger");
+    let pc = |server: &mut Server| {
+        call(server, "run.step", json!({})).unwrap()["pc"]
+            .as_u64()
+            .unwrap()
+    };
+    let mark = |server: &mut Server| {
+        call(
+            server,
+            "cpu.read_memory",
+            json!({"address":"0x81","length":1}),
+        )
+        .unwrap()["bytes"]
+            .clone()
+    };
+    let run = |server: &mut Server, frames: u32| {
+        call(server, "run.step_frames", json!({"frames": frames})).unwrap()["status"]["tape"]
+            .clone()
+    };
+
+    let stopped = run(&mut server, 5);
+    assert_eq!(stopped["playing"], false);
+    assert_eq!(stopped["position"], 0);
+    assert_eq!(stopped["loads"], 2);
+    assert!((0xfa9f..0xfaa6).contains(&pc(&mut server)));
+    assert_ne!(mark(&mut server), json!([0xa5]));
+
+    call(&mut server, "media.tape", json!({"action":"play"})).unwrap();
+    // The first second of the tape is silence.
+    let playing = run(&mut server, 1);
+    let position = playing["position"].as_u64().unwrap();
+    assert!((1..playing["sample_rate"].as_u64().unwrap()).contains(&position));
+    assert_eq!(playing["playing"], true);
+    assert!((0xfa9f..0xfaa6).contains(&pc(&mut server)));
+    run(&mut server, 65);
+    assert_eq!(pc(&mut server), 0xfaaa);
+    assert_eq!(mark(&mut server), json!([0xa5]));
+
+    call(&mut server, "media.tape", json!({"action":"stop"})).unwrap();
+    let held = run(&mut server, 1);
+    assert_eq!(held["playing"], false);
+    assert_eq!(run(&mut server, 5)["position"], held["position"]);
+    call(&mut server, "media.tape", json!({"action":"cue","load":1})).unwrap();
+    let cued = run(&mut server, 1);
+    assert_eq!(cued["selected"], 1);
+    assert!(cued["position"].as_u64() > held["position"].as_u64());
+    call(&mut server, "media.tape", json!({"action":"rewind"})).unwrap();
+    let rewound = run(&mut server, 1);
+    assert_eq!(
+        (&rewound["selected"], &rewound["position"]),
+        (&json!(0), &json!(0))
+    );
+}
+
+#[test]
+fn deck_keys_are_checked_before_they_reach_the_machine() {
+    let (mut server, _) = open("supercharger");
+    for (arguments, want) in [
+        (json!({"action":"eject"}), "play, stop, rewind or cue"),
+        (json!({"action":"cue"}), "needs `load`"),
+        (json!({"action":"cue","load":2}), "2 loads"),
+        (json!({"action":"play","load":0}), "`cue` only"),
+        (json!({}), "required"),
+    ] {
+        let error = call(&mut server, "media.tape", arguments).unwrap_err();
+        assert!(error.contains(want), "{error}");
+    }
+    let (mut cartridge, _) = open("a26");
+    let error = call(&mut cartridge, "media.tape", json!({"action":"play"})).unwrap_err();
+    assert!(error.contains("no cassette deck"), "{error}");
+    let status = call(&mut cartridge, "run.status", json!({})).unwrap();
+    assert!(status.get("tape").is_none());
 }
 
 #[test]
