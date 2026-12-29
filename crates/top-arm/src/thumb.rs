@@ -55,6 +55,9 @@ impl<L: Level> ArmCore<L> {
             (Size::Half, signed) => self.load_single_half(bus, Kind::N, addr, signed),
         };
         self.internal(bus, self.state.r[15]);
+        if self.data_aborted() {
+            return;
+        }
         self.state.r[rd] = value;
     }
 

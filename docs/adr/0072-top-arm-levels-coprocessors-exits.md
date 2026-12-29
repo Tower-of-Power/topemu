@@ -330,6 +330,10 @@ impl<L: Level> ArmCore<L> {
   `step` again, which runs the same instruction and repairs a page fault. A state
   taken at that point needs no field: the restored machine runs the instruction and
   gets the same question.
+  *Changed on 2026-12-29, with step 9:* a prefetch abort is the exception. The refused
+  word is not an opcode, and ADR-0087 §4 allows no implicit retry, so after a repair the
+  machine calls `jump_to(trap.address)` before `step`. The mark of the refused word is in
+  the state.
 - **T4.** Interrupts are not asked. The machine drives those lines itself.
 - **T5.** The default answer is a constant, so a bus that does not write the function
   has no question in its code. `GbaCpu` and `Arm60` do not have it.
@@ -355,6 +359,10 @@ each next opcode, costs both of them something for each instruction.
   or restored, by level.
 - The GBA has no abort source on its board, and `GbaCpu` gets none. `Arm60` already
   delivers aborts.
+- *Step 9, 2026-12-29:* the constant is `Level::ABORTS`. `V6` and `Arm920T` restore the
+  base. The updated base of the ARM7TDMI exists behind a level of the tests only, and
+  `Cpu` still calls `cycle`. The refused fetches go into the chunks, `ARV6` and `A920`
+  version 2. The header of `crates/top-arm/src/abort.rs` is the specification.
 - U-1462 asks what a real cartridge chip does. Step 9 makes an answer possible. It
   does not give one, and the entry stays open.
 

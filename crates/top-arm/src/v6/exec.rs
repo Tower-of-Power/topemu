@@ -313,6 +313,9 @@ impl<L: Level> ArmCore<L> {
             self.record_block_cost(2);
             let pc = self.read_word_data(bus, Kind::N, addr);
             let new_cpsr = self.read_word_data(bus, Kind::S, addr.wrapping_add(4));
+            if self.data_aborted() {
+                return;
+            }
             if writeback {
                 self.state.r[rn] = final_base;
             }
@@ -331,7 +334,7 @@ impl<L: Level> ArmCore<L> {
                 let lr = self.state.r[14];
                 self.write_word_data(bus, Kind::N, addr, lr);
                 self.write_word_data(bus, Kind::S, addr.wrapping_add(4), spsr);
-                if writeback {
+                if writeback && !self.data_aborted() {
                     self.set_reg_in(target_mode, 13, final_base);
                 }
             }
@@ -387,6 +390,10 @@ impl<L: Level> ArmCore<L> {
             self.advance(bus, Kind::S);
             let low = self.read_word_data(bus, Kind::N, addr);
             let high = self.read_word_data(bus, Kind::S, next);
+            if self.data_aborted() {
+                self.abort_base(rn, moved, writeback);
+                return;
+            }
             if writeback {
                 self.writeback(bus, rn, moved);
             }
@@ -398,6 +405,10 @@ impl<L: Level> ArmCore<L> {
             self.advance(bus, Kind::N);
             self.write_word_data(bus, Kind::N, addr, low);
             self.write_word_data(bus, Kind::S, next, high);
+            if self.data_aborted() {
+                self.abort_base(rn, moved, writeback);
+                return;
+            }
             if writeback {
                 self.writeback(bus, rn, moved);
             }

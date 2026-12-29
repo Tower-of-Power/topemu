@@ -16,7 +16,7 @@
 //! `ArmCore<Arm920T>` runs the shared ARM and Thumb interpreter. The machine owns
 //! [`cp15::Registers`] behind [`Bus::coprocessor`](crate::Bus::coprocessor) and decides
 //! whether to take a synchronous exception through [`Bus::trap`](crate::Bus::trap).
-//! The standalone `A920` chunk saves the CPU's registers and pipeline. \[4]
+//! The standalone `A920` chunk saves the CPU's registers, pipeline and refused fetches. \[4]
 //!
 //! # Register map (CP15, reached with MRC and MCR)
 //!
@@ -86,6 +86,8 @@ pub mod cache;
 pub mod cp15;
 pub mod mmu;
 mod state;
+
+pub use state::Arm920State;
 
 #[cfg(test)]
 mod tests;

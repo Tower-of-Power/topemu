@@ -2127,7 +2127,7 @@ fn arm920t_standalone_cpu_identity() {
     let layout = file::layout::<<Core as Stateful>::Scalars>();
     assert_eq!(
         (Core::CHUNK, Core::VERSION, layout),
-        (*b"A920", 1, 0xc8b7_08a5_b466_47de),
+        (*b"A920", 2, 0x0df7_b02e_2dba_030a),
     );
     file::assert_locked_layout(Core::CHUNK, Core::VERSION, layout);
 }
@@ -2141,7 +2141,7 @@ fn armv6_standalone_cpu_identity() {
     let layout = file::layout::<V6State>();
     assert_eq!(
         (Core::CHUNK, Core::VERSION, layout),
-        (*b"ARV6", 1, 0x867a_007e_366b_a7ea),
+        (*b"ARV6", 2, 0xc273_6145_5708_76fe),
     );
     file::assert_locked_layout(Core::CHUNK, Core::VERSION, layout);
 }

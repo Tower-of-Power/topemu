@@ -7,9 +7,11 @@
 //! 2. The address and size belong to the reservation, not the contents of memory.
 //!    On this model, reset, exception entry and a store touching the word clear it
 //!    (U-5405). The machine can also clear it on a context switch or external write.
-//! 3. Exclusive words always require alignment, independent of U. Until data aborts
-//!    exist (ADR-0072 §6), reject misalignment through the undefined vector, as for
-//!    unsupported operands. Never turn it into four byte accesses.
+//! 3. Exclusive words always require alignment, independent of U. A misaligned one takes the
+//!    data abort before it reaches the bus, whatever the monitor holds, and never becomes
+//!    four byte accesses. An unsupported operand is undefined and is looked at first.
+//! 4. An aborted `LDREX` arms nothing and loads nothing. An aborted `STREX` leaves its
+//!    status register alone. The exception entry clears the monitor (point 2).
 //!
 //! References (official for the ISA, no silicon measurements)
 //! - ARM DDI 0100I, A2 (synchronization primitives), A4 (`LDREX`, `STREX`).
@@ -34,12 +36,18 @@ impl<L: Level> ArmCore<L> {
         let address = self.state.r[rn];
         // The table checked bits 27:20 and 7:4. Check the remaining fixed fields.
         let load = op & (1 << 20) != 0;
-        if address & 3 != 0
-            || op & 0xF00 != 0xF00
-            || (load && rt != 15)
-            || !valid_word_exclusive(op)
-        {
+        if op & 0xF00 != 0xF00 || (load && rt != 15) || !valid_word_exclusive(op) {
             self.undefined(bus);
+            return;
+        }
+        if address & 3 != 0 {
+            self.record_cost(if load {
+                CostClass::Load
+            } else {
+                CostClass::Store
+            });
+            self.advance(bus, if load { Kind::S } else { Kind::N });
+            self.refuse_data(address, !load);
             return;
         }
         let word = Exclusive {
@@ -49,7 +57,11 @@ impl<L: Level> ArmCore<L> {
         if load {
             self.record_cost(CostClass::Load);
             self.advance(bus, Kind::S);
-            self.state.r[rd] = self.read_word_data(bus, Kind::N, address);
+            let value = self.read_word_data(bus, Kind::N, address);
+            if self.data_aborted() {
+                return;
+            }
+            self.state.r[rd] = value;
             if let Some(v6) = L::v6_mut(&mut self.extra) {
                 v6.monitor = Some(word);
             }
@@ -59,6 +71,9 @@ impl<L: Level> ArmCore<L> {
             let held = L::v6_mut(&mut self.extra).and_then(|v| v.monitor.take());
             if held == Some(word) {
                 self.write_word_data(bus, Kind::N, address, self.state.r[rt]);
+                if self.data_aborted() {
+                    return;
+                }
             }
             self.state.r[rd] = u32::from(held != Some(word));
         }
