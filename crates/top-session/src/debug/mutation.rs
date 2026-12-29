@@ -364,6 +364,7 @@ impl DebugSession {
             origin,
             changes,
         };
+        self.staging.debug.invalidate_cart_history();
         self.staging.debug.mutations.append(entry, kind);
         self.integrity_gate.record_outside_write();
         self.staging.debug.cancel_step();
@@ -773,6 +774,7 @@ impl super::DebugState {
         if changes.is_empty() {
             return false;
         }
+        self.invalidate_cart_history();
         let cut = system.cut();
         let epoch = system.debug_epoch();
         let mut any_changed = false;

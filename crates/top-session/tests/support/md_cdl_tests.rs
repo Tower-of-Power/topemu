@@ -755,6 +755,16 @@ fn cdl_is_unsupported_on_pbc() {
     );
     assert_eq!(pbc.set_cdl_logging(None), Err(DebugError::Unsupported));
     assert_eq!(pbc.cdl_read(ROM_SP, 0, 1), Err(DebugError::Unsupported));
+    assert!(pbc.physical_evidence().is_none());
+    assert_eq!(
+        pbc.md_ext().unwrap().md_cartridge_cdl(
+            top_host_api::evidence::StoreId(2),
+            None,
+            0,
+            &mut [CdlFlags::NONE],
+        ),
+        Err(DebugError::Unsupported)
+    );
     assert_eq!(pbc.cdl_summary(), Err(DebugError::Unsupported));
     assert_eq!(pbc.clear_cdl(), Err(DebugError::Unsupported));
 }
@@ -1242,4 +1252,289 @@ fn cdl_tmss_mirrors_and_soft_reset_exclude_firmware_until_first_cart_fetch() {
         assert!(flags[0x304..].iter().all(|&f| f == CdlFlags::NONE));
         assert!(!session.system.debug_md_latches().internal_boot);
     }
+}
+
+fn switching_image() -> Vec<u8> {
+    let mut rom = fixture::header();
+    rom[4..8].copy_from_slice(&0x200_u32.to_be_bytes());
+    rom.extend_from_slice(b"SEGA SSF        ");
+    rom.resize(0x200, 0);
+    fixture::write(&mut rom, 0xa1_30f3, 2, false);
+    fixture::emit(
+        &mut rom,
+        &[
+            0x7003, 0x207c, 0x00a1, 0x30f3, // D0 = 3, A0 = bank register
+            0x4eb9, 8, 0, // JSR $080000 in bank 2
+            0x4eb9, 8, 0, // same PC in bank 3
+        ],
+    );
+    fixture::sound_boot(
+        &mut rom,
+        &[
+            0x3e, 1, 0x32, 0, 0x60, // Shift one, then four zeroes for bank $10.
+            0xaf, 0x06, 4, 0x32, 0, 0x60, 0x10, 0xfb, 0xc3, 0,
+            0x83, // JP $8300 through the bridge into SSF bank 3
+        ],
+    );
+    fixture::emit(&mut rom, &[0x4e72, 0x2700]);
+    rom.resize(0x10_0000, 0);
+    // MOVE.B D0,(A0) changes the bank with the next word already in IRC.
+    fixture::emit(&mut rom, &[0x1080, 0x7202, 0x4e75]);
+    rom.resize(0x18_0000, 0);
+    fixture::emit(&mut rom, &[0x7403, 0x4e75, 0x4e75]);
+    rom.resize(0x18_0300, 0);
+    rom.extend_from_slice(&[0x3a, 0x10, 0x83, 0x76]); // LD A,($8310), HALT
+    rom.resize(0x20_0000, 0);
+    rom[0x18_0310] = 0x5a;
+    rom
+}
+
+fn assert_switching_capture(session: &DebugSession) {
+    use top_host_api::evidence::{EvidenceBacking, EvidenceKind};
+    let trace = session.trace_log().unwrap();
+    let main: Vec<_> = trace
+        .entries
+        .iter()
+        .filter(|e| e.source == M68K && (0x8_0000..=0x8_0002).contains(&e.pc))
+        .map(|e| (e.pc, e.bank, e.instruction_bytes()))
+        .collect();
+    assert_eq!(
+        main,
+        [
+            (0x8_0000, Some(2), [0x10, 0x80].as_slice()),
+            (0x8_0002, Some(2), &[0x72, 0x02]),
+            (0x8_0000, Some(3), &[0x74, 0x03]),
+            (0x8_0002, Some(3), &[0x4e, 0x75]),
+        ]
+    );
+    assert!(
+        trace
+            .entries
+            .iter()
+            .any(|e| e.source == Z80 && e.pc == 0x8300 && e.bank == Some(3))
+    );
+    let view = session.physical_evidence().unwrap().read().unwrap();
+    assert_eq!(view.dropped, 0);
+    let rows = view.records();
+    let mut starts = Vec::new();
+    for row in rows {
+        if let EvidenceKind::Instruction { fetch: Some(fetch) } = row.kind {
+            let origin = rows.iter().find(|r| r.part == fetch).unwrap();
+            assert_eq!(origin.data, row.data);
+            assert_eq!(origin.backing, row.backing);
+            if row.part.byte == 0
+                && let EvidenceBacking::Physical(span) = row.backing
+            {
+                starts.push((row.logical, span.start));
+            }
+        }
+    }
+    for pair in [
+        (0x8_0000, 0x10_0000),
+        (0x8_0002, 0x10_0002),
+        (0x8_0000, 0x18_0000),
+        (0x8_0002, 0x18_0002),
+        (0x8300, 0x18_0300),
+    ] {
+        assert!(starts.contains(&pair), "{pair:?} missing in {starts:?}");
+    }
+    let mut flags = [CdlFlags::NONE; 3];
+    let md = session.md_ext().unwrap();
+    let sound = view.producers()[1].id;
+    let store = view.stores()[0].id;
+    md.md_cartridge_cdl(store, Some(sound), 0x18_0300, &mut flags)
+        .unwrap();
+    assert_eq!(
+        flags,
+        [CdlFlags::CODE, CdlFlags::OPERAND, CdlFlags::OPERAND]
+    );
+    md.md_cartridge_cdl(store, Some(sound), 0x18_0310, &mut flags[..1])
+        .unwrap();
+    assert_eq!(flags[0], CdlFlags::DATA_READ);
+    assert_eq!(
+        session.cdl_read(ROM_SP, 0x8_0000, 2).unwrap(),
+        [CdlFlags::NONE; 2]
+    );
+}
+
+#[test]
+fn ssf_z80_effect_cut_retains_operand_and_data_in_direct_order() {
+    use top_host_api::evidence::{CycleRole, EvidenceKind};
+    let rom = switching_image();
+    let mut direct = new_session(&rom, 1);
+    let mut split = new_session(&rom, 2);
+    for session in [&mut direct, &mut split] {
+        session.set_cdl_logging(Some(CdlConfig::default())).unwrap();
+    }
+    let mut audio = new_sink();
+    assert_eq!(
+        run_retained_frame(&mut direct, &mut audio),
+        RunOutcome::FrameDone
+    );
+    let reference = direct.physical_evidence().unwrap().read().unwrap();
+    let mut pcm = new_sink();
+    for (addr, role) in [(0x8301, CycleRole::Operand), (0x8310, CycleRole::Data)] {
+        let rule = split
+            .set_rule(Rule {
+                source: Z80,
+                selector: RuleSelector::Access {
+                    space: AccessSpace::Architectural(Z80_SPACE),
+                    addresses: addr..=addr,
+                    kind: AccessKind::Read,
+                    lanes: 1,
+                    phase: AccessPhase::Post,
+                    value: None,
+                    status: None,
+                    action: RuleAction::Stop,
+                },
+            })
+            .unwrap();
+        let RunOutcome::Stopped(stop) = run_retained_frame(&mut split, &mut pcm) else {
+            panic!("expected bridged read at {addr:#x}");
+        };
+        let effect = stop.stops[0].at;
+        assert_eq!(stop.cut.edge, effect.edge + 1);
+        let view = split.physical_evidence().unwrap().read().unwrap();
+        let end = reference
+            .records()
+            .partition_point(|r| r.part.event.at.edge < stop.cut.edge);
+        assert_eq!(view.records(), &reference.records()[..end]);
+        let read = view
+            .records()
+            .iter()
+            .find(|r| {
+                r.part.event.producer == view.producers()[1].id
+                    && r.logical == addr
+                    && r.part.event.at == effect
+                    && matches!(r.kind, EvidenceKind::Cycle { role: actual, .. } if actual == role)
+            })
+            .unwrap();
+        let consumed = view.records().iter().any(|r| {
+            r.part.event.at == effect
+                && r.kind
+                    == EvidenceKind::Instruction {
+                        fetch: Some(read.part),
+                    }
+        });
+        assert_eq!(consumed, role == CycleRole::Operand);
+        split.clear_rule(rule).unwrap();
+    }
+    assert_eq!(
+        run_retained_frame(&mut split, &mut pcm),
+        RunOutcome::FrameDone
+    );
+    let view = split.physical_evidence().unwrap().read().unwrap();
+    assert_eq!(view.records(), reference.records());
+    assert_eq!(view.dropped, reference.dropped);
+    assert_eq!(audio.frames, pcm.frames);
+    assert_eq!(direct.state_hash().unwrap(), split.state_hash().unwrap());
+}
+
+#[test]
+fn ssf_prefetch_and_z80_bridge_survive_exclusive_stop_and_replay() {
+    let rom = switching_image();
+    let mut play = new_session(&rom, 1);
+    let mut observed = new_session(&rom, 2);
+    let mut split = new_session(&rom, 3);
+    let mut audio = new_sink();
+    assert_eq!(
+        run_retained_frame(&mut play, &mut audio),
+        RunOutcome::FrameDone
+    );
+    for (session, stop) in [(&mut observed, false), (&mut split, true)] {
+        session.set_cdl_logging(Some(CdlConfig::default())).unwrap();
+        session
+            .set_trace_logging(Some(TraceConfig::for_cpus(TraceCpuMask::BOTH)))
+            .unwrap();
+        let mut pcm = new_sink();
+        if stop {
+            let rule = session
+                .set_rule(Rule {
+                    source: M68K,
+                    selector: RuleSelector::Instruction { pc: 0x8_0002 },
+                })
+                .unwrap();
+            assert!(matches!(
+                run_retained_frame(session, &mut pcm),
+                RunOutcome::Stopped(_)
+            ));
+            session.clear_rule(rule).unwrap();
+            let view = session.physical_evidence().unwrap().read().unwrap();
+            assert!(
+                view.records()
+                    .iter()
+                    .all(|r| r.part.event.at.edge < session.cut().edge)
+            );
+            assert!(
+                view.records()
+                    .iter()
+                    .any(|r| r.logical == 0xa1_30f3 && r.data == 3)
+            );
+        }
+        assert_eq!(run_retained_frame(session, &mut pcm), RunOutcome::FrameDone);
+        assert_switching_capture(session);
+        assert_eq!(play.cut(), session.cut());
+        assert_eq!(play.state_hash().unwrap(), session.state_hash().unwrap());
+        assert_eq!(play.digests().unwrap(), session.digests().unwrap());
+        assert_eq!(audio.frames, pcm.frames);
+        assert_eq!(
+            save_bytes(&mut play, StateContext::File),
+            save_bytes(session, StateContext::File)
+        );
+    }
+    assert_eq!(observed.trace_log().unwrap(), split.trace_log().unwrap());
+    assert_eq!(
+        observed
+            .physical_evidence()
+            .unwrap()
+            .read()
+            .unwrap()
+            .records(),
+        split.physical_evidence().unwrap().read().unwrap().records()
+    );
+}
+
+#[test]
+fn ssf_high_bank_is_sparse_and_never_wraps_the_legacy_rom_table() {
+    let mut rom = fixture::header();
+    rom[4..8].copy_from_slice(&0x200_u32.to_be_bytes());
+    rom.extend_from_slice(b"SEGA SSF        ");
+    rom.resize(0x200, 0);
+    fixture::write(&mut rom, 0xa1_30f3, 17, false);
+    fixture::emit(&mut rom, &[0x4ef9, 8, 0]);
+    rom.resize(0x88_0000, 0);
+    fixture::emit(&mut rom, &[0x4e72, 0x2700, 0]);
+    let mut session = new_session(&rom, 1);
+    assert!(matches!(
+        session.physical_evidence().unwrap().read(),
+        Err(DebugError::Unavailable)
+    ));
+    session.set_cdl_logging(Some(CdlConfig::default())).unwrap();
+    assert_eq!(
+        run_retained_frame(&mut session, &mut new_sink()),
+        RunOutcome::FrameDone
+    );
+    let view = session.physical_evidence().unwrap().read().unwrap();
+    assert_eq!(view.stores()[0].byte_len, rom.len() as u64);
+    let mut flags = [CdlFlags::NONE; 2];
+    session
+        .md_ext()
+        .unwrap()
+        .md_cartridge_cdl(view.stores()[0].id, None, 0x88_0000, &mut flags)
+        .unwrap();
+    assert_eq!(flags, [CdlFlags::CODE, CdlFlags::OPERAND]);
+    assert_eq!(
+        session.cdl_read(ROM_SP, 0x8_0000, 2).unwrap(),
+        [CdlFlags::NONE; 2]
+    );
+    session.clear_cdl().unwrap();
+    assert!(
+        session
+            .physical_evidence()
+            .unwrap()
+            .read()
+            .unwrap()
+            .records()
+            .is_empty()
+    );
 }

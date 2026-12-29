@@ -6,15 +6,15 @@
 //! No lookup has a path back to the machine.
 
 use super::{evidence::SparseCdl, writers::committed_write};
-use alloc::{sync::Arc, vec::Vec};
+use alloc::{borrow::Cow, sync::Arc, vec::Vec};
 use sha2::{Digest, Sha256};
 use top_core::Rewind;
 use top_host_api::{
     DebugError,
     evidence::{
         ContentDigest, ContinuitySegment, EvidenceBacking, EvidenceKey, EvidenceKind,
-        EvidencePlane, EvidenceRecord, EvidenceView, ImageGeneration, MAX_BYTES, MAX_VIEW_BYTES,
-        OccurrenceId, PhysicalSpan, ProducerDescriptor, StoreDescriptor, StoreId,
+        EvidencePlane, EvidenceRecord, EvidenceView, ImageGeneration, MAX_BYTES, MAX_STORES,
+        MAX_VIEW_BYTES, OccurrenceId, PhysicalSpan, ProducerDescriptor, StoreDescriptor, StoreId,
     },
 };
 
@@ -82,10 +82,11 @@ struct StagedExtent {
 }
 
 /// Construct with [`SparseCdl::overlays`]. Keep only one per composition.
-/// The dictionary and writable set are borrowed from the same capture.
+/// Static dictionaries stay borrowed. A dictionary sized from a mounted
+/// image is copied on attach so history can outlive the sparse log.
 pub struct OverlayHistory<'a> {
     producers: &'a [ProducerDescriptor],
-    stores: &'a [StoreDescriptor],
+    stores: Cow<'a, [StoreDescriptor]>,
     planes: &'a [EvidencePlane],
     writable: &'a [StoreId],
     segment: ContinuitySegment,
@@ -136,6 +137,7 @@ impl<'a> OverlayHistory<'a> {
     /// Worst case including both Arc counters, every reference charged as a
     /// separate allocation, pass storage, two rollback marks and hash state.
     pub const MAX_PAYLOAD_BYTES: usize = size_of::<Self>()
+        + MAX_STORES * size_of::<StoreDescriptor>()
         + LIVE * size_of::<LivePage>()
         + FROZEN * size_of::<FrozenPage>()
         + (LIVE + FROZEN) * (PAGE + 2 * size_of::<usize>())
@@ -152,7 +154,7 @@ impl<'a> OverlayHistory<'a> {
     pub(super) fn new(
         segment: ContinuitySegment,
         producers: &'a [ProducerDescriptor],
-        stores: &'a [StoreDescriptor],
+        stores: Cow<'a, [StoreDescriptor]>,
         planes: &'a [EvidencePlane],
         writable: &'a [StoreId],
     ) -> Self {
@@ -350,7 +352,7 @@ impl OverlayPass<'_, '_> {
         let h = &self.history;
         EvidenceView::new(
             h.producers,
-            h.stores,
+            &h.stores,
             h.planes,
             core::slice::from_ref(row),
             0,
@@ -940,6 +942,24 @@ mod tests {
             pass.record_current(row).unwrap();
         }
         pass.retain().unwrap();
+    }
+
+    #[test]
+    fn overlay_keeps_runtime_store_bounds_after_sparse_log_is_dropped() {
+        let stores = vec![StoreDescriptor {
+            byte_len: 4,
+            ..STORES[0]
+        }];
+        let mut h = SparseCdl::with_stores(&PRODUCERS, Cow::Owned(stores), &PLANES, &[RAM])
+            .unwrap()
+            .overlays(ContinuitySegment(7));
+        let id = load(&mut h, 3, &[0x42]);
+        assert_eq!(h.extents(id).next(), Some(extent(3, &[0x42])));
+        let mut pass = h.begin().unwrap();
+        assert_eq!(
+            pass.record_current(&store(1, 4, 0x43)),
+            Err(DebugError::InvalidTarget)
+        );
     }
 
     #[test]

@@ -339,6 +339,12 @@ impl System<Md> {
         self.machine().debug_cart_rom()
     }
 
+    /// Application order for equal-edge physical evidence on this board.
+    #[must_use]
+    pub fn debug_md_rank(&self, master: u8) -> u8 {
+        super::application_rank(master, self.machine().reverse_rank())
+    }
+
     /// Live storage selects for a new native MD observation pass, even when
     /// the first cycle resumes an instruction announced before attachment.
     #[must_use]

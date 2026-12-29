@@ -5,7 +5,7 @@
 //! by default for zero Play overhead, and retained strictly from `ExecutionPhase::Retained`
 //! passes after any provisional discovery or tie-check rewinds.
 
-use super::{M68K, Z80};
+use super::{M68K, Z80, md_evidence::Shadow};
 use alloc::{collections::VecDeque, string::String, vec::Vec};
 use core::cell::RefCell;
 use top_core::{
@@ -30,6 +30,7 @@ const Z80_MAX_BYTES: u8 = 4;
 struct CarryTarget {
     seq: u64,
     pc: u32,
+    bank: Option<u16>,
     len: u8,
     expected: Option<u8>,
     bytes: [u8; MAX_TRACE_BYTES],
@@ -43,6 +44,7 @@ struct StagedActive {
     len: u8,
     expected: Option<u8>,
     pc: u32,
+    bank: Option<u16>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -51,6 +53,7 @@ struct StagedEntry {
     master: u8,
     pass_ord: u32,
     pc: u32,
+    bank: Option<u16>,
     bytes: [u8; MAX_TRACE_BYTES],
     len: u8,
     expected: Option<u8>,
@@ -65,6 +68,7 @@ enum ActiveSlot {
     Staged {
         index: usize,
         pc: u32,
+        bank: Option<u16>,
         len: u8,
         expected: Option<u8>,
         bytes: [u8; MAX_TRACE_BYTES],
@@ -77,6 +81,7 @@ pub(super) struct Pass {
     active: [Option<ActiveSlot>; 2],
     finished_carry: [Option<CarryTarget>; 2],
     pending_regs: [Option<RegisterSample>; 2],
+    shadow: Shadow,
 }
 
 impl Pass {
@@ -112,6 +117,7 @@ impl Pass {
             master,
             pass_ord,
             pc: masked_pc,
+            bank: None,
             bytes: [0; MAX_TRACE_BYTES],
             len: 0,
             expected: None,
@@ -120,6 +126,7 @@ impl Pass {
         self.active[m] = Some(ActiveSlot::Staged {
             index,
             pc: masked_pc,
+            bank: None,
             len: 0,
             expected: None,
             bytes: [0; MAX_TRACE_BYTES],
@@ -148,6 +155,9 @@ impl Pass {
         let mask = pc_mask(master);
         match slot {
             ActiveSlot::Carry(carry) => {
+                if carry.len == 0 && addr & mask == carry.pc {
+                    carry.bank = self.shadow.bank(master, carry.pc, incoming);
+                }
                 if append_bytes(
                     master,
                     mask,
@@ -165,14 +175,19 @@ impl Pass {
             ActiveSlot::Staged {
                 index,
                 pc,
+                bank,
                 len,
                 expected,
                 bytes,
             } => {
+                if *len == 0 && addr & mask == *pc {
+                    *bank = self.shadow.bank(master, *pc, incoming);
+                }
                 if append_bytes(
                     master, mask, max_len, *pc, bytes, len, expected, addr, incoming,
                 ) && let Some(entry) = self.entries.get_mut(*index)
                 {
+                    entry.bank = *bank;
                     entry.bytes = *bytes;
                     entry.len = *len;
                     entry.expected = *expected;
@@ -373,6 +388,7 @@ impl MappedTrace {
 
 pub(super) struct TraceLog {
     ring: TraceBuffer,
+    shadow: Shadow,
     in_flight: [Option<CarryTarget>; 2],
     scratch: Vec<StagedEntry>,
 }
@@ -381,6 +397,7 @@ impl TraceLog {
     pub(super) fn new(config: TraceConfig, epoch: u64, next_seq: u64) -> Self {
         Self {
             ring: TraceBuffer::new(config, epoch, next_seq),
+            shadow: Shadow::default(),
             in_flight: [None; 2],
             scratch: Vec::new(),
         }
@@ -397,6 +414,7 @@ impl TraceLog {
     pub(super) fn reconfigure(&mut self, config: TraceConfig, epoch: u64) -> bool {
         if self.ring.reconfigure(config, epoch) {
             self.in_flight = [None; 2];
+            self.shadow = Shadow::default();
             true
         } else {
             false
@@ -405,6 +423,12 @@ impl TraceLog {
 
     pub(super) fn clear(&mut self, epoch: u64) {
         self.ring.clear(epoch);
+        self.shadow = Shadow::default();
+        self.in_flight = [None; 2];
+    }
+
+    pub(super) fn invalidate_origins(&mut self) {
+        self.shadow = Shadow::default();
         self.in_flight = [None; 2];
     }
 
@@ -425,6 +449,7 @@ impl TraceLog {
             active: self.in_flight.map(|c| c.map(ActiveSlot::Carry)),
             finished_carry: [None; 2],
             pending_regs: [None; 2],
+            shadow: self.shadow,
         }
     }
 
@@ -434,6 +459,7 @@ impl TraceLog {
     }
 
     pub(super) fn retain(&mut self, mut pass: Pass, system: &System<Md>) {
+        self.shadow = pass.shadow;
         // 1. Apply any carry-over byte completions for instructions that began in an earlier pass.
         for carry in pass.finished_carry.into_iter().flatten() {
             self.apply_carry(carry);
@@ -450,7 +476,7 @@ impl TraceLog {
                     if let Some(entry) = self.entry_mut(carry.seq) {
                         let master = u8::try_from(m).expect("CPU slot");
                         top_up_bytes(
-                            |address| system.debug_byte(master_slot(master), address),
+                            |address| md_top_up_peek(system, master, address),
                             master,
                             entry.pc,
                             &mut entry.bytes,
@@ -463,6 +489,7 @@ impl TraceLog {
                 Some(ActiveSlot::Staged {
                     index,
                     pc,
+                    bank,
                     len,
                     expected,
                     bytes,
@@ -470,15 +497,16 @@ impl TraceLog {
                     if let Some(entry) = pass.entries.get_mut(index) {
                         staged_active[m] = Some(StagedActive {
                             ord: entry.pass_ord,
+                            bank,
                             bytes,
                             len,
                             expected,
                             pc,
                         });
-                        let slot = master_slot(entry.master);
+                        let master = entry.master;
                         top_up_bytes(
-                            |address| system.debug_byte(slot, address),
-                            entry.master,
+                            |address| md_top_up_peek(system, master, address),
+                            master,
                             entry.pc,
                             &mut entry.bytes,
                             &mut entry.len,
@@ -504,6 +532,7 @@ impl TraceLog {
                 next_in_flight[m] = Some(CarryTarget {
                     seq,
                     pc: active.pc,
+                    bank: active.bank,
                     len: active.len,
                     expected: active.expected,
                     bytes: active.bytes,
@@ -517,7 +546,7 @@ impl TraceLog {
                 cut: staged.cut,
                 source: if staged.master == 0 { M68K } else { Z80 },
                 pc: staged.pc,
-                bank: None,
+                bank: staged.bank,
                 bytes: staged.bytes,
                 len: staged.len,
                 registers: staged.registers,
@@ -529,6 +558,7 @@ impl TraceLog {
 
     fn apply_carry(&mut self, carry: CarryTarget) {
         if let Some(entry) = self.entry_mut(carry.seq) {
+            entry.bank = carry.bank;
             entry.bytes = carry.bytes;
             entry.len = carry.len;
         }
@@ -556,6 +586,7 @@ pub(super) struct TraceMark<M> {
     active: [Option<ActiveSlot>; 2],
     finished_carry: [Option<CarryTarget>; 2],
     pending_regs: [Option<RegisterSample>; 2],
+    shadow: Shadow,
 }
 
 pub(super) struct TraceObserver<'a, O, const REGISTERS: bool> {
@@ -583,6 +614,7 @@ impl<O: Rewind, const REGISTERS: bool> Rewind for TraceObserver<'_, O, REGISTERS
             active: pass.active,
             finished_carry: pass.finished_carry,
             pending_regs: pass.pending_regs,
+            shadow: pass.shadow,
         }
     }
 
@@ -593,9 +625,11 @@ impl<O: Rewind, const REGISTERS: bool> Rewind for TraceObserver<'_, O, REGISTERS
         pass.active = mark.active;
         pass.finished_carry = mark.finished_carry;
         pass.pending_regs = mark.pending_regs;
+        pass.shadow = mark.shadow;
         for slot in pass.active.into_iter().flatten() {
             if let ActiveSlot::Staged {
                 index,
+                bank,
                 len,
                 expected,
                 bytes,
@@ -603,6 +637,7 @@ impl<O: Rewind, const REGISTERS: bool> Rewind for TraceObserver<'_, O, REGISTERS
             } = slot
                 && let Some(entry) = pass.entries.get_mut(index)
             {
+                entry.bank = bank;
                 entry.bytes = bytes;
                 entry.len = len;
                 entry.expected = expected;
@@ -642,6 +677,10 @@ impl<O: Observer, const REGISTERS: bool> Observer for TraceObserver<'_, O, REGIS
     const MD_EVENTS: bool = O::MD_EVENTS;
     const RULE_EVENTS: bool = O::RULE_EVENTS || REGISTERS;
     const MD_BYTES: bool = true;
+    const PHYSICAL_EVIDENCE: bool = true;
+    fn md_origin(&mut self, event: top_core::observe::MdOrigin) {
+        let _ = self.pass.get_mut().shadow.observe(event, None);
+    }
 
     fn md_ram_write(&mut self, write: MdRamWrite) {
         self.base.md_ram_write(write);
@@ -717,18 +756,34 @@ impl<O: Observer, const REGISTERS: bool> Observer for TraceObserver<'_, O, REGIS
             ProbeEvent::Insn { master, pc, at } => {
                 pass.record_insn(master, pc, at, REGISTERS);
             }
-            ProbeEvent::InsnEnd { master, .. }
-            | ProbeEvent::Accept {
+            ProbeEvent::InsnEnd { master, .. } => pass.end_insn(master),
+            ProbeEvent::Accept {
                 master,
                 kind: InputKind::Interrupt | InputKind::Reset,
                 ..
             } => {
+                pass.shadow.reset_cpu(master);
                 pass.end_insn(master);
             }
             _ => {}
         }
         self.base.probe(event, resumed)
     }
+}
+
+fn md_top_up_peek(system: &System<Md>, master: u8, address: u32) -> Option<u8> {
+    // A banked window can change after the queue filled. Leave a
+    // partial row until the CPU supplies the actual remaining bytes.
+    if (master == 1 && address >= 0x8000)
+        || (master == 0
+            && address <= 0x7f_ffff
+            && !system
+                .cartridge_board()
+                .is_ok_and(|b| b.mapper == top_core::cartridge::Mapper::Linear))
+    {
+        return None;
+    }
+    system.debug_byte(master_slot(master), address)
 }
 
 const fn master_slot(master: u8) -> MasterSlot {

@@ -42,6 +42,7 @@ mod lynx_guest;
 pub(crate) mod lynx_memory;
 pub(crate) mod lynx_mikey;
 mod lynx_scb;
+mod md_evidence;
 pub(crate) mod memory_search;
 pub(crate) mod mutation;
 pub(crate) mod neo;
@@ -352,6 +353,9 @@ impl DebugState {
             log.sync(system.cut(), &system.debug_fifo_view());
         }
         if gap {
+            if self.observed_until.is_some() {
+                self.invalidate_cart_history();
+            }
             if let Some(log) = &mut self.bus_irq {
                 log.forget_pending();
             }
@@ -487,6 +491,15 @@ impl DebugState {
     pub(crate) fn clear_memory_search(&mut self) {
         self.memory_search = None;
     }
+    pub(crate) fn invalidate_cart_history(&mut self) {
+        if let Some(log) = &mut self.cdl {
+            log.discontinuity_physical();
+        }
+        if let Some(trace) = &mut self.trace {
+            trace.invalidate_origins();
+        }
+    }
+
     pub(crate) fn loaded(&mut self) {
         self.clear_memory_search();
         if let Some(console) = &mut self.console {
@@ -2144,6 +2157,19 @@ impl DebugSession {
     fn physical_storage(&self, space: AddressSpace) -> Result<&[u8], DebugError> {
         physical_storage(&self.system, space)
     }
+
+    fn cartridge_evidence(&self) -> Result<&md_evidence::Log, DebugError> {
+        self.admit_debug()?;
+        if self.is_pbc() {
+            return Err(DebugError::Unsupported);
+        }
+        self.staging
+            .debug
+            .cdl
+            .as_ref()
+            .map(|log| &log.physical)
+            .ok_or(DebugError::Unavailable)
+    }
 }
 
 fn physical_storage(system: &System<Md>, space: AddressSpace) -> Result<&[u8], DebugError> {
@@ -2163,10 +2189,28 @@ fn physical_storage(system: &System<Md>, space: AddressSpace) -> Result<&[u8], D
     })
 }
 
+impl top_host_api::evidence::PhysicalEvidence for DebugSession {
+    fn read(&self) -> Result<top_host_api::evidence::EvidenceView<'_>, DebugError> {
+        self.cartridge_evidence()?.view()
+    }
+}
+
 impl top_host_api::MdProbeExt for DebugSession {
     fn md_sound_ram(&self) -> Result<(Time, &[u8]), DebugError> {
         self.admit_debug()?;
         Ok((self.cut(), self.physical_storage(Z80_RAM)?))
+    }
+
+    fn md_cartridge_cdl(
+        &self,
+        store: top_host_api::evidence::StoreId,
+        producer: Option<top_host_api::evidence::ProducerId>,
+        offset: u64,
+        out: &mut [top_host_api::CdlFlags],
+    ) -> Result<(), DebugError> {
+        self.cartridge_evidence()?
+            .sparse
+            .read(store, producer, offset, out)
     }
 
     fn md_raster_line(&self) -> Option<u16> {
@@ -2181,6 +2225,10 @@ impl top_host_api::MdProbeExt for DebugSession {
 }
 
 impl Probe for DebugSession {
+    fn physical_evidence(&self) -> Option<&dyn top_host_api::evidence::PhysicalEvidence> {
+        (!self.is_pbc()).then_some(self)
+    }
+
     fn md_ext(&self) -> Option<&dyn top_host_api::MdProbeExt> {
         Some(self)
     }
@@ -3116,7 +3164,7 @@ impl Probe for DebugSession {
                         state.cdl_epoch = next_epoch;
                     }
                 } else {
-                    state.cdl = Some(cdl::CdlLog::new(system, cfg, state.cdl_epoch));
+                    state.cdl = Some(cdl::CdlLog::new(system, cfg, state.cdl_epoch)?);
                 }
                 Ok(())
             }

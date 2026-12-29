@@ -2402,3 +2402,195 @@ fn rom_runs_leave_other_boards_and_serial_saves_to_the_general_path() {
     assert!(serial.rom_run(RAM - 16, 16).is_some());
     assert_eq!(serial.rom_run(RAM, 16), None);
 }
+
+#[test]
+fn debugger_follows_extended_slot_zero_and_excludes_device_and_padding_bytes() {
+    use top_bus::observe::MdCartByte::{Program, Unbacked, Unknown};
+    let fetch = |addr| req(addr, Size::Word, CycleKind::Fetch, 0);
+    let mut extended = cart(&tagged(5, WINDOW as usize), board(Mapper::MegaSdSsf2));
+    byte(&mut extended, REG, 0x80);
+    byte(&mut extended, REG + 1, 4);
+    assert_eq!(read(&extended, 0, Size::Word).data, 0x0404);
+    assert_eq!(
+        extended.debug_origins(&fetch(0)),
+        [0, 1].map(|i| Program {
+            offset: 4 * WINDOW + i,
+            bank: Some(4),
+        })
+    );
+    byte(&mut extended, REG + 15, 0x80);
+    assert_eq!(extended.debug_origins(&fetch(7 * WINDOW)), [Unknown; 2]);
+    byte(&mut extended, REG + 15, 0x81);
+    assert_eq!(extended.debug_origins(&fetch(7 * WINDOW)), [Unbacked; 2]);
+    byte(&mut extended, REG + 1, 12);
+    assert_eq!(read(&extended, 0, Size::Word).mask, 0);
+    assert_eq!(extended.debug_origins(&fetch(0)), [Unbacked; 2]);
+
+    let mut wide = cart(
+        &vec![0x42; 2 * WINDOW as usize + 1],
+        board(Mapper::SsfWide8),
+    );
+    byte(&mut wide, REG + 3, 2);
+    assert_eq!(read(&wide, WINDOW, Size::Word).data, 0x4200);
+    assert_eq!(
+        wide.debug_origins(&fetch(WINDOW)),
+        [
+            Program {
+                offset: 2 * WINDOW,
+                bank: Some(2)
+            },
+            Unbacked,
+        ]
+    );
+}
+
+#[test]
+fn debugger_resolves_each_parallel_lane_and_ignores_protected_writes() {
+    use top_bus::observe::MdCartByte::{IgnoredWrite, Program, Sram};
+    let save = ParallelSave {
+        start: WINDOW + 1,
+        end: WINDOW + 7,
+        bytes: 4,
+        lane: Lane::Odd,
+        gate: SaveGate::Standard {
+            protect_wired: true,
+        },
+        kind: ParallelKind::Sram,
+        retained: true,
+        other_lane_rom: true,
+    };
+    let mut c = cart(
+        &tagged(3, WINDOW as usize),
+        Board {
+            save: Save::Parallel(save),
+            ..board(Mapper::Ssf)
+        },
+    );
+    byte(&mut c, REG + 3, 2);
+    byte(&mut c, REG + 1, 3);
+    let read = req(WINDOW, Size::Word, CycleKind::Read, 0);
+    assert_eq!(
+        c.debug_origins(&read),
+        [
+            Program {
+                offset: 2 * WINDOW,
+                bank: Some(2)
+            },
+            Sram(0)
+        ]
+    );
+    let write = req(WINDOW, Size::Word, CycleKind::Write, 0);
+    assert_eq!(c.debug_origins(&write), [IgnoredWrite; 2]);
+    byte(&mut c, REG + 1, 1);
+    assert_eq!(c.debug_origins(&write), [IgnoredWrite, Sram(0)]);
+    assert_eq!(
+        c.debug_origins(&req(WINDOW + 3, Size::Byte, CycleKind::Write, 0))[0],
+        Sram(1)
+    );
+}
+
+#[test]
+fn debugger_credits_pier_rom_before_and_after_the_unlock_read() {
+    use top_bus::observe::MdCartByte::Program;
+    let mut c = cart(
+        &tagged(2, WINDOW as usize),
+        board(Mapper::PierSolar {
+            boot_offset: WINDOW,
+        }),
+    );
+    let addr = 0x1_0000;
+    let fetch = req(addr, Size::Word, CycleKind::Fetch, 0);
+    let unlock = req(addr + 1, Size::Byte, CycleKind::Read, 0);
+    assert!(c.debug_port(addr));
+    for _ in 0..3 {
+        assert_eq!(
+            c.debug_origins(&fetch),
+            [0, 1].map(|i| Program {
+                offset: WINDOW + i,
+                bank: Some(1)
+            })
+        );
+        assert_eq!(read_word(&mut c, addr), 0x0101);
+        assert_eq!(
+            c.debug_origins(&unlock)[0],
+            Program {
+                offset: WINDOW + 1,
+                bank: Some(1)
+            }
+        );
+        assert_eq!(value(&c, addr + 1), 1);
+        c.apply(&unlock, T);
+    }
+    assert_eq!(read_word(&mut c, addr), 0);
+    assert_eq!(
+        c.debug_origins(&fetch),
+        [0, 1].map(|i| Program {
+            offset: addr + i,
+            bank: Some(0)
+        })
+    );
+}
+
+#[test]
+fn debugger_distinguishes_serial_writes_from_rom_reads_on_the_same_pins() {
+    use top_bus::observe::MdCartByte::{Program, Unbacked};
+    for (part, wiring, addr) in [
+        (Part::At24c08, Wiring::Codemasters, 0x30_0000),
+        (Part::At24c02, Wiring::Acclaim32, RAM),
+    ] {
+        let c = cart(
+            &[0xa5, 0x5a],
+            Board {
+                save: Save::Eeprom(Eeprom::new(part, wiring, 0, 1000)),
+                rom_mask: 1,
+                ..board(Mapper::Linear)
+            },
+        );
+        assert_eq!(read(&c, addr, Size::Word).data, 0xa55a);
+        assert_eq!(
+            c.debug_origins(&req(addr, Size::Word, CycleKind::Read, 0)),
+            [0, 1].map(|offset| Program { offset, bank: None })
+        );
+        assert_eq!(
+            c.debug_origins(&req(addr, Size::Word, CycleKind::Write, 0)),
+            [Unbacked; 2]
+        );
+    }
+}
+
+#[test]
+fn debugger_uses_swapped_aperture_and_strobes_for_md_plus_writes() {
+    use top_bus::observe::MdCartByte::{Program, Unbacked};
+    let mut c = cart(
+        &tagged(1, WINDOW as usize),
+        Board {
+            md_plus: true,
+            ..board(Mapper::EverDrivePro)
+        },
+    );
+    word(&mut c, REG, 0xa800);
+    assert!(c.aperture_swapped());
+    let control = 0x43_f7fa;
+    let key = req(control, Size::Word, CycleKind::Write, 0xcd54);
+    assert_eq!(c.debug_origins(&key), [Unbacked; 2]);
+    assert_eq!(
+        c.debug_origins(&req(control, Size::Byte, CycleKind::Write, 0))[0],
+        Program {
+            offset: 0x3_f7fa,
+            bank: Some(0)
+        }
+    );
+    c.apply(&key, T);
+    assert_eq!(read_word(&mut c, control - 4), 0x5241);
+    let command = req(control + 4, Size::Word, CycleKind::Write, 1);
+    assert_eq!(c.debug_origins(&command), [Unbacked; 2]);
+    c.apply(&command, T);
+    assert_eq!(c.md_plus_command(), Some(1));
+    assert_eq!(
+        c.debug_origins(&req(control - 4, Size::Word, CycleKind::Write, 0)),
+        [0, 1].map(|i| Program {
+            offset: 0x3_f7f6 + i,
+            bank: Some(0)
+        })
+    );
+}

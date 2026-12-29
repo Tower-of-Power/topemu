@@ -866,6 +866,13 @@ impl<O: Observer> Observer for ProfilerObserver<'_, O> {
     fn md_announced_handler(&self, fact: &top_core::observe::ObservationFact) {
         self.base.md_announced_handler(fact);
     }
+    const PHYSICAL_EVIDENCE: bool = O::PHYSICAL_EVIDENCE;
+    fn wants_physical_evidence(&self) -> bool {
+        self.base.wants_physical_evidence()
+    }
+    fn md_origin(&mut self, origin: top_core::observe::MdOrigin) {
+        self.base.md_origin(origin);
+    }
     fn md_bytes(&self, master: u8, addr: u32, bytes: &[u8]) {
         self.base.md_bytes(master, addr, bytes);
     }

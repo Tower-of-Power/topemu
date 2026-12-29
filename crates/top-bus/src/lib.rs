@@ -1758,6 +1758,9 @@ pub trait Observer {
     /// Stage in the observer's rewindable journal. Only the retained pass
     /// may publish. Producers call [`observe::emit_evidence`] for both gates.
     fn record_evidence(&mut self, _record: &observe::EvidenceRecord) {}
+    /// MD composition inputs, gated like physical evidence. The collector
+    /// assigns event keys and joins queue receipts under its rewind mark.
+    fn md_origin(&mut self, _: observe::MdOrigin) {}
 
     /// Whether this observer wants the storage behind each bus cycle of a board that
     /// can say (`cycle_backing`). Default off, so Play and shipping observers pay nothing.

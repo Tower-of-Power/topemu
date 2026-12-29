@@ -450,6 +450,9 @@ pub(super) trait Devices<const N: usize>: MdExt {
     fn local_decode(&self, _fixture_rom: bool) -> LocalDecode {
         LocalDecode::default()
     }
+    fn cart_origins(&self, _req: &CycleReq) -> [obs::MdCartByte; 2] {
+        [obs::MdCartByte::Unknown; 2]
+    }
     fn debug_sram_gate(&self) -> (bool, bool) {
         (false, false)
     }
@@ -1395,6 +1398,42 @@ fn sample_effect<X: Exec, E: Responses, const N: usize>(
     result
 }
 
+// Scheduled reads all sample before any change on the edge. Writes use the
+// mapping at their own application turn. Inline completions share this hook.
+fn cart_origin<X: Exec>(
+    exec: &mut Execution<'_, X>,
+    ext: &impl Responses,
+    route: Route,
+    req: &CycleReq,
+    at: u64,
+    (data, status): (u32, CycleStatus),
+) {
+    if X::OBSERVED
+        && X::Obs::ENABLED
+        && X::Obs::PHYSICAL_EVIDENCE
+        && matches!(req.master, MAIN | SOUND)
+        && (route.target == Target::Cartridge || req.master == MAIN && req.kind == CycleKind::Fetch)
+        && let Some(observer) = exec.exec.observer()
+        && observer.wants_physical_evidence()
+    {
+        if route.target != Target::Cartridge {
+            observer.md_origin(obs::MdOrigin::OtherFetch);
+            return;
+        }
+        let lanes = ext.cart_origins(&CycleReq {
+            addr: route.address,
+            ..*req
+        });
+        observer.md_origin(obs::MdOrigin::Cartridge {
+            req: *req,
+            at,
+            data,
+            status,
+            lanes,
+        });
+    }
+}
+
 fn trace_serial_cart<X: Exec>(
     exec: &mut Execution<'_, X>,
     ext: &impl Responses,
@@ -1535,6 +1574,21 @@ impl Effect {
             |class| class.entry,
         );
         let (data, status) = sample_effect(board, ext, route, &req, edge, exec, entry);
+        if !req.kind.is_write() {
+            cart_origin(exec, ext, route, &req, edge, (data, status));
+            // A reset can abandon the CPU receipt without cancelling the
+            // physical sample. No result or after-probe will follow it.
+            if X::OBSERVED
+                && X::Obs::ENABLED
+                && X::Obs::PHYSICAL_EVIDENCE
+                && req.master == SOUND
+                && record.is_abandoned()
+                && let Some(observer) = exec.exec.observer()
+                && observer.wants_physical_evidence()
+            {
+                observer.md_origin(obs::MdOrigin::SoundEnd);
+            }
+        }
         Some(Self {
             route,
             req,
@@ -1553,6 +1607,14 @@ impl Effect {
         edge: u64,
     ) {
         if self.req.kind.is_write() {
+            cart_origin(
+                exec,
+                ext,
+                self.route,
+                &self.req,
+                edge,
+                (self.req.data, self.status),
+            );
             trace_serial_cart(
                 exec,
                 ext,
@@ -4418,7 +4480,10 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
             refusal: None,
             floor_audit: &mut self.scheduling.floor_audit,
         };
-        let steps = if port.exec.exact() || grant {
+        // The 68000 reports IRC bytes during Pre, without a timestamp.
+        // On a subscribed port keep that callback on its own phase edge.
+        let timed_bytes = SLOT == 0 && port.wants_origins();
+        let steps = if port.exec.exact() || grant || timed_bytes {
             1
         } else {
             port.exec.steps()
@@ -4784,6 +4849,9 @@ trait Responses: MdExt {
         0
     }
     fn route(&self, route: Route, req: &CycleReq) -> Route;
+    fn cart_origins(&self, _req: &CycleReq) -> [obs::MdCartByte; 2] {
+        [obs::MdCartByte::Unknown; 2]
+    }
     fn debug_sram_gate(&self) -> (bool, bool) {
         (false, false)
     }
@@ -4871,6 +4939,9 @@ impl<E: Devices<N>, const N: usize, const PBC: bool> Responses for DeviceRespons
     }
     fn route(&self, route: Route, req: &CycleReq) -> Route {
         self.0.route(route, req)
+    }
+    fn cart_origins(&self, req: &CycleReq) -> [obs::MdCartByte; 2] {
+        self.0.cart_origins(req)
     }
     fn debug_sram_gate(&self) -> (bool, bool) {
         self.0.debug_sram_gate()
@@ -5222,6 +5293,15 @@ impl<E: PortResponses<N>, X: Exec, const N: usize, const SLOT: usize> Port<'_, '
                 entry,
             )
         };
+        let value = if req.kind.is_write() { req.data } else { data };
+        cart_origin(
+            self.exec,
+            &self.extension,
+            route,
+            req,
+            edge,
+            (value, status),
+        );
         self.trace_inline(req, route, edge, data, status);
         // All inline targets leave the lines and map alone. The receipt is
         // returned directly, while each arbiter retains its reservation.
@@ -5767,6 +5847,26 @@ impl<E: PortResponses<N>, X: Exec, const N: usize, const SLOT: usize> Port<'_, '
         Access::Granted(timing)
     }
 
+    fn wants_origins(&mut self) -> bool {
+        X::OBSERVED
+            && X::Obs::ENABLED
+            && X::Obs::PHYSICAL_EVIDENCE
+            && self
+                .exec
+                .exec
+                .observer()
+                .is_some_and(|o| o.wants_physical_evidence())
+    }
+
+    fn sound_origin(&mut self, event: obs::MdOrigin) {
+        if SLOT == 1
+            && self.wants_origins()
+            && let Some(observer) = self.exec.exec.observer()
+        {
+            observer.md_origin(event);
+        }
+    }
+
     fn finish_cycle(&mut self, master: u8, seq: u32) -> Finish {
         let i = self.slot();
         let record = &self.board.state.transactions[i];
@@ -5849,6 +5949,13 @@ impl<E: PortResponses<N>, X: Exec, const N: usize, const SLOT: usize> top_bus::B
         if Self::INSTRUCTION_BYTES
             && let Some(observer) = self.exec.exec.observer()
         {
+            if X::Obs::ENABLED && X::Obs::PHYSICAL_EVIDENCE && observer.wants_physical_evidence() {
+                observer.md_origin(if SLOT == 0 {
+                    obs::MdOrigin::MainByte { at: self.at }
+                } else {
+                    obs::MdOrigin::SoundByte
+                });
+            }
             observer.md_bytes(master_id(self.i), address, bytes);
         }
     }
@@ -5873,12 +5980,32 @@ impl<E: PortResponses<N>, X: Exec, const N: usize, const SLOT: usize> top_bus::B
         if SLOT == 0 {
             self.extension.md_wait(req.request.edge, self.exec);
         }
-        self.request_cycle(req)
+        let access = self.request_cycle(req);
+        if X::OBSERVED
+            && SLOT == 1
+            && let Access::Done(cycle) = access
+        {
+            self.sound_origin(obs::MdOrigin::SoundReceipt {
+                at: cycle.effect,
+                seq: req.seq,
+            });
+        }
+        access
     }
 
     fn finish(&mut self, master: u8, seq: u32) -> Finish {
         let _scope = self.exec.exec.hooks().scope(Stage::Scheduler);
-        self.finish_cycle(master, seq)
+        let finish = self.finish_cycle(master, seq);
+        if X::OBSERVED
+            && SLOT == 1
+            && let Finish::Done(cycle) = finish
+        {
+            self.sound_origin(obs::MdOrigin::SoundReceipt {
+                at: cycle.effect,
+                seq,
+            });
+        }
+        finish
     }
 
     fn abandon(&mut self, master: u8, at: u64) -> u64 {
@@ -6048,6 +6175,14 @@ impl<E: PortResponses<N>, X: Exec, const N: usize, const SLOT: usize> top_bus::B
     fn probe(&mut self, event: &ProbeEvent) {
         if Self::OBSERVED {
             use top_bus::bus_probes;
+            if SLOT == 1
+                && matches!(
+                    event,
+                    ProbeEvent::After { .. } | ProbeEvent::AfterWithStatus { .. }
+                )
+            {
+                self.sound_origin(obs::MdOrigin::SoundEnd);
+            }
             let probes = X::Obs::BUS_PROBES;
             match event {
                 ProbeEvent::Before { .. } | ProbeEvent::AddressError { .. }

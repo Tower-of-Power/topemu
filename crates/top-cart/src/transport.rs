@@ -79,6 +79,12 @@ pod_struct!(Transport { 1 => rx: Fifo, 2 => tx: Fifo, 3 => busy: u8,
     16 => md_plus: bool, 17 => command: Option<u16>, 18 => pending_command: Option<u16>,
     19 => response: u16 });
 
+pub(crate) enum OverlayWrite {
+    Control,
+    Command,
+    Buffer(usize),
+}
+
 impl Transport {
     pub(crate) const fn reset() -> Self {
         Self {
@@ -301,30 +307,34 @@ impl Transport {
         Some((value, 0xffff))
     }
 
-    pub(crate) fn write_overlay(&mut self, board: Board, beat: Beat, mem: &mut MemBlock) -> bool {
+    pub(crate) fn overlay_write(&self, board: Board, beat: Beat) -> Option<OverlayWrite> {
         if !board.md_plus {
-            return false;
-        }
-        if beat.addr == 0x3_f7fa && beat.word() {
-            self.md_plus = beat.data == 0xcd54;
-            return true;
-        }
-        if !self.md_plus {
-            return false;
+            return None;
         }
         match beat.addr {
-            0x3_f7fe if beat.word() => {
+            0x3_f7fa if beat.word() => Some(OverlayWrite::Control),
+            0x3_f7fe if self.md_plus && beat.word() => Some(OverlayWrite::Command),
+            0x3_f800..=0x3_ffff if self.md_plus => Some(OverlayWrite::Buffer(
+                BUFFER + (beat.addr - 0x3_f800) as usize,
+            )),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn write_overlay(&mut self, board: Board, beat: Beat, mem: &mut MemBlock) -> bool {
+        match self.overlay_write(board, beat) {
+            Some(OverlayWrite::Control) => self.md_plus = beat.data == 0xcd54,
+            Some(OverlayWrite::Command) => {
                 if self.command.is_none() {
                     self.command = Some(beat.data);
                 } else {
                     self.pending_command = Some(beat.data);
                 }
             }
-            0x3_f800..=0x3_ffff => {
-                let offset = BUFFER + (beat.addr - 0x3_f800) as usize;
+            Some(OverlayWrite::Buffer(offset)) => {
                 let _ = mem.set_lane(offset / 2, beat.data, beat.high(), beat.low());
             }
-            _ => return false,
+            None => return false,
         }
         true
     }
