@@ -103,7 +103,8 @@ struct Asm<'a> {
 
 impl<'a> Asm<'a> {
     fn new(buf: &'a mut [u8], code_start: usize, pool_start: usize) -> Self {
-        assert!(pool_start.is_multiple_of(4) && code_start < pool_start);
+        assert_eq!(pool_start & 3, 0);
+        assert!(code_start < pool_start);
         Self {
             buf,
             at: code_start,
@@ -157,7 +158,7 @@ impl<'a> Asm<'a> {
     fn branch8(&mut self, opcode: u16, target: usize) -> &mut Self {
         let pc = self.at;
         let delta = isize::try_from(target).unwrap() - (isize::try_from(pc).unwrap() + 4);
-        assert!(delta % 2 == 0, "odd branch target {target:#X}");
+        assert_eq!(delta % 2, 0, "odd branch target {target:#X}");
         let disp = i8::try_from(delta / 2).expect("branch8 displacement out of range");
         self.emit(opcode | u16::from(disp.to_le_bytes()[0]))
     }
@@ -169,7 +170,7 @@ impl<'a> Asm<'a> {
     fn bra(&mut self, target: usize) -> &mut Self {
         let pc = self.at;
         let delta = isize::try_from(target).unwrap() - (isize::try_from(pc).unwrap() + 4);
-        assert!(delta % 2 == 0, "odd bra target {target:#X}");
+        assert_eq!(delta % 2, 0, "odd bra target {target:#X}");
         let disp = i16::try_from(delta / 2).expect("bra displacement out of range");
         assert!((-2048..=2047).contains(&disp));
         let bits = u16::from_le_bytes(disp.to_le_bytes()) & 0x0FFF;
@@ -185,7 +186,7 @@ impl<'a> Asm<'a> {
     fn patch_cond(&mut self, slot: usize) {
         let target = self.at;
         let delta = isize::try_from(target).unwrap() - (isize::try_from(slot).unwrap() + 4);
-        assert!(delta % 2 == 0);
+        assert_eq!(delta % 2, 0);
         let disp = i8::try_from(delta / 2).expect("forward cond displacement out of range");
         let existing = u16::from_le_bytes([self.buf[slot], self.buf[slot + 1]]);
         let patched = (existing & 0xFF00) | u16::from(disp.to_le_bytes()[0]);
@@ -309,12 +310,22 @@ fn build_ip_bin() -> Vec<u8> {
     ip
 }
 
+/// Packs two 16-bit fields of a raster timing register.
+const fn pair(high: u32, low: u32) -> u32 {
+    (high << 16) | low
+}
+
+/// Packs `FB_R_SIZE`: modulus, lines minus one, and 32-bit words per line minus one.
+const fn fb_size(modulus: u32, lines: u32, words: u32) -> u32 {
+    (modulus << 20) | (lines << 10) | words
+}
+
 /// Builds the register/memory setup table embedded inside `1ST_READ.BIN`.
 fn first_read_writes() -> Vec<(u32, u32)> {
-    const PAIR_HBLANK: u32 = (126 << 16) | 837;
-    const PAIR_VBLANK: u32 = (36 << 16) | 516;
-    const PAIR_STARTY: u32 = (40 << 16) | 40;
-    const VGA_FB_SIZE: u32 = (1 << 20) | (479 << 10) | 319;
+    const PAIR_HBLANK: u32 = pair(126, 837);
+    const PAIR_VBLANK: u32 = pair(36, 516);
+    const PAIR_STARTY: u32 = pair(40, 40);
+    const VGA_FB_SIZE: u32 = fb_size(1, 479, 319);
     let mut list = vec![
         // Record entry into 1ST_READ.BIN.
         (
