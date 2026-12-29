@@ -298,11 +298,15 @@ pub(crate) fn write_tool(server: &mut Server, args: &Args) -> Result<Output> {
                         .filter(|space| space.editable)
                         .map(|space| space.name)
                         .collect();
+                    let mut reason = ToolError::from(first).0;
+                    let fallback = ToolError::from(second).0;
+                    if reason != fallback {
+                        reason.push(' ');
+                        reason.push_str(&fallback);
+                    }
                     ToolError(format!(
-                        "{} did not accept the write at 0x{start:x}. {} {} Writable memories: {}.",
+                        "{} did not accept the write at 0x{start:x}. {reason} Writable memories: {}.",
                         place.name,
-                        ToolError::from(first),
-                        ToolError::from(second),
                         editable.join(", ")
                     ))
                 })?;

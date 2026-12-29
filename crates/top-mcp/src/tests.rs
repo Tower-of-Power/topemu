@@ -205,7 +205,11 @@ impl Probe for Fake {
         Some(self.storage.get(&space.0)?.len() as u64)
     }
     fn editable_spaces(&self) -> Vec<AddressSpace> {
-        Vec::new()
+        self.spaces
+            .iter()
+            .filter(|(_, name)| *name == "Sub 68000 PRG RAM")
+            .map(|&(id, _)| id)
+            .collect()
     }
     fn location(&self, _: SourceId) -> std::result::Result<Location, DebugError> {
         Ok(Location {
@@ -253,11 +257,14 @@ impl Probe for Fake {
         address: u64,
         bytes: &[u8],
     ) -> std::result::Result<(), DebugError> {
-        if self.storage.contains_key(&space.0) {
-            return Err(DebugError::Unsupported);
-        }
+        let editable = self.editable_spaces().contains(&space);
+        let memory = match self.storage.get_mut(&space.0) {
+            Some(storage) if editable => storage,
+            Some(_) => return Err(DebugError::Unsupported),
+            None => &mut self.memory,
+        };
         let start = usize::try_from(address).unwrap();
-        self.memory
+        memory
             .get_mut(start..start + bytes.len())
             .ok_or(DebugError::InvalidTarget)?
             .copy_from_slice(bytes);
@@ -674,7 +681,7 @@ fn x32cd_mcp_resolves_five_cpus_and_reads_physical_ram_by_name_and_handle() {
     ] {
         let row = memories.iter().find(|row| row["name"] == name).unwrap();
         assert_eq!(row["size"], size);
-        assert_eq!(row["writable"], false);
+        assert_eq!(row["writable"], name == "Sub 68000 PRG RAM");
         for memory in [name, alias, row["handle"].as_str().unwrap()] {
             let length = if memory == "SH-2 SDRAM" { 65536 } else { 2 };
             let read = call(
@@ -689,6 +696,41 @@ fn x32cd_mcp_resolves_five_cpus_and_reads_physical_ram_by_name_and_handle() {
             assert!(bytes.iter().all(|byte| byte == value));
         }
     }
+}
+
+#[test]
+fn tower_prg_write_verifies_and_rom_refusal_has_one_reason() {
+    let mut server = Server::new(Box::new(TowerOpener));
+    call(
+        &mut server,
+        "session.load_rom",
+        json!({"path":"tower", "system":"32xcd"}),
+    )
+    .unwrap();
+    let write = call(
+        &mut server,
+        "memory.write",
+        json!({
+            "memory":"Sub 68000 PRG RAM", "address":0x1a668, "bytes":[43,192]
+        }),
+    )
+    .unwrap();
+    assert_eq!(write["verified"], true);
+    let error = call(
+        &mut server,
+        "memory.write",
+        json!({
+            "memory":"Cartridge ROM", "address":0, "bytes":[1]
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error
+            .matches("This system's debugger does not support that.")
+            .count(),
+        1
+    );
+    assert!(error.contains("Writable memories: Sub 68000 PRG RAM"));
 }
 
 #[test]

@@ -234,6 +234,16 @@ low-byte-first lanes; CRAM/VSRAM use big-endian words."
 (`crates/top-host-api/src/debug.rs:347-348`; the session repeats the
 big-endian note at `crates/top-session/src/debug.rs:1119-1121`.)
 
+On Mega CD and Exact 32X CD, `Sub 68000 PRG RAM` accepts physical byte
+offsets `0..0x80000` in native big-endian order at the current stopped cut.
+Like physical Word RAM edits, these go through the state write barrier without
+issuing a bus cycle. They bypass gate-array write protection and bus ownership.
+CPU aliases still participate in prefetch validation. An incompatible in-flight
+instruction refuses the whole edit. A changing PRG edit records one transcript
+entry, counts one outside write and invalidates movie recording, rewind and
+debugger history. Neither CD probe offers undo, redo or a code and data log.
+Integrity claims refuse edits. No-op writes leave history intact.
+
 ### 3.2 Logical CPU views (resolved side-effect-free, backing storage only)
 
 `M68K_SPACE` (24-bit) and `Z80_SPACE` (16-bit)

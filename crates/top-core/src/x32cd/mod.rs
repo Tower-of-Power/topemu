@@ -1484,6 +1484,56 @@ impl System<S32xCd> {
         self.machine().md.work_ram()
     }
 
+    /// Order live debugger cuts across the console and CD clocks.
+    #[must_use]
+    pub fn compare_cd_cuts(&self, a: Time, b: Time) -> Option<core::cmp::Ordering> {
+        let t = self.machine().config.cd.timebase();
+        (t.is_live(a) && t.is_live(b)).then(|| t.cmp(a, b))
+    }
+
+    fn debug_ram_byte(&self, master: u8, address: u32) -> Option<(top_state::MemId, usize)> {
+        let m = self.machine();
+        let cd = &m.expansion.island;
+        let slot = match master {
+            0 => crate::MasterSlot::M68000,
+            1 => crate::MasterSlot::Z80,
+            7 => return cd.debug_sub_ram(address),
+            _ => return None,
+        };
+        m.md.debug_expansion_ram(
+            slot,
+            address,
+            m.config.cd.boot(),
+            Some((&m.slot.link.map, m.config.slot)),
+            |select, address| {
+                (select == crate::x32::decode::MdSelect::CdPort)
+                    .then(|| cd.debug_main_ram(&m.config.cd, address))
+                    .flatten()
+            },
+        )
+    }
+
+    /// Edit physical Sub PRG RAM at the current cut, bypassing gate-array write protection.
+    ///
+    /// # Errors
+    /// Refuses a provisional cut, invalid range or incompatible in-flight instruction.
+    pub fn debug_write_prg_ram(
+        &mut self,
+        address: usize,
+        bytes: &[u8],
+    ) -> Result<bool, crate::DebugWriteMemoryError> {
+        if self.machine().config.profile != Profile::Exact {
+            return Err(crate::DebugWriteMemoryError::Refused);
+        }
+        crate::mcd::write_prg(
+            self,
+            address,
+            bytes,
+            Self::debug_ram_byte,
+            Self::debug_cpu_byte,
+        )
+    }
+
     /// Read-only view of the 512 KiB Sub-CPU PRG RAM in native big-endian byte order.
     #[must_use]
     pub fn cd_prg_ram(&self) -> &[u8] {

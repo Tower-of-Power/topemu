@@ -467,6 +467,7 @@ pub use bios::{
     Mode1Config, Mode2Config, cd_region_from_board, check_cartridge_conflict,
 };
 pub use bram::{CD_BRAM_LEN, CdBramError};
+pub(crate) use debugger::write_prg;
 #[cfg(test)]
 use top_disc::cdrom as ecc;
 #[cfg(test)]
@@ -1012,6 +1013,18 @@ impl CdIsland {
 
     pub(crate) fn cd_main_word_ram_byte(&self, offset: u32) -> Option<u8> {
         self.c.gate.word.peek_main_window(offset, &self.c.word)
+    }
+
+    pub(crate) fn debug_sub_ram(&self, address: u32) -> Option<(top_state::MemId, usize)> {
+        self.c.debug_sub_ram(address)
+    }
+
+    pub(crate) fn debug_main_ram(
+        &self,
+        config: &CdConfig,
+        address: u32,
+    ) -> Option<(top_state::MemId, usize)> {
+        self.c.debug_main_ram(config, address)
     }
 
     pub(crate) fn debug_sub_byte(&self, address: u32) -> Option<u8> {
@@ -3121,6 +3134,24 @@ impl System<MdCd> {
     #[must_use]
     pub fn sound_ram(&self) -> &[u8] {
         self.machine().md.sound_ram()
+    }
+
+    /// Edit physical Sub PRG RAM at the current cut, bypassing gate-array write protection.
+    ///
+    /// # Errors
+    /// Refuses a provisional cut, invalid range or incompatible in-flight instruction.
+    pub fn debug_write_prg_ram(
+        &mut self,
+        address: usize,
+        bytes: &[u8],
+    ) -> Result<bool, crate::DebugWriteMemoryError> {
+        crate::mcd::write_prg(
+            self,
+            address,
+            bytes,
+            Self::debug_ram_byte,
+            Self::debug_cpu_byte,
+        )
     }
 
     /// Read-only view of the 512 KiB Sub-CPU PRG RAM in native big-endian byte order.

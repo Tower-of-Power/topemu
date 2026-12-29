@@ -259,6 +259,7 @@ impl MdMachine {
         master: crate::MasterSlot,
         address: u32,
         cd: crate::mcd::Boot,
+        adapter: Option<(&crate::x32::map::Map, crate::x32::map::CartridgeSlot)>,
         expansion: impl FnOnce(crate::x32::decode::MdSelect, u32) -> Option<(top_state::MemId, usize)>,
     ) -> Option<(top_state::MemId, usize)> {
         use super::decode::Target;
@@ -273,7 +274,7 @@ impl MdMachine {
         };
         let board = &self.island.board;
         let route = board.route(&req);
-        match route.expansion_select(&req, Some(cd), None) {
+        match route.expansion_select(&req, Some(cd), adapter) {
             MdSelect::Host => {
                 let route = self.chips.route(route, &req);
                 let offset = route.address as usize;
