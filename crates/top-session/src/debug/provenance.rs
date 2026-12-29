@@ -980,6 +980,28 @@ mod tests {
         assert_eq!(replayed.cut(), Time::md(15));
     }
 
+    fn evidence_cycle(edge: u64, kind: CycleKind, backing: EvidenceBacking) -> EvidenceRecord {
+        EvidenceRecord {
+            part: EvidencePart {
+                event: EvidenceKey {
+                    producer: CPU,
+                    at: Time::md(edge),
+                    ordinal: 0,
+                },
+                byte: 0,
+            },
+            logical: 0x100,
+            kind: EvidenceKind::Cycle {
+                kind,
+                status: CycleStatus::Ok,
+                role: CycleRole::Data,
+            },
+            backing,
+            size: Size::Word,
+            data: 0x1234,
+        }
+    }
+
     #[test]
     fn evidence_write_projection_and_slot_lifecycle() {
         let mut slot = ProvenanceSlot::new(dict(), Time::md(0)).unwrap();
@@ -994,69 +1016,15 @@ mod tests {
         assert!(slot.is_enabled());
         assert_eq!(slot.cut(), Time::md(10));
 
-        let read_row = EvidenceRecord {
-            part: EvidencePart {
-                event: EvidenceKey {
-                    producer: CPU,
-                    at: Time::md(11),
-                    ordinal: 0,
-                },
-                byte: 0,
-            },
-            logical: 0x100,
-            kind: EvidenceKind::Cycle {
-                kind: CycleKind::Read,
-                status: CycleStatus::Ok,
-                role: CycleRole::Data,
-            },
-            backing: EvidenceBacking::Physical(PhysicalSpan {
-                store: WRAM,
-                start: 0x10,
-                end: 0x12,
-            }),
-            size: Size::Word,
-            data: 0x1234,
-        };
-        let write_row = EvidenceRecord {
-            part: EvidencePart {
-                event: EvidenceKey {
-                    producer: CPU,
-                    at: Time::md(12),
-                    ordinal: 0,
-                },
-                byte: 0,
-            },
-            kind: EvidenceKind::Cycle {
-                kind: CycleKind::Write,
-                status: CycleStatus::Ok,
-                role: CycleRole::Data,
-            },
-            ..read_row
-        };
-        let ignored_row = EvidenceRecord {
-            part: EvidencePart {
-                event: EvidenceKey {
-                    producer: CPU,
-                    at: Time::md(13),
-                    ordinal: 0,
-                },
-                byte: 0,
-            },
-            backing: EvidenceBacking::IgnoredWrite,
-            ..write_row
-        };
-        let unknown_row = EvidenceRecord {
-            part: EvidencePart {
-                event: EvidenceKey {
-                    producer: CPU,
-                    at: Time::md(14),
-                    ordinal: 0,
-                },
-                byte: 0,
-            },
-            backing: EvidenceBacking::Unknown,
-            ..write_row
-        };
+        let span = EvidenceBacking::Physical(PhysicalSpan {
+            store: WRAM,
+            start: 0x10,
+            end: 0x12,
+        });
+        let read_row = evidence_cycle(11, CycleKind::Read, span);
+        let write_row = evidence_cycle(12, CycleKind::Write, span);
+        let ignored_row = evidence_cycle(13, CycleKind::Write, EvidenceBacking::IgnoredWrite);
+        let unknown_row = evidence_cycle(14, CycleKind::Write, EvidenceBacking::Unknown);
 
         let mut pass = slot.begin(Time::md(10), &CLOCK).unwrap().unwrap();
         assert!(

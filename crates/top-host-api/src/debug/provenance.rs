@@ -868,9 +868,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn multi_hop_chain_narrows_1_to_1_copies_and_marks_non_linear_steps() {
-        let records = [
+    fn sample_chain_records() -> [TransferRecord; 3] {
+        [
             // Hop 2 (oldest): DMA copies 16 bytes from ROM [0x100, 0x110) -> WRAM [0x200, 0x210)
             TransferRecord {
                 seq: 0,
@@ -910,8 +909,12 @@ mod tests {
                 destination: range(VRAM, 0x80, 0x88, Some(4)),
                 context: TransferContext::default(),
             },
-        ];
+        ]
+    }
 
+    #[test]
+    fn multi_hop_chain_narrows_1_to_1_copies_and_marks_non_linear_steps() {
+        let records = sample_chain_records();
         let view = ProvenanceView::new(
             &PRODUCERS,
             &STORES,
@@ -1058,7 +1061,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_invalid_records_sequences_and_filters() {
+    fn rejects_invalid_records_and_sequences() {
         let valid = TransferRecord {
             seq: 1,
             segment: SEG,
@@ -1071,6 +1074,7 @@ mod tests {
         };
 
         // Non-monotonic sequence
+        let duplicate = [valid, valid];
         assert_eq!(
             ProvenanceView::new(
                 &PRODUCERS,
@@ -1078,7 +1082,7 @@ mod tests {
                 &PLANES,
                 SEG,
                 Time::md(20),
-                &[valid, valid],
+                &duplicate,
                 counters(2, 0),
             )
             .unwrap_err(),
@@ -1086,11 +1090,11 @@ mod tests {
         );
 
         // Undeclared destination plane (DMA -> VRAM is not in PLANES)
-        let bad_plane = TransferRecord {
+        let bad_plane = [TransferRecord {
             producer: DMA,
             destination: range(VRAM, 0, 4, None),
             ..valid
-        };
+        }];
         assert_eq!(
             ProvenanceView::new(
                 &PRODUCERS,
@@ -1098,31 +1102,58 @@ mod tests {
                 &PLANES,
                 SEG,
                 Time::md(20),
-                &[bad_plane],
+                &bad_plane,
                 counters(1, 0),
             )
             .unwrap_err(),
             DebugError::InvalidTarget
         );
 
-        // DebugMutation is allowed on any declared store even without a hardware plane
-        let debug_edit = TransferRecord {
+        // Excess records rejected
+        let too_many = vec![valid; MAX_PROVENANCE_RECORDS + 1];
+        assert_eq!(
+            ProvenanceView::new(
+                &PRODUCERS,
+                &STORES,
+                &PLANES,
+                SEG,
+                Time::md(20),
+                &too_many,
+                ProvenanceCounters {
+                    capacity: MAX_PROVENANCE_RECORDS as u64,
+                    total_recorded: (MAX_PROVENANCE_RECORDS + 1) as u64,
+                    ..ProvenanceCounters::default()
+                },
+            )
+            .unwrap_err(),
+            DebugError::InvalidTarget
+        );
+    }
+
+    #[test]
+    fn allows_debug_mutation_and_rejects_invalid_queries() {
+        let debug_records = [TransferRecord {
+            seq: 1,
+            segment: SEG,
+            at: Time::md(10),
+            producer: DMA,
             kind: TransferKind::DebugMutation,
-            ..bad_plane
-        };
+            source: None,
+            destination: range(VRAM, 0, 4, None),
+            context: TransferContext::default(),
+        }];
         let view = ProvenanceView::new(
             &PRODUCERS,
             &STORES,
             &PLANES,
             SEG,
             Time::md(20),
-            &[debug_edit],
+            &debug_records,
             counters(1, 0),
         )
         .unwrap();
         assert_eq!(view.records().len(), 1);
 
-        // Out-of-bounds span or reversed sequence filter rejected
         assert_eq!(
             view.validate_filter(&ProvenanceFilter {
                 min_seq: Some(10),
@@ -1154,26 +1185,6 @@ mod tests {
                 MAX_PROVENANCE_CHAIN_DEPTH + 1,
             ),
             Err(DebugError::InvalidTarget)
-        );
-
-        // Excess records rejected
-        let too_many = vec![valid; MAX_PROVENANCE_RECORDS + 1];
-        assert_eq!(
-            ProvenanceView::new(
-                &PRODUCERS,
-                &STORES,
-                &PLANES,
-                SEG,
-                Time::md(20),
-                &too_many,
-                ProvenanceCounters {
-                    capacity: MAX_PROVENANCE_RECORDS as u64,
-                    total_recorded: (MAX_PROVENANCE_RECORDS + 1) as u64,
-                    ..ProvenanceCounters::default()
-                },
-            )
-            .unwrap_err(),
-            DebugError::InvalidTarget
         );
     }
 

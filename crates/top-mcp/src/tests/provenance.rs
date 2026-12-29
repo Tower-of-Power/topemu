@@ -120,6 +120,74 @@ impl ScriptedMachine {
     }
 }
 
+fn range(store: StoreId, start: u64, end: u64, generation: Option<GenerationId>) -> TransferRange {
+    TransferRange {
+        span: PhysicalSpan { store, start, end },
+        generation,
+        logical: Some(start),
+    }
+}
+
+fn stage_transfers(
+    stage: u8,
+    base_edge: u64,
+    segment: top_host_api::evidence::ContinuitySegment,
+) -> Vec<TransferInput> {
+    let occ = |ordinal| Some(GenerationId { segment, ordinal });
+    if stage == 1 {
+        vec![
+            // Wide u64 ROM source (> 2^53) -> WRAM [0x200, 0x210) gen 2
+            TransferInput {
+                at: Time::ngcd(base_edge + 10),
+                producer: DMA,
+                kind: TransferKind::DmaCopy,
+                source: Some(range(ROM, u64::MAX - 32, u64::MAX - 16, occ(1))),
+                destination: range(WRAM, 0x200, 0x210, occ(2)),
+                context: TransferContext {
+                    channel: Some(0),
+                    ..TransferContext::default()
+                },
+            },
+            // WRAM [0x204, 0x208) gen 2 -> VRAM [0x40, 0x44) gen 3
+            TransferInput {
+                at: Time::ngcd(base_edge + 20),
+                producer: CPU,
+                kind: TransferKind::CpuWrite,
+                source: Some(range(WRAM, 0x204, 0x208, occ(2))),
+                destination: range(VRAM, 0x40, 0x44, occ(3)),
+                context: TransferContext {
+                    pc: Some(0x8000),
+                    ..TransferContext::default()
+                },
+            },
+            // Overwrite VRAM [0x40, 0x42) with immediate CPU write gen 4
+            TransferInput {
+                at: Time::ngcd(base_edge + 30),
+                producer: CPU,
+                kind: TransferKind::CpuWrite,
+                source: None,
+                destination: range(VRAM, 0x40, 0x42, occ(4)),
+                context: TransferContext {
+                    pc: Some(0x8004),
+                    ..TransferContext::default()
+                },
+            },
+        ]
+    } else {
+        vec![TransferInput {
+            at: Time::ngcd(base_edge + 10),
+            producer: CPU,
+            kind: TransferKind::CpuWrite,
+            source: None,
+            destination: range(WRAM, 0x10, 0x14, occ(10 + u64::from(stage))),
+            context: TransferContext {
+                pc: Some(0x9000 + u64::from(stage)),
+                ..TransferContext::default()
+            },
+        }]
+    }
+}
+
 impl Machine for ScriptedMachine {
     fn info(&self) -> crate::MachineInfo {
         self.fake.info()
@@ -141,116 +209,8 @@ impl Machine for ScriptedMachine {
             let segment = slot.recorder().map(ProvenanceRecorder::segment);
             if let Some(mut pass) = slot.begin(from, &clock).unwrap() {
                 let seg = segment.expect("active recorder has continuity segment");
-                let occ = |ordinal| {
-                    Some(GenerationId {
-                        segment: seg,
-                        ordinal,
-                    })
-                };
-                match self.stage {
-                    1 => {
-                        // Wide u64 ROM source (> 2^53) -> WRAM [0x200, 0x210) gen 2
-                        pass.observe(TransferInput {
-                            at: Time::ngcd(from.edge + 10),
-                            producer: DMA,
-                            kind: TransferKind::DmaCopy,
-                            source: Some(TransferRange {
-                                span: PhysicalSpan {
-                                    store: ROM,
-                                    start: u64::MAX - 32,
-                                    end: u64::MAX - 16,
-                                },
-                                generation: occ(1),
-                                logical: Some(u64::MAX - 32),
-                            }),
-                            destination: TransferRange {
-                                span: PhysicalSpan {
-                                    store: WRAM,
-                                    start: 0x200,
-                                    end: 0x210,
-                                },
-                                generation: occ(2),
-                                logical: Some(0x200),
-                            },
-                            context: TransferContext {
-                                channel: Some(0),
-                                ..TransferContext::default()
-                            },
-                        })
-                        .unwrap();
-                        // WRAM [0x204, 0x208) gen 2 -> VRAM [0x40, 0x44) gen 3
-                        pass.observe(TransferInput {
-                            at: Time::ngcd(from.edge + 20),
-                            producer: CPU,
-                            kind: TransferKind::CpuWrite,
-                            source: Some(TransferRange {
-                                span: PhysicalSpan {
-                                    store: WRAM,
-                                    start: 0x204,
-                                    end: 0x208,
-                                },
-                                generation: occ(2),
-                                logical: Some(0x204),
-                            }),
-                            destination: TransferRange {
-                                span: PhysicalSpan {
-                                    store: VRAM,
-                                    start: 0x40,
-                                    end: 0x44,
-                                },
-                                generation: occ(3),
-                                logical: Some(0x40),
-                            },
-                            context: TransferContext {
-                                pc: Some(0x8000),
-                                ..TransferContext::default()
-                            },
-                        })
-                        .unwrap();
-                        // Overwrite VRAM [0x40, 0x42) with immediate CPU write gen 4
-                        pass.observe(TransferInput {
-                            at: Time::ngcd(from.edge + 30),
-                            producer: CPU,
-                            kind: TransferKind::CpuWrite,
-                            source: None,
-                            destination: TransferRange {
-                                span: PhysicalSpan {
-                                    store: VRAM,
-                                    start: 0x40,
-                                    end: 0x42,
-                                },
-                                generation: occ(4),
-                                logical: Some(0x40),
-                            },
-                            context: TransferContext {
-                                pc: Some(0x8004),
-                                ..TransferContext::default()
-                            },
-                        })
-                        .unwrap();
-                    }
-                    _ => {
-                        pass.observe(TransferInput {
-                            at: Time::ngcd(from.edge + 10),
-                            producer: CPU,
-                            kind: TransferKind::CpuWrite,
-                            source: None,
-                            destination: TransferRange {
-                                span: PhysicalSpan {
-                                    store: WRAM,
-                                    start: 0x10,
-                                    end: 0x14,
-                                },
-                                generation: occ(10 + u64::from(self.stage)),
-                                logical: Some(0x10),
-                            },
-                            context: TransferContext {
-                                pc: Some(0x9000 + u64::from(self.stage)),
-                                ..TransferContext::default()
-                            },
-                        })
-                        .unwrap();
-                    }
+                for input in stage_transfers(self.stage, from.edge, seg) {
+                    pass.observe(input).unwrap();
                 }
                 pass.retain(until).unwrap();
             } else {
@@ -435,8 +395,19 @@ fn provenance_query_pagination_filters_and_wide_decimal_strings() {
     .unwrap();
     assert_eq!(by_gen["page"]["matched"], "1");
     assert_eq!(by_gen["records"][0]["seq"], "1");
+}
 
-    // Error paths: offset past matched, bad order, malformed filters.
+#[test]
+fn provenance_query_rejects_invalid_offsets_orders_and_filters() {
+    let mut server = open_scripted();
+    call(
+        &mut server,
+        "provenance.control",
+        json!({"action": "enable", "capacity": 8}),
+    )
+    .unwrap();
+    call(&mut server, "run.step_frames", json!({"frames": 1})).unwrap();
+
     for bad_args in [
         json!({"from": 4}),
         json!({"order": "random"}),
@@ -454,7 +425,7 @@ fn provenance_query_pagination_filters_and_wide_decimal_strings() {
 }
 
 #[test]
-fn provenance_chain_traces_multi_hop_eviction_clear_and_disable() {
+fn provenance_chain_traces_multi_hop_and_validates_inputs() {
     let mut server = open_scripted();
     call(
         &mut server,
@@ -505,7 +476,6 @@ fn provenance_chain_traces_multi_hop_eviction_clear_and_disable() {
     assert_eq!(capped["stop_reason"], "depth_limit");
     assert_eq!(capped["complete"], false);
 
-    // Invalid chain inputs rejected.
     for bad in [
         json!({"store": 3, "start": "66", "end": "66"}),
         json!({"store": 3, "start": "01", "end": "68"}),
@@ -515,8 +485,10 @@ fn provenance_chain_traces_multi_hop_eviction_clear_and_disable() {
     ] {
         assert!(call(&mut server, "provenance.chain", bad).is_err());
     }
+}
 
-    // Re-enable with tiny capacity 2 and step -> eviction triggers truncated_by_loss!
+#[test]
+fn provenance_eviction_clear_and_disable_report_loss() {
     let mut small = open_scripted();
     call(
         &mut small,
