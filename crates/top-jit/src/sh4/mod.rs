@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-//! SH-4 recompiler front-end (`PERF-05`), native x86-64 (`PERF-06`), and ARM64
-//! W^X (`PERF-07`) execution engine built on `top-jit` and `top-block`
-//! (ADR-0095).
+//! SH-4 recompiler front-end (`PERF-05`), native x86-64 (`PERF-06`), ARM64
+//! W^X (`PERF-07`), and MMU-aware Windows CE translated block execution
+//! (`PERF-08`) built on `top-jit` and `top-block` (ADR-0095).
 //!
 //! # Model Replaced and Guards (`docs/process/FAST-PATHS.md`)
 //!
@@ -56,7 +56,7 @@ pub use frontend::{
 pub use guest_state::{
     GUEST_STATE_SIZE, OFF_FPSCR, OFF_FPUL, OFF_FR, OFF_GBR, OFF_HELPER_EXIT_AUX,
     OFF_INITIAL_CYCLES, OFF_INITIAL_INSNS, OFF_MACH, OFF_MACL, OFF_PC, OFF_PR, OFF_R,
-    OFF_REMAINING_INSNS, OFF_SR, OFF_XF, Sh4JitGuestState, effective_sh4_asid, fr_offset,
-    mode_is_double, mode_is_fpu_disabled, mode_is_privileged, mode_is_sz64, pack_sh4_mode,
-    reg_offset, xf_offset,
+    OFF_REMAINING_INSNS, OFF_SR, OFF_XF, SHARED_BLOCK_ASID, Sh4JitGuestState, effective_block_asid,
+    effective_sh4_asid, fr_offset, mode_is_double, mode_is_fpu_disabled, mode_is_privileged,
+    mode_is_sz64, pack_sh4_mode, reg_offset, translated_pc_is_shared, xf_offset,
 };

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! SH-4 basic-block front-end lowering to `top_jit::IrBlock` (`PERF-05`).
+//! SH-4 basic-block front-end lowering to `top_jit::IrBlock` (`PERF-05`,
+//! `PERF-08`).
 //!
 //! # Model replaced and guards (`docs/process/FAST-PATHS.md`)
 //!
