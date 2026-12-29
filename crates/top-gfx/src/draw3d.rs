@@ -61,7 +61,7 @@ impl InternalScale {
     ///
     /// Returns [`Draw3dError::InvalidScale`] when `factor` is outside `1..=8`.
     pub const fn new(factor: u8) -> Result<Self, Draw3dError> {
-        if factor >= Self::MIN && factor <= Self::MAX {
+        if matches!(factor, Self::MIN..=Self::MAX) {
             Ok(Self(factor))
         } else {
             Err(Draw3dError::InvalidScale(factor))
@@ -1275,10 +1275,11 @@ impl MetalBackendPlan {
             );
         }
         if pipeline.target.scale > caps.max_scale {
+            let requested = pipeline.target.scale;
             return Self::fallback(
                 pipeline,
                 MetalFallbackReason::ScaleExceedsDeviceLimit {
-                    requested: pipeline.target.scale,
+                    requested,
                     max: caps.max_scale,
                 },
                 caps.device_name,
@@ -1451,24 +1452,23 @@ fn scaled_clip_bounds(
     width: u32,
     height: u32,
 ) -> (u32, u32, u32, u32) {
-    match clip {
-        Some(rect) => {
-            let factor = u32::from(scale);
-            let min_x = rect.x.saturating_mul(factor).min(width);
-            let min_y = rect.y.saturating_mul(factor).min(height);
-            let max_x = rect
-                .x
-                .saturating_add(rect.width)
-                .saturating_mul(factor)
-                .min(width);
-            let max_y = rect
-                .y
-                .saturating_add(rect.height)
-                .saturating_mul(factor)
-                .min(height);
-            (min_x, min_y, max_x, max_y)
-        }
-        None => (0, 0, width, height),
+    if let Some(rect) = clip {
+        let factor = u32::from(scale);
+        let min_x = rect.x.saturating_mul(factor).min(width);
+        let min_y = rect.y.saturating_mul(factor).min(height);
+        let max_x = rect
+            .x
+            .saturating_add(rect.width)
+            .saturating_mul(factor)
+            .min(width);
+        let max_y = rect
+            .y
+            .saturating_add(rect.height)
+            .saturating_mul(factor)
+            .min(height);
+        (min_x, min_y, max_x, max_y)
+    } else {
+        (0, 0, width, height)
     }
 }
 
