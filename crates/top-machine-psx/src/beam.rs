@@ -106,7 +106,9 @@ impl FieldFacts {
     fn next(&self, start: u64, display: &Display) -> Self {
         let standard = standard(display);
         let interlaced = display.mode & MODE_INTERLACE != 0;
-        let odd = interlaced && !self.odd;
+        // When interlace is turned off, the GPU retains the field flag of the
+        // frame in progress (psx-spx `gpu/status-register`).
+        let odd = if interlaced { !self.odd } else { self.odd };
         Self {
             start,
             lines: if interlaced {
@@ -227,6 +229,27 @@ impl Beam {
     #[must_use]
     pub const fn odd_field(&self) -> bool {
         self.present.odd
+    }
+
+    /// Resets the held interlace field flag to the long frame (`GP1(00h)`).
+    pub(crate) const fn reset_field_flag(&mut self) {
+        self.present.odd = false;
+    }
+
+    /// Field parity reported in `GPUSTAT.13` on GPU-2 (inverted: `false` =
+    /// long 263/313-line frame, `true` = short 262/312-line frame).
+    ///
+    /// Uses the latched `shown` display mode. When interlace is enabled, the
+    /// bit switches on the last scanline of the frame (`line + 1 == lines`,
+    /// right before scanline 0); when interlace is disabled it keeps the held
+    /// field flag (`doc (psx-spx)`).
+    #[must_use]
+    pub const fn status_field_odd(&self) -> bool {
+        if self.shown.mode & MODE_INTERLACE != 0 && self.line + 1 == self.present.lines {
+            !self.present.odd
+        } else {
+            self.present.odd
+        }
     }
 
     #[must_use]

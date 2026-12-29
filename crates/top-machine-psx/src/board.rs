@@ -661,16 +661,19 @@ impl Board {
         self.sync_interrupts();
     }
 
-    /// Tells the graphics chip where the display is.
+    /// Tells the graphics chip where the display is, using the registers
+    /// latched at the start of the line.
     fn show_position(&mut self) {
-        const BOTH_FIELDS: u8 = 0x24;
-        let odd_line = if self.gpu.display().mode & BOTH_FIELDS == BOTH_FIELDS {
+        let shown = self.beam.shown();
+        let odd_line = if self.beam.in_vblank() {
+            false
+        } else if shown.shows_half_the_lines() {
             self.beam.odd_field()
         } else {
-            self.beam.line() & 1 != 0
+            self.beam.row() & 1 != 0
         };
         self.gpu
-            .set_position(self.beam.odd_field(), odd_line && !self.beam.in_vblank());
+            .set_position(self.beam.status_field_odd(), odd_line);
     }
 
     /// Copies the request levels of the devices to the interrupt controller.
@@ -915,7 +918,11 @@ impl Board {
                         self.gpu_store = Some(word);
                     }
                 } else {
-                    self.gpu.write_port1(shifted(offset));
+                    let word = shifted(offset);
+                    self.gpu.write_port1(word);
+                    if word & 0x3f00_0000 == 0 {
+                        self.beam.reset_field_flag();
+                    }
                 }
             }
             Region::Mdec(offset) => {

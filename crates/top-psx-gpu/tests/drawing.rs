@@ -453,3 +453,57 @@ fn shapes_below_video_memory_wrap() {
     screen.send(&[0xe400_0000 | 1023 | (1023 << 10), 0x68ff_ffff, at(7, 515)]);
     assert_eq!(screen.at(7, 515 - HEIGHT), WHITE);
 }
+
+#[test]
+fn interlaced_draw_to_display_skips_the_status_bit_31_parity() {
+    let mut screen = Screen::later();
+    screen.gpu.write_port1(0x0800_0027); // 640 x 480 interlaced.
+    screen.send(&[0xe100_0000]); // dfe = 0: draw to display prohibited.
+
+    // In VBlank (odd_line = false), bit 31 = Y & 1 = 0 regardless of odd_field:
+    // even rows are skipped and odd rows are drawn in both fields.
+    screen.gpu.set_position(false, false);
+    screen.send(&[0x6000_00f8, at(0, 0), at(4, 4)]);
+    assert_eq!(
+        (0..4).map(|y| screen.at(0, y)).collect::<Vec<_>>(),
+        [0, 31, 0, 31]
+    );
+    screen.gpu.set_position(true, false);
+    screen.send(&[0x0200_f800, at(0, 0), at(16, 4)]);
+    assert_eq!(
+        (0..4).map(|y| screen.at(0, y)).collect::<Vec<_>>(),
+        [0, 0x03e0, 0, 0x03e0]
+    );
+
+    // During short-frame active display (odd_line = true, even Y): bit 31 = 1,
+    // so odd rows are skipped and even rows are drawn (including semi-transparent fade).
+    screen.gpu.set_position(true, true);
+    screen.send(&[0x60e0_e0e0, at(0, 0), at(4, 4)]);
+    assert_eq!(
+        (0..4).map(|y| screen.at(0, y)).collect::<Vec<_>>(),
+        [0x739c, 0x03e0, 0x739c, 0x03e0]
+    );
+    // ABR=2 subtractive semi-transparent rectangle only blends even rows here.
+    screen.send(&[0xe100_0040, 0x6240_4040, at(0, 0), at(4, 4)]);
+    assert_eq!(
+        (0..4).map(|y| screen.at(0, y)).collect::<Vec<_>>(),
+        [0x5294, 0x03e0, 0x5294, 0x03e0]
+    );
+
+    // Odd display start Y inverts bit 31: in VBlank (odd_line = false), bit 31 = 1,
+    // so GP0(02h) fill skips odd rows and writes even rows.
+    screen.gpu.set_position(false, false);
+    screen.gpu.write_port1(0x0500_0400); // YStart = 1.
+    screen.send(&[0x02ff_ffff, at(0, 0), at(16, 4)]);
+    assert_eq!(
+        (0..4).map(|y| screen.at(0, y)).collect::<Vec<_>>(),
+        [WHITE, 0x03e0, WHITE, 0x03e0]
+    );
+
+    // With dfe = 1, both parities are drawn.
+    screen.send(&[0xe100_0400, 0x60f8_0000, at(0, 0), at(4, 4)]);
+    assert_eq!(
+        (0..4).map(|y| screen.at(0, y)).collect::<Vec<_>>(),
+        [0x7c00; 4]
+    );
+}

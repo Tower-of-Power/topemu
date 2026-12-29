@@ -243,7 +243,7 @@ fn a_state_inside_a_fifo_wait_keeps_the_word_and_the_drawing_time() {
     let mut file = vec![0; bytes];
     let length = system.psx_save_file(&mut file, &mut scratch).unwrap();
     let epoch = top_state::file::image_epoch(&file[..length]).unwrap();
-    assert_eq!(system.behaviour_epoch(), 3);
+    assert_eq!(system.behaviour_epoch(), 4);
     assert_eq!(epoch, system.behaviour_epoch());
     let mut restored = start();
     restored
