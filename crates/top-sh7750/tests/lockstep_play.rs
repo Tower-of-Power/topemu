@@ -36,7 +36,7 @@ use top_sh7750::cpu::Event;
 use top_sh7750::decode::{self, Op};
 use top_sh7750::peripherals::ccn::{CCR, CCR_ICI, MMUCR, MMUCR_AT, PTEH, PTEL, PTEL_D, PTEL_V};
 use top_sh7750::peripherals::dmac::{CHCR0, DAR0, DMAOR, DMATCR0, SAR0};
-use top_sh7750::peripherals::ubc::{BAMRA, BARA, BBRA};
+use top_sh7750::peripherals::ubc::{BAMRA, BAMRB, BARA, BARB, BBRA, BBRB, BRCR};
 use top_sh7750::play::{
     AllRamCodeMemory, CodeMemoryPolicy, DefaultCodeMemory, MAX_SINGLE_STEP_CYCLES, Sh4PlayConfig,
     Sh4PlayEngine, effective_asid, pack_mode, predict_exact_step_cost,
@@ -2342,4 +2342,80 @@ fn regression_ocbi_on_associative_utlb_address_does_not_predict_multihit_fault()
     assert_eq!(harness.exact().chip, harness.play().chip);
     assert_eq!(summary.total_exceptions, 0);
     assert_eq!(harness.exact().chip.cpu.regs.pc, start_pc + 2);
+}
+
+#[test]
+fn regression_ubc_slot_user_address_error_precedes_break_before() {
+    let vbr = P1_BASE + 0x2000;
+    let user_branch_pc = 0x7FFF_FFFE_u32;
+    let priv_slot_pc = 0x8000_0000_u32;
+    let phys_page = RAM_BASE + 0x1_0000;
+    let page_4k_user = PTEL_V | PTEL_D | (1 << 4) | (3 << 5);
+
+    let mut bus = Sh4TestBus::new();
+    // Place `BRA -2` at the last 2 bytes of the 4 KiB page (`0x7FFF_FFFE`).
+    bus.write_words_phys(phys_page + 0xFFE, &[bra(-2)]);
+    bus.write_words_phys(RAM_BASE + 0x2100, &[nop()]);
+
+    let mut chip = fresh_chip(user_branch_pc, vbr);
+    // User mode (`SR.MD == 0`, `SR.BL == 0`) with MMU mapping `0x7FFF_F000 -> phys_page`.
+    chip.cpu.regs.set_sr(0);
+    let _ = chip
+        .on_chip
+        .mmu
+        .write(0xF600_0000, 0x7FFF_F000 | 1 | (1 << 8));
+    let _ = chip
+        .on_chip
+        .mmu
+        .write(0xF700_0000, phys_page | page_4k_user);
+    let _ = chip.on_chip.mmu.write(PTEH, 1);
+    let _ = chip.on_chip.mmu.write(MMUCR, MMUCR_AT);
+    // Arm UBC break-before on `0x8000_0000` (the privileged slot address).
+    let _ = chip.ubc.write(BARA, priv_slot_pc);
+    let _ = chip.ubc.write(BAMRA, 4);
+    let _ = chip.ubc.write(BBRA, 0x14);
+
+    // Cpu::fetch raises InstructionAddressError (1 + 7 = 8 cycles) before Watch::fetch runs!
+    assert_eq!(predict_exact_step_cost(&chip, &bus), (8, 1));
+
+    // Tight 7-cycle budget must NOT overrun; 8-cycle budget delivers InstructionAddressError.
+    let mut harness = make_harness(&chip, bus, Sh4PlayConfig::new());
+    harness
+        .run_script(&[LockstepStep::new(7, 1), LockstepStep::new(8, 1)])
+        .expect("user-mode slot InstructionAddressError must not overrun 7-cycle budget");
+    assert_eq!(harness.exact().chip, harness.play().chip);
+    assert_eq!(harness.exact().chip.cpu.expevt, 0x0E0);
+    assert_eq!(harness.exact().chip.cpu.tea, priv_slot_pc);
+}
+
+#[test]
+fn regression_ubc_seq_mode_branch_arms_slot_break_before() {
+    let start_pc = P1_BASE + 0x1000;
+    let vbr = P1_BASE + 0x2000;
+
+    let mut bus = Sh4TestBus::new();
+    bus.write_words_phys(RAM_BASE + 0x1000, &[bra(4), mov_l_load(4, 0), nop()]);
+    bus.write_words_phys(RAM_BASE + 0x2100, &[nop()]);
+
+    let mut chip = fresh_chip(start_pc, vbr);
+    chip.cpu.regs.r[4] = P1_BASE + 0x8000;
+    // SEQ mode: channel A matches `start_pc` (BRA), arming channel B break-before on `start_pc + 2` (slot).
+    let _ = chip.ubc.write(BARA, start_pc);
+    let _ = chip.ubc.write(BAMRA, 4);
+    let _ = chip.ubc.write(BBRA, 0x14);
+    let _ = chip.ubc.write(BARB, start_pc + 2);
+    let _ = chip.ubc.write(BAMRB, 4);
+    let _ = chip.ubc.write(BBRB, 0x14);
+    let _ = chip.ubc.write(BRCR, 1 << 3); // SEQ = 1, PCBA = 0, PCBB = 0
+
+    assert_eq!(predict_exact_step_cost(&chip, &bus), (7, 1));
+
+    let mut harness = make_harness(&chip, bus, Sh4PlayConfig::new());
+    let summary = harness
+        .run_script(&[LockstepStep::new(7, 1)])
+        .expect("SEQ-mode channel-A->B slot break-before must deliver on 7-cycle budget");
+    assert_eq!(harness.exact().chip, harness.play().chip);
+    assert_eq!(summary.total_exceptions, 1);
+    assert_eq!(harness.exact().chip.cpu.expevt, 0x1E0);
+    assert_eq!(harness.exact().chip.cpu.regs.spc, start_pc);
 }

@@ -288,6 +288,28 @@ impl Ubc {
         }
     }
 
+    /// Non-mutating check of whether a break-before will trigger on the delay
+    /// slot at `slot_pc` of a delayed branch at `branch_pc` under `asid`,
+    /// accounting for `SEQ` mode where channel A matching `branch_pc` arms
+    /// channel B before the slot fetch.
+    #[must_use]
+    pub(crate) fn would_break_before_slot(
+        &self,
+        branch_pc: u32,
+        slot_pc: u32,
+        asid: u32,
+        mid_step: bool,
+    ) -> bool {
+        if self.brcr & SEQ == 0 {
+            return self.would_break_before(slot_pc, asid);
+        }
+        let branch_arms_a =
+            !mid_step && self.brcr & PCB[A] == 0 && self.channels[A].fetch(branch_pc, asid);
+        let armed_after_branch = self.armed != 0 || branch_arms_a;
+        let b = self.brcr & PCB[B] == 0 && self.channels[B].fetch(slot_pc, asid);
+        b && armed_after_branch
+    }
+
     /// Non-mutating check of whether an after-step break (fetch with `PCB = 1`,
     /// data access break, pending mid-step hits, or delay-slot break) may
     /// trigger during a step starting at `pc` under `asid`.

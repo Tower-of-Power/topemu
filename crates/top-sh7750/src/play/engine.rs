@@ -1269,15 +1269,25 @@ fn predict_exact_step_cost_inner<E: External + ?Sized>(
             return (issue, 1, false, false, false);
         }
         let slot_pc = pc.wrapping_add(2);
+        // CPU-level slot fetch address errors (`Cpu::fetch`) fire before
+        // `Watch::fetch` observes the slot address, raising
+        // `InstructionAddressError` (`issue + ENTRY_CLOCKS`), not a 7-cycle
+        // UBC break-before.
+        if slot_pc & 1 != 0 || (user && slot_pc >= PRIVILEGED_START) {
+            return (issue + ENTRY_CLOCKS, 1, true, true, false);
+        }
         // A UBC break-before on a non-RTE delay slot restores the pre-step CPU
         // state before running the slot and charges only `ENTRY_CLOCKS` (7).
         if entry.op != Op::Rte
             && pending.len() < 2
             && chip.ubc.active()
             && (chip.cpu.regs.sr & sr::BL == 0)
-            && chip
-                .ubc
-                .would_break_before(slot_pc, chip.on_chip.mmu.asid())
+            && chip.ubc.would_break_before_slot(
+                pc,
+                slot_pc,
+                chip.on_chip.mmu.asid(),
+                chip.cpu.mid_step(),
+            )
         {
             return (ENTRY_CLOCKS, 1, true, false, false);
         }
