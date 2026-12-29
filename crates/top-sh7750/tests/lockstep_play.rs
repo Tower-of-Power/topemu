@@ -2290,3 +2290,56 @@ fn regression_ocbi_on_store_queue_does_not_mispredict_tlb_fault() {
     assert_eq!(summary.total_exceptions, 0);
     assert_eq!(harness.exact().chip.cpu.regs.pc, start_pc + 2);
 }
+
+#[test]
+fn regression_ubc_slot_break_before_delivers_on_7_cycle_budget() {
+    let start_pc = P1_BASE + 0x1000;
+    let vbr = P1_BASE + 0x2000;
+
+    let mut bus = Sh4TestBus::new();
+    // Delayed memory pair: BRA +4; MOV.L @R4, R0 with UBC break-before on slot_pc (start_pc + 2).
+    bus.write_words_phys(RAM_BASE + 0x1000, &[bra(4), mov_l_load(4, 0), nop()]);
+    bus.write_words_phys(RAM_BASE + 0x2100, &[nop()]);
+
+    let mut chip = fresh_chip(start_pc, vbr);
+    chip.cpu.regs.r[4] = P1_BASE + 0x8000;
+    let _ = chip.ubc.write(BARA, start_pc + 2);
+    let _ = chip.ubc.write(BAMRA, 4); // ignore ASID
+    let _ = chip.ubc.write(BBRA, 0x14); // FETCH | READ, PCB = 0 (break-before)
+
+    // Exact restores pre-step CPU state and charges only ENTRY_CLOCKS (7), not 1+1+7=9!
+    assert_eq!(predict_exact_step_cost(&chip, &bus), (7, 1));
+
+    let mut harness = make_harness(&chip, bus, Sh4PlayConfig::new());
+    let summary = harness
+        .run_script(&[LockstepStep::new(7, 1)])
+        .expect("UBC delay-slot break-before must deliver on 7-cycle budget");
+    assert_eq!(harness.exact().chip, harness.play().chip);
+    assert_eq!(summary.total_exceptions, 1);
+    assert_eq!(harness.exact().chip.cpu.expevt, 0x1E0);
+    assert_eq!(harness.exact().chip.cpu.regs.spc, start_pc);
+    assert_eq!(harness.exact().chip.cpu.regs.pc, vbr + 0x100);
+}
+
+#[test]
+fn regression_ocbi_on_associative_utlb_address_does_not_predict_multihit_fault() {
+    let start_pc = P1_BASE + 0x1000;
+    let vbr = P1_BASE + 0x2000;
+
+    let mut bus = Sh4TestBus::new();
+    bus.write_words_phys(RAM_BASE + 0x1000, &[ocbi(4), nop()]);
+
+    let mut chip = fresh_chip(start_pc, vbr);
+    chip.cpu.regs.r[4] = 0xF600_0080; // P4 associative UTLB address
+
+    // OCBI does not write P4/UTLB registers -> 1 cycle, no associative-write fault!
+    assert_eq!(predict_exact_step_cost(&chip, &bus), (1, 1));
+
+    let mut harness = make_harness(&chip, bus, Sh4PlayConfig::new());
+    let summary = harness
+        .run_script(&[LockstepStep::new(1, 1)])
+        .expect("privileged OCBI on 0xF600_0080 must retire in 1 cycle");
+    assert_eq!(harness.exact().chip, harness.play().chip);
+    assert_eq!(summary.total_exceptions, 0);
+    assert_eq!(harness.exact().chip.cpu.regs.pc, start_pc + 2);
+}

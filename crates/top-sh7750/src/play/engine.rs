@@ -1269,6 +1269,18 @@ fn predict_exact_step_cost_inner<E: External + ?Sized>(
             return (issue, 1, false, false, false);
         }
         let slot_pc = pc.wrapping_add(2);
+        // A UBC break-before on a non-RTE delay slot restores the pre-step CPU
+        // state before running the slot and charges only `ENTRY_CLOCKS` (7).
+        if entry.op != Op::Rte
+            && pending.len() < 2
+            && chip.ubc.active()
+            && (chip.cpu.regs.sr & sr::BL == 0)
+            && chip
+                .ubc
+                .would_break_before(slot_pc, chip.on_chip.mmu.asid())
+        {
+            return (ENTRY_CLOCKS, 1, true, false, false);
+        }
         // RTE fetches its slot with the old SR, then restores SSR before executing it.
         let slot_fetch = if let Some(&saved_slot) = pending.get(1) {
             PassiveFetch::Word(saved_slot as u16)
@@ -1383,6 +1395,17 @@ fn passive_fetch_word<E: External + ?Sized>(
     }
 }
 
+/// Whether a memory operation writes to P4 registers (and if so, its value).
+#[derive(Clone, Copy)]
+enum P4Write {
+    /// Not a P4 register write (reads, `PREF`, `OCBI`, `OCBP`, `OCBWB`).
+    None,
+    /// P4 register write with a known value (exact associative-write check).
+    Known(u32),
+    /// P4 register write whose value is not pre-extracted (conservative check).
+    Unknown,
+}
+
 /// Checks whether a memory instruction would raise a data address, TLB, or
 /// associative UTLB multiple-hit fault without mutating chip state or touching
 /// external data memory.
@@ -1401,7 +1424,7 @@ fn predict_memory_fault(
     let double = regs.fpscr & fpscr::SZ != 0;
     let fpu_size = if double { 8 } else { 4 };
 
-    let check = |addr: u32, size: u32, access: Access, write_val: Option<u32>| -> bool {
+    let check = |addr: u32, size: u32, access: Access, p4_write: P4Write| -> bool {
         if addr & (size - 1) != 0 {
             return true;
         }
@@ -1421,12 +1444,15 @@ fn predict_memory_fault(
             }
             // Privileged associative UTLB array writes (`0xF6xxxx80`) can raise
             // `DataTlbMultipleHit` (+7 cycles) when multiple UTLB entries match.
-            7 if access == Access::Write && !user && (addr >> 24) == 0xF6 && (addr & 0x80) != 0 => {
-                write_val.is_none_or(|val| {
+            // Cache block ops (`OCBI`) do not write P4 registers and use `P4Write::None`.
+            7 if !user && (addr >> 24) == 0xF6 && (addr & 0x80) != 0 => match p4_write {
+                P4Write::None => false,
+                P4Write::Known(val) => {
                     let shifted = val << (8 * (addr & 3));
                     chip.on_chip.mmu.peek_associative_write_multihit(shifted)
-                })
-            }
+                }
+                P4Write::Unknown => true,
+            },
             4 | 5 | 7 => false,
             _ => {
                 if chip.on_chip.cache.ram_offset(addr).is_some() {
@@ -1442,18 +1468,38 @@ fn predict_memory_fault(
     };
 
     match op {
-        Op::MovPcW => check(decode::pc_relative_word(pc, word), 2, Access::Read, None),
-        Op::MovPcL => check(decode::pc_relative_long(pc, word), 4, Access::Read, None),
-        Op::StoreB => check(rn, 1, Access::Write, Some(rm & 0xFF)),
-        Op::StoreW => check(rn, 2, Access::Write, Some(rm & 0xFFFF)),
-        Op::StoreL => check(rn, 4, Access::Write, Some(rm)),
-        Op::MovcaL => check(rn, 4, Access::Write, Some(r0)),
-        Op::LoadB | Op::PopB => check(rm, 1, Access::Read, None),
-        Op::LoadW | Op::PopW => check(rm, 2, Access::Read, None),
-        Op::LoadL | Op::PopL => check(rm, 4, Access::Read, None),
-        Op::PushB => check(rn.wrapping_sub(1), 1, Access::Write, Some(rm & 0xFF)),
-        Op::PushW => check(rn.wrapping_sub(2), 2, Access::Write, Some(rm & 0xFFFF)),
-        Op::PushL => check(rn.wrapping_sub(4), 4, Access::Write, Some(rm)),
+        Op::MovPcW => check(
+            decode::pc_relative_word(pc, word),
+            2,
+            Access::Read,
+            P4Write::None,
+        ),
+        Op::MovPcL => check(
+            decode::pc_relative_long(pc, word),
+            4,
+            Access::Read,
+            P4Write::None,
+        ),
+        Op::StoreB => check(rn, 1, Access::Write, P4Write::Known(rm & 0xFF)),
+        Op::StoreW => check(rn, 2, Access::Write, P4Write::Known(rm & 0xFFFF)),
+        Op::StoreL => check(rn, 4, Access::Write, P4Write::Known(rm)),
+        Op::MovcaL => check(rn, 4, Access::Write, P4Write::Known(r0)),
+        Op::LoadB | Op::PopB => check(rm, 1, Access::Read, P4Write::None),
+        Op::LoadW | Op::PopW => check(rm, 2, Access::Read, P4Write::None),
+        Op::LoadL | Op::PopL => check(rm, 4, Access::Read, P4Write::None),
+        Op::PushB => check(
+            rn.wrapping_sub(1),
+            1,
+            Access::Write,
+            P4Write::Known(rm & 0xFF),
+        ),
+        Op::PushW => check(
+            rn.wrapping_sub(2),
+            2,
+            Access::Write,
+            P4Write::Known(rm & 0xFFFF),
+        ),
+        Op::PushL => check(rn.wrapping_sub(4), 4, Access::Write, P4Write::Known(rm)),
         Op::StcLSr
         | Op::StcLGbr
         | Op::StcLVbr
@@ -1466,7 +1512,7 @@ fn predict_memory_fault(
         | Op::StsLMacl
         | Op::StsLPr
         | Op::StsLFpscr
-        | Op::StsLFpul => check(rn.wrapping_sub(4), 4, Access::Write, None),
+        | Op::StsLFpul => check(rn.wrapping_sub(4), 4, Access::Write, P4Write::Unknown),
         Op::LdcLSr
         | Op::LdcLGbr
         | Op::LdcLVbr
@@ -1478,78 +1524,98 @@ fn predict_memory_fault(
         | Op::LdsLMacl
         | Op::LdsLPr
         | Op::LdsLFpscr
-        | Op::LdsLFpul => check(rn, 4, Access::Read, None),
+        | Op::LdsLFpul => check(rn, 4, Access::Read, P4Write::None),
         Op::StoreDispB => check(
             rm.wrapping_add(decode::disp4(word)),
             1,
             Access::Write,
-            Some(r0 & 0xFF),
+            P4Write::Known(r0 & 0xFF),
         ),
         Op::StoreDispW => check(
             rm.wrapping_add(decode::disp4(word) << 1),
             2,
             Access::Write,
-            Some(r0 & 0xFFFF),
+            P4Write::Known(r0 & 0xFFFF),
         ),
         Op::StoreDispL => check(
             rn.wrapping_add(decode::disp4(word) << 2),
             4,
             Access::Write,
-            Some(rm),
+            P4Write::Known(rm),
         ),
-        Op::LoadDispB => check(rm.wrapping_add(decode::disp4(word)), 1, Access::Read, None),
+        Op::LoadDispB => check(
+            rm.wrapping_add(decode::disp4(word)),
+            1,
+            Access::Read,
+            P4Write::None,
+        ),
         Op::LoadDispW => check(
             rm.wrapping_add(decode::disp4(word) << 1),
             2,
             Access::Read,
-            None,
+            P4Write::None,
         ),
         Op::LoadDispL => check(
             rm.wrapping_add(decode::disp4(word) << 2),
             4,
             Access::Read,
-            None,
+            P4Write::None,
         ),
-        Op::StoreIndexB => check(rn.wrapping_add(r0), 1, Access::Write, Some(rm & 0xFF)),
-        Op::StoreIndexW => check(rn.wrapping_add(r0), 2, Access::Write, Some(rm & 0xFFFF)),
-        Op::StoreIndexL => check(rn.wrapping_add(r0), 4, Access::Write, Some(rm)),
-        Op::LoadIndexB => check(rm.wrapping_add(r0), 1, Access::Read, None),
-        Op::LoadIndexW => check(rm.wrapping_add(r0), 2, Access::Read, None),
-        Op::LoadIndexL => check(rm.wrapping_add(r0), 4, Access::Read, None),
+        Op::StoreIndexB => check(
+            rn.wrapping_add(r0),
+            1,
+            Access::Write,
+            P4Write::Known(rm & 0xFF),
+        ),
+        Op::StoreIndexW => check(
+            rn.wrapping_add(r0),
+            2,
+            Access::Write,
+            P4Write::Known(rm & 0xFFFF),
+        ),
+        Op::StoreIndexL => check(rn.wrapping_add(r0), 4, Access::Write, P4Write::Known(rm)),
+        Op::LoadIndexB => check(rm.wrapping_add(r0), 1, Access::Read, P4Write::None),
+        Op::LoadIndexW => check(rm.wrapping_add(r0), 2, Access::Read, P4Write::None),
+        Op::LoadIndexL => check(rm.wrapping_add(r0), 4, Access::Read, P4Write::None),
         Op::StoreGbrB => check(
             gbr.wrapping_add(decode::imm8(word)),
             1,
             Access::Write,
-            Some(r0 & 0xFF),
+            P4Write::Known(r0 & 0xFF),
         ),
         Op::StoreGbrW => check(
             gbr.wrapping_add(decode::imm8(word) << 1),
             2,
             Access::Write,
-            Some(r0 & 0xFFFF),
+            P4Write::Known(r0 & 0xFFFF),
         ),
         Op::StoreGbrL => check(
             gbr.wrapping_add(decode::imm8(word) << 2),
             4,
             Access::Write,
-            Some(r0),
+            P4Write::Known(r0),
         ),
-        Op::LoadGbrB => check(gbr.wrapping_add(decode::imm8(word)), 1, Access::Read, None),
+        Op::LoadGbrB => check(
+            gbr.wrapping_add(decode::imm8(word)),
+            1,
+            Access::Read,
+            P4Write::None,
+        ),
         Op::LoadGbrW => check(
             gbr.wrapping_add(decode::imm8(word) << 1),
             2,
             Access::Read,
-            None,
+            P4Write::None,
         ),
         Op::LoadGbrL => check(
             gbr.wrapping_add(decode::imm8(word) << 2),
             4,
             Access::Read,
-            None,
+            P4Write::None,
         ),
         Op::Pref => {
             if is_store_queue(rn) {
-                check(rn, 1, Access::Read, None)
+                check(rn, 1, Access::Read, P4Write::None)
             } else {
                 false
             }
@@ -1560,7 +1626,7 @@ fn predict_memory_fault(
             } else if is_store_queue(rn) {
                 false
             } else {
-                check(rn, 1, Access::Write, None)
+                check(rn, 1, Access::Write, P4Write::None)
             }
         }
         Op::Ocbp | Op::Ocbwb => {
@@ -1569,28 +1635,44 @@ fn predict_memory_fault(
             } else if is_store_queue(rn) {
                 false
             } else {
-                check(rn, 1, Access::Read, None)
+                check(rn, 1, Access::Read, P4Write::None)
             }
         }
         Op::AndByte | Op::OrByte | Op::XorByte => {
             let addr = gbr.wrapping_add(r0);
-            check(addr, 1, Access::Read, None) || check(addr, 1, Access::Write, None)
+            check(addr, 1, Access::Read, P4Write::None)
+                || check(addr, 1, Access::Write, P4Write::Unknown)
         }
-        Op::TstByte => check(gbr.wrapping_add(r0), 1, Access::Read, None),
-        Op::TasB => check(rn, 1, Access::Read, None) || check(rn, 1, Access::Write, None),
+        Op::TstByte => check(gbr.wrapping_add(r0), 1, Access::Read, P4Write::None),
+        Op::TasB => {
+            check(rn, 1, Access::Read, P4Write::None)
+                || check(rn, 1, Access::Write, P4Write::Unknown)
+        }
         Op::MacL => {
             let second = if m == n { rn.wrapping_add(4) } else { rm };
-            check(rn, 4, Access::Read, None) || check(second, 4, Access::Read, None)
+            check(rn, 4, Access::Read, P4Write::None)
+                || check(second, 4, Access::Read, P4Write::None)
         }
         Op::MacW => {
             let second = if m == n { rn.wrapping_add(2) } else { rm };
-            check(rn, 2, Access::Read, None) || check(second, 2, Access::Read, None)
+            check(rn, 2, Access::Read, P4Write::None)
+                || check(second, 2, Access::Read, P4Write::None)
         }
-        Op::FmovLoad | Op::FmovPop => check(rm, fpu_size, Access::Read, None),
-        Op::FmovLoadIndex => check(rm.wrapping_add(r0), fpu_size, Access::Read, None),
-        Op::FmovStore => check(rn, fpu_size, Access::Write, None),
-        Op::FmovStoreIndex => check(rn.wrapping_add(r0), fpu_size, Access::Write, None),
-        Op::FmovPush => check(rn.wrapping_sub(fpu_size), fpu_size, Access::Write, None),
+        Op::FmovLoad | Op::FmovPop => check(rm, fpu_size, Access::Read, P4Write::None),
+        Op::FmovLoadIndex => check(rm.wrapping_add(r0), fpu_size, Access::Read, P4Write::None),
+        Op::FmovStore => check(rn, fpu_size, Access::Write, P4Write::Unknown),
+        Op::FmovStoreIndex => check(
+            rn.wrapping_add(r0),
+            fpu_size,
+            Access::Write,
+            P4Write::Unknown,
+        ),
+        Op::FmovPush => check(
+            rn.wrapping_sub(fpu_size),
+            fpu_size,
+            Access::Write,
+            P4Write::Unknown,
+        ),
         _ => false,
     }
 }
