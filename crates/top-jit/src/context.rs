@@ -295,7 +295,7 @@ pub const fn decode_fallback_reason(raw: u64) -> FallbackReason {
         6 => FallbackReason::PendingFault,
         7 => FallbackReason::UnsupportedInstruction,
         8 => FallbackReason::ForcedByTest,
-        v if (v & 0xFFFF_0000) == 0x0001_0000 => FallbackReason::Custom((v & 0xFFFF) as u16),
+        v if (v & !0xFFFF_u64) == 0x0001_0000 => FallbackReason::Custom((v & 0xFFFF) as u16),
         _ => FallbackReason::GuardFailed,
     }
 }
@@ -366,6 +366,15 @@ mod tests {
                 reason
             );
         }
+        // High bits above bit 31 must not alias Custom(u16).
+        assert_eq!(
+            decode_fallback_reason(0x0001_0001_0000),
+            FallbackReason::GuardFailed
+        );
+        assert_eq!(
+            decode_fallback_reason(0xFFFF_0001_1234),
+            FallbackReason::GuardFailed
+        );
     }
 
     #[test]

@@ -122,7 +122,8 @@ fn x64_label_patching_and_errors() {
 fn a64_exact_machine_code_words() {
     let mut asm = A64Assembler::new();
     // SUB SP, SP, #32 -> 0xD100_83FF
-    asm.sub_imm12(Width::W64, A64Reg::SpOrZr, A64Reg::SpOrZr, 32);
+    asm.sub_imm12(Width::W64, A64Reg::SpOrZr, A64Reg::SpOrZr, 32)
+        .unwrap();
     // STP X29, X30, [SP, #0] -> 0xA900_7BFD
     asm.stp_x(A64Reg::X29, A64Reg::X30, A64Reg::SpOrZr, 0)
         .unwrap();
@@ -204,9 +205,66 @@ fn a64_label_patching_and_bounds_errors() {
         Err(EmitError::ImmediateOutOfRange { value: 512 })
     ));
     assert!(matches!(
+        bad.add_imm12(Width::W64, A64Reg::X0, A64Reg::X1, 0x1000),
+        Err(EmitError::ImmediateOutOfRange { value: 0x1000 })
+    ));
+    assert!(matches!(
+        bad.sub_imm12(Width::W64, A64Reg::X0, A64Reg::X1, 0x1234),
+        Err(EmitError::ImmediateOutOfRange { value: 0x1234 })
+    ));
+    assert!(matches!(
+        bad.cmp_imm12(Width::W64, A64Reg::X0, 0xFFFF),
+        Err(EmitError::ImmediateOutOfRange { value: 0xFFFF })
+    ));
+    assert!(matches!(
         bad.bind_label(LabelId(7))
             .and_then(|()| bad.bind_label(LabelId(7))),
         Err(EmitError::DuplicateLabel(LabelId(7)))
+    ));
+}
+
+#[test]
+fn both_backends_reject_stack_frames_exceeding_guard_page() {
+    // 540 simultaneously live values force > 520 spill slots (> 4160 bytes),
+    // exceeding the 4 KiB single-guard-page stack frame cap on both x86-64 and ARM64.
+    let mut b = IrBuilder::new();
+    let mut vals = Vec::with_capacity(540);
+    for i in 0..540u64 {
+        vals.push(b.const_u64(i + 1));
+    }
+    let mut acc = vals[0];
+    for &v in &vals[1..] {
+        let next = b.vreg();
+        b.push(IrOp::Add {
+            width: Width::W64,
+            dst: next,
+            lhs: acc,
+            rhs: v,
+        });
+        acc = next;
+    }
+    b.push(IrOp::StoreGuest64 {
+        offset: 0,
+        src: acc,
+    });
+    b.push(IrOp::Exit {
+        kind: ExitKind::Branch,
+        next_pc: 0,
+        aux: 0,
+    });
+    let block = b.build().expect("valid IR");
+
+    assert!(matches!(
+        compile_x86_64(&block, X64Abi::SysV),
+        Err(EmitError::FrameTooLarge { bytes }) if bytes > 4096
+    ));
+    assert!(matches!(
+        compile_x86_64(&block, X64Abi::Win64),
+        Err(EmitError::FrameTooLarge { bytes }) if bytes > 4096
+    ));
+    assert!(matches!(
+        compile_aarch64(&block),
+        Err(EmitError::FrameTooLarge { bytes }) if bytes > 4096
     ));
 }
 

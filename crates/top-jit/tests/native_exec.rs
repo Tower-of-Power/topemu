@@ -54,9 +54,11 @@ fn assert_native_matches_interp(
         start_pc,
         &raw const helpers,
     );
-    let ret = arena
-        .execute(handle, &mut ctx)
-        .expect("execute native block");
+    #[allow(unsafe_code)]
+    // SAFETY: `handle` was compiled by `NativeCompiler::host()` into `arena`,
+    // `native_guest` covers every guest-state offset accessed by `block`, and
+    // `helpers` points to a valid `HelperTable`.
+    let ret = unsafe { arena.execute(handle, &mut ctx) }.expect("execute native block");
 
     assert_eq!(ret, expected.exit_kind.as_u32(), "return code mismatch");
     assert_eq!(
@@ -106,10 +108,11 @@ fn wx_arena_state_machine_and_handle_validation() {
     let mut guest = [0u8; 64];
     let helpers = HelperTable::default();
     let mut ctx = BlockContext::new(guest.as_mut_ptr(), 10, 0, &raw const helpers);
-    assert_eq!(
-        arena.execute(handle1, &mut ctx),
-        Err(ExecError::ArenaNotExecutable)
-    );
+    #[allow(unsafe_code)]
+    // SAFETY: `handle1` was compiled by `NativeCompiler::host()`; arena is writable so
+    // `execute` returns `Err(ArenaNotExecutable)` before branching.
+    let res_writable = unsafe { arena.execute(handle1, &mut ctx) };
+    assert_eq!(res_writable, Err(ExecError::ArenaNotExecutable));
 
     arena.seal().unwrap();
     assert_eq!(arena.state(), ArenaState::Executable);
@@ -117,20 +120,21 @@ fn wx_arena_state_machine_and_handle_validation() {
         arena.write_block(compiler.arch(), &[0x90]),
         Err(MemError::ArenaSealed)
     );
-    assert_eq!(
-        arena.execute(handle1, &mut ctx).unwrap(),
-        ExitKind::Branch.as_u32()
-    );
+    #[allow(unsafe_code)]
+    // SAFETY: `handle1` was compiled by `NativeCompiler::host()` into `arena` and
+    // `ctx` points to valid `guest` and `helpers`.
+    let res_ok = unsafe { arena.execute(handle1, &mut ctx) }.unwrap();
+    assert_eq!(res_ok, ExitKind::Branch.as_u32());
     assert_eq!(ctx.next_pc, 0x1000);
 
     let mut other_arena = ExecutableArena::new(4096).expect("other arena");
     let foreign_handle = compiler
         .compile_into_arena(&block, &mut other_arena)
         .unwrap();
-    assert_eq!(
-        arena.execute(foreign_handle, &mut ctx),
-        Err(ExecError::ForeignHandle)
-    );
+    #[allow(unsafe_code)]
+    // SAFETY: Foreign handle is rejected by `arena_id` check before jumping.
+    let res_foreign = unsafe { arena.execute(foreign_handle, &mut ctx) };
+    assert_eq!(res_foreign, Err(ExecError::ForeignHandle));
 
     let wrong_arch = match compiler.arch() {
         TargetArch::X86_64 => TargetArch::AArch64,
@@ -140,31 +144,37 @@ fn wx_arena_state_machine_and_handle_validation() {
     let wrong_handle = arena.write_block(wrong_arch, &[0, 0, 0, 0]).unwrap();
     let handle2 = compiler.compile_into_arena(&block, &mut arena).unwrap();
     arena.seal().unwrap();
+    #[allow(unsafe_code)]
+    // SAFETY: Cross-arch handle is rejected by `TargetArch::host()` check before jumping.
+    let res_wrong_arch = unsafe { arena.execute(wrong_handle, &mut ctx) };
     assert_eq!(
-        arena.execute(wrong_handle, &mut ctx),
+        res_wrong_arch,
         Err(ExecError::ArchMismatch {
             compiled: wrong_arch,
             host: Some(compiler.arch()),
         })
     );
-    assert_eq!(
-        arena.execute(handle1, &mut ctx),
-        Ok(ExitKind::Branch.as_u32())
-    );
-    assert_eq!(
-        arena.execute(handle2, &mut ctx),
-        Ok(ExitKind::Branch.as_u32())
-    );
+    #[allow(unsafe_code)]
+    // SAFETY: Both handles were compiled by `NativeCompiler::host()` into `arena`
+    // and `arena` is sealed RX.
+    let (res1, res2) = unsafe {
+        (
+            arena.execute(handle1, &mut ctx),
+            arena.execute(handle2, &mut ctx),
+        )
+    };
+    assert_eq!(res1, Ok(ExitKind::Branch.as_u32()));
+    assert_eq!(res2, Ok(ExitKind::Branch.as_u32()));
 
     arena.reset().unwrap();
     assert_eq!(arena.state(), ArenaState::Writable);
     assert_eq!(arena.used(), 0);
     assert_eq!(arena.generation(), 2);
     arena.seal().unwrap();
-    assert_eq!(
-        arena.execute(handle1, &mut ctx),
-        Err(ExecError::StaleHandle)
-    );
+    #[allow(unsafe_code)]
+    // SAFETY: Stale handle is rejected by generation check before jumping.
+    let res_stale = unsafe { arena.execute(handle1, &mut ctx) };
+    assert_eq!(res_stale, Err(ExecError::StaleHandle));
 }
 
 #[cfg(target_os = "linux")]
@@ -724,7 +734,10 @@ fn native_spills_and_helper_calls_round_trip() {
         .with_helper(HelperId::BusRead, test_bus_helper);
     let mut native_guest = [0u8; 32];
     let mut ctx = BlockContext::new(native_guest.as_mut_ptr(), 50, 0, &raw const helpers);
-    let rc = arena.execute(handle, &mut ctx).unwrap();
+    #[allow(unsafe_code)]
+    // SAFETY: `handle` contains host-compiled code from `NativeCompiler::host()`,
+    // `native_guest` covers offset 0..8, and `helpers` points to live `HelperLog`.
+    let rc = unsafe { arena.execute(handle, &mut ctx) }.unwrap();
 
     assert_eq!(rc, ExitKind::Branch.as_u32());
     assert_eq!(log.calls, 1);
@@ -1250,9 +1263,10 @@ mod lockstep_fixture {
                     let helpers = HelperTable::default();
                     let mut ctx =
                         BlockContext::new(raw.as_mut_ptr(), rem, self.pc, &raw const helpers);
-                    let _ = self
-                        .arena
-                        .execute(self.fallback_handle, &mut ctx)
+                    #[allow(unsafe_code)]
+                    // SAFETY: `fallback_handle` was compiled by `NativeCompiler::host()` into
+                    // `self.arena` and `ctx` points to live `raw` and `helpers`.
+                    let _ = unsafe { self.arena.execute(self.fallback_handle, &mut ctx) }
                         .map_err(|e| e.to_string())?;
                     assert_eq!(ctx.cycles_consumed, 0);
                     assert_eq!(ctx.instructions_retired, 0);
@@ -1291,10 +1305,11 @@ mod lockstep_fixture {
                     .with_helper(HelperId::BusRead, native_bus_read)
                     .with_helper(HelperId::BusWrite, native_bus_write);
                 let mut ctx = BlockContext::new(raw.as_mut_ptr(), rem, self.pc, &raw const helpers);
-                let rc = self
-                    .arena
-                    .execute(handle, &mut ctx)
-                    .map_err(|e| e.to_string())?;
+                #[allow(unsafe_code)]
+                // SAFETY: `handle` was compiled by `NativeCompiler::host()` into `self.arena`,
+                // `raw` covers guest offsets 0..16, and `helpers` points to live `self.bus`.
+                let rc =
+                    unsafe { self.arena.execute(handle, &mut ctx) }.map_err(|e| e.to_string())?;
                 bytes_to_guest(&mut self.guest, &raw);
                 self.pc = ctx.next_pc;
                 consumed += ctx.cycles_consumed;

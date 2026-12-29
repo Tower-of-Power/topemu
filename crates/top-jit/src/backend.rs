@@ -30,6 +30,12 @@ pub enum EmitError {
     ImmediateOutOfRange { value: i64 },
     /// No native back-end is available for the current host CPU.
     UnsupportedHost,
+    /// Requested target architecture or OS calling convention does not match
+    /// the current host runtime.
+    HostAbiMismatch {
+        requested: TargetArch,
+        host: Option<TargetArch>,
+    },
 }
 
 impl fmt::Display for EmitError {
@@ -54,6 +60,10 @@ impl fmt::Display for EmitError {
                 write!(f, "immediate operand {value} out of encodable range")
             }
             Self::UnsupportedHost => write!(f, "no native JIT backend for this host CPU"),
+            Self::HostAbiMismatch { requested, host } => write!(
+                f,
+                "cannot map {requested:?} block with non-host ABI on host {host:?}"
+            ),
         }
     }
 }
@@ -158,15 +168,77 @@ impl NativeCompiler {
     /// Compiles `block` and appends the resulting bytes into a writable
     /// [`ExecutableArena`].
     ///
+    /// Rejects compilers whose target architecture or OS calling convention
+    /// does not match [`NativeCompiler::host`] (for example mapping `Win64`
+    /// code on Linux x86-64 or `AArch64` code on x86-64). Use [`Self::compile`]
+    /// for cross-target offline emission.
+    ///
     /// # Errors
-    /// Returns [`CompileAndMapError`] on emission or arena-write failure.
+    /// Returns [`CompileAndMapError`] on host-ABI mismatch, emission failure,
+    /// or arena-write failure.
     pub fn compile_into_arena(
         self,
         block: &IrBlock,
         arena: &mut ExecutableArena,
     ) -> Result<CompiledBlockHandle, CompileAndMapError> {
+        if Some(self) != Self::host() {
+            return Err(CompileAndMapError::Emit(EmitError::HostAbiMismatch {
+                requested: self.arch(),
+                host: TargetArch::host(),
+            }));
+        }
         let code = self.compile(block)?;
         let handle = arena.write_block(code.arch, &code.bytes)?;
         Ok(handle)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::ExitKind;
+    use crate::ir::{IrBuilder, IrOp};
+
+    #[test]
+    fn compile_into_arena_rejects_non_host_abi_and_arch() {
+        let Some(host) = NativeCompiler::host() else {
+            return;
+        };
+        let mut b = IrBuilder::new();
+        b.push(IrOp::Exit {
+            kind: ExitKind::Branch,
+            next_pc: 0,
+            aux: 0,
+        });
+        let block = b.build().unwrap();
+        let mut arena = ExecutableArena::new(4096).expect("arena");
+
+        // Cross-ABI on x86-64 (Win64 on Unix, SysV on Windows) must fail.
+        let wrong_abi = match host {
+            NativeCompiler::X86_64(X64Abi::SysV) => NativeCompiler::X86_64(X64Abi::Win64),
+            NativeCompiler::X86_64(X64Abi::Win64) | NativeCompiler::AArch64 => {
+                NativeCompiler::X86_64(X64Abi::SysV)
+            }
+        };
+        assert_eq!(
+            wrong_abi.compile_into_arena(&block, &mut arena),
+            Err(CompileAndMapError::Emit(EmitError::HostAbiMismatch {
+                requested: wrong_abi.arch(),
+                host: TargetArch::host(),
+            }))
+        );
+
+        // Cross-architecture must also fail.
+        let wrong_arch = match host.arch() {
+            TargetArch::X86_64 => NativeCompiler::AArch64,
+            TargetArch::AArch64 => NativeCompiler::X86_64(X64Abi::SysV),
+        };
+        assert_eq!(
+            wrong_arch.compile_into_arena(&block, &mut arena),
+            Err(CompileAndMapError::Emit(EmitError::HostAbiMismatch {
+                requested: wrong_arch.arch(),
+                host: TargetArch::host(),
+            }))
+        );
     }
 }

@@ -1102,6 +1102,10 @@ impl<'a> X64Lowerer<'a> {
     }
 }
 
+/// Maximum single-instruction stack allocation (`sub rsp, N`) allowed without
+/// OS stack guard-page probing (one 4 KiB Windows stack guard page).
+pub const MAX_STACK_FRAME_BYTES: u64 = 4096;
+
 /// Compiles `block` into deterministic x86-64 machine code for `abi` (`K-04`).
 ///
 /// # Errors
@@ -1121,13 +1125,17 @@ pub fn compile_x86_64(block: &IrBlock, abi: X64Abi) -> Result<CompiledCode, Emit
         saved_extra.push(reg);
     }
 
-    // Frame layout:
-    // Entry: `rsp % 16 == 8` (return address pushed by caller's `call`).
-    // `push rbp` -> `rsp % 16 == 0`.
-    // Then `push r12`, `push r13`, and each reg in `saved_extra`.
-    let pushed_bytes = u64::try_from(2usize + saved_extra.len())
+    // Frame layout and 16-byte ABI stack alignment:
+    // - On function entry, `call` pushed an 8-byte return address, so `rsp % 16 == 8`.
+    // - Prologue pushes `rbp`, `r12`, `r13`, and `saved_extra` (`3 + saved_extra.len()` pushes).
+    // - Total bytes decremented from caller's 16-byte-aligned `rsp` before `sub rsp` is
+    //   `entry_and_pushes = (1 + 3 + saved_extra.len()) * 8`.
+    let pushed_bytes = u64::try_from(3usize + saved_extra.len())
         .map_err(|_| EmitError::FrameTooLarge { bytes: u64::MAX })?
         .checked_mul(8)
+        .ok_or(EmitError::FrameTooLarge { bytes: u64::MAX })?;
+    let entry_and_pushes = 8u64
+        .checked_add(pushed_bytes)
         .ok_or(EmitError::FrameTooLarge { bytes: u64::MAX })?;
     let spill_bytes = u64::from(plan.spill_slots)
         .checked_mul(8)
@@ -1139,7 +1147,7 @@ pub fn compile_x86_64(block: &IrBlock, abi: X64Abi) -> Result<CompiledCode, Emit
     let min_sub = spill_bytes
         .checked_add(shadow_bytes)
         .ok_or(EmitError::FrameTooLarge { bytes: u64::MAX })?;
-    let rem = (pushed_bytes + min_sub) % 16;
+    let rem = (entry_and_pushes + min_sub) % 16;
     let sub_rsp_u64 = if rem == 0 {
         min_sub
     } else {
@@ -1147,6 +1155,10 @@ pub fn compile_x86_64(block: &IrBlock, abi: X64Abi) -> Result<CompiledCode, Emit
             .checked_add(16 - rem)
             .ok_or(EmitError::FrameTooLarge { bytes: u64::MAX })?
     };
+    debug_assert_eq!((entry_and_pushes + sub_rsp_u64) % 16, 0);
+    if sub_rsp_u64 > MAX_STACK_FRAME_BYTES {
+        return Err(EmitError::FrameTooLarge { bytes: sub_rsp_u64 });
+    }
     let sub_rsp =
         i32::try_from(sub_rsp_u64).map_err(|_| EmitError::FrameTooLarge { bytes: sub_rsp_u64 })?;
 

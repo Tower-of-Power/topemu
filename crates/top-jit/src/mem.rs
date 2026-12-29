@@ -168,19 +168,37 @@ impl CompiledBlockHandle {
     }
 }
 
+/// Decodes ARMv8-A `CTR_EL0` cache-line minimum sizes into
+/// `(dcache_line_bytes, icache_line_bytes)`.
+///
+/// Per the ARMv8-A Architecture Reference Manual:
+/// - `DminLine` occupies bits `19:16`: `dcache_line_bytes = 4 << DminLine`.
+/// - `IminLine` occupies bits `3:0`: `icache_line_bytes = 4 << IminLine`.
+#[must_use]
+pub const fn decode_ctr_el0_line_sizes(ctr_el0: u64) -> (usize, usize) {
+    let dmin_line = ((ctr_el0 >> 16) & 0xF) as u32;
+    let imin_line = (ctr_el0 & 0xF) as u32;
+    (4usize << dmin_line, 4usize << imin_line)
+}
+
 /// Flushes the host instruction cache over `[ptr, ptr + len)` (ADR-0095 §5.3).
 ///
-/// Safe to call with `len == 0`. When `len > 0`, `ptr` must point to a valid
-/// readable mapping of at least `len` bytes.
+/// Safe to call with `len == 0` or a null pointer (no-op).
+///
+/// # Safety
+/// When `len > 0` and `!ptr.is_null()`, `[ptr, ptr + len)` must point to a
+/// valid, mapped, readable memory range for the duration of the call. On
+/// ARM64 Linux/BSD this executes `DC CVAU` and `IC IVAU` over that range,
+/// which faults on unmapped addresses.
 #[allow(unsafe_code)]
-pub fn flush_icache(ptr: *const u8, len: usize) {
+pub unsafe fn flush_icache(ptr: *const u8, len: usize) {
     if len == 0 || ptr.is_null() {
         return;
     }
 
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {
-        // SAFETY: Caller passes a valid readable slice `[ptr, ptr + len)`.
+        // SAFETY: Caller guarantees `[ptr, ptr + len)` is a valid readable mapping.
         // `sys_icache_invalidate` is Apple's documented libSystem barrier for
         // flushing newly emitted JIT code on Apple Silicon.
         unsafe {
@@ -195,13 +213,13 @@ pub fn flush_icache(ptr: *const u8, len: usize) {
     ))]
     {
         // SAFETY: ARMv8-A EL0 cache maintenance sequence (`DC CVAU` + `DSB ISH`
-        // + `IC IVAU` + `DSB ISH` + `ISB`) using cache-line sizes read from
-        // `CTR_EL0` over the caller's valid readable slice `[ptr, ptr + len)`.
+        // + `IC IVAU` + `DSB ISH` + `ISB`) using cache-line sizes decoded from
+        // `CTR_EL0` (`DminLine` = bits 19:16, `IminLine` = bits 3:0) over the
+        // caller's valid readable slice `[ptr, ptr + len)`.
         unsafe {
             let ctr: u64;
             core::arch::asm!("mrs {}, ctr_el0", out(reg) ctr, options(nomem, nostack, preserves_flags));
-            let dline = 4usize << (ctr & 0xF);
-            let iline = 4usize << ((ctr >> 16) & 0xF);
+            let (dline, iline) = decode_ctr_el0_line_sizes(ctr);
 
             let start = ptr as usize;
             let end = start.saturating_add(len);
@@ -224,7 +242,7 @@ pub fn flush_icache(ptr: *const u8, len: usize) {
 
     #[cfg(windows)]
     {
-        // SAFETY: Caller passes a valid readable slice `[ptr, ptr + len)`.
+        // SAFETY: Caller guarantees `[ptr, ptr + len)` is a valid readable mapping.
         // `FlushInstructionCache` is the documented Win32 cache coherence API
         // for both x86-64 and ARM64.
         unsafe {
@@ -412,9 +430,12 @@ impl ExecutableArena {
         // write protection is restored by the RAII guard.
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         {
-            // SAFETY: `start + code.len() <= self.capacity`.
-            let code_ptr = unsafe { self.base.add(start) };
-            flush_icache(code_ptr, code.len());
+            // SAFETY: `[self.base + start .. self.base + start + code.len())`
+            // lies within the live readable arena mapping of `self.capacity` bytes.
+            unsafe {
+                let code_ptr = self.base.add(start);
+                flush_icache(code_ptr, code.len());
+            }
         }
 
         self.cursor = end;
@@ -441,11 +462,13 @@ impl ExecutableArena {
         if self.state == ArenaState::Executable {
             return Ok(());
         }
-        // SAFETY: `self.base` is an owned page-aligned mapping of `self.capacity` bytes.
+        // SAFETY: `self.base` is an owned page-aligned mapping of `self.capacity`
+        // bytes, and `self.cursor <= self.capacity` so `[self.base .. self.base + self.cursor)`
+        // is a valid readable slice after `protect_rx`.
         unsafe {
             os::protect_rx(self.base, self.capacity)?;
+            flush_icache(self.base.cast_const(), self.cursor);
         }
-        flush_icache(self.base.cast_const(), self.cursor);
         self.state = ArenaState::Executable;
         Ok(())
     }
@@ -491,12 +514,25 @@ impl ExecutableArena {
     /// Executes the compiled block identified by `handle` via the single
     /// audited C-ABI trampoline `extern "C" fn(*mut BlockContext) -> u32`.
     ///
+    /// # Safety
+    ///
+    /// 1. The bytes referenced by `handle` must be valid machine code for the
+    ///    host CPU and OS calling convention implementing the canonical
+    ///    [`BlockEntryFn`] contract (preserving callee-saved registers, stack
+    ///    alignment, and `MXCSR`/`FPCR`).
+    /// 2. `ctx.guest_state` must point to a valid, exclusively accessible
+    ///    mutable allocation large enough for every `LoadGuest`/`StoreGuest`
+    ///    offset executed by the block, and must not alias `ctx` or `ctx.helpers`.
+    /// 3. If the block executes `CallHelper`, `ctx.helpers` must point to a
+    ///    valid [`crate::context::HelperTable`] whose entries uphold the
+    ///    [`crate::context::HelperFn`] C-ABI contract.
+    ///
     /// # Errors
     /// Returns [`ExecError`] if the arena is not sealed, the handle is foreign
     /// or stale, the block's architecture does not match the host CPU, or the
     /// handle bounds are invalid.
     #[allow(unsafe_code)]
-    pub fn execute(
+    pub unsafe fn execute(
         &self,
         handle: CompiledBlockHandle,
         ctx: &mut BlockContext,
@@ -529,10 +565,8 @@ impl ExecutableArena {
         //    the host instruction cache was flushed in `seal()`.
         // 2. `handle` matches this arena's id, live generation, host CPU arch,
         //    16-byte alignment, and written bounds `[offset..offset+len)`.
-        // 3. The bytes were emitted by this crate's x86-64/ARM64 compiler with
-        //    the canonical C-ABI entry signature `extern "C" fn(*mut BlockContext) -> u32`,
-        //    preserving all callee-saved registers, stack alignment, and MXCSR/FPCR.
-        // 4. `ctx` is exclusively borrowed (`&mut BlockContext`) for the call.
+        // 3. Caller guarantees the emitted code obeys `BlockEntryFn` and that
+        //    `ctx.guest_state` / `ctx.helpers` are valid for the block's accesses.
         unsafe {
             let entry_ptr = self.base.add(handle.offset);
             let entry: BlockEntryFn = core::mem::transmute::<*const u8, BlockEntryFn>(entry_ptr);
@@ -947,6 +981,27 @@ mod os {
     }
 
     pub(super) unsafe fn free_arena(_base: *mut u8, _len: usize) {}
+}
+
+#[cfg(test)]
+mod ctr_el0_tests {
+    use super::decode_ctr_el0_line_sizes;
+
+    #[test]
+    fn ctr_el0_decodes_dminline_and_iminline_correctly() {
+        // DminLine (bits 19:16) = 4 -> 4 << 4 = 64 bytes
+        // IminLine (bits 3:0)   = 3 -> 4 << 3 = 32 bytes
+        let ctr = (4u64 << 16) | 3u64;
+        assert_eq!(decode_ctr_el0_line_sizes(ctr), (64, 32));
+
+        // Asymmetric reverse: DminLine = 2 (16B), IminLine = 5 (128B)
+        let ctr_rev = (2u64 << 16) | 5u64;
+        assert_eq!(decode_ctr_el0_line_sizes(ctr_rev), (16, 128));
+
+        // Unrelated high bits in CTR_EL0 must be ignored.
+        let ctr_noisy = 0xDEAD_BEEF_0004_0003u64;
+        assert_eq!(decode_ctr_el0_line_sizes(ctr_noisy), (64, 32));
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]

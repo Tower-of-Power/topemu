@@ -72,7 +72,8 @@ pub use context::{
 pub use ir::{Cond, IrBlock, IrBuilder, IrOp, IrValidateError, LabelId, VReg, Width};
 pub use ir_interp::{InterpError, InterpOutcome, IrHelperHost, NoopHelperHost, interpret_block};
 pub use mem::{
-    ArenaState, CompiledBlockHandle, ExecError, ExecutableArena, MemError, flush_icache,
+    ArenaState, CompiledBlockHandle, ExecError, ExecutableArena, MemError,
+    decode_ctr_el0_line_sizes, flush_icache,
 };
 pub use regalloc::{
     HostLocation, HostRegClass, LiveInterval, RegAllocError, RegAllocPlan, TargetArch, X64Abi,

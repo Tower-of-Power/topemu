@@ -16,7 +16,7 @@
 //! - Every valid [`IrBlock`] ends with an unconditional terminator
 //!   ([`IrOp::Exit`], [`IrOp::ExitDynamic`], or [`IrOp::Jump`]).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::context::{ExitKind, HelperId};
@@ -395,6 +395,10 @@ pub enum IrValidateError {
     MissingTerminator,
     /// Instruction references a `VReg` outside `0..vreg_count`.
     VRegOutOfRange { op_index: usize, reg: VReg },
+    /// Instruction reads a `VReg` that is not definitely defined on all incoming paths.
+    UndefinedVReg { op_index: usize, reg: VReg },
+    /// Instruction references a `LabelId` outside `0..label_count`.
+    LabelOutOfRange { op_index: usize, label: LabelId },
     /// Label was bound more than once.
     DuplicateLabel(LabelId),
     /// Branch references a label that is never bound in the block.
@@ -412,6 +416,16 @@ impl fmt::Display for IrValidateError {
             }
             Self::VRegOutOfRange { op_index, reg } => {
                 write!(f, "op {op_index}: virtual register v{} out of range", reg.0)
+            }
+            Self::UndefinedVReg { op_index, reg } => {
+                write!(
+                    f,
+                    "op {op_index}: virtual register v{} read before definite assignment",
+                    reg.0
+                )
+            }
+            Self::LabelOutOfRange { op_index, label } => {
+                write!(f, "op {op_index}: label L{} out of range", label.0)
             }
             Self::DuplicateLabel(label) => write!(f, "duplicate label L{}", label.0),
             Self::UndefinedLabel { op_index, label } => {
@@ -470,12 +484,12 @@ impl IrBlock {
             return Err(IrValidateError::MissingTerminator);
         }
 
-        let mut defined_labels = BTreeSet::new();
+        let mut label_pos: BTreeMap<LabelId, usize> = BTreeMap::new();
         for (op_index, op) in self.ops.iter().enumerate() {
-            if let Some(dst) = op.def()
-                && dst.0 >= self.vreg_count
-            {
-                return Err(IrValidateError::VRegOutOfRange { op_index, reg: dst });
+            if let Some(dst) = op.def() {
+                if dst.0 >= self.vreg_count {
+                    return Err(IrValidateError::VRegOutOfRange { op_index, reg: dst });
+                }
             }
             let mut bad_use = None;
             op.for_each_use(|src| {
@@ -489,7 +503,10 @@ impl IrBlock {
 
             match *op {
                 IrOp::Label(label) => {
-                    if !defined_labels.insert(label) {
+                    if label.0 >= self.label_count {
+                        return Err(IrValidateError::LabelOutOfRange { op_index, label });
+                    }
+                    if label_pos.insert(label, op_index).is_some() {
                         return Err(IrValidateError::DuplicateLabel(label));
                     }
                 }
@@ -507,15 +524,99 @@ impl IrBlock {
 
         for (op_index, op) in self.ops.iter().enumerate() {
             match *op {
-                IrOp::Jump { target } | IrOp::CondBranch { target, .. }
-                    if !defined_labels.contains(&target) =>
-                {
-                    return Err(IrValidateError::UndefinedLabel {
-                        op_index,
-                        label: target,
-                    });
+                IrOp::Jump { target } | IrOp::CondBranch { target, .. } => {
+                    if target.0 >= self.label_count {
+                        return Err(IrValidateError::LabelOutOfRange {
+                            op_index,
+                            label: target,
+                        });
+                    }
+                    if !label_pos.contains_key(&target) {
+                        return Err(IrValidateError::UndefinedLabel {
+                            op_index,
+                            label: target,
+                        });
+                    }
                 }
                 _ => {}
+            }
+        }
+
+        self.validate_definite_assignment(&label_pos)?;
+        Ok(())
+    }
+
+    /// Forward must-analysis ensuring every reachable `VReg` read is
+    /// definitely assigned on all incoming control-flow paths from entry.
+    fn validate_definite_assignment(
+        &self,
+        label_pos: &BTreeMap<LabelId, usize>,
+    ) -> Result<(), IrValidateError> {
+        let n = self.ops.len();
+        let mut def_in: Vec<Option<BTreeSet<VReg>>> = vec![None; n];
+        def_in[0] = Some(BTreeSet::new());
+
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for i in 0..n {
+                let Some(in_set) = def_in[i].clone() else {
+                    continue;
+                };
+                let mut out_set = in_set;
+                if let Some(def) = self.ops[i].def() {
+                    out_set.insert(def);
+                }
+
+                let mut succs = [None, None];
+                match self.ops[i] {
+                    IrOp::Exit { .. } | IrOp::ExitDynamic { .. } => {}
+                    IrOp::Jump { target } => {
+                        succs[0] = label_pos.get(&target).copied();
+                    }
+                    IrOp::CondBranch { target, .. } => {
+                        if i + 1 < n {
+                            succs[0] = Some(i + 1);
+                        }
+                        succs[1] = label_pos.get(&target).copied();
+                    }
+                    _ => {
+                        if i + 1 < n {
+                            succs[0] = Some(i + 1);
+                        }
+                    }
+                }
+
+                for s in succs.into_iter().flatten() {
+                    match &mut def_in[s] {
+                        None => {
+                            def_in[s] = Some(out_set.clone());
+                            changed = true;
+                        }
+                        Some(existing) => {
+                            let before = existing.len();
+                            existing.retain(|v| out_set.contains(v));
+                            if existing.len() != before {
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for (op_index, op) in self.ops.iter().enumerate() {
+            let Some(in_set) = &def_in[op_index] else {
+                continue;
+            };
+            let mut undef = None;
+            op.for_each_use(|reg| {
+                if undef.is_none() && !in_set.contains(&reg) {
+                    undef = Some(reg);
+                }
+            });
+            if let Some(reg) = undef {
+                return Err(IrValidateError::UndefinedVReg { op_index, reg });
             }
         }
 
@@ -646,6 +747,79 @@ mod tests {
             Err(IrValidateError::UndefinedLabel {
                 op_index: 0,
                 label: l1,
+            })
+        );
+    }
+
+    #[test]
+    fn builder_rejects_unallocated_label_id() {
+        let mut b = IrBuilder::new();
+        b.bind_label(LabelId(0));
+        b.push(IrOp::Exit {
+            kind: ExitKind::Branch,
+            next_pc: 0,
+            aux: 0,
+        });
+        assert_eq!(
+            b.build(),
+            Err(IrValidateError::LabelOutOfRange {
+                op_index: 0,
+                label: LabelId(0),
+            })
+        );
+    }
+
+    #[test]
+    fn builder_rejects_undefined_vreg_straight_line_and_partial_branch() {
+        // Straight-line read of uninitialized vreg.
+        let mut b = IrBuilder::new();
+        let v = b.vreg();
+        b.push(IrOp::StoreGuest64 { offset: 0, src: v });
+        b.push(IrOp::Exit {
+            kind: ExitKind::Branch,
+            next_pc: 0,
+            aux: 0,
+        });
+        assert_eq!(
+            b.build(),
+            Err(IrValidateError::UndefinedVReg {
+                op_index: 0,
+                reg: v,
+            })
+        );
+
+        // Defined on only one arm of a conditional branch.
+        let mut b2 = IrBuilder::new();
+        let cond_v = b2.const_u32(1);
+        let zero = b2.const_u32(0);
+        let maybe_v = b2.vreg();
+        let l_skip = b2.label();
+        b2.push(IrOp::CondBranch {
+            width: Width::W32,
+            cond: Cond::Eq,
+            lhs: cond_v,
+            rhs: zero,
+            target: l_skip,
+        });
+        b2.push(IrOp::MovImm {
+            dst: maybe_v,
+            value: 42,
+        });
+        b2.bind_label(l_skip);
+        b2.push(IrOp::StoreGuest64 {
+            offset: 0,
+            src: maybe_v,
+        });
+        b2.push(IrOp::Exit {
+            kind: ExitKind::Branch,
+            next_pc: 0,
+            aux: 0,
+        });
+        assert_eq!(
+            b2.build(),
+            Err(IrValidateError::UndefinedVReg {
+                op_index: 5,
+                reg: maybe_v,
             })
         );
     }

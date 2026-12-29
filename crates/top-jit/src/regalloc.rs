@@ -322,10 +322,10 @@ pub fn compute_live_intervals(block: &IrBlock) -> Vec<LiveInterval> {
     for (i, op) in ops.iter().enumerate() {
         if let IrOp::CallHelper { dst, .. } = *op {
             for &v in &live_out[i] {
-                if dst != Some(v)
-                    && let Some((_, _, crosses)) = spans.get_mut(&v)
-                {
-                    *crosses = true;
+                if dst != Some(v) {
+                    if let Some((_, _, crosses)) = spans.get_mut(&v) {
+                        *crosses = true;
+                    }
                 }
             }
         }
@@ -435,9 +435,7 @@ pub fn allocate_registers(
                 .find(|&(_, &(_, _, _, is_preserved))| !iv.crosses_call || is_preserved)
                 .map(|(idx, _)| idx);
 
-            if let Some(idx) = candidate_idx
-                && active[idx].0 > iv.end
-            {
+            if let Some(idx) = candidate_idx.filter(|&idx| active[idx].0 > iv.end) {
                 let (_, victim_vreg, reg, is_preserved) = active.remove(idx);
                 let slot = next_spill;
                 next_spill = next_spill

@@ -358,7 +358,7 @@ impl A64Assembler {
 
     /// `MOV rd, SP` (`ADD rd, SP, #0`).
     pub fn mov_from_sp(&mut self, rd: A64Reg) {
-        self.add_imm12(Width::W64, rd, A64Reg::SpOrZr, 0);
+        self.emit(0x9100_0000 | (A64Reg::SpOrZr.enc() << 5) | rd.enc());
     }
 
     /// `ADD rd, rn, rm`
@@ -408,36 +408,75 @@ impl A64Assembler {
     }
 
     /// `ADD rd, rn, #imm12` (valid with `SP` as `rn`/`rd`).
-    pub fn add_imm12(&mut self, width: Width, rd: A64Reg, rn: A64Reg, imm12: u16) {
+    ///
+    /// # Errors
+    /// Returns [`EmitError::ImmediateOutOfRange`] if `imm12 > 0xFFF`.
+    pub fn add_imm12(
+        &mut self,
+        width: Width,
+        rd: A64Reg,
+        rn: A64Reg,
+        imm12: u16,
+    ) -> Result<(), EmitError> {
+        if imm12 > 0xFFF {
+            return Err(EmitError::ImmediateOutOfRange {
+                value: i64::from(imm12),
+            });
+        }
         self.emit(
             (sf_bit(width) << 31)
                 | (0b0010_0010 << 23)
-                | (u32::from(imm12 & 0xFFF) << 10)
+                | (u32::from(imm12) << 10)
                 | (rn.enc() << 5)
                 | rd.enc(),
         );
+        Ok(())
     }
 
     /// `SUB rd, rn, #imm12` (valid with `SP` as `rn`/`rd`).
-    pub fn sub_imm12(&mut self, width: Width, rd: A64Reg, rn: A64Reg, imm12: u16) {
+    ///
+    /// # Errors
+    /// Returns [`EmitError::ImmediateOutOfRange`] if `imm12 > 0xFFF`.
+    pub fn sub_imm12(
+        &mut self,
+        width: Width,
+        rd: A64Reg,
+        rn: A64Reg,
+        imm12: u16,
+    ) -> Result<(), EmitError> {
+        if imm12 > 0xFFF {
+            return Err(EmitError::ImmediateOutOfRange {
+                value: i64::from(imm12),
+            });
+        }
         self.emit(
             (sf_bit(width) << 31)
                 | (0b1010_0010 << 23)
-                | (u32::from(imm12 & 0xFFF) << 10)
+                | (u32::from(imm12) << 10)
                 | (rn.enc() << 5)
                 | rd.enc(),
         );
+        Ok(())
     }
 
     /// `CMP rn, #imm12` (`SUBS XZR/WZR, rn, #imm12`).
-    pub fn cmp_imm12(&mut self, width: Width, rn: A64Reg, imm12: u16) {
+    ///
+    /// # Errors
+    /// Returns [`EmitError::ImmediateOutOfRange`] if `imm12 > 0xFFF`.
+    pub fn cmp_imm12(&mut self, width: Width, rn: A64Reg, imm12: u16) -> Result<(), EmitError> {
+        if imm12 > 0xFFF {
+            return Err(EmitError::ImmediateOutOfRange {
+                value: i64::from(imm12),
+            });
+        }
         self.emit(
             (sf_bit(width) << 31)
                 | (0b1110_0010 << 23)
-                | (u32::from(imm12 & 0xFFF) << 10)
+                | (u32::from(imm12) << 10)
                 | (rn.enc() << 5)
                 | 31,
         );
+        Ok(())
     }
 
     /// `ADD Xd|SP, Xn|SP, Xm, UXTX #0` (extended register, supports `SP`).
@@ -843,28 +882,30 @@ impl<'a> A64Lowerer<'a> {
 
     fn load_spill(&mut self, dst: A64Reg, slot: u32) -> Result<(), EmitError> {
         let off = self.spill_byte_offset(slot)?;
-        if let Ok(off32) = u32::try_from(off)
-            && off32 <= 4095 * 8
-        {
-            self.asm.ldr_uoff(Width::W64, dst, A64Reg::SpOrZr, off32)?;
-        } else {
-            self.asm.mov_imm64(SCRATCH4, off);
-            self.asm.add_ext_x(SCRATCH4, A64Reg::SpOrZr, SCRATCH4);
-            self.asm.ldr_uoff(Width::W64, dst, SCRATCH4, 0)?;
+        match u32::try_from(off) {
+            Ok(off32) if off32 <= 4095 * 8 => {
+                self.asm.ldr_uoff(Width::W64, dst, A64Reg::SpOrZr, off32)?;
+            }
+            _ => {
+                self.asm.mov_imm64(SCRATCH4, off);
+                self.asm.add_ext_x(SCRATCH4, A64Reg::SpOrZr, SCRATCH4);
+                self.asm.ldr_uoff(Width::W64, dst, SCRATCH4, 0)?;
+            }
         }
         Ok(())
     }
 
     fn store_spill(&mut self, slot: u32, src: A64Reg) -> Result<(), EmitError> {
         let off = self.spill_byte_offset(slot)?;
-        if let Ok(off32) = u32::try_from(off)
-            && off32 <= 4095 * 8
-        {
-            self.asm.str_uoff(Width::W64, src, A64Reg::SpOrZr, off32)?;
-        } else {
-            self.asm.mov_imm64(SCRATCH4, off);
-            self.asm.add_ext_x(SCRATCH4, A64Reg::SpOrZr, SCRATCH4);
-            self.asm.str_uoff(Width::W64, src, SCRATCH4, 0)?;
+        match u32::try_from(off) {
+            Ok(off32) if off32 <= 4095 * 8 => {
+                self.asm.str_uoff(Width::W64, src, A64Reg::SpOrZr, off32)?;
+            }
+            _ => {
+                self.asm.mov_imm64(SCRATCH4, off);
+                self.asm.add_ext_x(SCRATCH4, A64Reg::SpOrZr, SCRATCH4);
+                self.asm.str_uoff(Width::W64, src, SCRATCH4, 0)?;
+            }
         }
         Ok(())
     }
@@ -1213,40 +1254,42 @@ impl<'a> A64Lowerer<'a> {
                 instructions,
             } => {
                 if cycles > 0 {
-                    if let Ok(c12) = u16::try_from(cycles)
-                        && c12 <= 0xFFF
-                    {
-                        self.asm.sub_imm12(Width::W64, CYCLES_REG, CYCLES_REG, c12);
-                        self.asm.ldr_uoff(
-                            Width::W64,
-                            SCRATCH0,
-                            CTX_REG,
-                            CTX_OFF_CYCLES_CONSUMED,
-                        )?;
-                        self.asm.add_imm12(Width::W64, SCRATCH0, SCRATCH0, c12);
-                        self.asm.str_uoff(
-                            Width::W64,
-                            SCRATCH0,
-                            CTX_REG,
-                            CTX_OFF_CYCLES_CONSUMED,
-                        )?;
-                    } else {
-                        self.asm.mov_imm64(SCRATCH1, u64::from(cycles));
-                        self.asm
-                            .sub_rr(Width::W64, CYCLES_REG, CYCLES_REG, SCRATCH1);
-                        self.asm.ldr_uoff(
-                            Width::W64,
-                            SCRATCH0,
-                            CTX_REG,
-                            CTX_OFF_CYCLES_CONSUMED,
-                        )?;
-                        self.asm.add_rr(Width::W64, SCRATCH0, SCRATCH0, SCRATCH1);
-                        self.asm.str_uoff(
-                            Width::W64,
-                            SCRATCH0,
-                            CTX_REG,
-                            CTX_OFF_CYCLES_CONSUMED,
-                        )?;
+                    match u16::try_from(cycles) {
+                        Ok(c12) if c12 <= 0xFFF => {
+                            self.asm
+                                .sub_imm12(Width::W64, CYCLES_REG, CYCLES_REG, c12)?;
+                            self.asm.ldr_uoff(
+                                Width::W64,
+                                SCRATCH0,
+                                CTX_REG,
+                                CTX_OFF_CYCLES_CONSUMED,
+                            )?;
+                            self.asm.add_imm12(Width::W64, SCRATCH0, SCRATCH0, c12)?;
+                            self.asm.str_uoff(
+                                Width::W64,
+                                SCRATCH0,
+                                CTX_REG,
+                                CTX_OFF_CYCLES_CONSUMED,
+                            )?;
+                        }
+                        _ => {
+                            self.asm.mov_imm64(SCRATCH1, u64::from(cycles));
+                            self.asm
+                                .sub_rr(Width::W64, CYCLES_REG, CYCLES_REG, SCRATCH1);
+                            self.asm.ldr_uoff(
+                                Width::W64,
+                                SCRATCH0,
+                                CTX_REG,
+                                CTX_OFF_CYCLES_CONSUMED,
+                            )?;
+                            self.asm.add_rr(Width::W64, SCRATCH0, SCRATCH0, SCRATCH1);
+                            self.asm.str_uoff(
+                                Width::W64,
+                                SCRATCH0,
+                                CTX_REG,
+                                CTX_OFF_CYCLES_CONSUMED,
+                            )?;
+                        }
                     }
                 }
                 if instructions > 0 {
@@ -1256,13 +1299,14 @@ impl<'a> A64Lowerer<'a> {
                         CTX_REG,
                         CTX_OFF_INSTRUCTIONS_RETIRED,
                     )?;
-                    if let Ok(i12) = u16::try_from(instructions)
-                        && i12 <= 0xFFF
-                    {
-                        self.asm.add_imm12(Width::W32, SCRATCH0, SCRATCH0, i12);
-                    } else {
-                        self.asm.mov_imm64(SCRATCH1, u64::from(instructions));
-                        self.asm.add_rr(Width::W32, SCRATCH0, SCRATCH0, SCRATCH1);
+                    match u16::try_from(instructions) {
+                        Ok(i12) if i12 <= 0xFFF => {
+                            self.asm.add_imm12(Width::W32, SCRATCH0, SCRATCH0, i12)?;
+                        }
+                        _ => {
+                            self.asm.mov_imm64(SCRATCH1, u64::from(instructions));
+                            self.asm.add_rr(Width::W32, SCRATCH0, SCRATCH0, SCRATCH1);
+                        }
                     }
                     self.asm.str_uoff(
                         Width::W32,
@@ -1277,13 +1321,14 @@ impl<'a> A64Lowerer<'a> {
                 exit_pc,
             } => {
                 let stub_label = self.alloc_internal_label()?;
-                if let Ok(m12) = u16::try_from(min_cycles)
-                    && m12 <= 0xFFF
-                {
-                    self.asm.cmp_imm12(Width::W64, CYCLES_REG, m12);
-                } else {
-                    self.asm.mov_imm64(SCRATCH0, u64::from(min_cycles));
-                    self.asm.cmp_rr(Width::W64, CYCLES_REG, SCRATCH0);
+                match u16::try_from(min_cycles) {
+                    Ok(m12) if m12 <= 0xFFF => {
+                        self.asm.cmp_imm12(Width::W64, CYCLES_REG, m12)?;
+                    }
+                    _ => {
+                        self.asm.mov_imm64(SCRATCH0, u64::from(min_cycles));
+                        self.asm.cmp_rr(Width::W64, CYCLES_REG, SCRATCH0);
+                    }
                 }
                 self.asm.b_cond(A64Cond::Cc, stub_label);
                 self.budget_stubs.push((stub_label, exit_pc));
@@ -1348,6 +1393,10 @@ fn build_save_pairs(plan: &RegAllocPlan) -> Result<Vec<(A64Reg, A64Reg)>, EmitEr
     Ok(save_pairs)
 }
 
+/// Maximum single-instruction stack frame size allowed without OS stack
+/// guard-page probing (one 4 KiB Windows ARM64 stack guard page).
+pub const MAX_STACK_FRAME_BYTES: u64 = 4096;
+
 /// Compiles `block` into deterministic ARM64 (A64) machine code (`K-05`).
 ///
 /// # Errors
@@ -1373,21 +1422,25 @@ pub fn compile_aarch64(block: &IrBlock) -> Result<CompiledCode, EmitError> {
     let frame_size = save_bytes
         .checked_add(spill_bytes)
         .ok_or(EmitError::FrameTooLarge { bytes: u64::MAX })?;
+    if frame_size > MAX_STACK_FRAME_BYTES {
+        return Err(EmitError::FrameTooLarge { bytes: frame_size });
+    }
 
     let mut lower = A64Lowerer::new(&plan, save_bytes, block.label_count());
 
     // --- Prologue ---
-    if let Ok(f12) = u16::try_from(frame_size)
-        && f12 <= 0xFFF
-    {
-        lower
-            .asm
-            .sub_imm12(Width::W64, A64Reg::SpOrZr, A64Reg::SpOrZr, f12);
-    } else {
-        lower.asm.mov_imm64(SCRATCH4, frame_size);
-        lower
-            .asm
-            .sub_ext_x(A64Reg::SpOrZr, A64Reg::SpOrZr, SCRATCH4);
+    match u16::try_from(frame_size) {
+        Ok(f12) if f12 <= 0xFFF => {
+            lower
+                .asm
+                .sub_imm12(Width::W64, A64Reg::SpOrZr, A64Reg::SpOrZr, f12)?;
+        }
+        _ => {
+            lower.asm.mov_imm64(SCRATCH4, frame_size);
+            lower
+                .asm
+                .sub_ext_x(A64Reg::SpOrZr, A64Reg::SpOrZr, SCRATCH4);
+        }
     }
 
     for (pair_idx, &(r1, r2)) in save_pairs.iter().enumerate() {
@@ -1433,17 +1486,18 @@ pub fn compile_aarch64(block: &IrBlock) -> Result<CompiledCode, EmitError> {
             lower.asm.ldp_x(r1, r2, A64Reg::SpOrZr, off)?;
         }
     }
-    if let Ok(f12) = u16::try_from(frame_size)
-        && f12 <= 0xFFF
-    {
-        lower
-            .asm
-            .add_imm12(Width::W64, A64Reg::SpOrZr, A64Reg::SpOrZr, f12);
-    } else {
-        lower.asm.mov_imm64(SCRATCH4, frame_size);
-        lower
-            .asm
-            .add_ext_x(A64Reg::SpOrZr, A64Reg::SpOrZr, SCRATCH4);
+    match u16::try_from(frame_size) {
+        Ok(f12) if f12 <= 0xFFF => {
+            lower
+                .asm
+                .add_imm12(Width::W64, A64Reg::SpOrZr, A64Reg::SpOrZr, f12)?;
+        }
+        _ => {
+            lower.asm.mov_imm64(SCRATCH4, frame_size);
+            lower
+                .asm
+                .add_ext_x(A64Reg::SpOrZr, A64Reg::SpOrZr, SCRATCH4);
+        }
     }
     lower.asm.ret();
 
