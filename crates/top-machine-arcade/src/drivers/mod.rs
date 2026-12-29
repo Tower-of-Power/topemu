@@ -7,6 +7,7 @@ pub mod cps2;
 pub mod cps3;
 pub mod frogger;
 pub mod model1;
+pub mod naomi;
 pub mod system32;
 pub mod test_board;
 
@@ -99,11 +100,13 @@ pub static REGISTRY: DriverRegistry = DriverRegistry {
         system32::SPIDMANU,
         system32::HOLO,
         atomiswave::DIAGNOSTIC_GAME,
+        naomi::DIAGNOSTIC_GAME,
     ],
     auxiliary: &[
         top_arcade::romset::cps2::TEST_DEVICE,
         top_arcade::romset::cps2::QSOUND,
         atomiswave::AWBIOS_DIAGNOSTIC,
+        naomi::NAOMI_BIOS_DIAGNOSTIC,
     ],
 };
 
@@ -132,6 +135,7 @@ pub enum ArcadeMachine {
     System32(alloc::boxed::Box<system32::Cabinet>),
     Model1(alloc::boxed::Box<model1::Cabinet>),
     Atomiswave(alloc::boxed::Box<atomiswave::Cabinet>),
+    Naomi(alloc::boxed::Box<naomi::Cabinet>),
 }
 
 impl ArcadeMachine {
@@ -146,6 +150,7 @@ impl ArcadeMachine {
             Self::System32(c) => c.game,
             Self::Model1(c) => c.game,
             Self::Atomiswave(c) => c.game,
+            Self::Naomi(c) => c.game,
         }
     }
     #[must_use]
@@ -159,6 +164,7 @@ impl ArcadeMachine {
             Self::System32(c) => Time::arcade(c.board.tick()),
             Self::Model1(c) => Time::arcade(c.board.tick()),
             Self::Atomiswave(c) => Time::arcade(c.tick()),
+            Self::Naomi(c) => Time::arcade(c.tick()),
         }
     }
     #[must_use]
@@ -172,6 +178,7 @@ impl ArcadeMachine {
             Self::System32(c) => Some(c.board.frame_rgb()),
             Self::Model1(c) => Some(c.board.frame_rgb()),
             Self::Atomiswave(c) => Some(c.frame_rgb()),
+            Self::Naomi(c) => Some(c.frame_rgb()),
         }
     }
     #[must_use]
@@ -184,12 +191,21 @@ impl ArcadeMachine {
             Self::System32(c) => c.board.eeprom(),
             Self::Model1(c) => c.board.battery(),
             Self::Atomiswave(c) => c.sram(),
+            Self::Naomi(c) => c.sram(),
         }
     }
     #[must_use]
     pub fn eeprom(&self) -> Option<&[u8]> {
         match self {
             Self::Model1(c) => Some(c.board.eeprom()),
+            Self::Naomi(c) => Some(c.eeprom_main()),
+            _ => None,
+        }
+    }
+    #[must_use]
+    pub fn eeprom_mie(&self) -> Option<&[u8]> {
+        match self {
+            Self::Naomi(c) => Some(c.eeprom_mie()),
             _ => None,
         }
     }
@@ -204,6 +220,7 @@ impl ArcadeMachine {
             Self::System32(c) => c.inputs(),
             Self::Model1(c) => c.inputs(),
             Self::Atomiswave(c) => c.inputs(),
+            Self::Naomi(c) => c.inputs(),
         }
     }
     pub(crate) const fn params(&self) -> &Parameters {
@@ -216,6 +233,7 @@ impl ArcadeMachine {
             Self::System32(c) => &c.params,
             Self::Model1(c) => &c.params,
             Self::Atomiswave(c) => &c.params,
+            Self::Naomi(c) => &c.params,
         }
     }
     pub(crate) fn set_inputs(&mut self, inputs: CabinetInput) -> Result<(), StateError> {
@@ -231,6 +249,7 @@ impl ArcadeMachine {
             Self::System32(c) => c.set_inputs(inputs),
             Self::Model1(c) => c.set_inputs(inputs),
             Self::Atomiswave(c) => c.set_inputs(inputs),
+            Self::Naomi(c) => c.set_inputs(inputs),
         }
         Ok(())
     }
@@ -244,6 +263,7 @@ impl ArcadeMachine {
             Self::System32(c) => c.board.reset(),
             Self::Model1(c) => c.board.reset(),
             Self::Atomiswave(c) => c.reset(),
+            Self::Naomi(c) => c.reset(),
         }
     }
     pub(crate) fn advance<X: Exec>(&mut self, exec: &mut Execution<'_, X>, sink: &mut impl Sink) {
@@ -256,6 +276,7 @@ impl ArcadeMachine {
             Self::System32(c) => c.advance(exec, sink),
             Self::Model1(c) => c.advance(exec, sink),
             Self::Atomiswave(c) => c.advance(exec, sink),
+            Self::Naomi(c) => c.advance(exec, sink),
         }
     }
 }

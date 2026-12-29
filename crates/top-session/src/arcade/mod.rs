@@ -43,6 +43,7 @@ pub const EEPROM: SaveId = SaveId { decl: 1, ..NVRAM };
 pub const CPS3_EEPROM: SaveId = SaveId { decl: 2, ..NVRAM };
 pub const CPS3_FRAM: SaveId = SaveId { decl: 3, ..NVRAM };
 pub const CPS3_SIMMS: SaveId = SaveId { decl: 4, ..NVRAM };
+pub const MIE_EEPROM: SaveId = SaveId { decl: 5, ..NVRAM };
 
 /// Primary cabinet memory. CPS-3 also has cartridge and SIMM saves.
 #[must_use]
@@ -125,6 +126,25 @@ impl ArcadeSession {
         Ok(Self::started(system, dips))
     }
 
+    /// Mount retained battery, mainboard EEPROM and secondary serial memory
+    /// (such as NAOMI's MIE ×8 `93C46` EEPROM).
+    ///
+    /// # Errors
+    /// The board rejects an incompatible cabinet, region, DIP bank or image.
+    pub fn boot_with_saves(
+        game: &'static GameDef,
+        regions: &LoadedRegions,
+        dips: &[u8],
+        kept: Option<&[u8]>,
+        eeprom: Option<&[u8]>,
+        eeprom_mie: Option<&[u8]>,
+        instance: NonZeroU64,
+    ) -> Result<Self, top_state::StateError> {
+        let system =
+            Arcade::from_game_with_saves(game, regions, dips, kept, eeprom, eeprom_mie, instance)?;
+        Ok(Self::started(system, dips))
+    }
+
     /// Mount independently owned cabinet settings, cartridge FRAM and SIMMs.
     ///
     /// # Errors
@@ -147,6 +167,9 @@ impl ArcadeSession {
         }
         if let Some(bytes) = system.machine().eeprom() {
             saves.add(EEPROM, bytes);
+        }
+        if let Some(bytes) = system.machine().eeprom_mie() {
+            saves.add(MIE_EEPROM, bytes);
         }
         let mut flash_revision = 0;
         if let ArcadeMachine::Cps3(board) = system.machine() {
@@ -298,6 +321,9 @@ impl ArcadeSession {
         }
         if let Some(bytes) = machine.eeprom() {
             record(EEPROM, bytes);
+        }
+        if let Some(bytes) = machine.eeprom_mie() {
+            record(MIE_EEPROM, bytes);
         }
         if let ArcadeMachine::Cps3(board) = machine {
             if let Some(fram) = board.fram() {
