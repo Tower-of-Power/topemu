@@ -99,6 +99,73 @@ fn assert_access(
 }
 
 #[test]
+fn cartridge_reads_report_the_instruction_and_skip_prefetch() {
+    let mut rom = fixture::header();
+    // MOVE.W $00923A,D0 / MOVE.B $009245,D0 / BRA.S *
+    fixture::emit(&mut rom, &[0x3039, 0, 0x923a, 0x1039, 0, 0x9245, 0x60fe]);
+    rom.resize(0x9246, 0);
+    rom[0x923a..0x923c].copy_from_slice(&0x1234_u16.to_be_bytes());
+    rom[0x9245] = 0x56;
+
+    for table in [top_core::TableKind::Exact, top_core::TableKind::Fast] {
+        let mut debug = session(&rom, 1);
+        debug.staging.debug.set_debug_table(table);
+        let data = watch(
+            &mut debug,
+            Read,
+            ram_watch(M68K, 0x923a..=0x9245, None, Stop),
+            None,
+            None,
+        );
+        let code = watch(
+            &mut debug,
+            Read,
+            ram_watch(M68K, 0x100..=0x10f, None, Stop),
+            None,
+            None,
+        );
+        let mut audio = sink();
+        for (pc, address, lanes, value) in [(0x100, 0x923a, 3, 0x1234), (0x106, 0x9245, 1, 0x56)] {
+            let stop = next_stop(&mut debug, &mut audio);
+            assert_eq!(stop.stops.len(), 1);
+            let hit = &stop.stops[0];
+            assert_access(
+                hit,
+                data,
+                (Read, address, lanes, Some(value), Some(CycleStatus::Ok)),
+            );
+            assert_eq!(hit.location.as_ref().unwrap().pc, pc);
+        }
+        finish(&mut debug, &rom, &mut audio);
+        assert_eq!(debug.rule_status(code).unwrap().matches, 0);
+    }
+}
+
+#[test]
+fn native_bus_reads_keep_address_and_status_limits() {
+    let mut debug = session(&fixture::header(), 1);
+    let read = |addresses, filter| {
+        let mut rule = ram_watch(M68K, addresses, None, Stop);
+        if let RuleSelector::Access { kind, status, .. } = &mut rule.selector {
+            *kind = Read;
+            *status = filter;
+        }
+        rule
+    };
+    debug.set_rule(read(0..=0xff_ffff, None)).unwrap();
+    assert_eq!(
+        debug.set_rule(read(0..=0x0100_0000, None)),
+        Err(DebugError::InvalidTarget)
+    );
+    let filtered = read(0x923a..=0x9245, Some(CycleStatus::Ok as u32));
+    assert_eq!(debug.set_rule(filtered), Err(DebugError::Unsupported));
+    assert_eq!(
+        pbc_battery().set_rule(read(0x923a..=0x9245, None)),
+        Err(DebugError::Unsupported)
+    );
+}
+
+#[test]
 fn ram_reads_match_values_and_lanes_and_replay_once() {
     let mut rom = fixture::header();
     fixture::write(&mut rom, 0xff_0040, 0x1234, true);

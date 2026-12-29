@@ -26,14 +26,26 @@ struct DriverOpener;
 impl Opener for DriverOpener {
     fn open(&mut self, request: &LoadRequest) -> Result<Box<dyn Machine>> {
         let mut rom = fixture::header();
-        fixture::sound_boot(&mut rom, DRIVER);
-        // Wait more than a field (MOVE.W #$5000,D0 / DBRA D0,*). Then take
-        // the bus again, replace the loop with HALT and retain ownership.
-        fixture::emit(&mut rom, &[0x303c, 0x5000, 0x51c8, 0xfffe]);
-        fixture::write(&mut rom, 0xa1_1100, 0x100, true);
-        fixture::emit(&mut rom, &[0x0839, 0, 0x00a1, 0x1100, 0x66f6]);
-        fixture::write(&mut rom, 0xa0_0000, 0x76, false);
-        fixture::emit(&mut rom, &[0x60fe]);
+        if request.path == std::path::Path::new("table") {
+            // MOVE.W $00923A,D0 / delay into the next field / MOVE.B $009245,D0
+            fixture::emit(
+                &mut rom,
+                &[0x3039, 0, 0x923a, 0x303c, 0x4000, 0x51c8, 0xfffe],
+            );
+            fixture::emit(&mut rom, &[0x1039, 0, 0x9245, 0x60fe]);
+            rom.resize(0x9246, 0);
+            rom[0x923a..0x923c].copy_from_slice(&0x1234_u16.to_be_bytes());
+            rom[0x9245] = 0x56;
+        } else {
+            fixture::sound_boot(&mut rom, DRIVER);
+            // Wait more than a field (MOVE.W #$5000,D0 / DBRA D0,*). Then take
+            // the bus again, replace the loop with HALT and retain ownership.
+            fixture::emit(&mut rom, &[0x303c, 0x5000, 0x51c8, 0xfffe]);
+            fixture::write(&mut rom, 0xa1_1100, 0x100, true);
+            fixture::emit(&mut rom, &[0x0839, 0, 0x00a1, 0x1100, 0x66f6]);
+            fixture::write(&mut rom, 0xa0_0000, 0x76, false);
+            fixture::emit(&mut rom, &[0x60fe]);
+        }
         let mut session = NativeSession::new(fixture::machine(Board::EARLY_NTSC, &rom, 1));
         if request.path == std::path::Path::new("integrity") {
             session.set_integrity_mode(true)?;
@@ -52,6 +64,46 @@ fn open(path: &str) -> Server {
     let mut server = Server::new(Box::new(DriverOpener));
     call(&mut server, "session.load_rom", json!({"path": path})).unwrap();
     server
+}
+
+#[test]
+fn cartridge_watch_logs_through_tap_and_run_without_stopping() {
+    let mut server = open("table");
+    call(
+        &mut server,
+        "watch.create",
+        json!({"address":37434, "length":12, "access":"read"}),
+    )
+    .unwrap();
+    let tap = call(
+        &mut server,
+        "input.tap",
+        json!({"md_buttons":["a"], "hold_frames":1}),
+    )
+    .unwrap();
+    assert_eq!(tap["frames"], 1);
+    assert!(tap["breakpoint_hit"].is_null());
+    let first = call(&mut server, "watch.list", json!({})).unwrap();
+    assert_eq!(first["events"].as_array().unwrap().len(), 1);
+    let run = call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    assert_eq!(run["frames"], 1);
+    assert!(run["breakpoint_hit"].is_null());
+    let log = call(&mut server, "watch.list", json!({})).unwrap();
+    assert_eq!(log["events_lost"], 0);
+    let events = log["events"].as_array().unwrap();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0], first["events"][0]);
+    for (frame, (pc, address, value)) in [(0x100, 0x923a, 0x1234), (0x10e, 0x9245, 0x56)]
+        .into_iter()
+        .enumerate()
+    {
+        let event = &events[frame];
+        assert_eq!(event["access"], "read");
+        assert_eq!(event["frame"], frame);
+        assert_eq!(event["pc"], pc);
+        assert_eq!(event["address"], address);
+        assert_eq!(event["value"], value);
+    }
 }
 
 fn passive_dump(server: &mut Server, args: Value) -> Value {
