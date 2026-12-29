@@ -363,7 +363,7 @@ impl DebugState {
         }
     }
 
-    fn install_access(&mut self, rule: &Rule, native_ports: bool) -> Result<RuleId, DebugError> {
+    fn install_access(&mut self, rule: &Rule, native_md: bool) -> Result<RuleId, DebugError> {
         let RuleSelector::Access {
             space: AccessSpace::Architectural(space),
             ref addresses,
@@ -401,8 +401,11 @@ impl DebugState {
             return Ok(id);
         }
 
-        let port = native_ports && port_watch(master, start, end);
-        if !port && (!ram.contains(&start) || !ram.contains(&end)) {
+        let port = native_md && port_watch(master, start, end);
+        // Native 68000 data probes see the issued 24-bit address regardless
+        // of the board's mapping. Status filters remain specific to ports.
+        let bus_read = native_md && main && kind == AccessKind::Read;
+        if !bus_read && !port && (!ram.contains(&start) || !ram.contains(&end)) {
             return Err(DebugError::Unsupported);
         }
         let status = match status {
@@ -588,6 +591,11 @@ impl DebugState {
             || self.rules.len() > self.conditional.len()
             || self.conditional.armed()
     }
+    #[cfg(test)]
+    pub(crate) fn set_debug_table(&mut self, table: TableKind) {
+        self.exec.table = table;
+    }
+
     #[cfg(test)]
     pub(crate) fn writer_counts(&self) -> (usize, usize) {
         let writers = self.writers.as_ref().unwrap();
@@ -2035,7 +2043,7 @@ impl DebugSession {
         if matches!(rule.selector, RuleSelector::SourceLine { .. }) && self.is_pbc() {
             return Err(DebugError::Unsupported);
         }
-        let native_ports = !self.is_pbc();
+        let native_md = !self.is_pbc();
         let state = &mut self.staging.debug;
         if old.is_some_and(|id| !state.rules.contains_key(&id)) {
             return Err(DebugError::UnknownRule);
@@ -2062,7 +2070,7 @@ impl DebugSession {
                 }
                 id
             }
-            RuleSelector::Access { .. } => state.install_access(&rule, native_ports)?,
+            RuleSelector::Access { .. } => state.install_access(&rule, native_md)?,
             RuleSelector::Conditional {
                 trigger,
                 ref options,

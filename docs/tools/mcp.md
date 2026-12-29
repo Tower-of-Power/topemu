@@ -919,7 +919,12 @@ each address.
   changing any bytes. If the CPU has already committed part of the
   instruction, stop earlier to patch it.
 - `watchpoint.create` stops and logs. `watch.create` only logs. `watch.list`
-  returns the newest 2048 logged hits.
+  returns the newest 2048 logged hits, including hits during `input.tap`
+  and `run.step_frames`.
+- On Mega Drive, `watch.create {"address":37434,"length":12,"access":"read"}`
+  logs 68000 data reads at $00923A through $009245, including the instruction
+  PC, bus address and frame. Read watches cover the 24-bit bus and exclude
+  instruction fetches. Write watches remain limited to RAM and supported ports.
 
 ### Code and data log
 
