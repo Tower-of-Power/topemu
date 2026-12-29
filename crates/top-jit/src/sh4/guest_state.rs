@@ -51,8 +51,10 @@ pub const OFF_INITIAL_INSNS: u32 = 228;
 pub const OFF_INITIAL_CYCLES: u32 = 232;
 /// Byte offset of `Sh4JitGuestState::helper_exit_aux`.
 pub const OFF_HELPER_EXIT_AUX: u32 = 240;
+/// Byte offset of the last committed step cost.
+pub const OFF_CLOCKS: u32 = 248;
 /// Total byte size of [`Sh4JitGuestState`].
-pub const GUEST_STATE_SIZE: usize = 248;
+pub const GUEST_STATE_SIZE: usize = 256;
 
 /// Returns the byte offset of general-purpose register `Rn` (`0..16`).
 #[must_use]
@@ -83,7 +85,7 @@ pub const fn xf_offset(n: usize) -> u32 {
 /// instruction that mutates `SR.MD`/`SR.RB` or `FPSCR.FR` executes through
 /// `Registers::set_sr`/`set_fpscr` and re-syncs this struct before ending the
 /// block so bank swaps are never double-applied.
-#[repr(C)]
+#[repr(C, align(8))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Sh4JitGuestState {
     /// Visible general-purpose registers `R0..R15`.
@@ -119,6 +121,8 @@ pub struct Sh4JitGuestState {
     /// Runtime exit payload set by slow-path helpers (`Exception` vector or
     /// `DeviceSync` address).
     pub helper_exit_aux: u64,
+    /// Issue clocks of the last committed step, including any delay slot.
+    pub clocks: u32,
 }
 
 impl Sh4JitGuestState {
@@ -142,6 +146,7 @@ impl Sh4JitGuestState {
             initial_insns: max_instructions,
             initial_cycles: max_cycles,
             helper_exit_aux: 0,
+            clocks: 0,
         }
     }
 
@@ -215,6 +220,7 @@ impl Sh4JitGuestState {
         write_u32(&mut out, OFF_INITIAL_INSNS, self.initial_insns);
         write_u64(&mut out, OFF_INITIAL_CYCLES, self.initial_cycles);
         write_u64(&mut out, OFF_HELPER_EXIT_AUX, self.helper_exit_aux);
+        write_u32(&mut out, OFF_CLOCKS, self.clocks);
         out
     }
 
@@ -267,6 +273,7 @@ impl Sh4JitGuestState {
             initial_insns: read_u32(OFF_INITIAL_INSNS),
             initial_cycles: read_u64(OFF_INITIAL_CYCLES),
             helper_exit_aux: read_u64(OFF_HELPER_EXIT_AUX),
+            clocks: read_u32(OFF_CLOCKS),
         }
     }
 }
@@ -399,6 +406,7 @@ const _: () = {
     assert!(
         core::mem::offset_of!(Sh4JitGuestState, helper_exit_aux) == OFF_HELPER_EXIT_AUX as usize
     );
+    assert!(core::mem::offset_of!(Sh4JitGuestState, clocks) == OFF_CLOCKS as usize);
     assert!(core::mem::size_of::<Sh4JitGuestState>() == GUEST_STATE_SIZE);
 };
 
@@ -423,6 +431,7 @@ mod tests {
         regs.fpul = 0x1234_5678;
 
         let mut state = Sh4JitGuestState::from_registers(&regs, 250, 32);
+        state.clocks = 5;
         state.helper_exit_aux = 0x005F_0020;
 
         let bytes = state.to_le_bytes();

@@ -54,7 +54,7 @@ pub use frontend::{
     lower_sh4_words,
 };
 pub use guest_state::{
-    GUEST_STATE_SIZE, OFF_FPSCR, OFF_FPUL, OFF_FR, OFF_GBR, OFF_HELPER_EXIT_AUX,
+    GUEST_STATE_SIZE, OFF_CLOCKS, OFF_FPSCR, OFF_FPUL, OFF_FR, OFF_GBR, OFF_HELPER_EXIT_AUX,
     OFF_INITIAL_CYCLES, OFF_INITIAL_INSNS, OFF_MACH, OFF_MACL, OFF_PC, OFF_PR, OFF_R,
     OFF_REMAINING_INSNS, OFF_SR, OFF_XF, SHARED_BLOCK_ASID, Sh4JitGuestState, effective_block_asid,
     effective_sh4_asid, fr_offset, mode_is_double, mode_is_fpu_disabled, mode_is_privileged,
