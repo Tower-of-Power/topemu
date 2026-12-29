@@ -70,12 +70,21 @@
 //!     proceed normally on the resulting shaded colour. (official \[1]
 //!     §3.4.7.3.1 for offset repurposing; single-source \[3] for offset/fog
 //!     suppression; U-5239, U-5246)
+//! 17. For mip-mapped textures, the shading stage derives per-pixel
+//!     perspective-correct UV partial derivatives `(∂u/∂x, ∂u/∂y, ∂v/∂x, ∂v/∂y)`
+//!     from the `u/W`, `v/W`, and `1/W` plane equations via the quotient rule
+//!     `(plane.d - coord * depth.d) / depth` and passes the resulting
+//!     [`MipSelection`] (controlled by `ISP/TSP.dcalc_ctrl` and
+//!     `TSP.mipmap_d_adjust`) into texture sampling. Non-mip-mapped textures
+//!     keep [`MipSelection::BASE`]. (official \[1] §§3.4.7.1, 3.7.9.1,
+//!     3.7.9.2; provisional silicon equations in U-5239, U-5247)
 //!
 //! ## Known unknowns
 //!
 //! U-5223 (the chip's own precision), U-5239 (mip-map level and bump-map
-//! precision), and U-5246 (bump-map `FPU_SHAD_SCALE`, `ignore_texture_alpha`,
-//! and filter ordering).
+//! precision), U-5246 (bump-map `FPU_SHAD_SCALE`, `ignore_texture_alpha`, and
+//! filter ordering), and U-5247 (`SuperSample`, `mipmap_d_adjust = 0`, and
+//! trilinear pass weighting edges).
 //!
 //! ## References
 //!
@@ -95,7 +104,7 @@ use crate::number::Real;
 use crate::params::{Primitive, Tag};
 use crate::scene::{Registers, Snapshot};
 use crate::setup::Plane;
-use crate::texture::{Colour, MipSelection, PixelFormat, Texture};
+use crate::texture::{Colour, MipSelection, PixelFormat, Texture, UvJacobian};
 
 /// The two accumulation buffers at one pixel: primary, then secondary.
 pub type Accumulators = [Colour; 2];
@@ -171,6 +180,8 @@ pub struct Shader<'a> {
     areas: [Area<'a>; 2],
     /// Where a pixel is sampled.
     sample: Real,
+    /// `ISP/TSP.dcalc_ctrl`: accurate mip-map `D` equation for oblique polygons.
+    dcalc_exact: bool,
 }
 
 impl<'a> Shader<'a> {
@@ -216,7 +227,29 @@ impl<'a> Shader<'a> {
             } else {
                 Real::ZERO
             },
+            dcalc_exact: isp.dcalc_ctrl(),
         }
+    }
+
+    /// Mip-map level and trilinear blend weight selected at a pixel of the
+    /// tile, or `None` when the primitive is untextured (quirk 17).
+    #[must_use]
+    pub fn mip_selection(&self, column: u32, row: u32, inside: bool) -> Option<MipSelection> {
+        let area = &self.areas[usize::from(inside)];
+        let (texture, position) = area.texture.as_ref()?;
+        if !texture.is_mipmapped() {
+            return Some(MipSelection::BASE);
+        }
+        let point = [column, row].map(|place| Real::from_whole(place) + self.sample);
+        let depth = self.depth.at(point[0], point[1]);
+        let uv = position.map(|plane| plane.at(point[0], point[1]) / depth);
+        let jacobian = uv_jacobian(*position, self.depth, uv, depth);
+        Some(MipSelection::from_jacobian(
+            jacobian,
+            self.dcalc_exact,
+            area.tsp.mipmap_d_adjust(),
+            texture.levels(),
+        ))
     }
 
     /// Colour of a pixel of the tile, before the blend unit. `inside` selects
@@ -247,15 +280,26 @@ impl<'a> Shader<'a> {
             None => base,
             Some((texture, position)) => {
                 let [u, v] = position.map(|plane| plane.at(point[0], point[1]) / depth);
+                let selection = if texture.is_mipmapped() {
+                    let jacobian = uv_jacobian(*position, self.depth, [u, v], depth);
+                    MipSelection::from_jacobian(
+                        jacobian,
+                        self.dcalc_exact,
+                        area.tsp.mipmap_d_adjust(),
+                        texture.levels(),
+                    )
+                } else {
+                    MipSelection::BASE
+                };
                 let (texel, specular) = if is_bump {
                     let bump_offset = offset.unwrap_or_default();
                     (
-                        texture.sample_mip_with_offset(u, v, MipSelection::BASE, bump_offset),
+                        texture.sample_mip_with_offset(u, v, selection, bump_offset),
                         [0; 4],
                     )
                 } else {
                     (
-                        texture.sample_mip(u, v, MipSelection::BASE),
+                        texture.sample_mip(u, v, selection),
                         offset.unwrap_or_default(),
                     )
                 };
@@ -304,6 +348,25 @@ impl<'a> Shader<'a> {
                 [self.snapshot.fog(depth), red, green, blue]
             }
         }
+    }
+}
+
+/// Perspective-correct partial derivatives of `(u, v) = (U / Z, V / Z)` at
+/// a pixel with evaluated coordinates `uv` and reciprocal depth `depth`
+/// (quirk 17).
+fn uv_jacobian(position: [Plane; 2], depth_plane: Plane, uv: [Real; 2], depth: Real) -> UvJacobian {
+    if depth == Real::ZERO || depth.is_nan() {
+        return UvJacobian::default();
+    }
+    let axis = |plane: Plane, coord: Real| {
+        [
+            (plane.dx - coord * depth_plane.dx) / depth,
+            (plane.dy - coord * depth_plane.dy) / depth,
+        ]
+    };
+    UvJacobian {
+        du: axis(position[0], uv[0]),
+        dv: axis(position[1], uv[1]),
     }
 }
 

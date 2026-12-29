@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! # Texture reads
+//! # Texture reads and filtering
 //!
 //! ## Overview
 //!
@@ -7,10 +7,13 @@
 //! [`Texture::sample`] the filtered colour at a texture position, and
 //! [`Texture::bump_texel`] / [`Texture::sample_bump`] /
 //! [`Texture::sample_mip_with_offset`] evaluate bump-map brightness against
-//! per-pixel offset parameters `[K1, K2, K3, Q]`. Pure conversion helpers
-//! [`yuv_to_rgb`], [`bump_angles`], [`bump_intensity`], and [`bump_colour`]
-//! expose the exact software arithmetic. The layout of the formats is in
-//! `texture.rs` of `top-pvr2-format`.
+//! per-pixel offset parameters `[K1, K2, K3, Q]`. [`UvJacobian`] and
+//! [`MipSelection`] select the active mip-map level and trilinear blend weight
+//! from screen-space texture-coordinate derivatives, `ISP/TSP.dcalc_ctrl`, and
+//! `TSP.mipmap_d_adjust`. Pure conversion helpers [`yuv_to_rgb`],
+//! [`bump_angles`], [`bump_intensity`], and [`bump_colour`] expose the exact
+//! software arithmetic. The layout of the formats is in `texture.rs` of
+//! `top-pvr2-format`.
 //!
 //! ## Behaviour and quirks
 //!
@@ -40,24 +43,53 @@
 //!    A mip-mapped texture is square with `u_size`. (official \[1] §3.6.2.1,
 //!    §3.6.4, §8.4.2, confidence high)
 //! 5. A position is cut to 1/256 of a texel. With bit 2 of `HALF_OFFSET` texels
-//!    are sampled at their centres, which moves the position by almost half a
-//!    texel. (official \[1] §8.4.2 for the bit; the arithmetic from \[2],
+//!    are sampled at their centres, which moves the position by `-127/256` of a
+//!    texel before truncation toward zero. The signed whole part `q >> 8`
+//!    selects the base texel and `q.rem_euclid(256)` gives the 8-bit fractional
+//!    weight. (official \[1] §8.4.2 for the bit; the arithmetic from \[2],
 //!    confidence low, U-5223)
 //! 6. Clamping wins over flipping; without both the texture repeats. (official
 //!    \[1] §3.7.9.2, confidence high) Neighbours beyond an edge follow the same
-//!    rule. (official \[1] §3.4.7.2.2, confidence medium)
-//! 7. The four weights of the bilinear filter add up to exactly one, so four
-//!    texels of alpha 255 give 255. The document needs that for punch-through
-//!    polygons. (§3.4.7.2.2, confidence medium; \[2] loses up to two steps)
+//!    rule independently on each axis. (official \[1] §3.4.7.2.2, confidence
+//!    medium)
+//! 7. The four weights of the bilinear filter `(256 - fx, fx) × (256 - fy, fy)`
+//!    add up to exactly `65536` and are summed before shifting right by 16, so
+//!    four texels of alpha 255 give 255. The document needs that for
+//!    punch-through polygons. (§3.4.7.2.2, confidence medium; \[2] loses up to
+//!    four steps by complementing from 255 and shifting each term before
+//!    summing, U-5223)
 //! 8. The trilinear passes act as point sampling without mip maps (including
 //!    on raster and stride textures, which ignore the mip-map bit). (official
 //!    \[1] §3.6.4, §3.7.9.2, confidence high)
 //! 9. Stored levels can be inspected independently of the filter via
 //!    [`Texture::level`] and sampled via [`Texture::sample_level`] /
-//!    [`Texture::sample_mip`] (hooks for `PVR-17`). The 1×1 level of a YUV
-//!    texture holds a single RGB565 word in place of a YUV pair. (official \[1]
-//!    §3.6.2.4, confidence high, U-5222 resolved)
-//! 10. Bump-map texels store two 8-bit polar angles in 16 bits: elevation `S`
+//!    [`Texture::sample_mip`]. The 1×1 level of a YUV texture holds a single
+//!    `RGB565` word in place of a YUV pair. (official \[1] §3.6.2.4, confidence
+//!    high, U-5222 resolved)
+//! 10. Automatic mip-map level selection computes the squared base-level texel
+//!     footprint `D²` per pixel from the perspective-correct UV Jacobian
+//!     `[∂u/∂x, ∂u/∂y]` and `[∂v/∂x, ∂v/∂y]`: `|det(J)|` when
+//!     `ISP/TSP.dcalc_ctrl = 0` and `max(‖∂/∂x‖², ‖∂/∂y‖²)` when
+//!     `ISP/TSP.dcalc_ctrl = 1`, scaled by `(TSP.mipmap_d_adjust / 4)²` in
+//!     unsigned 2.2 fixed point (`4` = `1.0`, `0` documented as illegal and
+//!     clamped to level `0`). `D_adj <= 1` selects level `0` (`fraction = 0`);
+//!     `D_adj >= 2^(levels - 1)` clamps to the 1×1 level (`fraction = 0`);
+//!     intermediate values select `level = floor(log2(D_adj))` and linear
+//!     8-bit fraction `floor((D_adj / 2^level - 1) * 256)` via exact integer
+//!     square root on the binary32 significand. (official \[1] §§3.4.7.1,
+//!     3.7.9.1, 3.7.9.2 for `D = 1` at full size, `D = 2` at half size, 2.2
+//!     adjust multiplier, and `Dcalc Ctrl`; exact silicon equations and
+//!     transition rounding provisional in U-5239 and U-5247)
+//! 11. Two-pass trilinear filtering on a mip-mapped texture samples `level`
+//!     with bilinear filtering in [`FilterMode::TrilinearA`] weighted by
+//!     `(256 - fraction) / 256`, and `(level + 1).min(max_level)` with bilinear
+//!     filtering in [`FilterMode::TrilinearB`] weighted by `fraction / 256`
+//!     (returning `[0; 4]` when `fraction == 0`). `ignore_texture_alpha`
+//!     applies to the bilinear texel before pass weighting so additive two-pass
+//!     recombination (`One + One`) preserves opaque alpha (`255`) rather than
+//!     doubling it. (official \[1] §§3.4.7.2.3, 3.7.9.2 for two-pass model;
+//!     weight precision and stage order provisional in U-5239 and U-5247)
+//! 12. Bump-map texels store two 8-bit polar angles in 16 bits: elevation `S`
 //!     in bits 15:8 (`0..=255` over `[0, π/2]`, where `255` is a flat surface
 //!     normal) and azimuth `R` in bits 7:0 (`0..=255` over `[0, 2π)`), across
 //!     twiddled, raster, stride, VQ, and mip-mapped layouts (including `1×1`).
@@ -76,30 +108,31 @@
 //!
 //! ## Not implemented
 //!
-//! - Automatic choice of the mip-map level (`PVR-17`): drawing passes
-//!   [`MipSelection::BASE`], using the largest level. Trilinear pass A then
-//!   gives the bilinear colour and pass B gives nothing. (U-5239)
-//! - Super-sampling, big-endian code books and indices, and the bank bit of
-//!   `TEXT_CONTROL`.
+//! - `TSP[12]` (`SuperSample` / anisotropic filtering) is decoded in
+//!   `top-pvr2-format` and left as a single isotropic lookup pending silicon
+//!   tap-geometry confirmation (U-5247).
+//! - Big-endian code books and indices, and the bank bit of `TEXT_CONTROL`.
 //!
 //! ## References
 //!
 //! 1. Sega Enterprises, *Dreamcast / `Dev.Box` System Architecture*,
-//!    2 September 1999: §§3.4.7, 3.4.7.3.1, 3.6.1.2, 3.6.1.3, 3.6.2.1,
-//!    3.6.2.2, 3.6.2.4, 3.6.3, 3.6.4, 3.7.9.2, 3.7.9.3, and 8.4.2.
+//!    2 September 1999: §§3.4.7, 3.4.7.1, 3.4.7.2, 3.4.7.3.1, 3.6.1.2,
+//!    3.6.1.3, 3.6.2.1, 3.6.2.2, 3.6.2.4, 3.6.3, 3.6.4, 3.7.9.1, 3.7.9.2,
+//!    3.7.9.3, and 8.4.2.
 //! 2. `refsw-offline` (`cd4551565257e3f567e9d87f3d518be6b45d05b2`),
 //!    `src/refsw_pixel.cpp:72-147`, `src/TexCacheEntry.cpp:104-294`, and
 //!    `src/TexConv.h:105-420`. <https://github.com/skmp/refsw-offline>
 //! 3. `Flycast` (`6c97987589022eb883dcdc02c02ed69f1c44d247`),
-//!    `core/rend/gles/gles.cpp` (`pp_BumpMap` lighting and offset handling).
+//!    `core/rend/gles/gles.cpp` (`pp_BumpMap` lighting and offset handling),
+//!    `core/rend/gles/gldraw.cpp:124-133,214-234` (trilinear bias handling).
 //!    <https://github.com/flyinghead/flycast>
 //! 4. `docs/research/dc/pvr2-rounding-and-sorting.md` (§4.3),
 //!    `docs/unknowns/U-5222-dc-texture-mipmap-offsets-and-reserved-format.md`,
-//!    `docs/unknowns/U-5239-dc-pvr2-mip-level-and-bump-equations.md`, and
-//!    `docs/unknowns/U-5246-dc-pvr2-bump-and-yuv-pipeline-edges.md`.
+//!    `docs/unknowns/U-5239-dc-pvr2-mip-level-and-bump-equations.md`,
+//!    `docs/unknowns/U-5246-dc-pvr2-bump-and-yuv-pipeline-edges.md`, and
+//!    `docs/unknowns/U-5247-dc-pvr2-supersample-and-trilinear-edges.md`.
 
-use top_pvr2_format::param::FilterMode;
-pub use top_pvr2_format::param::{TextureControl, TspWord};
+pub use top_pvr2_format::param::{FilterMode, TextureControl, TspWord};
 pub use top_pvr2_format::texture::PixelFormat;
 use top_pvr2_format::texture::{
     SIZE, level_start, palette4_index, palette8_index, stride_width, twiddled_index,
@@ -113,17 +146,53 @@ use crate::scene::Snapshot;
 /// Alpha, red, green and blue.
 pub type Colour = [u8; 4];
 
+/// Screen-space partial derivatives `[∂/∂x, ∂/∂y]` of base-level texel
+/// coordinates `(u, v)`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct UvJacobian {
+    /// `[∂u/∂x, ∂u/∂y]` in base-level texels per screen pixel.
+    pub du: [Real; 2],
+    /// `[∂v/∂x, ∂v/∂y]` in base-level texels per screen pixel.
+    pub dv: [Real; 2],
+}
+
+impl UvJacobian {
+    /// Squared texel-to-pixel footprint `D²` (quirk 10, U-5239).
+    ///
+    /// When `exact` is false (`ISP/TSP.dcalc_ctrl = 0`), returns the Jacobian
+    /// area `|∂u/∂x · ∂v/∂y − ∂u/∂y · ∂v/∂x|`. When `exact` is true
+    /// (`ISP/TSP.dcalc_ctrl = 1`), returns the squared maximum screen-axis
+    /// gradient `max((∂u/∂x)² + (∂v/∂x)², (∂u/∂y)² + (∂v/∂y)²)`.
+    #[must_use]
+    pub fn squared_footprint(self, exact: bool) -> Real {
+        let [du_x, du_y] = self.du;
+        let [dv_x, dv_y] = self.dv;
+        if exact {
+            let step_sq = |a: Real, b: Real| a * a + b * b;
+            let along_x = step_sq(du_x, dv_x);
+            let along_y = step_sq(du_y, dv_y);
+            if along_x.is_nan() || along_y.is_nan() {
+                Real::ZERO
+            } else {
+                along_x.max(along_y)
+            }
+        } else {
+            (du_x * dv_y - du_y * dv_x).abs()
+        }
+    }
+}
+
 /// Mip-map level selection passed to [`Texture::sample_mip`].
 ///
-/// `PVR-17` will compute this per pixel or per polygon from the texture
-/// coordinate derivatives, `ISP/TSP.dcalc_ctrl` and `TSP.mipmap_d_adjust`
-/// (U-5239). Until those equations are settled, shading passes [`Self::BASE`].
+/// Computed per pixel from the perspective-correct texture-coordinate
+/// [`UvJacobian`], `ISP/TSP.dcalc_ctrl`, and `TSP.mipmap_d_adjust` (quirk 10,
+/// U-5239).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MipSelection {
     /// Zero-based mip-map level (`0` = largest, `levels - 1` = 1×1).
     pub level: u32,
     /// Fractional blend weight (`0..=255`) towards `level + 1` for two-pass
-    /// trilinear filtering (`PVR-17`, U-5239).
+    /// trilinear filtering (quirk 11, U-5239).
     pub fraction: u8,
 }
 
@@ -138,6 +207,56 @@ impl MipSelection {
     #[must_use]
     pub const fn exact(level: u32) -> Self {
         Self { level, fraction: 0 }
+    }
+
+    /// Selects a mip-map level and trilinear blend fraction from a squared
+    /// footprint `D²`, the unsigned 2.2 fixed-point `TSP.mipmap_d_adjust`
+    /// (`4` = `1.0`), and the number of stored mip levels (quirk 10, U-5239).
+    #[must_use]
+    pub fn from_d_squared(d_sq: Real, d_adjust: u32, levels: u32) -> Self {
+        let adjust = d_adjust & 0xF;
+        if levels <= 1 || adjust == 0 {
+            return Self::BASE;
+        }
+        // `(adjust / 4)² = adjust² / 16` is exact in binary32 for `0..=15`.
+        let scale_sq = Real::from_whole(adjust * adjust) * Real::power_of_two(-4);
+        let adj_sq = d_sq * scale_sq;
+        if adj_sq.is_nan() || adj_sq <= Real::ONE {
+            return Self::BASE;
+        }
+        let max_level = levels - 1;
+        let raw = adj_sq.bits();
+        let raw_exp = bits(raw, 23, 8);
+        if raw_exp == 0xFF {
+            return Self::exact(max_level);
+        }
+        let unbiased = raw_exp - 127;
+        let level = unbiased >> 1;
+        if level >= max_level {
+            return Self::exact(max_level);
+        }
+        let odd = unbiased & 1;
+        let sig = 0x0080_0000_u64 | u64::from(bits(raw, 0, 23));
+        // `sig << (9 + odd)` equals `(adj_sq / 2^(2 * level)) * 2^32` in `[2^32, 2^34)`.
+        // Its exact integer square root lies in `[65536, 131071]`, giving
+        // `D_adj / 2^level - 1` in Q16 fixed point.
+        let root = (sig << (9 + odd)).isqrt();
+        let frac_q16 = root.saturating_sub(65_536);
+        let fraction = u8::try_from(frac_q16 >> 8).unwrap_or(0xFF);
+        Self { level, fraction }
+    }
+
+    /// Selects a mip-map level and trilinear blend fraction from the
+    /// base-level [`UvJacobian`], `ISP/TSP.dcalc_ctrl`, `TSP.mipmap_d_adjust`,
+    /// and the number of stored mip levels (quirk 10, U-5239).
+    #[must_use]
+    pub fn from_jacobian(
+        jacobian: UvJacobian,
+        dcalc_exact: bool,
+        d_adjust: u32,
+        levels: u32,
+    ) -> Self {
+        Self::from_d_squared(jacobian.squared_footprint(dcalc_exact), d_adjust, levels)
     }
 }
 
@@ -323,7 +442,7 @@ impl<'a> Texture<'a> {
         self.decode(x, y).1
     }
 
-    /// Raw `(S, R)` polar angles of a bump-map texel at `(x, y)` (quirk 10).
+    /// Raw `(S, R)` polar angles of a bump-map texel at `(x, y)` (quirk 12).
     #[must_use]
     pub fn bump_angles(&self, x: u32, y: u32) -> (u8, u8) {
         let [rotation, elevation, ..] = self.stored(x, y).to_le_bytes();
@@ -332,7 +451,7 @@ impl<'a> Texture<'a> {
 
     /// Decodes the texel at `(x, y)` with bump-map offset parameters
     /// `[K1, K2, K3, Q]` when the format is [`PixelFormat::BumpMap`]; behaves
-    /// like [`Self::texel`] for all other formats (quirk 10).
+    /// like [`Self::texel`] for all other formats (quirk 12).
     #[must_use]
     pub fn bump_texel(&self, x: u32, y: u32, offset: Colour) -> Colour {
         if self.format() == PixelFormat::BumpMap {
@@ -394,7 +513,7 @@ impl<'a> Texture<'a> {
 
     /// The filtered colour at a position in texels of the current level,
     /// evaluating bump-map brightness against `[K1, K2, K3, Q]` when the
-    /// format is [`PixelFormat::BumpMap`] (quirk 10).
+    /// format is [`PixelFormat::BumpMap`] (quirk 12).
     #[must_use]
     pub fn sample_bump(&self, u: Real, v: Real, offset: Colour) -> Colour {
         self.sample_mip_with_offset(u, v, MipSelection::exact(self.mip_level()), offset)
@@ -410,8 +529,7 @@ impl<'a> Texture<'a> {
     }
 
     /// The filtered colour at `(u, v)` (in texels of the current level) using
-    /// an explicit [`MipSelection`] (hook for `PVR-17`; automatic level
-    /// calculation and trilinear pass weighting remain open in U-5239).
+    /// an explicit [`MipSelection`] (quirks 8, 10, and 11).
     #[must_use]
     pub fn sample_mip(&self, u: Real, v: Real, selection: MipSelection) -> Colour {
         self.sample_mip_inner(u, v, selection, None)
@@ -419,7 +537,7 @@ impl<'a> Texture<'a> {
 
     /// The filtered colour at `(u, v)` (in texels of the current level) using
     /// an explicit [`MipSelection`] and bump-map offset parameters
-    /// `[K1, K2, K3, Q]` (quirk 10).
+    /// `[K1, K2, K3, Q]` (quirks 10, 11, and 12).
     #[must_use]
     pub fn sample_mip_with_offset(
         &self,
@@ -438,20 +556,54 @@ impl<'a> Texture<'a> {
         selection: MipSelection,
         bump_offset: Option<Colour>,
     ) -> Colour {
-        if self.is_mipmapped() {
-            let target = selection.level.min(self.levels() - 1);
-            if target != self.mip_level() {
-                let selected = self.level(target).unwrap_or(*self);
-                let shift = i32::try_from(self.mip_level()).unwrap_or(0)
-                    - i32::try_from(target).unwrap_or(0);
-                let scale = Real::power_of_two(shift);
-                return selected.sample_current(u * scale, v * scale, bump_offset);
-            }
+        let filter = self.tsp.filter();
+        if !self.is_mipmapped() {
+            // Non-mip-mapped textures (including raster/stride) ignore mip level
+            // and treat both trilinear passes as point sampling (quirks 4 and 8).
+            return self.sample_filtered(u, v, filter == FilterMode::Bilinear, bump_offset);
         }
-        self.sample_current(u, v, bump_offset)
+
+        let max_level = self.levels() - 1;
+        let (target, weight) = match filter {
+            FilterMode::Point | FilterMode::Bilinear => (selection.level.min(max_level), 256),
+            FilterMode::TrilinearA => (
+                selection.level.min(max_level),
+                256 - u32::from(selection.fraction),
+            ),
+            FilterMode::TrilinearB => {
+                let weight = u32::from(selection.fraction);
+                if weight == 0 {
+                    return [0; 4];
+                }
+                (selection.level.saturating_add(1).min(max_level), weight)
+            }
+        };
+
+        let bilinear_mode = filter != FilterMode::Point;
+        let colour = if target == self.mip_level() {
+            self.sample_filtered(u, v, bilinear_mode, bump_offset)
+        } else {
+            let selected = self.level(target).unwrap_or(*self);
+            let shift =
+                i32::try_from(self.mip_level()).unwrap_or(0) - i32::try_from(target).unwrap_or(0);
+            let scale = Real::power_of_two(shift);
+            selected.sample_filtered(u * scale, v * scale, bilinear_mode, bump_offset)
+        };
+
+        if weight == 256 {
+            colour
+        } else {
+            trilinear_scale(colour, weight)
+        }
     }
 
-    fn sample_current(&self, u: Real, v: Real, bump_offset: Option<Colour>) -> Colour {
+    fn sample_filtered(
+        &self,
+        u: Real,
+        v: Real,
+        bilinear_mode: bool,
+        bump_offset: Option<Colour>,
+    ) -> Colour {
         let half = bit(self.snapshot.registers.half_offset, 2);
         let fixed = |position: Real| {
             let scaled = position * Real::from_whole(256);
@@ -482,15 +634,11 @@ impl<'a> Texture<'a> {
                 _ => self.texel(x, y),
             }
         };
-        let mip_mapped = self.is_mipmapped();
-        let mut colour = match self.tsp.filter() {
-            FilterMode::Point => texel(0, 0),
-            FilterMode::TrilinearA | FilterMode::TrilinearB if !mip_mapped => texel(0, 0),
-            FilterMode::Bilinear | FilterMode::TrilinearA => {
-                let texels = [texel(0, 0), texel(1, 0), texel(0, 1), texel(1, 1)];
-                bilinear(texels, u.rem_euclid(256), v.rem_euclid(256))
-            }
-            FilterMode::TrilinearB => [0; 4],
+        let mut colour = if bilinear_mode {
+            let texels = [texel(0, 0), texel(1, 0), texel(0, 1), texel(1, 1)];
+            bilinear(texels, u.rem_euclid(256), v.rem_euclid(256))
+        } else {
+            texel(0, 0)
         };
         if !is_bump && self.tsp.ignore_texture_alpha() {
             colour[0] = 0xFF;
@@ -512,6 +660,15 @@ fn place(position: i32, size: u32, clamp: bool, flip: bool) -> u32 {
     } else {
         position & last
     }
+}
+
+/// Scales each channel of `colour` by `weight / 256` (`weight` in `0..=256`)
+/// for two-pass trilinear filtering (quirk 11).
+fn trilinear_scale(colour: Colour, weight: u32) -> Colour {
+    colour.map(|channel| {
+        let scaled = (u32::from(channel) * weight) >> 8;
+        u8::try_from(scaled).unwrap_or(0xFF)
+    })
 }
 
 /// Mixes the texels top left, top right, bottom left and bottom right. The
@@ -581,7 +738,7 @@ pub fn yuv_to_rgb(y: u8, u: u8, v: u8) -> Colour {
 }
 
 /// Unpacks the 8-bit polar angles `(S, R)` from a 16-bit bump-map texel word:
-/// elevation `S` in bits 15:8 and azimuth `R` in bits 7:0 (quirk 10).
+/// elevation `S` in bits 15:8 and azimuth `R` in bits 7:0 (quirk 12).
 #[must_use]
 pub const fn bump_angles(word: u16) -> (u8, u8) {
     let [rotation, elevation] = word.to_le_bytes();
@@ -590,7 +747,7 @@ pub const fn bump_angles(word: u16) -> (u8, u8) {
 
 /// Evaluates the `PowerVR2` bump-map brightness `I` from texel angles
 /// `(elevation, rotation)` (`S`, `R`) and offset parameters
-/// `[K1, K2, K3, Q]` using deterministic Q15 lookup tables (quirk 10, U-5239).
+/// `[K1, K2, K3, Q]` using deterministic Q15 lookup tables (quirk 12, U-5239).
 #[must_use]
 pub fn bump_intensity(elevation: u8, rotation: u8, offset: Colour) -> u8 {
     let [k1, k2, k3, azimuth] = offset;
@@ -609,7 +766,7 @@ pub fn bump_intensity(elevation: u8, rotation: u8, offset: Colour) -> u8 {
 
 /// Converts a bump-map texel `(elevation, rotation)` and offset parameters
 /// `[K1, K2, K3, Q]` to its ARGB8888 texture colour `[I, 255, 255, 255]`
-/// (quirk 10).
+/// (quirk 12).
 #[must_use]
 pub fn bump_colour(elevation: u8, rotation: u8, offset: Colour) -> Colour {
     [
