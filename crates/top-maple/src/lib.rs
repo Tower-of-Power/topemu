@@ -15,8 +15,9 @@
 //! system chip crate; this crate holds what travels: the table entry and
 //! frame codec ([`frame`]), the function codes and the device status block
 //! ([`function`]), the device contract with the controller condition
-//! ([`device`]), the standard controller ([`controller`]), and the
-//! protocol-level Visual Memory Unit ([`vmu`]).
+//! ([`device`]), the standard controller ([`controller`]), the
+//! protocol-level Visual Memory Unit ([`vmu`]), and the protocol-level
+//! vibration pack ([`vibration`]).
 //!
 //! ## Frame format
 //!
@@ -74,6 +75,8 @@
 //! - U-5274: byte order of two status fields, the free status, and replies
 //!   to malformed requests.
 //! - U-5275: flash-programming busy interval after a VMU phase acknowledge.
+//! - U-5276: vibration direction polarity, frequency/auto-stop scaling, and
+//!   auxiliary function details.
 //!
 //! ## References
 //!
@@ -109,12 +112,17 @@ pub mod controller;
 pub mod device;
 pub mod frame;
 pub mod function;
+pub mod vibration;
 pub mod vmu;
 
 pub use controller::Controller;
 pub use device::{ControllerCondition, Device, Reply};
 pub use frame::{Address, Command, Header, MAX_PAYLOAD_WORDS, TableEntry, TablePattern};
 pub use function::{DeviceInfo, FunctionSet};
+pub use vibration::{
+    Direction as VibrationDirection, Effect as VibrationEffect, MEDIA_INFO as VIBRATION_MEDIA_INFO,
+    Ramp as VibrationRamp, State as VibrationState, VibrationPack,
+};
 pub use vmu::{
     Buttons as VmuButtons, FLASH_LEN as VMU_FLASH_LEN, FlashStorage as VmuFlash,
     SCREEN_DESC as VMU_SCREEN_DESC, State as VmuState, Vmu, format_default_flash,
