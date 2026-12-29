@@ -56,6 +56,7 @@ use core::slice::from_mut;
 use top_pvr2_format::region::{RegionControl, TILE_PIXELS};
 use top_pvr2_format::{VramGeometry, bit, bits};
 
+use crate::cache::TextureCache;
 use crate::scale::{Line, Scaler};
 use crate::scene::{Registers, Snapshot};
 use crate::series::{Canvas, Series};
@@ -87,6 +88,38 @@ pub fn render_with(snapshot: &Snapshot<'_>, memory: &mut [u8], geometry: VramGeo
     while !series.deal(snapshot, from_mut(&mut canvas)).is_empty() {
         canvas.draw(snapshot);
         series.collect(snapshot, from_mut(&mut canvas), memory);
+    }
+}
+
+/// Draws all tiles of `snapshot` into `memory`, serving decoded texture levels
+/// through `cache` (fast path `PVR-23`, pixel-for-pixel identical to
+/// [`render`]).
+///
+/// # Panics
+///
+/// When a memory is shorter than `snapshot.geometry().bytes()`.
+pub fn render_cached(snapshot: &Snapshot<'_>, memory: &mut [u8], cache: &mut TextureCache) {
+    render_with_cache(snapshot, memory, snapshot.geometry(), cache);
+}
+
+/// Draws all tiles of `snapshot` into `memory` under an explicit `geometry`,
+/// serving decoded texture levels through `cache` (fast path `PVR-23`,
+/// pixel-for-pixel identical to [`render_with`]).
+///
+/// # Panics
+///
+/// When a memory is shorter than `geometry.bytes()`.
+pub fn render_with_cache(
+    snapshot: &Snapshot<'_>,
+    memory: &mut [u8],
+    geometry: VramGeometry,
+    cache: &mut TextureCache,
+) {
+    let mut series = Series::new_with(&snapshot.registers, geometry);
+    let mut canvas = Canvas::default();
+    while !series.deal(snapshot, from_mut(&mut canvas)).is_empty() {
+        canvas.draw_cached(snapshot, cache);
+        series.collect_cached(snapshot, from_mut(&mut canvas), memory, cache);
     }
 }
 
