@@ -56,6 +56,7 @@ fn bank_state(view: &NeoSystemDebug) -> Value {
         "p_bank": banks.p_bank,
         "p_bank_base": banks.p_bank_base,
         "z80_banks": banks.z80_banks,
+        "z80_fixed_source": if banks.z80_source_cartridge { "M1" } else { "SM1" },
         "z80_windows": [0xf000, 0xe000, 0xc000, 0x8000],
         "latch_bits": latch.latch_bits,
         "q1_vectors_latch": latch.cartridge_vectors,

@@ -170,6 +170,7 @@
 //! core's stoppable run (ADR-0013 §§2–3), which retains only the prefix up to
 //! the stop. Its PCM is published once, for that prefix.
 
+use crate::neogeo::cycles::Cycles;
 use alloc::{
     boxed::Box,
     collections::{BTreeMap, VecDeque},
@@ -486,6 +487,7 @@ pub(crate) struct NeoMark {
     bus: usize,
     pcs: [Option<u32>; 2],
     stage: StageMark,
+    cycles: Option<(usize, u64)>,
 }
 
 /// The board-independent rule set: instruction and access rules, one step, the
@@ -493,6 +495,7 @@ pub(crate) struct NeoMark {
 #[derive(Default)]
 #[allow(clippy::struct_excessive_bools)] // Independent debugger control flags.
 pub(crate) struct NeoObserver {
+    pub(crate) cycles: Option<Box<Cycles>>,
     rules: BTreeMap<RuleId, Rule>,
     /// The addresses of each source-line rule, sorted by the line's code.
     source_pcs: BTreeMap<RuleId, Vec<u32>>,
@@ -559,6 +562,17 @@ impl Observer for NeoObserver {
     const STACK_BOUNDARIES: bool = true;
     const NEO_BUS_TELEMETRY: bool = true;
     const RULE_EVENTS: bool = true;
+    const PHYSICAL_EVIDENCE: bool = true;
+
+    fn wants_physical_evidence(&self) -> bool {
+        self.cycles.is_some()
+    }
+
+    fn record_evidence(&mut self, row: &top_core::observe::EvidenceRecord) {
+        if let Some(cycles) = &mut self.cycles {
+            cycles.append(row);
+        }
+    }
 
     fn wants_pc_registers(&self, master: u8, _pc: u32) -> bool {
         self.stage.wants_registers(master)
@@ -799,6 +813,7 @@ impl Rewind for NeoObserver {
             bus: self.bus_events.len(),
             pcs: self.pcs,
             stage: self.stage.mark(),
+            cycles: self.cycles.as_deref_mut().map(Rewind::mark),
         }
     }
 
@@ -808,6 +823,9 @@ impl Rewind for NeoObserver {
         self.bus_events.truncate(mark.bus);
         self.pcs = mark.pcs;
         self.stage.rewind(&mark.stage);
+        if let (Some(cycles), Some(position)) = (&mut self.cycles, &mark.cycles) {
+            cycles.rewind(position);
+        }
     }
 }
 
@@ -881,6 +899,13 @@ impl Default for NeoDebugger {
 }
 
 impl NeoDebugger {
+    /// A host edit or discontinuity starts another cycle history at this cut.
+    pub(crate) fn reset_cycles(&mut self) {
+        if let Some(cycles) = &mut self.exec.obs.cycles {
+            cycles.clear();
+        }
+    }
+
     /// The D10 session gate: an active integrity claim refuses the debugger.
     pub(crate) const fn admit(claimed: bool) -> Result<(), DebugError> {
         if claimed {
@@ -905,6 +930,7 @@ impl NeoDebugger {
             || self.analysis.active()
             || self.events.is_some()
             || self.exec.obs.vgm_on
+            || self.exec.obs.cycles.is_some()
     }
 
     /// Whether a step is still armed after a stop.
@@ -986,6 +1012,7 @@ impl NeoDebugger {
         self.exec.obs.bus_events.clear();
         self.exec.obs.stage.clear();
         self.analysis.discontinuity();
+        self.reset_cycles();
         if let Some(log) = &mut self.bus {
             self.bus_epoch = self.bus_epoch.wrapping_add(1);
             log.discontinuity(self.bus_epoch);
@@ -1001,6 +1028,7 @@ impl NeoDebugger {
     /// Drop every rule and step, for an integrity claim.
     pub(crate) fn reset(&mut self) {
         self.loaded();
+        self.exec.obs.cycles = None;
         let ids: Vec<_> = self.exec.obs.rules.keys().copied().collect();
         for id in ids {
             self.exec.obs.rules.remove(&id);
@@ -1237,6 +1265,7 @@ impl NeoDebugger {
     pub(crate) fn observe_from<B: NeoBoard>(&mut self, board: &B, cut: Time) {
         let gap = self.observed_until != Some(cut);
         if gap {
+            self.reset_cycles();
             self.exec.obs.mux.reset_stack(
                 [NeoCpu::M68k, NeoCpu::Z80]
                     .map(|cpu| board.location_pc(cpu).map(|_| stack_level(board, cpu))),
@@ -1680,6 +1709,7 @@ impl NeoDebugger {
         if changes.is_empty() {
             return false;
         }
+        self.reset_cycles();
         self.mutations.append(
             TranscriptEntry {
                 seq: 0,

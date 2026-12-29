@@ -63,6 +63,7 @@ use crate::{
 mod achievements;
 #[cfg(test)]
 mod achievements_tests;
+pub(crate) mod cycles;
 mod debug;
 mod state;
 #[cfg(test)]
@@ -1079,14 +1080,19 @@ impl NeoGeoSession {
         default_write_protected: bool,
     ) -> Result<Result<(), crate::NeoGeoOpenError>, SubmitError> {
         let saves = self.saves.as_mut().ok_or(SubmitError::Invalid)?;
-        saves.insert_card_at(
+        let result = saves.insert_card_at(
             &mut self.system,
             at,
             card_id,
             loaded_sealed,
             expected_head,
             default_write_protected,
-        )
+        )?;
+        // The card image changes immediately, even for a future input edge.
+        if result.is_ok() {
+            self.debug.reset_cycles();
+        }
+        Ok(result)
     }
 
     /// Eject the currently active card via [`NeoGeoSaves`] at `at`.
@@ -1147,6 +1153,7 @@ impl NeoGeoSession {
         if !self.saves_detached() && self.system.neogeo_card_bytes() != bytes {
             let write_protected = self.system.neogeo_card().write_protected();
             self.system.neogeo_replace_card(bytes, write_protected);
+            self.debug.reset_cycles();
             if self.cut().edge != 0 {
                 self.cold_boot_invalidated = true;
             }
@@ -1295,7 +1302,11 @@ impl NeoGeoSession {
         if self.integrity_claim.is_some() {
             return false;
         }
-        apply_cheats(&mut self.system, &self.cheats)
+        let changed = apply_cheats(&mut self.system, &self.cheats);
+        if changed {
+            self.debug.reset_cycles();
+        }
+        changed
     }
 
     #[must_use]
@@ -1429,9 +1440,7 @@ impl NeoGeoSession {
         self.speculative |= ctl.phase == ExecutionPhase::Speculative;
         self.digests = None;
         self.picture.info = None;
-        if self.integrity_claim.is_none() {
-            apply_cheats(&mut self.system, &self.cheats);
-        }
+        self.apply_cheats_field();
         let has_preview = self.system.neogeo_has_preview_mix();
         let mut audio = OutputAudio {
             capture: &mut self.pcm,
@@ -2043,6 +2052,9 @@ fn debug_play(
 ) -> Result<(), StopReason> {
     use top_core::RunOutcome::{DeviceStopped, MediaFault, Reached, Stopped};
     debug.observe_from(system, system.cut());
+    if let Some(cycles) = &mut debug.exec.obs.cycles {
+        cycles.begin(system);
+    }
     debug.exec.stopping = true;
     let outcome =
         system.run_neogeo_stoppable_with_audio(&mut debug.exec, target, recovery, endpoint, audio);

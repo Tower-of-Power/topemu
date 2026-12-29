@@ -339,10 +339,14 @@ impl MemoryCard {
     /// normal space.
     #[must_use]
     pub fn read_word(self, bytes: &[u8], address: u32, normal_space: bool) -> u16 {
-        if !self.inserted || !normal_space {
-            return CARD_OPEN_WORD;
-        }
-        0xff00 | u16::from(bytes[card_index(address)])
+        self.read_index(address, normal_space)
+            .map_or(CARD_OPEN_WORD, |i| 0xff00 | u16::from(bytes[i]))
+    }
+
+    /// Card byte on the low lane of a word read, when driven.
+    #[must_use]
+    pub fn read_index(self, address: u32, normal_space: bool) -> Option<usize> {
+        (self.inserted && normal_space).then(|| card_index(address))
     }
 
     /// Target byte index in the 2 KiB card image for a 68000 write, or `None`

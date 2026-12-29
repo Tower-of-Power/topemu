@@ -7,6 +7,8 @@
 //! Where a one-tick gap is not a legal CPU edge, the nearest legal edge is
 //! used and the test says so.
 
+mod backing;
+
 use super::prelude::*;
 use super::tests::{BOARDS, at, boot, boot_with, firmware, run, tamper};
 use super::{

@@ -1023,6 +1023,14 @@ fn inspect_twice(server: &mut Server) -> Value {
     assert_eq!(banks["p_bank"], view.banks.p_bank);
     assert_eq!(banks["p_bank_base"], view.banks.p_bank_base);
     assert_eq!(banks["z80_banks"], json!(view.banks.z80_banks));
+    assert_eq!(
+        banks["z80_fixed_source"],
+        if view.banks.z80_source_cartridge {
+            "M1"
+        } else {
+            "SM1"
+        }
+    );
     assert_eq!(banks["link_status"], json!(view.banks.link_status));
     assert_eq!(banks["protection"]["chip"], view.protection.chip);
     assert_eq!(banks["fix_bank"], view.banks.fix_bank);
@@ -1050,6 +1058,7 @@ fn mcp_neogeo_aes_latches_are_distinct_from_fix_routing() {
     assert_eq!(boot["q1_vectors_latch"], false);
     assert_eq!(boot["q5_source_latch"], false);
     assert_eq!(boot["fix_source"], "cartridge");
+    assert_eq!(boot["z80_fixed_source"], "M1");
     assert_eq!(boot["z80_windows"], json!([0xf000, 0xe000, 0xc000, 0x8000]));
     assert_eq!(boot["z80_banks"], json!([30, 14, 6, 2]));
     for key in ["dips", "rtc", "backup_ram"] {
@@ -1066,6 +1075,7 @@ fn mcp_neogeo_mvs_tracks_unequal_and_empty_slots() {
         let first = inspect_twice(&mut server);
         assert_eq!(first["slot_count"], 2);
         assert_eq!(first["active_slot"], 0);
+        assert_eq!(first["z80_fixed_source"], "SM1");
         assert_eq!(first["p_bank_base"], 0);
         assert!(first["link_status"].is_number());
         call(&mut server, "run.step_frames", json!({"frames": 1})).unwrap();
@@ -1073,6 +1083,7 @@ fn mcp_neogeo_mvs_tracks_unequal_and_empty_slots() {
         assert_eq!(switched["active_slot"], 1);
         assert_eq!(switched["cartridge_present"], second.is_some());
         assert_eq!(switched["q5_source_latch"], false);
+        assert_eq!(switched["z80_fixed_source"], "M1");
         assert_eq!(switched["fix_source"], "board");
         assert_eq!(switched["palette_bank"], 1);
         assert!(switched["link_status"].is_null());

@@ -1102,7 +1102,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     ),
     tool(
         "neogeo.banks",
-        "Inspect the active Neo Geo AES/MVS slot, banks, latches and protection without side effects.",
+        "Inspect the active Neo Geo AES/MVS slot, banks, fixed Z80 ROM source, latches and protection without side effects.",
         &[],
         neogeo::banks,
     ),

@@ -2346,3 +2346,213 @@ fn ym2610_vgm_withdrawn_pass_contributes_neither_selection_nor_writes() {
     let w = page.writes[0];
     assert_eq!((w.tick, w.bank, w.reg, w.value), (3, 0, 8, 11));
 }
+
+fn cycle_guest() -> NeoGeoSession {
+    let mut cart = synthetic_cartridge();
+    let mut p = cart.p.into_vec();
+    p.resize(0x30_0000, 0);
+    p[0x10_0000..0x10_0002].copy_from_slice(&[0x10, 0x11]);
+    p[0x20_0000..0x20_0002].copy_from_slice(&[0x20, 0x21]);
+    words(
+        &mut p,
+        0x120,
+        &[
+            0x3039, 0x0020, 0x0000, // MOVE.W $200000,D0
+            0x33fc, 1, 0x002f, 0xfff0, // select bank 1
+            0x3239, 0x0020, 0x0000, // MOVE.W $200000,D1
+            0x60fe,
+        ],
+    );
+    cart.p = p.into();
+    cart.m1[..14].copy_from_slice(&[
+        0x3a, 0x00, 0xf0, // LD A,($F000)
+        0x01, 0x08, 0x03, 0xed, 0x78, // LD BC,$0308 / IN A,(C)
+        0xd3, 0x08, // OUT ($08),A
+        0x3a, 0x00, 0xf0, 0x76, // LD A,($F000) / HALT
+    ]);
+    cart.m1[0xf000] = 0x63;
+    cart.m1[0x1800] = 0x74;
+    NeoGeoSession::boot(Board::Aes, synthetic_firmware_exec(Board::Aes), Some(cart)).unwrap()
+}
+
+#[test]
+fn retained_cycles_follow_both_bank_switches_across_replay_and_overflow() {
+    use crate::debug::neo::NEO_M68K;
+    use top_core::neogeo::NeoGeoDebugMemory as Store;
+    use top_host_api::{
+        NeoGeoProbeExt, StepUnit,
+        evidence::{EvidenceBacking, EvidencePlane, ProducerId},
+    };
+    let mut plain = cycle_guest();
+    let mut direct = cycle_guest();
+    let mut split = cycle_guest();
+    for session in [&mut direct, &mut split] {
+        session.set_neogeo_cycle_capture(true).unwrap();
+    }
+    for _ in 0..6 {
+        split
+            .step(StepUnit::Instruction { master: NEO_M68K })
+            .unwrap();
+        assert!(matches!(
+            run_one_field(&mut split).0,
+            RunOutcome::Stopped(_)
+        ));
+        let view = split.physical_evidence().unwrap().read().unwrap();
+        assert!(
+            view.records()
+                .iter()
+                .all(|r| r.part.event.at.edge < split.cut().edge)
+        );
+    }
+    for session in [&mut plain, &mut direct, &mut split] {
+        assert_eq!(run_one_field(session).0, RunOutcome::FrameDone);
+    }
+    for session in [&mut direct, &mut split] {
+        assert_eq!(session.state_hash().unwrap(), plain.state_hash().unwrap());
+        assert_eq!(session.digests(), plain.digests());
+    }
+    let a = direct.physical_evidence().unwrap().read().unwrap();
+    let b = split.physical_evidence().unwrap().read().unwrap();
+    assert_eq!(a.records(), b.records());
+    assert_eq!(a.dropped, b.dropped);
+    assert!(a.dropped > 0);
+    let samples = |master, memory: Store, address| {
+        let plane = EvidencePlane {
+            producer: ProducerId(master),
+            store: memory.cycle_store(0).unwrap(),
+        };
+        a.select(plane)
+            .unwrap()
+            .filter(|r| r.logical == address)
+            .map(|r| {
+                let EvidenceBacking::Physical(span) = r.backing else {
+                    unreachable!()
+                };
+                (span.start, r.data)
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        samples(0, Store::Program, 0x20_0000),
+        [(0x10_0000, 0x1110), (0x20_0000, 0x2120)]
+    );
+    assert_eq!(
+        samples(1, Store::M1, 0xf000),
+        [(0xf000, 0x63), (0x1800, 0x74)]
+    );
+    assert_eq!(direct.neogeo_cycle_seed().unwrap().banks.p_bank, 0);
+    assert_eq!(direct.neogeo_system_view().unwrap().banks.p_bank, 1);
+}
+
+#[test]
+fn cycle_capture_seeds_mid_run_restarts_on_load_and_respects_the_gate() {
+    use top_host_api::NeoGeoProbeExt;
+    let mut session = cycle_guest();
+    assert!(matches!(
+        session.physical_evidence().unwrap().read(),
+        Err(DebugError::Unavailable)
+    ));
+    let mut initial = BytesSink(Vec::new());
+    session
+        .save_state(StateContext::File, &mut initial)
+        .unwrap();
+    assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
+    let before = session.state_hash().unwrap();
+    session.set_neogeo_cycle_capture(true).unwrap();
+    let seed = session.neogeo_cycle_seed().unwrap();
+    assert_eq!(seed.cut, session.cut());
+    assert_eq!(seed.banks.p_bank_base, 0x20_0000);
+    assert_eq!(seed.banks.z80_banks[0], 3);
+    assert!(seed.banks.z80_source_cartridge);
+    assert_eq!(seed, session.neogeo_cycle_seed().unwrap());
+    assert_eq!(before, session.state_hash().unwrap());
+    assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
+    assert!(
+        !session
+            .physical_evidence()
+            .unwrap()
+            .read()
+            .unwrap()
+            .records()
+            .is_empty()
+    );
+    session
+        .load_state(StateContext::File, StateSource::Bytes(&initial.0))
+        .unwrap();
+    assert!(
+        session
+            .physical_evidence()
+            .unwrap()
+            .read()
+            .unwrap()
+            .records()
+            .is_empty()
+    );
+    let restored = session.neogeo_cycle_seed().unwrap();
+    assert_eq!(restored.cut, session.cut());
+    assert_eq!(restored.banks.p_bank_base, 0x10_0000);
+    assert_eq!(restored.banks.z80_banks[0], 30);
+    session.set_neogeo_cycle_capture(false).unwrap();
+    assert_eq!(session.neogeo_cycle_seed(), Err(DebugError::Unavailable));
+    let mut claimed = boot_aes();
+    claimed
+        .enter_integrity_claim(IntegrityClaim::Hardcore)
+        .unwrap();
+    assert_eq!(
+        claimed.set_neogeo_cycle_capture(true),
+        Err(DebugError::Refused)
+    );
+    assert!(matches!(
+        claimed.physical_evidence().unwrap().read(),
+        Err(DebugError::Refused)
+    ));
+}
+
+#[test]
+fn only_a_successful_card_replacement_restarts_cycle_history() {
+    use top_host_api::NeoGeoProbeExt;
+    let mut session = boot_mvs_with_saves(ClockChoice::Fixed(BASE_CAL));
+    session.set_neogeo_cycle_capture(true).unwrap();
+    let initial = session.neogeo_cycle_seed().unwrap();
+    assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
+    let cut = session.cut();
+    let replacement = CardId([0xbb; 16]);
+    assert!(
+        session
+            .insert_card_at(cut, replacement, Some(&[]), 0, false)
+            .unwrap()
+            .is_err()
+    );
+    assert_eq!(session.neogeo_cycle_seed().unwrap(), initial);
+    let view = session.physical_evidence().unwrap().read().unwrap();
+    assert!(!view.records().is_empty());
+    session
+        .insert_card_at(cut, replacement, None, 0, false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(session.neogeo_cycle_seed().unwrap().cut, cut);
+    let view = session.physical_evidence().unwrap().read().unwrap();
+    assert!(view.records().is_empty());
+    assert_eq!(view.dropped, 0);
+}
+
+#[test]
+fn out_of_band_edits_restart_cycle_history_at_the_current_cut() {
+    use top_host_api::NeoGeoProbeExt;
+    let mut session = boot_aes();
+    session.set_neogeo_cycle_capture(true).unwrap();
+    for edit in 0..3 {
+        assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
+        let cut = session.cut();
+        assert_ne!(session.neogeo_cycle_seed().unwrap().cut, cut);
+        match edit {
+            0 => session.neogeo_write_debug_dips([0x12, 0x34]).unwrap(),
+            1 => session.ym2610_send_sound_command(0x56).unwrap(),
+            _ => session.import_libretro_card(&[0x78; MEMCARD_BYTES]),
+        }
+        assert_eq!(session.neogeo_cycle_seed().unwrap().cut, cut);
+        let view = session.physical_evidence().unwrap().read().unwrap();
+        assert!(view.records().is_empty());
+        assert_eq!(view.dropped, 0);
+    }
+}
