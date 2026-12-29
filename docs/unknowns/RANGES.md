@@ -58,6 +58,7 @@ one plan take numbers from the sub-range of their own component.
 | U-5840..U-5899 | [Sega NAOMI and NAOMI 2](../research/naomi/plan.md) | — | arcade | Mainboard and G1 U-5840..U-5849, DIMM U-5850..U-5859, MIE and JVS U-5860..U-5869, ELAN and CLX2 U-5870..U-5879, multiboard and links U-5880..U-5889, spare U-5890..U-5899 |
 | U-5900..U-5939 | [Sammy Atomiswave](../research/atomiswave/plan.md) | — | arcade | Motherboard and boot U-5900..U-5909, cartridge and G1 U-5910..U-5919, cabinet and expansion I/O U-5920..U-5929, A/V and communications U-5930..U-5939 |
 | U-5940..U-5979 | [IGS PGM](../research/pgm/plan.md) | — | arcade | Motherboard and I/O U-5940..U-5949, IGS023 video U-5950..U-5959, ICS2115 U-5960..U-5969, cartridges and protection U-5970..U-5979 |
+| U-6210..U-6229 | [Sega System E](../research/system-e/plan.md) | — | arcade | Board, clocks and banking U-6210..U-6213; dual 315-5124 video, sync and IRQs U-6214..U-6217; dual PSG audio U-6218..U-6219; MC-8123 protection U-6220..U-6222; controls, cabinets and DIPs U-6223..U-6226; spare U-6227..U-6229 |
 | U-6230..U-6249 | [American Laser Games 3DO arcade](../research/tdo-arcade/plan.md) | — | arcade | Board, BIOS and Coyote I/O U-6230..U-6235; lightgun, trackball and cabinet inputs U-6236..U-6241; media, NVRAM and A/V U-6242..U-6246; spare U-6247..U-6249 |
 | U-6295 | OKI MSM6295 shared chip | — | msm6295 | |
 
