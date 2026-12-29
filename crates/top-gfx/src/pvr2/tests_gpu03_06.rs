@@ -684,9 +684,9 @@ fn build_all_fog_modes_scene() -> TestScene {
     });
     // Quad 3: LookUpTable2 (replaces RGB with FOG_COL_RAM and alpha with fog table)
     // blended via SrcAlpha / InvSrcAlpha over opaque green base!
-    let q_table2_backdrop =
+    let q_mode_three_backdrop =
         scene.store_flat_quad(ALWAYS, REPLACE, [48, 0, 64, 32], 0.4, 0xFF20_C040, false);
-    let q_table2_fog = scene.store_flat_quad(
+    let q_fog_mode_three = scene.store_flat_quad(
         0,
         SRC_ALPHA | DST_INV_SRC_ALPHA | FOG_TABLE2 | USE_ALPHA,
         [48, 0, 64, 32],
@@ -695,10 +695,10 @@ fn build_all_fog_modes_scene() -> TestScene {
         false,
     );
 
-    for entry in [q_none, q_table_fog, q_vert, q_table2_backdrop] {
+    for entry in [q_none, q_table_fog, q_vert, q_mode_three_backdrop] {
         scene.push_all(OPAQUE, entry);
     }
-    scene.push_all(TRANSLUCENT, q_table2_fog);
+    scene.push_all(TRANSLUCENT, q_fog_mode_three);
     scene.finalize_regions();
     scene
 }
