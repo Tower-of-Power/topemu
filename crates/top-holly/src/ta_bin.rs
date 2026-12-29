@@ -83,9 +83,10 @@
 //!
 //! ## Known unknowns
 //!
-//! U-5224 (errors), U-5233 (blocks of different sizes) and U-5234 (mixed clip
-//! modes). Object list set
-//! parameters are ignored. The contents of `TA_OL_POINTERS` are not implemented. Tiles past the 600 pointers of the chip get no list.
+//! U-5224 (errors), U-5233 (blocks of different sizes), U-5234 (mixed clip
+//! modes), and U-5841 (16 MiB NAOMI narrow-view page/bank layout). Object list
+//! set parameters are ignored. The contents of `TA_OL_POINTERS` are not
+//! implemented. Tiles past the 600 pointers of the chip get no list.
 //!
 //! ## References
 //!
@@ -94,6 +95,10 @@
 //! 2. `KallistiOS`, `pvr_misc.c` and `pvr_buffers.c`.
 //!    <https://github.com/KallistiOS/KallistiOS>
 //! 3. Sega Enterprises, *Dreamcast / `Dev.Box` System Architecture*.
+//! 4. `docs/research/naomi/README.md` §§1, 3, `docs/research/naomi/plan.md`
+//!    §2.2, and `docs/unknowns/U-5841-naomi-vram-banks.md` (16 MiB CLX2 VRAM
+//!    geometry, citing MAME `src/mame/sega/naomi.cpp:1313–1320,1532–1537` and
+//!    Flycast `core/hw/pvr/pvr_mem.h:21–34`).
 
 use top_pvr2_format::param::{
     Colour, ListType, ModifierTriangle, Pcw, PolygonGlobal, PolygonKind, SpriteGlobal,
@@ -108,7 +113,7 @@ use crate::core_regs::{
 };
 use crate::sb::{Interrupts, error};
 use crate::ta::{InputState, Parameter, UNIT_WORDS};
-use crate::vram::{self, Path, SIZE, TextureMemory};
+use crate::vram::{self, Path, TextureMemory, VramGeometry};
 
 /// End of an object list.
 const END_MARK: u32 = 0xF000_0000;
@@ -267,15 +272,27 @@ struct Target<'a, M: TextureMemory + ?Sized> {
     regs: &'a mut CoreRegs,
     memory: &'a mut M,
     irq: &'a mut Interrupts,
+    geometry: VramGeometry,
 }
 
 impl<M: TextureMemory + ?Sized> Target<'_, M> {
     fn load(&self, address: u32) -> u32 {
-        u32::from_le_bytes(vram::read(self.memory.bytes(), Path::Narrow, address))
+        u32::from_le_bytes(vram::read_with(
+            self.memory.bytes(),
+            Path::Narrow,
+            address,
+            self.geometry,
+        ))
     }
 
     fn store(&mut self, address: u32, word: u32) {
-        vram::write(self.memory, Path::Narrow, address, &word.to_le_bytes());
+        vram::write_with(
+            self.memory,
+            Path::Narrow,
+            address,
+            &word.to_le_bytes(),
+            self.geometry,
+        );
     }
 
     fn columns(&self) -> u32 {
@@ -301,7 +318,7 @@ impl<M: TextureMemory + ?Sized> Target<'_, M> {
                 complete = false;
                 break;
             }
-            if at < SIZE {
+            if self.geometry.contains(at) {
                 self.store(at, word);
             }
             at = at.wrapping_add(4) & WORD_ADDRESS;
@@ -950,12 +967,12 @@ impl TileAccelerator {
         };
     }
 
-    /// Takes one unit of the polygon path. `memory` is the texture memory in
-    /// the order that `vram.rs` describes.
+    /// Takes one unit of the polygon path using Dreamcast 8 MiB VRAM geometry.
+    /// `memory` is the texture memory in the order that `vram.rs` describes.
     ///
     /// # Panics
     ///
-    /// When `memory` is shorter than [`SIZE`].
+    /// When `memory` is shorter than [`vram::SIZE`].
     pub fn feed<M: TextureMemory + ?Sized>(
         &mut self,
         unit: &[u32; UNIT_WORDS],
@@ -963,11 +980,34 @@ impl TileAccelerator {
         memory: &mut M,
         irq: &mut Interrupts,
     ) {
+        self.feed_with(unit, regs, memory, irq, VramGeometry::DREAMCAST);
+    }
+
+    /// Takes one unit of the polygon path for `geometry` (`8 MiB` Dreamcast or
+    /// `16 MiB` NAOMI). `memory` is the texture memory in the order that
+    /// `vram.rs` describes.
+    ///
+    /// # Panics
+    ///
+    /// When `memory` is shorter than `geometry.bytes()`.
+    pub fn feed_with<M: TextureMemory + ?Sized>(
+        &mut self,
+        unit: &[u32; UNIT_WORDS],
+        regs: &mut CoreRegs,
+        memory: &mut M,
+        irq: &mut Interrupts,
+        geometry: VramGeometry,
+    ) {
         if self.output.gate == Gate::NextFrame {
             return;
         }
         if let Some(parameter) = self.input.feed(unit, irq) {
-            let mut target = Target { regs, memory, irq };
+            let mut target = Target {
+                regs,
+                memory,
+                irq,
+                geometry,
+            };
             self.output.take(parameter, &self.input, &mut target);
         }
     }

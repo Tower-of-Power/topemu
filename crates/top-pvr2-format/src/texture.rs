@@ -3,11 +3,13 @@
 //!
 //! ## Overview
 //!
-//! Holly has 8 MiB of texture memory in two 4 MiB banks. It holds textures,
-//! the tile accelerator's object lists and parameters, the region array and
-//! the frame buffers. Textures are addressed through the 64-bit view by the
-//! texture control word of `param.rs`. (official \[1] §2.4 and §3.6, confidence
-//! high)
+//! Holly has 8 MiB of texture memory in two 4 MiB banks on Sega Dreamcast
+//! (and Atomiswave), and 16 MiB in two 8 MiB pages of two 4 MiB banks per
+//! CLX2 on Sega NAOMI and NAOMI 2. It holds textures, the tile accelerator's
+//! object lists and parameters, the region array and the frame buffers.
+//! Textures are addressed through the 64-bit view by the texture control word
+//! of `param.rs`. (Dreamcast: official \[1] §2.4 and §3.6, confidence high;
+//! NAOMI 16 MiB population and page/bank layout: single-source \[5], U-5841)
 //!
 //! ## Formats
 //!
@@ -79,6 +81,12 @@
 //!    two views of texture memory. <https://mc.pp.se/dc/pvr.html>
 //! 4. `docs/unknowns/U-5222-dc-texture-mipmap-offsets-and-reserved-format.md`
 //!    and `docs/research/dc/pvr2-rounding-and-sorting.md` (§4.3).
+//! 5. `docs/research/naomi/README.md` §§1, 3, `docs/research/naomi/plan.md`
+//!    §2.2, and `docs/unknowns/U-5841-naomi-vram-banks.md` (16 MiB CLX2 VRAM
+//!    geometry, citing MAME `src/mame/sega/naomi.cpp:1313–1320,1532–1537` and
+//!    Flycast `core/hw/pvr/pvr_mem.h:21–34`).
+
+pub use crate::geometry::{NAOMI_SIZE, PAGE_SIZE, VramGeometry};
 
 /// Physical address of the 64-bit view of texture memory.
 pub const VIEW64_BASE: u32 = 0x0400_0000;
@@ -173,23 +181,32 @@ impl PixelFormat {
 }
 
 /// Converts a byte offset in the 64-bit view of texture memory to the byte
-/// offset of the same cell in the 32-bit view (see the crate header, quirk
-/// 1).
+/// offset of the same cell in the 32-bit view using the Dreamcast 8 MiB
+/// geometry (see the crate header, quirk 1).
 #[must_use]
 pub const fn view64_to_view32(offset: u32) -> u32 {
-    let offset = offset & (SIZE - 1);
-    let bank = (offset >> 2) & 1;
-    bank * BANK_SIZE + ((offset >> 3) << 2) + (offset & 3)
+    VramGeometry::DREAMCAST.view64_to_view32(offset)
 }
 
-/// Converts a byte offset in the 32-bit view to the 64-bit view; the inverse
-/// of [`view64_to_view32`].
+/// Converts a byte offset in the 64-bit view of texture memory to the byte
+/// offset of the same cell in the 32-bit view for `geometry` (U-5841).
+#[must_use]
+pub const fn view64_to_view32_with(offset: u32, geometry: VramGeometry) -> u32 {
+    geometry.view64_to_view32(offset)
+}
+
+/// Converts a byte offset in the 32-bit view to the 64-bit view using the
+/// Dreamcast 8 MiB geometry; the inverse of [`view64_to_view32`].
 #[must_use]
 pub const fn view32_to_view64(offset: u32) -> u32 {
-    let offset = offset & (SIZE - 1);
-    let bank = offset / BANK_SIZE;
-    let in_bank = offset & (BANK_SIZE - 1);
-    ((in_bank >> 2) << 3) + bank * 4 + (in_bank & 3)
+    VramGeometry::DREAMCAST.view32_to_view64(offset)
+}
+
+/// Converts a byte offset in the 32-bit view to the 64-bit view for
+/// `geometry`; the inverse of [`view64_to_view32_with`] (U-5841).
+#[must_use]
+pub const fn view32_to_view64_with(offset: u32, geometry: VramGeometry) -> u32 {
+    geometry.view32_to_view64(offset)
 }
 
 /// Spreads the low 10 bits of `value` to the even bit positions.

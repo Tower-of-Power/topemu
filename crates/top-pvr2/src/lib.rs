@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! # `PowerVR2` renderer
 //!
-//! **Used in:** the Holly chip of the Sega Dreamcast. The part of the chip that
-//! the processor sees (registers, tile accelerator, video output) is
-//! `top-holly`.
+//! **Used in:** the Holly / CLX2 chip of the Sega Dreamcast (8 MiB VRAM),
+//! Sega NAOMI and NAOMI 2 (16 MiB VRAM per CLX2), and Sammy Atomiswave (8 MiB
+//! VRAM). The part of the chip that the processor sees (registers, tile
+//! accelerator, video output) is `top-holly`. (Dreamcast: official \[1]; NAOMI
+//! 16 MiB population: single-source \[2], U-5841)
 //!
 //! **Status:** draws all lists of a display list into the frame buffer. What
 //! is missing is listed in the module headers.
@@ -40,16 +42,23 @@
 //! code `110`), U-5227 (sort, fog, dither, scaler), U-5237 (lists without an
 //! end), U-5238 (coverage of edges), U-5242 (`fb_concat` for green), U-5243
 //! (buffers at the start of a tile), U-5246 (bump-map and `YUV422` pipeline
-//! edge cases), and U-5247 (`SuperSample`, `mipmap_d_adjust = 0`, and
-//! trilinear pass weighting edge cases).
+//! edge cases), U-5247 (`SuperSample`, `mipmap_d_adjust = 0`, and trilinear
+//! pass weighting edge cases), and U-5841 (bank and page bit assignment in the
+//! 16 MiB NAOMI narrow VRAM view).
 //!
 //! ## References
 //!
 //! 1. Sega Enterprises, *Dreamcast / `Dev.Box` System Architecture*, developer
 //!    documentation, 2 September 1999.
+//! 2. `docs/research/naomi/README.md` §§1, 3, `docs/research/naomi/plan.md`
+//!    §2.2, and `docs/unknowns/U-5841-naomi-vram-banks.md` (16 MiB CLX2 VRAM
+//!    geometry, citing MAME `src/mame/sega/naomi.cpp:1313–1320,1532–1537` and
+//!    Flycast `core/hw/pvr/pvr_mem.h:21–34`).
 
 #![no_std]
 #![forbid(unsafe_code)]
+
+pub use top_pvr2_format::VramGeometry;
 
 pub mod frame;
 pub mod isp;

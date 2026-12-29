@@ -34,8 +34,10 @@
 //! 3. The code book of a compressed texture has 64 bits (8 bytes) per entry in
 //!    every format: four texels of 16 bits (2×2 twiddled block), eight of 8
 //!    bits or sixteen of 4 bits. Small VQ textures need no separate mode: base
-//!    addresses and index offsets wrap modulo the 8 MiB VRAM window.
-//!    (official \[1] §3.6.2.2, §3.7.9.3, confidence high)
+//!    addresses and index offsets wrap modulo the populated VRAM window
+//!    (`8 MiB` on Dreamcast, `16 MiB` on NAOMI).
+//!    (official \[1] §3.6.2.2, §3.7.9.3, confidence high; NAOMI 16 MiB
+//!    single-source \[5], U-5841)
 //! 4. Raster and stride textures ignore the mip-map bit (official \[1] §3.6.4,
 //!    confidence high) and the code book bit (\[2], confidence low). A stride
 //!    texture takes its line pitch from `TEXT_CONTROL[4:0] * 32` texels while
@@ -131,12 +133,15 @@
 //!    `docs/unknowns/U-5239-dc-pvr2-mip-level-and-bump-equations.md`,
 //!    `docs/unknowns/U-5246-dc-pvr2-bump-and-yuv-pipeline-edges.md`, and
 //!    `docs/unknowns/U-5247-dc-pvr2-supersample-and-trilinear-edges.md`.
+//! 5. `docs/research/naomi/README.md` §§1, 3, `docs/research/naomi/plan.md`
+//!    §2.2, and `docs/unknowns/U-5841-naomi-vram-banks.md` (16 MiB CLX2 VRAM
+//!    geometry).
 
 pub use top_pvr2_format::param::{FilterMode, TextureControl, TspWord};
 pub use top_pvr2_format::texture::PixelFormat;
 use top_pvr2_format::texture::{
-    SIZE, level_start, palette4_index, palette8_index, stride_width, twiddled_index,
-    vq_codebook_offset, vq_index_location,
+    level_start, palette4_index, palette8_index, stride_width, twiddled_index, vq_codebook_offset,
+    vq_index_location,
 };
 use top_pvr2_format::{bit, bits};
 
@@ -400,7 +405,7 @@ impl<'a> Texture<'a> {
     }
 
     fn byte(&self, address: u32) -> u32 {
-        u32::from(self.snapshot.memory[(address & (SIZE - 1)) as usize])
+        u32::from(self.snapshot.memory[self.snapshot.geometry().place_wide(address)])
     }
 
     /// The stored bits of a texel inside the texture.

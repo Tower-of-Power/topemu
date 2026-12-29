@@ -72,6 +72,7 @@
 //!    background plane are written through `05000000`.
 //!    <https://github.com/KallistiOS/KallistiOS>
 
+use crate::geometry::VramGeometry;
 use crate::{bit, bits};
 
 /// Tile edge in pixels.
@@ -139,6 +140,17 @@ impl ListPointer {
             None
         } else {
             Some(self.0 & 0x00FF_FFFC)
+        }
+    }
+
+    /// Byte address of the first object pointer block wrapped to `geometry`,
+    /// or `None` when the list is empty.
+    #[must_use]
+    pub const fn address_in(self, geometry: VramGeometry) -> Option<u32> {
+        if bit(self.0, 31) {
+            None
+        } else {
+            Some(geometry.wrap_word(self.0))
         }
     }
 }
@@ -242,6 +254,19 @@ impl ObjectEntry {
                 next: word & 0x00FF_FFFC,
             },
             _ => Self::Undocumented(word),
+        }
+    }
+
+    /// For a non-terminal [`Self::Link`], returns the next object pointer
+    /// block address wrapped to `geometry`.
+    #[must_use]
+    pub const fn next_in(self, geometry: VramGeometry) -> Option<u32> {
+        match self {
+            Self::Link {
+                end_of_list: false,
+                next,
+            } => Some(geometry.wrap_word(next)),
+            _ => None,
         }
     }
 }

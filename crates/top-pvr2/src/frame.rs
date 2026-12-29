@@ -39,7 +39,8 @@
 //!
 //! ## Known unknowns
 //!
-//! U-5227 and U-5223. See `scale` for the Y filter and interlace.
+//! U-5227, U-5223, and U-5841 (16 MiB NAOMI narrow-view page/bank layout).
+//! See `scale` for the Y filter and interlace.
 //!
 //! ## References
 //!
@@ -47,12 +48,13 @@
 //! 2. `refsw-offline`, `src/refsw_lists.cpp`.
 //!    <https://github.com/skmp/refsw-offline>
 //! 3. Flycast, `core/rend/gles/gles.cpp`. <https://github.com/flyinghead/flycast>
+//! 4. `docs/research/naomi/README.md` §§1, 3, `docs/research/naomi/plan.md`
+//!    §2.2, and `docs/unknowns/U-5841-naomi-vram-banks.md`.
 
 use core::slice::from_mut;
 
 use top_pvr2_format::region::{RegionControl, TILE_PIXELS};
-use top_pvr2_format::texture::{SIZE, view32_to_view64};
-use top_pvr2_format::{bit, bits};
+use top_pvr2_format::{VramGeometry, bit, bits};
 
 use crate::scale::{Line, Scaler};
 use crate::scene::{Registers, Snapshot};
@@ -64,14 +66,23 @@ use crate::texture::Colour;
 const PATTERN: [[u32; 4]; 4] = [[5, 13, 7, 15], [9, 1, 11, 3], [6, 14, 4, 12], [10, 2, 8, 0]];
 
 /// Draws all tiles of `snapshot` into `memory`, which has the layout of
-/// [`Snapshot::memory`], one after the other. [`Series`] is the way to draw
-/// several at a time.
+/// [`Snapshot::memory`], one after the other, using [`Snapshot::geometry`].
+/// [`Series`] is the way to draw several at a time.
 ///
 /// # Panics
 ///
-/// When a memory is shorter than 8 MiB.
+/// When a memory is shorter than `snapshot.geometry().bytes()`.
 pub fn render(snapshot: &Snapshot<'_>, memory: &mut [u8]) {
-    let mut series = Series::new(&snapshot.registers);
+    render_with(snapshot, memory, snapshot.geometry());
+}
+
+/// Draws all tiles of `snapshot` into `memory` under an explicit `geometry`.
+///
+/// # Panics
+///
+/// When a memory is shorter than `geometry.bytes()`.
+pub fn render_with(snapshot: &Snapshot<'_>, memory: &mut [u8], geometry: VramGeometry) {
+    let mut series = Series::new_with(&snapshot.registers, geometry);
     let mut canvas = Canvas::default();
     while !series.deal(snapshot, from_mut(&mut canvas)).is_empty() {
         canvas.draw(snapshot);
@@ -79,8 +90,9 @@ pub fn render(snapshot: &Snapshot<'_>, memory: &mut [u8]) {
     }
 }
 
-/// Writes one isolated tile. Its top and bottom are filtering boundaries.
-/// Use [`Series`] to filter across tiles.
+/// Writes one isolated tile using the VRAM geometry inferred from `memory`.
+/// Its top and bottom are filtering boundaries. Use [`Series`] to filter
+/// across tiles.
 ///
 /// # Panics
 ///
@@ -91,10 +103,27 @@ pub fn write_tile(
     buffers: &[Accumulators],
     memory: &mut [u8],
 ) {
+    let geometry = VramGeometry::from_memory_len(memory.len());
+    write_tile_with(registers, control, buffers, memory, geometry);
+}
+
+/// Writes one isolated tile under an explicit `geometry`.
+///
+/// # Panics
+///
+/// When `memory` is shorter than `geometry.bytes()` or there are fewer than
+/// 1024 buffers.
+pub fn write_tile_with(
+    registers: &Registers,
+    control: RegionControl,
+    buffers: &[Accumulators],
+    memory: &mut [u8],
+    geometry: VramGeometry,
+) {
     let mut scaler = Scaler::default();
     let mut store = into(memory);
-    scaler.tile(registers, control, buffers, &mut store);
-    scaler.finish(registers, &mut store);
+    scaler.tile(registers, control, buffers, geometry, &mut store);
+    scaler.finish(registers, geometry, &mut store);
 }
 
 /// Stores bytes at their place in `memory`.
@@ -109,12 +138,15 @@ pub(crate) fn store_line(
     tile_x: u32,
     y: u32,
     line: &Line,
+    geometry: VramGeometry,
     store: &mut impl FnMut(usize, &[u8]),
 ) {
     if !inside(y, registers.clip_y, 10) {
         return;
     }
     let start = registers.write_address();
+    let wide = bit(start, 24);
+    let base = start & 0x00FF_FFFC;
     let stride = 8 * bits(registers.write_stride, 0, 9);
     let width = TILE_PIXELS >> bits(registers.scaler, 16, 1);
     let left = tile_x * width;
@@ -125,26 +157,22 @@ pub(crate) fn store_line(
         let Some((word, bytes)) = registers.packed(colour, [x, y]) else {
             return;
         };
-        let address = start.wrapping_add(y * stride + x * bytes);
+        let address = base.wrapping_add(y * stride + x * bytes);
         let word = word.to_le_bytes();
         if bytes == 3 {
             for (n, byte) in (0..bytes).zip(word) {
-                store(place(address.wrapping_add(n)), &[byte]);
+                store(
+                    geometry.place_fb_write(address.wrapping_add(n), wide),
+                    &[byte],
+                );
             }
         } else {
-            store(place(address), &word[..bytes as usize]);
+            store(
+                geometry.place_fb_write(address, wide),
+                &word[..bytes as usize],
+            );
         }
     }
-}
-
-/// Where a byte of the frame buffer is on the 64-bit path (quirk 1).
-const fn place(address: u32) -> usize {
-    let place = if bit(address, 24) {
-        address & (SIZE - 1)
-    } else {
-        view32_to_view64(address)
-    };
-    place as usize
 }
 
 /// Whether `position` is in the window of a clip register: smallest value in

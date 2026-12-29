@@ -45,19 +45,23 @@
 //!
 //! ## Known unknowns
 //!
-//! U-5236.
+//! U-5236 and U-5841 (16 MiB NAOMI VRAM addressing).
 //!
 //! ## References
 //!
 //! 1. Sega Enterprises, *Dreamcast / `Dev.Box` System Architecture*,
 //!    developer documentation, 2 September 1999: §3.8.1 "YUV-data converter",
 //!    §3.6.1.2 "YUV textures", and the register list of §8.4.
+//! 2. `docs/research/naomi/README.md` §§1, 3, `docs/research/naomi/plan.md`
+//!    §2.2, and `docs/unknowns/U-5841-naomi-vram-banks.md` (16 MiB CLX2 VRAM
+//!    geometry, citing MAME `src/mame/sega/naomi.cpp:1313–1320,1532–1537` and
+//!    Flycast `core/hw/pvr/pvr_mem.h:21–34`).
 
 use top_state::Pod;
 
 use crate::core_regs::{CoreRegs, TA_YUV_TEX_BASE, TA_YUV_TEX_CNT, TA_YUV_TEX_CTRL, TaYuvTexCtrl};
 use crate::sb::{Interrupts, normal};
-use crate::vram::{self, Path, TextureMemory};
+use crate::vram::{self, Path, TextureMemory, VramGeometry};
 
 /// Bytes of one input unit.
 pub const UNIT_BYTES: usize = 32;
@@ -106,8 +110,8 @@ impl YuvConverter {
         regs.set_status(TA_YUV_TEX_CNT, 0);
     }
 
-    /// Takes one unit and stores what it completes in `memory`, the texture
-    /// memory block.
+    /// Takes one unit and stores what it completes in `memory`, using
+    /// Dreamcast 8 MiB VRAM geometry.
     ///
     /// # Panics
     ///
@@ -118,6 +122,23 @@ impl YuvConverter {
         regs: &mut CoreRegs,
         memory: &mut M,
         irq: &mut Interrupts,
+    ) {
+        self.feed_with(unit, regs, memory, irq, VramGeometry::DREAMCAST);
+    }
+
+    /// Takes one unit and stores what it completes in `memory`, using
+    /// `geometry` (`8 MiB` Dreamcast or `16 MiB` NAOMI).
+    ///
+    /// # Panics
+    ///
+    /// When `memory` is shorter than `geometry.bytes()`.
+    pub fn feed_with<M: TextureMemory + ?Sized>(
+        &mut self,
+        unit: &[u8; UNIT_BYTES],
+        regs: &mut CoreRegs,
+        memory: &mut M,
+        irq: &mut Interrupts,
+        geometry: VramGeometry,
     ) {
         let ctrl = TaYuvTexCtrl(regs.read(TA_YUV_TEX_CTRL));
         let at = self.fill as usize;
@@ -149,7 +170,7 @@ impl YuvConverter {
             }
             (2 * CHROMA, Some(0))
         };
-        self.store_half(ctrl, luma, chroma_line, regs, memory);
+        self.store_half(ctrl, luma, chroma_line, regs, memory, geometry);
         if self.lower {
             count(ctrl, regs, irq);
         }
@@ -165,6 +186,7 @@ impl YuvConverter {
         chroma_line: Option<usize>,
         regs: &CoreRegs,
         memory: &mut M,
+        geometry: VramGeometry,
     ) {
         let base = regs.read(TA_YUV_TEX_BASE) & BASE_MASK;
         let number = position(ctrl, regs.read(TA_YUV_TEX_CNT));
@@ -177,7 +199,9 @@ impl YuvConverter {
         };
         let half = if self.lower { 8 } else { 0 };
         for line in 0..8_u32 {
-            let to = base + origin + (half + line) * stride;
+            let to = base
+                .wrapping_add(origin)
+                .wrapping_add((half + line).wrapping_mul(stride));
             let line = line as usize;
             let chroma = chroma_line.map_or(line, |first| first + line / 2) * 8;
             let mut out = [0_u8; LINE];
@@ -189,7 +213,7 @@ impl YuvConverter {
                 texels[2] = self.buffer[CHROMA + chroma + pair];
                 texels[3] = self.buffer[y + 1];
             }
-            vram::write(memory, Path::Wide, to, &out);
+            vram::write_with(memory, Path::Wide, to, &out, geometry);
         }
     }
 }

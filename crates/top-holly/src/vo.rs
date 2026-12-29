@@ -53,6 +53,8 @@
 //! ## Known unknowns
 //!
 //! - U-5231, for quirk 8.
+//! - U-5841, for 16 MiB NAOMI narrow-view page and bank addressing during
+//!   scanout.
 //! - The strip buffer (`FB_R_CTRL` bits 22:16), the chroma key and the clock
 //!   delay of `VO_CONTROL` are not implemented.
 //!
@@ -65,6 +67,10 @@
 //! 3. `KallistiOS`, `kernel/arch/dreamcast/hardware/video.c`,
 //!    <https://github.com/KallistiOS/KallistiOS>: register values of the
 //!    NTSC, PAL and VGA modes.
+//! 4. `docs/research/naomi/README.md` §§1, 3, `docs/research/naomi/plan.md`
+//!    §2.2, and `docs/unknowns/U-5841-naomi-vram-banks.md` (16 MiB CLX2 VRAM
+//!    geometry, citing MAME `src/mame/sega/naomi.cpp:1313–1320,1532–1537` and
+//!    Flycast `core/hw/pvr/pvr_mem.h:21–34`).
 
 use core::ops::Range;
 
@@ -73,6 +79,7 @@ use crate::core_regs::{
     SPG_HBLANK, SpgPair, VO_BORDER_COL, VO_CONTROL, VO_STARTX, VO_STARTY, VoControl,
 };
 use crate::spg::{Spg, line_clocks};
+use crate::vram::VramGeometry;
 
 /// Bytes of a pixel in the frame buffer.
 #[must_use]
@@ -151,6 +158,15 @@ impl Picture {
         }
     }
 
+    /// The window the registers describe, wrapping [`Self::start`] to
+    /// `geometry` (`8 MiB` Dreamcast or `16 MiB` NAOMI).
+    #[must_use]
+    pub fn new_with(regs: &CoreRegs, field2: bool, geometry: VramGeometry) -> Self {
+        let mut picture = Self::new(regs, field2);
+        picture.start = geometry.wrap_word(picture.start);
+        picture
+    }
+
     /// First clock after the picture.
     #[must_use]
     pub const fn end_clock(&self) -> u32 {
@@ -172,6 +188,16 @@ impl Picture {
         }
         let row = (line - self.first_line) / self.line_repeat;
         Some(self.start.wrapping_add(row * self.stride))
+    }
+
+    /// As [`Self::line_start`], wrapping the resulting 32-bit-path offset to
+    /// `geometry`.
+    #[must_use]
+    pub const fn line_start_with(&self, line: u32, geometry: VramGeometry) -> Option<u32> {
+        match self.line_start(line) {
+            Some(offset) => Some(geometry.wrap(offset)),
+            None => None,
+        }
     }
 }
 
@@ -208,6 +234,15 @@ pub fn dot(regs: &CoreRegs, spg: &Spg) -> Dot {
     }
 }
 
+/// As [`dot`], wrapping pixel addresses into `geometry`.
+#[must_use]
+pub fn dot_with(regs: &CoreRegs, spg: &Spg, geometry: VramGeometry) -> Dot {
+    match dot(regs, spg) {
+        Dot::Pixel(address) => Dot::Pixel(geometry.wrap(address)),
+        other => other,
+    }
+}
+
 /// Pixel clocks of a line in a row that show the same thing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Piece {
@@ -220,6 +255,25 @@ pub struct Piece {
 /// The pieces of raster line `line` of a field, from its first clock to its
 /// last.
 pub fn pieces(regs: &CoreRegs, field2: bool, line: u32) -> impl Iterator<Item = Piece> {
+    pieces_inner(regs, field2, line, None)
+}
+
+/// As [`pieces`], wrapping pixel addresses into `geometry`.
+pub fn pieces_with(
+    regs: &CoreRegs,
+    field2: bool,
+    line: u32,
+    geometry: VramGeometry,
+) -> impl Iterator<Item = Piece> {
+    pieces_inner(regs, field2, line, Some(geometry))
+}
+
+fn pieces_inner(
+    regs: &CoreRegs,
+    field2: bool,
+    line: u32,
+    geometry: Option<VramGeometry>,
+) -> impl Iterator<Item = Piece> {
     let length = line_clocks(regs);
     let picture = Picture::new(regs, field2);
     let blank = SpgPair(regs.read(SPG_HBLANK));
@@ -250,7 +304,11 @@ pub fn pieces(regs: &CoreRegs, field2: bool, line: u32) -> impl Iterator<Item = 
         if clocks.is_empty() {
             continue;
         }
-        let first = dot(regs, &Spg::at(field2, line, clocks.start));
+        let spg = Spg::at(field2, line, clocks.start);
+        let first = match geometry {
+            Some(geometry) => dot_with(regs, &spg, geometry),
+            None => dot(regs, &spg),
+        };
         match pieces[..count].last_mut() {
             Some(Some(last)) if last.first == first => last.clocks.end = clocks.end,
             _ => {
