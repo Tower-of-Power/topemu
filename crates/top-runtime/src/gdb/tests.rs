@@ -375,7 +375,9 @@ fn loopback_end_to_end_read_only_session() {
         assert_eq!(client.roundtrip(packet), "E30", "{packet}");
     }
     assert_eq!(client.roundtrip("Z2,206,2"), "E22");
-    assert_eq!(client.roundtrip("Z3,206,2"), "E22");
+    assert_eq!(client.roundtrip("Z3,206,2"), "OK");
+    assert_eq!(client.roundtrip("z3,206,2"), "OK");
+    assert_eq!(client.roundtrip("Z3,1000000,2"), "E22");
     assert_eq!(client.roundtrip("Z4,206,2"), "E22");
     assert_eq!(client.roundtrip("z2,206,2"), "E01");
     assert_eq!(client.roundtrip("Z0,201,2"), "E22");
