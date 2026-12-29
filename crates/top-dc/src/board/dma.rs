@@ -34,8 +34,10 @@ use top_holly::sb::error;
 use top_holly::ta::FIFO_POLYGON;
 use top_holly::ta_dma::SortStep;
 
-use super::access::{BURST, words};
+use super::access::{BURST, expansion_physical, words};
 use super::{Board, DriveUnit, Memories};
+use crate::expansion::G2Expansion;
+use crate::map::decode;
 
 impl Board {
     /// Moves the next 32 bytes of `channel`. False when it does nothing now:
@@ -76,6 +78,68 @@ impl Board {
         }
         self.with_irq(|board, irq| board.bus_dma.moved(channel, irq));
         true
+    }
+
+    /// Moves the next 32 bytes of `channel`, delegating external G2 channels
+    /// to `expansion`. Falls back to the baseline time-out and `FF` fill when
+    /// `expansion` declines the transfer.
+    pub fn bus_unit_with_expansion<E: G2Expansion>(
+        &mut self,
+        channel: Channel,
+        memory: &mut Memories<'_>,
+        expansion: &mut E,
+    ) -> bool {
+        let missing = match channel {
+            Channel::External1 => Some(1),
+            Channel::External2 => Some(2),
+            Channel::Debug => Some(3),
+            Channel::Drive | Channel::Sound | Channel::Graphics => None,
+        };
+        let Some(number) = missing else {
+            return self.bus_unit(channel, memory);
+        };
+        let Some(Move {
+            device,
+            memory: address,
+            to_memory,
+        }) = self.bus_dma.next(channel)
+        else {
+            return false;
+        };
+        let target = expansion_physical(decode(device));
+        let handled = match (target, to_memory) {
+            (Some(canonical), true) => {
+                let mut data = [0u8; BURST];
+                if expansion.dma_read(canonical, &mut data) {
+                    self.write_burst(address, &data, memory);
+                    true
+                } else {
+                    false
+                }
+            }
+            (Some(canonical), false) if expansion.accepts_dma_write(canonical, BURST) => {
+                let data = self.read_burst(address, memory);
+                expansion.dma_write(canonical, &data)
+            }
+            _ => false,
+        };
+        if handled {
+            self.sync_expansion_lines(expansion);
+        } else {
+            self.irq.raise_error(error::G2_DMA_TIME_OUT_FIRST + number);
+            if to_memory {
+                self.write_burst(address, &[0xFF; BURST], memory);
+            }
+        }
+        self.with_irq(|board, irq| board.bus_dma.moved(channel, irq));
+        true
+    }
+
+    /// Advances an attached G2 expansion device by `clocks` bus clocks and
+    /// propagates its external interrupt lines onto `SB_ISTEXT`.
+    pub fn step_with_expansion<E: G2Expansion>(&mut self, clocks: u32, expansion: &mut E) {
+        expansion.step(clocks);
+        self.sync_expansion_lines(expansion);
     }
 
     /// The next unit of the drive, once it is complete (quirks 1 and 2).

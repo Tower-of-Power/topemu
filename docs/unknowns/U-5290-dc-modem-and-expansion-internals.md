@@ -1,0 +1,16 @@
+---
+system: dc
+component: "G2 expansion (modem, BBA, LAN adapter)"
+question: "What are the exact modem ID/data-pump/AT internals, GAPS PCI auxiliary registers, RTL8139C PHY/EEPROM/ring details, and HIT-0300 MB86967 timing?"
+impact: medium
+impact_note: "needed for online/network titles and modem/BBA/LAN adapter drivers"
+filed_from: "[G2 expansion specification](../../crates/top-dc/src/expansion.rs) (`BRD-10`, #2829)"
+---
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+# U-5290 — G2 expansion: modem, GAPS PCI, RTL8139C, and LAN adapter internals
+
+- **Question** — (a) For the dial-up modem (`HKT-7100` 56 kbit/s, `HKT-7110` 33.6 kbit/s) at `0x0060_0000..=0x0060_07FF`, what are the exact board ID/control byte bits, Rockwell/Conexant data-pump register stride and reset values, AT command/line-echo state machine, and regional 33.6k vs 56k differences? (b) For the Broadband Adapter (`HIT-0400` / `HIT-0401`), what is the exact silicon revision word at `0x0100_1410` and behaviour of auxiliary `GAPS PCI` bridge registers in `0x0100_1410..=0x0100_14FF`? (c) Which `RTL8139C` PHY auto-negotiation, EEPROM bit-bang timing, and TX/RX ring DMA details matter to retail Dreamcast software? (d) What are the exact register offsets, access widths, and wait/IRQ timings of the Japanese 10 Mbit LAN Adapter (`HIT-0300`, Fujitsu `MB86967`)?
+- **Why it matters** — Titles that probe or drive the modem, Broadband Adapter, or LAN Adapter depend on accurate identification, register semantics, and interrupt timing once network peer emulation (`NET` group) is implemented.
+- **What the references say** — Sega, *Dreamcast / Dev.Box System Architecture* (*official*) maps the modem/expansion ranges (`0x0060_0000..=0x0060_07FF`, `0x0100_0000..=0x01FF_FFFF`, `0x1400_0000..=0x17FF_FFFF`) and `SB_ISTEXT` bits 2 (`MODEM`) and 3 (`EXPANSION`), without detailing third-party adapter internals. Linux `arch/sh/drivers/pci/pci-dreamcast.c` and NetBSD `sys/arch/dreamcast/dev/g2/` (*consensus*) establish `GAPSPCI_REGS` at `0x0100_1400` with `"GAPSPCI_BRIDGE_2"`, the `0x5A14_A501` enable write at `+0x18`, `GAPSPCI_BBA_CONFIG` at `0x0100_1600`, `RTL8139C` registers at `0x0100_1700`, and the 32 KiB DMA buffer at `0x0184_0000`. Conexant/Rockwell `RCVDL56ACF`, Realtek `RTL8139C(L)`, and Fujitsu `MB86967` datasheets describe the standalone chips, not the Dreamcast G2 glue logic.
+- **How it could be settled** — Hardware register dumps and probe programs on real `HKT-7100`/`HKT-7110`, `HIT-0400`/`HIT-0401`, and `HIT-0300` units, combined with line/packet captures for retail titles and KallistiOS drivers.
+- **Current implementation choice** — `top_dc::expansion` models `EmptyExpansion` identically to unpopulated open bus (`G2_CPU_ACCESS_TIME_OUT` and all ones on read). `ModemSlot` provides a minimal 8-bit control latch at `0x0060_0000`, a 32-byte register store at `0x0060_0004..=0x0060_0083` (stride 4), and the `external::MODEM` IRQ line without inventing AT/DSP behaviour. `BroadbandAdapter` provides `"GAPSPCI_BRIDGE_2"`, a placeholder revision `0x0000_0001`, the `0x5A14_A501` enable handshake, minimal PCI header fields (`10EC:8139`), a 256-byte `RTL8139C` register store seeded with the station MAC, a 32 KiB DMA buffer, and the `external::EXPANSION` IRQ line. `ExpansionKind::LanAdapter` reserves the variant with no fabricated register model yet.

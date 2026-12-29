@@ -42,6 +42,7 @@ use top_holly::yuv::YuvConverter;
 use top_state::MemBlock;
 
 use super::{Board, DriveUnit, Memories};
+use crate::expansion::{G2Expansion, MODEM_BASE};
 use crate::map::{Target, decode};
 
 /// The G2 and the graphics registers, as offsets in the DMA block.
@@ -68,6 +69,125 @@ impl Board {
     /// Reads four bytes.
     pub fn read32(&mut self, address: u32, memory: &mut Memories<'_>) -> u32 {
         u32::from_le_bytes(self.read(address, memory))
+    }
+
+    /// Reads a byte, routing G2 modem and expansion windows through `expansion`.
+    pub fn read8_with_expansion<E: G2Expansion>(
+        &mut self,
+        address: u32,
+        memory: &mut Memories<'_>,
+        expansion: &mut E,
+    ) -> u8 {
+        let [byte, ..] = self
+            .read_expanded(address, 1, memory, expansion)
+            .to_le_bytes();
+        byte
+    }
+
+    /// Reads two bytes, routing G2 modem and expansion windows through `expansion`.
+    pub fn read16_with_expansion<E: G2Expansion>(
+        &mut self,
+        address: u32,
+        memory: &mut Memories<'_>,
+        expansion: &mut E,
+    ) -> u16 {
+        let [b0, b1, ..] = self
+            .read_expanded(address, 2, memory, expansion)
+            .to_le_bytes();
+        u16::from_le_bytes([b0, b1])
+    }
+
+    /// Reads four bytes, routing G2 modem and expansion windows through `expansion`.
+    pub fn read32_with_expansion<E: G2Expansion>(
+        &mut self,
+        address: u32,
+        memory: &mut Memories<'_>,
+        expansion: &mut E,
+    ) -> u32 {
+        self.read_expanded(address, 4, memory, expansion)
+    }
+
+    /// Writes a byte, routing G2 modem and expansion windows through `expansion`.
+    pub fn write8_with_expansion<E: G2Expansion>(
+        &mut self,
+        address: u32,
+        value: u8,
+        memory: &mut Memories<'_>,
+        expansion: &mut E,
+    ) {
+        self.write_expanded(address, 1, u32::from(value), memory, expansion);
+    }
+
+    /// Writes two bytes, routing G2 modem and expansion windows through `expansion`.
+    pub fn write16_with_expansion<E: G2Expansion>(
+        &mut self,
+        address: u32,
+        value: u16,
+        memory: &mut Memories<'_>,
+        expansion: &mut E,
+    ) {
+        self.write_expanded(address, 2, u32::from(value), memory, expansion);
+    }
+
+    /// Writes four bytes, routing G2 modem and expansion windows through `expansion`.
+    pub fn write32_with_expansion<E: G2Expansion>(
+        &mut self,
+        address: u32,
+        value: u32,
+        memory: &mut Memories<'_>,
+        expansion: &mut E,
+    ) {
+        self.write_expanded(address, 4, value, memory, expansion);
+    }
+
+    fn read_expanded<E: G2Expansion>(
+        &mut self,
+        address: u32,
+        width: u8,
+        memory: &mut Memories<'_>,
+        expansion: &mut E,
+    ) -> u32 {
+        let target = decode(address);
+        if let Some(physical) = expansion_physical(target) {
+            if let Some(value) = expansion.read(physical, width) {
+                self.sync_expansion_lines(expansion);
+                return value;
+            }
+            self.irq.raise_error(error::G2_CPU_ACCESS_TIME_OUT);
+            return u32::MAX;
+        }
+        match width {
+            1 => u32::from(self.read8(address, memory)),
+            2 => u32::from(self.read16(address, memory)),
+            _ => self.read32(address, memory),
+        }
+    }
+
+    fn write_expanded<E: G2Expansion>(
+        &mut self,
+        address: u32,
+        width: u8,
+        value: u32,
+        memory: &mut Memories<'_>,
+        expansion: &mut E,
+    ) {
+        let target = decode(address);
+        if let Some(physical) = expansion_physical(target) {
+            if expansion.write(physical, width, value) {
+                self.sync_expansion_lines(expansion);
+            } else {
+                self.irq.raise_error(error::G2_CPU_ACCESS_TIME_OUT);
+            }
+            return;
+        }
+        match width {
+            1 => self.write8(address, value.to_le_bytes()[0], memory),
+            2 => {
+                let [b0, b1, ..] = value.to_le_bytes();
+                self.write16(address, u16::from_le_bytes([b0, b1]), memory);
+            }
+            _ => self.write32(address, value, memory),
+        }
     }
 
     /// Reads 32 bytes.
@@ -250,6 +370,19 @@ impl Board {
         }
     }
 
+    /// Side-effect-free register peek, querying `expansion` for G2 windows.
+    #[must_use]
+    pub fn peek_register_with_expansion<E: G2Expansion>(
+        &self,
+        target: Target,
+        expansion: &E,
+    ) -> u32 {
+        if let Some(physical) = expansion_physical(target) {
+            return expansion.peek(physical, 4).unwrap_or(u32::MAX);
+        }
+        self.peek_register(target)
+    }
+
     fn write_register(&mut self, target: Target, value: u32, memory: &mut Memories<'_>) {
         match target {
             Target::SystemBus(at) => self.write_system(at & !3, value),
@@ -354,6 +487,16 @@ fn load<const N: usize>(memory: &[u8], at: u32, missing: u8) -> [u8; N] {
 /// Past the end the data is lost.
 fn store(memory: &mut MemBlock, at: u32, data: &[u8]) {
     let _ = memory.write(at as usize, data);
+}
+
+/// Physical address presented to a [`G2Expansion`] device, if `target` is
+/// decoded into the modem or expansion window.
+pub(super) const fn expansion_physical(target: Target) -> Option<u32> {
+    match target {
+        Target::Modem(offset) => Some(MODEM_BASE + offset),
+        Target::Expansion(physical) => Some(physical),
+        _ => None,
+    }
 }
 
 /// The eight words of a burst.

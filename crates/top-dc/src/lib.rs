@@ -105,18 +105,28 @@
 extern crate alloc;
 
 pub mod board;
+pub mod expansion;
 pub mod firmware;
 pub mod flash;
 pub mod flash_image;
 pub mod graphics;
 pub mod map;
 pub mod profile;
+pub mod serial;
 pub mod sound;
 pub mod timing;
 pub mod traffic;
 
 pub use board::{Board, Memories};
+pub use expansion::{
+    BroadbandAdapter, BroadbandState, EmptyExpansion, ExpansionKind, G2Expansion, ModemKind,
+    ModemSlot, ModemState,
+};
 pub use map::{Target, decode};
 pub use profile::{Broadcast, Cable, ConsoleProfile, ConsoleRegion, Language};
+pub use serial::{
+    BufferSerial, EmptySerial, LoopbackSerial, SerialByte, SerialEndpoint, SerialErrors,
+    SerialLines,
+};
 pub use sound::Sound;
 pub use timing::VideoMode;
