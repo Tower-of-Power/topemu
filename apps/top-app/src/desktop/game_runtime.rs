@@ -1272,6 +1272,7 @@ fn dreamcast_reset_keeps_the_selected_disc_and_video_mode() {
     use top_host_api::{CoreSession as _, MediaControl as _, ResetKind};
     use top_runtime::launch::dc::{
         BootFirmware, Cable, CivilTime, ConsoleProfile, ConsoleRegion, DcStart,
+        ResolvedRenderConfig,
     };
 
     let disc = |lead_out| {
@@ -1294,6 +1295,7 @@ fn dreamcast_reset_keeps_the_selected_disc_and_video_mode() {
         discs: vec![disc(190), disc(200), disc(210)],
         initial: 1,
         date: CivilTime::Y2000,
+        render: ResolvedRenderConfig::default(),
     };
     let mut session = start.open().unwrap();
     assert_eq!(session.image_index(), 1);
