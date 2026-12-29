@@ -99,7 +99,7 @@ fn store_json(store: &StoreDescriptor) -> Value {
     })
 }
 
-fn plane_json(plane: &EvidencePlane) -> Value {
+fn plane_json(plane: EvidencePlane) -> Value {
     json!({
         "producer": plane.producer.0,
         "store": plane.store.0,
@@ -386,7 +386,7 @@ pub(crate) fn query(server: &mut Server, args: &Args) -> Result<Output> {
             "order": if newest_first { "newest_first" } else { "oldest_first" },
             "producers": view.producers().iter().map(producer_json).collect::<Vec<_>>(),
             "stores": view.stores().iter().map(store_json).collect::<Vec<_>>(),
-            "planes": view.planes().iter().map(plane_json).collect::<Vec<_>>(),
+            "planes": view.planes().iter().copied().map(plane_json).collect::<Vec<_>>(),
             "counters": counters_json(view.counters(), view.records().len()),
             "filter": effective_filter,
             "page": {
