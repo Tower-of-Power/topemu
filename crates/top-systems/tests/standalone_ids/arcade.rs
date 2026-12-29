@@ -562,6 +562,55 @@ fn cps1_sf2m7_state_preserves_board_identity_even_with_identical_media() {
     }
 }
 
+fn assert_atomiswave_v2_directory(file: &[u8]) {
+    let mut offset = 22;
+    let mut scalars = Vec::new();
+    let mut blocks = Vec::new();
+    while offset < file.len() {
+        let header = &file[offset..offset + 23];
+        let tag: [u8; 4] = header[..4].try_into().unwrap();
+        let path: [u8; 4] = header[4..8].try_into().unwrap();
+        let version = u16::from_be_bytes(header[9..11].try_into().unwrap());
+        let chunk_len = u32::from_be_bytes(header[19..23].try_into().unwrap()) as usize;
+        let end = offset + 23 + chunk_len;
+        match header[8] {
+            1 => scalars.push((tag, path, version)),
+            2 => {
+                assert_eq!(&tag[..3], b"MEM");
+                blocks.push((path, tag[3]));
+            }
+            _ => assert!(tag == *b"IDEN" || tag == *b"END "),
+        }
+        offset = end + 8;
+    }
+    assert_eq!(offset, file.len());
+    assert_eq!(
+        scalars,
+        [
+            (*b"ARC0", [0, 0, 0, 0], 1),
+            (*b"AAWB", [1, 0, 0, 0], 1),
+            (*b"AAWS", [2, 0, 0, 0], 1),
+            (*b"AAWH", [3, 0, 0, 0], 1),
+            (*b"AAWA", [4, 0, 0, 0], 1),
+            (*b"AR60", [4, 1, 0, 0], 1),
+            (*b"AAWC", [5, 0, 0, 0], 1),
+            (*b"AAWF", [6, 0, 0, 0], 1),
+            (*b"AAWM", [7, 0, 0, 0], 1),
+            (*b"AAWR", [9, 0, 0, 0], 1),
+        ]
+    );
+    assert_eq!(
+        blocks,
+        [
+            ([0, 0, 0, 0], 1),
+            ([1, 0, 0, 0], 1),
+            ([2, 0, 0, 0], 1),
+            ([6, 0, 0, 0], 1),
+            ([6, 0, 0, 0], 2),
+        ]
+    );
+}
+
 #[test]
 fn atomiswave_board_eight_identity_chunks_and_file_restore() {
     use top_systems::arcade::{
@@ -622,60 +671,11 @@ fn atomiswave_board_eight_identity_chunks_and_file_restore() {
 
     let mut scratch = live.state_scratch();
     let (size, count) = live.arcade_file_requirements(&mut scratch).unwrap();
-    // IDEN + 10 scalar instances + 5 memory blocks.
     assert_eq!(count, 16);
     let mut file = vec![0u8; size];
     let len = live.arcade_save_file(&mut file, &mut scratch, &[]).unwrap();
     file.truncate(len);
-
-    // Inspect v2 file directory: verify exact Atomiswave scalar paths/tags/versions
-    // and memory block (path, key) ordering.
-    let mut offset = 22;
-    let mut scalars = Vec::new();
-    let mut blocks = Vec::new();
-    while offset < len {
-        let header = &file[offset..offset + 23];
-        let tag: [u8; 4] = header[..4].try_into().unwrap();
-        let path: [u8; 4] = header[4..8].try_into().unwrap();
-        let version = u16::from_be_bytes(header[9..11].try_into().unwrap());
-        let chunk_len = u32::from_be_bytes(header[19..23].try_into().unwrap()) as usize;
-        let end = offset + 23 + chunk_len;
-        match header[8] {
-            1 => scalars.push((tag, path, version)),
-            2 => {
-                assert_eq!(&tag[..3], b"MEM");
-                blocks.push((path, tag[3]));
-            }
-            _ => assert!(tag == *b"IDEN" || tag == *b"END "),
-        }
-        offset = end + 8;
-    }
-    assert_eq!(offset, len);
-    assert_eq!(
-        scalars,
-        [
-            (*b"ARC0", [0, 0, 0, 0], 1),
-            (*b"AAWB", [1, 0, 0, 0], 1),
-            (*b"AAWS", [2, 0, 0, 0], 1),
-            (*b"AAWH", [3, 0, 0, 0], 1),
-            (*b"AAWA", [4, 0, 0, 0], 1),
-            (*b"AR60", [4, 1, 0, 0], 1),
-            (*b"AAWC", [5, 0, 0, 0], 1),
-            (*b"AAWF", [6, 0, 0, 0], 1),
-            (*b"AAWM", [7, 0, 0, 0], 1),
-            (*b"AAWR", [9, 0, 0, 0], 1),
-        ]
-    );
-    assert_eq!(
-        blocks,
-        [
-            ([0, 0, 0, 0], 1),
-            ([1, 0, 0, 0], 1),
-            ([2, 0, 0, 0], 1),
-            ([6, 0, 0, 0], 1),
-            ([6, 0, 0, 0], 2),
-        ]
-    );
+    assert_atomiswave_v2_directory(&file);
 
     let mut dir = Directory::new(count);
     let mut wrong_dip = boot(1, None).unwrap();
