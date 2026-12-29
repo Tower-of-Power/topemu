@@ -1,0 +1,389 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Sega NAOMI / NAOMI 2 board metadata, region helpers, capability-separated
+//! inventory descriptors and synthetic diagnostic ROM set recipe
+//! (`docs/research/naomi/README.md` §§1–4, `docs/research/naomi/plan.md` §§1, 3–5).
+//!
+//! No copyrighted ROM, BIOS, PIC or key material is stored here. Commercial
+//! sets and playable execution remain unverified until later milestones
+//! (`plan.md` §1 D6).
+
+use super::{LoadOp, RegionId, RomEntry, RomFlags, RomRegion, RomSetDef, sha1};
+use crate::{
+    BoardId, ClockRatio, DipBank, DipSetting, DipSwitch, DriverInfo, GameDef, NvramDecl, NvramKind,
+    ScreenOrientation, ScreenSpec, VisibleRect,
+};
+
+/// NAOMI rational scheduler grid on `DomainId::Arcade` (`plan.md` §4).
+pub const GRID_HZ: u64 = 529_200_000_000;
+/// Nominal 27 MHz video dot clock (`README.md` §2).
+pub const PIXEL_CLOCK_HZ: u64 = 27_000_000;
+/// Motherboard `IC27` `27C160` read-only boot EPROM capacity (`2 MiB`).
+pub const BOOT_EPROM_BYTES: usize = 2 * 1024 * 1024;
+/// Motherboard battery-backed SRAM capacity (`32 KiB`).
+pub const BATTERY_SRAM_BYTES: usize = 32 * 1024;
+/// Capacity of each `93C46` serial EEPROM (`128` bytes: mainboard ×16, MIE ×8).
+pub const EEPROM_BYTES: usize = 128;
+/// Maximum sparse cartridge capacity (`512 MiB`, up to eight 64 MiB M4 sockets).
+pub const MAX_CART_BYTES: usize = 512 * 1024 * 1024;
+/// DIMM / `NetDIMM` daughterboard flash capacity (`2 MiB`).
+pub const DIMM_FLASH_BYTES: usize = 2 * 1024 * 1024;
+
+/// Distinct NAOMI region IDs (`plan.md` §3).
+pub const BOOT_EPROM: RegionId = RegionId::Other(1);
+pub const CART_ROM: RegionId = RegionId::Other(2);
+pub const MIE_PROGRAM: RegionId = RegionId::Other(3);
+pub const IO_MCU_PROGRAM: RegionId = RegionId::Other(4);
+pub const SECURITY_PIC: RegionId = RegionId::Other(5);
+pub const DIMM_FLASH: RegionId = RegionId::Other(6);
+pub const GD_DISK: RegionId = RegionId::Disk;
+
+/// Declared media population for capability separation (`plan.md` §1 D6).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NaomiMediaKind {
+    PlainCartridge,
+    M1Cartridge,
+    M2Cartridge,
+    M4Cartridge,
+    GdRomDimm,
+    NetDimm,
+}
+
+/// Capability tier separated from archive inventory validity (`plan.md` §1 D6).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CapabilityTier {
+    /// Recipe and hashes documented for inventory checks only; refused on run.
+    InventoryOnly,
+    /// Synthetic project-authored diagnostic recipe (media-free CI).
+    SyntheticDiagnostic,
+}
+
+/// Filter-board SW1 4-switch DIP bank (`README.md` §2).
+/// `SW1:1` selects monitor scan rate (`0` = 15 kHz RGB, `1` = 31 kHz VGA).
+pub const DIPS: DipBank = DipBank {
+    switches: &[
+        DipSwitch {
+            key: "sw1_1",
+            mask: 1 << 0,
+            default: 1 << 0,
+            settings: &[
+                DipSetting {
+                    key: "15khz",
+                    bits: 0,
+                },
+                DipSetting {
+                    key: "31khz",
+                    bits: 1 << 0,
+                },
+            ],
+        },
+        DipSwitch {
+            key: "sw1_2",
+            mask: 1 << 1,
+            default: 0,
+            settings: &[
+                DipSetting {
+                    key: "off",
+                    bits: 0,
+                },
+                DipSetting {
+                    key: "on",
+                    bits: 1 << 1,
+                },
+            ],
+        },
+        DipSwitch {
+            key: "sw1_3",
+            mask: 1 << 2,
+            default: 0,
+            settings: &[
+                DipSetting {
+                    key: "off",
+                    bits: 0,
+                },
+                DipSetting {
+                    key: "on",
+                    bits: 1 << 2,
+                },
+            ],
+        },
+        DipSwitch {
+            key: "sw1_4",
+            mask: 1 << 3,
+            default: 0,
+            settings: &[
+                DipSetting {
+                    key: "off",
+                    bits: 0,
+                },
+                DipSetting {
+                    key: "on",
+                    bits: 1 << 3,
+                },
+            ],
+        },
+    ],
+};
+
+/// Persistent motherboard storage declarations (`plan.md` §3):
+/// 32 KiB direct battery SRAM plus separate mainboard (×16) and MIE (×8)
+/// 93C46 serial EEPROMs. Boot `IC27` is a read-only EPROM and not listed here.
+pub const NVRAM: &[NvramDecl] = &[
+    NvramDecl {
+        key: "sram",
+        kind: NvramKind::BatterySram,
+        length: BATTERY_SRAM_BYTES,
+        erased: 0x00,
+    },
+    NvramDecl {
+        key: "eeprom_main",
+        kind: NvramKind::Eeprom93c46,
+        length: EEPROM_BYTES,
+        erased: 0xFF,
+    },
+    NvramDecl {
+        key: "eeprom_mie",
+        kind: NvramKind::Eeprom93c46,
+        length: EEPROM_BYTES,
+        erased: 0xFF,
+    },
+];
+
+/// Static NAOMI board driver metadata (`plan.md` §§1, 3, 4).
+pub const DRIVER: DriverInfo = DriverInfo {
+    board_id: BoardId::Naomi,
+    epoch: 1,
+    clock: ClockRatio::new(GRID_HZ, 1),
+    screen: ScreenSpec {
+        width: 858,
+        height: 525,
+        visible: VisibleRect {
+            x: 0,
+            y: 0,
+            width: 640,
+            height: 480,
+        },
+        orientation: ScreenOrientation::Rot0,
+        refresh: ClockRatio::new(PIXEL_CLOCK_HZ, 858 * 525),
+        pixel_clock: ClockRatio::new(PIXEL_CLOCK_HZ, 1),
+    },
+    dips: &[DIPS],
+    nvram: NVRAM,
+};
+
+/// Region descriptor for the read-only 2 MiB `IC27` boot EPROM (`0xFF` erased).
+#[must_use]
+pub const fn boot_eprom_region() -> RomRegion {
+    RomRegion {
+        id: BOOT_EPROM,
+        length: BOOT_EPROM_BYTES,
+        erased: 0xFF,
+    }
+}
+
+/// Region descriptor for a NAOMI cartridge ROM/flash space with explicit erase byte.
+#[must_use]
+pub const fn cart_rom_region(length: usize, erased: u8) -> RomRegion {
+    RomRegion {
+        id: CART_ROM,
+        length,
+        erased,
+    }
+}
+
+/// Region descriptor for `315-6146` MIE internal/external firmware.
+#[must_use]
+pub const fn mie_program_region(length: usize) -> RomRegion {
+    RomRegion {
+        id: MIE_PROGRAM,
+        length,
+        erased: 0xFF,
+    }
+}
+
+/// Region descriptor for cabinet I/O board MCU firmware (e.g. `837-13551` `TMP90PH44`).
+#[must_use]
+pub const fn io_mcu_region(length: usize) -> RomRegion {
+    RomRegion {
+        id: IO_MCU_PROGRAM,
+        length,
+        erased: 0xFF,
+    }
+}
+
+/// Region descriptor for a local security device image (`PIC16C621A` / `PIC16C622A`).
+#[must_use]
+pub const fn security_pic_region(length: usize) -> RomRegion {
+    RomRegion {
+        id: SECURITY_PIC,
+        length,
+        erased: 0xFF,
+    }
+}
+
+/// Region descriptor for the 2 MiB DIMM / `NetDIMM` daughterboard flash.
+#[must_use]
+pub const fn dimm_flash_region() -> RomRegion {
+    RomRegion {
+        id: DIMM_FLASH,
+        length: DIMM_FLASH_BYTES,
+        erased: 0xFF,
+    }
+}
+
+/// Project-owned synthetic diagnostic BIOS payload for media-free CI testing.
+pub const DIAGNOSTIC_BIOS_BYTES: &[u8] = b"TopEmu NAOMI diagnostic BIOS\n";
+/// Project-owned synthetic diagnostic plain cartridge payload for media-free CI testing.
+pub const DIAGNOSTIC_CART_BYTES: &[u8] = b"TopEmu NAOMI diagnostic cart\n";
+
+/// Auxiliary synthetic NAOMI BIOS set used by [`DIAGNOSTIC`] for media-free CI tests.
+pub const NAOMI_BIOS_DIAGNOSTIC: RomSetDef = RomSetDef {
+    regions: &[boot_eprom_region()],
+    entries: &[RomEntry {
+        name: "naomi_diag.ic27",
+        region: BOOT_EPROM,
+        offset: 0,
+        length: DIAGNOSTIC_BIOS_BYTES.len(),
+        sha1: sha1(b"d81b9e5aa8418237e7ae0efc0d94e9d38fa6f17d"),
+        crc32: 0x0393_14bf,
+        op: LoadOp::Raw,
+        flags: RomFlags::NONE,
+    }],
+    ..RomSetDef::empty("naomi_bios_diag")
+};
+
+/// Project-owned synthetic NAOMI plain-cartridge diagnostic recipe (media-free CI).
+pub const DIAGNOSTIC: RomSetDef = RomSetDef {
+    bios_sets: &["naomi_bios_diag"],
+    regions: &[cart_rom_region(0x2000, 0xFF)],
+    entries: &[RomEntry {
+        name: "naomi_diag.cart",
+        region: CART_ROM,
+        offset: 0,
+        length: DIAGNOSTIC_CART_BYTES.len(),
+        sha1: sha1(b"480c79e99159873ac0b908c3c4fdbb43440dc903"),
+        crc32: 0x6cc2_517c,
+        op: LoadOp::Raw,
+        flags: RomFlags::NONE,
+    }],
+    ..RomSetDef::empty("naomi_diag")
+};
+
+/// Unregistered diagnostic `GameDef` metadata for NAOMI M1 foundation tests.
+pub const DIAGNOSTIC_GAME: GameDef = GameDef {
+    title: "NAOMI Diagnostics",
+    driver: &DRIVER,
+    set: &DIAGNOSTIC,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{DriverRegistry, RomError, Signature, assemble_regions};
+
+    const DIAG_REGISTRY: DriverRegistry = DriverRegistry {
+        games: &[DIAGNOSTIC_GAME],
+        auxiliary: &[NAOMI_BIOS_DIAGNOSTIC],
+    };
+
+    #[test]
+    fn board_id_driver_dips_and_nvram_contract() {
+        assert_eq!(BoardId::Naomi as u16, 9);
+        assert_eq!(BoardId::Naomi.key(), "naomi");
+        assert_eq!(DRIVER.board_id, BoardId::Naomi);
+        assert_eq!(DRIVER.clock, ClockRatio::new(GRID_HZ, 1));
+        assert_eq!(DRIVER.dips.len(), 1);
+        assert_eq!(DIPS.pack(&[]), Some(1)); // SW1:1 defaults to 31 kHz
+        assert_eq!(DIPS.pack(&[("sw1_1", "15khz")]), Some(0));
+        assert_eq!(DIPS.pack(&[("sw1_1", "31khz"), ("sw1_4", "on")]), Some(9));
+        assert!(DIPS.accepts(0));
+        assert!(DIPS.accepts(0x0F));
+        assert!(!DIPS.accepts(0x10));
+
+        assert_eq!(DRIVER.nvram.len(), 3);
+        assert_eq!(DRIVER.nvram[0].key, "sram");
+        assert_eq!(DRIVER.nvram[0].kind, NvramKind::BatterySram);
+        assert_eq!(DRIVER.nvram[0].length, 32_768);
+        assert_eq!(DRIVER.nvram[1].key, "eeprom_main");
+        assert_eq!(DRIVER.nvram[1].kind, NvramKind::Eeprom93c46);
+        assert_eq!(DRIVER.nvram[1].length, 128);
+        assert_eq!(DRIVER.nvram[2].key, "eeprom_mie");
+        assert_eq!(DRIVER.nvram[2].kind, NvramKind::Eeprom93c46);
+        assert_eq!(DRIVER.nvram[2].length, 128);
+    }
+
+    #[test]
+    fn region_helpers_assign_distinct_ids_and_capacities() {
+        let regions = [
+            boot_eprom_region(),
+            cart_rom_region(MAX_CART_BYTES, 0xFF),
+            mie_program_region(0x800),
+            io_mcu_region(0x4000),
+            security_pic_region(0x1000),
+            dimm_flash_region(),
+        ];
+        for (i, a) in regions.iter().enumerate() {
+            for b in &regions[i + 1..] {
+                assert_ne!(a.id, b.id);
+            }
+            assert_ne!(a.id, GD_DISK);
+        }
+        assert_eq!(regions[0].length, 2 * 1024 * 1024);
+        assert_eq!(regions[1].length, 512 * 1024 * 1024);
+        assert_eq!(regions[5].length, 2 * 1024 * 1024);
+    }
+
+    #[test]
+    fn synthetic_diagnostic_set_resolves_and_assembles_cleanly() {
+        assert_eq!(
+            Signature::of(DIAGNOSTIC_BIOS_BYTES),
+            Signature {
+                sha1: NAOMI_BIOS_DIAGNOSTIC.entries[0].sha1,
+                crc32: NAOMI_BIOS_DIAGNOSTIC.entries[0].crc32,
+                length: DIAGNOSTIC_BIOS_BYTES.len(),
+            }
+        );
+        assert_eq!(
+            Signature::of(DIAGNOSTIC_CART_BYTES),
+            Signature {
+                sha1: DIAGNOSTIC.entries[0].sha1,
+                crc32: DIAGNOSTIC.entries[0].crc32,
+                length: DIAGNOSTIC_CART_BYTES.len(),
+            }
+        );
+
+        let layout = DIAG_REGISTRY.resolve(&DIAGNOSTIC).unwrap();
+        assert_eq!(layout.sets.len(), 2);
+        assert_eq!(layout.sets[0].set_name, "naomi_bios_diag");
+        assert_eq!(layout.sets[1].set_name, "naomi_diag");
+
+        assert_eq!(
+            assemble_regions(&layout, &[][..]).unwrap_err(),
+            RomError::Missing("naomi_diag.ic27")
+        );
+
+        let members: &[(&str, &[u8])] = &[
+            ("renamed_bios", DIAGNOSTIC_BIOS_BYTES),
+            ("renamed_cart", DIAGNOSTIC_CART_BYTES),
+        ];
+        let loaded = assemble_regions(&layout, members).unwrap();
+        assert!(loaded.assembled_from(&layout));
+
+        let bios = loaded.get(BOOT_EPROM).unwrap();
+        assert_eq!(bios.len(), BOOT_EPROM_BYTES);
+        assert_eq!(&bios[..DIAGNOSTIC_BIOS_BYTES.len()], DIAGNOSTIC_BIOS_BYTES);
+        assert!(
+            bios[DIAGNOSTIC_BIOS_BYTES.len()..]
+                .iter()
+                .all(|&b| b == 0xFF)
+        );
+
+        let cart = loaded.get(CART_ROM).unwrap();
+        assert_eq!(cart.len(), 0x2000);
+        assert_eq!(&cart[..DIAGNOSTIC_CART_BYTES.len()], DIAGNOSTIC_CART_BYTES);
+        assert!(
+            cart[DIAGNOSTIC_CART_BYTES.len()..]
+                .iter()
+                .all(|&b| b == 0xFF)
+        );
+    }
+}

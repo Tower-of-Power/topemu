@@ -172,7 +172,8 @@ impl ArcadeSession {
             | BoardId::Cps2
             | BoardId::Cps3
             | BoardId::System32
-            | BoardId::Atomiswave => ratio(4, 3),
+            | BoardId::Atomiswave
+            | BoardId::Naomi => ratio(4, 3),
             BoardId::Frogger => ratio(7, 8),
             BoardId::Model1 => ratio(u64::from(width), u64::from(height)),
         };
@@ -531,7 +532,7 @@ pub fn board_options(board: BoardId) -> Vec<OptionDef> {
     match board {
         BoardId::TestBoard => option_schema(),
         BoardId::Cps1 | BoardId::Model1 => dip_options(),
-        BoardId::Cps2 | BoardId::Cps3 | BoardId::Atomiswave => Vec::new(),
+        BoardId::Cps2 | BoardId::Cps3 | BoardId::Atomiswave | BoardId::Naomi => Vec::new(),
         BoardId::Frogger => frogger::DIPS
             .switches
             .iter()

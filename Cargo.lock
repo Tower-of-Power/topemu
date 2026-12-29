@@ -3466,6 +3466,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-arcade-naomi"
+version = "0.1.0"
+dependencies = [
+ "top-eeprom-93c46",
+ "top-state",
+ "top-time",
+]
+
+[[package]]
 name = "top-arcade-system32"
 version = "0.1.0"
 dependencies = [
