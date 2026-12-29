@@ -919,6 +919,48 @@ and graph revision when applicable. Pagination uses only frozen data.
 1024 pinned images totaling 64 MiB and 32,768 physical labels of at most
 256 UTF-8 bytes each, in addition to the ADR-0084 event bounds.
 
+##### Mesen-style `CDLv2` file
+
+`topemu.cdl/2` is the lossless export. For tools that read Mesen's code and
+data logs, `cdl.export` can also project the same frozen view:
+
+```json
+{"version":2,"format":"mesen","filter":{"store":2},"path":"/tmp/game.cdl"}
+```
+
+`path` receives `CDLv2`, a little-endian CRC-32 and one flag byte per stored
+byte: 1 for executed, 2 for read as data, 3 for both. Without `path` the call
+only returns the report. `limit` and `cursor` do not apply.
+
+Selected stores follow each other in ID order, and the images of one store
+share its bytes. `layout` in the report gives each store's offset after the
+nine-byte header. The CRC covers the highest selected generation of each
+store. A reader that checks it against a ROM accepts the file only if the
+selection holds exactly the bytes that reader checksums, so normally filter
+by the ROM's store. Other filters limit the flags, not the file length.
+
+The result has the schema `topemu.cdl-mesen/1`. Capture losses, such as
+overflowed and unmapped fragments, stay in `snapshot.losses`. `losses` counts
+what this file format cannot say. A missing entry means none.
+
+| `detail` | `unit` | Count |
+| --- | --- | --- |
+| `generation` | `image` | Images beyond the first merged into a store |
+| `logical` | `claim` | Claims whose bus address and mapping revision are dropped |
+| `modified_code` | `byte` | Bytes written after they ran |
+| `observations` | `observation` | Retained byte observations, reduced to presence |
+| `operand` | `byte` | Operand bytes no longer distinct from opcodes |
+| `producer` | `claim` | Claims whose producer is dropped |
+| `shared_producers` | `byte` | Bytes that more than one producer touched |
+| `store` | `store` | Stores in the file, which does not name them |
+| `store_image` | `store` | Selected stores left out because no image is pinned |
+| `unmarked` | `byte` | Touched bytes with flag 0, because they were only written |
+| `write` | `byte` | Written bytes. The format has no write flag |
+
+A claim is one producer's use of one byte through one mapping. `never_set`
+lists the format's flags that the log cannot supply: jump targets, subroutine
+entries and the system-specific bits, such as the SNES register widths.
+
 These exports hold bytes and code from the game. Do not commit or publish them.
 
 ## Scripts

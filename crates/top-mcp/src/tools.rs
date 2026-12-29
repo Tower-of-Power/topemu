@@ -800,7 +800,14 @@ pub(crate) const TOOLS: &[Tool] = &[
     tool(
         "cdl.export",
         "Summarize the log of one memory, and write every flag to `path`.",
-        &[MEMORY, PATH, VERSION, FILTER, LIMIT, CURSOR, CPU],
+        &[
+            MEMORY, PATH, VERSION, FILTER, LIMIT, CURSOR, CPU,
+            Param::new(
+                "format",
+                Kind::Text,
+                "V2 only. json (default), or mesen to write a CDLv2 file to `path` and return its loss report.",
+            ),
+        ],
         coverage::export,
     ),
     tool(

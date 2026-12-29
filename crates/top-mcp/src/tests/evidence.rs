@@ -525,3 +525,113 @@ fn v2_rejected_live_request_preserves_the_previous_cut_and_cursor() {
     assert_eq!(fresh["regions"][0]["text"], "ff");
     assert!(call(&mut server, "disasm.export", resume).is_err());
 }
+
+#[test]
+fn mesen_export_reports_every_loss_and_leaves_the_lossless_export_alone() {
+    let (mut server, controls) = capture();
+    call(&mut server, "cdl.stop", json!({})).unwrap();
+    let lossless = call(&mut server, "cdl.export", json!({"version":2})).unwrap();
+    let explicit = json!({"version":2,"format":"json"});
+    assert_eq!(call(&mut server, "cdl.export", explicit).unwrap(), lossless);
+    let before = controls.probes.load(Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!("topemu-mesen-{}.cdl", std::process::id()));
+    let args = json!({"version":2,"format":"mesen","path":path});
+    let report = call(&mut server, "cdl.export", args.clone()).unwrap();
+    let file = std::fs::read(&path).unwrap();
+    assert_eq!(call(&mut server, "cdl.export", args).unwrap(), report);
+    assert_eq!(std::fs::read(&path).unwrap(), file);
+    std::fs::remove_file(path).unwrap();
+
+    let mut memory = vec![0u8; 8192];
+    memory[4095..4097].copy_from_slice(&[0x52, 0x71]);
+    assert_eq!(&file[..5], b"CDLv2");
+    assert_eq!(file[5..9], crc32fast::hash(&memory).to_le_bytes());
+    let mut flags = vec![0u8; 8192];
+    flags[4095..4097].copy_from_slice(&[1, 1]);
+    assert_eq!(file[9..], flags);
+
+    assert_eq!(report["schema"], "topemu.cdl-mesen/1");
+    // The snapshot keeps the overflow and unavailable capture losses.
+    assert_eq!(report["snapshot"], lossless["snapshot"]);
+    assert_eq!(report["snapshot"]["complete"], false);
+    assert_eq!(
+        report["losses"],
+        json!([
+            {"detail":"logical","unit":"claim","count":"4"},
+            {"detail":"modified_code","unit":"byte","count":"2"},
+            {"detail":"observations","unit":"observation","count":"4"},
+            {"detail":"operand","unit":"byte","count":"1"},
+            {"detail":"producer","unit":"claim","count":"4"},
+            {"detail":"shared_producers","unit":"byte","count":"2"},
+            {"detail":"store","unit":"store","count":"1"},
+            {"detail":"store_image","unit":"store","count":"1"},
+            {"detail":"write","unit":"byte","count":"2"},
+        ])
+    );
+    assert_eq!(
+        call(&mut server, "cdl.export", json!({"version":2})).unwrap(),
+        lossless
+    );
+    assert_eq!(controls.probes.load(Ordering::Relaxed), before);
+}
+
+#[test]
+fn mesen_export_filters_claims_and_refuses_incompatible_arguments() {
+    let (mut server, controls) = capture();
+    let right = call(
+        &mut server,
+        "cdl.export",
+        json!({"version":2,"format":"mesen","cpu":"right","filter":{"store":6}}),
+    )
+    .unwrap();
+    assert_eq!(right["filter"], json!({"producer":9,"store":6}));
+    assert_eq!(right["totals"]["code_bytes"], "0");
+    assert_eq!(
+        right["losses"],
+        json!([
+            {"detail":"logical","unit":"claim","count":"2"},
+            {"detail":"modified_code","unit":"byte","count":"2"},
+            {"detail":"observations","unit":"observation","count":"2"},
+            {"detail":"producer","unit":"claim","count":"2"},
+            {"detail":"store","unit":"store","count":"1"},
+            {"detail":"unmarked","unit":"byte","count":"2"},
+            {"detail":"write","unit":"byte","count":"2"},
+        ])
+    );
+    let empty = call(
+        &mut server,
+        "cdl.export",
+        json!({"version":2,"format":"mesen","filter":{"store":20}}),
+    )
+    .unwrap();
+    assert_eq!(empty["file_bytes"], "9");
+    assert_eq!(empty["layout"], json!([]));
+
+    for (tool, args) in [
+        ("cdl.export", json!({"format":"mesen"})),
+        ("cdl.export", json!({"version":1,"format":"json"})),
+        ("cdl.export", json!({"version":2,"format":"text"})),
+        (
+            "cdl.export",
+            json!({"version":2,"format":"mesen","limit":1}),
+        ),
+        (
+            "cdl.export",
+            json!({"version":2,"format":"mesen","cursor":{}}),
+        ),
+        ("cdl.get", json!({"version":2,"format":"mesen"})),
+        ("disasm.export", json!({"version":2,"format":"mesen"})),
+    ] {
+        assert!(
+            call(&mut server, tool, args.clone()).is_err(),
+            "{tool} {args}"
+        );
+    }
+    controls.access.lock().unwrap().take();
+    let refused = json!({"version":2,"format":"mesen"});
+    assert!(
+        call(&mut server, "cdl.export", refused)
+            .unwrap_err()
+            .contains("refused")
+    );
+}
