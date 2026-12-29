@@ -57,6 +57,7 @@ one plan take numbers from the sub-range of their own component.
 | U-5820..U-5829 | [Tomy Pyūta Jr.](../research/pyuta/plan.md) | — | pyuta | Q1 through Q10 in research order |
 | U-5840..U-5899 | [Sega NAOMI and NAOMI 2](../research/naomi/plan.md) | — | arcade | Mainboard and G1 U-5840..U-5849, DIMM U-5850..U-5859, MIE and JVS U-5860..U-5869, ELAN and CLX2 U-5870..U-5879, multiboard and links U-5880..U-5889, spare U-5890..U-5899 |
 | U-5900..U-5939 | [Sammy Atomiswave](../research/atomiswave/plan.md) | — | arcade | Motherboard and boot U-5900..U-5909, cartridge and G1 U-5910..U-5919, cabinet and expansion I/O U-5920..U-5929, A/V and communications U-5930..U-5939 |
+| U-5940..U-5979 | [IGS PGM](../research/pgm/plan.md) | — | arcade | Motherboard and I/O U-5940..U-5949, IGS023 video U-5950..U-5959, ICS2115 U-5960..U-5969, cartridges and protection U-5970..U-5979 |
 | U-6295 | OKI MSM6295 shared chip | — | msm6295 | |
 
 ## Notes
