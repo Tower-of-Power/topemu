@@ -381,6 +381,7 @@ fn a_disc_keeps_the_key_of_each_system() {
         (DiscFamily::PcFx, "pcfx-disc-"),
         (DiscFamily::PlayStation, "psx-disc-"),
         (DiscFamily::Dreamcast, "dc-disc-"),
+        (DiscFamily::Saturn, "saturn-disc-"),
     ] {
         assert_eq!(
             player.disc_key(&disc, family),

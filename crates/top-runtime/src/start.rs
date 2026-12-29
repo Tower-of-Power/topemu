@@ -69,6 +69,13 @@ impl Content {
     }
 }
 
+/// A disc and its settings identity. Keep the provider with the prepared
+/// console so trial starts and the live driver see the same timeline.
+pub struct DiscStart {
+    pub id: top_content::ContentId,
+    pub start: Box<dyn FamilyStart>,
+}
+
 /// A console ready to start, any number of times.
 pub trait FamilyStart: Send + Sync {
     /// The session alone: a trial start, a tool, a test.

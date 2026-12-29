@@ -70,6 +70,9 @@ pub(crate) fn settings_key(
         Some(ListedDisc::MartyFloppy) => top_content::marty::floppy_title(&source.path)?
             .ok_or(io::ErrorKind::InvalidData)?
             .key(),
+        Some(ListedDisc::Saturn) => {
+            top_runtime::content_key::saturn_disc(probe(&source.path)?.disc.fingerprint())
+        }
         Some(ListedDisc::Pippin) => {
             top_runtime::content_key::pippin_disc(probe(&first()?)?.disc.fingerprint())
         }

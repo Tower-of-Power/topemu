@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # Sega Saturn compatibility
 
-The desktop can start the Saturn CD player with an empty drive. A headless
-test also boots a synthetic CD into its own program. The desktop cannot
-launch a disc yet. No retail game has been tested.
+The desktop can start the Saturn with an empty drive or a single-session
+CD. Headless tests boot a synthetic disc into its own program through
+the stock BIOS. No retail game has been tested.
 
 ## Start the console
 
@@ -14,9 +14,10 @@ launch a disc yet. No retail game has been tested.
    or put it in the BIOS folder. Selection checks the entire file by SHA-1.
    A manual choice takes precedence. Folder discovery prefers the newest
    verified revision in the group.
-3. Choose **Game → Start console without a game → Sega Saturn (no disc)**.
-   The BIOS runs on the emulated processors. A cold start can take minutes
-   at interpreter speed. Use the directional pad to move between controls.
+3. Open a Saturn CD image or choose it in the library. A per-game region
+   overrides the console region. To use the player with an empty drive,
+   choose **Game → Start console without a game → Sega Saturn (no disc)**.
+   A cold start can take minutes at interpreter speed.
 
 The controls page lists two digital pads and the console reset button.
 The console keeps 32 KiB of internal backup RAM per region. Its files in
@@ -42,16 +43,18 @@ Europe and older revisions have no equivalent validation.
 Both BIOS revisions above booted a single-session Mode 1 disc through
 `Saturn::power_on_with_disc`. The [test](../../crates/top-machine-saturn/src/machine_tests.rs)
 builds the system area in memory from the supplied firmware's boot and area
-objects and an original SH-2 program. The program runs from the initial
-program area, writes a marker to high work RAM and draws alternating yellow
-and blue lines with VDP2. The test checks the marker and 35,840 pixels
-of each colour in a native field.
+objects and an original SH-2 program. One disc carries the program inside
+the system area. On the other, the initial program jumps to high work RAM
+at `0604_0000h`. Only the separate first-read file contains the code at
+that address. The drive reads this second disc through a frame provider.
+Both tests check the program's marker in RAM and 35,840 pixels each of
+yellow and blue in a native VDP2 field.
 
-The test accepts the firmware paths in `TOP_SATURN_US_101A` and
-`TOP_SATURN_JP_101`. It skips each missing input. The disc has no separate
-first-read file. This exercises the BIOS load of the system area, leaving
-file loading, audio playback and streamed images untested. The image model
-uses the system identifier for the [disc type](../unknowns/U-4863-saturn-cd-block-authentication-result.md).
+The tests accept the firmware paths in `TOP_SATURN_US_101A` and
+`TOP_SATURN_JP_101`. They skip each missing input. The disc model supports
+contiguous files in the ISO root. Subdirectories, interleaved file reads,
+tray changes and CD audio playback remain open. The image model uses the
+system identifier for the [disc type](../unknowns/U-4863-saturn-cd-block-authentication-result.md).
 It cannot observe a physical security ring.
 
 ## Empty-drive display

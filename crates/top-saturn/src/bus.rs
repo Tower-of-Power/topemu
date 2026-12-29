@@ -10,7 +10,7 @@
 //!    take only the halves they need.
 //! 2. **CD block.** In the upper half of CS2 only the first read reaches
 //!    the device. The lower mirror passes both reads, so a long access to
-//!    the transfer port takes two successive words. Single-source \[5].
+//!    the transfer port takes two successive words. Single-source \[5], U-4801.
 //! 3. **Write buffer.** A write to the B-bus ends for the processor after two
 //!    cycles. The device takes longer, and the next B-bus access waits for
 //!    it.

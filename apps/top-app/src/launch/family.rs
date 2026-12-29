@@ -175,6 +175,58 @@ pub(crate) fn stage_set(
     })())
 }
 
+/// A disc keeps its normalized provider instead of becoming a cartridge byte array.
+pub(super) fn stage_saturn_disc(
+    config: &Config,
+    folders: &Folders,
+    source: &Source,
+    imported: Option<super::ngcd::Choice>,
+    streaming: &top_content::StreamOptions,
+) -> Result<Staged, Refusal> {
+    let family = Family::Saturn;
+    let probe = if let Some(choice) = imported {
+        choice.probe
+    } else {
+        super::ngcd::probe(&source.path, &top_content::ImportOptions::new(), streaming).map_err(
+            |error| Refusal::new(source, None, Problem::new(error.to_string(), "Disc import")),
+        )?
+    };
+    let key = top_runtime::content_key::saturn_disc(probe.disc.fingerprint());
+    let disc = top_runtime::family::starting(family)
+        .expect("a declared start")
+        .prepare_disc(config, &folders.path(DataFolder::Bios, config), &probe.disc)
+        .map_err(|error| Refusal::new(source, Some(key.clone()), Problem::family(family, error)))?;
+    let automatic = probe.evidence.identification
+        == top_content::DiscIdentification::Identified(top_content::DiscFamily::Saturn);
+    stage_prepared(
+        config,
+        folders,
+        source.clone(),
+        key,
+        Vec::new(),
+        FamilyResolution {
+            family,
+            conflicting_hints: false,
+            provenance: if automatic {
+                top_content::FamilyProvenance::Header
+            } else {
+                top_content::FamilyProvenance::Explicit
+            },
+        },
+        Ready {
+            id: disc.id,
+            line: None,
+            start: disc.start,
+        },
+    )
+}
+
+struct Ready {
+    id: top_content::ContentId,
+    line: Option<String>,
+    start: Box<dyn FamilyStart>,
+}
+
 fn stage_content(
     config: &Config,
     folders: &Folders,
@@ -188,7 +240,7 @@ fn stage_content(
     let runtime = top_runtime::family::starting(family).expect("a declared start");
     let refuse = |problem| Refusal::new(&source, Some(key.clone()), problem);
     let failed = |error: io::Error| refuse(load_error::from_start(&error, &source.path));
-    let mut start = runtime
+    let start = runtime
         .prepare(&StartRequest {
             config,
             key: &key,
@@ -199,11 +251,9 @@ fn stage_content(
             StartError::Start(error) => failed(error),
             error => refuse(Problem::family(family, error)),
         })?;
-    if !runtime.clocks().is_empty() {
-        let name = format!("{}.rtc", family.key());
-        let fixed = super::clock::fixed(config, &key, &name, family);
-        start.set_clock(super::clock::start(fixed).map_err(&failed)?);
-    }
+    let line = crate::family::of(family)
+        .medium_line(config, &key, &content)
+        .map(|(line, _)| line);
     stage_prepared(
         config,
         folders,
@@ -211,7 +261,11 @@ fn stage_content(
         key,
         bytes,
         resolution,
-        (content, start),
+        Ready {
+            id: content.id,
+            line,
+            start,
+        },
     )
 }
 
@@ -222,7 +276,11 @@ fn stage_prepared(
     key: String,
     bytes: Vec<u8>,
     resolution: FamilyResolution,
-    (content, start): (Content, Box<dyn FamilyStart>),
+    Ready {
+        id: content_id,
+        line,
+        mut start,
+    }: Ready,
 ) -> Result<Staged, Refusal> {
     let family = resolution.family;
     let runtime = top_runtime::family::starting(family).expect("a declared start");
@@ -233,19 +291,26 @@ fn stage_prepared(
             load_error::from_start(&error, &source.path),
         )
     };
+    if !runtime.clocks().is_empty() {
+        let name = format!("{}.rtc", family.key());
+        let fixed = super::clock::fixed(config, &key, &name, family);
+        start.set_clock(super::clock::start(fixed).map_err(&failed)?);
+    }
     // A trial start, so that a refusal leaves the running game alone.
     start.session().map_err(&failed)?;
     // MVS shares the Neo Geo settings namespace. Only the legacy folder
     // journal needs a plain digest. Cabinet/card data stays in the MVS store.
-    let folder_key = if family == Family::Arcade && content.medium("mvs").is_some() {
+    let folder_key = if family == Family::Arcade && content_id.media.iter().any(|m| m.role == "mvs")
+    {
         crate::game_key(key.as_bytes())
     } else {
         key.clone()
     };
-    // An empty drive has no legacy game directory to migrate.
+    // Empty consoles and Saturn discs have no legacy cartridge folder.
     let empty =
-        content.id.media.is_empty() && key == top_runtime::content_key::empty_console(family);
-    if !empty {
+        content_id.media.is_empty() && key == top_runtime::content_key::empty_console(family);
+    let saturn_disc = family == Family::Saturn && content_id.disc(0).is_some();
+    if !empty && !saturn_disc {
         folders
             .game(config, &folder_key, Some(&source.title()))
             .map_err(&failed)?;
@@ -262,8 +327,6 @@ fn stage_prepared(
 
     let mut board = super::system_status(resolution);
     let facts = start.facts();
-    let line = crate::family::of(family).medium_line(config, &key, &content);
-    let line = line.map(|(line, _)| line);
     let full: Vec<_> = facts
         .model
         .into_iter()
@@ -277,11 +340,10 @@ fn stage_prepared(
             ..board
         };
     }
-    let content_id = content.id.clone();
-    let state_key = if empty {
+    let state_key = if empty || saturn_disc {
         key.clone()
     } else {
-        stem(family, &key, content.id.media)
+        stem(family, &key, content_id.media.clone())
     };
     let files = state_files(folders, config, &state_key);
     Ok(Staged {
@@ -333,6 +395,9 @@ pub(crate) fn library_files(
     key: &str,
     source: Option<&Source>,
 ) -> GameFiles {
+    if family == Family::Saturn && top_runtime::content_key::is_saturn_disc(key) {
+        return state_files(folders, config, key);
+    }
     // A start refuses a value that is not readable.
     let attached = attached::stored(config, key, family).unwrap_or_default();
     let first = source

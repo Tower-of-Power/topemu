@@ -1041,6 +1041,14 @@ fn an_epoch_eleven_file_starts_a_pending_query_from_the_saved_host_words() {
     remove_last_field(
         &mut bytes,
         b"SACD\x07\0\0\0\x01",
+        6,
+        0x571f_8099_10f3_208a,
+        &[0, 25, 10],
+        7 + <[u16; 2]>::FILE_LEN,
+    );
+    remove_last_field(
+        &mut bytes,
+        b"SACD\x07\0\0\0\x01",
         5,
         0x9929_bf46_229d_75d7,
         &[0, 24, 12],
@@ -1180,4 +1188,84 @@ fn check_legacy_tables(epoch: u32) {
             );
         }
     }
+}
+
+#[test]
+fn streamed_disc_fault_replays_the_prefix_and_retries_the_missing_sector() {
+    use alloc::sync::Arc;
+    use core::sync::atomic::{AtomicBool, Ordering};
+    use top_cdblock::reg as cd;
+    use top_disc::{CdMedia, CdTrack, Frame, FrameSource, MediaFault, SectorKind};
+
+    struct Source(AtomicBool);
+    impl FrameSource for Source {
+        fn identity(&self) -> [u8; 32] {
+            [1; 32]
+        }
+        fn media_digest(&self) -> [u8; 32] {
+            [2; 32]
+        }
+        fn read(&self, frame: u32, out: &mut Frame) -> Result<(), MediaFault> {
+            assert_eq!(frame, 150);
+            if self.0.load(Ordering::Relaxed) {
+                return Err(MediaFault {
+                    frame,
+                    code: 5,
+                    container: "test".into(),
+                    path: "disc".into(),
+                    reason: "unavailable".into(),
+                });
+            }
+            *out = Frame {
+                kind: SectorKind::Mode1,
+                ..Frame::default()
+            };
+            out.raw[16..32].copy_from_slice(b"SEGA SEGASATURN ");
+            Ok(())
+        }
+    }
+
+    let source = Arc::new(Source(AtomicBool::new(true)));
+    let media = CdMedia::new(
+        vec![CdTrack {
+            start: 0,
+            index_one: 150,
+            data: true,
+        }]
+        .into_boxed_slice(),
+        170,
+    )
+    .unwrap()
+    .with_frame_source(source.clone())
+    .unwrap();
+    let rom = reset_button_rom(false);
+    let mut system =
+        Saturn::power_on_with_disc(launch(&rom), Some(media), NonZeroU64::MIN).unwrap();
+    system
+        .access(&owner::KEY)
+        .admit(|machine| {
+            let block = &mut machine.devices.hw.cd;
+            block.write(cd::CR1, 0xe000);
+            block.write(cd::CR4, 0);
+            block.advance(84 + 1_309_696 - 50);
+            machine.devices.restored();
+            Ok::<_, StateError>(())
+        })
+        .unwrap();
+    let mut recovery = system.slot();
+    let end = Time::saturn(line(&system));
+    let outcome = system.run_until(&mut Play, end, &mut recovery);
+    let RunOutcome::MediaFault { cut, fault } = &outcome else {
+        panic!("{outcome:?}")
+    };
+    assert_eq!(fault.frame, 150);
+    assert_eq!(fault.code, 5);
+    assert!(cut.edge > 0 && cut.edge < end.edge);
+    assert_eq!(system.cut(), *cut);
+    let stopped = hash(&mut system);
+    assert_eq!(system.run_until(&mut Play, end, &mut recovery), outcome);
+    assert_eq!(hash(&mut system), stopped);
+    source.0.store(false, Ordering::Relaxed);
+    run_to(&mut system, end.edge);
+    assert!(system.machine().cd().state().authenticated);
 }

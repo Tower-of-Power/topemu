@@ -208,11 +208,19 @@ impl FirmwareGroup {
     /// Refuses missing, wrong-sized, unknown and mismatched images.
     pub fn verify(self, image: Option<&[u8]>) -> Result<&[u8], FirmwareError> {
         let bytes = image.ok_or(FirmwareError::Missing(self))?;
+        self.identify(bytes)?;
+        Ok(bytes)
+    }
+
+    /// Identify the precise revision when offsets depend on the boot ROM.
+    ///
+    /// # Errors
+    /// Refuses wrong-sized, unknown and mismatched images.
+    pub fn identify(self, bytes: &[u8]) -> Result<&'static BootRom, FirmwareError> {
         if bytes.len() != BOOT_ROM_BYTES as usize {
             return Err(FirmwareError::Size(bytes.len()));
         }
-        self.select(&image_sha1(bytes))?;
-        Ok(bytes)
+        self.select(&image_sha1(bytes))
     }
 }
 

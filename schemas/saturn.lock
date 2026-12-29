@@ -49,3 +49,5 @@
 53415632 5 0f99f306ff9010fe
 # SACD saves the pending pickup, directory scan, interrupt and host transfer.
 53414344 6 571f809910f3208a
+# SACD keeps the selected IDs during a file information transfer.
+53414344 7 efa9d83cc97e0045

@@ -1070,6 +1070,10 @@ fn the_master_can_poll_cmok_and_read_hardware_information_across_a_save() {
 // objects from the supplied firmware at runtime. Both 1.01a and 1.01
 // have the comparison table at these offsets. No media leaves memory.
 fn boot_disc(rom: &[u8], area: Area) -> top_disc::CdMedia {
+    application_disc(rom, area, false)
+}
+
+fn application_disc(rom: &[u8], area: Area, first_read: bool) -> top_disc::CdMedia {
     let mut sectors = vec![
         top_disc::CdSector {
             raw: [0; 2352],
@@ -1087,7 +1091,7 @@ fn boot_disc(rom: &[u8], area: Area) -> top_disc::CdMedia {
     ip[0xe00..0xe20].copy_from_slice(&rom[area_code..area_code + 32]);
     // The application draws alternating yellow and blue lines with VDP2
     // and leaves a marker outside the system area before looping.
-    let mut code = Assembly::at(0xe20);
+    let mut code = Assembly::at(if first_read { 0 } else { 0xe20 });
     code.load(4, 0xf0)
         .op(0x440e)
         .poke(0x25f8_0020, 0)
@@ -1106,7 +1110,17 @@ fn boot_disc(rom: &[u8], area: Area) -> top_disc::CdMedia {
         .poke(0x260f_0000, 0x5ca1_ab1e)
         .op(0xaffe)
         .op(NOP);
-    code.put(&mut ip);
+    let mut program = [0; 2048];
+    if first_read {
+        const ADDRESS: u32 = 0x0604_0000;
+        ip[0xf0..0xf4].copy_from_slice(&ADDRESS.to_be_bytes());
+        let mut jump = Assembly::at(0xe20);
+        jump.load(4, ADDRESS).op(0x442b).op(NOP); // jmp @r4
+        jump.put(&mut ip);
+        code.put(&mut program);
+    } else {
+        code.put(&mut ip);
+    }
     for (i, s) in sectors.iter_mut().enumerate().skip(150) {
         s.raw = top_disc::cook_gdrom_mode1(
             if i < 152 {
@@ -1118,6 +1132,22 @@ fn boot_disc(rom: &[u8], area: Area) -> top_disc::CdMedia {
         )
         .unwrap();
     }
+    install_root(&mut sectors, first_read.then_some(&program));
+    top_disc::CdMedia::new(
+        vec![top_disc::CdTrack {
+            start: 0,
+            index_one: 150,
+            data: true,
+        }]
+        .into_boxed_slice(),
+        350,
+    )
+    .unwrap()
+    .with_sectors(sectors.into_boxed_slice())
+    .unwrap()
+}
+
+fn install_root(sectors: &mut [top_disc::CdSector], program: Option<&[u8; 2048]>) {
     let mut descriptor = [0; 2048];
     descriptor[..7].copy_from_slice(b"\x01CD001\x01");
     descriptor[80..84].copy_from_slice(&200u32.to_le_bytes());
@@ -1133,28 +1163,36 @@ fn boot_disc(rom: &[u8], area: Area) -> top_disc::CdMedia {
     root[28..33].copy_from_slice(&[1, 0, 0, 1, 1]);
     root.copy_within(..34, 34);
     root[67] = 1;
+    if let Some(program) = program {
+        let entry = &mut root[68..112];
+        entry[0] = 44;
+        entry[2..6].copy_from_slice(&19u32.to_le_bytes());
+        entry[6..10].copy_from_slice(&19u32.to_be_bytes());
+        entry[10..14].copy_from_slice(&2048u32.to_le_bytes());
+        entry[14..18].copy_from_slice(&2048u32.to_be_bytes());
+        entry[28..33].copy_from_slice(&[1, 0, 0, 1, 11]);
+        entry[33..].copy_from_slice(b"START.BIN;1");
+        sectors[169].raw = top_disc::cook_gdrom_mode1(program, 169).unwrap();
+    }
     descriptor[156..190].copy_from_slice(&root[..34]);
     sectors[166].raw = top_disc::cook_gdrom_mode1(&descriptor, 166).unwrap();
     descriptor.fill(0);
     descriptor[..7].copy_from_slice(b"\xffCD001\x01");
     sectors[167].raw = top_disc::cook_gdrom_mode1(&descriptor, 167).unwrap();
     sectors[168].raw = top_disc::cook_gdrom_mode1(&root, 168).unwrap();
-    top_disc::CdMedia::new(
-        vec![top_disc::CdTrack {
-            start: 0,
-            index_one: 150,
-            data: true,
-        }]
-        .into_boxed_slice(),
-        350,
-    )
-    .unwrap()
-    .with_sectors(sectors.into_boxed_slice())
-    .unwrap()
 }
 
 #[test]
 fn bios_boots_a_resident_system_area_and_draws_the_application_field() {
+    check_application(false);
+}
+
+#[test]
+fn bios_boots_the_first_read_file_and_draws_the_application_field() {
+    check_application(true);
+}
+
+fn check_application(first_read: bool) {
     extern crate std;
     use crate::{Launch, Model, Saturn, SaturnExt, Video};
     use core::num::NonZeroU64;
@@ -1169,15 +1207,26 @@ fn bios_boots_a_resident_system_area_and_draws_the_application_field() {
         };
         std::eprintln!("Cold boot with {area:?} firmware");
         let rom = std::fs::read(path).unwrap();
+        let revision = Model::Sega(area).firmware().identify(&rom).unwrap();
+        assert_eq!(
+            revision.version,
+            if area == Area::Japan { "1.01" } else { "1.01a" },
+            "{variable}"
+        );
         let launch = Launch {
             profile: Profile { area },
-            boot_rom: Model::Sega(area).firmware().verify(Some(&rom)).unwrap(),
+            boot_rom: &rom,
             start: START,
             backup: None,
         };
-        let mut system =
-            Saturn::power_on_with_disc(launch, Some(boot_disc(&rom, area)), NonZeroU64::MIN)
+        let mut disc = application_disc(&rom, area, first_read);
+        if first_read {
+            disc = disc
+                .clone()
+                .with_frame_source(alloc::sync::Arc::new(disc))
                 .unwrap();
+        }
+        let mut system = Saturn::power_on_with_disc(launch, Some(disc), NonZeroU64::MIN).unwrap();
         let mut recovery = system.slot();
         let target = Time::saturn(850 * system.machine().field_ticks());
         assert_eq!(
@@ -1228,6 +1277,7 @@ fn the_scu_takes_two_words_from_the_lower_cd_mirror() {
 fn the_disc_survives_power_cycles_and_is_part_of_the_file_identity() {
     use crate::{Launch, Saturn, SaturnExt};
     use core::num::NonZeroU64;
+    use top_state::file::FileMachine;
     let rom = reset_button_rom(false);
     let boot = |disc| {
         Saturn::power_on_with_disc(
@@ -1242,7 +1292,17 @@ fn the_disc_survives_power_cycles_and_is_part_of_the_file_identity() {
         )
         .unwrap()
     };
-    let original = boot(Some(boot_disc(&rom, Area::Japan)));
+    let disc = boot_disc(&rom, Area::Japan);
+    let original = boot(Some(disc.clone()));
+    let streamed = disc
+        .clone()
+        .with_frame_source(alloc::sync::Arc::new(disc))
+        .unwrap();
+    let mut provider = boot(Some(streamed));
+    assert_eq!(original.machine().prior_file_fingerprint(17), None);
+    let prior = original.machine().prior_file_fingerprint(18).unwrap();
+    assert_eq!(provider.machine().prior_file_fingerprint(18), Some(prior));
+    assert_ne!(boot(None).machine().prior_file_fingerprint(18), Some(prior));
     let mut scratch = original.state_scratch();
     let (size, count) = original.saturn_file_requirements(&mut scratch).unwrap();
     let mut bytes = vec![0; size];
@@ -1251,6 +1311,9 @@ fn the_disc_survives_power_cycles_and_is_part_of_the_file_identity() {
     assert!(cycle.machine().cd().disc().is_some());
     let mut directory = top_state::file::Directory::new(count);
     cycle
+        .saturn_load_file(&bytes[..len], &mut scratch, &mut directory)
+        .unwrap();
+    provider
         .saturn_load_file(&bytes[..len], &mut scratch, &mut directory)
         .unwrap();
     for disc in [None, Some(boot_disc(&rom, Area::NorthAmerica))] {
