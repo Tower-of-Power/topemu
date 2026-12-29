@@ -89,6 +89,30 @@ pub enum Fault {
     Protocol,
     BadCut,
     Unavailable,
+    NoCassette,
+    AmbiguousCassette,
+    EmptyCassette,
+}
+
+/// Immediate cassette commands at the parked cut. Rewind stops first.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum TapeAction {
+    Status = 0,
+    Play = 1,
+    Stop = 2,
+    Rewind = 3,
+}
+
+/// Mounted cassette at the current guest time. Both times are in seconds.
+#[derive(Debug, PartialEq)]
+pub struct Cassette {
+    pub tag: String,
+    pub position: f64,
+    pub length: f64,
+    pub playing: bool,
+    pub stopped: bool,
+    pub motor_state: bool,
 }
 
 impl From<io::Error> for Fault {
@@ -290,7 +314,7 @@ impl MameSession {
         self.validate(Reader(&reply).number())
     }
 
-    /// Read up to 4096 bytes of a named 8-bit RAM share covering a range
+    /// Read up to 4096 bytes of validated 8-bit RAM backing covering a range
     /// in the configured address map. This observes the backing storage,
     /// independently of any dynamic handlers installed over the range.
     ///

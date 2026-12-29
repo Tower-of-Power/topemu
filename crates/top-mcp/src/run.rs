@@ -237,7 +237,14 @@ pub(crate) fn step_frames(server: &mut Server, args: &Args) -> Result<Output> {
 }
 
 pub(crate) fn status(server: &mut Server, _: &Args) -> Result<Output> {
-    Ok(server.session()?.status().into())
+    let session = server.session()?;
+    let mut status = session.status();
+    if let Backend::Mame(reference) = &mut session.machine
+        && let Some(deck) = reference.tape_status()?
+    {
+        status["tape"] = deck;
+    }
+    Ok(status.into())
 }
 
 pub(crate) fn step(server: &mut Server, args: &Args) -> Result<Output> {

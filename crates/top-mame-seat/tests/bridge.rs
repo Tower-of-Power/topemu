@@ -1029,3 +1029,71 @@ fn lua_bootstrap_supports_svg_and_upright_orientation() {
     assert_eq!(&rot_frame.pixels[..4], &[4, 14, 24, 0]);
     assert_eq!(&rot_frame.pixels[4..8], &[1, 11, 21, 0]);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn zx81_uses_cpu_backing_only_within_installed_ram() {
+    let mut seat = lua_machine("zx81");
+    let read =
+        |seat: &mut MameSession, address, length| seat.ram(":maincpu", "program", address, length);
+    assert_eq!(read(&mut seat, 0x4000, 10), Ok((0..10).collect()));
+    let expected = (0_u8..=255).cycle().skip(0x7d).take(793).collect();
+    assert_eq!(read(&mut seat, 0x667d, 793), Ok(expected));
+    assert_eq!(read(&mut seat, 0x7fff, 1), Ok(vec![255]));
+    for (base, len) in [
+        (0x3fff, 2),
+        (0x7fff, 2),
+        (0x8000, 1),
+        (0x4064, 1),
+        (0x4065, 1),
+    ] {
+        assert_eq!(read(&mut seat, base, len), Err(Fault::Unavailable));
+    }
+    assert_eq!(seat.register(":maincpu", "BUS_READS"), Ok(0));
+    assert_eq!(
+        seat.save_state(SAME, &mut Image::default()),
+        Err(StateError::Unsupported)
+    );
+    assert_eq!(seat.stamp(), seat.origin());
+    assert_eq!(seat.fault(), None);
+}
+
+#[test]
+fn inconsistent_cassette_acknowledgement_retires_the_peer() {
+    let mut seat = open("badtape");
+    assert_eq!(
+        seat.tape(top_mame_seat::TapeAction::Play, Some(":cassette")),
+        Err(Fault::Protocol)
+    );
+    assert_eq!(seat.fault(), Some(Fault::Protocol));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn cassette_controls_stay_parked_and_refusals_are_recoverable() {
+    use top_mame_seat::TapeAction::{Play, Rewind, Status, Stop};
+    assert_eq!(
+        lua_machine("synthetic").tape(Status, None),
+        Err(Fault::NoCassette)
+    );
+    let mut decks = lua_machine("decks");
+    assert_eq!(decks.tape(Play, None), Err(Fault::AmbiguousCassette));
+    assert_eq!(decks.tape(Play, Some(":empty")), Err(Fault::EmptyCassette));
+    let tag = Some(":cassette");
+    assert_eq!(decks.tape(Rewind, tag), Err(Fault::Unavailable));
+    assert!(decks.tape(Status, tag).unwrap().stopped);
+
+    let mut seat = lua_machine("zx81");
+    assert!(seat.tape(Status, None).unwrap().stopped);
+    assert!(seat.tape(Play, tag).unwrap().playing);
+    assert_eq!(seat.tape(Status, None).unwrap().position.to_bits(), 0);
+    assert_eq!(seat.stamp(), seat.origin());
+    Capture::default().run(&mut seat, RUN);
+    let stamp = seat.stamp();
+    assert_ne!(stamp, seat.origin());
+    assert!(seat.tape(Stop, None).unwrap().position > 0.0);
+    let deck = seat.tape(Rewind, None).unwrap();
+    assert!(deck.stopped && !deck.playing && deck.motor_state);
+    assert_eq!(deck.position.to_bits(), 0);
+    assert_eq!(seat.stamp(), stamp);
+}

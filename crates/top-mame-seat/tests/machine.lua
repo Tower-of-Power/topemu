@@ -178,6 +178,49 @@ local function new_machine(recreated)
             input_type_to_token = function(_, token) return token end
         }
     }
+    machine.cassettes = {}
+    if mode == "zx81" or mode == "decks" then
+        local cass = {
+            exists = true, position = 0, length = 30, motor_state = true,
+            is_playing = false, is_stopped = true,
+            play = function(self) self.is_playing, self.is_stopped = true, false end,
+            stop = function(self) self.is_playing, self.is_stopped = false, true end,
+            seek = function(self, t, origin)
+                assert(self.is_stopped and origin == "set")
+                self.position = t
+            end
+        }
+        machine.cassettes[":cassette"] = cass
+        if mode == "decks" then
+            machine.cassettes[":empty"] = {exists = false}
+            cass.seek = nil
+        end
+    end
+    if mode == "zx81" then
+        machine.system.supports_save = false
+        local cpu = machine.devices[":maincpu"]
+        local map = cpu.spaces.program.map
+        map.spacenum = 0
+        map.entries = {
+            {address_start = 0, address_end = 0x1fff, address_mirror = 0x2000,
+             address_mask = 0, read = {handlertype = "rom"}},
+            {address_start = 0x4000, address_end = 0xffff, address_mirror = 0,
+             address_mask = 0, read = {handlertype = "ram"}}
+        }
+        cpu.items = {["0/4000-ffff"] = 0}
+        machine.devices[":ram"] = {items = {["0/m_pointer"] = 1}, memshare = function() end}
+        emu.item = function(index)
+            if index == 1 then return {size = 1, count = 0x4000} end
+            assert(index == 0)
+            return {size = 1, count = 0xc000, read_block = function(_, offset, size)
+                if offset == 100 then return "" end
+                if offset == 101 then error("failed backing read") end
+                local bytes = {}
+                for i = 1, size do bytes[i] = string.char((offset + i - 1) % 256) end
+                return table.concat(bytes)
+            end}
+        end
+    end
     local screen_type = mode == "svg" and "svg" or mode == "vector" and "vector" or "raster"
     local width = mode == "svg" and 4 or mode == "rot90" and 3 or 2
     local height = (mode == "svg" or mode == "rot90") and 2 or 1
@@ -239,6 +282,8 @@ local function new_machine(recreated)
     end
     machine.screens = {screen, at = function(self, index) return self[index] end}
     function machine:set_index(index)
+        local cass = self.cassettes[":cassette"]
+        if cass and cass.is_playing then cass.position = cass.position + 0.02 end
         self.index = index
         self.time = {seconds = index // 50, attoseconds = index % 50 * period}
         if recreated then screen.frame_number = index end
@@ -273,6 +318,7 @@ local function new_machine(recreated)
     function machine:exit() self.ended = true end
     local attempts = 0
     function machine:save(slot)
+        assert(self.system.supports_save)
         self.paused = false
         self.pending_save = slot
     end

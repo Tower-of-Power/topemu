@@ -11,8 +11,8 @@ use top_host_api::{
     VideoOut,
 };
 use top_mame_seat::{
-    Binding, Fault, FrameTransform, Launch, MameSession, Orientation, Rotation, Speaker, Stamp,
-    validate_media, validate_slots,
+    Binding, Cassette, Fault, FrameTransform, Launch, MameSession, Orientation, Rotation, Speaker,
+    Stamp, TapeAction, validate_media, validate_slots,
 };
 
 use crate::{
@@ -36,6 +36,11 @@ pub(crate) struct Mame {
     bindings: Vec<MameBinding>,
     picture: Option<Picture>,
     audio: Audio,
+}
+
+fn cassette_json(deck: &Cassette) -> Value {
+    json!({"tag":deck.tag,"position":deck.position,"length":deck.length,
+        "playing":deck.playing,"stopped":deck.stopped,"motor_state":deck.motor_state})
 }
 
 fn error(fault: Fault) -> ToolError {
@@ -365,6 +370,56 @@ impl Mame {
             return Ok(found);
         }
         Err(ToolError(format!("No MAME key binding named `{name}`.")))
+    }
+
+    pub fn tape(&mut self, args: &Args) -> Result<Value> {
+        if args.has("load") {
+            return Err(ToolError::new(
+                "MAME cassettes do not support load selection.",
+            ));
+        }
+        let action = match text(args, "action")? {
+            "status" => TapeAction::Status,
+            "play" => TapeAction::Play,
+            "stop" => TapeAction::Stop,
+            "rewind" => TapeAction::Rewind,
+            _ => {
+                return Err(ToolError::new(
+                    "MAME cassette actions are status, play, stop and rewind.",
+                ));
+            }
+        };
+        let tag = args.has("tag").then(|| text(args, "tag")).transpose()?;
+        self.seat
+            .tape(action, tag)
+            .map(|deck| cassette_json(&deck))
+            .map_err(|fault| match fault {
+                Fault::NoCassette => ToolError::new("No matching MAME cassette device."),
+                Fault::AmbiguousCassette => {
+                    ToolError::new("Multiple MAME cassettes. Specify a device `tag`.")
+                }
+                Fault::EmptyCassette => ToolError::new("No cassette mounted in this MAME device."),
+                Fault::Unavailable => {
+                    ToolError::new("MAME cassette operation failed or is unsupported.")
+                }
+                _ => error(fault),
+            })
+    }
+
+    pub fn tape_status(&mut self) -> Result<Option<Value>> {
+        if !self.media.keys().any(|slot| slot.starts_with("cass")) || self.seat.fault().is_some() {
+            return Ok(None);
+        }
+        match self.seat.tape(TapeAction::Status, None) {
+            Ok(deck) => Ok(Some(cassette_json(&deck))),
+            Err(
+                Fault::NoCassette
+                | Fault::AmbiguousCassette
+                | Fault::EmptyCassette
+                | Fault::Unavailable,
+            ) => Ok(None),
+            Err(fault) => Err(error(fault)),
+        }
     }
 
     pub fn register(&mut self, args: &Args) -> Result<Value> {

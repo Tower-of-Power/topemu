@@ -449,6 +449,15 @@ pub(crate) fn deck_json(tape: &TapeStatus) -> Value {
 /// next runs, so the returned status still shows the deck before the key.
 pub(crate) fn tape(server: &mut Server, args: &Args) -> Result<Output> {
     let session = server.session()?;
+    if let Backend::Mame(reference) = &mut session.machine {
+        let deck = reference.tape(args)?;
+        let mut status = session.status();
+        status["tape"] = deck;
+        return Ok(json!({"accepted":true,"status":status}).into());
+    }
+    if args.has("tag") {
+        return Err(ToolError::new("Cassette `tag` requires a MAME session."));
+    }
     let deck = session
         .machine
         .tape()

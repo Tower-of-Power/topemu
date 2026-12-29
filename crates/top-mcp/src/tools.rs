@@ -1001,14 +1001,15 @@ pub(crate) const TOOLS: &[Tool] = &[
     ),
     tool(
         "media.tape",
-        "Press a key of the cassette deck (Atari 2600 Supercharger). The tape starts stopped, so the BIOS loader waits until `play`. The key takes effect when the game next runs. `run.status` shows the deck under `tape`.",
+        "Control a cassette. Atari 2600 Supercharger keys take effect when the game next runs. MAME returns the immediate parked result in status.tape with position and length in seconds.",
         &[
             Param::new(
                 "action",
                 Kind::Text,
-                "play, stop, rewind or cue. rewind and cue leave the tape stopped.",
+                "play, stop, rewind, cue (Supercharger only) or status (MAME only). rewind and cue leave the tape stopped.",
             )
             .required(),
+            Param::new("tag", Kind::Text, "Exact MAME cassette device tag. Required for multiple decks."),
             Param::new(
                 "load",
                 Kind::Integer,

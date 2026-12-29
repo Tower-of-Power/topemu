@@ -655,3 +655,53 @@ fn lua_bootstrap_mirrored_ram_keyboard_and_svg_work_over_mcp() {
     assert_eq!(shot["width"], 4);
     assert_eq!(shot["height"], 2);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn mame_zx81_cassette_and_anonymous_ram_at_a_parked_cut() {
+    let mut s = server();
+    let mut args = launch("zx81");
+    args["path"] = json!(Path::new(args["rompath"].as_str().unwrap()).join("machine.lua"));
+    args["media"] = json!({"cass":"synthetic"});
+    call(&mut s, "session.open", args).unwrap();
+    let status = call(&mut s, "run.status", json!({})).unwrap();
+    assert_eq!(
+        status["tape"],
+        json!({"tag":":cassette","position":0.0,"length":30.0,"playing":false,"stopped":true,"motor_state":true})
+    );
+    for args in [
+        json!({"action":"cue","load":0}),
+        json!({"action":"play","load":1}),
+        json!({"action":"stop","tag":":other"}),
+    ] {
+        assert!(call(&mut s, "media.tape", args).is_err());
+    }
+    for action in ["play", "status", "stop", "rewind"] {
+        let result = call(
+            &mut s,
+            "media.tape",
+            json!({"action":action,"tag":":cassette"}),
+        )
+        .unwrap();
+        assert_eq!(
+            result["status"]["tape"]["playing"],
+            matches!(action, "play" | "status")
+        );
+        assert_eq!(result["status"]["stamp"], status["stamp"]);
+    }
+    let mut ram =
+        json!({"session":"ref","cpu":":maincpu","memory":"program","address":16384,"length":10});
+    assert_eq!(
+        call(&mut s, "memory.read", ram.clone()).unwrap()["hex"],
+        "00010203040506070809"
+    );
+    ram["address"] = json!(0x667d);
+    ram["length"] = json!(793);
+    let data = call(&mut s, "memory.read", ram.clone()).unwrap();
+    assert_eq!(data["bytes"].as_array().unwrap().len(), 793);
+    assert_eq!(data["bytes"][0], 0x7d);
+    ram["address"] = json!(0x8000);
+    assert!(call(&mut s, "memory.read", ram).is_err());
+    assert!(call(&mut s, "state.save", json!({})).is_err());
+    assert_eq!(call(&mut s, "run.status", json!({})).unwrap(), status);
+}
