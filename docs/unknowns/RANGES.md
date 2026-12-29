@@ -55,6 +55,7 @@ one plan take numbers from the sub-range of their own component.
 | U-5760..U-5799 | [Sega Model 1](../research/model1/plan.md) | — | arcade | Board, V60, comm and I/O U-5760..U-5769; TGP MB86233 U-5770..U-5779; 3D rasterizer and 2D tilegen U-5780..U-5789; sound board, 68000 and MultiPCM U-5790..U-5799 |
 | U-5800..U-5819 | [Konami Frogger arcade board](../research/frogger/README.md) | — | arcade | Board, Z80s and 8255 I/O U-5800..U-5806; video, scroll, sprites and color PROM U-5807..U-5813; sound Z80, AY-3-8910 and filters U-5814..U-5819 |
 | U-5820..U-5829 | [Tomy Pyūta Jr.](../research/pyuta/plan.md) | — | pyuta | Q1 through Q10 in research order |
+| U-5840..U-5899 | [Sega NAOMI and NAOMI 2](../research/naomi/plan.md) | — | arcade | Mainboard and G1 U-5840..U-5849, DIMM U-5850..U-5859, MIE and JVS U-5860..U-5869, ELAN and CLX2 U-5870..U-5879, multiboard and links U-5880..U-5889, spare U-5890..U-5899 |
 | U-5900..U-5939 | [Sammy Atomiswave](../research/atomiswave/plan.md) | — | arcade | Motherboard and boot U-5900..U-5909, cartridge and G1 U-5910..U-5919, cabinet and expansion I/O U-5920..U-5929, A/V and communications U-5930..U-5939 |
 | U-6295 | OKI MSM6295 shared chip | — | msm6295 | |
 
