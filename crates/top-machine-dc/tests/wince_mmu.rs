@@ -786,11 +786,12 @@ fn build_test2_rom() -> (Vec<u8>, u32) {
             .store32(UTLB_DATA | (slot << 8), ptel);
     }
 
-    // Enable MMU with URB=32 (0x20) and ASID=7, then call 0x0070_0000 (triggers Event 1..5).
+    // Enable MMU with URB=32 (0x20) and ASID=7, clear T left set by copy-loop DT,
+    // then call 0x0070_0000 (triggers Event 1..5).
     main.store32(PTEH, 7)
         .store32(MMUCR, (0x20 << 18) | MMUCR_AT)
         .load_u32(0, 0x0070_0000)
-        .words(&[0x400B, NOP]); // jsr @r0; nop
+        .words(&[0x0008, 0x400B, NOP]); // clrt; jsr @r0; nop
 
     // Enter user mode at 0x0070_0080 (triggers Event 6 & 7, returns via TRAPA).
     emit_enter_user(&mut main, 0x0070_0080);

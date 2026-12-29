@@ -1323,9 +1323,11 @@ fn mil_cd_homebrew_boots_renders_frame_and_plays_audio() {
         );
     }
 
-    // Host VGA field readout carries the exact non-blank rendered pixels.
+    // Finish the partial in-progress field at BOOT_DONE_TICK, then verify the next
+    // full VGA field readout carries the exact non-blank rendered pixels.
     let blue = PixelCode::rgb888(SourceId::DcHolly, Some([0, 0, 0xF8]));
     let orange = PixelCode::rgb888(SourceId::DcHolly, Some([0xF8, 0x80, 0]));
+    next_field(&mut system, |_| {});
     next_field(&mut system, |field| {
         assert!(field.info.complete);
         assert!(field.digest().is_some());
