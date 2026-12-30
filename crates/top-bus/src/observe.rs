@@ -734,6 +734,21 @@ pub struct Z80Sample {
     pub im: u8,
 }
 
+/// Passive AES/MVS mapping and both CPUs at an instruction start. This is
+/// transient observer input, never a guest transaction or saved state.
+#[derive(Clone, Copy, Debug)]
+pub struct NeoPcContext {
+    pub main: RegisterSample,
+    pub sound: RegisterSample,
+    pub usp: u32,
+    pub ssp: u32,
+    pub slot: u8,
+    pub cartridge_vectors: bool,
+    pub p_bank: u8,
+    pub p_bank_base: usize,
+    pub z80_banks: [u8; 4],
+}
+
 /// Publication order. The ordinal inside `occurrence` need not be consecutive.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct SemanticKey {

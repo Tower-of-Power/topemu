@@ -162,15 +162,14 @@ impl Capture {
                 ) && row.size == if main { Size::Word } else { Size::Byte }
             })
             .and_then(|window| self.mapping(window, row));
-        let fetch = Fetch {
-            address: row.logical,
-            data: row.data,
-            mapping,
-        };
         if main {
-            self.shadow.ir = self.shadow.irc.replace(fetch);
+            self.shadow.main_fetch(row, mapping);
         } else {
-            self.shadow.pending = Some(fetch);
+            self.shadow.pending = Some(Fetch {
+                address: row.logical,
+                data: row.data,
+                mapping,
+            });
         }
     }
 }
@@ -185,6 +184,14 @@ pub(crate) struct Decoded {
 }
 
 impl Shadow {
+    pub(crate) fn main_fetch(&mut self, row: &EvidenceRecord, mapping: Option<InstructionMapping>) {
+        self.ir = self.irc.replace(Fetch {
+            address: row.logical,
+            data: row.data,
+            mapping,
+        });
+    }
+
     pub(crate) fn window(&mut self, window: FetchWindow) {
         self.window = Some(window);
     }

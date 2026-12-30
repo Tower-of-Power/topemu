@@ -290,3 +290,73 @@ pub(crate) fn hit_test(server: &mut Server, args: &Args) -> Result<Output> {
     })
     .into())
 }
+
+fn writer(row: &top_host_api::NeoGeoVideoWrite) -> Value {
+    let mut value = json!({
+        "region": if row.bank.is_some() { "palette" } else { "vram" },
+        "bank": row.bank, "index": row.index,
+        "byte_offset": u32::from(row.index) * 2 + u32::from(row.bank.unwrap_or(0)) * 8192 + u32::from(row.lanes == 1),
+        "lanes": row.lanes, "value": row.value,
+        "bus_time": row.at.edge,
+        "writer": if row.dma_beat.is_some() { "cd_dma" } else { "m68k" },
+        "dma_beat": row.dma_beat,
+    });
+    crate::neo_debug::producer(&mut value, row.producer);
+    value
+}
+
+pub(crate) fn writes(server: &mut Server, args: &Args) -> Result<Output> {
+    use top_host_api::{NeoGeoVideoQuery, NeoGeoVideoRegion};
+
+    let bank = args
+        .int("bank")
+        .map(|n| {
+            u8::try_from(n)
+                .ok()
+                .filter(|b| *b <= 1)
+                .ok_or_else(|| ToolError::new("Palette bank must be 0 or 1."))
+        })
+        .transpose()?;
+    let region = match args.text("region") {
+        Some("vram") if bank.is_none() => Some(NeoGeoVideoRegion::Vram),
+        Some("palette") => Some(NeoGeoVideoRegion::Palette),
+        None => bank.map(|_| NeoGeoVideoRegion::Palette),
+        _ => {
+            return Err(ToolError::new(
+                "Use vram or palette. Only palette accepts a bank.",
+            ));
+        }
+    };
+    let end = if region == Some(NeoGeoVideoRegion::Palette) {
+        4096
+    } else {
+        0x8800
+    };
+    let range = page(args, "start", "count", &(0..end), end, end)?;
+    let query = NeoGeoVideoQuery {
+        region,
+        bank,
+        indices: u16::try_from(range.start).unwrap()..u16::try_from(range.end).unwrap(),
+        offset: usize::try_from(args.int("offset").unwrap_or(0))
+            .map_err(|_| ToolError::new("Invalid offset."))?,
+        limit: index(args, "limit", 128, &(1..257))?,
+    };
+    server
+        .session()?
+        .probe(move |probe| {
+            let family = probe.neogeo_ext().ok_or(DebugError::Unsupported)?;
+            if probe.last_writer_tracking() != Some(true) {
+                return Err(ToolError::new("Call memory.track_writers, then run."));
+            }
+            let page = family.lspc_writes(&query)?;
+            let next = query.offset.saturating_add(page.writes.len());
+            Ok(json!({
+                "cut": page.cut.edge, "clock_domain": format!("{:?}", page.cut.domain),
+                "covered_from": page.from.edge, "dropped": page.dropped,
+                "matched": page.matched, "offset": query.offset,
+                "next_offset": (next < page.matched).then_some(next),
+                "writes": page.writes.iter().map(writer).collect::<Vec<_>>(),
+            }))
+        })
+        .map(Into::into)
+}

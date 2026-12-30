@@ -77,6 +77,7 @@ pub enum Context<'a> {
     A5200(super::a5200::ExpressionContext<'a>),
     A8(super::a8::A8ExpressionContext<'a>),
     Pce(super::pce::PceExpressionContext<'a>),
+    NeoGeo(&'a observe::NeoPcContext),
     Nes(NesExpressionContext<'a>),
     Pcfx(super::pcfx::PcfxExpressionContext<'a>),
     /// Immutable ARM cut. Slots 0–15 are the GPRs, slot 16 is CPSR.
@@ -200,6 +201,7 @@ impl Context<'_> {
     pub(super) fn byte(&self, space: Cpu, addr: u32) -> Result<u8, Unavailable> {
         match self {
             Self::SnesStop { .. }
+            | Self::NeoGeo(_)
             | Self::Nes(_)
             | Self::A5200(_)
             | Self::A8(_)
@@ -258,6 +260,7 @@ impl Context<'_> {
                 reg.read(operands.registers.ok_or(Unavailable::NotCaptured)?)
             }
             Self::SnesStop { .. }
+            | Self::NeoGeo(_)
             | Self::Nes(_)
             | Self::A5200(_)
             | Self::A8(_)
@@ -345,9 +348,6 @@ impl Context<'_> {
                 field,
                 operands,
             } => (*fact, *field, operands),
-            Self::A5200(_) | Self::A8(_) | Self::Pce(_) | Self::Nes(_) | Self::A7800(_) => {
-                return None;
-            }
             Self::Pcfx(ctx) => return ctx.field(key),
             Self::Gba { tick, .. } => return matches!(key, Field::Tick).then(|| signed(*tick)),
             Self::SnesStop { system, cpu } => {
@@ -373,6 +373,7 @@ impl Context<'_> {
                     _ => return None,
                 });
             }
+            _ => return None,
         };
         let ctx = &fact.context;
         let cpu = match fact.source {

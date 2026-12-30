@@ -106,7 +106,7 @@ pub(super) struct Log {
 }
 
 impl Log {
-    pub fn new(system: &System<Md>) -> Result<Self, DebugError> {
+    pub fn new(system: &System<Md>, edges: bool) -> Result<Self, DebugError> {
         let len = system.debug_cart_rom().map_or(0, <[u8]>::len);
         let sram = system.debug_cart_sram().map_or(0, <[u8]>::len);
         let mut stores = vec![];
@@ -142,8 +142,15 @@ impl Log {
         };
         Ok(Self {
             sparse: SparseCdl::with_stores(&CPUS, Cow::Owned(stores), planes, writes)?,
-            rows: Vec::with_capacity(LIMIT),
-            shadow: Shadow::default(),
+            rows: Vec::with_capacity(if edges {
+                super::md_edges::ROW_LIMIT
+            } else {
+                LIMIT
+            }),
+            shadow: Shadow {
+                edges,
+                ..Shadow::default()
+            },
             ranks: [system.debug_md_rank(0), system.debug_md_rank(1)],
         })
     }
@@ -151,7 +158,10 @@ impl Log {
     pub fn clear(&mut self) {
         self.rows.clear();
         self.sparse.clear();
-        self.shadow = Shadow::default();
+        self.shadow = Shadow {
+            edges: self.shadow.edges,
+            ..Shadow::default()
+        };
     }
 
     pub fn view(&self) -> Result<EvidenceView<'_>, DebugError> {
@@ -212,6 +222,7 @@ struct SoundRead {
 
 #[derive(Default, Clone, Copy)]
 pub(super) struct Shadow {
+    edges: bool,
     ir: [Option<Sample>; 2],
     irc: [Option<Sample>; 2],
     sound: Option<SoundRead>,
@@ -415,7 +426,12 @@ impl Shadow {
         pos: u32,
     ) -> Option<Key> {
         let count = size as usize;
-        if rows.len() + count > self.expanded_limit.unwrap_or(LIMIT) {
+        let limit = if self.edges {
+            super::md_edges::ROW_LIMIT
+        } else {
+            self.expanded_limit.unwrap_or(LIMIT)
+        };
+        if rows.len() + count > limit {
             self.dropped = self.dropped.saturating_add(count as u64);
             // Without a complete write history, matching bytes alone cannot
             // establish that a writable image is still the same occurrence.
@@ -606,6 +622,10 @@ impl Pass {
     pub fn observe(&mut self, event: MdOrigin, enabled: bool) -> Option<Cycle> {
         self.shadow
             .observe(event, enabled.then_some(&mut self.rows))
+    }
+
+    pub fn consumption(&self) -> Option<u64> {
+        self.shadow.consume
     }
 
     pub fn instruction(&mut self, master: u8, pc: u32, pos: u32, bytes: &[u8]) -> [Byte; 2] {

@@ -4,13 +4,14 @@
 //! and replay are settled, independently of any rolling trace.
 
 use super::SparseCdl;
-use alloc::{collections::VecDeque, vec::Vec};
+use alloc::{borrow::Cow, collections::VecDeque, vec::Vec};
 use top_core::Rewind;
 use top_host_api::{
     DebugError, Time,
     evidence::{
-        ContinuitySegment, EdgeKey, EdgeKind, EvidenceKey, EvidenceView, MAX_BYTES, MAX_PRODUCERS,
-        MAX_VIEW_BYTES, ObservedEdge, ProducerId, ProducerKind, QualifiedLocation,
+        ContinuitySegment, EdgeKey, EdgeKind, EvidenceKey, EvidencePlane, EvidenceView, MAX_BYTES,
+        MAX_PRODUCERS, MAX_VIEW_BYTES, ObservedEdge, ProducerDescriptor, ProducerId, ProducerKind,
+        QualifiedLocation, StoreDescriptor,
     },
 };
 use top_probe::flow::{Flow, FlowEvent, Transfer, TransferKind};
@@ -21,6 +22,9 @@ enum Phase {
     #[default]
     Idle,
     Running {
+        origin: QualifiedLocation,
+    },
+    Finished {
         origin: QualifiedLocation,
     },
     Retired {
@@ -69,7 +73,9 @@ fn precedes(a: EvidenceKey, b: EvidenceKey, clock: &impl Timebase) -> bool {
 /// Host-only history for one uninterrupted composition. Construct only on
 /// opt-in. Drop on detach. No data enters a machine image or stop predicate.
 pub struct EdgeRecorder<'a> {
-    dictionary: EvidenceView<'a>,
+    producers: &'a [ProducerDescriptor],
+    stores: Cow<'a, [StoreDescriptor]>,
+    planes: &'a [EvidencePlane],
     segment: ContinuitySegment,
     cut: Time,
     sources: Vec<Source>,
@@ -111,15 +117,36 @@ impl<'a> EdgeRecorder<'a> {
         cut: Time,
         capacity: usize,
     ) -> Result<Self, DebugError> {
+        Self::with_stores(
+            view.producers(),
+            Cow::Borrowed(view.stores()),
+            view.planes(),
+            segment,
+            cut,
+            capacity,
+        )
+    }
+
+    // Native cartridge sizes are session data, not static descriptors.
+    pub(in crate::debug) fn with_stores(
+        producers: &'a [ProducerDescriptor],
+        stores: Cow<'a, [StoreDescriptor]>,
+        planes: &'a [EvidencePlane],
+        segment: ContinuitySegment,
+        cut: Time,
+        capacity: usize,
+    ) -> Result<Self, DebugError> {
         if !(1..=Self::MAX_EDGES).contains(&capacity) {
             return Err(DebugError::InvalidTarget);
         }
-        let dictionary = EvidenceView::new(view.producers(), view.stores(), view.planes(), &[], 0)?;
+        EvidenceView::new(producers, &stores, planes, &[], 0)?;
         Ok(Self {
-            dictionary,
+            producers,
+            stores,
+            planes,
             segment,
             cut,
-            sources: view.producers().iter().map(|_| Source::default()).collect(),
+            sources: producers.iter().map(|_| Source::default()).collect(),
             rows: VecDeque::with_capacity(capacity),
             capacity,
             journal: Vec::with_capacity(Self::MAX_EVENTS),
@@ -184,15 +211,20 @@ impl<'a> EdgeRecorder<'a> {
         self.lost
     }
 
+    pub(in crate::debug) fn dictionary(&self) -> EvidenceView<'_> {
+        EvidenceView::new(self.producers, &self.stores, self.planes, &[], 0)
+            .expect("validated immutable edge dictionary")
+    }
+
     fn qualified(&self, producer: ProducerId, pc: QualifiedLocation) -> bool {
         pc.scope().plane().producer == producer
             && pc.scope().occurrence().segment == self.segment
-            && self.dictionary.contains_location(pc)
+            && self.dictionary().contains_location(pc)
     }
 
     fn apply(&mut self, event: FlowEvent, clock: &impl Timebase) {
         let producer = event.key.producer;
-        let producers = self.dictionary.producers();
+        let producers = self.producers;
         let Ok(index) = producers.binary_search_by_key(&producer, |p| p.id) else {
             self.lose(1);
             return;
@@ -253,13 +285,24 @@ impl<'a> EdgeRecorder<'a> {
                 origin,
                 kind: EdgeKind::Interrupt,
             }),
-            (Flow::Exception, Phase::Running { origin } | Phase::InSlot { slot: origin, .. }) => {
-                Some(Phase::Handler {
+            (Flow::Exception, Phase::Running { origin } | Phase::InSlot { slot: origin, .. })
+            | (
+                Flow::ExceptionAfterRetire,
+                Phase::Finished { origin }
+                | Phase::Retired {
+                    origin,
+                    transfer: Transfer { delayed: false, .. },
+                    ..
+                }
+                | Phase::Handler {
                     origin,
                     kind: EdgeKind::Exception,
-                })
-            }
-            (Flow::Retire(None), Phase::Running { .. }) => Some(Phase::Idle),
+                },
+            ) => Some(Phase::Handler {
+                origin,
+                kind: EdgeKind::Exception,
+            }),
+            (Flow::Retire(None), Phase::Running { origin }) => Some(Phase::Finished { origin }),
             (Flow::Retire(Some(mut transfer)), Phase::Running { origin }) => {
                 if let TransferKind::Return { expected: Some(pc) } = transfer.kind
                     && !valid(pc)
@@ -387,6 +430,10 @@ impl<T> Rewind for EdgePass<'_, '_, T> {
 }
 
 impl<T: Timebase> EdgePass<'_, '_, T> {
+    pub(in crate::debug) fn dictionary(&self) -> EvidenceView<'_> {
+        self.recorder.dictionary()
+    }
+
     /// Feed actual effects in semantic order with composition ties resolved.
     /// Exclude future announcements and about-to-execute probes at the cut.
     /// Once full, discard the entire suffix and break all joins on retention.
@@ -640,6 +687,25 @@ mod tests {
                 kind: EdgeKind::Exception
             }
         );
+    }
+
+    #[test]
+    fn exception_after_retirement_supersedes_a_pending_target_across_cuts() {
+        let mut log = recorder(2);
+        run(
+            &mut log,
+            0,
+            &[Flow::Execute(pc(1)), transfer(TransferKind::Jump)],
+        );
+        run(
+            &mut log,
+            2,
+            &[Flow::ExceptionAfterRetire, Flow::Execute(pc(9))],
+        );
+        assert_eq!((log.rows.len(), log.lost()), (1, 0));
+        assert_eq!(log.rows[0].key.kind, EdgeKind::Exception);
+        assert_eq!(log.rows[0].key.origin, pc(1));
+        assert_eq!(log.rows[0].key.destination, pc(9));
     }
 
     fn pointer_read() -> EvidenceRecord {

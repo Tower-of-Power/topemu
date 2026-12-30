@@ -9,13 +9,12 @@
 //! identity remain hypotheses even when a destination was observed.
 
 use super::{
-    BTreeMap, BTreeSet, Context, ControlFlow, Evidence, InstructionFacts, LossReason, LossUnit,
-    PendingXref, PointKey, RegionKind, Target, TargetLookup, Vec, Width, WorkKey, XrefKind,
-    width_bytes,
+    BTreeMap, Context, ControlFlow, Evidence, InstructionFacts, LossReason, LossUnit, PendingXref,
+    PointKey, RegionKind, Target, TargetLookup, Vec, Width, WorkKey, XrefKind, width_bytes,
 };
 use crate::flow::{EffectiveAddress as Ea, Index, Register, Update};
 
-const MAX_ENTRIES: u32 = 256;
+use super::recovery::{MAX_ENTRIES, Outcome, Recovery, byte, check_span, reference};
 const MAX_PC: u32 = 0xff_ffff;
 
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
@@ -258,40 +257,10 @@ impl Trace {
 }
 
 #[derive(Default)]
-pub(super) struct Outcome {
-    pub targets: Vec<(u32, Evidence)>,
-    pub xrefs: Vec<PendingXref>,
-    pub handled: bool,
-    pub skip: u32,
-}
-
-fn reference(
-    from: PointKey,
-    to: PointKey,
-    kind: XrefKind,
-    evidence: Evidence,
-    target_kind: RegionKind,
-) -> PendingXref {
-    PendingXref {
-        from,
-        to,
-        kind,
-        evidence,
-        target_kind,
-        target_width: 1,
-        hits: None,
-    }
-}
-
-pub(super) struct Recovery<'a> {
+pub(super) struct State {
     paths: BTreeMap<usize, (u64, Trace)>,
-    pub spans: BTreeMap<PointKey, (RegionKind, u64)>,
-    protected: BTreeSet<PointKey>,
-    bytes: &'a BTreeMap<PointKey, super::ObservedByteRoles>,
-    observed: BTreeMap<(PointKey, XrefKind), BTreeSet<PointKey>>,
     installs: BTreeMap<(usize, Slot, PointKey), Option<PointKey>>,
     dispatches: Vec<(usize, Slot, PointKey, XrefKind)>,
-    entries: usize,
 }
 
 fn resolve(ctx: &Context<'_>, window: usize, pc: u32) -> Result<(usize, PointKey), LossReason> {
@@ -310,73 +279,8 @@ fn resolve(ctx: &Context<'_>, window: usize, pc: u32) -> Result<(usize, PointKey
     }
 }
 
-// A second mapping can start partway through an otherwise valid span.
-fn check_span(
-    ctx: &Context<'_>,
-    origin: usize,
-    window: usize,
-    pc: u64,
-    len: u64,
-) -> Result<(), LossReason> {
-    if pc + len > ctx.windows[window].logical_end || pc + len > u64::from(MAX_PC) + 1 {
-        return Err(LossReason::Unmapped);
-    }
-    for n in 0..len {
-        if !matches!(ctx.resolve_target(origin, pc + n, false),
-            TargetLookup::Resolved { window_idx, .. } if window_idx == window)
-        {
-            return Err(LossReason::Ambiguous);
-        }
-    }
-    Ok(())
-}
-
-fn byte(point: PointKey, delta: u64) -> PointKey {
-    let mut next = point;
-    next.offset += delta;
-    if let Some(alias) = &mut next.logical {
-        alias.index += delta;
-    }
-    next
-}
-
-impl<'a> Recovery<'a> {
-    pub fn new(bytes: &'a BTreeMap<PointKey, super::ObservedByteRoles>) -> Self {
-        Self {
-            paths: BTreeMap::new(),
-            spans: BTreeMap::new(),
-            protected: BTreeSet::new(),
-            bytes,
-            observed: BTreeMap::new(),
-            installs: BTreeMap::new(),
-            dispatches: Vec::new(),
-            entries: 0,
-        }
-    }
-
-    pub fn observe(&mut self, edge: &PendingXref) {
-        if matches!(edge.kind, XrefKind::Call | XrefKind::Branch) {
-            self.observed
-                .entry((edge.from, edge.kind))
-                .or_default()
-                .insert(edge.to);
-        }
-    }
-
-    pub fn overlaps(&self, point: PointKey, len: u64) -> bool {
-        (0..len).any(|n| self.protected.contains(&byte(point, n)))
-    }
-
-    fn protect(&mut self, point: PointKey, kind: RegionKind, len: u64) -> Result<(), LossReason> {
-        if self.overlaps(point, len) && self.spans.get(&point) != Some(&(kind, len)) {
-            return Err(LossReason::Ambiguous);
-        }
-        self.spans.insert(point, (kind, len));
-        self.protected.extend((0..len).map(|n| byte(point, n)));
-        Ok(())
-    }
-
-    pub fn step(
+impl Recovery<'_> {
+    pub fn m68k_step(
         &mut self,
         ctx: &mut Context<'_>,
         item: WorkKey,
@@ -386,6 +290,7 @@ impl<'a> Recovery<'a> {
     ) -> Outcome {
         let window = item.window_idx;
         let trace = self
+            .m68k
             .paths
             .remove(&window)
             .filter(|p| p.0 == item.logical_pc)
@@ -453,14 +358,17 @@ impl<'a> Recovery<'a> {
                     if let Some((slot, addr, site)) = next.installed {
                         if site == point {
                             if let Ok((_, to)) = resolve(ctx, window, addr) {
-                                self.installs
+                                self.m68k
+                                    .installs
                                     .entry((window, slot, to))
                                     .and_modify(|p| *p = None)
                                     .or_insert(Some(site));
                             }
                         }
                     }
-                    self.paths.insert(window, (u64::from(facts.next_pc), next));
+                    self.m68k
+                        .paths
+                        .insert(window, (u64::from(facts.next_pc), next));
                 }
             }
             _ => {}
@@ -514,7 +422,8 @@ impl<'a> Recovery<'a> {
             Source::Address(addr) => addr,
             Source::Slot(s) => {
                 let Some((_, addr, install)) = trace.installed.filter(|p| p.0 == s) else {
-                    self.dispatches
+                    self.m68k
+                        .dispatches
                         .push((site.window, s, site.point, site.kind));
                     return Ok(());
                 };
@@ -538,13 +447,13 @@ impl<'a> Recovery<'a> {
     // about object identity. Require a unique install and a retained transfer
     // to that exact destination. Do this after traversal for either site order.
     pub fn correlate(&self, ctx: &mut Context<'_>, xrefs: &mut Vec<PendingXref>) {
-        for &(window, slot, dispatch, kind) in &self.dispatches {
+        for &(window, slot, dispatch, kind) in &self.m68k.dispatches {
             let Some(destinations) = self.observed.get(&(dispatch, kind)) else {
                 ctx.add_loss(LossReason::Ambiguous, LossUnit::Xref, 1);
                 continue;
             };
             for &to in destinations {
-                if let Some(&Some(install)) = self.installs.get(&(window, slot, to)) {
+                if let Some(&Some(install)) = self.m68k.installs.get(&(window, slot, to)) {
                     xrefs.push(reference(
                         install,
                         to,
@@ -564,18 +473,6 @@ impl<'a> Recovery<'a> {
                 }
             }
         }
-    }
-
-    // Share a global probe budget across all dispatches, including failures.
-    fn allow(&self, ctx: &mut Context<'_>, count: u32) -> u32 {
-        let remaining = ctx.limits.max_xrefs.saturating_sub(self.entries);
-        let limit = MAX_ENTRIES.min(u32::try_from(remaining).unwrap_or(MAX_ENTRIES));
-        if count > limit {
-            ctx.stats.truncated = true;
-            ctx.stats.hit_xref_limit = true;
-            ctx.add_loss(LossReason::Budget, LossUnit::Xref, u64::from(count - limit));
-        }
-        count.min(limit)
     }
 
     fn table(
@@ -662,6 +559,9 @@ impl<'a> Recovery<'a> {
                 continue;
             }
             out.targets.push((target, Evidence::TableCandidate));
+            if table.count.is_none() && i + 1 == MAX_ENTRIES {
+                Self::exhausted(ctx, 1);
+            }
         }
         if table.count.is_none() {
             return Err(LossReason::Ambiguous);
@@ -695,62 +595,4 @@ fn inline_length(ctx: &Context<'_>, window: usize, pc: u32) -> Option<u32> {
     }
     let amount = u32::from((hi >> 1) & 7);
     (amount & 1 == 0).then_some(if amount == 0 { 8 } else { amount })
-}
-
-impl Recovery<'_> {
-    // A lower-address path can reach the bytes before a higher-address
-    // dispatch proves the layout. Withdraw that speculative path, including
-    // its descendants, while retaining independent roots and observations.
-    pub fn prune(
-        &mut self,
-        ctx: &mut Context<'_>,
-        mut roots: BTreeSet<PointKey>,
-        decoded: &mut BTreeMap<PointKey, super::DecodedInsn>,
-        xrefs: &mut Vec<PendingXref>,
-    ) {
-        if self.spans.is_empty() {
-            return;
-        }
-        let mut blocked = BTreeSet::new();
-        for (&point, insn) in decoded.iter() {
-            if ctx.producer_isa(point.producer) == Some(super::Isa::M68k)
-                && self.overlaps(point, insn.byte_len)
-            {
-                ctx.add_loss(LossReason::Ambiguous, LossUnit::Region, 1);
-                if !roots.contains(&point) {
-                    blocked.insert(point);
-                }
-            }
-        }
-        if blocked.is_empty() {
-            return;
-        }
-        let mut edges = BTreeMap::<_, Vec<_>>::new();
-        for x in xrefs.iter() {
-            if x.target_kind == RegionKind::Code
-                && x.kind != XrefKind::Pointer
-                && !blocked.contains(&x.to)
-            {
-                edges.entry(x.from).or_default().push(x.to);
-            }
-        }
-        let mut live = BTreeSet::new();
-        while let Some(p) = roots.pop_first() {
-            if live.insert(p) {
-                if let Some(next) = edges.remove(&p) {
-                    roots.extend(next);
-                }
-            }
-        }
-        decoded.retain(|p, _| live.contains(p));
-        xrefs.retain(|x| {
-            live.contains(&x.from) && (x.target_kind != RegionKind::Code || live.contains(&x.to))
-        });
-        let data: BTreeSet<_> = xrefs
-            .iter()
-            .filter(|x| x.evidence == Evidence::TableCandidate && x.target_kind != RegionKind::Code)
-            .map(|x| x.to)
-            .collect();
-        self.spans.retain(|p, _| data.contains(p));
-    }
 }

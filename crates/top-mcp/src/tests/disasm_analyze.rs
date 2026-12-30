@@ -70,6 +70,7 @@ const PLANES: [EvidencePlane; 2] = [
 
 struct DualControls {
     program: Vec<u16>,
+    z80_program: Vec<u8>,
     probes: AtomicUsize,
     access: Mutex<Option<Arc<()>>>,
 }
@@ -125,6 +126,7 @@ impl DualMachine {
         z80_bytes[0x08] = 0xc9;
         z80_bytes[0x10] = 0x00;
         z80_bytes[0x11] = 0xc9;
+        z80_bytes[6..6 + controls.z80_program.len()].copy_from_slice(&controls.z80_program);
 
         Self {
             controls,
@@ -430,9 +432,14 @@ fn dual_server() -> (Server, Arc<DualControls>) {
 }
 
 fn dual_program(program: &[u16]) -> (Server, Arc<DualControls>) {
-    assert!(program.len() <= 13);
+    dual_programs(program, &[])
+}
+
+fn dual_programs(program: &[u16], z80_program: &[u8]) -> (Server, Arc<DualControls>) {
+    assert!(program.len() <= 13 && z80_program.len() <= 26);
     let controls = Arc::new(DualControls {
         program: program.to_vec(),
+        z80_program: z80_program.to_vec(),
         probes: AtomicUsize::new(0),
         access: Mutex::new(Some(Arc::new(()))),
     });
@@ -1047,4 +1054,114 @@ fn vasm_requires_explicit_v2_dialect_and_one_store() {
             .unwrap()
             .contains("db 0x67,0x04,0x4E,0x75")
     );
+}
+
+#[test]
+fn v2_z80_inline_dispatch_is_stable_and_respects_analysis_limits() {
+    // At 6, AND 1; CALL 16; inline pointers to 30 and 31. The helper pops
+    // the saved PC into HL, indexes the pair and jumps via DE exchanged into HL.
+    let (mut server, controls) = dual_programs(
+        &[],
+        &[
+            0xe6, 1, 0xcd, 16, 0, 30, 0, 31, 0, 0x76, 0xe1, 0x87, 0x5f, 0x16, 0, 0x19, 0x5e, 0x23,
+            0x56, 0xeb, 0xe9, 0x76, 0x76, 0x76, 0xc9, 0xc9,
+        ],
+    );
+    call(&mut server, "cdl.stop", json!({})).unwrap();
+    let before = controls.probes.load(Ordering::Relaxed);
+    let args = json!({"version":2,"cpu":"z80"});
+    let summary = call(&mut server, "disasm.analyze", args.clone()).unwrap();
+    assert_eq!(summary["stats"]["table_entries"], 2, "{summary}");
+    assert_eq!(summary["stats"]["table_dispatches"], 1);
+    assert_eq!(summary["losses"], json!([]));
+    let graph = call(&mut server, "disasm.export", args.clone()).unwrap();
+    validate(std::slice::from_ref(&graph)).unwrap();
+    let regions = graph["regions"].as_array().unwrap();
+    for offset in ["11", "13"] {
+        assert!(regions.iter().any(|r| r["location"]["start"] == offset
+            && r["kind"] == "table"
+            && r["evidence"] == "table_candidate"));
+    }
+    assert!(!regions.iter().any(|r| matches!(
+        r["location"]["start"].as_str(),
+        Some("11" | "12" | "13" | "14")
+    ) && r["kind"] == "code"));
+    let candidates: Vec<_> = graph["xrefs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|x| x["evidence"] == "table_candidate")
+        .collect();
+    assert_eq!(candidates.len(), 4);
+    assert!(candidates.iter().all(|x| x.get("hits").is_none()));
+    call(&mut server, "disasm.analyze", args.clone()).unwrap();
+    let again = call(&mut server, "disasm.export", args.clone()).unwrap();
+    for field in ["regions", "xrefs"] {
+        assert_eq!(graph[field], again[field]);
+    }
+    let capped = call(
+        &mut server,
+        "disasm.analyze",
+        json!({"version":2,"cpu":"z80","max_xrefs":1}),
+    )
+    .unwrap();
+    assert_eq!(capped["stats"]["table_entries"], 1);
+    assert_eq!(capped["truncated"], true);
+    assert_eq!(capped["budget_exceeded"]["xrefs"], true);
+    let limited = call(&mut server, "disasm.export", args).unwrap();
+    validate(std::slice::from_ref(&limited)).unwrap();
+    assert_eq!(before, controls.probes.load(Ordering::Relaxed));
+}
+
+#[test]
+fn v2_z80_stub_slots_are_code_and_unguarded_tables_stay_unknown() {
+    for guard in [1, 0] {
+        let (mut server, _) = dual_programs(
+            &[],
+            &[
+                if guard == 1 { 0xe6 } else { 0 },
+                guard,
+                0x87,
+                0x5f,
+                0x16,
+                0,
+                0x21,
+                17,
+                0,
+                0x19,
+                0xe9,
+                0x18,
+                2,
+                0x18,
+                1,
+                0xc9,
+                0xc9,
+            ],
+        );
+        call(&mut server, "cdl.stop", json!({})).unwrap();
+        let summary = call(
+            &mut server,
+            "disasm.analyze",
+            json!({"version":2,"cpu":"z80"}),
+        )
+        .unwrap();
+        assert_eq!(summary["stats"]["table_entries"], 0);
+        assert_eq!(summary["stats"]["table_dispatches"], guard, "{summary}");
+        let graph = call(
+            &mut server,
+            "disasm.export",
+            json!({"version":2,"cpu":"z80"}),
+        )
+        .unwrap();
+        validate(std::slice::from_ref(&graph)).unwrap();
+        let slots = graph["regions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| {
+                matches!(r["location"]["start"].as_str(), Some("17" | "19")) && r["kind"] == "code"
+            })
+            .count();
+        assert_eq!(slots, usize::from(guard) * 2);
+    }
 }

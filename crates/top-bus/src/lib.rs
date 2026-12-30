@@ -469,6 +469,11 @@ pub trait Bus<T = Time> {
         false
     }
     fn pc_registers(&mut self, _: observe::RegisterSample) {}
+    /// The ordinary register sample carries only the active A7. Adapters
+    /// that also need the inactive stack can consume both at the same edge.
+    fn m68k_pc_registers(&mut self, sample: observe::RegisterSample, _usp: u32, _ssp: u32) {
+        self.pc_registers(sample);
+    }
     fn instruction_bytes(&mut self, address: u32, bytes: &[u8]) {
         self.associate_decode(address, bytes);
     }
@@ -1673,6 +1678,26 @@ pub trait Observer {
         false
     }
     fn neo_bus(&mut self, _event: NeoBusEvent) {}
+    /// AES/MVS instruction sample, immediately before the corresponding
+    /// probe. Only conditional rules need to materialize the peer and mapper.
+    fn neo_pc_registers(
+        &mut self,
+        sample: observe::RegisterSample,
+        _context: impl FnOnce() -> observe::NeoPcContext,
+    ) {
+        self.md_registers(Some(sample));
+    }
+
+    /// Under the physical evidence gate, sample the LSPC address before
+    /// the port increments it and report only a committed word.
+    fn wants_neo_writers(&self) -> bool {
+        false
+    }
+    fn neo_vram_write(&mut self, _at: Time, _address: u16, _value: u16) {}
+    /// A video-only subscriber can skip receipts for unrelated CD transfers.
+    fn wants_ngcd_dma(&self, _target: NeoDmaTarget) -> bool {
+        true
+    }
     /// Compile-time gate for stand-alone MD sprite and raster observations.
     const VDP_RASTER: bool = false;
     fn wants_vdp_raster(&self) -> bool {
