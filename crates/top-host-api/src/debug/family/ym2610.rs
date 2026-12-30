@@ -5,6 +5,7 @@ use crate::{
     DebugError, Probe, Time, Ym2610Debug, Ym2610MixControl, Ym2610VgmCapture, Ym2610VgmStatus,
     Ym2610VgmWrite,
 };
+use alloc::vec::Vec;
 
 /// Maximum number of resolved writes returned by one debugger query.
 pub const MAX_YM2610_VGM_PAGE: usize = 1024;
@@ -62,6 +63,64 @@ pub struct Ym2610ProvenanceRow {
     pub event: Ym2610SoundEvent,
 }
 
+/// Register strobes, independent of whether the voice was already playing.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Ym2610AdpcmAction {
+    KeyOn,
+    Dump,
+    Stop,
+    Reset,
+    DeltaN,
+}
+
+/// Inclusive byte offsets on one sample bus.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Ym2610SampleSpan {
+    pub start: u32,
+    pub end: u32,
+}
+
+/// Address registers at key-on and the resulting physical request in order.
+/// An empty span list means immediate end or no addressable CD RAM.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Ym2610SampleRequest {
+    pub start_addr: u32,
+    pub end_addr: u32,
+    pub spans: [Option<Ym2610SampleSpan>; 2],
+    /// CD PCM RAM installation at the first byte only, when witnessed.
+    pub pcm_start: Option<crate::evidence::OccurrenceId>,
+}
+
+/// Exact nibble events per second, including a zero Delta-N.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Ym2610AdpcmRate {
+    pub numerator: u64,
+    pub denominator: u32,
+}
+
+/// The write's bank identifies the engine (1 for A, 0 for B). Missing
+/// register values after capture loss stay unknown until reprogrammed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Ym2610AdpcmEvent {
+    /// Zero-based voice within the engine.
+    pub channel: u8,
+    pub action: Ym2610AdpcmAction,
+    pub pan: Option<[bool; 2]>,
+    pub level: Option<u8>,
+    pub master_level: Option<u8>,
+    pub repeat: Option<bool>,
+    pub delta_n: Option<u16>,
+    pub rate: Option<Ym2610AdpcmRate>,
+    pub requested: Option<Ym2610SampleRequest>,
+}
+
+/// One sequence per write, even when it triggers all six voices.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Ym2610AdpcmRow {
+    pub source: Ym2610ProvenanceRow,
+    pub voices: Vec<Ym2610AdpcmEvent>,
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Ym2610ProvenanceQuery {
     pub after: u64,
@@ -94,7 +153,7 @@ pub struct Ym2610ProvenanceStatus {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Ym2610ProvenancePage {
+pub struct Ym2610ProvenancePage<R = Ym2610ProvenanceRow> {
     pub cut: Time,
     pub board_name: &'static str,
     pub tick_hz: u64,
@@ -102,7 +161,7 @@ pub struct Ym2610ProvenancePage {
     pub status: Ym2610ProvenanceStatus,
     pub oldest: Option<u64>,
     pub more: bool,
-    pub rows: alloc::vec::Vec<Ym2610ProvenanceRow>,
+    pub rows: Vec<R>,
 }
 
 /// Debugger methods of the YM2610 (shared chip: Neo Geo and Neo Geo CD).
@@ -158,6 +217,15 @@ pub trait Ym2610ProbeExt: Probe {
         &self,
         query: &Ym2610ProvenanceQuery,
     ) -> Result<Ym2610ProvenancePage, DebugError>;
+    /// Page decoded ADPCM controls and rates using the source write filters.
+    /// Each row keeps its original sequence, command and producer.
+    ///
+    /// # Errors
+    /// Refused under an integrity claim.
+    fn ym2610_adpcm(
+        &self,
+        query: &Ym2610ProvenanceQuery,
+    ) -> Result<Ym2610ProvenancePage<Ym2610AdpcmRow>, DebugError>;
     /// Start or stop opt-in YM2610 VGM register capture (T-NEO-DBG5). Starting
     /// clears any previous capture; stopping retains it for export.
     ///

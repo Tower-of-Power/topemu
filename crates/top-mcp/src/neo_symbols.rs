@@ -13,11 +13,23 @@ use top_session::{NEO_M68K, NEO_Z80};
 use crate::{Result, ToolError};
 
 pub(crate) fn store(mapping: &InstructionMapping) -> Option<SymbolStore> {
-    match (mapping.slot, mapping.scope.cpu()?) {
-        (Some(_), NEO_M68K) => Some(SymbolStore::P),
-        (Some(_), NEO_Z80) => Some(SymbolStore::M1),
-        (None, NEO_M68K) => Some(SymbolStore::ProgramRam),
-        (None, NEO_Z80) => Some(SymbolStore::SoundRam),
+    let id = mapping.scope.plane().store.0;
+    match (mapping.slot, mapping.scope.cpu()?, id) {
+        (Some(_), NEO_M68K, 1) => Some(SymbolStore::Bios),
+        (Some(_), NEO_M68K, 2) => Some(SymbolStore::WorkRam),
+        (Some(_), NEO_Z80, 3) => Some(SymbolStore::Sm1),
+        (Some(_), NEO_Z80, 4) | (None, NEO_Z80, 8) => Some(SymbolStore::SoundRam),
+        (Some(slot), cpu, _) => {
+            let base = 0x100 + 16 * u16::try_from(slot).ok().filter(|&s| s < 6)?;
+            match (cpu, id.checked_sub(base)?) {
+                (NEO_M68K, 0) => Some(SymbolStore::P),
+                (NEO_Z80, 1) => Some(SymbolStore::M1),
+                (NEO_M68K, 2) => Some(SymbolStore::CartRam),
+                (NEO_M68K, 3) => Some(SymbolStore::PvcRam),
+                _ => None,
+            }
+        }
+        (None, NEO_M68K, 2) => Some(SymbolStore::ProgramRam),
         _ => None,
     }
 }
@@ -95,11 +107,7 @@ impl Windows {
                 }
             }
         } else if let Some(cart) = probe.neogeo_ext() {
-            for mapping in cart.neogeo_rom_windows()? {
-                // BIOS mirrors and the low BIOS vectors are not P: offsets.
-                if mapping.scope.plane().store == top_host_api::evidence::StoreId(1) {
-                    continue;
-                }
+            for mapping in cart.neogeo_symbol_windows()? {
                 result.rows.push(Window {
                     mapping,
                     range: mapping.scope.logical(),

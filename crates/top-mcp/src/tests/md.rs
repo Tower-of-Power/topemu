@@ -63,6 +63,28 @@ fn compressed_dma(rom: &mut Vec<u8>) {
     rom.extend_from_within(0x104..0x12a);
 }
 
+fn banked_code(rom: &mut Vec<u8>) {
+    rom[4..8].copy_from_slice(&0x200_u32.to_be_bytes());
+    rom.extend_from_slice(b"SEGA SSF        ");
+    rom.resize(0x200, 0);
+    for bank in [2, 3] {
+        fixture::write(rom, 0xa1_30f3, bank, false);
+        fixture::emit(rom, &[0x4eb9, 8, 0]); // JSR $080000
+    }
+    fixture::emit(rom, &[0x4e72, 0x2700]);
+    for bank in [2, 3] {
+        rom.resize(bank * 0x8_0000, 0);
+        fixture::emit(rom, &[0x4e71, 0x4e75]); // Same bytes, different banks.
+    }
+    rom.resize(0x20_0000, 0);
+}
+
+fn psg_code(rom: &mut Vec<u8>) {
+    fixture::write(rom, 0xc0_0010, 0x9f, true);
+    fixture::write(rom, 0xc0_0010, 0x9f, false);
+    fixture::emit(rom, &[0x4e72, 0x2700]);
+}
+
 struct DriverOpener;
 
 impl Opener for DriverOpener {
@@ -78,6 +100,10 @@ impl Opener for DriverOpener {
             rom[0x1c8..0x1ca].copy_from_slice(b"SV");
             rom[0x1ce..0x1d0].copy_from_slice(&0x0400_u16.to_be_bytes());
             fixture::emit(&mut rom, &[0x0810, 0x4321, 0x4c00, 0x0402, 0x0810]);
+        } else if request.path == std::path::Path::new("psg") {
+            psg_code(&mut rom);
+        } else if request.path == std::path::Path::new("banks") {
+            banked_code(&mut rom);
         } else if request.path == std::path::Path::new("edges") {
             // MOVEA.L #$120,A0 / JSR (A0) twice / STOP
             fixture::emit(
@@ -798,5 +824,198 @@ fn sega2asm_exports_the_stopped_cartridge_and_same_cut_dma() {
         let mut bad = args.clone();
         bad[field] = value;
         assert!(call(&mut server, tool, bad).is_err());
+    }
+}
+
+#[test]
+fn listing_and_trace_preserve_the_even_psg_word_address() {
+    let mut server = open("psg");
+    let list = json!({"cpu":"m68k","address":256,"count":2,"md_annotations":true});
+    let listing = call(&mut server, "cpu.disassemble", list).unwrap();
+    call(
+        &mut server,
+        "trace.enable",
+        json!({"cpu":"m68k","length":1024}),
+    )
+    .unwrap();
+    call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    let trace = call(
+        &mut server,
+        "trace.get",
+        json!({"cpu":"m68k","md_annotations":true}),
+    )
+    .unwrap();
+    for rows in [&listing["instructions"], &trace["entries"]] {
+        let word = &rows[0]["annotations"][0];
+        assert_eq!(word["name"], "PSG");
+        assert_eq!(word["address"], 0xc0_0010);
+        assert_eq!(rows[1]["annotations"], json!([]));
+    }
+}
+
+#[test]
+fn scoped_listing_names_override_ports_and_reject_wrong_windows() {
+    let mut server = open("dma");
+    let mut list = json!({"cpu":"m68k","address":256,"count":1});
+    let raw = call(&mut server, "cpu.disassemble", list.clone()).unwrap();
+    assert!(raw["instructions"][0].get("annotations").is_none());
+    list["md_annotations"] = true.into();
+    let named = call(&mut server, "cpu.disassemble", list.clone()).unwrap();
+    assert_eq!(
+        named["instructions"][0]["annotations"][0]["name"],
+        "VDP_CONTROL_STATUS"
+    );
+    for (address, input) in [(0xc0_0004, "c00004 Control"), (0x100, "100 Entry")] {
+        let args = json!({"cpu":"m68k","address":address});
+        let found = call(&mut server, "symbols.scope", args).unwrap();
+        let scope = &found["scope"];
+        let load = json!({"cpu":"m68k","scope":scope,"format":"map","input":input});
+        assert_eq!(
+            call(&mut server, "symbols.load", load).unwrap()["loaded"],
+            1
+        );
+        let export = json!({"cpu":"m68k","scope":scope});
+        let doc = call(&mut server, "symbols.export", export).unwrap();
+        assert!(
+            doc["document"]
+                .as_str()
+                .unwrap()
+                .contains(input.split_once(' ').unwrap().1)
+        );
+        list["scope"] = scope.clone();
+    }
+    list["address"] = "sym:Entry".into();
+    let result = call(&mut server, "cpu.disassemble", list.clone()).unwrap();
+    let first = &result["instructions"][0];
+    assert_eq!(first["label"], "Entry");
+    assert_eq!(first["annotations"][1]["name"], "Control");
+    assert_eq!(first["annotations"][1]["origin"], "user");
+    let mut asm = list.clone();
+    asm["format"] = "asm".into();
+    let result = call(&mut server, "disasm.export", asm).unwrap();
+    let listing = result["listing"].as_str().unwrap();
+    assert!(listing.contains("Entry") && listing.contains("Control"));
+    assert!(!listing.contains("VDP_CONTROL_STATUS"));
+    let mut forged = list.clone();
+    forged["scope"]["physical_start"] = 1.into();
+    assert!(call(&mut server, "cpu.disassemble", forged).is_err());
+    list["cpu"] = "z80".into();
+    assert!(call(&mut server, "cpu.disassemble", list).is_err());
+}
+
+#[test]
+fn scoped_labels_follow_captured_opcodes_and_physical_exports() {
+    let mut server = open("edges");
+    let args = json!({"cpu":"m68k","address":0x120});
+    let found = call(&mut server, "symbols.scope", args).unwrap();
+    let scope = &found["scope"];
+    let load = json!({"cpu":"m68k","scope":scope,"format":"map","input":"120 Routine"});
+    call(&mut server, "symbols.load", load).unwrap();
+    call(
+        &mut server,
+        "trace.enable",
+        json!({"cpu":"m68k","length":1024}),
+    )
+    .unwrap();
+    call(&mut server, "disasm.start", json!({"edges":true})).unwrap();
+    call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    let args = json!({"cpu":"m68k","md_annotations":true});
+    let trace = call(&mut server, "trace.get", args).unwrap();
+    assert_eq!(trace["entries"], trace["lines"]);
+    let calls = trace["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["pc"] == 0x120 && row["label"] == "Routine")
+        .count();
+    assert_eq!(calls, 2, "{trace}");
+    call(&mut server, "disasm.stop", json!({})).unwrap();
+    let mut args = json!({"cpu":"m68k","scope":scope,"version":2,"format":"layout"});
+    let layout = call(&mut server, "disasm.export", args.clone()).unwrap();
+    assert!(layout.to_string().contains("Routine"), "{layout}");
+    args["format"] = "vasm".into();
+    args["dialect"] = "vasmm68k_mot".into();
+    let source = call(&mut server, "disasm.export", args).unwrap();
+    assert!(source.to_string().contains("Routine"), "{source}");
+}
+
+#[test]
+fn svp_symbols_use_program_words_and_require_backing() {
+    let mut server = open("svp");
+    let args = json!({"cpu":"ssp1601","address":0x400});
+    let found = call(&mut server, "symbols.scope", args).unwrap();
+    assert_eq!(found["unit"], 2);
+    let load = json!({"cpu":"ssp1601","scope":found["scope"],"format":"map","input":"400 Start"});
+    call(&mut server, "symbols.load", load).unwrap();
+    let list = json!({"cpu":"ssp1601","scope":found["scope"],"address":"sym:Start","count":1});
+    let row = call(&mut server, "cpu.disassemble", list).unwrap();
+    assert_eq!(row["instructions"][0]["label"], "Start");
+    let missing = json!({"cpu":"ssp1601","address":0xfc00});
+    assert!(call(&mut server, "symbols.scope", missing).is_err());
+}
+
+#[test]
+fn identical_ssf_opcodes_use_the_bank_at_fetch_even_after_remapping() {
+    let mut server = open("banks");
+    call(
+        &mut server,
+        "trace.enable",
+        json!({"cpu":"m68k","length":1024}),
+    )
+    .unwrap();
+    let mut first = None;
+    for (stop, offset, name) in [(0x208, 0x10_0000, "First"), (0x216, 0x18_0000, "Second")] {
+        let point = call(
+            &mut server,
+            "breakpoint.create",
+            json!({"cpu":"m68k","address":stop}),
+        )
+        .unwrap();
+        let run = call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+        assert_eq!(run["breakpoint_hit"]["pc"], stop);
+        call(
+            &mut server,
+            "breakpoint.delete",
+            json!({"handle":point["handle"]}),
+        )
+        .unwrap();
+        let args = json!({"cpu":"m68k","address":0x8_0000});
+        let found = call(&mut server, "symbols.scope", args).unwrap();
+        assert_eq!(found["scope"]["physical_start"], offset);
+        let scope = &found["scope"];
+        let load =
+            json!({"cpu":"m68k","scope":scope,"format":"map","input":format!("80000 {name}")});
+        if let Some(stale) = first.take() {
+            assert!(call(&mut server, "symbols.load", stale).is_err());
+        }
+        call(&mut server, "symbols.load", load.clone()).unwrap();
+        first = Some(load);
+        let list = json!({"cpu":"m68k","address":0x8_0000,"count":1});
+        let row = call(&mut server, "cpu.disassemble", list).unwrap();
+        assert_eq!(row["instructions"][0]["label"], name);
+    }
+    call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    let trace = call(&mut server, "trace.get", json!({"cpu":"m68k"})).unwrap();
+    let names: Vec<_> = trace["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["pc"] == 0x8_0000)
+        .map(|row| row["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["First", "Second"]);
+}
+
+#[test]
+fn sound_ram_labels_do_not_replace_main_vectors() {
+    let mut server = open("dma");
+    let args = json!({"cpu":"z80","address":4});
+    let sound = call(&mut server, "symbols.scope", args).unwrap();
+    let load = json!({"cpu":"z80","scope":sound["scope"],"format":"map","input":"4 SoundEntry"});
+    call(&mut server, "symbols.load", load).unwrap();
+    for (cpu, expected) in [("z80", "SoundEntry"), ("m68k", "MAIN_VECTOR_RESET_PC")] {
+        let args = json!({"cpu":cpu,"address":4,"md_annotations":true});
+        let result = call(&mut server, "symbols.scope", args).unwrap();
+        assert_eq!(result["annotations"][0]["name"], expected);
     }
 }

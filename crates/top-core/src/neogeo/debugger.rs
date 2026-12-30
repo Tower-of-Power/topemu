@@ -295,6 +295,17 @@ impl NeoGeoDebugExt for System<NeoGeo> {
         counts
     }
 
+    fn neogeo_debug_fetch_window(
+        &self,
+        cpu: NeoGeoCpu,
+        address: u32,
+    ) -> (
+        top_bus::observe::FetchWindow,
+        Option<top_bus::observe::PhysicalSpan>,
+    ) {
+        self.machine().debug_fetch_window(cpu, address)
+    }
+
     fn neogeo_debug_rom_window(
         &self,
         cpu: NeoGeoCpu,
@@ -303,7 +314,15 @@ impl NeoGeoDebugExt for System<NeoGeo> {
         top_bus::observe::FetchWindow,
         Option<top_bus::observe::PhysicalSpan>,
     ) {
-        self.machine().rom_window(cpu, address)
+        let (window, byte) = self.neogeo_debug_fetch_window(cpu, address);
+        let rom = match cpu {
+            NeoGeoCpu::Main => NeoGeoDebugMemory::Program,
+            NeoGeoCpu::Sound => NeoGeoDebugMemory::M1,
+        };
+        (
+            window,
+            byte.filter(|s| Some(s.store) == rom.cycle_store(window.slot)),
+        )
     }
 
     fn neogeo_debug_work_offset(&self, address: u32) -> Option<usize> {

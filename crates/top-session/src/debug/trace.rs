@@ -5,6 +5,7 @@
 //! by default for zero Play overhead, and retained strictly from `ExecutionPhase::Retained`
 //! passes after any provisional discovery or tie-check rewinds.
 
+use super::md_evidence::Opcode as Lane;
 use super::{M68K, Z80, md_evidence::Shadow};
 use alloc::{collections::VecDeque, string::String, vec::Vec};
 use core::cell::RefCell;
@@ -30,7 +31,7 @@ const Z80_MAX_BYTES: u8 = 4;
 struct CarryTarget {
     seq: u64,
     pc: u32,
-    bank: Option<u16>,
+    lane: Option<Lane>,
     len: u8,
     expected: Option<u8>,
     bytes: [u8; MAX_TRACE_BYTES],
@@ -44,7 +45,7 @@ struct StagedActive {
     len: u8,
     expected: Option<u8>,
     pc: u32,
-    bank: Option<u16>,
+    lane: Option<Lane>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -53,7 +54,7 @@ struct StagedEntry {
     master: u8,
     pass_ord: u32,
     pc: u32,
-    bank: Option<u16>,
+    lane: Option<Lane>,
     bytes: [u8; MAX_TRACE_BYTES],
     len: u8,
     expected: Option<u8>,
@@ -68,7 +69,7 @@ enum ActiveSlot {
     Staged {
         index: usize,
         pc: u32,
-        bank: Option<u16>,
+        lane: Option<Lane>,
         len: u8,
         expected: Option<u8>,
         bytes: [u8; MAX_TRACE_BYTES],
@@ -117,7 +118,7 @@ impl Pass {
             master,
             pass_ord,
             pc: masked_pc,
-            bank: None,
+            lane: None,
             bytes: [0; MAX_TRACE_BYTES],
             len: 0,
             expected: None,
@@ -126,7 +127,7 @@ impl Pass {
         self.active[m] = Some(ActiveSlot::Staged {
             index,
             pc: masked_pc,
-            bank: None,
+            lane: None,
             len: 0,
             expected: None,
             bytes: [0; MAX_TRACE_BYTES],
@@ -156,7 +157,7 @@ impl Pass {
         match slot {
             ActiveSlot::Carry(carry) => {
                 if carry.len == 0 && addr & mask == carry.pc {
-                    carry.bank = self.shadow.bank(master, carry.pc, incoming);
+                    carry.lane = self.shadow.opcode(master, carry.pc, incoming);
                 }
                 if append_bytes(
                     master,
@@ -175,19 +176,19 @@ impl Pass {
             ActiveSlot::Staged {
                 index,
                 pc,
-                bank,
+                lane,
                 len,
                 expected,
                 bytes,
             } => {
                 if *len == 0 && addr & mask == *pc {
-                    *bank = self.shadow.bank(master, *pc, incoming);
+                    *lane = self.shadow.opcode(master, *pc, incoming);
                 }
                 if append_bytes(
                     master, mask, max_len, *pc, bytes, len, expected, addr, incoming,
                 ) && let Some(entry) = self.entries.get_mut(*index)
                 {
-                    entry.bank = *bank;
+                    entry.lane = *lane;
                     entry.bytes = *bytes;
                     entry.len = *len;
                     entry.expected = *expected;
@@ -204,17 +205,48 @@ pub(super) const PASS_HEADROOM: usize = 64;
 pub(crate) struct TraceBuffer {
     config: TraceConfig,
     pub(crate) entries: VecDeque<TraceEntry>,
+    md_lanes: VecDeque<Option<Lane>>,
     total_recorded: u64,
     dropped: u64,
     epoch: u64,
     next_seq: u64,
 }
 
+fn lane_bank(lane: Option<Lane>) -> Option<u16> {
+    match lane? {
+        (top_core::observe::MdCartByte::Program { bank, .. }, _) => bank,
+        _ => None,
+    }
+}
+
 impl TraceBuffer {
+    pub(crate) fn record_md(&mut self, lane: Option<Lane>, mut entry: TraceEntry) {
+        if self.md_lanes.len() == self.config.capacity {
+            self.md_lanes.pop_front();
+        }
+        self.md_lanes.push_back(lane);
+        entry.bank = lane_bank(lane);
+        self.record(entry);
+    }
+
+    pub(crate) fn md_byte(
+        &self,
+        seq: u64,
+        board: top_probe::md::Board,
+    ) -> Option<top_host_api::MdTraceByte> {
+        let index = usize::try_from(seq.checked_sub(self.entries.front()?.seq)?).ok()?;
+        let entry = self.entries.get(index)?;
+        if entry.seq != seq {
+            return None;
+        }
+        super::md_symbols::trace_byte(board, entry, *self.md_lanes.get(index)?)
+    }
+
     pub(crate) fn new(config: TraceConfig, epoch: u64, next_seq: u64) -> Self {
         Self {
             config,
             entries: VecDeque::new(),
+            md_lanes: VecDeque::new(),
             total_recorded: 0,
             dropped: 0,
             epoch,
@@ -236,6 +268,7 @@ impl TraceBuffer {
         }
         self.config = config;
         self.entries.clear();
+        self.md_lanes.clear();
         if self.entries.capacity() > config.capacity {
             self.entries.shrink_to(config.capacity);
         }
@@ -247,6 +280,7 @@ impl TraceBuffer {
 
     pub(crate) fn clear(&mut self, new_epoch: u64) {
         self.entries.clear();
+        self.md_lanes.clear();
         self.total_recorded = 0;
         self.dropped = 0;
         self.epoch = new_epoch;
@@ -421,7 +455,7 @@ impl MappedTrace {
 }
 
 pub(super) struct TraceLog {
-    ring: TraceBuffer,
+    pub(super) ring: TraceBuffer,
     shadow: Shadow,
     in_flight: [Option<CarryTarget>; 2],
     scratch: Vec<StagedEntry>,
@@ -523,7 +557,7 @@ impl TraceLog {
                 Some(ActiveSlot::Staged {
                     index,
                     pc,
-                    bank,
+                    lane,
                     len,
                     expected,
                     bytes,
@@ -531,7 +565,7 @@ impl TraceLog {
                     if let Some(entry) = pass.entries.get_mut(index) {
                         staged_active[m] = Some(StagedActive {
                             ord: entry.pass_ord,
-                            bank,
+                            lane,
                             bytes,
                             len,
                             expected,
@@ -566,33 +600,46 @@ impl TraceLog {
                 next_in_flight[m] = Some(CarryTarget {
                     seq,
                     pc: active.pc,
-                    bank: active.bank,
+                    lane: active.lane,
                     len: active.len,
                     expected: active.expected,
                     bytes: active.bytes,
                     dirty: false,
                 });
             }
-            self.ring.record(TraceEntry {
-                context: None,
-                snes: None,
-                seq,
-                cut: staged.cut,
-                source: if staged.master == 0 { M68K } else { Z80 },
-                pc: staged.pc,
-                bank: staged.bank,
-                bytes: staged.bytes,
-                len: staged.len,
-                registers: staged.registers,
-            });
+            self.ring.record_md(
+                staged.lane,
+                TraceEntry {
+                    context: None,
+                    snes: None,
+                    seq,
+                    cut: staged.cut,
+                    source: if staged.master == 0 { M68K } else { Z80 },
+                    pc: staged.pc,
+                    bank: None,
+                    bytes: staged.bytes,
+                    len: staged.len,
+                    registers: staged.registers,
+                },
+            );
         }
         self.in_flight = next_in_flight;
         self.restore_scratch(pass.entries);
     }
 
     fn apply_carry(&mut self, carry: CarryTarget) {
+        if let Some(lane) = self
+            .ring
+            .entries
+            .front()
+            .and_then(|first| carry.seq.checked_sub(first.seq))
+            .and_then(|i| usize::try_from(i).ok())
+            .and_then(|i| self.ring.md_lanes.get_mut(i))
+        {
+            *lane = carry.lane;
+        }
         if let Some(entry) = self.entry_mut(carry.seq) {
-            entry.bank = carry.bank;
+            entry.bank = lane_bank(carry.lane);
             entry.bytes = carry.bytes;
             entry.len = carry.len;
         }
@@ -663,7 +710,7 @@ impl<O: Rewind, const REGISTERS: bool> Rewind for TraceObserver<'_, O, REGISTERS
         for slot in pass.active.into_iter().flatten() {
             if let ActiveSlot::Staged {
                 index,
-                bank,
+                lane,
                 len,
                 expected,
                 bytes,
@@ -671,7 +718,7 @@ impl<O: Rewind, const REGISTERS: bool> Rewind for TraceObserver<'_, O, REGISTERS
             } = slot
                 && let Some(entry) = pass.entries.get_mut(index)
             {
-                entry.bank = bank;
+                entry.lane = lane;
                 entry.bytes = bytes;
                 entry.len = len;
                 entry.expected = expected;

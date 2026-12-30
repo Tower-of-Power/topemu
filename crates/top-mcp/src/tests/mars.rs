@@ -206,6 +206,35 @@ fn mars_writer_and_drain_pages_share_the_retained_cut() {
 }
 
 #[test]
+fn shared_sdram_has_separate_master_and_slave_names() {
+    let mut server = open("running");
+    let cpus = [("sh2-master", "Produce"), ("sh2-slave", "Consume")];
+    for (cpu, name) in cpus {
+        let args = json!({"cpu":cpu,"address":0x0600_0000});
+        let window = call(&mut server, "symbols.scope", args).unwrap();
+        let load = json!({"cpu":cpu,"scope":window["scope"],"format":"map",
+            "input":format!("06000000 {name}")});
+        call(&mut server, "symbols.load", load).unwrap();
+    }
+    for (cpu, name) in cpus {
+        let args = json!({"cpu":cpu,"address":0x0600_0000,"md_annotations":true});
+        let shared = call(&mut server, "symbols.scope", args).unwrap();
+        assert_eq!(shared["annotations"][0]["name"], name);
+        let list =
+            json!({"cpu":cpu,"scope":shared["scope"],"address":format!("sym:{name}"),"count":1});
+        let result = call(&mut server, "cpu.disassemble", list).unwrap();
+        assert_eq!(result["instructions"][0]["label"], name);
+        let args = json!({"cpu":cpu,"address":0x2600_0000,"md_annotations":true});
+        let alias = call(&mut server, "symbols.scope", args).unwrap();
+        assert_eq!(shared["scope"]["store"], alias["scope"]["store"]);
+        assert_eq!(alias["annotations"], json!([]));
+        let args = json!({"cpu":cpu,"address":0x2000_4012,"md_annotations":true});
+        let port = call(&mut server, "symbols.scope", args).unwrap();
+        assert_eq!(port["annotations"][0]["name"], "MARS_DREQ_FIFO");
+    }
+}
+
+#[test]
 fn x32cd_cdl_freezes_all_five_cpus_and_keeps_split_code_non_linear() {
     let mut server = Server::new(Box::new(Cartridge));
     call(

@@ -48,7 +48,7 @@ impl Capture {
                 .keys()
                 .any(|&(store, _)| filter.store.is_none_or(|id| id == store))
             {
-                return complete_layout(prefix, projection, filter);
+                return complete_layout(prefix, projection, filter, None);
             }
             Unit::overlay(prefix, filter)?
         } else {
@@ -57,7 +57,7 @@ impl Capture {
             let (producer, tag) = match store.id.0.checked_sub(0x100).map(|n| n & 15) {
                 Some(0) => (MAIN, "P"),
                 Some(1) => (SOUND, "M1"),
-                _ => return complete_layout(prefix, projection, filter),
+                _ => return complete_layout(prefix, projection, filter, None),
             };
             let identity = StoreIdentity {
                 store: store.id,
@@ -331,21 +331,15 @@ impl Unit<'_> {
                 Provenance::User,
             ));
         }
-        for label in placement.labels {
-            let index = spans.partition_point(|s| s.end <= label.offset);
-            spans
-                .get_mut(index)
-                .ok_or_else(invalid_filter)?
-                .labels
-                .push(label);
-        }
-        let flat: Vec<_> = self
-            .labels
-            .iter()
-            .filter(|(at, _)| !prefix.qualified.contains_key(&key(*at)))
-            .cloned()
-            .collect();
-        layout::attach_labels(&mut spans, &flat)?;
+        placement.labels.extend(
+            layout::flat_labels(self.labels)
+                .filter(|label| !prefix.qualified.contains_key(&key(label.offset))),
+        );
+        layout::attach_labels(
+            &mut spans,
+            placement.labels.into_iter().collect(),
+            |offset| (capture.board == Board::Cd).then_some(self.base + offset),
+        )?;
         let layout = SourceLayout::new(self.identity, self.bytes, spans)
             .map_err(|error| ToolError(error.to_string()))?;
         if prefix

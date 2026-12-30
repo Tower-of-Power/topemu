@@ -45,6 +45,7 @@ mod lynx_scb;
 mod md_dma;
 mod md_edges;
 pub(crate) mod md_evidence;
+pub(crate) mod md_symbols;
 pub(crate) mod memory_search;
 pub(crate) mod mutation;
 pub(crate) mod neo;
@@ -98,7 +99,7 @@ pub(crate) mod trace;
 mod vdp_raster;
 pub(crate) mod ym2610;
 
-use alloc::{boxed::Box, collections::BTreeMap, sync::Arc, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeMap, string::String, sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicU8, Ordering};
 use top_core::observe::StackLevel;
 use top_core::{
@@ -2286,6 +2287,38 @@ pub(crate) fn svp_view(
 }
 
 impl top_host_api::MdProbeExt for DebugSession {
+    fn md_symbol_scope(
+        &self,
+        source: SourceId,
+        pc: u32,
+    ) -> Result<top_host_api::evidence::LocationScope, DebugError> {
+        self.admit_debug()?;
+        if self.is_pbc() {
+            return Err(DebugError::Unsupported);
+        }
+        crate::debug::md_symbols::scope(
+            self,
+            top_probe::md::Board {
+                cd: false,
+                mars: false,
+            },
+            source,
+            pc,
+            |master, at| self.system.debug_symbol_byte(master, at),
+        )
+    }
+
+    fn md_trace_byte(&self, seq: u64) -> Option<top_host_api::MdTraceByte> {
+        self.admit_debug().ok()?;
+        self.staging.debug.trace.as_ref()?.ring.md_byte(
+            seq,
+            top_probe::md::Board {
+                cd: false,
+                mars: false,
+            },
+        )
+    }
+
     fn md_start_edges(&mut self, config: top_host_api::CdlConfig) -> Result<(), DebugError> {
         self.admit_debug()?;
         if self.is_pbc() {
@@ -2512,6 +2545,23 @@ impl Probe for DebugSession {
             &CPUS[..2]
         }
     }
+    fn symbol_at(&self, master: SourceId, pc: u32, bank: Option<u16>) -> Option<(String, u32)> {
+        self.admit_debug().ok()?;
+        if self.is_pbc() || bank.is_some() {
+            return None;
+        }
+        let cpu = match master {
+            M68K => Cpu::M68k,
+            Z80 => Cpu::Z80,
+            _ => return None,
+        };
+        self.staging
+            .debug
+            .symbols
+            .resolve(cpu, pc)
+            .map(|(name, offset)| (name.into(), offset))
+    }
+
     fn break_at_label(&mut self, name: &str) -> Result<RuleId, DebugError> {
         Self::break_at_label(self, name)
     }

@@ -414,8 +414,12 @@ pub(crate) fn disassemble(server: &mut Server, args: &Args) -> Result<Output> {
     let scope = guard.as_ref().map(|g| g.scope);
     let address = args.address("address");
     let bases = neo_annotations::options(args)?;
+    let md = args.flag("md_annotations", false);
+    if md && (bases.is_some() || selected.is_some()) {
+        return Err(ToolError::new("MD annotations require a live MD listing."));
+    }
     let table = session.symbols.clone();
-    let (cpu, lines, annotations, windows) = session.probe(move |probe| {
+    let (cpu, lines, annotations, windows, md_rows) = session.probe(move |probe| {
         let cpu = catalog::find_cpu(probe, want.as_deref())?;
         let qualified = matches!(&address, Some(Address::Text(text)) if text.contains(':'));
         let windows =
@@ -458,7 +462,15 @@ pub(crate) fn disassemble(server: &mut Server, args: &Args) -> Result<Output> {
         let annotations = bases
             .map(|bases| neo_annotations::live(probe, cpu.source, &lines, bases, skip_flat))
             .transpose()?;
-        Ok((cpu, lines, annotations, windows))
+        let md_rows = if md || (probe.md_ext().is_some() && table.revision != 0) {
+            let index = crate::md_annotations::Windows::new(&table.names);
+            Some(crate::md_annotations::live(
+                probe, cpu.source, &lines, scope, &index, md,
+            )?)
+        } else {
+            None
+        };
+        Ok((cpu, lines, annotations, windows, md_rows))
     })?;
     let view = ListingSymbols {
         guard: scope,
@@ -470,7 +482,19 @@ pub(crate) fn disassemble(server: &mut Server, args: &Args) -> Result<Output> {
     let instructions: Vec<Value> = lines
         .iter()
         .enumerate()
-        .map(|(i, line)| view.row(line, annotations.as_ref().map(|refs| &refs[i])))
+        .map(|(i, line)| {
+            let refs = md_rows.as_ref().map(|rows| rows[i].as_slice());
+            let mut row = view.row(
+                line,
+                annotations.as_ref().map(|refs| &refs[i]),
+                refs.and_then(|r| r.first()?.scope),
+            );
+            if let Some(refs) = refs.filter(|_| md) {
+                row["annotations"] =
+                    crate::md_annotations::annotations(&session.symbols.names, refs);
+            }
+            row
+        })
         .collect();
     Ok(json!({"cpu": cpu.id, "instructions": instructions}).into())
 }
@@ -496,6 +520,7 @@ impl ListingSymbols<'_> {
         &self,
         line: &top_host_api::ListingLine,
         references: Option<&neo_annotations::RowReferences>,
+        md_scope: Option<top_host_api::evidence::LocationScope>,
     ) -> Value {
         let cpu = self.cpu;
         let names = &self.table.names;
@@ -503,12 +528,12 @@ impl ListingSymbols<'_> {
         let pc = u64::from(line.pc);
         let window = self.window(pc);
         let active = if self.windows.rows.is_empty() {
-            self.guard
+            self.guard.or(md_scope)
         } else {
             window.map(|w| w.mapping.scope)
         };
         let at = active.and_then(|scope| scope.at(pc));
-        let (name, target) = if self.guard.is_some() || self.historical || window.is_some() {
+        let (name, target) = if active.is_some() || self.guard.is_some() || self.historical {
             let name = at
                 .and_then(|at| names.resolve(at))
                 .and_then(|(label, delta)| {
