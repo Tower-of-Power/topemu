@@ -988,6 +988,12 @@ each address.
   for points keep that text in `condition_error`, and `armed` is false if the
   debugger switched the point off. A point that stays on ends a run again each
   time its condition fails, so delete it to run on.
+- On Neo Geo AES and MVS, supply a single PC and a
+  [condition](../debug-expressions.md#neo-geo-aes-and-mvs-pc-conditions)
+  such as `breakpoint.create {"cpu":"m68k","address":"0x200100","condition":"m68k.d0 == 2 && p_bank == 1 && q1"}`
+  or `breakpoint.create {"cpu":"z80","address":"0x8000","condition":"z80_bank3 == 5 && z80.a != 0"}`.
+  Only true instruction starts count toward hits. Conditional reads and writes
+  are unsupported.
 - `break_after_hits` passes that many hits before the first stop.
 - On Mega Drive, Mega CD, Neo Geo, Neo Geo CD and PC-FX, a breakpoint can
   land just after the instruction starts. A `memory.write` that changes
