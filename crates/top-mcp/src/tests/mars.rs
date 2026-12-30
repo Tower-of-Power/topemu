@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::{call, machine::TestMachine};
 use crate::{LoadRequest, Machine, Opener, Result, Server};
-use serde_json::json;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde_json::{Value, json};
 use std::cell::RefCell;
 
 #[path = "../../../top-session/tests/support/mars_cartridge.rs"]
@@ -14,6 +15,10 @@ mod dma_fixture;
 
 #[path = "../../../top-session/tests/support/x32cd_cdl.rs"]
 mod tower;
+
+#[path = "../../../top-probe/tests/sh2_elf/mod.rs"]
+mod sh2_elf;
+use sh2_elf::{Fixture, PATH, ROM, TEXT};
 
 struct Cartridge;
 
@@ -52,7 +57,7 @@ impl Opener for Cartridge {
                 digests_of: |session| session.digests(),
             }));
         }
-        let core = if request.path == std::path::Path::new("held") {
+        let mut core = if request.path == std::path::Path::new("held") {
             // Loop at the reset entry. The video fixture's mode changes can
             // stop strict video before the Z80 step reaches its frame limit.
             let mut cart = fixture::cartridge();
@@ -68,6 +73,9 @@ impl Opener for Cartridge {
         } else {
             stops::serial(&stops::cartridge(), stops::firmware())
         };
+        if request.path == std::path::Path::new("integrity") {
+            core.set_integrity_mode(true)?;
+        }
         Ok(Box::new(TestMachine {
             system: "32X",
             core: RefCell::new(core),
@@ -319,6 +327,158 @@ fn x32cd_cdl_freezes_all_five_cpus_and_keeps_split_code_non_linear() {
             .iter()
             .any(|loss| loss["reason"] == "unsupported" && loss["unit"] == "region")
     );
+}
+
+fn elf_load(cpu: &str, fixture: &Fixture) -> Value {
+    json!({"cpu":cpu, "format":"elf", "origin":"mars.elf",
+        "input":STANDARD.encode(fixture.build())})
+}
+
+/// The `symbols.scope` answer with its annotations at one address.
+fn annotated(server: &mut Server, cpu: &str, address: u32) -> Value {
+    let args = json!({"cpu":cpu, "address":address, "md_annotations":true});
+    call(server, "symbols.scope", args).unwrap()
+}
+
+#[test]
+fn linked_sh2_elf_names_both_views_of_its_storage() {
+    let mut server = open("running");
+    let load = elf_load("sh2-master", &Fixture::default());
+    let loaded = call(&mut server, "symbols.load", load).unwrap();
+    for (key, value) in [
+        ("loaded", 5),
+        ("skipped", 1),
+        ("windows", 4),
+        ("source_rows", 10),
+    ] {
+        assert_eq!(loaded[key], value, "{key}: {loaded}");
+    }
+    assert_eq!(loaded["warnings"], json!([]));
+    assert_eq!(loaded["cpu"], "sh2-master");
+
+    for base in [TEXT, TEXT | 0x2000_0000] {
+        let window = annotated(&mut server, "sh2-master", base);
+        assert_eq!(window["annotations"][0]["name"], "_start");
+        assert_eq!(window["annotations"][0]["size"], 8);
+        assert_eq!(window["source"], json!({"file":PATH, "line":10}));
+
+        let mut list = json!({"cpu":"sh2-master", "scope":window["scope"],
+            "address":"sym:_start", "count":3});
+        let listing = call(&mut server, "cpu.disassemble", list.clone()).unwrap();
+        let rows = listing["instructions"].as_array().unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0]["address"], base);
+        assert_eq!(rows[0]["label"], "_start");
+        assert_eq!(rows[2]["label"], "dwarf_only");
+        for (row, line) in rows.iter().zip([10, 10, 11]) {
+            assert_eq!(row["source"], json!({"file":PATH, "line":line}));
+        }
+        list["format"] = json!("asm");
+        let text = call(&mut server, "disasm.export", list).unwrap();
+        let text = text["listing"].as_str().unwrap();
+        assert!(text.contains(&format!("_start ; {PATH}:10")), "{text}");
+    }
+    let rom = annotated(&mut server, "sh2-master", ROM | 0x2000_0000);
+    assert_eq!(rom["annotations"][0]["name"], "RomMain");
+    assert_eq!(rom["source"]["line"], 30);
+    let slave = annotated(&mut server, "sh2-slave", TEXT);
+    assert_eq!(slave["annotations"], json!([]));
+    assert!(slave.get("source").is_none());
+}
+
+#[test]
+fn elf_import_takes_one_window_or_a_local_file() {
+    let mut server = open("running");
+    let through = annotated(&mut server, "sh2-slave", TEXT | 0x2000_0000);
+    let mut load = elf_load("sh2-slave", &Fixture::default());
+    load["scope"] = through["scope"].clone();
+    let loaded = call(&mut server, "symbols.load", load).unwrap();
+    assert_eq!(
+        (&loaded["loaded"], &loaded["windows"]),
+        (&json!(4), &json!(1))
+    );
+    let cached = annotated(&mut server, "sh2-slave", TEXT);
+    assert_eq!(cached["annotations"], json!([]));
+
+    let name = format!("topemu-sh2-{}.elf", std::process::id());
+    let path = std::env::temp_dir().join(&name);
+    std::fs::write(&path, Fixture::default().build()).unwrap();
+    let load = json!({"cpu":"sh2-slave", "format":"elf", "path":path.to_str().unwrap()});
+    let loaded = call(&mut server, "symbols.load", load);
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(loaded.unwrap()["windows"], 4);
+    let export = json!({"cpu":"sh2-slave", "scope":cached["scope"]});
+    let export = call(&mut server, "symbols.export", export).unwrap();
+    assert!(export["document"].as_str().unwrap().contains(&name));
+}
+
+#[test]
+fn refused_elf_imports_leave_the_names_alone() {
+    let mut server = open("running");
+    let good = elf_load("sh2-master", &Fixture::default());
+    call(&mut server, "symbols.load", good.clone()).unwrap();
+    let with = |key: &str, value: Value| {
+        let mut load = good.clone();
+        load[key] = value;
+        load
+    };
+    let little = Fixture {
+        data: 1,
+        ..Fixture::default()
+    };
+    for (load, reason) in [
+        (with("cpu", json!("m68k")), "SH-2 of a 32X"),
+        (with("path", json!("mars.elf")), "either"),
+        (with("format", json!("nm")), ""),
+        (with("space", json!("NesPrgRom")), "mlb"),
+        (with("input", json!("!")), "base64"),
+        (elf_load("sh2-master", &little), "big-endian"),
+        (
+            json!({"cpu":"sh2-master", "format":"nm", "path":"mars.nm"}),
+            "Only format elf",
+        ),
+    ] {
+        let error = call(&mut server, "symbols.load", load).unwrap_err();
+        assert!(error.contains(reason), "{error}");
+    }
+    let window = annotated(&mut server, "sh2-master", TEXT);
+    assert_eq!(window["annotations"][0]["name"], "_start");
+
+    let damaged = Fixture {
+        lines: Some(vec![0xff; 8]),
+        ..Fixture::default()
+    };
+    let load = elf_load("sh2-master", &damaged);
+    let loaded = call(&mut server, "symbols.load", load).unwrap();
+    assert_eq!(loaded["source_rows"], 0);
+    assert_eq!(loaded["warnings"].as_array().unwrap().len(), 1);
+
+    let mut locked = open("integrity");
+    assert!(call(&mut locked, "symbols.load", good).is_err());
+}
+
+#[test]
+fn x32cd_elf_import_binds_sdram_without_a_cartridge() {
+    let mut server = Server::new(Box::new(Cartridge));
+    let rom = json!({"path":"tower", "system":"32xcd"});
+    call(&mut server, "session.load_rom", rom).unwrap();
+    for cpu in ["sh2-master", "sh2-slave"] {
+        let load = elf_load(cpu, &Fixture::default());
+        let loaded = call(&mut server, "symbols.load", load).unwrap();
+        for (key, value) in [
+            ("loaded", 4),
+            ("skipped", 2),
+            ("windows", 2),
+            ("source_rows", 6),
+        ] {
+            assert_eq!(loaded[key], value, "{key}: {loaded}");
+        }
+        for base in [TEXT, TEXT | 0x2000_0000] {
+            let window = annotated(&mut server, cpu, base + 8);
+            assert_eq!(window["annotations"][0]["name"], "Shared");
+            assert_eq!(window["source"], json!({"file":PATH, "line":14}));
+        }
+    }
 }
 
 // Both 68000s call the same physical Word RAM code through different windows.

@@ -620,10 +620,38 @@ impl Queue {
     }
 }
 
+/// Adapter video backing, sampled when the device takes an MD cycle and held
+/// until that same cycle completes. A later page swap cannot move it.
+#[derive(Default, Clone, Copy)]
+pub(super) struct VideoLanes(Option<(u8, u32, [Byte; 2])>);
+
+impl VideoLanes {
+    pub(super) fn sample(&mut self, cd: bool, req: &CycleReq, lanes: [Byte; 2]) {
+        let lanes = if cd {
+            lanes.map(S32xCd::adapter_byte)
+        } else {
+            lanes
+        };
+        self.0 = Some((req.master, req.seq, lanes));
+    }
+
+    pub(super) fn apply(&mut self, event: &mut MdOrigin) {
+        let MdOrigin::Cartridge { req, lanes, .. } = event else {
+            return;
+        };
+        if let Some((.., sampled)) = self
+            .0
+            .take_if(|&mut (cpu, seq, _)| (cpu, seq) == (req.master, req.seq))
+        {
+            *lanes = sampled;
+        }
+    }
+}
+
 #[derive(Default, Clone, Copy)]
 struct Shadow {
     sh: [Queue; 2],
-    video: Option<(u8, u32, [Byte; 2])>,
+    video: VideoLanes,
     lost: super::TraceLoss,
 }
 
@@ -675,27 +703,13 @@ impl Capture {
     }
 
     pub(super) fn video(&mut self, req: &CycleReq, lanes: [Byte; 2]) {
-        let lanes = if self.cd {
-            lanes.map(S32xCd::adapter_byte)
-        } else {
-            lanes
-        };
-        self.shadow.video = Some((req.master, req.seq, lanes));
+        self.shadow.video.sample(self.cd, req, lanes);
     }
 
     pub(super) fn md(&mut self, mut event: MdOrigin) {
-        let master = match &mut event {
-            MdOrigin::Cartridge { req, lanes, .. } => {
-                if let Some((_, _, sampled)) = self
-                    .shadow
-                    .video
-                    .filter(|&(cpu, seq, _)| (cpu, seq) == (req.master, req.seq))
-                {
-                    *lanes = sampled;
-                    self.shadow.video = None;
-                }
-                req.master
-            }
+        self.shadow.video.apply(&mut event);
+        let master = match &event {
+            MdOrigin::Cartridge { req, .. } => req.master,
             MdOrigin::MainByte { .. } | MdOrigin::OtherFetch => 0,
             _ => 1,
         };
