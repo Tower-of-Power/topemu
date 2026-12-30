@@ -2665,6 +2665,15 @@ fn cd_names_do_not_leak_into_cartridge_listings() {
 #[test]
 fn stopped_cd_listing_uses_captured_z80_bytes_after_a_ram_edit() {
     let mut server = logs_server("ngcd-logs");
+    // Run IN and OUT once, then loop at $0004 (JR -2). A frame can end
+    // mid-instruction, when the Z80's already sampled bytes are not editable.
+    let setup = call(
+        &mut server,
+        "memory.write",
+        json!({"memory":"Z80 RAM","address":5,"bytes":[0xfe]}),
+    )
+    .unwrap();
+    assert_eq!(setup["verified"], true);
     call(&mut server, "cdl.start", json!({})).unwrap();
     call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
     let options = json!({"format":"asm", "neo_annotations":true});
@@ -2674,13 +2683,19 @@ fn stopped_cd_listing_uses_captured_z80_bytes_after_a_ram_edit() {
     assert!(listing.contains("port $0C builtin SOUND_REPLY"));
     assert!(listing.contains("$FF0183 builtin NGCD_SOUND_RESET"));
     call(&mut server, "cdl.stop", json!({})).unwrap();
-    server
-        .session()
-        .unwrap()
-        .probe(|probe| {
-            probe.edit_memory(top_host_api::AddressSpace(8), 0, &[0, 0, 0, 0])?;
-            Ok(())
-        })
-        .unwrap();
+    let edit = call(
+        &mut server,
+        "memory.write",
+        json!({"memory":"Z80 RAM","address":0,"bytes":[0,0,0,0]}),
+    )
+    .unwrap();
+    assert_eq!(edit["verified"], true);
+    let current = call(
+        &mut server,
+        "cpu.disassemble",
+        json!({"cpu":"z80","address":0,"count":1}),
+    )
+    .unwrap();
+    assert_eq!(current["instructions"][0]["mnemonic"], "NOP");
     assert_eq!(call(&mut server, "disasm.export", options).unwrap(), live);
 }

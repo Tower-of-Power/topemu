@@ -1144,9 +1144,10 @@ only inside its verified mapping and preserves the imported label's
 `symbol_provenance` separately from the operand resolution. Memory symbols
 never name I/O ports.
 
-Optional unsigned 32-bit `a5` and `a6` values (also `A5` and `A6`) enable
-annotations for that call. Only a signed 16-bit displacement from a supplied
-register is resolved, wrapping on the 24-bit bus. Such entries include
+The optional unsigned 32-bit bases `a5` and `a6` (also `A5` and `A6`) apply
+only to the 68000. Supplying a base enables annotations for that call and
+resolves signed 16-bit displacements from that register, wrapping on the
+24-bit bus. Such entries include
 `base` and `resolution: "inferred"` even when no name is known. No live
 register is consulted. Omit all three options for the original output.
 

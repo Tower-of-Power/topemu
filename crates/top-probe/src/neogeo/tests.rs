@@ -98,6 +98,16 @@ fn ports_distinguish_bank_reads_from_nmi_writes() {
 }
 
 #[test]
+fn aes_open_bus_reads_still_allow_watchdog_writes() {
+    for (address, name) in [(0x30_0001, "DIP_SWITCHES"), (0x30_0081, "TEST_STATUS")] {
+        assert_eq!(m68k(Aes, address, false), None);
+        assert_eq!(m68k(Mvs, address, false), Some(name));
+        assert_eq!(m68k(Cd, address, false), Some(name));
+    }
+    assert_eq!(m68k(Aes, 0x30_0001, true), Some("WATCHDOG"));
+}
+
+#[test]
 fn mmio_names_follow_direction_and_aperture_boundaries() {
     for (address, read, write) in [
         (0x30_0001, "DIP_SWITCHES", "WATCHDOG"),
