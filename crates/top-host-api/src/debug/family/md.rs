@@ -283,7 +283,7 @@ pub trait MdProbeExt: Probe {
         Err(DebugError::Unsupported)
     }
 
-    /// Read native cartridge coverage, optionally for one producing CPU.
+    /// Read native cartridge or Mega CD physical coverage, optionally for one producing CPU.
     /// Store and producer IDs come from the physical evidence dictionary.
     ///
     /// # Errors

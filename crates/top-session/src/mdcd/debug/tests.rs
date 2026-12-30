@@ -22,18 +22,22 @@ const SUB_LOOP: [u16; 6] = [0x4e71, 0x13fc, 0x005a, 0x0000, 0x2000, 0x60f4];
 const SUB_START: u32 = 0x100;
 
 fn session() -> NativeSession<MdCd> {
+    // ADDQ.W #1,D0; MOVE.W D0,$FF1000.L; BRA back.
+    with_programs(&SUB_LOOP, &[0x5240, 0x33c0, 0x00ff, 0x1000, 0x60f6])
+}
+
+fn with_programs(sub: &[u16], main: &[u16]) -> NativeSession<MdCd> {
     let mut code: Vec<u16> = Vec::new();
     let sub_vectors = [0x0007, 0xfff0, 0x0000, 0x0100];
     let upload = (0u16..)
         .step_by(2)
         .zip(sub_vectors)
-        .chain((0x100u16..).step_by(2).zip(SUB_LOOP));
+        .chain((0x100u16..).step_by(2).zip(sub.iter().copied()));
     for (address, word) in upload {
         code.extend([0x33fc, word, 0x0002, address]); // MOVE.W #word,$02xxxx
     }
     code.extend([0x13fc, 0x0001, 0x00a1, 0x2001]); // Release the sub 68000.
-    // ADDQ.W #1,D0; MOVE.W D0,$FF1000.L; BRA back.
-    code.extend([0x5240, 0x33c0, 0x00ff, 0x1000, 0x60f6]);
+    code.extend_from_slice(main);
     let mut bios = vec![0; top_core::CD_BIOS_LEN];
     bios[..8].copy_from_slice(&[0, 0xff, 0xff, 0xf0, 0, 0, 2, 0]);
     bios[0x70..0x72].copy_from_slice(&[0xff, 0xff]);
@@ -64,6 +68,10 @@ fn session() -> NativeSession<MdCd> {
 }
 
 fn run(session: &mut NativeSession<MdCd>) -> Option<StopReason> {
+    run_phase(session, ExecutionPhase::Retained)
+}
+
+fn run_phase(session: &mut NativeSession<MdCd>, phase: ExecutionPhase) -> Option<StopReason> {
     let mut out = FrameOutputs {
         video: VideoOut::None,
         audio: &mut Discard,
@@ -73,7 +81,7 @@ fn run(session: &mut NativeSession<MdCd>) -> Option<StopReason> {
         video: true,
         audio: true,
         audio_never_needed: false,
-        phase: ExecutionPhase::Retained,
+        phase,
     };
     match session.run_frame(control, &mut out) {
         HostOutcome::FrameDone => None,
@@ -471,4 +479,418 @@ fn mega_cd_extensions_share_one_sound_ram_and_respect_integrity() {
     assert!(session.md_ext().is_none());
     assert!(session.md_ext_mut().is_none());
     assert_eq!(session.md_sound_ram(), Err(DebugError::Refused));
+}
+
+mod coverage {
+    use super::*;
+    use crate::debug::md_evidence::{
+        BACKUP, BIOS, BRAM, MAIN, PCM, PRG, PROGRAM, SOUND, SUB, WORK, ZRAM,
+    };
+    use top_host_api::evidence::{
+        EvidenceBacking, EvidenceKind, EvidenceView, ProducerId, StoreId,
+    };
+
+    const SUB_PC: u32 = 0x4_0100;
+
+    fn image(words: &[u16]) -> Box<[u8]> {
+        let mut bytes = vec![0; top_core::CD_BIOS_LEN];
+        bytes[..8].copy_from_slice(&[0, 0xff, 0xff, 0xf0, 0, 0, 2, 0]);
+        bytes[0x70..0x72].fill(0xff);
+        for (pair, word) in bytes[0x200..].chunks_exact_mut(2).zip(words) {
+            pair.copy_from_slice(&word.to_be_bytes());
+        }
+        bytes.into_boxed_slice()
+    }
+
+    fn firmware(words: &[u16]) -> CdBios {
+        CdBios::new(
+            image(words),
+            CdRegion::Usa,
+            CdModel::Model1,
+            CdBiosStatus::Candidate,
+        )
+        .unwrap()
+    }
+
+    fn three_cpus() -> NativeSession<MdCd> {
+        // Sub reads and writes PRG, then exercises low lanes and aliases.
+        let sub = [
+            0x33fc, 0xabcd, 0x0004, 0x2000, 0x3039, 0x0004, 0x2000, 0x13fc, 0x0077, 0x0000,
+            0x0101, // protected
+            0x13fc, 0x0003, 0x00ff, 0x000f, // PCM bank 3
+            0x33fc, 0xfe55, 0x00ff, 0x2020, 0x1039, 0x00ff, 0x6021, 0x13fc, 0x0099, 0x00fe,
+            0x0024, // high lane
+            0x33fc, 0xaa5a, 0x00fe, 0x0020, 0x1039, 0x00fe, 0x4021, 0x4e72, 0x2700,
+        ];
+        let mut main = vec![
+            0x23fc, 0x0007, 0xfff0, 0x0002, 0x0000, 0x23fc, 0x0004, 0x0100, 0x0002, 0x0004, 0x33fc,
+            0x0180, 0x00a1, 0x2002, // bank 2, protect first 512 bytes
+        ];
+        for (offset, word) in (0x100u16..).step_by(2).zip(sub) {
+            main.extend([0x33fc, word, 0x0002, offset]);
+        }
+        main.extend([
+            0x3039, 0x0006, 0x0100, // mirrored PRG window
+            0x13fc, 1, 0x00a1, 0x2001, // release Sub
+            0x3039, 0x0004, 0x0120, // BIOS mirror
+            0x23fc, 0x7042, 0x4e75, 0x00ff, 0x0100, // MOVEQ, RTS
+            0x4eb9, 0x00ff, 0x0100, 0x3039, 0x00e0, 0x0100, 0x13fc, 0x00aa, 0x0060,
+            0x0005, // backup write disabled
+            0x13fc, 1, 0x0070, 0x0001, 0x33fc, 0x1234, 0x0060, 0x0000, 0x1039, 0x0064, 0x0001,
+            0x33fc, 0x0100, 0x00a1, 0x1100, 0x33fc, 0x0100, 0x00a1, 0x1200, 0x3039, 0x00a1, 0x1100,
+            0x0800, 8, 0x66f4, // wait for bus
+        ]);
+        // LD A,$52 / LD ($1000),A / LD A,($3000) / LD A,($8120) / HALT.
+        let z80 = [
+            0x3e, 0x52, 0x32, 0, 0x10, 0x3a, 0, 0x30, 0x3a, 0x20, 0x81, 0x76,
+        ];
+        for (offset, byte) in (0u16..).zip(z80) {
+            main.extend([0x13fc, byte, 0x00a0, offset]);
+        }
+        main.extend([0x33fc, 0, 0x00a1, 0x1100, 0x4e72, 0x2700]);
+        let system = System::power_on_mode2_with_slot(
+            Mode2Config {
+                board: top_core::Board::EARLY_NTSC,
+                options: top_core::MdOptions::default(),
+                bios: firmware(&main),
+                phase: 0,
+                drive_phase: 0,
+                strict: false,
+                word: WordRamProfile::default(),
+            },
+            Box::default(),
+            NonZeroU64::MIN,
+            Vec::new(),
+            None,
+            Some((
+                top_core::cartridge::CdBackupSize::from_kib(128).unwrap(),
+                None,
+            )),
+        )
+        .unwrap();
+        NativeSession::new_no_disc(system).unwrap()
+    }
+
+    fn start(session: &mut NativeSession<MdCd>) {
+        let cpus = session.trace_cpus();
+        session.set_cdl_logging(Some(CdlConfig { cpus })).unwrap();
+    }
+
+    fn view(session: &NativeSession<MdCd>) -> EvidenceView<'_> {
+        session.physical_evidence().unwrap().read().unwrap()
+    }
+
+    fn flags(
+        session: &NativeSession<MdCd>,
+        producer: ProducerId,
+        store: StoreId,
+        offset: u64,
+    ) -> CdlFlags {
+        let mut out = [CdlFlags::NONE];
+        session
+            .md_cartridge_cdl(store, Some(producer), offset, &mut out)
+            .unwrap();
+        out[0]
+    }
+
+    #[test]
+    fn three_producers_share_physical_bytes_without_sharing_execution() {
+        let mut machine = three_cpus();
+        start(&mut machine);
+        assert!(run(&mut machine).is_none());
+        let code = CdlFlags::CODE;
+        let read = CdlFlags::DATA_READ;
+        let write = CdlFlags::DATA_WRITE;
+        for (producer, store, offset, expected) in [
+            (MAIN, BIOS, 0x200, code),
+            (MAIN, BIOS, 0x120, read),
+            (MAIN, WORK, 0x100, code | read | write),
+            (MAIN, PRG, 0x4_0100, read | write),
+            (MAIN, PRG, 0x100, CdlFlags::NONE),
+            (SUB, PRG, 0x4_0100, code),
+            (SUB, PRG, 0x4_0101, CdlFlags::OPERAND),
+            (SUB, PRG, 0x4_2000, read | write),
+            (SUB, PRG, 0x101, CdlFlags::NONE),
+            (SUB, PCM, 0x3010, read | write),
+            (SUB, PCM, 0x10, CdlFlags::NONE),
+            (SUB, BRAM, 0x10, read | write),
+            (SUB, BRAM, 0x12, CdlFlags::NONE),
+            (MAIN, BACKUP, 0, read | write),
+            (MAIN, BACKUP, 2, CdlFlags::NONE),
+            (MAIN, ZRAM, 0, write),
+            (SOUND, ZRAM, 0, code),
+            (SOUND, ZRAM, 1, CdlFlags::OPERAND),
+            (SOUND, ZRAM, 0x1000, read | write),
+            (SOUND, BIOS, 0x120, read),
+        ] {
+            assert_eq!(
+                flags(&machine, producer, store, offset),
+                expected,
+                "{producer:?} {store:?} {offset:x}"
+            );
+        }
+        assert_eq!(
+            machine.cdl_read(Z80_RAM_SPACE, 0, 1).unwrap(),
+            [code | write | CdlFlags::Z80 | CdlFlags::M68K]
+        );
+        assert_eq!(
+            machine.md_cartridge_cdl(BIOS, Some(SUB), 0, &mut [CdlFlags::NONE]),
+            Err(DebugError::InvalidTarget)
+        );
+        let capture = view(&machine);
+        assert_eq!(capture.producers().len(), 3);
+        assert_eq!(capture.stores().len(), 7);
+        assert!(!capture.stores().iter().any(|store| store.id == PROGRAM));
+        for row in capture.records() {
+            if let EvidenceKind::Instruction { fetch: Some(fetch) } = row.kind {
+                assert_eq!(fetch.event.producer, row.part.event.producer);
+                let sample = capture.records().iter().find(|r| r.part == fetch).unwrap();
+                assert_eq!((sample.data, sample.backing), (row.data, row.backing));
+            }
+        }
+    }
+
+    #[test]
+    fn discovery_and_equality_checks_leave_only_the_retained_prefix() {
+        let mut plain = three_cpus();
+        let mut direct = three_cpus();
+        let mut split = three_cpus();
+        start(&mut direct);
+        start(&mut split);
+        assert!(run(&mut direct).is_none());
+        let id = split.set_rule(breakpoint(SUB_68K, SUB_PC)).unwrap();
+        let reason = run(&mut split).expect("Sub stop");
+        let records = view(&direct).records();
+        let end = records.partition_point(|row| {
+            split
+                .system
+                .compare_cd_cuts(row.part.event.at, reason.cut)
+                .unwrap()
+                .is_lt()
+        });
+        assert_eq!(view(&split).records(), &records[..end]);
+
+        // The last reset fetch commits on the first instruction edge. ADR-0013
+        // §3 retains that edge, including the opcode and first extension word.
+        let [stop] = reason.stops.as_slice() else {
+            panic!("expected one Sub breakpoint");
+        };
+        assert!(!stop.pending);
+        let pc = u64::from(SUB_PC);
+        assert!(view(&split).records().iter().any(|row| {
+            row.part.event.producer == SUB
+                && row.part.event.at == stop.at
+                && row.logical == pc
+                && row.part.byte == 0
+                && matches!(row.kind, EvidenceKind::Instruction { fetch: Some(_) })
+        }));
+        assert_eq!(flags(&split, SUB, PRG, pc), CdlFlags::CODE);
+        assert_eq!(flags(&split, SUB, PRG, pc + 2), CdlFlags::OPERAND);
+        assert_eq!(flags(&split, SUB, PRG, pc + 4), CdlFlags::NONE);
+        split.clear_rule(id).unwrap();
+        for machine in [&mut plain, &mut split] {
+            assert!(run(machine).is_none());
+        }
+        let expected = digests(&mut plain);
+        assert_eq!(digests(&mut direct), expected);
+        assert_eq!(digests(&mut split), expected);
+        assert_eq!(view(&direct).records(), view(&split).records());
+        assert_eq!(view(&direct).dropped, view(&split).dropped);
+        assert_eq!(direct.cdl_summary().unwrap(), split.cdl_summary().unwrap());
+    }
+
+    #[test]
+    fn pending_sub_breakpoint_keeps_the_fetch_without_marking_code() {
+        // MULU ends on internal clocks, so the prefetched NOP starts at the cut.
+        let mut machine = with_programs(&[0xc0c0, 0x4e71, 0x4e72, 0x2700], &[0x4e72, 0x2700]);
+        start(&mut machine);
+        let pc = SUB_START + 2;
+        let id = machine.set_rule(breakpoint(SUB_68K, pc)).unwrap();
+        let reason = run(&mut machine).expect("Sub stop before NOP");
+        assert!(reason.stops[0].pending);
+        assert_eq!(reason.stops[0].at, reason.cut);
+        assert!(view(&machine).records().iter().any(|row| {
+            row.part.event.producer == SUB
+                && row.logical == u64::from(pc)
+                && matches!(
+                    row.kind,
+                    EvidenceKind::Cycle {
+                        kind: CycleKind::Fetch,
+                        ..
+                    }
+                )
+        }));
+        assert_eq!(flags(&machine, SUB, PRG, u64::from(pc)), CdlFlags::NONE);
+        machine.clear_rule(id).unwrap();
+        assert!(run(&mut machine).is_none());
+        assert_eq!(flags(&machine, SUB, PRG, u64::from(pc)), CdlFlags::CODE);
+    }
+
+    #[test]
+    fn frozen_images_survive_stop_and_edits_until_a_new_capture() {
+        let mut machine = three_cpus();
+        start(&mut machine);
+        run(&mut machine);
+        let cut = machine.physical_evidence().unwrap().freeze().unwrap();
+        assert_eq!(cut.cut, machine.cut());
+        assert_eq!(cut.origins.len(), cut.view.records().len());
+        for (producer, store) in [(MAIN, BIOS), (SUB, PRG), (SOUND, ZRAM)] {
+            let image = cut.images.iter().find(|im| im.store == store).unwrap();
+            assert!(cut.view.records().iter().zip(cut.origins).any(|(row, origin)| {
+                row.part.event.producer == producer && matches!(row.kind, EvidenceKind::Instruction { .. })
+                    && matches!(row.backing, EvidenceBacking::Physical(span) if span.store == store)
+                    && origin.generation == Some(image.generation) && origin.mapping_revision.is_some()
+            }));
+        }
+        let prg = cut
+            .images
+            .iter()
+            .find(|im| im.store == PRG)
+            .unwrap()
+            .bytes
+            .clone();
+        let access = cut.access;
+        machine.set_cdl_logging(None).unwrap();
+        machine
+            .edit_memory(PRG_RAM_SPACE, u64::from(SUB_PC), &[0, 0])
+            .unwrap();
+        assert_eq!(prg[SUB_PC as usize], 0x33);
+        assert_eq!(access.strong_count(), 1);
+        start(&mut machine);
+        assert_eq!(access.strong_count(), 0);
+        assert!(view(&machine).records().is_empty());
+    }
+
+    #[test]
+    fn unpublished_fields_cannot_supply_a_fetch_or_an_export_image() {
+        let mut machine = three_cpus();
+        start(&mut machine);
+        for phase in [ExecutionPhase::Speculative, ExecutionPhase::Replay] {
+            assert!(run_phase(&mut machine, phase).is_none());
+            assert!(view(&machine).records().is_empty());
+            assert!(matches!(
+                machine.physical_evidence().unwrap().freeze(),
+                Err(DebugError::Unavailable)
+            ));
+        }
+        assert!(run(&mut machine).is_none());
+        assert_eq!(flags(&machine, MAIN, BIOS, 0x200), CdlFlags::NONE);
+        assert_eq!(machine.cdl_summary().unwrap().epoch, 1);
+    }
+
+    #[test]
+    fn clear_pins_the_current_cut_until_a_provisional_field_advances_it() {
+        let mut machine = three_cpus();
+        start(&mut machine);
+        assert!(run(&mut machine).is_none());
+        machine.clear_cdl().unwrap();
+        let cleared = machine.physical_evidence().unwrap().freeze().unwrap();
+        assert_eq!(cleared.cut, machine.cut());
+        assert!(cleared.view.records().is_empty());
+        assert!(run_phase(&mut machine, ExecutionPhase::Speculative).is_none());
+        assert!(matches!(
+            machine.physical_evidence().unwrap().freeze(),
+            Err(DebugError::Unavailable)
+        ));
+    }
+
+    #[test]
+    fn excluded_main_replacement_invalidates_sub_execution_even_after_restore() {
+        let mut machine = with_programs(
+            &[0x4e71, 0x11fc, 1, 0x800f, 0x60fe], // NOP, signal Main, loop
+            &[
+                0x4a39, 0x00a1, 0x200f, 0x67f8, // wait for Sub
+                0x13fc, 3, 0x00a1, 0x2001, // request the PRG bus
+                0x0839, 1, 0x00a1, 0x2001, 0x67f6, // wait for grant
+                0x33fc, 0x7000, 0x0002, 0x0100, // replace the NOP
+                0x33fc, 0x4e71, 0x0002, 0x0100, // restore identical bytes
+                0x4e72, 0x2700,
+            ],
+        );
+        machine
+            .set_cdl_logging(Some(CdlConfig { cpus: SUB_TRACE }))
+            .unwrap();
+        let id = machine
+            .set_rule(breakpoint(SUB_68K, SUB_START + 2))
+            .unwrap();
+        assert!(run(&mut machine).is_some());
+        let generation = |machine: &NativeSession<MdCd>, offset: u64| {
+            let cut = machine.physical_evidence().unwrap().freeze().unwrap();
+            let index = cut.view.records().iter().position(|row| {
+                matches!(row.kind, EvidenceKind::Instruction { .. })
+                    && matches!(row.backing, EvidenceBacking::Physical(span) if span.store == PRG && span.start == offset)
+            }).unwrap();
+            cut.origins[index].generation
+        };
+        assert!(generation(&machine, 0x100).is_some());
+        machine.clear_rule(id).unwrap();
+        assert!(run(&mut machine).is_none());
+        assert_eq!(&machine.system.cd_prg_ram()[0x100..0x102], &[0x4e, 0x71]);
+        assert_eq!(generation(&machine, 0x100), None);
+        assert!(generation(&machine, 0x102).is_some());
+        assert_eq!(flags(&machine, SUB, PRG, 0x100), CdlFlags::CODE);
+        assert_eq!(flags(&machine, MAIN, PRG, 0x100), CdlFlags::NONE);
+        assert!(
+            view(&machine)
+                .records()
+                .iter()
+                .all(|row| row.part.event.producer == SUB)
+        );
+    }
+
+    #[test]
+    fn sub_only_filter_and_timeline_changes() {
+        let mut machine = session();
+        assert!(run(&mut machine).is_none());
+        let state = machine.save_slot("before").unwrap();
+        machine
+            .set_cdl_logging(Some(CdlConfig { cpus: SUB_TRACE }))
+            .unwrap();
+        run(&mut machine);
+        assert!(!view(&machine).records().is_empty());
+        assert!(
+            view(&machine)
+                .records()
+                .iter()
+                .all(|row| row.part.event.producer == SUB)
+        );
+        machine.clear_cdl().unwrap();
+        assert!(view(&machine).records().is_empty());
+        run(&mut machine);
+        machine.load_slot(&state).unwrap();
+        assert!(view(&machine).records().is_empty());
+        machine.set_integrity_mode(true).unwrap();
+        assert!(matches!(
+            machine.physical_evidence().unwrap().read(),
+            Err(DebugError::Refused)
+        ));
+    }
+
+    #[test]
+    fn cartridge_boot_keeps_program_and_expansion_bios_separate() {
+        let system = System::power_on_mode1(
+            top_core::Mode1Config {
+                board: top_core::Board::EARLY_NTSC,
+                options: top_core::MdOptions::default(),
+                bios: firmware(&[0x4e72, 0x2700]),
+                toc: top_core::CdToc::default().with_fingerprint([7; 32]),
+                phase: 0,
+                drive_phase: 0,
+                strict: false,
+                word: WordRamProfile::default(),
+            },
+            top_core::cartridge::Image::from_raw(image(&[0x4ef9, 0x0044, 0x0200])),
+            Box::default(),
+            &[],
+            None,
+            NonZeroU64::MIN,
+        )
+        .unwrap();
+        let mut machine = NativeSession::new_cd(system).unwrap();
+        start(&mut machine);
+        assert!(run(&mut machine).is_none());
+        for store in [PROGRAM, BIOS] {
+            assert_eq!(flags(&machine, MAIN, store, 0x200), CdlFlags::CODE);
+        }
+    }
 }
