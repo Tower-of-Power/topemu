@@ -737,6 +737,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
 
 #[cfg(test)]
 mod tests {
+    use top_runtime::config::ConfigFile;
     use top_ui::{
         UiBridge, UiEvent, UiInput,
         accesskit::{Action, ActionRequest, Role, TreeId, TreeUpdate},
@@ -831,19 +832,31 @@ mod tests {
     }
 
     impl Screen {
-        const GAME: &'static str = "intv-game";
+        /// In the form of a SHA-256, as the settings of a game are filed.
+        const GAME: &'static str =
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         const KEYS: &'static DeviceKeys = &top_session::intv::KEYS;
-        const PORT: DevicePath = DevicePath::port(0);
 
-        fn new() -> Self {
+        fn new(settings: Config) -> Self {
             let mut desk = A5200Desk::default();
             desk.command(&ShellCommand::ToggleKeypad);
             Self {
                 bridge: UiBridge::default(),
                 desk,
-                settings: Config::default(),
+                settings,
                 tick: 0,
             }
+        }
+
+        /// The hand controller whose keys are shown.
+        const fn port(&self) -> DevicePath {
+            self.desk.keypad.path()
+        }
+
+        /// The size of the card that is shown.
+        fn card(&self) -> [usize; 2] {
+            let picture = self.desk.picture.as_ref().unwrap();
+            picture.loaded.as_ref().unwrap().size()
         }
 
         fn options(&mut self) -> &mut BTreeMap<String, String> {
@@ -855,19 +868,21 @@ mod tests {
 
         fn choose(&mut self, picture: Option<&Path>) {
             let picture = picture.map(|path| path.to_str().unwrap());
-            update_card_picture(self.options(), Self::KEYS.key, Self::PORT, picture);
+            let port = self.port();
+            update_card_picture(self.options(), Self::KEYS.key, port, picture);
         }
 
         fn pass(&mut self, event: Option<UiEvent>) -> (TreeUpdate, Vec<KeypadAction>) {
-            let (settings, device) = (&self.settings, Self::KEYS.key);
+            let (settings, device, port) = (&self.settings, Self::KEYS.key, self.port());
             let model = A5200Model {
-                devices: vec![(Self::PORT, Self::KEYS), (DevicePath::port(1), Self::KEYS)],
+                devices: [0, 1]
+                    .map(|port| (DevicePath::port(port), Self::KEYS))
+                    .into(),
                 calibrate: false,
                 labels: None,
                 key_names: Vec::new(),
-                picture: card_picture_option(settings, Self::GAME, device, Self::PORT)
-                    .map(PathBuf::from),
-                card_area: card_area_option(settings, Self::GAME, device, Self::PORT),
+                picture: card_picture_option(settings, Self::GAME, device, port).map(PathBuf::from),
+                card_area: card_area_option(settings, Self::GAME, device, port),
                 position: [0; 2],
                 typing: None,
                 attached: None,
@@ -899,28 +914,29 @@ mod tests {
                 .collect()
         }
 
+        /// What a click on a button asks for.
+        fn click(&mut self, name: &str) -> Vec<KeypadAction> {
+            let (tree, _) = self.pass(None);
+            let (target_node, _) = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == Role::Button && node.label() == Some(name))
+                .unwrap_or_else(|| panic!("no button {name}"));
+            let click = UiEvent::Accessibility(ActionRequest {
+                action: Action::Click,
+                target_node: *target_node,
+                target_tree: TreeId::ROOT,
+                data: None,
+            });
+            self.pass(Some(click)).1
+        }
+
         /// What a click on each of the twelve keys sends to the game.
         fn press_every_key(&mut self) {
+            let path = self.port();
             for key in Self::KEYS.keys {
-                let (tree, _) = self.pass(None);
-                let (target_node, _) = tree
-                    .nodes
-                    .iter()
-                    .find(|(_, node)| {
-                        node.role() == Role::Button && node.label() == Some(key.label)
-                    })
-                    .unwrap_or_else(|| panic!("no key {}", key.label));
-                let click = UiEvent::Accessibility(ActionRequest {
-                    action: Action::Click,
-                    target_node: *target_node,
-                    target_tree: TreeId::ROOT,
-                    data: None,
-                });
-                let (_, actions) = self.pass(Some(click));
-                let held = |keys| KeypadAction::Keys {
-                    path: Self::PORT,
-                    keys,
-                };
+                let actions = self.click(key.label);
+                let held = |keys| KeypadAction::Keys { path, keys };
                 assert_eq!(
                     actions,
                     [held(KeySet::EMPTY.with(key.code)), held(KeySet::EMPTY)],
@@ -950,7 +966,7 @@ mod tests {
         const PROBLEM: &str = "This picture cannot be shown. Choose a PNG file.";
         let folder = tempfile::tempdir().unwrap();
         let file = |name: &str| folder.path().join(name);
-        let mut screen = Screen::new();
+        let mut screen = Screen::new(Config::default());
         let offered = |screen: &mut Screen| {
             let names = screen.names();
             [ON_PICTURE, REMOVE, PROBLEM].map(|name| names.iter().any(|found| found == name))
@@ -969,7 +985,8 @@ mod tests {
             right: 100,
             bottom: 50,
         };
-        update_card_area(screen.options(), Screen::KEYS.key, Screen::PORT, Some(area));
+        let port = screen.port();
+        update_card_area(screen.options(), Screen::KEYS.key, port, Some(area));
         assert_eq!(offered(&mut screen), [true, true, false]);
         screen.press_every_key();
 
@@ -984,14 +1001,87 @@ mod tests {
         write_picture(&file("scan.png"), [1200, 3000]);
         screen.choose(Some(&file("scan.png")));
         assert_eq!(offered(&mut screen), [true, true, false]);
-        let texture = screen.desk.picture.as_ref().unwrap().loaded.as_ref();
-        assert_eq!(texture.unwrap().size(), [600, 1500]);
+        assert_eq!(screen.card(), [600, 1500]);
         screen.press_every_key();
+
+        // A line has no room for keys: it stays above them.
+        for (size, shown) in [([4096, 1], [2048, 1]), ([1, 4096], [1, 2048])] {
+            let line = file(&format!("{}x{}.png", size[0], size[1]));
+            write_picture(&line, size);
+            screen.choose(Some(&line));
+            assert_eq!(offered(&mut screen), [false, true, false], "{size:?}");
+            assert_eq!(screen.card(), shown);
+            screen.press_every_key();
+        }
 
         screen.choose(None);
         assert!(screen.options().is_empty());
         assert_eq!(offered(&mut screen), [false, false, false]);
         assert!(screen.desk.picture.is_none());
+        screen.press_every_key();
+    }
+
+    /// Both hand controllers show the card of the game after the settings are
+    /// saved and read again, and the second one can have a card of its own.
+    #[test]
+    fn saved_intellivision_cards_come_back_for_each_hand_controller() {
+        let folder = tempfile::tempdir().unwrap();
+        let config = folder.path().join("config.toml");
+        let [shared, own] = ["shared.png", "own.png"].map(|name| folder.path().join(name));
+        write_picture(&shared, [200, 320]);
+        write_picture(&own, [100, 160]);
+        let area = CardArea {
+            left: 100,
+            top: 250,
+            right: 100,
+            bottom: 50,
+        };
+        // Save the settings, and open the keypad on what a new start reads.
+        let restart = |settings: &Config| {
+            let mut file = ConfigFile::open_desktop(config.clone()).unwrap();
+            file.settings = settings.clone();
+            file.save().unwrap();
+            drop(file);
+            let read = ConfigFile::open_desktop(config.clone()).unwrap();
+            Screen::new(read.settings.clone())
+        };
+
+        let mut screen = Screen::new(Config::default());
+        screen.choose(Some(&shared));
+        let port = screen.port();
+        update_card_area(screen.options(), Screen::KEYS.key, port, Some(area));
+        let options = screen.options().clone();
+        let mut screen = restart(&screen.settings);
+        assert_eq!(*screen.options(), options);
+        screen.names();
+        assert_eq!(screen.card(), [200, 320]);
+        screen.press_every_key();
+
+        assert_eq!(screen.click("Port 2"), []);
+        assert_eq!(screen.port(), DevicePath::port(1));
+        screen.names();
+        assert_eq!(screen.card(), [200, 320]);
+        screen.press_every_key();
+
+        let key = card_port_key(Screen::KEYS.key, screen.port()).unwrap();
+        screen
+            .options()
+            .insert(key, own.to_str().unwrap().to_owned());
+        let mut screen = restart(&screen.settings);
+        screen.names();
+        assert_eq!(screen.card(), [200, 320]);
+        assert_eq!(screen.click("Port 2"), []);
+        screen.names();
+        assert_eq!(screen.card(), [100, 160]);
+        screen.press_every_key();
+
+        // Without its own card, the second one shows the card of the game.
+        screen.choose(None);
+        let mut screen = restart(&screen.settings);
+        assert_eq!(*screen.options(), options);
+        assert_eq!(screen.click("Port 2"), []);
+        screen.names();
+        assert_eq!(screen.card(), [200, 320]);
         screen.press_every_key();
     }
 

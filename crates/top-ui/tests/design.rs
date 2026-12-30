@@ -7310,8 +7310,8 @@ impl Panel {
         })
     }
 
-    /// Give the panel a picture of one colour, in the shape of a card.
-    fn choose_picture(&mut self) {
+    /// Give the panel a picture of one colour.
+    fn choose_picture(&mut self, size: [usize; 2]) {
         let Self {
             gallery, picture, ..
         } = self;
@@ -7319,7 +7319,7 @@ impl Panel {
         gallery.page([], |ui| {
             *picture = Some(ui.ctx().load_texture(
                 "synthetic card",
-                egui::ColorImage::filled([200, 320], egui::Color32::from_rgb(red, green, blue)),
+                egui::ColorImage::filled(size, egui::Color32::from_rgb(red, green, blue)),
                 egui::TextureOptions::LINEAR,
             ));
         });
@@ -7695,14 +7695,17 @@ fn keys_on_the_picture_places_clickable_outlines_on_the_card() {
 fn an_intellivision_card_shows_through_twelve_keys_that_a_mouse_presses() {
     let keys = &top_session::intv::KEYS;
     let mut panel = Panel::new(keys, false, None);
-    panel.choose_picture();
+    panel.choose_picture([200, 320]);
     panel.card_area = Some(top_ui::keypad::CardArea {
         left: 100,
         top: 250,
         right: 100,
         bottom: 50,
     });
-    panel.pass([]);
+    // The window fades in over a few passes, and the card with it.
+    for _ in 0..15 {
+        panel.pass([]);
+    }
     panel.gallery.see();
     let shown = panel.pass([]);
     shown.dump("intellivision-keypad-card");
@@ -7781,6 +7784,46 @@ fn an_intellivision_card_that_cannot_be_shown_leaves_the_plain_keypad() {
     assert_eq!(sizes(&shown), sizes(&plain));
     assert!(shown.find(Role::Label, PROBLEM).is_none());
     assert!(shown.find(Role::Button, "Remove picture").is_none());
+}
+
+/// A picture too wide or too tall to hold the keys stays above them, whatever
+/// the settings ask for, so every key keeps its size.
+#[test]
+fn a_picture_with_no_room_for_the_keys_stays_above_them() {
+    const ON_PICTURE: &str = "Keys on the picture";
+    let keys = &top_session::intv::KEYS;
+    // The keys have a target of 24 points or more from about 3:1 to 1:5.
+    for (size, fits) in [
+        ([2048, 1], false),
+        ([1, 2048], false),
+        ([400, 100], false),
+        ([100, 800], false),
+        ([500, 200], true),
+        ([200, 320], true),
+        ([200, 800], true),
+    ] {
+        let mut panel = Panel::new(keys, false, None);
+        let plain = caps_on_screen(&panel.pass([]), keys);
+        panel.choose_picture(size);
+        panel.card_area = Some(top_ui::keypad::CardArea::default());
+        panel.pass([]);
+        let shown = panel.pass([]);
+        let on_picture = shown.find(Role::CheckBox, ON_PICTURE).is_some();
+        assert_eq!(on_picture, fits, "{size:?}");
+        shown.node(Role::Button, "Remove picture");
+        let now = caps_on_screen(&shown, keys);
+        assert_eq!(now.len(), 12, "{size:?}");
+        for ((name, before), (_, after)) in plain.iter().zip(&now) {
+            if fits {
+                assert!(after.width().min(after.height()) > 20., "{size:?} {name}");
+            } else {
+                assert_eq!(after.size().round(), before.size().round(), "{size:?}");
+            }
+        }
+        assert_eq!(panel.taken(), []);
+        panel.pass([shown.click(Role::Button, "Clear")]);
+        assert_eq!(panel.taken(), [keys_held(&[9]), keys_held(&[])]);
+    }
 }
 
 /// A device with declared keys on the Controls page draws a clickable key panel

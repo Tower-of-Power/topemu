@@ -60,12 +60,15 @@ tests.
   | Bottom left button | bottom face button | S | M |
   | Bottom right button | right face button | D | full stop |
 
-- **Keypad.** An on-screen keypad for each hand controller, opened from the
-  status bar or the game menu, and these keyboard keys. **Choose picture…** in
-  the keypad window shows a PNG file of your own, such as a scan of the game's
-  overlay card, and the choice is kept for that game. **Keys on the picture**
-  places the twelve keys on the card, and **Key area** moves them to where the
-  card has them. The project ships no card pictures
+- **Keypad.** An on-screen keypad for each hand controller, and these keyboard
+  keys. **Keypad** in the **Game** menu shows or hides it at any time. The status
+  bar also has a prompt that opens it, but only until play begins: the prompt
+  goes away after a key of the keypad and then a move of the disc or an action
+  button. **Choose picture…** in the keypad window shows a PNG file of your own,
+  such as a scan of the game's overlay card, and the choice is kept for that
+  game. **Keys on the picture** places the twelve keys on the card, and **Key
+  area** moves them to where the card has them. A picture much wider or taller
+  than a card stays above the keys. The project ships no card pictures
   ([ADR-0067](../adr/0067-keypads-and-keyboards.md) §6).
 
   | Keypad | Player 1 | Player 2 |

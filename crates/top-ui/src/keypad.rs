@@ -67,6 +67,9 @@ const PICKER_KEY: egui::Vec2 = vec2(60., 38.);
 /// The narrowest a normal key gets before the panel scrolls: the target for a
 /// finger of WCAG 2.2 §2.5.5.
 const LEAST_WIDTH: f32 = 44.;
+/// The smallest a key gets on the player's picture: the target of WCAG 2.2
+/// §2.5.8.
+const LEAST_ON_PICTURE: f32 = 24.;
 /// The gap between two keys.
 const GAP: f32 = space::XS;
 /// The widest and tallest the player's picture is drawn.
@@ -667,7 +670,8 @@ impl Keypad {
             return;
         }
         if let Some(picture) = model.picture {
-            if let Some(area) = *edited_area {
+            let fits = keys_fit_picture(ui, keys, picture);
+            if let Some(area) = edited_area.filter(|_| fits) {
                 self.caps_on_picture(
                     ui,
                     keys,
@@ -685,7 +689,9 @@ impl Keypad {
                 );
                 self.keys(ui, keys, model.labels, model.key_names, pointer);
             }
-            self.area_controls(ui, edited_area, dragged);
+            if fits {
+                self.area_controls(ui, edited_area, dragged);
+            }
         } else {
             self.keys(ui, keys, model.labels, model.key_names, pointer);
         }
@@ -1123,6 +1129,16 @@ fn card_picture_size(ui: &Ui, keys: &DeviceKeys, natural: egui::Vec2) -> egui::V
     let tex_y = natural.y.max(1.);
     let scale = (max_x / tex_x).min(max_y / tex_y);
     vec2(tex_x * scale, tex_y * scale)
+}
+
+/// Whether the whole picture has room for the keys. A picture that is much
+/// wider or taller than the panel does not: it stays above the keys.
+fn keys_fit_picture(ui: &Ui, keys: &DeviceKeys, picture: &TextureHandle) -> bool {
+    let size = card_picture_size(ui, keys, picture.size_vec2());
+    let across = f32::from(quarters(keys).max(1)) / 4.;
+    #[allow(clippy::cast_precision_loss)] // A handful of rows.
+    let rows = keys.rows.len().max(1) as f32;
+    size.x / across >= LEAST_ON_PICTURE && size.y / rows >= LEAST_ON_PICTURE
 }
 
 /// Four inset sliders for **Keys on the picture**. Returns whether one is
