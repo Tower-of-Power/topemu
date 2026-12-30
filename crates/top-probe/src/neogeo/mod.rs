@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Display-only names for Neo Geo listings. No inferred address contributes
-//! to execution evidence, branch targets, or the user's symbol table.
+//! Neo Geo listing names and board analysis. Display annotations never
+//! supply execution evidence, branch targets or user symbols.
 
 use alloc::{string::String, vec::Vec};
 
@@ -9,6 +9,7 @@ use crate::{
     listing::{self, Cpu},
 };
 
+pub mod analysis;
 mod names;
 mod symbols;
 pub use names::{m68k, port};
