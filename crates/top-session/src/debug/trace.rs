@@ -365,6 +365,40 @@ impl MappedTrace {
         });
     }
 
+    /// Only the last open start for this source can consume bytes. A
+    /// cleared or evicted start is never resurrected by a late result.
+    pub(super) fn decoded(
+        &mut self,
+        source: SourceId,
+        start: Time,
+        offset: u8,
+        bytes: &[u8],
+        mapping: Option<top_host_api::evidence::InstructionMapping>,
+    ) {
+        let Some(entry) = self
+            .ring
+            .entries
+            .iter_mut()
+            .rev()
+            .find(|row| row.source == source)
+        else {
+            return;
+        };
+        if entry.cut != start || entry.len != offset {
+            return;
+        }
+        if let Some(mapping) = mapping {
+            let address = self.contexts.project_mapping(entry.pc, mapping);
+            entry.context = address.context;
+            entry.bank = address.bank;
+        }
+        let start = usize::from(offset);
+        if let Some(dest) = entry.bytes.get_mut(start..start + bytes.len()) {
+            dest.copy_from_slice(bytes);
+            entry.len += u8::try_from(bytes.len()).expect("bounded trace");
+        }
+    }
+
     pub(super) fn has_history(&self) -> bool {
         self.ring.total_recorded != 0 || self.ring.dropped != 0
     }

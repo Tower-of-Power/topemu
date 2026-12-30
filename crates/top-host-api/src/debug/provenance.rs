@@ -174,6 +174,11 @@ pub struct TransferContext {
     pub location: Option<QualifiedLocation>,
     /// Optional DMA or device channel/beat identifier supplied by the adapter.
     pub channel: Option<u32>,
+    /// Exclusive writer sequence limit at a latched source read. With no
+    /// separate read, the transfer's own sequence is the limit. Zero
+    /// excludes all earlier writers, including when a known intervening
+    /// write was lost and the collector reports that loss.
+    pub source_before_seq: Option<u64>,
 }
 
 /// One committed transfer or write submitted to a provenance recorder pass
@@ -687,7 +692,8 @@ impl<'a> ProvenanceView<'a> {
     }
 
     /// Trace backward from a destination span and optional generation through
-    /// retained transfer records up to `max_depth` hops.
+    /// retained transfer records up to `max_depth` hops. Each source lookup
+    /// excludes writes after the sample, even if they precede the commit.
     ///
     /// When a matched transfer has equal source and destination byte lengths
     /// (a 1:1 linear copy), the queried subrange narrows proportionally into
@@ -732,7 +738,26 @@ impl<'a> ProvenanceView<'a> {
                 exact_subrange,
                 record: *record,
             });
-            upper_seq = Some(record.seq);
+            // The producer samples once before committing the fragments
+            // of an event. In-place expansion must not follow another
+            // output lane of the same sample as its own input.
+            let mut before = record.seq;
+            if let Some(event) = record.context.event {
+                let index = self.records.partition_point(|row| row.seq < record.seq);
+                for prior in self.records[..index].iter().rev() {
+                    if prior.context.event != Some(event) {
+                        break;
+                    }
+                    before = prior.seq;
+                }
+            }
+            upper_seq = Some(
+                record
+                    .context
+                    .source_before_seq
+                    .unwrap_or(before)
+                    .min(before),
+            );
             let Some(source) = record.source else {
                 stop = ChainStopReason::NoSourceRange;
                 break;

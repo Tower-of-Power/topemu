@@ -44,6 +44,14 @@ impl Opener for DriverOpener {
             );
             rom.resize(0x120, 0);
             fixture::emit(&mut rom, &[0x4e75, 0x4e71, 0x4e71]);
+        } else if request.path == std::path::Path::new("dma") {
+            for word in [
+                0x8154, 0x8f02, 0x9304, 0x9400, 0x9500, 0x9602, 0x9700, 0x4100, 0x0080,
+            ] {
+                fixture::write(&mut rom, 0xc0_0004, word, true);
+            }
+            fixture::emit(&mut rom, &[0x60fe]);
+            rom.resize(0x408, 0xaa);
         } else if request.path == std::path::Path::new("table") {
             // MOVE.W $00923A,D0 / delay into the next field / MOVE.B $009245,D0
             fixture::emit(
@@ -91,6 +99,7 @@ impl Opener for DriverOpener {
         Ok(Box::new(TestMachine {
             system: "Mega Drive",
             core: RefCell::new(session),
+            audio: Vec::new(),
             cut_of: NativeSession::<Md>::cut,
             digests_of: NativeSession::<Md>::digests,
         }))
@@ -331,6 +340,75 @@ fn md_observed_edges_survive_stop_export_and_static_analysis() {
     assert_eq!(analyzed["analysis_revision"], "1");
     assert_eq!(analyzed["snapshot"], live["snapshot"]);
     assert_eq!(observed_links(&analyzed), links);
+}
+
+#[test]
+fn dma_pages_are_passive_filtered_and_join_the_shared_ring() {
+    let mut server = open("dma");
+    let tool = "md.dma_provenance";
+    assert!(call(&mut server, tool, json!({})).is_err());
+    let control = "provenance.control";
+    call(
+        &mut server,
+        control,
+        json!({"action":"enable","capacity":8}),
+    )
+    .unwrap();
+    let empty = call(&mut server, tool, json!({})).unwrap();
+    assert_eq!(empty["records"], json!([]));
+    call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    let args = json!({"target":"vram","start":256,"end":260,"limit":2});
+    let first = call(&mut server, tool, args.clone()).unwrap();
+    assert_eq!(first, call(&mut server, tool, args.clone()).unwrap());
+    assert_eq!(first["page"]["returned"], 2);
+    let row = &first["records"][0];
+    assert_eq!(row["source"]["store"], 2);
+    assert_eq!(row["source"]["start"], "1024");
+    assert_eq!(row["destination"]["start"], "257");
+    assert_eq!(row["context"]["pc"], "320");
+    assert_eq!(row["dma"]["lane"], "high");
+    assert_eq!(row["dma"]["length_beats"], 4);
+    let mut next = args;
+    next["cursor"] = first["page"]["next"].clone();
+    assert!(next["cursor"].is_string());
+    let second = call(&mut server, tool, next.clone()).unwrap();
+    assert_eq!(second["page"]["returned"], 2);
+    assert_eq!(second["records"][0]["seq"], "2");
+    assert!(second["page"]["next"].is_null());
+    let no_match = call(&mut server, tool, json!({"target":"cram"})).unwrap();
+    assert_eq!(no_match["records"], json!([]));
+    let shared = call(&mut server, "provenance.query", json!({})).unwrap();
+    assert_eq!(shared["cut"], first["cut"]);
+    assert_eq!(shared["records"][0]["seq"], row["seq"]);
+    let chain = call(
+        &mut server,
+        "provenance.chain",
+        json!({"store":5,"start":"257","end":"258"}),
+    )
+    .unwrap();
+    assert_eq!(chain["hops"][0]["record"]["source"], row["source"]);
+    for bad in [
+        json!({"target":"rom"}),
+        json!({"start":2}),
+        json!({"end":2}),
+        json!({"start":2,"end":2}),
+        json!({"target":"vsram","start":0,"end":81}),
+        json!({"limit":0}),
+        json!({"limit":129}),
+        json!({"cursor":"1:02"}),
+        json!({"cursor":"bad"}),
+    ] {
+        assert!(call(&mut server, tool, bad).is_err());
+    }
+    call(&mut server, control, json!({"action":"clear"})).unwrap();
+    assert!(call(&mut server, tool, next).is_err());
+    assert_eq!(
+        call(&mut server, tool, json!({})).unwrap()["records"],
+        json!([])
+    );
+    call(&mut server, control, json!({"action":"disable"})).unwrap();
+    assert!(call(&mut server, tool, json!({})).is_err());
+    assert!(call(&mut open("integrity"), tool, json!({})).is_err());
 }
 
 #[test]

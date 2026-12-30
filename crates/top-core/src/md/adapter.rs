@@ -626,6 +626,23 @@ impl<const DIRECT: bool, const PRO: bool> SlotHooks for AdapterEdge<'_, '_, DIRE
     const ACTIVE: bool = true;
     const RAW_STROBES: bool = PRO;
 
+    fn adapter_origins(&self, req: &CycleReq) -> Option<[top_bus::observe::MdCartByte; 2]> {
+        use top_bus::observe::{MdCartByte as Byte, mars};
+        let window = &self.window;
+        if window.map.select(req.addr) != Select::Adapter {
+            return None;
+        }
+        if req.addr <= 0xff && !req.kind.is_write() && !window.overlay.is_empty() {
+            // The writable H interrupt vector is a latch, not overlay ROM.
+            return Some([req.addr, req.addr + 1].map(|addr| match addr {
+                0x70..=0x73 => Byte::Unbacked,
+                _ => Byte::Storage(mars::VECTOR, addr),
+            }));
+        }
+        // The serial driver sampled ownership and FS at the crossing.
+        crate::x32::video::storage(req.addr, false).map(|_| [Byte::Unknown; 2])
+    }
+
     fn decode<E: ExpansionHooks>(&self) -> Option<(&Map, CartridgeSlot)> {
         Some((&*self.window.map, self.held::<E>()))
     }

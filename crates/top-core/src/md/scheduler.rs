@@ -450,8 +450,33 @@ pub(super) trait Devices<const N: usize>: MdExt {
     fn local_decode(&self, _fixture_rom: bool) -> LocalDecode {
         LocalDecode::default()
     }
-    fn cart_origins(&self, _req: &CycleReq) -> [obs::MdCartByte; 2] {
+    fn cart_origins(&self, _req: &CycleReq, _logical: u32) -> [obs::MdCartByte; 2] {
         [obs::MdCartByte::Unknown; 2]
+    }
+    fn sh_origins(&self, req: &CycleReq) -> [obs::MdCartByte; 4] {
+        let mut lanes = [obs::MdCartByte::Unbacked; 4];
+        for i in 0..if req.size == Size::Long { 2 } else { 1 } {
+            let beat = CycleReq {
+                addr: (req.addr & 0x3f_ffff) + 2 * i,
+                size: if req.size == Size::Long {
+                    Size::Word
+                } else {
+                    req.size
+                },
+                ..*req
+            };
+            // The MD owns the save device. An SH access to either
+            // beat's save lane leaves the entire transfer open (U-0262).
+            if self.selects_cartridge_save(beat.addr, &beat) {
+                return [obs::MdCartByte::Unbacked; 4];
+            }
+            let start = 2 * i as usize;
+            lanes[start..start + 2].copy_from_slice(&self.cart_origins(&beat, beat.addr));
+        }
+        lanes
+    }
+    fn adapter_origins(&self, _req: &CycleReq) -> Option<[obs::MdCartByte; 2]> {
+        None
     }
     fn debug_sram_gate(&self) -> (bool, bool) {
         (false, false)
@@ -1410,20 +1435,72 @@ fn cart_origin<X: Exec>(
 ) {
     if X::OBSERVED
         && X::Obs::ENABLED
+        && X::Obs::VDP_DMA_FIFO
+        && X::Obs::PHYSICAL_EVIDENCE
+        && req.master == DMA
+    {
+        let Some(observer) = exec.exec.observer() else {
+            return;
+        };
+        if observer.wants_vdp_fifo() && observer.wants_physical_evidence() {
+            let [lo, hi, ..] = route.address.to_le_bytes();
+            let work_offset = (status == CycleStatus::Ok && route.target == Target::WorkRam)
+                .then_some(u16::from_le_bytes([lo, hi]));
+            let cart = if status == CycleStatus::Ok && route.target == Target::Cartridge {
+                ext.cart_origins(
+                    &CycleReq {
+                        addr: route.address,
+                        ..*req
+                    },
+                    req.addr,
+                )
+            } else {
+                [obs::MdCartByte::Unknown; 2]
+            };
+            observer.md_vdp_fifo(top_bus::VdpFifoEvent::DmaSample {
+                address: req.addr,
+                work_offset,
+                cart,
+                at: Time::md(at),
+            });
+        }
+        return;
+    }
+    if X::OBSERVED
+        && X::Obs::ENABLED
         && X::Obs::PHYSICAL_EVIDENCE
         && matches!(req.master, MAIN | SOUND)
-        && (route.target == Target::Cartridge || req.master == MAIN && req.kind == CycleKind::Fetch)
-        && let Some(observer) = exec.exec.observer()
-        && observer.wants_physical_evidence()
+        && !matches!(req.kind, CycleKind::Pin | CycleKind::Iack)
+        && (X::Obs::MARS_ORIGINS
+            || route.target == Target::Cartridge
+            || req.master == MAIN && req.kind == CycleKind::Fetch)
     {
-        if route.target != Target::Cartridge {
-            observer.md_origin(obs::MdOrigin::OtherFetch);
+        use obs::{MdCartByte as Byte, mars};
+        let Some(observer) = exec.exec.observer().filter(|o| o.wants_physical_evidence()) else {
             return;
-        }
-        let lanes = ext.cart_origins(&CycleReq {
+        };
+        let mapped = CycleReq {
             addr: route.address,
             ..*req
-        });
+        };
+        let lanes = match route.target {
+            Target::Cartridge => Some(ext.cart_origins(&mapped, req.addr)),
+            // Writes are observed at storage_change, after the TAS gate.
+            Target::WorkRam if X::Obs::MARS_ORIGINS && !req.kind.is_write() => {
+                Some([0, 1].map(|i| Byte::Storage(mars::WORK, (mapped.addr + i) & 0xffff)))
+            }
+            Target::SoundRam if X::Obs::MARS_ORIGINS && !req.kind.is_write() => {
+                Some([Byte::Storage(mars::SOUND, mapped.addr & 0x1fff); 2])
+            }
+            Target::Float if X::Obs::MARS_ORIGINS => ext.adapter_origins(&mapped),
+            _ => None,
+        };
+        let Some(lanes) = lanes else {
+            if req.master == MAIN && req.kind == CycleKind::Fetch {
+                observer.md_origin(obs::MdOrigin::OtherFetch);
+            }
+            return;
+        };
         observer.md_origin(obs::MdOrigin::Cartridge {
             req: *req,
             at,
@@ -4849,8 +4926,11 @@ trait Responses: MdExt {
         0
     }
     fn route(&self, route: Route, req: &CycleReq) -> Route;
-    fn cart_origins(&self, _req: &CycleReq) -> [obs::MdCartByte; 2] {
+    fn cart_origins(&self, _req: &CycleReq, _logical: u32) -> [obs::MdCartByte; 2] {
         [obs::MdCartByte::Unknown; 2]
+    }
+    fn adapter_origins(&self, _req: &CycleReq) -> Option<[obs::MdCartByte; 2]> {
+        None
     }
     fn debug_sram_gate(&self) -> (bool, bool) {
         (false, false)
@@ -4940,8 +5020,11 @@ impl<E: Devices<N>, const N: usize, const PBC: bool> Responses for DeviceRespons
     fn route(&self, route: Route, req: &CycleReq) -> Route {
         self.0.route(route, req)
     }
-    fn cart_origins(&self, req: &CycleReq) -> [obs::MdCartByte; 2] {
-        self.0.cart_origins(req)
+    fn cart_origins(&self, req: &CycleReq, logical: u32) -> [obs::MdCartByte; 2] {
+        self.0.cart_origins(req, logical)
+    }
+    fn adapter_origins(&self, req: &CycleReq) -> Option<[obs::MdCartByte; 2]> {
+        self.0.adapter_origins(req)
     }
     fn debug_sram_gate(&self) -> (bool, bool) {
         self.0.debug_sram_gate()

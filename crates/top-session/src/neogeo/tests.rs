@@ -3061,7 +3061,26 @@ fn cartridge_cdl_marks_executed_ram_and_discards_branch_lookahead() {
         NeoGeoSession::boot(Board::Aes, synthetic_firmware_exec(Board::Aes), Some(cart)).unwrap();
     session.set_neogeo_cycle_capture(true).unwrap();
     session.set_cdl_logging(Some(CdlConfig::default())).unwrap();
+    enable_mapped_code(&mut session);
     assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
+    let trace = session.trace_log().unwrap();
+    let row = trace.entries.iter().find(|r| r.pc == 0x10_0100).unwrap();
+    let mapping = trace.contexts.get(row.context.unwrap()).unwrap();
+    assert_eq!(
+        mapping.scope.plane().store,
+        Mem::Work.cycle_store(0).unwrap()
+    );
+    assert_eq!(
+        mapping.scope.at(0x10_0100).unwrap().physical_offset(),
+        0x100
+    );
+    assert_eq!(row.instruction_bytes(), &[0x4e, 0x75]);
+    let profile = session.md_profiler_view().unwrap().m68k;
+    let cost = profile.pcs.iter().find(|r| r.address.pc == row.pc).unwrap();
+    assert_eq!(
+        profile.contexts.get(cost.address.context.unwrap()),
+        Some(mapping)
+    );
     assert_eq!(
         physical_flags(&session, 0, Mem::Program, 0x10_0100),
         [F::CODE, F::OPERAND, F::NONE, F::NONE]
@@ -3087,4 +3106,373 @@ fn cartridge_cdl_marks_executed_ram_and_discards_branch_lookahead() {
         physical_flags(&session, 0, Mem::Program, 0x10_0100),
         [F::CODE]
     );
+}
+
+fn banked_code_guest() -> NeoGeoSession {
+    let mut cart = synthetic_cartridge();
+    let mut p = cart.p.into_vec();
+    p.resize(0x30_0000, 0);
+    words(
+        &mut p,
+        0x120,
+        &[
+            0x4eb9, 0x0020, 0x0100, // JSR $200100
+            0x33fc, 1, 0x002f, 0xfff0, // P bank 1
+            0x4eb9, 0x0020, 0x0100, 0x4e72, 0x2700, // STOP after the second return
+        ],
+    );
+    for (base, value) in [(0x10_0100, 0x1111), (0x20_0100, 0x2222)] {
+        words(
+            &mut p,
+            base,
+            &[
+                0x33fc, value, 0x0010, 0x0100, // work RAM
+                0x33fc, value, 0x003c, 0, // LSPC
+                0x4e75,
+            ],
+        );
+    }
+    cart.p = p.into();
+    // Call a RET through each linear ZMC window, select bank 1, then
+    // call the same address. All eight callees have identical bytes.
+    let mut code = vec![0x31, 0xfe, 0xff]; // LD SP,$FFFE
+    for (port, high, base) in [
+        (8, 0xf0, 0x800),
+        (9, 0xe0, 0x1000),
+        (10, 0xc0, 0x2000),
+        (11, 0x80, 0x4000),
+    ] {
+        code.extend_from_slice(&[0xcd, 0, high, 0x3e, 1, 0xdb, port, 0xcd, 0, high]);
+        cart.m1[usize::from(high) << 8] = 0xc9;
+        cart.m1[base] = 0xc9;
+    }
+    code.push(0x76);
+    cart.m1[..code.len()].copy_from_slice(&code);
+    NeoGeoSession::boot(Board::Aes, synthetic_firmware_exec(Board::Aes), Some(cart)).unwrap()
+}
+
+fn enable_mapped_code(session: &mut NeoGeoSession) {
+    use top_host_api::{MAX_TRACE_CAPACITY, TraceConfig};
+    session
+        .set_trace_logging(Some(TraceConfig {
+            capacity: MAX_TRACE_CAPACITY,
+            ..TraceConfig::default()
+        }))
+        .unwrap();
+    session.set_md_profiler(true).unwrap();
+}
+
+fn assert_mapped_pc(session: &NeoGeoSession, source: SourceId, pc: u32, expected: [(u16, u64); 2]) {
+    let trace = session.trace_log().unwrap();
+    let profile = session.md_profiler_view().unwrap();
+    let cpu = if source == crate::NEO_M68K {
+        &profile.m68k
+    } else {
+        &profile.z80
+    };
+    let mut traced = Vec::new();
+    for row in trace
+        .entries
+        .iter()
+        .filter(|row| row.source == source && row.pc == pc)
+    {
+        let mapping = trace.contexts.get(row.context.unwrap()).unwrap();
+        assert_eq!(mapping.scope.cpu(), Some(source));
+        assert_eq!(mapping.slot, Some(0));
+        assert_eq!(row.bank, mapping.legacy_bank());
+        if !traced.contains(&mapping) {
+            traced.push(mapping);
+        }
+    }
+    let costs: Vec<_> = cpu.pcs.iter().filter(|r| r.address.pc == pc).collect();
+    assert_eq!(costs.len(), 2);
+    assert_ne!(costs[0].address.context, costs[1].address.context);
+    assert_eq!(traced.len(), 2);
+    for (mapping, (store, offset)) in traced.into_iter().zip(expected) {
+        assert_eq!(mapping.scope.plane().store.0, store);
+        assert_eq!(
+            mapping.scope.at(u64::from(pc)).unwrap().physical_offset(),
+            offset
+        );
+        assert!(costs.iter().any(|r| r.cost.executions > 0
+            && cpu.contexts.get(r.address.context.unwrap()) == Some(mapping)));
+    }
+}
+
+#[test]
+fn cartridge_trace_profile_and_producers_follow_p_and_four_zmc_banks_across_replay() {
+    use top_host_api::{NeoGeoProbeExt, StepUnit};
+    let mut plain = banked_code_guest();
+    let mut direct = banked_code_guest();
+    let mut split = banked_code_guest();
+    for session in [&mut direct, &mut split] {
+        enable_mapped_code(session);
+        session.set_last_writer_tracking(true).unwrap();
+        session.set_neo_events(true).unwrap();
+        session.set_neogeo_cycle_capture(true).unwrap();
+    }
+    for _ in 0..9 {
+        split
+            .step(StepUnit::Instruction {
+                master: crate::NEO_M68K,
+            })
+            .unwrap();
+        assert!(matches!(
+            run_one_field(&mut split).0,
+            RunOutcome::Stopped(_)
+        ));
+    }
+    for session in [&mut plain, &mut direct, &mut split] {
+        assert_eq!(run_one_field(session).0, RunOutcome::FrameDone);
+    }
+    assert_eq!(direct.trace_log().unwrap(), split.trace_log().unwrap());
+    assert_eq!(
+        direct.md_profiler_view().unwrap(),
+        split.md_profiler_view().unwrap()
+    );
+    assert_eq!(
+        direct.neo_events_view().unwrap(),
+        split.neo_events_view().unwrap()
+    );
+    for session in [&mut direct, &mut split] {
+        assert_eq!(session.state_hash().unwrap(), plain.state_hash().unwrap());
+        assert_eq!(session.digests(), plain.digests());
+        assert_mapped_pc(
+            session,
+            crate::NEO_M68K,
+            0x20_0100,
+            [(0x100, 0x10_0100), (0x100, 0x20_0100)],
+        );
+        for (addr, base) in [
+            (0xf000, 0x800),
+            (0xe000, 0x1000),
+            (0xc000, 0x2000),
+            (0x8000, 0x4000),
+        ] {
+            assert_mapped_pc(
+                session,
+                crate::NEO_Z80,
+                addr,
+                [(0x101, u64::from(addr)), (0x101, base)],
+            );
+        }
+        assert_producers(session);
+    }
+}
+
+fn assert_producers(session: &NeoGeoSession) {
+    use top_host_api::{LastWriter, NeoEventKind, NeoGeoProbeExt, evidence::EvidenceKind};
+    let LastWriter::Covered { write, .. } = session.last_writer(AddressSpace(2), 0x100).unwrap()
+    else {
+        panic!("missing write");
+    };
+    let writer = session.neogeo_writer_pc(write).unwrap().unwrap();
+    assert_eq!(writer.pc, 0x20_0100);
+    assert_eq!(writer.mapping.unwrap().bank, Some(1));
+    let raw = session.physical_evidence().unwrap().read().unwrap();
+    let effect = raw
+        .records()
+        .iter()
+        .find(|r| {
+            r.part.event.at == write.at
+                && r.logical == 0x10_0100
+                && matches!(
+                    r.kind,
+                    EvidenceKind::Cycle {
+                        kind: top_core::CycleKind::Write,
+                        ..
+                    }
+                )
+        })
+        .unwrap();
+    assert_eq!(
+        session.neogeo_evidence_pc(effect.part.event).unwrap(),
+        Some(writer)
+    );
+    let events = session.neo_events_view().unwrap();
+    let banks: Vec<_> = events
+        .events
+        .iter()
+        .filter(|e| matches!(e.kind, NeoEventKind::LspcWrite { .. }))
+        .map(|e| {
+            let producer = e.producer.unwrap();
+            assert_eq!(producer.pc, 0x20_0108);
+            producer.mapping.unwrap().bank.unwrap()
+        })
+        .collect();
+    assert_eq!(banks, [0, 1]);
+    let history = session.call_history(crate::NEO_M68K).unwrap();
+    let calls: Vec<_> = history
+        .events
+        .iter()
+        .filter(|(b, _)| b.pc == 0x20_0100)
+        .map(|(b, _)| {
+            let transfer = session
+                .neogeo_transfer(crate::NEO_M68K, b.at)
+                .unwrap()
+                .unwrap();
+            (
+                transfer.producer.unwrap().pc,
+                transfer.destination.unwrap().bank.unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(calls, [(0x120, 0), (0x12e, 1)]);
+
+    let sound = session.call_history(crate::NEO_Z80).unwrap();
+    let returns: Vec<_> = sound
+        .events
+        .iter()
+        .filter(|(b, _)| matches!(b.flow, top_core::observe::StackFlow::Return { .. }))
+        .map(|(b, _)| {
+            let origin = session
+                .neogeo_transfer(crate::NEO_Z80, b.at)
+                .unwrap()
+                .unwrap()
+                .producer
+                .unwrap();
+            origin
+                .mapping
+                .unwrap()
+                .scope
+                .at(u64::from(origin.pc))
+                .unwrap()
+                .physical_offset()
+        })
+        .collect();
+    assert_eq!(
+        returns,
+        [
+            0xf000, 0x800, 0xe000, 0x1000, 0xc000, 0x2000, 0x8000, 0x4000
+        ]
+    );
+}
+
+#[test]
+fn protected_cartridge_fetches_preserve_selectors_and_ram_overlays() {
+    use top_core::neogeo::{CartRamProfile, ProtectionKind};
+    for (protection, register, value, selectors) in [
+        (ProtectionKind::SmaKof99, 0xfff0, 1 << 14, [0, 1]),
+        (ProtectionKind::Pvc, 0xfff2, 0x1000, [0x10_0000, 0x20_0000]),
+    ] {
+        let mut cart = synthetic_cartridge();
+        cart.protection = protection;
+        cart.cart_ram = CartRamProfile::Ram8K;
+        let mut p = cart.p.into_vec();
+        p.resize(0x30_0000, 0);
+        let mut program = vec![
+            0x4eb9, 0x0020, 0x2100, // JSR beyond the RAM overlay
+            0x33fc, value, 0x002f, register, 0x4eb9, 0x0020, 0x2100,
+        ];
+        for (high, low) in [(0x0020, 0x0100), (0x002f, 0xe100)] {
+            if high == 0x0020 || protection == ProtectionKind::Pvc {
+                program.extend([0x33fc, 0x4e75, high, low, 0x4eb9, high, low]);
+            }
+        }
+        program.extend([0x4e72, 0x2700]);
+        words(&mut p, 0x120, &program);
+        words(&mut p, 0x10_2100, &[0x4e75]);
+        words(&mut p, 0x20_2100, &[0x4e75]);
+        cart.p = p.into();
+        let mut session =
+            NeoGeoSession::boot(Board::Aes, synthetic_firmware_exec(Board::Aes), Some(cart))
+                .unwrap();
+        enable_mapped_code(&mut session);
+        assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
+        assert_mapped_pc(
+            &session,
+            crate::NEO_M68K,
+            0x20_2100,
+            [(0x100, 0x10_2100), (0x100, 0x20_2100)],
+        );
+        let trace = session.trace_log().unwrap();
+        let banks: Vec<_> = trace
+            .entries
+            .iter()
+            .filter(|row| row.pc == 0x20_2100)
+            .map(|row| {
+                trace
+                    .contexts
+                    .get(row.context.unwrap())
+                    .unwrap()
+                    .bank
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(banks, selectors);
+        for (pc, store) in [(0x20_0100, 0x102), (0x2f_e100, 0x103)] {
+            if store == 0x103 && protection != ProtectionKind::Pvc {
+                continue;
+            }
+            let row = trace.entries.iter().find(|row| row.pc == pc).unwrap();
+            let origin = trace.contexts.get(row.context.unwrap()).unwrap();
+            assert_eq!(origin.bank, None);
+            assert_eq!(origin.scope.plane().store.0, store);
+            assert_eq!(
+                origin.scope.at(u64::from(pc)).unwrap().physical_offset(),
+                0x100
+            );
+        }
+    }
+}
+
+#[test]
+fn cartridge_opcode_identity_tracks_vector_and_sound_overlays_without_cdl() {
+    let mut cart = synthetic_cartridge();
+    let mut sound = vec![0; 0x1_0000];
+    sound[..3].copy_from_slice(&[0xc3, 0, 0]); // JP 0 in both stores
+    cart.m1.copy_from_slice(&sound);
+    let mut bios = synthetic_firmware_with_sound(Board::Mvs, sound.clone())
+        .bios()
+        .to_vec();
+    words(&mut bios, 0x40, &[0x4e75]);
+    words(&mut cart.p, 0x40, &[0x4e75]);
+    words(
+        &mut cart.p,
+        0x120,
+        &[
+            0x4eb9, 0, 0x40, // cartridge vectors
+            0x13fc, 0, 0x003a, 0x0003, // board vectors
+            0x4eb9, 0, 0x40, 0x13fc, 0, 0x003a, 0x001b, // M1 replaces SM1
+            0x60fe,
+        ],
+    );
+    let firmware = Firmware::new(
+        Board::Mvs,
+        bios.into(),
+        Some(sound.into()),
+        Some(vec![0; 0x2_0000].into()),
+        vec![0; 0x1_0000].into(),
+    )
+    .unwrap();
+    let mut session = NeoGeoSession::boot(Board::Mvs, firmware, Some(cart)).unwrap();
+    enable_mapped_code(&mut session);
+    assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
+    assert_mapped_pc(&session, crate::NEO_M68K, 0x40, [(0x100, 0x40), (1, 0x40)]);
+    assert_mapped_pc(&session, crate::NEO_Z80, 0, [(3, 0), (0x101, 0)]);
+}
+
+#[test]
+fn cartridge_frozen_reader_revoked_by_undo_and_redo_after_disable() {
+    let mut session = boot_aes();
+    session.edit_memory(AddressSpace(2), 4, &[0x55]).unwrap();
+    for undo in [true, false] {
+        session
+            .set_cdl_logging(Some(top_host_api::CdlConfig::default()))
+            .unwrap();
+        let access = session
+            .physical_evidence()
+            .unwrap()
+            .freeze()
+            .unwrap()
+            .access;
+        session.set_cdl_logging(None).unwrap();
+        assert!(access.upgrade().is_some());
+        if undo {
+            session.undo_mutation().unwrap();
+        } else {
+            session.redo_mutation().unwrap();
+        }
+        assert!(access.upgrade().is_none());
+    }
 }

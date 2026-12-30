@@ -291,6 +291,7 @@ impl Opener for NeoOpener {
             Some("mvs-stores") => Ok(Box::new(NeoMachine {
                 system: "Neo Geo",
                 core: RefCell::new(synthetic_mvs_stores()),
+                audio: Vec::new(),
                 cut_of: NeoGeoSession::cut,
                 digests_of: NeoGeoSession::digests,
             })),
@@ -308,6 +309,7 @@ impl Opener for NeoOpener {
                 Ok(Box::new(NeoMachine {
                     system: "Neo Geo",
                     core: RefCell::new(core),
+                    audio: Vec::new(),
                     cut_of: NeoGeoSession::cut,
                     digests_of: NeoGeoSession::digests,
                 }))
@@ -319,6 +321,7 @@ impl Opener for NeoOpener {
                     "ngcd-logs" => ngcd_logs(),
                     _ => synthetic_ngcd_session(),
                 }),
+                audio: Vec::new(),
                 cut_of: NgcdSession::cut,
                 digests_of: NgcdSession::digests,
             })),
@@ -962,6 +965,7 @@ impl Opener for CartOpener {
         Ok(Box::new(NeoMachine {
             system: "Neo Geo",
             core: RefCell::new(self.0.take().unwrap()),
+            audio: Vec::new(),
             cut_of: NeoGeoSession::cut,
             digests_of: NeoGeoSession::digests,
         }))
@@ -972,6 +976,39 @@ fn open_cart(core: NeoGeoSession) -> Server {
     let mut server = Server::new(Box::new(CartOpener(Some(core))));
     open_neo_session(&mut server, "neogeo", "cart");
     server
+}
+
+#[path = "../../../top-session/tests/support/neogeo_audio.rs"]
+mod audio_fixture;
+
+#[test]
+fn neogeo_watch_pcm_matches_uninterrupted_fields() {
+    fn capture(watch: bool) -> Vec<[i16; 2]> {
+        let mut server = open_cart(audio_fixture::boot());
+        if watch {
+            call(
+                &mut server,
+                "watch.create",
+                json!({"cpu":"m68k", "address":0x10_0000, "length":2, "access":"write", "break":false}),
+            )
+            .unwrap();
+        }
+        for field in 0..audio_fixture::FIELDS {
+            let run = call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+            assert_eq!(run["frames"], 1);
+            assert!(run["breakpoint_hit"].is_null());
+            if watch {
+                let log = call(&mut server, "watch.list", json!({})).unwrap();
+                let events = log["events"].as_array().unwrap();
+                assert!(events.iter().filter(|hit| hit["frame"] == field).count() >= 10);
+            }
+        }
+        let audio = &server.session().unwrap().audio;
+        assert_eq!(audio.native_rate_hz, Some(48_000.0));
+        audio.slice_ms(None, None).unwrap()
+    }
+
+    audio_fixture::assert_watch_parity(capture);
 }
 
 fn session_view(server: &mut Server) -> top_host_api::NeoSystemDebug {
@@ -1656,6 +1693,12 @@ fn mcp_neogeo_m68k_trace_stepped_execution_and_registers() {
             assert!(regs.contains_key(key), "missing register {key}");
         }
     }
+    assert_eq!(entries[0]["context"]["store"], 1);
+    assert_eq!(entries[3]["context"]["store"], 0x100);
+    assert_eq!(entries[3]["context"]["logical_start"], "128");
+    assert_eq!(entries[3]["context"]["physical_start"], "128");
+    assert_eq!(entries[3]["context"]["slot"], "0");
+    assert_ne!(entries[0]["context_id"], entries[3]["context_id"]);
     assert_eq!(entries[7]["registers"]["d0"], 0);
     assert_eq!(entries[7]["registers"]["a0"], 0x10_0000);
     assert_eq!(entries[7]["registers"]["a7"], 0x10_f300);
@@ -2472,4 +2515,31 @@ fn mcp_cartridge_cdl_v2_pins_slot_and_protected_bank_at_the_effect() {
             );
         }
     }
+}
+
+#[test]
+fn cartridge_profile_and_events_expose_the_same_instruction_mapping() {
+    let mut server = logs_server("neogeo");
+    call(&mut server, "debug.events", json!({"action":"enable"})).unwrap();
+    call(&mut server, "debug.profile", json!({"action":"enable"})).unwrap();
+    call(&mut server, "run.step_frames", json!({})).unwrap();
+    let events = call(&mut server, "debug.events", json!({"category":"lspc"})).unwrap();
+    let write = &events["records"][0];
+    assert_eq!(write["producer_pc"], 0x124);
+    assert_eq!(write["producer_context"]["store"], 0x100);
+    let profile = call(
+        &mut server,
+        "debug.profile",
+        json!({"cpu":"m68k", "limit":64}),
+    )
+    .unwrap();
+    assert_eq!(profile["address_qualification"], "per_row");
+    let row = profile["m68k"]["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["pc"] == 0x124)
+        .unwrap();
+    assert_eq!(row["context"], write["producer_context"]);
+    assert!(row["context_id"].is_number());
 }

@@ -294,13 +294,7 @@ impl<T: Timebase> ProvenancePass<'_, '_, T> {
     /// Returns [`DebugError::InvalidTarget`] for malformed transfer metadata
     /// or a timestamp earlier than the previous observation in this pass.
     pub fn observe(&mut self, input: TransferInput) -> Result<(), DebugError> {
-        validate_input(self.recorder.dictionary, self.recorder.segment, &input)?;
-        if self.clock.cmp(self.cursor.last, input.at).is_gt() {
-            self.cursor.invalid = true;
-            return Err(DebugError::InvalidTarget);
-        }
-        self.cursor.last = input.at;
-        self.cursor.has_events = true;
+        self.validate_next(&input)?;
         if self.recorder.staged.len() == ProvenanceRecorder::MAX_PASS_TRANSFERS {
             self.cursor.dropped = self.cursor.dropped.saturating_add(1);
         } else {
@@ -308,6 +302,36 @@ impl<T: Timebase> ProvenancePass<'_, '_, T> {
             self.cursor.len = self.recorder.staged.len();
         }
         Ok(())
+    }
+
+    fn validate_next(&mut self, input: &TransferInput) -> Result<(), DebugError> {
+        validate_input(self.recorder.dictionary, self.recorder.segment, input)?;
+        if self.clock.cmp(self.cursor.last, input.at).is_gt() {
+            self.cursor.invalid = true;
+            return Err(DebugError::InvalidTarget);
+        }
+        self.cursor.last = input.at;
+        self.cursor.has_events = true;
+        Ok(())
+    }
+
+    /// A rewindable adapter may already own the complete bounded suffix.
+    /// Validate and publish it in place so even a single DMA edge larger
+    /// than the pass buffer is atomic at the exclusive cut.
+    pub(crate) fn retain_journal(
+        mut self,
+        until: Time,
+        inputs: &[TransferInput],
+        dropped: u64,
+    ) -> Result<(), DebugError> {
+        if self.cursor.has_events || inputs.len() > MAX_PROVENANCE_RECORDS {
+            return Err(DebugError::InvalidTarget);
+        }
+        for input in inputs {
+            self.validate_next(input)?;
+        }
+        self.cursor.dropped = dropped;
+        self.publish(until, Some(inputs))
     }
 
     /// Record an upstream observation gap during this pass. Rewinding past the
@@ -387,6 +411,10 @@ impl<T: Timebase> ProvenancePass<'_, '_, T> {
     /// Rejects reversed intervals, out-of-order timestamps, or observations at
     /// or past `until` without modifying any retained state.
     pub fn retain(self, until: Time) -> Result<(), DebugError> {
+        self.publish(until, None)
+    }
+
+    fn publish(self, until: Time, journal: Option<&[TransferInput]>) -> Result<(), DebugError> {
         let from_cmp = self.clock.cmp(self.recorder.cut, until);
         let last_cmp = self.clock.cmp(self.cursor.last, until);
         if self.cursor.invalid
@@ -397,7 +425,8 @@ impl<T: Timebase> ProvenancePass<'_, '_, T> {
             return Err(DebugError::InvalidTarget);
         }
 
-        let staged_len = self.recorder.staged.len();
+        let inputs = journal.unwrap_or(&self.recorder.staged);
+        let staged_len = inputs.len();
         let remaining_seqs: u128 = if self.recorder.seq_exhausted {
             0
         } else {
@@ -428,10 +457,7 @@ impl<T: Timebase> ProvenancePass<'_, '_, T> {
 
         let base_seq = self.recorder.next_seq;
         let segment = self.recorder.segment;
-        for (offset, input) in self.recorder.staged[skip_staged..admissible]
-            .iter()
-            .enumerate()
-        {
+        for (offset, input) in inputs[skip_staged..admissible].iter().enumerate() {
             let seq = base_seq + (skip_staged + offset) as u64;
             self.recorder.records.push(TransferRecord {
                 seq,
@@ -563,6 +589,35 @@ impl<'a> ProvenanceSlot<'a> {
                 recorder.discontinuity(segment, cut)?;
             }
         }
+        Ok(())
+    }
+
+    /// Account for a retained prefix already evicted from a bounded upstream
+    /// journal. Call only at publication, immediately before projecting the
+    /// suffix that replaces the entire ring. No skipped event can be queried.
+    pub(crate) fn account_evicted_prefix(
+        &mut self,
+        evicted: u64,
+        suffix: usize,
+    ) -> Result<(), DebugError> {
+        if evicted == 0 {
+            return Ok(());
+        }
+        let recorder = self.active.as_deref_mut().ok_or(DebugError::Unavailable)?;
+        if suffix < recorder.capacity || recorder.seq_exhausted {
+            return Err(DebugError::InvalidTarget);
+        }
+        let next = recorder
+            .next_seq
+            .checked_add(evicted)
+            .ok_or(DebugError::QueueFull)?;
+        // The entire replacement must fit before advancing the sequence.
+        next.checked_add(suffix as u64 - 1)
+            .ok_or(DebugError::QueueFull)?;
+        recorder.next_seq = next;
+        let counters = &mut recorder.counters;
+        counters.total_recorded = counters.total_recorded.saturating_add(evicted);
+        counters.evicted = counters.evicted.saturating_add(evicted);
         Ok(())
     }
 

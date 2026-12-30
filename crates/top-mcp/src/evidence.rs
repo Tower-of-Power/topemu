@@ -19,10 +19,10 @@ use top_host_api::{
 };
 use top_probe::analyze::{
     AnalysisInput, AnalysisLimits, AnalysisResult, AnalyzedRegion, AnalyzedXref,
-    DEFAULT_MAX_INSTRUCTIONS, DEFAULT_MAX_REGIONS, DEFAULT_MAX_WORKLIST, DEFAULT_MAX_XREFS, Isa,
-    LogicalAlias, LossReason, LossUnit, MAX_INSTRUCTIONS_CAP, MAX_REGIONS_CAP, MAX_WORKLIST_CAP,
-    MAX_XREFS_CAP, MappingWindow, ObservedClaim, ObservedClaimKind, ObservedTransition, RegionKind,
-    Seed, SeedFilter, SeedProvenance,
+    DEFAULT_MAX_INSTRUCTIONS, DEFAULT_MAX_REGIONS, DEFAULT_MAX_WORKLIST, DEFAULT_MAX_XREFS,
+    Evidence, Isa, LogicalAlias, LossReason, LossUnit, MAX_INSTRUCTIONS_CAP, MAX_REGIONS_CAP,
+    MAX_WORKLIST_CAP, MAX_XREFS_CAP, MappingWindow, ObservedClaim, ObservedClaimKind,
+    ObservedTransition, RegionKind, Seed, SeedFilter, SeedProvenance, XrefKind,
 };
 use top_session::SparseCdl;
 
@@ -1572,6 +1572,9 @@ fn analysis_summary_json(
             "observed_xrefs": result.stats.observed_xrefs,
             "inferred_xrefs": result.stats.inferred_xrefs,
             "overlapping_instructions": result.stats.overlapping_instructions,
+            "table_entries": result.regions.iter().filter(|r| r.kind == RegionKind::Table).count(),
+            "inline_data_regions": result.regions.iter().filter(|r| r.kind == RegionKind::Data && r.evidence == Evidence::TableCandidate).count(),
+            "callback_dispatches": result.xrefs.iter().filter(|x| x.kind == XrefKind::Callback && x.evidence == Evidence::CallbackCandidate).count(),
         },
         "totals": {
             "regions": result.regions.len(),

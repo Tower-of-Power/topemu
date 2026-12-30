@@ -85,6 +85,7 @@ use crate::{
     settings::fired_video_hack_titles, system::stopped,
 };
 
+pub(crate) mod capture;
 mod debug;
 #[cfg(test)]
 mod debug_tests;
@@ -477,11 +478,13 @@ impl NgcdSession {
             decoder_timing_revision: settings.decoder_timing_revision,
             firmware_class,
         };
+        let mut debug = NeoDebugger::default();
+        debug.exec.obs.ngcd = Some(capture::Capture::new(system.cut()));
         Self {
             states: Box::new(state::States::new(&system)),
             recovery: None,
             endpoint: None,
-            debug: NeoDebugger::default(),
+            debug,
             saves: SaveRam::new(&initial_card),
             initial_card,
             system,
@@ -647,6 +650,7 @@ impl NgcdSession {
         }
         if !self.card_detached && self.card() != bytes {
             self.system.import_ngcd_card(bytes);
+            self.debug.reset_ngcd_capture(self.cut());
             if self.cut().edge != 0 {
                 self.cold_boot_invalidated = true;
             }
@@ -956,6 +960,7 @@ impl NgcdSession {
     pub(crate) fn restored_timeline(&mut self) {
         self.system.ngcd_clear_hold_68000();
         self.debug.loaded();
+        self.debug.reset_ngcd_capture(self.cut());
         self.confirmable = None;
         self.speculative = false;
         self.digests = None;

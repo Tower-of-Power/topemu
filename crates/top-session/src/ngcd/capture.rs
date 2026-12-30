@@ -1,0 +1,492 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Opt-in NGCD physical evidence and ordered CPU and DMA writers (ADR-0084).
+//! The provenance control arms both histories. Fetches use a bounded prefix,
+//! while writers keep rolling after that prefix fills. Only the observer's
+//! rewindable journal sees discovery. Fold its accepted writes once at T.
+//! DMA uses the same event time as `CdDma`. One start is atomic. Keep
+//! contiguous linear ranges together, splitting on bank wrap, source lane
+//! changes and forward dependencies. Each range links to its first iteration.
+//! Decoder publications use raw stream byte addresses (LBA × 2352) when
+//! known. A buffer clear or audio block has no data-sector address.
+
+use super::{Grid, debug::STORAGE};
+use crate::{
+    ProvenanceRecorder, ProvenanceSlot,
+    debug::neo::{NEO_M68K, NEO_M68K_SPACE, NEO_Z80, NEO_Z80_SPACE},
+    evidence::{self, Fragment, Sample, Stage},
+};
+use alloc::{boxed::Box, collections::VecDeque};
+use core::num::NonZeroU8;
+use top_core::{InputKind, ProbeEvent, Rewind, Time, ngcd::NgcdDebugMemory, observe::DecodeEvent};
+use top_host_api::{
+    AddressSpace, DebugError,
+    evidence::{
+        EvidenceBacking, EvidenceKind, EvidencePlane, EvidenceRecord, EvidenceView, MAX_BYTES,
+        MAX_RECORDS, PhysicalEvidence, PhysicalSpan, ProducerDescriptor, ProducerId, ProducerKind,
+        StoreDescriptor, StoreId,
+    },
+    provenance::{
+        MAX_PROVENANCE_RECORDS, ProvenanceConfig, ProvenanceView, TransferContext, TransferInput,
+        TransferKind, TransferProvenance, TransferRange,
+    },
+};
+
+const MAIN: ProducerId = ProducerId(0);
+const SOUND: ProducerId = ProducerId(1);
+const DMA: ProducerId = ProducerId(2);
+const DECODER: ProducerId = ProducerId(3);
+const BUFFER: StoreDescriptor = StoreDescriptor {
+    id: StoreId(11),
+    name: "CD decoder RAM",
+    byte_len: 0x1_0000,
+};
+const PRODUCERS: [ProducerDescriptor; 4] = [
+    ProducerDescriptor {
+        id: MAIN,
+        name: "68000",
+        kind: ProducerKind::Cpu { isa: "m68000" },
+        source: Some(NEO_M68K),
+        space: NEO_M68K_SPACE,
+        unit: NonZeroU8::MIN,
+    },
+    ProducerDescriptor {
+        id: SOUND,
+        name: "Z80",
+        kind: ProducerKind::Cpu { isa: "z80" },
+        source: Some(NEO_Z80),
+        space: NEO_Z80_SPACE,
+        unit: NonZeroU8::MIN,
+    },
+    ProducerDescriptor {
+        id: DMA,
+        name: "CD DMA",
+        kind: ProducerKind::Dma,
+        source: None,
+        space: NEO_M68K_SPACE,
+        unit: NonZeroU8::MIN,
+    },
+    ProducerDescriptor {
+        id: DECODER,
+        name: "CD decoder",
+        kind: ProducerKind::Device,
+        source: None,
+        space: AddressSpace(11),
+        unit: NonZeroU8::MIN,
+    },
+];
+
+const STORES: [StoreDescriptor; STORAGE.len() + 1] = {
+    let mut stores = [BUFFER; STORAGE.len() + 1];
+    let mut i = 0;
+    while i < STORAGE.len() {
+        let (_, name, store) = STORAGE[i];
+        stores[i] = StoreDescriptor {
+            id: store.cycle_store(),
+            name,
+            byte_len: store.cycle_len() as u64,
+        };
+        i += 1;
+    }
+    stores
+};
+
+const DMA_STORES: [NgcdDebugMemory; 6] = [
+    NgcdDebugMemory::Program,
+    NgcdDebugMemory::Palette,
+    NgcdDebugMemory::Sprite,
+    NgcdDebugMemory::Pcm,
+    NgcdDebugMemory::Fix,
+    NgcdDebugMemory::SoundRam,
+];
+const PLANE_COUNT: usize = STORAGE.len() + 1 + DMA_STORES.len() + 1;
+const PLANES: [EvidencePlane; PLANE_COUNT] = {
+    let mut planes = [EvidencePlane {
+        producer: SOUND,
+        store: NgcdDebugMemory::SoundRam.cycle_store(),
+    }; PLANE_COUNT];
+    let mut i = 0;
+    while i < STORAGE.len() {
+        planes[i] = EvidencePlane {
+            producer: MAIN,
+            store: STORES[i].id,
+        };
+        i += 1;
+    }
+    let mut j = 0;
+    while j < DMA_STORES.len() {
+        planes[i + 1 + j] = EvidencePlane {
+            producer: DMA,
+            store: DMA_STORES[j].cycle_store(),
+        };
+        j += 1;
+    }
+    planes[PLANE_COUNT - 1] = EvidencePlane {
+        producer: DECODER,
+        store: BUFFER.id,
+    };
+    planes
+};
+
+// A full upstream ring covers every queryable writer even after a long
+// field. Budget for the live ring and both ADR-0013 checkpoints.
+const WRITES: usize = MAX_PROVENANCE_RECORDS;
+const ROWS: usize = Stage::MAX_ROWS
+    .saturating_sub(3 * WRITES + MAX_PROVENANCE_RECORDS + ProvenanceRecorder::MAX_PASS_TRANSFERS);
+const _: () = assert!(
+    3 * WRITES + ROWS + MAX_PROVENANCE_RECORDS + ProvenanceRecorder::MAX_PASS_TRANSFERS + 32
+        <= MAX_RECORDS
+);
+const _: () = assert!(
+    3 * WRITES * size_of::<TransferInput>()
+        + ROWS * (size_of::<EvidenceRecord>() + size_of::<evidence::Boundary>())
+        + ProvenanceRecorder::MAX_PAYLOAD_BYTES
+        + 64 * 1024
+        <= MAX_BYTES
+);
+
+fn range(span: PhysicalSpan, logical: Option<u64>) -> TransferRange {
+    TransferRange {
+        span,
+        logical,
+        generation: None,
+    }
+}
+
+struct Journal {
+    stage: Stage<'static>,
+    writes: VecDeque<TransferInput>,
+    dropped: u64,
+    evicted: u64,
+}
+
+impl Journal {
+    fn new() -> Result<Self, DebugError> {
+        Ok(Self {
+            stage: Stage::new(&PRODUCERS, &STORES, &PLANES, ROWS)?,
+            writes: VecDeque::with_capacity(WRITES),
+            evicted: 0,
+            dropped: 0,
+        })
+    }
+
+    fn push(&mut self, input: &TransferInput) {
+        if self.writes.len() == WRITES {
+            self.writes.pop_front();
+            self.evicted = self.evicted.saturating_add(1);
+        }
+        self.writes.push_back(*input);
+    }
+
+    fn extend_dma(&mut self, input: &TransferInput) -> bool {
+        let Some(last) = self.writes.back_mut() else {
+            return false;
+        };
+        // At most one main-bus start commits per edge. A forward copy
+        // reading a prior write must find that writer at an earlier seq.
+        if last.producer != DMA
+            || last.at != input.at
+            || last.context.source_before_seq != input.context.source_before_seq
+            || last.destination.span.store != input.destination.span.store
+            || last.destination.span.end != input.destination.span.start
+        {
+            return false;
+        }
+        match (&mut last.source, input.source) {
+            (None, None) => {}
+            (Some(prev), Some(next))
+                if prev.span.store == next.span.store
+                    && prev.span.end == next.span.start
+                    && !last.destination.overlaps(next.span) =>
+            {
+                prev.span.end = next.span.end;
+            }
+            _ => return false,
+        }
+        last.destination.span.end = input.destination.span.end;
+        true
+    }
+
+    fn retain(&mut self, slot: &mut ProvenanceSlot<'_>, cut: Time) -> Result<(), DebugError> {
+        for cpu in [MAIN, SOUND] {
+            self.stage.source(cpu).unwrap().finish(cut);
+        }
+        slot.account_evicted_prefix(self.evicted, self.writes.len())?;
+        slot.begin(slot.cut(), &Grid)?
+            .ok_or(DebugError::Unavailable)?
+            .retain_journal(cut, self.writes.make_contiguous(), self.dropped)?;
+        self.dropped = 0;
+        self.writes.clear();
+        self.evicted = 0;
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Mark {
+    stage: evidence::Mark,
+    writes: VecDeque<TransferInput>,
+    dropped: u64,
+    evicted: u64,
+}
+
+pub(crate) struct Capture {
+    slot: ProvenanceSlot<'static>,
+    journal: Option<Box<Journal>>,
+}
+
+impl Capture {
+    pub(super) fn new(cut: Time) -> Self {
+        let view =
+            EvidenceView::new(&PRODUCERS, &STORES, &PLANES, &[], 0).expect("NGCD dictionary");
+        Self {
+            slot: ProvenanceSlot::new(view, cut).expect("validated dictionary"),
+            journal: None,
+        }
+    }
+
+    pub(crate) fn enabled(&self) -> bool {
+        self.journal.is_some()
+    }
+
+    pub(crate) fn disable(&mut self) {
+        self.slot.set_config(None).expect("disable capture");
+        self.journal = None;
+    }
+
+    pub(crate) fn sync(&mut self, cut: Time) {
+        if self.slot.cut() != cut {
+            self.reset(cut);
+        }
+    }
+
+    pub(crate) fn reset(&mut self, cut: Time) {
+        if self.slot.discontinuity(cut).is_err() {
+            self.disable();
+        } else if self.enabled() {
+            self.journal = Some(Box::new(Journal::new().expect("validated dictionary")));
+        }
+    }
+
+    pub(crate) fn mark(&mut self) -> Option<Mark> {
+        let journal = self.journal.as_mut()?;
+        Some(Mark {
+            stage: journal.stage.mark(),
+            writes: journal.writes.clone(),
+            evicted: journal.evicted,
+            dropped: journal.dropped,
+        })
+    }
+
+    pub(crate) fn rewind(&mut self, mark: &Mark) {
+        let journal = self.journal.as_mut().unwrap();
+        journal.stage.rewind(&mark.stage);
+        journal.writes.clear();
+        journal.writes.extend(mark.writes.iter().copied());
+        journal.evicted = mark.evicted;
+        journal.dropped = mark.dropped;
+    }
+
+    pub(crate) fn probe(&mut self, event: &ProbeEvent) {
+        let Some(journal) = &mut self.journal else {
+            return;
+        };
+        let (ProbeEvent::Insn { master, .. }
+        | ProbeEvent::InsnEnd { master, .. }
+        | ProbeEvent::Accept { master, .. }) = *event
+        else {
+            return;
+        };
+        // A board reset announces only MAIN, but replaces both CPUs.
+        if matches!(
+            event,
+            ProbeEvent::Accept {
+                master: 0,
+                kind: InputKind::Reset,
+                ..
+            }
+        ) {
+            journal.stage.source(SOUND).unwrap().invalidate();
+        }
+        if let Some(mut source) = journal.stage.source(ProducerId(u16::from(master))) {
+            source.probe(Time::ngcd(0).domain, event);
+        }
+    }
+
+    pub(crate) fn decode(&mut self, at: Time, event: DecodeEvent) {
+        let cpu = match event {
+            DecodeEvent::M68kWord { .. } => MAIN,
+            DecodeEvent::Z80Byte { .. } => SOUND,
+        };
+        if let Some(journal) = &mut self.journal {
+            journal.stage.source(cpu).unwrap().decode(at, event);
+        }
+    }
+
+    pub(crate) fn cycle(&mut self, seq: u32, parts: &[EvidenceRecord]) {
+        self.sample(seq, parts, &[], 0, false);
+    }
+
+    pub(crate) fn sample(
+        &mut self,
+        seq: u32,
+        parts: &[EvidenceRecord],
+        origins: &[Option<(PhysicalSpan, u64)>],
+        skipped: u64,
+        source_lost: bool,
+    ) {
+        let Some(journal) = &mut self.journal else {
+            return;
+        };
+        let first = parts[0];
+        let EvidenceKind::Cycle { kind, role, .. } = first.kind else {
+            return;
+        };
+        let event = first.part.event;
+        let mut source = journal.stage.source(event.producer).unwrap();
+        let fragment = |row: EvidenceRecord| {
+            let EvidenceKind::Cycle { status, .. } = row.kind else {
+                unreachable!()
+            };
+            Fragment {
+                byte: row.part.byte,
+                size: row.size,
+                data: row.data,
+                status,
+                backing: row.backing,
+            }
+        };
+        let mut fragments = [fragment(first); 4];
+        for (dst, row) in fragments.iter_mut().zip(parts).skip(1) {
+            *dst = fragment(*row);
+        }
+        if skipped != 0 {
+            source.skip_prefix(event, skipped);
+        }
+        source.cycle(
+            event.at,
+            Sample {
+                seq,
+                logical: first.logical,
+                kind,
+                role,
+                fragments: &fragments[..parts.len()],
+            },
+        );
+        if !kind.is_write() {
+            return;
+        }
+        let key = source.last_key().expect("ordered NGCD write");
+        let dma = event.producer == DMA;
+        let mut pc = source.open_pc();
+        if dma {
+            pc = journal.stage.source(MAIN).unwrap().open_pc();
+        }
+        journal.dropped = journal.dropped.saturating_add(skipped);
+        for (i, row) in parts.iter().enumerate() {
+            let EvidenceBacking::Physical(span) = row.backing else {
+                continue;
+            };
+            let origin = origins.get(i).copied().flatten();
+            let kind = match (dma, origin) {
+                (false, _) => TransferKind::CpuWrite,
+                (true, Some(_)) => TransferKind::DmaCopy,
+                (true, None) => TransferKind::DmaFill,
+            };
+            let input = TransferInput {
+                producer: event.producer,
+                at: event.at,
+                kind,
+                source: origin.map(|(span, logical)| range(span, Some(logical))),
+                destination: range(span, Some(row.logical)),
+                context: TransferContext {
+                    event: Some(key),
+                    pc: pc.map(u64::from),
+                    channel: dma.then_some(0),
+                    // A skipped writer supersedes every pre-DMA writer of
+                    // this word. Keep the physical source but admit no
+                    // earlier sequence. The dropped count explains why.
+                    source_before_seq: source_lost.then_some(0),
+                    location: None,
+                },
+            };
+            if !dma || !journal.extend_dma(&input) {
+                journal.push(&input);
+            }
+        }
+    }
+
+    pub(crate) fn buffer(&mut self, at: Time, sector: Option<(u16, Option<u32>)>) {
+        let Some(journal) = &mut self.journal else {
+            return;
+        };
+        let (mut start, mut logical, mut remaining) = match sector {
+            Some((header, lba)) => (
+                u64::from(header.wrapping_sub(12)),
+                lba.map(|n| u64::from(n) * 2352),
+                2352,
+            ),
+            None => (0, None, BUFFER.byte_len),
+        };
+        while remaining != 0 {
+            let len = remaining.min(BUFFER.byte_len - start);
+            let span = PhysicalSpan {
+                store: BUFFER.id,
+                start,
+                end: start + len,
+            };
+            journal.push(&TransferInput {
+                producer: DECODER,
+                at,
+                kind: TransferKind::DeviceTransfer,
+                source: None,
+                destination: range(span, logical),
+                context: TransferContext::default(),
+            });
+            logical = logical.map(|n| n + len);
+            start = 0;
+            remaining -= len;
+        }
+    }
+
+    pub(crate) fn finish(&mut self, cut: Time, retained: bool) {
+        let Some(journal) = &mut self.journal else {
+            return;
+        };
+        // The kernel restores the entry mark on error, so keep the prefix.
+        if retained && journal.retain(&mut self.slot, cut).is_err() {
+            self.reset(cut);
+        }
+    }
+}
+
+impl TransferProvenance for Capture {
+    fn config(&self) -> Option<ProvenanceConfig> {
+        self.slot.config()
+    }
+
+    fn set_config(&mut self, config: Option<ProvenanceConfig>) -> Result<(), DebugError> {
+        self.slot.set_config(config)?;
+        self.journal = config.map(|_| Journal::new().map(Box::new)).transpose()?;
+        Ok(())
+    }
+
+    fn clear(&mut self) -> Result<(), DebugError> {
+        self.slot.clear()?;
+        self.journal = Some(Box::new(Journal::new()?));
+        Ok(())
+    }
+
+    fn view(&self) -> Result<ProvenanceView<'_>, DebugError> {
+        self.slot.view()
+    }
+}
+
+impl PhysicalEvidence for Capture {
+    fn read(&self) -> Result<EvidenceView<'_>, DebugError> {
+        self.journal
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?
+            .stage
+            .view()
+    }
+}

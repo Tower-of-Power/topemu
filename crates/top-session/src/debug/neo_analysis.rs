@@ -23,11 +23,10 @@
 //!
 //! # Instruction bytes
 //!
-//! The observer keeps the last bytes each CPU fetched. When an instruction ends it looks
-//! the instruction's bytes up there and decodes their length with the listing decoder.
-//! The 68000 prefetches, so an opcode is in the cache before its instruction starts. An
-//! instruction still open at the cut is resolved from storage at the cut instead, which
-//! differs from what the CPU fetched only if the program modified the bytes in between.
+//! Cartridge trace rows open at the instruction probe. The CPU decode
+//! callbacks fill them with consumed bytes, even across a retained cut.
+//! The first byte carries the sampled mapping. Only the legacy logger and
+//! CD trace use the fetch cache and a best-effort peek at the cut.
 //!
 //! # Trace
 //!
@@ -73,9 +72,8 @@
 //!
 //! The shared profiler receives the same boundaries as the call history.
 //! A banked board resolves a call at the callee's first retained start.
-//! The Neo Geo stack callback carries no mapping. Until the cartridge
-//! adapter supplies sampled mappings, starts stay unqualified and missing
-//! destination evidence counts as a gap.
+//! The stack callback carries no mapping. The cartridge adapter joins
+//! opcode consumption to its fetch. Missing evidence stays unqualified.
 //!
 //! # Guest-fault detectors
 //!
@@ -210,6 +208,7 @@ pub(crate) struct Capture {
     pub(crate) time: fn(u64) -> Time,
     /// Selected CPUs for instruction records (trace and/or code/data logger).
     pub(crate) insn: TraceCpuMask,
+    trace: TraceCpuMask,
     /// Selected CPUs requesting register snapshots at instruction start.
     pub(crate) regs: TraceCpuMask,
     /// Every data access, for the logger.
@@ -223,6 +222,13 @@ pub(crate) struct Capture {
 /// One staged fact of the pass in progress.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Fact {
+    Decoded {
+        cpu: NeoCpu,
+        start: u64,
+        at: u64,
+        offset: u8,
+        data: [u8; 2],
+    },
     Insn {
         cpu: NeoCpu,
         pc: u32,
@@ -248,7 +254,10 @@ pub(crate) enum Fact {
 impl Fact {
     const fn at(&self) -> u64 {
         match *self {
-            Self::Insn { at, .. } | Self::Access { at, .. } | Self::OpenRead { at, .. } => at,
+            Self::Decoded { at, .. }
+            | Self::Insn { at, .. }
+            | Self::Access { at, .. }
+            | Self::OpenRead { at, .. } => at,
         }
     }
 }
@@ -393,6 +402,58 @@ impl Stage {
         }
     }
 
+    // Keep the original trace order and register sample. A cartridge
+    // profile starts only when decode confirms the opcode, possibly in the
+    // next pass. Charge from the original Insn tick in either case.
+    pub(crate) fn cart_start(&mut self, cpu: NeoCpu, pc: u32, at: u64) -> bool {
+        let Some(cap) = self.cap else {
+            return false;
+        };
+        self.stage_start(cpu, pc, at, None, cap);
+        cap.profile
+    }
+
+    pub(crate) fn decoded(&mut self, at: Time, part: &crate::neogeo::mapping::Decoded) {
+        let Some(cap) = self.cap else {
+            return;
+        };
+        let cpu = if part.master == 0 {
+            NeoCpu::M68k
+        } else {
+            NeoCpu::Z80
+        };
+        if part.offset == 0 && cap.profile && part.profile {
+            self.prof.start(
+                part.master,
+                MappedStart {
+                    start: InstructionStart {
+                        at: (cap.time)(part.start),
+                        pc: part.origin.pc,
+                        bank: None,
+                    },
+                    mapping: part.origin.mapping,
+                },
+            );
+        }
+        if !wants_cpu(cap.trace, cpu) || part.offset as usize >= MAX_TRACE_BYTES {
+            return;
+        }
+        if self.facts.len() == MAX_FACTS {
+            self.lost = self.lost.saturating_add(1);
+            return;
+        }
+        if let (0, Some(mapping)) = (part.offset, part.origin.mapping) {
+            self.mappings.push((self.facts.len(), mapping));
+        }
+        self.facts.push(Fact::Decoded {
+            cpu,
+            start: part.start,
+            at: at.edge,
+            offset: u8::try_from(part.offset).expect("bounded trace"),
+            data: part.data,
+        });
+    }
+
     /// An instruction starts on `cpu`.
     pub(crate) fn insn(
         &mut self,
@@ -401,8 +462,6 @@ impl Stage {
         at: u64,
         mapping: Option<InstructionMapping>,
     ) {
-        let master = usize::from(cpu.master());
-        let registers = self.pending_regs[master].take();
         let Some(cap) = self.cap else {
             return;
         };
@@ -419,6 +478,19 @@ impl Stage {
                 },
             );
         }
+        self.stage_start(cpu, pc, at, mapping, cap);
+    }
+
+    fn stage_start(
+        &mut self,
+        cpu: NeoCpu,
+        pc: u32,
+        at: u64,
+        mapping: Option<InstructionMapping>,
+        cap: Capture,
+    ) {
+        let master = usize::from(cpu.master());
+        let registers = self.pending_regs[master].take();
         if !wants_cpu(cap.insn, cpu) {
             return;
         }
@@ -1318,6 +1390,7 @@ impl Analysis {
         self.active().then(|| Capture {
             time: board.bus_time(),
             insn: trace_cpus | cdl_cpus,
+            trace: trace_cpus,
             regs,
             data: self.cdl.is_some(),
             profile: self.profile.is_some(),
@@ -1537,7 +1610,7 @@ impl Analysis {
             log.sync(cut, board.debug_epoch());
             stage.prof = log.begin();
         }
-        if let Some(cap) = stage.cap {
+        if let Some(cap) = stage.cap.filter(|cap| !B::BANKED || cap.data) {
             for cpu in [NeoCpu::M68k, NeoCpu::Z80] {
                 if !wants_cpu(cap.insn, cpu) {
                     continue;
@@ -1575,6 +1648,25 @@ impl Analysis {
             }
             return;
         }
+        self.fold_instructions(board, cut, &facts, &mappings);
+        if let Some(trace) = &mut self.trace {
+            trace.lose(lost);
+        }
+        if let Some(faults) = &mut self.faults {
+            if lost != 0 {
+                faults.gap();
+            }
+            faults.fold(&facts, bus, cut.edge);
+        }
+    }
+
+    fn fold_instructions<B: NeoBoard>(
+        &mut self,
+        board: &B,
+        cut: Time,
+        facts: &[Fact],
+        mappings: &[(usize, InstructionMapping)],
+    ) {
         let time = board.bus_time();
         let mut current: [Option<(u32, u8, u16)>; 2] = [None; 2];
         for (index, fact) in facts
@@ -1582,8 +1674,24 @@ impl Analysis {
             .enumerate()
             .filter(|(_, fact)| fact.at() < cut.edge)
         {
+            let mapping = mappings
+                .binary_search_by_key(&index, |row| row.0)
+                .ok()
+                .map(|i| mappings[i].1);
             match *fact {
                 Fact::OpenRead { .. } => {}
+                Fact::Decoded {
+                    cpu,
+                    start,
+                    offset,
+                    data,
+                    ..
+                } => {
+                    if let Some(trace) = &mut self.trace {
+                        let count = if cpu == NeoCpu::M68k { 2 } else { 1 };
+                        trace.decoded(cpu.source(), time(start), offset, &data[..count], mapping);
+                    }
+                }
                 Fact::Insn {
                     cpu,
                     pc,
@@ -1592,24 +1700,27 @@ impl Analysis {
                     mut bytes,
                     registers,
                 } => {
-                    let mapping = mappings
-                        .binary_search_by_key(&index, |row| row.0)
-                        .ok()
-                        .map(|i| mappings[i].1);
-                    if len == 0 && mapping.is_none() {
+                    if len == 0 && mapping.is_none() && (!B::BANKED || self.cdl.is_some()) {
                         // Only legacy rows permit a best-effort peek at the cut.
                         let seen = peek(board, cpu, pc);
                         len = instruction_len(cpu, pc, &seen);
                         bytes[..seen.len()].copy_from_slice(&seen);
                     }
                     current[usize::from(cpu.master())] = Some((pc, len, 0));
-                    if let Some(trace) = &mut self.trace
-                        && wants_cpu(trace.config().cpus, cpu)
+                    if let Some(trace) = self
+                        .trace
+                        .as_mut()
+                        .filter(|log| wants_cpu(log.config().cpus, cpu))
                     {
                         let start = InstructionStart {
                             at: time(at),
                             pc,
                             bank: None,
+                        };
+                        let (bytes, len) = if B::BANKED {
+                            ([0; MAX_TRACE_BYTES], 0)
+                        } else {
+                            (bytes, len)
                         };
                         trace.record(
                             cpu.source(),
@@ -1641,15 +1752,6 @@ impl Analysis {
                     }
                 }
             }
-        }
-        if let Some(trace) = &mut self.trace {
-            trace.lose(lost);
-        }
-        if let Some(faults) = &mut self.faults {
-            if lost != 0 {
-                faults.gap();
-            }
-            faults.fold(&facts, bus, cut.edge);
         }
     }
 
@@ -1821,6 +1923,7 @@ mod tests {
         let mut stage = Stage {
             cap: Some(Capture {
                 time: Time::ngcd,
+                trace: TraceCpuMask::NONE,
                 insn: TraceCpuMask::NONE,
                 regs: TraceCpuMask::NONE,
                 data: false,
@@ -1931,6 +2034,7 @@ mod tests {
         let mut stage = Stage {
             cap: Some(Capture {
                 time: Time::ngcd,
+                trace: TraceCpuMask::NONE,
                 insn: TraceCpuMask::M68K,
                 regs: TraceCpuMask::NONE,
                 data: false,

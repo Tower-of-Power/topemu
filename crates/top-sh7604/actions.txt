@@ -3,7 +3,7 @@
 # Rev 11: SH2 v7 records power-on reset exit for warm-restart vector selection (#280).
 # Rev 12: SH2 v8 saves CPU and DMA local stamps and accepted pin identities (#3684).
 # Rev 13: the saved size selects INTC byte lanes and DIVU and UBC word halves even for a pending I/O strobe.
-behaviour_rev 13 5e60944b051451a0 Pure refactoring in isa.rs delegating identical SuperH integer helpers to top-sh-int (SH4-26, #2829); see the Instruction row. Execution, timing, continuations, and saved state fields are unchanged.
+behaviour_rev 13 f60d26bba843f1bb Optional observers mirror fetch queue movements and private array accesses (#4946). Execution, timing and saved state are unchanged.
 Instruction 1 Next 6624d133713da256 Pure refactoring delegating identical SuperH integer ALU, shift, rotate, compare, multiply, DIV1 step, and MAC helpers to top-sh-int (SH4-26, #2829). All operands, flags, slot counts, access sequences, and continuations are bit-for-bit unchanged. Before that: The register effects of multiplies, CLRMAC and system register moves are shared with quiet runs. The architectural dispatcher retains the same slot counts, access sequence and PC update.
-Transfer 9 Next 41170660cb4e5e8f The strobe consumes the size already held in the operand or granted request. Transfer steps, request layout and retry order stay the same. Behaviour revision 13 covers the changed register effect.
+Transfer 9 Next f07cb525c0989f9e The observer reports existing cache writes, fill beats and fetch destinations (#4946). Requests, grants, transfer latches and resume phases are unchanged.
 Dma 5 Next

@@ -2,7 +2,7 @@
 //! Bounded, cycle-only ADR-0084 history. The observer appends in scheduler
 //! order. ADR-0013 marks retain lengths, never copies of the journal.
 
-use super::{NeoGeoSession, debug::STORAGE};
+use super::{NeoGeoSession, debug::STORAGE, mapping::Origins};
 use crate::debug::{
     neo::{NEO_M68K, NEO_M68K_SPACE, NEO_Z80, NEO_Z80_SPACE},
     neo_system::cartridge_system_view,
@@ -60,13 +60,15 @@ pub(crate) struct Cycles {
     stores: Vec<StoreDescriptor>,
     planes: Vec<EvidencePlane>,
     records: Vec<EvidenceRecord>,
+    pub(super) origins: Origins,
     limit: usize,
     dropped: u64,
     seed: Option<NeoGeoCycleSeed>,
 }
 
-const _: () =
-    assert!(MAX_VIEW_BYTES + size_of::<Cycles>() + 2 * size_of::<(usize, u64)>() <= MAX_BYTES);
+const _: () = assert!(
+    MAX_VIEW_BYTES + size_of::<Cycles>() + Origins::budget(MAX_RECORDS) + 128 * 1024 <= MAX_BYTES
+);
 
 pub(super) fn dictionary(
     board: &System<NeoGeo>,
@@ -129,6 +131,7 @@ impl Cycles {
             stores,
             planes,
             records: Vec::new(),
+            origins: Origins::default(),
             limit: MAX_RECORDS,
             dropped: 0,
             seed: Some(mapping(board)),
@@ -150,12 +153,15 @@ impl Cycles {
                 .saturating_add((self.records.len() - end) as u64);
             self.records.truncate(end);
         }
+        self.origins.extend(self.records.len(), None);
+        self.origins.reserve(self.limit);
         self.records.shrink_to(self.limit);
         self.records.reserve_exact(self.limit - self.records.len());
     }
 
     pub(crate) fn clear(&mut self) {
         self.seed = None;
+        self.origins.clear();
         self.records.clear();
         self.dropped = 0;
     }
@@ -168,7 +174,16 @@ impl Cycles {
         self.seed.unwrap_or_else(|| mapping(board))
     }
 
-    pub(crate) fn append(&mut self, row: &EvidenceRecord) {
+    pub(crate) fn record(
+        &mut self,
+        row: &EvidenceRecord,
+        pc: Option<top_host_api::NeoGeoProducerPc>,
+    ) {
+        self.append(row);
+        self.origins.extend(self.records.len(), pc);
+    }
+
+    fn append(&mut self, row: &EvidenceRecord) {
         // Keep a contiguous prefix even when withdrawing a split frees a slot.
         if self.dropped == 0 && self.records.len() < self.limit {
             self.records.push(*row);
@@ -200,13 +215,14 @@ fn mapping(board: &System<NeoGeo>) -> NeoGeoCycleSeed {
 }
 
 impl Rewind for Cycles {
-    type Mark = (usize, u64);
+    type Mark = (usize, u64, (usize, usize));
     fn mark(&mut self) -> Self::Mark {
-        (self.records.len(), self.dropped)
+        (self.records.len(), self.dropped, self.origins.mark())
     }
     fn rewind(&mut self, mark: &Self::Mark) {
         self.records.truncate(mark.0);
         self.dropped = mark.1;
+        self.origins.rewind(mark.2);
     }
 }
 

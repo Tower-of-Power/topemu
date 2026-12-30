@@ -8,12 +8,20 @@ use top_host_api::{
 };
 use top_session::FrameDigests;
 
-use crate::{Machine, MachineInfo, Picture, ProbeOperation, Result, ToolError};
+use crate::{AudioChunk, Machine, MachineInfo, Picture, ProbeOperation, Result, ToolError};
 
 struct Silent;
 
-impl AudioSink for Silent {
-    fn push(&mut self, _: PcmBatch<'_>) {}
+struct Capture<'a>(&'a mut Vec<AudioChunk>);
+
+impl AudioSink for Capture<'_> {
+    #[allow(clippy::cast_precision_loss)]
+    fn push(&mut self, batch: PcmBatch<'_>) {
+        self.0.push(AudioChunk {
+            sample_rate: batch.rate.numerator as f64 / batch.rate.denominator.get() as f64,
+            samples: batch.frames.to_vec(),
+        });
+    }
 }
 
 impl EffectSink for Silent {
@@ -32,6 +40,7 @@ impl StateSink for BytesSink {
 pub(super) struct TestMachine<C> {
     pub(super) system: &'static str,
     pub(super) core: RefCell<C>,
+    pub(super) audio: Vec<AudioChunk>,
     pub(super) cut_of: fn(&C) -> Time,
     pub(super) digests_of: fn(&C) -> Option<FrameDigests>,
 }
@@ -80,7 +89,7 @@ impl<C: CoreSession> Machine for TestMachine<C> {
             control,
             &mut FrameOutputs {
                 video: VideoOut::None,
-                audio: &mut Silent,
+                audio: &mut Capture(&mut self.audio),
                 effects: &mut Silent,
             },
         );
@@ -88,6 +97,10 @@ impl<C: CoreSession> Machine for TestMachine<C> {
             RunOutcome::FrameDone => Ok(None),
             RunOutcome::Stopped(reason) => Ok(Some(reason)),
         }
+    }
+
+    fn take_audio(&mut self) -> Vec<AudioChunk> {
+        std::mem::take(&mut self.audio)
     }
 
     fn picture(&mut self) -> Result<Picture> {

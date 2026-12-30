@@ -42,6 +42,50 @@ impl MdEdgeCut<'_> {
     }
 }
 
+/// Source byte of one physical DMA commit fragment.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MdDmaLane {
+    High,
+    Low,
+    Byte,
+}
+
+/// One retained destination byte. Word commits share an event key and have
+/// separate high and low rows so even split cartridge mappings stay exact.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MdDmaRecord {
+    pub transfer: crate::provenance::TransferRecord,
+    pub kind: crate::DmaKind,
+    pub target: crate::DmaDestSpace,
+    /// Edge of the control write arming this transfer, shared across beats.
+    pub started_at: Time,
+    pub source_start: Option<u32>,
+    pub destination_start: u32,
+    pub increment: u8,
+    /// Bus words or internal fill/copy beats. Zero in R19:R20 means 65,536.
+    pub length_beats: u32,
+    pub beat: u32,
+    /// Actual bus word or copy byte address, before physical mapping.
+    pub source_address: Option<u32>,
+    pub bank: Option<u16>,
+    pub bus_time: Option<Time>,
+    pub lane: MdDmaLane,
+    /// Destination mask of the hardware commit (1 byte or 3 for both lanes).
+    pub lanes: u8,
+    /// The source counter crosses the indicated boundary after this beat.
+    pub rollover_64k: bool,
+    pub rollover_128k: bool,
+}
+
+/// DMA subset of the shared ordered writer ring, oldest first.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MdDmaProvenance {
+    pub segment: crate::evidence::ContinuitySegment,
+    pub cut: Time,
+    pub counters: crate::provenance::ProvenanceCounters,
+    pub records: Vec<MdDmaRecord>,
+}
+
 /// Execution and logical operands in MD ticks, oldest first. Master IDs 3
 /// and 4 identify the master and slave on both 32X boards. The configured
 /// trace capacity counts events here, up to 16,384. The instruction log
@@ -127,6 +171,15 @@ pub trait MdProbeExt: Probe {
     /// # Errors
     /// Unsupported without edge capture. Refused under integrity restrictions.
     fn md_edge_cut(&self) -> Result<MdEdgeCut<'_>, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Read the bounded DMA history without enabling capture or advancing time.
+    ///
+    /// # Errors
+    /// Unsupported outside native MD, unavailable while disabled, refused
+    /// under integrity restrictions.
+    fn md_dma_provenance(&self) -> Result<MdDmaProvenance, DebugError> {
         Err(DebugError::Unsupported)
     }
 

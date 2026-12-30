@@ -70,7 +70,7 @@ const fn ngcd_beam_grid() -> NeoBeamGrid {
     NeoBeamGrid::new(dot_ticks, dots, lines, cut_line)
 }
 
-const STORAGE: [(AddressSpace, &str, NgcdDebugMemory); 9] = [
+pub(super) const STORAGE: [(AddressSpace, &str, NgcdDebugMemory); 9] = [
     (AddressSpace(2), "Program RAM", NgcdDebugMemory::Program),
     (AddressSpace(3), "System ROM", NgcdDebugMemory::SystemRom),
     (AddressSpace(4), "Palette RAM", NgcdDebugMemory::Palette),
@@ -481,6 +481,7 @@ impl Ym2610ProbeExt for NgcdSession {
     fn ym2610_reset_sound(&mut self) -> Result<(), DebugError> {
         self.admit_debug()?;
         self.system.ngcd_debug_reset_sound().map_err(write_error)?;
+        self.debug.reset_ngcd_capture(self.cut());
         self.cold_boot_invalidated = true;
         Ok(())
     }
@@ -528,6 +529,36 @@ impl Ym2610ProbeExt for NgcdSession {
 }
 
 impl Probe for NgcdSession {
+    fn physical_evidence(&self) -> Option<&dyn top_host_api::evidence::PhysicalEvidence> {
+        self.admit_debug().ok()?;
+        self.debug
+            .exec
+            .obs
+            .ngcd
+            .as_ref()
+            .map(|capture| capture as _)
+    }
+
+    fn transfer_provenance(&self) -> Option<&dyn top_host_api::provenance::TransferProvenance> {
+        self.admit_debug().ok()?;
+        self.debug
+            .exec
+            .obs
+            .ngcd
+            .as_ref()
+            .map(|capture| capture as _)
+    }
+
+    fn transfer_provenance_mut(
+        &mut self,
+    ) -> Option<&mut dyn top_host_api::provenance::TransferProvenance> {
+        self.admit_debug().ok()?;
+        let cut = self.cut();
+        let capture = self.debug.exec.obs.ngcd.as_mut()?;
+        capture.sync(cut);
+        Some(capture)
+    }
+
     fn ngcd_ext(&self) -> Option<&dyn NgcdProbeExt> {
         self.admit_debug().ok()?;
         Some(self)

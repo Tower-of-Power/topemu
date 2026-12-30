@@ -10,7 +10,8 @@
 //! - **Provenance separation (ADR-0085 §5):** Observed code/data claims and
 //!   observed control-flow edges are never overwritten or downgraded. Static
 //!   discoveries from worklist traversal are tagged `Evidence::StaticReachable`
-//!   (and explicit caller seeds `Evidence::User`). Only observed xrefs carry
+//!   except for table and callback candidates and explicit caller seeds.
+//!   Only observed xrefs carry
 //!   traversal `hits`.
 //! - **Deterministic ordering (ADR-0085 §6):** All collections use `BTreeMap` /
 //!   `BTreeSet`. The worklist pops the smallest canonical
@@ -23,6 +24,8 @@
 //! - **Window boundaries (ADR-0086 §1):** Static decoding and target resolution
 //!   never cross mapping-window boundaries or guess across unmapped/ambiguous
 //!   banks; unresolved targets emit explicit losses.
+
+mod m68k;
 
 use alloc::{
     collections::{BTreeMap, BTreeSet},
@@ -686,20 +689,19 @@ struct PointKey {
     logical: Option<LogicalAlias>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-struct RawByteKey {
-    producer: ProducerId,
-    store: StoreId,
-    generation: u64,
-    offset: u64,
-    logical: Option<LogicalAlias>,
-}
+type RawByteKey = PointKey;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 struct ObservedByteRoles {
     opcode: bool,
     operand: bool,
-    data: bool,
+    data: DataRoles,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct DataRoles {
+    read: bool,
+    write: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -1118,7 +1120,8 @@ pub fn analyze<'a>(input: &AnalysisInput<'a>) -> AnalysisResult {
                     }
                 }
                 ObservedClaimKind::Operand => entry.operand = true,
-                ObservedClaimKind::DataRead | ObservedClaimKind::DataWrite => entry.data = true,
+                ObservedClaimKind::DataRead => entry.data.read = true,
+                ObservedClaimKind::DataWrite => entry.data.write = true,
             }
         }
     }
@@ -1195,6 +1198,11 @@ pub fn analyze<'a>(input: &AnalysisInput<'a>) -> AnalysisResult {
             target_kind: RegionKind::Code,
             hits,
         });
+    }
+
+    let mut recovery = m68k::Recovery::new(&observed_bytes);
+    for edge in &observed_xrefs_raw {
+        recovery.observe(edge);
     }
 
     // 3. Build deterministic worklist from observed roots + explicit seeds.
@@ -1324,6 +1332,16 @@ pub fn analyze<'a>(input: &AnalysisInput<'a>) -> AnalysisResult {
     let mut decoded: BTreeMap<PointKey, DecodedInsn> = BTreeMap::new();
     let mut static_xrefs: Vec<PendingXref> = Vec::new();
 
+    let roots: BTreeSet<_> = worklist
+        .iter()
+        .map(|item| PointKey {
+            producer: item.producer,
+            store: item.store,
+            generation: item.generation,
+            offset: item.offset,
+            logical: ctx.windows[item.window_idx].logical_alias(item.offset),
+        })
+        .collect();
     while let Some(item) = worklist.pop_first() {
         let vkey = VisitedKey {
             producer: item.producer,
@@ -1408,6 +1426,10 @@ pub fn analyze<'a>(input: &AnalysisInput<'a>) -> AnalysisResult {
             offset: item.offset,
             logical: w.logical_alias(item.offset),
         };
+        if isa == Isa::M68k && recovery.overlaps(point, byte_len) && !roots.contains(&point) {
+            ctx.add_loss(LossReason::Ambiguous, LossUnit::Region, 1);
+            continue;
+        }
         let text = isa.decode_text(pc32, &slice[..facts.byte_len]);
         let seed_user = user_roots.contains(&point);
         decoded.insert(
@@ -1421,12 +1443,25 @@ pub fn analyze<'a>(input: &AnalysisInput<'a>) -> AnalysisResult {
         );
         ctx.stats.instructions_decoded += 1;
 
+        let recovered = if isa == Isa::M68k {
+            recovery.step(
+                &mut ctx,
+                item,
+                point,
+                &facts,
+                u16::from_be_bytes([slice[0], slice[1]]),
+            )
+        } else {
+            m68k::Outcome::default()
+        };
+        static_xrefs.extend(recovered.xrefs);
+
         // Helper to push a discovered control-flow successor.
         let follow_target = |ctx: &mut Context<'a>,
                              worklist: &mut BTreeSet<WorkKey>,
                              static_xrefs: &mut Vec<PendingXref>,
                              target_pc: u64,
-                             xref_kind: XrefKind,
+                             (xref_kind, evidence): (XrefKind, Evidence),
                              same_window_only: bool| {
             if target_pc % isa.alignment() != 0 {
                 ctx.add_loss(LossReason::Unsupported, LossUnit::Xref, 1);
@@ -1442,7 +1477,7 @@ pub fn analyze<'a>(input: &AnalysisInput<'a>) -> AnalysisResult {
                         from: point,
                         to,
                         kind: xref_kind,
-                        evidence: Evidence::StaticReachable,
+                        evidence,
                         target_width: 1,
                         target_kind: RegionKind::Code,
                         hits: None,
@@ -1496,7 +1531,9 @@ pub fn analyze<'a>(input: &AnalysisInput<'a>) -> AnalysisResult {
                     ctx.add_loss(LossReason::Unmapped, LossUnit::Xref, 1);
                     return;
                 };
-                if next_logical != u64::from(facts.next_pc) {
+                if next_logical != u64::from(facts.next_pc)
+                    || next_logical + u64::from(recovered.skip) > u64::from(isa.bus_mask())
+                {
                     ctx.add_loss(LossReason::Unmapped, LossUnit::Xref, 1);
                     return;
                 }
@@ -1504,11 +1541,29 @@ pub fn analyze<'a>(input: &AnalysisInput<'a>) -> AnalysisResult {
                     ctx,
                     worklist,
                     static_xrefs,
-                    next_logical,
-                    XrefKind::Fallthrough,
+                    next_logical + u64::from(recovered.skip),
+                    (XrefKind::Fallthrough, Evidence::StaticReachable),
                     true,
                 );
             };
+
+        for (addr, evidence) in recovered.targets {
+            let kind = if evidence == Evidence::CallbackCandidate {
+                XrefKind::Callback
+            } else if matches!(facts.control, ControlFlow::Call { .. }) {
+                XrefKind::Call
+            } else {
+                XrefKind::Branch
+            };
+            follow_target(
+                &mut ctx,
+                &mut worklist,
+                &mut static_xrefs,
+                u64::from(addr),
+                (kind, evidence),
+                false,
+            );
+        }
 
         // Process structured control flow from RE-CORE-08.
         match facts.control {
@@ -1530,10 +1585,11 @@ pub fn analyze<'a>(input: &AnalysisInput<'a>) -> AnalysisResult {
                             &mut worklist,
                             &mut static_xrefs,
                             u64::from(addr),
-                            XrefKind::Branch,
+                            (XrefKind::Branch, Evidence::StaticReachable),
                             false,
                         );
                     }
+                    Target::Indirect if recovered.handled => {}
                     Target::Indirect | Target::AddressError(_) => {
                         ctx.add_loss(LossReason::Unsupported, LossUnit::Xref, 1);
                     }
@@ -1550,10 +1606,11 @@ pub fn analyze<'a>(input: &AnalysisInput<'a>) -> AnalysisResult {
                             &mut worklist,
                             &mut static_xrefs,
                             u64::from(addr),
-                            XrefKind::Call,
+                            (XrefKind::Call, Evidence::StaticReachable),
                             false,
                         );
                     }
+                    Target::Indirect if recovered.handled => {}
                     Target::Indirect | Target::AddressError(_) => {
                         ctx.add_loss(LossReason::Unsupported, LossUnit::Xref, 1);
                     }
@@ -1629,6 +1686,9 @@ pub fn analyze<'a>(input: &AnalysisInput<'a>) -> AnalysisResult {
             }
         }
     }
+
+    recovery.correlate(&mut ctx, &mut static_xrefs);
+    recovery.prune(&mut ctx, roots, &mut decoded, &mut static_xrefs);
 
     // 5. Detect overlapping decoded instructions deterministically.
     // Two instructions overlap when a decoded instruction starts strictly inside
@@ -1839,7 +1899,7 @@ pub fn analyze<'a>(input: &AnalysisInput<'a>) -> AnalysisResult {
         if (roles.opcode || roles.operand) && !observed_covered_code_bytes.contains(&rkey) {
             raw_obs_code.push((rkey, byte));
         }
-        if roles.data {
+        if roles.data.read || roles.data.write {
             raw_obs_data.push((rkey, byte));
         }
     }
@@ -1895,6 +1955,40 @@ pub fn analyze<'a>(input: &AnalysisInput<'a>) -> AnalysisResult {
     // Track all points that already have at least one region starting at them.
     let mut covered_starts: BTreeSet<PointKey> = observed_starts.iter().map(|&(p, _)| p).collect();
 
+    // A table claim can coexist with observed reads of the same bytes.
+    for (&point, &(kind, len)) in &recovery.spans {
+        if drafts.len() >= ctx.limits.max_regions {
+            ctx.stats.truncated = true;
+            ctx.stats.hit_region_limit = true;
+            ctx.add_loss(LossReason::Budget, LossUnit::Region, 1);
+            continue;
+        }
+        let Some(bytes) = ctx.image_bytes(point.store, point.generation) else {
+            continue;
+        };
+        let (Ok(start), Ok(end)) = (
+            usize::try_from(point.offset),
+            usize::try_from(point.offset + len),
+        ) else {
+            continue;
+        };
+        drafts.push(RegionDraft {
+            location: AnalyzedLocation {
+                producer: point.producer,
+                store: point.store,
+                generation: point.generation,
+                start: point.offset,
+                end: point.offset + len,
+                logical: point.logical,
+            },
+            kind,
+            evidence: Evidence::TableCandidate,
+            label: ctx.label_at(point.store, point.generation, point.offset),
+            text: Some(hex_bytes(&bytes[start..end])),
+        });
+        covered_starts.insert(point);
+    }
+
     // 7d. Add non-observed decoded instructions (User or StaticReachable), respecting `max_regions`.
     for (&point, insn) in &decoded {
         if fully_observed_insns.contains(&point) {
@@ -1933,10 +2027,12 @@ pub fn analyze<'a>(input: &AnalysisInput<'a>) -> AnalysisResult {
     // that do not already start an existing region.
     let mut synth_targets: BTreeMap<PointKey, (RegionKind, u64)> = BTreeMap::new();
     for xref in &static_xrefs {
-        if matches!(
-            xref.kind,
-            XrefKind::Read | XrefKind::Write | XrefKind::Pointer
-        ) && !covered_starts.contains(&xref.to)
+        if xref.evidence == Evidence::StaticReachable
+            && matches!(
+                xref.kind,
+                XrefKind::Read | XrefKind::Write | XrefKind::Pointer
+            )
+            && !covered_starts.contains(&xref.to)
         {
             synth_targets
                 .entry(xref.to)
@@ -1997,6 +2093,7 @@ pub fn analyze<'a>(input: &AnalysisInput<'a>) -> AnalysisResult {
     // Lookup tables from PointKey -> best region ID for xref endpoint binding.
     let mut observed_code_region: BTreeMap<PointKey, u64> = BTreeMap::new();
     let mut best_code_region: BTreeMap<PointKey, (u8, u64)> = BTreeMap::new();
+    let mut table_region = BTreeMap::new();
     let mut best_any_region: BTreeMap<PointKey, (u8, u64)> = BTreeMap::new();
 
     let evidence_rank = |ev: Evidence| -> u8 {
@@ -2025,6 +2122,9 @@ pub fn analyze<'a>(input: &AnalysisInput<'a>) -> AnalysisResult {
             logical: draft.location.logical,
         };
         let rank = evidence_rank(draft.evidence);
+        if draft.evidence == Evidence::TableCandidate {
+            table_region.insert(point, id);
+        }
         if draft.kind == RegionKind::Code {
             if draft.evidence == Evidence::Observed {
                 observed_code_region.entry(point).or_insert(id);
@@ -2089,11 +2189,10 @@ pub fn analyze<'a>(input: &AnalysisInput<'a>) -> AnalysisResult {
             ctx.add_loss(LossReason::Budget, LossUnit::Xref, 1);
             continue;
         };
-        let to_id = if matches!(
-            pending.kind,
-            XrefKind::Branch | XrefKind::Call | XrefKind::Fallthrough | XrefKind::Return
-        ) {
+        let to_id = if pending.target_kind == RegionKind::Code {
             best_code_region.get(&pending.to).map(|&(_, id)| id)
+        } else if pending.evidence == Evidence::TableCandidate {
+            table_region.get(&pending.to).copied()
         } else {
             best_any_region.get(&pending.to).map(|&(_, id)| id)
         };

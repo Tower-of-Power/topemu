@@ -2483,6 +2483,30 @@ fn observe_ram_write<X: Exec>(
         MdRam::Sound => (address & 0x1fff, 1, u16::from(byte_value(req))),
     };
     if let Some(observer) = exec.exec.observer() {
+        if X::Obs::ENABLED
+            && X::Obs::MARS_ORIGINS
+            && X::Obs::PHYSICAL_EVIDENCE
+            && matches!(req.master, MAIN | SOUND)
+            && observer.wants_physical_evidence()
+        {
+            use top_bus::observe::{MdCartByte, MdOrigin, mars};
+            // This effect has already passed TAS and bus ownership checks.
+            // A word directed at sound RAM still commits only one byte.
+            let store = match storage {
+                MdRam::Work => mars::WORK,
+                MdRam::Sound => mars::SOUND,
+            };
+            observer.md_origin(MdOrigin::Cartridge {
+                req: CycleReq {
+                    size: if lanes == 3 { Size::Word } else { Size::Byte },
+                    ..*req
+                },
+                at,
+                data: u32::from(value),
+                status: CycleStatus::Ok,
+                lanes: [0, 1].map(|i| MdCartByte::Storage(store, (offset + i) & 0xffff)),
+            });
+        }
         observer.md_ram_write(MdRamWrite {
             master: req.master,
             storage,

@@ -446,6 +446,7 @@ pub trait Bus<T = Time> {
     fn cached_read(&mut self, _: &ProbeEvent) {}
     /// Logical execution and operand observations, independent of watchpoints.
     const SH2_TRACE: bool = false;
+    fn sh2_origin(&mut self, _master: u8, _build: impl FnOnce() -> observe::Sh2Origin) {}
     fn sh2_trace(&mut self, _master: u8, _build: impl FnOnce() -> observe::Sh2TraceEvent) {}
     /// An observed adapter opts in only with its observer's static physical
     /// evidence gate. Forward the runtime gate too, independently of tracing.
@@ -1092,8 +1093,18 @@ pub enum VdpFifoEvent {
         fifo_count: u8,
         at: Time,
     },
+    /// The one outstanding 68000-bus DMA word sampled its backing.
+    DmaSample {
+        address: u32,
+        work_offset: Option<u16>,
+        cart: [observe::MdCartByte; 2],
+        at: Time,
+    },
+    /// A VRAM copy latched a byte, before its separate write slot.
+    CopyRead { address: u32, offset: u32, at: Time },
     /// A DMA operation was armed by a command word.
     DmaStart {
+        master: u8,
         kind: VdpDmaKind,
         source: u32,
         dest_space: Option<VdpSpace>,
@@ -1758,6 +1769,16 @@ pub trait Observer {
     /// Stage in the observer's rewindable journal. Only the retained pass
     /// may publish. Producers call [`observe::emit_evidence`] for both gates.
     fn record_evidence(&mut self, _record: &observe::EvidenceRecord) {}
+    /// Optional selector metadata immediately before a fetch's first fragment.
+    fn physical_fetch_window(&mut self, _window: observe::FetchWindow) {}
+    /// A complete effect, including masked lanes, for queue-aware observers.
+    /// The caller checks both physical evidence gates before resolving it.
+    fn physical_cycle(&mut self, seq: u32, parts: &[observe::EvidenceRecord]) {
+        for part in parts {
+            self.record_evidence(part);
+        }
+        self.physical_cycle_end(seq);
+    }
     /// End of a sampled transfer after all its physical fragments, for
     /// adapters joining a later decode to this transaction.
     fn physical_cycle_end(&mut self, _seq: u32) {}
@@ -1767,9 +1788,31 @@ pub trait Observer {
     }
     /// Consumption on a CPU port whose bus effect precedes decode.
     fn physical_decode(&mut self, _at: Time, _event: observe::DecodeEvent) {}
+    /// One NGCD DMA iteration. Each accepted fragment has a physical and
+    /// logical source if copied. The first surviving iteration reports any
+    /// overwritten prefix in words. A lost source means the sampled word
+    /// was last written in that prefix. Gated like physical evidence.
+    fn ngcd_dma(
+        &mut self,
+        parts: &[observe::EvidenceRecord],
+        _sources: &[Option<(observe::PhysicalSpan, u64)>],
+        _skipped: u64,
+        _source_lost: bool,
+    ) {
+        for part in parts {
+            self.record_evidence(part);
+        }
+    }
+    /// NGCD decoder buffer publication (header position and optional data
+    /// LBA), or a full buffer clear. Gated like physical evidence.
+    fn ngcd_buffer(&mut self, _at: Time, _sector: Option<(u16, Option<u32>)>) {}
     /// MD composition inputs, gated like physical evidence. The collector
     /// assigns event keys and joins queue receipts under its rewind mark.
     fn md_origin(&mut self, _: observe::MdOrigin) {}
+    /// The cartridge 32X also observes host RAM and the adapter ports.
+    const MARS_ORIGINS: bool = false;
+    fn sh2_origin(&mut self, _: u8, _: observe::Sh2Origin) {}
+    fn mars_video(&mut self, _: &CycleReq, _: [observe::MdCartByte; 2]) {}
 
     /// Whether this observer wants the storage behind each bus cycle of a board that
     /// can say (`cycle_backing`). Default off, so Play and shipping observers pay nothing.

@@ -712,7 +712,7 @@ impl BoardChips {
             && let Some(before) = fifo_before
         {
             let after = self.vdp.fifo_view();
-            fifo_control_diff(&before, &after, result, time, &mut |event| {
+            fifo_control_diff(&before, &after, result, req.master, time, &mut |event| {
                 hooks.vdp_fifo(event);
             });
         }
@@ -1741,6 +1741,7 @@ fn sample_md_dots_fifo<H: Hooks, const PRO: bool>(
         let before = vdp.fifo_view();
         let head = vdp.head_commit();
         let internal = vdp.internal_commit();
+        let copy = (before.dma_phase == DmaPhase::CopyRead).then(|| vdp.copy_source());
         if let Some(queue) = &mut sink.fifo_queue {
             queue.clear();
         }
@@ -1756,6 +1757,13 @@ fn sample_md_dots_fifo<H: Hooks, const PRO: bool>(
             vdp.sample_dots(hacks, cur, cur + 1, sink)
         };
         let after = vdp.fifo_view();
+        if let Some((address, offset)) = copy.filter(|_| after.dma_phase == DmaPhase::CopyWrite) {
+            hooks.vdp_fifo(VdpFifoEvent::CopyRead {
+                address,
+                offset,
+                at: Time::md(cur),
+            });
+        }
         let enqueued = sink
             .fifo_queue
             .as_ref()
@@ -1860,6 +1868,7 @@ fn fifo_control_diff(
     before: &FifoView,
     after: &FifoView,
     result: Control,
+    master: u8,
     at: Time,
     emit: &mut dyn FnMut(VdpFifoEvent),
 ) {
@@ -1878,6 +1887,7 @@ fn fifo_control_diff(
         }
         if let Some(kind) = after_kind {
             emit(VdpFifoEvent::DmaStart {
+                master,
                 kind,
                 source: after.source_address,
                 dest_space: dest_space(after),
@@ -2244,7 +2254,12 @@ impl Devices<3> for Chips {
         self.slot.linear_rom(route)
     }
 
-    fn cart_origins(&self, req: &CycleReq) -> [top_bus::observe::MdCartByte; 2] {
+    fn cart_origins(&self, req: &CycleReq, _logical: u32) -> [top_bus::observe::MdCartByte; 2] {
+        // The SVP can release its previous word here. The current cartridge
+        // mapping cannot prove that latched word's origin.
+        if req.master == DMA && self.slot.svp.is_some() {
+            return [top_bus::observe::MdCartByte::Unknown; 2];
+        }
         self.slot
             .cart
             .native()

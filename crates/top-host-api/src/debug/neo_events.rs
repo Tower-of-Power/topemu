@@ -257,6 +257,8 @@ impl NeoEventKind {
 /// One event, oldest first in [`NeoEventsView::events`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NeoEvent {
+    /// Executing cartridge instruction, when observed.
+    pub producer: Option<crate::NeoGeoProducerPc>,
     /// Position in the stream since the last clear. Gaps in it mean evicted events.
     pub seq: u64,
     pub at: Time,
