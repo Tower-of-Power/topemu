@@ -681,12 +681,13 @@ impl NativeSession<Md> {
             palette.reset();
         }
         self.staging.partial = None;
+        let cut = self.cut();
         if rewind {
-            self.staging.debug.loaded();
+            self.staging.debug.loaded(cut);
         } else {
             // Savestate load / undo-load / content reload clears the
             // lock table (§6); rewind keeps it.
-            self.staging.debug.loaded_clearing();
+            self.staging.debug.loaded_clearing(cut);
         }
         self.staging.debug.reset_writers(self.cut());
         self.field_info = None;

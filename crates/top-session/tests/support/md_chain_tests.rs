@@ -2,10 +2,11 @@
 //! Transfer chains of a synthetic Mega Drive program that stages ROM in Work
 //! RAM, sends it to VRAM by DMA and then reuses the buffer.
 use super::{fixture, *};
-use crate::DebugSession;
+use crate::{DebugSession, M68K};
 use top_host_api::{
     CoreSession, DebugError, MdChainCpu, MdChainEnd, MdChainHopKind, MdChainLayout, MdChainQuery,
-    MdChainSpan, MdChainStore, MdProbeExt, MdTransferChains, RunControl, RunOutcome,
+    MdChainSpan, MdChainStore, MdProbeExt, MdTransferChains, Probe, RunControl, RunOutcome,
+    StepUnit,
 };
 
 /// First copy, and the write that reuses its buffer.
@@ -42,8 +43,8 @@ fn sink() -> Sink {
     }
 }
 
-fn field(session: &mut DebugSession, audio: &mut Sink) {
-    let outcome = session.run_frame(
+fn run(session: &mut DebugSession, audio: &mut Sink) -> RunOutcome {
+    session.run_frame(
         RunControl {
             video: true,
             audio: true,
@@ -55,8 +56,26 @@ fn field(session: &mut DebugSession, audio: &mut Sink) {
             audio,
             effects: &mut Effects,
         },
-    );
-    assert_eq!(outcome, RunOutcome::FrameDone);
+    )
+}
+
+fn field(session: &mut DebugSession, audio: &mut Sink) {
+    assert_eq!(run(session, audio), RunOutcome::FrameDone);
+}
+
+fn state(session: &mut DebugSession) -> Vec<u8> {
+    struct Bytes(Vec<u8>);
+    impl StateSink for Bytes {
+        fn write(&mut self, data: &[u8]) -> Result<(), StateError> {
+            self.0.extend_from_slice(data);
+            Ok(())
+        }
+    }
+    let mut bytes = Bytes(Vec::new());
+    session
+        .save_state(StateContext::SameBinary, &mut bytes)
+        .unwrap();
+    bytes.0
 }
 
 const fn linear(store: MdChainStore, start: u32) -> MdChainSpan {
@@ -167,4 +186,119 @@ fn integrity_mode_refuses_the_chains() {
             Err(DebugError::Refused)
         );
     }
+}
+
+#[test]
+fn a_soft_reset_restarts_a_running_capture_and_keeps_a_frozen_one() {
+    let video = of(MdChainStore::Vram);
+    let mut session = session(&rom());
+    let mut audio = sink();
+    session.md_set_transfer_chains(true).unwrap();
+    for _ in 0..2 {
+        field(&mut session, &mut audio);
+    }
+    let before = session.md_transfer_chains(&video).unwrap();
+    check(&before);
+    session.reset(ResetKind::Soft).unwrap();
+    let after = session.md_transfer_chains(&video).unwrap();
+    assert!(after.running && after.segment > before.segment);
+    assert_eq!((after.transfers, after.chains.len()), (0, 0));
+    // The program runs again from its start.
+    for _ in 0..2 {
+        field(&mut session, &mut audio);
+    }
+    let again = session.md_transfer_chains(&video).unwrap();
+    check(&again);
+    assert_eq!(again.segment, after.segment);
+
+    session.md_set_transfer_chains(false).unwrap();
+    let frozen = session.md_transfer_chains(&video).unwrap();
+    session.reset(ResetKind::Soft).unwrap();
+    assert_eq!(session.md_transfer_chains(&video).unwrap(), frozen);
+}
+
+#[test]
+fn bytes_a_cheat_sets_lose_their_writer() {
+    let mut session = session(&rom());
+    let mut audio = sink();
+    session.md_set_transfer_chains(true).unwrap();
+    for _ in 0..2 {
+        field(&mut session, &mut audio);
+    }
+    let patches = top_cheats::Patches::from_patches([top_cheats::Patch::RamWord {
+        address: 0xff_1004,
+        value: 0xabcd,
+    }]);
+    assert_eq!(session.set_cheats(patches), top_cheats::Support::FULL);
+    field(&mut session, &mut audio);
+    let staged = MdChainQuery {
+        range: Some(0x1004..0x1008),
+        min_hops: 0,
+        ..of(MdChainStore::WorkRam)
+    };
+    let view = session.md_transfer_chains(&staged).unwrap();
+    let ends: Vec<_> = view
+        .chains
+        .iter()
+        .map(|chain| (chain.destination.start, chain.bytes, chain.end))
+        .collect();
+    let rest = MdChainEnd::Origin(linear(MdChainStore::Program, 0x406));
+    assert_eq!(
+        ends,
+        [(0x1004, 2, MdChainEnd::Unresolved), (0x1006, 2, rest)]
+    );
+    // VRAM took the bytes before the cheat.
+    let video = of(MdChainStore::Vram);
+    check(&session.md_transfer_chains(&video).unwrap());
+}
+
+#[test]
+fn a_loaded_state_restarts_the_history_at_its_own_cut() {
+    let query = MdChainQuery::default();
+    let mut session = session(&rom());
+    let mut audio = sink();
+    field(&mut session, &mut audio);
+    let saved = state(&mut session);
+    let cut = session.cut();
+    session.md_set_transfer_chains(true).unwrap();
+    field(&mut session, &mut audio);
+    let before = session.md_transfer_chains(&query).unwrap();
+    assert_ne!(before.cut, cut);
+    session
+        .load_state(StateContext::SameBinary, StateSource::Bytes(&saved))
+        .unwrap();
+    assert_eq!(session.cut(), cut);
+    // No run is needed first, neither for a view nor for a stop.
+    let loaded = session.md_transfer_chains(&query).unwrap();
+    assert!(loaded.running && loaded.segment > before.segment);
+    assert_eq!((loaded.cut, loaded.transfers), (cut, 0));
+    session.md_set_transfer_chains(false).unwrap();
+    assert_eq!(session.md_transfer_chains(&query).unwrap().cut, cut);
+}
+
+#[test]
+fn steps_keep_one_history() {
+    let video = of(MdChainStore::Vram);
+    let mut session = session(&rom());
+    let mut audio = sink();
+    session.md_set_transfer_chains(true).unwrap();
+    let start = session.md_transfer_chains(&video).unwrap();
+    for step in 1..=4 {
+        session
+            .step(StepUnit::Instruction { master: M68K })
+            .unwrap();
+        assert!(matches!(
+            run(&mut session, &mut audio),
+            RunOutcome::Stopped(_)
+        ));
+        let view = session.md_transfer_chains(&video).unwrap();
+        assert_eq!((view.segment, view.cut), (start.segment, session.cut()));
+        assert!(view.revision >= step);
+    }
+    for _ in 0..2 {
+        field(&mut session, &mut audio);
+    }
+    let view = session.md_transfer_chains(&video).unwrap();
+    assert_eq!(view.segment, start.segment);
+    check(&view);
 }

@@ -27,12 +27,16 @@ impl EffectSink for Discard {
 }
 
 fn run(session: &mut dyn CoreSession) -> RunOutcome {
+    run_phase(session, ExecutionPhase::Retained)
+}
+
+fn run_phase(session: &mut dyn CoreSession, phase: ExecutionPhase) -> RunOutcome {
     session.run_frame(
         RunControl {
             video: true,
             audio: false,
             audio_never_needed: false,
-            phase: ExecutionPhase::Retained,
+            phase,
         },
         &mut FrameOutputs {
             video: VideoOut::None,
@@ -1564,6 +1568,51 @@ fn cartridge_bytes_chain_through_the_fifo_and_both_dma_channels() {
             )
             .unwrap()
     });
+}
+
+#[test]
+fn only_retained_fields_and_one_reset_period_make_up_a_history() {
+    use top_host_api::{MdChainQuery, MdChainStore, MdProbeExt, MdTransferChains, ResetKind};
+    let frame = MdChainQuery {
+        store: Some(MdChainStore::Frame1),
+        ..MdChainQuery::default()
+    };
+    for phase in [ExecutionPhase::Replay, ExecutionPhase::Speculative] {
+        let mut session = stops::serial(
+            &dma_fixture::copying_cartridge(),
+            dma_fixture::receiver(false, 0x2600_0100, 0x2400_0100, 0x5601),
+        );
+        session.md_set_transfer_chains(true).unwrap();
+        for _ in 0..2 {
+            assert_eq!(run(&mut session), RunOutcome::FrameDone);
+        }
+        let before = session.md_transfer_chains(&frame).unwrap();
+        check_cartridge_chain(&before);
+        assert_eq!(run_phase(&mut session, phase), RunOutcome::FrameDone);
+        assert_ne!(session.cut(), before.cut);
+        // The history does not reach this cut.
+        assert_eq!(
+            session.md_transfer_chains(&frame),
+            Err(DebugError::Unavailable)
+        );
+        session.md_set_transfer_chains(false).unwrap();
+        let frozen = session.md_transfer_chains(&frame).unwrap();
+        let expected = MdTransferChains {
+            running: false,
+            ..before
+        };
+        assert_eq!(frozen, expected);
+
+        session.reset(ResetKind::Soft).unwrap();
+        assert_eq!(session.md_transfer_chains(&frame).unwrap(), frozen);
+        session.md_set_transfer_chains(true).unwrap();
+        assert_eq!(run(&mut session), RunOutcome::FrameDone);
+        let running = session.md_transfer_chains(&frame).unwrap();
+        session.reset(ResetKind::Soft).unwrap();
+        let fresh = session.md_transfer_chains(&frame).unwrap();
+        assert!(fresh.running && fresh.segment > running.segment);
+        assert_eq!((fresh.revision, fresh.transfers), (0, 0));
+    }
 }
 
 #[test]

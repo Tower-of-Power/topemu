@@ -132,6 +132,10 @@ impl NativeSession<MdCd> {
             }
         }
         .map_err(event_error)?;
+        // A sector number may name another disc from here on.
+        if let Some(debug) = &mut self.staging.debug {
+            debug.chains.disturbed();
+        }
         if let Some(movie) = &mut self.staging.swap_movie {
             movie.events.push(crate::CdSwapEvent { at, swap });
         }
@@ -670,8 +674,7 @@ impl CoreSession for NativeSession<MdCd> {
                 self.system.submit_soft_reset(at).map_err(event_error)?;
                 self.staging.swap_movie = None;
                 if let Some(debug) = &mut self.staging.debug {
-                    debug.clear_search();
-                    debug.reset_cdl(self.system.cut());
+                    debug.soft_reset(self.system.cut());
                 }
                 Ok(())
             }

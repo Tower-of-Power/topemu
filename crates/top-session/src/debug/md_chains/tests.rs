@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
 use alloc::vec;
+use top_cheats::{Patch, Patches};
 use top_core::{
-    VdpDmaKind, VdpSpace,
+    ApplyClass, VdpDmaKind, VdpSpace,
     observe::{CycleReq, MarsDmaUnit, mcd::WordLane},
 };
 use top_host_api::{MdCdcSource, MdChainEnd as End, MdChainHopKind as Kind, MdTransferChain};
@@ -38,7 +39,7 @@ impl Rig {
         let mut recorder = Recorder::default();
         recorder.start(Time::md(0), cd);
         let log = recorder.log.as_mut().unwrap();
-        log.flow = Box::new(flow);
+        *log.flow = flow;
         log.pass = Some(Box::new(Pass::new(cd, steps)));
         let pass = recorder.begin(Time::md(0), Vec::new);
         Self {
@@ -61,7 +62,7 @@ impl Rig {
     /// Retain the pass and open the next one.
     fn settle(&mut self) -> Time {
         let cut = self.at();
-        self.recorder.retain(cut, self.pass.take());
+        self.recorder.retain(cut, cut, self.pass.take());
         self.pass = self.recorder.begin(cut, Vec::new);
         cut
     }
@@ -223,6 +224,60 @@ impl Rig {
                 });
             }
         }
+    }
+
+    /// Two bytes of a sector to PCM wave RAM through the CDC.
+    fn wave(&mut self, lba: i32, to: u32) {
+        for index in 0..2 {
+            let at = self.at();
+            self.pass().cdc(CdcEvent::Store {
+                at,
+                lba,
+                index,
+                ring: index,
+            });
+        }
+        let at = self.at();
+        self.pass().cdc(CdcEvent::Trigger {
+            at,
+            destination: 4,
+            ring: 0,
+            length: 2,
+        });
+        for fetch in 0..2 {
+            let at = self.at();
+            self.pass().cdc(CdcEvent::Strobe {
+                at,
+                destination: 4,
+                fetch,
+                fetched: 1,
+                buffered: 0,
+                latched: true,
+            });
+            let at = self.at();
+            self.pass().cdc(CdcEvent::Commit {
+                at,
+                store: mcd::PCM,
+                offset: to + u32::from(fetch),
+                interleaved: false,
+            });
+        }
+    }
+
+    /// `source` writes zero to a byte of PCM wave RAM.
+    fn clear(&mut self, source: u8, addr: u32) {
+        let at = self.at();
+        let effect = Apply {
+            source: SourceId::Master(source),
+            class: ApplyClass::Change,
+            at,
+            order: 0,
+            addr,
+            written: 0,
+            sampled: 0,
+            status: CycleStatus::Ok,
+        };
+        self.pass().applied(Storage::CdWaveRam as u16, &effect);
     }
 
     /// Main or the VDP reads a word of 2M Word RAM.
@@ -718,7 +773,7 @@ fn a_write_from_before_the_capture_drains_without_a_producer() {
             bytes: 2,
         }]
     });
-    recorder.retain(Time::md(20), pass);
+    recorder.retain(Time::md(20), Time::md(20), pass);
     let query = MdChainQuery {
         min_hops: 0,
         range: Some(4..6),
@@ -726,4 +781,178 @@ fn a_write_from_before_the_capture_drains_without_a_producer() {
     };
     let view = recorder.view(Time::md(20), &query).unwrap();
     assert_eq!(briefs(&view.chains), [(4, 2, vec![], End::Unresolved)]);
+}
+
+#[test]
+fn a_cut_between_two_ticks_drains_the_framebuffer_by_the_drive_clock() {
+    let mut rig = Rig::new(true);
+    rig.edge = 9_990;
+    rig.insn(0x200, STORE);
+    rig.push(0, 0x55);
+    rig.dmac(0, (mars::FIFO, 0), (mars::PAGE[0], 4), 100);
+    rig.dmac(0, (mars::FIFO, 0), (mars::PAGE[0], 6), 1000);
+    // A CD deadline stopped the machine. Its edge counts another clock.
+    let cut = Time {
+        domain: DomainId::Cd,
+        edge: 3156,
+    };
+    rig.recorder.retain(cut, Time::md(10_171), rig.pass.take());
+    let query = of(MdChainStore::Frame0);
+    let view = rig.recorder.view(cut, &query).unwrap();
+    assert_eq!(view.cut, cut);
+    let [chain] = &view.chains[..] else {
+        panic!("{:?}", view.chains);
+    };
+    let (start, bytes, kinds, end) = brief(chain);
+    assert_eq!((start, bytes, kinds), (4, 2, vec![DREQ]));
+    assert!(matches!(
+        end,
+        End::CpuWrite {
+            cpu: MdChainCpu::Main,
+            pc: Some(0x200),
+            ..
+        }
+    ));
+
+    let segment = view.segment;
+    let pass = rig.recorder.begin(cut, Vec::new);
+    let cut = Time::md(12_000);
+    rig.recorder.retain(cut, cut, pass);
+    let view = rig.recorder.view(cut, &query).unwrap();
+    assert_eq!((view.segment, view.chains.len()), (segment, 2));
+}
+
+#[test]
+fn a_cheat_forgets_who_wrote_the_bytes_it_sets() {
+    let mut rig = Rig::new(false);
+    rig.load(0x200, 0x400, 0x100, 4);
+    rig.load(0x200, 0x500, 0xfffe, 1);
+    let work = of(MdChainStore::WorkRam);
+    let cut = rig.settle();
+    let before = rig.recorder.view(cut, &work).unwrap();
+    // The second one would leave Work RAM, so it changes nothing.
+    let patches = [0xff_0102, 0xff_ffff].map(|address| Patch::RamWord {
+        address,
+        value: 0x1101,
+    });
+    rig.recorder.patched(&Patches::from_patches(patches));
+    // The machine has not run with it yet.
+    assert_eq!(rig.recorder.view(cut, &work).unwrap(), before);
+    rig.show(0x300, 0x100, 0x40, 4);
+    assert_eq!(
+        briefs(&rig.chains(MdChainStore::Vram)),
+        [
+            (0x41, 2, vec![Kind::VdpDma, COPY], origin(0x400)),
+            (0x43, 2, vec![Kind::VdpDma], End::Unresolved),
+            (0x45, 4, vec![Kind::VdpDma, COPY], origin(0x404)),
+        ]
+    );
+    assert_eq!(
+        briefs(&rig.chains(MdChainStore::WorkRam)),
+        [
+            (0x100, 2, vec![COPY], origin(0x400)),
+            (0x104, 4, vec![COPY], origin(0x404)),
+            (0xfffe, 2, vec![COPY], origin(0x500)),
+        ]
+    );
+}
+
+#[test]
+fn only_a_source_can_be_relative_to_the_program_counter() {
+    // `(d16,PC)` and `(d8,PC,Xn)` as the source, an immediate, and both
+    // relative modes as the destination.
+    let units = [0x32fa, 0x32fb, 0x32fc, 0x35d0, 0x37d0].map(|opcode| Move::decode(opcode).units);
+    assert_eq!(units, [1, 1, 0, 0, 0]);
+    let mut rig = Rig::new(false);
+    rig.insn(0x200, 0x32fa);
+    rig.rom(0x400, 0x1234);
+    rig.ram(0x100, 0x1234);
+    assert_eq!(
+        briefs(&rig.chains(MdChainStore::WorkRam)),
+        [(0x100, 2, vec![COPY], origin(0x400))]
+    );
+}
+
+#[test]
+fn a_pcm_reset_forgets_wave_ram_in_one_step() {
+    let mut rig = Rig::new(true);
+    rig.wave(20, 0x300);
+    let moved = rig.chains(MdChainStore::PcmRam);
+    assert_eq!(
+        briefs(&moved),
+        [(0x300, 2, vec![Kind::CdcDma], sector(20, 0))]
+    );
+    // The CDC's own writes report here too.
+    rig.clear(4, 0);
+    assert_eq!(rig.chains(MdChainStore::PcmRam), moved);
+    for (lba, sub) in [(21, CD_SUB), (22, SUB)] {
+        let steps = rig.pass().steps.len();
+        for addr in 0..0x1_0000 {
+            rig.clear(sub, addr);
+        }
+        assert_eq!(rig.pass().steps.len(), steps + 1);
+        assert!(rig.chains(MdChainStore::PcmRam).is_empty());
+        rig.wave(lba, 0x300);
+        let rows = briefs(&rig.chains(MdChainStore::PcmRam));
+        let [(0x300, 2, _, End::Disc(source))] = &rows[..] else {
+            panic!("{rows:?}")
+        };
+        assert_eq!((source.lba, source.offset), (lba, 0));
+    }
+}
+
+#[test]
+fn hop_limits_count_past_the_depth_of_the_query() {
+    let mut rig = Rig::new(false);
+    rig.load(0x200, 0x400, 0x100, 1);
+    rig.show(0x300, 0x100, 0x40, 1);
+    let shallow = MdChainQuery {
+        depth: 1,
+        ..of(MdChainStore::Vram)
+    };
+    let cut = [(0x41, 2, vec![Kind::VdpDma], End::Depth)];
+    assert_eq!(briefs(&rig.view(&shallow).chains), cut);
+    let long = MdChainQuery {
+        min_hops: 2,
+        ..shallow.clone()
+    };
+    assert_eq!(briefs(&rig.view(&long).chains), cut);
+    let short = MdChainQuery {
+        max_hops: 1,
+        ..shallow
+    };
+    assert!(rig.view(&short).chains.is_empty());
+}
+
+#[test]
+fn the_word_ram_latch_outlives_a_dma() {
+    let mut rig = Rig::new(true);
+    rig.disc(20, 0x1000);
+    for to in [0x40, 0x60] {
+        rig.arm(0x300, VdpDmaKind::Bus);
+        for offset in [0, 2] {
+            rig.word(VDP_DMA, 0x1000 + offset, 0);
+            rig.beat(0x20_1000 + offset, None, to + offset);
+        }
+    }
+    let kinds = vec![Kind::VdpDma, Kind::CdcDma];
+    assert_eq!(
+        briefs(&rig.chains(MdChainStore::Vram)),
+        [
+            (0x41, 2, vec![Kind::VdpDma], End::Unresolved),
+            (0x43, 2, kinds.clone(), sector(20, 0)),
+            // The last word of the first DMA.
+            (0x61, 2, kinds.clone(), sector(20, 2)),
+            (0x63, 2, kinds, sector(20, 0)),
+        ]
+    );
+}
+
+#[test]
+fn the_history_stays_within_its_documented_memory() {
+    let (owners, rows) = flow::footprint();
+    assert!(owners <= 47 << 20, "{owners}");
+    assert!(rows <= 9 << 20, "{rows}");
+    let steps = STEPS * size_of::<Step>();
+    assert!(steps <= 32 << 20, "{steps}");
 }

@@ -97,3 +97,30 @@ fn disc_bytes_reach_each_store_with_their_generation() {
         Err(DebugError::Refused)
     );
 }
+
+#[test]
+fn resets_and_disc_changes_restart_running_chains_only() {
+    let query = fixture::vram_chains();
+    let mut session = disc();
+    session.md_set_transfer_chains(true).unwrap();
+    let changes: [fn(&mut Session); 3] = [
+        |session| session.reset(top_host_api::ResetKind::Soft).unwrap(),
+        |session| session.set_ejected(true).unwrap(),
+        // One past the last disc leaves the drive empty.
+        |session| session.set_image_index(1).unwrap(),
+    ];
+    let mut segment = session.md_transfer_chains(&query).unwrap().segment;
+    for change in changes {
+        change(&mut session);
+        let after = session.md_transfer_chains(&query).unwrap();
+        assert!(after.running && after.segment > segment);
+        segment = after.segment;
+    }
+    session.md_set_transfer_chains(false).unwrap();
+    let frozen = session.md_transfer_chains(&query).unwrap();
+    // The machine has not run, so the first reset is still pending.
+    for change in &changes[1..] {
+        change(&mut session);
+        assert_eq!(session.md_transfer_chains(&query).unwrap(), frozen);
+    }
+}

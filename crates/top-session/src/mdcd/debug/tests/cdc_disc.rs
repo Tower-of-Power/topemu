@@ -220,3 +220,35 @@ fn integrity_mode_refuses_and_discards_the_chains() {
         Err(DebugError::Unavailable)
     );
 }
+
+#[test]
+fn resets_and_disc_changes_restart_running_chains_only() {
+    let query = fixture::vram_chains();
+    let mut session = disc();
+    session.md_set_transfer_chains(true).unwrap();
+    let changes: [fn(&mut Session); 3] = [
+        |session| session.reset(top_host_api::ResetKind::Soft).unwrap(),
+        |session| {
+            session
+                .apply_media_event(crate::CdSwap::Tray(true))
+                .unwrap();
+        },
+        // One past the last disc leaves the drive empty.
+        |session| session.apply_media_event(crate::CdSwap::Disc(1)).unwrap(),
+    ];
+    for change in changes {
+        assert!(run(&mut session).is_none());
+        let before = chains(&session);
+        assert!(before.running && before.revision > 0);
+        change(&mut session);
+        let after = chains(&session);
+        assert!(after.running && after.segment > before.segment);
+        assert_eq!((after.cut, after.revision), (session.cut(), 0));
+    }
+    session.md_set_transfer_chains(false).unwrap();
+    let frozen = chains(&session);
+    for change in changes {
+        change(&mut session);
+        assert_eq!(session.md_transfer_chains(&query).unwrap(), frozen);
+    }
+}

@@ -106,7 +106,7 @@ impl<M: top_state::Stateful> MarsDebugger<M, true> {
             return;
         }
         self.cdc.retain(system.cut(), self.exec.obs.cdc.take());
-        self.commit_chains(system.cut());
+        self.commit_chains(system.cut(), system.next_md_tick());
         let Some(log) = &mut self.cdl else { return };
         let mut capture = self
             .exec

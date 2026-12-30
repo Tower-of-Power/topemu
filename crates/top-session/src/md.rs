@@ -448,6 +448,7 @@ impl NativeSession<Md> {
             HostEventKind::Reset(ResetKind::Soft) => {
                 self.system.submit_soft_reset(at).map_err(event_error)?;
                 self.staging.debug.clear_memory_search();
+                self.staging.debug.chains.disturbed();
                 if at == cut {
                     self.clear_rewind();
                     self.note_reset(at);

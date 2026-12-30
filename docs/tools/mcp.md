@@ -1811,16 +1811,18 @@ md.transfer_chains {"store":"vram","start":8192,"end":8224}
 - `action` is `view` (default), `start`, which replaces the history, or
   `stop`, which freezes it. A frozen history keeps its `cut` and chains
   while the machine runs on. It ends with the next start, a restored state,
-  a rewind or a power cycle. A debugger edit or a soft reset restarts a
-  running capture, because it changes memory out of its sight.
+  a rewind or a power cycle. A debugger edit, a soft reset, a tray change or a
+  disc change restarts a running capture. There is no `clear`: `start` drops
+  the old history.
 - `store` selects a destination: `work_ram`, `sound_ram`, `prg_ram`,
   `word_ram`, `pcm_ram`, `vram`, `cram`, `vsram`, `sdram`, `frame0`,
   `frame1`, `palette` or `dreq_fifo`. `start` and `end` are physical byte
-  offsets in it and clip the chains. `min_hops` and `max_hops` filter by
-  length. A query without a range lists only bytes that a transfer brought,
+  offsets in it and clip the chains. `min_hops` and `max_hops` filter by the
+  number of known hops, including those that `depth` leaves out. A query without a range lists only bytes that a transfer brought,
   a query with one also lists the others, with no hops.
 - The response schema is `topemu.md.transfer-chains/1`. `records` is ordered
-  by store and offset. Pass `page.next` as `cursor` with the same filters.
+  by store and offset. Pass `page.next` as `cursor` with the same filters. A
+  cursor that does not start a record under the filters given is refused.
   Running, starting or restarting the capture invalidates the cursor.
 - A record covers `bytes` successive bytes with one history. `hops` runs from
   the newest transfer to the oldest, and `transfer` strictly decreases. Each
@@ -1839,8 +1841,8 @@ md.transfer_chains {"store":"vram","start":8192,"end":8224}
   - `origin`: read-only memory, in `span`.
   - `cpu_write`: `cpu`, `pc` and time of a value that was not a followed copy.
   - `generated`: a VDP fill, a 32X autofill or the stamp engine, in `by`.
-  - `unresolved`: the bytes were there before the capture, or their source
-    is not observed.
+  - `unresolved`: the bytes were there before the capture, their source is
+    not observed, or a RAM cheat or a PCM reset changed them.
   - `loss`: observations were lost since, counted in `counters`.
   - `evicted`: the next transfer left the history of 65,536 transfers.
   - `depth`: `depth` (default 16, up to 64) stopped the walk.
@@ -1849,8 +1851,10 @@ md.transfer_chains {"store":"vram","start":8192,"end":8224}
   or an SH-2 end at `cpu_write`.
 - These sources have no known writer: cartridge ROM and COMM read by an SH-2
   DMAC, the framebuffer read by the main 68000, and VDP DMA from the Mega CD
-  BIOS or PRG RAM window. The first word of a VDP DMA from Word RAM is the
-  one the gate array had latched before, so it is unresolved.
+  BIOS or PRG RAM window.
+- The first word of a VDP DMA from Word RAM is the one the gate array had
+  latched before. The latch outlives a DMA, so that word resolves to the last
+  word of the DMA before it. It is unresolved when the capture saw none.
 - An SH-2 on the peer profile can write SDRAM slightly ahead of the cut.
 
 ### Code and data log

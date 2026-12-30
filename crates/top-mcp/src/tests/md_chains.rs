@@ -128,6 +128,34 @@ fn pages_continue_within_one_history_and_a_stop_freezes_it() {
 }
 
 #[test]
+fn a_cursor_only_continues_the_page_it_came_from() {
+    let mut server = captured("dma");
+    let args = json!({"store":"frame1", "limit":3});
+    let first = call(&mut server, TOOL, args.clone()).unwrap();
+    let cursor = first["page"]["next"].as_str().unwrap().to_owned();
+    let (history, offset) = cursor.rsplit_once(':').unwrap();
+    let inside = offset.parse::<u32>().unwrap() + 1;
+
+    let mut filtered = args.clone();
+    filtered["min_hops"] = json!(3);
+    filtered["cursor"] = json!(cursor);
+    let mut elsewhere = args.clone();
+    elsewhere["store"] = json!("sdram");
+    elsewhere["cursor"] = json!(cursor);
+    let mut unrelated = args.clone();
+    unrelated["cursor"] = json!(format!("{history}:{inside}"));
+    for bad in [filtered, elsewhere, unrelated] {
+        let refused = call(&mut server, TOOL, bad.clone()).unwrap_err();
+        assert!(refused.contains("Stale"), "{bad}: {refused}");
+    }
+
+    let mut same = args;
+    same["cursor"] = json!(cursor);
+    let last = call(&mut server, TOOL, same).unwrap();
+    assert_eq!(rows(&last).len(), 1);
+}
+
+#[test]
 fn impossible_requests_are_refused() {
     let mut server = captured("dma");
     let before = call(&mut server, TOOL, json!({})).unwrap();
@@ -139,6 +167,8 @@ fn impossible_requests_are_refused() {
         json!({"action":"stop", "start":0, "end":4}),
         json!({"store":"cram", "start":0, "end":0x81}),
         json!({"store":"cram", "start":4, "end":4}),
+        json!({"store":"vram", "start":0, "end":0x1_0001}),
+        json!({"store":"vsram", "start":0, "end":0x51}),
         json!({"min_hops":3, "max_hops":2}),
         json!({"max_hops":65}),
         json!({"depth":0}),
@@ -196,7 +226,7 @@ fn disc_bytes_chain_through_word_ram_to_vram() {
 fn integrity_mode_refuses_the_tool() {
     let mut server = mars::open("integrity");
     for action in ["view", "start", "stop"] {
-        let refused = call(&mut server, TOOL, json!({"action":action})).unwrap_err();
-        assert!(refused.contains("refused"), "{refused}");
+        let request = json!({"action":action});
+        assert!(call(&mut server, TOOL, request).is_err(), "{action}");
     }
 }

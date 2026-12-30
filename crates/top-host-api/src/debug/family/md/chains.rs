@@ -91,12 +91,13 @@ impl MdChainStore {
     pub const fn tracked_bytes(self) -> Option<u32> {
         Some(match self {
             Self::Program | Self::Bios | Self::Sram | Self::Backup => return None,
-            Self::WorkRam | Self::PcmRam => 0x1_0000,
+            Self::WorkRam | Self::PcmRam | Self::Vram => 0x1_0000,
             Self::SoundRam => 0x2000,
             Self::PrgRam => 0x8_0000,
             Self::WordRam | Self::Sdram => 0x4_0000,
-            Self::Vram | Self::Frame0 | Self::Frame1 => 0x2_0000,
-            Self::Cram | Self::Vsram => 0x80,
+            Self::Frame0 | Self::Frame1 => 0x2_0000,
+            Self::Cram => 0x80,
+            Self::Vsram => 0x50,
             Self::Palette => 0x200,
             Self::DreqFifo => 16,
         })
@@ -303,7 +304,7 @@ pub enum MdChainEnd {
     Loss,
     /// The next transfer left the bounded history.
     Evicted,
-    /// The query's depth stopped the walk before a further known transfer.
+    /// The query's depth left out further known transfers.
     Depth,
 }
 
@@ -344,9 +345,11 @@ pub struct MdChainQuery {
     pub store: Option<MdChainStore>,
     /// Physical bytes of `store`. Chains are clipped to it.
     pub range: Option<Range<u32>>,
+    /// Known hops of the whole chain, whatever `depth` lists of them. A chain
+    /// of more than [`MD_CHAIN_DEPTH`] counts as one of that many.
     pub min_hops: u32,
     pub max_hops: u32,
-    /// Hops to follow before ending with [`MdChainEnd::Depth`].
+    /// Hops to list. A longer chain ends with [`MdChainEnd::Depth`].
     pub depth: u32,
     pub limit: usize,
     /// Resume at [`MdTransferChains::next`] of an earlier page. Only valid
@@ -458,6 +461,11 @@ mod tests {
         };
         assert!(of(MdChainStore::Cram, Some(0..0x80)).is_valid());
         assert!(!of(MdChainStore::Cram, Some(0..0x81)).is_valid());
+        // The VDP has 64 KiB of VRAM and 40 words of VSRAM.
+        assert!(of(MdChainStore::Vram, Some(0..0x1_0000)).is_valid());
+        assert!(!of(MdChainStore::Vram, Some(0..0x1_0001)).is_valid());
+        assert!(of(MdChainStore::Vsram, Some(0..0x50)).is_valid());
+        assert!(!of(MdChainStore::Vsram, Some(0..0x51)).is_valid());
         assert!(!of(MdChainStore::Cram, Some(4..4)).is_valid());
         assert!(!of(MdChainStore::Program, None).is_valid());
         let bare = MdChainQuery {

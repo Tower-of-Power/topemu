@@ -114,7 +114,7 @@ fn query(args: &Args) -> Result<MdChainQuery> {
 }
 
 /// `end` is absent where the bytes are not one ascending run.
-fn span_json(span: &MdChainSpan, bytes: u32) -> Value {
+fn span_json(span: MdChainSpan, bytes: u32) -> Value {
     let last = span.offset(bytes.saturating_sub(1));
     json!({
         "store": span.store.name(),
@@ -142,8 +142,8 @@ fn hop_json(hop: &MdChainHop, bytes: u32) -> Value {
         "cpu": cpu,
         "channel": channel,
         "pc": hop.pc,
-        "source": hop.source.as_ref().map(|span| span_json(span, bytes)),
-        "destination": span_json(&hop.destination, bytes),
+        "source": hop.source.map(|span| span_json(span, bytes)),
+        "destination": span_json(hop.destination, bytes),
         "offset": hop.offset,
         "length": hop.length,
         "sampled": hop.sampled.map(cut_json),
@@ -160,7 +160,7 @@ fn end_json(end: &MdChainEnd, bytes: u32) -> Value {
             "end": u32::from(source.offset) + bytes,
             "sector": source.sector.to_string(),
         }),
-        MdChainEnd::Origin(span) => json!({"span": span_json(span, bytes)}),
+        MdChainEnd::Origin(span) => json!({"span": span_json(*span, bytes)}),
         MdChainEnd::CpuWrite { cpu, pc, at } => json!({
             "cpu": cpu.name(),
             "pc": pc,
@@ -177,7 +177,7 @@ fn end_json(end: &MdChainEnd, bytes: u32) -> Value {
 
 fn chain_json(chain: &MdTransferChain) -> Value {
     json!({
-        "destination": span_json(&chain.destination, chain.bytes),
+        "destination": span_json(chain.destination, chain.bytes),
         "bytes": chain.bytes,
         "hops": chain
             .hops
@@ -237,8 +237,12 @@ pub(crate) fn chains(server: &mut Server, args: &Args) -> Result<Output> {
         }
         query.from = cursor.as_ref().map(|cursor| cursor.from);
         let view = history(probe, &query)?;
+        // A page starts on the chain that did not fit in the one before, so
+        // other filters or a made-up offset do not match.
         let stale = cursor.is_some_and(|cursor| {
+            let first = view.chains.first().map(|chain| chain.destination);
             (cursor.segment, cursor.revision) != (view.segment.0, view.revision)
+                || first.map(|to| (to.store, to.start)) != Some(cursor.from)
         });
         if stale {
             return Err(ToolError::new("Stale or unmatched chain cursor."));

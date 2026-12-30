@@ -614,7 +614,11 @@ impl<const CD: bool> Observer for Breakpoints<CD> {
     const RULE_EVENTS: bool = false;
     type Reason = Vec<RuleMatch<StopDetail>>;
     fn event(&mut self, _: u8, _: &top_core::Event) {}
-    fn apply(&mut self, _: u16, _: &top_core::Apply) {}
+    fn apply(&mut self, storage: u16, effect: &top_core::Apply) {
+        if let Some(chains) = &mut self.chains {
+            chains.get_mut().applied(storage, effect);
+        }
+    }
 
     fn wants_mcd_cdc(&self) -> bool {
         self.cdc.is_some() || self.chains.is_some()
@@ -935,9 +939,10 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
             .map(RefCell::new);
     }
 
-    pub(crate) fn commit_chains(&mut self, cut: Time) {
+    /// `md` is the first Mega Drive tick at or after `cut`.
+    pub(crate) fn commit_chains(&mut self, cut: Time, md: Time) {
         let pass = self.exec.obs.chains.take().map(RefCell::into_inner);
-        self.chains.retain(cut, pass);
+        self.chains.retain(cut, md, pass);
     }
 
     pub(crate) fn trace_config(&self) -> Option<TraceConfig> {

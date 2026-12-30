@@ -1263,6 +1263,7 @@ impl MediaControl for NativeSession<S32xCd> {
 
     fn set_ejected(&mut self, open: bool) -> Result<(), ControlError> {
         self.system.set_x32cd_tray(open);
+        self.disc_changed();
         Ok(())
     }
 
@@ -1273,7 +1274,18 @@ impl MediaControl for NativeSession<S32xCd> {
         }
         self.system
             .select_x32cd_disc((index < count).then_some(index))
-            .map_err(|_| ControlError::Refused)
+            .map_err(|_| ControlError::Refused)?;
+        self.disc_changed();
+        Ok(())
+    }
+}
+
+impl NativeSession<S32xCd> {
+    /// A sector number may name another disc from here on.
+    fn disc_changed(&mut self) {
+        if let Some(debug) = &mut self.staging.debugger {
+            debug.chains.disturbed();
+        }
     }
 }
 

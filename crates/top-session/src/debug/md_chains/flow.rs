@@ -10,7 +10,11 @@ use super::{
     Buffered, By, Operand, Pass, SH_DMAC, Spans, Step, VDP_DMA, cpu, linear, mars_store, span,
 };
 use crate::mdcd::debug::cdc;
-use alloc::{boxed::Box, collections::VecDeque, vec, vec::Vec};
+use alloc::{
+    boxed::Box,
+    collections::{BTreeSet, VecDeque},
+    vec::Vec,
+};
 use core::ops::Range;
 use top_core::{
     Time, VdpDmaKind, VdpFifoEvent, VdpSpace,
@@ -20,8 +24,9 @@ use top_core::{
     },
 };
 use top_host_api::{
-    MdCdcSource, MdChainCpu, MdChainDevice, MdChainEnd, MdChainHop, MdChainHopKind as Kind,
-    MdChainLayout, MdChainQuery, MdChainSpan, MdChainStore, MdTransferChain,
+    MD_CHAIN_DEPTH, MdCdcSource, MdChainCpu, MdChainDevice, MdChainEnd, MdChainHop,
+    MdChainHopKind as Kind, MdChainLayout, MdChainQuery, MdChainSpan, MdChainStore,
+    MdTransferChain,
 };
 
 const ROWS: usize = 1 << 16;
@@ -203,6 +208,12 @@ impl Plane {
             page[offset as usize % PAGE] = owner;
         }
     }
+
+    fn fill(&mut self, owner: Owner, baseline: Owner) {
+        for page in &mut self.0 {
+            *page = (owner != baseline).then(|| Box::new([owner; PAGE]));
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -327,6 +338,13 @@ fn planes() -> Vec<Plane> {
         .collect()
 }
 
+/// Most bytes the owner maps and the transfer rows can take.
+#[cfg(test)]
+pub(super) fn footprint() -> (usize, usize) {
+    let pages: usize = planes().iter().map(|plane| plane.0.len()).sum();
+    (pages * size_of::<[Owner; PAGE]>(), ROWS * size_of::<Row>())
+}
+
 /// Layout of a run whose transfer is not known.
 fn natural(store: MdChainStore, offset: u32) -> MdChainSpan {
     let layout = if store == MdChainStore::Vram {
@@ -416,11 +434,19 @@ impl Flow {
         }
     }
 
-    pub(super) fn retain(&mut self, pass: &mut Pass, cut: Time) {
+    /// Something out of sight wrote `cells`.
+    pub(super) fn forget(&mut self, cells: BTreeSet<(MdChainStore, u32)>) {
+        for (store, offset) in cells {
+            self.planes[store as usize].set(offset, Owner::Unknown, self.baseline);
+        }
+    }
+
+    /// Replay the pass and the framebuffer commits before tick `md`.
+    pub(super) fn retain(&mut self, pass: &mut Pass, md: Time) {
         for step in pass.steps.drain(..) {
             self.apply(step);
         }
-        if let Some(edge) = cut.edge.checked_sub(1) {
+        if let Some(edge) = md.edge.checked_sub(1) {
             self.drain(edge);
         }
         let lost = core::mem::take(&mut pass.lost);
@@ -560,6 +586,9 @@ impl Flow {
                 copy,
             } => self.mars(&beat, store, pc, copy),
             Step::Fill(fill) => self.fill(fill),
+            Step::PcmClear => {
+                self.planes[MdChainStore::PcmRam as usize].fill(Owner::Unknown, self.baseline);
+            }
         }
     }
 
@@ -1018,8 +1047,7 @@ impl Flow {
             owner.update(next);
             bytes += 1;
         }
-        let (hops, end) = self.walk(owner, query.depth);
-        let count = u32::try_from(hops.len()).unwrap_or(u32::MAX);
+        let (hops, count, end) = self.walk(owner, query.depth);
         (query.min_hops..=query.max_hops)
             .contains(&count)
             .then_some(MdTransferChain {
@@ -1030,16 +1058,24 @@ impl Flow {
             })
     }
 
-    fn walk(&self, mut owner: Owner, depth: u32) -> (Vec<MdChainHop>, MdChainEnd) {
-        let mut hops = vec![];
+    /// The first `depth` hops, the number of known ones up to the deepest
+    /// chain, and why the list ends.
+    fn walk(&self, mut owner: Owner, depth: u32) -> (Vec<MdChainHop>, u32, MdChainEnd) {
+        let mut hops = Vec::new();
+        let mut count = 0;
         let end = loop {
             match owner {
-                Owner::Hop { .. } if hops.len() >= depth as usize => break MdChainEnd::Depth,
                 Owner::Hop { seq, index } => {
                     let Some(row) = self.row(seq) else {
                         break MdChainEnd::Evicted;
                     };
-                    hops.push(row.hop(index));
+                    if count == MD_CHAIN_DEPTH {
+                        break MdChainEnd::Depth;
+                    }
+                    if count < depth {
+                        hops.push(row.hop(index));
+                    }
+                    count += 1;
                     owner = row.link.advance(index);
                 }
                 Owner::Unknown => break MdChainEnd::Unresolved,
@@ -1055,6 +1091,11 @@ impl Flow {
                 Owner::Generated { by, at } => break MdChainEnd::Generated { by, at },
             }
         };
-        (hops, end)
+        let end = if count > depth {
+            MdChainEnd::Depth
+        } else {
+            end
+        };
+        (hops, count, end)
     }
 }

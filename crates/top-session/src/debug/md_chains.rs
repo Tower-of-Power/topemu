@@ -18,12 +18,20 @@
 //! 2. A VDP data-port write or DMA beat waits in a four-word FIFO. Its source
 //!    is what the bus sampled, not what the memory holds when it drains.
 //! 3. A bus DMA from Word RAM on a CD board delivers the word of the previous
-//!    beat: the first beat delivers whatever the gate array latched last.
+//!    beat. The latch outlives the DMA, so a first beat delivers the last word
+//!    an earlier DMA latched, and is unresolved when none was observed.
 //! 4. An SH-2 write to the framebuffer commits when the 32X VDP drains its
 //!    write buffer. A DMAC block of four longs reads all of them first.
 //! 5. An SH-2 may run SDRAM accesses ahead of the other processors. Those are
 //!    the accesses the machine really made in that order, so the replay
 //!    keeps it.
+//! 6. A PCM reset by the Sub CPU clears all of wave RAM in one step.
+//!
+//! RAM cheats change Work and Sound RAM between runs, out of the observers'
+//! sight. The bytes they set lose their owner with the next retained pass.
+//!
+//! Memory on a 64-bit host: the owner maps take at most 47 MiB, the transfer
+//! rows 9 MiB and the accesses of one run 32 MiB. A test asserts all three.
 //!
 //! Not followed: `MOVEM` and values that pass through registers, SH-2
 //! processor copies, CDC host-port reads, 68000 reads of the framebuffer, and
@@ -40,10 +48,11 @@ mod flow;
 #[cfg(test)]
 mod tests;
 
-use alloc::{boxed::Box, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeSet, vec::Vec};
 use flow::Flow;
 use top_core::{
-    CycleKind, CycleStatus, InputKind, MdRam, MdRamWrite, ProbeEvent, Size, Time, VdpFifoEvent,
+    Apply, CycleKind, CycleStatus, InputKind, MdRam, MdRamWrite, ProbeEvent, Size, SourceId,
+    Storage, Time, VdpFifoEvent,
     observe::{
         MarsFill, MarsTransfer, MdCartByte, MdOrigin, StoreId, mars,
         mcd::{self, CdcEvent, WordAccess, WordView},
@@ -59,6 +68,9 @@ const STEPS: usize = 1 << 18;
 const VDP_DMA: u8 = 2;
 const SH_DMAC: u8 = 5;
 const SUB: u8 = 7;
+/// The Sub 68000 as the Mega-CD names it in storage events. The 32X CD
+/// already uses [`SUB`] there.
+const CD_SUB: u8 = 3;
 
 const fn span(store: MdChainStore, start: u32, layout: MdChainLayout) -> MdChainSpan {
     MdChainSpan {
@@ -156,6 +168,7 @@ enum Step {
         copy: Option<Operand>,
     },
     Fill(MarsFill),
+    PcmClear,
 }
 
 /// Progress of one memory-to-memory `MOVE`.
@@ -179,11 +192,14 @@ impl Move {
             3 => (2, 1),
             _ => return Self::default(),
         };
-        let memory = |mode: u16, register: u16| {
-            matches!(mode & 7, 2..=6) || mode & 7 == 7 && register & 7 <= 1
+        // Mode 7 holds the two absolute modes, then the PC-relative ones, which
+        // only a source can have, then the immediate.
+        let memory = |mode: u16, register: u16, last: u16| {
+            matches!(mode & 7, 2..=6) || mode & 7 == 7 && register & 7 <= last
         };
         let mode = opcode >> 6 & 7;
-        if !memory(opcode >> 3, opcode) || !memory(mode, opcode >> 9) || units == 2 && mode == 4 {
+        let copies = memory(opcode >> 3, opcode, 3) && memory(mode, opcode >> 9, 1);
+        if !copies || units == 2 && mode == 4 {
             return Self::default();
         }
         Self {
@@ -583,6 +599,48 @@ impl Pass {
     pub(crate) fn fill(&mut self, fill: MarsFill) {
         self.push(Step::Fill(fill));
     }
+
+    /// A PCM reset writes every byte of wave RAM in address order. The first
+    /// one stands for all. DMA from the CDC also reports here, and is followed
+    /// through its own events.
+    pub(crate) fn applied(&mut self, storage: u16, effect: &Apply) {
+        if storage == Storage::CdWaveRam as u16
+            && effect.addr == 0
+            && matches!(effect.source, SourceId::Master(CD_SUB | SUB))
+        {
+            self.push(Step::PcmClear);
+        }
+    }
+}
+
+/// Cells of Work and Sound RAM set by cheats.
+#[derive(Default)]
+struct Cheated(BTreeSet<(MdChainStore, u32)>);
+
+impl Cheated {
+    /// All `bytes` at a 68000 address, or none where they leave the memory.
+    fn mark(&mut self, address: u32, bytes: u32) {
+        for (store, base) in [
+            (MdChainStore::WorkRam, 0xff_0000),
+            (MdChainStore::SoundRam, 0xa0_0000),
+        ] {
+            let len = store.tracked_bytes().unwrap_or(0);
+            let start = address.checked_sub(base).filter(|at| at + bytes <= len);
+            if let Some(start) = start {
+                self.0.extend((start..start + bytes).map(|at| (store, at)));
+            }
+        }
+    }
+}
+
+impl top_cheats::Memory for Cheated {
+    fn write_byte(&mut self, address: u32, _: u8) {
+        self.mark(address, 1);
+    }
+
+    fn write_word(&mut self, address: u32, _: [u8; 2]) {
+        self.mark(address, 2);
+    }
 }
 
 /// A framebuffer write already in the 32X VDP's buffer when recording began.
@@ -604,6 +662,8 @@ struct Log {
     cd: bool,
     /// Idle between runs. The observer holds it during one.
     pass: Option<Box<Pass>>,
+    /// Set since the last retained pass.
+    cheated: Cheated,
     flow: Box<Flow>,
 }
 
@@ -626,6 +686,7 @@ impl Recorder {
             revision: 0,
             cd,
             pass: Some(Box::new(Pass::new(cd, STEPS))),
+            cheated: Cheated::default(),
             flow: Box::new(Flow::new()),
         });
     }
@@ -660,6 +721,14 @@ impl Recorder {
         }
     }
 
+    /// Cheats set RAM just before a run. Only a retained run shows it, since
+    /// any other one takes its machine back.
+    pub(crate) fn patched(&mut self, patches: &top_cheats::Patches) {
+        if let Some(log) = self.log.as_mut().filter(|log| log.running) {
+            top_cheats::apply_ram(top_cheats::System::MegaDrive, patches, &mut log.cheated);
+        }
+    }
+
     pub(crate) fn detach(&mut self) {
         self.log = None;
     }
@@ -684,11 +753,15 @@ impl Recorder {
         Some(pass)
     }
 
-    pub(crate) fn retain(&mut self, cut: Time, pass: Option<Box<Pass>>) {
+    /// Fold a pass that ended at `cut`. `md` is the first Mega Drive tick at
+    /// or after it, the clock of the framebuffer commits. A CD deadline can
+    /// put the cut itself between two ticks.
+    pub(crate) fn retain(&mut self, cut: Time, md: Time, pass: Option<Box<Pass>>) {
         let (Some(log), Some(mut pass)) = (&mut self.log, pass) else {
             return;
         };
-        log.flow.retain(&mut pass, cut);
+        log.flow.forget(core::mem::take(&mut log.cheated.0));
+        log.flow.retain(&mut pass, md);
         log.pass = Some(pass);
         log.through = cut;
         log.revision += 1;

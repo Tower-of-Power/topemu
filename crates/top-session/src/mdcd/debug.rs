@@ -518,7 +518,11 @@ impl Observer for McdObserver {
 
     fn event(&mut self, _: u8, _: &top_core::Event) {}
 
-    fn apply(&mut self, _: u16, _: &top_core::Apply) {}
+    fn apply(&mut self, storage: u16, effect: &top_core::Apply) {
+        if let Some(chains) = &mut self.chains {
+            chains.get_mut().applied(storage, effect);
+        }
+    }
 
     fn wants_pc_registers(&self, master: u8, _: u32) -> bool {
         self.capture.as_ref().is_some_and(|capture| {
@@ -742,7 +746,14 @@ impl McdDebugger {
         self.reset_cdl(cut);
     }
 
-    pub(super) fn reset_cdl(&mut self, cut: Time) {
+    /// The console was reset at `cut`.
+    pub(super) fn soft_reset(&mut self, cut: Time) {
+        self.clear_search();
+        self.reset_cdl(cut);
+        self.chains.disturbed();
+    }
+
+    fn reset_cdl(&mut self, cut: Time) {
         self.cdl_access = self.cdl.as_mut().map(|log| {
             self.cdl_epoch = self.cdl_epoch.wrapping_add(1);
             log.clear(cut);
@@ -1025,7 +1036,9 @@ pub(crate) fn play(
     }
     debug.cdc.retain(system.cut(), debug.exec.obs.cdc.take());
     let chains = debug.exec.obs.chains.take().map(RefCell::into_inner);
-    debug.chains.retain(system.cut(), chains);
+    debug
+        .chains
+        .retain(system.cut(), system.next_md_tick(), chains);
     debug.commit_trace(system);
     let cut = system.cut();
     let mut reason = match outcome {

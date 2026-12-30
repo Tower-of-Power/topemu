@@ -246,7 +246,7 @@ pub(crate) struct DebugState {
     dma_fifo: Option<dma_fifo::DmaFifoLog>,
     dma_fifo_epoch: u64,
     dma_segment: u64,
-    chains: md_chains::Recorder,
+    pub(crate) chains: md_chains::Recorder,
     bus_irq: Option<bus_irq::BusIrqLog>,
     bus_irq_epoch: u64,
     vdp_raster: Option<vdp_raster::Log>,
@@ -387,17 +387,13 @@ impl DebugState {
                 }));
             self.observed_until = Some(system.cut());
         }
-        // The DMA/FIFO observer carries the pass.
-        if let Some(log) = &mut self.dma_fifo {
-            log.chains = self.chains.begin(system.cut(), Vec::new);
-        }
     }
 
     /// Fold what the last observed run collected.
     fn finish_observed(&mut self, cut: Time) {
         self.apply_dma_fifo_writers();
         let pass = self.dma_fifo.as_mut().and_then(|log| log.chains.take());
-        self.chains.retain(cut, pass);
+        self.chains.retain(cut, cut, pass);
         self.observed_until = Some(cut);
     }
 
@@ -505,9 +501,9 @@ impl DebugState {
 
     /// Like [`Self::loaded`], plus the §6 savestate-load clearing of
     /// locks, freezes and pending edits.
-    pub(crate) fn loaded_clearing(&mut self) {
+    pub(crate) fn loaded_clearing(&mut self, cut: Time) {
         self.clear_locks();
-        self.loaded();
+        self.loaded(cut);
     }
     fn allocate(&mut self) -> Result<u64, DebugError> {
         let id = self.next_id;
@@ -536,12 +532,11 @@ impl DebugState {
         }
     }
 
-    pub(crate) fn loaded(&mut self) {
+    /// The machine now stands at `cut` of another timeline.
+    pub(crate) fn loaded(&mut self, cut: Time) {
         self.cdl_access = self.cdl.as_ref().map(|_| Arc::new(()));
         self.reset_dma_history();
-        // The next observed run finds its real start.
-        self.chains
-            .reset_timeline(self.observed_until.unwrap_or_default());
+        self.chains.reset_timeline(cut);
         self.clear_memory_search();
         if let Some(console) = &mut self.console {
             console.new_history();
@@ -803,6 +798,11 @@ impl DebugState {
         use top_core::RunOutcome as Core;
         loop {
             self.observe_from(system);
+            // The DMA/FIFO observer carries the pass. Only a run takes it: a
+            // step observes its start ahead of the run.
+            if let Some(log) = &mut self.dma_fifo {
+                log.chains = self.chains.begin(system.cut(), Vec::new);
+            }
             let armed = self.armed();
             let collecting = !armed && self.collecting();
             let collectors = (self.bus_irq.as_mut(), self.vdp_raster.as_mut());

@@ -48,7 +48,7 @@ fn main_poll_register(req: &CycleReq, address: u32) -> Option<u32> {
     (req.master == crate::MasterSlot::M68000 as u8
         && req.kind == CycleKind::Read
         && (0xa1_2000..=0xa1_20ff).contains(&address)
-        && matches!(offset, 0x0e | 0x20..=0x2e))
+        && matches!(offset, 2 | 0x0e | 0x20..=0x2e))
     .then_some(offset)
 }
 
@@ -165,10 +165,11 @@ impl CdPlayView<'_> {
                         && !self.c.gate.ifl2
                         && !req.kind.is_write()
                 }
-                // Word RAM status and Main's command mailbox.
-                2 | 0x10..=0x1e => !req.kind.is_write(),
-                // Sub's flags and status can change within a slice. Catch Sub
-                // up before reading them, as for live CDC state or the stopwatch.
+                // Main's command mailbox.
+                0x10..=0x1e => !req.kind.is_write(),
+                // Sub's flags and status and the Word RAM mode and owner can
+                // change within a slice. Catch Sub up before reading them, as
+                // for live CDC state or the stopwatch.
                 // Other writes and reserved accesses also use the outer path.
                 _ => false,
             };
@@ -1140,7 +1141,8 @@ impl CdPlayView<'_> {
         self.finish_crossings::<PAC>(t, md_time, owned_before, true)
     }
 
-    /// Earliest MD edge where a Sub write could change a repeated COMM read.
+    /// Earliest MD edge where a Sub write could change a repeated read of
+    /// COMM or of the Word RAM status.
     /// The lookahead executes only private reads, stops before any other bus
     /// request, and saves the resulting private prefix only at a normal bound.
     fn comm_poll_bound(

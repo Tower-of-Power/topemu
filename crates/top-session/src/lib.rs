@@ -566,6 +566,7 @@ where
             return;
         }
         if self.system.apply_cheats_field(&self.cheats) {
+            System::<C>::cheats_applied(&mut self.staging, &self.cheats);
             self.integrity_gate.record_outside_write();
         }
     }
