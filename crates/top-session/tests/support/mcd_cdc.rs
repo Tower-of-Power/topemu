@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Synthetic data disc and BIOS that drain the CDC through every strobe.
 //!
-//! The Sub 68000 plays from LBA 16, lets the decoder store two sectors from
+//! The disc holds an ISO 9660 volume with two files, `DATA/STAGE.BIN` at LBA
+//! 20 to 22 and `MAIN.BIN` at 23. The first ends 40 bytes into LBA 22.
+//!
+//! The Sub 68000 plays from LBA 22, lets the decoder store two sectors from
 //! ring address 0, stops it and then moves, in order:
 //!
 //! 1. 64 bytes of ring $0010 to PRG RAM $8000,
@@ -18,11 +21,12 @@ use top_core::{
     CD_BIOS_LEN, CdBios, CdBiosStatus, CdMedia, CdModel, CdRegion, CdSector, CdTrack, S32xFirmware,
 };
 use top_host_api::{
-    MdCdcFormat, MdCdcProvenance, MdCdcTransferKind as Kind, MdOverlays, evidence::StoreId,
+    MdCdcFormat, MdCdcProvenance, MdCdcTransferKind as Kind, MdDiscFiles, MdDiscFilesStatus,
+    MdOverlays, evidence::StoreId,
 };
 
 /// First sector the Sub reads.
-pub const LBA: i32 = 16;
+pub const LBA: i32 = 22;
 /// Whole fields after power-on that end before the first sector arrives. The
 /// seek to [`LBA`] takes at least ten drive frames of 1/75 s.
 pub const SEEK_FIELDS: usize = 7;
@@ -42,6 +46,23 @@ pub const ROUTES: [(Kind, i32, u16, u32); 7] = [
     (Kind::WordDma, LBA, 32, 16),
 ];
 
+pub const STAGE: &str = "DATA/STAGE.BIN;1";
+pub const MAIN: &str = "MAIN.BIN;1";
+/// First sector and length of [`STAGE`] and [`MAIN`].
+pub const STAGE_EXTENT: (u32, u32) = (20, 2 * 2048 + 40);
+pub const MAIN_EXTENT: (u32, u32) = (23, 2048);
+/// File offset and length each of [`ROUTES`] takes from [`STAGE`], from its
+/// first byte on. Error correction and headers belong to no file.
+pub const FILES: [Option<(u64, u32)>; 7] = [
+    Some((4096, 40)),
+    None,
+    None,
+    Some((4096, 9)),
+    Some((4100, 4)),
+    Some((4104, 4)),
+    Some((4112, 16)),
+];
+
 const SUB: u16 = 0x100;
 const LEAD_OUT: u32 = 200;
 
@@ -58,9 +79,69 @@ fn edc(bytes: &[u8]) -> u32 {
     })
 }
 
-/// Raw Mode 1 sector. Its data depends on the frame and the offset. The one
-/// after [`LBA`] has a wrong error detection code.
+pub fn both(value: u32) -> [u8; 8] {
+    let mut bytes = [0; 8];
+    bytes[..4].copy_from_slice(&value.to_le_bytes());
+    bytes[4..].copy_from_slice(&value.to_be_bytes());
+    bytes
+}
+
+/// ISO 9660 directory record.
+pub fn record(name: &[u8], flags: u8, (lba, bytes): (u32, u32)) -> Vec<u8> {
+    let length = (33 + name.len()).next_multiple_of(2);
+    let mut record = vec![0; length];
+    record[0] = u8::try_from(length).unwrap();
+    record[2..10].copy_from_slice(&both(lba));
+    record[10..18].copy_from_slice(&both(bytes));
+    record[25] = flags;
+    record[28..32].copy_from_slice(&[1, 0, 0, 1]);
+    record[32] = u8::try_from(name.len()).unwrap();
+    record[33..33 + name.len()].copy_from_slice(name);
+    record
+}
+
+/// Contents of a one-sector directory at `lba`.
+pub fn directory(lba: u32, parent: u32, entries: &[Vec<u8>]) -> Vec<u8> {
+    let mut bytes = record(&[0], 2, (lba, 2048));
+    bytes.extend(record(&[1], 2, (parent, 2048)));
+    bytes.extend(entries.concat());
+    bytes
+}
+
+/// Contents of the volume's own sectors.
+pub fn volume(lba: i32) -> Option<Vec<u8>> {
+    Some(match lba {
+        16 => {
+            let mut descriptor = vec![0; 2048];
+            descriptor[..7].copy_from_slice(b"\x01CD001\x01");
+            descriptor[80..88].copy_from_slice(&both(LEAD_OUT - 150));
+            descriptor[120..128].copy_from_slice(&[1, 0, 0, 1, 1, 0, 0, 1]);
+            descriptor[128..132].copy_from_slice(&[0, 8, 8, 0]);
+            descriptor[156..190].copy_from_slice(&record(&[0], 2, (18, 2048)));
+            descriptor
+        }
+        17 => b"\xffCD001\x01".to_vec(),
+        18 => {
+            let entries = [
+                record(b"DATA", 2, (19, 2048)),
+                record(MAIN.as_bytes(), 0, MAIN_EXTENT),
+            ];
+            directory(18, 18, &entries)
+        }
+        19 => directory(19, 18, &[record(b"STAGE.BIN;1", 0, STAGE_EXTENT)]),
+        _ => return None,
+    })
+}
+
+/// Raw Mode 1 sector of the disc.
 pub fn raw(lba: i32) -> [u8; 2352] {
+    sector(lba, volume(lba).as_deref())
+}
+
+/// Raw Mode 1 sector that holds `user` and zeros, or without it data that
+/// depends on the frame and the offset. The one after [`LBA`] has a wrong
+/// error detection code.
+pub fn sector(lba: i32, user: Option<&[u8]>) -> [u8; 2352] {
     let frame = u32::try_from(lba + 150).unwrap();
     let mut raw = [0; 2352];
     raw[1..11].fill(0xff);
@@ -70,6 +151,10 @@ pub fn raw(lba: i32) -> [u8; 2352] {
     raw[15] = 1;
     for (i, byte) in (16u32..).zip(&mut raw[16..2064]) {
         *byte = u8::try_from((i * 7 + frame * 31) % 251 + 1).unwrap();
+    }
+    if let Some(user) = user {
+        raw[16..2064].fill(0);
+        raw[16..16 + user.len()].copy_from_slice(user);
     }
     let mut code = edc(&raw[..2064]);
     if lba == LBA + 1 {
@@ -83,18 +168,53 @@ pub fn raw(lba: i32) -> [u8; 2352] {
 }
 
 pub fn disc() -> CdMedia {
+    disc_of(true, raw)
+}
+
+/// The disc with the sector at [`LBA`] in Mode 2 form 1 and the next one in
+/// form 2. The volume's own sectors stay in Mode 1.
+pub fn mixed() -> CdMedia {
+    disc_of(true, |lba| {
+        let mut raw = raw(lba);
+        let submode = match lba - LBA {
+            0 => 0,
+            1 => 0x20,
+            _ => return raw,
+        };
+        raw[15] = 2;
+        for copy in [16, 20] {
+            raw[copy..copy + 4].copy_from_slice(&[0, 0, submode, 0]);
+        }
+        raw
+    })
+}
+
+/// The disc without its volume descriptors.
+pub fn unlisted() -> CdMedia {
+    disc_of(true, |lba| {
+        sector(lba, volume(lba).filter(|_| lba > 17).as_deref())
+    })
+}
+
+/// One track of the sectors `raw` gives for each LBA.
+pub fn disc_of(data: bool, raw: impl Fn(i32) -> [u8; 2352]) -> CdMedia {
+    disc_to(LEAD_OUT, data, raw)
+}
+
+/// [`disc_of`] with another frame for the lead-out.
+pub fn disc_to(lead_out: u32, data: bool, raw: impl Fn(i32) -> [u8; 2352]) -> CdMedia {
     let track = CdTrack {
         start: 0,
         index_one: 150,
-        data: true,
+        data,
     };
-    let sectors: Vec<_> = (0..LEAD_OUT)
+    let sectors: Vec<_> = (0..lead_out)
         .map(|frame| CdSector {
             raw: raw(i32::try_from(frame).unwrap() - 150),
             subcode: [0; 96],
         })
         .collect();
-    CdMedia::new(Box::new([track]), LEAD_OUT)
+    CdMedia::new(Box::new([track]), lead_out)
         .unwrap()
         .with_sectors(sectors.into())
         .unwrap()
@@ -130,10 +250,10 @@ fn sub() -> (Vec<u16>, usize) {
     gate(&mut code, 0x8036, 4); // HOCK
     gate(&mut code, 0x8004, 10); // select CTRL0
     gate(&mut code, 0x8006, 0x84); // DECEN and WRRQ
-    // Play 00:02:16. The last nibble is the checksum.
+    // Play 00:02:22. The last nibble is the checksum.
     for (register, value) in (0x8042..)
         .step_by(2)
-        .zip([0x0300_u16, 0x0000, 0x0002, 0x0106, 0x0003])
+        .zip([0x0300_u16, 0x0000, 0x0002, 0x0202, 0x0006])
     {
         gate(&mut code, register, value);
     }
@@ -298,6 +418,31 @@ pub fn check_routes(view: &MdCdcProvenance, prg: &[u8], work: &[u8], pcm: Option
     assert_eq!(work[0x100..0x104], payload(LBA, 24, 4));
     if let Some(pcm) = pcm {
         assert_eq!(pcm[4..13], payload(LBA, 16, 9));
+    }
+}
+
+/// The files of the disc, and those each transfer and sector came from.
+pub fn check_files(view: &MdCdcProvenance, files: &MdDiscFiles) {
+    assert_eq!(files.status, MdDiscFilesStatus::Indexed);
+    assert_eq!((files.files, files.omitted), (2, 0));
+    for (row, wanted) in view.transfers.iter().zip(FILES) {
+        let source = row.source.unwrap();
+        assert_eq!((source.disc, source.user), (Some(0), Some(16)));
+        let spans: Vec<_> = files
+            .spans(source.lba, source.user.unwrap(), source.offset, row.bytes)
+            .map(|span| {
+                assert_eq!((span.extent.path.as_str(), span.offset), (STAGE, 0));
+                (span.file_offset, span.bytes)
+            })
+            .collect();
+        assert_eq!(spans, wanted.into_iter().collect::<Vec<_>>());
+    }
+    for (row, (path, bytes)) in view.sectors.iter().zip([(STAGE, 40), (MAIN, 2048)]) {
+        assert_eq!((row.disc, row.user), (Some(0), Some(16)));
+        let mut spans = files.spans(row.lba, 16, row.start, row.bytes.into());
+        let span = spans.next().expect("a file in the sector");
+        assert_eq!((span.extent.path.as_str(), span.bytes), (path, bytes));
+        assert_eq!((span.offset, spans.next()), (16, None));
     }
 }
 

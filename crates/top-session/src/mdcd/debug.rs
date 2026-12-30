@@ -972,7 +972,11 @@ pub(crate) fn play(
     if let Some((log, run)) = debug.cdl.as_mut().zip(debug.exec.obs.cdl.take()) {
         log.retain(system, run.into_inner());
     }
-    debug.cdc.retain(system.cut(), debug.exec.obs.cdc.take());
+    debug.cdc.retain(
+        system.cut(),
+        system.cd_disc_index(),
+        debug.exec.obs.cdc.take(),
+    );
     debug.commit_trace(system);
     let cut = system.cut();
     let mut reason = match outcome {
@@ -1319,6 +1323,12 @@ impl MdProbeExt for NativeSession<MdCd> {
         let debug = self.staging.debug.as_ref().ok_or(DebugError::Unavailable)?;
         let overlays = self.cd_pins().ok().map(|pins| &pins.overlays);
         debug.cdc.view(self.cut(), overlays)
+    }
+
+    fn md_disc_files(&self, disc: u32) -> Result<Arc<top_host_api::MdDiscFiles>, DebugError> {
+        self.admit_debugger()?;
+        let discs = || self.system.cd_mounts().discs;
+        self.staging.disc_files.of(disc, discs)
     }
 
     fn md_label_key(

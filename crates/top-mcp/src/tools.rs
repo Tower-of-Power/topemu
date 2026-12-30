@@ -1342,6 +1342,7 @@ pub(crate) const TOOLS: &[Tool] = &[
             Param::new("end", Kind::Integer, "Exclusive physical destination end."),
             Param::new("lba_start", Kind::Signed, "First source LBA (inclusive). Negative in the pregap, where frame 149 is -1."),
             Param::new("lba_end", Kind::Signed, "Exclusive source LBA end, also signed."),
+            Param::new("file", Kind::Text, "Source file or directory on the disc, as DATA/MAP.BIN or DATA. The version suffix is optional."),
             ngcd::SEGMENT, ngcd::GENERATION,
             Param::new("cursor", Kind::Text, "Continuation from a page of the same stream and filters. Not valid with start."),
             Param::new("limit", Kind::Integer, "Rows per page, 1 to 128 (default 64)."),

@@ -103,7 +103,9 @@ impl<M: top_state::Stateful> MarsDebugger<M, true> {
         if !retained {
             return;
         }
-        self.cdc.retain(system.cut(), self.exec.obs.cdc.take());
+        let disc = system.x32cd_media().1;
+        self.cdc
+            .retain(system.cut(), disc, self.exec.obs.cdc.take());
         let Some(log) = &mut self.cdl else { return };
         let mut capture = self
             .exec
