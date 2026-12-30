@@ -3,14 +3,16 @@
 //! map is valid at the cut only. Each consumed opcode keeps its own fetch
 //! revision. CD RAM always uses the original installation, never a live peek.
 
+mod source;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 use top_host_api::{
     DebugError, NeoGeoProducerPc, NeoGeoVideoPage, NeoGeoVideoQuery, Probe,
     evidence::{
-        CycleKind, CycleStatus, EvidenceBacking, EvidenceKind, EvidenceRecord, ProducerId, Size,
-        StoreId,
+        CycleKind, CycleStatus, EvidenceBacking, EvidenceKind, EvidenceRecord, InstructionMapping,
+        ProducerId, Size, StoreId,
     },
 };
 use top_probe::{
@@ -97,6 +99,8 @@ pub(super) struct Capture {
     board: Board,
     rom: Vec<MappingWindow>,
     sampled: BTreeSet<MappingWindow>,
+    // Selector identity is independent of the physical base on mirrored ROMs.
+    cartridge: BTreeSet<InstructionMapping>,
     cycles: Vec<(u64, Site, Access)>,
     video: Option<NeoGeoVideoPage>,
 }
@@ -181,11 +185,13 @@ pub(super) fn capture(probe: &dyn Probe, prefix: &Prefix) -> Result<Option<Captu
     };
     let board = crate::neo_annotations::board(probe)?;
     let mut rom = Vec::new();
+    let mut cartridge = BTreeSet::new();
     if board != Board::Cd {
         for mapping in neo.neogeo_rom_windows()? {
             let window = MappingWindow::from_scope(mapping.scope, Some(prefix.mapping));
             if prefix.image(window.store, window.generation).is_some() {
                 rom.push(window);
+                cartridge.insert(mapping);
             }
         }
     }
@@ -208,6 +214,9 @@ pub(super) fn capture(probe: &dyn Probe, prefix: &Prefix) -> Result<Option<Captu
                     && prefix.writable(span, w.generation).is_some()
                 {
                     sampled.insert(w);
+                    if board != Board::Cd {
+                        cartridge.insert(mapping);
+                    }
                 }
             }
         }
@@ -224,6 +233,7 @@ pub(super) fn capture(probe: &dyn Probe, prefix: &Prefix) -> Result<Option<Captu
         board,
         rom,
         sampled,
+        cartridge,
         cycles,
         video,
     }))
