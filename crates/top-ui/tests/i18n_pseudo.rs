@@ -1311,10 +1311,13 @@ fn settings_pages_and_categories_are_translated_in_pseudo_locale() {
     let mut frame = scene.settle(&fixture, Vec::new());
     frame.node(Role::Pane, &xa.t("settings-title"));
     for id in GLOBAL_PAGES {
-        frame = scene.settle(
-            &fixture,
-            vec![frame.click(Role::DisclosureTriangle, &xa.t(id))],
-        );
+        let label = xa.t(id);
+        // The window opens on the first page. A click would fold it.
+        if frame.node(Role::DisclosureTriangle, &label).1.is_expanded() != Some(true) {
+            let open = frame.click(Role::DisclosureTriangle, &label);
+            frame = scene.settle(&fixture, vec![open]);
+        }
+        frame.node(Role::Region, &label);
         assert_translated(&format!("Settings {id}"), &frame.strings(), &data);
     }
     // The Mega Drive page and its tabs.

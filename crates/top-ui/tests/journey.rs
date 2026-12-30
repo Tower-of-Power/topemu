@@ -1417,13 +1417,13 @@ mod settings {
     use egui::accesskit::Toggled;
     use std::collections::BTreeMap;
     use top_host_api::{
-        EnhancementClass, HostEvent, HostEventKind, OptionCategory, OptionDef, OptionSet,
-        OptionValue,
+        EnhancementClass, ExecutionProfile, HostEvent, HostEventKind, OptionCategory, OptionDef,
+        OptionSet, OptionValue,
     };
     use top_session::MdSettings;
     use top_ui::settings::{
         ApplySetting, AssignedPad, BindingEdit, BindingRow, BindingTarget, CartridgePage, Conflict,
-        ConflictChoice, ControlsPage, Folder, FolderEdit, HotkeyRow, LibraryFolders,
+        ConflictChoice, ControlsPage, ExecutionPage, Folder, FolderEdit, HotkeyRow, LibraryFolders,
         PeripheralChoice, PlayerCard, PortBindings, SettingsChange, SettingsEdit, SettingsModel,
         SettingsWindow,
     };
@@ -1463,7 +1463,23 @@ mod settings {
         }
     }
 
+    fn profile(system: System) -> ExecutionPage {
+        ExecutionPage {
+            page: system,
+            system,
+            game: None,
+            choices: vec![ExecutionProfile::Exact, ExecutionProfile::Fast],
+            selected: ExecutionProfile::Exact,
+            fast_note: None,
+            inherited: false,
+            locked: false,
+            running: false,
+            muted: false,
+        }
+    }
+
     #[derive(Default)]
+    #[allow(clippy::struct_excessive_bools)] // independent switches of a test
     struct SettingsScript {
         ui: UiScript,
         window: SettingsWindow,
@@ -1486,11 +1502,27 @@ mod settings {
         audience: top_ui::shell::Audience,
         /// Leaves room for only a few headers above the footer.
         short: bool,
+        systems: Vec<System>,
+        /// Consoles with options of their own. The others use `schema`.
+        own_schemas: BTreeMap<System, Schema>,
+        /// The console with an accuracy profile, and nothing else on its
+        /// General page.
+        profile: Option<System>,
+        /// Another widget asks egui for a second pass on each frame.
+        discard: bool,
+        /// Opens the global settings after the dock is drawn, as the desktop
+        /// does with its toolbar's commands.
+        open_late: bool,
+        /// The cartridge button belongs to a game of an unknown console.
+        unknown_console: bool,
     }
 
     impl SettingsScript {
         fn new() -> Self {
-            let mut s = Self::default();
+            let mut s = Self {
+                systems: vec![System::MegaDrive],
+                ..Self::default()
+            };
             s.schema.categories = s.schema.native.categories().to_vec();
             s.schema.options = s.schema.native.schema().to_vec();
             assert!(
@@ -1548,7 +1580,14 @@ mod settings {
         fn pass(&mut self, events: impl IntoIterator<Item = UiEvent>, capture: bool) -> State {
             let mut changes = Vec::new();
             let size = [820, if self.short { 320 } else { 560 }];
+            // Resolved once for all the passes of a frame, as on the desktop.
+            let system = self.window.selected_system().unwrap_or(System::MegaDrive);
+            let options = self.own_schemas.get(&system).unwrap_or(&self.schema);
+            self.window
+                .set_execution((self.profile == Some(system)).then(|| profile(system)));
+            let mut passes = 0;
             let state = self.ui.pass(size, events, capture, |ui| {
+                passes += 1;
                 let global = ui.button("Global settings");
                 let game = ui.button("Game settings");
                 // Stands in for a refusal's button. Only drawn where used, so
@@ -1556,11 +1595,20 @@ mod settings {
                 if self.cartridge.is_some() {
                     let board = ui.button("Choose a cartridge board…");
                     if board.clicked() {
-                        self.window
-                            .open_cartridge(&board, "cafe-117".into(), "Café 117".into());
+                        let open = if self.unknown_console {
+                            SettingsWindow::open_cartridge_system
+                        } else {
+                            SettingsWindow::open_cartridge
+                        };
+                        open(
+                            &mut self.window,
+                            &board,
+                            "cafe-117".into(),
+                            "Café 117".into(),
+                        );
                     }
                 }
-                if global.clicked() {
+                if global.clicked() && !self.open_late {
                     self.window.open_global(&global);
                 }
                 if game.clicked()
@@ -1581,9 +1629,9 @@ mod settings {
                         audio_latency: None,
                         save_diagnostic_logs: None,
                         folders: None,
-                        options: &self.schema,
+                        options,
                         running_options: None,
-                        systems: &[top_ui::game_list::System::MegaDrive],
+                        systems: &self.systems,
                         game_system: Some(top_ui::game_list::System::MegaDrive),
                         video: None,
                         audio_output: None,
@@ -1610,7 +1658,14 @@ mod settings {
                     },
                 ));
                 self.games.show(ui);
+                if global.clicked() && self.open_late {
+                    self.window.open_global(&global);
+                }
+                if self.discard {
+                    ui.ctx().request_discard("another widget changed its size");
+                }
             });
+            assert!(passes == 2 || !self.discard, "egui kept the first pass");
             self.edits.extend(self.window.take_edits());
             for change in changes {
                 let values = if let Some(game) = &change.game {
@@ -2480,6 +2535,194 @@ mod settings {
         );
     }
 
+    /// A key can move the focus on the very frame that draws the new
+    /// section. The header that has the focus is then what has to be in view.
+    #[test]
+    fn settings_moved_focus_outranks_the_opened_section() {
+        let mut s = SettingsScript::new();
+        s.library = Some(folders());
+        s.systems = System::CATALOG.to_vec();
+        let last = System::CATALOG.last().unwrap().info().short;
+        let base = s.frame([]);
+        s.click(&base, Role::Button, "Global settings");
+        let library = settle(&mut s);
+        let in_view = |state: &State, name: &str| {
+            let header = state.node(Role::DisclosureTriangle, name).1;
+            let header = header.bounds().unwrap();
+            let (top, bottom) = pages_view(state);
+            header.y0 >= top && header.y1 <= bottom
+        };
+        assert!(!in_view(&library, last), "the catalogue fits the dock");
+        let mut state = library;
+        for wait in 0..4 {
+            let open = state.action(Role::DisclosureTriangle, last, Action::Click);
+            s.frame([open]);
+            for _ in 0..wait {
+                s.frame([]);
+            }
+            s.frame(key(Key::Home, Modifiers::NONE));
+            let home = settle(&mut s);
+            assert_section(&home, "Library", false, true);
+            assert_section(&home, last, true, false);
+            assert!(in_view(&home, "Library"), "after {wait} frames");
+            // Back to the open Library section, with the focus on it.
+            state = s.click(&home, Role::DisclosureTriangle, "Library");
+            assert!(!in_view(&state, last));
+        }
+        // The same between two keys.
+        s.frame(key(Key::End, Modifiers::NONE));
+        s.frame(key(Key::Home, Modifiers::NONE));
+        let state = settle(&mut s);
+        assert_section(&state, "Library", true, true);
+        assert!(in_view(&state, "Library"));
+
+        // Without a key, the section itself comes into view.
+        s.click(&state, Role::DisclosureTriangle, last);
+        let state = settle(&mut s);
+        assert_section(&state, last, true, true);
+        assert!(in_view(&state, last) && !in_view(&state, "Library"));
+    }
+
+    /// Two consoles with nothing in common: the Mega Drive has the script's
+    /// options, and the other one a single General row.
+    fn two_consoles() -> (SettingsScript, &'static str) {
+        let mut s = SettingsScript::new();
+        s.library = Some(folders());
+        let other = System::Snes;
+        s.systems.push(other);
+        let row = OptionDef {
+            key: "other_row".into(),
+            label: "Other console's row".into(),
+            category: None,
+            ..s.schema.options.last().unwrap().clone()
+        };
+        s.own_schemas.insert(
+            other,
+            Schema {
+                options: vec![row],
+                ..Schema::default()
+            },
+        );
+        (s, other.info().short)
+    }
+
+    /// egui can lay a frame out twice, and the shell resolves the options
+    /// before the first pass. The second one must not take them for those of
+    /// the page the first one switched to.
+    #[test]
+    fn settings_second_pass_keeps_the_new_page_unresolved() {
+        let (mut s, other) = two_consoles();
+        let base = s.frame([]);
+        let library = s.click(&base, Role::Button, "Global settings");
+        let system = s.click(&library, Role::DisclosureTriangle, "Mega Drive");
+        let video = s.click(&system, Role::DisclosureTriangle, "Video");
+        assert!(video.shows("Video area"));
+
+        s.discard = true;
+        let open = video.action(Role::DisclosureTriangle, other, Action::Click);
+        let switched = s.frame([open]);
+        assert_section(&switched, other, true, true);
+        assert!(!switched.shows("Video area"));
+        assert!(switched.find(Role::DisclosureTriangle, "Video").is_none());
+        let page = s.frame([]);
+        assert!(page.shows("Other console's row"));
+
+        // The other console has no Video category to keep open.
+        let open = page.action(Role::DisclosureTriangle, "Mega Drive", Action::Click);
+        let switched = s.frame([open]);
+        assert_section(&switched, "Mega Drive", true, true);
+        assert!(!switched.shows("Other console's row"));
+        assert!(switched.find(Role::DisclosureTriangle, "General").is_none());
+        let video = s.frame([]);
+        assert_section(&video, "Video", true, false);
+        assert!(video.shows("Video area"));
+        assert!(!video.shows("Other console's row"));
+        assert!(s.changes.is_empty() && s.edits.is_empty());
+    }
+
+    /// The toolbar opens the dock after its place in the pass, so a second
+    /// pass is the first to draw it, with options resolved for no page.
+    #[test]
+    fn settings_dock_opened_between_passes_waits_for_its_options() {
+        let (mut s, other) = two_consoles();
+        s.open_late = true;
+        let base = s.frame([]);
+        let library = s.click(&base, Role::Button, "Global settings");
+        let page = s.click(&library, Role::DisclosureTriangle, other);
+        assert!(page.shows("Other console's row"));
+        // It opens again on the console it was closed on.
+        let closed = s.click(&page, Role::Button, "Done");
+        s.discard = true;
+        let opened = s.frame([closed.action(Role::Button, "Global settings", Action::Click)]);
+        assert_section(&opened, other, true, false);
+        assert!(!opened.shows("Video area") && !opened.shows("Live example"));
+        assert!(opened.find(Role::DisclosureTriangle, "Video").is_none());
+        let page = s.frame([]);
+        assert_section(&page, other, true, true);
+        assert!(page.shows("Other console's row"));
+    }
+
+    /// The shell hands the accuracy profile over once per frame.
+    #[test]
+    fn settings_second_pass_keeps_the_accuracy_profile() {
+        let (mut s, other) = two_consoles();
+        s.profile = Some(System::Snes);
+        // Video is all the console has besides its profile.
+        let row = &mut s.own_schemas.get_mut(&System::Snes).unwrap().options[0];
+        row.category = Some("video".into());
+        let base = s.frame([]);
+        let library = s.click(&base, Role::Button, "Global settings");
+        let page = s.click(&library, Role::DisclosureTriangle, other);
+        assert_section(&page, "General", true, false);
+        s.discard = true;
+        s.frame([]);
+        let page = s.frame([]);
+        assert_section(&page, "General", true, false);
+        assert_section(&page, "Video", false, false);
+    }
+
+    /// The bare cartridge form always starts at its top: after the list of
+    /// pages was left at its end, and after the form itself was.
+    #[test]
+    fn settings_short_dock_opens_the_cartridge_form_at_its_top() {
+        let mut s = SettingsScript::new();
+        s.library = Some(folders());
+        s.systems = System::CATALOG.to_vec();
+        s.cartridge = Some(cartridge("auto", "ROM only, no save", false));
+        s.unknown_console = true;
+        s.short = true;
+        let base = s.frame([]);
+        s.click(&base, Role::Button, "Global settings");
+        s.frame(key(Key::End, Modifiers::NONE));
+        let mut state = settle(&mut s);
+        let mut tops = Vec::new();
+        for _ in 0..2 {
+            s.click(&state, Role::Button, "Done");
+            let closed = settle(&mut s);
+            s.click(&closed, Role::Button, "Choose a cartridge board…");
+            state = settle(&mut s);
+            let top = |state: &State| {
+                let board = state.node(Role::ComboBox, "Cartridge board").1;
+                board.bounds().unwrap().y0
+            };
+            assert!(top(&state) >= pages_view(&state).0);
+            tops.push(top(&state));
+            // Leave the form scrolled down.
+            let (from, to) = pages_view(&state);
+            #[allow(clippy::cast_possible_truncation)]
+            let middle = f64::midpoint(from, to) as f32;
+            s.frame([UiEvent::PointerMoved([700., middle])]);
+            s.frame([UiEvent::Scroll {
+                delta: [0., -500.],
+                unit: ScrollUnit::Pixel,
+                modifiers: Modifiers::NONE,
+            }]);
+            state = settle(&mut s);
+            assert!(top(&state) < tops[0], "the form fits the dock");
+        }
+        assert!((tops[0] - tops[1]).abs() < 0.5, "{tops:?}");
+    }
+
     #[test]
     fn settings_keyboard_pages_and_menu_escape() {
         let mut s = SettingsScript::new();
@@ -3246,7 +3489,7 @@ mod settings {
         let page = s.picture();
         page.image(
             "controls page",
-            "7fc4a58affa6c65cd0df3b0d4d7d301b7d38499925688f7c5bd70e003b6f41d7",
+            "217205cc7da64b398d289f33a093a651374b01b7fad2e02a93f15c99943ad386",
         );
         let waiting = s.click(&page, Role::Button, "Start on port 1");
         assert_eq!(
@@ -3423,7 +3666,7 @@ mod settings {
         let page = s.picture();
         page.image(
             "game controls page",
-            "fb3f70b9a34139dca040f9c487b157715c2ed12632f7f08fda1827d2cf053d08",
+            "c78023849b3d942a4079e623bbe38cbf509271504bc077eb84ac6d5082aa8ab6",
         );
         let page = s.click(&page, Role::Button, "Use global for Start on port 1");
         s.click(&page, Role::Button, "Reset this game to global");

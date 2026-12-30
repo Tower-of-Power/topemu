@@ -28,7 +28,7 @@
 
 use super::{
     BTreeMap, OpenSettings, Page, SettingsChange, SettingsEdit, SettingsModel, SettingsTab, System,
-    focus_ring,
+    focus_ring, scrolled_to_other_focus,
 };
 use crate::design::{DARK, radius, size, space, stroke, text};
 use egui::{
@@ -86,13 +86,16 @@ impl OpenSettings {
         self.tab_fold = Fold::OPENED;
     }
 
+    /// Whether the shell resolved this frame's options for the current page.
+    pub(super) fn is_resolved(&self) -> bool {
+        self.resolved == Some(self.page)
+    }
+
     /// Every page's header, with the open page's editor under its own.
-    /// `previous` is the page the shell resolved `model` for.
     pub(super) fn draw_pages(
         &mut self,
         ui: &mut Ui,
         model: &SettingsModel<'_>,
-        previous: Page,
         edits: &mut Vec<SettingsEdit>,
         changes: &mut Vec<SettingsChange>,
         last_system_tabs: &mut BTreeMap<System, SettingsTab>,
@@ -104,15 +107,18 @@ impl OpenSettings {
         };
         let Some(&(fallback, _)) = pages.first() else {
             self.nav = None;
-            self.draw_page(ui, model, previous, edits, changes, last_system_tabs);
+            self.draw_page(ui, model, edits, changes, last_system_tabs);
             return;
         };
-        if !pages.iter().any(|(page, _)| *page == self.page) {
+        let mut listed = pages.iter().any(|(page, _)| *page == self.page);
+        // Another page's model cannot tell that this one is gone.
+        if !listed && self.is_resolved() {
             self.select_page(fallback, last_system_tabs);
             ui.ctx().request_repaint();
+            listed = true;
         }
         let current = self.page;
-        let settled = current == previous && !ui.is_sizing_pass();
+        let settled = self.is_resolved() && !ui.is_sizing_pass();
         // A game opens on its first category, the others on the page itself.
         let in_category = current == Page::Game
             && !self.hosted_game(model)
@@ -123,10 +129,10 @@ impl OpenSettings {
             self.first_pass = false;
         }
         let fold = Fold {
+            open: self.page_fold.open && listed,
             // egui keeps the last scroll request. Leave it to the category
             // that takes the focus, or to the BIOS section's own heading.
             reveal: self.page_fold.reveal && settled && !category_focus && !self.focus_bios,
-            ..self.page_fold
         };
         if settled {
             self.page_fold.reveal = false;
@@ -140,7 +146,7 @@ impl OpenSettings {
             nested: false,
         }
         .show(ui, |ui| {
-            self.draw_page(ui, model, previous, edits, changes, last_system_tabs);
+            self.draw_page(ui, model, edits, changes, last_system_tabs);
         });
         self.nav = Some(shown.first_stop);
         // A button in the page may have moved on to another scope already.
@@ -221,7 +227,7 @@ impl OpenSettings {
 struct Accordion<'a, K> {
     label: String,
     items: &'a [(K, String)],
-    /// The section that `fold` describes. It must be one of `items`.
+    /// The section that `fold` describes. Folded if it is not in `items`.
     current: K,
     fold: Fold,
     /// Give the focus to the current header.
@@ -282,7 +288,9 @@ impl<K: Copy + Debug + Eq + Hash> Accordion<'_, K> {
             focus_ring(ui, &response);
             if expanded && let Some(body) = body.take() {
                 let content = section(ui, response.id, body);
-                if self.fold.reveal {
+                // egui keeps the last scroll request, and the focus may have
+                // moved since the section was opened: what has it comes first.
+                if self.fold.reveal && !scrolled_to_other_focus(ui, response.id) {
                     reveal(ui, response.rect.union(content));
                 }
             }
@@ -419,7 +427,7 @@ fn section(ui: &mut Ui, header: Id, body: impl FnOnce(&mut Ui)) -> Rect {
 fn reveal(ui: &Ui, section: Rect) {
     let room = (ui.clip_rect().height() - 2. * size::CONTROL).max(size::CONTROL);
     let shown = section.with_max_y(section.bottom().min(section.top() + room));
-    // Only the vertical axis moves: a wide editor starts at its left edge.
+    // Aim at the left edge only: a wide editor starts there.
     let shown = shown.with_max_x(shown.left());
-    ui.scroll_to_rect_animation(shown, None, egui::style::ScrollAnimation::none());
+    ui.scroll_to_rect(shown, None);
 }

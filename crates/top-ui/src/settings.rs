@@ -580,6 +580,11 @@ struct OpenSettings {
     session: Option<(String, Option<String>, Option<System>)>,
     return_focus: Option<Id>,
     page: Page,
+    /// The page the shell resolved this frame's model for. A frame can take
+    /// more than one egui pass, all with that model, so a page chosen in
+    /// one pass has no options of its own until the next frame. `None` in a
+    /// dock opened after the model was built.
+    resolved: Option<Page>,
     tab: SettingsTab,
     page_fold: navigation::Fold,
     tab_fold: navigation::Fold,
@@ -966,6 +971,7 @@ impl SettingsWindow {
             } else {
                 Page::Library
             },
+            resolved: None,
             target: game,
             session: None,
             return_focus: opener.ctx.memory(egui::Memory::focused).or(Some(opener.id)),
@@ -1093,7 +1099,11 @@ impl SettingsWindow {
         };
         open.living_room = self.living_room;
         open.preload_game_in_ram = self.preload_game_in_ram;
-        open.execution = self.execution.take();
+        // The shell supplies these once per frame, not once per pass.
+        if ui.ctx().current_pass_index() == 0 {
+            open.execution = self.execution.take();
+            open.resolved = Some(open.page);
+        }
         open.draw(
             ui,
             model,
@@ -1166,7 +1176,6 @@ impl OpenSettings {
         ui.add_space(space::XS);
         self.heading(ui, model);
         let mut changes = Vec::new();
-        let previous = self.page;
         design::divider(ui, space::XS);
         let rows = if ui.available_width() < 340. { 5. } else { 3. };
         let footer =
@@ -1176,18 +1185,26 @@ impl OpenSettings {
         let tab = self.tab;
         ui.allocate_ui_with_layout(body, Layout::top_down(Align::Min), |ui| {
             // Sideways too, so a wide binding or file name stays reachable.
-            ScrollArea::both()
-                .id_salt("settings pages")
+            let mut pages = ScrollArea::both()
+                .id_salt(("settings pages", self.cartridge_only))
                 .min_scrolled_height(0.)
                 .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-                    self.draw_pages(ui, model, previous, edits, &mut changes, last_system_tabs);
-                });
+                // Lay the next pass out where this one asked to be. egui
+                // draws a pass before it advances an animation, so a key
+                // pressed during one finds its header where it no longer is.
+                .animated(false);
+            if self.cartridge_only && self.first_pass {
+                // No header scrolls the bare form into view when it opens.
+                pages = pages.scroll_offset(egui::Vec2::ZERO);
+            }
+            pages.show(ui, |ui| {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                self.draw_pages(ui, model, edits, &mut changes, last_system_tabs);
+            });
         });
         // Remember a category chosen on this page. Moving to another page
         // restores that page's own one.
-        if self.page == previous && self.tab != tab {
+        if self.is_resolved() && self.tab != tab {
             *last_tab = self.tab;
             if let Page::System(system) = self.page {
                 last_system_tabs.insert(system, self.tab);
@@ -1202,12 +1219,15 @@ impl OpenSettings {
         });
         let done = ui.add(design::Button::primary(&t!("settings-done")));
         self.done = Some(done.id);
-        // After a page change, the next pass gives the focus to its header.
-        if self.first_pass && self.page == previous && !ui.is_sizing_pass() {
+        // After a page change, the next frame gives the focus to its header.
+        if self.first_pass && self.is_resolved() && !ui.is_sizing_pass() {
             done.request_focus();
             self.first_pass = false;
         }
         focus_ring(ui, &done);
+        if !self.is_resolved() {
+            ui.ctx().request_repaint();
+        }
         (done.clicked(), changes)
     }
 
@@ -1215,20 +1235,22 @@ impl OpenSettings {
         &mut self,
         ui: &mut Ui,
         model: &SettingsModel<'_>,
-        previous: Page,
         edits: &mut Vec<SettingsEdit>,
         changes: &mut Vec<SettingsChange>,
         last_system_tabs: &mut BTreeMap<System, SettingsTab>,
     ) {
-        if previous != self.page
+        if !self.is_resolved()
             && matches!(
                 self.page,
-                Page::System(_) | Page::Game | Page::Controls(_) | Page::Bios(_)
+                Page::System(_)
+                    | Page::Game
+                    | Page::CartridgeOnly
+                    | Page::Controls(_)
+                    | Page::Bios(_)
             )
         {
             // The host resolves the schema and overrides before layout.
             // Never show the previous scope under a newly chosen tab.
-            ui.ctx().request_repaint();
             return;
         }
         if self.game().is_some() {
@@ -3569,12 +3591,30 @@ pub(crate) fn keep_in_view(ui: &Ui, response: &Response) {
     if !response.has_focus() {
         return;
     }
-    let key = Id::unique("top-ui scrolled to focus");
-    let shown = ui.ctx().data(|data| data.get_temp::<Id>(key));
+    let shown = scrolled_to_focus(ui).map(|(id, _)| id);
     if response.gained_focus() || shown != Some(response.id) {
         response.scroll_to_me(None);
-        ui.ctx().data_mut(|data| data.insert_temp(key, response.id));
+        let last = (response.id, ui.ctx().cumulative_pass_nr());
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(scrolled_to_focus_key(), last));
     }
+}
+
+fn scrolled_to_focus_key() -> Id {
+    Id::unique("top-ui scrolled to focus")
+}
+
+/// The last widget [`keep_in_view`] scrolled to, and the pass it did it in.
+fn scrolled_to_focus(ui: &Ui) -> Option<(Id, u64)> {
+    ui.ctx()
+        .data(|data| data.get_temp::<(Id, u64)>(scrolled_to_focus_key()))
+}
+
+/// Whether a widget other than `widget` took the focus on this pass, and
+/// asked to be scrolled into view.
+fn scrolled_to_other_focus(ui: &Ui, widget: Id) -> bool {
+    scrolled_to_focus(ui)
+        .is_some_and(|(id, pass)| id != widget && pass == ui.ctx().cumulative_pass_nr())
 }
 
 impl OpenSettings {
@@ -4003,6 +4043,7 @@ impl<'m, 'a> GlobalTree<'m, 'a> {
                 session: None,
                 return_focus: None,
                 page: Page::Library,
+                resolved: None,
                 tab: SettingsTab::General,
                 page_fold: navigation::Fold::OPENED,
                 tab_fold: navigation::Fold::OPENED,
