@@ -1482,6 +1482,40 @@ fn interrupt_priority_order_nmi_hi_di_wv_int1_int2() {
 }
 
 #[test]
+fn interrupt_and_trap_reset_handler_status_then_reti_restores_it() {
+    let original =
+        ST_N | ST_C | ST_Z | ST_V | ST_IE | ST_PB | crate::ST_FE1 | (7 << 6) | crate::ST_FE0 | 8;
+    for (irq, return_pc) in [(Interrupt::Int1, 0x1050), (Interrupt::Trap(5), 0x1060)] {
+        let mut bus = TestBus::new();
+        let mut cpu = cpu_at(0x1000);
+        let sp = cpu.registers().sp;
+        bus.load_program(
+            0x1000,
+            &[
+                0x09C0, INT_X1, 0x0580, 0x0110, 0xC000, // INTENB = INT1
+                0x0905, // TRAP 5 unless INT1 preempts it
+            ],
+        );
+        bus.set_vector(irq.vector_address(), 0x5000);
+        bus.load_program(0x5000, &[0x0181, 0x0940]); // GETST A1, RETI
+        cpu.step(&mut bus);
+        cpu.step(&mut bus);
+        cpu.set_st(original);
+        cpu.set_int1(irq == Interrupt::Int1);
+        cpu.step(&mut bus);
+        cpu.set_int1(false);
+        assert_eq!(cpu.registers().pc, 0x5000);
+        assert_eq!(bus.read_u32_raw(cpu.registers().sp), original);
+        cpu.step(&mut bus); // GETST A1
+        assert_eq!(cpu.registers().a[1], ST_RESET, "{irq:?}");
+        cpu.step(&mut bus); // RETI
+        assert_eq!(cpu.registers().st, original);
+        assert_eq!(cpu.registers().pc, return_pc);
+        assert_eq!(cpu.registers().sp, sp);
+    }
+}
+
+#[test]
 fn trap0_jumps_to_reset_vector_without_stack_push() {
     let mut bus = TestBus::new();
     bus.set_vector(vector::RESET, 0x0000_2000);
@@ -1492,12 +1526,12 @@ fn trap0_jumps_to_reset_vector_without_stack_push() {
     let mut cpu = Tms34010::power_on(Config::STANDALONE);
     cpu.set_pc(0x0000_1000);
     cpu.set_a(15, 0x0000_0000); // SP = 0!
-    cpu.set_st(ST_RESET | ST_IE | ST_PB);
+    cpu.set_st(ST_N | ST_IE | ST_PB | 8);
 
     cpu.step(&mut bus);
     assert_eq!(cpu.registers().pc, 0x0000_2000);
     assert_eq!(cpu.registers().sp, 0, "TRAP 0 must not push onto SP");
-    assert_eq!(cpu.registers().st & (ST_IE | ST_PB), 0);
+    assert_eq!(cpu.registers().st, ST_RESET);
     assert_eq!(
         bus.read_u32_raw(vector::RESET),
         0x0000_2000,

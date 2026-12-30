@@ -758,7 +758,8 @@ impl Tms34010 {
             self.gfx_stack.clear();
         }
 
-        self.set_st(old_st & !(ST_IE | ST_PB));
+        // TI User's Guide §8.5 step 3 and §8.6 reset the entire handler ST.
+        self.set_st(crate::regs::ST_RESET);
         let vec_addr = irq.vector_address();
         let target = self.read_u32_aligned(bus, vec_addr, AccessKind::Data) & !0xF;
         self.state.regs.pc = target;

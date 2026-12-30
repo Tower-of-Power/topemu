@@ -12,7 +12,7 @@ impl Adsp21xx {
         let byte = bus.boot_rom_read(offset);
         if offset == 3 {
             let size = (u16::from(byte) + 1) * 32;
-            if size > 4096 {
+            if size > self.model.pm_words() * 4 {
                 return Cycle::InvalidBoot;
             }
             self.s.boot_end = size;
@@ -29,7 +29,7 @@ impl Adsp21xx {
     }
     pub fn read_pm(&mut self, bus: &mut impl Adsp21xxBus, address: u16) -> u32 {
         let a = address & MASK;
-        if a < 1024 {
+        if a < self.model.pm_words() {
             let i = usize::from(a) * 3;
             let b = self.ram.bytes();
             u32::from_be_bytes([0, b[i], b[i + 1], b[i + 2]])
@@ -40,7 +40,7 @@ impl Adsp21xx {
     }
     pub fn write_pm(&mut self, bus: &mut impl Adsp21xxBus, address: u16, value: u32) {
         let a = address & MASK;
-        if a < 1024 {
+        if a < self.model.pm_words() {
             let ok = self
                 .ram
                 .write(usize::from(a) * 3, &value.to_be_bytes()[1..]);
@@ -56,6 +56,7 @@ impl Adsp21xx {
 
     pub fn read_dm(&mut self, bus: &mut impl Adsp21xxBus, address: u16) -> u16 {
         match address & MASK {
+            0x3900..=0x39ff if self.model == Model::Adsp2104 => 0,
             a @ 0x3800..=0x39ff => {
                 let i = 3072 + usize::from(a - 0x3800) * 2;
                 let b = self.ram.bytes();
@@ -71,6 +72,7 @@ impl Adsp21xx {
 
     pub fn write_dm(&mut self, bus: &mut impl Adsp21xxBus, address: u16, value: u16) {
         match address & MASK {
+            0x3900..=0x39ff if self.model == Model::Adsp2104 => {}
             a @ 0x3800..=0x39ff => {
                 let ok = self.ram.set16w(1536 + usize::from(a - 0x3800), value);
                 debug_assert!(ok);

@@ -82,7 +82,7 @@
 //!    *Ultimate Mortal Kombat 3*'s 17-entry palette ring from overflowing
 //!    between `DPYINT` interrupts without any per-title cycle hack
 //!    (single-source \[3], `U-6450`).
-//! 2. **Pixel-only Shift-Register Transfers (`SRT`)** \[1] §8.5, \[2] §2.4:
+//! 2. **Pixel-only Shift-Register Transfers (`SRT`)** \[1] §9.10.2, \[2] §2.4:
 //!    When `DPYCTL.SRT` (bit 11) is set, only **pixel** accesses (`PIXT`,
 //!    `DRAV`, `LINE`, `FILL`, `PIXBLT`) invoke [`Tms34010Bus::to_shiftreg`] /
 //!    [`Tms34010Bus::from_shiftreg`]. Ordinary instruction fetches and
@@ -117,14 +117,18 @@
 //!    `0` = disabled, `1` = pick/hit-detect (inhibit all writes, set `WVP` on
 //!    inside hit), `2` = abort `PIXBLT`/`FILL` and set `WVP` if any corner is
 //!    outside, `3` = clip silently per pixel.
-//! 6. **Interrupts and `ST.PB` resume** \[1] §9 (Table 8-1): Priority order is
+//! 6. **Interrupts and `ST.PB` resume** \[1] Table 8-1: Priority order is
 //!    `RESET > NMI > HI > DI > WV > INT1 > INT2` (internal interrupts outrank
 //!    external). Vectors occupy `0xFFFF_FC00..=0xFFFF_FFE0` (`RESET` `FFE0`,
 //!    `INT1` `FFC0`, `INT2` `FFA0`, `NMI` `FEE0`, `HI` `FEC0`, `DI` `FEA0`,
-//!    `WV` `FE80`, `ILLOP` `FC20`, `TRAP n` `FFE0 - 0x20*n`). `TRAP 0` jumps
-//!    to the reset vector without pushing `PC`/`ST` onto `SP`. `INTPEND.DIP`
-//!    and `INTPEND.WVP` clear on writing `0`. Interruptible `PIXBLT`/`FILL`/
-//!    `LINE` yield per pixel with `ST.PB = 1` and preserve suspended
+//!    `WV` `FE80`, `ILLOP` `FC20`, `TRAP n` `FFE0 - 0x20*n`). Interrupts and
+//!    traps load `ST = 0x0000_0010` after saving the interrupted `PC` and `ST`.
+//!    This clears N/C/Z/V, IE and PB and selects zero extension for both
+//!    fields (16-bit field 0, 32-bit field 1). `RETI` restores `ST` then `PC`.
+//!    `TRAP 0` skips both pushes and jumps to the reset vector. See \[1]
+//!    §8.5 step 3 (p. 8-6), §8.6 (p. 8-9) and `TRAP` (pp. 12-253–12-254).
+//!    `INTPEND.DIP` and `INTPEND.WVP` clear on writing `0`. Interruptible
+//!    `PIXBLT`/`FILL`/`LINE` yield per pixel with `ST.PB = 1` and preserve suspended
 //!    continuations across nested ISR graphics operations until `RETI`.
 //! 7. **Savestate identity (`T340` v1)**: Serializes all registers, 28 I/O
 //!    registers, 256-byte cache tags/LRU/words, IRQ/host state, refresh

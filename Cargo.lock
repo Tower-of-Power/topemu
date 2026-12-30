@@ -3516,6 +3516,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-arcade-zeus"
+version = "0.1.0"
+dependencies = [
+ "top-adsp21xx",
+ "top-dcs",
+ "top-pic16c5x",
+ "top-state",
+ "top-tms320c3x",
+]
+
+[[package]]
 name = "top-arm"
 version = "0.1.0"
 dependencies = [
