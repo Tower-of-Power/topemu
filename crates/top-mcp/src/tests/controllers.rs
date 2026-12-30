@@ -511,9 +511,11 @@ fn mega_cd() -> top_session::NativeSession<top_core::MdCd> {
     };
     let mut bios = vec![0; top_core::CD_BIOS_LEN];
     bios[..8].copy_from_slice(&[0, 0xff, 0xff, 0xf0, 0, 0, 2, 0]);
-    // MOVE.W #$1234,$FF0100.L followed by STOP #$2700.
-    bios[0x200..0x20c]
-        .copy_from_slice(&[0x33, 0xfc, 0x12, 0x34, 0, 0xff, 1, 0, 0x4e, 0x72, 0x27, 0]);
+    // Write work RAM and upper 2M Word RAM, then read the latter through a mirror.
+    bios[0x200..0x21a].copy_from_slice(&[
+        0x33, 0xfc, 0x12, 0x34, 0, 0xff, 1, 0, 0x33, 0xfc, 0x56, 0x78, 0, 0x22, 0, 4, 0x30, 0x39,
+        0, 0x26, 0, 4, 0x4e, 0x72, 0x27, 0,
+    ]);
     let system = System::power_on_mode2(
         Mode2Config {
             board: MdBoard::EARLY_NTSC,
@@ -543,9 +545,31 @@ fn mega_cd_exports_the_same_physical_cut_after_stop_and_resume() {
     call(&mut server, "cdl.start", json!({})).unwrap();
     call(&mut server, "run.step_frames", json!({"frames": 1})).unwrap();
     let live = call(&mut server, "cdl.get", json!({"version": 2})).unwrap();
-    assert_eq!(live["snapshot"]["producers"].as_array().unwrap().len(), 3);
+    assert_eq!(live["snapshot"]["producers"].as_array().unwrap().len(), 5);
+    let writer = call(
+        &mut server,
+        "memory.last_writer",
+        json!({
+            "memory": "Word RAM (physical)", "address": "0x20005"
+        }),
+    )
+    .unwrap();
+    assert_eq!(writer["source"], "Main 68000");
+    assert_eq!(writer["pc"], 0x208);
+    assert_eq!(writer["value"], 0x78);
+    let high = &writer["nibbles"][0];
+    assert_eq!(high, &writer["nibbles"][1]);
+    assert_eq!(high["mode"], "2M");
+    assert_eq!(high["view"], "linear");
+    assert_eq!(high["logical"], 0x22_0005);
+    assert_eq!(high["physical"], 0x2_0005);
     let ranges = live["ranges"].as_array().unwrap();
-    for (store, kind, start) in [(9, "opcode", "512"), (3, "write", "256")] {
+    for (store, kind, start) in [
+        (9, "opcode", "512"),
+        (3, "write", "256"),
+        (14, "write", "131076"),
+        (14, "read", "131076"),
+    ] {
         assert!(ranges.iter().any(|row| row["location"]["store"] == store
             && row["location"]["start"] == start
             && row["kind"] == kind));

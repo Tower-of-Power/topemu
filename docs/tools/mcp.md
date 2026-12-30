@@ -1327,6 +1327,47 @@ execution. PC-relative instructions therefore show their bytes and mnemonic
 with an unresolved operand. An absolute address encoded in the instruction
 remains visible.
 
+#### Mega CD Word RAM
+
+Use physical byte offsets from 0 through 262143 for both CDL v2 store 14
+and the memory named `Word RAM (physical)`. The store uses 2M order throughout
+the capture. These calls inspect a byte after running one field.
+
+```text
+cdl.start {}
+run.step_frames {"frames":1}
+cdl.get {"version":2,"filter":{"store":14,"start":"512","end":"513"}}
+memory.last_writer {"memory":"Word RAM (physical)","address":"0x200"}
+```
+
+The producer IDs are 1 for Main 68000, 2 for Z80, 3 for Sub 68000, 4 for
+CDC DMA and 5 for the stamp ASIC. CPU filters leave the device planes
+enabled. Fetches become code only on consumption. The frozen export pins
+the final physical image and reports superseded occurrences as losses.
+
+Main addresses below are relative to the expansion base, zero for disc
+boot and `$400000` for cartridge boot. The gate repeats the Main aperture
+every `$40000`. In 2M the owner sees linear memory at Main `$200000` or
+Sub `$080000`. In 1M Main gets bank RET and Sub the opposite bank. Bank
+0 holds the even 2M words and bank 1 the odd words.
+
+| 1M view | CPU window | Backing |
+|---|---|---|
+| Main packed | `$200000–$21FFFF` | Linear bytes within the Main bank |
+| Main cell | `$220000–$23FFFF` | Cell order within the same bank. Cell offset 4 reaches packed offset `$100` |
+| Sub packed | `$0C0000–$0DFFFF` | Linear bytes within the Sub bank |
+| Sub dot | `$080000–$0BFFFF` | Even and odd addresses select the high and low nibbles of one packed byte |
+
+`memory.last_writer` reports the latest accepted write to the byte.
+Its `nibbles` array gives the high and low writers separately. Each records
+the source, instruction PC when known, logical address, physical offset,
+mode, view, bank, priority bits, accepted bit mask, resulting packed byte
+and clock domain and edge. Device addresses are physical. A null entry
+means no retained writer for that pixel. Priority-rejected writes leave
+the previous writer intact. The history covers contiguous observed
+execution and resets on a timeline change or unobserved run. Query it
+before resuming ordinary play after `cdl.stop`.
+
 #### Neo Geo annotations
 
 On AES, MVS and CD, `cpu.disassemble` and v1 `disasm.export` with
@@ -1677,7 +1718,7 @@ require a game started with Accurate. The available tools depend on the system.
 | Mega Drive, PC Engine, PC-FX, Game Boy, Game Boy Advance, Neo Geo, Neo Geo CD, Neo Geo Pocket, Atari 2600, Atari 5200, Atari Lynx | Breakpoints, watchpoints, steps, trace, code and data log |
 | Atari 7800 | Breakpoints, watchpoints and steps. No generic trace or code and data log. |
 | Master System, Game Gear, Jaguar | Breakpoints, watchpoints and steps. No trace or code and data log. |
-| Mega CD | Main 68000, Z80 and sub 68000: breakpoints, watchpoints, instruction and field steps, trace and memory writes to RAM. No code and data log. Mega LD has no debugger. |
+| Mega CD | Main 68000, Z80 and sub 68000: breakpoints, watchpoints, instruction and field steps, trace and memory writes to RAM. Physical CDL v2 includes Word RAM and its device writers. Mega LD has no debugger. |
 | 32X cartridge | Registers, current instruction, storage reads, disassembly, breakpoints, read and write watchpoints and instruction steps on the Main 68000, Z80 and both SH-2s. Bounded instruction trace on any set of the four. Memory writes to SDRAM and the frame buffer page being drawn. Physical code and data log, DREQ FIFO and SH-2 DMAC provenance. |
 | 32X CD | Breakpoints, read and write watchpoints and steps on the main 68000, Z80, sub 68000 and both SH-2s. Bounded instruction trace on any set of the five. A cache miss can stop on a neighbouring address as the processor fills a 16-byte line. Integrity mode and CartFX-HUR disable the probe. Only physical Sub 68000 PRG RAM accepts writes. No code and data log. |
 | SNES | S-CPU and SPC700: breakpoints, watchpoints, steps, trace, code and data log, except `line`, `beam` and `source` steps. Cartridge processors: execution breakpoints on all but the SGB's, steps on the DSP-n, Cx4 and ST018, `run_to` also on the Super FX, and trace on the SA-1. |

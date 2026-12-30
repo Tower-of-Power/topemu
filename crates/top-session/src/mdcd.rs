@@ -44,11 +44,11 @@ pub(crate) const SUB_CPU: top_host_api::DebugCpu = top_host_api::DebugCpu {
 
 /// Last writers observed during contiguous armed execution. The per-call
 /// journal is committed at the returned cut and rewound with provisional runs.
-pub(crate) struct WordWriters {
+pub(crate) struct WordWriters<T = top_host_api::AppliedWrite> {
     from: Time,
     pcs: [Option<u32>; 3],
-    retained: BTreeMap<u32, top_host_api::AppliedWrite>,
-    journal: Vec<(u32, top_host_api::AppliedWrite)>,
+    retained: BTreeMap<u32, T>,
+    journal: Vec<(u32, T)>,
 }
 
 pub(crate) struct WordWriterMark {
@@ -56,7 +56,7 @@ pub(crate) struct WordWriterMark {
     len: usize,
 }
 
-impl WordWriters {
+impl<T> WordWriters<T> {
     pub(crate) fn new(from: Time) -> Self {
         Self {
             from,
@@ -81,6 +81,24 @@ impl WordWriters {
         }
     }
 
+    pub(crate) fn mark(&self) -> WordWriterMark {
+        WordWriterMark {
+            pcs: self.pcs,
+            len: self.journal.len(),
+        }
+    }
+
+    pub(crate) fn rewind(&mut self, mark: &WordWriterMark) {
+        self.pcs = mark.pcs;
+        self.journal.truncate(mark.len);
+    }
+
+    pub(crate) fn retain(&mut self) {
+        self.retained.extend(self.journal.drain(..));
+    }
+}
+
+impl WordWriters {
     pub(crate) fn apply(&mut self, effect: &top_core::Apply) {
         use top_host_api::{AppliedWrite, SourceId, WriterOrigin};
         if effect.class != top_core::ApplyClass::Change
@@ -113,22 +131,6 @@ impl WordWriters {
                 at: effect.at,
             },
         ));
-    }
-
-    pub(crate) fn mark(&self) -> WordWriterMark {
-        WordWriterMark {
-            pcs: self.pcs,
-            len: self.journal.len(),
-        }
-    }
-
-    pub(crate) fn rewind(&mut self, mark: &WordWriterMark) {
-        self.pcs = mark.pcs;
-        self.journal.truncate(mark.len);
-    }
-
-    pub(crate) fn retain(&mut self) {
-        self.retained.extend(self.journal.drain(..));
     }
 
     pub(crate) fn last_writer(&self, offset: u32, through: Time) -> top_host_api::LastWriter {

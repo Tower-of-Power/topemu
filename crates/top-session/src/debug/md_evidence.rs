@@ -26,7 +26,9 @@ pub(crate) const SOUND: ProducerId = ProducerId(2);
 pub(crate) const PROGRAM: StoreId = StoreId(2);
 pub(crate) const SRAM: StoreId = StoreId(8);
 pub(crate) const SUB: ProducerId = ProducerId(3);
-pub(crate) use top_core::observe::mcd::{BACKUP, BIOS, BRAM, PCM, PRG, WORK, ZRAM};
+pub(crate) const CDC: ProducerId = ProducerId(4);
+pub(crate) const STAMP: ProducerId = ProducerId(5);
+pub(crate) use top_core::observe::mcd::{BACKUP, BIOS, BRAM, PCM, PRG, WORD, WORK, ZRAM};
 pub(crate) const CPUS: [ProducerDescriptor; 2] = [
     ProducerDescriptor {
         id: MAIN,
@@ -45,7 +47,7 @@ pub(crate) const CPUS: [ProducerDescriptor; 2] = [
         unit: NonZeroU8::MIN,
     },
 ];
-pub(crate) const CD_CPUS: [ProducerDescriptor; 3] = [
+pub(crate) const CD_PRODUCERS: [ProducerDescriptor; 5] = [
     CPUS[0],
     CPUS[1],
     ProducerDescriptor {
@@ -54,6 +56,22 @@ pub(crate) const CD_CPUS: [ProducerDescriptor; 3] = [
         kind: ProducerKind::Cpu { isa: "m68000" },
         source: Some(crate::SUB_68K),
         space: crate::SUB_68K_SPACE,
+        unit: NonZeroU8::MIN,
+    },
+    ProducerDescriptor {
+        id: CDC,
+        name: "CDC DMA",
+        kind: ProducerKind::Dma,
+        source: Some(top_host_api::SourceId(9)),
+        space: crate::WORD_RAM_SPACE,
+        unit: NonZeroU8::MIN,
+    },
+    ProducerDescriptor {
+        id: STAMP,
+        name: "Stamp ASIC",
+        kind: ProducerKind::Device,
+        source: Some(top_host_api::SourceId(10)),
+        space: crate::WORD_RAM_SPACE,
         unit: NonZeroU8::MIN,
     },
 ];
@@ -229,7 +247,7 @@ pub(super) struct Shadow {
     receipt: Option<(u64, u32)>,
     operand: Option<Sample>,
     consume: Option<u64>,
-    last: [Option<Key>; 3],
+    last: [Option<Key>; 5],
     lost_writes: u32,
     // Expanded boards share the journal with additional processors
     // and capture instructions outside the native cartridge windows.
@@ -261,15 +279,21 @@ impl Shadow {
     }
 
     fn key(&mut self, master: u8, at: u64) -> Key {
-        let i = if master == 7 { 2 } else { usize::from(master) };
+        let i = match master {
+            0 | 1 => usize::from(master),
+            7 => 2, // Sub
+            8 => 3, // CDC
+            9 => 4, // stamp ASIC
+            _ => unreachable!("MD evidence producer"),
+        };
         let ordinal = self.last[i].filter(|k| k.at.edge == at).map_or(0, |k| {
             k.ordinal
                 .checked_add(1)
-                .expect("bounded CPU phases per edge")
+                .expect("bounded producer phases per edge")
         });
         let key = Key {
-            producer: CD_CPUS[i].id,
-            at: if master == 7 {
+            producer: CD_PRODUCERS[i].id,
+            at: if master >= 7 {
                 Time {
                     domain: top_time::DomainId::Cd,
                     edge: at,
@@ -500,6 +524,8 @@ pub(crate) fn cd_order(
         system.debug_md_rank(match producer {
             MAIN => 0,
             SOUND => 1,
+            CDC => 8,
+            STAMP => 9,
             _ => 7,
         })
     };
@@ -528,10 +554,6 @@ pub(crate) struct Pass {
 pub(crate) struct Mark(usize, Shadow);
 
 impl Pass {
-    pub(crate) fn cd() -> Self {
-        Self::empty(LIMIT)
-    }
-
     pub(crate) fn clear(&mut self) {
         self.start = 0;
         self.rows.clear();
@@ -571,7 +593,7 @@ impl Pass {
         let count = suffix.partition_point(|row| !private(row));
         sparse
             .retain(&suffix[..count])
-            .expect("validated Mega CD CPU events");
+            .expect("validated Mega CD events");
         self.start += count;
     }
 

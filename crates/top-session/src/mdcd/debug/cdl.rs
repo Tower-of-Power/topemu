@@ -1,28 +1,37 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Mega CD CPU coverage. The observer owns the append-only pass only while
+//! Mega CD CPU and Word RAM device coverage. The observer owns the append-only pass only while
 //! running. The sparse tables and pinned export are outside discovery/replay.
 
 use super::{
-    CD_BRAM_SPACE, PRG_RAM_SPACE, SRAM_SPACE, TRACE, WORK_RAM_SPACE, Z80_RAM_SPACE, address_mask,
-    slot_of,
+    CD_BRAM_SPACE, PRG_RAM_SPACE, SRAM_SPACE, TRACE, WORD_RAM_SPACE, WORK_RAM_SPACE, Z80_RAM_SPACE,
+    address_mask, slot_of,
 };
 use crate::{
     NativeSession, SparseCdl,
     debug::{
         cdl::summarize_space,
         md_evidence::{
-            self as md, BACKUP, BIOS, BRAM, MAIN, PCM, PRG, PROGRAM, SOUND, SRAM, SUB, WORK, ZRAM,
+            self as md, BACKUP, BIOS, BRAM, CDC, MAIN, PCM, PRG, PROGRAM, SOUND, SRAM, STAMP, SUB,
+            WORD, WORK, ZRAM,
         },
     },
 };
 use alloc::{boxed::Box, collections::BTreeMap, sync::Arc, vec, vec::Vec};
 use core::cell::OnceCell;
-use top_core::{InputKind, MdCd, ProbeEvent, System, Time, cartridge::Mapper, observe::MdOrigin};
+use top_core::{
+    InputKind, MdCd, ProbeEvent, System, Time,
+    cartridge::Mapper,
+    observe::{
+        MdCartByte, MdOrigin,
+        mcd::{WordAccess, WordView},
+    },
+};
 use top_host_api::{
     AddressSpace, CdlConfig, CdlFlags, CdlSummary, DebugError,
     evidence::{
-        EvidenceBacking, EvidenceCut, EvidenceImage, EvidenceKind, EvidenceOrigin, EvidencePlane,
-        EvidenceView, PhysicalEvidence, StoreDescriptor, StoreId,
+        CycleStatus, EvidenceBacking, EvidenceCut, EvidenceImage, EvidenceKey, EvidenceKind,
+        EvidenceOrigin, EvidencePlane, EvidenceRecord, EvidenceView, MAX_BYTES, MAX_RECORDS,
+        MAX_VIEW_BYTES, PhysicalEvidence, StoreDescriptor, StoreId,
     },
 };
 use top_probe::listing;
@@ -32,7 +41,7 @@ pub(super) const ROM_SPACE: AddressSpace = AddressSpace(2);
 pub(super) const BIOS_SPACE: AddressSpace = AddressSpace(9);
 pub(super) const PCM_SPACE: AddressSpace = AddressSpace(13);
 
-const STORES: [(StoreId, AddressSpace, &str); 9] = [
+const STORES: [(StoreId, AddressSpace, &str); 10] = [
     (PROGRAM, ROM_SPACE, "Cartridge program"),
     (WORK, WORK_RAM_SPACE, "Main Work RAM"),
     (ZRAM, Z80_RAM_SPACE, "Z80 Sound RAM"),
@@ -42,6 +51,7 @@ const STORES: [(StoreId, AddressSpace, &str); 9] = [
     (BRAM, CD_BRAM_SPACE, "Internal BRAM"),
     (PCM, PCM_SPACE, "PCM RAM"),
     (BACKUP, SRAM_SPACE, "Backup RAM cartridge"),
+    (WORD, WORD_RAM_SPACE, "Word RAM (physical)"),
 ];
 
 fn bytes(system: &System<MdCd>, store: StoreId) -> Option<&[u8]> {
@@ -52,6 +62,7 @@ fn bytes(system: &System<MdCd>, store: StoreId) -> Option<&[u8]> {
         SRAM => system.debug_cart_sram(),
         BIOS => Some(system.debug_cd_bios()),
         PRG => Some(system.cd_prg_ram()),
+        WORD => Some(system.debug_word_ram()),
         BRAM => Some(system.export_cd_bram()),
         PCM => Some(system.debug_pcm_ram()),
         BACKUP if matches!(system.cartridge_board().mapper, Mapper::CdBackup(_)) => {
@@ -87,6 +98,7 @@ fn dictionary(system: &System<MdCd>) -> Result<SparseCdl<'static>, DebugError> {
         }
         let owners: &[_] = match store {
             PRG => &[MAIN, SOUND, SUB],
+            WORD => &[MAIN, SOUND, SUB, CDC, STAMP],
             BRAM | PCM => &[SUB],
             _ => &[MAIN, SOUND],
         };
@@ -97,7 +109,12 @@ fn dictionary(system: &System<MdCd>) -> Result<SparseCdl<'static>, DebugError> {
         );
     }
     planes.sort_unstable();
-    SparseCdl::with_dictionary(&md::CD_CPUS, stores.into(), planes.into(), writes.into())
+    SparseCdl::with_dictionary(
+        &md::CD_PRODUCERS,
+        stores.into(),
+        planes.into(),
+        writes.into(),
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -107,30 +124,100 @@ struct Open {
     limit: u32,
 }
 
-pub(crate) struct Mark(md::Mark, [Option<Open>; 3]);
+// Keep a compact mask for each admitted pixel transfer. A dot fetch
+// resolves through its original key even if RET changes before decode.
+struct Pixels {
+    edge: u64,
+    ordinal: u32,
+    stamp: bool,
+    masks: [u8; 2],
+}
+
+impl Pixels {
+    fn key(&self) -> (bool, u64, u32) {
+        (self.stamp, self.edge, self.ordinal)
+    }
+}
+
+// Reserve space for masks in the same budget as the journal. Keep the
+// existing headroom for shadows, marks and the dictionary.
+const LIMIT: usize = (MAX_RECORDS - 128) * size_of::<EvidenceRecord>()
+    / (size_of::<EvidenceRecord>() + size_of::<Pixels>());
+const _: () = assert!(SparseCdl::MAX_PAYLOAD_BYTES + MAX_VIEW_BYTES <= MAX_BYTES);
+
+pub(crate) struct Mark(md::Mark, [Option<Open>; 3], usize);
 
 pub(super) struct Run {
     config: CdlConfig,
     journal: md::Pass,
+    pixels: Vec<Pixels>,
     open: [Option<Open>; 3],
 }
 
 impl Run {
     pub fn mark(&self) -> Mark {
-        Mark(self.journal.mark(), self.open)
+        Mark(self.journal.mark(), self.open, self.pixels.len())
     }
 
     pub fn rewind(&mut self, mark: &Mark) {
         self.journal.rewind(&mark.0);
         self.open = mark.1;
+        self.pixels.truncate(mark.2);
+    }
+
+    pub fn word(&mut self, access: &WordAccess) {
+        let req = access.req;
+        let miss = if req.kind.is_write() {
+            MdCartByte::IgnoredWrite
+        } else {
+            MdCartByte::Unbacked
+        };
+        let lanes = access
+            .lanes
+            .map(|lane| lane.map_or(miss, |l| MdCartByte::Storage(WORD, l.offset)));
+        let before = self.journal.records().len();
+        self.origin(MdOrigin::Cartridge {
+            req,
+            at: access.at.edge,
+            data: access.data,
+            status: CycleStatus::Ok,
+            lanes,
+        });
+        if !matches!(access.view, WordView::Dot | WordView::Stamp) {
+            return;
+        }
+        if let Some(first) = self.journal.records().get(before) {
+            self.pixels.push(Pixels {
+                edge: access.at.edge,
+                ordinal: first.part.event.ordinal,
+                stamp: access.view == WordView::Stamp,
+                masks: access.lanes.map(|lane| lane.map_or(0, |l| l.mask)),
+            });
+        }
+    }
+
+    fn mask(&self, row: &EvidenceRecord) -> u8 {
+        let part = match row.kind {
+            EvidenceKind::Instruction { fetch: Some(fetch) } => fetch,
+            _ => row.part,
+        };
+        let key = part.event;
+        if !matches!(key.producer, SUB | STAMP) {
+            return 0xff;
+        }
+        let lookup = (key.producer == STAMP, key.at.edge, key.ordinal);
+        self.pixels
+            .binary_search_by_key(&lookup, Pixels::key)
+            .map_or(0xff, |i| self.pixels[i].masks[part.byte as usize])
     }
 
     pub fn origin(&mut self, event: MdOrigin) {
         let enabled = match event {
             MdOrigin::Cartridge { req, .. } => {
                 // Keep replacement evidence even when the issuing CPU is
-                // filtered. CDC DMA provenance and replacements are RE-MD-19.
+                // filtered. Device planes are independent of CPU selection.
                 req.kind.is_write()
+                    || matches!(req.master, 8 | 9)
                     || slot_of(req.master)
                         .is_some_and(|slot| self.config.cpus.contains(TRACE[slot]))
             }
@@ -204,7 +291,8 @@ impl Log {
             sparse: dictionary(system)?,
             run: Some(Box::new(Run {
                 config,
-                journal: md::Pass::cd(),
+                journal: md::Pass::empty(LIMIT),
+                pixels: Vec::with_capacity(LIMIT),
                 open: [None; 3],
             })),
             retained_cut: system.cut(),
@@ -235,12 +323,17 @@ impl Log {
         let run = self.run.as_deref_mut().expect("stopped");
         run.open = [None; 3];
         run.journal.clear();
+        run.pixels.clear();
     }
 
     pub(super) fn retain(&mut self, system: &System<MdCd>, mut run: Box<Run>) {
         self.frozen.take();
         let cpus = run.config.cpus;
+        run.pixels.sort_unstable_by_key(Pixels::key);
         run.journal.retain_cd(system, &mut self.sparse, |producer| {
+            if matches!(producer, CDC | STAMP) {
+                return true;
+            }
             cpus.contains(match producer {
                 MAIN => TRACE[0],
                 SOUND => TRACE[1],
@@ -273,10 +366,10 @@ impl Log {
         let mut flags = vec![CdlFlags::NONE; len];
         let mut scratch = [CdlFlags::NONE; SparseCdl::MAX_READ_BYTES];
         for plane in view.planes().iter().filter(|p| p.store == store.id) {
-            let cpu = if plane.producer == SOUND {
-                CdlFlags::Z80
-            } else {
-                CdlFlags::M68K
+            let cpu = match plane.producer {
+                SOUND => CdlFlags::Z80,
+                CDC | STAMP => CdlFlags::NONE,
+                _ => CdlFlags::M68K,
             };
             let mut start = offset;
             for chunk in flags.chunks_mut(scratch.len()) {
@@ -326,8 +419,32 @@ struct Pins {
     origins: Vec<EvidenceOrigin>,
 }
 
+fn still_current(system: &System<MdCd>, write: EvidenceKey, row: &EvidenceRecord) -> bool {
+    // Reads sample before writes at the same instant. Instructions belong
+    // to their fetch, even across a stop or a change of view.
+    let sample = match row.kind {
+        EvidenceKind::Instruction { fetch: Some(fetch) } => fetch.event,
+        EvidenceKind::Cycle { kind, .. } if kind.is_write() => return write == row.part.event,
+        _ => row.part.event,
+    };
+    system
+        .compare_cd_cuts(write.at, sample.at)
+        .is_some_and(core::cmp::Ordering::is_lt)
+}
+
+fn portions(store: StoreId, mask: u8) -> impl Iterator<Item = u8> {
+    // Only Word RAM can have two independent writers per byte.
+    let lanes = if store == WORD {
+        [0xf0, 0x0f]
+    } else {
+        [0xff, 0]
+    };
+    lanes.into_iter().filter(move |&lane| lane & mask != 0)
+}
+
 impl Pins {
-    fn new(system: &System<MdCd>, view: EvidenceView<'_>, journal: &md::Pass) -> Self {
+    fn new(system: &System<MdCd>, view: EvidenceView<'_>, run: &Run) -> Self {
+        let journal = &run.journal;
         let mut images = Vec::new();
         for store in view.stores() {
             let image = bytes(system, store.id).expect("installed store");
@@ -348,9 +465,13 @@ impl Pins {
             };
             if kind.is_write() {
                 let event = row.part.event;
-                let last = latest.entry((span.store, span.start)).or_insert(event);
-                if md::cd_order(system, *last, event).is_lt() {
-                    *last = event;
+                for lane in portions(span.store, run.mask(row)) {
+                    let last = latest
+                        .entry((span.store, span.start, lane))
+                        .or_insert(event);
+                    if md::cd_order(system, *last, event).is_lt() {
+                        *last = event;
+                    }
                 }
                 let image = images
                     .iter_mut()
@@ -370,29 +491,32 @@ impl Pins {
                     .iter()
                     .find(|im| im.store == span.store)
                     .expect("declared store");
+                let mask = run.mask(row);
                 let current = journal.complete_writes(span.store)
-                    && latest.get(&(span.store, span.start)).is_none_or(|&write| {
-                        // Reads sample before writes at the same instant.
-                        // Instructions belong to their fetch, even across a stop.
-                        let sample = match row.kind {
-                            EvidenceKind::Instruction { fetch: Some(fetch) } => fetch.event,
-                            EvidenceKind::Cycle { kind, .. } if kind.is_write() => {
-                                return write == row.part.event;
-                            }
-                            _ => row.part.event,
-                        };
-                        system
-                            .compare_cd_cuts(write.at, sample.at)
-                            .is_some_and(core::cmp::Ordering::is_lt)
+                    && portions(span.store, mask).all(|lane| {
+                        latest
+                            .get(&(span.store, span.start, lane))
+                            .is_none_or(|&write| still_current(system, write, row))
                     });
                 let index = usize::try_from(span.start).expect("bounded store");
-                if current && u32::from(image.bytes[index]) == row.data {
+                // Dot bus bytes carry their pixel in the low four bits.
+                let value = if row.part.event.producer == SUB && mask != 0xff {
+                    (row.data & 15) << mask.trailing_zeros()
+                } else {
+                    row.data & u32::from(mask)
+                };
+                if current && u32::from(image.bytes[index] & mask) == value {
                     origin.generation = Some(image.generation);
                 }
                 // Identify the observed translation within this producer/store.
                 // A remap changes the delta even for identical instruction bytes.
                 let logical = row.logical + u64::from(row.part.byte);
-                origin.mapping_revision = Some(span.start.wrapping_sub(logical));
+                let delta = span.start.wrapping_sub(logical);
+                origin.mapping_revision = Some(if mask == 0xff {
+                    delta
+                } else {
+                    (delta & 0x00ff_ffff_ffff_ffff) | (u64::from(mask) << 56)
+                });
             }
             origins.push(origin);
         }
@@ -424,7 +548,7 @@ impl PhysicalEvidence for NativeSession<MdCd> {
         let view = log.view()?;
         let pins = log
             .frozen
-            .get_or_init(|| Pins::new(&self.system, view, &log.stopped().journal));
+            .get_or_init(|| Pins::new(&self.system, view, log.stopped()));
         let debug = self.staging.debug.as_ref().ok_or(DebugError::Unavailable)?;
         Ok(EvidenceCut {
             view,

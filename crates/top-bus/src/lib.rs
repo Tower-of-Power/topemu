@@ -1851,6 +1851,12 @@ pub trait Observer {
     /// MD composition inputs, gated like physical evidence. The collector
     /// assigns event keys and joins queue receipts under its rewind mark.
     fn md_origin(&mut self, _: observe::MdOrigin) {}
+    /// Track committed Word RAM writes independently of CPU coverage.
+    fn wants_mcd_writers(&self) -> bool {
+        false
+    }
+    /// Mega CD Word RAM after arbitration and pixel priority.
+    fn mcd_word(&mut self, _: &observe::mcd::WordAccess) {}
     /// The cartridge 32X also observes host RAM and the adapter ports.
     const MARS_ORIGINS: bool = false;
     fn sh2_origin(&mut self, _: u8, _: observe::Sh2Origin) {}

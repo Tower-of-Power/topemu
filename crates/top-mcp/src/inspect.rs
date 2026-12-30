@@ -527,6 +527,31 @@ pub(crate) fn lspc(server: &mut Server, _: &Args) -> Result<Output> {
     Ok(lspc_json(counters).into())
 }
 
+fn word_pixel(probe: &dyn Probe, writer: &top_host_api::MdWordWriter) -> Value {
+    use top_host_api::MdWordView;
+    let write = writer.write;
+    let view = match writer.view {
+        MdWordView::Linear => "linear",
+        MdWordView::Packed => "packed",
+        MdWordView::Cell => "cell",
+        MdWordView::Dot => "dot",
+        MdWordView::Stamp => "stamp",
+        MdWordView::Dma => "dma",
+    };
+    let pc = match write.origin {
+        WriterOrigin::Instruction { pc } => Some(pc),
+        _ => None,
+    };
+    json!({
+        "source": probe.sources().iter().find(|(id, _)| *id == write.source).map(|(_, name)| *name),
+        "pc": pc, "logical": writer.logical, "physical": writer.offset,
+        "mode": if writer.bank.is_some() { "1M" } else { "2M" },
+        "view": view, "bank": writer.bank, "priority": writer.priority, "mask": writer.mask,
+        "value": write.value, "clock_domain": format!("{:?}", write.at.domain),
+        "masterClock": write.at.edge,
+    })
+}
+
 pub(crate) fn last_writer(server: &mut Server, args: &Args) -> Result<Output> {
     let address = args
         .address("address")
@@ -579,6 +604,17 @@ pub(crate) fn last_writer(server: &mut Server, args: &Args) -> Result<Output> {
                     "covered_from": from.edge,
                     "covered_through": through.edge,
                 });
+                if let Some(family) = probe.md_ext() {
+                    match family.md_word_writers(space, offset) {
+                        Ok(pixels) => {
+                            row["nibbles"] = json!(pixels.each_ref().map(|pixel| {
+                                pixel.as_ref().map(|writer| word_pixel(probe, writer))
+                            }));
+                        }
+                        Err(DebugError::Unsupported) => {}
+                        Err(error) => return Err(error.into()),
+                    }
+                }
                 if let Some(family) = probe.neogeo_ext() {
                     row["lanes"] = json!(write.lanes);
                     row["bus_time"] = json!(write.at.edge);
