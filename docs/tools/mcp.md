@@ -1184,6 +1184,8 @@ alone cannot verify a mapping.
 | `map` | Hex address and name per row, e.g. `0020 Entry`. A `#` starts a comment. The CPU comes from the request. |
 | `nm` | GNU BSD-style defined symbols, e.g. `0020 t .local main.s:9`. Types `AaBbDdGgRrSsTtVW`. An optional whitespace-free `file:line` supplies an exact start only. |
 | `ld` | Optional `Linker script and memory map` heading, then output sections such as `.text 0x20 0x10 load address 0x8000` followed by linked rows such as `0x24 Entry`. Use the section's virtual addresses. The load address never relocates a symbol. Omit script expressions, input objects and unrelated linker output. |
+| `as_lst` | A whole Macro Assembler AS listing (`asl -L`), or just its `Symbol Table` section with the `N symbols` footer. See [Whole-program symbol lists](#whole-program-symbol-lists). |
+| `convsym_log` | `ConvSym` text log (`-output log`), e.g. `200: Entry`. `;` and `#` start a comment. See [Whole-program symbol lists](#whole-program-symbol-lists). |
 | `mlb` | Mesen labels, e.g. `NesPrgRom:0020-002F:Entry:First line\nsecond line`. Needs `space`. See [Mesen label files](#mesen-label-files). |
 | `json` | A [`topemu.symbols/1`](symbols-v1.schema.json) document, as written by `symbols.export`. Refuses `origin`, because each symbol carries its own. |
 
@@ -1209,6 +1211,27 @@ saved state.
 `symbols.load`. It takes the same `cpu` and `scope` and checks them the same
 way. `format` is `json` (the default) or `mlb`. Either can export labels that
 came from any import format.
+
+#### Whole-program symbol lists
+
+`as_lst` and `convsym_log` files cover the whole program. An import keeps the
+labels inside the requested window and counts the other entries in `skipped`.
+Load the same file once per window to name more of the program.
+
+```text
+symbols.load {"cpu":"m68k","scope":<scope>,"format":"as_lst","origin":"demo.lst","input":"Symbol Table (* = unused):\n Entry : 200 C | *Buffer : FFFFFFFFFFFF8000 C |\n 2 symbols"}
+```
+
+- Addresses are the CPU's own. On a 24-bit or wider bus, a sign-extended
+  address such as `FFFFFFFFFFFF8000` means `$FF8000`.
+- From an AS listing, only code (`C`) labels are imported. Constants and
+  nameless `+`/`-` labels are skipped. `Loop[Init]` becomes `Init.Loop`.
+- Neither format says which processor a label belongs to. If a listing
+  includes a Z80 driver, its low addresses also match a low `m68k` window.
+- The input can be 64 MiB with 262,144 entries. Only the kept names and the
+  origin count towards the 4 MiB budget.
+- A malformed row, a footer count that does not match, or no label in the
+  window rejects the file. Use a `PAGE` width that keeps table entries whole.
 
 #### Neo Geo symbol windows
 
