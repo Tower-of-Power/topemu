@@ -517,8 +517,9 @@ Historical disassembly requires an explicit address and an executable store
 incomplete instruction. Bytes outside the selected installation are unknown,
 even when a separate write covered the next address. With `neo_annotations`,
 the listing uses the retained bytes, built-in names and any supplied bases.
-It omits live symbols because they have no generation identity. Omit both
-selectors for live disassembly. Sparse RAM images support observed JSON export.
+It shows only [symbols bound to that installation](#neo-geo-symbol-windows).
+Flat sidecars have no generation identity. Omit both selectors for live
+disassembly. Sparse RAM images support observed JSON export.
 Version 2 analysis preserves observed RAM regions and transfers, including
 superseded generations. Static decoding, explicit entry points and whole-image
 formats still require a complete image.
@@ -1028,7 +1029,7 @@ Give `cpu.disassemble` the same `cpu` and `scope` and use
 the nearest imported label and exact source coordinates when available.
 The scope is checked again. Scoped listings omit flat names and branch
 target labels because those have no mapping evidence. Use a numeric
-address or `sym:name`. Unscoped calls keep their existing behavior.
+address or `sym:name`. Neo Geo also supports the window selectors below.
 Breakpoint conditions and other address tools cannot enforce the guard
 and refuse `sym:` references. Reset, state restore and accepted media or
 option changes clear the imports. Imports never advance time or enter
@@ -1038,6 +1039,50 @@ saved state.
 `symbols.load`. It takes the same `cpu` and `scope` and checks them the same
 way. `format` is `json` (the default) or `mlb`. Either can export labels that
 came from any import format.
+
+#### Neo Geo symbol windows
+
+On AES and MVS, a string `scope` can select one current CPU window.
+The same hexadecimal syntax works in `map` rows and for the starting
+`address` of `cpu.disassemble`. Use `neogeo.banks` to check selectors.
+The [window table](../debug-symbols.md#banked-cartridge-and-cd-overlay-names)
+lists the Z80 ports and ranges.
+
+```text
+symbols.load {"cpu":"m68k","scope":"0:200000","format":"map","input":"P:100000 First\n0:200002 Return"}
+cpu.disassemble {"cpu":"m68k","scope":"0:200000","address":"sym:First","count":2}
+symbols.export {"cpu":"m68k","scope":"P:100000"}
+symbols.load {"cpu":"z80","scope":"6:8000","format":"map","input":"M1:18000 Driver"}
+cpu.disassemble {"cpu":"z80","address":"6:8000","count":1}
+```
+
+These examples assume a standard 3 MiB P ROM in bank 0 and an M1 ROM
+showing byte $18000 at $8000. Load the next bank's names once the guest
+selects it. A selector never changes the hardware. A missing, ambiguous or
+out-of-window address rejects the request. The original seven-field scope
+object also works. JSON interchange keeps the verified mapping and logical
+addresses. A second import into the same window replaces its labels.
+
+On CD, take both decimal strings from one `ngcd.overlays` record. Select
+program DRAM with `PRG` (store 2) or sound RAM with `Z80RAM` (store 8).
+A full scope object already contains the segment and ordinal for symbol
+import or export. Use the paired selectors for historical disassembly.
+
+```text
+symbols.load {"cpu":"m68k","scope":"PRG:400","segment":"1","generation":"4","format":"map","input":"PRG:400 Intro"}
+cpu.disassemble {"cpu":"m68k","address":"sym:Intro","segment":"1","generation":"4"}
+symbols.export {"cpu":"m68k","scope":"PRG:400","segment":"1","generation":"4"}
+```
+
+Numeric live listings use matching imported labels automatically.
+`trace.get` uses each instruction's sampled mapping, including its original
+selector or generation. Missing contexts cannot supply a qualified name.
+Load names before `cdl.stop` to freeze them for export. The v1 assembly
+listing adds a section of named instruction starts with observed PCs,
+physical stores and generations. V2 observed JSON and complete-image
+layout and vasm exports use exact physical labels. Conflicting logical
+aliases are omitted from physical projection. V2 retains labels up to
+256 bytes and up to 32,768 labels per snapshot.
 
 #### JSON symbol documents
 

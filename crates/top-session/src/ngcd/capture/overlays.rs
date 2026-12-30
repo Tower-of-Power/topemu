@@ -398,7 +398,19 @@ impl Images {
                     .filter(|r| r.occurrence == id)
                     .map(|r| r.span)
                     .collect();
+                let producer = match span.store {
+                    store if store == NgcdDebugMemory::Program.cycle_store() => Some(MAIN),
+                    store if store == NgcdDebugMemory::SoundRam.cycle_store() => Some(SOUND),
+                    _ => None,
+                };
+                let scope = producer
+                    .map(|cpu| {
+                        EvidenceView::new(&PRODUCERS, &STORES, &PLANES, &[], 0)?
+                            .location_scope(cpu, span.start, span, id)
+                    })
+                    .transpose()?;
                 Ok(NgcdOverlay {
+                    scope,
                     generation: image.generation,
                     span,
                     bytes,
