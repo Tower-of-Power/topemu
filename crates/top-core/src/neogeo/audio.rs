@@ -5,7 +5,7 @@ use super::Board;
 use crate::profile::{Hooks, Stage};
 use alloc::vec::Vec;
 use top_audio::NeoGeoMixer;
-use top_opnb::{CartOpnb, PcmBus, StemMask, YmClock};
+use top_opnb::{CartOpnb, PcmFetch, StemMask, YmClock};
 
 pub(super) struct Audio {
     pub chip: CartOpnb,
@@ -101,7 +101,7 @@ impl Audio {
         &mut self,
         at: u64,
         clock: YmClock,
-        pcm: &impl PcmBus,
+        pcm: impl PcmFetch,
         hooks: impl Hooks,
     ) {
         if at != self.next() {

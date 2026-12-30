@@ -98,8 +98,8 @@ pub use top_bus::{
     AdapterObservation, Apply, AudioStem, BusIrqEvent, BusWaitCategory, Class as ApplyClass,
     CycleBacking, CycleFact, CycleKind, CycleRole, CycleStatus, DreqChannel, Event, Flow,
     InputKind, IrqSource, MdRam, MdRamWrite, NeoBusEvent, NeoDmaMode, NeoDmaOutcome, NeoDmaSource,
-    NeoDmaTarget, NeoResetCause, NeoWaitCause, Observer, ProbeEvent, Reservation, Size, SourceId,
-    VdpDmaKind, VdpFifoEvent, VdpSpace,
+    NeoDmaTarget, NeoPcmRead, NeoResetCause, NeoWaitCause, Observer, ProbeEvent, Reservation, Size,
+    SourceId, VdpDmaKind, VdpFifoEvent, VdpSpace,
 };
 pub use top_disc::{
     CdIndex, CdLayout, CdRawStatus, CdSession, CdTrackExtent, EvidenceHasher, IndexEvidence,

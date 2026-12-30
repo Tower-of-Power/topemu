@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 use top_host_api::{
     MAX_YM2610_PROVENANCE, MAX_YM2610_PROVENANCE_PAGE, Ym2610AdpcmAction as Action,
     Ym2610AdpcmEvent as Voice, Ym2610Epoch, Ym2610ProvenancePage as Page,
-    Ym2610ProvenanceQuery as Query, Ym2610ProvenanceRow as Row, Ym2610SampleRequest,
-    Ym2610SoundEvent as Event,
+    Ym2610ProvenanceQuery as Query, Ym2610ProvenanceRow as Row, Ym2610SampleReads,
+    Ym2610SampleRequest, Ym2610SoundEvent as Event, evidence::OccurrenceId,
 };
 
 fn byte(args: &Args, name: &str) -> Result<Option<u8>> {
@@ -93,6 +93,23 @@ fn describe(row: &Row, oldest: Option<u64>) -> Value {
     value
 }
 
+fn installation(id: OccurrenceId) -> Value {
+    json!({"store":6, "segment":id.segment.0.to_string(), "generation":id.ordinal.to_string()})
+}
+
+fn observed(reads: &Ym2610SampleReads) -> Value {
+    let spans: Vec<_> = reads
+        .spans
+        .iter()
+        .flatten()
+        .map(|s| json!({"start":s.start, "end":s.end, "pcm":s.generation.map(installation)}))
+        .collect();
+    json!({
+        "bytes":reads.bytes, "unbacked":reads.unbacked, "first_tick":reads.first_tick,
+        "last_tick":reads.last_tick, "spans":spans, "omitted":reads.omitted
+    })
+}
+
 fn requested(sample: &Ym2610SampleRequest) -> Value {
     let spans: Vec<_> = sample
         .spans
@@ -100,9 +117,7 @@ fn requested(sample: &Ym2610SampleRequest) -> Value {
         .flatten()
         .map(|s| json!({"start":s.start, "end":s.end}))
         .collect();
-    let pcm_start = sample.pcm_start.map(|id| {
-        json!({"store":6, "segment":id.segment.0.to_string(), "generation":id.ordinal.to_string()})
-    });
+    let pcm_start = sample.pcm_start.map(installation);
     json!({
         "start_addr":sample.start_addr, "end_addr":sample.end_addr,
         "spans":spans, "pcm_start":pcm_start
@@ -123,7 +138,8 @@ fn voice(v: &Voice) -> Value {
     json!({
         "channel":v.channel, "action":action, "pan":v.pan, "level":v.level,
         "master_level":v.master_level, "repeat":v.repeat, "delta_n":v.delta_n,
-        "nibble_hz":rate, "requested":v.requested.as_ref().map(requested)
+        "nibble_hz":rate, "requested":v.requested.as_ref().map(requested),
+        "observed":v.observed.as_ref().map(observed)
     })
 }
 
@@ -143,7 +159,8 @@ fn describe_page<R>(
         "truncated":s.evicted != 0 || s.lost != 0,
         "disabled_posts":s.disabled_posts, "unmatched_nmis":s.unmatched_nmis,
         "overwritten":s.overwritten, "unmatched_reads":s.unmatched_reads,
-        "unmatched_writes":s.unmatched_writes,
+        "unmatched_writes":s.unmatched_writes, "sample_reads":s.sample_reads,
+        "unattributed_reads":s.unattributed_reads, "lost_reads":s.lost_reads,
         "pending":s.pending.map(epoch), "active":s.active.map(epoch),
     });
     if q.limit != 0 {
