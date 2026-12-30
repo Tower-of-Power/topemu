@@ -583,15 +583,14 @@ impl SourceLines {
         true
     }
 
-    /// Every located row start, by address. A row that began before its window
-    /// has none here. The last one at an address is the one
-    /// [`Self::line_for`] reports.
+    /// Every located row start, in no address order. A row that began before
+    /// its window has none here. Rows without bytes come first, so the last one
+    /// at an address is the one [`Self::line_for`] reports.
     pub(super) fn starts(&self) -> impl Iterator<Item = (u32, &str, u32)> {
-        let starts = self.spans.iter().filter(|span| !span.continued);
-        starts.filter_map(move |span| {
-            let (file, line) = span.location?;
-            Some((span.row_start, self.files[file].path.as_str(), line))
-        })
+        let spans = self.spans.iter().filter(|span| !span.continued);
+        let spans = spans.filter_map(|span| Some((span.row_start, span.location?)));
+        let rows = self.empty_rows().into_iter().chain(spans);
+        rows.map(move |(start, (file, line))| (start, self.files[file].path.as_str(), line))
     }
 
     fn push_row(&mut self, address: u32, len: u32, location: Option<Position>) {

@@ -399,17 +399,16 @@ fn overlong_section_names_leave_only_the_symbols() {
     assert!(elf.symbols().any(|row| row == (TEXT, "_start", Some(8))));
 }
 
-#[test]
-fn source_rows_are_limited_over_all_windows() {
-    // 64 sequences of 2048 rows, each over the whole 4 KiB window.
+/// A program whose `.debug_line` holds only these sequences. Each is the opcodes
+/// between the address of `TEXT` and the end of the sequence.
+fn with_sequences(sequences: &[Vec<u8>]) -> Sh2Elf {
     let mut lines = Fixture::default().debug_line();
     let header = u32::from_be_bytes(lines[6..10].try_into().unwrap());
     lines.truncate(10 + usize::try_from(header).unwrap());
-    for _ in 0..64 {
+    for opcodes in sequences {
         lines.extend([0, 5, 2]); // DW_LNE_set_address
         lines.extend(TEXT.to_be_bytes());
-        lines.push(1); // DW_LNS_copy
-        lines.extend([30; 2047]); // the next line, one instruction later
+        lines.extend(opcodes);
         lines.extend([2, 1, 0, 1, 1]); // DW_LNS_advance_pc, DW_LNE_end_sequence
     }
     let len = u32::try_from(lines.len() - 4).unwrap();
@@ -419,6 +418,36 @@ fn source_rows_are_limited_over_all_windows() {
         ..Fixture::default()
     });
     assert!(elf.warnings().is_empty());
+    elf
+}
+
+#[test]
+fn json_keeps_the_rows_that_share_an_address() {
+    // DW_LNS_copy for line 1, then DW_LNS_advance_line and DW_LNS_copy for line
+    // 2 at the same address.
+    let elf = with_sequences(&[vec![1, 3, 1, 1]]);
+    let mut names = QualifiedSymbols::default();
+    import(&mut names, MASTER, &elf).unwrap();
+    let scope = window(MASTER, TEXT).unwrap();
+    let document = names.export_json(scope).unwrap();
+    let mut copy = QualifiedSymbols::default();
+    copy.load_json(scope, &document).unwrap();
+    for table in [&names, &copy] {
+        let lines = table.source_lines(scope).unwrap();
+        assert_eq!(lines.pcs_for(PATH, 1), [TEXT]);
+        assert_eq!(lines.pcs_for(PATH, 2), [TEXT]);
+        assert_eq!(lines.line_for(TEXT), Some((PATH, 2)));
+    }
+    assert_eq!(copy.export_json(scope), Ok(document));
+}
+
+#[test]
+fn source_rows_are_limited_over_all_windows() {
+    // 64 sequences of 2048 rows, each over the whole 4 KiB window. Opcode 30
+    // is the next line, one instruction later.
+    let mut opcodes = vec![1];
+    opcodes.extend([30; 2047]);
+    let elf = with_sequences(&vec![opcodes; 64]);
 
     let mut names = QualifiedSymbols::default();
     let mut load = |mirror: u32| {
