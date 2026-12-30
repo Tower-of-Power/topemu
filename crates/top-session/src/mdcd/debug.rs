@@ -136,6 +136,7 @@ impl Fetched {
 
 #[derive(Clone, Copy)]
 struct Started {
+    lane: Option<crate::debug::md_evidence::Opcode>,
     at: Time,
     pc: u32,
     registers: Option<TraceRegisters>,
@@ -150,6 +151,8 @@ struct Traced {
 /// Instructions seen since the last commit.
 struct Capture {
     svp: svp::Trace,
+    origins: RefCell<crate::debug::md_evidence::Shadow>,
+    lanes: core::cell::Cell<[Option<crate::debug::md_evidence::Opcode>; 3]>,
     config: TraceConfig,
     fetched: [Fetched; 3],
     open: [Option<Started>; 3],
@@ -161,6 +164,8 @@ impl Capture {
     fn new(config: TraceConfig) -> Self {
         Self {
             svp: svp::Trace::default(),
+            origins: RefCell::default(),
+            lanes: core::cell::Cell::default(),
             config,
             fetched: [Fetched::EMPTY; 3],
             open: [None; 3],
@@ -170,7 +175,8 @@ impl Capture {
     }
 
     fn close(&mut self, slot: usize) {
-        if let Some(start) = self.open[slot].take() {
+        if let Some(mut start) = self.open[slot].take() {
+            start.lane = self.lanes.get_mut()[slot].take();
             let bytes = core::array::from_fn(|i| {
                 let offset = u32::try_from(i).expect("instruction length");
                 self.fetched[slot].byte((start.pc + offset) & address_mask(slot))
@@ -183,7 +189,12 @@ impl Capture {
         self.close(slot);
         let registers = self.registers.take();
         if self.config.cpus.contains(TRACE[slot]) {
-            self.open[slot] = Some(Started { at, pc, registers });
+            self.open[slot] = Some(Started {
+                at,
+                pc,
+                registers,
+                lane: None,
+            });
         }
     }
 
@@ -401,11 +412,7 @@ impl Observer for McdObserver {
     const PHYSICAL_EVIDENCE: bool = true;
 
     fn wants_physical_evidence(&self) -> bool {
-        self.cdl.is_some()
-            || self
-                .capture
-                .as_ref()
-                .is_some_and(|c| c.config.cpus.contains(MD_SSP1601_TRACE))
+        self.cdl.is_some() || self.capture.is_some()
     }
 
     fn wants_mcd_writers(&self) -> bool {
@@ -413,6 +420,9 @@ impl Observer for McdObserver {
     }
 
     fn mcd_word(&mut self, access: &top_core::observe::mcd::WordAccess) {
+        if let Some(capture) = &mut self.capture {
+            capture.origins.get_mut().word_origin(access);
+        }
         if let Some(writers) = &mut self.writers {
             writers.word(access);
         }
@@ -422,19 +432,25 @@ impl Observer for McdObserver {
     }
 
     fn md_origin(&mut self, origin: top_core::observe::MdOrigin) {
+        if let Some(capture) = &mut self.capture {
+            let _ = capture.origins.get_mut().observe(origin, None);
+            if capture.config.cpus.contains(MD_SSP1601_TRACE) {
+                capture.svp.observe(origin);
+            }
+        }
         if let Some(run) = &mut self.cdl {
             run.get_mut().origin(origin);
-        }
-        if let Some(capture) = self
-            .capture
-            .as_mut()
-            .filter(|c| c.config.cpus.contains(MD_SSP1601_TRACE))
-        {
-            capture.svp.observe(origin);
         }
     }
 
     fn md_bytes(&self, master: u8, address: u32, bytes: &[u8]) {
+        if let (Some(capture), Some(slot)) = (&self.capture, slot_of(master)) {
+            if capture.open[slot].is_some_and(|start| start.pc == address) {
+                let mut lanes = capture.lanes.get();
+                lanes[slot] = capture.origins.borrow_mut().opcode(master, address, bytes);
+                capture.lanes.set(lanes);
+            }
+        }
         if let Some(run) = &self.cdl {
             run.borrow_mut().instruction(master, address, bytes);
         }
@@ -469,6 +485,9 @@ impl Observer for McdObserver {
             if let Some(matches) = self.svp_rules().probe(event, |detail| detail) {
                 return matches;
             }
+        }
+        if let Some(capture) = &mut self.capture {
+            capture.origins.get_mut().boundary(event);
         }
         if let Some(run) = &mut self.cdl {
             run.get_mut().probe(event);
@@ -519,6 +538,8 @@ impl Observer for McdObserver {
 
 pub(crate) struct CaptureMark {
     svp: usize,
+    origins: crate::debug::md_evidence::Shadow,
+    lanes: [Option<crate::debug::md_evidence::Opcode>; 3],
     done: usize,
     fetched: [Fetched; 3],
     open: [Option<Started>; 3],
@@ -537,6 +558,8 @@ impl Rewind for McdObserver {
             self.writers.as_ref().map(WordWriters::mark),
             self.capture.as_ref().map(|capture| CaptureMark {
                 svp: capture.svp.mark(),
+                origins: *capture.origins.borrow(),
+                lanes: capture.lanes.get(),
                 done: capture.done.len(),
                 fetched: capture.fetched,
                 open: capture.open,
@@ -555,6 +578,8 @@ impl Rewind for McdObserver {
         }
         if let Some((live, mark)) = self.capture.as_mut().zip(capture.as_ref()) {
             live.svp.rewind(mark.svp);
+            *live.origins.get_mut() = mark.origins;
+            live.lanes.set(mark.lanes);
             live.done.truncate(mark.done);
             live.fetched = mark.fetched;
             live.open = mark.open;
@@ -724,18 +749,21 @@ impl McdDebugger {
         for (cut, entry) in entries {
             merge(trace, Some(cut.edge));
             let (bytes, len) = instruction_bytes(system, &entry);
-            trace.record(TraceEntry {
-                context: None,
-                seq: 0,
-                cut,
-                source: CPUS[entry.slot].source,
-                pc: entry.start.pc,
-                bank: None,
-                bytes,
-                len,
-                registers: entry.start.registers,
-                snes: None,
-            });
+            trace.record_md(
+                entry.start.lane,
+                TraceEntry {
+                    context: None,
+                    seq: 0,
+                    cut,
+                    source: CPUS[entry.slot].source,
+                    pc: entry.start.pc,
+                    bank: None,
+                    bytes,
+                    len,
+                    registers: entry.start.registers,
+                    snes: None,
+                },
+            );
         }
         merge(trace, None);
     }
@@ -1209,6 +1237,35 @@ pub(crate) fn cpu_listing(
 }
 
 impl MdProbeExt for NativeSession<MdCd> {
+    fn md_symbol_scope(
+        &self,
+        source: SourceId,
+        pc: u32,
+    ) -> Result<top_host_api::evidence::LocationScope, DebugError> {
+        self.admit_debugger()?;
+        crate::debug::md_symbols::scope(
+            self,
+            top_probe::md::Board {
+                cd: true,
+                mars: false,
+            },
+            source,
+            pc,
+            |master, at| self.system.debug_symbol_byte(master, at),
+        )
+    }
+
+    fn md_trace_byte(&self, seq: u64) -> Option<top_host_api::MdTraceByte> {
+        self.admit_debugger().ok()?;
+        self.staging.debug.as_ref()?.trace.as_ref()?.md_byte(
+            seq,
+            top_probe::md::Board {
+                cd: true,
+                mars: false,
+            },
+        )
+    }
+
     fn md_word_writers(
         &self,
         space: AddressSpace,

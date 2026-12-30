@@ -388,7 +388,7 @@ pub(super) fn cartridge_labels(
         let Some((name, 0)) = symbols.resolve(listing::Cpu::M68k, pc) else {
             continue;
         };
-        if name.is_empty() || name.len() > 256 {
+        if name.is_empty() || name.len() > 256 || name.chars().any(char::is_control) {
             continue;
         }
         let binding = match row.backing {

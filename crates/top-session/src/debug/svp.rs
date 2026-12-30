@@ -247,24 +247,29 @@ impl Trace {
                 match action {
                     Action::Start(pc) => {
                         mappings.open = Some(ring.next_seq());
-                        ring.record(TraceEntry {
-                            seq: 0,
-                            cut: Time::md(at),
-                            source: MD_SSP1601.source,
-                            pc: u32::from(pc),
-                            bank: None,
-                            context: None,
-                            bytes: [0; top_host_api::MAX_TRACE_BYTES],
-                            len: 0,
-                            registers: None,
-                            snes: None,
-                        });
+                        ring.record_md(
+                            None,
+                            TraceEntry {
+                                seq: 0,
+                                cut: Time::md(at),
+                                source: MD_SSP1601.source,
+                                pc: u32::from(pc),
+                                bank: None,
+                                context: None,
+                                bytes: [0; top_host_api::MAX_TRACE_BYTES],
+                                len: 0,
+                                registers: None,
+                                snes: None,
+                            },
+                        );
                     }
                     Action::Edit => mappings.iram += 1,
                     Action::Fetch(word) => {
                         // A late extension can only update its own retained
                         // start. A tiny mixed-CPU ring may have evicted it.
-                        let Some(entry) = mappings.open.and_then(|seq| ring.entry_mut(seq)) else {
+                        let Some((entry, lane)) =
+                            mappings.open.and_then(|seq| ring.md_entry_mut(seq))
+                        else {
                             continue;
                         };
                         let pos = if word.access == Access::Opcode { 0 } else { 2 };
@@ -276,6 +281,12 @@ impl Trace {
                         entry.bytes[pos..pos + 2].copy_from_slice(&word.data.to_be_bytes());
                         entry.len += 2;
                         if pos == 0 {
+                            *lane = word.store.map(|store| {
+                                (
+                                    top_core::observe::MdCartByte::Storage(store, word.offset),
+                                    None,
+                                )
+                            });
                             entry.context = mappings.context(epoch, word, cart_bytes);
                         }
                     }
