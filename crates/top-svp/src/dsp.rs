@@ -12,6 +12,13 @@
 //! denial leaves one clock to retry. Both paths use `act` for the effects.
 //! Other phases and unmapped fetches use the single-edge model.
 //!
+//! [`Svp::run_reserved`] also folds denied retries when the arbiter
+//! guarantees a busy interval. A denial in `clock_edge` holds the same
+//! phase, address and data until granted. After the first denial commits
+//! that phase, only `next` changes on further denials. Stop on the first
+//! clock at or after release or the exclusive cut, whichever comes first.
+//! `reserved_bus_matches_single_edges_at_every_cut` checks both resources.
+//!
 //! Use the `svp-reference` feature to force single edges. The tests
 //! `run_equals_single_edges_at_every_bound` and `split_rom_fetches_match_clock`
 //! compare requests, edge counts and state at scheduler cuts.
@@ -32,10 +39,30 @@ use crate::{
 pub(crate) trait Bus {
     fn grant(&mut self, request: Request) -> bool;
     fn word(&mut self, _word: Word) {}
+    fn retry(&self, next: u64, _before: u64) -> u64 {
+        next
+    }
 }
 impl<F: FnMut(Request) -> bool> Bus for F {
     fn grant(&mut self, request: Request) -> bool {
         self(request)
+    }
+}
+
+struct Reserved<F> {
+    free_at: F,
+    release: u64,
+}
+
+impl<F: FnMut(Request) -> u64> Bus for Reserved<F> {
+    fn grant(&mut self, request: Request) -> bool {
+        self.release = (self.free_at)(request);
+        request.at.edge >= self.release
+    }
+
+    fn retry(&self, next: u64, before: u64) -> u64 {
+        let bound = before.min(self.release);
+        next + bound.saturating_sub(next).div_ceil(DSP_TICKS) * DSP_TICKS
     }
 }
 
@@ -527,12 +554,31 @@ impl Svp<'_> {
     /// the same requests reach `grant` on the same edges, and the state at the
     /// bound is identical. No host beat, input or reservation may change below
     /// the bound. Stops early only at a missing IROM word.
-    pub fn run(
+    pub fn run(&mut self, before: u64, overlay: bool, grant: impl FnMut(Request) -> bool) -> Batch {
+        self.run_bus(before, overlay, grant)
+    }
+
+    /// Like [`Self::run`], with an arbiter that returns the first MD tick
+    /// available for this request. A value at or before the request grants
+    /// it. Until release, retries must have no observable effect and the
+    /// arbiter must guarantee denial. Use `run` to observe every attempt.
+    pub fn run_reserved(
         &mut self,
         before: u64,
         overlay: bool,
-        mut grant: impl FnMut(Request) -> bool,
+        free_at: impl FnMut(Request) -> u64,
     ) -> Batch {
+        self.run_bus(
+            before,
+            overlay,
+            Reserved {
+                free_at,
+                release: 0,
+            },
+        )
+    }
+
+    fn run_bus(&mut self, before: u64, overlay: bool, mut grant: impl Bus) -> Batch {
         let mut batch = Batch::default();
         // The closed forms below hold for the plain seven-tick grid only.
         if cfg!(feature = "svp-reference")
@@ -564,7 +610,9 @@ impl Svp<'_> {
                     break;
                 }
             }
-            self.edge(before, overlay, &mut batch, &mut grant);
+            if self.edge(before, overlay, &mut batch, &mut grant) {
+                self.s.next = grant.retry(self.s.next, before);
+            }
             if batch.missing_irom {
                 // `clock` put the clock back, but the edge was tried.
                 batch.edges = 1;
@@ -579,12 +627,7 @@ impl Svp<'_> {
     /// without changing state when the general edge must take over.
     #[inline(always)]
     #[allow(clippy::inline_always)] // The body of the batch loop.
-    fn instruction(
-        &mut self,
-        before: u64,
-        overlay: bool,
-        grant: &mut impl FnMut(Request) -> bool,
-    ) -> bool {
+    fn instruction(&mut self, before: u64, overlay: bool, grant: &mut impl Bus) -> bool {
         let (clocks, extension) = match self.s.pipe.phase {
             Phase::Boundary => {
                 if self.s.st & IE != 0 && self.s.pending & 7 != 0 {
@@ -655,7 +698,10 @@ impl Svp<'_> {
                 self.boundary();
             }
             Ok(Flow::Delay(value)) => self.hold(Phase::Delay, 1, opcode, value),
-            Err(denied) => self.hold(denied.phase, 1, opcode, denied.operand),
+            Err(denied) => {
+                self.hold(denied.phase, 1, opcode, denied.operand);
+                self.s.next = grant.retry(self.s.next, before);
+            }
         }
         true
     }
@@ -663,13 +709,7 @@ impl Svp<'_> {
     /// The program word at PC, with `rom_clocks` left for an external fetch.
     #[inline(always)]
     #[allow(clippy::inline_always)] // The body of the batch loop.
-    fn fetch_slot(
-        &self,
-        rom_clocks: u8,
-        before: u64,
-        overlay: bool,
-        grant: &mut impl FnMut(Request) -> bool,
-    ) -> Slot {
+    fn fetch_slot(&self, rom_clocks: u8, before: u64, overlay: bool, grant: &mut impl Bus) -> Slot {
         let next = self.s.next;
         let pc = self.s.pc;
         let internal = |bytes, index: u16| {
@@ -701,10 +741,10 @@ impl Svp<'_> {
             data: 0,
             at: Time::md(at),
         };
-        if grant(request) {
+        if grant.grant(request) {
             Slot::Word(word(&self.rom, usize::from(pc)), at)
         } else {
-            Slot::Held(1, at + DSP_TICKS)
+            Slot::Held(1, grant.retry(at + DSP_TICKS, before))
         }
     }
 
@@ -716,26 +756,27 @@ impl Svp<'_> {
         self.s.pipe.operand = operand;
     }
 
-    /// One general edge of `run`, outside its fast paths.
+    /// One general edge of `run`. Return whether it stalled on a bus.
     #[inline(never)]
     fn edge(
         &mut self,
         before: u64,
         overlay: bool,
         batch: &mut Batch,
-        grant: &mut impl FnMut(Request) -> bool,
-    ) {
-        match self.clock_with_irom_overlay(before, overlay, grant) {
+        grant: &mut impl Bus,
+    ) -> bool {
+        match self.clock_bus(before, overlay, grant) {
+            Event::Waiting(_) => return true,
             Event::Reset => batch.reset = true,
             Event::MissingIrom { .. } => batch.missing_irom = true,
             Event::Outside
             | Event::Running
             | Event::Halted
-            | Event::Waiting(_)
             | Event::Interrupt(_)
             | Event::Instruction { .. }
             | Event::Unresolved(_) => {}
         }
+        false
     }
 
     #[inline(always)]
@@ -1201,6 +1242,8 @@ impl Svp<'_> {
         })
     }
 
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // Keep internal register transfers in the dispatch loop.
     fn read_reg(
         &mut self,
         reg: u8,
@@ -1221,6 +1264,8 @@ impl Svp<'_> {
         })
     }
 
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // Keep internal register transfers in the dispatch loop.
     fn write_reg(
         &mut self,
         reg: u8,

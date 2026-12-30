@@ -2483,8 +2483,7 @@ mod tests {
             facts.cycle::<Chips, 3, 0>(board, &request, route, cut, None, |old, grant| {
                 grants += 1;
                 assert_eq!(grant, at);
-                assert!(!DeviceView::from_board(old).svp_available(rom, at - 1));
-                assert!(DeviceView::from_board(old).svp_available(rom, at));
+                assert_eq!(DeviceView::from_board(old).svp_free_at(rom), at);
             });
         assert_eq!(grants, 1);
         assert!(matches!(receipt, Access::Granted(t) if t.effect == Some(end)));
@@ -2502,9 +2501,8 @@ mod tests {
         assert!(matches!(done, Finish::Done(c) if c.data == 0x1111 && c.end == end));
         assert_eq!(deadline, NEVER);
         let view = DeviceView::from_board(board);
-        assert!(!view.svp_available(rom, end));
-        assert!(view.svp_available(rom, end + 1));
-        assert!(view.svp_available(top_svp::Resource::Dram, end));
+        assert_eq!(view.svp_free_at(rom), end + 1);
+        assert!(view.svp_free_at(top_svp::Resource::Dram) <= end);
     }
 
     #[test]
