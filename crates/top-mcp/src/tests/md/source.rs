@@ -172,12 +172,13 @@ const M68K_STATEMENTS: [(&str, &str); 19] = [
     ("ADDQ.L #1,D0", "5280"),
 ];
 #[rustfmt::skip]
-const Z80_STATEMENTS: [(&str, &str); 7] = [
+const Z80_STATEMENTS: [(&str, &str); 8] = [
     ("NOP", "00"),
     ("HALT", "76"),
     ("LD A,0xxh", "3Exx"),
     ("LD HL,0xxyyh", "21yyxx"),
     ("LD (0xxyyh),A", "32yyxx"),
+    ("LD A,(0xxyyh)", "3Ayyxx"),
     ("JP 0xxyyh", "C3yyxx"),
     ("JP (HL)", "E9"),
 ];
@@ -353,8 +354,8 @@ fn sound_unit_pages_join_and_refuse_a_cursor_from_older_names() {
     assert_has(
         &sound,
         &[
-            "L00000000_0_SOUND_PC_000000:\n    LD A,05Ah\n    LD (01000h),A\n    JP 02008h\n",
-            "L00000008_0_SOUND_PC_002008:\n    NOP\n    JP 02008h\n",
+            "L00000000_0_SOUND_PC_000000:\n    LD A,(00009h)\n    LD (01000h),A\n    JP 02009h\n",
+            "L00000009_0_SOUND_PC_002009:\n    NOP\n    JP 02009h\n",
         ],
     );
     assert_eq!(sound, unit(&mut captured("units"), Cpu::Z80, &filter));
@@ -373,16 +374,17 @@ fn sound_unit_pages_join_and_refuse_a_cursor_from_older_names() {
     }
     assert_eq!(joined, sound);
 
-    // Only the mirror that the Z80 used can name an executed byte.
-    import(&mut server, "z80", 8, "8 Wrong");
-    import(&mut server, "z80", 0x2008, "2008 Loop");
+    // Only the mirror that the Z80 ran can name an executed byte. The driver
+    // also read this one through the other mirror, which proves no PC.
+    import(&mut server, "z80", 9, "9 Wrong");
+    import(&mut server, "z80", 0x2009, "2009 Loop");
     args["cursor"] = first.unwrap();
     let error = call(&mut server, "disasm.export", args).unwrap_err();
     assert_eq!(error, "Stale or incompatible evidence cursor.");
     let named = unit(&mut server, Cpu::Z80, &filter);
     assert_has(
         &named,
-        &["L00000008_0_Loop:\nL00000008_1_SOUND_PC_002008:\n    NOP\n"],
+        &["L00000009_0_Loop:\nL00000009_1_SOUND_PC_002009:\n    NOP\n"],
     );
     assert!(!named.contains("Wrong"));
 }
@@ -443,10 +445,26 @@ fn assert_shared_routine_is_raw(server: &mut Server) {
     assert_eq!(manifest["totals"]["code_bytes"], "0");
 }
 
+/// Record the 32X CD program until just before it pulses the SH-2 reset.
+/// The restart takes the vectors at $8, where this firmware has code. The
+/// exceptions that follow can fill the journal, and no RAM installation is
+/// provably live after a loss.
+fn captured_tower() -> Server {
+    let mut server = mars::open_joint("edges");
+    call(&mut server, "cdl.start", json!({})).unwrap();
+    let point = json!({"cpu":"main", "address":0x334});
+    call(&mut server, "breakpoint.create", point).unwrap();
+    let run = call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    assert_eq!(run["breakpoint_hit"]["pc"], 0x334);
+    call(&mut server, "cdl.stop", json!({})).unwrap();
+    server
+}
+
 #[test]
 fn mega_cd_units_separate_main_sub_and_shared_code() {
-    for mut server in [controllers::edge_server(), mars::open_joint("edges")] {
-        capture(&mut server);
+    let mut plain = controllers::edge_server();
+    capture(&mut plain);
+    for mut server in [plain, captured_tower()] {
         import(&mut server, "mcd-m68k", 8, "8 SubEntry");
         let main = unit(&mut server, Cpu::M68k, &json!({"store":9}));
         assert_has(

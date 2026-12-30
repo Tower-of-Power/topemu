@@ -110,9 +110,10 @@ fn mirrored_code(rom: &mut Vec<u8>) {
     fixture::emit(rom, &[0x4e72, 0x2700]);
 }
 
-/// LD A,$5A / LD ($1000),A / JP $2008, then NOP / JP $2008 in the mirror.
+/// LD A,($0009) / LD ($1000),A / JP $2009, then NOP / JP $2009 in the mirror.
+/// The first instruction reads the NOP through the other mirror.
 fn mirrored_driver(rom: &mut Vec<u8>) {
-    let driver = [0x3e, 0x5a, 0x32, 0, 0x10, 0xc3, 8, 0x20, 0, 0xc3, 8, 0x20];
+    let driver = [0x3a, 9, 0, 0x32, 0, 0x10, 0xc3, 9, 0x20, 0, 0xc3, 9, 0x20];
     fixture::sound_boot(rom, &driver);
     fixture::emit(rom, &[0x4e72, 0x2700]);
 }

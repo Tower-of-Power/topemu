@@ -331,7 +331,7 @@ impl<'a> Unit<'a> {
     }
 
     /// Imported names of this storage. A name must agree with the PCs its CPU
-    /// used there. In a whole image it can also name an untouched byte.
+    /// ran there. In a whole image it can also name a byte that never ran.
     /// A generation has no such names, because it can predate the import.
     fn imported(
         &self,
@@ -341,7 +341,8 @@ impl<'a> Unit<'a> {
         labels: &mut BTreeSet<AttachedLabel>,
     ) -> usize {
         let mut observed = BTreeMap::<_, BTreeSet<u64>>::new();
-        for claim in claims {
+        // The address of a data access says nothing about where code ran.
+        for claim in claims.iter().filter(|c| c.flags.intersects(EXECUTED)) {
             let pcs = observed.entry((claim.producer, claim.start)).or_default();
             if let Some((_, pc, 0)) = claim.logical {
                 pcs.insert(pc);
