@@ -16,6 +16,9 @@ pub enum BoardId {
     Model1 = 7,
     Atomiswave = 8,
     Naomi = 9,
+    MidwayYUnit = 10,
+    MidwayTUnit = 11,
+    MidwayWolfUnit = 12,
 }
 
 impl BoardId {
@@ -31,6 +34,9 @@ impl BoardId {
             Self::Model1 => "model1",
             Self::Atomiswave => "atomiswave",
             Self::Naomi => "naomi",
+            Self::MidwayYUnit => "midway_y_unit",
+            Self::MidwayTUnit => "midway_t_unit",
+            Self::MidwayWolfUnit => "midway_wolf_unit",
         }
     }
 }

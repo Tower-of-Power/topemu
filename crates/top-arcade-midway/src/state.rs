@@ -195,7 +195,55 @@ impl<const M: u8> Board<M> {
         }
     }
 }
+
+// Keep the file directory and per-instance determinism hashes in step.
+macro_rules! chips {
+    ($visit:ident, $fixed:ident, $cpu:expr $(, $mutable:ident)?) => {
+        $visit!(
+            2,
+            if $fixed.board.config.model == Y {
+                *b"AMYV"
+            } else {
+                *b"AMTV"
+            },
+            $fixed.dma
+        );
+        $visit!(3, Tms34010::CHUNK, $cpu);
+        if let Some(a) = & $($mutable)? $fixed.adpcm {
+            $visit!(4, *b"AMSA", a.glue);
+            $visit!(5, M6809::CHUNK, a.cpu);
+            $visit!(6, *b"YM21", a.fm);
+            $visit!(7, Msm6295::CHUNK, a.oki);
+        }
+        if let Some(d) = & $($mutable)? $fixed.digital {
+            $visit!(4, DcsBoard::CHUNK, d.dcs);
+            $visit!(5, Adsp21xx::CHUNK, d.dsp);
+        }
+        if let Some(p) = & $($mutable)? $fixed.pic {
+            $visit!(6, Pic16c5x::CHUNK, p.state);
+        }
+    };
+}
+
 impl Scalars {
+    #[must_use]
+    pub const fn inputs(&self) -> crate::Inputs {
+        self.fixed.board.pins.inputs
+    }
+
+    pub fn hashes(&self, mut emit: impl FnMut([u8; 4], [u8; 4], u64)) {
+        macro_rules! hash {
+            ($unit:literal,$tag:expr,$body:expr) => {{
+                let path = [$unit, 0, 0, 0];
+                let chunk = $tag;
+                emit(path, chunk, top_state::scalar_hash(path, chunk, &$body));
+            }};
+        }
+        let f = &self.fixed;
+        hash!(1, tag(f.board.config.model), f.board);
+        chips!(hash, f, self.cpu);
+    }
+
     #[must_use]
     pub const fn tick(&self) -> u64 {
         self.fixed.board.clock.tick
@@ -216,37 +264,15 @@ impl Scalars {
                         version: 1,
                         previous: None,
                     },
-                    $body,
+                    &mut $body,
                 )?
             };
         }
-        visit!(1, tag(config.model), &mut f.board);
+        visit!(1, tag(config.model), f.board);
         if f.board.config != config {
             return Err(file::Error::Scalar(StateError::Identity));
         }
-        visit!(
-            2,
-            if config.model == Y {
-                *b"AMYV"
-            } else {
-                *b"AMTV"
-            },
-            &mut f.dma
-        );
-        visit!(3, Tms34010::CHUNK, &mut self.cpu);
-        if let Some(a) = &mut f.adpcm {
-            visit!(4, *b"AMSA", &mut a.glue);
-            visit!(5, M6809::CHUNK, &mut a.cpu);
-            visit!(6, *b"YM21", &mut a.fm);
-            visit!(7, Msm6295::CHUNK, &mut a.oki);
-        }
-        if let Some(d) = &mut f.digital {
-            visit!(4, DcsBoard::CHUNK, &mut d.dcs);
-            visit!(5, Adsp21xx::CHUNK, &mut d.dsp);
-        }
-        if let Some(p) = &mut f.pic {
-            visit!(6, Pic16c5x::CHUNK, &mut p.state);
-        }
+        chips!(visit, f, self.cpu, mut);
         Ok(())
     }
 }

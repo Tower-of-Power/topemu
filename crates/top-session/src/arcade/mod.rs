@@ -196,7 +196,10 @@ impl ArcadeSession {
             | BoardId::Cps3
             | BoardId::System32
             | BoardId::Atomiswave
-            | BoardId::Naomi => ratio(4, 3),
+            | BoardId::Naomi
+            | BoardId::MidwayYUnit
+            | BoardId::MidwayTUnit
+            | BoardId::MidwayWolfUnit => ratio(4, 3),
             BoardId::Frogger => ratio(7, 8),
             BoardId::Model1 => ratio(u64::from(width), u64::from(height)),
         };
@@ -220,7 +223,7 @@ impl ArcadeSession {
             },
             clock,
             fps: ratio(refresh.numerator.get(), refresh.denominator.get()),
-            options: board_options(game.driver.board_id),
+            options: cabinet_options(game),
             ports: [
                 PortDevice {
                     id: JOYSTICK,
@@ -476,7 +479,10 @@ impl CoreSession for ArcadeSession {
             let first = match self.system.machine().game().driver.board_id {
                 BoardId::Cps2 => scaled.div_ceil(clock),
                 // CPS-3 emits after one full interval. An edge at the cut is pending.
-                BoardId::Cps3 => scaled.saturating_sub(1) / clock,
+                BoardId::Cps3
+                | BoardId::MidwayYUnit
+                | BoardId::MidwayTUnit
+                | BoardId::MidwayWolfUnit => scaled.saturating_sub(1) / clock,
                 _ => scaled / clock,
             };
             out.audio.push(PcmBatch {
@@ -553,6 +559,27 @@ impl CoreSession for ArcadeSession {
 }
 
 /// The switches presented by a session and by its per-game settings page.
+/// Apply cabinet-specific switch defaults. Early and late T boards share
+/// a board ID but expose different power-up settings.
+#[must_use]
+pub fn cabinet_options(game: &GameDef) -> Vec<OptionDef> {
+    let mut options = board_options(game.driver.board_id);
+    if matches!(
+        game.driver.board_id,
+        BoardId::MidwayYUnit | BoardId::MidwayTUnit | BoardId::MidwayWolfUnit
+    ) {
+        for (row, switch) in options
+            .iter_mut()
+            .zip(game.driver.dips.iter().flat_map(|b| b.switches))
+        {
+            if switch.default == 0 {
+                row.default = "on".into();
+            }
+        }
+    }
+    options
+}
+
 #[must_use]
 pub fn board_options(board: BoardId) -> Vec<OptionDef> {
     match board {
@@ -581,6 +608,9 @@ pub fn board_options(board: BoardId) -> Vec<OptionDef> {
                 enhancement: Some(EnhancementClass::Configuration),
             })
             .collect(),
+        BoardId::MidwayYUnit | BoardId::MidwayTUnit | BoardId::MidwayWolfUnit => {
+            dip_options().into_iter().take(16).collect()
+        }
         BoardId::System32 => dip_options().into_iter().take(4).collect(),
     }
 }
@@ -659,7 +689,12 @@ impl OptionSet for ArcadeSession {
     fn value(&self, key: &str) -> Option<&str> {
         if matches!(
             self.system.machine().game().driver.board_id,
-            BoardId::Cps1 | BoardId::System32 | BoardId::Model1
+            BoardId::Cps1
+                | BoardId::System32
+                | BoardId::Model1
+                | BoardId::MidwayYUnit
+                | BoardId::MidwayTUnit
+                | BoardId::MidwayWolfUnit
         ) {
             let index = self.options.iter().position(|row| row.key == key)?;
             return Some(if self.dips[index / 8] & (1 << (index % 8)) == 0 {

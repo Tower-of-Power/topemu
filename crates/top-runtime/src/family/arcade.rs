@@ -23,7 +23,8 @@ use top_host_api::{
 use top_session::{
     ArcadeSession, PauseHandle,
     arcade::{
-        BANK_KEYS, EEPROM, JOYSTICK, MIE_EEPROM, WHEEL, board_options, cabinet_save,
+        BANK_KEYS, EEPROM, JOYSTICK, MIE_EEPROM, WHEEL, board_options, cabinet_options,
+        cabinet_save,
         devices::{ARCADE_CABINET, ARCADE_P1, ARCADE_P2, ARCADE_P3, ARCADE_P4, DRIVING},
         dip_options, option_schema,
     },
@@ -149,6 +150,11 @@ fn refused(error: Error) -> StartError {
     StartError::Content(Box::new(error))
 }
 fn check_program(game: &GameDef) -> Result<(), Error> {
+    if top_core::arcade::drivers::midway::inventory_only(game) {
+        return Err(Error::Rom(top_core::arcade::RomError::Missing(
+            "U64 PIC (undumped)",
+        )));
+    }
     if top_core::arcade::drivers::cps2::inventory_only(game) {
         return Err(Error::UnsupportedCps2Program(game.set.set_name));
     }
@@ -296,7 +302,7 @@ pub fn game_options(key: &str) -> Vec<OptionDef> {
         .games
         .iter()
         .find(|game| crate::content_key::image(descriptor(game)) == key)
-        .map_or_else(Vec::new, |game| board_options(game.driver.board_id))
+        .map_or_else(Vec::new, cabinet_options)
 }
 
 fn game(bytes: &[u8]) -> Result<&'static GameDef, StartError> {
@@ -329,7 +335,14 @@ fn dips(start: &StartRequest<'_>, game: &GameDef) -> Result<Vec<u8>, StartError>
                 .switches
                 .iter()
                 .filter_map(|s| {
-                    let key = if matches!(game.driver.board_id, BoardId::Cps1 | BoardId::System32) {
+                    let key = if matches!(
+                        game.driver.board_id,
+                        BoardId::Cps1
+                            | BoardId::System32
+                            | BoardId::MidwayYUnit
+                            | BoardId::MidwayTUnit
+                            | BoardId::MidwayWolfUnit
+                    ) {
                         format!("arcade_{}_{}", BANK_KEYS[index], s.key)
                     } else {
                         format!("arcade_{}", s.key)
@@ -592,6 +605,34 @@ mod tests {
             dips: vec![0],
             digest: image_medium("cartridge", MARKER).digest,
         }
+    }
+
+    #[test]
+    fn midway_options_and_undumped_pic_gate() {
+        for (name, default) in [
+            ("mkla4", 0xdfffu16),
+            ("mk", 0xfe7d),
+            ("mk2", 0xfc7d),
+            ("umk3", 0xfd7d),
+        ] {
+            let g = game(name.as_bytes()).unwrap();
+            let rows = game_options(&crate::content_key::image(descriptor(g)));
+            assert_eq!(rows.len(), 16);
+            for (i, row) in rows.iter().enumerate() {
+                assert_eq!(
+                    row.default,
+                    if default & (1 << i) == 0 { "on" } else { "off" }
+                );
+            }
+            assert_eq!(cabinet_save(g), Some(top_session::arcade::NVRAM));
+        }
+        let Err(StartError::Content(reason)) = game(b"mk3") else {
+            panic!("missing U64 must prevent launch")
+        };
+        assert!(matches!(
+            reason.downcast_ref::<Error>(),
+            Some(Error::Rom(arcade::RomError::Missing("U64 PIC (undumped)")))
+        ));
     }
 
     fn synthetic_system32(name: &str) -> Start {

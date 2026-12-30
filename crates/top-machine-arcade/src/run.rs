@@ -141,6 +141,12 @@ impl Arcade {
                 Machine::Atomiswave(atomiswave::Cabinet::new(game, regions, *bank, kept)?),
                 instance,
             ),
+            (BoardId::MidwayYUnit | BoardId::MidwayTUnit | BoardId::MidwayWolfUnit, [a, b]) => {
+                Self::start(
+                    crate::drivers::midway::mount(game, regions, [*a, *b], kept)?,
+                    instance,
+                )
+            }
             (BoardId::Naomi, [bank]) => Self::start(
                 Machine::Naomi(naomi::Cabinet::new(
                     game,
@@ -210,7 +216,14 @@ impl Arcade {
         instance: NonZeroU64,
     ) -> Result<System<Self>, StateError> {
         let machine = match board {
-            BoardId::Cps1 | BoardId::Cps2 | BoardId::Cps3 | BoardId::System32 | BoardId::Model1 => {
+            BoardId::Cps1
+            | BoardId::Cps2
+            | BoardId::Cps3
+            | BoardId::System32
+            | BoardId::Model1
+            | BoardId::MidwayYUnit
+            | BoardId::MidwayTUnit
+            | BoardId::MidwayWolfUnit => {
                 return Err(StateError::InvalidScalar);
             }
             BoardId::Atomiswave => {

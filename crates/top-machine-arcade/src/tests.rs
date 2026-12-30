@@ -815,3 +815,5 @@ fn cps1_sf2m7_and_sibling_socket_lanes_mirrors_and_overlays() {
         Arcade::from_game(game, &regions, &[255; 3], None, NonZeroU64::MIN).unwrap();
     }
 }
+
+mod midway;

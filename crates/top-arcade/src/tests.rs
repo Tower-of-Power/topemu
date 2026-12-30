@@ -410,3 +410,127 @@ fn disk_metadata_is_inherited_and_changes_content_identity() {
         assemble_regions(&replaced, &[][..]).unwrap().digest
     );
 }
+
+#[test]
+fn midway_complete_recipes_and_pic_audit() {
+    use romset::midway::{MK, MK2, MK3, MKLA4, PIC, PIC_LEN, UMK3};
+    let registry = DriverRegistry {
+        games: &[],
+        auxiliary: &[MK, MKLA4, MK2, MK3, UMK3],
+    };
+    assert_eq!(MKLA4.archive_parent, Some("mk"));
+    assert_eq!(MKLA4.parent, None);
+    for (name, count, first) in [
+        ("mk", 17, 0xf499_0bf2),
+        ("mkla4", 17, 0x29af_348f),
+        ("mk2", 20, 0xcf10_0a75),
+        ("mk3", 27, 0x9e34_4401),
+        ("umk3", 27, 0x712b_4db6),
+    ] {
+        let set = registry.set(name).unwrap();
+        let layout = registry.resolve(set).unwrap();
+        assert_eq!(layout.sets.len(), 1);
+        assert_eq!(layout.loads().len(), count);
+        let loads = layout.loads();
+        assert_eq!(loads[0].entry.crc32, first);
+        assert_eq!(loads[0].entry.op, LoadOp::Byte16Low);
+        assert_eq!(loads[1].entry.op, LoadOp::Byte16High);
+        let pic = loads.iter().find(|l| l.entry.region == PIC);
+        match name {
+            "mk3" => assert!(pic.unwrap().signature.is_none()),
+            "umk3" => {
+                let sig = pic.unwrap().signature.unwrap();
+                assert_eq!((sig.length, sig.crc32), (PIC_LEN, 0x4f42_5218));
+                assert_eq!(pic.unwrap().entry.name, "463_mk3_ultimate.u64");
+            }
+            _ => assert!(pic.is_none()),
+        }
+        check_midway_lanes(set);
+    }
+}
+
+// Use one synthetic byte per 64 KiB of socket capacity. Preserve every
+// lane and continuation and reduce base addresses by the same factor.
+fn check_midway_lanes(set: &'static RomSetDef) {
+    use RegionId::{AudioCpu, Graphics, MainCpu, Samples};
+    use alloc::{boxed::Box, vec, vec::Vec};
+    use romset::midway::PIC;
+    struct Sockets(Vec<(&'static str, Vec<u8>)>);
+    impl MemberSource for Sockets {
+        fn find(&self, name: &str, _: Signature) -> Option<&[u8]> {
+            self.0
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, b)| b.as_slice())
+        }
+    }
+    let mut sockets = Sockets(Vec::new());
+    let mut entries = set.entries.to_vec();
+    for entry in &mut entries {
+        if entry.region != PIC {
+            entry.offset >>= 16;
+            entry.length >>= 16;
+        }
+        if entry.op != LoadOp::Reload && !entry.flags.contains(RomFlags::NO_DUMP) {
+            let bytes = vec![u8::try_from(sockets.0.len() + 1).unwrap(); entry.length];
+            let sig = Signature::of(&bytes);
+            entry.crc32 = sig.crc32;
+            entry.sha1 = sig.sha1;
+            sockets.0.push((entry.name, bytes));
+        }
+    }
+    let mut regions = set.regions.to_vec();
+    for region in &mut regions {
+        if region.id != PIC {
+            region.length >>= 16;
+        }
+    }
+    let scaled = Box::leak(Box::new(RomSetDef {
+        entries: Box::leak(entries.into_boxed_slice()),
+        regions: Box::leak(regions.into_boxed_slice()),
+        ..*set
+    }));
+    let layout = Layout::new(vec![scaled]).unwrap();
+    let loaded = assemble_regions(&layout, &sockets).unwrap();
+    let get = |id| loaded.get(id).unwrap();
+    assert_eq!(&get(MainCpu)[..4], &[1, 2, 1, 2]);
+    let gfx = get(Graphics);
+    let sound = get(AudioCpu);
+    match set.set_name {
+        "mk" | "mkla4" => {
+            assert_eq!(sound, [0, 3, 3, 3, 3]);
+            assert_eq!(
+                get(Samples),
+                [4, 4, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 5, 5]
+            );
+            if set.set_name == "mkla4" {
+                assert_eq!(gfx.len(), 128);
+                for i in 0..12 {
+                    assert_eq!(gfx[i * 8], u8::try_from(6 + i).unwrap());
+                }
+            } else {
+                assert_eq!(&gfx[..4], &[6, 7, 8, 9]);
+                assert_eq!(&gfx[64..68], &[14, 15, 16, 17]);
+            }
+        }
+        "mk2" => {
+            for (i, pair) in sound.chunks_exact(32).enumerate() {
+                assert_eq!(pair[..16], pair[16..]);
+                assert_eq!(pair[..2], [u8::try_from(i + 3).unwrap(), 255]);
+            }
+            assert_eq!(&gfx[128..132], &[17, 18, 19, 20]);
+        }
+        "mk3" | "umk3" => {
+            assert_eq!(&sound[32..36], &[4, 255, 4, 255]);
+            if set.set_name == "mk3" {
+                assert_eq!(&gfx[256..260], &[23, 24, 25, 26]);
+                assert!(get(PIC).iter().all(|&b| b == 255));
+            } else {
+                assert_eq!(&gfx[256..320], &[0; 64]);
+                assert_eq!(&gfx[320..324], &[24, 25, 26, 27]);
+                assert_eq!(get(PIC)[0], 7);
+            }
+        }
+        _ => unreachable!(),
+    }
+}

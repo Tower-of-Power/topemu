@@ -8,6 +8,7 @@ pub mod atomiswave;
 pub mod cps1;
 pub mod cps2;
 pub mod cps3;
+pub mod midway;
 pub mod naomi;
 pub mod system32;
 

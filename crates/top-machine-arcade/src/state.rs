@@ -2,16 +2,18 @@
 //! ADR-0075 §2. ARC0 retains its original bank and tick. The active
 //! driver owns its additional banks, state and chip continuations.
 
-use crate::drivers::{atomiswave, frogger, naomi, test_board};
+use crate::CabinetInput;
+use crate::drivers::{atomiswave, frogger, midway, naomi, test_board};
 use crate::{ArcadeMachine, BoardId, DriverInfo, LoadedRegions, MACHINE_TAG};
 use sha2::{Digest, Sha256};
 use top_arcade_cps1::{Board, Config, Scalars as CpsState};
 use top_arcade_cps2::{Board as Cps2Board, Scalars as Cps2State};
 use top_arcade_cps3::{Board as Cps3Board, Config as Cps3Config, Scalars as Cps3State};
 use top_arcade_frogger::Board as FroggerBoard;
+use top_arcade_midway as mid;
 use top_arcade_model1 as model1;
 use top_arcade_system32 as sys32;
-use top_state::Get;
+use top_state::{Get, ScalarState};
 use top_state::{
     MachineIdentity, MemBlock, Pod, Put, StateError, Stateful,
     file::{
@@ -31,6 +33,7 @@ pub(crate) enum DriverConfig {
     Model1(model1::Config, u8),
     Atomiswave(atomiswave::Config),
     Naomi(naomi::Config),
+    Midway(mid::Config, midway::Wiring),
 }
 
 #[derive(Clone, Copy)]
@@ -75,6 +78,7 @@ impl Parameters {
             }
             DriverConfig::Cps2(cfg) => hash.update(cfg.wiring()),
             DriverConfig::Atomiswave(cfg) => hash.update(cfg.identity_bytes()),
+            DriverConfig::Midway(_, wiring) => hash.update([wiring as u8]),
             DriverConfig::Naomi(cfg) => hash.update(cfg.identity_bytes()),
         }
         hash.update(regions.digest);
@@ -86,7 +90,10 @@ impl Parameters {
             banks,
             config,
             continuations: match config {
-                DriverConfig::Test | DriverConfig::Atomiswave(_) | DriverConfig::Naomi(_) => [0; 2],
+                DriverConfig::Midway(..)
+                | DriverConfig::Test
+                | DriverConfig::Atomiswave(_)
+                | DriverConfig::Naomi(_) => [0; 2],
                 DriverConfig::Cps3(_) => [Cps3Config::cpu_revisions(), 0],
                 DriverConfig::Cps1(..) | DriverConfig::Cps2(_) | DriverConfig::Model1(..) => {
                     top_core::cpu_identity::continuation_identity()
@@ -159,6 +166,10 @@ impl Parameters {
                 name: "dips",
                 bytes: &self.banks[..1],
             },
+            DriverConfig::Midway(..) => IdentityField {
+                name: "dips",
+                bytes: &self.banks[..2],
+            },
             DriverConfig::Cps1(..) | DriverConfig::Model1(..) => IdentityField {
                 name: "dips",
                 bytes: &self.banks,
@@ -211,7 +222,7 @@ struct Header {
     dips: u8,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Scalars {
     header: Header,
     driver: Driver,
@@ -219,8 +230,8 @@ pub struct Scalars {
 
 // Slot and scratch seeds always come from the mounted machine. Keep only the
 // active driver in the file, rewind image and hash tree.
-#[derive(Clone, Copy)]
-#[allow(clippy::large_enum_variant)] // Slot scalars must be Copy.
+#[derive(Clone)]
+#[allow(clippy::large_enum_variant)] // Keep the existing inline snapshots.
 enum Driver {
     Test(test_board::State),
     Cps1(CpsState),
@@ -231,105 +242,108 @@ enum Driver {
     Model1(model1::Scalars),
     Atomiswave(atomiswave::Scalars),
     Naomi(naomi::Scalars),
+    Midway(mid::Scalars, CabinetInput),
 }
 
-impl Scalars {
-    fn put_active<W: Put>(&self, w: &mut W) {
-        self.header.put(w);
-        match &self.driver {
-            Driver::Test(s) => s.put(w),
-            Driver::Cps1(s) => s.put(w),
-            Driver::Frogger(s) => s.put(w),
-            Driver::Cps2(s) => s.put(w),
-            Driver::Cps3(s) => s.put(w),
-            Driver::System32(s) => s.put(w),
-            Driver::Model1(s) => s.put(w),
-            Driver::Atomiswave(s) => s.put(w),
-            Driver::Naomi(s) => s.put(w),
+// Keep the variable TMS34010 continuation stack last (ADR-0097). Other drivers
+// retain their exact positional encodings. FileMachine visits individual
+// chunks below, never the outer enum or inactive drivers.
+macro_rules! active {
+    ($driver:expr, $value:ident => $op:expr, $board:ident, $held:ident => $midway:expr) => {
+        match $driver {
+            Driver::Test($value) => $op,
+            Driver::Cps1($value) => $op,
+            Driver::Frogger($value) => $op,
+            Driver::Cps2($value) => $op,
+            Driver::Cps3($value) => $op,
+            Driver::System32($value) => $op,
+            Driver::Model1($value) => $op,
+            Driver::Atomiswave($value) => $op,
+            Driver::Naomi($value) => $op,
+            Driver::Midway($board, $held) => $midway,
         }
-    }
-    fn get_active<R: Get>(&mut self, r: &mut R) -> Result<(), StateError> {
-        self.header.get(r)?;
-        match &mut self.driver {
-            Driver::Test(s) => s.get(r),
-            Driver::Cps1(s) => s.get(r),
-            Driver::Frogger(s) => s.get(r),
-            Driver::Cps2(s) => s.get(r),
-            Driver::Cps3(s) => s.get(r),
-            Driver::System32(s) => s.get(r),
-            Driver::Model1(s) => s.get(r),
-            Driver::Atomiswave(s) => s.get(r),
-            Driver::Naomi(s) => s.get(r),
-        }
-    }
-    fn len(&self) -> usize {
-        Header::WIRE_LEN
-            + match self.driver {
-                Driver::Test(_) => test_board::State::WIRE_LEN,
-                Driver::Cps1(_) => CpsState::WIRE_LEN,
-                Driver::Frogger(_) => frogger::State::WIRE_LEN,
-                Driver::Cps2(_) => Cps2State::WIRE_LEN,
-                Driver::Cps3(_) => Cps3State::WIRE_LEN,
-                Driver::System32(_) => sys32::Scalars::WIRE_LEN,
-                Driver::Model1(_) => model1::Scalars::WIRE_LEN,
-                Driver::Atomiswave(_) => atomiswave::Scalars::WIRE_LEN,
-                Driver::Naomi(_) => naomi::Scalars::WIRE_LEN,
-            }
-    }
-}
-
-// Pod also requires a fixed-width form. Pad only this form, never the
-// configuration-specific positional codec or a stable file.
-impl Pod for Scalars {
-    const WIRE_LEN: usize = {
-        let mut largest = test_board::State::WIRE_LEN;
-        let sizes = [
-            CpsState::WIRE_LEN,
-            frogger::State::WIRE_LEN,
-            Cps2State::WIRE_LEN,
-            Cps3State::WIRE_LEN,
-            sys32::Scalars::WIRE_LEN,
-            model1::Scalars::WIRE_LEN,
-            atomiswave::Scalars::WIRE_LEN,
-            naomi::Scalars::WIRE_LEN,
-        ];
-        let mut i = 0;
-        while i < sizes.len() {
-            if sizes[i] > largest {
-                largest = sizes[i];
-            }
-            i += 1;
-        }
-        Header::WIRE_LEN + largest
     };
-    fn put<W: Put>(&self, w: &mut W) {
-        self.put_active(w);
-        for _ in self.len()..Self::WIRE_LEN {
-            w.put(&[0]);
-        }
+}
+
+macro_rules! describe_snapshots {
+    ($describe:ident, $w:ident) => {
+        Header::$describe($w);
+        test_board::State::$describe($w);
+        CpsState::$describe($w);
+        frogger::State::$describe($w);
+        Cps2State::$describe($w);
+        Cps3State::$describe($w);
+        sys32::Scalars::$describe($w);
+        model1::Scalars::$describe($w);
+        atomiswave::Scalars::$describe($w);
+        naomi::Scalars::$describe($w);
+        CabinetInput::$describe($w);
+        mid::Scalars::$describe($w);
+    };
+}
+
+impl ScalarState for Scalars {
+    const FIXED_LEN: Option<usize> = None;
+    fn write_scalars<W: Put>(&self, w: &mut W) {
+        self.header.put(w);
+        active!(&self.driver, s => s.put(w), board, held => {
+            held.put(w);
+            board.write_scalars(w);
+        });
     }
-    fn get<R: Get>(&mut self, r: &mut R) -> Result<(), StateError> {
-        self.get_active(r)?;
-        for _ in self.len()..Self::WIRE_LEN {
-            if r.get()? != [0] {
-                return Err(StateError::InvalidScalar);
-            }
-        }
+    fn read_scalars<R: Get>(&mut self, r: &mut R) -> Result<(), StateError> {
+        let mut header = self.header;
+        header.get(r)?;
+        active!(&mut self.driver, s => s.get(r), board, held => {
+            let mut input = *held;
+            input.get(r)?;
+            board.read_scalars(r)?;
+            *held = input;
+            Ok(())
+        })?;
+        self.header = header;
         Ok(())
     }
-    fn describe<W: Put>(w: &mut W) {
-        Header::describe(w);
-        test_board::State::describe(w);
-        CpsState::describe(w);
-        frogger::State::describe(w);
-        Cps2State::describe(w);
-        Cps3State::describe(w);
-        sys32::Scalars::describe(w);
-        model1::Scalars::describe(w);
-        atomiswave::Scalars::describe(w);
-        naomi::Scalars::describe(w);
+    fn describe_scalars<W: Put>(w: &mut W) {
+        describe_snapshots!(describe_scalars, w);
+    }
+    fn describe_file_scalars<W: Put>(w: &mut W) {
+        describe_snapshots!(describe_file_scalars, w);
+    }
+    fn file_len(&self) -> usize {
+        Header::FILE_LEN
+            + active!(&self.driver, s => s.file_len(), board, held => board.file_len() + held.file_len())
+    }
+    fn write_file_scalars<W: Put>(&self, w: &mut W) {
+        self.header.put_file(w);
+        active!(&self.driver, s => s.put_file(w), board, held => {
+            held.put_file(w);
+            board.write_file_scalars(w);
+        });
+    }
+    fn read_file_scalars<R: Get>(&mut self, r: &mut R) -> Result<(), StateError> {
+        let mut header = self.header;
+        header.get_file(r)?;
+        active!(&mut self.driver, s => s.get_file(r), board, held => {
+            let mut input = *held;
+            input.get_file(r)?;
+            board.read_file_scalars(r)?;
+            *held = input;
+            Ok(())
+        })?;
+        self.header = header;
+        Ok(())
+    }
+    fn heap_bytes(&self) -> usize {
+        match &self.driver {
+            Driver::Midway(s, _) => s.heap_bytes(),
+            _ => 0,
+        }
     }
 }
+
+const MIDWAY_INPUT: [u8; 4] = *b"AMIO";
+const INPUT_PATH: [u8; 4] = [8, 0, 0, 0];
 
 fn describe<T: Pod>(w: &mut impl Put, path: u8, tag: [u8; 4]) {
     w.put(&[path, 0, 0, 0]);
@@ -346,7 +360,10 @@ impl Parameters {
             behaviour_epoch: p.epoch,
             tables: ArcadeMachine::resource_table().fingerprint(),
             continuations: match p.config {
-                DriverConfig::Test | DriverConfig::Atomiswave(_) | DriverConfig::Naomi(_) => &[],
+                DriverConfig::Midway(..)
+                | DriverConfig::Test
+                | DriverConfig::Atomiswave(_)
+                | DriverConfig::Naomi(_) => &[],
                 DriverConfig::Cps3(_) | DriverConfig::System32(_) => &p.continuations[..1],
                 DriverConfig::Cps1(..)
                 | DriverConfig::Cps2(_)
@@ -378,6 +395,9 @@ impl ArcadeMachine {
                 Self::Model1(b) => Driver::Model1(b.board.scalars()),
                 Self::Atomiswave(b) => Driver::Atomiswave(b.scalars()),
                 Self::Naomi(b) => Driver::Naomi(b.scalars()),
+                Self::MidwayYUnit(b) => Driver::Midway(b.board.scalars(), b.held),
+                Self::MidwayTUnit(b) => Driver::Midway(b.board.scalars(), b.held),
+                Self::MidwayWolfUnit(b) => Driver::Midway(b.board.scalars(), b.held),
                 Self::Frogger(b) => Driver::Frogger(frogger::State {
                     input: b.input,
                     board: b.board.scalars(),
@@ -411,6 +431,21 @@ impl Stateful for ArcadeMachine {
             (Self::Model1(b), Driver::Model1(state)) => b.board.load_scalars(state),
             (Self::Atomiswave(b), Driver::Atomiswave(state)) => b.load_scalars(state),
             (Self::Naomi(b), Driver::Naomi(state)) => b.load_scalars(state),
+            (Self::MidwayYUnit(b), Driver::Midway(state, held)) => {
+                b.board.load_scalars(state);
+                b.held = *held;
+                b.refresh();
+            }
+            (Self::MidwayTUnit(b), Driver::Midway(state, held)) => {
+                b.board.load_scalars(state);
+                b.held = *held;
+                b.refresh();
+            }
+            (Self::MidwayWolfUnit(b), Driver::Midway(state, held)) => {
+                b.board.load_scalars(state);
+                b.held = *held;
+                b.refresh();
+            }
             (Self::Frogger(b), Driver::Frogger(state)) => {
                 b.input = state.input;
                 b.board.load_scalars(&state.board);
@@ -445,6 +480,20 @@ impl Stateful for ArcadeMachine {
             (Driver::Naomi(c), DriverConfig::Naomi(cfg)) => {
                 c.validate_cut(cfg, Time::arcade(s.header.tick))
             }
+            (Driver::Midway(scalars, held), DriverConfig::Midway(cfg, wiring)) => {
+                let expected = wiring.pins(*held, u16::from_le_bytes([p.banks[0], p.banks[1]]));
+                let pins = scalars.inputs();
+                if !held.valid() || pins.ports != expected.ports || pins.dips != expected.dips {
+                    return Err(StateError::InvalidScalar);
+                }
+                let cut = Time::arcade(s.header.tick);
+                match p.board {
+                    BoardId::MidwayYUnit => mid::YUnitBoard::validate_cut(scalars, cfg, cut),
+                    BoardId::MidwayTUnit => mid::TUnitBoard::validate_cut(scalars, cfg, cut),
+                    BoardId::MidwayWolfUnit => mid::WolfUnitBoard::validate_cut(scalars, cfg, cut),
+                    _ => Err(StateError::Identity),
+                }
+            }
             (Driver::Frogger(state), DriverConfig::Frogger(cfg))
                 if state.input.valid() && state.board.holds(frogger::contacts(state.input)) =>
             {
@@ -470,6 +519,9 @@ impl Stateful for ArcadeMachine {
             (Self::Frogger(b), Driver::Frogger(s)) => b.board.validate_attachments(&s.board),
             (Self::System32(b), Driver::System32(s)) => b.board.validate_attachments(s),
             (Self::Model1(b), Driver::Model1(s)) => b.board.validate_attachments(s),
+            (Self::MidwayYUnit(b), Driver::Midway(s, _)) => b.board.validate_attachments(s),
+            (Self::MidwayTUnit(b), Driver::Midway(s, _)) => b.board.validate_attachments(s),
+            (Self::MidwayWolfUnit(b), Driver::Midway(s, _)) => b.board.validate_attachments(s),
             _ => Err(StateError::Identity),
         }
     }
@@ -484,6 +536,9 @@ impl Stateful for ArcadeMachine {
             Self::Model1(b) => b.board.blocks(f),
             Self::Atomiswave(b) => b.blocks(f),
             Self::Naomi(b) => b.blocks(f),
+            Self::MidwayYUnit(b) => b.board.blocks(f),
+            Self::MidwayTUnit(b) => b.board.blocks(f),
+            Self::MidwayWolfUnit(b) => b.board.blocks(f),
         }
     }
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, f: F) {
@@ -497,6 +552,9 @@ impl Stateful for ArcadeMachine {
             Self::Model1(b) => b.board.blocks_mut(f),
             Self::Atomiswave(b) => b.blocks_mut(f),
             Self::Naomi(b) => b.blocks_mut(f),
+            Self::MidwayYUnit(b) => b.board.blocks_mut(f),
+            Self::MidwayTUnit(b) => b.board.blocks_mut(f),
+            Self::MidwayWolfUnit(b) => b.board.blocks_mut(f),
         }
     }
     // This static hook describes the original test board only. The positional
@@ -542,6 +600,21 @@ impl Stateful for ArcadeMachine {
                 describe::<Header>(w, 0, Self::CHUNK);
                 naomi::Scalars::describe_instances(w);
             }
+            Self::MidwayYUnit(_) => {
+                describe::<Header>(w, 0, Self::CHUNK);
+                describe::<CabinetInput>(w, INPUT_PATH[0], MIDWAY_INPUT);
+                top_state::describe_instance::<mid::YUnitBoard, _>([1, 0, 0, 0], w);
+            }
+            Self::MidwayTUnit(_) => {
+                describe::<Header>(w, 0, Self::CHUNK);
+                describe::<CabinetInput>(w, INPUT_PATH[0], MIDWAY_INPUT);
+                top_state::describe_instance::<mid::TUnitBoard, _>([1, 0, 0, 0], w);
+            }
+            Self::MidwayWolfUnit(_) => {
+                describe::<Header>(w, 0, Self::CHUNK);
+                describe::<CabinetInput>(w, INPUT_PATH[0], MIDWAY_INPUT);
+                top_state::describe_instance::<mid::WolfUnitBoard, _>([1, 0, 0, 0], w);
+            }
         }
     }
     fn positional_scalar_len(&self) -> usize {
@@ -556,13 +629,10 @@ impl Stateful for ArcadeMachine {
                 Self::Model1(_) => model1::Scalars::WIRE_LEN,
                 Self::Atomiswave(_) => atomiswave::Scalars::WIRE_LEN,
                 Self::Naomi(_) => naomi::Scalars::WIRE_LEN,
+                Self::MidwayYUnit(b) => b.board.positional_scalar_len() + CabinetInput::WIRE_LEN,
+                Self::MidwayTUnit(b) => b.board.positional_scalar_len() + CabinetInput::WIRE_LEN,
+                Self::MidwayWolfUnit(b) => b.board.positional_scalar_len() + CabinetInput::WIRE_LEN,
             }
-    }
-    fn put_positional<W: Put>(&self, s: &Scalars, w: &mut W) {
-        s.put_active(w);
-    }
-    fn get_positional<R: Get>(&self, s: &mut Scalars, r: &mut R) -> Result<(), StateError> {
-        s.get_active(r)
     }
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Scalars, mut f: F) {
         f(
@@ -582,6 +652,14 @@ impl Stateful for ArcadeMachine {
             Driver::Model1(c) => c.hashes(f),
             Driver::Atomiswave(c) => c.hashes(f),
             Driver::Naomi(c) => c.hashes(f),
+            Driver::Midway(c, held) => {
+                c.hashes(&mut f);
+                f(
+                    INPUT_PATH,
+                    MIDWAY_INPUT,
+                    top_state::scalar_hash(INPUT_PATH, MIDWAY_INPUT, held),
+                );
+            }
             Driver::Frogger(state) => {
                 let path = [1, 0, 0, 0];
                 let tag = FroggerBoard::CHUNK;
@@ -637,6 +715,18 @@ impl FileMachine for ArcadeMachine {
             Driver::Model1(c) => c.visit_file(v),
             Driver::Atomiswave(c) => c.visit_file(v),
             Driver::Naomi(c) => c.visit_file(v),
+            Driver::Midway(c, held) => {
+                c.visit_file(v)?;
+                v.instance(
+                    INPUT_PATH,
+                    &Schema {
+                        tag: MIDWAY_INPUT,
+                        version: 1,
+                        previous: None,
+                    },
+                    held,
+                )
+            }
             Driver::Frogger(state) => {
                 let mut file = state.file();
                 v.instance(
@@ -657,6 +747,7 @@ impl FileMachine for ArcadeMachine {
 }
 #[test]
 fn arcade_layouts_are_locked() {
+    file::assert_locked_layout(MIDWAY_INPUT, 1, file::layout::<CabinetInput>());
     file::assert_locked_layout(*b"ARC0", 1, file::layout::<Header>());
     file::assert_locked_layout(*b"ARCT", 1, file::layout::<test_board::State>());
     file::assert_locked_layout(
