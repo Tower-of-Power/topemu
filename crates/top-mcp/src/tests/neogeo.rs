@@ -60,13 +60,16 @@ fn synthetic_cartridge_session(board: NeoBoard, system: &str) -> NeoGeoSession {
             ],
         );
     }
-    let chain = matches!(system, "aes-chain" | "mvs-chain");
+    let chain = matches!(
+        system,
+        "aes-chain" | "mvs-chain" | "aes-adpcm" | "mvs-adpcm"
+    );
     let firmware = NeoFirmware::new(
         board,
         bios.into_boxed_slice(),
         board.has_system_pair().then(|| {
             if chain {
-                provenance::driver()
+                provenance::driver(system)
             } else {
                 vec![0; 0x2_0000]
             }
@@ -169,8 +172,11 @@ fn program_banks(p: &mut Vec<u8>) {
 }
 
 fn synthetic_z80(system: &str) -> Vec<u8> {
-    if matches!(system, "aes-chain" | "mvs-chain") {
-        return provenance::driver();
+    if matches!(
+        system,
+        "aes-chain" | "mvs-chain" | "aes-adpcm" | "mvs-adpcm"
+    ) {
+        return provenance::driver(system);
     }
     let mut z80 = vec![0; 0x1_0000];
     z80[..4].copy_from_slice(&[0x3e, 0x00, 0x76, 0x18]);
@@ -464,9 +470,9 @@ impl Opener for NeoOpener {
             })),
             Some(
                 system @ ("neogeo" | "neo-edges" | "mvs" | "sound" | "vgm" | "claimed"
-                | "aes-chain" | "mvs-chain"),
+                | "aes-chain" | "mvs-chain" | "aes-adpcm" | "mvs-adpcm"),
             ) => {
-                let board = if matches!(system, "mvs" | "mvs-chain") {
+                let board = if matches!(system, "mvs" | "mvs-chain" | "mvs-adpcm") {
                     NeoBoard::Mvs
                 } else {
                     NeoBoard::Aes
@@ -485,12 +491,13 @@ impl Opener for NeoOpener {
                 }))
             }
             Some(
-                system @ ("ngcd" | "cd-chain" | "ngcd-dma" | "ngcd-logs" | "ngcd-edges"
-                | "ngcd-load" | "ngcd-overlays" | "ngcd-writers"),
+                system @ ("ngcd" | "cd-chain" | "cd-adpcm" | "ngcd-dma" | "ngcd-logs"
+                | "ngcd-edges" | "ngcd-load" | "ngcd-overlays" | "ngcd-writers"),
             ) => Ok(Box::new(NeoMachine {
                 system: "Neo Geo CD",
                 core: RefCell::new(match system {
                     "cd-chain" => provenance::cd(),
+                    "cd-adpcm" => provenance::cd_adpcm(),
                     "ngcd-dma" => synthetic_ngcd_dma(),
                     "ngcd-logs" => ngcd_logs(),
                     "ngcd-overlays" => ngcd_overlay_program(),

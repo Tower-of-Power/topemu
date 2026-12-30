@@ -417,6 +417,19 @@ impl Capture {
         Some(&self.journal.as_ref()?.decoder)
     }
 
+    pub(crate) fn pcm_prefix(&self) -> Option<usize> {
+        let journal = self.journal.as_ref()?;
+        (journal.missed_write.is_none() && journal.images.continuous())
+            .then(|| journal.stage.staged().len())
+    }
+
+    pub(crate) fn pcm_start(&self, prefix: usize, address: u32) -> Option<OccurrenceId> {
+        let journal = self.journal.as_ref()?;
+        journal
+            .images
+            .pcm_start(journal.stage.staged().get(..prefix)?, address)
+    }
+
     pub(crate) fn mapping(&self, cpu: usize, edge: u64) -> Option<InstructionMapping> {
         let journal = self.journal.as_ref()?;
         journal.images.mapping(&journal.stage, cpu, edge)
