@@ -247,16 +247,105 @@ fn cd_units_keep_the_original_bytes_and_only_the_selected_generation_names() {
 }
 
 #[test]
-fn integrity_claim_refuses_neo_source() {
-    let mut server = logs_server("claimed");
-    assert!(
-        call(
+fn dense_cd_labels_split_data_and_raw_spans_without_rebasing() {
+    use std::fmt::Write as _;
+
+    let mut server = logs_server("ngcd-dense");
+    call(&mut server, "cdl.start", json!({})).unwrap();
+    call(&mut server, "run.step", json!({"cpu":"m68k","count":20})).unwrap();
+    let history = call(&mut server, "ngcd.overlays", json!({"store":2})).unwrap();
+    let image = overlays_at(&history, 0x400)[0];
+    let mut input = String::new();
+    for i in 0..300 {
+        writeln!(input, "PRG:{:X} Label_{i}", 0x400 + i).unwrap();
+    }
+    let loaded = call(
+        &mut server,
+        "symbols.load",
+        json!({
+            "cpu":"m68k", "scope":"PRG:400", "format":"map", "input":input,
+            "segment":image["segment"], "generation":image["generation"],
+        }),
+    )
+    .unwrap();
+    assert_eq!(loaded["loaded"], 300);
+    call(&mut server, "cdl.stop", json!({})).unwrap();
+
+    // Filtering to the CPU excludes the DMA claims but keeps the same names.
+    let mut filter = json!({"store":2, "generation":image["generation"]});
+    for kind in ["data", "raw_fallback"] {
+        let manifest = call(
             &mut server,
             "disasm.export",
-            json!({
-                "version":2, "format":"vasm", "dialect":MAIN, "filter":{"store":256}
-            })
+            json!({"version":2, "format":"layout", "filter":filter}),
         )
-        .is_err()
+        .unwrap();
+        let spans = manifest["spans"].as_array().unwrap();
+        assert_eq!(spans.len(), 2);
+        // The generation label shares the first byte with Label_0.
+        assert_eq!(manifest["totals"]["label_count"], "301");
+        assert_eq!(spans[1]["start"], "255");
+        for span in spans {
+            let start = span["start"].as_str().unwrap().parse::<u64>().unwrap();
+            assert_eq!(span["kind"], kind);
+            assert_eq!(span["logical_start"], (0x400 + start).to_string());
+            assert!(
+                span["labels"].as_array().unwrap().len() <= top_probe::layout::MAX_LABELS_PER_SPAN
+            );
+        }
+        let page = call(
+            &mut server,
+            "disasm.export",
+            json!({"version":2, "format":"vasm", "dialect":MAIN, "filter":filter}),
+        )
+        .unwrap();
+        assert_eq!(page["digests"]["sha256"], image["sha256"]);
+        let source = page["source"].as_str().unwrap();
+        assert_eq!(source.matches("_Label_").count(), 300);
+        assert_eq!(reconstruct(source, MAIN), [0x70, 2].repeat(150));
+        filter["producer"] = 0.into();
+    }
+}
+
+#[test]
+fn integrity_claim_refuses_neo_source() {
+    use top_core::ngcd::{NgcdExt, NgcdFirmwareClass, NgcdOptions};
+    use top_host_api::{CdlConfig, CoreSession};
+
+    // The CD system ROM is pinned even at the cold boot required by Verify.
+    let (profile, firmware) = super::ngcd_firmware(&[0x60fe]);
+    let system = top_core::System::ngcd_boot_with_options(
+        profile,
+        firmware,
+        None,
+        std::num::NonZeroU64::MIN,
+        Box::default(),
+        None,
+        NgcdOptions::integrity_default(),
+    )
+    .unwrap();
+    let mut core = top_session::NgcdSession::from_ngcd_system_with_firmware_class(
+        system,
+        NgcdFirmwareClass::Stock,
+    );
+    let probe = core.probe().unwrap();
+    probe.set_cdl_logging(Some(CdlConfig::default())).unwrap();
+    let mut server = logs_server("ngcd");
+    let session = server.session().unwrap();
+    let frozen = crate::evidence::freeze(probe, &session.symbols)
+        .unwrap()
+        .unwrap();
+    session.evidence.publish(Some(frozen));
+
+    let request = json!({
+        "version":2, "format":"vasm", "dialect":MAIN, "filter":{"store":3}, "limit":1
+    });
+    let page = call(&mut server, "disasm.export", request.clone()).unwrap();
+    assert!(page["source"].as_str().unwrap().starts_with("    org 0\n"));
+    core.enter_integrity_claim(top_session::IntegrityClaim::Verify)
+        .unwrap();
+    assert_eq!(
+        call(&mut server, "disasm.export", request).unwrap_err(),
+        "The session refused the operation."
     );
 }

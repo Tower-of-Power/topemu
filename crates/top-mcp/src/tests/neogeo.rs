@@ -379,7 +379,7 @@ fn synthetic_ngcd_session() -> NgcdSession {
     ])
 }
 
-fn ngcd_with_program(code: &[u16]) -> NgcdSession {
+fn ngcd_firmware(code: &[u16]) -> (NgcdProfile, NgcdFirmware) {
     let mut system = vec![0; SYSTEM_ROM_LEN];
     system[..8].copy_from_slice(&[0x00, 0x10, 0xd0, 0x00, 0x00, 0xc0, 0x01, 0x00]);
     words(&mut system, 0x100, code);
@@ -389,6 +389,11 @@ fn ngcd_with_program(code: &[u16]) -> NgcdSession {
         board: NgcdBoard::EarlyTop,
         region: NgcdRegion::Japan,
     };
+    (profile, firmware)
+}
+
+fn ngcd_with_program(code: &[u16]) -> NgcdSession {
+    let (profile, firmware) = ngcd_firmware(code);
     NgcdSession::boot(profile, firmware, None, Box::default(), None).unwrap()
 }
 
@@ -570,7 +575,8 @@ impl Opener for NeoOpener {
             }
             Some(
                 system @ ("ngcd" | "cd-chain" | "cd-adpcm" | "ngcd-dma" | "ngcd-logs"
-                | "ngcd-edges" | "ngcd-load" | "ngcd-overlays" | "ngcd-writers"),
+                | "ngcd-edges" | "ngcd-load" | "ngcd-overlays" | "ngcd-dense"
+                | "ngcd-writers"),
             ) => Ok(Box::new(NeoMachine {
                 system: "Neo Geo CD",
                 core: RefCell::new(match system {
@@ -579,6 +585,12 @@ impl Opener for NeoOpener {
                     "ngcd-dma" => synthetic_ngcd_dma(),
                     "ngcd-logs" => ngcd_logs(),
                     "ngcd-overlays" => ngcd_overlay_program(),
+                    "ngcd-dense" => ngcd_with_program(&[
+                        0x33fc, 0x7002, 0xff, 0x006c, // DMA fill value
+                        0x33fc, 0, 0xff, 0x0064, 0x33fc, 0x0400, 0xff, 0x0066, // PRG:$400
+                        0x33fc, 150, 0xff, 0x0072, // 300 contiguous bytes
+                        0x33fc, 0xffcd, 0xff, 0x007e, 0x13fc, 0x40, 0xff, 0x0061, 0x60fe,
+                    ]),
                     "ngcd-load" => ngcd_load_program(),
                     "ngcd-edges" => ngcd_edge_program(),
                     "ngcd-writers" => ngcd_with_program(&[

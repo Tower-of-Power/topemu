@@ -279,8 +279,9 @@ impl Unit<'_> {
                 span.logical_start = Some(self.base + span.start);
             }
             if span.kind == SpanKind::Code {
-                let bytes = &self.bytes
-                    [usize::try_from(span.start).unwrap()..usize::try_from(span.end).unwrap()];
+                let start = usize::try_from(span.start).map_err(|_| invalid_filter())?;
+                let end = usize::try_from(span.end).map_err(|_| invalid_filter())?;
+                let bytes = self.bytes.get(start..end).ok_or_else(invalid_filter)?;
                 if let Some(pc) = placement.instruction(span, cpu, bytes) {
                     span.logical_start = Some(u64::from(pc));
                     annotate(board, cpu, pc, bytes, span);
@@ -308,15 +309,22 @@ impl Unit<'_> {
             .claims
             .iter()
             .filter(|(at, ..)| at.store == store && at.generation == generation)
-            .map(|&(at, flags, ..)| ByteClaim {
-                producer: at.producer,
-                start: at.start - self.base,
-                logical: at.logical,
-                flags,
-            })
-            .inspect(|&claim| placement.record(claim))
-            // A CPU filter must not hide a modifying write from DMA.
-            .filter(|claim| selected.is_none_or(|id| claim.producer == id));
+            .filter_map(|&(at, flags, ..)| {
+                let Some(start) = at.start.checked_sub(self.base) else {
+                    return Some(Err(invalid_filter()));
+                };
+                let claim = ByteClaim {
+                    producer: at.producer,
+                    start,
+                    logical: at.logical,
+                    flags,
+                };
+                // A CPU filter must not hide a modifying write from DMA.
+                placement.record(claim);
+                selected
+                    .is_none_or(|id| claim.producer == id)
+                    .then_some(Ok(claim))
+            });
         let partition = layout::partition(self.identity.byte_len, claims)?;
         let mut spans = self.spans(capture.board, &placement, partition)?;
         let key = |offset| (store, generation, offset);
