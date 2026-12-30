@@ -25,6 +25,7 @@ impl Opener for Cartridge {
         Ok(Box::new(TestMachine {
             system: "32X",
             core: RefCell::new(core),
+            audio: Vec::new(),
             cut_of: |session| session.cut(),
             digests_of: |session| session.digests(),
         }))

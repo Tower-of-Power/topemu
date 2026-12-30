@@ -2,6 +2,7 @@
 mod a2600_pacing;
 #[path = "../../top-session/tests/support/mars_cartridge.rs"]
 pub(crate) mod mars;
+mod neogeo_audio;
 mod psx_interlace;
 mod save_rewind;
 mod slowdown;
