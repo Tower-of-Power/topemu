@@ -1944,7 +1944,6 @@ fn flat_window_for(
     delta_opt: Option<i128>,
 ) -> Option<MappingWindow> {
     let delta = delta_opt?;
-    let base = u64::try_from(delta).ok()?;
     let desc = prefix.producers.iter().find(|p| p.id == producer)?;
     if desc.unit.get() != 1 {
         return None;
@@ -1953,8 +1952,16 @@ fn flat_window_for(
         return None;
     };
     let isa = Isa::from_name(isa)?;
-    let image = prefix.image(store, generation)?;
-    let len = image.bytes.len() as u64;
+    // MD RAM generations contain only the observed beat. Anchor the
+    // alias at that beat and never extend it into another installation.
+    let (physical_start, len) = if let Some(image) = prefix.image(store, generation) {
+        (0, image.bytes.len() as u64)
+    } else {
+        prefix.md_history.as_ref()?;
+        let piece = prefix.overlays.get(&(store, generation))?;
+        (piece.span.start, piece.bytes.len() as u64)
+    };
+    let base = u64::try_from(delta + i128::from(physical_start)).ok()?;
     if len == 0 {
         return None;
     }
@@ -1970,7 +1977,7 @@ fn flat_window_for(
         mapping_revision: Some(rev),
         logical_start: base,
         logical_end,
-        physical_start: 0,
+        physical_start,
         unit: NonZeroU8::MIN,
     })
 }

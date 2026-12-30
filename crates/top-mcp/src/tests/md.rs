@@ -924,14 +924,15 @@ fn md_overlays_page_filter_and_freeze_reloaded_code() {
             .any(|r| r["text"] == "01"),
         "{export}"
     );
-    call(&mut server, "disasm.analyze", args.clone()).unwrap();
+    let analysis = call(&mut server, "disasm.analyze", args.clone()).unwrap();
+    assert_eq!(analysis["stats"]["instructions_decoded"], 1, "{analysis}");
     let export = call(&mut server, "disasm.export", args).unwrap();
     assert!(
         export["regions"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|r| r["text"] == "7001" && r["location"]["generation"] == old["generation"]),
+            .any(|r| r["text"] == "MOVEQ #1,D0" && r["location"]["generation"] == old["generation"]),
         "{export}"
     );
 }

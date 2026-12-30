@@ -242,25 +242,34 @@ impl Journal<'_> {
                     let current = replay.current(span);
                     if write || (program && current.is_none()) {
                         let mut bytes = [0; 4];
-                        bytes[0] = packed(row).unwrap_or(row.data.to_le_bytes()[0]);
+                        let sample = packed(row);
+                        bytes[0] = sample.unwrap_or(row.data.to_le_bytes()[0]);
+                        let mut width = 1;
                         for &index in rest.iter().skip(1).take(3) {
                             let next = row_at(index);
                             let Backing::Physical(lane) = next.backing else {
                                 unreachable!()
                             };
-                            if next.part.event != event
-                                || lane.store != span.store
-                                || lane.start != span.end
-                                || (!write && replay.current(lane).is_some())
+                            if next.part.event != event || lane.store != span.store {
+                                break;
+                            }
+                            // Both accepted dot strobes report the same packed
+                            // byte. Give both CDL lanes one installation.
+                            if write && lane == span && sample.is_some() {
+                                count += 1;
+                                break;
+                            }
+                            if lane.start != span.end || (!write && replay.current(lane).is_some())
                             {
                                 break;
                             }
-                            bytes[count] = packed(next).unwrap_or(next.data.to_le_bytes()[0]);
+                            bytes[width] = packed(next).unwrap_or(next.data.to_le_bytes()[0]);
+                            width += 1;
                             span.end = lane.end;
                             count += 1;
                         }
                         let writer = write.then(|| writer(self.view, event));
-                        replay.install(span, &bytes[..count], event, writer)
+                        replay.install(span, &bytes[..width], event, writer)
                     } else {
                         current
                     }

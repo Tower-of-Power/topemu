@@ -515,7 +515,7 @@ const MCD_PROGRAM: &[u16] = &[
 ];
 
 fn split_program() -> Vec<u16> {
-    // Execute RTS in 2M to supply a flat window for this same producer and image.
+    // Execute RTS in 2M to supply a flat window for the same CPU and store.
     let mut code = vec![
         0x33fc, 0x4e75, 0x0020, 0x0080, 0x4eb9, 0x0020, 0x0080, // 2M RTS
         0x33fc, 0x303c, 0x0020, 0x0200, // bank 0: MOVE.W #$1234,D0

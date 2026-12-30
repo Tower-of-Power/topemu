@@ -1575,9 +1575,11 @@ relying on current bindings.
 
 Use `{"version":2,"filter":{"store":3,"generation":"1048577"}}` with
 `cdl.get`, `cdl.export`, `disasm.analyze` and JSON `disasm.export`,
-substituting the returned ordinal. Sparse images support observed analysis
-only. History and exports stay pinned at `cdl.stop`. For `cpu.disassemble`,
-supply the observed CPU and logical address plus the segment and generation.
+substituting the returned ordinal. Analysis decodes only observed linear
+mappings within each frozen installation. Split, cell and dot Word RAM
+views retain physical bytes without a linear decode. History and exports
+stay pinned at `cdl.stop`. For `cpu.disassemble`, supply the observed CPU
+and logical address plus the segment and generation.
 Decoding stops at a hole or installation boundary. Enable `trace.enable`
 alongside CDL and use that same pair in `trace.get` to
 filter by the opcode's original fetch, including across a later overwrite.

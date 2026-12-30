@@ -383,6 +383,48 @@ fn cell_and_packed_fetches_follow_their_interleaved_words() {
 }
 
 #[test]
+fn dot_word_writes_install_one_packed_byte_per_beat() {
+    let mut machine = with_programs(
+        &[
+            0x13fc, 4, 0x00ff, 0x8003, // split, Sub bank 1
+            0x33fc, 0x0a0b, 0x0008, 0, // dots A and B
+            0x33fc, 0x0c0d, 0x0008, 0, // replace both dots
+            0x4e72, 0x2700,
+        ],
+        &[0x4e72, 0x2700],
+    );
+    start(&mut machine);
+    assert!(run(&mut machine).is_none());
+    let history = machine.md_overlays().unwrap();
+    let images: Vec<_> = history
+        .images
+        .iter()
+        .filter(|i| i.span.store == WORD)
+        .collect();
+    assert_eq!(images.len(), 2);
+    assert!(images[0].active.is_empty());
+    assert_eq!(images[1].active, [images[1].span]);
+    assert_ne!(
+        images[0].generation.occurrence,
+        images[1].generation.occurrence
+    );
+    let cut = machine.physical_evidence().unwrap().freeze().unwrap();
+    for (image, byte) in images.into_iter().zip([0xab, 0xcd]) {
+        assert_eq!((image.span.start, image.span.end), (2, 3));
+        assert_eq!(image.bytes, [byte]);
+        let lanes: Vec<_> = cut
+            .view
+            .records()
+            .iter()
+            .zip(cut.origins)
+            .filter(|(row, _)| row.part.event == image.event)
+            .map(|(_, origin)| origin.generation)
+            .collect();
+        assert_eq!(lanes, [Some(image.generation.occurrence.ordinal); 2]);
+    }
+}
+
+#[test]
 fn dot_fetch_and_extension_each_consume_two_halves_of_one_byte() {
     let mut machine = with_programs(
         &[
