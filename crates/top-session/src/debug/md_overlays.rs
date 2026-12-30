@@ -310,7 +310,7 @@ fn writer(view: EvidenceView<'_>, event: EvidenceKey) -> TransferKind {
 /// the same CPU's trace interval and require the observed PC and first byte.
 /// A missing receipt (including one before attach) never gets a context.
 pub(super) fn qualify<'a>(
-    trace: impl Iterator<Item = (&'a TraceEntry, &'a core::cell::Cell<Option<ContextId>>)> + Clone,
+    trace: &(impl Iterator<Item = (&'a TraceEntry, &'a core::cell::Cell<Option<ContextId>>)> + Clone),
     contexts: &mut ContextDictionary,
     pins: &Pins,
     view: EvidenceView<'_>,

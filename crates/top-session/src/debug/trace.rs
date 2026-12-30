@@ -302,7 +302,8 @@ impl TraceBuffer {
         md_time: impl Fn(Time) -> Time,
     ) {
         super::md_overlays::qualify(
-            self.entries
+            &self
+                .entries
                 .iter()
                 .zip(self.md_lanes.iter().map(|lane| &lane.context)),
             &mut self.md_contexts.borrow_mut(),
