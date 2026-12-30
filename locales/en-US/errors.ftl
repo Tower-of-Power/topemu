@@ -444,7 +444,7 @@ jaguar-bios-unreadable = { -product-name } could not read the { $role }. Check t
 # Context: Error: the chosen path is a folder or a device, not a file. Room: a paragraph.
 jaguar-bios-not-a-file = The chosen path is not a file.
 # Context: BIOS settings row, description of the console boot ROM. Room: one line.
-jaguar-bios-boot-detail = Console boot ROM, 128 KiB: Series K, Model M or a Stubulator. Without one, cartridges start from the TopEmu boot ROM, except in Hardcore mode.
+jaguar-bios-boot-detail = Console boot ROM, 128 KiB: Series K, Model M or a Stubulator. With Boot ROM on Automatic and no file chosen or found, cartridges start from the TopEmu boot ROM, except in Hardcore mode.
 # Context: BIOS settings row, description of the DSP wave table ROM. Room: one line.
 jaguar-bios-wave-detail = The DSP's 4 KiB wave table ROM, needed to start any Jaguar game.
 # Context: BIOS settings row, description of the retail Jaguar CD BIOS. Room: one line.

@@ -866,18 +866,36 @@ fn console_rom(wanted: Option<&str>, chosen: Option<&str>, dumps: &[Dump]) -> Bo
         })
 }
 
+/// The game's Boot ROM setting. A name this build does not know, from a newer
+/// build or an edited file, is refused: taken as Automatic, it would start
+/// another ROM than the one asked for.
+fn boot_setting<'a>(config: &'a Config, game: &str) -> Result<Option<&'a str>, Box<Problem>> {
+    let wanted = option(config, game, BOOT);
+    match wanted {
+        None | Some("auto") => Ok(wanted),
+        Some(name) if name == TOPEMU_ROM.0 || BOOT_ROMS.iter().any(|rom| rom.0 == name) => {
+            Ok(wanted)
+        }
+        Some(name) => Err(Box::new(Problem::new(
+            t!("jaguar-unknown-boot-rom", value = name),
+            format!("{BOOT} = {name:?}"),
+        ))),
+    }
+}
+
 /// The boot ROM a whole cartridge starts from: the user's, or the one TopEmu
-/// carries when the game's setting names it or there is no other. Hardcore mode
-/// refuses the carried ROM, so there the missing file is reported instead.
+/// carries when the game's setting names it, or when that is Automatic and
+/// there is no other. Hardcore mode refuses the carried ROM, so there the
+/// missing file is reported instead.
 fn cartridge_rom(
     wanted: Option<&str>,
     chosen: Option<&str>,
     dumps: &[Dump],
     hardcore: bool,
 ) -> BootRom {
-    let named = BOOT_ROMS.iter().any(|rom| Some(rom.0) == wanted);
+    let automatic = matches!(wanted, None | Some("auto"));
     let none = chosen.is_none() && BOOT_ROMS.iter().all(|rom| find(dumps, rom.3).is_none());
-    if wanted == Some(TOPEMU_ROM.0) || (none && !named && !hardcore) {
+    if wanted == Some(TOPEMU_ROM.0) || (none && automatic && !hardcore) {
         return TOPEMU_ROM;
     }
     console_rom(wanted, chosen, dumps)
@@ -1010,8 +1028,8 @@ fn machine(
     };
     let chosen = |slot: Slot| bios::path(config, slot.key()).map(Path::to_owned);
 
+    let wanted = boot_setting(config, game)?;
     let chosen_boot = image(Slot::Boot, chosen(Slot::Boot), BOOT_LEN)?;
-    let wanted = option(config, game, BOOT);
     let chosen_sha1 = chosen_boot.as_deref().map(sha1_hex);
     let ((_, boot_name, console, boot_sha1), boot_fallback) = select_rom(
         program,
@@ -2109,6 +2127,7 @@ mod tests {
             (None, false, TOPEMU_ROM),
             (Some("auto"), false, TOPEMU_ROM),
             (Some("m"), false, m),
+            (Some("unknown"), false, k),
             (None, true, k),
             (Some(TOPEMU_ROM.0), true, TOPEMU_ROM),
         ] {
@@ -2155,6 +2174,39 @@ mod tests {
         assert_eq!(fallback(Program::Media, true, None), None);
         let args = Args::parse(&["--boot", "topemu"].map(OsString::from)).unwrap();
         assert_eq!(args.console_kind, Console::TopEmu);
+    }
+
+    #[test]
+    fn an_unknown_boot_rom_setting_is_refused_and_starts_no_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let refusal = |config: &Config, program| {
+            machine(config, dir.path(), "game", Board::Cart, program)
+                .err()
+                .expect("the folder is empty")
+                .summary
+        };
+        let mut config = Config::default();
+        config.options.insert(BOOT.into(), "series-x".into());
+        for program in [Program::Media, Program::Headerless, Program::Executable] {
+            assert_eq!(
+                refusal(&config, program),
+                t!("jaguar-unknown-boot-rom", value = "series-x")
+            );
+        }
+        // The game's own setting comes first, and Automatic is a known one: the
+        // carried ROM then lacks only the wave ROM.
+        for known in ["auto", TOPEMU_ROM.0] {
+            config
+                .game_options
+                .entry("game".into())
+                .or_default()
+                .insert(BOOT.into(), known.into());
+            assert_eq!(refusal(&config, Program::Media), t!("jaguar-need-wave"));
+        }
+        for rom in BOOT_ROMS {
+            config.options.insert(BOOT.into(), rom.0.into());
+            assert_eq!(boot_setting(&config, "other").unwrap(), Some(rom.0));
+        }
     }
 
     #[test]
@@ -2232,7 +2284,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let bare = root.path().join("wave-only");
         std::fs::create_dir(&bare).unwrap();
-        std::fs::copy(wave, bare.join("wave.rom")).unwrap();
+        // The scan also finds images inside a ZIP.
+        let wave = read_bounded(&wave, WAVE_LEN).unwrap();
+        std::fs::write(bare.join("wave.rom"), wave).unwrap();
         let mut code = vec![0; 0x8_0000 - 0x2000];
         code[..6].copy_from_slice(&[0x4e, 0xf9, 0x00, 0x80, 0x20, 0x10]);
         let image = root.path().join("demo.rom");
@@ -2270,7 +2324,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let bare = root.path().join("wave-only");
         std::fs::create_dir(&bare).unwrap();
-        std::fs::copy(wave, bare.join("wave.rom")).unwrap();
+        // The scan also finds images inside a ZIP.
+        let wave = read_bounded(&wave, WAVE_LEN).unwrap();
+        std::fs::write(bare.join("wave.rom"), wave).unwrap();
         let mut whole = vec![0xff; 0x8_0000];
         whole[0x400..0x404].fill(4);
         whole[0x404..0x408].copy_from_slice(&0x0080_2000_u32.to_be_bytes());

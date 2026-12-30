@@ -366,7 +366,7 @@ jaguar-bios-unreadable = { -product-name } は { $role } を読み込めませ�
 # Context: Error: the chosen path is a folder or a device, not a file. Room: a paragraph.
 jaguar-bios-not-a-file = 選んだパスはファイルではありません。
 # Context: BIOS settings row, description of the console boot ROM. Room: one line.
-jaguar-bios-boot-detail = 本体のブートROM(128 KiB):Series K、Model M、または Stubulator。ない場合、Hardcore モード以外では、カートリッジは TopEmu のブートROMで起動します。
+jaguar-bios-boot-detail = 本体のブートROM(128 KiB):Series K、Model M、または Stubulator。「ブートROM」が「自動」で、ファイルが選ばれておらず見つからない場合、Hardcore モード以外では、カートリッジは TopEmu のブートROMで起動します。
 # Context: BIOS settings row, description of the DSP wave table ROM. Room: one line.
 jaguar-bios-wave-detail = DSP の波形テーブルROM(4 KiB)。すべての Jaguar ゲームの起動に必要です。
 # Context: BIOS settings row, description of the retail Jaguar CD BIOS. Room: one line.

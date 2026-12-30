@@ -130,7 +130,7 @@ Tests use only cartridges written for this repository:
 - **Identity:** state and movie mismatch against another ROM, and refusal of all three claims.
 - **Exact and Play** reach the same handoff state, and a savestate taken on the TopEmu screen restores.
 
-The acceptance line in #791 also asks for the demo cartridges. Those come from #785 and are named there by hash. They are not repository fixtures.
+The acceptance line in #791 also asks for the demo cartridges. Those come from #785 and are named there by hash. They are not repository fixtures. That check is still open: its results go in the "Checked" section of the [ROM's README](../../firmware/jag-open/README.md#checked).
 
 ## Jaguar CD
 

@@ -3243,6 +3243,14 @@ impl Staged {
         matches!(&self.launch, Launch::A5200(start) if start.bios_fallback())
     }
 
+    /// The notice for a start on firmware that TopEmu carries and nobody chose.
+    pub(crate) fn firmware_notice(&self) -> Option<String> {
+        if self.a5200_bios_fallback() {
+            return Some(top_i18n::t!("shell-notice-a5200-open-bios"));
+        }
+        self.jag_boot_fallback().map(jag::BootFallback::notice)
+    }
+
     pub(crate) fn gba_sensors(&self) -> Option<top_runtime::gba_sensors::GbaSensorHost> {
         match &self.launch {
             Launch::Gba(gba) => gba.sensor_host(),

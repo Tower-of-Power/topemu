@@ -16,6 +16,8 @@ shell-notice-jag-open-boot = This cartridge file has no boot header, so the TopE
 shell-notice-jag-no-boot-rom = No Jaguar boot ROM was found, so the TopEmu boot ROM started this cartridge.
 # Context: Launch-failure reason: a program file (ABS, COFF or JagServer) without a development boot ROM. $newer and $older each name a boot ROM and the start of its SHA-1, $folder is a path. Room: a paragraph.
 jaguar-need-development-boot = This is a Jaguar program file, not a cartridge. It only starts from a development console's boot ROM, and none was found. Put { $newer } or { $older } in the BIOS folder: { $folder }. The boot ROM of a normal console cannot start it.
+# Context: Launch-failure reason: the game's Boot ROM setting holds a name that this build does not have. $value is that name, not translated. Room: a paragraph.
+jaguar-unknown-boot-rom = This version of { -product-name } does not know the Boot ROM setting “{ $value }”. Choose another Boot ROM in this game's settings.
 
 # Context: Jaguar General tab (advanced), the execution profile. Room: ~24 characters.
 option-jag-execution-profile = Execution profile

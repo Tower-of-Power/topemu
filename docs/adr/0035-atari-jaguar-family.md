@@ -1,12 +1,33 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0035 — Atari Jaguar family
 
-- Status: Accepted
+- Status: Accepted. Amended 2026-12-30 for the open boot ROM on a whole cartridge (#791).
   [ADR-0076](0076-execution-profiles-and-downgrade.md) amends the classification of Play approximations.
 - Date: 2026-12-21
 - Scope: Atari Jaguar cartridge and Jaguar CD, [M-JAG #523] and [architecture #575]
 - Inputs: [board], [bus], [RISC], [Tom], [OP], [blitter], [Jerry], [Butch],
   [Microwire], [ports], [disc model] and [disc probe]
+
+## Amendment (2026-12-30) — Open boot ROM for a whole cartridge (#791)
+
+The Decision says that Automatic selection picks the TopEmu open boot ROM
+only for a cartridge image without its boot header. This adds a second case:
+a whole cartridge launched from the library when no console boot ROM is
+available. No file is chosen, the BIOS folder holds none of the four
+catalogued images, and the game's setting is Automatic. The open boot ROM
+then starts it, as the open firmware of the XEGS (ADR-0039) and the Atari
+5200 does.
+
+This replaces a refusal, never a stock ROM that could have run. A notice at
+the start says so, and the launch status and the log name the ROM. There is
+no such fallback for a chosen file that is wrong, a named ROM that is
+missing, a setting that names no known ROM, a disc, or Hardcore mode: each
+is reported. Command lines that name their images stay strict.
+
+The boot ROM is part of the machine identity, so a savestate or movie made
+this way is refused after a stock ROM is added. Cartridge saves are not
+affected. ADR-0091 leaves the selection of a launcher as it is until that
+launcher moves to machine profiles. Review this rule then.
 
 ## Context
 
@@ -85,13 +106,13 @@ slice. Track actual firmware and hardware pairings under U-2864.
 
 The TopEmu open boot ROM (amended 2026-12-23) needs no file. It is an
 explicit choice on `cart` with its own console class and image hash in the
-machine identity. Automatic selection picks it only in the two cases
-below. A cartridge that
+machine identity. Automatic selection never picks it, with the one
+exception below. A cartridge that
 fails under one ROM is never retried under another, and `cd` refuses it.
 It takes no sideloads. Its integrity claims have their own refusal, so
 qualifying a stock row later does not admit it. The wave ROM stays required.
 
-The first case (amended 2026-12-25, #4457) is a cartridge image without its
+The exception (amended 2026-12-25, #4457) is a cartridge image without its
 boot header, the first 8 KiB. No stock retail ROM can start it, because the
 block they check is missing, and it is the common catalogue format of
 retail cartridges. Choose its boot ROM before power-on in this order: the
@@ -102,20 +123,6 @@ replaces a refusal, never a stock ROM that could have run. The launch
 status and the log name the ROM. Hardcore mode refuses these images under
 every ROM. An executable has no such fallback: it needs the ready point of
 a development ROM.
-
-The second case (amended 2026-12-30, #791) is a whole cartridge launched from
-the library when no console boot ROM is available: no file is chosen, the
-BIOS folder holds none of the four catalogued images, and the game's setting
-names none. The TopEmu open boot ROM then starts it, as the open firmware of
-the XEGS (ADR-0039) and the Atari 5200 does. This too replaces a refusal,
-never a stock ROM that could have run. A notice at the start says so, and the
-launch status and the log name the ROM. There is no such fallback for a
-chosen file that is wrong, a named ROM that is missing, a disc, or Hardcore
-mode: each reports the ROM it needs. Command lines that name their images
-stay strict. The boot ROM is part of the machine identity, so a savestate or
-movie made this way is refused after a stock ROM is added; cartridge saves
-are not affected. ADR-0091 leaves the selection of a launcher as it is until
-that launcher moves to machine profiles, and this rule is to be reviewed then.
 
 Reject missing, mismatched and ambiguous required files before reset.
 Include profile, role, requested image, expected length and accepted

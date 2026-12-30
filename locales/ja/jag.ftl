@@ -16,6 +16,8 @@ shell-notice-jag-open-boot = このカートリッジファイルにはブート
 shell-notice-jag-no-boot-rom = Jaguar のブートROMが見つからないため、このカートリッジを TopEmu のブートROMで起動しました。
 # Context: Launch-failure reason: a program file (ABS, COFF or JagServer) without a development boot ROM. $newer and $older each name a boot ROM and the start of its SHA-1, $folder is a path. Room: a paragraph.
 jaguar-need-development-boot = これは Jaguar のプログラムファイルで、カートリッジではありません。開発用本体のブートROMでしか起動できませんが、見つかりませんでした。{ $newer } または { $older } を BIOS フォルダー（{ $folder }）に入れてください。通常の本体のブートROMでは起動できません。
+# Context: Launch-failure reason: the game's Boot ROM setting holds a name that this build does not have. $value is that name, not translated. Room: a paragraph.
+jaguar-unknown-boot-rom = このバージョンの { -product-name } は、「ブートROM」の設定値「{ $value }」に対応していません。このゲームの設定で別のブートROMを選んでください。
 
 # Context: Jaguar General tab (advanced), the execution profile. Room: ~24 characters.
 option-jag-execution-profile = 実行プロファイル
