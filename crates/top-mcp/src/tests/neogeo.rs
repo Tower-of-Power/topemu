@@ -36,7 +36,7 @@ fn words(out: &mut [u8], at: usize, code: &[u16]) {
     }
 }
 
-fn synthetic_cartridge_session(board: NeoBoard, system: &str) -> NeoGeoSession {
+fn cartridge_firmware(board: NeoBoard, system: &str) -> NeoFirmware {
     let mut bios = vec![0; 0x2_0000];
     bios[..8].copy_from_slice(&[0x00, 0x10, 0xf3, 0x00, 0x00, 0xc0, 0x01, 0x00]);
     words(
@@ -58,7 +58,17 @@ fn synthetic_cartridge_session(board: NeoBoard, system: &str) -> NeoGeoSession {
             ],
         );
     }
-    let firmware = NeoFirmware::new(
+    if system == "analysis" {
+        words(
+            &mut bios,
+            0x10e,
+            &[
+                0x13fc, 0, 0x3a, 0x1b, // select M1 on MVS
+                0x4ef9, 0, 0x122,
+            ],
+        );
+    }
+    NeoFirmware::new(
         board,
         bios.into_boxed_slice(),
         board
@@ -69,8 +79,11 @@ fn synthetic_cartridge_session(board: NeoBoard, system: &str) -> NeoGeoSession {
             .then(|| vec![0; 0x2_0000].into_boxed_slice()),
         vec![0; 0x1_0000].into_boxed_slice(),
     )
-    .unwrap();
+    .unwrap()
+}
 
+fn synthetic_cartridge_session(board: NeoBoard, system: &str) -> NeoGeoSession {
+    let firmware = cartridge_firmware(board, system);
     let mut p = vec![0; 0x10_0000];
     p[0x100..0x107].copy_from_slice(b"NEO-GEO");
     words(
@@ -124,6 +137,9 @@ fn synthetic_cartridge_session(board: NeoBoard, system: &str) -> NeoGeoSession {
             ],
         );
     }
+    if system == "analysis" {
+        analysis_program(&mut p);
+    }
     if system == "symbols" {
         program_banks(&mut p);
     }
@@ -137,6 +153,36 @@ fn synthetic_cartridge_session(board: NeoBoard, system: &str) -> NeoGeoSession {
         ..Cartridge::default()
     };
     NeoGeoSession::boot(board, firmware, Some(cart)).unwrap()
+}
+
+fn analysis_program(p: &mut [u8]) {
+    p.fill(0);
+    words(p, 4, &[0, 0x200]);
+    words(p, 0xfc, &[0, 0x300]);
+    p[0x100..0x107].copy_from_slice(b"NEO-GEO");
+    for (slot, target) in [
+        (0x122, 0x200),
+        (0x128, 0x280),
+        (0x12e, 0x290),
+        (0x134, 0x2a0),
+    ] {
+        words(p, slot, &[0x4ef9, 0, target]);
+        words(p, usize::from(target), &[0x4e75]);
+    }
+    words(p, 0x182, &[0x10, 0x400]); // outside the cartridge windows
+    words(
+        p,
+        0x200,
+        &[
+            0x1039, 0x30, 0, 0x1039, 0x30, 1, // P1 and DIP
+            0x1039, 0x32, 0, 0x13fc, 0x37, 0x32, 0, // reply, command
+            0x33fc, 0x7000, 0x3c, 0, 0x33fc, 0x13, 0x3c, 2, // FIX map
+            0x33fc, 0x0020, 0x3c, 0, 0x33fc, 0x24, 0x3c, 2, // sprite
+            0x33fc, 0x1234, 0x40, 0x10, 0x4e72, 0x2700,
+        ],
+    );
+    words(p, 0x280, &[0x13fc, 0x52, 0x32, 0, 0x4e75]); // static only
+    words(p, 0x300, &[0x4e73]);
 }
 
 fn program_banks(p: &mut Vec<u8>) {
@@ -157,6 +203,11 @@ fn program_banks(p: &mut Vec<u8>) {
 fn synthetic_z80(system: &str) -> Vec<u8> {
     let mut z80 = vec![0; 0x1_0000];
     z80[..4].copy_from_slice(&[0x3e, 0x00, 0x76, 0x18]);
+    if system == "analysis" {
+        z80.fill(0x76);
+        z80[0x66..0x72]
+            .copy_from_slice(&[0xdb, 0, 0xd3, 4, 0xd3, 5, 0xdb, 8, 0xd3, 12, 0xed, 0x45]);
+    }
     if system == "neo-edges" {
         z80[..9].copy_from_slice(&[0x31, 0xfe, 0xff, 0xdd, 0x21, 0x10, 0, 0xdd, 0xe9]); // JP (IX)
         z80[0x10..0x16].copy_from_slice(&[0xfd, 0x21, 0x20, 0, 0xfd, 0xe9]); // JP (IY)
@@ -364,7 +415,9 @@ fn ngcd_overlay_program() -> NgcdSession {
             top_host_api::AddressSpace(8),
             0,
             &[
-                0x3c, 0x3e, 0x3d, 0x32, 0, 0, 0x3e, 0x76, 0x32, 1, 0, 0xc3, 0, 0,
+                0x3c, 0x3e, 0x3d, 0x32, 0, 0, 0x3e, 0x76, 0x32, 1, 0, 0xdb, 8, 0xdb, 9, 0xdb, 10,
+                0xdb, 11, // no M1 bank ports on CD
+                0xd3, 4, 0xc3, 0, 0,
             ],
         )
         .unwrap();
@@ -3807,4 +3860,208 @@ fn observed_cd_branches_keep_generation_labels_after_analysis() {
             );
         }
     }
+}
+
+fn neo_report(server: &mut Server) -> Value {
+    call(server, "disasm.start", json!({"edges":true})).unwrap();
+    call(server, "run.step_frames", json!({"frames":1})).unwrap();
+    call(server, "disasm.stop", json!({})).unwrap();
+    let run = |server: &mut Server| {
+        call(server, "disasm.analyze", json!({"version":2})).unwrap()["neogeo"].clone()
+    };
+    let report = run(server);
+    assert_eq!(report, run(server));
+    report
+}
+
+#[test]
+fn neo_analysis_seeds_cartridge_slots_and_distinguishes_static_from_observed() {
+    for board in [NeoBoard::Aes, NeoBoard::Mvs] {
+        let mut server = open_cart(synthetic_cartridge_session(board, "analysis"));
+        call(&mut server, "memory.track_writers", json!({})).unwrap();
+        let report = neo_report(&mut server);
+        let roots = report["roots"].as_array().unwrap();
+        for (name, pc) in [
+            ("USER", 0x122),
+            ("PLAYER_START", 0x128),
+            ("DEMO_END", 0x12e),
+            ("COIN_SOUND", 0x134),
+            ("VECTOR", 0x300),
+            ("RESET", 0),
+            ("NMI", 0x66),
+        ] {
+            assert!(
+                roots
+                    .iter()
+                    .any(|r| r["name"] == name && r["site"]["pc"] == pc),
+                "{name}: {roots:?}"
+            );
+        }
+        assert!(!roots.iter().any(|r| r["name"] == "SECURITY_POINTER"));
+        let mmio = report["mmio"].as_array().unwrap();
+        for (register, direction) in [
+            ("REG_P1CNT", "read"),
+            ("REG_SOUND", "read/write"),
+            ("REG_VRAMADDR", "write"),
+            ("REG_VRAMRW", "write"),
+            ("PALETTE_RAM", "write"),
+            ("SOUND_COMMAND", "read"),
+            ("YM2610_A0", "write"),
+            ("YM2610_D0", "write"),
+            ("BANK_F000", "read"),
+            ("SOUND_REPLY", "write"),
+        ] {
+            let row = mmio
+                .iter()
+                .find(|r| r["register"] == register)
+                .unwrap_or_else(|| panic!("{register}: {mmio:?}"));
+            assert_eq!(row["direction"], direction);
+            assert!(row["sites"][0]["pc"].is_number());
+        }
+        assert_eq!(
+            mmio.iter().any(|r| r["register"] == "REG_DIPSW"),
+            board == NeoBoard::Mvs
+        );
+        let links = report["asset_links"].as_array().unwrap();
+        for (asset, value) in [
+            ("fix", 0x13),
+            ("sprite", 0x24),
+            ("palette", 0x1234),
+            ("sound_command", 0x37),
+        ] {
+            assert!(
+                links.iter().any(|a| a["asset"] == asset
+                    && a["value"] == value
+                    && a["evidence"] == "observed"
+                    && a["site"]["store"] == 256),
+                "{asset}: {links:?}"
+            );
+        }
+        assert!(links.iter().any(|a| a["asset"] == "sound_command"
+            && a["value"] == 0x52
+            && a["site"]["pc"] == 0x280
+            && a["evidence"] == "static_candidate"));
+        let page = call(
+            &mut server,
+            "disasm.export",
+            json!({"version":2,"limit":1024}),
+        )
+        .unwrap();
+        assert!(
+            page["regions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["location"]["store"] == 256
+                    && r["location"]["start"] == "640"
+                    && r["evidence"] == "static_reachable")
+        );
+    }
+}
+
+#[test]
+fn neo_analysis_scopes_board_roots_and_sites_to_the_selected_cpu() {
+    let mut server = open_cart(synthetic_cartridge_session(NeoBoard::Aes, "analysis"));
+    call(&mut server, "cdl.start", json!({})).unwrap();
+    call(&mut server, "run.step_frames", json!({})).unwrap();
+    let result = call(
+        &mut server,
+        "disasm.analyze",
+        json!({"version":2, "cpu":"z80"}),
+    )
+    .unwrap();
+    let board = &result["neogeo"];
+    let roots = board["roots"].as_array().unwrap();
+    assert_eq!(roots.len(), 9);
+    assert!(roots.iter().all(|r| r["site"]["producer"] == 1));
+    let mmio = board["mmio"].as_array().unwrap();
+    assert!(mmio.iter().all(|r| r["producer"] == 1));
+    assert!(
+        mmio.iter()
+            .any(|r| r["register"] == "BANK_F000" && r["sites"][0]["pc"] == 0x6c)
+    );
+    assert!(
+        board["asset_links"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|link| link["site"]["producer"] == 1)
+    );
+}
+
+#[test]
+fn neo_analysis_preserves_cd_installations_and_dma_without_cartridge_roots() {
+    let mut server = logs_server("ngcd-overlays");
+    let report = neo_report(&mut server);
+    assert_eq!(report["board"], "cd");
+    let roots = report["roots"].as_array().unwrap();
+    assert!(roots.iter().all(|r| r["evidence"] == "observed"));
+    for (name, pc) in [("PROGRAM_RAM", 0x400), ("Z80_RAM", 0)] {
+        let versions: std::collections::BTreeSet<_> = roots
+            .iter()
+            .filter(|r| r["name"] == name && r["site"]["pc"] == pc)
+            .map(|r| r["site"]["generation"].as_str().unwrap())
+            .collect();
+        assert_eq!(versions.len(), 2, "{roots:?}");
+        let args = json!({"version":2,"filter":{"store":if pc == 0 {8} else {2},"generation":versions.first()}});
+        let filtered = call(&mut server, "disasm.analyze", args).unwrap();
+        let selected = filtered["neogeo"]["roots"].as_array().unwrap();
+        assert!(!selected.is_empty());
+        assert!(
+            selected
+                .iter()
+                .all(|r| r["site"]["generation"] == *versions.first().unwrap())
+        );
+    }
+    let mmio = report["mmio"].as_array().unwrap();
+    assert!(mmio.iter().any(|r| {
+        r["register"] == "YM2610_A0"
+            && r["sites"].as_array().unwrap().iter().any(|site| {
+                site["evidence"] == "observed" && site["store"] == 8 && site["pc"] == 19
+            })
+    }));
+    assert!(
+        !mmio
+            .iter()
+            .any(|r| r["register"].as_str().unwrap().starts_with("BANK_"))
+    );
+    assert!(
+        mmio.iter()
+            .any(|r| r["register"] == "NGCD_DMA_CONTROL" && r["direction"] == "write")
+    );
+    assert!(
+        report["asset_links"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["writer"] == "dma_fill"
+                && a["store"] == 2
+                && a["start"] == "1024"
+                && a["pc"].is_number())
+    );
+}
+
+#[test]
+fn oversized_qualified_table_truncates_bindings_without_losing_the_cut() {
+    use std::fmt::Write;
+    let mut server = open_cart(synthetic_cartridge_session(NeoBoard::Aes, "symbols"));
+    call(&mut server, "cdl.start", json!({})).unwrap();
+    let mut input = String::new();
+    for index in 0..=32_768 {
+        writeln!(input, "0:{:X} Label{index}", 0x21_0000 + index * 2).unwrap();
+    }
+    load_names(&mut server, "m68k", "0:200000", &input);
+    call(&mut server, "run.step_frames", json!({})).unwrap();
+    let stopped = call(&mut server, "cdl.stop", json!({})).unwrap();
+    assert_eq!(stopped["omitted_labels"], 1);
+    let page = call(&mut server, "cdl.get", json!({"version":2})).unwrap();
+    assert!(
+        page["snapshot"]["losses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|loss| loss["reason"] == "overflow"
+                && loss["unit"] == "label"
+                && loss["count"] == "1")
+    );
 }

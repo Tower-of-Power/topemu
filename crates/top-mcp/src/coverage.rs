@@ -463,7 +463,17 @@ pub(crate) fn stop(server: &mut Server, args: &Args) -> Result<Output> {
         session.coverage.maps = maps;
         session.coverage.source = source;
     }
-    status(server, args)
+    let omitted = session
+        .evidence
+        .current()
+        .map_or(0, evidence::Frozen::omitted_labels);
+    let mut output = status(server, args)?;
+    if omitted != 0 {
+        output.value["omitted_labels"] = omitted.into();
+        output.value["note"] =
+            "Frozen symbol bindings were truncated at the physical label limit.".into();
+    }
+    Ok(output)
 }
 
 pub(crate) fn clear(server: &mut Server, _: &Args) -> Result<Output> {

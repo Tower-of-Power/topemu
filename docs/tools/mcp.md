@@ -1702,6 +1702,51 @@ optional `cpu`, `memory`, `start`, `end`, and an array of address
 return `analyzed: false` with an `unsupported` loss. V1 `disasm.export` remains
 unchanged.
 
+##### Neo Geo board analysis
+
+On AES, MVS and Neo Geo CD, `disasm.analyze {"version":2}` adds a
+`neogeo` object to the summary. Start with `disasm.start {"edges":true}`,
+run the workload, then call `disasm.stop` and analyze the frozen cut.
+Enable `memory.track_writers` before running to include physical video
+writes. Edge recording is optional. Repeating analysis reads the same
+snapshot, including its selected banks, even after the machine advances.
+
+- `board` is `aes`, `mvs` or `cd`. Each `roots` entry identifies a
+  `site` by producer, logical PC, physical store, generation and offset.
+  Cartridge candidates include mapped 68000 vector targets (excluding
+  the stack word), the four absolute jump slots under a `NEO-GEO`
+  signature, the security pointer, and Z80 reset, RST and NMI addresses.
+  The eye-catcher fields select a mode and bank. They supply no code PC.
+  Missing, odd or truncated 68000 targets are skipped. The worklist tags
+  board discoveries `static_reachable`. On CD only consumed opcodes seed
+  Program RAM and Z80 RAM. A decode stops at the installation boundary,
+  including when another generation supplies the adjacent byte.
+- `mmio` groups accesses by producer and register. `direction` is
+  `read`, `write` or `read/write`. `site_count` counts distinct site,
+  canonical address and evidence combinations, independent of loop hits.
+  Each entry in `sites` has its own direction. An `observed` entry comes
+  from a successful bus cycle. A `static_candidate` comes from a complete
+  decoded operand, even when execution of the opcode is known. Unavailable
+  PCs are null and missing mappings omit physical fields. A word read of
+  P1 includes `REG_DIPSW` only on MVS. Z80 reads of ports 08–0B select M1
+  banks only on cartridges. Writing 08 enables NMI.
+- `asset_links` includes command writes to `REG_SOUND`, video and YM2610
+  register references, M1 bank reads and retained CD installations with
+  their writer, destination generation and available source span. Immediate
+  command candidates carry the literal byte. A register access alone
+  cannot establish a particular tile or sample. Physical video rows carry
+  the word index, lanes, palette bank or sprite/FIX map classification
+  and optional DMA beat. `video` reports the writer history's own start,
+  matched count and losses, or null when unavailable.
+
+The physical seed filter also scopes the supplement. CD installation
+records use the destination for store and generation filtering. Root rows,
+MMIO site rows and asset links each have a 256-row inline limit. Check
+`neogeo.truncated` and `neogeo.omitted` separately from graph budgets
+and snapshot losses. If frozen labels exceed 32,768 bindings, `cdl.stop`
+reports `omitted_labels` and the snapshot records an `overflow` loss in
+units of `label`. The session's imported symbols remain intact.
+
 ##### Mesen-style `CDLv2` file
 
 `topemu.cdl/2` is the lossless export. For tools that read Mesen's code and

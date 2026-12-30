@@ -324,7 +324,9 @@ impl Log {
         session: &NeoGeoSession,
     ) -> Result<EvidenceCut<'a>, DebugError> {
         let view = self.view()?;
-        let pins = self.pins.get_or_init(|| Pins::new(session, view));
+        let pins = self
+            .pins
+            .get_or_init(|| Pins::new(session, view, self.enabled));
         let access = session
             .debug
             .cart_access
@@ -348,7 +350,7 @@ struct Pins {
 }
 
 impl Pins {
-    fn new(session: &NeoGeoSession, view: EvidenceView<'_>) -> Self {
+    fn new(session: &NeoGeoSession, view: EvidenceView<'_>, enabled: [bool; 4]) -> Self {
         // A mapping sample is identified by its board tick. Each producer
         // samples at most once per tick. Queued instructions retain that
         // original revision even across Q1, Q5, slot and bank changes.
@@ -393,6 +395,38 @@ impl Pins {
                 bytes: Arc::from(bytes),
                 labels: labels(session, view, store.id, &mut labels_left),
             });
+        }
+        // The BIOS can select a cartridge without executing its header or
+        // sound program. Pin mapped ROMs after giving observed stores priority.
+        if let Some(cart) = session
+            .debug
+            .exec
+            .obs
+            .cart
+            .as_deref()
+            .filter(|_| !view.records().is_empty())
+        {
+            for mapping in cart.rom_windows(&session.system) {
+                let plane = mapping.scope.plane();
+                if !enabled[usize::from(plane.producer.0)]
+                    || images.iter().any(|i| i.store == plane.store)
+                {
+                    continue;
+                }
+                let (slot, memory) = source(session, plane.store).expect("mapped ROM");
+                let bytes = session.system.neogeo_debug_memory_at(slot, memory);
+                if bytes.len() <= remaining {
+                    remaining -= bytes.len();
+                    images.push(EvidenceImage {
+                        store: plane.store,
+                        generation: 1,
+                        writable: false,
+                        bytes: Arc::from(bytes),
+                        labels: Arc::from([]),
+                    });
+                }
+            }
+            images.sort_by_key(|image| image.store);
         }
         Self { images, origins }
     }

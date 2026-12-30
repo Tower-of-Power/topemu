@@ -36,6 +36,7 @@ use crate::{
     server::{Output, Session},
 };
 
+mod neo;
 mod sega2asm;
 
 const MAX_IMAGES: usize = 64 * 1024 * 1024;
@@ -102,6 +103,8 @@ pub(crate) struct Frozen {
 
 #[derive(PartialEq)]
 struct Prefix {
+    neo: Option<neo::Capture>,
+    omitted_labels: u64,
     md: Option<sega2asm::Capture>,
     cut: Time,
     mapping: u64,
@@ -242,6 +245,8 @@ pub(crate) fn freeze(probe: &dyn Probe, symbols: &crate::symbols::Table) -> Resu
         projection: OnceLock::new(),
         analysis: None,
         data: Prefix {
+            neo: None,
+            omitted_labels: 0,
             md: md
                 .as_ref()
                 .map(|cut| sega2asm::capture(probe, cut.cut))
@@ -264,6 +269,7 @@ pub(crate) fn freeze(probe: &dyn Probe, symbols: &crate::symbols::Table) -> Resu
             unavailable_edges: md.as_ref().map_or(0, |cut| cut.unavailable),
         },
     };
+    frozen.data.neo = neo::capture(probe, &frozen.data)?;
     if let Some(log) = probe
         .neogeo_ext()
         .map(top_host_api::NeoGeoProbeExt::neogeo_edges)
@@ -573,23 +579,35 @@ impl Prefix {
                 }
             }
         }
-        let mut count = names
-            .keys()
-            .filter(|(store, generation, _)| self.overlays.contains_key(&(*store, *generation)))
-            .count();
+        // Reserve the existing bindings first. Replacing a flat name at
+        // the same offset does not consume another slot.
+        let mut remaining = MAX_RECORDS - self.images.iter().map(|i| i.labels.len()).sum::<usize>();
+        let mut omitted = 0;
+        names.retain(|&(store, generation, offset), _| {
+            if let Some(image) = self.image(store, generation) {
+                if image.labels.binary_search_by_key(&offset, |l| l.0).is_ok() {
+                    return true;
+                }
+            } else if !self.overlays.contains_key(&(store, generation)) {
+                return false;
+            }
+            if remaining == 0 {
+                omitted += 1;
+                return false;
+            }
+            remaining -= 1;
+            true
+        });
+        self.omitted_labels = omitted;
         for image in &mut self.images {
             let mut merged: BTreeMap<_, _> = image.labels.iter().cloned().collect();
             let key = |offset| (image.store, image.generation, offset);
             for (&(_, _, offset), (_, name)) in names.range(key(0)..=key(u64::MAX)) {
                 merged.insert(offset, name.clone());
             }
-            count += merged.len();
             image.labels = merged.into_iter().collect::<Vec<_>>().into();
         }
         self.qualified = names;
-        if count > MAX_RECORDS {
-            return Err(ToolError::new("Too many frozen physical labels."));
-        }
         Ok(())
     }
 
@@ -695,6 +713,9 @@ impl Prefix {
 
     fn pages(&self, losses: &mut Losses) -> Pages {
         let mut pages = Pages::new();
+        if self.omitted_labels != 0 {
+            losses.insert(("overflow", "label"), self.omitted_labels);
+        }
         if self.edge_evictions != 0 {
             losses.insert(("overflow", "xref"), self.edge_evictions);
         }
@@ -873,6 +894,10 @@ impl Prefix {
 }
 
 impl Frozen {
+    pub(super) fn omitted_labels(&self) -> u64 {
+        self.data.omitted_labels
+    }
+
     /// The legacy map has no M1 block or occurrence keys. Keep qualified
     /// starts in their own section, tied to the observed physical opcode.
     pub fn symbol_listing(&self) -> String {
@@ -1974,6 +1999,54 @@ fn analysis_summary_json(
     })
 }
 
+fn analyze_prefix(
+    prefix: &Prefix,
+    args: &Args,
+    filter: &Filter,
+    limits: AnalysisLimits,
+) -> Result<(AnalysisResult, Option<Value>)> {
+    let explicit_windows = parse_windows(args, prefix)?;
+    let mut seeds = parse_v2_seeds(args, prefix)?;
+    let observed_claims = prefix_observed_claims(prefix);
+    let seed_filter = (filter.producer.is_some()
+        || filter.store.is_some()
+        || filter.generation.is_some()
+        || filter.window.is_some())
+    .then_some(SeedFilter {
+        producer: filter.producer,
+        store: filter.store,
+        generation: filter.generation,
+        window: filter.window,
+    });
+    let (windows, roots) = if let Some(neo) = &prefix.neo {
+        let mut windows = explicit_windows;
+        let roots = neo.prepare(prefix, seed_filter, &mut windows, &mut seeds);
+        (windows, roots)
+    } else {
+        (
+            synthesize_flat_windows(prefix, &observed_claims, &seeds, &explicit_windows),
+            Vec::new(),
+        )
+    };
+    let result = prefix.analyze(&AnalysisInput {
+        producers: &prefix.producers,
+        stores: &prefix.stores,
+        planes: &prefix.planes,
+        images: &prefix.images,
+        windows: &windows,
+        observed_claims: &observed_claims,
+        observed_edges: &prefix.edges,
+        seeds: &seeds,
+        seed_filter,
+        limits,
+    });
+    let board = prefix
+        .neo
+        .as_ref()
+        .map(|neo| neo.summary(prefix, &result, seed_filter, roots));
+    Ok((result, board))
+}
+
 pub(crate) fn analyze(session: &mut Session, args: &Args, running: bool) -> Result<Output> {
     if ["memory", "start", "end"].iter().any(|k| args.has(k)) {
         return Err(ToolError::new(
@@ -1998,7 +2071,7 @@ pub(crate) fn analyze(session: &mut Session, args: &Args, running: bool) -> Resu
         None
     };
 
-    let (serial, result, next_revision, snapshot_complete) = {
+    let (serial, result, next_revision, snapshot_complete, board) = {
         let frozen = pending
             .as_ref()
             .or_else(|| session.evidence.current())
@@ -2016,40 +2089,21 @@ pub(crate) fn analyze(session: &mut Session, args: &Args, running: bool) -> Resu
                 .checked_add(1)
                 .ok_or_else(|| ToolError::new("Analysis revisions exhausted."))?
         };
-        let explicit_windows = parse_windows(args, prefix)?;
-        let seeds = parse_v2_seeds(args, prefix)?;
-        let observed_claims = prefix_observed_claims(prefix);
-        let windows = synthesize_flat_windows(prefix, &observed_claims, &seeds, &explicit_windows);
-        let seed_filter = (filter.producer.is_some()
-            || filter.store.is_some()
-            || filter.generation.is_some()
-            || filter.window.is_some())
-        .then_some(SeedFilter {
-            producer: filter.producer,
-            store: filter.store,
-            generation: filter.generation,
-            window: filter.window,
-        });
-        let result = prefix.analyze(&AnalysisInput {
-            producers: &prefix.producers,
-            stores: &prefix.stores,
-            planes: &prefix.planes,
-            images: &prefix.images,
-            windows: &windows,
-            observed_claims: &observed_claims,
-            observed_edges: &prefix.edges,
-            seeds: &seeds,
-            seed_filter,
-            limits,
-        });
+        let (result, board) = analyze_prefix(prefix, args, &filter, limits)?;
         let projection = frozen.projection.get_or_init(|| Projection::new(prefix));
         check_access(&frozen.access)?;
         let serial = session.evidence.serial + u64::from(pending.is_some());
-        (serial, result, next_revision, projection.losses.is_empty())
+        (
+            serial,
+            result,
+            next_revision,
+            projection.losses.is_empty(),
+            board,
+        )
     };
 
     let id = format!("{}-cdl-{serial}", session.handle);
-    let summary = analysis_summary_json(
+    let mut summary = analysis_summary_json(
         &id,
         snapshot_complete,
         next_revision,
@@ -2058,6 +2112,9 @@ pub(crate) fn analyze(session: &mut Session, args: &Args, running: bool) -> Resu
         &result,
     );
 
+    if let Some(board) = board {
+        summary["neogeo"] = board;
+    }
     if let Some(mut new) = pending.take() {
         new.analysis = Some(AnalyzedGraph {
             revision: next_revision,

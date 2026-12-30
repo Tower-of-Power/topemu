@@ -199,3 +199,83 @@ fn physical_rows_keep_absolute_calls_but_have_no_logical_pc() {
         Some("BIOSF_SYSTEM_INT1")
     );
 }
+
+#[test]
+fn board_roots_require_complete_mapped_instructions_and_a_real_header() {
+    use super::analysis::roots;
+    let mut image = [0; 0x204];
+    image[..8].copy_from_slice(&[0, 0, 2, 0, 0, 0, 2, 0]);
+    image[0x100..0x107].copy_from_slice(b"NEO-GEO");
+    image[0x114..0x118].copy_from_slice(&[0, 0, 2, 0]);
+    for (slot, target) in [
+        (0x122, 0x200_u32),
+        (0x128, 0x201),
+        (0x12e, 0x204),
+        (0x134, 0x202),
+    ] {
+        image[slot..slot + 2].copy_from_slice(&[0x4e, 0xf9]);
+        image[slot + 2..slot + 6].copy_from_slice(&target.to_be_bytes());
+    }
+    image[0x182..0x186].copy_from_slice(&[0, 0, 2, 0]);
+    image[0x200..].copy_from_slice(&[0x4e, 0x75, 0x4e, 0xf9]); // RTS and incomplete JMP
+    let lookup = |pc: u32| image.get(pc as usize..);
+    let entries = roots(Aes, M68k, lookup);
+    assert_eq!(
+        entries
+            .iter()
+            .map(|r| r.source)
+            .collect::<alloc::vec::Vec<_>>(),
+        [4, 0x122, 0x182]
+    );
+    assert!(roots(Cd, M68k, lookup).is_empty());
+    assert!(roots(Mvs, M68k, |pc| if pc == 0x200 { None } else { lookup(pc) }).is_empty());
+    image[0x100] = 0;
+    assert_eq!(roots(Aes, M68k, |pc| image.get(pc as usize..)).len(), 1);
+    let sound = [0x76; 0x66];
+    let entries = roots(Aes, Z80, |pc| sound.get(pc as usize..));
+    assert_eq!(entries.len(), 8);
+    assert_eq!(entries[7].pc, 0x38);
+    assert!(roots(Cd, Z80, |pc| sound.get(pc as usize..)).is_empty());
+}
+
+#[test]
+fn analysis_distinguishes_register_lanes_directions_and_non_accesses() {
+    use super::analysis::{accesses, decoded};
+    use crate::flow::Width::{Byte, Long, Word};
+    let read = accesses(Mvs, M68k, 0x30_0000, Word, false, None);
+    assert_eq!(read[0].register, "REG_P1CNT");
+    assert_eq!(read[1].register, "REG_DIPSW");
+    for board in [Aes, Cd] {
+        assert!(accesses(board, M68k, 0x30_0001, Byte, false, None).is_empty());
+        assert_eq!(
+            accesses(board, M68k, 0x30_0000, Word, true, Some(0))[0].register,
+            "WATCHDOG"
+        );
+    }
+    let long = accesses(Aes, M68k, 0x3c_0000, Long, true, Some(0x7000_0123));
+    assert_eq!(
+        (long[0].register, long[0].value),
+        ("REG_VRAMADDR", Some(0x7000))
+    );
+    assert_eq!(
+        (long[1].register, long[1].value),
+        ("REG_VRAMRW", Some(0x123))
+    );
+    let rmw = decoded(Aes, M68k, 0, &[0x52, 0x79, 0, 0x3c, 0, 4]);
+    assert_eq!(rmw.len(), 2);
+    assert!(rmw.iter().all(|a| a.register == "REG_VRAMMOD"));
+    assert!(!rmw[0].write && rmw[1].write);
+    assert!(decoded(Mvs, M68k, 0, &[0x41, 0xf9, 0, 0x32, 0, 0]).is_empty()); // LEA
+    assert!(decoded(Mvs, M68k, 0, &[0x13, 0xfc, 0, 1, 0, 0x32]).is_empty());
+    assert_eq!(
+        decoded(Aes, M68k, 0, &[0x33, 0xfc, 0x37, 0x99, 0, 0x32, 0, 0])[0].value,
+        Some(0x37)
+    );
+    for low in 8..=11 {
+        assert!(decoded(Cd, Z80, 0, &[0xdb, low]).is_empty());
+        assert!(!decoded(Mvs, Z80, 0, &[0xdb, low])[0].write);
+        assert_eq!(decoded(Cd, Z80, 0, &[0xd3, low])[0].register, "NMI_ENABLE");
+    }
+    assert!(decoded(Aes, Z80, 0, &[0x3a, 8, 0]).is_empty());
+    assert!(decoded(Aes, Z80, 0, &[0xed, 0x78]).is_empty());
+}

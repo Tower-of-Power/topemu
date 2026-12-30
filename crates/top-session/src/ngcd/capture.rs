@@ -162,6 +162,7 @@ const _: () = assert!(
             * (2 * size_of::<EvidenceRecord>()
                 + size_of::<evidence::Boundary>()
                 + 2 * size_of::<EvidenceOrigin>()
+                + size_of::<u16>()
                 + size_of::<overlays::Writer>()
                 + 2 * size_of::<(u64, usize)>()
                 + size_of::<(u64, PhysicalSpan)>())
@@ -183,6 +184,8 @@ struct Pins {
     records: Vec<EvidenceRecord>,
     origins: Vec<EvidenceOrigin>,
     rom: [EvidenceImage; 1],
+    // Index into the original stage, even when the freeze selects one CPU.
+    starts: Vec<u16>,
 }
 
 struct Journal {
@@ -232,6 +235,42 @@ impl Journal {
             evicted: 0,
             dropped: 0,
         })
+    }
+
+    fn starts(&self, records: &[EvidenceRecord]) -> Vec<u16> {
+        use evidence::Boundary;
+        let mut starts = alloc::vec![u16::MAX; records.len()];
+        for cpu in [MAIN, SOUND] {
+            let mut boundaries = self
+                .stage
+                .boundaries()
+                .iter()
+                .enumerate()
+                .filter_map(|(i, b)| {
+                    let key = match b {
+                        Boundary::Start { key, .. } | Boundary::End { key, .. } => key,
+                    };
+                    (key.producer == cpu).then_some(((key.at.edge, key.ordinal), i, b))
+                })
+                .peekable();
+            let mut open = u16::MAX;
+            for (record, start) in records.iter().zip(&mut starts) {
+                let event = record.part.event;
+                if event.producer != cpu {
+                    continue;
+                }
+                while let Some((_, i, boundary)) =
+                    boundaries.next_if(|(at, _, _)| *at < (event.at.edge, event.ordinal))
+                {
+                    open = match boundary {
+                        Boundary::Start { .. } => u16::try_from(i).expect("bounded stage"),
+                        Boundary::End { .. } => u16::MAX,
+                    };
+                }
+                *start = open;
+            }
+        }
+        starts
     }
 
     fn push(&mut self, input: &TransferInput) {
@@ -388,8 +427,11 @@ impl Capture {
 
     pub(super) fn configure_edges(&mut self, config: Option<CdlConfig>) {
         self.edge_config = config;
-        if let Some(journal) = &mut self.journal {
-            journal.edges = None;
+        let Some(journal) = &mut self.journal else {
+            return;
+        };
+        if journal.edges.take().is_some() && config.is_none() {
+            journal.stage.grow(ROWS);
         }
     }
 
@@ -477,6 +519,7 @@ impl Capture {
                 origins.push(origin);
             }
             Pins {
+                starts: journal.starts(&records),
                 records,
                 origins,
                 rom: [EvidenceImage {
@@ -503,6 +546,24 @@ impl Capture {
             origins: &pins.origins,
             images: &pins.rom,
             access: Arc::downgrade(self.access.as_ref().ok_or(DebugError::Unavailable)?),
+        })
+    }
+
+    pub(super) fn cdl_pc(&self, index: usize) -> Option<top_host_api::NeoGeoProducerPc> {
+        let journal = self.journal.as_ref()?;
+        let start = *journal.pins.get()?.starts.get(index)?;
+        let evidence::Boundary::Start { key, pc } =
+            *journal.stage.boundaries().get(usize::from(start))?
+        else {
+            return None;
+        };
+        Some(top_host_api::NeoGeoProducerPc {
+            pc,
+            mapping: journal.images.mapping(
+                &journal.stage,
+                usize::from(key.producer.0),
+                key.at.edge,
+            ),
         })
     }
 
@@ -833,4 +894,60 @@ pub(crate) fn opcode_mapping(row: &EvidenceRecord, segment: u64) -> Option<Instr
         bank: None,
         slot: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use top_host_api::evidence::{CycleKind, CycleRole, CycleStatus, Size};
+
+    #[test]
+    fn stopping_edges_returns_rows_without_invalidating_provenance() {
+        let cut = Time::ngcd(0);
+        let mut capture = Capture::new(cut);
+        capture
+            .set_config(Some(ProvenanceConfig::default()))
+            .unwrap();
+        capture.configure_edges(Some(CdlConfig::default()));
+        capture.analysis(cut, true, true).unwrap();
+        let token = Arc::downgrade(capture.access.as_ref().unwrap());
+        let sample = Sample {
+            seq: 1,
+            logical: 0x30_0000,
+            kind: CycleKind::Read,
+            role: CycleRole::Data,
+            fragments: &[Fragment {
+                byte: 0,
+                size: Size::Byte,
+                data: 0,
+                status: CycleStatus::Ok,
+                backing: EvidenceBacking::Unbacked,
+            }],
+        };
+        capture
+            .journal
+            .as_mut()
+            .unwrap()
+            .stage
+            .source(MAIN)
+            .unwrap()
+            .cycle(cut, sample);
+        capture.configure_edges(None);
+        capture.analysis(cut, false, false).unwrap();
+        assert!(token.upgrade().is_some());
+        assert!(capture.edges().is_none());
+        let mut source = capture
+            .journal
+            .as_mut()
+            .unwrap()
+            .stage
+            .source(MAIN)
+            .unwrap();
+        for edge in 1..ROWS {
+            source.cycle(Time::ngcd(edge as u64), sample);
+        }
+        let view = capture.read().unwrap();
+        assert_eq!(view.records().len(), ROWS);
+        assert_eq!(view.dropped, 0);
+    }
 }
