@@ -761,19 +761,63 @@ pub struct Z80Sample {
     pub im: u8,
 }
 
-/// Passive AES/MVS mapping and both CPUs at an instruction start. This is
-/// transient observer input, never a guest transaction or saved state.
+/// Synchronous Neo Geo instruction or post-cycle sample. Never saved.
 #[derive(Clone, Copy, Debug)]
 pub struct NeoPcContext {
     pub main: RegisterSample,
     pub sound: RegisterSample,
     pub usp: u32,
     pub ssp: u32,
-    pub slot: u8,
-    pub cartridge_vectors: bool,
-    pub p_bank: u8,
-    pub p_bank_base: usize,
-    pub z80_banks: [u8; 4],
+    pub board: NeoMapping,
+    pub devices: NeoDevices,
+    pub access: Option<NeoAccess>,
+}
+
+/// Mutually exclusive board latches. CD machines have no cartridge banks.
+#[derive(Clone, Copy, Debug)]
+pub enum NeoMapping {
+    Cartridge {
+        slot: u8,
+        cartridge_vectors: bool,
+        p_bank: u8,
+        p_bank_base: usize,
+        z80_banks: [u8; 4],
+    },
+    Cd {
+        upload_area: u8,
+        sprite_bank: u8,
+        pcm_bank: u8,
+        requests: u8,
+        dma_mode: u16,
+        dma_status: u16,
+        dma_active: bool,
+        irq_mask: u16,
+        irq_pending: u8,
+        irq_status: u8,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NeoDevices {
+    pub vram_addr: u16,
+    pub vram_mod: u16,
+    pub line: usize,
+    pub animation: u8,
+    pub animation_speed: u8,
+    pub irq_control: u8,
+    pub palette_bank: bool,
+    pub ym_bank: u8,
+    pub ym_reg: u8,
+    pub sound_cmd: u8,
+    pub sound_reply: u8,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct NeoAccess {
+    pub address: u32,
+    pub value: u32,
+    pub width: u8,
+    pub lanes: u8,
 }
 
 /// Publication order. The ordinal inside `occurrence` need not be consecutive.

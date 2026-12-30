@@ -694,13 +694,16 @@ impl Probe for NeoGeoSession {
     fn rules(&self) -> Vec<(RuleId, Rule)> {
         self.debug.rules()
     }
+    fn supports_conditional_access(&self, master: SourceId) -> bool {
+        matches!(master, NEO_M68K | NEO_Z80)
+    }
     fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {
         self.admit_debug()?;
-        self.debug.install_cartridge(rule, None)
+        self.debug.install(rule, None, false)
     }
     fn replace_rule(&mut self, id: RuleId, rule: Rule) -> Result<RuleId, DebugError> {
         self.admit_debug()?;
-        self.debug.install_cartridge(rule, Some(id))
+        self.debug.install(rule, Some(id), false)
     }
     fn clear_rule(&mut self, id: RuleId) -> Result<(), DebugError> {
         self.admit_debug()?;
