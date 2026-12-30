@@ -373,3 +373,70 @@ fn a_name_on_a_lone_byte_lane_is_found() {
         assert_eq!(names.aliases(at)[0].name.as_ref(), "Odd");
     }
 }
+
+#[test]
+fn names_too_long_for_the_debugger_are_skipped() {
+    let elf = parse(&Fixture {
+        extra: vec![
+            ("x".repeat(1024).leak(), TEXT + 2, 0x12),
+            ("y".repeat(1025).leak(), TEXT + 2, 0x12),
+        ],
+        ..Fixture::default()
+    });
+    assert_eq!(elf.skipped(), 2);
+    assert!(elf.symbols().any(|(_, name, _)| name == "x".repeat(1024)));
+}
+
+#[test]
+fn overlong_section_names_leave_only_the_symbols() {
+    let mut image = Fixture {
+        lines: Some(vec![b'x'; 5000]),
+        ..Fixture::default()
+    }
+    .build();
+    image[50..52].copy_from_slice(&[0, 7]); // e_shstrndx: `.debug_line`
+    let elf = Sh2Elf::parse(&image).unwrap();
+    assert_eq!(elf.warnings(), ["DWARF not loaded: section name too long"]);
+    assert!(elf.symbols().any(|row| row == (TEXT, "_start", Some(8))));
+}
+
+#[test]
+fn source_rows_are_limited_over_all_windows() {
+    // 64 sequences of 2048 rows, each over the whole 4 KiB window.
+    let mut lines = Fixture::default().debug_line();
+    let header = u32::from_be_bytes(lines[6..10].try_into().unwrap());
+    lines.truncate(10 + usize::try_from(header).unwrap());
+    for _ in 0..64 {
+        lines.extend([0, 5, 2]); // DW_LNE_set_address
+        lines.extend(TEXT.to_be_bytes());
+        lines.push(1); // DW_LNS_copy
+        lines.extend([30; 2047]); // the next line, one instruction later
+        lines.extend([2, 1, 0, 1, 1]); // DW_LNS_advance_pc, DW_LNE_end_sequence
+    }
+    let len = u32::try_from(lines.len() - 4).unwrap();
+    lines[..4].copy_from_slice(&len.to_be_bytes());
+    let elf = parse(&Fixture {
+        lines: Some(lines),
+        ..Fixture::default()
+    });
+    assert!(elf.warnings().is_empty());
+
+    let mut names = QualifiedSymbols::default();
+    let mut load = |mirror: u32| {
+        let only = window(MASTER, TEXT + mirror * 0x4_0000);
+        let windows = elf
+            .windows(only, |address| window(MASTER, address))
+            .unwrap();
+        names
+            .load_elf(&windows, "game.elf", &elf)
+            .map(|import| import.source_rows)
+    };
+    for mirror in 0..4 {
+        assert_eq!(load(mirror), Ok(131_072));
+    }
+    assert_eq!(load(4), Err("too many source rows".into()));
+    // A replaced window gives its rows back.
+    assert_eq!(load(0), Ok(131_072));
+    assert_eq!(labels(&names, MASTER, TEXT), ["_start", "start_alias"]);
+    assert!(labels(&names, MASTER, TEXT + 4 * 0x4_0000).is_empty());
+}

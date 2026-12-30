@@ -177,6 +177,7 @@ pub enum SymbolFormat {
 pub(super) const MAX_BYTES: usize = 4 * 1024 * 1024;
 pub(super) const MAX_ROWS: usize = 65_536;
 pub(super) const MAX_ALIASES: usize = 256;
+pub(super) const MAX_NAME: usize = 1024;
 
 /// A validated row, not yet visible to lookups.
 pub(super) struct Pending<'a> {
@@ -408,7 +409,7 @@ pub(super) fn valid_origin(origin: &str) -> bool {
 }
 
 pub(super) fn valid_name(name: &str) -> bool {
-    name.len() <= 1024
+    name.len() <= MAX_NAME
         && name.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '_' | '.' | '$'))
         && name != "."
         && name

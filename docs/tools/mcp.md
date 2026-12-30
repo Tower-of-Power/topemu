@@ -1152,6 +1152,8 @@ Limits:
   ROM visible to the SH-2, so load while RV is 0.
 - The debugger does not check that the file matches the loaded program.
 - A file can hold 16 MiB, and its addresses can touch 8 MiB of 4 KiB pages.
+- All windows together keep at most 524,288 source rows. An import that would
+  exceed this is refused and changes nothing.
 - `symbols.export` keeps the start of each source row and no symbol sizes.
 
 ### Scoped symbol maps

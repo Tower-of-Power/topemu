@@ -8,7 +8,7 @@ use super::{
 use crate::symbols::{
     SourceLines,
     sh2::{Entry, Sh2Elf, Sh2Window},
-    source::{self, Budget},
+    source::{self, Budget, EmptyRow},
 };
 use alloc::{
     collections::{BTreeMap, BTreeSet},
@@ -16,6 +16,10 @@ use alloc::{
     vec::Vec,
 };
 use top_host_api::evidence::{LocationScope, QualifiedLocation};
+
+/// Source rows in all windows of one table. A row can appear at its cached and
+/// its cache-through address.
+const MAX_SOURCE_ROWS: usize = 2 * source::MAX_ROWS;
 
 /// What an ELF import bound.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -45,6 +49,7 @@ impl<'a> Ready<'a> {
         sources: &[Sh2Window],
         origin: &'a str,
         elf: &'a Sh2Elf,
+        empty: &[EmptyRow],
         left: &mut Budget,
     ) -> Result<Self, String> {
         let before = left.bytes;
@@ -56,7 +61,7 @@ impl<'a> Ready<'a> {
                 rows.extend(scope.at(u64::from(logical)).map(|at| (at, entry)));
             }
             elf.source()
-                .copy_window(overlap.linked, overlap.target, &mut lines, left)?;
+                .copy_window(overlap.linked, overlap.target, empty, &mut lines, left)?;
         }
         // Two linked windows can meet in one target. The display order counts
         // there, not the address each name was linked at.
@@ -128,14 +133,14 @@ impl QualifiedSymbols {
                 landed.extend(elf.entries_in(&overlap.linked));
             }
         }
-        // A row can appear at its cached and its cache-through address.
         let mut left = Budget {
-            rows: 2 * source::MAX_ROWS,
+            rows: MAX_SOURCE_ROWS,
             bytes: MAX_BYTES,
         };
+        let empty = elf.source().empty_rows();
         let mut ready = Vec::new();
         for (scope, sources) in targets {
-            let window = Ready::new(scope, &sources, origin, elf, &mut left)?;
+            let window = Ready::new(scope, &sources, origin, elf, &empty, &mut left)?;
             if !window.pending.is_empty() || window.lines.has_data() {
                 ready.push(window);
             }
@@ -151,11 +156,22 @@ impl QualifiedSymbols {
         if bytes > left.bytes {
             return Err("symbol text exceeds 4 MiB".into());
         }
+        let others = self
+            .imports
+            .iter()
+            .filter(|(scope, _)| !replaced.contains(*scope));
+        if others
+            .map(|(_, prior)| prior.lines.row_count())
+            .sum::<usize>()
+            > left.rows
+        {
+            return Err("too many source rows".into());
+        }
         let result = ElfImport {
             loaded: landed.len(),
             skipped: elf.skipped() + elf.symbols().count() - landed.len(),
             windows: ready.len(),
-            source_rows: 2 * source::MAX_ROWS - left.rows,
+            source_rows: MAX_SOURCE_ROWS - left.rows,
         };
         self.remove_user_labels(&replaced);
         for window in ready {

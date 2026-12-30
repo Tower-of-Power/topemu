@@ -42,7 +42,7 @@
 
 use super::{
     SourceLines, linear_dwarf, message,
-    qualified::{MAX_ROWS, valid_name},
+    qualified::{MAX_NAME, MAX_ROWS, valid_name},
 };
 use alloc::{
     collections::BTreeSet,
@@ -50,8 +50,8 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use core::ops::Range;
-use elf::{ElfBytes, abi, endian::AnyEndian, string_table::StringTable, symbol::SymbolTable};
+use core::{ops::Range, str::from_utf8};
+use elf::{ElfBytes, abi, endian::AnyEndian, symbol::SymbolTable};
 use top_host_api::evidence::LocationScope;
 
 /// The most bytes a host should hand over for one ELF file.
@@ -63,6 +63,11 @@ const MAX_PAGES: usize = 2048;
 /// Alignment of the next attempt after an address without storage. Names in
 /// between are tried too, because a byte lane can answer alone.
 const HOLE: u32 = 16;
+/// Every lookup of a section or DWARF string reads it to its end, and many
+/// headers or entries can share one string. These limits bound that work.
+const MAX_SECTIONS: usize = 4096;
+const MAX_SECTION_NAME: usize = 4096;
+const MAX_DWARF_STRING: usize = 64 * 1024;
 const CACHE_THROUGH: u32 = 0x2000_0000;
 /// DWARF names sort after every symbol of the same address.
 const DWARF_RANK: u8 = u8::MAX;
@@ -148,17 +153,19 @@ impl Sh2Elf {
         }
         let mut skipped = 0;
         let mut entries = Vec::new();
-        if let Some((table, names)) = elf.symbol_table().map_err(message)? {
-            entries = symbols(&elf, &table, &names, &mut skipped)?;
+        if let Some((table, _)) = elf.symbol_table().map_err(message)? {
+            let names = linked_strings(&elf, abi::SHT_SYMTAB)?;
+            entries = symbols(&elf, &table, names, &mut skipped)?;
         }
         if entries.is_empty() {
-            if let Some((table, names)) = elf.dynamic_symbol_table().map_err(message)? {
-                entries = symbols(&elf, &table, &names, &mut skipped)?;
+            if let Some((table, _)) = elf.dynamic_symbol_table().map_err(message)? {
+                let names = linked_strings(&elf, abi::SHT_DYNSYM)?;
+                entries = symbols(&elf, &table, names, &mut skipped)?;
             }
         }
         let mut warnings = Vec::new();
         let mut source = SourceLines::linear();
-        match dwarf(&elf, &mut entries) {
+        match dwarf(data, &elf, &mut entries) {
             Ok(Ok(lines)) => {
                 // Appending sorts the rows, which later queries rely on.
                 if let Err(error) = source.append(lines) {
@@ -299,10 +306,35 @@ fn alias(
     .then_some(other)
 }
 
+/// The string table of the first section of this type.
+fn linked_strings<'a>(elf: &ElfBytes<'a, AnyEndian>, kind: u32) -> Result<&'a [u8], String> {
+    let headers = elf.section_headers().ok_or("missing sections")?;
+    let table = headers
+        .iter()
+        .find(|header| header.sh_type == kind)
+        .ok_or("missing symbol table")?;
+    let strings = headers.get(table.sh_link as usize).map_err(message)?;
+    Ok(elf.section_data(&strings).map_err(message)?.0)
+}
+
+/// The string at `offset`, or `None` if it is longer than any usable name. Many
+/// symbols can share one string, so the rest of a long one is not read.
+fn name_at(strings: &[u8], offset: u32) -> Result<Option<&str>, String> {
+    let rest = strings
+        .get(offset as usize..)
+        .ok_or("symbol name outside its string table")?;
+    let head = &rest[..rest.len().min(MAX_NAME + 1)];
+    match head.iter().position(|byte| *byte == 0) {
+        Some(end) => from_utf8(&head[..end]).map(Some).map_err(message),
+        None if head.len() > MAX_NAME => Ok(None),
+        None => Err("unterminated symbol name".into()),
+    }
+}
+
 fn symbols(
     elf: &ElfBytes<AnyEndian>,
     table: &SymbolTable<AnyEndian>,
-    names: &StringTable,
+    names: &[u8],
     skipped: &mut usize,
 ) -> Result<Vec<Entry>, String> {
     let headers = elf.section_headers().ok_or("missing sections")?;
@@ -327,8 +359,10 @@ fn symbols(
         if section.sh_flags & u64::from(abi::SHF_ALLOC) == 0 {
             continue;
         }
-        let index = usize::try_from(symbol.st_name).map_err(message)?;
-        let name = names.get(index).map_err(message)?;
+        let Some(name) = name_at(names, symbol.st_name)? else {
+            *skipped += 1;
+            continue;
+        };
         if name.is_empty() || name.starts_with(".L") {
             continue;
         }
@@ -349,12 +383,52 @@ fn symbols(
     Ok(entries)
 }
 
+/// Refuse DWARF whose string lookups could take unbounded time.
+fn check_strings(data: &[u8], elf: &ElfBytes<AnyEndian>) -> Result<(), String> {
+    let Some(headers) = elf.section_headers() else {
+        return Ok(());
+    };
+    if headers.len() > MAX_SECTIONS {
+        return Err("too many sections".into());
+    }
+    let mut index = usize::from(elf.ehdr.e_shstrndx);
+    if elf.ehdr.e_shstrndx == abi::SHN_XINDEX {
+        index = headers.get(0).map_err(message)?.sh_link as usize;
+    }
+    let names = headers.get(index).map_err(message)?;
+    let start = usize::try_from(names.sh_offset).map_err(message)?;
+    let len = usize::try_from(names.sh_size).map_err(message)?;
+    let names = start
+        .checked_add(len)
+        .and_then(|end| data.get(start..end))
+        .ok_or("section names outside the file")?;
+    let fits = |bytes: &[u8], limit: usize| {
+        bytes
+            .split(|byte| *byte == 0)
+            .all(|string| string.len() <= limit)
+    };
+    if !fits(names, MAX_SECTION_NAME) {
+        return Err("section name too long".into());
+    }
+    for name in [".debug_str", ".debug_line_str"] {
+        if let Some(header) = elf.section_header_by_name(name).map_err(message)? {
+            let strings = elf.section_data(&header).map_err(message)?.0;
+            if !fits(strings, MAX_DWARF_STRING) {
+                return Err(format!("string in {name} too long"));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Add DWARF names to addresses without one. The inner error is a damaged line
 /// table, which keeps the names.
 fn dwarf(
+    data: &[u8],
     elf: &ElfBytes<AnyEndian>,
     entries: &mut Vec<Entry>,
 ) -> Result<Result<SourceLines, String>, String> {
+    check_strings(data, elf)?;
     let named: BTreeSet<u32> = entries.iter().map(|entry| entry.address).collect();
     let mut found = Vec::new();
     let room = MAX_ROWS - entries.len();

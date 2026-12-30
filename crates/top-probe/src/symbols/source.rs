@@ -27,6 +27,8 @@ pub(super) struct Budget {
 }
 
 type Position = (usize, u32);
+/// A row that shares its address with the next one, as (address, position).
+pub(super) type EmptyRow = (u32, Position);
 type MatrixRow = (u64, Option<Position>);
 
 #[derive(Clone, Debug)]
@@ -477,15 +479,47 @@ impl SourceLines {
         Ok(())
     }
 
+    /// Rows charged against the import limits.
+    pub(super) fn row_count(&self) -> usize {
+        self.row_count
+    }
+
+    /// Every row without bytes of its own, by address. It has a breakpoint, but
+    /// no span.
+    pub(super) fn empty_rows(&self) -> Vec<EmptyRow> {
+        let mut rows = Vec::new();
+        for (id, file) in self.files.iter().enumerate() {
+            for (&line, ranges) in &file.code {
+                let empty = ranges.iter().filter(|range| range.is_empty());
+                rows.extend(empty.map(|range| (range.start, (id, line))));
+            }
+        }
+        rows.sort_unstable();
+        rows
+    }
+
+    /// The number of this file in `out`, which pays for a new path.
+    fn copy_file(&self, file: usize, out: &mut Self, left: &mut Budget) -> Result<usize, String> {
+        let path = &self.files[file].path;
+        if !out.paths.contains_key(path) {
+            left.bytes = left
+                .bytes
+                .checked_sub(path.len())
+                .ok_or("source paths exceed 4 MiB")?;
+        }
+        out.file_id(path, None)
+    }
+
     /// Copy the rows that cover `from` into `out`, with `from.start` at `to`. A
     /// row that began earlier still describes its bytes here, but gives this
-    /// window no breakpoint. The rows of `self` must be sorted. The caller
-    /// checks that the target range ends below 4 GiB, and appends `out` to a
-    /// new table before any query.
+    /// window no breakpoint. The rows of `self` must be sorted, and `empty`
+    /// comes from [`Self::empty_rows`]. The caller checks that the target range
+    /// ends below 4 GiB, and appends `out` to a new table before any query.
     pub(super) fn copy_window(
         &self,
         from: Range<u32>,
         to: u32,
+        empty: &[EmptyRow],
         out: &mut Self,
         left: &mut Budget,
     ) -> Result<(), String> {
@@ -498,17 +532,9 @@ impl SourceLines {
             .filter(|span| span.end > from.start)
         {
             left.rows = left.rows.checked_sub(1).ok_or("too many source rows")?;
-            let location = if let Some((file, line)) = span.location {
-                let path = &self.files[file].path;
-                if !out.paths.contains_key(path) {
-                    left.bytes = left
-                        .bytes
-                        .checked_sub(path.len())
-                        .ok_or("source paths exceed 4 MiB")?;
-                }
-                Some((out.file_id(path, None)?, line))
-            } else {
-                None
+            let location = match span.location {
+                Some((file, line)) => Some((self.copy_file(file, out, left)?, line)),
+                None => None,
             };
             let start = to + (span.start.max(from.start) - from.start);
             let end = to + (span.end.min(from.end) - from.start);
@@ -525,6 +551,16 @@ impl SourceLines {
                     continued: true,
                 });
             }
+        }
+        let first = empty.partition_point(|(start, _)| *start < from.start);
+        for &(start, (file, line)) in empty[first..]
+            .iter()
+            .take_while(|(start, _)| *start < from.end)
+        {
+            left.rows = left.rows.checked_sub(1).ok_or("too many source rows")?;
+            let file = self.copy_file(file, out, left)?;
+            out.row_count += 1;
+            out.push_row(to + (start - from.start), 0, Some((file, line)));
         }
         Ok(())
     }
@@ -656,13 +692,34 @@ mod tests {
         let mut left = Budget { rows: 8, bytes: 64 };
         let mut copy = SourceLines::linear();
         table
-            .copy_window(0x2000..0x3000, 0x2000, &mut copy, &mut left)
+            .copy_window(0x2000..0x3000, 0x2000, &[], &mut copy, &mut left)
             .unwrap();
         let mut window = SourceLines::linear();
         window.append(copy).unwrap();
         assert_eq!(window.line_for(0x2000), Some(("a.c", 7)));
         assert!(window.pcs_for("a.c", 7).is_empty());
         assert!(window.starts().eq([(0x2004, "a.c", 9)]));
+    }
+
+    #[test]
+    fn a_window_keeps_the_rows_that_share_an_address() {
+        let mut linked = SourceLines::linear();
+        for (line, address, len) in [(10, 0x2000, 0), (11, 0x2000, 2), (12, 0x3000, 0)] {
+            linked.add_listing_row("a.c", line, address, len).unwrap();
+        }
+        let mut table = SourceLines::linear();
+        table.append(linked).unwrap();
+        let mut left = Budget { rows: 2, bytes: 3 };
+        let mut copy = SourceLines::linear();
+        let empty = table.empty_rows();
+        table
+            .copy_window(0x2000..0x3000, 0x6000, &empty, &mut copy, &mut left)
+            .unwrap();
+        assert_eq!((left.rows, left.bytes), (0, 0));
+        assert_eq!(copy.pcs_for("a.c", 10), [0x6000]);
+        assert_eq!(copy.pcs_for("a.c", 11), [0x6000]);
+        assert!(copy.pcs_for("a.c", 12).is_empty());
+        assert_eq!(copy.line_for(0x6000), Some(("a.c", 11)));
     }
 
     #[test]
