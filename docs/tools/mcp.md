@@ -1096,7 +1096,9 @@ An explicit scope guards the start address and enables `sym:name` lookup.
 Use `md_annotations: true` on `symbols.scope`, `cpu.disassemble`, `trace.get`
 or a CPU assembly listing to request `annotations`. Each annotation gives
 `site`, numeric `address`, `name` and `origin` (`user` or `builtin`). An imported
-name also carries `symbol_provenance`. For example, query `$C00004` on
+name also carries `symbol_provenance`, and its byte `size` when an ELF gave
+one. `symbols.scope` then also returns the `source` (`file` and `line`) of the
+address. For example, query `$C00004` on
 `m68k` for `VDP_CONTROL_STATUS` or `$20004012` on `sh2-master` for
 `MARS_DREQ_FIFO`. A register scope permits a user override without a device
 read. SH-2 listings can also identify the contents of backed literal pools.
@@ -1111,18 +1113,54 @@ the backing of a historical operand.
 For a live assembly listing, use `disasm.export` with `format: "asm"` and
 either `scope` or `md_annotations: true`. The usual `cpu`, `address` and
 `count` select the listing (default 16 rows, maximum 4096). The result is
-readable text with names in comments. With neither option, the ordinary
+readable text with names and `file:line` in comments. With neither option, the ordinary
 coverage export remains available. Version 2 `layout` and `vasm` exports
 accept `cpu` and `scope` together for a frozen physical image. They attach
 exact user labels only where the observed producer, logical address and
 physical byte agree. Reloading names invalidates scoped pagination cursors.
 The usual vasm dialect and image availability limits apply.
 
+#### SH-2 ELF programs
+
+On a 32X or 32X CD, `symbols.load` with `format: "elf"` reads the linked
+program of an SH-2: a big-endian SH ELF32 executable. Give a local `path`, or
+the file as base64 in `input`.
+
+```text
+symbols.load    {"cpu":"sh2-master","format":"elf","path":"/work/game.elf"}
+symbols.scope   {"cpu":"sh2-master","address":"$06000000","md_annotations":true}
+cpu.disassemble {"cpu":"sh2-master","scope":<scope>,"address":"sym:_start","count":8}
+```
+
+Names come from `.symtab`, or from `.dynsym` in a stripped file. DWARF adds
+subprograms and labels at unnamed addresses. Uncompressed `.debug_line`
+versions 2 to 5 add source lines.
+
+Without `scope`, the import fills every window that shows the linked storage
+now, at the cached and the cache-through address (`$06000000` and
+`$26000000`, `$02000000` and `$22000000`). With `scope`, it fills only that
+window. Load the file once per SH-2, because each has its own names.
+
+The result counts the `loaded` symbols, the `windows` they fill and the
+`source_rows` over those windows. `skipped` counts symbols without current
+storage or with an unusable name. `warnings` reports damaged DWARF, which does
+not stop the import of the names. An import with nothing to bind is an error.
+
+Limits:
+
+- Names bind to the mapping at the time of the call. Cartridge code needs the
+  ROM visible to the SH-2, so load while RV is 0.
+- The debugger does not check that the file matches the loaded program.
+- A file can hold 16 MiB, and its addresses can touch 8 MiB of 4 KiB pages.
+- `symbols.export` keeps the start of each source row and no symbol sizes.
+
 ### Scoped symbol maps
 
 `symbols.load` replaces the user labels and source rows of one stopped CPU
-window. Supply the contents inline. The optional `origin` is a provenance
-label, defaulting to `inline`. Neither it nor a source path opens a file.
+window. An [`elf`](#sh-2-elf-programs) import can fill several. Supply the
+contents inline. Only `elf` also takes a `path`. The optional `origin` is a
+provenance label, defaulting to `inline`, or to the file name with `path`.
+Neither it nor a source path opens a file.
 For example, a synthetic 256-byte mapping might accept this request.
 
 ```json
@@ -1155,6 +1193,7 @@ alone cannot verify a mapping.
 | `ld` | Optional `Linker script and memory map` heading, then output sections such as `.text 0x20 0x10 load address 0x8000` followed by linked rows such as `0x24 Entry`. Use the section's virtual addresses. The load address never relocates a symbol. Omit script expressions, input objects and unrelated linker output. |
 | `mlb` | Mesen labels, e.g. `NesPrgRom:0020-002F:Entry:First line\nsecond line`. Needs `space`. See [Mesen label files](#mesen-label-files). |
 | `json` | A [`topemu.symbols/1`](symbols-v1.schema.json) document, as written by `symbols.export`. Refuses `origin`, because each symbol carries its own. |
+| `elf` | A linked big-endian SH ELF32 program, in base64 or from `path`. Its `scope` is optional. See [SH-2 ELF programs](#sh-2-elf-programs). |
 
 Except in `mlb` and `json`, names use ASCII letters, digits, `_`, `$` and `.`
 and cannot start with a digit. The first alias at an address is displayed. Multiple distinct

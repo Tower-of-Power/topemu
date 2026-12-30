@@ -13,7 +13,9 @@ use alloc::{
 use top_host_api::evidence::{LocationScope, QualifiedLocation};
 
 mod mlb;
+mod sh_elf;
 pub use mlb::{MlbExport, MlbImport};
+pub use sh_elf::ElfImport;
 
 /// Display order at one address. Ties preserve insertion order.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -190,6 +192,8 @@ struct Import {
     bytes: usize,
     lines: SourceLines,
     notes: Vec<mlb::Note>,
+    /// Byte sizes from an ELF, by logical address and name.
+    sizes: BTreeMap<u64, Vec<(String, u32)>>,
 }
 
 fn map_row(
@@ -295,9 +299,14 @@ impl QualifiedSymbols {
 
     /// Rows and bytes charged to every window except this one.
     pub(super) fn retained_elsewhere(&self, scope: LocationScope) -> (usize, usize) {
+        self.retained_outside(&BTreeSet::from([scope]))
+    }
+
+    /// Rows and bytes charged to every window that is not about to be replaced.
+    fn retained_outside(&self, replaced: &BTreeSet<LocationScope>) -> (usize, usize) {
         self.imports
             .iter()
-            .filter(|(key, _)| **key != scope)
+            .filter(|(key, _)| !replaced.contains(*key))
             .fold((0, 0), |(rows, bytes), (_, prior)| {
                 (rows + prior.rows, bytes + prior.bytes)
             })
@@ -315,7 +324,23 @@ impl QualifiedSymbols {
         let mut sorted = SourceLines::linear();
         sorted.append(lines)?;
         let rows = pending.len();
-        self.remove_user_labels(scope);
+        self.remove_user_labels(&BTreeSet::from([scope]));
+        self.install(
+            scope,
+            pending,
+            Import {
+                rows,
+                bytes,
+                lines: sorted,
+                notes: Vec::new(),
+                sizes: BTreeMap::new(),
+            },
+        );
+        Ok(rows)
+    }
+
+    /// Show validated rows in a window whose user labels are already gone.
+    fn install(&mut self, scope: LocationScope, pending: &[Pending<'_>], import: Import) {
         for row in pending {
             self.bind(
                 row.at,
@@ -327,16 +352,7 @@ impl QualifiedSymbols {
                 },
             );
         }
-        self.imports.insert(
-            scope,
-            Import {
-                rows,
-                bytes,
-                lines: sorted,
-                notes: Vec::new(),
-            },
-        );
-        Ok(rows)
+        self.imports.insert(scope, import);
     }
 
     /// Check the origin and the byte budget shared by all windows. Returns the
@@ -367,16 +383,16 @@ impl QualifiedSymbols {
             .filter(|(_, label)| label.kind == LabelKind::ScopedUser)
     }
 
-    fn remove_user_labels(&mut self, scope: LocationScope) {
+    fn remove_user_labels(&mut self, replaced: &BTreeSet<LocationScope>) {
         self.labels.retain(|at, labels| {
-            if at.scope() == scope {
+            if replaced.contains(&at.scope()) {
                 labels.retain(|label| label.kind != LabelKind::ScopedUser);
             }
             !labels.is_empty()
         });
         self.names.retain(|name, targets| {
             targets.retain(|at| {
-                at.scope() != scope
+                !replaced.contains(&at.scope())
                     || self
                         .labels
                         .get(at)

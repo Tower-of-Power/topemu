@@ -4,7 +4,7 @@
 
 use super::{DWARF32_TOMBSTONE, DwarfReader, message};
 use alloc::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     format,
     string::{String, ToString},
     vec::Vec,
@@ -19,6 +19,12 @@ pub(super) const MAX_FILES: usize = 4096;
 const MAX_PATH: usize = 4096;
 const MAX_SOURCE_BYTES: usize = 1024 * 1024;
 const MAX_TOTAL_SOURCE_BYTES: usize = 8 * MAX_SOURCE_BYTES;
+
+/// What one import may still copy into the windows it fills.
+pub(super) struct Budget {
+    pub rows: usize,
+    pub bytes: usize,
+}
 
 type Position = (usize, u32);
 type MatrixRow = (u64, Option<Position>);
@@ -467,6 +473,69 @@ impl SourceLines {
         self.push_row(address, len, Some((file, line)));
         self.row_count += 1;
         Ok(())
+    }
+
+    /// Copy the rows that cover `from` into `out`, with `from.start` at `to`. A
+    /// row that began earlier still describes its bytes here, but gives this
+    /// window no breakpoint. The rows of `self` must be sorted. The caller
+    /// checks that the target range ends below 4 GiB, and appends `out` to a
+    /// new table before any query.
+    pub(super) fn copy_window(
+        &self,
+        from: Range<u32>,
+        to: u32,
+        out: &mut Self,
+        left: &mut Budget,
+    ) -> Result<(), String> {
+        let first = self
+            .spans
+            .partition_point(|span| span.max_end <= from.start);
+        for span in self.spans[first..]
+            .iter()
+            .take_while(|span| span.start < from.end)
+            .filter(|span| span.end > from.start)
+        {
+            left.rows = left.rows.checked_sub(1).ok_or("too many source rows")?;
+            let location = if let Some((file, line)) = span.location {
+                let path = &self.files[file].path;
+                if !out.paths.contains_key(path) {
+                    left.bytes = left
+                        .bytes
+                        .checked_sub(path.len())
+                        .ok_or("source paths exceed 4 MiB")?;
+                }
+                Some((out.file_id(path, None)?, line))
+            } else {
+                None
+            };
+            let start = to + (span.start.max(from.start) - from.start);
+            let end = to + (span.end.min(from.end) - from.start);
+            out.row_count += 1;
+            if span.start >= from.start && span.row_start == span.start {
+                out.push_row(start, end - start, location);
+            } else {
+                out.push_span(start, start, end, location);
+            }
+        }
+        Ok(())
+    }
+
+    /// Add the number of every `size`-byte page that a row touches. False once
+    /// there are more than `limit`. The rows must be sorted.
+    pub(super) fn add_pages(&self, size: u32, limit: usize, pages: &mut BTreeSet<u32>) -> bool {
+        let mut next = 0;
+        for span in self.spans.iter().filter(|span| span.start < span.end) {
+            // Rows are in start order, so everything below `next` that this
+            // row touches is present already.
+            for page in next.max(span.start / size)..=(span.end - 1) / size {
+                pages.insert(page);
+                if pages.len() > limit {
+                    return false;
+                }
+                next = page + 1;
+            }
+        }
+        true
     }
 
     /// Every located row start, by address. The last one at an address is the

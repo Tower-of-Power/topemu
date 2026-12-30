@@ -4087,3 +4087,32 @@ fn exact_pro_latches_the_invalid_word_before_rv_falls() {
     );
     assert_eq!(system.inspect_32x().sh[0].regs.r[0], 0xffff_1234);
 }
+
+#[test]
+fn pro_cartridge_addresses_never_name_the_native_placeholder() {
+    use crate::x32::map::CartridgeSlot;
+    use top_bus::observe::{MdCartByte as Byte, mars};
+    let cartridge = [(3, 0x0200_0200), (4, 0x2200_0200), (0, 0x200)];
+    let mut system = split_cart_test_system();
+    for (master, address) in cartridge {
+        assert!(matches!(
+            system.debug_symbol_byte(master, address),
+            Some(Byte::Program { offset: 0x200, .. })
+        ));
+    }
+    let m = &mut system.machine.sys;
+    m.slot.island.pair.cartridge_slot = CartridgeSlot::Pro;
+    let cart = crate::x32::pro::Cart::new(crate::ProMount::default(), None, &[], false);
+    m.md.mount_pro(cart.unwrap());
+    for (master, address) in cartridge {
+        assert_eq!(system.debug_symbol_byte(master, address), None);
+    }
+    // The storage of the console and the adapter keeps its names.
+    for (master, address, byte) in [
+        (3, 0x0600_0000, Byte::Storage(mars::SDRAM, 0)),
+        (4, 8, Byte::Storage(mars::BOOT[1], 8)),
+        (0, 0xff_0010, Byte::Storage(mars::WORK, 0x10)),
+    ] {
+        assert_eq!(system.debug_symbol_byte(master, address), Some(byte));
+    }
+}
