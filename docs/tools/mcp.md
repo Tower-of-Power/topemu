@@ -270,7 +270,7 @@ session.close      {"session":"ref"}
 | Processors | `cpu.list`, `cpu.registers`, `cpu.write_registers`, `cpu.read_memory`, `cpu.write_memory`, `cpu.disassemble` |
 | Memory | `mem.spaces`, `mem.read`, `mem.write`, `memory.list`, `memory.read`, `memory.write`, `memory.track_writers`, `memory.last_writer` |
 | Transfer provenance | `provenance.control`, `provenance.query`, `provenance.chain` |
-| Mega Drive family | `mcd.overlays`, `md.detect_compression`, `md.dump_z80_driver`, `md.dma_provenance`, `md.mars_provenance`, `md.svp_state`, `memory.svp_read`, `disasm.ssp1601` |
+| Mega Drive family | `mcd.overlays`, `mcd.cdc_provenance`, `md.detect_compression`, `md.dump_z80_driver`, `md.dma_provenance`, `md.mars_provenance`, `md.svp_state`, `memory.svp_read`, `disasm.ssp1601` |
 | Neo Geo debugger logs | `debug.events`, `debug.faults`, `debug.profile`, `debug.call_history` |
 | Neo Geo AES/MVS and CD | `neogeo.ghidra` |
 | Neo Geo AES/MVS | `neogeo.banks`, `neogeo.system`, `neogeo.driver_fingerprint` |
@@ -1234,10 +1234,11 @@ For a live assembly listing, use `disasm.export` with `format: "asm"` and
 either `scope` or `md_annotations: true`. The usual `cpu`, `address` and
 `count` select the listing (default 16 rows, maximum 4096). The result is
 readable text with names and `file:line` in comments. With neither option, the ordinary
-coverage export remains available. Version 2 `layout`, `vasm`, `asl` and
-`asm68k` exports accept `cpu` and `scope` together for a frozen physical image.
-They attach exact user labels only where the observed producer, logical address
-and physical byte agree. Reloading names invalidates scoped pagination cursors.
+coverage export remains available. Version 2 `layout`, `vasm`, `asl`,
+`asm68k` and `gnu_as` exports accept `cpu` and `scope` together for a frozen
+physical image. They attach exact user labels only where the observed producer,
+logical address and physical byte agree. Reloading names invalidates scoped
+pagination cursors.
 The usual dialect and image availability limits apply. Without `scope`, a
 [Mega Drive family unit](#mega-drive-family-source-units) shows the names of
 every window of its store.
@@ -1847,6 +1848,69 @@ Decoding stops at a hole or installation boundary. Enable `trace.enable`
 alongside CDL and use that same pair in `trace.get` to
 filter by the opcode's original fetch, including across a later overwrite.
 
+#### Mega CD disc-to-memory provenance
+
+On Mega CD and 32X CD, `mcd.cdc_provenance {"action":"start"}` begins to
+follow each disc byte through the 16 KiB CDC ring to the strobe that takes
+it out. `action: "stop"` freezes the history, which then stays readable
+until the next start or until the session moves to another timeline, as with
+a state load or a rewind. A new start, and any such move while it runs,
+begins another `segment` with empty lists. A reset or a disc change belongs
+to the same timeline and the history continues through it. Only the retained
+pass of a frame is recorded. The recorder is separate from `cdl.start`, does
+not change the machine or its savestates, and integrity mode refuses it.
+A refused request leaves the capture as it was. `cursor` and `generation`
+select rows of an existing history, so `start` does not take them.
+
+`stream: "transfers"` (the default) lists what left the ring, oldest first:
+
+| Field | Meaning |
+|---|---|
+| `kind` | `sub_host`, `main_host`, `pcm_dma`, `prg_dma` or `word_dma` |
+| `first`, `last`, `bytes` | When the first and last byte were delivered (the DMA commit or the CPU's host port read), and the byte count |
+| `request` | The guest's transfer request: `id`, start, ring address and programmed length |
+| `ring` | Ring address and bytes. A sector's span can wrap, a transfer's never does |
+| `source` | `lba`, with a half-open raw offset (`offset`, `end`) in the 2352-byte sector, and the `sector` sequence number |
+| `destination` | `store` and half-open physical span. `null` for a host read, whose CPU chooses where the word goes |
+| `generations` | Overlay installations the bytes became, when CDL runs |
+
+A raw offset counts from the sync pattern, so Mode 1 user data starts at 16.
+`source` is null when the recorder did not see the bytes arrive, as after a
+start in the middle of a sector or after a loss. `ring` is null too for the
+few bytes that the gate had already buffered when recording began. One
+request gives several rows when it crosses a sector, wraps around the ring or changes bank.
+PRG RAM is store 10, PCM RAM 12 and Word RAM 14. In 1M mode Word RAM offsets
+stay in 2M order: `interleaved` is true and only every other word of the
+span belongs to the row. A `start`/`end` filter takes this into account.
+
+`stream: "sectors"` lists what the decoder stored: `lba`, first and last
+write, raw `offset`, `ring` span and, once the block ended, `block` with
+`format`, `error_free`, `uncorrectable`, `corrected`, the header and
+subheader, and the raw `status` and `control` registers.
+
+Filters combine: `kind`, `store` with `start`/`end`, `lba_start`/`lba_end`,
+and `segment` with `generation` as returned by `mcd.overlays`. Every end is
+exclusive. LBAs are signed: the pregap is negative, and frame 149 is `-1`.
+The sector stream takes only the LBA range. `limit` is 1 to 128
+(default 64). Pass `page.next` back as `cursor` until it is null. A cursor
+from another segment is refused.
+
+Storage is bounded. `counters` reports the rows kept, the oldest rows
+evicted, and the events `dropped` with the `gaps` they caused. After a gap
+the ring contents count as unknown until the decoder writes them again.
+
+To join executable RAM, start `cdl.start` before the transfer. `overlays`
+then names the overlay segment and each PRG or Word RAM row lists its
+generations as runs of consecutive ordinals. `active_bytes` counts the
+bytes that nothing has replaced since. It is 0 after a loss in the `cdl.start`
+journal, because later writes are then unknown. CPUs left out by `cpu` still
+use that journal for their RAM writes. Each DMA word is one installation,
+and the overlay history keeps 96 in total, so a longer transfer lists only
+its retained tail. Fetches from RAM that no observed write filled use the
+same history. `cdl.start {"cpu":"m68k"}` leaves out those of the Sub 68000
+and still records the DMA. A stop also freezes this join, so it no longer
+follows the overlay history.
+
 #### Exact 32X CD physical coverage
 
 With the Exact profile, `cdl.start {}` collects all five CPUs. Use the
@@ -1960,7 +2024,7 @@ Omit `version` or use `1` for the formats above. On a probe that supplies
 [CDL page](cdl-v2.schema.json), or on `disasm.export` for a
 [graph page](disassembly-v2.schema.json). Unsupported probes return an
 error. V2 defaults to JSON. The optional `mesen`, `bizhawk`, `layout`, `vasm`,
-`asl`, `asm68k` and `sega2asm` exports are described below. V1 memory, offset,
+`asl`, `asm68k`, `gnu_as` and `sega2asm` exports are described below. V1 memory, offset,
 length, gap and region options do not apply. The v1 configured range has no effect on v2.
 
 A first request while logging freezes a view without stopping capture.
@@ -2175,7 +2239,14 @@ scope which observed roots seed traversal while keeping all observed snapshot
 facts intact. Optional `windows` (`producer`, `store`, `generation`,
 `logical_start`, `logical_end`, `physical_start`, optional `mapping_revision`)
 declare explicit linear mapping windows; flat unbanked mappings agreed upon by
-observed instructions are synthesized automatically when omitted. Optional
+observed instructions are synthesized automatically when omitted. A window
+without `mapping_revision` does not replace a synthesized one, so an entry point
+in both needs `logical` and `mapping_revision`, or the loss is `ambiguous`. On
+MD-family boards a window can also map one retained installation of
+`mcd.overlays`, and must stay inside its bytes. The same limit applies to an
+entry point there.
+A static branch that leaves its installation is not
+followed into another one, and reports an `unmapped` loss. Optional
 `entry_points` take `{producer, store, generation, offset, logical?, mapping_revision?}`.
 Each successful run advances `analysis_revision` monotonically (starting at 1),
 invalidates earlier `disasm.export` cursors while leaving `cdl.get` and
@@ -2370,8 +2441,8 @@ cartridge block.
 
 ##### Immutable source layout (`topemu.layout/1`)
 
-For deterministic, byte-exact reassembly profiles (`vasm`, `asl`, `asm68k`),
-`disasm.export` also accepts `format: "layout"` with `version: 2`:
+For deterministic, byte-exact reassembly profiles (`vasm`, `asl`, `asm68k`,
+`gnu_as`), `disasm.export` also accepts `format: "layout"` with `version: 2`:
 
 ```json
 {"version":2,"format":"layout","filter":{"store":6},"limit":64,"path":"/tmp/layout.json"}
@@ -2396,7 +2467,7 @@ images exist, specify `filter.store` (and `filter.generation` if needed).
 
 ##### Mega Drive family source units
 
-`layout`, `vasm`, `asl` and `asm68k` share these units on Mega Drive, SVP
+`layout`, `vasm`, `asl`, `asm68k` and `gnu_as` share these units on Mega Drive, SVP
 cartridges, Mega CD, 32X and Exact 32X CD. Select a store from the snapshot:
 
 | Store | Unit | Source dialects |
@@ -2623,8 +2694,8 @@ instruction. `clownassembler` has no optimization for six of them (all but `ae`
 and `oz`) and warns that it does not recognise the option. The output is not
 affected, and `-w` hides the warnings.
 
-Literal code uses `dc.w` at even offsets and `dc.b` elsewhere. Intact typed data
-uses `dc.w` and `dc.l`. Mnemonics follow the same checks as in the AS profile,
+Literal code uses `dc.w` for complete, aligned words. A fragment with an odd
+length or at an odd offset uses `dc.b`. Intact typed data uses `dc.w` and `dc.l`. Mnemonics follow the same checks as in the AS profile,
 with displacements written as `4(A0)` and `-2(A0,D1.W)`. An encoding that would
 change stays literal, with the listing text in a comment and an
 `unverified_encoding` loss:
@@ -2641,6 +2712,49 @@ change stays literal, with the listing text in a comment and an
 
 Code that a Z80, SH-2 or SSP1601 ran is never decoded as 68000 code. It stays
 literal with an `unmatched_producer` loss.
+
+##### Byte-exact GNU `as` source (`topemu.gnu_as/1`)
+
+`format: "gnu_as"` writes the same units for
+[GNU Binutils](https://sourceware.org/binutils/docs/as/). The `dialect` is
+`m68k_elf_as`, for `m68k-elf-as` or another ELF target such as
+`m68k-linux-gnu-as`. Selection, digests, losses, paging, `path` and the size
+limits are the same as for vasm.
+
+```json
+{"version":2,"format":"gnu_as","dialect":"m68k_elf_as","filter":{"store":2},"path":"/tmp/main.s"}
+{"version":2,"format":"gnu_as","dialect":"m68k_elf_as","filter":{"store":3,"generation":"1048577"}}
+```
+
+Assemble a complete source file, then compare the binary with the manifest
+of the same unit (tested with Binutils 2.44 and 2.47):
+
+```sh
+m68k-elf-as -m68000 -o /tmp/main.o /tmp/main.s
+m68k-elf-objcopy -O binary /tmp/main.o /tmp/main.bin
+```
+
+- The source starts with `.arch 68000`, `.text` and `.org 0`. No statement
+  refers to a symbol, so no linker is needed.
+- Instructions are lower case, as in `move.w 0x00A11100:l,%d0`. Registers have
+  the `%` prefix, numbers start with `0x`, and an absolute address ends in
+  `:w` or `:l`. Comments start with `|`.
+- Literal code uses `.word` at even offsets and `.byte` elsewhere. Typed data
+  uses `.word` and `.long` where it is intact and at an even offset.
+
+The checks that vasm code goes through come first. These encodings also stay
+literal, with the text in a comment and an `unverified_encoding` loss, because
+GNU `as` would relax, rewrite or reject them:
+
+- Branches and other PC-relative operands, zero displacements such as
+  `(0,A0)`, set bits that the CPU ignores in an index extension or a byte
+  immediate, and `MOVEM` without registers.
+- `ADD`, `SUB`, `CMP`, `AND` and `OR` of an immediate to a data register, which
+  become `ADDI`, `SUBI`, `CMPI`, `ANDI` and `ORI`.
+- `MOVE.L` of an immediate from -128 to 127 to a data register, which becomes
+  `MOVEQ`.
+
+Code of the Z80, SH-2 and SSP1601 is literal with an `unmatched_producer` loss.
 
 ## Scripts
 

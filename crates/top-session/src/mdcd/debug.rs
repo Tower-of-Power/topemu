@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Debugger of the live Mega CD session.
 //!
-//! One observer carries rules, steps, the instruction trace, Word RAM writers
-//! and CPU coverage. With no active debugger feature the session stays on
+//! One observer carries rules, steps, the instruction trace, Word RAM writers,
+//! CPU coverage and the CDC history. With no active debugger feature the session stays on
 //! the ordinary Play path.
 //!
 //! Debug master IDs are 0 main 68000, 1 Z80, 6 SSP1601 (SVP only), 7 sub
 //! 68000. Access rules match the address the CPU issues, so a mirror needs a
 //! rule of its own. A long access is two word cycles.
 
+pub(crate) mod cdc;
 pub(crate) mod cdl;
 pub(crate) mod writers;
 use alloc::{borrow::Cow, boxed::Box, collections::BTreeMap, string::String, sync::Arc, vec::Vec};
@@ -339,6 +340,7 @@ pub(crate) struct McdObserver {
     writers: Option<WordWriters>,
     capture: Option<Capture>,
     cdl: Option<RefCell<Box<cdl::Run>>>,
+    cdc: Option<Box<cdc::Pass>>,
 }
 
 impl McdObserver {
@@ -438,6 +440,16 @@ impl Observer for McdObserver {
         }
         if let Some(run) = &mut self.cdl {
             run.get_mut().word(access);
+        }
+    }
+
+    fn wants_mcd_cdc(&self) -> bool {
+        self.cdc.is_some()
+    }
+
+    fn mcd_cdc(&mut self, event: &top_core::observe::mcd::CdcEvent) {
+        if let Some(pass) = &mut self.cdc {
+            pass.push(*event);
         }
     }
 
@@ -561,6 +573,7 @@ impl Rewind for McdObserver {
         Option<WordWriterMark>,
         Option<CaptureMark>,
         Option<cdl::Mark>,
+        Option<cdc::Mark>,
     );
 
     fn mark(&mut self) -> Self::Mark {
@@ -576,10 +589,14 @@ impl Rewind for McdObserver {
                 registers: capture.registers,
             }),
             self.cdl.as_mut().map(|run| run.get_mut().mark()),
+            self.cdc.as_deref().map(cdc::Pass::mark),
         )
     }
 
-    fn rewind(&mut self, (writers, capture, cdl): &Self::Mark) {
+    fn rewind(&mut self, (writers, capture, cdl, cdc): &Self::Mark) {
+        if let Some((pass, mark)) = self.cdc.as_mut().zip(cdc.as_ref()) {
+            pass.rewind(mark);
+        }
         if let Some((run, mark)) = self.cdl.as_mut().zip(cdl.as_ref()) {
             run.get_mut().rewind(mark);
         }
@@ -605,6 +622,7 @@ pub(crate) struct McdDebugger {
     equality: Option<Slot<CdMachine>>,
     trace: Option<TraceBuffer>,
     pub(super) cdl: Option<cdl::Log>,
+    pub(crate) cdc: cdc::Recorder,
     cdl_epoch: u64,
     cdl_access: Option<Arc<()>>,
     trace_epoch: u64,
@@ -623,6 +641,7 @@ impl Default for McdDebugger {
                 writers: None,
                 capture: None,
                 cdl: None,
+                cdc: None,
             },
             TableKind::Fast,
         );
@@ -634,6 +653,7 @@ impl Default for McdDebugger {
             equality: None,
             trace: None,
             cdl: None,
+            cdc: cdc::Recorder::default(),
             cdl_access: None,
             cdl_epoch: 0,
             trace_epoch: 0,
@@ -654,7 +674,7 @@ impl McdDebugger {
 
     /// Whether the next field needs the observed run.
     pub(crate) fn active(&self) -> bool {
-        self.armed() || self.trace.is_some() || self.cdl.is_some()
+        self.armed() || self.trace.is_some() || self.cdl.is_some() || self.cdc.running()
     }
 
     /// A Play field ran, or is about to: observation has a gap here.
@@ -936,6 +956,7 @@ pub(crate) fn play(
         .as_mut()
         .and_then(|log| log.run.take())
         .map(RefCell::new);
+    debug.exec.obs.cdc = debug.cdc.begin(from);
     let outcome = system.run_stoppable(
         &mut debug.exec,
         target,
@@ -951,6 +972,7 @@ pub(crate) fn play(
     if let Some((log, run)) = debug.cdl.as_mut().zip(debug.exec.obs.cdl.take()) {
         log.retain(system, run.into_inner());
     }
+    debug.cdc.retain(system.cut(), debug.exec.obs.cdc.take());
     debug.commit_trace(system);
     let cut = system.cut();
     let mut reason = match outcome {
@@ -1278,6 +1300,27 @@ impl NativeSession<MdCd> {
 }
 
 impl MdProbeExt for NativeSession<MdCd> {
+    fn md_set_cdc_provenance(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_debugger()?;
+        if enabled {
+            let cut = self.cut();
+            self.debugger()?.cdc.start(cut);
+            return Ok(());
+        }
+        let overlays = self.cd_pins().ok().map(|pins| &pins.overlays);
+        let debug = self.staging.debug.as_ref();
+        let joins = debug.and_then(|debug| debug.cdc.joins(overlays));
+        self.debugger()?.cdc.stop(joins);
+        Ok(())
+    }
+
+    fn md_cdc_provenance(&self) -> Result<top_host_api::MdCdcProvenance, DebugError> {
+        self.admit_debugger()?;
+        let debug = self.staging.debug.as_ref().ok_or(DebugError::Unavailable)?;
+        let overlays = self.cd_pins().ok().map(|pins| &pins.overlays);
+        debug.cdc.view(self.cut(), overlays)
+    }
+
     fn md_label_key(
         &self,
         id: top_host_api::evidence::StoreId,

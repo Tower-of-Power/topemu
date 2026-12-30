@@ -414,9 +414,9 @@ fn observed_graph(prefix: &Prefix) -> AnalyzedGraph {
 }
 
 pub(crate) fn v2(args: &Args, graph: bool) -> Result<bool> {
-    if args.has("dialect") && !args.text("format").is_some_and(layout::is_source) {
+    if args.has("dialect") && !layout::is_source(args.text("format")) {
         return Err(ToolError::new(
-            "dialect requires format vasm, asl or asm68k.",
+            "dialect requires format vasm, asl, asm68k or gnu_as.",
         ));
     }
     match args.int("version").unwrap_or(1) {
@@ -441,11 +441,11 @@ pub(crate) fn v2(args: &Args, graph: bool) -> Result<bool> {
                 !(matches!(
                     (graph, format),
                     (_, "json") | (false, "mesen" | "bizhawk") | (true, "sega2asm")
-                ) || graph && layout::is_unit(format))
+                ) || graph && layout::is_unit(Some(format)))
             }) =>
         {
             Err(ToolError::new(
-                "Version 2 requires JSON and physical filters. cdl.export also accepts mesen or bizhawk and disasm.export also accepts layout, vasm, asl, asm68k or sega2asm.",
+                "Version 2 requires JSON and physical filters. cdl.export also accepts mesen or bizhawk and disasm.export also accepts layout, vasm, asl, asm68k, gnu_as or sega2asm.",
             ))
         }
         2 if matches!(args.text("format"), Some("mesen" | "bizhawk"))
@@ -737,7 +737,11 @@ impl Prefix {
     // Sparse CD installations have no whole-image label table. Match each
     // observed region start to its own retained installation after analysis.
     fn analyze(&self, input: &AnalysisInput<'_>) -> AnalysisResult {
-        let mut result = top_probe::analyze::analyze_with_extents(input, &self.extents());
+        let mut result = top_probe::analyze::analyze_with_extents(
+            input,
+            &self.extents(),
+            self.md_history.is_some(),
+        );
         if !self.overlays.is_empty() && !self.qualified.is_empty() {
             for region in &mut result.regions {
                 let at = &region.location;
@@ -805,6 +809,18 @@ impl Prefix {
             .binary_search_by_key(&(store, generation), |i| (i.store, i.generation))
             .ok()?;
         self.images.get(i)
+    }
+
+    /// Physical start and length of the bytes a window can map. MD RAM
+    /// generations contain only the observed beat: a window is anchored there
+    /// and never extends into another installation.
+    fn mapped_extent(&self, store: StoreId, generation: u64) -> Option<(u64, u64)> {
+        if let Some(image) = self.image(store, generation) {
+            return Some((0, image.bytes.len() as u64));
+        }
+        self.md_history.as_ref()?;
+        let piece = self.overlays.get(&(store, generation))?;
+        Some((piece.span.start, piece.bytes.len() as u64))
     }
 
     fn writable(
@@ -1557,7 +1573,7 @@ fn export_scope(
     if !args.has("scope") {
         return Ok(None);
     }
-    if !args.text("format").is_some_and(layout::is_unit) {
+    if !layout::is_unit(args.text("format")) {
         return Err(invalid_filter());
     }
     let scope = crate::symbols::checked_scope(session, args)?.scope;
@@ -1959,8 +1975,8 @@ fn parse_windows(args: &Args, prefix: &Prefix) -> Result<Vec<MappingWindow>> {
         if !prefix.planes.contains(&EvidencePlane { producer, store }) {
             return Err(ToolError::new("Unsupported plane in `windows`."));
         }
-        let image = prefix
-            .image(store, generation)
+        let (start, len) = prefix
+            .mapped_extent(store, generation)
             .ok_or_else(|| ToolError::new("Unselected image generation in `windows`."))?;
         let w = MappingWindow {
             producer,
@@ -1972,9 +1988,7 @@ fn parse_windows(args: &Args, prefix: &Prefix) -> Result<Vec<MappingWindow>> {
             physical_start,
             unit: desc.unit,
         };
-        if w.physical_end()
-            .is_none_or(|end| end > image.bytes.len() as u64)
-        {
+        if physical_start < start || w.physical_end().is_none_or(|end| end > start + len) {
             return Err(ToolError::new(
                 "Mapping window exceeds selected image bounds.",
             ));
@@ -2029,10 +2043,10 @@ fn parse_v2_seeds(args: &Args, prefix: &Prefix) -> Result<Vec<Seed>> {
         if !prefix.planes.contains(&EvidencePlane { producer, store }) {
             return Err(ToolError::new("Unsupported plane in `entry_points`."));
         }
-        let image = prefix
-            .image(store, generation)
+        let (start, len) = prefix
+            .mapped_extent(store, generation)
             .ok_or_else(|| ToolError::new("Unselected image generation in `entry_points`."))?;
-        if offset >= image.bytes.len() as u64 {
+        if offset < start || offset - start >= len {
             return Err(ToolError::new("Entry point offset exceeds image bounds."));
         }
         let logical = logical_val
@@ -2199,15 +2213,7 @@ fn flat_window_for(
         return None;
     };
     let isa = Isa::from_name(isa)?;
-    // MD RAM generations contain only the observed beat. Anchor the
-    // alias at that beat and never extend it into another installation.
-    let (physical_start, len) = if let Some(image) = prefix.image(store, generation) {
-        (0, image.bytes.len() as u64)
-    } else {
-        prefix.md_history.as_ref()?;
-        let piece = prefix.overlays.get(&(store, generation))?;
-        (piece.span.start, piece.bytes.len() as u64)
-    };
+    let (physical_start, len) = prefix.mapped_extent(store, generation)?;
     let base = u64::try_from(delta + i128::from(physical_start)).ok()?;
     if len == 0 {
         return None;
@@ -2314,7 +2320,7 @@ fn analysis_summary_json(
 }
 
 // A caller may supply a logical alias for a revision absent from the
-// capture. Only caller seeds in full images can establish a flat mapping.
+// capture. Only caller seeds can establish a flat mapping.
 // Keep the gap containing each seed bounded by any known windows.
 fn add_seed_windows(prefix: &Prefix, seeds: &[Seed], windows: &mut Vec<MappingWindow>) {
     if seeds.is_empty() {
@@ -2564,10 +2570,7 @@ fn analyzed_document<'a>(
 /// A Mega Drive unit shows every imported name of its store, so a cursor must
 /// not continue across a change of the names.
 fn bind_symbols(prefix: &Prefix, args: &Args, revision: u64, effective: &mut Value) {
-    if prefix.md_history.is_some()
-        && revision != 0
-        && args.text("format").is_some_and(layout::is_unit)
-    {
+    if prefix.md_history.is_some() && revision != 0 && layout::is_unit(args.text("format")) {
         effective["symbol_revision"] = revision.into();
     }
 }
@@ -2628,7 +2631,7 @@ fn check_overlay_format(args: &Args, prefix: &Prefix, filter: &Filter) -> Result
     let supported = match args.text("format") {
         None | Some("json") => true,
         Some("sega2asm" | "bizhawk") => prefix.md_history.is_some(),
-        Some(format) => layout::is_unit(format),
+        format => layout::is_unit(format),
     };
     if !supported
         && prefix.overlays.keys().any(|&(store, g)| {
@@ -2687,7 +2690,7 @@ pub(crate) fn export(
         (output, path.map(|_| bytes))
     } else if args.text("format") == Some("sega2asm") {
         sega2asm::export(frozen, projection, &filter, &snapshot, path.is_some())?
-    } else if let Some(format) = args.text("format").filter(|f| layout::is_unit(f)) {
+    } else if let Some(format) = args.text("format").filter(|&f| layout::is_unit(Some(f))) {
         let (built, image) =
             build_layout(prefix, projection, &filter, scope, &session.symbols.names)?;
         if format == "layout" {

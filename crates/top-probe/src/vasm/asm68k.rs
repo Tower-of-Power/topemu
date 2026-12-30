@@ -43,7 +43,10 @@
 
 use alloc::{borrow::Cow, string::String};
 
-use super::{Data, Syntax, m68k};
+use super::{
+    Data, Syntax,
+    m68k::{has_immediate_form, statement, word},
+};
 use crate::{analyze::Isa, listing::ListingRow};
 
 pub(super) const M68K: Syntax = Syntax {
@@ -51,6 +54,7 @@ pub(super) const M68K: Syntax = Syntax {
     format: "asm68k",
     isa: Isa::M68k,
     header: "    opt ae-,op-,os-,ow-,oz-,oaq-,osq-,omq-\n    org 0\n",
+    comment: ';',
     byte: Data::new("dc.b", "$", ""),
     word: Some(Data::new("dc.w", "$", "")),
     long: Some(Data::new("dc.l", "$", "")),
@@ -60,14 +64,11 @@ pub(super) const M68K: Syntax = Syntax {
 };
 
 fn encode(row: &ListingRow<'_>) -> Option<Cow<'static, str>> {
-    let op = m68k::word(row, 0)?;
-    // Lines 8, 9, B, C and D with an immediate source and a Dn destination.
-    let immediate_form =
-        matches!(op >> 12, 8 | 9 | 0xb..=0xd) && op & 0x013f == 0x003c && op & 0x00c0 != 0x00c0;
+    let text = statement(row)?;
+    let op = word(row.bytes, 0)?;
     let last_bit = if op & 0x38 == 0 { 31 } else { 7 };
-    let wrapped_bit = op >> 8 == 8 && m68k::word(row, 1).is_some_and(|bit| bit > last_bit);
-    (m68k::is_complete(row) && !immediate_form && !wrapped_bit)
-        .then(|| Cow::Owned(displacements(&m68k::sign_extended(&row.instruction))))
+    let wrapped_bit = op >> 8 == 8 && word(row.bytes, 1).is_some_and(|bit| bit > last_bit);
+    (!has_immediate_form(op) && !wrapped_bit).then(|| Cow::Owned(displacements(&text)))
 }
 
 /// `(4,A0)` becomes `4(A0)` and `(-2,A0,D1.W)` becomes `-2(A0,D1.W)`.

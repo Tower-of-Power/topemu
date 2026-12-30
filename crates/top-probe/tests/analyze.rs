@@ -1941,6 +1941,7 @@ fn sparse_decoding_needs_a_whole_window_inside_one_generation() {
                 limits: AnalysisLimits::default(),
             },
             &pieces,
+            true,
         )
     };
     assert_eq!(run(1, 2).stats.instructions_decoded, 0);
@@ -1958,4 +1959,60 @@ fn sparse_decoding_needs_a_whole_window_inside_one_generation() {
             .iter()
             .any(|r| r.location.start == pc + 2 && r.evidence == Evidence::StaticReachable)
     );
+}
+
+#[test]
+fn an_isolated_installation_keeps_its_branch_targets() {
+    use top_probe::analyze::{ObservedExtents, analyze_with_extents};
+
+    let pc = 0x1000;
+    let pieces = ObservedExtents::from([
+        ((RAM_ID, 1), (pc, &[0x60, 2][..])), // BRA.S pc+4
+        ((RAM_ID, 2), (pc + 4, &[0x4e, 0x75][..])),
+    ]);
+    let windows = [
+        flat_window(M68K_ID, RAM_ID, 1, Some(1), pc, 2, pc),
+        flat_window(M68K_ID, RAM_ID, 2, Some(1), pc + 4, 2, pc + 4),
+    ];
+    let run = |isolated| {
+        analyze_with_extents(
+            &AnalysisInput {
+                producers: &[M68K],
+                stores: &[StoreDescriptor {
+                    id: RAM_ID,
+                    name: "Program RAM",
+                    byte_len: 0x2000,
+                }],
+                planes: &[EvidencePlane {
+                    producer: M68K_ID,
+                    store: RAM_ID,
+                }],
+                images: &[],
+                windows: &windows,
+                observed_claims: &[ObservedClaim {
+                    producer: M68K_ID,
+                    store: RAM_ID,
+                    generation: 1,
+                    start: pc,
+                    end: pc + 1,
+                    logical: windows[0].logical_alias(pc),
+                    kind: ObservedClaimKind::Opcode,
+                    hits: Some(1),
+                }],
+                seeds: &[],
+                observed_edges: &[],
+                seed_filter: None,
+                limits: AnalysisLimits::default(),
+            },
+            &pieces,
+            isolated,
+        )
+    };
+    let shared = run(false);
+    assert_eq!(shared.stats.instructions_decoded, 2);
+    assert_eq!(shared.xrefs.len(), 1);
+    let isolated = run(true);
+    assert_eq!(isolated.stats.instructions_decoded, 1);
+    assert!(isolated.xrefs.is_empty());
+    assert_eq!(isolated.losses[&(LossReason::Unmapped, LossUnit::Xref)], 1);
 }

@@ -8,6 +8,8 @@ use top_host_api::{
     CoreSession, ExecutionPhase, FrameOutputs, RunControl, RunOutcome as HostOutcome, VideoOut,
 };
 
+mod cdc_disc;
+
 struct Discard;
 impl top_host_api::AudioSink for Discard {
     fn push(&mut self, _: top_host_api::PcmBatch<'_>) {}

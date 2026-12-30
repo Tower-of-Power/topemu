@@ -1,0 +1,230 @@
+// SPDX-License-Identifier: MPL-2.0
+//! `mcd.cdc_provenance` over a synthetic disc on both boards.
+
+use std::{cell::RefCell, num::NonZeroU64};
+
+use serde_json::{Value, json};
+use top_core::S32xCdFirmware;
+use top_session::{MdSettings, X32CD_PROFILE_KEY};
+
+use super::{call, machine::TestMachine};
+use crate::{LoadRequest, Machine, Opener, Result, Server};
+
+#[path = "../../../top-session/tests/support/mcd_cdc.rs"]
+mod disc;
+
+const TOOL: &str = "mcd.cdc_provenance";
+
+struct Discs;
+
+impl Opener for Discs {
+    fn open(&mut self, request: &LoadRequest) -> Result<Box<dyn Machine>> {
+        let mut settings = MdSettings::default();
+        let discs = vec![disc::disc()];
+        if request.system.as_deref() == Some("32xcd") {
+            settings.add_x32cd_options();
+            settings.select(X32CD_PROFILE_KEY, "exact").unwrap();
+            let firmware = S32xCdFirmware {
+                cd: disc::bios(),
+                adapter: disc::adapter(),
+            };
+            let core = settings
+                .load_x32cd_disc(firmware, discs, Some(0), NonZeroU64::MIN)
+                .unwrap();
+            return Ok(Box::new(TestMachine {
+                system: "32X CD",
+                core: RefCell::new(core),
+                audio: Vec::new(),
+                cut_of: |session| session.cut(),
+                digests_of: |session| session.digests(),
+            }));
+        }
+        let mut core = settings
+            .load_disc_set(disc::bios(), false, NonZeroU64::MIN, discs, Some(0))
+            .unwrap();
+        if request.path == std::path::Path::new("integrity") {
+            core.set_integrity_mode(true).unwrap();
+        }
+        Ok(Box::new(TestMachine {
+            system: "Mega CD",
+            core: RefCell::new(core),
+            audio: Vec::new(),
+            cut_of: |session| session.cut(),
+            digests_of: |session| session.digests(),
+        }))
+    }
+}
+
+fn open(path: &str, system: &str) -> Server {
+    let mut server = Server::new(Box::new(Discs));
+    call(
+        &mut server,
+        "session.load_rom",
+        json!({"path":path, "system":system}),
+    )
+    .unwrap();
+    server
+}
+
+/// Capture the whole program. The CPU evidence starts just before the first
+/// transfer, so that the seek does not fill it. It leaves the Sub out, whose
+/// fetches would push the DMA out of the bounded overlay history.
+fn captured(system: &str) -> Server {
+    let mut server = open("disc", system);
+    let refused = call(&mut server, TOOL, json!({})).unwrap_err();
+    assert!(refused.contains("action=start"), "{refused}");
+    let started = call(&mut server, TOOL, json!({"action":"start"})).unwrap();
+    assert_eq!(started["schema"], "topemu.mcd.cdc-provenance/1");
+    assert_eq!(started["running"], true);
+    assert_eq!(started["records"], json!([]));
+    call(
+        &mut server,
+        "breakpoint.create",
+        json!({"cpu":"mcd-m68k", "address":disc::drain_pc()}),
+    )
+    .unwrap();
+    let frames = json!({"frames":disc::FIELDS});
+    let run = call(&mut server, "run.step_frames", frames).unwrap();
+    assert_eq!(run["breakpoint_hit"]["pc"], disc::drain_pc(), "{run}");
+    call(&mut server, "cdl.start", json!({"cpu":"m68k"})).unwrap();
+    call(&mut server, "run.step_frames", json!({"frames":3})).unwrap();
+    server
+}
+
+fn rows(page: &Value) -> &[Value] {
+    page["records"].as_array().unwrap()
+}
+
+/// Sequence numbers one filter selects.
+fn select(server: &mut Server, args: Value) -> Vec<String> {
+    let page = call(server, TOOL, args).unwrap();
+    rows(&page)
+        .iter()
+        .map(|row| row["seq"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn both_boards_page_filter_and_join_disc_transfers() {
+    for system in ["megacd", "32xcd"] {
+        let mut server = captured(system);
+        let all = call(&mut server, TOOL, json!({})).unwrap();
+        assert_eq!(rows(&all).len(), disc::ROUTES.len(), "{all}");
+        assert_eq!(all["counters"]["dropped"], "0");
+        for (row, (kind, lba, offset, bytes)) in rows(&all).iter().zip(disc::ROUTES) {
+            assert_eq!(row["kind"], kind.name());
+            assert_eq!(row["bytes"], bytes);
+            assert_eq!(row["source"]["lba"], lba);
+            assert_eq!(row["source"]["offset"], offset);
+        }
+        let split = &rows(&all)[6]["destination"];
+        assert_eq!(
+            *split,
+            json!({"store":14, "start":0x402, "end":0x420, "interleaved":true})
+        );
+        assert_eq!(rows(&all)[4]["destination"], Value::Null);
+
+        let mut paged = Vec::new();
+        let mut args = json!({"limit":3});
+        loop {
+            let page = call(&mut server, TOOL, args.clone()).unwrap();
+            paged.extend_from_slice(rows(&page));
+            if page["page"]["next"].is_null() {
+                break;
+            }
+            args["cursor"] = page["page"]["next"].clone();
+        }
+        assert_eq!(paged, rows(&all));
+
+        for (filter, wanted) in [
+            (json!({"kind":"pcm_dma"}), vec!["3"]),
+            (json!({"store":14}), vec!["1", "2", "6"]),
+            (json!({"store":14,"start":0x1010,"end":0x1011}), vec!["2"]),
+            // The other bank of split Word RAM is between the bytes.
+            (json!({"store":14,"start":0x404,"end":0x406}), vec![]),
+            (json!({"lba_start":17,"lba_end":18}), vec!["2"]),
+            (json!({"lba_start":-150,"lba_end":0}), vec![]),
+            (
+                json!({"lba_start":"-1","lba_end":18, "store":14}),
+                vec!["1", "2", "6"],
+            ),
+        ] {
+            assert_eq!(select(&mut server, filter.clone()), wanted, "{filter}");
+        }
+
+        let run = &rows(&all)[0]["generations"]["runs"][0];
+        assert_eq!(run["offset"], 0, "{all}");
+        let id = json!({"segment":run["segment"], "generation":run["first"]});
+        assert_eq!(select(&mut server, id.clone()), ["0"]);
+        let image = call(&mut server, "mcd.overlays", id).unwrap();
+        assert_eq!(rows(&image)[0]["start"], "32768", "{image}");
+        assert_eq!(all["overlays"], run["segment"]);
+    }
+}
+
+#[test]
+fn sectors_report_validity_and_a_stop_freezes_the_history() {
+    let mut server = captured("megacd");
+    let args = json!({"stream":"sectors", "lba_start":16, "lba_end":18});
+    let page = call(&mut server, TOOL, args.clone()).unwrap();
+    assert_eq!(rows(&page).len(), 2, "{page}");
+    for (row, valid) in rows(&page).iter().zip([true, false]) {
+        assert_eq!(row["block"]["format"], "mode1");
+        assert_eq!(row["block"]["error_free"], valid, "{page}");
+        assert_eq!(row["ring"]["bytes"], 2352);
+    }
+    assert_eq!(rows(&page)[0]["block"]["header"], "00021601");
+
+    let first = call(&mut server, TOOL, json!({"limit":1})).unwrap();
+    for bad in [
+        json!({"action":"start", "cursor":first["page"]["next"]}),
+        json!({"action":"start", "segment":"1", "generation":"1"}),
+        json!({"action":"stop", "cursor":"0:1"}),
+        json!({"action":"stop", "segment":"99", "generation":"1"}),
+        json!({"action":"stop", "limit":0}),
+    ] {
+        assert!(call(&mut server, TOOL, bad.clone()).is_err(), "{bad}");
+        let after = call(&mut server, TOOL, json!({"limit":1})).unwrap();
+        assert_eq!(after, first, "{bad}");
+    }
+    let cursor = first["page"]["next"].clone();
+    let frozen = call(&mut server, TOOL, json!({"action":"stop"})).unwrap();
+    assert_eq!(frozen["running"], false);
+    call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    let later = call(&mut server, TOOL, json!({})).unwrap();
+    assert_eq!(later["cut"], frozen["cut"]);
+    assert_eq!(rows(&later).len(), rows(&frozen).len());
+
+    for bad in [
+        json!({"action":"clear"}),
+        json!({"stream":"files"}),
+        json!({"kind":"dma"}),
+        json!({"start":0, "end":4}),
+        json!({"store":14, "start":4}),
+        json!({"lba_start":4, "lba_end":4}),
+        json!({"lba_start":-1, "lba_end":-2}),
+        json!({"generation":"1"}),
+        json!({"stream":"sectors", "store":14}),
+        json!({"limit":0}),
+        json!({"limit":129}),
+    ] {
+        assert!(call(&mut server, TOOL, bad.clone()).is_err(), "{bad}");
+    }
+    for bad in ["nowhere", "1:x"] {
+        let refused = call(&mut server, TOOL, json!({"cursor":bad})).unwrap_err();
+        assert!(refused.contains("Invalid CDC cursor"), "{refused}");
+    }
+
+    let fresh = call(&mut server, TOOL, json!({"action":"start"})).unwrap();
+    assert_ne!(fresh["segment"], frozen["segment"]);
+    assert_eq!(rows(&fresh).len(), 0);
+    assert!(call(&mut server, TOOL, json!({"cursor":cursor})).is_err());
+}
+
+#[test]
+fn integrity_mode_refuses_the_tool() {
+    let mut server = open("integrity", "megacd");
+    for action in ["view", "start", "stop"] {
+        assert!(call(&mut server, TOOL, json!({"action":action})).is_err());
+    }
+}

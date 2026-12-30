@@ -7,16 +7,13 @@
 //!
 //! 1. `padding off` keeps odd-length data in place. `supmode on` admits
 //!    privileged 68000 instructions without a warning.
-//! 2. AS picks the size of a branch and removes a zero displacement, so no
-//!    relative operand and no `(0,An)` is spelled out.
-//! 3. AS clears the ignored bits of a brief index extension word, of the
-//!    high byte of a byte immediate and of a static bit number. It rejects a
-//!    MOVEM without registers. Such encodings stay literal.
-//! 4. `$8000.W` to `$FFFF.W` need their sign-extended spelling.
-//! 5. A Z80 number starts with a digit and ends in `h`. JR and DJNZ stay
+//! 2. AS picks the size of a branch, removes a zero displacement, clears
+//!    ignored bits and rejects an empty MOVEM. It needs the sign-extended
+//!    spelling of `$8000.W` to `$FFFF.W`. See the `m68k` module.
+//! 3. A Z80 number starts with a digit and ends in `h`. JR and DJNZ stay
 //!    literal, as do SLL, the ED aliases, redundant prefixes and the
 //!    undocumented halves of IX and IY.
-//! 6. The Z80 target ends at `$FFFF`. AS stops with an address overflow
+//! 4. The Z80 target ends at `$FFFF`. AS stops with an address overflow
 //!    beyond that.
 //!
 //! Method: every opcode word with ten extension patterns, and every Z80
@@ -31,7 +28,7 @@
 
 use alloc::{borrow::Cow, string::String};
 
-use super::{Data, Syntax, m68k};
+use super::{Data, Syntax, m68k::statement};
 use crate::{analyze::Isa, listing::ListingRow};
 
 pub(super) const M68K: Syntax = Syntax {
@@ -39,12 +36,13 @@ pub(super) const M68K: Syntax = Syntax {
     format: "asl",
     isa: Isa::M68k,
     header: "    cpu 68000\n    supmode on\n    padding off\n    org 0\n",
+    comment: ';',
     byte: Data::new("dc.b", "$", ""),
     word: Some(Data::new("dc.w", "$", "")),
     long: Some(Data::new("dc.l", "$", "")),
     code_words: true,
     max_image: None,
-    encode: motorola,
+    encode: m68k,
 };
 
 pub(super) const Z80: Syntax = Syntax {
@@ -52,6 +50,7 @@ pub(super) const Z80: Syntax = Syntax {
     format: "asl",
     isa: Isa::Z80,
     header: "    cpu z80\n    org 0\n",
+    comment: ';',
     byte: Data::new("db", "0", "h"),
     word: None,
     long: None,
@@ -60,8 +59,8 @@ pub(super) const Z80: Syntax = Syntax {
     encode: z80,
 };
 
-fn motorola(row: &ListingRow<'_>) -> Option<Cow<'static, str>> {
-    m68k::is_complete(row).then(|| Cow::Owned(m68k::sign_extended(&row.instruction)))
+fn m68k(row: &ListingRow<'_>) -> Option<Cow<'static, str>> {
+    statement(row).map(Cow::Owned)
 }
 
 fn z80(row: &ListingRow<'_>) -> Option<Cow<'static, str>> {

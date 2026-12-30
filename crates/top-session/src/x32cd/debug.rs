@@ -190,6 +190,26 @@ impl NativeSession<S32xCd> {
 }
 
 impl MdProbeExt for NativeSession<S32xCd> {
+    fn md_set_cdc_provenance(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_x32cd_debugger()?;
+        if enabled {
+            let cut = self.cut();
+            self.staging.debugger.as_mut().unwrap().cdc.start(cut);
+            return Ok(());
+        }
+        let overlays = self.joint_pins().ok().map(|pins| &pins.overlays);
+        let joins = self.staging.debugger.as_ref().unwrap().cdc.joins(overlays);
+        self.staging.debugger.as_mut().unwrap().cdc.stop(joins);
+        Ok(())
+    }
+
+    fn md_cdc_provenance(&self) -> Result<top_host_api::MdCdcProvenance, DebugError> {
+        self.admit_x32cd_debugger()?;
+        let debug = self.staging.debugger.as_ref().unwrap();
+        let overlays = self.joint_pins().ok().map(|pins| &pins.overlays);
+        debug.cdc.view(self.cut(), overlays)
+    }
+
     fn md_label_key(
         &self,
         id: top_host_api::evidence::StoreId,

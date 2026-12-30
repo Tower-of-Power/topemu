@@ -1081,9 +1081,9 @@ pub(crate) const TOOLS: &[Tool] = &[
             Param::new(
                 "format",
                 Kind::Text,
-                "json, text or asm in v1; json, layout (placement manifest), vasm, asl or asm68k (byte-exact source) or sega2asm (Mega Drive YAML project) in v2. Defaults to json.",
+                "json, text or asm in v1; json, layout (placement manifest), vasm, asl, asm68k or gnu_as (byte-exact source) or sega2asm (Mega Drive YAML project) in v2. Defaults to json.",
             ),
-            Param::new("dialect", Kind::Text, "Required for vasm (vasmm68k_mot or vasmz80_std), asl (asl_68000 or asl_z80) and asm68k (asm68k_68000)."),
+            Param::new("dialect", Kind::Text, "Required for vasm (vasmm68k_mot or vasmz80_std), asl (asl_68000 or asl_z80), asm68k (asm68k_68000) and gnu_as (m68k_elf_as)."),
             Param::new("path", Kind::Text, "File for the full export."),
             Param::new(
                 "max_regions",
@@ -1329,6 +1329,24 @@ pub(crate) const TOOLS: &[Tool] = &[
         "Read one Neo Geo CPU's observed transfer journal. Never starts observation.",
         &[CPU, LOG_FROM, LOG_LIMIT],
         neo_debug::call_history,
+    ),
+    tool(
+        "mcd.cdc_provenance",
+        "Trace Mega CD or 32X CD disc bytes through the CDC ring into PRG RAM, Word RAM, PCM RAM or a CPU host port. Start with action=start.",
+        &[
+            Param::new("action", Kind::Text, "view (default), start (replaces the history) or stop (freezes it)."),
+            Param::new("stream", Kind::Text, "transfers (default) or sectors."),
+            Param::new("kind", Kind::Text, "Transfer strobe: main_host, sub_host, pcm_dma, prg_dma or word_dma."),
+            Param::new("store", Kind::Integer, "Physical destination store ID: 10 PRG RAM, 12 PCM RAM, 14 Word RAM."),
+            Param::new("start", Kind::Integer, "First physical destination byte. Supply with store and end."),
+            Param::new("end", Kind::Integer, "Exclusive physical destination end."),
+            Param::new("lba_start", Kind::Signed, "First source LBA (inclusive). Negative in the pregap, where frame 149 is -1."),
+            Param::new("lba_end", Kind::Signed, "Exclusive source LBA end, also signed."),
+            ngcd::SEGMENT, ngcd::GENERATION,
+            Param::new("cursor", Kind::Text, "Continuation from a page of the same stream and filters. Not valid with start."),
+            Param::new("limit", Kind::Integer, "Rows per page, 1 to 128 (default 64)."),
+        ],
+        crate::md_cdc::provenance,
     ),
     tool(
         "mcd.overlays",

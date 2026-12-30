@@ -444,6 +444,7 @@ impl NativeSession<S32xCd> {
         });
         if let Some(debug) = &mut self.staging.debugger {
             debug.reset_timeline();
+            debug.cdc.reset_timeline(self.system.cut());
         }
         self.staging.prefix = None;
         self.staging.pending_pcb.clear();
@@ -1284,6 +1285,7 @@ mod tests {
     };
     use top_host_api::{AudioSink as HostAudioSink, Effect, EffectSink};
 
+    mod cdc_disc;
     mod cdl;
     mod rewind;
 

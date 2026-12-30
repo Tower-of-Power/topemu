@@ -1915,6 +1915,12 @@ pub trait Observer {
     }
     /// Mega CD Word RAM after arbitration and pixel priority.
     fn mcd_word(&mut self, _: &observe::mcd::WordAccess) {}
+    /// Enables the Mega CD CDC ring stream ([`Observer::mcd_cdc`]).
+    fn wants_mcd_cdc(&self) -> bool {
+        false
+    }
+    /// Observed passes rewind this stream along with the rest of the observer.
+    fn mcd_cdc(&mut self, _: &observe::mcd::CdcEvent) {}
     /// The cartridge 32X also observes host RAM and the adapter ports.
     const MARS_ORIGINS: bool = false;
     fn sh2_origin(&mut self, _: u8, _: observe::Sh2Origin) {}
