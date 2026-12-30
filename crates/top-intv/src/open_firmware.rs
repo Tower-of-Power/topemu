@@ -280,7 +280,9 @@ pub static EXECUTIVE: [u16; EXECUTIVE_WORDS] = {
 /// the interrupt return. The search also covers data, so it can refuse a
 /// program by accident. It does not see computed calls, pages that are not
 /// mapped at power-on, or calls that link through R4 or R6: their words, 4 and
-/// a small number, are common in data.
+/// a small number, are common in data. Nor does it see calls into the extension
+/// ROM of an Intellivision II at `$0400`, where other consoles can have
+/// cartridge code.
 #[must_use]
 pub fn starts_here(read: impl Fn(u16) -> Option<u16>) -> bool {
     let boot_rom = [0x7000, 0x4800]
@@ -474,10 +476,10 @@ const fn shape(card: usize, x: usize, y: usize) -> bool {
         171 => across == 7 || down == 7,
         172 => across + down <= 8,
         // Fine and coarse chequers, rows, columns, dots.
-        173 => (x + y).is_multiple_of(2),
-        174 => (x / 2 + y / 2).is_multiple_of(2),
-        175 => y.is_multiple_of(2),
-        176 => x.is_multiple_of(2),
+        173 => (x + y) & 1 == 0,
+        174 => (x / 2 + y / 2) & 1 == 0,
+        175 => y & 1 == 0,
+        176 => x & 1 == 0,
         177 => x % 4 == 1 && y % 4 == 1,
         _ => false,
     }

@@ -224,9 +224,11 @@ fn boot_rom_starts_before_the_header_is_read() {
 fn a_reset_in_the_middle_of_a_game_starts_it_again() {
     // The handler also writes its count to a colour and to graphics RAM.
     let mut program = words();
-    program[0x47..0x4c].copy_from_slice(&[
+    program[0x47..0x4f].copy_from_slice(&[
         0x0240, 0x0028, // MVO R0, $0028
-        0x0240, 0x3800, // MVO R0, $3800
+        0x0001, // SDBD
+        0x02bc, 0x0000, 0x0038, // MVII #$3800, R4
+        0x0260, // MVO@ R0, R4
         0x00af, // MOVR R5, R7
     ]);
     let mut machine = start(BoardProfile::default(), Some(plug(program)));
