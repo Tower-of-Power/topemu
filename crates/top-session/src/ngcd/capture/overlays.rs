@@ -5,7 +5,7 @@
 //! A fetch pins its sample before any intervening write. Consumption joins
 //! that exact receipt, including across stops, without consulting the bus.
 
-use super::{DMA, DMA_STORES, MAIN, PLANES, PRODUCERS, ROWS, SOUND, STORES};
+use super::{DMA, DMA_STORES, MAIN, PLANES, PRODUCERS, ROWS, SOUND, STORES, loader::Name};
 use crate::{
     OverlayExtent, OverlayHistory, SparseCdl,
     evidence::{Boundary, Stage},
@@ -38,7 +38,8 @@ pub(super) const ROM: StoreId = NgcdDebugMemory::SystemRom.cycle_store();
 pub(super) struct Writer {
     pub(super) index: usize,
     pub(super) kind: TransferKind,
-    pub(super) pc: Option<u64>,
+    pub(super) pc: Option<u32>,
+    pub(super) name: Option<Name>,
     pub(super) source: Option<PhysicalSpan>,
 }
 
@@ -47,6 +48,7 @@ struct Receipt {
     event: EvidenceKey,
     writer: Option<TransferKind>,
     pc: Option<u64>,
+    name: Option<Name>,
     source: Option<PhysicalSpan>,
 }
 
@@ -123,7 +125,8 @@ impl Images {
             id,
             event,
             writer: input.map(|w| w.kind),
-            pc: input.and_then(|w| w.pc),
+            pc: input.and_then(|w| w.pc).map(u64::from),
+            name: input.and_then(|w| w.name),
             source: input.and_then(|w| w.source),
         });
         Some(id)
@@ -398,7 +401,19 @@ impl Images {
                     .filter(|r| r.occurrence == id)
                     .map(|r| r.span)
                     .collect();
+                let producer = match span.store {
+                    store if store == NgcdDebugMemory::Program.cycle_store() => Some(MAIN),
+                    store if store == NgcdDebugMemory::SoundRam.cycle_store() => Some(SOUND),
+                    _ => None,
+                };
+                let scope = producer
+                    .map(|cpu| {
+                        EvidenceView::new(&PRODUCERS, &STORES, &PLANES, &[], 0)?
+                            .location_scope(cpu, span.start, span, id)
+                    })
+                    .transpose()?;
                 Ok(NgcdOverlay {
+                    scope,
                     generation: image.generation,
                     span,
                     bytes,
@@ -407,7 +422,7 @@ impl Images {
                     writer: receipt.writer,
                     pc: receipt.pc,
                     source: receipt.source,
-                    label: None,
+                    label: receipt.name.map(Name::label),
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;

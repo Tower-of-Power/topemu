@@ -129,7 +129,10 @@
 //! 2. **K** — mcd-verificator at `b1a4194`, lines cited in the notes; `single-source` for interleave, cell permutation and stable ownership states.
 //! 3. **G/J/A/M** — Genesis Plus GX `gfx.c`, jgenesis `wordram.rs`, ares `bus-external.cpp`, `MegaCD_MiSTer` `ASIC.vhd` (pinned commits in `crate::gate` References).
 use super::gate::{Port, Unknown, merge};
-use top_bus::CycleReq;
+use top_bus::{
+    CycleReq,
+    observe::mcd::{WordLane, WordView},
+};
 use top_state::{MemBlock, pod_struct};
 
 #[allow(clippy::struct_excessive_bools)] // Independent gate-array latches.
@@ -270,8 +273,8 @@ impl Mode {
     fn mapping(self, port: Port, address: u32) -> Result<(usize, bool), Unknown> {
         let address = address as usize;
         let offset = address & 0x3fffe;
-        let physical = if self.split {
-            let bank = usize::from(self.main_bank != (port == Port::Sub));
+        let physical = if let Some(selected) = self.bank(port) {
+            let bank = usize::from(selected);
             if port == Port::Sub && address & 0x40000 == 0 {
                 return Ok((interleave(bank, offset / 2), true));
             }
@@ -293,32 +296,78 @@ impl Mode {
         Ok((physical, false))
     }
 
-    /// The physical bytes actually written, even when the new value equals the old byte.
-    pub fn written_bytes(self, port: Port, req: &CycleReq, old: u16) -> [Option<(usize, u8)>; 2] {
-        let Ok((offset, dot)) = self.mapping(port, req.addr) else {
-            return [None; 2]; // An unavailable Main view does not apply the write.
-        };
-        let merged = merge(old, req);
-        let [hi, lo] = merged.to_be_bytes();
-        let (upper, lower) = req.strobes();
-        if dot {
-            let [old_hi, old_lo] = old.to_be_bytes();
-            let hi_write = upper && self.dot_writes(hi, old_hi);
-            let lo_write = lower && self.dot_writes(lo, old_lo);
-            let packed = (if hi_write { hi & 15 } else { old_hi }) << 4
-                | if lo_write { lo & 15 } else { old_lo };
-            [(hi_write || lo_write).then_some((offset, packed)), None]
-        } else {
-            [
-                upper.then_some((offset, hi)),
-                lower.then_some((offset + 1, lo)),
-            ]
-        }
+    /// The bank wired to this port, or neither bank separately in 2M.
+    pub fn bank(self, port: Port) -> Option<u8> {
+        self.split
+            .then_some(u8::from(self.main_bank != (port == Port::Sub)))
     }
 
-    fn dot_writes(self, src: u8, dst: u8) -> bool {
-        let nibble = src & 15;
-        !(self.priority == 1 && dst != 0 || self.priority == 2 && nibble == 0)
+    /// Resolve the selected lanes with the grant's mode and the pre-write
+    /// sample. A blocked or priority-rejected lane has no physical effect.
+    pub fn observed(
+        self,
+        port: Port,
+        req: &CycleReq,
+        old: u16,
+    ) -> (WordView, [Option<WordLane>; 2]) {
+        let Ok((offset, dot)) = self.mapping(port, req.addr) else {
+            return (WordView::Linear, [None; 2]);
+        };
+        let view = if dot {
+            WordView::Dot
+        } else if !self.split {
+            WordView::Linear
+        } else if port == Port::Main && req.addr & 0x20000 != 0 {
+            WordView::Cell
+        } else {
+            WordView::Packed
+        };
+        let write = req.kind.is_write();
+        let data = if write { merge(old, req) } else { old }.to_be_bytes();
+        let (packed, accepted) = if dot && write {
+            self.dot_result(old, data)
+        } else {
+            (data[0] << 4 | data[1], [true; 2])
+        };
+        let lane = |i: usize| {
+            accepted[i].then(|| WordLane {
+                offset: u32::try_from(if dot { offset } else { offset + i }).expect("256 KiB"),
+                mask: if dot { 0xf0 >> (4 * i) } else { 0xff },
+                packed: if dot { packed } else { data[i] },
+            })
+        };
+        let lanes = match req.strobes() {
+            (true, true) => [lane(0), lane(1)],
+            (true, false) => [lane(0), None],
+            (false, true) => [lane(1), None],
+            (false, false) => [None; 2],
+        };
+        (view, lanes)
+    }
+
+    /// The physical bytes actually written, even when the new value equals the old byte.
+    pub fn written_bytes(self, port: Port, req: &CycleReq, old: u16) -> [Option<(usize, u8)>; 2] {
+        let (view, lanes) = self.observed(port, req, old);
+        let mut bytes = [None; 2];
+        for lane in lanes.into_iter().flatten() {
+            let offset = lane.offset as usize;
+            let index = if view == WordView::Dot { 0 } else { offset & 1 };
+            bytes[index] = Some((offset, lane.packed));
+        }
+        bytes
+    }
+
+    fn dot_result(self, old: u16, data: [u8; 2]) -> (u8, [bool; 2]) {
+        let before = old.to_be_bytes();
+        let pixels = data.map(|byte| byte & 15);
+        let accepted = core::array::from_fn(|i| match self.priority {
+            0 => true,
+            1 => before[i] == 0,
+            2 => pixels[i] != 0,
+            _ => false,
+        });
+        let result = |i: usize| if accepted[i] { pixels[i] } else { before[i] };
+        (result(0) << 4 | result(1), accepted)
     }
 
     pub fn dma_address(self, address: usize) -> Option<usize> {
@@ -335,16 +384,8 @@ impl Mode {
             if self.priority == 3 {
                 return Err(Unknown::WordRam);
             }
-            let [hi, lo] = merge(old, req).to_be_bytes();
-            let dot = |src: u8, dst: u8| {
-                let nibble = src & 15;
-                if self.dot_writes(src, dst) {
-                    nibble
-                } else {
-                    dst
-                }
-            };
-            assert!(ram.set(physical, dot(hi, packed >> 4) << 4 | dot(lo, packed & 15)));
+            let (value, _) = self.dot_result(old, merge(old, req).to_be_bytes());
+            assert!(ram.set(physical, value));
         }
         Ok(old)
     }
@@ -412,6 +453,13 @@ impl WordRamProfile {
 mod tests {
     use super::{Mode, Port, interleave};
     use top_state::{MemBlock, MemClass, MemId};
+
+    #[test]
+    fn reserved_dot_priority_accepts_neither_pixel() {
+        let mut mode = Mode::POWER;
+        mode.command(Port::Sub, 0x1c);
+        assert_eq!(mode.dot_result(0x0a0b, [1, 2]), (0xab, [false; 2]));
+    }
 
     #[test]
     fn peek_main_window_handles_2m_ownership_and_1m_bank_switches() {

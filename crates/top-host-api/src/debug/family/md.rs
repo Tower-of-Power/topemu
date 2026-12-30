@@ -288,8 +288,37 @@ impl MdSvp<'_> {
     }
 }
 
+pub use top_bus::observe::mcd::WordView as MdWordView;
+
+/// Last accepted write to a physical Mega CD Word RAM pixel. The value
+/// is the resulting packed byte. Device addresses are physical offsets.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MdWordWriter {
+    pub write: crate::AppliedWrite,
+    pub logical: u32,
+    pub offset: u32,
+    pub mask: u8,
+    pub view: MdWordView,
+    pub bank: Option<u8>,
+    pub priority: u8,
+}
+
 /// Debugger methods of the Mega Drive, Mega-CD and 32X.
 pub trait MdProbeExt: Probe {
+    /// Last writers of the high and low nibbles, in that order. A missing
+    /// entry predates the current contiguous observation history.
+    ///
+    /// # Errors
+    /// Unsupported on other boards, refused under integrity restrictions,
+    /// or an invalid physical Word RAM address.
+    fn md_word_writers(
+        &self,
+        _space: crate::AddressSpace,
+        _offset: u64,
+    ) -> Result<[Option<MdWordWriter>; 2], DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Read cartridge 32X FIFO drains and physical writer history.
     ///
     /// # Errors
@@ -340,7 +369,7 @@ pub trait MdProbeExt: Probe {
         Err(DebugError::Unsupported)
     }
 
-    /// Read native cartridge or Mega CD physical coverage, optionally for one producing CPU.
+    /// Read native cartridge or Mega CD physical coverage, optionally for one producer.
     /// Store and producer IDs come from the physical evidence dictionary.
     ///
     /// # Errors

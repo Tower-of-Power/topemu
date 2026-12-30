@@ -428,6 +428,165 @@ impl DmaCode {
     }
 }
 
+// Single-source list ABI in capture/loader.rs. Enter the ROM through a
+// real JSR from program RAM. Both slots trampoline to synthetic handlers.
+fn load_fixture(vector: u32, pointer: u32, nested: bool) -> NgcdSession {
+    let mut rom = vec![0; SYSTEM_ROM_LEN];
+    rom[..8].copy_from_slice(&[0, 0x10, 0xd0, 0, 0, 0xc0, 1, 0]);
+    let mut emit = |at: usize, code: &[u16]| {
+        for (dst, word) in rom[at..].chunks_exact_mut(2).zip(code) {
+            dst.copy_from_slice(&word.to_be_bytes());
+        }
+    };
+    emit(0x100, &[0x4ef9, 0, 0x400]);
+    emit(0x552, &[0x4ef9, 0xc0, 0x800]);
+    emit(0x564, &[0x4ef9, 0xc0, 0x900]);
+    let mut body = DmaCode::default();
+    body.word(0x800, 0x5858); // overwrite the requested name before DMA
+    body.word(0xff_006c, 0x1234);
+    body.start(0xffcd, 0x600, 0, 1);
+    body.byte(0x121, 0); // request sprite bus
+    body.word(0xe0_0004, 0xabcd);
+    if nested {
+        body.0.extend([0x207c, 0, 0x820, 0x4eb9, 0xc0, 0x564]);
+        body.byte(0x61, 0x40); // inner RTS must not restore the outer name
+    }
+    body.0.push(0x4e75);
+    emit(0x800, &body.0);
+    // A nested call needs a separate body without another JSR.
+    emit(
+        0x900,
+        if nested {
+            &[0x13fc, 0x40, 0xff, 0x61, 0x4e75]
+        } else {
+            &body.0
+        },
+    );
+    let mut session = session_with(
+        Firmware::from_normalized(rom.into(), vec![0; ZOOM_ROM_LEN].into()).unwrap(),
+        &[],
+    );
+    let mut caller = vec![0x20, 0x7c]; // MOVEA.L #list,A0
+    caller.extend(pointer.to_be_bytes());
+    caller.extend([0x4e, 0xb9]);
+    caller.extend(vector.to_be_bytes());
+    let mut direct = DmaCode::default();
+    direct.byte(0x61, 0x40);
+    direct.word(0xe0_0004, 0x5678);
+    direct.0.push(0x60fe);
+    caller.extend(direct.0.into_iter().flat_map(u16::to_be_bytes));
+    let probe = session.probe().unwrap();
+    probe.edit_memory(PROGRAM_RAM, 0x400, &caller).unwrap();
+    probe
+        .edit_memory(PROGRAM_RAM, 0x800, b"One.PRG\0\0\0\0\0\x06\0\0")
+        .unwrap();
+    probe
+        .edit_memory(PROGRAM_RAM, 0x820, b"TWO.PRG\0\0\0\0\0\x06\0\0")
+        .unwrap();
+    probe
+        .edit_memory(PROGRAM_RAM, 0x840, b"UNTERMINATED.PRG")
+        .unwrap();
+    session
+}
+
+fn load_labels(history: &top_host_api::NgcdOverlays, store: u16) -> Vec<Option<&str>> {
+    history
+        .images
+        .iter()
+        .filter(|image| image.span == span(store, if store == 2 { 0x600 } else { 4 }, 2))
+        .map(|image| image.label.as_deref())
+        .collect()
+}
+
+#[test]
+fn single_source_bios_loads_freeze_a0_and_leave_direct_writes_unlabeled() {
+    for vector in [0xc0_0552, 0xc0_0564] {
+        let mut session = load_fixture(vector, 0x800, false);
+        arm(&mut session);
+        let mut pcm = Audio::default();
+        assert_eq!(debug_field(&mut session, &mut pcm), RunOutcome::FrameDone);
+        let history = overlays(&session);
+        for store in [2, 5] {
+            assert_eq!(load_labels(&history, store), [Some("One.PRG"), None]);
+        }
+        assert_eq!(
+            history.images.iter().filter(|i| i.label.is_some()).count(),
+            2
+        );
+        assert_eq!(peek(&mut session, PROGRAM_RAM, 0x800, 2), *b"XX");
+        assert_observation_left_the_run_alone(session, &pcm, load_fixture(vector, 0x800, false), 1);
+    }
+}
+
+#[test]
+fn invalid_requests_and_mirrored_slots_do_not_name_dma_or_uploads() {
+    for (vector, pointer) in [
+        (0xc0_0552, 0x840),
+        (0xc0_0564, 0x30_0000),
+        (0xc0_0552, 0xffff_ffff),
+        (0xc8_0552, 0x800),
+    ] {
+        let mut session = load_fixture(vector, pointer, false);
+        arm(&mut session);
+        assert_eq!(
+            debug_field(&mut session, &mut Audio::default()),
+            RunOutcome::FrameDone
+        );
+        let history = overlays(&session);
+        assert_eq!(load_labels(&history, 2), [None, None]);
+        assert_eq!(load_labels(&history, 5), [None, None]);
+    }
+}
+
+#[test]
+fn nested_load_supersedes_and_replays_across_entry_dma_and_both_returns() {
+    let guest = || load_fixture(0xc0_0552, 0x800, true);
+    let mut direct = guest();
+    let mut split = guest();
+    arm(&mut direct);
+    arm(&mut split);
+    let mut pcm = Audio::default();
+    let mut resumed = Audio::default();
+    assert_eq!(debug_field(&mut direct, &mut pcm), RunOutcome::FrameDone);
+    let history = overlays(&direct);
+    assert_eq!(
+        load_labels(&history, 2),
+        [Some("One.PRG"), Some("TWO.PRG"), None, None]
+    );
+    let dma = || {
+        access(
+            NEO_M68K,
+            NEO_M68K_SPACE,
+            0xff_0061..=0xff_0061,
+            AccessKind::Write,
+            1,
+            None,
+        )
+    };
+    for (rule, count) in [
+        (instruction(NEO_M68K, 0x406), 0),
+        (instruction(NEO_M68K, 0xc0_0552), 0),
+        (instruction(NEO_M68K, 0xc0_0808), 0),
+        (dma(), 1),
+        (instruction(NEO_M68K, 0xc0_0564), 1),
+        (dma(), 2),
+        (dma(), 3),
+        (instruction(NEO_M68K, 0x40c), 3),
+    ] {
+        let id = split.set_rule(rule).unwrap();
+        stop_of(debug_field(&mut split, &mut resumed));
+        split.clear_rule(id).unwrap();
+        assert_eq!(
+            load_labels(&overlays(&split), 2),
+            load_labels(&history, 2)[..count]
+        );
+    }
+    assert_eq!(debug_field(&mut split, &mut resumed), RunOutcome::FrameDone);
+    assert_eq!(overlays(&split), history);
+    assert_eq!(split.digests(), direct.digests());
+    assert_eq!(pcm, resumed);
+}
+
 fn dma_fixture() -> NgcdSession {
     let mut code = DmaCode::default();
     code.word(0x40, 0x1234); // underlying RAM, with ROM vectors still selected

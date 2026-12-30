@@ -1873,12 +1873,21 @@ pub trait Observer {
             self.record_evidence(part);
         }
     }
+    /// Borrow program RAM at a requested NGCD 68000 instruction start.
+    /// The slice is physical storage, with no vector overlay or port reads.
+    fn ngcd_program(&mut self, _pc: u32, _a0: u32, _program: &[u8]) {}
     /// NGCD decoder buffer publication (header position and optional data
     /// LBA), or a full buffer clear. Gated like physical evidence.
     fn ngcd_buffer(&mut self, _at: Time, _sector: Option<(u16, Option<u32>)>) {}
     /// MD composition inputs, gated like physical evidence. The collector
     /// assigns event keys and joins queue receipts under its rewind mark.
     fn md_origin(&mut self, _: observe::MdOrigin) {}
+    /// Track committed Word RAM writes independently of CPU coverage.
+    fn wants_mcd_writers(&self) -> bool {
+        false
+    }
+    /// Mega CD Word RAM after arbitration and pixel priority.
+    fn mcd_word(&mut self, _: &observe::mcd::WordAccess) {}
     /// The cartridge 32X also observes host RAM and the adapter ports.
     const MARS_ORIGINS: bool = false;
     fn sh2_origin(&mut self, _: u8, _: observe::Sh2Origin) {}

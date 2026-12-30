@@ -229,22 +229,12 @@ pub(crate) fn overlays(server: &mut Server, args: &Args) -> Result<Output> {
 }
 
 pub(crate) fn listing(
-    probe: &dyn top_host_api::Probe,
+    image: &top_host_api::NgcdOverlay,
     source: top_host_api::SourceId,
-    id: top_host_api::evidence::OccurrenceId,
     mut pc: u32,
     count: usize,
 ) -> Result<Vec<top_host_api::ListingLine>> {
     use top_probe::listing::{self, Cpu};
-    let history = probe
-        .ngcd_ext()
-        .ok_or(DebugError::Unsupported)?
-        .ngcd_overlays()?;
-    let image = history
-        .images
-        .iter()
-        .find(|i| i.generation.occurrence == id)
-        .ok_or_else(|| ToolError::new("Unknown or evicted NGCD generation."))?;
     let cpu = match (source, image.span.store.0) {
         (top_session::M68K, 2) => Cpu::M68k,
         (top_session::Z80, 8) => Cpu::Z80,
