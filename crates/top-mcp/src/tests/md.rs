@@ -54,6 +54,7 @@ impl Opener for DriverOpener {
         Ok(Box::new(TestMachine {
             system: "Mega Drive",
             core: RefCell::new(session),
+            audio: Vec::new(),
             cut_of: NativeSession::<Md>::cut,
             digests_of: NativeSession::<Md>::digests,
         }))

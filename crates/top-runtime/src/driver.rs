@@ -2383,6 +2383,9 @@ impl Driver<'_> {
         if self.report_core_shutdown() {
             return;
         }
+        // A debugger stop can retain a partial field's PCM. Publish it once
+        // before playback policy mutes the stop and the next run clears it.
+        self.emit_pcm_tap();
         if let RunOutcome::Stopped(reason) = outcome {
             if !reason.step_pending {
                 self.stepping = None;
@@ -2392,7 +2395,6 @@ impl Driver<'_> {
                 && reason.device_errors.is_empty()
                 && !reason.step_pending;
             if user_pause {
-                self.emit_pcm_tap();
                 let speed = self.audio_speed();
                 self.audio.submit(speed, &self.pcm);
             }
@@ -2404,7 +2406,6 @@ impl Driver<'_> {
             self.publish_status();
             self.emit(Event::Stopped(reason));
         } else if single {
-            self.emit_pcm_tap();
             if self.status.audio.band == crate::AudioBand::Muted {
                 self.audio.discontinuity(false);
             }
@@ -2416,7 +2417,6 @@ impl Driver<'_> {
             let pacing_changed = self.pace(now, cadence);
             self.audio.poll(now);
             if self.stepping.is_none() && !self.gdb_stepping() {
-                self.emit_pcm_tap();
                 let speed = self.audio_speed();
                 self.audio
                     .observe_speed(now, speed, self.status.fast_forward.is_some(), &self.pcm);
