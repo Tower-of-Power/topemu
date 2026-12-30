@@ -146,7 +146,11 @@ where
     /// RAM, keeping the observation stream and resetting offer bookkeeping
     /// to the cut. The same scalar codec backs the production Rig snapshot.
     fn restore(&mut self, mut fresh: Self, left: A::Scalars, right: B::Scalars) {
-        fn restore_chip<S: Stateful>(source: &S, target: &mut S, mut seed: S::Scalars) {
+        fn restore_chip<S: Stateful<Scalars: top_state::Pod>>(
+            source: &S,
+            target: &mut S,
+            mut seed: S::Scalars,
+        ) {
             struct Bytes(Vec<u8>);
             impl Put for Bytes {
                 fn put(&mut self, bytes: &[u8]) {

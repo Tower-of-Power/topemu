@@ -132,7 +132,8 @@ struct := (field_id:u16 wire:u8 len:u32 value:[u8;len])*      ascending field_id
 ```
 
 Every field of the struct is present, once, in ascending id. `len` is the
-length of `value`, which is fixed by the field's type.
+length of `value`. A fixed field gets its length from its type. A final
+variable section (ADR-0097) gets its entry count from this byte length.
 
 | type | `wire` | `value` |
 |---|---|---|
@@ -146,7 +147,10 @@ length of `value`, which is fixed by the field's type.
 | `Epoch` | 14 | `ref_origin edge_origin num den phase`, five `u64` |
 | `Ratio` | 15 | `p q`, two `u16` |
 
-So every type has one File length, and every value has one encoding.
+A variable section uses wire 10 and a positive fixed entry width. The
+length must be an exact multiple of the entry width. A zero length means
+an empty section. T340 v1 field 13 stores one `Option<GfxContinuation>`
+per saved PC/ST frame, oldest first. Every value has one encoding.
 
 A reader refuses, naming the chunk: a field id that is not the next one of
 the struct, a `wire` or a `len` that is not the field's, a `bool` or an
@@ -228,6 +232,7 @@ payload type, the bytes this grammar produces:
 integer   := "u8;" | "u16;" | "u32;" | "u64;" | "i8;" | "i16;" | "i32;" | "i64;"
 bool      := "bool;"
 array     := "[" N:u64 descriptor(T) "]"
+sectioned := struct "section(" field_id:u16 descriptor(T) ")"
 option    := "?" descriptor(T)
 enum      := "enum(" descriptor(repr) discriminant* ")"     each discriminant as its repr integer, ascending
 struct    := "{" (descriptor(field type) field_id:u16 bound? ";")* "}"     ascending field_id
@@ -404,8 +409,9 @@ continuation that was not exact. Such a session makes no determinism claim
 A writer runs only at a canonical cut (ADR-0002 §7): it refuses a
 provisional pass. A state has **one** file: equal states of equal machines
 give equal bytes, and a reader accepts no second spelling of a chunk. The
-largest file of a built machine is fixed when it is built
-(`file::buffer_requirements`), and no file exceeds it.
+largest file of a machine with fixed fields is fixed when it is built.
+For a variable section, call `file::buffer_requirements` at the cut being
+saved. No file exceeds the bound for that cut.
 
 Some board latches are cleared lazily, when the scheduler next enters
 the CPU they belong to, so their live value depends on where a run call

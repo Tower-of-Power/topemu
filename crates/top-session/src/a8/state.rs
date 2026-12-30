@@ -236,7 +236,7 @@ impl A8Session {
 
     #[must_use]
     pub const fn positional_size(&self) -> usize {
-        top_state::size_bound(self.system.state())
+        top_state::fixed_size_bound(self.system.state())
     }
 
     /// Whether the byte limit has shortened the history.

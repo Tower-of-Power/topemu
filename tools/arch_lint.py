@@ -2380,7 +2380,12 @@ def check_scalar_defaults(root, errors, files=None, *, rules: ArchitectureRules 
         if text in generics:
             return  # bound where the type is instantiated
         found = index.resolve(context, path_parts(parsed[1]))
-        name = imported_name(context, parsed[1])[-1]
+        path = imported_name(context, parsed[1])
+        if found is None and path == ("alloc", "vec", "Vec") and parsed[2]:
+            # A variable scalar section still binds its entry type (ADR-0097).
+            bind(context, parsed[2], report, offset, bound, generics)
+            return
+        name = path[-1]
         if found is None and (name in PRIMITIVE_TYPES or name == "Option"):
             if name == "Option" and parsed[2]:
                 bind(context, parsed[2], report, offset, False, generics)

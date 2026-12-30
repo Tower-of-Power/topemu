@@ -151,3 +151,5 @@
 52343630 1 c3578f673c19b5e8
 # Texas Instruments TMS320C32, including pipeline, bus and peripheral state.
 43333258 1 3ccffaafa6fc30a6
+# TI TMS34010 GSP: register files, 28 I/O regs, 256-byte LRU cache, IRQ/host state, and per-frame ST.PB continuations.
+54333430 1 7608e6cc8fa68800

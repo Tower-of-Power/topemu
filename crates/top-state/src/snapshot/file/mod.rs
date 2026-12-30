@@ -15,7 +15,10 @@
 mod format;
 use super::{Scratch, Synced};
 use crate::xxh64::Xxh64;
-use crate::{ChunkId, Get, MemBlock, MemClass, PAGE, Pod, Put, StateError, Stateful, xxh64};
+use crate::{
+    ChunkId, FieldDef, Get, MemBlock, MemClass, PAGE, Pod, Put, ScalarState, StateError, Stateful,
+    xxh64,
+};
 use alloc::vec::Vec;
 use format::{Entry, Sink, Writer, take};
 use top_time::Time;
@@ -339,11 +342,52 @@ pub fn validate_identity(
     Ok(())
 }
 
+/// A trailing array whose field length determines the number of entries.
+#[must_use]
+pub fn section_len<T: Pod>(entries: &[T]) -> usize {
+    7usize.saturating_add(entries.len().saturating_mul(T::FILE_LEN))
+}
+
+pub fn describe_section<T: Pod>(id: u16, w: &mut impl Put) {
+    w.put(b"section(");
+    id.put(w);
+    T::describe_file(w);
+    w.put(b")");
+}
+
+pub fn put_section<T: Pod>(id: u16, entries: &[T], w: &mut impl Put) {
+    let mut field = FieldDef::of::<[T; 0]>(id);
+    field.len = entries.len().saturating_mul(T::FILE_LEN);
+    field.write(w);
+    for entry in entries {
+        entry.put_file(w);
+    }
+}
+
+/// # Errors
+/// Rejects a mismatched field, a partial entry or an invalid payload.
+pub fn get_section<T: Pod + Default>(id: u16, r: &mut impl Get) -> Result<Vec<T>, StateError> {
+    if u16::from_be_bytes(r.get()?) != id || r.get()? != [<[T; 0]>::WIRE] {
+        return Err(StateError::Layout);
+    }
+    let len = u32::from_be_bytes(r.get()?) as usize;
+    if T::FILE_LEN == 0 || len % T::FILE_LEN != 0 {
+        return Err(StateError::Layout);
+    }
+    let mut entries = Vec::new();
+    for _ in 0..len / T::FILE_LEN {
+        let mut entry = T::default();
+        entry.get_file(r)?;
+        entries.push(entry);
+    }
+    Ok(entries)
+}
+
 /// Per-chip format. A migration decodes its immediate predecessor with
 /// `Prior::decode`, then maps that typed value into the current representation.
 pub type Migration<T> = fn(Prior<'_>, &mut T) -> Result<(), Error>;
 
-pub struct Schema<T: Pod> {
+pub struct Schema<T: ScalarState> {
     pub tag: ChunkId,
     pub version: u16,
     pub previous: Option<Migration<T>>,
@@ -351,9 +395,9 @@ pub struct Schema<T: Pod> {
 /// The layout digest a File chunk of `T` carries: XXH64 of its File
 /// descriptor. Table lengths are not in it.
 #[must_use]
-pub fn layout<T: Pod>() -> u64 {
+pub fn layout<T: ScalarState>() -> u64 {
     let mut h = Xxh64::new(0);
-    T::describe_file(&mut h);
+    T::describe_file_scalars(&mut h);
     h.finish()
 }
 #[derive(Clone, Copy)]
@@ -367,7 +411,7 @@ pub struct Prior<'a> {
 impl Prior<'_> {
     /// # Errors
     /// Rejects drift, missing steps and invalid scalar encodings.
-    pub fn decode<T: Pod>(self, schema: &Schema<T>, value: &mut T) -> Result<(), Error> {
+    pub fn decode<T: ScalarState>(self, schema: &Schema<T>, value: &mut T) -> Result<(), Error> {
         if schema.tag != self.key.tag || schema.version != self.target {
             return Err(Error::MissingMigration(self.key, self.target));
         }
@@ -381,7 +425,7 @@ impl Prior<'_> {
             }
             let mut b = self.bytes;
             value
-                .get_file(&mut b)
+                .read_file_scalars(&mut b)
                 .map_err(|e| Error::Payload(self.key, e))?;
             if !b.is_empty() {
                 return Err(Error::Payload(self.key, StateError::Layout));
@@ -408,7 +452,20 @@ pub trait Visitor {
         path: [u8; 4],
         schema: &Schema<T>,
         value: &mut T,
-    ) -> Result<(), Error>;
+    ) -> Result<(), Error> {
+        self.section(path, schema, value)
+    }
+    /// Visit an entire scalar chunk, including any variable section.
+    /// # Errors
+    /// Visitors supporting only fixed instances reject variable sections.
+    fn section<T: ScalarState>(
+        &mut self,
+        _: [u8; 4],
+        _: &Schema<T>,
+        _: &mut T,
+    ) -> Result<(), Error> {
+        Err(Error::Scalar(StateError::Layout))
+    }
     fn reading(&self) -> bool;
     fn migrated(&mut self);
     /// Resolve the saved address and carry its migration status into the load report.
@@ -515,7 +572,7 @@ fn scalar_key(path: [u8; 4], tag: ChunkId) -> Key {
     Key { tag, path, kind: 1 }
 }
 impl Visitor for Writer<'_> {
-    fn instance<T: Pod>(
+    fn section<T: ScalarState>(
         &mut self,
         path: [u8; 4],
         schema: &Schema<T>,
@@ -525,7 +582,7 @@ impl Visitor for Writer<'_> {
             scalar_key(path, schema.tag),
             schema.version,
             layout::<T>(),
-            |w| v.put_file(w),
+            |w| v.write_file_scalars(w),
         )
     }
     fn reading(&self) -> bool {
@@ -689,7 +746,7 @@ impl<'a> Reader<'a> {
     }
 }
 impl Visitor for Reader<'_> {
-    fn instance<T: Pod>(
+    fn section<T: ScalarState>(
         &mut self,
         path: [u8; 4],
         schema: &Schema<T>,
@@ -873,13 +930,18 @@ impl Put for Bound {
     }
 }
 impl Visitor for Bound {
-    fn instance<T: Pod>(&mut self, _: [u8; 4], _: &Schema<T>, _: &mut T) -> Result<(), Error> {
+    fn section<T: ScalarState>(
+        &mut self,
+        _: [u8; 4],
+        _: &Schema<T>,
+        value: &mut T,
+    ) -> Result<(), Error> {
         self.1 += 1;
-        u32::try_from(T::FILE_LEN).map_err(|_| Error::Capacity)?;
+        u32::try_from(value.file_len()).map_err(|_| Error::Capacity)?;
         self.0 = self
             .0
             .saturating_add(format::OVERHEAD)
-            .saturating_add(T::FILE_LEN);
+            .saturating_add(value.file_len());
         Ok(())
     }
     fn reading(&self) -> bool {
@@ -888,8 +950,9 @@ impl Visitor for Bound {
     fn migrated(&mut self) {}
 }
 /// Maximum byte buffer and directory entries for every core chunk. The buffer
-/// holds both the File and Positional forms, and its size is fixed by the
-/// identity and schema even when every page or patch cell changes. A host
+/// holds both the File and Positional forms. For variable sections, recheck
+/// the size at the cut being saved. For fixed instances the identity and
+/// schema fix the size even when every page or patch cell changes. A host
 /// accepting session extensions may reserve additional directory entries.
 /// # Errors
 /// Rejects a layout exceeding the addressable buffer size.
@@ -925,7 +988,7 @@ pub fn buffer_requirements<S: FileMachine>(
     if count.0 == usize::MAX {
         return Err(Error::Capacity);
     }
-    Ok((count.0.max(machine.len), count.1))
+    Ok((count.0.max(super::size_bound(machine)), count.1))
 }
 
 /// In SH-2 files, form is the class id and digest is the class revision.

@@ -2119,6 +2119,11 @@ fn lynx_standalone_and_link_identity() {
 }
 
 #[test]
+fn tms34010_standalone_cpu_identity() {
+    assert_eq!(locked_layout(*b"T340", 1), Some(0x7608_e6cc_8fa6_8800));
+}
+
+#[test]
 fn arm920t_standalone_cpu_identity() {
     use top_arm::{Arm920T, ArmCore};
     use top_state::{Stateful, file};

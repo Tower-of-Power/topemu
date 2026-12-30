@@ -618,7 +618,7 @@ fn legacy_clock(prior: file::Prior<'_>, current: &mut chips::TimingStateV4) -> R
     Ok(())
 }
 
-fn instance<S: Stateful>(
+fn instance<S: Stateful<Scalars: top_state::Pod>>(
     v: &mut impl Visitor,
     path: [u8; 4],
     value: &mut S::Scalars,

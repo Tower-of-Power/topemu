@@ -1707,6 +1707,10 @@ class ScalarDefaultsTests(FixtureCase):
             ("struct State([(u8, Alias); 4]); type Alias = Register; "
              "#[derive(Default)] struct Register(u8);", "derives Default"),
             ("struct State { register: Unknown }", "unresolved scalar field type"),
+            ("use alloc::vec::Vec; struct State { frames: Vec<Frame> } "
+             "#[derive(Default)] struct Frame(u8);", "derives Default"),
+            ("use alloc::vec::Vec; struct State { frames: Vec<Option<Unknown>> }",
+             "unresolved scalar field type 'Unknown'"),
             ("struct State { register: u8 } fn power_on() -> State { State { ..seed() } }",
              "struct update base"),
         ]
@@ -1726,6 +1730,7 @@ class ScalarDefaultsTests(FixtureCase):
 
     def test_written_defaults_and_marked_variants_state_their_values(self):
         for source in (
+            "use alloc::vec::Vec; struct State { frames: Vec<Option<Frame>> } struct Frame(u8);",
             "struct State { register: u8 } "
             "impl Default for State { fn default() -> Self { Self { register: 0xff } } }",
             "struct State { phase: Phase } "

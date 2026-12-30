@@ -1857,7 +1857,7 @@ impl System<S32xCd> {
 impl System<S32xCd> {
     #[must_use]
     pub const fn x32cd_positional_len(&self) -> usize {
-        top_state::size_bound(self.state())
+        top_state::fixed_size_bound(self.state())
     }
 
     /// Encode a Positional checkpoint for this combined configuration.

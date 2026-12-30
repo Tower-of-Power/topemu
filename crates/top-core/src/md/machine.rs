@@ -2204,7 +2204,7 @@ impl System<Md> {
     /// Fixed length of a Positional image for this configuration.
     #[must_use]
     pub const fn positional_len(&self) -> usize {
-        top_state::size_bound(self.state())
+        top_state::fixed_size_bound(self.state())
     }
 
     /// Encode the current cut in the self-contained Positional form.
