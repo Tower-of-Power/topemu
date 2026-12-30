@@ -579,19 +579,19 @@ impl McdDebugger {
     }
 
     /// The machine jumped to another timeline. Rules and the trace setting stay.
-    pub(crate) fn reset_timeline(&mut self) {
+    pub(crate) fn reset_timeline(&mut self, cut: Time) {
         self.clear_search();
         self.exec.obs.step = None;
         self.exec.obs.writers = None;
         self.exec.invalidate_history();
         self.clear_trace();
-        self.reset_cdl();
+        self.reset_cdl(cut);
     }
 
-    pub(super) fn reset_cdl(&mut self) {
+    pub(super) fn reset_cdl(&mut self, cut: Time) {
         self.cdl_access = self.cdl.as_mut().map(|log| {
             self.cdl_epoch = self.cdl_epoch.wrapping_add(1);
-            log.clear();
+            log.clear(cut);
             Arc::new(())
         });
     }
@@ -818,7 +818,7 @@ pub(crate) fn play(
         .writers
         .get_or_insert_with(|| WordWriters::new(from));
     if debug.cdl.as_ref().is_some_and(|log| log.has_gap(from)) {
-        debug.reset_cdl();
+        debug.reset_cdl(from);
     }
     let equality = debug.equality.get_or_insert_with(|| system.slot());
     debug.exec.obs.cdl = debug
@@ -1023,19 +1023,19 @@ impl NativeSession<MdCd> {
             }
             None
         };
+        let cut = self.cut();
         if let Some(change) = change {
-            let cut = self.cut();
             let epoch = self.system.debug_epoch();
             let debug = self.staging.debug.get_or_insert_with(Box::default);
             let stopped = debug.cdl_access.take();
-            debug.reset_timeline();
+            debug.reset_timeline(cut);
             if debug.cdl.is_none() {
                 debug.cdl_access = stopped;
             }
             record_prg(&mut debug.mutations, cut, epoch, origin, change);
             self.clear_rewind();
         } else if let Some(debug) = self.staging.debug.as_mut().filter(|d| d.cdl.is_some()) {
-            debug.reset_cdl();
+            debug.reset_cdl(cut);
         }
         self.integrity_gate.record_outside_write();
         // The recorded inputs no longer lead to this state.
@@ -1504,11 +1504,12 @@ impl Probe for NativeSession<MdCd> {
     }
 
     fn clear_cdl(&mut self) -> Result<(), DebugError> {
+        let cut = self.cut();
         let debug = self.debugger()?;
         if debug.cdl.is_none() {
             return Err(DebugError::Unavailable);
         }
-        debug.reset_cdl();
+        debug.reset_cdl(cut);
         Ok(())
     }
 

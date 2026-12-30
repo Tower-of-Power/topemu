@@ -718,7 +718,7 @@ impl CoreSession for NativeSession<MdCd> {
                 self.staging.swap_movie = None;
                 if let Some(debug) = &mut self.staging.debug {
                     debug.clear_search();
-                    debug.reset_cdl();
+                    debug.reset_cdl(self.system.cut());
                 }
                 Ok(())
             }

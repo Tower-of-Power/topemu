@@ -22,18 +22,22 @@ const SUB_LOOP: [u16; 6] = [0x4e71, 0x13fc, 0x005a, 0x0000, 0x2000, 0x60f4];
 const SUB_START: u32 = 0x100;
 
 fn session() -> NativeSession<MdCd> {
+    // ADDQ.W #1,D0; MOVE.W D0,$FF1000.L; BRA back.
+    with_programs(&SUB_LOOP, &[0x5240, 0x33c0, 0x00ff, 0x1000, 0x60f6])
+}
+
+fn with_programs(sub: &[u16], main: &[u16]) -> NativeSession<MdCd> {
     let mut code: Vec<u16> = Vec::new();
     let sub_vectors = [0x0007, 0xfff0, 0x0000, 0x0100];
     let upload = (0u16..)
         .step_by(2)
         .zip(sub_vectors)
-        .chain((0x100u16..).step_by(2).zip(SUB_LOOP));
+        .chain((0x100u16..).step_by(2).zip(sub.iter().copied()));
     for (address, word) in upload {
         code.extend([0x33fc, word, 0x0002, address]); // MOVE.W #word,$02xxxx
     }
     code.extend([0x13fc, 0x0001, 0x00a1, 0x2001]); // Release the sub 68000.
-    // ADDQ.W #1,D0; MOVE.W D0,$FF1000.L; BRA back.
-    code.extend([0x5240, 0x33c0, 0x00ff, 0x1000, 0x60f6]);
+    code.extend_from_slice(main);
     let mut bios = vec![0; top_core::CD_BIOS_LEN];
     bios[..8].copy_from_slice(&[0, 0xff, 0xff, 0xf0, 0, 0, 2, 0]);
     bios[0x70..0x72].copy_from_slice(&[0xff, 0xff]);
@@ -727,6 +731,66 @@ mod coverage {
         assert!(run(&mut machine).is_none());
         assert_eq!(flags(&machine, MAIN, BIOS, 0x200), CdlFlags::NONE);
         assert_eq!(machine.cdl_summary().unwrap().epoch, 1);
+    }
+
+    #[test]
+    fn clear_pins_the_current_cut_until_a_provisional_field_advances_it() {
+        let mut machine = three_cpus();
+        start(&mut machine);
+        assert!(run(&mut machine).is_none());
+        machine.clear_cdl().unwrap();
+        let cleared = machine.physical_evidence().unwrap().freeze().unwrap();
+        assert_eq!(cleared.cut, machine.cut());
+        assert!(cleared.view.records().is_empty());
+        assert!(run_phase(&mut machine, ExecutionPhase::Speculative).is_none());
+        assert!(matches!(
+            machine.physical_evidence().unwrap().freeze(),
+            Err(DebugError::Unavailable)
+        ));
+    }
+
+    #[test]
+    fn excluded_main_replacement_invalidates_sub_execution_even_after_restore() {
+        let mut machine = with_programs(
+            &[0x4e71, 0x11fc, 1, 0x800f, 0x60fe], // NOP, signal Main, loop
+            &[
+                0x4a39, 0x00a1, 0x200f, 0x67f8, // wait for Sub
+                0x13fc, 3, 0x00a1, 0x2001, // request the PRG bus
+                0x0839, 1, 0x00a1, 0x2001, 0x67f6, // wait for grant
+                0x33fc, 0x7000, 0x0002, 0x0100, // replace the NOP
+                0x33fc, 0x4e71, 0x0002, 0x0100, // restore identical bytes
+                0x4e72, 0x2700,
+            ],
+        );
+        machine
+            .set_cdl_logging(Some(CdlConfig { cpus: SUB_TRACE }))
+            .unwrap();
+        let id = machine
+            .set_rule(breakpoint(SUB_68K, SUB_START + 2))
+            .unwrap();
+        assert!(run(&mut machine).is_some());
+        let generation = |machine: &NativeSession<MdCd>, offset: u64| {
+            let cut = machine.physical_evidence().unwrap().freeze().unwrap();
+            let index = cut.view.records().iter().position(|row| {
+                matches!(row.kind, EvidenceKind::Instruction { .. })
+                    && matches!(row.backing, EvidenceBacking::Physical(span) if span.store == PRG && span.start == offset)
+            }).unwrap();
+            cut.origins[index].generation
+        };
+        assert!(generation(&machine, 0x100).is_some());
+        machine.clear_rule(id).unwrap();
+        assert!(run(&mut machine).is_none());
+        assert_eq!(&machine.system.cd_prg_ram()[0x100..0x102], &[0x4e, 0x71]);
+        assert_eq!(generation(&machine, 0x100), None);
+        assert!(generation(&machine, 0x102).is_some());
+        assert_eq!(flags(&machine, SUB, PRG, 0x100), CdlFlags::CODE);
+        assert_eq!(flags(&machine, MAIN, PRG, 0x100), CdlFlags::NONE);
+        assert!(
+            view(&machine)
+                .records()
+                .iter()
+                .all(|row| row.part.event.producer == SUB)
+        );
     }
 
     #[test]

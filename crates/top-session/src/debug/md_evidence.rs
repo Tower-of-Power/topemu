@@ -225,6 +225,7 @@ pub(super) struct Shadow {
     operand: Option<Sample>,
     consume: Option<u64>,
     last: [Option<Key>; 3],
+    lost_writes: u16,
     dropped: u64,
 }
 
@@ -421,6 +422,15 @@ impl Shadow {
         let count = size as usize;
         if rows.len() + count > LIMIT {
             self.dropped = self.dropped.saturating_add(count as u64);
+            // Without a complete write history, matching bytes alone cannot
+            // establish that a writable image is still the same occurrence.
+            if matches!(kind, Kind::Cycle { kind, .. } if kind.is_write()) {
+                for lane in sample.lanes.into_iter().take(count) {
+                    if let Backing::Physical(span) = backing(lane) {
+                        self.lost_writes |= 1 << span.store.0;
+                    }
+                }
+            }
             return None;
         }
         for (i, (&lane, &data)) in sample
@@ -476,6 +486,25 @@ fn backing(lane: Byte) -> Backing {
     })
 }
 
+pub(crate) fn cd_order(
+    system: &System<top_core::MdCd>,
+    left: Key,
+    right: Key,
+) -> core::cmp::Ordering {
+    let rank = |producer| {
+        system.debug_md_rank(match producer {
+            MAIN => 0,
+            SOUND => 1,
+            _ => 7,
+        })
+    };
+    system
+        .compare_cd_cuts(left.at, right.at)
+        .expect("live MD and CD clocks")
+        .then_with(|| rank(left.producer).cmp(&rank(right.producer)))
+        .then_with(|| left.ordinal.cmp(&right.ordinal))
+}
+
 pub(crate) struct Cycle {
     pub master: u8,
     pub at: u64,
@@ -518,31 +547,36 @@ impl Pass {
         )
     }
 
+    // Excluded CPU writes share the journal limit and rollback marks. At
+    // commit they stay behind the public prefix, invisible to both CDL planes
+    // and the borrowed evidence view. Only freeze needs their physical keys.
     pub(crate) fn retain_cd(
         &mut self,
         system: &System<top_core::MdCd>,
         sparse: &mut SparseCdl<'_>,
+        included: impl Fn(ProducerId) -> bool,
     ) {
         let suffix = &mut self.rows[self.start..];
-        let rank = |producer| {
-            system.debug_md_rank(match producer {
-                MAIN => 0,
-                SOUND => 1,
-                _ => 7,
-            })
-        };
+        let private = |row: &Row| !included(row.part.event.producer);
         suffix.sort_unstable_by(|a, b| {
-            let left = a.part.event;
-            let right = b.part.event;
-            system
-                .compare_cd_cuts(left.at, right.at)
-                .expect("live MD and CD clocks")
-                .then_with(|| rank(left.producer).cmp(&rank(right.producer)))
-                .then_with(|| left.ordinal.cmp(&right.ordinal))
+            private(a)
+                .cmp(&private(b))
+                .then_with(|| cd_order(system, a.part.event, b.part.event))
                 .then_with(|| a.part.byte.cmp(&b.part.byte))
         });
-        sparse.retain(suffix).expect("validated Mega CD CPU events");
-        self.start = self.rows.len();
+        let count = suffix.partition_point(|row| !private(row));
+        sparse
+            .retain(&suffix[..count])
+            .expect("validated Mega CD CPU events");
+        self.start += count;
+    }
+
+    pub(crate) fn excluded_writes(&self) -> &[Row] {
+        &self.rows[self.start..]
+    }
+
+    pub(crate) fn complete_writes(&self, store: StoreId) -> bool {
+        self.shadow.lost_writes & (1 << store.0) == 0
     }
 
     pub fn mark(&self) -> Mark {

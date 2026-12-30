@@ -128,7 +128,11 @@ impl Run {
     pub fn origin(&mut self, event: MdOrigin) {
         let enabled = match event {
             MdOrigin::Cartridge { req, .. } => {
-                slot_of(req.master).is_some_and(|slot| self.config.cpus.contains(TRACE[slot]))
+                // Keep replacement evidence even when the issuing CPU is
+                // filtered. CDC DMA provenance and replacements are RE-MD-19.
+                req.kind.is_write()
+                    || slot_of(req.master)
+                        .is_some_and(|slot| self.config.cpus.contains(TRACE[slot]))
             }
             _ => true,
         };
@@ -190,7 +194,7 @@ impl Run {
 pub(crate) struct Log {
     pub(super) sparse: SparseCdl<'static>,
     pub(super) run: Option<Box<Run>>,
-    retained_cut: Option<Time>,
+    retained_cut: Time,
     frozen: OnceCell<Pins>,
 }
 
@@ -203,7 +207,7 @@ impl Log {
                 journal: md::Pass::cd(),
                 open: [None; 3],
             })),
-            retained_cut: Some(system.cut()),
+            retained_cut: system.cut(),
             frozen: OnceCell::new(),
         })
     }
@@ -221,11 +225,11 @@ impl Log {
     }
 
     pub(super) fn has_gap(&self, cut: Time) -> bool {
-        self.retained_cut.is_some_and(|at| at != cut)
+        self.retained_cut != cut
     }
 
-    pub(super) fn clear(&mut self) {
-        self.retained_cut = None;
+    pub(super) fn clear(&mut self, cut: Time) {
+        self.retained_cut = cut;
         self.frozen.take();
         self.sparse.clear();
         let run = self.run.as_deref_mut().expect("stopped");
@@ -235,8 +239,16 @@ impl Log {
 
     pub(super) fn retain(&mut self, system: &System<MdCd>, mut run: Box<Run>) {
         self.frozen.take();
-        run.journal.retain_cd(system, &mut self.sparse);
-        self.retained_cut = Some(system.cut());
+        let cpus = run.config.cpus;
+        run.journal.retain_cd(system, &mut self.sparse, |producer| {
+            cpus.contains(match producer {
+                MAIN => TRACE[0],
+                SOUND => TRACE[1],
+                SUB => TRACE[2],
+                _ => unreachable!("Mega CD CPU producer"),
+            })
+        });
+        self.retained_cut = system.cut();
         self.run = Some(run);
     }
 
@@ -315,7 +327,7 @@ struct Pins {
 }
 
 impl Pins {
-    fn new(system: &System<MdCd>, view: EvidenceView<'_>) -> Self {
+    fn new(system: &System<MdCd>, view: EvidenceView<'_>, journal: &md::Pass) -> Self {
         let mut images = Vec::new();
         for store in view.stores() {
             let image = bytes(system, store.id).expect("installed store");
@@ -328,23 +340,27 @@ impl Pins {
             });
         }
         let mut latest = BTreeMap::new();
-        for (i, row) in view.records().iter().enumerate() {
+        for row in view.records().iter().chain(journal.excluded_writes()) {
             let (EvidenceBacking::Physical(span), EvidenceKind::Cycle { kind, .. }) =
                 (row.backing, row.kind)
             else {
                 continue;
             };
             if kind.is_write() {
-                latest.insert((span.store, span.start), i);
+                let event = row.part.event;
+                let last = latest.entry((span.store, span.start)).or_insert(event);
+                if md::cd_order(system, *last, event).is_lt() {
+                    *last = event;
+                }
                 let image = images
                     .iter_mut()
                     .find(|im| im.store == span.store)
                     .expect("declared store");
-                image.generation = i as u64 + 1;
+                image.generation += 1;
             }
         }
         let mut origins = Vec::with_capacity(view.records().len());
-        for (i, row) in view.records().iter().enumerate() {
+        for row in view.records() {
             let mut origin = EvidenceOrigin {
                 generation: None,
                 mapping_revision: None,
@@ -354,16 +370,21 @@ impl Pins {
                     .iter()
                     .find(|im| im.store == span.store)
                     .expect("declared store");
-                let current = latest.get(&(span.store, span.start)).is_none_or(|&write| {
-                    if let EvidenceKind::Instruction { fetch: Some(fetch) } = row.kind {
-                        let event = view.records()[write].part.event;
+                let current = journal.complete_writes(span.store)
+                    && latest.get(&(span.store, span.start)).is_none_or(|&write| {
+                        // Reads sample before writes at the same instant.
+                        // Instructions belong to their fetch, even across a stop.
+                        let sample = match row.kind {
+                            EvidenceKind::Instruction { fetch: Some(fetch) } => fetch.event,
+                            EvidenceKind::Cycle { kind, .. } if kind.is_write() => {
+                                return write == row.part.event;
+                            }
+                            _ => row.part.event,
+                        };
                         system
-                            .compare_cd_cuts(event.at, fetch.event.at)
-                            .is_some_and(|order| order.is_lt())
-                    } else {
-                        i >= write
-                    }
-                });
+                            .compare_cd_cuts(write.at, sample.at)
+                            .is_some_and(core::cmp::Ordering::is_lt)
+                    });
                 let index = usize::try_from(span.start).expect("bounded store");
                 if current && u32::from(image.bytes[index]) == row.data {
                     origin.generation = Some(image.generation);
@@ -401,7 +422,9 @@ impl PhysicalEvidence for NativeSession<MdCd> {
             return Err(DebugError::Unavailable);
         }
         let view = log.view()?;
-        let pins = log.frozen.get_or_init(|| Pins::new(&self.system, view));
+        let pins = log
+            .frozen
+            .get_or_init(|| Pins::new(&self.system, view, &log.stopped().journal));
         let debug = self.staging.debug.as_ref().ok_or(DebugError::Unavailable)?;
         Ok(EvidenceCut {
             view,
