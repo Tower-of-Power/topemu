@@ -166,7 +166,7 @@ fn trace_registers(registers: TraceRegisters) -> Value {
     }
 }
 
-fn mapping_json(mapping: InstructionMapping) -> Value {
+pub(crate) fn mapping_json(mapping: InstructionMapping) -> Value {
     let scope = mapping.scope;
     let window = scope.logical();
     let occurrence = scope.occurrence();
@@ -200,7 +200,11 @@ pub(crate) fn annotate(row: &mut Value, context: Option<ContextId>, contexts: &C
 fn describe(probe: &dyn Probe, cpus: &[Cpu], entry: &TraceEntry) -> Value {
     let cpu = cpus.iter().find(|cpu| cpu.source == entry.source);
     let width = cpu.map_or(8, |cpu| cpu.digits);
-    let text = decode(probe, cpu, entry);
+    let text = decode(probe, cpu, entry).or_else(|| {
+        // A stopped cartridge CPU may still be fetching extension bytes.
+        // Keep the text field readable without consulting a later bank.
+        (entry.context.is_some() && probe.neogeo_ext().is_some()).then(|| "<incomplete>".to_owned())
+    });
     let (mnemonic, operands) = text.as_deref().map(split).unzip();
     let id = cpu.map(|cpu| cpu.id.as_str());
     let address = format!("0x{:0width$x}", entry.pc);

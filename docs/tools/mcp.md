@@ -576,10 +576,19 @@ On AES/MVS, the cartridge board reports mailbox (`command_posted`,
 cold-boot IRQ3), `lspc_write`, `palette_write` and `ym_write` notifications
 (RE-NG-09). Cartridge boards have no program DMA hold, sound-bus request latch
 or CD decoder, so those streams remain empty.
-Profile addresses remain `logical_only` without sampled mapping evidence.
-Raw bank samples cannot establish full cartridge mappings (RE-NG-12) or
-identify a CD program generation. When a selected CPU has sampled or lost
-contexts, `address_qualification` is `per_row`. All three profile tables use
+
+AES/MVS trace and profile rows use the mapping sampled when the CPU fetched
+the opcode. The same logical PC can have separate costs for different slots,
+banks, ROM overlays and RAM stores. A trace stopped before the CPU consumes
+all operands can show `<incomplete>` until execution resumes. Event, mailbox,
+watchdog, last-writer and call history rows can include `producer_pc` and
+`producer_context` for the initiating instruction. Call history adds the
+destination `context` when the CPU consumes the target opcode. Missing
+evidence leaves the corresponding fields absent.
+
+Profile addresses remain `logical_only` without sampled mapping evidence,
+including on Neo Geo CD. When a selected CPU has sampled or lost contexts,
+`address_qualification` is `per_row`. All three profile tables use
 the same `context_id` and `context` fields as `trace.get`. Each ID belongs
 to one CPU and profile epoch, including across pages. Rows without evidence
 omit these fields. Each CPU reports nonzero `contexts_dropped` as a decimal

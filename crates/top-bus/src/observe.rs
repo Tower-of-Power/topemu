@@ -3,6 +3,16 @@
 pub use super::{CycleKind, CycleReq, CycleStatus, InputKind};
 use top_time::{DomainId, Time};
 
+/// Address interval and selector sampled with a fetch, before clipping to
+/// the actual store and its mirrors. The following cycle supplies the span.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FetchWindow {
+    pub first: u32,
+    pub end: u32,
+    pub bank: Option<u32>,
+    pub slot: u8,
+}
+
 /// Decode associations delivered by the existing instruction-byte callback.
 /// Adapter-local, never part of CPU or transaction state (ADR-0084).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

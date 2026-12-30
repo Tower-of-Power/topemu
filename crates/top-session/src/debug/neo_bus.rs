@@ -47,6 +47,7 @@
 
 use alloc::{collections::VecDeque, vec::Vec};
 use top_core::{NeoBusEvent, NeoDmaOutcome, NeoDmaSource, NeoResetCause};
+use top_host_api::NeoGeoProducerPc;
 use top_host_api::{
     MAX_NEO_BUS_RECORDS, NeoBusProfile, NeoBusSnapshot, NeoBusTotals, NeoBusView, NeoDma, NeoIrq,
     NeoIrqOutcome, NeoMailbox, NeoMailboxKind, NeoPendingIrq, NeoWait, NeoWaitCause, NeoWatchdog,
@@ -309,8 +310,9 @@ impl NeoBusLog {
         }
     }
 
-    fn mail(&mut self, at: u64, kind: NeoMailboxKind) {
+    fn mail(&mut self, producer: Option<NeoGeoProducerPc>, at: u64, kind: NeoMailboxKind) {
         let record = NeoMailbox {
+            producer,
             seq: self.seq(MAILBOX),
             at: (self.time)(at),
             kind,
@@ -318,8 +320,9 @@ impl NeoBusLog {
         push(&mut self.mailbox, &mut self.dropped[MAILBOX], record);
     }
 
-    fn dog(&mut self, at: u64, kind: NeoWatchdogKind) {
+    fn dog(&mut self, producer: Option<NeoGeoProducerPc>, at: u64, kind: NeoWatchdogKind) {
         let record = NeoWatchdog {
+            producer,
             seq: self.seq(WATCHDOG),
             at: (self.time)(at),
             kind,
@@ -328,9 +331,23 @@ impl NeoBusLog {
     }
 
     /// Fold the facts of one retained run. Facts at or after `cut` belong to the next run.
-    pub(crate) fn fold(&mut self, events: &[NeoBusEvent], cut: u64) {
-        for event in events.iter().filter(|event| event.at() < cut) {
-            self.record(*event);
+    #[cfg(test)]
+    fn fold(&mut self, events: &[NeoBusEvent], cut: u64) {
+        self.fold_with_pcs(events, cut, &[]);
+    }
+
+    pub(crate) fn fold_with_pcs(
+        &mut self,
+        events: &[NeoBusEvent],
+        cut: u64,
+        pcs: &[Option<NeoGeoProducerPc>],
+    ) {
+        for (i, event) in events
+            .iter()
+            .enumerate()
+            .filter(|(_, event)| event.at() < cut)
+        {
+            self.record(*event, pcs.get(i).copied().flatten());
         }
         // A hold that ended before the cut with no parked cycle charged the 68000 nothing:
         // the wait fact sits at the release edge, which this fold has seen.
@@ -341,7 +358,7 @@ impl NeoBusLog {
     }
 
     #[allow(clippy::too_many_lines)] // One match over the family's facts.
-    fn record(&mut self, event: NeoBusEvent) {
+    fn record(&mut self, event: NeoBusEvent, producer: Option<NeoGeoProducerPc>) {
         match event {
             NeoBusEvent::Wait {
                 master,
@@ -395,6 +412,7 @@ impl NeoBusLog {
                 self.totals.commands_dropped += u64::from(dropped);
                 self.totals.nmis_raised += u64::from(nmi);
                 self.mail(
+                    producer,
                     at,
                     NeoMailboxKind::CommandPosted {
                         value,
@@ -407,6 +425,7 @@ impl NeoBusLog {
                 if let Some((_, written)) = self.live.unread_command.take() {
                     self.totals.commands_read += 1;
                     self.mail(
+                        producer,
                         at,
                         NeoMailboxKind::CommandRead {
                             value,
@@ -421,12 +440,13 @@ impl NeoBusLog {
                 let dropped = self.live.unread_reply.replace((value, at)).is_some();
                 self.totals.replies_posted += 1;
                 self.totals.replies_dropped += u64::from(dropped);
-                self.mail(at, NeoMailboxKind::ReplyPosted { value, dropped });
+                self.mail(producer, at, NeoMailboxKind::ReplyPosted { value, dropped });
             }
             NeoBusEvent::ReplyRead { value, at } => {
                 if let Some((_, written)) = self.live.unread_reply.take() {
                     self.totals.replies_read += 1;
                     self.mail(
+                        producer,
                         at,
                         NeoMailboxKind::ReplyRead {
                             value,
@@ -439,7 +459,7 @@ impl NeoBusLog {
             }
             NeoBusEvent::NmiGate { enabled, at } => {
                 if self.live.nmi_enabled.replace(enabled) != Some(enabled) {
-                    self.mail(at, NeoMailboxKind::NmiGate { enabled });
+                    self.mail(producer, at, NeoMailboxKind::NmiGate { enabled });
                 }
             }
             NeoBusEvent::WatchdogKick { at } => {
@@ -453,7 +473,7 @@ impl NeoBusLog {
                     self.totals.longest_kick_gap_ticks =
                         self.totals.longest_kick_gap_ticks.max(gap);
                 }
-                self.dog(at, NeoWatchdogKind::Kick { gap_ticks: gap });
+                self.dog(producer, at, NeoWatchdogKind::Kick { gap_ticks: gap });
             }
             NeoBusEvent::WatchdogArm { armed, at } => {
                 // Arming clears the elapsed count, as a kick does.
@@ -462,6 +482,7 @@ impl NeoBusLog {
                 }
                 if self.live.watchdog_armed.replace(armed) != Some(armed) {
                     self.dog(
+                        producer,
                         at,
                         if armed {
                             NeoWatchdogKind::Armed
@@ -518,7 +539,7 @@ impl NeoBusLog {
                     NeoResetCause::Watchdog => {
                         self.totals.watchdog_resets += 1;
                         self.live.last_kick = Some(at);
-                        self.dog(at, NeoWatchdogKind::Reset);
+                        self.dog(producer, at, NeoWatchdogKind::Reset);
                     }
                     NeoResetCause::Host => {
                         self.totals.host_resets += 1;

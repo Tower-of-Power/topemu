@@ -31,6 +31,7 @@
 
 use alloc::{collections::VecDeque, vec::Vec};
 use top_core::NeoBusEvent;
+use top_host_api::NeoGeoProducerPc;
 use top_host_api::{MAX_NEO_EVENTS, NeoEvent, NeoEventKind, NeoEventsProfile, NeoEventsView, Time};
 
 pub(crate) struct NeoEventsLog {
@@ -82,7 +83,7 @@ impl NeoEventsLog {
         self.anchored = true;
     }
 
-    fn push(&mut self, at: u64, kind: NeoEventKind) {
+    fn push(&mut self, producer: Option<NeoGeoProducerPc>, at: u64, kind: NeoEventKind) {
         if self.events.len() >= MAX_NEO_EVENTS {
             self.events.pop_front();
             self.dropped = self.dropped.saturating_add(1);
@@ -90,6 +91,7 @@ impl NeoEventsLog {
         let seq = self.next;
         self.next = seq.wrapping_add(1);
         self.events.push_back(NeoEvent {
+            producer,
             seq,
             at: (self.time)(at),
             beam: self.profile.grid.beam(at),
@@ -98,10 +100,20 @@ impl NeoEventsLog {
     }
 
     /// Fold the facts of one retained run. Facts at or after `cut` belong to the next run.
-    pub(crate) fn fold(&mut self, facts: &[NeoBusEvent], cut: u64) {
-        for fact in facts.iter().filter(|fact| fact.at() < cut) {
+    #[cfg(test)]
+    fn fold(&mut self, facts: &[NeoBusEvent], cut: u64) {
+        self.fold_with_pcs(facts, cut, &[]);
+    }
+
+    pub(crate) fn fold_with_pcs(
+        &mut self,
+        facts: &[NeoBusEvent],
+        cut: u64,
+        pcs: &[Option<NeoGeoProducerPc>],
+    ) {
+        for (i, fact) in facts.iter().enumerate().filter(|(_, fact)| fact.at() < cut) {
             if let Some(kind) = Self::kind(*fact) {
-                self.push(fact.at(), kind);
+                self.push(pcs.get(i).copied().flatten(), fact.at(), kind);
             }
         }
     }

@@ -166,6 +166,15 @@ fn category(kind: NeoEventCategory) -> &'static str {
     }
 }
 
+pub(crate) fn producer(row: &mut Value, origin: Option<top_host_api::NeoGeoProducerPc>) {
+    if let Some(origin) = origin {
+        row["producer_pc"] = json!(origin.pc);
+        if let Some(mapping) = origin.mapping {
+            row["producer_context"] = crate::trace::mapping_json(mapping);
+        }
+    }
+}
+
 fn event(e: &NeoEvent) -> Value {
     use NeoEventKind as K;
     let mut row = match e.kind {
@@ -208,6 +217,7 @@ fn event(e: &NeoEvent) -> Value {
             json!({"kind":"reset", "cause":cause})
         }
     };
+    producer(&mut row, e.producer);
     row["seq"] = json!(e.seq);
     row["at"] = json!(e.at.edge);
     row["category"] = json!(category(e.kind.category()));
@@ -283,6 +293,7 @@ fn mailbox(m: &NeoMailbox) -> Value {
         }
         K::NmiGate { enabled } => json!({"kind":"nmi_gate", "enabled":enabled}),
     };
+    producer(&mut row, m.producer);
     row["seq"] = json!(m.seq);
     row["at"] = json!(m.at.edge);
     row
@@ -388,7 +399,9 @@ fn bus(view: &NeoBusView, page: Page, filter: Option<&str>) -> Value {
                 NeoWatchdogKind::Disarmed => ("disarmed", None),
                 NeoWatchdogKind::Reset => ("reset", None),
             };
-            json!({"seq":w.seq, "at":w.at.edge, "kind":kind, "gap_ticks":gap})
+            let mut row = json!({"seq":w.seq, "at":w.at.edge, "kind":kind, "gap_ticks":gap});
+            producer(&mut row, w.producer);
+            row
         });
         result["watchdog"]["dropped"] = json!(view.dropped_watchdog);
     }
@@ -573,7 +586,19 @@ pub(crate) fn call_history(server: &mut Server, args: &Args) -> Result<Output> {
         let history = probe
             .call_history(cpu.source)
             .ok_or(DebugError::Unavailable)?;
-        let mut result = page.rows(&history.events, transfer);
+        let mut result = page.rows(&history.events, |entry| {
+            let mut row = transfer(entry);
+            if let Some(lookup) = probe
+                .neogeo_ext()
+                .and_then(|cart| cart.neogeo_transfer(cpu.source, entry.0.at).ok().flatten())
+            {
+                producer(&mut row, lookup.producer);
+                if let Some(mapping) = lookup.destination {
+                    row["context"] = crate::trace::mapping_json(mapping);
+                }
+            }
+            row
+        });
         result["cpu"] = json!(cpu.id);
         result["cut"] = json!(cut.edge);
         result["clock_domain"] = json!(format!("{:?}", cut.domain));

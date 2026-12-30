@@ -425,6 +425,45 @@ impl NeoBoard for System<NeoGeo> {
 }
 
 impl NeoGeoProbeExt for NeoGeoSession {
+    fn neogeo_transfer(
+        &self,
+        source: top_host_api::SourceId,
+        edge: u64,
+    ) -> Result<Option<top_host_api::NeoGeoTransfer>, DebugError> {
+        self.admit_debug()?;
+        self.debug.transfer(source, edge, self.cut())
+    }
+
+    fn neogeo_writer_pc(
+        &self,
+        write: top_host_api::AppliedWrite,
+    ) -> Result<Option<top_host_api::NeoGeoProducerPc>, DebugError> {
+        self.admit_debug()?;
+        Ok(self.debug.writer_pc(write))
+    }
+
+    fn neogeo_evidence_pc(
+        &self,
+        event: top_host_api::evidence::EvidenceKey,
+    ) -> Result<Option<top_host_api::NeoGeoProducerPc>, DebugError> {
+        self.admit_debug()?;
+        let obs = &self.debug.exec.obs;
+        let origins = if let Some(cycles) = &obs.cycles {
+            &cycles.origins
+        } else {
+            &obs.cart_cdl
+                .as_ref()
+                .ok_or(DebugError::Unavailable)?
+                .origins
+        };
+        let view = top_host_api::evidence::PhysicalEvidence::read(self)?;
+        Ok(view
+            .records()
+            .iter()
+            .position(|row| row.part.event == event)
+            .and_then(|i| origins.get(i)))
+    }
+
     fn set_neogeo_cycle_capture(&mut self, enabled: bool) -> Result<(), DebugError> {
         self.admit_debug()?;
         self.debug.exec.obs.cycles = if enabled {

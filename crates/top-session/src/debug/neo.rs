@@ -170,7 +170,7 @@
 //! core's stoppable run (ADR-0013 §§2–3), which retains only the prefix up to
 //! the stop. Its PCM is published once, for that prefix.
 
-use crate::neogeo::{cdl, cycles::Cycles};
+use crate::neogeo::{cdl, cycles::Cycles, mapping};
 use crate::ngcd::capture;
 use alloc::{
     boxed::Box,
@@ -184,6 +184,7 @@ use top_core::{
     Rewind, RuleMatch, StopRequest, StopSite, TableKind, Z80Registers,
     observe::{RegisterSample, StackBoundary, StackLevel},
 };
+use top_host_api::NeoGeoProducerPc;
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, AppliedWrite, CallHistory, DebugCpu,
     DebugError, DebugStop, FreezeEntry, LastWriter, ListingLine, Location, MAX_MEMORY_SEARCH_BYTES,
@@ -474,6 +475,7 @@ struct Step {
 /// One data write the observer saw.
 #[derive(Clone, Copy, Debug)]
 struct WriteRecord {
+    producer: Option<NeoGeoProducerPc>,
     cpu: NeoCpu,
     address: u32,
     size: u8,
@@ -489,7 +491,8 @@ pub(crate) struct NeoMark {
     bus: usize,
     pcs: [Option<u32>; 2],
     stage: StageMark,
-    cycles: Option<(usize, u64)>,
+    cycles: Option<<Cycles as Rewind>::Mark>,
+    cart: Option<mapping::Shadow>,
     cart_cdl: Option<cdl::Checkpoint>,
     ngcd: Option<capture::Mark>,
 }
@@ -499,6 +502,8 @@ pub(crate) struct NeoMark {
 #[derive(Default)]
 #[allow(clippy::struct_excessive_bools)] // Independent debugger control flags.
 pub(crate) struct NeoObserver {
+    pub(crate) cart: Option<Box<mapping::Capture>>,
+    bus_pcs: Vec<Option<NeoGeoProducerPc>>,
     pub(crate) cycles: Option<Box<Cycles>>,
     pub(crate) cart_cdl: Option<Box<cdl::Log>>,
     pub(crate) ngcd: Option<capture::Capture>,
@@ -536,6 +541,12 @@ fn access_lanes(cpu: NeoCpu, address: u32, size: u8) -> u8 {
 }
 
 impl NeoObserver {
+    // Only explicit subscriptions can arm a run. The cartridge fetch
+    // shadow survives between observed runs for call history and replay.
+    fn decode_logging_enabled(&self) -> bool {
+        self.cart_cdl.is_some() || self.ngcd.as_ref().is_some_and(capture::Capture::enabled)
+    }
+
     fn rule_space_matches(space: AccessSpace, cpu: NeoCpu) -> bool {
         match space {
             AccessSpace::Architectural(space) => space == cpu.space(),
@@ -574,6 +585,12 @@ impl Observer for NeoObserver {
         self.cycles.is_some() || self.wants_physical_decode()
     }
 
+    fn physical_fetch_window(&mut self, window: top_core::observe::FetchWindow) {
+        if let Some(cart) = &mut self.cart {
+            cart.shadow.window(window);
+        }
+    }
+
     fn physical_cycle(&mut self, seq: u32, parts: &[top_core::observe::EvidenceRecord]) {
         if let Some(capture) = &mut self.ngcd {
             capture.cycle(seq, parts);
@@ -581,8 +598,24 @@ impl Observer for NeoObserver {
     }
 
     fn record_evidence(&mut self, row: &top_core::observe::EvidenceRecord) {
+        if let Some(cart) = &mut self.cart {
+            cart.fragment(row);
+        }
         if let Some(cycles) = &mut self.cycles {
-            cycles.append(row);
+            let pc = self
+                .cart
+                .as_ref()
+                .and_then(|cart| cart.shadow.pc(usize::from(row.part.event.producer.0)))
+                .filter(|_| {
+                    !matches!(
+                        row.kind,
+                        top_core::observe::EvidenceKind::Cycle {
+                            kind: top_core::CycleKind::Fetch,
+                            ..
+                        }
+                    )
+                });
+            cycles.record(row, pc);
         }
         if let Some(log) = &mut self.cart_cdl {
             log.fragment(row);
@@ -590,18 +623,31 @@ impl Observer for NeoObserver {
     }
 
     fn physical_cycle_end(&mut self, seq: u32) {
+        if let Some(cart) = &mut self.cart {
+            cart.shadow.cycle(seq);
+        }
         if let Some(log) = &mut self.cart_cdl {
-            log.cycle(seq);
+            log.cycle(
+                seq,
+                core::array::from_fn(|i| self.cart.as_ref().and_then(|cart| cart.shadow.pc(i))),
+            );
         }
     }
 
     fn wants_physical_decode(&self) -> bool {
-        self.cart_cdl.is_some() || self.ngcd.as_ref().is_some_and(capture::Capture::enabled)
+        self.cart.is_some() || self.decode_logging_enabled()
     }
 
     fn physical_decode(&mut self, at: Time, event: top_core::observe::DecodeEvent) {
+        let decoded = self
+            .cart
+            .as_mut()
+            .and_then(|cart| cart.shadow.decode(event));
+        if let Some(part) = &decoded {
+            self.stage.decoded(at, part);
+        }
         if let Some(log) = &mut self.cart_cdl {
-            log.decode(at, event);
+            log.decode(at, event, decoded.map(|part| part.origin));
         }
         if let Some(capture) = &mut self.ngcd {
             capture.decode(at, event);
@@ -620,6 +666,9 @@ impl Observer for NeoObserver {
 
     fn md_stack(&mut self, master: u8, event: StackBoundary, bank: u16) {
         // The stack callback carries no proof of the return mapping.
+        if let Some(cart) = &mut self.cart {
+            cart.shadow.boundary(master, event);
+        }
         self.stage.boundary(master, event, None);
         self.mux.md_stack(master, event, bank);
     }
@@ -633,6 +682,9 @@ impl Observer for NeoObserver {
             || (self.events_on && event.feeds_events())
             || (self.vgm_on && matches!(event, NeoBusEvent::YmWrite { .. }))
         {
+            if let Some(cart) = &self.cart {
+                self.bus_pcs.push(cart.shadow.event(event));
+            }
             self.bus_events.push(event);
         }
     }
@@ -665,7 +717,12 @@ impl Observer for NeoObserver {
                 };
                 let pc = pc & cpu.mask();
                 self.pcs[usize::from(master)] = Some(pc);
-                self.stage.insn(cpu, pc, at, None);
+                if let Some(cart) = &mut self.cart {
+                    let profile = self.stage.cart_start(cpu, pc, at);
+                    cart.shadow.start(master, pc, at, profile);
+                } else {
+                    self.stage.insn(cpu, pc, at, None);
+                }
                 for (&rule_id, rule) in &self.rules {
                     if rule.source != cpu.source() {
                         continue;
@@ -746,6 +803,9 @@ impl Observer for NeoObserver {
                 }
             }
             ProbeEvent::Accept { master, kind, at } => {
+                if let Some(cart) = &mut self.cart {
+                    cart.shadow.accept(master, kind);
+                }
                 self.stage.accept(master, kind, at);
                 // An interrupt or reset entry stacks on behalf of no instruction.
                 if let Some(pc) = self.pcs.get_mut(usize::from(master)) {
@@ -792,6 +852,10 @@ impl Observer for NeoObserver {
                 let bytes = size as u8;
                 if self.track && access == AccessKind::Write && !resumed {
                     self.writes.push(WriteRecord {
+                        producer: self
+                            .cart
+                            .as_ref()
+                            .and_then(|cart| cart.shadow.pc(usize::from(master))),
                         cpu,
                         address,
                         size: bytes,
@@ -849,6 +913,7 @@ impl Rewind for NeoObserver {
     fn mark(&mut self) -> NeoMark {
         NeoMark {
             stack: self.mux.mark(),
+            cart: self.cart.as_ref().map(|cart| cart.shadow.clone()),
             writes: self.writes.len(),
             bus: self.bus_events.len(),
             pcs: self.pcs,
@@ -866,6 +931,10 @@ impl Rewind for NeoObserver {
         self.mux.rewind(&mark.stack);
         self.writes.truncate(mark.writes);
         self.bus_events.truncate(mark.bus);
+        self.bus_pcs.truncate(mark.bus);
+        if let (Some(cart), Some(shadow)) = (&mut self.cart, &mark.cart) {
+            cart.shadow.clone_from(shadow);
+        }
         self.pcs = mark.pcs;
         self.stage.rewind(&mark.stage);
         if let (Some(cycles), Some(position)) = (&mut self.cycles, &mark.cycles) {
@@ -879,6 +948,7 @@ impl Rewind for NeoObserver {
 
 /// One run of bytes a CPU wrote, in a physical block.
 struct WriterRun {
+    producer: Option<NeoGeoProducerPc>,
     space: AddressSpace,
     offset: u64,
     len: u8,
@@ -961,6 +1031,10 @@ impl NeoDebugger {
     /// An ordinary edit invalidates live fetches and pins. Frozen readers
     /// still own immutable images from before the edit.
     fn clear_live_cycles(&mut self) {
+        if let Some(cart) = &mut self.exec.obs.cart {
+            cart.invalidate();
+            self.exec.obs.pcs = [None; 2];
+        }
         if let Some(cycles) = &mut self.exec.obs.cycles {
             cycles.clear();
         }
@@ -972,9 +1046,7 @@ impl NeoDebugger {
     /// A discontinuity also revokes readers of the previous capture.
     pub(crate) fn reset_cycles(&mut self) {
         self.clear_live_cycles();
-        if self.exec.obs.cart_cdl.is_some() {
-            self.cart_access = Some(Arc::new(()));
-        }
+        self.cart_access = self.exec.obs.cart_cdl.is_some().then(|| Arc::new(()));
     }
 
     /// The D10 session gate: an active integrity claim refuses the debugger.
@@ -1001,7 +1073,8 @@ impl NeoDebugger {
             || self.analysis.active()
             || self.events.is_some()
             || self.exec.obs.vgm_on
-            || self.exec.obs.wants_physical_evidence()
+            || self.exec.obs.cycles.is_some()
+            || self.exec.obs.decode_logging_enabled()
     }
 
     /// Whether a step is still armed after a stop.
@@ -1081,6 +1154,7 @@ impl NeoDebugger {
         self.freezes.clear();
         self.search = None;
         self.exec.obs.bus_events.clear();
+        self.exec.obs.bus_pcs.clear();
         self.exec.obs.stage.clear();
         self.analysis.discontinuity();
         self.cart_access = None;
@@ -1102,6 +1176,7 @@ impl NeoDebugger {
         self.loaded();
         self.exec.obs.cycles = None;
         self.exec.obs.cart_cdl = None;
+        self.exec.obs.cart = None;
         self.cart_access = None;
         if let Some(capture) = &mut self.exec.obs.ngcd {
             capture.disable();
@@ -1346,6 +1421,9 @@ impl NeoDebugger {
         let gap = self.observed_until != Some(cut);
         if gap {
             self.reset_cycles();
+            if let Some(cart) = &mut self.exec.obs.cart {
+                cart.shadow = mapping::Shadow::default();
+            }
             self.exec.obs.mux.reset_stack(
                 [NeoCpu::M68k, NeoCpu::Z80]
                     .map(|cpu| board.location_pc(cpu).map(|_| stack_level(board, cpu))),
@@ -1481,6 +1559,7 @@ impl NeoDebugger {
         }
         let pending = core::mem::take(&mut self.exec.obs.writes);
         let facts = core::mem::take(&mut self.exec.obs.bus_events);
+        let pcs = core::mem::take(&mut self.exec.obs.bus_pcs);
         if !retained {
             self.observed_until = None;
             self.analysis
@@ -1489,12 +1568,12 @@ impl NeoDebugger {
         }
         self.observed_until = Some(cut);
         if let Some(log) = &mut self.bus {
-            log.fold(&facts, cut.edge);
+            log.fold_with_pcs(&facts, cut.edge, &pcs);
         }
         self.analysis
             .finish(&mut self.exec.obs.stage, board, cut, true, &facts);
         if let Some(log) = &mut self.events {
-            log.fold(&facts, cut.edge);
+            log.fold_with_pcs(&facts, cut.edge, &pcs);
         }
         if let Some(log) = &mut self.vgm {
             log.fold(&facts, cut.edge);
@@ -1546,6 +1625,7 @@ impl NeoDebugger {
                     writers.from = Some(old.write.at);
                 }
                 writers.runs.push_back(WriterRun {
+                    producer: write.producer,
                     space,
                     offset,
                     len: 1,
@@ -1553,6 +1633,34 @@ impl NeoDebugger {
                 });
             }
         }
+    }
+
+    pub(crate) fn writer_pc(&self, write: AppliedWrite) -> Option<NeoGeoProducerPc> {
+        self.writers
+            .as_ref()?
+            .runs
+            .iter()
+            .rev()
+            .find(|r| r.write == write)?
+            .producer
+    }
+
+    pub(crate) fn transfer(
+        &self,
+        source: SourceId,
+        edge: u64,
+        cut: Time,
+    ) -> Result<Option<top_host_api::NeoGeoTransfer>, DebugError> {
+        let cpu = NeoCpu::from_source(source)?;
+        if !self.history_anchored(cut) || edge > cut.edge {
+            return Ok(None);
+        }
+        Ok(self
+            .exec
+            .obs
+            .cart
+            .as_ref()
+            .and_then(|cart| cart.shadow.transfer(cpu.master(), edge)))
     }
 
     pub(crate) fn history_anchored(&self, cut: Time) -> bool {
@@ -1679,6 +1787,7 @@ impl NeoDebugger {
         self.bus = Some(log);
         self.exec.obs.bus_on = true;
         self.exec.obs.bus_events.clear();
+        self.exec.obs.bus_pcs.clear();
     }
 
     fn set_bus_off(&mut self) {
@@ -1688,6 +1797,7 @@ impl NeoDebugger {
         self.exec.obs.bus_on = self.analysis.wants_bus();
         if !self.exec.obs.events_on && !self.exec.obs.bus_on {
             self.exec.obs.bus_events.clear();
+            self.exec.obs.bus_pcs.clear();
         }
     }
 
@@ -1698,6 +1808,7 @@ impl NeoDebugger {
         self.exec.obs.bus_on = self.bus.is_some() || self.analysis.wants_bus();
         if !self.exec.obs.events_on && !self.exec.obs.bus_on {
             self.exec.obs.bus_events.clear();
+            self.exec.obs.bus_pcs.clear();
         }
     }
 
@@ -1753,6 +1864,7 @@ impl NeoDebugger {
         self.exec.obs.events_on = true;
         if !self.exec.obs.bus_on {
             self.exec.obs.bus_events.clear();
+            self.exec.obs.bus_pcs.clear();
         }
         Ok(())
     }
@@ -1764,6 +1876,7 @@ impl NeoDebugger {
         self.exec.obs.events_on = false;
         if !self.exec.obs.bus_on {
             self.exec.obs.bus_events.clear();
+            self.exec.obs.bus_pcs.clear();
         }
     }
 
