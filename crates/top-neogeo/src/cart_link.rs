@@ -20,9 +20,9 @@
 //! (quirk 26).
 //!
 //! [`CartLink`] owns the bus interface of that two-byte window (`read`,
-//! `peek`, `write`, `reset`, `valid`) so that I-NG-LINK2 (#1065) can later
-//! attach a deterministic cable between composed machines without changing
-//! the 68000 bus decode in `top-core`.
+//! `peek`, `write`, `reset`, `valid`) while no cable is attached. On a link
+//! cable (I-NG-LINK2, #1065) the microcontroller of [`crate::comm`] answers
+//! instead.
 //!
 //! # Register / port map
 //!
@@ -142,7 +142,7 @@ impl CartLink {
     /// Handle a 68000 bus write at `address`. Returns `true` when the two-byte
     /// link window claims the write (the no-partner stub ignores the written
     /// byte, quirk 26) and `false` otherwise.
-    #[allow(clippy::unused_self)] // I-NG-LINK2 (#1065) mutates device state on command writes.
+    #[allow(clippy::unused_self)] // The stub ignores the byte. `crate::comm` takes it on a cable.
     pub fn write(&mut self, address: u32, _value: u8) -> bool {
         Self::claims(address)
     }

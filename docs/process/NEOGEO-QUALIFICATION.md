@@ -248,7 +248,8 @@ family. This pipeline reuses BOOT1 (`top-content::neogeo::qualify`), ORACLE0/1
 > - `31` bootlegs on custom or reused protection slots (tracked by `#972`);
 > - `9` plain bootleg/no-dump/demo sets (`crswd2bl`, `dragonsh`, `froman2b`,
 >   `inthunt`, `ironclado`, `kof97pls`, `nitdbl`, `pbobblenb`, `zintrckb`);
-> - `2` `MCU`-region linkable sets (`ridhero`, `ridheroh`, tracked by `#1065`);
+> - `2` `MCU`-region linkable sets (`ridhero`, `ridheroh`): not imported yet;
+>   the link model of `#1065` needs no MCU image;
 > - `1` corpus dump mismatch (`baddudes`, missing `bdudes-p1.bin` SHA-1
 >   `90a63f02ec8e242af776b55aaca7998fa493cc39`);
 > - `1` arcade-name collision (`goldnaxe`, non-Neo-Geo machine in MAME 0.289

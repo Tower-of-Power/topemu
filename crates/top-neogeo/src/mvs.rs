@@ -304,8 +304,10 @@
 //! `single-source (game trace)`: it says what the *game code* does at the window
 //! (read from the executed routines and counted in the traces, reference 15), it
 //! is one oracle run set, and it says nothing about what the cartridge's
-//! microcontroller or the cable do. No hardware trace and no MCU image was
-//! found, so the protocol behind the window is still `unknown`.
+//! microcontroller or the cable do. For Riding Hero and League Bowling, public
+//! documentation of the part that neither issue had cited fills that gap since
+//! #1065: the wiki pages and the annotated listing of reference 16. The protocol
+//! is specified in [`crate::comm`]. For Thrash Rally it is still `unknown`.
 //!
 //! 21. **Games.** Three cartridges support a "Multi-Play" mode: Riding Hero (NGH
 //!     006), League Bowling (NGH 019) and Thrash Rally (NGH 038; MAME's driver
@@ -357,11 +359,12 @@
 //!     request and response exchange, one byte per transaction, in which the
 //!     partner's data arrives as the result of sending your own, so the cable
 //!     itself may be full duplex with the MCU doing the framing; that is an
-//!     inference from the 68000 side, not an observation. Hardware evidence
-//!     needed: a logic-analyser capture of two real cartridges on the cable, or
-//!     an MCU image run in a model of the part (U-2429).
-//!     `single-source (MAME comment, reported)`, protocol `unknown`.
-//!     [U-2427] \[12]\[15]
+//!     inference from the 68000 side, not an observation.
+//!     `single-source (MAME comment, reported)`. **Amended for #1065:** the wiki
+//!     answers it. The lead carries one RS-485 pair, so all cartridges share a
+//!     half-duplex bus at 62,500 baud, and the exchange that the 68000 sees is
+//!     made by the MCU's buffers, not by the cable ([`crate::comm`] quirks 1, 4 and
+//!     7). `single-source (wiki)`. [U-2427] \[12]\[15]\[16]
 //! 25. **68000 window.** Two bytes in the program bank window: `200000` (the
 //!     even byte of the word) and `200001` (the odd byte); a word read returns
 //!     both. `FBNeo`'s comments named them a status byte and a result byte;
@@ -409,13 +412,13 @@
 //!       thirteen zeros, and `D4` with `F1`, `F2` and `F3`), whose meanings were
 //!       not traced. The three command sets are different; no command can be
 //!       assumed to mean the same thing across games.
-//!     - *What it is not.* No trace shows two real cartridges, so the byte
-//!       values a partner or the MCU would return for the packet bytes, the
-//!       meaning of status bits 1 and 2 beyond "both must be set for a valid
-//!       packet", and the Thrash Rally set-up commands remain unknown.
-//!       The bank window itself is S-NG-CART.
+//!     - *What it is not.* No trace shows two real cartridges. What the MCU does
+//!       with the Riding Hero and League Bowling commands, what it returns and
+//!       what status bits 0 to 3 mean is in [`crate::comm`] (reference 16). The
+//!       Thrash Rally set-up commands remain unknown. The bank window itself is
+//!       S-NG-CART.
 //!
-//!     [U-2427] \[13]\[14]\[15]
+//!     [U-2427] \[13]\[14]\[15]\[16]
 //! 26. **Without a partner (the case that matters).** With no cable the games
 //!     still talk to the window, and an unanswered window is expensive: the status
 //!     byte reads the cartridge's bank ROM in MAME, its bit 3 never changes, and
@@ -491,7 +494,13 @@
 //!     at the window (quirk 25), so one MCU image does not serve all three
 //!     unless the firmware is a general byte-exchange engine whose commands the
 //!     games define, or the images differ per game; the traces cannot tell
-//!     which. [U-2429] \[12]\[15]
+//!     which. **Amended for #1065:** the images differ. A description of the
+//!     boards says that Riding Hero and League Bowling carry one production part
+//!     (K78) and Thrash Rally another (M58), neither of them dumped
+//!     (`single-source`, not verified here). A public annotated listing of the
+//!     prototype image explains the commands that the first two games use.
+//!     [`crate::comm`] is written from that behaviour and runs no image.
+//!     [U-2429] \[12]\[15]\[16]
 //! 28. **Scope for the core.** Level 1, a single cabinet: the stub of quirk 26
 //!     on the three cartridges, selected by the cartridge profile (the NGH number
 //!     in the program header, or the catalogue row), always installed on both
@@ -511,18 +520,23 @@
 //!     needed for the rest. A level-2 core would be a composed pair or group of
 //!     Neo Geo machines on one scheduler, like the Game Gear pair, so that a
 //!     link is deterministic and movies and savestates cover it. Wire-level
-//!     netplay is outside this spec. \[12]\[13]\[14]\[15]
+//!     netplay is outside this spec. **Amended for #1065:** level 2 exists for
+//!     Riding Hero and League Bowling. Two to four machines of one kind, each
+//!     with [`crate::comm`] in place of the stub, run on the bench of ADR-0040.
+//!     Thrash Rally keeps the stub and cannot be cabled (U-2429). A cable
+//!     between an MVS and an AES is not supported: the bench joins machines of
+//!     one clock rate only. \[12]\[13]\[14]\[15]\[16]
 //!
 //! # Known unknowns
 //!
 //! - [U-2426] — Link cabinet-number encoding (MVS DIP switches 4 and 5); the
 //!   encoding is settled by the #1064 traces, the printed cabinet number is not
-//! - [U-2427] — Link cable protocol and the 68000 window; the 68000 side is
-//!   traced, the MCU and cable side is open
+//! - [U-2427] — Link cable protocol and the 68000 window; known for Riding Hero
+//!   and League Bowling except exact timing, open for Thrash Rally
 //! - [U-2428] — Link games without a partner; the no-partner stub is shown
 //!   sufficient, the real MCU's answer is open
-//! - [U-2429] — Link MCU firmware identity and availability (not addressed by
-//!   #1064)
+//! - [U-2429] — Link MCU firmware identity and availability; neither production
+//!   part is dumped
 //! - [U-2450] — Hard DIP classes and BIOS sampling
 //! - [U-2451] — Coin pulse width, counters and lockouts
 //! - [U-2452] — Backup RAM layout and BIOS migration
@@ -615,6 +629,12 @@
 //!     above and no listing, address of game code or byte of a game is quoted.
 //!     The traces and listings are in the private corpus and are listed by
 //!     SHA-256 in the pull request for #1064. `single-source (game trace)`.
+//! 16. The communications MCU, for quirks 24, 25, 27 and 28 (issue #1065), read
+//!     2026-12-30: neogeodev wiki pages `HD6301V1` (revision of 2019-03-02) and
+//!     `Multiplayer`, <https://wiki.neogeodev.org/>; the annotated listing of the
+//!     prototype program, `ref: neogeodev/COM-HD6301@716d3e7969327f8aeae61c955a550a8ba31f9cf4:RHCOM.ASM`;
+//!     and the description of MAME pull request 16497 (closed without a merge),
+//!     for the two production parts. The code of that pull request was not read.
 //!
 //! Provenance. Written 2026-12-17 by a research agent that read the references
 //! above only as evidence. No reference-source file was copied. Scratch clones
@@ -631,6 +651,10 @@
 //! link devices (I-NG-LINK1 #1063, I-NG-LINK2 #1065) are separate work that
 //! any agent may take, this one included. The ROM and BIOS ZIPs were
 //! fetched to a scratch directory and deleted after the traces were captured.
+//!
+//! Amended 2026-12-30 for issue #1065 by the agent that implemented the link. It
+//! read reference 16 and wrote [`crate::comm`] from it. It ran no game, used no
+//! MCU image and measured no hardware.
 
 /// 68000 byte address of the hard DIP byte (odd byte). Consensus \[1]\[6]\[8].
 pub const DIP_PORT: u32 = 0x30_0001;

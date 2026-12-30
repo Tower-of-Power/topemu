@@ -368,12 +368,19 @@ impl NeoGeoMachine {
     /// One byte of a 68000 read at tick `at`, `None` for open bus. No side
     /// effects: the calendar outputs are a function of the instant.
     pub(super) fn read_byte(&self, addr: u32, at: u64) -> Option<u8> {
+        if CartLink::claims(addr) && self.comm_selected() {
+            return self.comm_byte(addr);
+        }
         read_main_byte(&self.memory, &self.controls, &self.config, addr, at, None)
     }
 
     fn bus_read_byte(&mut self, addr: u32, at: u64, lane: Lane<'_>) -> Option<u8> {
         let active = self.controls.active_slot();
         if matches!(map::decode(addr), Region::PBanked | Region::PBankSelect) {
+            if CartLink::claims(addr) && self.comm_selected() {
+                self.sync_comm(at);
+                return self.comm_byte(addr);
+            }
             if self.config.cart_link_active_at(active)
                 && let Some(byte) = self.controls.slots[active].cart_link.read(addr)
             {
@@ -495,7 +502,7 @@ impl NeoGeoMachine {
         self.main.registers().irc
     }
 
-    fn open_lane(&self, addr: u32) -> u8 {
+    pub(super) fn open_lane(&self, addr: u32) -> u8 {
         let [hi, lo] = self.prefetch_word().to_be_bytes();
         if addr & 1 == 0 { hi } else { lo }
     }
@@ -707,6 +714,14 @@ impl NeoGeoMachine {
                 Store::Work,
                 selected,
             ),
+            Region::PBanked if CartLink::claims(addr) && self.comm_selected() => {
+                // Only the low lane reaches the command latch (`top_neogeo::comm`).
+                if word || addr & 1 != 0 {
+                    self.write_comm(at, lo);
+                } else if let Some(tap) = selected {
+                    tap.ignored();
+                }
+            }
             Region::PBanked | Region::PBankSelect => {
                 self.write_cartridge_banked(region, addr, word, value, selected);
             }
@@ -725,6 +740,7 @@ impl NeoGeoMachine {
                 } else if self.config.board == Board::Mvs && addr == RTC_WRITE_PORT {
                     self.controls.rtc.write(lo, at);
                 } else if self.config.board == Board::Mvs && addr == slots::SLOT_SELECT_PORT {
+                    self.sync_comm(at);
                     if self
                         .controls
                         .displays
@@ -1326,9 +1342,8 @@ pub(super) fn private_main(
     let region = map::decode(addr);
     let active = controls.active_slot();
     // A linkable cartridge's `$200000`/`$200001` window mutates device state on
-    // reads and routes writes through the device (and LINK2 #1065 will mutate
-    // state on command writes too), so both reads and writes stay on the
-    // scheduler by returning before the write/ROM fast paths below.
+    // reads, and with a cable on writes too, so both stay on the scheduler by
+    // returning before the write/ROM fast paths below.
     if config.cart_link_active_at(active) && CartLink::claims(addr) {
         return None;
     }

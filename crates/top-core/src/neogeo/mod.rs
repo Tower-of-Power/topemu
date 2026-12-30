@@ -33,6 +33,10 @@
 //! 26 and 28). Its one-byte status register is part of slot chunk `NGCR` v2
 //! (behaviour epoch 4; now `NGCR` v4 in epoch 6 with `PvcDevice` and `SmaDevice`).
 //!
+//! On a link cable, [`LinkedNeoGeo`] (I-NG-LINK2, #1065) puts the cartridge's
+//! microcontroller ([`comm`]) in place of that stub. It keeps the state of the
+//! microcontroller beside the single-machine state, whose chunks do not change.
+//!
 //! # The memory card (I-NG-CARD1, #883)
 //!
 //! Both AES and MVS carry the 2 KiB JEIDA memory-card window at
@@ -68,7 +72,7 @@
 //! | MVS cabinet (coins, test/service, DIP switches, battery RAM, LEDs and marquee) | `top_neogeo::{mvs, slots}` | No |
 //! | Cabinet calendar | `top_neogeo::rtc` | No |
 //! | Controller ports, standard pads, mahjong panel, trackball, dial and four-player splitter | `top_neogeo::{regs, peripherals}` | No |
-//! | Cartridge multi-play link port | `top_neogeo::cart_link` (disconnected endpoint) | No |
+//! | Cartridge multi-play link port | `top_neogeo::cart_link` (no cable), `top_neogeo::comm` and `linked` (on a cable) | No |
 
 mod audio;
 mod bus;
@@ -76,6 +80,7 @@ pub(crate) mod condition;
 mod debugger;
 mod evidence;
 mod ext;
+mod linked;
 mod memory;
 mod state;
 mod telemetry;
@@ -107,8 +112,8 @@ pub use top_neogeo::variant::{
     VariantSpec,
 };
 pub use top_neogeo::{
-    board, card, cart_link, cart_ram, fetch, inspect, irq, latch, link, map, mvs, pcm, peripherals,
-    profile as board_profile, protection, regs, rtc, variant, watchdog,
+    board, card, cart_link, cart_ram, comm, fetch, inspect, irq, latch, link, map, mvs, pcm,
+    peripherals, profile as board_profile, protection, regs, rtc, variant, watchdog,
 };
 
 pub use debugger::{
@@ -116,6 +121,7 @@ pub use debugger::{
     NeoGeoMemoryWrite, NeoGeoProtectionView, NeoGeoSystemSnapshot, NeoGeoWriteSpace,
 };
 pub use ext::{NeoGeoDebugExt, NeoGeoExt, NeoGeoStateExt};
+pub use linked::LinkedNeoGeo;
 pub use state::NeoGeoScalars;
 pub use top_lspc::{
     Beam, Controls as LspcControls, Fetch, HEIGHT as VIDEO_HEIGHT, HitTest as LspcHitTest,
@@ -630,6 +636,9 @@ pub struct NeoGeoMachine {
     /// Debugger sound-test hold: parks the 68000 so Z80 sound commands run alone.
     /// Non-serialized; cleared on external savestate load or integrity claims.
     hold_68000: bool,
+    /// The cartridge's end of a link cable. Only [`LinkedNeoGeo`] fits it and
+    /// keeps its state, so it is not part of the single-machine state.
+    comm: Option<Box<linked::LinkPort>>,
 }
 
 /// A host input. Times are ticks of the board's own grid.
@@ -1267,6 +1276,7 @@ impl NeoGeoMachine {
     fn reset<X: Exec>(&mut self, exec: &mut Execution<'_, X>, cause: NeoResetCause, at: u64) {
         Self::telemetry_reset(exec, cause, at);
         self.hold_68000 = false;
+        self.reset_comm(at);
         let board = self.config.board;
         let grid = board.grid();
         self.audio.silence_chip(at);
@@ -1909,6 +1919,7 @@ impl NeoGeo {
                 audio: Audio::new(board),
                 host: [None; HOST_CAPACITY],
                 hold_68000: false,
+                comm: None,
                 config,
             },
             instance,

@@ -39,3 +39,5 @@ The oracle trace is done (#1064). What the real MCU answers with nothing on the 
 The FBNeo stub on all three titles, always installed on both boards (quirk 28; this revises the earlier "enabled on the MVS by the link-enable switch"), tagged `single-source (FBNeo)`; the test that covers it says so. Thrash Rally's `D0` handshake is not answered "OK" because the answer to its later set-up commands is unknown.
 
 Implemented (I-NG-LINK1, #1063): `top_neogeo::cart_link::CartLink` serves `$200000`/`$200001` whenever `top_cart::neogeo::LinkProfile::Linkable` is selected (by program header NGH `0x0006`/`0x0019`/`0x0038` or catalogue row), active on both AES and MVS regardless of `DIP_LINK_ENABLE`, with its one-byte status persisted in `NGCR` v2 (behaviour epoch 4) and reset to 0 on host/watchdog reset. Tests are tagged `single-source (FBNeo)`.
+
+The MCU model of I-NG-LINK2 (#1065, U-2427) is used only on a link cable. It could also answer a single Riding Hero or League Bowling cartridge, as the real part does, but that would change every single-cabinet run and state, so the stub stays. The model says nothing about Thrash Rally.
