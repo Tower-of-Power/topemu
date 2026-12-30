@@ -6,12 +6,12 @@
 //! No bus mirrors, cartridge headers, Word RAM views or active framebuffer
 //! selectors participate. Shared stores keep their identity on combined boards.
 //! The cartridge and combined boards use the canonical keys below. Standalone
-//! Mega CD has its own dictionary for stores 9–13. Translate those IDs
+//! Mega CD has its own dictionary for stores 9–14. Translate those IDs
 //! before validating the name, so one board never accepts another's aliases.
 //!
 //! References (local contracts, high confidence):
-//! - `top-bus/src/observe.rs:123-150`, `top-session/src/debug/md_dma.rs:45-49`
-//! - `top-session/src/mdcd/debug/cdl.rs:35-62` (standalone CD dictionary)
+//! - `top-bus/src/observe.rs:123-133,169-183`, `top-session/src/debug/md_dma.rs:45-49`
+//! - `top-session/src/mdcd/debug/cdl.rs:44-68` (standalone CD dictionary)
 //! - `top-session/src/mars_debug/dma.rs:102-112` (DREQ FIFO and COMM)
 //! - `top-session/src/x32cd/debug.rs:19-44`, `top-mcd/src/bios.rs:10`,
 //!   `top-core/src/mcd/pcm.rs:14,67`
@@ -44,7 +44,8 @@ pub fn mega_cd_key(store: StoreId) -> Option<StoreId> {
         mcd::BRAM => BRAM,
         mcd::PCM => PCM,
         mcd::BACKUP => BACKUP,
-        WORD | IRAM | IROM | RAM0 | RAM1 | DRAM => store,
+        mcd::WORD => WORD,
+        IRAM | IROM | RAM0 | RAM1 | DRAM => store,
         _ if (2..=8).contains(&store.0) => store,
         _ => return None,
     })
@@ -184,6 +185,7 @@ mod tests {
             (mcd::BRAM, BRAM),
             (mcd::PCM, PCM),
             (mcd::BACKUP, BACKUP),
+            (mcd::WORD, WORD),
         ] {
             assert_eq!(mega_cd_key(physical), Some(key));
             assert_eq!(mega_cd_key(key), None);

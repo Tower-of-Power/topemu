@@ -50,6 +50,7 @@ pub(crate) mod mutation;
 pub(crate) mod neo;
 pub(crate) mod neo_analysis;
 mod neo_bus;
+pub(crate) mod neo_edges;
 mod neo_events;
 pub(crate) mod neo_system;
 pub(crate) mod nes;

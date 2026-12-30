@@ -30,6 +30,7 @@ mod md;
 mod native;
 mod neo_annotations;
 mod neo_debug;
+mod neo_symbols;
 mod neogeo;
 mod ngcd;
 mod protocol;

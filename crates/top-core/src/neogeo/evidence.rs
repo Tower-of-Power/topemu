@@ -54,6 +54,13 @@ impl Selection {
         }
     }
 
+    pub(super) fn first_span(&self) -> Option<PhysicalSpan> {
+        match self.lanes[0] {
+            EvidenceBacking::Physical(span) => Some(span),
+            _ => None,
+        }
+    }
+
     pub(super) fn ignored(&mut self) {
         self.lanes = [EvidenceBacking::IgnoredWrite; 2];
     }

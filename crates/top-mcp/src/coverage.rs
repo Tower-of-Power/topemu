@@ -85,18 +85,24 @@ enum SavedSource {
         board: Board,
         images: Vec<Vec<u8>>,
         names: std::collections::BTreeMap<u32, String>,
+        qualified: String,
     },
 }
 
 impl SavedSource {
-    fn capture(probe: &dyn Probe, maps: &[Map], cpus: &[Cpu]) -> Result<Self> {
+    fn capture(probe: &dyn Probe, maps: &[Map], cpus: &[Cpu], qualified: String) -> Result<Self> {
+        let fallback = || {
+            let mut source = export_source(probe, maps, cpus)?;
+            source.text.push_str(&qualified);
+            Ok(Self::Rendered(source))
+        };
         let Ok(board) = neo_annotations::board(probe) else {
-            return export_source(probe, maps, cpus).map(Self::Rendered);
+            return fallback();
         };
         let mut images = Vec::new();
         for map in maps {
             let [(0, flags)] = map.chunks.as_slice() else {
-                return export_source(probe, maps, cpus).map(Self::Rendered);
+                return fallback();
             };
             let len = flags
                 .iter()
@@ -106,7 +112,7 @@ impl SavedSource {
             // A slot change can leave a shorter backing than at start.
             // Preserve the native export in that case, without guessing bytes.
             if len != 0 && probe.peek(AddressSpace(map.space), 0, &mut image).is_err() {
-                return export_source(probe, maps, cpus).map(Self::Rendered);
+                return fallback();
             }
             images.push(image);
         }
@@ -114,6 +120,7 @@ impl SavedSource {
             board,
             images,
             names: neo_annotations::names(probe),
+            qualified,
         })
     }
 
@@ -127,6 +134,7 @@ impl SavedSource {
                 board,
                 images,
                 names,
+                qualified,
             } => {
                 let mut text = physical::header(if *board == Board::Cd {
                     "Neo Geo CD"
@@ -153,6 +161,7 @@ impl SavedSource {
                         },
                     );
                 }
+                text.push_str(qualified);
                 Ok(Source {
                     text,
                     dialect: "listing",
@@ -403,10 +412,14 @@ pub(crate) fn start(server: &mut Server, args: &Args) -> Result<Output> {
         let cpus = trace::mask(probe, want.as_deref())?;
         let config = CdlConfig { cpus };
         if edges {
-            probe
-                .md_ext_mut()
-                .ok_or(DebugError::Unsupported)?
-                .md_start_edges(config)?;
+            if let Some(neo) = probe.neogeo_ext_mut() {
+                neo.neogeo_start_edges(config)?;
+            } else {
+                probe
+                    .md_ext_mut()
+                    .ok_or(DebugError::Unsupported)?
+                    .md_start_edges(config)?;
+            }
         } else {
             probe.set_cdl_logging(Some(config))?;
         }
@@ -429,14 +442,19 @@ pub(crate) fn stop(server: &mut Server, args: &Args) -> Result<Output> {
         let cpus = session.cpus.clone();
         session.evidence.reserve()?;
         session.gen_evidence.reserve()?;
+        let symbols = session.symbols.clone();
         let (maps, source, frozen, native) = session.probe(move |probe| {
-            let frozen = evidence::freeze(probe)?;
+            let frozen = evidence::freeze(probe, &symbols)?;
             let native = evidence::freeze_gen(probe)?;
             let (maps, source) = match probe.cdl_summary() {
                 Err(DebugError::Unsupported) if frozen.is_some() => (Vec::new(), None),
                 summary => {
                     let maps = collect_maps(probe, &summary?)?;
-                    let source = SavedSource::capture(probe, &maps, &cpus);
+                    let qualified = frozen
+                        .as_ref()
+                        .map(evidence::Frozen::symbol_listing)
+                        .unwrap_or_default();
+                    let source = SavedSource::capture(probe, &maps, &cpus, qualified);
                     (maps, Some(source))
                 }
             };
@@ -471,9 +489,10 @@ pub(crate) fn status(server: &mut Server, _: &Args) -> Result<Output> {
     // Keep real errors distinct from absent v1 support.
     let live;
     let maps = if running {
-        let (maps, physical) = session.probe(|probe| match probe.cdl_summary() {
+        let symbols = session.symbols.clone();
+        let (maps, physical) = session.probe(move |probe| match probe.cdl_summary() {
             Err(DebugError::Unsupported) => {
-                let frozen = evidence::freeze(probe)?.ok_or(DebugError::Unsupported)?;
+                let frozen = evidence::freeze(probe, &symbols)?.ok_or(DebugError::Unsupported)?;
                 Ok((Vec::new(), Some(frozen)))
             }
             summary => Ok((collect_maps(probe, &summary?)?, None)),
@@ -1361,10 +1380,19 @@ pub(crate) fn disassembly(server: &mut Server, args: &Args) -> Result<Output> {
 fn assembly(session: &mut Session, path: Option<&str>, bases: Option<Bases>) -> Result<Output> {
     let source = if session.coverage.running {
         let cpus = session.cpus.clone();
+        let symbols = session.symbols.clone();
         session.probe(move |probe| {
             let maps = collect(probe)?;
-            if bases.is_some() {
-                SavedSource::capture(probe, &maps, &cpus)?.render(&maps, bases)
+            if bases.is_some() || !symbols.windows.is_empty() {
+                let qualified = if symbols.windows.is_empty() {
+                    String::new()
+                } else {
+                    evidence::freeze(probe, &symbols)?
+                        .as_ref()
+                        .map(evidence::Frozen::symbol_listing)
+                        .unwrap_or_default()
+                };
+                SavedSource::capture(probe, &maps, &cpus, qualified)?.render(&maps, bases)
             } else {
                 export_source(probe, &maps, &cpus)
             }

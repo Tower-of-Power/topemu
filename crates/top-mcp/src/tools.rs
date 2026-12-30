@@ -541,12 +541,13 @@ pub(crate) const TOOLS: &[Tool] = &[
     ),
     tool(
         "symbols.load",
-        "Replace one current mapping's user labels and source rows atomically. Inline text only.",
+        "Replace one verified mapping's user labels and source rows atomically. Inline text only.",
         &[
             Param::new("input", Kind::Text, "Symbol file contents.").required(),
             Param::new("format", Kind::Text, "map, nm, ld, mlb or json (topemu.symbols/1).").required(),
             Param::new("cpu", Kind::Text, "Processor id from cpu.list. Omit for a physical MD MLB store."),
             symbols::SCOPE.required(),
+            ngcd::SEGMENT, ngcd::GENERATION,
             symbols::SPACE,
             Param::new("origin", Kind::Text, "Provenance label. Defaults to inline. Not for json."),
         ],
@@ -554,11 +555,12 @@ pub(crate) const TOOLS: &[Tool] = &[
     ),
     tool(
         "symbols.export",
-        "Export one current mapping's loaded labels in a stable order, for symbols.load.",
+        "Export one verified mapping's loaded labels in a stable order, for symbols.load.",
         &[
             Param::new("format", Kind::Text, "json (topemu.symbols/1) or mlb. Defaults to json."),
             Param::new("cpu", Kind::Text, "Processor id from cpu.list. Omit for a physical MD MLB store."),
             symbols::SCOPE.required(),
+            ngcd::SEGMENT, ngcd::GENERATION,
             symbols::SPACE,
             Param::new("path", Kind::Text, "File for the json document. Not for mlb."),
         ],
@@ -993,7 +995,7 @@ pub(crate) const TOOLS: &[Tool] = &[
         &[
             CPU,
             Param::new("clear", Kind::Boolean, "Drop what is already logged."),
-            Param::new("edges", Kind::Boolean, "Capture observed MD control flow for version 2. Defaults to false."),
+            Param::new("edges", Kind::Boolean, "Capture observed Mega Drive or Neo Geo control flow for version 2. Defaults to false."),
         ],
         coverage::start,
     ),

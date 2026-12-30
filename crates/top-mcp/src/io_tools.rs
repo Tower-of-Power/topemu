@@ -215,7 +215,7 @@ fn open(server: &mut Server, args: &Args, keep_default: bool) -> Result<Output> 
         evidence: crate::evidence::Cache::default(),
         gen_evidence: crate::evidence::Cache::default(),
         coverage: Coverage::default(),
-        symbols: top_probe::symbols::QualifiedSymbols::default(),
+        symbols: std::sync::Arc::default(),
         md_labels: top_probe::mlb::md::Labels::default(),
         window: None,
         audio: AudioBuffer::default(),

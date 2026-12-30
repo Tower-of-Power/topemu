@@ -10,6 +10,7 @@
 //! rule of its own. A long access is two word cycles.
 
 mod cdl;
+mod writers;
 use alloc::{borrow::Cow, boxed::Box, collections::BTreeMap, string::String, sync::Arc, vec::Vec};
 use cdl::{BIOS_SPACE, PCM_SPACE, ROM_SPACE};
 use core::cell::RefCell;
@@ -322,7 +323,7 @@ pub(crate) struct McdObserver {
     rules: BTreeMap<RuleId, Rule>,
     step: Option<(RuleId, StepUnit)>,
     next: RuleId,
-    writers: Option<WordWriters>,
+    writers: Option<WordWriters<top_host_api::MdWordWriter>>,
     capture: Option<Capture>,
     cdl: Option<RefCell<Box<cdl::Run>>>,
 }
@@ -401,6 +402,19 @@ impl Observer for McdObserver {
         self.cdl.is_some()
     }
 
+    fn wants_mcd_writers(&self) -> bool {
+        self.writers.is_some()
+    }
+
+    fn mcd_word(&mut self, access: &top_core::observe::mcd::WordAccess) {
+        if let Some(writers) = &mut self.writers {
+            writers.word(access);
+        }
+        if let Some(run) = &mut self.cdl {
+            run.get_mut().word(access);
+        }
+    }
+
     fn md_origin(&mut self, origin: top_core::observe::MdOrigin) {
         if let Some(run) = &mut self.cdl {
             run.get_mut().origin(origin);
@@ -418,13 +432,7 @@ impl Observer for McdObserver {
 
     fn event(&mut self, _: u8, _: &top_core::Event) {}
 
-    fn apply(&mut self, storage: u16, effect: &top_core::Apply) {
-        if storage == top_core::Storage::CdWordRam as u16
-            && let Some(writers) = &mut self.writers
-        {
-            writers.apply(effect);
-        }
-    }
+    fn apply(&mut self, _: u16, _: &top_core::Apply) {}
 
     fn wants_pc_registers(&self, master: u8, _: u32) -> bool {
         self.capture.as_ref().is_some_and(|capture| {
@@ -451,6 +459,9 @@ impl Observer for McdObserver {
         }
         if let Some(run) = &mut self.cdl {
             run.get_mut().probe(event);
+        }
+        if let Some(writers) = &mut self.writers {
+            writers.boundary(event);
         }
         let matches = match *event {
             ProbeEvent::Insn { master, pc, at } => self.instruction(master, pc, at),
@@ -1177,9 +1188,6 @@ impl MdProbeExt for NativeSession<MdCd> {
         if let Some(bytes) = cdl::bytes(&self.system, id) {
             return Some(bytes.len() as u64);
         }
-        if id == top_probe::mlb::md::WORD {
-            return self.memory_len(WORD_RAM_SPACE);
-        }
         crate::debug::vdp_store_len(id)
             .or_else(|| crate::debug::svp_store_len(&self.md_svp().ok()?, id))
     }
@@ -1190,6 +1198,21 @@ impl MdProbeExt for NativeSession<MdCd> {
             top_core::cartridge::Save::Parallel(save) => Some(crate::debug::save_window(save)),
             _ => None,
         }
+    }
+
+    fn md_word_writers(
+        &self,
+        space: AddressSpace,
+        offset: u64,
+    ) -> Result<[Option<top_host_api::MdWordWriter>; 2], DebugError> {
+        self.admit_debugger()?;
+        let offset = writers::offset(space, offset)?;
+        Ok(self
+            .staging
+            .debug
+            .as_ref()
+            .and_then(|debug| debug.exec.obs.writers.as_ref())
+            .map_or([None; 2], |writers| writers.pixels(offset)))
     }
 
     fn md_svp(&self) -> Result<top_host_api::MdSvp<'_>, DebugError> {
@@ -1238,6 +1261,16 @@ impl Probe for NativeSession<MdCd> {
         } else {
             &CPUS
         }
+    }
+
+    fn sources(&self) -> &[(SourceId, &'static str)] {
+        &[
+            (M68K, "Main 68000"),
+            (Z80, "Z80"),
+            (super::SUB_68K, "Sub 68000"),
+            (SourceId(9), "CDC DMA"),
+            (SourceId(10), "Stamp ASIC"),
+        ]
     }
 
     fn address_spaces(&self) -> &[(AddressSpace, &'static str)] {
@@ -1465,13 +1498,7 @@ impl Probe for NativeSession<MdCd> {
 
     fn last_writer(&self, space: AddressSpace, offset: u64) -> Result<LastWriter, DebugError> {
         self.admit_debugger()?;
-        if space != WORD_RAM_SPACE {
-            return Err(DebugError::Unsupported);
-        }
-        let offset = u32::try_from(offset)
-            .ok()
-            .filter(|&offset| offset < WORD_RAM_LEN)
-            .ok_or(DebugError::InvalidTarget)?;
+        let offset = writers::offset(space, offset)?;
         let cut = self.cut();
         let writers = self
             .staging
@@ -1483,7 +1510,7 @@ impl Probe for NativeSession<MdCd> {
                 from: cut,
                 through: cut,
             },
-            |writers| writers.last_writer(offset, cut),
+            |writers| writers.latest(offset, cut, &self.system),
         ))
     }
 

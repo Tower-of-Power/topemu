@@ -137,6 +137,20 @@ impl CdPlayView<'_> {
                 data: u32::from(result.stored.unwrap_or(0)),
                 ..CycleReq::default()
             };
+            events.word_device(
+                self.c.gate.word,
+                CycleReq {
+                    addr,
+                    data: u32::from(result.stored.unwrap_or(result.sampled)),
+                    ..req
+                },
+                edge,
+                if result.stored.is_some() {
+                    result.stored_mask
+                } else {
+                    u16::MAX
+                },
+            );
             super::observe::<false, _>(
                 exec,
                 &req,

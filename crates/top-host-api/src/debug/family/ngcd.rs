@@ -52,6 +52,8 @@ pub struct NgcdDecoderView {
 /// Debugger methods of the Neo Geo CD.
 pub trait NgcdProbeExt: Probe {
     /// Read immutable installations without starting capture or sampling RAM.
+    /// A label names a singleton BIOS request observed at entry. It does
+    /// not certify the contents of the transfer or identify a disc sector.
     ///
     /// # Errors
     /// Refused under an integrity claim, unavailable without retained history.

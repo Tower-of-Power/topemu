@@ -94,6 +94,19 @@ fn synthetic_cartridge_session(board: NeoBoard, system: &str) -> NeoGeoSession {
         sprites[60] = 0x80;
         sprites[188] = 0x80;
     }
+    if system == "neo-edges" {
+        words(
+            &mut p,
+            0x120,
+            &[
+                0x41f9, 0, 0x140, 0x4e90, // LEA $140,A0 / JSR (A0)
+                0x4e40, 0x4e72, 0x2700, // TRAP #0 / STOP
+            ],
+        );
+        words(&mut p, 0x140, &[0x4e75]); // RTS
+        words(&mut p, 0x80, &[0, 0x150]); // trap vector
+        words(&mut p, 0x150, &[0x4e73]); // RTE
+    }
     if system == "writers" {
         words(
             &mut p,
@@ -111,6 +124,9 @@ fn synthetic_cartridge_session(board: NeoBoard, system: &str) -> NeoGeoSession {
             ],
         );
     }
+    if system == "symbols" {
+        program_banks(&mut p);
+    }
     let cart = Cartridge {
         p: p.into_boxed_slice(),
         s: vec![0; 0x2_0000].into_boxed_slice(),
@@ -123,10 +139,45 @@ fn synthetic_cartridge_session(board: NeoBoard, system: &str) -> NeoGeoSession {
     NeoGeoSession::boot(board, firmware, Some(cart)).unwrap()
 }
 
+fn program_banks(p: &mut Vec<u8>) {
+    p.resize(0x30_0000, 0);
+    words(
+        p,
+        0x120,
+        &[
+            0x4eb9, 0x20, 0, // JSR $200000
+            0x13fc, 1, 0x2f, 0xffff, // switch to bank 1
+            0x4ef9, 0x20, 0, // JMP $200000
+        ],
+    );
+    words(p, 0x10_0000, &[0x7001, 0x4e75]);
+    words(p, 0x20_0000, &[0x7002, 0x60fe]);
+}
+
 fn synthetic_z80(system: &str) -> Vec<u8> {
     let mut z80 = vec![0; 0x1_0000];
     z80[..4].copy_from_slice(&[0x3e, 0x00, 0x76, 0x18]);
-    if system == "sound" {
+    if system == "neo-edges" {
+        z80[..9].copy_from_slice(&[0x31, 0xfe, 0xff, 0xdd, 0x21, 0x10, 0, 0xdd, 0xe9]); // JP (IX)
+        z80[0x10..0x16].copy_from_slice(&[0xfd, 0x21, 0x20, 0, 0xfd, 0xe9]); // JP (IY)
+        z80[0x20..0x22].copy_from_slice(&[0xff, 0x76]); // RST $38 / HALT
+        z80[0x38] = 0xc9;
+    }
+    if system == "mirror" {
+        // Select bank 6 over the same physical bytes as bank 2 on a 64 KiB M1.
+        z80[..7].copy_from_slice(&[0x3e, 6, 0xdb, 0x0b, 0xc3, 0, 0x80]);
+        z80[0x8000..0x8003].copy_from_slice(&[0x3c, 0x18, 0xfd]);
+    } else if system == "symbols" {
+        z80.resize(0x4_0000, 0);
+        z80[..19].copy_from_slice(&[
+            0x3e, 0x20, 0xdb, 0x08, // $F000 -> $10000
+            0x3e, 0x12, 0xdb, 0x09, // $E000 -> $12000
+            0x3e, 0x0a, 0xdb, 0x0a, // $C000 -> $14000
+            0x3e, 0x06, 0xdb, 0x0b, // $8000 -> $18000
+            0xc3, 0x00, 0x80, // JP $8000
+        ]);
+        z80[0x1_8000..0x1_8003].copy_from_slice(&[0x3c, 0x18, 0xfd]);
+    } else if system == "sound" {
         z80[..13].copy_from_slice(&[
             0x31, 0xfe, 0xff, // LD SP,$FFFE
             0x3e, 0x08, 0xd3, 0x04, // select SSG A volume
@@ -242,6 +293,58 @@ fn ngcd_with_program(code: &[u16]) -> NgcdSession {
     NgcdSession::boot(profile, firmware, None, Box::default(), None).unwrap()
 }
 
+fn ngcd_load_program() -> NgcdSession {
+    let mut code = vec![0x4ef9, 0, 0x400]; // JMP to program RAM
+    code.resize((0x564 - 0x100) / 2, 0);
+    code.extend([
+        0x13fc, 0, 0xff, 0x121, // request sprite bus
+        0x33fc, 0xabcd, 0xe0, 4, // upload
+        0x4e75,
+    ]);
+    let mut session = ngcd_with_program(&code);
+    let probe = session.probe().unwrap();
+    let ram = top_host_api::AddressSpace(2);
+    let mut caller = [0; 22];
+    words(
+        &mut caller,
+        0,
+        &[
+            0x207c, 0, 0x800, // MOVEA.L #list,A0
+            0x4eb9, 0xc0, 0x564, // JSR BIOSF_LOADFILEX
+            0x33fc, 0xabcd, 0xe0, 4, // identical direct upload after RTS
+            0x60fe,
+        ],
+    );
+    probe.edit_memory(ram, 0x400, &caller).unwrap();
+    probe
+        .edit_memory(ram, 0x800, b"ICON.SPR\0\0\0\0\0\x04\0")
+        .unwrap();
+    session
+}
+
+fn ngcd_edge_program() -> NgcdSession {
+    let mut session = ngcd_with_program(&[
+        0x41f9, 0, 0x410, 0x43f9, 0, 0x420, // A0 and A1 target distinct returns
+        0x33fc, 0x4e75, 0, 0x410, 0x33fc, 0x4e75, 0, 0x420, 0x33fc, 0x4ed0, 0, 0x400, 0x4eb9, 0,
+        0x400, // JMP (A0)
+        0x33fc, 0x4ed1, 0, 0x400, 0x4eb9, 0, 0x400, // replace with JMP (A1)
+        0x13fc, 1, 0xff, 0x0183, 0x4e72, 0x2700, // release Z80, STOP
+    ]);
+    let mut sound = [0; 0x21];
+    sound[..4].copy_from_slice(&[0x21, 0x10, 0, 0xe9]); // LD HL,$10 / JP (HL)
+    sound[0x10..0x1b].copy_from_slice(&[
+        0x3e, 0xe9, 0x32, 3, 0, // reinstall identical JP (HL) at $0003
+        0x21, 0x20, 0, 0xc3, 3, 0, // LD HL,$20 / JP $0003
+    ]);
+    sound[0x20] = 0x76;
+    session
+        .probe()
+        .unwrap()
+        .edit_memory(top_host_api::AddressSpace(8), 0, &sound)
+        .unwrap();
+    session
+}
+
 fn ngcd_overlay_program() -> NgcdSession {
     let mut session = ngcd_with_program(&[
         0x33fc, 0x7001, 0, 0x0400, // MOVEQ #1,D0
@@ -342,7 +445,7 @@ impl Opener for NeoOpener {
                 cut_of: NeoGeoSession::cut,
                 digests_of: NeoGeoSession::digests,
             })),
-            Some(system @ ("neogeo" | "mvs" | "sound" | "vgm" | "claimed")) => {
+            Some(system @ ("neogeo" | "neo-edges" | "mvs" | "sound" | "vgm" | "claimed")) => {
                 let board = if system == "mvs" {
                     NeoBoard::Mvs
                 } else {
@@ -362,13 +465,16 @@ impl Opener for NeoOpener {
                 }))
             }
             Some(
-                system @ ("ngcd" | "ngcd-dma" | "ngcd-logs" | "ngcd-overlays" | "ngcd-writers"),
+                system @ ("ngcd" | "ngcd-dma" | "ngcd-logs" | "ngcd-edges" | "ngcd-load"
+                | "ngcd-overlays" | "ngcd-writers"),
             ) => Ok(Box::new(NeoMachine {
                 system: "Neo Geo CD",
                 core: RefCell::new(match system {
                     "ngcd-dma" => synthetic_ngcd_dma(),
                     "ngcd-logs" => ngcd_logs(),
                     "ngcd-overlays" => ngcd_overlay_program(),
+                    "ngcd-load" => ngcd_load_program(),
+                    "ngcd-edges" => ngcd_edge_program(),
                     "ngcd-writers" => ngcd_with_program(&[
                         0x33fc, 0x8501, 0x3c, 0, 0x33fc, 0x6767, 0x3c, 2, 0x13fc, 0x35, 0x40, 3,
                         0x13fc, 0, 0x3a, 0xf, 0x33fc, 0x40, 0xff, 0x64, 0x33fc, 2, 0xff, 0x66,
@@ -2655,6 +2761,21 @@ fn overlays_at(history: &Value, pc: u32) -> Vec<&Value> {
 }
 
 #[test]
+fn ngcd_overlay_label_belongs_only_to_the_bios_upload_after_cdl_stop() {
+    let mut server = logs_server("ngcd-load");
+    call(&mut server, "cdl.start", json!({})).unwrap();
+    call(&mut server, "run.step", json!({"cpu":"m68k","count":12})).unwrap();
+    call(&mut server, "cdl.stop", json!({})).unwrap();
+    let history = call(&mut server, "ngcd.overlays", json!({"store":5})).unwrap();
+    let images = overlays_at(&history, 4);
+    assert_eq!(images.len(), 2, "{history}");
+    assert_eq!(images[0]["label"], "ICON.SPR");
+    assert_eq!(images[0]["status"], "superseded");
+    assert_eq!(images[0]["sha256"], images[1]["sha256"]);
+    assert_eq!(images[1].get("label"), Some(&Value::Null));
+}
+
+#[test]
 fn ngcd_cpu_and_dma_replacements_keep_their_executed_bytes() {
     let mut server = logs_server("ngcd-overlays");
     assert!(call(&mut server, "ngcd.overlays", json!({})).is_err());
@@ -3216,4 +3337,474 @@ fn stopped_cd_listing_uses_captured_z80_bytes_after_a_ram_edit() {
     .unwrap();
     assert_eq!(current["instructions"][0]["mnemonic"], "NOP");
     assert_eq!(call(&mut server, "disasm.export", options).unwrap(), live);
+}
+
+fn observed_targets<'a>(
+    page: &'a Value,
+    kind: &str,
+    store: u16,
+    offset: u64,
+) -> Vec<(&'a Value, &'a Value)> {
+    let regions = page["regions"].as_array().unwrap();
+    let location = |endpoint: &Value| {
+        let row = regions
+            .iter()
+            .find(|r| r["id"] == endpoint["region"])
+            .unwrap();
+        assert_eq!(row["evidence"], "observed");
+        let loc = &row["location"];
+        assert_eq!(loc["generation"], endpoint["generation"]);
+        assert!(loc["logical"]["mapping_revision"].is_string());
+        loc
+    };
+    let start = offset.to_string();
+    page["xrefs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|x| x["kind"] == kind && x["evidence"] == "observed")
+        .map(|x| {
+            assert_eq!(x["hits"], "1");
+            (location(&x["from"]), location(&x["to"]))
+        })
+        .filter(|(from, _)| from["store"] == store && from["start"] == start)
+        .collect()
+}
+
+fn frozen_transfers(server: &mut Server) -> [Value; 2] {
+    call(server, "disasm.start", json!({"edges":true})).unwrap();
+    call(server, "run.step_frames", json!({"frames":1})).unwrap();
+    let args = json!({"version":2,"filter":{"evidence":"observed"},"limit":1024});
+    let live = call(server, "disasm.export", args.clone()).unwrap();
+    assert_eq!(live["analysis_revision"], "0");
+    call(server, "disasm.stop", json!({})).unwrap();
+    call(server, "run.step_frames", json!({"frames":1})).unwrap();
+    assert_eq!(call(server, "disasm.export", args.clone()).unwrap(), live);
+    let status = call(
+        server,
+        "disasm.analyze",
+        json!({"version":2,"max_instructions":2}),
+    )
+    .unwrap();
+    assert_eq!(
+        status["stats"]["observed_xrefs"],
+        live["xrefs"].as_array().unwrap().len()
+    );
+    let analyzed = call(server, "disasm.export", args).unwrap();
+    assert_eq!(analyzed["analysis_revision"], "1");
+    assert_eq!(live["snapshot"], analyzed["snapshot"]);
+    [live, analyzed]
+}
+
+#[test]
+fn neo_v2_keeps_indirect_calls_vectors_index_jumps_and_returns() {
+    for page in frozen_transfers(&mut logs_server("neo-edges")) {
+        for (kind, store, from, to) in [
+            ("call", 0x100, 0x126, 0x140),
+            ("return", 0x100, 0x140, 0x128),
+            ("call", 0x100, 0x128, 0x150),
+            ("return", 0x100, 0x150, 0x12a),
+            ("branch", 0x101, 7, 0x10),
+            ("branch", 0x101, 0x14, 0x20),
+            ("call", 0x101, 0x20, 0x38),
+            ("return", 0x101, 0x38, 0x21),
+        ] {
+            let links = observed_targets(&page, kind, store, from);
+            assert_eq!(links.len(), 1, "{kind} at {from:x}: {page}");
+            assert_eq!(links[0].1["store"], store);
+            assert_eq!(links[0].1["start"], to.to_string());
+        }
+    }
+}
+
+#[test]
+fn ngcd_v2_joins_both_ends_to_their_own_installations() {
+    let mut server = logs_server("ngcd-edges");
+    let pages = frozen_transfers(&mut server);
+    for (store, source, targets) in [(2, 0x400, [0x410, 0x420]), (8, 3, [0x10, 0x20])] {
+        let history = call(
+            &mut server,
+            "ngcd.overlays",
+            json!({"store":store,"limit":64}),
+        )
+        .unwrap();
+        let images = overlays_at(&history, source);
+        assert_eq!(images.len(), 2);
+        assert_ne!(images[0]["generation"], images[1]["generation"]);
+        for page in &pages {
+            let links = observed_targets(page, "branch", store, u64::from(source));
+            assert_eq!(links.len(), 2, "{page}");
+            for (image, target) in images.iter().zip(targets) {
+                let (_, to) = links
+                    .iter()
+                    .find(|(from, _)| from["generation"] == image["generation"])
+                    .unwrap();
+                assert_eq!(to["store"], store);
+                assert_eq!(to["start"], target.to_string());
+                assert_eq!(
+                    to["generation"],
+                    overlays_at(&history, target)[0]["generation"]
+                );
+            }
+        }
+    }
+}
+
+fn load_names(server: &mut Server, cpu: &str, scope: &str, input: &str) {
+    call(
+        server,
+        "symbols.load",
+        json!({"cpu":cpu, "scope":scope, "format":"map", "input":input}),
+    )
+    .unwrap();
+}
+
+fn instruction(server: &mut Server, cpu: &str, address: &str) -> Value {
+    call(
+        server,
+        "cpu.disassemble",
+        json!({"cpu":cpu, "address":address, "count":1}),
+    )
+    .unwrap()["instructions"][0]
+        .clone()
+}
+
+#[test]
+fn qualified_p_rom_follows_the_fetch_on_both_cartridge_boards() {
+    for board in [NeoBoard::Aes, NeoBoard::Mvs] {
+        let mut server = open_cart(synthetic_cartridge_session(board, "symbols"));
+        call(&mut server, "trace.enable", json!({"length":512})).unwrap();
+        call(&mut server, "cdl.start", json!({})).unwrap();
+        load_names(
+            &mut server,
+            "m68k",
+            "0:200000",
+            "P:100000 First\n0:200002 Return",
+        );
+        assert_eq!(
+            instruction(&mut server, "m68k", "P:100000")["label"],
+            "First"
+        );
+        assert_eq!(
+            instruction(&mut server, "m68k", "0:200002")["label"],
+            "Return"
+        );
+        let old = json!({"cpu":"m68k","scope":"0:200000"});
+        let exported = call(&mut server, "symbols.export", old.clone()).unwrap();
+        call(&mut server, "run.step", json!({"cpu":"m68k","count":40})).unwrap();
+        assert!(instruction(&mut server, "m68k", "$200000")["label"].is_null());
+        assert!(call(&mut server, "symbols.export", old).is_err());
+        assert!(
+            call(
+                &mut server,
+                "symbols.load",
+                json!({"cpu":"m68k","scope":"1:200000",
+            "format":"json","input":exported["document"]})
+            )
+            .is_err()
+        );
+        load_names(&mut server, "m68k", "P:200000", "1:200000 Second");
+        for address in ["1:200000", "P:200000", "$200000"] {
+            let row = instruction(&mut server, "m68k", address);
+            assert_eq!(row["label"], "Second");
+            assert_eq!(row["bytes"], "7002");
+        }
+        let trace = call(&mut server, "trace.get", json!({"cpu":"m68k","limit":512})).unwrap();
+        let calls: Vec<_> = trace["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["pc"] == 0x20_0000)
+            .collect();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0]["label"], "First");
+        assert_eq!(calls[1]["label"], "Second");
+        let args = json!({"format":"asm"});
+        let live = call(&mut server, "disasm.export", args.clone()).unwrap();
+        let text = live["listing"].as_str().unwrap();
+        assert!(text.contains("PC $200000 user First"));
+        assert!(text.contains("PC $200000 user Second"));
+        call(&mut server, "cdl.stop", json!({})).unwrap();
+        assert_eq!(live, call(&mut server, "disasm.export", args).unwrap());
+    }
+}
+
+#[test]
+fn zmc_port_order_and_window_sizes_select_distinct_m1_symbols() {
+    let mut server = open_cart(synthetic_cartridge_session(NeoBoard::Aes, "symbols"));
+    call(&mut server, "trace.enable", json!({"length":1024})).unwrap();
+    call(&mut server, "cdl.start", json!({})).unwrap();
+    let cases = [
+        ("1E:F000", "20:F000", "M1:10000"),
+        ("E:E000", "12:E000", "M1:12000"),
+        ("6:C000", "A:C000", "M1:14000"),
+        ("2:8000", "6:8000", "M1:18000"),
+    ];
+    for (old, _, _) in cases {
+        load_names(&mut server, "z80", old, &format!("{old} Boot"));
+        assert_eq!(instruction(&mut server, "z80", old)["label"], "Boot");
+    }
+    call(&mut server, "run.step", json!({"cpu":"m68k","count":100})).unwrap();
+    for (old, bank, physical) in cases {
+        assert!(
+            call(
+                &mut server,
+                "cpu.disassemble",
+                json!({"cpu":"z80","address":old})
+            )
+            .is_err()
+        );
+        assert!(instruction(&mut server, "z80", bank)["label"].is_null());
+        load_names(&mut server, "z80", bank, &format!("{physical} Driver"));
+        assert_eq!(instruction(&mut server, "z80", physical)["label"], "Driver");
+    }
+    let trace = call(&mut server, "trace.get", json!({"cpu":"z80","limit":1024})).unwrap();
+    assert!(
+        trace["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["pc"] == 0x8000 && row["label"] == "Driver")
+    );
+    let asm = call(&mut server, "disasm.export", json!({"format":"asm"})).unwrap();
+    assert!(
+        asm["listing"]
+            .as_str()
+            .unwrap()
+            .contains("PC $8000 user Driver")
+    );
+}
+
+#[test]
+fn mirrored_m1_bytes_do_not_carry_a_name_across_selectors() {
+    let mut server = open_cart(synthetic_cartridge_session(NeoBoard::Aes, "mirror"));
+    call(&mut server, "trace.enable", json!({"length":512})).unwrap();
+    call(&mut server, "cdl.start", json!({})).unwrap();
+    load_names(&mut server, "z80", "2:8000", "M1:8000 BeforeSwitch");
+    call(&mut server, "run.step", json!({"cpu":"m68k","count":40})).unwrap();
+    assert!(instruction(&mut server, "z80", "6:8000")["label"].is_null());
+    let scope = json!({"cpu":"z80","scope":"6:8000"});
+    assert!(call(&mut server, "symbols.export", scope).is_err());
+    let trace = call(&mut server, "trace.get", json!({"cpu":"z80","limit":512})).unwrap();
+    let entries = trace["entries"].as_array().unwrap();
+    assert!(entries.iter().any(|row| row["pc"] == 0x8000));
+    assert!(entries.iter().all(|row| row["label"] != "BeforeSwitch"));
+    let asm = call(&mut server, "disasm.export", json!({"format":"asm"})).unwrap();
+    assert!(!asm["listing"].as_str().unwrap().contains("BeforeSwitch"));
+    load_names(&mut server, "z80", "6:8000", "M1:8000 AfterSwitch");
+    let asm = call(&mut server, "disasm.export", json!({"format":"asm"})).unwrap();
+    assert!(
+        asm["listing"]
+            .as_str()
+            .unwrap()
+            .contains("PC $8000 user AfterSwitch")
+    );
+}
+
+#[test]
+fn neo_symbol_rejections_leave_the_original_window_intact() {
+    let mut server = open_cart(synthetic_cartridge_session(NeoBoard::Aes, "symbols"));
+    load_names(
+        &mut server,
+        "m68k",
+        "0:200000",
+        "0:200000 Start\n0:200002 Same\n0:200004 Same",
+    );
+    for bad in [
+        "P:FFFFF",
+        "P:200000",
+        "1:200000",
+        "0:300000",
+        "0:1FFFFF",
+        "M1:0",
+        "PRG:200000",
+        "0:",
+        "-0:200000",
+        "P:100000:0",
+        "P:10000000000000000",
+    ] {
+        let load = json!({"cpu":"m68k","scope":"0:200000","format":"map",
+            "input":format!("0:200000 Replacement\n{bad} Bad")});
+        assert!(call(&mut server, "symbols.load", load).is_err(), "{bad}");
+    }
+    let mut list = json!({"cpu":"m68k","scope":"0:200000","address":"sym:Same","count":1});
+    assert!(call(&mut server, "cpu.disassemble", list.clone()).is_err());
+    list["address"] = "sym:Start".into();
+    assert_eq!(
+        call(&mut server, "cpu.disassemble", list).unwrap()["instructions"][0]["label"],
+        "Start"
+    );
+    let mut mirror = logs_server("neogeo");
+    assert!(
+        call(
+            &mut mirror,
+            "cpu.disassemble",
+            json!({"cpu":"m68k","address":"P:120"})
+        )
+        .is_err()
+    );
+    for address in ["0:7FFF", "0:F800", "80:F000", "P:0", "M1:40000"] {
+        assert!(
+            call(
+                &mut server,
+                "cpu.disassemble",
+                json!({"cpu":"z80","address":address})
+            )
+            .is_err()
+        );
+    }
+}
+
+fn round_trip_names(server: &mut Server, args: &Value) {
+    let exported = call(server, "symbols.export", args.clone()).unwrap();
+    let mut reload = args.clone();
+    reload["format"] = "json".into();
+    reload["input"] = exported["document"].clone();
+    call(server, "symbols.load", reload).unwrap();
+    assert_eq!(
+        call(server, "symbols.export", args.clone()).unwrap(),
+        exported
+    );
+}
+
+#[test]
+fn mvs_slot_change_rejects_the_previous_fixed_p_scope() {
+    let mut server = open_cart(two_slot(Some(ProtectionKind::None), &[]));
+    let args = json!({"cpu":"m68k", "scope":{
+        "producer":0, "store":256, "logical_start":128, "physical_start":128,
+        "physical_end":0x10_0000, "segment":"1", "ordinal":"1"
+    }});
+    let mut load = args.clone();
+    load["format"] = "map".into();
+    load["input"] = "P:120 SlotZero".into();
+    call(&mut server, "symbols.load", load).unwrap();
+    round_trip_names(&mut server, &args);
+    assert_eq!(
+        instruction(&mut server, "m68k", "$120")["label"],
+        "SlotZero"
+    );
+    call(&mut server, "run.step", json!({"cpu":"m68k","count":4})).unwrap();
+    assert!(instruction(&mut server, "m68k", "$120")["label"].is_null());
+    assert!(call(&mut server, "symbols.export", args).is_err());
+    load_names(&mut server, "m68k", "P:120", "P:120 SlotOne");
+    assert_eq!(instruction(&mut server, "m68k", "$120")["label"], "SlotOne");
+}
+
+#[test]
+fn cd_symbol_imports_follow_retained_cpu_and_dma_installations() {
+    let mut server = logs_server("ngcd-overlays");
+    call(&mut server, "cdl.start", json!({})).unwrap();
+    call(&mut server, "trace.enable", json!({"length":1024})).unwrap();
+    call(&mut server, "run.step", json!({"cpu":"m68k","count":80})).unwrap();
+    for (cpu, store, pc, spec) in [("m68k", 2, 0x400, "PRG:400"), ("z80", 8, 0, "Z80RAM:0")] {
+        let history = call(
+            &mut server,
+            "ngcd.overlays",
+            json!({"store":store,"limit":64}),
+        )
+        .unwrap();
+        let images = overlays_at(&history, pc);
+        assert_eq!(images.len(), 2);
+        for (index, name) in [(1, "Replacement"), (0, "Original")] {
+            let image = images[index];
+            let select =
+                json!({"cpu":cpu,"segment":image["segment"],"generation":image["generation"]});
+            let mut list = select.clone();
+            list["address"] = spec.into();
+            list["count"] = 1.into();
+            let before = call(&mut server, "cpu.disassemble", list.clone()).unwrap();
+            assert!(before["instructions"][0]["label"].is_null());
+            let mut export = select.clone();
+            export["scope"] = spec.into();
+            let mut load = export.clone();
+            load["format"] = "map".into();
+            load["input"] = format!("{spec} {name}").into();
+            call(&mut server, "symbols.load", load.clone()).unwrap();
+            round_trip_names(&mut server, &export);
+            load["input"] = "P:0 Wrong".into();
+            assert!(call(&mut server, "symbols.load", load).is_err());
+            list["address"] = format!("sym:{name}").into();
+            let rows = call(&mut server, "cpu.disassemble", list).unwrap();
+            assert_eq!(rows["instructions"][0]["label"], name);
+            let trace = call(&mut server, "trace.get", select).unwrap();
+            assert_eq!(trace["entries"][0]["label"], name);
+            assert_eq!(instruction(&mut server, cpu, spec)["label"], "Replacement");
+            let asm = call(&mut server, "disasm.export", json!({"format":"asm"})).unwrap();
+            let generation = image["generation"].as_str().unwrap();
+            let expected = format!("store {store} generation {generation} PC ${pc:X} user {name}");
+            assert!(asm["listing"].as_str().unwrap().contains(&expected));
+            let graph = call(
+                &mut server,
+                "disasm.export",
+                json!({"version":2,
+                "filter":{"store":store,"generation":image["generation"]}}),
+            )
+            .unwrap();
+            assert!(
+                graph["regions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r["label"] == name)
+            );
+        }
+    }
+    let invalid =
+        json!({"cpu":"m68k","scope":"PRG:400","format":"map","input":"PRG:400 Unqualified"});
+    assert!(call(&mut server, "symbols.load", invalid).is_err());
+}
+
+#[test]
+fn observed_cd_branches_keep_generation_labels_after_analysis() {
+    let mut server = logs_server("ngcd-edges");
+    call(&mut server, "disasm.start", json!({"edges":true})).unwrap();
+    call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    let history = call(&mut server, "ngcd.overlays", json!({"store":2,"limit":64})).unwrap();
+    let images = overlays_at(&history, 0x400);
+    assert_eq!(images.len(), 2);
+    let names = ["OriginalJump", "ReplacementJump"];
+    for (image, name) in images.iter().zip(names) {
+        call(
+            &mut server,
+            "symbols.load",
+            json!({
+                "cpu":"m68k", "scope":"PRG:400", "format":"map",
+                "segment":image["segment"], "generation":image["generation"],
+                "input":format!("PRG:400 {name}")
+            }),
+        )
+        .unwrap();
+    }
+    call(&mut server, "disasm.stop", json!({})).unwrap();
+    for revision in ["0", "1"] {
+        if revision == "1" {
+            call(
+                &mut server,
+                "disasm.analyze",
+                json!({"version":2,"max_instructions":2}),
+            )
+            .unwrap();
+        }
+        let page = call(
+            &mut server,
+            "disasm.export",
+            json!({"version":2,"filter":{"evidence":"observed"},"limit":1024}),
+        )
+        .unwrap();
+        assert_eq!(page["analysis_revision"], revision);
+        let links = observed_targets(&page, "branch", 2, 0x400);
+        assert_eq!(links.len(), 2);
+        for (image, name) in images.iter().zip(names) {
+            let (origin, _) = links
+                .iter()
+                .find(|(from, _)| from["generation"] == image["generation"])
+                .unwrap();
+            let regions = page["regions"].as_array().unwrap();
+            assert!(
+                regions
+                    .iter()
+                    .any(|r| r["location"] == **origin && r["label"] == name)
+            );
+        }
+    }
 }

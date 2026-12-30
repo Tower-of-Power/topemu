@@ -208,11 +208,11 @@ fn describe(probe: &dyn Probe, cpus: &[Cpu], entry: &TraceEntry) -> Value {
     let (mnemonic, operands) = text.as_deref().map(split).unzip();
     let id = cpu.map(|cpu| cpu.id.as_str());
     let address = format!("0x{:0width$x}", entry.pc);
-    let symbol = entry
-        .context
-        .is_none()
-        .then(|| probe.symbol_at(entry.source, entry.pc, entry.bank))
-        .flatten();
+    let symbol = if entry.context.is_none() && probe.neogeo_ext().is_none() {
+        probe.symbol_at(entry.source, entry.pc, entry.bank)
+    } else {
+        None
+    };
     json!({
         "seq": entry.seq,
         "cpu": id,
@@ -239,7 +239,9 @@ pub(crate) fn get(server: &mut Server, args: &Args) -> Result<Output> {
     let limit = usize::try_from(args.count("limit", 100, 5000)?).unwrap_or(5000);
     let from = args.int("from");
     let want = args.text("cpu").map(str::to_owned);
-    let value = server.session()?.probe(move |probe| {
+    let session = server.session()?;
+    let symbols = session.symbols.clone();
+    let value = session.probe(move |probe| {
         let log = probe.trace_log()?;
         if log.config.is_none() {
             return Err(ToolError::new(
@@ -280,6 +282,17 @@ pub(crate) fn get(server: &mut Server, args: &Args) -> Result<Output> {
             .map(|entry| {
                 let mut row = describe(probe, &cpus, entry);
                 annotate(&mut row, entry.context, &log.contexts);
+                if let Some(at) = entry
+                    .context
+                    .and_then(|key| log.contexts.get(key))
+                    .filter(|m| symbols.accepts(m) && m.scope.cpu() == Some(entry.source))
+                    .and_then(|m| m.scope.at(u64::from(entry.pc)))
+                {
+                    let name = symbols.names.resolve(at).and_then(|(label, delta)| {
+                        Some((label.name.to_string(), u32::try_from(delta).ok()?))
+                    });
+                    row["label"] = json!(label(name.as_ref()));
+                }
                 row
             })
             .collect();

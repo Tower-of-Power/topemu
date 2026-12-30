@@ -2,16 +2,19 @@
 //! Session-local import and inspection of names at a stopped cut (ADR-0086).
 
 use serde_json::json;
+use std::{collections::BTreeMap, sync::Arc};
 use top_host_api::evidence::{
-    ContinuitySegment, LocationScope, OccurrenceId, PhysicalSpan, ProducerId, StoreId,
+    ContinuitySegment, InstructionMapping, LocationScope, OccurrenceId, PhysicalSpan, ProducerId,
+    StoreId,
 };
-use top_probe::symbols::SymbolFormat;
+use top_probe::symbols::{QualifiedSymbols, SymbolFormat};
 
 use crate::{
     Result, Server, ToolError,
     args::{Args, Kind, Param},
     catalog,
     inspect::write_file,
+    neo_symbols,
     server::{Output, Session},
 };
 
@@ -24,7 +27,7 @@ pub(crate) const SPACE: Param = Param::new(
 pub(crate) const SCOPE: Param = Param::new(
     "scope",
     Kind::Any,
-    "Current mapping with producer, store, logical_start, physical_start, physical_end (exclusive), segment and ordinal. Requires cpu. MD MLB also accepts just {store} without cpu.",
+    "Mapping with producer, store, logical_start, physical_start, physical_end (exclusive), segment and ordinal. Neo Geo also accepts BANK:ADDR, P:OFFSET, M1:OFFSET, PRG:OFFSET or Z80RAM:OFFSET. Requires cpu. MD MLB also accepts just {store} without cpu.",
 );
 
 const FIELDS: &[Param] = &[
@@ -37,13 +40,44 @@ const FIELDS: &[Param] = &[
     Param::new("ordinal", Kind::Integer, "Installation ordinal.").required(),
 ];
 
-/// Check the client's claim against both the dictionary and the current
-/// mapping. Dictionary membership alone cannot authenticate an occurrence.
-pub(crate) fn checked_scope(session: &mut Session, args: &Args) -> Result<(LocationScope, String)> {
-    let want = args
-        .text("cpu")
-        .ok_or_else(|| ToolError::new("A scope requires an explicit CPU."))?
-        .to_owned();
+#[derive(Clone, Default)]
+pub(crate) struct Table {
+    pub names: QualifiedSymbols,
+    // A selector can change without moving a byte on a mirrored cartridge.
+    pub windows: BTreeMap<LocationScope, InstructionMapping>,
+}
+
+impl Table {
+    pub fn accepts(&self, mapping: &InstructionMapping) -> bool {
+        self.windows.get(&mapping.scope) == Some(mapping)
+    }
+}
+
+pub(crate) struct Binding {
+    pub scope: LocationScope,
+    pub mapping: Option<InstructionMapping>,
+    cpu: String,
+}
+
+struct Claim {
+    producer: ProducerId,
+    first: u64,
+    span: PhysicalSpan,
+    occurrence: OccurrenceId,
+}
+
+impl Claim {
+    fn matches(&self, scope: LocationScope) -> bool {
+        self.producer == scope.plane().producer
+            && self.first == scope.logical().start
+            && self.span.store == scope.plane().store
+            && self.span.start == scope.physical_start()
+            && self.span.end == self.span.start + (scope.logical().end - self.first)
+            && self.occurrence == scope.occurrence()
+    }
+}
+
+fn claim(args: &Args) -> Result<Claim> {
     let object = args
         .any("scope")
         .and_then(serde_json::Value::as_object)
@@ -69,14 +103,74 @@ pub(crate) fn checked_scope(session: &mut Session, args: &Args) -> Result<(Locat
         segment: ContinuitySegment(field("segment")?),
         ordinal: field("ordinal")?,
     };
+    Ok(Claim {
+        producer,
+        first,
+        span,
+        occurrence,
+    })
+}
+
+/// Check both the dictionary and the actual window at this cut.
+pub(crate) fn checked_scope(session: &mut Session, args: &Args) -> Result<Binding> {
+    let want = args
+        .text("cpu")
+        .ok_or_else(|| ToolError::new("A scope requires an explicit CPU."))?
+        .to_owned();
+    let spec = args.text("scope").map(str::to_owned);
+    let request = spec.is_none().then(|| claim(args)).transpose()?;
+    let selected = crate::ngcd::selection(args)?;
     let mlb = args.text("space").map(str::to_owned);
     session.probe(move |probe| {
+        let cpu = catalog::find_cpu(probe, Some(&want))?;
+        if probe.neogeo_ext().is_some() || probe.ngcd_ext().is_some() {
+            let occurrence = if probe.ngcd_ext().is_some() {
+                Some(
+                    selected
+                        .or_else(|| request.as_ref().map(|r| r.occurrence))
+                        .ok_or_else(|| {
+                            ToolError::new("CD symbol scopes require segment and generation.")
+                        })?,
+                )
+            } else {
+                selected
+            };
+            let windows = neo_symbols::Windows::read(probe, occurrence)?;
+            let mapping = if let Some(text) = spec {
+                windows.resolve(cpu.source, &text)?.0.mapping
+            } else {
+                windows
+                    .rows
+                    .iter()
+                    .find(|row| {
+                        row.mapping.scope.cpu() == Some(cpu.source)
+                            && request
+                                .as_ref()
+                                .is_some_and(|r| r.matches(row.mapping.scope))
+                    })
+                    .ok_or_else(|| ToolError::new("Unknown or stale Neo Geo mapping."))?
+                    .mapping
+            };
+            return Ok(Binding {
+                scope: mapping.scope,
+                mapping: Some(mapping),
+                cpu: cpu.id,
+            });
+        }
+        if selected.is_some() {
+            return Err(ToolError::new("Generation selectors require Neo Geo CD."));
+        }
+        let Claim {
+            producer,
+            first,
+            span,
+            occurrence,
+        } = request.ok_or_else(|| ToolError::new("Expected a mapping object in scope."))?;
         if let Some(md) = probe.md_ext() {
             if let Some(space) = mlb {
                 top_probe::mlb::md::check(label_key(md, span.store)?, &space).map_err(ToolError)?;
             }
         }
-        let cpu = catalog::find_cpu(probe, Some(&want))?;
         let evidence = probe
             .physical_evidence()
             .ok_or_else(|| ToolError::new("This debugger cannot guard a symbol mapping."))?;
@@ -94,7 +188,11 @@ pub(crate) fn checked_scope(session: &mut Session, args: &Args) -> Result<(Locat
         if evidence.mapped_scope(cpu.source, first)? != scope {
             return Err(ToolError::new("The mapping or image generation is stale."));
         }
-        Ok((scope, cpu.id))
+        Ok(Binding {
+            scope,
+            cpu: cpu.id,
+            mapping: None,
+        })
     })
 }
 
@@ -172,10 +270,21 @@ fn export_json(server: &mut Server, args: &Args) -> Result<Output> {
         return Err(ToolError::new("Only format mlb takes a space."));
     }
     let session = server.session()?;
-    let (scope, cpu) = checked_scope(session, args)?;
-    let document = session.symbols.export_json(scope).map_err(ToolError)?;
+    let Binding {
+        scope,
+        cpu,
+        mapping,
+    } = checked_scope(session, args)?;
+    if mapping.is_some_and(|m| !session.symbols.accepts(&m)) {
+        return Err(ToolError::new("No symbols for this selector."));
+    }
+    let document = session
+        .symbols
+        .names
+        .export_json(scope)
+        .map_err(ToolError)?;
     let mut value = json!({
-        "format": "json", "omitted": session.symbols.mlb_only_rows(scope),
+        "format": "json", "omitted": session.symbols.names.mlb_only_rows(scope),
         "cpu": cpu, "scope": args.any("scope"),
     });
     if let Some(path) = args.text("path") {
@@ -196,9 +305,17 @@ fn export_mlb(server: &mut Server, args: &Args) -> Result<Output> {
     if let Some(output) = physical_mlb(session, args, None)? {
         return Ok(output);
     }
-    let (scope, cpu) = checked_scope(session, args)?;
+    let Binding {
+        scope,
+        cpu,
+        mapping,
+    } = checked_scope(session, args)?;
+    if mapping.is_some_and(|m| !session.symbols.accepts(&m)) {
+        return Err(ToolError::new("No symbols for this selector."));
+    }
     let result = session
         .symbols
+        .names
         .export_mlb(scope, space)
         .map_err(ToolError)?;
     Ok(json!({
@@ -241,22 +358,41 @@ pub(crate) fn load(server: &mut Server, args: &Args) -> Result<Output> {
             return Ok(output);
         }
     }
-    let (scope, cpu) = checked_scope(session, args)?;
+    let Binding {
+        scope,
+        cpu,
+        mapping,
+    } = checked_scope(session, args)?;
+    let table = Arc::make_mut(&mut session.symbols);
+    let mut skipped = None;
     let rows = match format {
-        Import::Rows(format) => session.symbols.load(scope, format, origin, input),
-        Import::Json => session.symbols.load_json(scope, input),
-        Import::Mlb => {
-            let result = session
-                .symbols
-                .load_mlb(scope, mlb_space(args)?, origin, input)
-                .map_err(ToolError)?;
-            return Ok(json!({
-                "loaded": result.loaded, "skipped": result.skipped,
-                "cpu": cpu, "scope": args.any("scope"),
-            })
-            .into());
+        Import::Rows(mut format) => {
+            if let (SymbolFormat::Map, Some(window)) = (format, mapping) {
+                let store =
+                    neo_symbols::store(&window).ok_or_else(|| ToolError::new("Unknown CPU."))?;
+                format = SymbolFormat::NeoMap {
+                    store,
+                    bank: window.bank,
+                };
+            }
+            table.names.load(scope, format, origin, input)
         }
+        Import::Json => table.names.load_json(scope, input),
+        Import::Mlb => table
+            .names
+            .load_mlb(scope, mlb_space(args)?, origin, input)
+            .map(|result| {
+                skipped = Some(result.skipped);
+                result.loaded
+            }),
     }
     .map_err(ToolError)?;
-    Ok(json!({"loaded": rows, "cpu": cpu, "scope": args.any("scope")}).into())
+    if let Some(window) = mapping {
+        table.windows.insert(scope, window);
+    }
+    let mut value = json!({"loaded": rows, "cpu": cpu, "scope": args.any("scope")});
+    if let Some(count) = skipped {
+        value["skipped"] = count.into();
+    }
+    Ok(value.into())
 }

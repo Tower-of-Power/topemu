@@ -2,7 +2,7 @@
 //! Two independent CPU buses, shared board effects ordered by the scheduler.
 use super::{
     Grid, HYPOTHESIS_SOURCE, MAIN, NgcdMachine, SOUND, VRAM_HYPOTHESIS,
-    board::{Controls, Memory},
+    board::{Controls, Memory, PROGRAM},
     dma::{self, Dma, Start},
     later,
     telemetry::NeoBusObserve,
@@ -360,6 +360,17 @@ impl<'a, 'e, X: Exec> Port<'a, 'e, X> {
         let Some(observer) = self.exec.policy_mut().observer() else {
             return;
         };
+        if let (
+            true,
+            RegisterSample::M68k {
+                pc: Some(pc),
+                address,
+                ..
+            },
+        ) = (self.capture, sample)
+        {
+            observer.ngcd_program(pc, address[0], self.memory.ram[PROGRAM].bytes());
+        }
         observer.neo_pc_registers(sample, || {
             rule_context(
                 &self.peer.at_start(sample, usp, ssp),

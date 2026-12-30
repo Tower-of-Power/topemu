@@ -316,8 +316,10 @@ fn bizhawk_gen_mega_cd_requires_a_cartridge_and_excludes_the_sub_cpu() {
         let sub = call(&mut server, "cdl.export", filter.clone()).unwrap();
         assert_eq!(sub["totals"]["code_bytes"], "0");
         assert_eq!(sub["totals"]["data_bytes"], "0");
-        filter["filter"] = json!({"store":9});
-        assert!(call(&mut server, "cdl.export", filter).is_err());
+        for store in [9, 14] {
+            filter["filter"] = json!({"store":store});
+            assert!(call(&mut server, "cdl.export", filter.clone()).is_err());
+        }
     }
 }
 
@@ -338,7 +340,7 @@ fn md_mlb_disc_boot_checks_the_installed_board_and_physical_word_ram() {
             (7, "MdVsram", "004F"),
             (if cd { 9 } else { 20 }, "McdBios", "1FFFF"),
             (if cd { 10 } else { 21 }, "McdPrgRam", "7FFFF"),
-            (22, "McdWordRam", "3FFFF"),
+            (if cd { 14 } else { 22 }, "McdWordRam", "3FFFF"),
             (if cd { 12 } else { 23 }, "McdPcmRam", "FFFF"),
             (if cd { 11 } else { 24 }, "McdBackupRam", "1FFF"),
         ] {
@@ -352,18 +354,17 @@ fn md_mlb_disc_boot_checks_the_installed_board_and_physical_word_ram() {
                 text
             );
         }
-        let wrong_bios = if cd { 20 } else { 9 };
-        assert!(
-            call(
-                &mut server,
-                "symbols.export",
-                json!({"format":"mlb","space":"McdBios","scope":{"store":wrong_bios}})
-            )
-            .is_err()
-        );
+        for (store, space) in [
+            (if cd { 20 } else { 9 }, "McdBios"),
+            (if cd { 22 } else { 14 }, "McdWordRam"),
+        ] {
+            let export = json!({"format":"mlb","space":space,"scope":{"store":store}});
+            assert!(call(&mut server, "symbols.export", export).is_err());
+        }
         for (store, space) in [
             (9, "MarsSdram"),
             (11, "MarsFramebuffer1"),
+            (14, "MarsMasterBootRom"),
             (17, "MarsSlaveDataArray"),
             (18, "MarsDreqFifo"),
             (19, "MarsComm"),
