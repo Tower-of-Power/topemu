@@ -150,7 +150,8 @@ const _: () = assert!(
                 + size_of::<evidence::Boundary>()
                 + 2 * size_of::<EvidenceOrigin>()
                 + size_of::<overlays::Writer>()
-                + 2 * size_of::<(u64, usize)>())
+                + 2 * size_of::<(u64, usize)>()
+                + size_of::<(u64, PhysicalSpan)>())
         + OverlayHistory::MAX_PAYLOAD_BYTES
         + ProvenanceRecorder::MAX_PAYLOAD_BYTES
         + 512 * 1024
@@ -381,9 +382,9 @@ impl Capture {
             return Ok((**history).clone());
         }
         let journal = self.journal.as_ref().ok_or(DebugError::Unavailable)?;
-        Ok(journal
+        journal
             .images
-            .snapshot(self.slot.cut(), journal.stage.view()?.dropped))
+            .snapshot(self.slot.cut(), journal.stage.view()?.dropped)
     }
 
     pub(super) fn freeze(

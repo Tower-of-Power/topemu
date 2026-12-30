@@ -498,8 +498,11 @@ old selections. Stopping the last analysis tool leaves a stopped snapshot.
 
 For example, substitute a row's decimal strings for segment and generation
 and its address for 1024. Trace and profile contexts expose the same pair
-as `context.segment` and `context.ordinal`. CDL v2 uses the store and
-generation within the frozen snapshot. System ROM is store 3, generation 0.
+as `context.segment` and `context.ordinal`. Instructions in one DMA range
+share its original mapping window, even after a partial overwrite. A function
+can span several CPU writes. Its profile keeps the entry context while each
+instruction retains its own generation. CDL v2 uses the store and generation
+within the frozen snapshot. System ROM is store 3, generation 0.
 
 ```text
 trace.get {"session":"cd","cpu":"m68k","segment":"1","generation":"4"}

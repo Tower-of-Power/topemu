@@ -615,11 +615,12 @@ struct Row {
 }
 
 impl Row {
-    fn json(&self, data: &Prefix) -> Value {
+    fn json(&self, data: &Prefix) -> Result<Value> {
         let at = self.location;
+        let end = at.start.checked_add(1).ok_or(DebugError::InvalidTarget)?;
         let mut location = json!({
             "producer":at.producer.0, "store":at.store.0, "generation":at.generation.to_string(),
-            "start":at.start.to_string(), "end":(at.start + 1).to_string(),
+            "start":at.start.to_string(), "end":end.to_string(),
         });
         if let Some((revision, index, lane)) = at.logical {
             location["logical"] = json!({"index":index.to_string(), "lane":lane,
@@ -629,13 +630,23 @@ impl Row {
         if let Some(id) = self.id {
             row["id"] = id.to_string().into();
             if let Some(image) = data.overlays.get(&(at.store, at.generation)) {
-                let index = usize::try_from(at.start - image.span.start).expect("validated extent");
-                row["text"] = format!("{:02x}", image.bytes[index]).into();
-                return row;
+                let byte = at
+                    .start
+                    .checked_sub(image.span.start)
+                    .and_then(|offset| usize::try_from(offset).ok())
+                    .and_then(|index| image.bytes.get(index))
+                    .ok_or(DebugError::InvalidTarget)?;
+                row["text"] = format!("{byte:02x}").into();
+                return Ok(row);
             }
-            let image = data.image(at.store, at.generation).expect("selected image");
-            let index = usize::try_from(at.start).expect("bounded by image length");
-            row["text"] = format!("{:02x}", image.bytes[index]).into();
+            let image = data
+                .image(at.store, at.generation)
+                .ok_or(DebugError::Unavailable)?;
+            let byte = usize::try_from(at.start)
+                .ok()
+                .and_then(|index| image.bytes.get(index))
+                .ok_or(DebugError::InvalidTarget)?;
+            row["text"] = format!("{byte:02x}").into();
             if let Ok(i) = image
                 .labels
                 .binary_search_by_key(&at.start, |label| label.0)
@@ -643,7 +654,7 @@ impl Row {
                 row["label"] = image.labels[i].1.as_str().into();
             }
         }
-        row
+        Ok(row)
     }
 }
 
@@ -777,7 +788,7 @@ impl Document<'_> {
         }
         let mut result = Vec::new();
         for row in rows[offset..].iter().take(limit) {
-            let value = row.json(self.prefix);
+            let value = row.json(self.prefix)?;
             size += value.to_string().len() + 1;
             if size > MAX_INLINE {
                 break;
@@ -808,7 +819,7 @@ impl Document<'_> {
         bytes.pop(); // closing brace of the header object
         bytes.extend_from_slice(format!(",\"{}\":[", self.section).as_bytes());
         for (index, row) in self.selection.rows.iter().enumerate() {
-            let value = row.json(self.prefix).to_string();
+            let value = row.json(self.prefix)?.to_string();
             if bytes.len() + value.len() + 3 > MAX_FILE {
                 return Err(ToolError::new(
                     "Evidence file exceeds 64 MiB. Narrow the filter.",

@@ -77,7 +77,7 @@ impl Pass {
         for (cpu, stream) in self.0.iter_mut().enumerate() {
             for event in &mut stream.events {
                 if let Sample::Start(sample) = event {
-                    sample.mapping = lookup(cpu, sample.start.at.edge);
+                    sample.mapping = sample.mapping.or_else(|| lookup(cpu, sample.start.at.edge));
                 }
             }
         }
@@ -183,6 +183,9 @@ struct CpuLog {
     contexts: ContextDictionary,
     start: Option<(MappedStart, ProfileAddress)>,
     pending_call: Option<PendingCall>,
+    // Calls interrupted before their first opcode, paired with the depth
+    // to which the matching interrupt return must unwind.
+    suspended: Vec<(usize, PendingCall)>,
     pending_return: Option<ProfileAddress>,
     root: Option<ProfileAddress>,
     /// The call path of `root`, or `None` when the call tree had no room for it.
@@ -276,6 +279,11 @@ impl CpuLog {
         if self.pending_call.take().is_some() {
             increment(&mut self.loss.omitted_function_entries);
         }
+        self.loss.omitted_function_entries = self
+            .loss
+            .omitted_function_entries
+            .saturating_add(self.suspended.len() as u64);
+        self.suspended.clear();
         self.pending_return = None;
         self.stack.clear();
         self.root = None;
@@ -345,6 +353,24 @@ impl CpuLog {
         }
     }
 
+    // A fixed-map function can span many independently installed words.
+    // Preserve its entry while charging each PC to its own occurrence.
+    // A new segment or a replacement at the entry itself breaks ownership.
+    fn same_context(&self, entry: ProfileAddress, pc: ProfileAddress) -> bool {
+        if entry.context == pc.context {
+            return true;
+        }
+        if self.banking != Banking::None || entry.pc == pc.pc {
+            return false;
+        }
+        let segment = |address: ProfileAddress| {
+            self.contexts
+                .get(address.context?)
+                .map(|m| m.scope.occurrence().segment)
+        };
+        matches!((segment(entry), segment(pc)), (Some(a), Some(b)) if a == b)
+    }
+
     fn complete_instruction(
         &mut self,
         cpu: Cpu,
@@ -371,10 +397,10 @@ impl CpuLog {
             add(&mut self.loss.omitted_pcs, ticks);
         }
 
-        if let Some(frame) = self.stack.last()
-            && (frame.entry.context != pc.context
-                || matches!((frame.entry.bank, pc.bank), (Some(entry), Some(bank)) if entry != bank))
-        {
+        if self.stack.last().is_some_and(|frame| {
+            !self.same_context(frame.entry, pc)
+                || matches!((frame.entry.bank, pc.bank), (Some(entry), Some(bank)) if entry != bank)
+        }) {
             self.lose_stack();
         }
         if self.stack.is_empty() {
@@ -385,7 +411,7 @@ impl CpuLog {
                 }
             } else {
                 self.root
-                    .filter(|root| root.bank == pc.bank && root.context == pc.context)
+                    .filter(|root| root.bank == pc.bank && self.same_context(*root, pc))
                     .unwrap_or(pc)
             };
             // An inferred root that stays the same keeps its path.
@@ -466,19 +492,40 @@ impl CpuLog {
                 self.pending_call = None;
                 self.enter(call, pc);
             } else {
-                // A redirect, missing evidence or an intervening handler is
-                // a gap. Do not assign the entry to a later matching PC.
+                // A redirect or missing evidence is a gap. Do not assign
+                // the entry to a later matching PC.
                 self.lose_stack();
             }
         }
         self.start = Some((sample, pc));
     }
 
+    fn pending_at_boundary(&mut self, boundary: StackBoundary) {
+        if self.pending_return.is_some() {
+            self.lose_stack();
+            return;
+        }
+        let Some(call) = self.pending_call else {
+            return;
+        };
+        // Interrupt entry can precede Insn. Only a proven saved PC and
+        // pre-entry stack can defer the still-unqualified destination.
+        if boundary.flow == StackFlow::Interrupt
+            && boundary.interrupt_frame == Some((call.destination, call.level))
+        {
+            if self.suspended.len() < MAX_PROFILE_STACK_DEPTH {
+                self.suspended.push((self.stack.len(), call));
+                self.pending_call = None;
+                return;
+            }
+            increment(&mut self.loss.stack_overflows);
+        }
+        self.lose_stack();
+    }
+
     fn boundary(&mut self, cpu: Cpu, symbols: &Symbols, boundary: StackBoundary, targets: Targets) {
         use StackFlow::{Call, Exception, Interrupt, Ordinary, Return};
-        if self.pending_call.is_some() || self.pending_return.is_some() {
-            self.lose_stack();
-        }
+        self.pending_at_boundary(boundary);
         let start = self.start.take();
         if boundary.flow == Interrupt {
             if start.is_some() {
@@ -536,6 +583,13 @@ impl CpuLog {
                 {
                     if self.banking == Banking::Reported {
                         self.pending_return = Some(frame.return_to);
+                    }
+                    if self
+                        .suspended
+                        .last()
+                        .is_some_and(|(depth, _)| *depth == self.stack.len())
+                    {
+                        self.pending_call = self.suspended.pop().map(|(_, call)| call);
                     }
                 } else {
                     self.lose_stack();
@@ -1146,4 +1200,4 @@ mod tests {
 }
 
 #[cfg(test)]
-mod mapping_tests;
+pub(super) mod mapping_tests;

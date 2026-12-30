@@ -467,8 +467,11 @@ impl Stage {
             else {
                 continue;
             };
+            let Err(position) = self.mappings.binary_search_by_key(&index, |row| row.0) else {
+                continue;
+            };
             if let Some(mapping) = lookup(usize::from(cpu.master()), start) {
-                self.mappings.push((index, mapping));
+                self.mappings.insert(position, (index, mapping));
             }
         }
     }
@@ -2043,6 +2046,28 @@ mod tests {
             (found.measured, found.bound, found.line),
             (120, 96, Some(40))
         );
+    }
+
+    #[test]
+    fn repeated_qualification_fills_only_missing_trace_mappings_in_order() {
+        use crate::debug::profiler::mapping_tests::installation;
+
+        let mut stage = Stage::default();
+        for start in [4, 7] {
+            stage.facts.push(Fact::Decoded {
+                cpu: NeoCpu::M68k,
+                start,
+                at: start,
+                offset: 0,
+                data: [0x70, 1],
+            });
+        }
+        let first = installation(0x400, 0x400, 2, 1);
+        let second = installation(0x402, 0x402, 2, 2);
+        stage.qualify(|_, tick| (tick == 7).then_some(second));
+        stage.qualify(|_, tick| (tick == 4).then_some(first));
+        stage.qualify(|_, _| Some(first));
+        assert_eq!(stage.mappings, [(0, first), (1, second)]);
     }
 
     #[test]

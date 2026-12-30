@@ -55,7 +55,11 @@ pub(super) struct Images {
     history: OverlayHistory<'static>,
     receipts: Vec<Receipt>,
     pub(super) origins: Vec<EvidenceOrigin>,
+    // Bound both indexes by the same append-only Stage prefix. Evicting
+    // image bytes must not retroactively change retained trace or profile
+    // identity. Dropping the segment drops the indexes with its rows.
     starts: [Vec<(u64, usize)>; 2],
+    installations: Vec<(u64, PhysicalSpan)>,
 }
 
 impl Images {
@@ -68,7 +72,8 @@ impl Images {
             history,
             receipts: Vec::new(),
             origins: Vec::with_capacity(ROWS),
-            starts: [Vec::new(), Vec::new()],
+            starts: core::array::from_fn(|_| Vec::with_capacity(ROWS)),
+            installations: Vec::with_capacity(ROWS),
         })
     }
 
@@ -113,6 +118,7 @@ impl Images {
                     .is_ok()
             });
         }
+        self.installations.push((id.ordinal, span));
         self.receipts.push(Receipt {
             id,
             event,
@@ -128,7 +134,7 @@ impl Images {
         rows: &[EvidenceRecord],
         mut span: PhysicalSpan,
         writes: &mut [TransferInput],
-        writers: &[Writer],
+        metadata: &[Writer],
     ) -> (usize, Option<u64>) {
         let event = rows[0].part.event;
         let mut count = 1;
@@ -153,10 +159,12 @@ impl Images {
             .iter()
             .flat_map(|r| r.data.to_le_bytes().into_iter().take(r.size as usize))
             .collect();
-        let first = writers
-            .binary_search_by_key(&self.origins.len(), |w| w.index)
-            .expect("one writer per committed physical strobe");
-        let id = self.install(span, &bytes, event, Some(&writers[first]));
+        let Ok(first) = metadata.binary_search_by_key(&self.origins.len(), |w| w.index) else {
+            // An unaccounted write can supersede an earlier binding.
+            self.gap();
+            return (count, None);
+        };
+        let id = self.install(span, &bytes, event, Some(&metadata[first]));
         for w in writes.iter_mut().filter(|w| {
             w.producer == event.producer
                 && w.at == event.at
@@ -174,7 +182,7 @@ impl Images {
         row: &EvidenceRecord,
         rows: &[EvidenceRecord],
         writes: &mut [TransferInput],
-        writers: &[Writer],
+        metadata: &[Writer],
     ) -> (usize, Option<u64>) {
         let EvidenceBacking::Physical(span) = row.backing else {
             return (1, None);
@@ -193,7 +201,7 @@ impl Images {
                 self.origins[index].generation
             }),
             EvidenceKind::Cycle { kind, .. } if kind.is_write() => {
-                return self.write(&rows[self.origins.len()..], span, writes, writers);
+                return self.write(&rows[self.origins.len()..], span, writes, metadata);
             }
             EvidenceKind::Cycle { kind, role, .. } => {
                 let mut id = self.current(span);
@@ -224,7 +232,7 @@ impl Images {
         &mut self,
         stage: &Stage<'_>,
         writes: &mut [TransferInput],
-        writers: &[Writer],
+        metadata: &[Writer],
         missed_write: Option<usize>,
     ) {
         let rows = stage.staged();
@@ -234,7 +242,7 @@ impl Images {
                 self.gap();
             }
             let row = &rows[self.origins.len()];
-            let (count, generation) = self.sample(row, rows, writes, writers);
+            let (count, generation) = self.sample(row, rows, writes, metadata);
             let mapping_revision = match row.kind {
                 EvidenceKind::Cycle { .. } => Some(row.part.event.at.edge),
                 EvidenceKind::Instruction { fetch } => fetch.map(|f| f.event.at.edge),
@@ -264,7 +272,10 @@ impl Images {
 
     fn index_starts(&mut self, stage: &Stage<'_>, cpu: ProducerId, from: usize) {
         let starts = &mut self.starts[usize::from(cpu.0)];
-        starts.clear();
+        // Each new index points at a distinct newly retained opcode.
+        if from == stage.staged().len() {
+            return;
+        }
         let mut boundaries = stage
             .boundaries()
             .iter()
@@ -306,9 +317,10 @@ impl Images {
         let EvidenceBacking::Physical(span) = row.backing else {
             return None;
         };
-        let ordinal = self.origins[index].generation?;
+        let ordinal = self.origins.get(index)?.generation?;
         // System ROM mirrors every 512 KiB, except for the low vector
-        // overlay. RAM mappings are limited to the proven fetch span.
+        // overlay. RAM uses the original installation, even after a
+        // partial overwrite. Preserve the logical alias of the fetch.
         let (first, span) = if span.store == ROM {
             let end = if row.logical < 0x80 {
                 0x80
@@ -324,7 +336,16 @@ impl Images {
                 },
             )
         } else {
-            (row.logical, span)
+            let position = self
+                .installations
+                .binary_search_by_key(&ordinal, |entry| entry.0)
+                .ok()?;
+            let original = self.installations[position].1;
+            if original.store != span.store || span.end > original.end {
+                return None;
+            }
+            let offset = span.start.checked_sub(original.start)?;
+            (row.logical.checked_sub(offset)?, original)
         };
         let view = EvidenceView::new(&PRODUCERS, &STORES, &PLANES, &[], 0).ok()?;
         let scope = view
@@ -345,7 +366,10 @@ impl Images {
         })
     }
 
-    pub(super) fn snapshot(&self, cut: Time, dropped: u64) -> NgcdOverlays {
+    pub(super) fn snapshot(&self, cut: Time, dropped: u64) -> Result<NgcdOverlays, DebugError> {
+        if self.history.images().len() != self.receipts.len() {
+            return Err(DebugError::Unavailable);
+        }
         let images = self
             .history
             .images()
@@ -353,14 +377,19 @@ impl Images {
             .zip(&self.receipts)
             .map(|(image, receipt)| {
                 let id = image.generation.occurrence;
-                debug_assert_eq!(id, receipt.id);
+                if id != receipt.id {
+                    return Err(DebugError::Unavailable);
+                }
                 let mut pieces = self.history.extents(id);
-                let first = pieces.next().expect("sealed extent");
+                let first = pieces.next().ok_or(DebugError::Unavailable)?;
                 let mut span = first.span;
-                let mut bytes = first.bytes.expect("complete sample").to_vec();
+                let mut bytes = first.bytes.ok_or(DebugError::Unavailable)?.to_vec();
                 for part in pieces {
+                    if part.span.store != span.store || part.span.start != span.end {
+                        return Err(DebugError::Unavailable);
+                    }
                     span.end = part.span.end;
-                    bytes.extend_from_slice(part.bytes.expect("complete sample"));
+                    bytes.extend_from_slice(part.bytes.ok_or(DebugError::Unavailable)?);
                 }
                 let active = self
                     .history
@@ -369,7 +398,7 @@ impl Images {
                     .filter(|r| r.occurrence == id)
                     .map(|r| r.span)
                     .collect();
-                NgcdOverlay {
+                Ok(NgcdOverlay {
                     generation: image.generation,
                     span,
                     bytes,
@@ -379,16 +408,138 @@ impl Images {
                     pc: receipt.pc,
                     source: receipt.source,
                     label: None,
-                }
+                })
             })
-            .collect();
-        NgcdOverlays {
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(NgcdOverlays {
             cut,
             segment: self.segment,
             images,
             evicted: self.history.evicted(),
             dropped,
             lost_continuity: self.history.lost_continuity(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Capture;
+    use super::*;
+    use top_core::{ProbeEvent, observe::DecodeEvent};
+    use top_host_api::{
+        evidence::{ContextDictionary, CycleStatus, EvidencePart, Size},
+        provenance::{ProvenanceConfig, TransferProvenance},
+    };
+
+    fn word(
+        producer: ProducerId,
+        tick: u64,
+        kind: CycleKind,
+        address: u64,
+        data: u32,
+    ) -> EvidenceRecord {
+        EvidenceRecord {
+            part: EvidencePart {
+                event: EvidenceKey {
+                    producer,
+                    at: Time::ngcd(tick),
+                    ordinal: 0,
+                },
+                byte: 0,
+            },
+            logical: address,
+            kind: EvidenceKind::Cycle {
+                kind,
+                status: CycleStatus::Ok,
+                role: if kind == CycleKind::Fetch {
+                    CycleRole::Opcode
+                } else {
+                    CycleRole::Data
+                },
+            },
+            backing: EvidenceBacking::Physical(PhysicalSpan {
+                store: RAM[0],
+                start: address,
+                end: address + 2,
+            }),
+            size: Size::Word,
+            data,
         }
+    }
+
+    fn execute(capture: &mut Capture, at: u64, pc: u32, opcode: u16) {
+        capture.probe(&ProbeEvent::Insn { master: 0, pc, at });
+        capture.decode(
+            Time::ngcd(at),
+            DecodeEvent::M68kWord {
+                address: pc,
+                word: opcode,
+            },
+        );
+        capture.probe(&ProbeEvent::InsnEnd {
+            master: 0,
+            at: at + 1,
+        });
+    }
+
+    #[test]
+    fn missing_writer_metadata_invalidates_bindings_without_publishing_a_replacement() {
+        let mut images = Images::new(ContinuitySegment(1), 0).unwrap();
+        let row = word(MAIN, 1, CycleKind::Write, 0x400, 0x0170);
+        let EvidenceBacking::Physical(span) = row.backing else {
+            unreachable!();
+        };
+        let _ = images
+            .install(span, &[0x70, 0], row.part.event, None)
+            .unwrap();
+        assert_eq!(images.write(&[row], span, &mut [], &[]), (1, None));
+        let history = images.snapshot(Time::ngcd(2), 0).unwrap();
+        assert!(history.lost_continuity);
+        assert_eq!(history.images.len(), 1);
+        assert!(history.images[0].active.is_empty());
+        images.receipts.clear();
+        assert_eq!(
+            images.snapshot(Time::ngcd(2), 0),
+            Err(DebugError::Unavailable)
+        );
+    }
+
+    #[test]
+    fn retained_starts_share_the_original_dma_window_across_partial_replacement() {
+        let mut capture = Capture::new(Time::ngcd(0));
+        capture
+            .set_config(Some(ProvenanceConfig::default()))
+            .unwrap();
+        capture.cycle(0, &[word(DMA, 1, CycleKind::Write, 0x400, 0x0170)]);
+        capture.cycle(1, &[word(DMA, 1, CycleKind::Write, 0x402, 0x754e)]);
+        capture.cycle(2, &[word(MAIN, 2, CycleKind::Fetch, 0x400, 0x0170)]);
+        capture.cycle(3, &[word(MAIN, 3, CycleKind::Fetch, 0x402, 0x754e)]);
+        execute(&mut capture, 4, 0x400, 0x7001);
+        capture.finish(Time::ngcd(5), true);
+        let journal = capture.journal.as_ref().unwrap();
+        let original = journal.images.mapping(&journal.stage, 0, 4).unwrap();
+        assert_eq!(original.scope.logical(), 0x400..0x404);
+        assert_eq!(original.scope.physical_start(), 0x400);
+
+        capture.cycle(4, &[word(MAIN, 5, CycleKind::Write, 0x400, 0x0270)]);
+        capture.cycle(5, &[word(MAIN, 6, CycleKind::Fetch, 0x404, 0)]);
+        execute(&mut capture, 7, 0x402, 0x4e75);
+        capture.finish(Time::ngcd(8), true);
+        let journal = capture.journal.as_ref().unwrap();
+        assert_eq!(journal.images.mapping(&journal.stage, 0, 4), Some(original));
+        let next = journal.images.mapping(&journal.stage, 0, 7).unwrap();
+        assert_eq!(next, original);
+        assert_eq!(journal.images.starts[0].len(), 2);
+        let mut dictionary = ContextDictionary::default();
+        let first = dictionary.project_mapping(0x400, original);
+        let second = dictionary.project_mapping(0x402, next);
+        assert_eq!(first.context, second.context);
+        assert_eq!(dictionary.rows(), &[original]);
+        let history = capture.overlays().unwrap();
+        assert_eq!(history.images[0].active[0].start, 0x402);
+        capture.clear().unwrap();
+        let journal = capture.journal.as_ref().unwrap();
+        assert!(journal.images.mapping(&journal.stage, 0, 4).is_none());
     }
 }
