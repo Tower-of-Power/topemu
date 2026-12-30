@@ -23,8 +23,8 @@ use top_core::{
 use top_host_api::{
     DebugError, MdEdgeCut,
     evidence::{
-        ContinuitySegment, EvidenceBacking, EvidenceCut, EvidenceKey, EvidenceKind, EvidenceOrigin,
-        EvidenceRecord, EvidenceView, OccurrenceId, ProducerKind, QualifiedLocation, Size,
+        ContinuitySegment, EvidenceBacking, EvidenceCut, EvidenceKey, EvidenceKind, EvidenceRecord,
+        EvidenceView, OccurrenceId, ProducerKind, QualifiedLocation, Size,
     },
 };
 use top_probe::flow::{Flow, FlowEvent, Transfer, TransferKind};
@@ -138,7 +138,7 @@ enum Pin {
 // Each consumed byte can have a different event, mapping or store, with
 // other producers and bus cycles in between. Fold each byte's own pin into
 // its instruction start before replaying starts in cut order.
-fn instruction_pins(view: EvidenceView<'_>, origins: &[EvidenceOrigin]) -> Vec<Pin> {
+fn instruction_pins(view: EvidenceView<'_>, current_bytes: &[bool]) -> Vec<Pin> {
     #[derive(Clone, Copy)]
     struct Open {
         start: usize,
@@ -177,10 +177,7 @@ fn instruction_pins(view: EvidenceView<'_>, origins: &[EvidenceOrigin]) -> Vec<P
         if first.logical != row.logical
             || current.next != row.part.byte
             || !matches!(row.backing, EvidenceBacking::Physical(_))
-            || origins
-                .get(pos)
-                .and_then(|origin| origin.generation)
-                .is_none()
+            || !current_bytes[pos]
         {
             if current.next >= current.opcode_bytes {
                 *pin = Pin::OpcodeOnly;
@@ -326,22 +323,19 @@ impl Log {
         &self,
         cut: EvidenceCut<'a>,
         epoch: u64,
+        current_bytes: &[bool],
     ) -> Result<MdEdgeCut<'a>, DebugError> {
+        if current_bytes.len() != cut.view.records().len()
+            || current_bytes.len() != cut.origins.len()
+        {
+            return Err(DebugError::Unavailable);
+        }
         let origins = cut.origins.to_vec();
-        self.freeze_with_origins(cut, epoch, origins)
-    }
-
-    pub fn freeze_with_origins<'a>(
-        &self,
-        cut: EvidenceCut<'a>,
-        epoch: u64,
-        origins: Vec<EvidenceOrigin>,
-    ) -> Result<MdEdgeCut<'a>, DebugError> {
         let segment = ContinuitySegment(epoch);
         let mut recorder = EdgeRecorder::new(cut.view, segment, cut.cut, EdgeRecorder::MAX_EDGES)?;
         let mut replay: [Replay; N] = core::array::from_fn(|_| Replay::default());
         let mut unavailable = 0;
-        let pins = instruction_pins(cut.view, &origins);
+        let pins = instruction_pins(cut.view, current_bytes);
         for (pos, row) in cut.view.records().iter().enumerate() {
             if !opcode(row) {
                 continue;
@@ -361,8 +355,19 @@ impl Log {
                 action = Incoming::Unavailable;
             }
             cpu.stale = pins[pos] != Pin::Complete || (action.slot() && cpu.stale);
-            let location = match (row.backing, origins.get(pos).and_then(|pin| pin.generation)) {
-                (EvidenceBacking::Physical(span), Some(ordinal)) if !missing => {
+            let location = match row.backing {
+                EvidenceBacking::Physical(span) if !missing => {
+                    // A complete transfer can outlive the sparse budget. Only
+                    // its validated whole-store image can supply that edge.
+                    let ordinal = origins[pos]
+                        .generation
+                        .or_else(|| {
+                            cut.images
+                                .iter()
+                                .find(|image| image.store == span.store)
+                                .map(|image| image.generation)
+                        })
+                        .ok_or(DebugError::Unavailable)?;
                     let occurrence = OccurrenceId { segment, ordinal };
                     cut.view
                         .location_scope(key.producer, row.logical, span, occurrence)?

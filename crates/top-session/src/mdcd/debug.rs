@@ -1278,6 +1278,10 @@ impl NativeSession<MdCd> {
 }
 
 impl MdProbeExt for NativeSession<MdCd> {
+    fn md_overlays(&self) -> Result<top_host_api::MdOverlays, DebugError> {
+        Ok(self.cd_pins()?.overlays.clone())
+    }
+
     fn md_start_edges(&mut self, config: CdlConfig) -> Result<(), DebugError> {
         self.configure_cd_cdl(Some(config), true)
     }
@@ -1293,6 +1297,7 @@ impl MdProbeExt for NativeSession<MdCd> {
         edges.freeze(
             top_host_api::evidence::PhysicalEvidence::freeze(self)?,
             debug.cdl_epoch,
+            &self.cd_pins()?.edge_current,
         )
     }
 
@@ -1776,15 +1781,18 @@ impl Probe for NativeSession<MdCd> {
         let Some(debug) = &self.staging.debug else {
             return Ok(TraceLogView::default());
         };
+        if let Some(ring) = debug.trace.as_ref().filter(|ring| !ring.entries.is_empty()) {
+            if let Ok(pins) = self.cd_pins() {
+                let view = top_host_api::evidence::PhysicalEvidence::read(self)?;
+                ring.bind_md(pins, view, |t| self.system.debug_md_time(t));
+            }
+        }
         Ok(debug.trace.as_ref().map_or_else(
             || TraceLogView {
                 epoch: debug.trace_epoch,
                 ..TraceLogView::default()
             },
-            |ring| TraceLogView {
-                contexts: debug.mappings.contexts.clone(),
-                ..ring.view()
-            },
+            TraceBuffer::view,
         ))
     }
 
