@@ -969,3 +969,124 @@ fn dma_ring_splits_at_every_commit_and_survives_other_collectors_detaching() {
         Err(DebugError::Unavailable)
     );
 }
+
+fn asset_rom(staged: bool, command: [u16; 2]) -> Vec<u8> {
+    let mut rom = fixture::header();
+    if staged {
+        // Write the first word through a mirror. DMA uses the canonical alias.
+        fixture::write(&mut rom, 0xe0_0020, 0x1234, true);
+        fixture::write(&mut rom, 0xff_0022, 0xabcd, true);
+    }
+    for word in [
+        0x8154, 0x824f, 0x831a, 0x840a, 0x8541, 0x8b03, 0x8c87, 0x8d64, 0x9000,
+    ] {
+        fixture::write(&mut rom, 0xc0_0004, word, true);
+    }
+    dma_command(&mut rom, if staged { 0xff_0020 } else { 0x400 }, command);
+    rom.resize(0x404, 0);
+    rom[0x400..].copy_from_slice(&[0x12, 0x34, 0xab, 0xcd]);
+    rom
+}
+
+#[test]
+fn dma_assets_match_direct_and_staged_bytes_and_link_each_writer() {
+    use top_host_api::{MdVdpAsset as Asset, evidence::StoreId};
+
+    for (command, base) in [
+        ([0xc010, 0x0080], 0x10),
+        ([0x4010, 0x0090], 0x10),
+        ([0x6000, 0x0080], 0x2000),
+        ([0x4000, 0x0081], 0x4000),
+        ([0x6000, 0x0081], 0x6000),
+        ([0x4000, 0x0082], 0x8000),
+        ([0x5000, 0x0082], 0x9000),
+        ([0x6000, 0x0082], 0xa000),
+    ] {
+        for staged in [false, true] {
+            let mut session = new_session(&asset_rom(staged, command), 1);
+            capture(&mut session, 16);
+            run_to(&mut session, Time::md(100_000));
+            let page = history(&session);
+            assert_eq!(page.records.len(), 4);
+            let shared = session.transfer_provenance().unwrap().view().unwrap();
+            for (i, row) in (0_u32..).zip(page.records) {
+                let index = i / 2;
+                let expected = match command {
+                    [0xc010, _] => Asset::Palette { entry: 8 + index },
+                    [_, 0x0090] => Asset::VerticalScroll { word: 8 + index },
+                    _ => Asset::Vram {
+                        plane_a: (base == 0x2000).then_some(index),
+                        plane_b: (base == 0x4000).then_some(index),
+                        window: (base == 0x6000).then_some(index),
+                        sprite: (base == 0x8000).then_some(0),
+                        hscroll_word: (base == 0x9000).then_some(index),
+                        tile: Some(base / 64),
+                        tile_bytes: 64,
+                        wide: false,
+                        h40: true,
+                        planes_known: true,
+                    },
+                };
+                assert_eq!(row.asset, expected, "base {base:x} lane {i}");
+                let source = row.transfer.source.unwrap();
+                if staged {
+                    assert_eq!(source.span.store, StoreId(3));
+                    assert_eq!(source.span.start, u64::from(0x20 + i));
+                    assert_eq!(source.logical, Some(u64::from(0xff_0020 + i)));
+                    assert_eq!(row.staging.unwrap().writer_seq, Some(u64::from(i)));
+                    let chain = shared
+                        .trace_chain(row.transfer.destination.span, None, 4)
+                        .unwrap();
+                    assert_eq!(chain.hops.len(), 2);
+                    let writer = chain.hops[1].record;
+                    assert_eq!(writer.destination.span, source.span);
+                    assert_eq!(writer.context.pc, Some(u64::from(0x100 + index * 8)));
+                    assert_eq!(writer.seq, u64::from(i));
+                } else {
+                    assert_eq!(source.span.store, StoreId(2));
+                    assert_eq!(source.span.start, u64::from(0x400 + i));
+                    assert_eq!(row.staging, None);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn staged_assets_replay_across_the_read_and_report_evicted_writers() {
+    use top_host_api::provenance::ChainStopReason;
+
+    let rom = asset_rom(true, [0x6000, 0x0081]);
+    let mut direct = new_session(&rom, 1);
+    let mut split = new_session(&rom, 2);
+    let mut small = new_session(&rom, 3);
+    capture(&mut direct, 16);
+    capture(&mut split, 16);
+    capture(&mut small, 5);
+    split.set_last_writer_tracking(true).unwrap();
+    let end = Time::md(100_000);
+    run_to(&mut direct, end);
+    let expected = history(&direct);
+    run_to(&mut split, expected.records[0].bus_time.unwrap());
+    assert!(history(&split).records.is_empty());
+    run_to(&mut split, expected.records[1].transfer.at);
+    assert_eq!(history(&split).records, expected.records[..1]);
+    run_to(&mut split, end);
+    assert_eq!(history(&split), expected);
+    run_to(&mut small, end);
+    let page = history(&small);
+    assert_eq!(page.counters.evicted, 3);
+    let shared = small.transfer_provenance().unwrap().view().unwrap();
+    for (i, row) in page.records.iter().enumerate() {
+        assert_eq!(row.asset, expected.records[i].asset);
+        assert_eq!(row.staging.unwrap().writer_seq, (i == 3).then_some(3));
+        let chain = shared
+            .trace_chain(row.transfer.destination.span, None, 4)
+            .unwrap();
+        if i < 3 {
+            assert_eq!(chain.stop, ChainStopReason::TruncatedByLoss);
+        } else {
+            assert_eq!(chain.hops[1].record.seq, 3);
+        }
+    }
+}

@@ -560,7 +560,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     ),
     tool(
         "md.dma_provenance",
-        "Read ordered Mega Drive VDP DMA destination bytes and event-time sources. Enable capture with provenance.control.",
+        "Read ordered Mega Drive VDP DMA bytes, commit-time asset roles, sampled sources and Work RAM staging writers. Enable capture with provenance.control.",
         &[
             Param::new("target", Kind::Text, "Optional vram, cram or vsram."),
             Param::new("start", Kind::Integer, "First physical destination byte (inclusive)."),
