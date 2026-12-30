@@ -422,14 +422,14 @@ impl NativeSession<MdCd> {
         let staging = &mut self.staging;
         // A provisional frame cannot publish evidence or consume a retained
         // fetch. Internal stop discovery and replay use the observer mark.
-        let saved_cdl = staging
+        let saved = staging
             .debug
             .as_mut()
             .filter(|_| !confirmed)
-            .and_then(|d| d.cdl.take());
+            .map(|d| (d.cdl.take(), core::mem::take(&mut d.cdc)));
         let mut stop = play_cd(&mut self.system, target, staging, mirror, &mut video, pcm).err();
-        if let Some((debug, log)) = staging.debug.as_mut().zip(saved_cdl) {
-            debug.cdl = Some(log);
+        if let Some((debug, saved)) = staging.debug.as_mut().zip(saved) {
+            (debug.cdl, debug.cdc) = saved;
         }
         self.staging.states.rewind = history;
         if !confirmed {

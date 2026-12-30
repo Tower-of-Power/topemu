@@ -1924,6 +1924,7 @@ impl CdPlayView<'_> {
                 };
                 let edge = t.align_after(&oscillator, md_time).saturating_sub(1);
 
+                let cdc = exec.cd_events().cdc_view(&self.c.cdc);
                 let value = self
                     .main_effect::<PAC>(
                         cross,
@@ -1933,6 +1934,17 @@ impl CdPlayView<'_> {
                             && (sub_req.addr >> 1) & 7 == 2,
                     )
                     .map_err(|why| (md_time, why.into()))?;
+                if let Some(before) =
+                    cdc.filter(|_| (0xa1_2000..=0xa1_20ff).contains(&cross.address))
+                {
+                    exec.cd_events().cdc_port(
+                        &before,
+                        &self.c.cdc,
+                        (Port::Main, offset),
+                        cross.cycle.req(),
+                        md_time,
+                    );
+                }
                 exec.cd_events().crossing(self, &cross, md_at, value);
                 observe::<PAC, _>(
                     exec,
@@ -2343,7 +2355,11 @@ impl CdPlayView<'_> {
                 exec.exec
                     .cd_measurement(cd(edge), crate::measurement::CdWork::CdcStrobe);
             }
+            let before = exec.cd_events().cdc_view(&self.c.cdc);
             self.c.cdc.strobe(edge, &self.c.buffer);
+            if let Some(before) = before {
+                exec.cd_events().cdc_strobe(&before, &self.c.cdc, edge);
+            }
             if !irq && self.c.cdc.irq() {
                 self.c.gate.drive_irq |= 32;
             }
@@ -2474,8 +2490,13 @@ impl CdPlayView<'_> {
                         crate::measurement::CdWork::AudioPair,
                     );
                 }
+                let before = exec.cd_events().cdc_view(&self.c.cdc);
+                let byte = (self.c.stream.pos, self.c.stream.index);
                 self.stream_tick(md, edge)
                     .map_err(|why| (Time::drive(edge), why.into()))?;
+                if let Some(before) = before {
+                    exec.cd_events().cdc_input(&before, &self.c.cdc, edge, byte);
+                }
                 if self.c.stream.audio {
                     self.publish_cdda(exec, edge);
                 }

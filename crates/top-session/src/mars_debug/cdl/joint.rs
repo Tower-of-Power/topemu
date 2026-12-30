@@ -96,12 +96,14 @@ impl<M: top_state::Stateful> MarsDebugger<M, true> {
             .writers
             .get_or_insert_with(|| crate::mdcd::WordWriters::new(start));
         self.begin_cdl();
+        self.exec.obs.cdc = self.cdc.begin(start);
     }
 
     pub(crate) fn commit_joint_capture(&mut self, system: &System<S32xCd>, retained: bool) {
         if !retained {
             return;
         }
+        self.cdc.retain(system.cut(), self.exec.obs.cdc.take());
         let Some(log) = &mut self.cdl else { return };
         let mut capture = self
             .exec

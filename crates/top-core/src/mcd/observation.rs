@@ -5,16 +5,27 @@
 
 use top_bus::{
     Apply, CycleKind, CycleReq, CycleStatus, Event, Observer, ProbeEvent, Reservation, Size,
-    observe::{MdCartByte as Byte, MdOrigin, mcd},
+    observe::{
+        MdCartByte as Byte, MdOrigin,
+        mcd::{self, CdcEvent},
+    },
 };
 use top_time::{DomainTimebase, Time, Timebase};
 
-use super::{MegaCdUnit, gate::Port, word::Mode};
+use super::{
+    MegaCdUnit,
+    cdc::{self, Cdc},
+    gate::Port,
+    word::Mode,
+};
 use crate::run::ObservationBank;
 use crate::x32cd::ids;
 use crate::{AuditDeclaration, AuditError, Exec, Execution, MasterCounters, Resource, Storage};
 
 const _: () = assert!(ids::CD_SLOTS <= crate::run::MAX_SECOND_MASTERS);
+
+/// CDC pointers are 16 bits wide over a 16 KiB buffer.
+const RING: u16 = 0x3fff;
 
 impl<S, Config> crate::md::Tower<S, MegaCdUnit, Config>
 where
@@ -334,7 +345,164 @@ impl<X: Exec> CdEvents<'_, '_, X> {
         });
     }
 
+    /// The CDC sample to compare after an operation, taken only while the
+    /// CDC stream has a consumer.
+    pub(super) fn cdc_view(&mut self, cdc: &Cdc) -> Option<cdc::View> {
+        if !X::OBSERVED || !X::Obs::ENABLED {
+            return None;
+        }
+        self.0
+            .exec
+            .observer()
+            .filter(|o| o.wants_mcd_cdc())
+            .map(|_| cdc.view())
+    }
+
+    fn cdc_event(&mut self, event: CdcEvent) {
+        if !X::OBSERVED || !X::Obs::ENABLED {
+            return;
+        }
+        if let Some(obs) = self.0.exec.observer().filter(|o| o.wants_mcd_cdc()) {
+            obs.mcd_cdc(&event);
+        }
+    }
+
+    /// Serial byte `index` of the sector at absolute `frame` reached the decoder.
+    pub(super) fn cdc_input(
+        &mut self,
+        before: &cdc::View,
+        cdc: &Cdc,
+        edge: u64,
+        (frame, index): (u32, u16),
+    ) {
+        let after = cdc.view();
+        let at = Time::drive(edge);
+        if after.wa != before.wa {
+            self.cdc_event(CdcEvent::Store {
+                at,
+                lba: crate::diagnostics::lba(frame),
+                index,
+                ring: before.wa & RING,
+            });
+        }
+        if index == 2351 && after.valid_until != before.valid_until {
+            self.cdc_event(CdcEvent::Block {
+                at,
+                ring: after.pt.wrapping_sub(12) & RING,
+                header: after.header,
+                subheader: after.subheader,
+                status: after.status,
+                control: after.control,
+            });
+        }
+    }
+
+    pub(super) fn cdc_strobe(&mut self, before: &cdc::View, cdc: &Cdc, edge: u64) {
+        let after = cdc.view();
+        let [fetched, _] = after.dac.wrapping_sub(before.dac).to_le_bytes();
+        self.cdc_event(CdcEvent::Strobe {
+            at: super::cd(edge),
+            destination: after.destination,
+            fetch: before.dac & RING,
+            fetched,
+            buffered: before.buffered,
+            latched: after.ready || after.staged,
+        });
+    }
+
+    fn cdc_commit(&mut self, mode: Mode, storage: Storage, effect: &Apply) {
+        let store = match storage {
+            Storage::CdPrgRam => mcd::PRG,
+            Storage::CdWordRam => mcd::WORD,
+            _ => mcd::PCM,
+        };
+        self.cdc_event(CdcEvent::Commit {
+            at: effect.at,
+            store,
+            offset: effect.addr,
+            interleaved: storage == Storage::CdWordRam && mode.bank(Port::Sub).is_some(),
+        });
+    }
+
+    /// One accepted access to the CDC ports. `req` carries the lanes and
+    /// data; `offset` is the gate register.
+    pub(super) fn cdc_port(
+        &mut self,
+        before: &cdc::View,
+        cdc: &Cdc,
+        (port, offset): (Port, u32),
+        req: &CycleReq,
+        at: Time,
+    ) {
+        let after = cdc.view();
+        let (upper, lower) = req.strobes();
+        let [_, _, _, value] = req.data.to_be_bytes();
+        let write = req.kind.is_write() && port == Port::Sub;
+        let event = match offset {
+            8 if before.ready && !after.ready => CdcEvent::HostRead {
+                at,
+                main: port == Port::Main,
+            },
+            4 if write && upper => CdcEvent::Abort { at },
+            6 if write && lower => match before.selected {
+                1 if value & 2 == 0 => CdcEvent::Abort { at },
+                6 if before.output_enabled => CdcEvent::Trigger {
+                    at,
+                    destination: before.destination,
+                    ring: before.dac & RING,
+                    length: u32::from(before.dbc) + 1,
+                },
+                15 => CdcEvent::Abort { at },
+                _ => return,
+            },
+            _ => return,
+        };
+        self.cdc_event(event);
+    }
+
+    /// RES0 empties the FIFO without a port access.
+    pub(super) fn cdc_reset(&mut self, edge: u64) {
+        self.cdc_event(CdcEvent::Abort {
+            at: super::cd(edge),
+        });
+    }
+
+    fn cdc_prg(&mut self, effect: &Apply) {
+        if !X::OBSERVED || !X::Obs::ENABLED || !X::Obs::PHYSICAL_EVIDENCE {
+            return;
+        }
+        let Some(obs) = self
+            .0
+            .exec
+            .observer()
+            .filter(|o| o.wants_physical_evidence())
+        else {
+            return;
+        };
+        obs.md_origin(MdOrigin::Cartridge {
+            req: CycleReq {
+                master: ids::LocalMaster::Mc(super::CDC_DMA).combined().id(),
+                addr: effect.addr,
+                data: effect.written,
+                kind: CycleKind::Write,
+                size: Size::Word,
+                ..CycleReq::default()
+            },
+            at: effect.at.edge,
+            data: effect.written,
+            status: CycleStatus::Ok,
+            lanes: [
+                Byte::Storage(mcd::PRG, effect.addr),
+                Byte::Storage(mcd::PRG, effect.addr + 1),
+            ],
+        });
+    }
+
     pub(super) fn cdc_apply(&mut self, mode: Mode, storage: Storage, effect: &Apply) {
+        self.cdc_commit(mode, storage, effect);
+        if storage == Storage::CdPrgRam {
+            self.cdc_prg(effect);
+        }
         if storage == Storage::CdWordRam {
             self.word_device(
                 mode,

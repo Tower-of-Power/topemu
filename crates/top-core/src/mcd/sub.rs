@@ -280,6 +280,7 @@ impl Island {
     ) {
         self.reset_pcm(exec, edge, order);
         self.cdc.peripheral_reset();
+        exec.cd_events().cdc_reset(edge);
         if PAC {
             let at = config
                 .drive
@@ -370,9 +371,19 @@ impl Island {
                     0xf0000..=0xf7fff => self.pcm_port(exec, &req, edge, strict)?,
                     0xf8004..=0xf800b => {
                         let was = self.cdc.irq();
+                        let before = exec.cd_events().cdc_view(&self.cdc);
                         let result =
                             self.cdc
                                 .register(Port::Sub, address & 0x1fe, &req, edge, strict)?;
+                        if let Some(before) = before {
+                            exec.cd_events().cdc_port(
+                                &before,
+                                &self.cdc,
+                                (Port::Sub, address & 0x1fe),
+                                &req,
+                                cd(edge),
+                            );
+                        }
                         if !was && self.cdc.irq() {
                             self.gate.drive_irq |= 32;
                         }

@@ -5,6 +5,9 @@ use crate::evidence::{EvidenceCut, EvidenceImage, EvidenceOrigin, EvidenceView, 
 use crate::{DebugError, Probe, SourceId, Time, observe::Sh2TraceEvent};
 use alloc::{collections::VecDeque, sync::Weak, vec::Vec};
 
+mod cdc;
+pub use cdc::*;
+
 /// MD family capture, pinned before detaching the observer. The view
 /// borrows only the retained journal. Images and edge aggregates are owned.
 pub struct MdEdgeCut<'a> {
@@ -480,6 +483,24 @@ pub trait MdProbeExt: Probe {
         Err(DebugError::Unsupported)
     }
 
+    /// Start a fresh CDC ring and transfer history, or freeze the current one.
+    /// A frozen history stays readable until the next start or timeline change.
+    ///
+    /// # Errors
+    /// Unsupported without a Mega CD. Refused under integrity restrictions.
+    fn md_set_cdc_provenance(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Read the CDC history without starting it or advancing time.
+    ///
+    /// # Errors
+    /// Unsupported without a Mega CD, unavailable before the first start or
+    /// across an unobserved gap, refused under integrity restrictions.
+    fn md_cdc_provenance(&self) -> Result<MdCdcProvenance, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Identify possible decompression routines in the active edge capture.
     ///
     /// # Errors
@@ -548,20 +569,27 @@ pub trait MdProbeExt: Probe {
 
 /// Debugger commands of the Mega Drive, Mega-CD and 32X.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum MdCommand {}
+pub enum MdCommand {
+    /// Start a fresh Mega CD CDC history, or freeze it.
+    CdcProvenance(bool),
+}
 
 impl MdCommand {
     /// Whether the command is admitted only at a stable pause.
     #[must_use]
     pub const fn requires_pause(&self) -> bool {
-        match *self {}
+        match self {
+            Self::CdcProvenance(_) => false,
+        }
     }
 
     /// Apply the command to a session that implements the extension.
     ///
     /// # Errors
     /// Forwards the session's debugger admission errors.
-    pub fn apply(self, _probe: &mut dyn MdProbeExt) -> Result<(), DebugError> {
-        match self {}
+    pub fn apply(self, probe: &mut dyn MdProbeExt) -> Result<(), DebugError> {
+        match self {
+            Self::CdcProvenance(enabled) => probe.md_set_cdc_provenance(enabled),
+        }
     }
 }

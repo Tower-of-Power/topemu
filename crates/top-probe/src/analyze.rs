@@ -809,6 +809,8 @@ struct Context<'a> {
     planes: BTreeSet<EvidencePlane>,
     images: BTreeMap<(StoreId, u64), &'a EvidenceImage>,
     mapped_pieces: ObservedExtents<'a>,
+    /// Static control flow stays inside a sparse installation.
+    isolated: bool,
     windows: Vec<MappingWindow>,
     /// Indices into `windows` grouped by `(producer, mapping_revision)`.
     windows_by_rev: BTreeMap<(ProducerId, Option<u64>), Vec<usize>>,
@@ -818,7 +820,7 @@ struct Context<'a> {
 }
 
 impl<'a> Context<'a> {
-    fn new(input: &AnalysisInput<'a>, pieces: &ObservedExtents<'a>) -> Self {
+    fn new(input: &AnalysisInput<'a>, pieces: &ObservedExtents<'a>, isolated: bool) -> Self {
         let mut producers = BTreeMap::new();
         for &p in input.producers {
             producers.insert(p.id, p);
@@ -848,6 +850,7 @@ impl<'a> Context<'a> {
                     Some((key, *pieces.get(&key)?))
                 })
                 .collect(),
+            isolated,
             windows: Vec::new(),
             windows_by_rev: BTreeMap::new(),
             losses: BTreeMap::new(),
@@ -1010,6 +1013,16 @@ impl<'a> Context<'a> {
         matched.ok_or(LossReason::Unmapped)
     }
 
+    /// Two retained installations need not have been in memory together, even
+    /// when one revision maps both.
+    fn leaves_installation(&self, from: &MappingWindow, to: &MappingWindow) -> bool {
+        let key = |w: &MappingWindow| (w.store, w.generation);
+        key(from) != key(to)
+            && [from, to]
+                .into_iter()
+                .all(|w| !self.images.contains_key(&key(w)))
+    }
+
     /// Resolve a logical target PC within the current window's mapping revision.
     fn resolve_target(
         &self,
@@ -1052,6 +1065,9 @@ impl<'a> Context<'a> {
         let mut resolved: Option<(usize, PointKey)> = None;
         for &idx in indices {
             let w = self.windows[idx];
+            if self.isolated && self.leaves_installation(&current, &w) {
+                continue;
+            }
             let Some(offset) = w.logical_to_physical(target_pc) else {
                 continue;
             };
@@ -1106,7 +1122,7 @@ fn hex_bytes(bytes: &[u8]) -> String {
 /// Run one deterministic, bounded worklist analysis pass on frozen inputs.
 #[must_use]
 pub fn analyze(input: &AnalysisInput<'_>) -> AnalysisResult {
-    analyze_with_extents(input, &ObservedExtents::new())
+    analyze_with_extents(input, &ObservedExtents::new(), false)
 }
 
 /// Frozen fragments keyed by store and installation, with their physical base.
@@ -1143,13 +1159,16 @@ fn observed_byte(
 }
 
 /// Analyze complete images and preserve observed regions and links in sparse installations.
+/// With `isolated`, a static target that only another sparse installation
+/// covers is an unmapped loss.
 #[must_use]
 #[allow(clippy::too_many_lines)]
 pub fn analyze_with_extents<'a>(
     input: &AnalysisInput<'a>,
     pieces: &ObservedExtents<'a>,
+    isolated: bool,
 ) -> AnalysisResult {
-    let mut ctx = Context::new(input, pieces);
+    let mut ctx = Context::new(input, pieces, isolated);
 
     // 1. Collect observed byte claims (immutable, never overwritten/downgraded).
     let mut observed_bytes: BTreeMap<RawByteKey, ObservedByteRoles> = BTreeMap::new();

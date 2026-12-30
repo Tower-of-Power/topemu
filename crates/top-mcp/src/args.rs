@@ -9,6 +9,8 @@ use crate::{Result, ToolError};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Kind {
     Integer,
+    /// An integer that can be negative.
+    Signed,
     Boolean,
     Text,
     Strings,
@@ -62,7 +64,7 @@ pub(crate) fn schema(params: &[Param]) -> Value {
     let mut required = Vec::new();
     for param in params.iter().chain([&SESSION]) {
         let kind = match param.kind {
-            Kind::Integer | Kind::Address => json!({"type": ["integer", "string"]}),
+            Kind::Integer | Kind::Signed | Kind::Address => json!({"type": ["integer", "string"]}),
             Kind::Boolean => json!({"type": ["boolean", "integer"]}),
             Kind::Strings => json!({"type":"array","items":{"type":"string"}}),
             Kind::StringMap => json!({"type":"object","additionalProperties":{"type":"string"}}),
@@ -114,6 +116,7 @@ impl Args {
                     "{tool}: argument `{name}` must be {}.",
                     match param.kind {
                         Kind::Integer => "a non-negative integer",
+                        Kind::Signed => "an integer",
                         Kind::Boolean => "true or false",
                         Kind::Text => "text",
                         Kind::Strings => "an array of strings",
@@ -162,6 +165,10 @@ impl Args {
 
     pub fn int(&self, name: &str) -> Option<u64> {
         self.0.get(name)?.as_u64()
+    }
+
+    pub fn signed(&self, name: &str) -> Option<i64> {
+        self.0.get(name)?.as_i64()
     }
 
     /// An integer within `1..=max`, or `default`.
@@ -229,6 +236,14 @@ fn coerce(kind: Kind, value: &Value) -> Option<Value> {
         Kind::Integer => match value {
             Value::Number(number) => number.as_u64().map(Value::from),
             Value::String(text) => parse_number(text).map(Value::from),
+            _ => None,
+        },
+        Kind::Signed => match value {
+            Value::Number(number) => number.as_i64().map(Value::from),
+            Value::String(text) if text.trim().starts_with('-') => {
+                text.trim().parse::<i64>().ok().map(Value::from)
+            }
+            Value::String(text) => i64::try_from(parse_number(text)?).ok().map(Value::from),
             _ => None,
         },
         Kind::Boolean => match value {

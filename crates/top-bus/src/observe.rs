@@ -167,6 +167,62 @@ pub mod mcd {
         pub priority: u8,
         pub lanes: [Option<WordLane>; 2],
     }
+
+    /// One step of the CDC data path, in execution order: serial input to
+    /// the 16 KiB ring, ring to FIFO, FIFO to a gate destination. Ring
+    /// addresses are physical (14 bits).
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub enum CdcEvent {
+        /// The decoder stored raw byte `index` (0..2352) of a disc sector.
+        Store {
+            at: super::Time,
+            lba: i32,
+            index: u16,
+            ring: u16,
+        },
+        /// The decoder finished the block that starts at `ring`. With P/Q
+        /// correction it is the sector before the one on the serial input.
+        Block {
+            at: super::Time,
+            ring: u16,
+            header: [u8; 4],
+            subheader: [u8; 4],
+            status: [u8; 4],
+            control: [u8; 2],
+        },
+        /// DTTRG armed a transfer of `length` bytes from ring address `ring`.
+        Trigger {
+            at: super::Time,
+            destination: u8,
+            ring: u16,
+            length: u32,
+        },
+        /// A destination select, DOUTEN clear or CDC reset emptied the FIFO.
+        Abort { at: super::Time },
+        /// One output strobe. It took `fetched` bytes into the FIFO from
+        /// ring address `fetch`, behind the `buffered` ones already there,
+        /// and put out the oldest.
+        Strobe {
+            at: super::Time,
+            destination: u8,
+            fetch: u16,
+            fetched: u8,
+            buffered: u8,
+            /// The gate now holds a complete byte (PCM) or word.
+            latched: bool,
+        },
+        /// The gate committed the staged byte (PCM) or word.
+        Commit {
+            at: super::Time,
+            store: StoreId,
+            offset: u32,
+            /// Word RAM is split (1M), so successive words are four physical
+            /// bytes apart.
+            interleaved: bool,
+        },
+        /// The selected CPU took the latched host word.
+        HostRead { at: super::Time, main: bool },
+    }
 }
 
 /// Store keys shared by the cartridge adapter and its observer.

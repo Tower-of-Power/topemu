@@ -161,7 +161,7 @@ pub(crate) fn dictionary(
             writes.push(store);
         }
         let owners: &[ProducerId] = match store {
-            PRG => &[MAIN, SOUND, SUB],
+            PRG => &[MAIN, SOUND, SUB, CDC],
             WORD => &[MAIN, SOUND, SUB, CDC, STAMP],
             BRAM | PCM => &[SUB],
             _ if store > WORD => &[],

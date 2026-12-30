@@ -197,6 +197,35 @@ pod_struct!(Cdc {1=>ar:u8=>0..16,2=>dest:u8=>0..8,3=>addr:u32,4=>dac:u16,5=>dbc:
     17=>end:bool,18=>next:Option<u64>,19=>valid_until:Option<u64>,20=>staged:Option<u16>,21=>grant:Option<u64>,22=>fifo:[u8;2],23=>buffered:u8=>0..3,
     24=>capture_start:Option<u16>,25=>captured:Option<u16>});
 
+/// Register and FIFO state a debugger compares around one operation. Reading
+/// it has no side effect, unlike the indexed port.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct View {
+    pub selected: u8,
+    pub destination: u8,
+    pub output_enabled: bool,
+    /// The ring address of the next FIFO input.
+    pub dac: u16,
+    /// Bytes still owed, less one.
+    pub dbc: u16,
+    /// The ring address of the next decoder store.
+    pub wa: u16,
+    /// The header of the last finished block.
+    pub pt: u16,
+    pub control: [u8; 2],
+    pub header: [u8; 4],
+    pub subheader: [u8; 4],
+    pub status: [u8; 4],
+    /// FIFO bytes fetched ahead of the output.
+    pub buffered: u8,
+    /// A host word waits for the selected CPU.
+    pub ready: bool,
+    /// A byte or word waits for its gate DMA slot.
+    pub staged: bool,
+    /// Drive edge that ends the valid window of the last finished block.
+    pub valid_until: Option<u64>,
+}
+
 pub enum Beat {
     Pcm(usize, u8),
     Prg(usize, u16),
@@ -258,6 +287,26 @@ impl Cdc {
             && self.buffered <= 2
             && (self.capture_start.is_none() || self.writing())
             && (self.captured.is_none() || self.decoding())
+    }
+    /// The debugger's side-effect-free sample.
+    pub const fn view(&self) -> View {
+        View {
+            selected: self.ar,
+            destination: self.dest,
+            output_enabled: self.interface & 2 != 0,
+            dac: self.dac,
+            dbc: self.dbc,
+            wa: self.wa,
+            pt: self.pt,
+            control: self.ctrl,
+            header: self.head,
+            subheader: self.subhead,
+            status: self.status,
+            buffered: self.buffered,
+            ready: self.ready,
+            staged: self.staged.is_some(),
+            valid_until: self.valid_until,
+        }
     }
     pub const fn irq(&self) -> bool {
         self.interface & self.pending & 0xe0 != 0

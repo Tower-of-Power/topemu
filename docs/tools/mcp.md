@@ -270,7 +270,7 @@ session.close      {"session":"ref"}
 | Processors | `cpu.list`, `cpu.registers`, `cpu.write_registers`, `cpu.read_memory`, `cpu.write_memory`, `cpu.disassemble` |
 | Memory | `mem.spaces`, `mem.read`, `mem.write`, `memory.list`, `memory.read`, `memory.write`, `memory.track_writers`, `memory.last_writer` |
 | Transfer provenance | `provenance.control`, `provenance.query`, `provenance.chain` |
-| Mega Drive family | `mcd.overlays`, `md.detect_compression`, `md.dump_z80_driver`, `md.dma_provenance`, `md.mars_provenance`, `md.svp_state`, `memory.svp_read`, `disasm.ssp1601` |
+| Mega Drive family | `mcd.overlays`, `mcd.cdc_provenance`, `md.detect_compression`, `md.dump_z80_driver`, `md.dma_provenance`, `md.mars_provenance`, `md.svp_state`, `memory.svp_read`, `disasm.ssp1601` |
 | Neo Geo debugger logs | `debug.events`, `debug.faults`, `debug.profile`, `debug.call_history` |
 | Neo Geo AES/MVS and CD | `neogeo.ghidra` |
 | Neo Geo AES/MVS | `neogeo.banks`, `neogeo.system`, `neogeo.driver_fingerprint` |
@@ -1847,6 +1847,69 @@ Decoding stops at a hole or installation boundary. Enable `trace.enable`
 alongside CDL and use that same pair in `trace.get` to
 filter by the opcode's original fetch, including across a later overwrite.
 
+#### Mega CD disc-to-memory provenance
+
+On Mega CD and 32X CD, `mcd.cdc_provenance {"action":"start"}` begins to
+follow each disc byte through the 16 KiB CDC ring to the strobe that takes
+it out. `action: "stop"` freezes the history, which then stays readable
+until the next start or until the session moves to another timeline, as with
+a state load or a rewind. A new start, and any such move while it runs,
+begins another `segment` with empty lists. A reset or a disc change belongs
+to the same timeline and the history continues through it. Only the retained
+pass of a frame is recorded. The recorder is separate from `cdl.start`, does
+not change the machine or its savestates, and integrity mode refuses it.
+A refused request leaves the capture as it was. `cursor` and `generation`
+select rows of an existing history, so `start` does not take them.
+
+`stream: "transfers"` (the default) lists what left the ring, oldest first:
+
+| Field | Meaning |
+|---|---|
+| `kind` | `sub_host`, `main_host`, `pcm_dma`, `prg_dma` or `word_dma` |
+| `first`, `last`, `bytes` | When the first and last byte were delivered (the DMA commit or the CPU's host port read), and the byte count |
+| `request` | The guest's transfer request: `id`, start, ring address and programmed length |
+| `ring` | Ring address and bytes. A sector's span can wrap, a transfer's never does |
+| `source` | `lba`, with a half-open raw offset (`offset`, `end`) in the 2352-byte sector, and the `sector` sequence number |
+| `destination` | `store` and half-open physical span. `null` for a host read, whose CPU chooses where the word goes |
+| `generations` | Overlay installations the bytes became, when CDL runs |
+
+A raw offset counts from the sync pattern, so Mode 1 user data starts at 16.
+`source` is null when the recorder did not see the bytes arrive, as after a
+start in the middle of a sector or after a loss. `ring` is null too for the
+few bytes that the gate had already buffered when recording began. One
+request gives several rows when it crosses a sector, wraps around the ring or changes bank.
+PRG RAM is store 10, PCM RAM 12 and Word RAM 14. In 1M mode Word RAM offsets
+stay in 2M order: `interleaved` is true and only every other word of the
+span belongs to the row. A `start`/`end` filter takes this into account.
+
+`stream: "sectors"` lists what the decoder stored: `lba`, first and last
+write, raw `offset`, `ring` span and, once the block ended, `block` with
+`format`, `error_free`, `uncorrectable`, `corrected`, the header and
+subheader, and the raw `status` and `control` registers.
+
+Filters combine: `kind`, `store` with `start`/`end`, `lba_start`/`lba_end`,
+and `segment` with `generation` as returned by `mcd.overlays`. Every end is
+exclusive. LBAs are signed: the pregap is negative, and frame 149 is `-1`.
+The sector stream takes only the LBA range. `limit` is 1 to 128
+(default 64). Pass `page.next` back as `cursor` until it is null. A cursor
+from another segment is refused.
+
+Storage is bounded. `counters` reports the rows kept, the oldest rows
+evicted, and the events `dropped` with the `gaps` they caused. After a gap
+the ring contents count as unknown until the decoder writes them again.
+
+To join executable RAM, start `cdl.start` before the transfer. `overlays`
+then names the overlay segment and each PRG or Word RAM row lists its
+generations as runs of consecutive ordinals. `active_bytes` counts the
+bytes that nothing has replaced since. It is 0 after a loss in the `cdl.start`
+journal, because later writes are then unknown. CPUs left out by `cpu` still
+use that journal for their RAM writes. Each DMA word is one installation,
+and the overlay history keeps 96 in total, so a longer transfer lists only
+its retained tail. Fetches from RAM that no observed write filled use the
+same history. `cdl.start {"cpu":"m68k"}` leaves out those of the Sub 68000
+and still records the DMA. A stop also freezes this join, so it no longer
+follows the overlay history.
+
 #### Exact 32X CD physical coverage
 
 With the Exact profile, `cdl.start {}` collects all five CPUs. Use the
@@ -2175,7 +2238,14 @@ scope which observed roots seed traversal while keeping all observed snapshot
 facts intact. Optional `windows` (`producer`, `store`, `generation`,
 `logical_start`, `logical_end`, `physical_start`, optional `mapping_revision`)
 declare explicit linear mapping windows; flat unbanked mappings agreed upon by
-observed instructions are synthesized automatically when omitted. Optional
+observed instructions are synthesized automatically when omitted. A window
+without `mapping_revision` does not replace a synthesized one, so an entry point
+in both needs `logical` and `mapping_revision`, or the loss is `ambiguous`. On
+MD-family boards a window can also map one retained installation of
+`mcd.overlays`, and must stay inside its bytes. The same limit applies to an
+entry point there.
+A static branch that leaves its installation is not
+followed into another one, and reports an `unmapped` loss. Optional
 `entry_points` take `{producer, store, generation, offset, logical?, mapping_revision?}`.
 Each successful run advances `analysis_revision` monotonically (starting at 1),
 invalidates earlier `disasm.export` cursors while leaving `cdl.get` and

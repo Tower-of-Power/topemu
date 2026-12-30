@@ -920,6 +920,7 @@ impl NativeSession<MdCd> {
         }
         if let Some(debug) = &mut self.staging.debug {
             debug.reset_timeline(self.system.cut());
+            debug.cdc.reset_timeline(self.system.cut());
         }
         self.staging.partial = None;
         self.staging.rewound = None;
