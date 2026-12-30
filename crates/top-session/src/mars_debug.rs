@@ -1235,6 +1235,16 @@ impl<const PEER: bool> MdProbeExt for NativeSession<top_core::S32xProfile<false,
         self.mars_cdl()?.sparse.read(store, producer, offset, out)
     }
 
+    fn md_sh2_maps(&self) -> Result<[top_host_api::MdSh2Map; 2], DebugError> {
+        self.admit_s32x_debug()?;
+        Ok(crate::debug::md_symbols::sh2_maps(
+            false,
+            self.system.debug_sh_registers().map(|(regs, _)| regs.vbr),
+            |store| self.system.debug_mars_store(store).map_or(0, <[u8]>::len),
+            |address| self.system.debug_sh_cart(address),
+        ))
+    }
+
     fn md_sh2_trace(&self) -> Result<MdSh2Trace<'_>, DebugError> {
         self.admit_s32x_debug()?;
         self.staging.debugger.sh2_trace()

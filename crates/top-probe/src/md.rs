@@ -1,13 +1,25 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Canonical MD debugger names. Display metadata only.
 //!
-//! 1. Vector addresses refer to slots, never the handler or a relocated SH
-//!    vector table. Reserved 68000 slots have no architectural function.
+//! 1. Names of vector addresses refer to slots, never the handler or a
+//!    relocated SH vector table. Reserved 68000 slots have no architectural function.
 //! 2. Register names describe the aperture, independent of bus ownership,
 //!    read/write legality, mapper population or adapter enable. Undocumented
 //!    mirrors are omitted. The SH cache-through alias retains its logical PC.
 //! 3. Only decoded static addresses are candidates. No register values are
 //!    inferred from a later stop or used to manufacture execution evidence.
+//! 4. An SH-2 takes its reset entries from address 0 and every handler from
+//!    `VBR + 4 * vector`. Reset clears VBR. Boot software usually moves it to
+//!    SDRAM, so only the live value locates the table. [`sh2_roots`] reads the
+//!    slots the board can raise: exceptions 4, 6, 9 and 10, NMI 11, the user
+//!    break 12, and auto-vectors 67 to 71 for interrupt levels 6 to 14.
+//! 5. `TRAPA` and on-chip peripherals select their vectors at run time and
+//!    are not read. Odd interrupt levels are unknown U-0029. A slot is data
+//!    that may be stale or not a table at all, so a root is a candidate: it
+//!    must be even, mapped, outside every slot read so far and start with a
+//!    legal opcode. Slots are compared by stored byte as well as by address,
+//!    because a mirror names the same table. Slots the board never raises may
+//!    hold code.
 //!
 //! References and confidence (official unless marked):
 //! - Motorola `M68000` User's Manual, exception vector assignment table.
@@ -21,15 +33,19 @@
 //!   `crates/top-core/src/x32/video.rs:569-578`. `SH7604` peripheral map:
 //!   `crates/top-sh7604/src/peripherals.rs:1050-1114`,
 //!   `crates/top-sh7604/src/dma.rs:196-230`.
+//! - SH-2 vectors: `crates/top-sh7604/src/lib.rs:54-73`. Reset VBR:
+//!   `crates/top-core/src/x32/pair.rs:567`. Fetch: `crates/top-sh7604/src/master.rs:4311`.
 
 use crate::{
     flow::{AccessRole, EffectiveAddress, Width},
     listing::{self, Cpu},
 };
 use alloc::{format, string::String, vec::Vec};
+use top_core::sh2_decode::{Instruction, decode};
+use top_host_api::evidence::StoreId;
 
 /// Debugger namespace for named ports without a backing memory plane.
-pub const PORTS: top_host_api::evidence::StoreId = top_host_api::evidence::StoreId(64);
+pub const PORTS: StoreId = StoreId(64);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Board {
@@ -371,13 +387,159 @@ pub fn operands(cpu: Processor, pc: u32, bytes: &[u8]) -> Vec<(u32, Option<Width
         .collect()
 }
 
+/// Vector number and name of each slot the 32X can raise.
+const SH_VECTORS: [(u32, &str); 11] = [
+    (4, "SH_VECTOR_ILLEGAL"),
+    (6, "SH_VECTOR_ILLEGAL_SLOT"),
+    (9, "SH_VECTOR_CPU_ADDRESS_ERROR"),
+    (10, "SH_VECTOR_DMA_ADDRESS_ERROR"),
+    (11, "SH_VECTOR_NMI"),
+    (12, "SH_VECTOR_USER_BREAK"),
+    (67, "SH_VECTOR_PWM"),
+    (68, "SH_VECTOR_CMD"),
+    (69, "SH_VECTOR_HINT"),
+    (70, "SH_VECTOR_VINT"),
+    (71, "SH_VECTOR_VRES"),
+];
+
+/// A handler that a vector slot points to.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Sh2Root {
+    pub name: &'static str,
+    /// Logical address of the slot.
+    pub slot: u32,
+    pub entry: u32,
+}
+
+/// Stored bytes from one mapped address up to the end of their window.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Mapped<'a> {
+    pub store: StoreId,
+    pub generation: u64,
+    pub offset: u64,
+    pub bytes: &'a [u8],
+}
+
+/// Whether an opcode at `entry` lies in the vector at `slot`, by address or
+/// by stored byte. An SDRAM mirror has other addresses for the same bytes.
+fn in_slot((entry, code): (u32, Mapped<'_>), (slot, vector): (u32, Option<Mapped<'_>>)) -> bool {
+    let physical = |address: u32| address & !0x2000_0000;
+    physical(entry).wrapping_sub(physical(slot)) < 4
+        || vector.is_some_and(|vector| {
+            (code.store, code.generation) == (vector.store, vector.generation)
+                && code.offset < vector.offset + 4
+                && vector.offset < code.offset + 2
+        })
+}
+
+/// Reset and exception entries of one SH-2. `read` lends the bytes mapped at
+/// an address. Slots are read in order, resets first: a slot that overlaps an
+/// earlier entry is code, and an entry inside a slot already read is not a
+/// handler.
+#[must_use]
+pub fn sh2_roots<'a>(vbr: u32, read: impl Fn(u32) -> Option<Mapped<'a>>) -> Vec<Sh2Root> {
+    let slots: Vec<_> = [(0, "SH_POWER_PC"), (8, "SH_RESET_PC")]
+        .into_iter()
+        .chain(SH_VECTORS.map(|(vector, name)| (vbr.wrapping_add(4 * vector), name)))
+        .map(|(slot, name)| (name, (slot, read(slot))))
+        .collect();
+    let mut roots = Vec::new();
+    let mut entries = Vec::new();
+    for (index, &(name, vector)) in slots.iter().enumerate() {
+        let (slot, Some(Mapped { bytes, .. })) = vector else {
+            continue;
+        };
+        let &[a, b, c, d, ..] = bytes else {
+            continue;
+        };
+        if slot & 3 != 0 || entries.iter().any(|&entry| in_slot(entry, vector)) {
+            continue;
+        }
+        let entry = u32::from_be_bytes([a, b, c, d]);
+        let Some(code) = read(entry).filter(|_| entry & 1 == 0) else {
+            continue;
+        };
+        let &[hi, lo, ..] = code.bytes else {
+            continue;
+        };
+        let target = (entry, code);
+        if slots[..=index].iter().any(|&(_, at)| in_slot(target, at)) {
+            continue;
+        }
+        if !matches!(decode(u16::from_be_bytes([hi, lo])), Instruction::Illegal) {
+            entries.push(target);
+            roots.push(Sh2Root { name, slot, entry });
+        }
+    }
+    roots
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        Board,
+        Board, Mapped,
         Processor::{Main, Master, Slave, Sound, Sub, Svp},
-        Width, operands,
+        Sh2Root, StoreId, Width, operands, sh2_roots,
     };
+
+    #[test]
+    fn sh2_roots_follow_vbr_and_reject_slots_that_are_not_vectors() {
+        const BASE: u32 = 0x0600_0000;
+        const MIRROR: u32 = BASE + 0x4_0000;
+        fn read<'a>(boot: &'a [u8], ram: &'a [u8], address: u32) -> Option<Mapped<'a>> {
+            let physical = address & !0x2000_0000;
+            let (store, image, at) = match physical.checked_sub(BASE) {
+                Some(at) => (StoreId(9), ram, at % 0x4_0000),
+                None => (StoreId(14), boot, physical),
+            };
+            Some(Mapped {
+                store,
+                generation: 0,
+                offset: u64::from(at),
+                bytes: image.get(at as usize..)?,
+            })
+        }
+        let mut boot = [0; 0x20];
+        boot[3] = 8; // Power-on code starts in the manual reset slot.
+        boot[8..12].copy_from_slice(&[0xaf, 0xfe, 0, 9]);
+        let mut ram = [0; 0x200];
+        for (vector, entry) in [
+            (4, BASE + 0x180_u32),
+            (6, BASE + 0x181),         // odd
+            (9, 0x0500_0000),          // unmapped
+            (10, BASE + 0x1a0),        // illegal opcode
+            (11, BASE + 0x10),         // inside the table
+            (12, 0x2600_0010),         // inside the table through the alias
+            (67, MIRROR + 0x10),       // inside the table through a mirror
+            (68, MIRROR + 0x180),      // mirrored entry
+            (70, 0x2600_0000 + 0x180), // cache-through entry
+        ] {
+            ram[vector * 4..][..4].copy_from_slice(&entry.to_be_bytes());
+        }
+        ram[0x180..0x184].copy_from_slice(&[0, 0x2b, 0, 9]);
+        let root = |name, slot, entry| Sh2Root { name, slot, entry };
+        let power = root("SH_POWER_PC", 0, 8);
+        let illegal = root("SH_VECTOR_ILLEGAL", BASE + 0x10, BASE + 0x180);
+        let command = root("SH_VECTOR_CMD", BASE + 0x110, MIRROR + 0x180);
+        let vint = root("SH_VECTOR_VINT", BASE + 0x118, 0x2600_0180);
+        assert_eq!(
+            sh2_roots(BASE, |at| read(&boot, &ram, at)),
+            [power, illegal, command, vint]
+        );
+        // Before software installs a table, VBR still points at boot ROM.
+        for vbr in [0, u32::MAX - 8] {
+            assert_eq!(sh2_roots(vbr, |at| read(&boot, &ram, at)), [power]);
+        }
+        assert!(sh2_roots(0, |_| None).is_empty());
+
+        // Code that starts in the V slot through a mirror leaves no vector.
+        boot[..4].copy_from_slice(&(MIRROR + 0x118).to_be_bytes());
+        let power = root("SH_POWER_PC", 0, MIRROR + 0x118);
+        assert_eq!(
+            sh2_roots(BASE, |at| read(&boot, &ram, at)),
+            [power, illegal, command]
+        );
+    }
 
     #[test]
     fn board_and_processor_select_the_register_file() {

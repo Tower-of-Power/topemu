@@ -204,6 +204,23 @@ impl super::XIsland {
         self.debug_video_symbol(physical, true)
     }
 
+    /// Lanes of one aligned cartridge longword, as a single SH-2 transfer
+    /// selects them. Nothing is strobed.
+    pub(crate) fn debug_sh_cart(
+        &self,
+        md: &crate::MdMachine,
+        address: u32,
+    ) -> Option<[top_bus::observe::MdCartByte; 4]> {
+        super::pair::cart_offset(address, self.pair.cartridge_slot)?;
+        Some(md.debug_sh_origins(&top_bus::CycleReq {
+            master: 3,
+            addr: address & !3,
+            size: top_bus::Size::Long,
+            kind: top_bus::CycleKind::Read,
+            ..Default::default()
+        }))
+    }
+
     // Called only after bus selection, so CD boot still takes precedence.
     pub(crate) fn debug_adapter_symbol(
         &self,
@@ -332,6 +349,13 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
                 island.debug_adapter_symbol(at)
             },
         )
+    }
+
+    /// Lanes of an aligned SH-2 cartridge longword, `None` outside the window.
+    #[must_use]
+    pub fn debug_sh_cart(&self, address: u32) -> Option<[top_bus::observe::MdCartByte; 4]> {
+        let m = self.machine();
+        m.slot.island.debug_sh_cart(&m.md, address)
     }
 
     /// Physical bytes for the cartridge CDL dictionary and frozen images.

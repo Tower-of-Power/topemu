@@ -185,8 +185,12 @@ impl<'a> Source<'a> {
                 comment = Some("unmatched producer".into());
             }
             SpanKind::Code => {
-                let cpu = self.dialect.isa().listing_cpu();
-                if let Some(decoded) = listing::decode(cpu, u32::try_from(start).unwrap(), bytes) {
+                let decoded = self
+                    .dialect
+                    .isa()
+                    .listing_cpu()
+                    .and_then(|cpu| listing::decode(cpu, u32::try_from(start).unwrap(), bytes));
+                if let Some(decoded) = decoded {
                     row.end = start + decoded.bytes.len() as u64;
                     row.fallback = Some(if next_annotation(span, start) < row.end {
                         Fallback::InteriorAnnotation

@@ -28,6 +28,7 @@
 mod m68k;
 pub mod md_compression;
 mod recovery;
+mod sh2;
 mod z80;
 
 use alloc::{
@@ -80,6 +81,7 @@ const MAX_COALESCED_RAW_BYTES: u64 = 16;
 pub enum Isa {
     M68k,
     Z80,
+    Sh2,
 }
 
 impl Isa {
@@ -90,6 +92,7 @@ impl Isa {
         match lower.as_str() {
             "m68000" | "m68k" | "68000" | "mc68000" => Some(Self::M68k),
             "z80" | "zilog z80" => Some(Self::Z80),
+            "sh2" | "sh-2" | "sh7604" => Some(Self::Sh2),
             _ => None,
         }
     }
@@ -99,14 +102,18 @@ impl Isa {
         match self {
             Self::M68k => "m68000",
             Self::Z80 => "z80",
+            Self::Sh2 => "sh2",
         }
     }
 
+    /// Decoder of the shared row listing. The SH-2 has its own
+    /// ([`listing::sh2`]), because a delay slot changes how a row reads.
     #[must_use]
-    pub const fn listing_cpu(self) -> Cpu {
+    pub const fn listing_cpu(self) -> Option<Cpu> {
         match self {
-            Self::M68k => Cpu::M68k,
-            Self::Z80 => Cpu::Z80,
+            Self::M68k => Some(Cpu::M68k),
+            Self::Z80 => Some(Cpu::Z80),
+            Self::Sh2 => None,
         }
     }
 
@@ -114,22 +121,32 @@ impl Isa {
     #[must_use]
     pub const fn alignment(self) -> u64 {
         match self {
-            Self::M68k => 2,
+            Self::M68k | Self::Sh2 => 2,
             Self::Z80 => 1,
         }
     }
 
     #[must_use]
     pub const fn bus_mask(self) -> u32 {
-        self.listing_cpu().mask()
+        match self.listing_cpu() {
+            Some(cpu) => cpu.mask(),
+            None => u32::MAX,
+        }
     }
 
     fn decode_facts(self, pc: u32, bytes: &[u8]) -> Result<InstructionFacts, Unresolved> {
-        listing::decode_facts(self.listing_cpu(), pc, bytes)
+        match self.listing_cpu() {
+            Some(cpu) => listing::decode_facts(cpu, pc, bytes),
+            None => sh2::facts(pc, bytes),
+        }
     }
 
     fn decode_text(self, pc: u32, bytes: &[u8]) -> Option<String> {
-        listing::decode(self.listing_cpu(), pc, bytes).map(|row| row.instruction)
+        if let Some(cpu) = self.listing_cpu() {
+            return listing::decode(cpu, pc, bytes).map(|row| row.instruction);
+        }
+        let &[hi, lo] = bytes else { return None };
+        Some(listing::sh2::instruction(pc, u16::from_be_bytes([hi, lo])))
     }
 }
 
@@ -1559,6 +1576,19 @@ pub fn analyze_with_extents<'a>(
             ctx.add_loss(LossReason::Ambiguous, LossUnit::Region, 1);
             continue;
         }
+        // An executed slot is observed like any other opcode. Its branch,
+        // popped just before, already owns it unless something else enters it.
+        if isa == Isa::Sh2
+            && recovery.sh2_owned_slot(point, &static_xrefs)
+            && !input.seeds.iter().any(|s| {
+                s.provenance != SeedProvenance::Observed
+                    && (s.producer, s.store, s.generation, s.offset)
+                        == (point.producer, point.store, point.generation, point.offset)
+            })
+        {
+            visited.remove(&vkey);
+            continue;
+        }
         let text = isa.decode_text(pc32, &slice[..facts.byte_len]);
         let seed_user = user_roots.contains(&point);
         decoded.insert(
@@ -1588,8 +1618,19 @@ pub fn analyze_with_extents<'a>(
                 &slice[..facts.byte_len],
                 &decoded,
             ),
+            Isa::Sh2 => recovery.sh2_step(
+                &mut ctx,
+                item,
+                point,
+                &facts,
+                u16::from_be_bytes([slice[0], slice[1]]),
+                &mut decoded,
+            ),
         };
         static_xrefs.extend(recovered.xrefs);
+        if recovered.barrier {
+            continue;
+        }
 
         // Helper to push a discovered control-flow successor.
         let follow_target = |ctx: &mut Context<'a>,
@@ -1677,7 +1718,11 @@ pub fn analyze_with_extents<'a>(
                     worklist,
                     static_xrefs,
                     next_logical + u64::from(recovered.skip),
-                    (point, XrefKind::Fallthrough, Evidence::StaticReachable),
+                    (
+                        recovered.delay.unwrap_or(point),
+                        XrefKind::Fallthrough,
+                        Evidence::StaticReachable,
+                    ),
                     true,
                 );
             };
