@@ -1844,6 +1844,7 @@ pub trait Observer {
         false
     }
     fn mars_transfer(&mut self, _: observe::MarsTransfer) {}
+    fn mars_fill(&mut self, _: observe::MarsFill) {}
 
     /// Whether this observer wants the storage behind each bus cycle of a board that
     /// can say (`cycle_backing`). Default off, so Play and shipping observers pay nothing.

@@ -145,6 +145,17 @@ pub struct MarsDmaUnit {
     pub request: u8,
 }
 
+/// Words committed by one 32X autofill, including a replaced fill's prefix.
+/// Only the low byte of the word address increments.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MarsFill {
+    pub at: u64,
+    pub page: bool,
+    pub start: u16,
+    pub words: u64,
+    pub data: u16,
+}
+
 /// One physical 32X bus strobe. A long video access has two word strobes
 /// with the same request sequence. Offset and address start at lane zero.
 #[derive(Clone, Copy, Debug)]

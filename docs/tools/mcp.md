@@ -1168,10 +1168,10 @@ provenance.chain   {"store":9,"start":"256","end":"258"}
   `cursor` on the same stream. A new segment or eviction invalidates old rows.
 - `writers` (default) shares the sequence, cut and counters of
   `provenance.query`. Producers 1 and 2 are the main 68000 and Z80, 3 and 4
-  the master and slave SH-2 CPUs, 5 and 6 their DMACs. Store IDs are 9 for
-  shared SH-2 SDRAM, 10 and 11 for framebuffer pages 0 and 1, 12 for palette,
-  18 for the eight physical FIFO words and 19 for COMM. Use the shared query
-  to filter by producer, store or range.
+  the master and slave SH-2 CPUs, 5 and 6 their DMACs, and 7 the 32X VDP.
+  Store IDs are 9 for shared SH-2 SDRAM, 10 and 11 for framebuffer pages
+  0 and 1, 12 for palette, 18 for the eight physical FIFO words and 19 for
+  COMM. Use the shared query to filter by producer, store or range.
 - `data` holds the accepted bytes in big-endian order. For DMA, read
   `context.channel` and `dmac` for the latched `chcr`, `request` (`auto`,
   `dreq`, `sci_rx` or `sci_tx`), beat `width` in bytes, four-long `block`
@@ -1184,9 +1184,14 @@ provenance.chain   {"store":9,"start":"256","end":"258"}
   writer actually sampled per byte. If that writer is still ahead of the
   destination in tick order, the copy keeps the physical source and reports
   a gap with an exclusive sequence limit of zero.
-- Starting a segment discards prior admission receipts. Each pre-existing
-  framebuffer write that changes at least one lane contributes a gap when
-  its drain falls before the retained cut.
+- VDP autofill records use `dma_fill`. Their `data` is the repeated word.
+  A replacement commits only the finished prefix. A wrap in the low byte
+  of the word address splits the fill into two physical ranges.
+- A queued write inherited at segment start records the affected bytes at
+  drain time under the VDP with kind `unknown` and contributes one gap.
+  The original SH-2 identity is unavailable. Fully masked drains are ignored.
+- Clearing live history retains peer effects already applied at or beyond
+  the cut for later publication. Restoring state discards that suffix.
 - The adapter models CPU pushes under 68S. RV selects cartridge mapping and
   the programmed metadata does not establish a ROM transfer. The DMAC bus
   cannot access the private CPU cache arrays. A write with an unobserved

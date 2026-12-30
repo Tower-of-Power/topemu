@@ -462,6 +462,11 @@ impl<const CD: bool> Observer for Breakpoints<CD> {
             log.observe(beat);
         }
     }
+    fn mars_fill(&mut self, fill: top_core::observe::MarsFill) {
+        if let Some(log) = &mut self.dma {
+            log.fill(fill);
+        }
+    }
     const MD_RAM_WRITES: bool = !CD;
     fn wants_physical_evidence(&self) -> bool {
         self.capture.borrow().is_some()

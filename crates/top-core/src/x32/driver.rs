@@ -1556,7 +1556,7 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
         let transfers = super::pair::transfers(exec);
         let fifo = (transfers && matches!(req.addr & !0x2000_0000, 0xa1_5112 | 0x4012))
             .then(|| self.x.fifo.inspect());
-        let effect = super::devices::access::<GRID>(
+        let effect = super::devices::access_with_fills::<GRID>(
             &mut super::devices::State {
                 video: &mut self.x.video,
                 pwm: &mut self.x.pwm,
@@ -1567,6 +1567,11 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
             req,
             at,
             sampled,
+            |fill| {
+                if transfers {
+                    exec.observe(|obs| obs.mars_fill(fill));
+                }
+            },
         );
         if let Some(before) = fifo {
             let after = self.x.fifo.inspect();
@@ -3122,7 +3127,9 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
             } else {
                 None
             };
-            let service = super::devices::advance::<GRID, true, _>(
+            // The first word strobe precedes fill completion on a tie.
+            let mut committed_fill = None;
+            let service = super::devices::advance_with_fills::<GRID, true, _>(
                 &mut super::devices::State {
                     video: &mut self.x.video,
                     pwm: &mut self.x.pwm,
@@ -3152,6 +3159,11 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
                         }
                     });
                     (md_ready, video_ready)
+                },
+                |event| {
+                    if super::pair::transfers(exec) {
+                        committed_fill = Some(event);
+                    }
                 },
             );
             #[cfg(feature = "x32-bench")]
@@ -3223,6 +3235,9 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
                     first.effect,
                     first.strict_access,
                 );
+            }
+            if let Some(event) = committed_fill {
+                exec.observe(|obs| obs.mars_fill(event));
             }
             if let Some((req, end)) = service.resolved {
                 self.x.pair.ready_cart(req, from, end, exec);

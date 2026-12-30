@@ -14,12 +14,15 @@
 //!    any earlier writer and the source of a previously latched beat.
 //! 4. Private SDRAM effects can run ahead of the other chip. Use observed
 //!    application order for byte dependencies and tick order for publication.
+//! 5. Autofill wraps inside a 256-word block. A replacement commits
+//!    only the finished prefix. Inherited drains retain their byte mask
+//!    but the queue holds no original producer identity.
 //!
 //! References: `crates/top-sh7604/src/dma.rs:85-112,402-443,473-500`,
 //! `crates/top-core/src/x32/map.rs:276-315`,
 //! `crates/top-core/src/x32/pair/peer.rs:153-176,277-335`,
-//! `crates/top-core/src/x32/driver.rs:1882-1986`,
-//! `crates/top-core/src/x32/video.rs:815-862`,
+//! `crates/top-core/src/x32/driver.rs:1887-1991`,
+//! `crates/top-core/src/x32/video.rs:815-862,900-960`,
 //! `crates/top-x32/src/dreq.rs:8-42,275-330`.
 
 use super::{Box, MarsDebugger, NativeSession, TraceLoss, cdl::SOURCES};
@@ -28,7 +31,7 @@ use alloc::{collections::VecDeque, vec::Vec};
 use top_core::{
     S32xProfile, Time,
     observe::{
-        MarsTransfer as Beat,
+        MarsFill, MarsTransfer as Beat,
         mars::{COMM, FIFO, PAGE, PALETTE, SDRAM},
     },
 };
@@ -47,7 +50,8 @@ use top_time::{DomainTimebase, Epoch};
 
 // Only MD instants enter this timebase. No CD clock conversion is used.
 const CLOCK: DomainTimebase = DomainTimebase::new(Epoch::NTSC_CD);
-const PRODUCERS: [ProducerDescriptor; 6] = [
+const VDP: ProducerId = ProducerId(7);
+const PRODUCERS: [ProducerDescriptor; 7] = [
     SOURCES[0],
     SOURCES[1],
     SOURCES[2],
@@ -65,6 +69,13 @@ const PRODUCERS: [ProducerDescriptor; 6] = [
         kind: ProducerKind::Dma,
         source: None,
         ..SOURCES[3]
+    },
+    ProducerDescriptor {
+        id: VDP,
+        name: "32X VDP",
+        kind: ProducerKind::Device,
+        source: None,
+        ..SOURCES[2]
     },
 ];
 const STORES: [StoreDescriptor; 6] = [
@@ -99,17 +110,22 @@ const STORES: [StoreDescriptor; 6] = [
         byte_len: 16,
     },
 ];
-const PLANES: [EvidencePlane; 32] = {
+const PLANES: [EvidencePlane; 34] = {
     let mut planes = [EvidencePlane {
         producer: ProducerId(0),
         store: FIFO,
-    }; 32];
+    }; 34];
     let mut i = 0;
     let mut n = 0;
     while i < PRODUCERS.len() {
         let mut j = 0;
         while j < STORES.len() {
-            if !(j == 0 && i < 2 || j == 4 && (i == 2 || i == 3)) {
+            let visible = if PRODUCERS[i].id.0 == VDP.0 {
+                j == 1 || j == 2
+            } else {
+                !(j == 0 && i < 2 || j == 4 && (i == 2 || i == 3))
+            };
+            if visible {
                 planes[n] = EvidencePlane {
                     producer: PRODUCERS[i].id,
                     store: STORES[j].id,
@@ -125,13 +141,15 @@ const PLANES: [EvidencePlane; 32] = {
 };
 
 const LIMIT: usize = 256;
-// Two four-byte DMA writers, four CPU stores and a buffered page drain.
+// A live clear can retain a full peer suffix plus the four inherited drains.
+const JOURNAL: usize = LIMIT + 4;
+// Two four-byte DMA writers, four CPU stores, a page drain and a wrapping fill.
 const PER_TICK: usize = 16;
 const _: () = assert!(
     ProvenanceRecorder::MAX_PAYLOAD_BYTES
         - (ProvenanceRecorder::MAX_PASS_TRANSFERS - PER_TICK) * size_of::<TransferInput>()
         + size_of::<Log>()
-        + LIMIT * size_of::<Strobe>()
+        + JOURNAL * size_of::<Entry>()
         + MAX_PROVENANCE_RECORDS * (size_of::<Detail>() + size_of::<MdMarsDrain>())
         + 4 * size_of::<Buffered>()
         + 3 * size_of::<Mark>()
@@ -144,6 +162,56 @@ struct Strobe {
     pc: Option<u32>,
     order: u64,
     last_drop: u64,
+}
+
+#[derive(Clone, Copy)]
+struct PageWrite {
+    at: u64,
+    order: u64,
+    store: StoreId,
+    start: u32,
+    len: u16,
+    data: u16,
+}
+
+impl PageWrite {
+    // Inherited buffer entries drain before bus accesses at the same tick.
+    // Order zero is reserved for them. Observed strobes start at one.
+    fn inherited(w: top_core::S32xBufferedView) -> Option<Self> {
+        let [hi, lo] = w.data.to_be_bytes();
+        let base = w.offset & 0x1_ffff;
+        let (start, len, data) = if w.byte {
+            (base, 1, u16::from(lo))
+        } else if w.offset < 0x2_0000 || hi != 0 && lo != 0 {
+            (base, 2, w.data)
+        } else if hi != 0 {
+            (base, 1, u16::from(hi))
+        } else {
+            (base + 1, 1, u16::from(lo))
+        };
+        (len == 2 || data != 0).then_some(Self {
+            at: w.at,
+            order: 0,
+            store: PAGE[usize::from(w.page)],
+            start,
+            len,
+            data,
+        })
+    }
+}
+
+enum Entry {
+    Bus(Strobe),
+    Page(PageWrite),
+}
+
+impl Entry {
+    fn key(&self) -> (u64, u64) {
+        match self {
+            Self::Bus(row) => (row.beat.at, row.order),
+            Self::Page(row) => (row.at, row.order),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -169,7 +237,7 @@ struct Detail {
     order: u64,
     store: StoreId,
     start: u32,
-    len: u8,
+    len: u16,
     sampled: Option<u64>,
     unit: Option<top_core::observe::MarsDmaUnit>,
     data: u32,
@@ -274,7 +342,7 @@ impl History {
         sample: &Sample,
         offset: u32,
         next: u64,
-        pending: &[Strobe],
+        pending: &[Entry],
     ) -> Option<u64> {
         let mut order = 0;
         let mut limit = 0;
@@ -284,7 +352,8 @@ impl History {
                 limit = next - index as u64;
             }
         }
-        if pending.iter().any(|row| {
+        if pending.iter().any(|entry| {
+            let Entry::Bus(row) = entry else { return false };
             let beat = &row.beat;
             row.order > order
                 && row.order < sample.order
@@ -302,13 +371,7 @@ impl History {
         Some(limit)
     }
 
-    fn source(
-        &self,
-        reads: &Reads,
-        pos: u8,
-        next: u64,
-        pending: &[Strobe],
-    ) -> Option<(Sample, u8)> {
+    fn source(&self, reads: &Reads, pos: u8, next: u64, pending: &[Entry]) -> Option<(Sample, u8)> {
         reads.iter().flatten().find_map(|sample| {
             let mut sample = *sample;
             let read = sample.beat;
@@ -334,13 +397,59 @@ impl History {
         })
     }
 
+    fn detail(&mut self, detail: Detail) {
+        if self.details.len() == self.capacity {
+            let old = self.details.pop_front().expect("full history");
+            if old.store == SDRAM {
+                self.evicted_sdram_order = self.evicted_sdram_order.max(old.order);
+            }
+        }
+        self.details.push_back(detail);
+    }
+
+    fn page(&mut self, pass: &mut ProvenancePass<'_, '_, DomainTimebase>, row: &PageWrite) {
+        let kind = if row.order == 0 {
+            pass.note_gap();
+            TransferKind::Unknown
+        } else {
+            TransferKind::DmaFill
+        };
+        let start = u64::from(row.start);
+        pass.observe(TransferInput {
+            at: Time::md(row.at),
+            producer: VDP,
+            kind,
+            source: None,
+            destination: TransferRange {
+                span: PhysicalSpan {
+                    store: row.store,
+                    start,
+                    end: start + u64::from(row.len),
+                },
+                generation: None,
+                logical: None,
+            },
+            context: TransferContext::default(),
+        })
+        .expect("physical VDP write");
+        self.detail(Detail {
+            order: row.order,
+            store: row.store,
+            start: row.start,
+            len: row.len,
+            sampled: None,
+            unit: None,
+            data: u32::from(row.data),
+        });
+    }
+
     fn write(
         &mut self,
         pass: &mut ProvenancePass<'_, '_, DomainTimebase>,
         row: &Strobe,
         reads: &Reads,
         next_seq: u64,
-        pending: &[Strobe],
+        pending: &[Entry],
     ) -> u64 {
         let beat = &row.beat;
         let dma = beat.master >= 5;
@@ -382,17 +491,11 @@ impl History {
                 },
             })
             .expect("physical 32X writer");
-            if self.details.len() == self.capacity {
-                let old = self.details.pop_front().expect("full history");
-                if old.store == SDRAM {
-                    self.evicted_sdram_order = self.evicted_sdram_order.max(old.order);
-                }
-            }
-            self.details.push_back(Detail {
+            self.detail(Detail {
                 order: row.order,
                 store: beat.store,
                 start: beat.offset + u32::from(lane),
-                len,
+                len: u16::from(len),
                 sampled: source.map(|(s, _)| s.beat.at),
                 unit: beat.unit,
                 data: (beat.data >> (8 * (beat.size as u8 - lane - len)))
@@ -407,11 +510,9 @@ impl History {
 pub(super) struct Log {
     recorder: ProvenanceRecorder<'static>,
     history: History,
-    rows: Vec<Strobe>,
+    rows: Vec<Entry>,
     cursor: Mark,
-    // Snapshot once per segment. The hardware queue already owns these
-    // immutable drain deadlines, but their admission receipts are gone.
-    inherited: Option<[Option<u64>; 4]>,
+    needs_queue: bool,
 }
 
 impl Log {
@@ -426,8 +527,8 @@ impl Log {
         )?;
         Ok(Self {
             recorder,
-            inherited: None,
-            rows: Vec::with_capacity(LIMIT),
+            needs_queue: true,
+            rows: Vec::with_capacity(JOURNAL),
             cursor: Mark::default(),
             history: History {
                 buffered: VecDeque::with_capacity(4),
@@ -447,14 +548,46 @@ impl Log {
         }
     }
 
-    pub(super) fn observe(&mut self, beat: Beat) {
+    fn reserve(&mut self, at: u64, slots: usize) -> bool {
         // A dropped peer effect can precede a read with an earlier tick.
         // Stamp each receipt with the last loss in application order.
         self.cursor.order += 1;
-        if self.rows.len() == LIMIT {
+        if self.rows.len() + slots > LIMIT {
             self.cursor.last_drop = self.cursor.order;
-            self.cursor.loss.last = self.cursor.loss.last.max(beat.at);
+            self.cursor.loss.last = self.cursor.loss.last.max(at);
             self.cursor.loss.count = self.cursor.loss.count.saturating_add(1);
+            return false;
+        }
+        true
+    }
+
+    pub(super) fn fill(&mut self, fill: MarsFill) {
+        let words = u16::try_from(fill.words).expect("at most 256 fill words");
+        let first = words.min(256 - (fill.start & 255));
+        if !self.reserve(fill.at, 1 + usize::from(first != words)) {
+            return;
+        }
+        let order = self.cursor.order;
+        self.cursor.order += u64::from(first != words);
+        for (start, count, ordinal) in [
+            (fill.start, first, order),
+            (fill.start & 0xff00, words - first, self.cursor.order),
+        ] {
+            if count != 0 {
+                self.rows.push(Entry::Page(PageWrite {
+                    at: fill.at,
+                    order: ordinal,
+                    store: PAGE[usize::from(fill.page)],
+                    start: u32::from(start) * 2,
+                    len: count * 2,
+                    data: fill.data,
+                }));
+            }
+        }
+    }
+
+    pub(super) fn observe(&mut self, beat: Beat) {
+        if !self.reserve(beat.at, 1) {
             return;
         }
         let pc = self
@@ -463,12 +596,12 @@ impl Log {
             .get(usize::from(beat.master))
             .copied()
             .flatten();
-        self.rows.push(Strobe {
+        self.rows.push(Entry::Bus(Strobe {
             beat,
             pc,
             order: self.cursor.order,
             last_drop: self.cursor.last_drop,
-        });
+        }));
     }
 
     pub(super) fn mark(&self) -> Mark {
@@ -485,7 +618,7 @@ impl Log {
 
     fn commit(&mut self, cut: Time) {
         // The resolver already applies board ties in hardware order.
-        self.rows.sort_unstable_by_key(|r| (r.beat.at, r.order));
+        self.rows.sort_unstable_by_key(Entry::key);
         let mut count = 0;
         loop {
             let drain = self
@@ -493,7 +626,7 @@ impl Log {
                 .buffered
                 .front()
                 .map_or(u64::MAX, |b| b.row.beat.commit);
-            let edge = self.rows.get(count).map_or(drain, |r| r.beat.at.min(drain));
+            let edge = self.rows.get(count).map_or(drain, |r| r.key().0.min(drain));
             if edge >= cut.edge {
                 break;
             }
@@ -511,7 +644,16 @@ impl Log {
                     &self.rows[count..],
                 ));
             }
-            while let Some(row) = self.rows.get(count).filter(|r| r.beat.at == edge) {
+            while let Some(entry) = self.rows.get(count).filter(|r| r.key().0 == edge) {
+                let row = match entry {
+                    Entry::Page(page) => {
+                        self.history.page(&mut pass, page);
+                        before = before.saturating_add(1);
+                        count += 1;
+                        continue;
+                    }
+                    Entry::Bus(row) => row,
+                };
                 if row.beat.write {
                     let reads = self.history.reads(&row.beat);
                     if row.beat.commit > edge {
@@ -537,12 +679,6 @@ impl Log {
         self.rows.drain(..count);
         let from = self.recorder.cut();
         let mut pass = self.recorder.begin(from, &CLOCK).expect("retained cut");
-        for deadline in self.inherited.iter_mut().flatten() {
-            if deadline.is_some_and(|at| at < cut.edge) {
-                pass.note_gap();
-                *deadline = None;
-            }
-        }
         let dropped = if self.cursor.loss.count != 0 && self.cursor.loss.last < cut.edge {
             pass.note_gap();
             core::mem::take(&mut self.cursor.loss).count
@@ -556,6 +692,23 @@ impl Log {
 
 impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
     pub(crate) fn reset_dma(&mut self, cut: Time) {
+        self.new_dma_segment(cut);
+        if let Some(log) = self.dma.as_mut() {
+            log.rows.clear();
+            log.cursor = Mark::default();
+        }
+    }
+
+    // Live clear keeps already-applied peer work beyond the public cut.
+    // Rebuild inherited drains from the hardware queue on the next pass.
+    fn clear_dma(&mut self, cut: Time) {
+        self.new_dma_segment(cut);
+        if let Some(log) = self.dma.as_mut() {
+            log.rows.retain(|entry| entry.key().1 != 0);
+        }
+    }
+
+    fn new_dma_segment(&mut self, cut: Time) {
         let Some(log) = self.dma.as_mut() else { return };
         let Some(next) = self.dma_segment.checked_add(1) else {
             self.dma = None;
@@ -565,15 +718,13 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
         log.recorder
             .discontinuity(ContinuitySegment(next), cut)
             .expect("fresh segment");
-        log.rows.clear();
-        log.cursor = Mark::default();
         log.history.samples = [[[None; 2]; 4]; 2];
         log.history.buffered.clear();
         log.history.details.clear();
         log.history.drains.clear();
         log.history.drains_evicted = 0;
         log.history.evicted_sdram_order = 0;
-        log.inherited = None;
+        log.needs_queue = true;
     }
 
     pub(crate) fn begin_dma(
@@ -590,21 +741,15 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
             {
                 self.reset_dma(cut);
             }
-            if let Some(log) = self.dma.as_mut() {
-                log.inherited.get_or_insert_with(|| {
-                    // Match write_page's zero suppression. An entirely
-                    // masked entry drains without changing any bytes.
-                    queue().map(|slot| {
-                        slot.filter(|w| {
-                            if w.byte {
-                                w.data.to_le_bytes()[0] != 0
-                            } else {
-                                w.offset < 0x2_0000 || w.data != 0
-                            }
-                        })
-                        .map(|w| w.at)
-                    })
-                });
+            if let Some(log) = self.dma.as_mut().filter(|log| log.needs_queue) {
+                log.rows.extend(
+                    queue()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(PageWrite::inherited)
+                        .map(Entry::Page),
+                );
+                log.needs_queue = false;
             }
             self.exec.obs.dma = self.dma.take();
         }
@@ -677,8 +822,8 @@ impl<const PEER: bool> TransferProvenance for NativeSession<S32xProfile<false, t
     }
 
     fn clear(&mut self) -> Result<(), DebugError> {
-        self.mars_log()?;
-        self.staging.debugger.reset_dma(self.system.cut());
+        TransferProvenance::view(self)?;
+        self.staging.debugger.clear_dma(self.system.cut());
         self.mars_log().map(|_| ())
     }
 
@@ -844,6 +989,142 @@ mod tests {
         );
     }
 
+    fn page_word(at: u64, offset: u32) -> Beat {
+        Beat {
+            address: 0x84_0000 + offset,
+            store: PAGE[1],
+            offset,
+            data: 0x1111,
+            ..push(at)
+        }
+    }
+
+    fn copy_page(log: &mut Log, at: u64, offset: u32, data: u32) {
+        log.observe(Beat {
+            store: PAGE[1],
+            address: 0x2400_0000 + offset,
+            offset,
+            ..peer_read(at, data)
+        });
+        log.observe(Beat {
+            store: SDRAM,
+            address: 0x0600_0000,
+            ..copy_to_palette(at + 1, data)
+        });
+    }
+
+    #[test]
+    fn completed_and_replaced_fills_supersede_only_the_committed_words() {
+        for (words, offset, expected) in [(4, 2, VDP), (2, 0, VDP), (2, 2, ProducerId(1))] {
+            let mut log = log();
+            log.observe(page_word(1, offset));
+            let mark = log.mark();
+            let fill = MarsFill {
+                at: 2,
+                page: true,
+                start: 0xff,
+                words,
+                data: 0x2222,
+            };
+            log.fill(fill);
+            log.rewind(mark);
+            log.fill(fill);
+            log.commit(Time::md(2));
+            assert_eq!(log.recorder.records().len(), 1);
+            copy_page(
+                &mut log,
+                3,
+                offset,
+                if expected == VDP { 0x2222 } else { 0x1111 },
+            );
+            log.commit(Time::md(5));
+            let records = log.recorder.records();
+            assert_eq!(records.len(), 4);
+            assert_eq!(records[1].destination.span.start, 0x1fe);
+            assert_eq!(records[2].destination.span.start, 0);
+            assert_eq!(records[2].destination.span.end, (words - 1) * 2);
+            assert_eq!(records[2].kind, TransferKind::DmaFill);
+            let chain = log
+                .recorder
+                .trace_chain(records[3].destination.span, None, 3)
+                .unwrap();
+            assert_eq!(chain.hops[1].record.producer, expected);
+            assert!(!log.recorder.counters().has_loss());
+        }
+    }
+
+    #[test]
+    fn inherited_drain_supersedes_only_the_md_byte_it_changes() {
+        use top_host_api::ExecutionPhase::Retained;
+        let mut debug = MarsDebugger::<top_core::S32xMachine> {
+            dma: Some(Box::new(log())),
+            dma_segment: 1,
+            ..MarsDebugger::default()
+        };
+        let drain = top_core::S32xBufferedView {
+            at: 2,
+            page: true,
+            offset: 0x2_0000,
+            data: 0x0022,
+            byte: false,
+        };
+        debug.begin_dma(Time::md(0), Retained, || [Some(drain), None, None, None]);
+        let active = debug.exec.obs.dma.as_mut().unwrap();
+        active.observe(page_word(1, 0));
+        copy_page(active, 2, 0, 0x1122);
+        debug.commit_dma(Time::md(4));
+        let recorder = &debug.dma.as_ref().unwrap().recorder;
+        assert_eq!(recorder.counters().gaps, 1);
+        assert_eq!(recorder.records()[1].destination.span.start, 1);
+        for (start, expected) in [(0, ProducerId(1)), (1, VDP)] {
+            let span = PhysicalSpan {
+                store: SDRAM,
+                start,
+                end: start + 1,
+            };
+            let chain = recorder.trace_chain(span, None, 3).unwrap();
+            assert_eq!(chain.hops[1].record.producer, expected);
+        }
+    }
+
+    #[test]
+    fn live_clear_keeps_unpublished_peer_work_and_restore_discards_it() {
+        for restore in [false, true] {
+            let mut debug = MarsDebugger::<top_core::S32xMachine> {
+                dma: Some(Box::new(log())),
+                dma_segment: 1,
+                ..MarsDebugger::default()
+            };
+            let active = debug.dma.as_mut().unwrap();
+            active.observe(sdram_write(1, 0x1111));
+            active.observe(sdram_write(4, 0x2222));
+            active.observe(peer_read(3, 0x2222));
+            active.commit(Time::md(3));
+            assert_eq!(active.recorder.records().len(), 1);
+            if restore {
+                debug.reset_dma(Time::md(3));
+            } else {
+                debug.clear_dma(Time::md(3));
+            }
+            let active = debug.dma.as_mut().unwrap();
+            assert!(active.recorder.records().is_empty());
+            assert_eq!(active.recorder.segment(), ContinuitySegment(2));
+            active.observe(copy_to_palette(5, 0x2222));
+            active.commit(Time::md(6));
+            let records = active.recorder.records();
+            if restore {
+                assert_eq!(records.len(), 1);
+                assert!(records[0].source.is_none());
+                assert_eq!(active.recorder.counters().gaps, 1);
+            } else {
+                assert_eq!(records.len(), 2);
+                assert_eq!(records[0].at, Time::md(4));
+                assert_eq!(records[1].context.source_before_seq, Some(1));
+                assert!(!active.recorder.counters().has_loss());
+            }
+        }
+    }
+
     #[test]
     fn segment_boundary_counts_only_inherited_writes_that_have_drained() {
         use top_host_api::ExecutionPhase::Retained;
@@ -897,7 +1178,13 @@ mod tests {
             });
             debug.commit_dma(Time::md(end));
             let log = debug.dma.as_ref().unwrap();
-            assert!(log.recorder.records().is_empty());
+            assert_eq!(log.recorder.records().len() as u64, gaps);
+            assert!(
+                log.recorder
+                    .records()
+                    .iter()
+                    .all(|r| r.producer == VDP && r.kind == TransferKind::Unknown)
+            );
             assert_eq!(log.recorder.counters().gaps, gaps);
         }
     }

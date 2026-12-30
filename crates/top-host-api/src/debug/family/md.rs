@@ -95,7 +95,7 @@ pub struct MdMarsWriter {
     /// Low two bits of the latched request selector (DRCR).
     pub request: Option<u8>,
     pub sampled_at: Option<Time>,
-    /// Big-endian data in the low bits, restricted to accepted bytes.
+    /// Big-endian accepted bytes in the low bits, or the repeated autofill word.
     pub data: u32,
 }
 
