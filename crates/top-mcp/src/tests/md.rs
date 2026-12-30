@@ -39,6 +39,30 @@ fn staged_dma(rom: &mut Vec<u8>) {
     fixture::emit(rom, &[0x60fe]);
 }
 
+// Two output bytes copied from the preceding Work RAM byte. DMA then
+// samples that same word. Leave a second descriptor in unexecuted data.
+fn compressed_dma(rom: &mut Vec<u8>) {
+    fixture::emit(
+        rom,
+        &[
+            0x4e71, 0x4e71, 0x227c, 0xff, 0x0020, // MOVEA.L #$ff0020,A1
+            0x207c, 0, 0x0400, // MOVEA.L #$400,A0
+            0x720f, 0x3018, 0xe058, // MOVEQ #15,D1 / MOVE.W (A0)+,D0 / ROR.W #8,D0
+            0xe248, 0x6504, 0x51c9, 0xfffa, // LSR.W #1,D0 / BCS.S copy / DBF D1,shift
+            0x74ff, 0x7601, // MOVEQ #-1,D2 / MOVEQ #1,D3
+            0x12f1, 0x2000, 0x51cb, 0xfffa, // MOVE.B (A1,D2.W),(A1)+ / DBF D3,copy
+        ],
+    );
+    for word in [
+        0x8114, 0x8f02, 0x9301, 0x9400, 0x9510, 0x9680, 0x977f, 0x4000, 0x0080,
+    ] {
+        fixture::write(rom, 0xc0_0004, word, true);
+    }
+    fixture::emit(rom, &[0x4e72, 0x2700]);
+    rom.resize(0x402, 0);
+    rom.extend_from_within(0x104..0x12a);
+}
+
 struct DriverOpener;
 
 impl Opener for DriverOpener {
@@ -62,9 +86,18 @@ impl Opener for DriverOpener {
             );
             rom.resize(0x120, 0);
             fixture::emit(&mut rom, &[0x4e75, 0x4e71, 0x4e71]);
+        } else if request.path == std::path::Path::new("compressed") {
+            compressed_dma(&mut rom);
         } else if request.path == std::path::Path::new("staged") {
             staged_dma(&mut rom);
-        } else if request.path == std::path::Path::new("dma") {
+        } else if matches!(request.path.to_str(), Some("dma" | "project")) {
+            if request.path == std::path::Path::new("project") {
+                rom.resize(0x200, 0);
+                rom[4..8].copy_from_slice(&0x200_u32.to_be_bytes());
+                rom[0x100..0x104].copy_from_slice(b"SEGA");
+                // BSR $204, BRA $206, RTS, then upload eight cartridge bytes.
+                fixture::emit(&mut rom, &[0x6102, 0x6002, 0x4e75]);
+            }
             for word in [
                 0x8154, 0x8f02, 0x9304, 0x9400, 0x9500, 0x9602, 0x9700, 0x4100, 0x0080,
             ] {
@@ -112,6 +145,12 @@ impl Opener for DriverOpener {
         } else {
             NativeSession::new(fixture::machine(Board::EARLY_NTSC, &rom, 1))
         };
+        if request.path == std::path::Path::new("project") {
+            session
+                .symbols()
+                .add_map("test", "m68k 204 Helper")
+                .unwrap();
+        }
         if matches!(request.path.to_str(), Some("integrity" | "svp-locked")) {
             session.set_integrity_mode(true)?;
             assert_eq!(session.md_sound_ram(), Err(DebugError::Refused));
@@ -360,6 +399,73 @@ fn md_observed_edges_survive_stop_export_and_static_analysis() {
     assert_eq!(analyzed["analysis_revision"], "1");
     assert_eq!(analyzed["snapshot"], live["snapshot"]);
     assert_eq!(observed_links(&analyzed), links);
+}
+
+#[test]
+fn compression_candidates_are_passive_and_join_the_sampled_writer() {
+    let tool = "md.detect_compression";
+    let mut server = open("compressed");
+    assert!(call(&mut server, tool, json!({})).is_err());
+    assert!(call(&mut open("integrity"), tool, json!({})).is_err());
+    call(&mut server, "disasm.start", json!({"edges":true})).unwrap();
+    call(
+        &mut server,
+        "provenance.control",
+        json!({"action":"enable","capacity":16}),
+    )
+    .unwrap();
+    call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    let report = call(&mut server, tool, json!({})).unwrap();
+    assert_eq!(report, call(&mut server, tool, json!({})).unwrap());
+    assert_eq!(report["schema"], "topemu.md.compression/1");
+    for key in ["evicted", "lost", "unavailable"] {
+        assert!(
+            report["edges"][key]
+                .as_str()
+                .unwrap()
+                .parse::<u64>()
+                .is_ok()
+        );
+    }
+    assert_eq!(report["candidates"].as_array().unwrap().len(), 1);
+    let row = &report["candidates"][0];
+    assert_eq!(row["store"], 2);
+    assert_eq!(row["family"], "kosinski");
+    assert_eq!(row["output_pc"], 0x122);
+    assert_eq!(row["output_target"], "work_ram");
+    assert_eq!(row["staging"]["target"], "vram");
+    let dma = call(&mut server, "md.dma_provenance", json!({})).unwrap();
+    let byte = &dma["records"][0];
+    assert_eq!(row["staging"]["writer_seq"], byte["staging"]["writer_seq"]);
+    assert_eq!(row["staging"]["dma_seq"], byte["seq"]);
+    assert_eq!(row["staging"]["work_ram_offset"], "32");
+    assert_eq!(report["cut"], dma["cut"]);
+    call(
+        &mut server,
+        "provenance.control",
+        json!({"action":"disable"}),
+    )
+    .unwrap();
+    let bare = call(&mut server, tool, json!({})).unwrap();
+    assert_eq!(bare["dma_available"], false);
+    assert_eq!(bare["candidates"][0]["signals"], row["signals"]);
+    assert!(bare["candidates"][0]["staging"].is_null());
+}
+
+#[test]
+fn dma_staging_alone_does_not_imply_compression() {
+    let mut server = open("staged");
+    call(&mut server, "disasm.start", json!({"edges":true})).unwrap();
+    call(
+        &mut server,
+        "provenance.control",
+        json!({"action":"enable","capacity":16}),
+    )
+    .unwrap();
+    call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    let report = call(&mut server, "md.detect_compression", json!({})).unwrap();
+    assert_eq!(report["dma_available"], true);
+    assert_eq!(report["candidates"], json!([]));
 }
 
 #[test]
@@ -636,5 +742,61 @@ fn svp_word_breakpoint_resume_and_instruction_step() {
             )
             .is_err()
         );
+    }
+}
+
+#[test]
+fn sega2asm_exports_the_stopped_cartridge_and_same_cut_dma() {
+    let mut server = open("project");
+    let tool = "disasm.export";
+    let args = json!({"version":2, "format":"sega2asm"});
+    assert!(call(&mut server, tool, args.clone()).is_err());
+    call(&mut server, "disasm.start", json!({"edges":true})).unwrap();
+    call(
+        &mut server,
+        "provenance.control",
+        json!({"action":"enable"}),
+    )
+    .unwrap();
+    call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    call(&mut server, "disasm.stop", json!({})).unwrap();
+    call(&mut server, "disasm.analyze", json!({"version":2})).unwrap();
+    let first = call(&mut server, tool, args.clone()).unwrap();
+    assert_eq!(first["schema"], "topemu.sega2asm/1");
+    assert_eq!(first["analysis_revision"], "1");
+    assert_eq!(first["dma_available"], true);
+    let yaml = first["yaml"].as_str().unwrap();
+    assert!(yaml.contains("reset_pc: 0x00000200"));
+    assert!(yaml.contains("type: m68k"));
+    assert!(yaml.contains("function candidate 0x000204"));
+    assert!(yaml.contains("label: loc_000204_Helper"));
+    assert!(yaml.contains("0x000400..0x000408"));
+    assert!(yaml.contains("tile_candidate"));
+    call(&mut server, "provenance.control", json!({"action":"clear"})).unwrap();
+    call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    let cut = server.session().unwrap().machine.cut();
+    assert_eq!(call(&mut server, tool, args.clone()).unwrap(), first);
+    let scratch = Scratch::new("sega2asm");
+    let path = scratch.0.join("project.yaml");
+    let mut file = args.clone();
+    file["path"] = json!(path);
+    let report = call(&mut server, tool, file).unwrap();
+    assert!(report.get("yaml").is_none());
+    assert_eq!(report["bytes"], yaml.len().to_string());
+    assert_eq!(fs::read(path).unwrap(), yaml.as_bytes());
+    assert_eq!(server.session().unwrap().machine.cut(), cut);
+    assert!(call(&mut server, "cdl.export", args.clone()).is_err());
+    for (field, value) in [
+        ("version", json!(1)),
+        ("limit", json!(1)),
+        ("cursor", json!({})),
+        ("dialect", json!("vasmm68k_mot")),
+        ("filter", json!({"store":3})),
+        ("filter", json!({"producer":2})),
+        ("filter", json!({"evidence":"observed"})),
+    ] {
+        let mut bad = args.clone();
+        bad[field] = value;
+        assert!(call(&mut server, tool, bad).is_err());
     }
 }

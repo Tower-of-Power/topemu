@@ -1008,6 +1008,101 @@ fn palette_dma_reports_the_overwritten_prefix_and_keeps_final_beat_numbers() {
     assert_eq!(write.value, 0xca);
 }
 
+fn indirect_dma_guest() -> NgcdSession {
+    let mut code = DmaCode::default();
+    code.0.extend([0x41f9, 0, 0x420]); // LEA $420,A0
+    code.word(0x420, 0x4e75); // RTS
+    code.word(0x400, 0x4ed0); // JMP (A0)
+    code.0.extend([0x4eb9, 0, 0x400]);
+    code.word(0xff_006c, 0x4ed0); // reinstall identical code via DMA
+    code.start(0xffcd, 0x400, 0, 1);
+    code.0.extend([0x4eb9, 0, 0x400, 0x4e72, 0x2700]);
+    code.boot()
+}
+
+#[test]
+fn dma_reload_splits_edges_even_when_both_opcodes_are_identical() {
+    use top_host_api::{NeoGeoProbeExt, evidence::EdgeKind};
+    let mut direct = indirect_dma_guest();
+    let mut split = indirect_dma_guest();
+    for session in [&mut direct, &mut split] {
+        arm(session);
+        session.neogeo_start_edges(CdlConfig::default()).unwrap();
+    }
+    let mut pcm = Audio::default();
+    let mut resumed = Audio::default();
+    assert_eq!(debug_field(&mut direct, &mut pcm), RunOutcome::FrameDone);
+    let edges = direct.neogeo_edges().unwrap().unwrap().edges;
+    let jumps: Vec<_> = edges
+        .iter()
+        .filter(|e| e.key.kind == EdgeKind::Jump)
+        .collect();
+    assert_eq!(jumps.len(), 2);
+    let history = overlays(&direct);
+    let installs: Vec<_> = history
+        .images
+        .iter()
+        .filter(|i| i.span == span(2, 0x400, 2))
+        .collect();
+    assert_eq!(installs.len(), 2);
+    assert_eq!(installs[1].writer, Some(TransferKind::DmaFill));
+    for (edge, image) in jumps.iter().zip(installs) {
+        assert_eq!(edge.count, 1);
+        assert_eq!(
+            edge.key.origin.scope().occurrence(),
+            image.generation.occurrence
+        );
+        assert_eq!(edge.key.origin.physical_offset(), 0x400);
+        assert_eq!(edge.key.destination.physical_offset(), 0x420);
+    }
+    assert_eq!(jumps[0].key.destination, jumps[1].key.destination);
+    for pc in [0x400, 0x420, 0x400, 0x420] {
+        split
+            .step(StepUnit::RunTo {
+                master: NEO_M68K,
+                pc,
+            })
+            .unwrap();
+        let hit = stop_of(debug_field(&mut split, &mut resumed));
+        let cut = split.cut().edge;
+        assert_eq!(cut, hit.at.edge + u64::from(!hit.pending));
+        let expected: Vec<_> = edges
+            .iter()
+            .copied()
+            .filter(|e| e.last.edge < cut)
+            .collect();
+        assert_eq!(split.neogeo_edges().unwrap().unwrap().edges, expected);
+    }
+    assert_eq!(debug_field(&mut split, &mut resumed), RunOutcome::FrameDone);
+    assert_eq!(split.neogeo_edges().unwrap().unwrap().edges, edges);
+    assert_eq!(overlays(&split), history);
+    assert_eq!(resumed, pcm);
+    assert_eq!(split.digests(), direct.digests());
+    split.clear_cdl().unwrap();
+    assert!(split.neogeo_edges().unwrap().unwrap().edges.is_empty());
+}
+
+#[test]
+fn starting_provenance_during_edge_capture_qualifies_new_ram_targets() {
+    use top_host_api::{NeoGeoProbeExt, evidence::EdgeKind};
+    let mut session = indirect_dma_guest();
+    session.neogeo_start_edges(CdlConfig::default()).unwrap();
+    arm(&mut session);
+    assert_eq!(
+        debug_field(&mut session, &mut Audio::default()),
+        RunOutcome::FrameDone
+    );
+    let history = overlays(&session);
+    let edges = session.neogeo_edges().unwrap().unwrap().edges;
+    let jump = edges.iter().find(|e| e.key.kind == EdgeKind::Jump).unwrap();
+    let id = jump.key.origin.scope().occurrence();
+    assert_eq!(id.segment, history.segment);
+    assert!(history.images.iter().any(|i| i.generation.occurrence == id));
+    session.transfer_provenance_mut().unwrap().clear().unwrap();
+    assert_eq!(session.neogeo_edges().unwrap().unwrap().edges, edges);
+    assert!(overlays(&session).images.is_empty());
+}
+
 #[test]
 fn cdl_and_provenance_have_independent_lifetimes() {
     let mut session = video_guest();

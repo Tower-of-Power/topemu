@@ -94,9 +94,29 @@ pub struct NeoGeoVideoPage {
     pub writes: alloc::vec::Vec<NeoGeoVideoWrite>,
 }
 
+/// Observed transfers for the same retained prefix as the physical CDL.
+#[derive(Clone, Debug)]
+pub struct NeoGeoEdges {
+    pub edges: alloc::vec::Vec<crate::evidence::ObservedEdge>,
+    pub evicted: u64,
+    pub lost: u64,
+}
+
 /// Debugger methods of the Neo Geo family. Cartridge-only operations
 /// return [`DebugError::Unsupported`] on the CD board.
 pub trait NeoGeoProbeExt: Probe {
+    /// Start a fresh physical CDL with observed transfers on the selected CPUs.
+    ///
+    /// # Errors
+    /// Refused under an integrity claim or invalid for an empty selection.
+    fn neogeo_start_edges(&mut self, config: crate::CdlConfig) -> Result<(), DebugError>;
+
+    /// Read committed transfers, or `None` if capture is disabled.
+    ///
+    /// # Errors
+    /// Refused under an integrity claim.
+    fn neogeo_edges(&self) -> Result<Option<NeoGeoEdges>, DebugError>;
+
     /// Read at most 256 writes retained by last-writer tracking.
     ///
     /// # Errors

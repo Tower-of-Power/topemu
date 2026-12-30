@@ -1682,7 +1682,7 @@ pub trait Observer {
         false
     }
     fn neo_bus(&mut self, _event: NeoBusEvent) {}
-    /// AES/MVS instruction sample, immediately before the corresponding
+    /// Neo Geo instruction sample, immediately before the corresponding
     /// probe. Only conditional rules need to materialize the peer and mapper.
     fn neo_pc_registers(
         &mut self,
@@ -1690,6 +1690,14 @@ pub trait Observer {
         _context: impl FnOnce() -> observe::NeoPcContext,
     ) {
         self.md_registers(Some(sample));
+    }
+    /// Immediately precedes the matching After probe. Materialize the
+    /// passive board sample only for a candidate conditional data watch.
+    fn neo_access_registers(
+        &mut self,
+        _event: &ProbeEvent,
+        _context: impl FnOnce() -> observe::NeoPcContext,
+    ) {
     }
 
     /// Under the physical evidence gate, sample the LSPC address before

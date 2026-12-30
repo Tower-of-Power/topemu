@@ -579,6 +579,12 @@ pub(crate) const TOOLS: &[Tool] = &[
         inspect::disassemble,
     ),
     tool(
+        "md.detect_compression",
+        "Find structural Kosinski and Nemesis candidates in consumed Mega Drive 68000 code. Call during disasm.start edges=true capture. Optional provenance.control adds Work RAM DMA writer hints.",
+        &[],
+        crate::md::detect_compression,
+    ),
+    tool(
         "md.dma_provenance",
         "Read ordered Mega Drive VDP DMA bytes, commit-time asset roles, sampled sources and Work RAM staging writers. Enable capture with provenance.control.",
         &[
@@ -987,7 +993,7 @@ pub(crate) const TOOLS: &[Tool] = &[
         &[
             CPU,
             Param::new("clear", Kind::Boolean, "Drop what is already logged."),
-            Param::new("edges", Kind::Boolean, "Capture observed MD control flow for version 2. Defaults to false."),
+            Param::new("edges", Kind::Boolean, "Capture observed Mega Drive or Neo Geo control flow for version 2. Defaults to false."),
         ],
         coverage::start,
     ),
@@ -1059,7 +1065,7 @@ pub(crate) const TOOLS: &[Tool] = &[
             Param::new(
                 "format",
                 Kind::Text,
-                "json, text or asm in v1; json, layout (placement manifest) or vasm (byte-exact source) in v2. Defaults to json.",
+                "json, text or asm in v1; json, layout (placement manifest), vasm (byte-exact source) or sega2asm (Mega Drive YAML project) in v2. Defaults to json.",
             ),
             Param::new("dialect", Kind::Text, "Required for vasm only. vasmm68k_mot or vasmz80_std."),
             Param::new("path", Kind::Text, "File for the full export."),

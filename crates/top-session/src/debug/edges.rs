@@ -75,7 +75,7 @@ fn precedes(a: EvidenceKey, b: EvidenceKey, clock: &impl Timebase) -> bool {
 pub struct EdgeRecorder<'a> {
     producers: &'a [ProducerDescriptor],
     stores: Cow<'a, [StoreDescriptor]>,
-    planes: &'a [EvidencePlane],
+    planes: Cow<'a, [EvidencePlane]>,
     segment: ContinuitySegment,
     cut: Time,
     sources: Vec<Source>,
@@ -131,7 +131,7 @@ impl<'a> EdgeRecorder<'a> {
     pub(in crate::debug) fn with_stores(
         producers: &'a [ProducerDescriptor],
         stores: Cow<'a, [StoreDescriptor]>,
-        planes: &'a [EvidencePlane],
+        planes: impl Into<Cow<'a, [EvidencePlane]>>,
         segment: ContinuitySegment,
         cut: Time,
         capacity: usize,
@@ -139,7 +139,8 @@ impl<'a> EdgeRecorder<'a> {
         if !(1..=Self::MAX_EDGES).contains(&capacity) {
             return Err(DebugError::InvalidTarget);
         }
-        EvidenceView::new(producers, &stores, planes, &[], 0)?;
+        let planes = planes.into();
+        EvidenceView::new(producers, &stores, &planes, &[], 0)?;
         Ok(Self {
             producers,
             stores,
@@ -184,13 +185,19 @@ impl<'a> EdgeRecorder<'a> {
     /// Reset at a fresh workspace segment on user load, rewind, edit,
     /// reconfiguration, or an interval without observation.
     pub fn discontinuity(&mut self, segment: ContinuitySegment, cut: Time) {
+        self.restart_sources(segment, cut);
+        self.rows.clear();
+        self.evicted = 0;
+        self.lost = 0;
+    }
+
+    // A fresh overlay segment breaks pending joins. Completed edges already
+    // own both qualified endpoints and can stay in the active CDL selection.
+    pub(in crate::debug) fn restart_sources(&mut self, segment: ContinuitySegment, cut: Time) {
         self.segment = segment;
         self.cut = cut;
         self.sources.fill_with(Source::default);
-        self.rows.clear();
         self.journal.clear();
-        self.evicted = 0;
-        self.lost = 0;
     }
 
     /// Oldest insertion first. Repeat visits do not change eviction order.
@@ -212,7 +219,7 @@ impl<'a> EdgeRecorder<'a> {
     }
 
     pub(in crate::debug) fn dictionary(&self) -> EvidenceView<'_> {
-        EvidenceView::new(self.producers, &self.stores, self.planes, &[], 0)
+        EvidenceView::new(self.producers, &self.stores, &self.planes, &[], 0)
             .expect("validated immutable edge dictionary")
     }
 
