@@ -996,6 +996,28 @@ fn flags(
 }
 
 #[test]
+fn cartridge_cdl_keeps_z80_operands_past_redundant_prefixes() {
+    use top_core::observe::mars::SOUND;
+    use top_host_api::CdlFlags as F;
+
+    // LD IX,$1234 with a redundant DD prefix, then NOP.
+    let cart = stops::cartridge_with_z80(&[0xdd, 0xdd, 0x21, 0x34, 0x12, 0x00]);
+    let mut session = stops::serial(&cart, stops::firmware());
+    arm_cdl(&mut session);
+    session.probe().unwrap().set_rule(pc_rule(Z80, 6)).unwrap();
+    next_stop(&mut session);
+    let probe = session.probe().unwrap();
+    assert!(flags(probe, 2, SOUND, 0).contains(F::CODE));
+    for offset in 1..=4 {
+        assert!(
+            flags(probe, 2, SOUND, offset).contains(F::OPERAND),
+            "missing Z80 operand at offset {offset}"
+        );
+    }
+    assert!(flags(probe, 2, SOUND, 5).contains(F::CODE));
+}
+
+#[test]
 fn cartridge_cdl_observes_four_producers_and_both_private_caches() {
     use top_core::observe::mars::{ARRAY, BOOT, PROGRAM, SDRAM, SOUND, WORK};
     use top_host_api::{

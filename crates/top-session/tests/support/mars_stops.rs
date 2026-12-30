@@ -14,6 +14,11 @@ pub fn firmware() -> S32xFirmware {
 }
 
 pub fn cartridge() -> Vec<u8> {
+    // LD A,$5a / LD ($1001),A / JR back to the store.
+    cartridge_with_z80(&[0x3e, 0x5a, 0x32, 1, 0x10, 0x18, 0xfb])
+}
+
+pub fn cartridge_with_z80(program: &[u8]) -> Vec<u8> {
     let mut writer = vec![
         0x33fc, 0x5a67, 0xff, 0x0100, // MOVE.W #$5a67,$ff0100
         0x3239, 0xff, 0x0100, // MOVE.W $ff0100,D1
@@ -21,9 +26,8 @@ pub fn cartridge() -> Vec<u8> {
         0x33fc, 0x100, 0xa1, 0x1200, // Release reset and wait for ownership.
         0x3039, 0xa1, 0x1100, 0x0800, 8, 0x66f4,
     ];
-    // LD A,$5a / LD ($1001),A / JR back to the store.
-    for (offset, byte) in (0_u16..).zip([0x3e, 0x5a, 0x32, 1, 0x10, 0x18, 0xfb]) {
-        writer.extend([0x13fc, byte, 0xa0, offset]);
+    for (offset, &byte) in (0_u16..).zip(program) {
+        writer.extend([0x13fc, u16::from(byte), 0xa0, offset]);
     }
     writer.extend([
         0x33fc, 0, 0xa1, 0x1100, // Release the sound bus.

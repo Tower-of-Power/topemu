@@ -438,6 +438,8 @@ impl Queue {
 struct Shadow {
     sh: [Queue; 2],
     open: [Option<Started>; 2],
+    // Redundant index prefixes can extend an instruction beyond the trace buffer.
+    z80_pos: u32,
     video: Option<(u8, u32, [Byte; 2])>,
     lost: super::TraceLoss,
 }
@@ -476,6 +478,9 @@ impl Capture {
     pub(super) fn probe(&mut self, event: &ProbeEvent) {
         match *event {
             ProbeEvent::Insn { master, pc, at } if master < 2 && self.wants(master) => {
+                if master == 1 {
+                    self.shadow.z80_pos = 0;
+                }
                 self.shadow.open[usize::from(master)] = Some(Started {
                     master,
                     at: Time::md(at),
@@ -512,6 +517,16 @@ impl Capture {
         else {
             return;
         };
+        if master == 1 {
+            // Each Z80 callback consumes one byte, including across a PC wrap.
+            let pos = self.shadow.z80_pos;
+            let mask = super::address_mask(master);
+            if bytes.len() == 1 && address & mask == open.pc.wrapping_add(pos) & mask {
+                self.pass.instruction(master, open.pc, pos, bytes);
+                self.shadow.z80_pos = pos.saturating_add(1);
+            }
+            return;
+        }
         let pos = open.len;
         open.append(address, bytes);
         if open.len > pos {

@@ -1213,7 +1213,7 @@ impl Video {
     }
 
     /// Resolve accepted lanes with the same owner, draw page and zero
-    /// suppression as access/write_page, before a later display swap.
+    /// suppression as `access` and `write_page`, before a later display swap.
     pub(crate) fn debug_lanes(
         &self,
         req: &CycleReq,
@@ -1249,7 +1249,7 @@ impl Video {
                 }))
             }
             Port::Register(_) => None,
-            _ => Some([miss; 2]),
+            Port::Palette(_) => Some([miss; 2]),
         }
     }
 
