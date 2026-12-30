@@ -784,3 +784,106 @@ fn v1_disasm_analyze_reports_unsupported_isa_cleanly() {
         json!([{"reason": "unsupported", "unit": "plane", "count": "1"}])
     );
 }
+
+#[test]
+fn vasm_export_pages_reproduce_the_file_and_keep_manifest_placement() {
+    let (mut server, controls) = dual_server();
+    call(&mut server, "cdl.stop", json!({})).unwrap();
+    let before = controls.probes.load(Ordering::Relaxed);
+    for (store, dialect, length, instruction) in [
+        (1, "vasmm68k_mot", "2", "dc.b $67,$04 ; BEQ"),
+        (2, "vasmz80_std", "3", "db 0xCD,0x06,0x00 ; CALL"),
+    ] {
+        let filter = json!({"store":store});
+        let manifest = call(
+            &mut server,
+            "disasm.export",
+            json!({"version":2,"format":"layout","filter":filter}),
+        )
+        .unwrap();
+        let mut args = json!({"version":2,"format":"vasm","dialect":dialect,"filter":filter});
+        let full = call(&mut server, "disasm.export", args.clone()).unwrap();
+        assert_eq!(
+            full,
+            call(&mut server, "disasm.export", args.clone()).unwrap()
+        );
+        assert_eq!(full["schema"], "topemu.vasm/1");
+        assert_eq!(full["dialect"], dialect);
+        for key in ["store", "totals", "digests"] {
+            assert_eq!(full[key], manifest[key]);
+        }
+        assert_eq!(
+            full["losses"][0],
+            json!({
+                "span":"0","start":"0","end":length,"reason":"unverified_encoding"
+            })
+        );
+        let source = full["source"].as_str().unwrap();
+        assert!(source.contains(instruction), "{source}");
+        if store == 1 {
+            assert!(source.contains("L00000000_0_m68k_entry:"));
+            assert!(source.contains("    rts\n"));
+        }
+        args["limit"] = 1.into();
+        let (first, meta) = page(&mut server, "disasm.export", &args);
+        assert_eq!(first["page"]["next"], length);
+        let mut joined = first["source"].as_str().unwrap().to_owned();
+        let mut losses = first["losses"].as_array().unwrap().clone();
+        args["cursor"] = meta["topemu/cursor"].clone();
+        let path = std::env::temp_dir().join(format!("topemu-{dialect}-{}.s", std::process::id()));
+        args["path"] = json!(path);
+        let (mut part, mut meta) = page(&mut server, "disasm.export", &args);
+        let file = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(file, source);
+        args.as_object_mut().unwrap().remove("path");
+        let mut wrong = args.clone();
+        wrong["dialect"] = if store == 1 {
+            "vasmz80_std"
+        } else {
+            "vasmm68k_mot"
+        }
+        .into();
+        assert!(call(&mut server, "disasm.export", wrong).is_err());
+        loop {
+            joined.push_str(part["source"].as_str().unwrap());
+            losses.extend_from_slice(part["losses"].as_array().unwrap());
+            let Some(cursor) = meta.get("topemu/cursor") else {
+                break;
+            };
+            args["cursor"] = cursor.clone();
+            (part, meta) = page(&mut server, "disasm.export", &args);
+        }
+        assert_eq!(joined, source);
+        assert_eq!(Value::Array(losses), full["losses"]);
+    }
+    assert_eq!(controls.probes.load(Ordering::Relaxed), before);
+}
+
+#[test]
+fn vasm_requires_explicit_v2_dialect_and_one_store() {
+    let (mut server, _) = dual_server();
+    for args in [
+        json!({"format":"vasm","dialect":"vasmm68k_mot","filter":{"store":1}}),
+        json!({"version":2,"format":"layout","dialect":"vasmm68k_mot","filter":{"store":1}}),
+        json!({"version":2,"format":"vasm","filter":{"store":1}}),
+        json!({"version":2,"format":"vasm","dialect":"other","filter":{"store":1}}),
+        json!({"version":2,"format":"vasm","dialect":"vasmm68k_mot"}),
+        json!({"version":2,"format":"vasm","dialect":"vasmm68k_mot","filter":{"store":1,"start":"0","end":"2"}}),
+    ] {
+        assert!(
+            call(&mut server, "disasm.export", args.clone()).is_err(),
+            "{args}"
+        );
+    }
+    let args = json!({"version":2,"format":"vasm","dialect":"vasmz80_std","filter":{"store":1}});
+    assert!(call(&mut server, "cdl.export", args.clone()).is_err());
+    let wrong_isa = call(&mut server, "disasm.export", args).unwrap();
+    assert_eq!(wrong_isa["losses"][0]["reason"], "unmatched_producer");
+    assert!(
+        wrong_isa["source"]
+            .as_str()
+            .unwrap()
+            .contains("db 0x67,0x04,0x4E,0x75")
+    );
+}
