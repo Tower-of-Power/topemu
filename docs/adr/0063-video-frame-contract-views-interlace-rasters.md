@@ -1,7 +1,9 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0063 — Video frame contract: views, interlace and unusual rasters
 
-- Status: Accepted, 2026-12-24, by the architecture guardian under the owner's delegation
+- Status: Accepted, 2026-12-24, by the architecture guardian under the owner's delegation.
+  Note of 2026-12-30 in §12.7: shared code and a table of rates in
+  [ADR-0098](0098-guest-posted-frames-and-unusual-rates.md)
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: #3188, #3205, epic #3062; the gaps cd32 3, channelf 5, n64 G8,

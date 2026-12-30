@@ -67,9 +67,9 @@ the screen until the program posts again.
 
    | Event | Call | Next picture |
    | --- | --- | --- |
-   | The program posts, shown or not, predicted or not | `post` | whole |
+   | The program posts, with or without video, predicted or not | `post`, for each post | whole |
    | A step that asks for video | `present` | the answer: `Whole` or `Repeat` |
-   | A step with `video: false` | none | unchanged |
+   | A step with `video: false` | no `present`. Each post still calls `post` | whole if it posted, else unchanged |
    | Run-ahead goes back, and the discarded part posted | `roll_back` | whole |
    | Run-ahead goes back, and it did not post | `roll_back` | unchanged |
    | Power-on, reset, load, rewind, an option or layer that changes the picture | `invalidate` | whole |

@@ -569,6 +569,8 @@ impl SpeedMeter {
 
 #[cfg(test)]
 mod tests {
+    use top_time::NeoGeoTimebase;
+
     use super::*;
 
     const FIELD: Duration = Duration::from_micros(16_667);
@@ -825,9 +827,15 @@ mod tests {
     }
 
     /// Clock, ticks of a frame step, and a count of steps that takes a whole
-    /// number of seconds.
+    /// number of seconds. The Neo Geo row is the grid that its cuts carry.
     const UNUSUAL: [(&str, u64, u64, u64, u64); 6] = [
-        ("Neo Geo MVS", 24_000_000, 405_504, 15_625, 264),
+        (
+            "Neo Geo MVS",
+            NeoGeoTimebase::MVS.ticks_per_second(),
+            NeoGeoTimebase::MVS.field(),
+            15_625,
+            264,
+        ),
         ("Game Boy", 16_777_216, 280_896, 262_144, 4_389),
         ("Lynx, 59.9 Hz", 16_000_000, 267_120, 200_000, 3_339),
         ("Zeebo", 528_000_000, 8_808_800, 60_000, 1_001),
@@ -869,7 +877,7 @@ mod tests {
             assert_eq!(pacer.after_run(due, edge), (expected, None), "{step}");
             due = expected;
         }
-        assert_eq!(due, Duration::from_micros(10_000 * 30_030));
+        assert_eq!(due, Duration::from_millis(300_300));
     }
 
     #[test]
