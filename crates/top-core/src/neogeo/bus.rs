@@ -81,13 +81,15 @@ pub(super) struct Port<'a, 'e, X: Exec> {
     until: u64,
     master: u8,
     grid: NeoGeoTimebase,
+    decode: bool,
+    result_seq: Option<u32>,
     controls: &'a mut Controls,
     memory: &'a mut Memory,
     config: &'a NeoGeoConfig,
 }
 
 impl<'a, 'e, X: Exec> Port<'a, 'e, X> {
-    pub(super) const fn new(
+    pub(super) fn new(
         exec: &'a mut Execution<'e, X>,
         until: u64,
         master: u8,
@@ -96,11 +98,18 @@ impl<'a, 'e, X: Exec> Port<'a, 'e, X> {
         memory: &'a mut Memory,
         config: &'a NeoGeoConfig,
     ) -> Self {
+        let decode = Self::DECODE_EVIDENCE
+            && exec
+                .policy_mut()
+                .observer()
+                .is_some_and(|o| o.wants_physical_evidence() && o.wants_physical_decode());
         Self {
+            decode,
             exec,
             until,
             master,
             grid,
+            result_seq: None,
             controls,
             memory,
             config,
@@ -126,6 +135,25 @@ impl<X: Exec> Bus for Port<'_, '_, X> {
     const COUNT_STEPS: bool = X::COUNTED;
     const STACK_BOUNDARIES: bool = X::OBSERVED && X::Obs::STACK_BOUNDARIES;
     const RULE_REGISTERS: bool = X::OBSERVED && X::Obs::RULE_EVENTS;
+
+    const DECODE_EVIDENCE: bool = X::OBSERVED && X::Obs::ENABLED && X::Obs::PHYSICAL_EVIDENCE;
+
+    fn decode_sequence(&self) -> Option<u32> {
+        self.result_seq
+    }
+
+    fn wants_decode_evidence(&self) -> bool {
+        self.decode
+    }
+
+    fn decode_evidence(&mut self, event: top_bus::observe::DecodeEvent) {
+        // Observed ports run one tick at a time (ADR-0021). The Z80
+        // reports a program byte synchronously inside take_result.
+        let at = self.exec.time(self.until - 1);
+        if let Some(observer) = self.exec.policy_mut().observer() {
+            observer.physical_decode(at, event);
+        }
+    }
 
     fn stack_boundary(&mut self, event: top_bus::observe::StackBoundary) {
         // Neither CPU banks its stack, so the bank slot of the shared channel is zero.
@@ -239,6 +267,9 @@ impl<X: Exec> Bus for Port<'_, '_, X> {
                 end: cycle.end,
             },
         );
+        if self.decode {
+            self.result_seq = Some(seq);
+        }
         Finish::Done(cycle)
     }
 

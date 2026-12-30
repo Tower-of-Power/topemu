@@ -2762,3 +2762,279 @@ fn cartridge_session_watchdog_ring_evicts_past_bound() {
         u64::try_from(MAX_NEO_BUS_RECORDS).unwrap() + bus.dropped_watchdog
     );
 }
+
+fn physical_flags<const N: usize>(
+    session: &NeoGeoSession,
+    cpu: u16,
+    memory: top_core::neogeo::NeoGeoDebugMemory,
+    start: u64,
+) -> [top_host_api::CdlFlags; N] {
+    use top_host_api::{CdlFlags, NeoGeoProbeExt, evidence::ProducerId};
+    let mut flags = [CdlFlags::NONE; N];
+    session
+        .neogeo_cdl_read(
+            memory.cycle_store(0).unwrap(),
+            Some(ProducerId(cpu)),
+            start,
+            &mut flags,
+        )
+        .unwrap();
+    flags
+}
+
+#[test]
+fn cartridge_cdl_replays_consumption_and_bank_changes_once() {
+    use top_core::neogeo::NeoGeoDebugMemory as Mem;
+    use top_host_api::{CdlConfig, CdlFlags as F, StepUnit, evidence::EvidenceKind};
+
+    let mut plain = cycle_guest();
+    let mut direct = cycle_guest();
+    let mut split = cycle_guest();
+    for session in [&mut direct, &mut split] {
+        session.set_cdl_logging(Some(CdlConfig::default())).unwrap();
+    }
+    for _ in 0..8 {
+        split
+            .step(StepUnit::Instruction {
+                master: crate::NEO_M68K,
+            })
+            .unwrap();
+        assert!(matches!(
+            run_one_field(&mut split).0,
+            RunOutcome::Stopped(_)
+        ));
+        let view = split.physical_evidence().unwrap().read().unwrap();
+        assert!(
+            view.records()
+                .iter()
+                .all(|row| row.part.event.at.edge < split.cut().edge)
+        );
+    }
+    for session in [&mut plain, &mut direct, &mut split] {
+        assert_eq!(run_one_field(session).0, RunOutcome::FrameDone);
+    }
+    for session in [&mut direct, &mut split] {
+        assert_eq!(session.state_hash().unwrap(), plain.state_hash().unwrap());
+        assert_eq!(session.digests(), plain.digests());
+        assert_eq!(
+            physical_flags(session, 0, Mem::Program, 0x120),
+            [
+                F::CODE,
+                F::OPERAND,
+                F::OPERAND,
+                F::OPERAND,
+                F::OPERAND,
+                F::OPERAND
+            ]
+        );
+        for offset in [0x10_0000, 0x20_0000] {
+            assert_eq!(
+                physical_flags(session, 0, Mem::Program, offset),
+                [F::DATA_READ; 2]
+            );
+        }
+        assert_eq!(
+            physical_flags(session, 1, Mem::M1, 0),
+            [F::CODE, F::OPERAND, F::OPERAND]
+        );
+        for offset in [0xf000, 0x1800] {
+            assert_eq!(physical_flags(session, 1, Mem::M1, offset), [F::DATA_READ]);
+        }
+    }
+    let a = direct.physical_evidence().unwrap().freeze().unwrap();
+    let b = split.physical_evidence().unwrap().freeze().unwrap();
+    assert_eq!(a.view.records(), b.view.records());
+    assert_eq!(a.origins, b.origins);
+    assert_eq!(a.view.dropped, b.view.dropped);
+    assert!(a.view.dropped > 0);
+    for (row, origin) in a.view.records().iter().zip(a.origins) {
+        if let EvidenceKind::Instruction { fetch: Some(part) } = row.kind {
+            assert_eq!(origin.mapping_revision, Some(part.event.at.edge));
+        }
+    }
+}
+
+#[test]
+fn cartridge_cdl_uses_q1_q5_all_sound_windows_and_only_committed_ram() {
+    use top_core::neogeo::{CartRamProfile, NeoGeoDebugMemory as Mem, ProtectionKind};
+    use top_host_api::{
+        CdlConfig, CdlFlags as F,
+        evidence::{EvidencePlane, ProducerId},
+    };
+    let mut cart = synthetic_cartridge();
+    cart.cart_ram = CartRamProfile::Ram8K;
+    cart.protection = ProtectionKind::Pvc;
+    words(
+        &mut cart.p,
+        0x120,
+        &[
+            0x3039, 0, 0x007e, // cartridge vectors
+            0x13fc, 0, 0x003a, 0x0003, // board vectors
+            0x3239, 0, 0x007e, 0x13fc, 0, 0x003a, 0x001b, // Q5 selects M1
+            0x33fc, 0x1234, 0x001e, 0x0120, // mirrored work RAM
+            0x3039, 0x0010, 0x0120, 0x33fc, 0x5678, 0x0020, 2, // cartridge RAM
+            0x3039, 0x0020, 2, 0x33fc, 0x2468, 0x002f, 0xe012, // PVC RAM
+            0x3039, 0x002f, 0xe012, 0x33fc, 0x1111, 0x00d0, 2, // locked backup RAM
+            0x13fc, 0, 0x003a, 0x001d, 0x33fc, 0x2222, 0x00d0, 4, 0x60fe,
+        ],
+    );
+    // Common NOPs bridge the Q5 switch. Each bank read selects bank 1.
+    let mut sound = vec![0; 0x2_0000];
+    let mut code = Vec::new();
+    for (port, high) in [(8, 0xf0), (9, 0xe0), (10, 0xc0), (11, 0x80)] {
+        code.extend_from_slice(&[0x3a, 0x10, high, 0x3e, 1, 0xdb, port, 0x3a, 0x10, high]);
+    }
+    code.extend_from_slice(&[0xc3, 0, 0x80]); // JP $8000
+    sound[0x80..0x80 + code.len()].copy_from_slice(&code);
+    sound[0x4000] = 0x76; // HALT
+    cart.m1 = sound.clone().into();
+    let firmware = synthetic_firmware_with_sound(Board::Mvs, sound);
+    let mut session = NeoGeoSession::boot(Board::Mvs, firmware, Some(cart)).unwrap();
+    session.set_cdl_logging(Some(CdlConfig::default())).unwrap();
+    assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
+    for memory in [Mem::Bios, Mem::Program] {
+        assert_eq!(physical_flags(&session, 0, memory, 0x7e), [F::DATA_READ; 2]);
+    }
+    for (memory, offset) in [(Mem::Work, 0x120), (Mem::CartRam, 2), (Mem::PvcRam, 0x12)] {
+        assert_eq!(
+            physical_flags(&session, 0, memory, offset),
+            [F::DATA_READ | F::DATA_WRITE; 2]
+        );
+    }
+    assert_eq!(
+        physical_flags(&session, 0, Mem::Backup, 2),
+        [F::NONE, F::NONE, F::DATA_WRITE, F::DATA_WRITE]
+    );
+    assert_eq!(physical_flags(&session, 1, Mem::BoardSm1, 0), [F::CODE]);
+    assert_eq!(physical_flags(&session, 1, Mem::M1, 0), [F::NONE]);
+    assert_eq!(physical_flags(&session, 1, Mem::M1, 0x4000), [F::CODE]);
+    for offset in [
+        0xf010, 0xe010, 0xc010, 0x8010, 0x810, 0x1010, 0x2010, 0x4010,
+    ] {
+        assert_eq!(physical_flags(&session, 1, Mem::M1, offset), [F::DATA_READ]);
+    }
+    let view = session.physical_evidence().unwrap().read().unwrap();
+    for (producer, memory) in [(2, Mem::AdpcmA), (3, Mem::AdpcmB)] {
+        let plane = EvidencePlane {
+            producer: ProducerId(producer),
+            store: memory.cycle_store(0).unwrap(),
+        };
+        assert_eq!(view.select(plane).unwrap().count(), 0);
+        assert_eq!(physical_flags(&session, producer, memory, 0), [F::NONE]);
+    }
+}
+
+#[test]
+fn cartridge_cdl_filters_cpus_shares_sample_rom_and_revokes_old_cuts() {
+    use top_core::neogeo::NeoGeoDebugMemory as Mem;
+    use top_host_api::{
+        CdlConfig, CdlFlags as F, NeoGeoProbeExt, TraceCpuMask, evidence::ProducerId,
+    };
+    let mut cart = synthetic_cartridge();
+    cart.vb = None;
+    let mut session =
+        NeoGeoSession::boot(Board::Aes, synthetic_firmware_exec(Board::Aes), Some(cart)).unwrap();
+    let mut initial = BytesSink(Vec::new());
+    session
+        .save_state(StateContext::File, &mut initial)
+        .unwrap();
+    session
+        .set_cdl_logging(Some(CdlConfig {
+            cpus: TraceCpuMask::M68K,
+        }))
+        .unwrap();
+    assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
+    assert_eq!(physical_flags(&session, 1, Mem::M1, 0), [F::NONE]);
+    assert_eq!(physical_flags(&session, 3, Mem::AdpcmA, 0), [F::NONE]);
+    let frozen = session.physical_evidence().unwrap().freeze().unwrap();
+    assert!(
+        frozen
+            .view
+            .records()
+            .iter()
+            .all(|r| r.part.event.producer == ProducerId(0))
+    );
+    assert!(
+        !frozen
+            .view
+            .stores()
+            .iter()
+            .any(|s| Some(s.id) == Mem::AdpcmB.cycle_store(0))
+    );
+    let access = frozen.access;
+    session.clear_cdl().unwrap();
+    assert!(access.upgrade().is_none());
+    assert_eq!(physical_flags(&session, 0, Mem::Program, 0x120), [F::NONE]);
+    assert_eq!(
+        session.neogeo_cdl_read(
+            Mem::Program.cycle_store(0).unwrap(),
+            Some(ProducerId(1)),
+            0,
+            &mut [F::NONE]
+        ),
+        Err(DebugError::InvalidTarget)
+    );
+    let access = session
+        .physical_evidence()
+        .unwrap()
+        .freeze()
+        .unwrap()
+        .access;
+    session.set_cdl_logging(None).unwrap();
+    assert!(access.upgrade().is_some());
+    session
+        .load_state(StateContext::File, StateSource::Bytes(&initial.0))
+        .unwrap();
+    assert!(access.upgrade().is_none());
+}
+
+#[test]
+fn cartridge_cdl_marks_executed_ram_and_discards_branch_lookahead() {
+    use top_core::neogeo::NeoGeoDebugMemory as Mem;
+    use top_host_api::{CdlConfig, CdlFlags as F, NeoGeoProbeExt};
+    let mut cart = synthetic_cartridge();
+    let mut p = cart.p.into_vec();
+    p.resize(0x20_0000, 0);
+    words(
+        &mut p,
+        0x120,
+        &[
+            0x33fc, 0x4e75, 0x0010, 0x0100, // place RTS in RAM
+            0x4eb9, 0x0010, 0x0100, // JSR $100100
+            0x33fc, 0x4e71, 0x0010, 0x0100, // overwrite with NOP
+            0x4ef9, 0x0020, 0x0100, // jump into banked P
+        ],
+    );
+    words(&mut p, 0x10_0100, &[0x60fe, 0x4e71]);
+    cart.p = p.into();
+    let mut session =
+        NeoGeoSession::boot(Board::Aes, synthetic_firmware_exec(Board::Aes), Some(cart)).unwrap();
+    session.set_neogeo_cycle_capture(true).unwrap();
+    session.set_cdl_logging(Some(CdlConfig::default())).unwrap();
+    assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
+    assert_eq!(
+        physical_flags(&session, 0, Mem::Program, 0x10_0100),
+        [F::CODE, F::OPERAND, F::NONE, F::NONE]
+    );
+    let written = F::DATA_WRITE | F::MODIFIED_CODE;
+    assert_eq!(
+        physical_flags(&session, 0, Mem::Work, 0x100),
+        [written | F::CODE, written | F::OPERAND]
+    );
+    let raw = session.physical_evidence().unwrap().read().unwrap();
+    assert!(
+        raw.records()
+            .iter()
+            .all(|row| matches!(row.kind, top_host_api::evidence::EvidenceKind::Cycle { .. }))
+    );
+    let cut = session.physical_evidence().unwrap().freeze().unwrap();
+    assert!(cut.view.records().iter().any(|row| matches!(
+        row.kind,
+        top_host_api::evidence::EvidenceKind::Instruction { .. }
+    )));
+    session.set_neogeo_cycle_capture(false).unwrap();
+    assert_eq!(
+        physical_flags(&session, 0, Mem::Program, 0x10_0100),
+        [F::CODE]
+    );
+}

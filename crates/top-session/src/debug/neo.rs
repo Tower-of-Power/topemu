@@ -170,11 +170,12 @@
 //! core's stoppable run (ADR-0013 §§2–3), which retains only the prefix up to
 //! the stop. Its PCM is published once, for that prefix.
 
-use crate::neogeo::cycles::Cycles;
+use crate::neogeo::{cdl, cycles::Cycles};
 use alloc::{
     boxed::Box,
     collections::{BTreeMap, VecDeque},
     string::String,
+    sync::Arc,
     vec::Vec,
 };
 use top_core::{
@@ -488,6 +489,7 @@ pub(crate) struct NeoMark {
     pcs: [Option<u32>; 2],
     stage: StageMark,
     cycles: Option<(usize, u64)>,
+    cart_cdl: Option<cdl::Checkpoint>,
 }
 
 /// The board-independent rule set: instruction and access rules, one step, the
@@ -496,6 +498,7 @@ pub(crate) struct NeoMark {
 #[allow(clippy::struct_excessive_bools)] // Independent debugger control flags.
 pub(crate) struct NeoObserver {
     pub(crate) cycles: Option<Box<Cycles>>,
+    pub(crate) cart_cdl: Option<Box<cdl::Log>>,
     rules: BTreeMap<RuleId, Rule>,
     /// The addresses of each source-line rule, sorted by the line's code.
     source_pcs: BTreeMap<RuleId, Vec<u32>>,
@@ -565,12 +568,31 @@ impl Observer for NeoObserver {
     const PHYSICAL_EVIDENCE: bool = true;
 
     fn wants_physical_evidence(&self) -> bool {
-        self.cycles.is_some()
+        self.cycles.is_some() || self.cart_cdl.is_some()
     }
 
     fn record_evidence(&mut self, row: &top_core::observe::EvidenceRecord) {
         if let Some(cycles) = &mut self.cycles {
             cycles.append(row);
+        }
+        if let Some(log) = &mut self.cart_cdl {
+            log.fragment(row);
+        }
+    }
+
+    fn physical_cycle_end(&mut self, seq: u32) {
+        if let Some(log) = &mut self.cart_cdl {
+            log.cycle(seq);
+        }
+    }
+
+    fn wants_physical_decode(&self) -> bool {
+        self.cart_cdl.is_some()
+    }
+
+    fn physical_decode(&mut self, at: Time, event: top_core::observe::DecodeEvent) {
+        if let Some(log) = &mut self.cart_cdl {
+            log.decode(at, event);
         }
     }
 
@@ -612,6 +634,9 @@ impl Observer for NeoObserver {
 
     #[allow(clippy::too_many_lines)] // One match over the family's probe events.
     fn probe(&mut self, event: &ProbeEvent, resumed: bool) -> Flow<Self::Reason> {
+        if let Some(log) = &mut self.cart_cdl {
+            log.probe(event);
+        }
         let mut matches = Vec::new();
         if let ProbeEvent::InsnEnd { master, .. } = *event
             && let Some(cpu) = NeoCpu::from_master(master)
@@ -814,6 +839,7 @@ impl Rewind for NeoObserver {
             pcs: self.pcs,
             stage: self.stage.mark(),
             cycles: self.cycles.as_deref_mut().map(Rewind::mark),
+            cart_cdl: self.cart_cdl.as_deref_mut().map(Rewind::mark),
         }
     }
 
@@ -825,6 +851,9 @@ impl Rewind for NeoObserver {
         self.stage.rewind(&mark.stage);
         if let (Some(cycles), Some(position)) = (&mut self.cycles, &mark.cycles) {
             cycles.rewind(position);
+        }
+        if let (Some(log), Some(position)) = (&mut self.cart_cdl, &mark.cart_cdl) {
+            log.rewind(position);
         }
     }
 }
@@ -863,6 +892,9 @@ pub(crate) struct NeoDebugger {
     /// Author names and source lines of both CPUs (T-NEO-DBG8). Display data:
     /// the machine never reads them.
     pub(crate) symbols: Symbols,
+    pub(crate) symbol_revision: u64,
+    // Outlives cdl.stop so frozen readers can verify uninterrupted access.
+    pub(crate) cart_access: Option<Arc<()>>,
     events: Option<NeoEventsLog>,
     events_epoch: u64,
     /// Host-only YM2610 presentation mute/solo selection (T-NEO-DBG5).
@@ -889,6 +921,8 @@ impl Default for NeoDebugger {
             bus_epoch: 0,
             analysis: Analysis::default(),
             symbols: Symbols::neo_geo(),
+            symbol_revision: 0,
+            cart_access: None,
             events: None,
             events_epoch: 0,
             ym2610_mix: Ym2610MixControl::default(),
@@ -903,6 +937,10 @@ impl NeoDebugger {
     pub(crate) fn reset_cycles(&mut self) {
         if let Some(cycles) = &mut self.exec.obs.cycles {
             cycles.clear();
+        }
+        if let Some(log) = &mut self.exec.obs.cart_cdl {
+            log.clear();
+            self.cart_access = Some(Arc::new(()));
         }
     }
 
@@ -1012,6 +1050,7 @@ impl NeoDebugger {
         self.exec.obs.bus_events.clear();
         self.exec.obs.stage.clear();
         self.analysis.discontinuity();
+        self.cart_access = None;
         self.reset_cycles();
         if let Some(log) = &mut self.bus {
             self.bus_epoch = self.bus_epoch.wrapping_add(1);
@@ -1029,6 +1068,8 @@ impl NeoDebugger {
     pub(crate) fn reset(&mut self) {
         self.loaded();
         self.exec.obs.cycles = None;
+        self.exec.obs.cart_cdl = None;
+        self.cart_access = None;
         let ids: Vec<_> = self.exec.obs.rules.keys().copied().collect();
         for id in ids {
             self.exec.obs.rules.remove(&id);
