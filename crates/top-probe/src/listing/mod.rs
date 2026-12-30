@@ -14,6 +14,7 @@ mod m68k;
 pub use m68k::m68k_bytes;
 mod z80;
 use m68k::M68kForm;
+pub(crate) use m68k::is_displacement;
 pub use z80::read_instruction as read_z80_instruction;
 use z80::{Space, ZForm};
 include!(concat!(env!("OUT_DIR"), "/listing.rs"));

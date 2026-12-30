@@ -1850,6 +1850,7 @@ fn fifo_diff(
             && let Some(commit) = internal
         {
             emit(VdpFifoEvent::InternalCommit {
+                registers: before.registers,
                 kind,
                 space: commit.space.filter(|_| !commit.suppressed),
                 offset: commit.offset,
@@ -1872,6 +1873,7 @@ fn fifo_diff(
                 before.count
             };
             emit(VdpFifoEvent::Pop {
+                registers: before.registers,
                 space: commit.space.filter(|_| !commit.suppressed),
                 offset: commit.offset,
                 lanes: commit.lanes,

@@ -11,8 +11,12 @@
 //!    and scroll words commit together. Their physical masks come from the VDP.
 //!
 //! References: `crates/top-vdp/src/ports.rs:1152-1281,1450-1549`,
-//! `crates/top-core/src/md/chips.rs:82-158,1722-1900`.
+//! `crates/top-core/src/md/chips.rs:82-158,1722-1902`,
+//! `crates/top-core/src/md/board.rs:2465-2519` (committed CPU RAM lanes),
+//! `crates/top-core/src/md/scheduler.rs:1427-1467` (sample before change).
 //! Unknown after mid-transfer attachment: the command and any queued origins.
+
+mod assets;
 
 use super::{
     DebugSession, M68K_SPACE, VDP,
@@ -22,10 +26,12 @@ use super::{
 use alloc::{boxed::Box, collections::VecDeque, sync::Arc, vec::Vec};
 use core::num::NonZeroU8;
 use top_core::{
-    Md, System, Time, VdpDmaKind, VdpFifoEvent as Event, VdpSpace, observe::MdCartByte,
+    Md, MdRam, MdRamWrite, System, Time, VdpDmaKind, VdpFifoEvent as Event, VdpSpace,
+    observe::MdCartByte,
 };
 use top_host_api::{
     DebugError, DmaDestSpace as Target, DmaKind, MdDmaLane as Lane, MdDmaProvenance, MdDmaRecord,
+    MdWorkRamStage,
     evidence::{
         ContinuitySegment, EvidenceKey, EvidencePlane, PhysicalSpan, ProducerDescriptor,
         ProducerId, ProducerKind, StoreDescriptor, StoreId,
@@ -120,13 +126,26 @@ struct Receipt {
 }
 
 #[derive(Clone, Copy)]
+enum Destination {
+    Work(u32),
+    Vdp(VdpSpace, [u8; 24]),
+}
+
+fn cpu_pc(pcs: [Option<u32>; 2], master: u8) -> Option<u32> {
+    pcs.get(usize::from(master))
+        .copied()
+        .flatten()
+        .map(|p| p & if master == 0 { 0xff_ffff } else { 0xffff })
+}
+
+#[derive(Clone, Copy)]
 struct Row {
     writer: Writer,
     at: u64,
     sampled: Option<(u64, u32)>,
     source_before_seq: Option<u64>,
     backing: Option<Backing>,
-    space: VdpSpace,
+    dest: Destination,
     offset: u32,
     lane: Lane,
     lanes: u8,
@@ -146,7 +165,7 @@ fn byte(store: StoreId, offset: u32, logical: Option<u64>) -> TransferRange {
 }
 
 impl Row {
-    fn transfer(self, segment: ContinuitySegment, seq: u64) -> TransferRecord {
+    fn transfer(&self, segment: ContinuitySegment, seq: u64) -> TransferRecord {
         let (producer, kind, pc, channel) = match self.writer {
             Writer::Cpu { master, pc } => (
                 CPUS[usize::from(master)].id,
@@ -179,7 +198,10 @@ impl Row {
             producer,
             kind,
             source,
-            destination: byte(destination(self.space).1, self.offset, None),
+            destination: match self.dest {
+                Destination::Work(address) => byte(WORK, self.offset, Some(u64::from(address))),
+                Destination::Vdp(space, _) => byte(destination(space).1, self.offset, None),
+            },
             context: TransferContext {
                 // One VDP slot commits at most one entry per edge. The two
                 // fragments of a word share that slot's key.
@@ -196,9 +218,23 @@ impl Row {
         }
     }
 
-    fn detail(self, transfer: &TransferRecord) -> Option<MdDmaRecord> {
-        let Writer::Dma(cmd) = self.writer else {
-            return None;
+    fn detail(
+        &self,
+        transfer: &TransferRecord,
+        view: &ProvenanceView<'_>,
+    ) -> Result<Option<MdDmaRecord>, DebugError> {
+        let (Writer::Dma(cmd), Destination::Vdp(space, registers)) = (self.writer, &self.dest)
+        else {
+            return Ok(None);
+        };
+        let staging = if let Some(source) = transfer.source.filter(|s| s.span.store == WORK) {
+            let writer =
+                view.latest_writer(source.span, None, transfer.context.source_before_seq)?;
+            Some(MdWorkRamStage {
+                writer_seq: writer.map(|w| w.seq),
+            })
+        } else {
+            None
         };
         let address = self.sampled.map(|(_, addr)| addr);
         let rollover_64k = match cmd.kind {
@@ -206,10 +242,12 @@ impl Row {
             DmaKind::Copy => address == Some(0xffff),
             DmaKind::Fill => false,
         };
-        Some(MdDmaRecord {
+        Ok(Some(MdDmaRecord {
             transfer: *transfer,
             kind: cmd.kind,
-            target: destination(self.space).0,
+            target: destination(*space).0,
+            asset: assets::classify(*space, self.offset, registers),
+            staging,
             started_at: Time::md(cmd.start),
             source_start: (cmd.kind != DmaKind::Fill).then_some(cmd.source),
             destination_start: cmd.dest,
@@ -224,7 +262,7 @@ impl Row {
             rollover_64k,
             rollover_128k: cmd.kind == DmaKind::Bus
                 && address.is_some_and(|a| a & 0x1_ffff == 0x1_fffe),
-        })
+        }))
     }
 }
 
@@ -285,7 +323,9 @@ impl History {
                     at: at.edge,
                     address,
                     bytes,
-                    before_seq: None,
+                    // Freeze the Work RAM writer search before any same-edge
+                    // CPU change or subsequent write during FIFO drain.
+                    before_seq: work_offset.map(|_| self.counters.total_recorded),
                 });
             }
             Event::CopyRead {
@@ -326,13 +366,32 @@ impl History {
         self.fifo[queued.min(3)] = receipt;
     }
 
-    pub(super) fn observe(&mut self, event: Event, pcs: [Option<u32>; 2], queued: usize) {
-        let pc = |master: u8| {
-            pcs.get(usize::from(master))
-                .copied()
-                .flatten()
-                .map(|p| p & if master == 0 { 0xff_ffff } else { 0xffff })
+    pub(super) fn ram_write(&mut self, write: MdRamWrite, pcs: [Option<u32>; 2]) {
+        if !matches!(write.storage, MdRam::Work) || usize::from(write.master) >= CPUS.len() {
+            return;
+        }
+        let receipt = Receipt {
+            writer: Writer::Cpu {
+                master: write.master,
+                pc: cpu_pc(pcs, write.master),
+            },
+            sample: None,
         };
+        self.commit(
+            Some(receipt),
+            Destination::Work(write.address),
+            u32::from(write.offset),
+            write.lanes,
+            if write.lanes == 3 {
+                Lane::High
+            } else {
+                Lane::Byte
+            },
+            write.at,
+        );
+    }
+
+    pub(super) fn observe(&mut self, event: Event, pcs: [Option<u32>; 2], queued: usize) {
         match event {
             Event::DmaStart {
                 master,
@@ -347,7 +406,7 @@ impl History {
                 self.sample = None;
                 self.active = Some(Command {
                     start: at.edge,
-                    pc: pc(master),
+                    pc: cpu_pc(pcs, master),
                     source,
                     dest: dest_address,
                     length: length_beats,
@@ -365,9 +424,10 @@ impl History {
                 self.sample = None;
             }
             Event::DmaSample { .. } | Event::CopyRead { .. } => self.latch(event),
-            Event::Enqueue { master, .. } => self.enqueue(master, pc(master), queued),
+            Event::Enqueue { master, .. } => self.enqueue(master, cpu_pc(pcs, master), queued),
             Event::Pop {
                 space,
+                registers,
                 offset,
                 lanes,
                 entry_complete,
@@ -385,11 +445,19 @@ impl History {
                     } else {
                         Lane::High
                     };
-                    self.commit(receipt, space, offset, lanes, lane, at);
+                    self.commit(
+                        receipt,
+                        Destination::Vdp(space, registers),
+                        offset,
+                        lanes,
+                        lane,
+                        at,
+                    );
                 }
             }
             Event::InternalCommit {
                 space,
+                registers,
                 offset,
                 lanes,
                 suppressed,
@@ -399,7 +467,14 @@ impl History {
                 let receipt = self.beat();
                 if let Some(space) = space.filter(|_| !suppressed) {
                     let lane = if lanes == 3 { Lane::High } else { Lane::Byte };
-                    self.commit(receipt, space, offset, lanes, lane, at);
+                    self.commit(
+                        receipt,
+                        Destination::Vdp(space, registers),
+                        offset,
+                        lanes,
+                        lane,
+                        at,
+                    );
                 }
             }
             Event::FifoWait { .. } | Event::BusHold { .. } => {}
@@ -409,7 +484,7 @@ impl History {
     fn commit(
         &mut self,
         receipt: Option<Receipt>,
-        space: VdpSpace,
+        dest: Destination,
         offset: u32,
         lanes: u8,
         first: Lane,
@@ -440,7 +515,10 @@ impl History {
                 sampled: sample.map(|s| (s.at, s.address)),
                 source_before_seq: sample.and_then(|s| s.before_seq),
                 backing: sample.and_then(|s| s.bytes[usize::from(lane == Lane::Low)]),
-                space,
+                dest: match dest {
+                    Destination::Work(address) => Destination::Work(address + u32::from(i != 0)),
+                    Destination::Vdp(..) => dest,
+                },
                 offset: offset + u32::from(i != 0),
                 lane,
                 lanes,
@@ -496,10 +574,13 @@ impl Log {
         let planes = PRODUCERS
             .into_iter()
             .flat_map(|p| {
-                [VRAM, CRAM, VSRAM].map(|store| EvidencePlane {
-                    producer: p.id,
-                    store,
-                })
+                [WORK, VRAM, CRAM, VSRAM]
+                    .into_iter()
+                    .filter(move |&store| store != WORK || p.id != DMA)
+                    .map(move |store| EvidencePlane {
+                        producer: p.id,
+                        store,
+                    })
             })
             .collect();
         Self {
@@ -526,7 +607,7 @@ impl Log {
                     .rows
                     .iter()
                     .zip(first..)
-                    .map(|(&row, seq)| row.transfer(self.segment, seq)),
+                    .map(|(row, seq)| row.transfer(self.segment, seq)),
             );
         }
         self.history = history;
@@ -595,8 +676,8 @@ impl DebugSession {
             .rows
             .iter()
             .zip(view.records())
-            .filter_map(|(&row, transfer)| row.detail(transfer))
-            .collect();
+            .filter_map(|(row, transfer)| row.detail(transfer, &view).transpose())
+            .collect::<Result<_, _>>()?;
         Ok(MdDmaProvenance {
             segment: view.segment(),
             cut: view.cut(),
@@ -658,6 +739,16 @@ mod tests {
     use super::*;
     use top_host_api::provenance::ChainStopReason;
 
+    fn test_system() -> System<Md> {
+        System::<Md>::power_on(
+            top_core::Board::EARLY_NTSC,
+            alloc::vec![0; 0x1000].into(),
+            Box::new([]),
+            core::num::NonZeroU64::MIN,
+        )
+        .unwrap()
+    }
+
     fn cpu_word(history: &mut History, edge: u64, pc: u32, value: u16) {
         history.observe(
             Event::Enqueue {
@@ -677,6 +768,7 @@ mod tests {
         for (offset, data, complete) in [(0x301, high, false), (0x300, low, true)] {
             history.observe(
                 Event::Pop {
+                    registers: [0; 24],
                     space: Some(VdpSpace::Vram),
                     offset,
                     lanes: 1,
@@ -692,14 +784,106 @@ mod tests {
     }
 
     #[test]
+    fn staging_uses_the_sample_writer_and_each_lane_uses_its_commit_layout() {
+        use top_host_api::MdVdpAsset;
+
+        let system = test_system();
+        let mut log = Log::new(&system, ContinuitySegment(1), 8);
+        let mut pass = log.history.clone();
+        let store = |edge| MdRamWrite {
+            master: 0,
+            storage: MdRam::Work,
+            address: 0xff_0020,
+            offset: 0x20,
+            lanes: 3,
+            value: 0x1234,
+            at: Time::md(edge),
+        };
+        pass.ram_write(store(1), [Some(0x100), None]);
+        pass.observe(
+            Event::DmaStart {
+                master: 0,
+                kind: VdpDmaKind::Bus,
+                source: 0xff_0020,
+                dest_space: Some(VdpSpace::Vram),
+                dest_address: 0,
+                length_beats: 1,
+                increment: 2,
+                at: Time::md(2),
+            },
+            [Some(0x108), None],
+            0,
+        );
+        pass.observe(
+            Event::DmaSample {
+                address: 0xff_0020,
+                work_offset: Some(0x20),
+                cart: [MdCartByte::Unknown; 2],
+                at: Time::md(3),
+            },
+            [None; 2],
+            0,
+        );
+        pass.ram_write(store(3), [Some(0x110), None]);
+        pass.observe(
+            Event::Enqueue {
+                master: 2,
+                source: Some(0xff_0020),
+                dest_space: Some(VdpSpace::Vram),
+                dest_address: 0,
+                code: 1,
+                value: 0x1234,
+                fifo_count: 1,
+                at: Time::md(4),
+            },
+            [None; 2],
+            0,
+        );
+        log.retain(pass);
+        let mut pass = log.history.clone();
+        for complete in [false, true] {
+            let mut registers = [0; 24];
+            registers[1] = 4;
+            registers[2] = if complete { 8 } else { 0 };
+            pass.observe(
+                Event::Pop {
+                    registers,
+                    space: Some(VdpSpace::Vram),
+                    offset: u32::from(!complete),
+                    lanes: 1,
+                    value: if complete { 0x34 } else { 0x12 },
+                    entry_complete: complete,
+                    fifo_count: u8::from(!complete),
+                    at: Time::md(5 + u64::from(complete)),
+                },
+                [None; 2],
+                1,
+            );
+        }
+        log.retain(pass);
+
+        let view = log.view(Time::md(7)).unwrap();
+        for i in 0..2 {
+            let transfer = &view.records()[4 + i];
+            let row = log.history.rows[4 + i]
+                .detail(transfer, &view)
+                .unwrap()
+                .unwrap();
+            let MdVdpAsset::Vram { plane_a, .. } = row.asset else {
+                unreachable!()
+            };
+            assert_eq!(plane_a, (i == 0).then_some(0));
+            assert_eq!(row.staging.unwrap().writer_seq, Some(i as u64));
+            let chain = view
+                .trace_chain(transfer.destination.span, None, 4)
+                .unwrap();
+            assert_eq!(chain.hops[1].record.context.pc, Some(0x100));
+        }
+    }
+
+    #[test]
     fn copy_chain_uses_the_writer_at_read_even_if_a_cpu_word_drains_before_commit() {
-        let system = System::<Md>::power_on(
-            top_core::Board::EARLY_NTSC,
-            alloc::vec![0; 0x1000].into(),
-            Box::new([]),
-            core::num::NonZeroU64::MIN,
-        )
-        .unwrap();
+        let system = test_system();
         for capacity in [5, 3] {
             let mut log = Log::new(&system, ContinuitySegment(1), capacity);
             let mut pass = log.history.clone();
@@ -733,6 +917,7 @@ mod tests {
             cpu_word(&mut pass, 6, 0x110, 0x3344);
             pass.observe(
                 Event::InternalCommit {
+                    registers: [0; 24],
                     kind: VdpDmaKind::Copy,
                     space: Some(VdpSpace::Vram),
                     offset: 0x401,

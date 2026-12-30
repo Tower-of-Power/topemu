@@ -9,10 +9,10 @@
 //! presence is checked against the installed machine at each operation.
 //!
 //! References (local contracts, high confidence):
-//! - `top-bus/src/observe.rs:124-136`, `top-session/src/debug/md_dma.rs:39-43`
+//! - `top-bus/src/observe.rs:124-136`, `top-session/src/debug/md_dma.rs:45-49`
 //! - `top-session/src/x32cd/debug.rs:19-44`, `top-mcd/src/bios.rs:10`,
 //!   `top-core/src/mcd/pcm.rs:14,67`
-//! - `top-host-api/src/debug/family/md.rs:128-138` (SVP storage order)
+//! - `top-host-api/src/debug/family/md.rs:176-186` (SVP storage order)
 
 use super::{MlbLabel, parse, write};
 use alloc::{collections::BTreeMap, format, string::String, vec::Vec};

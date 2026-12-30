@@ -1168,10 +1168,10 @@ provenance.chain   {"store":5,"start":"257","end":"258"}
   unmatched continuation row or a changed segment invalidates the cursor.
 - Each `topemu.md.dma-provenance/1` row carries the same `segment`, `seq`,
   commit `at`, physical ranges and `context` as `provenance.query`. CPU data
-  port writes share the ring so a VRAM copy can be traced through them.
-  For VRAM copies, `context.source_before_seq` gives the exclusive sequence
-  limit at the read slot. The chain excludes later writes to the source even
-  if they drained before the copy committed.
+  port writes and CPU Work RAM writes share the ring. For VRAM copies
+  and Work RAM samples, `context.source_before_seq` gives the exclusive
+  sequence limit at the read slot. The chain excludes later writes even
+  if they committed before the DMA destination.
   Only DMA rows appear here. Counters include all writers in this ring.
   `context.pc` is the initiating instruction when observed. The destination
   store IDs are 5 (VRAM), 6 (CRAM) and 7 (VSRAM). Source IDs include
@@ -1185,6 +1185,30 @@ provenance.chain   {"store":5,"start":"257","end":"258"}
   `lanes:3` and two rows sharing the event key. Byte commits have `lanes:1`.
   `lane` is `high`, `low` or `byte`. The CPU fill trigger remains a CPU
   write. Generated fills have no memory source.
+- `asset` uses the registers at each physical commit, even if a later
+  command moves a table. CRAM reports `palette` (colour entry 0–63) and
+  VSRAM reports `vscroll` (word 0–39). In Mode 5 VRAM, each non-null
+  `plane_a`, `plane_b`, `window`, `sprite` or `hscroll` is a zero-based
+  table index (name words, eight-byte sprites or scroll words). All
+  matching roles survive overlaps. The footprint includes window row
+  padding and follows the plane and scroll address masks. It describes
+  possible addressing, independent of visibility, sprite cache and fetches.
+  `planes_known:false` means the model lacks dimensions for R16. Outside
+  Mode 5, VRAM reports a null asset.
+- VRAM also reports `h40`, `wide`, `tile_bytes` (64 in interlace mode 2,
+  otherwise 32) and `tile_candidate`. The latter is the bank-relative
+  pattern number, null when no pattern bank selects that address. It can
+  coincide with any table. Wide mode indices use the logical word behind
+  the physical byte. Neither the destination nor its source proves tile use.
+- `staging` is null unless the bus sampled Work RAM. In that case
+  `{"kind":"work_ram","writer_seq":"12"}` links the asset to the exact
+  `source` byte and its CPU writer in the same segment. Use
+  `provenance.query` for that sequence or `provenance.chain` on a
+  destination whose latest writer is the DMA. The writer's logical alias
+  can differ from the DMA alias. A null `writer_seq` means the write
+  predates capture or has fallen out of the ring. Check the loss counters.
+  All captured Work RAM writes consume capacity, including writes never
+  read by DMA. No earlier ROM origin is inferred from a CPU store.
 - `rollover_64k` marks the beat advancing across a 64 KiB boundary.
   Bus DMA carries across the first 64 KiB and wraps within its 128 KiB
   bank on `rollover_128k`. Copy wraps a 16-bit byte address. Flags apply
@@ -1213,6 +1237,37 @@ within the named storage block. The log does not retain the CPU address of each
 execution. PC-relative instructions therefore show their bytes and mnemonic
 with an unresolved operand. An absolute address encoded in the instruction
 remains visible.
+
+#### Neo Geo annotations
+
+On AES, MVS and CD, `cpu.disassemble` and v1 `disasm.export` with
+`format: "asm"` accept `neo_annotations: true`. For example:
+
+```json
+{"cpu":"m68k","address":"$122","count":8,"neo_annotations":true,"a5":"$108000"}
+```
+
+CPU rows gain an `annotations` array. Each entry identifies a `site`
+(`instruction`, `memory` or `port`) and a numeric `address`. For Z80 ports
+this is the immediate low byte only. An exact user symbol takes precedence
+over a built-in BIOS, header or hardware name. A named entry has `name`
+and `origin` (`user` or `builtin`). A scoped request checks user symbols
+only inside its verified mapping and preserves the imported label's
+`symbol_provenance` separately from the operand resolution. Memory symbols
+never name I/O ports.
+
+The optional unsigned 32-bit bases `a5` and `a6` (also `A5` and `A6`) apply
+only to the 68000. Supplying a base enables annotations for that call and
+resolves signed 16-bit displacements from that register, wrapping on the
+24-bit bus. Such entries include
+`base` and `resolution: "inferred"` even when no name is known. No live
+register is consulted. Omit all three options for the original output.
+
+The assembly listing appends comments to instructions, preserving physical
+positions and unresolved PC-relative operands. After stop it uses the bytes,
+board and flat sidecar names captured at stop. Bases can change between
+exports. These display annotations never create observed accesses, graph
+edges or labels in the v2 interchange.
 
 #### Physical evidence (version 2)
 
