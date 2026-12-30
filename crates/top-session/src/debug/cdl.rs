@@ -131,10 +131,14 @@ impl Pass {
 
     fn origin(&mut self, event: MdOrigin) {
         let enabled = match event {
+            MdOrigin::SvpWord { .. } => self.mask & top_host_api::MD_SSP1601_TRACE.bits() != 0,
             MdOrigin::Cartridge { req, .. } => self.wants_master(req.master),
             _ => true,
         };
-        let Some(cycle) = self.physical.observe(event, enabled) else {
+        let Some(cycle) = self
+            .physical
+            .observe(event, enabled || md_evidence::shared_write(event))
+        else {
             return;
         };
         let Some(cpu) = cpu_flag(cycle.master).filter(|_| enabled) else {
@@ -568,7 +572,7 @@ impl CdlLog {
         if let (Some(log), Some(events)) = (&mut self.edges, pass.edges) {
             log.discard(events);
         }
-        self.physical.finish(pass.physical, false);
+        self.physical.finish(pass.physical, None);
         pass.ops.clear();
         self.restore_scratch(pass.ops);
     }
@@ -580,7 +584,7 @@ impl CdlLog {
         if let (Some(log), Some(events)) = (&mut self.edges, pass.edges) {
             log.retain(events, cut);
         }
-        self.physical.finish(pass.physical, true);
+        self.physical.finish(pass.physical, Some(self.config));
         // Sort cross-CPU events chronologically so writes before execution (e.g. RAM/Z80 code load)
         // never spuriously trigger MODIFIED_CODE while writes after execution always do.
         pass.ops.sort_unstable_by_key(|op| (op.at, op.ord));

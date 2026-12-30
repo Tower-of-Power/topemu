@@ -763,6 +763,8 @@ pub struct Svp<'a> {
 pub struct Inspection<'a> {
     pub registers: Scalars,
     pub product: u32,
+    /// The fetch cursor can already point at the extension or the next instruction.
+    pub instruction_pc: Option<u16>,
     pub pipeline: &'static str,
     pub opcode: u16,
     /// PM0–4 and EXT5 descriptors as (21-bit word cursor, mode).
@@ -792,6 +794,18 @@ impl Svp<'_> {
         Inspection {
             registers: *s,
             product: self.product(),
+            instruction_pc: match s.pipe.phase {
+                Phase::Reset | Phase::Delay => None,
+                Phase::Boundary | Phase::Opcode => Some(s.pc),
+                Phase::Extension | Phase::Speculate | Phase::ProgramData => {
+                    Some(s.pc.wrapping_sub(1))
+                }
+                Phase::Execute | Phase::Write => {
+                    Some(s.pc.wrapping_sub(
+                        1 + u16::from(dsp::Op::decode(s.pipe.opcode).has_extension()),
+                    ))
+                }
+            },
             pipeline: match s.pipe.phase {
                 Phase::Reset => "reset",
                 Phase::Boundary => "boundary",

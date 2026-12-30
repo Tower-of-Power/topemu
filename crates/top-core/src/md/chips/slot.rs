@@ -284,18 +284,10 @@ fn svp_cheat(
     req: &CycleReq,
     sample: top_svp::HostResponse,
 ) -> top_svp::HostResponse {
-    let Some(patches) = cart.map(top_cart::Cartridge::cheats) else {
-        return sample;
-    };
-    if patches.rom_is_empty()
-        || !sample.acknowledged
-        || sample.mask == 0
-        || req.kind.is_write()
-        || req.addr > 0x1f_ffff
-    {
+    if !sample.acknowledged || sample.mask == 0 {
         return sample;
     }
-    let Some(word) = patches.rom_word(req.addr & !1) else {
+    let Some(word) = svp_patch(cart, req) else {
         return sample;
     };
     let data = if req.size == Size::Byte {
@@ -304,4 +296,12 @@ fn svp_cheat(
         word
     };
     top_svp::HostResponse { data, ..sample }
+}
+
+pub(super) fn svp_patch(cart: Option<&top_cart::Cartridge>, req: &CycleReq) -> Option<u16> {
+    let patches = cart?.cheats();
+    if patches.rom_is_empty() || req.kind.is_write() || req.addr > 0x1f_ffff {
+        return None;
+    }
+    patches.rom_word(req.addr & !1)
 }

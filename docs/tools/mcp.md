@@ -1118,18 +1118,44 @@ and debugger access. They never step the DSP or acknowledge a port.
 
 - `md.svp_state {}` returns raw registers, stack, pipeline phase, mailbox,
   PMC and per-direction descriptors (PM0–4 then EXT5). PC and cursors count
-  words. PC can already point past a fetched opcode. `store_bytes` gives
+  words. `pc` is the raw fetch cursor. `instruction_pc` is the start of the
+  current instruction, or null if the pipeline no longer identifies it.
+  `store_bytes` gives
   physical sizes with `null` for absent IROM.
 - `memory.svp_read {"store":"cart","offset":"$800","length":4}` reads
   big-endian bytes from `iram`, `irom`, `cart` (external ROM window), `data`
-  (RAM0 then RAM1) or shared `dram`. Byte offset defaults to 0 and length
+  (RAM0 then RAM1), either 512-byte bank (`ram0`, `ram1`) or shared `dram`.
+  Byte offset defaults to 0 and length
   to 16 (1–65536). The whole range must exist.
 - `disasm.ssp1601 {"address":"$0400","count":16}` lists from a 16-bit
   **word** address (default PC), wrapping at $FFFF. Count defaults to 16
   (1–4096). IRAM ends at $03FF, cart starts at byte $800, and IROM starts
   at $FC00. Missing bytes stop the listing with `truncated` or refuse it
   if no complete row exists. Boot substitutions never stand in for IROM.
-  Each row gives `pc`, `hex`, `instruction` and an optional static `target`.
+  Each row gives `pc`, `hex`, `instruction`, an optional static `target` and
+  `words` with the store and byte offset of each word. The default is the
+  instruction start when known, otherwise the raw cursor.
+
+On Mega Drive and Mode 1 Mega CD with an SVP cartridge, select
+`{"cpu":"ssp1601"}` in `trace.enable`, `trace.get` and `cdl.start`. Trace
+timestamps mark the first fetch clock. The PC counts words and the opcode
+string contains big-endian bytes. A cut can leave zero or two bytes until
+the remaining word arrives. The trace context identifies the opcode store.
+Use `md.svp_state` for registers. The trace has no SSP1601 register snapshot.
+
+Use `cdl.get`, `cdl.export` or `disasm.export` with
+`{"version":2,"cpu":"ssp1601"}` to inspect physical coverage. The snapshot
+lists the cartridge, IRAM, supplied IROM, RAM0, RAM1 and shared DRAM.
+Logical addresses for producer 7 count two-byte words. The first opcode
+byte is code and the other instruction bytes are operands. Fetches use
+the actual backing at each word, including instructions spanning stores.
+Synthetic bootstrap constants have no physical ROM backing. Executing
+changed IRAM seals a new generation. An unavailable image is reported as
+loss. For shared DRAM, omit `cpu` from both `cdl.start` and the export
+to capture and see both processors. The snapshot's producer IDs distinguish
+main 68000 and DSP accesses.
+Mode 1 adds these stores to the Mega CD CPU log. The legacy CDL maps
+cover the 68000 and Z80 processors. Use v2 for DSP attribution.
 
 ### Mega Drive sound driver
 
@@ -2267,7 +2293,7 @@ require a game started with Accurate. The available tools depend on the system.
 | Mega Drive, PC Engine, PC-FX, Game Boy, Game Boy Advance, Neo Geo, Neo Geo CD, Neo Geo Pocket, Atari 2600, Atari 5200, Atari Lynx | Breakpoints, watchpoints, steps, trace, code and data log |
 | Atari 7800 | Breakpoints, watchpoints and steps. No generic trace or code and data log. |
 | Master System, Game Gear, Jaguar | Breakpoints, watchpoints and steps. No trace or code and data log. |
-| Mega CD | Main 68000, Z80 and sub 68000: breakpoints, watchpoints, instruction and field steps, trace and memory writes to RAM. Physical CDL v2 includes Word RAM and its device writers. Observed transfers cover all three CPUs. Mega LD has no debugger. |
+| Mega CD | The main 68000, Z80 and sub 68000 support breakpoints, watchpoints, instruction and field steps, trace and memory writes to RAM. Physical CDL v2 includes Word RAM and its device writers. Observed transfers cover all three CPUs. Mode 1 SVP cartridges also support SSP1601 stops, steps, trace and physical CDL v2. Mega LD has no debugger. |
 | 32X cartridge | Registers, current instruction, storage reads, disassembly, breakpoints, read and write watchpoints and instruction steps on the Main 68000, Z80 and both SH-2s. Bounded instruction trace on any set of the four. Memory writes to SDRAM and the frame buffer page being drawn. Physical code and data log, observed transfers on all four CPUs, DREQ FIFO and SH-2 DMAC provenance. |
 | 32X CD | Breakpoints, read and write watchpoints and steps on the main 68000, Z80, sub 68000 and both SH-2s. Bounded instruction trace on any set of the five. A cache miss can stop on a neighbouring address as the processor fills a 16-byte line. Integrity mode and CartFX-HUR disable the probe. Only physical Sub 68000 PRG RAM accepts writes. Exact supports physical CDL v2 and observed transfers on all five CPUs, plus Word RAM device writers. |
 | SNES | S-CPU and SPC700: breakpoints, watchpoints, steps, trace, code and data log, except `line`, `beam` and `source` steps. Cartridge processors: execution breakpoints on all but the SGB's, steps on the DSP-n, Cx4 and ST018, `run_to` also on the Super FX, and trace on the SA-1. |

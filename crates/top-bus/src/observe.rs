@@ -284,10 +284,48 @@ impl Sh2Origin {
     }
 }
 
+/// Physical byte stores and granted words of the SVP cartridge.
+pub mod svp {
+    use super::StoreId;
+    pub const IRAM: StoreId = StoreId(20);
+    pub const IROM: StoreId = StoreId(21);
+    pub const RAM0: StoreId = StoreId(22);
+    pub const RAM1: StoreId = StoreId(23);
+    pub const DRAM: StoreId = StoreId(24);
+    pub const PROGRAM: StoreId = StoreId(2);
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub enum Access {
+        Opcode,
+        Extension,
+        Read,
+        Write,
+    }
+
+    /// The logical address counts words. Physical offsets count bytes.
+    /// A synthetic bootstrap constant has no backing store.
+    #[derive(Clone, Copy, Debug)]
+    pub struct Word {
+        pub access: Access,
+        pub address: u32,
+        pub store: Option<StoreId>,
+        pub offset: u32,
+        pub data: u16,
+    }
+}
+
 /// Inputs to the MD observer's private fetch shadow. A transaction sequence
 /// identifies a receipt only until that CPU's next bus operation.
 #[derive(Clone, Copy, Debug)]
 pub enum MdOrigin {
+    SvpStart {
+        at: u64,
+        pc: u16,
+    },
+    SvpWord {
+        at: u64,
+        word: svp::Word,
+    },
     /// A sampled CPU beat. Mega CD also uses this lane protocol for
     /// on-board storage, retaining the issuing CPU's logical address.
     Cartridge {

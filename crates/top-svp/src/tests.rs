@@ -1637,3 +1637,93 @@ fn instruction_start_excludes_reset_halt_interrupt_and_fetch_retries() {
     assert_eq!(tick(&mut s), Event::Interrupt(0));
     assert_eq!(s.instruction_start(), Some(0xfc10));
 }
+
+#[test]
+fn observed_words_exclude_denied_retries_and_speculative_program_reads() {
+    use top_bus::observe::svp::{Access, DRAM, IROM, PROGRAM};
+    let irom = media(&[0x00cc, 0x4a30]);
+    let mut rom = std::vec![0; 0x1f802];
+    put(&mut rom, 0xfc00, 0xaabb);
+    let mut s = start(&irom, &rom, Config::BASELINE);
+    pm_program(&mut s, 0xc, 0xfc00, 0, false);
+    pm_program(&mut s, 0xc, 3, 0x0818, true);
+    let mut words = Vec::new();
+    let mut record =
+        |w: top_bus::observe::svp::Word| words.push((w.access, w.store, w.offset, w.data));
+    assert!(matches!(
+        s.clock_observed(u64::MAX, false, |r| r.kind == CycleKind::Read, &mut record),
+        Event::Waiting(_)
+    ));
+    assert!(matches!(
+        s.clock_observed(u64::MAX, false, |_| true, &mut record),
+        Event::Instruction { .. }
+    ));
+    s.s.a = 0xfc00_0000;
+    for _ in 0..3 {
+        s.clock_observed(u64::MAX, false, |_| true, &mut record);
+    }
+    assert_eq!(
+        words,
+        [
+            (Access::Opcode, Some(IROM), 0, 0x00cc),
+            (Access::Read, Some(PROGRAM), 0x1f800, 0xaabb),
+            (Access::Write, Some(DRAM), 6, 0xaabb),
+            (Access::Opcode, Some(IROM), 2, 0x4a30),
+            (Access::Read, Some(IROM), 0, 0x00cc),
+        ]
+    );
+}
+
+#[test]
+fn observed_overlay_and_host_aliases_use_physical_byte_offsets() {
+    use top_bus::observe::{
+        MdCartByte,
+        svp::{Access, DRAM, PROGRAM},
+    };
+    let mut rom = std::vec![0; 0x20000];
+    put(&mut rom, 0xfc02, 0x0810);
+    put(&mut rom, 0xfc03, 0x3456);
+    let mut s = Svp::without_irom(
+        Config {
+            host_upper_dram_write: false,
+            ..Config::BASELINE
+        },
+        rom,
+        PATH,
+        0,
+    );
+    assert_eq!(tick(&mut s), Event::Reset);
+    s.s.pc = 0xfc02;
+    let mut words = Vec::new();
+    for _ in 0..11 {
+        s.clock_observed(
+            u64::MAX,
+            true,
+            |_| true,
+            |w| {
+                words.push((w.access, w.store, w.offset, w.data));
+            },
+        );
+    }
+    assert_eq!(
+        words,
+        [
+            (Access::Opcode, Some(PROGRAM), 0x1_f804, 0x0810),
+            (Access::Extension, Some(PROGRAM), 0x1_f806, 0x3456),
+            // The next NOP is a synthetic bootstrap constant, even with overlay enabled.
+            (Access::Opcode, None, 0, 0),
+        ]
+    );
+    for address in [0x30_0101, 0x32_0101, 0x39_0005, 0x3a_0005] {
+        assert!(matches!(
+            s.host_origins(&req(address, CycleKind::Read, Size::Byte, 0))[0],
+            MdCartByte::Storage(DRAM, 0x101)
+        ));
+    }
+    for address in [0x30_0000, 0x39_0005] {
+        assert!(matches!(
+            s.host_origins(&req(address, CycleKind::Write, Size::Byte, 0))[0],
+            MdCartByte::IgnoredWrite
+        ));
+    }
+}
