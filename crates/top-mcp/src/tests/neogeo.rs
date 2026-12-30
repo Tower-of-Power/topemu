@@ -8,6 +8,7 @@
 //!   `trace.disable`) with and without registers, across stepped execution,
 //!   ring-buffer wrap, and deterministic parity vs an untraced twin.
 
+mod ghidra;
 mod provenance;
 
 use std::{

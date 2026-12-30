@@ -27,7 +27,7 @@ pub(crate) const SPACE: Param = Param::new(
 pub(crate) const SCOPE: Param = Param::new(
     "scope",
     Kind::Any,
-    "Mapping with producer, store, logical_start, physical_start, physical_end (exclusive), segment and ordinal. Neo Geo also accepts BANK:ADDR, P:OFFSET, M1:OFFSET, PRG:OFFSET or Z80RAM:OFFSET. Requires cpu.",
+    "Mapping with producer, store, logical_start, physical_start, physical_end (exclusive), segment and ordinal. Neo Geo also accepts BANK:ADDR, P:OFFSET, M1:OFFSET, BIOS:OFFSET, SM1:OFFSET, WORK:OFFSET, CART:OFFSET, PVC:OFFSET, PRG:OFFSET or Z80RAM:OFFSET. Requires cpu.",
 );
 
 const FIELDS: &[Param] = &[
@@ -220,7 +220,7 @@ fn export_json(server: &mut Server, args: &Args) -> Result<Output> {
     let document = session
         .symbols
         .names
-        .export_json(scope)
+        .export_json_with_bank(scope, mapping.and_then(|m| m.bank))
         .map_err(ToolError)?;
     let mut value = json!({
         "format": "json", "omitted": session.symbols.names.mlb_only_rows(scope),
@@ -308,7 +308,9 @@ pub(crate) fn load(server: &mut Server, args: &Args) -> Result<Output> {
             }
             table.names.load(scope, format, origin, input)
         }
-        Import::Json => table.names.load_json(scope, input),
+        Import::Json => table
+            .names
+            .load_json_with_bank(scope, mapping.and_then(|m| m.bank), input),
         Import::Mlb => table
             .names
             .load_mlb(scope, mlb_space(args)?, origin, input)

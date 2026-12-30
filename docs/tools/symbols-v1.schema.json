@@ -38,7 +38,8 @@
         "physical_start": { "$ref": "cdl-v2.schema.json#/$defs/decimal" },
         "physical_end": { "$ref": "cdl-v2.schema.json#/$defs/positive_decimal" },
         "segment": { "$ref": "cdl-v2.schema.json#/$defs/decimal" },
-        "ordinal": { "$ref": "cdl-v2.schema.json#/$defs/decimal" }
+        "ordinal": { "$ref": "cdl-v2.schema.json#/$defs/decimal" },
+        "bank": { "$ref": "cdl-v2.schema.json#/$defs/decimal", "description": "Required for selector-qualified windows, absent otherwise. Mirrored banks can share all other fields." }
       }
     },
     "symbol": {

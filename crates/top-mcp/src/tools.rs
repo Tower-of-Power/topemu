@@ -1342,6 +1342,15 @@ pub(crate) const TOOLS: &[Tool] = &[
         inspect::lspc,
     ),
     tool(
+        "neogeo.ghidra",
+        "Export a byte-free Ghidra memory map for one AES, MVS or Neo Geo CD CPU, including banks or retained generations.",
+        &[
+            Param::new("cpu", Kind::Text, "Select m68k or z80.").required(),
+            Param::new("path", Kind::Text, "Write the JSON recipe locally instead of returning it inline."),
+        ],
+        crate::neo_ghidra::export,
+    ),
+    tool(
         "neogeo.banks",
         "Inspect the active Neo Geo AES/MVS slot, banks, fixed Z80 ROM source, latches and protection without side effects.",
         &[],

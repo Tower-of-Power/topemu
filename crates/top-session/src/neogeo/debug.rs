@@ -446,6 +446,21 @@ impl NeoGeoSession {
         self.debug.analysis_changed(&self.system);
         Ok(())
     }
+
+    fn neogeo_windows(
+        &self,
+        symbols: bool,
+    ) -> Result<Vec<top_host_api::evidence::InstructionMapping>, DebugError> {
+        self.admit_debug()?;
+        let initial;
+        let capture = if let Some(capture) = self.debug.exec.obs.cart.as_deref() {
+            capture
+        } else {
+            initial = super::mapping::Capture::new(&self.system);
+            &initial
+        };
+        Ok(capture.windows(&self.system, symbols))
+    }
 }
 
 impl NeoGeoProbeExt for NeoGeoSession {
@@ -468,15 +483,13 @@ impl NeoGeoProbeExt for NeoGeoSession {
     fn neogeo_rom_windows(
         &self,
     ) -> Result<Vec<top_host_api::evidence::InstructionMapping>, DebugError> {
-        self.admit_debug()?;
-        let initial;
-        let capture = if let Some(capture) = self.debug.exec.obs.cart.as_deref() {
-            capture
-        } else {
-            initial = super::mapping::Capture::new(&self.system);
-            &initial
-        };
-        Ok(capture.rom_windows(&self.system))
+        self.neogeo_windows(false)
+    }
+
+    fn neogeo_symbol_windows(
+        &self,
+    ) -> Result<Vec<top_host_api::evidence::InstructionMapping>, DebugError> {
+        self.neogeo_windows(true)
     }
 
     fn lspc_writes(
