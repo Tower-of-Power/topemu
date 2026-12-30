@@ -48,16 +48,17 @@ pub enum Processor {
 }
 
 impl Board {
-    /// Resolve a decoded bus access. A word strobes both lanes, but
-    /// only the low lane selects the PSG or PCM chip. Keep the operand
-    /// address unchanged for display and user symbol lookup.
+    /// Resolve a decoded bus access. A word strobes both lanes, and so
+    /// does each half of a long, but only the low lane selects the PSG or
+    /// PCM chip. Keep the operand address unchanged for display and user
+    /// symbol lookup.
     #[must_use]
     pub fn access_name(self, cpu: Processor, address: u32, width: Option<Width>) -> Option<String> {
         let low_port = matches!(
             (cpu, address),
             (Processor::Main, 0xc0_0010..=0xc0_0017) | (Processor::Sub, 0xff_0000..=0xff_3fff)
         );
-        let lane = if low_port && width == Some(Width::Word) {
+        let lane = if low_port && matches!(width, Some(Width::Word | Width::Long)) {
             address | 1
         } else {
             address
@@ -457,7 +458,7 @@ mod tests {
     }
 
     #[test]
-    fn only_word_accesses_reach_low_byte_ports_at_even_addresses() {
+    fn wide_accesses_reach_low_byte_ports_at_even_addresses() {
         let board = Board {
             cd: true,
             mars: false,
@@ -473,6 +474,16 @@ mod tests {
                 let (at, access) = decoded[0];
                 assert_eq!(board.access_name(cpu, at, access).as_deref(), expected);
             }
+            let mut bytes = [0x23, 0xfc, 0, 0x80, 0, 0x80, 0, 0, 0, 0]; // MOVE.L #$00800080,(xxx).L
+            bytes[6..].copy_from_slice(&address.to_be_bytes());
+            let decoded = operands(cpu, 0x100, &bytes);
+            assert_eq!(decoded, [(address, Some(Width::Long))]);
+            assert_eq!(
+                board
+                    .access_name(cpu, address, Some(Width::Long))
+                    .as_deref(),
+                Some(name)
+            );
             assert_eq!(board.name(cpu, address), None);
             assert_eq!(board.name(cpu, address + 1).as_deref(), Some(name));
         }

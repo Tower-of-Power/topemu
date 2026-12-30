@@ -114,7 +114,7 @@ impl QualifiedSymbols {
             ));
         }
         let loaded = notes.len();
-        self.remove_user_labels(scope);
+        self.remove_user_labels(&BTreeSet::from([scope]));
         for note in &notes {
             if let Some(name) = &note.name {
                 self.insert(note.at, LabelKind::ScopedUser, name, origin);
@@ -127,6 +127,7 @@ impl QualifiedSymbols {
                 bytes: text.len(),
                 lines: SourceLines::linear(),
                 notes,
+                sizes: BTreeMap::new(),
             },
         );
         Ok(MlbImport { loaded, skipped })
