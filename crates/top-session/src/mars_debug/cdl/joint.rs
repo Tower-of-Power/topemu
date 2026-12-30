@@ -132,6 +132,51 @@ impl<M: top_state::Stateful> MarsDebugger<M, true> {
 }
 
 impl NativeSession<S32xCd> {
+    pub(crate) fn joint_pins(&self) -> Result<&cd::Pins, DebugError> {
+        let log = self.joint_log()?;
+        let view = log.view()?;
+        let capture = log.capture.as_ref().ok_or(DebugError::Unavailable)?;
+        let History::Joint { through, pins } = &log.history else {
+            unreachable!()
+        };
+        if through.is_some_and(|at| at != self.cut()) {
+            return Err(DebugError::Unavailable);
+        }
+        let epoch = self
+            .staging
+            .debugger
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?
+            .cdl_epoch;
+        let stores = [
+            md::WORK,
+            md::ZRAM,
+            md::PRG,
+            md::WORD,
+            S32xCd::adapter_store(SDRAM),
+            S32xCd::adapter_store(super::ARRAY[0]),
+            S32xCd::adapter_store(super::ARRAY[1]),
+        ];
+        pins.get_or_init(|| {
+            cd::Pins::cd(
+                &self.system,
+                &crate::debug::md_overlays::Journal {
+                    view,
+                    private: capture.run.journal.excluded_writes(),
+                    write_gaps: capture.run.journal.write_gaps(),
+                    sparse: &log.sparse,
+                    cut: self.system.cut(),
+                    epoch,
+                    stores: &stores,
+                },
+                &capture.run,
+                None,
+            )
+        })
+        .as_ref()
+        .map_err(|&error| error)
+    }
+
     pub(crate) fn joint_edge_cut(&self) -> Result<top_host_api::MdEdgeCut<'_>, DebugError> {
         self.admit_x32cd_debugger()?;
         self.staging
@@ -194,16 +239,8 @@ impl PhysicalEvidence for NativeSession<S32xCd> {
     }
 
     fn freeze(&self) -> Result<EvidenceCut<'_>, DebugError> {
-        let log = self.joint_log()?;
-        let view = log.view()?;
-        let capture = log.capture.as_ref().ok_or(DebugError::Unavailable)?;
-        let History::Joint { through, pins } = &log.history else {
-            unreachable!()
-        };
-        if through.is_some_and(|at| at != self.cut()) {
-            return Err(DebugError::Unavailable);
-        }
-        let pins = pins.get_or_init(|| cd::Pins::new(&self.system, view, &capture.run));
+        let view = self.joint_log()?.view()?;
+        let pins = self.joint_pins()?;
         let access = self
             .staging
             .debugger

@@ -1194,7 +1194,8 @@ fn peer_cdl_follows_sh_cart_reads_through_private_ram_to_sdram_code() {
         let code = [
             0xd105_u16, 0xd206, // R1 = private array, R2 = cartridge (cache through).
             0x6322, 0x2132, 0x6412, // Copy a cartridge long to the array and read it back.
-            0xd505, 0xd605, 0x2562, // Copy the loop to this CPU's SDRAM location.
+            0xd505, 0xd605, 0x2532,
+            0x2562, // Install the cartridge long, then replace it with the loop.
             0x452b, 0x0009, // JMP @R5 / NOP.
         ];
         for (pair, word) in rom[8..].chunks_exact_mut(2).zip(code) {
@@ -1205,9 +1206,11 @@ fn peer_cdl_follows_sh_cart_reads_through_private_ram_to_sdram_code() {
         rom[0x28..0x2c].copy_from_slice(&(0x2600_0000 + offset).to_be_bytes());
         rom[0x2c..0x30].copy_from_slice(&0xaffe_0009_u32.to_be_bytes());
     }
+    // Halt the sound CPU so its store loop cannot evict the earlier SDRAM image.
+    let cartridge = stops::cartridge_with_z80(&[0x76]);
     let mut session = MdSettings::default()
         .load_s32x_profile::<true>(
-            &stops::cartridge(),
+            &cartridge,
             Format::Raw,
             Box::default(),
             bios,
@@ -1225,13 +1228,23 @@ fn peer_cdl_follows_sh_cart_reads_through_private_ram_to_sdram_code() {
     assert_eq!(run(&mut session), RunOutcome::FrameDone);
     let probe = session.probe().unwrap();
     let cut = probe.md_ext().unwrap().md_edge_cut().unwrap();
+    let history = probe.md_ext().unwrap().md_overlays().unwrap();
     for (i, cpu, offset) in [(0, 3, 0x100), (1, 4, 0x200)] {
+        let installs: Vec<_> = history
+            .images
+            .iter()
+            .filter(|im| im.span.store == SDRAM && im.span.start == offset)
+            .collect();
+        assert_eq!(installs.len(), 2, "{installs:?}");
+        assert_ne!(installs[0].generation, installs[1].generation);
+        assert_eq!(installs[0].bytes, cartridge[0x200..0x204]);
+        assert_eq!(installs[1].bytes, [0xaf, 0xfe, 0, 9]);
         assert!(
             cut.edges
                 .iter()
                 .any(|e| e.key.origin.scope().plane().producer.0 == cpu
-                    && e.key.origin.logical() == 0x18
-                    && e.delay_slot.is_some_and(|slot| slot.logical() == 0x1a)
+                    && e.key.origin.logical() == 0x1a
+                    && e.delay_slot.is_some_and(|slot| slot.logical() == 0x1c)
                     && e.key.destination.scope().plane().store == SDRAM
                     && e.key.destination.physical_offset() == offset)
         );
@@ -1462,6 +1475,24 @@ fn indexed_jump_requires_the_z80_opcode_after_the_prefix() {
             .edges
             .iter()
             .any(|edge| edge.key.origin.logical() == 4 && edge.key.destination.logical() == 8);
+        // The Main CPU upload fills the sparse history before JP (IX).
+        // Its whole-store transfer proof must not invent an overlay.
+        let history = probe.md_ext().unwrap().md_overlays().unwrap();
+        assert!(history.lost_continuity);
+        assert!(
+            cut.view
+                .records()
+                .iter()
+                .zip(&cut.origins)
+                .any(|(row, origin)| {
+                    row.logical == 4
+                        && matches!(
+                            row.kind,
+                            top_host_api::evidence::EvidenceKind::Instruction { .. }
+                        )
+                        && origin.generation.is_none()
+                })
+        );
         assert_eq!(observed, expected);
         assert_eq!(cut.unavailable, u64::from(!expected));
     }

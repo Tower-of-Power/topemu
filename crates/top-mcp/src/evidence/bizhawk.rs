@@ -30,8 +30,7 @@ use std::{num::NonZeroU8, sync::OnceLock};
 use top_host_api::{
     CdlFlags, DebugError, DmaKind, MdProbeExt, MdSaveWindow, Probe,
     evidence::{
-        EvidenceBacking, EvidencePlane, ProducerDescriptor, ProducerId, ProducerKind,
-        StoreDescriptor, StoreId,
+        EvidenceBacking, EvidencePlane, ProducerDescriptor, ProducerId, ProducerKind, StoreId,
     },
 };
 
@@ -42,19 +41,6 @@ const CART: StoreId = StoreId(2);
 const WORK: StoreId = StoreId(3);
 const ZRAM: StoreId = StoreId(4);
 const SAVE: StoreId = StoreId(8);
-
-const RAM_STORES: [StoreDescriptor; 2] = [
-    StoreDescriptor {
-        id: WORK,
-        name: "Work RAM",
-        byte_len: 65536,
-    },
-    StoreDescriptor {
-        id: ZRAM,
-        name: "Sound RAM",
-        byte_len: 8192,
-    },
-];
 
 #[derive(PartialEq)]
 pub(super) struct Profile {
@@ -151,14 +137,9 @@ pub(super) fn native(probe: &dyn Probe) -> Result<Option<Frozen>> {
         Err(error) => return Err(error.into()),
     };
     check_access(&cut.access)?;
-    let mut stores = cut.cartridge.stores().to_vec();
-    stores.extend(RAM_STORES);
-    stores.sort_by_key(|s| s.id);
+    let stores = cut.cartridge.stores().to_vec();
     let mut producers = cut.cartridge.producers().to_vec();
     let mut planes = cut.cartridge.planes().to_vec();
-    for producer in [MAIN, SOUND] {
-        planes.extend([WORK, ZRAM].map(|store| EvidencePlane { producer, store }));
-    }
     let mut losses = super::Losses::new();
     if cut.cartridge_discontinuities != 0 {
         losses.insert(
@@ -214,24 +195,25 @@ pub(super) fn native(probe: &dyn Probe) -> Result<Option<Frozen>> {
         projection: OnceLock::new(),
         analysis: None,
         data: Prefix {
-            neo: None,
-            omitted_labels: 0,
-            md: None,
             gen_profile: Some(Profile {
                 save: md.md_save_window(),
                 native: Some(native),
             }),
+            neo: None,
+            omitted_labels: 0,
+            md: None,
             cut: cut.cut,
             mapping: 0,
             symbols: 0,
             producers,
             stores,
             planes,
-            dropped: cut.cartridge.dropped,
             records: vec![],
+            dropped: cut.cartridge.dropped,
             origins: vec![],
             images: vec![],
             overlays: Overlays::new(),
+            md_history: None,
             qualified: std::collections::BTreeMap::new(),
             edges: vec![],
             edge_evictions: 0,
@@ -317,8 +299,12 @@ impl Writer {
             let generations: Vec<_> = prefix
                 .images
                 .iter()
-                .filter(|i| i.store == id && filter.generation.is_none_or(|g| g == i.generation))
-                .map(|i| i.generation.to_string())
+                .map(|i| (i.store, i.generation))
+                .chain(prefix.overlays.keys().copied())
+                .filter(|&(store, generation)| {
+                    store == id && filter.generation.is_none_or(|g| g == generation)
+                })
+                .map(|(_, generation)| generation.to_string())
                 .collect();
             losses.add(
                 "generation",
@@ -491,32 +477,21 @@ pub(super) fn capture_losses(prefix: &Prefix) -> super::Losses {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use top_host_api::evidence::StoreDescriptor;
 
     fn prefix() -> Prefix {
         Prefix {
-            neo: None,
-            omitted_labels: 0,
-            md: None,
             gen_profile: Some(Profile {
                 save: None,
                 native: None,
             }),
+            neo: None,
+            omitted_labels: 0,
+            md: None,
             cut: top_host_api::Time::md(0),
             mapping: 0,
             symbols: 0,
             producers: vec![],
-            planes: vec![],
-            records: vec![],
-            dropped: 0,
-            origins: vec![],
-            images: vec![],
-            overlays: Overlays::new(),
-            qualified: std::collections::BTreeMap::new(),
-            edges: vec![],
-            edge_evictions: 0,
-            edge_losses: 0,
-            unavailable_edges: 0,
-            fetched: top_host_api::Ym2610ReadCoverage::default(),
             stores: [(CART, 2), (WORK, 65536), (ZRAM, 8192)]
                 .map(|(id, byte_len)| StoreDescriptor {
                     id,
@@ -524,6 +499,19 @@ mod tests {
                     byte_len,
                 })
                 .to_vec(),
+            planes: vec![],
+            records: vec![],
+            dropped: 0,
+            origins: vec![],
+            images: vec![],
+            overlays: Overlays::new(),
+            md_history: None,
+            qualified: std::collections::BTreeMap::new(),
+            edges: vec![],
+            edge_evictions: 0,
+            edge_losses: 0,
+            unavailable_edges: 0,
+            fetched: top_host_api::Ym2610ReadCoverage::default(),
         }
     }
 

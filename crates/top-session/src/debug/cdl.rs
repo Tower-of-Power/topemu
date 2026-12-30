@@ -465,10 +465,12 @@ impl CdlLog {
             .map_or(0, <[u8]>::len)
             .min(MAX_CDL_SRAM_BYTES);
         Ok(Self {
-            config,
-            epoch,
             since: system.cut().edge,
             cartridge_discontinuities: 0,
+            config,
+            epoch,
+            physical,
+            edges,
             rom: vec![CdlFlags::NONE; rom_len],
             work_ram: vec![CdlFlags::NONE; WORK_RAM_BYTES],
             sound_ram: vec![CdlFlags::NONE; SOUND_RAM_BYTES],
@@ -479,8 +481,6 @@ impl CdlLog {
                 ]
             }),
             sram: (sram_len > 0).then(|| vec![CdlFlags::NONE; sram_len]),
-            physical,
-            edges,
             ram_code_writes: 0,
             in_flight_m68k: None,
             in_flight_z80: None,
@@ -490,7 +490,14 @@ impl CdlLog {
 
     pub(super) fn planes(&self) -> Vec<top_host_api::MdCdlPlane<'_>> {
         use top_core::observe::mars::{SOUND, WORK};
-        let mut planes: Vec<_> = self.physical.sparse.populated().collect();
+        // The journal now includes RAM too. GEN keeps the dense planes
+        // across cartridge history resets, so include each RAM role once.
+        let mut planes: Vec<_> = self
+            .physical
+            .sparse
+            .populated()
+            .filter(|page| !matches!(page.store, WORK | SOUND))
+            .collect();
         for (cpu, ram) in md_evidence::CPUS.iter().zip(&self.ram_planes) {
             for (store, flags) in [WORK, SOUND].into_iter().zip(ram) {
                 planes.push(top_host_api::MdCdlPlane {

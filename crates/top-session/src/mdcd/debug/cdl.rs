@@ -6,7 +6,8 @@ use super::{
     CD_BRAM_SPACE, PRG_RAM_SPACE, SRAM_SPACE, TRACE, WORD_RAM_SPACE, WORK_RAM_SPACE, Z80_RAM_SPACE,
     address_mask, slot_of,
 };
-pub(crate) use crate::debug::svp_evidence::Pins;
+use crate::debug::md_overlays::Journal;
+pub(crate) use crate::debug::md_overlays::Pins;
 use crate::{
     NativeSession, SparseCdl,
     debug::{
@@ -203,6 +204,7 @@ struct WordMapping {
     ordinal: u32,
     producer: ProducerId,
     masks: [u8; 2],
+    packed: [u8; 2],
 }
 
 impl WordMapping {
@@ -222,7 +224,8 @@ const _: () = assert!(
     EDGE_LIMIT <= LIMIT
         && SparseCdl::MAX_PAYLOAD_BYTES + MAX_VIEW_BYTES
             - (MAX_RECORDS - EDGE_LIMIT) * size_of::<EvidenceRecord>()
-            + EDGE_LIMIT * (size_of::<WordMapping>() + size_of::<EvidenceOrigin>())
+            + EDGE_LIMIT
+                * (size_of::<WordMapping>() + size_of::<EvidenceOrigin>() + size_of::<bool>())
             + expansion_edges::BUDGET
             + 64 * 1024
             <= MAX_BYTES
@@ -276,7 +279,7 @@ impl Run {
     ) {
         self.mappings.sort_unstable_by_key(WordMapping::key);
         self.journal
-            .retain_cd(|a, b| system.order(a, b), sparse, included);
+            .retain_selected(|a, b| system.order(a, b), sparse, included);
     }
 
     pub fn mark(&self) -> Mark {
@@ -324,11 +327,15 @@ impl Run {
             // The bridge appends a Z80 read only when its role is known.
             self.sound_split = true;
         } else {
-            self.remember(before, access.lanes.map(|lane| lane.map_or(0, |l| l.mask)));
+            self.remember(
+                before,
+                access.lanes.map(|lane| lane.map_or(0, |l| l.mask)),
+                access.lanes.map(|lane| lane.map_or(0, |l| l.packed)),
+            );
         }
     }
 
-    fn remember(&mut self, before: usize, masks: [u8; 2]) {
+    fn remember(&mut self, before: usize, masks: [u8; 2], packed: [u8; 2]) {
         if let Some(first) = self.journal.records().get(before) {
             let key = first.part.event;
             self.mappings.push(WordMapping {
@@ -336,11 +343,12 @@ impl Run {
                 ordinal: key.ordinal,
                 producer: key.producer,
                 masks,
+                packed,
             });
         }
     }
 
-    fn mapping_mask(&self, row: &EvidenceRecord) -> Option<u8> {
+    fn mapping(&self, row: &EvidenceRecord) -> Option<(u8, u8)> {
         if !matches!(row.backing, EvidenceBacking::Physical(span) if span.store == WORD) {
             return None;
         }
@@ -353,7 +361,11 @@ impl Run {
         self.mappings
             .binary_search_by_key(&lookup, WordMapping::key)
             .ok()
-            .map(|i| self.mappings[i].masks[part.byte as usize])
+            .map(|i| {
+                let m = &self.mappings[i];
+                let lane = part.byte as usize;
+                (m.masks[lane], m.packed[lane])
+            })
     }
 
     pub fn origin(&mut self, event: MdOrigin) {
@@ -378,7 +390,7 @@ impl Run {
             .journal
             .observe(event, enabled || md::shared_write(event));
         if finish && core::mem::take(&mut self.sound_split) {
-            self.remember(before, [0xff; 2]);
+            self.remember(before, [0xff; 2], [0; 2]);
         }
     }
 
@@ -489,7 +501,7 @@ impl Log {
         self.stopped().config
     }
 
-    fn view(&self) -> Result<EvidenceView<'_>, DebugError> {
+    pub(super) fn view(&self) -> Result<EvidenceView<'_>, DebugError> {
         self.stopped().journal.view(&self.sparse)
     }
 
@@ -597,9 +609,6 @@ fn space_of(store: StoreId) -> Option<AddressSpace> {
     STORES.iter().find(|s| s.0 == store).map(|s| s.1)
 }
 
-// ADR-0085 pins images only at export. Keep the latest installation of
-// each byte. Superseded bytes and stale prefetches are reported as losses
-// instead of disassembling them from a different image.
 fn still_current(system: &impl CdBoard, write: EvidenceKey, row: &EvidenceRecord) -> bool {
     // Reads sample before writes at the same instant. Instructions belong
     // to their fetch, even across a stop or a change of view.
@@ -622,35 +631,51 @@ fn portions(store: StoreId, mask: u8) -> impl Iterator<Item = u8> {
 }
 
 impl Pins {
-    pub(crate) fn new(system: &impl CdBoard, view: EvidenceView<'_>, run: &Run) -> Self {
-        let unknown = EvidenceOrigin {
-            generation: None,
-            mapping_revision: None,
+    pub(crate) fn cd(
+        system: &impl CdBoard,
+        input: &Journal<'_>,
+        run: &Run,
+        cartridge: Option<svp_evidence::Pins>,
+    ) -> Result<Self, DebugError> {
+        let attached = cartridge.is_some();
+        let mut snapshot = cartridge.unwrap_or_else(|| {
+            let unknown = EvidenceOrigin {
+                generation: None,
+                mapping_revision: None,
+            };
+            svp_evidence::Pins {
+                images: Vec::new(),
+                origins: vec![unknown; input.view.records().len()],
+            }
+        });
+        run.pin_cd(system, input.view, attached, &mut snapshot);
+        let svp_evidence::Pins {
+            images,
+            mut origins,
+        } = snapshot;
+        let edge_current = if run.edges.is_some() {
+            origins
+                .iter()
+                .map(|origin| origin.generation.is_some())
+                .collect()
+        } else {
+            Vec::new()
         };
-        let mut pins = Self {
-            images: Vec::new(),
-            origins: vec![unknown; view.records().len()],
-        };
-        run.pin_cd(system, view, false, &mut pins);
-        pins
-    }
-}
-
-impl Log {
-    fn pins(&self, system: &System<MdCd>, view: EvidenceView<'_>) -> Result<Pins, DebugError> {
-        let Some(chip) = system.debug_svp() else {
-            return Ok(Pins::new(system, view, self.stopped()));
-        };
-        let svp = crate::debug::svp_view(system.cut(), Some(chip))?;
-        let mut pins = svp_evidence::pins(
-            &self.sparse,
-            view,
-            &self.initial_iram,
-            &svp,
-            self.stopped().journal.writes(system),
+        let overlays = input.resolve(
+            &mut origins,
+            |a, b| system.order(a, b),
+            |a, b| system.compare(a, b),
+            |row| {
+                run.mapping(row)
+                    .and_then(|(mask, packed)| (mask != 0xff).then_some(packed))
+            },
         )?;
-        self.stopped().pin_cd(system, view, true, &mut pins);
-        Ok(pins)
+        Ok(Self {
+            images,
+            origins,
+            overlays,
+            edge_current,
+        })
     }
 }
 
@@ -662,9 +687,9 @@ impl Run {
         system: &impl CdBoard,
         view: EvidenceView<'_>,
         attached: bool,
-        pins: &mut Pins,
+        pins: &mut svp_evidence::Pins,
     ) {
-        let Pins { images, origins } = pins;
+        let svp_evidence::Pins { images, origins } = pins;
         let journal = &self.journal;
         let cart = |store| attached && svp_evidence::cartridge(store);
         for store in view.stores().iter().filter(|store| !cart(store.id)) {
@@ -686,7 +711,7 @@ impl Run {
             };
             if kind.is_write() && !cart(span.store) {
                 let event = row.part.event;
-                for lane in portions(span.store, self.mapping_mask(row).unwrap_or(0xff)) {
+                for lane in portions(span.store, self.mapping(row).map_or(0xff, |m| m.0)) {
                     let last = latest
                         .entry((span.store, span.start, lane))
                         .or_insert(event);
@@ -710,7 +735,7 @@ impl Run {
                     .iter()
                     .find(|im| im.store == span.store)
                     .expect("declared store");
-                let mapping = self.mapping_mask(row);
+                let mapping = self.mapping(row).map(|m| m.0);
                 let mask = mapping.unwrap_or(0xff);
                 let current = journal.complete_writes(span.store)
                     && portions(span.store, mask).all(|lane| {
@@ -746,6 +771,52 @@ impl Run {
 }
 
 impl NativeSession<MdCd> {
+    pub(super) fn cd_pins(&self) -> Result<&Pins, DebugError> {
+        let log = self.cd_log()?;
+        if log.has_gap(self.system.cut()) {
+            return Err(DebugError::Unavailable);
+        }
+        let view = log.view()?;
+        let epoch = self
+            .staging
+            .debug
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?
+            .cdl_epoch;
+        let run = log.stopped();
+        log.frozen
+            .get_or_init(|| {
+                let cartridge = if let Some(chip) = self.system.debug_svp() {
+                    let svp = crate::debug::svp_view(self.system.cut(), Some(chip))?;
+                    Some(svp_evidence::pins(
+                        &log.sparse,
+                        view,
+                        &log.initial_iram,
+                        &svp,
+                        run.journal.writes(&self.system),
+                    )?)
+                } else {
+                    None
+                };
+                Pins::cd(
+                    &self.system,
+                    &Journal {
+                        view,
+                        private: run.journal.excluded_writes(),
+                        write_gaps: run.journal.write_gaps(),
+                        sparse: &log.sparse,
+                        cut: self.system.cut(),
+                        epoch,
+                        stores: &[WORK, ZRAM, PRG, WORD],
+                    },
+                    run,
+                    cartridge,
+                )
+            })
+            .as_ref()
+            .map_err(|&error| error)
+    }
+
     pub(super) fn cd_log(&self) -> Result<&Log, DebugError> {
         self.admit_debugger()?;
         self.staging
@@ -763,15 +834,8 @@ impl PhysicalEvidence for NativeSession<MdCd> {
 
     fn freeze(&self) -> Result<EvidenceCut<'_>, DebugError> {
         let log = self.cd_log()?;
-        if log.has_gap(self.system.cut()) {
-            return Err(DebugError::Unavailable);
-        }
+        let pins = self.cd_pins()?;
         let view = log.view()?;
-        let pins = log
-            .frozen
-            .get_or_init(|| log.pins(&self.system, view))
-            .as_ref()
-            .map_err(|error| *error)?;
         let debug = self.staging.debug.as_ref().ok_or(DebugError::Unavailable)?;
         Ok(EvidenceCut {
             view,

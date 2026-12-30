@@ -1197,6 +1197,10 @@ impl<const PEER: bool> MdProbeExt for NativeSession<top_core::S32xProfile<false,
             .map(crate::debug::save_window)
     }
 
+    fn md_overlays(&self) -> Result<top_host_api::MdOverlays, DebugError> {
+        Ok(self.mars_pins()?.overlays.clone())
+    }
+
     fn md_start_edges(&mut self, config: top_host_api::CdlConfig) -> Result<(), DebugError> {
         self.admit_s32x_debug()?;
         self.staging
@@ -1313,7 +1317,7 @@ impl<const PEER: bool> Probe for NativeSession<top_core::S32xProfile<false, true
     }
     fn clear_cdl(&mut self) -> Result<(), DebugError> {
         self.mars_cdl()?;
-        self.staging.debugger.clear_live_cdl();
+        self.staging.debugger.clear_live_cdl(self.system.cut());
         Ok(())
     }
     fn trace_cpus(&self) -> TraceCpuMask {
@@ -1342,6 +1346,18 @@ impl<const PEER: bool> Probe for NativeSession<top_core::S32xProfile<false, true
     }
     fn trace_log(&self) -> Result<TraceLogView, DebugError> {
         self.admit_s32x_debug()?;
+        if let Some(ring) = self
+            .staging
+            .debugger
+            .trace
+            .as_ref()
+            .filter(|ring| !ring.entries.is_empty())
+        {
+            if let Ok(pins) = self.mars_pins() {
+                let view = top_host_api::evidence::PhysicalEvidence::read(self)?;
+                ring.bind_md(pins, view, |t| t);
+            }
+        }
         Ok(self.staging.debugger.trace_log())
     }
     fn clear_trace_log(&mut self) -> Result<(), DebugError> {

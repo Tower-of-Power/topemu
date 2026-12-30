@@ -17,9 +17,9 @@ use top_core::{
 use top_host_api::{
     DebugError, MdEdgeCut,
     evidence::{
-        ContinuitySegment, EvidenceBacking, EvidenceImage, EvidenceKey, EvidenceOrigin,
-        EvidencePlane, EvidenceRecord, EvidenceView, MAX_BYTES, MAX_RECORDS, MAX_VIEW_BYTES,
-        OccurrenceId, PhysicalSpan, QualifiedLocation, StoreDescriptor, StoreId,
+        ContinuitySegment, EvidenceBacking, EvidenceKey, EvidencePlane, EvidenceRecord,
+        EvidenceView, MAX_BYTES, MAX_RECORDS, MAX_VIEW_BYTES, OccurrenceId, PhysicalSpan,
+        QualifiedLocation, StoreId,
     },
 };
 use top_probe::flow::{Flow, FlowEvent, Transfer, TransferKind};
@@ -185,6 +185,7 @@ impl Pass {
         self.cursor.jump[usize::from(master)] = jump;
         let (action, offset) = match lane {
             MdCartByte::Program { offset, .. } => (Action::Execute(PROGRAM), offset),
+            MdCartByte::Storage(store, offset) => (Action::Execute(store), offset),
             MdCartByte::Sram(offset) => (Action::Execute(SRAM), offset),
             MdCartByte::Unknown => Self::ram(master, pc)
                 .map_or((Action::Gap, 0), |(store, offset)| {
@@ -215,9 +216,9 @@ impl Pass {
     }
 }
 
-// Do not label old code with a replacement image. Until range history is
-// available, a write to an executed RAM page retires that store's entire
-// previous image. Stack writes on untouched pages do not split a loop.
+// The edge recorder also runs beyond the physical journal limit. Keep
+// its conservative page guard for aggregate edges. Frozen byte claims
+// use the separate fetch-qualified installation history.
 struct Images {
     work: [bool; 256],
     sound: [bool; 32],
@@ -425,23 +426,12 @@ impl Log {
         cart: EvidenceView<'_>,
         epoch: u64,
     ) -> Result<Self, DebugError> {
-        let mut stores = cart.stores().to_vec();
+        let stores = cart.stores().to_vec();
         let planes: &'static [EvidencePlane] = if stores.iter().any(|s| s.id == SRAM) {
             &PLANES
         } else {
             &NO_SRAM
         };
-        for (id, name, bytes) in [
-            (WORK, "Work RAM", system.work_ram()),
-            (SOUND_RAM, "Sound RAM", system.sound_ram()),
-        ] {
-            stores.push(StoreDescriptor {
-                id,
-                name,
-                byte_len: bytes.len() as u64,
-            });
-        }
-        stores.sort_unstable_by_key(|s| s.id);
         let segment = ContinuitySegment(epoch);
         let through = system.cut();
         let recorder = EdgeRecorder::with_stores(
@@ -571,6 +561,7 @@ impl Log {
         cart: EvidenceView<'a>,
         access: &Arc<()>,
         symbols: &Symbols,
+        pins: &super::md_overlays::Pins,
     ) -> Result<MdEdgeCut<'a>, DebugError> {
         let dict = self.recorder.dictionary();
         let view = EvidenceView::new(
@@ -580,47 +571,14 @@ impl Log {
             cart.records(),
             cart.dropped,
         )?;
-        let mut images = Vec::new();
-        for store in view.stores() {
-            let bytes = match store.id {
-                PROGRAM => system.debug_cart_rom(),
-                SRAM => system.debug_cart_sram(),
-                WORK => Some(system.work_ram()),
-                SOUND_RAM => Some(system.sound_ram()),
-                _ => None,
+        let mut images = pins.images.clone();
+        for image in &mut images {
+            image.generation = self.images.generation(image.store);
+            if image.store == PROGRAM {
+                image.labels = cartridge_labels(view.records(), symbols);
             }
-            .ok_or(DebugError::Unavailable)?;
-            images.push(EvidenceImage {
-                store: store.id,
-                generation: self.images.generation(store.id),
-                writable: store.id != PROGRAM,
-                bytes: Arc::from(bytes),
-                labels: if store.id == PROGRAM {
-                    cartridge_labels(view.records(), symbols)
-                } else {
-                    Arc::from([])
-                },
-            });
         }
-        let origins = view
-            .records()
-            .iter()
-            .map(|record| {
-                let span = match record.backing {
-                    EvidenceBacking::Physical(span) => Some(span),
-                    _ => None,
-                };
-                EvidenceOrigin {
-                    generation: span.map(|s| u64::from(s.store.0)),
-                    mapping_revision: span.map(|s| {
-                        MdEdgeCut::translation(
-                            record.logical + u64::from(record.part.byte),
-                            s.start,
-                        )
-                    }),
-                }
-            })
-            .collect();
+        let origins = pins.origins.clone();
         let mut cut = MdEdgeCut {
             expansion_revision: None,
             view,
@@ -637,11 +595,7 @@ impl Log {
         Ok(cut)
     }
 
-    pub fn extend_svp<'a>(
-        &'a self,
-        system: &System<Md>,
-        cut: &mut MdEdgeCut<'a>,
-    ) -> Result<(), DebugError> {
+    pub fn extend_svp<'a>(&'a self, cut: &mut MdEdgeCut<'a>) -> Result<(), DebugError> {
         let dict = self.recorder.dictionary();
         cut.view = EvidenceView::new(
             cut.view.producers(),
@@ -650,16 +604,11 @@ impl Log {
             cut.view.records(),
             cut.view.dropped,
         )?;
-        for (store, bytes) in [(WORK, system.work_ram()), (SOUND_RAM, system.sound_ram())] {
-            cut.images.push(EvidenceImage {
-                store,
-                generation: self.images.generation(store),
-                writable: true,
-                bytes: Arc::from(bytes),
-                labels: Arc::from([]),
-            });
+        for image in &mut cut.images {
+            if matches!(image.store, WORK | SOUND_RAM) {
+                image.generation = self.images.generation(image.store);
+            }
         }
-        cut.images.sort_unstable_by_key(|i| (i.store, i.generation));
         self.attach_edges(cut);
         Ok(())
     }

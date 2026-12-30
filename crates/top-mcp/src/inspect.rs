@@ -397,6 +397,38 @@ fn listing_start(
         .map_err(|_| ToolError::new("The address is too large."))
 }
 
+fn md_listing(
+    session: &mut crate::server::Session,
+    id: top_host_api::evidence::OccurrenceId,
+    address: Option<&Address>,
+    cpu: &catalog::Cpu,
+    count: u64,
+) -> Result<Output> {
+    let start = match address {
+        Some(Address::Number(n)) => Some(*n),
+        Some(Address::Text(t)) => crate::args::parse_number(t),
+        None => None,
+    }
+    .and_then(|n| u32::try_from(n).ok())
+    .ok_or(DebugError::InvalidTarget)?;
+    let lines = crate::evidence::md_overlays::listing(
+        session,
+        id,
+        cpu.source,
+        start,
+        usize::try_from(count).unwrap_or(4096),
+    )?;
+    let windows = neo_symbols::Windows::default();
+    let view = ListingSymbols {
+        guard: None,
+        windows: &windows,
+        table: &session.symbols,
+        cpu,
+        historical: true,
+    };
+    Ok(view.output(&lines, None, None, false))
+}
+
 pub(crate) fn disassemble(server: &mut Server, args: &Args) -> Result<Output> {
     let selected = crate::ngcd::selection(args)?;
     if selected.is_some() && !args.has("address") {
@@ -419,6 +451,22 @@ pub(crate) fn disassemble(server: &mut Server, args: &Args) -> Result<Output> {
         return Err(ToolError::new("MD annotations require a live MD listing."));
     }
     let table = session.symbols.clone();
+    if let Some(id) = selected {
+        let requested = want.clone();
+        let md = session.probe(move |probe| {
+            if probe.md_ext().is_some() {
+                Ok(Some(catalog::find_cpu(probe, requested.as_deref())?))
+            } else {
+                Ok(None)
+            }
+        })?;
+        if let Some(cpu) = md {
+            if guard.is_some() || bases.is_some() {
+                return Err(DebugError::InvalidTarget.into());
+            }
+            return md_listing(session, id, address.as_ref(), &cpu, count);
+        }
+    }
     let (cpu, lines, annotations, windows, md_rows) = session.probe(move |probe| {
         let cpu = catalog::find_cpu(probe, want.as_deref())?;
         let qualified = matches!(&address, Some(Address::Text(text)) if text.contains(':'));
@@ -479,24 +527,7 @@ pub(crate) fn disassemble(server: &mut Server, args: &Args) -> Result<Output> {
         cpu: &cpu,
         historical: selected.is_some(),
     };
-    let instructions: Vec<Value> = lines
-        .iter()
-        .enumerate()
-        .map(|(i, line)| {
-            let refs = md_rows.as_ref().map(|rows| rows[i].as_slice());
-            let mut row = view.row(
-                line,
-                annotations.as_ref().map(|refs| &refs[i]),
-                refs.and_then(|r| r.first()?.scope),
-            );
-            if let Some(refs) = refs.filter(|_| md) {
-                row["annotations"] =
-                    crate::md_annotations::annotations(&session.symbols.names, refs);
-            }
-            row
-        })
-        .collect();
-    Ok(json!({"cpu": cpu.id, "instructions": instructions}).into())
+    Ok(view.output(&lines, annotations.as_deref(), md_rows.as_deref(), md))
 }
 
 struct ListingSymbols<'a> {
@@ -508,6 +539,33 @@ struct ListingSymbols<'a> {
 }
 
 impl ListingSymbols<'_> {
+    fn output(
+        &self,
+        lines: &[top_host_api::ListingLine],
+        annotations: Option<&[neo_annotations::RowReferences]>,
+        md_rows: Option<&[Vec<crate::md_annotations::Reference>]>,
+        md: bool,
+    ) -> Output {
+        let instructions: Vec<Value> = lines
+            .iter()
+            .enumerate()
+            .map(|(i, line)| {
+                let refs = md_rows.map(|rows| rows[i].as_slice());
+                let mut row = self.row(
+                    line,
+                    annotations.map(|refs| &refs[i]),
+                    refs.and_then(|r| r.first()?.scope),
+                );
+                if let Some(refs) = refs.filter(|_| md) {
+                    row["annotations"] =
+                        crate::md_annotations::annotations(&self.table.names, refs);
+                }
+                row
+            })
+            .collect();
+        json!({"cpu": self.cpu.id, "instructions": instructions}).into()
+    }
+
     fn window(&self, pc: u64) -> Option<&neo_symbols::Window> {
         self.windows.rows.iter().find(|w| {
             w.contains(self.cpu.source, pc)

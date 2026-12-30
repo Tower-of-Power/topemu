@@ -134,7 +134,7 @@ const _: () = assert!(LIMIT + 256 <= MAX_RECORDS);
 const _: () = assert!(LIMIT <= cd::LIMIT);
 const _: () = assert!(
     SparseCdl::MAX_PAYLOAD_BYTES + MAX_VIEW_BYTES - (MAX_RECORDS - LIMIT) * size_of::<Row>()
-        + LIMIT * size_of::<EvidenceOrigin>()
+        + LIMIT * (size_of::<EvidenceOrigin>() + size_of::<bool>())
         + 4 * size_of::<Mark>()
         <= MAX_BYTES
 );
@@ -151,7 +151,7 @@ enum History {
     Cartridge(Cartridge),
     Joint {
         through: Option<Time>,
-        pins: OnceCell<cd::Pins>,
+        pins: OnceCell<Result<cd::Pins, DebugError>>,
     },
 }
 
@@ -161,8 +161,8 @@ struct Cartridge {
     dropped: u64,
     pending: super::TraceLoss,
     ranks: [u8; 4],
-    images: OnceCell<Vec<EvidenceImage>>,
-    origins: Vec<EvidenceOrigin>,
+    pins: OnceCell<Result<cd::Pins, DebugError>>,
+    settled: usize,
 }
 
 impl Log {
@@ -209,8 +209,8 @@ impl Log {
                 dropped: 0,
                 pending: super::TraceLoss::default(),
                 ranks: [0, 1, 3, 4].map(|master| system.debug_mars_rank(master)),
-                images: OnceCell::new(),
-                origins: Vec::with_capacity(LIMIT),
+                pins: OnceCell::new(),
+                settled: 0,
             }),
         })
     }
@@ -221,8 +221,8 @@ impl Log {
             History::Cartridge(cart) => {
                 cart.retained = 0;
                 cart.dropped = 0;
-                cart.images.take();
-                cart.origins.clear();
+                cart.pins.take();
+                cart.settled = 0;
             }
             History::Joint { through, pins } => {
                 *through = None;
@@ -248,21 +248,36 @@ impl Log {
             unreachable!()
         };
         let rows = &mut capture.run.journal.rows()[cart.retained..];
+        // Filtered writes must retire shared code, but never enter the
+        // selected CPU's coverage. Keep the speculative peer tail last.
+        let group = |r: &Row| {
+            let k = r.part.event;
+            if k.at.edge >= cut {
+                2
+            } else {
+                u8::from(
+                    !SOURCES[usize::from(k.producer.0 - 1)]
+                        .source
+                        .is_some_and(|s| self.config.cpus.contains(trace_mask(s))),
+                )
+            }
+        };
         rows.sort_unstable_by_key(|r| {
             let k = r.part.event;
             (
+                group(r),
                 k.at.edge,
                 cart.ranks[usize::from(k.producer.0 - 1)],
                 k.ordinal,
                 r.part.byte,
             )
         });
-        let count = rows.partition_point(|r| r.part.event.at.edge < cut);
+        cart.settled = cart.retained + rows.partition_point(|r| group(r) < 2);
+        let count = rows.partition_point(|r| group(r) == 0);
         let prefix = &rows[..count];
         self.sparse.retain(prefix).expect("validated 32X planes");
-        cart.origins.extend(prefix.iter().map(origin));
         cart.retained += count;
-        cart.images.take();
+        cart.pins.take();
         // Peer lead stays private. Settle the preceding batch first so
         // continuous overflow cannot indefinitely hide earlier losses.
         cart.dropped = cart
@@ -303,6 +318,87 @@ fn origin(row: &Row) -> EvidenceOrigin {
 }
 
 impl<const PEER: bool> NativeSession<Board<PEER>> {
+    pub(super) fn mars_pins(&self) -> Result<&cd::Pins, DebugError> {
+        let log = self.mars_cdl()?;
+        let view = log.view()?;
+        let History::Cartridge(cart) = &log.history else {
+            unreachable!()
+        };
+        cart.pins
+            .get_or_init(|| {
+                let images: Vec<_> = view
+                    .stores()
+                    .iter()
+                    .map(|s| EvidenceImage {
+                        store: s.id,
+                        generation: 1,
+                        writable: cart.writable.contains(&s.id),
+                        bytes: Arc::from(
+                            self.system.debug_mars_store(s.id).expect("installed store"),
+                        ),
+                        labels: Arc::from([]),
+                    })
+                    .collect();
+                let mut origins: Vec<_> = view.records().iter().map(origin).collect();
+                let pass = &log
+                    .capture
+                    .as_ref()
+                    .ok_or(DebugError::Unavailable)?
+                    .run
+                    .journal;
+                let rows = pass.records();
+                let journal = crate::debug::md_overlays::Journal {
+                    view,
+                    private: &rows[cart.retained..cart.settled],
+                    write_gaps: pass.write_gaps(),
+                    sparse: &log.sparse,
+                    cut: self.system.cut(),
+                    epoch: self.staging.debugger.cdl_epoch,
+                    stores: &[WORK, SOUND, SDRAM, ARRAY[0], ARRAY[1]],
+                };
+                let key = |k: Key| {
+                    (
+                        k.at.edge,
+                        cart.ranks[usize::from(k.producer.0 - 1)],
+                        k.ordinal,
+                    )
+                };
+                let edge_current = if log.edges {
+                    view.records()
+                        .iter()
+                        .map(|row| {
+                            let Backing::Physical(span) = row.backing else {
+                                return false;
+                            };
+                            pass.complete_writes(span.store)
+                                && images
+                                    .iter()
+                                    .find(|image| image.store == span.store)
+                                    .and_then(|image| {
+                                        image.bytes.get(usize::try_from(span.start).ok()?)
+                                    })
+                                    .is_some_and(|&byte| u32::from(byte) == row.data)
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let overlays = journal.resolve(
+                    &mut origins,
+                    |a, b| key(a).cmp(&key(b)),
+                    |a, b| a.edge.cmp(&b.edge),
+                    |_| None,
+                )?;
+                Ok(cd::Pins {
+                    images,
+                    origins,
+                    overlays,
+                    edge_current,
+                })
+            })
+            .as_ref()
+            .map_err(|&error| error)
+    }
     pub(super) fn mars_cdl(&self) -> Result<&Log, DebugError> {
         self.admit_s32x_debug()?;
         self.staging
@@ -319,23 +415,8 @@ impl<const PEER: bool> PhysicalEvidence for NativeSession<Board<PEER>> {
     }
 
     fn freeze(&self) -> Result<EvidenceCut<'_>, DebugError> {
-        let log = self.mars_cdl()?;
-        let view = log.view()?;
-        let History::Cartridge(cart) = &log.history else {
-            unreachable!()
-        };
-        let images = cart.images.get_or_init(|| {
-            view.stores()
-                .iter()
-                .map(|s| EvidenceImage {
-                    store: s.id,
-                    generation: 1,
-                    writable: cart.writable.contains(&s.id),
-                    bytes: Arc::from(self.system.debug_mars_store(s.id).expect("installed store")),
-                    labels: Arc::from([]),
-                })
-                .collect()
-        });
+        let view = self.mars_cdl()?.view()?;
+        let pins = self.mars_pins()?;
         let access = self
             .staging
             .debugger
@@ -347,8 +428,8 @@ impl<const PEER: bool> PhysicalEvidence for NativeSession<Board<PEER>> {
             cut: self.system.cut(),
             mapping_revision: 0,
             symbol_revision: 0,
-            origins: &cart.origins,
-            images,
+            origins: &pins.origins,
+            images: &pins.images,
             access: Arc::downgrade(access),
         })
     }
@@ -366,26 +447,16 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
             .and_then(|c| c.run.edges.as_ref())
             .ok_or(DebugError::Unsupported)?;
         let cut = adapter.freeze()?;
-        if matches!(log.history, History::Joint { .. }) {
-            return edges.freeze(cut, self.cdl_epoch);
-        }
-        // CD pins already check the captured lanes. A cartridge can also
-        // replace RAM or a private cache line before the debugger freezes it.
-        let mut origins = cut.origins.to_vec();
-        for (row, origin) in cut.view.records().iter().zip(&mut origins) {
-            if let (Kind::Instruction { .. }, Backing::Physical(span)) = (row.kind, row.backing) {
-                let image = cut
-                    .images
-                    .iter()
-                    .find(|image| image.store == span.store)
-                    .ok_or(DebugError::InvalidTarget)?;
-                let offset = usize::try_from(span.start).map_err(|_| DebugError::InvalidTarget)?;
-                if u32::from(image.bytes[offset]) != row.data {
-                    origin.generation = None;
-                }
-            }
-        }
-        edges.freeze_with_origins(cut, self.cdl_epoch, origins)
+        let pins = match &log.history {
+            History::Joint { pins, .. } => pins,
+            History::Cartridge(cart) => &cart.pins,
+        };
+        let pins = pins
+            .get()
+            .ok_or(DebugError::Unavailable)?
+            .as_ref()
+            .map_err(|&error| error)?;
+        edges.freeze(cut, self.cdl_epoch, &pins.edge_current)
     }
 
     fn renew_cdl(&mut self) {
@@ -421,7 +492,7 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
         Ok(())
     }
 
-    pub(super) fn clear_live_cdl(&mut self) {
+    pub(super) fn clear_live_cdl(&mut self, cut: Time) {
         if let Some(log) = &mut self.cdl {
             // The peer has already executed this suffix. Keep its receipts
             // and queue state, just as a live trace clear does.
@@ -432,7 +503,8 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
             if let Some(edges) = &mut capture.run.edges {
                 edges.clear_prefix(&capture.run.journal.records()[..cart.retained]);
             }
-            capture.run.journal.rows().drain(..cart.retained);
+            capture.run.journal.rows().drain(..cart.settled);
+            capture.run.journal.clear_settled_gap(cut);
             log.clear_prefix();
             self.renew_cdl();
         }
@@ -716,7 +788,8 @@ impl Capture {
         if self.cd {
             self.run.origin(event);
         } else {
-            let enabled = self.wants(master);
+            let enabled = self.wants(master)
+                || matches!(event, MdOrigin::Cartridge { req, .. } if req.kind.is_write());
             let _ = self.run.journal.observe(event, enabled);
         }
     }
@@ -725,8 +798,9 @@ impl Capture {
         if self.run.journal.records().len() + count <= self.run.limit {
             return true;
         }
+        self.run.journal.miss_writes(Time::md(at), writes);
         if self.cd {
-            self.run.journal.lose_transfer(count, writes);
+            self.run.journal.lose_transfer(count);
             return false;
         }
         self.shadow.lost.count = self.shadow.lost.count.saturating_add(count as u64);
@@ -736,8 +810,7 @@ impl Capture {
 
     pub(super) fn sh(&mut self, master: u8, event: Sh2Origin) {
         // Filtered writes can still supersede another CPU's code.
-        let replacement = self.cd
-            && matches!(event,
+        let replacement = matches!(event,
             Sh2Origin::Cycle {kind, ..} | Sh2Origin::Array {kind, ..} if kind.is_write());
         if !self.wants(master) && !replacement {
             return;

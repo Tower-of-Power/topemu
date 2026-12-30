@@ -216,6 +216,10 @@ impl MdProbeExt for NativeSession<S32xCd> {
             .map(crate::debug::save_window)
     }
 
+    fn md_overlays(&self) -> Result<top_host_api::MdOverlays, DebugError> {
+        Ok(self.joint_pins()?.overlays.clone())
+    }
+
     fn md_start_edges(&mut self, config: top_host_api::CdlConfig) -> Result<(), DebugError> {
         self.configure_joint_cdl(Some(config), true)
     }
@@ -375,7 +379,18 @@ impl Probe for NativeSession<S32xCd> {
 
     fn trace_log(&self) -> Result<TraceLogView, DebugError> {
         self.admit_x32cd_debugger()?;
-        Ok(self.staging.debugger.as_ref().unwrap().trace_log())
+        let debug = self
+            .staging
+            .debugger
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?;
+        if let Some(ring) = debug.trace.as_ref().filter(|ring| !ring.entries.is_empty()) {
+            if let Ok(pins) = self.joint_pins() {
+                let view = top_host_api::evidence::PhysicalEvidence::read(self)?;
+                ring.bind_md(pins, view, |t| self.system.debug_md_time(t));
+            }
+        }
+        Ok(debug.trace_log())
     }
 
     fn clear_trace_log(&mut self) -> Result<(), DebugError> {

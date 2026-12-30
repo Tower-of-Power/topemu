@@ -65,6 +65,19 @@ fn compressed_dma(rom: &mut Vec<u8>) {
     rom.extend_from_within(0x104..0x12a);
 }
 
+fn reloaded_code(rom: &mut Vec<u8>) {
+    fixture::sound_boot(rom, &[0x00, 0x76]);
+    for word in [0x7001, 0x7002] {
+        fixture::write(rom, 0xff_0200, word, true);
+        fixture::write(rom, 0xff_0202, 0x4e75, true);
+        fixture::emit(rom, &[0x4eb9, 0xff, 0x200]);
+    }
+    fixture::write(rom, 0xa1_1100, 0x100, true);
+    fixture::emit(rom, &[0x0839, 0, 0x00a1, 0x1100, 0x66f6]);
+    fixture::write(rom, 0xa0_0000, 0x76, false);
+    fixture::emit(rom, &[0x4e72, 0x2700]);
+}
+
 fn banked_code(rom: &mut Vec<u8>) {
     rom[4..8].copy_from_slice(&0x200_u32.to_be_bytes());
     rom.extend_from_slice(b"SEGA SSF        ");
@@ -138,6 +151,8 @@ impl Opener for DriverOpener {
             rom[0x1c8..0x1ca].copy_from_slice(b"SV");
             rom[0x1ce..0x1d0].copy_from_slice(&0x0400_u16.to_be_bytes());
             fixture::emit(&mut rom, &[0x0810, 0x4321, 0x4c00, 0x0402, 0x0810]);
+        } else if request.path == std::path::Path::new("overlays") {
+            reloaded_code(&mut rom);
         } else if request.path == std::path::Path::new("psg") {
             psg_code(&mut rom);
         } else if request.path == std::path::Path::new("banks") {
@@ -417,7 +432,8 @@ fn observed_links(page: &Value) -> Vec<(u64, u64, String)> {
 fn md_observed_edges_survive_stop_export_and_static_analysis() {
     let mut server = open("edges");
     call(&mut server, "disasm.start", json!({"edges":false})).unwrap();
-    assert!(call(&mut server, "disasm.export", json!({"version":2})).is_err());
+    let plain = call(&mut server, "disasm.export", json!({"version":2})).unwrap();
+    assert!(observed_links(&plain).is_empty());
     assert!(call(&mut server, "disasm.start", json!({"edges":true})).is_err());
     call(
         &mut server,
@@ -917,6 +933,100 @@ fn sega2asm_exports_the_stopped_cartridge_and_same_cut_dma() {
         bad[field] = value;
         assert!(call(&mut server, tool, bad).is_err());
     }
+}
+
+#[test]
+fn md_overlays_page_filter_and_freeze_reloaded_code() {
+    let tool = "mcd.overlays";
+    let mut server = open("overlays");
+    assert!(call(&mut server, tool, json!({})).is_err());
+    assert!(call(&mut open("integrity"), tool, json!({})).is_err());
+    call(&mut server, "trace.enable", json!({})).unwrap();
+    call(&mut server, "cdl.start", json!({})).unwrap();
+    call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    let first = call(&mut server, tool, json!({"store":3,"limit":1})).unwrap();
+    assert_eq!(first["next"], 1, "{first}");
+    let old = &first["records"][0];
+    assert_eq!(old["bytes"], "7001", "{first}");
+    assert_eq!(old["status"], "superseded");
+    assert_eq!(old["origin"]["clock_domain"], "Md");
+    let next = call(&mut server, tool, json!({"store":3,"from":1})).unwrap();
+    assert!(
+        next["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["bytes"] == "7002" && r["generation"] != old["generation"])
+    );
+    let sound = call(&mut server, tool, json!({"store":4})).unwrap();
+    let drivers: Vec<_> = sound["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["start"] == "0")
+        .collect();
+    assert_eq!(drivers.len(), 2, "{sound}");
+    assert_eq!(drivers[0]["bytes"], "00");
+    assert_eq!(drivers[1]["bytes"], "76");
+    assert_ne!(drivers[0]["generation"], drivers[1]["generation"]);
+    let mut select = json!({"segment":old["segment"],"generation":old["generation"]});
+    assert_eq!(
+        call(&mut server, tool, select.clone()).unwrap()["records"][0],
+        *old
+    );
+    for bad in [
+        json!({"store":9}),
+        json!({"limit":65}),
+        json!({"limit":0}),
+        json!({"generation":"1"}),
+        json!({"segment":"8","generation":old["generation"]}),
+    ] {
+        assert!(call(&mut server, tool, bad).is_err());
+    }
+    let trace = call(&mut server, "trace.get", select.clone()).unwrap();
+    assert_eq!(trace["entries"][0]["opcode"], "7001", "{trace}");
+    call(&mut server, "cdl.stop", json!({})).unwrap();
+    assert_eq!(
+        trace,
+        call(&mut server, "trace.get", select.clone()).unwrap()
+    );
+    select["address"] = json!(0xff_0200);
+    assert_eq!(
+        call(&mut server, tool, json!({"store":3,"limit":1})).unwrap(),
+        first
+    );
+    let lines = call(&mut server, "cpu.disassemble", select).unwrap();
+    assert_eq!(lines["instructions"][0]["bytes"], "7001");
+    let args = json!({"version":2,"filter":{"store":3,"generation":old["generation"]}});
+    let cdl = call(&mut server, "cdl.get", args.clone()).unwrap();
+    assert_eq!(call(&mut server, "cdl.export", args.clone()).unwrap(), cdl);
+    assert!(
+        cdl["ranges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["kind"] == "opcode" && r["location"]["start"] == "512")
+    );
+    let export = call(&mut server, "disasm.export", args.clone()).unwrap();
+    assert!(
+        export["regions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["text"] == "01"),
+        "{export}"
+    );
+    let analysis = call(&mut server, "disasm.analyze", args.clone()).unwrap();
+    assert_eq!(analysis["stats"]["instructions_decoded"], 1, "{analysis}");
+    let export = call(&mut server, "disasm.export", args).unwrap();
+    assert!(
+        export["regions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["text"] == "MOVEQ #1,D0" && r["location"]["generation"] == old["generation"]),
+        "{export}"
+    );
 }
 
 #[test]

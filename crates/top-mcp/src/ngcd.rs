@@ -143,12 +143,12 @@ pub(crate) fn target_name(target: NeoDmaTarget) -> &'static str {
 pub(crate) const SEGMENT: crate::args::Param = crate::args::Param::new(
     "segment",
     crate::args::Kind::Text,
-    "NGCD continuity segment from ngcd.overlays. Pair with generation.",
+    "Continuity segment from ngcd.overlays or mcd.overlays. Pair with generation.",
 );
 pub(crate) const GENERATION: crate::args::Param = crate::args::Param::new(
     "generation",
     crate::args::Kind::Text,
-    "NGCD installation ordinal as a decimal string. Pair with segment.",
+    "Installation ordinal as a decimal string. Pair with segment.",
 );
 
 pub(crate) fn selection(args: &Args) -> Result<Option<top_host_api::evidence::OccurrenceId>> {
@@ -160,7 +160,7 @@ pub(crate) fn selection(args: &Args) -> Result<Option<top_host_api::evidence::Oc
             ordinal: crate::evidence::decimal(ordinal)?,
         })),
         _ => Err(ToolError::new(
-            "Select both segment and generation from ngcd.overlays.",
+            "Select both segment and generation from ngcd.overlays or mcd.overlays.",
         )),
     }
 }
@@ -169,7 +169,10 @@ fn range(span: top_host_api::evidence::PhysicalSpan) -> Value {
     json!({"store":span.store.0,"start":span.start.to_string(),"end":span.end.to_string()})
 }
 
-fn installation(image: &top_host_api::NgcdOverlay, lost: bool) -> Value {
+pub(crate) fn installation(
+    image: &top_host_api::evidence::OverlayInstallation,
+    lost: bool,
+) -> Value {
     let id = image.generation.occurrence;
     let mut row = range(image.span);
     row["segment"] = id.segment.0.to_string().into();

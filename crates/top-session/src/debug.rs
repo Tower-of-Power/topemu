@@ -46,6 +46,7 @@ mod lynx_scb;
 mod md_dma;
 mod md_edges;
 pub(crate) mod md_evidence;
+pub(crate) mod md_overlays;
 pub(crate) mod md_symbols;
 pub(crate) mod memory_search;
 pub(crate) mod mutation;
@@ -511,6 +512,7 @@ impl DebugState {
         self.reset_dma_history();
         if let Some(log) = &mut self.cdl {
             self.cdl_access = Some(Arc::new(()));
+            self.cdl_epoch += 1;
             log.discontinuity_physical();
         }
         if let Some(trace) = &mut self.trace {
@@ -2209,6 +2211,10 @@ impl DebugSession {
         physical_storage(&self.system, space)
     }
 
+    fn md_pins(&self) -> Result<&md_overlays::Pins, DebugError> {
+        self.cartridge_evidence()?
+            .pins(&self.system, self.staging.debug.cdl_epoch)
+    }
     fn cartridge_evidence(&self) -> Result<&md_evidence::Log, DebugError> {
         self.admit_debug()?;
         if self.is_pbc() {
@@ -2243,6 +2249,25 @@ fn physical_storage(system: &System<Md>, space: AddressSpace) -> Result<&[u8], D
 impl top_host_api::evidence::PhysicalEvidence for DebugSession {
     fn read(&self) -> Result<top_host_api::evidence::EvidenceView<'_>, DebugError> {
         self.cartridge_evidence()?.view()
+    }
+
+    fn freeze(&self) -> Result<top_host_api::evidence::EvidenceCut<'_>, DebugError> {
+        let pins = self.md_pins()?;
+        let access = self
+            .staging
+            .debug
+            .cdl_access
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?;
+        Ok(top_host_api::evidence::EvidenceCut {
+            view: self.cartridge_evidence()?.view()?,
+            cut: self.system.cut(),
+            mapping_revision: self.system.cut().edge,
+            symbol_revision: 0,
+            images: &pins.images,
+            origins: &pins.origins,
+            access: Arc::downgrade(access),
+        })
     }
 }
 
@@ -2324,6 +2349,10 @@ pub(crate) fn svp_store_len(
 }
 
 impl top_host_api::MdProbeExt for DebugSession {
+    fn md_overlays(&self) -> Result<top_host_api::MdOverlays, DebugError> {
+        Ok(self.md_pins()?.overlays.clone())
+    }
+
     fn md_symbol_scope(
         &self,
         source: SourceId,
@@ -2381,16 +2410,25 @@ impl top_host_api::MdProbeExt for DebugSession {
         let log = state.cdl.as_ref().ok_or(DebugError::Unsupported)?;
         let access = state.cdl_access.as_ref().ok_or(DebugError::Unavailable)?;
         if self.system.debug_svp().is_some() {
-            let mut cut = log
-                .physical
-                .freeze_svp(&self.md_svp()?, access, &state.symbols)?;
+            let mut cut = log.physical.freeze_svp(
+                &self.md_svp()?,
+                access,
+                &state.symbols,
+                self.md_pins()?,
+            )?;
             if let Some(edges) = &log.edges {
-                edges.extend_svp(&self.system, &mut cut)?;
+                edges.extend_svp(&mut cut)?;
             }
             return Ok(cut);
         }
         let edges = log.edges.as_ref().ok_or(DebugError::Unsupported)?;
-        edges.freeze(&self.system, log.physical.view()?, access, &state.symbols)
+        edges.freeze(
+            &self.system,
+            log.physical.view()?,
+            access,
+            &state.symbols,
+            self.md_pins()?,
+        )
     }
 
     fn md_store_len(&self, id: top_host_api::evidence::StoreId) -> Option<u64> {
@@ -2413,10 +2451,10 @@ impl top_host_api::MdProbeExt for DebugSession {
         let debug = &self.staging.debug;
         let log = debug.cdl.as_ref().ok_or(DebugError::Unavailable)?;
         Ok(top_host_api::MdCdlCut {
-            cut: self.cut(),
-            cartridge,
             since: log.since,
             cartridge_discontinuities: log.cartridge_discontinuities,
+            cut: self.cut(),
+            cartridge,
             planes: log.planes(),
             access: Arc::downgrade(debug.cdl_access.as_ref().ok_or(DebugError::Unavailable)?),
         })
@@ -3422,6 +3460,19 @@ impl Probe for DebugSession {
         if self.is_pbc() {
             return Err(DebugError::Unsupported);
         }
+        if let Some(ring) = self
+            .staging
+            .debug
+            .trace
+            .as_ref()
+            .map(|log| &log.ring)
+            .filter(|ring| !ring.entries.is_empty())
+        {
+            if let Ok(pins) = self.md_pins() {
+                let view = top_host_api::evidence::PhysicalEvidence::read(self)?;
+                ring.bind_md(pins, view, |t| t);
+            }
+        }
         Ok(self.staging.debug.trace.as_ref().map_or_else(
             || top_host_api::TraceLogView {
                 contexts: top_host_api::evidence::ContextDictionary::default(),
@@ -3480,10 +3531,11 @@ impl Probe for DebugSession {
                     state.cdl_epoch = epoch;
                 } else if let Some(existing) = &mut state.cdl {
                     let next_epoch = state.cdl_epoch.wrapping_add(1);
-                    if existing.reconfigure(cfg, next_epoch) {
-                        existing.since = system.cut().edge;
-                        state.cdl_epoch = next_epoch;
+                    if !existing.reconfigure(cfg, next_epoch) {
+                        return Ok(());
                     }
+                    existing.since = system.cut().edge;
+                    state.cdl_epoch = next_epoch;
                 } else {
                     state.cdl = Some(cdl::CdlLog::new(system, cfg, state.cdl_epoch, false)?);
                 }

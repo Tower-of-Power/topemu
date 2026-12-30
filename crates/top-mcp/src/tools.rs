@@ -1331,6 +1331,17 @@ pub(crate) const TOOLS: &[Tool] = &[
         neo_debug::call_history,
     ),
     tool(
+        "mcd.overlays",
+        "Page retained MD, Mega CD, 32X or 32X CD RAM installations oldest first. Start with cdl.start.",
+        &[
+            Param::new("store", Kind::Integer, "Optional physical executable RAM store ID."),
+            ngcd::SEGMENT, ngcd::GENERATION,
+            Param::new("from", Kind::Integer, "Offset in the selected history, default 0."),
+            Param::new("limit", Kind::Integer, "Installations per page, default 16, maximum 64."),
+        ],
+        crate::evidence::md_overlays::page,
+    ),
+    tool(
         "ngcd.overlays",
         "Page retained NGCD RAM installations oldest first. Start capture with cdl.start or provenance.control.",
         &[

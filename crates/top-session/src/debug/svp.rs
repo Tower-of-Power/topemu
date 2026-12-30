@@ -267,7 +267,7 @@ impl Trace {
                     Action::Fetch(word) => {
                         // A late extension can only update its own retained
                         // start. A tiny mixed-CPU ring may have evicted it.
-                        let Some((entry, lane)) =
+                        let Some((entry, lane, contexts)) =
                             mappings.open.and_then(|seq| ring.md_entry_mut(seq))
                         else {
                             continue;
@@ -287,7 +287,7 @@ impl Trace {
                                     None,
                                 )
                             });
-                            entry.context = mappings.context(epoch, word, cart_bytes);
+                            entry.context = mappings.context(contexts, epoch, word, cart_bytes);
                         }
                     }
                 }
@@ -298,14 +298,14 @@ impl Trace {
 
 #[derive(Default)]
 pub(crate) struct Mappings {
-    pub contexts: ContextDictionary,
     iram: u64,
     pub(super) open: Option<u64>,
 }
 
 impl Mappings {
     fn context(
-        &mut self,
+        &self,
+        contexts: &mut ContextDictionary,
         epoch: u64,
         word: Word,
         cart_bytes: u64,
@@ -347,7 +347,7 @@ impl Mappings {
                 },
             )
             .ok()?;
-        self.contexts
+        contexts
             .project_mapping(
                 word.address,
                 InstructionMapping {
