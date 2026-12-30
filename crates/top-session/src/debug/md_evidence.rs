@@ -144,6 +144,7 @@ pub(super) struct Log {
     pub(super) initial_iram: Vec<u8>,
     pub sparse: SparseCdl<'static>,
     rows: Vec<Row>,
+    public: usize,
     shadow: Shadow,
     ranks: [u8; 2],
 }
@@ -193,6 +194,7 @@ impl Log {
         Ok(Self {
             initial_iram: Vec::new(),
             sparse: SparseCdl::with_stores(&CPUS, Cow::Owned(stores), planes, writes)?,
+            public: 0,
             rows: Vec::with_capacity(if edges {
                 super::md_edges::ROW_LIMIT
             } else {
@@ -224,6 +226,7 @@ impl Log {
         Ok(Self {
             sparse,
             initial_iram: chip.iram.to_vec(),
+            public: 0,
             rows: Vec::with_capacity(if edges {
                 super::md_edges::ROW_LIMIT
             } else {
@@ -247,6 +250,7 @@ impl Log {
 
     pub fn clear(&mut self) {
         self.initial_iram.clear();
+        self.public = 0;
         self.rows.clear();
         self.sparse.clear();
         self.shadow = Shadow {
@@ -257,7 +261,7 @@ impl Log {
 
     pub fn view(&self) -> Result<EvidenceView<'_>, DebugError> {
         self.sparse.view(
-            &self.rows,
+            &self.rows[..self.public],
             self.shadow.dropped.saturating_add(self.sparse.dropped()),
         )
     }
@@ -270,12 +274,20 @@ impl Log {
         }
     }
 
-    pub fn finish(&mut self, mut pass: Pass, retain: bool) {
-        if retain {
+    pub fn finish(&mut self, mut pass: Pass, config: Option<top_host_api::CdlConfig>) {
+        if let Some(config) = config {
+            let private = |row: &Row| {
+                !config.cpus.contains(match row.part.event.producer {
+                    MAIN => top_host_api::TraceCpuMask::M68K,
+                    SOUND => top_host_api::TraceCpuMask::Z80,
+                    _ => top_host_api::MD_SSP1601_TRACE,
+                })
+            };
             let suffix = &mut pass.rows[pass.start..];
             suffix.sort_unstable_by_key(|row| {
                 let key = row.part.event;
                 (
+                    private(row),
                     key.at.edge,
                     if key.producer == DSP.id {
                         256
@@ -286,14 +298,49 @@ impl Log {
                     row.part.byte,
                 )
             });
+            let count = suffix.partition_point(|row| !private(row));
             self.sparse
-                .retain(suffix)
+                .retain(&suffix[..count])
                 .expect("validated native cartridge events");
+            // Keep excluded writes after the public prefix, even across a step.
+            pass.rows[self.public..pass.start + count].rotate_right(count);
+            self.public += count;
             self.shadow = pass.shadow;
         } else {
             pass.rows.truncate(pass.start);
         }
         self.rows = pass.rows;
+    }
+
+    pub(super) fn writes(&self) -> Writes<'_> {
+        Writes {
+            excluded: &self.rows[self.public..],
+            lost: self.shadow.lost_writes,
+            ranks: self.ranks,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Writes<'a> {
+    pub excluded: &'a [Row],
+    pub lost: u32,
+    pub ranks: [u8; 2],
+}
+
+/// Excluded processors can replace shared bytes without contributing coverage.
+pub(crate) fn shared_write(event: MdOrigin) -> bool {
+    match event {
+        MdOrigin::SvpWord { word, .. } => {
+            word.access == Access::Write && word.store == Some(svp::DRAM)
+        }
+        MdOrigin::Cartridge { req, lanes, .. } => {
+            req.kind.is_write()
+                && lanes
+                    .iter()
+                    .any(|lane| matches!(lane, Byte::Storage(svp::DRAM, _)))
+        }
+        _ => false,
     }
 }
 
@@ -486,6 +533,11 @@ impl Shadow {
         let count = if fetch { 2 } else { 1 };
         if rows.len() + count > self.limit() {
             self.dropped = self.dropped.saturating_add(count as u64);
+            if kind.is_write() {
+                if let Some(store) = word.store {
+                    self.lost_writes |= 1 << store.0;
+                }
+            }
             return;
         }
         let event = self.key(top_core::SSP1601_MASTER, at);
@@ -735,6 +787,14 @@ impl Pass {
             .retain(&suffix[..count])
             .expect("validated Mega CD CPU events");
         self.start += count;
+    }
+
+    pub(crate) fn writes(&self, system: &System<top_core::MdCd>) -> Writes<'_> {
+        Writes {
+            excluded: self.excluded_writes(),
+            lost: self.shadow.lost_writes,
+            ranks: [system.debug_md_rank(0), system.debug_md_rank(1)],
+        }
     }
 
     pub(crate) fn excluded_writes(&self) -> &[Row] {

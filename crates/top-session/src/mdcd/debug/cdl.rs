@@ -151,7 +151,9 @@ impl Run {
             }
             _ => true,
         };
-        let _ = self.journal.observe(event, enabled);
+        let _ = self
+            .journal
+            .observe(event, enabled || md::shared_write(event));
     }
 
     pub fn probe(&mut self, event: &ProbeEvent) {
@@ -361,7 +363,13 @@ impl Log {
             mut origins,
         } = if let Some(chip) = chip {
             let svp = crate::debug::svp_view(system.cut(), Some(chip))?;
-            svp_evidence::pins(&self.sparse, view, &self.initial_iram, &svp)?
+            svp_evidence::pins(
+                &self.sparse,
+                view,
+                &self.initial_iram,
+                &svp,
+                journal.writes(system),
+            )?
         } else {
             Pins {
                 images: Vec::new(),

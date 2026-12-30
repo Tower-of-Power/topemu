@@ -46,7 +46,7 @@ impl Opener for DriverOpener {
         let mut rom = fixture::header();
         let svp = matches!(
             request.path.to_str(),
-            Some("svp" | "svp-irom" | "svp-locked")
+            Some("svp" | "svp-irom" | "svp-locked" | "svp-wrap")
         );
         if svp {
             fixture::emit(&mut rom, &[0x60fe]);
@@ -102,6 +102,10 @@ impl Opener for DriverOpener {
         let mut session = if svp {
             let mut irom = [0; 2048];
             irom[..2].copy_from_slice(&0x0065_u16.to_be_bytes());
+            if request.path == std::path::Path::new("svp-wrap") {
+                irom[0x7f8..0x7fa].copy_from_slice(&0xffff_u16.to_be_bytes());
+                irom[0x7fe..].copy_from_slice(&0x0810_u16.to_be_bytes());
+            }
             let firmware = if request.path == std::path::Path::new("svp") {
                 &[][..]
             } else {
@@ -652,6 +656,26 @@ fn svp_word_breakpoint_resume_and_instruction_step() {
             .is_err()
         );
     }
+}
+
+#[test]
+fn svp_extension_alias_wraps_from_irom_into_iram() {
+    let mut server = open("svp-wrap");
+    call(&mut server, "cdl.start", json!({"cpu":"ssp1601"})).unwrap();
+    call(&mut server, "run.step", json!({"cpu":"ssp1601"})).unwrap();
+    let graph = call(
+        &mut server,
+        "disasm.export",
+        json!({"version":2,"cpu":"ssp1601"}),
+    )
+    .unwrap();
+    let rows = graph["regions"].as_array().unwrap();
+    let aliases: Vec<_> = rows
+        .iter()
+        .filter(|r| r["location"]["store"] == 20)
+        .map(|r| &r["location"]["logical"]["index"])
+        .collect();
+    assert_eq!(aliases, ["0", "0"]);
 }
 
 #[test]

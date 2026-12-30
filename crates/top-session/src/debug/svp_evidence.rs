@@ -3,17 +3,17 @@
 //! writes and consumed words only, so a discovery pass cannot allocate one.
 
 use super::{
-    md_evidence::Log,
+    md_evidence::{Log, SOUND, Writes},
     overlays::{OverlayExtent, OverlayOrigin},
     svp::DSP,
 };
-use alloc::{sync::Arc, vec::Vec};
+use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
 use top_core::observe::svp::{DRAM, IRAM, IROM, PROGRAM, RAM0, RAM1};
 use top_host_api::{
     DebugError, MdEdgeCut, MdSvp,
     evidence::{
-        ContinuitySegment, EvidenceBacking, EvidenceImage, EvidenceKind, EvidenceOrigin,
-        EvidenceRecord, EvidenceView, PhysicalSpan, StoreId,
+        ContinuitySegment, EvidenceBacking, EvidenceImage, EvidenceKey, EvidenceKind,
+        EvidenceOrigin, EvidenceRecord, EvidenceView, PhysicalSpan, StoreId,
     },
 };
 
@@ -38,7 +38,7 @@ impl Log {
         let Pins {
             mut images,
             origins,
-        } = pins(&self.sparse, view, &self.initial_iram, chip)?;
+        } = pins(&self.sparse, view, &self.initial_iram, chip, self.writes())?;
         if let Some(cart) = images.iter_mut().find(|image| image.store == PROGRAM) {
             cart.labels = super::md_edges::cartridge_labels(view.records(), symbols);
         }
@@ -71,6 +71,7 @@ pub(crate) fn pins(
     view: EvidenceView<'_>,
     initial_iram: &[u8],
     chip: &MdSvp<'_>,
+    writes: Writes<'_>,
 ) -> Result<Pins, DebugError> {
     let mut images = Vec::new();
     let mut initial = if initial_iram.is_empty() {
@@ -106,9 +107,71 @@ pub(crate) fn pins(
         images.push(image(store.id, generation(store.id), bytes));
     }
 
-    let origins = origins(sparse, view, &initial, &mut images)?;
+    let mut origins = origins(sparse, view, &initial, &mut images)?;
+    validate_ram(view.records(), &mut origins, &images, writes);
     images.sort_unstable_by_key(|i| (i.store, i.generation));
     Ok(Pins { images, origins })
+}
+
+// Data RAM has a single pinned image at the cut. Reject earlier
+// installations even when an excluded writer restored identical bytes.
+fn validate_ram(
+    rows: &[EvidenceRecord],
+    origins: &mut [EvidenceOrigin],
+    images: &[EvidenceImage],
+    writes: Writes<'_>,
+) {
+    let order = |event: EvidenceKey| {
+        let rank = if event.producer == DSP.id {
+            256
+        } else {
+            u16::from(writes.ranks[usize::from(event.producer == SOUND)])
+        };
+        (event.at.edge, rank, event.ordinal)
+    };
+    let ram = |row: &EvidenceRecord| match row.backing {
+        EvidenceBacking::Physical(span) if matches!(span.store, RAM0 | RAM1 | DRAM) => Some(span),
+        _ => None,
+    };
+    let mut latest = BTreeMap::new();
+    for row in rows.iter().chain(writes.excluded) {
+        let Some(span) = ram(row) else { continue };
+        if matches!(row.kind, EvidenceKind::Cycle {kind, ..} if kind.is_write()) {
+            for at in span.start..span.end {
+                let key = order(row.part.event);
+                let last = latest.entry((span.store, at)).or_insert(key);
+                *last = (*last).max(key);
+            }
+        }
+    }
+    for (row, origin) in rows.iter().zip(origins) {
+        let Some(span) = ram(row) else { continue };
+        let sample = match row.kind {
+            EvidenceKind::Instruction { fetch: Some(fetch) } => fetch.event,
+            _ => row.part.event,
+        };
+        let bytes = row.data.to_le_bytes();
+        let image = images
+            .iter()
+            .find(|image| image.store == span.store)
+            .expect("SVP RAM");
+        let current = (span.start..span.end).zip(bytes).all(|(at, byte)| {
+            let valid = latest.get(&(span.store, at)).is_none_or(|&write| {
+                if matches!(row.kind, EvidenceKind::Cycle {kind, ..} if kind.is_write()) {
+                    write == order(sample)
+                } else if sample.producer == DSP.id {
+                    write < order(sample)
+                } else {
+                    // Host reads sample before writes at a shared tick.
+                    write.0 < sample.at.edge
+                }
+            });
+            valid && image.bytes[usize::try_from(at).expect("SVP offset")] == byte
+        });
+        if !current || writes.lost & (1 << span.store.0) != 0 {
+            origin.generation = None;
+        }
+    }
 }
 
 fn origins(
@@ -161,10 +224,11 @@ fn origins(
                 } else {
                     1
                 };
-                origin.mapping_revision = Some(MdEdgeCut::translation(
-                    row.logical * unit + u64::from(row.part.byte),
-                    span.start,
-                ));
+                let mut logical = row.logical * unit + u64::from(row.part.byte);
+                if unit == 2 && matches!(row.kind, EvidenceKind::Instruction { .. }) {
+                    logical &= 0x1_ffff;
+                }
+                origin.mapping_revision = Some(MdEdgeCut::translation(logical, span.start));
                 origin.generation = Some(generation(span.store));
                 if span.store == IRAM {
                     let start =

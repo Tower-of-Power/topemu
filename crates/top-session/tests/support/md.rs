@@ -2156,6 +2156,15 @@ fn svp_probe_uses_the_cartridge_slot_with_mega_cd_attached() {
     for attached in [false, true] {
         if attached {
             rom = svp_program();
+            // After the first DSP stop, replace and restore the host word.
+            rom.truncate(0x809 * 2);
+            for value in [0x1234, 0x55aa] {
+                fixture::emit(
+                    &mut rom,
+                    &[0x08e0, 4, 0x08e0, 0x0818, 0x00c0, 0x08c0, value],
+                );
+            }
+            fixture::emit(&mut rom, &[0x4c00, 0x817]);
             // The main 68000 writes a different DRAM word through a mirror.
             rom[0x200..0x20c]
                 .copy_from_slice(&[0x33, 0xfc, 0x55, 0xaa, 0, 0x32, 0, 8, 0x4e, 0x72, 0x27, 0]);
@@ -2198,11 +2207,62 @@ fn svp_probe_uses_the_cartridge_slot_with_mega_cd_attached() {
             assert_eq!(session.digests(), plain.digests());
             assert_eq!(session.state_hash().unwrap(), plain.state_hash().unwrap());
             svp_mixed_mode1(&mut load());
+            svp_excluded_writer(&mut load(), true);
+            let mut md = MdSettings::default()
+                .load(&rom, Format::Auto, Box::default(), &[], NonZeroU64::MIN)
+                .unwrap();
+            svp_excluded_writer(&mut md, false);
         } else {
             assert_eq!(session.set_rule(svp_break(0)), Err(DebugError::Unsupported));
             assert_eq!(session.step(SVP_STEP), Err(DebugError::Unsupported));
             assert!(matches!(session.md_svp(), Err(DebugError::Unsupported)));
         }
+    }
+}
+
+fn svp_excluded_writer(session: &mut dyn CoreSession, cd: bool) {
+    use top_core::observe::svp::DRAM;
+    use top_host_api::{
+        CdlConfig, CdlFlags, TraceCpuMask,
+        evidence::{EvidenceBacking, ProducerId},
+    };
+    let mut audio = Sink {
+        first: 0,
+        frames: Vec::new(),
+    };
+    let probe = session.probe().unwrap();
+    probe
+        .set_cdl_logging(Some(CdlConfig {
+            cpus: TraceCpuMask::M68K,
+        }))
+        .unwrap();
+    for (pc, current) in [(0x809, true), (0x817, false)] {
+        let id = session.probe().unwrap().set_rule(svp_break(pc)).unwrap();
+        assert!(matches!(
+            svp_run(session, &mut audio),
+            RunOutcome::Stopped(_)
+        ));
+        let probe = session.probe().unwrap();
+        probe.clear_rule(id).unwrap();
+        let md = probe.md_ext().unwrap();
+        assert_eq!(&md.md_svp().unwrap().dram[8..10], &[0x55, 0xaa]);
+        let mut flags = [CdlFlags::NONE; 2];
+        md.md_cartridge_cdl(DRAM, Some(ProducerId(7)), 8, &mut flags)
+            .unwrap();
+        assert_eq!(flags, [CdlFlags::NONE; 2]);
+        let view = probe.physical_evidence().unwrap().read().unwrap();
+        assert!(
+            view.records()
+                .iter()
+                .all(|row| row.part.event.producer == ProducerId(1))
+        );
+        let at = view.records().iter().position(|row| matches!(row.backing, EvidenceBacking::Physical(span) if span.store == DRAM && span.start == 8)).unwrap();
+        let origin = if cd {
+            probe.physical_evidence().unwrap().freeze().unwrap().origins[at]
+        } else {
+            md.md_edge_cut().unwrap().origins[at]
+        };
+        assert_eq!(origin.generation.is_some(), current);
     }
 }
 
