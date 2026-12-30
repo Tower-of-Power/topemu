@@ -7,8 +7,10 @@ use super::{
 };
 use serde_json::{Value, json};
 use top_host_api::{
-    MAX_YM2610_PROVENANCE, MAX_YM2610_PROVENANCE_PAGE, Ym2610Epoch, Ym2610ProvenancePage as Page,
-    Ym2610ProvenanceQuery as Query, Ym2610ProvenanceRow as Row, Ym2610SoundEvent as Event,
+    MAX_YM2610_PROVENANCE, MAX_YM2610_PROVENANCE_PAGE, Ym2610AdpcmAction as Action,
+    Ym2610AdpcmEvent as Voice, Ym2610Epoch, Ym2610ProvenancePage as Page,
+    Ym2610ProvenanceQuery as Query, Ym2610ProvenanceRow as Row, Ym2610SampleRequest,
+    Ym2610SoundEvent as Event,
 };
 
 fn byte(args: &Args, name: &str) -> Result<Option<u8>> {
@@ -22,7 +24,9 @@ fn byte(args: &Args, name: &str) -> Result<Option<u8>> {
 fn query(args: &Args) -> Result<Query> {
     let bank = byte(args, "bank")?;
     if bank.is_some_and(|b| b > 1) {
-        return Err(ToolError::new("Bank must be 0 (A) or 1 (B)."));
+        return Err(ToolError::new(
+            "Bank must be 0 (port A, ADPCM-B) or 1 (port B, ADPCM-A).",
+        ));
     }
     Ok(Query {
         after: args.int("after").unwrap_or(0),
@@ -89,7 +93,46 @@ fn describe(row: &Row, oldest: Option<u64>) -> Value {
     value
 }
 
-fn describe_page(page: &Page, q: &Query) -> Value {
+fn requested(sample: &Ym2610SampleRequest) -> Value {
+    let spans: Vec<_> = sample
+        .spans
+        .iter()
+        .flatten()
+        .map(|s| json!({"start":s.start, "end":s.end}))
+        .collect();
+    let pcm_start = sample.pcm_start.map(|id| {
+        json!({"store":6, "segment":id.segment.0.to_string(), "generation":id.ordinal.to_string()})
+    });
+    json!({
+        "start_addr":sample.start_addr, "end_addr":sample.end_addr,
+        "spans":spans, "pcm_start":pcm_start
+    })
+}
+
+fn voice(v: &Voice) -> Value {
+    let action = match v.action {
+        Action::KeyOn => "key_on",
+        Action::Dump => "dump",
+        Action::Stop => "stop",
+        Action::Reset => "reset",
+        Action::DeltaN => "delta_n",
+    };
+    let rate = v
+        .rate
+        .map(|r| json!({"numerator":r.numerator,"denominator":r.denominator}));
+    json!({
+        "channel":v.channel, "action":action, "pan":v.pan, "level":v.level,
+        "master_level":v.master_level, "repeat":v.repeat, "delta_n":v.delta_n,
+        "nibble_hz":rate, "requested":v.requested.as_ref().map(requested)
+    })
+}
+
+fn describe_page<R>(
+    page: &Page<R>,
+    q: &Query,
+    key: &str,
+    split: fn(&R) -> (&Row, &[Voice]),
+) -> Value {
     let s = page.status;
     let mut result = json!({
         "board":page.board_name, "tick":page.cut.edge, "tick_hz":page.tick_hz,
@@ -107,13 +150,25 @@ fn describe_page(page: &Page, q: &Query) -> Value {
         let end = q.offset.saturating_add(page.rows.len());
         result["offset"] = q.offset.into();
         result["next_offset"] = json!(page.more.then_some(end));
-        result["last_sequence"] = json!(page.rows.last().map(|r| r.sequence));
+        result["last_sequence"] = json!(page.rows.last().map(|r| split(r).0.sequence));
         result["more"] = page.more.into();
-        let key = if q.writes_only { "writes" } else { "events" };
         result[key] = page
             .rows
             .iter()
-            .map(|r| describe(r, page.oldest))
+            .map(|r| {
+                let (source, voices) = split(r);
+                let mut row = describe(source, page.oldest);
+                if !voices.is_empty() {
+                    row["engine"] = if matches!(source.event, Event::Write { bank: 1, .. }) {
+                        "A"
+                    } else {
+                        "B"
+                    }
+                    .into();
+                    row["voices"] = voices.iter().map(voice).collect();
+                }
+                row
+            })
             .collect::<Vec<_>>()
             .into();
     }
@@ -122,7 +177,8 @@ fn describe_page(page: &Page, q: &Query) -> Value {
 
 pub(crate) fn provenance(server: &mut Server, args: &Args) -> Result<Output> {
     let action = args.text("action");
-    let filter = if matches!(action, Some("events" | "writes")) {
+    let adpcm = action == Some("adpcm");
+    let filter = if matches!(action, Some("events" | "writes" | "adpcm")) {
         query(args)?
     } else {
         if [
@@ -132,7 +188,7 @@ pub(crate) fn provenance(server: &mut Server, args: &Args) -> Result<Output> {
         .any(|k| args.has(k))
         {
             return Err(ToolError::new(
-                "Only events and writes accept filters or paging.",
+                "Only events, writes and adpcm accept filters or paging.",
             ));
         }
         Query::default()
@@ -141,10 +197,10 @@ pub(crate) fn provenance(server: &mut Server, args: &Args) -> Result<Output> {
         Some("start") => Some(Ym2610Command::Provenance(true)),
         Some("stop") => Some(Ym2610Command::Provenance(false)),
         Some("clear") => Some(Ym2610Command::ClearProvenance),
-        Some("status" | "events" | "writes") => None,
+        Some("status" | "events" | "writes" | "adpcm") => None,
         _ => {
             return Err(ToolError::new(
-                "Expected start, status, stop, events, writes or clear.",
+                "Expected start, status, stop, events, writes, adpcm or clear.",
             ));
         }
     };
@@ -153,7 +209,26 @@ pub(crate) fn provenance(server: &mut Server, args: &Args) -> Result<Output> {
             WorkspaceCommand::Family(FamilyCommand::Ym2610(command)).apply(probe)?;
         }
         let ym = probe.ym2610_ext().ok_or(DebugError::Unsupported)?;
-        Ok(describe_page(&ym.ym2610_provenance(&filter)?, &filter))
+        if adpcm {
+            Ok(describe_page(
+                &ym.ym2610_adpcm(&filter)?,
+                &filter,
+                "adpcm",
+                |row| (&row.source, &row.voices),
+            ))
+        } else {
+            let key = if filter.writes_only {
+                "writes"
+            } else {
+                "events"
+            };
+            Ok(describe_page(
+                &ym.ym2610_provenance(&filter)?,
+                &filter,
+                key,
+                |row| (row, &[]),
+            ))
+        }
     })?;
     Ok(result.into())
 }

@@ -837,6 +837,7 @@ ym2610.provenance {"action":"status"}
 ym2610.provenance {"action":"events","command":90,"limit":32}
 ym2610.provenance {"action":"stop"}
 ym2610.provenance {"action":"writes","bank":1,"reg":1}
+ym2610.provenance {"action":"adpcm","command":90,"limit":8}
 ym2610.provenance {"action":"clear"}
 ```
 
@@ -864,7 +865,23 @@ posts of the same `command` byte.
   Missing fetch evidence, including exhaustion of the CD evidence prefix,
   leaves the context absent and increments `unqualified`.
 
-`events` and `writes` accept `command`, `epoch`, `after` (exclusive sequence),
+`adpcm` returns one row per triggering `ym_write`, preserving its sequence,
+epoch and producer. Each row names the `engine` and groups all affected
+`voices` on one page. A (bank 1) has channels 0–5 and actions `key_on` and
+`dump`. Cartridge B (bank 0) has channel 0 and actions `key_on`, `stop`,
+`reset` and `delta_n` (either byte). Voices include pan [left, right], level,
+A master level, B repeat and Delta-N, and exact `nibble_hz` as numerator
+over denominator. Unknown or inapplicable values are null.
+
+At key-on, `requested` gives programmed `start_addr` and inclusive `end_addr`
+plus ordered inclusive byte `spans` on that bus. A wraps within its start
+bank on cartridge and is bounded by 1 MiB on CD. An immediate A end or
+out-of-RAM start yields no spans. B wraps at 24 bits. CD `pcm_start`
+identifies the first byte's overlay at the strobe when known (join store 6,
+segment and generation to `ngcd.overlays`). These are requests only. Later
+writes can change playback.
+
+`events`, `writes` and `adpcm` accept `command`, `epoch`, `after` (exclusive sequence),
 `offset` (default 0) and `limit` (1–512, default 128). `writes` selects
 resolved data writes. A `bank` or `reg` filter also restricts results to
 these writes. Use `next_offset` on a frozen log or pass `last_sequence`

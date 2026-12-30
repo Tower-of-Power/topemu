@@ -52,8 +52,8 @@ use top_host_api::{
     MemorySearchSummary, MutationChange, MutationOrigin, NeoBeamGrid, NeoBusProfile, NeoBusView,
     NeoEventsProfile, NeoEventsView, NeoFaultsView, Probe, Register, RegisterPoke, Rule, RuleId,
     SourceId, SourceView, StepUnit, Time, TraceConfig, TraceCpuMask, TraceLogView, TranscriptView,
-    Ym2610Debug, Ym2610MixControl, Ym2610ProbeExt, Ym2610ProvenancePage, Ym2610ProvenanceQuery,
-    Ym2610VgmCapture, Ym2610VgmPage,
+    Ym2610AdpcmRow, Ym2610Debug, Ym2610MixControl, Ym2610ProbeExt, Ym2610ProvenancePage,
+    Ym2610ProvenanceQuery, Ym2610VgmCapture, Ym2610VgmPage,
 };
 use top_host_api::{
     NgcdDecoderView, NgcdOverlays, NgcdProbeExt, NgcdState,
@@ -594,7 +594,7 @@ impl Ym2610ProbeExt for NgcdSession {
             let snap = self.system.ngcd_ym2610_snapshot();
             let gate = self.system.ngcd_sound_mailbox().2;
             self.debug
-                .start_sound_log(cut, gate, (snap.selected_bank, snap.selected_reg))?;
+                .start_sound_log(cut, gate, crate::debug::ym2610::BoardMeta::NGCD, &snap)?;
         } else {
             self.debug.stop_sound_log(cut);
         }
@@ -613,6 +613,18 @@ impl Ym2610ProbeExt for NgcdSession {
     ) -> Result<Ym2610ProvenancePage, DebugError> {
         self.admit_debug()?;
         Ok(crate::debug::ym2610::BoardMeta::NGCD.provenance(
+            self.debug.exec.obs.sound.as_deref(),
+            self.cut(),
+            query,
+        ))
+    }
+
+    fn ym2610_adpcm(
+        &self,
+        query: &Ym2610ProvenanceQuery,
+    ) -> Result<Ym2610ProvenancePage<Ym2610AdpcmRow>, DebugError> {
+        self.admit_debug()?;
+        Ok(crate::debug::ym2610::BoardMeta::NGCD.adpcm(
             self.debug.exec.obs.sound.as_deref(),
             self.cut(),
             query,

@@ -880,6 +880,13 @@ fn integrity_claim_closes_the_debugger_gate() {
         Probe::set_rule(&mut session, rule),
         Err(top_host_api::DebugError::Refused)
     );
+    assert_eq!(
+        top_host_api::Ym2610ProbeExt::ym2610_adpcm(
+            &session,
+            &top_host_api::Ym2610ProvenanceQuery::default()
+        ),
+        Err(top_host_api::DebugError::Refused)
+    );
     assert_eq!(Probe::memory_len(&session, AddressSpace(2)), None);
     assert_eq!(
         Probe::edit_memory(&mut session, AddressSpace(2), 0, &[1]),
