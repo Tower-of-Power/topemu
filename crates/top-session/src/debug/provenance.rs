@@ -566,6 +566,35 @@ impl<'a> ProvenanceSlot<'a> {
         Ok(())
     }
 
+    /// Account for a retained prefix already evicted from a bounded upstream
+    /// journal. Call only at publication, immediately before projecting the
+    /// suffix that replaces the entire ring. No skipped event can be queried.
+    pub(crate) fn account_evicted_prefix(
+        &mut self,
+        evicted: u64,
+        suffix: usize,
+    ) -> Result<(), DebugError> {
+        if evicted == 0 {
+            return Ok(());
+        }
+        let recorder = self.active.as_deref_mut().ok_or(DebugError::Unavailable)?;
+        if suffix < recorder.capacity || recorder.seq_exhausted {
+            return Err(DebugError::InvalidTarget);
+        }
+        let next = recorder
+            .next_seq
+            .checked_add(evicted)
+            .ok_or(DebugError::QueueFull)?;
+        // The entire replacement must fit before advancing the sequence.
+        next.checked_add(suffix as u64 - 1)
+            .ok_or(DebugError::QueueFull)?;
+        recorder.next_seq = next;
+        let counters = &mut recorder.counters;
+        counters.total_recorded = counters.total_recorded.saturating_add(evicted);
+        counters.evicted = counters.evicted.saturating_add(evicted);
+        Ok(())
+    }
+
     /// Borrow the active recorder if enabled.
     #[must_use]
     pub fn recorder(&self) -> Option<&ProvenanceRecorder<'a>> {

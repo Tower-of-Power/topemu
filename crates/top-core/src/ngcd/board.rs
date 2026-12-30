@@ -993,6 +993,8 @@ use top_ngcd::irq::Irq;
 use top_state::{MemBlock, MemClass, MemId, pod_struct};
 use top_time::Time;
 
+pub(super) mod evidence;
+
 pub(super) const WATCHDOG_TICKS: u64 = 3_244_030 * Grid::MASTER;
 
 pub(super) const PROGRAM: usize = 0;

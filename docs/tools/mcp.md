@@ -270,7 +270,7 @@ session.close      {"session":"ref"}
 | Processors | `cpu.list`, `cpu.registers`, `cpu.write_registers`, `cpu.read_memory`, `cpu.write_memory`, `cpu.disassemble` |
 | Memory | `mem.spaces`, `mem.read`, `mem.write`, `memory.list`, `memory.read`, `memory.write`, `memory.track_writers`, `memory.last_writer` |
 | Transfer provenance | `provenance.control`, `provenance.query`, `provenance.chain` |
-| Mega Drive family | `md.dump_z80_driver` |
+| Mega Drive family | `md.dump_z80_driver`, `md.svp_state`, `memory.svp_read`, `disasm.ssp1601` |
 | Neo Geo debugger logs | `debug.events`, `debug.faults`, `debug.profile`, `debug.call_history` |
 | Neo Geo AES/MVS | `neogeo.banks`, `neogeo.system`, `neogeo.driver_fingerprint` |
 | Hosted libretro | `libretro.cores` |
@@ -823,6 +823,26 @@ cartridge shares the buses, both names read the same V_A bytes and report the
 same size. `Cart RAM` and `PVC RAM` expose the cartridge's battery and protection
 RAM. Cartridge views follow the active MVS slot. Absent stores have size zero.
 Use byte offsets from zero through `size - 1` for nonempty views.
+
+### Mega Drive SVP
+
+These read-only calls return the accepted `cut` and require an attached SVP
+and debugger access. They never step the DSP or acknowledge a port.
+
+- `md.svp_state {}` returns raw registers, stack, pipeline phase, mailbox,
+  PMC and per-direction descriptors (PM0–4 then EXT5). PC and cursors count
+  words. PC can already point past a fetched opcode. `store_bytes` gives
+  physical sizes with `null` for absent IROM.
+- `memory.svp_read {"store":"cart","offset":"$800","length":4}` reads
+  big-endian bytes from `iram`, `irom`, `cart` (external ROM window), `data`
+  (RAM0 then RAM1) or shared `dram`. Byte offset defaults to 0 and length
+  to 16 (1–65536). The whole range must exist.
+- `disasm.ssp1601 {"address":"$0400","count":16}` lists from a 16-bit
+  **word** address (default PC), wrapping at $FFFF. Count defaults to 16
+  (1–4096). IRAM ends at $03FF, cart starts at byte $800, and IROM starts
+  at $FC00. Missing bytes stop the listing with `truncated` or refuse it
+  if no complete row exists. Boot substitutions never stand in for IROM.
+  Each row gives `pc`, `hex`, `instruction` and an optional static `target`.
 
 ### Mega Drive sound driver
 

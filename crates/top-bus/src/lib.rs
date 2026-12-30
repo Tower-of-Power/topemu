@@ -1760,6 +1760,14 @@ pub trait Observer {
     fn record_evidence(&mut self, _record: &observe::EvidenceRecord) {}
     /// Optional selector metadata immediately before a fetch's first fragment.
     fn physical_fetch_window(&mut self, _window: observe::FetchWindow) {}
+    /// A complete effect, including masked lanes, for queue-aware observers.
+    /// The caller checks both physical evidence gates before resolving it.
+    fn physical_cycle(&mut self, seq: u32, parts: &[observe::EvidenceRecord]) {
+        for part in parts {
+            self.record_evidence(part);
+        }
+        self.physical_cycle_end(seq);
+    }
     /// End of a sampled transfer after all its physical fragments, for
     /// adapters joining a later decode to this transaction.
     fn physical_cycle_end(&mut self, _seq: u32) {}

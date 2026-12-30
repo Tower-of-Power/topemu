@@ -1373,6 +1373,10 @@ impl MdMachine {
         )
     }
 
+    pub(crate) fn inspect_svp(&self) -> Option<top_svp::Inspection<'_>> {
+        self.chips.slot.svp.as_ref().map(Svp::inspect)
+    }
+
     pub(crate) fn using_svp_cartridge_boot_at(&self) -> bool {
         self.chips
             .slot
@@ -2697,6 +2701,12 @@ impl System<Md> {
     #[must_use]
     pub fn opn2_path_counts(&self) -> [u64; 37] {
         self.machine().chips.console.fm.path_counts()
+    }
+
+    /// Passive DSP state only when the slot actually contains an SVP.
+    #[must_use]
+    pub fn debug_svp(&self) -> Option<top_svp::Inspection<'_>> {
+        self.machine().inspect_svp()
     }
 
     /// Whether this cartridge has selected the no-IROM SVP bootstrap.
