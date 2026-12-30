@@ -261,6 +261,11 @@ impl Adpcm {
 mod tests {
     use super::*;
 
+    /// One clock of the first voice on the CD's single region.
+    fn clock(voice: &mut Voice, mut pcm: &[u8]) -> bool {
+        voice.clock(&mut pcm, 0, false)
+    }
+
     #[test]
     fn predictor_wraps_in_both_directions_and_step_index_hits_both_rails() {
         let mut voice = Voice {
@@ -269,21 +274,21 @@ mod tests {
             step: 48,
             ..Voice::RESET
         };
-        assert!(!voice.clock::<[u8]>(&[0x7f], false));
+        assert!(!clock(&mut voice, &[0x7f]));
         assert_eq!((voice.predictor, voice.step), (854, 48));
-        assert!(!voice.clock::<[u8]>(&[0], false));
+        assert!(!clock(&mut voice, &[0]));
         assert_eq!((voice.predictor, voice.step), (2040, 48));
 
         voice.start();
         voice.predictor = -2040;
         voice.step = 48;
-        assert!(!voice.clock::<[u8]>(&[0xf7], false));
+        assert!(!clock(&mut voice, &[0xf7]));
         assert_eq!((voice.predictor, voice.step), (-854, 48));
-        assert!(!voice.clock::<[u8]>(&[0], false));
+        assert!(!clock(&mut voice, &[0]));
         assert_eq!((voice.predictor, voice.step), (-2040, 48));
 
         voice.start();
-        assert!(!voice.clock::<[u8]>(&[0], false));
+        assert!(!clock(&mut voice, &[0]));
         assert_eq!((voice.predictor, voice.step), (2, 0));
     }
 
@@ -295,20 +300,20 @@ mod tests {
         };
         voice.start();
         for _ in 0..511 {
-            assert!(!voice.clock::<[u8]>(&[0x11; 256], false));
+            assert!(!clock(&mut voice, &[0x11; 256]));
         }
         voice.end = 0;
-        assert!(!voice.clock::<[u8]>(&[], false)); // The second nibble was already latched.
-        assert!(voice.clock::<[u8]>(&[], false));
+        assert!(!clock(&mut voice, &[])); // The second nibble was already latched.
+        assert!(clock(&mut voice, &[]));
         voice.start = 0x1000;
         voice.end = 0x1000;
         voice.start();
-        assert!(!voice.clock::<[u8]>(&[0x77; 256], false));
+        assert!(!clock(&mut voice, &[0x77; 256]));
         assert_eq!(voice.predictor, 2); // Out-of-range resolves to a zero byte.
-        assert!(!voice.clock::<[u8]>(&[], false));
+        assert!(!clock(&mut voice, &[]));
         voice.start = 0;
         voice.start();
-        assert!(!voice.clock::<[u8]>(&[0x70], false));
+        assert!(!clock(&mut voice, &[0x70]));
         assert_eq!((voice.predictor, voice.step), (30, 9));
     }
 
@@ -342,7 +347,7 @@ mod tests {
                         step,
                         ..Voice::RESET
                     };
-                    assert!(!voice.clock::<[u8]>(&[nibble << 4], false));
+                    assert!(!clock(&mut voice, &[nibble << 4]));
                     assert_eq!((voice.predictor, voice.step), expected);
                 }
             }
@@ -375,7 +380,7 @@ mod tests {
                 let expected = legacy_decode_nibble(predictor, step, nibble);
                 (predictor, step) = decode_nibble(predictor, step, nibble);
                 assert_eq!((predictor, step), expected);
-                assert!(!voice.clock::<[u8]>(&stream, false));
+                assert!(!clock(&mut voice, &stream));
                 assert_eq!((voice.predictor, voice.step), expected);
             }
         }
