@@ -52,6 +52,66 @@ pub struct MdSh2Trace<'a> {
     pub dropped: u64,
 }
 
+/// Raw SSP1601 latches at a cut, including an instruction in flight.
+/// ST is the stored value. Reading the snapshot never acknowledges a port.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MdSvpRegisters {
+    pub pc: u16,
+    pub x: u16,
+    pub y: u16,
+    pub a: u32,
+    pub p: u32,
+    pub st: u16,
+    pub pointers: [u8; 8],
+    pub stack: [u16; 6],
+    pub depth: u8,
+    pub pipeline: &'static str,
+    pub opcode: u16,
+    /// PM0–4 and EXT5, indexed by selector. Each pair is a word cursor and mode.
+    pub reads: [(u32, u16); 6],
+    pub writes: [(u32, u16); 6],
+    pub pmc_phase: &'static str,
+    pub pmc_address: u16,
+    pub pmc_mode: u16,
+    pub displacement: i16,
+    pub xst: u16,
+    pub status: u16,
+    pub halted: bool,
+    pub inputs: u8,
+    pub pending: u8,
+}
+
+/// Physical storage, in big-endian byte order, borrowed at the same cut.
+pub struct MdSvp<'a> {
+    pub cut: Time,
+    pub registers: MdSvpRegisters,
+    /// RAM0 followed by RAM1, 512 bytes each.
+    pub data: &'a [u8],
+    pub iram: &'a [u8],
+    pub dram: &'a [u8],
+    pub irom: Option<&'a [u8]>,
+    /// External-port ROM window, including bytes hidden by program overlays.
+    pub cart: &'a [u8],
+}
+
+impl MdSvp<'_> {
+    /// Resolve a program word from backed bytes alone. Never substitute
+    /// cartridge-boot emulation for missing internal ROM.
+    #[must_use]
+    pub fn program_word(&self, pc: u16) -> Option<u16> {
+        let (bytes, word) = match pc {
+            0..=0x03ff => (self.iram, pc),
+            0x0400..=0xfbff => (self.cart, pc),
+            0xfc00..=0xffff => (self.irom?, pc - 0xfc00),
+        };
+        let offset = usize::from(word) * 2;
+        Some(u16::from_be_bytes([
+            *bytes.get(offset)?,
+            *bytes.get(offset + 1)?,
+        ]))
+    }
+}
+
 /// Debugger methods of the Mega Drive, Mega-CD and 32X.
 pub trait MdProbeExt: Probe {
     /// Begin a fresh native MD CDL and observed transfer history together.
@@ -67,6 +127,14 @@ pub trait MdProbeExt: Probe {
     /// # Errors
     /// Unsupported without edge capture. Refused under integrity restrictions.
     fn md_edge_cut(&self) -> Result<MdEdgeCut<'_>, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Inspect an attached SVP without granting execution or stop authority.
+    ///
+    /// # Errors
+    /// Unsupported without the cartridge, refused under integrity restrictions.
+    fn md_svp(&self) -> Result<MdSvp<'_>, DebugError> {
         Err(DebugError::Unsupported)
     }
 

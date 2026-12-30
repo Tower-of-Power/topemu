@@ -2350,3 +2350,126 @@ fn ym2610_vgm_export_refuses_a_missing_encoder_bad_paths_and_claims() {
     );
     assert!(calls.borrow().is_empty());
 }
+
+#[test]
+fn mcp_cartridge_cdl_v2_freezes_the_same_cut_as_v1() {
+    let mut server = open_cart(synthetic_cartridge_session(NeoBoard::Aes, "neogeo"));
+    call(&mut server, "cdl.start", json!({})).unwrap();
+    call(
+        &mut server,
+        "run.step",
+        json!({"cpu":"m68k","mode":"instruction","count":13}),
+    )
+    .unwrap();
+    let v1 = call(&mut server, "cdl.get", json!({"offset":0x120,"length":2})).unwrap();
+    let summary = call(&mut server, "cdl.export", json!({})).unwrap();
+    assert_eq!(v1["bytes"][0]["opcode"], true);
+    let live = call(&mut server, "cdl.get", json!({"version":2})).unwrap();
+    let graph = call(&mut server, "disasm.export", json!({"version":2})).unwrap();
+    assert_eq!(live["schema"], "topemu.cdl/2");
+    assert_eq!(graph["schema"], "topemu.disassembly/2");
+    assert_eq!(live["snapshot"], graph["snapshot"]);
+    assert_eq!(live["snapshot"]["producers"].as_array().unwrap().len(), 4);
+    let ranges = live["ranges"].as_array().unwrap();
+    for (producer, store, start, kind) in [
+        (0, 1, "256", "opcode"),   // BIOS
+        (0, 2, "4", "write"),      // work RAM
+        (0, 256, "288", "opcode"), // cartridge P
+        (1, 257, "0", "opcode"),   // M1
+        (1, 257, "1", "operand"),
+    ] {
+        assert!(ranges.iter().any(|r| r["location"]["producer"] == producer
+            && r["location"]["store"] == store
+            && r["location"]["start"] == start
+            && r["kind"] == kind));
+    }
+    assert!(graph["regions"].as_array().unwrap().iter().any(|r| {
+        r["location"]["store"] == 256 && r["location"]["start"] == "288" && r["text"] == "46"
+    }));
+    call(&mut server, "cdl.stop", json!({})).unwrap();
+    call(&mut server, "run.step_frames", json!({})).unwrap();
+    for tool in ["cdl.get", "cdl.export"] {
+        assert_eq!(call(&mut server, tool, json!({"version":2})).unwrap(), live);
+    }
+    assert_eq!(
+        call(&mut server, "disasm.export", json!({"version":2})).unwrap(),
+        graph
+    );
+    assert_eq!(
+        call(&mut server, "cdl.get", json!({"offset":0x120,"length":2})).unwrap(),
+        v1
+    );
+    assert_eq!(call(&mut server, "cdl.export", json!({})).unwrap(), summary);
+    for (producer, store) in [(2, 260), (3, 261)] {
+        let empty = call(
+            &mut server,
+            "cdl.get",
+            json!({"version":2,"filter":{"producer":producer,"store":store}}),
+        )
+        .unwrap();
+        assert_eq!(empty["ranges"], json!([]));
+    }
+    call(&mut server, "cdl.clear", json!({})).unwrap();
+    assert!(call(&mut server, "cdl.get", json!({"version":2})).is_err());
+}
+
+#[test]
+fn mcp_cartridge_cdl_v2_pins_slot_and_protected_bank_at_the_effect() {
+    for (chip, value, register, base) in [
+        (ProtectionKind::SmaKof99, 0x4000, 0xfff0, 0x20_0000),
+        (ProtectionKind::Pvc, 0x0234, 0xfff2, 0x12_3400),
+    ] {
+        let mut server = open_cart(two_slot(
+            Some(chip),
+            &[
+                0x3039, 0x0020, 0x0010, // read before remap
+                0x33fc, value, 0x002f, register, 0x3239, 0x0020,
+                0x0010, // same logical address
+            ],
+        ));
+        call(&mut server, "cdl.start", json!({})).unwrap();
+        call(&mut server, "run.step_frames", json!({})).unwrap();
+        call(&mut server, "cdl.stop", json!({})).unwrap();
+        let data = call(
+            &mut server,
+            "cdl.export",
+            json!({"version":2,"filter":{"producer":0,"store":272}}),
+        )
+        .unwrap();
+        let reads = data["ranges"].as_array().unwrap();
+        for offset in [0x10_0010, base + 0x10] {
+            let start = offset.to_string();
+            assert!(reads.iter().any(|r| r["kind"] == "read"
+                && r["location"]["start"] == start
+                && r["location"]["logical"]["index"] == "2097168"));
+        }
+        let sound = call(
+            &mut server,
+            "cdl.get",
+            json!({"version":2,"filter":{"producer":1,"store":273}}),
+        )
+        .unwrap();
+        assert!(
+            sound["ranges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["location"]["start"] == "0" && r["kind"] == "opcode")
+        );
+        if chip == ProtectionKind::Pvc {
+            let ram = call(
+                &mut server,
+                "cdl.get",
+                json!({"version":2,"filter":{"store":275}}),
+            )
+            .unwrap();
+            assert!(
+                ram["ranges"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r["location"]["start"] == "8178" && r["kind"] == "write")
+            );
+        }
+    }
+}

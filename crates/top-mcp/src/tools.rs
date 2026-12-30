@@ -559,6 +559,31 @@ pub(crate) const TOOLS: &[Tool] = &[
         inspect::disassemble,
     ),
     tool(
+        "md.svp_state",
+        "Read SSP1601 registers, port latches and store sizes on an SVP cartridge.",
+        &[],
+        crate::md::svp_state,
+    ),
+    tool(
+        "memory.svp_read",
+        "Read physical bytes on an SVP cartridge without accessing a port.",
+        &[
+            Param::new("store", Kind::Text, "iram, irom, cart, data or dram.").required(),
+            Param::new("offset", Kind::Integer, "Byte offset from store start, default 0."),
+            Param::new("length", Kind::Integer, "Bytes, 1 to 65536 (default 16)."),
+        ],
+        crate::md::svp_read,
+    ),
+    tool(
+        "disasm.ssp1601",
+        "List backed SSP1601 program words on an SVP cartridge.",
+        &[
+            Param::new("address", Kind::Integer, "16-bit word address, default current PC."),
+            Param::new("count", Kind::Integer, "Instructions, 1 to 4096 (default 16)."),
+        ],
+        crate::md::ssp1601,
+    ),
+    tool(
         "md.dump_z80_driver",
         "List Z80 code from physical Mega Drive Sound RAM at the stopped cut.",
         &[
@@ -989,8 +1014,9 @@ pub(crate) const TOOLS: &[Tool] = &[
             Param::new(
                 "format",
                 Kind::Text,
-                "json, text or asm in v1; json or layout (topemu.layout/1 placement manifest) in v2. Defaults to json.",
+                "json, text or asm in v1; json, layout (placement manifest) or vasm (byte-exact source) in v2. Defaults to json.",
             ),
+            Param::new("dialect", Kind::Text, "Required for vasm only. vasmm68k_mot or vasmz80_std."),
             Param::new("path", Kind::Text, "File for the full export."),
             Param::new(
                 "max_regions",

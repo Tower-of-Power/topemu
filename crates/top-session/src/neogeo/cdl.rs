@@ -1,0 +1,386 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Cartridge CDL v2. CPU effects precede both decode phases on a Neo Geo
+//! tick. Keep the two 68000 queue entries and the Z80 result association in
+//! the shared stage, then fold only the retained suffix into sparse pages.
+//! The independent v1 logger continues to use its original spaces and flags.
+
+use super::{
+    NeoGeoSession,
+    cycles::{PRODUCERS, dictionary},
+    debug::STORAGE,
+};
+use crate::SparseCdl;
+use crate::evidence::{Boundary, Fragment, Mark, Sample, Stage};
+use alloc::{borrow::Cow, collections::BTreeMap, string::String, sync::Arc, vec::Vec};
+use core::cell::OnceCell;
+use top_core::{
+    ProbeEvent, Rewind, System, Time,
+    neogeo::{NeoGeo, NeoGeoDebugMemory as Memory, prelude::*},
+    observe::DecodeEvent,
+};
+use top_host_api::{
+    CdlConfig, DebugError, TraceCpuMask,
+    evidence::{
+        EvidenceBacking, EvidenceCut, EvidenceImage, EvidenceKind, EvidenceOrigin, EvidenceRecord,
+        EvidenceView, MAX_BYTES, MAX_RECORDS, ProducerId, StoreId,
+    },
+};
+
+// Leave room for both dictionaries, provisional fragments, stage shadows
+// and ADR-0013 marks, even with raw cycle capture enabled independently.
+// ADR-0085 image pins have their own 64 MiB interchange limit.
+pub(super) const RAW_ROWS: usize = 8192;
+const ROWS: usize = 12_288;
+const _: () = assert!(ROWS + RAW_ROWS + 128 <= MAX_RECORDS);
+const _: () = assert!(
+    SparseCdl::MAX_PAYLOAD_BYTES
+        + RAW_ROWS * size_of::<EvidenceRecord>()
+        + ROWS
+            * (size_of::<EvidenceRecord>() + size_of::<Boundary>() + size_of::<EvidenceOrigin>())
+        + 128 * 1024
+        <= MAX_BYTES
+);
+
+fn stage() -> Stage<'static> {
+    Stage::new(&PRODUCERS, &[], &[], ROWS.min(Stage::MAX_ROWS))
+        .expect("fixed producers and capacity")
+}
+
+fn writable(memory: Memory) -> bool {
+    matches!(
+        memory,
+        Memory::Work
+            | Memory::SoundRam
+            | Memory::Backup
+            | Memory::CartRam
+            | Memory::PvcRam
+            | Memory::Card
+            | Memory::Palette
+    )
+}
+
+pub(crate) struct Log {
+    pub(super) sparse: SparseCdl<'static>,
+    stage: Stage<'static>,
+    domain: top_time::DomainId,
+    enabled: [bool; 4],
+    retained: usize,
+    // At most two adjacent callbacks before physical_cycle_end.
+    lanes: [Option<EvidenceRecord>; 2],
+    sound: Option<(u32, usize)>,
+    pins: OnceCell<Pins>,
+}
+
+#[derive(Clone)]
+pub(crate) struct Checkpoint {
+    stage: Mark,
+    sound: Option<(u32, usize)>,
+}
+
+impl Rewind for Log {
+    type Mark = Checkpoint;
+
+    fn mark(&mut self) -> Checkpoint {
+        debug_assert!(self.lanes[0].is_none());
+        Checkpoint {
+            stage: self.stage.mark(),
+            sound: self.sound,
+        }
+    }
+
+    fn rewind(&mut self, mark: &Checkpoint) {
+        self.stage.rewind(&mark.stage);
+        self.sound = mark.sound;
+        self.lanes = [None; 2];
+    }
+}
+
+impl Log {
+    pub(super) fn new(board: &System<NeoGeo>, config: CdlConfig) -> Result<Self, DebugError> {
+        let (stores, planes) = dictionary(board)?;
+        let mut writes = Vec::new();
+        for slot in 0..board.neogeo_slot_count() {
+            for (_, _, memory) in STORAGE {
+                if writable(memory) {
+                    let id = memory.cycle_store(slot).expect("physical RAM");
+                    if stores.iter().any(|s| s.id == id) {
+                        writes.push(id);
+                    }
+                }
+            }
+        }
+        writes.sort_unstable();
+        writes.dedup();
+        let sparse = SparseCdl::with_dictionary(
+            &PRODUCERS,
+            Cow::Owned(stores),
+            Cow::Owned(planes),
+            Cow::Owned(writes),
+        )?;
+        Ok(Self {
+            sparse,
+            stage: stage(),
+            domain: board.cut().domain,
+            enabled: [
+                config.cpus.contains(TraceCpuMask::M68K),
+                config.cpus.contains(TraceCpuMask::Z80),
+                true,
+                true,
+            ],
+            retained: 0,
+            lanes: [None; 2],
+            sound: None,
+            pins: OnceCell::new(),
+        })
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.sparse.clear();
+        self.stage.clear();
+        self.retained = 0;
+        self.lanes = [None; 2];
+        self.sound = None;
+        self.pins = OnceCell::new();
+    }
+
+    pub(crate) fn probe(&mut self, event: &ProbeEvent) {
+        let (ProbeEvent::Insn { master, .. }
+        | ProbeEvent::InsnEnd { master, .. }
+        | ProbeEvent::Accept { master, .. }) = *event
+        else {
+            return;
+        };
+        if self.enabled[usize::from(master)] {
+            self.stage
+                .source(ProducerId(u16::from(master)))
+                .expect("CPU")
+                .probe(self.domain, event);
+        }
+    }
+
+    pub(crate) fn fragment(&mut self, row: &EvidenceRecord) {
+        if self.enabled[usize::from(row.part.event.producer.0)] {
+            self.lanes[usize::from(row.part.byte != 0)] = Some(*row);
+        }
+    }
+
+    pub(crate) fn cycle(&mut self, seq: u32) {
+        let [Some(first), second] = core::mem::take(&mut self.lanes) else {
+            return;
+        };
+        let EvidenceKind::Cycle { kind, role, .. } = first.kind else {
+            return;
+        };
+        let event = first.part.event;
+        let fragments = [first, second.unwrap_or(first)].map(|row| {
+            let EvidenceKind::Cycle { status, .. } = row.kind else {
+                unreachable!()
+            };
+            Fragment {
+                byte: row.part.byte,
+                size: row.size,
+                data: row.data,
+                status,
+                backing: row.backing,
+            }
+        });
+        let count = 1 + usize::from(second.is_some());
+        let index = self.stage.staged().len();
+        self.stage.source(event.producer).expect("producer").cycle(
+            event.at,
+            Sample {
+                seq,
+                logical: first.logical,
+                kind,
+                role,
+                fragments: &fragments[..count],
+            },
+        );
+        if event.producer == PRODUCERS[1].id {
+            // A dropped transfer must never qualify the previous byte.
+            self.sound = (index < self.stage.staged().len()).then_some((seq, index));
+        }
+    }
+
+    pub(crate) fn decode(&mut self, at: Time, event: DecodeEvent) {
+        match event {
+            DecodeEvent::M68kWord { .. } if self.enabled[0] => {
+                self.stage
+                    .source(PRODUCERS[0].id)
+                    .expect("68000")
+                    .decode(at, event);
+            }
+            DecodeEvent::Z80Byte {
+                seq,
+                address,
+                value,
+            } => {
+                if let Some((_, index)) = self
+                    .sound
+                    .take()
+                    .filter(|&(sample, i)| sample == seq && i >= self.retained)
+                {
+                    self.stage
+                        .source(PRODUCERS[1].id)
+                        .expect("Z80")
+                        .decoded_z80(at, index, address, value);
+                }
+            }
+            DecodeEvent::M68kWord { .. } => {}
+        }
+    }
+
+    pub(super) fn finish(&mut self, cut: Time, retained: bool) {
+        // The core restores the entry mark on error. Discovery and tie
+        // checks are already withdrawn before returning a retained cut.
+        if retained {
+            for cpu in &PRODUCERS[..2] {
+                self.stage.source(cpu.id).expect("CPU").finish(cut);
+            }
+            let rows = self.stage.staged();
+            self.sparse
+                .retain(&rows[self.retained..])
+                .expect("validated cartridge samples");
+            self.retained = rows.len();
+            self.pins = OnceCell::new();
+        }
+    }
+
+    pub(super) fn view(&self) -> Result<EvidenceView<'_>, DebugError> {
+        self.stage.cdl_view(&self.sparse)
+    }
+
+    pub(super) fn invalidate_pins(&mut self) {
+        self.pins = OnceCell::new();
+    }
+
+    pub(super) fn freeze<'a>(
+        &'a self,
+        session: &NeoGeoSession,
+    ) -> Result<EvidenceCut<'a>, DebugError> {
+        let view = self.view()?;
+        let pins = self.pins.get_or_init(|| Pins::new(session, view));
+        let access = session
+            .debug
+            .cart_access
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?;
+        Ok(EvidenceCut {
+            view,
+            cut: session.cut(),
+            mapping_revision: session.cut().edge,
+            symbol_revision: session.debug.symbol_revision,
+            images: &pins.images,
+            origins: &pins.origins,
+            access: Arc::downgrade(access),
+        })
+    }
+}
+
+struct Pins {
+    images: Vec<EvidenceImage>,
+    origins: Vec<EvidenceOrigin>,
+}
+
+impl Pins {
+    fn new(session: &NeoGeoSession, view: EvidenceView<'_>) -> Self {
+        // A mapping sample is identified by its board tick. Each producer
+        // samples at most once per tick. Queued instructions retain that
+        // original revision even across Q1, Q5, slot and bank changes.
+        let origins = view
+            .records()
+            .iter()
+            .map(|row| {
+                let sample = match row.kind {
+                    EvidenceKind::Instruction { fetch } => fetch,
+                    EvidenceKind::Cycle { .. } => Some(row.part),
+                };
+                EvidenceOrigin {
+                    generation: matches!(row.backing, EvidenceBacking::Physical(_)).then_some(1),
+                    mapping_revision: sample.map(|part| part.event.at.edge),
+                }
+            })
+            .collect();
+        let mut images = Vec::new();
+        let mut labels_left = MAX_RECORDS;
+        let mut remaining = 64 * 1024 * 1024;
+        for store in view.stores() {
+            if !view
+                .records()
+                .iter()
+                .any(|r| matches!(r.backing, EvidenceBacking::Physical(s) if s.store == store.id))
+            {
+                continue;
+            }
+            let (slot, memory) = source(session, store.id).expect("installed store");
+            let bytes = session.system.neogeo_debug_memory_at(slot, memory);
+            if bytes.len() > remaining {
+                // Missing pins are explicit unavailable-image losses in v2.
+                continue;
+            }
+            remaining -= bytes.len();
+            // One installed store per uninterrupted history. RAM is the
+            // stopped image. CPU writes do not prove a new overlay load.
+            images.push(EvidenceImage {
+                store: store.id,
+                generation: 1,
+                writable: writable(memory),
+                bytes: Arc::from(bytes),
+                labels: labels(session, view, store.id, &mut labels_left),
+            });
+        }
+        Self { images, origins }
+    }
+}
+
+fn source(session: &NeoGeoSession, store: StoreId) -> Option<(usize, Memory)> {
+    for slot in 0..session.system.neogeo_slot_count() {
+        for (_, _, memory) in STORAGE {
+            if memory.cycle_store(slot) == Some(store) {
+                return Some((usize::from(slot), memory));
+            }
+        }
+    }
+    None
+}
+
+// Only exact labels at observed addresses are eligible. Resolve aliases
+// through the captured fragments, never through the stop-time bank.
+fn labels(
+    session: &NeoGeoSession,
+    view: EvidenceView<'_>,
+    store: StoreId,
+    remaining: &mut usize,
+) -> Arc<[(u64, String)]> {
+    use top_probe::listing::Cpu;
+    let mut names = BTreeMap::new();
+    for row in view.records() {
+        let EvidenceBacking::Physical(span) = row.backing else {
+            continue;
+        };
+        if span.store != store || *remaining == 0 {
+            continue;
+        }
+        let cpu = match row.part.event.producer {
+            ProducerId(0) => Cpu::M68k,
+            ProducerId(1) => Cpu::Z80,
+            _ => continue,
+        };
+        for offset in span.start..span.end {
+            let address = row.logical + u64::from(row.part.byte) + offset - span.start;
+            let Ok(pc) = u32::try_from(address) else {
+                continue;
+            };
+            let Some((name, 0)) = session.debug.symbols.resolve(cpu, pc) else {
+                continue;
+            };
+            if !name.is_empty() && name.len() <= 256 && *remaining != 0 {
+                names.entry(offset).or_insert_with(|| {
+                    *remaining -= 1;
+                    String::from(name)
+                });
+            }
+        }
+    }
+    names.into_iter().collect::<Vec<_>>().into()
+}
