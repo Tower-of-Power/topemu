@@ -26,6 +26,8 @@ pub(crate) struct Latches {
     pub armed: bool,
     #[id(6)]
     pub elapsed: u64,
+    /// Watchdog cause at `0x8d0003`. In Wave 2 this stays set until a
+    /// cold board reset or checkpoint restore, even after watchdog service.
     #[id(7)]
     pub watchdog: bool,
 }

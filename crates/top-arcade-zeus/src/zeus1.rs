@@ -25,6 +25,8 @@ pub struct Dot {
     pub field_end: bool,
 }
 
+/// Wave 2 treats a graphics fault as sticky until graphics reset or
+/// checkpoint restore. Reading status does not resume command execution.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
 #[repr(u8)]
 pub enum Fault {

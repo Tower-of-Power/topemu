@@ -56,6 +56,7 @@ impl Adsp21xx {
 
     pub fn read_dm(&mut self, bus: &mut impl Adsp21xxBus, address: u16) -> u16 {
         match address & MASK {
+            0x3900..=0x39ff if self.model == Model::Adsp2104 => 0,
             a @ 0x3800..=0x39ff => {
                 let i = 3072 + usize::from(a - 0x3800) * 2;
                 let b = self.ram.bytes();
@@ -71,6 +72,7 @@ impl Adsp21xx {
 
     pub fn write_dm(&mut self, bus: &mut impl Adsp21xxBus, address: u16, value: u16) {
         match address & MASK {
+            0x3900..=0x39ff if self.model == Model::Adsp2104 => {}
             a @ 0x3800..=0x39ff => {
                 let ok = self.ram.set16w(1536 + usize::from(a - 0x3800), value);
                 debug_assert!(ok);

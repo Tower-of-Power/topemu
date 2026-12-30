@@ -511,7 +511,7 @@ fn mid_word_and_partial_transform_restore_match_continuous_execution() {
     let mut restored = stereo();
     restored.restore(&cut).unwrap();
     assert_eq!(trace, run(&mut restored));
-    assert!(final_state == restored.checkpoint());
+    assert_eq!(final_state, restored.checkpoint());
 }
 
 #[test]
@@ -541,12 +541,12 @@ fn checkpoint_mid_raster_rejects_truncation_and_wrong_media_atomically() {
         board.restore(&cut[..cut.len() - 1]),
         Err(StateError::Layout)
     );
-    assert!(board.checkpoint() == end);
+    assert_eq!(board.checkpoint(), end);
     board.restore(&cut).unwrap();
     for _ in 0..1100 {
         board.clock();
     }
-    assert!(board.checkpoint() == end);
+    assert_eq!(board.checkpoint(), end);
 }
 
 #[test]

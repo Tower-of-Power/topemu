@@ -14,7 +14,9 @@
 //! ## Register / port map
 //! ```text
 //! PM 0000–03ff  internal 24-bit program RAM (ends at 01ff on 2104)
-//! DM 3800–39ff  internal 16-bit data RAM
+//! DM 3800–38ff  internal 16-bit data RAM (2104)
+//! DM 3900–39ff  reserved on 2104, reads return zero and writes are ignored
+//! DM 3800–39ff  internal 16-bit data RAM (2105/2115)
 //! DM 3fe0–3fee  control storage only (U-6476)
 //! DM 3fef–3ff2  SPORT1 autobuffer, frame divider, SCLK divider, control
 //! DM 3ff3–3ff6  SPORT0 autobuffer, frame divider, SCLK divider, control
@@ -61,6 +63,9 @@
 //!    at the boundary here. The exact timing remains open (U-6474).
 //! 9. DO uses the loop and PC stacks together. \[1] On overflow the model
 //!    sets the affected SSTAT bits and leaves both stacks intact.
+//! 10. The 2104 has 256 internal data words. \[1] The model keeps its
+//!     reserved upper window off the external bus and uses zero for
+//!     reserved reads. All models retain the same checkpoint allocation.
 //!
 //! ## Known unknowns
 //! * U-6474 / U-6331 — first serial word and wrap phase.

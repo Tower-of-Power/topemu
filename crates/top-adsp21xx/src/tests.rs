@@ -574,3 +574,33 @@ fn smaller_boot_and_external_boundary() {
     assert_eq!(cpu.read_pm(&mut bus, 511), 1);
     assert_eq!(cpu.read_pm(&mut bus, 512), 2);
 }
+
+#[test]
+fn internal_data_ram_boundary_by_model() {
+    let mut bus = Fixture::new(&[]);
+    bus.dm = 0xa55a;
+    for model in [Model::Adsp2104, Model::Adsp2105, Model::Adsp2115] {
+        let mut cpu = Adsp21xx::new(model, ID);
+        for address in 0x3800..=0x38ff {
+            cpu.write_dm(&mut bus, address, address);
+        }
+        let before = cpu.ram.bytes().to_vec();
+        for address in 0x3900..=0x39ff {
+            cpu.write_dm(&mut bus, address, !address);
+            let expected = if model == Model::Adsp2104 {
+                0
+            } else {
+                !address
+            };
+            assert_eq!(cpu.read_dm(&mut bus, address), expected);
+        }
+        if model == Model::Adsp2104 {
+            assert_eq!(cpu.ram.bytes(), before.as_slice());
+        }
+        for address in 0x3800..=0x38ff {
+            assert_eq!(cpu.read_dm(&mut bus, address), address);
+        }
+        assert_eq!(bus.dm, 0xa55a);
+        assert_eq!(cpu.s.wait, 0);
+    }
+}
