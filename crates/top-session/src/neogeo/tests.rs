@@ -2925,6 +2925,56 @@ fn cartridge_cdl_uses_q1_q5_all_sound_windows_and_only_committed_ram() {
 }
 
 #[test]
+fn cartridge_cdl_frozen_reader_survives_live_ram_edit_until_clear_or_load() {
+    use top_core::neogeo::NeoGeoDebugMemory as Mem;
+    use top_host_api::{CdlConfig, CdlFlags};
+
+    let mut session = boot_aes();
+    let mut initial = BytesSink(Vec::new());
+    session
+        .save_state(StateContext::File, &mut initial)
+        .unwrap();
+    session.set_cdl_logging(Some(CdlConfig::default())).unwrap();
+    assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
+
+    let frozen = session.physical_evidence().unwrap().freeze().unwrap();
+    let work = frozen
+        .images
+        .iter()
+        .find(|image| Some(image.store) == Mem::Work.cycle_store(0))
+        .unwrap()
+        .bytes
+        .clone();
+    let before = work[4];
+    let access = frozen.access;
+    session.edit_memory(AddressSpace(2), 4, &[!before]).unwrap();
+    let mut live = [0];
+    session.peek(AddressSpace(2), 4, &mut live).unwrap();
+    assert_eq!(live, [!before]);
+    assert!(access.upgrade().is_some());
+    assert_eq!(work[4], before);
+    assert_eq!(physical_flags(&session, 0, Mem::Work, 4), [CdlFlags::NONE]);
+    let edited = session.physical_evidence().unwrap().freeze().unwrap();
+    assert!(edited.view.records().is_empty());
+    assert!(edited.images.is_empty());
+    assert!(edited.access.ptr_eq(&access));
+
+    session.clear_cdl().unwrap();
+    assert!(access.upgrade().is_none());
+    let fresh = session
+        .physical_evidence()
+        .unwrap()
+        .freeze()
+        .unwrap()
+        .access;
+    assert!(fresh.upgrade().is_some());
+    session
+        .load_state(StateContext::File, StateSource::Bytes(&initial.0))
+        .unwrap();
+    assert!(fresh.upgrade().is_none());
+}
+
+#[test]
 fn cartridge_cdl_filters_cpus_shares_sample_rom_and_revokes_old_cuts() {
     use top_core::neogeo::NeoGeoDebugMemory as Mem;
     use top_host_api::{

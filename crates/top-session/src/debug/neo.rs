@@ -933,13 +933,21 @@ impl Default for NeoDebugger {
 }
 
 impl NeoDebugger {
-    /// A host edit or discontinuity starts another cycle history at this cut.
-    pub(crate) fn reset_cycles(&mut self) {
+    /// An ordinary edit invalidates live fetches and pins. Frozen readers
+    /// still own immutable images from before the edit.
+    fn clear_live_cycles(&mut self) {
         if let Some(cycles) = &mut self.exec.obs.cycles {
             cycles.clear();
         }
         if let Some(log) = &mut self.exec.obs.cart_cdl {
             log.clear();
+        }
+    }
+
+    /// A discontinuity also revokes readers of the previous capture.
+    pub(crate) fn reset_cycles(&mut self) {
+        self.clear_live_cycles();
+        if self.exec.obs.cart_cdl.is_some() {
             self.cart_access = Some(Arc::new(()));
         }
     }
@@ -1750,7 +1758,10 @@ impl NeoDebugger {
         if changes.is_empty() {
             return false;
         }
-        self.reset_cycles();
+        match kind {
+            EntryKind::Normal => self.clear_live_cycles(),
+            EntryKind::Undo | EntryKind::Redo => self.reset_cycles(),
+        }
         self.mutations.append(
             TranscriptEntry {
                 seq: 0,

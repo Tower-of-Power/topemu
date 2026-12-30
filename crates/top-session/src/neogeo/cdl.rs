@@ -226,7 +226,7 @@ impl Log {
                         .decoded_z80(at, index, address, value);
                 }
             }
-            _ => {}
+            DecodeEvent::M68kWord { .. } => {}
         }
     }
 
