@@ -17,7 +17,9 @@
 //!    are not read. Odd interrupt levels are unknown U-0029. A slot is data
 //!    that may be stale or not a table at all, so a root is a candidate: it
 //!    must be even, mapped, outside every slot read so far and start with a
-//!    legal opcode. Slots the board never raises may hold code.
+//!    legal opcode. Slots are compared by stored byte as well as by address,
+//!    because a mirror names the same table. Slots the board never raises may
+//!    hold code.
 //!
 //! References and confidence (official unless marked):
 //! - Motorola `M68000` User's Manual, exception vector assignment table.
@@ -40,9 +42,10 @@ use crate::{
 };
 use alloc::{format, string::String, vec::Vec};
 use top_core::sh2_decode::{Instruction, decode};
+use top_host_api::evidence::StoreId;
 
 /// Debugger namespace for named ports without a backing memory plane.
-pub const PORTS: top_host_api::evidence::StoreId = top_host_api::evidence::StoreId(64);
+pub const PORTS: StoreId = StoreId(64);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Board {
@@ -408,34 +411,63 @@ pub struct Sh2Root {
     pub entry: u32,
 }
 
+/// Stored bytes from one mapped address up to the end of their window.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Mapped<'a> {
+    pub store: StoreId,
+    pub generation: u64,
+    pub offset: u64,
+    pub bytes: &'a [u8],
+}
+
+/// Whether an opcode at `entry` lies in the vector at `slot`, by address or
+/// by stored byte. An SDRAM mirror has other addresses for the same bytes.
+fn in_slot((entry, code): (u32, Mapped<'_>), (slot, vector): (u32, Option<Mapped<'_>>)) -> bool {
+    let physical = |address: u32| address & !0x2000_0000;
+    physical(entry).wrapping_sub(physical(slot)) < 4
+        || vector.is_some_and(|vector| {
+            (code.store, code.generation) == (vector.store, vector.generation)
+                && code.offset < vector.offset + 4
+                && vector.offset < code.offset + 2
+        })
+}
+
 /// Reset and exception entries of one SH-2. `read` lends the bytes mapped at
 /// an address. Slots are read in order, resets first: a slot that overlaps an
 /// earlier entry is code, and an entry inside a slot already read is not a
 /// handler.
 #[must_use]
-pub fn sh2_roots<'a>(vbr: u32, read: impl Fn(u32) -> Option<&'a [u8]>) -> Vec<Sh2Root> {
-    let physical = |address: u32| address & !0x2000_0000;
-    let inside = |entry: u32, slot: u32| physical(entry).wrapping_sub(physical(slot)) < 4;
+pub fn sh2_roots<'a>(vbr: u32, read: impl Fn(u32) -> Option<Mapped<'a>>) -> Vec<Sh2Root> {
     let slots: Vec<_> = [(0, "SH_POWER_PC"), (8, "SH_RESET_PC")]
         .into_iter()
         .chain(SH_VECTORS.map(|(vector, name)| (vbr.wrapping_add(4 * vector), name)))
+        .map(|(slot, name)| (name, (slot, read(slot))))
         .collect();
-    let mut roots: Vec<Sh2Root> = Vec::new();
-    for (index, &(slot, name)) in slots.iter().enumerate() {
-        if slot & 3 != 0 || roots.iter().any(|root| inside(root.entry, slot)) {
-            continue;
-        }
-        let Some(&[a, b, c, d, ..]) = read(slot) else {
+    let mut roots = Vec::new();
+    let mut entries = Vec::new();
+    for (index, &(name, vector)) in slots.iter().enumerate() {
+        let (slot, Some(Mapped { bytes, .. })) = vector else {
             continue;
         };
+        let &[a, b, c, d, ..] = bytes else {
+            continue;
+        };
+        if slot & 3 != 0 || entries.iter().any(|&entry| in_slot(entry, vector)) {
+            continue;
+        }
         let entry = u32::from_be_bytes([a, b, c, d]);
-        if entry & 1 != 0 || slots[..=index].iter().any(|&(at, _)| inside(entry, at)) {
-            continue;
-        }
-        let Some(&[hi, lo, ..]) = read(entry) else {
+        let Some(code) = read(entry).filter(|_| entry & 1 == 0) else {
             continue;
         };
+        let &[hi, lo, ..] = code.bytes else {
+            continue;
+        };
+        let target = (entry, code);
+        if slots[..=index].iter().any(|&(_, at)| in_slot(target, at)) {
+            continue;
+        }
         if !matches!(decode(u16::from_be_bytes([hi, lo])), Instruction::Illegal) {
+            entries.push(target);
             roots.push(Sh2Root { name, slot, entry });
         }
     }
@@ -445,14 +477,28 @@ pub fn sh2_roots<'a>(vbr: u32, read: impl Fn(u32) -> Option<&'a [u8]>) -> Vec<Sh
 #[cfg(test)]
 mod tests {
     use super::{
-        Board,
+        Board, Mapped,
         Processor::{Main, Master, Slave, Sound, Sub, Svp},
-        Sh2Root, Width, operands, sh2_roots,
+        Sh2Root, StoreId, Width, operands, sh2_roots,
     };
 
     #[test]
     fn sh2_roots_follow_vbr_and_reject_slots_that_are_not_vectors() {
         const BASE: u32 = 0x0600_0000;
+        const MIRROR: u32 = BASE + 0x4_0000;
+        fn read<'a>(boot: &'a [u8], ram: &'a [u8], address: u32) -> Option<Mapped<'a>> {
+            let physical = address & !0x2000_0000;
+            let (store, image, at) = match physical.checked_sub(BASE) {
+                Some(at) => (StoreId(9), ram, at % 0x4_0000),
+                None => (StoreId(14), boot, physical),
+            };
+            Some(Mapped {
+                store,
+                generation: 0,
+                offset: u64::from(at),
+                bytes: image.get(at as usize..)?,
+            })
+        }
         let mut boot = [0; 0x20];
         boot[3] = 8; // Power-on code starts in the manual reset slot.
         boot[8..12].copy_from_slice(&[0xaf, 0xfe, 0, 9]);
@@ -464,32 +510,35 @@ mod tests {
             (10, BASE + 0x1a0),        // illegal opcode
             (11, BASE + 0x10),         // inside the table
             (12, 0x2600_0010),         // inside the table through the alias
+            (67, MIRROR + 0x10),       // inside the table through a mirror
+            (68, MIRROR + 0x180),      // mirrored entry
             (70, 0x2600_0000 + 0x180), // cache-through entry
         ] {
             ram[vector * 4..][..4].copy_from_slice(&entry.to_be_bytes());
         }
         ram[0x180..0x184].copy_from_slice(&[0, 0x2b, 0, 9]);
-        let read = |address: u32| {
-            let physical = address & !0x2000_0000;
-            match physical.checked_sub(BASE) {
-                Some(at) => ram.get(at as usize..),
-                None => boot.get(physical as usize..),
-            }
-        };
         let root = |name, slot, entry| Sh2Root { name, slot, entry };
         let power = root("SH_POWER_PC", 0, 8);
+        let illegal = root("SH_VECTOR_ILLEGAL", BASE + 0x10, BASE + 0x180);
+        let command = root("SH_VECTOR_CMD", BASE + 0x110, MIRROR + 0x180);
+        let vint = root("SH_VECTOR_VINT", BASE + 0x118, 0x2600_0180);
         assert_eq!(
-            sh2_roots(BASE, read),
-            [
-                power,
-                root("SH_VECTOR_ILLEGAL", BASE + 0x10, BASE + 0x180),
-                root("SH_VECTOR_VINT", BASE + 0x118, 0x2600_0180),
-            ]
+            sh2_roots(BASE, |at| read(&boot, &ram, at)),
+            [power, illegal, command, vint]
         );
         // Before software installs a table, VBR still points at boot ROM.
-        assert_eq!(sh2_roots(0, read), [power]);
-        assert_eq!(sh2_roots(u32::MAX - 8, read), [power]);
+        for vbr in [0, u32::MAX - 8] {
+            assert_eq!(sh2_roots(vbr, |at| read(&boot, &ram, at)), [power]);
+        }
         assert!(sh2_roots(0, |_| None).is_empty());
+
+        // Code that starts in the V slot through a mirror leaves no vector.
+        boot[..4].copy_from_slice(&(MIRROR + 0x118).to_be_bytes());
+        let power = root("SH_POWER_PC", 0, MIRROR + 0x118);
+        assert_eq!(
+            sh2_roots(BASE, |at| read(&boot, &ram, at)),
+            [power, illegal, command]
+        );
     }
 
     #[test]

@@ -92,6 +92,9 @@ pub fn edge_firmware() -> S32xFirmware {
 
 /// Boot code that moves VBR to SDRAM, a different table on each chip, and
 /// installs two handlers: vector 4 in boot ROM and vector 70 at `vint`.
+///
+/// 32X CD powers up with RES high, so the CPUs already run when Main pulses
+/// RES. That restart takes PC and SP from offsets 8 and 12, not 0 and 4.
 pub fn vector_firmware(vint: u32) -> S32xFirmware {
     let mut bios = fixture::firmware();
     for (rom, vbr) in [
@@ -99,8 +102,10 @@ pub fn vector_firmware(vint: u32) -> S32xFirmware {
         (&mut bios.slave[..], 0x0600_1000),
     ] {
         rom.fill(0);
-        rom[..4].copy_from_slice(&0x100_u32.to_be_bytes());
-        rom[4..8].copy_from_slice(&(vbr + 0x1000).to_be_bytes());
+        for vectors in rom[..16].chunks_exact_mut(8) {
+            vectors[..4].copy_from_slice(&0x100_u32.to_be_bytes());
+            vectors[4..].copy_from_slice(&(vbr + 0x1000).to_be_bytes());
+        }
         let code = [
             0xd104_u16, 0x412e, // MOV.L table,R1 / LDC R1,VBR
             0xd204, 0x1124, // MOV.L $140,R2 / MOV.L R2,@(16,R1)

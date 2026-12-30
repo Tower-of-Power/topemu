@@ -13,7 +13,7 @@ use top_host_api::{
 };
 use top_probe::{
     analyze::{MappingWindow, Seed, SeedFilter, SeedProvenance},
-    md::sh2_roots,
+    md::{Mapped, sh2_roots},
 };
 
 use super::Prefix;
@@ -109,7 +109,15 @@ impl Capture {
             };
             // Unused vectors commonly share one handler.
             let mut seeded = BTreeSet::new();
-            for root in sh2_roots(map.vbr, |pc| lookup(pc).map(|(_, _, bytes)| bytes)) {
+            let read = |pc: u32| {
+                lookup(pc).map(|(w, offset, bytes)| Mapped {
+                    store: w.store,
+                    generation: w.generation,
+                    offset,
+                    bytes,
+                })
+            };
+            for root in sh2_roots(map.vbr, read) {
                 let Some((w, offset, _)) = lookup(root.entry) else {
                     continue;
                 };

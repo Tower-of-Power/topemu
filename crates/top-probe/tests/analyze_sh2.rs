@@ -480,20 +480,30 @@ fn guarded_word_offsets_reach_every_case() {
     assert!(result.losses.is_empty(), "{:?}", result.losses);
 }
 
+/// 0: MOV #2,R1  2: CMP/GT R1,R4  4: BT 28  6: MOV R4,R1  8: MOVA 16,R0
+/// 10: MOV.B @(R0,R1),R1  12: BRAF R1  14: NOP  16: table of three bytes
+/// 20, 24, 28: RTS with a slot. The branch base is 16.
+const BYTE_TABLE: [u16; 16] = [
+    0xe102, 0x3417, 0x890a, 0x6143, 0xc701, 0x011c, 0x0123, NOP, 0x0408, 0x0c00, RTS, NOP, RTS,
+    NOP, RTS, NOP,
+];
+
 #[test]
 fn compare_forms_set_the_entry_count() {
+    let (scaled, plain) = (word_table(), BYTE_TABLE.to_vec());
     // The compare, the branch that leaves the range, and the entry count.
-    for (compare, branch, count) in [
-        (0x3416, 0x890a, 3), // CMP/HI R1,R4; BT
-        (0x3417, 0x890a, 3), // CMP/GT R1,R4; BT
-        (0x3412, 0x890a, 2), // CMP/HS R1,R4; BT
-        (0x3413, 0x890a, 2), // CMP/GE R1,R4; BT
-        (0x3142, 0x8b0a, 3), // CMP/HS R4,R1; BF
-        (0x3143, 0x8b0a, 3), // CMP/GE R4,R1; BF
-        (0x3146, 0x8b0a, 2), // CMP/HI R4,R1; BF
-        (0x3147, 0x8b0a, 2), // CMP/GT R4,R1; BF
+    // A signed range fits only an index that is used without scaling.
+    for (table, compare, branch, count) in [
+        (&scaled, 0x3416, 0x890a, 3), // CMP/HI R1,R4; BT
+        (&scaled, 0x3412, 0x890a, 2), // CMP/HS R1,R4; BT
+        (&scaled, 0x3142, 0x8b0a, 3), // CMP/HS R4,R1; BF
+        (&scaled, 0x3146, 0x8b0a, 2), // CMP/HI R4,R1; BF
+        (&plain, 0x3417, 0x890a, 3),  // CMP/GT R1,R4; BT
+        (&plain, 0x3413, 0x890a, 2),  // CMP/GE R1,R4; BT
+        (&plain, 0x3143, 0x8b0a, 3),  // CMP/GE R4,R1; BF
+        (&plain, 0x3147, 0x8b0a, 2),  // CMP/GT R4,R1; BF
     ] {
-        let mut words = word_table();
+        let mut words = table.clone();
         (words[1], words[2]) = (compare, branch);
         let result = seeded(&words);
         let entries = starts(&result, RegionKind::Table);
@@ -507,6 +517,38 @@ fn compare_forms_set_the_entry_count() {
         let result = seeded(&words);
         assert!(starts(&result, RegionKind::Table).is_empty(), "{word:04x}");
         assert_eq!(loss(&result, LossReason::Ambiguous, LossUnit::Xref), 1);
+    }
+}
+
+#[test]
+fn a_scaled_index_keeps_only_an_unsigned_range() {
+    let check = |words: &[u16], entries: usize| {
+        let result = seeded(words);
+        let found = starts(&result, RegionKind::Table).len();
+        assert_eq!(found, entries, "{words:04x?}");
+        assert_eq!(
+            loss(&result, LossReason::Ambiguous, LossUnit::Xref),
+            u64::from(entries == 0)
+        );
+    };
+    // $80000000 is negative, and doubling it gives index 0.
+    for (compare, branch, entries) in [
+        (0x3416, 0x890a, 3), // CMP/HI R1,R4; BT
+        (0x3417, 0x890a, 0), // CMP/GT R1,R4; BT
+        (0x3413, 0x890a, 0), // CMP/GE R1,R4; BT
+        (0x3143, 0x8b0a, 0), // CMP/GE R4,R1; BF
+        (0x3147, 0x8b0a, 0), // CMP/GT R4,R1; BF
+    ] {
+        for scale in [0x4000, 0x4020, 0x300c] {
+            // SHLL, SHAL or ADD R0,R0 at offset 8.
+            let mut words = word_table();
+            (words[1], words[2], words[4]) = (compare, branch, scale);
+            check(&words, entries);
+        }
+        // The same copy and shift before the compare, whose branch is now at 8.
+        let mut words = word_table();
+        words[1..5].copy_from_slice(&[0x6043, 0x4000, compare, branch - 2]);
+        check(&words, entries);
     }
 }
 
@@ -587,6 +629,23 @@ fn a_closed_table_needs_no_guard_but_reports_its_extent() {
         open[at] = value;
         let result = seeded(&open);
         assert!(starts(&result, RegionKind::Table).is_empty(), "{at}");
+        assert_eq!(loss(&result, LossReason::Ambiguous, LossUnit::Xref), 1);
+    }
+}
+
+#[test]
+fn a_closed_table_may_fill_the_entry_limit() {
+    // Every pointer names the RTS right after the table at 20.
+    for (count, entries) in [(256_u16, 256), (257, 0)] {
+        let mut words = LONG_TABLE[..10].to_vec();
+        words[1] = NOP;
+        for _ in 0..count {
+            words.extend_from_slice(&[0, 20 + 4 * count]);
+        }
+        words.extend_from_slice(&[RTS, NOP]);
+        let result = seeded(&words);
+        assert_eq!(starts(&result, RegionKind::Table).len(), entries);
+        assert_eq!(loss(&result, LossReason::Budget, LossUnit::Xref), 0);
         assert_eq!(loss(&result, LossReason::Ambiguous, LossUnit::Xref), 1);
     }
 }

@@ -2060,8 +2060,8 @@ resolve `JMP`, `JSR`, `BRAF` and `BSRF` within one contiguous path, until
 another instruction writes the register. An indexed `MOV.B`, `MOV.W` or
 `MOV.L` from a constant table address feeds the same four instructions as a
 jump table. A mask, or `CMP/HI`, `HS`, `GT` or `GE` with its conditional
-branch, bounds the table. A signed bound does not outlive a later `EXTU` or
-`EXTS`. Without either, a word or long table that ends
+branch, bounds the table. A signed bound does not cover an index that was
+extended or shifted left. Without either, a word or long table that ends
 exactly at its first destination is accepted, with an ambiguous extent.
 `table_candidate` marks these links, and an observed link to the same
 destination stays `observed`. `TRAPA` is not followed.
@@ -2123,8 +2123,9 @@ physical `site`. The worklist tags them `static_reachable`.
   illegal instruction, illegal slot, address error, NMI, user break, PWM,
   command, H, V and VRES handlers come from `VBR + 4 * vector`.
 - A slot can be stale or hold code. An entry that is odd, unmapped, inside a
-  slot already read or not a defined opcode is skipped. `TRAPA` and on-chip
-  peripheral vectors depend on run-time values and are not read.
+  slot already read, also through a mirror of it, or not a defined opcode is
+  skipped. `TRAPA` and on-chip peripheral vectors depend on run-time values
+  and are not read.
 - Boot ROM, SDRAM and the selected cartridge banks are mapped for both CPUs,
   cached and cache-through, at the snapshot's `mapping_revision`. A caller
   window that overlaps one replaces it. Omitting `mapping_revision` means the

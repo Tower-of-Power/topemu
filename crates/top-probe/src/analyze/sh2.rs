@@ -30,7 +30,8 @@
 //! - **Guarded.** `CMP/HI`, `HS`, `GT` or `GE` against a constant, followed by
 //!   the conditional branch that leaves the range, fixes the entry count. A
 //!   mask does too. Signed compares prove only the upper side, so their
-//!   range is dropped when an extension could fold a negative index into it.
+//!   range is dropped when an extension or a left shift could fold a negative
+//!   index into it. Only an unscaled byte index keeps it.
 //! - **Closed.** Without a guard, at least two valid word or long entries
 //!   whose table ends exactly at the lowest forward destination are accepted.
 //! - **Observed.** Otherwise each entry needs a complete observed read and an
@@ -364,11 +365,16 @@ impl Trace {
         if u64::from(stride) != bytes || u64::from(start) % bytes != 0 {
             return None;
         }
+        // Scaling can wrap a negative number into any low index, whether the
+        // compare came before or after it.
+        let bound = self
+            .bound
+            .filter(|b| b.id == id && (!b.signed || stride == 1));
         Some(Value::Entry(Entry {
             load: pc,
             start,
             width,
-            count: self.bound.filter(|b| b.id == id).map(|b| b.count),
+            count: bound.map(|b| b.count),
             base: 0,
             unsigned: false,
         }))
@@ -923,7 +929,8 @@ fn closed_table(ctx: &Context<'_>, site: Site, table: Entry) -> Option<u32> {
     let mut entries = Vec::new();
     let mut targets = Vec::new();
     let mut lowest = u64::MAX;
-    for i in 0..MAX_ENTRIES {
+    // One step past the last entry sees a full table end at its destination.
+    for i in 0..=MAX_ENTRIES {
         let pc = start + width * u64::from(i);
         if pc == lowest {
             // A destination seen early may lie in a later entry.
@@ -932,8 +939,8 @@ fn closed_table(ctx: &Context<'_>, site: Site, table: Entry) -> Option<u32> {
                 .all(|&to| !entries.iter().any(|&entry| hits_table(entry, width, to)));
             return (i >= 2 && clear).then_some(i);
         }
-        if pc + width > lowest {
-            return None;
+        if i == MAX_ENTRIES || pc + width > lowest {
+            break;
         }
         let (entry, target) = sh2_entry(ctx, site, table, i).ok()?;
         entries.push(entry);

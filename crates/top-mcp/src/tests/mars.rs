@@ -629,7 +629,12 @@ fn sh2_entry_points_and_windows_may_omit_the_mapping() {
         json!({"version":2,"filter":filter}),
     )
     .unwrap();
-    let all = ["SH_POWER_PC", "SH_VECTOR_ILLEGAL", "SH_VECTOR_VINT"];
+    let all = [
+        "SH_POWER_PC",
+        "SH_RESET_PC",
+        "SH_VECTOR_ILLEGAL",
+        "SH_VECTOR_VINT",
+    ];
     assert_eq!(names(&report), all);
     let generation = &report["mars"]["roots"][0]["site"]["generation"];
 
@@ -704,6 +709,7 @@ fn live_vector_tables_seed_both_sh2s_on_the_cartridge_and_cd_boards() {
             let (pc, store, offset) = handler;
             expected.extend([
                 ("SH_POWER_PC", 0, cpu, 0x100, boot, 0x100),
+                ("SH_RESET_PC", 8, cpu, 0x100, boot, 0x100),
                 ("SH_VECTOR_ILLEGAL", vbr + 0x10, cpu, 0x140, boot, 0x140),
                 (
                     "SH_VECTOR_VINT",
@@ -774,7 +780,7 @@ fn live_vector_tables_seed_both_sh2s_on_the_cartridge_and_cd_boards() {
         )
         .unwrap();
         let roots = filtered["mars"]["roots"].as_array().unwrap();
-        assert_eq!(roots.len(), 3);
+        assert_eq!(roots.len(), 4);
         assert!(roots.iter().all(|root| root["site"]["producer"] == slave));
     }
 }
