@@ -104,10 +104,12 @@ fn disc_bytes_reach_each_store_with_their_generation() {
 
 #[test]
 fn a_drive_request_that_changes_nothing_keeps_running_chains() {
+    type Request = fn(&mut Session);
+
     let query = fixture::vram_chains();
     let mut session = disc();
     session.md_set_transfer_chains(true).unwrap();
-    let requests: [(fn(&mut Session), bool); 7] = [
+    let requests: [(Request, bool); 7] = [
         (|session| session.set_ejected(false).unwrap(), false),
         (|session| session.set_ejected(true).unwrap(), true),
         (|session| session.set_ejected(true).unwrap(), false),
