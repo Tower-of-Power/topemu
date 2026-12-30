@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Allocation-free physical evidence (ADR-0084) and MD observation vocabulary.
+pub mod neo_video;
 pub use super::{CycleKind, CycleReq, CycleStatus, InputKind};
 use top_time::{DomainId, Time};
 

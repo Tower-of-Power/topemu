@@ -77,6 +77,47 @@ impl Images {
         })
     }
 
+    pub(super) fn restart_prefix(&mut self) {
+        self.origins.clear();
+        self.installations.clear();
+        for starts in &mut self.starts {
+            starts.clear();
+        }
+    }
+
+    pub(super) fn video_counters(&self) -> (u64, bool) {
+        (self.history.evicted(), self.history.lost_continuity())
+    }
+
+    pub(super) fn video_generation(
+        &self,
+        stage: &Stage<'_>,
+        span: PhysicalSpan,
+        before: Time,
+    ) -> Option<OccurrenceId> {
+        if self.history.lost_continuity() {
+            return None;
+        }
+        // The transfer ring may already have evicted the write. Locate
+        // the last physical strobe first, then check its exact receipt.
+        // Another lane can keep an older, superseded image pinned.
+        let index = stage.staged().iter().rposition(|row| {
+            row.part.event.at.edge < before.edge
+                && matches!(row.kind, EvidenceKind::Cycle {kind,..} if kind.is_write())
+                && matches!(row.backing, EvidenceBacking::Physical(part)
+                    if part.store == span.store && part.start <= span.start && part.end >= span.end)
+        });
+        let id = match index {
+            Some(i) => OccurrenceId {
+                segment: self.segment,
+                ordinal: self.origins.get(i)?.generation?,
+            },
+            None => self.current(span)?,
+        };
+        let receipt = self.receipts.binary_search_by_key(&id, |r| r.id).ok()?;
+        (self.receipts[receipt].event.at.edge < before.edge).then_some(id)
+    }
+
     pub(super) fn last_ordinal(&self) -> Option<u64> {
         self.history
             .images()

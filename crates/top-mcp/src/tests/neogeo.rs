@@ -94,6 +94,10 @@ fn synthetic_cartridge_session(board: NeoBoard, system: &str) -> NeoGeoSession {
         sprites[60] = 0x80;
         sprites[188] = 0x80;
     }
+    let mut fix = vec![0; 0x2_0000];
+    if system == "historical" {
+        historical_program(&mut p, &mut sprites, &mut fix);
+    }
     if system == "writers" {
         words(
             &mut p,
@@ -113,7 +117,7 @@ fn synthetic_cartridge_session(board: NeoBoard, system: &str) -> NeoGeoSession {
     }
     let cart = Cartridge {
         p: p.into_boxed_slice(),
-        s: vec![0; 0x2_0000].into_boxed_slice(),
+        s: fix.into_boxed_slice(),
         m1: synthetic_z80(system).into_boxed_slice(),
         va: vec![0; 0x100].into_boxed_slice(),
         vb: Some(vec![0; 0x100].into_boxed_slice()),
@@ -362,13 +366,20 @@ impl Opener for NeoOpener {
                 }))
             }
             Some(
-                system @ ("ngcd" | "ngcd-dma" | "ngcd-logs" | "ngcd-overlays" | "ngcd-writers"),
+                system @ ("ngcd" | "ngcd-dma" | "ngcd-logs" | "ngcd-overlays" | "ngcd-writers"
+                | "ngcd-pixel"),
             ) => Ok(Box::new(NeoMachine {
                 system: "Neo Geo CD",
                 core: RefCell::new(match system {
                     "ngcd-dma" => synthetic_ngcd_dma(),
                     "ngcd-logs" => ngcd_logs(),
                     "ngcd-overlays" => ngcd_overlay_program(),
+                    "ngcd-pixel" => ngcd_with_program(&[
+                        0x13fc, 1, 0xff, 0x119, // enable video
+                        0x33fc, 0x40, 0xff, 0x64, 0x33fc, 0x1ffe, 0xff, 0x66, 0x33fc, 0x1234, 0xff,
+                        0x6c, 0x33fc, 1, 0xff, 0x72, 0x33fc, 0xffcd, 0xff, 0x7e, 0x13fc, 0x40,
+                        0xff, 0x61, 0x60fe,
+                    ]),
                     "ngcd-writers" => ngcd_with_program(&[
                         0x33fc, 0x8501, 0x3c, 0, 0x33fc, 0x6767, 0x3c, 2, 0x13fc, 0x35, 0x40, 3,
                         0x13fc, 0, 0x3a, 0xf, 0x33fc, 0x40, 0xff, 0x64, 0x33fc, 2, 0xff, 0x66,
@@ -1994,7 +2005,7 @@ fn lspc_hit_test_refuses_invalid_coordinates_modes_and_other_systems() {
         json!({"x":320,"y":0}),
         json!({"x":0,"y":224}),
         json!({"x":0,"y":u64::MAX}),
-        json!({"x":0,"y":0,"mode":"history"}),
+        json!({"x":0,"y":0,"mode":"future"}),
     ] {
         assert!(call(&mut server, "lspc.hit_test", args).is_err());
     }
@@ -3145,4 +3156,123 @@ fn stopped_cd_listing_uses_captured_z80_bytes_after_a_ram_edit() {
     .unwrap();
     assert_eq!(current["instructions"][0]["mnemonic"], "NOP");
     assert_eq!(call(&mut server, "disasm.export", options).unwrap(), live);
+}
+
+#[test]
+fn historical_cartridge_pixels_join_both_layers_to_physical_instructions() {
+    for board in [NeoBoard::Aes, NeoBoard::Mvs] {
+        let mut server = open_cart(synthetic_cartridge_session(board, "historical"));
+        let tool = "lspc.hit_test";
+        let point = json!({"mode":"historical","x":0,"y":0});
+        let off = call(&mut server, tool, point.clone()).unwrap();
+        assert_eq!(off["status"], "capture_off");
+        assert!(off["winner"].is_null());
+        call(&mut server, "memory.track_writers", json!({})).unwrap();
+        assert_eq!(
+            call(&mut server, tool, point.clone()).unwrap()["status"],
+            "no_retained_publication"
+        );
+        call(&mut server, "run.step_frames", json!({})).unwrap();
+        let before = saved_state(&mut server, "cart");
+        let sprite = call(&mut server, tool, point).unwrap();
+        assert_eq!(sprite["winner"], "sprite");
+        assert_eq!(sprite["pixel"]["store"], "c");
+        assert_eq!(
+            sprite["pixel"]["physical"]["planes"],
+            json!([64, 66, 65, 67])
+        );
+        assert!(sprite["preparation"].as_u64().unwrap() < sprite["publication"].as_u64().unwrap());
+        for (i, address) in [0x40, 0x41, 0x8001, 0x8201, 0x8401].into_iter().enumerate() {
+            let word = &sprite["vram"][i];
+            assert_eq!(word["index"], address);
+            assert_eq!(word["missing_lanes"], 0);
+            let producer = &word["writers"][0];
+            assert_eq!(producer["producer_pc"], 0x130 + 16 * i);
+            assert_eq!(producer["producer_context"]["store"], 0x100);
+            assert_eq!(producer["producer_context"]["physical_start"], "128");
+            assert_eq!(producer["producer_offset"], 0x130 + 16 * i);
+        }
+        assert_eq!(sprite["palette"]["word"], 0xabcd);
+        assert_eq!(sprite["palette"]["writers"][0]["producer_pc"], 0x188);
+        let fix = call(&mut server, tool, json!({"mode":"history","x":16,"y":0})).unwrap();
+        assert_eq!(fix["mode"], "historical");
+        assert_eq!(fix["winner"], "fix");
+        assert_eq!(fix["pixel"]["store"], "s");
+        assert_eq!(fix["pixel"]["physical"]["byte"], 48);
+        assert_eq!(fix["vram"][0]["index"], 0x7042);
+        assert_eq!(fix["vram"][0]["writers"][0]["producer_pc"], 0x180);
+        assert_eq!(
+            fix["vram"][0]["writers"][0]["producer_context"]["store"],
+            0x100
+        );
+        assert_eq!(fix["palette"]["word"], 0x4567);
+        assert_eq!(fix["palette"]["writers"][0]["producer_pc"], 0x190);
+        assert_eq!(
+            fix["palette"]["writers"][0]["producer_context"]["store"],
+            0x100
+        );
+        assert_same_state(&saved_state(&mut server, "cart"), &before);
+    }
+}
+
+#[test]
+fn historical_cd_palette_exposes_dma_and_capture_gaps() {
+    for record in [false, true] {
+        let mut server = logs_server("ngcd-pixel");
+        call(&mut server, "memory.track_writers", json!({})).unwrap();
+        if record {
+            call(
+                &mut server,
+                "provenance.control",
+                json!({"action":"enable"}),
+            )
+            .unwrap();
+        }
+        call(&mut server, "run.step_frames", json!({})).unwrap();
+        let hit = call(
+            &mut server,
+            "lspc.hit_test",
+            json!({"x":0,"y":0,"mode":"history"}),
+        )
+        .unwrap();
+        assert_eq!(hit["winner"], "backdrop");
+        assert_eq!(hit["palette"]["word"], 0x1234);
+        let dma = &hit["palette"]["writers"][0];
+        assert_eq!(dma["writer"], "cd_dma");
+        assert_eq!(dma["dma_beat"], 0);
+        assert_eq!(dma["producer_pc"], 0xc0_0130);
+        assert_eq!(hit["provenance_capture"], record);
+        if record {
+            let lane = &hit["cd"]["palette"][0];
+            assert_eq!(lane["store"], 4);
+            assert_eq!(lane["transfer"]["seq"], "0");
+            assert!(lane["generation"]["ordinal"].is_string());
+            assert_eq!(
+                lane["generation"],
+                lane["transfer"]["destination"]["generation"]
+            );
+        } else {
+            assert!(hit["cd"].is_null());
+        }
+    }
+}
+
+fn historical_program(p: &mut [u8], sprites: &mut [u8], fix: &mut [u8]) {
+    let mut code = vec![0x13fc, 0, 0x3a, 0x1b]; // cartridge S
+    for (address, value) in [
+        (0x40, 0),
+        (0x41, 0x0100),
+        (0x8001, 0x0fff),
+        (0x8201, 0xf801),
+        (0x8401, 0),
+        (0x7042, 0x2001),
+    ] {
+        code.extend([0x33fc, address, 0x3c, 0, 0x33fc, value, 0x3c, 2]);
+    }
+    code.extend([
+        0x33fc, 0xabcd, 0x40, 0x22, 0x33fc, 0x4567, 0x40, 0x44, 0x60fe,
+    ]);
+    words(p, 0x120, &code);
+    sprites[64] = 1;
+    fix[48] = 2;
 }

@@ -10,6 +10,7 @@
 //! known. A buffer clear or audio block has no data-sector address.
 
 mod overlays;
+mod pixels;
 
 use super::{Grid, debug::STORAGE};
 use crate::{
@@ -338,18 +339,44 @@ impl Capture {
         Ok(())
     }
 
+    fn restart_provenance(&mut self) -> Result<(), DebugError> {
+        if !self.analysis {
+            return self.attach();
+        }
+        // Frozen CDL rows and their fetch origins belong to the still
+        // active selection. Only new installations use the new segment.
+        let segment = self
+            .slot
+            .recorder()
+            .ok_or(DebugError::Unavailable)?
+            .segment();
+        let journal = self.journal.as_mut().ok_or(DebugError::Unavailable)?;
+        let mut images = overlays::Images::new(segment, self.ordinal)?;
+        core::mem::swap(&mut images.origins, &mut journal.images.origins);
+        journal.images = images;
+        Ok(())
+    }
+
     pub(super) fn analysis(
         &mut self,
         cut: Time,
         enabled: bool,
-        restart: bool,
+        restart_cdl: bool,
     ) -> Result<(), DebugError> {
         self.analysis = enabled;
         if enabled && !self.enabled() {
             self.slot.advance_disabled_cut(cut);
             self.slot.set_config(Some(ProvenanceConfig::default()))?;
             self.attach()?;
-        } else if restart {
+        } else if restart_cdl && self.provenance {
+            // Give the new CDL selection its full prefix budget without
+            // changing the transfer sequence or the live installations.
+            let journal = self.journal.as_mut().ok_or(DebugError::Unavailable)?;
+            journal.pins = OnceCell::new();
+            journal.stage.clear();
+            journal.images.restart_prefix();
+            self.access = Some(Arc::new(()));
+        } else if restart_cdl {
             self.slot.discontinuity(cut)?;
             self.attach()?;
         } else if !enabled && !self.provenance && self.enabled() {
@@ -673,13 +700,17 @@ impl TransferProvenance for Capture {
     }
 
     fn set_config(&mut self, config: Option<ProvenanceConfig>) -> Result<(), DebugError> {
-        if config.is_none() && !self.analysis {
-            self.disable();
+        if config.is_none() {
+            if self.analysis {
+                self.provenance = false;
+            } else {
+                self.disable();
+            }
             return Ok(());
         }
-        self.slot.set_config(Some(config.unwrap_or_default()))?;
-        self.provenance = config.is_some();
-        self.attach()
+        self.slot.set_config(config)?;
+        self.provenance = true;
+        self.restart_provenance()
     }
 
     fn clear(&mut self) -> Result<(), DebugError> {
@@ -687,7 +718,7 @@ impl TransferProvenance for Capture {
             return Err(DebugError::Unavailable);
         }
         self.slot.clear()?;
-        self.attach()
+        self.restart_provenance()
     }
 
     fn view(&self) -> Result<ProvenanceView<'_>, DebugError> {

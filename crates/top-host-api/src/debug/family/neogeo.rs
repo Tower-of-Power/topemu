@@ -62,6 +62,8 @@ pub struct NeoGeoVideoWrite {
     pub lanes: u8,
     /// Word ordinal within an atomic CD DMA start, absent for CPU stores.
     pub dma_beat: Option<u64>,
+    /// Start edge of the initiating instruction, when captured.
+    pub instruction_edge: Option<u64>,
     /// For DMA, the instruction that started the transfer.
     pub producer: Option<NeoGeoProducerPc>,
 }

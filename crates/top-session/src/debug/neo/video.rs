@@ -3,6 +3,9 @@
 //! lanes at the strobe. The VRAM port reports its pre-increment word address.
 //! Keep discovery separate from the retained ring, including loss counters.
 
+mod history;
+pub(super) use history::Picture;
+
 use super::{NEO_M68K, NeoBoard, NeoGeoProducerPc, NeoObserver, capture, mapping};
 use alloc::{boxed::Box, collections::VecDeque, vec::Vec};
 use top_core::{
@@ -172,6 +175,7 @@ impl Log {
 #[derive(Clone, Default)]
 pub(super) struct Stage {
     pub(super) pass: Log,
+    pub(super) picture: Picture,
     pub(super) cd: Option<Box<mapping::Shadow>>,
     segment: u64,
 }
@@ -208,6 +212,14 @@ impl Stage {
 }
 
 impl NeoObserver {
+    pub(super) fn video_start(&self) -> Option<u64> {
+        self.cart
+            .as_ref()
+            .map(|cart| &cart.shadow)
+            .or_else(|| self.video.as_ref()?.cd.as_deref())
+            .and_then(mapping::Shadow::main_start)
+    }
+
     pub(super) fn video_pc(&self) -> Option<NeoGeoProducerPc> {
         self.cart
             .as_ref()
@@ -242,6 +254,7 @@ impl NeoObserver {
             return;
         }
         let producer = self.video_pc();
+        let instruction_edge = self.video_start();
         let Some(stage) = &mut self.video else { return };
         let pass = &mut stage.pass;
         let at = first.part.event.at;
@@ -287,6 +300,7 @@ impl NeoObserver {
             pass.push(&NeoGeoVideoWrite {
                 at,
                 producer,
+                instruction_edge,
                 index: u16::try_from((span.start & 0x1fff) / 2).unwrap(),
                 bank: Some(u8::from(span.start >= 0x2000)),
                 value,

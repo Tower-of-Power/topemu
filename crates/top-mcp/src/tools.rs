@@ -1369,11 +1369,11 @@ pub(crate) const TOOLS: &[Tool] = &[
     ),
     tool(
         "lspc.hit_test",
-        "Reconstruct a native Neo Geo pixel from the current cut, in paint order.",
+        "Inspect a native Neo Geo pixel or trace the last published winner to its writers.",
         &[
             Param::new("x", Kind::Integer, "Native column, 0 to 319.").required(),
             Param::new("y", Kind::Integer, "Native row, 0 to 223 NTSC or 255 PAL.").required(),
-            Param::new("mode", Kind::Text, "Only snapshot (default). No historical fetch trace."),
+            Param::new("mode", Kind::Text, "snapshot (default) or historical (alias history). Enable memory.track_writers before running."),
         ],
         lspc::hit_test,
     ),

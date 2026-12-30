@@ -1698,6 +1698,8 @@ pub trait Observer {
         false
     }
     fn neo_vram_write(&mut self, _at: Time, _address: u16, _value: u16) {}
+    /// After rendering, before coincident bus effects.
+    fn neo_video_line(&mut self, _at: Time, _line: observe::neo_video::NeoVideoLine) {}
     /// A video-only subscriber can skip receipts for unrelated CD transfers.
     fn wants_ngcd_dma(&self, _target: NeoDmaTarget) -> bool {
         true

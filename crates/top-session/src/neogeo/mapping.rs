@@ -278,6 +278,10 @@ impl Shadow {
         })
     }
 
+    pub(crate) fn main_start(&self) -> Option<u64> {
+        self.cpus[0].start.map(|s| s.at)
+    }
+
     pub(crate) fn pc(&self, master: usize) -> Option<Pc> {
         self.cpus.get(master)?.start.map(|s| s.origin)
     }

@@ -627,12 +627,20 @@ impl Observer for NeoObserver {
             || self.ngcd.as_ref().is_some_and(capture::Capture::enabled)
     }
 
+    fn neo_video_line(&mut self, at: Time, line: top_core::observe::neo_video::NeoVideoLine) {
+        if let Some(video) = &mut self.video {
+            video.picture.render(at, line);
+        }
+    }
+
     fn neo_vram_write(&mut self, at: Time, address: u16, value: u16) {
         let producer = self.video_pc();
+        let instruction_edge = self.video_start();
         if let Some(video) = &mut self.video {
             video.pass.push(&top_host_api::NeoGeoVideoWrite {
                 at,
                 producer,
+                instruction_edge,
                 index: address,
                 bank: None,
                 value,
@@ -942,6 +950,11 @@ impl Observer for NeoObserver {
                 }
                 if let Some(cd) = self.video.as_mut().and_then(|video| video.cd.as_mut()) {
                     cd.accept(master, kind);
+                }
+                if let (0, top_core::InputKind::Reset, Some(video)) =
+                    (master, kind, &mut self.video)
+                {
+                    video.picture.reset_buffers();
                 }
                 self.stage.accept(master, kind, at);
                 // An interrupt or reset entry stacks on behalf of no instruction.
@@ -1291,6 +1304,7 @@ impl NeoDebugger {
         self.exec.obs.writes.clear();
         if let Some(video) = &mut self.exec.obs.video {
             video.pass = video::Log::default();
+            video.picture = video::Picture::default();
         }
         self.exec.obs.pcs = [None; 2];
         if let Some(writers) = &mut self.writers {
@@ -1614,6 +1628,9 @@ impl NeoDebugger {
         let gap = self.observed_until != Some(cut);
         if gap {
             self.reset_cycles();
+            if let Some(video) = &mut self.exec.obs.video {
+                video.picture = video::Picture::default();
+            }
             if let Some(cart) = &mut self.exec.obs.cart {
                 cart.shadow = mapping::Shadow::default();
             }
