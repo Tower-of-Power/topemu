@@ -95,7 +95,8 @@ impl PostedFrames {
     }
 
     /// Posts seen by this session. The count never goes back: not in a load, a
-    /// rewind or a rollback. So no two images share a number.
+    /// rewind or a rollback. So a post made after one of them cannot take the
+    /// number of a post made before it.
     #[must_use]
     pub const fn posts(&self) -> u64 {
         self.posts

@@ -32,20 +32,25 @@
 //!
 //! No rate is special. A deadline is the ticks since one anchor, divided by
 //! the exact clock of the family, so each one is rounded down by less than a
-//! nanosecond and no error adds up ([`Pacer::due`]). A program that changes
-//! its rate changes the ticks between two cuts and nothing else.
+//! nanosecond and no error adds up ([`Pacer::due`]). Fields of unequal length
+//! need nothing more. When the declared rate itself changes, the driver takes
+//! a new anchor and clears the cadence window.
 //!
-//! | Rate of frame steps | Hz | 60 Hz display | Display that locks |
-//! | --- | --- | --- | --- |
-//! | Neo Geo MVS, 15625/264 | 59.186 | timer | none tested |
-//! | Game Boy, 262144/4389 | 59.728 | timer | none tested |
-//! | Lynx, 200000/3339 | 59.898 | locks | 60, 120 Hz |
-//! | Zeebo grid, 60000/1001 | 59.940 | locks | 59.94, 60, 120 Hz |
-//! | Lynx, 200000/2667 | 74.991 | timer | 75, 150 Hz |
-//! | WonderSwan, 4000/53 | 75.472 | timer | none tested |
+//! The table gives the displays whose refresh is within 0.2 % of a multiple of
+//! the rate, of those at 59.94, 60, 75, 120, 144 and 150 Hz. That only allows a
+//! lock: the cadence window and the other gates above still apply.
 //!
-//! On the timer the display drops or repeats whole pictures. The guest never
-//! runs at the display's rate instead (ADR-0098).
+//! | Rate of frame steps | Hz | Displays that fit |
+//! | --- | --- | --- |
+//! | Neo Geo MVS, 15625/264 | 59.186 | none |
+//! | Game Boy, 262144/4389 | 59.728 | none |
+//! | Lynx, 200000/3339 | 59.898 | 59.94, 60, 120 Hz |
+//! | Zeebo grid, 60000/1001 | 59.940 | 59.94, 60, 120 Hz |
+//! | Lynx, 200000/2667 | 74.991 | 75, 150 Hz |
+//! | WonderSwan, 4000/53 | 75.472 | none |
+//!
+//! On the timer the display drops or repeats whole pictures, and the guest
+//! keeps its own rate (ADR-0098).
 //!
 //! # Missed refreshes
 //!
@@ -836,16 +841,15 @@ mod tests {
             // Not at zero, so that the anchor counts too.
             let (start, origin) = (Duration::from_nanos(7), 3 * ticks + 1);
             let mut pacer = Pacer::new(start, origin, ratio(hz, 1));
-            let period = Duration::from_nanos(ticks * 1_000_000_000 / hz);
             let mut last = start;
             for step in 1..=steps {
                 let (due, slip) = pacer.after_run(last, origin + step * ticks);
                 assert_eq!(slip, None, "{name}, step {step}");
-                let gap = due.checked_sub(last).unwrap();
-                assert!(
-                    gap == period || gap == period + Duration::from_nanos(1),
-                    "{name}, step {step}: {gap:?}"
-                );
+                // Rounded down from the anchor, never from the last deadline.
+                let nanos = u128::from(step * ticks) * 1_000_000_000 / u128::from(hz);
+                let nanos = u64::try_from(nanos).unwrap();
+                let expected = start + Duration::from_nanos(nanos);
+                assert_eq!(due, expected, "{name}, step {step}");
                 last = due;
             }
             assert_eq!(last, start + Duration::from_secs(seconds), "{name}");
@@ -855,7 +859,7 @@ mod tests {
     /// The Lynx program picks the length of its fields. Each deadline follows
     /// the length that the field had.
     #[test]
-    fn a_rate_that_changes_in_every_field_keeps_exact_deadlines() {
+    fn fields_of_unequal_length_keep_exact_deadlines() {
         let mut pacer = Pacer::new(Duration::ZERO, 0, ratio(16_000_000, 1));
         let (mut edge, mut due) = (0, Duration::ZERO);
         for step in 0..20_000 {
@@ -869,7 +873,7 @@ mod tests {
     }
 
     #[test]
-    fn unusual_rates_lock_only_to_a_display_that_fits() {
+    fn unusual_rates_fit_only_a_display_near_a_multiple() {
         // The multiple at 59.94, 60, 75, 120, 144 and 150 Hz. 0 is the timer.
         let displays = [
             ratio(60_000, 1_001),

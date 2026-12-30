@@ -20,9 +20,10 @@ a session may answer `VideoOut::Duplicate`. Its steps A to D are on main: the
 timer test at 4000/53 Hz, the rules of the repeat mark, `ends_frame_step` and
 the WonderSwan session. Two things were left open.
 
-1. **Each posting machine would write the rules again.** No shared code finds
-   the end of a step on a fixed grid or remembers which image the host holds.
-   The only version was a flag inside a runtime test.
+1. **Each posting machine would write the rules again.** `top-zeebo` finds the
+   next edge of its own grid (`crates/top-zeebo/src/timing.rs`,
+   `field_edge_after`), and no other family can use it. Nothing shared remembers
+   which image the host holds. The only version was a flag in a runtime test.
 2. **The rates were settled one at a time.** The WonderSwan and the Lynx have
    driver tests. Nothing states the rule for all of them.
 
@@ -52,8 +53,8 @@ the screen until the program posts again.
 
 | Machine | Period | State |
 | --- | --- | --- |
-| Zeebo | 8,808,800 ticks, 60000/1001 Hz | decided in ADR-0062 §5.3 |
-| N-Gage | not chosen here | the family's ADR (0061) picks a constant in guest time. The rate of the panel is unknown ([U-5300](../unknowns/U-5300-ngage-panel-refresh.md)), so the choice must be recorded as one |
+| Zeebo | 8,808,800 ticks, 60000/1001 Hz | decided in ADR-0062 §3 and ADR-0094 §2. The order of a post on an edge is ADR-0062 §5.3 |
+| N-Gage | pending | the family's ADR, for which 0061 is reserved, has to pick a constant in guest time. The rate of the panel is unknown ([U-5300](../unknowns/U-5300-ngage-panel-refresh.md)), so the choice must be recorded as one |
 
 ### 2. The image and its mark
 
@@ -74,7 +75,8 @@ the screen until the program posts again.
    | Power-on, reset, load, rewind, an option or layer that changes the picture | `invalidate` | whole |
 
 3. The count only grows. A load, a rewind or a rollback does not take it back, so
-   two different images never share a number.
+   a later post never takes the number of an earlier one. These events can change
+   the image without a post, and clearing the note is what covers them.
 4. The note belongs to the session. It is not machine state: it is not saved,
    hashed or shown to the guest. The image itself is machine state.
 5. A repeated step still delivers a complete canonical field with the same digest
@@ -83,26 +85,32 @@ the screen until the program posts again.
 
 ### 3. Unusual rates
 
-1. A family declares its exact rate in `AvInfo::fps` and gives each cut in ticks
-   of its own clock. It never rounds to 50, 60 or 75 Hz.
+1. A family declares its exact nominal rate in `AvInfo::fps` and gives each cut in
+   ticks of its own clock. It never rounds to 50, 60 or 75 Hz.
 2. The timer computes each deadline from one anchor, as
    `ticks × 10⁹ × denominator ÷ numerator`, in integers. Rounding is less than a
    nanosecond for each deadline and does not add up.
-3. A program that changes its rate changes the ticks between two cuts. The timer
-   needs no event for it. Such a family gives `fixed_vsync_field`, and
-   `CadenceWindow` allows display sync only after 16 steps of that length.
-4. A display is used for sync only within 0.2 % of a whole multiple of the rate.
-   Otherwise the timer paces, and the display drops or repeats whole pictures. The
-   guest is never sped up or slowed down to fit.
+3. Steps of unequal length change the ticks between two cuts, and the timer needs
+   nothing more. Such a family gives `fixed_vsync_field`, and `CadenceWindow`
+   allows display sync only after 16 aligned steps within its tolerance. If the
+   declared rate itself changes, as on the Lynx, the driver takes a new anchor
+   and clears that window.
+4. A display can be used for sync only within 0.2 % of a whole multiple of the
+   rate. Otherwise the timer paces, the display drops or repeats whole pictures,
+   and the guest keeps its own rate.
+
+The table says which displays pass the test of rule 4. A display that fits still
+needs the other gates: no variable refresh, and a full cadence window where the
+family has one.
 
 | Rate | Hz | At 60 Hz | At 75 Hz | At 120 Hz | At 144 Hz |
 | --- | ---: | --- | --- | --- | --- |
-| Neo Geo MVS, 15625/264 | 59.186 | timer | timer | timer | timer |
-| Game Boy, 262144/4389 | 59.728 | timer | timer | timer | timer |
-| Lynx, 200000/3339 | 59.898 | locks | timer | locks | timer |
-| Zeebo, 60000/1001 | 59.940 | locks | timer | locks | timer |
-| Lynx, 200000/2667 | 74.991 | timer | locks | timer | timer |
-| WonderSwan, 4000/53 | 75.472 | timer | timer | timer | timer |
+| Neo Geo MVS, 15625/264 | 59.186 | no | no | no | no |
+| Game Boy, 262144/4389 | 59.728 | no | no | no | no |
+| Lynx, 200000/3339 | 59.898 | fits | no | fits | no |
+| Zeebo, 60000/1001 | 59.940 | fits | no | fits | no |
+| Lynx, 200000/2667 | 74.991 | no | fits | no | no |
+| WonderSwan, 4000/53 | 75.472 | no | no | no | no |
 
 This needs no product code in `crates/top-runtime/src/pacing.rs`.
 
@@ -120,8 +128,8 @@ work, as is the grid of the N-Gage.
 - **Determinism:** the grid is integer arithmetic on guest ticks. The note is
   outside the machine and cannot reach it.
 - **Speed:** a division for each step, and none for a raster machine.
-- A program that posts faster than the grid loses pictures on screen. A program
-  that posts at 30 Hz is shown at 30 Hz, with every other step a repeat.
+- A program that posts faster than the grid loses pictures on screen. One
+  that posts at half the rate of the grid has a repeat in every other step.
 
 ## Alternatives considered
 
@@ -147,9 +155,9 @@ work, as is the grid of the N-Gage.
   always means the image that the host holds.
 - `top-runtime`, `driver/repeat_tests.rs`: the scripted session now uses
   `PostedFrames`, over a load, a rewind, run-ahead and a slow shell.
-- `top-runtime`, `pacing`: for each rate above, every step is its period to
-  within a nanosecond, and the first deadline that falls on a whole second is
-  exact; a rate that changes in every field; the table of displays.
+- `top-runtime`, `pacing`: for each rate above, every deadline up to the first
+  one on a whole second is the exact time rounded down; steps whose length
+  changes every time; the table of displays.
 
 ## Unverified and open questions
 
