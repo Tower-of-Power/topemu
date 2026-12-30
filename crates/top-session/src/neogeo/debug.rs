@@ -430,6 +430,20 @@ impl NeoBoard for System<NeoGeo> {
 }
 
 impl NeoGeoProbeExt for NeoGeoSession {
+    fn neogeo_rom_windows(
+        &self,
+    ) -> Result<Vec<top_host_api::evidence::InstructionMapping>, DebugError> {
+        self.admit_debug()?;
+        let initial;
+        let capture = if let Some(capture) = self.debug.exec.obs.cart.as_deref() {
+            capture
+        } else {
+            initial = super::mapping::Capture::new(&self.system);
+            &initial
+        };
+        Ok(capture.rom_windows(&self.system))
+    }
+
     fn lspc_writes(
         &self,
         query: &top_host_api::NeoGeoVideoQuery,
@@ -487,6 +501,21 @@ impl NeoGeoProbeExt for NeoGeoSession {
             None
         };
         Ok(())
+    }
+
+    fn neogeo_cdl_pc(
+        &self,
+        index: usize,
+    ) -> Result<Option<top_host_api::NeoGeoProducerPc>, DebugError> {
+        self.admit_debug()?;
+        let log = self
+            .debug
+            .exec
+            .obs
+            .cart_cdl
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?;
+        Ok(log.origins.get(index))
     }
 
     fn neogeo_cdl_read(

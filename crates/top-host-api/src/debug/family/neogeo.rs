@@ -95,6 +95,16 @@ pub struct NeoGeoVideoPage {
 /// Debugger methods of the Neo Geo family. Cartridge-only operations
 /// return [`DebugError::Unsupported`] on the CD board.
 pub trait NeoGeoProbeExt: Probe {
+    /// Current cartridge P and M1 windows, split at overlays and ROM wraps.
+    ///
+    /// # Errors
+    /// Unsupported on CD. Refused under an integrity claim.
+    fn neogeo_rom_windows(
+        &self,
+    ) -> Result<alloc::vec::Vec<crate::evidence::InstructionMapping>, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Read at most 256 writes retained by last-writer tracking.
     ///
     /// # Errors
@@ -144,6 +154,15 @@ pub trait NeoGeoProbeExt: Probe {
     /// # Errors
     /// Refused under an integrity claim or for an invalid store dictionary.
     fn set_neogeo_cycle_capture(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Instruction responsible for a fragment in the frozen CDL prefix.
+    /// The index refers to the same cut, even with separate raw cycle capture.
+    ///
+    /// # Errors
+    /// Refused under an integrity claim, unavailable without logging.
+    fn neogeo_cdl_pc(&self, _index: usize) -> Result<Option<NeoGeoProducerPc>, DebugError> {
         Err(DebugError::Unsupported)
     }
 
@@ -216,6 +235,9 @@ impl NeoGeoCommand {
 /// belong only to this interval. A later write may leave several live pieces.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NgcdOverlay {
+    /// Original executable window, including superseded bytes. Non-code
+    /// stores have no CPU scope.
+    pub scope: Option<crate::evidence::LocationScope>,
     pub generation: crate::evidence::ImageGeneration,
     pub span: crate::evidence::PhysicalSpan,
     pub bytes: alloc::vec::Vec<u8>,

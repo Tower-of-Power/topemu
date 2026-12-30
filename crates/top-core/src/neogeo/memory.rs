@@ -837,6 +837,49 @@ impl NeoGeoMachine {
         }
     }
 
+    pub(super) fn rom_window(
+        &self,
+        cpu: super::NeoGeoCpu,
+        address: u32,
+    ) -> (
+        top_bus::observe::FetchWindow,
+        Option<top_bus::observe::PhysicalSpan>,
+    ) {
+        let mut selection = Selection::new(self.controls.displays.active_slot());
+        let (master, rom, addr) = match cpu {
+            super::NeoGeoCpu::Main => {
+                let addr = address & 0xff_ffff;
+                let _ = read_main_byte(
+                    &self.memory,
+                    &self.controls,
+                    &self.config,
+                    addr,
+                    self.main.now(),
+                    Some((&mut selection, 0)),
+                );
+                (MAIN, Store::Program, addr)
+            }
+            super::NeoGeoCpu::Sound => {
+                let [lo, hi, ..] = address.to_le_bytes();
+                let addr = u16::from_le_bytes([lo, hi]);
+                read_sound(
+                    &self.memory,
+                    &self.controls,
+                    &self.config,
+                    addr,
+                    self.rom_source(),
+                    Some(&mut selection),
+                );
+                (SOUND, Store::M1, u32::from(addr))
+            }
+        };
+        let window = fetch_window(&self.controls, &self.config, master, addr);
+        let span = selection
+            .first_span()
+            .filter(|s| Some(s.store) == rom.cycle_store(window.slot));
+        (window, span)
+    }
+
     pub(super) fn z80_peek(&self, addr: u16) -> u8 {
         read_sound(
             &self.memory,
@@ -979,7 +1022,8 @@ impl NeoGeoMachine {
             && let Some(observer) = exec.policy_mut().observer()
         {
             if req.kind == CycleKind::Fetch && observer.wants_physical_decode() {
-                observer.physical_fetch_window(fetch_window(&self.controls, &self.config, &req));
+                let window = fetch_window(&self.controls, &self.config, req.master, req.addr);
+                observer.physical_fetch_window(window);
             }
             if let Some(address) = vram {
                 let [lo, hi, ..] = data.to_le_bytes();
@@ -1412,19 +1456,19 @@ pub(super) fn wait_clocks(req: &CycleReq) -> u32 {
 fn fetch_window(
     c: &Controls,
     config: &NeoGeoConfig,
-    req: &CycleReq,
+    master: u8,
+    addr: u32,
 ) -> top_bus::observe::FetchWindow {
     use top_cart::neogeo::z80_banking::{WINDOW_BASE, WINDOW_SIZE};
     use top_neogeo::protection::Kof98Overlay;
     let active = c.active_slot();
     let state = &c.slots[active];
-    let addr = req.addr;
     let mut bank = None;
     let aligned = |width: u32| {
         let start = addr & !(width - 1);
         start..start + width
     };
-    let range = if req.master == SOUND {
+    let range = if master == SOUND {
         if addr >= 0xf800 {
             0xf800..0x1_0000
         } else if let Some(i) = WINDOW_BASE.iter().position(|&base| addr >= u32::from(base)) {

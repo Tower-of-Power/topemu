@@ -8,14 +8,14 @@ use super::cycles::{PRODUCERS, dictionary};
 use alloc::{collections::VecDeque, vec::Vec};
 use top_core::{
     CycleKind, CycleStatus, NeoBusEvent, Size, System,
-    neogeo::NeoGeo,
+    neogeo::{NeoGeo, NeoGeoCpu, prelude::*},
     observe::{DecodeEvent, FetchWindow, InputKind, StackBoundary, StackFlow},
 };
 use top_host_api::{
     NeoGeoProducerPc as Pc, NeoGeoTransfer,
     evidence::{
         ContinuitySegment, EvidenceBacking, EvidenceKind, EvidencePlane, EvidenceRecord,
-        EvidenceView, InstructionMapping, OccurrenceId, PhysicalSpan, StoreDescriptor,
+        EvidenceView, InstructionMapping, OccurrenceId, PhysicalSpan, ProducerId, StoreDescriptor,
     },
 };
 
@@ -83,7 +83,38 @@ impl Capture {
         let EvidenceBacking::Physical(span) = row.backing else {
             return None;
         };
-        let producer = row.part.event.producer;
+        self.project(window, row.part.event.producer, row.logical, span)
+    }
+
+    pub(super) fn rom_windows(&self, board: &System<NeoGeo>) -> Vec<InstructionMapping> {
+        let mut mappings = Vec::new();
+        for (cpu, producer, mut address, end) in [
+            (NeoGeoCpu::Main, PRODUCERS[0].id, 0, 0x10_0000),
+            (NeoGeoCpu::Main, PRODUCERS[0].id, 0x20_0000, 0x30_0000),
+            (NeoGeoCpu::Sound, PRODUCERS[1].id, 0, 0xf800),
+        ] {
+            while address < end {
+                let (window, byte) = board.neogeo_debug_rom_window(cpu, address);
+                let mut next = window.end;
+                if let Some(mapping) =
+                    byte.and_then(|span| self.project(window, producer, u64::from(address), span))
+                {
+                    next = u32::try_from(mapping.scope.logical().end).unwrap_or(next);
+                    mappings.push(mapping);
+                }
+                address = next;
+            }
+        }
+        mappings
+    }
+
+    fn project(
+        &self,
+        window: FetchWindow,
+        producer: ProducerId,
+        logical: u64,
+        span: PhysicalSpan,
+    ) -> Option<InstructionMapping> {
         let store = self
             .stores
             .binary_search_by_key(&span.store, |s| s.id)
@@ -104,11 +135,10 @@ impl Capture {
         .ok()?;
         // Clip both sides at a ROM wrap or a partial last bank. In particular
         // a small M1 can mirror several times inside a single ZMC window.
-        let back = row
-            .logical
+        let back = logical
             .checked_sub(u64::from(window.first))?
             .min(span.start);
-        let ahead = u64::from(window.end).checked_sub(row.logical)?;
+        let ahead = u64::from(window.end).checked_sub(logical)?;
         let end = (span.start + ahead).min(store.byte_len);
         if end < span.end || self.segment == u64::MAX {
             return None;
@@ -116,7 +146,7 @@ impl Capture {
         let scope = view
             .location_scope(
                 producer,
-                row.logical - back,
+                logical - back,
                 PhysicalSpan {
                     store: span.store,
                     start: span.start - back,
