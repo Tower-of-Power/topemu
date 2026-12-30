@@ -150,6 +150,7 @@ mod pippin;
 mod psx;
 mod saturn;
 mod snes;
+mod switched;
 pub use a7800::{A7800Timebase, A7800TimingProfile};
 pub use arcade::{ArcadeTimebase, ClockRatio};
 pub use cd32::{Cd32Standard, Cd32Timebase};
@@ -171,6 +172,7 @@ pub use pippin::PippinTimebase;
 pub use psx::{PsxTimebase, PsxTimingProfile};
 pub use saturn::{SaturnClock, SaturnStandard, SaturnTimebase};
 pub use snes::SnesTimebase;
+pub use switched::{SwitchError, SwitchedClock};
 
 impl Time {
     #[must_use]
@@ -458,6 +460,15 @@ pub struct Epoch {
 }
 
 impl Epoch {
+    /// The reference grid itself, one edge a tick.
+    pub const TICKS: Self = Self {
+        ref_origin: 0,
+        edge_origin: 0,
+        num: 1,
+        den: 1,
+        phase: 0,
+    };
+
     /// CD ratio of the ADR's NTSC example, with zero reset phase.
     pub const NTSC_CD: Self = Self {
         ref_origin: 0,

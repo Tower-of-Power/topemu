@@ -8,7 +8,9 @@ use top_sh7604::{
     isa::{IsaHypotheses, Registers},
 };
 use top_state::{Pod, Put, Stateful, file};
-use top_time::{DomainId, SaturnClock, SaturnStandard, SaturnTimebase, Time};
+use top_time::{
+    DomainId, Epoch, SaturnClock, SaturnStandard, SaturnTimebase, SwitchError, SwitchedClock, Time,
+};
 
 use crate::processor::{
     Answer, Board, ClockOrigin, Line, LocalTime, Pins, Request, SystemClock, drive_nmi, reached,
@@ -99,6 +101,43 @@ fn time_does_not_go_back_around_a_change() {
         assert_eq!(origin, held);
         let edge = origin.change(NTSC, from, [clocks(150), clocks(140)], clocks(0));
         assert_eq!(edge, Some(clocks(150)));
+    }
+}
+
+/// The saved origin is the case of ADR-0099 in which every edge is a whole tick.
+#[test]
+fn the_origin_follows_the_shared_contract() {
+    for time in [NTSC, PAL] {
+        let ratio = |setting| (time.system_clock(setting), 1);
+        let (num, den) = ratio(SLOW);
+        let mut origin = ClockOrigin::power_on(time, SLOW);
+        let mut shared = SwitchedClock::power_on(Epoch::new(0, 0, num, den, 0).unwrap()).unwrap();
+        for (step, setting) in [FAST, SLOW, FAST, FAST, SLOW].into_iter().enumerate() {
+            let [behind, ahead] = [1_000, 1_037].map(|n| n + 1_003 * step as u64);
+            let both = [clocks(behind), clocks(ahead)];
+            assert_eq!(
+                origin.change(time, setting, both, clocks(0)),
+                Some(clocks(ahead))
+            );
+            assert_eq!(
+                shared.switch(ahead, ratio(setting), &[behind, ahead]),
+                Ok(())
+            );
+            // Neither makes another change while one processor is behind.
+            assert_eq!(origin.change(time, SLOW, both, clocks(0)), None);
+            assert_eq!(
+                shared.switch(ahead, ratio(SLOW), &[behind, ahead]),
+                Err(SwitchError::HistoryInUse)
+            );
+            for n in behind..ahead + 40 {
+                let tick = origin.time_of(clocks(n)).edge;
+                assert_eq!(shared.tick_ceiling(n), Some(tick));
+                for at in [tick, tick + 1] {
+                    let seen = origin.clock_at(Time::saturn(at)).clocks();
+                    assert_eq!(shared.first_edge(Epoch::TICKS, at), Some(seen));
+                }
+            }
+        }
     }
 }
 
