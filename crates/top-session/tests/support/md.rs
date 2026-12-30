@@ -2507,6 +2507,39 @@ fn svp_run(session: &mut dyn CoreSession, audio: &mut Sink) -> RunOutcome {
 }
 
 #[test]
+fn svp_host_patch_does_not_claim_rom_backing() {
+    use top_host_api::{CdlConfig, evidence::EvidenceBacking};
+    let mut session = NativeSession::new(load(&svp_program(), false, 1));
+    session.set_cheats(top_cheats::Patches::from_patches([
+        top_cheats::Patch::RomWord {
+            address: 0x202,
+            value: 0x2701,
+        },
+    ]));
+    session
+        .set_cdl_logging(Some(CdlConfig {
+            cpus: session.trace_cpus(),
+        }))
+        .unwrap();
+    session.set_rule(svp_break(0x800)).unwrap();
+    let mut audio = Sink {
+        first: 0,
+        frames: Vec::new(),
+    };
+    assert!(matches!(
+        svp_run(&mut session, &mut audio),
+        RunOutcome::Stopped(_)
+    ));
+    let view = session.physical_evidence().unwrap().read().unwrap();
+    let patched = view
+        .records()
+        .iter()
+        .find(|row| row.logical == 0x202 && row.part.event.producer.0 == 1)
+        .unwrap();
+    assert_eq!(patched.backing, EvidenceBacking::Unknown);
+}
+
+#[test]
 fn svp_mid_extension_68000_stop_and_step_match_direct_evidence() {
     use top_host_api::{MD_SSP1601, MdProbeExt, Rule, RuleSelector};
     // The main CPU reaches MOVEQ at tick 1050, one DSP clock after the LDI.
@@ -2614,6 +2647,7 @@ fn svp_cdl_tracks_internal_banks_shared_dram_and_replaced_iram() {
             0x001c, // DRAM read
             0x08e0, 0x8000, 0x08e0, 0x081c, 0x00c0, 0x08c0, 0x1801, 0x08c0,
             0x0065, // IRAM subroutine
+            0x08e0, 0x8000, 0x08e0, 0x081c, 0x000c, 0x001c, // read before execution
             0x4800, 0, 0x08e0, 0x8000, 0x08e0, 0x081c, 0x00c0, 0x08c0, 0x1802, 0x4800, 0,
         ],
     );
@@ -2651,7 +2685,7 @@ fn svp_cdl_tracks_internal_banks_shared_dram_and_replaced_iram() {
     assert_eq!(flags(PROGRAM, 7, 0x1d0), F::DATA_READ);
     assert_eq!(
         flags(IRAM, 7, 0),
-        F::CODE | F::DATA_WRITE | F::MODIFIED_CODE
+        F::CODE | F::DATA_READ | F::DATA_WRITE | F::MODIFIED_CODE
     );
     let trace = session.trace_log().unwrap();
     let calls: Vec<_> = trace.entries.iter().filter(|e| e.pc == 0).collect();
@@ -2660,6 +2694,23 @@ fn svp_cdl_tracks_internal_banks_shared_dram_and_replaced_iram() {
     assert_eq!(calls[1].instruction_bytes(), &[0x18, 2]);
     assert_ne!(calls[0].context, calls[1].context);
     let frozen = session.md_edge_cut().unwrap();
+    let read = frozen
+        .view
+        .records()
+        .iter()
+        .position(|row| {
+            row.logical == 0x1c_8000
+                && row.data == 0x0118
+                && matches!(
+                    row.kind,
+                    top_host_api::evidence::EvidenceKind::Cycle {
+                        kind: top_core::CycleKind::Read,
+                        ..
+                    }
+                )
+        })
+        .unwrap();
+    assert_eq!(frozen.origins[read].generation, None);
     let images: Vec<_> = frozen
         .images
         .iter()

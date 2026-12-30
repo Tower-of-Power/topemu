@@ -2314,10 +2314,9 @@ impl Devices<3> for Chips {
     }
 
     fn cart_origins(&self, req: &CycleReq, _logical: u32) -> [top_bus::observe::MdCartByte; 2] {
-        // The SVP can release its previous word here. The current cartridge
-        // mapping cannot prove that latched word's origin.
+        // Neither the DMA latch nor a host patch proves a ROM origin.
         if let Some(svp) = &self.slot.svp {
-            return if req.master == DMA {
+            return if req.master == DMA || slot::svp_patch(self.slot.cart.native(), req).is_some() {
                 [top_bus::observe::MdCartByte::Unknown; 2]
             } else {
                 svp.host_origins(req)

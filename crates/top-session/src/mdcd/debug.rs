@@ -1625,6 +1625,7 @@ impl Probe for NativeSession<MdCd> {
 
     fn disassemble_trace(&self, entry: &TraceEntry) -> Option<String> {
         svp::decode(entry)
+            .or_else(|| self.disassemble(entry.source, entry.pc, entry.instruction_bytes()))
     }
 
     fn trace_config(&self) -> Option<TraceConfig> {

@@ -135,7 +135,7 @@ fn origins(
     load.retain()?;
     let mut live = initial.to_vec();
     let base_images = images.len();
-    let mut installed = alloc::vec![1; initial.len()/2];
+    let mut installed = alloc::vec![Some(1); initial.len()/2];
     let mut origins: Vec<EvidenceOrigin> = Vec::with_capacity(view.records().len());
     for rows in view.records().chunks(128) {
         if rows.iter().any(iram) && !history.lost_continuity() {
@@ -169,9 +169,16 @@ fn origins(
                 if span.store == IRAM {
                     let start =
                         usize::try_from(span.start).map_err(|_| DebugError::InvalidTarget)?;
+                    origin.generation = installed[start / 2].filter(|_| !history.lost_continuity());
                     match row.kind {
                         EvidenceKind::Cycle { kind, .. } if kind.is_write() => {
-                            live[start..start + 2].copy_from_slice(&row.data.to_le_bytes()[..2]);
+                            let bytes = row.data.to_le_bytes();
+                            // The write targets the previous installation. Reads
+                            // after a change have no image until execution seals it.
+                            if live[start..start + 2] != bytes[..2] {
+                                live[start..start + 2].copy_from_slice(&bytes[..2]);
+                                installed[start / 2] = None;
+                            }
                         }
                         EvidenceKind::Instruction { .. } if !history.lost_continuity() => {
                             if let Some(sealed) = history
@@ -180,7 +187,8 @@ fn origins(
                                 .find(|i| i.origin == OverlayOrigin::Execution(row.part.event))
                             {
                                 let id = sealed.generation.occurrence.ordinal;
-                                installed[start / 2] = id;
+                                installed[start / 2] = Some(id);
+                                origin.generation = Some(id);
                                 // A granted fetch and its consumption are adjacent,
                                 // even across a history pass boundary.
                                 if let Some(fetch) = origins.last_mut() {
@@ -196,8 +204,6 @@ fn origins(
                         }
                         EvidenceKind::Cycle { .. } | EvidenceKind::Instruction { .. } => {}
                     }
-                    origin.generation =
-                        (!history.lost_continuity()).then_some(installed[start / 2]);
                 }
             }
             origins.push(origin);
