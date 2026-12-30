@@ -21,7 +21,7 @@ use top_host_api::{
     },
 };
 
-const CPUS: [ProducerDescriptor; 2] = [
+pub(super) const PRODUCERS: [ProducerDescriptor; 4] = [
     ProducerDescriptor {
         id: ProducerId(0),
         name: "68000",
@@ -38,12 +38,29 @@ const CPUS: [ProducerDescriptor; 2] = [
         space: NEO_Z80_SPACE,
         unit: NonZeroU8::MIN,
     },
+    ProducerDescriptor {
+        id: ProducerId(2),
+        name: "YM2610 ADPCM-A",
+        kind: ProducerKind::Device,
+        source: None,
+        space: top_host_api::AddressSpace(15),
+        unit: NonZeroU8::MIN,
+    },
+    ProducerDescriptor {
+        id: ProducerId(3),
+        name: "YM2610 ADPCM-B",
+        kind: ProducerKind::Device,
+        source: None,
+        space: top_host_api::AddressSpace(16),
+        unit: NonZeroU8::MIN,
+    },
 ];
 
 pub(crate) struct Cycles {
     stores: Vec<StoreDescriptor>,
     planes: Vec<EvidencePlane>,
     records: Vec<EvidenceRecord>,
+    limit: usize,
     dropped: u64,
     seed: Option<NeoGeoCycleSeed>,
 }
@@ -51,48 +68,90 @@ pub(crate) struct Cycles {
 const _: () =
     assert!(MAX_VIEW_BYTES + size_of::<Cycles>() + 2 * size_of::<(usize, u64)>() <= MAX_BYTES);
 
-impl Cycles {
-    pub(super) fn new(board: &System<NeoGeo>) -> Result<Self, DebugError> {
-        let mut stores = Vec::new();
-        let mut planes = Vec::new();
-        for slot in 0..board.neogeo_slot_count() {
-            for (_, name, memory) in STORAGE {
-                let Some(id) = memory.cycle_store(slot) else {
-                    continue;
-                };
-                // Board stores are shared across every slot.
-                if slot != 0 && memory.cycle_store(0) == Some(id) {
-                    continue;
-                }
-                let bytes = board.neogeo_debug_memory_at(usize::from(slot), memory);
-                if bytes.is_empty() {
-                    continue;
-                }
-                let cpu = match memory {
-                    Memory::SoundRam | Memory::BoardSm1 | Memory::M1 => 1,
-                    _ => 0,
-                };
-                stores.push(StoreDescriptor {
-                    id,
-                    name,
-                    byte_len: bytes.len() as u64,
-                });
+pub(super) fn dictionary(
+    board: &System<NeoGeo>,
+) -> Result<(Vec<StoreDescriptor>, Vec<EvidencePlane>), DebugError> {
+    let mut stores = Vec::new();
+    let mut planes = Vec::new();
+    for slot in 0..board.neogeo_slot_count() {
+        let shared = board
+            .neogeo_debug_pcm_regions_at(usize::from(slot))
+            .1
+            .is_none();
+        for (_, name, memory) in STORAGE {
+            let Some(id) = memory.cycle_store(slot) else {
+                continue;
+            };
+            // Board stores are shared across every slot.
+            if slot != 0 && memory.cycle_store(0) == Some(id) {
+                continue;
+            }
+            let bytes = board.neogeo_debug_memory_at(usize::from(slot), memory);
+            if bytes.is_empty() {
+                continue;
+            }
+            if shared && memory == Memory::AdpcmB {
+                continue;
+            }
+            if shared && memory == Memory::AdpcmA {
                 planes.push(EvidencePlane {
-                    producer: CPUS[cpu].id,
+                    producer: PRODUCERS[3].id,
                     store: id,
                 });
             }
+            let producer = match memory {
+                Memory::AdpcmA => 2,
+                Memory::AdpcmB => 3,
+                Memory::SoundRam | Memory::BoardSm1 | Memory::M1 => 1,
+                _ => 0,
+            };
+            stores.push(StoreDescriptor {
+                id,
+                name,
+                byte_len: bytes.len() as u64,
+            });
+            planes.push(EvidencePlane {
+                producer: PRODUCERS[producer].id,
+                store: id,
+            });
         }
-        stores.sort_unstable_by_key(|s| s.id);
-        planes.sort_unstable();
-        EvidenceView::new(&CPUS, &stores, &planes, &[], 0)?;
+    }
+    stores.sort_unstable_by_key(|s| s.id);
+    planes.sort_unstable();
+    EvidenceView::new(&PRODUCERS, &stores, &planes, &[], 0)?;
+    Ok((stores, planes))
+}
+
+impl Cycles {
+    pub(super) fn new(board: &System<NeoGeo>) -> Result<Self, DebugError> {
+        let (stores, planes) = dictionary(board)?;
         Ok(Self {
             stores,
             planes,
-            records: Vec::with_capacity(MAX_RECORDS),
+            records: Vec::new(),
+            limit: MAX_RECORDS,
             dropped: 0,
             seed: Some(mapping(board)),
         })
+    }
+
+    // The raw journal and the instruction stage share ADR-0084's bounds.
+    // Preserve a whole prefix and account for any displaced suffix.
+    pub(super) fn share_budget(&mut self, logging: bool) {
+        self.limit = if logging {
+            super::cdl::RAW_ROWS
+        } else {
+            MAX_RECORDS
+        };
+        if self.records.len() > self.limit {
+            let end = self.limit - usize::from(self.records[self.limit].part.byte != 0);
+            self.dropped = self
+                .dropped
+                .saturating_add((self.records.len() - end) as u64);
+            self.records.truncate(end);
+        }
+        self.records.shrink_to(self.limit);
+        self.records.reserve_exact(self.limit - self.records.len());
     }
 
     pub(crate) fn clear(&mut self) {
@@ -111,7 +170,7 @@ impl Cycles {
 
     pub(crate) fn append(&mut self, row: &EvidenceRecord) {
         // Keep a contiguous prefix even when withdrawing a split frees a slot.
-        if self.dropped == 0 && self.records.len() < MAX_RECORDS {
+        if self.dropped == 0 && self.records.len() < self.limit {
             self.records.push(*row);
             return;
         }
@@ -152,17 +211,25 @@ impl Rewind for Cycles {
 }
 
 impl PhysicalEvidence for NeoGeoSession {
-    fn read(&self) -> Result<EvidenceView<'_>, DebugError> {
+    fn freeze(&self) -> Result<top_host_api::evidence::EvidenceCut<'_>, DebugError> {
         self.admit_debug()?;
-        let cycles = self
-            .debug
+        self.debug
             .exec
             .obs
-            .cycles
+            .cart_cdl
             .as_ref()
-            .ok_or(DebugError::Unavailable)?;
+            .ok_or(DebugError::Unsupported)?
+            .freeze(self)
+    }
+
+    fn read(&self) -> Result<EvidenceView<'_>, DebugError> {
+        self.admit_debug()?;
+        let obs = &self.debug.exec.obs;
+        let Some(cycles) = &obs.cycles else {
+            return obs.cart_cdl.as_ref().ok_or(DebugError::Unavailable)?.view();
+        };
         EvidenceView::new(
-            &CPUS,
+            &PRODUCERS,
             &cycles.stores,
             &cycles.planes,
             &cycles.records,
@@ -187,7 +254,7 @@ mod tests {
             part: EvidencePart {
                 event: EvidenceKey {
                     at: top_host_api::Time::ng_aes(edge),
-                    producer: CPUS[0].id,
+                    producer: PRODUCERS[0].id,
                     ordinal: 0,
                 },
                 byte,
