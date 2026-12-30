@@ -1019,3 +1019,86 @@ fn sound_ram_labels_do_not_replace_main_vectors() {
         assert_eq!(result["annotations"][0]["name"], expected);
     }
 }
+
+const AS_LISTING: &str = "      1/     100 : 33FC                    Entry: move.w #$8154,($C00004).l\n\
+    \n  Symbol Table (* = unused):\n  --------------------------\n\n\
+    *Buffer :        FFFFFFFFFFFF8000 C |  Entry :                       100 C |\n\
+    \x20Loop[Init] :                 108 C |  VDP_CTRL :               0C00004 - |\n\n\
+    \x20     4 symbols\n      1 unused symbol\n";
+
+#[test]
+fn as_listing_names_rom_and_work_ram_without_moving_the_cut() {
+    let mut server = open("dma");
+    let short = AS_LISTING.replace("4 symbols", "5 symbols");
+    let short = short.as_str();
+    let before = call(&mut server, "run.status", json!({})).unwrap();
+    for (address, loaded, name) in [(0xff_8000, 1, "Buffer"), (0x100, 2, "Entry")] {
+        let args = json!({"cpu":"m68k","address":address,"md_annotations":true});
+        let scope = call(&mut server, "symbols.scope", args.clone()).unwrap()["scope"].clone();
+        let load = json!({"cpu":"m68k","scope":scope,"format":"as_lst","origin":"demo.lst",
+            "input":AS_LISTING});
+        let result = call(&mut server, "symbols.load", load.clone()).unwrap();
+        assert_eq!(
+            result,
+            json!({"cpu":"m68k","scope":scope,"loaded":loaded,"skipped":4 - loaded})
+        );
+        let found = call(&mut server, "symbols.scope", args).unwrap();
+        assert_eq!(found["annotations"][0]["name"], name);
+
+        let export = json!({"cpu":"m68k","scope":scope});
+        let document = call(&mut server, "symbols.export", export.clone()).unwrap();
+        call(&mut server, "symbols.load", load.clone()).unwrap();
+        for (format, input, message) in [
+            ("as_lst", "100 Entry", "no AS symbol table"),
+            ("as_lst", short, "demo.lst:9: symbol count"),
+            ("convsym_log", "100: Entry\n102 Bad", "demo.lst:2"),
+            ("convsym_log", "A00000: Far", "no symbols in this mapping"),
+        ] {
+            let mut bad = load.clone();
+            bad["format"] = format.into();
+            bad["input"] = input.into();
+            let error = call(&mut server, "symbols.load", bad).unwrap_err();
+            assert!(error.contains(message), "{error}");
+        }
+        assert_eq!(
+            call(&mut server, "symbols.export", export).unwrap(),
+            document
+        );
+        if name == "Entry" {
+            let list = json!({"cpu":"m68k","scope":scope,"address":"sym:Entry","count":2});
+            let result = call(&mut server, "cpu.disassemble", list.clone()).unwrap();
+            assert_eq!(result["instructions"][0]["label"], "Entry");
+            assert_eq!(result["instructions"][1]["label"], "Init.Loop");
+            let mut asm = list;
+            asm["format"] = "asm".into();
+            let result = call(&mut server, "disasm.export", asm).unwrap();
+            assert!(result["listing"].as_str().unwrap().contains("Init.Loop"));
+            let refused = call(&mut open("integrity"), "symbols.load", load).unwrap_err();
+            assert!(refused.contains("refused"), "{refused}");
+        }
+    }
+    let after = call(&mut server, "run.status", json!({})).unwrap();
+    assert_eq!(after, before);
+}
+
+#[test]
+fn convsym_log_keeps_sound_and_main_addresses_apart() {
+    let mut server = open("dma");
+    let log = "4: SoundEntry\r\n100:\tEntry\r\nFF8000: Buffer\r\n";
+    for (cpu, address, loaded, name) in [
+        ("z80", 4, 2, "SoundEntry"),
+        ("m68k", 0xff_8000, 1, "Buffer"),
+    ] {
+        let args = json!({"cpu":cpu,"address":address,"md_annotations":true});
+        let found = call(&mut server, "symbols.scope", args.clone()).unwrap();
+        let load = json!({"cpu":cpu,"scope":found["scope"],"format":"convsym_log","input":log});
+        let result = call(&mut server, "symbols.load", load).unwrap();
+        assert_eq!(result["loaded"], loaded);
+        assert_eq!(result["skipped"], 3 - loaded);
+        let found = call(&mut server, "symbols.scope", args).unwrap();
+        assert_eq!(found["annotations"][0]["name"], name);
+    }
+    let args = json!({"cpu":"m68k","address":4,"md_annotations":true});
+    let main = call(&mut server, "symbols.scope", args).unwrap();
+    assert_eq!(main["annotations"][0]["name"], "MAIN_VECTOR_RESET_PC");
+}

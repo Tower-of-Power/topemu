@@ -1010,3 +1010,29 @@ fn cd_vector_tables_and_gate_array_are_cpu_specific() {
         }
     }
 }
+
+#[test]
+fn program_symbols_stay_with_the_chosen_cd_processor() {
+    let (mut server, _) = open("mcd");
+    let listing =
+        "Symbol Table (* = unused):\n\nMainStart : 4 C | WordRam : 200000 C |\n\n2 symbols\n";
+    let imports = [
+        ("m68k", "as_lst", listing, "MainStart"),
+        ("mcd-m68k", "convsym_log", "4: SubStart", "SubStart"),
+    ];
+    for (cpu, format, input, _) in imports {
+        let args = json!({"cpu":cpu,"address":4});
+        let found = call(&mut server, "symbols.scope", args).unwrap();
+        let load = json!({"cpu":cpu,"scope":found["scope"],"format":format,"input":input});
+        let result = call(&mut server, "symbols.load", load.clone()).unwrap();
+        assert_eq!(result["loaded"], 1);
+        let mut other = load;
+        other["cpu"] = if cpu == "m68k" { "mcd-m68k" } else { "m68k" }.into();
+        assert!(call(&mut server, "symbols.load", other).is_err());
+    }
+    for (cpu, _, _, name) in imports {
+        let args = json!({"cpu":cpu,"address":4,"md_annotations":true});
+        let found = call(&mut server, "symbols.scope", args).unwrap();
+        assert_eq!(found["annotations"][0]["name"], name);
+    }
+}
