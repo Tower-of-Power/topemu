@@ -295,7 +295,7 @@ fn document() -> Value {
     })
 }
 
-fn conforms(document: &Value) -> bool {
+pub(super) fn conforms(document: &Value) -> bool {
     let cdl: Value = serde_json::from_str(CDL).unwrap();
     let symbols: Value = serde_json::from_str(SYMBOLS).unwrap();
     shape(&symbols, &cdl, &symbols, document).is_ok()

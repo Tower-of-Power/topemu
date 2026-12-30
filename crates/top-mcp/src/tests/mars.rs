@@ -30,13 +30,24 @@ impl Opener for Cartridge {
             settings
                 .select(top_session::X32CD_PROFILE_KEY, "exact")
                 .unwrap();
-            let core = settings
-                .load_x32cd_disc(
-                    tower::firmware(),
-                    Vec::new(),
-                    None,
-                    std::num::NonZeroU64::MIN,
+            let mut firmware = tower::firmware();
+            if request.path == std::path::Path::new("edges") {
+                let mut bios = vec![0; top_core::CD_BIOS_LEN];
+                bios[..8].copy_from_slice(&0xff_ff00_0000_0200_u64.to_be_bytes());
+                for (pair, word) in bios[0x200..].chunks_exact_mut(2).zip(cd_edge_program(true)) {
+                    pair.copy_from_slice(&word.to_be_bytes());
+                }
+                firmware.cd = top_core::CdBios::new(
+                    bios.into(),
+                    top_core::CdRegion::Usa,
+                    top_core::CdModel::Model1,
+                    top_core::CdBiosStatus::Candidate,
                 )
+                .unwrap();
+                firmware.adapter = stops::edge_firmware();
+            }
+            let core = settings
+                .load_x32cd_disc(firmware, Vec::new(), None, std::num::NonZeroU64::MIN)
                 .unwrap();
             return Ok(Box::new(TestMachine {
                 system: "32X CD",
@@ -52,6 +63,8 @@ impl Opener for Cartridge {
             let mut cart = fixture::cartridge();
             cart[0x200..0x202].copy_from_slice(&0x60fe_u16.to_be_bytes());
             stops::serial(&cart, fixture::firmware())
+        } else if request.path == std::path::Path::new("edges") {
+            stops::serial(&stops::edge_cartridge(), stops::edge_firmware())
         } else if request.path == std::path::Path::new("dma") {
             stops::serial(
                 &dma_fixture::cartridge(),
@@ -464,6 +477,130 @@ fn x32cd_elf_import_binds_sdram_without_a_cartridge() {
             let window = annotated(&mut server, cpu, base + 8);
             assert_eq!(window["annotations"][0]["name"], "Shared");
             assert_eq!(window["source"], json!({"file":PATH, "line":14}));
+        }
+    }
+}
+
+// Both 68000s call the same physical Word RAM code through different windows.
+pub(super) fn cd_edge_program(tower: bool) -> Vec<u16> {
+    let mut main = vec![
+        0x33fc, 0x100, 0xa1, 0x1100, 0x33fc, 0x100, 0xa1, 0x1200, 0x3039, 0xa1, 0x1100, 0x0800, 8,
+        0x66f4,
+    ];
+    for (offset, byte) in (0u16..).zip([0x21, 6, 0, 0xe9, 0, 0, 0x76]) {
+        main.extend([0x13fc, byte, 0xa0, offset]);
+    }
+    main.extend([0x33fc, 0, 0xa1, 0x1100, 0x13fc, 2, 0xa1, 0x2001]);
+    let sub = [
+        7, 0xfff0, 0, 8, 0x23fc, 0x7042, 0x4e75, 0xa, 0x100, // MOVEQ, RTS
+        0x41f9, 0xa, 0x100, 0x4e90, // LEA / JSR (A0)
+        0x13fc, 1, 0xff, 0x8003, 0x11fc, 1, 0x800f, // RET, acknowledge
+        0x4e72, 0x2700,
+    ];
+    for (offset, word) in (0u16..).step_by(2).zip(sub) {
+        main.extend([0x33fc, word, 2, offset]);
+    }
+    main.extend([
+        0x13fc, 2, 0xa1, 0x2003, // grant Word RAM before releasing Sub
+        0x13fc, 1, 0xa1, 0x2001, 0x4a39, 0xa1, 0x200f, 0x67f8, 0x41f9, 0x22, 0x100, 0x4e90,
+    ]);
+    if tower {
+        main.extend([0x33fc, 1, 0xa1, 0x5100, 0x33fc, 3, 0xa1, 0x5100]);
+    }
+    main.extend([0x4e72, 0x2700]);
+    main
+}
+
+#[test]
+fn expansion_edges_reach_analysis_with_distinct_producers_and_stores() {
+    let mut joint = Server::new(Box::new(Cartridge));
+    call(
+        &mut joint,
+        "session.load_rom",
+        json!({"path":"edges","system":"32xcd"}),
+    )
+    .unwrap();
+    for (mut server, cd, sh) in [
+        (super::controllers::edge_server(), true, false),
+        (open("edges"), false, true),
+        (joint, true, true),
+    ] {
+        call(&mut server, "disasm.start", json!({"edges":true})).unwrap();
+        call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+        call(&mut server, "disasm.stop", json!({})).unwrap();
+        let summary = call(
+            &mut server,
+            "disasm.analyze",
+            json!({"version":2,"max_instructions":1}),
+        )
+        .unwrap();
+        assert!(summary["stats"]["observed_xrefs"].as_u64().unwrap() >= 3);
+        let graph = call(
+            &mut server,
+            "disasm.export",
+            json!({"version":2,"limit":1024,"filter":{"evidence":"observed"}}),
+        )
+        .unwrap();
+        let location = |reference: &serde_json::Value| {
+            let row = graph["regions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == reference["region"])
+                .unwrap();
+            let loc = &row["location"];
+            (
+                loc["producer"].as_u64().unwrap(),
+                loc["store"].as_u64().unwrap(),
+                loc["start"].as_str().unwrap().parse::<u64>().unwrap(),
+            )
+        };
+        let links = graph["xrefs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| {
+                assert_eq!(x["evidence"], "observed");
+                let from = location(&x["from"]);
+                let to = location(&x["to"]);
+                assert_eq!(from.0, to.0);
+                (from, to)
+            })
+            .collect::<Vec<_>>();
+        assert!(links.contains(&((2, 4, 3), (2, 4, 6))), "{links:?}");
+        if cd {
+            assert!(
+                links.contains(&((3, 10, 0x18), (3, 14, 0x2_0100))),
+                "{links:?}"
+            );
+            assert!(
+                links
+                    .iter()
+                    .any(|&(from, to)| from.0 == 1 && from.1 == 9 && to == (1, 14, 0x2_0100))
+            );
+        } else {
+            assert!(
+                links
+                    .iter()
+                    .any(|&(from, to)| from.1 == 2 && to == (1, 3, 0))
+            );
+        }
+        if sh {
+            let pairs = if cd {
+                [(6, 20), (7, 21)]
+            } else {
+                [(3, 14), (4, 15)]
+            };
+            for (cpu, store) in pairs {
+                assert!(
+                    links.contains(&((cpu, store, 10), (cpu, store, 0x20))),
+                    "{links:?}"
+                );
+                assert!(
+                    links.contains(&((cpu, store, 0x38), (cpu, store, 0x48))),
+                    "{links:?}"
+                );
+            }
         }
     }
 }

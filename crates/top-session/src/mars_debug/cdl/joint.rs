@@ -38,7 +38,7 @@ impl cd::CdBoard for System<S32xCd> {
 }
 
 impl Log {
-    fn joint(system: &System<S32xCd>, config: CdlConfig) -> Result<Self, DebugError> {
+    fn joint(system: &System<S32xCd>, config: CdlConfig, edges: bool) -> Result<Self, DebugError> {
         let stores = STORES
             .into_iter()
             .filter(|(id, _)| *id >= SDRAM)
@@ -61,8 +61,9 @@ impl Log {
             .collect::<Vec<_>>();
         Ok(Self {
             config,
+            edges,
             sparse: cd::dictionary(system, &JOINT, &stores, &planes)?,
-            capture: Some(Capture::new(config, true)),
+            capture: Some(Capture::new(config, true, edges)),
             history: History::Joint {
                 through: Some(system.cut()),
                 pins: OnceCell::new(),
@@ -131,6 +132,15 @@ impl<M: top_state::Stateful> MarsDebugger<M, true> {
 }
 
 impl NativeSession<S32xCd> {
+    pub(crate) fn joint_edge_cut(&self) -> Result<top_host_api::MdEdgeCut<'_>, DebugError> {
+        self.admit_x32cd_debugger()?;
+        self.staging
+            .debugger
+            .as_ref()
+            .ok_or(DebugError::Refused)?
+            .edge_cut(self)
+    }
+
     fn joint_log(&self) -> Result<&Log, DebugError> {
         self.admit_x32cd_debugger()?;
         self.staging
@@ -147,18 +157,19 @@ impl NativeSession<S32xCd> {
     pub(crate) fn configure_joint_cdl(
         &mut self,
         config: Option<CdlConfig>,
+        edges: bool,
     ) -> Result<(), DebugError> {
         self.admit_x32cd_debugger()?;
         if config.is_some_and(|cfg| !cfg.cpus.is_valid_for(self.trace_cpus())) {
             return Err(DebugError::InvalidTarget);
         }
-        if self.joint_config() == config {
+        if !edges && self.joint_config() == config && !self.joint_log().is_ok_and(|log| log.edges) {
             return Ok(());
         }
         let debug = self.staging.debugger.as_mut().unwrap();
         if let Some(config) = config {
-            debug.cdl = Some(Log::joint(&self.system, config)?);
-            debug.access = Some(Arc::new(()));
+            debug.cdl = Some(Log::joint(&self.system, config, edges)?);
+            debug.renew_cdl();
         } else {
             // A stopped export retains its lease until a new history starts.
             debug.cdl = None;

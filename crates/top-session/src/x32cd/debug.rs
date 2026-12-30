@@ -190,6 +190,14 @@ impl NativeSession<S32xCd> {
 }
 
 impl MdProbeExt for NativeSession<S32xCd> {
+    fn md_start_edges(&mut self, config: top_host_api::CdlConfig) -> Result<(), DebugError> {
+        self.configure_joint_cdl(Some(config), true)
+    }
+
+    fn md_edge_cut(&self) -> Result<top_host_api::MdEdgeCut<'_>, DebugError> {
+        self.joint_edge_cut()
+    }
+
     fn md_symbol_scope(
         &self,
         source: SourceId,
@@ -291,7 +299,7 @@ impl Probe for NativeSession<S32xCd> {
         &mut self,
         config: Option<top_host_api::CdlConfig>,
     ) -> Result<(), DebugError> {
-        self.configure_joint_cdl(config)
+        self.configure_joint_cdl(config, false)
     }
 
     fn clear_cdl(&mut self) -> Result<(), DebugError> {

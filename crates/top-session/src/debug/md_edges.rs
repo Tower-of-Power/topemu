@@ -624,6 +624,7 @@ impl Log {
             .collect();
         let unavailable = (self.recorder.edges().len() - edges.len()) as u64;
         Ok(MdEdgeCut {
+            expansion_revision: None,
             view,
             cut: system.cut(),
             origins,

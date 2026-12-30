@@ -141,6 +141,7 @@ const _: () = assert!(
 
 pub(super) struct Log {
     pub(super) config: CdlConfig,
+    edges: bool,
     pub(super) sparse: SparseCdl<'static>,
     capture: Option<Box<Capture>>,
     history: History,
@@ -168,6 +169,7 @@ impl Log {
     fn new<const PEER: bool>(
         system: &System<Board<PEER>>,
         config: CdlConfig,
+        edges: bool,
     ) -> Result<Self, DebugError> {
         let mut stores = Vec::new();
         for (id, name) in STORES {
@@ -198,8 +200,9 @@ impl Log {
         )?;
         Ok(Self {
             config,
+            edges,
             sparse,
-            capture: Some(Capture::new(config, false)),
+            capture: Some(Capture::new(config, false, edges)),
             history: History::Cartridge(Cartridge {
                 writable,
                 retained: 0,
@@ -352,10 +355,52 @@ impl<const PEER: bool> PhysicalEvidence for NativeSession<Board<PEER>> {
 }
 
 impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
+    pub(super) fn edge_cut<'a>(
+        &self,
+        adapter: &'a impl PhysicalEvidence,
+    ) -> Result<top_host_api::MdEdgeCut<'a>, DebugError> {
+        let log = self.cdl.as_ref().ok_or(DebugError::Unsupported)?;
+        let edges = log
+            .capture
+            .as_ref()
+            .and_then(|c| c.run.edges.as_ref())
+            .ok_or(DebugError::Unsupported)?;
+        let cut = adapter.freeze()?;
+        if matches!(log.history, History::Joint { .. }) {
+            return edges.freeze(cut, self.cdl_epoch);
+        }
+        // CD pins already check the captured lanes. A cartridge can also
+        // replace RAM or a private cache line before the debugger freezes it.
+        let mut origins = cut.origins.to_vec();
+        for (row, origin) in cut.view.records().iter().zip(&mut origins) {
+            if let (Kind::Instruction { .. }, Backing::Physical(span)) = (row.kind, row.backing) {
+                let image = cut
+                    .images
+                    .iter()
+                    .find(|image| image.store == span.store)
+                    .ok_or(DebugError::InvalidTarget)?;
+                let offset = usize::try_from(span.start).map_err(|_| DebugError::InvalidTarget)?;
+                if u32::from(image.bytes[offset]) != row.data {
+                    origin.generation = None;
+                }
+            }
+        }
+        edges.freeze_with_origins(cut, self.cdl_epoch, origins)
+    }
+
+    fn renew_cdl(&mut self) {
+        self.cdl_epoch = self
+            .cdl_epoch
+            .checked_add(1)
+            .expect("CDL history exhausted");
+        self.access = Some(Arc::new(()));
+    }
+
     pub(super) fn configure_cdl<const PEER: bool>(
         &mut self,
         system: &System<Board<PEER>>,
         config: Option<CdlConfig>,
+        edges: bool,
     ) -> Result<(), DebugError> {
         if let Some(config) = config {
             if !config.cpus.is_valid_for(trace_cpus(&CART_CPUS)) {
@@ -363,11 +408,12 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
             }
             if let Some(log) = &mut self.cdl {
                 log.config = config;
+                log.edges = edges;
                 self.reset_cdl();
                 return Ok(());
             }
-            self.cdl = Some(Log::new(system, config)?);
-            self.access = Some(Arc::new(()));
+            self.cdl = Some(Log::new(system, config, edges)?);
+            self.renew_cdl();
         } else {
             // Frozen clients keep a weak lease until a new history starts.
             self.cdl = None;
@@ -377,28 +423,31 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
 
     pub(super) fn clear_live_cdl(&mut self) {
         if let Some(log) = &mut self.cdl {
-            self.access = Some(Arc::new(()));
             // The peer has already executed this suffix. Keep its receipts
             // and queue state, just as a live trace clear does.
             let capture = log.capture.as_mut().expect("between passes");
             let History::Cartridge(cart) = &log.history else {
                 unreachable!()
             };
+            if let Some(edges) = &mut capture.run.edges {
+                edges.clear_prefix(&capture.run.journal.records()[..cart.retained]);
+            }
             capture.run.journal.rows().drain(..cart.retained);
             log.clear_prefix();
+            self.renew_cdl();
         }
     }
 
     pub(super) fn reset_cdl(&mut self) {
         self.access = None;
         if let Some(log) = &mut self.cdl {
-            self.access = Some(Arc::new(()));
             log.clear_prefix();
             if let History::Cartridge(cart) = &mut log.history {
                 cart.pending = super::TraceLoss::default();
             }
             log.capture = None;
-            log.capture = Some(Capture::new(log.config, CD));
+            log.capture = Some(Capture::new(log.config, CD, log.edges));
+            self.renew_cdl();
         }
     }
 
@@ -616,13 +665,14 @@ pub(super) struct Capture {
 }
 
 impl Capture {
-    fn new(config: CdlConfig, cd: bool) -> Box<Self> {
+    fn new(config: CdlConfig, cd: bool, edges: bool) -> Box<Self> {
         Box::new(Self {
             run: cd::Run::new(
                 config,
                 [crate::M68K, crate::Z80, crate::SUB_68K].map(trace_mask),
                 LIMIT,
                 cd,
+                edges,
             ),
             cd,
             config,
@@ -672,7 +722,7 @@ impl Capture {
     }
 
     fn admit(&mut self, count: usize, at: u64, writes: &[Byte]) -> bool {
-        if self.run.journal.records().len() + count <= LIMIT {
+        if self.run.journal.records().len() + count <= self.run.limit {
             return true;
         }
         if self.cd {
@@ -698,7 +748,16 @@ impl Capture {
             Sh2Origin::Flush
             | Sh2Origin::Latch { .. }
             | Sh2Origin::Select { .. }
-            | Sh2Origin::Redirect { .. } => queue.control(event),
+            | Sh2Origin::Redirect { .. } => {
+                queue.control(event);
+                if let Some(log) = &mut self.run.edges {
+                    match event {
+                        Sh2Origin::Flush => log.reset(master),
+                        Sh2Origin::Redirect { slot: true } => log.redirect(master),
+                        _ => {}
+                    }
+                }
+            }
             Sh2Origin::Array {
                 address,
                 kind,
@@ -785,12 +844,18 @@ impl Capture {
     }
 
     pub(super) fn execute(&mut self, trace: Sh2TraceEvent) {
-        let Sh2TraceKind::Instruction { word: Some(word) } = trace.kind else {
+        let Sh2TraceKind::Instruction { word } = trace.kind else {
             return;
         };
         if !self.wants(trace.master) {
             return;
         }
+        let Some(word) = word else {
+            if let Some(log) = &mut self.run.edges {
+                log.missing(trace.master);
+            }
+            return;
+        };
         let chip = usize::from(trace.master - 3);
         let producer = sh_producer(self.cd, chip);
         let queue = &mut self.shadow.sh[chip];
@@ -801,7 +866,13 @@ impl Capture {
             queue.older.fill(None);
         }
         if !self.admit(2, trace.at, &[]) {
+            if let Some(log) = &mut self.run.edges {
+                log.missing(trace.master);
+            }
             return;
+        }
+        if let Some(log) = &mut self.run.edges {
+            log.sh(trace.master, event, trace.pc, word, trace.slot_target);
         }
         for (i, data) in word.to_be_bytes().into_iter().enumerate() {
             let byte = u32::from(i != 0);
@@ -831,6 +902,7 @@ mod tests {
             CdlConfig {
                 cpus: super::super::SH_TRACE[0],
             },
+            false,
             false,
         );
         let fetch = |store| Sh2Origin::Cycle {
@@ -894,6 +966,7 @@ mod tests {
             CdlConfig {
                 cpus: super::super::SH_TRACE[1],
             },
+            false,
             false,
         );
         let sample = |size| Sh2Origin::Array {

@@ -376,15 +376,14 @@ fn a_name_on_a_lone_byte_lane_is_found() {
 
 #[test]
 fn names_too_long_for_the_debugger_are_skipped() {
+    let longest: &'static str = "x".repeat(1024).leak();
+    let longer: &'static str = "y".repeat(1025).leak();
     let elf = parse(&Fixture {
-        extra: vec![
-            ("x".repeat(1024).leak(), TEXT + 2, 0x12),
-            ("y".repeat(1025).leak(), TEXT + 2, 0x12),
-        ],
+        extra: vec![(longest, TEXT + 2, 0x12), (longer, TEXT + 2, 0x12)],
         ..Fixture::default()
     });
     assert_eq!(elf.skipped(), 2);
-    assert!(elf.symbols().any(|(_, name, _)| name == "x".repeat(1024)));
+    assert!(elf.symbols().any(|(_, name, _)| name == longest));
 }
 
 #[test]
