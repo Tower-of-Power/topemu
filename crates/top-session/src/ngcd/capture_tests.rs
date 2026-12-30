@@ -238,6 +238,31 @@ fn retained_upload_stop_and_resume_match_uninterrupted_capture() {
 }
 
 #[test]
+fn sound_release_keeps_only_the_stopped_analysis_snapshot() {
+    let mut session = fixture();
+    session.set_cdl_logging(Some(CdlConfig::default())).unwrap();
+    session.set_ym2610_provenance(true).unwrap();
+    let mut pcm = Audio::default();
+    assert_eq!(debug_field(&mut session, &mut pcm), RunOutcome::FrameDone);
+    let snapshot = overlays(&session);
+    assert!(!snapshot.images.is_empty());
+    session.set_cdl_logging(None).unwrap();
+    assert!(session.armed());
+    assert_eq!(debug_field(&mut session, &mut pcm), RunOutcome::FrameDone);
+    session.set_ym2610_provenance(false).unwrap();
+    assert!(!session.armed());
+    assert_eq!(overlays(&session), snapshot);
+
+    let mut sound_only = fixture();
+    sound_only.set_ym2610_provenance(true).unwrap();
+    sound_only.set_ym2610_provenance(false).unwrap();
+    assert_eq!(
+        sound_only.ngcd_ext().unwrap().ngcd_overlays(),
+        Err(DebugError::Unavailable)
+    );
+}
+
+#[test]
 fn load_edit_clear_and_disable_break_capture_continuity() {
     let mut session = fixture();
     assert!(!session.armed());

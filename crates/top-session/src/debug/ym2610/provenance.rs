@@ -6,8 +6,8 @@
 //! The cartridge link can raise an edge long after a post, or overwrite the
 //! latch without another edge. CD can raise several before one acceptance.
 //! Match the hardware edge ID independently of the mailbox consumed later.
-//! See `top-neogeo/src/link.rs:62-136`, `top-core/src/ngcd/board.rs:1069-1082`,
-//! `top-z80/src/engine.rs:1566-1590` and `top-opnb/src/lib.rs:1799-1806,1844-1854`.
+//! See `crates/top-neogeo/src/link.rs:62-136`, `crates/top-core/src/ngcd/board.rs:1069-1082`,
+//! `crates/top-z80/src/engine.rs:1566-1590` and `crates/top-opnb/src/lib.rs:1799-1806,1844-1854`.
 
 use super::BoardMeta;
 use crate::{neogeo::mapping::Shadow, ngcd::capture::Capture};
@@ -24,6 +24,15 @@ struct Sample {
     origin: Option<(usize, u64, Pc)>,
 }
 
+// Only new edges compete for space here, never reply polls or YM writes.
+const MAX_OUTSTANDING_NMIS: usize = 64;
+
+struct Raised {
+    edge: u64,
+    tick: u64,
+    epoch: Option<Epoch>,
+}
+
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Mark {
     len: usize,
@@ -35,6 +44,7 @@ pub(crate) struct Log {
     pass: Vec<Sample>,
     mark: Mark,
     rows: VecDeque<Row>,
+    outstanding: VecDeque<Raised>,
     status: Status,
     next: u64,
     gate: Option<bool>,
@@ -48,6 +58,7 @@ impl Log {
             pass: Vec::new(),
             mark: Mark::default(),
             rows: VecDeque::new(),
+            outstanding: VecDeque::new(),
             status: Status {
                 recording: true,
                 start,
@@ -157,6 +168,7 @@ impl Log {
     fn break_chain(&mut self, tick: u64, event: Event) {
         self.status.gaps += 1;
         self.status.active = None;
+        self.outstanding.clear();
         self.reply = None;
         let pending = self.status.pending.take();
         self.push(tick, None, pending, event);
@@ -184,15 +196,18 @@ impl Log {
 
     // Another CD command can raise a newer edge between the input sample
     // and its commit. Never join acceptance to just the newest post.
-    fn accepted(&self, edge: u64, sample: u64) -> Option<Epoch> {
-        for row in self.rows.iter().rev() {
-            match row.event {
-                Event::Reset | Event::Gap | Event::HostCommand { .. } => return None,
-                Event::Raised { edge: id } if id == edge && row.tick < sample => return row.epoch,
-                _ => {}
-            }
+    fn accepted(&mut self, edge: u64, sample: u64) -> Option<Epoch> {
+        let index = self
+            .outstanding
+            .iter()
+            .rposition(|rise| rise.edge == edge)?;
+        if self.outstanding[index].tick >= sample {
+            return None;
         }
-        None
+        // The CPU has advanced past any earlier unsampled edges.
+        let epoch = self.outstanding[index].epoch;
+        self.outstanding.drain(..=index);
+        epoch
     }
 
     fn fold(&mut self, fact: Fact, producer: Option<Pc>) {
@@ -231,7 +246,17 @@ impl Log {
                 self.gate = Some(enabled);
                 (self.status.pending, Event::Gate { enabled })
             }
-            Fact::NmiRaised { edge, .. } => (self.status.pending, Event::Raised { edge }),
+            Fact::NmiRaised { edge, .. } => {
+                if self.outstanding.len() == MAX_OUTSTANDING_NMIS {
+                    self.outstanding.pop_front();
+                }
+                self.outstanding.push_back(Raised {
+                    edge,
+                    tick,
+                    epoch: self.status.pending,
+                });
+                (self.status.pending, Event::Raised { edge })
+            }
             Fact::NmiAccepted { edge, sample, .. } => {
                 let epoch = self.accepted(edge, sample);
                 self.status.unmatched_nmis += u64::from(epoch.is_none());
@@ -390,6 +415,36 @@ mod tests {
         assert_eq!(epoch(9), Some(4)); // a post alone cannot change the active command
         assert_eq!(epoch(11), Some(4)); // reply still belongs to the old command
         assert_eq!(epoch(12), Some(9));
+    }
+
+    #[test]
+    fn reply_polls_cannot_evict_an_outstanding_nmi() {
+        let mut log = Log::new(0, true, (0, 8));
+        log.fold(post(1, 42, true), None);
+        log.fold(Fact::NmiRaised { edge: 1, at: 1 }, None);
+        let sample = CAPACITY as u64 + 2;
+        for at in 2..sample {
+            log.fold(Fact::ReplyRead { value: 0, at }, None);
+        }
+        assert_eq!(log.status.evicted, 2);
+        assert_eq!(log.accepted(1, 1), None);
+        log.fold(
+            Fact::NmiAccepted {
+                edge: 1,
+                sample,
+                at: sample + 1,
+            },
+            None,
+        );
+        assert_eq!(
+            log.rows.back().unwrap().epoch,
+            Some(Epoch {
+                sequence: 1,
+                command: 42
+            })
+        );
+        assert_eq!(log.status.unmatched_nmis, 0);
+        assert!(log.outstanding.is_empty());
     }
 
     #[test]

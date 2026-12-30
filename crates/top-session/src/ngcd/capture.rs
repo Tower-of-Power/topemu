@@ -319,14 +319,20 @@ impl Capture {
         self.journal.is_some()
     }
 
-    pub(crate) fn disable(&mut self) {
+    fn release_journal(&mut self) {
         self.slot.set_config(None).expect("disable capture");
         self.journal = None;
+        if self.stopped.is_none() {
+            self.access = None;
+        }
+    }
+
+    pub(crate) fn disable(&mut self) {
+        self.stopped = None;
+        self.release_journal();
         self.analysis = false;
         self.sound = false;
         self.provenance = false;
-        self.access = None;
-        self.stopped = None;
     }
 
     fn attach(&mut self) -> Result<(), DebugError> {
@@ -354,7 +360,7 @@ impl Capture {
 
     pub(crate) fn stop_sound(&mut self) {
         if self.sound && !self.analysis && !self.provenance {
-            self.disable();
+            self.release_journal();
         }
         self.sound = false;
     }
@@ -374,7 +380,10 @@ impl Capture {
         enabled: bool,
         restart: bool,
     ) -> Result<(), DebugError> {
-        self.analysis = enabled;
+        let stopping = self.analysis && !enabled;
+        if enabled {
+            self.stopped = None;
+        }
         if enabled && !self.enabled() {
             self.slot.advance_disabled_cut(cut);
             self.slot.set_config(Some(ProvenanceConfig::default()))?;
@@ -382,12 +391,15 @@ impl Capture {
         } else if restart {
             self.slot.discontinuity(cut)?;
             self.attach()?;
-        } else if !enabled && !self.provenance && !self.sound && self.enabled() {
-            // Keep the last immutable selection available after cdl.stop.
+        } else if stopping && !self.provenance && self.enabled() {
+            // Freeze at the analysis cut. Sound may keep the live decoder
+            // and journal for later generations until it stops too.
             self.stopped = Some(Box::new(self.overlays()?));
-            self.journal = None;
-            self.slot.set_config(None)?;
+            if !self.sound {
+                self.release_journal();
+            }
         }
+        self.analysis = enabled;
         Ok(())
     }
 
