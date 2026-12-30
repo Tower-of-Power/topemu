@@ -8,6 +8,7 @@ use super::{
 };
 use crate::profile::Hooks;
 use crate::{ArbiterId, Exec, Execution, Resource};
+use top_bus::observe::{NeoPcContext, RegisterSample};
 use top_bus::{
     Access, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Event, Finish, Observer, ProbeEvent,
     RecordPhase, Reservation, SampleAt, Timing, Transaction,
@@ -76,10 +77,19 @@ const fn resource(master: u8) -> u16 {
     }
 }
 
+/// Borrow only the other CPU. The running CPU lends its own registers
+/// from inside the instruction boundary, before dispatch.
+#[derive(Clone, Copy)]
+pub(super) enum Peer<'a> {
+    Main(&'a top_m68000::M68000),
+    Sound(&'a top_z80::Z80),
+}
+
 pub(super) struct Port<'a, 'e, X: Exec> {
     exec: &'a mut Execution<'e, X>,
     until: u64,
     master: u8,
+    peer: Peer<'a>,
     grid: NeoGeoTimebase,
     decode: bool,
     result_seq: Option<u32>,
@@ -92,7 +102,7 @@ impl<'a, 'e, X: Exec> Port<'a, 'e, X> {
     pub(super) fn new(
         exec: &'a mut Execution<'e, X>,
         until: u64,
-        master: u8,
+        peer: Peer<'a>,
         grid: NeoGeoTimebase,
         controls: &'a mut Controls,
         memory: &'a mut Memory,
@@ -107,13 +117,49 @@ impl<'a, 'e, X: Exec> Port<'a, 'e, X> {
             decode,
             exec,
             until,
-            master,
+            master: match peer {
+                Peer::Sound(_) => MAIN,
+                Peer::Main(_) => SOUND,
+            },
+            peer,
             grid,
             result_seq: None,
             controls,
             memory,
             config,
         }
+    }
+
+    fn registers(
+        &mut self,
+        sample: RegisterSample,
+        cpus: impl FnOnce() -> (RegisterSample, RegisterSample, u32, u32),
+    ) {
+        if !Self::RULE_REGISTERS {
+            return;
+        }
+        let Some(observer) = self.exec.policy_mut().observer() else {
+            return;
+        };
+        observer.neo_pc_registers(sample, || {
+            let (main, sound, usp, ssp) = cpus();
+            let index = self.controls.active_slot();
+            let cart = &self.controls.slots[index];
+            NeoPcContext {
+                main,
+                sound,
+                usp,
+                ssp,
+                slot: self.controls.displays.active_slot(),
+                cartridge_vectors: self.controls.regs.latch.cartridge_vectors(),
+                p_bank: cart.pwin.bank(),
+                p_bank_base: cart.p_base(
+                    self.config.protection_at(index),
+                    self.config.p_len_at(index),
+                ),
+                z80_banks: cart.banks.banks(),
+            }
+        });
     }
 
     fn private_access(&mut self, req: &CycleReq) -> Option<u32> {
@@ -166,12 +212,24 @@ impl<X: Exec> Bus for Port<'_, '_, X> {
         Self::RULE_REGISTERS && self.exec.policy().wants_pc_registers(master, pc)
     }
 
-    fn pc_registers(&mut self, registers: top_bus::observe::RegisterSample) {
-        if Self::RULE_REGISTERS
-            && let Some(observer) = self.exec.policy_mut().observer()
-        {
-            observer.md_registers(Some(registers));
-        }
+    fn m68k_pc_registers(&mut self, sample: RegisterSample, usp: u32, ssp: u32) {
+        let Peer::Sound(sound) = self.peer else {
+            return;
+        };
+        self.registers(sample, || (sample, sound.state().regs.sample(), usp, ssp));
+    }
+
+    fn pc_registers(&mut self, sample: RegisterSample) {
+        let Peer::Main(main) = self.peer else { return };
+        self.registers(sample, || {
+            let regs = main.registers();
+            (
+                regs.sample(Some(main.debug_pc() & 0xff_ffff)),
+                sample,
+                regs.usp,
+                regs.ssp,
+            )
+        });
     }
 
     fn cycle(&mut self, req: &CycleReq) -> Access {

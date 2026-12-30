@@ -3476,3 +3476,234 @@ fn cartridge_frozen_reader_revoked_by_undo_and_redo_after_disable() {
         assert!(access.upgrade().is_none());
     }
 }
+
+fn conditional_pc(source: SourceId, pc: u32, text: &str) -> top_host_api::Rule {
+    use top_host_api::{Rule, RuleOptions, RuleSelector, RuleTrigger};
+
+    Rule {
+        source,
+        selector: RuleSelector::Conditional {
+            trigger: RuleTrigger::Pc(pc),
+            options: RuleOptions {
+                condition: Some(text.into()),
+                ..RuleOptions::default()
+            },
+        },
+    }
+}
+
+#[test]
+fn cartridge_conditions_use_start_registers_and_replace_atomically() {
+    use crate::debug::neo::NEO_M68K;
+    use top_host_api::{TraceConfig, TraceCpuMask, TraceRegisters};
+
+    let mut session = boot_aes_lspc_trace();
+    let at_loop = |text| conditional_pc(NEO_M68K, 0x134, text);
+    let condition = "m68k.d0 == 2 && p_bank == 0 && p_bank_base == 0 && slot == 0 \
+                     && q1 && m68k.a7 == m68k.ssp && m68k.pc == $134";
+    let id = session.set_rule(at_loop(condition)).unwrap();
+    let false_id = session.set_rule(at_loop("!q1 || p_bank == 1")).unwrap();
+    assert_eq!(
+        session.replace_rule(id, at_loop("q1 && ?")),
+        Err(DebugError::InvalidCondition { offset: 6 })
+    );
+    session
+        .set_trace_logging(Some(TraceConfig {
+            capacity: 32,
+            cpus: TraceCpuMask::M68K,
+            capture_registers: true,
+        }))
+        .unwrap();
+
+    // The ADDQ opens at D0=0, 1, 2. A false rule on the same PC never
+    // joins the stop, and the retained trace contains each start once.
+    let RunOutcome::Stopped(reason) = run_one_field(&mut session).0 else {
+        panic!("missed third ADDQ");
+    };
+    assert_eq!(reason.stops.len(), 1);
+    assert_eq!(reason.stops[0].rule_id, id);
+    let trace = session.trace_log().unwrap();
+    let starts: Vec<_> = trace
+        .entries
+        .iter()
+        .filter(|row| row.pc == 0x134)
+        .map(|row| {
+            let Some(TraceRegisters::M68k { d, .. }) = &row.registers else {
+                panic!("missing instruction sample");
+            };
+            d[0]
+        })
+        .collect();
+    assert_eq!(starts, [0, 1, 2]);
+    let next = session.replace_rule(id, at_loop("m68k.d0 == 4")).unwrap();
+    let RunOutcome::Stopped(reason) = run_one_field(&mut session).0 else {
+        panic!("missed fifth ADDQ");
+    };
+    assert_eq!(reason.stops[0].rule_id, next);
+    session.clear_rule(next).unwrap();
+    session.clear_rule(false_id).unwrap();
+    session.set_trace_logging(None).unwrap();
+    assert!(!session.armed());
+    let mut plain = boot_aes_lspc_trace();
+    assert_eq!(run_one_field(&mut session).0, RunOutcome::FrameDone);
+    assert_eq!(run_one_field(&mut plain).0, RunOutcome::FrameDone);
+    assert_eq!(session.state_hash().unwrap(), plain.state_hash().unwrap());
+    assert_eq!(session.digests(), plain.digests());
+}
+
+#[test]
+fn false_pc_hits_preserve_uninterrupted_cartridge_state_video_and_pcm() {
+    use crate::debug::neo::{NEO_M68K, NEO_Z80};
+
+    for board in [Board::Aes, Board::Mvs] {
+        let mut plain = boot_ym2610_cart_session(board);
+        let mut armed = boot_ym2610_cart_session(board);
+        // BIOS before the Q1 write, then the cartridge loop after it.
+        armed
+            .set_rule(conditional_pc(NEO_M68K, 0xc0_0106, "q1"))
+            .unwrap();
+        armed
+            .set_rule(conditional_pc(
+                NEO_M68K,
+                0x140,
+                "!q1 || (m68k.d0 == 2 && p_bank != 0)",
+            ))
+            .unwrap();
+        // JR -2 at the end of the synthetic sound setup.
+        armed
+            .set_rule(conditional_pc(
+                NEO_Z80,
+                85,
+                "z80_bank0 != 30 || z80.sp != $fffe",
+            ))
+            .unwrap();
+        let mut expected = CollectAudio(Vec::new());
+        let mut actual = CollectAudio(Vec::new());
+        assert_eq!(
+            run_one_field_audio(&mut plain, &mut expected),
+            RunOutcome::FrameDone
+        );
+        assert_eq!(
+            run_one_field_audio(&mut armed, &mut actual),
+            RunOutcome::FrameDone
+        );
+        assert!(expected.0.iter().any(|&frame| frame != [0; 2]));
+        assert_eq!(actual.0, expected.0);
+        assert_eq!(armed.cut(), plain.cut());
+        assert_eq!(armed.state_hash().unwrap(), plain.state_hash().unwrap());
+        assert!(plain.digests().is_some());
+        assert_eq!(armed.digests(), plain.digests());
+    }
+}
+
+#[test]
+fn z80_pc_condition_sees_all_four_bank_changes_and_resumes_once() {
+    use crate::debug::neo::NEO_Z80;
+
+    let mut cart = lspc_and_trace_cartridge();
+    // Each IN A,(C) selects a window with the high byte of BC.
+    for (index, bank) in [5, 6, 7, 8].into_iter().enumerate() {
+        let start = index * 5;
+        let port = 8 + u8::try_from(index).unwrap();
+        cart.m1[start..start + 5].copy_from_slice(&[0x01, port, bank, 0xed, 0x78]);
+    }
+    cart.m1[20..24].copy_from_slice(&[0x3c, 0x18, 0xfd, 0x76]); // INC A / JR -3
+    let mut session =
+        NeoGeoSession::boot(Board::Aes, synthetic_firmware_exec(Board::Aes), Some(cart)).unwrap();
+    let banks = "z80_bank0 == 5 && z80_bank1 == 6 && z80_bank2 == 7 && z80_bank3 == 8";
+    session
+        .set_rule(conditional_pc(NEO_Z80, 18, banks))
+        .unwrap();
+    let condition = format!(
+        "{banks} && z80.pc == 20 && z80.bc == $080b && z80.b == 8 \
+         && z80.c == 11 && m68k.ssp == $10f300"
+    );
+    let id = session
+        .set_rule(conditional_pc(NEO_Z80, 20, &condition))
+        .unwrap();
+    let mut prior = session.cut();
+    for _ in 0..2 {
+        let RunOutcome::Stopped(reason) = run_one_field(&mut session).0 else {
+            panic!("missed banked Z80 instruction");
+        };
+        assert_eq!(reason.stops.len(), 1);
+        assert_eq!(reason.stops[0].rule_id, id);
+        assert!(reason.cut.edge > prior.edge);
+        prior = reason.cut;
+    }
+}
+
+#[test]
+fn video_writer_rewind_restores_the_prefix_and_withdraws_ring_loss() {
+    use top_core::{Observer, Rewind};
+    use top_host_api::{NeoGeoVideoQuery, NeoGeoVideoRegion};
+
+    let mut session = boot_aes();
+    let start = session.cut();
+    let debug = &mut session.debug;
+    debug.set_writer_tracking(true);
+    debug.observe_from(&session.system, start);
+    let obs = &mut debug.exec.obs;
+    obs.neo_vram_write(start, 0, 1);
+    let mark = obs.mark();
+    for edge in 1..=8192 {
+        obs.neo_vram_write(Time::ng_aes(start.edge + edge), 0, 2);
+    }
+    obs.rewind(&mark);
+    let cut = Time::ng_aes(start.edge + 2);
+    obs.neo_vram_write(Time::ng_aes(start.edge + 1), 0, 3);
+    obs.neo_vram_write(cut, 0, 4);
+    debug.finish_run(&session.system, cut, true);
+    let page = debug
+        .lspc_writes(
+            &NeoGeoVideoQuery {
+                region: Some(NeoGeoVideoRegion::Vram),
+                bank: None,
+                indices: 0..1,
+                offset: 0,
+                limit: 2,
+            },
+            cut,
+        )
+        .unwrap();
+    assert_eq!(
+        (page.from, page.cut, page.dropped, page.matched),
+        (start, cut, 0, 2)
+    );
+    assert_eq!((page.writes[0].value, page.writes[1].value), (1, 3));
+}
+
+#[test]
+fn unrelated_ram_edit_keeps_the_logical_writer_but_invalidates_live_fetches() {
+    use top_core::{Observer, ProbeEvent};
+    use top_host_api::{LastWriter, WriterOrigin};
+
+    let mut session = boot_aes();
+    let start = session.cut();
+    session.set_last_writer_tracking(true).unwrap();
+    session.debug.observe_from(&session.system, start);
+    session.debug.exec.obs.cart = Some(Box::new(crate::neogeo::mapping::Capture::new(
+        &session.system,
+    )));
+    let _ = session.debug.exec.obs.probe(
+        &ProbeEvent::Insn {
+            master: 0,
+            pc: 0x120,
+            at: start.edge,
+        },
+        false,
+    );
+    session.edit_memory(AddressSpace(2), 4, &[0x55]).unwrap();
+    session.debug.exec.obs.neo_vram_write(start, 0x8001, 0x1234);
+    let cut = Time::ng_aes(start.edge + 1);
+    session.debug.finish_run(&session.system, cut, true);
+    let LastWriter::Covered { write, .. } = session
+        .debug
+        .last_writer(&session.system, AddressSpace(9), 0x1_0002, cut)
+        .unwrap()
+    else {
+        panic!("video write missing after edit");
+    };
+    assert_eq!(write.origin, WriterOrigin::Instruction { pc: 0x120 });
+    assert_eq!(session.debug.writer_pc(write).unwrap().mapping, None);
+}

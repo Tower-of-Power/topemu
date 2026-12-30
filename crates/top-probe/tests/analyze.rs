@@ -1001,6 +1001,18 @@ fn recover(
     transfers: &[(u64, u64, EdgeKind)],
 ) -> top_probe::analyze::AnalysisResult {
     let bytes: Vec<_> = words.iter().flat_map(|w| w.to_be_bytes()).collect();
+    recover_bytes(M68K, &bytes, starts, limits, reads, transfers)
+}
+
+fn recover_bytes(
+    cpu: ProducerDescriptor,
+    bytes: &[u8],
+    starts: &[u64],
+    limits: AnalysisLimits,
+    reads: &[(u64, u64)],
+    transfers: &[(u64, u64, EdgeKind)],
+) -> top_probe::analyze::AnalysisResult {
+    let producers = [cpu];
     let len = bytes.len() as u64;
     let stores = [StoreDescriptor {
         id: ROM_ID,
@@ -1008,13 +1020,13 @@ fn recover(
         byte_len: len,
     }];
     let planes = [EvidencePlane {
-        producer: M68K_ID,
+        producer: cpu.id,
         store: ROM_ID,
     }];
-    let view = EvidenceView::new(&[M68K], &stores, &planes, &[], 0).unwrap();
+    let view = EvidenceView::new(&producers, &stores, &planes, &[], 0).unwrap();
     let scope = view
         .location_scope(
-            M68K_ID,
+            cpu.id,
             0,
             PhysicalSpan {
                 store: ROM_ID,
@@ -1051,7 +1063,7 @@ fn recover(
     let seeds: Vec<_> = starts
         .iter()
         .map(|&offset| Seed {
-            producer: M68K_ID,
+            producer: cpu.id,
             store: ROM_ID,
             generation: 1,
             offset,
@@ -1062,7 +1074,7 @@ fn recover(
     let claims: Vec<_> = reads
         .iter()
         .map(|&(start, end)| ObservedClaim {
-            producer: M68K_ID,
+            producer: cpu.id,
             store: ROM_ID,
             generation: 1,
             start,
@@ -1077,11 +1089,11 @@ fn recover(
         })
         .collect();
     let result = analyze(&AnalysisInput {
-        producers: &[M68K],
+        producers: &producers,
         stores: &stores,
         planes: &planes,
-        images: &[image(ROM_ID, 1, &bytes, &[])],
-        windows: &[flat_window(M68K_ID, ROM_ID, 1, Some(1), 0, len, 0)],
+        images: &[image(ROM_ID, 1, bytes, &[])],
+        windows: &[flat_window(cpu.id, ROM_ID, 1, Some(1), 0, len, 0)],
         observed_claims: &claims,
         observed_edges: &edges,
         seeds: &seeds,
@@ -1470,4 +1482,419 @@ fn invalid_pointer_does_not_hide_valid_entries_or_escape_a_truncated_window() {
             .iter()
             .any(|x| x.evidence == Evidence::TableCandidate)
     );
+}
+
+fn z80(bytes: &[u8], roots: &[u64]) -> top_probe::analyze::AnalysisResult {
+    recover_bytes(Z80, bytes, roots, AnalysisLimits::default(), &[], &[])
+}
+
+fn tables(result: &top_probe::analyze::AnalysisResult) -> Vec<u64> {
+    result
+        .regions
+        .iter()
+        .filter(|r| r.kind == RegionKind::Table)
+        .map(|r| {
+            assert_eq!(r.evidence, Evidence::TableCandidate);
+            r.location.start
+        })
+        .collect()
+}
+
+#[test]
+fn z80_little_endian_pointer_loads_and_indirect_transfers() {
+    for (tail, kind) in [
+        (&[0x5e, 0x23, 0x56, 0xeb, 0xe9][..], XrefKind::Branch), // DE, EX DE,HL
+        (&[0x7e, 0x23, 0x66, 0x6f, 0xe9], XrefKind::Branch),     // A, H, LD L,A
+        (&[0x23, 0x7e, 0x2b, 0x6e, 0x67, 0xe9], XrefKind::Branch), // high first
+        (&[0x7e, 0x23, 0x66, 0x6f, 0xe5, 0xc9], XrefKind::Return),
+        (
+            &[0x5e, 0x23, 0x56, 0xd5, 0xdd, 0xe1, 0xdd, 0xe9],
+            XrefKind::Branch,
+        ),
+    ] {
+        // CP 2; JR NC,31; ADD A,A; LD E,A; LD D,0; LD HL,32; ADD HL,DE
+        let mut bytes = vec![0xfe, 2, 0x30, 27, 0x87, 0x5f, 0x16, 0, 0x21, 32, 0, 0x19];
+        bytes.extend_from_slice(tail);
+        let site = bytes.len() as u64 - if tail.ends_with(&[0xdd, 0xe9]) { 2 } else { 1 };
+        bytes.resize(0x108, 0xc9);
+        bytes[32..36].copy_from_slice(&[1, 1, 7, 1]);
+        let result = z80(&bytes, &[0]);
+        assert_eq!(tables(&result), [32, 34], "{tail:?}");
+        assert!(result.losses.is_empty(), "{:?}", result.losses);
+        for to in [0x101, 0x107] {
+            assert!(has_edge(&result, site, to, kind, Evidence::TableCandidate));
+        }
+    }
+}
+
+#[test]
+fn z80_index_prefixes_signed_displacements_and_mismatches() {
+    for prefix in [0xdd, 0xfd] {
+        // AND 2 selects byte offsets 0,2. Load L and H through IX/IY-1 and IX/IY.
+        let mut bytes = [
+            0xe6, 2, 0x5f, 0x16, 0, prefix, 0x21, 21, 0, prefix, 0x19, prefix, 0x6e, 0xff, prefix,
+            0x66, 0, 0xe9, 0xc9, 0xc9, 18, 0, 19, 0,
+        ];
+        let result = z80(&bytes, &[0]);
+        assert_eq!(tables(&result), [20, 22]);
+        assert!(has_edge(
+            &result,
+            11,
+            20,
+            XrefKind::Read,
+            Evidence::TableCandidate
+        ));
+        assert!(has_edge(
+            &result,
+            17,
+            19,
+            XrefKind::Branch,
+            Evidence::TableCandidate
+        ));
+        bytes[16] = 1;
+        assert!(tables(&z80(&bytes, &[0])).is_empty());
+    }
+}
+
+#[test]
+fn z80_executable_slots_require_the_scaled_address_and_a_fitting_opcode() {
+    for (scale, slots, stride) in [
+        (&[0x87][..], &[0x18, 6, 0x18, 5][..], 2), // JR from each slot
+        (&[0x47, 0x87, 0x80], &[0xc3, 32, 0, 0xc3, 33, 0], 3), // B=A, A+=A, A+=B
+        (&[0x87, 0x87], &[0xcd, 32, 0, 0xc9, 0xcd, 33, 0, 0xc9], 4), // CALL, RET
+    ] {
+        for prefix in [0xdd, 0xfd] {
+            let mut bytes = vec![0xe6, 1];
+            bytes.extend_from_slice(scale);
+            bytes.extend_from_slice(&[
+                0x5f, 0x16, 0, prefix, 0x21, 24, 0, prefix, 0x19, prefix, 0xe9,
+            ]);
+            let site = bytes.len() as u64 - 2;
+            bytes.resize(24, 0x76);
+            bytes.extend_from_slice(slots);
+            bytes.resize(34, 0xc9);
+            let result = z80(&bytes, &[0]);
+            assert!(result.losses.is_empty());
+            assert!(tables(&result).is_empty());
+            for i in [0, 1] {
+                let slot = 24 + i * stride;
+                assert!(has_edge(
+                    &result,
+                    site,
+                    slot,
+                    XrefKind::Branch,
+                    Evidence::TableCandidate
+                ));
+                let kind = if stride == 4 {
+                    XrefKind::Call
+                } else {
+                    XrefKind::Branch
+                };
+                assert!(has_edge(
+                    &result,
+                    slot,
+                    32 + i,
+                    kind,
+                    Evidence::StaticReachable
+                ));
+            }
+            bytes[24] = if stride == 2 { 0xc3 } else { 0 };
+            assert!(
+                !z80(&bytes, &[0])
+                    .xrefs
+                    .iter()
+                    .any(|x| x.evidence == Evidence::TableCandidate)
+            );
+        }
+    }
+}
+
+#[test]
+fn z80_call_and_rst_helpers_consume_distinct_inline_bases() {
+    let mut bytes = [0xc9; 64];
+    bytes[8..11].copy_from_slice(&[0xc3, 16, 0]); // RST 8 trampoline
+    // POP HL; ADD A,A; LD E,A; LD D,0; ADD HL,DE; read pair; EX DE,HL; JP (HL)
+    bytes[16..27].copy_from_slice(&[
+        0xe1, 0x87, 0x5f, 0x16, 0, 0x19, 0x5e, 0x23, 0x56, 0xeb, 0xe9,
+    ]);
+    bytes[32..41].copy_from_slice(&[0xe6, 1, 0xcd, 16, 0, 60, 0, 61, 0]);
+    bytes[48..55].copy_from_slice(&[0xe6, 1, 0xcf, 62, 0, 63, 0]);
+    let result = z80(&bytes, &[48, 32, 8]);
+    assert_eq!(result, z80(&bytes, &[8, 32, 48]));
+    assert_eq!(tables(&result), [37, 39, 51, 53]);
+    assert!(result.losses.is_empty(), "{:?}", result.losses);
+    for to in 60..64 {
+        assert!(has_edge(
+            &result,
+            26,
+            to,
+            XrefKind::Branch,
+            Evidence::TableCandidate
+        ));
+    }
+    assert!(!result.regions.iter().any(|r| r.kind == RegionKind::Code
+        && ((37..41).contains(&r.location.start) || (51..55).contains(&r.location.start))));
+    let capped = recover_bytes(
+        Z80,
+        &bytes,
+        &[32],
+        AnalysisLimits {
+            max_worklist: 1,
+            ..AnalysisLimits::default()
+        },
+        &[],
+        &[],
+    );
+    assert!(capped.stats.hit_worklist_limit);
+    assert!(has_edge(
+        &capped,
+        34,
+        16,
+        XrefKind::Call,
+        Evidence::StaticReachable
+    ));
+    assert!(has_edge(
+        &capped,
+        26,
+        60,
+        XrefKind::Branch,
+        Evidence::TableCandidate
+    ));
+    bytes[16] = 0xc9; // An ordinary returning helper has ordinary fallthrough.
+    let plain = z80(&bytes, &[32]);
+    assert!(tables(&plain).is_empty());
+    assert!(has_edge(
+        &plain,
+        34,
+        37,
+        XrefKind::Fallthrough,
+        Evidence::StaticReachable
+    ));
+}
+
+#[test]
+fn z80_no_guard_requires_both_observed_bytes_and_the_exact_transition() {
+    let bytes = [
+        0x87, 0x5f, 0x16, 0, 0x21, 14, 0, 0x19, 0x5e, 0x23, 0x56, 0xeb, 0xe9, 0, 16, 0, 0xc9, 0xc9,
+    ];
+    for (end, dest, expected) in [(15, 16, 0), (16, 17, 0), (16, 16, 1)] {
+        let result = recover_bytes(
+            Z80,
+            &bytes,
+            &[0, 16],
+            AnalysisLimits::default(),
+            &[(14, end)],
+            &[(12, dest, EdgeKind::Jump)],
+        );
+        assert_eq!(tables(&result).len(), expected);
+        assert!(
+            result
+                .losses
+                .contains_key(&(LossReason::Ambiguous, LossUnit::Xref))
+        );
+        assert!(has_edge(
+            &result,
+            12,
+            dest,
+            XrefKind::Branch,
+            Evidence::Observed
+        ));
+        assert!(result.xrefs.iter().any(|x| x.hits == Some(7)));
+        assert!(!has_edge(
+            &result,
+            12,
+            dest,
+            XrefKind::Branch,
+            Evidence::TableCandidate
+        ));
+    }
+}
+
+#[test]
+fn unbounded_scans_report_exhaustion_even_when_all_entries_are_corroborated() {
+    // Scale a zero-extended byte in HL, so even index 255 fits.
+    let mut bytes = vec![
+        0x6f, 0x26, 0, 0x29, 0x11, 16, 0, 0x19, 0x5e, 0x23, 0x56, 0xeb, 0xe9, 0, 0, 0,
+    ];
+    for _ in 0..256 {
+        bytes.extend_from_slice(&528u16.to_le_bytes());
+    }
+    bytes.push(0xc9);
+    let z = recover_bytes(
+        Z80,
+        &bytes,
+        &[0],
+        AnalysisLimits::default(),
+        &[(16, 528)],
+        &[(12, 528, EdgeKind::Jump)],
+    );
+    let mut words = vec![0x227b, 4, 0x4ed1];
+    for _ in 0..256 {
+        words.extend_from_slice(&[0, 1030]);
+    }
+    words.push(0x4e75);
+    let m = recover(
+        &words,
+        &[0],
+        AnalysisLimits::default(),
+        &[(6, 1030)],
+        &[(4, 1030, EdgeKind::Jump)],
+    );
+    for result in [z, m] {
+        assert_eq!(tables(&result).len(), 256);
+        assert!(result.stats.truncated && result.stats.hit_xref_limit);
+        assert_eq!(
+            result.losses.get(&(LossReason::Budget, LossUnit::Xref)),
+            Some(&1)
+        );
+    }
+}
+
+#[test]
+fn z80_table_protection_withdraws_earlier_code_but_preserves_roots() {
+    // At 0, NOP falls into the table at 1 before the dispatch at 16 is seen.
+    // The first entry decodes as JR NZ, reaching a bogus LD HL and its successor.
+    let mut bytes = vec![0x76; 40];
+    bytes[..6].copy_from_slice(&[0, 0x20, 0, 0x21, 0, 0x76]);
+    bytes[16..30].copy_from_slice(&[
+        0xe6, 2, 0x5f, 0x16, 0, 0x21, 1, 0, 0x19, 0x5e, 0x23, 0x56, 0xeb, 0xe9,
+    ]);
+    let result = z80(&bytes, &[0, 16]);
+    assert_eq!(tables(&result), [1, 3]);
+    assert!(
+        !result
+            .regions
+            .iter()
+            .any(|r| r.kind == RegionKind::Code && (1..=6).contains(&r.location.start))
+    );
+    let rooted = z80(&bytes, &[0, 1, 16]);
+    assert_eq!(tables(&rooted), [1, 3]);
+    assert!(
+        rooted
+            .regions
+            .iter()
+            .any(|r| r.location.start == 1 && r.evidence == Evidence::User)
+    );
+}
+
+#[test]
+fn z80_partial_ambiguous_and_different_revision_mappings_do_not_supply_entries() {
+    let mut bytes = [0x76; 48];
+    bytes[..14].copy_from_slice(&[
+        0xe6, 2, 0x5f, 0x16, 0, 0x21, 16, 0, 0x19, 0x5e, 0x23, 0x56, 0xeb, 0xe9,
+    ]);
+    bytes[16..20].copy_from_slice(&[22, 0, 24, 0]);
+    let window =
+        |rev, start, len, physical| flat_window(Z80_ID, ROM_ID, 1, Some(rev), start, len, physical);
+    let run = |windows: &[MappingWindow]| {
+        analyze(&AnalysisInput {
+            producers: &[Z80],
+            stores: &[StoreDescriptor {
+                id: ROM_ID,
+                name: "fixture",
+                byte_len: 48,
+            }],
+            planes: &[EvidencePlane {
+                producer: Z80_ID,
+                store: ROM_ID,
+            }],
+            images: &[image(ROM_ID, 1, &bytes, &[])],
+            windows,
+            observed_claims: &[],
+            observed_edges: &[],
+            seeds: &[Seed {
+                producer: Z80_ID,
+                store: ROM_ID,
+                generation: 1,
+                offset: 0,
+                logical: None,
+                provenance: SeedProvenance::User,
+            }],
+            seed_filter: None,
+            limits: AnalysisLimits::default(),
+        })
+    };
+    for windows in [
+        vec![window(1, 0, 19, 0)],
+        vec![window(1, 0, 16, 0), window(2, 16, 16, 16)],
+        vec![window(1, 0, 32, 0), window(1, 17, 1, 40)],
+    ] {
+        let result = run(&windows);
+        assert!(tables(&result).is_empty());
+        assert!(!result.losses.is_empty());
+    }
+    let conflict = run(&[window(1, 0, 32, 0), window(1, 22, 1, 40)]);
+    assert_eq!(tables(&conflict), [16, 18]);
+    assert!(!has_edge(
+        &conflict,
+        13,
+        22,
+        XrefKind::Branch,
+        Evidence::TableCandidate
+    ));
+    assert!(has_edge(
+        &conflict,
+        13,
+        24,
+        XrefKind::Branch,
+        Evidence::TableCandidate
+    ));
+    let qualified = run(&[window(1, 0, 16, 0), window(1, 16, 16, 16)]);
+    assert_eq!(tables(&qualified), [16, 18]);
+    assert!(has_edge(
+        &qualified,
+        13,
+        22,
+        XrefKind::Branch,
+        Evidence::TableCandidate
+    ));
+}
+
+#[test]
+fn z80_wrong_guards_clobbers_and_wrapping_scales_fail_closed() {
+    for guard in [
+        &[0xfe, 2, 0x38, 28][..], // JR C rejects the in-range indexes
+        &[0xfe, 2, 0x3c, 0xd0],   // INC A between CP and RET NC
+        &[0xfe, 129, 0xd0],       // doubling may overflow A
+        &[0xe6, 5],               // sparse mask
+        &[0xe6, 1, 0xd3, 0],      // OUT might switch banks
+    ] {
+        let mut bytes = guard.to_vec();
+        bytes.extend_from_slice(&[
+            0x87, 0x5f, 0x16, 0, 0x21, 24, 0, 0x19, 0x5e, 0x23, 0x56, 0xeb, 0xe9,
+        ]);
+        bytes.resize(24, 0x76);
+        bytes.extend_from_slice(&[30, 0, 31, 0]);
+        bytes.resize(320, 0xc9);
+        let result = z80(&bytes, &[0]);
+        assert!(tables(&result).is_empty(), "{guard:?}");
+        assert!(!result.losses.is_empty());
+    }
+}
+
+#[test]
+fn z80_scaled_end_guard_and_caller_prepared_offset() {
+    // ADD A,A; CP 4; RET NC; LD E,A; LD D,0; CALL 16. The helper
+    // consumes the caller's offset and popped return PC.
+    let bytes = [
+        0x87, 0xfe, 4, 0xd0, 0x5f, 0x16, 0, 0xcd, 16, 0, 14, 0, 15, 0, 0xc9, 0xc9, 0xe1, 0x19,
+        0x7e, 0x23, 0x66, 0x6f, 0xe9,
+    ];
+    let result = z80(&bytes, &[0]);
+    assert!(result.losses.is_empty(), "{:?}", result.losses);
+    assert_eq!(tables(&result), [10, 12]);
+    assert!(has_edge(
+        &result,
+        22,
+        14,
+        XrefKind::Branch,
+        Evidence::TableCandidate
+    ));
+    assert!(has_edge(
+        &result,
+        22,
+        15,
+        XrefKind::Branch,
+        Evidence::TableCandidate
+    ));
 }

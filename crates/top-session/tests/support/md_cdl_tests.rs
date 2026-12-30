@@ -1538,3 +1538,344 @@ fn ssf_high_bank_is_sparse_and_never_wraps_the_legacy_rom_table() {
             .is_empty()
     );
 }
+
+fn start_edges(session: &mut DebugSession) {
+    session
+        .md_ext_mut()
+        .unwrap()
+        .md_start_edges(CdlConfig::default())
+        .unwrap();
+}
+
+fn edge_cut(session: &DebugSession) -> top_host_api::MdEdgeCut<'_> {
+    session.md_ext().unwrap().md_edge_cut().unwrap()
+}
+
+#[test]
+fn observed_indirect_calls_jumps_traps_and_sound_returns() {
+    use top_host_api::evidence::EdgeKind::{Call, Exception, Jump, Return};
+
+    let mut rom = fixture::header();
+    rom[0x80..0x84].copy_from_slice(&0x440_u32.to_be_bytes());
+    let mut sound = vec![
+        0x31, 0xf0, 0x1f, // LD SP,$1ff0
+        0x21, 0x10, 0, 0xe9, // LD HL,$10 / JP (HL)
+        0x76,
+    ];
+    sound.resize(0x10, 0);
+    sound.extend([0xcd, 0x20, 0, 0xdd, 0x21, 0x28, 0, 0xdd, 0xe9]); // CALL / LD IX / JP (IX)
+    sound.resize(0x20, 0);
+    sound.extend([0xaf, 0xc0, 0xc9]); // XOR A / RET NZ (untaken) / RET
+    sound.resize(0x28, 0);
+    sound.extend([0xfd, 0x21, 0x30, 0, 0xfd, 0xe9]); // LD IY / JP (IY)
+    sound.resize(0x30, 0);
+    sound.extend([0xff, 0x76]); // RST $38 / HALT
+    sound.resize(0x38, 0);
+    sound.push(0xc9);
+    fixture::sound_boot(&mut rom, &sound);
+    fixture::emit(&mut rom, &[0x207c, 0, 0x0400, 0x4ed0]); // MOVEA.L / JMP (A0)
+    rom.resize(0x400, 0);
+    fixture::emit(
+        &mut rom,
+        &[
+            0x227c, 0, 0x430, 0x4e91, // MOVEA.L / JSR (A1)
+            0x4e40, // TRAP #0
+            0x7000, 0x4efb, 0x0012, // MOVEQ #0,D0 / JMP ($12,PC,D0.W) -> $420
+        ],
+    );
+    rom.resize(0x420, 0);
+    fixture::emit(&mut rom, &[0x4ef1, 0x0004]); // JMP (4,A1,D0.W)
+    rom.resize(0x430, 0);
+    fixture::emit(&mut rom, &[0x4e75, 0x4e71, 0x4e72, 0x2700]);
+    rom.resize(0x440, 0);
+    fixture::emit(&mut rom, &[0x4e73, 0x4e71]);
+
+    let mut session = new_session(&rom, 1);
+    session.set_cdl_logging(Some(CdlConfig::default())).unwrap();
+    assert!(matches!(
+        session.md_ext().unwrap().md_edge_cut(),
+        Err(DebugError::Unsupported)
+    ));
+    start_edges(&mut session);
+    assert_eq!(
+        run_retained_frame(&mut session, &mut new_sink()),
+        RunOutcome::FrameDone
+    );
+    let cut = edge_cut(&session);
+    let actual: Vec<_> = cut
+        .edges
+        .iter()
+        .map(|edge| {
+            let key = edge.key;
+            (
+                key.origin.scope().plane().store.0,
+                key.origin.physical_offset(),
+                key.destination.physical_offset(),
+                key.kind,
+            )
+        })
+        .collect();
+    for expected in [
+        (2, 0x406, 0x430, Call),
+        (2, 0x430, 0x408, Return),
+        (2, 0x408, 0x440, Exception),
+        (2, 0x440, 0x40a, Return),
+        (2, 0x40c, 0x420, Jump),
+        (2, 0x420, 0x434, Jump),
+        (4, 6, 0x10, Jump),
+        (4, 0x10, 0x20, Call),
+        (4, 0x22, 0x13, Return),
+        (4, 0x17, 0x28, Jump),
+        (4, 0x2c, 0x30, Jump),
+        (4, 0x30, 0x38, Call),
+        (4, 0x38, 0x31, Return),
+    ] {
+        assert!(
+            actual.contains(&expected),
+            "missing {expected:?} in {actual:?}"
+        );
+    }
+    assert!(
+        actual
+            .iter()
+            .any(|&(_, _, to, kind)| to == 0x400 && kind == Jump)
+    );
+    assert!(
+        !actual
+            .iter()
+            .any(|&(store, from, _, _)| store == 4 && from == 0x21)
+    );
+}
+
+#[test]
+fn observed_ssf_targets_survive_remap_and_exclusive_replay() {
+    use top_host_api::evidence::EdgeKind;
+    let mut rom = switching_image();
+    // Expand the two calls in the synthetic fixed-bank bootstrap into
+    // MOVEA.L #$80000,A1 / JSR (A1) / JSR (A1) / NOP.
+    let mut calls = Vec::new();
+    fixture::emit(&mut calls, &[0x227c, 8, 0, 0x4e91, 0x4e91, 0x4e71]);
+    rom[0x210..0x21c].copy_from_slice(&calls);
+    // The Z80 jumps from sound RAM into SSF bank 3 through its own bank $10.
+    let mut boot = Vec::new();
+    fixture::sound_boot(
+        &mut boot,
+        &[
+            0x3e, 1, 0x32, 0, 0x60, 0xaf, 0x06, 4, 0x32, 0, 0x60, 0x10, 0xfb, 0x21, 0, 0x83, 0xe9,
+        ],
+    );
+    fixture::emit(&mut boot, &[0x4e72, 0x2700]);
+    rom[0x21c..0x21c + boot.len()].copy_from_slice(&boot);
+    let mut play = new_session(&rom, 1);
+    let mut direct = new_session(&rom, 2);
+    let mut split = new_session(&rom, 3);
+    let mut audio = new_sink();
+    assert_eq!(
+        run_retained_frame(&mut play, &mut audio),
+        RunOutcome::FrameDone
+    );
+    for (session, stop) in [(&mut direct, false), (&mut split, true)] {
+        start_edges(session);
+        let mut pcm = new_sink();
+        if stop {
+            let mut stop_at = |pc| {
+                let rule = session
+                    .set_rule(Rule {
+                        source: M68K,
+                        selector: RuleSelector::Instruction { pc },
+                    })
+                    .unwrap();
+                let RunOutcome::Stopped(stop) = run_retained_frame(session, &mut pcm) else {
+                    panic!("expected instruction stop at {pc:#x}");
+                };
+                session.clear_rule(rule).unwrap();
+                let cut = edge_cut(session);
+                assert_eq!(cut.cut, stop.cut);
+                (stop, cut.edges)
+            };
+            let (_, before_target) = stop_at(0x216);
+            assert!(before_target.is_empty());
+
+            // JSR's final prefetch commits on the target's start tick T.
+            // ADR-0013 §3 puts the exclusive cut at T+1, retaining that start.
+            let (stop, edges) = stop_at(0x8_0000);
+            let hit = &stop.stops[0];
+            assert!(!hit.pending);
+            assert_eq!(stop.cut.edge, hit.at.edge + 1);
+            let [call] = edges.as_slice() else {
+                panic!("expected only the first banked call, got {edges:?}");
+            };
+            assert_eq!(call.key.kind, EdgeKind::Call);
+            assert_eq!(call.key.origin.physical_offset(), 0x216);
+            assert_eq!(call.key.destination.physical_offset(), 0x10_0000);
+            assert_eq!((call.first, call.last, call.count), (hit.at, hit.at, 1));
+        }
+        assert_eq!(run_retained_frame(session, &mut pcm), RunOutcome::FrameDone);
+        assert_eq!(audio.frames, pcm.frames);
+        assert_eq!(play.state_hash().unwrap(), session.state_hash().unwrap());
+        assert_eq!(play.digests().unwrap(), session.digests().unwrap());
+        assert_eq!(
+            save_bytes(&mut play, StateContext::File),
+            save_bytes(session, StateContext::File)
+        );
+    }
+    let cut = edge_cut(&direct);
+    let replay = edge_cut(&split);
+    assert_eq!(cut.edges, replay.edges);
+    assert_eq!(cut.view.records(), replay.view.records());
+    assert_eq!((cut.evicted, cut.lost), (replay.evicted, replay.lost));
+    for (from, to, kind) in [
+        (0x216, 0x10_0000, EdgeKind::Call),
+        (0x218, 0x18_0000, EdgeKind::Call),
+        (0x10, 0x18_0300, EdgeKind::Jump),
+    ] {
+        assert!(cut.edges.iter().any(|e| e.key.kind == kind
+            && e.key.origin.physical_offset() == from
+            && e.key.destination.physical_offset() == to
+            && e.count == 1));
+    }
+}
+
+#[test]
+fn observed_transfers_are_bounded_and_clear_revokes_the_frozen_view() {
+    let mut rom = fixture::header();
+    // Each indirect jump advances to a distinct next instruction.
+    for i in 1_u16..=260 {
+        fixture::emit(&mut rom, &[0x207c, 0, 0x100 + 8 * i, 0x4ed0]);
+    }
+    fixture::emit(&mut rom, &[0x4e72, 0x2700, 0x4e71]);
+    let mut session = new_session(&rom, 1);
+    start_edges(&mut session);
+    assert_eq!(
+        run_retained_frame(&mut session, &mut new_sink()),
+        RunOutcome::FrameDone
+    );
+    let cut = edge_cut(&session);
+    assert_eq!((cut.edges.len(), cut.evicted), (256, 4));
+    assert_eq!(cut.edges[0].key.origin.logical(), 0x126);
+    let access = cut.access;
+    session.clear_cdl().unwrap();
+    assert!(access.upgrade().is_none());
+    assert!(edge_cut(&session).edges.is_empty());
+}
+
+#[test]
+fn observed_irq_entries_use_the_interrupted_cpu_and_the_consumed_handler() {
+    use top_host_api::evidence::EdgeKind;
+    let mut sound = vec![0x31, 0xf0, 0x1f, 0xed, 0x56, 0xfb, 0x76, 0xf3, 0x76];
+    sound.resize(0x38, 0);
+    sound.extend([0xed, 0x4d]); // RETI
+    let mut rom = fixture::header();
+    rom[0x78..0x7c].copy_from_slice(&0x420_u32.to_be_bytes());
+    fixture::write(&mut rom, 0xc0_0004, 0x8164, true);
+    fixture::sound_boot(&mut rom, &sound);
+    fixture::emit(&mut rom, &[0x4e72, 0x2000, 0x4e72, 0x2700]); // Wait for VINT, then mask it.
+    rom.resize(0x420, 0);
+    fixture::emit(&mut rom, &[0x4e71, 0x4e73]);
+    let mut session = new_session(&rom, 1);
+    start_edges(&mut session);
+    let mut pcm = new_sink();
+    for _ in 0..3 {
+        assert_eq!(
+            run_retained_frame(&mut session, &mut pcm),
+            RunOutcome::FrameDone
+        );
+    }
+    let cut = edge_cut(&session);
+    for (producer, handler) in [(1, 0x420), (2, 0x38)] {
+        assert!(cut.edges.iter().any(|e| e.key.kind == EdgeKind::Interrupt
+            && e.key.origin.scope().plane().producer.0 == producer
+            && e.key.destination.scope().plane().producer.0 == producer
+            && e.key.destination.logical() == handler));
+    }
+}
+
+#[test]
+fn trace_exception_uses_the_retired_instruction_as_its_origin() {
+    use top_host_api::evidence::EdgeKind;
+    let mut rom = fixture::header();
+    rom[0x24..0x28].copy_from_slice(&0x200_u32.to_be_bytes());
+    // MOVE.W #$a700,SR enables tracing for the following NOP.
+    fixture::emit(&mut rom, &[0x46fc, 0xa700, 0x4e71, 0x4e71]);
+    rom.resize(0x200, 0);
+    fixture::emit(&mut rom, &[0x4e72, 0x2700, 0x4e71]);
+    let mut session = new_session(&rom, 1);
+    start_edges(&mut session);
+    assert_eq!(
+        run_retained_frame(&mut session, &mut new_sink()),
+        RunOutcome::FrameDone
+    );
+    let cut = edge_cut(&session);
+    assert_eq!((cut.edges.len(), cut.lost), (1, 0));
+    let key = cut.edges[0].key;
+    assert_eq!(key.kind, EdgeKind::Exception);
+    assert_eq!(
+        (key.origin.logical(), key.destination.logical()),
+        (0x104, 0x200)
+    );
+}
+
+#[test]
+fn replacing_only_the_extension_page_retires_a_work_ram_jump() {
+    let mut rom = fixture::header();
+    fixture::write(&mut rom, 0xff_00fe, 0x4ee8, true); // JMP (0,A0)
+    fixture::write(&mut rom, 0xff_0100, 0, true);
+    fixture::emit(&mut rom, &[0x207c, 0, 0x200, 0x4ef9, 0xff, 0xfe]);
+    rom.resize(0x200, 0);
+    fixture::write(&mut rom, 0xff_0100, 2, true);
+    fixture::emit(&mut rom, &[0x4e72, 0x2700, 0x4e71]);
+    let mut session = new_session(&rom, 1);
+    start_edges(&mut session);
+    assert_eq!(
+        run_retained_frame(&mut session, &mut new_sink()),
+        RunOutcome::FrameDone
+    );
+    let cut = edge_cut(&session);
+    assert_eq!((cut.edges.len(), cut.unavailable, cut.lost), (0, 2, 0));
+}
+
+#[test]
+fn sound_ram_jump_marks_both_prefix_and_opcode_pages() {
+    for (page, unavailable) in [(1, 1), (2, 0)] {
+        // LD IX,$10 / JP $ff. Only the E9 byte lives on page 1.
+        let mut sound = vec![0xdd, 0x21, 0x10, 0, 0xc3, 0xff, 0];
+        sound.resize(0x10, 0);
+        sound.extend([0xaf, 0x32, 0, page, 0x76]); // XOR A / LD ($xx00),A / HALT
+        sound.resize(0xff, 0);
+        sound.extend([0xdd, 0xe9]); // JP (IX)
+        let mut rom = fixture::header();
+        fixture::sound_boot(&mut rom, &sound);
+        fixture::emit(&mut rom, &[0x4e72, 0x2700, 0x4e71]);
+        let mut session = new_session(&rom, 1);
+        start_edges(&mut session);
+        assert_eq!(
+            run_retained_frame(&mut session, &mut new_sink()),
+            RunOutcome::FrameDone
+        );
+        let cut = edge_cut(&session);
+        assert_eq!((cut.unavailable, cut.lost), (unavailable, 0));
+        assert_eq!(cut.edges.len(), usize::from(page == 2));
+        if let Some(edge) = cut.edges.first() {
+            assert_eq!(edge.key.origin.logical(), 0xff);
+            assert_eq!(edge.key.destination.logical(), 0x10);
+        }
+    }
+}
+
+#[test]
+fn replaced_work_ram_does_not_supply_bytes_to_an_old_transfer() {
+    let mut session = new_session(&cdl_dual_cpu_rom(), 1);
+    start_edges(&mut session);
+    assert_eq!(
+        run_retained_frame(&mut session, &mut new_sink()),
+        RunOutcome::FrameDone
+    );
+    let cut = edge_cut(&session);
+    assert_eq!(cut.unavailable, 2);
+    assert!(
+        cut.edges
+            .iter()
+            .all(|edge| edge.key.origin.scope().plane().store.0 != 3
+                && edge.key.destination.scope().plane().store.0 != 3)
+    );
+}

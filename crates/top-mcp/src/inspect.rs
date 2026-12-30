@@ -556,8 +556,14 @@ pub(crate) fn last_writer(server: &mut Server, args: &Args) -> Result<Output> {
                     "covered_from": from.edge,
                     "covered_through": through.edge,
                 });
-                if let Some(cart) = probe.neogeo_ext() {
-                    crate::neo_debug::producer(&mut row, cart.neogeo_writer_pc(write)?);
+                if let Some(family) = probe.neogeo_ext() {
+                    row["lanes"] = json!(write.lanes);
+                    row["bus_time"] = json!(write.at.edge);
+                    row["clock_domain"] = json!(format!("{:?}", write.at.domain));
+                    if let WriterOrigin::Dma { beat } = write.origin {
+                        row["dma_beat"] = json!(beat);
+                    }
+                    crate::neo_debug::producer(&mut row, family.neogeo_writer_pc(write)?);
                 }
                 row
             }
