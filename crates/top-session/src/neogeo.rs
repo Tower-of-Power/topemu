@@ -63,6 +63,7 @@ use crate::{
 mod achievements;
 #[cfg(test)]
 mod achievements_tests;
+pub(crate) mod cdl;
 pub(crate) mod cycles;
 mod debug;
 mod state;
@@ -1411,6 +1412,10 @@ impl NeoGeoSession {
 
     /// The author's names and source lines for both CPUs (T-NEO-DBG8).
     pub fn symbols(&mut self) -> &mut top_probe::symbols::Symbols {
+        self.debug.symbol_revision = self.debug.symbol_revision.saturating_add(1);
+        if let Some(log) = &mut self.debug.exec.obs.cart_cdl {
+            log.invalidate_pins();
+        }
         &mut self.debug.symbols
     }
 
@@ -2062,6 +2067,9 @@ fn debug_play(
         outcome,
         Reached(_) | Stopped { .. } | DeviceStopped { .. } | MediaFault { .. }
     );
+    if let Some(log) = &mut debug.exec.obs.cart_cdl {
+        log.finish(system.cut(), retained);
+    }
     debug.finish_run(system, system.cut(), retained);
     let (mut reason, stops) = match outcome {
         Stopped { cut, stops } => (stopped(cut, target), stops),

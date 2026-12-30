@@ -1760,12 +1760,20 @@ pub trait Observer {
     fn record_evidence(&mut self, _record: &observe::EvidenceRecord) {}
     /// A complete effect, including masked lanes, for queue-aware observers.
     /// The caller checks both physical evidence gates before resolving it.
-    fn physical_cycle(&mut self, _seq: u32, parts: &[observe::EvidenceRecord]) {
+    fn physical_cycle(&mut self, seq: u32, parts: &[observe::EvidenceRecord]) {
         for part in parts {
             self.record_evidence(part);
         }
+        self.physical_cycle_end(seq);
     }
-    /// CPU consumption associated with a sampled cycle (ADR-0084).
+    /// End of a sampled transfer after all its physical fragments, for
+    /// adapters joining a later decode to this transaction.
+    fn physical_cycle_end(&mut self, _seq: u32) {}
+    /// A cycle-only subscriber needs no CPU decode callbacks.
+    fn wants_physical_decode(&self) -> bool {
+        false
+    }
+    /// Consumption on a CPU port whose bus effect precedes decode.
     fn physical_decode(&mut self, _at: Time, _event: observe::DecodeEvent) {}
     /// MD composition inputs, gated like physical evidence. The collector
     /// assigns event keys and joins queue receipts under its rewind mark.
