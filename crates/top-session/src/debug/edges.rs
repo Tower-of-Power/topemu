@@ -24,6 +24,9 @@ enum Phase {
     Running {
         origin: QualifiedLocation,
     },
+    Finished {
+        origin: QualifiedLocation,
+    },
     Retired {
         origin: QualifiedLocation,
         transfer: Transfer,
@@ -282,13 +285,24 @@ impl<'a> EdgeRecorder<'a> {
                 origin,
                 kind: EdgeKind::Interrupt,
             }),
-            (Flow::Exception, Phase::Running { origin } | Phase::InSlot { slot: origin, .. }) => {
-                Some(Phase::Handler {
+            (Flow::Exception, Phase::Running { origin } | Phase::InSlot { slot: origin, .. })
+            | (
+                Flow::ExceptionAfterRetire,
+                Phase::Finished { origin }
+                | Phase::Retired {
+                    origin,
+                    transfer: Transfer { delayed: false, .. },
+                    ..
+                }
+                | Phase::Handler {
                     origin,
                     kind: EdgeKind::Exception,
-                })
-            }
-            (Flow::Retire(None), Phase::Running { .. }) => Some(Phase::Idle),
+                },
+            ) => Some(Phase::Handler {
+                origin,
+                kind: EdgeKind::Exception,
+            }),
+            (Flow::Retire(None), Phase::Running { origin }) => Some(Phase::Finished { origin }),
             (Flow::Retire(Some(mut transfer)), Phase::Running { origin }) => {
                 if let TransferKind::Return { expected: Some(pc) } = transfer.kind
                     && !valid(pc)
@@ -673,6 +687,25 @@ mod tests {
                 kind: EdgeKind::Exception
             }
         );
+    }
+
+    #[test]
+    fn exception_after_retirement_supersedes_a_pending_target_across_cuts() {
+        let mut log = recorder(2);
+        run(
+            &mut log,
+            0,
+            &[Flow::Execute(pc(1)), transfer(TransferKind::Jump)],
+        );
+        run(
+            &mut log,
+            2,
+            &[Flow::ExceptionAfterRetire, Flow::Execute(pc(9))],
+        );
+        assert_eq!((log.rows.len(), log.lost()), (1, 0));
+        assert_eq!(log.rows[0].key.kind, EdgeKind::Exception);
+        assert_eq!(log.rows[0].key.origin, pc(1));
+        assert_eq!(log.rows[0].key.destination, pc(9));
     }
 
     fn pointer_read() -> EvidenceRecord {

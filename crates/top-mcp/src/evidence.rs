@@ -127,7 +127,7 @@ pub(crate) fn freeze(probe: &dyn Probe) -> Result<Option<Frozen>> {
     let Some(adapter) = probe.physical_evidence() else {
         return Ok(None);
     };
-    let md = match probe.md_ext().map(|ext| ext.md_edge_cut()) {
+    let md = match probe.md_ext().map(top_host_api::MdProbeExt::md_edge_cut) {
         Some(Ok(cut)) => Some(cut),
         None | Some(Err(DebugError::Unsupported)) => None,
         Some(Err(error)) => return Err(error.into()),

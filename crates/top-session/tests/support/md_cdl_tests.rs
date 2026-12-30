@@ -1772,6 +1772,78 @@ fn observed_irq_entries_use_the_interrupted_cpu_and_the_consumed_handler() {
 }
 
 #[test]
+fn trace_exception_uses_the_retired_instruction_as_its_origin() {
+    use top_host_api::evidence::EdgeKind;
+    let mut rom = fixture::header();
+    rom[0x24..0x28].copy_from_slice(&0x200_u32.to_be_bytes());
+    // MOVE.W #$a700,SR enables tracing for the following NOP.
+    fixture::emit(&mut rom, &[0x46fc, 0xa700, 0x4e71, 0x4e71]);
+    rom.resize(0x200, 0);
+    fixture::emit(&mut rom, &[0x4e72, 0x2700, 0x4e71]);
+    let mut session = new_session(&rom, 1);
+    start_edges(&mut session);
+    assert_eq!(
+        run_retained_frame(&mut session, &mut new_sink()),
+        RunOutcome::FrameDone
+    );
+    let cut = edge_cut(&session);
+    assert_eq!((cut.edges.len(), cut.lost), (1, 0));
+    let key = cut.edges[0].key;
+    assert_eq!(key.kind, EdgeKind::Exception);
+    assert_eq!(
+        (key.origin.logical(), key.destination.logical()),
+        (0x104, 0x200)
+    );
+}
+
+#[test]
+fn replacing_only_the_extension_page_retires_a_work_ram_jump() {
+    let mut rom = fixture::header();
+    fixture::write(&mut rom, 0xff_00fe, 0x4ee8, true); // JMP (0,A0)
+    fixture::write(&mut rom, 0xff_0100, 0, true);
+    fixture::emit(&mut rom, &[0x207c, 0, 0x200, 0x4ef9, 0xff, 0xfe]);
+    rom.resize(0x200, 0);
+    fixture::write(&mut rom, 0xff_0100, 2, true);
+    fixture::emit(&mut rom, &[0x4e72, 0x2700, 0x4e71]);
+    let mut session = new_session(&rom, 1);
+    start_edges(&mut session);
+    assert_eq!(
+        run_retained_frame(&mut session, &mut new_sink()),
+        RunOutcome::FrameDone
+    );
+    let cut = edge_cut(&session);
+    assert_eq!((cut.edges.len(), cut.unavailable, cut.lost), (0, 2, 0));
+}
+
+#[test]
+fn sound_ram_jump_marks_both_prefix_and_opcode_pages() {
+    for (page, unavailable) in [(1, 1), (2, 0)] {
+        // LD IX,$10 / JP $ff. Only the E9 byte lives on page 1.
+        let mut sound = vec![0xdd, 0x21, 0x10, 0, 0xc3, 0xff, 0];
+        sound.resize(0x10, 0);
+        sound.extend([0xaf, 0x32, 0, page, 0x76]); // XOR A / LD ($xx00),A / HALT
+        sound.resize(0xff, 0);
+        sound.extend([0xdd, 0xe9]); // JP (IX)
+        let mut rom = fixture::header();
+        fixture::sound_boot(&mut rom, &sound);
+        fixture::emit(&mut rom, &[0x4e72, 0x2700, 0x4e71]);
+        let mut session = new_session(&rom, 1);
+        start_edges(&mut session);
+        assert_eq!(
+            run_retained_frame(&mut session, &mut new_sink()),
+            RunOutcome::FrameDone
+        );
+        let cut = edge_cut(&session);
+        assert_eq!((cut.unavailable, cut.lost), (unavailable, 0));
+        assert_eq!(cut.edges.len(), usize::from(page == 2));
+        if let Some(edge) = cut.edges.first() {
+            assert_eq!(edge.key.origin.logical(), 0xff);
+            assert_eq!(edge.key.destination.logical(), 0x10);
+        }
+    }
+}
+
+#[test]
 fn replaced_work_ram_does_not_supply_bytes_to_an_old_transfer() {
     let mut session = new_session(&cdl_dual_cpu_rom(), 1);
     start_edges(&mut session);

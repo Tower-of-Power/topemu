@@ -78,6 +78,7 @@ const _: () = assert!(ROW_LIMIT < MAX_RECORDS - 128);
 #[derive(Clone, Copy)]
 enum Action {
     Execute(StoreId),
+    Consumed(StoreId),
     Write(StoreId),
     Ordinary,
     Jump,
@@ -85,6 +86,7 @@ enum Action {
     Return,
     Interrupt,
     Exception,
+    Trace,
     Gap,
     Reset,
 }
@@ -158,18 +160,35 @@ impl Pass {
         self.push(master, at, 0, 0, Action::Reset);
     }
 
+    // Fixed CPU-local RAM windows have no cartridge selector.
+    fn ram(master: u8, addr: u32) -> Option<(StoreId, u32)> {
+        match (master, addr) {
+            (0, 0xe0_0000..=0xff_ffff) => Some((WORK, addr & 0xffff)),
+            (1, 0..=0x3fff) => Some((SOUND_RAM, addr & 0x1fff)),
+            _ => None,
+        }
+    }
+
+    pub fn operand(&mut self, master: u8, at: u64, addr: u32) {
+        // Sequential bytes (aligned words on 68000) enter a new page
+        // only at offset zero. This also covers mirrored RAM and wrap.
+        if addr & 0xff != 0 {
+            return;
+        }
+        if let Some((store, offset)) = Self::ram(master, addr) {
+            self.push(master, at, addr, offset, Action::Consumed(store));
+        }
+    }
+
     pub fn execute(&mut self, master: u8, at: u64, pc: u32, lane: MdCartByte, jump: bool) {
         self.cursor.jump[usize::from(master)] = jump;
         let (action, offset) = match lane {
             MdCartByte::Program { offset, .. } => (Action::Execute(PROGRAM), offset),
             MdCartByte::Sram(offset) => (Action::Execute(SRAM), offset),
-            // These fixed CPU-local RAM windows have no cartridge selector.
-            MdCartByte::Unknown if master == 1 && pc < 0x4000 => {
-                (Action::Execute(SOUND_RAM), pc & 0x1fff)
-            }
-            MdCartByte::Unknown if master == 0 && pc >= 0xe0_0000 => {
-                (Action::Execute(WORK), pc & 0xffff)
-            }
+            MdCartByte::Unknown => Self::ram(master, pc)
+                .map_or((Action::Gap, 0), |(store, offset)| {
+                    (Action::Execute(store), offset)
+                }),
             _ => (Action::Gap, 0),
         };
         self.push(master, at, pc, offset, action);
@@ -184,6 +203,8 @@ impl Pass {
         let action = match event.flow {
             StackFlow::Call { .. } => Action::Call,
             StackFlow::Return { .. } => Action::Return,
+            // Vector 9 arrives at a separate boundary after retirement.
+            StackFlow::Exception { vector: 9, .. } if master == 0 => Action::Trace,
             StackFlow::Exception { .. } => Action::Exception,
             StackFlow::Interrupt => Action::Interrupt,
             StackFlow::Ordinary if jump => Action::Jump,
@@ -223,7 +244,7 @@ impl Images {
 
     fn observe(&mut self, event: Event) {
         let (store, write) = match event.action {
-            Action::Execute(store) => (store, false),
+            Action::Execute(store) | Action::Consumed(store) => (store, false),
             Action::Write(store) => (store, true),
             _ => return,
         };
@@ -285,7 +306,7 @@ impl Cpu {
                 }
                 Flow::Execute(location)
             }
-            Action::Write(_) => return None,
+            Action::Consumed(_) | Action::Write(_) => return None,
             Action::Reset | Action::Gap => {
                 self.target = None;
                 if self.last.take().is_none() && matches!(event.action, Action::Reset) {
@@ -300,6 +321,7 @@ impl Cpu {
                     // Entry supersedes any transfer pending on this producer.
                     Action::Interrupt => Flow::Interrupt(origin),
                     Action::Exception => Flow::Exception,
+                    Action::Trace => Flow::ExceptionAfterRetire,
                     Action::Ordinary => Flow::Retire(None),
                     Action::Call | Action::Return | Action::Jump => {
                         let kind = match action {
@@ -313,7 +335,11 @@ impl Cpu {
                             read: None,
                         }))
                     }
-                    Action::Reset | Action::Gap | Action::Execute(_) | Action::Write(_) => {
+                    Action::Reset
+                    | Action::Gap
+                    | Action::Execute(_)
+                    | Action::Consumed(_)
+                    | Action::Write(_) => {
                         unreachable!()
                     }
                 }
@@ -451,7 +477,7 @@ impl Log {
                 .expect("continuous MD cut");
             for &event in &events[..n] {
                 self.images.observe(event);
-                if matches!(event.action, Action::Write(_)) {
+                if matches!(event.action, Action::Consumed(_) | Action::Write(_)) {
                     continue;
                 }
                 let cpu = &mut self.cpus[usize::from(event.master)];

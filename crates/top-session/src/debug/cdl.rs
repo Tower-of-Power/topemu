@@ -252,10 +252,13 @@ impl Pass {
         let count = bytes.len().min(usize::from(cap).saturating_sub(start_len));
         active.len += u8::try_from(count).expect("bounded 68000 instruction bytes");
         self.active_m68k = Some(active);
+        let consumed = self.physical.consumption();
         let lanes = self.physical.instruction(0, active.pc, pos, bytes);
         if let (Some(edges), 0, [hi, lo]) = (&mut self.edges, pos, bytes) {
             let jump = u16::from_be_bytes([*hi, *lo]) & 0xffc0 == 0x4ec0;
             edges.execute(0, active.insn_at, active.pc, lanes[0], jump);
+        } else if let (Some(edges), Some(at)) = (&mut self.edges, consumed) {
+            edges.operand(0, at, addr & mask);
         }
         for (i, lane) in lanes.into_iter().take(count).enumerate() {
             let byte_index = start_len + i;
@@ -317,8 +320,11 @@ impl Pass {
                 if let (Some(edges), Some(at)) = (&mut self.edges, consumed) {
                     if active.pos == 0 {
                         edges.execute(1, at, active.pc, lanes[0], byte == 0xe9);
-                    } else if state == Z80FetchState::M1Index && byte == 0xe9 {
-                        edges.index_jump();
+                    } else {
+                        edges.operand(1, at, masked_addr);
+                        if state == Z80FetchState::M1Index && byte == 0xe9 {
+                            edges.index_jump();
+                        }
                     }
                 }
                 if let Some((space, offset)) =
