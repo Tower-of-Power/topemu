@@ -31,6 +31,7 @@ mod md_annotations;
 mod native;
 mod neo_annotations;
 mod neo_debug;
+mod neo_ghidra;
 mod neo_symbols;
 mod neogeo;
 mod ngcd;

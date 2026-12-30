@@ -8,6 +8,11 @@ use top_host_api::evidence::LocationScope;
 pub enum SymbolStore {
     P,
     M1,
+    Bios,
+    Sm1,
+    WorkRam,
+    CartRam,
+    PvcRam,
     ProgramRam,
     SoundRam,
 }
@@ -25,6 +30,11 @@ impl SymbolStore {
         let tag = match self {
             Self::P => "P",
             Self::M1 => "M1",
+            Self::Bios => "BIOS",
+            Self::Sm1 => "SM1",
+            Self::WorkRam => "WORK",
+            Self::CartRam => "CART",
+            Self::PvcRam => "PVC",
             Self::ProgramRam => "PRG",
             Self::SoundRam => "Z80RAM",
         };
@@ -35,7 +45,7 @@ impl SymbolStore {
             let banked = match self {
                 Self::P => (0x20_0000..0x30_0000).contains(&value),
                 Self::M1 => (0x8000..0xf800).contains(&value),
-                Self::ProgramRam | Self::SoundRam => false,
+                _ => false,
             };
             if !banked || hex(prefix)? != bank? {
                 return None;
