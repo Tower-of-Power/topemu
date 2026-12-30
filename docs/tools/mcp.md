@@ -1912,7 +1912,8 @@ offsets without inventing a linear alias.
 
 To conserve the 256-edge FIFO, the recorder leaves direct and relative
 branch discovery (`BRA`, `BSR`, `Bcc`, `BT`/`BF`, `JP nn`, `JR`) to static
-analysis. `disasm.analyze` resolves those targets on the 68000, Z80 and SH-2.
+analysis. `disasm.analyze` resolves those targets on the 68000 and Z80, and
+with `version: 2` on the SH-2.
 A committed 68000 `BSR` still appears as a stack call.
 
 On stand-alone Mega Drive, cartridge offsets follow the actual fetch through SSF2 and
@@ -1937,8 +1938,9 @@ on an aggregate come from its most recent traversal.
 ##### Bounded worklist analysis (`disasm.analyze`)
 
 `disasm.analyze` runs a deterministic, bounded static worklist pass (currently
-68000, Z80 and SH-2) seeded from observed executed instructions and optional explicit
-`entry_points`, without advancing machine time. Observed claims and observed
+68000 and Z80, plus SH-2 with `version: 2` only) seeded from observed
+executed instructions and optional explicit `entry_points`, without
+advancing machine time. Observed claims and observed
 control-flow edges are never overwritten or downgraded; explicit caller seeds
 carry `evidence: "user"`, and statically discovered instructions, data targets
 and ordinary xrefs carry `evidence: "static_reachable"`. Only observed
@@ -1979,7 +1981,8 @@ resolve `JMP`, `JSR`, `BRAF` and `BSRF` within one contiguous path, until
 another instruction writes the register. An indexed `MOV.B`, `MOV.W` or
 `MOV.L` from a constant table address feeds the same four instructions as a
 jump table. A mask, or `CMP/HI`, `HS`, `GT` or `GE` with its conditional
-branch, bounds the table. Without either, a word or long table that ends
+branch, bounds the table. A signed bound does not outlive a later `EXTU` or
+`EXTS`. Without either, a word or long table that ends
 exactly at its first destination is accepted, with an ambiguous extent.
 `table_candidate` marks these links, and an observed link to the same
 destination stays `observed`. `TRAPA` is not followed.
@@ -2040,14 +2043,17 @@ physical `site`. The worklist tags them `static_reachable`.
 - The power-on and manual reset entries come from addresses 0 and 8. The
   illegal instruction, illegal slot, address error, NMI, user break, PWM,
   command, H, V and VRES handlers come from `VBR + 4 * vector`.
-- A slot can be stale or hold code. An entry that is odd, unmapped, inside
-  the table or not a defined opcode is skipped. `TRAPA` and on-chip peripheral
-  vectors depend on run-time values and are not read.
+- A slot can be stale or hold code. An entry that is odd, unmapped, inside a
+  slot already read or not a defined opcode is skipped. `TRAPA` and on-chip
+  peripheral vectors depend on run-time values and are not read.
 - Boot ROM, SDRAM and the selected cartridge banks are mapped for both CPUs,
   cached and cache-through, at the snapshot's `mapping_revision`. A caller
-  window that overlaps one replaces it. Bytes come from the store, not from
-  the CPU's cache. SDRAM mirrors, frame buffers and the cache data array need
-  an explicit window or an observed fetch.
+  window that overlaps one replaces it. Omitting `mapping_revision` means the
+  snapshot's, and a window with another revision replaces nothing. Bytes
+  come from the store, not from the CPU's cache. SDRAM mirrors,
+  frame buffers and the cache data array need an explicit window or an observed fetch.
+- An SH-2 entry point without `logical` uses the first caller window that
+  holds its offset, or else the lowest cached address.
 - The physical seed filter also applies to `roots`.
 
 ##### Neo Geo board analysis

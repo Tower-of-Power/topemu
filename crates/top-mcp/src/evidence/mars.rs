@@ -62,7 +62,8 @@ impl Capture {
     }
 
     /// Add the windows that no caller window overlaps, seed the selected
-    /// roots and report them.
+    /// roots and report them. A caller window without a revision describes the
+    /// cut. One with another revision is history and replaces nothing.
     pub(super) fn prepare(
         &self,
         prefix: &Prefix,
@@ -70,6 +71,9 @@ impl Capture {
         windows: &mut Vec<MappingWindow>,
         seeds: &mut Vec<Seed>,
     ) -> Value {
+        for w in windows.iter_mut().filter(|w| self.owns(w.producer)) {
+            w.mapping_revision.get_or_insert(prefix.mapping);
+        }
         let mut cpus = Vec::new();
         let mut roots = Vec::new();
         for map in &self.0 {
@@ -139,5 +143,24 @@ impl Capture {
             cpus.push(json!({"producer": producer.0, "vbr": map.vbr}));
         }
         json!({"cpus": cpus, "roots": roots})
+    }
+
+    /// Give each entry point named only by its physical offset a mapping of
+    /// the cut. Its cached and cache-through aliases would otherwise make it
+    /// ambiguous. Caller windows come first, then cached addresses upwards.
+    pub(super) fn qualify(&self, prefix: &Prefix, windows: &[MappingWindow], seeds: &mut [Seed]) {
+        for seed in seeds {
+            if seed.logical.is_some() || !self.owns(seed.producer) {
+                continue;
+            }
+            let plane = (seed.producer, seed.store, seed.generation);
+            seed.logical = windows
+                .iter()
+                .filter(|w| {
+                    w.mapping_revision == Some(prefix.mapping)
+                        && (w.producer, w.store, w.generation) == plane
+                })
+                .find_map(|w| w.logical_alias(seed.offset));
+        }
     }
 }

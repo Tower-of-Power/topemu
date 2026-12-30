@@ -16,7 +16,8 @@
 //! 5. `TRAPA` and on-chip peripherals select their vectors at run time and
 //!    are not read. Odd interrupt levels are unknown U-0029. A slot is data
 //!    that may be stale or not a table at all, so a root is a candidate: it
-//!    must be even, mapped, outside the table and start with a legal opcode.
+//!    must be even, mapped, outside every slot read so far and start with a
+//!    legal opcode. Slots the board never raises may hold code.
 //!
 //! References and confidence (official unless marked):
 //! - Motorola `M68000` User's Manual, exception vector assignment table.

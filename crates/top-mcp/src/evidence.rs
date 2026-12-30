@@ -2192,9 +2192,12 @@ fn analyze_prefix(
         (windows, roots)
     } else if let Some(mars) = &prefix.mars {
         let mut windows = explicit_windows;
-        let (sh, rest): (Vec<_>, Vec<_>) =
-            seeds.iter().copied().partition(|s| mars.owns(s.producer));
+        let user_count = seeds.len();
         mars_roots = Some(mars.prepare(prefix, seed_filter, &mut windows, &mut seeds));
+        let user = &mut seeds[..user_count];
+        mars.qualify(prefix, &windows, user);
+        let (sh, rest): (Vec<_>, Vec<_>) =
+            user.iter().copied().partition(|s| mars.owns(s.producer));
         // The board windows already give SH-2 seeds a mapping. Only a seed
         // outside all of them, such as an SDRAM mirror, needs its own.
         let mut windows = synthesize_flat_windows(prefix, &observed_claims, &rest, &windows);

@@ -451,6 +451,63 @@ fn expansion_edges_reach_analysis_with_distinct_producers_and_stores() {
 }
 
 #[test]
+fn sh2_entry_points_and_windows_may_omit_the_mapping() {
+    let mut server = open("vectors");
+    call(&mut server, "disasm.start", json!({"edges":true})).unwrap();
+    call(&mut server, "run.step_frames", json!({"frames":2})).unwrap();
+    let names = |report: &serde_json::Value| -> Vec<String> {
+        let roots = report["mars"]["roots"].as_array().unwrap();
+        roots
+            .iter()
+            .map(|root| root["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let filter = json!({"producer":3});
+    let report = call(
+        &mut server,
+        "disasm.analyze",
+        json!({"version":2,"filter":filter}),
+    )
+    .unwrap();
+    let all = ["SH_POWER_PC", "SH_VECTOR_ILLEGAL", "SH_VECTOR_VINT"];
+    assert_eq!(names(&report), all);
+    let generation = &report["mars"]["roots"][0]["site"]["generation"];
+
+    // The handler at 0x140 has a cached and a cache-through address.
+    let entry = json!({"producer":3,"store":14,"generation":generation,"offset":"320"});
+    call(
+        &mut server,
+        "disasm.analyze",
+        json!({"version":2,"entry_points":[entry]}),
+    )
+    .unwrap();
+    let graph = call(
+        &mut server,
+        "disasm.export",
+        json!({"version":2,"limit":1024,"filter":{"evidence":"user"}}),
+    )
+    .unwrap();
+    let found = graph["regions"].as_array().unwrap().iter().any(|region| {
+        let at = &region["location"];
+        region["kind"] == "code" && at["producer"] == 3 && at["store"] == 14 && at["start"] == "320"
+    });
+    assert!(found, "{:?}", graph["regions"]);
+
+    // SDRAM over the boot ROM hides the reset vectors and the handler there.
+    let mut window = json!({
+        "producer":3, "store":9, "generation":generation,
+        "logical_start":0, "logical_end":0x800, "physical_start":0,
+    });
+    let args = |window: &serde_json::Value| json!({"version":2,"filter":filter,"windows":[window]});
+    let report = call(&mut server, "disasm.analyze", args(&window)).unwrap();
+    assert_eq!(names(&report), ["SH_VECTOR_VINT"]);
+    // A window of another revision replaces nothing.
+    window["mapping_revision"] = json!(u32::MAX);
+    let report = call(&mut server, "disasm.analyze", args(&window)).unwrap();
+    assert_eq!(names(&report), all);
+}
+
+#[test]
 #[allow(clippy::too_many_lines)] // One flow over both boards.
 fn live_vector_tables_seed_both_sh2s_on_the_cartridge_and_cd_boards() {
     let (_, vint) = stops::vector_cartridge();

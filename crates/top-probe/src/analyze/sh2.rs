@@ -29,14 +29,16 @@
 //! constant added after the load.
 //! - **Guarded.** `CMP/HI`, `HS`, `GT` or `GE` against a constant, followed by
 //!   the conditional branch that leaves the range, fixes the entry count. A
-//!   mask does too. Signed compares prove only the upper side.
+//!   mask does too. Signed compares prove only the upper side, so their
+//!   range is dropped when an extension could fold a negative index into it.
 //! - **Closed.** Without a guard, at least two valid word or long entries
 //!   whose table ends exactly at the lowest forward destination are accepted.
 //! - **Observed.** Otherwise each entry needs a complete observed read and an
 //!   observed transfer to its destination.
 //!
-//! The last two still report an ambiguous extent. A target qualifies when it is
-//! even, mapped, outside the table and starts with a defined opcode.
+//! The last two still report an ambiguous extent. A guarded or closed target
+//! qualifies when it is even, mapped, starts with a defined opcode and lies
+//! outside the table's bytes under every alias of them.
 //!
 //! ## Known unknowns
 //! - U-0183: whether an untaken `BT/S` or `BF/S` creates a slot. The
@@ -174,11 +176,18 @@ enum Value {
     Entry(Entry),
 }
 
-/// The number `id` is below `count` when T equals `when`.
+/// The number `id` is below `count`, or negative when `signed`.
 #[derive(Clone, Copy, Debug)]
-struct Guard {
+struct Bound {
     id: u32,
     count: u32,
+    signed: bool,
+}
+
+/// The bound holds when T equals `when`.
+#[derive(Clone, Copy, Debug)]
+struct Guard {
+    bound: Bound,
     when: bool,
 }
 
@@ -187,8 +196,8 @@ struct Trace {
     regs: [Value; 16],
     /// Meaning of the current T bit.
     guard: Option<Guard>,
-    /// Proven range of one number: `(id, count)`.
-    bound: Option<(u32, u32)>,
+    /// Proven range of one number.
+    bound: Option<Bound>,
 }
 
 #[derive(Default)]
@@ -253,14 +262,14 @@ fn guard(op: Op, rn: Value, rm: Value) -> Option<Guard> {
         (Value::Const(limit), Value::Index { id, stride: 1 }) => (id, limit, false),
         _ => return None,
     };
-    if matches!(op, Op::Gt | Op::Ge) && limit > i32::MAX.unsigned_abs() {
+    let signed = matches!(op, Op::Gt | Op::Ge);
+    if signed && limit > i32::MAX.unsigned_abs() {
         return None;
     }
     let inclusive = matches!(op, Op::Hi | Op::Gt) == left;
     let count = limit.checked_add(u32::from(inclusive))?;
     (count != 0).then_some(Guard {
-        id,
-        count,
+        bound: Bound { id, count, signed },
         when: !left,
     })
 }
@@ -276,7 +285,7 @@ impl Trace {
 
     /// State on the path where T has this value, and whether it adds a range.
     fn assume(&self, t: bool) -> (Self, bool) {
-        let bound = self.guard.filter(|g| g.when == t).map(|g| (g.id, g.count));
+        let bound = self.guard.filter(|g| g.when == t).map(|g| g.bound);
         let path = Self {
             bound: bound.or(self.bound),
             ..*self
@@ -298,7 +307,11 @@ impl Trace {
                     id,
                     stride: 1 << shift,
                 };
-                self.bound = Some((id, count));
+                self.bound = Some(Bound {
+                    id,
+                    count,
+                    signed: false,
+                });
                 return;
             }
         }
@@ -318,7 +331,8 @@ impl Trace {
                     _ => signed(&[hi, lo]),
                 }))
             }
-            // A number already below the limit is unchanged.
+            // A number already below the limit is unchanged. After a signed
+            // compare it can be negative and turn into any low value.
             Value::Index { id, stride: 1 } => {
                 let max = match (byte, unsigned) {
                     (true, true) => 0x100,
@@ -327,7 +341,7 @@ impl Trace {
                     (false, false) => 0x8000,
                 };
                 self.bound
-                    .is_some_and(|(b, count)| b == id && count <= max)
+                    .is_some_and(|b| b.id == id && !b.signed && b.count <= max)
                     .then_some(value)
             }
             Value::Entry(entry)
@@ -354,7 +368,7 @@ impl Trace {
             load: pc,
             start,
             width,
-            count: self.bound.filter(|b| b.0 == id).map(|b| b.1),
+            count: self.bound.filter(|b| b.id == id).map(|b| b.count),
             base: 0,
             unsigned: false,
         }))
@@ -724,6 +738,9 @@ impl Recovery<'_> {
             return Err(LossReason::Unavailable);
         };
         let word = u16::from_be_bytes([hi, lo]);
+        // A faulting slot was fetched too, and is no more an entry than a
+        // completed one.
+        self.sh2.slots.insert(point);
         if !legal_in_slot(decode(word)) {
             return Err(LossReason::Unsupported);
         }
@@ -744,7 +761,6 @@ impl Recovery<'_> {
                 seed_user: false,
             });
         }
-        self.sh2.slots.insert(point);
         Ok(Slot { point, pc, word })
     }
 
@@ -811,12 +827,15 @@ impl Recovery<'_> {
             for i in 0..self.allow(ctx, wanted) {
                 let (entry, target) = sh2_entry(ctx, site, table, i)?;
                 self.sh2_commit(load, entry, width, out)?;
-                let landed = landing(ctx, site.window, target);
-                if landed.is_ok() && !(start..end).contains(&u64::from(target)) {
-                    out.targets.push((target, Evidence::TableCandidate));
-                } else {
-                    let reason = landed.err().unwrap_or(LossReason::Ambiguous);
-                    ctx.add_loss(reason, LossUnit::Xref, 1);
+                // The table lies in one window, so its bytes are contiguous.
+                match landing(ctx, site.window, target) {
+                    Ok(to) if !hits_table(first, end - start, to) => {
+                        out.targets.push((target, Evidence::TableCandidate));
+                    }
+                    landed => {
+                        let reason = landed.err().unwrap_or(LossReason::Ambiguous);
+                        ctx.add_loss(reason, LossUnit::Xref, 1);
+                    }
                 }
             }
             return Ok(());
@@ -885,6 +904,14 @@ impl Recovery<'_> {
     }
 }
 
+/// Whether an instruction at `to` shares a physical byte with `len` bytes of a
+/// table at `start`. Cached and cache-through aliases name the same bytes.
+fn hits_table(start: PointKey, len: u64, to: PointKey) -> bool {
+    (start.store, start.generation) == (to.store, to.generation)
+        && to.offset < start.offset + len
+        && start.offset < to.offset + 2
+}
+
 /// Entry count of a table that runs exactly up to its first destination.
 fn closed_table(ctx: &Context<'_>, site: Site, table: Entry) -> Option<u32> {
     // Padding before the code would hide the end of a byte table.
@@ -893,25 +920,28 @@ fn closed_table(ctx: &Context<'_>, site: Site, table: Entry) -> Option<u32> {
     }
     let width = width_bytes(table.width);
     let start = u64::from(table.start);
+    let mut entries = Vec::new();
     let mut targets = Vec::new();
     let mut lowest = u64::MAX;
     for i in 0..MAX_ENTRIES {
         let pc = start + width * u64::from(i);
         if pc == lowest {
             // A destination seen early may lie in a later entry.
-            let clear = targets.iter().all(|to| !(start..pc).contains(to));
+            let clear = targets
+                .iter()
+                .all(|&to| !entries.iter().any(|&entry| hits_table(entry, width, to)));
             return (i >= 2 && clear).then_some(i);
         }
         if pc + width > lowest {
             return None;
         }
-        let (_, target) = sh2_entry(ctx, site, table, i).ok()?;
-        landing(ctx, site.window, target).ok()?;
+        let (entry, target) = sh2_entry(ctx, site, table, i).ok()?;
+        entries.push(entry);
+        targets.push(landing(ctx, site.window, target).ok()?);
         let target = u64::from(target);
         if target > pc {
             lowest = lowest.min(target);
         }
-        targets.push(target);
     }
     None
 }

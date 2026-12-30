@@ -38,7 +38,71 @@ struct Case<'a> {
     opcodes: &'a [u64],
     reads: &'a [(u64, u64)],
     transfers: &'a [(u64, u64, EdgeKind)],
+    /// Second logical base of the same bytes.
+    mirror: Option<u64>,
     limits: AnalysisLimits,
+}
+
+fn alias(index: u64) -> LogicalAlias {
+    LogicalAlias {
+        mapping_revision: 1,
+        index,
+        lane: 0,
+    }
+}
+
+fn transitions(case: &Case<'_>, view: &EvidenceView<'_>, len: u64) -> Vec<ObservedTransition> {
+    let whole = PhysicalSpan {
+        store: ROM,
+        start: 0,
+        end: len,
+    };
+    let occurrence = OccurrenceId {
+        segment: ContinuitySegment(1),
+        ordinal: 1,
+    };
+    let scope = view.location_scope(SH2.id, 0, whole, occurrence).unwrap();
+    let transition = |&(from, to, kind): &(u64, u64, EdgeKind)| {
+        let edge = ObservedEdge {
+            key: EdgeKey {
+                origin: scope.at(from).unwrap(),
+                destination: scope.at(to).unwrap(),
+                kind,
+            },
+            count: 7,
+            saturated: false,
+            first: Time::md(1),
+            last: Time::md(7),
+            read: None,
+            delay_slot: None,
+        };
+        ObservedTransition::from_edge(edge, Some(1))
+    };
+    case.transfers.iter().map(transition).collect()
+}
+
+fn claims(case: &Case<'_>) -> Vec<ObservedClaim> {
+    let claim = |start, end, kind| ObservedClaim {
+        producer: SH2.id,
+        store: ROM,
+        generation: 1,
+        start,
+        end,
+        logical: Some(alias(start)),
+        kind,
+        hits: None,
+    };
+    let opcodes = case.opcodes.iter().flat_map(|&at| {
+        [
+            claim(at, at + 1, ObservedClaimKind::Opcode),
+            claim(at + 1, at + 2, ObservedClaimKind::Operand),
+        ]
+    });
+    let reads = case
+        .reads
+        .iter()
+        .map(|&(start, end)| claim(start, end, ObservedClaimKind::DataRead));
+    opcodes.chain(reads).collect()
 }
 
 fn run(words: &[u16], case: &Case<'_>) -> AnalysisResult {
@@ -55,41 +119,7 @@ fn run(words: &[u16], case: &Case<'_>) -> AnalysisResult {
         store: ROM,
     }];
     let view = EvidenceView::new(&producers, &stores, &planes, &[], 0).unwrap();
-    let whole = PhysicalSpan {
-        store: ROM,
-        start: 0,
-        end: len,
-    };
-    let occurrence = OccurrenceId {
-        segment: ContinuitySegment(1),
-        ordinal: 1,
-    };
-    let scope = view.location_scope(SH2.id, 0, whole, occurrence).unwrap();
-    let edges: Vec<_> = case
-        .transfers
-        .iter()
-        .map(|&(from, to, kind)| {
-            let edge = ObservedEdge {
-                key: EdgeKey {
-                    origin: scope.at(from).unwrap(),
-                    destination: scope.at(to).unwrap(),
-                    kind,
-                },
-                count: 7,
-                saturated: false,
-                first: Time::md(1),
-                last: Time::md(7),
-                read: None,
-                delay_slot: None,
-            };
-            ObservedTransition::from_edge(edge, Some(1))
-        })
-        .collect();
-    let alias = |index| LogicalAlias {
-        mapping_revision: 1,
-        index,
-        lane: 0,
-    };
+    let edges = transitions(case, &view, len);
     let seeds: Vec<_> = case
         .starts
         .iter()
@@ -102,30 +132,21 @@ fn run(words: &[u16], case: &Case<'_>) -> AnalysisResult {
             provenance: SeedProvenance::User,
         })
         .collect();
-    let claim = |start, end, kind| ObservedClaim {
+    let claims = claims(case);
+    let window = |logical_start| MappingWindow {
         producer: SH2.id,
         store: ROM,
         generation: 1,
-        start,
-        end,
-        logical: Some(alias(start)),
-        kind,
-        hits: None,
+        mapping_revision: Some(1),
+        logical_start,
+        logical_end: logical_start + len,
+        physical_start: 0,
+        unit: NonZeroU8::MIN,
     };
-    let claims: Vec<_> = case
-        .opcodes
-        .iter()
-        .flat_map(|&at| {
-            [
-                claim(at, at + 1, ObservedClaimKind::Opcode),
-                claim(at + 1, at + 2, ObservedClaimKind::Operand),
-            ]
-        })
-        .chain(
-            case.reads
-                .iter()
-                .map(|&(start, end)| claim(start, end, ObservedClaimKind::DataRead)),
-        )
+    let windows: Vec<_> = [Some(0), case.mirror]
+        .into_iter()
+        .flatten()
+        .map(window)
         .collect();
     let input = AnalysisInput {
         producers: &producers,
@@ -138,16 +159,7 @@ fn run(words: &[u16], case: &Case<'_>) -> AnalysisResult {
             bytes: Arc::from(bytes),
             labels: Arc::from(Vec::new()),
         }],
-        windows: &[MappingWindow {
-            producer: SH2.id,
-            store: ROM,
-            generation: 1,
-            mapping_revision: Some(1),
-            logical_start: 0,
-            logical_end: len,
-            physical_start: 0,
-            unit: NonZeroU8::MIN,
-        }],
+        windows: &windows,
         observed_claims: &claims,
         observed_edges: &edges,
         seeds: &seeds,
@@ -322,6 +334,40 @@ fn an_observed_slot_is_not_a_second_entry() {
 }
 
 #[test]
+fn an_observed_faulting_slot_is_not_an_entry_either() {
+    // 0: BRA 8 with BRA 10 in its slot. Both words were fetched.
+    let words = [0xa002, 0xa002, NOP, NOP, RTS, NOP];
+    let observed = Case {
+        opcodes: &[0, 2],
+        ..Case::default()
+    };
+    let result = run(&words, &observed);
+    assert_eq!(code(&result), [0, 2]);
+    assert!(edges(&result).is_empty(), "{:?}", edges(&result));
+
+    // An explicit entry still runs it as an ordinary branch.
+    let result = run(
+        &words,
+        &Case {
+            starts: &[2],
+            ..observed
+        },
+    );
+    assert!(linked(&result, 2, 10, XrefKind::Branch));
+
+    // So does a branch to it: 0: BT 4, 2: BRA 8, 4: BRA 10 in the slot.
+    let result = run(
+        &[0x8900, 0xa001, 0xa001, NOP, RTS, NOP],
+        &Case {
+            opcodes: &[0, 2, 4],
+            ..Case::default()
+        },
+    );
+    assert!(linked(&result, 0, 4, XrefKind::Branch));
+    assert!(linked(&result, 4, 10, XrefKind::Branch));
+}
+
+#[test]
 fn literal_pool_targets_resolve_through_register_copies() {
     // 0: MOV.L @(8,PC),R1  2: MOV R1,R3  4: JSR @R3  6: NOP  8: RTS  10: NOP
     // 12: 0x00000010  16: RTS  18: NOP
@@ -465,6 +511,31 @@ fn compare_forms_set_the_entry_count() {
 }
 
 #[test]
+fn an_extension_keeps_only_an_unsigned_range() {
+    // Offset 6 becomes an extension of R4 into R0. A negative index passes
+    // the signed compare and lands anywhere in the low range.
+    for extend in [0x604c, 0x604d, 0x604e, 0x604f] {
+        for (compare, entries) in [(0x3416, 3), (0x3417, 0)] {
+            let mut words = word_table();
+            (words[1], words[3]) = (compare, extend);
+            let result = seeded(&words);
+            let found = starts(&result, RegionKind::Table).len();
+            assert_eq!(found, entries, "{compare:04x} {extend:04x}");
+            assert_eq!(
+                loss(&result, LossReason::Ambiguous, LossUnit::Xref),
+                u64::from(entries == 0)
+            );
+        }
+    }
+    // A mask is unsigned as well. 0: AND #1,R0  2: EXTU.B R0,R0.
+    let mut words = LONG_TABLE;
+    (words[0], words[1]) = (0xc901, 0x600c);
+    let result = seeded(&words);
+    assert_eq!(starts(&result, RegionKind::Table), [20, 24]);
+    assert!(result.losses.is_empty(), "{:?}", result.losses);
+}
+
+#[test]
 fn a_taken_branch_can_carry_the_range() {
     // 0: MOV #2,R1  2: CMP/HI R1,R4  4: BF 10  6: RTS  8: NOP, then the
     // dispatch of `word_table` from its offset 6, moved to 10.
@@ -518,6 +589,42 @@ fn a_closed_table_needs_no_guard_but_reports_its_extent() {
         assert!(starts(&result, RegionKind::Table).is_empty(), "{at}");
         assert_eq!(loss(&result, LossReason::Ambiguous, LossUnit::Xref), 1);
     }
+}
+
+#[test]
+fn an_alias_of_the_table_is_not_a_destination() {
+    // The first pointer reaches the table itself through a second window.
+    let run_aliased = |words: &[u16]| {
+        run(
+            words,
+            &Case {
+                starts: &[0],
+                mirror: Some(0x2000_0000),
+                ..Case::default()
+            },
+        )
+    };
+    let mut words = LONG_TABLE;
+    (words[10], words[11]) = (0x2000, 20);
+    let result = run_aliased(&words);
+    let table = Evidence::TableCandidate;
+    assert_eq!(starts(&result, RegionKind::Table), [20, 24]);
+    assert!(has(&result, 10, 32, XrefKind::Branch, table));
+    assert!(!code(&result).contains(&20));
+    assert_eq!(loss(&result, LossReason::Ambiguous, LossUnit::Xref), 1);
+
+    // Without the mask, the same pointer does not close the table at 28.
+    (words[1], words[13]) = (NOP, 28);
+    let result = run_aliased(&words);
+    assert!(starts(&result, RegionKind::Table).is_empty());
+    assert!(!code(&result).contains(&20));
+
+    // The same alias of real code is a destination.
+    let mut words = LONG_TABLE;
+    (words[12], words[13]) = (0x2000, 32);
+    let result = run_aliased(&words);
+    assert!(has(&result, 10, 32, XrefKind::Branch, table));
+    assert!(result.losses.is_empty(), "{:?}", result.losses);
 }
 
 #[test]

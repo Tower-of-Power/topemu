@@ -152,8 +152,9 @@ const SH_CART: u32 = 0x0200_0000;
 const SH_SDRAM: u32 = 0x0600_0000;
 const CACHE_THROUGH: u32 = 0x2000_0000;
 const CART_WINDOW: u32 = 0x40_0000;
-/// The standard mapper has eight banks. More runs than this are not a layout
-/// any known mapper produces, and the rest of the window is left out.
+/// The standard mapper has eight banks, and an image smaller than the window
+/// repeats. Only one below 64 KiB repeats more often than this. Its remaining
+/// mirrors are left out.
 const MAX_RUNS: usize = 64;
 
 /// Whole code windows of both SH-2s. `len` is the size of a store and `cart`
@@ -199,9 +200,11 @@ pub(crate) fn sh2_maps(
     })
 }
 
+/// Runs of the whole aperture. A mirror or a bank can put program bytes above
+/// the length of the image.
 fn cart_runs(size: u32, cart: impl Fn(u32) -> Option<[Byte; 4]>) -> Vec<MdSh2Window> {
     let mut runs: Vec<MdSh2Window> = Vec::new();
-    for address in (SH_CART..SH_CART + size.min(CART_WINDOW)).step_by(4) {
+    for address in (SH_CART..SH_CART + CART_WINDOW).step_by(4) {
         let Some(lanes) = cart(address) else {
             break;
         };
@@ -237,13 +240,18 @@ fn cart_runs(size: u32, cart: impl Fn(u32) -> Option<[Byte; 4]>) -> Vec<MdSh2Win
 #[test]
 fn sh2_windows_follow_banks_and_skip_save_lanes() {
     let program = |offset| Byte::Program { offset, bank: None };
-    // Two swapped 16-byte banks, then a longword on the save device.
+    // Two swapped 16-byte banks, then a longword on the save device. The
+    // first 16 bytes of the image repeat far above its end.
     let cart = |address: u32| {
         let at = address - SH_CART;
         Some(if at == 0x20 {
             [Byte::Unbacked; 4]
         } else {
-            let base = if at < 0x20 { at ^ 0x10 } else { at };
+            let base = match at {
+                0..0x20 => at ^ 0x10,
+                0x20_0000..0x20_0010 => at - 0x20_0000,
+                _ => at,
+            };
             [0, 1, 2, 3].map(|lane| program(base + lane))
         })
     };
@@ -263,6 +271,7 @@ fn sh2_windows_follow_banks_and_skip_save_lanes() {
         (mars::PROGRAM, SH_CART, 0x10, 0x10),
         (mars::PROGRAM, SH_CART + 0x10, 0, 0x10),
         (mars::PROGRAM, SH_CART + 0x24, 0x24, 0xc),
+        (mars::PROGRAM, SH_CART + 0x20_0000, 0, 0x10),
         (mars::SDRAM, SH_SDRAM, 0, 0x4_0000),
     ];
     for (map, chip, size) in [(&master, 0, 0x800), (&slave, 1, 0x400)] {
