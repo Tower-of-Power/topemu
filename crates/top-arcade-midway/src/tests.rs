@@ -786,8 +786,7 @@ fn williams_bank_boundaries_and_host_strobes() {
     }
 }
 
-// Exercise the board's File chunks independently before the arcade
-// machine registers them in Wave 3.
+// Check the actual board and chip layouts emitted for each cabinet.
 struct Sections(Vec<[u8; 4]>);
 
 struct Wire(Vec<u8>);
@@ -805,6 +804,7 @@ impl file::Visitor for Sections {
         state: &mut S,
     ) -> Result<(), file::Error> {
         assert_eq!(path, [u8::try_from(self.0.len() + 1).unwrap(), 0, 0, 0]);
+        file::assert_locked_layout(schema.tag, schema.version, file::layout::<S>());
         self.0.push(schema.tag);
         let mut wire = Wire(Vec::new());
         state.write_file_scalars(&mut wire);

@@ -126,3 +126,35 @@ impl DipBank {
             && bits & !self.switches.iter().fold(0, |mask, s| mask | s.mask) == 0
     }
 }
+
+/// Eight raw switch contacts, numbered from the least significant bit.
+/// A closed switch pulls its input low.
+#[must_use]
+pub const fn active_low_switches(levels: u8) -> [DipSwitch; 8] {
+    macro_rules! switch {
+        ($level:expr,$key:literal,$bit:literal) => {
+            DipSwitch {
+                key: $key,
+                mask: 1 << $bit,
+                default: $level & (1 << $bit),
+                settings: &[
+                    DipSetting {
+                        key: "off",
+                        bits: 1 << $bit,
+                    },
+                    DipSetting { key: "on", bits: 0 },
+                ],
+            }
+        };
+    }
+    [
+        switch!(levels, "sw1", 0),
+        switch!(levels, "sw2", 1),
+        switch!(levels, "sw3", 2),
+        switch!(levels, "sw4", 3),
+        switch!(levels, "sw5", 4),
+        switch!(levels, "sw6", 5),
+        switch!(levels, "sw7", 6),
+        switch!(levels, "sw8", 7),
+    ]
+}

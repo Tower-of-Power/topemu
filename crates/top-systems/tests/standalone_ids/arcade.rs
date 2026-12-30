@@ -863,3 +863,133 @@ fn naomi_board_nine_identity_chunks_and_file_restore() {
         .unwrap();
     assert_eq!(file[..], second[..used]);
 }
+
+fn midway_identity_fixture(
+    name: &str,
+) -> (
+    &'static top_systems::arcade::GameDef,
+    top_systems::arcade::LoadedRegions,
+) {
+    use top_systems::arcade::{
+        GameDef, LoadOp, RegionId, RomEntry, RomFlags, RomSetDef, Signature,
+        romset::midway::{PIC, PIC_LEN},
+    };
+    let game = REGISTRY.game(name).unwrap();
+    // Blank socket geometry is sufficient for a power-on identity. Give
+    // the synthetic PIC its own audited member under a separate set name.
+    let mut regions = game.set.regions.to_vec();
+    for r in &mut regions {
+        if r.id != PIC {
+            r.length = 8;
+        }
+        r.erased = 0;
+    }
+    let bytes = [0; PIC_LEN];
+    let entries = if regions.iter().any(|r| r.id == PIC) {
+        let sig = Signature::of(&bytes);
+        vec![RomEntry {
+            name: "test_pic",
+            region: RegionId::Other(64),
+            offset: 0,
+            length: PIC_LEN,
+            op: LoadOp::Raw,
+            sha1: sig.sha1,
+            crc32: sig.crc32,
+            flags: RomFlags::NONE,
+        }]
+    } else {
+        Vec::new()
+    };
+    let set = Box::leak(Box::new(RomSetDef {
+        regions: Box::leak(regions.into_boxed_slice()),
+        entries: Box::leak(entries.into_boxed_slice()),
+        ..RomSetDef::empty("midway_blank")
+    }));
+    let fixture = Box::leak(Box::new(GameDef {
+        driver: game.driver,
+        title: "Midway test",
+        set,
+    }));
+    let layout = REGISTRY.resolve(set).unwrap();
+    (
+        fixture,
+        assemble_regions(&layout, &[("test_pic", bytes.as_slice())][..]).unwrap(),
+    )
+}
+
+#[test]
+fn midway_board_ids_fingerprints_and_active_chips() {
+    use top_systems::arcade::drivers::midway;
+    for (id, key, n) in [
+        (BoardId::MidwayYUnit, "midway_y_unit", 10),
+        (BoardId::MidwayTUnit, "midway_t_unit", 11),
+        (BoardId::MidwayWolfUnit, "midway_wolf_unit", 12),
+    ] {
+        assert_eq!((id.key(), id as u16), (key, n));
+    }
+    let mk3 = REGISTRY.game("mk3").unwrap();
+    assert_eq!(mk3.driver.board_id, BoardId::MidwayWolfUnit);
+    assert!(midway::inventory_only(mk3));
+    for (name, fingerprint, chunks) in [
+        (
+            "mkla4",
+            0x0f7a_ad2d_8ea7_b39a_8ef5_9e85_9359_483du128,
+            "ARC0AMYBAMYVT340AMSAM689YM21M629AMIO",
+        ),
+        (
+            "mk",
+            0x6a61_2537_2b0b_322b_778c_1a32_27d7_5e17,
+            "ARC0AMTBAMTVT340AMSAM689YM21M629AMIO",
+        ),
+        (
+            "mk2",
+            0x2a5c_cab6_218e_b58c_f1f9_2313_fdc2_9a16,
+            "ARC0AMTBAMTVT340DCS0AD21AMIO",
+        ),
+        (
+            "umk3",
+            0xeb62_38af_07b9_b78b_6159_d2e5_169f_0fc4,
+            "ARC0AMWBAMTVT340DCS0AD21P16CAMIO",
+        ),
+    ] {
+        let (game, regions) = midway_identity_fixture(name);
+        let dips = game
+            .driver
+            .dips
+            .iter()
+            .map(|b| b.pack(&[]).unwrap())
+            .collect::<Vec<_>>();
+        let system = Arcade::from_game(game, &regions, &dips, None, INSTANCE).unwrap();
+        assert_eq!(game.driver.epoch, 1);
+        assert_eq!(game.driver.next_frame(0), Some(21_935_100));
+        assert_eq!(
+            u128::from_be_bytes(system.arcade_fingerprint()),
+            fingerprint,
+            "{name}"
+        );
+        let mut scratch = system.state_scratch();
+        let (size, _) = system.arcade_file_requirements(&mut scratch).unwrap();
+        let mut file = vec![0; size];
+        let len = system
+            .arcade_save_file(&mut file, &mut scratch, &[])
+            .unwrap();
+        let mut tags = Vec::new();
+        let mut offset = 22;
+        while offset < len {
+            let header = &file[offset..offset + 23];
+            if header[8] == 1 {
+                let unit = if &header[..4] == b"AMIO" {
+                    8
+                } else {
+                    u8::try_from(tags.len() / 4).unwrap()
+                };
+                assert_eq!(header[4..8], [unit, 0, 0, 0]);
+                assert_eq!(header[9..11], [0, 1]);
+                tags.extend_from_slice(&header[..4]);
+            }
+            offset += 31 + u32::from_be_bytes(header[19..23].try_into().unwrap()) as usize;
+        }
+        assert_eq!(offset, len);
+        assert_eq!(tags, chunks.as_bytes(), "{name}");
+    }
+}

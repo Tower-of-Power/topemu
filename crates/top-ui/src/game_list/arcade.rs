@@ -19,6 +19,9 @@ pub(super) fn board(game: &Game) -> Option<&'static str> {
         "cps3" => "arcade-board-cps3",
         "system32" => "arcade-board-system32",
         "model1" => "arcade-board-model1",
+        "midway_y_unit" => "arcade-board-midway-y-unit",
+        "midway_t_unit" => "arcade-board-midway-t-unit",
+        "midway_wolf_unit" => "arcade-board-midway-wolf-unit",
         "frogger" => "arcade-board-frogger",
         _ => return None,
     })

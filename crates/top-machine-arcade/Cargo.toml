@@ -19,6 +19,7 @@ top-arcade-cps1 = { path = "../top-arcade-cps1" }
 top-arcade-cps2 = { path = "../top-arcade-cps2" }
 top-arcade-cps3 = { path = "../top-arcade-cps3" }
 top-arcade-frogger = { path = "../top-arcade-frogger" }
+top-arcade-midway = { path = "../top-arcade-midway" }
 top-arcade-model1 = { path = "../top-arcade-model1" }
 top-arcade-naomi = { path = "../top-arcade-naomi" }
 top-arcade-system32 = { path = "../top-arcade-system32" }
@@ -43,6 +44,7 @@ deps = [
     "top-arcade-cps2",
     "top-arcade-cps3",
     "top-arcade-frogger",
+    "top-arcade-midway",
     "top-arcade-model1",
     "top-arcade-naomi",
     "top-arcade-system32",

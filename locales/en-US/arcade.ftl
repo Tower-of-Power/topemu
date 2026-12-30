@@ -159,3 +159,9 @@ arcade-board-system32 = Sega System 32
 arcade-board-model1 = Sega Model 1
 # Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
 arcade-board-frogger = Frogger
+# Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
+arcade-board-midway-y-unit = Midway Y-Unit
+# Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
+arcade-board-midway-t-unit = Midway T-Unit
+# Context: Arcade sidebar hardware name. Keep the product name unchanged. Room: 20 characters.
+arcade-board-midway-wolf-unit = Midway Wolf Unit
