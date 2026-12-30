@@ -413,11 +413,11 @@ impl<SW: SlotHooks, EW: ExpansionHooks> Devices<3> for Attached<'_, SW, EW> {
     }
 
     fn cd_boot(&self) -> Option<Boot> {
-        if SW::ACTIVE {
-            None
-        } else {
-            self.expansion.boot()
-        }
+        self.expansion.boot()
+    }
+
+    fn cd_crossing(&self, route: Route, req: &CycleReq) -> bool {
+        self.expansion_selects(route, req)
     }
 
     // Slot.
@@ -523,7 +523,7 @@ impl<SW: SlotHooks, EW: ExpansionHooks> Devices<3> for Attached<'_, SW, EW> {
     }
 
     fn cart_origins(&self, req: &CycleReq, logical: u32) -> [top_bus::observe::MdCartByte; 2] {
-        if self.cd_boot().is_some() {
+        if !SW::ACTIVE && self.cd_boot().is_some() {
             return self
                 .chips
                 .slot
@@ -546,7 +546,12 @@ impl<SW: SlotHooks, EW: ExpansionHooks> Devices<3> for Attached<'_, SW, EW> {
         lanes
     }
     fn adapter_origins(&self, req: &CycleReq) -> Option<[top_bus::observe::MdCartByte; 2]> {
-        self.slot.adapter_origins(req)
+        let lanes = self.slot.adapter_origins(req)?;
+        Some(if EW::PRESENT {
+            lanes.map(crate::S32xCd::adapter_byte)
+        } else {
+            lanes
+        })
     }
 
     fn route(&self, route: Route, req: &CycleReq) -> Route {

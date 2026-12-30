@@ -1385,7 +1385,34 @@ execution. PC-relative instructions therefore show their bytes and mnemonic
 with an unresolved operand. An absolute address encoded in the instruction
 remains visible.
 
-#### Mega CD Word RAM
+#### Exact 32X CD physical coverage
+
+With the Exact profile, `cdl.start {}` collects all five CPUs. Use the
+`cpu` option to select one. The two device producers remain active either
+way. Use `version: 2` for `cdl.get`, `cdl.export` and `disasm.analyze`.
+The capture ends at the debugger's exclusive cut, including when a Sub
+68000 breakpoint falls between MD ticks. `cdl.stop` pins the view for
+later export.
+
+The producer IDs below are local to the combined board. Main 68000, Z80,
+Sub 68000, CDC DMA and stamp ASIC keep their Mega CD IDs 1 through 5.
+Master and slave SH-2 use 6 and 7 respectively.
+
+| Store IDs | Physical bytes |
+|---|---|
+| 2, 8 | Mode 1 cartridge program and parallel SRAM when installed |
+| 3, 4 | Work RAM and Sound RAM |
+| 9, 10, 11, 12 | CD BIOS, PRG RAM, internal BRAM and PCM RAM |
+| 14 | Word RAM in 2M order |
+| 15 | Shared 32X SDRAM |
+| 16, 17, 18 | Framebuffer pages 0 and 1, then palette |
+| 19, 20, 21 | 68000 vector ROM, master and slave SH-2 boot ROMs |
+| 22, 23 | Master and slave SH-2 data arrays |
+
+For example, to inspect master SH-2 accesses to shared SDRAM, use
+`cdl.get {"version":2,"filter":{"producer":6,"store":15}}`.
+
+#### Mega CD and Exact 32X CD Word RAM
 
 Use physical byte offsets from 0 through 262143 for both CDL v2 store 14
 and the memory named `Word RAM (physical)`. The store uses 2M order throughout
@@ -1840,7 +1867,7 @@ require a game started with Accurate. The available tools depend on the system.
 | Master System, Game Gear, Jaguar | Breakpoints, watchpoints and steps. No trace or code and data log. |
 | Mega CD | Main 68000, Z80 and sub 68000: breakpoints, watchpoints, instruction and field steps, trace and memory writes to RAM. Physical CDL v2 includes Word RAM and its device writers. Mega LD has no debugger. |
 | 32X cartridge | Registers, current instruction, storage reads, disassembly, breakpoints, read and write watchpoints and instruction steps on the Main 68000, Z80 and both SH-2s. Bounded instruction trace on any set of the four. Memory writes to SDRAM and the frame buffer page being drawn. Physical code and data log, DREQ FIFO and SH-2 DMAC provenance. |
-| 32X CD | Breakpoints, read and write watchpoints and steps on the main 68000, Z80, sub 68000 and both SH-2s. Bounded instruction trace on any set of the five. A cache miss can stop on a neighbouring address as the processor fills a 16-byte line. Integrity mode and CartFX-HUR disable the probe. Only physical Sub 68000 PRG RAM accepts writes. No code and data log. |
+| 32X CD | Breakpoints, read and write watchpoints and steps on the main 68000, Z80, sub 68000 and both SH-2s. Bounded instruction trace on any set of the five. A cache miss can stop on a neighbouring address as the processor fills a 16-byte line. Integrity mode and CartFX-HUR disable the probe. Only physical Sub 68000 PRG RAM accepts writes. Exact supports physical CDL v2 on all five CPUs and Word RAM device writers. |
 | SNES | S-CPU and SPC700: breakpoints, watchpoints, steps, trace, code and data log, except `line`, `beam` and `source` steps. Cartridge processors: execution breakpoints on all but the SGB's, steps on the DSP-n, Cx4 and ST018, `run_to` also on the Super FX, and trace on the SA-1. |
 | NES, Famicom Disk System | Breakpoints, watchpoints, steps, trace, code and data log. A memory write needs the processor between instructions, so step one instruction first. |
 | 3DO | The ARM60 and the DSPP: breakpoints, watchpoints, steps, disassembly, trace, code and data log, last writer, memory writes, memory search and freezes. No conditions. DSPP breakpoints and watchpoints take word addresses, and its memory views take byte offsets. |

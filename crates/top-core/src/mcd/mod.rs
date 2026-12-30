@@ -707,6 +707,10 @@ pub struct CdMounts<'a> {
 }
 
 impl CdConfig {
+    pub(crate) fn debug_bios(&self) -> &[u8] {
+        self.bios.bytes()
+    }
+
     pub(crate) fn mounts(&self, md: &MdMachine) -> CdMounts<'_> {
         let cartridge = if self.boot == Boot::Disc {
             // The MD backing image of an empty or backup slot is zero bytes.
@@ -1001,6 +1005,10 @@ impl CdIsland {
 
     pub(crate) const fn debug_raw_sub_pc(&self) -> u32 {
         self.c.cpu.debug_pc() & 0xff_ffff
+    }
+
+    pub(crate) fn debug_pcm_ram(&self) -> &[u8] {
+        self.c.wave.bytes()
     }
 
     pub(crate) fn debug_word_ram(&self) -> &[u8] {
