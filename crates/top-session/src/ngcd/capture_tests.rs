@@ -668,6 +668,7 @@ fn wrapped_sector_and_dma_are_withdrawn_together_at_the_cut() {
             }],
             &[Some((span(11, 4, 2), 4))],
             0,
+            false,
         );
     };
     let mark = capture.mark().unwrap();
@@ -706,4 +707,47 @@ fn palette_lap_keeps_the_final_bank_and_reports_the_overwritten_prefix() {
     assert_eq!(history.records().len(), 2);
     assert_eq!(history.records()[0].destination.span, span(4, 2, 8190));
     assert_eq!(history.records()[1].destination.span, span(4, 0, 2));
+}
+
+#[test]
+fn skipped_program_write_blocks_only_the_overwritten_source() {
+    use top_host_api::provenance::ChainStopReason;
+
+    let mut code = DmaCode::default();
+    code.word(0x400, 0x1234);
+    code.word(0x402, 0x5678);
+    code.word(0x8_0000, 0xabcd);
+    // One word beyond a full Program lap. The skipped first iteration
+    // replaced $80000 before a later iteration read it into $FFC00.
+    code.word(0xff_0070, 0x10);
+    code.start(0xfe3d, 0x400, 0x8_0000, 1);
+    let mut session = code.boot();
+    arm(&mut session);
+    assert_eq!(
+        debug_field(&mut session, &mut Audio::default()),
+        RunOutcome::FrameDone
+    );
+    assert_eq!(
+        peek(&mut session, PROGRAM_RAM, 0xf_fc00, 4),
+        [0x12, 0x34, 0x56, 0x78]
+    );
+
+    let history = provenance(&session);
+    assert_eq!(history.counters().dropped, 1);
+    assert_eq!(history.counters().evicted, 0);
+    let lost = history.trace_chain(span(2, 0xf_fc00, 2), None, 4).unwrap();
+    assert_eq!(lost.stop, ChainStopReason::TruncatedByLoss);
+    assert_eq!(lost.hops.len(), 1);
+    assert_eq!(
+        lost.hops[0].record.source.unwrap().span,
+        span(2, 0x8_0000, 2)
+    );
+
+    // The following word came from a surviving iteration. Follow that
+    // writer back to its CPU source even though the same start lost data.
+    let known = history.trace_chain(span(2, 0xf_fc02, 2), None, 4).unwrap();
+    assert_eq!(known.hops.len(), 3);
+    assert_eq!(known.hops[1].queried, span(2, 0x8_0002, 2));
+    assert_eq!(known.hops[2].queried, span(2, 0x402, 2));
+    assert_eq!(known.hops[2].record.kind, TransferKind::CpuWrite);
 }

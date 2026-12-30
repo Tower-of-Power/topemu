@@ -185,6 +185,7 @@ impl Journal {
         // reading a prior write must find that writer at an earlier seq.
         if last.producer != DMA
             || last.at != input.at
+            || last.context.source_before_seq != input.context.source_before_seq
             || last.destination.span.store != input.destination.span.store
             || last.destination.span.end != input.destination.span.start
         {
@@ -322,7 +323,7 @@ impl Capture {
     }
 
     pub(crate) fn cycle(&mut self, seq: u32, parts: &[EvidenceRecord]) {
-        self.sample(seq, parts, &[], 0);
+        self.sample(seq, parts, &[], 0, false);
     }
 
     pub(crate) fn sample(
@@ -331,6 +332,7 @@ impl Capture {
         parts: &[EvidenceRecord],
         origins: &[Option<(PhysicalSpan, u64)>],
         skipped: u64,
+        source_lost: bool,
     ) {
         let Some(journal) = &mut self.journal else {
             return;
@@ -400,7 +402,11 @@ impl Capture {
                     event: Some(key),
                     pc: pc.map(u64::from),
                     channel: dma.then_some(0),
-                    ..TransferContext::default()
+                    // A skipped writer supersedes every pre-DMA writer of
+                    // this word. Keep the physical source but admit no
+                    // earlier sequence. The dropped count explains why.
+                    source_before_seq: source_lost.then_some(0),
+                    location: None,
                 },
             };
             if !dma || !journal.extend_dma(&input) {

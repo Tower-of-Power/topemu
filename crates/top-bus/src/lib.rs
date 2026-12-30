@@ -1787,12 +1787,14 @@ pub trait Observer {
     fn physical_decode(&mut self, _at: Time, _event: observe::DecodeEvent) {}
     /// One NGCD DMA iteration. Each accepted fragment has a physical and
     /// logical source if copied. The first surviving iteration reports any
-    /// overwritten prefix in words. Gated like physical evidence.
+    /// overwritten prefix in words. A lost source means the sampled word
+    /// was last written in that prefix. Gated like physical evidence.
     fn ngcd_dma(
         &mut self,
         parts: &[observe::EvidenceRecord],
         _sources: &[Option<(observe::PhysicalSpan, u64)>],
         _skipped: u64,
+        _source_lost: bool,
     ) {
         for part in parts {
             self.record_evidence(part);

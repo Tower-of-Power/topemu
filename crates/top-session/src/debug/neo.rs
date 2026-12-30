@@ -585,9 +585,10 @@ impl Observer for NeoObserver {
         parts: &[top_core::observe::EvidenceRecord],
         sources: &[Option<(top_core::observe::PhysicalSpan, u64)>],
         skipped: u64,
+        source_lost: bool,
     ) {
         if let Some(capture) = &mut self.ngcd {
-            capture.sample(0, parts, sources, skipped);
+            capture.sample(0, parts, sources, skipped, source_lost);
         }
     }
 

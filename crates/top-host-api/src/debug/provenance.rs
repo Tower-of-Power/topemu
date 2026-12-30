@@ -175,7 +175,9 @@ pub struct TransferContext {
     /// Optional DMA or device channel/beat identifier supplied by the adapter.
     pub channel: Option<u32>,
     /// Exclusive writer sequence limit at a latched source read. With no
-    /// separate read, the transfer's own sequence is the limit.
+    /// separate read, the transfer's own sequence is the limit. Zero
+    /// excludes all earlier writers, including when a known intervening
+    /// write was lost and the collector reports that loss.
     pub source_before_seq: Option<u64>,
 }
 
