@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Stopped Neo Geo sound inspection and explicit sound-player controls.
 
+mod provenance;
+pub(crate) use provenance::provenance;
+
 use std::path::{Path, is_separator};
 
 use serde_json::{Value, json};

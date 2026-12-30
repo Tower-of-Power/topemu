@@ -285,7 +285,7 @@ session.close      {"session":"ref"}
 | Picture | `video.screenshot` (PNG, with optional `crop`, `scale`, `grid`), `video.analyze`, `video.export_frame` (PPM), `video.lspc` (passive Neo Geo LSPC counters) |
 | Neo Geo CD | `ngcd.state` (controller and DMA starts), `ngcd.overlays` (retained RAM generations) |
 | Neo Geo video | `lspc.inspect`, `lspc.hit_test`, `lspc.sprites`, `lspc.fix`, `lspc.palette`, `lspc.writes` |
-| Neo Geo sound | `ym2610.inspect`, `ym2610.send_command`, `ym2610.hold_68000`, `ym2610.reset_sound`, `ym2610.vgm` |
+| Neo Geo sound | `ym2610.inspect`, `ym2610.send_command`, `ym2610.hold_68000`, `ym2610.reset_sound`, `ym2610.provenance`, `ym2610.vgm` |
 | Audio | `audio.status`, `audio.capture`, `audio.clear`, `audio.analyze`, `audio.export_wav` |
 | Side-by-side compare | `compare.step`, `compare.frames`, `compare.audio`, `compare.filmstrip`, `compare.find_frame`, `compare.pixel`, `compare.palette` |
 | States | `state.save`, `state.list`, `state.load` |
@@ -824,6 +824,62 @@ The controls return `{"ok":true}` on acceptance. None advances time.
 bytes and the NMI gate, and leaves the Z80 released. It preserves the
 68000, its hold and the injection log. Other systems and sessions under
 an integrity claim refuse the tools.
+
+### YM2610 command provenance
+
+On AES, MVS and Neo Geo CD, start capture before the 68000 posts a
+command. All actions require debugger access and leave time unchanged.
+
+```text
+ym2610.provenance {"action":"start"}
+run.step_frames {"frames":1}
+ym2610.provenance {"action":"status"}
+ym2610.provenance {"action":"events","command":90,"limit":32}
+ym2610.provenance {"action":"stop"}
+ym2610.provenance {"action":"writes","bank":1,"reg":1}
+ym2610.provenance {"action":"clear"}
+```
+
+`start` replaces the log, `stop` freezes it and `clear` discards it.
+A state load or integrity claim discards it too. Capture is independent
+of VGM export. Each event has a capture-local `sequence` and an absolute
+board `tick` in `tick_hz`. The `epoch` is the sequence of a 68000
+`command_post` at `$320000`. Filter by that number to distinguish repeated
+posts of the same `command` byte.
+
+* `nmi_enabled` describes the gate at the post. `nmi_raised` and
+  `nmi_accepted` match by hardware edge ID within a sound reset interval.
+  The acceptance row gives both the input `sample_tick` and commit `tick`.
+  Opening the gate can raise a pending cartridge command. An overwrite
+  can leave the original edge in flight while port `$00` reads a newer byte.
+* A matching `command_read` makes the pending epoch active. `ym_select`
+  and `ym_write` identify address and data strobes at `$04/$05` (bank 0)
+  and `$06/$07` (bank 1). The active epoch gives temporal context only.
+  The driver may also be doing periodic work. A reply via `$0C` keeps
+  its own epoch when the 68000 polls `$320000`. `reply_sequence` identifies
+  the observed reply post.
+* `producer_pc` is logical. `physical_pc` is the byte offset in
+  `producer_context.store` sampled at opcode fetch. The context includes
+  cartridge slot and bank or CD overlay `segment` and `ordinal`.
+  Missing fetch evidence, including exhaustion of the CD evidence prefix,
+  leaves the context absent and increments `unqualified`.
+
+`events` and `writes` accept `command`, `epoch`, `after` (exclusive sequence),
+`offset` (default 0) and `limit` (1–512, default 128). `writes` selects
+resolved data writes. A `bank` or `reg` filter also restricts results to
+these writes. Use `next_offset` on a frozen log or pass `last_sequence`
+as `after` while recording. Check `oldest` for a skipped prefix.
+
+The newest 8,192 rows survive. `evicted` counts displaced rows and
+`post_evicted` flags a reference to a displaced post. The pass journal
+holds 16,384 sound facts. Excess facts increment `lost` and break the
+chain. Either loss sets `truncated`. `pending` shows an unconsumed post,
+`overwritten` counts replacements and `active` identifies the latest
+observed consumption. `gaps` counts mid-run starts (`pre_capture`), resets,
+host injections and journal gaps. Unpaired reads and writes have a null
+epoch and increment `unmatched_reads` or `unmatched_writes`. `unmatched_nmis`
+counts acceptances without an observed source. `disabled_posts` counts
+posts with the gate closed. The Z80 can still poll the latch.
 
 ### YM2610 register capture
 

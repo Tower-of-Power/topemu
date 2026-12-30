@@ -129,6 +129,7 @@ pub mod prelude {
     pub use super::{NeoGeoDebugExt, NeoGeoExt, NeoGeoStateExt};
 }
 
+use crate::ngcd::NeoBusObserve;
 use crate::{
     Composition, Exec, Execution, MachineOwner, Resource, ResourceTable, Rewind, RunFault,
     RunOutcome, Scratch, SubmitError, System, TableKind,
@@ -956,6 +957,7 @@ impl NeoGeoMachine {
         self.effect(exec, MAIN, at);
         if self.controls.displays.active_slot() != slot_before {
             // Slot switch reset the Z80, YM2610, link and cancelled any strobe.
+            exec.sound_reset(at, false);
             exec.forget_announcements(SOUND);
         }
         self.effect_with(exec, SOUND, at, rom_source);
