@@ -903,12 +903,19 @@ mod tests {
             (frame.accessibility.take().unwrap(), actions)
         }
 
-        /// The names on screen once the window has its size.
-        fn names(&mut self) -> Vec<String> {
+        /// What is on screen once the window has its size. A new window only
+        /// measures itself in its first pass, and has no widgets in the tree.
+        fn settled(&mut self) -> TreeUpdate {
             self.pass(None);
             let (tree, actions) = self.pass(None);
             assert_eq!(actions, []);
-            tree.nodes
+            tree
+        }
+
+        /// The names on screen.
+        fn names(&mut self) -> Vec<String> {
+            self.settled()
+                .nodes
                 .iter()
                 .filter_map(|(_, node)| node.label().or(node.value()).map(str::to_owned))
                 .collect()
@@ -916,7 +923,7 @@ mod tests {
 
         /// What a click on a button asks for.
         fn click(&mut self, name: &str) -> Vec<KeypadAction> {
-            let (tree, _) = self.pass(None);
+            let tree = self.settled();
             let (target_node, _) = tree
                 .nodes
                 .iter()

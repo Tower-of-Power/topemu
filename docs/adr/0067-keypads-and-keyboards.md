@@ -459,8 +459,9 @@ A card has names and a picture. They have different owners.
   the picture**, which suits an Intellivision or ColecoVision card that slides over
   the keys: the caps become outlines on it. Four insets, as fractions of the
   picture, say where the key area is. They are stored in `card.<device key>.area`.
-  A picture so wide or so tall that a key on it would be under 24 points a side
-  stays above the keys.
+  A key on the picture takes clicks on 24 points or more a side. A picture so wide
+  or so tall that it has no room for such keys stays above them, and a key area that
+  the insets make too small is drawn at the smallest size that has room.
 - C6. TopEmu ships no picture and no scan of a card. The lines of the ColecoVision
   and Intellivision plans that send card pictures through ADR-0043 are replaced by
   C3, and each plan has a dated note: a content overlay changes what

@@ -7792,11 +7792,13 @@ fn an_intellivision_card_that_cannot_be_shown_leaves_the_plain_keypad() {
 fn a_picture_with_no_room_for_the_keys_stays_above_them() {
     const ON_PICTURE: &str = "Keys on the picture";
     let keys = &top_session::intv::KEYS;
-    // The keys have a target of 24 points or more from about 3:1 to 1:5.
+    // Each key takes clicks on 24 points or more a side from about 2.5:1 to
+    // 1:4.5. At 276×96 its cell has 24 points, but not the part inside it.
     for (size, fits) in [
         ([2048, 1], false),
         ([1, 2048], false),
         ([400, 100], false),
+        ([276, 96], false),
         ([100, 800], false),
         ([500, 200], true),
         ([200, 320], true),
@@ -7815,7 +7817,8 @@ fn a_picture_with_no_room_for_the_keys_stays_above_them() {
         assert_eq!(now.len(), 12, "{size:?}");
         for ((name, before), (_, after)) in plain.iter().zip(&now) {
             if fits {
-                assert!(after.width().min(after.height()) > 20., "{size:?} {name}");
+                let least = after.width().min(after.height());
+                assert!(least > 23.99, "{size:?} {name}: {least}");
             } else {
                 assert_eq!(after.size().round(), before.size().round(), "{size:?}");
             }
@@ -7823,6 +7826,44 @@ fn a_picture_with_no_room_for_the_keys_stays_above_them() {
         assert_eq!(panel.taken(), []);
         panel.pass([shown.click(Role::Button, "Clear")]);
         assert_eq!(panel.taken(), [keys_held(&[9]), keys_held(&[])]);
+    }
+}
+
+/// Insets that leave almost nothing of the picture do not make the keys too
+/// small to click, and the player can still change them.
+#[test]
+fn insets_never_make_the_keys_on_a_picture_too_small_to_click() {
+    use top_ui::keypad::CardArea;
+
+    let keys = &top_session::intv::KEYS;
+    let most = CardArea::MAX_SUM;
+    for size in [[200, 320], [500, 200]] {
+        for (left, top, right, bottom) in [
+            (most, most, 0, 0),
+            (0, 0, most, most),
+            (most / 2, most / 2, most / 2, most / 2),
+        ] {
+            let mut panel = Panel::new(keys, false, None);
+            panel.choose_picture(size);
+            panel.card_area = Some(CardArea {
+                left,
+                top,
+                right,
+                bottom,
+            });
+            panel.pass([]);
+            let shown = panel.pass([]);
+            shown.node(Role::CheckBox, "Keys on the picture");
+            let now = caps_on_screen(&shown, keys);
+            assert_eq!(now.len(), 12, "{size:?}");
+            for (name, rect) in &now {
+                let least = rect.width().min(rect.height());
+                assert!(least > 23.99, "{size:?} {left} {top} {name}: {least}");
+            }
+            assert_eq!(panel.taken(), []);
+            panel.pass([shown.click(Role::Button, "Clear")]);
+            assert_eq!(panel.taken(), [keys_held(&[9]), keys_held(&[])]);
+        }
     }
 }
 
