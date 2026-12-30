@@ -1687,6 +1687,17 @@ pub trait Observer {
     ) {
         self.md_registers(Some(sample));
     }
+
+    /// Under the physical evidence gate, sample the LSPC address before
+    /// the port increments it and report only a committed word.
+    fn wants_neo_writers(&self) -> bool {
+        false
+    }
+    fn neo_vram_write(&mut self, _at: Time, _address: u16, _value: u16) {}
+    /// A video-only subscriber can skip receipts for unrelated CD transfers.
+    fn wants_ngcd_dma(&self, _target: NeoDmaTarget) -> bool {
+        true
+    }
     /// Compile-time gate for stand-alone MD sprite and raster observations.
     const VDP_RASTER: bool = false;
     fn wants_vdp_raster(&self) -> bool {

@@ -43,6 +43,7 @@ pub(crate) mod lynx_memory;
 pub(crate) mod lynx_mikey;
 mod lynx_scb;
 mod md_dma;
+mod md_edges;
 pub(crate) mod md_evidence;
 pub(crate) mod memory_search;
 pub(crate) mod mutation;
@@ -233,6 +234,7 @@ pub(crate) struct DebugState {
     trace_next_seq: u64,
     cdl: Option<cdl::CdlLog>,
     cdl_epoch: u64,
+    edge_access: Option<Arc<()>>,
     dma_fifo: Option<dma_fifo::DmaFifoLog>,
     dma_fifo_epoch: u64,
     dma_segment: u64,
@@ -275,6 +277,7 @@ impl Default for DebugState {
             trace_next_seq: 0,
             cdl: None,
             cdl_epoch: 0,
+            edge_access: None,
             dma_fifo: None,
             dma_fifo_epoch: 0,
             dma_segment: 0,
@@ -501,6 +504,7 @@ impl DebugState {
     pub(crate) fn invalidate_cart_history(&mut self) {
         self.reset_dma_history();
         if let Some(log) = &mut self.cdl {
+            self.edge_access = log.edges.as_ref().map(|_| Arc::new(()));
             log.discontinuity_physical();
         }
         if let Some(trace) = &mut self.trace {
@@ -509,6 +513,11 @@ impl DebugState {
     }
 
     pub(crate) fn loaded(&mut self) {
+        self.edge_access = self
+            .cdl
+            .as_ref()
+            .and_then(|log| log.edges.as_ref())
+            .map(|_| Arc::new(()));
         self.reset_dma_history();
         self.clear_memory_search();
         if let Some(console) = &mut self.console {
@@ -573,6 +582,7 @@ impl DebugState {
     }
 
     pub(crate) fn detach(&mut self) {
+        self.edge_access = None;
         self.clear_memory_search();
         self.writers = None;
         self.console = None;
@@ -1238,7 +1248,7 @@ fn run_unarmed_cdl(
     if let Some((cdl, mut pass)) = cdl {
         let outcome = push_shared!(exec, |base| cdl::CdlObserver::new(base, &mut pass), run);
         if is_retained_outcome(&outcome) {
-            cdl.retain(pass);
+            cdl.retain(pass, system.cut());
         } else {
             cdl.discard(pass);
         }
@@ -1711,7 +1721,7 @@ fn run_cdl_armed(
     };
     let outcome = push_shared!(exec, |base| cdl::CdlObserver::new(base, &mut pass), run);
     if is_retained_outcome(&outcome) {
-        cdl.retain(pass);
+        cdl.retain(pass, system.cut());
     } else {
         cdl.discard(pass);
     }
@@ -2245,6 +2255,34 @@ pub(crate) fn svp_view(
 }
 
 impl top_host_api::MdProbeExt for DebugSession {
+    fn md_start_edges(&mut self, config: top_host_api::CdlConfig) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        if self.is_pbc() {
+            return Err(DebugError::Unsupported);
+        }
+        if !config.cpus.is_valid_for(top_host_api::TraceCpuMask::BOTH) {
+            return Err(DebugError::InvalidTarget);
+        }
+        let state = &mut self.staging.debug;
+        let epoch = state
+            .cdl_epoch
+            .checked_add(1)
+            .ok_or(DebugError::QueueFull)?;
+        state.cdl = Some(cdl::CdlLog::new(&self.system, config, epoch, true)?);
+        state.cdl_epoch = epoch;
+        state.edge_access = Some(Arc::new(()));
+        Ok(())
+    }
+
+    fn md_edge_cut(&self) -> Result<top_host_api::MdEdgeCut<'_>, DebugError> {
+        self.admit_debug()?;
+        let state = &self.staging.debug;
+        let log = state.cdl.as_ref().ok_or(DebugError::Unsupported)?;
+        let edges = log.edges.as_ref().ok_or(DebugError::Unsupported)?;
+        let access = state.edge_access.as_ref().ok_or(DebugError::Unavailable)?;
+        edges.freeze(&self.system, log.physical.view()?, access)
+    }
+
     fn md_dma_provenance(&self) -> Result<top_host_api::MdDmaProvenance, DebugError> {
         self.dma_history()
     }
@@ -3226,14 +3264,19 @@ impl Probe for DebugSession {
                 if !cfg.cpus.is_valid_for(top_host_api::TraceCpuMask::BOTH) {
                     return Err(DebugError::InvalidTarget);
                 }
-                if let Some(existing) = &mut state.cdl {
+                if state.cdl.as_ref().is_some_and(|log| log.edges.is_some()) {
+                    let epoch = state.cdl_epoch.wrapping_add(1);
+                    state.cdl = Some(cdl::CdlLog::new(system, cfg, epoch, false)?);
+                    state.cdl_epoch = epoch;
+                } else if let Some(existing) = &mut state.cdl {
                     let next_epoch = state.cdl_epoch.wrapping_add(1);
                     if existing.reconfigure(cfg, next_epoch) {
                         state.cdl_epoch = next_epoch;
                     }
                 } else {
-                    state.cdl = Some(cdl::CdlLog::new(system, cfg, state.cdl_epoch)?);
+                    state.cdl = Some(cdl::CdlLog::new(system, cfg, state.cdl_epoch, false)?);
                 }
+                state.edge_access = None;
                 Ok(())
             }
         }
@@ -3280,6 +3323,7 @@ impl Probe for DebugSession {
         let log = state.cdl.as_mut().ok_or(DebugError::Unavailable)?;
         state.cdl_epoch = state.cdl_epoch.wrapping_add(1);
         log.clear(state.cdl_epoch);
+        state.edge_access = log.edges.as_ref().map(|_| Arc::new(()));
         Ok(())
     }
 }

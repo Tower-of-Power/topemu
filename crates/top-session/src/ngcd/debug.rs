@@ -15,6 +15,7 @@
 //! 8      Z80 RAM       64 KiB   upload window, odd bytes; the whole Z80 map
 //! 9      Memory card   card     0x800000-0xbfffff, odd bytes
 //! 10     Backup RAM    64 KiB   0xd00000-0xdfffff
+//! 12     LSPC VRAM     68 KiB   indirect data port (11 is CD decoder RAM)
 //! ```
 //!
 //! The decode column restates the board module
@@ -76,7 +77,7 @@ const fn ngcd_beam_grid() -> NeoBeamGrid {
 pub(super) const STORAGE: [(AddressSpace, &str, NgcdDebugMemory); 9] = [
     (AddressSpace(2), "Program RAM", NgcdDebugMemory::Program),
     (AddressSpace(3), "System ROM", NgcdDebugMemory::SystemRom),
-    (AddressSpace(4), "Palette RAM", NgcdDebugMemory::Palette),
+    (neo::video::PALETTE, "Palette RAM", NgcdDebugMemory::Palette),
     (AddressSpace(5), "Sprite RAM", NgcdDebugMemory::Sprite),
     (AddressSpace(6), "PCM RAM", NgcdDebugMemory::Pcm),
     (AddressSpace(7), "Fix RAM", NgcdDebugMemory::Fix),
@@ -85,7 +86,8 @@ pub(super) const STORAGE: [(AddressSpace, &str, NgcdDebugMemory); 9] = [
     (AddressSpace(10), "Backup RAM", NgcdDebugMemory::Backup),
 ];
 
-const SPACES: [(AddressSpace, &str); 11] = [
+const VRAM: AddressSpace = AddressSpace(12);
+const SPACES: [(AddressSpace, &str); 12] = [
     (NEO_M68K_SPACE, "68000 memory"),
     (NEO_Z80_SPACE, "Z80 memory"),
     (STORAGE[0].0, STORAGE[0].1),
@@ -97,6 +99,7 @@ const SPACES: [(AddressSpace, &str); 11] = [
     (STORAGE[6].0, STORAGE[6].1),
     (STORAGE[7].0, STORAGE[7].1),
     (STORAGE[8].0, STORAGE[8].1),
+    (VRAM, "LSPC VRAM"),
 ];
 
 const CPUS: [DebugCpu; 2] = neo::cpus::<System<Ngcd>>();
@@ -202,6 +205,7 @@ const fn poke_error(error: DebugRegisterPokeError) -> DebugError {
 }
 
 impl NeoBoard for System<Ngcd> {
+    const VRAM: AddressSpace = VRAM;
     const SPACES: &'static [(AddressSpace, &'static str)] = &SPACES;
     /// Program RAM and Z80 RAM both start at address zero.
     const RAM_START: [u32; 2] = [0, 0];
@@ -276,6 +280,9 @@ impl NeoBoard for System<Ngcd> {
     }
 
     fn storage(&self, space: AddressSpace) -> Option<&[u8]> {
+        if space == VRAM {
+            return Some(self.ngcd_debug_vram());
+        }
         let &(.., memory) = STORAGE.iter().find(|&&(id, ..)| id == space)?;
         Some(self.ngcd_debug_memory(memory))
     }
@@ -386,6 +393,35 @@ impl NeoBoard for System<Ngcd> {
 impl NgcdSession {
     fn admit_debug(&self) -> Result<(), DebugError> {
         NeoDebugger::admit(self.integrity_claim.is_some())
+    }
+}
+
+impl top_host_api::NeoGeoProbeExt for NgcdSession {
+    fn lspc_writes(
+        &self,
+        query: &top_host_api::NeoGeoVideoQuery,
+    ) -> Result<top_host_api::NeoGeoVideoPage, DebugError> {
+        self.admit_debug()?;
+        self.debug.lspc_writes(query, self.cut())
+    }
+
+    fn neogeo_writer_pc(
+        &self,
+        write: top_host_api::AppliedWrite,
+    ) -> Result<Option<top_host_api::NeoGeoProducerPc>, DebugError> {
+        self.admit_debug()?;
+        Ok(self.debug.writer_pc(write))
+    }
+
+    fn call_history_anchored(&self) -> Result<bool, DebugError> {
+        NgcdProbeExt::call_history_anchored(self)
+    }
+
+    fn neogeo_lspc_counters(&self) -> Option<top_host_api::NeoGeoLspcCounters> {
+        self.admit_debug().ok()?;
+        Some(crate::debug::lspc::counters(
+            self.system.ngcd_lspc_controls(),
+        ))
     }
 }
 
@@ -618,6 +654,16 @@ impl Probe for NgcdSession {
         Some(capture)
     }
 
+    fn neogeo_ext(&self) -> Option<&dyn top_host_api::NeoGeoProbeExt> {
+        self.admit_debug().ok()?;
+        Some(self)
+    }
+
+    fn neogeo_ext_mut(&mut self) -> Option<&mut dyn top_host_api::NeoGeoProbeExt> {
+        self.admit_debug().ok()?;
+        Some(self)
+    }
+
     fn ngcd_ext(&self) -> Option<&dyn NgcdProbeExt> {
         self.admit_debug().ok()?;
         Some(self)
@@ -651,7 +697,12 @@ impl Probe for NgcdSession {
         &CPUS
     }
     fn sources(&self) -> &[(SourceId, &'static str)] {
-        neo::sources()
+        &[
+            (neo::NEO_VIDEO, "LSPC"),
+            (NEO_M68K, "68000"),
+            (NEO_Z80, "Z80"),
+            (neo::video::CD_DMA, "CD DMA"),
+        ]
     }
     fn address_spaces(&self) -> &[(AddressSpace, &'static str)] {
         <System<Ngcd> as NeoBoard>::SPACES

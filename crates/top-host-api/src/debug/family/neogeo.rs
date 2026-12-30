@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Debugger extension of the Neo Geo AES and MVS.
+//! Debugger extension of the Neo Geo family.
 
 use crate::{DebugError, NeoBanksDebug, NeoSystemDebug, Probe, Time};
 
-/// Instruction responsible for a retained cartridge observation. The PC
+/// Instruction responsible for a retained Neo Geo observation. The PC
 /// is logical. Only a sampled opcode can supply the mapping.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NeoGeoProducerPc {
@@ -50,17 +50,69 @@ pub struct NeoGeoLspcCounters {
     pub vblank: bool,
 }
 
-/// Debugger methods of the Neo Geo AES and MVS.
+/// A physical video write at the board's effect edge. A missing bank
+/// denotes VRAM. Palette indices are relative to the selected bank.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NeoGeoVideoWrite {
+    pub at: Time,
+    pub bank: Option<u8>,
+    pub index: u16,
+    /// Lane-aligned payload. Only bytes selected by `lanes` are significant.
+    pub value: u16,
+    pub lanes: u8,
+    /// Word ordinal within an atomic CD DMA start, absent for CPU stores.
+    pub dma_beat: Option<u64>,
+    /// For DMA, the instruction that started the transfer.
+    pub producer: Option<NeoGeoProducerPc>,
+}
+
+/// Word indices in a half-open range. A bank selects just that palette.
+#[derive(Clone, Debug)]
+pub struct NeoGeoVideoQuery {
+    pub region: Option<NeoGeoVideoRegion>,
+    pub bank: Option<u8>,
+    pub indices: core::ops::Range<u16>,
+    pub offset: usize,
+    pub limit: usize,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NeoGeoVideoRegion {
+    Vram,
+    Palette,
+}
+
+/// Oldest first, filtered before paging. Loss counts cover the entire log.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NeoGeoVideoPage {
+    pub from: Time,
+    pub cut: Time,
+    pub dropped: u64,
+    pub matched: usize,
+    pub writes: alloc::vec::Vec<NeoGeoVideoWrite>,
+}
+
+/// Debugger methods of the Neo Geo family. Cartridge-only operations
+/// return [`DebugError::Unsupported`] on the CD board.
 pub trait NeoGeoProbeExt: Probe {
+    /// Read at most 256 writes retained by last-writer tracking.
+    ///
+    /// # Errors
+    /// Refused under an integrity claim, unavailable before tracking runs,
+    /// or invalid for an out-of-range filter or page size.
+    fn lspc_writes(&self, query: &NeoGeoVideoQuery) -> Result<NeoGeoVideoPage, DebugError>;
+
     /// Attribution for a retained call history boundary at this CPU edge.
     ///
     /// # Errors
     /// Refused under an integrity claim or invalid for an unknown CPU.
     fn neogeo_transfer(
         &self,
-        source: crate::SourceId,
-        edge: u64,
-    ) -> Result<Option<NeoGeoTransfer>, DebugError>;
+        _source: crate::SourceId,
+        _edge: u64,
+    ) -> Result<Option<NeoGeoTransfer>, DebugError> {
+        Err(DebugError::Unsupported)
+    }
 
     /// Mapping of the instruction responsible for a retained writer record.
     ///
@@ -78,8 +130,10 @@ pub trait NeoGeoProbeExt: Probe {
     /// Refused under an integrity claim, unavailable without capture.
     fn neogeo_evidence_pc(
         &self,
-        event: crate::evidence::EvidenceKey,
-    ) -> Result<Option<NeoGeoProducerPc>, DebugError>;
+        _event: crate::evidence::EvidenceKey,
+    ) -> Result<Option<NeoGeoProducerPc>, DebugError> {
+        Err(DebugError::Unsupported)
+    }
 
     /// Start a fresh bounded cycle history, or release it when disabled.
     /// Read retained fragments with [`Probe::physical_evidence`]. While
@@ -89,7 +143,9 @@ pub trait NeoGeoProbeExt: Probe {
     ///
     /// # Errors
     /// Refused under an integrity claim or for an invalid store dictionary.
-    fn set_neogeo_cycle_capture(&mut self, enabled: bool) -> Result<(), DebugError>;
+    fn set_neogeo_cycle_capture(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
 
     /// Read a physical CDL v2 plane or the union for one installed store.
     /// The dictionary is available through [`Probe::physical_evidence`].
@@ -99,17 +155,21 @@ pub trait NeoGeoProbeExt: Probe {
     /// or invalid for an undeclared plane or out-of-range request.
     fn neogeo_cdl_read(
         &self,
-        store: crate::evidence::StoreId,
-        producer: Option<crate::evidence::ProducerId>,
-        offset: u64,
-        out: &mut [crate::CdlFlags],
-    ) -> Result<(), DebugError>;
+        _store: crate::evidence::StoreId,
+        _producer: Option<crate::evidence::ProducerId>,
+        _offset: u64,
+        _out: &mut [crate::CdlFlags],
+    ) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
 
     /// Mapping at attach or the most recent discontinuity.
     ///
     /// # Errors
     /// Refused under an integrity claim and unavailable while disabled.
-    fn neogeo_cycle_seed(&self) -> Result<NeoGeoCycleSeed, DebugError>;
+    fn neogeo_cycle_seed(&self) -> Result<NeoGeoCycleSeed, DebugError> {
+        Err(DebugError::Unsupported)
+    }
 
     /// Whether an observed run anchors the call journal at the current cut.
     /// An anchored journal can be empty if there were no transfers.
@@ -122,7 +182,9 @@ pub trait NeoGeoProbeExt: Probe {
     ///
     /// # Errors
     /// Returns [`DebugError::Refused`] under an integrity claim.
-    fn neogeo_system_view(&self) -> Result<NeoSystemDebug, DebugError>;
+    fn neogeo_system_view(&self) -> Result<NeoSystemDebug, DebugError> {
+        Err(DebugError::Unsupported)
+    }
 
     /// Passive readback of the LSPC auto-animation counters and mode latches at
     /// the current cut. Returns `None` when the session debugger gate refuses
@@ -130,7 +192,7 @@ pub trait NeoGeoProbeExt: Probe {
     fn neogeo_lspc_counters(&self) -> Option<NeoGeoLspcCounters>;
 }
 
-/// Debugger commands of the Neo Geo AES and MVS.
+/// Debugger commands of the Neo Geo family.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum NeoGeoCommand {}
 

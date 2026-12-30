@@ -26,9 +26,9 @@ use top_host_api::{
     AddressSpace, CdlConfig, DebugError, NgcdOverlays, TraceCpuMask,
     evidence::{
         ContinuitySegment, EvidenceBacking, EvidenceCut, EvidenceImage, EvidenceKind,
-        EvidenceOrigin, EvidencePlane, EvidenceRecord, EvidenceView, MAX_BYTES, MAX_RECORDS,
-        PhysicalEvidence, PhysicalSpan, ProducerDescriptor, ProducerId, ProducerKind,
-        StoreDescriptor, StoreId,
+        EvidenceOrigin, EvidencePlane, EvidenceRecord, EvidenceView, InstructionMapping, MAX_BYTES,
+        MAX_RECORDS, OccurrenceId, PhysicalEvidence, PhysicalSpan, ProducerDescriptor, ProducerId,
+        ProducerKind, StoreDescriptor, StoreId,
     },
     provenance::{
         MAX_PROVENANCE_RECORDS, ProvenanceConfig, ProvenanceView, TransferContext, TransferInput,
@@ -706,4 +706,32 @@ impl PhysicalEvidence for Capture {
             .stage
             .view()
     }
+}
+
+/// Qualify only the word actually sampled. The vector overlay and upload
+/// apertures can change before the 68000 consumes it.
+pub(crate) fn opcode_mapping(row: &EvidenceRecord, segment: u64) -> Option<InstructionMapping> {
+    let EvidenceBacking::Physical(span) = row.backing else {
+        return None;
+    };
+    if row.size != top_core::Size::Word || segment == u64::MAX {
+        return None;
+    }
+    let view = EvidenceView::new(&PRODUCERS, &STORES, &PLANES, &[], 0).ok()?;
+    let scope = view
+        .location_scope(
+            MAIN,
+            row.logical,
+            span,
+            OccurrenceId {
+                segment: ContinuitySegment(segment),
+                ordinal: 1,
+            },
+        )
+        .ok()?;
+    Some(InstructionMapping {
+        scope,
+        bank: None,
+        slot: None,
+    })
 }

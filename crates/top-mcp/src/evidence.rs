@@ -10,19 +10,19 @@ use std::{
 
 use serde_json::{Value, json};
 use top_host_api::{
-    CdlFlags, DebugError, Probe, Time,
+    CdlFlags, DebugError, MdEdgeCut, Probe, Time,
     evidence::{
-        CycleKind, CycleRole, EvidenceBacking, EvidenceImage, EvidenceKind, EvidenceOrigin,
-        EvidencePlane, EvidenceRecord, MAX_RECORDS, ProducerDescriptor, ProducerId, ProducerKind,
-        StoreDescriptor, StoreId,
+        CycleKind, CycleRole, EvidenceBacking, EvidenceCut, EvidenceImage, EvidenceKind,
+        EvidenceOrigin, EvidencePlane, EvidenceRecord, MAX_RECORDS, ProducerDescriptor, ProducerId,
+        ProducerKind, StoreDescriptor, StoreId,
     },
 };
 use top_probe::analyze::{
     AnalysisInput, AnalysisLimits, AnalysisResult, AnalyzedRegion, AnalyzedXref,
     DEFAULT_MAX_INSTRUCTIONS, DEFAULT_MAX_REGIONS, DEFAULT_MAX_WORKLIST, DEFAULT_MAX_XREFS,
     Evidence, Isa, LogicalAlias, LossReason, LossUnit, MAX_INSTRUCTIONS_CAP, MAX_REGIONS_CAP,
-    MAX_WORKLIST_CAP, MAX_XREFS_CAP, MappingWindow, ObservedClaim, ObservedClaimKind, RegionKind,
-    Seed, SeedFilter, SeedProvenance, XrefKind,
+    MAX_WORKLIST_CAP, MAX_XREFS_CAP, MappingWindow, ObservedClaim, ObservedClaimKind,
+    ObservedTransition, RegionKind, Seed, SeedFilter, SeedProvenance, XrefKind,
 };
 use top_session::SparseCdl;
 
@@ -112,7 +112,11 @@ struct Prefix {
     images: Vec<EvidenceImage>,
     // Sparse installations may cover only one word at a high physical
     // offset. Never pad them into whole images for static analysis or CRCs.
-    overlays: BTreeMap<(StoreId, u64), top_host_api::NgcdOverlay>,
+    overlays: Overlays,
+    edges: Vec<ObservedTransition>,
+    edge_evictions: u64,
+    edge_losses: u64,
+    unavailable_edges: u64,
 }
 
 fn check_access(access: &Weak<()>) -> Result<()> {
@@ -122,14 +126,62 @@ fn check_access(access: &Weak<()>) -> Result<()> {
     Ok(())
 }
 
+type Overlays = BTreeMap<(StoreId, u64), top_host_api::NgcdOverlay>;
+
+fn freeze_overlays(
+    probe: &dyn Probe,
+    input: &EvidenceCut<'_>,
+    mut bytes: usize,
+) -> Result<Overlays> {
+    let mut overlays = BTreeMap::new();
+    if let Some(cd) = probe.ngcd_ext() {
+        let history = cd.ngcd_overlays()?;
+        if history.cut != input.cut || history.images.len() > 1024 - input.images.len() {
+            return Err(DebugError::InvalidTarget.into());
+        }
+        for image in history.images {
+            let span = image.span;
+            let id = image.generation.occurrence;
+            bytes = bytes.saturating_add(image.bytes.len());
+            if bytes > MAX_IMAGES
+                || id.segment != history.segment
+                || span.start >= span.end
+                || span.end - span.start != image.bytes.len() as u64
+                || !input
+                    .view
+                    .stores()
+                    .iter()
+                    .any(|s| s.id == span.store && span.end <= s.byte_len)
+                || input
+                    .images
+                    .binary_search_by_key(&(span.store, id.ordinal), |i| (i.store, i.generation))
+                    .is_ok()
+                || overlays.insert((span.store, id.ordinal), image).is_some()
+            {
+                return Err(DebugError::InvalidTarget.into());
+            }
+        }
+    }
+    Ok(overlays)
+}
+
 pub(crate) fn freeze(probe: &dyn Probe) -> Result<Option<Frozen>> {
     let Some(adapter) = probe.physical_evidence() else {
         return Ok(None);
     };
-    let input = match adapter.freeze() {
-        Ok(input) => input,
-        Err(DebugError::Unsupported) => return Ok(None),
-        Err(error) => return Err(error.into()),
+    let md = match probe.md_ext().map(top_host_api::MdProbeExt::md_edge_cut) {
+        Some(Ok(cut)) => Some(cut),
+        None | Some(Err(DebugError::Unsupported)) => None,
+        Some(Err(error)) => return Err(error.into()),
+    };
+    let input = if let Some(cut) = &md {
+        cut.evidence()
+    } else {
+        match adapter.freeze() {
+            Ok(input) => input,
+            Err(DebugError::Unsupported) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        }
     };
     check_access(&input.access)?;
     let view = input.view;
@@ -159,35 +211,28 @@ pub(crate) fn freeze(probe: &dyn Probe) -> Result<Option<Frozen>> {
             ));
         }
     }
-    let mut overlays = BTreeMap::new();
-    if let Some(cd) = probe.ngcd_ext() {
-        let history = cd.ngcd_overlays()?;
-        if history.cut != input.cut || history.images.len() > 1024 - input.images.len() {
-            return Err(DebugError::InvalidTarget.into());
-        }
-        for image in history.images {
-            let span = image.span;
-            let id = image.generation.occurrence;
-            bytes = bytes.saturating_add(image.bytes.len());
-            if bytes > MAX_IMAGES
-                || id.segment != history.segment
-                || span.start >= span.end
-                || span.end - span.start != image.bytes.len() as u64
-                || !view
-                    .stores()
-                    .iter()
-                    .any(|s| s.id == span.store && span.end <= s.byte_len)
-                || input
-                    .images
-                    .binary_search_by_key(&(span.store, id.ordinal), key)
-                    .is_ok()
-                || overlays.insert((span.store, id.ordinal), image).is_some()
-            {
-                return Err(DebugError::InvalidTarget.into());
-            }
-        }
-    }
-    Ok(Some(Frozen {
+    let overlays = freeze_overlays(probe, &input, bytes)?;
+    let edges = md.as_ref().map_or_else(Vec::new, |cut| {
+        cut.edges
+            .iter()
+            .map(|&edge| {
+                let from = edge.key.origin;
+                let to = edge.key.destination;
+                ObservedTransition {
+                    origin_mapping_revision: Some(MdEdgeCut::translation(
+                        from.logical(),
+                        from.physical_offset(),
+                    )),
+                    destination_mapping_revision: Some(MdEdgeCut::translation(
+                        to.logical(),
+                        to.physical_offset(),
+                    )),
+                    ..ObservedTransition::from_edge(edge, None)
+                }
+            })
+            .collect()
+    });
+    let mut frozen = Frozen {
         access: input.access,
         projection: OnceLock::new(),
         analysis: None,
@@ -203,8 +248,40 @@ pub(crate) fn freeze(probe: &dyn Probe) -> Result<Option<Frozen>> {
             origins: input.origins.to_vec(),
             images: input.images.to_vec(),
             overlays,
+            edges,
+            edge_evictions: md.as_ref().map_or(0, |cut| cut.evicted),
+            edge_losses: md.as_ref().map_or(0, |cut| cut.lost),
+            unavailable_edges: md.as_ref().map_or(0, |cut| cut.unavailable),
         },
-    }))
+    };
+    if !frozen.data.edges.is_empty() {
+        frozen.analysis = Some(observed_graph(&frozen.data));
+    }
+    Ok(Some(frozen))
+}
+
+// Reuse the analyzer's endpoint splitting, canonical IDs and aggregation at
+// revision zero. An empty root window excludes all static traversal.
+fn observed_graph(prefix: &Prefix) -> AnalyzedGraph {
+    let result = top_probe::analyze::analyze(&AnalysisInput {
+        producers: &prefix.producers,
+        stores: &prefix.stores,
+        planes: &prefix.planes,
+        images: &prefix.images,
+        windows: &[],
+        observed_claims: &prefix_observed_claims(prefix),
+        observed_edges: &prefix.edges,
+        seeds: &[],
+        seed_filter: Some(SeedFilter {
+            window: Some((0, 0)),
+            ..SeedFilter::default()
+        }),
+        limits: AnalysisLimits::default(),
+    });
+    AnalyzedGraph {
+        revision: 0,
+        result,
+    }
 }
 
 pub(crate) fn v2(args: &Args, graph: bool) -> Result<bool> {
@@ -449,6 +526,15 @@ impl Prefix {
 
     fn pages(&self, losses: &mut Losses) -> Pages {
         let mut pages = Pages::new();
+        if self.edge_evictions != 0 {
+            losses.insert(("overflow", "xref"), self.edge_evictions);
+        }
+        if self.unavailable_edges != 0 {
+            losses.insert(("unavailable", "xref"), self.unavailable_edges);
+        }
+        if self.edge_losses != 0 {
+            losses.insert(("unmapped", "xref"), self.edge_losses);
+        }
         if self.dropped != 0 {
             losses.insert(("overflow", "fragment"), self.dropped);
         }
@@ -1600,6 +1686,10 @@ fn analysis_summary_json(
             "inferred_xrefs": result.stats.inferred_xrefs,
             "overlapping_instructions": result.stats.overlapping_instructions,
             "table_entries": result.regions.iter().filter(|r| r.kind == RegionKind::Table).count(),
+            "table_dispatches": result.xrefs.iter().filter(|x| {
+                x.evidence == Evidence::TableCandidate &&
+                    matches!(x.kind, XrefKind::Branch | XrefKind::Call | XrefKind::Return)
+            }).map(|x| x.from.region).collect::<BTreeSet<_>>().len(),
             "inline_data_regions": result.regions.iter().filter(|r| r.kind == RegionKind::Data && r.evidence == Evidence::TableCandidate).count(),
             "callback_dispatches": result.xrefs.iter().filter(|x| x.kind == XrefKind::Callback && x.evidence == Evidence::CallbackCandidate).count(),
         },
@@ -1685,7 +1775,7 @@ pub(crate) fn analyze(session: &mut Session, args: &Args, running: bool) -> Resu
             images: &prefix.images,
             windows: &windows,
             observed_claims: &observed_claims,
-            observed_edges: &[],
+            observed_edges: &prefix.edges,
             seeds: &seeds,
             seed_filter,
             limits,
