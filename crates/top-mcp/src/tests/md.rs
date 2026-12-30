@@ -1010,6 +1010,29 @@ fn md_overlays_page_filter_and_freeze_reloaded_code() {
 }
 
 #[test]
+fn an_explicit_window_maps_one_retained_installation() {
+    let mut server = open("overlays");
+    call(&mut server, "cdl.start", json!({})).unwrap();
+    call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    let first = call(&mut server, "mcd.overlays", json!({"store":3,"limit":1})).unwrap();
+    let old = &first["records"][0];
+    assert_eq!(old["status"], "superseded", "{first}");
+    call(&mut server, "cdl.stop", json!({})).unwrap();
+    let window = |start: u32| {
+        json!({"version":2, "windows":[{
+            "producer":1, "store":3, "generation":old["generation"],
+            "logical_start":0xff_0000 + start, "logical_end":0xff_0002 + start,
+            "physical_start":start,
+        }]})
+    };
+    call(&mut server, "disasm.analyze", window(0x200)).unwrap();
+    for outside in [0x1fe, 0x202] {
+        let refused = call(&mut server, "disasm.analyze", window(outside)).unwrap_err();
+        assert!(refused.contains("image bounds"), "{refused}");
+    }
+}
+
+#[test]
 fn listing_and_trace_preserve_the_even_psg_word_address() {
     let mut server = open("psg");
     let list = json!({"cpu":"m68k","address":256,"count":2,"md_annotations":true});

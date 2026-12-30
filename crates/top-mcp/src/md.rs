@@ -237,7 +237,7 @@ fn dma_row(row: &top_host_api::MdDmaRecord) -> Value {
     value
 }
 
-fn dma_cursor(text: &str) -> Result<(u64, u64)> {
+pub(crate) fn dma_cursor(text: &str) -> Result<(u64, u64)> {
     let (segment, seq) = text
         .split_once(':')
         .ok_or_else(|| ToolError::new("Invalid DMA cursor."))?;

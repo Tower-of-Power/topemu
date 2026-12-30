@@ -2308,6 +2308,7 @@ mod machine;
 mod mame;
 mod mars;
 mod md;
+mod md_cdc;
 pub(crate) mod native;
 mod neogeo;
 mod provenance;

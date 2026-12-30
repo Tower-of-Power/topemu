@@ -728,7 +728,11 @@ impl Prefix {
     // Sparse CD installations have no whole-image label table. Match each
     // observed region start to its own retained installation after analysis.
     fn analyze(&self, input: &AnalysisInput<'_>) -> AnalysisResult {
-        let mut result = top_probe::analyze::analyze_with_extents(input, &self.extents());
+        let mut result = top_probe::analyze::analyze_with_extents(
+            input,
+            &self.extents(),
+            self.md_history.is_some(),
+        );
         if !self.overlays.is_empty() && !self.qualified.is_empty() {
             for region in &mut result.regions {
                 let at = &region.location;
@@ -796,6 +800,18 @@ impl Prefix {
             .binary_search_by_key(&(store, generation), |i| (i.store, i.generation))
             .ok()?;
         self.images.get(i)
+    }
+
+    /// Physical start and length of the bytes a window can map. MD RAM
+    /// generations contain only the observed beat: a window is anchored there
+    /// and never extends into another installation.
+    fn mapped_extent(&self, store: StoreId, generation: u64) -> Option<(u64, u64)> {
+        if let Some(image) = self.image(store, generation) {
+            return Some((0, image.bytes.len() as u64));
+        }
+        self.md_history.as_ref()?;
+        let piece = self.overlays.get(&(store, generation))?;
+        Some((piece.span.start, piece.bytes.len() as u64))
     }
 
     fn writable(
@@ -1961,8 +1977,8 @@ fn parse_windows(args: &Args, prefix: &Prefix) -> Result<Vec<MappingWindow>> {
         if !prefix.planes.contains(&EvidencePlane { producer, store }) {
             return Err(ToolError::new("Unsupported plane in `windows`."));
         }
-        let image = prefix
-            .image(store, generation)
+        let (start, len) = prefix
+            .mapped_extent(store, generation)
             .ok_or_else(|| ToolError::new("Unselected image generation in `windows`."))?;
         let w = MappingWindow {
             producer,
@@ -1974,9 +1990,7 @@ fn parse_windows(args: &Args, prefix: &Prefix) -> Result<Vec<MappingWindow>> {
             physical_start,
             unit: desc.unit,
         };
-        if w.physical_end()
-            .is_none_or(|end| end > image.bytes.len() as u64)
-        {
+        if physical_start < start || w.physical_end().is_none_or(|end| end > start + len) {
             return Err(ToolError::new(
                 "Mapping window exceeds selected image bounds.",
             ));
@@ -2201,15 +2215,7 @@ fn flat_window_for(
         return None;
     };
     let isa = Isa::from_name(isa)?;
-    // MD RAM generations contain only the observed beat. Anchor the
-    // alias at that beat and never extend it into another installation.
-    let (physical_start, len) = if let Some(image) = prefix.image(store, generation) {
-        (0, image.bytes.len() as u64)
-    } else {
-        prefix.md_history.as_ref()?;
-        let piece = prefix.overlays.get(&(store, generation))?;
-        (piece.span.start, piece.bytes.len() as u64)
-    };
+    let (physical_start, len) = prefix.mapped_extent(store, generation)?;
     let base = u64::try_from(delta + i128::from(physical_start)).ok()?;
     if len == 0 {
         return None;

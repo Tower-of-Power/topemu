@@ -14,7 +14,7 @@ mod stops;
 mod dma_fixture;
 
 #[path = "../../../top-session/tests/support/x32cd_cdl.rs"]
-mod tower;
+pub(super) mod tower;
 
 #[path = "../../../top-probe/tests/sh2_elf/mod.rs"]
 mod sh2_elf;

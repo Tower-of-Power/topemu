@@ -508,6 +508,9 @@ pub(crate) struct Shadow {
     // Earliest missed physical write per native clock. Compare the two
     // domains only on the owning board, after rollback and peer settlement.
     write_gaps: [Option<Time>; 2],
+    // Latest missed write on the MD clock, to tell whether a clear covers
+    // every loss.
+    last_gap: Option<u64>,
     // Expanded boards share the journal with additional processors
     // and capture instructions outside the native cartridge windows.
     expanded_limit: Option<usize>,
@@ -819,6 +822,9 @@ impl Shadow {
                 if gap.is_none_or(|old| at.edge < old.edge) {
                     *gap = Some(at);
                 }
+                if at.domain != top_time::DomainId::Cd {
+                    self.last_gap = self.last_gap.max(Some(at.edge));
+                }
             }
         }
     }
@@ -995,9 +1001,17 @@ impl Pass {
         self.shadow.write_gaps
     }
 
+    /// Forget the losses of a cleared prefix that ends at `cut`. One from the
+    /// live suffix still counts, and then every store it may have touched
+    /// stays incomplete.
     pub(crate) fn clear_settled_gap(&mut self, cut: Time) {
-        if self.shadow.write_gaps[0].is_some_and(|at| at.edge < cut.edge) {
-            self.shadow.write_gaps[0] = None;
+        let shadow = &mut self.shadow;
+        if shadow.last_gap.is_none_or(|at| at < cut.edge) {
+            shadow.write_gaps[0] = None;
+            shadow.last_gap = None;
+            shadow.lost_writes = 0;
+        } else if let Some(gap) = &mut shadow.write_gaps[0] {
+            gap.edge = gap.edge.max(cut.edge);
         }
     }
 
@@ -1207,5 +1221,24 @@ mod tests {
                 .all(|row| row.backing == Backing::Unknown
                     && row.kind == Kind::Instruction { fetch: None })
         );
+    }
+
+    #[test]
+    fn a_clear_forgets_only_the_losses_it_covers() {
+        let mut pass = Pass::empty(0);
+        let byte = [Byte::Storage(WORD, 4)];
+        pass.miss_writes(Time::md(10), &byte);
+        assert!(!pass.complete_writes(WORD));
+        pass.clear_settled_gap(Time::md(20));
+        assert!(pass.complete_writes(WORD));
+        assert_eq!(pass.write_gaps(), [None; 2]);
+
+        // A loss in the kept suffix still taints the store, from the cut on.
+        for edge in [15, 30] {
+            pass.miss_writes(Time::md(edge), &byte);
+        }
+        pass.clear_settled_gap(Time::md(20));
+        assert!(!pass.complete_writes(WORD));
+        assert_eq!(pass.write_gaps(), [Some(Time::md(20)), None]);
     }
 }

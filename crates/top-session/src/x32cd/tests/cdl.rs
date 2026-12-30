@@ -8,7 +8,7 @@ use top_host_api::{
 };
 
 #[path = "../../../tests/support/x32cd_cdl.rs"]
-mod fixture;
+pub(super) mod fixture;
 
 type Session = NativeSession<S32xCd>;
 

@@ -1331,6 +1331,24 @@ pub(crate) const TOOLS: &[Tool] = &[
         neo_debug::call_history,
     ),
     tool(
+        "mcd.cdc_provenance",
+        "Trace Mega CD or 32X CD disc bytes through the CDC ring into PRG RAM, Word RAM, PCM RAM or a CPU host port. Start with action=start.",
+        &[
+            Param::new("action", Kind::Text, "view (default), start (replaces the history) or stop (freezes it)."),
+            Param::new("stream", Kind::Text, "transfers (default) or sectors."),
+            Param::new("kind", Kind::Text, "Transfer strobe: main_host, sub_host, pcm_dma, prg_dma or word_dma."),
+            Param::new("store", Kind::Integer, "Physical destination store ID: 10 PRG RAM, 12 PCM RAM, 14 Word RAM."),
+            Param::new("start", Kind::Integer, "First physical destination byte. Supply with store and end."),
+            Param::new("end", Kind::Integer, "Exclusive physical destination end."),
+            Param::new("lba_start", Kind::Integer, "First source LBA (inclusive)."),
+            Param::new("lba_end", Kind::Integer, "Exclusive source LBA end."),
+            ngcd::SEGMENT, ngcd::GENERATION,
+            Param::new("cursor", Kind::Text, "Continuation from a page of the same stream and filters."),
+            Param::new("limit", Kind::Integer, "Rows per page, 1 to 128 (default 64)."),
+        ],
+        crate::md_cdc::provenance,
+    ),
+    tool(
         "mcd.overlays",
         "Page retained MD, Mega CD, 32X or 32X CD RAM installations oldest first. Start with cdl.start.",
         &[

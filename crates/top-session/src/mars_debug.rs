@@ -409,6 +409,7 @@ pub(crate) struct Breakpoints<const CD: bool> {
     trace: Option<Journal>,
     capture: RefCell<Option<Box<cdl::Capture>>>,
     dma: Option<Box<dma::Log>>,
+    cdc: Option<Box<cd::cdc::Pass>>,
 }
 impl<const CD: bool> Breakpoints<CD> {
     fn source(master: u8) -> Option<SourceId> {
@@ -572,6 +573,16 @@ impl<const CD: bool> Observer for Breakpoints<CD> {
     fn event(&mut self, _: u8, _: &top_core::Event) {}
     fn apply(&mut self, _: u16, _: &top_core::Apply) {}
 
+    fn wants_mcd_cdc(&self) -> bool {
+        self.cdc.is_some()
+    }
+
+    fn mcd_cdc(&mut self, event: &top_core::observe::mcd::CdcEvent) {
+        if let Some(pass) = &mut self.cdc {
+            pass.push(*event);
+        }
+    }
+
     fn wants_mcd_writers(&self) -> bool {
         self.writers.is_some()
     }
@@ -708,6 +719,7 @@ impl<const CD: bool> Rewind for Breakpoints<CD> {
         TraceMark,
         Option<Box<cdl::Mark>>,
         Option<dma::Mark>,
+        Option<cd::cdc::Mark>,
     );
 
     fn mark(&mut self) -> Self::Mark {
@@ -729,10 +741,14 @@ impl<const CD: bool> Rewind for Breakpoints<CD> {
                 }),
             self.capture.get_mut().as_ref().map(|c| c.mark()),
             self.dma.as_deref().map(dma::Log::mark),
+            self.cdc.as_deref().map(cd::cdc::Pass::mark),
         )
     }
 
-    fn rewind(&mut self, (writers, mark, cdl, dma): &Self::Mark) {
+    fn rewind(&mut self, (writers, mark, cdl, dma, cdc): &Self::Mark) {
+        if let Some((pass, mark)) = self.cdc.as_mut().zip(cdc.as_ref()) {
+            pass.rewind(mark);
+        }
         if let Some((log, saved)) = self.dma.as_mut().zip(*dma) {
             log.rewind(saved);
         }
@@ -762,6 +778,8 @@ pub(crate) struct MarsDebugger<M: top_state::Stateful, const CD: bool = false> {
     pub(crate) ceiling: Option<Slot<M>>,
     pub(crate) trace: Option<TraceBuffer>,
     cdl: Option<cdl::Log>,
+    /// Never started on the cartridge board.
+    pub(crate) cdc: cd::cdc::Recorder,
     cdl_epoch: u64,
     dma: Option<Box<dma::Log>>,
     dma_segment: u64,
@@ -782,6 +800,7 @@ impl<M: top_state::Stateful, const CD: bool> Default for MarsDebugger<M, CD> {
                 trace: None,
                 capture: RefCell::new(None),
                 dma: None,
+                cdc: None,
             },
             if CD {
                 TableKind::Exact
@@ -795,6 +814,7 @@ impl<M: top_state::Stateful, const CD: bool> Default for MarsDebugger<M, CD> {
             ceiling: None,
             trace: None,
             cdl: None,
+            cdc: cd::cdc::Recorder::default(),
             cdl_epoch: 0,
             dma: None,
             dma_segment: 0,
@@ -829,6 +849,7 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
     pub(crate) fn detach(&mut self) {
         self.cdl = None;
         self.dma = None;
+        self.cdc.detach();
         self.reset_timeline();
         self.exec.obs.rules.clear();
         self.set_trace(None);
@@ -840,7 +861,11 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
 
     /// Whether the next field needs the observed run.
     pub(crate) fn active(&self) -> bool {
-        self.armed() || self.trace.is_some() || self.cdl.is_some() || self.dma.is_some()
+        self.armed()
+            || self.trace.is_some()
+            || self.cdl.is_some()
+            || self.dma.is_some()
+            || self.cdc.running()
     }
 
     pub(crate) fn trace_config(&self) -> Option<TraceConfig> {

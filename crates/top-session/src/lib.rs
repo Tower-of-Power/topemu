@@ -134,6 +134,9 @@ pub mod intv;
 pub use intv::IntvSession;
 mod hd;
 #[cfg(test)]
+#[path = "../tests/support/mcd_cdc.rs"]
+mod mcd_cdc_fixture;
+#[cfg(test)]
 #[path = "../tests/support/mcd.rs"]
 mod mcd_fixture;
 pub mod odyssey2;
