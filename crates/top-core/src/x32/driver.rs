@@ -1553,7 +1553,10 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
             self.map.irq.fm
         };
         let strict_access = X::OBSERVED && self.x.video.strict_access(req, fm);
-        let effect = super::devices::access::<GRID>(
+        let transfers = super::pair::transfers(exec);
+        let fifo = (transfers && matches!(req.addr & !0x2000_0000, 0xa1_5112 | 0x4012))
+            .then(|| self.x.fifo.inspect());
+        let effect = super::devices::access_with_fills::<GRID>(
             &mut super::devices::State {
                 video: &mut self.x.video,
                 pwm: &mut self.x.pwm,
@@ -1564,7 +1567,37 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
             req,
             at,
             sampled,
+            |fill| {
+                if transfers {
+                    exec.observe(|obs| obs.mars_fill(fill));
+                }
+            },
         );
+        if let Some(before) = fifo {
+            let after = self.x.fifo.inspect();
+            let slot = if before.write != after.write {
+                Some(before.write)
+            } else if before.read != after.read {
+                Some(before.read)
+            } else {
+                None
+            };
+            if let Some(slot) = slot {
+                self.x.pair.transfer(
+                    exec,
+                    req,
+                    at,
+                    effect.data,
+                    (top_bus::observe::mars::FIFO, u32::from(slot) * 2, 3),
+                );
+            }
+        } else if transfers && (req.master >= 5 || req.kind.is_write()) {
+            if let Some(lanes) = self.x.video.debug_lanes(req, fm) {
+                self.x
+                    .pair
+                    .video_transfer(exec, req, at, effect.data, lanes, &self.x.video);
+            }
+        }
         if X::OBSERVED && X::Obs::ENABLED && X::Obs::MARS_ORIGINS && X::Obs::PHYSICAL_EVIDENCE {
             exec.observe(|obs| {
                 if !obs.wants_physical_evidence() {
@@ -1678,6 +1711,12 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
                 }
                 let mut written = before;
                 written.access(&req, offset);
+                if super::pair::transfers(exec) {
+                    let blocked = peer_write.filter(|_| !self.md.reverse_rank());
+                    self.x
+                        .pair
+                        .comm_transfer(exec, &translated, from, req.data, blocked);
+                }
                 self.x.pair.comm.merge_md(
                     &written,
                     offset..offset + req.size as usize,
@@ -1743,7 +1782,11 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
         #[cfg(feature = "x32-bench")]
         crate::structural::sh_access(exec, &req);
         if let Some(offset) = super::map::Comm::sh_offset(&req) {
-            return self.x.pair.comm.access(&req, offset);
+            let data = self.x.pair.comm.access(&req, offset);
+            if (req.master >= 5 || req.kind.is_write()) && super::pair::transfers(exec) {
+                self.x.pair.comm_transfer(exec, &req, at, data, None);
+            }
+            return data;
         }
         if super::sh_stream_port(&req) {
             return self.complete_sh_stream(exec, req, at, sampled);
@@ -3063,12 +3106,13 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
             // A first longword beat precedes the display swap in advance.
             let first_lanes = if X::OBSERVED
                 && X::Obs::ENABLED
-                && X::Obs::MARS_ORIGINS
-                && X::Obs::PHYSICAL_EVIDENCE
+                && (X::Obs::MARS_ORIGINS && X::Obs::PHYSICAL_EVIDENCE || X::Obs::MARS_TRANSFERS)
             {
                 exec.observe(|obs| {
                     let req = *self.pair_comm_cycle.req();
-                    if !obs.wants_physical_evidence() || !super::video::long_vdp(&req) {
+                    if !super::video::long_vdp(&req)
+                        || !(obs.wants_physical_evidence() || obs.wants_mars_transfers())
+                    {
                         return None;
                     }
                     let beat = super::map::word_beat(req, false);
@@ -3083,7 +3127,9 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
             } else {
                 None
             };
-            let service = super::devices::advance::<GRID, true, _>(
+            // The first word strobe precedes fill completion on a tie.
+            let mut committed_fill = None;
+            let service = super::devices::advance_with_fills::<GRID, true, _>(
                 &mut super::devices::State {
                     video: &mut self.x.video,
                     pwm: &mut self.x.pwm,
@@ -3113,6 +3159,11 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
                         }
                     });
                     (md_ready, video_ready)
+                },
+                |event| {
+                    if super::pair::transfers(exec) {
+                        committed_fill = Some(event);
+                    }
                 },
             );
             #[cfg(feature = "x32-bench")]
@@ -3161,6 +3212,18 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
             let fill = service.fill;
             if let Some(first) = service.first {
                 if let Some(lanes) = first_lanes {
+                    if (first.req.master >= 5 || first.req.kind.is_write())
+                        && super::pair::transfers(exec)
+                    {
+                        self.x.pair.video_transfer(
+                            exec,
+                            &first.req,
+                            from,
+                            first.effect.data,
+                            lanes,
+                            &self.x.video,
+                        );
+                    }
                     super::pair::origin(exec, first.req.master, || {
                         video_origin(&first.req, from, first.effect.data, lanes)
                     });
@@ -3172,6 +3235,9 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
                     first.effect,
                     first.strict_access,
                 );
+            }
+            if let Some(event) = committed_fill {
+                exec.observe(|obs| obs.mars_fill(event));
             }
             if let Some((req, end)) = service.resolved {
                 self.x.pair.ready_cart(req, from, end, exec);

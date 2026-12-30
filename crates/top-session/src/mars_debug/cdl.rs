@@ -42,7 +42,7 @@ const fn sh_cpu(chip: usize, id: u16) -> ProducerDescriptor {
     }
 }
 
-const SOURCES: [ProducerDescriptor; 4] = [
+pub(super) const SOURCES: [ProducerDescriptor; 4] = [
     md_evidence::CPUS[0],
     md_evidence::CPUS[1],
     sh_cpu(0, 3),

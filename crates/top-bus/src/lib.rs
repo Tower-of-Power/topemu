@@ -1847,6 +1847,13 @@ pub trait Observer {
     const MARS_ORIGINS: bool = false;
     fn sh2_origin(&mut self, _: u8, _: observe::Sh2Origin) {}
     fn mars_video(&mut self, _: &CycleReq, _: [observe::MdCartByte; 2]) {}
+    /// Independent of CDL. Only the cartridge debugger enables this path.
+    const MARS_TRANSFERS: bool = false;
+    fn wants_mars_transfers(&self) -> bool {
+        false
+    }
+    fn mars_transfer(&mut self, _: observe::MarsTransfer) {}
+    fn mars_fill(&mut self, _: observe::MarsFill) {}
 
     /// Whether this observer wants the storage behind each bus cycle of a board that
     /// can say (`cycle_backing`). Default off, so Play and shipping observers pay nothing.

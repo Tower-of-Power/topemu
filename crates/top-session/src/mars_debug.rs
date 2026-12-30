@@ -3,10 +3,10 @@
 //!
 //! One observer carries the rules, the step and the instruction trace of both
 //! the cartridge 32X and the 32X CD. Cartridge sessions also support physical
-//! CDL. A field with none of these features active runs Play.
+//! CDL and transfer provenance. A field with no active features runs Play.
 //!
 //! Watchpoints see every data access of the processor, whether its cache answers
-//! or not. DMA is not reported. The 32X CD runs the serial driver, which also
+//! or not. DMA does not trigger CPU watchpoints. The 32X CD runs the serial driver, which also
 //! shows the bus: there a cached read that misses fills a 16-byte line, and the
 //! watch reports each read of the fill ([`READ_WATCH_NOTE`]).
 //!
@@ -19,6 +19,7 @@
 //! the 68000s and the Z80 are those the instruction consumed. One still in
 //! flight at a commit takes the rest from storage. No row holds registers.
 mod cdl;
+mod dma;
 use crate::{
     NativeSession,
     debug::{
@@ -398,6 +399,7 @@ pub(crate) struct Breakpoints<const CD: bool> {
     pub(crate) writers: Option<crate::mdcd::WordWriters>,
     trace: Option<Journal>,
     capture: RefCell<Option<Box<cdl::Capture>>>,
+    dma: Option<Box<dma::Log>>,
 }
 impl<const CD: bool> Breakpoints<CD> {
     fn source(master: u8) -> Option<SourceId> {
@@ -423,6 +425,9 @@ impl<const CD: bool> Breakpoints<CD> {
     }
 
     fn start_instruction(&mut self, master: u8, source: SourceId, pc: u32, at: u64) {
+        if let Some(log) = &mut self.dma {
+            log.pc(master, pc);
+        }
         if let Some(writers) = &mut self.writers {
             writers.pc(source, pc);
         }
@@ -448,6 +453,20 @@ impl<const CD: bool> Observer for Breakpoints<CD> {
     const SH2_DATA: bool = true;
     const PHYSICAL_EVIDENCE: bool = !CD;
     const MARS_ORIGINS: bool = !CD;
+    const MARS_TRANSFERS: bool = !CD;
+    fn wants_mars_transfers(&self) -> bool {
+        self.dma.is_some()
+    }
+    fn mars_transfer(&mut self, beat: top_core::observe::MarsTransfer) {
+        if let Some(log) = &mut self.dma {
+            log.observe(beat);
+        }
+    }
+    fn mars_fill(&mut self, fill: top_core::observe::MarsFill) {
+        if let Some(log) = &mut self.dma {
+            log.fill(fill);
+        }
+    }
     const MD_RAM_WRITES: bool = !CD;
     fn wants_physical_evidence(&self) -> bool {
         self.capture.borrow().is_some()
@@ -632,6 +651,7 @@ impl<const CD: bool> Rewind for Breakpoints<CD> {
         Option<crate::mdcd::WordWriterMark>,
         TraceMark,
         Option<Box<cdl::Mark>>,
+        Option<dma::Mark>,
     );
 
     fn mark(&mut self) -> Self::Mark {
@@ -649,10 +669,14 @@ impl<const CD: bool> Rewind for Breakpoints<CD> {
                     }
                 }),
             self.capture.get_mut().as_ref().map(|c| c.mark()),
+            self.dma.as_deref().map(dma::Log::mark),
         )
     }
 
-    fn rewind(&mut self, (writers, mark, cdl): &Self::Mark) {
+    fn rewind(&mut self, (writers, mark, cdl, dma): &Self::Mark) {
+        if let Some((log, saved)) = self.dma.as_mut().zip(*dma) {
+            log.rewind(saved);
+        }
         if let Some((c, saved)) = self.capture.get_mut().as_mut().zip(cdl.as_ref()) {
             c.rewind(saved);
         }
@@ -674,6 +698,8 @@ pub(crate) struct MarsDebugger<M: top_state::Stateful, const CD: bool = false> {
     pub(crate) ceiling: Option<Slot<M>>,
     trace: Option<TraceBuffer>,
     cdl: Option<cdl::Log>,
+    dma: Option<Box<dma::Log>>,
+    dma_segment: u64,
     access: Option<Arc<()>>,
     trace_epoch: u64,
     trace_seq: u64,
@@ -690,6 +716,7 @@ impl<M: top_state::Stateful, const CD: bool> Default for MarsDebugger<M, CD> {
                 writers: None,
                 trace: None,
                 capture: RefCell::new(None),
+                dma: None,
             },
             if CD {
                 TableKind::Exact
@@ -703,6 +730,8 @@ impl<M: top_state::Stateful, const CD: bool> Default for MarsDebugger<M, CD> {
             ceiling: None,
             trace: None,
             cdl: None,
+            dma: None,
+            dma_segment: 0,
             access: None,
             trace_epoch: 0,
             trace_seq: 0,
@@ -732,6 +761,7 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
 
     pub(crate) fn detach(&mut self) {
         self.cdl = None;
+        self.dma = None;
         self.reset_timeline();
         self.exec.obs.rules.clear();
         self.set_trace(None);
@@ -743,7 +773,7 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
 
     /// Whether the next field needs the observed run.
     pub(crate) fn active(&self) -> bool {
-        self.armed() || self.trace.is_some() || self.cdl.is_some()
+        self.armed() || self.trace.is_some() || self.cdl.is_some() || self.dma.is_some()
     }
 
     pub(crate) fn trace_config(&self) -> Option<TraceConfig> {
@@ -1072,6 +1102,10 @@ impl<const PEER: bool> MdProbeExt for NativeSession<top_core::S32xProfile<false,
             .map(crate::debug::save_window)
     }
 
+    fn md_mars_provenance(&self) -> Result<top_host_api::MdMarsProvenance, DebugError> {
+        self.mars_history()
+    }
+
     fn md_cartridge_cdl(
         &self,
         store: top_host_api::evidence::StoreId,
@@ -1114,6 +1148,16 @@ impl<const PEER: bool> Probe for NativeSession<top_core::S32xProfile<false, true
         self.admit_s32x_debug().ok()?;
         master(source).ok()?;
         watch_range(source).or_else(|| cd::watch_range(source))
+    }
+    fn transfer_provenance(&self) -> Option<&dyn top_host_api::provenance::TransferProvenance> {
+        self.admit_s32x_debug().ok()?;
+        Some(self)
+    }
+    fn transfer_provenance_mut(
+        &mut self,
+    ) -> Option<&mut dyn top_host_api::provenance::TransferProvenance> {
+        self.admit_s32x_debug().ok()?;
+        Some(self)
     }
     fn physical_evidence(&self) -> Option<&dyn top_host_api::evidence::PhysicalEvidence> {
         self.admit_s32x_debug().ok()?;
@@ -1496,6 +1540,7 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
             })?;
         if changed {
             self.staging.debugger.edited_cdl();
+            self.staging.debugger.reset_dma(self.system.cut());
             self.integrity_gate.record_outside_write();
             // The recorded inputs no longer lead to this state.
             self.port_movie = None;

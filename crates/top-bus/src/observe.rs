@@ -133,6 +133,47 @@ pub mod mars {
     pub const VECTOR: StoreId = StoreId(13);
     pub const BOOT: [StoreId; 2] = [StoreId(14), StoreId(15)];
     pub const ARRAY: [StoreId; 2] = [StoreId(16), StoreId(17)];
+    pub const FIFO: StoreId = StoreId(18);
+    pub const COMM: StoreId = StoreId(19);
+}
+
+/// Selected SH-2 DMAC channel and the controls latched for this unit.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MarsDmaUnit {
+    pub channel: u8,
+    pub control: u16,
+    pub request: u8,
+}
+
+/// Words committed by one 32X autofill, including a replaced fill's prefix.
+/// Only the low byte of the word address increments.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MarsFill {
+    pub at: u64,
+    pub page: bool,
+    pub start: u16,
+    pub words: u64,
+    pub data: u16,
+}
+
+/// One physical 32X bus strobe. A long video access has two word strobes
+/// with the same request sequence. Offset and address start at lane zero.
+#[derive(Clone, Copy, Debug)]
+pub struct MarsTransfer {
+    pub at: u64,
+    /// Physical commit edge, later than admission for buffered page writes.
+    pub commit: u64,
+    pub master: u8,
+    pub seq: u32,
+    pub address: u32,
+    pub store: StoreId,
+    pub offset: u32,
+    pub size: super::Size,
+    pub lanes: u8,
+    pub write: bool,
+    pub data: u32,
+    /// Absent for processor accesses and abandoned requests.
+    pub unit: Option<MarsDmaUnit>,
 }
 
 /// SH instruction queue movements and physical accesses. These callbacks
