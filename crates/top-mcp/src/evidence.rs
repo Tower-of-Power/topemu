@@ -416,7 +416,7 @@ fn observed_graph(prefix: &Prefix) -> AnalyzedGraph {
 pub(crate) fn v2(args: &Args, graph: bool) -> Result<bool> {
     if args.has("dialect") && !layout::is_source(args.text("format")) {
         return Err(ToolError::new(
-            "dialect requires format vasm, asl or gnu_as.",
+            "dialect requires format vasm, asl, asm68k or gnu_as.",
         ));
     }
     match args.int("version").unwrap_or(1) {
@@ -445,7 +445,7 @@ pub(crate) fn v2(args: &Args, graph: bool) -> Result<bool> {
             }) =>
         {
             Err(ToolError::new(
-                "Version 2 requires JSON and physical filters. cdl.export also accepts mesen or bizhawk and disasm.export also accepts layout, vasm, asl, gnu_as or sega2asm.",
+                "Version 2 requires JSON and physical filters. cdl.export also accepts mesen or bizhawk and disasm.export also accepts layout, vasm, asl, asm68k, gnu_as or sega2asm.",
             ))
         }
         2 if matches!(args.text("format"), Some("mesen" | "bizhawk"))

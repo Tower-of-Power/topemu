@@ -232,15 +232,141 @@ const LITERAL_Z80: [(&str, &str); 14] = [
     ("DDED56", "IM 1"),
 ];
 
+// Exact encodings in the syntax of ASM68K. `clownassembler` 2.0 assembles
+// every statement to these bytes.
+#[rustfmt::skip]
+const ASM68K: [(&str, &str); 73] = [
+    ("4E71", "NOP"),
+    ("4E75", "RTS"),
+    ("4AFC", "ILLEGAL"),
+    ("4E40", "TRAP #0"),
+    ("4E722700", "STOP #$2700"),
+    ("70FF", "MOVEQ #-1,D0"),
+    ("303C8000", "MOVE.W #$8000,D0"),
+    ("303CFFFF", "MOVE.W #$FFFF,D0"),
+    ("13FC00FF00A11100", "MOVE.B #$FF,$00A11100.L"),
+    ("23FC12345678FFFF0000", "MOVE.L #$12345678,$FFFF0000.L"),
+    ("41F900FF0200", "LEA $00FF0200.L,A0"),
+    ("43F8FFFE", "LEA $FFFFFFFE.W,A1"),
+    ("41E8FFFE", "LEA -2(A0),A0"),
+    ("41F0F8FE", "LEA -2(A0,A7.L),A0"),
+    ("31C08000", "MOVE.W D0,$FFFF8000.W"),
+    ("31F88000FF00", "MOVE.W $FFFF8000.W,$FFFFFF00.W"),
+    ("21F87FFF8000", "MOVE.L $7FFF.W,$FFFF8000.W"),
+    ("32280004", "MOVE.W 4(A0),D1"),
+    ("32300004", "MOVE.W 4(A0,D0.W),D1"),
+    ("30300000", "MOVE.W 0(A0,D0.W),D0"),
+    ("3230F8FC", "MOVE.W -4(A0,A7.L),D1"),
+    ("31B028042010", "MOVE.W 4(A0,D2.L),16(A0,D2.W)"),
+    ("48E7FFFE", "MOVEM.L D0-D7/A0-A6,-(A7)"),
+    ("4CDF7FFF", "MOVEM.L (A7)+,D0-D7/A0-A6"),
+    ("48900500", "MOVEM.W A0/A2,(A0)"),
+    ("4CB800038000", "MOVEM.W $FFFF8000.W,D0-D1"),
+    ("48E80003FFFC", "MOVEM.L D0-D1,-4(A0)"),
+    ("01080010", "MOVEP.W 16(A0),D0"),
+    ("01C8FFFE", "MOVEP.L D0,-2(A0)"),
+    ("4EB900000200", "JSR $00000200.L"),
+    ("4EB80200", "JSR $0200.W"),
+    ("4EAB0010", "JSR 16(A3)"),
+    ("0839000700A11100", "BTST.B #$07,$00A11100.L"),
+    ("0800001F", "BTST.L #$1F,D0"),
+    ("08E800070010", "BSET.B #$07,16(A0)"),
+    ("0C40FFFF", "CMPI.W #$FFFF,D0"),
+    ("0C688000FFFE", "CMPI.W #$8000,-2(A0)"),
+    ("0640FFFF", "ADDI.W #$FFFF,D0"),
+    ("04B980000000FFFF8000", "SUBI.L #$80000000,$FFFF8000.L"),
+    ("0A40FFFF", "EORI.W #$FFFF,D0"),
+    ("D040", "ADD.W D0,D0"),
+    ("D0689000", "ADD.W -28672(A0),D0"),
+    ("D1688000", "ADD.W D0,-32768(A0)"),
+    ("D0FC8000", "ADDA.W #$8000,A0"),
+    ("9BFC80000000", "SUBA.L #$80000000,A5"),
+    ("B0FC8000", "CMPA.W #$8000,A0"),
+    ("B34F", "CMPM.W (A7)+,(A1)+"),
+    ("B368FFFE", "EOR.W D1,-2(A0)"),
+    ("C109", "ABCD -(A1),-(A0)"),
+    ("5248", "ADDQ.W #1,A0"),
+    ("5F88", "SUBQ.L #7,A0"),
+    ("5078FFFE", "ADDQ.W #8,$FFFFFFFE.W"),
+    ("E548", "LSL.W #2,D0"),
+    ("E3A8", "LSL.L D1,D0"),
+    ("E098", "ROR.L #8,D0"),
+    ("E2D0", "LSR.W (A0)"),
+    ("E1E88000", "ASL.W -32768(A0)"),
+    ("80C1", "DIVU.W D1,D0"),
+    ("C1FC8000", "MULS.W #$8000,D0"),
+    ("4E56FFF0", "LINK.W A6,#-16"),
+    ("C342", "EXG D1,D2"),
+    ("C38A", "EXG D1,A2"),
+    ("4840", "SWAP D0"),
+    ("48C0", "EXT.L D0"),
+    ("4180", "CHK.W D0,D0"),
+    ("4AE8FFFF", "TAS -1(A0)"),
+    ("57F900FF0000", "SEQ $00FF0000.L"),
+    ("40F88000", "MOVE.W SR,$FFFF8000.W"),
+    ("46FC2700", "MOVE.W #$2700,SR"),
+    ("44E8FFFE", "MOVE.W -2(A0),CCR"),
+    ("4E68", "MOVE.L USP,A0"),
+    ("007C0700", "ORI.W #$0700,SR"),
+    ("023C00FE", "ANDI.B #$FE,CCR"),
+];
+// Relative operands, lost bits and operands, immediates that turn ADD into
+// ADDI, and bit numbers beyond the operand, with their listing text.
+#[rustfmt::skip]
+const LITERAL_ASM68K: [(&str, &str); 36] = [
+    ("6702", "BEQ.B"),
+    ("60000002", "BRA.W"),
+    ("61000010", "BSR.W"),
+    ("51C8FFFE", "DBF D0"),
+    ("41FA0002", "LEA"),
+    ("303B1002", "MOVE.W"),
+    ("30280000", "MOVE.W (0,A0),D0"),
+    ("01080000", "MOVEP.W (0,A0),D0"),
+    ("48E800030000", "MOVEM.L D0-D1,(0,A0)"),
+    ("103CAB01", "MOVE.B #$01,D0"),
+    ("0C00FF10", "CMPI.B #$10,D0"),
+    ("003CFF01", "ORI.B #$01,CCR"),
+    ("32300104", "MOVE.W (4,A0,D0.W),D1"),
+    ("31B000042110", "MOVE.W (4,A0,D0.W),(16,A0,D2.W)"),
+    ("31B001042010", "MOVE.W (4,A0,D0.W),(16,A0,D2.W)"),
+    ("42300204", "CLR.B (4,A0,D0.W)"),
+    ("48F000030204", "MOVEM.L D0-D1,(4,A0,D0.W)"),
+    ("48900000", "MOVEM.W #0,(A0)"),
+    ("4CDF0000", "MOVEM.L (A7)+,#0"),
+    ("08000020", "BTST.L #$20,D0"),
+    ("08100008", "BTST.B #$08,(A0)"),
+    ("08B900FF00A11100", "BCLR.B #$FF,$00A11100.L"),
+    ("D07C0001", "ADD.W #$0001,D0"),
+    ("D03C00FF", "ADD.B #$FF,D0"),
+    ("907CFFFF", "SUB.W #$FFFF,D0"),
+    ("90BC00000001", "SUB.L #$00000001,D0"),
+    ("807C8000", "OR.W #$8000,D0"),
+    ("C07C00FF", "AND.W #$00FF,D0"),
+    ("C0BCFFFFFFFF", "AND.L #$FFFFFFFF,D0"),
+    ("B07C0001", "CMP.W #$0001,D0"),
+    ("B03C0080", "CMP.B #$80,D0"),
+    ("4AFB", "DC.W $4AFB"),
+    ("A123", "DC.W $A123"),
+    ("F280", "DC.W $F280"),
+    ("42C0", "DC.W $42C0"),
+    ("5108", "DC.W $5108"),
+];
+
 type Encodings = Vec<(&'static str, &'static str)>;
 
 /// The dialects that spell out every instruction they can.
-const FULL: [Dialect; 3] = [Dialect::AslM68k, Dialect::AslZ80, Dialect::GnuM68k];
+const FULL: [Dialect; 4] = [
+    Dialect::AslM68k,
+    Dialect::AslZ80,
+    Dialect::Asm68k,
+    Dialect::GnuM68k,
+];
 
 fn encodings(dialect: Dialect) -> (Encodings, Encodings) {
     match dialect {
         Dialect::AslM68k => (ASL_68000.to_vec(), LITERAL_68000.to_vec()),
         Dialect::AslZ80 => (ASL_Z80.to_vec(), LITERAL_Z80.to_vec()),
+        Dialect::Asm68k => (ASM68K.to_vec(), LITERAL_ASM68K.to_vec()),
         Dialect::GnuM68k => (
             GNU_68000.to_vec(),
             [&LITERAL_68000[..], &LITERAL_GNU[..]].concat(),
@@ -258,6 +384,11 @@ fn framing(dialect: Dialect) -> (&'static str, char, &'static str) {
             "    dc.w $",
         ),
         Dialect::AslZ80 => ("    cpu z80\n    org 0\n", ';', "    db 0"),
+        Dialect::Asm68k => (
+            "    opt ae-,op-,os-,ow-,oz-,oaq-,osq-,omq-\n    org 0\n",
+            ';',
+            "    dc.w $",
+        ),
         Dialect::GnuM68k => (
             "    .arch 68000\n    .text\n    .org 0\n",
             '|',
@@ -420,7 +551,7 @@ fn fixture(dialect: Dialect) -> (Vec<u8>, SourceLayout) {
             0, 0x76, 0xc9, 0xf3, 0xfb, 0x08, 0xdd, 0, 0xfd, 0xcb, 0xf8, 0x46, 0xed, 0x4c, 0x18,
             0xfe,
         ],
-        Dialect::AslM68k | Dialect::AslZ80 | Dialect::GnuM68k => {
+        Dialect::AslM68k | Dialect::AslZ80 | Dialect::Asm68k | Dialect::GnuM68k => {
             let (exact, literal) = encodings(dialect);
             exact
                 .iter()
@@ -518,7 +649,9 @@ fn full_units_keep_every_byte_with_typed_odd_and_annotated_spans() {
         let note = format!("{comment} note_\n{comment}  dc.b $FF _*\n");
         assert!(source.contains(&note), "{source}");
         let data = match dialect {
-            Dialect::AslM68k => "    dc.w $0001,$FFFE\n    dc.l $FEDCBA98\n    dc.b $00\n",
+            Dialect::AslM68k | Dialect::Asm68k => {
+                "    dc.w $0001,$FFFE\n    dc.l $FEDCBA98\n    dc.b $00\n"
+            }
             Dialect::GnuM68k => "    .word 0x0001,0xFFFE\n    .long 0xFEDCBA98\n    .byte 0x00\n",
             _ => "    db 000h,001h,0FFh,0FEh\n    db 0FEh,0DCh,0BAh,098h\n    db 000h\n",
         };
@@ -537,7 +670,12 @@ fn asl_z80_units_end_with_the_address_space() {
         error.to_string(),
         "asl_z80 units hold at most 65536 bytes, not 65537"
     );
-    for dialect in [Dialect::AslM68k, Dialect::Z80Std, Dialect::GnuM68k] {
+    for dialect in [
+        Dialect::AslM68k,
+        Dialect::Z80Std,
+        Dialect::Asm68k,
+        Dialect::GnuM68k,
+    ] {
         assert!(Source::new(&long, &bytes, dialect).is_ok());
     }
 }
@@ -603,6 +741,12 @@ fn round_trip_each_installed_assembler() {
                     run(&dir, "p2bin", &["-q", "test.p", "test.bin"], &source)
                         .expect("asl is installed without p2bin");
                 })
+            }
+            // `clownassembler` warns about options that only ASM68K has.
+            Dialect::Asm68k => {
+                let args = ["-w", "-i", "test.s", "-o", "test.bin"];
+                run(&dir, "clownassembler", &args, &source)
+                    .or_else(|| run(&dir, "asm68k", &["/p", "test.s,test.bin"], &source))
             }
             Dialect::GnuM68k => run_gnu(&dir, &source),
         };

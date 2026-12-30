@@ -40,7 +40,7 @@ use alloc::{borrow::Cow, string::String};
 
 use super::{
     Data, Encode, Syntax,
-    m68k::{statement, word},
+    m68k::{has_immediate_form, statement, word},
 };
 use crate::{analyze::Isa, listing::ListingRow};
 
@@ -84,16 +84,13 @@ fn shortened(bytes: &[u8]) -> bool {
     let Some(op) = word(bytes, 0) else {
         return false;
     };
-    let arithmetic = matches!(op >> 12, 0x8 | 0x9 | 0xb | 0xc | 0xd)
-        && op & 0x013f == 0x003c
-        && op & 0x00c0 != 0x00c0;
     let quick = op & 0xf1ff == 0x203c
         && match (word(bytes, 1), word(bytes, 2)) {
             (Some(0), Some(low)) => low < 0x80,
             (Some(0xffff), Some(low)) => low >= 0xff80,
             _ => false,
         };
-    arithmetic || quick
+    has_immediate_form(op) || quick
 }
 
 fn m68k_register(name: &str) -> bool {

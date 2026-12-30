@@ -46,6 +46,14 @@ pub(super) fn statement(row: &ListingRow<'_>) -> Option<String> {
     (!(indexed || wide || no_registers)).then(|| sign_extended(text))
 }
 
+/// OR, SUB, CMP, AND and ADD of an immediate to `Dn`. Some assemblers write
+/// ORI, SUBI, CMPI, ANDI and ADDI instead.
+pub(super) fn has_immediate_form(op: u16) -> bool {
+    matches!(op >> 12, 0x8 | 0x9 | 0xb | 0xc | 0xd)
+        && op & 0x013f == 0x003c
+        && op & 0x00c0 != 0x00c0
+}
+
 /// `(0,An)` would lose its extension word. `(0,An,Xn)` keeps it.
 fn zero_displacement(text: &str) -> bool {
     text.match_indices("(0,A")

@@ -1081,9 +1081,9 @@ pub(crate) const TOOLS: &[Tool] = &[
             Param::new(
                 "format",
                 Kind::Text,
-                "json, text or asm in v1; json, layout (placement manifest), vasm, asl or gnu_as (byte-exact source) or sega2asm (Mega Drive YAML project) in v2. Defaults to json.",
+                "json, text or asm in v1; json, layout (placement manifest), vasm, asl, asm68k or gnu_as (byte-exact source) or sega2asm (Mega Drive YAML project) in v2. Defaults to json.",
             ),
-            Param::new("dialect", Kind::Text, "Required for vasm (vasmm68k_mot or vasmz80_std), asl (asl_68000 or asl_z80) and gnu_as (m68k_elf_as)."),
+            Param::new("dialect", Kind::Text, "Required for vasm (vasmm68k_mot or vasmz80_std), asl (asl_68000 or asl_z80), asm68k (asm68k_68000) and gnu_as (m68k_elf_as)."),
             Param::new("path", Kind::Text, "File for the full export."),
             Param::new(
                 "max_regions",
