@@ -571,6 +571,16 @@ pub(crate) const TOOLS: &[Tool] = &[
         crate::md::dma_provenance,
     ),
     tool(
+        "md.mars_provenance",
+        "Read retained 32X cartridge writers or FIFO drains. Enable capture with provenance.control.",
+        &[
+            Param::new("stream", Kind::Text, "writers (default) or drains."),
+            Param::new("cursor", Kind::Text, "Continuation from a page of the same stream."),
+            Param::new("limit", Kind::Integer, "Rows per page, 1 to 128 (default 64)."),
+        ],
+        crate::md::mars_provenance,
+    ),
+    tool(
         "md.svp_state",
         "Read SSP1601 registers, port latches and store sizes on an SVP cartridge.",
         &[],

@@ -553,6 +553,7 @@ impl<const PEER: bool> CoreSession for NativeSession<top_core::S32xProfile<false
             }
             HostEventKind::Reset(ResetKind::Soft) => {
                 self.system.submit_soft_reset(at).map_err(event_error)?;
+                self.staging.debugger.reset_dma(cut);
                 self.staging.debugger.clear_search();
                 Ok(())
             }
@@ -633,6 +634,7 @@ impl<const PEER: bool> CoreSession for NativeSession<top_core::S32xProfile<false
         let complete = if self.integrity_gate.check().is_ok() && self.staging.debugger.active() {
             let (outcome, complete) = crate::x32_video::debug_field(
                 &mut self.system,
+                ctl.phase,
                 &mut self.staging.debugger,
                 interval,
                 self.next_index,

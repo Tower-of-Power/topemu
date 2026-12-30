@@ -48,6 +48,41 @@ pub struct MdDmaProvenance {
     pub records: Vec<MdDmaRecord>,
 }
 
+/// Physical 32X writer and the controller state sampled for this beat.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MdMarsWriter {
+    pub transfer: crate::provenance::TransferRecord,
+    /// Latched CHCR. Absent for CPU writes and abandoned units.
+    pub control: Option<u16>,
+    /// Low two bits of the latched request selector (DRCR).
+    pub request: Option<u8>,
+    pub sampled_at: Option<Time>,
+    /// Big-endian data in the low bits, restricted to accepted bytes.
+    pub data: u32,
+}
+
+/// A successful FIFO read, including CPU reads and drains still awaiting
+/// a DMA destination. Reading a slot does not overwrite its writer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MdMarsDrain {
+    pub edge: u64,
+    pub producer: crate::evidence::ProducerId,
+    pub channel: Option<u8>,
+    pub offset: u8,
+    pub word: u16,
+}
+
+/// Bounded cartridge 32X transfer history at the retained cut.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MdMarsProvenance {
+    pub segment: crate::evidence::ContinuitySegment,
+    pub cut: Time,
+    pub counters: crate::provenance::ProvenanceCounters,
+    pub records: Vec<MdMarsWriter>,
+    pub drains: Vec<MdMarsDrain>,
+    pub drains_evicted: u64,
+}
+
 /// Execution and logical operands in MD ticks, oldest first. Master IDs 3
 /// and 4 identify the master and slave on both 32X boards. The configured
 /// trace capacity counts events here, up to 16,384. The instruction log
@@ -120,6 +155,15 @@ impl MdSvp<'_> {
 
 /// Debugger methods of the Mega Drive, Mega-CD and 32X.
 pub trait MdProbeExt: Probe {
+    /// Read cartridge 32X FIFO drains and physical writer history.
+    ///
+    /// # Errors
+    /// Unsupported on other boards, unavailable while disabled or across
+    /// an unobserved gap, refused under integrity restrictions.
+    fn md_mars_provenance(&self) -> Result<MdMarsProvenance, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Read the bounded DMA history without enabling capture or advancing time.
     ///
     /// # Errors

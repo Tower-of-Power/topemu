@@ -446,6 +446,7 @@ type LayerSinks<'a> = Option<(&'a mut dyn av::FrameSink, &'a mut dyn av::FrameSi
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn debug_field<const PEER: bool>(
     sys: &mut System<top_core::S32xProfile<false, true, PEER>>,
+    phase: top_host_api::ExecutionPhase,
     debug: &mut crate::mars_debug::MarsDebugger<S32xMachine<false, true, PEER>>,
     interval: top_core::FieldInterval,
     index: u64,
@@ -473,6 +474,7 @@ pub(crate) fn debug_field<const PEER: bool>(
                     )
                 });
                 debug.begin_cdl();
+                debug.begin_dma(sys.cut(), phase);
                 let ceiling = debug.ceiling.get_or_insert_with(|| sys.slot());
                 let out = sys.run_stoppable_video(
                     &mut debug.exec,
@@ -485,6 +487,7 @@ pub(crate) fn debug_field<const PEER: bool>(
                     &mut complete,
                 );
                 debug.commit_cdl(sys.cut().edge);
+                debug.commit_dma(sys.cut());
                 debug.commit_trace(sys);
                 if !matches!(out, RunOutcome::Reached(t) if t == next && next != end) {
                     return (out, complete);

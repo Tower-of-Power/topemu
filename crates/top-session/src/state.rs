@@ -1569,6 +1569,7 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
         self.system.set_board_filter(self.settings.board_filter());
         self.staging.prefix = None;
         self.staging.debugger.reset_timeline();
+        self.staging.debugger.reset_dma(self.system.cut());
         self.staging.saves.confirm(self.system.export_save());
 
         self.staging.layers = None;

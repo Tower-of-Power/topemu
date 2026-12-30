@@ -223,6 +223,92 @@ pub(crate) fn dma_provenance(server: &mut Server, args: &Args) -> Result<Output>
     Ok(result.into())
 }
 
+fn mars_writer(row: &top_host_api::MdMarsWriter) -> Value {
+    use crate::provenance::{cut_json, record_json};
+
+    let mut value = record_json(&row.transfer);
+    value["data"] = row.data.into();
+    if let Some(at) = row.sampled_at {
+        value["sampled_at"] = cut_json(at);
+    }
+    if let Some(control) = row.control {
+        let mode = |shift: u32| match (control >> shift) & 3 {
+            0 => "fixed",
+            1 => "increment",
+            2 => "decrement",
+            _ => "reserved",
+        };
+        let block = control & 0xc00 == 0xc00;
+        let request = match row.request {
+            _ if control & 0x200 != 0 => "auto",
+            Some(0) => "dreq",
+            Some(1) => "sci_rx",
+            Some(2) => "sci_tx",
+            _ => "unknown",
+        };
+        value["dmac"] = json!({
+            "chcr":control,
+            "request":request,
+            "width":1_u8 << ((control >> 10) & 3).min(2),
+            "block":block,
+            "source_mode":if block { "increment" } else { mode(12) },
+            "destination_mode":mode(14),
+        });
+    }
+    value
+}
+
+pub(crate) fn mars_provenance(server: &mut Server, args: &Args) -> Result<Output> {
+    use crate::provenance::{counters_json, cut_json};
+
+    let drains = match args.text("stream") {
+        None | Some("writers") => false,
+        Some("drains") => true,
+        Some(_) => return Err(ToolError::new("Expected writers or drains.")),
+    };
+    let cursor = args.text("cursor").map(dma_cursor).transpose()?;
+    let limit = usize::try_from(args.count("limit", 64, 128)?)
+        .map_err(|_| ToolError::new("Invalid DMA limit."))?;
+    let result = server.session()?.probe(move |probe| {
+        let view = probe.md_ext().ok_or(DebugError::Unsupported)?.md_mars_provenance()?;
+        let segment = view.segment.0;
+        let (base, count) = if drains {
+            (view.drains_evicted, view.drains.len())
+        } else {
+            (view.counters.evicted, view.records.len())
+        };
+        let from = if let Some((epoch, seq)) = cursor {
+            seq.checked_sub(base)
+                .and_then(|n| usize::try_from(n).ok())
+                .filter(|&n| epoch == segment && n < count)
+                .ok_or_else(|| ToolError::new("Stale DMA cursor."))?
+        } else {
+            0
+        };
+        let end = (from + limit).min(count);
+        let records = if drains {
+            view.drains[from..end].iter().enumerate().map(|(i, drain)| json!({
+                "seq":(base + (from+i) as u64).to_string(),
+                "at":cut_json(top_host_api::Time::md(drain.edge)),
+                "producer":drain.producer.0, "channel":drain.channel,
+                "offset":drain.offset, "word":drain.word,
+            })).collect::<Vec<_>>()
+        } else {
+            view.records[from..end].iter().map(mars_writer).collect()
+        };
+        let next = (end < count).then(|| format!("{segment}:{}", base + end as u64));
+        Ok(json!({
+            "schema":"topemu.md.mars-provenance/1", "cut":cut_json(view.cut),
+            "stream":if drains { "drains" } else { "writers" },
+            "segment":segment.to_string(), "counters":counters_json(view.counters, view.records.len()),
+            "drains_evicted":view.drains_evicted.to_string(),
+            "page":{"limit":limit, "returned":records.len(), "next":next},
+            "records":records,
+        }))
+    })?;
+    Ok(result.into())
+}
+
 fn svp(probe: &dyn top_host_api::Probe) -> Result<top_host_api::MdSvp<'_>> {
     Ok(probe.md_ext().ok_or(DebugError::Unsupported)?.md_svp()?)
 }

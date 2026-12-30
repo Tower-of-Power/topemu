@@ -9,6 +9,9 @@ mod fixture;
 #[path = "../../../top-session/tests/support/mars_stops.rs"]
 mod stops;
 
+#[path = "../../../top-session/tests/support/mars_dma.rs"]
+mod dma_fixture;
+
 struct Cartridge;
 
 impl Opener for Cartridge {
@@ -19,6 +22,11 @@ impl Opener for Cartridge {
             let mut cart = fixture::cartridge();
             cart[0x200..0x202].copy_from_slice(&0x60fe_u16.to_be_bytes());
             stops::serial(&cart, fixture::firmware())
+        } else if request.path == std::path::Path::new("dma") {
+            stops::serial(
+                &dma_fixture::cartridge(),
+                dma_fixture::receiver(true, 0x2600_0100, 0x2400_0100, 0x5601),
+            )
         } else {
             stops::serial(&stops::cartridge(), stops::firmware())
         };
@@ -125,4 +133,49 @@ fn cartridge_cdl_v2_freezes_the_four_cpu_cut_before_disable() {
         call(&mut server, "disasm.export", json!({"version":2})).unwrap(),
         graph
     );
+}
+
+#[test]
+fn mars_writer_and_drain_pages_share_the_retained_cut() {
+    let mut server = open("dma");
+    let tool = "md.mars_provenance";
+    let control = "provenance.control";
+    assert!(call(&mut server, tool, json!({})).is_err());
+    call(&mut server, control, json!({"action":"enable"})).unwrap();
+    assert_eq!(
+        call(&mut server, tool, json!({})).unwrap()["records"],
+        json!([])
+    );
+    call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    let first = call(&mut server, tool, json!({"limit":4})).unwrap();
+    let args = json!({"cursor":first["page"]["next"]});
+    let next = call(&mut server, tool, args.clone()).unwrap();
+    assert_eq!(next, call(&mut server, tool, args.clone()).unwrap());
+    assert_eq!(first["records"][0]["destination"]["store"], 18);
+    let read = &next["records"][0];
+    assert_eq!(read["producer"], 6);
+    assert_eq!(read["context"]["channel"], 0);
+    assert_eq!(read["dmac"]["source_mode"], "fixed");
+    assert_eq!(read["dmac"]["request"], "dreq");
+    assert_eq!(next["records"][4]["dmac"]["request"], "auto");
+    let drains = call(&mut server, tool, json!({"stream":"drains"})).unwrap();
+    assert_eq!(drains["records"][0]["at"], read["sampled_at"]);
+    assert_eq!(drains["records"][0]["word"], 0x1101);
+    let chain = call(
+        &mut server,
+        "provenance.chain",
+        json!({"store":11,"start":"256","end":"258"}),
+    )
+    .unwrap();
+    assert_eq!(chain["cut"], next["cut"]);
+    assert_eq!(chain["hops"][1]["record"]["seq"], read["seq"]);
+    for bad in [
+        json!({"stream":"raw"}),
+        json!({"limit":129}),
+        json!({"cursor":"abc"}),
+    ] {
+        assert!(call(&mut server, tool, bad).is_err());
+    }
+    call(&mut server, control, json!({"action":"clear"})).unwrap();
+    assert!(call(&mut server, tool, args).is_err());
 }

@@ -51,6 +51,7 @@ pub struct ProvenanceRecorder<'a> {
     seq_exhausted: bool,
     records: Vec<TransferRecord>,
     staged: Vec<TransferInput>,
+    pass_limit: usize,
     counters: ProvenanceCounters,
 }
 
@@ -85,7 +86,19 @@ impl<'a> ProvenanceRecorder<'a> {
         cut: Time,
         config: ProvenanceConfig,
     ) -> Result<Self, DebugError> {
-        if !config.is_valid() {
+        Self::with_pass_limit(view, segment, cut, config, Self::MAX_PASS_TRANSFERS)
+    }
+
+    // Adapters that resolve a compact event journal after rollback may
+    // retain one tick at a time and reserve less space for expanded rows.
+    pub(crate) fn with_pass_limit(
+        view: EvidenceView<'a>,
+        segment: ContinuitySegment,
+        cut: Time,
+        config: ProvenanceConfig,
+        pass_limit: usize,
+    ) -> Result<Self, DebugError> {
+        if !config.is_valid() || !(1..=Self::MAX_PASS_TRANSFERS).contains(&pass_limit) {
             return Err(DebugError::InvalidTarget);
         }
         let dictionary = EvidenceView::new(view.producers(), view.stores(), view.planes(), &[], 0)?;
@@ -97,7 +110,8 @@ impl<'a> ProvenanceRecorder<'a> {
             next_seq: 0,
             seq_exhausted: false,
             records: Vec::with_capacity(config.capacity),
-            staged: Vec::with_capacity(Self::MAX_PASS_TRANSFERS),
+            staged: Vec::with_capacity(pass_limit),
+            pass_limit,
             counters: ProvenanceCounters {
                 capacity: config.capacity as u64,
                 total_recorded: 0,
@@ -295,7 +309,7 @@ impl<T: Timebase> ProvenancePass<'_, '_, T> {
     /// or a timestamp earlier than the previous observation in this pass.
     pub fn observe(&mut self, input: TransferInput) -> Result<(), DebugError> {
         self.validate_next(&input)?;
-        if self.recorder.staged.len() == ProvenanceRecorder::MAX_PASS_TRANSFERS {
+        if self.recorder.staged.len() == self.recorder.pass_limit {
             self.cursor.dropped = self.cursor.dropped.saturating_add(1);
         } else {
             self.recorder.staged.push(input);

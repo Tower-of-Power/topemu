@@ -801,6 +801,17 @@ impl Video {
         self.regs.queue[0].map_or(u64::MAX, |w| w.at)
     }
 
+    /// The page and drain edge of an admitted SH write are immutable.
+    pub(super) fn debug_last_drain(&self) -> u64 {
+        self.regs
+            .queue
+            .iter()
+            .flatten()
+            .next_back()
+            .expect("admitted page write")
+            .at
+    }
+
     pub fn drain(&mut self) {
         let w = self.regs.queue[0].expect("buffer deadline");
         if w.page == self.regs.display {
