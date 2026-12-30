@@ -1034,8 +1034,8 @@ For a physical MD store give only the numeric `store` in `scope` and omit
 grammar. Mesen itself has no Mega Drive profile.
 
 ```text
-symbols.load   {"format":"mlb","scope":{"store":20},"space":"McdWordRam","input":"McdWordRam:0010-001F:Tiles"}
-symbols.export {"format":"mlb","scope":{"store":20},"space":"McdWordRam"}
+symbols.load   {"format":"mlb","scope":{"store":22},"space":"McdWordRam","input":"McdWordRam:0010-001F:Tiles"}
+symbols.export {"format":"mlb","scope":{"store":22},"space":"McdWordRam"}
 ```
 
 | Physical store IDs | MLB memory types in the same order |
@@ -1046,8 +1046,9 @@ symbols.export {"format":"mlb","scope":{"store":20},"space":"McdWordRam"}
 | 9, 10, 11, 12 | `MarsSdram`, `MarsFramebuffer0`, `MarsFramebuffer1`, `MarsPalette` |
 | 13, 14, 15 | `MarsVectorRom`, `MarsMasterBootRom`, `MarsSlaveBootRom` |
 | 16, 17 | `MarsMasterDataArray`, `MarsSlaveDataArray` |
-| 18, 19, 20, 21, 22 | `McdBios`, `McdPrgRam`, `McdWordRam`, `McdPcmRam`, `McdBackupRam` |
-| 23, 24, 25, 26, 27 | `SvpIram`, `SvpIrom`, `SvpRam0`, `SvpRam1`, `SvpDram` |
+| 18, 19 | `MarsDreqFifo`, `MarsComm` |
+| 20, 21, 22, 23, 24 | `McdBios`, `McdPrgRam`, `McdWordRam`, `McdPcmRam`, `McdBackupRam` |
+| 25, 26, 27, 28, 29 | `SvpIram`, `SvpIrom`, `SvpRam0`, `SvpRam1`, `SvpDram` |
 
 Offsets start at physical byte zero, including each SSP1601 bank. Word RAM
 uses the full physical array, independent of the current bank or owner.
@@ -1567,8 +1568,9 @@ Only retained bus source lanes sampled since start or clear count. Internal
 VDP copy and fill have no GEN source. `snapshot.losses` reports unavailable
 DMA capture, ring loss, unmapped sources and cartridge overflow. Ring loss
 counts cover the current provenance segment, which can predate logging.
-Cartridge 32X has no DMA capture and reports this in `losses`. Mega CD and 32X CD
-support the physical labels above but have no native CDL capture.
+Cartridge 32X reports unavailable VDP bus DMA in `losses`. Its SH-2 DMAC
+and DREQ records have no GEN flag. Mega CD and 32X CD support the physical
+labels above but have no native CDL capture.
 
 ##### Immutable source layout (`topemu.layout/1`)
 

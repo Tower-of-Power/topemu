@@ -136,14 +136,52 @@ fn cartridge_cdl_v2_freezes_the_four_cpu_cut_before_disable() {
 }
 
 #[test]
+fn md_mlb_fifo_and_comm_use_physical_byte_offsets() {
+    let mut server = open("dma");
+    for (store, space) in [(18, "MarsDreqFifo"), (19, "MarsComm")] {
+        let export = json!({"format":"mlb","space":space,"scope":{"store":store}});
+        let mut load = export.clone();
+        let text = format!("{space}:000F:End\n");
+        load["input"] = json!(text);
+        call(&mut server, "symbols.load", load.clone()).unwrap();
+        load["input"] = json!(format!("{space}:0010:Over"));
+        assert!(call(&mut server, "symbols.load", load).is_err());
+        assert_eq!(
+            call(&mut server, "symbols.export", export).unwrap()["text"],
+            text
+        );
+    }
+}
+
+#[test]
 fn bizhawk_gen_does_not_confuse_sh2_master_with_vdp_dma() {
-    let mut server = open("running");
+    let mut server = open("dma");
+    call(
+        &mut server,
+        "provenance.control",
+        json!({"action":"enable"}),
+    )
+    .unwrap();
     call(&mut server, "cdl.start", json!({})).unwrap();
     call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
     call(&mut server, "cdl.stop", json!({})).unwrap();
     let args = json!({"version":2, "format":"bizhawk"});
     let report = call(&mut server, "cdl.export", args.clone()).unwrap();
     assert_eq!(report["subtype"], "GEN");
+    let drains = call(
+        &mut server,
+        "md.mars_provenance",
+        json!({"stream":"drains"}),
+    )
+    .unwrap();
+    assert!(!drains["records"].as_array().unwrap().is_empty());
+    assert!(
+        report["losses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l["detail"] == "dma_unavailable")
+    );
     assert!(
         report["losses"]
             .as_array()
@@ -231,11 +269,11 @@ fn md_mlb_disc_boot_checks_the_installed_board_and_physical_word_ram() {
             (5, "MdVram", "FFFF"),
             (6, "MdCram", "007F"),
             (7, "MdVsram", "004F"),
-            (18, "McdBios", "1FFFF"),
-            (19, "McdPrgRam", "7FFFF"),
-            (20, "McdWordRam", "3FFFF"),
-            (21, "McdPcmRam", "FFFF"),
-            (22, "McdBackupRam", "1FFF"),
+            (20, "McdBios", "1FFFF"),
+            (21, "McdPrgRam", "7FFFF"),
+            (22, "McdWordRam", "3FFFF"),
+            (23, "McdPcmRam", "FFFF"),
+            (24, "McdBackupRam", "1FFF"),
         ] {
             let export = json!({"format":"mlb","space":space,"scope":{"store":store}});
             let mut load = export.clone();
@@ -251,6 +289,8 @@ fn md_mlb_disc_boot_checks_the_installed_board_and_physical_word_ram() {
             (9, "MarsSdram"),
             (11, "MarsFramebuffer1"),
             (17, "MarsSlaveDataArray"),
+            (18, "MarsDreqFifo"),
+            (19, "MarsComm"),
         ] {
             let export = json!({"format":"mlb","space":space,"scope":{"store":store}});
             assert_eq!(

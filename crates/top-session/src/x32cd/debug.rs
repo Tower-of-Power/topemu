@@ -193,7 +193,9 @@ impl MdProbeExt for NativeSession<S32xCd> {
     fn md_store_len(&self, id: top_host_api::evidence::StoreId) -> Option<u64> {
         use top_probe::mlb::md;
         self.admit_x32cd_inspection().ok()?;
-        if let Some(len) = crate::debug::vdp_store_len(id) {
+        if let Some(len) =
+            mars_debug::adapter_port_len(id).or_else(|| crate::debug::vdp_store_len(id))
+        {
             return Some(len);
         }
         match id {

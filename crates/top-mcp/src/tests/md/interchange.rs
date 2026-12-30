@@ -164,7 +164,7 @@ fn bizhawk_gen_dma_uses_only_retained_physical_source_lanes_since_start() {
 #[test]
 fn md_mlb_physical_round_trip_is_bounded_and_transactional() {
     let mut server = open("svp-irom");
-    let mut export = json!({"format":"mlb","space":"SvpIrom","scope":{"store":24}});
+    let mut export = json!({"format":"mlb","space":"SvpIrom","scope":{"store":26}});
     let mut load = export.clone();
     load["input"] = json!("MdPrgRom:0000:Header\nSvpIrom:07FE-07FF:Last:note\n");
     let info = call(&mut server, "symbols.load", load.clone()).unwrap();

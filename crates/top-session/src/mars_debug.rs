@@ -1086,10 +1086,16 @@ pub(crate) fn disassemble(source: SourceId, pc: u32, bytes: &[u8]) -> Option<Str
     Some(sh2::instruction(pc, u16::from_be_bytes(*word)))
 }
 
+// Both adapter compositions have eight physical FIFO words and eight COMM words.
+pub(crate) fn adapter_port_len(id: top_host_api::evidence::StoreId) -> Option<u64> {
+    use top_core::observe::mars;
+    matches!(id, mars::FIFO | mars::COMM).then_some(16)
+}
+
 impl<const PEER: bool> MdProbeExt for NativeSession<top_core::S32xProfile<false, true, PEER>> {
     fn md_store_len(&self, id: top_host_api::evidence::StoreId) -> Option<u64> {
         self.admit_s32x_debug().ok()?;
-        if let Some(len) = crate::debug::vdp_store_len(id) {
+        if let Some(len) = adapter_port_len(id).or_else(|| crate::debug::vdp_store_len(id)) {
             return Some(len);
         }
         Some(self.system.debug_mars_store(id)?.len() as u64)

@@ -5,11 +5,12 @@
 //! zero in one physical store, including the SSP1601's word-addressed memories.
 //! No bus mirrors, cartridge headers, Word RAM views or active framebuffer
 //! selectors participate. Shared stores keep their identity on combined boards.
-//! IDs 18–27 extend the cartridge dictionary for CD and SVP storage. Their
+//! IDs 20–29 extend the cartridge dictionary for CD and SVP storage. Their
 //! presence is checked against the installed machine at each operation.
 //!
 //! References (local contracts, high confidence):
-//! - `top-bus/src/observe.rs:124-136`, `top-session/src/debug/md_dma.rs:45-49`
+//! - `top-bus/src/observe.rs:124-138`, `top-session/src/debug/md_dma.rs:45-49`
+//! - `top-session/src/mars_debug/dma.rs:102-112` (DREQ FIFO and COMM)
 //! - `top-session/src/x32cd/debug.rs:19-44`, `top-mcd/src/bios.rs:10`,
 //!   `top-core/src/mcd/pcm.rs:14,67`
 //! - `top-host-api/src/debug/family/md.rs:211-221` (SVP storage order)
@@ -18,16 +19,16 @@ use super::{MlbLabel, parse, write};
 use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
 use top_bus::observe::{StoreId, mars};
 
-pub const BIOS: StoreId = StoreId(18);
-pub const PRG: StoreId = StoreId(19);
-pub const WORD: StoreId = StoreId(20);
-pub const PCM: StoreId = StoreId(21);
-pub const BRAM: StoreId = StoreId(22);
-pub const IRAM: StoreId = StoreId(23);
-pub const IROM: StoreId = StoreId(24);
-pub const RAM0: StoreId = StoreId(25);
-pub const RAM1: StoreId = StoreId(26);
-pub const DRAM: StoreId = StoreId(27);
+pub const BIOS: StoreId = StoreId(20);
+pub const PRG: StoreId = StoreId(21);
+pub const WORD: StoreId = StoreId(22);
+pub const PCM: StoreId = StoreId(23);
+pub const BRAM: StoreId = StoreId(24);
+pub const IRAM: StoreId = StoreId(25);
+pub const IROM: StoreId = StoreId(26);
+pub const RAM0: StoreId = StoreId(27);
+pub const RAM1: StoreId = StoreId(28);
+pub const DRAM: StoreId = StoreId(29);
 
 pub const DOMAINS: &[(StoreId, &str)] = &[
     (mars::PROGRAM, "MdPrgRom"),
@@ -46,6 +47,8 @@ pub const DOMAINS: &[(StoreId, &str)] = &[
     (mars::BOOT[1], "MarsSlaveBootRom"),
     (mars::ARRAY[0], "MarsMasterDataArray"),
     (mars::ARRAY[1], "MarsSlaveDataArray"),
+    (mars::FIFO, "MarsDreqFifo"),
+    (mars::COMM, "MarsComm"),
     (BIOS, "McdBios"),
     (PRG, "McdPrgRam"),
     (WORD, "McdWordRam"),
@@ -153,8 +156,10 @@ mod tests {
             assert_eq!(labels.export(store, space, 4), Ok((text, 2)));
             assert!(labels.export(store, space, 3).is_err());
         }
-        assert_eq!(stores.len(), 26);
+        assert_eq!(stores.len(), 28);
         for (store, space) in [
+            (mars::FIFO, "McdBios"),
+            (mars::COMM, "McdPrgRam"),
             (WORD, "McdPrgRam"),
             (mars::SDRAM, "McdWordRam"),
             (mars::PAGE[0], "MarsFramebuffer"),
