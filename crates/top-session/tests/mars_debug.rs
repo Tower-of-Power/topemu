@@ -1616,6 +1616,43 @@ fn only_retained_fields_and_one_reset_period_make_up_a_history() {
 }
 
 #[test]
+fn a_scheduled_reset_restarts_a_running_history_when_it_fires() {
+    use top_host_api::{HostEvent, HostEventKind, MdChainQuery, MdProbeExt, ResetKind};
+    let query = MdChainQuery::default();
+    let mut session = stops::serial(
+        &dma_fixture::copying_cartridge(),
+        dma_fixture::receiver(false, 0x2600_0100, 0x2400_0100, 0x5601),
+    );
+    session.md_set_transfer_chains(true).unwrap();
+    for _ in 0..2 {
+        assert_eq!(run(&mut session), RunOutcome::FrameDone);
+    }
+    let before = session.md_transfer_chains(&query).unwrap();
+    assert!(before.transfers > 0);
+    // In the middle of the field after the next one.
+    let at = Time::md(session.cut().edge + 1_300_000);
+    session
+        .push_event(HostEvent {
+            at: Some(at),
+            kind: HostEventKind::Reset(ResetKind::Soft),
+        })
+        .unwrap();
+    assert_eq!(session.md_transfer_chains(&query).unwrap(), before);
+    assert_eq!(run(&mut session), RunOutcome::FrameDone);
+    assert!(session.cut().edge < at.edge);
+    let waiting = session.md_transfer_chains(&query).unwrap();
+    assert_eq!(waiting.segment, before.segment);
+    assert!(waiting.transfers >= before.transfers);
+
+    assert_eq!(run(&mut session), RunOutcome::FrameDone);
+    assert!(session.cut().edge > at.edge);
+    let after = session.md_transfer_chains(&query).unwrap();
+    assert!(after.running && after.segment > before.segment);
+    let mut hops = after.chains.iter().flat_map(|chain| &chain.hops);
+    assert!(hops.all(|hop| hop.first.edge >= at.edge));
+}
+
+#[test]
 fn integrity_mode_refuses_transfer_chains() {
     use top_host_api::{MdChainQuery, MdProbeExt};
     let mut session = stops::serial(&dma_fixture::copying_cartridge(), fixture::firmware());

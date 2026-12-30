@@ -4,8 +4,8 @@
 use super::*;
 use crate::{MdSettings, mcd_cdc_fixture as fixture};
 use top_host_api::{
-    CdlConfig, MdCdcProvenance, MdDiscFiles, MdDiscFilesStatus, MdProbeExt, MdTransferChains,
-    MediaControl, TraceCpuMask,
+    CdlConfig, HostEvent, HostEventKind, MdCdcProvenance, MdDiscFiles, MdDiscFilesStatus,
+    MdProbeExt, MdTransferChains, MediaControl, TraceCpuMask,
 };
 
 type Session = NativeSession<MdCd>;
@@ -267,6 +267,57 @@ fn integrity_mode_refuses_and_discards_the_chains() {
         session.md_transfer_chains(&query),
         Err(DebugError::Unavailable)
     );
+}
+
+#[test]
+fn a_scheduled_reset_restarts_running_chains_when_it_fires() {
+    let mut session = disc();
+    session.md_set_transfer_chains(true).unwrap();
+    assert!(run(&mut session).is_none());
+    let before = chains(&session);
+    // In the middle of the field after the next one.
+    let at = Time::md(session.system.next_md_tick().edge + 1_300_000);
+    session
+        .push_event(HostEvent {
+            at: Some(at),
+            kind: HostEventKind::Reset(top_host_api::ResetKind::Soft),
+        })
+        .unwrap();
+    assert_eq!(chains(&session), before);
+    assert!(run(&mut session).is_none());
+    assert!(session.system.next_md_tick().edge < at.edge);
+    let waiting = chains(&session);
+    assert_eq!(waiting.segment, before.segment);
+    assert!(waiting.revision > before.revision);
+    assert!(run(&mut session).is_none());
+    assert!(session.system.next_md_tick().edge > at.edge);
+    let after = chains(&session);
+    assert!(after.running && after.segment > before.segment);
+    assert_eq!(after.cut, session.cut());
+}
+
+#[test]
+fn a_drive_request_that_changes_nothing_keeps_running_chains() {
+    use crate::CdSwap::{Disc, Tray};
+    let mut session = disc();
+    session.md_set_transfer_chains(true).unwrap();
+    assert!(run(&mut session).is_none());
+    // One past the last disc leaves the drive empty.
+    for (swap, changes) in [
+        (Tray(false), false),
+        (Tray(true), true),
+        (Tray(true), false),
+        (Disc(0), false),
+        (Disc(1), true),
+        (Disc(1), false),
+        (Tray(false), true),
+    ] {
+        let before = chains(&session);
+        session.apply_media_event(swap).unwrap();
+        let after = chains(&session);
+        assert_eq!(after != before, changes);
+        assert_eq!(after.segment > before.segment, changes);
+    }
 }
 
 #[test]

@@ -209,12 +209,51 @@ fn a_soft_reset_restarts_a_running_capture_and_keeps_a_frozen_one() {
     }
     let again = session.md_transfer_chains(&video).unwrap();
     check(&again);
-    assert_eq!(again.segment, after.segment);
+    // The reset fired in the first of them.
+    assert!(again.segment > after.segment);
+    assert_eq!(again.transfers, before.transfers);
 
     session.md_set_transfer_chains(false).unwrap();
     let frozen = session.md_transfer_chains(&video).unwrap();
     session.reset(ResetKind::Soft).unwrap();
     assert_eq!(session.md_transfer_chains(&video).unwrap(), frozen);
+}
+
+#[test]
+fn a_scheduled_reset_restarts_a_running_capture_when_it_fires() {
+    let video = of(MdChainStore::Vram);
+    let mut session = session(&rom());
+    let mut audio = sink();
+    session.md_set_transfer_chains(true).unwrap();
+    for _ in 0..2 {
+        field(&mut session, &mut audio);
+    }
+    let before = session.md_transfer_chains(&video).unwrap();
+    check(&before);
+    // In the middle of the field after the next one.
+    let at = Time::md(session.cut().edge + 1_300_000);
+    session
+        .push_event(HostEvent {
+            at: Some(at),
+            kind: HostEventKind::Reset(ResetKind::Soft),
+        })
+        .unwrap();
+    assert_eq!(session.md_transfer_chains(&video).unwrap(), before);
+    field(&mut session, &mut audio);
+    assert!(session.cut().edge < at.edge);
+    let waiting = session.md_transfer_chains(&video).unwrap();
+    assert_eq!(waiting.segment, before.segment);
+    check(&waiting);
+
+    // The program runs again, and nothing from before the reset is left.
+    field(&mut session, &mut audio);
+    assert!(session.cut().edge > at.edge);
+    let after = session.md_transfer_chains(&video).unwrap();
+    assert!(after.running && after.segment > before.segment);
+    check(&after);
+    assert_eq!(after.transfers, before.transfers);
+    let mut hops = after.chains.iter().flat_map(|chain| &chain.hops);
+    assert!(hops.all(|hop| hop.first.edge >= at.edge));
 }
 
 #[test]

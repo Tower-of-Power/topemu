@@ -34,7 +34,6 @@ const PAGE: usize = 256;
 /// CDC, VDP bus and copy DMA, two 68000s, two channels of two SH-2 DMACs.
 const MOVERS: usize = 9;
 
-/// What is known about the byte in one memory cell.
 /// A raw sector byte. Its disc is the same in all of a history, see
 /// [`Flow::disc`], so that an owner stays small.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -57,6 +56,7 @@ impl From<MdCdcSource> for DiscByte {
     }
 }
 
+/// What is known about the byte in one memory cell.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Owner {
     Unknown,
@@ -466,10 +466,13 @@ impl Flow {
         }
     }
 
-    /// Replay the pass and the framebuffer commits before tick `md`.
-    pub(super) fn retain(&mut self, pass: &mut Pass, md: Time, disc: Option<u32>) {
+    /// Replay the pass and the framebuffer commits before tick `md`. Returns
+    /// whether a reset started the history over on the way.
+    pub(super) fn retain(&mut self, pass: &mut Pass, md: Time, disc: Option<u32>) -> bool {
         self.disc = disc;
+        let mut restarted = false;
         for step in pass.steps.drain(..) {
+            restarted |= matches!(step, Step::Reset);
             self.apply(step);
         }
         if let Some(edge) = md.edge.checked_sub(1) {
@@ -479,6 +482,25 @@ impl Flow {
         if lost != 0 {
             self.lose(lost);
         }
+        restarted
+    }
+
+    /// Start over, as a capture opened at this point would. Writes that still
+    /// wait in the 32X VDP's buffer lose their producer.
+    fn restart(&mut self) {
+        let mut buffer = core::mem::take(&mut self.buffer);
+        for (_, effect) in buffer
+            .iter_mut()
+            .flat_map(|write| write.bytes.iter_mut().flatten())
+        {
+            *effect = Effect::Own(Owner::Unknown);
+        }
+        *self = Self {
+            disc: self.disc,
+            capacity: self.capacity,
+            buffer,
+            ..Self::new()
+        };
     }
 
     /// Any byte may have changed out of sight.
@@ -615,6 +637,7 @@ impl Flow {
             Step::PcmClear => {
                 self.planes[MdChainStore::PcmRam as usize].fill(Owner::Unknown, self.baseline);
             }
+            Step::Reset => self.restart(),
         }
     }
 

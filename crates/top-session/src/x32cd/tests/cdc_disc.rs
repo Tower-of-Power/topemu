@@ -103,6 +103,30 @@ fn disc_bytes_reach_each_store_with_their_generation() {
 }
 
 #[test]
+fn a_drive_request_that_changes_nothing_keeps_running_chains() {
+    let query = fixture::vram_chains();
+    let mut session = disc();
+    session.md_set_transfer_chains(true).unwrap();
+    let requests: [(fn(&mut Session), bool); 7] = [
+        (|session| session.set_ejected(false).unwrap(), false),
+        (|session| session.set_ejected(true).unwrap(), true),
+        (|session| session.set_ejected(true).unwrap(), false),
+        (|session| session.set_image_index(0).unwrap(), false),
+        // One past the last disc leaves the drive empty.
+        (|session| session.set_image_index(1).unwrap(), true),
+        (|session| session.set_image_index(1).unwrap(), false),
+        (|session| session.set_ejected(false).unwrap(), true),
+    ];
+    for (request, changes) in requests {
+        let before = session.md_transfer_chains(&query).unwrap();
+        request(&mut session);
+        let after = session.md_transfer_chains(&query).unwrap();
+        assert_eq!(after != before, changes);
+        assert_eq!(after.segment > before.segment, changes);
+    }
+}
+
+#[test]
 fn resets_and_disc_changes_restart_running_chains_only() {
     let query = fixture::vram_chains();
     let mut session = disc();

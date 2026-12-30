@@ -1812,8 +1812,9 @@ md.transfer_chains {"store":"vram","start":8192,"end":8224}
   `stop`, which freezes it. A frozen history keeps its `cut` and chains
   while the machine runs on. It ends with the next start, a restored state,
   a rewind or a power cycle. A debugger edit, a soft reset, a tray change or a
-  disc change restarts a running capture. There is no `clear`: `start` drops
-  the old history.
+  disc change restarts a running capture. A reset scheduled for later does so
+  when it fires, and a request for the tray state or disc already in place does
+  not. There is no `clear`: `start` drops the old history.
 - `store` selects a destination: `work_ram`, `sound_ram`, `prg_ram`,
   `word_ram`, `pcm_ram`, `vram`, `cram`, `vsram`, `sdram`, `frame0`,
   `frame1`, `palette` or `dreq_fifo`. `start` and `end` are physical byte

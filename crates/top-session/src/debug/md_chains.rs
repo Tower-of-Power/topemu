@@ -26,6 +26,8 @@
 //!    the accesses the machine really made in that order, so the replay
 //!    keeps it.
 //! 6. A PCM reset by the Sub CPU clears all of wave RAM in one step.
+//! 7. The reset button takes effect when the Main 68000 accepts it, which can
+//!    be long after a host queued it. A running history starts over there.
 //!
 //! RAM cheats change Work and Sound RAM between runs, out of the observers'
 //! sight. The bytes they set lose their owner with the next retained pass.
@@ -169,6 +171,8 @@ enum Step {
     },
     Fill(MarsFill),
     PcmClear,
+    /// The reset button took effect.
+    Reset,
 }
 
 /// Progress of one memory-to-memory `MOVE`.
@@ -409,6 +413,19 @@ impl Pass {
         }
         if let Some(slot) = mover(master) {
             self.live.moves[slot] = Move::default();
+        }
+        let button = matches!(
+            *event,
+            ProbeEvent::Accept {
+                master: 0,
+                kind: InputKind::Reset,
+                ..
+            }
+        );
+        if button {
+            // The Sub 68000 runs on, but what it has read is forgotten.
+            self.live.moves = [Move::default(); 2];
+            self.push(Step::Reset);
         }
     }
 
@@ -712,9 +729,10 @@ impl Recorder {
         }
     }
 
-    /// The debugger or a reset changed the machine outside the observed
-    /// accesses. Every known owner may be stale, so a running capture starts
-    /// over. A frozen one ended before the change.
+    /// The debugger, the drive or a reset at this cut changed the machine
+    /// outside the observed accesses. Every known owner may be stale, so a
+    /// running capture starts over. A frozen one ended before the change. A
+    /// reset queued for later restarts it from [`Pass::probe`] instead.
     pub(crate) fn disturbed(&mut self) {
         if let Some(log) = self.log.as_ref().filter(|log| log.running) {
             self.start(log.through, log.cd);
@@ -768,7 +786,10 @@ impl Recorder {
             return;
         };
         log.flow.forget(core::mem::take(&mut log.cheated.0));
-        log.flow.retain(&mut pass, md, disc);
+        if log.flow.retain(&mut pass, md, disc) {
+            self.segment = self.segment.checked_add(1).expect("chain segments");
+            log.revision = 0;
+        }
         log.pass = Some(pass);
         log.through = cut;
         log.revision += 1;

@@ -284,6 +284,15 @@ impl Rig {
         self.pass().applied(Storage::CdWaveRam as u16, &effect);
     }
 
+    fn reset(&mut self, master: u8) {
+        let at = self.at().edge;
+        self.pass().probe(&ProbeEvent::Accept {
+            master,
+            kind: InputKind::Reset,
+            at,
+        });
+    }
+
     /// Main or the VDP reads a word of 2M Word RAM.
     fn word(&mut self, master: u8, offset: u32, data: u32) {
         let at = self.at();
@@ -906,6 +915,62 @@ fn a_pcm_reset_forgets_wave_ram_in_one_step() {
         };
         assert_eq!((source.lba, source.offset), (lba, 0));
     }
+}
+
+#[test]
+fn a_reset_starts_the_history_over_where_it_fires() {
+    let mut rig = Rig::new(false);
+    rig.load(0x200, 0x400, 0x100, 2);
+    let work = of(MdChainStore::WorkRam);
+    let before = rig.view(&work);
+    assert_eq!((before.transfers, before.chains.len()), (1, 1));
+
+    // Neither the other processors nor a rewound run restart it.
+    for master in [1, SUB] {
+        rig.reset(master);
+    }
+    let (edge, mark) = (rig.edge, rig.pass().mark());
+    rig.reset(0);
+    rig.pass().rewind(&mark);
+    rig.edge = edge;
+    let kept = rig.view(&work);
+    assert_eq!(
+        (kept.segment, &kept.chains),
+        (before.segment, &before.chains)
+    );
+
+    // One pass holds transfers from both sides of the reset.
+    rig.load(0x200, 0x500, 0x200, 1);
+    rig.push(0, 0x55);
+    rig.dmac(0, (mars::FIFO, 0), (mars::PAGE[0], 4), 1);
+    rig.dmac(0, (mars::FIFO, 0), (mars::PAGE[0], 8), 1000);
+    let fired = rig.edge;
+    rig.reset(0);
+    rig.show(0x300, 0x100, 0x40, 1);
+    rig.load(0x200, 0x600, 0x300, 1);
+    let after = rig.view(&MdChainQuery::default());
+    assert!(after.running && after.segment > before.segment);
+    assert_eq!((after.revision, after.transfers), (1, 2));
+    assert_eq!(
+        briefs(&after.chains),
+        [
+            (0x300, 2, vec![COPY], origin(0x600)),
+            (0x41, 2, vec![Kind::VdpDma], End::Unresolved),
+        ]
+    );
+    let mut hops = after.chains.iter().flat_map(|chain| &chain.hops);
+    assert!(hops.all(|hop| hop.first.edge > fired));
+
+    // A framebuffer write from before it drains without a producer.
+    rig.edge += 2000;
+    let page = MdChainQuery {
+        min_hops: 0,
+        range: Some(4..10),
+        ..of(MdChainStore::Frame0)
+    };
+    let drained = rig.view(&page);
+    assert_eq!(drained.segment, after.segment);
+    assert_eq!(briefs(&drained.chains), [(4, 6, vec![], End::Unresolved)]);
 }
 
 #[test]

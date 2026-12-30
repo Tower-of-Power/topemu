@@ -117,6 +117,7 @@ impl NativeSession<MdCd> {
 
     pub(crate) fn apply_media_event(&mut self, swap: crate::CdSwap) -> Result<(), EventError> {
         let at = self.system.cut();
+        let media = (self.system.cd_tray_open(), self.system.cd_disc_index());
         match swap {
             crate::CdSwap::Port { port, device } => {
                 return crate::settings::apply_port_option(self, Some((port, device)));
@@ -132,8 +133,10 @@ impl NativeSession<MdCd> {
             }
         }
         .map_err(event_error)?;
-        // A sector number may name another disc from here on.
-        if let Some(debug) = &mut self.staging.debug {
+        // A sector number may name another disc from here on, unless the drive
+        // was already in the state asked for.
+        let changed = media != (self.system.cd_tray_open(), self.system.cd_disc_index());
+        if let Some(debug) = self.staging.debug.as_mut().filter(|_| changed) {
             debug.chains.disturbed();
         }
         if let Some(movie) = &mut self.staging.swap_movie {
@@ -674,7 +677,7 @@ impl CoreSession for NativeSession<MdCd> {
                 self.system.submit_soft_reset(at).map_err(event_error)?;
                 self.staging.swap_movie = None;
                 if let Some(debug) = &mut self.staging.debug {
-                    debug.soft_reset(self.system.cut());
+                    debug.soft_reset(self.system.cut(), at == cut);
                 }
                 Ok(())
             }

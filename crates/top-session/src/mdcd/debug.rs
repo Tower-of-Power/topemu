@@ -746,11 +746,14 @@ impl McdDebugger {
         self.reset_cdl(cut);
     }
 
-    /// The console was reset at `cut`.
-    pub(super) fn soft_reset(&mut self, cut: Time) {
+    /// A console reset was accepted at `cut`. One that does not fire `now`
+    /// restarts the chains when it does.
+    pub(super) fn soft_reset(&mut self, cut: Time, now: bool) {
         self.clear_search();
         self.reset_cdl(cut);
-        self.chains.disturbed();
+        if now {
+            self.chains.disturbed();
+        }
     }
 
     fn reset_cdl(&mut self, cut: Time) {
