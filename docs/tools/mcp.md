@@ -484,8 +484,26 @@ describes a half-open physical byte range `[start,end)`. A CPU write, a
 contiguous destination of one DMA start or a first observed program sample
 can establish an image. A sample alone proves neither execution nor a load.
 The origin gives the producer, edge, event ordinal, writer kind, initiating
-PC when known and first source span when available. `label` is reserved for
-loader evidence and currently stays null.
+PC when known and first source span when available.
+
+`label` preserves the filename requested at an observed 68000 call to
+`BIOSF_LOADFILE` ($C00552) or `BIOSF_LOADFILEX` ($C00564). It describes
+the request, without certifying the bytes or their source on disc. Capture
+must see the call and the exact system ROM entry. At entry, A0 must point
+into program RAM above the low vector area to one ASCII 8.3 name (letters,
+digits and underscores), NUL, bank byte, even-aligned four-byte offset
+and a zero list terminator. The original spelling survives later edits
+to the list. This layout comes from replacement firmware
+([U-6490](../unknowns/U-6490-ngcd-bios-load-lists.md)).
+
+Only DMA and committed CPU upload-aperture writes initiated in system
+ROM during that call receive the label. A 68000 exception or any 68000
+`Accept` event (including an interrupt or reset) clears the active request
+for subsequent writes. Earlier qualifying writes keep their captured
+filenames in their overlay receipts. Return, leaving ROM or a capture
+discontinuity also ends attribution. A nested load replaces the old
+request permanently. Unreadable or multi-file lists, direct transfers
+and samples without a writer give `null`.
 
 A replacement gets a fresh generation even when its SHA-256 matches.
 `active_ranges` shows which pieces survive at the reported cut. Status is
