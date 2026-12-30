@@ -11,7 +11,8 @@
 //! normalize widths, ignored bits and redundant prefixes, so its text is a
 //! comment unless the syntax proves that it assembles to the same bytes. The
 //! vasm dialects accept whole encodings of fixed opcodes only. The `asl`
-//! submodule holds the profile of Macro Assembler AS.
+//! submodule holds the profile of Macro Assembler AS and `asm68k` the one of
+//! ASM68K. Both share the 68000 checks in `m68k`.
 //! Rows cover one instruction or up to 16 data bytes, never cross a span,
 //! and carry their placement even when the source needs several lines.
 
@@ -26,6 +27,8 @@ use crate::{
 };
 
 mod asl;
+mod asm68k;
+mod m68k;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Dialect {
@@ -33,6 +36,7 @@ pub enum Dialect {
     Z80Std,
     AslM68k,
     AslZ80,
+    Asm68k,
 }
 
 /// One data directive and its notation for a hexadecimal value.
@@ -120,7 +124,13 @@ const STD: Syntax = Syntax {
 };
 
 impl Dialect {
-    pub const ALL: [Self; 4] = [Self::M68kMot, Self::Z80Std, Self::AslM68k, Self::AslZ80];
+    pub const ALL: [Self; 5] = [
+        Self::M68kMot,
+        Self::Z80Std,
+        Self::AslM68k,
+        Self::AslZ80,
+        Self::Asm68k,
+    ];
 
     const fn syntax(self) -> &'static Syntax {
         match self {
@@ -128,6 +138,7 @@ impl Dialect {
             Self::Z80Std => &STD,
             Self::AslM68k => &asl::M68K,
             Self::AslZ80 => &asl::Z80,
+            Self::Asm68k => &asm68k::M68K,
         }
     }
 

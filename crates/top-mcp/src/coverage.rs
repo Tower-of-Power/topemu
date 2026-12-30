@@ -26,7 +26,7 @@ use crate::{
     catalog::{self, Cpu},
     evidence,
     inspect::{hex, write_file},
-    neo_annotations,
+    layout, neo_annotations,
     server::{Output, Session},
     trace,
 };
@@ -1320,8 +1320,10 @@ pub(crate) fn disassembly(server: &mut Server, args: &Args) -> Result<Output> {
             "A CPU assembly range requires scope or md_annotations.",
         ));
     }
-    if args.has("scope") && !matches!(args.text("format"), Some("layout" | "vasm" | "asl")) {
-        return Err(ToolError::new("A scope requires asm, layout, vasm or asl."));
+    if args.has("scope") && !args.text("format").is_some_and(layout::is_unit) {
+        return Err(ToolError::new(
+            "A scope requires asm, layout, vasm, asl or asm68k.",
+        ));
     }
     if bases.is_some() && args.text("format") != Some("asm") {
         return Err(ToolError::new(

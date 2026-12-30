@@ -1234,10 +1234,10 @@ For a live assembly listing, use `disasm.export` with `format: "asm"` and
 either `scope` or `md_annotations: true`. The usual `cpu`, `address` and
 `count` select the listing (default 16 rows, maximum 4096). The result is
 readable text with names and `file:line` in comments. With neither option, the ordinary
-coverage export remains available. Version 2 `layout`, `vasm` and `asl` exports
-accept `cpu` and `scope` together for a frozen physical image. They attach
-exact user labels only where the observed producer, logical address and
-physical byte agree. Reloading names invalidates scoped pagination cursors.
+coverage export remains available. Version 2 `layout`, `vasm`, `asl` and
+`asm68k` exports accept `cpu` and `scope` together for a frozen physical image.
+They attach exact user labels only where the observed producer, logical address
+and physical byte agree. Reloading names invalidates scoped pagination cursors.
 The usual dialect and image availability limits apply. Without `scope`, a
 [Mega Drive family unit](#mega-drive-family-source-units) shows the names of
 every window of its store.
@@ -1960,8 +1960,8 @@ Omit `version` or use `1` for the formats above. On a probe that supplies
 [CDL page](cdl-v2.schema.json), or on `disasm.export` for a
 [graph page](disassembly-v2.schema.json). Unsupported probes return an
 error. V2 defaults to JSON. The optional `mesen`, `bizhawk`, `layout`, `vasm`,
-`asl` and `sega2asm` exports are described below. V1 memory, offset, length, gap and region
-options do not apply. The v1 configured range has no effect on v2.
+`asl`, `asm68k` and `sega2asm` exports are described below. V1 memory, offset,
+length, gap and region options do not apply. The v1 configured range has no effect on v2.
 
 A first request while logging freezes a view without stopping capture.
 `cdl.stop` pins the final view before dropping the log. A failed freeze
@@ -2370,7 +2370,7 @@ cartridge block.
 
 ##### Immutable source layout (`topemu.layout/1`)
 
-For deterministic, byte-exact reassembly profiles (`vasm`, `asl`),
+For deterministic, byte-exact reassembly profiles (`vasm`, `asl`, `asm68k`),
 `disasm.export` also accepts `format: "layout"` with `version: 2`:
 
 ```json
@@ -2396,8 +2396,8 @@ images exist, specify `filter.store` (and `filter.generation` if needed).
 
 ##### Mega Drive family source units
 
-`layout`, `vasm` and `asl` share these units on Mega Drive, SVP cartridges,
-Mega CD, 32X and Exact 32X CD. Select a store from the snapshot:
+`layout`, `vasm`, `asl` and `asm68k` share these units on Mega Drive, SVP
+cartridges, Mega CD, 32X and Exact 32X CD. Select a store from the snapshot:
 
 | Store | Unit | Source dialects |
 |---|---|---|
@@ -2590,6 +2590,57 @@ loss:
   extension or a byte immediate, and `MOVEM` without registers.
 - Z80 `SLL`, redundant prefixes, `ED` aliases and the undocumented halves of
   `IX` and `IY`.
+
+##### Byte-exact ASM68K source (`topemu.asm68k/1`)
+
+`format: "asm68k"` writes the 68000 units for ASM68K, the assembler of the
+Psy-Q kits, and for the compatible
+[`clownassembler`](https://github.com/Clownacy/clownassembler). The only
+`dialect` is `asm68k_68000`. Selection, digests, losses, paging, `path` and the
+size limits are the same as for vasm.
+
+```json
+{"version":2,"format":"asm68k","dialect":"asm68k_68000","filter":{"store":2},"path":"/tmp/main.s"}
+{"version":2,"format":"asm68k","dialect":"asm68k_68000","filter":{"store":3,"generation":"1048577"}}
+```
+
+Assemble a complete source file, then compare the binary with the manifest of
+the same unit. The second command is the ASM68K form:
+
+```sh
+clownassembler -w -i /tmp/main.s -o /tmp/main.bin
+asm68k /p main.s,main.bin
+```
+
+The profile was tested with `clownassembler` 2.0 (commit `9db921d38f89`), one
+opcode word at a time. The original `ASM68K.EXE` has not been run. Its options
+and syntax come from the manual, so the digest check matters most there.
+
+The source starts with `opt ae-,op-,os-,ow-,oz-,oaq-,osq-,omq-` and `org 0`.
+`ae-` stops the assembler from inserting a byte before word data at an odd
+offset. The others turn off every optimization that could shorten an
+instruction. `clownassembler` has no optimization for six of them (all but `ae`
+and `oz`) and warns that it does not recognise the option. The output is not
+affected, and `-w` hides the warnings.
+
+Literal code uses `dc.w` at even offsets and `dc.b` elsewhere. Intact typed data
+uses `dc.w` and `dc.l`. Mnemonics follow the same checks as in the AS profile,
+with displacements written as `4(A0)` and `-2(A0,D1.W)`. An encoding that would
+change stays literal, with the listing text in a comment and an
+`unverified_encoding` loss:
+
+- PC-relative operands and branches of any size, since the source starts at
+  offset zero, not at the PC.
+- Zero displacements such as `0(A0)`. The form with an index is kept.
+- Set bits that the CPU ignores in an index extension or in the high byte of a
+  byte immediate, and `MOVEM` without registers.
+- `ADD`, `SUB`, `AND`, `OR` and `CMP` with an immediate source and a data
+  register destination, which assemble to `ADDI`, `SUBI`, `ANDI`, `ORI` and
+  `CMPI`.
+- Static bit numbers above 31 for a data register or above 7 for memory.
+
+Code that a Z80, SH-2 or SSP1601 ran is never decoded as 68000 code. It stays
+literal with an `unmatched_producer` loss.
 
 ## Scripts
 

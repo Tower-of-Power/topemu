@@ -414,8 +414,10 @@ fn observed_graph(prefix: &Prefix) -> AnalyzedGraph {
 }
 
 pub(crate) fn v2(args: &Args, graph: bool) -> Result<bool> {
-    if args.has("dialect") && !matches!(args.text("format"), Some("vasm" | "asl")) {
-        return Err(ToolError::new("dialect requires format vasm or asl."));
+    if args.has("dialect") && !args.text("format").is_some_and(layout::is_source) {
+        return Err(ToolError::new(
+            "dialect requires format vasm, asl or asm68k.",
+        ));
     }
     match args.int("version").unwrap_or(1) {
         1 if ["filter", "limit", "cursor"]
@@ -438,14 +440,12 @@ pub(crate) fn v2(args: &Args, graph: bool) -> Result<bool> {
             || args.text("format").is_some_and(|format| {
                 !matches!(
                     (graph, format),
-                    (_, "json")
-                        | (false, "mesen" | "bizhawk")
-                        | (true, "layout" | "vasm" | "asl" | "sega2asm")
-                )
+                    (_, "json") | (false, "mesen" | "bizhawk") | (true, "sega2asm")
+                ) && !(graph && layout::is_unit(format))
             }) =>
         {
             Err(ToolError::new(
-                "Version 2 requires JSON and physical filters. cdl.export also accepts mesen or bizhawk and disasm.export also accepts layout, vasm, asl or sega2asm.",
+                "Version 2 requires JSON and physical filters. cdl.export also accepts mesen or bizhawk and disasm.export also accepts layout, vasm, asl, asm68k or sega2asm.",
             ))
         }
         2 if matches!(args.text("format"), Some("mesen" | "bizhawk"))
@@ -1557,7 +1557,7 @@ fn export_scope(
     if !args.has("scope") {
         return Ok(None);
     }
-    if !matches!(args.text("format"), Some("layout" | "vasm" | "asl")) {
+    if !args.text("format").is_some_and(layout::is_unit) {
         return Err(invalid_filter());
     }
     let scope = crate::symbols::checked_scope(session, args)?.scope;
@@ -2566,7 +2566,7 @@ fn analyzed_document<'a>(
 fn bind_symbols(prefix: &Prefix, args: &Args, revision: u64, effective: &mut Value) {
     if prefix.md_history.is_some()
         && revision != 0
-        && matches!(args.text("format"), Some("layout" | "vasm" | "asl"))
+        && args.text("format").is_some_and(layout::is_unit)
     {
         effective["symbol_revision"] = revision.into();
     }
@@ -2626,9 +2626,9 @@ fn export_cut(
 
 fn check_overlay_format(args: &Args, prefix: &Prefix, filter: &Filter) -> Result<()> {
     let supported = match args.text("format") {
-        None | Some("json" | "layout" | "vasm" | "asl") => true,
+        None | Some("json") => true,
         Some("sega2asm" | "bizhawk") => prefix.md_history.is_some(),
-        _ => false,
+        Some(format) => layout::is_unit(format),
     };
     if !supported
         && prefix.overlays.keys().any(|&(store, g)| {
@@ -2687,7 +2687,7 @@ pub(crate) fn export(
         (output, path.map(|_| bytes))
     } else if args.text("format") == Some("sega2asm") {
         sega2asm::export(frozen, projection, &filter, &snapshot, path.is_some())?
-    } else if let Some(format @ ("layout" | "vasm" | "asl")) = args.text("format") {
+    } else if let Some(format) = args.text("format").filter(|f| layout::is_unit(f)) {
         let (built, image) =
             build_layout(prefix, projection, &filter, scope, &session.symbols.names)?;
         if format == "layout" {

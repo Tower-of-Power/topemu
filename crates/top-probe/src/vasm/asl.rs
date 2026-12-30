@@ -31,7 +31,7 @@
 
 use alloc::{borrow::Cow, string::String};
 
-use super::{Data, Syntax};
+use super::{Data, Syntax, m68k};
 use crate::{analyze::Isa, listing::ListingRow};
 
 pub(super) const M68K: Syntax = Syntax {
@@ -44,7 +44,7 @@ pub(super) const M68K: Syntax = Syntax {
     long: Some(Data::new("dc.l", "$", "")),
     code_words: true,
     max_image: None,
-    encode: m68k,
+    encode: motorola,
 };
 
 pub(super) const Z80: Syntax = Syntax {
@@ -60,55 +60,8 @@ pub(super) const Z80: Syntax = Syntax {
     encode: z80,
 };
 
-fn m68k(row: &ListingRow<'_>) -> Option<Cow<'static, str>> {
-    let text = row.instruction.as_str();
-    let word = |at: usize| {
-        row.bytes
-            .get(2 * at..2 * at + 2)
-            .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
-    };
-    let op = word(0)?;
-    let second = word(1);
-    let last = word(row.bytes.len() / 2 - 1)?;
-    if row.relative_target.is_some() || text.starts_with("DC.W") || zero_displacement(text) {
-        return None;
-    }
-    // Brief extension words carry two scale bits and a format bit that a
-    // 68000 ignores. A MOVE can have one for each operand.
-    let ignored = |extension: u16| extension & 0x0700 != 0;
-    let indexed = if op >> 14 == 0 && (op >> 12) & 3 != 0 {
-        ((op >> 3) & 7 == 6 && second.is_some_and(ignored)) || ((op >> 6) & 7 == 6 && ignored(last))
-    } else {
-        (text.contains(".W)") || text.contains(".L)")) && ignored(last)
-    };
-    let byte_immediate =
-        (text.contains(".B ") && (op >> 12 == 0 || op & 0x3f == 0x3c)) || op >> 8 == 8;
-    let wide = byte_immediate && text.contains('#') && second.is_some_and(|value| value > 0xff);
-    let no_registers = op & 0xfb80 == 0x4880 && second == Some(0);
-    (!(indexed || wide || no_registers)).then(|| Cow::Owned(sign_extended(text)))
-}
-
-/// `(0,An)` would lose its extension word. `(0,An,Xn)` keeps it.
-fn zero_displacement(text: &str) -> bool {
-    text.match_indices("(0,A")
-        .any(|(at, found)| text.as_bytes().get(at + found.len() + 1) == Some(&b')'))
-}
-
-fn sign_extended(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 8);
-    let mut rest = text;
-    while let Some(at) = rest.find('$') {
-        let (head, tail) = rest.split_at(at + 1);
-        out.push_str(head);
-        let digits = tail.bytes().take_while(u8::is_ascii_hexdigit).count();
-        if digits == 4 && tail[4..].starts_with(".W") && tail.as_bytes()[0] >= b'8' {
-            out.push_str("FFFF");
-        }
-        out.push_str(&tail[..digits]);
-        rest = &tail[digits..];
-    }
-    out.push_str(rest);
-    out
+fn motorola(row: &ListingRow<'_>) -> Option<Cow<'static, str>> {
+    m68k::is_complete(row).then(|| Cow::Owned(m68k::sign_extended(&row.instruction)))
 }
 
 fn z80(row: &ListingRow<'_>) -> Option<Cow<'static, str>> {
