@@ -109,6 +109,78 @@ const ASL_Z80: [(&str, &str); 26] = [
     ("C9", "RET"),
 ];
 
+// Exact encodings in the syntax of GNU `as`. Binutils 2.44 and 2.47 assemble
+// every statement to these bytes.
+#[rustfmt::skip]
+const GNU_68000: [(&str, &str); 66] = [
+    ("4E71", "nop"),
+    ("4E75", "rts"),
+    ("4AFC", "illegal"),
+    ("4E40", "trap #0"),
+    ("4E722700", "stop #0x2700"),
+    ("7001", "moveq #1,%d0"),
+    ("70FF", "moveq #-1,%d0"),
+    ("303C1234", "move.w #0x1234,%d0"),
+    ("303C8000", "move.w #0x8000,%d0"),
+    ("303CFFFF", "move.w #0xFFFF,%d0"),
+    ("303C0001", "move.w #0x0001,%d0"),
+    ("103C0080", "move.b #0x80,%d0"),
+    ("203C00000080", "move.l #0x00000080,%d0"),
+    ("203CFFFFFF7F", "move.l #0xFFFFFF7F,%d0"),
+    ("203C0000FFFF", "move.l #0x0000FFFF,%d0"),
+    ("207C00000001", "movea.l #0x00000001,%a0"),
+    ("307C8000", "movea.w #0x8000,%a0"),
+    ("13FC000100A11100", "move.b #0x01,0x00A11100:l"),
+    ("23FC12345678FFFF0000", "move.l #0x12345678,0xFFFF0000:l"),
+    ("41F900FF0200", "lea 0x00FF0200:l,%a0"),
+    ("41F900000004", "lea 0x00000004:l,%a0"),
+    ("43F8FFFE", "lea 0xFFFFFFFE:w,%a1"),
+    ("31C08000", "move.w %d0,0xFFFF8000:w"),
+    ("48E7FFFE", "movem.l %d0-%d7/%a0-%a6,-(%a7)"),
+    ("4CDF7FFF", "movem.l (%a7)+,%d0-%d7/%a0-%a6"),
+    ("48E78080", "movem.l %d0/%a0,-(%a7)"),
+    ("4CA8000F0010", "movem.w (16,%a0),%d0-%d3"),
+    ("48B980010000FFFE", "movem.w %d0/%a7,0x0000FFFE:l"),
+    ("4EB900000200", "jsr 0x00000200:l"),
+    ("4EB80200", "jsr 0x0200:w"),
+    ("4EF00804", "jmp (4,%a0,%d0.l)"),
+    ("0839000000A11100", "btst.b #0x00,0x00A11100:l"),
+    ("0C400010", "cmpi.w #0x0010,%d0"),
+    ("0C40FFFF", "cmpi.w #0xFFFF,%d0"),
+    ("06408000", "addi.w #0x8000,%d0"),
+    ("068000000001", "addi.l #0x00000001,%d0"),
+    ("D0FC8000", "adda.w #0x8000,%a0"),
+    ("80FC8000", "divu.w #0x8000,%d0"),
+    ("41BC8000", "chk.w #0x8000,%d0"),
+    ("32280004", "move.w (4,%a0),%d1"),
+    ("32288000", "move.w (-32768,%a0),%d1"),
+    ("3218", "move.w (%a0)+,%d1"),
+    ("3210", "move.w (%a0),%d1"),
+    ("32300004", "move.w (4,%a0,%d0.w),%d1"),
+    ("3230F804", "move.w (4,%a0,%a7.l),%d1"),
+    ("30300000", "move.w (0,%a0,%d0.w),%d0"),
+    ("31B028042010", "move.w (4,%a0,%d2.l),(16,%a0,%d2.w)"),
+    ("5048", "addq.w #8,%a0"),
+    ("E548", "lsl.w #2,%d0"),
+    ("E0D0", "asr.w (%a0)"),
+    ("80C1", "divu.w %d1,%d0"),
+    ("4E56FFF0", "link.w %a6,#-16"),
+    ("4E5E", "unlk %a6"),
+    ("01C8FFFE", "movep.l %d0,(-2,%a0)"),
+    ("C342", "exg %d1,%d2"),
+    ("C188", "exg %d0,%a0"),
+    ("C108", "abcd -(%a0),-(%a0)"),
+    ("B308", "cmpm.b (%a0)+,(%a1)+"),
+    ("5DC0", "slt %d0"),
+    ("4AD0", "tas (%a0)"),
+    ("46FC2700", "move.w #0x2700,%sr"),
+    ("44FC001F", "move.w #0x001F,%ccr"),
+    ("40C0", "move.w %sr,%d0"),
+    ("4E68", "move.l %usp,%a0"),
+    ("007C0700", "ori.w #0x0700,%sr"),
+    ("023C00FE", "andi.b #0xFE,%ccr"),
+];
+
 // Encodings that AS would shorten, clean up or reject, with their text.
 const LITERAL_68000: [(&str, &str); 14] = [
     ("6702", "BEQ.B"),
@@ -125,6 +197,23 @@ const LITERAL_68000: [(&str, &str); 14] = [
     ("48900000", "MOVEM.W #0,(A0)"),
     ("4AFB", "DC.W $4AFB"),
     ("A123", "DC.W $A123"),
+];
+// GNU `as` also prefers another encoding for these.
+const LITERAL_GNU: [(&str, &str); 14] = [
+    ("D03C0012", "ADD.B #$12,D0"),
+    ("D07C8000", "ADD.W #$8000,D0"),
+    ("D0BC12345678", "ADD.L #$12345678,D0"),
+    ("907C0001", "SUB.W #$0001,D0"),
+    ("B07C0012", "CMP.W #$0012,D0"),
+    ("BEBC00000001", "CMP.L #$00000001,D7"),
+    ("C03C0080", "AND.B #$80,D0"),
+    ("807CFFFF", "OR.W #$FFFF,D0"),
+    ("203C00000000", "MOVE.L #$00000000,D0"),
+    ("203C0000007F", "MOVE.L #$0000007F,D0"),
+    ("2E3CFFFFFF80", "MOVE.L #$FFFFFF80,D7"),
+    ("203CFFFFFFFF", "MOVE.L #$FFFFFFFF,D0"),
+    ("4CD00000", "MOVEM.L (A0),#0"),
+    ("48A70000", "MOVEM.W #0,-(A7)"),
 ];
 const LITERAL_Z80: [(&str, &str); 14] = [
     ("18FE", "JR"),
@@ -143,13 +232,38 @@ const LITERAL_Z80: [(&str, &str); 14] = [
     ("DDED56", "IM 1"),
 ];
 
-type Encodings = &'static [(&'static str, &'static str)];
+type Encodings = Vec<(&'static str, &'static str)>;
 
-fn asl_encodings(dialect: Dialect) -> (Encodings, Encodings) {
+/// The dialects that spell out every instruction they can.
+const FULL: [Dialect; 3] = [Dialect::AslM68k, Dialect::AslZ80, Dialect::GnuM68k];
+
+fn encodings(dialect: Dialect) -> (Encodings, Encodings) {
     match dialect {
-        Dialect::AslM68k => (&ASL_68000, &LITERAL_68000),
-        Dialect::AslZ80 => (&ASL_Z80, &LITERAL_Z80),
-        _ => panic!("{} is not an AS dialect", dialect.name()),
+        Dialect::AslM68k => (ASL_68000.to_vec(), LITERAL_68000.to_vec()),
+        Dialect::AslZ80 => (ASL_Z80.to_vec(), LITERAL_Z80.to_vec()),
+        Dialect::GnuM68k => (
+            GNU_68000.to_vec(),
+            [&LITERAL_68000[..], &LITERAL_GNU[..]].concat(),
+        ),
+        _ => panic!("{} has fixed opcodes only", dialect.name()),
+    }
+}
+
+/// Header, comment character and the start of a literal instruction.
+fn framing(dialect: Dialect) -> (&'static str, char, &'static str) {
+    match dialect {
+        Dialect::AslM68k => (
+            "    cpu 68000\n    supmode on\n    padding off\n    org 0\n",
+            ';',
+            "    dc.w $",
+        ),
+        Dialect::AslZ80 => ("    cpu z80\n    org 0\n", ';', "    db 0"),
+        Dialect::GnuM68k => (
+            "    .arch 68000\n    .text\n    .org 0\n",
+            '|',
+            "    .word 0x",
+        ),
+        _ => panic!("{} has fixed opcodes only", dialect.name()),
     }
 }
 
@@ -160,24 +274,22 @@ fn hex(text: &str) -> Vec<u8> {
         .collect()
 }
 
-/// Assemble the statements that the AS fixtures may emit.
-fn asl_bytes(dialect: Dialect, source: &str) -> Vec<u8> {
-    let (exact, _) = asl_encodings(dialect);
+/// Assemble the statements that the fixtures of a full dialect may emit.
+fn statement_bytes(dialect: Dialect, source: &str) -> Vec<u8> {
+    let (exact, _) = encodings(dialect);
+    let (header, comment, _) = framing(dialect);
     let mut out = Vec::new();
-    for line in source.lines() {
-        let line = line.split(';').next().unwrap().trim();
-        if line.is_empty()
-            || line.ends_with(':')
-            || matches!(line, "org 0" | "padding off" | "supmode on")
-            || line.starts_with("cpu ")
-        {
+    // A row other than the first has no header.
+    for line in source.strip_prefix(header).unwrap_or(source).lines() {
+        let line = line.split(comment).next().unwrap().trim();
+        if line.is_empty() || line.ends_with(':') {
             continue;
         }
         let (name, values) = line.split_once(' ').unwrap_or((line, ""));
         let width = match name {
-            "db" | "dc.b" => 1,
-            "dc.w" => 2,
-            "dc.l" => 4,
+            "db" | "dc.b" | ".byte" => 1,
+            "dc.w" | ".word" => 2,
+            "dc.l" | ".long" => 4,
             _ => {
                 let known = exact.iter().find(|(_, text)| *text == line);
                 out.extend(hex(known
@@ -187,7 +299,10 @@ fn asl_bytes(dialect: Dialect, source: &str) -> Vec<u8> {
             }
         };
         for value in values.split(',') {
-            let digits = value.trim_start_matches('$').trim_end_matches('h');
+            let digits = value
+                .trim_start_matches("0x")
+                .trim_start_matches('$')
+                .trim_end_matches('h');
             let value = u32::from_str_radix(digits, 16).unwrap();
             out.extend(&value.to_be_bytes()[4 - width..]);
         }
@@ -197,8 +312,8 @@ fn asl_bytes(dialect: Dialect, source: &str) -> Vec<u8> {
 
 // Independently account for the emitted statements even without vasm on PATH.
 fn emitted_len(dialect: Dialect, source: &str) -> u64 {
-    if dialect.format() == "asl" {
-        return asl_bytes(dialect, source).len() as u64;
+    if FULL.contains(&dialect) {
+        return statement_bytes(dialect, source).len() as u64;
     }
     let mut total = 0;
     for line in source.lines() {
@@ -305,11 +420,11 @@ fn fixture(dialect: Dialect) -> (Vec<u8>, SourceLayout) {
             0, 0x76, 0xc9, 0xf3, 0xfb, 0x08, 0xdd, 0, 0xfd, 0xcb, 0xf8, 0x46, 0xed, 0x4c, 0x18,
             0xfe,
         ],
-        Dialect::AslM68k | Dialect::AslZ80 => {
-            let (exact, literal) = asl_encodings(dialect);
+        Dialect::AslM68k | Dialect::AslZ80 | Dialect::GnuM68k => {
+            let (exact, literal) = encodings(dialect);
             exact
                 .iter()
-                .chain(literal)
+                .chain(&literal)
                 .flat_map(|(bytes, _)| hex(bytes))
                 .collect()
         }
@@ -363,16 +478,10 @@ fn labels_and_comments_are_inert_and_anchored_without_alignment_fill() {
 }
 
 #[test]
-fn asl_uses_exact_statements_and_keeps_every_other_encoding_literal() {
-    for (dialect, header, data) in [
-        (
-            Dialect::AslM68k,
-            "    cpu 68000\n    supmode on\n    padding off\n    org 0\n",
-            "    dc.w $",
-        ),
-        (Dialect::AslZ80, "    cpu z80\n    org 0\n", "    db 0"),
-    ] {
-        let (exact, literal) = asl_encodings(dialect);
+fn exact_statements_are_spelled_out_and_every_other_encoding_is_literal() {
+    for dialect in FULL {
+        let (header, comment, data) = framing(dialect);
+        let (exact, literal) = encodings(dialect);
         for (encoding, text) in exact {
             let bytes = hex(encoding);
             let layout = layout(&bytes, vec![code(0, bytes.len() as u64)]);
@@ -389,27 +498,29 @@ fn asl_uses_exact_statements_and_keeps_every_other_encoding_literal() {
             assert_eq!(rows[0].fallback, Some(Fallback::UnverifiedEncoding));
             let source = rows[0].source.strip_prefix(header).unwrap();
             assert!(source.starts_with(data), "{source}");
-            assert!(source.contains(&format!(" ; {text}")), "{source}");
-            assert_eq!(asl_bytes(dialect, source), bytes);
+            assert!(source.contains(&format!(" {comment} {text}")), "{source}");
+            assert_eq!(statement_bytes(dialect, source), bytes);
         }
     }
 }
 
 #[test]
-fn asl_units_keep_every_byte_with_typed_odd_and_annotated_spans() {
-    for dialect in [Dialect::AslM68k, Dialect::AslZ80] {
+fn full_units_keep_every_byte_with_typed_odd_and_annotated_spans() {
+    for dialect in FULL {
         let (bytes, layout) = fixture(dialect);
         let source: String = render(dialect, &bytes, &layout)
             .into_iter()
             .map(|row| row.source)
             .collect();
-        assert_eq!(asl_bytes(dialect, &source), bytes);
+        assert_eq!(statement_bytes(dialect, &source), bytes);
         assert!(source.contains("_inside:\n"));
-        assert!(source.contains("; note_\n;  dc.b $FF _*\n"));
-        let data = if dialect == Dialect::AslM68k {
-            "    dc.w $0001,$FFFE\n    dc.l $FEDCBA98\n    dc.b $00\n"
-        } else {
-            "    db 000h,001h,0FFh,0FEh\n    db 0FEh,0DCh,0BAh,098h\n    db 000h\n"
+        let (_, comment, _) = framing(dialect);
+        let note = format!("{comment} note_\n{comment}  dc.b $FF _*\n");
+        assert!(source.contains(&note), "{source}");
+        let data = match dialect {
+            Dialect::AslM68k => "    dc.w $0001,$FFFE\n    dc.l $FEDCBA98\n    dc.b $00\n",
+            Dialect::GnuM68k => "    .word 0x0001,0xFFFE\n    .long 0xFEDCBA98\n    .byte 0x00\n",
+            _ => "    db 000h,001h,0FFh,0FEh\n    db 0FEh,0DCh,0BAh,098h\n    db 000h\n",
         };
         assert!(source.contains(data), "{source}");
     }
@@ -426,7 +537,7 @@ fn asl_z80_units_end_with_the_address_space() {
         error.to_string(),
         "asl_z80 units hold at most 65536 bytes, not 65537"
     );
-    for dialect in [Dialect::AslM68k, Dialect::Z80Std] {
+    for dialect in [Dialect::AslM68k, Dialect::Z80Std, Dialect::GnuM68k] {
         assert!(Source::new(&long, &bytes, dialect).is_ok());
     }
 }
@@ -449,6 +560,20 @@ fn run(dir: &Path, program: &str, args: &[&str], source: &str) -> Option<()> {
             Some(())
         }
     }
+}
+
+/// The pinned Binutils of CI are in `TOP_X32_SDK`, not on PATH.
+fn run_gnu(dir: &Path, source: &str) -> Option<()> {
+    let sdk = std::env::var("TOP_X32_SDK").map(|sdk| format!("{sdk}/bin/m68k-elf-"));
+    let installed = ["m68k-elf-", "m68k-linux-gnu-"].map(String::from);
+    let prefix = sdk.into_iter().chain(installed).find(|prefix| {
+        let args = ["-m68000", "-o", "test.o", "test.s"];
+        run(dir, &format!("{prefix}as"), &args, source).is_some()
+    })?;
+    // Both programs come in one package, so this one must exist.
+    let args = ["-O", "binary", "test.o", "test.bin"];
+    run(dir, &format!("{prefix}objcopy"), &args, source).expect("as is installed without objcopy");
+    Some(())
 }
 
 #[test]
@@ -479,6 +604,7 @@ fn round_trip_each_installed_assembler() {
                         .expect("asl is installed without p2bin");
                 })
             }
+            Dialect::GnuM68k => run_gnu(&dir, &source),
         };
         let binary = fs::read(dir.join("test.bin"));
         fs::remove_dir_all(&dir).unwrap();

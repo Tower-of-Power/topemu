@@ -432,6 +432,16 @@ pub(crate) fn export_page(
     })
 }
 
+/// Whether the export format is the assembly source of one assembler.
+pub(crate) fn is_source(format: Option<&str>) -> bool {
+    Dialect::ALL.iter().any(|d| Some(d.format()) == format)
+}
+
+/// Whether the export covers one frozen unit, as a manifest or as source.
+pub(crate) fn is_unit(format: Option<&str>) -> bool {
+    format == Some("layout") || is_source(format)
+}
+
 /// Select one profile of the assembler that the export format names.
 pub(crate) fn dialect(format: &str, name: Option<&str>) -> Result<Dialect> {
     let profiles = || {
