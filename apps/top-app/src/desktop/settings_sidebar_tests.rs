@@ -2,58 +2,70 @@
 use super::*;
 use top_ui::{accesskit::Role, game_list::System};
 
-/// A system can have a category with the same label as a global page.
-pub(super) fn click_system_tab(
+/// Open one of the console's categories. A click on the open one would
+/// fold it. A category can have the same label as a global page.
+pub(super) fn open_category(
     tree: &top_ui::accesskit::TreeUpdate,
     name: &str,
-) -> top_ui::UiEvent {
-    click_tab(tree, name, true)
+) -> Vec<top_ui::UiEvent> {
+    let (id, header) = header(tree, name, true);
+    if header.is_expanded() == Some(true) {
+        return Vec::new();
+    }
+    vec![click_node(id)]
 }
 
 fn click_page(frame: &UiFrame, name: &str) -> top_ui::UiEvent {
-    click_tab(frame.accessibility.as_ref().unwrap(), name, false)
+    click_node(header(frame.accessibility.as_ref().unwrap(), name, false).0)
 }
 
-fn click_tab(tree: &top_ui::accesskit::TreeUpdate, name: &str, system: bool) -> top_ui::UiEvent {
+fn click_node(target_node: top_ui::accesskit::NodeId) -> top_ui::UiEvent {
     use top_ui::accesskit::{Action, ActionRequest, TreeId};
-    let pages = page_list(tree);
-    let (id, _) = tree
-        .nodes
-        .iter()
-        .find(|(id, node)| {
-            node.role() == Role::Tab
-                && node.label() == Some(name)
-                && pages.children().contains(id) != system
-        })
-        .unwrap();
     top_ui::UiEvent::Accessibility(ActionRequest {
         action: Action::Click,
         target_tree: TreeId::ROOT,
-        target_node: *id,
+        target_node,
         data: None,
     })
+}
+
+fn header<'a>(
+    tree: &'a top_ui::accesskit::TreeUpdate,
+    name: &str,
+    category: bool,
+) -> (top_ui::accesskit::NodeId, &'a top_ui::accesskit::Node) {
+    let pages = page_list(tree);
+    tree.nodes
+        .iter()
+        .find(|(id, node)| {
+            node.role() == Role::DisclosureTriangle
+                && node.label() == Some(name)
+                && pages.children().contains(id) != category
+        })
+        .map(|(id, node)| (*id, node))
+        .unwrap()
 }
 
 fn page_list(tree: &top_ui::accesskit::TreeUpdate) -> &top_ui::accesskit::Node {
     &tree
         .nodes
         .iter()
-        .find(|(_, node)| node.role() == Role::TabList && node.label() == Some("Settings"))
+        .find(|(_, node)| node.role() == Role::Group && node.label() == Some("Settings"))
         .expect("settings pages")
         .1
 }
 
-/// Read the accessible list in navigation order, including offscreen systems.
-fn sidebar_tabs(frame: &UiFrame) -> Vec<(&str, bool)> {
+/// The page headers in reading order, including offscreen systems, and
+/// whether each is open.
+fn sidebar_pages(frame: &UiFrame) -> Vec<(&str, bool)> {
     let tree = frame.accessibility.as_ref().unwrap();
     page_list(tree)
         .children()
         .iter()
-        .map(|child| {
-            let (_, tab) = tree.nodes.iter().find(|(id, _)| id == child).unwrap();
-            assert_eq!(tab.role(), Role::Tab);
-            (tab.label().unwrap(), tab.is_selected().unwrap())
-        })
+        .filter_map(|child| tree.nodes.iter().find(|(id, _)| id == child))
+        // The open page's content sits between the headers.
+        .filter(|(_, node)| node.role() == Role::DisclosureTriangle)
+        .map(|(_, header)| (header.label().unwrap(), header.is_expanded().unwrap()))
         .collect()
 }
 
@@ -67,8 +79,8 @@ fn settings_sidebar_library_lists_global_pages_then_every_system() {
     let (frame, _) = flow_pass(&mut app, false, Vec::new());
     assert!(flow_node(&frame, Role::Pane, "Settings").is_some());
     assert!(flow_node(&frame, Role::Dialog, "Settings").is_none());
-    let tabs = sidebar_tabs(&frame);
-    let (general, systems) = tabs.split_at(tabs.len() - System::CATALOG.len());
+    let pages = sidebar_pages(&frame);
+    let (general, systems) = pages.split_at(pages.len() - System::CATALOG.len());
     assert_eq!(general.first(), Some(&("Library", true)));
     for label in [
         "General",
@@ -86,11 +98,14 @@ fn settings_sidebar_library_lists_global_pages_then_every_system() {
             .iter()
             .map(|system| (system.info().short, false)))
     );
+    // End moves the focus only. Enter opens the page.
+    let name = System::CATALOG.last().unwrap().info().short;
     let (last, _) = flow_pass(&mut app, false, flow_key(top_ui::Key::End));
-    assert_eq!(
-        sidebar_tabs(&last).last(),
-        Some(&(System::CATALOG.last().unwrap().info().short, true))
-    );
+    assert_eq!(sidebar_pages(&last).last(), Some(&(name, false)));
+    assert_eq!(app.settings_window.selected_system(), None);
+    flow_pass(&mut app, false, flow_key(top_ui::Key::Enter));
+    let (last, _) = flow_pass(&mut app, false, Vec::new());
+    assert_eq!(sidebar_pages(&last).last(), Some(&(name, true)));
     assert_eq!(
         app.settings_window.selected_system(),
         System::CATALOG.last().copied()
@@ -133,14 +148,14 @@ fn settings_sidebar_docks_beside_live_video_and_applies_audio_immediately() {
     assert!(video.width > 0 && video.x + video.width <= rect.x + rect.width);
     assert!(f64::from(rect.x + rect.width) <= button.x0);
     assert!(!output.commands.contains(&ShellCommand::TogglePause));
-    let tabs = sidebar_tabs(&frame);
+    let pages = sidebar_pages(&frame);
     let machine = System::MegaDrive.info().short;
-    assert_eq!(tabs.last(), Some(&(machine, true)));
+    assert_eq!(pages.last(), Some(&(machine, true)));
     for other in System::CATALOG.iter().filter(|s| **s != System::MegaDrive) {
-        assert!(!tabs.iter().any(|(label, _)| *label == other.info().short));
+        assert!(!pages.iter().any(|(label, _)| *label == other.info().short));
     }
     for name in ["Audio", "Video", "Controls"] {
-        assert!(tabs.contains(&(name, false)));
+        assert!(pages.contains(&(name, false)));
     }
     let audio = click_page(&frame, "Audio");
     flow_pass(&mut app, false, vec![audio]);
@@ -161,7 +176,7 @@ fn settings_sidebar_docks_beside_live_video_and_applies_audio_immediately() {
         game(&mut app).core.runtime.status().cut != before
     });
     let (frame, fullscreen) = flow_pass(&mut app, true, Vec::new());
-    assert!(sidebar_tabs(&frame).contains(&("Audio", true)));
+    assert!(sidebar_pages(&frame).contains(&("Audio", true)));
     assert!(fullscreen.video_rect.is_some());
     assert!(fullscreen.game_rect.unwrap().width < 1152);
     let (_, close) = flow_pass(&mut app, true, flow_key(top_ui::Key::Escape));
@@ -190,23 +205,23 @@ fn settings_sidebar_game_overrides_follow_the_paused_machine() {
     flow_pass(&mut app, false, vec![open]);
     let (frame, _) = flow_pass(&mut app, false, Vec::new());
     let machine = System::MasterSystem.info().short;
-    let tabs = sidebar_tabs(&frame);
-    assert_eq!(tabs.last(), Some(&(machine, true)));
-    assert!(!tabs.iter().any(|(label, _)| *label == "Mega Drive"));
+    let pages = sidebar_pages(&frame);
+    assert_eq!(pages.last(), Some(&(machine, true)));
+    assert!(!pages.iter().any(|(label, _)| *label == "Mega Drive"));
     assert_eq!(app.settings_window.game(), Some(key.as_str()));
     let video = click_page(&frame, "Video");
     flow_pass(&mut app, false, vec![video]);
     let (frame, _) = flow_pass(&mut app, false, Vec::new());
     assert_eq!(app.settings_window.game(), None);
-    assert!(sidebar_tabs(&frame).contains(&("Video", true)));
-    let back = flow_click(&frame, Role::Tab, machine);
+    assert!(sidebar_pages(&frame).contains(&("Video", true)));
+    let back = flow_click(&frame, Role::DisclosureTriangle, machine);
     flow_pass(&mut app, false, vec![back]);
     assert_eq!(app.settings_window.game(), Some(key.as_str()));
     assert!(paused(&mut app));
     app.close().unwrap();
     let (frame, _) = flow_pass(&mut app, false, Vec::new());
     assert_eq!(app.settings_window.game(), None);
-    assert!(sidebar_tabs(&frame).contains(&("Mega Drive", false)));
+    assert!(sidebar_pages(&frame).contains(&("Mega Drive", false)));
 }
 
 #[test]
@@ -221,8 +236,8 @@ fn settings_sidebar_hdr_separates_game_overrides_from_global_video() {
     let open = flow_click(&frame, Role::Button, "Open game settings");
     flow_pass(&mut app, false, vec![open]);
     let (frame, _) = flow_pass(&mut app, false, vec![]);
-    let video = click_system_tab(frame.accessibility.as_ref().unwrap(), "Video");
-    flow_pass(&mut app, false, vec![video]);
+    let video = open_category(frame.accessibility.as_ref().unwrap(), "Video");
+    flow_pass(&mut app, false, video);
     let (frame, _) = flow_pass(&mut app, false, vec![]);
     assert_eq!(app.settings_window.game(), Some(key.as_str()));
     for label in ["Auto HDR", "Paper white", "Peak brightness"] {
@@ -333,7 +348,7 @@ fn settings_sidebar_keeps_keyboard_and_pad_navigation_in_the_dock() {
         assert_library_settings_focus(&first);
         assert_eq!(
             first.accessibility.as_ref().unwrap().focus,
-            flow_node(&first, Role::Tab, "Library").unwrap()
+            flow_node(&first, Role::DisclosureTriangle, "Library").unwrap()
         );
     }
     let mut search = flow_key(top_ui::Key::F);
@@ -360,8 +375,8 @@ fn settings_sidebar_restores_the_category_after_switching_families() {
         flow_pass(app, false, vec![]).0
     };
     let md = select(&mut app, System::MegaDrive);
-    let audio = click_system_tab(md.accessibility.as_ref().unwrap(), "Audio");
-    flow_pass(&mut app, false, vec![audio]);
+    let audio = open_category(md.accessibility.as_ref().unwrap(), "Audio");
+    flow_pass(&mut app, false, audio);
     let tab = top_ui::settings::SettingsTab::Audio;
     assert_eq!(app.settings_window.selected_tab(), tab);
     select(&mut app, System::Channelf);
@@ -384,7 +399,7 @@ fn settings_sidebar_preserves_library_targets_and_bios_recovery() {
     let (library, _) = flow_pass(&mut app, false, vec![]);
     assert_eq!(app.settings_window.game(), Some(key.as_str()));
     assert_eq!(app.selected_settings_system(), Some(System::MasterSystem));
-    assert!(sidebar_tabs(&library).contains(&("Game settings", true)));
+    assert!(sidebar_pages(&library).contains(&("Game settings", true)));
     assert!(paused(&mut app));
     app.config.settings.auto_hdr = top_gfx::hdr::AutoHdrMode::Balanced;
     assert!(app.hdr_output_note().is_some());
@@ -398,7 +413,7 @@ fn settings_sidebar_preserves_library_targets_and_bios_recovery() {
         .open_bios_for(output.settings_opener.as_ref().unwrap(), System::MegaCd);
     let (frame, _) = flow_pass(&mut app, false, vec![]);
     assert_eq!(app.settings_window.selected_system(), Some(System::MegaCd));
-    assert!(sidebar_tabs(&frame).contains(&("BIOS", true)));
+    assert!(sidebar_pages(&frame).contains(&("BIOS", true)));
     assert!(!paused(&mut app));
     app.close().unwrap();
 }
@@ -463,10 +478,10 @@ fn settings_sidebar_hosted_core_uses_libretro_controls_and_toggles_closed() {
     ));
     open_global_controls(&mut app);
     let (frame, _) = flow_pass(&mut app, false, vec![]);
-    let tabs = sidebar_tabs(&frame);
-    assert_eq!(tabs.last(), Some(&("Core options", true)));
-    assert!(tabs.contains(&("Controls", false)));
-    assert!(!tabs.iter().any(|(label, _)| *label == "Mega Drive"));
+    let pages = sidebar_pages(&frame);
+    assert_eq!(pages.last(), Some(&("Core options", true)));
+    assert!(pages.contains(&("Controls", false)));
+    assert!(!pages.iter().any(|(label, _)| *label == "Mega Drive"));
     assert!(flow_node(&frame, Role::CheckBox, "Use global for Auto HDR").is_some());
     assert!(
         !frame
@@ -484,7 +499,7 @@ fn settings_sidebar_hosted_core_uses_libretro_controls_and_toggles_closed() {
     assert!(!app.settings_window.is_open());
     open_system_controls(&mut app, System::MegaDrive);
     let (frame, _) = flow_pass(&mut app, false, vec![]);
-    assert!(sidebar_tabs(&frame).contains(&("Controls", true)));
+    assert!(sidebar_pages(&frame).contains(&("Controls", true)));
     assert_eq!(app.selected_layout(), top_runtime::input::Layout::Libretro);
     game(&mut app).hosted = None;
     app.close().unwrap();

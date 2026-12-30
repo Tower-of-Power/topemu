@@ -256,7 +256,7 @@ fn settings(
     gallery.page([], &mut draw);
     if let Some(tab) = tab {
         let ready = gallery.page([], &mut draw);
-        gallery.page([ready.click(Role::Tab, tab)], &mut draw);
+        gallery.page([ready.click(Role::DisclosureTriangle, tab)], &mut draw);
         gallery.page([], &mut draw);
     }
     gallery.see().page([], draw)

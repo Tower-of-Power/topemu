@@ -580,11 +580,16 @@ struct OpenSettings {
     session: Option<(String, Option<String>, Option<System>)>,
     return_focus: Option<Id>,
     page: Page,
+    /// The page the shell resolved this frame's model for. A frame can take
+    /// more than one egui pass, all with that model, so a page chosen in
+    /// one pass has no options of its own until the next frame. `None` in a
+    /// dock opened after the model was built.
+    resolved: Option<Page>,
     tab: SettingsTab,
-    /// The selected page's button, the page list's one Tab stop.
+    page_fold: navigation::Fold,
+    tab_fold: navigation::Fold,
+    /// The first page header in the Tab order.
     nav: Option<Id>,
-    /// The selected category in the second list, when the page has one.
-    category_nav: Option<Id>,
     done: Option<Id>,
     /// Clicking the live picture returns controls to the player.
     game_input: bool,
@@ -894,6 +899,7 @@ impl SettingsWindow {
                 open.controls.leave();
                 open.target = None;
                 open.page = Page::Library;
+                open.unfold();
                 open.cartridge_only = false;
                 open.first_pass = true;
                 open.focus_bios = false;
@@ -918,6 +924,7 @@ impl SettingsWindow {
             open.cartridge_only = false;
             open.focus_bios = false;
             open.pinned = false;
+            open.unfold();
             open.first_pass = true;
         }
         // A library row or a failed launch may have explicitly chosen a
@@ -964,12 +971,14 @@ impl SettingsWindow {
             } else {
                 Page::Library
             },
+            resolved: None,
             target: game,
             session: None,
             return_focus: opener.ctx.memory(egui::Memory::focused).or(Some(opener.id)),
             tab: SettingsTab::General,
+            page_fold: navigation::Fold::OPENED,
+            tab_fold: navigation::Fold::OPENED,
             nav: None,
-            category_nav: None,
             done: None,
             game_input: false,
             first_pass: true,
@@ -1090,7 +1099,11 @@ impl SettingsWindow {
         };
         open.living_room = self.living_room;
         open.preload_game_in_ram = self.preload_game_in_ram;
-        open.execution = self.execution.take();
+        // The shell supplies these once per frame, not once per pass.
+        if ui.ctx().current_pass_index() == 0 {
+            open.execution = self.execution.take();
+            open.resolved = Some(open.page);
+        }
         open.draw(
             ui,
             model,
@@ -1163,29 +1176,40 @@ impl OpenSettings {
         ui.add_space(space::XS);
         self.heading(ui, model);
         let mut changes = Vec::new();
-        let previous = self.page;
         design::divider(ui, space::XS);
         let rows = if ui.available_width() < 340. { 5. } else { 3. };
         let footer =
             rows * size::CONTROL + (rows + 2.) * ui.spacing().item_spacing.y + 2. * space::SM;
         let height = (ui.available_height() - footer).max(0.);
         let body = vec2(ui.available_width(), height);
-        ui.allocate_ui_with_layout(body, Layout::left_to_right(Align::Min), |ui| {
-            if !self.cartridge_only {
-                self.navigation(ui, model, last_system_tabs, last_tab);
+        let tab = self.tab;
+        ui.allocate_ui_with_layout(body, Layout::top_down(Align::Min), |ui| {
+            // Sideways too, so a wide binding or file name stays reachable.
+            let mut pages = ScrollArea::both()
+                .id_salt(("settings pages", self.cartridge_only))
+                .min_scrolled_height(0.)
+                .auto_shrink([false, false])
+                // Lay the next pass out where this one asked to be. egui
+                // draws a pass before it advances an animation, so a key
+                // pressed during one finds its header where it no longer is.
+                .animated(false);
+            if self.cartridge_only && self.first_pass {
+                // No header scrolls the bare form into view when it opens.
+                pages = pages.scroll_offset(egui::Vec2::ZERO);
             }
-            // Let wide bindings and file names scroll without moving either list.
-            ui.vertical(|ui| {
-                ScrollArea::both()
-                    .id_salt(("settings page", self.page, self.tab))
-                    .min_scrolled_height(0.)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-                        self.draw_page(ui, model, previous, edits, &mut changes, last_system_tabs);
-                    });
+            pages.show(ui, |ui| {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                self.draw_pages(ui, model, edits, &mut changes, last_system_tabs);
             });
         });
+        // Remember a category chosen on this page. Moving to another page
+        // restores that page's own one.
+        if self.is_resolved() && self.tab != tab {
+            *last_tab = self.tab;
+            if let Page::System(system) = self.page {
+                last_system_tabs.insert(system, self.tab);
+            }
+        }
         design::divider(ui, space::XS);
         ui.horizontal_wrapped(|ui| audience_selector(ui, model.audience, edits));
         ui.horizontal_wrapped(|ui| {
@@ -1195,11 +1219,15 @@ impl OpenSettings {
         });
         let done = ui.add(design::Button::primary(&t!("settings-done")));
         self.done = Some(done.id);
-        if self.first_pass && !ui.is_sizing_pass() {
+        // After a page change, the next frame gives the focus to its header.
+        if self.first_pass && self.is_resolved() && !ui.is_sizing_pass() {
             done.request_focus();
             self.first_pass = false;
         }
         focus_ring(ui, &done);
+        if !self.is_resolved() {
+            ui.ctx().request_repaint();
+        }
         (done.clicked(), changes)
     }
 
@@ -1207,23 +1235,26 @@ impl OpenSettings {
         &mut self,
         ui: &mut Ui,
         model: &SettingsModel<'_>,
-        previous: Page,
         edits: &mut Vec<SettingsEdit>,
         changes: &mut Vec<SettingsChange>,
         last_system_tabs: &mut BTreeMap<System, SettingsTab>,
     ) {
-        if previous != self.page
+        if !self.is_resolved()
             && matches!(
                 self.page,
-                Page::System(_) | Page::Game | Page::Controls(_) | Page::Bios(_)
+                Page::System(_)
+                    | Page::Game
+                    | Page::CartridgeOnly
+                    | Page::Controls(_)
+                    | Page::Bios(_)
             )
         {
             // The host resolves the schema and overrides before layout.
             // Never show the previous scope under a newly chosen tab.
-            ui.ctx().request_repaint();
             return;
         }
         if self.game().is_some() {
+            self.draw_game(ui, model, edits, changes);
             if !self.cartridge_only
                 && let Some(system) = model.game_system
                 && self
@@ -1240,13 +1271,12 @@ impl OpenSettings {
                     self.controls.leave();
                     self.target = None;
                     self.page = Page::System(system);
+                    self.unfold();
                     self.first_pass = true;
                     last_system_tabs.insert(system, self.tab);
                     ui.ctx().request_repaint();
-                    return;
                 }
             }
-            self.draw_game(ui, model, edits, changes);
         } else if model.options.schema().is_empty()
             && self.extra_pages(model).is_empty()
             && model.systems.is_empty()
@@ -1398,6 +1428,7 @@ impl OpenSettings {
         if self.page != page {
             self.controls.leave();
             self.page = page;
+            self.unfold();
             self.focus_bios = false;
             if page != Page::Achievements {
                 self.achievements.clear_password();
@@ -1458,7 +1489,6 @@ impl OpenSettings {
             .filter(|option| self.option_visible(model, option, overrides))
             .collect();
 
-        ui.label(text::title(t!("settings-libretro-options-heading")));
         if visible.is_empty() {
             if !self.has_game_hdr(model) {
                 ui.label(RichText::new(t!("settings-page-empty")).strong());
@@ -1619,7 +1649,6 @@ impl OpenSettings {
                 }
             }
             (Page::General, _) => {
-                ui.label(text::title(SettingsTab::General.display_label()));
                 if let Some(mut enabled) = self.preload_game_in_ram {
                     let caption = t!("settings-preload-game");
                     let toggle = ui.add(design::Toggle::new(&mut enabled, &caption));
@@ -1633,7 +1662,6 @@ impl OpenSettings {
             (Page::Folders, _) => self.draw_folders(ui, model, edits, changes),
             (Page::Hotkeys, _) => self.draw_hotkeys(ui, model, edits),
             (Page::Audio, _) => {
-                ui.label(text::title(t!("settings-page-audio")));
                 if let Some(volume) = &model.master_volume {
                     master_volume_page(ui, volume, edits);
                 }
@@ -1645,7 +1673,6 @@ impl OpenSettings {
                 }
             }
             (Page::Video, _) => {
-                ui.label(text::title(t!("settings-page-video")));
                 if let Some(video) = model.video {
                     video_page(ui, video, edits);
                 }
@@ -1675,6 +1702,7 @@ impl OpenSettings {
                 }
             }
             (Page::System(system), _) => {
+                self.draw_system_page(ui, system, model, edits, changes);
                 if let Some((key, Some(title), _)) = &self.session {
                     let button = ui.button(t!("shell-toolbar-game-settings"));
                     focus_ring(ui, &button);
@@ -1682,13 +1710,11 @@ impl OpenSettings {
                         self.controls.leave();
                         self.target = Some((key.clone(), title.clone()));
                         self.page = Page::Game;
+                        self.unfold();
                         self.first_pass = true;
                         ui.ctx().request_repaint();
-                        return;
                     }
                 }
-                ui.label(text::title(system.info().short));
-                self.draw_system_page(ui, system, model, edits, changes);
             }
             (Page::Game | Page::CartridgeOnly, _) => self.draw_game(ui, model, edits, changes),
             (Page::Library, None) => {}
@@ -1702,7 +1728,6 @@ impl OpenSettings {
         edits: &mut Vec<SettingsEdit>,
         changes: &mut Vec<SettingsChange>,
     ) {
-        ui.label(text::title(t!("settings-page-folders")));
         let mut drew_bios = false;
         for (location, path) in model.folders.unwrap_or_default() {
             if *location == DataFolder::Bios
@@ -1768,7 +1793,6 @@ impl OpenSettings {
         model: &SettingsModel<'_>,
         edits: &mut Vec<SettingsEdit>,
     ) {
-        ui.label(text::title(t!("settings-page-hotkeys")));
         if let Some(playback) = model.playback {
             ui.label(text::label(t!("settings-playback-heading")));
             playback_controls(ui, playback, model.integrity_mode, edits);
@@ -1885,7 +1909,7 @@ impl OpenSettings {
         tabs
     }
 
-    fn draw_system_page(
+    fn draw_category(
         &mut self,
         ui: &mut Ui,
         system: System,
@@ -1893,10 +1917,6 @@ impl OpenSettings {
         edits: &mut Vec<SettingsEdit>,
         changes: &mut Vec<SettingsChange>,
     ) {
-        if self.category_nav.is_none() {
-            ui.label(RichText::new(t!("settings-page-empty")).strong());
-            return;
-        }
         if self.tab != SettingsTab::Controls {
             self.controls.leave();
         }
@@ -2474,13 +2494,20 @@ impl OpenSettings {
                 0.
             }
             - 2. * ui.spacing().item_spacing.x;
+        // Without room beside the control, the name takes a line of its own.
+        let beside = label_width >= 110.;
+        let label_width = if beside {
+            label_width
+        } else {
+            ui.available_width()
+        };
         let draw = |ui: &mut Ui| {
             let heading = ui
                 .allocate_ui_with_layout(
-                    vec2(label_width.max(0.), size::CONTROL),
+                    vec2(label_width, size::CONTROL),
                     Layout::top_down(Align::Min),
                     |ui| {
-                        if label_width >= 110. {
+                        if beside {
                             ui.set_width(label_width);
                             // The name's first line sits on the control's
                             // centre line.
@@ -2526,7 +2553,7 @@ impl OpenSettings {
                 }
             }
         };
-        if label_width >= 110. {
+        if beside {
             ui.horizontal_top(draw);
         } else {
             ui.vertical(draw);
@@ -3564,12 +3591,30 @@ pub(crate) fn keep_in_view(ui: &Ui, response: &Response) {
     if !response.has_focus() {
         return;
     }
-    let key = Id::unique("top-ui scrolled to focus");
-    let shown = ui.ctx().data(|data| data.get_temp::<Id>(key));
+    let shown = scrolled_to_focus(ui).map(|(id, _)| id);
     if response.gained_focus() || shown != Some(response.id) {
         response.scroll_to_me(None);
-        ui.ctx().data_mut(|data| data.insert_temp(key, response.id));
+        let last = (response.id, ui.ctx().cumulative_pass_nr());
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(scrolled_to_focus_key(), last));
     }
+}
+
+fn scrolled_to_focus_key() -> Id {
+    Id::unique("top-ui scrolled to focus")
+}
+
+/// The last widget [`keep_in_view`] scrolled to, and the pass it did it in.
+fn scrolled_to_focus(ui: &Ui) -> Option<(Id, u64)> {
+    ui.ctx()
+        .data(|data| data.get_temp::<(Id, u64)>(scrolled_to_focus_key()))
+}
+
+/// Whether a widget other than `widget` took the focus on this pass, and
+/// asked to be scrolled into view.
+fn scrolled_to_other_focus(ui: &Ui, widget: Id) -> bool {
+    scrolled_to_focus(ui)
+        .is_some_and(|(id, pass)| id != widget && pass == ui.ctx().cumulative_pass_nr())
 }
 
 impl OpenSettings {
@@ -3998,9 +4043,11 @@ impl<'m, 'a> GlobalTree<'m, 'a> {
                 session: None,
                 return_focus: None,
                 page: Page::Library,
+                resolved: None,
                 tab: SettingsTab::General,
+                page_fold: navigation::Fold::OPENED,
+                tab_fold: navigation::Fold::OPENED,
                 nav: None,
-                category_nav: None,
                 done: None,
                 game_input: false,
                 first_pass: false,

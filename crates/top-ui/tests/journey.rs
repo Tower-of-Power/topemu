@@ -1417,13 +1417,13 @@ mod settings {
     use egui::accesskit::Toggled;
     use std::collections::BTreeMap;
     use top_host_api::{
-        EnhancementClass, HostEvent, HostEventKind, OptionCategory, OptionDef, OptionSet,
-        OptionValue,
+        EnhancementClass, ExecutionProfile, HostEvent, HostEventKind, OptionCategory, OptionDef,
+        OptionSet, OptionValue,
     };
     use top_session::MdSettings;
     use top_ui::settings::{
         ApplySetting, AssignedPad, BindingEdit, BindingRow, BindingTarget, CartridgePage, Conflict,
-        ConflictChoice, ControlsPage, Folder, FolderEdit, HotkeyRow, LibraryFolders,
+        ConflictChoice, ControlsPage, ExecutionPage, Folder, FolderEdit, HotkeyRow, LibraryFolders,
         PeripheralChoice, PlayerCard, PortBindings, SettingsChange, SettingsEdit, SettingsModel,
         SettingsWindow,
     };
@@ -1463,7 +1463,23 @@ mod settings {
         }
     }
 
+    fn profile(system: System) -> ExecutionPage {
+        ExecutionPage {
+            page: system,
+            system,
+            game: None,
+            choices: vec![ExecutionProfile::Exact, ExecutionProfile::Fast],
+            selected: ExecutionProfile::Exact,
+            fast_note: None,
+            inherited: false,
+            locked: false,
+            running: false,
+            muted: false,
+        }
+    }
+
     #[derive(Default)]
+    #[allow(clippy::struct_excessive_bools)] // independent switches of a test
     struct SettingsScript {
         ui: UiScript,
         window: SettingsWindow,
@@ -1484,11 +1500,29 @@ mod settings {
         edits: Vec<SettingsEdit>,
         /// The interface's view; Player unless a test says otherwise.
         audience: top_ui::shell::Audience,
+        /// Leaves room for only a few headers above the footer.
+        short: bool,
+        systems: Vec<System>,
+        /// Consoles with options of their own. The others use `schema`.
+        own_schemas: BTreeMap<System, Schema>,
+        /// The console with an accuracy profile, and nothing else on its
+        /// General page.
+        profile: Option<System>,
+        /// Another widget asks egui for a second pass on each frame.
+        discard: bool,
+        /// Opens the global settings after the dock is drawn, as the desktop
+        /// does with its toolbar's commands.
+        open_late: bool,
+        /// The cartridge button belongs to a game of an unknown console.
+        unknown_console: bool,
     }
 
     impl SettingsScript {
         fn new() -> Self {
-            let mut s = Self::default();
+            let mut s = Self {
+                systems: vec![System::MegaDrive],
+                ..Self::default()
+            };
             s.schema.categories = s.schema.native.categories().to_vec();
             s.schema.options = s.schema.native.schema().to_vec();
             assert!(
@@ -1545,7 +1579,15 @@ mod settings {
 
         fn pass(&mut self, events: impl IntoIterator<Item = UiEvent>, capture: bool) -> State {
             let mut changes = Vec::new();
-            let state = self.ui.pass([820, 560], events, capture, |ui| {
+            let size = [820, if self.short { 320 } else { 560 }];
+            // Resolved once for all the passes of a frame, as on the desktop.
+            let system = self.window.selected_system().unwrap_or(System::MegaDrive);
+            let options = self.own_schemas.get(&system).unwrap_or(&self.schema);
+            self.window
+                .set_execution((self.profile == Some(system)).then(|| profile(system)));
+            let mut passes = 0;
+            let state = self.ui.pass(size, events, capture, |ui| {
+                passes += 1;
                 let global = ui.button("Global settings");
                 let game = ui.button("Game settings");
                 // Stands in for a refusal's button. Only drawn where used, so
@@ -1553,11 +1595,20 @@ mod settings {
                 if self.cartridge.is_some() {
                     let board = ui.button("Choose a cartridge board…");
                     if board.clicked() {
-                        self.window
-                            .open_cartridge(&board, "cafe-117".into(), "Café 117".into());
+                        let open = if self.unknown_console {
+                            SettingsWindow::open_cartridge_system
+                        } else {
+                            SettingsWindow::open_cartridge
+                        };
+                        open(
+                            &mut self.window,
+                            &board,
+                            "cafe-117".into(),
+                            "Café 117".into(),
+                        );
                     }
                 }
-                if global.clicked() {
+                if global.clicked() && !self.open_late {
                     self.window.open_global(&global);
                 }
                 if game.clicked()
@@ -1578,9 +1629,9 @@ mod settings {
                         audio_latency: None,
                         save_diagnostic_logs: None,
                         folders: None,
-                        options: &self.schema,
+                        options,
                         running_options: None,
-                        systems: &[top_ui::game_list::System::MegaDrive],
+                        systems: &self.systems,
                         game_system: Some(top_ui::game_list::System::MegaDrive),
                         video: None,
                         audio_output: None,
@@ -1607,7 +1658,14 @@ mod settings {
                     },
                 ));
                 self.games.show(ui);
+                if global.clicked() && self.open_late {
+                    self.window.open_global(&global);
+                }
+                if self.discard {
+                    ui.ctx().request_discard("another widget changed its size");
+                }
             });
+            assert!(passes == 2 || !self.discard, "egui kept the first pass");
             self.edits.extend(self.window.take_edits());
             for change in changes {
                 let values = if let Some(game) = &change.game {
@@ -1630,6 +1688,15 @@ mod settings {
             self.frame([])
         }
 
+        /// Open a section. A click on one that is open already would fold it.
+        fn open(&mut self, state: &State, name: &str) -> State {
+            let (_, header) = state.node(Role::DisclosureTriangle, name);
+            if header.is_expanded() == Some(true) {
+                return self.frame([]);
+            }
+            self.click(state, Role::DisclosureTriangle, name)
+        }
+
         fn select(&mut self, state: &State, name: &str, choice: &str) -> State {
             let menu = self.click(state, Role::ComboBox, name);
             self.click(&menu, Role::Button, choice)
@@ -1647,7 +1714,7 @@ mod settings {
         s.integrity = true; // Output gain remains available in integrity mode.
         let base = s.frame([]);
         let page = s.click(&base, Role::Button, "Global settings");
-        let audio = s.click(&page, Role::Tab, "Audio");
+        let audio = s.open(&page, "Audio");
         assert!(audio.shows("150% (+3.5 dB)"));
         assert_eq!(
             audio.node(Role::Slider, "Volume").1.min_numeric_value(),
@@ -1680,11 +1747,13 @@ mod settings {
         let game = s.click(&base, Role::Button, "Game settings");
         assert_eq!(s.window.game(), Some("cafe-117"));
         assert_eq!(
-            game.node(Role::Tab, "Mega Drive").1.is_selected(),
+            game.node(Role::DisclosureTriangle, "Mega Drive")
+                .1
+                .is_expanded(),
             Some(true)
         );
         // Choose the global page even though the game also has an Audio category.
-        let pages = game.node(Role::TabList, "Settings").1;
+        let pages = game.node(Role::Group, "Settings").1;
         let (id, _) = game
             .tree
             .nodes
@@ -1702,7 +1771,7 @@ mod settings {
         let muted = s.frame([audio.action(Role::CheckBox, "Mute", Action::Click)]);
         assert_eq!(s.edits, [SettingsEdit::AudioMuted(true)]);
         assert!(s.changes.is_empty());
-        let game = s.click(&muted, Role::Tab, "Mega Drive");
+        let game = s.click(&muted, Role::DisclosureTriangle, "Mega Drive");
         assert_eq!(s.window.game(), Some("cafe-117"));
         s.click(&game, Role::CheckBox, "Live example");
         let change = s.changes.last().unwrap();
@@ -1754,7 +1823,10 @@ mod settings {
         assert!(settings.shows(
 "The console the game runs on. Automatic reads it from the game and prefers USA, then Japan, then Europe when the game allows several. Europe runs at 50 Hz, the others at 60 Hz. Applies at next start."
 ));
-        assert_eq!(settings.tree.focus, settings.node(Role::Tab, "General").0);
+        assert_eq!(
+            settings.tree.focus,
+            settings.node(Role::DisclosureTriangle, "General").0
+        );
         let mut focused = settings;
         let region = focused.node(Role::ComboBox, "Region").0;
         for _ in 0..4 {
@@ -1782,8 +1854,8 @@ mod settings {
             assert_eq!(
                 [opened_hash.as_str(), selected.hash.as_str()],
                 [
-                    "606f0042c510a7a2c2c54547686850493e260be296d26d6ae5ffd569e42167c9",
-                    "a05336fc294dfa034050ce46245ac934785c244020457ae3ddc43c873a6d013b",
+                    "c5fcea33fcef29d95265896626010e1b33ce054e724a60704d5f95f7202e8ac1",
+                    "7e7189bbe21d479ade12ea9bb97749db090793fc640533f6994c8e81a3e8f269",
                 ],
                 "settings before and after the edit"
             );
@@ -1827,10 +1899,10 @@ mod settings {
         let mut s = SettingsScript::new();
         let base = s.frame([]);
         let opened = s.click(&base, Role::Button, "Global settings");
-        let mut page = s.click(&opened, Role::Tab, "Mega Drive");
+        let mut page = s.open(&opened, "Mega Drive");
         let options = s.schema.options.clone();
         for tab in top_ui::settings::SettingsTab::ALL {
-            page = s.click(&page, Role::Tab, tab.label());
+            page = s.open(&page, tab.label());
             // Both views fold purist and developer options (UX-A5).
             if let Some((id, _)) = page.find(Role::DisclosureTriangle, "Show advanced options") {
                 s.frame([UiEvent::Accessibility(ActionRequest {
@@ -1923,7 +1995,7 @@ mod settings {
             }
         }
         // The schema loop toggled "Live example" on; clicking it again turns it off.
-        let general = s.click(&page, Role::Tab, "General");
+        let general = s.click(&page, Role::DisclosureTriangle, "General");
         s.click(&general, Role::CheckBox, "Live example");
         assert_eq!(
             s.changes.last().unwrap().apply,
@@ -1953,9 +2025,9 @@ mod settings {
             s.audience = audience;
             let base = s.frame([]);
             let page = s.click(&base, Role::Button, "Global settings");
-            let general = s.click(&page, Role::Tab, "Mega Drive");
-            let video = s.click(&general, Role::Tab, "Video");
-            let audio = s.click(&video, Role::Tab, "Audio");
+            let general = s.open(&page, "Mega Drive");
+            let video = s.click(&general, Role::DisclosureTriangle, "Video");
+            let audio = s.click(&video, Role::DisclosureTriangle, "Audio");
             for (state, everyday, advanced) in [
                 (&general, "Region", "Console board"),
                 (&video, "Video area", "DAC profile"),
@@ -1970,7 +2042,7 @@ mod settings {
                 );
                 assert!(!state.shows(advanced), "{audience:?}: {advanced}");
             }
-            let general = s.click(&audio, Role::Tab, "General");
+            let general = s.click(&audio, Role::DisclosureTriangle, "General");
             assert!(!general.shows("Hack choice"));
             let opened = s.click(&general, Role::DisclosureTriangle, "Show advanced options");
             assert!(opened.shows("Console board"));
@@ -1986,8 +2058,8 @@ mod settings {
         let mut s = SettingsScript::new();
         let base = s.frame([]);
         let page = s.click(&base, Role::Button, "Global settings");
-        let page = s.click(&page, Role::Tab, "Mega Drive");
-        let page = s.click(&page, Role::Tab, "Audio");
+        let page = s.open(&page, "Mega Drive");
+        let page = s.click(&page, Role::DisclosureTriangle, "Audio");
         let page = s.select(&page, "Mix profile", "Sega CDX (DIN)");
         assert!(!page.shows("PSG volume"));
         s.changes.clear();
@@ -2040,7 +2112,7 @@ mod settings {
         );
         let base = s.frame([]);
         let game = s.click(&base, Role::Button, "Game settings");
-        let page = s.click(&game, Role::Tab, "Audio");
+        let page = s.click(&game, Role::DisclosureTriangle, "Audio");
         let page = s.click(&page, Role::CheckBox, "Use global for Mix profile");
         assert_eq!(s.changes.len(), 1);
         assert_eq!(
@@ -2100,7 +2172,7 @@ mod settings {
         let hacks = s.picture();
         hacks.image(
             "hacks",
-            "fc5a3bebdcd0a3e3c5529991ee5d288b51aec6b9f256916771f43d23998e4d7a",
+            "b3ab96de7b5ea3b648d50e9bfdae2e23d5e341e1a27c5877f60d5ca226eb3bd6",
         );
         assert!(hacks.shows(
             "Integrity mode is on, so settings that change how the machine is emulated are locked."
@@ -2122,7 +2194,7 @@ mod settings {
                 .any(|(_, node)| { node.role() == Role::Button && node.label() == Some("B") })
         );
         assert!(s.changes.is_empty());
-        let video = s.click(&locked, Role::Tab, "Video");
+        let video = s.click(&locked, Role::DisclosureTriangle, "Video");
         // DAC profile sits in the Player view's advanced fold (UX-A5).
         let video = s.click(&video, Role::DisclosureTriangle, "Show advanced options");
         // It changes the machine, so integrity mode locks it here too.
@@ -2162,8 +2234,8 @@ mod settings {
         assert_eq!(s.changes.last().unwrap().apply, ApplySetting::Stored);
         let closed = s.click(&pinned, Role::Button, "Done");
         let global = s.click(&closed, Role::Button, "Global settings");
-        let md = s.click(&global, Role::Tab, "Mega Drive");
-        let video = s.click(&md, Role::Tab, "Video");
+        let md = s.open(&global, "Mega Drive");
+        let video = s.click(&md, Role::DisclosureTriangle, "Video");
         s.select(&video, "Video area", "Full aperture");
         assert_eq!(s.changes.last().unwrap().apply, ApplySetting::Stored);
         assert_eq!(s.global["md_aperture"], "aperture");
@@ -2176,7 +2248,7 @@ mod settings {
         s.running_other = true;
         let base = s.frame([]);
         let game = s.click(&base, Role::Button, "Game settings");
-        let video = s.click(&game, Role::Tab, "Video");
+        let video = s.click(&game, Role::DisclosureTriangle, "Video");
         let video = s.click(&video, Role::DisclosureTriangle, "Show advanced options");
         s.select(&video, "Interlace presentation", "Weave");
         assert_eq!(
@@ -2190,98 +2262,465 @@ mod settings {
         );
     }
 
+    /// The state of a section's header, and whether it has the focus.
+    fn assert_section(state: &State, name: &str, expanded: bool, focused: bool) {
+        let (id, header) = state.node(Role::DisclosureTriangle, name);
+        assert_eq!(header.is_expanded(), Some(expanded), "{name}");
+        assert_eq!(state.tree.focus == id, focused, "{name}");
+    }
+
+    /// Half a second: longer than any scroll animation.
+    fn settle(s: &mut SettingsScript) -> State {
+        for _ in 0..30 {
+            s.frame([]);
+        }
+        s.frame([])
+    }
+
+    /// The rows between the dock's heading and its footer, where the pages
+    /// scroll.
+    fn pages_view(state: &State) -> (f64, f64) {
+        let (_, heading) = state
+            .tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Label && node.value() == Some("Settings"))
+            .unwrap();
+        let footer = state.node(Role::ComboBox, "View").1;
+        (heading.bounds().unwrap().y1, footer.bounds().unwrap().y0)
+    }
+
     #[test]
-    fn settings_vertical_lists_move_focus_and_selection_independently() {
+    fn settings_sections_open_in_place_one_at_a_time() {
         let mut s = SettingsScript::new();
         s.library = Some(folders());
         let base = s.frame([]);
         let library = s.click(&base, Role::Button, "Global settings");
-        let focused = |state: &State, name: &str| {
-            let (id, tab) = state.node(Role::Tab, name);
-            assert_eq!(state.tree.focus, id, "{name}");
-            assert_eq!(tab.is_selected(), Some(true));
-        };
-        focused(&library, "Library");
-        s.frame(key(Key::ArrowDown, Modifiers::NONE));
-        let system = s.frame([]);
-        focused(&system, "Mega Drive");
-        for (list, first, second) in [
-            ("Settings", "Library", "Mega Drive"),
-            ("Mega Drive settings", "General", "Controls"),
-        ] {
-            let tabs = system.node(Role::TabList, list).1;
-            assert_eq!(
-                tabs.orientation(),
-                Some(egui::accesskit::Orientation::Vertical)
+        assert_section(&library, "Library", true, true);
+        assert_section(&library, "Mega Drive", false, false);
+        assert!(library.shows("12 games"));
+        let system = s.click(&library, Role::DisclosureTriangle, "Mega Drive");
+        assert_section(&system, "Library", false, false);
+        assert_section(&system, "Mega Drive", true, true);
+        assert_section(&system, "General", true, false);
+        assert!(!system.shows("12 games"));
+
+        // One column: each header is under the last one, and the open
+        // category's controls are between its header and the next.
+        let bounds = |role, name| system.node(role, name).1.bounds().unwrap();
+        let header = |name| bounds(Role::DisclosureTriangle, name);
+        let region = bounds(Role::ComboBox, "Region");
+        assert!(header("Library").y1 <= header("Mega Drive").y0);
+        assert!(header("Mega Drive").y1 <= header("General").y0);
+        assert!(header("General").y1 <= region.y0);
+        assert!(region.y1 <= header("Controls").y0);
+        assert!((header("Library").x0 - header("Mega Drive").x0).abs() < 1.);
+        assert!((header("General").x0 - header("Controls").x0).abs() < 1.);
+        for name in ["Library", "Mega Drive", "General", "Controls"] {
+            assert!(
+                header(name).height() >= f64::from(top_ui::design::size::CONTROL),
+                "{name}"
             );
-            let bounds = |name| {
-                let (id, tab) = system.node(Role::Tab, name);
-                assert!(tabs.children().contains(&id));
-                tab.bounds().unwrap()
-            };
-            let (a, b) = (bounds(first), bounds(second));
-            assert!(a.y1 <= b.y0 && (a.x0 - b.x0).abs() < 1.);
-            assert!(b.x1 <= system.node(Role::ComboBox, "Region").1.bounds().unwrap().x0);
         }
+        for (list, headers) in [
+            ("Settings", ["Library", "Mega Drive"]),
+            ("Mega Drive settings", ["General", "Controls"]),
+        ] {
+            let list = system.node(Role::Group, list).1;
+            for name in headers {
+                let id = system.node(Role::DisclosureTriangle, name).0;
+                assert!(list.children().contains(&id), "{name}");
+            }
+        }
+        // Each open section's content takes the name of its header.
+        for name in ["Mega Drive", "General"] {
+            system.node(Role::Region, name);
+        }
+        assert!(system.find(Role::Region, "Library").is_none());
+
+        let controls = s.click(&system, Role::DisclosureTriangle, "Controls");
+        assert_section(&controls, "General", false, false);
+        assert_section(&controls, "Controls", true, true);
+        assert_section(&controls, "Mega Drive", true, false);
+        assert!(controls.shows("Controller 1"));
+        assert!(controls.find(Role::ComboBox, "Region").is_none());
+    }
+
+    #[test]
+    fn settings_open_headers_fold_and_open_again() {
+        let mut s = SettingsScript::new();
+        s.library = Some(folders());
+        let base = s.frame([]);
+        let library = s.click(&base, Role::Button, "Global settings");
+        let system = s.click(&library, Role::DisclosureTriangle, "Mega Drive");
+        let video = s.click(&system, Role::DisclosureTriangle, "Video");
+        assert!(video.shows("Video area"));
+        // Enter and Space press the focused header, as a click does.
+        s.frame(key(Key::Enter, Modifiers::NONE));
+        let folded = s.frame([]);
+        assert_section(&folded, "Video", false, true);
+        assert_section(&folded, "Mega Drive", true, false);
+        assert!(!folded.shows("Video area"));
+        s.frame(key(Key::Space, Modifiers::NONE));
+        let video = s.frame([]);
+        assert_section(&video, "Video", true, true);
+        assert!(video.shows("Video area"));
+
+        let folded = s.click(&video, Role::DisclosureTriangle, "Mega Drive");
+        assert_section(&folded, "Mega Drive", false, true);
+        assert!(folded.find(Role::DisclosureTriangle, "Video").is_none());
+        // The page comes back with the category the player had open.
+        let video = s.click(&folded, Role::DisclosureTriangle, "Mega Drive");
+        assert_section(&video, "Video", true, false);
+        let library = s.click(&video, Role::DisclosureTriangle, "Library");
+        let video = s.click(&library, Role::DisclosureTriangle, "Mega Drive");
+        assert_section(&video, "Video", true, false);
+        assert!(s.changes.is_empty() && s.edits.is_empty());
+    }
+
+    #[test]
+    fn settings_arrows_move_between_headers_and_leave_the_open_one() {
+        let mut s = SettingsScript::new();
+        s.library = Some(folders());
+        let base = s.frame([]);
+        let library = s.click(&base, Role::Button, "Global settings");
+        assert_section(&library, "Library", true, true);
+        s.frame(key(Key::ArrowDown, Modifiers::NONE));
+        let moved = s.frame([]);
+        assert_section(&moved, "Library", true, false);
+        assert_section(&moved, "Mega Drive", false, true);
+        s.frame(key(Key::Enter, Modifiers::NONE));
+        let system = s.frame([]);
+        assert_section(&system, "Library", false, false);
+        assert_section(&system, "Mega Drive", true, true);
+
+        // Tab enters the section: its categories come first.
         s.frame(key(Key::Tab, Modifiers::NONE));
-        focused(&s.frame([]), "General");
+        assert_section(&s.frame([]), "General", true, true);
         for (direction, name) in [
             (Key::ArrowDown, "Controls"),
             (Key::End, "Audio"),
+            (Key::ArrowDown, "Audio"),
             (Key::ArrowUp, "Video"),
             (Key::Home, "General"),
         ] {
             s.frame(key(direction, Modifiers::NONE));
             let state = s.frame([]);
-            focused(&state, name);
-            assert_eq!(
-                state.node(Role::Tab, "Mega Drive").1.is_selected(),
-                Some(true)
-            );
+            assert_section(&state, name, name == "General", true);
+            assert_section(&state, "General", true, name == "General");
+            assert_section(&state, "Mega Drive", true, false);
         }
+        // Folded headers without the focus are not Tab stops.
+        let general = s.frame([]);
+        let region = general.node(Role::ComboBox, "Region").0;
+        let focused = s.frame(key(Key::Tab, Modifiers::NONE)).tree.focus;
+        assert_ne!(
+            focused,
+            general.node(Role::DisclosureTriangle, "Controls").0
+        );
+        assert_eq!(focused, region);
         s.frame(key(Key::Tab, Modifiers::SHIFT));
-        focused(&s.frame([]), "Mega Drive");
+        s.frame(key(Key::Tab, Modifiers::SHIFT));
+        assert_section(&s.frame([]), "Mega Drive", true, true);
         s.frame(key(Key::ArrowUp, Modifiers::NONE));
-        focused(&s.frame([]), "Library");
+        assert_section(&s.frame([]), "Library", false, true);
     }
 
     #[test]
-    fn settings_tab_click_accepts_the_very_next_arrow_key() {
+    fn settings_header_click_accepts_the_very_next_arrow_key() {
         let mut s = SettingsScript::new();
         s.library = Some(folders());
         let base = s.frame([]);
         let library = s.click(&base, Role::Button, "Global settings");
-        let system = s.frame([library.action(Role::Tab, "Mega Drive", Action::Click)]);
-        assert_eq!(
-            system.node(Role::Tab, "Mega Drive").1.is_selected(),
-            Some(true)
-        );
+        s.frame([library.action(Role::DisclosureTriangle, "Mega Drive", Action::Click)]);
         s.frame(key(Key::ArrowUp, Modifiers::NONE));
-        let library = s.frame([]);
-        assert_eq!(library.tree.focus, library.node(Role::Tab, "Library").0);
+        let system = s.frame([]);
+        assert_section(&system, "Library", false, true);
+        assert_section(&system, "Mega Drive", true, false);
 
-        let general = s.click(&library, Role::Tab, "Mega Drive");
-        let video = s.click(&general, Role::Tab, "Video");
-        // The clicked tab comes before the original selection this time.
-        let general = s.frame([video.action(Role::Tab, "General", Action::Click)]);
-        assert_eq!(
-            general.node(Role::Tab, "Video").1.is_selected(),
-            Some(false)
-        );
+        let video = s.click(&system, Role::DisclosureTriangle, "Video");
+        // The clicked header comes before the open one this time.
+        s.frame([video.action(Role::DisclosureTriangle, "General", Action::Click)]);
         s.frame(key(Key::ArrowDown, Modifiers::NONE));
-        let controls = s.frame([]);
-        assert_eq!(controls.tree.focus, controls.node(Role::Tab, "Controls").0);
-        assert!(controls.shows("Controller 1"));
+        let general = s.frame([]);
+        assert_section(&general, "General", true, false);
+        assert_section(&general, "Controls", false, true);
+        general.node(Role::ComboBox, "Region");
         // A click takes precedence over a simultaneous keyboard move.
-        let click = controls.action(Role::Tab, "General", Action::Click);
+        let click = general.action(Role::DisclosureTriangle, "Video", Action::Click);
         s.frame(
-            key(Key::ArrowDown, Modifiers::NONE)
+            key(Key::ArrowUp, Modifiers::NONE)
                 .into_iter()
                 .chain([click]),
         );
-        let general = s.frame([]);
-        assert_eq!(general.tree.focus, general.node(Role::Tab, "General").0);
-        assert!(general.shows("Region"));
+        let video = s.frame([]);
+        assert_section(&video, "Video", true, true);
+        assert!(video.shows("Video area"));
+    }
+
+    /// Opening a section scrolls it into view under its header, also when
+    /// the long section above it closes at the same time.
+    #[test]
+    fn settings_opened_section_scrolls_into_view() {
+        let mut s = SettingsScript::new();
+        s.library = Some(folders());
+        s.controls = Some(controls(false));
+        let base = s.frame([]);
+        let library = s.click(&base, Role::Button, "Global settings");
+        s.click(&library, Role::DisclosureTriangle, "Mega Drive");
+        for (name, role, control) in [
+            ("Controls", Role::Button, "Up on port 1"),
+            ("Audio", Role::ComboBox, "Mix profile"),
+            ("Controls", Role::Button, "Up on port 1"),
+        ] {
+            let state = s.frame([]);
+            s.click(&state, Role::DisclosureTriangle, name);
+            let state = settle(&mut s);
+            let bounds = |role, name| state.node(role, name).1.bounds().unwrap();
+            let header = bounds(Role::DisclosureTriangle, name);
+            let control = bounds(role, control);
+            let (top, bottom) = pages_view(&state);
+            assert!(
+                header.y0 >= top && header.y1 <= control.y0 && control.y1 <= bottom,
+                "{name}: {header:?} {control:?} in {top}..{bottom}"
+            );
+        }
+    }
+
+    /// "Game settings" on a console's page keeps the category and gives it
+    /// the focus, so the category is what has to be in view.
+    #[test]
+    fn settings_short_dock_shows_the_focused_category_of_a_game() {
+        let mut s = SettingsScript::new();
+        let base = s.frame([]);
+        s.click(&base, Role::Button, "Global settings");
+        s.window.follow_game(Some((
+            "cafe-117",
+            Some("Café 117"),
+            Some(top_ui::game_list::System::MegaDrive),
+        )));
+        s.short = true;
+        s.frame([]);
+        let system = s.frame([]);
+        assert_section(&system, "Mega Drive", true, true);
+        let audio = s.click(&system, Role::DisclosureTriangle, "Audio");
+        // The script's own opener has the same name, left of the dock.
+        let (button, _) = audio
+            .tree
+            .nodes
+            .iter()
+            .filter(|(_, node)| {
+                node.role() == Role::Button && node.label() == Some("Game settings")
+            })
+            .max_by(|(_, a), (_, b)| {
+                let left = |node: &Node| node.bounds().unwrap().x0;
+                left(a).total_cmp(&left(b))
+            })
+            .unwrap();
+        s.frame([UiEvent::Accessibility(ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: *button,
+            data: None,
+        })]);
+        let state = settle(&mut s);
+        assert_eq!(s.window.game(), Some("cafe-117"));
+        assert_section(&state, "Audio", true, true);
+        let header = state.node(Role::DisclosureTriangle, "Audio").1;
+        let header = header.bounds().unwrap();
+        let (top, bottom) = pages_view(&state);
+        assert!(
+            header.y0 >= top && header.y1 <= bottom,
+            "{header:?} in {top}..{bottom}"
+        );
+    }
+
+    /// A key can move the focus on the very frame that draws the new
+    /// section. The header that has the focus is then what has to be in view.
+    #[test]
+    fn settings_moved_focus_outranks_the_opened_section() {
+        let mut s = SettingsScript::new();
+        s.library = Some(folders());
+        s.systems = System::CATALOG.to_vec();
+        let last = System::CATALOG.last().unwrap().info().short;
+        let base = s.frame([]);
+        s.click(&base, Role::Button, "Global settings");
+        let library = settle(&mut s);
+        let in_view = |state: &State, name: &str| {
+            let header = state.node(Role::DisclosureTriangle, name).1;
+            let header = header.bounds().unwrap();
+            let (top, bottom) = pages_view(state);
+            header.y0 >= top && header.y1 <= bottom
+        };
+        assert!(!in_view(&library, last), "the catalogue fits the dock");
+        let mut state = library;
+        for wait in 0..4 {
+            let open = state.action(Role::DisclosureTriangle, last, Action::Click);
+            s.frame([open]);
+            for _ in 0..wait {
+                s.frame([]);
+            }
+            s.frame(key(Key::Home, Modifiers::NONE));
+            let home = settle(&mut s);
+            assert_section(&home, "Library", false, true);
+            assert_section(&home, last, true, false);
+            assert!(in_view(&home, "Library"), "after {wait} frames");
+            // Back to the open Library section, with the focus on it.
+            state = s.click(&home, Role::DisclosureTriangle, "Library");
+            assert!(!in_view(&state, last));
+        }
+        // The same between two keys.
+        s.frame(key(Key::End, Modifiers::NONE));
+        s.frame(key(Key::Home, Modifiers::NONE));
+        let state = settle(&mut s);
+        assert_section(&state, "Library", true, true);
+        assert!(in_view(&state, "Library"));
+
+        // Without a key, the section itself comes into view.
+        s.click(&state, Role::DisclosureTriangle, last);
+        let state = settle(&mut s);
+        assert_section(&state, last, true, true);
+        assert!(in_view(&state, last) && !in_view(&state, "Library"));
+    }
+
+    /// Two consoles with nothing in common: the Mega Drive has the script's
+    /// options, and the other one a single General row.
+    fn two_consoles() -> (SettingsScript, &'static str) {
+        let mut s = SettingsScript::new();
+        s.library = Some(folders());
+        let other = System::Snes;
+        s.systems.push(other);
+        let row = OptionDef {
+            key: "other_row".into(),
+            label: "Other console's row".into(),
+            category: None,
+            ..s.schema.options.last().unwrap().clone()
+        };
+        s.own_schemas.insert(
+            other,
+            Schema {
+                options: vec![row],
+                ..Schema::default()
+            },
+        );
+        (s, other.info().short)
+    }
+
+    /// egui can lay a frame out twice, and the shell resolves the options
+    /// before the first pass. The second one must not take them for those of
+    /// the page the first one switched to.
+    #[test]
+    fn settings_second_pass_keeps_the_new_page_unresolved() {
+        let (mut s, other) = two_consoles();
+        let base = s.frame([]);
+        let library = s.click(&base, Role::Button, "Global settings");
+        let system = s.click(&library, Role::DisclosureTriangle, "Mega Drive");
+        let video = s.click(&system, Role::DisclosureTriangle, "Video");
+        assert!(video.shows("Video area"));
+
+        s.discard = true;
+        let open = video.action(Role::DisclosureTriangle, other, Action::Click);
+        let switched = s.frame([open]);
+        assert_section(&switched, other, true, true);
+        assert!(!switched.shows("Video area"));
+        assert!(switched.find(Role::DisclosureTriangle, "Video").is_none());
+        let page = s.frame([]);
+        assert!(page.shows("Other console's row"));
+
+        // The other console has no Video category to keep open.
+        let open = page.action(Role::DisclosureTriangle, "Mega Drive", Action::Click);
+        let switched = s.frame([open]);
+        assert_section(&switched, "Mega Drive", true, true);
+        assert!(!switched.shows("Other console's row"));
+        assert!(switched.find(Role::DisclosureTriangle, "General").is_none());
+        let video = s.frame([]);
+        assert_section(&video, "Video", true, false);
+        assert!(video.shows("Video area"));
+        assert!(!video.shows("Other console's row"));
+        assert!(s.changes.is_empty() && s.edits.is_empty());
+    }
+
+    /// The toolbar opens the dock after its place in the pass, so a second
+    /// pass is the first to draw it, with options resolved for no page.
+    #[test]
+    fn settings_dock_opened_between_passes_waits_for_its_options() {
+        let (mut s, other) = two_consoles();
+        s.open_late = true;
+        let base = s.frame([]);
+        let library = s.click(&base, Role::Button, "Global settings");
+        let page = s.click(&library, Role::DisclosureTriangle, other);
+        assert!(page.shows("Other console's row"));
+        // It opens again on the console it was closed on.
+        let closed = s.click(&page, Role::Button, "Done");
+        s.discard = true;
+        let opened = s.frame([closed.action(Role::Button, "Global settings", Action::Click)]);
+        assert_section(&opened, other, true, false);
+        assert!(!opened.shows("Video area") && !opened.shows("Live example"));
+        assert!(opened.find(Role::DisclosureTriangle, "Video").is_none());
+        let page = s.frame([]);
+        assert_section(&page, other, true, true);
+        assert!(page.shows("Other console's row"));
+    }
+
+    /// The shell hands the accuracy profile over once per frame.
+    #[test]
+    fn settings_second_pass_keeps_the_accuracy_profile() {
+        let (mut s, other) = two_consoles();
+        s.profile = Some(System::Snes);
+        // Video is all the console has besides its profile.
+        let row = &mut s.own_schemas.get_mut(&System::Snes).unwrap().options[0];
+        row.category = Some("video".into());
+        let base = s.frame([]);
+        let library = s.click(&base, Role::Button, "Global settings");
+        let page = s.click(&library, Role::DisclosureTriangle, other);
+        assert_section(&page, "General", true, false);
+        s.discard = true;
+        s.frame([]);
+        let page = s.frame([]);
+        assert_section(&page, "General", true, false);
+        assert_section(&page, "Video", false, false);
+    }
+
+    /// The bare cartridge form always starts at its top: after the list of
+    /// pages was left at its end, and after the form itself was.
+    #[test]
+    fn settings_short_dock_opens_the_cartridge_form_at_its_top() {
+        let mut s = SettingsScript::new();
+        s.library = Some(folders());
+        s.systems = System::CATALOG.to_vec();
+        s.cartridge = Some(cartridge("auto", "ROM only, no save", false));
+        s.unknown_console = true;
+        s.short = true;
+        let base = s.frame([]);
+        s.click(&base, Role::Button, "Global settings");
+        s.frame(key(Key::End, Modifiers::NONE));
+        let mut state = settle(&mut s);
+        let mut tops = Vec::new();
+        for _ in 0..2 {
+            s.click(&state, Role::Button, "Done");
+            let closed = settle(&mut s);
+            s.click(&closed, Role::Button, "Choose a cartridge board…");
+            state = settle(&mut s);
+            let top = |state: &State| {
+                let board = state.node(Role::ComboBox, "Cartridge board").1;
+                board.bounds().unwrap().y0
+            };
+            assert!(top(&state) >= pages_view(&state).0);
+            tops.push(top(&state));
+            // Leave the form scrolled down.
+            let (from, to) = pages_view(&state);
+            #[allow(clippy::cast_possible_truncation)]
+            let middle = f64::midpoint(from, to) as f32;
+            s.frame([UiEvent::PointerMoved([700., middle])]);
+            s.frame([UiEvent::Scroll {
+                delta: [0., -500.],
+                unit: ScrollUnit::Pixel,
+                modifiers: Modifiers::NONE,
+            }]);
+            state = settle(&mut s);
+            assert!(top(&state) < tops[0], "the form fits the dock");
+        }
+        assert!((tops[0] - tops[1]).abs() < 0.5, "{tops:?}");
     }
 
     #[test]
@@ -2291,10 +2730,13 @@ mod settings {
         s.frame(key(Key::F2, Modifiers::NONE));
         let opened = s.frame([]);
         // Game settings open on the General tab with Region ready.
-        assert_eq!(opened.tree.focus, opened.node(Role::Tab, "General").0);
-        let controls = s.click(&opened, Role::Tab, "Controls");
+        assert_eq!(
+            opened.tree.focus,
+            opened.node(Role::DisclosureTriangle, "General").0
+        );
+        let controls = s.click(&opened, Role::DisclosureTriangle, "Controls");
         assert!(controls.shows("Controller 1"));
-        let general = s.click(&controls, Role::Tab, "General");
+        let general = s.click(&controls, Role::DisclosureTriangle, "General");
         assert!(general.shows("Region"));
         let mut focused = general;
         let region = focused.node(Role::ComboBox, "Region").0;
@@ -2382,13 +2824,16 @@ mod settings {
         let base = s.frame([]);
         let page = s.click(&base, Role::Button, "Global settings");
         // The shell's own page comes first and takes the keyboard.
-        assert_eq!(page.tree.focus, page.node(Role::Tab, "Library").0);
+        assert_eq!(
+            page.tree.focus,
+            page.node(Role::DisclosureTriangle, "Library").0
+        );
         assert!(page.shows("12 games"));
         assert!(page.shows("Folder not found."));
         let page = s.picture();
         page.image(
             "game list page",
-            "9f238e803d5e6e2b6556b1d0dad6227b2b9d7cfabda482c0446b7570824bc9a8",
+            "3a4f02f1d59c52168a595e5904ae0763aa4033d5ddf0182a5f74eaa0fde015e8",
         );
         let page = s.click(&page, Role::CheckBox, "Online game database");
         let page = s.click(&page, Role::CheckBox, "Use database names");
@@ -2445,8 +2890,11 @@ mod settings {
         s.click(&empty, Role::Button, "Done");
         s.frame(key(Key::F2, Modifiers::NONE));
         let game = s.frame([]);
-        game.node(Role::Tab, "Library");
-        assert_eq!(game.tree.focus, game.node(Role::Tab, "General").0);
+        game.node(Role::DisclosureTriangle, "Library");
+        assert_eq!(
+            game.tree.focus,
+            game.node(Role::DisclosureTriangle, "General").0
+        );
     }
 
     /// A folder row's widgets are its folder's, not its position's: when
@@ -2514,10 +2962,13 @@ mod settings {
         // A refusal's button opens the game's settings on General, with Cartridge first.
         s.click(&base, Role::Button, "Choose a cartridge board…");
         let page = s.frame([]);
-        assert_eq!(page.tree.focus, page.node(Role::Tab, "General").0);
+        assert_eq!(
+            page.tree.focus,
+            page.node(Role::DisclosureTriangle, "General").0
+        );
         assert!(page.shows("Cartridge"));
         assert!(page.shows("Café 117 · Mega Drive"));
-        page.node(Role::Tab, "Mega Drive");
+        page.node(Role::DisclosureTriangle, "Mega Drive");
         let menu = page.node(Role::ComboBox, "Cartridge board").1;
         assert_eq!(menu.value(), Some("Auto (from the header)"));
         assert!(
@@ -2528,7 +2979,7 @@ mod settings {
         let page = s.picture();
         page.image(
             "cartridge page",
-            "22e3c09f09ba2aa12c2e9bf4c45b21fdf3d2c11080138642f7dbcd810de66324",
+            "cb72c64307b4a1e31757ef9ae5924e2bff0008a3713d7101d73d16e4a8cf46ce",
         );
         let chosen = s.select(
             &page,
@@ -2659,8 +3110,8 @@ mod settings {
     fn open_controls(s: &mut SettingsScript) -> State {
         let base = s.frame([]);
         let opened = s.click(&base, Role::Button, "Global settings");
-        let md = s.click(&opened, Role::Tab, "Mega Drive");
-        s.click(&md, Role::Tab, "Controls")
+        let md = s.open(&opened, "Mega Drive");
+        s.click(&md, Role::DisclosureTriangle, "Controls")
     }
 
     /// Each card names its controller and whether it is plugged in; the
@@ -2932,10 +3383,10 @@ mod settings {
                 },
             );
             let mut page = if game {
-                s.click(&opened, Role::Tab, "Controls")
+                s.click(&opened, Role::DisclosureTriangle, "Controls")
             } else {
-                let md = s.click(&opened, Role::Tab, "Mega Drive");
-                s.click(&md, Role::Tab, "Controls")
+                let md = s.open(&opened, "Mega Drive");
+                s.click(&md, Role::DisclosureTriangle, "Controls")
             };
             for (value, label) in [
                 ("sega-mouse", "Sega Mouse (2 buttons)"),
@@ -2994,8 +3445,8 @@ mod settings {
         s.controls = Some(page);
         let base = s.frame([]);
         let opened = s.click(&base, Role::Button, "Global settings");
-        let md = s.click(&opened, Role::Tab, "Mega Drive");
-        let input = s.click(&md, Role::Tab, "Controls");
+        let md = s.open(&opened, "Mega Drive");
+        let input = s.click(&md, Role::DisclosureTriangle, "Controls");
         let page = s.select(&input, "Controller 2", "XBAND keyboard");
         assert_eq!(
             page.node(Role::ComboBox, "Controller 2").1.value(),
@@ -3026,16 +3477,19 @@ mod settings {
         s.controls = Some(controls(false));
         let base = s.frame([]);
         let opened = s.click(&base, Role::Button, "Global settings");
-        let page = s.click(&opened, Role::Tab, "Mega Drive");
-        let page = s.click(&page, Role::Tab, "Controls");
-        assert_eq!(page.tree.focus, page.node(Role::Tab, "Controls").0);
+        let page = s.open(&opened, "Mega Drive");
+        let page = s.click(&page, Role::DisclosureTriangle, "Controls");
+        assert_eq!(
+            page.tree.focus,
+            page.node(Role::DisclosureTriangle, "Controls").0
+        );
         assert!(page.shows("Space is also the Pause / Resume hotkey."));
         let start = page.node(Role::Button, "Start on port 1").1;
         assert!(start.description().unwrap().starts_with("Keyboard: Space."));
         let page = s.picture();
         page.image(
             "controls page",
-            "654e2987ea13d8b2d822506c25fc64ff0f53ec9940cc9dfd170d4dc04c8f17fe",
+            "217205cc7da64b398d289f33a093a651374b01b7fad2e02a93f15c99943ad386",
         );
         let waiting = s.click(&page, Role::Button, "Start on port 1");
         assert_eq!(
@@ -3123,8 +3577,8 @@ mod settings {
         });
         let base = s.frame([]);
         let opened = s.click(&base, Role::Button, "Global settings");
-        let md = s.click(&opened, Role::Tab, "Mega Drive");
-        s.click(&md, Role::Tab, "Controls");
+        let md = s.open(&opened, "Mega Drive");
+        s.click(&md, Role::DisclosureTriangle, "Controls");
         let visible = |s: &mut SettingsScript, name: &str| {
             // Let the scroll settle, then compare with the footer.
             let mut state = s.frame([]);
@@ -3176,7 +3630,7 @@ mod settings {
         s.frame([]);
         s.frame(key(Key::F2, Modifiers::NONE));
         let opened = s.frame([]);
-        let page = s.click(&opened, Role::Tab, "Controls");
+        let page = s.click(&opened, Role::DisclosureTriangle, "Controls");
         assert!(
             !page
                 .node(Role::Button, "Reset this game to global")
@@ -3194,7 +3648,7 @@ mod settings {
         s.frame([]);
         s.frame(key(Key::F2, Modifiers::NONE));
         let opened = s.frame([]);
-        let page = s.click(&opened, Role::Tab, "Controls");
+        let page = s.click(&opened, Role::DisclosureTriangle, "Controls");
         assert!(page.shows("Reset this game to global"));
         let up = page.node(Role::Button, "Up on port 1").1;
         assert!(
@@ -3212,7 +3666,7 @@ mod settings {
         let page = s.picture();
         page.image(
             "game controls page",
-            "964e7e030b81cdfc957d1218d1317df5e2819f99b19e530956ec1df41eb7c239",
+            "c78023849b3d942a4079e623bbe38cbf509271504bc077eb84ac6d5082aa8ab6",
         );
         let page = s.click(&page, Role::Button, "Use global for Start on port 1");
         s.click(&page, Role::Button, "Reset this game to global");
@@ -3260,7 +3714,10 @@ mod settings {
         ]);
         let base = s.frame([]);
         let page = s.click(&base, Role::Button, "Global settings");
-        assert_eq!(page.tree.focus, page.node(Role::Tab, "Hotkeys").0);
+        assert_eq!(
+            page.tree.focus,
+            page.node(Role::DisclosureTriangle, "Hotkeys").0
+        );
         let shot = page.node(Role::Button, "Take screenshot").1;
         assert_eq!(
             shot.description(),
