@@ -181,6 +181,72 @@ const GNU_68000: [(&str, &str); 66] = [
     ("023C00FE", "andi.b #0xFE,%ccr"),
 ];
 
+// Exact encodings of the SH-2, taken from `sh-elf-as -big -isa=sh2` of Binutils
+// 2.44 and not from our decoder.
+#[rustfmt::skip]
+const GNU_SH2: [(&str, &str); 60] = [
+    ("0009", "nop"),
+    ("000B", "rts"),
+    ("002B", "rte"),
+    ("001B", "sleep"),
+    ("0008", "clrt"),
+    ("0018", "sett"),
+    ("0028", "clrmac"),
+    ("0019", "div0u"),
+    ("6013", "mov r1,r0"),
+    ("E0FF", "mov #-1,r0"),
+    ("EF7F", "mov #127,r15"),
+    ("7380", "add #-128,r3"),
+    ("88FF", "cmp/eq #-1,r0"),
+    ("C9FF", "and #255,r0"),
+    ("C880", "tst #128,r0"),
+    ("CE0F", "xor.b #15,@(r0,gbr)"),
+    ("C3FF", "trapa #255"),
+    ("3FE2", "cmp/hs r14,r15"),
+    ("4815", "cmp/pl r8"),
+    ("3324", "div1 r2,r3"),
+    ("254D", "xtrct r4,r5"),
+    ("6768", "swap.b r6,r7"),
+    ("698D", "extu.w r8,r9"),
+    ("3BAD", "dmuls.l r10,r11"),
+    ("2DCF", "muls.w r12,r13"),
+    ("0217", "mul.l r1,r2"),
+    ("421F", "mac.w @r1+,@r2+"),
+    ("043F", "mac.l @r3+,@r4+"),
+    ("4510", "dt r5"),
+    ("4628", "shll16 r6"),
+    ("4725", "rotcr r7"),
+    ("481B", "tas.b @r8"),
+    ("422B", "jmp @r2"),
+    ("410B", "jsr @r1"),
+    ("0423", "braf r4"),
+    ("0303", "bsrf r3"),
+    ("2210", "mov.b r1,@r2"),
+    ("2211", "mov.w r1,@r2"),
+    ("6312", "mov.l @r1,r3"),
+    ("2434", "mov.b r3,@-r4"),
+    ("2FE6", "mov.l r14,@-r15"),
+    ("6655", "mov.w @r5+,r6"),
+    ("6EF6", "mov.l @r15+,r14"),
+    ("0214", "mov.b r1,@(r0,r2)"),
+    ("043E", "mov.l @(r0,r3),r4"),
+    ("801F", "mov.b r0,@(15,r1)"),
+    ("852F", "mov.w @(30,r2),r0"),
+    ("143F", "mov.l r3,@(60,r4)"),
+    ("5650", "mov.l @(0,r5),r6"),
+    ("C0FF", "mov.b r0,@(255,gbr)"),
+    ("C5FF", "mov.w @(510,gbr),r0"),
+    ("C6FF", "mov.l @(1020,gbr),r0"),
+    ("410E", "ldc r1,sr"),
+    ("0222", "stc vbr,r2"),
+    ("4317", "ldc.l @r3+,gbr"),
+    ("4403", "stc.l sr,@-r4"),
+    ("450A", "lds r5,mach"),
+    ("061A", "sts macl,r6"),
+    ("4F26", "lds.l @r15+,pr"),
+    ("4F22", "sts.l pr,@-r15"),
+];
+
 // Encodings that AS would shorten, clean up or reject, with their text.
 const LITERAL_68000: [(&str, &str); 14] = [
     ("6702", "BEQ.B"),
@@ -230,6 +296,27 @@ const LITERAL_Z80: [(&str, &str); 14] = [
     ("ED71", "OUT (C),0"),
     ("EDFF", "NOP"),
     ("DDED56", "IM 1"),
+];
+
+// Distances from the PC, and opcodes that the SH-2 does not define. The last
+// five are FADD, PREF, MOVCA.L, SHAD and LDC to SPC of later processors.
+const LITERAL_SH2: [(&str, &str); 16] = [
+    ("8902", "bt 0x00000008"),
+    ("8BFE", "bf 0x00000000"),
+    ("8D02", "bt/s 0x00000008"),
+    ("8FFE", "bf/s 0x00000000"),
+    ("AFFE", "bra 0x00000000"),
+    ("B002", "bsr 0x00000008"),
+    ("9101", "mov.w @(2,pc),r1"),
+    ("D101", "mov.l @(4,pc),r1"),
+    ("C701", "mova @(4,pc),r0"),
+    ("0000", ".word 0x0000"),
+    ("FFFF", ".word 0xffff"),
+    ("F000", ".word 0xf000"),
+    ("0183", ".word 0x0183"),
+    ("00C3", ".word 0x00c3"),
+    ("400C", ".word 0x400c"),
+    ("404E", ".word 0x404e"),
 ];
 
 // Exact encodings in the syntax of ASM68K. `clownassembler` 2.0 assembles
@@ -355,11 +442,12 @@ const LITERAL_ASM68K: [(&str, &str); 36] = [
 type Encodings = Vec<(&'static str, &'static str)>;
 
 /// The dialects that spell out every instruction they can.
-const FULL: [Dialect; 4] = [
+const FULL: [Dialect; 5] = [
     Dialect::AslM68k,
     Dialect::AslZ80,
     Dialect::Asm68k,
     Dialect::GnuM68k,
+    Dialect::GnuSh2,
 ];
 
 fn encodings(dialect: Dialect) -> (Encodings, Encodings) {
@@ -371,6 +459,7 @@ fn encodings(dialect: Dialect) -> (Encodings, Encodings) {
             GNU_68000.to_vec(),
             [&LITERAL_68000[..], &LITERAL_GNU[..]].concat(),
         ),
+        Dialect::GnuSh2 => (GNU_SH2.to_vec(), LITERAL_SH2.to_vec()),
         _ => panic!("{} has fixed opcodes only", dialect.name()),
     }
 }
@@ -394,6 +483,7 @@ fn framing(dialect: Dialect) -> (&'static str, char, &'static str) {
             '|',
             "    .word 0x",
         ),
+        Dialect::GnuSh2 => ("    .big\n    .text\n    .org 0\n", '!', "    .uaword 0x"),
         _ => panic!("{} has fixed opcodes only", dialect.name()),
     }
 }
@@ -419,8 +509,8 @@ fn statement_bytes(dialect: Dialect, source: &str) -> Vec<u8> {
         let (name, values) = line.split_once(' ').unwrap_or((line, ""));
         let width = match name {
             "db" | "dc.b" | ".byte" => 1,
-            "dc.w" | ".word" => 2,
-            "dc.l" | ".long" => 4,
+            "dc.w" | ".word" | ".uaword" => 2,
+            "dc.l" | ".long" | ".ualong" => 4,
             _ => {
                 let known = exact.iter().find(|(_, text)| *text == line);
                 out.extend(hex(known
@@ -551,7 +641,11 @@ fn fixture(dialect: Dialect) -> (Vec<u8>, SourceLayout) {
             0, 0x76, 0xc9, 0xf3, 0xfb, 0x08, 0xdd, 0, 0xfd, 0xcb, 0xf8, 0x46, 0xed, 0x4c, 0x18,
             0xfe,
         ],
-        Dialect::AslM68k | Dialect::AslZ80 | Dialect::Asm68k | Dialect::GnuM68k => {
+        Dialect::AslM68k
+        | Dialect::AslZ80
+        | Dialect::Asm68k
+        | Dialect::GnuM68k
+        | Dialect::GnuSh2 => {
             let (exact, literal) = encodings(dialect);
             exact
                 .iter()
@@ -653,6 +747,9 @@ fn full_units_keep_every_byte_with_typed_odd_and_annotated_spans() {
                 "    dc.w $0001,$FFFE\n    dc.l $FEDCBA98\n    dc.b $00\n"
             }
             Dialect::GnuM68k => "    .word 0x0001,0xFFFE\n    .long 0xFEDCBA98\n    .byte 0x00\n",
+            Dialect::GnuSh2 => {
+                "    .uaword 0x0001,0xFFFE\n    .ualong 0xFEDCBA98\n    .byte 0x00\n"
+            }
             _ => "    db 000h,001h,0FFh,0FEh\n    db 0FEh,0DCh,0BAh,098h\n    db 000h\n",
         };
         assert!(source.contains(data), "{source}");
@@ -675,6 +772,7 @@ fn asl_z80_units_end_with_the_address_space() {
         Dialect::Z80Std,
         Dialect::Asm68k,
         Dialect::GnuM68k,
+        Dialect::GnuSh2,
     ] {
         assert!(Source::new(&long, &bytes, dialect).is_ok());
     }
@@ -701,17 +799,84 @@ fn run(dir: &Path, program: &str, args: &[&str], source: &str) -> Option<()> {
 }
 
 /// The pinned Binutils of CI are in `TOP_X32_SDK`, not on PATH.
-fn run_gnu(dir: &Path, source: &str) -> Option<()> {
-    let sdk = std::env::var("TOP_X32_SDK").map(|sdk| format!("{sdk}/bin/m68k-elf-"));
-    let installed = ["m68k-elf-", "m68k-linux-gnu-"].map(String::from);
-    let prefix = sdk.into_iter().chain(installed).find(|prefix| {
-        let args = ["-m68000", "-o", "test.o", "test.s"];
-        run(dir, &format!("{prefix}as"), &args, source).is_some()
-    })?;
+fn run_gnu(dir: &Path, dialect: Dialect, source: &str) -> Option<()> {
+    let (installed, flags): (&[&str], &[&str]) = match dialect {
+        Dialect::GnuSh2 => (&["sh-elf-"], &["-big", "-isa=sh2", "--fatal-warnings"]),
+        _ => (&["m68k-elf-", "m68k-linux-gnu-"], &["-m68000"]),
+    };
+    let sdk = std::env::var("TOP_X32_SDK").map(|sdk| format!("{sdk}/bin/{}", installed[0]));
+    let installed = installed.iter().map(|&prefix| prefix.to_owned());
+    let args = [flags, &["-o", "test.o", "test.s"][..]].concat();
+    let prefix = sdk
+        .into_iter()
+        .chain(installed)
+        .find(|prefix| run(dir, &format!("{prefix}as"), &args, source).is_some())?;
     // Both programs come in one package, so this one must exist.
     let args = ["-O", "binary", "test.o", "test.bin"];
     run(dir, &format!("{prefix}objcopy"), &args, source).expect("as is installed without objcopy");
     Some(())
+}
+
+/// `.word` and `.long` align the section, and `sh-elf-as` then pads its end.
+#[test]
+fn sh2_data_keeps_the_length_of_the_unit() {
+    let image = hex("0009FEDCBA9812340000000000");
+    for len in 8..=image.len() {
+        let bytes = &image[..len];
+        let mut long = SpanSpec::new(2, 6, SpanKind::TypedData, Provenance::User);
+        long.data_type = Some(DataType::Long);
+        let mut word = SpanSpec::new(6, 8, SpanKind::TypedData, Provenance::User);
+        word.data_type = Some(DataType::Word);
+        let layout = layout(bytes, vec![code(0, 2), long, word]);
+        let source: String = render(Dialect::GnuSh2, bytes, &layout)
+            .into_iter()
+            .map(|row| row.source)
+            .collect();
+        assert!(source.contains("    nop\n    .ualong 0xFEDCBA98\n    .uaword 0x1234\n"));
+
+        let name = format!("topemu-sh2-length-{len}-{}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("test.s"), &source).unwrap();
+        let assembled = run_gnu(&dir, Dialect::GnuSh2, &source);
+        let binary = fs::read(dir.join("test.bin"));
+        fs::remove_dir_all(&dir).unwrap();
+        if assembled.is_some() {
+            assert_eq!(binary.unwrap(), bytes);
+        }
+    }
+}
+
+/// Each opcode is either spelled out or literal with a reason. The numbers
+/// come from the opcode table: 17,664 opcodes hold a distance from the PC and
+/// 11,784 are undefined.
+#[test]
+fn every_sh2_opcode_keeps_its_encoding() {
+    let bytes: Vec<u8> = (0..=u16::MAX).flat_map(u16::to_be_bytes).collect();
+    let layout = layout(&bytes, vec![code(0, bytes.len() as u64)]);
+    let (mut text, mut exact, mut literal) = (String::new(), 0, 0);
+    let source = Source::new(&layout, &bytes, Dialect::GnuSh2).unwrap();
+    for row in source.rows_from(0) {
+        assert_eq!(row.end - row.start, 2);
+        match row.fallback {
+            None => exact += 1,
+            Some(Fallback::UnverifiedEncoding) => literal += 1,
+            Some(other) => panic!("{other:?}: {row:?}"),
+        }
+        text.push_str(&row.source);
+    }
+    assert_eq!((exact, literal), (36_088, 17_664 + 11_784));
+
+    let dir = std::env::temp_dir().join(format!("topemu-sh2-opcodes-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("test.s"), &text).unwrap();
+    // The source is too long for a failure message.
+    let assembled = run_gnu(&dir, Dialect::GnuSh2, "");
+    let binary = fs::read(dir.join("test.bin"));
+    fs::remove_dir_all(&dir).unwrap();
+    if assembled.is_some() {
+        assert!(binary.unwrap() == bytes, "sh-elf-as changed an opcode");
+    }
 }
 
 #[test]
@@ -748,7 +913,7 @@ fn round_trip_each_installed_assembler() {
                 run(&dir, "clownassembler", &args, &source)
                     .or_else(|| run(&dir, "asm68k", &["/p", "test.s,test.bin"], &source))
             }
-            Dialect::GnuM68k => run_gnu(&dir, &source),
+            Dialect::GnuM68k | Dialect::GnuSh2 => run_gnu(&dir, dialect, &source),
         };
         let binary = fs::read(dir.join("test.bin"));
         fs::remove_dir_all(&dir).unwrap();

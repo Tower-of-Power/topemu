@@ -84,6 +84,16 @@ pub enum Isa {
     Sh2,
 }
 
+/// The first instruction of a byte window, for any [`Isa`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Decoded<'a> {
+    pub bytes: &'a [u8],
+    /// Listing text.
+    pub instruction: String,
+    /// An operand is a distance from the PC.
+    pub relative: bool,
+}
+
 impl Isa {
     /// Resolve a producer's declared ISA string or debugger CPU name.
     #[must_use]
@@ -141,12 +151,25 @@ impl Isa {
         }
     }
 
-    fn decode_text(self, pc: u32, bytes: &[u8]) -> Option<String> {
+    /// Decode one instruction. `None` means that the window ends too early or
+    /// that the listing has no text for it. An undefined SH-2 opcode reads as
+    /// a `.word`.
+    #[must_use]
+    pub fn decode(self, pc: u32, bytes: &[u8]) -> Option<Decoded<'_>> {
         if let Some(cpu) = self.listing_cpu() {
-            return listing::decode(cpu, pc, bytes).map(|row| row.instruction);
+            return listing::decode(cpu, pc, bytes).map(|row| Decoded {
+                bytes: row.bytes,
+                instruction: row.instruction,
+                relative: row.relative_target.is_some(),
+            });
         }
-        let &[hi, lo] = bytes else { return None };
-        Some(listing::sh2::instruction(pc, u16::from_be_bytes([hi, lo])))
+        let bytes = bytes.get(..2)?;
+        let word = u16::from_be_bytes([bytes[0], bytes[1]]);
+        Some(Decoded {
+            bytes,
+            instruction: listing::sh2::instruction(pc, word),
+            relative: listing::sh2::pc_relative(word),
+        })
     }
 }
 
@@ -1608,7 +1631,9 @@ pub fn analyze_with_extents<'a>(
             visited.remove(&vkey);
             continue;
         }
-        let text = isa.decode_text(pc32, &slice[..facts.byte_len]);
+        let text = isa
+            .decode(pc32, &slice[..facts.byte_len])
+            .map(|row| row.instruction);
         let seed_user = user_roots.contains(&point);
         decoded.insert(
             point,

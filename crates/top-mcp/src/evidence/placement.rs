@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Proof that a code span is one whole observed instruction. The Neo Geo and
-//! Mega Drive source units share it.
+//! Proof that a code span is one whole observed instruction, for any [`Isa`].
+//! The Neo Geo and Mega Drive source units share it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use top_host_api::{CdlFlags, evidence::ProducerId};
 use top_probe::{
+    analyze::Isa,
     layout::{AttachedLabel, SpanSpec},
-    listing::{self, Cpu},
 };
 
 use super::EXECUTED;
@@ -69,15 +69,15 @@ impl Placement {
         }
     }
 
-    pub(super) fn instruction(&self, span: &SpanSpec, cpu: Cpu, bytes: &[u8]) -> Option<u32> {
+    pub(super) fn instruction(&self, span: &SpanSpec, isa: Isa, bytes: &[u8]) -> Option<u32> {
         let &(producer, pc, true) = self.executed.get(&span.start)?.as_ref()? else {
             return None;
         };
         let pc = u32::try_from(pc).ok()?;
         if span.producer != Some(producer)
             || bytes.len() > 16
-            || (cpu == Cpu::M68k && pc & 1 != 0)
-            || listing::decode(cpu, pc, bytes)?.bytes.len() != bytes.len()
+            || u64::from(pc) % isa.alignment() != 0
+            || isa.decode(pc, bytes)?.bytes.len() != bytes.len()
         {
             return None;
         }
@@ -140,13 +140,21 @@ mod tests {
         // The same PC again, also after a bank switch.
         let same = placement(&[(1, 1, 0x200), (1, 1, 0x200), (1, 2, 0x200)]);
         assert_eq!(
-            same.instruction(&span(Some(1)), Cpu::M68k, &NOP),
+            same.instruction(&span(Some(1)), Isa::M68k, &NOP),
             Some(0x200)
         );
         assert_eq!(same.pc(0), Some(0x200));
         assert!(!same.conflicts(&span(Some(1))));
         for owner in [None, Some(2)] {
-            assert_eq!(same.instruction(&span(owner), Cpu::M68k, &NOP), None);
+            assert_eq!(same.instruction(&span(owner), Isa::M68k, &NOP), None);
+        }
+        // Each instruction set has its own decoder and alignment.
+        for (pc, expected) in [(0x0600_0100, Some(0x0600_0100)), (0x0600_0101, None)] {
+            let sdram = placement(&[(1, 1, pc)]);
+            assert_eq!(
+                sdram.instruction(&span(Some(1)), Isa::Sh2, &[0, 9]),
+                expected
+            );
         }
         // Two CPUs at one PC, then one CPU at two.
         for runs in [
@@ -156,7 +164,7 @@ mod tests {
             let shared = placement(&runs);
             for owner in [None, Some(1), Some(2)] {
                 let span = span(owner);
-                assert_eq!(shared.instruction(&span, Cpu::M68k, &NOP), None);
+                assert_eq!(shared.instruction(&span, Isa::M68k, &NOP), None);
                 assert!(shared.conflicts(&span));
             }
             assert_eq!(shared.pc(0), None);

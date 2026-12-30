@@ -29,7 +29,7 @@
 use alloc::{borrow::Cow, string::String};
 
 use super::{Data, Syntax, m68k::statement};
-use crate::{analyze::Isa, listing::ListingRow};
+use crate::analyze::{Decoded, Isa};
 
 pub(super) const M68K: Syntax = Syntax {
     name: "asl_68000",
@@ -59,17 +59,17 @@ pub(super) const Z80: Syntax = Syntax {
     encode: z80,
 };
 
-fn m68k(row: &ListingRow<'_>) -> Option<Cow<'static, str>> {
+fn m68k(row: &Decoded<'_>) -> Option<Cow<'static, str>> {
     statement(row).map(Cow::Owned)
 }
 
-fn z80(row: &ListingRow<'_>) -> Option<Cow<'static, str>> {
+fn z80(row: &Decoded<'_>) -> Option<Cow<'static, str>> {
     let documented = match *row.bytes {
         [0xcb, op] => !matches!(op, 0x30..=0x37),
         [0xdd | 0xfd, 0xcb, _, op] => op & 7 == 6 && op != 0x36,
         [0xdd | 0xfd, op, ..] => indexed(op),
         [0xed, op, ..] => extended(op),
-        [_, ..] => row.relative_target.is_none(),
+        [_, ..] => !row.relative,
         [] => false,
     };
     documented.then(|| Cow::Owned(intel(&row.instruction)))

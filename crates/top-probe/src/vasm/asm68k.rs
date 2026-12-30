@@ -47,7 +47,7 @@ use super::{
     Data, Syntax,
     m68k::{has_immediate_form, statement, word},
 };
-use crate::{analyze::Isa, listing::ListingRow};
+use crate::analyze::{Decoded, Isa};
 
 pub(super) const M68K: Syntax = Syntax {
     name: "asm68k_68000",
@@ -63,7 +63,7 @@ pub(super) const M68K: Syntax = Syntax {
     encode,
 };
 
-fn encode(row: &ListingRow<'_>) -> Option<Cow<'static, str>> {
+fn encode(row: &Decoded<'_>) -> Option<Cow<'static, str>> {
     let text = statement(row)?;
     let op = word(row.bytes, 0)?;
     let last_bit = if op & 0x38 == 0 { 31 } else { 7 };

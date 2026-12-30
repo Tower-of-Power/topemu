@@ -14,7 +14,7 @@
 
 use alloc::string::String;
 
-use crate::listing::ListingRow;
+use crate::analyze::Decoded;
 
 /// One big-endian word of the encoding.
 pub(super) fn word(bytes: &[u8], at: usize) -> Option<u16> {
@@ -23,12 +23,12 @@ pub(super) fn word(bytes: &[u8], at: usize) -> Option<u16> {
         .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
 }
 
-pub(super) fn statement(row: &ListingRow<'_>) -> Option<String> {
+pub(super) fn statement(row: &Decoded<'_>) -> Option<String> {
     let text = row.instruction.as_str();
     let op = word(row.bytes, 0)?;
     let second = word(row.bytes, 1);
     let last = word(row.bytes, row.bytes.len() / 2 - 1)?;
-    if row.relative_target.is_some() || text.starts_with("DC.W") || zero_displacement(text) {
+    if row.relative || text.starts_with("DC.W") || zero_displacement(text) {
         return None;
     }
     // Brief extension words carry two scale bits and a format bit that a
