@@ -26,6 +26,7 @@
 //!   banks; unresolved targets emit explicit losses.
 
 mod m68k;
+pub mod md_compression;
 mod recovery;
 mod z80;
 

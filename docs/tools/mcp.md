@@ -270,7 +270,7 @@ session.close      {"session":"ref"}
 | Processors | `cpu.list`, `cpu.registers`, `cpu.write_registers`, `cpu.read_memory`, `cpu.write_memory`, `cpu.disassemble` |
 | Memory | `mem.spaces`, `mem.read`, `mem.write`, `memory.list`, `memory.read`, `memory.write`, `memory.track_writers`, `memory.last_writer` |
 | Transfer provenance | `provenance.control`, `provenance.query`, `provenance.chain` |
-| Mega Drive family | `md.dump_z80_driver`, `md.dma_provenance`, `md.mars_provenance`, `md.svp_state`, `memory.svp_read`, `disasm.ssp1601` |
+| Mega Drive family | `md.detect_compression`, `md.dump_z80_driver`, `md.dma_provenance`, `md.mars_provenance`, `md.svp_state`, `memory.svp_read`, `disasm.ssp1601` |
 | Neo Geo debugger logs | `debug.events`, `debug.faults`, `debug.profile`, `debug.call_history` |
 | Neo Geo AES/MVS | `neogeo.banks`, `neogeo.system`, `neogeo.driver_fingerprint` |
 | Hosted libretro | `libretro.cores` |
@@ -1291,6 +1291,62 @@ provenance.chain   {"store":5,"start":"257","end":"258"}
   to each fragment of that beat. Unproven backing, including the SVP DMA
   latch, has no source span. Attaching mid-transfer cannot recover the
   command or earlier FIFO receipts. Such commits increment `gaps`.
+
+### Mega Drive compression candidates
+
+On stand-alone Mega Drive, call `md.detect_compression` **before**
+`disasm.stop`. It takes no arguments and freezes the active edge capture
+without running the machine or changing either log. Enable provenance
+before running if you want to trace Work RAM output into VDP DMA.
+
+```text
+disasm.start          {"edges":true}
+provenance.control    {"action":"enable","capacity":256}
+run.step_frames       {"frames":1}
+md.detect_compression {}
+disasm.stop           {}
+```
+
+The `topemu.md.compression/1` response includes the `cut`, number of distinct
+decoded `instructions`, count of `dropped` byte-journal fragments, `edges`,
+`dma_available`, `truncated` and `candidates`. The `edges` object reports
+`evicted`, `lost` and `unavailable` as decimal strings. Any nonzero edge
+counter means a call boundary may be missing even when `dropped` is zero
+and `truncated` is false.
+
+Only consumed 68000 cartridge instructions with
+complete, matching frozen bytes qualify. Each run ends at a gap, mapping
+change, observed call entry or instruction without ordinary or conditional
+fallthrough. The detector checks the first 96 instructions per run and
+returns at most 64 candidates. Either limit can set `truncated`. Missing
+coverage, other encodings or separate helper routines can hide a decoder.
+
+Each candidate gives the run's logical `entry_pc`, physical `store`,
+`generation` and `offset`, `family`, `confidence`, `signals` with instruction
+PCs, `output_pc`, `output_target` and `caveats`. PCs are integers. Wide
+offsets, generations, counts of dropped fragments and sequence numbers are
+decimal strings. The entry may be inside the routine. Check for an
+`observed_call_target` signal when looking for a caller.
+
+- `kosinski` requires a byte-swapped descriptor word, a low-bit shift and
+  carry decision in a loop, and a loop copying bytes from output-relative
+  history. Zero and one tests branching past the copy and back to the bit
+  reader raise confidence from `low` to `medium`.
+- `nemesis` requires an indexed table-building loop, a lookup with shifted
+  input, a masked nibble packed repeatedly into a longword and a row store.
+  A row XOR is reported when present. Confidence rises from `low` to `medium`
+  only when the instructions resolve the destination to VDP data or Work RAM.
+  DMA staging alone can change `output_target` from `indirect` to `work_ram`
+  while confidence stays `low`.
+- `output_target` is a hint (`vdp_data`, `work_ram` or `indirect`).
+  `staging` is null unless a retained DMA sample links the exact Work RAM
+  byte to a 68000 writer with the output PC. The first such sample supplies
+  `segment`, `writer_seq`, `dma_seq`, `work_ram_offset` and VDP `target`.
+  Inspect those sequences with `md.dma_provenance` and `provenance.query`.
+  A writer PC cannot distinguish banks or separate calls.
+
+These are structural hypotheses. The detector never decompresses data or
+verifies the format of a stream.
 
 ### 32X cartridge transfer provenance
 
