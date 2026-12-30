@@ -64,6 +64,12 @@ and in pairs), and verify `0xF3` responses for each class.
 - `Slave::apply_absolute` maps `(0..=1023, 0..=1023)` onto `(0..=767, 0..=559)` via nearest-integer
   scaling `(coord * max + 511) / 1023` and mirrors `pen_down` onto `POINTER_ACTIVE`, updating the
   pointer coordinates on pen-up packets as well.
+- The session (`crates/top-session/src/cdi/input.rs`) sets `pen_down` while the host pointer is over
+  the picture, with or without a button, and clears it off the picture with the last position kept.
+  Whether a real tablet sets `pd` for a pen that hovers is open.
+- A device that replaces another one identifies itself and is then silent until it moves or a button
+  changes. `Slave` keeps the last report of the old device until then, a button that was down
+  included. What the real SLAVE makes of the exchange is open.
 - `Slave` continues to answer `0xF3 0x01` until per-class SLAVE response codes are verified.
 - `Board::poll_pointers` clocks Port 1 then Port 2 in deterministic order on every `1/120 s` byte
   edge, forwarding completed packets to `Slave::apply_packet`.

@@ -345,8 +345,9 @@ pub use machine::{Cdi, CdiExt, Launch, Machine, Parameters, Processor};
 pub use output::{FIELD_CODES, FIELD_ROWS, FieldTarget, Output, Report};
 pub use run::{CPU, advance, resource_table};
 pub use state::{BoardScalars, Scalars};
-/// Green Book pointing-device classes for the two controller ports.
-pub use top_cdi::pointing::DeviceClass;
+/// Green Book pointing-device classes for the two controller ports, and the
+/// largest coordinate of the absolute ones.
+pub use top_cdi::pointing::{ABSOLUTE_MAX, DeviceClass};
 /// What [`Launch`] takes its discs as.
 pub use top_disc::DiscSet;
 
