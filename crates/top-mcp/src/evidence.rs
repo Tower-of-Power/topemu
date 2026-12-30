@@ -37,8 +37,10 @@ use crate::{
 };
 
 mod mars;
+mod md_layout;
 pub(crate) mod md_overlays;
 mod neo;
+mod placement;
 mod sega2asm;
 
 const MAX_IMAGES: usize = 64 * 1024 * 1024;
@@ -407,8 +409,8 @@ fn observed_graph(prefix: &Prefix) -> AnalyzedGraph {
 }
 
 pub(crate) fn v2(args: &Args, graph: bool) -> Result<bool> {
-    if args.has("dialect") && args.text("format") != Some("vasm") {
-        return Err(ToolError::new("dialect requires format vasm."));
+    if args.has("dialect") && !matches!(args.text("format"), Some("vasm" | "asl")) {
+        return Err(ToolError::new("dialect requires format vasm or asl."));
     }
     match args.int("version").unwrap_or(1) {
         1 if ["filter", "limit", "cursor"]
@@ -431,12 +433,12 @@ pub(crate) fn v2(args: &Args, graph: bool) -> Result<bool> {
             || args.text("format").is_some_and(|format| {
                 !matches!(
                     (graph, format),
-                    (_, "json") | (false, "mesen") | (true, "layout" | "vasm" | "sega2asm")
+                    (_, "json") | (false, "mesen") | (true, "layout" | "vasm" | "asl" | "sega2asm")
                 )
             }) =>
         {
             Err(ToolError::new(
-                "Version 2 requires JSON and physical filters. cdl.export also accepts mesen and disasm.export also accepts layout, vasm or sega2asm.",
+                "Version 2 requires JSON and physical filters. cdl.export also accepts mesen and disasm.export also accepts layout, vasm, asl or sega2asm.",
             ))
         }
         2 if args.text("format") == Some("sega2asm")
@@ -1562,7 +1564,7 @@ fn export_scope(
     if !args.has("scope") {
         return Ok(None);
     }
-    if !matches!(args.text("format"), Some("layout" | "vasm")) {
+    if !matches!(args.text("format"), Some("layout" | "vasm" | "asl")) {
         return Err(invalid_filter());
     }
     let scope = crate::symbols::checked_scope(session, args)?.scope;
@@ -1593,22 +1595,16 @@ fn build_layout<'a>(
     if let Some(neo) = &prefix.neo {
         return neo.layout(prefix, projection, filter);
     }
-    complete_layout(
-        prefix,
-        projection,
-        filter,
-        scope.map(|window| (window, symbols)),
-    )
+    if prefix.md_history.is_some() {
+        return md_layout::layout(prefix, projection, filter, scope, symbols);
+    }
+    complete_layout(prefix, projection, filter)
 }
 
 fn complete_layout<'a>(
     prefix: &'a Prefix,
     projection: &Projection,
     filter: &Filter,
-    bindings: Option<(
-        top_host_api::evidence::LocationScope,
-        &top_probe::symbols::QualifiedSymbols,
-    )>,
 ) -> Result<(top_probe::layout::SourceLayout, &'a [u8])> {
     let (store, image) = select_layout_image(prefix, filter)?;
     let (store_id, generation, producer) = (store.id, image.generation, filter.producer);
@@ -1626,12 +1622,7 @@ fn complete_layout<'a>(
             logical: at.logical,
             flags,
         });
-    if bindings
-        .is_some_and(|(s, _)| producer != Some(s.plane().producer) || s.plane().store != store_id)
-    {
-        return Err(invalid_filter());
-    }
-    Ok((layout::build(store, image, claims, bindings)?, &image.bytes))
+    Ok((layout::build(store, image, claims)?, &image.bytes))
 }
 
 fn analyzed_losses_json(losses: &BTreeMap<(LossReason, LossUnit), u64>) -> Vec<Value> {
@@ -2563,10 +2554,20 @@ fn analyzed_document<'a>(
     }
 }
 
+/// A Mega Drive unit shows every imported name of its store, so a cursor must
+/// not continue across a change of the names.
+fn bind_symbols(prefix: &Prefix, args: &Args, revision: u64, effective: &mut Value) {
+    if prefix.md_history.is_some()
+        && revision != 0
+        && matches!(args.text("format"), Some("layout" | "vasm" | "asl"))
+    {
+        effective["symbol_revision"] = revision.into();
+    }
+}
+
 fn check_overlay_format(args: &Args, prefix: &Prefix, filter: &Filter) -> Result<()> {
     let supported = match args.text("format") {
-        None | Some("json") => true,
-        Some("layout" | "vasm") => prefix.md_history.is_none(),
+        None | Some("json" | "layout" | "vasm" | "asl") => true,
         Some("sega2asm") => prefix.md_history.is_some(),
         _ => false,
     };
@@ -2616,6 +2617,7 @@ pub(crate) fn export(
     let prefix = &frozen.data;
     filter.bind_cpu(prefix, &session.cpus, args, &mut effective)?;
     check_overlay_format(args, prefix, &filter)?;
+    bind_symbols(prefix, args, session.symbols.revision, &mut effective);
     let serial = session.evidence.serial + u64::from(pending.is_some());
     let id = format!("{}-cdl-{serial}", session.handle);
     let projection = frozen.projection.get_or_init(|| Projection::new(prefix));
@@ -2626,23 +2628,23 @@ pub(crate) fn export(
         (output, path.map(|_| bytes))
     } else if args.text("format") == Some("sega2asm") {
         sega2asm::export(frozen, projection, &filter, &snapshot, path.is_some())?
-    } else if matches!(args.text("format"), Some("layout" | "vasm")) {
+    } else if let Some(format @ ("layout" | "vasm" | "asl")) = args.text("format") {
         let (built, image) =
             build_layout(prefix, projection, &filter, scope, &session.symbols.names)?;
-        if args.text("format") == Some("vasm") {
-            let dialect = layout::dialect(args.text("dialect"))?;
-            let source = top_probe::vasm::Source::new(&built, image, dialect)
-                .map_err(|error| ToolError(error.to_string()))?
-                .with_producers(&prefix.producers);
-            let output = layout::vasm_page(&source, &snapshot, &effective, cursor, limit)?;
-            let file = path.map(|_| layout::vasm_file(&source)).transpose()?;
-            (output, file)
-        } else {
+        if format == "layout" {
             let output = layout::export_page(&built, &snapshot, &effective, cursor, limit)?;
             let file = path
                 .map(|_| built.manifest_json().map(String::into_bytes))
                 .transpose()
                 .map_err(|error| ToolError(error.to_string()))?;
+            (output, file)
+        } else {
+            let dialect = layout::dialect(format, args.text("dialect"))?;
+            let source = top_probe::vasm::Source::new(&built, image, dialect)
+                .map_err(|error| ToolError(error.to_string()))?
+                .with_producers(&prefix.producers);
+            let output = layout::source_page(&source, &snapshot, &effective, cursor, limit)?;
+            let file = path.map(|_| layout::source_file(&source)).transpose()?;
             (output, file)
         }
     } else if let Some(analyzed) = frozen.analysis.as_ref().filter(|_| graph) {

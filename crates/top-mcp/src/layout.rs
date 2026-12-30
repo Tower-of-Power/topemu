@@ -7,14 +7,14 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 use top_host_api::{
     CdlFlags,
-    evidence::{EvidenceImage, LocationScope, ProducerId, StoreDescriptor},
+    evidence::{EvidenceImage, ProducerId, StoreDescriptor},
 };
 use top_probe::{
     layout::{
         AttachedLabel, MAX_LABELS_PER_SPAN, PlacedSpan, PlacementTotals, SourceLayout, SpanKind,
         SpanSpec, StoreIdentity, crc32_hex, sha256_hex,
     },
-    symbols::{Provenance, QualifiedSymbols},
+    symbols::Provenance,
     vasm::{Dialect, Source},
 };
 
@@ -23,7 +23,7 @@ use crate::{Result, ToolError, server::Output};
 pub(crate) const SCHEMA: &str = top_probe::layout::SCHEMA;
 const MAX_INLINE: usize = 256 * 1024;
 // Leave half a page for the snapshot, filter, cursor and span metadata.
-const MAX_LABEL_JSON: usize = MAX_INLINE / 2;
+pub(crate) const MAX_LABEL_JSON: usize = MAX_INLINE / 2;
 const EXECUTED: CdlFlags = CdlFlags::CODE.union(CdlFlags::OPERAND);
 const DATA: CdlFlags = CdlFlags::DATA_READ.union(CdlFlags::DATA_WRITE);
 
@@ -108,7 +108,6 @@ pub(crate) fn build(
     store: &StoreDescriptor,
     image: &EvidenceImage,
     claims: impl IntoIterator<Item = ByteClaim>,
-    bindings: Option<(LocationScope, &QualifiedSymbols)>,
 ) -> Result<SourceLayout> {
     let image_len = u64::try_from(image.bytes.len())
         .map_err(|_| ToolError::new("Frozen image length exceeds u64."))?;
@@ -120,11 +119,7 @@ pub(crate) fn build(
 
     let cells = collect_cells(store.byte_len, claims.into_iter().map(Ok))?;
     let mut spans = build_spans(store.byte_len, &cells);
-    let labels = match bindings {
-        Some((window, symbols)) => scoped_labels(&cells, window, symbols),
-        None => flat_labels(&image.labels).collect(),
-    };
-    attach_labels(&mut spans, labels, |at| {
+    attach_labels(&mut spans, flat_labels(&image.labels).collect(), |at| {
         cells.get(&at).and_then(|cell| cell.logical_start())
     })?;
 
@@ -216,36 +211,6 @@ pub(crate) fn flat_labels(labels: &[(u64, String)]) -> impl Iterator<Item = Atta
             logical_address: None,
             origin: None,
         })
-}
-
-// A merged byte with conflicting or missing event-time coordinates cannot
-// prove a binding, even if a live CPU currently selects the same storage.
-fn scoped_labels(
-    cells: &BTreeMap<u64, Cell>,
-    window: LocationScope,
-    symbols: &QualifiedSymbols,
-) -> Vec<AttachedLabel> {
-    cells
-        .iter()
-        .filter_map(|(&offset, cell)| {
-            let pc = cell.logical_start()?;
-            let location = window.at(pc)?;
-            if location.physical_offset() != offset
-                || cell.producer != Some(window.plane().producer)
-            {
-                return None;
-            }
-            let label = symbols.aliases(location).first()?;
-            Some(AttachedLabel {
-                offset,
-                name: label.name.to_string(),
-                provenance: label.provenance,
-                producer: cell.producer,
-                logical_address: Some(pc),
-                origin: Some(label.origin.to_string()),
-            })
-        })
-        .collect()
 }
 
 pub(crate) fn attach_labels(
@@ -428,28 +393,34 @@ pub(crate) fn export_page(
     })
 }
 
-pub(crate) fn dialect(name: Option<&str>) -> Result<Dialect> {
-    match name {
-        Some("vasmm68k_mot") => Ok(Dialect::M68kMot),
-        Some("vasmz80_std") => Ok(Dialect::Z80Std),
-        _ => Err(ToolError::new(
-            "vasm requires dialect vasmm68k_mot or vasmz80_std.",
-        )),
-    }
+/// Select one profile of the assembler that the export format names.
+pub(crate) fn dialect(format: &str, name: Option<&str>) -> Result<Dialect> {
+    let profiles = || {
+        Dialect::ALL
+            .into_iter()
+            .filter(move |d| d.format() == format)
+    };
+    profiles().find(|d| Some(d.name()) == name).ok_or_else(|| {
+        let names: Vec<_> = profiles().map(Dialect::name).collect();
+        ToolError(format!("{format} requires dialect {}.", names.join(" or ")))
+    })
 }
 
-pub(crate) fn vasm_file(source: &Source<'_>) -> Result<Vec<u8>> {
+pub(crate) fn source_file(source: &Source<'_>) -> Result<Vec<u8>> {
     let mut file = Vec::new();
     for row in source.rows_from(0) {
         if file.len() + row.source.len() > crate::evidence::MAX_FILE {
-            return Err(ToolError::new("vasm source exceeds the file budget."));
+            return Err(ToolError(format!(
+                "{} source exceeds the file budget.",
+                source.dialect().format()
+            )));
         }
         file.extend_from_slice(row.source.as_bytes());
     }
     Ok(file)
 }
 
-pub(crate) fn vasm_page(
+pub(crate) fn source_page(
     source: &Source<'_>,
     snapshot: &Value,
     effective: &Value,
@@ -457,15 +428,18 @@ pub(crate) fn vasm_page(
     limit: usize,
 ) -> Result<Output> {
     let layout = source.layout();
+    let format = source.dialect().format();
     let mut page = header(layout, snapshot, effective);
-    page["schema"] = "topemu.vasm/1".into();
+    page["schema"] = format!("topemu.{format}/1").into();
     page["dialect"] = source.dialect().name().into();
     let total = layout.identity().byte_len;
     page["page"]["total"] = total.to_string().into();
     let mut next = resume(&mut page, cursor, total)?;
     let mut size = page.to_string().len() + 64;
     if size > MAX_INLINE {
-        return Err(ToolError::new("vasm header exceeds the response budget."));
+        return Err(ToolError(format!(
+            "{format} header exceeds the response budget."
+        )));
     }
     let mut text = String::new();
     let mut losses = Vec::new();
@@ -488,7 +462,9 @@ pub(crate) fn vasm_page(
     let mut meta = json!({"topemu/totals": page["totals"]});
     if next < total {
         if text.is_empty() {
-            return Err(ToolError::new("vasm row exceeds the response budget."));
+            return Err(ToolError(format!(
+                "{format} row exceeds the response budget."
+            )));
         }
         page["page"]["next"] = next.to_string().into();
         meta["topemu/cursor"] = make_cursor(&page, next);
@@ -525,12 +501,12 @@ fn dense_labels_split_one_code_span_without_losing_names_or_bytes() {
         logical: Some((1, start, 0)),
         flags: CdlFlags::CODE,
     });
-    let layout = build(&store, &image, claims, None).unwrap();
+    let layout = build(&store, &image, claims).unwrap();
     assert_eq!(layout.totals().label_count, 299);
     assert_eq!(layout.totals().code_bytes, 600);
     assert_eq!(layout.spans().len(), 2);
     let source = Source::new(&layout, &image.bytes, Dialect::M68kMot).unwrap();
-    let text = String::from_utf8(vasm_file(&source).unwrap()).unwrap();
+    let text = String::from_utf8(source_file(&source).unwrap()).unwrap();
     assert!(text.contains("Label299"));
     assert!(!text.contains('\0'));
 }

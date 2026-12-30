@@ -238,7 +238,7 @@ fn capture() -> (Server, Arc<Controls>) {
     (server, controls)
 }
 
-fn page(server: &mut Server, tool: &str, args: &Value) -> (Value, Value) {
+pub(super) fn page(server: &mut Server, tool: &str, args: &Value) -> (Value, Value) {
     let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
         "params":{"name":tool,"arguments":args}});
     let reply = server.message(&request.to_string()).unwrap();

@@ -427,6 +427,12 @@ pub enum LayoutError {
     },
     VerificationFailed(&'static str),
     BudgetExceeded,
+    /// The unit does not fit the address space of the assembler's target.
+    TargetOverflow {
+        dialect: &'static str,
+        len: u64,
+        max: u64,
+    },
 }
 
 impl fmt::Display for LayoutError {
@@ -481,6 +487,9 @@ impl fmt::Display for LayoutError {
                 write!(out, "layout byte verification failed: {reason}")
             }
             Self::BudgetExceeded => out.write_str("layout manifest exceeds byte budget"),
+            Self::TargetOverflow { dialect, len, max } => {
+                write!(out, "{dialect} units hold at most {max} bytes, not {len}")
+            }
         }
     }
 }

@@ -91,12 +91,23 @@ impl Opener for Cartridge {
     }
 }
 
-fn open(path: &str) -> Server {
+pub(super) fn open(path: &str) -> Server {
     let mut server = Server::new(Box::new(Cartridge));
     call(
         &mut server,
         "session.load_rom",
         json!({"path":path, "system":"32x"}),
+    )
+    .unwrap();
+    server
+}
+
+pub(super) fn open_joint(path: &str) -> Server {
+    let mut server = Server::new(Box::new(Cartridge));
+    call(
+        &mut server,
+        "session.load_rom",
+        json!({"path":path, "system":"32xcd"}),
     )
     .unwrap();
     server
@@ -262,13 +273,7 @@ fn shared_sdram_has_separate_master_and_slave_names() {
 
 #[test]
 fn x32cd_cdl_freezes_all_five_cpus_and_keeps_split_code_non_linear() {
-    let mut server = Server::new(Box::new(Cartridge));
-    call(
-        &mut server,
-        "session.load_rom",
-        json!({"path":"tower", "system":"32xcd"}),
-    )
-    .unwrap();
+    let mut server = open_joint("tower");
     call(&mut server, "cdl.start", json!({})).unwrap();
     call(
         &mut server,
@@ -526,17 +531,10 @@ pub(super) fn cd_edge_program(tower: bool) -> Vec<u16> {
 
 #[test]
 fn expansion_edges_reach_analysis_with_distinct_producers_and_stores() {
-    let mut joint = Server::new(Box::new(Cartridge));
-    call(
-        &mut joint,
-        "session.load_rom",
-        json!({"path":"edges","system":"32xcd"}),
-    )
-    .unwrap();
     for (mut server, cd, sh) in [
         (super::controllers::edge_server(), true, false),
         (open("edges"), false, true),
-        (joint, true, true),
+        (open_joint("edges"), true, true),
     ] {
         call(&mut server, "disasm.start", json!({"edges":true})).unwrap();
         call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();

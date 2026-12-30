@@ -4,15 +4,10 @@
 //! is one contiguous unit, even if only part of it survives at the cut.
 //! Never change the origin to a CPU address or concatenate logical mirrors.
 
-use std::collections::{BTreeMap, BTreeSet};
-
-use top_host_api::{
-    CdlFlags,
-    evidence::{ProducerId, StoreId},
-};
+use top_host_api::evidence::{ProducerId, StoreId};
 use top_probe::{
     layout::{AttachedComment, AttachedLabel, SourceLayout, SpanKind, SpanSpec, StoreIdentity},
-    listing::{self, Cpu},
+    listing::Cpu,
     neogeo::{self, Bases, Board},
     symbols::Provenance,
 };
@@ -21,7 +16,8 @@ use super::{Capture, MAIN, SOUND};
 use crate::{
     Result, ToolError,
     evidence::{
-        EXECUTED, Filter, Prefix, Projection, complete_layout, invalid_filter, select_layout_image,
+        Filter, Prefix, Projection, complete_layout, invalid_filter, placement::Placement,
+        select_layout_image,
     },
     layout::{self, ByteClaim},
 };
@@ -48,7 +44,7 @@ impl Capture {
                 .keys()
                 .any(|&(store, _)| filter.store.is_none_or(|id| id == store))
             {
-                return complete_layout(prefix, projection, filter, None);
+                return complete_layout(prefix, projection, filter);
             }
             Unit::overlay(prefix, filter)?
         } else {
@@ -57,7 +53,7 @@ impl Capture {
             let (producer, tag) = match store.id.0.checked_sub(0x100).map(|n| n & 15) {
                 Some(0) => (MAIN, "P"),
                 Some(1) => (SOUND, "M1"),
-                _ => return complete_layout(prefix, projection, filter, None),
+                _ => return complete_layout(prefix, projection, filter),
             };
             let identity = StoreIdentity {
                 store: store.id,
@@ -124,75 +120,6 @@ impl<'a> Unit<'a> {
             tag,
             labels: &[],
         })
-    }
-}
-
-#[derive(Default)]
-struct Placement {
-    cuts: BTreeSet<u64>,
-    labels: BTreeSet<AttachedLabel>,
-    // Repeated fetch revisions at the same PC agree. Overlapping opcodes,
-    // aliases and writes to previously executed bytes cannot prove code.
-    executed: BTreeMap<u64, Option<(u64, bool)>>,
-}
-
-impl Placement {
-    fn record(&mut self, claim: ByteClaim) {
-        let opcode = claim.flags.intersects(CdlFlags::CODE);
-        if opcode {
-            self.cuts.insert(claim.start);
-        }
-        if claim
-            .flags
-            .intersects(CdlFlags::MODIFIED_CODE | CdlFlags::DATA_READ)
-            || claim.flags.contains(EXECUTED)
-        {
-            self.executed.insert(claim.start, None);
-        } else if claim.flags.intersects(EXECUTED) {
-            let next = claim
-                .logical
-                .and_then(|(_, pc, lane)| (lane == 0).then_some((pc, opcode)));
-            let prior = self.executed.entry(claim.start).or_insert(next);
-            if *prior != next {
-                *prior = None;
-            }
-        }
-    }
-
-    fn instruction(&self, span: &SpanSpec, cpu: Cpu, bytes: &[u8]) -> Option<u32> {
-        let &(pc, true) = self.executed.get(&span.start)?.as_ref()? else {
-            return None;
-        };
-        let pc = u32::try_from(pc).ok()?;
-        if span.producer.is_none()
-            || bytes.len() > 16
-            || (cpu == Cpu::M68k && pc & 1 != 0)
-            || listing::decode(cpu, pc, bytes)?.bytes.len() != bytes.len()
-        {
-            return None;
-        }
-        for at in span.start + 1..span.end {
-            let logical = u64::from(pc) + (at - span.start);
-            if self.executed.get(&at) != Some(&Some((logical, false))) {
-                return None;
-            }
-        }
-        Some(pc)
-    }
-
-    fn split(&self, spans: Vec<SpanSpec>) -> Vec<SpanSpec> {
-        let mut result = Vec::new();
-        for mut span in spans {
-            for &cut in self.cuts.range(span.start + 1..span.end) {
-                let mut left = span.clone();
-                left.end = cut;
-                result.push(left);
-                span.start = cut;
-                span.logical_start = None;
-            }
-            result.push(span);
-        }
-        result
     }
 }
 
@@ -377,6 +304,7 @@ fn annotate(board: Board, cpu: Cpu, pc: u32, bytes: &[u8], span: &mut SpanSpec) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use top_host_api::CdlFlags;
     use top_probe::vasm::{Dialect, Source};
 
     #[test]

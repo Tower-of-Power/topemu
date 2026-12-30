@@ -13,6 +13,7 @@ use crate::{LoadRequest, Machine, Opener, Result, Server};
 
 #[path = "../../../top-core/tests/support/mod.rs"]
 mod fixture;
+mod source;
 
 const TOOL: &str = "md.dump_z80_driver";
 const DRIVER: &[u8] = &[
@@ -99,6 +100,31 @@ fn psg_code(rom: &mut Vec<u8>) {
     fixture::emit(rom, &[0x4e72, 0x2700]);
 }
 
+/// One routine in Work RAM, called through each of its 32 mirrors.
+fn mirrored_code(rom: &mut Vec<u8>) {
+    fixture::write(rom, 0xff_0200, 0x4e75, true);
+    for bank in 0xe0..=0xff {
+        fixture::emit(rom, &[0x4eb9, bank, 0x200]);
+    }
+    fixture::emit(rom, &[0x4e72, 0x2700]);
+}
+
+/// LD A,$5A / LD ($1000),A / JP $2008, then NOP / JP $2008 in the mirror.
+fn mirrored_driver(rom: &mut Vec<u8>) {
+    let driver = [0x3e, 0x5a, 0x32, 0, 0x10, 0xc3, 8, 0x20, 0, 0xc3, 8, 0x20];
+    fixture::sound_boot(rom, &driver);
+    fixture::emit(rom, &[0x4e72, 0x2700]);
+}
+
+/// MOVE.W $00923A,D0 / delay into the next field / MOVE.B $009245,D0
+fn table_code(rom: &mut Vec<u8>) {
+    fixture::emit(rom, &[0x3039, 0, 0x923a, 0x303c, 0x4000, 0x51c8, 0xfffe]);
+    fixture::emit(rom, &[0x1039, 0, 0x9245, 0x60fe]);
+    rom.resize(0x9246, 0);
+    rom[0x923a..0x923c].copy_from_slice(&0x1234_u16.to_be_bytes());
+    rom[0x9245] = 0x56;
+}
+
 struct DriverOpener;
 
 impl Opener for DriverOpener {
@@ -120,6 +146,10 @@ impl Opener for DriverOpener {
             psg_code(&mut rom);
         } else if request.path == std::path::Path::new("banks") {
             banked_code(&mut rom);
+        } else if request.path == std::path::Path::new("mirrors") {
+            mirrored_code(&mut rom);
+        } else if request.path == std::path::Path::new("units") {
+            mirrored_driver(&mut rom);
         } else if request.path == std::path::Path::new("edges") {
             // MOVEA.L #$120,A0 / JSR (A0) twice / STOP
             fixture::emit(
@@ -148,15 +178,7 @@ impl Opener for DriverOpener {
             fixture::emit(&mut rom, &[0x60fe]);
             rom.resize(0x408, 0xaa);
         } else if request.path == std::path::Path::new("table") {
-            // MOVE.W $00923A,D0 / delay into the next field / MOVE.B $009245,D0
-            fixture::emit(
-                &mut rom,
-                &[0x3039, 0, 0x923a, 0x303c, 0x4000, 0x51c8, 0xfffe],
-            );
-            fixture::emit(&mut rom, &[0x1039, 0, 0x9245, 0x60fe]);
-            rom.resize(0x9246, 0);
-            rom[0x923a..0x923c].copy_from_slice(&0x1234_u16.to_be_bytes());
-            rom[0x9245] = 0x56;
+            table_code(&mut rom);
         } else {
             fixture::sound_boot(&mut rom, DRIVER);
             // Wait more than a field (MOVE.W #$5000,D0 / DBRA D0,*). Then take
