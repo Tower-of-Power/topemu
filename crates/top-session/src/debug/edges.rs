@@ -223,7 +223,9 @@ impl<'a> EdgeRecorder<'a> {
             && self.dictionary().contains_location(pc)
     }
 
-    fn apply(&mut self, event: FlowEvent, clock: &impl Timebase) {
+    // Also used for replay of an already retained, ordered physical prefix.
+    // Speculative callbacks must go through the rewindable pass.
+    pub(in crate::debug) fn apply(&mut self, event: FlowEvent, clock: &impl Timebase) {
         let producer = event.key.producer;
         let producers = self.producers;
         let Ok(index) = producers.binary_search_by_key(&producer, |p| p.id) else {

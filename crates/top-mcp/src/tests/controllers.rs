@@ -281,6 +281,7 @@ impl Opener for Host {
     fn open(&mut self, request: &LoadRequest) -> Result<Box<dyn Machine>> {
         Ok(match request.system.as_deref().unwrap() {
             "mcd" => self.cd_board(MCD_PROGRAM),
+            "mcd-edges" => self.cd_board(&super::mars::cd_edge_program(false)),
             "mcd-split" => self.cd_board(&split_program()),
             "a26" => {
                 let mut blank = vec![2; 4096];
@@ -379,6 +380,10 @@ impl Opener for Host {
             _ => unreachable!(),
         })
     }
+}
+
+pub(super) fn edge_server() -> Server {
+    open("mcd-edges").0
 }
 
 fn open(system: &str) -> (Server, Record) {
@@ -980,4 +985,37 @@ fn xegs_loads_a_nested_zip_cartridge_and_refuses_a_broken_archive() {
     fs::remove_file(path).unwrap();
     assert_eq!(loaded.unwrap()["system"], "Atari XEGS");
     assert!(broken.is_err());
+}
+
+#[test]
+fn observed_split_word_ram_call_keeps_its_physical_destination() {
+    let (mut server, _) = open("mcd-split");
+    call(&mut server, "disasm.start", json!({"edges":true})).unwrap();
+    call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    let graph = call(
+        &mut server,
+        "disasm.export",
+        json!({"version":2,"limit":1024,"filter":{"evidence":"observed"}}),
+    )
+    .unwrap();
+    let target = graph["regions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|region| {
+            let location = &region["location"];
+            location["producer"] == 1
+                && location["store"] == 14
+                && location["start"] == "512"
+                && location.get("logical").is_none()
+                && region["kind"] == "code"
+        })
+        .unwrap();
+    assert!(
+        graph["xrefs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|link| link["kind"] == "call" && link["to"]["region"] == target["id"])
+    );
 }

@@ -353,6 +353,8 @@ fn sub_only_capture_uses_the_combined_mask_and_refuses_invalid_targets() {
     s.set_integrity_mode(true).unwrap();
     assert!(access.upgrade().is_none());
     assert!(s.physical_evidence().is_none());
+    assert_eq!(s.md_start_edges(config.unwrap()), Err(DebugError::Refused));
+    assert!(matches!(s.md_edge_cut(), Err(DebugError::Refused)));
     assert_eq!(s.set_cdl_logging(config), Err(DebugError::Refused));
     assert_eq!(session().set_cdl_logging(config), Err(DebugError::Refused));
 }

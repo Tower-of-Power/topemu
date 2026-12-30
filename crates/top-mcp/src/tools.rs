@@ -995,7 +995,7 @@ pub(crate) const TOOLS: &[Tool] = &[
         &[
             CPU,
             Param::new("clear", Kind::Boolean, "Drop what is already logged."),
-            Param::new("edges", Kind::Boolean, "Capture observed Mega Drive or Neo Geo control flow for version 2. Defaults to false."),
+            Param::new("edges", Kind::Boolean, "Capture observed Mega Drive family or Neo Geo control flow for version 2. Defaults to false."),
         ],
         coverage::start,
     ),

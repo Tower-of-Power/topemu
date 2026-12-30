@@ -12,7 +12,7 @@ use super::{Filter, Frozen, MAX_FILE, MAX_INLINE, Projection};
 use crate::{Result, ToolError, server::Output};
 
 // Native MD dictionary, crates/top-session/src/debug/md_evidence.rs:24-37.
-// Only a successful md_edge_cut establishes this namespace.
+// Only the stand-alone MD edge cut uses this namespace.
 const MAIN: ProducerId = ProducerId(1);
 const PROGRAM: StoreId = StoreId(2);
 

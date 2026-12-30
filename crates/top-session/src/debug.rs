@@ -18,6 +18,7 @@ pub(crate) mod cdl;
 pub(crate) mod cpu_profile;
 mod dma_fifo;
 pub mod evidence;
+pub(crate) mod expansion_edges;
 pub(crate) mod gb;
 pub(crate) mod gb_apu;
 pub(crate) mod gb_cdl;

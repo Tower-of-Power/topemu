@@ -895,3 +895,26 @@ mod coverage {
         }
     }
 }
+
+#[test]
+fn edge_ring_reports_evictions_and_capture_loss_and_respects_integrity() {
+    // Each LEA loads the address immediately after its own JMP (A0).
+    let mut code = [0x41fa, 4, 0x4ed0].repeat(260);
+    code.push(0x60fe); // exhaust the byte journal after the unique jumps
+    let mut machine = with_programs(&[0x4e72, 0x2700], &code);
+    let config = CdlConfig { cpus: TRACE[0] };
+    machine.md_start_edges(config).unwrap();
+    assert!(run(&mut machine).is_none());
+    let cut = machine.md_edge_cut().unwrap();
+    assert_eq!((cut.edges.len(), cut.evicted), (256, 4));
+    assert!(cut.view.dropped > 0 && cut.lost > 0);
+    assert!(
+        cut.edges.iter().all(|edge| edge.count == 1
+            && edge.key.origin.logical() + 2 == edge.key.destination.logical())
+    );
+    let lease = cut.access;
+    machine.set_integrity_mode(true).unwrap();
+    assert!(lease.upgrade().is_none());
+    assert_eq!(machine.md_start_edges(config), Err(DebugError::Refused));
+    assert!(matches!(machine.md_edge_cut(), Err(DebugError::Refused)));
+}
