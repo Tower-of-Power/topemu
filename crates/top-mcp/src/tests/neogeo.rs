@@ -2632,7 +2632,7 @@ fn ngcd_cpu_and_dma_replacements_keep_their_executed_bytes() {
     )
     .unwrap();
     call(&mut server, "cdl.stop", json!({})).unwrap();
-    let before = saved_state(&mut server, "logs");
+    let before = call(&mut server, "ngcd.state", json!({})).unwrap();
     for (store, cpu, pc, old, new, writer) in [
         (2, "m68k", 0x400, "7001", "7002", "dma_fill"),
         (8, "z80", 0, "3c", "3d", "cpu_write"),
@@ -2661,7 +2661,7 @@ fn ngcd_cpu_and_dma_replacements_keep_their_executed_bytes() {
         .unwrap();
         assert_eq!(live["instructions"][0]["bytes"], new);
     }
-    assert_same_state(&before, &saved_state(&mut server, "logs"));
+    assert_eq!(before, call(&mut server, "ngcd.state", json!({})).unwrap());
     for args in [json!({"limit":0}), json!({"limit":65}), json!({"store":3})] {
         assert!(call(&mut server, "ngcd.overlays", args).is_err());
     }
