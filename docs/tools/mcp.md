@@ -270,7 +270,7 @@ session.close      {"session":"ref"}
 | Processors | `cpu.list`, `cpu.registers`, `cpu.write_registers`, `cpu.read_memory`, `cpu.write_memory`, `cpu.disassemble` |
 | Memory | `mem.spaces`, `mem.read`, `mem.write`, `memory.list`, `memory.read`, `memory.write`, `memory.track_writers`, `memory.last_writer` |
 | Transfer provenance | `provenance.control`, `provenance.query`, `provenance.chain` |
-| Mega Drive family | `md.dump_z80_driver`, `md.svp_state`, `memory.svp_read`, `disasm.ssp1601` |
+| Mega Drive family | `md.dump_z80_driver`, `md.dma_provenance`, `md.svp_state`, `memory.svp_read`, `disasm.ssp1601` |
 | Neo Geo debugger logs | `debug.events`, `debug.faults`, `debug.profile`, `debug.call_history` |
 | Neo Geo AES/MVS | `neogeo.banks`, `neogeo.system`, `neogeo.driver_fingerprint` |
 | Hosted libretro | `libretro.cores` |
@@ -1048,6 +1048,52 @@ provenance.control {"action":"disable"}
   `evicted`, `dropped`, `gaps` and `truncated`. `complete` on
   `provenance.chain` is true only when no eviction, drop or gap occurred and
   traversal did not stop at `depth_limit` or `truncated_by_loss`.
+
+### Mega Drive VDP DMA provenance
+
+On native Mega Drive, `md.dma_provenance` reads committed VDP DMA bytes
+in application order. Enable capture before the transfer. Reading a page
+does not change the cut, enable logging or consume the history.
+
+```text
+provenance.control {"action":"enable","capacity":256}
+run.step_frames    {"frames":1}
+md.dma_provenance  {"target":"vram","start":256,"end":512,"limit":32}
+provenance.chain   {"store":5,"start":"257","end":"258"}
+```
+
+- Optional `target` is `vram`, `cram` or `vsram`. Paired integer `start` and
+  `end` select physical destination bytes in [start, end). The exclusive
+  upper bound is 65536 for VRAM or all targets, 128 for CRAM and 80 for
+  VSRAM. Suppressed stores have no writer.
+- `limit` is 1–128 bytes (default 64). Pass the opaque `page.next` string as
+  `cursor` with the same filters until it is null. A missing, evicted or
+  unmatched continuation row or a changed segment invalidates the cursor.
+- Each `topemu.md.dma-provenance/1` row carries the same `segment`, `seq`,
+  commit `at`, physical ranges and `context` as `provenance.query`. CPU data
+  port writes share the ring so a VRAM copy can be traced through them.
+  For VRAM copies, `context.source_before_seq` gives the exclusive sequence
+  limit at the read slot. The chain excludes later writes to the source even
+  if they drained before the copy committed.
+  Only DMA rows appear here. Counters include all writers in this ring.
+  `context.pc` is the initiating instruction when observed. The destination
+  store IDs are 5 (VRAM), 6 (CRAM) and 7 (VSRAM). Source IDs include
+  2 (cartridge program), 3 (Work RAM), 5 (VRAM) and 8 (parallel SRAM).
+- `dma` names the operation (`bus`, `fill`, `copy`), target, command time
+  `started_at`, source and destination starts, increment, `length_beats`
+  (bus words or internal beats), zero-based `beat`, sampled `source_address`,
+  mapper `bank` when known, and `bus_time` of the bus sample or copy read.
+  Group bytes by segment and command time. Narrow VRAM commits high then
+  low in separate slots. Wide VRAM commits only low. A word commit has
+  `lanes:3` and two rows sharing the event key. Byte commits have `lanes:1`.
+  `lane` is `high`, `low` or `byte`. The CPU fill trigger remains a CPU
+  write. Generated fills have no memory source.
+- `rollover_64k` marks the beat advancing across a 64 KiB boundary.
+  Bus DMA carries across the first 64 KiB and wraps within its 128 KiB
+  bank on `rollover_128k`. Copy wraps a 16-bit byte address. Flags apply
+  to each fragment of that beat. Unproven backing, including the SVP DMA
+  latch, has no source span. Attaching mid-transfer cannot recover the
+  command or earlier FIFO receipts. Such commits increment `gaps`.
 
 ### Code and data log
 

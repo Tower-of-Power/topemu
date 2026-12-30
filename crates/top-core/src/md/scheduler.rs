@@ -1410,6 +1410,36 @@ fn cart_origin<X: Exec>(
 ) {
     if X::OBSERVED
         && X::Obs::ENABLED
+        && X::Obs::VDP_DMA_FIFO
+        && X::Obs::PHYSICAL_EVIDENCE
+        && req.master == DMA
+    {
+        let Some(observer) = exec.exec.observer() else {
+            return;
+        };
+        if observer.wants_vdp_fifo() && observer.wants_physical_evidence() {
+            let [lo, hi, ..] = route.address.to_le_bytes();
+            let work_offset = (status == CycleStatus::Ok && route.target == Target::WorkRam)
+                .then_some(u16::from_le_bytes([lo, hi]));
+            let cart = if status == CycleStatus::Ok && route.target == Target::Cartridge {
+                ext.cart_origins(&CycleReq {
+                    addr: route.address,
+                    ..*req
+                })
+            } else {
+                [obs::MdCartByte::Unknown; 2]
+            };
+            observer.md_vdp_fifo(top_bus::VdpFifoEvent::DmaSample {
+                address: req.addr,
+                work_offset,
+                cart,
+                at: Time::md(at),
+            });
+        }
+        return;
+    }
+    if X::OBSERVED
+        && X::Obs::ENABLED
         && X::Obs::PHYSICAL_EVIDENCE
         && matches!(req.master, MAIN | SOUND)
         && (route.target == Target::Cartridge || req.master == MAIN && req.kind == CycleKind::Fetch)
