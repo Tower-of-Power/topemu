@@ -36,6 +36,8 @@ use crate::{
     server::{Output, Session},
 };
 
+mod sega2asm;
+
 const MAX_IMAGES: usize = 64 * 1024 * 1024;
 const MAX_INLINE: usize = 256 * 1024;
 pub(crate) const MAX_FILE: usize = 64 * 1024 * 1024;
@@ -100,6 +102,7 @@ pub(crate) struct Frozen {
 
 #[derive(PartialEq)]
 struct Prefix {
+    md: Option<sega2asm::Capture>,
     cut: Time,
     mapping: u64,
     symbols: u64,
@@ -194,6 +197,10 @@ pub(crate) fn freeze(probe: &dyn Probe) -> Result<Option<Frozen>> {
         projection: OnceLock::new(),
         analysis: None,
         data: Prefix {
+            md: md
+                .as_ref()
+                .map(|cut| sega2asm::capture(probe, cut.cut))
+                .transpose()?,
             cut: input.cut,
             mapping: input.mapping_revision,
             symbols: input.symbol_revision,
@@ -265,12 +272,19 @@ pub(crate) fn v2(args: &Args, graph: bool) -> Result<bool> {
             || args.text("format").is_some_and(|format| {
                 !matches!(
                     (graph, format),
-                    (_, "json") | (false, "mesen") | (true, "layout" | "vasm")
+                    (_, "json") | (false, "mesen") | (true, "layout" | "vasm" | "sega2asm")
                 )
             }) =>
         {
             Err(ToolError::new(
-                "Version 2 requires JSON and physical filters. cdl.export also accepts mesen and disasm.export also accepts layout or vasm.",
+                "Version 2 requires JSON and physical filters. cdl.export also accepts mesen and disasm.export also accepts layout, vasm or sega2asm.",
+            ))
+        }
+        2 if args.text("format") == Some("sega2asm")
+            && (args.has("limit") || args.has("cursor")) =>
+        {
+            Err(ToolError::new(
+                "The sega2asm format is one whole file. It takes no limit or cursor.",
             ))
         }
         2 if mesen(args) && (args.has("limit") || args.has("cursor")) => Err(ToolError::new(
@@ -1702,7 +1716,50 @@ pub(crate) fn analyze(session: &mut Session, args: &Args, running: bool) -> Resu
     Ok(summary.into())
 }
 
-#[allow(clippy::too_many_lines)]
+fn analyzed_document<'a>(
+    analyzed: &'a AnalyzedGraph,
+    filter: &Filter,
+    snapshot: &Value,
+    effective: &Value,
+) -> AnalyzedDocument<'a> {
+    let regions: Vec<&AnalyzedRegion> = analyzed
+        .result
+        .regions
+        .iter()
+        .filter(|r| filter.includes_region(r))
+        .collect();
+    let surviving: BTreeSet<u64> = regions.iter().map(|r| r.id).collect();
+    let xrefs: Vec<&AnalyzedXref> = analyzed
+        .result
+        .xrefs
+        .iter()
+        .filter(|x| {
+            surviving.contains(&x.from.region)
+                && surviving.contains(&x.to.region)
+                && filter
+                    .evidence
+                    .as_deref()
+                    .is_none_or(|e| e == x.evidence.as_str())
+        })
+        .collect();
+    let totals = analyzed_totals(&regions);
+    let total_rows = regions.len() + xrefs.len();
+    let header = json!({
+        "schema": "topemu.disassembly/2",
+        "snapshot": snapshot,
+        "analysis_revision": analyzed.revision.to_string(),
+        "filter": effective,
+        "page": {"offset": "0", "total": total_rows.to_string()},
+        "losses": analyzed_losses_json(&analyzed.result.losses),
+    });
+    AnalyzedDocument {
+        header,
+        regions,
+        xrefs,
+        totals,
+    }
+}
+
 pub(crate) fn export(
     session: &mut Session,
     args: &Args,
@@ -1750,6 +1807,8 @@ pub(crate) fn export(
     let (output, bytes) = if mesen(args) {
         let (output, bytes) = mesen_file(prefix, projection, &filter, snapshot, effective)?;
         (output, path.map(|_| bytes))
+    } else if args.text("format") == Some("sega2asm") {
+        sega2asm::export(frozen, projection, &filter, &snapshot, path.is_some())?
     } else if matches!(args.text("format"), Some("layout" | "vasm")) {
         let (built, image) = build_layout(prefix, projection, &filter)?;
         if args.text("format") == Some("vasm") {
@@ -1768,43 +1827,8 @@ pub(crate) fn export(
                 .map_err(|error| ToolError(error.to_string()))?;
             (output, file)
         }
-    } else if graph && let Some(analyzed) = &frozen.analysis {
-        let regions: Vec<&AnalyzedRegion> = analyzed
-            .result
-            .regions
-            .iter()
-            .filter(|r| filter.includes_region(r))
-            .collect();
-        let surviving: BTreeSet<u64> = regions.iter().map(|r| r.id).collect();
-        let xrefs: Vec<&AnalyzedXref> = analyzed
-            .result
-            .xrefs
-            .iter()
-            .filter(|x| {
-                surviving.contains(&x.from.region)
-                    && surviving.contains(&x.to.region)
-                    && filter
-                        .evidence
-                        .as_deref()
-                        .is_none_or(|e| e == x.evidence.as_str())
-            })
-            .collect();
-        let totals = analyzed_totals(&regions);
-        let total_rows = regions.len() + xrefs.len();
-        let header = json!({
-            "schema": "topemu.disassembly/2",
-            "snapshot": snapshot,
-            "analysis_revision": analyzed.revision.to_string(),
-            "filter": effective,
-            "page": {"offset": "0", "total": total_rows.to_string()},
-            "losses": analyzed_losses_json(&analyzed.result.losses),
-        });
-        let document = AnalyzedDocument {
-            header,
-            regions,
-            xrefs,
-            totals,
-        };
+    } else if let Some(analyzed) = frozen.analysis.as_ref().filter(|_| graph) {
+        let document = analyzed_document(analyzed, &filter, &snapshot, &effective);
         let output = document.page(cursor, limit)?;
         (output, path.map(|_| document.file()).transpose()?)
     } else {

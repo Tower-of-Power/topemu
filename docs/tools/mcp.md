@@ -1190,7 +1190,7 @@ Run `cdl.start`, then `run.step_frames`, then `cdl.stop`. The result stays
 available for export after the stop. Only bytes touched while logging ran are
 classified: a byte that did not run is unknown, not data.
 
-`disasm.export` has three formats:
+Version 1 of `disasm.export` has three formats:
 
 - `json`: regions with processor, kind, start and `end` (exclusive), and the
   symbols that start a code region. The schema is `topemu.disassembly/1`.
@@ -1465,6 +1465,46 @@ layout always covers a full image. Inline responses paginate with `limit`
 (1–1024, default 256) and `cursor` within the 256 KiB budget; `path` writes the
 full canonical `topemu.layout/1` manifest (up to 64 MiB). When multiple frozen
 images exist, specify `filter.store` (and `filter.generation` if needed).
+
+##### Mega Drive starter project for `sega2asm`
+
+On a stand-alone Mega Drive, call `disasm.start {"edges":true}`. To include
+VDP asset annotations, also call `provenance.control {"action":"enable"}`
+before running the cartridge. Run or step, then call `disasm.stop` to freeze
+the cartridge and any retained DMA history together. Optionally run
+`disasm.analyze {"version":2}` for static code and jump-table candidates.
+The following `disasm.export` request writes the project to disk.
+
+```json
+{"version":2,"format":"sega2asm","path":"/tmp/project.yaml"}
+```
+
+The `topemu.sega2asm/1` response reports the snapshot, analysis revision,
+producer, store, generation, YAML byte count and `dma_available`. Omit `path`
+to receive the complete `yaml` string inline (256 KiB response limit).
+A file can hold up to 64 MiB. The project always covers the entire physical
+cartridge for the main 68000. Only matching CPU, producer, store and generation
+selectors apply. Omit `limit`, `cursor` and `dialect`.
+
+Place the matching normalized big-endian image beside the YAML as
+`cartridge.bin` or change `options.target_path`. Check the region (mixed or
+unknown territory defaults to NTSC), then run `sega2asm --dry-run project.yaml`.
+The exporter writes no ROM or extracted files.
+
+- The first 512 bytes form the header. Vector comments show bus addresses.
+  Segment bounds are half-open file offsets. Code hint offsets are relative
+  to their segment. Frozen names appear in escaped comments, with safe,
+  address-prefixed labels at known code starts. Native flat names require an
+  unambiguous observed mapping at a main CPU fragment start.
+- Aligned 68000 code takes precedence over binary data. Comments identify
+  overlaps, inferred code, function candidates and analysis losses. Data,
+  jump tables, unaligned code and gaps stay binary for manual refinement.
+- Only committed DMA bytes sourced directly from the cartridge receive
+  palette, plane, window, sprite, scroll or tile annotations. These roles
+  can overlap. DMA comments pair each physical source byte with its destination.
+  A tile candidate alone does not establish a graphics format.
+  Comments report missing history, ring losses and omitted transfers,
+  including Work RAM staging with no proven cartridge origin.
 
 ##### Byte-exact vasm source (`topemu.vasm/1`)
 

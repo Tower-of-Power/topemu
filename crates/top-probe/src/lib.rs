@@ -30,6 +30,7 @@ pub mod neogeo_driver;
 pub mod ngp;
 pub mod pce;
 pub mod rules;
+pub mod sega2asm;
 pub mod snes;
 pub mod snes_symbols;
 pub mod stack;

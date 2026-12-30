@@ -2310,7 +2310,7 @@ impl top_host_api::MdProbeExt for DebugSession {
         let log = state.cdl.as_ref().ok_or(DebugError::Unsupported)?;
         let edges = log.edges.as_ref().ok_or(DebugError::Unsupported)?;
         let access = state.edge_access.as_ref().ok_or(DebugError::Unavailable)?;
-        edges.freeze(&self.system, log.physical.view()?, access)
+        edges.freeze(&self.system, log.physical.view()?, access, &state.symbols)
     }
 
     fn md_dma_provenance(&self) -> Result<top_host_api::MdDmaProvenance, DebugError> {
