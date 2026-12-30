@@ -459,6 +459,9 @@ A card has names and a picture. They have different owners.
   the picture**, which suits an Intellivision or ColecoVision card that slides over
   the keys: the caps become outlines on it. Four insets, as fractions of the
   picture, say where the key area is. They are stored in `card.<device key>.area`.
+  A key on the picture takes clicks on 24 points or more a side. A picture so wide
+  or so tall that it has no room for such keys stays above them, and a key area that
+  the insets make too small is drawn at the smallest size that has room.
 - C6. TopEmu ships no picture and no scan of a card. The lines of the ColecoVision
   and Intellivision plans that send card pictures through ADR-0043 are replaced by
   C3, and each plan has a dated note: a content overlay changes what
@@ -577,8 +580,8 @@ The disc and the action buttons are ADR-0065. The conflicts between disc and key
 are in the port value (D11). Both controllers are wired to the console, so the
 numeric keypad plays the second by default (§4.3, Q2). Declared in
 `crates/top-session/src/intv/keys.rs`. How often the Executive reads the keypad is
-not measured, so tap 2 is a guess. The host's keys play both keypads; *still
-lacks:* the panel (step 4a) and the page (step 5).
+not measured, so tap 2 is a guess. The host's keys, the panel with the player's
+card (C3 to C5) and the page all serve both keypads.
 
 **N-Gage** (no crate for its keys yet)
 

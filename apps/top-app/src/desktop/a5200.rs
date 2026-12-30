@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The controller screens of a running game: the on-screen keypad and the
-//! player's picture over it (Atari 5200, Jaguar and the keyboard of the
-//! Odyssey²), and the 5200's joystick calibration.
+//! The controller screens of a running game: the on-screen keys of any family
+//! that declares them, the player's picture for them (ADR-0067 section 6), and
+//! the Atari 5200's joystick calibration.
 
 use std::{
     collections::BTreeMap,
@@ -21,7 +21,7 @@ use top_runtime::{
 };
 use top_session::A5200_KEYPAD;
 use top_ui::{
-    ColorImage, TextureHandle, TextureOptions, Ui,
+    Color32, ColorImage, TextureHandle, TextureOptions, Ui,
     calibration::{Calibration, CalibrationAction, CalibrationModel},
     keypad::{CardArea, KeyCardNames, KeyPickerModel, Keypad, KeypadAction, KeypadModel},
     shell::ShellCommand,
@@ -33,6 +33,8 @@ use crate::launch::a5200 as launch;
 /// The largest picture file read, and the largest side drawn from it.
 const PICTURE_BYTES: u64 = 16 * 1024 * 1024;
 const PICTURE_SIDE: u32 = 4096;
+/// The largest side of a texture that the interface toolkit takes.
+const TEXTURE_SIDE: usize = 2048;
 
 /// What a running Atari 5200 game fixed when it started.
 #[derive(Clone, Copy, Debug)]
@@ -414,8 +416,11 @@ impl A5200Desk {
         }
         let loaded = read_picture(path)
             .map(|image| {
-                ui.ctx()
-                    .load_texture("a5200 keypad picture", image, TextureOptions::default())
+                ui.ctx().load_texture(
+                    "keypad picture",
+                    fit_texture(image),
+                    TextureOptions::default(),
+                )
             })
             .ok_or_else(|| t!("keypad-picture-unreadable"));
         self.picture = Some(Picture {
@@ -464,6 +469,37 @@ fn decode_picture(bytes: &[u8]) -> Option<ColorImage> {
         })
         .collect();
     Some(ColorImage::from_rgba_unmultiplied(size, &rgba))
+}
+
+/// A picture within [`TEXTURE_SIDE`], such as a card scanned at a high
+/// resolution. Each pixel is the mean of a square of the file's.
+fn fit_texture(image: ColorImage) -> ColorImage {
+    let [width, height] = image.size;
+    let step = width.max(height).div_ceil(TEXTURE_SIDE);
+    if step <= 1 {
+        return image;
+    }
+    let size = [width.div_ceil(step), height.div_ceil(step)];
+    let mut pixels = Vec::with_capacity(size[0] * size[1]);
+    for top in (0..height).step_by(step) {
+        for left in (0..width).step_by(step) {
+            let mut sums = [0_usize; 4];
+            let mut count = 0;
+            for row in top..(top + step).min(height) {
+                let start = row * width;
+                for pixel in &image.pixels[start + left..start + (left + step).min(width)] {
+                    for (sum, channel) in sums.iter_mut().zip(pixel.to_array()) {
+                        *sum += usize::from(channel);
+                    }
+                    count += 1;
+                }
+            }
+            let [red, green, blue, alpha] =
+                sums.map(|sum| u8::try_from(sum / count).unwrap_or(u8::MAX));
+            pixels.push(Color32::from_rgba_premultiplied(red, green, blue, alpha));
+        }
+    }
+    ColorImage::new(size, pixels)
 }
 
 impl<I: InputProvider + Clone + 'static> Desktop<I> {
@@ -701,6 +737,12 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
 
 #[cfg(test)]
 mod tests {
+    use top_runtime::config::ConfigFile;
+    use top_ui::{
+        UiBridge, UiEvent, UiInput,
+        accesskit::{Action, ActionRequest, Role, TreeId, TreeUpdate},
+    };
+
     use super::*;
 
     #[test]
@@ -761,6 +803,293 @@ mod tests {
     #[test]
     fn a_file_that_is_not_a_png_is_not_shown() {
         assert!(decode_picture(b"not a picture").is_none());
+    }
+
+    #[test]
+    fn a_large_scan_is_reduced_to_a_texture_the_interface_takes() {
+        let small = ColorImage::filled([TEXTURE_SIDE, 2], Color32::RED);
+        assert_eq!(fit_texture(small.clone()), small);
+
+        // Squares of two by two, and what is left of them at the edges.
+        let mut image = ColorImage::filled([TEXTURE_SIDE + 1, 3], Color32::BLACK);
+        image.pixels[0] = Color32::WHITE;
+        let last = image.pixels.len() - 1;
+        image.pixels[last] = Color32::WHITE;
+        let fitted = fit_texture(image);
+        assert_eq!(fitted.size, [TEXTURE_SIDE / 2 + 1, 2]);
+        assert_eq!(fitted.pixels.len(), fitted.size[0] * fitted.size[1]);
+        assert_eq!(fitted.pixels[0], Color32::from_rgb(63, 63, 63));
+        assert_eq!(fitted.pixels[1], Color32::BLACK);
+        assert_eq!(fitted.pixels.last(), Some(&Color32::WHITE));
+    }
+
+    /// The panel of a running Intellivision game, drawn from the settings.
+    struct Screen {
+        bridge: UiBridge,
+        desk: A5200Desk,
+        settings: Config,
+        tick: u32,
+    }
+
+    impl Screen {
+        /// In the form of a SHA-256, as the settings of a game are filed.
+        const GAME: &'static str =
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        const KEYS: &'static DeviceKeys = &top_session::intv::KEYS;
+
+        fn new(settings: Config) -> Self {
+            let mut desk = A5200Desk::default();
+            desk.command(&ShellCommand::ToggleKeypad);
+            Self {
+                bridge: UiBridge::default(),
+                desk,
+                settings,
+                tick: 0,
+            }
+        }
+
+        /// The hand controller whose keys are shown.
+        const fn port(&self) -> DevicePath {
+            self.desk.keypad.path()
+        }
+
+        /// The size of the card that is shown.
+        fn card(&self) -> [usize; 2] {
+            let picture = self.desk.picture.as_ref().unwrap();
+            picture.loaded.as_ref().unwrap().size()
+        }
+
+        fn options(&mut self) -> &mut BTreeMap<String, String> {
+            self.settings
+                .game_options
+                .entry(Self::GAME.into())
+                .or_default()
+        }
+
+        fn choose(&mut self, picture: Option<&Path>) {
+            let picture = picture.map(|path| path.to_str().unwrap());
+            let port = self.port();
+            update_card_picture(self.options(), Self::KEYS.key, port, picture);
+        }
+
+        fn pass(&mut self, event: Option<UiEvent>) -> (TreeUpdate, Vec<KeypadAction>) {
+            let (settings, device, port) = (&self.settings, Self::KEYS.key, self.port());
+            let model = A5200Model {
+                devices: [0, 1]
+                    .map(|port| (DevicePath::port(port), Self::KEYS))
+                    .into(),
+                calibrate: false,
+                labels: None,
+                key_names: Vec::new(),
+                picture: card_picture_option(settings, Self::GAME, device, port).map(PathBuf::from),
+                card_area: card_area_option(settings, Self::GAME, device, port),
+                position: [0; 2],
+                typing: None,
+                attached: None,
+            };
+            self.tick += 1;
+            let input = UiInput {
+                size: [1152, 720],
+                scale: 1.,
+                time: f64::from(self.tick) / 60.,
+                focused: true,
+            };
+            let desk = &mut self.desk;
+            let mut actions = Vec::new();
+            let mut frame = self.bridge.run(input, event, |ui| {
+                actions.extend(desk.show(ui, &model).keypad);
+            });
+            frame.textures.clear();
+            (frame.accessibility.take().unwrap(), actions)
+        }
+
+        /// What is on screen once the window has its size. A new window only
+        /// measures itself in its first pass, and has no widgets in the tree.
+        fn settled(&mut self) -> TreeUpdate {
+            self.pass(None);
+            let (tree, actions) = self.pass(None);
+            assert_eq!(actions, []);
+            tree
+        }
+
+        /// The names on screen.
+        fn names(&mut self) -> Vec<String> {
+            self.settled()
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| node.label().or(node.value()).map(str::to_owned))
+                .collect()
+        }
+
+        /// What a click on a button asks for.
+        fn click(&mut self, name: &str) -> Vec<KeypadAction> {
+            let tree = self.settled();
+            let (target_node, _) = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == Role::Button && node.label() == Some(name))
+                .unwrap_or_else(|| panic!("no button {name}"));
+            let click = UiEvent::Accessibility(ActionRequest {
+                action: Action::Click,
+                target_node: *target_node,
+                target_tree: TreeId::ROOT,
+                data: None,
+            });
+            self.pass(Some(click)).1
+        }
+
+        /// What a click on each of the twelve keys sends to the game.
+        fn press_every_key(&mut self) {
+            let path = self.port();
+            for key in Self::KEYS.keys {
+                let actions = self.click(key.label);
+                let held = |keys| KeypadAction::Keys { path, keys };
+                assert_eq!(
+                    actions,
+                    [held(KeySet::EMPTY.with(key.code)), held(KeySet::EMPTY)],
+                    "{}",
+                    key.label
+                );
+            }
+        }
+    }
+
+    fn write_picture(path: &Path, [width, height]: [u32; 2]) {
+        let file = std::fs::File::create(path).unwrap();
+        let mut encoder = png::Encoder::new(file, width, height);
+        encoder.set_color(png::ColorType::Grayscale);
+        let mut writer = encoder.write_header().unwrap();
+        writer
+            .write_image_data(&vec![90; (width * height) as usize])
+            .unwrap();
+    }
+
+    /// The whole life of a card: none, chosen, keys on it, a file that is gone
+    /// or is no picture, a large scan, and removed. The keys press in each.
+    #[test]
+    fn an_intellivision_card_is_shown_replaced_and_removed_while_the_keys_work() {
+        const ON_PICTURE: &str = "Keys on the picture";
+        const REMOVE: &str = "Remove picture";
+        const PROBLEM: &str = "This picture cannot be shown. Choose a PNG file.";
+        let folder = tempfile::tempdir().unwrap();
+        let file = |name: &str| folder.path().join(name);
+        let mut screen = Screen::new(Config::default());
+        let offered = |screen: &mut Screen| {
+            let names = screen.names();
+            [ON_PICTURE, REMOVE, PROBLEM].map(|name| names.iter().any(|found| found == name))
+        };
+
+        assert_eq!(offered(&mut screen), [false, false, false]);
+        screen.press_every_key();
+
+        write_picture(&file("card.png"), [200, 320]);
+        screen.choose(Some(&file("card.png")));
+        assert_eq!(offered(&mut screen), [true, true, false]);
+        screen.press_every_key();
+        let area = CardArea {
+            left: 100,
+            top: 250,
+            right: 100,
+            bottom: 50,
+        };
+        let port = screen.port();
+        update_card_area(screen.options(), Screen::KEYS.key, port, Some(area));
+        assert_eq!(offered(&mut screen), [true, true, false]);
+        screen.press_every_key();
+
+        // The insets stay in the settings, and the plain keys come back.
+        std::fs::write(file("text.png"), b"not a picture").unwrap();
+        for unusable in ["gone.png", "text.png"] {
+            screen.choose(Some(&file(unusable)));
+            assert_eq!(offered(&mut screen), [false, true, true], "{unusable}");
+            screen.press_every_key();
+        }
+
+        write_picture(&file("scan.png"), [1200, 3000]);
+        screen.choose(Some(&file("scan.png")));
+        assert_eq!(offered(&mut screen), [true, true, false]);
+        assert_eq!(screen.card(), [600, 1500]);
+        screen.press_every_key();
+
+        // A line has no room for keys: it stays above them.
+        for (size, shown) in [([4096, 1], [2048, 1]), ([1, 4096], [1, 2048])] {
+            let line = file(&format!("{}x{}.png", size[0], size[1]));
+            write_picture(&line, size);
+            screen.choose(Some(&line));
+            assert_eq!(offered(&mut screen), [false, true, false], "{size:?}");
+            assert_eq!(screen.card(), shown);
+            screen.press_every_key();
+        }
+
+        screen.choose(None);
+        assert!(screen.options().is_empty());
+        assert_eq!(offered(&mut screen), [false, false, false]);
+        assert!(screen.desk.picture.is_none());
+        screen.press_every_key();
+    }
+
+    /// Both hand controllers show the card of the game after the settings are
+    /// saved and read again, and the second one can have a card of its own.
+    #[test]
+    fn saved_intellivision_cards_come_back_for_each_hand_controller() {
+        let folder = tempfile::tempdir().unwrap();
+        let config = folder.path().join("config.toml");
+        let [shared, own] = ["shared.png", "own.png"].map(|name| folder.path().join(name));
+        write_picture(&shared, [200, 320]);
+        write_picture(&own, [100, 160]);
+        let area = CardArea {
+            left: 100,
+            top: 250,
+            right: 100,
+            bottom: 50,
+        };
+        // Save the settings, and open the keypad on what a new start reads.
+        let restart = |settings: &Config| {
+            let mut file = ConfigFile::open_desktop(config.clone()).unwrap();
+            file.settings = settings.clone();
+            file.save().unwrap();
+            drop(file);
+            let read = ConfigFile::open_desktop(config.clone()).unwrap();
+            Screen::new(read.settings.clone())
+        };
+
+        let mut screen = Screen::new(Config::default());
+        screen.choose(Some(&shared));
+        let port = screen.port();
+        update_card_area(screen.options(), Screen::KEYS.key, port, Some(area));
+        let options = screen.options().clone();
+        let mut screen = restart(&screen.settings);
+        assert_eq!(*screen.options(), options);
+        screen.names();
+        assert_eq!(screen.card(), [200, 320]);
+        screen.press_every_key();
+
+        assert_eq!(screen.click("Port 2"), []);
+        assert_eq!(screen.port(), DevicePath::port(1));
+        screen.names();
+        assert_eq!(screen.card(), [200, 320]);
+        screen.press_every_key();
+
+        let key = card_port_key(Screen::KEYS.key, screen.port()).unwrap();
+        screen
+            .options()
+            .insert(key, own.to_str().unwrap().to_owned());
+        let mut screen = restart(&screen.settings);
+        screen.names();
+        assert_eq!(screen.card(), [200, 320]);
+        assert_eq!(screen.click("Port 2"), []);
+        screen.names();
+        assert_eq!(screen.card(), [100, 160]);
+        screen.press_every_key();
+
+        // Without its own card, the second one shows the card of the game.
+        screen.choose(None);
+        let mut screen = restart(&screen.settings);
+        assert_eq!(*screen.options(), options);
+        assert_eq!(screen.click("Port 2"), []);
+        screen.names();
+        assert_eq!(screen.card(), [200, 320]);
+        screen.press_every_key();
     }
 
     #[test]

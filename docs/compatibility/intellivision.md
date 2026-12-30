@@ -60,19 +60,26 @@ tests.
   | Bottom left button | bottom face button | S | M |
   | Bottom right button | right face button | D | full stop |
 
-- **Keypad.** Keyboard keys only until the on-screen keypad with user overlay
-  images (F3 / [ADR-0067](../adr/0067-keypads-and-keyboards.md)) lands.
+- **Keypad.** An on-screen keypad for each hand controller, and these keyboard
+  keys. **Keypad** in the **Game** menu shows or hides it at any time. The status
+  bar also has a prompt that opens it, but only until play begins: the prompt
+  goes away after a key of the keypad and then a move of the disc or an action
+  button. **Choose picture…** in the keypad window shows a PNG file of your own,
+  such as a scan of the game's overlay card, and the choice is kept for that
+  game. **Keys on the picture** places the twelve keys on the card, and **Key
+  area** moves them to where the card has them. A picture much wider or taller
+  than a card stays above the keys. The project ships no card pictures
+  ([ADR-0067](../adr/0067-keypads-and-keyboards.md) §6).
 
   | Keypad | Player 1 | Player 2 |
   | --- | --- | --- |
   | 0 to 9 | number row | numeric keypad |
-  | Clear | `[` | numeric `.` |
+  | Clear | `[` | numeric `*` |
   | Enter | `]` | numeric Enter |
 
-  These are places on a US keyboard. Two keys of player 2, the full stop (bottom
-  right button) and the numeric `.` (Clear), are also the default shortcut that
-  advances one frame; rebind that shortcut in Settings when player 2 uses the
-  keyboard.
+  These are places on a US keyboard. The full stop of player 2 (bottom right
+  button) is also the default shortcut that advances one frame; rebind that
+  shortcut in Settings when player 2 uses the keyboard.
 - **Debugger.** CP1610 registers, flags (`S`, `Z`, `O`, `C`, `I`, `D`),
   `SDBD`-aware disassembly, breakpoints, word-oriented bus watchpoints,
   instruction/over/out/line/field stepping, memory views (Bus, System RAM,
@@ -130,7 +137,6 @@ confirmation against an owner-supplied image
 
 - No automated retail sweep yet (no proprietary firmware or cartridges in the
   project pool).
-- No on-screen keypad with user overlay images yet (F3).
 - No optional free boot stub / free GROM for Executive-independent homebrew yet
   (I4).
 - No rewind ring, desktop cheat panel wiring, or desktop RetroAchievements game
