@@ -186,7 +186,7 @@ impl Run {
             let [hi, lo] = *data else { return };
             open.limit = u32::from(listing::m68k_bytes(u16::from_be_bytes([hi, lo])));
         }
-        self.journal.cd_instruction(master, open.pc, open.pos, data);
+        self.journal.instruction(master, open.pc, open.pos, data);
         open.pos = open.pos.saturating_add(if slot == 1 { 1 } else { 2 });
     }
 }

@@ -453,8 +453,33 @@ pub(super) trait Devices<const N: usize>: MdExt {
     fn cd_boot(&self) -> Option<crate::mcd::Boot> {
         None
     }
-    fn cart_origins(&self, _req: &CycleReq) -> [obs::MdCartByte; 2] {
+    fn cart_origins(&self, _req: &CycleReq, _logical: u32) -> [obs::MdCartByte; 2] {
         [obs::MdCartByte::Unknown; 2]
+    }
+    fn sh_origins(&self, req: &CycleReq) -> [obs::MdCartByte; 4] {
+        let mut lanes = [obs::MdCartByte::Unbacked; 4];
+        for i in 0..if req.size == Size::Long { 2 } else { 1 } {
+            let beat = CycleReq {
+                addr: (req.addr & 0x3f_ffff) + 2 * i,
+                size: if req.size == Size::Long {
+                    Size::Word
+                } else {
+                    req.size
+                },
+                ..*req
+            };
+            // The MD owns the save device. An SH access to either
+            // beat's save lane leaves the entire transfer open (U-0262).
+            if self.selects_cartridge_save(beat.addr, &beat) {
+                return [obs::MdCartByte::Unbacked; 4];
+            }
+            let start = 2 * i as usize;
+            lanes[start..start + 2].copy_from_slice(&self.cart_origins(&beat, beat.addr));
+        }
+        lanes
+    }
+    fn adapter_origins(&self, _req: &CycleReq) -> Option<[obs::MdCartByte; 2]> {
+        None
     }
     fn debug_sram_gate(&self) -> (bool, bool) {
         (false, false)
@@ -1401,6 +1426,48 @@ fn sample_effect<X: Exec, E: Responses, const N: usize>(
     result
 }
 
+fn cd_cpu_lanes(
+    boot: crate::mcd::Boot,
+    route: Route,
+    req: &CycleReq,
+    tas_work_ram_write: bool,
+) -> Option<[obs::MdCartByte; 2]> {
+    use obs::{MdCartByte as Byte, mcd};
+    let address = route.address;
+    match route.target {
+        Target::WorkRam => {
+            if req.kind == CycleKind::RmwWrite && !tas_work_ram_write {
+                Some([Byte::IgnoredWrite; 2])
+            } else {
+                Some([address, address + 1].map(|a| Byte::Storage(mcd::WORK, a & 0xffff)))
+            }
+        }
+        Target::SoundRam => {
+            let lane = Byte::Storage(mcd::ZRAM, address & 0x1fff);
+            // Word reads duplicate one byte. Only D15..8 reaches RAM on writes.
+            Some([
+                lane,
+                if req.kind.is_write() {
+                    Byte::IgnoredWrite
+                } else {
+                    lane
+                },
+            ])
+        }
+        _ if route
+            .expansion_address(req)
+            .is_some_and(|a| boot.is_bios_aperture(a)) =>
+        {
+            if req.kind.is_write() {
+                Some([Byte::IgnoredWrite; 2])
+            } else {
+                Some([address, address + 1].map(|a| Byte::Storage(mcd::BIOS, a & 0x1_ffff)))
+            }
+        }
+        _ => None,
+    }
+}
+
 // Scheduled reads all sample before any change on the edge. Writes use the
 // mapping at their own application turn. Inline completions share this hook.
 fn cpu_origin<X: Exec, const N: usize>(
@@ -1412,74 +1479,91 @@ fn cpu_origin<X: Exec, const N: usize>(
     at: u64,
     (data, status): (u32, CycleStatus),
 ) {
-    use obs::MdCartByte as Byte;
-    if !X::OBSERVED
-        || !X::Obs::ENABLED
-        || !X::Obs::PHYSICAL_EVIDENCE
-        || !matches!(req.master, MAIN | SOUND)
+    if X::OBSERVED
+        && X::Obs::ENABLED
+        && X::Obs::VDP_DMA_FIFO
+        && X::Obs::PHYSICAL_EVIDENCE
+        && req.master == DMA
     {
+        let Some(observer) = exec.exec.observer() else {
+            return;
+        };
+        if observer.wants_vdp_fifo() && observer.wants_physical_evidence() {
+            let [lo, hi, ..] = route.address.to_le_bytes();
+            let work_offset = (status == CycleStatus::Ok && route.target == Target::WorkRam)
+                .then_some(u16::from_le_bytes([lo, hi]));
+            let cart = if status == CycleStatus::Ok && route.target == Target::Cartridge {
+                ext.cart_origins(
+                    &CycleReq {
+                        addr: route.address,
+                        ..*req
+                    },
+                    req.addr,
+                )
+            } else {
+                [obs::MdCartByte::Unknown; 2]
+            };
+            observer.md_vdp_fifo(top_bus::VdpFifoEvent::DmaSample {
+                address: req.addr,
+                work_offset,
+                cart,
+                at: Time::md(at),
+            });
+        }
         return;
     }
-    let Some(observer) = exec.exec.observer().filter(|o| o.wants_physical_evidence()) else {
-        return;
-    };
-    let address = route.address;
-    let cd = ext.cd_boot();
-    // Crossings were already resolved in the CD island, before either CPU
-    // can change the bank or grant. Do not shift the fetch queue twice.
-    if cd.is_some() && ext.crossing_route(route, req) {
-        return;
-    }
-    let lanes = match route.target {
-        Target::Cartridge => ext.cart_origins(&CycleReq {
-            addr: address,
+    if X::OBSERVED
+        && X::Obs::ENABLED
+        && X::Obs::PHYSICAL_EVIDENCE
+        && matches!(req.master, MAIN | SOUND)
+        && !matches!(req.kind, CycleKind::Pin | CycleKind::Iack)
+        && (X::Obs::MARS_ORIGINS
+            || ext.cd_boot().is_some()
+            || route.target == Target::Cartridge
+            || req.master == MAIN && req.kind == CycleKind::Fetch)
+    {
+        use obs::{MdCartByte as Byte, mars};
+        let Some(observer) = exec.exec.observer().filter(|o| o.wants_physical_evidence()) else {
+            return;
+        };
+        let cd = ext.cd_boot();
+        // Crossings were already resolved in the CD island, before either CPU
+        // can change the bank or grant. Do not shift the fetch queue twice.
+        if cd.is_some() && ext.crossing_route(route, req) {
+            return;
+        }
+        let mapped = CycleReq {
+            addr: route.address,
             ..*req
-        }),
-        Target::WorkRam if cd.is_some() => {
-            if req.kind == CycleKind::RmwWrite && !board.config.tas_work_ram_write {
-                [Byte::IgnoredWrite; 2]
-            } else {
-                [address, address + 1].map(|a| Byte::Work(a & 0xffff))
+        };
+        let lanes = match route.target {
+            Target::Cartridge => Some(ext.cart_origins(&mapped, req.addr)),
+            // Writes are observed at storage_change, after the TAS gate.
+            Target::WorkRam if X::Obs::MARS_ORIGINS && !req.kind.is_write() => {
+                Some([0, 1].map(|i| Byte::Storage(mars::WORK, (mapped.addr + i) & 0xffff)))
             }
-        }
-        Target::SoundRam if cd.is_some() => {
-            let lane = Byte::Sound(address & 0x1fff);
-            // Word reads duplicate one byte. Only D15..8 reaches RAM on writes.
-            [
-                lane,
-                if req.kind.is_write() {
-                    Byte::IgnoredWrite
-                } else {
-                    lane
-                },
-            ]
-        }
-        _ if cd.is_some_and(|boot| {
-            route
-                .expansion_address(req)
-                .is_some_and(|a| boot.is_bios_aperture(a))
-        }) =>
-        {
-            if req.kind.is_write() {
-                [Byte::IgnoredWrite; 2]
-            } else {
-                [address, address + 1].map(|a| Byte::Bios(a & 0x1_ffff))
+            Target::SoundRam if X::Obs::MARS_ORIGINS && !req.kind.is_write() => {
+                Some([Byte::Storage(mars::SOUND, mapped.addr & 0x1fff); 2])
             }
-        }
-        _ => {
+            Target::Float if X::Obs::MARS_ORIGINS => ext.adapter_origins(&mapped),
+            _ => {
+                cd.and_then(|boot| cd_cpu_lanes(boot, route, req, board.config.tas_work_ram_write))
+            }
+        };
+        let Some(lanes) = lanes else {
             if req.master == MAIN && req.kind == CycleKind::Fetch {
                 observer.md_origin(obs::MdOrigin::OtherFetch);
             }
             return;
-        }
-    };
-    observer.md_origin(obs::MdOrigin::Cartridge {
-        req: *req,
-        at,
-        data,
-        status,
-        lanes,
-    });
+        };
+        observer.md_origin(obs::MdOrigin::Cartridge {
+            req: *req,
+            at,
+            data,
+            status,
+            lanes,
+        });
+    }
 }
 
 fn trace_serial_cart<X: Exec>(
@@ -4901,8 +4985,11 @@ trait Responses: MdExt {
     fn cd_boot(&self) -> Option<crate::mcd::Boot> {
         None
     }
-    fn cart_origins(&self, _req: &CycleReq) -> [obs::MdCartByte; 2] {
+    fn cart_origins(&self, _req: &CycleReq, _logical: u32) -> [obs::MdCartByte; 2] {
         [obs::MdCartByte::Unknown; 2]
+    }
+    fn adapter_origins(&self, _req: &CycleReq) -> Option<[obs::MdCartByte; 2]> {
+        None
     }
     fn debug_sram_gate(&self) -> (bool, bool) {
         (false, false)
@@ -4995,8 +5082,11 @@ impl<E: Devices<N>, const N: usize, const PBC: bool> Responses for DeviceRespons
     fn cd_boot(&self) -> Option<crate::mcd::Boot> {
         self.0.cd_boot()
     }
-    fn cart_origins(&self, req: &CycleReq) -> [obs::MdCartByte; 2] {
-        self.0.cart_origins(req)
+    fn cart_origins(&self, req: &CycleReq, logical: u32) -> [obs::MdCartByte; 2] {
+        self.0.cart_origins(req, logical)
+    }
+    fn adapter_origins(&self, req: &CycleReq) -> Option<[obs::MdCartByte; 2]> {
+        self.0.adapter_origins(req)
     }
     fn debug_sram_gate(&self) -> (bool, bool) {
         self.0.debug_sram_gate()

@@ -69,6 +69,7 @@ const PLANES: [EvidencePlane; 2] = [
 ];
 
 struct DualControls {
+    program: Vec<u16>,
     probes: AtomicUsize,
     access: Mutex<Option<Arc<()>>>,
 }
@@ -103,6 +104,10 @@ impl DualMachine {
         m68k_bytes[0x0c..0x10].copy_from_slice(&[0x30, 0x38, 0x00, 0x18]);
         m68k_bytes[0x10..0x12].copy_from_slice(&[0x4e, 0x75]);
         m68k_bytes[0x18..0x1a].copy_from_slice(&[0x12, 0x34]);
+
+        for (pair, word) in m68k_bytes[6..].chunks_exact_mut(2).zip(&controls.program) {
+            pair.copy_from_slice(&word.to_be_bytes());
+        }
 
         // Z80 program:
         // 0x00: CD 06 00    CALL $0006    (observed executed!)
@@ -255,7 +260,9 @@ impl DualMachine {
                 end: 0x1a,
             }),
             size: Size::Word,
-            data: 0x3412,
+            data: u32::from(u16::from_le_bytes(
+                self.images[0].bytes[24..26].try_into().unwrap(),
+            )),
         });
         self.origins.push(origin);
 
@@ -419,7 +426,13 @@ impl Opener for DualOpener {
 }
 
 fn dual_server() -> (Server, Arc<DualControls>) {
+    dual_program(&[])
+}
+
+fn dual_program(program: &[u16]) -> (Server, Arc<DualControls>) {
+    assert!(program.len() <= 13);
     let controls = Arc::new(DualControls {
+        program: program.to_vec(),
         probes: AtomicUsize::new(0),
         access: Mutex::new(Some(Arc::new(()))),
     });
@@ -783,6 +796,154 @@ fn v1_disasm_analyze_reports_unsupported_isa_cleanly() {
         res["losses"],
         json!([{"reason": "unsupported", "unit": "plane", "count": "1"}])
     );
+}
+
+#[test]
+fn v2_table_recovery_survives_paging_and_preserves_observed_data() {
+    // At 6, mask D0 to {0,2}, load a word at 24+D0, jump to 24+D1.
+    let (mut server, _) = dual_program(&[
+        0x0240, 2, 0x323b, 12, 0x4efb, 0x1008, 0, 0, 0, 4, 6, 0x4e75, 0x4e75,
+    ]);
+    call(&mut server, "cdl.stop", json!({})).unwrap();
+    let analyze =
+        |server: &mut Server| call(server, "disasm.analyze", json!({"version":2})).unwrap();
+    let summary = analyze(&mut server);
+    assert_eq!(summary["stats"]["table_entries"], 2, "{summary}");
+    assert_eq!(summary["losses"], json!([]));
+    let export = |server: &mut Server| call(server, "disasm.export", json!({"version":2})).unwrap();
+    let graph = export(&mut server);
+    let regions = graph["regions"].as_array().unwrap();
+    assert!(regions.iter().any(|r| r["location"]["start"] == "24"
+        && r["kind"] == "data"
+        && r["evidence"] == "observed"));
+    for offset in ["24", "26"] {
+        assert!(regions.iter().any(|r| r["location"]["start"] == offset
+            && r["kind"] == "table"
+            && r["evidence"] == "table_candidate"));
+        assert!(
+            !regions
+                .iter()
+                .any(|r| r["location"]["start"] == offset && r["kind"] == "code")
+        );
+    }
+    let xrefs = graph["xrefs"].as_array().unwrap();
+    assert_eq!(
+        xrefs
+            .iter()
+            .filter(|x| x["kind"] == "branch"
+                && x["evidence"] == "table_candidate"
+                && x.get("hits").is_none())
+            .count(),
+        2
+    );
+    let (first, meta) = page(
+        &mut server,
+        "disasm.export",
+        &json!({"version":2,"limit":2}),
+    );
+    let cursor = meta["topemu/cursor"].clone();
+    let mut pages = vec![first];
+    let mut next = meta;
+    while let Some(c) = next.get("topemu/cursor") {
+        let (p, m) = page(
+            &mut server,
+            "disasm.export",
+            &json!({"version":2,"limit":2,"cursor":c}),
+        );
+        pages.push(p);
+        next = m;
+        assert!(pages.len() < 32);
+    }
+    validate(&pages).unwrap();
+    for field in ["regions", "xrefs"] {
+        let joined: Vec<_> = pages
+            .iter()
+            .flat_map(|p| p[field].as_array().unwrap())
+            .collect();
+        assert_eq!(json!(joined), graph[field]);
+    }
+    assert_eq!(analyze(&mut server)["analysis_revision"], "2");
+    assert!(
+        call(
+            &mut server,
+            "disasm.export",
+            json!({"version":2,"cursor":cursor})
+        )
+        .is_err()
+    );
+    let again = export(&mut server);
+    assert_eq!(again["regions"], graph["regions"]);
+    assert_eq!(again["xrefs"], graph["xrefs"]);
+}
+
+#[test]
+fn v2_callback_and_inline_data_keep_code_and_candidates_separate() {
+    // Install #30 in 4(A0), load A1 and call. JSR 28 skips a NOP argument.
+    let (mut server, _) = dual_program(&[
+        0x217c, 0, 30, 4, 0x2268, 4, 0x4e91, 0x4eb8, 28, 0x4e71, 0x4e75, 0x5497, 0x4e75,
+    ]);
+    let analysis = call(&mut server, "disasm.analyze", json!({"version":2})).unwrap();
+    assert_eq!(analysis["stats"]["callback_dispatches"], 1, "{analysis}");
+    assert_eq!(analysis["stats"]["inline_data_regions"], 1);
+    let graph = call(&mut server, "disasm.export", json!({"version":2})).unwrap();
+    validate(std::slice::from_ref(&graph)).unwrap();
+    let regions = graph["regions"].as_array().unwrap();
+    assert!(regions.iter().any(|r| r["location"]["start"] == "24"
+        && r["evidence"] == "table_candidate"
+        && r["kind"] == "data"));
+    assert!(
+        !regions
+            .iter()
+            .any(|r| r["location"]["start"] == "24" && r["kind"] == "code")
+    );
+    let at = |endpoint: &Value| {
+        &regions[endpoint["region"]
+            .as_str()
+            .unwrap()
+            .parse::<usize>()
+            .unwrap()]["location"]["start"]
+    };
+    for (from, kind) in [("6", "pointer"), ("18", "callback")] {
+        assert!(
+            graph["xrefs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|x| x["evidence"] == "callback_candidate"
+                    && x["kind"] == kind
+                    && at(&x["from"]) == from
+                    && at(&x["to"]) == "30"
+                    && x.get("hits").is_none())
+        );
+    }
+}
+
+#[test]
+fn v2_unbounded_and_budget_limited_indexes_report_losses() {
+    for (program, reason) in [
+        (&[0x4efb, 2, 0x4e75][..], "ambiguous"),
+        (&[0x0240, 0x7ffe, 0x4efb, 2, 0x4e75, 0x4e75], "budget"),
+    ] {
+        let (mut server, _) = dual_program(program);
+        let result = call(
+            &mut server,
+            "disasm.analyze",
+            json!({"version":2,"max_xrefs":8}),
+        )
+        .unwrap();
+        assert!(
+            result["losses"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|l| l["reason"] == reason && l["unit"] == "xref")
+        );
+        assert_eq!(result["truncated"], reason == "budget");
+        let graph = call(&mut server, "disasm.export", json!({"version":2})).unwrap();
+        validate(std::slice::from_ref(&graph)).unwrap();
+        assert_eq!(graph["losses"], result["losses"]);
+        assert!(graph["xrefs"].as_array().unwrap().len() <= 8);
+    }
 }
 
 #[test]

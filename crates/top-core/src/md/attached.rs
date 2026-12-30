@@ -91,6 +91,10 @@ pub(super) trait SlotHooks {
     const ACTIVE: bool = false;
     const RAW_STROBES: bool = false;
 
+    fn adapter_origins(&self, _req: &CycleReq) -> Option<[top_bus::observe::MdCartByte; 2]> {
+        None
+    }
+
     /// The adapter's decode registers and what its own slot holds.
     fn decode<E: ExpansionHooks>(&self) -> Option<(&Map, CartridgeSlot)> {
         None
@@ -416,16 +420,6 @@ impl<SW: SlotHooks, EW: ExpansionHooks> Devices<3> for Attached<'_, SW, EW> {
         }
     }
 
-    fn cart_origins(&self, req: &CycleReq) -> [top_bus::observe::MdCartByte; 2] {
-        self.chips
-            .slot
-            .cart
-            .native()
-            .map_or([top_bus::observe::MdCartByte::Unknown; 2], |cart| {
-                cart.debug_cd_origins(req)
-            })
-    }
-
     // Slot.
     const SNOOPS_MAIN_WRITES: bool = SW::RAW_STROBES;
     /// Only a unit on the cartridge edge alone defers its tail. With an
@@ -526,6 +520,33 @@ impl<SW: SlotHooks, EW: ExpansionHooks> Devices<3> for Attached<'_, SW, EW> {
             && (!SW::ACTIVE || route.target != Target::Cartridge)
             && (!EW::PRESENT || !self.crossing_route(route, req))
             && self.chips.play_closed_cycle(route, req)
+    }
+
+    fn cart_origins(&self, req: &CycleReq, logical: u32) -> [top_bus::observe::MdCartByte; 2] {
+        if self.cd_boot().is_some() {
+            return self
+                .chips
+                .slot
+                .cart
+                .native()
+                .map_or([top_bus::observe::MdCartByte::Unknown; 2], |cart| {
+                    cart.debug_cd_origins(req)
+                });
+        }
+        let mut lanes = self.chips.cart_origins(req, logical);
+        if req.master == super::MAIN
+            && req.addr & 1 == 0
+            && self
+                .slot
+                .decode::<EW>()
+                .is_some_and(|(map, _)| map.native_wide_ssf_sram_window(logical & 0xff_ffff))
+        {
+            lanes[0] = top_bus::observe::MdCartByte::Unbacked;
+        }
+        lanes
+    }
+    fn adapter_origins(&self, req: &CycleReq) -> Option<[top_bus::observe::MdCartByte; 2]> {
+        self.slot.adapter_origins(req)
     }
 
     fn route(&self, route: Route, req: &CycleReq) -> Route {

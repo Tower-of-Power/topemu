@@ -869,12 +869,18 @@ impl SmaDevice {
         }
     }
 
+    /// Word addresses that interrupt the banked program mapping.
+    #[must_use]
+    pub const fn rng_addresses(variant: SmaVariant) -> Option<(u32, u32)> {
+        SMA_TABLE[variant.index()].rng_addrs
+    }
+
     /// Whether `addr` (masked to 24 bits) hits either byte of a variant's RNG
     /// read addresses (always `false` for `mslug3` and `mslug3a`).
     #[must_use]
     pub const fn claims_rng(variant: SmaVariant, addr: u32) -> bool {
         let masked = addr & 0xff_fffe;
-        match SMA_TABLE[variant.index()].rng_addrs {
+        match Self::rng_addresses(variant) {
             Some((a, b)) => masked == a || masked == b,
             None => false,
         }

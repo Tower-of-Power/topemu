@@ -992,3 +992,482 @@ fn window_boundaries_cross_window_calls_and_unsupported_isa() {
             && r.location.end == 2
     }));
 }
+
+fn recover(
+    words: &[u16],
+    starts: &[u64],
+    limits: AnalysisLimits,
+    reads: &[(u64, u64)],
+    transfers: &[(u64, u64, EdgeKind)],
+) -> top_probe::analyze::AnalysisResult {
+    let bytes: Vec<_> = words.iter().flat_map(|w| w.to_be_bytes()).collect();
+    let len = bytes.len() as u64;
+    let stores = [StoreDescriptor {
+        id: ROM_ID,
+        name: "fixture",
+        byte_len: len,
+    }];
+    let planes = [EvidencePlane {
+        producer: M68K_ID,
+        store: ROM_ID,
+    }];
+    let view = EvidenceView::new(&[M68K], &stores, &planes, &[], 0).unwrap();
+    let scope = view
+        .location_scope(
+            M68K_ID,
+            0,
+            PhysicalSpan {
+                store: ROM_ID,
+                start: 0,
+                end: len,
+            },
+            OccurrenceId {
+                segment: ContinuitySegment(1),
+                ordinal: 1,
+            },
+        )
+        .unwrap();
+    let edges: Vec<_> = transfers
+        .iter()
+        .map(|&(from, to, kind)| {
+            ObservedTransition::from_edge(
+                ObservedEdge {
+                    key: EdgeKey {
+                        origin: scope.at(from).unwrap(),
+                        destination: scope.at(to).unwrap(),
+                        kind,
+                    },
+                    count: 7,
+                    saturated: false,
+                    first: Time::md(1),
+                    last: Time::md(7),
+                    read: None,
+                    delay_slot: None,
+                },
+                Some(1),
+            )
+        })
+        .collect();
+    let seeds: Vec<_> = starts
+        .iter()
+        .map(|&offset| Seed {
+            producer: M68K_ID,
+            store: ROM_ID,
+            generation: 1,
+            offset,
+            logical: None,
+            provenance: SeedProvenance::User,
+        })
+        .collect();
+    let claims: Vec<_> = reads
+        .iter()
+        .map(|&(start, end)| ObservedClaim {
+            producer: M68K_ID,
+            store: ROM_ID,
+            generation: 1,
+            start,
+            end,
+            logical: Some(LogicalAlias {
+                mapping_revision: 1,
+                index: start,
+                lane: 0,
+            }),
+            kind: ObservedClaimKind::DataRead,
+            hits: Some(3),
+        })
+        .collect();
+    let result = analyze(&AnalysisInput {
+        producers: &[M68K],
+        stores: &stores,
+        planes: &planes,
+        images: &[image(ROM_ID, 1, &bytes, &[])],
+        windows: &[flat_window(M68K_ID, ROM_ID, 1, Some(1), 0, len, 0)],
+        observed_claims: &claims,
+        observed_edges: &edges,
+        seeds: &seeds,
+        seed_filter: None,
+        limits,
+    });
+    for x in &result.xrefs {
+        assert!(x.from.region < result.regions.len() as u64);
+        assert!(x.to.region < result.regions.len() as u64);
+        if x.evidence != Evidence::Observed {
+            assert_eq!(x.hits, None);
+        }
+    }
+    result
+}
+
+fn has_edge(
+    result: &top_probe::analyze::AnalysisResult,
+    from: u64,
+    to: u64,
+    kind: XrefKind,
+    evidence: Evidence,
+) -> bool {
+    let at = |id| result.regions[usize::try_from(id).unwrap()].location.start;
+    result.xrefs.iter().any(|x| {
+        (at(x.from.region), at(x.to.region), x.kind, x.evidence) == (from, to, kind, evidence)
+    })
+}
+
+#[test]
+fn guarded_pc_word_offsets_signed_and_observed_edge_wins() {
+    // CMPI.W #1,D0; BHI.S default; ADD.W D0,D0; MOVE.W (PC,D0.W),D1;
+    // JMP (PC,D1.W). Table at 16, jump base 22, targets 20 and 24.
+    let words = [
+        0x0c40, 1, 0x6210, 0xd040, 0x323b, 0x0006, 0x4efb, 0x1008, 0xfffe, 2, 0x4e75, 0x4e75,
+        0x4e75,
+    ];
+    let result = recover(
+        &words,
+        &[0],
+        AnalysisLimits::default(),
+        &[(16, 20)],
+        &[(12, 20, EdgeKind::Jump)],
+    );
+    assert!(result.losses.is_empty(), "{result:#?}");
+    for start in [16, 18] {
+        assert!(result.regions.iter().any(|r| r.location.start == start
+            && r.location.end == start + 2
+            && r.kind == RegionKind::Table
+            && r.evidence == Evidence::TableCandidate));
+        assert!(result.regions.iter().any(|r| r.location.start == start
+            && r.kind == RegionKind::Data
+            && r.evidence == Evidence::Observed));
+        assert!(has_edge(
+            &result,
+            8,
+            start,
+            XrefKind::Read,
+            Evidence::TableCandidate
+        ));
+    }
+    assert!(has_edge(
+        &result,
+        12,
+        24,
+        XrefKind::Branch,
+        Evidence::TableCandidate
+    ));
+    assert!(has_edge(
+        &result,
+        12,
+        20,
+        XrefKind::Branch,
+        Evidence::Observed
+    ));
+    assert!(!has_edge(
+        &result,
+        12,
+        20,
+        XrefKind::Branch,
+        Evidence::TableCandidate
+    ));
+    assert!(
+        result
+            .xrefs
+            .iter()
+            .any(|x| x.evidence == Evidence::Observed && x.hits == Some(7))
+    );
+}
+
+#[test]
+fn an_long_offsets_and_pc_pointer_tables_have_different_bases() {
+    // LEA 16(PC),A0; ANDI.W #4,D0; MOVE.L (A0,D0.W),D1; JMP (8,A0,D1.L)
+    let words = [
+        0x41fa, 14, 0x0240, 4, 0x2230, 0, 0x4ef0, 0x1808, 0, 0, 0, 2, 0x4e75, 0x4e75,
+    ];
+    let result = recover(&words, &[0], AnalysisLimits::default(), &[], &[]);
+    assert!(result.losses.is_empty(), "{result:#?}");
+    for target in [24, 26] {
+        assert!(has_edge(
+            &result,
+            12,
+            target,
+            XrefKind::Branch,
+            Evidence::TableCandidate
+        ));
+    }
+    // ANDI.W #1,D0; LSL.W #2,D0; MOVEA.L (PC,D0.W),A1; JMP (A1)
+    let pointers = [
+        0x0240, 1, 0xe548, 0x227b, 4, 0x4ed1, 0, 20, 0, 22, 0x4e75, 0x4e75,
+    ];
+    let result = recover(&pointers, &[0], AnalysisLimits::default(), &[], &[]);
+    assert!(result.losses.is_empty(), "{result:#?}");
+    assert_eq!(
+        result
+            .regions
+            .iter()
+            .filter(|r| r.kind == RegionKind::Table && r.location.end - r.location.start == 4)
+            .count(),
+        2
+    );
+    for target in [20, 22] {
+        assert!(has_edge(
+            &result,
+            10,
+            target,
+            XrefKind::Branch,
+            Evidence::TableCandidate
+        ));
+    }
+}
+
+#[test]
+fn table_evidence_requires_a_complete_read_and_matching_observed_transfer() {
+    let words = [0x227b, 4, 0x4ed1, 0, 14, 0, 16, 0x4e75, 0x4e75];
+    for reads in [&[][..], &[(6, 9)][..], &[(6, 14)][..]] {
+        let result = recover(
+            &words,
+            &[0],
+            AnalysisLimits::default(),
+            reads,
+            &[(4, 14, EdgeKind::Jump)],
+        );
+        assert!(
+            result
+                .losses
+                .contains_key(&(LossReason::Ambiguous, LossUnit::Xref))
+        );
+        assert_eq!(
+            result
+                .regions
+                .iter()
+                .filter(|r| r.kind == RegionKind::Table)
+                .count(),
+            usize::from(reads == [(6, 14)])
+        );
+        assert!(
+            !result
+                .regions
+                .iter()
+                .any(|r| r.kind == RegionKind::Code && r.location.start == 16)
+        );
+    }
+}
+
+#[test]
+fn bare_indexes_are_not_pointers_and_budget_cannot_expand_a_huge_mask() {
+    let words = [0x4efb, 2, 0, 8, 0x4e75];
+    let result = recover(&words, &[0], AnalysisLimits::default(), &[], &[]);
+    assert_eq!(result.regions.len(), 1);
+    assert!(
+        result
+            .losses
+            .contains_key(&(LossReason::Ambiguous, LossUnit::Xref))
+    );
+    let words = [0x0240, 0x7ffe, 0x4efb, 2, 0x4e75, 0x4e75, 0x4e75];
+    let limits = AnalysisLimits {
+        max_xrefs: 2,
+        ..AnalysisLimits::default()
+    };
+    let limited = recover(&words, &[0], limits, &[], &[]);
+    assert!(limited.stats.hit_xref_limit && limited.stats.truncated);
+    assert!(
+        limited
+            .losses
+            .contains_key(&(LossReason::Budget, LossUnit::Xref))
+    );
+    assert!(limited.xrefs.len() <= 2);
+    assert_eq!(limited, recover(&words, &[0], limits, &[], &[]));
+}
+
+#[test]
+fn jsr_inline_arguments_skip_only_a_proven_return_adjustment() {
+    let mut words = [0x4eb8, 10, 0x4e71, 0x4e71, 0x4e75, 0x5897, 0x4e75];
+    let result = recover(&words, &[0], AnalysisLimits::default(), &[], &[]);
+    assert!(result.losses.is_empty(), "{result:#?}");
+    assert!(result.regions.iter().any(|r| r.kind == RegionKind::Data
+        && r.evidence == Evidence::TableCandidate
+        && r.location.start == 4
+        && r.location.end == 8));
+    assert!(
+        !result
+            .regions
+            .iter()
+            .any(|r| r.kind == RegionKind::Code && (4..8).contains(&r.location.start))
+    );
+    assert!(has_edge(
+        &result,
+        0,
+        8,
+        XrefKind::Fallthrough,
+        Evidence::StaticReachable
+    ));
+    words[5] = 0x5896; // (A6), not (SP)
+    let normal = recover(&words, &[0], AnalysisLimits::default(), &[(4, 8)], &[]);
+    assert!(has_edge(
+        &normal,
+        0,
+        4,
+        XrefKind::Fallthrough,
+        Evidence::StaticReachable
+    ));
+}
+
+#[test]
+fn object_callback_installations_match_slot_and_register_without_stale_values() {
+    // MOVE.L #18,4(A0); MOVEA.L 4(A0),A1; JSR (A1); RTS
+    let mut words = [0x217c, 0, 18, 4, 0x2268, 4, 0x4e91, 0x4e75, 0, 0x4e75];
+    let result = recover(&words, &[0], AnalysisLimits::default(), &[], &[]);
+    assert!(
+        has_edge(
+            &result,
+            0,
+            18,
+            XrefKind::Pointer,
+            Evidence::CallbackCandidate
+        ),
+        "{result:#?}"
+    );
+    assert!(has_edge(
+        &result,
+        12,
+        18,
+        XrefKind::Callback,
+        Evidence::CallbackCandidate
+    ));
+    words[5] = 6;
+    let mismatch = recover(&words, &[0], AnalysisLimits::default(), &[], &[]);
+    assert!(!mismatch.xrefs.iter().any(|x| x.kind == XrefKind::Callback));
+    assert!(
+        mismatch
+            .losses
+            .contains_key(&(LossReason::Ambiguous, LossUnit::Xref))
+    );
+    // LEA 16(PC),A2; MOVE.L A2,-4(A0); MOVEA.L -4(A0),A1; JMP (A1)
+    let mut words = [
+        0x45fa, 14, 0x214a, 0xfffc, 0x2268, 0xfffc, 0x4ed1, 0, 0x4e75,
+    ];
+    let result = recover(&words, &[0], AnalysisLimits::default(), &[], &[]);
+    assert!(has_edge(
+        &result,
+        4,
+        16,
+        XrefKind::Pointer,
+        Evidence::CallbackCandidate
+    ));
+    assert!(has_edge(
+        &result,
+        12,
+        16,
+        XrefKind::Callback,
+        Evidence::CallbackCandidate
+    ));
+    words[6] = 0x2240; // MOVEA.L D0,A1 overwrites the loaded pointer
+    words[7] = 0x4ed1;
+    let clobber = recover(&words, &[0], AnalysisLimits::default(), &[], &[]);
+    assert!(!clobber.xrefs.iter().any(|x| x.kind == XrefKind::Callback));
+}
+
+#[test]
+fn separate_callback_paths_require_an_observed_match_in_either_discovery_order() {
+    let words = [0x2268, 4, 0x4ed1, 0x217c, 0, 16, 4, 0x4e75, 0x4e75];
+    let run = |roots: &[u64], edges: &[(u64, u64, EdgeKind)]| {
+        recover(&words, roots, AnalysisLimits::default(), &[], edges)
+    };
+    let edges = [(4, 16, EdgeKind::Jump)];
+    let result = run(&[6, 0], &edges);
+    assert_eq!(result, run(&[0, 6], &edges));
+    assert!(has_edge(
+        &result,
+        6,
+        16,
+        XrefKind::Pointer,
+        Evidence::CallbackCandidate
+    ));
+    assert!(has_edge(
+        &result,
+        4,
+        16,
+        XrefKind::Callback,
+        Evidence::CallbackCandidate
+    ));
+    assert!(has_edge(
+        &result,
+        4,
+        16,
+        XrefKind::Branch,
+        Evidence::Observed
+    ));
+    assert!(
+        !run(&[0, 6], &[])
+            .xrefs
+            .iter()
+            .any(|x| x.kind == XrefKind::Callback)
+    );
+}
+
+#[test]
+fn later_table_discovery_withdraws_speculative_fallthrough_and_descendants() {
+    // The path from zero initially decodes the pointers as ORI instructions.
+    // The higher root loads them with a negative PC displacement.
+    let words = [
+        0x4e71, 0, 24, 0, 26, 0x4e71, 0x4e75, 0x0240, 4, 0x227b, 0x00ee, 0x4ed1, 0x4e75, 0x4e75,
+    ];
+    let result = recover(&words, &[0, 14], AnalysisLimits::default(), &[], &[]);
+    assert!(
+        result
+            .losses
+            .contains_key(&(LossReason::Ambiguous, LossUnit::Region))
+    );
+    assert!(
+        !result
+            .regions
+            .iter()
+            .any(|r| r.kind == RegionKind::Code && (2..14).contains(&r.location.start))
+    );
+    assert!(has_edge(
+        &result,
+        18,
+        2,
+        XrefKind::Read,
+        Evidence::TableCandidate
+    ));
+    assert!(has_edge(
+        &result,
+        22,
+        26,
+        XrefKind::Branch,
+        Evidence::TableCandidate
+    ));
+}
+
+#[test]
+fn invalid_pointer_does_not_hide_valid_entries_or_escape_a_truncated_window() {
+    let words = [0x0240, 4, 0x227b, 4, 0x4ed1, 0, 19, 0, 18, 0x4e75];
+    let result = recover(&words, &[0], AnalysisLimits::default(), &[], &[]);
+    assert!(
+        result
+            .losses
+            .contains_key(&(LossReason::Ambiguous, LossUnit::Xref))
+    );
+    assert!(has_edge(
+        &result,
+        8,
+        18,
+        XrefKind::Branch,
+        Evidence::TableCandidate
+    ));
+    assert_eq!(
+        result
+            .regions
+            .iter()
+            .filter(|r| r.kind == RegionKind::Table)
+            .count(),
+        2
+    );
+    let truncated = recover(&words[..8], &[0], AnalysisLimits::default(), &[], &[]);
+    assert!(
+        truncated
+            .losses
+            .contains_key(&(LossReason::Ambiguous, LossUnit::Xref))
+    );
+    assert!(
+        !truncated
+            .xrefs
+            .iter()
+            .any(|x| x.evidence == Evidence::TableCandidate)
+    );
+}

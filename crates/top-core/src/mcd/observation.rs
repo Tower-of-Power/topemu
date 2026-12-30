@@ -5,7 +5,7 @@
 
 use top_bus::{
     Apply, CycleKind, CycleReq, CycleStatus, Event, Observer, ProbeEvent, Reservation, Size,
-    observe::{MdCartByte as Byte, MdOrigin},
+    observe::{MdCartByte as Byte, MdOrigin, mcd},
 };
 use top_time::{DomainTimebase, Time, Timebase};
 
@@ -203,7 +203,10 @@ impl<X: Exec> CdEvents<'_, '_, X> {
         let address = cross.address;
         let boot = cd.config.boot;
         let lanes = if boot.is_bios_aperture(address) && address & 2 == 0 && !req.kind.is_write() {
-            [Byte::Bios(0x70 + (address & 1)), Byte::Bios(0x71)]
+            [
+                Byte::Storage(mcd::BIOS, 0x70 + (address & 1)),
+                Byte::Storage(mcd::BIOS, 0x71),
+            ]
         } else if (boot.base()..boot.base() + 0x20_0000).contains(&address)
             && address & 0x2_0000 != 0
         {
@@ -211,7 +214,10 @@ impl<X: Exec> CdEvents<'_, '_, X> {
                 return;
             };
             let first = u32::try_from(offset).expect("512 KiB PRG RAM");
-            [Byte::Prg(first), Byte::Prg(first + 1)]
+            [
+                Byte::Storage(mcd::PRG, first),
+                Byte::Storage(mcd::PRG, first + 1),
+            ]
         } else {
             // Gate registers and Word RAM have no plane in this capture.
             if req.kind == CycleKind::Fetch && req.master == 0 {
@@ -273,9 +279,13 @@ impl<X: Exec> CdEvents<'_, '_, X> {
         };
         let lanes = match address {
             0..=0x7_ffff if write && !island.gate.sub_prg_writable(address as usize) => [miss; 2],
-            0..=0x7_ffff => [Byte::Prg(address), Byte::Prg(address + 1)],
-            0xe_0000..=0xe_ffff => low(Byte::Bram((address >> 1) & 0x1fff)),
-            0xf_0000..=0xf_7fff if address & 0x2000 != 0 => low(Byte::Pcm(
+            0..=0x7_ffff => [
+                Byte::Storage(mcd::PRG, address),
+                Byte::Storage(mcd::PRG, address + 1),
+            ],
+            0xe_0000..=0xe_ffff => low(Byte::Storage(mcd::BRAM, (address >> 1) & 0x1fff)),
+            0xf_0000..=0xf_7fff if address & 0x2000 != 0 => low(Byte::Storage(
+                mcd::PCM,
                 (u32::from(island.pcm.bank) << 12) | ((address >> 1) & 0xfff),
             )),
             _ if req.kind == CycleKind::Fetch => [Byte::Unknown; 2],

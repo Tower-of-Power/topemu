@@ -2986,6 +2986,9 @@ impl<X: Exec> Bus<ProcessorTime> for Port<'_, '_, X> {
     const CACHED_READS: bool = X::OBSERVED && <X::Obs as top_bus::Observer>::SH2_DATA;
 
     const SH2_TRACE: bool = <Execution<'_, X> as super::cooperative::Probes>::SH2_TRACE;
+    fn sh2_origin(&mut self, master: u8, build: impl FnOnce() -> top_bus::observe::Sh2Origin) {
+        origin(self.exec, master, build);
+    }
     fn sh2_trace(&mut self, master: u8, build: impl FnOnce() -> top_bus::observe::Sh2TraceEvent) {
         super::cooperative::Probes::sh2_trace(self.exec, master, build);
     }
@@ -3523,6 +3526,27 @@ fn sdram_data<T: Copy>(ram: &mut MemBlock, req: StampedCycle<T>, offset: usize) 
     }
 }
 
+/// Only the two CPU slots produce CDL. DMA shares these bus completion paths.
+pub(super) fn origin<X: Exec>(
+    exec: &mut Execution<'_, X>,
+    master: u8,
+    build: impl FnOnce() -> top_bus::observe::Sh2Origin,
+) {
+    use top_bus::Observer;
+    if X::OBSERVED
+        && X::Obs::ENABLED
+        && X::Obs::MARS_ORIGINS
+        && X::Obs::PHYSICAL_EVIDENCE
+        && matches!(master, 3 | 4)
+    {
+        exec.observe(|obs| {
+            if obs.wants_physical_evidence() {
+                obs.sh2_origin(master, build());
+            }
+        });
+    }
+}
+
 fn record_cycle<X: Exec>(
     exec: &mut Execution<'_, X>,
     req: CycleReq,
@@ -3530,6 +3554,25 @@ fn record_cycle<X: Exec>(
     target: Storage,
 ) {
     if X::OBSERVED {
+        if matches!(target, Storage::X32Sdram | Storage::X32BootRom) {
+            origin(exec, req.master, || {
+                use top_bus::observe::{MdCartByte, Sh2Origin, mars};
+                let (store, offset) = if target == Storage::X32Sdram {
+                    (mars::SDRAM, req.addr & 0x3_ffff)
+                } else {
+                    (
+                        mars::BOOT[usize::from(req.master - 3)],
+                        req.addr & !0x2000_0000,
+                    )
+                };
+                Sh2Origin::cycle(
+                    &req,
+                    cycle.effect,
+                    cycle.data,
+                    [0, 1, 2, 3].map(|i| MdCartByte::Storage(store, offset + i)),
+                )
+            });
+        }
         // A system longword publishes the individual register effects in the board driver.
         if !super::map::system_long(&req) || target == Storage::X32OpenBus {
             exec.storage(
@@ -3592,6 +3635,14 @@ fn record_cycle<X: Exec>(
 mod tests;
 
 impl Sh2Pair {
+    pub(super) fn debug_private(&self, chip: usize, boot: bool) -> &[u8] {
+        if boot {
+            &self.boot[chip]
+        } else {
+            self.cpu[chip].cache_data()
+        }
+    }
+
     pub(super) fn sdram(&self) -> &[u8] {
         self.sdram.bytes()
     }

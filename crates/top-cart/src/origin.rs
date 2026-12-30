@@ -20,8 +20,10 @@ impl Cartridge {
             let mut lanes = [miss; 2];
             if self.selects_save(req) {
                 let index = ((req.addr - 0x60_0000) as usize / 2) % size.bytes();
-                lanes[usize::from(req.size == Size::Word)] =
-                    u32::try_from(index).map_or(Byte::Unknown, Byte::BackupCart);
+                lanes[usize::from(req.size == Size::Word)] = u32::try_from(index)
+                    .map_or(Byte::Unknown, |offset| {
+                        Byte::Storage(top_bus::observe::mcd::BACKUP, offset)
+                    });
             }
             return lanes;
         }

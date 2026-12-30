@@ -26,14 +26,8 @@ pub(crate) const SOUND: ProducerId = ProducerId(2);
 pub(crate) const PROGRAM: StoreId = StoreId(2);
 pub(crate) const SRAM: StoreId = StoreId(8);
 pub(crate) const SUB: ProducerId = ProducerId(3);
-pub(crate) const WORK: StoreId = StoreId(3);
-pub(crate) const ZRAM: StoreId = StoreId(4);
-pub(crate) const BIOS: StoreId = StoreId(9);
-pub(crate) const PRG: StoreId = StoreId(10);
-pub(crate) const BRAM: StoreId = StoreId(11);
-pub(crate) const PCM: StoreId = StoreId(12);
-pub(crate) const BACKUP: StoreId = StoreId(13);
-const CPUS: [ProducerDescriptor; 2] = [
+pub(crate) use top_core::observe::mcd::{BACKUP, BIOS, BRAM, PCM, PRG, WORK, ZRAM};
+pub(crate) const CPUS: [ProducerDescriptor; 2] = [
     ProducerDescriptor {
         id: MAIN,
         name: "Main 68000",
@@ -225,7 +219,10 @@ pub(super) struct Shadow {
     operand: Option<Sample>,
     consume: Option<u64>,
     last: [Option<Key>; 3],
-    lost_writes: u16,
+    lost_writes: u32,
+    // Expanded boards share the journal with additional processors
+    // and capture instructions outside the native cartridge windows.
+    expanded_limit: Option<usize>,
     dropped: u64,
 }
 
@@ -374,9 +371,7 @@ impl Shadow {
             role,
             status: read.status,
         };
-        if read.enabled
-            && let Some(rows) = rows
-        {
+        if let Some(rows) = rows.filter(|_| read.enabled) {
             sample.key = self.append(rows, read.key, kind, sample, Size::Byte, 0);
         }
         if instruction && matched {
@@ -420,7 +415,7 @@ impl Shadow {
         pos: u32,
     ) -> Option<Key> {
         let count = size as usize;
-        if rows.len() + count > LIMIT {
+        if rows.len() + count > self.expanded_limit.unwrap_or(LIMIT) {
             self.dropped = self.dropped.saturating_add(count as u64);
             // Without a complete write history, matching bytes alone cannot
             // establish that a writable image is still the same occurrence.
@@ -463,17 +458,11 @@ impl Shadow {
     }
 }
 
-fn backing(lane: Byte) -> Backing {
+pub(crate) fn backing(lane: Byte) -> Backing {
     let (store, offset) = match lane {
         Byte::Program { offset, .. } => (PROGRAM, offset),
         Byte::Sram(offset) => (SRAM, offset),
-        Byte::Work(offset) => (WORK, offset),
-        Byte::Sound(offset) => (ZRAM, offset),
-        Byte::Bios(offset) => (BIOS, offset),
-        Byte::Prg(offset) => (PRG, offset),
-        Byte::Bram(offset) => (BRAM, offset),
-        Byte::Pcm(offset) => (PCM, offset),
-        Byte::BackupCart(offset) => (BACKUP, offset),
+        Byte::Storage(store, offset) => (store, offset),
         Byte::IgnoredWrite => return Backing::IgnoredWrite,
         Byte::Unbacked => return Backing::Unbacked,
         Byte::Unknown => return Backing::Unknown,
@@ -524,17 +513,16 @@ pub(crate) struct Mark(usize, Shadow);
 
 impl Pass {
     pub(crate) fn cd() -> Self {
-        Self {
-            start: 0,
-            rows: Vec::with_capacity(LIMIT),
-            shadow: Shadow::default(),
-        }
+        Self::empty(LIMIT)
     }
 
     pub(crate) fn clear(&mut self) {
         self.start = 0;
         self.rows.clear();
-        self.shadow = Shadow::default();
+        self.shadow = Shadow {
+            expanded_limit: self.shadow.expanded_limit,
+            ..Shadow::default()
+        };
     }
 
     pub(crate) fn view<'a>(
@@ -579,6 +567,29 @@ impl Pass {
         self.shadow.lost_writes & (1 << store.0) == 0
     }
 
+    pub(crate) fn empty(capacity: usize) -> Self {
+        Self {
+            start: 0,
+            rows: Vec::with_capacity(capacity),
+            shadow: Shadow {
+                expanded_limit: Some(capacity),
+                ..Shadow::default()
+            },
+        }
+    }
+
+    pub(crate) fn records(&self) -> &[Row] {
+        &self.rows
+    }
+
+    pub(crate) fn rows(&mut self) -> &mut Vec<Row> {
+        &mut self.rows
+    }
+
+    pub(crate) fn take_losses(&mut self) -> u64 {
+        core::mem::take(&mut self.shadow.dropped)
+    }
+
     pub fn mark(&self) -> Mark {
         Mark(self.rows.len(), self.shadow)
     }
@@ -598,21 +609,6 @@ impl Pass {
     }
 
     pub fn instruction(&mut self, master: u8, pc: u32, pos: u32, bytes: &[u8]) -> [Byte; 2] {
-        self.consume(master, pc, pos, bytes, true)
-    }
-
-    pub(crate) fn cd_instruction(&mut self, master: u8, pc: u32, pos: u32, bytes: &[u8]) {
-        self.consume(master, pc, pos, bytes, false);
-    }
-
-    fn consume(
-        &mut self,
-        master: u8,
-        pc: u32,
-        pos: u32,
-        bytes: &[u8],
-        cartridge_only: bool,
-    ) -> [Byte; 2] {
         let mask = if master == 1 { 0xffff } else { 0xff_ffff };
         let addr = pc.wrapping_add(pos) & mask;
         let unknown = [Byte::Unknown; 2];
@@ -620,7 +616,7 @@ impl Pass {
             return unknown;
         };
         let sample = self.shadow.consumed(master, pos == 0, addr, bytes);
-        if cartridge_only
+        if self.shadow.expanded_limit.is_none()
             && sample.is_none()
             && (if master == 0 {
                 addr > 0x7f_ffff

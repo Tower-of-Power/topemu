@@ -66,6 +66,7 @@ mod achievements_tests;
 pub(crate) mod cdl;
 pub(crate) mod cycles;
 mod debug;
+pub(crate) mod mapping;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -2057,6 +2058,11 @@ fn debug_play(
 ) -> Result<(), StopReason> {
     use top_core::RunOutcome::{DeviceStopped, MediaFault, Reached, Stopped};
     debug.observe_from(system, system.cut());
+    debug
+        .exec
+        .obs
+        .cart
+        .get_or_insert_with(|| Box::new(mapping::Capture::new(system)));
     if let Some(cycles) = &mut debug.exec.obs.cycles {
         cycles.begin(system);
     }

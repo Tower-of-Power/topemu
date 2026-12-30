@@ -3,6 +3,21 @@
 
 use crate::{DebugError, NeoBanksDebug, NeoSystemDebug, Probe, Time};
 
+/// Instruction responsible for a retained cartridge observation. The PC
+/// is logical. Only a sampled opcode can supply the mapping.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NeoGeoProducerPc {
+    pub pc: u32,
+    pub mapping: Option<crate::evidence::InstructionMapping>,
+}
+
+/// A transfer's initiating instruction and first observed destination.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct NeoGeoTransfer {
+    pub producer: Option<NeoGeoProducerPc>,
+    pub destination: Option<crate::evidence::InstructionMapping>,
+}
+
 /// Passive initial mapping for one uninterrupted cycle history. The seed
 /// describes the cut before the first effect, including a mid-run attach.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -37,6 +52,35 @@ pub struct NeoGeoLspcCounters {
 
 /// Debugger methods of the Neo Geo AES and MVS.
 pub trait NeoGeoProbeExt: Probe {
+    /// Attribution for a retained call history boundary at this CPU edge.
+    ///
+    /// # Errors
+    /// Refused under an integrity claim or invalid for an unknown CPU.
+    fn neogeo_transfer(
+        &self,
+        source: crate::SourceId,
+        edge: u64,
+    ) -> Result<Option<NeoGeoTransfer>, DebugError>;
+
+    /// Mapping of the instruction responsible for a retained writer record.
+    ///
+    /// # Errors
+    /// Refused under an integrity claim.
+    fn neogeo_writer_pc(
+        &self,
+        write: crate::AppliedWrite,
+    ) -> Result<Option<NeoGeoProducerPc>, DebugError>;
+
+    /// Producing instruction of a retained CPU effect in the current
+    /// physical evidence view. Speculative fetches have no producer PC.
+    ///
+    /// # Errors
+    /// Refused under an integrity claim, unavailable without capture.
+    fn neogeo_evidence_pc(
+        &self,
+        event: crate::evidence::EvidenceKey,
+    ) -> Result<Option<NeoGeoProducerPc>, DebugError>;
+
     /// Start a fresh bounded cycle history, or release it when disabled.
     /// Read retained fragments with [`Probe::physical_evidence`]. While
     /// both captures are active, read returns the raw prefix (up to 8192

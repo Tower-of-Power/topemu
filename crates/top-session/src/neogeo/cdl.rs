@@ -8,6 +8,7 @@ use super::{
     NeoGeoSession,
     cycles::{PRODUCERS, dictionary},
     debug::STORAGE,
+    mapping::Origins,
 };
 use crate::SparseCdl;
 use crate::evidence::{Boundary, Fragment, Mark, Sample, Stage};
@@ -30,16 +31,18 @@ use top_host_api::{
 // and ADR-0013 marks, even with raw cycle capture enabled independently.
 // ADR-0085 image pins have their own 64 MiB interchange limit.
 pub(super) const RAW_ROWS: usize = 8192;
-const ROWS: usize = 12_288;
+const FIXED: usize = SparseCdl::MAX_PAYLOAD_BYTES
+    + RAW_ROWS * size_of::<EvidenceRecord>()
+    + Origins::budget(RAW_ROWS)
+    + Origins::budget(0)
+    + 128 * 1024;
+const ROW_BYTES: usize = size_of::<EvidenceRecord>()
+    + size_of::<Boundary>()
+    + size_of::<EvidenceOrigin>()
+    + size_of::<(u32, u16)>();
+const ROWS: usize = (MAX_BYTES - FIXED) / ROW_BYTES;
 const _: () = assert!(ROWS + RAW_ROWS + 128 <= MAX_RECORDS);
-const _: () = assert!(
-    SparseCdl::MAX_PAYLOAD_BYTES
-        + RAW_ROWS * size_of::<EvidenceRecord>()
-        + ROWS
-            * (size_of::<EvidenceRecord>() + size_of::<Boundary>() + size_of::<EvidenceOrigin>())
-        + 128 * 1024
-        <= MAX_BYTES
-);
+const _: () = assert!(FIXED + ROWS * ROW_BYTES <= MAX_BYTES);
 
 fn stage() -> Stage<'static> {
     Stage::new(&PRODUCERS, &[], &[], ROWS.min(Stage::MAX_ROWS))
@@ -62,6 +65,7 @@ fn writable(memory: Memory) -> bool {
 pub(crate) struct Log {
     pub(super) sparse: SparseCdl<'static>,
     stage: Stage<'static>,
+    pub(super) origins: Origins,
     domain: top_time::DomainId,
     enabled: [bool; 4],
     retained: usize,
@@ -74,6 +78,7 @@ pub(crate) struct Log {
 #[derive(Clone)]
 pub(crate) struct Checkpoint {
     stage: Mark,
+    origins: (usize, usize),
     sound: Option<(u32, usize)>,
 }
 
@@ -84,12 +89,14 @@ impl Rewind for Log {
         debug_assert!(self.lanes[0].is_none());
         Checkpoint {
             stage: self.stage.mark(),
+            origins: self.origins.mark(),
             sound: self.sound,
         }
     }
 
     fn rewind(&mut self, mark: &Checkpoint) {
         self.stage.rewind(&mark.stage);
+        self.origins.rewind(mark.origins);
         self.sound = mark.sound;
         self.lanes = [None; 2];
     }
@@ -117,7 +124,10 @@ impl Log {
             Cow::Owned(planes),
             Cow::Owned(writes),
         )?;
+        let mut origins = Origins::default();
+        origins.reserve(ROWS.min(Stage::MAX_ROWS));
         Ok(Self {
+            origins,
             sparse,
             stage: stage(),
             domain: board.cut().domain,
@@ -137,6 +147,7 @@ impl Log {
     pub(crate) fn clear(&mut self) {
         self.sparse.clear();
         self.stage.clear();
+        self.origins.clear();
         self.retained = 0;
         self.lanes = [None; 2];
         self.sound = None;
@@ -164,7 +175,7 @@ impl Log {
         }
     }
 
-    pub(crate) fn cycle(&mut self, seq: u32) {
+    pub(crate) fn cycle(&mut self, seq: u32, pcs: [Option<top_host_api::NeoGeoProducerPc>; 2]) {
         let [Some(first), second] = core::mem::take(&mut self.lanes) else {
             return;
         };
@@ -196,13 +207,24 @@ impl Log {
                 fragments: &fragments[..count],
             },
         );
+        let pc = pcs
+            .get(usize::from(event.producer.0))
+            .copied()
+            .flatten()
+            .filter(|_| kind != top_core::CycleKind::Fetch);
+        self.origins.extend(self.stage.staged().len(), pc);
         if event.producer == PRODUCERS[1].id {
             // A dropped transfer must never qualify the previous byte.
             self.sound = (index < self.stage.staged().len()).then_some((seq, index));
         }
     }
 
-    pub(crate) fn decode(&mut self, at: Time, event: DecodeEvent) {
+    pub(crate) fn decode(
+        &mut self,
+        at: Time,
+        event: DecodeEvent,
+        pc: Option<top_host_api::NeoGeoProducerPc>,
+    ) {
         match event {
             DecodeEvent::M68kWord { .. } if self.enabled[0] => {
                 self.stage
@@ -228,6 +250,7 @@ impl Log {
             }
             DecodeEvent::M68kWord { .. } => {}
         }
+        self.origins.extend(self.stage.staged().len(), pc);
     }
 
     pub(super) fn finish(&mut self, cut: Time, retained: bool) {

@@ -270,7 +270,7 @@ session.close      {"session":"ref"}
 | Processors | `cpu.list`, `cpu.registers`, `cpu.write_registers`, `cpu.read_memory`, `cpu.write_memory`, `cpu.disassemble` |
 | Memory | `mem.spaces`, `mem.read`, `mem.write`, `memory.list`, `memory.read`, `memory.write`, `memory.track_writers`, `memory.last_writer` |
 | Transfer provenance | `provenance.control`, `provenance.query`, `provenance.chain` |
-| Mega Drive family | `md.dump_z80_driver`, `md.svp_state`, `memory.svp_read`, `disasm.ssp1601` |
+| Mega Drive family | `md.dump_z80_driver`, `md.dma_provenance`, `md.svp_state`, `memory.svp_read`, `disasm.ssp1601` |
 | Neo Geo debugger logs | `debug.events`, `debug.faults`, `debug.profile`, `debug.call_history` |
 | Neo Geo AES/MVS | `neogeo.banks`, `neogeo.system`, `neogeo.driver_fingerprint` |
 | Hosted libretro | `libretro.cores` |
@@ -576,10 +576,19 @@ On AES/MVS, the cartridge board reports mailbox (`command_posted`,
 cold-boot IRQ3), `lspc_write`, `palette_write` and `ym_write` notifications
 (RE-NG-09). Cartridge boards have no program DMA hold, sound-bus request latch
 or CD decoder, so those streams remain empty.
-Profile addresses remain `logical_only` without sampled mapping evidence.
-Raw bank samples cannot establish full cartridge mappings (RE-NG-12) or
-identify a CD program generation. When a selected CPU has sampled or lost
-contexts, `address_qualification` is `per_row`. All three profile tables use
+
+AES/MVS trace and profile rows use the mapping sampled when the CPU fetched
+the opcode. The same logical PC can have separate costs for different slots,
+banks, ROM overlays and RAM stores. A trace stopped before the CPU consumes
+all operands can show `<incomplete>` until execution resumes. Event, mailbox,
+watchdog, last-writer and call history rows can include `producer_pc` and
+`producer_context` for the initiating instruction. Call history adds the
+destination `context` when the CPU consumes the target opcode. Missing
+evidence leaves the corresponding fields absent.
+
+Profile addresses remain `logical_only` without sampled mapping evidence,
+including on Neo Geo CD. When a selected CPU has sampled or lost contexts,
+`address_qualification` is `per_row`. All three profile tables use
 the same `context_id` and `context` fields as `trace.get`. Each ID belongs
 to one CPU and profile epoch, including across pages. Rows without evidence
 omit these fields. Each CPU reports nonzero `contexts_dropped` as a decimal
@@ -1049,6 +1058,52 @@ provenance.control {"action":"disable"}
   `provenance.chain` is true only when no eviction, drop or gap occurred and
   traversal did not stop at `depth_limit` or `truncated_by_loss`.
 
+### Mega Drive VDP DMA provenance
+
+On native Mega Drive, `md.dma_provenance` reads committed VDP DMA bytes
+in application order. Enable capture before the transfer. Reading a page
+does not change the cut, enable logging or consume the history.
+
+```text
+provenance.control {"action":"enable","capacity":256}
+run.step_frames    {"frames":1}
+md.dma_provenance  {"target":"vram","start":256,"end":512,"limit":32}
+provenance.chain   {"store":5,"start":"257","end":"258"}
+```
+
+- Optional `target` is `vram`, `cram` or `vsram`. Paired integer `start` and
+  `end` select physical destination bytes in [start, end). The exclusive
+  upper bound is 65536 for VRAM or all targets, 128 for CRAM and 80 for
+  VSRAM. Suppressed stores have no writer.
+- `limit` is 1–128 bytes (default 64). Pass the opaque `page.next` string as
+  `cursor` with the same filters until it is null. A missing, evicted or
+  unmatched continuation row or a changed segment invalidates the cursor.
+- Each `topemu.md.dma-provenance/1` row carries the same `segment`, `seq`,
+  commit `at`, physical ranges and `context` as `provenance.query`. CPU data
+  port writes share the ring so a VRAM copy can be traced through them.
+  For VRAM copies, `context.source_before_seq` gives the exclusive sequence
+  limit at the read slot. The chain excludes later writes to the source even
+  if they drained before the copy committed.
+  Only DMA rows appear here. Counters include all writers in this ring.
+  `context.pc` is the initiating instruction when observed. The destination
+  store IDs are 5 (VRAM), 6 (CRAM) and 7 (VSRAM). Source IDs include
+  2 (cartridge program), 3 (Work RAM), 5 (VRAM) and 8 (parallel SRAM).
+- `dma` names the operation (`bus`, `fill`, `copy`), target, command time
+  `started_at`, source and destination starts, increment, `length_beats`
+  (bus words or internal beats), zero-based `beat`, sampled `source_address`,
+  mapper `bank` when known, and `bus_time` of the bus sample or copy read.
+  Group bytes by segment and command time. Narrow VRAM commits high then
+  low in separate slots. Wide VRAM commits only low. A word commit has
+  `lanes:3` and two rows sharing the event key. Byte commits have `lanes:1`.
+  `lane` is `high`, `low` or `byte`. The CPU fill trigger remains a CPU
+  write. Generated fills have no memory source.
+- `rollover_64k` marks the beat advancing across a 64 KiB boundary.
+  Bus DMA carries across the first 64 KiB and wraps within its 128 KiB
+  bank on `rollover_128k`. Copy wraps a 16-bit byte address. Flags apply
+  to each fragment of that beat. Unproven backing, including the SVP DMA
+  latch, has no source span. Attaching mid-transfer cannot recover the
+  command or earlier FIFO receipts. Such commits increment `gaps`.
+
 ### Code and data log
 
 Run `cdl.start`, then `run.step_frames`, then `cdl.stop`. The result stays
@@ -1131,7 +1186,31 @@ To read `topemu.cdl/2` and `topemu.disassembly/2` files in Ghidra or IDA, see
 `entry_points`, without advancing machine time. Observed claims and observed
 control-flow edges are never overwritten or downgraded; explicit caller seeds
 carry `evidence: "user"`, and statically discovered instructions, data targets
-and xrefs carry `evidence: "static_reachable"` (never `hits`).
+and ordinary xrefs carry `evidence: "static_reachable"`. Only observed
+transitions can carry `hits`.
+
+On 68000, a mask or unsigned compare and bounds check can establish a
+finite index range. Analysis follows scaled executable stubs, signed word
+or long offsets loaded before an indexed jump, and long pointers loaded
+before an indirect jump or call. A bare indexed jump proves no pointer
+layout. Each recovered table entry is a `table` region. An exact callee
+sequence of `ADDQ.L #even,(SP)` followed by `RTS` identifies inline `data`
+and moves the call's fallthrough past it. These regions and their references
+carry `table_candidate`. Explicit and observed code claims survive conflicts.
+
+An immediate or LEA-derived long pointer stored in an object slot and
+reloaded for `JMP` or `JSR` yields a `pointer` xref from the installation
+and a `callback` xref from dispatch, both `callback_candidate`. Tracking
+stays within a contiguous path and mapping window. Unknown clobbers
+invalidate the match. The probe analyzer can also use retained transitions
+to corroborate separate paths or individual unbounded entries with observed
+reads. MCP's frozen cut supplies no transition log.
+
+The v2 analysis summary counts emitted `stats.table_entries`,
+`stats.inline_data_regions` and `stats.callback_dispatches`. Unresolved
+indexes and slots report `ambiguous` losses. Table expansion inspects at
+most 256 entries per dispatch and at most `max_xrefs` entries per analysis.
+Exhaustion reports an xref budget loss.
 
 Both versions enforce explicit caps and report truncation via `truncated`,
 `budget_exceeded` (`instructions`, `regions`, `xrefs`, `worklist`), `stats`,

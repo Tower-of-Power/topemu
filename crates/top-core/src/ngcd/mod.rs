@@ -708,6 +708,10 @@ impl NgcdMachine {
         self.controls
             .decoder
             .reset(&mut self.memory.ram[board::DECODER_RAM]);
+        if bus::capturing(exec) {
+            let time = exec.time(at);
+            exec.observe(|obs| top_bus::Observer::ngcd_buffer(obs, time, None));
+        }
         self.audio_sector = None;
         self.memory.video.reset(at);
         self.main = M68000::power_on(
