@@ -1499,6 +1499,10 @@ fn analysis_summary_json(
             "inferred_xrefs": result.stats.inferred_xrefs,
             "overlapping_instructions": result.stats.overlapping_instructions,
             "table_entries": result.regions.iter().filter(|r| r.kind == RegionKind::Table).count(),
+            "table_dispatches": result.xrefs.iter().filter(|x| {
+                x.evidence == Evidence::TableCandidate &&
+                    matches!(x.kind, XrefKind::Branch | XrefKind::Call | XrefKind::Return)
+            }).map(|x| x.from.region).collect::<BTreeSet<_>>().len(),
             "inline_data_regions": result.regions.iter().filter(|r| r.kind == RegionKind::Data && r.evidence == Evidence::TableCandidate).count(),
             "callback_dispatches": result.xrefs.iter().filter(|x| x.kind == XrefKind::Callback && x.evidence == Evidence::CallbackCandidate).count(),
         },
