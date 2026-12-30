@@ -179,7 +179,9 @@ pub(crate) fn project(
     }
 
     let readers = mark_readers(&mut file, &offsets, reads);
-    losses.add("producer", "claim", reads.len() as u64);
+    // A claim is one byte. Coverage keeps no read count, so no observation is lost.
+    let claimed = reads.iter().map(|read| read.end - read.start).sum();
+    losses.add("producer", "claim", claimed);
 
     let (mut code, mut data, mut both) = (0u64, 0u64, 0u64);
     let mut cells = cells.into_iter().peekable();

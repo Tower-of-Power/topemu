@@ -194,7 +194,7 @@ fn device_reads_mark_whole_ranges_and_count_shared_bytes_once() {
         out.report["losses"],
         json!([
             loss("observations", "observation", "3"),
-            loss("producer", "claim", "6"),
+            loss("producer", "claim", "12"),
             loss("shared_producers", "byte", "2"),
             loss("store", "store", "1"),
             loss("write", "byte", "1"),
