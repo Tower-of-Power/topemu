@@ -1197,11 +1197,29 @@ invalidate the match. The probe analyzer can also use retained transitions
 to corroborate separate paths or individual unbounded entries with observed
 reads. MCP's frozen cut supplies no transition log.
 
-The v2 analysis summary counts emitted `stats.table_entries`,
+On Z80, a contiguous mask or `CP n` followed by `JR NC`, `JP NC` or
+`RET NC` bounds a scaled index. A jump to a verified two-, three- or
+four-byte `JR`, `JP` or `CALL` slot selects executable code. Two adjacent
+byte loads through HL, IX or IY can instead form a little-endian pointer
+for an indirect jump or a `PUSH` and `RET`. Only pointer words are marked
+as `table` regions. Candidate read and transfer xrefs originate at the
+load and dispatch instructions. A short CALL or RST helper that pops and
+indexes the saved PC consumes an inline table, so analysis omits the
+usual call fallthrough. The helper check examines at most 16 instructions,
+including an optional initial JP trampoline.
+
+Without a static bound, the probe requires a matching observed transfer
+for each slot and a full observed read for each pointer. Such a prefix
+still reports an ambiguous extent. A frozen MCP snapshot has no transfer
+log, so observations of destinations alone cannot extend a table.
+
+The v2 analysis summary counts emitted `stats.table_entries`, distinct
+sites with candidate control transfers in `stats.table_dispatches`,
 `stats.inline_data_regions` and `stats.callback_dispatches`. Unresolved
 indexes and slots report `ambiguous` losses. Table expansion inspects at
 most 256 entries per dispatch and at most `max_xrefs` entries per analysis.
-Exhaustion reports an xref budget loss.
+Exhaustion reports an xref budget loss, including when every entry up to
+the cap was corroborated but the table extent is unknown.
 
 Both versions enforce explicit caps and report truncation via `truncated`,
 `budget_exceeded` (`instructions`, `regions`, `xrefs`, `worklist`), `stats`,

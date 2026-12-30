@@ -26,6 +26,8 @@
 //!   banks; unresolved targets emit explicit losses.
 
 mod m68k;
+mod recovery;
+mod z80;
 
 use alloc::{
     collections::{BTreeMap, BTreeSet},
@@ -1189,7 +1191,7 @@ pub fn analyze<'a>(input: &AnalysisInput<'a>) -> AnalysisResult {
         });
     }
 
-    let mut recovery = m68k::Recovery::new(&observed_bytes);
+    let mut recovery = recovery::Recovery::new(&observed_bytes);
     for edge in &observed_xrefs_raw {
         recovery.observe(edge);
     }
@@ -1415,7 +1417,19 @@ pub fn analyze<'a>(input: &AnalysisInput<'a>) -> AnalysisResult {
             offset: item.offset,
             logical: w.logical_alias(item.offset),
         };
-        if isa == Isa::M68k && recovery.overlaps(point, byte_len) && !roots.contains(&point) {
+        if isa == Isa::Z80 {
+            if let Err(reason) = recovery::check_span(
+                &ctx,
+                item.window_idx,
+                item.window_idx,
+                item.logical_pc,
+                byte_len,
+            ) {
+                ctx.add_loss(reason, LossUnit::Region, 1);
+                continue;
+            }
+        }
+        if recovery.overlaps(point, byte_len) && !roots.contains(&point) {
             ctx.add_loss(LossReason::Ambiguous, LossUnit::Region, 1);
             continue;
         }
@@ -1432,16 +1446,22 @@ pub fn analyze<'a>(input: &AnalysisInput<'a>) -> AnalysisResult {
         );
         ctx.stats.instructions_decoded += 1;
 
-        let recovered = if isa == Isa::M68k {
-            recovery.step(
+        let recovered = match isa {
+            Isa::M68k => recovery.m68k_step(
                 &mut ctx,
                 item,
                 point,
                 &facts,
                 u16::from_be_bytes([slice[0], slice[1]]),
-            )
-        } else {
-            m68k::Outcome::default()
+            ),
+            Isa::Z80 => recovery.z80_step(
+                &mut ctx,
+                item,
+                point,
+                &facts,
+                &slice[..facts.byte_len],
+                &decoded,
+            ),
         };
         static_xrefs.extend(recovered.xrefs);
 
@@ -1450,7 +1470,7 @@ pub fn analyze<'a>(input: &AnalysisInput<'a>) -> AnalysisResult {
                              worklist: &mut BTreeSet<WorkKey>,
                              static_xrefs: &mut Vec<PendingXref>,
                              target_pc: u64,
-                             (xref_kind, evidence): (XrefKind, Evidence),
+                             (from, xref_kind, evidence): (PointKey, XrefKind, Evidence),
                              same_window_only: bool| {
             if target_pc % isa.alignment() != 0 {
                 ctx.add_loss(LossReason::Unsupported, LossUnit::Xref, 1);
@@ -1463,7 +1483,7 @@ pub fn analyze<'a>(input: &AnalysisInput<'a>) -> AnalysisResult {
                     logical_pc,
                 } => {
                     static_xrefs.push(PendingXref {
-                        from: point,
+                        from,
                         to,
                         kind: xref_kind,
                         evidence,
@@ -1531,7 +1551,7 @@ pub fn analyze<'a>(input: &AnalysisInput<'a>) -> AnalysisResult {
                     worklist,
                     static_xrefs,
                     next_logical + u64::from(recovered.skip),
-                    (XrefKind::Fallthrough, Evidence::StaticReachable),
+                    (point, XrefKind::Fallthrough, Evidence::StaticReachable),
                     true,
                 );
             };
@@ -1539,17 +1559,20 @@ pub fn analyze<'a>(input: &AnalysisInput<'a>) -> AnalysisResult {
         for (addr, evidence) in recovered.targets {
             let kind = if evidence == Evidence::CallbackCandidate {
                 XrefKind::Callback
+            } else if matches!(facts.control, ControlFlow::Return { .. }) {
+                XrefKind::Return
             } else if matches!(facts.control, ControlFlow::Call { .. }) {
                 XrefKind::Call
             } else {
                 XrefKind::Branch
             };
+            let (from, kind) = recovered.helper.unwrap_or((point, kind));
             follow_target(
                 &mut ctx,
                 &mut worklist,
                 &mut static_xrefs,
                 u64::from(addr),
-                (kind, evidence),
+                (from, kind, evidence),
                 false,
             );
         }
@@ -1574,7 +1597,7 @@ pub fn analyze<'a>(input: &AnalysisInput<'a>) -> AnalysisResult {
                             &mut worklist,
                             &mut static_xrefs,
                             u64::from(addr),
-                            (XrefKind::Branch, Evidence::StaticReachable),
+                            (point, XrefKind::Branch, Evidence::StaticReachable),
                             false,
                         );
                     }
@@ -1595,7 +1618,7 @@ pub fn analyze<'a>(input: &AnalysisInput<'a>) -> AnalysisResult {
                             &mut worklist,
                             &mut static_xrefs,
                             u64::from(addr),
-                            (XrefKind::Call, Evidence::StaticReachable),
+                            (point, XrefKind::Call, Evidence::StaticReachable),
                             false,
                         );
                     }
@@ -1604,8 +1627,10 @@ pub fn analyze<'a>(input: &AnalysisInput<'a>) -> AnalysisResult {
                         ctx.add_loss(LossReason::Unsupported, LossUnit::Xref, 1);
                     }
                 }
-                // Calls return to `next_pc` in standard recursive descent.
-                follow_fallthrough(&mut ctx, &mut worklist, &mut static_xrefs);
+                // An inline dispatcher consumes the saved PC as a table base.
+                if recovered.helper.is_none() {
+                    follow_fallthrough(&mut ctx, &mut worklist, &mut static_xrefs);
+                }
             }
             ControlFlow::Return { conditional } => {
                 if conditional {
@@ -1676,6 +1701,7 @@ pub fn analyze<'a>(input: &AnalysisInput<'a>) -> AnalysisResult {
         }
     }
 
+    recovery.finish_z80(&mut ctx);
     recovery.correlate(&mut ctx, &mut static_xrefs);
     recovery.prune(&mut ctx, roots, &mut decoded, &mut static_xrefs);
 
