@@ -2317,6 +2317,23 @@ impl top_host_api::MdProbeExt for DebugSession {
         self.dma_history()
     }
 
+    fn md_detect_compression(&self) -> Result<top_host_api::MdCompressionReport, DebugError> {
+        let cut = self.md_edge_cut()?;
+        let history = match self.md_dma_provenance() {
+            Ok(dma) => Some((
+                dma,
+                top_host_api::provenance::TransferProvenance::view(self)?,
+            )),
+            Err(DebugError::Unavailable) => None,
+            Err(error) => return Err(error),
+        };
+        Ok(top_probe::analyze::md_compression::detect(
+            &cut,
+            md_evidence::MAIN,
+            history.as_ref(),
+        ))
+    }
+
     fn md_svp(&self) -> Result<top_host_api::MdSvp<'_>, DebugError> {
         self.admit_debug()?;
         svp_view(self.cut(), self.system.debug_svp())

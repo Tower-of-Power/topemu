@@ -577,6 +577,12 @@ pub(crate) const TOOLS: &[Tool] = &[
         inspect::disassemble,
     ),
     tool(
+        "md.detect_compression",
+        "Find structural Kosinski and Nemesis candidates in consumed Mega Drive 68000 code. Call during disasm.start edges=true capture. Optional provenance.control adds Work RAM DMA writer hints.",
+        &[],
+        crate::md::detect_compression,
+    ),
+    tool(
         "md.dma_provenance",
         "Read ordered Mega Drive VDP DMA bytes, commit-time asset roles, sampled sources and Work RAM staging writers. Enable capture with provenance.control.",
         &[
