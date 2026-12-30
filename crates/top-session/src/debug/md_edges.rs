@@ -369,7 +369,10 @@ impl Cpu {
 // A flat author label has no bank identity. Pin it only at an observed
 // main CPU fragment start with one physical destination across this cut.
 // The evidence image has room for one display label per physical offset.
-fn cartridge_labels(records: &[EvidenceRecord], symbols: &Symbols) -> Arc<[(u64, String)]> {
+pub(super) fn cartridge_labels(
+    records: &[EvidenceRecord],
+    symbols: &Symbols,
+) -> Arc<[(u64, String)]> {
     if symbols.is_empty() {
         return Arc::from([]);
     }
@@ -405,6 +408,7 @@ fn cartridge_labels(records: &[EvidenceRecord], symbols: &Symbols) -> Arc<[(u64,
 }
 
 pub(super) struct Log {
+    planes: Vec<EvidencePlane>,
     recorder: EdgeRecorder<'static>,
     segment: ContinuitySegment,
     through: Time,
@@ -448,7 +452,12 @@ impl Log {
             through,
             EdgeRecorder::MAX_EDGES,
         )?;
+        let mut combined = cart.planes().to_vec();
+        combined.extend_from_slice(planes);
+        combined.sort_unstable();
+        combined.dedup();
         Ok(Self {
+            planes: combined,
             recorder,
             segment,
             through,
@@ -612,6 +621,50 @@ impl Log {
                 }
             })
             .collect();
+        let mut cut = MdEdgeCut {
+            expansion_revision: None,
+            view,
+            cut: system.cut(),
+            origins,
+            images,
+            access: Arc::downgrade(access),
+            edges: Vec::new(),
+            unavailable: 0,
+            evicted: 0,
+            lost: 0,
+        };
+        self.attach_edges(&mut cut);
+        Ok(cut)
+    }
+
+    pub fn extend_svp<'a>(
+        &'a self,
+        system: &System<Md>,
+        cut: &mut MdEdgeCut<'a>,
+    ) -> Result<(), DebugError> {
+        let dict = self.recorder.dictionary();
+        cut.view = EvidenceView::new(
+            cut.view.producers(),
+            dict.stores(),
+            &self.planes,
+            cut.view.records(),
+            cut.view.dropped,
+        )?;
+        for (store, bytes) in [(WORK, system.work_ram()), (SOUND_RAM, system.sound_ram())] {
+            cut.images.push(EvidenceImage {
+                store,
+                generation: self.images.generation(store),
+                writable: true,
+                bytes: Arc::from(bytes),
+                labels: Arc::from([]),
+            });
+        }
+        cut.images.sort_unstable_by_key(|i| (i.store, i.generation));
+        self.attach_edges(cut);
+        Ok(())
+    }
+
+    fn attach_edges(&self, cut: &mut MdEdgeCut<'_>) {
         let current = |location: QualifiedLocation| {
             let scope = location.scope();
             scope.occurrence().ordinal == self.images.generation(scope.plane().store)
@@ -623,17 +676,9 @@ impl Log {
             .copied()
             .collect();
         let unavailable = (self.recorder.edges().len() - edges.len()) as u64;
-        Ok(MdEdgeCut {
-            expansion_revision: None,
-            view,
-            cut: system.cut(),
-            origins,
-            images,
-            access: Arc::downgrade(access),
-            edges,
-            unavailable,
-            evicted: self.recorder.evicted().saturating_add(self.dropped),
-            lost: self.recorder.lost(),
-        })
+        cut.edges = edges;
+        cut.unavailable = unavailable;
+        cut.evicted = self.recorder.evicted().saturating_add(self.dropped);
+        cut.lost = self.recorder.lost();
     }
 }

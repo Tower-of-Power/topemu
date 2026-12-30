@@ -408,6 +408,7 @@ pub(crate) fn svp_state(server: &mut Server, _: &Args) -> Result<Output> {
             view.cut,
             view.registers,
             json!({
+                "ram0": view.data.len()/2, "ram1": view.data.len()/2,
                 "iram": view.iram.len(), "dram": view.dram.len(), "data": view.data.len(),
                 "cart": view.cart.len(), "irom": view.irom.map(<[u8]>::len),
             }),
@@ -418,7 +419,7 @@ pub(crate) fn svp_state(server: &mut Server, _: &Args) -> Result<Output> {
     };
     Ok(json!({
         "cut": cut_value(cut), "store_bytes": sizes,
-        "pc": r.pc, "x": r.x, "y": r.y, "a": r.a, "p": r.p, "st": r.st,
+        "instruction_pc": r.instruction_pc, "pc": r.pc, "x": r.x, "y": r.y, "a": r.a, "p": r.p, "st": r.st,
         "pointers": r.pointers, "stack": r.stack, "depth": r.depth,
         "pipeline": r.pipeline, "opcode": r.opcode,
         "reads": ports(r.reads), "writes": ports(r.writes),
@@ -445,6 +446,8 @@ pub(crate) fn svp_read(server: &mut Server, args: &Args) -> Result<Output> {
             "cart" => view.cart,
             "dram" => view.dram,
             "data" => view.data,
+            "ram0" => &view.data[..512],
+            "ram1" => &view.data[512..],
             _ => return Err(DebugError::InvalidTarget.into()),
         };
         let bytes = data.get(start..end).ok_or(DebugError::InvalidTarget)?;
@@ -466,7 +469,9 @@ pub(crate) fn ssp1601(server: &mut Server, args: &Args) -> Result<Output> {
     let count = usize::try_from(args.count("count", 16, 4096)?).expect("bounded count");
     let (cut, rows) = server.session()?.probe(move |probe| {
         let view = svp(probe)?;
-        let pc = start.unwrap_or(view.registers.pc);
+        let pc = start
+            .or(view.registers.instruction_pc)
+            .unwrap_or(view.registers.pc);
         let rows: Vec<_> = listing::ssp1601::listing(pc, count, |p| view.program_word(p)).collect();
         if rows.is_empty() {
             return Err(DebugError::Unavailable.into());
@@ -478,7 +483,19 @@ pub(crate) fn ssp1601(server: &mut Server, args: &Args) -> Result<Output> {
         if let Some(word) = row.extension {
             bytes.extend(word.to_be_bytes());
         }
-        json!({"pc": row.pc, "hex": hex(&bytes), "instruction": row.instruction, "target": row.target})
+        let backing = |pc: u16| {
+            let (store, word) = match pc {
+                0..=0x03ff => ("iram",pc),
+                0x0400..=0xfbff => ("cart",pc),
+                _ => ("irom",pc-0xfc00),
+            };
+            json!({"store":store,"offset":u32::from(word)*2})
+        };
+        let mut words = vec![backing(row.pc)];
+        if row.extension.is_some() {
+            words.push(backing(row.pc.wrapping_add(1)));
+        }
+        json!({"pc": row.pc, "hex": hex(&bytes), "instruction": row.instruction, "target": row.target, "words":words})
     }).collect();
     Ok(json!({"cut": cut_value(cut), "truncated": rows.len() < count, "rows": rows}).into())
 }

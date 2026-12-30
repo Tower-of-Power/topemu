@@ -744,13 +744,12 @@ The video log keeps the newest 8,192 word writes before the exclusive
 one atomic CD DMA transfer. A missing writer means no retained write covers
 that byte. Disabling tracking, loading a state or rewinding clears history.
 
-### Neo Geo video snapshots
+### Neo Geo video snapshots and history
 
-On AES, MVS and Neo Geo CD each call reads one stopped LSPC snapshot. It
-does not advance the machine, switch banks or read MMIO. The projection uses
-current VRAM and latches. It cannot explain earlier writes to a displayed
-frame. Pass the same `session` and avoid stepping between pages to inspect
-one cut. Other systems refuse these tools.
+On AES, MVS and Neo Geo CD these calls read the stopped LSPC or its retained
+history. They do not advance the machine, switch banks or read MMIO. Pass the
+same `session` and avoid stepping between pages to inspect one cut. Other
+systems refuse these tools.
 
 ```text
 lspc.inspect {"line":0}
@@ -791,7 +790,7 @@ positive and fit within the requested map or bank and the page limits.
 #### Resolving a native pixel
 
 `lspc.hit_test` requires `x` (0–319) and `y` (0–223 NTSC, 0–255 PAL).
-The only `mode` is `snapshot` (default). The result identifies the cut with
+The default `mode` is `snapshot`. The result identifies the cut with
 `masterClock` and `clock_domain`. It reconstructs the composition from current
 storage and latches. An already prepared line or the last screenshot may
 differ after a mid-frame write. With `video_enabled` false the reconstruction
@@ -819,6 +818,60 @@ pen's word is for inspection only. The backdrop uses index 4095.
   within each byte. For `s`, `sfix` or CD `fix_ram`, it gives the 32-byte
   tile base, byte and nibble (0 low, 1 high). An absent store or a hole
   beyond the last populated C tile yields null and a transparent pen.
+
+#### Tracing the last displayed pixel
+
+Enable writer tracking before the line is prepared. On CD, enable transfer
+provenance before the uploads as well. Omit the second call on AES and MVS.
+
+```text
+memory.track_writers {"enabled":true}
+provenance.control {"action":"enable"}
+run.step_frames {"frames":1}
+lspc.hit_test {"x":12,"y":0,"mode":"historical"}
+```
+
+`history` is an alias for `historical`. The result describes the last
+publication at that coordinate, including a picture held while video was
+disabled. `masterClock` is the query cut. `publication` is the edge that
+sampled FIX, shadow and palette RAM. `preparation` and `prepared_y` identify
+the sprite buffer consumed there when known. A gate can hold the buffer
+longer than two lines. A write on either sampling edge takes effect after
+that sample. The call never starts capture or substitutes current memory.
+
+- `winner` and `pixel` describe the published layer, colour and physical
+  graphics addresses. `cartridge_slot` identifies the selected cartridge
+  for C and S reads. The full candidate list belongs to snapshot mode.
+- `vram` lists the winning sprite's SCB1 pair, shrink and control words
+  back through its sticky chain and the head's X word, or the FIX map word
+  and consulted bank markers. `palette` uses the displayed bank and index.
+  Each word lists the contributing `lspc.writes` rows, newest first.
+  `contributing_lanes` and `missing_lanes` use bit 1 for high and bit 0
+  for low. `producer_pc` and `producer_context` identify the initiating
+  instruction when captured. Palette DMA also gives `dma_beat`.
+- On CD, `cd.graphics` follows the four sampled sprite planes in pen-bit
+  order or the single packed FIX byte. `cd.palette` follows both colour
+  bytes. Each carries its physical store, offset, installation `generation`
+  and retained `transfer` with segment, sequence and source when available.
+  `opcode` identifies the consumed instruction's mapping, including its
+  Program RAM generation. A later reload never supplies an earlier sample.
+- `status` distinguishes `capture_off`, `no_retained_publication`,
+  `missing_preparation` and `published`. A published colour can have
+  incomplete writer history. Check `covered_from`, `dropped` and each
+  word's status. An uncovered lane may predate capture, be unwritten or
+  have fallen out of the ring. CD reports `overlay_capture` and
+  `provenance_capture` separately, plus eviction, drop and continuity
+  counters. Null generations, transfers and opcodes mean missing proof.
+  Generation IDs can survive eviction of the corresponding image bytes.
+
+Starting or clearing CD code/data logging preserves retained transfer,
+video and sound records. While analysis or sound capture remains active,
+clearing or reconfiguring transfer provenance starts a new transfer segment
+and keeps retained overlay bytes and bindings. Use each image's own
+`segment` and `generation` for lookups, even when the current segment has
+advanced. Stopping the last analysis tool freezes its selection while
+other recorders continue. Disabling writer tracking, loading or rewinding
+clears the display receipts.
 
 ### Neo Geo sound player
 
@@ -1065,18 +1118,44 @@ and debugger access. They never step the DSP or acknowledge a port.
 
 - `md.svp_state {}` returns raw registers, stack, pipeline phase, mailbox,
   PMC and per-direction descriptors (PM0–4 then EXT5). PC and cursors count
-  words. PC can already point past a fetched opcode. `store_bytes` gives
+  words. `pc` is the raw fetch cursor. `instruction_pc` is the start of the
+  current instruction, or null if the pipeline no longer identifies it.
+  `store_bytes` gives
   physical sizes with `null` for absent IROM.
 - `memory.svp_read {"store":"cart","offset":"$800","length":4}` reads
   big-endian bytes from `iram`, `irom`, `cart` (external ROM window), `data`
-  (RAM0 then RAM1) or shared `dram`. Byte offset defaults to 0 and length
+  (RAM0 then RAM1), either 512-byte bank (`ram0`, `ram1`) or shared `dram`.
+  Byte offset defaults to 0 and length
   to 16 (1–65536). The whole range must exist.
 - `disasm.ssp1601 {"address":"$0400","count":16}` lists from a 16-bit
   **word** address (default PC), wrapping at $FFFF. Count defaults to 16
   (1–4096). IRAM ends at $03FF, cart starts at byte $800, and IROM starts
   at $FC00. Missing bytes stop the listing with `truncated` or refuse it
   if no complete row exists. Boot substitutions never stand in for IROM.
-  Each row gives `pc`, `hex`, `instruction` and an optional static `target`.
+  Each row gives `pc`, `hex`, `instruction`, an optional static `target` and
+  `words` with the store and byte offset of each word. The default is the
+  instruction start when known, otherwise the raw cursor.
+
+On Mega Drive and Mode 1 Mega CD with an SVP cartridge, select
+`{"cpu":"ssp1601"}` in `trace.enable`, `trace.get` and `cdl.start`. Trace
+timestamps mark the first fetch clock. The PC counts words and the opcode
+string contains big-endian bytes. A cut can leave zero or two bytes until
+the remaining word arrives. The trace context identifies the opcode store.
+Use `md.svp_state` for registers. The trace has no SSP1601 register snapshot.
+
+Use `cdl.get`, `cdl.export` or `disasm.export` with
+`{"version":2,"cpu":"ssp1601"}` to inspect physical coverage. The snapshot
+lists the cartridge, IRAM, supplied IROM, RAM0, RAM1 and shared DRAM.
+Logical addresses for producer 7 count two-byte words. The first opcode
+byte is code and the other instruction bytes are operands. Fetches use
+the actual backing at each word, including instructions spanning stores.
+Synthetic bootstrap constants have no physical ROM backing. Executing
+changed IRAM seals a new generation. An unavailable image is reported as
+loss. For shared DRAM, omit `cpu` from both `cdl.start` and the export
+to capture and see both processors. The snapshot's producer IDs distinguish
+main 68000 and DSP accesses.
+Mode 1 adds these stores to the Mega CD CPU log. The legacy CDL maps
+cover the 68000 and Z80 processors. Use v2 for DSP attribution.
 
 ### Mega Drive sound driver
 
@@ -1127,7 +1206,9 @@ An explicit scope guards the start address and enables `sym:name` lookup.
 Use `md_annotations: true` on `symbols.scope`, `cpu.disassemble`, `trace.get`
 or a CPU assembly listing to request `annotations`. Each annotation gives
 `site`, numeric `address`, `name` and `origin` (`user` or `builtin`). An imported
-name also carries `symbol_provenance`. For example, query `$C00004` on
+name also carries `symbol_provenance`, and its byte `size` when an ELF gave
+one. `symbols.scope` then also returns the `source` (`file` and `line`) of the
+address. For example, query `$C00004` on
 `m68k` for `VDP_CONTROL_STATUS` or `$20004012` on `sh2-master` for
 `MARS_DREQ_FIFO`. A register scope permits a user override without a device
 read. SH-2 listings can also identify the contents of backed literal pools.
@@ -1142,18 +1223,56 @@ the backing of a historical operand.
 For a live assembly listing, use `disasm.export` with `format: "asm"` and
 either `scope` or `md_annotations: true`. The usual `cpu`, `address` and
 `count` select the listing (default 16 rows, maximum 4096). The result is
-readable text with names in comments. With neither option, the ordinary
+readable text with names and `file:line` in comments. With neither option, the ordinary
 coverage export remains available. Version 2 `layout` and `vasm` exports
 accept `cpu` and `scope` together for a frozen physical image. They attach
 exact user labels only where the observed producer, logical address and
 physical byte agree. Reloading names invalidates scoped pagination cursors.
 The usual vasm dialect and image availability limits apply.
 
+#### SH-2 ELF programs
+
+On a 32X or 32X CD, `symbols.load` with `format: "elf"` reads the linked
+program of an SH-2: a big-endian SH ELF32 executable. Give a local `path`, or
+the file as base64 in `input`.
+
+```text
+symbols.load    {"cpu":"sh2-master","format":"elf","path":"/work/game.elf"}
+symbols.scope   {"cpu":"sh2-master","address":"$06000000","md_annotations":true}
+cpu.disassemble {"cpu":"sh2-master","scope":<scope>,"address":"sym:_start","count":8}
+```
+
+Names come from `.symtab`, or from `.dynsym` in a stripped file. DWARF adds
+subprograms and labels at unnamed addresses. Uncompressed `.debug_line`
+versions 2 to 5 add source lines.
+
+Without `scope`, the import fills every window that shows the linked storage
+now, at the cached and the cache-through address (`$06000000` and
+`$26000000`, `$02000000` and `$22000000`). With `scope`, it fills only that
+window. Load the file once per SH-2, because each has its own names.
+
+The result counts the `loaded` symbols, the `windows` they fill and the
+`source_rows` over those windows. `skipped` counts symbols without current
+storage or with an unusable name. `warnings` reports damaged DWARF, which does
+not stop the import of the names. An import with nothing to bind is an error.
+
+Limits:
+
+- Names bind to the mapping at the time of the call. Cartridge code needs the
+  ROM visible to the SH-2, so load while RV is 0.
+- The debugger does not check that the file matches the loaded program.
+- A file can hold 16 MiB, and its addresses can touch 8 MiB of 4 KiB pages.
+- All windows together keep at most 524,288 source rows. An import that would
+  exceed this is refused and changes nothing.
+- `symbols.export` keeps the start of each source row and no symbol sizes.
+
 ### Scoped symbol maps
 
 `symbols.load` replaces the user labels and source rows of one stopped CPU
-window. Supply the contents inline. The optional `origin` is a provenance
-label, defaulting to `inline`. Neither it nor a source path opens a file.
+window. An [`elf`](#sh-2-elf-programs) import can fill several. Supply the
+contents inline. Only `elf` also takes a `path`. The optional `origin` is a
+provenance label, defaulting to `inline`, or to the file name with `path`.
+Neither it nor a source path opens a file.
 For example, a synthetic 256-byte mapping might accept this request.
 
 ```json
@@ -1189,6 +1308,7 @@ alone cannot verify a mapping.
 | `convsym_deb2` | `ConvSym` binary `DEB2` table (`-output deb2`), encoded in base64. See [Whole-program symbol lists](#whole-program-symbol-lists). |
 | `mlb` | Mesen labels, e.g. `NesPrgRom:0020-002F:Entry:First line\nsecond line`. Needs `space`. See [Mesen label files](#mesen-label-files). |
 | `json` | A [`topemu.symbols/1`](symbols-v1.schema.json) document, as written by `symbols.export`. Refuses `origin`, because each symbol carries its own. |
+| `elf` | A linked big-endian SH ELF32 program, in base64 or from `path`. Its `scope` is optional. See [SH-2 ELF programs](#sh-2-elf-programs). |
 
 Except in `mlb` and `json`, names use ASCII letters, digits, `_`, `$` and `.`
 and cannot start with a digit. The first alias at an address is displayed. Multiple distinct
@@ -2219,7 +2339,7 @@ require a game started with Accurate. The available tools depend on the system.
 | Mega Drive, PC Engine, PC-FX, Game Boy, Game Boy Advance, Neo Geo, Neo Geo CD, Neo Geo Pocket, Atari 2600, Atari 5200, Atari Lynx | Breakpoints, watchpoints, steps, trace, code and data log |
 | Atari 7800 | Breakpoints, watchpoints and steps. No generic trace or code and data log. |
 | Master System, Game Gear, Jaguar | Breakpoints, watchpoints and steps. No trace or code and data log. |
-| Mega CD | Main 68000, Z80 and sub 68000: breakpoints, watchpoints, instruction and field steps, trace and memory writes to RAM. Physical CDL v2 includes Word RAM and its device writers. Observed transfers cover all three CPUs. Mega LD has no debugger. |
+| Mega CD | The main 68000, Z80 and sub 68000 support breakpoints, watchpoints, instruction and field steps, trace and memory writes to RAM. Physical CDL v2 includes Word RAM and its device writers. Observed transfers cover all three CPUs. Mode 1 SVP cartridges also support SSP1601 stops, steps, trace and physical CDL v2. Mega LD has no debugger. |
 | 32X cartridge | Registers, current instruction, storage reads, disassembly, breakpoints, read and write watchpoints and instruction steps on the Main 68000, Z80 and both SH-2s. Bounded instruction trace on any set of the four. Memory writes to SDRAM and the frame buffer page being drawn. Physical code and data log, observed transfers on all four CPUs, DREQ FIFO and SH-2 DMAC provenance. |
 | 32X CD | Breakpoints, read and write watchpoints and steps on the main 68000, Z80, sub 68000 and both SH-2s. Bounded instruction trace on any set of the five. A cache miss can stop on a neighbouring address as the processor fills a 16-byte line. Integrity mode and CartFX-HUR disable the probe. Only physical Sub 68000 PRG RAM accepts writes. Exact supports physical CDL v2 and observed transfers on all five CPUs, plus Word RAM device writers. |
 | SNES | S-CPU and SPC700: breakpoints, watchpoints, steps, trace, code and data log, except `line`, `beam` and `source` steps. Cartridge processors: execution breakpoints on all but the SGB's, steps on the DSP-n, Cx4 and ST018, `run_to` also on the Super FX, and trace on the SA-1. |

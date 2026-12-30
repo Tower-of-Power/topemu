@@ -618,6 +618,15 @@ impl LspcProbeExt for NeoGeoSession {
         self.admit_debug().ok()?;
         crate::debug::lspc::cartridge_hit(&self.system, x, y)
     }
+
+    fn lspc_history(&self, x: usize, y: usize) -> Option<top_host_api::LspcHistory> {
+        self.admit_debug().ok()?;
+        let surface = self.system.neogeo_video();
+        if x >= top_core::neogeo::VIDEO_WIDTH || y >= surface.height() {
+            return None;
+        }
+        Some(self.debug.lspc_history(x, y, self.cut()))
+    }
 }
 
 impl Ym2610ProbeExt for NeoGeoSession {

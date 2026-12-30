@@ -53,10 +53,8 @@ pub(crate) fn annotations(symbols: &QualifiedSymbols, refs: &[Reference]) -> Val
     Value::Array(
         refs.iter()
             .filter_map(|r| {
-                let scoped = r
-                    .scope
-                    .and_then(|scope| scope.at(u64::from(r.address)))
-                    .and_then(|at| symbols.aliases(at).first());
+                let at = r.scope.and_then(|scope| scope.at(u64::from(r.address)));
+                let scoped = at.and_then(|at| symbols.aliases(at).first());
                 let user = scoped
                     .map(|label| label.name.as_ref())
                     .or(r.flat.as_deref());
@@ -68,6 +66,9 @@ pub(crate) fn annotations(symbols: &QualifiedSymbols, refs: &[Reference]) -> Val
                 if let Some(label) = scoped {
                     row["symbol_provenance"] =
                         crate::neo_annotations::provenance(label.provenance).into();
+                    if let Some(size) = at.and_then(|at| symbols.size(at, &label.name)) {
+                        row["size"] = size.into();
+                    }
                 }
                 Some(row)
             })
@@ -159,13 +160,14 @@ impl Windows {
             Some(MdWordView::Stamp | MdWordView::Dma) => return None,
             None => None,
         };
+        let unit = if source == MD_SSP1601.source { 2 } else { 1 };
         let mut matches = (0..=12).filter_map(|shift| {
             let count = 1_u64 << shift;
             if expected.is_some_and(|len| count != len) {
                 return None;
             }
             let first = pc & !(count - 1);
-            let start = u64::from(offset).checked_sub(pc - first)?;
+            let start = u64::from(offset).checked_sub((pc - first) * unit)?;
             self.windows
                 .get(&(source, first, first + count, store, start))
                 .copied()
@@ -413,6 +415,10 @@ pub(crate) fn assembly(server: &mut Server, args: &Args) -> Result<Output> {
         );
         if let Some(label) = row["label"].as_str() {
             let _ = write!(text, " ; {}", label.escape_debug());
+        }
+        if let Some(file) = row["source"]["file"].as_str() {
+            let line = row["source"]["line"].as_u64().unwrap_or_default();
+            let _ = write!(text, " ; {}:{line}", file.escape_debug());
         }
         for item in row["annotations"].as_array().into_iter().flatten() {
             let name = item["name"].as_str().unwrap_or_default();

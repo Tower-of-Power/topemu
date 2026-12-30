@@ -1347,7 +1347,12 @@ fn svp_least_cut_ties_with_68000_and_steps_over_extension() {
             output.run(&mut md, &mut exec, FIRST + 4),
             RunOutcome::Reached(Time::md(FIRST + 4))
         );
-        assert_eq!(md.debug_svp().unwrap().pipeline, "extension");
+        let dsp = md.debug_svp().unwrap();
+        assert_eq!(dsp.pipeline, "extension");
+        assert_eq!(
+            (dsp.instruction_pc, dsp.registers.pc),
+            (Some(0xfc94), 0xfc95)
+        );
         output.assert_same_as_play(&mut md);
         let RunOutcome::Stopped { cut, stops } = output.run(&mut md, &mut exec, FIRST + 100) else {
             panic!()

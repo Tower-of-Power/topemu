@@ -26,13 +26,14 @@ mod newcc65;
 pub mod pce;
 mod qualified;
 mod sdcc;
+pub mod sh2;
 mod source;
 pub mod v810;
 mod vasm;
 mod z80;
 pub use qualified::{
-    LabelKind, MlbExport, MlbImport, ProgramFormat, ProgramImport, Provenance, QualifiedLabel,
-    QualifiedSymbols, SymbolFormat,
+    ElfImport, LabelKind, MlbExport, MlbImport, ProgramFormat, ProgramImport, Provenance,
+    QualifiedLabel, QualifiedSymbols, SymbolFormat,
 };
 pub use source::{QualifiedSourceLines, SourceLines};
 
@@ -704,6 +705,50 @@ fn compressed_dwarf_section<'a>(elf: &ElfBytes<'a, AnyEndian>) -> Result<Option<
         }
     }
     Ok(None)
+}
+
+/// DWARF names and source lines of a file whose addresses use all 32 bits.
+/// `project` maps a line row to the address the debugger shows. Discarded code
+/// names nothing. The inner error is an unreadable line table, which keeps the
+/// names.
+fn linear_dwarf(
+    elf: &ElfBytes<AnyEndian>,
+    project: impl Fn(u32) -> u32,
+    mut add: impl FnMut(u64, &str) -> Result<(), String>,
+) -> Result<Result<SourceLines, String>, String> {
+    if let Some(section) = compressed_dwarf_section(elf)? {
+        return Err(format!("compressed section {section} is unsupported"));
+    }
+    // Zero is GNU ld's address for discarded code, unless a section is there.
+    let zero_is_mapped = elf.section_headers().is_some_and(|headers| {
+        headers.iter().any(|header| {
+            header.sh_addr == 0
+                && header.sh_size != 0
+                && header.sh_flags & u64::from(abi::SHF_ALLOC) != 0
+        })
+    });
+    let mut lines = Ok(if zero_is_mapped {
+        SourceLines::linear_from_zero()
+    } else {
+        SourceLines::linear()
+    });
+    let has_lines = elf
+        .section_header_by_name(".debug_line")
+        .map_err(message)?
+        .is_some();
+    dwarf_symbols(
+        elf,
+        has_lines.then_some(&mut lines),
+        |(pc, len)| Some((project(pc), len)),
+        |address, name| {
+            if discarded_dwarf_address(address, zero_is_mapped) {
+                Ok(())
+            } else {
+                add(address, name)
+            }
+        },
+    )?;
+    Ok(lines)
 }
 
 fn dwarf_symbols(

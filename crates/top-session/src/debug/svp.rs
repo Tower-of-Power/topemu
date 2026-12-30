@@ -1,13 +1,23 @@
 // SPDX-License-Identifier: MPL-2.0
-//! SSP1601 stops share the MD and Mega CD rule IDs and resume history.
-//! Match outside the MD collector stack. Its trace, writers and CDL only
-//! understand byte-addressed 68000 and Z80 instructions.
+//! Word-addressed SSP1601 stops, trace and physical mappings for MD and Mode 1.
+//! Probe matches stay outside the byte-addressed CPU collector stack.
 
+use super::trace::TraceBuffer;
 use alloc::{collections::BTreeMap, vec::Vec};
-use top_core::{Flow, ProbeEvent, RuleMatch, SSP1601_MASTER, StopRequest, StopSite};
+use top_core::{
+    Flow, ProbeEvent, RuleMatch, SSP1601_MASTER, StopRequest, StopSite, Time,
+    observe::{
+        MdOrigin,
+        svp::{self, Access, Word},
+    },
+};
 use top_host_api::{
     DebugError, DebugStop, ListingLine, Location, MD_SSP1601, MdSvp, Register, Rule, RuleId,
-    RuleSelector, StepUnit, StopDetail,
+    RuleSelector, StepUnit, StopDetail, TraceEntry,
+    evidence::{
+        ContextDictionary, ContinuitySegment, EvidencePlane, EvidenceView, InstructionMapping,
+        OccurrenceId, PhysicalSpan, ProducerDescriptor, ProducerId, ProducerKind, StoreDescriptor,
+    },
 };
 
 pub(crate) const STEP: StepUnit = StepUnit::Instruction {
@@ -104,20 +114,23 @@ pub(crate) fn stop<R>(hit: &StopRequest<R>, view: &MdSvp<'_>) -> DebugStop {
         rule_id: hit.rule_id,
         pending: hit.pending,
         detail,
-        location: Some(location(view)),
+        location: location(view).ok(),
         activity: None,
     }
 }
 
-pub(crate) fn location(view: &MdSvp<'_>) -> Location {
-    let pc = view.registers.pc;
+pub(crate) fn location(view: &MdSvp<'_>) -> Result<Location, DebugError> {
+    let pc = view
+        .registers
+        .instruction_pc
+        .ok_or(DebugError::Unavailable)?;
     let line = lines(view, pc, 1).next();
-    Location {
+    Ok(Location {
         pc: u32::from(pc),
         complete: line.is_some(),
         bytes: line.map_or_else(Vec::new, |line| line.bytes),
         label: None,
-    }
+    })
 }
 
 fn lines<'a>(view: &'a MdSvp<'_>, pc: u16, count: usize) -> impl Iterator<Item = ListingLine> + 'a {
@@ -157,4 +170,192 @@ pub(crate) fn registers(view: &MdSvp<'_>) -> Vec<Register> {
     .into_iter()
     .map(|(name, value, bits)| Register { name, value, bits })
     .collect()
+}
+
+pub(crate) fn supported(
+    mask: top_host_api::TraceCpuMask,
+    attached: bool,
+) -> top_host_api::TraceCpuMask {
+    if attached {
+        mask | top_host_api::MD_SSP1601_TRACE
+    } else {
+        mask
+    }
+}
+
+pub(crate) fn decode(entry: &TraceEntry) -> Option<alloc::string::String> {
+    if entry.source != MD_SSP1601.source {
+        return None;
+    }
+    top_probe::listing::ssp1601::decode(u16::try_from(entry.pc).ok()?, entry.instruction_bytes())
+        .map(|row| row.instruction)
+}
+
+pub(crate) const DSP: ProducerDescriptor = ProducerDescriptor {
+    id: ProducerId(7),
+    name: MD_SSP1601.name,
+    kind: ProducerKind::Cpu { isa: "ssp1601" },
+    source: Some(MD_SSP1601.source),
+    space: MD_SSP1601.space,
+    unit: core::num::NonZeroU8::new(2).unwrap(),
+};
+
+/// Append only until the run is retained. An extension can arrive in a
+/// different pass from its start. Never fill it from memory at the cut.
+#[derive(Default)]
+pub(crate) struct Trace(Vec<(u64, Action)>);
+
+enum Action {
+    Start(u16),
+    Fetch(Word),
+    Edit,
+}
+
+impl Trace {
+    pub fn observe(&mut self, origin: MdOrigin) {
+        match origin {
+            MdOrigin::SvpStart { at, pc } => self.0.push((at, Action::Start(pc))),
+            MdOrigin::SvpWord { at, word } => match word.access {
+                Access::Opcode | Access::Extension => self.0.push((at, Action::Fetch(word))),
+                Access::Write if word.store == Some(svp::IRAM) => self.0.push((at, Action::Edit)),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    pub fn mark(&self) -> usize {
+        self.0.len()
+    }
+    pub fn rewind(&mut self, len: usize) {
+        self.0.truncate(len);
+    }
+
+    pub fn merge<'a>(
+        &'a mut self,
+        mappings: &'a mut Mappings,
+        epoch: u64,
+        cart_bytes: u64,
+    ) -> impl FnMut(&mut TraceBuffer, Option<u64>) + 'a {
+        let mut events = self.0.drain(..).peekable();
+        move |ring, before| {
+            while events
+                .peek()
+                .is_some_and(|(at, _)| before.is_none_or(|end| *at < end))
+            {
+                let (at, action) = events.next().expect("peeked event");
+                match action {
+                    Action::Start(pc) => {
+                        mappings.open = Some(ring.next_seq());
+                        ring.record_md(
+                            None,
+                            TraceEntry {
+                                seq: 0,
+                                cut: Time::md(at),
+                                source: MD_SSP1601.source,
+                                pc: u32::from(pc),
+                                bank: None,
+                                context: None,
+                                bytes: [0; top_host_api::MAX_TRACE_BYTES],
+                                len: 0,
+                                registers: None,
+                                snes: None,
+                            },
+                        );
+                    }
+                    Action::Edit => mappings.iram += 1,
+                    Action::Fetch(word) => {
+                        // A late extension can only update its own retained
+                        // start. A tiny mixed-CPU ring may have evicted it.
+                        let Some((entry, lane)) =
+                            mappings.open.and_then(|seq| ring.md_entry_mut(seq))
+                        else {
+                            continue;
+                        };
+                        let pos = if word.access == Access::Opcode { 0 } else { 2 };
+                        if usize::from(entry.len) != pos
+                            || (entry.pc + u32::from(entry.len / 2)) & 0xffff != word.address
+                        {
+                            continue;
+                        }
+                        entry.bytes[pos..pos + 2].copy_from_slice(&word.data.to_be_bytes());
+                        entry.len += 2;
+                        if pos == 0 {
+                            *lane = word.store.map(|store| {
+                                (
+                                    top_core::observe::MdCartByte::Storage(store, word.offset),
+                                    None,
+                                )
+                            });
+                            entry.context = mappings.context(epoch, word, cart_bytes);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Mappings {
+    pub contexts: ContextDictionary,
+    iram: u64,
+    pub(super) open: Option<u64>,
+}
+
+impl Mappings {
+    fn context(
+        &mut self,
+        epoch: u64,
+        word: Word,
+        cart_bytes: u64,
+    ) -> Option<top_host_api::evidence::ContextId> {
+        let store = word.store?;
+        let (first, start, end, ordinal) = match store {
+            svp::IROM => (0xfc00, 0, 2048, 1),
+            svp::IRAM => (0, 0, 2048, 2 + self.iram),
+            svp::PROGRAM if word.address < 0xfc00 => {
+                (0x400, 0x800, (cart_bytes & !1).min(0x1f800), 0)
+            }
+            // Above the normal cart window bootstrap constants interrupt the overlay.
+            svp::PROGRAM => (
+                u64::from(word.address),
+                u64::from(word.offset),
+                u64::from(word.offset) + 2,
+                0,
+            ),
+            _ => return None,
+        };
+        let stores = [StoreDescriptor {
+            id: store,
+            name: "Program",
+            byte_len: end,
+        }];
+        let planes = [EvidencePlane {
+            producer: DSP.id,
+            store,
+        }];
+        let dict = EvidenceView::new(&[DSP], &stores, &planes, &[], 0).ok()?;
+        let scope = dict
+            .location_scope(
+                DSP.id,
+                first,
+                PhysicalSpan { store, start, end },
+                OccurrenceId {
+                    segment: ContinuitySegment(epoch),
+                    ordinal,
+                },
+            )
+            .ok()?;
+        self.contexts
+            .project_mapping(
+                word.address,
+                InstructionMapping {
+                    scope,
+                    slot: None,
+                    bank: None,
+                },
+            )
+            .context
+    }
 }

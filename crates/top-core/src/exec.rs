@@ -948,6 +948,9 @@ impl<O, C: Copy> Clone for CaptureHooks<'_, O, C> {
 }
 impl<O: Observer, C: CaptureCause> crate::profile::Hooks for CaptureHooks<'_, O, C> {
     type Guard = ();
+    fn wants_svp_words(self) -> bool {
+        O::ENABLED && O::PHYSICAL_EVIDENCE && self.0.wants_physical_evidence()
+    }
     fn wants_svp_probes(self) -> bool {
         O::ENABLED && self.0.wants_svp_probes()
     }

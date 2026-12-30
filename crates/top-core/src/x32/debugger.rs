@@ -187,6 +187,11 @@ impl super::XIsland {
             return Some(Byte::Storage(mars::SDRAM, physical & 0x3_ffff));
         }
         if super::pair::cart_offset(address, self.pair.cartridge_slot).is_some() {
+            // The PRO board owns its storage. Its host placeholder is not a
+            // native cartridge and never names a program byte.
+            if md.pro().is_some() {
+                return None;
+            }
             let req = top_bus::CycleReq {
                 master,
                 addr: address,

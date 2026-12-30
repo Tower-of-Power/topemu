@@ -11,6 +11,7 @@
 
 mod loader;
 mod overlays;
+mod pixels;
 
 pub(crate) use loader::vector as load_vector;
 
@@ -146,6 +147,8 @@ const WRITES: usize = MAX_PROVENANCE_RECORDS;
 // Include the filtered freeze, generation sidecar and two CPU start indexes.
 // The immutable system ROM pin belongs to the ADR-0085 interchange budget.
 const ROWS: usize = 14_000;
+// One new installation per row at most, plus live images carried across CDL clears.
+const INSTALLATIONS: usize = ROWS + OverlayHistory::MAX_IMAGES;
 // Pay for the recorder and phase journal from the two stage allocations.
 // Other consumers retain their usual capacity when edges are off.
 const EDGE_ROWS: usize = ROWS
@@ -165,8 +168,9 @@ const _: () = assert!(
                 + 2 * size_of::<EvidenceOrigin>()
                 + size_of::<u16>()
                 + size_of::<overlays::Writer>()
-                + 2 * size_of::<(u64, usize)>()
-                + size_of::<(u64, PhysicalSpan)>())
+                + 2 * size_of::<(u64, usize)>())
+        + INSTALLATIONS * size_of::<(OccurrenceId, PhysicalSpan)>()
+        + OverlayHistory::MAX_RANGES * size_of::<crate::OverlayRange>()
         + OverlayHistory::MAX_PAYLOAD_BYTES
         + ProvenanceRecorder::MAX_PAYLOAD_BYTES
         + 512 * 1024
@@ -204,12 +208,11 @@ struct Journal {
 }
 
 impl Journal {
-    fn new(
+    fn prefix(
         segment: ContinuitySegment,
-        ordinal: u64,
         cut: Time,
         config: Option<CdlConfig>,
-    ) -> Result<Self, DebugError> {
+    ) -> Result<(Stage<'static>, Option<neo_edges::Log>), DebugError> {
         let edges = config
             .map(|cpus| {
                 neo_edges::Log::new(
@@ -223,6 +226,17 @@ impl Journal {
             })
             .transpose()?;
         let capacity = if edges.is_some() { EDGE_ROWS } else { ROWS };
+        let stage = Stage::new(&PRODUCERS, &STORES, &PLANES, capacity)?;
+        Ok((stage, edges))
+    }
+
+    fn new(
+        segment: ContinuitySegment,
+        ordinal: u64,
+        cut: Time,
+        config: Option<CdlConfig>,
+    ) -> Result<Self, DebugError> {
+        let (stage, edges) = Self::prefix(segment, cut, config)?;
         Ok(Self {
             loader: loader::Loader::Idle,
             images: overlays::Images::new(segment, ordinal)?,
@@ -230,7 +244,7 @@ impl Journal {
             decoder: mapping::Shadow::default(),
             missed_write: None,
             writers: Vec::with_capacity(ROWS),
-            stage: Stage::new(&PRODUCERS, &STORES, &PLANES, capacity)?,
+            stage,
             edges,
             writes: VecDeque::with_capacity(WRITES),
             evicted: 0,
@@ -341,7 +355,13 @@ impl Journal {
             self.missed_write.take(),
         );
         if let Some(log) = &mut self.edges {
-            log.retain(self.stage.staged(), Some(&self.images.origins), cut, &Grid);
+            log.overlay_segments(self.images.first_segment(), self.images.segment());
+            log.retain(
+                self.stage.staged(),
+                Some(&|i| self.images.occurrence(i)),
+                cut,
+                &Grid,
+            );
         }
         self.writers.clear();
         slot.account_evicted_prefix(self.evicted, self.writes.len())?;
@@ -430,8 +450,27 @@ impl Capture {
             self.slot.cut(),
             self.edge_config,
         )?));
-        self.access = Some(Arc::new(()));
-        self.stopped = None;
+        // An independent stopped analysis still owns its frozen export.
+        if self.stopped.is_none() {
+            self.access = Some(Arc::new(()));
+        }
+        Ok(())
+    }
+
+    fn restart_provenance(&mut self) -> Result<(), DebugError> {
+        if !self.analysis && !self.sound {
+            return self.attach();
+        }
+        // Only the transfer ring restarted. Existing samples, installations
+        // and their bytes still belong to the continuous observer.
+        let segment = self
+            .slot
+            .recorder()
+            .ok_or(DebugError::Unavailable)?
+            .segment();
+        let journal = self.journal.as_mut().ok_or(DebugError::Unavailable)?;
+        journal.images.advance_segment(segment)?;
+        journal.loader = loader::Loader::Idle;
         Ok(())
     }
 
@@ -497,7 +536,7 @@ impl Capture {
         &mut self,
         cut: Time,
         enabled: bool,
-        restart: bool,
+        restart_cdl: bool,
     ) -> Result<(), DebugError> {
         let stopping = self.analysis && !enabled;
         if enabled {
@@ -507,14 +546,28 @@ impl Capture {
             self.slot.advance_disabled_cut(cut);
             self.slot.set_config(Some(ProvenanceConfig::default()))?;
             self.attach()?;
-        } else if restart {
+        } else if restart_cdl && (self.provenance || self.sound) {
+            // Give the new CDL selection its full prefix budget without
+            // changing the transfer sequence or the live installations.
+            let journal = self.journal.as_mut().ok_or(DebugError::Unavailable)?;
+            let segment = self
+                .slot
+                .recorder()
+                .ok_or(DebugError::Unavailable)?
+                .segment();
+            journal.pins = OnceCell::new();
+            // The edge cursor indexes this prefix and shares its row budget.
+            (journal.stage, journal.edges) = Journal::prefix(segment, cut, self.edge_config)?;
+            journal.images.restart_prefix();
+            self.access = Some(Arc::new(()));
+        } else if restart_cdl {
             self.slot.discontinuity(cut)?;
             self.attach()?;
-        } else if stopping && !self.provenance && self.enabled() {
-            // Freeze at the analysis cut. Sound may keep the live decoder
-            // and journal for later generations until it stops too.
+        } else if stopping && self.enabled() {
+            // Freeze at the analysis cut even when other subscribers keep
+            // recording. The last release must not move this snapshot.
             self.stopped = Some(Box::new(self.overlays()?));
-            if !self.sound {
+            if !self.sound && !self.provenance {
                 self.release_journal();
             }
         }
@@ -539,7 +592,7 @@ impl Capture {
     }
 
     pub(super) fn overlays(&self) -> Result<NgcdOverlays, DebugError> {
-        if let Some(history) = &self.stopped {
+        if let (false, Some(history)) = (self.provenance, &self.stopped) {
             return Ok((**history).clone());
         }
         let journal = self.journal.as_ref().ok_or(DebugError::Unavailable)?;
@@ -889,13 +942,16 @@ impl TransferProvenance for Capture {
     }
 
     fn set_config(&mut self, config: Option<ProvenanceConfig>) -> Result<(), DebugError> {
-        if config.is_none() && !self.analysis && !self.sound {
-            self.disable();
+        if config.is_none() {
+            self.provenance = false;
+            if !self.analysis && !self.sound {
+                self.release_journal();
+            }
             return Ok(());
         }
-        self.slot.set_config(Some(config.unwrap_or_default()))?;
-        self.provenance = config.is_some();
-        self.attach()
+        self.slot.set_config(config)?;
+        self.provenance = true;
+        self.restart_provenance()
     }
 
     fn clear(&mut self) -> Result<(), DebugError> {
@@ -903,7 +959,7 @@ impl TransferProvenance for Capture {
             return Err(DebugError::Unavailable);
         }
         self.slot.clear()?;
-        self.attach()
+        self.restart_provenance()
     }
 
     fn view(&self) -> Result<ProvenanceView<'_>, DebugError> {
