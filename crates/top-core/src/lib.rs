@@ -114,6 +114,7 @@ pub use top_state::{
     Cursor, DeltaSink, HashCache, MemClass, MemId, PAGE, Pending, Scratch, Slot, StateError,
     StateHash, UndoRecord, ack,
 };
+pub use top_svp::{Inspection as SvpInspection, isa as ssp1601_decode};
 pub use top_time::Time;
 pub use top_vdp::{CommitPreview, DmaPhase, FifoEntryView, FifoView};
 pub use top_z80::DebugPokeError as Z80DebugPokeError;

@@ -2055,3 +2055,135 @@ mod m68k_clock_tests {
         assert!(counts[2] * 100 > counts[0] * 180 && counts[2] * 100 <= counts[0] * 201);
     }
 }
+
+#[test]
+fn svp_probe_observes_live_latches_without_port_effects() {
+    use top_host_api::MdProbeExt;
+
+    let mut rom = idle();
+    rom[0x1c8..0x1ca].copy_from_slice(b"SV");
+    rom[0x1ce..0x1d0].copy_from_slice(&0x0400_u16.to_be_bytes());
+    fixture::emit(
+        &mut rom,
+        &[
+            0x0810, 2, 0x0820, 0xfffd, 0x0037, // X=2, Y=-3, A=P
+            0x0850, 0x1234, 0x08b0, 0xabcd, // push and post a mailbox message
+            0x08e0, 3, 0x08e0, 0x0818, 0x00c0, // configure PM4 writes
+            0x08c0, 0xcafe, 0x1942, // write DRAM[3], r1=$42
+            0x4c00, 0x0411, // stay in the branch
+        ],
+    );
+    let mut session = MdSettings::default()
+        .load(&rom, Format::Auto, Box::default(), &[], NonZeroU64::MIN)
+        .unwrap();
+    let mut audio = Sink {
+        first: 0,
+        frames: Vec::new(),
+    };
+    assert_eq!(
+        session.run_frame(
+            RUN,
+            &mut FrameOutputs {
+                video: VideoOut::None,
+                audio: &mut audio,
+                effects: &mut Effects,
+            }
+        ),
+        RunOutcome::FrameDone
+    );
+    let cut = session.cut();
+    let probe: &dyn Probe = &session;
+    assert_eq!(probe.cpus().len(), 2);
+    let view = probe.md_ext().unwrap().md_svp().unwrap();
+    assert_eq!(view.cut, cut);
+    let r = view.registers;
+    assert_eq!((r.x, r.y, r.a, r.p), (2, 0xfffd, 0xffff_fff4, 0xffff_fff4));
+    assert_eq!((r.depth, r.stack[0], r.pointers[1]), (1, 0x1234, 0x42));
+    assert_eq!((r.xst, r.status & 1), (0xabcd, 1));
+    assert_eq!(r.reads[4], (0xe8, 0x0800));
+    assert_eq!(r.writes[4], (0x18_0004, 0x0800));
+    assert_eq!(&view.dram[6..8], &[0xca, 0xfe]);
+    assert_eq!(
+        (view.iram.len(), view.data.len(), view.dram.len()),
+        (2048, 1024, 131_072)
+    );
+    assert_eq!(view.program_word(0x03fa), Some(0x0860));
+    assert_eq!(view.program_word(0x0400), Some(0x0810));
+    assert_eq!(view.program_word(0x0413), None);
+    assert_eq!(view.program_word(0xfc00), None);
+    assert!(view.irom.is_none());
+    assert_eq!(session.md_svp().unwrap().registers, r);
+    assert_eq!(session.cut(), cut);
+}
+
+#[test]
+fn svp_probe_checks_attachment_integrity_and_program_overlays() {
+    use top_host_api::MdProbeExt;
+
+    let plain = NativeSession::new(load(&idle(), false, 1));
+    assert!(matches!(plain.md_svp(), Err(DebugError::Unsupported)));
+    let mut rom = idle();
+    rom.resize(0x20_000, 0);
+    rom[0x1c8..0x1ca].copy_from_slice(b"SV");
+    rom[0x1f7fe..0x1f802].copy_from_slice(&[0x08, 0x10, 0xaa, 0xbb]);
+    let mut irom = [0; 2048];
+    irom[..2].copy_from_slice(&[0x12, 0x34]);
+    irom[2046..].copy_from_slice(&[0x00, 0x65]);
+    let mut session = MdSettings::default()
+        .load(&rom, Format::Auto, Box::default(), &irom, NonZeroU64::MIN)
+        .unwrap();
+    let view = session.md_svp().unwrap();
+    assert_eq!(&view.cart[0x1f800..0x1f802], &[0xaa, 0xbb]);
+    assert_eq!(view.program_word(0xffff), Some(0x0065));
+    let row = top_probe::listing::ssp1601::listing(0xfbff, 1, |pc| view.program_word(pc))
+        .next()
+        .unwrap();
+    assert_eq!(row.instruction, "ldi x,#$1234");
+    session.set_integrity_mode(true).unwrap();
+    assert!(matches!(session.md_svp(), Err(DebugError::Refused)));
+}
+
+#[test]
+fn svp_probe_uses_the_cartridge_slot_with_mega_cd_attached() {
+    use top_core::{CdBios, CdBiosStatus, CdModel, CdRegion};
+    use top_host_api::MdProbeExt;
+
+    let mut rom = idle();
+    for attached in [false, true] {
+        if attached {
+            rom[0x1c8..0x1ca].copy_from_slice(b"SV");
+        }
+        let session = MdSettings::default()
+            .load_mode1(crate::Mode1Content {
+                bytes: &rom,
+                format: Format::Auto,
+                tmss: Box::default(),
+                irom: &[],
+                bios: CdBios::new(
+                    vec![0; top_core::CD_BIOS_LEN].into(),
+                    CdRegion::Usa,
+                    CdModel::Model1,
+                    CdBiosStatus::Candidate,
+                )
+                .unwrap(),
+                toc: top_core::CdToc::try_new(
+                    Box::new([top_core::CdTrack {
+                        start: 0,
+                        index_one: 150,
+                        data: true,
+                    }]),
+                    151,
+                )
+                .unwrap()
+                .with_fingerprint([7; 32]),
+                instance: NonZeroU64::MIN,
+                save: None,
+            })
+            .unwrap();
+        if attached {
+            assert_eq!(session.md_svp().unwrap().cut, session.cut());
+        } else {
+            assert!(matches!(session.md_svp(), Err(DebugError::Unsupported)));
+        }
+    }
+}
