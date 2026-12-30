@@ -1289,6 +1289,21 @@ fn confidence(region: &Region) -> &'static str {
 
 pub(crate) fn disassembly(server: &mut Server, args: &Args) -> Result<Output> {
     let bases = neo_annotations::options(args)?;
+    let md = args.flag("md_annotations", false);
+    if md && bases.is_some() {
+        return Err(ToolError::new("Choose one board for annotations."));
+    }
+    if md || (args.has("scope") && args.text("format") == Some("asm")) {
+        return crate::md_annotations::assembly(server, args);
+    }
+    if args.has("address") || args.has("count") {
+        return Err(ToolError::new(
+            "A CPU assembly range requires scope or md_annotations.",
+        ));
+    }
+    if args.has("scope") && !matches!(args.text("format"), Some("layout" | "vasm")) {
+        return Err(ToolError::new("A scope requires asm, layout or vasm."));
+    }
     if bases.is_some() && args.text("format") != Some("asm") {
         return Err(ToolError::new(
             "Neo Geo annotations require version 1 and format asm.",

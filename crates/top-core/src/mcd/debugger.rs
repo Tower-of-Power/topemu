@@ -68,7 +68,72 @@ impl CdMachine {
     }
 }
 
+impl super::CdIsland {
+    pub(crate) fn debug_symbol_byte(
+        &self,
+        config: &super::CdConfig,
+        sub: bool,
+        address: u32,
+    ) -> Option<top_bus::observe::MdCartByte> {
+        use super::gate::Port;
+        use top_bus::observe::{MdCartByte as Byte, mcd};
+        let island = &self.c;
+        let (mode, port, addr) = if sub {
+            if address > 0xff_ffff {
+                return None;
+            }
+            let addr = super::sub_address::<false>(address);
+            match addr {
+                0..=0x7_ffff => return Some(Byte::Storage(mcd::PRG, addr)),
+                0x8_0000..=0xd_ffff => (island.sub_word_view(), Port::Sub, addr),
+                _ => return None,
+            }
+        } else if config.boot.word_ram(address) {
+            (island.gate.word, Port::Main, address)
+        } else if config.boot.is_bios_aperture(address) {
+            // The low half of the horizontal vector comes from the gate.
+            return (address & 0x3_fffe != 0x72)
+                .then_some(Byte::Storage(mcd::BIOS, address & 0x1_ffff));
+        } else {
+            let (_, offset) = island.debug_main_ram(config, address)?;
+            return Some(Byte::Storage(mcd::PRG, u32::try_from(offset).ok()?));
+        };
+        let req = top_bus::CycleReq {
+            addr,
+            size: top_bus::Size::Byte,
+            kind: top_bus::CycleKind::Read,
+            ..Default::default()
+        };
+        let (_, lanes) = mode.observed(port, &req, 0);
+        Some(Byte::Storage(mcd::WORD, lanes[0]?.offset))
+    }
+}
+
 impl System<MdCd> {
+    /// Physical lane selected by the live gate and cartridge.
+    #[must_use]
+    pub fn debug_symbol_byte(
+        &self,
+        master: u8,
+        address: u32,
+    ) -> Option<top_bus::observe::MdCartByte> {
+        let m = self.machine();
+        let cd = &m.expansion.island;
+        if master == SUB {
+            return cd.debug_symbol_byte(&m.config, true, address);
+        }
+        m.md.debug_symbol_byte(
+            master,
+            address,
+            Some(m.config.boot),
+            None,
+            |select, at| match select {
+                MdSelect::CdBios | MdSelect::CdPort => cd.debug_symbol_byte(&m.config, false, at),
+                _ => None,
+            },
+        )
+    }
+
     /// Registers, instruction address and raw program counter of either 68000
     /// at the current cut.
     #[must_use]

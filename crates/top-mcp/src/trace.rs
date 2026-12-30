@@ -208,11 +208,12 @@ fn describe(probe: &dyn Probe, cpus: &[Cpu], entry: &TraceEntry) -> Value {
     let (mnemonic, operands) = text.as_deref().map(split).unzip();
     let id = cpu.map(|cpu| cpu.id.as_str());
     let address = format!("0x{:0width$x}", entry.pc);
-    let symbol = if entry.context.is_none() && probe.neogeo_ext().is_none() {
-        probe.symbol_at(entry.source, entry.pc, entry.bank)
-    } else {
-        None
-    };
+    let symbol =
+        if entry.context.is_none() && probe.neogeo_ext().is_none() && probe.md_ext().is_none() {
+            probe.symbol_at(entry.source, entry.pc, entry.bank)
+        } else {
+            None
+        };
     json!({
         "seq": entry.seq,
         "cpu": id,
@@ -234,14 +235,47 @@ fn describe(probe: &dyn Probe, cpus: &[Cpu], entry: &TraceEntry) -> Value {
     })
 }
 
+fn trace_label(
+    symbols: &top_probe::symbols::QualifiedSymbols,
+    window: Option<top_host_api::evidence::LocationScope>,
+    pc: u32,
+) -> Value {
+    let binding = window
+        .and_then(|w| w.at(u64::from(pc)))
+        .and_then(|at| symbols.resolve(at));
+    binding.map_or(Value::Null, |(label, offset)| {
+        if offset == 0 {
+            label.name.as_ref().into()
+        } else {
+            format!("{}+0x{offset:x}", label.name).into()
+        }
+    })
+}
+
 pub(crate) fn get(server: &mut Server, args: &Args) -> Result<Output> {
     let selected = crate::ngcd::selection(args)?;
     let limit = usize::try_from(args.count("limit", 100, 5000)?).unwrap_or(5000);
     let from = args.int("from");
     let want = args.text("cpu").map(str::to_owned);
     let session = server.session()?;
+    let scope = args
+        .has("scope")
+        .then(|| crate::symbols::checked_scope(session, args))
+        .transpose()?
+        .map(|g| g.scope);
+    let md = args.flag("md_annotations", false);
     let symbols = session.symbols.clone();
     let value = session.probe(move |probe| {
+        let board = md
+            .then(|| crate::md_annotations::board(probe))
+            .transpose()?;
+        if scope.is_some() && probe.md_ext().is_none() {
+            return Err(ToolError::new("Scoped trace labels require an MD session."));
+        }
+        let mut windows = crate::md_annotations::Windows::new(&symbols.names);
+        if board.is_some_and(|board| board.mars) {
+            windows.capture_sh(probe);
+        }
         let log = probe.trace_log()?;
         if log.config.is_none() {
             return Err(ToolError::new(
@@ -282,7 +316,15 @@ pub(crate) fn get(server: &mut Server, args: &Args) -> Result<Output> {
             .map(|entry| {
                 let mut row = describe(probe, &cpus, entry);
                 annotate(&mut row, entry.context, &log.contexts);
-                if let Some(at) = entry
+                if probe.md_ext().is_some() && (md || scope.is_some() || symbols.revision != 0) {
+                    let (window, refs) =
+                        crate::md_annotations::traced(probe, entry, &windows, board, scope);
+                    row["label"] = trace_label(&symbols.names, window, entry.pc);
+                    if md {
+                        row["annotations"] =
+                            crate::md_annotations::annotations(&symbols.names, &refs);
+                    }
+                } else if let Some(at) = entry
                     .context
                     .and_then(|key| log.contexts.get(key))
                     .filter(|m| symbols.accepts(m) && m.scope.cpu() == Some(entry.source))

@@ -104,6 +104,44 @@ impl System<S32xCd> {
         self.machine().slot.island.debug_sh_registers()
     }
 
+    /// Physical lane and CD selection, including disc boot precedence.
+    /// The CD and adapter store dictionaries use overlapping local IDs.
+    #[must_use]
+    pub fn debug_symbol_byte(
+        &self,
+        master: u8,
+        address: u32,
+    ) -> Option<(top_bus::observe::MdCartByte, bool)> {
+        use crate::x32::{decode::MdSelect, map::Select};
+        let m = self.machine();
+        let cd = &m.expansion.island;
+        let island = &m.slot.island;
+        if master == 7 {
+            return Some((cd.debug_symbol_byte(&m.config.cd, true, address)?, true));
+        }
+        if master >= 3 {
+            return Some((island.debug_sh_symbol(&m.md, master, address)?, false));
+        }
+        let mut adapter = false;
+        let byte = m.md.debug_symbol_byte(
+            master,
+            address,
+            Some(m.config.cd.boot()),
+            Some((&m.slot.link.map, m.config.slot)),
+            |select, at| match select {
+                MdSelect::CdBios | MdSelect::CdPort => {
+                    cd.debug_symbol_byte(&m.config.cd, false, at)
+                }
+                MdSelect::X32(Select::Adapter) => {
+                    adapter = true;
+                    island.debug_video_symbol(at, false)
+                }
+                _ => None,
+            },
+        )?;
+        Some((byte, !adapter))
+    }
+
     /// Read mapped storage without asserting any device strobes.
     #[must_use]
     pub fn debug_cpu_byte(&self, master: u8, address: u32) -> Option<u8> {

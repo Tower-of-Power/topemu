@@ -305,6 +305,23 @@ pub struct MdWordWriter {
 
 /// Debugger methods of the Mega Drive, Mega-CD and 32X.
 pub trait MdProbeExt: Probe {
+    /// Current contiguous symbol window for this CPU instance.
+    ///
+    /// # Errors
+    /// Unsupported CPU, unavailable mapping or restricted debugger.
+    fn md_symbol_scope(
+        &self,
+        _source: SourceId,
+        _pc: u32,
+    ) -> Result<crate::evidence::LocationScope, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Retained opcode lane. Never consult a later bank for a historic PC.
+    fn md_trace_byte(&self, _seq: u64) -> Option<(crate::evidence::StoreId, u32)> {
+        None
+    }
+
     /// Last writers of the high and low nibbles, in that order. A missing
     /// entry predates the current contiguous observation history.
     ///

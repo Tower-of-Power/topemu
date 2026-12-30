@@ -7,14 +7,14 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 use top_host_api::{
     CdlFlags,
-    evidence::{EvidenceImage, ProducerId, StoreDescriptor},
+    evidence::{EvidenceImage, LocationScope, ProducerId, StoreDescriptor},
 };
 use top_probe::{
     layout::{
         AttachedLabel, PlacedSpan, PlacementTotals, SourceLayout, SpanKind, SpanSpec,
         StoreIdentity, crc32_hex, sha256_hex,
     },
-    symbols::Provenance,
+    symbols::{Provenance, QualifiedSymbols},
     vasm::{Dialect, Source},
 };
 
@@ -106,6 +106,7 @@ pub(crate) fn build(
     store: &StoreDescriptor,
     image: &EvidenceImage,
     claims: impl IntoIterator<Item = ByteClaim>,
+    bindings: Option<(LocationScope, &QualifiedSymbols)>,
 ) -> Result<SourceLayout> {
     let image_len = u64::try_from(image.bytes.len())
         .map_err(|_| ToolError::new("Frozen image length exceeds u64."))?;
@@ -127,7 +128,23 @@ pub(crate) fn build(
     }
 
     let mut spans = build_spans(store.byte_len, &cells);
-    attach_labels(&mut spans, &image.labels)?;
+    let labels = match bindings {
+        Some((window, symbols)) => scoped_labels(&cells, window, symbols),
+        None => image
+            .labels
+            .iter()
+            .filter(|(_, name)| !name.chars().any(char::is_control))
+            .map(|(offset, name)| AttachedLabel {
+                offset: *offset,
+                name: name.clone(),
+                provenance: Provenance::Unknown,
+                producer: None,
+                logical_address: None,
+                origin: None,
+            })
+            .collect(),
+    };
+    attach_labels(&mut spans, labels, &cells)?;
 
     let identity = StoreIdentity {
         store: store.id,
@@ -179,21 +196,65 @@ fn build_spans(byte_len: u64, cells: &BTreeMap<u64, Cell>) -> Vec<SpanSpec> {
     spans
 }
 
-fn attach_labels(spans: &mut [SpanSpec], labels: &[(u64, String)]) -> Result<()> {
-    for (offset, name) in labels {
-        let index = spans
-            .partition_point(|span| span.start <= *offset)
-            .checked_sub(1)
-            .ok_or_else(|| ToolError::new("Frozen label lies outside layout spans."))?;
-        spans[index].labels.push(AttachedLabel {
-            offset: *offset,
-            name: name.clone(),
-            provenance: Provenance::Unknown,
-            producer: None,
-            logical_address: None,
-            origin: None,
-        });
+// A merged byte with conflicting or missing event-time coordinates cannot
+// prove a binding, even if a live CPU currently selects the same storage.
+fn scoped_labels(
+    cells: &BTreeMap<u64, Cell>,
+    window: LocationScope,
+    symbols: &QualifiedSymbols,
+) -> Vec<AttachedLabel> {
+    cells
+        .iter()
+        .filter_map(|(&offset, cell)| {
+            let pc = cell.logical_start()?;
+            let location = window.at(pc)?;
+            if location.physical_offset() != offset
+                || cell.producer != Some(window.plane().producer)
+            {
+                return None;
+            }
+            let label = symbols.aliases(location).first()?;
+            Some(AttachedLabel {
+                offset,
+                name: label.name.to_string(),
+                provenance: label.provenance,
+                producer: cell.producer,
+                logical_address: Some(pc),
+                origin: Some(label.origin.to_string()),
+            })
+        })
+        .collect()
+}
+
+fn attach_labels(
+    spans: &mut Vec<SpanSpec>,
+    labels: Vec<AttachedLabel>,
+    cells: &BTreeMap<u64, Cell>,
+) -> Result<()> {
+    // Both dictionaries are sorted and unique. Split before the first
+    // excess label so even dense runs preserve every byte and name.
+    let mut pieces = Vec::with_capacity(spans.len());
+    let mut pending = labels.into_iter().peekable();
+    for mut span in spans.drain(..) {
+        while let Some(label) = pending.next_if(|item| item.offset < span.end) {
+            if span.labels.len() == top_probe::layout::MAX_LABELS_PER_SPAN {
+                let mut next = SpanSpec::new(label.offset, span.end, span.kind, span.provenance);
+                next.producer = span.producer;
+                next.logical_start = cells
+                    .get(&label.offset)
+                    .and_then(|cell| cell.logical_start());
+                span.end = label.offset;
+                pieces.push(span);
+                span = next;
+            }
+            span.labels.push(label);
+        }
+        pieces.push(span);
     }
+    if pending.next().is_some() {
+        return Err(ToolError::new("Frozen label lies outside layout spans."));
+    }
+    *spans = pieces;
     Ok(())
 }
 
@@ -396,4 +457,37 @@ pub(crate) fn vasm_page(
         image: None,
         meta: Some(meta),
     })
+}
+
+#[test]
+fn dense_labels_split_one_code_span_without_losing_names_or_bytes() {
+    use top_host_api::evidence::StoreId;
+    let store = StoreDescriptor {
+        id: StoreId(2),
+        name: "Synthetic",
+        byte_len: 600,
+    };
+    let mut labels: Vec<_> = (0..300).map(|i| (2 * i, format!("Label{i}"))).collect();
+    labels[3].1 = "bad\0name".into();
+    let image = EvidenceImage {
+        store: store.id,
+        generation: 1,
+        writable: false,
+        bytes: vec![0; 600].into(),
+        labels: labels.into(),
+    };
+    let claims = (0..600).map(|start| ByteClaim {
+        producer: ProducerId(1),
+        start,
+        logical: Some((1, start, 0)),
+        flags: CdlFlags::CODE,
+    });
+    let layout = build(&store, &image, claims, None).unwrap();
+    assert_eq!(layout.totals().label_count, 299);
+    assert_eq!(layout.totals().code_bytes, 600);
+    assert_eq!(layout.spans().len(), 2);
+    let source = Source::new(&layout, &image.bytes, Dialect::M68kMot).unwrap();
+    let text = String::from_utf8(vasm_file(&source).unwrap()).unwrap();
+    assert!(text.contains("Label299"));
+    assert!(!text.contains('\0'));
 }

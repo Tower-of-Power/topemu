@@ -190,6 +190,38 @@ impl NativeSession<S32xCd> {
 }
 
 impl MdProbeExt for NativeSession<S32xCd> {
+    fn md_symbol_scope(
+        &self,
+        source: SourceId,
+        pc: u32,
+    ) -> Result<top_host_api::evidence::LocationScope, DebugError> {
+        self.admit_x32cd_inspection()?;
+        crate::debug::md_symbols::scope(
+            self,
+            top_probe::md::Board {
+                cd: true,
+                mars: true,
+            },
+            source,
+            pc,
+            |master, at| {
+                let (lane, cd) = self.system.debug_symbol_byte(master, at)?;
+                Some(crate::debug::md_symbols::combined(lane, cd))
+            },
+        )
+    }
+
+    fn md_trace_byte(&self, seq: u64) -> Option<(top_host_api::evidence::StoreId, u32)> {
+        self.admit_x32cd_inspection().ok()?;
+        self.staging.debugger.as_ref()?.trace.as_ref()?.md_byte(
+            seq,
+            top_probe::md::Board {
+                cd: true,
+                mars: true,
+            },
+        )
+    }
+
     fn md_sh2_trace(&self) -> Result<top_host_api::MdSh2Trace<'_>, DebugError> {
         self.admit_x32cd_debugger()?;
         self.staging.debugger.as_ref().unwrap().sh2_trace()

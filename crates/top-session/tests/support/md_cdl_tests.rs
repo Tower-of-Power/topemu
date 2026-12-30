@@ -1342,6 +1342,16 @@ fn assert_switching_capture(session: &DebugSession) {
     let md = session.md_ext().unwrap();
     let sound = view.producers()[1].id;
     let store = view.stores()[0].id;
+    let window = md.md_symbol_scope(M68K, 0x8_0000).unwrap();
+    assert_eq!(window.at(0x8_0000).unwrap().physical_offset(), 0x18_0000);
+    for entry in &trace.entries {
+        if entry.source == M68K && (0x8_0000..=0x8_0002).contains(&entry.pc) {
+            let offset = u32::from(entry.bank.unwrap()) * 0x8_0000 + (entry.pc & 0x7_ffff);
+            assert_eq!(md.md_trace_byte(entry.seq), Some((store, offset)));
+        } else if entry.source == Z80 && entry.pc == 0x8300 {
+            assert_eq!(md.md_trace_byte(entry.seq), Some((store, 0x18_0300)));
+        }
+    }
     md.md_cartridge_cdl(store, Some(sound), 0x18_0300, &mut flags)
         .unwrap();
     assert_eq!(

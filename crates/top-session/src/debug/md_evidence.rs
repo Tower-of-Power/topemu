@@ -239,7 +239,7 @@ struct SoundRead {
 }
 
 #[derive(Default, Clone, Copy)]
-pub(super) struct Shadow {
+pub(crate) struct Shadow {
     edges: bool,
     ir: [Option<Sample>; 2],
     irc: [Option<Sample>; 2],
@@ -433,11 +433,27 @@ impl Shadow {
         (sample.addr == addr && sample.data.get(..bytes.len()) == Some(bytes)).then_some(sample)
     }
 
-    pub fn bank(&mut self, master: u8, addr: u32, bytes: &[u8]) -> Option<u16> {
-        match self.consumed(master, true, addr, bytes)?.lanes[0] {
-            Byte::Program { bank, .. } => bank,
-            _ => None,
+    pub fn opcode(&mut self, master: u8, addr: u32, bytes: &[u8]) -> Option<Byte> {
+        Some(self.consumed(master, true, addr, bytes)?.lanes[0])
+    }
+
+    pub fn word_origin(&mut self, access: &top_core::observe::mcd::WordAccess) {
+        if !matches!(access.req.master, 0 | 1 | 7) {
+            return;
         }
+        let lanes = access
+            .lanes
+            .map(|lane| lane.map_or(Byte::Unbacked, |l| Byte::Storage(WORD, l.offset)));
+        let _ = self.observe(
+            MdOrigin::Cartridge {
+                req: access.req,
+                at: access.at.edge,
+                data: access.data,
+                status: CycleStatus::Ok,
+                lanes,
+            },
+            None,
+        );
     }
 
     fn append(

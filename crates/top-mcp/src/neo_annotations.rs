@@ -92,6 +92,15 @@ pub(crate) fn live(
         .collect())
 }
 
+pub(crate) fn provenance(value: Provenance) -> &'static str {
+    match value {
+        Provenance::Observed => "observed",
+        Provenance::Inferred => "inferred",
+        Provenance::User => "user",
+        Provenance::Unknown => "unknown",
+    }
+}
+
 pub(crate) fn json_rows(
     refs: &[(Reference, Option<String>)],
     scope_at: impl Fn(u64) -> Option<LocationScope>,
@@ -126,13 +135,7 @@ pub(crate) fn json_rows(
                         row["name"] = name.into();
                         row["origin"] = "user".into();
                         if let Some(label) = scoped {
-                            let provenance = match label.provenance {
-                                Provenance::Observed => "observed",
-                                Provenance::Inferred => "inferred",
-                                Provenance::User => "user",
-                                Provenance::Unknown => "unknown",
-                            };
-                            row["symbol_provenance"] = provenance.into();
+                            row["symbol_provenance"] = provenance(label.provenance).into();
                         }
                     }
                     Name::Unnamed => {}

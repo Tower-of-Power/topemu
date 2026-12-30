@@ -93,6 +93,28 @@ fn swap() -> (NativeSession<MdCd>, u32) {
 }
 
 #[test]
+fn symbol_windows_follow_the_split_and_keep_dot_aliases_distinct() {
+    let (mut machine, _) = swap();
+    let linear = machine.md_symbol_scope(M68K, 0x20_0100).unwrap();
+    assert_eq!(linear.at(0x20_0100).unwrap().physical_offset(), 0x100);
+    start(&mut machine);
+    assert!(run(&mut machine).is_none());
+    let main = machine.md_symbol_scope(M68K, 0x20_0100).unwrap();
+    let sub = machine.md_symbol_scope(SUB_68K, 0xc_0100).unwrap();
+    assert_ne!(main, linear);
+    assert_eq!(main.logical(), 0x20_0100..0x20_0102);
+    assert_eq!(main.physical_start(), 0x202);
+    assert_eq!(sub.physical_start(), 0x200);
+    let cell = machine.md_symbol_scope(M68K, 0x22_0004).unwrap();
+    assert_eq!(cell.at(0x22_0004).unwrap().physical_offset(), 0x202);
+    let high = machine.md_symbol_scope(SUB_68K, 0x8_0200).unwrap();
+    let low = machine.md_symbol_scope(SUB_68K, 0x8_0201).unwrap();
+    assert_eq!(high.physical_start(), sub.physical_start());
+    assert_eq!(low.physical_start(), sub.physical_start());
+    assert_ne!(high, low);
+}
+
+#[test]
 fn swap_preserves_cell_and_dot_writers_and_masked_lanes() {
     let (mut machine, _) = swap();
     start(&mut machine);
