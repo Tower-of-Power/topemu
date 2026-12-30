@@ -64,7 +64,14 @@ impl Opener for DriverOpener {
             fixture::emit(&mut rom, &[0x4e75, 0x4e71, 0x4e71]);
         } else if request.path == std::path::Path::new("staged") {
             staged_dma(&mut rom);
-        } else if request.path == std::path::Path::new("dma") {
+        } else if matches!(request.path.to_str(), Some("dma" | "project")) {
+            if request.path == std::path::Path::new("project") {
+                rom.resize(0x200, 0);
+                rom[4..8].copy_from_slice(&0x200_u32.to_be_bytes());
+                rom[0x100..0x104].copy_from_slice(b"SEGA");
+                // BSR $204, BRA $206, RTS, then upload eight cartridge bytes.
+                fixture::emit(&mut rom, &[0x6102, 0x6002, 0x4e75]);
+            }
             for word in [
                 0x8154, 0x8f02, 0x9304, 0x9400, 0x9500, 0x9602, 0x9700, 0x4100, 0x0080,
             ] {
@@ -112,6 +119,12 @@ impl Opener for DriverOpener {
         } else {
             NativeSession::new(fixture::machine(Board::EARLY_NTSC, &rom, 1))
         };
+        if request.path == std::path::Path::new("project") {
+            session
+                .symbols()
+                .add_map("test", "m68k 204 Helper")
+                .unwrap();
+        }
         if matches!(request.path.to_str(), Some("integrity" | "svp-locked")) {
             session.set_integrity_mode(true)?;
             assert_eq!(session.md_sound_ram(), Err(DebugError::Refused));
@@ -684,4 +697,60 @@ fn svp_trace_and_cdl_v2_freeze_the_same_executed_words() {
         cdl,
         call(&mut server, "cdl.export", json!({"version":2})).unwrap()
     );
+}
+
+#[test]
+fn sega2asm_exports_the_stopped_cartridge_and_same_cut_dma() {
+    let mut server = open("project");
+    let tool = "disasm.export";
+    let args = json!({"version":2, "format":"sega2asm"});
+    assert!(call(&mut server, tool, args.clone()).is_err());
+    call(&mut server, "disasm.start", json!({"edges":true})).unwrap();
+    call(
+        &mut server,
+        "provenance.control",
+        json!({"action":"enable"}),
+    )
+    .unwrap();
+    call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    call(&mut server, "disasm.stop", json!({})).unwrap();
+    call(&mut server, "disasm.analyze", json!({"version":2})).unwrap();
+    let first = call(&mut server, tool, args.clone()).unwrap();
+    assert_eq!(first["schema"], "topemu.sega2asm/1");
+    assert_eq!(first["analysis_revision"], "1");
+    assert_eq!(first["dma_available"], true);
+    let yaml = first["yaml"].as_str().unwrap();
+    assert!(yaml.contains("reset_pc: 0x00000200"));
+    assert!(yaml.contains("type: m68k"));
+    assert!(yaml.contains("function candidate 0x000204"));
+    assert!(yaml.contains("label: loc_000204_Helper"));
+    assert!(yaml.contains("0x000400..0x000408"));
+    assert!(yaml.contains("tile_candidate"));
+    call(&mut server, "provenance.control", json!({"action":"clear"})).unwrap();
+    call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    let cut = server.session().unwrap().machine.cut();
+    assert_eq!(call(&mut server, tool, args.clone()).unwrap(), first);
+    let scratch = Scratch::new("sega2asm");
+    let path = scratch.0.join("project.yaml");
+    let mut file = args.clone();
+    file["path"] = json!(path);
+    let report = call(&mut server, tool, file).unwrap();
+    assert!(report.get("yaml").is_none());
+    assert_eq!(report["bytes"], yaml.len().to_string());
+    assert_eq!(fs::read(path).unwrap(), yaml.as_bytes());
+    assert_eq!(server.session().unwrap().machine.cut(), cut);
+    assert!(call(&mut server, "cdl.export", args.clone()).is_err());
+    for (field, value) in [
+        ("version", json!(1)),
+        ("limit", json!(1)),
+        ("cursor", json!({})),
+        ("dialect", json!("vasmm68k_mot")),
+        ("filter", json!({"store":3})),
+        ("filter", json!({"producer":2})),
+        ("filter", json!({"evidence":"observed"})),
+    ] {
+        let mut bad = args.clone();
+        bad[field] = value;
+        assert!(call(&mut server, tool, bad).is_err());
+    }
 }

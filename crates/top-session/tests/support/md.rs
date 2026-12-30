@@ -2243,16 +2243,10 @@ fn svp_mixed_mode1(session: &mut dyn CoreSession) {
         assert_eq!(flags, [CdlFlags::DATA_WRITE; 2]);
     }
     assert_eq!(&md.md_svp().unwrap().dram[6..10], &[0xca, 0xfe, 0x55, 0xaa]);
-    assert_eq!(
-        probe
-            .physical_evidence()
-            .unwrap()
-            .freeze()
-            .unwrap()
-            .view
-            .dropped,
-        0
-    );
+    let cut = probe.physical_evidence().unwrap().freeze().unwrap();
+    assert_eq!(cut.view.dropped, 0);
+    assert_eq!(cut.view.producers().len(), 4);
+    assert_eq!(cut.view.producers()[3].source, Some(MD_SSP1601.source));
 }
 
 const SVP_STEP: top_host_api::StepUnit = top_host_api::StepUnit::Instruction {

@@ -1350,7 +1350,7 @@ fn with_bus_irq<R>(
     outcome
 }
 
-pub(crate) fn is_retained_outcome<R>(outcome: &top_core::RunOutcome<R>) -> bool {
+fn is_retained_outcome<R>(outcome: &top_core::RunOutcome<R>) -> bool {
     use top_core::RunOutcome as Core;
     matches!(
         outcome,
@@ -2314,7 +2314,9 @@ impl top_host_api::MdProbeExt for DebugSession {
         let log = state.cdl.as_ref().ok_or(DebugError::Unsupported)?;
         if self.system.debug_svp().is_some() {
             let access = state.edge_access.as_ref().ok_or(DebugError::Unavailable)?;
-            let mut cut = log.physical.freeze_svp(&self.md_svp()?, access)?;
+            let mut cut = log
+                .physical
+                .freeze_svp(&self.md_svp()?, access, &state.symbols)?;
             if let Some(edges) = &log.edges {
                 edges.extend_svp(&self.system, &mut cut)?;
             }
@@ -2322,7 +2324,7 @@ impl top_host_api::MdProbeExt for DebugSession {
         }
         let edges = log.edges.as_ref().ok_or(DebugError::Unsupported)?;
         let access = state.edge_access.as_ref().ok_or(DebugError::Unavailable)?;
-        edges.freeze(&self.system, log.physical.view()?, access)
+        edges.freeze(&self.system, log.physical.view()?, access, &state.symbols)
     }
 
     fn md_dma_provenance(&self) -> Result<top_host_api::MdDmaProvenance, DebugError> {

@@ -902,11 +902,7 @@ pub(crate) fn play(
     if let Some((log, run)) = debug.cdl.as_mut().zip(debug.exec.obs.cdl.take()) {
         log.retain(system, run.into_inner());
     }
-    if crate::debug::is_retained_outcome(&outcome) {
-        debug.commit_trace(system);
-    } else if let Some(capture) = &mut debug.exec.obs.capture {
-        *capture = Capture::new(capture.config);
-    }
+    debug.commit_trace(system);
     let cut = system.cut();
     let mut reason = match outcome {
         RunOutcome::Stopped { stops, .. } => {
