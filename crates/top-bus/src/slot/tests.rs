@@ -53,51 +53,48 @@ const fn game(at: DevicePath, unit: u32) -> Part {
     }
 }
 
-/// Two pass-through units in either order, then a cartridge. The second
-/// position of a unit has other instance paths.
-const CHAIN: &[SlotDecl] = &[slot(
-    4,
-    &[
-        CART,
-        UnitDecl {
-            id: 2,
-            kind: UnitKind::Clocked,
-            audio: Output::Mixed,
-            through: Some(slot(
-                1,
-                &[
-                    CART,
-                    UnitDecl {
-                        id: 3,
-                        through: Some(slot(1, &[CART])),
-                        state: &[id([5, 1, 0, 0], *b"RAMX")],
-                        ..PLAIN
-                    },
-                ],
-            )),
-            state: &[id([5, 0, 0, 0], *b"VOIC"), id([5, 1, 0, 0], *b"SPCH")],
-            ..PLAIN
-        },
-        UnitDecl {
-            id: 3,
-            through: Some(slot(
-                1,
-                &[
-                    CART,
-                    // Wrong on purpose: it reuses the paths of the unit it is in.
-                    UnitDecl {
-                        id: 4,
-                        state: &[id([5, 0, 0, 0], *b"RAMX")],
-                        ..PLAIN
-                    },
-                ],
-            )),
-            state: &[id([5, 0, 0, 0], *b"RAMX")],
-            ..PLAIN
-        },
-    ],
-)];
+/// Unit 3 behind unit 2, with other instance paths than at the console.
+const RAM_BEHIND: UnitDecl = UnitDecl {
+    id: 3,
+    through: Some(slot(1, &[CART])),
+    state: RAM_BEHIND_STATE,
+    ..PLAIN
+};
+const RAM_BEHIND_STATE: &[StateId] = &[id([5, 1, 0, 0], *b"RAMX")];
+const VOICE: UnitDecl = UnitDecl {
+    id: 2,
+    kind: UnitKind::Clocked,
+    audio: Output::Mixed,
+    through: Some(slot(1, &[CART, RAM_BEHIND])),
+    state: VOICE_STATE,
+    ..PLAIN
+};
+const VOICE_STATE: &[StateId] = &[id([5, 0, 0, 0], *b"VOIC"), id([5, 1, 0, 0], *b"SPCH")];
+/// Wrong on purpose: it reuses the instance of [`RAM`], which it is behind.
+const CLASHING: UnitDecl = UnitDecl {
+    id: 4,
+    state: RAM_STATE,
+    ..PLAIN
+};
+const RAM: UnitDecl = UnitDecl {
+    id: 3,
+    through: Some(slot(1, &[CART, CLASHING])),
+    state: RAM_STATE,
+    ..PLAIN
+};
+const RAM_STATE: &[StateId] = &[id([5, 0, 0, 0], *b"RAMX")];
+/// The longest chain is unit 2, unit 3, cartridge. Unit 3 also fits the
+/// console directly, but unit 2 does not fit behind it.
+const CHAIN: &[SlotDecl] = &[slot(4, &[CART, VOICE, RAM])];
 
+/// An instance that the host and the contained machine both have, each in a
+/// scope of its own.
+const SHARED_STATE: &[StateId] = &[id([1, 0, 0, 0], *b"RAMX")];
+const GUEST_RAM: UnitDecl = UnitDecl {
+    id: 2,
+    state: SHARED_STATE,
+    ..PLAIN
+};
 /// A console with a native slot and an expansion connector that takes a
 /// board of another family.
 const HOSTED: UnitDecl = UnitDecl {
@@ -107,19 +104,8 @@ const HOSTED: UnitDecl = UnitDecl {
         host: Host::Cold,
         ..RUNS
     }),
-    own: &[slot(
-        1,
-        &[
-            CART,
-            // The path is the guest's, so the host may use the same one.
-            UnitDecl {
-                id: 2,
-                state: &[id([1, 0, 0, 0], *b"RAMX")],
-                ..PLAIN
-            },
-        ],
-    )],
-    state: &[id([1, 0, 0, 0], *b"RAMX")],
+    own: &[slot(1, &[CART, GUEST_RAM])],
+    state: SHARED_STATE,
     video: Output::Selected,
     audio: Output::Selected,
     ..PLAIN
@@ -258,6 +244,7 @@ fn an_active_unit_states_why_it_is_one() {
             ..RUNS
         })
     };
+    const TWICE: &[StateId] = &[id([5; 4], *b"RAMX"), id([5; 4], *b"RAMX")];
     const GOOD: &[SlotDecl] = &[
         slot(0, &[MASTERS]),
         slot(1, &[DOMAINS]),
@@ -307,7 +294,7 @@ fn an_active_unit_states_why_it_is_one() {
         &[slot(
             0,
             &[UnitDecl {
-                state: &[id([5; 4], *b"RAMX"), id([5; 4], *b"RAMX")],
+                state: TWICE,
                 ..PLAIN
             }],
         )],
@@ -373,10 +360,14 @@ impl Put for Bytes {
     }
 }
 
-fn bytes(parts: &[Part]) -> Vec<u8> {
+fn bytes_in(slots: &'static [SlotDecl], parts: &[Part]) -> Vec<u8> {
     let mut out = Bytes(Vec::new());
-    Assembly::new(CHAIN, parts).unwrap().write(&mut out);
+    Assembly::new(slots, parts).unwrap().write(&mut out);
     out.0
+}
+
+fn bytes(parts: &[Part]) -> Vec<u8> {
+    bytes_in(CHAIN, parts)
 }
 
 #[test]
@@ -408,6 +399,26 @@ fn identity_bytes_name_the_unit_its_place_and_its_image() {
     for (i, one) in all.iter().enumerate() {
         assert!(!all[..i].contains(one), "{i}");
     }
+}
+
+#[test]
+fn a_missing_optional_image_is_not_an_image_of_zeros() {
+    const SLOTS: &[SlotDecl] = &[slot(
+        4,
+        &[UnitDecl {
+            image: Image::Optional,
+            ..PLAIN
+        }],
+    )];
+    let unit = Part {
+        config: [3; 16],
+        ..part(at(4, [0; 3]), 1)
+    };
+    let [absent, zeros, other] = [None, Some([0; 32]), Some([7; 32])]
+        .map(|image| bytes_in(SLOTS, &[Part { image, ..unit }]));
+    assert_ne!(absent, zeros);
+    assert_ne!(absent, other);
+    assert_ne!(zeros, other);
 }
 
 /// An eight-bit bus with wired-AND data and one request line.

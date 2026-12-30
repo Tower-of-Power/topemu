@@ -131,9 +131,25 @@ assembly then means something different in each family.
    A cartridge in a slot of the contained machine has a host path for
    topology and events (`[5]`, then socket 1), but its chunks, paths and lock
    file are the guest's, as in ADR-0082. `Assembly::guest` tells which unit
-   owns that scope, and two scopes never clash. The Super Game Boy predates
-   this rule: its Game Boy state is nested in the SNES chunks with remapped
-   memory ids. That layout stays until its family decides otherwise.
+   owns that scope. Two scopes may hold the same path and chunk in memory.
+
+   A state file has one namespace: no two of its chunks share
+   `(type, path, kind)` ([State File format §2](../specs/STATE-FILE-FORMAT.md)).
+   The composition that writes the file keeps that rule, not `Assembly`:
+
+   - When only the guest has mutable state, as with a cold host, its chunks
+     keep their own paths.
+   - When both have mutable state, the composition puts the guest's paths
+     under a root key that the host does not use, and takes it off again on
+     restore. The mapping is fixed and one to one. Type, kind, version and
+     layout do not change, and no lock row holds a path, so the guest's lock
+     file and its standalone files stay as they are.
+   - When a guest path has no room for one more key, the composition nests
+     the guest's state in a chunk of the connector.
+
+   The Super Game Boy already nests its Game Boy state in the SNES chunks,
+   with remapped memory ids. That layout stays until its family decides
+   otherwise.
 
    Save data also stays with the unit that holds the memory. Its
    `SaveId::at` is the part's path. Its role is the permanent key of the
@@ -190,14 +206,16 @@ deliberate assembly with its own ruling.
    chain
 2. the reasons that make a unit active, an exclusive cold host, and the
    separate state scope of a contained machine
-3. golden identity bytes and distinct arrangements
+3. golden identity bytes, distinct arrangements, and an optional image that
+   is missing, all zeros or another
 4. a read answered ahead of the cartridge, shared writes, a latch that acts
    on the next cycle, two drivers, an empty slot, the earliest deadline and
    gated lines
 
 An adopting family compares state, picture and sound at every cut with its
 previous model, saves and restores with a cycle in flight, and shows that a
-launch without the unit keeps its identity.
+launch without the unit keeps its identity. If host and guest both have
+mutable state, it also shows that every key of the file is unique.
 
 ## Unverified and open questions
 
