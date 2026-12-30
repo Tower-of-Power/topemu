@@ -43,6 +43,7 @@ fn disc_bytes_reach_each_store_with_their_generation() {
     session.load_slot(&seek).unwrap();
     assert_eq!(session.md_cdc_provenance(), Err(DebugError::Unavailable));
     session.md_set_cdc_provenance(true).unwrap();
+    let files = session.md_disc_files(0).unwrap();
     let id = session
         .set_rule(Rule {
             source: SUB_68K,
@@ -72,6 +73,8 @@ fn disc_bytes_reach_each_store_with_their_generation() {
     assert!(!view.running);
     let system = &session.system;
     fixture::check_routes(&view, system.cd_prg_ram(), system.work_ram(), None);
+    fixture::check_files(&view, &files);
+    assert_eq!(session.md_disc_files(1), Err(DebugError::InvalidTarget));
     fixture::check_generations(&view, &session.md_overlays().unwrap());
 
     session.md_set_cdc_provenance(true).unwrap();
@@ -80,6 +83,7 @@ fn disc_bytes_reach_each_store_with_their_generation() {
     assert!(fresh.sectors.is_empty() && fresh.transfers.is_empty());
     session.set_integrity_mode(true).unwrap();
     assert_eq!(session.md_cdc_provenance(), Err(DebugError::Refused));
+    assert_eq!(session.md_disc_files(0), Err(DebugError::Refused));
     assert_eq!(
         session.md_set_cdc_provenance(true),
         Err(DebugError::Refused)

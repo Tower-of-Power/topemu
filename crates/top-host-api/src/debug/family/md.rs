@@ -3,10 +3,16 @@
 
 use crate::evidence::{EvidenceCut, EvidenceImage, EvidenceOrigin, EvidenceView, ObservedEdge};
 use crate::{DebugError, Probe, SourceId, Time, observe::Sh2TraceEvent};
-use alloc::{collections::VecDeque, sync::Weak, vec::Vec};
+use alloc::{
+    collections::VecDeque,
+    sync::{Arc, Weak},
+    vec::Vec,
+};
 
 mod cdc;
 pub use cdc::*;
+mod files;
+pub use files::*;
 
 /// MD family capture, pinned before detaching the observer. The view
 /// borrows only the retained journal. Images and edge aggregates are owned.
@@ -498,6 +504,18 @@ pub trait MdProbeExt: Probe {
     /// Unsupported without a Mega CD, unavailable before the first start or
     /// across an unobserved gap, refused under integrity restrictions.
     fn md_cdc_provenance(&self) -> Result<MdCdcProvenance, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Files of a disc of the mounted set, as [`MdCdcSource::disc`] counts
+    /// them, whichever disc is in the tray. The first call reads the image and
+    /// can block on host I/O. The drive and the machine take no part in it.
+    ///
+    /// # Errors
+    /// Unsupported without a Mega CD, `InvalidTarget` for a disc outside the
+    /// set, refused under integrity restrictions. A disc whose files cannot be
+    /// listed is no error: see [`MdDiscFiles::status`].
+    fn md_disc_files(&self, _disc: u32) -> Result<Arc<MdDiscFiles>, DebugError> {
         Err(DebugError::Unsupported)
     }
 

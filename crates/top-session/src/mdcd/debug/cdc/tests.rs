@@ -9,6 +9,7 @@ const WORD: u8 = 7;
 struct Rig {
     recorder: Recorder,
     pass: Option<Box<Pass>>,
+    disc: Option<u32>,
     edge: u64,
 }
 
@@ -20,6 +21,7 @@ impl Rig {
         Self {
             recorder,
             pass,
+            disc: Some(0),
             edge: 0,
         }
     }
@@ -86,7 +88,7 @@ impl Rig {
     /// Retain the pass and open the next one.
     fn settle(&mut self) -> MdCdcProvenance {
         let cut = self.at();
-        self.recorder.retain(cut, self.pass.take());
+        self.recorder.retain(cut, self.disc, self.pass.take());
         let view = self.recorder.view(cut, None).unwrap();
         self.pass = self.recorder.begin(cut);
         view
@@ -179,6 +181,42 @@ fn a_new_request_keeps_the_word_that_waits_for_its_slot() {
     rig.commit(mcd::PRG, 0x106, false);
     let row = rig.settle().transfers[2];
     assert_eq!((row.request, row.ring, row.source), (None, None, None));
+}
+
+#[test]
+fn a_row_keeps_the_disc_it_was_read_from() {
+    let mut rig = Rig::new();
+    rig.sector(20, 0, 4);
+    rig.settle();
+    // The other disc goes on at the next byte of the same LBA.
+    rig.disc = Some(1);
+    for index in 4..8 {
+        let at = rig.at();
+        rig.push(CdcEvent::Store {
+            at,
+            lba: 20,
+            index,
+            ring: index,
+        });
+    }
+    rig.trigger(PRG, 2, 4);
+    for (ring, offset) in [(2, 0), (4, 2)] {
+        rig.word(PRG, ring);
+        rig.commit(mcd::PRG, offset, false);
+    }
+    let view = rig.settle();
+    let sectors: Vec<_> = view
+        .sectors
+        .iter()
+        .map(|row| (row.disc, row.start, row.bytes))
+        .collect();
+    assert_eq!(sectors, [(Some(0), 0, 4), (Some(1), 4, 4)]);
+    let from: Vec<_> = view
+        .transfers
+        .iter()
+        .map(|row| row.source.map(|from| (from.disc, from.offset)))
+        .collect();
+    assert_eq!(from, [Some((Some(0), 2)), Some((Some(1), 4))]);
 }
 
 #[test]
@@ -354,7 +392,7 @@ fn segments_never_repeat_and_a_frozen_history_stays() {
         Err(DebugError::Unavailable)
     );
     let pass = rig.recorder.begin(resumed);
-    rig.recorder.retain(resumed, pass);
+    rig.recorder.retain(resumed, Some(0), pass);
     let after = rig.recorder.view(resumed, None).unwrap();
     assert!(after.segment > fresh.segment);
     rig.recorder.stop(None);

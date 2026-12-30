@@ -9,18 +9,28 @@
 //! A byte is attributed when it leaves the ring for the FIFO, not when it
 //! reaches its destination: the decoder can overwrite the ring in between.
 
-use alloc::{boxed::Box, collections::VecDeque, vec, vec::Vec};
+use alloc::{
+    boxed::Box,
+    collections::{BTreeMap, VecDeque},
+    sync::Arc,
+    vec,
+    vec::Vec,
+};
+use core::cell::RefCell;
 use top_core::{
-    Time,
+    CdMedia, Time,
     observe::mcd::{self, CdcEvent},
 };
 use top_host_api::{
     DebugError, MD_CDC_RING_BYTES, MdCdcBlock, MdCdcDestination, MdCdcGeneration, MdCdcProvenance,
-    MdCdcRequest, MdCdcSector, MdCdcSource, MdCdcTransfer, MdCdcTransferKind as Kind, MdOverlays,
+    MdCdcRequest, MdCdcSector, MdCdcSource, MdCdcTransfer, MdCdcTransferKind as Kind, MdDiscFiles,
+    MdDiscFilesStatus, MdOverlays,
     evidence::{ContinuitySegment, PhysicalSpan, StoreId},
 };
 
 use crate::debug::md_evidence;
+
+mod files;
 
 /// One field takes about 3,000 ring stores at single speed, and a request
 /// moves at most 4,096 bytes in as many strobes.
@@ -94,6 +104,8 @@ struct Latch {
 }
 
 struct Replay {
+    /// Selected disc of the set. It cannot change during a run.
+    disc: Option<u32>,
     owners: Box<[Option<MdCdcSource>]>,
     /// Absent bytes entered the gate before the recording did.
     fifo: VecDeque<Option<Taken>>,
@@ -147,6 +159,7 @@ fn extends(last: &MdCdcTransfer, next: &Delivery, source: Option<MdCdcSource>) -
 impl Replay {
     fn new() -> Self {
         Self {
+            disc: None,
             owners: vec![None; usize::from(RING) + 1].into_boxed_slice(),
             fifo: VecDeque::new(),
             pair: None,
@@ -263,8 +276,9 @@ impl Replay {
     }
 
     fn store(&mut self, at: Time, lba: i32, index: u16, ring: u16) {
+        let disc = self.disc;
         let continues = |row: &&mut MdCdcSector| {
-            row.lba == lba
+            (row.disc, row.lba) == (disc, lba)
                 && row.start + row.bytes == index
                 && row.ring.wrapping_add(row.bytes) & RING == ring
         };
@@ -277,6 +291,7 @@ impl Replay {
             self.next_sector += 1;
             let row = MdCdcSector {
                 seq,
+                disc,
                 lba,
                 first: at,
                 last: at,
@@ -290,6 +305,7 @@ impl Replay {
         };
         self.owners[usize::from(ring)] = Some(MdCdcSource {
             sector: seq,
+            disc,
             lba,
             offset: index,
         });
@@ -461,6 +477,9 @@ struct Log {
 pub(crate) struct Recorder {
     segment: u64,
     log: Option<Log>,
+    /// Files of each disc asked for. The set and its images never change
+    /// during a session, so this survives every reset of the history.
+    files: RefCell<BTreeMap<u32, Arc<MdDiscFiles>>>,
 }
 
 impl Recorder {
@@ -522,13 +541,37 @@ impl Recorder {
         self.log.as_mut()?.pass.take()
     }
 
-    pub(crate) fn retain(&mut self, cut: Time, pass: Option<Box<Pass>>) {
+    /// Take in the pass of a run that ended at `cut` with `disc` selected.
+    pub(crate) fn retain(&mut self, cut: Time, disc: Option<u32>, pass: Option<Box<Pass>>) {
         let (Some(log), Some(mut pass)) = (&mut self.log, pass) else {
             return;
         };
+        log.replay.disc = disc;
         log.replay.retain(&mut pass);
         log.pass = Some(pass);
         log.through = cut;
+    }
+
+    /// Files of member `disc` of the set `discs` returns.
+    pub(crate) fn files<'a>(
+        &self,
+        disc: u32,
+        discs: impl FnOnce() -> &'a [Arc<CdMedia>],
+    ) -> Result<Arc<MdDiscFiles>, DebugError> {
+        let known = self.files.borrow().get(&disc).cloned();
+        if let Some(files) = known {
+            return Ok(files);
+        }
+        let member = usize::try_from(disc).ok();
+        let media = member
+            .and_then(|member| discs().get(member))
+            .ok_or(DebugError::InvalidTarget)?;
+        let files = Arc::new(files::index(media, files::BLOCKS));
+        // A host read can work the next time.
+        if files.status != MdDiscFilesStatus::Unreadable {
+            self.files.borrow_mut().insert(disc, files.clone());
+        }
+        Ok(files)
     }
 
     pub(crate) fn view(

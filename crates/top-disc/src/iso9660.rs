@@ -241,6 +241,20 @@ impl Record {
         self.flags & 0x86 == 0 && self.extended == 0 && !self.is_interleaved()
     }
 
+    /// A section of a file whose bytes follow each other on the disc: not a
+    /// directory, not an associated file and not interleaved. The contents
+    /// start after the extended attribute record.
+    #[must_use]
+    pub const fn is_contiguous_file(&self) -> bool {
+        self.flags & 6 == 0 && !self.is_interleaved()
+    }
+
+    /// The next record of the directory continues this file.
+    #[must_use]
+    pub const fn continues(&self) -> bool {
+        self.flags & 0x80 != 0
+    }
+
     const fn is_interleaved(&self) -> bool {
         self.unit != 0 || self.gap != 0
     }

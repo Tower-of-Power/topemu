@@ -1869,8 +1869,9 @@ select rows of an existing history, so `start` does not take them.
 | `first`, `last`, `bytes` | When the first and last byte were delivered (the DMA commit or the CPU's host port read), and the byte count |
 | `request` | The guest's transfer request: `id`, start, ring address and programmed length |
 | `ring` | Ring address and bytes. A sector's span can wrap, a transfer's never does |
-| `source` | `lba`, with a half-open raw offset (`offset`, `end`) in the 2352-byte sector, and the `sector` sequence number |
+| `source` | `disc` (its position in the mounted set, from 0) and `lba`, with a half-open raw offset (`offset`, `end`) in the 2352-byte sector, and the `sector` sequence number |
 | `destination` | `store` and half-open physical span. `null` for a host read, whose CPU chooses where the word goes |
+| `files` | ISO 9660 files the bytes belong to, see below |
 | `generations` | Overlay installations the bytes became, when CDL runs |
 
 A raw offset counts from the sync pattern, so Mode 1 user data starts at 16.
@@ -1882,17 +1883,48 @@ PRG RAM is store 10, PCM RAM 12 and Word RAM 14. In 1M mode Word RAM offsets
 stay in 2M order: `interleaved` is true and only every other word of the
 span belongs to the row. A `start`/`end` filter takes this into account.
 
-`stream: "sectors"` lists what the decoder stored: `lba`, first and last
-write, raw `offset`, `ring` span and, once the block ended, `block` with
-`format`, `error_free`, `uncorrectable`, `corrected`, the header and
-subheader, and the raw `status` and `control` registers.
+`stream: "sectors"` lists what the decoder stored: `disc`, `lba`, first and
+last write, raw `offset`, `ring` span, `files` and, once the block ended,
+`block` with `format`, `error_free`, `uncorrectable`, `corrected`, the header
+and subheader, and the raw `status` and `control` registers.
 
 Filters combine: `kind`, `store` with `start`/`end`, `lba_start`/`lba_end`,
-and `segment` with `generation` as returned by `mcd.overlays`. Every end is
-exclusive. LBAs are signed: the pregap is negative, and frame 149 is `-1`.
-The sector stream takes only the LBA range. `limit` is 1 to 128
+`file`, and `segment` with `generation` as returned by `mcd.overlays`. Every
+end is exclusive. LBAs are signed: the pregap is negative, and frame 149 is
+`-1`.
+The sector stream takes only the LBA range and `file`. `limit` is 1 to 128
 (default 64). Pass `page.next` back as `cursor` until it is null. A cursor
 from another segment is refused.
+
+`files` names the source by file, on both streams. `count` is the number of
+files, `spans` lists the first 16 and `truncated` says that there are more.
+Each span has the `path`, the first byte (`offset`, from the start of the row,
+and `file_offset`), the `bytes`, the `size` of the file and the `extent` on
+the disc. Most rows have one span at most. Several mean that directory
+records share those sectors. `count` is 0 when no indexed file covers the
+bytes: the pregap, the boot sectors, the volume's own structures, headers and
+error correction, or what follows the last byte of a file. A game that loads
+by sector number can also keep data that no directory record lists.
+
+The index is read from the image of the disc that each row names, so it does
+not involve the drive and a later disc change does not alter it. It covers the
+Mode 1 user data of track 1. `discs` gives the state for each disc in the
+history: `files` counts the files indexed, and `omitted` those left out
+because they are interleaved, associated, incomplete or outside track 1. While
+`omitted` is not 0, a `count` of 0 can also mean one of those. With any
+`status` other than `indexed`, `files` is null in the rows of that disc:
+
+| `status` | Meaning |
+|---|---|
+| `no_data_track` | Track 1 is audio |
+| `no_volume` | No ISO 9660 volume |
+| `malformed` | The volume breaks the format, for example with a directory that contains itself |
+| `too_large` | More than 512 sectors of descriptors and directories |
+| `unreadable` | The host could not read the image. The next view tries again |
+
+`files` is null too when `source` is. `file` selects a file or everything below
+a directory: `DATA/MAP.BIN`, `DATA/MAP.BIN;1` or `DATA`. Use the letter case of
+the disc. Rows without a known file never match it.
 
 Storage is bounded. `counters` reports the rows kept, the oldest rows
 evicted, and the events `dropped` with the `gaps` they caused. After a gap

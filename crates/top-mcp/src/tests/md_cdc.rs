@@ -104,6 +104,31 @@ fn select(server: &mut Server, args: Value) -> Vec<String> {
         .collect()
 }
 
+/// The files of the disc and of each transfer.
+fn check_files(all: &Value) {
+    let discs = json!([{"disc":0, "status":"indexed", "files":2, "omitted":0}]);
+    assert_eq!(all["discs"], discs, "{all}");
+    for (row, file) in rows(all).iter().zip(disc::FILES) {
+        assert_eq!(row["source"]["disc"], 0);
+        let files = &row["files"];
+        assert_eq!(files["count"], u32::from(file.is_some()), "{row}");
+        assert_eq!(files["truncated"], false);
+        let Some((file_offset, bytes)) = file else {
+            continue;
+        };
+        let (lba, size) = disc::STAGE_EXTENT;
+        let span = json!({
+            "path": disc::STAGE,
+            "offset": 0,
+            "file_offset": file_offset,
+            "bytes": bytes,
+            "size": size,
+            "extent": {"lba": lba, "file_offset": 0, "bytes": size},
+        });
+        assert_eq!(files["spans"], json!([span]));
+    }
+}
+
 #[test]
 fn both_boards_page_filter_and_join_disc_transfers() {
     for system in ["megacd", "32xcd"] {
@@ -142,16 +167,24 @@ fn both_boards_page_filter_and_join_disc_transfers() {
             (json!({"store":14,"start":0x1010,"end":0x1011}), vec!["2"]),
             // The other bank of split Word RAM is between the bytes.
             (json!({"store":14,"start":0x404,"end":0x406}), vec![]),
-            (json!({"lba_start":17,"lba_end":18}), vec!["2"]),
+            (
+                json!({"lba_start":disc::LBA + 1,"lba_end":disc::LBA + 2}),
+                vec!["2"],
+            ),
             (json!({"lba_start":-150,"lba_end":0}), vec![]),
             (
-                json!({"lba_start":"-1","lba_end":18, "store":14}),
+                json!({"lba_start":"-1","lba_end":disc::LBA + 2, "store":14}),
                 vec!["1", "2", "6"],
             ),
+            (json!({"file":"DATA"}), vec!["0", "3", "4", "5", "6"]),
+            (json!({"file":"DATA/STAGE.BIN", "store":14}), vec!["6"]),
+            // Only the header of its sector was moved.
+            (json!({"file":"MAIN.BIN;1"}), vec![]),
         ] {
             assert_eq!(select(&mut server, filter.clone()), wanted, "{filter}");
         }
 
+        check_files(&all);
         let run = &rows(&all)[0]["generations"]["runs"][0];
         assert_eq!(run["offset"], 0, "{all}");
         let id = json!({"segment":run["segment"], "generation":run["first"]});
@@ -165,7 +198,7 @@ fn both_boards_page_filter_and_join_disc_transfers() {
 #[test]
 fn sectors_report_validity_and_a_stop_freezes_the_history() {
     let mut server = captured("megacd");
-    let args = json!({"stream":"sectors", "lba_start":16, "lba_end":18});
+    let args = json!({"stream":"sectors", "lba_start":disc::LBA, "lba_end":disc::LBA + 2});
     let page = call(&mut server, TOOL, args.clone()).unwrap();
     assert_eq!(rows(&page).len(), 2, "{page}");
     for (row, valid) in rows(&page).iter().zip([true, false]) {
@@ -173,7 +206,12 @@ fn sectors_report_validity_and_a_stop_freezes_the_history() {
         assert_eq!(row["block"]["error_free"], valid, "{page}");
         assert_eq!(row["ring"]["bytes"], 2352);
     }
-    assert_eq!(rows(&page)[0]["block"]["header"], "00021601");
+    assert_eq!(rows(&page)[0]["block"]["header"], "00022201");
+
+    assert_eq!(rows(&page)[1]["files"]["spans"][0]["path"], disc::MAIN);
+    let named = json!({"stream":"sectors", "file":"MAIN.BIN"});
+    let named = call(&mut server, TOOL, named).unwrap();
+    assert_eq!(rows(&named), &rows(&page)[1..]);
 
     let first = call(&mut server, TOOL, json!({"limit":1})).unwrap();
     for bad in [
@@ -205,6 +243,7 @@ fn sectors_report_validity_and_a_stop_freezes_the_history() {
         json!({"lba_start":-1, "lba_end":-2}),
         json!({"generation":"1"}),
         json!({"stream":"sectors", "store":14}),
+        json!({"file":""}),
         json!({"limit":0}),
         json!({"limit":129}),
     ] {
