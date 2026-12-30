@@ -1455,7 +1455,8 @@ rows of a Mesen import that lose one or have no name.
 mapping, such as `NesPrgRom`. Its offsets are physical bytes in the store. For
 a type ending in `Memory`, such as `NesMemory`, they are the CPU's logical
 addresses. The short names of older files, such as `P`, also work. A system
-that Mesen does not support can use any name of letters and digits.
+that Mesen does not support can define its own names. The MD family uses
+the profile below.
 
 ```text
 symbols.load   {"cpu":"cpu","scope":{...},"format":"mlb","space":"NesPrgRom","input":"P:0020:Entry:Power-on"}
@@ -1473,6 +1474,48 @@ labels always give the same bytes: rows sorted by address, no duplicates, LF lin
 use only ASCII letters, digits, `_` and `@`, so other names such as `.local`
 count as `omitted`. Aliases stay separate rows, but Mesen keeps one label for
 each address.
+
+##### Mega Drive family physical labels
+
+With a verified CPU mapping, `MdMemory` uses logical addresses. For example,
+the main 68000 address `FF8000` maps to byte `8000` in `MdWorkRam`.
+For a physical MD store give only the numeric `store` in `scope` and omit
+`cpu`, `origin`, `segment` and `generation`. A store alone cannot bind CPU
+addresses. These case-sensitive TopEmu memory types extend the MLB
+grammar. Mesen itself has no Mega Drive profile. This example labels
+standalone Mega CD Word RAM.
+
+```text
+symbols.load   {"format":"mlb","scope":{"store":14},"space":"McdWordRam","input":"McdWordRam:0010-001F:Tiles"}
+symbols.export {"format":"mlb","scope":{"store":14},"space":"McdWordRam"}
+```
+
+Use the physical store IDs for the selected board. A dash means the
+board has no such domain. Only installed stores accept labels.
+
+| MD, SVP or cartridge 32X | Mega CD | 32X CD | MLB memory types in the same order |
+| --- | --- | --- | --- |
+| 2, 3, 4 | 2, 3, 4 | 2, 3, 4 | `MdPrgRom`, `MdWorkRam`, `MdSoundRam` |
+| 5, 6, 7 | 5, 6, 7 | 5, 6, 7 | `MdVram`, `MdCram`, `MdVsram` |
+| 8 | 8 | 8 | `MdSaveRam` |
+| — | 9, 10, 11 | 9, 10, 11 | `McdBios`, `McdPrgRam`, `McdBackupRam` |
+| — | 12, 13, 14 | 12, 13, 14 | `McdPcmRam`, `McdBackupCart`, `McdWordRam` |
+| 9, 10, 11, 12 | — | 15, 16, 17, 18 | `MarsSdram`, `MarsFramebuffer0`, `MarsFramebuffer1`, `MarsPalette` |
+| 13, 14, 15 | — | 19, 20, 21 | `MarsVectorRom`, `MarsMasterBootRom`, `MarsSlaveBootRom` |
+| 16, 17 | — | 22, 23 | `MarsMasterDataArray`, `MarsSlaveDataArray` |
+| 18, 19 | — | 24, 25 | `MarsDreqFifo`, `MarsComm` |
+| 20, 21, 22, 23, 24 | 20, 21, 22, 23, 24 | — | `SvpIram`, `SvpIrom`, `SvpRam0`, `SvpRam1`, `SvpDram` |
+
+Offsets start at physical byte zero, including each SSP1601 bank. Word RAM
+uses the full physical array, independent of the current bank or owner.
+Both CD boards use store 14 for Word RAM. On 32X CD the adapter stores
+follow it, with label-only IDs 24 and 25 for the FIFO and COMM ports.
+The name must match the installed board even where IDs overlap.
+A disc boot without a cartridge cannot accept program labels. An absent IROM cannot accept IROM labels.
+The session checks the installed storage, domain and inclusive end before
+replacing any rows. Unknown names reject the file. Other known domains
+count as skipped. Physical annotations round-trip separately from CPU
+listings, which still require a verified mapping and image occurrence.
 
 ### Breakpoints and watchpoints
 
@@ -1916,8 +1959,8 @@ Omit `version` or use `1` for the formats above. On a probe that supplies
 `version` to `2` on `cdl.get` or `cdl.export` for a
 [CDL page](cdl-v2.schema.json), or on `disasm.export` for a
 [graph page](disassembly-v2.schema.json). Unsupported probes return an
-error. V2 defaults to JSON. The optional `mesen`, `layout`, `vasm`
-and `asl` exports are described below. V1 memory, offset, length, gap and region
+error. V2 defaults to JSON. The optional `mesen`, `bizhawk`, `layout`, `vasm`,
+`asl` and `sega2asm` exports are described below. V1 memory, offset, length, gap and region
 options do not apply. The v1 configured range has no effect on v2.
 
 A first request while logging freezes a view without stopping capture.
@@ -2273,6 +2316,58 @@ entries and the system-specific bits, such as the SNES register widths.
 
 These exports hold bytes and code from the game. Do not commit or publish them.
 
+##### BizHawk GEN file
+
+Use `cdl.export` during logging or after `cdl.stop` on standalone Mega Drive
+(including SVP cartridges), cartridge 32X, or a Mode 1 cartridge on Mega CD
+or Exact 32X CD. Omit `path` for the report alone. As with Mesen, the file is a single selection without pagination.
+
+```json
+{"version":2,"format":"bizhawk","path":"/tmp/game.cdl"}
+```
+
+`topemu.cdl-bizhawk/1` describes a `BIZHAWK-CDL-2` file with subtype `GEN`.
+Filters limit marks while keeping the full block layout. Each `layout.offset`
+is the absolute file offset of the first flag byte. Blocks are `MD CART`
+(store 2), `68K RAM` (3), `Z80 RAM` (4) and optional `SRAM` (8). SRAM covers
+the decoded 8 KiB pages. Multiply a chip offset by `stride` (2 on a single
+lane) for the corresponding flag index. Ambiguous save wiring, missing
+required domains and files over 64 MiB are refused before writing.
+
+| Hex bit | Meaning |
+| --- | --- |
+| 01 | 68000 instruction byte, including operands |
+| 04 | 68000 data read |
+| 08 | Z80 first instruction byte |
+| 10 | Z80 subsequent instruction byte |
+| 20 | Z80 data read |
+| 40 | VDP bus DMA source byte |
+
+The writer ORs flags for the same byte. Writes and modified code have no
+wire bits. `losses` counts them, unmarked claims, collapsed 68000 operands,
+lost mapping and observation detail, merged generations, unsupported stores
+and unsupported producers such as the SH-2s. Selecting an unsupported store
+explicitly fails. A 32X projection covers the shared GEN domains only.
+
+Standalone MD freezes per-CPU coverage planes without image generations.
+Its GEN snapshot is separate from the optional `disasm.start` edge snapshot, so
+exporting coverage leaves graph cursors intact. Generation filters require
+pinned images and are unavailable on standalone GEN exports.
+To include DMA, enable `provenance.control` before `cdl.start`.
+Only retained bus source lanes sampled since start or clear count. Internal
+VDP copy and fill have no GEN source. `snapshot.losses` reports unavailable
+DMA capture, ring loss, unmapped sources and cartridge overflow. Ring loss
+counts cover the current provenance segment, which can predate logging.
+During logging, debugger edits and observation gaps reset cartridge history
+while retaining RAM coverage. `snapshot.losses` counts these resets as
+`cartridge_discontinuity` events until the next clear or fresh capture.
+After a reset, cartridge flags cover only the period since the last reset.
+Expansion captures report unavailable VDP bus DMA in `losses`. SH-2 DMAC
+and DREQ records have no GEN flag. Mega CD and Exact 32X CD export only
+the shared Mega Drive domains. The sub 68000, SH-2s, CD devices and
+expansion stores have no GEN roles. A disc-only capture lacks the required
+cartridge block.
+
 ##### Immutable source layout (`topemu.layout/1`)
 
 For deterministic, byte-exact reassembly profiles (`vasm`, `asl`),
@@ -2325,19 +2420,24 @@ a single instruction or operand. Its unit starts at offset zero.
   executed at two different addresses, by two CPUs, or through a split, cell
   or dot view of Word RAM become `raw_fallback`, as does code without a complete
   observed instruction. A whole RAM image takes its code only from
-  installations whose bytes are still live. Check `evicted` in
-  `mcd.overlays`, because the code of an evicted installation is not proven.
+  installations whose bytes are still live. Check `evicted`, `dropped` and
+  `lost_continuity` in `mcd.overlays`. The code of an evicted installation is
+  not proven, and after a loss no installation is provably live. The whole RAM
+  image then has no code, so capture a shorter run or select a `generation`.
 - Reads and writes of an executed byte, such as an upload or a checksum loop,
   do not turn it into data.
-- Vector names appear in the cartridge, BIOS and Sub PRG units. Hardware port
-  names appear in comments at the instruction that uses the address.
+- Vector names appear in the cartridge, BIOS and Sub PRG units, except where
+  the program placed code over unused vectors. Hardware port names appear in
+  comments at the instruction that uses the address.
 - Imported names keep their origin and provenance. A name is omitted if its
   CPU only ran the byte at another address. An installation shows only names
   that agree with its own execution. One byte shows up to 32 imported names.
   A comment in the first span counts names left out by a limit. Loading or
   clearing names invalidates pagination cursors.
 - Dense names split a span before it exceeds 256 labels.
-- Code of the SH-2 and of the SVP's SSP1601 keeps its span kind and producer.
+- Code of the SH-2 and of the SVP's SSP1601 keeps its span kind and producer
+  where one CPU ran it at one address. The cached and cache-through views of
+  the same SDRAM are two addresses, so code run through both is `raw_fallback`.
   The 68000 and Z80 dialects write it as literal bytes with an
   `unmatched_producer` loss.
 
@@ -2454,7 +2554,8 @@ the server. Keep source and binaries private like the original image.
 `format: "asl"` writes the same units for
 [Macro Assembler AS](http://john.ccac.rwth-aachen.de:8000/as/). Choose
 `asl_68000` or `asl_z80` as the `dialect`. Selection, digests, losses, paging,
-`path` and the size limits are the same as for vasm.
+`path` and the size limits are the same as for vasm, plus the 64 KiB limit of
+`asl_z80` below.
 
 ```json
 {"version":2,"format":"asl","dialect":"asl_68000","filter":{"store":2},"path":"/tmp/main.s"}
@@ -2476,9 +2577,12 @@ asl -q -o /tmp/sound.p /tmp/sound.s && p2bin -q /tmp/sound.p /tmp/sound.bin
   numbers have the form `01Fh`. A unit can hold at most 64 KiB, the address
   space of the target. Larger stores are refused.
 
-Unlike the vasm dialects, these emit every instruction that AS assembles to
-the captured bytes. The others stay literal, with the text in a comment and
-an `unverified_encoding` loss:
+Unlike the vasm dialects, these write mnemonics wherever AS assembles them to
+the captured bytes. The checks that vasm code goes through come first: an
+interior label or comment, the alignment and the producer can still make an
+instruction literal, each with its own loss. Encodings that AS would change
+also stay literal, with the text in a comment and an `unverified_encoding`
+loss:
 
 - PC-relative operands, `JR` and `DJNZ`, because AS picks the branch size and
   the source starts at offset zero, not at the PC.
@@ -2529,7 +2633,7 @@ require a game started with Accurate. The available tools depend on the system.
 | Mega Drive, PC Engine, PC-FX, Game Boy, Game Boy Advance, Neo Geo, Neo Geo CD, Neo Geo Pocket, Atari 2600, Atari 5200, Atari Lynx | Breakpoints, watchpoints, steps, trace, code and data log |
 | Atari 7800 | Breakpoints, watchpoints and steps. No generic trace or code and data log. |
 | Master System, Game Gear, Jaguar | Breakpoints, watchpoints and steps. No trace or code and data log. |
-| Mega CD | The main 68000, Z80 and sub 68000 support breakpoints, watchpoints, instruction and field steps, trace and memory writes to RAM. Physical CDL v2 includes Word RAM and its device writers. Observed transfers cover all three CPUs. Mode 1 SVP cartridges also support SSP1601 stops, steps, trace and physical CDL v2. Mega LD has no debugger. |
+| Mega CD | The main 68000, Z80 and sub 68000 support breakpoints, watchpoints, instruction and field steps, trace and RAM writes. Physical CDL v2 covers all three CPUs, Word RAM and its device writers. Observed transfers cover all three CPUs. Mode 1 cartridges support BizHawk GEN export for the shared Mega Drive domains. Mode 1 SVP cartridges also support SSP1601 stops, steps, trace and physical CDL v2. Mega LD has no debugger. |
 | 32X cartridge | Registers, current instruction, storage reads, disassembly, breakpoints, read and write watchpoints and instruction steps on the Main 68000, Z80 and both SH-2s. Bounded instruction trace on any set of the four. Memory writes to SDRAM and the frame buffer page being drawn. Physical code and data log, observed transfers on all four CPUs, DREQ FIFO and SH-2 DMAC provenance. |
 | 32X CD | Breakpoints, read and write watchpoints and steps on the main 68000, Z80, sub 68000 and both SH-2s. Bounded instruction trace on any set of the five. A cache miss can stop on a neighbouring address as the processor fills a 16-byte line. Integrity mode and CartFX-HUR disable the probe. Only physical Sub 68000 PRG RAM accepts writes. Exact supports physical CDL v2 and observed transfers on all five CPUs, plus Word RAM device writers. |
 | SNES | S-CPU and SPC700: breakpoints, watchpoints, steps, trace, code and data log, except `line`, `beam` and `source` steps. Cartridge processors: execution breakpoints on all but the SGB's, steps on the DSP-n, Cx4 and ST018, `run_to` also on the Super FX, and trace on the SA-1. |

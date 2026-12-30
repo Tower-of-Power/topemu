@@ -16,7 +16,7 @@ use top_core::Board;
 use top_host_api::{CdlConfig, CoreSession};
 use top_probe::{
     layout::{Digests, MAX_LABELS_PER_SPAN, crc32_hex, sha256_hex},
-    listing::{self, Cpu},
+    listing::Cpu,
 };
 use top_session::NativeSession;
 
@@ -147,8 +147,74 @@ fn vasm_bytes(cpu: Cpu, source: &str) -> Vec<u8> {
     bytes
 }
 
-/// A stray origin, implicit alignment or a statement of another length moves
-/// every later label, so this fails even where AS is not installed.
+/// The instructions of the fixtures in AS syntax with their encodings, taken
+/// from AS and not from our decoder. `x` and `y` stand for hexadecimal digits.
+#[rustfmt::skip]
+const M68K_STATEMENTS: [(&str, &str); 19] = [
+    ("NOP", "4E71"),
+    ("RTS", "4E75"),
+    ("STOP #$xxxx", "4E72xxxx"),
+    ("MOVEQ #x,D0", "700x"),
+    ("MOVEA.L #$xxxxxxxx,A0", "207Cxxxxxxxx"),
+    ("LEA $xxxxxxxx.L,A0", "41F9xxxxxxxx"),
+    ("JSR (A0)", "4E90"),
+    ("JMP (A0)", "4ED0"),
+    ("JSR $xxxxxxxx.L", "4EB9xxxxxxxx"),
+    ("MOVE.B #$xx,$yyyyyyyy.L", "13FC00xxyyyyyyyy"),
+    ("MOVE.B #$xx,$FFFFyyyy.W", "11FC00xxyyyy"),
+    ("MOVE.W #$xxxx,$yyyyyyyy.L", "33FCxxxxyyyyyyyy"),
+    ("MOVE.L #$xxxxxxxx,$yyyyyyyy.L", "23FCxxxxxxxxyyyyyyyy"),
+    ("MOVE.W $xxxxxxxx.L,D0", "3039xxxxxxxx"),
+    ("MOVE.W $xxxxxxxx.L,D1", "3239xxxxxxxx"),
+    ("BTST.L #$xx,D0", "080000xx"),
+    ("BTST.B #$xx,$yyyyyyyy.L", "083900xxyyyyyyyy"),
+    ("TST.B $xxxxxxxx.L", "4A39xxxxxxxx"),
+    ("ADDQ.L #1,D0", "5280"),
+];
+#[rustfmt::skip]
+const Z80_STATEMENTS: [(&str, &str); 7] = [
+    ("NOP", "00"),
+    ("HALT", "76"),
+    ("LD A,0xxh", "3Exx"),
+    ("LD HL,0xxyyh", "21yyxx"),
+    ("LD (0xxyyh),A", "32yyxx"),
+    ("JP 0xxyyh", "C3yyxx"),
+    ("JP (HL)", "E9"),
+];
+
+fn encoding(cpu: Cpu, line: &str) -> Vec<u8> {
+    let table = if cpu == Cpu::M68k {
+        &M68K_STATEMENTS[..]
+    } else {
+        &Z80_STATEMENTS[..]
+    };
+    let matched = table.iter().find_map(|&(text, code)| {
+        let (mut x, mut y) = (Vec::new(), Vec::new());
+        for (want, got) in text.chars().zip(line.chars()) {
+            match want {
+                'x' if got.is_ascii_hexdigit() => x.push(got),
+                'y' if got.is_ascii_hexdigit() => y.push(got),
+                _ if want == got => {}
+                _ => return None,
+            }
+        }
+        (text.len() == line.len()).then_some((code, x, y))
+    });
+    let (code, x, y) = matched.unwrap_or_else(|| panic!("no encoding for {line:?}"));
+    let (mut x, mut y) = (x.into_iter(), y.into_iter());
+    let mut hex = String::from("$");
+    for digit in code.chars() {
+        hex.push(match digit {
+            'x' => x.next().unwrap(),
+            'y' => y.next().unwrap(),
+            _ => digit,
+        });
+    }
+    literal(&hex)
+}
+
+/// Every statement must stand for the captured bytes at its place, operands
+/// and widths included, even where AS is not installed.
 fn check_asl(cpu: Cpu, source: &str, bytes: &[u8]) {
     let header = if cpu == Cpu::M68k {
         "    cpu 68000\n    supmode on\n    padding off\n    org 0\n"
@@ -166,16 +232,14 @@ fn check_asl(cpu: Cpu, source: &str, bytes: &[u8]) {
             continue;
         }
         let (name, fields) = line.split_once(' ').unwrap_or((line, ""));
-        if matches!(name, "db" | "dc.b" | "dc.w" | "dc.l") {
-            let value = literal(fields);
-            assert_eq!(bytes.get(at..at + value.len()), Some(&value[..]));
-            at += value.len();
+        let value = if matches!(name, "db" | "dc.b" | "dc.w" | "dc.l") {
+            literal(fields)
         } else {
-            let window = &bytes[at..bytes.len().min(at + 16)];
-            let row = listing::decode(cpu, u32::try_from(at).unwrap(), window).unwrap();
-            assert_eq!(row.instruction.split(' ').next(), Some(name), "{line}");
-            at += row.bytes.len();
-        }
+            encoding(cpu, line)
+        };
+        let end = at + value.len();
+        assert_eq!(bytes.get(at..end), Some(&value[..]), "{line}");
+        at = end;
     }
     assert_eq!(at, bytes.len());
 }
@@ -365,6 +429,20 @@ fn each_ram_generation_has_its_own_unit() {
     assert!(call(&mut server, "disasm.export", missing).is_err());
 }
 
+fn assert_shared_routine_is_raw(server: &mut Server) {
+    let manifest = placements(server, &json!({"store":14}));
+    let at = |value: &Value| value.as_str().unwrap().parse::<u64>().unwrap();
+    let spans = manifest["spans"].as_array().unwrap();
+    let routine = spans
+        .iter()
+        .find(|span| (at(&span["start"])..at(&span["end"])).contains(&0x2_0100))
+        .unwrap();
+    assert_eq!(routine["kind"], "raw_fallback");
+    assert!(routine.get("logical_start").is_none_or(Value::is_null));
+    // Nothing else ran from Word RAM.
+    assert_eq!(manifest["totals"]["code_bytes"], "0");
+}
+
 #[test]
 fn mega_cd_units_separate_main_sub_and_shared_code() {
     for mut server in [controllers::edge_server(), mars::open_joint("edges")] {
@@ -397,6 +475,7 @@ fn mega_cd_units_separate_main_sub_and_shared_code() {
             &["L00020100_0_MAIN_PC_220100:\nL00020100_1_SUB_PC_0A0100:\n    dc.b $70,$42"],
         );
         assert!(!word.contains("MOVEQ"));
+        assert_shared_routine_is_raw(&mut server);
         let sound = unit(&mut server, Cpu::Z80, &json!({"store":4}));
         assert_has(
             &sound,
@@ -422,7 +501,13 @@ fn split_word_ram_code_stays_raw() {
 #[test]
 fn mars_units_cover_the_68000_and_the_z80() {
     let mut server = mars::open("edges");
-    capture(&mut server);
+    call(&mut server, "cdl.start", json!({})).unwrap();
+    // The program ends in a loop. A whole frame of it overflows the journal,
+    // and no Work RAM generation is provably live after a loss.
+    let step = json!({"cpu":"m68k", "count":300});
+    let step = call(&mut server, "run.step", step).unwrap();
+    assert_eq!(step["completed"], true);
+    call(&mut server, "cdl.stop", json!({})).unwrap();
     let cart = unit(&mut server, Cpu::M68k, &json!({"store":2}));
     assert_has(
         &cart,
@@ -435,8 +520,8 @@ fn mars_units_cover_the_68000_and_the_z80() {
     assert_has(
         &work,
         &[
-            "L00000000_0_MAIN_PC_FF0000:\n",
-            "    MOVE.W #$5A67,$00FF0100.L\n",
+            "L00000000_0_MAIN_PC_FF0000:\n    MOVE.W #$5A67,$00FF0100.L\n",
+            "    ADDQ.L #1,D0\n",
         ],
     );
     let sound = unit(&mut server, Cpu::Z80, &json!({"store":4}));
@@ -471,12 +556,14 @@ fn dense_names_split_spans_and_mirrors_stay_bounded() {
     use std::fmt::Write as _;
 
     let mut server = captured("mirrors");
-    let mut input = String::new();
+    // An import replaces the names of its whole 4 KiB window, so the mirror
+    // that also holds the dense names has to load with them.
+    let mut input = String::from("FF0200 Mirror_FF\n");
     for i in 0..300 {
         writeln!(input, "{:X} Label_{i}", 0xff_0400 + i).unwrap();
     }
     import(&mut server, "m68k", 0xff_0400, &input);
-    for bank in 0xe0..=0xff {
+    for bank in 0xe0..=0xfe {
         let address = (bank << 16) | 0x200;
         let name = format!("{address:X} Mirror_{bank:X}");
         import(&mut server, "m68k", address, &name);

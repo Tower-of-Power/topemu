@@ -28,7 +28,7 @@ pub(crate) const SPACE: Param = Param::new(
 pub(crate) const SCOPE: Param = Param::new(
     "scope",
     Kind::Any,
-    "Mapping with producer, store, logical_start, physical_start, physical_end (exclusive), segment and ordinal. Neo Geo also accepts BANK:ADDR, P:OFFSET, M1:OFFSET, BIOS:OFFSET, SM1:OFFSET, WORK:OFFSET, CART:OFFSET, PVC:OFFSET, PRG:OFFSET or Z80RAM:OFFSET. Requires cpu.",
+    "Mapping with producer, store, logical_start, physical_start, physical_end (exclusive), segment and ordinal. Neo Geo also accepts BANK:ADDR, P:OFFSET, M1:OFFSET, BIOS:OFFSET, SM1:OFFSET, WORK:OFFSET, CART:OFFSET, PVC:OFFSET, PRG:OFFSET or Z80RAM:OFFSET. Requires cpu. MD MLB also accepts just {store} without cpu.",
 );
 
 const FIELDS: &[Param] = &[
@@ -123,6 +123,7 @@ pub(crate) fn checked_scope(session: &mut Session, args: &Args) -> Result<Bindin
     let spec = args.text("scope").map(str::to_owned);
     let request = spec.is_none().then(|| claim(args)).transpose()?;
     let selected = crate::ngcd::selection(args)?;
+    let mlb = args.text("space").map(str::to_owned);
     session.probe(move |probe| {
         let cpu = catalog::find_cpu(probe, Some(&want))?;
         if probe.neogeo_ext().is_some() || probe.ngcd_ext().is_some() {
@@ -165,23 +166,7 @@ pub(crate) fn checked_scope(session: &mut Session, args: &Args) -> Result<Bindin
         }
         if let Some(md) = probe.md_ext() {
             let claim = request.ok_or_else(|| ToolError::new("Expected an MD mapping object."))?;
-            let pc = u32::try_from(claim.first).map_err(|_| ToolError::new("Invalid address."))?;
-            let scope = md.md_symbol_scope(cpu.source, pc)?;
-            if !claim.matches(scope)
-                || scope.cpu() != Some(cpu.source)
-                || scope.space() != cpu.space
-                || scope.logical().end - 1 > cpu.mask
-            {
-                return Err(ToolError::new(
-                    "The MD mapping is stale or belongs to another CPU.",
-                ));
-            }
-            return Ok(Binding {
-                scope,
-                cpu: cpu.id,
-                mask: cpu.mask,
-                mapping: None,
-            });
+            return checked_md_scope(md, cpu, &claim, mlb.as_deref());
         }
         let Claim {
             producer,
@@ -213,6 +198,97 @@ pub(crate) fn checked_scope(session: &mut Session, args: &Args) -> Result<Bindin
             mapping: None,
         })
     })
+}
+
+fn checked_md_scope(
+    md: &dyn top_host_api::MdProbeExt,
+    cpu: catalog::Cpu,
+    claim: &Claim,
+    mlb: Option<&str>,
+) -> Result<Binding> {
+    let pc = u32::try_from(claim.first).map_err(|_| ToolError::new("Invalid address."))?;
+    let scope = md.md_symbol_scope(cpu.source, pc)?;
+    if !claim.matches(scope)
+        || scope.cpu() != Some(cpu.source)
+        || scope.space() != cpu.space
+        || scope.logical().end - 1 > cpu.mask
+    {
+        return Err(ToolError::new(
+            "The MD mapping is stale or belongs to another CPU.",
+        ));
+    }
+    if let Some(space) = mlb {
+        check_mapped_mlb(md, scope.plane().store, space)?;
+    }
+    Ok(Binding {
+        scope,
+        cpu: cpu.id,
+        mask: cpu.mask,
+        mapping: None,
+    })
+}
+
+fn label_key(md: &dyn top_host_api::MdProbeExt, store: StoreId) -> Result<StoreId> {
+    md.md_label_key(store)
+        .ok_or_else(|| ToolError::new("Invalid physical store for this MD board."))
+}
+
+fn check_mapped_mlb(md: &dyn top_host_api::MdProbeExt, store: StoreId, space: &str) -> Result<()> {
+    // The verified CPU window already binds logical addresses to this store.
+    if top_probe::mlb::space_name(space).is_some_and(top_probe::mlb::is_bus) {
+        return Ok(());
+    }
+    top_probe::mlb::md::check(label_key(md, store)?, space).map_err(ToolError)
+}
+
+/// A store alone is a physical annotation, never authority to name a CPU
+/// address. All other scopes must pass the existing live mapping check.
+fn physical_mlb(session: &mut Session, args: &Args, input: Option<&str>) -> Result<Option<Output>> {
+    let Some(scope) = args.any("scope").and_then(serde_json::Value::as_object) else {
+        return Ok(None);
+    };
+    if scope.len() != 1 || !scope.contains_key("store") {
+        return Ok(None);
+    }
+    if args.has("segment") || args.has("generation") {
+        return Err(ToolError::new("Generation selectors require Neo Geo CD."));
+    }
+    if args.has("cpu") || args.has("origin") {
+        return Err(ToolError::new(
+            "Physical MD labels take neither cpu nor origin.",
+        ));
+    }
+    let store = StoreId(
+        scope["store"]
+            .as_u64()
+            .and_then(|v| u16::try_from(v).ok())
+            .ok_or_else(|| ToolError::new("Invalid physical store id."))?,
+    );
+    let space = mlb_space(args)?;
+    let (store, len) = session.probe(move |probe| {
+        let missing = || ToolError::new("MD store unavailable on this machine.");
+        let md = probe.md_ext().ok_or_else(missing)?;
+        let key = label_key(md, store)?;
+        let len = md
+            .md_store_len(store)
+            .filter(|&n| n != 0)
+            .ok_or_else(missing)?;
+        Ok((key, len))
+    })?;
+    let result = if let Some(text) = input {
+        let (loaded, skipped) = session
+            .md_labels
+            .load(store, space, len, text)
+            .map_err(ToolError)?;
+        json!({"loaded":loaded, "skipped":skipped, "scope":scope})
+    } else {
+        let (text, rows) = session
+            .md_labels
+            .export(store, space, len)
+            .map_err(ToolError)?;
+        json!({"format":"mlb","text":text,"rows":rows,"omitted":0,"scope":scope})
+    };
+    Ok(Some(result.into()))
 }
 
 fn physical_end(scope: LocationScope) -> u64 {
@@ -328,6 +404,9 @@ fn export_mlb(server: &mut Server, args: &Args) -> Result<Output> {
     }
     let space = mlb_space(args)?;
     let session = server.session()?;
+    if let Some(output) = physical_mlb(session, args, None)? {
+        return Ok(output);
+    }
     let Binding {
         scope,
         cpu,
@@ -491,6 +570,11 @@ pub(crate) fn load(server: &mut Server, args: &Args) -> Result<Output> {
         .ok_or_else(|| ToolError::new("Missing symbol input."))?;
     let origin = args.text("origin").unwrap_or("inline");
     let session = server.session()?;
+    if matches!(format, Import::Mlb) {
+        if let Some(output) = physical_mlb(session, args, Some(input))? {
+            return Ok(output);
+        }
+    }
     let Binding {
         scope,
         cpu,

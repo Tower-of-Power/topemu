@@ -28,6 +28,8 @@
 //! - \[2] `ref: Mesen2@b9fa69dd:UI/Debugger/Labels/CodeLabel.cs:32-177`,
 //!   `ref: Mesen2@b9fa69dd:UI/Debugger/Labels/LabelManager.cs:18`
 
+pub mod md;
+
 use alloc::{
     collections::BTreeSet,
     string::{String, ToString},

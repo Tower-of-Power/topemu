@@ -44,13 +44,14 @@ fn code(start: u64, end: u64) -> SpanSpec {
 // Exact encodings, written in the syntax of Macro Assembler AS. AS 1.42 Beta
 // (build 318) assembles every statement to these bytes.
 #[rustfmt::skip]
-const ASL_68000: [(&str, &str); 31] = [
+const ASL_68000: [(&str, &str); 33] = [
     ("4E71", "NOP"),
     ("4E75", "RTS"),
     ("4E40", "TRAP #0"),
     ("4E722700", "STOP #$2700"),
     ("7001", "MOVEQ #1,D0"),
     ("303C1234", "MOVE.W #$1234,D0"),
+    ("303C8000", "MOVE.W #$8000,D0"),
     ("13FC000100A11100", "MOVE.B #$01,$00A11100.L"),
     ("23FC12345678FFFF0000", "MOVE.L #$12345678,$FFFF0000.L"),
     ("41F900FF0200", "LEA $00FF0200.L,A0"),
@@ -62,6 +63,7 @@ const ASL_68000: [(&str, &str); 31] = [
     ("4EB80200", "JSR $0200.W"),
     ("0839000000A11100", "BTST.B #$00,$00A11100.L"),
     ("0C400010", "CMPI.W #$0010,D0"),
+    ("0C40FFFF", "CMPI.W #$FFFF,D0"),
     ("32280004", "MOVE.W (4,A0),D1"),
     ("32300004", "MOVE.W (4,A0,D0.W),D1"),
     ("3230F804", "MOVE.W (4,A0,A7.L),D1"),

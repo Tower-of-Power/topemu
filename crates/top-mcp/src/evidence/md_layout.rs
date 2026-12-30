@@ -16,10 +16,12 @@
 //!    byte only the execution counts.
 //! 4. A code span joins whole observed instructions at consecutive PCs.
 //!    Code without this proof becomes a raw span. Code of the SH-2 and the
-//!    SSP1601 keeps its kind and its producer for a later profile.
-//! 5. An address observed through two mappings has two PCs and stays raw.
-//!    Split and cell views of Word RAM have no linear mapping, so their code
-//!    also stays raw.
+//!    SSP1601 keeps its kind and its producer for a later profile, as long as
+//!    one CPU ran each byte at one address.
+//! 5. A byte that two CPUs ran, or that one CPU ran at two addresses, stays
+//!    raw for every instruction set. The cached and cache-through views of
+//!    SDRAM are two addresses. Split and cell views of Word RAM have no linear
+//!    mapping, so their code also stays raw.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -284,9 +286,20 @@ impl<'a> Unit<'a> {
             }
         }
         if let Some((id, cpu)) = self.vectors() {
+            let executed: BTreeSet<_> = claims
+                .iter()
+                .filter(|claim| claim.start < 0x100 && claim.flags.intersects(EXECUTED))
+                .map(|claim| claim.start)
+                .collect();
             for at in (0..0x100u32).step_by(4) {
                 if u64::from(at) + 4 > self.identity.byte_len {
                     break;
+                }
+                // Unused vectors can hold code. A vector name there would
+                // be wrong, and would also cut an instruction in two.
+                let bytes = u64::from(at)..u64::from(at) + 4;
+                if executed.range(bytes).next().is_some() {
+                    continue;
                 }
                 if let Some(name) = self.board.name(cpu, at) {
                     let place = Some((id, at.into()));
@@ -373,11 +386,16 @@ impl<'a> Unit<'a> {
     }
 
     fn classify(&self, placement: &Placement, span: &mut SpanSpec) -> Result<()> {
+        if span.kind != SpanKind::Code {
+            return Ok(());
+        }
         let producer = span
             .producer
-            .filter(|_| span.kind == SpanKind::Code)
+            .filter(|_| !placement.conflicts(span))
             .and_then(|id| self.prefix.producers.iter().find(|p| p.id == id));
         let Some(producer) = producer else {
+            span.kind = SpanKind::RawFallback;
+            span.logical_start = None;
             return Ok(());
         };
         let ProducerKind::Cpu { isa } = producer.kind else {

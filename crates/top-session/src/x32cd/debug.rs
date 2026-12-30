@@ -190,6 +190,32 @@ impl NativeSession<S32xCd> {
 }
 
 impl MdProbeExt for NativeSession<S32xCd> {
+    fn md_label_key(
+        &self,
+        id: top_host_api::evidence::StoreId,
+    ) -> Option<top_host_api::evidence::StoreId> {
+        top_probe::mlb::md::x32cd_key(id)
+    }
+
+    fn md_store_len(&self, id: top_host_api::evidence::StoreId) -> Option<u64> {
+        self.admit_x32cd_inspection().ok()?;
+        let key = self.md_label_key(id)?;
+        mars_debug::adapter_port_len(key)
+            .or_else(|| crate::debug::vdp_store_len(id))
+            .or_else(|| {
+                self.system
+                    .debug_x32cd_store(id)
+                    .map(|bytes| bytes.len() as u64)
+            })
+    }
+
+    fn md_save_window(&self) -> Option<top_host_api::MdSaveWindow> {
+        self.admit_x32cd_inspection().ok()?;
+        self.system
+            .debug_parallel_save()
+            .map(crate::debug::save_window)
+    }
+
     fn md_overlays(&self) -> Result<top_host_api::MdOverlays, DebugError> {
         Ok(self.joint_pins()?.overlays.clone())
     }

@@ -375,6 +375,15 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
         }
     }
 
+    /// Parallel save wiring for physical byte interchange.
+    #[must_use]
+    pub fn debug_parallel_save(&self) -> Option<top_cart::ParallelSave> {
+        match self.machine().md.cartridge_board().ok()?.save {
+            top_cart::Save::Parallel(save) => Some(save),
+            _ => None,
+        }
+    }
+
     /// Native mapper controlling the program image, if present.
     #[must_use]
     pub fn debug_mars_mapper(&self) -> Option<top_cart::Mapper> {

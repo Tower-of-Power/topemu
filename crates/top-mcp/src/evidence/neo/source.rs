@@ -44,7 +44,7 @@ impl Capture {
                 .keys()
                 .any(|&(store, _)| filter.store.is_none_or(|id| id == store))
             {
-                return complete_layout(prefix, projection, filter);
+                return complete_layout(prefix, projection, filter, None);
             }
             Unit::overlay(prefix, filter)?
         } else {
@@ -53,7 +53,7 @@ impl Capture {
             let (producer, tag) = match store.id.0.checked_sub(0x100).map(|n| n & 15) {
                 Some(0) => (MAIN, "P"),
                 Some(1) => (SOUND, "M1"),
-                _ => return complete_layout(prefix, projection, filter),
+                _ => return complete_layout(prefix, projection, filter, None),
             };
             let identity = StoreIdentity {
                 store: store.id,

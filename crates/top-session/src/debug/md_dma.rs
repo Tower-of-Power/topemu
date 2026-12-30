@@ -538,21 +538,11 @@ pub(super) struct Log {
 
 // Retained/S, replay/T and disposable ring plus the shared contiguous view.
 // The existing sparse CDL and physical journal can be enabled simultaneously.
-const _: () = {
-    use top_host_api::{
-        evidence::{MAX_BYTES, MAX_VIEW_BYTES},
-        provenance::MAX_PROVENANCE_RECORDS,
-    };
+pub(super) const MAX_PAYLOAD_BYTES: usize = {
+    use top_host_api::provenance::MAX_PROVENANCE_RECORDS;
     let copies = 3 * MAX_PROVENANCE_RECORDS * size_of::<Row>() + 4 * size_of::<History>();
     let view = MAX_PROVENANCE_RECORDS * size_of::<TransferRecord>();
-    assert!(
-        copies
-            + view
-            + size_of::<Log>()
-            + MAX_VIEW_BYTES
-            + super::evidence::SparseCdl::MAX_PAYLOAD_BYTES
-            <= MAX_BYTES
-    );
+    copies + view + size_of::<Log>()
 };
 
 impl Log {

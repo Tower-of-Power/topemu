@@ -7,14 +7,14 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 use top_host_api::{
     CdlFlags,
-    evidence::{EvidenceImage, ProducerId, StoreDescriptor},
+    evidence::{EvidenceImage, LocationScope, ProducerId, StoreDescriptor},
 };
 use top_probe::{
     layout::{
         AttachedLabel, MAX_LABELS_PER_SPAN, PlacedSpan, PlacementTotals, SourceLayout, SpanKind,
         SpanSpec, StoreIdentity, crc32_hex, sha256_hex,
     },
-    symbols::Provenance,
+    symbols::{Provenance, QualifiedSymbols},
     vasm::{Dialect, Source},
 };
 
@@ -108,6 +108,7 @@ pub(crate) fn build(
     store: &StoreDescriptor,
     image: &EvidenceImage,
     claims: impl IntoIterator<Item = ByteClaim>,
+    bindings: Option<(LocationScope, &QualifiedSymbols)>,
 ) -> Result<SourceLayout> {
     let image_len = u64::try_from(image.bytes.len())
         .map_err(|_| ToolError::new("Frozen image length exceeds u64."))?;
@@ -119,7 +120,11 @@ pub(crate) fn build(
 
     let cells = collect_cells(store.byte_len, claims.into_iter().map(Ok))?;
     let mut spans = build_spans(store.byte_len, &cells);
-    attach_labels(&mut spans, flat_labels(&image.labels).collect(), |at| {
+    let labels = match bindings {
+        Some((window, symbols)) => scoped_labels(&cells, window, symbols),
+        None => flat_labels(&image.labels).collect(),
+    };
+    attach_labels(&mut spans, labels, |at| {
         cells.get(&at).and_then(|cell| cell.logical_start())
     })?;
 
@@ -213,6 +218,36 @@ pub(crate) fn flat_labels(labels: &[(u64, String)]) -> impl Iterator<Item = Atta
         })
 }
 
+// A merged byte with conflicting or missing event-time coordinates cannot
+// prove a binding, even if a live CPU currently selects the same storage.
+fn scoped_labels(
+    cells: &BTreeMap<u64, Cell>,
+    window: LocationScope,
+    symbols: &QualifiedSymbols,
+) -> Vec<AttachedLabel> {
+    cells
+        .iter()
+        .filter_map(|(&offset, cell)| {
+            let pc = cell.logical_start()?;
+            let location = window.at(pc)?;
+            if location.physical_offset() != offset
+                || cell.producer != Some(window.plane().producer)
+            {
+                return None;
+            }
+            let label = symbols.aliases(location).first()?;
+            Some(AttachedLabel {
+                offset,
+                name: label.name.to_string(),
+                provenance: label.provenance,
+                producer: cell.producer,
+                logical_address: Some(pc),
+                origin: Some(label.origin.to_string()),
+            })
+        })
+        .collect()
+}
+
 pub(crate) fn attach_labels(
     spans: &mut Vec<SpanSpec>,
     labels: Vec<AttachedLabel>,
@@ -247,8 +282,12 @@ pub(crate) fn attach_labels(
                 || bytes + cost > MAX_LABEL_JSON
             {
                 let mut next = SpanSpec::new(offset, span.end, span.kind, span.provenance);
+                next.data_type = span.data_type;
                 next.producer = span.producer;
                 next.logical_start = logical_at(offset);
+                next.align = span
+                    .align
+                    .filter(|&align| offset.checked_rem(align.into()) == Some(0));
                 span.end = offset;
                 pieces.push(span);
                 span = next;
@@ -501,7 +540,7 @@ fn dense_labels_split_one_code_span_without_losing_names_or_bytes() {
         logical: Some((1, start, 0)),
         flags: CdlFlags::CODE,
     });
-    let layout = build(&store, &image, claims).unwrap();
+    let layout = build(&store, &image, claims, None).unwrap();
     assert_eq!(layout.totals().label_count, 299);
     assert_eq!(layout.totals().code_bytes, 600);
     assert_eq!(layout.spans().len(), 2);
@@ -526,6 +565,45 @@ fn split_keeps_aliases_together_when_only_one_more_label_would_fit() {
     assert_eq!(spans[1].start, 255);
     assert_eq!(spans[1].logical_start, Some(0x4ff));
     assert_eq!(spans[1].labels.len(), 2);
+}
+
+#[test]
+fn split_typed_data_keeps_its_type_and_any_alignment_that_still_holds() {
+    use top_host_api::evidence::StoreId;
+    use top_probe::layout::DataType;
+
+    // The 257th label starts the second span, at $200 or at $100.
+    for (step, align) in [(2, Some(4)), (1, Some(4)), (2, None)] {
+        let mut span = SpanSpec::new(0, 0x400, SpanKind::TypedData, Provenance::User);
+        span.data_type = Some(DataType::Word);
+        span.align = align;
+        let mut spans = vec![span];
+        let labels: Vec<_> = (0..300).map(|i| (step * i, format!("Word{i}"))).collect();
+        attach_labels(&mut spans, flat_labels(&labels).collect(), |_| None).unwrap();
+        assert_eq!(spans.len(), 2);
+        assert_eq!(spans[1].start, 256 * step);
+        assert_eq!(spans[1].data_type, Some(DataType::Word));
+        assert_eq!(spans[1].align, align);
+    }
+    let mut span = SpanSpec::new(0, 0x400, SpanKind::TypedData, Provenance::User);
+    span.data_type = Some(DataType::Word);
+    span.align = Some(0x200);
+    let mut spans = vec![span];
+    let labels: Vec<_> = (0..300).map(|i| (i, format!("Byte{i}"))).collect();
+    attach_labels(&mut spans, flat_labels(&labels).collect(), |_| None).unwrap();
+    assert_eq!(spans[1].start, 0x100);
+    assert_eq!(spans[1].data_type, Some(DataType::Word));
+    assert_eq!(spans[1].align, None);
+
+    let bytes: Vec<_> = (0..=u8::MAX).cycle().take(0x400).collect();
+    let identity = StoreIdentity {
+        store: StoreId(2),
+        name: "Synthetic".into(),
+        generation: 1,
+        byte_len: 0x400,
+    };
+    let layout = SourceLayout::new(identity, &bytes, spans).unwrap();
+    assert_eq!(layout.totals().typed_data_bytes, 0x400);
 }
 
 #[test]
