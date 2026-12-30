@@ -331,6 +331,23 @@ additionally go through the existing `debug_set_cram` semantics above
 `crates/top-vdp/src/ports.rs:526-537`). A0-mut writes synthesise **no**
 bus transaction, raster event, DMA beat, FIFO entry or IRQ of any kind.
 
+### 3.5 Master System and Game Gear
+
+The probe of the Sega VDP boards takes raw bytes at physical offsets:
+
+| Space | Size | Writable |
+|---|---|---|
+| `WRAM` | 8 KiB | Yes, raw bytes |
+| `VRAM` | 16 KiB | Yes, raw bytes |
+| `CRAM` | 32 bytes, 64 on Game Gear | Yes. A Master System byte keeps bits 5–0. On Game Gear an even byte is raw and an odd byte keeps bits 3–0 |
+| `SRAM` | cartridge RAM size | Yes, raw bytes. `Unavailable` when the cartridge has none |
+| `Cartridge ROM banks` | cartridge size | No (`Refused`). Memory search still reads it |
+
+The Z80 bus and I/O port views are not edited (`Unsupported`). Steps 1 to 4 of
+§2 and the epoch, outside-write and resume rules of §2.1 apply. There is no
+transcript, undo or freeze. A locked palette entry gets its locked colour back
+at the next retained field. SG-1000 and SC-3000 boards have no debugger probe.
+
 ## 4. 68000, Z80 and TLCS-900/H register-poke and prefetch contract
 
 Register pokes are admitted only from the position tables below (design

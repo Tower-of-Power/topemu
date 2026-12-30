@@ -446,6 +446,32 @@ impl Vdp {
         }
     }
 
+    /// Store debugger bytes in physical VRAM, leaving the CPU command/data
+    /// port state and the read buffer alone. Returns `false` and changes
+    /// nothing when the range is outside VRAM.
+    #[must_use]
+    pub fn debug_write_vram(&mut self, at: usize, bytes: &[u8]) -> bool {
+        self.vram.write(at, bytes)
+    }
+
+    /// Store debugger bytes in physical CRAM. Bits without storage read back
+    /// as zero, as after a guest write. Returns `false` and changes nothing
+    /// when the range is outside CRAM.
+    #[must_use]
+    pub fn debug_write_cram(&mut self, at: usize, bytes: &[u8]) -> bool {
+        let game_gear = self.config.revision == Revision::GameGear3155377;
+        self.cram.update(at, bytes.len(), |cram| {
+            for ((address, cell), &byte) in (at..).zip(cram).zip(bytes) {
+                *cell = byte
+                    & match (game_gear, address & 1) {
+                        (false, _) => 0x3f,
+                        (true, 0) => 0xff,
+                        (true, _) => 0x0f,
+                    };
+            }
+        })
+    }
+
     /// Apply the direct-boot SMS2 software-start preset (system spec §3.2).
     #[must_use]
     pub fn new() -> Self {

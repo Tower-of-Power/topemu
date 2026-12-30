@@ -644,6 +644,50 @@ impl SmsDebugExt for System<Sms> {
         }
     }
 
+    fn sms_debug_write(
+        &mut self,
+        storage: SmsDebugMemory,
+        at: usize,
+        bytes: &[u8],
+    ) -> Result<bool, SubmitError> {
+        let before = at
+            .checked_add(bytes.len())
+            .and_then(|end| self.sms_debug_memory(storage).get(at..end))
+            .ok_or(SubmitError::Invalid)?
+            .to_vec();
+        self.access(&KEY).edit_with(
+            |_| SubmitError::Invalid,
+            |machine| {
+                let BoardVideo::Sega(vdp) = &mut machine.vdp else {
+                    return Err(SubmitError::Invalid);
+                };
+                // An equal image must not stamp its pages.
+                let (stored, now) = match storage {
+                    SmsDebugMemory::Rom => return Err(SubmitError::Invalid),
+                    SmsDebugMemory::Wram => {
+                        (before == bytes || machine.wram.write(at, bytes), bytes)
+                    }
+                    SmsDebugMemory::Vram => {
+                        (before == bytes || vdp.debug_write_vram(at, bytes), bytes)
+                    }
+                    SmsDebugMemory::Cram => {
+                        let stored = before == bytes || vdp.debug_write_cram(at, bytes);
+                        (stored, &vdp.cram()[at..at + bytes.len()])
+                    }
+                    SmsDebugMemory::Sram => {
+                        let ram = machine.cartridge.sram_mut().ok_or(SubmitError::Invalid)?;
+                        (before == bytes || ram.write(at, bytes), bytes)
+                    }
+                };
+                if !stored {
+                    return Err(SubmitError::Invalid);
+                }
+                let changed = before != now;
+                Ok((changed, changed))
+            },
+        )
+    }
+
     fn sms_debug_byte(&self, address: u16) -> u8 {
         let m = self.machine();
         if address >= 0xc000 && !m.wram.is_empty() && m.bus.io.memory_control & 0x10 == 0 {
