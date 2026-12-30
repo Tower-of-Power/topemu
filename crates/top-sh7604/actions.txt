@@ -3,7 +3,7 @@
 # Rev 11: SH2 v7 records power-on reset exit for warm-restart vector selection (#280).
 # Rev 12: SH2 v8 saves CPU and DMA local stamps and accepted pin identities (#3684).
 # Rev 13: the saved size selects INTC byte lanes and DIVU and UBC word halves even for a pending I/O strobe.
-behaviour_rev 13 f60d26bba843f1bb Optional observers mirror fetch queue movements and private array accesses (#4946). Execution, timing and saved state are unchanged.
-Instruction 1 Next 6624d133713da256 Pure refactoring delegating identical SuperH integer ALU, shift, rotate, compare, multiply, DIV1 step, and MAC helpers to top-sh-int (SH4-26, #2829). All operands, flags, slot counts, access sequences, and continuations are bit-for-bit unchanged. Before that: The register effects of multiplies, CLRMAC and system register moves are shared with quiet runs. The architectural dispatcher retains the same slot counts, access sequence and PC update.
+behaviour_rev 13 dc166270e3656ce9 Quiet fetches use the same way, set and PC offset on a new hit and a repeated hit. Register operands, issue clocks, cache touches and exit latches are unchanged (#3463).
+Instruction 1 Next 460e1ade0cb67f90 The same T bit and immediate extensions are evaluated in the consuming register arms before any write. Flags, slot counts, access order and continuations are unchanged (#3463).
 Transfer 9 Next f07cb525c0989f9e The observer reports existing cache writes, fill beats and fetch destinations (#4946). Requests, grants, transfer latches and resume phases are unchanged.
 Dma 5 Next
