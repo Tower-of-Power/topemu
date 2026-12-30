@@ -1408,7 +1408,7 @@ mod tests;
 
 pub use fetch::{Fetch, FixSample, SpriteSample};
 pub use grid::BoardGrid;
-pub use inspect::{FixHit, HitTest, SpriteHit};
+pub use inspect::{CellSamples, FixHit, HitTest, RenderSlot, SpriteHit};
 pub use palette::{Lanes, PaletteRam};
 use raster::Raster;
 pub use raster::{

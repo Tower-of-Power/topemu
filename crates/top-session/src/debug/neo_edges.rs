@@ -13,8 +13,8 @@ use top_core::{
 use top_host_api::{
     CdlConfig, DebugError, NeoGeoEdges, TraceCpuMask,
     evidence::{
-        ContinuitySegment, EvidenceBacking, EvidenceKey, EvidenceKind, EvidenceOrigin,
-        EvidencePlane, EvidenceRecord, EvidenceView, OccurrenceId, ProducerDescriptor, ProducerId,
+        ContinuitySegment, EvidenceBacking, EvidenceKey, EvidenceKind, EvidencePlane,
+        EvidenceRecord, EvidenceView, OccurrenceId, ProducerDescriptor, ProducerId,
         QualifiedLocation, StoreDescriptor,
     },
 };
@@ -56,11 +56,13 @@ struct Cpu {
     sequence: u64,
 }
 
+type OverlayLookup<'a> = &'a dyn Fn(usize) -> Option<OccurrenceId>;
+
 struct Samples<'a> {
     domain: top_time::DomainId,
     rows: &'a [EvidenceRecord],
     // Cartridge pins use generation one throughout a continuous installation.
-    overlays: Option<&'a [EvidenceOrigin]>,
+    overlays: Option<OverlayLookup<'a>>,
     segment: ContinuitySegment,
 }
 
@@ -70,13 +72,12 @@ impl Samples<'_> {
         let EvidenceBacking::Physical(span) = row.backing else {
             return None;
         };
-        let ordinal = match self.overlays {
-            Some(origins) => origins.get(index)?.generation?,
-            None => 1,
-        };
-        let id = OccurrenceId {
-            segment: self.segment,
-            ordinal,
+        let id = match self.overlays {
+            Some(lookup) => lookup(index)?,
+            None => OccurrenceId {
+                segment: self.segment,
+                ordinal: 1,
+            },
         };
         let pc = row.logical & 0xff_ffff;
         view.location_scope(row.part.event.producer, pc, span, id)
@@ -249,6 +250,14 @@ impl Log {
         self.overflow = 0;
     }
 
+    pub(crate) fn overlay_segments(
+        &mut self,
+        first: ContinuitySegment,
+        current: ContinuitySegment,
+    ) {
+        self.recorder.overlay_segments(first, current);
+    }
+
     pub(crate) fn snapshot(&self) -> NeoGeoEdges {
         NeoGeoEdges {
             edges: self.recorder.edges().copied().collect(),
@@ -357,7 +366,7 @@ impl Log {
     pub(crate) fn retain(
         &mut self,
         rows: &[EvidenceRecord],
-        overlays: Option<&[EvidenceOrigin]>,
+        overlays: Option<OverlayLookup<'_>>,
         cut: Time,
         clock: &impl Timebase,
     ) {

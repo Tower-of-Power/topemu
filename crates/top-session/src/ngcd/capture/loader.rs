@@ -215,6 +215,15 @@ mod tests {
         assert!(named(&capture));
         capture.clear().unwrap();
         assert!(!named(&capture));
+
+        // With provenance active a CDL restart keeps observing the same
+        // request, but clearing provenance starts a new overlay segment.
+        capture.boundary(0, call);
+        capture.load_entry(call.pc, 0x80, &ram);
+        capture.analysis(Time::ngcd(0), true, true).unwrap();
+        assert!(named(&capture));
+        capture.clear().unwrap();
+        assert!(!named(&capture));
     }
 
     #[test]

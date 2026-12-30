@@ -31,6 +31,7 @@ pub mod lynx;
 mod mcd;
 mod md;
 mod mld;
+mod neo_video;
 pub mod neogeo;
 pub mod nes;
 pub use mld::{

@@ -629,7 +629,7 @@ pub(crate) const TOOLS: &[Tool] = &[
         "memory.svp_read",
         "Read physical bytes on an SVP cartridge without accessing a port.",
         &[
-            Param::new("store", Kind::Text, "iram, irom, cart, data or dram.").required(),
+            Param::new("store", Kind::Text, "iram, irom, cart, ram0, ram1, data or dram.").required(),
             Param::new("offset", Kind::Integer, "Byte offset from store start, default 0."),
             Param::new("length", Kind::Integer, "Bytes, 1 to 65536 (default 16)."),
         ],
@@ -1399,11 +1399,11 @@ pub(crate) const TOOLS: &[Tool] = &[
     ),
     tool(
         "lspc.hit_test",
-        "Reconstruct a native Neo Geo pixel from the current cut, in paint order.",
+        "Inspect a native Neo Geo pixel or trace the last published winner to its writers.",
         &[
             Param::new("x", Kind::Integer, "Native column, 0 to 319.").required(),
             Param::new("y", Kind::Integer, "Native row, 0 to 223 NTSC or 255 PAL.").required(),
-            Param::new("mode", Kind::Text, "Only snapshot (default). No historical fetch trace."),
+            Param::new("mode", Kind::Text, "snapshot (default) or historical (alias history). Enable memory.track_writers before running."),
         ],
         lspc::hit_test,
     ),

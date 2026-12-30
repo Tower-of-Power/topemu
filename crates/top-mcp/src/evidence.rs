@@ -158,7 +158,9 @@ fn freeze_overlays(
             let id = image.generation.occurrence;
             bytes = bytes.saturating_add(image.bytes.len());
             if bytes > MAX_IMAGES
-                || id.segment != history.segment
+                // Ordinals remain unique when transfer recording restarts
+                // during the same CDL selection.
+                || id.segment > history.segment
                 || span.start >= span.end
                 || span.end - span.start != image.bytes.len() as u64
                 || !input
@@ -807,13 +809,12 @@ impl Prefix {
                 continue;
             };
             let producer = record.part.event.producer;
-            let unit = self
+            let desc = self
                 .producers
                 .iter()
                 .find(|p| p.id == producer)
-                .expect("validated producer")
-                .unit
-                .get();
+                .expect("validated producer");
+            let unit = desc.unit.get();
             for start in span.start..span.end {
                 let position = u64::from(record.part.byte) + (start - span.start);
                 let mut flags = match record.kind {
@@ -828,7 +829,7 @@ impl Prefix {
                     EvidenceKind::Cycle { .. } => continue,
                 };
                 let logical = origin.mapping_revision.and_then(|revision| {
-                    let index = record.logical.checked_add(position / u64::from(unit))?;
+                    let index = logical_index(record, desc, position)?;
                     let lane = u8::try_from(position % u64::from(unit)).ok()?;
                     Some((revision, index, lane))
                 });
@@ -860,6 +861,22 @@ impl Prefix {
         }
         pages
     }
+}
+
+fn logical_index(record: &EvidenceRecord, desc: &ProducerDescriptor, position: u64) -> Option<u64> {
+    let index = record
+        .logical
+        .checked_add(position / u64::from(desc.unit.get()))?;
+    // The SSP1601 program counter wraps independently of its wider PM cursors.
+    Some(
+        if matches!(desc.kind, ProducerKind::Cpu { isa: "ssp1601" })
+            && matches!(record.kind, EvidenceKind::Instruction { .. })
+        {
+            index & 0xffff
+        } else {
+            index
+        },
+    )
 }
 
 fn producer_json(p: &ProducerDescriptor) -> Value {
@@ -1871,7 +1888,7 @@ fn prefix_observed_claims(prefix: &Prefix) -> Vec<ObservedClaim> {
                 EvidenceKind::Cycle { .. } => continue,
             };
             let logical = origin.mapping_revision.and_then(|mapping_revision| {
-                let index = record.logical.checked_add(position / unit)?;
+                let index = logical_index(record, desc, position)?;
                 let lane = u8::try_from(position % unit).ok()?;
                 Some(LogicalAlias {
                     mapping_revision,

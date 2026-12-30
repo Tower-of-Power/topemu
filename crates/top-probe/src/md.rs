@@ -31,10 +31,6 @@ use alloc::{format, string::String, vec::Vec};
 /// Debugger namespace for named ports without a backing memory plane.
 pub const PORTS: top_host_api::evidence::StoreId = top_host_api::evidence::StoreId(64);
 
-/// SSP1601 program windows in the debugger's symbol namespace.
-pub const SVP_IRAM: top_host_api::evidence::StoreId = top_host_api::evidence::StoreId(65);
-pub const SVP_IROM: top_host_api::evidence::StoreId = top_host_api::evidence::StoreId(66);
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Board {
     pub cd: bool,

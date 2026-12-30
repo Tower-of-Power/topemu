@@ -10,28 +10,26 @@
 //! Translate these IDs before validating a name to reject cross-board aliases.
 //!
 //! References (local contracts, high confidence):
-//! - `top-bus/src/observe.rs:123-133,169-183`, `top-session/src/debug/md_dma.rs:45-49`
-//! - `top-session/src/mdcd/debug/cdl.rs:45-56` (CD dictionary)
+//! - `top-bus/src/observe.rs:128-137,173-187,288-295`, `top-session/src/debug/md_dma.rs:45-49`
+//! - `top-session/src/mdcd/debug/cdl.rs:48-59` (CD dictionary)
 //! - `top-session/src/mars_debug/dma.rs:102-112` (DREQ FIFO and COMM)
 //! - `top-core/src/x32cd/debugger.rs:36-46,65-95`, `top-mcd/src/bios.rs:10`,
 //!   `top-core/src/mcd/pcm.rs:14,67`
-//! - `top-host-api/src/debug/family/md.rs:262-273` (SVP storage order)
+//! - `top-host-api/src/debug/family/md.rs:267-278` (SVP storage order)
 
 use super::{MlbLabel, parse, write};
 use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
 use top_bus::observe::{StoreId, mars, mcd};
 
-pub const BIOS: StoreId = StoreId(20);
-pub const PRG: StoreId = StoreId(21);
-pub const WORD: StoreId = StoreId(22);
-pub const PCM: StoreId = StoreId(23);
-pub const BRAM: StoreId = StoreId(24);
-pub const IRAM: StoreId = StoreId(25);
-pub const IROM: StoreId = StoreId(26);
-pub const RAM0: StoreId = StoreId(27);
-pub const RAM1: StoreId = StoreId(28);
-pub const DRAM: StoreId = StoreId(29);
+pub use top_bus::observe::svp::{DRAM, IRAM, IROM, RAM0, RAM1};
 
+// Internal CD label keys follow the native SVP stores. The public CD
+// dictionary overlaps cartridge 32X and is translated by mega_cd_key.
+pub const BIOS: StoreId = StoreId(25);
+pub const PRG: StoreId = StoreId(26);
+pub const WORD: StoreId = StoreId(27);
+pub const PCM: StoreId = StoreId(28);
+pub const BRAM: StoreId = StoreId(29);
 pub const BACKUP: StoreId = StoreId(30);
 
 /// Translate an installed standalone Mega CD store to its canonical label key.

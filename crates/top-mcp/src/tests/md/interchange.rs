@@ -278,9 +278,10 @@ fn md_mlb_store_only_rejects_generation_selectors_before_replacing_labels() {
 #[test]
 fn md_mlb_scoped_svp_labels_require_the_matching_program_window() {
     let mut server = open("svp-irom");
-    for (address, space) in [(0, "SvpIram"), (0xfc00, "SvpIrom")] {
+    for (address, store, space) in [(0, 20, "SvpIram"), (0xfc00, 21, "SvpIrom")] {
         let query = json!({"cpu":"ssp1601","address":address});
         let window = call(&mut server, "symbols.scope", query).unwrap();
+        assert_eq!(window["scope"]["store"], store);
         let mut export =
             json!({"cpu":"ssp1601","scope":window["scope"],"format":"mlb","space":space});
         let mut load = export.clone();
@@ -299,7 +300,7 @@ fn md_mlb_scoped_svp_labels_require_the_matching_program_window() {
 #[test]
 fn md_mlb_physical_round_trip_is_bounded_and_transactional() {
     let mut server = open("svp-irom");
-    let mut export = json!({"format":"mlb","space":"SvpIrom","scope":{"store":26}});
+    let mut export = json!({"format":"mlb","space":"SvpIrom","scope":{"store":21}});
     let mut load = export.clone();
     load["input"] = json!("MdPrgRom:0000:Header\nSvpIrom:07FE-07FF:Last:note\n");
     let info = call(&mut server, "symbols.load", load.clone()).unwrap();

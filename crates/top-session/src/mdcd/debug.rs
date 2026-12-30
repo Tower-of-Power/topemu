@@ -43,7 +43,7 @@ use crate::{
     },
     system::{MdCdStaging, cd_outcome, stopped},
 };
-use top_host_api::MD_SSP1601;
+use top_host_api::{MD_SSP1601, MD_SSP1601_TRACE};
 use top_host_api::{MutationChange, MutationOrigin, TranscriptEntry, TranscriptView};
 
 const WORK_RAM_SPACE: AddressSpace = AddressSpace(7);
@@ -150,6 +150,7 @@ struct Traced {
 
 /// Instructions seen since the last commit.
 struct Capture {
+    svp: svp::Trace,
     origins: RefCell<crate::debug::md_evidence::Shadow>,
     lanes: core::cell::Cell<[Option<crate::debug::md_evidence::Opcode>; 3]>,
     config: TraceConfig,
@@ -162,6 +163,7 @@ struct Capture {
 impl Capture {
     fn new(config: TraceConfig) -> Self {
         Self {
+            svp: svp::Trace::default(),
             origins: RefCell::default(),
             lanes: core::cell::Cell::default(),
             config,
@@ -442,6 +444,9 @@ impl Observer for McdObserver {
     fn md_origin(&mut self, origin: top_core::observe::MdOrigin) {
         if let Some(capture) = &mut self.capture {
             let _ = capture.origins.get_mut().observe(origin, None);
+            if capture.config.cpus.contains(MD_SSP1601_TRACE) {
+                capture.svp.observe(origin);
+            }
         }
         if let Some(run) = &mut self.cdl {
             run.get_mut().origin(origin);
@@ -542,6 +547,7 @@ impl Observer for McdObserver {
 }
 
 pub(crate) struct CaptureMark {
+    svp: usize,
     origins: crate::debug::md_evidence::Shadow,
     lanes: [Option<crate::debug::md_evidence::Opcode>; 3],
     done: usize,
@@ -561,6 +567,7 @@ impl Rewind for McdObserver {
         (
             self.writers.as_ref().map(WordWriters::mark),
             self.capture.as_ref().map(|capture| CaptureMark {
+                svp: capture.svp.mark(),
                 origins: *capture.origins.borrow(),
                 lanes: capture.lanes.get(),
                 done: capture.done.len(),
@@ -580,6 +587,7 @@ impl Rewind for McdObserver {
             live.rewind(mark);
         }
         if let Some((live, mark)) = self.capture.as_mut().zip(capture.as_ref()) {
+            live.svp.rewind(mark.svp);
             *live.origins.get_mut() = mark.origins;
             live.lanes.set(mark.lanes);
             live.done.truncate(mark.done);
@@ -591,6 +599,7 @@ impl Rewind for McdObserver {
 }
 
 pub(crate) struct McdDebugger {
+    mappings: svp::Mappings,
     mutations: MutationLog,
     exec: Inspect<McdObserver>,
     equality: Option<Slot<CdMachine>>,
@@ -620,6 +629,7 @@ impl Default for McdDebugger {
         exec.stopping = true;
         Self {
             exec,
+            mappings: svp::Mappings::default(),
             mutations: MutationLog::default(),
             equality: None,
             trace: None,
@@ -674,6 +684,7 @@ impl McdDebugger {
         if let Some(trace) = &mut self.trace {
             self.trace_epoch = self.trace_epoch.wrapping_add(1);
             trace.clear(self.trace_epoch);
+            self.mappings = svp::Mappings::default();
             self.exec.obs.capture = Some(Capture::new(trace.config()));
         }
     }
@@ -689,6 +700,7 @@ impl McdDebugger {
         }
         self.trace =
             config.map(|config| TraceBuffer::new(config, self.trace_epoch, self.trace_seq));
+        self.mappings = svp::Mappings::default();
         self.exec.obs.capture = config.map(Capture::new);
     }
 
@@ -739,7 +751,13 @@ impl McdDebugger {
             .map(|entry| (system.debug_md_time(entry.start.at), entry))
             .collect();
         entries.sort_by_key(|(at, entry)| (at.edge, entry.slot));
+        let mut merge = capture.svp.merge(
+            &mut self.mappings,
+            self.trace_epoch,
+            system.debug_svp().map_or(0, |chip| chip.cart.len() as u64),
+        );
         for (cut, entry) in entries {
+            merge(trace, Some(cut.edge));
             let (bytes, len) = instruction_bytes(system, &entry);
             trace.record_md(
                 entry.start.lane,
@@ -757,6 +775,7 @@ impl McdDebugger {
                 },
             );
         }
+        merge(trace, None);
     }
 
     fn project(
@@ -909,6 +928,9 @@ pub(crate) fn play(
     }
     let equality = debug.equality.get_or_insert_with(|| system.slot());
     debug.exec.obs.probe_svp = debug.exec.obs.svp_rules().armed();
+    if let Some(log) = &mut debug.cdl {
+        log.seed(system);
+    }
     debug.exec.obs.cdl = debug
         .cdl
         .as_mut()
@@ -1598,7 +1620,7 @@ impl Probe for NativeSession<MdCd> {
     fn location(&self, source: SourceId) -> Result<Location, DebugError> {
         self.admit_debugger()?;
         if source == MD_SSP1601.source {
-            return Ok(svp::location(&self.md_svp()?));
+            return svp::location(&self.md_svp()?);
         }
         location(&self.system, slot(source)?)
     }
@@ -1733,7 +1755,10 @@ impl Probe for NativeSession<MdCd> {
 
     fn trace_cpus(&self) -> TraceCpuMask {
         if self.debugger_admitted() {
-            TraceCpuMask::BOTH.union(SUB_TRACE)
+            svp::supported(
+                TraceCpuMask::BOTH.union(SUB_TRACE),
+                self.system.debug_svp().is_some(),
+            )
         } else {
             TraceCpuMask::NONE
         }
@@ -1744,9 +1769,15 @@ impl Probe for NativeSession<MdCd> {
         TRACE
             .into_iter()
             .zip(CPUS)
+            .chain([(MD_SSP1601_TRACE, MD_SSP1601)])
             .filter(|&(mask, _)| supported.contains(mask))
             .map(|(mask, cpu)| (mask, cpu.name))
             .collect()
+    }
+
+    fn disassemble_trace(&self, entry: &TraceEntry) -> Option<String> {
+        svp::decode(entry)
+            .or_else(|| self.disassemble(entry.source, entry.pc, entry.instruction_bytes()))
     }
 
     fn trace_config(&self) -> Option<TraceConfig> {
@@ -1774,7 +1805,10 @@ impl Probe for NativeSession<MdCd> {
                 epoch: debug.trace_epoch,
                 ..TraceLogView::default()
             },
-            TraceBuffer::view,
+            |ring| TraceLogView {
+                contexts: debug.mappings.contexts.clone(),
+                ..ring.view()
+            },
         ))
     }
 

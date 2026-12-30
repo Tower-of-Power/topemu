@@ -237,13 +237,7 @@ fn check_mapped_mlb(md: &dyn top_host_api::MdProbeExt, store: StoreId, space: &s
     if top_probe::mlb::space_name(space).is_some_and(top_probe::mlb::is_bus) {
         return Ok(());
     }
-    // SSP1601 program windows have debugger IDs distinct from physical label IDs.
-    let key = match store {
-        top_probe::md::SVP_IRAM => top_probe::mlb::md::IRAM,
-        top_probe::md::SVP_IROM => top_probe::mlb::md::IROM,
-        _ => label_key(md, store)?,
-    };
-    top_probe::mlb::md::check(key, space).map_err(ToolError)
+    top_probe::mlb::md::check(label_key(md, store)?, space).map_err(ToolError)
 }
 
 /// A store alone is a physical annotation, never authority to name a CPU

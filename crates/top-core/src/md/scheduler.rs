@@ -586,6 +586,7 @@ impl Devices<2> for () {
 
 /// Local to one observed change. No phase or receipt enters the machine.
 pub(super) struct SvpEdge {
+    pub effects: [Option<obs::svp::Word>; 3],
     pub start: Option<u16>,
     pub retired: bool,
     pub handler: Option<u16>,
@@ -599,6 +600,20 @@ impl SvpEdge {
         // Discovery may already have executed this edge. The scheduler
         // marked it provisional before change(), so a pending Insn at T
         // replays exclusively to T. Retirement commits at T and needs T+1.
+        let Some(observer) = exec.exec.observer() else {
+            return;
+        };
+        if X::Obs::PHYSICAL_EVIDENCE && observer.wants_physical_evidence() {
+            if let Some(pc) = self.start {
+                observer.md_origin(obs::MdOrigin::SvpStart { at, pc });
+            }
+            for word in self.effects.into_iter().flatten() {
+                observer.md_origin(obs::MdOrigin::SvpWord { at, word });
+            }
+        }
+        if !observer.wants_svp_probes() || !exec.matching() {
+            return;
+        }
         let master = super::SSP1601_MASTER;
         if let Some(pc) = self.start {
             exec.probe(&ProbeEvent::Insn {
@@ -1570,8 +1585,8 @@ fn cpu_origin<X: Exec, const N: usize>(
         && matches!(req.master, MAIN | SOUND)
         && !matches!(req.kind, CycleKind::Pin | CycleKind::Iack)
         && (X::Obs::MARS_ORIGINS
+            || matches!(route.target, Target::Cartridge | Target::Svp)
             || ext.cd_boot().is_some()
-            || route.target == Target::Cartridge
             || req.master == MAIN && req.kind == CycleKind::Fetch)
     {
         use obs::{MdCartByte as Byte, mars};
@@ -1589,7 +1604,7 @@ fn cpu_origin<X: Exec, const N: usize>(
             ..*req
         };
         let lanes = match route.target {
-            Target::Cartridge => Some(ext.cart_origins(&mapped, req.addr)),
+            Target::Cartridge | Target::Svp => Some(ext.cart_origins(&mapped, req.addr)),
             // Writes are observed at storage_change, after the TAS gate.
             Target::WorkRam if X::Obs::MARS_ORIGINS && !req.kind.is_write() => {
                 Some([0, 1].map(|i| Byte::Storage(mars::WORK, (mapped.addr + i) & 0xffff)))
@@ -3717,7 +3732,7 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
             });
         self.extension
             .change(self.exec.exec.md_device_hooks(), &mut edges);
-        if X::OBSERVED && self.exec.matching() {
+        if X::OBSERVED {
             if let Some(svp) = edges.svp.take() {
                 svp.deliver(self.exec, edge);
             }

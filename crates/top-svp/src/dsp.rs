@@ -16,7 +16,10 @@
 //! `run_equals_single_edges_at_every_bound` and `split_rom_fetches_match_clock`
 //! compare requests, edge counts and state at scheduler cuts.
 
-use top_bus::CycleKind;
+use top_bus::{
+    CycleKind,
+    observe::svp::{self, Access, Word},
+};
 use top_time::Time;
 
 use crate::board::{admit, low};
@@ -24,6 +27,27 @@ use crate::state::{Descriptor, Phase, Pmc, PmcPhase};
 use crate::{
     Batch, ClockMultiplier, ConditionZero, DSP_TICKS, Event, Request, Resource, Scalars, Svp, word,
 };
+
+/// The ordinary grant closure erases all observation in the batch loop.
+pub(crate) trait Bus {
+    fn grant(&mut self, request: Request) -> bool;
+    fn word(&mut self, _word: Word) {}
+}
+impl<F: FnMut(Request) -> bool> Bus for F {
+    fn grant(&mut self, request: Request) -> bool {
+        self(request)
+    }
+}
+
+struct Observed<G, W>(G, W);
+impl<G: FnMut(Request) -> bool, W: FnMut(Word)> Bus for Observed<G, W> {
+    fn grant(&mut self, request: Request) -> bool {
+        self.0(request)
+    }
+    fn word(&mut self, word: Word) {
+        self.1(word);
+    }
+}
 
 const L: u16 = 0x1000;
 const Z: u16 = 0x2000;
@@ -464,6 +488,22 @@ impl Svp<'_> {
         overlay: bool,
         mut grant: impl FnMut(Request) -> bool,
     ) -> Event {
+        self.clock_bus(before, overlay, &mut grant)
+    }
+
+    /// One edge with successful fetches and data effects in application order.
+    /// A denied strobe emits nothing, even when an earlier operand succeeded.
+    pub fn clock_observed(
+        &mut self,
+        before: u64,
+        overlay: bool,
+        grant: impl FnMut(Request) -> bool,
+        observe: impl FnMut(Word),
+    ) -> Event {
+        self.clock_bus(before, overlay, &mut Observed(grant, observe))
+    }
+
+    fn clock_bus(&mut self, before: u64, overlay: bool, grant: &mut impl Bus) -> Event {
         if self.s.next >= before {
             return Event::Outside;
         }
@@ -472,7 +512,7 @@ impl Svp<'_> {
         if self.s.halted {
             return Event::Halted;
         }
-        match self.clock_edge(at, overlay, &mut grant) {
+        match self.clock_edge(at, overlay, grant) {
             Ok(event) => event,
             Err(Blocked::Bus(request)) => Event::Waiting(request),
             Err(Blocked::MissingIrom { address, kind }) => {
@@ -704,7 +744,7 @@ impl Svp<'_> {
         &mut self,
         at: Time,
         overlay: bool,
-        grant: &mut impl FnMut(Request) -> bool,
+        grant: &mut impl Bus,
     ) -> Result<Event, Blocked> {
         if self.s.pipe.left > 1 {
             self.s.pipe.left -= 1;
@@ -715,7 +755,7 @@ impl Svp<'_> {
                 if self.using_cartridge_boot() {
                     self.documented_boot();
                 } else {
-                    self.s.pc = self.program(0xfffc, CycleKind::Read, at, overlay, grant)?;
+                    self.s.pc = self.program(0xfffc, Some(Access::Read), at, overlay, grant)?;
                 }
                 self.boundary();
                 Ok(Event::Reset)
@@ -736,18 +776,18 @@ impl Svp<'_> {
             }
             Phase::Opcode => self.opcode(at, overlay, grant),
             Phase::Extension => {
-                self.s.pipe.operand = self.fetch_pc(at, overlay, grant)?;
+                self.s.pipe.operand = self.fetch_pc(Access::Extension, at, overlay, grant)?;
                 self.arm(Phase::Execute, 1);
                 self.execute(Op::decode(self.s.pipe.opcode), at, grant)
                     .map_err(Blocked::from)
             }
             Phase::Speculate => {
-                self.program(self.s.pc, CycleKind::Fetch, at, overlay, grant)?;
+                self.program(self.s.pc, None, at, overlay, grant)?;
                 let address = match Op::decode(self.s.pipe.opcode).form() {
                     Operand::Program(pointer) => {
                         let index = self.indirect(pointer, false);
-                        let address = self.data_word(index);
-                        self.put_data(index, address.wrapping_add(1));
+                        let address = self.data_word(index, grant);
+                        self.put_data(index, address.wrapping_add(1), grant);
                         address
                     }
                     _ => high(self.s.a),
@@ -762,7 +802,7 @@ impl Svp<'_> {
             Phase::ProgramData => {
                 self.s.pipe.operand = self.program(
                     self.s.pipe.program_address,
-                    CycleKind::Read,
+                    Some(Access::Read),
                     at,
                     overlay,
                     grant,
@@ -784,13 +824,8 @@ impl Svp<'_> {
     /// Opcode fetch, decode and, for one-slot forms, execution.
     #[inline(always)]
     #[allow(clippy::inline_always)] // Let the caller discard unused event payloads.
-    fn opcode(
-        &mut self,
-        at: Time,
-        overlay: bool,
-        grant: &mut impl FnMut(Request) -> bool,
-    ) -> Result<Event, Blocked> {
-        let opcode = self.fetch_pc(at, overlay, grant)?;
+    fn opcode(&mut self, at: Time, overlay: bool, grant: &mut impl Bus) -> Result<Event, Blocked> {
+        let opcode = self.fetch_pc(Access::Opcode, at, overlay, grant)?;
         self.s.pipe.opcode = opcode;
         let op = Op::decode(opcode);
         if self.s.st & 0x18 != 0 && !self.config.ignore_rb && op.uses_short(opcode) {
@@ -876,7 +911,7 @@ impl Svp<'_> {
         &mut self,
         at: Time,
         overlay: bool,
-        grant: &mut impl FnMut(Request) -> bool,
+        grant: &mut impl Bus,
     ) -> Result<Option<Event>, Blocked> {
         let pending = self.s.pending & 7;
         if self.s.st & IE == 0 || pending == 0 {
@@ -886,7 +921,7 @@ impl Svp<'_> {
         let line = pending.trailing_zeros().to_le_bytes()[0];
         let target = self.program(
             0xfffd + u16::from(line),
-            CycleKind::Read,
+            Some(Access::Read),
             at,
             overlay,
             grant,
@@ -900,11 +935,12 @@ impl Svp<'_> {
 
     fn fetch_pc(
         &mut self,
+        access: Access,
         at: Time,
         overlay: bool,
-        grant: &mut impl FnMut(Request) -> bool,
+        grant: &mut impl Bus,
     ) -> Result<u16, Blocked> {
-        let value = self.program(self.s.pc, CycleKind::Fetch, at, overlay, grant)?;
+        let value = self.program(self.s.pc, Some(access), at, overlay, grant)?;
         self.s.pc = self.s.pc.wrapping_add(1);
         Ok(value)
     }
@@ -912,21 +948,52 @@ impl Svp<'_> {
     fn program(
         &self,
         addr: u16,
-        kind: CycleKind,
+        access: Option<Access>,
         at: Time,
         overlay: bool,
-        grant: &mut impl FnMut(Request) -> bool,
+        grant: &mut impl Bus,
     ) -> Result<u16, Blocked> {
         let address = usize::from(addr);
+        let kind = if access == Some(Access::Read) {
+            CycleKind::Read
+        } else {
+            CycleKind::Fetch
+        };
+        let sample = |bus: &mut _, store, offset, data| {
+            // Speculative fetches arbitrate but supply no instruction bytes.
+            let Some(access) = access else { return data };
+            Bus::word(
+                bus,
+                Word {
+                    access,
+                    address: u32::from(addr),
+                    store,
+                    offset,
+                    data,
+                },
+            );
+            data
+        };
+        let offset = u32::from(addr) * 2;
         if addr < 0x0400 {
-            return Ok(word(self.iram.bytes(), address));
+            return Ok(sample(
+                grant,
+                Some(svp::IRAM),
+                offset,
+                word(self.iram.bytes(), address),
+            ));
         }
         if addr >= 0xfc00 {
             if let Some(irom) = self.irom.as_deref() {
-                return Ok(word(irom, address - 0xfc00));
+                return Ok(sample(
+                    grant,
+                    Some(svp::IROM),
+                    offset - 0x1f800,
+                    word(irom, address - 0xfc00),
+                ));
             }
             if let Some(value) = boot_word(addr) {
-                return Ok(value);
+                return Ok(sample(grant, None, 0, value));
             }
             if !overlay {
                 return Err(Blocked::MissingIrom {
@@ -949,16 +1016,16 @@ impl Svp<'_> {
                 at,
             },
         )?;
-        Ok(word(&self.rom, address))
+        Ok(sample(
+            grant,
+            (address * 2 + 1 < self.rom.len()).then_some(svp::PROGRAM),
+            offset,
+            word(&self.rom, address),
+        ))
     }
 
     /// Execute the instruction in the pipeline on one general edge.
-    fn execute(
-        &mut self,
-        op: Op,
-        at: Time,
-        grant: &mut impl FnMut(Request) -> bool,
-    ) -> Result<Event, Request> {
+    fn execute(&mut self, op: Op, at: Time, grant: &mut impl Bus) -> Result<Event, Request> {
         let crate::Pipeline {
             opcode, operand, ..
         } = self.s.pipe;
@@ -967,12 +1034,7 @@ impl Svp<'_> {
     }
 
     /// Retry the destination write of a load on one general edge.
-    fn complete_load(
-        &mut self,
-        op: Op,
-        at: Time,
-        grant: &mut impl FnMut(Request) -> bool,
-    ) -> Result<Event, Request> {
+    fn complete_load(&mut self, op: Op, at: Time, grant: &mut impl Bus) -> Result<Event, Request> {
         let (source, destination) = match op {
             Op::Load(source, destination) => (source, destination),
             Op::LoadProduct
@@ -1013,7 +1075,7 @@ impl Svp<'_> {
         opcode: u16,
         operand: u16,
         at: Time,
-        grant: &mut impl FnMut(Request) -> bool,
+        grant: &mut impl Bus,
     ) -> Result<Flow, Denied> {
         let denied = |request| Denied {
             phase: Phase::Execute,
@@ -1040,7 +1102,7 @@ impl Svp<'_> {
                 };
                 self.alu(alu, rhs);
             }
-            Op::Mac(mac) => self.mac(mac, opcode),
+            Op::Mac(mac) => self.mac(mac, opcode, grant),
             Op::Branch { call } => match self.condition(opcode) {
                 Some(true) => {
                     if call {
@@ -1076,7 +1138,7 @@ impl Svp<'_> {
         destination: Destination,
         value: u16,
         at: Time,
-        grant: &mut impl FnMut(Request) -> bool,
+        grant: &mut impl Bus,
     ) -> Result<Flow, Denied> {
         match destination {
             Destination::Reg(reg) => {
@@ -1093,9 +1155,9 @@ impl Svp<'_> {
             Destination::Pointer(index) => self.put_pointer(usize::from(index), value),
             Destination::Indirect(pointer) => {
                 let index = self.indirect(pointer, true);
-                self.put_data(index, value);
+                self.put_data(index, value, grant);
             }
-            Destination::Ram(index) => self.put_data(usize::from(index), value),
+            Destination::Ram(index) => self.put_data(usize::from(index), value, grant),
         }
         Ok(Flow::Retired)
     }
@@ -1124,16 +1186,16 @@ impl Svp<'_> {
         fetched: u16,
         blind: bool,
         at: Time,
-        grant: &mut impl FnMut(Request) -> bool,
+        grant: &mut impl Bus,
     ) -> Result<u16, Request> {
         Ok(match source {
             Operand::Reg(reg) => self.read_reg(reg, blind, at, grant)?,
             Operand::Pointer(index) => self.pointer(usize::from(index)),
             Operand::Indirect(pointer) => {
                 let index = self.indirect(pointer, false);
-                self.data_word(index)
+                self.data_word(index, grant)
             }
-            Operand::Ram(index) => self.data_word(usize::from(index)),
+            Operand::Ram(index) => self.data_word(usize::from(index), grant),
             Operand::Extension | Operand::Program(_) | Operand::AtAh => fetched,
             Operand::Imm(value) => u16::from(value),
         })
@@ -1144,7 +1206,7 @@ impl Svp<'_> {
         reg: u8,
         blind: bool,
         at: Time,
-        grant: &mut impl FnMut(Request) -> bool,
+        grant: &mut impl Bus,
     ) -> Result<u16, Request> {
         Ok(match reg {
             1 => self.s.x,
@@ -1165,7 +1227,7 @@ impl Svp<'_> {
         blind: bool,
         value: u16,
         at: Time,
-        grant: &mut impl FnMut(Request) -> bool,
+        grant: &mut impl Bus,
     ) -> Result<(), Request> {
         match reg {
             1 => self.s.x = value,
@@ -1202,11 +1264,25 @@ impl Svp<'_> {
         }
     }
 
-    fn data_word(&self, index: usize) -> u16 {
-        word(self.data.bytes(), index)
+    fn internal(index: usize, access: Access, data: u16) -> Word {
+        let address = u32::try_from(index).expect("nine-bit RAM index");
+        Word {
+            address,
+            access,
+            data,
+            store: Some(if index < 256 { svp::RAM0 } else { svp::RAM1 }),
+            offset: (address & 255) * 2,
+        }
     }
 
-    fn put_data(&mut self, index: usize, value: u16) {
+    fn data_word(&self, index: usize, grant: &mut impl Bus) -> u16 {
+        let value = word(self.data.bytes(), index);
+        grant.word(Self::internal(index, Access::Read, value));
+        value
+    }
+
+    fn put_data(&mut self, index: usize, value: u16, grant: &mut impl Bus) {
+        grant.word(Self::internal(index, Access::Write, value));
         let _ = self.data.set16w(index, value);
     }
 
@@ -1394,7 +1470,7 @@ impl Svp<'_> {
     /// \[1\]; ordering and N/Z behaviour are `consensus`.
     #[inline(always)]
     #[allow(clippy::inline_always)] // Keep the decoded operands in the DSP dispatch loop.
-    fn mac(&mut self, mac: Mac, opcode: u16) {
+    fn mac(&mut self, mac: Mac, opcode: u16, grant: &mut impl Bus) {
         let old = self.product();
         self.s.a = match mac {
             Mac::Add => self.s.a.wrapping_add(old),
@@ -1406,8 +1482,8 @@ impl Svp<'_> {
         let [_, lo] = opcode.to_be_bytes();
         let x = self.indirect(lo & 15, false);
         let y = self.indirect((lo >> 4) | 16, false);
-        self.s.x = self.data_word(x);
-        self.s.y = self.data_word(y);
+        self.s.x = self.data_word(x, grant);
+        self.s.y = self.data_word(y, grant);
     }
 }
 

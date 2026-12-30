@@ -77,6 +77,7 @@ enum ActiveSlot {
 }
 
 pub(super) struct Pass {
+    svp: super::svp::Trace,
     mask: u8,
     entries: Vec<StagedEntry>,
     active: [Option<ActiveSlot>; 2],
@@ -297,6 +298,16 @@ impl TraceBuffer {
         }
     }
 
+    pub(super) fn md_entry_mut(
+        &mut self,
+        seq: u64,
+    ) -> Option<(&mut TraceEntry, &mut Option<Lane>)> {
+        let oldest = self.entries.front()?.seq;
+        let offset = usize::try_from(seq.wrapping_sub(oldest)).ok()?;
+        let entry = self.entries.get_mut(offset)?;
+        (entry.seq == seq).then_some((entry, self.md_lanes.get_mut(offset)?))
+    }
+
     pub(crate) fn record(&mut self, mut entry: TraceEntry) {
         entry.seq = self.next_seq;
         self.next_seq = self.next_seq.wrapping_add(1);
@@ -455,6 +466,7 @@ impl MappedTrace {
 }
 
 pub(super) struct TraceLog {
+    svp: super::svp::Mappings,
     pub(super) ring: TraceBuffer,
     shadow: Shadow,
     in_flight: [Option<CarryTarget>; 2],
@@ -465,6 +477,7 @@ impl TraceLog {
     pub(super) fn new(config: TraceConfig, epoch: u64, next_seq: u64) -> Self {
         Self {
             ring: TraceBuffer::new(config, epoch, next_seq),
+            svp: super::svp::Mappings::default(),
             shadow: Shadow::default(),
             in_flight: [None; 2],
             scratch: Vec::new(),
@@ -481,6 +494,7 @@ impl TraceLog {
 
     pub(super) fn reconfigure(&mut self, config: TraceConfig, epoch: u64) -> bool {
         if self.ring.reconfigure(config, epoch) {
+            self.svp = super::svp::Mappings::default();
             self.in_flight = [None; 2];
             self.shadow = Shadow::default();
             true
@@ -491,11 +505,13 @@ impl TraceLog {
 
     pub(super) fn clear(&mut self, epoch: u64) {
         self.ring.clear(epoch);
+        self.svp = super::svp::Mappings::default();
         self.shadow = Shadow::default();
         self.in_flight = [None; 2];
     }
 
     pub(super) fn invalidate_origins(&mut self) {
+        self.svp.open = None;
         self.shadow = Shadow::default();
         self.in_flight = [None; 2];
     }
@@ -505,13 +521,17 @@ impl TraceLog {
     }
 
     pub(super) fn view(&self) -> TraceLogView {
-        self.ring.view()
+        TraceLogView {
+            contexts: self.svp.contexts.clone(),
+            ..self.ring.view()
+        }
     }
 
     pub(super) fn begin(&mut self) -> Pass {
         let mut entries = core::mem::take(&mut self.scratch);
         entries.clear();
         Pass {
+            svp: super::svp::Trace::default(),
             mask: self.config().cpus.bits(),
             entries,
             active: self.in_flight.map(|c| c.map(ActiveSlot::Carry)),
@@ -536,23 +556,9 @@ impl TraceLog {
         let mut staged_active: [Option<StagedActive>; 2] = [None; 2];
         for m in 0..2 {
             match pass.active[m] {
-                Some(ActiveSlot::Carry(mut carry)) => {
-                    if carry.dirty {
-                        self.apply_carry(carry);
-                        carry.dirty = false;
-                    }
-                    if let Some(entry) = self.entry_mut(carry.seq) {
-                        let master = u8::try_from(m).expect("CPU slot");
-                        top_up_bytes(
-                            |address| md_top_up_peek(system, master, address),
-                            master,
-                            entry.pc,
-                            &mut entry.bytes,
-                            &mut entry.len,
-                            carry.expected,
-                        );
-                    }
-                    next_in_flight[m] = Some(carry);
+                Some(ActiveSlot::Carry(carry)) => {
+                    let master = u8::try_from(m).expect("CPU slot");
+                    next_in_flight[m] = Some(self.retain_carry(carry, master, system));
                 }
                 Some(ActiveSlot::Staged {
                     index,
@@ -591,8 +597,14 @@ impl TraceLog {
             .sort_unstable_by_key(|e| (e.cut.edge, e.master, e.pass_ord));
 
         // 3. Assign monotonic sequence numbers and append to the bounded ring buffer.
+        let mut merge = pass.svp.merge(
+            &mut self.svp,
+            self.ring.epoch,
+            system.debug_svp().map_or(0, |chip| chip.cart.len() as u64),
+        );
         for staged in pass.entries.drain(..) {
-            let seq = self.next_seq();
+            merge(&mut self.ring, Some(staged.cut.edge));
+            let seq = self.ring.next_seq();
             let m = usize::from(staged.master);
             if let Some(active) = staged_active[m]
                 && active.ord == staged.pass_ord
@@ -623,33 +635,42 @@ impl TraceLog {
                 },
             );
         }
+        merge(&mut self.ring, None);
+        drop(merge);
         self.in_flight = next_in_flight;
         self.restore_scratch(pass.entries);
     }
 
-    fn apply_carry(&mut self, carry: CarryTarget) {
-        if let Some(lane) = self
-            .ring
-            .entries
-            .front()
-            .and_then(|first| carry.seq.checked_sub(first.seq))
-            .and_then(|i| usize::try_from(i).ok())
-            .and_then(|i| self.ring.md_lanes.get_mut(i))
-        {
-            *lane = carry.lane;
+    fn retain_carry(
+        &mut self,
+        mut carry: CarryTarget,
+        master: u8,
+        system: &System<Md>,
+    ) -> CarryTarget {
+        if carry.dirty {
+            self.apply_carry(carry);
+            carry.dirty = false;
         }
-        if let Some(entry) = self.entry_mut(carry.seq) {
+        if let Some((entry, _)) = self.ring.md_entry_mut(carry.seq) {
+            top_up_bytes(
+                |address| md_top_up_peek(system, master, address),
+                master,
+                entry.pc,
+                &mut entry.bytes,
+                &mut entry.len,
+                carry.expected,
+            );
+        }
+        carry
+    }
+
+    fn apply_carry(&mut self, carry: CarryTarget) {
+        if let Some((entry, lane)) = self.ring.md_entry_mut(carry.seq) {
+            *lane = carry.lane;
             entry.bank = lane_bank(carry.lane);
             entry.bytes = carry.bytes;
             entry.len = carry.len;
         }
-    }
-
-    fn entry_mut(&mut self, seq: u64) -> Option<&mut TraceEntry> {
-        let oldest = self.ring.entries.front()?.seq;
-        let offset = usize::try_from(seq.checked_sub(oldest)?).ok()?;
-        let entry = self.ring.entries.get_mut(offset)?;
-        (entry.seq == seq).then_some(entry)
     }
 
     fn restore_scratch(&mut self, mut buf: Vec<StagedEntry>) {
@@ -662,6 +683,7 @@ impl TraceLog {
 
 #[derive(Clone, Copy)]
 pub(super) struct TraceMark<M> {
+    svp: usize,
     base: M,
     entries_len: usize,
     active: [Option<ActiveSlot>; 2],
@@ -691,6 +713,7 @@ impl<O: Rewind, const REGISTERS: bool> Rewind for TraceObserver<'_, O, REGISTERS
         let pass = self.pass.get_mut();
         TraceMark {
             base: self.base.mark(),
+            svp: pass.svp.mark(),
             entries_len: pass.entries.len(),
             active: pass.active,
             finished_carry: pass.finished_carry,
@@ -702,6 +725,7 @@ impl<O: Rewind, const REGISTERS: bool> Rewind for TraceObserver<'_, O, REGISTERS
     fn rewind(&mut self, mark: &Self::Mark) {
         self.base.rewind(&mark.base);
         let pass = self.pass.get_mut();
+        pass.svp.rewind(mark.svp);
         pass.entries.truncate(mark.entries_len);
         pass.active = mark.active;
         pass.finished_carry = mark.finished_carry;
@@ -760,7 +784,11 @@ impl<O: Observer, const REGISTERS: bool> Observer for TraceObserver<'_, O, REGIS
     const MD_BYTES: bool = true;
     const PHYSICAL_EVIDENCE: bool = true;
     fn md_origin(&mut self, event: top_core::observe::MdOrigin) {
-        let _ = self.pass.get_mut().shadow.observe(event, None);
+        let pass = self.pass.get_mut();
+        if pass.mask & top_host_api::MD_SSP1601_TRACE.bits() != 0 {
+            pass.svp.observe(event);
+        }
+        let _ = pass.shadow.observe(event, None);
     }
 
     fn md_ram_write(&mut self, write: MdRamWrite) {
@@ -1000,6 +1028,20 @@ pub(crate) const fn convert_registers(sample: RegisterSample) -> TraceRegisters 
 pub(super) fn format_entry(entry: &TraceEntry, symbols: &Symbols) -> Option<String> {
     if entry.cut.domain != top_host_api::DomainId::Md {
         return None;
+    }
+    if entry.source == top_host_api::MD_SSP1601.source {
+        let instruction = super::svp::decode(entry).unwrap_or_else(|| "<incomplete>".into());
+        let bytes = entry
+            .instruction_bytes()
+            .iter()
+            .map(|b| alloc::format!("{b:02X}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        return Some(alloc::format!(
+            "@{} SSP1601 {:04X}  {bytes}  {instruction}",
+            entry.cut.edge,
+            entry.pc
+        ));
     }
     let cpu = match entry.source {
         M68K => Cpu::M68k,
