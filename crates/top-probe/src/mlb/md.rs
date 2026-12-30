@@ -5,15 +5,15 @@
 //! zero in one physical store, including the SSP1601's word-addressed memories.
 //! No bus mirrors, cartridge headers, Word RAM views or active framebuffer
 //! selectors participate. Shared stores keep their identity on combined boards.
-//! The cartridge and combined boards use the canonical keys below. Standalone
-//! Mega CD has its own dictionary for stores 9–14. Translate those IDs
-//! before validating the name, so one board never accepts another's aliases.
+//! Cartridge 32X uses its adapter keys directly. Both CD boards keep the
+//! CD dictionary at 9–14. On 32X CD, adapter storage follows Word RAM.
+//! Translate these IDs before validating a name to reject cross-board aliases.
 //!
 //! References (local contracts, high confidence):
 //! - `top-bus/src/observe.rs:123-133,169-183`, `top-session/src/debug/md_dma.rs:45-49`
-//! - `top-session/src/mdcd/debug/cdl.rs:44-68` (standalone CD dictionary)
+//! - `top-session/src/mdcd/debug/cdl.rs:44-55` (CD dictionary)
 //! - `top-session/src/mars_debug/dma.rs:102-112` (DREQ FIFO and COMM)
-//! - `top-session/src/x32cd/debug.rs:19-44`, `top-mcd/src/bios.rs:10`,
+//! - `top-core/src/x32cd/debugger.rs:36-46,65-95`, `top-mcd/src/bios.rs:10`,
 //!   `top-core/src/mcd/pcm.rs:14,67`
 //! - `top-host-api/src/debug/family/md.rs:260-271` (SVP storage order)
 
@@ -35,7 +35,6 @@ pub const DRAM: StoreId = StoreId(29);
 pub const BACKUP: StoreId = StoreId(30);
 
 /// Translate an installed standalone Mega CD store to its canonical label key.
-/// The cartridge 32X and 32X CD retain their original keys for 9–19.
 #[must_use]
 pub fn mega_cd_key(store: StoreId) -> Option<StoreId> {
     Some(match store {
@@ -49,6 +48,17 @@ pub fn mega_cd_key(store: StoreId) -> Option<StoreId> {
         _ if (2..=8).contains(&store.0) => store,
         _ => return None,
     })
+}
+
+/// Invert the combined board's adapter relocation. The label-only FIFO
+/// and COMM follow the two SH-2 data arrays in the same order as on 32X.
+#[must_use]
+pub fn x32cd_key(store: StoreId) -> Option<StoreId> {
+    if store.0 <= mcd::WORD.0 {
+        return mega_cd_key(store);
+    }
+    let local = StoreId(store.0 - (mcd::WORD.0 + 1 - mars::SDRAM.0));
+    (local.0 <= mars::COMM.0).then_some(local)
 }
 
 pub const DOMAINS: &[(StoreId, &str)] = &[
@@ -188,8 +198,13 @@ mod tests {
             (mcd::WORD, WORD),
         ] {
             assert_eq!(mega_cd_key(physical), Some(key));
+            assert_eq!(x32cd_key(physical), Some(key));
             assert_eq!(mega_cd_key(key), None);
         }
+        for id in 15..=25 {
+            assert_eq!(x32cd_key(StoreId(id)), Some(StoreId(id - 6)));
+        }
+        assert_eq!(x32cd_key(StoreId(26)), None);
         for (store, space) in [
             (mars::FIFO, "McdBios"),
             (mars::COMM, "McdPrgRam"),

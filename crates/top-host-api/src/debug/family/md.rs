@@ -371,10 +371,9 @@ pub trait MdProbeExt: Probe {
         Err(DebugError::Unsupported)
     }
 
-    /// Standalone Mega CD assigns 9–14 to CD stores. On 32X CD these
-    /// IDs keep their cartridge 32X meanings.
-    fn md_uses_cd_dictionary(&self) -> bool {
-        false
+    /// Map a physical store in the board's dictionary to its MLB label key.
+    fn md_label_key(&self, store: crate::evidence::StoreId) -> Option<crate::evidence::StoreId> {
+        Some(store)
     }
 
     /// Length of an installed physical store for label interchange.

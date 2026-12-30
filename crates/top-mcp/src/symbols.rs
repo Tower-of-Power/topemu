@@ -197,11 +197,8 @@ pub(crate) fn checked_scope(session: &mut Session, args: &Args) -> Result<Bindin
 }
 
 fn label_key(md: &dyn top_host_api::MdProbeExt, store: StoreId) -> Result<StoreId> {
-    if md.md_uses_cd_dictionary() {
-        return top_probe::mlb::md::mega_cd_key(store)
-            .ok_or_else(|| ToolError::new("Invalid standalone Mega CD store."));
-    }
-    Ok(store)
+    md.md_label_key(store)
+        .ok_or_else(|| ToolError::new("Invalid physical store for this MD board."))
 }
 
 /// A store alone is a physical annotation, never authority to name a CPU

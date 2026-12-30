@@ -115,11 +115,16 @@ pub struct S32xDebugView {
     pub sh_transaction: top_bus::Transaction,
 }
 impl super::XIsland {
-    pub(crate) fn debug_store(&self, id: top_bus::observe::StoreId) -> Option<&[u8]> {
+    pub(crate) fn debug_adapter_store<'a>(
+        &'a self,
+        id: top_bus::observe::StoreId,
+        overlay: &'a [u8],
+    ) -> Option<&'a [u8]> {
         use top_bus::observe::mars;
         match id {
             mars::SDRAM => Some(self.debug_sdram()),
             mars::PALETTE => Some(self.debug_palette()),
+            mars::VECTOR => Some(overlay),
             _ => {
                 let index =
                     |stores: [top_bus::observe::StoreId; 2]| stores.iter().position(|&s| s == id);
@@ -251,8 +256,7 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
             mars::WORK => Some(self.work_ram()),
             mars::SOUND => Some(self.sound_ram()),
             mars::SRAM => m.md.debug_cart_sram(),
-            mars::VECTOR => Some(m.slot.harness.overlay.as_ref()),
-            _ => x.debug_store(id),
+            _ => x.debug_adapter_store(id, m.slot.harness.overlay.as_ref()),
         }
     }
 

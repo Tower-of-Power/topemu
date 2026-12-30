@@ -285,7 +285,7 @@ session.close      {"session":"ref"}
 | Picture | `video.screenshot` (PNG, with optional `crop`, `scale`, `grid`), `video.analyze`, `video.export_frame` (PPM), `video.lspc` (passive Neo Geo LSPC counters) |
 | Neo Geo CD | `ngcd.state` (controller and DMA starts), `ngcd.overlays` (retained RAM generations) |
 | Neo Geo video | `lspc.inspect`, `lspc.hit_test`, `lspc.sprites`, `lspc.fix`, `lspc.palette`, `lspc.writes` |
-| Neo Geo sound | `ym2610.inspect`, `ym2610.send_command`, `ym2610.hold_68000`, `ym2610.reset_sound`, `ym2610.vgm` |
+| Neo Geo sound | `ym2610.inspect`, `ym2610.send_command`, `ym2610.hold_68000`, `ym2610.reset_sound`, `ym2610.provenance`, `ym2610.vgm` |
 | Audio | `audio.status`, `audio.capture`, `audio.clear`, `audio.analyze`, `audio.export_wav` |
 | Side-by-side compare | `compare.step`, `compare.frames`, `compare.audio`, `compare.filmstrip`, `compare.find_frame`, `compare.pixel`, `compare.palette` |
 | States | `state.save`, `state.list`, `state.load` |
@@ -825,6 +825,62 @@ bytes and the NMI gate, and leaves the Z80 released. It preserves the
 68000, its hold and the injection log. Other systems and sessions under
 an integrity claim refuse the tools.
 
+### YM2610 command provenance
+
+On AES, MVS and Neo Geo CD, start capture before the 68000 posts a
+command. All actions require debugger access and leave time unchanged.
+
+```text
+ym2610.provenance {"action":"start"}
+run.step_frames {"frames":1}
+ym2610.provenance {"action":"status"}
+ym2610.provenance {"action":"events","command":90,"limit":32}
+ym2610.provenance {"action":"stop"}
+ym2610.provenance {"action":"writes","bank":1,"reg":1}
+ym2610.provenance {"action":"clear"}
+```
+
+`start` replaces the log, `stop` freezes it and `clear` discards it.
+A state load or integrity claim discards it too. Capture is independent
+of VGM export. Each event has a capture-local `sequence` and an absolute
+board `tick` in `tick_hz`. The `epoch` is the sequence of a 68000
+`command_post` at `$320000`. Filter by that number to distinguish repeated
+posts of the same `command` byte.
+
+* `nmi_enabled` describes the gate at the post. `nmi_raised` and
+  `nmi_accepted` match by hardware edge ID within a sound reset interval.
+  The acceptance row gives both the input `sample_tick` and commit `tick`.
+  Opening the gate can raise a pending cartridge command. An overwrite
+  can leave the original edge in flight while port `$00` reads a newer byte.
+* A matching `command_read` makes the pending epoch active. `ym_select`
+  and `ym_write` identify address and data strobes at `$04/$05` (bank 0)
+  and `$06/$07` (bank 1). The active epoch gives temporal context only.
+  The driver may also be doing periodic work. A reply via `$0C` keeps
+  its own epoch when the 68000 polls `$320000`. `reply_sequence` identifies
+  the observed reply post.
+* `producer_pc` is logical. `physical_pc` is the byte offset in
+  `producer_context.store` sampled at opcode fetch. The context includes
+  cartridge slot and bank or CD overlay `segment` and `ordinal`.
+  Missing fetch evidence, including exhaustion of the CD evidence prefix,
+  leaves the context absent and increments `unqualified`.
+
+`events` and `writes` accept `command`, `epoch`, `after` (exclusive sequence),
+`offset` (default 0) and `limit` (1–512, default 128). `writes` selects
+resolved data writes. A `bank` or `reg` filter also restricts results to
+these writes. Use `next_offset` on a frozen log or pass `last_sequence`
+as `after` while recording. Check `oldest` for a skipped prefix.
+
+The newest 8,192 rows survive. `evicted` counts displaced rows and
+`post_evicted` flags a reference to a displaced post. The pass journal
+holds 16,384 sound facts. Excess facts increment `lost` and break the
+chain. Either loss sets `truncated`. `pending` shows an unconsumed post,
+`overwritten` counts replacements and `active` identifies the latest
+observed consumption. `gaps` counts mid-run starts (`pre_capture`), resets,
+host injections and journal gaps. Unpaired reads and writes have a null
+epoch and increment `unmatched_reads` or `unmatched_writes`. `unmatched_nmis`
+counts acceptances without an observed source. `disabled_posts` counts
+posts with the gate closed. The Z80 can still poll the latch.
+
 ### YM2610 register capture
 
 On AES, MVS and Neo Geo CD, `ym2610.vgm` shares the debugger's capture
@@ -1163,27 +1219,26 @@ symbols.load   {"format":"mlb","scope":{"store":14},"space":"McdWordRam","input"
 symbols.export {"format":"mlb","scope":{"store":14},"space":"McdWordRam"}
 ```
 
-The 32X and 32X CD use the following IDs. Base MD and SVP only expose
-the stores installed on the selected board.
+Use the physical store IDs for the selected board. A dash means the
+board has no such domain. Only installed stores accept labels.
 
-| Physical store IDs | MLB memory types in the same order |
-| --- | --- |
-| 2, 3, 4 | `MdPrgRom`, `MdWorkRam`, `MdSoundRam` |
-| 5, 6, 7 | `MdVram`, `MdCram`, `MdVsram` |
-| 8 | `MdSaveRam` |
-| 9, 10, 11, 12 | `MarsSdram`, `MarsFramebuffer0`, `MarsFramebuffer1`, `MarsPalette` |
-| 13, 14, 15 | `MarsVectorRom`, `MarsMasterBootRom`, `MarsSlaveBootRom` |
-| 16, 17 | `MarsMasterDataArray`, `MarsSlaveDataArray` |
-| 18, 19 | `MarsDreqFifo`, `MarsComm` |
-| 20, 21, 22, 23, 24 | `McdBios`, `McdPrgRam`, `McdWordRam`, `McdPcmRam`, `McdBackupRam` |
-| 25, 26, 27, 28, 29 | `SvpIram`, `SvpIrom`, `SvpRam0`, `SvpRam1`, `SvpDram` |
+| MD, SVP or cartridge 32X | Mega CD | 32X CD | MLB memory types in the same order |
+| --- | --- | --- | --- |
+| 2, 3, 4 | 2, 3, 4 | 2, 3, 4 | `MdPrgRom`, `MdWorkRam`, `MdSoundRam` |
+| 5, 6, 7 | 5, 6, 7 | 5, 6, 7 | `MdVram`, `MdCram`, `MdVsram` |
+| 8 | 8 | 8 | `MdSaveRam` |
+| — | 9, 10, 11 | 9, 10, 11 | `McdBios`, `McdPrgRam`, `McdBackupRam` |
+| — | 12, 13, 14 | 12, 13, 14 | `McdPcmRam`, `McdBackupCart`, `McdWordRam` |
+| 9, 10, 11, 12 | — | 15, 16, 17, 18 | `MarsSdram`, `MarsFramebuffer0`, `MarsFramebuffer1`, `MarsPalette` |
+| 13, 14, 15 | — | 19, 20, 21 | `MarsVectorRom`, `MarsMasterBootRom`, `MarsSlaveBootRom` |
+| 16, 17 | — | 22, 23 | `MarsMasterDataArray`, `MarsSlaveDataArray` |
+| 18, 19 | — | 24, 25 | `MarsDreqFifo`, `MarsComm` |
+| 25, 26, 27, 28, 29 | 25, 26, 27, 28, 29 | — | `SvpIram`, `SvpIrom`, `SvpRam0`, `SvpRam1`, `SvpDram` |
 
 Offsets start at physical byte zero, including each SSP1601 bank. Word RAM
 uses the full physical array, independent of the current bank or owner.
-Standalone Mega CD uses its native CDL dictionary for stores 9–14.
-In order, these are `McdBios`, `McdPrgRam`, `McdBackupRam`, `McdPcmRam`,
-`McdBackupCart` (optional backup cartridge) and `McdWordRam`. On 32X CD,
-Word RAM uses store 22 and store 14 is the master SH-2 boot ROM.
+Both CD boards use store 14 for Word RAM. On 32X CD the adapter stores
+follow it, with label-only IDs 24 and 25 for the FIFO and COMM ports.
 The name must match the installed board even where IDs overlap.
 A disc boot without a cartridge cannot accept program labels. An absent IROM cannot accept IROM labels.
 The session checks the installed storage, domain and inclusive end before
@@ -1489,7 +1544,34 @@ execution. PC-relative instructions therefore show their bytes and mnemonic
 with an unresolved operand. An absolute address encoded in the instruction
 remains visible.
 
-#### Mega CD Word RAM
+#### Exact 32X CD physical coverage
+
+With the Exact profile, `cdl.start {}` collects all five CPUs. Use the
+`cpu` option to select one. The two device producers remain active either
+way. Use `version: 2` for `cdl.get`, `cdl.export` and `disasm.analyze`.
+The capture ends at the debugger's exclusive cut, including when a Sub
+68000 breakpoint falls between MD ticks. `cdl.stop` pins the view for
+later export.
+
+The producer IDs below are local to the combined board. Main 68000, Z80,
+Sub 68000, CDC DMA and stamp ASIC keep their Mega CD IDs 1 through 5.
+Master and slave SH-2 use 6 and 7 respectively.
+
+| Store IDs | Physical bytes |
+|---|---|
+| 2, 8 | Mode 1 cartridge program and parallel SRAM when installed |
+| 3, 4 | Work RAM and Sound RAM |
+| 9, 10, 11, 12 | CD BIOS, PRG RAM, internal BRAM and PCM RAM |
+| 14 | Word RAM in 2M order |
+| 15 | Shared 32X SDRAM |
+| 16, 17, 18 | Framebuffer pages 0 and 1, then palette |
+| 19, 20, 21 | 68000 vector ROM, master and slave SH-2 boot ROMs |
+| 22, 23 | Master and slave SH-2 data arrays |
+
+For example, to inspect master SH-2 accesses to shared SDRAM, use
+`cdl.get {"version":2,"filter":{"producer":6,"store":15}}`.
+
+#### Mega CD and Exact 32X CD Word RAM
 
 Use physical byte offsets from 0 through 262143 for both CDL v2 store 14
 and the memory named `Word RAM (physical)`. The store uses 2M order throughout
@@ -1790,8 +1872,8 @@ These exports hold bytes and code from the game. Do not commit or publish them.
 ##### BizHawk GEN file
 
 Use `cdl.export` during logging or after `cdl.stop` on standalone Mega Drive
-(including SVP cartridges), cartridge 32X or Mega CD Mode 1. Omit `path` for the report
-alone. As with Mesen, the file is a single selection without pagination.
+(including SVP cartridges), cartridge 32X, or a Mode 1 cartridge on Mega CD
+or Exact 32X CD. Omit `path` for the report alone. As with Mesen, the file is a single selection without pagination.
 
 ```json
 {"version":2,"format":"bizhawk","path":"/tmp/game.cdl"}
@@ -1829,11 +1911,11 @@ Only retained bus source lanes sampled since start or clear count. Internal
 VDP copy and fill have no GEN source. `snapshot.losses` reports unavailable
 DMA capture, ring loss, unmapped sources and cartridge overflow. Ring loss
 counts cover the current provenance segment, which can predate logging.
-Cartridge 32X reports unavailable VDP bus DMA in `losses`. Its SH-2 DMAC
-and DREQ records have no GEN flag. Mega CD exports only the shared CPU
-and cartridge domains. The sub 68000 and expansion stores have no GEN roles.
-A disc-only capture lacks the required cartridge block. The 32X CD supports
-the physical labels above but has no native CDL capture.
+Expansion captures report unavailable VDP bus DMA in `losses`. SH-2 DMAC
+and DREQ records have no GEN flag. Mega CD and Exact 32X CD export only
+the shared Mega Drive domains. The sub 68000, SH-2s, CD devices and
+expansion stores have no GEN roles. A disc-only capture lacks the required
+cartridge block.
 
 ##### Immutable source layout (`topemu.layout/1`)
 
@@ -1992,7 +2074,7 @@ require a game started with Accurate. The available tools depend on the system.
 | Master System, Game Gear, Jaguar | Breakpoints, watchpoints and steps. No trace or code and data log. |
 | Mega CD | The main 68000, Z80 and sub 68000 support breakpoints, watchpoints, instruction and field steps, trace and RAM writes. Physical CDL v2 covers all three CPUs, Word RAM and its device writers. Mode 1 cartridges support BizHawk GEN export for the shared Mega Drive domains. Mega LD has no debugger. |
 | 32X cartridge | Registers, current instruction, storage reads, disassembly, breakpoints, read and write watchpoints and instruction steps on the Main 68000, Z80 and both SH-2s. Bounded instruction trace on any set of the four. Memory writes to SDRAM and the frame buffer page being drawn. Physical code and data log, DREQ FIFO and SH-2 DMAC provenance. |
-| 32X CD | Breakpoints, read and write watchpoints and steps on the main 68000, Z80, sub 68000 and both SH-2s. Bounded instruction trace on any set of the five. A cache miss can stop on a neighbouring address as the processor fills a 16-byte line. Integrity mode and CartFX-HUR disable the probe. Only physical Sub 68000 PRG RAM accepts writes. No code and data log. |
+| 32X CD | Breakpoints, read and write watchpoints and steps on the main 68000, Z80, sub 68000 and both SH-2s. Bounded instruction trace on any set of the five. A cache miss can stop on a neighbouring address as the processor fills a 16-byte line. Integrity mode and CartFX-HUR disable the probe. Only physical Sub 68000 PRG RAM accepts writes. Exact supports physical CDL v2 on all five CPUs and Word RAM device writers. |
 | SNES | S-CPU and SPC700: breakpoints, watchpoints, steps, trace, code and data log, except `line`, `beam` and `source` steps. Cartridge processors: execution breakpoints on all but the SGB's, steps on the DSP-n, Cx4 and ST018, `run_to` also on the Super FX, and trace on the SA-1. |
 | NES, Famicom Disk System | Breakpoints, watchpoints, steps, trace, code and data log. A memory write needs the processor between instructions, so step one instruction first. |
 | 3DO | The ARM60 and the DSPP: breakpoints, watchpoints, steps, disassembly, trace, code and data log, last writer, memory writes, memory search and freezes. No conditions. DSPP breakpoints and watchpoints take word addresses, and its memory views take byte offsets. |

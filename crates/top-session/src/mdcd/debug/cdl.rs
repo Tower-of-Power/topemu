@@ -27,11 +27,11 @@ use top_core::{
     },
 };
 use top_host_api::{
-    AddressSpace, CdlConfig, CdlFlags, CdlSummary, DebugError,
+    AddressSpace, CdlConfig, CdlFlags, CdlSummary, DebugError, TraceCpuMask,
     evidence::{
         CycleStatus, EvidenceBacking, EvidenceCut, EvidenceImage, EvidenceKey, EvidenceKind,
         EvidenceOrigin, EvidencePlane, EvidenceRecord, EvidenceView, MAX_BYTES, MAX_RECORDS,
-        MAX_VIEW_BYTES, PhysicalEvidence, ProducerId, StoreDescriptor, StoreId,
+        MAX_VIEW_BYTES, PhysicalEvidence, ProducerDescriptor, ProducerId, StoreDescriptor, StoreId,
     },
 };
 use top_probe::listing;
@@ -54,38 +54,82 @@ const STORES: [(StoreId, AddressSpace, &str); 10] = [
     (WORD, WORD_RAM_SPACE, "Word RAM (physical)"),
 ];
 
-pub(super) fn bytes(system: &System<MdCd>, store: StoreId) -> Option<&[u8]> {
-    match store {
-        PROGRAM => system.debug_cart_rom(),
-        WORK => Some(system.work_ram()),
-        ZRAM => Some(system.sound_ram()),
-        SRAM => system.debug_cart_sram(),
-        BIOS => Some(system.debug_cd_bios()),
-        PRG => Some(system.cd_prg_ram()),
-        WORD => Some(system.debug_word_ram()),
-        BRAM => Some(system.export_cd_bram()),
-        PCM => Some(system.debug_pcm_ram()),
-        BACKUP if matches!(system.cartridge_board().mapper, Mapper::CdBackup(_)) => {
-            Some(system.export_save())
+/// Shared by the CD and Exact 32X CD captures. Keys keep native clocks,
+/// including Sub and device edges between successive MD ticks.
+pub(crate) trait CdBoard {
+    fn compare(&self, a: Time, b: Time) -> core::cmp::Ordering;
+    fn rank(&self, master: u8) -> u8;
+    fn bytes(&self, store: StoreId) -> Option<&[u8]>;
+    fn writable(&self, store: StoreId) -> bool;
+
+    fn order(&self, left: EvidenceKey, right: EvidenceKey) -> core::cmp::Ordering {
+        let rank = |producer| {
+            self.rank(match producer {
+                MAIN => 0,
+                SOUND => 1,
+                SUB => 7,
+                CDC => 8,
+                STAMP => 9,
+                ProducerId(6) => 3,
+                ProducerId(7) => 4,
+                _ => unreachable!("CD producer"),
+            })
+        };
+        self.compare(left.at, right.at)
+            .then_with(|| rank(left.producer).cmp(&rank(right.producer)))
+            .then_with(|| left.ordinal.cmp(&right.ordinal))
+    }
+}
+
+impl CdBoard for System<MdCd> {
+    fn compare(&self, a: Time, b: Time) -> core::cmp::Ordering {
+        self.compare_cd_cuts(a, b).expect("MD and CD clocks")
+    }
+    fn rank(&self, master: u8) -> u8 {
+        self.debug_md_rank(master)
+    }
+    fn bytes(&self, store: StoreId) -> Option<&[u8]> {
+        match store {
+            PROGRAM => self.debug_cart_rom(),
+            WORK => Some(self.work_ram()),
+            ZRAM => Some(self.sound_ram()),
+            SRAM => self.debug_cart_sram(),
+            BIOS => Some(self.debug_cd_bios()),
+            PRG => Some(self.cd_prg_ram()),
+            WORD => Some(self.debug_word_ram()),
+            BRAM => Some(self.export_cd_bram()),
+            PCM => Some(self.debug_pcm_ram()),
+            BACKUP if matches!(self.cartridge_board().mapper, Mapper::CdBackup(_)) => {
+                Some(self.export_save())
+            }
+            _ => None,
         }
-        _ => None,
+    }
+
+    fn writable(&self, store: StoreId) -> bool {
+        match store {
+            PROGRAM => md::writable_program(self.cartridge_board().mapper),
+            BIOS => false,
+            _ => true,
+        }
     }
 }
 
-fn writable(system: &System<MdCd>, store: StoreId) -> bool {
-    match store {
-        PROGRAM => md::writable_program(system.cartridge_board().mapper),
-        BIOS => false,
-        _ => true,
-    }
-}
-
-fn dictionary(system: &System<MdCd>) -> Result<SparseCdl<'static>, DebugError> {
+pub(crate) fn dictionary(
+    system: &impl CdBoard,
+    producers: &'static [ProducerDescriptor],
+    extra: &[(StoreId, &'static str)],
+    extra_planes: &[EvidencePlane],
+) -> Result<SparseCdl<'static>, DebugError> {
     let mut stores = Vec::new();
     let mut planes = Vec::new();
     let mut writes = Vec::new();
-    for (store, _, name) in STORES {
-        let Some(image) = bytes(system, store) else {
+    for (store, name) in STORES
+        .map(|(id, _, name)| (id, name))
+        .into_iter()
+        .chain(extra.iter().copied())
+    {
+        let Some(image) = system.bytes(store) else {
             continue;
         };
         stores.push(StoreDescriptor {
@@ -93,13 +137,14 @@ fn dictionary(system: &System<MdCd>) -> Result<SparseCdl<'static>, DebugError> {
             name,
             byte_len: image.len() as u64,
         });
-        if writable(system, store) {
+        if system.writable(store) {
             writes.push(store);
         }
-        let owners: &[_] = match store {
+        let owners: &[ProducerId] = match store {
             PRG => &[MAIN, SOUND, SUB],
             WORD => &[MAIN, SOUND, SUB, CDC, STAMP],
             BRAM | PCM => &[SUB],
+            _ if store > WORD => &[],
             _ => &[MAIN, SOUND],
         };
         planes.extend(
@@ -108,13 +153,13 @@ fn dictionary(system: &System<MdCd>) -> Result<SparseCdl<'static>, DebugError> {
                 .map(|&producer| EvidencePlane { producer, store }),
         );
     }
+    planes.extend(
+        extra_planes
+            .iter()
+            .filter(|plane| stores.iter().any(|s| s.id == plane.store)),
+    );
     planes.sort_unstable();
-    SparseCdl::with_dictionary(
-        &md::CD_PRODUCERS,
-        stores.into(),
-        planes.into(),
-        writes.into(),
-    )
+    SparseCdl::with_dictionary(producers, stores.into(), planes.into(), writes.into())
 }
 
 #[derive(Clone, Copy)]
@@ -141,21 +186,44 @@ impl WordMapping {
 
 // Reserve space for mappings in the same budget as the journal. Keep the
 // existing headroom for shadows, marks and the dictionary.
-const LIMIT: usize = (MAX_RECORDS - 128) * size_of::<EvidenceRecord>()
+pub(crate) const LIMIT: usize = (MAX_RECORDS - 128) * size_of::<EvidenceRecord>()
     / (size_of::<EvidenceRecord>() + size_of::<WordMapping>());
 const _: () = assert!(SparseCdl::MAX_PAYLOAD_BYTES + MAX_VIEW_BYTES <= MAX_BYTES);
 
 pub(crate) struct Mark(md::Mark, [Option<Open>; 3], usize, bool);
 
-pub(super) struct Run {
+pub(crate) struct Run {
+    masks: [TraceCpuMask; 3],
     config: CdlConfig,
-    journal: md::Pass,
+    pub(crate) journal: md::Pass,
     mappings: Vec<WordMapping>,
     sound_split: bool,
     open: [Option<Open>; 3],
 }
 
 impl Run {
+    pub(crate) fn new(config: CdlConfig, masks: [TraceCpuMask; 3], limit: usize, cd: bool) -> Self {
+        Self {
+            config,
+            masks,
+            journal: md::Pass::empty(limit),
+            mappings: Vec::with_capacity(if cd { limit } else { 0 }),
+            sound_split: false,
+            open: [None; 3],
+        }
+    }
+
+    pub(crate) fn retain(
+        &mut self,
+        system: &impl CdBoard,
+        sparse: &mut SparseCdl<'_>,
+        included: impl Fn(ProducerId) -> bool,
+    ) {
+        self.mappings.sort_unstable_by_key(WordMapping::key);
+        self.journal
+            .retain_cd(|a, b| system.order(a, b), sparse, included);
+    }
+
     pub fn mark(&self) -> Mark {
         Mark(
             self.journal.mark(),
@@ -240,7 +308,7 @@ impl Run {
                 req.kind.is_write()
                     || matches!(req.master, 8 | 9)
                     || slot_of(req.master)
-                        .is_some_and(|slot| self.config.cpus.contains(TRACE[slot]))
+                        .is_some_and(|slot| self.config.cpus.contains(self.masks[slot]))
             }
             _ => true,
         };
@@ -256,7 +324,7 @@ impl Run {
         match *event {
             ProbeEvent::Insn { master, pc, .. } => {
                 if let Some(slot) = slot_of(master) {
-                    self.open[slot] = self.config.cpus.contains(TRACE[slot]).then_some(Open {
+                    self.open[slot] = self.config.cpus.contains(self.masks[slot]).then_some(Open {
                         pc: pc & address_mask(slot),
                         pos: 0,
                         limit: u32::MAX,
@@ -314,14 +382,8 @@ pub(crate) struct Log {
 impl Log {
     pub(super) fn new(system: &System<MdCd>, config: CdlConfig) -> Result<Self, DebugError> {
         Ok(Self {
-            sparse: dictionary(system)?,
-            run: Some(Box::new(Run {
-                config,
-                journal: md::Pass::empty(LIMIT),
-                mappings: Vec::with_capacity(LIMIT),
-                sound_split: false,
-                open: [None; 3],
-            })),
+            sparse: dictionary(system, &md::CD_PRODUCERS, &[], &[])?,
+            run: Some(Box::new(Run::new(config, TRACE, LIMIT, true))),
             retained_cut: system.cut(),
             frozen: OnceCell::new(),
         })
@@ -357,8 +419,7 @@ impl Log {
     pub(super) fn retain(&mut self, system: &System<MdCd>, mut run: Box<Run>) {
         self.frozen.take();
         let cpus = run.config.cpus;
-        run.mappings.sort_unstable_by_key(WordMapping::key);
-        run.journal.retain_cd(system, &mut self.sparse, |producer| {
+        run.retain(system, &mut self.sparse, |producer| {
             if matches!(producer, CDC | STAMP) {
                 return true;
             }
@@ -442,12 +503,12 @@ fn space_of(store: StoreId) -> AddressSpace {
 // ADR-0085 pins images only at export. Keep the latest installation of
 // each byte. Superseded bytes and stale prefetches are reported as losses
 // instead of disassembling them from a different image.
-struct Pins {
-    images: Vec<EvidenceImage>,
-    origins: Vec<EvidenceOrigin>,
+pub(crate) struct Pins {
+    pub(crate) images: Vec<EvidenceImage>,
+    pub(crate) origins: Vec<EvidenceOrigin>,
 }
 
-fn still_current(system: &System<MdCd>, write: EvidenceKey, row: &EvidenceRecord) -> bool {
+fn still_current(system: &impl CdBoard, write: EvidenceKey, row: &EvidenceRecord) -> bool {
     // Reads sample before writes at the same instant. Instructions belong
     // to their fetch, even across a stop or a change of view.
     let sample = match row.kind {
@@ -455,9 +516,7 @@ fn still_current(system: &System<MdCd>, write: EvidenceKey, row: &EvidenceRecord
         EvidenceKind::Cycle { kind, .. } if kind.is_write() => return write == row.part.event,
         _ => row.part.event,
     };
-    system
-        .compare_cd_cuts(write.at, sample.at)
-        .is_some_and(core::cmp::Ordering::is_lt)
+    system.compare(write.at, sample.at).is_lt()
 }
 
 fn portions(store: StoreId, mask: u8) -> impl Iterator<Item = u8> {
@@ -471,15 +530,15 @@ fn portions(store: StoreId, mask: u8) -> impl Iterator<Item = u8> {
 }
 
 impl Pins {
-    fn new(system: &System<MdCd>, view: EvidenceView<'_>, run: &Run) -> Self {
+    pub(crate) fn new(system: &impl CdBoard, view: EvidenceView<'_>, run: &Run) -> Self {
         let journal = &run.journal;
         let mut images = Vec::new();
         for store in view.stores() {
-            let image = bytes(system, store.id).expect("installed store");
+            let image = system.bytes(store.id).expect("installed store");
             images.push(EvidenceImage {
                 store: store.id,
                 generation: 0,
-                writable: writable(system, store.id),
+                writable: system.writable(store.id),
                 bytes: Arc::from(image),
                 labels: Arc::from([]),
             });
@@ -497,7 +556,7 @@ impl Pins {
                     let last = latest
                         .entry((span.store, span.start, lane))
                         .or_insert(event);
-                    if md::cd_order(system, *last, event).is_lt() {
+                    if system.order(*last, event).is_lt() {
                         *last = event;
                     }
                 }

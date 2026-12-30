@@ -12,10 +12,35 @@ mod stops;
 #[path = "../../../top-session/tests/support/mars_dma.rs"]
 mod dma_fixture;
 
+#[path = "../../../top-session/tests/support/x32cd_cdl.rs"]
+mod tower;
+
 struct Cartridge;
 
 impl Opener for Cartridge {
     fn open(&mut self, request: &LoadRequest) -> Result<Box<dyn Machine>> {
+        if request.system.as_deref() == Some("32xcd") {
+            let mut settings = top_session::MdSettings::default();
+            settings.add_x32cd_options();
+            settings
+                .select(top_session::X32CD_PROFILE_KEY, "exact")
+                .unwrap();
+            let core = settings
+                .load_x32cd_disc(
+                    tower::firmware(),
+                    Vec::new(),
+                    None,
+                    std::num::NonZeroU64::MIN,
+                )
+                .unwrap();
+            return Ok(Box::new(TestMachine {
+                system: "32X CD",
+                core: RefCell::new(core),
+                audio: Vec::new(),
+                cut_of: |session| session.cut(),
+                digests_of: |session| session.digests(),
+            }));
+        }
         let core = if request.path == std::path::Path::new("held") {
             // Loop at the reset entry. The video fixture's mode changes can
             // stop strict video before the Z80 step reaches its frame limit.
@@ -333,16 +358,15 @@ fn md_mlb_disc_boot_checks_the_installed_board_and_physical_word_ram() {
             json!({"path":"disc","system":system}),
         )
         .unwrap();
-        let cd = system == "mcd";
         for (store, space, last) in [
             (5, "MdVram", "FFFF"),
             (6, "MdCram", "007F"),
             (7, "MdVsram", "004F"),
-            (if cd { 9 } else { 20 }, "McdBios", "1FFFF"),
-            (if cd { 10 } else { 21 }, "McdPrgRam", "7FFFF"),
-            (if cd { 14 } else { 22 }, "McdWordRam", "3FFFF"),
-            (if cd { 12 } else { 23 }, "McdPcmRam", "FFFF"),
-            (if cd { 11 } else { 24 }, "McdBackupRam", "1FFF"),
+            (9, "McdBios", "1FFFF"),
+            (10, "McdPrgRam", "7FFFF"),
+            (14, "McdWordRam", "3FFFF"),
+            (12, "McdPcmRam", "FFFF"),
+            (11, "McdBackupRam", "1FFF"),
         ] {
             let export = json!({"format":"mlb","space":space,"scope":{"store":store}});
             let mut load = export.clone();
@@ -355,19 +379,24 @@ fn md_mlb_disc_boot_checks_the_installed_board_and_physical_word_ram() {
             );
         }
         for (store, space) in [
-            (if cd { 20 } else { 9 }, "McdBios"),
-            (if cd { 22 } else { 14 }, "McdWordRam"),
+            (20, "McdBios"),
+            (22, "McdWordRam"),
+            (9, "MarsSdram"),
+            (14, "MarsMasterBootRom"),
         ] {
             let export = json!({"format":"mlb","space":space,"scope":{"store":store}});
             assert!(call(&mut server, "symbols.export", export).is_err());
         }
         for (store, space) in [
-            (9, "MarsSdram"),
-            (11, "MarsFramebuffer1"),
-            (14, "MarsMasterBootRom"),
-            (17, "MarsSlaveDataArray"),
-            (18, "MarsDreqFifo"),
-            (19, "MarsComm"),
+            (15, "MarsSdram"),
+            (17, "MarsFramebuffer1"),
+            (18, "MarsPalette"),
+            (19, "MarsVectorRom"),
+            (20, "MarsMasterBootRom"),
+            (22, "MarsMasterDataArray"),
+            (23, "MarsSlaveDataArray"),
+            (24, "MarsDreqFifo"),
+            (25, "MarsComm"),
         ] {
             let export = json!({"format":"mlb","space":space,"scope":{"store":store}});
             assert_eq!(
@@ -430,4 +459,78 @@ fn mars_writer_and_drain_pages_share_the_retained_cut() {
     }
     call(&mut server, control, json!({"action":"clear"})).unwrap();
     assert!(call(&mut server, tool, args).is_err());
+}
+
+#[test]
+fn x32cd_cdl_freezes_all_five_cpus_and_keeps_split_code_non_linear() {
+    let mut server = Server::new(Box::new(Cartridge));
+    call(
+        &mut server,
+        "session.load_rom",
+        json!({"path":"tower", "system":"32xcd"}),
+    )
+    .unwrap();
+    call(&mut server, "cdl.start", json!({})).unwrap();
+    call(
+        &mut server,
+        "breakpoint.create",
+        json!({"cpu":"main","address":0xff_0002}),
+    )
+    .unwrap();
+    let run = call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    assert_eq!(run["breakpoint_hit"]["pc"], 0xff_0002);
+    let live = call(&mut server, "cdl.get", json!({"version":2})).unwrap();
+    assert_eq!(live["snapshot"]["producers"].as_array().unwrap().len(), 7);
+    for (producer, store) in [(1, 9), (2, 4), (3, 10), (6, 20), (7, 21)] {
+        let page = call(
+            &mut server,
+            "cdl.get",
+            json!({"version":2,"filter":{"producer":producer,"store":store}}),
+        )
+        .unwrap();
+        assert!(
+            page["ranges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["kind"] == "opcode"),
+            "{producer} {store}"
+        );
+    }
+    let writer = call(
+        &mut server,
+        "memory.last_writer",
+        json!({"memory":"Word RAM (physical)","address":"0x202"}),
+    )
+    .unwrap();
+    assert_eq!(writer["source"], "Sub 68000");
+    assert_eq!(writer["nibbles"][0]["view"], "packed");
+    assert_eq!(writer["nibbles"][1]["view"], "dot");
+    assert_eq!(writer["nibbles"][1]["mask"], 15);
+    call(&mut server, "cdl.stop", json!({})).unwrap();
+    call(&mut server, "run.step", json!({"cpu":"main"})).unwrap();
+    assert_eq!(
+        call(&mut server, "cdl.export", json!({"version":2})).unwrap(),
+        live
+    );
+    let args = json!({"version":2,"filter":{"producer":1,"store":14}});
+    let cdl = call(&mut server, "cdl.get", args.clone()).unwrap();
+    assert!(
+        cdl["ranges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["kind"] == "opcode"
+                && r["location"]["start"] == "512"
+                && r["location"].get("logical").is_none())
+    );
+    let summary = call(&mut server, "disasm.analyze", args).unwrap();
+    assert_eq!(summary["stats"]["instructions_decoded"], 0);
+    assert!(
+        summary["losses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|loss| loss["reason"] == "unsupported" && loss["unit"] == "region")
+    );
 }
