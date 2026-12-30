@@ -284,7 +284,7 @@ session.close      {"session":"ref"}
 | Input and media | `input.set`, `input.tap`, `input.key`, `input.console`, `input.get`, `media.tray`, `media.insert`, `media.tape` |
 | Picture | `video.screenshot` (PNG, with optional `crop`, `scale`, `grid`), `video.analyze`, `video.export_frame` (PPM), `video.lspc` (passive Neo Geo LSPC counters) |
 | Neo Geo CD | `ngcd.state` (current controller state and recent DMA starts) |
-| Neo Geo video | `lspc.inspect`, `lspc.hit_test`, `lspc.sprites`, `lspc.fix`, `lspc.palette` |
+| Neo Geo video | `lspc.inspect`, `lspc.hit_test`, `lspc.sprites`, `lspc.fix`, `lspc.palette`, `lspc.writes` |
 | Neo Geo sound | `ym2610.inspect`, `ym2610.send_command`, `ym2610.hold_68000`, `ym2610.reset_sound`, `ym2610.vgm` |
 | Audio | `audio.status`, `audio.capture`, `audio.clear`, `audio.analyze`, `audio.export_wav` |
 | Side-by-side compare | `compare.step`, `compare.frames`, `compare.audio`, `compare.filmstrip`, `compare.find_frame`, `compare.pixel`, `compare.palette` |
@@ -593,6 +593,45 @@ the same `context_id` and `context` fields as `trace.get`. Each ID belongs
 to one CPU and profile epoch, including across pages. Rows without evidence
 omit these fields. Each CPU reports nonzero `contexts_dropped` as a decimal
 string alongside `loss`.
+
+### Neo Geo video writers
+
+Enable tracking before running an AES, MVS or Neo Geo CD guest. Read each
+page at the same stopped cut and keep the filters unchanged.
+
+```text
+memory.track_writers {"enabled":true}
+run.step_frames {}
+lspc.writes {"region":"vram","start":32768,"count":512,"limit":32}
+lspc.writes {"region":"palette","bank":1,"start":17,"count":1}
+memory.last_writer {"memory":"Palette RAM","address":"0x2022"}
+memory.last_writer {"memory":"LSPC VRAM","address":"0x10000"}
+```
+
+`lspc.writes` returns the oldest matching writes first. `start` and `count`
+select **words**. VRAM runs from 0 through 0x87ff and each palette bank
+from 0 through 4095. Omit the range for all words. Omit `region` for both
+stores or supply `bank` (0 or 1) to select one palette. `offset` skips matches
+(default 0) and `limit` selects 1–256 rows (default 128). Use `next_offset`
+until it is null. `matched` counts all retained matches.
+
+Each row names the writer (`m68k` or `cd_dma`), `bus_time` in the page's
+`clock_domain`, word `index`, palette `bank` if applicable, lane-aligned
+`value` and `lanes` (2 high, 1 low, 3 both). VRAM uses the address before
+the modulo advance. CD DMA rows share the start edge and give the zero-based
+word `dma_beat`. Both tools include `producer_pc` and `producer_context`
+when observed. For DMA these describe the instruction that started the copy.
+Attaching mid-instruction can leave the PC or its fetch mapping unknown.
+
+`memory.last_writer` takes a **byte offset** and reports the byte written.
+Use the row's `byte_offset` for the first affected byte. The high byte is
+at twice the word index plus 8192 for palette bank 1. Add one for the low
+byte. The two bytes can have different writers on AES and MVS.
+
+The video log keeps the newest 8,192 word writes before the exclusive
+`cut`. `dropped` counts evictions and any earlier laps overwritten within
+one atomic CD DMA transfer. A missing writer means no retained write covers
+that byte. Disabling tracking, loading a state or rewinding clears history.
 
 ### Neo Geo video snapshots
 

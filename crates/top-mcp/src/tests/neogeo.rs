@@ -94,6 +94,23 @@ fn synthetic_cartridge_session(board: NeoBoard, system: &str) -> NeoGeoSession {
         sprites[60] = 0x80;
         sprites[188] = 0x80;
     }
+    if system == "writers" {
+        words(
+            &mut p,
+            0x120,
+            &[
+                0x33fc, 3, 0x3c, 4, // modulo +3
+                0x33fc, 0x7ffe, 0x3c, 0, 0x33fc, 0xabcd, 0x3c, 2, 0x13fc, 0x42, 0x3d,
+                2, // mirrored even byte, duplicated
+                0x13fc, 0x77, 0x3c, 3, // ignored
+                0x33fc, 0x87fc, 0x3c, 0, 0x33fc, 0x1234, 0x3c, 2, 0x33fc, 0x5678, 0x3c, 2, 0x33fc,
+                0xffff, 0x3c, 2, // outside fast VRAM
+                0x33fc, 0x1122, 0x40, 0x22, 0x13fc, 0x33, 0x60, 0x2023, // mirrored low lane
+                0x13fc, 0, 0x3a, 0x0f, 0x13fc, 0x55, 0x40, 0x22, // bank 1 high lane
+                0x13fc, 0, 0x3a, 0x1f, 0x60fe,
+            ],
+        );
+    }
     let cart = Cartridge {
         p: p.into_boxed_slice(),
         s: vec![0; 0x2_0000].into_boxed_slice(),
@@ -314,17 +331,25 @@ impl Opener for NeoOpener {
                     digests_of: NeoGeoSession::digests,
                 }))
             }
-            Some(system @ ("ngcd" | "ngcd-dma" | "ngcd-logs")) => Ok(Box::new(NeoMachine {
-                system: "Neo Geo CD",
-                core: RefCell::new(match system {
-                    "ngcd-dma" => synthetic_ngcd_dma(),
-                    "ngcd-logs" => ngcd_logs(),
-                    _ => synthetic_ngcd_session(),
-                }),
-                audio: Vec::new(),
-                cut_of: NgcdSession::cut,
-                digests_of: NgcdSession::digests,
-            })),
+            Some(system @ ("ngcd" | "ngcd-dma" | "ngcd-logs" | "ngcd-writers")) => {
+                Ok(Box::new(NeoMachine {
+                    system: "Neo Geo CD",
+                    core: RefCell::new(match system {
+                        "ngcd-dma" => synthetic_ngcd_dma(),
+                        "ngcd-logs" => ngcd_logs(),
+                        "ngcd-writers" => ngcd_with_program(&[
+                            0x33fc, 0x8501, 0x3c, 0, 0x33fc, 0x6767, 0x3c, 2, 0x13fc, 0x35, 0x40,
+                            3, 0x13fc, 0, 0x3a, 0xf, 0x33fc, 0x40, 0xff, 0x64, 0x33fc, 2, 0xff,
+                            0x66, 0x33fc, 0xabcd, 0xff, 0x6c, 0x33fc, 1, 0xff, 0x72, 0x33fc,
+                            0xffcd, 0xff, 0x7e, 0x13fc, 0x40, 0xff, 0x61, 0x60fe,
+                        ]),
+                        _ => synthetic_ngcd_session(),
+                    }),
+                    audio: Vec::new(),
+                    cut_of: NgcdSession::cut,
+                    digests_of: NgcdSession::digests,
+                }))
+            }
             other => Err(ToolError(format!("Unexpected test system `{other:?}`."))),
         }
     }
@@ -2607,4 +2632,126 @@ fn mvs_pc_condition_tracks_slot_and_p_window_at_the_bios_loop() {
     assert_eq!(run["breakpoint_hit"]["handle"], point["handle"]);
     assert_eq!(run["breakpoint_hit"]["pc"], 0xc0_0118);
     assert_eq!(session_view(&mut server).banks.p_bank, 1);
+}
+
+fn last_video_byte(server: &mut Server, memory: &str, address: u64) -> Value {
+    call(
+        server,
+        "memory.last_writer",
+        json!({"memory": memory, "address": address}),
+    )
+    .unwrap()
+}
+
+#[test]
+fn cartridge_video_writers_follow_zone_modulo_bank_and_lanes() {
+    for board in [NeoBoard::Aes, NeoBoard::Mvs] {
+        let mut server = open_cart(synthetic_cartridge_session(board, "writers"));
+        assert!(call(&mut server, "lspc.writes", json!({})).is_err());
+        call(&mut server, "memory.track_writers", json!({})).unwrap();
+        call(&mut server, "run.step_frames", json!({})).unwrap();
+        let before = saved_state(&mut server, "cart");
+        let page = call(
+            &mut server,
+            "lspc.writes",
+            json!({"region":"vram","limit":2}),
+        )
+        .unwrap();
+        assert_eq!(page["matched"], 4);
+        assert_eq!(page["next_offset"], 2);
+        let write = &page["writes"][0];
+        assert_eq!(write["index"], 0x7ffe);
+        assert_eq!(write["producer_pc"], 0x130);
+        assert_eq!(write["producer_context"]["store"], 0x100);
+        assert_eq!(page["writes"][1]["index"], 1);
+        assert_eq!(page["writes"][1]["value"], 0x4242);
+        let last = last_video_byte(&mut server, "LSPC VRAM", 0xfffd);
+        assert_eq!(last["value"], 0xcd);
+        assert_eq!(last["pc"], write["producer_pc"]);
+        assert_eq!(last["producer_context"], write["producer_context"]);
+        assert_eq!(last["bus_time"], write["bus_time"]);
+        assert_eq!(last["covered_through"], page["cut"]);
+        let next = call(
+            &mut server,
+            "lspc.writes",
+            json!({"region":"vram","offset":2}),
+        )
+        .unwrap();
+        assert_eq!(next["writes"][0]["index"], 0x87fc);
+        assert_eq!(next["writes"][1]["index"], 0x87ff);
+        assert!(next["next_offset"].is_null());
+        assert_eq!(
+            last_video_byte(&mut server, "LSPC VRAM", 0x1_0fff)["value"],
+            0x78
+        );
+        let pens = call(
+            &mut server,
+            "lspc.writes",
+            json!({"bank":0,"start":17,"count":1}),
+        )
+        .unwrap();
+        assert_eq!(pens["matched"], 2);
+        assert_eq!(pens["writes"][1]["lanes"], 1);
+        let high = last_video_byte(&mut server, "Palette RAM", 0x22);
+        let low = last_video_byte(&mut server, "Palette RAM", 0x23);
+        assert_eq!(high["value"], 0x11);
+        assert_eq!(low["value"], 0x33);
+        assert_ne!(high["pc"], low["pc"]);
+        let bank = last_video_byte(&mut server, "Palette RAM", 0x2022);
+        assert_eq!(bank["lanes"], 2);
+        assert_eq!(bank["value"], 0x55);
+        assert_eq!(
+            last_video_byte(&mut server, "Palette RAM", 0x2023)["known"],
+            false
+        );
+        assert_same_state(&saved_state(&mut server, "cart"), &before);
+        call(
+            &mut server,
+            "memory.track_writers",
+            json!({"enabled":false}),
+        )
+        .unwrap();
+        assert!(call(&mut server, "lspc.writes", json!({})).is_err());
+    }
+}
+
+#[test]
+fn cd_video_writers_expose_the_start_opcode_and_dma_origin() {
+    let mut server = logs_server("ngcd-writers");
+    call(&mut server, "memory.track_writers", json!({})).unwrap();
+    call(&mut server, "run.step_frames", json!({})).unwrap();
+    let page = call(&mut server, "lspc.writes", json!({"region":"palette"})).unwrap();
+    assert_eq!(page["matched"], 2);
+    assert_eq!(page["writes"][0]["value"], 0x3535);
+    assert_eq!(page["writes"][0]["lanes"], 3);
+    let dma = &page["writes"][1];
+    assert_eq!(dma["writer"], "cd_dma");
+    assert_eq!(dma["bank"], 1);
+    assert_eq!(dma["index"], 1);
+    assert_eq!(dma["value"], 0xabcd);
+    assert_eq!(dma["producer_pc"], 0xc0_0148);
+    assert_eq!(dma["producer_context"]["store"], 3);
+    assert_eq!(dma["producer_context"]["physical_start"], "328");
+    let last = last_video_byte(&mut server, "Palette RAM", 0x2003);
+    assert_eq!(last["origin"], "dma");
+    assert_eq!(last["source"], "CD DMA");
+    assert_eq!(last["dma_beat"], 0);
+    assert_eq!(last["producer_context"], dma["producer_context"]);
+    assert_eq!(last["value"], 0xcd);
+    let cpu = last_video_byte(&mut server, "LSPC VRAM", 0x1_0a02);
+    assert_eq!(cpu["origin"], "instruction");
+    assert_eq!(cpu["producer_pc"], 0xc0_0108);
+    assert_eq!(cpu["producer_context"]["store"], 3);
+    for args in [
+        json!({"region":"other"}),
+        json!({"region":"vram","bank":0}),
+        json!({"bank":2}),
+        json!({"region":"palette","start":4095,"count":2}),
+        json!({"start":0x8800}),
+        json!({"count":0}),
+        json!({"limit":257}),
+        json!({"limit":0}),
+    ] {
+        assert!(call(&mut server, "lspc.writes", args).is_err());
+    }
 }
