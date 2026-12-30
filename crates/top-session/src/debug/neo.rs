@@ -867,6 +867,12 @@ impl Observer for NeoObserver {
         if let Some(cart) = &mut self.cart {
             cart.shadow.boundary(master, event);
         }
+        if let Some(log) = &mut self.cart_cdl {
+            log.boundary(master, event);
+        }
+        if let Some(capture) = &mut self.ngcd {
+            capture.boundary(master, event);
+        }
         self.stage.boundary(master, event, None);
         self.mux.md_stack(master, event, bank);
     }

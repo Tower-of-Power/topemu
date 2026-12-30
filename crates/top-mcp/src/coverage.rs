@@ -403,10 +403,14 @@ pub(crate) fn start(server: &mut Server, args: &Args) -> Result<Output> {
         let cpus = trace::mask(probe, want.as_deref())?;
         let config = CdlConfig { cpus };
         if edges {
-            probe
-                .md_ext_mut()
-                .ok_or(DebugError::Unsupported)?
-                .md_start_edges(config)?;
+            if let Some(neo) = probe.neogeo_ext_mut() {
+                neo.neogeo_start_edges(config)?;
+            } else {
+                probe
+                    .md_ext_mut()
+                    .ok_or(DebugError::Unsupported)?
+                    .md_start_edges(config)?;
+            }
         } else {
             probe.set_cdl_logging(Some(config))?;
         }

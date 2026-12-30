@@ -10,20 +10,20 @@ use super::{
     debug::STORAGE,
     mapping::Origins,
 };
-use crate::SparseCdl;
 use crate::evidence::{Boundary, Fragment, Mark, Sample, Stage};
+use crate::{SparseCdl, debug::neo_edges};
 use alloc::{borrow::Cow, collections::BTreeMap, string::String, sync::Arc, vec::Vec};
 use core::cell::OnceCell;
 use top_core::{
     ProbeEvent, Rewind, System, Time,
     neogeo::{NeoGeo, NeoGeoDebugMemory as Memory, prelude::*},
-    observe::DecodeEvent,
+    observe::{DecodeEvent, StackBoundary},
 };
 use top_host_api::{
     CdlConfig, DebugError, TraceCpuMask,
     evidence::{
-        EvidenceBacking, EvidenceCut, EvidenceImage, EvidenceKind, EvidenceOrigin, EvidenceRecord,
-        EvidenceView, MAX_BYTES, MAX_RECORDS, ProducerId, StoreId,
+        ContinuitySegment, EvidenceBacking, EvidenceCut, EvidenceImage, EvidenceKind,
+        EvidenceOrigin, EvidenceRecord, EvidenceView, MAX_BYTES, MAX_RECORDS, ProducerId, StoreId,
     },
 };
 
@@ -44,9 +44,12 @@ const ROWS: usize = (MAX_BYTES - FIXED) / ROW_BYTES;
 const _: () = assert!(ROWS + RAW_ROWS + 128 <= MAX_RECORDS);
 const _: () = assert!(FIXED + ROWS * ROW_BYTES <= MAX_BYTES);
 
-fn stage() -> Stage<'static> {
-    Stage::new(&PRODUCERS, &[], &[], ROWS.min(Stage::MAX_ROWS))
-        .expect("fixed producers and capacity")
+fn capacity(edges: bool) -> usize {
+    if edges {
+        ((MAX_BYTES - FIXED - neo_edges::BUDGET) / ROW_BYTES).min(Stage::MAX_ROWS_WITH_EDGES)
+    } else {
+        ROWS.min(Stage::MAX_ROWS)
+    }
 }
 
 fn writable(memory: Memory) -> bool {
@@ -66,7 +69,8 @@ pub(crate) struct Log {
     pub(super) sparse: SparseCdl<'static>,
     stage: Stage<'static>,
     pub(super) origins: Origins,
-    domain: top_time::DomainId,
+    pub(super) edges: Option<neo_edges::Log>,
+    grid: top_time::NeoGeoTimebase,
     enabled: [bool; 4],
     retained: usize,
     // At most two adjacent callbacks before physical_cycle_end.
@@ -78,6 +82,7 @@ pub(crate) struct Log {
 #[derive(Clone)]
 pub(crate) struct Checkpoint {
     stage: Mark,
+    edges: Option<neo_edges::Mark>,
     origins: (usize, usize),
     sound: Option<(u32, usize)>,
 }
@@ -89,6 +94,7 @@ impl Rewind for Log {
         debug_assert!(self.lanes[0].is_none());
         Checkpoint {
             stage: self.stage.mark(),
+            edges: self.edges.as_ref().map(neo_edges::Log::mark),
             origins: self.origins.mark(),
             sound: self.sound,
         }
@@ -96,6 +102,9 @@ impl Rewind for Log {
 
     fn rewind(&mut self, mark: &Checkpoint) {
         self.stage.rewind(&mark.stage);
+        if let (Some(log), Some(cursor)) = (&mut self.edges, mark.edges) {
+            log.rewind(cursor);
+        }
         self.origins.rewind(mark.origins);
         self.sound = mark.sound;
         self.lanes = [None; 2];
@@ -103,7 +112,11 @@ impl Rewind for Log {
 }
 
 impl Log {
-    pub(super) fn new(board: &System<NeoGeo>, config: CdlConfig) -> Result<Self, DebugError> {
+    pub(super) fn new(
+        board: &System<NeoGeo>,
+        config: CdlConfig,
+        record: bool,
+    ) -> Result<Self, DebugError> {
         let (stores, planes) = dictionary(board)?;
         let mut writes = Vec::new();
         for slot in 0..board.neogeo_slot_count() {
@@ -118,6 +131,18 @@ impl Log {
         }
         writes.sort_unstable();
         writes.dedup();
+        let edges = if record {
+            Some(neo_edges::Log::new(
+                config,
+                &PRODUCERS,
+                Cow::Owned(stores.clone()),
+                Cow::Owned(planes.clone()),
+                ContinuitySegment(1),
+                board.cut(),
+            )?)
+        } else {
+            None
+        };
         let sparse = SparseCdl::with_dictionary(
             &PRODUCERS,
             Cow::Owned(stores),
@@ -125,12 +150,14 @@ impl Log {
             Cow::Owned(writes),
         )?;
         let mut origins = Origins::default();
-        origins.reserve(ROWS.min(Stage::MAX_ROWS));
+        let count = capacity(record);
+        origins.reserve(count);
         Ok(Self {
             origins,
             sparse,
-            stage: stage(),
-            domain: board.cut().domain,
+            stage: Stage::new(&PRODUCERS, &[], &[], count)?,
+            edges,
+            grid: board.neogeo_grid(),
             enabled: [
                 config.cpus.contains(TraceCpuMask::M68K),
                 config.cpus.contains(TraceCpuMask::Z80),
@@ -147,6 +174,9 @@ impl Log {
     pub(crate) fn clear(&mut self) {
         self.sparse.clear();
         self.stage.clear();
+        if let Some(log) = &mut self.edges {
+            log.clear();
+        }
         self.origins.clear();
         self.retained = 0;
         self.lanes = [None; 2];
@@ -154,7 +184,16 @@ impl Log {
         self.pins = OnceCell::new();
     }
 
+    pub(crate) fn boundary(&mut self, master: u8, event: StackBoundary) {
+        if let Some(log) = &mut self.edges {
+            log.boundary(master, event, self.stage.staged());
+        }
+    }
+
     pub(crate) fn probe(&mut self, event: &ProbeEvent) {
+        if let Some(log) = &mut self.edges {
+            log.probe(event, self.stage.staged());
+        }
         let (ProbeEvent::Insn { master, .. }
         | ProbeEvent::InsnEnd { master, .. }
         | ProbeEvent::Accept { master, .. }) = *event
@@ -165,7 +204,7 @@ impl Log {
             self.stage
                 .source(ProducerId(u16::from(master)))
                 .expect("CPU")
-                .probe(self.domain, event);
+                .probe(self.grid.domain(), event);
         }
     }
 
@@ -264,6 +303,9 @@ impl Log {
             self.sparse
                 .retain(&rows[self.retained..])
                 .expect("validated cartridge samples");
+            if let Some(log) = &mut self.edges {
+                log.retain(rows, None, cut, &self.grid);
+            }
             self.retained = rows.len();
             self.pins = OnceCell::new();
         }

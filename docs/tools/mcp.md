@@ -270,7 +270,7 @@ session.close      {"session":"ref"}
 | Processors | `cpu.list`, `cpu.registers`, `cpu.write_registers`, `cpu.read_memory`, `cpu.write_memory`, `cpu.disassemble` |
 | Memory | `mem.spaces`, `mem.read`, `mem.write`, `memory.list`, `memory.read`, `memory.write`, `memory.track_writers`, `memory.last_writer` |
 | Transfer provenance | `provenance.control`, `provenance.query`, `provenance.chain` |
-| Mega Drive family | `md.dump_z80_driver`, `md.dma_provenance`, `md.mars_provenance`, `md.svp_state`, `memory.svp_read`, `disasm.ssp1601` |
+| Mega Drive family | `md.detect_compression`, `md.dump_z80_driver`, `md.dma_provenance`, `md.mars_provenance`, `md.svp_state`, `memory.svp_read`, `disasm.ssp1601` |
 | Neo Geo debugger logs | `debug.events`, `debug.faults`, `debug.profile`, `debug.call_history` |
 | Neo Geo AES/MVS | `neogeo.banks`, `neogeo.system`, `neogeo.driver_fingerprint` |
 | Hosted libretro | `libretro.cores` |
@@ -518,8 +518,10 @@ incomplete instruction. Bytes outside the selected installation are unknown,
 even when a separate write covered the next address. With `neo_annotations`,
 the listing uses the retained bytes, built-in names and any supplied bases.
 It omits live symbols because they have no generation identity. Omit both
-selectors for live disassembly. Sparse RAM images support observed JSON export only.
-Whole-image formats and static analysis require complete input.
+selectors for live disassembly. Sparse RAM images support observed JSON export.
+Version 2 analysis preserves observed RAM regions and transfers, including
+superseded generations. Static decoding, explicit entry points and whole-image
+formats still require a complete image.
 
 ### Neo Geo CD controller
 
@@ -1309,6 +1311,62 @@ provenance.chain   {"store":5,"start":"257","end":"258"}
   latch, has no source span. Attaching mid-transfer cannot recover the
   command or earlier FIFO receipts. Such commits increment `gaps`.
 
+### Mega Drive compression candidates
+
+On stand-alone Mega Drive, call `md.detect_compression` **before**
+`disasm.stop`. It takes no arguments and freezes the active edge capture
+without running the machine or changing either log. Enable provenance
+before running if you want to trace Work RAM output into VDP DMA.
+
+```text
+disasm.start          {"edges":true}
+provenance.control    {"action":"enable","capacity":256}
+run.step_frames       {"frames":1}
+md.detect_compression {}
+disasm.stop           {}
+```
+
+The `topemu.md.compression/1` response includes the `cut`, number of distinct
+decoded `instructions`, count of `dropped` byte-journal fragments, `edges`,
+`dma_available`, `truncated` and `candidates`. The `edges` object reports
+`evicted`, `lost` and `unavailable` as decimal strings. Any nonzero edge
+counter means a call boundary may be missing even when `dropped` is zero
+and `truncated` is false.
+
+Only consumed 68000 cartridge instructions with
+complete, matching frozen bytes qualify. Each run ends at a gap, mapping
+change, observed call entry or instruction without ordinary or conditional
+fallthrough. The detector checks the first 96 instructions per run and
+returns at most 64 candidates. Either limit can set `truncated`. Missing
+coverage, other encodings or separate helper routines can hide a decoder.
+
+Each candidate gives the run's logical `entry_pc`, physical `store`,
+`generation` and `offset`, `family`, `confidence`, `signals` with instruction
+PCs, `output_pc`, `output_target` and `caveats`. PCs are integers. Wide
+offsets, generations, counts of dropped fragments and sequence numbers are
+decimal strings. The entry may be inside the routine. Check for an
+`observed_call_target` signal when looking for a caller.
+
+- `kosinski` requires a byte-swapped descriptor word, a low-bit shift and
+  carry decision in a loop, and a loop copying bytes from output-relative
+  history. Zero and one tests branching past the copy and back to the bit
+  reader raise confidence from `low` to `medium`.
+- `nemesis` requires an indexed table-building loop, a lookup with shifted
+  input, a masked nibble packed repeatedly into a longword and a row store.
+  A row XOR is reported when present. Confidence rises from `low` to `medium`
+  only when the instructions resolve the destination to VDP data or Work RAM.
+  DMA staging alone can change `output_target` from `indirect` to `work_ram`
+  while confidence stays `low`.
+- `output_target` is a hint (`vdp_data`, `work_ram` or `indirect`).
+  `staging` is null unless a retained DMA sample links the exact Work RAM
+  byte to a 68000 writer with the output PC. The first such sample supplies
+  `segment`, `writer_seq`, `dma_seq`, `work_ram_offset` and VDP `target`.
+  Inspect those sequences with `md.dma_provenance` and `provenance.query`.
+  A writer PC cannot distinguish banks or separate calls.
+
+These are structural hypotheses. The detector never decompresses data or
+verifies the format of a stream.
+
 ### 32X cartridge transfer provenance
 
 Enable capture before running the transfer. Read the ordered writers or
@@ -1367,7 +1425,7 @@ Run `cdl.start`, then `run.step_frames`, then `cdl.stop`. The result stays
 available for export after the stop. Only bytes touched while logging ran are
 classified: a byte that did not run is unknown, not data.
 
-`disasm.export` has three formats:
+Version 1 of `disasm.export` has three formats:
 
 - `json`: regions with processor, kind, start and `end` (exclusive), and the
   symbols that start a code region. The schema is `topemu.disassembly/1`.
@@ -1467,7 +1525,7 @@ and graph revision when applicable. Pagination uses only frozen data.
 To read `topemu.cdl/2` and `topemu.disassembly/2` files in Ghidra or IDA, see
 [Importing v2 evidence](disassembly-v2.md).
 
-##### Observed transfers on stand-alone Mega Drive
+##### Observed transfers on stand-alone Mega Drive and Neo Geo
 
 Call `disasm.start {"edges":true}`, run or step the machine, then call
 `disasm.stop` and `disasm.export {"version":2}`. The optional `cpu` selects
@@ -1477,20 +1535,36 @@ one processor. Capture defaults to off. To change it while logging, pass
 Revision zero includes observed xrefs and decimal traversal counts. The
 68000 and Z80 supply the committed action and the destination must consume
 an opcode before the edge appears. A breakpoint before that opcode leaves
-the transfer pending. Cartridge offsets follow the actual fetch through
-SSF2 and Z80 bank windows. Local Work RAM and Sound RAM use physical byte offsets.
-Jumps appear as `branch`, calls and handler entries as `call`, and returns
-as `return`. Use `filter: {"evidence":"observed"}` after
+the transfer pending. A stop that retains the target tick already includes
+the transfer. Jumps appear as `branch`, calls and handler entries as `call`,
+and returns as `return`. Use `filter: {"evidence":"observed"}` after
 `disasm.analyze {"version":2}` to exclude static discoveries.
 
 The recorder keeps 256 distinct transitions in insertion order. Repeated
 visits increment the resident count. Eviction or capture overflow adds an
 `overflow` loss, and missing provenance adds an `unmapped` loss. Check
 `snapshot.losses` before treating counts as complete. Edge capture shares
-the physical evidence budget with the cartridge journal. A write to a
-256-byte page already executed in Work RAM or Sound RAM invalidates that
-store’s earlier image. Edges needing the old image are omitted with an
-`unavailable` loss.
+the physical evidence budget with the CDL. If either endpoint’s image is
+unavailable, the export omits the link and records an `unavailable` loss.
+
+On Mega Drive, cartridge offsets follow the actual fetch through SSF2 and
+Z80 bank windows. A write to a 256-byte page already executed in Work RAM
+or Sound RAM invalidates that store’s earlier image.
+
+On Neo Geo AES, MVS and CD, each endpoint uses its own opcode fetch.
+The 68000 records `JMP` and `JSR` (including indexed addressing), returns
+and vector entries. The Z80 records `JP (HL)`, `JP (IX)`, `JP (IY)`, taken
+calls, restarts, returns and interrupt entries. The logical mapping revisions
+on an aggregate come from its most recent traversal.
+
+- AES and MVS use the physical CDL stores, including P ROM bank and protection
+  mappings, vector overlays, BIOS, RAM, M1 and SM1 windows. Remapping a window
+  leaves the earlier physical offsets intact.
+- CD links carry separate Program RAM and Z80 RAM installation generations.
+  Match each endpoint’s store and generation against `ngcd.overlays`. Even
+  identical bytes installed again can produce a new link. BIOS uses generation 0.
+- The physical log retains a bounded prefix. After it fills, start a new
+  capture with `clear:true` to observe later execution.
 
 ##### Bounded worklist analysis (`disasm.analyze`)
 
@@ -1642,6 +1716,46 @@ layout always covers a full image. Inline responses paginate with `limit`
 (1–1024, default 256) and `cursor` within the 256 KiB budget; `path` writes the
 full canonical `topemu.layout/1` manifest (up to 64 MiB). When multiple frozen
 images exist, specify `filter.store` (and `filter.generation` if needed).
+
+##### Mega Drive starter project for `sega2asm`
+
+On a stand-alone Mega Drive, call `disasm.start {"edges":true}`. To include
+VDP asset annotations, also call `provenance.control {"action":"enable"}`
+before running the cartridge. Run or step, then call `disasm.stop` to freeze
+the cartridge and any retained DMA history together. Optionally run
+`disasm.analyze {"version":2}` for static code and jump-table candidates.
+The following `disasm.export` request writes the project to disk.
+
+```json
+{"version":2,"format":"sega2asm","path":"/tmp/project.yaml"}
+```
+
+The `topemu.sega2asm/1` response reports the snapshot, analysis revision,
+producer, store, generation, YAML byte count and `dma_available`. Omit `path`
+to receive the complete `yaml` string inline (256 KiB response limit).
+A file can hold up to 64 MiB. The project always covers the entire physical
+cartridge for the main 68000. Only matching CPU, producer, store and generation
+selectors apply. Omit `limit`, `cursor` and `dialect`.
+
+Place the matching normalized big-endian image beside the YAML as
+`cartridge.bin` or change `options.target_path`. Check the region (mixed or
+unknown territory defaults to NTSC), then run `sega2asm --dry-run project.yaml`.
+The exporter writes no ROM or extracted files.
+
+- The first 512 bytes form the header. Vector comments show bus addresses.
+  Segment bounds are half-open file offsets. Code hint offsets are relative
+  to their segment. Frozen names appear in escaped comments, with safe,
+  address-prefixed labels at known code starts. Native flat names require an
+  unambiguous observed mapping at a main CPU fragment start.
+- Aligned 68000 code takes precedence over binary data. Comments identify
+  overlaps, inferred code, function candidates and analysis losses. Data,
+  jump tables, unaligned code and gaps stay binary for manual refinement.
+- Only committed DMA bytes sourced directly from the cartridge receive
+  palette, plane, window, sprite, scroll or tile annotations. These roles
+  can overlap. DMA comments pair each physical source byte with its destination.
+  A tile candidate alone does not establish a graphics format.
+  Comments report missing history, ring losses and omitted transfers,
+  including Work RAM staging with no proven cartridge origin.
 
 ##### Byte-exact vasm source (`topemu.vasm/1`)
 

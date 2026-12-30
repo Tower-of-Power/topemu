@@ -124,6 +124,55 @@ pub struct MdDmaProvenance {
     pub records: Vec<MdDmaRecord>,
 }
 
+/// One structural observation. The PC identifies the instruction to inspect.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MdCompressionSignal {
+    pub name: &'static str,
+    pub pc: u32,
+}
+
+/// A sampled DMA source whose retained 68000 writer PC matches the output.
+/// The writer journal has no code-bank identity.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MdCompressionStage {
+    pub segment: u64,
+    pub writer_seq: u64,
+    pub dma_seq: u64,
+    pub work_ram_offset: u64,
+    pub target: crate::DmaDestSpace,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MdCompressionCandidate {
+    /// Start of the observed instruction run, possibly inside a routine.
+    pub entry_pc: u32,
+    pub store: crate::evidence::StoreId,
+    pub generation: u64,
+    pub offset: u64,
+    pub family: &'static str,
+    pub confidence: &'static str,
+    pub signals: Vec<MdCompressionSignal>,
+    pub output_pc: u32,
+    pub output_target: &'static str,
+    pub staging: Option<MdCompressionStage>,
+    pub caveats: Vec<&'static str>,
+}
+
+/// Passive inspection at one retained native MD cut.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MdCompressionReport {
+    pub cut: Time,
+    pub instructions: usize,
+    /// Byte-journal loss is independent of the call edges used to split runs.
+    pub dropped: u64,
+    pub edge_evictions: u64,
+    pub edge_losses: u64,
+    pub unavailable_edges: u64,
+    pub dma_available: bool,
+    pub truncated: bool,
+    pub candidates: Vec<MdCompressionCandidate>,
+}
+
 /// Physical 32X writer and the controller state sampled for this beat.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MdMarsWriter {
@@ -272,6 +321,14 @@ pub trait MdProbeExt: Probe {
     /// Unsupported outside native MD, unavailable while disabled, refused
     /// under integrity restrictions.
     fn md_dma_provenance(&self) -> Result<MdDmaProvenance, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Identify possible decompression routines in the active edge capture.
+    ///
+    /// # Errors
+    /// Unsupported without native MD edge capture. Refused in integrity mode.
+    fn md_detect_compression(&self) -> Result<MdCompressionReport, DebugError> {
         Err(DebugError::Unsupported)
     }
 
