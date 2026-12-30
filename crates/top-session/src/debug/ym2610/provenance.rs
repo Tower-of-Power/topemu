@@ -12,15 +12,18 @@
 use super::BoardMeta;
 use crate::{neogeo::mapping::Shadow, ngcd::capture::Capture};
 use alloc::{collections::VecDeque, vec::Vec};
-use top_core::NeoBusEvent as Fact;
+use top_core::{NeoBusEvent as Fact, neogeo::OpnbSnapshot};
 use top_host_api::{
     MAX_YM2610_PROVENANCE as CAPACITY, MAX_YM2610_PROVENANCE_PAGE as PAGE, NeoGeoProducerPc as Pc,
-    Time, Ym2610Epoch as Epoch, Ym2610ProvenancePage as Page, Ym2610ProvenanceQuery as Query,
-    Ym2610ProvenanceRow as Row, Ym2610ProvenanceStatus as Status, Ym2610SoundEvent as Event,
+    Time, Ym2610AdpcmRow as Decoded, Ym2610Epoch as Epoch, Ym2610ProvenancePage as Page,
+    Ym2610ProvenanceQuery as Query, Ym2610ProvenanceRow as Row, Ym2610ProvenanceStatus as Status,
+    Ym2610SoundEvent as Event,
 };
+use top_probe::ym2610::AdpcmDecoder;
 
 struct Sample {
     fact: Fact,
+    pcm_prefix: Option<usize>,
     origin: Option<(usize, u64, Pc)>,
 }
 
@@ -43,7 +46,8 @@ pub(crate) struct Mark {
 pub(crate) struct Log {
     pass: Vec<Sample>,
     mark: Mark,
-    rows: VecDeque<Row>,
+    rows: VecDeque<Decoded>,
+    decoder: AdpcmDecoder,
     outstanding: VecDeque<Raised>,
     status: Status,
     next: u64,
@@ -53,11 +57,12 @@ pub(crate) struct Log {
 }
 
 impl Log {
-    pub(crate) fn new(start: u64, gate: bool, selected: (u8, u8)) -> Self {
+    fn new(start: u64, gate: bool, selected: (u8, u8), decoder: AdpcmDecoder) -> Self {
         Self {
             pass: Vec::new(),
             mark: Mark::default(),
             rows: VecDeque::new(),
+            decoder,
             outstanding: VecDeque::new(),
             status: Status {
                 recording: true,
@@ -94,7 +99,7 @@ impl Log {
         self.pass.truncate(mark.len);
     }
 
-    pub(crate) fn stage(&mut self, fact: Fact, shadow: Option<&Shadow>) {
+    pub(crate) fn stage(&mut self, fact: Fact, shadow: Option<&Shadow>, cd: Option<&Capture>) {
         let cpu = match fact {
             Fact::CommandPost { .. } | Fact::ReplyRead { .. } => Some(0),
             Fact::CommandRead { .. }
@@ -119,7 +124,15 @@ impl Log {
             let (start, pc) = shadow?.instruction(id)?;
             Some((id, start, pc))
         });
-        self.pass.push(Sample { fact, origin });
+        let pcm_prefix = match fact {
+            Fact::YmWrite { port: 3, .. } => cd.and_then(Capture::pcm_prefix),
+            _ => None,
+        };
+        self.pass.push(Sample {
+            fact,
+            pcm_prefix,
+            origin,
+        });
         self.mark.len += 1;
     }
 
@@ -136,7 +149,15 @@ impl Log {
                     }
                     pc
                 });
+                let prefix = sample.pcm_prefix;
                 self.fold(sample.fact, producer);
+                if let (Some(capture), Some(len), Some(row)) = (cd, prefix, self.rows.back_mut()) {
+                    for request in row.voices.iter_mut().filter_map(|v| v.requested.as_mut()) {
+                        if let Some(first) = request.spans[0] {
+                            request.pcm_start = capture.pcm_start(len, first.start);
+                        }
+                    }
+                }
             }
             if self.mark.lost != 0 && self.mark.first_loss < cut {
                 self.status.lost += self.mark.lost;
@@ -154,12 +175,27 @@ impl Log {
             self.rows.pop_front();
             self.status.evicted += 1;
         }
-        self.rows.push_back(Row {
-            sequence: self.next,
-            tick,
-            producer,
-            epoch,
-            event,
+        let voices = match event {
+            Event::Write { bank, reg, value } => self.decoder.write(bank, reg, value),
+            Event::Reset => {
+                self.decoder.reset();
+                Vec::new()
+            }
+            Event::Gap => {
+                self.decoder.gap();
+                Vec::new()
+            }
+            _ => Vec::new(),
+        };
+        self.rows.push_back(Decoded {
+            voices,
+            source: Row {
+                sequence: self.next,
+                tick,
+                producer,
+                epoch,
+                event,
+            },
         });
         self.next += 1;
         self.status.retained = self.rows.len();
@@ -335,7 +371,31 @@ fn matches_query(row: &Row, q: &Query) -> bool {
 }
 
 impl BoardMeta {
+    pub(crate) fn sound_log(self, start: u64, gate: bool, snap: &OpnbSnapshot) -> Log {
+        Log::new(
+            start,
+            gate,
+            (snap.selected_bank, snap.selected_reg),
+            AdpcmDecoder::from_snapshot(self.chip_hz, snap),
+        )
+    }
+
     pub(crate) fn provenance(self, log: Option<&Log>, cut: Time, query: &Query) -> Page {
+        self.page(log, cut, query, false, |row| row.source)
+    }
+
+    pub(crate) fn adpcm(self, log: Option<&Log>, cut: Time, query: &Query) -> Page<Decoded> {
+        self.page(log, cut, query, true, Clone::clone)
+    }
+
+    fn page<R>(
+        self,
+        log: Option<&Log>,
+        cut: Time,
+        query: &Query,
+        decoded: bool,
+        project: fn(&Decoded) -> R,
+    ) -> Page<R> {
         let mut page = Page {
             cut,
             board_name: self.name,
@@ -348,15 +408,16 @@ impl BoardMeta {
         };
         if let Some(log) = log {
             page.status = log.status;
-            page.oldest = log.rows.front().map(|row| row.sequence);
+            page.oldest = log.rows.front().map(|row| row.source.sequence);
             if query.limit != 0 {
                 let mut rows = log
                     .rows
                     .iter()
-                    .filter(|row| matches_query(row, query))
+                    .filter(|row| !decoded || !row.voices.is_empty())
+                    .filter(|row| matches_query(&row.source, query))
                     .skip(query.offset);
                 page.rows
-                    .extend(rows.by_ref().take(query.limit.min(PAGE)).copied());
+                    .extend(rows.by_ref().take(query.limit.min(PAGE)).map(project));
                 page.more = rows.next().is_some();
             }
         }
@@ -367,6 +428,10 @@ impl BoardMeta {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_log(start: u64, gate: bool, selected: (u8, u8)) -> Log {
+        Log::new(start, gate, selected, AdpcmDecoder::new(8_000_000, true))
+    }
 
     fn post(at: u64, value: u8, nmi: bool) -> Fact {
         Fact::CommandPost { value, nmi, at }
@@ -381,8 +446,58 @@ mod tests {
     }
 
     #[test]
+    fn adpcm_retains_setup_across_eviction_but_never_folds_retracted_writes() {
+        let mut log = test_log(0, true, (1, 0x10));
+        let write = |port, value| Fact::YmWrite { port, value, at: 1 };
+        log.stage(write(3, 5), None, None);
+        let mark = log.mark();
+        log.stage(write(3, 9), None, None);
+        log.rewind(mark);
+        log.stage(write(1, 12), None, None); // wrong bank
+        log.stage(write(2, 0), None, None);
+        log.finish(2, true, None);
+        for at in 2..CAPACITY as u64 + 2 {
+            log.fold(
+                Fact::YmWrite {
+                    port: 3,
+                    value: 3,
+                    at,
+                },
+                None,
+            );
+        }
+        assert_eq!(log.status.evicted, 3);
+        let cut = Time::ngcd(CAPACITY as u64 + 2);
+        let query = Query {
+            limit: usize::MAX,
+            ..Query::default()
+        };
+        let page = BoardMeta::NGCD.adpcm(Some(&log), cut, &query);
+        assert_eq!(page.rows.len(), PAGE);
+        assert!(page.more);
+        assert_eq!(page.rows[0].voices.len(), 2);
+        assert_eq!(page.rows[0].voices[0].requested.unwrap().start_addr, 0x500);
+        log.host(cut.edge, None);
+        log.fold(
+            Fact::YmWrite {
+                port: 3,
+                value: 1,
+                at: cut.edge,
+            },
+            None,
+        );
+        assert_eq!(
+            log.rows.back().unwrap().voices[0]
+                .requested
+                .unwrap()
+                .start_addr,
+            0
+        );
+    }
+
+    #[test]
     fn overwritten_edge_and_consumed_byte_have_independent_identities() {
-        let mut log = Log::new(0, true, (0, 8));
+        let mut log = test_log(0, true, (0, 8));
         for fact in [
             post(1, 42, true),
             Fact::NmiRaised { edge: 1, at: 1 },
@@ -401,12 +516,12 @@ mod tests {
             Fact::ReplyRead { value: 12, at: 10 },
             data(11),
         ] {
-            log.stage(fact, None);
+            log.stage(fact, None, None);
         }
         log.finish(12, true, None);
-        let epoch = |i: usize| log.rows[i].epoch.map(|e| e.sequence);
+        let epoch = |i: usize| log.rows[i].source.epoch.map(|e| e.sequence);
         assert_eq!(log.status.overwritten, 1);
-        assert_eq!(log.rows[2].event, Event::Overwritten);
+        assert_eq!(log.rows[2].source.event, Event::Overwritten);
         assert_eq!(epoch(2), Some(1));
         assert_eq!(epoch(4), Some(1)); // acceptance of the original edge
         assert_eq!(epoch(5), None);
@@ -419,7 +534,7 @@ mod tests {
 
     #[test]
     fn reply_polls_cannot_evict_an_outstanding_nmi() {
-        let mut log = Log::new(0, true, (0, 8));
+        let mut log = test_log(0, true, (0, 8));
         log.fold(post(1, 42, true), None);
         log.fold(Fact::NmiRaised { edge: 1, at: 1 }, None);
         let sample = CAPACITY as u64 + 2;
@@ -437,7 +552,7 @@ mod tests {
             None,
         );
         assert_eq!(
-            log.rows.back().unwrap().epoch,
+            log.rows.back().unwrap().source.epoch,
             Some(Epoch {
                 sequence: 1,
                 command: 42
@@ -449,7 +564,7 @@ mod tests {
 
     #[test]
     fn acceptance_matches_the_sample_even_when_a_newer_edge_has_arrived() {
-        let mut log = Log::new(0, true, (0, 8));
+        let mut log = test_log(0, true, (0, 8));
         for fact in [
             post(1, 10, true),
             Fact::NmiRaised { edge: 1, at: 1 },
@@ -463,16 +578,16 @@ mod tests {
             Fact::CommandRead { value: 20, at: 5 },
             data(6),
         ] {
-            log.stage(fact, None);
+            log.stage(fact, None, None);
         }
         log.finish(7, true, None);
-        assert_eq!(log.rows[5].epoch.unwrap().command, 10);
-        assert_eq!(log.rows[7].epoch.unwrap().command, 20);
+        assert_eq!(log.rows[5].source.epoch.unwrap().command, 10);
+        assert_eq!(log.rows[7].source.epoch.unwrap().command, 20);
     }
 
     #[test]
     fn gaps_clears_and_disabled_gate_never_create_consumption() {
-        let mut log = Log::new(9, false, (0, 8));
+        let mut log = test_log(9, false, (0, 8));
         for fact in [
             Fact::CommandRead { value: 42, at: 10 },
             post(11, 42, false),
@@ -493,16 +608,16 @@ mod tests {
             data(19),
             post(20, 1, false),
         ] {
-            log.stage(fact, None);
+            log.stage(fact, None, None);
         }
         log.finish(21, true, None);
         assert_eq!(log.status.disabled_posts, 3);
         assert_eq!(log.status.unmatched_reads, 2);
         assert_eq!(log.status.unmatched_writes, 2);
         assert_eq!(log.status.gaps, 2);
-        assert_eq!(log.rows[7].epoch, log.rows[5].epoch);
-        assert_eq!(log.rows[8].epoch, log.rows[5].epoch);
-        assert_eq!(log.rows[10].epoch, None);
+        assert_eq!(log.rows[7].source.epoch, log.rows[5].source.epoch);
+        assert_eq!(log.rows[8].source.epoch, log.rows[5].source.epoch);
+        assert_eq!(log.rows[10].source.epoch, None);
         assert_eq!(log.status.pending.unwrap().command, 1);
         log.host(21, Some(1));
         log.fold(Fact::CommandRead { value: 1, at: 22 }, None);
@@ -512,33 +627,33 @@ mod tests {
 
     #[test]
     fn replay_retracts_discovery_overflow_and_excludes_the_cut() {
-        let mut log = Log::new(0, true, (0, 8));
-        log.stage(post(1, 10, true), None);
+        let mut log = test_log(0, true, (0, 8));
+        log.stage(post(1, 10, true), None, None);
         let mark = log.mark();
         for _ in 0..=2 * CAPACITY {
-            log.stage(data(2), None);
+            log.stage(data(2), None, None);
         }
         log.rewind(mark);
-        log.stage(Fact::CommandRead { value: 10, at: 2 }, None);
-        log.stage(data(3), None);
-        log.stage(post(4, 20, true), None);
+        log.stage(Fact::CommandRead { value: 10, at: 2 }, None, None);
+        log.stage(data(3), None, None);
+        log.stage(post(4, 20, true), None, None);
         log.finish(4, true, None);
         assert_eq!(log.status.lost, 0);
         assert_eq!(log.rows.len(), 3);
-        assert_eq!(log.rows[2].epoch, log.rows[0].epoch);
+        assert_eq!(log.rows[2].source.epoch, log.rows[0].source.epoch);
         assert_eq!(log.status.pending, None);
-        log.stage(post(5, 20, true), None);
+        log.stage(post(5, 20, true), None, None);
         log.finish(6, false, None);
         assert_eq!(log.rows.len(), 3);
         for _ in 0..=2 * CAPACITY {
-            log.stage(data(7), None);
+            log.stage(data(7), None, None);
         }
         log.finish(8, true, None);
         assert_eq!(log.rows.len(), CAPACITY);
         assert_eq!(log.status.evicted, CAPACITY as u64 + 4);
-        assert_eq!(log.rows[0].epoch.unwrap().sequence, 1);
+        assert_eq!(log.rows[0].source.epoch.unwrap().sequence, 1);
         assert_eq!(log.status.lost, 1);
-        assert_eq!(log.rows.back().unwrap().event, Event::Gap);
+        assert_eq!(log.rows.back().unwrap().source.event, Event::Gap);
         assert_eq!(log.status.active, None);
     }
 }

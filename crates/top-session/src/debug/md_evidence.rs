@@ -255,6 +255,7 @@ impl Log {
                     |_| None,
                 )?;
                 Ok(Pins {
+                    edge_current: Vec::new(),
                     images,
                     origins,
                     overlays,

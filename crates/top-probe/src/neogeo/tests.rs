@@ -307,6 +307,26 @@ fn cd_word_aliases_do_not_enable_even_byte_strobes() {
 }
 
 #[test]
+fn cd_readback_requires_a_readable_slot_and_lane() {
+    use super::analysis::accesses;
+    use crate::flow::Width::{Byte, Word};
+    for address in [0xff_0064, 0xf0_0264, 0xff_007e, 0xff_0100, 0xff_0182] {
+        assert!(accesses(Cd, M68k, address, Word, false, None).is_empty());
+        assert!(!accesses(Cd, M68k, address, Word, true, None).is_empty());
+    }
+    for address in [
+        0xff_0004, 0xff_0060, 0xff_0102, 0xff_011c, 0xff_0160, 0xff_0188,
+    ] {
+        assert!(accesses(Cd, M68k, address, Byte, false, None).is_empty());
+        assert_eq!(accesses(Cd, M68k, address, Word, false, None).len(), 1);
+    }
+    assert_eq!(
+        accesses(Cd, M68k, 0xff_0061, Byte, false, None)[0].register,
+        "NGCD_DMA_CONTROL"
+    );
+}
+
+#[test]
 fn movem_expands_only_selected_registers_at_the_element_stride() {
     use super::analysis::decoded;
     let transfer = |op, mode, mask| decoded(Aes, M68k, 0, &[op, mode, 0, mask, 0, 0x3c, 0, 2]);

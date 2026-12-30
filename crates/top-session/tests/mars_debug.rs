@@ -1218,9 +1218,16 @@ fn peer_cdl_follows_sh_cart_reads_through_private_ram_to_sdram_code() {
             None,
         )
         .unwrap();
-    arm_cdl(&mut session);
+    let probe = session.probe().unwrap();
+    let cpus = probe.trace_cpus();
+    probe
+        .md_ext_mut()
+        .unwrap()
+        .md_start_edges(top_host_api::CdlConfig { cpus })
+        .unwrap();
     assert_eq!(run(&mut session), RunOutcome::FrameDone);
     let probe = session.probe().unwrap();
+    let cut = probe.md_ext().unwrap().md_edge_cut().unwrap();
     let history = probe.md_ext().unwrap().md_overlays().unwrap();
     for (i, cpu, offset) in [(0, 3, 0x100), (1, 4, 0x200)] {
         let installs: Vec<_> = history
@@ -1232,6 +1239,15 @@ fn peer_cdl_follows_sh_cart_reads_through_private_ram_to_sdram_code() {
         assert_ne!(installs[0].generation, installs[1].generation);
         assert_eq!(installs[0].bytes, cartridge[0x200..0x204]);
         assert_eq!(installs[1].bytes, [0xaf, 0xfe, 0, 9]);
+        assert!(
+            cut.edges
+                .iter()
+                .any(|e| e.key.origin.scope().plane().producer.0 == cpu
+                    && e.key.origin.logical() == 0x1a
+                    && e.delay_slot.is_some_and(|slot| slot.logical() == 0x1c)
+                    && e.key.destination.scope().plane().store == SDRAM
+                    && e.key.destination.physical_offset() == offset)
+        );
         assert!(flags(probe, cpu, PROGRAM, 0x203).contains(F::DATA_READ));
         assert!(flags(probe, cpu, ARRAY[i], 0x43).contains(F::DATA_WRITE | F::DATA_READ));
         assert!(flags(probe, cpu, SDRAM, offset).contains(F::CODE | F::DATA_WRITE));
@@ -1431,4 +1447,181 @@ fn short_history_evicts_old_writers_and_resets_after_edits() {
     assert!(empty.segment > log.segment);
     assert!(empty.records.is_empty() && empty.drains.is_empty());
     assert!(!empty.counters.has_loss());
+}
+
+#[test]
+fn indexed_jump_requires_the_z80_opcode_after_the_prefix() {
+    for (offset, expected) in [(7, true), (5, false)] {
+        let program = [
+            0xdd, 0x21, 8, 0, // LD IX,8
+            0xdd, 0xe9, 0, 0, // JP (IX), padding
+            0x3e, 0, 0x32, offset, 0, 0x76, // Clear padding or E9, then HALT.
+        ];
+        let cart = stops::cartridge_with_z80(&program);
+        let mut session = stops::serial(&cart, stops::firmware());
+        session
+            .probe()
+            .unwrap()
+            .md_ext_mut()
+            .unwrap()
+            .md_start_edges(top_host_api::CdlConfig {
+                cpus: TraceCpuMask::Z80,
+            })
+            .unwrap();
+        assert_eq!(run(&mut session), RunOutcome::FrameDone);
+        let probe = session.probe().unwrap();
+        let cut = probe.md_ext().unwrap().md_edge_cut().unwrap();
+        let observed = cut
+            .edges
+            .iter()
+            .any(|edge| edge.key.origin.logical() == 4 && edge.key.destination.logical() == 8);
+        // The Main CPU upload fills the sparse history before JP (IX).
+        // Its whole-store transfer proof must not invent an overlay.
+        let history = probe.md_ext().unwrap().md_overlays().unwrap();
+        assert!(history.lost_continuity);
+        assert!(
+            cut.view
+                .records()
+                .iter()
+                .zip(&cut.origins)
+                .any(|(row, origin)| {
+                    row.logical == 4
+                        && matches!(
+                            row.kind,
+                            top_host_api::evidence::EvidenceKind::Instruction { .. }
+                        )
+                        && origin.generation.is_none()
+                })
+        );
+        assert_eq!(observed, expected);
+        assert_eq!(cut.unavailable, u64::from(!expected));
+    }
+}
+
+#[test]
+fn observed_sh_transfers_survive_a_stop_in_the_slot_without_changing_machine_state() {
+    use top_host_api::{CdlConfig, MdProbeExt, evidence::EdgeKind};
+    let load = || stops::serial(&stops::edge_cartridge(), stops::edge_firmware());
+    let mut plain = load();
+    assert_eq!(run(&mut plain), RunOutcome::FrameDone);
+    let mut session = load();
+    let probe = session.probe().unwrap();
+    let config = CdlConfig {
+        cpus: probe.trace_cpus(),
+    };
+    probe.md_ext_mut().unwrap().md_start_edges(config).unwrap();
+    let rule = probe.set_rule(pc_rule(SH_MASTER, 12)).unwrap();
+    next_stop(&mut session);
+    let probe = session.probe().unwrap();
+    assert!(
+        probe
+            .md_ext()
+            .unwrap()
+            .md_edge_cut()
+            .unwrap()
+            .edges
+            .iter()
+            .all(|e| e.key.origin.scope().plane().producer.0 != 3)
+    );
+    probe.clear_rule(rule).unwrap();
+    assert_eq!(run(&mut session), RunOutcome::FrameDone);
+    assert_eq!(session.state_hash().unwrap(), plain.state_hash().unwrap());
+    assert_eq!(session.digests(), plain.digests());
+    let probe = session.probe().unwrap();
+    let cut = probe.md_ext().unwrap().md_edge_cut().unwrap();
+    for (id, store) in [(3, 14), (4, 15)] {
+        for (from, to, kind) in [
+            (10, 0x20, EdgeKind::Call),
+            (0x20, 14, EdgeKind::Return),
+            (16, 0x30, EdgeKind::Jump),
+            (0x32, 0x40, EdgeKind::Call),
+            (0x40, 0x36, EdgeKind::Return),
+            (0x38, 0x48, EdgeKind::Jump),
+        ] {
+            let edge = cut
+                .edges
+                .iter()
+                .find(|e| {
+                    e.key.origin.scope().plane().producer.0 == id && e.key.origin.logical() == from
+                })
+                .unwrap();
+            assert_eq!(edge.count, 1);
+            assert_eq!(edge.key.kind, kind);
+            for (endpoint, pc) in [
+                (edge.key.origin, from),
+                (edge.delay_slot.unwrap(), from + 2),
+                (edge.key.destination, to),
+            ] {
+                assert_eq!(endpoint.scope().plane().store.0, store);
+                assert_eq!(endpoint.scope().plane().producer.0, id);
+                assert_eq!((endpoint.logical(), endpoint.physical_offset()), (pc, pc));
+            }
+        }
+    }
+    let lease = cut.access;
+    probe.clear_cdl().unwrap();
+    assert!(lease.upgrade().is_none());
+    let empty = probe.md_ext().unwrap().md_edge_cut().unwrap();
+    assert!(empty.edges.is_empty());
+    assert_eq!((empty.evicted, empty.lost), (0, 0));
+    probe.set_cdl_logging(None).unwrap();
+    assert!(matches!(
+        probe.md_ext().unwrap().md_edge_cut(),
+        Err(DebugError::Unsupported)
+    ));
+    probe.md_ext_mut().unwrap().md_start_edges(config).unwrap();
+    assert!(
+        probe
+            .md_ext()
+            .unwrap()
+            .md_edge_cut()
+            .unwrap()
+            .edges
+            .is_empty()
+    );
+    let mut locked = load();
+    locked.set_integrity_mode(true).unwrap();
+    assert_eq!(locked.md_start_edges(config), Err(DebugError::Refused));
+    assert!(matches!(locked.md_edge_cut(), Err(DebugError::Refused)));
+}
+
+#[test]
+fn illegal_sh_slot_cancels_jump_and_rte_uses_its_own_slot() {
+    use top_host_api::{CdlConfig, evidence::EdgeKind};
+    let mut bios = fixture::firmware();
+    for (rom, sp) in [
+        (&mut bios.master[..], 0x0603_f000_u32),
+        (&mut bios.slave[..], 0x0603_e000),
+    ] {
+        rom[4..8].copy_from_slice(&sp.to_be_bytes());
+        // JMP @R1 to $20 with a forbidden RTS in the slot. Vector 6
+        // saves the intended destination, so only RTE can reach it.
+        rom[8..14].copy_from_slice(&[0xe1, 0x20, 0x41, 0x2b, 0, 0x0b]);
+        rom[0x18..0x1c].copy_from_slice(&0x30_u32.to_be_bytes());
+        rom[0x20..0x22].copy_from_slice(&0x001b_u16.to_be_bytes());
+        rom[0x30..0x34].copy_from_slice(&[0, 0x2b, 0, 9]);
+    }
+    let mut session = stops::serial(&stops::cartridge(), bios);
+    let probe = session.probe().unwrap();
+    let cpus = trace_mask(probe, &[SH_MASTER, SH_SLAVE]);
+    probe
+        .md_ext_mut()
+        .unwrap()
+        .md_start_edges(CdlConfig { cpus })
+        .unwrap();
+    assert_eq!(run(&mut session), RunOutcome::FrameDone);
+    let cut = session
+        .probe()
+        .unwrap()
+        .md_ext()
+        .unwrap()
+        .md_edge_cut()
+        .unwrap();
+    assert_eq!(cut.edges.len(), 2);
+    for edge in cut.edges {
+        assert_eq!(edge.key.kind, EdgeKind::Return);
+        assert_eq!(edge.key.origin.logical(), 0x30);
+        assert_eq!(edge.delay_slot.unwrap().logical(), 0x32);
+        assert_eq!(edge.key.destination.logical(), 0x20);
+    }
 }

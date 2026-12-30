@@ -23,6 +23,9 @@ pub(crate) struct Pins {
     pub(crate) images: Vec<EvidenceImage>,
     pub(crate) origins: Vec<EvidenceOrigin>,
     pub(crate) overlays: MdOverlays,
+    // Eligibility for aggregate transfer replay against the whole-store
+    // cut is independent of historical installation retention.
+    pub(crate) edge_current: Vec<bool>,
 }
 
 /// Excluded CPU writes are kept outside the public coverage planes.
@@ -574,6 +577,7 @@ mod tests {
         }
         let view = sparse.view(&rows, 0).unwrap();
         let pins = Pins {
+            edge_current: Vec::new(),
             images: Vec::new(),
             origins: [1, 1, 2, 2, 3, 3]
                 .map(|n| EvidenceOrigin {

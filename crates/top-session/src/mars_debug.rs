@@ -534,6 +534,17 @@ impl<const CD: bool> Observer for Breakpoints<CD> {
             }
         }
     }
+    const STACK_BOUNDARIES: bool = true;
+    fn md_stack(&mut self, master: u8, event: top_core::observe::StackBoundary, _: u16) {
+        if let Some(log) = self
+            .capture
+            .get_mut()
+            .as_mut()
+            .and_then(|c| c.run.edges.as_mut())
+        {
+            log.boundary(master, event);
+        }
+    }
     // The bytes each 68000 and the Z80 consumed, for the instruction trace.
     const MD_BYTES: bool = true;
     fn md_bytes(&self, master: u8, address: u32, bytes: &[u8]) {
@@ -740,9 +751,9 @@ pub(crate) struct MarsDebugger<M: top_state::Stateful, const CD: bool = false> {
     pub(crate) ceiling: Option<Slot<M>>,
     pub(crate) trace: Option<TraceBuffer>,
     cdl: Option<cdl::Log>,
+    cdl_epoch: u64,
     dma: Option<Box<dma::Log>>,
     dma_segment: u64,
-    cdl_epoch: u64,
     access: Option<Arc<()>>,
     trace_epoch: u64,
     trace_seq: u64,
@@ -773,9 +784,9 @@ impl<M: top_state::Stateful, const CD: bool> Default for MarsDebugger<M, CD> {
             ceiling: None,
             trace: None,
             cdl: None,
+            cdl_epoch: 0,
             dma: None,
             dma_segment: 0,
-            cdl_epoch: 0,
             access: None,
             trace_epoch: 0,
             trace_seq: 0,
@@ -1158,6 +1169,18 @@ impl<const PEER: bool> MdProbeExt for NativeSession<top_core::S32xProfile<false,
         Ok(self.mars_pins()?.overlays.clone())
     }
 
+    fn md_start_edges(&mut self, config: top_host_api::CdlConfig) -> Result<(), DebugError> {
+        self.admit_s32x_debug()?;
+        self.staging
+            .debugger
+            .configure_cdl(&self.system, Some(config), true)
+    }
+
+    fn md_edge_cut(&self) -> Result<top_host_api::MdEdgeCut<'_>, DebugError> {
+        self.admit_s32x_debug()?;
+        self.staging.debugger.edge_cut(self)
+    }
+
     fn md_symbol_scope(
         &self,
         source: SourceId,
@@ -1256,7 +1279,9 @@ impl<const PEER: bool> Probe for NativeSession<top_core::S32xProfile<false, true
         config: Option<top_host_api::CdlConfig>,
     ) -> Result<(), DebugError> {
         self.admit_s32x_debug()?;
-        self.staging.debugger.configure_cdl(&self.system, config)
+        self.staging
+            .debugger
+            .configure_cdl(&self.system, config, false)
     }
     fn clear_cdl(&mut self) -> Result<(), DebugError> {
         self.mars_cdl()?;

@@ -185,22 +185,59 @@ fn freeze_overlays(
 }
 
 fn md_transitions(cut: &MdEdgeCut<'_>) -> Vec<ObservedTransition> {
+    // A delayed transfer skips the slot when identifying its source. Match
+    // both endpoints to their own sampled translations. A split Word RAM
+    // view deliberately has no linear alias, even at a matching offset.
+    let mut mappings = BTreeMap::new();
+    if cut.expansion_revision.is_some() {
+        for (row, origin) in cut.view.records().iter().zip(&cut.origins) {
+            if row.part.byte != 0 || !matches!(row.kind, EvidenceKind::Instruction { .. }) {
+                continue;
+            }
+            if let (EvidenceBacking::Physical(span), Some(generation)) =
+                (row.backing, origin.generation)
+            {
+                let key = (
+                    row.part.event.producer,
+                    span.store,
+                    generation,
+                    row.logical,
+                    span.start,
+                );
+                mappings
+                    .entry(key)
+                    .and_modify(|revision| {
+                        if *revision != origin.mapping_revision {
+                            *revision = None;
+                        }
+                    })
+                    .or_insert(origin.mapping_revision);
+            }
+        }
+    }
+    let mapping = |pc: top_host_api::evidence::QualifiedLocation| {
+        if cut.expansion_revision.is_none() {
+            return Some(MdEdgeCut::translation(pc.logical(), pc.physical_offset()));
+        }
+        let scope = pc.scope();
+        let plane = scope.plane();
+        mappings
+            .get(&(
+                plane.producer,
+                plane.store,
+                scope.occurrence().ordinal,
+                pc.logical(),
+                pc.physical_offset(),
+            ))
+            .copied()
+            .flatten()
+    };
     cut.edges
         .iter()
-        .map(|&edge| {
-            let from = edge.key.origin;
-            let to = edge.key.destination;
-            ObservedTransition {
-                origin_mapping_revision: Some(MdEdgeCut::translation(
-                    from.logical(),
-                    from.physical_offset(),
-                )),
-                destination_mapping_revision: Some(MdEdgeCut::translation(
-                    to.logical(),
-                    to.physical_offset(),
-                )),
-                ..ObservedTransition::from_edge(edge, None)
-            }
+        .map(|&edge| ObservedTransition {
+            origin_mapping_revision: mapping(edge.key.origin),
+            destination_mapping_revision: mapping(edge.key.destination),
+            ..ObservedTransition::from_edge(edge, None)
         })
         .collect()
 }
@@ -265,6 +302,7 @@ pub(crate) fn freeze(probe: &dyn Probe, symbols: &crate::symbols::Table) -> Resu
             omitted_labels: 0,
             md: md
                 .as_ref()
+                .filter(|cut| cut.expansion_revision.is_none())
                 .map(|cut| sega2asm::capture(probe, cut.cut))
                 .transpose()?,
             cut: input.cut,
@@ -1297,11 +1335,6 @@ fn select_layout_image<'a>(
     prefix: &'a Prefix,
     filter: &Filter,
 ) -> Result<(&'a StoreDescriptor, &'a EvidenceImage)> {
-    if filter.window.is_some() || filter.evidence.is_some() {
-        return Err(ToolError::new(
-            "The layout format partitions a full store image. Filter by store, generation, or producer only.",
-        ));
-    }
     let mut matches = prefix.images.iter().filter(|image| {
         filter.store.is_none_or(|id| id == image.store)
             && filter
@@ -1361,7 +1394,32 @@ fn build_layout<'a>(
     filter: &Filter,
     scope: Option<top_host_api::evidence::LocationScope>,
     symbols: &top_probe::symbols::QualifiedSymbols,
-) -> Result<(top_probe::layout::SourceLayout, &'a EvidenceImage)> {
+) -> Result<(top_probe::layout::SourceLayout, &'a [u8])> {
+    if filter.window.is_some() || filter.evidence.is_some() {
+        return Err(ToolError::new(
+            "The layout format partitions a full store image. Filter by store, generation, or producer only.",
+        ));
+    }
+    if let Some(neo) = &prefix.neo {
+        return neo.layout(prefix, projection, filter);
+    }
+    complete_layout(
+        prefix,
+        projection,
+        filter,
+        scope.map(|window| (window, symbols)),
+    )
+}
+
+fn complete_layout<'a>(
+    prefix: &'a Prefix,
+    projection: &Projection,
+    filter: &Filter,
+    bindings: Option<(
+        top_host_api::evidence::LocationScope,
+        &top_probe::symbols::QualifiedSymbols,
+    )>,
+) -> Result<(top_probe::layout::SourceLayout, &'a [u8])> {
     let (store, image) = select_layout_image(prefix, filter)?;
     let (store_id, generation, producer) = (store.id, image.generation, filter.producer);
     let claims = projection
@@ -1378,11 +1436,12 @@ fn build_layout<'a>(
             logical: at.logical,
             flags,
         });
-    if scope.is_some_and(|s| producer != Some(s.plane().producer) || s.plane().store != store_id) {
+    if bindings
+        .is_some_and(|(s, _)| producer != Some(s.plane().producer) || s.plane().store != store_id)
+    {
         return Err(invalid_filter());
     }
-    let bindings = scope.map(|window| (window, symbols));
-    Ok((layout::build(store, image, claims, bindings)?, image))
+    Ok((layout::build(store, image, claims, bindings)?, &image.bytes))
 }
 
 fn analyzed_losses_json(losses: &BTreeMap<(LossReason, LossUnit), u64>) -> Vec<Value> {
@@ -2300,12 +2359,20 @@ fn analyzed_document<'a>(
 }
 
 fn check_overlay_format(args: &Args, prefix: &Prefix, filter: &Filter) -> Result<()> {
-    if !matches!(args.text("format"), None | Some("json" | "sega2asm"))
+    let supported = match args.text("format") {
+        None | Some("json") => true,
+        Some("layout" | "vasm") => prefix.md_history.is_none(),
+        Some("sega2asm") => prefix.md_history.is_some(),
+        _ => false,
+    };
+    if !supported
         && prefix.overlays.keys().any(|&(store, g)| {
             filter.store.is_none_or(|s| s == store) && filter.generation.is_none_or(|id| id == g)
         })
     {
-        return Err(ToolError::new("Sparse overlays require JSON export."));
+        return Err(ToolError::new(
+            "This format cannot represent sparse overlays.",
+        ));
     }
     Ok(())
 }
@@ -2359,7 +2426,7 @@ pub(crate) fn export(
             build_layout(prefix, projection, &filter, scope, &session.symbols.names)?;
         if args.text("format") == Some("vasm") {
             let dialect = layout::dialect(args.text("dialect"))?;
-            let source = top_probe::vasm::Source::new(&built, &image.bytes, dialect)
+            let source = top_probe::vasm::Source::new(&built, image, dialect)
                 .map_err(|error| ToolError(error.to_string()))?
                 .with_producers(&prefix.producers);
             let output = layout::vasm_page(&source, &snapshot, &effective, cursor, limit)?;

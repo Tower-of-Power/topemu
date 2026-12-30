@@ -11,8 +11,8 @@ use top_host_api::{
 };
 use top_probe::{
     layout::{
-        AttachedLabel, PlacedSpan, PlacementTotals, SourceLayout, SpanKind, SpanSpec,
-        StoreIdentity, crc32_hex, sha256_hex,
+        AttachedLabel, MAX_LABELS_PER_SPAN, PlacedSpan, PlacementTotals, SourceLayout, SpanKind,
+        SpanSpec, StoreIdentity, crc32_hex, sha256_hex,
     },
     symbols::{Provenance, QualifiedSymbols},
     vasm::{Dialect, Source},
@@ -118,35 +118,15 @@ pub(crate) fn build(
         ));
     }
 
-    let mut cells = BTreeMap::<u64, Cell>::new();
-    for claim in claims {
-        if claim.start >= store.byte_len {
-            return Err(ToolError::new("Evidence claim lies outside store image."));
-        }
-        if !claim.flags.intersects(EXECUTED.union(DATA)) {
-            continue;
-        }
-        cells.entry(claim.start).or_default().record(claim);
-    }
-
+    let cells = collect_cells(store.byte_len, claims.into_iter().map(Ok))?;
     let mut spans = build_spans(store.byte_len, &cells);
     let labels = match bindings {
         Some((window, symbols)) => scoped_labels(&cells, window, symbols),
-        None => image
-            .labels
-            .iter()
-            .filter(|(_, name)| !name.chars().any(char::is_control))
-            .map(|(offset, name)| AttachedLabel {
-                offset: *offset,
-                name: name.clone(),
-                provenance: Provenance::Unknown,
-                producer: None,
-                logical_address: None,
-                origin: None,
-            })
-            .collect(),
+        None => flat_labels(&image.labels).collect(),
     };
-    attach_labels(&mut spans, labels, &cells)?;
+    attach_labels(&mut spans, labels, |at| {
+        cells.get(&at).and_then(|cell| cell.logical_start())
+    })?;
 
     let identity = StoreIdentity {
         store: store.id,
@@ -155,6 +135,32 @@ pub(crate) fn build(
         byte_len: store.byte_len,
     };
     SourceLayout::new(identity, &image.bytes, spans).map_err(|error| ToolError(error.to_string()))
+}
+
+pub(crate) fn partition(
+    byte_len: u64,
+    claims: impl IntoIterator<Item = Result<ByteClaim>>,
+) -> Result<Vec<SpanSpec>> {
+    Ok(build_spans(byte_len, &collect_cells(byte_len, claims)?))
+}
+
+fn collect_cells(
+    byte_len: u64,
+    claims: impl IntoIterator<Item = Result<ByteClaim>>,
+) -> Result<BTreeMap<u64, Cell>> {
+    let mut cells = BTreeMap::<u64, Cell>::new();
+    for claim in claims {
+        let claim = claim?;
+        if claim.start >= byte_len {
+            return Err(ToolError::new("Evidence claim lies outside store image."));
+        }
+        if !claim.flags.intersects(EXECUTED.union(DATA)) {
+            continue;
+        }
+        cells.entry(claim.start).or_default().record(claim);
+    }
+
+    Ok(cells)
 }
 
 fn build_spans(byte_len: u64, cells: &BTreeMap<u64, Cell>) -> Vec<SpanSpec> {
@@ -198,6 +204,20 @@ fn build_spans(byte_len: u64, cells: &BTreeMap<u64, Cell>) -> Vec<SpanSpec> {
     spans
 }
 
+pub(crate) fn flat_labels(labels: &[(u64, String)]) -> impl Iterator<Item = AttachedLabel> {
+    labels
+        .iter()
+        .filter(|(_, name)| !name.chars().any(char::is_control))
+        .map(|(offset, name)| AttachedLabel {
+            offset: *offset,
+            name: name.clone(),
+            provenance: Provenance::Unknown,
+            producer: None,
+            logical_address: None,
+            origin: None,
+        })
+}
+
 // A merged byte with conflicting or missing event-time coordinates cannot
 // prove a binding, even if a live CPU currently selects the same storage.
 fn scoped_labels(
@@ -228,37 +248,49 @@ fn scoped_labels(
         .collect()
 }
 
-fn attach_labels(
+pub(crate) fn attach_labels(
     spans: &mut Vec<SpanSpec>,
     labels: Vec<AttachedLabel>,
-    cells: &BTreeMap<u64, Cell>,
+    logical_at: impl Fn(u64) -> Option<u64>,
 ) -> Result<()> {
-    // Both dictionaries are sorted and unique. Split before the first
-    // excess label so even dense runs preserve every byte and name.
+    // Labels arrive in offset order. Keep all aliases at an offset together
+    // so a split never leaves a name outside its half-open span.
     let mut pieces = Vec::with_capacity(spans.len());
     let mut pending = labels.into_iter().peekable();
     let mut encoded = String::new();
+    let mut aliases = Vec::new();
     for mut span in spans.drain(..) {
         let mut bytes = 0;
         while let Some(label) = pending.next_if(|item| item.offset < span.end) {
+            let offset = label.offset;
+            aliases.push(label);
+            while let Some(alias) = pending.next_if(|item| item.offset == offset) {
+                aliases.push(alias);
+            }
             encoded.clear();
-            label.write_json(&mut encoded);
-            let cost = encoded.len() + 1; // Include the separator.
-            if span.labels.len() == top_probe::layout::MAX_LABELS_PER_SPAN
+            for alias in &aliases {
+                alias.write_json(&mut encoded);
+                encoded.push(',');
+            }
+            let cost = encoded.len();
+            if aliases.len() > MAX_LABELS_PER_SPAN || cost > MAX_LABEL_JSON {
+                return Err(ToolError::new(
+                    "Labels at one offset exceed the span budget.",
+                ));
+            }
+            if span.labels.len() + aliases.len() > MAX_LABELS_PER_SPAN
                 || bytes + cost > MAX_LABEL_JSON
             {
-                let mut next = SpanSpec::new(label.offset, span.end, span.kind, span.provenance);
+                let mut next = SpanSpec::new(offset, span.end, span.kind, span.provenance);
                 next.producer = span.producer;
-                next.logical_start = cells
-                    .get(&label.offset)
-                    .and_then(|cell| cell.logical_start());
-                span.end = label.offset;
+                next.logical_start = logical_at(offset);
+                span.end = offset;
                 pieces.push(span);
                 span = next;
                 bytes = 0;
             }
             bytes += cost;
-            span.labels.push(label);
+            span.labels.append(&mut aliases);
         }
         pieces.push(span);
     }
@@ -504,6 +536,23 @@ fn dense_labels_split_one_code_span_without_losing_names_or_bytes() {
 }
 
 #[test]
+fn split_keeps_aliases_together_when_only_one_more_label_would_fit() {
+    let mut spans = vec![SpanSpec::new(0, 256, SpanKind::Data, Provenance::Observed)];
+    let mut labels: Vec<_> = (0..256).map(|i| (i, format!("Label{i}"))).collect();
+    labels.push((255, "Alias".into()));
+    attach_labels(&mut spans, flat_labels(&labels).collect(), |at| {
+        Some(0x400 + at)
+    })
+    .unwrap();
+    assert_eq!(spans.len(), 2);
+    assert_eq!(spans[0].end, 255);
+    assert_eq!(spans[0].labels.len(), 255);
+    assert_eq!(spans[1].start, 255);
+    assert_eq!(spans[1].logical_start, Some(0x4ff));
+    assert_eq!(spans[1].labels.len(), 2);
+}
+
+#[test]
 fn long_scoped_labels_page_with_escaped_names_and_origins() {
     use top_host_api::evidence::StoreId;
     use top_probe::layout::{MAX_LABEL_NAME_BYTES, MAX_ORIGIN_BYTES};
@@ -526,7 +575,7 @@ fn long_scoped_labels_page_with_escaped_names_and_origins() {
             origin: Some("\\".repeat(MAX_ORIGIN_BYTES)),
         })
         .collect();
-    attach_labels(&mut spans, labels, &BTreeMap::new()).unwrap();
+    attach_labels(&mut spans, labels, |_| None).unwrap();
     let layout = SourceLayout::new(identity, &[0; 512], spans).unwrap();
     assert_eq!(layout.totals().code_bytes, 512);
     assert!(layout.spans().len() > 1);

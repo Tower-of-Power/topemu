@@ -115,7 +115,7 @@ pub trait NeoGeoProbeExt: Probe {
     /// Refused under an integrity claim.
     fn neogeo_edges(&self) -> Result<Option<NeoGeoEdges>, DebugError>;
 
-    /// Current cartridge P and M1 windows, split at overlays and ROM wraps.
+    /// Current P, BIOS and M1 windows, split at overlays and ROM wraps.
     ///
     /// # Errors
     /// Unsupported on CD. Refused under an integrity claim.
@@ -123,6 +123,17 @@ pub trait NeoGeoProbeExt: Probe {
         &self,
     ) -> Result<alloc::vec::Vec<crate::evidence::InstructionMapping>, DebugError> {
         Err(DebugError::Unsupported)
+    }
+
+    /// Current cartridge symbol windows, including canonical board and RAM
+    /// apertures. Analysis also follows BIOS mirrors and the vector latch.
+    ///
+    /// # Errors
+    /// Unsupported on CD. Refused under an integrity claim.
+    fn neogeo_symbol_windows(
+        &self,
+    ) -> Result<alloc::vec::Vec<crate::evidence::InstructionMapping>, DebugError> {
+        self.neogeo_rom_windows()
     }
 
     /// Read at most 256 writes retained by last-writer tracking.

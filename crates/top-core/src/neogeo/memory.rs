@@ -838,7 +838,7 @@ impl NeoGeoMachine {
         }
     }
 
-    pub(super) fn rom_window(
+    pub(super) fn debug_fetch_window(
         &self,
         cpu: super::NeoGeoCpu,
         address: u32,
@@ -847,7 +847,7 @@ impl NeoGeoMachine {
         Option<top_bus::observe::PhysicalSpan>,
     ) {
         let mut selection = Selection::new(self.controls.displays.active_slot());
-        let (master, rom, addr) = match cpu {
+        let (master, addr) = match cpu {
             super::NeoGeoCpu::Main => {
                 let addr = address & 0xff_ffff;
                 let _ = read_main_byte(
@@ -858,7 +858,7 @@ impl NeoGeoMachine {
                     self.main.now(),
                     Some((&mut selection, 0)),
                 );
-                (MAIN, Store::Program, addr)
+                (MAIN, addr)
             }
             super::NeoGeoCpu::Sound => {
                 let [lo, hi, ..] = address.to_le_bytes();
@@ -871,14 +871,11 @@ impl NeoGeoMachine {
                     self.rom_source(),
                     Some(&mut selection),
                 );
-                (SOUND, Store::M1, u32::from(addr))
+                (SOUND, u32::from(addr))
             }
         };
         let window = fetch_window(&self.controls, &self.config, master, addr);
-        let span = selection
-            .first_span()
-            .filter(|s| Some(s.store) == rom.cycle_store(window.slot));
-        (window, span)
+        (window, selection.first_span())
     }
 
     pub(super) fn z80_peek(&self, addr: u16) -> u8 {

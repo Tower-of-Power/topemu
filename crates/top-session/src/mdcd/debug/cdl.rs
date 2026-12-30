@@ -12,6 +12,7 @@ use crate::{
     NativeSession, SparseCdl,
     debug::{
         cdl::summarize_space,
+        expansion_edges,
         md_evidence::{
             self as md, BACKUP, BIOS, BRAM, CDC, MAIN, PCM, PRG, PROGRAM, SOUND, SRAM, STAMP, SUB,
             WORD, WORK, ZRAM,
@@ -193,23 +194,52 @@ pub(crate) const LIMIT: usize = (MAX_RECORDS - 128) * size_of::<EvidenceRecord>(
     / (size_of::<EvidenceRecord>() + size_of::<WordMapping>());
 const _: () = assert!(SparseCdl::MAX_PAYLOAD_BYTES + MAX_VIEW_BYTES <= MAX_BYTES);
 
-pub(crate) struct Mark(md::Mark, [Option<Open>; 3], usize, bool);
+pub(crate) const EDGE_LIMIT: usize = 20 * 1024;
+const _: () = assert!(
+    EDGE_LIMIT <= LIMIT
+        && SparseCdl::MAX_PAYLOAD_BYTES + MAX_VIEW_BYTES
+            - (MAX_RECORDS - EDGE_LIMIT) * size_of::<EvidenceRecord>()
+            + EDGE_LIMIT
+                * (size_of::<WordMapping>() + size_of::<EvidenceOrigin>() + size_of::<bool>())
+            + expansion_edges::BUDGET
+            + 64 * 1024
+            <= MAX_BYTES
+);
+
+pub(crate) struct Mark(
+    md::Mark,
+    [Option<Open>; 3],
+    usize,
+    bool,
+    Option<expansion_edges::Mark>,
+);
 
 pub(crate) struct Run {
     masks: [TraceCpuMask; 3],
     config: CdlConfig,
     pub(crate) journal: md::Pass,
+    pub(crate) edges: Option<Box<expansion_edges::Log>>,
+    pub(crate) limit: usize,
     mappings: Vec<WordMapping>,
     sound_split: bool,
     open: [Option<Open>; 3],
 }
 
 impl Run {
-    pub(crate) fn new(config: CdlConfig, masks: [TraceCpuMask; 3], limit: usize, cd: bool) -> Self {
+    pub(crate) fn new(
+        config: CdlConfig,
+        masks: [TraceCpuMask; 3],
+        limit: usize,
+        cd: bool,
+        edges: bool,
+    ) -> Self {
+        let limit = if edges { EDGE_LIMIT } else { limit };
         Self {
             config,
             masks,
             journal: md::Pass::empty(limit),
+            edges: edges.then(Box::default),
+            limit,
             mappings: Vec::with_capacity(if cd { limit } else { 0 }),
             sound_split: false,
             open: [None; 3],
@@ -233,6 +263,7 @@ impl Run {
             self.open,
             self.mappings.len(),
             self.sound_split,
+            self.edges.as_ref().map(|log| log.mark()),
         )
     }
 
@@ -241,6 +272,9 @@ impl Run {
         self.open = mark.1;
         self.mappings.truncate(mark.2);
         self.sound_split = mark.3;
+        if let Some((log, cursor)) = self.edges.as_mut().zip(mark.4) {
+            log.rewind(cursor);
+        }
     }
 
     pub fn word(&mut self, access: &WordAccess) {
@@ -351,6 +385,13 @@ impl Run {
                 if master == 1 {
                     self.origin(MdOrigin::SoundEnd);
                 }
+                if let Some(log) = self
+                    .edges
+                    .as_mut()
+                    .filter(|_| matches!(master, 0 | 1 | 3 | 4 | 7))
+                {
+                    log.reset(master);
+                }
                 self.journal.reset_cpu(master);
                 self.close(master);
             }
@@ -379,7 +420,16 @@ impl Run {
             let [hi, lo] = *data else { return };
             open.limit = u32::from(listing::m68k_bytes(u16::from_be_bytes([hi, lo])));
         }
+        let before = self.journal.records().len();
         self.journal.instruction(master, open.pc, open.pos, data);
+        if let Some(log) = self.edges.as_mut() {
+            log.bytes(
+                master,
+                open.pos == 0,
+                data,
+                self.journal.records().get(before),
+            );
+        }
         open.pos = open.pos.saturating_add(if slot == 1 { 1 } else { 2 });
     }
 }
@@ -392,16 +442,20 @@ pub(crate) struct Log {
 }
 
 impl Log {
-    pub(super) fn new(system: &System<MdCd>, config: CdlConfig) -> Result<Self, DebugError> {
+    pub(super) fn new(
+        system: &System<MdCd>,
+        config: CdlConfig,
+        edges: bool,
+    ) -> Result<Self, DebugError> {
         Ok(Self {
             sparse: dictionary(system, &md::CD_PRODUCERS, &[], &[])?,
-            run: Some(Box::new(Run::new(config, TRACE, LIMIT, true))),
+            run: Some(Box::new(Run::new(config, TRACE, LIMIT, true, edges))),
             retained_cut: system.cut(),
             frozen: OnceCell::new(),
         })
     }
 
-    fn stopped(&self) -> &Run {
+    pub(super) fn stopped(&self) -> &Run {
         self.run.as_deref().expect("returned observer journal")
     }
 
@@ -422,6 +476,9 @@ impl Log {
         self.frozen.take();
         self.sparse.clear();
         let run = self.run.as_deref_mut().expect("stopped");
+        if let Some(edges) = &mut run.edges {
+            **edges = expansion_edges::Log::default();
+        }
         run.open = [None; 3];
         run.journal.clear();
         run.mappings.clear();
@@ -512,8 +569,6 @@ fn space_of(store: StoreId) -> AddressSpace {
         .1
 }
 
-// Keep whole-image qualification for non-executable stores. Executable
-// RAM uses the original committed lanes and queued fetches below.
 fn still_current(system: &impl CdBoard, write: EvidenceKey, row: &EvidenceRecord) -> bool {
     // Reads sample before writes at the same instant. Instructions belong
     // to their fetch, even across a stop or a change of view.
@@ -525,13 +580,24 @@ fn still_current(system: &impl CdBoard, write: EvidenceKey, row: &EvidenceRecord
     system.compare(write.at, sample.at).is_lt()
 }
 
+fn portions(store: StoreId, mask: u8) -> impl Iterator<Item = u8> {
+    // Only Word RAM can have two independent writers per byte.
+    let lanes = if store == WORD {
+        [0xf0, 0x0f]
+    } else {
+        [0xff, 0]
+    };
+    lanes.into_iter().filter(move |&lane| lane & mask != 0)
+}
+
 impl Pins {
-    pub(crate) fn cd(
+    // Aggregate transfers require the final bytes, including independent
+    // dot lanes. Keep this proof separate from historical fetch receipts.
+    fn snapshot(
         system: &impl CdBoard,
-        input: &Journal<'_>,
+        view: EvidenceView<'_>,
         run: &Run,
-    ) -> Result<Self, DebugError> {
-        let view = input.view;
+    ) -> (Vec<EvidenceImage>, Vec<EvidenceOrigin>) {
         let journal = &run.journal;
         let mut images = Vec::new();
         for store in view.stores() {
@@ -553,8 +619,10 @@ impl Pins {
             };
             if kind.is_write() {
                 let event = row.part.event;
-                if !input.stores.contains(&span.store) {
-                    let last = latest.entry((span.store, span.start)).or_insert(event);
+                for lane in portions(span.store, run.mapping(row).map_or(0xff, |m| m.0)) {
+                    let last = latest
+                        .entry((span.store, span.start, lane))
+                        .or_insert(event);
                     if system.order(*last, event).is_lt() {
                         *last = event;
                     }
@@ -579,14 +647,20 @@ impl Pins {
                     .expect("declared store");
                 let mapping = run.mapping(row).map(|m| m.0);
                 let mask = mapping.unwrap_or(0xff);
-                if !input.stores.contains(&span.store)
-                    && journal.complete_writes(span.store)
-                    && latest
-                        .get(&(span.store, span.start))
-                        .is_none_or(|&write| still_current(system, write, row))
-                    && u32::from(image.bytes[usize::try_from(span.start).expect("bounded store")])
-                        == row.data
-                {
+                let current = journal.complete_writes(span.store)
+                    && portions(span.store, mask).all(|lane| {
+                        latest
+                            .get(&(span.store, span.start, lane))
+                            .is_none_or(|&write| still_current(system, write, row))
+                    });
+                let index = usize::try_from(span.start).expect("bounded store");
+                // Dot bus bytes carry their pixel in the low four bits.
+                let value = if row.part.event.producer == SUB && mask != 0xff {
+                    (row.data & 15) << mask.trailing_zeros()
+                } else {
+                    row.data & u32::from(mask)
+                };
+                if current && u32::from(image.bytes[index] & mask) == value {
                     origin.generation = Some(image.generation);
                 }
                 // A split bank interleaves words, cell order swizzles them,
@@ -603,6 +677,23 @@ impl Pins {
             }
             origins.push(origin);
         }
+        (images, origins)
+    }
+
+    pub(crate) fn cd(
+        system: &impl CdBoard,
+        input: &Journal<'_>,
+        run: &Run,
+    ) -> Result<Self, DebugError> {
+        let (images, mut origins) = Self::snapshot(system, input.view, run);
+        let edge_current = if run.edges.is_some() {
+            origins
+                .iter()
+                .map(|origin| origin.generation.is_some())
+                .collect()
+        } else {
+            Vec::new()
+        };
         let overlays = input.resolve(
             &mut origins,
             |a, b| system.order(a, b),
@@ -616,6 +707,7 @@ impl Pins {
             images,
             origins,
             overlays,
+            edge_current,
         })
     }
 }

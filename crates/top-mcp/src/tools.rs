@@ -1006,7 +1006,7 @@ pub(crate) const TOOLS: &[Tool] = &[
         &[
             CPU,
             Param::new("clear", Kind::Boolean, "Drop what is already logged."),
-            Param::new("edges", Kind::Boolean, "Capture observed Mega Drive or Neo Geo control flow for version 2. Defaults to false."),
+            Param::new("edges", Kind::Boolean, "Capture observed Mega Drive family or Neo Geo control flow for version 2. Defaults to false."),
         ],
         coverage::start,
     ),
@@ -1366,6 +1366,15 @@ pub(crate) const TOOLS: &[Tool] = &[
         inspect::lspc,
     ),
     tool(
+        "neogeo.ghidra",
+        "Export a byte-free Ghidra memory map for one AES, MVS or Neo Geo CD CPU, including banks or retained generations.",
+        &[
+            Param::new("cpu", Kind::Text, "Select m68k or z80.").required(),
+            Param::new("path", Kind::Text, "Write the JSON recipe locally instead of returning it inline."),
+        ],
+        crate::neo_ghidra::export,
+    ),
+    tool(
         "neogeo.banks",
         "Inspect the active Neo Geo AES/MVS slot, banks, fixed Z80 ROM source, latches and protection without side effects.",
         &[],
@@ -1478,9 +1487,9 @@ pub(crate) const TOOLS: &[Tool] = &[
     ),
     tool(
         "ym2610.provenance",
-        "Trace Neo Geo command posts, Z80 NMI acceptance, mailbox traffic and YM2610 writes with sampled producer PCs.",
+        "Trace Neo Geo command posts, Z80 NMI acceptance, mailbox traffic, YM2610 writes and ADPCM requests with sampled producer PCs.",
         &[
-            Param::new("action", Kind::Text, "start (replace), status, stop (retain), events, writes or clear.").required(),
+            Param::new("action", Kind::Text, "start (replace), status, stop (retain), events, writes, adpcm or clear.").required(),
             Param::new("after", Kind::Integer, "Only sequences greater than this cursor."),
             Param::new("offset", Kind::Integer, "Skip this many matching rows, default 0."),
             Param::new("limit", Kind::Integer, "Default 128, range 1 through 512."),

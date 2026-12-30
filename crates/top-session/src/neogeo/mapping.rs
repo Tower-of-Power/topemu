@@ -87,14 +87,43 @@ impl Capture {
     }
 
     pub(super) fn rom_windows(&self, board: &System<NeoGeo>) -> Vec<InstructionMapping> {
+        self.windows(board, false)
+    }
+
+    pub(super) fn windows(&self, board: &System<NeoGeo>, symbols: bool) -> Vec<InstructionMapping> {
         let mut mappings = Vec::new();
-        for (cpu, producer, mut address, end) in [
+        let rom = [
             (NeoGeoCpu::Main, PRODUCERS[0].id, 0, 0x10_0000),
             (NeoGeoCpu::Main, PRODUCERS[0].id, 0x20_0000, 0x30_0000),
             (NeoGeoCpu::Sound, PRODUCERS[1].id, 0, 0xf800),
-        ] {
+            (
+                NeoGeoCpu::Main,
+                PRODUCERS[0].id,
+                0xc0_0000,
+                if symbols { 0xc2_0000 } else { 0xd0_0000 },
+            ),
+        ];
+        let extra = [
+            (NeoGeoCpu::Main, PRODUCERS[0].id, 0x10_0000, 0x11_0000),
+            (NeoGeoCpu::Sound, PRODUCERS[1].id, 0xf800, 0x1_0000),
+        ];
+        for (cpu, producer, mut address, end) in
+            rom.into_iter().chain(extra.into_iter().filter(|_| symbols))
+        {
             while address < end {
-                let (window, byte) = board.neogeo_debug_rom_window(cpu, address);
+                // Keep BIOS:0 unambiguous. The switchable vector alias is
+                // only a symbol window when it actually selects P.
+                let vectors = cpu == NeoGeoCpu::Main && address == 0;
+                let fetch = if symbols {
+                    !vectors
+                } else {
+                    vectors || address >= 0xc0_0000
+                };
+                let (window, byte) = if fetch {
+                    board.neogeo_debug_fetch_window(cpu, address)
+                } else {
+                    board.neogeo_debug_rom_window(cpu, address)
+                };
                 let mut next = window.end;
                 if let Some(mapping) =
                     byte.and_then(|span| self.project(window, producer, u64::from(address), span))
