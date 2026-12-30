@@ -404,7 +404,7 @@ pub trait NeoGeoDebugExt: Sized {
     #[must_use]
     fn neogeo_debug_sprite_lines(&self) -> Vec<u16>;
 
-    /// Passive fetch window and the selected cartridge ROM byte, if any.
+    /// Passive fetch window and the selected program, BIOS or M1 ROM byte, if any.
     /// The caller walks only the program and sound ROM apertures.
     #[must_use]
     fn neogeo_debug_rom_window(

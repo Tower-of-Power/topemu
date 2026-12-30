@@ -875,9 +875,10 @@ impl NeoGeoMachine {
             }
         };
         let window = fetch_window(&self.controls, &self.config, master, addr);
-        let span = selection
-            .first_span()
-            .filter(|s| Some(s.store) == rom.cycle_store(window.slot));
+        let span = selection.first_span().filter(|s| {
+            Some(s.store) == rom.cycle_store(window.slot)
+                || (master == MAIN && Some(s.store) == Store::Bios.cycle_store(window.slot))
+        });
         (window, span)
     }
 

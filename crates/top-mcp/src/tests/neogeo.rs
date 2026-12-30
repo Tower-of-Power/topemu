@@ -9,6 +9,7 @@
 //!   ring-buffer wrap, and deterministic parity vs an untraced twin.
 
 mod provenance;
+mod vasm;
 
 use std::{
     cell::RefCell,
@@ -93,6 +94,11 @@ fn cartridge_firmware(board: NeoBoard, system: &str) -> NeoFirmware {
 
 fn synthetic_cartridge_session(board: NeoBoard, system: &str) -> NeoGeoSession {
     let firmware = cartridge_firmware(board, system);
+    let cart = synthetic_cartridge(board, system);
+    NeoGeoSession::boot(board, firmware, Some(cart)).unwrap()
+}
+
+fn synthetic_cartridge(board: NeoBoard, system: &str) -> Cartridge {
     let mut p = vec![0; 0x10_0000];
     p[0x100..0x107].copy_from_slice(b"NEO-GEO");
     words(
@@ -157,7 +163,7 @@ fn synthetic_cartridge_session(board: NeoBoard, system: &str) -> NeoGeoSession {
     if system == "symbols" {
         program_banks(&mut p);
     }
-    let cart = Cartridge {
+    Cartridge {
         p: p.into_boxed_slice(),
         s: vec![0; 0x2_0000].into_boxed_slice(),
         m1: synthetic_z80(system).into_boxed_slice(),
@@ -165,13 +171,13 @@ fn synthetic_cartridge_session(board: NeoBoard, system: &str) -> NeoGeoSession {
         vb: Some(vec![0; 0x100].into_boxed_slice()),
         c: sprites.into_boxed_slice(),
         ..Cartridge::default()
-    };
-    NeoGeoSession::boot(board, firmware, Some(cart)).unwrap()
+    }
 }
 
 fn analysis_program(p: &mut [u8]) {
     p.fill(0);
     words(p, 4, &[0, 0x200]);
+    words(p, 8, &[0xc0, 0x100, 0xc2, 0x100]); // BIOS and its first mirror
     words(p, 0xfc, &[0, 0x300]);
     p[0x100..0x107].copy_from_slice(b"NEO-GEO");
     for (slot, target) in [
@@ -3919,6 +3925,31 @@ fn neo_report(server: &mut Server) -> Value {
     let report = run(server);
     assert_eq!(report, run(server));
     report
+}
+
+#[test]
+fn neo_analysis_follows_the_vector_latch_into_bios_mirrors() {
+    let mut server = open_cart(synthetic_cartridge_session(NeoBoard::Aes, "analysis"));
+    call(&mut server, "cdl.start", json!({})).unwrap();
+    // Before the second BIOS instruction switches Q1, the reset vector
+    // itself lives in the low BIOS overlay. Then P supplies both exceptions.
+    for (count, name, targets) in [
+        (1, "RESET", &[0xc0_0100][..]),
+        (4, "VECTOR", &[0xc0_0100, 0xc2_0100][..]),
+    ] {
+        call(&mut server, "run.step", json!({"cpu":"m68k","count":count})).unwrap();
+        let report = call(&mut server, "disasm.analyze", json!({"version":2})).unwrap();
+        let roots = report["neogeo"]["roots"].as_array().unwrap();
+        for &pc in targets {
+            assert!(
+                roots.iter().any(|r| r["name"] == name
+                    && r["site"]["pc"] == pc
+                    && r["site"]["store"] == 1
+                    && r["site"]["offset"] == "256"),
+                "{roots:?}"
+            );
+        }
+    }
 }
 
 #[test]

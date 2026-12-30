@@ -92,6 +92,7 @@ impl Capture {
             (NeoGeoCpu::Main, PRODUCERS[0].id, 0, 0x10_0000),
             (NeoGeoCpu::Main, PRODUCERS[0].id, 0x20_0000, 0x30_0000),
             (NeoGeoCpu::Sound, PRODUCERS[1].id, 0, 0xf800),
+            (NeoGeoCpu::Main, PRODUCERS[0].id, 0xc0_0000, 0xd0_0000),
         ] {
             while address < end {
                 let (window, byte) = board.neogeo_debug_rom_window(cpu, address);

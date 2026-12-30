@@ -1268,11 +1268,6 @@ fn select_layout_image<'a>(
     prefix: &'a Prefix,
     filter: &Filter,
 ) -> Result<(&'a StoreDescriptor, &'a EvidenceImage)> {
-    if filter.window.is_some() || filter.evidence.is_some() {
-        return Err(ToolError::new(
-            "The layout format partitions a full store image. Filter by store, generation, or producer only.",
-        ));
-    }
     let mut matches = prefix.images.iter().filter(|image| {
         filter.store.is_none_or(|id| id == image.store)
             && filter
@@ -1305,7 +1300,23 @@ fn build_layout<'a>(
     prefix: &'a Prefix,
     projection: &Projection,
     filter: &Filter,
-) -> Result<(top_probe::layout::SourceLayout, &'a EvidenceImage)> {
+) -> Result<(top_probe::layout::SourceLayout, &'a [u8])> {
+    if filter.window.is_some() || filter.evidence.is_some() {
+        return Err(ToolError::new(
+            "The layout format partitions a full store image. Filter by store, generation, or producer only.",
+        ));
+    }
+    if let Some(neo) = &prefix.neo {
+        return neo.layout(prefix, projection, filter);
+    }
+    complete_layout(prefix, projection, filter)
+}
+
+fn complete_layout<'a>(
+    prefix: &'a Prefix,
+    projection: &Projection,
+    filter: &Filter,
+) -> Result<(top_probe::layout::SourceLayout, &'a [u8])> {
     let (store, image) = select_layout_image(prefix, filter)?;
     let (store_id, generation, producer) = (store.id, image.generation, filter.producer);
     let claims = projection
@@ -1322,7 +1333,7 @@ fn build_layout<'a>(
             logical: at.logical,
             flags,
         });
-    Ok((layout::build(store, image, claims)?, image))
+    Ok((layout::build(store, image, claims)?, &image.bytes))
 }
 
 fn analyzed_losses_json(losses: &BTreeMap<(LossReason, LossUnit), u64>) -> Vec<Value> {
@@ -2264,13 +2275,15 @@ pub(crate) fn export(
     check_access(&frozen.access)?;
     let prefix = &frozen.data;
     filter.bind_cpu(prefix, &session.cpus, args, &mut effective)?;
-    if !matches!(args.text("format"), None | Some("json"))
+    if !matches!(args.text("format"), None | Some("json" | "layout" | "vasm"))
         && prefix
             .overlays
             .keys()
             .any(|&(store, _)| filter.store.is_none_or(|s| s == store))
     {
-        return Err(ToolError::new("Sparse NGCD overlays require JSON export."));
+        return Err(ToolError::new(
+            "This format cannot represent sparse NGCD overlays.",
+        ));
     }
     let serial = session.evidence.serial + u64::from(pending.is_some());
     let id = format!("{}-cdl-{serial}", session.handle);
@@ -2286,7 +2299,7 @@ pub(crate) fn export(
         let (built, image) = build_layout(prefix, projection, &filter)?;
         if args.text("format") == Some("vasm") {
             let dialect = layout::dialect(args.text("dialect"))?;
-            let source = top_probe::vasm::Source::new(&built, &image.bytes, dialect)
+            let source = top_probe::vasm::Source::new(&built, image, dialect)
                 .map_err(|error| ToolError(error.to_string()))?
                 .with_producers(&prefix.producers);
             let output = layout::vasm_page(&source, &snapshot, &effective, cursor, limit)?;

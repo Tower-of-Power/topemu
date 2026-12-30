@@ -115,18 +115,7 @@ pub(crate) fn build(
         ));
     }
 
-    let mut cells = BTreeMap::<u64, Cell>::new();
-    for claim in claims {
-        if claim.start >= store.byte_len {
-            return Err(ToolError::new("Evidence claim lies outside store image."));
-        }
-        if !claim.flags.intersects(EXECUTED.union(DATA)) {
-            continue;
-        }
-        cells.entry(claim.start).or_default().record(claim);
-    }
-
-    let mut spans = build_spans(store.byte_len, &cells);
+    let mut spans = partition(store.byte_len, claims)?;
     attach_labels(&mut spans, &image.labels)?;
 
     let identity = StoreIdentity {
@@ -136,6 +125,24 @@ pub(crate) fn build(
         byte_len: store.byte_len,
     };
     SourceLayout::new(identity, &image.bytes, spans).map_err(|error| ToolError(error.to_string()))
+}
+
+pub(crate) fn partition(
+    byte_len: u64,
+    claims: impl IntoIterator<Item = ByteClaim>,
+) -> Result<Vec<SpanSpec>> {
+    let mut cells = BTreeMap::<u64, Cell>::new();
+    for claim in claims {
+        if claim.start >= byte_len {
+            return Err(ToolError::new("Evidence claim lies outside store image."));
+        }
+        if !claim.flags.intersects(EXECUTED.union(DATA)) {
+            continue;
+        }
+        cells.entry(claim.start).or_default().record(claim);
+    }
+
+    Ok(build_spans(byte_len, &cells))
 }
 
 fn build_spans(byte_len: u64, cells: &BTreeMap<u64, Cell>) -> Vec<SpanSpec> {
@@ -179,7 +186,7 @@ fn build_spans(byte_len: u64, cells: &BTreeMap<u64, Cell>) -> Vec<SpanSpec> {
     spans
 }
 
-fn attach_labels(spans: &mut [SpanSpec], labels: &[(u64, String)]) -> Result<()> {
+pub(crate) fn attach_labels(spans: &mut [SpanSpec], labels: &[(u64, String)]) -> Result<()> {
     for (offset, name) in labels {
         let index = spans
             .partition_point(|span| span.start <= *offset)

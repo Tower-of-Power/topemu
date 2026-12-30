@@ -96,6 +96,10 @@ impl Windows {
             }
         } else if let Some(cart) = probe.neogeo_ext() {
             for mapping in cart.neogeo_rom_windows()? {
+                // BIOS mirrors and the low BIOS vectors are not P: offsets.
+                if mapping.scope.plane().store == top_host_api::evidence::StoreId(1) {
+                    continue;
+                }
                 result.rows.push(Window {
                     mapping,
                     range: mapping.scope.logical(),
