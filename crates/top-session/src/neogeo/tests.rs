@@ -14,6 +14,7 @@
 //! - External restore detaching `NeoGeoSaves` and surfacing a notice.
 
 use super::*;
+use crate::debug::neo::test_rules::{conditional_access, conditional_pc};
 use crate::neogeo_persist::{BiosChangePolicy, CabinetId, CardId, MemFiles, Store};
 use crate::{NeoGeoOpenRequest, neogeo_open_saves};
 use sha2::{Digest, Sha256};
@@ -3477,21 +3478,6 @@ fn cartridge_frozen_reader_revoked_by_undo_and_redo_after_disable() {
     }
 }
 
-fn conditional_pc(source: SourceId, pc: u32, text: &str) -> top_host_api::Rule {
-    use top_host_api::{Rule, RuleOptions, RuleSelector, RuleTrigger};
-
-    Rule {
-        source,
-        selector: RuleSelector::Conditional {
-            trigger: RuleTrigger::Pc(pc),
-            options: RuleOptions {
-                condition: Some(text.into()),
-                ..RuleOptions::default()
-            },
-        },
-    }
-}
-
 #[test]
 fn cartridge_conditions_use_start_registers_and_replace_atomically() {
     use crate::debug::neo::NEO_M68K;
@@ -3499,8 +3485,19 @@ fn cartridge_conditions_use_start_registers_and_replace_atomically() {
 
     let mut session = boot_aes_lspc_trace();
     let at_loop = |text| conditional_pc(NEO_M68K, 0x134, text);
+    for text in [None, Some(""), Some("   ")] {
+        let mut rule = at_loop("1");
+        let top_host_api::RuleSelector::Conditional { options, .. } = &mut rule.selector else {
+            unreachable!();
+        };
+        options.condition = text.map(Into::into);
+        assert_eq!(
+            session.set_rule(rule),
+            Err(DebugError::InvalidCondition { offset: 0 })
+        );
+    }
     let condition = "m68k.d0 == 2 && p_bank == 0 && p_bank_base == 0 && slot == 0 \
-                     && q1 && m68k.a7 == m68k.ssp && m68k.pc == $134";
+                     && q1 && m68k.a7 == m68k.ssp && m68k.pc == $134 && lspc.auto_anim_speed == 2";
     let id = session.set_rule(at_loop(condition)).unwrap();
     let false_id = session.set_rule(at_loop("!q1 || p_bank == 1")).unwrap();
     assert_eq!(
@@ -3552,12 +3549,20 @@ fn cartridge_conditions_use_start_registers_and_replace_atomically() {
 }
 
 #[test]
-fn false_pc_hits_preserve_uninterrupted_cartridge_state_video_and_pcm() {
+fn false_conditions_preserve_uninterrupted_cartridge_state_video_and_pcm() {
     use crate::debug::neo::{NEO_M68K, NEO_Z80};
 
     for board in [Board::Aes, Board::Mvs] {
         let mut plain = boot_ym2610_cart_session(board);
         let mut armed = boot_ym2610_cart_session(board);
+        armed
+            .set_rule(conditional_access(
+                NEO_M68K,
+                0x10_0000,
+                top_host_api::AccessKind::Write,
+                "q1 && sound_cmd == $5a && ym.reg == 0 && lspc.line > 311",
+            ))
+            .unwrap();
         // BIOS before the Q1 write, then the cartridge loop after it.
         armed
             .set_rule(conditional_pc(NEO_M68K, 0xc0_0106, "q1"))
@@ -3630,5 +3635,46 @@ fn z80_pc_condition_sees_all_four_bank_changes_and_resumes_once() {
         assert_eq!(reason.stops[0].rule_id, id);
         assert!(reason.cut.edge > prior.edge);
         prior = reason.cut;
+    }
+}
+
+#[test]
+fn cartridge_watches_see_the_committed_mailbox_and_sound_selection() {
+    use crate::debug::neo::NEO_M68K;
+    use top_host_api::{AccessKind, StopDetail};
+
+    for board in [Board::Aes, Board::Mvs] {
+        let mut session = boot_ym2610_cart_session(board);
+        let write = |address, text| conditional_access(NEO_M68K, address, AccessKind::Write, text);
+        let command = session
+            .set_rule(write(
+                0x32_0000,
+                "width == 1 && lanes == 2 && value == $5a && sound_cmd == value && q1",
+            ))
+            .unwrap();
+        let data = session
+            .set_rule(write(
+                0x10_0001,
+                "address == $100000 && value == m68k.d0 && width == 2 && lanes == 3 && p_bank == 0 \
+                 && ym.bank == 1 && ym.reg1 == 0 && sound_reply == $0f",
+            ))
+            .unwrap();
+        assert_eq!(
+            session.replace_rule(data, write(0x10_0001, "q1 && cd.dma_active")),
+            Err(DebugError::InvalidCondition { offset: 6 })
+        );
+        for (id, expected) in [(command, 0x32_0000), (data, 0x10_0000)] {
+            let RunOutcome::Stopped(reason) = run_one_field(&mut session).0 else {
+                panic!("missed conditional write");
+            };
+            assert_eq!(reason.stops.len(), 1);
+            let stop = &reason.stops[0];
+            assert_eq!(stop.rule_id, id);
+            assert!(
+                matches!(stop.detail, StopDetail::Access { address, .. } if address == expected)
+            );
+            session.clear_rule(id).unwrap();
+        }
+        assert!(!session.armed());
     }
 }

@@ -2231,3 +2231,154 @@ fn ym2610_vgm_capture_records_writes_and_adpcm_a_block() {
 
 #[path = "capture_tests.rs"]
 mod capture_tests;
+
+#[test]
+fn cd_read_watch_uses_the_returned_byte_and_current_reply() {
+    use crate::debug::neo::test_rules::{conditional_access, conditional_pc};
+    let mut session = mailbox_session();
+    let probe = session.probe().unwrap();
+    let read = |text| conditional_access(NEO_M68K, 0x32_0000, AccessKind::Read, text);
+    let id = probe.set_rule(read("sound_reply == 5 && value == sound_reply && width == 1 && lanes == 2 && !cd.dma_active")).unwrap();
+    assert_eq!(
+        probe.replace_rule(id, read("1 || p_bank")),
+        Err(DebugError::InvalidCondition { offset: 5 })
+    );
+    assert_eq!(
+        probe.set_rule(conditional_pc(NEO_Z80, 2, "value")),
+        Err(DebugError::InvalidCondition { offset: 0 })
+    );
+    let mut pcm = Audio::default();
+    let stop = stop_of(debug_field(&mut session, &mut pcm));
+    assert_eq!(stop.rule_id, id);
+    assert!(matches!(
+        stop.detail,
+        StopDetail::Access {
+            address: 0x32_0000,
+            kind: AccessKind::Read,
+            value: Some(5),
+            ..
+        }
+    ));
+}
+
+#[test]
+fn cd_sound_rules_sample_both_cpus_and_the_shared_ym_latch() {
+    use crate::debug::neo::test_rules::{conditional_access, conditional_pc};
+    let code = [
+        0x3e, 0x28, 0xd3, 0x06, // select B:$28
+        0x32, 0x00, 0x80, // LD ($8000),A
+        0x3a, 0x00, 0x80, // LD A,($8000)
+        0x18, 0xfe, // JR *
+    ];
+    let mut session = session_with(firmware(), &code);
+    let probe = session.probe().unwrap();
+    let pc = probe
+        .set_rule(conditional_pc(
+            NEO_Z80,
+            4,
+            "z80.pc == 4 && ym.bank == 1 && ym.reg1 == $28 && !cd.upload_area && m68k.sr != 0",
+        ))
+        .unwrap();
+    let write = probe
+        .set_rule(conditional_access(
+            NEO_Z80,
+            0x8000,
+            AccessKind::Write,
+            "address == $8000 && value == ym.reg && width == 1 && lanes == 1 && z80.a == $28",
+        ))
+        .unwrap();
+    let read = probe
+        .set_rule(conditional_access(
+            NEO_Z80,
+            0x8000,
+            AccessKind::Read,
+            "value == $28 && cd.sprite_bank == 0 && !cd.pcm_bank && lspc.line == lspc.scanline",
+        ))
+        .unwrap();
+    let mut pcm = Audio::default();
+    for id in [pc, write, read] {
+        let stop = stop_of(debug_field(&mut session, &mut pcm));
+        assert_eq!(stop.rule_id, id);
+        assert_eq!(stop.source, NEO_Z80);
+    }
+    clear_all(&mut session);
+    assert!(!session.probe().unwrap().armed());
+}
+
+#[test]
+fn false_cd_conditions_preserve_state_video_audio_and_pcm() {
+    use crate::debug::neo::test_rules::{conditional_access, conditional_pc};
+    let make = || session_with(firmware(), &ym2610_test_z80());
+    let mut plain = make();
+    let mut armed = make();
+    let probe = armed.probe().unwrap();
+    for rule in [
+        conditional_pc(
+            NEO_M68K,
+            0xc0_010a,
+            "cd.upload_area || lspc.line > 311 || pal_bank > 1",
+        ),
+        conditional_pc(NEO_Z80, 85, "ym.reg > 255 || cd.dma_active"),
+        conditional_access(
+            NEO_M68K,
+            0x10_0000,
+            AccessKind::Write,
+            "value == m68k.d0 && width == 2 && cd.pcm_bank != 0",
+        ),
+    ] {
+        probe.set_rule(rule).unwrap();
+    }
+    let mut expected = Audio::default();
+    let mut actual = Audio::default();
+    assert_eq!(
+        debug_field(&mut plain, &mut expected),
+        RunOutcome::FrameDone
+    );
+    assert_eq!(debug_field(&mut armed, &mut actual), RunOutcome::FrameDone);
+    assert!(expected.frames().iter().any(|&frame| frame != [0; 2]));
+    assert_eq!(actual.frames(), expected.frames());
+    assert_eq!(armed.cut(), plain.cut());
+    assert_eq!(armed.state_hash().unwrap(), plain.state_hash().unwrap());
+    assert!(plain.digests().is_some());
+    assert_eq!(armed.digests(), plain.digests());
+}
+
+#[test]
+fn cd_watches_see_vram_increment_and_dma_hold_on_the_triggering_write() {
+    use crate::debug::neo::test_rules::conditional_access;
+    let mut system = vec![0; SYSTEM_ROM_LEN];
+    system[..8].copy_from_slice(&[0x00, 0x10, 0xd0, 0x00, 0x00, 0xc0, 0x01, 0x00]);
+    let code = [
+        0x33fc_u16, 0x0378, 0x003c, 0x0006, // mode: speed 3, timer bits $70
+        0x33fc, 2, 0x003c, 0x0004, // modulo
+        0x33fc, 0x8001, 0x003c, 0x0000, // VRAM address
+        0x33fc, 0x1234, 0x003c, 0x0002, // data, advance to $8003
+        0x33fc, 0x0550, 0x00ff, 0x0002, // CD mask
+        0x33fc, 0x0800, 0x00ff, 0x0066, // destination in program RAM
+        0x33fc, 8, 0x00ff, 0x0072, // count
+        0x33fc, 0xffcd, 0x00ff, 0x007e, // fill
+        0x13fc, 0x40, 0x00ff, 0x0061, // start
+        0x60fe,
+    ];
+    for (bytes, word) in system[0x100..].chunks_exact_mut(2).zip(code) {
+        bytes.copy_from_slice(&word.to_be_bytes());
+    }
+    let firmware = Firmware::from_normalized(system.into(), vec![0; ZOOM_ROM_LEN].into()).unwrap();
+    let mut session = session_with(firmware, &[]);
+    let mut pcm = Audio::default();
+    for (address, condition) in [
+        (
+            0x3c_0002,
+            "value == $1234 && lspc.vram_addr == $8003 && lspc.vram_mod == 2 && lspc.irq_control == $70 && lspc.auto_anim_speed == 3",
+        ),
+        (
+            0xff_0061,
+            "value == $40 && cd.irq_mask == $550 && cd.dma_mode == $ffcd && cd.dma_active && !cd.dma_status",
+        ),
+    ] {
+        let rule = conditional_access(NEO_M68K, address, AccessKind::Write, condition);
+        let id = session.probe().unwrap().set_rule(rule).unwrap();
+        assert_eq!(stop_of(debug_field(&mut session, &mut pcm)).rule_id, id);
+        session.probe().unwrap().clear_rule(id).unwrap();
+    }
+}

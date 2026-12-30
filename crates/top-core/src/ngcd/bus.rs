@@ -7,10 +7,12 @@ use super::{
     later,
     telemetry::NeoBusObserve,
 };
+use crate::neogeo::condition::{Cpus, Peer};
 use crate::{
     ArbiterId, Exec, Execution, Resource,
     profile::{Hooks, Stage},
 };
+use top_bus::observe::{NeoMapping, NeoPcContext, RegisterSample};
 use top_bus::{
     Access, Apply, Bus, Class, Cycle, CycleKind, CycleReq, CycleStatus, Event, Finish, HackId,
     Observer, ProbeEvent, RecordPhase, Reservation, SampleAt, Size, SourceId, Timing, Transaction,
@@ -220,7 +222,7 @@ impl NgcdMachine {
             },
         );
         if X::OBSERVED && exec.stopping() {
-            exec.probe(&ProbeEvent::After {
+            let event = ProbeEvent::After {
                 master,
                 addr: req.addr,
                 size: req.size,
@@ -228,7 +230,16 @@ impl NgcdMachine {
                 kind: req.kind,
                 data,
                 at,
-            });
+            };
+            if X::Obs::RULE_EVENTS {
+                exec.observe(|obs| {
+                    obs.neo_access_registers(&event, || {
+                        let cpus = Cpus::at_effect(&self.main, &self.sound, &self.audio.chip);
+                        rule_context(&cpus, &self.controls, &self.memory, at)
+                    });
+                });
+            }
+            exec.probe(&event);
         }
         Some(req)
     }
@@ -268,10 +279,32 @@ impl NgcdMachine {
     }
 }
 
+fn rule_context(cpus: &Cpus<'_>, controls: &Controls, memory: &Memory, at: u64) -> NeoPcContext {
+    let cd = controls.debug_controller();
+    cpus.context(
+        &memory.video,
+        at,
+        (controls.sound.command(), controls.sound.result()),
+        NeoMapping::Cd {
+            upload_area: cd.upload_area,
+            sprite_bank: cd.sprite_bank,
+            pcm_bank: cd.pcm_bank,
+            requests: cd.requests,
+            dma_mode: controls.dma.mode_word(),
+            dma_status: cd.dma_status,
+            dma_active: cd.release_edge.is_some(),
+            irq_mask: cd.cd_mask,
+            irq_pending: cd.irq_pending,
+            irq_status: cd.irq_status,
+        },
+    )
+}
+
 pub(super) struct Port<'a, 'e, X: Exec> {
     exec: &'a mut Execution<'e, X>,
     until: u64,
     master: u8,
+    peer: Peer<'a>,
     controls: &'a mut Controls,
     memory: &'a mut Memory,
     capture: bool,
@@ -282,7 +315,7 @@ impl<'a, 'e, X: Exec> Port<'a, 'e, X> {
     pub(super) fn new(
         exec: &'a mut Execution<'e, X>,
         until: u64,
-        master: u8,
+        peer: Peer<'a>,
         controls: &'a mut Controls,
         memory: &'a mut Memory,
     ) -> Self {
@@ -291,10 +324,31 @@ impl<'a, 'e, X: Exec> Port<'a, 'e, X> {
             returned: None,
             exec,
             until,
-            master,
+            master: match peer {
+                Peer::Sound(..) => MAIN,
+                Peer::Main(..) => SOUND,
+            },
+            peer,
             controls,
             memory,
         }
+    }
+
+    fn registers(&mut self, sample: RegisterSample, usp: u32, ssp: u32) {
+        if !Self::RULE_REGISTERS {
+            return;
+        }
+        let Some(observer) = self.exec.policy_mut().observer() else {
+            return;
+        };
+        observer.neo_pc_registers(sample, || {
+            rule_context(
+                &self.peer.at_start(sample, usp, ssp),
+                self.controls,
+                self.memory,
+                self.until - 1,
+            )
+        });
     }
 
     fn private_access(&mut self, req: &CycleReq) -> Option<u32> {
@@ -343,12 +397,12 @@ impl<X: Exec> Bus for Port<'_, '_, X> {
         Self::RULE_REGISTERS && self.exec.policy().wants_pc_registers(master, pc)
     }
 
-    fn pc_registers(&mut self, registers: top_bus::observe::RegisterSample) {
-        if Self::RULE_REGISTERS
-            && let Some(observer) = self.exec.policy_mut().observer()
-        {
-            observer.md_registers(Some(registers));
-        }
+    fn m68k_pc_registers(&mut self, sample: RegisterSample, usp: u32, ssp: u32) {
+        self.registers(sample, usp, ssp);
+    }
+
+    fn pc_registers(&mut self, sample: RegisterSample) {
+        self.registers(sample, 0, 0);
     }
 
     fn cycle(&mut self, req: &CycleReq) -> Access {
