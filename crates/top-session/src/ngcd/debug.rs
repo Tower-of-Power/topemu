@@ -438,6 +438,20 @@ impl top_host_api::NeoGeoProbeExt for NgcdSession {
         self.debug.lspc_writes(query, self.cut())
     }
 
+    fn neogeo_cdl_pc(
+        &self,
+        index: usize,
+    ) -> Result<Option<top_host_api::NeoGeoProducerPc>, DebugError> {
+        self.admit_debug()?;
+        Ok(self
+            .debug
+            .exec
+            .obs
+            .ngcd
+            .as_ref()
+            .and_then(|capture| capture.cdl_pc(index)))
+    }
+
     fn neogeo_writer_pc(
         &self,
         write: top_host_api::AppliedWrite,

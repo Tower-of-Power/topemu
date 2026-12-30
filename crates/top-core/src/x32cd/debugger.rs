@@ -2,7 +2,10 @@
 //! Exact stops use the joint timeline. The MD window is only a projection of a cut.
 
 use alloc::vec::Vec;
-use top_bus::{Flow, ProbeEvent, SourceId, av};
+use top_bus::{
+    Flow, ProbeEvent, SourceId, av,
+    observe::{MdCartByte, StoreId, mars, mcd},
+};
 use top_state::{Slot, StateError, Synced};
 use top_time::{DomainId, DomainTimebase, Time, Timebase};
 
@@ -31,6 +34,25 @@ struct Scan<R> {
 }
 
 impl S32xCd {
+    /// Keep the common MD stores and the entire CD namespace. Only the
+    /// adapter's own stores move, as a block after physical Word RAM.
+    #[must_use]
+    pub const fn adapter_store(id: StoreId) -> StoreId {
+        if id.0 < mars::SDRAM.0 || id.0 > mars::ARRAY[1].0 {
+            id
+        } else {
+            StoreId(id.0 - mars::SDRAM.0 + mcd::WORD.0 + 1)
+        }
+    }
+
+    #[must_use]
+    pub const fn adapter_byte(byte: MdCartByte) -> MdCartByte {
+        match byte {
+            MdCartByte::Storage(id, offset) => MdCartByte::Storage(Self::adapter_store(id), offset),
+            other => other,
+        }
+    }
+
     /// Translate a core master ID to the debugger's source namespace (source 0 is VDP).
     #[must_use]
     pub const fn debugger_source(master: u8) -> Option<u8> {
@@ -39,6 +61,53 @@ impl S32xCd {
 }
 
 impl System<S32xCd> {
+    /// Physical stores for a stopped Exact capture, independent of CPU views.
+    #[must_use]
+    pub fn debug_x32cd_store(&self, id: StoreId) -> Option<&[u8]> {
+        let m = self.machine();
+        match id {
+            mars::PROGRAM => self.debug_cart_rom(),
+            mars::WORK => Some(self.work_ram()),
+            mars::SOUND => Some(self.sound_ram()),
+            mars::SRAM => m.md.debug_cart_sram(),
+            mcd::BIOS => Some(m.config.cd.debug_bios()),
+            mcd::PRG => Some(self.cd_prg_ram()),
+            mcd::BRAM => Some(self.export_cd_bram()),
+            mcd::PCM => Some(m.expansion.island.debug_pcm_ram()),
+            mcd::WORD => Some(self.debug_word_ram()),
+            mcd::BACKUP
+                if matches!(
+                    self.debug_mars_mapper(),
+                    Some(top_cart::Mapper::CdBackup(_))
+                ) =>
+            {
+                Some(self.export_save())
+            }
+            _ if id.0 > mcd::WORD.0 => {
+                let local = StoreId(id.0 - S32xCd::adapter_store(mars::SDRAM).0 + mars::SDRAM.0);
+                m.slot
+                    .island
+                    .debug_adapter_store(local, m.config.overlay.as_slice())
+            }
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn debug_mars_mapper(&self) -> Option<top_cart::Mapper> {
+        self.machine()
+            .md
+            .cartridge_board()
+            .ok()
+            .map(|board| board.mapper)
+    }
+
+    /// Application order for combined masters at the same instant.
+    #[must_use]
+    pub fn debug_md_rank(&self, master: u8) -> u8 {
+        S32xCd::master_rank(self.machine(), master)
+    }
+
     /// Install the session's enabled cheat patches on the MD
     /// cartridge ROM read path. Session state only.
     pub fn set_cheats(&mut self, patches: &top_cheats::Patches) -> top_cheats::Support {
