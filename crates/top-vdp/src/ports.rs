@@ -1446,6 +1446,14 @@ impl Ports {
         self.dma.phase == DmaPhase::Bus
     }
 
+    /// Logical and physical byte addresses latched by a VRAM copy read.
+    #[must_use]
+    pub fn copy_source(&self) -> (u32, u32) {
+        let r = &self.raster.state.reg;
+        let address = u32::from(u16::from_le_bytes([r[21], r[22]]));
+        (address, self.vram_address(address) ^ 1)
+    }
+
     /// Current 68000 byte address of the programmed DMA source.
     #[must_use]
     pub fn source_address(&self) -> u32 {
@@ -1497,9 +1505,7 @@ impl Ports {
                 }
             }
             DmaPhase::CopyRead if !self.wide() => {
-                let r = &self.raster.state.reg;
-                let source = u16::from_le_bytes([r[21], r[22]]);
-                let source = self.vram_address(u32::from(source)) ^ 1;
+                let (_, source) = self.copy_source();
                 self.dma.byte = self.vram.bytes()[source as usize];
                 self.dma.phase = DmaPhase::CopyWrite;
                 return;

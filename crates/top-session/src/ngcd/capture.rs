@@ -169,12 +169,12 @@ impl Journal {
         })
     }
 
-    fn push(&mut self, input: TransferInput) {
+    fn push(&mut self, input: &TransferInput) {
         if self.writes.len() == WRITES {
             self.writes.pop_front();
             self.evicted = self.evicted.saturating_add(1);
         }
-        self.writes.push_back(input);
+        self.writes.push_back(*input);
     }
 
     fn extend_dma(&mut self, input: &TransferInput) -> bool {
@@ -400,11 +400,11 @@ impl Capture {
                     event: Some(key),
                     pc: pc.map(u64::from),
                     channel: dma.then_some(0),
-                    location: None,
+                    ..TransferContext::default()
                 },
             };
             if !dma || !journal.extend_dma(&input) {
-                journal.push(input);
+                journal.push(&input);
             }
         }
     }
@@ -428,7 +428,7 @@ impl Capture {
                 start,
                 end: start + len,
             };
-            journal.push(TransferInput {
+            journal.push(&TransferInput {
                 producer: DECODER,
                 at,
                 kind: TransferKind::DeviceTransfer,
