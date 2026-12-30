@@ -68,7 +68,7 @@ struct Map {
 
 #[derive(Default)]
 pub(crate) struct Coverage {
-    running: bool,
+    pub(crate) running: bool,
     edges: bool,
     maps: Vec<Map>,
     /// The source or listing as of `cdl.stop`, or why there is none.
@@ -455,6 +455,10 @@ pub(crate) fn stop(server: &mut Server, args: &Args) -> Result<Output> {
                     (maps, Some(source))
                 }
             };
+            // Bind any unqueried trace starts before detaching the RAM journal.
+            if frozen.is_some() && probe.md_ext().is_some() && probe.trace_config().is_some() {
+                probe.trace_log()?;
+            }
             probe.set_cdl_logging(None)?;
             Ok((maps, source, frozen))
         })?;

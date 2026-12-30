@@ -33,12 +33,11 @@ impl Log {
         chip: &MdSvp<'_>,
         access: &Arc<()>,
         symbols: &top_probe::symbols::Symbols,
+        frozen: &super::md_overlays::Pins,
     ) -> Result<MdEdgeCut<'_>, DebugError> {
         let view = self.view()?;
-        let Pins {
-            mut images,
-            origins,
-        } = pins(&self.sparse, view, &self.initial_iram, chip, self.writes())?;
+        let mut images = frozen.images.clone();
+        let origins = frozen.origins.clone();
         if let Some(cart) = images.iter_mut().find(|image| image.store == PROGRAM) {
             cart.labels = super::md_edges::cartridge_labels(view.records(), symbols);
         }

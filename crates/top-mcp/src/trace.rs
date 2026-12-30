@@ -290,9 +290,9 @@ pub(crate) fn get(server: &mut Server, args: &Args) -> Result<Output> {
         let only = want
             .map(|want| catalog::find_cpu(probe, Some(&want)))
             .transpose()?;
-        if selected.is_some() && probe.ngcd_ext().is_none() {
+        if selected.is_some() && probe.ngcd_ext().is_none() && probe.md_ext().is_none() {
             return Err(ToolError::new(
-                "This generation selector requires Neo Geo CD.",
+                "This generation selector requires Neo Geo CD or an MD-family session.",
             ));
         }
         let chosen: Vec<&TraceEntry> = log

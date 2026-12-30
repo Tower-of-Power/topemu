@@ -310,6 +310,19 @@ pub struct MdWordWriter {
     pub priority: u8,
 }
 
+/// Retained installations across all executable RAM planes at one CDL cut.
+/// The event on each installation is the original sample or committed beat.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MdOverlays {
+    pub cut: Time,
+    pub segment: crate::evidence::ContinuitySegment,
+    pub stores: Vec<crate::evidence::StoreId>,
+    pub images: Vec<crate::evidence::OverlayInstallation>,
+    pub evicted: u64,
+    pub dropped: u64,
+    pub lost_continuity: bool,
+}
+
 /// First opcode byte at fetch. Linear and split Word RAM can select the
 /// same byte at the same PC, so retain the observed view as well.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -321,6 +334,15 @@ pub struct MdTraceByte {
 
 /// Debugger methods of the Mega Drive, Mega-CD and 32X.
 pub trait MdProbeExt: Probe {
+    /// Oldest-first executable RAM history for an active physical CDL.
+    ///
+    /// # Errors
+    /// Unsupported on views without physical evidence, unavailable outside
+    /// capture or across a gap, refused under integrity restrictions.
+    fn md_overlays(&self) -> Result<MdOverlays, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Current contiguous symbol window for this CPU instance.
     ///
     /// # Errors

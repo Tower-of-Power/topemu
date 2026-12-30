@@ -346,6 +346,26 @@ pub const MAX_VIEW_BYTES: usize = MAX_PRODUCERS
     + MAX_RECORDS * size_of::<EvidenceRecord>();
 const _: () = assert!(MAX_VIEW_BYTES <= MAX_BYTES);
 
+/// One contiguous installation in physical RAM. The bytes
+/// belong only to this interval. A later write may leave several live pieces.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OverlayInstallation {
+    /// Original executable window, including superseded bytes. Non-code
+    /// stores have no CPU scope.
+    pub scope: Option<crate::evidence::LocationScope>,
+    pub generation: crate::evidence::ImageGeneration,
+    pub span: crate::evidence::PhysicalSpan,
+    pub bytes: alloc::vec::Vec<u8>,
+    pub active: alloc::vec::Vec<crate::evidence::PhysicalSpan>,
+    pub event: crate::evidence::EvidenceKey,
+    /// Absent for a first observation without a captured writer.
+    pub writer: Option<crate::provenance::TransferKind>,
+    pub pc: Option<u64>,
+    pub source: Option<crate::evidence::PhysicalSpan>,
+    /// Reserved for an independently proven loader attribution.
+    pub label: Option<alloc::string::String>,
+}
+
 /// A whole pinned storage occurrence with its physical labels at the cut.
 /// Order labels by strictly increasing byte offset. Never resolve a label
 /// through a logical window that may have changed since the observation.

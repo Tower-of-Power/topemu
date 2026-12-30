@@ -307,6 +307,14 @@ fn x32cd_cdl_freezes_all_five_cpus_and_keeps_split_code_non_linear() {
         call(&mut server, "cdl.export", json!({"version":2})).unwrap(),
         live
     );
+    let words = call(&mut server, "mcd.overlays", json!({"store":14})).unwrap();
+    let pixel = words["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["start"] == "514" && row["bytes"] == "ab")
+        .unwrap();
+    assert_eq!(pixel["origin"]["clock_domain"], "Cd");
     let args = json!({"version":2,"filter":{"producer":1,"store":14}});
     let cdl = call(&mut server, "cdl.get", args.clone()).unwrap();
     assert!(

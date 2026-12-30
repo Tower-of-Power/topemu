@@ -264,25 +264,8 @@ impl NeoGeoCommand {
     }
 }
 
-/// One contiguous installation in Neo Geo CD physical RAM. The bytes
-/// belong only to this interval. A later write may leave several live pieces.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct NgcdOverlay {
-    /// Original executable window, including superseded bytes. Non-code
-    /// stores have no CPU scope.
-    pub scope: Option<crate::evidence::LocationScope>,
-    pub generation: crate::evidence::ImageGeneration,
-    pub span: crate::evidence::PhysicalSpan,
-    pub bytes: alloc::vec::Vec<u8>,
-    pub active: alloc::vec::Vec<crate::evidence::PhysicalSpan>,
-    pub event: crate::evidence::EvidenceKey,
-    /// Absent for a first observation without a captured writer.
-    pub writer: Option<crate::provenance::TransferKind>,
-    pub pc: Option<u64>,
-    pub source: Option<crate::evidence::PhysicalSpan>,
-    /// Reserved for an independently proven loader attribution.
-    pub label: Option<alloc::string::String>,
-}
+/// A retained Neo Geo CD RAM installation.
+pub type NgcdOverlay = crate::evidence::OverlayInstallation;
 
 /// Bounded, oldest-first image history at a retained cut.
 #[derive(Clone, Debug, Eq, PartialEq)]
