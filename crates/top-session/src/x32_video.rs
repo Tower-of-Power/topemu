@@ -491,7 +491,7 @@ pub(crate) fn debug_field<const PEER: bool>(
                 );
                 debug.commit_cdl(sys.cut().edge);
                 debug.commit_dma(sys.cut());
-                debug.commit_chains(sys.cut(), sys.cut());
+                debug.commit_chains(sys.cut(), sys.cut(), None);
                 debug.commit_trace(sys);
                 if !matches!(out, RunOutcome::Reached(t) if t == next && next != end) {
                     return (out, complete);

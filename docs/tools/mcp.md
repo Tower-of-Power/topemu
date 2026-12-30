@@ -1818,8 +1818,9 @@ md.transfer_chains {"store":"vram","start":8192,"end":8224}
   `word_ram`, `pcm_ram`, `vram`, `cram`, `vsram`, `sdram`, `frame0`,
   `frame1`, `palette` or `dreq_fifo`. `start` and `end` are physical byte
   offsets in it and clip the chains. `min_hops` and `max_hops` filter by the
-  number of known hops, including those that `depth` leaves out. A query without a range lists only bytes that a transfer brought,
-  a query with one also lists the others, with no hops.
+  number of known hops, including those that `depth` leaves out. A query
+  without a range lists only bytes that a transfer brought, a query with one
+  also lists the others, with no hops.
 - The response schema is `topemu.md.transfer-chains/1`. `records` is ordered
   by store and offset. Pass `page.next` as `cursor` with the same filters. A
   cursor that does not start a record under the filters given is refused.
@@ -1837,7 +1838,8 @@ md.transfer_chains {"store":"vram","start":8192,"end":8224}
   `swapped` is VRAM, where a word at an even address stores its high byte on
   the odd one. `ring` is the FIFO. The last two have no `end`.
 - `end.kind` says where the chain stops:
-  - `disc`: `lba`, raw sector `offset` and `end`.
+  - `disc`: `disc`, `lba`, `user_data`, and raw sector `offset` and `end`, as
+    in a `source` of `mcd.cdc_provenance`.
   - `origin`: read-only memory, in `span`.
   - `cpu_write`: `cpu`, `pc` and time of a value that was not a followed copy.
   - `generated`: a VDP fill, a 32X autofill or the stamp engine, in `by`.
@@ -1933,11 +1935,14 @@ select rows of an existing history, so `start` does not take them.
 | `first`, `last`, `bytes` | When the first and last byte were delivered (the DMA commit or the CPU's host port read), and the byte count |
 | `request` | The guest's transfer request: `id`, start, ring address and programmed length |
 | `ring` | Ring address and bytes. A sector's span can wrap, a transfer's never does |
-| `source` | `lba`, with a half-open raw offset (`offset`, `end`) in the 2352-byte sector, and the `sector` sequence number |
+| `source` | `disc` (its position in the mounted set, from 0) and `lba`, with a half-open raw offset (`offset`, `end`) in the 2352-byte sector, `user_data`, and the `sector` sequence number |
 | `destination` | `store` and half-open physical span. `null` for a host read, whose CPU chooses where the word goes |
+| `files` | ISO 9660 files the bytes belong to, see below |
 | `generations` | Overlay installations the bytes became, when CDL runs |
 
-A raw offset counts from the sync pattern, so Mode 1 user data starts at 16.
+A raw offset counts from the sync pattern. `user_data` is the one where the
+2,048 bytes of user data start: 16 in Mode 1 and 24 in Mode 2 form 1. It comes
+from the sector on the disc and is null in any other format, form 2 included.
 `source` is null when the recorder did not see the bytes arrive, as after a
 start in the middle of a sector or after a loss. `ring` is null too for the
 few bytes that the gate had already buffered when recording began. One
@@ -1946,17 +1951,51 @@ PRG RAM is store 10, PCM RAM 12 and Word RAM 14. In 1M mode Word RAM offsets
 stay in 2M order: `interleaved` is true and only every other word of the
 span belongs to the row. A `start`/`end` filter takes this into account.
 
-`stream: "sectors"` lists what the decoder stored: `lba`, first and last
-write, raw `offset`, `ring` span and, once the block ended, `block` with
-`format`, `error_free`, `uncorrectable`, `corrected`, the header and
-subheader, and the raw `status` and `control` registers.
+`stream: "sectors"` lists what the decoder stored: `disc`, `lba`, `user_data`,
+first and last write, raw `offset`, `ring` span, `files` and, once the block ended,
+`block` with `format`, `error_free`, `uncorrectable`, `corrected`, the header
+and subheader, and the raw `status` and `control` registers.
 
 Filters combine: `kind`, `store` with `start`/`end`, `lba_start`/`lba_end`,
-and `segment` with `generation` as returned by `mcd.overlays`. Every end is
-exclusive. LBAs are signed: the pregap is negative, and frame 149 is `-1`.
-The sector stream takes only the LBA range. `limit` is 1 to 128
+`file`, and `segment` with `generation` as returned by `mcd.overlays`. Every
+end is exclusive. LBAs are signed: the pregap is negative, and frame 149 is
+`-1`.
+The sector stream takes only the LBA range and `file`. `limit` is 1 to 128
 (default 64). Pass `page.next` back as `cursor` until it is null. A cursor
 from another segment is refused.
+
+`files` names the source by file, on both streams. `count` is the number of
+files, `spans` lists the first 16 and `truncated` says that there are more.
+Each span has the `path`, the first byte (`offset`, from the start of the row,
+and `file_offset`), the `bytes`, the `size` of the file and the `extent` on
+the disc. Most rows have one span at most. Several mean that directory
+records share those sectors. `count` is 0 when no indexed file covers the
+bytes: the pregap, the boot sectors, the volume's own structures, headers and
+error correction, or what follows the last byte of a file. A game that loads
+by sector number can also keep data that no directory record lists.
+
+The index is read from the image of the disc that each row names, so it does
+not involve the drive and a later disc change does not alter it. It covers
+track 1, whose descriptors and directories have to be in Mode 1. `discs` gives
+the state for each disc in the history: `files` counts the files indexed, and
+`omitted` those left out because they are interleaved, associated or
+incomplete, because they lie outside track 1 or the declared volume or start
+before LBA 0, because they overlap a directory or another structure of the
+volume, or because their volume number names another disc of a volume set.
+While `omitted` is not 0, a `count` of 0 can also mean one of those. With any
+`status` other than `indexed`, `files` is null in the rows of that disc:
+
+| `status` | Meaning |
+|---|---|
+| `no_data_track` | Track 1 is audio |
+| `no_volume` | No ISO 9660 volume |
+| `malformed` | The volume breaks the format, for example with a directory that contains itself or volume numbers that contradict each other |
+| `too_large` | More than 512 sectors of descriptors and directories |
+| `unreadable` | The host could not read the image. The next view tries again |
+
+`files` is null too when `source` or `user_data` is. `file` selects a file or everything below
+a directory: `DATA/MAP.BIN`, `DATA/MAP.BIN;1` or `DATA`. Use the letter case of
+the disc. Rows without a known file never match it.
 
 Storage is bounded. `counters` reports the rows kept, the oldest rows
 evicted, and the events `dropped` with the `gaps` they caused. After a gap
@@ -2521,9 +2560,10 @@ distinguish symbol origins. Each span and the whole image carry lowercase
 SHA-256 and IEEE CRC-32 digests, and wide integers serialize as canonical
 unsigned decimal strings.
 
-Only `store`, `generation`, and `producer` (or `cpu`) filters apply because a
-layout covers a full image or a single RAM installation of Neo Geo CD or the
-Mega Drive family, as described below. Inline responses paginate with `limit`
+Only the `store`, `generation` and `producer` filters (or the top-level `cpu`
+argument in place of `producer`) apply because a layout covers a full image or a
+single RAM installation of Neo Geo CD or the Mega Drive family, as described
+below. Inline responses paginate with `limit`
 (1–1024, default 256) and `cursor` within the 256 KiB budget; `path` writes the
 full canonical `topemu.layout/1` manifest (up to 64 MiB). When multiple frozen
 images exist, specify `filter.store` (and `filter.generation` if needed).
@@ -2535,11 +2575,15 @@ cartridges, Mega CD, 32X and Exact 32X CD. Select a store from the snapshot:
 
 | Store | Unit | Source dialects |
 |---|---|---|
-| 2 | Cartridge program, linear or banked | 68000 |
+| 2 | Cartridge program, linear or banked | 68000, and SH-2 on 32X |
 | 3 | Work RAM | 68000 |
 | 4 | Sound RAM with the Z80 driver | Z80 |
 | 9, 10 | Mega CD BIOS and Sub PRG RAM (with or without a 32X) | 68000 |
 | 14 | Mega CD physical Word RAM | 68000 |
+| 9 (32X), 15 (32X CD) | 32X SDRAM | SH-2 |
+| 14, 15 (32X), 20, 21 (32X CD) | Master and Slave SH-2 boot ROM | SH-2 |
+
+Store numbers depend on the machine, so check the names in the snapshot.
 
 With only `store`, the unit is the whole image at the cut. Add a `generation`
 from `mcd.overlays` to export the bytes of that installation alone,
@@ -2569,10 +2613,19 @@ a single instruction or operand. Its unit starts at offset zero.
   A comment in the first span counts names left out by a limit. Loading or
   clearing names invalidates pagination cursors.
 - Dense names split a span before it exceeds 256 labels.
-- Code of the SH-2 and of the SVP's SSP1601 keeps its span kind and producer
-  where one CPU ran it at one address. The cached and cache-through views of
-  the same SDRAM are two addresses, so code run through both is `raw_fallback`.
-  The 68000 and Z80 dialects write it as literal bytes with an
+- The Master and Slave SH-2 are two producers. Their labels look like
+  `MASTER_PC_000008` and `SLAVE_PC_26000200`, with the address that the CPU
+  used. To keep the code of one CPU, put `producer` inside `filter`, as in
+  `"filter":{"store":14,"producer":3}`, or pass `cpu` as a top-level argument
+  beside it, as in `"cpu":"sh2-master","filter":{"store":14}`. A `cpu` key
+  inside `filter` is rejected. A byte that both ran is still `raw_fallback`.
+- The cached and cache-through views of SDRAM (`$06000000` and `$26000000`)
+  and of the cartridge (`$02000000` and `$22000000`) are two addresses of the
+  same bytes. Code run through one view has that address. Code run through
+  both is `raw_fallback`.
+- Code of the SVP's SSP1601 keeps its span kind and producer where it ran at
+  one address. No dialect decodes it.
+- A dialect writes the code of every other processor as literal data with an
   `unmatched_producer` loss.
 
 ##### Mega Drive starter project for `sega2asm`
@@ -2779,35 +2832,50 @@ literal with an `unmatched_producer` loss.
 ##### Byte-exact GNU `as` source (`topemu.gnu_as/1`)
 
 `format: "gnu_as"` writes the same units for
-[GNU Binutils](https://sourceware.org/binutils/docs/as/). The `dialect` is
-`m68k_elf_as`, for `m68k-elf-as` or another ELF target such as
-`m68k-linux-gnu-as`. Selection, digests, losses, paging, `path` and the size
-limits are the same as for vasm.
+[GNU Binutils](https://sourceware.org/binutils/docs/as/). Selection, digests,
+losses, paging, `path` and the size limits are the same as for vasm. Choose the
+`dialect` by processor:
+
+- `m68k_elf_as` is the 68000, for `m68k-elf-as` or another ELF target such as
+  `m68k-linux-gnu-as`.
+- `sh_elf_as` is the big-endian SH-2 of the 32X, for `sh-elf-as`.
 
 ```json
 {"version":2,"format":"gnu_as","dialect":"m68k_elf_as","filter":{"store":2},"path":"/tmp/main.s"}
 {"version":2,"format":"gnu_as","dialect":"m68k_elf_as","filter":{"store":3,"generation":"1048577"}}
+{"version":2,"format":"gnu_as","dialect":"sh_elf_as","filter":{"store":14},"path":"/tmp/master.s"}
+{"version":2,"format":"gnu_as","dialect":"sh_elf_as","filter":{"store":2,"producer":4}}
 ```
 
 Assemble a complete source file, then compare the binary with the manifest
-of the same unit (tested with Binutils 2.44 and 2.47):
+of the same unit (68000 tested with Binutils 2.44 and 2.47, SH-2 with 2.44):
 
 ```sh
 m68k-elf-as -m68000 -o /tmp/main.o /tmp/main.s
 m68k-elf-objcopy -O binary /tmp/main.o /tmp/main.bin
+sh-elf-as -big -isa=sh2 -o /tmp/master.o /tmp/master.s
+sh-elf-objcopy -O binary /tmp/master.o /tmp/master.bin
 ```
 
-- The source starts with `.arch 68000`, `.text` and `.org 0`. No statement
-  refers to a symbol, so no linker is needed.
-- Instructions are lower case, as in `move.w 0x00A11100:l,%d0`. Registers have
-  the `%` prefix, numbers start with `0x`, and an absolute address ends in
-  `:w` or `:l`. Comments start with `|`.
-- Literal code uses `.word` at even offsets and `.byte` elsewhere. Typed data
-  uses `.word` and `.long` where it is intact and at an even offset.
+- The source starts with `.arch 68000` or `.big`, then `.text` and `.org 0`. No
+  statement refers to a symbol, so no linker is needed.
+- 68000 instructions are lower case, as in `move.w 0x00A11100:l,%d0`.
+  Registers have the `%` prefix, numbers start with `0x`, and an absolute
+  address ends in `:w` or `:l`. Comments start with `|`.
+- SH-2 instructions look like `mov.w r0,@(2,r1)`, with decimal immediates and
+  displacements in bytes. Comments start with `!`.
+- Words use `.word` and longs `.long`, or `.uaword` and `.ualong` in
+  `sh_elf_as`. `sh-elf-as` rejects a misaligned `.long`, and pads the end of a
+  unit that contains `.word` or `.long`.
+- Literal code uses words when the fragment has an even length and offset, and
+  `.byte` otherwise. Typed data uses words and longs where every value is
+  complete and at an even offset, and `.byte` elsewhere.
 
-The checks that vasm code goes through come first. These encodings also stay
-literal, with the text in a comment and an `unverified_encoding` loss, because
-GNU `as` would relax, rewrite or reject them:
+The checks that vasm code goes through come first. An encoding that is not
+proven to survive the assembler then stays literal, with the text in a comment
+and an `unverified_encoding` loss.
+
+GNU `as` would relax, rewrite or reject these 68000 encodings:
 
 - Branches and other PC-relative operands, zero displacements such as
   `(0,A0)`, set bits that the CPU ignores in an index extension or a byte
@@ -2817,7 +2885,19 @@ GNU `as` would relax, rewrite or reject them:
 - `MOVE.L` of an immediate from -128 to 127 to a data register, which becomes
   `MOVEQ`.
 
-Code of the Z80, SH-2 and SSP1601 is literal with an `unmatched_producer` loss.
+These SH-2 encodings stay literal:
+
+- `MOV.W` and `MOV.L` from `@(disp,PC)`, `MOVA`, `BT`, `BF`, `BT/S`, `BF/S`,
+  `BRA` and `BSR`. They hold a distance from the PC, and the source starts at
+  offset zero, not at the PC.
+- Opcodes that the SH-2 does not define, including those of later SH
+  processors. Their comment shows `.word` and the value.
+
+Every other SH-2 opcode is spelled out, `BRAF` and `BSRF` included.
+
+`m68k_elf_as` writes SH-2 code as literal data and `sh_elf_as` does the same
+with 68000 code. Both do so with the Z80 and the SSP1601. Each of these spans
+has an `unmatched_producer` loss.
 
 ## Scripts
 

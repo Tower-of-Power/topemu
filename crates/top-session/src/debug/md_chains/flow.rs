@@ -15,7 +15,7 @@ use alloc::{
     collections::{BTreeSet, VecDeque},
     vec::Vec,
 };
-use core::ops::Range;
+use core::{num::NonZeroU16, ops::Range};
 use top_core::{
     Time, VdpDmaKind, VdpFifoEvent, VdpSpace,
     observe::{
@@ -35,13 +35,35 @@ const PAGE: usize = 256;
 const MOVERS: usize = 9;
 
 /// What is known about the byte in one memory cell.
+/// A raw sector byte. Its disc is the same in all of a history, see
+/// [`Flow::disc`], so that an owner stays small.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct DiscByte {
+    sector: u64,
+    lba: i32,
+    /// Never at offset zero, which holds the sync pattern.
+    user: Option<NonZeroU16>,
+    offset: u16,
+}
+
+impl From<MdCdcSource> for DiscByte {
+    fn from(source: MdCdcSource) -> Self {
+        Self {
+            sector: source.sector,
+            lba: source.lba,
+            user: source.user.and_then(NonZeroU16::new),
+            offset: source.offset,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Owner {
     Unknown,
     Lost,
     /// A cell of read-only memory.
     Origin,
-    Disc(MdCdcSource),
+    Disc(DiscByte),
     Cpu {
         cpu: MdChainCpu,
         pc: Option<u32>,
@@ -74,7 +96,7 @@ impl Owner {
                 seq,
                 index: index + n,
             },
-            Self::Disc(source) => Self::Disc(MdCdcSource {
+            Self::Disc(source) => Self::Disc(DiscByte {
                 offset: source
                     .offset
                     .wrapping_add(u16::try_from(n).unwrap_or(u16::MAX)),
@@ -313,6 +335,8 @@ struct Delayed {
 
 pub(super) struct Flow {
     cdc: cdc::Replay,
+    /// Selected disc of the set. A disc change starts another history.
+    disc: Option<u32>,
     /// Indexed by `MdChainStore`.
     planes: Vec<Plane>,
     /// Owner of a byte no observed access wrote.
@@ -393,6 +417,7 @@ impl Flow {
     pub(super) fn new() -> Self {
         Self {
             cdc: cdc::Replay::new(),
+            disc: None,
             planes: planes(),
             baseline: Owner::Unknown,
             rows: VecDeque::new(),
@@ -442,7 +467,8 @@ impl Flow {
     }
 
     /// Replay the pass and the framebuffer commits before tick `md`.
-    pub(super) fn retain(&mut self, pass: &mut Pass, md: Time) {
+    pub(super) fn retain(&mut self, pass: &mut Pass, md: Time, disc: Option<u32>) {
+        self.disc = disc;
         for step in pass.steps.drain(..) {
             self.apply(step);
         }
@@ -617,7 +643,7 @@ impl Flow {
         };
         for (source, start) in staged.into_iter().zip(offset..offset + bytes) {
             let held = Held {
-                owner: source.map_or(Owner::Unknown, Owner::Disc),
+                owner: source.map_or(Owner::Unknown, |source| Owner::Disc(source.into())),
                 ..NOTHING
             };
             let effect = Effect::Move {
@@ -1086,7 +1112,15 @@ impl Flow {
                         .and_then(|hop| hop.source)
                         .map_or(MdChainEnd::Unresolved, MdChainEnd::Origin);
                 }
-                Owner::Disc(source) => break MdChainEnd::Disc(source),
+                Owner::Disc(byte) => {
+                    break MdChainEnd::Disc(MdCdcSource {
+                        sector: byte.sector,
+                        disc: self.disc,
+                        lba: byte.lba,
+                        user: byte.user.map(NonZeroU16::get),
+                        offset: byte.offset,
+                    });
+                }
                 Owner::Cpu { cpu, pc, at } => break MdChainEnd::CpuWrite { cpu, pc, at },
                 Owner::Generated { by, at } => break MdChainEnd::Generated { by, at },
             }

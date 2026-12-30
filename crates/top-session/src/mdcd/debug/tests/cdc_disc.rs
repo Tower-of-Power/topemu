@@ -3,7 +3,10 @@
 
 use super::*;
 use crate::{MdSettings, mcd_cdc_fixture as fixture};
-use top_host_api::{CdlConfig, MdCdcProvenance, MdProbeExt, MdTransferChains, TraceCpuMask};
+use top_host_api::{
+    CdlConfig, MdCdcProvenance, MdDiscFiles, MdDiscFilesStatus, MdProbeExt, MdTransferChains,
+    MediaControl, TraceCpuMask,
+};
 
 type Session = NativeSession<MdCd>;
 
@@ -73,6 +76,7 @@ fn every_strobe_names_its_disc_bytes_and_leaves_the_machine_alone() {
         session.md_set_cdc_provenance(true).unwrap();
         session.md_set_transfer_chains(true).unwrap();
     }
+    let files = direct.md_disc_files(0).unwrap();
     // The breakpoint makes the session repeat the field from a checkpoint.
     drain(&mut split);
     let before = history(&split);
@@ -87,6 +91,8 @@ fn every_strobe_names_its_disc_bytes_and_leaves_the_machine_alone() {
     let view = check(&direct);
     assert!(view.running && view.overlays.is_none() && view.generations.is_empty());
     assert_eq!(view, history(&split));
+    assert_eq!(direct.md_disc_files(0).unwrap(), files);
+    fixture::check_files(&view, &files);
     let moved = chains(&direct);
     fixture::check_chains(&moved);
     assert_eq!(moved.chains, chains(&split).chains);
@@ -156,12 +162,54 @@ fn a_frozen_history_lasts_until_a_restart_or_another_timeline() {
 }
 
 #[test]
+fn a_disc_change_leaves_a_frozen_history_with_the_files_of_its_disc() {
+    let audio = fixture::disc_of(false, |_| [0; 2352]);
+    let mut session = MdSettings::default()
+        .load_disc_set(
+            fixture::bios(),
+            false,
+            NonZeroU64::MIN,
+            vec![fixture::disc(), audio],
+            Some(0),
+        )
+        .unwrap();
+    session.md_set_cdc_provenance(true).unwrap();
+    finish(&mut session);
+    session.md_set_cdc_provenance(false).unwrap();
+    let frozen = check(&session);
+    session.set_ejected(true).unwrap();
+    session.set_image_index(1).unwrap();
+    session.set_ejected(false).unwrap();
+    assert!(run(&mut session).is_none());
+    assert_eq!(session.image_index(), 1);
+    assert_eq!(history(&session), frozen);
+    fixture::check_files(&frozen, &session.md_disc_files(0).unwrap());
+    let other = session.md_disc_files(1).unwrap();
+    assert_eq!(
+        *other,
+        MdDiscFiles::unavailable(MdDiscFilesStatus::NoDataTrack)
+    );
+    assert_eq!(session.md_disc_files(2), Err(DebugError::InvalidTarget));
+}
+
+#[test]
+fn the_files_of_a_disc_are_read_once_with_or_without_a_debugger() {
+    let mut session = disc();
+    let files = session.md_disc_files(0).unwrap();
+    assert!(session.staging.debug.is_none());
+    assert!(Arc::ptr_eq(&files, &session.md_disc_files(0).unwrap()));
+    session.md_set_cdc_provenance(true).unwrap();
+    assert!(Arc::ptr_eq(&files, &session.md_disc_files(0).unwrap()));
+}
+
+#[test]
 fn integrity_mode_refuses_and_discards_the_history() {
     let mut session = disc();
     session.md_set_cdc_provenance(true).unwrap();
     assert!(run(&mut session).is_none());
     session.set_integrity_mode(true).unwrap();
     assert_eq!(session.md_cdc_provenance(), Err(DebugError::Refused));
+    assert_eq!(session.md_disc_files(0), Err(DebugError::Refused));
     for enabled in [true, false] {
         assert_eq!(
             session.md_set_cdc_provenance(enabled),

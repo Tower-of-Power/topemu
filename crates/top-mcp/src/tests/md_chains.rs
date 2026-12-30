@@ -218,7 +218,8 @@ fn disc_bytes_chain_through_word_ram_to_vram() {
     assert_eq!(hops[1]["destination"], bank);
     let end = &chain["end"];
     assert_eq!(end["kind"], "disc");
-    assert_eq!((&end["lba"], &end["offset"]), (&json!(16), &json!(32)));
+    assert_eq!((&end["lba"], &end["offset"]), (&json!(22), &json!(32)));
+    assert_eq!((&end["disc"], &end["user_data"]), (&json!(0), &json!(16)));
     assert_eq!(end["end"], 48);
 }
 

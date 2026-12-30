@@ -155,7 +155,9 @@ fn hop_json(hop: &MdChainHop, bytes: u32) -> Value {
 fn end_json(end: &MdChainEnd, bytes: u32) -> Value {
     let mut value = match end {
         MdChainEnd::Disc(source) => json!({
+            "disc": source.disc,
             "lba": source.lba,
+            "user_data": source.user,
             "offset": source.offset,
             "end": u32::from(source.offset) + bytes,
             "sector": source.sector.to_string(),

@@ -20,6 +20,82 @@ mod tower;
 mod sh2_elf;
 use sh2_elf::{Fixture, PATH, ROM, TEXT};
 
+/// Five routines of eight bytes: `mov #n,r3`, `rts`, `nop` and padding.
+#[rustfmt::skip]
+const ROUTINES: [u16; 20] = [
+    0xe303, 0x000b, 9, 0, // The Master
+    0xe304, 0x000b, 9, 0, // The Slave
+    0xe305, 0x000b, 9, 0, // Both
+    0xe306, 0x000b, 9, 0, // The Master, through both views
+    0xe307, 0x000b, 9, 0, // The Slave, through both views
+];
+
+fn big_endian(words: &[u16]) -> Vec<u8> {
+    words.iter().flat_map(|word| word.to_be_bytes()).collect()
+}
+
+/// Boot code that builds two routines in SDRAM, at $100 for the Master and at
+/// $200 for the Slave, and runs them through the cache-through view:
+///
+/// 1. `mov #1,r0`, `rts`, `nop`. The first word then becomes `mov #2,r0` and
+///    the routine runs again.
+/// 2. `nop`, `rts`, `nop` 16 bytes later, which also runs through the cached
+///    view.
+///
+/// Each CPU then runs its entries of [`ROUTINES`] at `rom`, a cached address,
+/// and SLEEP ends the program. The boot ROMs hold a copy at $80 for the board
+/// without a cartridge.
+fn sdram_firmware(rom: u32) -> top_session::S32xFirmware {
+    #[rustfmt::skip]
+    const CODE: [u16; 38] = [
+        0xd112, 0xe00b, 0x8111, 0x8119, // MOV.L own,R1 / RTS at +2 and +18
+        0xe009, 0x8112, 0x8118, 0x811a, // NOP at +4, +16 and +20
+        0x921a, 0x2121, 0x410b, 9, // MOV.W first,R2 / MOV.W R2,@R1 / JSR @R1
+        0x9217, 0x2121, 0x410b, 9, // The same with the second word
+        0x7110, 0x410b, 9, // ADD #16,R1 / JSR @R1
+        0xd10a, 0x410b, 9, // MOV.L cached,R1 / JSR @R1
+        0xd109, 0x410b, 9, // MOV.L rom,R1 / JSR @R1
+        0xd109, 0x410b, 9, // MOV.L shared,R1 / JSR @R1
+        0xd108, 0x410b, 9, // MOV.L alias,R1 / JSR @R1
+        0xd108, 0x410b, 9, // MOV.L through,R1 / JSR @R1
+        0x001b, 9, // SLEEP
+        0xe001, 0xe002, // The two words
+    ];
+    let mut bios = fixture::firmware();
+    for (image, own, routine) in [
+        (&mut bios.master[..], 0x100_u32, rom),
+        (&mut bios.slave[..], 0x200, rom + 8),
+    ] {
+        // PC and SP of both kinds of reset.
+        for vectors in image[..16].chunks_exact_mut(8) {
+            vectors.copy_from_slice(&0x10_0603_ff00_u64.to_be_bytes());
+        }
+        image[0x10..0x5c].copy_from_slice(&big_endian(&CODE));
+        let literals = [
+            0x2600_0000 + own,
+            0x0600_0010 + own,
+            routine,
+            rom + 16,
+            routine + 24,
+            0x2000_0000 + routine + 24,
+        ];
+        for (long, value) in image[0x5c..].chunks_exact_mut(4).zip(literals) {
+            long.copy_from_slice(&value.to_be_bytes());
+        }
+        image[0x80..0xa8].copy_from_slice(&big_endian(&ROUTINES));
+    }
+    bios
+}
+
+/// The usual cartridge with [`ROUTINES`] after it, and their offset.
+pub(super) fn sdram_cartridge() -> (Vec<u8>, u32) {
+    let mut cart = stops::edge_cartridge();
+    cart.resize(cart.len().next_multiple_of(16), 0);
+    let routines = u32::try_from(cart.len()).unwrap();
+    cart.extend(big_endian(&ROUTINES));
+    (cart, routines)
+}
+
 struct Cartridge;
 
 impl Opener for Cartridge {
@@ -31,7 +107,8 @@ impl Opener for Cartridge {
                 .select(top_session::X32CD_PROFILE_KEY, "exact")
                 .unwrap();
             let mut firmware = tower::firmware();
-            if request.path == std::path::Path::new("edges") {
+            let sdram = request.path == std::path::Path::new("sdram");
+            if sdram || request.path == std::path::Path::new("edges") {
                 let mut bios = vec![0; top_core::CD_BIOS_LEN];
                 bios[..8].copy_from_slice(&0xff_ff00_0000_0200_u64.to_be_bytes());
                 for (pair, word) in bios[0x200..].chunks_exact_mut(2).zip(cd_edge_program(true)) {
@@ -44,7 +121,11 @@ impl Opener for Cartridge {
                     top_core::CdBiosStatus::Candidate,
                 )
                 .unwrap();
-                firmware.adapter = stops::edge_firmware();
+                firmware.adapter = if sdram {
+                    sdram_firmware(0x80)
+                } else {
+                    stops::edge_firmware()
+                };
             } else if request.path == std::path::Path::new("vectors") {
                 firmware.adapter = stops::vector_firmware(0x2000_0140);
             }
@@ -70,6 +151,9 @@ impl Opener for Cartridge {
         } else if request.path == std::path::Path::new("vectors") {
             let (cart, vint) = stops::vector_cartridge();
             stops::serial(&cart, stops::vector_firmware(vint))
+        } else if request.path == std::path::Path::new("sdram") {
+            let (cart, routines) = sdram_cartridge();
+            stops::serial(&cart, sdram_firmware(0x0200_0000 + routines))
         } else if request.path == std::path::Path::new("dma") {
             stops::serial(
                 &dma_fixture::cartridge(),

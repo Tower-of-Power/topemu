@@ -22,7 +22,11 @@ struct Discs;
 impl Opener for Discs {
     fn open(&mut self, request: &LoadRequest) -> Result<Box<dyn Machine>> {
         let mut settings = MdSettings::default();
-        let discs = vec![disc::disc()];
+        let discs = vec![match request.path.to_str() {
+            Some("mixed") => disc::mixed(),
+            Some("unlisted") => disc::unlisted(),
+            _ => disc::disc(),
+        }];
         if request.system.as_deref() == Some("32xcd") {
             settings.add_x32cd_options();
             settings.select(X32CD_PROFILE_KEY, "exact").unwrap();
@@ -71,8 +75,8 @@ pub(super) fn open(path: &str, system: &str) -> Server {
 /// Capture the whole program. The CPU evidence starts just before the first
 /// transfer, so that the seek does not fill it. It leaves the Sub out, whose
 /// fetches would push the DMA out of the bounded overlay history.
-fn captured(system: &str) -> Server {
-    let mut server = open("disc", system);
+fn captured(path: &str, system: &str) -> Server {
+    let mut server = open(path, system);
     let refused = call(&mut server, TOOL, json!({})).unwrap_err();
     assert!(refused.contains("action=start"), "{refused}");
     let started = call(&mut server, TOOL, json!({"action":"start"})).unwrap();
@@ -97,6 +101,21 @@ fn rows(page: &Value) -> &[Value] {
     page["records"].as_array().unwrap()
 }
 
+/// The rows of every page of `args`.
+fn pages(server: &mut Server, mut args: Value) -> Vec<Value> {
+    let limit = usize::try_from(args["limit"].as_u64().unwrap()).unwrap();
+    let mut all = Vec::new();
+    loop {
+        let page = call(server, TOOL, args.clone()).unwrap();
+        assert!(rows(&page).len() <= limit);
+        all.extend_from_slice(rows(&page));
+        if page["page"]["next"].is_null() {
+            return all;
+        }
+        args["cursor"] = page["page"]["next"].clone();
+    }
+}
+
 /// Sequence numbers one filter selects.
 fn select(server: &mut Server, args: Value) -> Vec<String> {
     let page = call(server, TOOL, args).unwrap();
@@ -106,10 +125,36 @@ fn select(server: &mut Server, args: Value) -> Vec<String> {
         .collect()
 }
 
+/// The files of the disc and of each transfer.
+fn check_files(all: &Value) {
+    let discs = json!([{"disc":0, "status":"indexed", "files":2, "omitted":0}]);
+    assert_eq!(all["discs"], discs, "{all}");
+    for (row, file) in rows(all).iter().zip(disc::FILES) {
+        assert_eq!(row["source"]["disc"], 0);
+        assert_eq!(row["source"]["user_data"], 16);
+        let files = &row["files"];
+        assert_eq!(files["count"], u32::from(file.is_some()), "{row}");
+        assert_eq!(files["truncated"], false);
+        let Some((file_offset, bytes)) = file else {
+            continue;
+        };
+        let (lba, size) = disc::STAGE_EXTENT;
+        let span = json!({
+            "path": disc::STAGE,
+            "offset": 0,
+            "file_offset": file_offset,
+            "bytes": bytes,
+            "size": size,
+            "extent": {"lba": lba, "file_offset": 0, "bytes": size},
+        });
+        assert_eq!(files["spans"], json!([span]));
+    }
+}
+
 #[test]
 fn both_boards_page_filter_and_join_disc_transfers() {
     for system in ["megacd", "32xcd"] {
-        let mut server = captured(system);
+        let mut server = captured("disc", system);
         let all = call(&mut server, TOOL, json!({})).unwrap();
         assert_eq!(rows(&all).len(), disc::ROUTES.len(), "{all}");
         assert_eq!(all["counters"]["dropped"], "0");
@@ -126,17 +171,11 @@ fn both_boards_page_filter_and_join_disc_transfers() {
         );
         assert_eq!(rows(&all)[4]["destination"], Value::Null);
 
-        let mut paged = Vec::new();
-        let mut args = json!({"limit":3});
-        loop {
-            let page = call(&mut server, TOOL, args.clone()).unwrap();
-            paged.extend_from_slice(rows(&page));
-            if page["page"]["next"].is_null() {
-                break;
-            }
-            args["cursor"] = page["page"]["next"].clone();
-        }
-        assert_eq!(paged, rows(&all));
+        assert_eq!(pages(&mut server, json!({"limit":3})), rows(&all));
+        // A filter of files pages over the rows it leaves.
+        let named = pages(&mut server, json!({"file":"DATA", "limit":2}));
+        let kept = [0, 3, 4, 5, 6].map(|at: usize| rows(&all)[at].clone());
+        assert_eq!(named, kept);
 
         for (filter, wanted) in [
             (json!({"kind":"pcm_dma"}), vec!["3"]),
@@ -144,16 +183,24 @@ fn both_boards_page_filter_and_join_disc_transfers() {
             (json!({"store":14,"start":0x1010,"end":0x1011}), vec!["2"]),
             // The other bank of split Word RAM is between the bytes.
             (json!({"store":14,"start":0x404,"end":0x406}), vec![]),
-            (json!({"lba_start":17,"lba_end":18}), vec!["2"]),
+            (
+                json!({"lba_start":disc::LBA + 1,"lba_end":disc::LBA + 2}),
+                vec!["2"],
+            ),
             (json!({"lba_start":-150,"lba_end":0}), vec![]),
             (
-                json!({"lba_start":"-1","lba_end":18, "store":14}),
+                json!({"lba_start":"-1","lba_end":disc::LBA + 2, "store":14}),
                 vec!["1", "2", "6"],
             ),
+            (json!({"file":"DATA"}), vec!["0", "3", "4", "5", "6"]),
+            (json!({"file":"DATA/STAGE.BIN", "store":14}), vec!["6"]),
+            // Only the header of its sector was moved.
+            (json!({"file":"MAIN.BIN;1"}), vec![]),
         ] {
             assert_eq!(select(&mut server, filter.clone()), wanted, "{filter}");
         }
 
+        check_files(&all);
         let run = &rows(&all)[0]["generations"]["runs"][0];
         assert_eq!(run["offset"], 0, "{all}");
         let id = json!({"segment":run["segment"], "generation":run["first"]});
@@ -165,9 +212,90 @@ fn both_boards_page_filter_and_join_disc_transfers() {
 }
 
 #[test]
+fn a_mode_2_sector_counts_its_files_from_its_own_user_data() {
+    let mut server = captured("mixed", "megacd");
+    let all = call(&mut server, TOOL, json!({})).unwrap();
+    assert_eq!(all["discs"][0]["status"], "indexed", "{all}");
+    // First byte in the row, offset in the file and length.
+    let wanted: [Option<(u64, u64, u64)>; 7] = [
+        Some((8, 4096, 40)),
+        None,
+        None,
+        Some((8, 4096, 1)),
+        None,
+        Some((0, 4096, 4)),
+        Some((0, 4104, 16)),
+    ];
+    assert_eq!(rows(&all).len(), wanted.len());
+    let routes = disc::ROUTES.into_iter().zip(wanted);
+    for (row, ((_, lba, offset, _), wanted)) in rows(&all).iter().zip(routes) {
+        assert_eq!(row["source"]["lba"], lba, "{row}");
+        assert_eq!(row["source"]["offset"], offset, "{row}");
+        if lba != disc::LBA {
+            assert_eq!(row["source"]["user_data"], Value::Null);
+            assert_eq!(row["files"], Value::Null, "{row}");
+            continue;
+        }
+        assert_eq!(row["source"]["user_data"], 24);
+        let spans = row["files"]["spans"].as_array().unwrap();
+        let spans: Vec<_> = spans
+            .iter()
+            .map(|span| {
+                assert_eq!(span["path"], disc::STAGE);
+                [&span["offset"], &span["file_offset"], &span["bytes"]]
+                    .map(|value| value.as_u64().unwrap())
+            })
+            .collect();
+        let wanted: Vec<_> = wanted
+            .iter()
+            .map(|&(at, file, len)| [at, file, len])
+            .collect();
+        assert_eq!(spans, wanted, "{row}");
+    }
+
+    let args = json!({"stream":"sectors", "lba_start":disc::LBA, "lba_end":disc::LBA + 2});
+    let page = call(&mut server, TOOL, args).unwrap();
+    let [form1, form2] = rows(&page) else {
+        panic!("{page}");
+    };
+    assert_eq!(form1["block"]["format"], "mode2_form1");
+    assert_eq!(form1["user_data"], 24);
+    assert_eq!(form1["files"]["spans"][0]["offset"], 24);
+    assert_eq!(form1["files"]["spans"][0]["bytes"], 40);
+    // MAIN.BIN covers the sector, but not in blocks of a file.
+    assert_eq!(form2["block"]["format"], "mode2_form2");
+    assert_eq!(form2["user_data"], Value::Null);
+    assert_eq!(form2["files"], Value::Null);
+    let named = json!({"stream":"sectors", "file":"MAIN.BIN"});
+    assert_eq!(select(&mut server, named), Vec::<String>::new());
+}
+
+#[test]
+fn a_disc_without_an_index_still_lists_its_transfers() {
+    let mut server = captured("unlisted", "megacd");
+    let all = call(&mut server, TOOL, json!({})).unwrap();
+    let discs = json!([{"disc":0, "status":"no_volume", "files":0, "omitted":0}]);
+    assert_eq!(all["discs"], discs);
+    assert_eq!(rows(&all).len(), disc::ROUTES.len());
+    for row in rows(&all) {
+        assert_eq!(row["source"]["user_data"], 16);
+        assert_eq!(row["files"], Value::Null, "{row}");
+    }
+    let sectors = call(&mut server, TOOL, json!({"stream":"sectors"})).unwrap();
+    assert!(rows(&sectors).iter().all(|row| row["files"].is_null()));
+    for stream in ["transfers", "sectors"] {
+        let args = json!({"stream":stream, "file":"DATA"});
+        let page = call(&mut server, TOOL, args).unwrap();
+        assert_eq!(page["records"], json!([]));
+        assert_eq!(page["page"]["next"], Value::Null);
+        assert_eq!(page["discs"], discs);
+    }
+}
+
+#[test]
 fn sectors_report_validity_and_a_stop_freezes_the_history() {
-    let mut server = captured("megacd");
-    let args = json!({"stream":"sectors", "lba_start":16, "lba_end":18});
+    let mut server = captured("disc", "megacd");
+    let args = json!({"stream":"sectors", "lba_start":disc::LBA, "lba_end":disc::LBA + 2});
     let page = call(&mut server, TOOL, args.clone()).unwrap();
     assert_eq!(rows(&page).len(), 2, "{page}");
     for (row, valid) in rows(&page).iter().zip([true, false]) {
@@ -175,7 +303,12 @@ fn sectors_report_validity_and_a_stop_freezes_the_history() {
         assert_eq!(row["block"]["error_free"], valid, "{page}");
         assert_eq!(row["ring"]["bytes"], 2352);
     }
-    assert_eq!(rows(&page)[0]["block"]["header"], "00021601");
+    assert_eq!(rows(&page)[0]["block"]["header"], "00022201");
+
+    assert_eq!(rows(&page)[1]["files"]["spans"][0]["path"], disc::MAIN);
+    let named = json!({"stream":"sectors", "file":"MAIN.BIN"});
+    let named = call(&mut server, TOOL, named).unwrap();
+    assert_eq!(rows(&named), &rows(&page)[1..]);
 
     let first = call(&mut server, TOOL, json!({"limit":1})).unwrap();
     for bad in [
@@ -207,6 +340,7 @@ fn sectors_report_validity_and_a_stop_freezes_the_history() {
         json!({"lba_start":-1, "lba_end":-2}),
         json!({"generation":"1"}),
         json!({"stream":"sectors", "store":14}),
+        json!({"file":""}),
         json!({"limit":0}),
         json!({"limit":129}),
     ] {

@@ -177,6 +177,9 @@ pub mod mcd {
         Store {
             at: super::Time,
             lba: i32,
+            /// Raw offset of the sector's 2,048 bytes of user data. `None` in
+            /// a format without them.
+            user: Option<u16>,
             index: u16,
             ring: u16,
         },

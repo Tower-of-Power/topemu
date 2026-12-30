@@ -755,13 +755,20 @@ impl Recorder {
 
     /// Fold a pass that ended at `cut`. `md` is the first Mega Drive tick at
     /// or after it, the clock of the framebuffer commits. A CD deadline can
-    /// put the cut itself between two ticks.
-    pub(crate) fn retain(&mut self, cut: Time, md: Time, pass: Option<Box<Pass>>) {
+    /// put the cut itself between two ticks. `disc` is the selected disc of the
+    /// set, which cannot change during a run.
+    pub(crate) fn retain(
+        &mut self,
+        cut: Time,
+        md: Time,
+        disc: Option<u32>,
+        pass: Option<Box<Pass>>,
+    ) {
         let (Some(log), Some(mut pass)) = (&mut self.log, pass) else {
             return;
         };
         log.flow.forget(core::mem::take(&mut log.cheated.0));
-        log.flow.retain(&mut pass, md);
+        log.flow.retain(&mut pass, md, disc);
         log.pass = Some(pass);
         log.through = cut;
         log.revision += 1;

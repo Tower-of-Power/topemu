@@ -146,6 +146,19 @@ pub enum SectorFormat {
     Other(u8),
 }
 
+impl SectorFormat {
+    /// Raw offset of the 2,048 bytes of user data. A format without exactly
+    /// one such block has none.
+    #[must_use]
+    pub const fn user_data(self) -> Option<u16> {
+        match self {
+            Self::Mode1 => Some(16),
+            Self::Mode2Form1 => Some(24),
+            Self::NoSync | Self::Mode2Formless | Self::Mode2Form2 | Self::Other(_) => None,
+        }
+    }
+}
+
 /// One copy of the subheader.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Subheader {
@@ -407,4 +420,28 @@ pub fn recover_data(raw: &mut [u8; SECTOR_BYTES], address: [u8; 3]) -> bool {
     }
     *raw = sector;
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn user_data_starts_where_the_sector_format_puts_it() {
+        let mut raw = [0; SECTOR_BYTES];
+        let offset = |raw: &[u8; SECTOR_BYTES]| format(raw).user_data();
+        raw[15] = 1;
+        assert_eq!(offset(&raw), None);
+        raw[..SYNC_BYTES].copy_from_slice(&SYNC);
+        assert_eq!(offset(&raw), Some(16));
+        raw[15] = MODE;
+        assert_eq!(offset(&raw), Some(24));
+        raw[18] = SUBMODE_FORM2;
+        // The two copies differ, then agree.
+        assert_eq!(offset(&raw), None);
+        raw[22] = SUBMODE_FORM2;
+        assert_eq!(offset(&raw), None);
+        raw[15] = 0;
+        assert_eq!(offset(&raw), None);
+    }
 }

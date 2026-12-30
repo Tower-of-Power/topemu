@@ -939,10 +939,11 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
             .map(RefCell::new);
     }
 
-    /// `md` is the first Mega Drive tick at or after `cut`.
-    pub(crate) fn commit_chains(&mut self, cut: Time, md: Time) {
+    /// `md` is the first Mega Drive tick at or after `cut`, `disc` the selected
+    /// disc of the set.
+    pub(crate) fn commit_chains(&mut self, cut: Time, md: Time, disc: Option<u32>) {
         let pass = self.exec.obs.chains.take().map(RefCell::into_inner);
-        self.chains.retain(cut, md, pass);
+        self.chains.retain(cut, md, disc, pass);
     }
 
     pub(crate) fn trace_config(&self) -> Option<TraceConfig> {

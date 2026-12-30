@@ -393,7 +393,7 @@ impl DebugState {
     fn finish_observed(&mut self, cut: Time) {
         self.apply_dma_fifo_writers();
         let pass = self.dma_fifo.as_mut().and_then(|log| log.chains.take());
-        self.chains.retain(cut, cut, pass);
+        self.chains.retain(cut, cut, None, pass);
         self.observed_until = Some(cut);
     }
 

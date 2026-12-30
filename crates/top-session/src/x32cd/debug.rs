@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use alloc::{string::String, vec::Vec};
+use alloc::{string::String, sync::Arc, vec::Vec};
 use top_core::{S32xCd, System, Time};
 use top_host_api::{
     AddressSpace, DebugCpu, DebugError, LastWriter, ListingLine, Location, MdProbeExt,
@@ -231,6 +231,12 @@ impl MdProbeExt for NativeSession<S32xCd> {
         let debug = self.staging.debugger.as_ref().unwrap();
         let overlays = self.joint_pins().ok().map(|pins| &pins.overlays);
         debug.cdc.view(self.cut(), overlays)
+    }
+
+    fn md_disc_files(&self, disc: u32) -> Result<Arc<top_host_api::MdDiscFiles>, DebugError> {
+        self.admit_x32cd_debugger()?;
+        let discs = || self.system.cd_mounts().discs;
+        self.staging.disc_files.of(disc, discs)
     }
 
     fn md_label_key(

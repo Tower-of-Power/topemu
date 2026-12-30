@@ -10,6 +10,8 @@ use top_host_api::{MdCdcSource, MdChainEnd as End, MdChainHopKind as Kind, MdTra
 
 /// `MOVE.W (A0)+,(A1)+`
 const MOVE: u16 = 0x32d8;
+/// Selected disc of every test history.
+const DISC: Option<u32> = Some(1);
 /// `MOVE.W #imm,abs.L`
 const STORE: u16 = 0x33fc;
 const COPY: Kind = Kind::CpuCopy(MdChainCpu::Main);
@@ -62,7 +64,7 @@ impl Rig {
     /// Retain the pass and open the next one.
     fn settle(&mut self) -> Time {
         let cut = self.at();
-        self.recorder.retain(cut, cut, self.pass.take());
+        self.recorder.retain(cut, cut, DISC, self.pass.take());
         self.pass = self.recorder.begin(cut, Vec::new);
         cut
     }
@@ -192,6 +194,7 @@ impl Rig {
             self.pass().cdc(CdcEvent::Store {
                 at,
                 lba,
+                user: Some(16),
                 index,
                 ring: index,
             });
@@ -233,6 +236,7 @@ impl Rig {
             self.pass().cdc(CdcEvent::Store {
                 at,
                 lba,
+                user: Some(16),
                 index,
                 ring: index,
             });
@@ -389,7 +393,9 @@ fn origin(offset: u32) -> End {
 fn sector(lba: i32, offset: u16) -> End {
     End::Disc(MdCdcSource {
         sector: 0,
+        disc: DISC,
         lba,
+        user: Some(16),
         offset,
     })
 }
@@ -773,7 +779,7 @@ fn a_write_from_before_the_capture_drains_without_a_producer() {
             bytes: 2,
         }]
     });
-    recorder.retain(Time::md(20), Time::md(20), pass);
+    recorder.retain(Time::md(20), Time::md(20), None, pass);
     let query = MdChainQuery {
         min_hops: 0,
         range: Some(4..6),
@@ -796,7 +802,8 @@ fn a_cut_between_two_ticks_drains_the_framebuffer_by_the_drive_clock() {
         domain: DomainId::Cd,
         edge: 3156,
     };
-    rig.recorder.retain(cut, Time::md(10_171), rig.pass.take());
+    let md = Time::md(10_171);
+    rig.recorder.retain(cut, md, DISC, rig.pass.take());
     let query = of(MdChainStore::Frame0);
     let view = rig.recorder.view(cut, &query).unwrap();
     assert_eq!(view.cut, cut);
@@ -817,7 +824,7 @@ fn a_cut_between_two_ticks_drains_the_framebuffer_by_the_drive_clock() {
     let segment = view.segment;
     let pass = rig.recorder.begin(cut, Vec::new);
     let cut = Time::md(12_000);
-    rig.recorder.retain(cut, cut, pass);
+    rig.recorder.retain(cut, cut, DISC, pass);
     let view = rig.recorder.view(cut, &query).unwrap();
     assert_eq!((view.segment, view.chains.len()), (segment, 2));
 }

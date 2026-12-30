@@ -5,6 +5,7 @@
 //! Addresses are physical. A transfer names its disc source as an LBA and a
 //! raw byte offset (0..2352, sync pattern included), so a file extent of
 //! 2048-byte user data starts 16 bytes in (Mode 1) or 24 (Mode 2 form 1).
+//! [`MdDiscFiles`](super::MdDiscFiles) translates it to files of that disc.
 //! Every transfer carries its own LBA and survives the eviction of its
 //! sector row.
 
@@ -78,7 +79,12 @@ impl MdCdcBlock {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MdCdcSector {
     pub seq: u64,
+    /// Position in the mounted set of the disc the sector came from.
+    pub disc: Option<u32>,
     pub lba: i32,
+    /// Raw offset of the 2,048 bytes of user data, from the sector on the
+    /// disc: 16 in Mode 1, 24 in Mode 2 form 1. `None` in any other format.
+    pub user: Option<u16>,
     /// Drive edges of the first and last stored byte.
     pub first: Time,
     pub last: Time,
@@ -142,7 +148,11 @@ pub struct MdCdcRequest {
 pub struct MdCdcSource {
     /// [`MdCdcSector::seq`], valid even after that row was evicted.
     pub sector: u64,
+    /// As in [`MdCdcSector::disc`]. A later disc change does not alter it.
+    pub disc: Option<u32>,
     pub lba: i32,
+    /// As in [`MdCdcSector::user`].
+    pub user: Option<u16>,
     pub offset: u16,
 }
 

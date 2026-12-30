@@ -1083,7 +1083,7 @@ pub(crate) const TOOLS: &[Tool] = &[
                 Kind::Text,
                 "json, text or asm in v1; json, layout (placement manifest), vasm, asl, asm68k or gnu_as (byte-exact source) or sega2asm (Mega Drive YAML project) in v2. Defaults to json.",
             ),
-            Param::new("dialect", Kind::Text, "Required for vasm (vasmm68k_mot or vasmz80_std), asl (asl_68000 or asl_z80), asm68k (asm68k_68000) and gnu_as (m68k_elf_as)."),
+            Param::new("dialect", Kind::Text, "Required for vasm (vasmm68k_mot or vasmz80_std), asl (asl_68000 or asl_z80), asm68k (asm68k_68000) and gnu_as (m68k_elf_as or sh_elf_as)."),
             Param::new("path", Kind::Text, "File for the full export."),
             Param::new(
                 "max_regions",
@@ -1342,6 +1342,7 @@ pub(crate) const TOOLS: &[Tool] = &[
             Param::new("end", Kind::Integer, "Exclusive physical destination end."),
             Param::new("lba_start", Kind::Signed, "First source LBA (inclusive). Negative in the pregap, where frame 149 is -1."),
             Param::new("lba_end", Kind::Signed, "Exclusive source LBA end, also signed."),
+            Param::new("file", Kind::Text, "Source file or directory on the disc, as DATA/MAP.BIN or DATA. The version suffix is optional."),
             ngcd::SEGMENT, ngcd::GENERATION,
             Param::new("cursor", Kind::Text, "Continuation from a page of the same stream and filters. Not valid with start."),
             Param::new("limit", Kind::Integer, "Rows per page, 1 to 128 (default 64)."),
