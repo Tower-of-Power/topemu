@@ -396,7 +396,39 @@ impl NgcdSession {
     }
 }
 
+impl NgcdSession {
+    fn start_cdl(&mut self, config: Option<CdlConfig>, edges: bool) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        self.debug.analysis.set_cdl(&self.system, config)?;
+        self.debug
+            .exec
+            .obs
+            .ngcd
+            .as_mut()
+            .ok_or(DebugError::Unavailable)?
+            .configure_edges(config.filter(|_| edges));
+        self.update_capture(config.is_some())?;
+        self.debug.analysis_changed(&self.system);
+        Ok(())
+    }
+}
+
 impl top_host_api::NeoGeoProbeExt for NgcdSession {
+    fn neogeo_start_edges(&mut self, config: CdlConfig) -> Result<(), DebugError> {
+        self.start_cdl(Some(config), true)
+    }
+
+    fn neogeo_edges(&self) -> Result<Option<top_host_api::NeoGeoEdges>, DebugError> {
+        self.admit_debug()?;
+        Ok(self
+            .debug
+            .exec
+            .obs
+            .ngcd
+            .as_ref()
+            .and_then(super::capture::Capture::edges))
+    }
+
     fn lspc_writes(
         &self,
         query: &top_host_api::NeoGeoVideoQuery,
@@ -726,13 +758,16 @@ impl Probe for NgcdSession {
     fn rules(&self) -> Vec<(RuleId, Rule)> {
         self.debug.rules()
     }
+    fn supports_conditional_access(&self, master: SourceId) -> bool {
+        matches!(master, NEO_M68K | NEO_Z80)
+    }
     fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {
         self.admit_debug()?;
-        self.debug.install(rule, None)
+        self.debug.install(rule, None, true)
     }
     fn replace_rule(&mut self, id: RuleId, rule: Rule) -> Result<RuleId, DebugError> {
         self.admit_debug()?;
-        self.debug.install(rule, Some(id))
+        self.debug.install(rule, Some(id), true)
     }
     fn clear_rule(&mut self, id: RuleId) -> Result<(), DebugError> {
         self.admit_debug()?;
@@ -867,11 +902,7 @@ impl Probe for NgcdSession {
         self.debug.analysis.cdl_config()
     }
     fn set_cdl_logging(&mut self, config: Option<CdlConfig>) -> Result<(), DebugError> {
-        self.admit_debug()?;
-        self.debug.analysis.set_cdl(&self.system, config)?;
-        self.update_capture(config.is_some())?;
-        self.debug.analysis_changed(&self.system);
-        Ok(())
+        self.start_cdl(config, false)
     }
     fn cdl_read(
         &self,

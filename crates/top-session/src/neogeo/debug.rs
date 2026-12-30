@@ -429,7 +429,42 @@ impl NeoBoard for System<NeoGeo> {
     }
 }
 
+impl NeoGeoSession {
+    fn start_cdl(&mut self, config: Option<CdlConfig>, edges: bool) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        let physical = config
+            .map(|c| super::cdl::Log::new(&self.system, c, edges).map(Box::new))
+            .transpose()?;
+        self.debug.analysis.set_cdl(&self.system, config)?;
+        if physical.is_some() {
+            self.debug.cart_access = Some(Arc::new(()));
+        }
+        self.debug.exec.obs.cart_cdl = physical;
+        if let Some(cycles) = &mut self.debug.exec.obs.cycles {
+            cycles.share_budget(config.is_some());
+        }
+        self.debug.analysis_changed(&self.system);
+        Ok(())
+    }
+}
+
 impl NeoGeoProbeExt for NeoGeoSession {
+    fn neogeo_start_edges(&mut self, config: CdlConfig) -> Result<(), DebugError> {
+        self.start_cdl(Some(config), true)
+    }
+
+    fn neogeo_edges(&self) -> Result<Option<top_host_api::NeoGeoEdges>, DebugError> {
+        self.admit_debug()?;
+        Ok(self
+            .debug
+            .exec
+            .obs
+            .cart_cdl
+            .as_ref()
+            .and_then(|log| log.edges.as_ref())
+            .map(crate::debug::neo_edges::Log::snapshot))
+    }
+
     fn neogeo_rom_windows(
         &self,
     ) -> Result<Vec<top_host_api::evidence::InstructionMapping>, DebugError> {
@@ -723,13 +758,16 @@ impl Probe for NeoGeoSession {
     fn rules(&self) -> Vec<(RuleId, Rule)> {
         self.debug.rules()
     }
+    fn supports_conditional_access(&self, master: SourceId) -> bool {
+        matches!(master, NEO_M68K | NEO_Z80)
+    }
     fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {
         self.admit_debug()?;
-        self.debug.install_cartridge(rule, None)
+        self.debug.install(rule, None, false)
     }
     fn replace_rule(&mut self, id: RuleId, rule: Rule) -> Result<RuleId, DebugError> {
         self.admit_debug()?;
-        self.debug.install_cartridge(rule, Some(id))
+        self.debug.install(rule, Some(id), false)
     }
     fn clear_rule(&mut self, id: RuleId) -> Result<(), DebugError> {
         self.admit_debug()?;
@@ -863,20 +901,7 @@ impl Probe for NeoGeoSession {
         self.debug.analysis.cdl_config()
     }
     fn set_cdl_logging(&mut self, config: Option<CdlConfig>) -> Result<(), DebugError> {
-        self.admit_debug()?;
-        let physical = config
-            .map(|c| super::cdl::Log::new(&self.system, c).map(Box::new))
-            .transpose()?;
-        self.debug.analysis.set_cdl(&self.system, config)?;
-        if physical.is_some() {
-            self.debug.cart_access = Some(Arc::new(()));
-        }
-        self.debug.exec.obs.cart_cdl = physical;
-        if let Some(cycles) = &mut self.debug.exec.obs.cycles {
-            cycles.share_budget(config.is_some());
-        }
-        self.debug.analysis_changed(&self.system);
-        Ok(())
+        self.start_cdl(config, false)
     }
     fn cdl_read(
         &self,

@@ -11,6 +11,7 @@
 //! returns to the register file, the cabinet, the calendar, the backup RAM, the
 //! LSPC, the palette, work RAM, the cartridge link window and the cartridge latch.
 
+use super::condition::Cpus;
 use super::{
     MAIN, NeoGeoConfig, NeoGeoDebugMemory as Store, NeoGeoMachine, SOUND, evidence::Selection,
 };
@@ -1050,8 +1051,21 @@ impl NeoGeoMachine {
                 status,
             },
         );
+        self.probe_after_effect(exec, master, &req, data, at);
+        Some(req)
+    }
+
+    #[inline]
+    fn probe_after_effect<X: Exec>(
+        &self,
+        exec: &mut Execution<'_, X>,
+        master: u8,
+        req: &CycleReq,
+        data: u32,
+        at: u64,
+    ) {
         if X::OBSERVED && exec.stopping() {
-            exec.probe(&ProbeEvent::After {
+            let event = ProbeEvent::After {
                 master,
                 addr: req.addr,
                 size: req.size,
@@ -1059,9 +1073,23 @@ impl NeoGeoMachine {
                 kind: req.kind,
                 data,
                 at,
-            });
+            };
+            if X::Obs::RULE_EVENTS {
+                exec.observe(|obs| {
+                    obs.neo_access_registers(&event, || {
+                        let cpus = Cpus::at_effect(&self.main, &self.sound, self.audio.chip.chip());
+                        super::bus::rule_context(
+                            &cpus,
+                            &self.controls,
+                            &self.memory,
+                            &self.config,
+                            at,
+                        )
+                    });
+                });
+            }
+            exec.probe(&event);
         }
-        Some(req)
     }
 }
 

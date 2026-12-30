@@ -36,6 +36,8 @@ use crate::{
     server::{Output, Session},
 };
 
+mod sega2asm;
+
 const MAX_IMAGES: usize = 64 * 1024 * 1024;
 const MAX_INLINE: usize = 256 * 1024;
 pub(crate) const MAX_FILE: usize = 64 * 1024 * 1024;
@@ -100,6 +102,7 @@ pub(crate) struct Frozen {
 
 #[derive(PartialEq)]
 struct Prefix {
+    md: Option<sega2asm::Capture>,
     cut: Time,
     mapping: u64,
     symbols: u64,
@@ -166,17 +169,28 @@ fn freeze_overlays(
     Ok(overlays)
 }
 
-pub(crate) fn freeze(probe: &dyn Probe, symbols: &crate::symbols::Table) -> Result<Option<Frozen>> {
-    let Some(mut frozen) = freeze_cut(probe)? else {
-        return Ok(None);
-    };
-    if !symbols.windows.is_empty() {
-        frozen.data.attach_symbols(probe, symbols)?;
-    }
-    Ok(Some(frozen))
+fn md_transitions(cut: &MdEdgeCut<'_>) -> Vec<ObservedTransition> {
+    cut.edges
+        .iter()
+        .map(|&edge| {
+            let from = edge.key.origin;
+            let to = edge.key.destination;
+            ObservedTransition {
+                origin_mapping_revision: Some(MdEdgeCut::translation(
+                    from.logical(),
+                    from.physical_offset(),
+                )),
+                destination_mapping_revision: Some(MdEdgeCut::translation(
+                    to.logical(),
+                    to.physical_offset(),
+                )),
+                ..ObservedTransition::from_edge(edge, None)
+            }
+        })
+        .collect()
 }
 
-fn freeze_cut(probe: &dyn Probe) -> Result<Option<Frozen>> {
+pub(crate) fn freeze(probe: &dyn Probe, symbols: &crate::symbols::Table) -> Result<Option<Frozen>> {
     let Some(adapter) = probe.physical_evidence() else {
         return Ok(None);
     };
@@ -223,31 +237,15 @@ fn freeze_cut(probe: &dyn Probe) -> Result<Option<Frozen>> {
         }
     }
     let overlays = freeze_overlays(probe, &input, bytes)?;
-    let edges = md.as_ref().map_or_else(Vec::new, |cut| {
-        cut.edges
-            .iter()
-            .map(|&edge| {
-                let from = edge.key.origin;
-                let to = edge.key.destination;
-                ObservedTransition {
-                    origin_mapping_revision: Some(MdEdgeCut::translation(
-                        from.logical(),
-                        from.physical_offset(),
-                    )),
-                    destination_mapping_revision: Some(MdEdgeCut::translation(
-                        to.logical(),
-                        to.physical_offset(),
-                    )),
-                    ..ObservedTransition::from_edge(edge, None)
-                }
-            })
-            .collect()
-    });
     let mut frozen = Frozen {
         access: input.access,
         projection: OnceLock::new(),
         analysis: None,
         data: Prefix {
+            md: md
+                .as_ref()
+                .map(|cut| sega2asm::capture(probe, cut.cut))
+                .transpose()?,
             cut: input.cut,
             mapping: input.mapping_revision,
             symbols: input.symbol_revision,
@@ -260,12 +258,23 @@ fn freeze_cut(probe: &dyn Probe) -> Result<Option<Frozen>> {
             images: input.images.to_vec(),
             overlays,
             qualified: BTreeMap::new(),
-            edges,
+            edges: md.as_ref().map_or_else(Vec::new, md_transitions),
             edge_evictions: md.as_ref().map_or(0, |cut| cut.evicted),
             edge_losses: md.as_ref().map_or(0, |cut| cut.lost),
             unavailable_edges: md.as_ref().map_or(0, |cut| cut.unavailable),
         },
     };
+    if let Some(log) = probe
+        .neogeo_ext()
+        .map(top_host_api::NeoGeoProbeExt::neogeo_edges)
+        .transpose()?
+        .flatten()
+    {
+        frozen.data.attach_neo(log);
+    }
+    if !symbols.windows.is_empty() {
+        frozen.data.attach_symbols(probe, symbols)?;
+    }
     if !frozen.data.edges.is_empty() {
         frozen.analysis = Some(observed_graph(&frozen.data));
     }
@@ -275,7 +284,7 @@ fn freeze_cut(probe: &dyn Probe) -> Result<Option<Frozen>> {
 // Reuse the analyzer's endpoint splitting, canonical IDs and aggregation at
 // revision zero. An empty root window excludes all static traversal.
 fn observed_graph(prefix: &Prefix) -> AnalyzedGraph {
-    let result = top_probe::analyze::analyze(&AnalysisInput {
+    let result = prefix.analyze(&AnalysisInput {
         producers: &prefix.producers,
         stores: &prefix.stores,
         planes: &prefix.planes,
@@ -321,12 +330,19 @@ pub(crate) fn v2(args: &Args, graph: bool) -> Result<bool> {
             || args.text("format").is_some_and(|format| {
                 !matches!(
                     (graph, format),
-                    (_, "json") | (false, "mesen") | (true, "layout" | "vasm")
+                    (_, "json") | (false, "mesen") | (true, "layout" | "vasm" | "sega2asm")
                 )
             }) =>
         {
             Err(ToolError::new(
-                "Version 2 requires JSON and physical filters. cdl.export also accepts mesen and disasm.export also accepts layout or vasm.",
+                "Version 2 requires JSON and physical filters. cdl.export also accepts mesen and disasm.export also accepts layout, vasm or sega2asm.",
+            ))
+        }
+        2 if args.text("format") == Some("sega2asm")
+            && (args.has("limit") || args.has("cursor")) =>
+        {
+            Err(ToolError::new(
+                "The sega2asm format is one whole file. It takes no limit or cursor.",
             ))
         }
         2 if mesen(args) && (args.has("limit") || args.has("cursor")) => Err(ToolError::new(
@@ -575,6 +591,71 @@ impl Prefix {
             return Err(ToolError::new("Too many frozen physical labels."));
         }
         Ok(())
+    }
+
+    // Sparse CD installations have no whole-image label table. Match each
+    // observed region start to its own retained installation after analysis.
+    fn analyze(&self, input: &AnalysisInput<'_>) -> AnalysisResult {
+        let mut result = top_probe::analyze::analyze_with_extents(input, &self.extents());
+        if !self.overlays.is_empty() && !self.qualified.is_empty() {
+            for region in &mut result.regions {
+                let at = &region.location;
+                if let Some((_, name)) = self.qualified.get(&(at.store, at.generation, at.start)) {
+                    region.label = Some(name.clone());
+                }
+            }
+        }
+        result
+    }
+
+    fn extents(&self) -> top_probe::analyze::ObservedExtents<'_> {
+        self.overlays
+            .iter()
+            .map(|(&key, piece)| (key, (piece.span.start, piece.bytes.as_slice())))
+            .collect()
+    }
+
+    fn attach_neo(&mut self, log: top_host_api::NeoGeoEdges) {
+        self.edge_evictions = log.evicted;
+        self.edge_losses = log.lost;
+        // The latest traversal owns the mapping revisions. Both revisions
+        // are fetch ticks, which may precede the corresponding execution.
+        let mut pending = BTreeMap::new();
+        for edge in log.edges {
+            let from = edge.key.origin;
+            let to = edge.key.destination;
+            let available = [from, to].iter().all(|pc| {
+                let scope = pc.scope();
+                let start = pc.physical_offset();
+                let span = top_host_api::evidence::PhysicalSpan {
+                    store: scope.plane().store,
+                    start,
+                    end: start + 1,
+                };
+                self.writable(span, scope.occurrence().ordinal).is_some()
+            });
+            if !available {
+                self.unavailable_edges += 1;
+                continue;
+            }
+            pending.insert(
+                (to.scope().plane().producer, edge.last.edge),
+                self.edges.len(),
+            );
+            self.edges.push(ObservedTransition::from_edge(edge, None));
+        }
+        let mut previous = BTreeMap::new();
+        for (row, origin) in self.records.iter().zip(&self.origins) {
+            if row.part.byte != 0 || !matches!(row.kind, EvidenceKind::Instruction { .. }) {
+                continue;
+            }
+            let key = row.part.event;
+            let prior = previous.insert(key.producer, origin.mapping_revision);
+            if let Some(index) = pending.remove(&(key.producer, key.at.edge)) {
+                self.edges[index].origin_mapping_revision = prior.flatten();
+                self.edges[index].destination_mapping_revision = origin.mapping_revision;
+            }
+        }
     }
 
     fn image(&self, store: StoreId, generation: u64) -> Option<&EvidenceImage> {
@@ -1650,7 +1731,7 @@ fn prefix_observed_claims(prefix: &Prefix) -> Vec<ObservedClaim> {
         let Some(generation) = origin.generation else {
             continue;
         };
-        if prefix.image(span.store, generation).is_none() {
+        if prefix.writable(span, generation).is_none() {
             continue;
         }
         let producer = record.part.event.producer;
@@ -1919,11 +2000,6 @@ pub(crate) fn analyze(session: &mut Session, args: &Args, running: bool) -> Resu
         check_access(&frozen.access)?;
         let prefix = &frozen.data;
         filter.bind_cpu(prefix, &session.cpus, args, &mut effective)?;
-        if !prefix.overlays.is_empty() {
-            return Err(ToolError::new(
-                "Sparse NGCD overlays support observed JSON export only.",
-            ));
-        }
         let next_revision = if pending.is_some() {
             1u64
         } else {
@@ -1948,7 +2024,7 @@ pub(crate) fn analyze(session: &mut Session, args: &Args, running: bool) -> Resu
             generation: filter.generation,
             window: filter.window,
         });
-        let result = top_probe::analyze::analyze(&AnalysisInput {
+        let result = prefix.analyze(&AnalysisInput {
             producers: &prefix.producers,
             stores: &prefix.stores,
             planes: &prefix.planes,
@@ -1992,7 +2068,50 @@ pub(crate) fn analyze(session: &mut Session, args: &Args, running: bool) -> Resu
     Ok(summary.into())
 }
 
-#[allow(clippy::too_many_lines)]
+fn analyzed_document<'a>(
+    analyzed: &'a AnalyzedGraph,
+    filter: &Filter,
+    snapshot: &Value,
+    effective: &Value,
+) -> AnalyzedDocument<'a> {
+    let regions: Vec<&AnalyzedRegion> = analyzed
+        .result
+        .regions
+        .iter()
+        .filter(|r| filter.includes_region(r))
+        .collect();
+    let surviving: BTreeSet<u64> = regions.iter().map(|r| r.id).collect();
+    let xrefs: Vec<&AnalyzedXref> = analyzed
+        .result
+        .xrefs
+        .iter()
+        .filter(|x| {
+            surviving.contains(&x.from.region)
+                && surviving.contains(&x.to.region)
+                && filter
+                    .evidence
+                    .as_deref()
+                    .is_none_or(|e| e == x.evidence.as_str())
+        })
+        .collect();
+    let totals = analyzed_totals(&regions);
+    let total_rows = regions.len() + xrefs.len();
+    let header = json!({
+        "schema": "topemu.disassembly/2",
+        "snapshot": snapshot,
+        "analysis_revision": analyzed.revision.to_string(),
+        "filter": effective,
+        "page": {"offset": "0", "total": total_rows.to_string()},
+        "losses": analyzed_losses_json(&analyzed.result.losses),
+    });
+    AnalyzedDocument {
+        header,
+        regions,
+        xrefs,
+        totals,
+    }
+}
+
 pub(crate) fn export(
     session: &mut Session,
     args: &Args,
@@ -2041,6 +2160,8 @@ pub(crate) fn export(
     let (output, bytes) = if mesen(args) {
         let (output, bytes) = mesen_file(prefix, projection, &filter, snapshot, effective)?;
         (output, path.map(|_| bytes))
+    } else if args.text("format") == Some("sega2asm") {
+        sega2asm::export(frozen, projection, &filter, &snapshot, path.is_some())?
     } else if matches!(args.text("format"), Some("layout" | "vasm")) {
         let (built, image) = build_layout(prefix, projection, &filter)?;
         if args.text("format") == Some("vasm") {
@@ -2059,43 +2180,8 @@ pub(crate) fn export(
                 .map_err(|error| ToolError(error.to_string()))?;
             (output, file)
         }
-    } else if graph && let Some(analyzed) = &frozen.analysis {
-        let regions: Vec<&AnalyzedRegion> = analyzed
-            .result
-            .regions
-            .iter()
-            .filter(|r| filter.includes_region(r))
-            .collect();
-        let surviving: BTreeSet<u64> = regions.iter().map(|r| r.id).collect();
-        let xrefs: Vec<&AnalyzedXref> = analyzed
-            .result
-            .xrefs
-            .iter()
-            .filter(|x| {
-                surviving.contains(&x.from.region)
-                    && surviving.contains(&x.to.region)
-                    && filter
-                        .evidence
-                        .as_deref()
-                        .is_none_or(|e| e == x.evidence.as_str())
-            })
-            .collect();
-        let totals = analyzed_totals(&regions);
-        let total_rows = regions.len() + xrefs.len();
-        let header = json!({
-            "schema": "topemu.disassembly/2",
-            "snapshot": snapshot,
-            "analysis_revision": analyzed.revision.to_string(),
-            "filter": effective,
-            "page": {"offset": "0", "total": total_rows.to_string()},
-            "losses": analyzed_losses_json(&analyzed.result.losses),
-        });
-        let document = AnalyzedDocument {
-            header,
-            regions,
-            xrefs,
-            totals,
-        };
+    } else if let Some(analyzed) = frozen.analysis.as_ref().filter(|_| graph) {
+        let document = analyzed_document(analyzed, &filter, &snapshot, &effective);
         let output = document.page(cursor, limit)?;
         (output, path.map(|_| document.file()).transpose()?)
     } else {

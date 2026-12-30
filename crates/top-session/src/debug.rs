@@ -50,6 +50,7 @@ pub(crate) mod mutation;
 pub(crate) mod neo;
 pub(crate) mod neo_analysis;
 mod neo_bus;
+pub(crate) mod neo_edges;
 mod neo_events;
 pub(crate) mod neo_system;
 pub(crate) mod nes;
@@ -2310,11 +2311,28 @@ impl top_host_api::MdProbeExt for DebugSession {
         let log = state.cdl.as_ref().ok_or(DebugError::Unsupported)?;
         let edges = log.edges.as_ref().ok_or(DebugError::Unsupported)?;
         let access = state.edge_access.as_ref().ok_or(DebugError::Unavailable)?;
-        edges.freeze(&self.system, log.physical.view()?, access)
+        edges.freeze(&self.system, log.physical.view()?, access, &state.symbols)
     }
 
     fn md_dma_provenance(&self) -> Result<top_host_api::MdDmaProvenance, DebugError> {
         self.dma_history()
+    }
+
+    fn md_detect_compression(&self) -> Result<top_host_api::MdCompressionReport, DebugError> {
+        let cut = self.md_edge_cut()?;
+        let history = match self.md_dma_provenance() {
+            Ok(dma) => Some((
+                dma,
+                top_host_api::provenance::TransferProvenance::view(self)?,
+            )),
+            Err(DebugError::Unavailable) => None,
+            Err(error) => return Err(error),
+        };
+        Ok(top_probe::analyze::md_compression::detect(
+            &cut,
+            md_evidence::MAIN,
+            history.as_ref(),
+        ))
     }
 
     fn md_svp(&self) -> Result<top_host_api::MdSvp<'_>, DebugError> {
