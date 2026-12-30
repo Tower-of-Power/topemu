@@ -353,12 +353,13 @@ fn contents(format: ProgramFormat, input: &str) -> Result<Cow<'_, [u8]>> {
     if format != ProgramFormat::ConvSymDeb2 {
         return Ok(input.as_bytes().into());
     }
-    let digits: Vec<u8> = input
-        .bytes()
-        .filter(|byte| !byte.is_ascii_whitespace())
-        .collect();
+    let digits = || input.bytes().filter(|byte| !byte.is_ascii_whitespace());
+    // Refuse before the copy. `load_program` checks the exact size.
+    if digits().count() > QualifiedSymbols::MAX_PROGRAM_BYTES.div_ceil(3) * 4 {
+        return Err(ToolError::new("symbol input exceeds 64 MiB"));
+    }
     STANDARD
-        .decode(digits)
+        .decode(digits().collect::<Vec<u8>>())
         .map(Cow::Owned)
         .map_err(|error| ToolError(format!("Expected base64 input: {error}")))
 }

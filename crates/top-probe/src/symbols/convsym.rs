@@ -143,7 +143,9 @@ fn deb2_rows(data: &[u8]) -> Result<Vec<Row<'static>>, Fault> {
         if size < 6 || size % 4 != 2 {
             return Err((start, "invalid heap pointer"));
         }
-        let heap = start + size;
+        let heap = start
+            .checked_add(size)
+            .ok_or((start, "invalid heap pointer"))?;
         end = heap;
         let mut last: Option<usize> = None;
         for entry in (start + 2..heap).step_by(4) {
@@ -152,8 +154,8 @@ fn deb2_rows(data: &[u8]) -> Result<Vec<Row<'static>>, Fault> {
                 return Err((entry, "symbol offsets out of order"));
             }
             last = Some(offset);
-            let first = heap + word(data, entry + 2)?;
-            let first = advance(data, end, Some(first), entry + 2)?;
+            let first = heap.checked_add(word(data, entry + 2)?);
+            let first = advance(data, end, first, entry + 2)?;
             let (name, after) = codes.name(data, first)?;
             end = after;
             if !valid_name(&name) {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use std::{cell::RefCell, fs};
+use std::{cell::RefCell, fmt::Write, fs};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
@@ -1119,11 +1119,10 @@ fn deb2(blocks: &[(usize, &[(u16, &str)])]) -> Vec<u8> {
         for (offset, name) in *symbols {
             entries.extend(offset.to_be_bytes());
             entries.extend(u16::try_from(heap.len()).unwrap().to_be_bytes());
-            let mut stream: String = name
-                .bytes()
-                .chain([0])
-                .map(|byte| format!("{byte:07b}"))
-                .collect();
+            let mut stream = String::with_capacity(8 * (name.len() + 1));
+            for byte in name.bytes().chain([0]) {
+                write!(stream, "{byte:07b}").unwrap();
+            }
             while stream.len() % 8 != 0 {
                 stream.push('0');
             }
@@ -1186,6 +1185,13 @@ fn convsym_deb2_names_rom_and_work_ram_without_moving_the_cut() {
         let refused = call(&mut open("integrity"), "symbols.load", load).unwrap_err();
         assert!(refused.contains("No debugger probe"), "{refused}");
     }
+    // Too long for 64 MiB, so nothing looks at the digits.
+    let args = json!({"cpu":"m68k","address":0x100});
+    let scope = call(&mut server, "symbols.scope", args).unwrap()["scope"].clone();
+    let load = json!({"cpu":"m68k","scope":scope,"format":"convsym_deb2",
+        "origin":"demo.deb2","input":"!".repeat(89_478_489)});
+    let error = call(&mut server, "symbols.load", load).unwrap_err();
+    assert!(error.contains("exceeds 64 MiB"), "{error}");
     let after = call(&mut server, "run.status", json!({})).unwrap();
     assert_eq!(after, before);
 }

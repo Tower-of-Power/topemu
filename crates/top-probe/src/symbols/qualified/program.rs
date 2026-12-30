@@ -61,6 +61,9 @@ fn on_bus(address: u64, mask: u64) -> u64 {
 }
 
 impl QualifiedSymbols {
+    /// Maximum byte length of a whole-program symbol file.
+    pub const MAX_PROGRAM_BYTES: usize = vasm::MAX_LISTING_BYTES;
+
     /// Replace the user bindings of one window with the labels that a
     /// whole-program file has there. Addresses are the CPU's logical ones, and
     /// `mask` covers the address bits of that CPU. Only the labels kept count
@@ -78,7 +81,7 @@ impl QualifiedSymbols {
         input: &[u8],
     ) -> Result<ProgramImport, String> {
         let prior = self.admit(scope, origin, origin.len())?;
-        if input.len() > vasm::MAX_LISTING_BYTES {
+        if input.len() > Self::MAX_PROGRAM_BYTES {
             return Err("symbol input exceeds 64 MiB".into());
         }
         let text = || core::str::from_utf8(input).map_err(|_| format!("{origin}: invalid UTF-8"));
