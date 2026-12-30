@@ -11,7 +11,9 @@
 //! returns to the register file, the cabinet, the calendar, the backup RAM, the
 //! LSPC, the palette, work RAM, the cartridge link window and the cartridge latch.
 
-use super::{MAIN, NeoGeoConfig, NeoGeoDebugMemory as Store, NeoGeoMachine, evidence::Selection};
+use super::{
+    MAIN, NeoGeoConfig, NeoGeoDebugMemory as Store, NeoGeoMachine, SOUND, evidence::Selection,
+};
 use crate::{
     Exec, Execution, Resource,
     profile::{Hooks, Stage},
@@ -962,6 +964,9 @@ impl NeoGeoMachine {
         if let Some(tap) = selected
             && let Some(observer) = exec.policy_mut().observer()
         {
+            if req.kind == CycleKind::Fetch && observer.wants_physical_decode() {
+                observer.physical_fetch_window(fetch_window(&self.controls, &self.config, &req));
+            }
             tap.emit(observer, &req, time, data, status);
             observer.physical_cycle_end(req.seq);
         }
@@ -1379,5 +1384,144 @@ pub(super) fn wait_clocks(req: &CycleReq) -> u32 {
     match req.kind {
         CycleKind::Pin | CycleKind::Iack => 0,
         _ => u32::from(map::wait_clocks(map::decode(req.addr))),
+    }
+}
+
+// The lane selections remain authoritative for storage, including the Q1
+// and Q5 overlays. Also report selector aliases and the boundaries at which
+// a linear projection of the sampled offset would cease to be valid.
+fn fetch_window(
+    c: &Controls,
+    config: &NeoGeoConfig,
+    req: &CycleReq,
+) -> top_bus::observe::FetchWindow {
+    use top_cart::neogeo::z80_banking::{WINDOW_BASE, WINDOW_SIZE};
+    use top_neogeo::protection::Kof98Overlay;
+    let active = c.active_slot();
+    let state = &c.slots[active];
+    let addr = req.addr;
+    let mut bank = None;
+    let aligned = |width: u32| {
+        let start = addr & !(width - 1);
+        start..start + width
+    };
+    let range = if req.master == SOUND {
+        if addr >= 0xf800 {
+            0xf800..0x1_0000
+        } else if let Some(i) = WINDOW_BASE.iter().position(|&base| addr >= u32::from(base)) {
+            bank = Some(u32::from(state.banks.banks()[i]));
+            aligned(u32::try_from(WINDOW_SIZE[i]).expect("ZMC window"))
+        } else {
+            0..0x8000
+        }
+    } else {
+        match map::decode(addr) {
+            Region::Vectors => 0..0x80,
+            Region::PFixed => {
+                let mut range = 0x80..0x10_0000;
+                if !state.protection.kof98.is_power_on() {
+                    split(
+                        &mut range,
+                        addr,
+                        Kof98Overlay::OVERLAY_START,
+                        Kof98Overlay::OVERLAY_END + 1,
+                    );
+                }
+                range
+            }
+            Region::PBanked | Region::PBankSelect => {
+                let (range, selector) = banked_window(config, state, active, addr);
+                bank = selector;
+                range
+            }
+            Region::WorkRam | Region::Backup => aligned(0x1_0000),
+            Region::Bios => aligned(0x2_0000),
+            Region::Palette => aligned(0x2000),
+            _ => addr..addr + 1,
+        }
+    };
+    top_bus::observe::FetchWindow {
+        first: range.start,
+        end: range.end,
+        bank,
+        slot: c.displays.active_slot(),
+    }
+}
+
+fn banked_window(
+    config: &NeoGeoConfig,
+    state: &SlotState,
+    active: usize,
+    addr: u32,
+) -> (core::ops::Range<u32>, Option<u32>) {
+    let mut bank = None;
+    let mut range = 0x20_0000..0x30_0000;
+    if let Some(cart) = config.cartridge_at(active) {
+        if config.cart_link_active_at(active) {
+            split(
+                &mut range,
+                addr,
+                mvs::LINK_STATUS_PORT,
+                mvs::LINK_DATA_PORT + 1,
+            );
+        }
+        if cart.cart_ram.has_ram() {
+            split(
+                &mut range,
+                addr,
+                cart_ram::CART_RAM_START,
+                cart_ram::CART_RAM_END + 1,
+            );
+        }
+        if cart.cart_ram.has_vliner_io() {
+            for port in [cart_ram::VLINER_PANEL_ADDR, cart_ram::VLINER_AUX_ADDR] {
+                split(&mut range, addr, port, port + 2);
+            }
+        }
+        if cart.protection == ProtectionKind::MslugxSerial {
+            split(
+                &mut range,
+                addr,
+                MslugxSerial::WINDOW_START,
+                MslugxSerial::WINDOW_END + 1,
+            );
+        }
+        bank = Some(u32::from(state.pwin.bank()));
+        if cart.protection == ProtectionKind::Pvc {
+            split(
+                &mut range,
+                addr,
+                PvcDevice::RAM_START,
+                PvcDevice::RAM_END + 1,
+            );
+            bank = Some(state.protection.pvc.bank_base());
+        } else if let Some(variant) = cart.protection.sma_variant() {
+            split(&mut range, addr, SmaDevice::ID_ADDR, SmaDevice::ID_ADDR + 2);
+            if let Some((a, b)) = SmaDevice::rng_addresses(variant) {
+                for port in [a, b] {
+                    split(&mut range, addr, port, port + 2);
+                }
+            }
+            if !state.protection.sma.plain_latch_active() {
+                bank = Some(u32::from(state.protection.sma.bank_index()));
+            }
+        }
+        if cart.cart_ram.has_ram() && cart_ram::claims_ram(addr)
+            || cart.protection == ProtectionKind::Pvc && addr >= PvcDevice::RAM_START
+        {
+            bank = None;
+        }
+    }
+    (range, bank)
+}
+
+fn split(range: &mut core::ops::Range<u32>, addr: u32, start: u32, end: u32) {
+    if addr < start {
+        range.end = range.end.min(start);
+    } else if addr >= end {
+        range.start = range.start.max(end);
+    } else {
+        range.start = range.start.max(start);
+        range.end = range.end.min(end);
     }
 }

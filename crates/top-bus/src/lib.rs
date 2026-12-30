@@ -1758,6 +1758,8 @@ pub trait Observer {
     /// Stage in the observer's rewindable journal. Only the retained pass
     /// may publish. Producers call [`observe::emit_evidence`] for both gates.
     fn record_evidence(&mut self, _record: &observe::EvidenceRecord) {}
+    /// Optional selector metadata immediately before a fetch's first fragment.
+    fn physical_fetch_window(&mut self, _window: observe::FetchWindow) {}
     /// End of a sampled transfer after all its physical fragments, for
     /// adapters joining a later decode to this transaction.
     fn physical_cycle_end(&mut self, _seq: u32) {}

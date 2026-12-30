@@ -541,7 +541,7 @@ pub(crate) fn last_writer(server: &mut Server, args: &Args) -> Result<Output> {
                     WriterOrigin::Instruction { pc } => ("instruction", Some(pc)),
                     WriterOrigin::Dma { .. } => ("dma", None),
                 };
-                json!({
+                let mut row = json!({
                     "known": true,
                     "origin": origin,
                     "source": probe
@@ -555,7 +555,11 @@ pub(crate) fn last_writer(server: &mut Server, args: &Args) -> Result<Output> {
                     "masterClock": write.at.edge,
                     "covered_from": from.edge,
                     "covered_through": through.edge,
-                })
+                });
+                if let Some(cart) = probe.neogeo_ext() {
+                    crate::neo_debug::producer(&mut row, cart.neogeo_writer_pc(write)?);
+                }
+                row
             }
         })
     })?;

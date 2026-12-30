@@ -163,6 +163,8 @@ pub enum NeoMailboxKind {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NeoMailbox {
+    /// Executing cartridge instruction, when observed.
+    pub producer: Option<crate::NeoGeoProducerPc>,
     pub seq: u64,
     pub at: Time,
     pub kind: NeoMailboxKind,
@@ -183,6 +185,8 @@ pub enum NeoWatchdogKind {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NeoWatchdog {
+    /// Executing cartridge instruction, when observed.
+    pub producer: Option<crate::NeoGeoProducerPc>,
     pub seq: u64,
     pub at: Time,
     pub kind: NeoWatchdogKind,
