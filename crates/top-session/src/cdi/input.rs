@@ -1,32 +1,54 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Host events to the two pointing devices.
+//! Host events to the pointing devices.
 //!
-//! Every CD-i pointing device sends the player the same: how far it moved and
-//! which of its two buttons are down. The one declared device [`POINTER`]
-//! therefore stands for a mouse, a trackball, a thumbstick and a pad. It takes
-//! `Device`; `Pad` is refused (ADR-0065).
+//! A socket has one of three declared devices (ADR-0065). All of them refuse
+//! `Pad`.
 //!
-//! | Event | Pointing device |
-//! | --- | --- |
-//! | `Device` axes 0 and 1 | movement since the last event, right and down |
-//! | `Device` bits 0 and 8 | button 1 and button 2 |
+//! | Device | Class on the line | Stands for |
+//! | --- | --- | --- |
+//! | [`POINTER`] | relative | a mouse, a trackball, a thumbstick, a pad |
+//! | [`TABLET`] | absolute | a graphics tablet |
+//! | [`SCREEN`] | absolute screen | a touch screen, a light pen, a light gun |
 //!
-//! The machine holds the buttons, so `device_state` answers after a load.
-//! Movement that the player has not looked at yet is a part of the state.
-//! Whether a socket has a device is chosen at launch.
+//! | Event | [`POINTER`] | [`TABLET`] and [`SCREEN`] |
+//! | --- | --- | --- |
+//! | `Device` axes 0 and 1 | movement since the last event, right and down | refused |
+//! | `Device` bit 0 | button 1 | refused |
+//! | `Device` bit 8 | button 2 | button 2 |
+//! | `Gun` position | unsupported | position, 0 to 1023 from the top left |
+//! | `Gun` bit 0 | unsupported | button 1 |
+//!
+//! 1. **Surface.** The 1024 by 1024 counts of an absolute device lie over the
+//!    whole picture. The host scales its pointer to them. The machine takes a
+//!    larger count as 1023.
+//! 2. **Off the surface.** The device keeps its last position and reports that
+//!    the pen is up. Over the surface the pen counts as down with or without
+//!    a button, because a device with its pen up is silent and the pointer on
+//!    the picture would not follow (a choice, U-4661).
+//! 3. **State.** The machine holds the position and the buttons, so
+//!    `device_state` answers after a load. Movement that the player has not
+//!    looked at yet is a part of the state.
+//! 4. **Sockets.** Whether a socket has a device is chosen at launch. Which of
+//!    the three it is can change at a cut, with `set_device` or `Attach`. The
+//!    new device starts with no button down.
 
 use alloc::vec::Vec;
 
-use top_core::cdi::{CdiExt, PointerPort};
+use top_core::cdi::{ABSOLUTE_MAX, CdiExt, DeviceClass, Pointer, PointerPort};
 use top_host_api::{
-    ControlError, DeviceControls, DeviceInput, DevicePath, EventError, PortDevice, PortSet, Time,
-    controls::{Axis, ControlKind, ControlSpec, Hint, admit_device},
+    ControlError, DeviceControls, DeviceInput, DevicePath, EventError, PointerInput, PortDevice,
+    PortSet, Time,
+    controls::{Axis, ControlKind, ControlSpec, Hint, PointerRole, Surface, admit_device},
 };
 
 use super::CdiSession;
 
-/// A pointing device in a socket.
+/// A relative pointing device in a socket.
 pub const CDI_POINTER: u32 = 1;
+/// A graphics tablet in a socket.
+pub const CDI_TABLET: u32 = 2;
+/// A device that points at the screen in a socket.
+pub const CDI_SCREEN: u32 = 3;
 
 /// Counts of an inch of a mouse. A choice: the pointer crosses the 768
 /// positions of the picture in about four inches.
@@ -71,12 +93,66 @@ pub const POINTER: DeviceControls = DeviceControls {
     motors: &[],
 };
 
+/// The position, with the first button in the same sample.
+const POSITION: ControlSpec = ControlSpec {
+    key: "position",
+    label: "Position",
+    kind: ControlKind::Pointer {
+        index: 0,
+        role: PointerRole::Position,
+        surface: Surface::Own {
+            width: ABSOLUTE_MAX + 1,
+            height: ABSOLUTE_MAX + 1,
+        },
+    },
+    hint: Hint::Pad(BUTTONS[0]),
+};
+
+const ABSOLUTE: &[ControlSpec] = &[POSITION, button("button-2", "Button 2", BUTTONS[1])];
+
+const fn absolute(key: &'static str) -> DeviceControls {
+    DeviceControls {
+        key,
+        controls: ABSOLUTE,
+        motors: &[],
+    }
+}
+
+/// A position on a tablet and the two buttons.
+pub const TABLET: DeviceControls = absolute("cdi-tablet");
+/// A position on the screen and the two buttons.
+pub const SCREEN: DeviceControls = absolute("cdi-screen");
+
 pub(super) fn devices() -> Vec<PortDevice> {
-    [PortDevice {
-        id: CDI_POINTER,
-        label: "Pointing device".into(),
-    }]
+    [
+        (CDI_POINTER, "Pointing device"),
+        (CDI_TABLET, "Graphics tablet"),
+        (CDI_SCREEN, "Screen pointer"),
+    ]
+    .map(|(id, label)| PortDevice {
+        id,
+        label: label.into(),
+    })
     .into()
+}
+
+/// The id and the declaration of a class. A maneuvering device sends the same
+/// packets as a relative one.
+const fn declared(class: DeviceClass) -> (u32, &'static DeviceControls) {
+    match class {
+        DeviceClass::Relative | DeviceClass::Maneuvering => (CDI_POINTER, &POINTER),
+        DeviceClass::Absolute => (CDI_TABLET, &TABLET),
+        DeviceClass::AbsoluteScreen => (CDI_SCREEN, &SCREEN),
+    }
+}
+
+const fn class(device: u32) -> Option<DeviceClass> {
+    match device {
+        CDI_POINTER => Some(DeviceClass::Relative),
+        CDI_TABLET => Some(DeviceClass::Absolute),
+        CDI_SCREEN => Some(DeviceClass::AbsoluteScreen),
+        _ => None,
+    }
 }
 
 const fn socket(port: u32) -> Option<PointerPort> {
@@ -99,24 +175,69 @@ impl CdiSession {
         input: &DeviceInput,
     ) -> Result<(), EventError> {
         admit_device(self, self.cut(), at, path, input)?;
-        let port = self.pointer_at(path).ok_or(EventError::Unsupported)?;
-        let [x, y, ..] = input.axes;
+        let (port, held) = self.pointer_at(path).ok_or(EventError::Unsupported)?;
         let buttons = BUTTONS.map(|bit| input.actions & (1 << bit) != 0);
+        let done = if held.class.is_absolute() {
+            // The rest of the device comes with the pointer.
+            self.system.cdi_set_absolute_pointer(
+                port,
+                [held.x, held.y],
+                held.pen_down(),
+                [held.button_1, buttons[1]],
+            )
+        } else {
+            let [x, y, ..] = input.axes;
+            self.system
+                .cdi_move_pointer(port, [counts(x), counts(y)], buttons)
+        };
+        done.map_err(|_| EventError::Refused)
+    }
+
+    /// A sample of the host pointer for an absolute device (notes 1 and 2).
+    pub(super) fn pointer_event(
+        &mut self,
+        port: u32,
+        input: PointerInput,
+    ) -> Result<(), EventError> {
+        let (port, held) = self
+            .plugged(port)
+            .filter(|(_, held)| held.class.is_absolute())
+            .ok_or(EventError::Unsupported)?;
+        let position = if input.offscreen {
+            [held.x, held.y]
+        } else {
+            [input.x, input.y]
+        };
         self.system
-            .cdi_move_pointer(port, [counts(x), counts(y)], buttons)
+            .cdi_set_absolute_pointer(
+                port,
+                position,
+                !input.offscreen,
+                [input.buttons & 1 != 0, held.button_2],
+            )
             .map_err(|_| EventError::Refused)
     }
 
-    /// The socket at a path, if it has a device.
-    fn pointer_at(&self, path: DevicePath) -> Option<PointerPort> {
-        let port = [0, 1]
-            .into_iter()
-            .find(|&port| path == DevicePath::port(port))?;
-        self.plugged(port)
+    /// Another device in a socket that has one (note 4).
+    pub(super) fn attach(&mut self, path: DevicePath, device: u32) -> Result<(), EventError> {
+        if self.pointer_at(path).is_none() || class(device).is_none() {
+            return Err(EventError::Unsupported);
+        }
+        self.set_device(path.port, device)
+            .map_err(|_| EventError::Refused)
     }
 
-    fn plugged(&self, port: u32) -> Option<PointerPort> {
-        socket(port).filter(|&port| self.system.machine().board().pointer(port).connected)
+    /// The socket at a path and its device, if it has one.
+    fn pointer_at(&self, path: DevicePath) -> Option<(PointerPort, Pointer)> {
+        (path == DevicePath::port(path.port))
+            .then(|| self.plugged(path.port))
+            .flatten()
+    }
+
+    fn plugged(&self, port: u32) -> Option<(PointerPort, Pointer)> {
+        let port = socket(port)?;
+        let pointer = *self.system.machine().board().pointer(port);
+        pointer.connected.then_some((port, pointer))
     }
 }
 
@@ -130,29 +251,34 @@ impl PortSet for CdiSession {
     }
 
     fn device(&self, port: u32) -> Option<u32> {
-        self.plugged(port).map(|_| CDI_POINTER)
+        self.plugged(port).map(|(_, held)| declared(held.class).0)
     }
 
     fn set_device(&mut self, port: u32, device: u32) -> Result<(), ControlError> {
-        if device == CDI_POINTER && self.plugged(port).is_some() {
-            Ok(())
-        } else {
-            Err(ControlError::Invalid)
+        let class = class(device).ok_or(ControlError::Invalid)?;
+        let (port, held) = self.plugged(port).ok_or(ControlError::Invalid)?;
+        if declared(held.class).0 == device {
+            return Ok(());
         }
+        self.system
+            .cdi_connect_pointer(port, Some(class))
+            .map_err(|_| ControlError::Refused)
     }
 
     fn controls(&self, path: DevicePath) -> Option<&'static DeviceControls> {
-        self.pointer_at(path).map(|_| &POINTER)
+        self.pointer_at(path)
+            .map(|(_, held)| declared(held.class).1)
     }
 
-    /// The buttons that are down. Movement is not a level, so it is 0.
+    /// The buttons that are down. Movement is not a level, so it is 0. The
+    /// first button of an absolute device comes with the pointer and is not
+    /// here.
     fn device_state(&self, path: DevicePath) -> Option<DeviceInput> {
-        let pointer = self
-            .system
-            .machine()
-            .board()
-            .pointer(self.pointer_at(path)?);
-        let held = [pointer.button_1, pointer.button_2];
+        let (_, pointer) = self.pointer_at(path)?;
+        let held = [
+            pointer.button_1 && !pointer.class.is_absolute(),
+            pointer.button_2,
+        ];
         Some(DeviceInput {
             actions: BUTTONS
                 .iter()
