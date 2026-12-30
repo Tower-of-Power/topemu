@@ -11,6 +11,9 @@
 //! 4. two host words of ring $0014, which it reads itself to PRG RAM $2000,
 //! 5. two host words of ring $0018, which Main reads to Work RAM $0100,
 //! 6. 16 bytes of ring $0020 to its 1M Word RAM bank, packed offset $200.
+//!
+//! It then swaps the banks, and Main moves those 16 bytes on to VRAM $0102 by
+//! DMA. The first beat, to VRAM $0100, delivers what the gate latched before.
 #![allow(dead_code)] // Not every test uses everything.
 extern crate alloc;
 use self::alloc::{boxed::Box, vec, vec::Vec};
@@ -18,7 +21,9 @@ use top_core::{
     CD_BIOS_LEN, CdBios, CdBiosStatus, CdMedia, CdModel, CdRegion, CdSector, CdTrack, S32xFirmware,
 };
 use top_host_api::{
-    MdCdcFormat, MdCdcProvenance, MdCdcTransferKind as Kind, MdOverlays, evidence::StoreId,
+    MdCdcFormat, MdCdcProvenance, MdCdcTransferKind as Kind, MdChainEnd, MdChainHopKind,
+    MdChainLayout, MdChainQuery, MdChainSpan, MdChainStore, MdOverlays, MdTransferChains,
+    evidence::StoreId,
 };
 
 /// First sector the Sub reads.
@@ -165,6 +170,8 @@ fn sub() -> (Vec<u16>, usize) {
     code.extend([0x13fc, 4, 0x00ff, 0x8003]); // split, Sub owns bank 1
     arm(&mut code, 7, 0x40, 0x20, 16);
     wait(&mut code, 0x8004, 7, true);
+    code.extend([0x13fc, 5, 0x00ff, 0x8003]); // Main owns bank 1
+    wait(&mut code, 0x800e, 0, true); // Main copied it to VRAM
     code.extend([0x33fc, u16::from_be_bytes(DONE), 0, 0x2010]);
     code.extend([0x4e72, 0x2700]);
     (code, drain)
@@ -196,7 +203,21 @@ pub fn bios() -> CdBios {
             0x30f9, 0x00a1, 0x2008, // MOVE.W $A12008,(A0)+
         ]);
     }
-    main.extend([0x4e72, 0x2700]);
+    main.extend([
+        0x1039, 0x00a1, 0x2003, // MOVE.B $A12003,D0
+        0x0200, 5, 0x0c00, 5, 0x66f0, // until split with bank 1 here
+    ]);
+    // DMA nine words from $200200 to VRAM $0100.
+    for word in [
+        0x8154, 0x8f02, 0x9309, 0x9400, 0x9500, 0x9601, 0x9710, 0x4100, 0x0080,
+    ] {
+        main.extend([0x33fc, word, 0x00c0, 4]);
+    }
+    main.extend([
+        0x3039, 0x00c0, 4, 0x0240, 0x0200, 0x67f4, // until the FIFO is empty
+        0x13fc, 1, 0x00a1, 0x200e, // tell the Sub
+        0x4e72, 0x2700,
+    ]);
     let mut bios = vec![0; CD_BIOS_LEN];
     bios[..8].copy_from_slice(&0x00ff_fff0_0000_0200_u64.to_be_bytes());
     for (pair, word) in bios[0x200..].chunks_exact_mut(2).zip(main) {
@@ -299,6 +320,51 @@ pub fn check_routes(view: &MdCdcProvenance, prg: &[u8], work: &[u8], pcm: Option
     if let Some(pcm) = pcm {
         assert_eq!(pcm[4..13], payload(LBA, 16, 9));
     }
+}
+
+/// Every chain into VRAM.
+pub fn vram_chains() -> MdChainQuery {
+    MdChainQuery {
+        store: Some(MdChainStore::Vram),
+        ..MdChainQuery::default()
+    }
+}
+
+/// The chains of [`vram_chains`]: two bytes of the first DMA beat, whose
+/// source nothing observed, and 16 from the disc through Word RAM.
+pub fn check_chains(view: &MdTransferChains) {
+    assert_eq!((view.dropped, view.gaps, view.transfers_evicted), (0, 0, 0));
+    let vram = |start| MdChainSpan {
+        store: MdChainStore::Vram,
+        start,
+        layout: MdChainLayout::Swapped,
+    };
+    let [stale, disc] = &view.chains[..] else {
+        panic!("{:?}", view.chains);
+    };
+    assert_eq!((stale.destination, stale.bytes), (vram(0x101), 2));
+    assert_eq!(stale.hops.len(), 1);
+    assert_eq!(stale.hops[0].source, None);
+    assert_eq!(stale.end, MdChainEnd::Unresolved);
+
+    assert_eq!((disc.destination, disc.bytes), (vram(0x103), 16));
+    let [video, gate] = &disc.hops[..] else {
+        panic!("{:?}", disc.hops);
+    };
+    let bank = MdChainSpan {
+        store: MdChainStore::WordRam,
+        start: 0x402,
+        layout: MdChainLayout::Interleaved,
+    };
+    assert_eq!(video.kind, MdChainHopKind::VdpDma);
+    assert_eq!((video.source, video.length), (Some(bank), 16));
+    assert_eq!(gate.kind, MdChainHopKind::CdcDma);
+    assert_eq!((gate.destination, gate.length), (bank, 16));
+    assert!(gate.transfer < video.transfer);
+    let MdChainEnd::Disc(source) = disc.end else {
+        panic!("{:?}", disc.end);
+    };
+    assert_eq!((source.lba, source.offset), (LBA, 32));
 }
 
 /// Every PRG and Word RAM byte belongs to a live generation that holds the

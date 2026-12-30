@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-//! CDC provenance of a synthetic disc on the Mega CD board.
+//! CDC provenance and transfer chains of a synthetic disc on the Mega CD board.
 
 use super::*;
 use crate::{MdSettings, mcd_cdc_fixture as fixture};
-use top_host_api::{CdlConfig, MdCdcProvenance, MdProbeExt, TraceCpuMask};
+use top_host_api::{CdlConfig, MdCdcProvenance, MdProbeExt, MdTransferChains, TraceCpuMask};
 
 type Session = NativeSession<MdCd>;
 
@@ -60,24 +60,36 @@ fn check(session: &Session) -> MdCdcProvenance {
     view
 }
 
+fn chains(session: &Session) -> MdTransferChains {
+    session.md_transfer_chains(&fixture::vram_chains()).unwrap()
+}
+
 #[test]
 fn every_strobe_names_its_disc_bytes_and_leaves_the_machine_alone() {
     let mut plain = disc();
     let mut direct = disc();
     let mut split = disc();
-    direct.md_set_cdc_provenance(true).unwrap();
-    split.md_set_cdc_provenance(true).unwrap();
+    for session in [&mut direct, &mut split] {
+        session.md_set_cdc_provenance(true).unwrap();
+        session.md_set_transfer_chains(true).unwrap();
+    }
     // The breakpoint makes the session repeat the field from a checkpoint.
     drain(&mut split);
     let before = history(&split);
     assert_eq!(before.cut, split.cut());
     assert!(before.transfers.is_empty() && before.sectors.len() >= 2);
+    let before = chains(&split);
+    assert_eq!(before.cut, split.cut());
+    assert!(before.running && before.chains.is_empty());
     for session in [&mut plain, &mut direct, &mut split] {
         finish(session);
     }
     let view = check(&direct);
     assert!(view.running && view.overlays.is_none() && view.generations.is_empty());
     assert_eq!(view, history(&split));
+    let moved = chains(&direct);
+    fixture::check_chains(&moved);
+    assert_eq!(moved.chains, chains(&split).chains);
     let expected = digests(&mut plain);
     assert_eq!(digests(&mut direct), expected);
     assert_eq!(digests(&mut split), expected);
@@ -158,4 +170,53 @@ fn integrity_mode_refuses_and_discards_the_history() {
     }
     session.set_integrity_mode(false).unwrap();
     assert_eq!(session.md_cdc_provenance(), Err(DebugError::Unavailable));
+}
+
+#[test]
+fn frozen_chains_keep_their_cut_until_another_timeline() {
+    let query = fixture::vram_chains();
+    let mut session = disc();
+    let missing = Err(DebugError::Unavailable);
+    assert_eq!(session.md_transfer_chains(&query), missing);
+    session.md_set_transfer_chains(true).unwrap();
+    finish(&mut session);
+    let state = session.save_slot("finished").unwrap();
+    session.md_set_transfer_chains(false).unwrap();
+    let frozen = chains(&session);
+    assert!(!frozen.running);
+    fixture::check_chains(&frozen);
+    assert!(run(&mut session).is_none());
+    assert_eq!(chains(&session), frozen);
+    assert_ne!(frozen.cut, session.cut());
+
+    session.md_set_transfer_chains(true).unwrap();
+    let fresh = chains(&session);
+    assert!(fresh.running && fresh.segment > frozen.segment);
+    assert_eq!((fresh.cut, fresh.transfers), (session.cut(), 0));
+    session.load_slot(&state).unwrap();
+    assert!(chains(&session).segment > fresh.segment);
+    session.md_set_transfer_chains(false).unwrap();
+    session.load_slot(&state).unwrap();
+    assert_eq!(session.md_transfer_chains(&query), missing);
+}
+
+#[test]
+fn integrity_mode_refuses_and_discards_the_chains() {
+    let query = fixture::vram_chains();
+    let mut session = disc();
+    session.md_set_transfer_chains(true).unwrap();
+    assert!(run(&mut session).is_none());
+    session.set_integrity_mode(true).unwrap();
+    assert_eq!(session.md_transfer_chains(&query), Err(DebugError::Refused));
+    for enabled in [true, false] {
+        assert_eq!(
+            session.md_set_transfer_chains(enabled),
+            Err(DebugError::Refused)
+        );
+    }
+    session.set_integrity_mode(false).unwrap();
+    assert_eq!(
+        session.md_transfer_chains(&query),
+        Err(DebugError::Unavailable)
+    );
 }

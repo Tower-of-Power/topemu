@@ -24,7 +24,7 @@ mod dma;
 use crate::{
     NativeSession,
     debug::{
-        M68K, Z80, decode_location, m68k_registers,
+        M68K, Z80, decode_location, m68k_registers, md_chains,
         memory_search::Search,
         trace::{TraceBuffer, append_bytes, top_up_bytes},
         z80_registers,
@@ -410,8 +410,25 @@ pub(crate) struct Breakpoints<const CD: bool> {
     capture: RefCell<Option<Box<cdl::Capture>>>,
     dma: Option<Box<dma::Log>>,
     cdc: Option<Box<cd::cdc::Pass>>,
+    chains: Option<RefCell<Box<md_chains::Pass>>>,
 }
 impl<const CD: bool> Breakpoints<CD> {
+    /// Tell every capture about an instruction boundary or access.
+    fn record_boundary(&mut self, p: &ProbeEvent) {
+        if let Some(chains) = &mut self.chains {
+            chains.get_mut().probe(p);
+        }
+        if let Some(instructions) = self.instructions() {
+            instructions.origins.boundary(p);
+        }
+        if let Some(c) = self.capture.get_mut() {
+            c.probe(p);
+        }
+        if let Some(writers) = &mut self.writers {
+            writers.boundary(p);
+        }
+    }
+
     fn source(master: u8) -> Option<SourceId> {
         if CD {
             return S32xCd::debugger_source(master).map(|id| SourceId(u32::from(id)));
@@ -463,25 +480,48 @@ impl<const CD: bool> Observer for Breakpoints<CD> {
     const SH2_DATA: bool = true;
     const PHYSICAL_EVIDENCE: bool = true;
     const MARS_ORIGINS: bool = true;
-    const MARS_TRANSFERS: bool = !CD;
+    const MARS_TRANSFERS: bool = true;
     fn wants_mars_transfers(&self) -> bool {
-        self.dma.is_some()
+        self.dma.is_some() || self.chains.is_some()
     }
     fn mars_transfer(&mut self, beat: top_core::observe::MarsTransfer) {
+        if let Some(chains) = &mut self.chains {
+            chains.get_mut().mars(beat);
+        }
         if let Some(log) = &mut self.dma {
             log.observe(beat);
         }
     }
     fn mars_fill(&mut self, fill: top_core::observe::MarsFill) {
+        if let Some(chains) = &mut self.chains {
+            chains.get_mut().fill(fill);
+        }
         if let Some(log) = &mut self.dma {
             log.fill(fill);
         }
     }
-    const MD_RAM_WRITES: bool = !CD;
+    const MD_RAM_WRITES: bool = true;
+    fn md_ram_write(&mut self, write: top_core::MdRamWrite) {
+        if let Some(chains) = &mut self.chains {
+            chains.get_mut().ram_write(write);
+        }
+    }
+    const VDP_DMA_FIFO: bool = true;
+    fn wants_vdp_fifo(&self) -> bool {
+        self.chains.is_some()
+    }
+    fn md_vdp_fifo(&self, event: top_core::VdpFifoEvent) {
+        if let Some(chains) = &self.chains {
+            chains.borrow_mut().vdp(event);
+        }
+    }
     fn wants_physical_evidence(&self) -> bool {
-        self.trace.is_some() || self.capture.borrow().is_some()
+        self.trace.is_some() || self.capture.borrow().is_some() || self.chains.is_some()
     }
     fn md_origin(&mut self, event: top_core::observe::MdOrigin) {
+        if let Some(chains) = &mut self.chains {
+            chains.get_mut().origin(&event);
+        }
         if let Some(instructions) = self.instructions() {
             // The host reports the cycle, but only the adapter knows which
             // framebuffer page answered it.
@@ -557,6 +597,9 @@ impl<const CD: bool> Observer for Breakpoints<CD> {
     // The bytes each 68000 and the Z80 consumed, for the instruction trace.
     const MD_BYTES: bool = true;
     fn md_bytes(&self, master: u8, address: u32, bytes: &[u8]) {
+        if let Some(chains) = &self.chains {
+            chains.borrow_mut().bytes(master, address, bytes);
+        }
         if let Some(c) = self.capture.borrow_mut().as_mut() {
             c.bytes(master, address, bytes);
         }
@@ -574,10 +617,13 @@ impl<const CD: bool> Observer for Breakpoints<CD> {
     fn apply(&mut self, _: u16, _: &top_core::Apply) {}
 
     fn wants_mcd_cdc(&self) -> bool {
-        self.cdc.is_some()
+        self.cdc.is_some() || self.chains.is_some()
     }
 
     fn mcd_cdc(&mut self, event: &top_core::observe::mcd::CdcEvent) {
+        if let Some(chains) = &mut self.chains {
+            chains.get_mut().cdc(*event);
+        }
         if let Some(pass) = &mut self.cdc {
             pass.push(*event);
         }
@@ -588,6 +634,13 @@ impl<const CD: bool> Observer for Breakpoints<CD> {
     }
 
     fn mcd_word(&mut self, access: &top_core::observe::mcd::WordAccess) {
+        if let Some(chains) = &mut self.chains {
+            chains.get_mut().word(access);
+        }
+        // A latch for the VDP is of use only next to the FIFO events.
+        if access.req.master == top_core::MasterSlot::MdVdpDma as u8 {
+            return;
+        }
         if let Some(instructions) = self.instructions() {
             instructions.origins.word_origin(access);
         }
@@ -600,15 +653,7 @@ impl<const CD: bool> Observer for Breakpoints<CD> {
     }
 
     fn probe(&mut self, p: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
-        if let Some(instructions) = self.instructions() {
-            instructions.origins.boundary(p);
-        }
-        if let Some(c) = self.capture.get_mut() {
-            c.probe(p);
-        }
-        if let Some(writers) = &mut self.writers {
-            writers.boundary(p);
-        }
+        self.record_boundary(p);
         let matches = match *p {
             ProbeEvent::Insn { master, pc, at } => {
                 let Some(source) = Self::source(master) else {
@@ -720,6 +765,7 @@ impl<const CD: bool> Rewind for Breakpoints<CD> {
         Option<Box<cdl::Mark>>,
         Option<dma::Mark>,
         Option<cd::cdc::Mark>,
+        Option<md_chains::Mark>,
     );
 
     fn mark(&mut self) -> Self::Mark {
@@ -742,10 +788,14 @@ impl<const CD: bool> Rewind for Breakpoints<CD> {
             self.capture.get_mut().as_ref().map(|c| c.mark()),
             self.dma.as_deref().map(dma::Log::mark),
             self.cdc.as_deref().map(cd::cdc::Pass::mark),
+            self.chains.as_mut().map(|pass| pass.get_mut().mark()),
         )
     }
 
-    fn rewind(&mut self, (writers, mark, cdl, dma, cdc): &Self::Mark) {
+    fn rewind(&mut self, (writers, mark, cdl, dma, cdc, chains): &Self::Mark) {
+        if let Some((pass, mark)) = self.chains.as_mut().zip(chains.as_ref()) {
+            pass.get_mut().rewind(mark);
+        }
         if let Some((pass, mark)) = self.cdc.as_mut().zip(cdc.as_ref()) {
             pass.rewind(mark);
         }
@@ -780,6 +830,7 @@ pub(crate) struct MarsDebugger<M: top_state::Stateful, const CD: bool = false> {
     cdl: Option<cdl::Log>,
     /// Never started on the cartridge board.
     pub(crate) cdc: cd::cdc::Recorder,
+    pub(crate) chains: md_chains::Recorder,
     cdl_epoch: u64,
     dma: Option<Box<dma::Log>>,
     dma_segment: u64,
@@ -801,6 +852,7 @@ impl<M: top_state::Stateful, const CD: bool> Default for MarsDebugger<M, CD> {
                 capture: RefCell::new(None),
                 dma: None,
                 cdc: None,
+                chains: None,
             },
             if CD {
                 TableKind::Exact
@@ -815,6 +867,7 @@ impl<M: top_state::Stateful, const CD: bool> Default for MarsDebugger<M, CD> {
             trace: None,
             cdl: None,
             cdc: cd::cdc::Recorder::default(),
+            chains: md_chains::Recorder::default(),
             cdl_epoch: 0,
             dma: None,
             dma_segment: 0,
@@ -850,6 +903,7 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
         self.cdl = None;
         self.dma = None;
         self.cdc.detach();
+        self.chains.detach();
         self.reset_timeline();
         self.exec.obs.rules.clear();
         self.set_trace(None);
@@ -866,6 +920,24 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
             || self.cdl.is_some()
             || self.dma.is_some()
             || self.cdc.running()
+            || self.chains.running()
+    }
+
+    /// Lend the transfer-chain pass to the observer of the next run.
+    pub(crate) fn begin_chains(
+        &mut self,
+        cut: Time,
+        queue: impl FnOnce() -> [Option<top_core::S32xBufferedView>; 4],
+    ) {
+        self.exec.obs.chains = self
+            .chains
+            .begin(cut, || dma::buffered(queue()))
+            .map(RefCell::new);
+    }
+
+    pub(crate) fn commit_chains(&mut self, cut: Time) {
+        let pass = self.exec.obs.chains.take().map(RefCell::into_inner);
+        self.chains.retain(cut, pass);
     }
 
     pub(crate) fn trace_config(&self) -> Option<TraceConfig> {
@@ -1207,6 +1279,26 @@ pub(crate) fn adapter_port_len(id: top_host_api::evidence::StoreId) -> Option<u6
 }
 
 impl<const PEER: bool> MdProbeExt for NativeSession<top_core::S32xProfile<false, true, PEER>> {
+    fn md_set_transfer_chains(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_s32x_debug()?;
+        let cut = self.system.cut();
+        let chains = &mut self.staging.debugger.chains;
+        if enabled {
+            chains.start(cut, false);
+        } else {
+            chains.stop();
+        }
+        Ok(())
+    }
+
+    fn md_transfer_chains(
+        &self,
+        query: &top_host_api::MdChainQuery,
+    ) -> Result<top_host_api::MdTransferChains, DebugError> {
+        self.admit_s32x_debug()?;
+        self.staging.debugger.chains.view(self.system.cut(), query)
+    }
+
     fn md_store_len(&self, id: top_host_api::evidence::StoreId) -> Option<u64> {
         self.admit_s32x_debug().ok()?;
         if let Some(len) = adapter_port_len(id).or_else(|| crate::debug::vdp_store_len(id)) {
@@ -1730,6 +1822,7 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
         if changed {
             self.staging.debugger.edited_cdl();
             self.staging.debugger.reset_dma(self.system.cut());
+            self.staging.debugger.chains.disturbed();
             self.integrity_gate.record_outside_write();
             // The recorded inputs no longer lead to this state.
             self.port_movie = None;

@@ -134,7 +134,9 @@ impl NativeSession<S32xCd> {
             .map_err(cd::write_error)?
         {
             let cut = self.cut();
-            self.staging.debugger.as_mut().unwrap().reset_timeline();
+            let debug = self.staging.debugger.as_mut().unwrap();
+            debug.reset_timeline();
+            debug.chains.disturbed();
             cd::record_prg(
                 &mut self.staging.mutations,
                 cut,
@@ -190,6 +192,27 @@ impl NativeSession<S32xCd> {
 }
 
 impl MdProbeExt for NativeSession<S32xCd> {
+    fn md_set_transfer_chains(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_x32cd_debugger()?;
+        let cut = self.cut();
+        let chains = &mut self.staging.debugger.as_mut().unwrap().chains;
+        if enabled {
+            chains.start(cut, true);
+        } else {
+            chains.stop();
+        }
+        Ok(())
+    }
+
+    fn md_transfer_chains(
+        &self,
+        query: &top_host_api::MdChainQuery,
+    ) -> Result<top_host_api::MdTransferChains, DebugError> {
+        self.admit_x32cd_debugger()?;
+        let debug = self.staging.debugger.as_ref().unwrap();
+        debug.chains.view(self.cut(), query)
+    }
+
     fn md_set_cdc_provenance(&mut self, enabled: bool) -> Result<(), DebugError> {
         self.admit_x32cd_debugger()?;
         if enabled {

@@ -445,6 +445,7 @@ impl NativeSession<S32xCd> {
         if let Some(debug) = &mut self.staging.debugger {
             debug.reset_timeline();
             debug.cdc.reset_timeline(self.system.cut());
+            debug.chains.reset_timeline(self.system.cut());
         }
         self.staging.prefix = None;
         self.staging.pending_pcb.clear();
@@ -709,7 +710,7 @@ impl NativeSession<S32xCd> {
             retained,
         );
         let (mut reason, complete) = if debug.active() {
-            debug.begin_joint_capture(start, retained);
+            debug.begin_joint_capture(&self.system, retained);
             let (outcome, complete) = crate::x32_video::debug_x32cd_field(
                 &mut self.system,
                 debug,
@@ -1200,6 +1201,7 @@ impl CoreSession for NativeSession<S32xCd> {
         self.system.submit_soft_reset().map_err(event_error)?;
         if let Some(debug) = &mut self.staging.debugger {
             debug.clear_search();
+            debug.chains.disturbed();
         }
         Ok(())
     }

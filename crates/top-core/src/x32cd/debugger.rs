@@ -93,6 +93,12 @@ impl System<S32xCd> {
         }
     }
 
+    /// Framebuffer writes that wait in the adapter's VDP, oldest first.
+    #[must_use]
+    pub fn debug_x32cd_frame_queue(&self) -> [Option<crate::S32xBufferedView>; 4] {
+        self.machine().slot.island.debug_frame_queue()
+    }
+
     /// Parallel save wiring for physical byte interchange.
     #[must_use]
     pub fn debug_parallel_save(&self) -> Option<top_cart::ParallelSave> {

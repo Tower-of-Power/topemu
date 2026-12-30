@@ -475,6 +475,9 @@ pub(crate) fn debug_field<const PEER: bool>(
                 });
                 debug.begin_cdl();
                 debug.begin_dma(sys.cut(), phase, || sys.inspect_32x().vdp.queue);
+                if phase != top_host_api::ExecutionPhase::Speculative {
+                    debug.begin_chains(sys.cut(), || sys.inspect_32x().vdp.queue);
+                }
                 let ceiling = debug.ceiling.get_or_insert_with(|| sys.slot());
                 let out = sys.run_stoppable_video(
                     &mut debug.exec,
@@ -488,6 +491,7 @@ pub(crate) fn debug_field<const PEER: bool>(
                 );
                 debug.commit_cdl(sys.cut().edge);
                 debug.commit_dma(sys.cut());
+                debug.commit_chains(sys.cut());
                 debug.commit_trace(sys);
                 if !matches!(out, RunOutcome::Reached(t) if t == next && next != end) {
                     return (out, complete);

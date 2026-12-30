@@ -151,6 +151,10 @@ impl super::XIsland {
         self.video.cram.bytes()
     }
 
+    pub(crate) fn debug_frame_queue(&self) -> [Option<super::S32xBufferedView>; 4] {
+        self.video.regs.inspect().queue
+    }
+
     /// Only backed video memory is safe to inspect. Neither window strobes
     /// registers, advances a pending fill or changes ownership of the VDP.
     pub(crate) fn debug_video_byte(&self, address: u32, sh: bool) -> Option<u8> {

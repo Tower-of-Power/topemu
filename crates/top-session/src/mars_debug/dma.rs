@@ -200,6 +200,23 @@ impl PageWrite {
     }
 }
 
+/// Framebuffer writes that wait in the 32X VDP, oldest first.
+pub(super) fn buffered(
+    queue: [Option<top_core::S32xBufferedView>; 4],
+) -> Vec<crate::debug::md_chains::Buffered> {
+    queue
+        .into_iter()
+        .flatten()
+        .filter_map(PageWrite::inherited)
+        .map(|write| crate::debug::md_chains::Buffered {
+            at: write.at,
+            store: write.store,
+            start: write.start,
+            bytes: write.len,
+        })
+        .collect()
+}
+
 enum Entry {
     Bus(Strobe),
     Page(PageWrite),

@@ -20,7 +20,9 @@ use super::{
 };
 use crate::run::ObservationBank;
 use crate::x32cd::ids;
-use crate::{AuditDeclaration, AuditError, Exec, Execution, MasterCounters, Resource, Storage};
+use crate::{
+    AuditDeclaration, AuditError, Exec, Execution, MasterCounters, MasterSlot, Resource, Storage,
+};
 
 const _: () = assert!(ids::CD_SLOTS <= crate::run::MAX_SECOND_MASTERS);
 
@@ -208,11 +210,18 @@ impl<X: Exec> CdEvents<'_, '_, X> {
         }) else {
             return;
         };
-        if req.master > 1 {
-            return;
-        }
         let address = cross.address;
         let boot = cd.config.boot;
+        // The VDP latches Word RAM one beat ahead of the word it receives.
+        // Only FIFO telemetry can pair the two.
+        let latch = X::Obs::VDP_DMA_FIFO
+            && req.master == MasterSlot::MdVdpDma as u8
+            && boot.word_ram(address)
+            && !cross.word.main_blocked()
+            && obs.wants_vdp_fifo();
+        if req.master > 1 && !latch {
+            return;
+        }
         if boot.word_ram(address) {
             let mode = cross.word;
             let (view, lanes) = mode.observed(

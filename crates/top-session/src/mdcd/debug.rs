@@ -37,7 +37,7 @@ use crate::{
     NativeSession,
     debug::{
         M68K, M68K_SPACE, Z80, Z80_SPACE, cpu_activity, decode_location, field_stop,
-        m68k_registers,
+        m68k_registers, md_chains,
         memory_search::Search,
         trace::{TraceBuffer, convert_registers},
         z80_registers,
@@ -341,6 +341,7 @@ pub(crate) struct McdObserver {
     capture: Option<Capture>,
     cdl: Option<RefCell<Box<cdl::Run>>>,
     cdc: Option<Box<cdc::Pass>>,
+    chains: Option<RefCell<Box<md_chains::Pass>>>,
 }
 
 impl McdObserver {
@@ -424,7 +425,25 @@ impl Observer for McdObserver {
     const PHYSICAL_EVIDENCE: bool = true;
 
     fn wants_physical_evidence(&self) -> bool {
-        self.cdl.is_some() || self.capture.is_some()
+        self.cdl.is_some() || self.capture.is_some() || self.chains.is_some()
+    }
+
+    const VDP_DMA_FIFO: bool = true;
+    fn wants_vdp_fifo(&self) -> bool {
+        self.chains.is_some()
+    }
+
+    fn md_vdp_fifo(&self, event: top_core::VdpFifoEvent) {
+        if let Some(chains) = &self.chains {
+            chains.borrow_mut().vdp(event);
+        }
+    }
+
+    const MD_RAM_WRITES: bool = true;
+    fn md_ram_write(&mut self, write: top_core::MdRamWrite) {
+        if let Some(chains) = &mut self.chains {
+            chains.get_mut().ram_write(write);
+        }
     }
 
     fn wants_mcd_writers(&self) -> bool {
@@ -432,6 +451,13 @@ impl Observer for McdObserver {
     }
 
     fn mcd_word(&mut self, access: &top_core::observe::mcd::WordAccess) {
+        if let Some(chains) = &mut self.chains {
+            chains.get_mut().word(access);
+        }
+        // A latch for the VDP is of use only next to the FIFO events.
+        if access.req.master == top_core::MasterSlot::MdVdpDma as u8 {
+            return;
+        }
         if let Some(capture) = &mut self.capture {
             capture.origins.get_mut().word_origin(access);
         }
@@ -444,16 +470,22 @@ impl Observer for McdObserver {
     }
 
     fn wants_mcd_cdc(&self) -> bool {
-        self.cdc.is_some()
+        self.cdc.is_some() || self.chains.is_some()
     }
 
     fn mcd_cdc(&mut self, event: &top_core::observe::mcd::CdcEvent) {
+        if let Some(chains) = &mut self.chains {
+            chains.get_mut().cdc(*event);
+        }
         if let Some(pass) = &mut self.cdc {
             pass.push(*event);
         }
     }
 
     fn md_origin(&mut self, origin: top_core::observe::MdOrigin) {
+        if let Some(chains) = &mut self.chains {
+            chains.get_mut().origin(&origin);
+        }
         if let Some(capture) = &mut self.capture {
             let _ = capture.origins.get_mut().observe(origin, None);
             if capture.config.cpus.contains(MD_SSP1601_TRACE) {
@@ -466,6 +498,9 @@ impl Observer for McdObserver {
     }
 
     fn md_bytes(&self, master: u8, address: u32, bytes: &[u8]) {
+        if let Some(chains) = &self.chains {
+            chains.borrow_mut().bytes(master, address, bytes);
+        }
         if let (Some(capture), Some(slot)) = (&self.capture, slot_of(master)) {
             if capture.open[slot].is_some_and(|start| start.pc == address) {
                 let mut lanes = capture.lanes.get();
@@ -503,6 +538,9 @@ impl Observer for McdObserver {
     }
 
     fn probe(&mut self, event: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
+        if let Some(chains) = &mut self.chains {
+            chains.get_mut().probe(event);
+        }
         if self.probe_svp {
             if let Some(matches) = self.svp_rules().probe(event, |detail| detail) {
                 return matches;
@@ -574,6 +612,7 @@ impl Rewind for McdObserver {
         Option<CaptureMark>,
         Option<cdl::Mark>,
         Option<cdc::Mark>,
+        Option<md_chains::Mark>,
     );
 
     fn mark(&mut self) -> Self::Mark {
@@ -590,10 +629,14 @@ impl Rewind for McdObserver {
             }),
             self.cdl.as_mut().map(|run| run.get_mut().mark()),
             self.cdc.as_deref().map(cdc::Pass::mark),
+            self.chains.as_mut().map(|pass| pass.get_mut().mark()),
         )
     }
 
-    fn rewind(&mut self, (writers, capture, cdl, cdc): &Self::Mark) {
+    fn rewind(&mut self, (writers, capture, cdl, cdc, chains): &Self::Mark) {
+        if let Some((pass, mark)) = self.chains.as_mut().zip(chains.as_ref()) {
+            pass.get_mut().rewind(mark);
+        }
         if let Some((pass, mark)) = self.cdc.as_mut().zip(cdc.as_ref()) {
             pass.rewind(mark);
         }
@@ -623,6 +666,7 @@ pub(crate) struct McdDebugger {
     trace: Option<TraceBuffer>,
     pub(super) cdl: Option<cdl::Log>,
     pub(crate) cdc: cdc::Recorder,
+    pub(crate) chains: md_chains::Recorder,
     cdl_epoch: u64,
     cdl_access: Option<Arc<()>>,
     trace_epoch: u64,
@@ -642,6 +686,7 @@ impl Default for McdDebugger {
                 capture: None,
                 cdl: None,
                 cdc: None,
+                chains: None,
             },
             TableKind::Fast,
         );
@@ -654,6 +699,7 @@ impl Default for McdDebugger {
             trace: None,
             cdl: None,
             cdc: cdc::Recorder::default(),
+            chains: md_chains::Recorder::default(),
             cdl_access: None,
             cdl_epoch: 0,
             trace_epoch: 0,
@@ -674,7 +720,11 @@ impl McdDebugger {
 
     /// Whether the next field needs the observed run.
     pub(crate) fn active(&self) -> bool {
-        self.armed() || self.trace.is_some() || self.cdl.is_some() || self.cdc.running()
+        self.armed()
+            || self.trace.is_some()
+            || self.cdl.is_some()
+            || self.cdc.running()
+            || self.chains.running()
     }
 
     /// A Play field ran, or is about to: observation has a gap here.
@@ -957,6 +1007,7 @@ pub(crate) fn play(
         .and_then(|log| log.run.take())
         .map(RefCell::new);
     debug.exec.obs.cdc = debug.cdc.begin(from);
+    debug.exec.obs.chains = debug.chains.begin(from, Vec::new).map(RefCell::new);
     let outcome = system.run_stoppable(
         &mut debug.exec,
         target,
@@ -973,6 +1024,8 @@ pub(crate) fn play(
         log.retain(system, run.into_inner());
     }
     debug.cdc.retain(system.cut(), debug.exec.obs.cdc.take());
+    let chains = debug.exec.obs.chains.take().map(RefCell::into_inner);
+    debug.chains.retain(system.cut(), chains);
     debug.commit_trace(system);
     let cut = system.cut();
     let mut reason = match outcome {
@@ -1169,6 +1222,9 @@ impl NativeSession<MdCd> {
         } else if let Some(debug) = self.staging.debug.as_mut().filter(|d| d.cdl.is_some()) {
             debug.reset_cdl(cut);
         }
+        if let Some(debug) = &mut self.staging.debug {
+            debug.chains.disturbed();
+        }
         self.integrity_gate.record_outside_write();
         // The recorded inputs no longer lead to this state.
         self.staging.swap_movie = None;
@@ -1300,6 +1356,27 @@ impl NativeSession<MdCd> {
 }
 
 impl MdProbeExt for NativeSession<MdCd> {
+    fn md_set_transfer_chains(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_debugger()?;
+        let cut = self.cut();
+        let chains = &mut self.debugger()?.chains;
+        if enabled {
+            chains.start(cut, true);
+        } else {
+            chains.stop();
+        }
+        Ok(())
+    }
+
+    fn md_transfer_chains(
+        &self,
+        query: &top_host_api::MdChainQuery,
+    ) -> Result<top_host_api::MdTransferChains, DebugError> {
+        self.admit_debugger()?;
+        let debug = self.staging.debug.as_ref().ok_or(DebugError::Unavailable)?;
+        debug.chains.view(self.cut(), query)
+    }
+
     fn md_set_cdc_provenance(&mut self, enabled: bool) -> Result<(), DebugError> {
         self.admit_debugger()?;
         if enabled {

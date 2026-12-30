@@ -1424,6 +1424,165 @@ fn retained_dreq_replay_matches_uninterrupted_execution_and_output() {
     });
 }
 
+const fn chain_span(
+    store: top_host_api::MdChainStore,
+    start: u32,
+    layout: top_host_api::MdChainLayout,
+) -> top_host_api::MdChainSpan {
+    top_host_api::MdChainSpan {
+        store,
+        start,
+        layout,
+    }
+}
+
+/// Eight cartridge bytes through Work RAM, the FIFO and SDRAM to page 1.
+fn check_cartridge_chain(view: &top_host_api::MdTransferChains) {
+    use top_host_api::{
+        MdChainCpu, MdChainEnd, MdChainHopKind as Kind,
+        MdChainLayout::{Linear, Ring},
+        MdChainStore::{DreqFifo, Frame1, Program, Sdram, WorkRam},
+    };
+    assert_eq!((view.dropped, view.gaps), (0, 0));
+    let [chain] = &view.chains[..] else {
+        panic!("{:?}", view.chains);
+    };
+    let program = chain_span(Program, 0x100, Linear);
+    let stores = [
+        chain_span(Frame1, 0x100, Linear),
+        chain_span(Sdram, 0x100, Linear),
+        chain_span(DreqFifo, 0, Ring),
+        chain_span(WorkRam, 0x100, Linear),
+        program,
+    ];
+    assert_eq!((chain.destination, chain.bytes), (stores[0], 8));
+    let kinds: Vec<_> = chain.hops.iter().map(|hop| hop.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            Kind::Sh2Dma {
+                chip: 0,
+                channel: 1
+            },
+            Kind::Sh2Dma {
+                chip: 0,
+                channel: 0
+            },
+            Kind::CpuCopy(MdChainCpu::Main),
+            Kind::CpuCopy(MdChainCpu::Main),
+        ]
+    );
+    for (hop, ends) in chain.hops.iter().zip(stores.windows(2)) {
+        assert_eq!((hop.destination, hop.source), (ends[0], Some(ends[1])));
+        assert_eq!((hop.offset, hop.length), (0, 8));
+    }
+    assert!(
+        chain
+            .hops
+            .windows(2)
+            .all(|pair| pair[1].transfer < pair[0].transfer)
+    );
+    assert_eq!(chain.end, MdChainEnd::Origin(program));
+}
+
+fn check_chain_replay<const PEER: bool>(load: impl Fn() -> Cartridge<PEER>) {
+    use top_host_api::{MdChainQuery, MdChainStore, MdProbeExt};
+    let frame = MdChainQuery {
+        store: Some(MdChainStore::Frame1),
+        ..MdChainQuery::default()
+    };
+    let mut plain = load();
+    let mut direct = load();
+    let mut split = load();
+    assert_eq!(
+        direct.md_transfer_chains(&frame),
+        Err(DebugError::Unavailable)
+    );
+    direct.md_set_transfer_chains(true).unwrap();
+    split.md_set_transfer_chains(true).unwrap();
+    // Stop before the third FIFO push. The discovery suffix must disappear.
+    let rule = split
+        .probe()
+        .unwrap()
+        .set_rule(pc_rule(M68K, 0xff_004e))
+        .unwrap();
+    let cut = next_stop(&mut split).cut;
+    let prefix = split.md_transfer_chains(&MdChainQuery::default()).unwrap();
+    assert_eq!(prefix.cut, cut);
+    let fifo = prefix.chains.last().unwrap();
+    assert_eq!(fifo.destination.store, MdChainStore::DreqFifo);
+    assert_eq!((fifo.bytes, fifo.hops.len()), (4, 2));
+    split.probe().unwrap().clear_rule(rule).unwrap();
+
+    for _ in 0..2 {
+        assert_eq!(run(&mut plain), RunOutcome::FrameDone);
+        let hash = plain.state_hash().unwrap();
+        for session in [&mut direct, &mut split] {
+            assert_eq!(run(session), RunOutcome::FrameDone);
+            assert_eq!(session.state_hash().unwrap(), hash);
+            assert_eq!(session.digests(), plain.digests());
+        }
+    }
+    let view = direct.md_transfer_chains(&frame).unwrap();
+    check_cartridge_chain(&view);
+    assert_eq!(
+        split.md_transfer_chains(&frame).unwrap().chains,
+        view.chains
+    );
+
+    direct.md_set_transfer_chains(false).unwrap();
+    let frozen = direct.md_transfer_chains(&frame).unwrap();
+    assert!(!frozen.running);
+    assert_eq!(run(&mut direct), RunOutcome::FrameDone);
+    assert_eq!(direct.md_transfer_chains(&frame).unwrap(), frozen);
+    // An edit outside the machine restarts a running history.
+    let before = split.md_transfer_chains(&frame).unwrap();
+    split
+        .probe()
+        .unwrap()
+        .edit_memory(SH_MASTER_SPACE, 0x0600_0100, &[0xff])
+        .unwrap();
+    let fresh = split.md_transfer_chains(&frame).unwrap();
+    assert!(fresh.running && fresh.segment > before.segment);
+    assert!(fresh.chains.is_empty() && fresh.transfers == 0);
+}
+
+#[test]
+fn cartridge_bytes_chain_through_the_fifo_and_both_dma_channels() {
+    let cart = dma_fixture::copying_cartridge();
+    let bios = || dma_fixture::receiver(false, 0x2600_0100, 0x2400_0100, 0x5601);
+    check_chain_replay(|| stops::serial(&cart, bios()));
+    check_chain_replay(|| {
+        MdSettings::default()
+            .load_s32x_profile::<true>(
+                &cart,
+                Format::Raw,
+                Box::default(),
+                bios(),
+                NonZeroU64::MIN,
+                None,
+            )
+            .unwrap()
+    });
+}
+
+#[test]
+fn integrity_mode_refuses_transfer_chains() {
+    use top_host_api::{MdChainQuery, MdProbeExt};
+    let mut session = stops::serial(&dma_fixture::copying_cartridge(), fixture::firmware());
+    session.md_set_transfer_chains(true).unwrap();
+    assert_eq!(run(&mut session), RunOutcome::FrameDone);
+    session.set_integrity_mode(true).unwrap();
+    let query = MdChainQuery::default();
+    assert_eq!(session.md_transfer_chains(&query), Err(DebugError::Refused));
+    for enabled in [true, false] {
+        assert_eq!(
+            session.md_set_transfer_chains(enabled),
+            Err(DebugError::Refused)
+        );
+    }
+}
+
 #[test]
 fn short_history_evicts_old_writers_and_resets_after_edits() {
     use top_host_api::provenance::ChainStopReason;

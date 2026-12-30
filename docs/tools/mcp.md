@@ -270,7 +270,7 @@ session.close      {"session":"ref"}
 | Processors | `cpu.list`, `cpu.registers`, `cpu.write_registers`, `cpu.read_memory`, `cpu.write_memory`, `cpu.disassemble` |
 | Memory | `mem.spaces`, `mem.read`, `mem.write`, `memory.list`, `memory.read`, `memory.write`, `memory.track_writers`, `memory.last_writer` |
 | Transfer provenance | `provenance.control`, `provenance.query`, `provenance.chain` |
-| Mega Drive family | `mcd.overlays`, `mcd.cdc_provenance`, `md.detect_compression`, `md.dump_z80_driver`, `md.dma_provenance`, `md.mars_provenance`, `md.svp_state`, `memory.svp_read`, `disasm.ssp1601` |
+| Mega Drive family | `mcd.overlays`, `mcd.cdc_provenance`, `md.detect_compression`, `md.dump_z80_driver`, `md.dma_provenance`, `md.mars_provenance`, `md.transfer_chains`, `md.svp_state`, `memory.svp_read`, `disasm.ssp1601` |
 | Neo Geo debugger logs | `debug.events`, `debug.faults`, `debug.profile`, `debug.call_history` |
 | Neo Geo AES/MVS and CD | `neogeo.ghidra` |
 | Neo Geo AES/MVS | `neogeo.banks`, `neogeo.system`, `neogeo.driver_fingerprint` |
@@ -1793,6 +1793,65 @@ provenance.chain   {"store":9,"start":"256","end":"258"}
   read reports `at`, `producer`, optional `channel`, FIFO byte `offset` and
   `word`. Reads leave the physical writer chain intact. Capture excludes
   provisional work and resets on timeline changes and debugger edits.
+
+### Mega Drive family transfer chains
+
+`md.transfer_chains` follows bytes back through every transfer that moved
+them, on the Mega Drive, Mega CD, 32X and 32X CD: from VRAM to the staging
+buffer to the cartridge, or from a framebuffer through SDRAM, the DREQ FIFO
+and Word RAM to the disc sector. Start the capture before the bytes move.
+
+```text
+md.transfer_chains {"action":"start"}
+run.step_frames    {"frames":60}
+md.transfer_chains {"action":"stop","store":"vram","min_hops":2}
+md.transfer_chains {"store":"vram","start":8192,"end":8224}
+```
+
+- `action` is `view` (default), `start`, which replaces the history, or
+  `stop`, which freezes it. A frozen history keeps its `cut` and chains
+  while the machine runs on. It ends with the next start, a restored state,
+  a rewind or a power cycle. A debugger edit or a soft reset restarts a
+  running capture, because it changes memory out of its sight.
+- `store` selects a destination: `work_ram`, `sound_ram`, `prg_ram`,
+  `word_ram`, `pcm_ram`, `vram`, `cram`, `vsram`, `sdram`, `frame0`,
+  `frame1`, `palette` or `dreq_fifo`. `start` and `end` are physical byte
+  offsets in it and clip the chains. `min_hops` and `max_hops` filter by
+  length. A query without a range lists only bytes that a transfer brought,
+  a query with one also lists the others, with no hops.
+- The response schema is `topemu.md.transfer-chains/1`. `records` is ordered
+  by store and offset. Pass `page.next` as `cursor` with the same filters.
+  Running, starting or restarting the capture invalidates the cursor.
+- A record covers `bytes` successive bytes with one history. `hops` runs from
+  the newest transfer to the oldest, and `transfer` strictly decreases. Each
+  hop is clipped to the record. `offset` and `length` place it in the whole
+  transfer. The kinds are `cdc_dma`, `vdp_dma`, `vdp_copy`, `cpu_copy` and
+  `sh2_dma`.
+- A hop links to what its source held when the transfer read it. Reusing a
+  staging buffer afterwards does not change the chain. A partial overwrite
+  before the read splits it.
+- `layout` tells how the bytes lie in memory. `linear` is ascending.
+  `interleaved` is one bank of split Word RAM, with two bytes of every four.
+  `swapped` is VRAM, where a word at an even address stores its high byte on
+  the odd one. `ring` is the FIFO. The last two have no `end`.
+- `end.kind` says where the chain stops:
+  - `disc`: `lba`, raw sector `offset` and `end`.
+  - `origin`: read-only memory, in `span`.
+  - `cpu_write`: `cpu`, `pc` and time of a value that was not a followed copy.
+  - `generated`: a VDP fill, a 32X autofill or the stamp engine, in `by`.
+  - `unresolved`: the bytes were there before the capture, or their source
+    is not observed.
+  - `loss`: observations were lost since, counted in `counters`.
+  - `evicted`: the next transfer left the history of 65,536 transfers.
+  - `depth`: `depth` (default 16, up to 64) stopped the walk.
+- `cpu_copy` is a 68000 `MOVE` from memory to memory or to a port. Copies
+  through a register, `MOVEM`, CDC host-port reads and every copy by the Z80
+  or an SH-2 end at `cpu_write`.
+- These sources have no known writer: cartridge ROM and COMM read by an SH-2
+  DMAC, the framebuffer read by the main 68000, and VDP DMA from the Mega CD
+  BIOS or PRG RAM window. The first word of a VDP DMA from Word RAM is the
+  one the gate array had latched before, so it is unresolved.
+- An SH-2 on the peer profile can write SDRAM slightly ahead of the cut.
 
 ### Code and data log
 

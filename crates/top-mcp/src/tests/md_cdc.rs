@@ -13,6 +13,8 @@ use crate::{LoadRequest, Machine, Opener, Result, Server};
 #[path = "../../../top-session/tests/support/mcd_cdc.rs"]
 mod disc;
 
+pub(super) use disc::FIELDS;
+
 const TOOL: &str = "mcd.cdc_provenance";
 
 struct Discs;
@@ -55,7 +57,7 @@ impl Opener for Discs {
     }
 }
 
-fn open(path: &str, system: &str) -> Server {
+pub(super) fn open(path: &str, system: &str) -> Server {
     let mut server = Server::new(Box::new(Discs));
     call(
         &mut server,

@@ -93,7 +93,7 @@ struct Latch {
     request: Option<MdCdcRequest>,
 }
 
-struct Replay {
+pub(crate) struct Replay {
     owners: Box<[Option<MdCdcSource>]>,
     /// Absent bytes entered the gate before the recording did.
     fifo: VecDeque<Option<Taken>>,
@@ -145,7 +145,7 @@ fn extends(last: &MdCdcTransfer, next: &Delivery, source: Option<MdCdcSource>) -
 }
 
 impl Replay {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             owners: vec![None; usize::from(RING) + 1].into_boxed_slice(),
             fifo: VecDeque::new(),
@@ -171,9 +171,21 @@ impl Replay {
         if lost != 0 {
             self.dropped = self.dropped.saturating_add(lost);
             self.gaps += 1;
-            self.owners.fill(None);
-            self.release();
+            self.lose();
         }
+    }
+
+    /// Steps went by unseen.
+    pub(crate) fn lose(&mut self) {
+        self.owners.fill(None);
+        self.release();
+    }
+
+    /// Disc positions of the word or PCM byte the next commit takes.
+    pub(crate) fn staged(&self) -> [Option<MdCdcSource>; 2] {
+        self.latch
+            .bytes
+            .map(|taken| taken.and_then(|taken| taken.owner))
     }
 
     /// Forget everything between the ring and the destination.
@@ -192,7 +204,7 @@ impl Replay {
         }
     }
 
-    fn apply(&mut self, event: CdcEvent) {
+    pub(crate) fn apply(&mut self, event: CdcEvent) {
         match event {
             CdcEvent::Store {
                 at,

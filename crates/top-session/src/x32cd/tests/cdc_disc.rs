@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! CDC provenance of a synthetic disc on the 32X CD board.
+//! CDC provenance and transfer chains of a synthetic disc on the 32X CD board.
 
 use super::*;
 use crate::{SUB_68K, X32CD_PROFILE_KEY, mcd_cdc_fixture as fixture};
@@ -43,6 +43,7 @@ fn disc_bytes_reach_each_store_with_their_generation() {
     session.load_slot(&seek).unwrap();
     assert_eq!(session.md_cdc_provenance(), Err(DebugError::Unavailable));
     session.md_set_cdc_provenance(true).unwrap();
+    session.md_set_transfer_chains(true).unwrap();
     let id = session
         .set_rule(Rule {
             source: SUB_68K,
@@ -74,6 +75,12 @@ fn disc_bytes_reach_each_store_with_their_generation() {
     fixture::check_routes(&view, system.cd_prg_ram(), system.work_ram(), None);
     fixture::check_generations(&view, &session.md_overlays().unwrap());
 
+    session.md_set_transfer_chains(false).unwrap();
+    let query = fixture::vram_chains();
+    let chains = session.md_transfer_chains(&query).unwrap();
+    assert!(!chains.running);
+    fixture::check_chains(&chains);
+
     session.md_set_cdc_provenance(true).unwrap();
     let fresh = session.md_cdc_provenance().unwrap();
     assert!(fresh.running && fresh.segment > view.segment);
@@ -82,6 +89,11 @@ fn disc_bytes_reach_each_store_with_their_generation() {
     assert_eq!(session.md_cdc_provenance(), Err(DebugError::Refused));
     assert_eq!(
         session.md_set_cdc_provenance(true),
+        Err(DebugError::Refused)
+    );
+    assert_eq!(session.md_transfer_chains(&query), Err(DebugError::Refused));
+    assert_eq!(
+        session.md_set_transfer_chains(true),
         Err(DebugError::Refused)
     );
 }

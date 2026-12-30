@@ -579,6 +579,7 @@ impl<const PEER: bool> CoreSession for NativeSession<top_core::S32xProfile<false
             HostEventKind::Reset(ResetKind::Soft) => {
                 self.system.submit_soft_reset(at).map_err(event_error)?;
                 self.staging.debugger.reset_dma(cut);
+                self.staging.debugger.chains.disturbed();
                 self.staging.debugger.clear_search();
                 Ok(())
             }
