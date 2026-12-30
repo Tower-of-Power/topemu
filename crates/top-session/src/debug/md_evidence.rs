@@ -25,7 +25,7 @@ const MAIN: ProducerId = ProducerId(1);
 const SOUND: ProducerId = ProducerId(2);
 pub(super) const PROGRAM: StoreId = StoreId(2);
 pub(super) const SRAM: StoreId = StoreId(8);
-pub(super) const CPUS: [ProducerDescriptor; 2] = [
+pub(crate) const CPUS: [ProducerDescriptor; 2] = [
     ProducerDescriptor {
         id: MAIN,
         name: "Main 68000",
@@ -73,6 +73,17 @@ const LIMIT: usize = MAX_RECORDS - 128;
 const _: () =
     assert!(SparseCdl::MAX_PAYLOAD_BYTES + MAX_VIEW_BYTES + 16 * size_of::<Shadow>() <= MAX_BYTES);
 
+pub(crate) fn writable_program(mapper: Mapper) -> bool {
+    matches!(
+        mapper,
+        Mapper::MegaSdSsf2
+            | Mapper::MegaSdWritable
+            | Mapper::EverDriveX
+            | Mapper::EverDrivePro
+            | Mapper::EverDriveV2
+    )
+}
+
 pub(super) struct Log {
     pub sparse: SparseCdl<'static>,
     rows: Vec<Row>,
@@ -106,16 +117,9 @@ impl Log {
             _ => &BOTH,
         };
         let writable = len != 0
-            && system.cartridge_board().is_ok_and(|board| {
-                matches!(
-                    board.mapper,
-                    Mapper::MegaSdSsf2
-                        | Mapper::MegaSdWritable
-                        | Mapper::EverDriveX
-                        | Mapper::EverDrivePro
-                        | Mapper::EverDriveV2
-                )
-            });
+            && system
+                .cartridge_board()
+                .is_ok_and(|board| writable_program(board.mapper));
         let writes: &'static [StoreId] = match (writable, sram != 0) {
             (true, true) => &[PROGRAM, SRAM],
             (true, false) => &[PROGRAM],
@@ -201,6 +205,9 @@ pub(super) struct Shadow {
     operand: Option<Sample>,
     consume: Option<u64>,
     last: [Option<Key>; 2],
+    // The expanded board shares the journal with two more processors
+    // and captures instructions outside the native cartridge windows.
+    expanded_limit: Option<usize>,
     dropped: u64,
 }
 
@@ -340,9 +347,7 @@ impl Shadow {
             role,
             status: read.status,
         };
-        if read.enabled
-            && let Some(rows) = rows
-        {
+        if let Some(rows) = rows.filter(|_| read.enabled) {
             sample.key = self.append(rows, read.key, kind, sample, Size::Byte, 0);
         }
         if instruction && matched {
@@ -386,7 +391,7 @@ impl Shadow {
         pos: u32,
     ) -> Option<Key> {
         let count = size as usize;
-        if rows.len() + count > LIMIT {
+        if rows.len() + count > self.expanded_limit.unwrap_or(LIMIT) {
             self.dropped = self.dropped.saturating_add(count as u64);
             return None;
         }
@@ -420,10 +425,11 @@ impl Shadow {
     }
 }
 
-fn backing(lane: Byte) -> Backing {
+pub(crate) fn backing(lane: Byte) -> Backing {
     let (store, offset) = match lane {
         Byte::Program { offset, .. } => (PROGRAM, offset),
         Byte::Sram(offset) => (SRAM, offset),
+        Byte::Storage(store, offset) => (store, offset),
         Byte::IgnoredWrite => return Backing::IgnoredWrite,
         Byte::Unbacked => return Backing::Unbacked,
         Byte::Unknown => return Backing::Unknown,
@@ -436,7 +442,7 @@ fn backing(lane: Byte) -> Backing {
     })
 }
 
-pub(super) struct Cycle {
+pub(crate) struct Cycle {
     pub master: u8,
     pub at: u64,
     pub size: Size,
@@ -444,16 +450,39 @@ pub(super) struct Cycle {
     pub write: bool,
 }
 
-pub(super) struct Pass {
+pub(crate) struct Pass {
     start: usize,
     rows: Vec<Row>,
     shadow: Shadow,
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Mark(usize, Shadow);
+pub(crate) struct Mark(usize, Shadow);
 
 impl Pass {
+    pub(crate) fn empty(capacity: usize) -> Self {
+        Self {
+            start: 0,
+            rows: Vec::with_capacity(capacity),
+            shadow: Shadow {
+                expanded_limit: Some(capacity),
+                ..Shadow::default()
+            },
+        }
+    }
+
+    pub(crate) fn records(&self) -> &[Row] {
+        &self.rows
+    }
+
+    pub(crate) fn rows(&mut self) -> &mut Vec<Row> {
+        &mut self.rows
+    }
+
+    pub(crate) fn take_losses(&mut self) -> u64 {
+        core::mem::take(&mut self.shadow.dropped)
+    }
+
     pub fn mark(&self) -> Mark {
         Mark(self.rows.len(), self.shadow)
     }
@@ -480,7 +509,8 @@ impl Pass {
             return unknown;
         };
         let sample = self.shadow.consumed(master, pos == 0, addr, bytes);
-        if sample.is_none()
+        if self.shadow.expanded_limit.is_none()
+            && sample.is_none()
             && (if master == 0 {
                 addr > 0x7f_ffff
             } else {

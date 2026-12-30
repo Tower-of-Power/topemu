@@ -2,7 +2,8 @@
 //! CPU inspection and debugging for 32X sessions.
 //!
 //! One observer carries the rules, the step and the instruction trace of both
-//! the cartridge 32X and the 32X CD. A field without any of them runs Play.
+//! the cartridge 32X and the 32X CD. Cartridge sessions also support physical
+//! CDL. A field with none of these features active runs Play.
 //!
 //! Watchpoints see every data access of the processor, whether its cache answers
 //! or not. DMA is not reported. The 32X CD runs the serial driver, which also
@@ -17,6 +18,7 @@
 //! start, because a sub 68000 edge can fall between two of them. The bytes of
 //! the 68000s and the Z80 are those the instruction consumed. One still in
 //! flight at a commit takes the rest from storage. No row holds registers.
+mod cdl;
 use crate::{
     NativeSession,
     debug::{
@@ -28,9 +30,11 @@ use crate::{
     mdcd::debug as cd,
 };
 use alloc::{
+    boxed::Box,
     collections::{BTreeMap, VecDeque},
     format,
     string::String,
+    sync::Arc,
     vec::Vec,
 };
 use core::{cell::RefCell, cmp::Ordering};
@@ -393,6 +397,7 @@ pub(crate) struct Breakpoints<const CD: bool> {
     next: RuleId,
     pub(crate) writers: Option<crate::mdcd::WordWriters>,
     trace: Option<Journal>,
+    capture: RefCell<Option<Box<cdl::Capture>>>,
 }
 impl<const CD: bool> Breakpoints<CD> {
     fn source(master: u8) -> Option<SourceId> {
@@ -417,6 +422,18 @@ impl<const CD: bool> Breakpoints<CD> {
         })
     }
 
+    fn start_instruction(&mut self, master: u8, source: SourceId, pc: u32, at: u64) {
+        if let Some(writers) = &mut self.writers {
+            writers.pc(source, pc);
+        }
+        if matches!(master, 3 | 4) || !self.traces(master) {
+            return;
+        }
+        if let Some(instructions) = self.instructions() {
+            instructions.start(master, pc, at);
+        }
+    }
+
     fn instructions(&mut self) -> Option<&mut Instructions> {
         Some(self.trace.as_mut()?.instructions.get_mut())
     }
@@ -429,11 +446,48 @@ impl<const CD: bool> Observer for Breakpoints<CD> {
     const BUS_PROBES: u8 =
         top_core::bus_probes::READ | top_core::bus_probes::WRITE | top_core::bus_probes::RMW_WRITE;
     const SH2_DATA: bool = true;
+    const PHYSICAL_EVIDENCE: bool = !CD;
+    const MARS_ORIGINS: bool = !CD;
+    const MD_RAM_WRITES: bool = !CD;
+    fn wants_physical_evidence(&self) -> bool {
+        self.capture.borrow().is_some()
+    }
+    fn md_origin(&mut self, event: top_core::observe::MdOrigin) {
+        if let Some(c) = self.capture.get_mut() {
+            c.md(event);
+        }
+    }
+    fn mars_video(
+        &mut self,
+        req: &top_core::observe::CycleReq,
+        lanes: [top_core::observe::MdCartByte; 2],
+    ) {
+        if let Some(c) = self.capture.get_mut() {
+            c.video(req, lanes);
+        }
+    }
+    fn sh2_origin(&mut self, master: u8, event: top_core::observe::Sh2Origin) {
+        if let Some(c) = self.capture.get_mut() {
+            c.sh(master, event);
+        }
+    }
     const SH2_TRACE: bool = true;
     fn wants_sh2_trace(&self, master: u8) -> bool {
-        matches!(master, 3 | 4) && self.traces(master)
+        matches!(master, 3 | 4)
+            && (self.traces(master)
+                || self
+                    .capture
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|c| c.wants(master)))
     }
     fn sh2_trace(&mut self, event: Sh2TraceEvent) {
+        if let Some(c) = self.capture.get_mut() {
+            c.execute(event);
+        }
+        if !self.traces(event.master) {
+            return;
+        }
         if let Some(trace) = &mut self.trace {
             if trace.staged.len() < EVENT_LIMIT {
                 trace.staged.push(event);
@@ -446,6 +500,9 @@ impl<const CD: bool> Observer for Breakpoints<CD> {
     // The bytes each 68000 and the Z80 consumed, for the instruction trace.
     const MD_BYTES: bool = true;
     fn md_bytes(&self, master: u8, address: u32, bytes: &[u8]) {
+        if let Some(c) = self.capture.borrow_mut().as_mut() {
+            c.bytes(master, address, bytes);
+        }
         if let Some(trace) = &self.trace {
             trace
                 .instructions
@@ -466,6 +523,9 @@ impl<const CD: bool> Observer for Breakpoints<CD> {
     }
 
     fn probe(&mut self, p: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
+        if let Some(c) = self.capture.get_mut() {
+            c.probe(p);
+        }
         let matches = match *p {
             ProbeEvent::Insn { master, pc, at } => {
                 let Some(source) = Self::source(master) else {
@@ -476,15 +536,7 @@ impl<const CD: bool> Observer for Breakpoints<CD> {
                 } else {
                     pc
                 };
-                if let Some(writers) = &mut self.writers {
-                    writers.pc(source, pc);
-                }
-                if !matches!(master, 3 | 4)
-                    && self.traces(master)
-                    && let Some(instructions) = self.instructions()
-                {
-                    instructions.start(master, pc, at);
-                }
+                self.start_instruction(master, source, pc, at);
                 self.rules
                     .iter()
                     .filter(|(_, r)| {
@@ -576,7 +628,11 @@ pub(crate) struct TraceMark {
 }
 
 impl<const CD: bool> Rewind for Breakpoints<CD> {
-    type Mark = (Option<crate::mdcd::WordWriterMark>, TraceMark);
+    type Mark = (
+        Option<crate::mdcd::WordWriterMark>,
+        TraceMark,
+        Option<Box<cdl::Mark>>,
+    );
 
     fn mark(&mut self) -> Self::Mark {
         (
@@ -592,10 +648,14 @@ impl<const CD: bool> Rewind for Breakpoints<CD> {
                         open: instructions.open,
                     }
                 }),
+            self.capture.get_mut().as_ref().map(|c| c.mark()),
         )
     }
 
-    fn rewind(&mut self, (writers, mark): &Self::Mark) {
+    fn rewind(&mut self, (writers, mark, cdl): &Self::Mark) {
+        if let Some((c, saved)) = self.capture.get_mut().as_mut().zip(cdl.as_ref()) {
+            c.rewind(saved);
+        }
         if let Some((live, writers)) = self.writers.as_mut().zip(writers.as_ref()) {
             live.rewind(writers);
         }
@@ -613,6 +673,8 @@ pub(crate) struct MarsDebugger<M: top_state::Stateful, const CD: bool = false> {
     pub(crate) exec: Inspect<Breakpoints<CD>>,
     pub(crate) ceiling: Option<Slot<M>>,
     trace: Option<TraceBuffer>,
+    cdl: Option<cdl::Log>,
+    access: Option<Arc<()>>,
     trace_epoch: u64,
     trace_seq: u64,
     pub(crate) search: Option<Search>,
@@ -627,6 +689,7 @@ impl<M: top_state::Stateful, const CD: bool> Default for MarsDebugger<M, CD> {
                 next: 0,
                 writers: None,
                 trace: None,
+                capture: RefCell::new(None),
             },
             if CD {
                 TableKind::Exact
@@ -639,6 +702,8 @@ impl<M: top_state::Stateful, const CD: bool> Default for MarsDebugger<M, CD> {
             exec,
             ceiling: None,
             trace: None,
+            cdl: None,
+            access: None,
             trace_epoch: 0,
             trace_seq: 0,
             search: None,
@@ -656,6 +721,7 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
         self.exec.obs.step = None;
         self.exec.obs.writers = None;
         self.exec.invalidate_history();
+        self.reset_cdl();
         if let Some(journal) = &mut self.exec.obs.trace {
             journal.staged.clear();
             journal.lost = TraceLoss::default();
@@ -665,6 +731,7 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
     }
 
     pub(crate) fn detach(&mut self) {
+        self.cdl = None;
         self.reset_timeline();
         self.exec.obs.rules.clear();
         self.set_trace(None);
@@ -676,7 +743,7 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
 
     /// Whether the next field needs the observed run.
     pub(crate) fn active(&self) -> bool {
-        self.armed() || self.trace.is_some()
+        self.armed() || self.trace.is_some() || self.cdl.is_some()
     }
 
     pub(crate) fn trace_config(&self) -> Option<TraceConfig> {
@@ -990,6 +1057,16 @@ pub(crate) fn disassemble(source: SourceId, pc: u32, bytes: &[u8]) -> Option<Str
 }
 
 impl<const PEER: bool> MdProbeExt for NativeSession<top_core::S32xProfile<false, true, PEER>> {
+    fn md_cartridge_cdl(
+        &self,
+        store: top_host_api::evidence::StoreId,
+        producer: Option<top_host_api::evidence::ProducerId>,
+        offset: u64,
+        out: &mut [top_host_api::CdlFlags],
+    ) -> Result<(), DebugError> {
+        self.mars_cdl()?.sparse.read(store, producer, offset, out)
+    }
+
     fn md_sh2_trace(&self) -> Result<MdSh2Trace<'_>, DebugError> {
         self.admit_s32x_debug()?;
         self.staging.debugger.sh2_trace()
@@ -1022,6 +1099,25 @@ impl<const PEER: bool> Probe for NativeSession<top_core::S32xProfile<false, true
         self.admit_s32x_debug().ok()?;
         master(source).ok()?;
         watch_range(source).or_else(|| cd::watch_range(source))
+    }
+    fn physical_evidence(&self) -> Option<&dyn top_host_api::evidence::PhysicalEvidence> {
+        self.admit_s32x_debug().ok()?;
+        Some(self)
+    }
+    fn cdl_config(&self) -> Option<top_host_api::CdlConfig> {
+        Some(self.mars_cdl().ok()?.config)
+    }
+    fn set_cdl_logging(
+        &mut self,
+        config: Option<top_host_api::CdlConfig>,
+    ) -> Result<(), DebugError> {
+        self.admit_s32x_debug()?;
+        self.staging.debugger.configure_cdl(&self.system, config)
+    }
+    fn clear_cdl(&mut self) -> Result<(), DebugError> {
+        self.mars_cdl()?;
+        self.staging.debugger.clear_live_cdl();
+        Ok(())
     }
     fn trace_cpus(&self) -> TraceCpuMask {
         if self.admit_s32x_debug().is_err() {
@@ -1384,6 +1480,7 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
                 DebugWriteMemoryError::InvalidTarget => DebugError::InvalidTarget,
             })?;
         if changed {
+            self.staging.debugger.edited_cdl();
             self.integrity_gate.record_outside_write();
             // The recorded inputs no longer lead to this state.
             self.port_movie = None;

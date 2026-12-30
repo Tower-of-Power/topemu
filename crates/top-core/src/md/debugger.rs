@@ -128,6 +128,17 @@ pub enum PeekError {
 }
 
 impl MdMachine {
+    pub(crate) fn debug_cart_sram(&self) -> Option<&[u8]> {
+        self.chips.slot.cart.native()?.debug_sram()
+    }
+
+    pub(crate) fn debug_sh_origins(
+        &self,
+        req: &top_bus::CycleReq,
+    ) -> [top_bus::observe::MdCartByte; 4] {
+        super::scheduler::Devices::sh_origins(&self.chips, req)
+    }
+
     pub(crate) fn debug_cart_rom(&self) -> Option<&[u8]> {
         Some(self.chips.slot.cart.native()?.debug_rom())
     }
@@ -357,7 +368,7 @@ impl System<Md> {
     /// The native cartridge's SRAM, when fitted.
     #[must_use]
     pub fn debug_cart_sram(&self) -> Option<&[u8]> {
-        self.machine().chips.slot.cart.native()?.debug_sram()
+        self.machine().debug_cart_sram()
     }
 
     fn debug_sram_offset(&self, master: crate::MasterSlot, address: u32) -> Option<usize> {

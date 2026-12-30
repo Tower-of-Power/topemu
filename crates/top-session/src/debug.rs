@@ -43,7 +43,7 @@ pub(crate) mod lynx_memory;
 pub(crate) mod lynx_mikey;
 mod lynx_scb;
 mod md_dma;
-mod md_evidence;
+pub(crate) mod md_evidence;
 pub(crate) mod memory_search;
 pub(crate) mod mutation;
 pub(crate) mod neo;

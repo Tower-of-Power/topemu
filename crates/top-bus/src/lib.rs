@@ -446,6 +446,7 @@ pub trait Bus<T = Time> {
     fn cached_read(&mut self, _: &ProbeEvent) {}
     /// Logical execution and operand observations, independent of watchpoints.
     const SH2_TRACE: bool = false;
+    fn sh2_origin(&mut self, _master: u8, _build: impl FnOnce() -> observe::Sh2Origin) {}
     fn sh2_trace(&mut self, _master: u8, _build: impl FnOnce() -> observe::Sh2TraceEvent) {}
     /// An observed adapter opts in only with its observer's static physical
     /// evidence gate. Forward the runtime gate too, independently of tracing.
@@ -1790,6 +1791,10 @@ pub trait Observer {
     /// MD composition inputs, gated like physical evidence. The collector
     /// assigns event keys and joins queue receipts under its rewind mark.
     fn md_origin(&mut self, _: observe::MdOrigin) {}
+    /// The cartridge 32X also observes host RAM and the adapter ports.
+    const MARS_ORIGINS: bool = false;
+    fn sh2_origin(&mut self, _: u8, _: observe::Sh2Origin) {}
+    fn mars_video(&mut self, _: &CycleReq, _: [observe::MdCartByte; 2]) {}
 
     /// Whether this observer wants the storage behind each bus cycle of a board that
     /// can say (`cycle_backing`). Default off, so Play and shipping observers pay nothing.
