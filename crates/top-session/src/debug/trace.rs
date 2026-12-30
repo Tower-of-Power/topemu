@@ -556,23 +556,9 @@ impl TraceLog {
         let mut staged_active: [Option<StagedActive>; 2] = [None; 2];
         for m in 0..2 {
             match pass.active[m] {
-                Some(ActiveSlot::Carry(mut carry)) => {
-                    if carry.dirty {
-                        self.apply_carry(carry);
-                        carry.dirty = false;
-                    }
-                    if let Some((entry, _)) = self.ring.md_entry_mut(carry.seq) {
-                        let master = u8::try_from(m).expect("CPU slot");
-                        top_up_bytes(
-                            |address| md_top_up_peek(system, master, address),
-                            master,
-                            entry.pc,
-                            &mut entry.bytes,
-                            &mut entry.len,
-                            carry.expected,
-                        );
-                    }
-                    next_in_flight[m] = Some(carry);
+                Some(ActiveSlot::Carry(carry)) => {
+                    let master = u8::try_from(m).expect("CPU slot");
+                    next_in_flight[m] = Some(self.retain_carry(carry, master, system));
                 }
                 Some(ActiveSlot::Staged {
                     index,
@@ -653,6 +639,29 @@ impl TraceLog {
         drop(merge);
         self.in_flight = next_in_flight;
         self.restore_scratch(pass.entries);
+    }
+
+    fn retain_carry(
+        &mut self,
+        mut carry: CarryTarget,
+        master: u8,
+        system: &System<Md>,
+    ) -> CarryTarget {
+        if carry.dirty {
+            self.apply_carry(carry);
+            carry.dirty = false;
+        }
+        if let Some((entry, _)) = self.ring.md_entry_mut(carry.seq) {
+            top_up_bytes(
+                |address| md_top_up_peek(system, master, address),
+                master,
+                entry.pc,
+                &mut entry.bytes,
+                &mut entry.len,
+                carry.expected,
+            );
+        }
+        carry
     }
 
     fn apply_carry(&mut self, carry: CarryTarget) {
