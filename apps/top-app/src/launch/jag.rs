@@ -513,7 +513,7 @@ pub(crate) fn options(cd: bool) -> (Vec<OptionCategory>, Vec<OptionDef>) {
             BOOT,
             "Boot ROM",
             "Automatic uses the file chosen in Settings → BIOS, else Series K, then Model M. \
-             The TopEmu open boot ROM needs no file and starts cartridges only. Automatic uses it when no boot ROM is found, and for a cartridge file without a boot header, which the original boot ROMs cannot start. Some games may not work with it.",
+             The TopEmu open boot ROM needs no file and starts cartridges only. For a cartridge, Automatic uses it when no boot ROM is found and Hardcore mode is off, and for a file without a boot header, which the original boot ROMs cannot start. Some games may not work with it. Savestates and movies only load with the boot ROM they were made with.",
             &boot,
             "auto",
         ),
@@ -959,6 +959,33 @@ fn headerless_rom(
     development_rom(wanted, chosen, available).unwrap_or(TOPEMU_ROM)
 }
 
+/// The boot ROM for `program`, and why it is the carried one if the game's
+/// setting did not ask for that. `None`: an executable without its ROM.
+fn select_rom(
+    program: Program,
+    cd: bool,
+    wanted: Option<&str>,
+    chosen: Option<&str>,
+    dumps: &[Dump],
+    hardcore: bool,
+) -> Option<(BootRom, Option<BootFallback>)> {
+    let at_hand = |sha1: &str| chosen == Some(sha1) || find(dumps, sha1).is_some();
+    let (rom, reason) = match program {
+        Program::Headerless => (
+            headerless_rom(wanted, chosen, at_hand),
+            BootFallback::NoHeader,
+        ),
+        Program::Executable => return Some((development_rom(wanted, chosen, at_hand)?, None)),
+        Program::Media if cd => return Some((console_rom(wanted, chosen, dumps), None)),
+        Program::Media => (
+            cartridge_rom(wanted, chosen, dumps, hardcore),
+            BootFallback::NoBootRom,
+        ),
+    };
+    let unasked = rom.2 == Console::TopEmu && wanted != Some(TOPEMU_ROM.0);
+    Some((rom, unasked.then_some(reason)))
+}
+
 fn machine(
     config: &Config,
     folder: &Path,
@@ -986,21 +1013,15 @@ fn machine(
     let chosen_boot = image(Slot::Boot, chosen(Slot::Boot), BOOT_LEN)?;
     let wanted = option(config, game, BOOT);
     let chosen_sha1 = chosen_boot.as_deref().map(sha1_hex);
-    let at_hand = |sha1: &str| chosen_sha1.as_deref() == Some(sha1) || find(&dumps, sha1).is_some();
-    let (_, boot_name, console, boot_sha1) = match program {
-        Program::Headerless => headerless_rom(wanted, chosen_sha1.as_deref(), at_hand),
-        Program::Executable => development_rom(wanted, chosen_sha1.as_deref(), at_hand)
-            .ok_or_else(|| need_development_rom(folder))?,
-        Program::Media if cd => console_rom(wanted, chosen_sha1.as_deref(), &dumps),
-        Program::Media => cartridge_rom(wanted, chosen_sha1.as_deref(), &dumps, hardcore(config)),
-    };
-    let boot_fallback = (console == Console::TopEmu && wanted != Some(TOPEMU_ROM.0)).then_some(
-        if program == Program::Headerless {
-            BootFallback::NoHeader
-        } else {
-            BootFallback::NoBootRom
-        },
-    );
+    let ((_, boot_name, console, boot_sha1), boot_fallback) = select_rom(
+        program,
+        cd,
+        wanted,
+        chosen_sha1.as_deref(),
+        &dumps,
+        hardcore(config),
+    )
+    .ok_or_else(|| need_development_rom(folder))?;
     // An upload may need another ROM than the one chosen for cartridges.
     let boot_bytes = match chosen_boot {
         _ if console == Console::TopEmu => None,
@@ -2101,10 +2122,37 @@ mod tests {
             TOPEMU_ROM.0
         );
         assert_eq!(console_rom(Some(TOPEMU_ROM.0), None, &[]).0, k.0);
-        assert_ne!(
-            BootFallback::NoHeader.notice(),
-            BootFallback::NoBootRom.notice()
-        );
+        // Any catalogued ROM in the folder comes before the carried one.
+        for rom in BOOT_ROMS {
+            let dumps = [Dump {
+                path: PathBuf::from("boot.rom"),
+                sha1: rom.3.into(),
+            }];
+            assert_eq!(cartridge_rom(None, None, &dumps, false).0, rom.0);
+            let picked = select_rom(Program::Media, false, None, None, &dumps, false).unwrap();
+            assert_eq!((picked.0.0, picked.1), (rom.0, None));
+        }
+
+        // Only an unasked-for start is a fallback, with the notice for its cause.
+        let fallback =
+            |program, cd, wanted| select_rom(program, cd, wanted, None, &[], false).unwrap().1;
+        for (program, reason, notice) in [
+            (
+                Program::Media,
+                BootFallback::NoBootRom,
+                t!("shell-notice-jag-no-boot-rom"),
+            ),
+            (
+                Program::Headerless,
+                BootFallback::NoHeader,
+                t!("shell-notice-jag-open-boot"),
+            ),
+        ] {
+            assert_eq!(fallback(program, false, None), Some(reason));
+            assert_eq!(fallback(program, false, Some(TOPEMU_ROM.0)), None);
+            assert_eq!(reason.notice(), notice);
+        }
+        assert_eq!(fallback(Program::Media, true, None), None);
         let args = Args::parse(&["--boot", "topemu"].map(OsString::from)).unwrap();
         assert_eq!(args.console_kind, Console::TopEmu);
     }
@@ -2212,6 +2260,39 @@ mod tests {
             assert_eq!(start.launch.sideload.is_some(), !carried);
             assert_eq!(start.boot == Some((TOPEMU_ROM.1, TOPEMU_ROM.3)), carried);
         }
+    }
+
+    #[test]
+    #[ignore = "requires private media in TOP_JAG_BIOS_DIR"]
+    fn a_whole_cartridge_starts_from_the_carried_rom_with_only_the_wave_rom() {
+        let bios = PathBuf::from(std::env::var_os("TOP_JAG_BIOS_DIR").expect("TOP_JAG_BIOS_DIR"));
+        let wave = find(&scan(&bios), WAVE_SHA1).expect("the wave ROM");
+        let root = tempfile::tempdir().unwrap();
+        let bare = root.path().join("wave-only");
+        std::fs::create_dir(&bare).unwrap();
+        std::fs::copy(wave, bare.join("wave.rom")).unwrap();
+        let mut whole = vec![0xff; 0x8_0000];
+        whole[0x400..0x404].fill(4);
+        whole[0x404..0x408].copy_from_slice(&0x0080_2000_u32.to_be_bytes());
+        whole[0x2000..0x2006].copy_from_slice(&[0x4e, 0xf9, 0x00, 0x80, 0x20, 0x00]);
+        let image = root.path().join("game.j64");
+        std::fs::write(&image, &whole).unwrap();
+        let mut config = Config::default();
+        config.bios.insert(
+            "folder".into(),
+            toml::Value::String(bare.display().to_string()),
+        );
+
+        let staged = crate::launch::stage(&config, root.path(), &image).unwrap_or_else(|refusal| {
+            panic!("{} {}", refusal.problem.summary, refusal.problem.detail)
+        });
+        assert_eq!(staged.jag_boot_fallback(), Some(BootFallback::NoBootRom));
+        assert!(staged.board.full.contains(TOPEMU_ROM.1));
+        let Launch::Jag(start) = &staged.launch else {
+            panic!("a Jaguar launch");
+        };
+        assert!(start.launch.cartridge.is_some());
+        assert_eq!(start.boot, Some((TOPEMU_ROM.1, TOPEMU_ROM.3)));
     }
 
     #[test]

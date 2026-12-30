@@ -6,7 +6,7 @@ An original 128 KiB console ROM that starts cartridges. TopEmu carries it and us
 
 1. Sets the bus, the clocks and the raster for the region of the console, and stops the GPU, the DSP, the timers and all interrupt sources.
 2. Clears DRAM with Tom's blitter (waiting until idle before continuing), then clears GPU RAM and DSP RAM, so that every start is the same.
-3. Reads the cartridge header at the width the cartridge asks for. A blank header has a rule of its own, below.
+3. Reads the width byte at `$800400` on the 8-bit bus, checks for a blank header on a 32-bit bus, and reads the rest of the header at the width the cartridge asks for. A blank header has a rule of its own, below.
 4. Shows the TopEmu tower for 1.5 seconds, unless bit 0 of the header's flags asks for a short start.
 5. Leaves the state below and jumps to the address in the header.
 
@@ -19,7 +19,7 @@ The width in `MEMCON1` applies to the console ROM and to the cartridge ([bus spe
 1. **ROM phase**, `MEMCON1` = `$1861`: setup, screen and decisions. The first `MEMCON1` write ends the overlay that shows the ROM at address 0, so the reset vector points into the copy at `$E00000`.
 2. **DRAM phase**, from the moment `MEMCON1` gets the cartridge's value: only code already copied to DRAM runs. That is the final jump and every handler that a cartridge can reach. A routine in DRAM also reads the header and the entry word at the cartridge's width, then puts `$1861` back and returns to the ROM.
 
-The ROM enables no interrupt for itself. It counts fields by polling the vertical counter, 90 in NTSC and 75 in PAL for the start screen.
+The ROM enables no interrupt for itself. It counts fields by polling the vertical counter, 90 in NTSC and 75 in PAL for the start screen. It rebuilds the bitmap object at the top of each field, not in the vertical blank before it: the Object Processor still runs there, because `VDE` is `$FFFF`, and would take lines from the fresh object.
 
 ## What it accepts
 
@@ -29,7 +29,7 @@ The ROM enables no interrupt for itself. It counts fields by polling the vertica
 | First byte and the longs at `$800400`, `$800404` and `$800408` all ones | the blank header below; then the row above decides |
 | Anything else | refusal screen, until reset |
 
-Every value of the width byte is applied as the hand-over specification says. The startup block is not read. A cartridge whose program is the GPU block itself is refused only when its entry fails the check, and the screen then says that it needs a stock ROM.
+Every value of the width byte is applied as the hand-over specification says. The startup block is never evaluated. Its first byte is read only to recognise a blank header and to choose the text of a refusal. A cartridge whose program is the GPU block itself is refused only when its entry fails the check, and the screen then says that it needs a stock ROM.
 
 The screens use the 200 lines that are safe in both regions (official, *Technical Reference Manual* V10, p. 9). They contain no Atari mark, lettering, picture, sound or colour scheme.
 
