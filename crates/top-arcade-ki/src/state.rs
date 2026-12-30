@@ -6,7 +6,7 @@
 use crate::{Board, Disk, Inputs, Profile, ide::Task, sound::PERIOD, video::Video};
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use top_audio::StereoBox;
-use top_state::{MemId, Pod, Put, StateError, Stateful};
+use top_state::{MemId, Put, StateError, Stateful};
 
 struct Wire(Vec<u8>);
 
@@ -28,8 +28,8 @@ impl Chip {
     }
 
     fn from_scalars<S: Stateful>(chip: &S, seed: &S::Scalars) -> Self {
-        let mut scalars = Wire(Vec::with_capacity(S::Scalars::WIRE_LEN));
-        seed.put(&mut scalars);
+        let mut scalars = Wire(Vec::with_capacity(chip.positional_scalar_len()));
+        chip.put_positional(seed, &mut scalars);
         let mut blocks = Vec::new();
         chip.blocks(|block| blocks.push((block.id(), block.bytes().into())));
         Self { scalars, blocks }
@@ -37,7 +37,7 @@ impl Chip {
 
     fn decode<S: Stateful>(&self, chip: &S, out: &mut S::Scalars) -> Result<(), StateError> {
         let mut bytes = &self.scalars.0[..];
-        out.get(&mut bytes)?;
+        chip.get_positional(out, &mut bytes)?;
         S::validate(out, chip.config())?;
         let mut saved = self.blocks.iter();
         let mut valid = bytes.is_empty();
