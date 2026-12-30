@@ -30,7 +30,9 @@
 //!    looked at yet is a part of the state.
 //! 4. **Sockets.** Whether a socket has a device is chosen at launch. Which of
 //!    the three it is can change at a cut, with `set_device` or `Attach`. The
-//!    new device starts with no button down.
+//!    new device starts with no button down. The player hears of that with the
+//!    first report of the new device; until then it keeps the last report of
+//!    the old one (U-4661).
 
 use alloc::vec::Vec;
 

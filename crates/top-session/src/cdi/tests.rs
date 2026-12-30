@@ -8,7 +8,8 @@ use top_core::{
     cdi::{Config, DeviceClass, DiscSet, Launch, Pointer, PointerPort},
 };
 use top_host_api::{
-    ControlError, ControlKind, DeviceInput, DevicePath, Parity, PointerInput, PointerRole, Surface,
+    ControlError, DeviceInput, DevicePath, Parity, PointerInput,
+    controls::{ControlKind, PointerRole, Surface},
     wire,
 };
 use top_time::civil::CivilTime;
@@ -469,8 +470,8 @@ fn recorded_pointer_events_give_the_same_run() {
         11 => vec![attach(CDI_SCREEN), gun(0, over([1023, 0], 1))],
         5 | 14 => vec![gun(0, PointerInput::default())],
         6 | 15 => vec![pointer(0, [0, 0], 1 << 8)],
-        2..=17 => vec![gun(0, over([field * 90, 1023 - field * 9], 1))],
-        _ => vec![],
+        0 | 18.. => vec![],
+        _ => vec![gun(0, over([field * 90, 1023 - field * 9], 1))],
     };
     // The events go out as a movie keeps them.
     let mut session = plain();
@@ -517,6 +518,24 @@ fn recorded_pointer_events_give_the_same_run() {
     let now = (later.state_hash().unwrap(), later.digests());
     assert_eq!(now, results[SAVED - 1]);
     follow(&mut later, SAVED);
+}
+
+#[test]
+fn a_new_device_reports_when_it_has_something_to_say() {
+    let mut session = with_device(CDI_TABLET);
+    settle(&mut session);
+    event(&mut session, gun(0, over([5, 6], 1))).unwrap();
+    settle(&mut session);
+    session.set_device(0, CDI_POINTER).unwrap();
+    settle(&mut session);
+    // It has sent no more than a mouse that nobody has touched since the start.
+    let mut untouched = plain();
+    settle(&mut untouched);
+    assert_eq!(held(&session), held(&untouched));
+    event(&mut session, pointer(0, [1, 0], 0)).unwrap();
+    assert_eq!(held(&session).dx, 1);
+    settle(&mut session);
+    assert_eq!(held(&session).dx, 0);
 }
 
 #[test]
