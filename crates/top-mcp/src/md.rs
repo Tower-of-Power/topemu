@@ -194,6 +194,10 @@ pub(crate) fn detect_compression(server: &mut Server, _: &Args) -> Result<Output
     Ok(json!({
         "schema":"topemu.md.compression/1", "cut":crate::provenance::cut_json(report.cut),
         "instructions":report.instructions, "dropped":report.dropped.to_string(),
+        "edges":{
+            "evicted":report.edge_evictions.to_string(), "lost":report.edge_losses.to_string(),
+            "unavailable":report.unavailable_edges.to_string(),
+        },
         "dma_available":report.dma_available, "truncated":report.truncated,
         "candidates":candidates,
     })

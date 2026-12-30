@@ -405,6 +405,15 @@ fn compression_candidates_are_passive_and_join_the_sampled_writer() {
     let report = call(&mut server, tool, json!({})).unwrap();
     assert_eq!(report, call(&mut server, tool, json!({})).unwrap());
     assert_eq!(report["schema"], "topemu.md.compression/1");
+    for key in ["evicted", "lost", "unavailable"] {
+        assert!(
+            report["edges"][key]
+                .as_str()
+                .unwrap()
+                .parse::<u64>()
+                .is_ok()
+        );
+    }
     assert_eq!(report["candidates"].as_array().unwrap().len(), 1);
     let row = &report["candidates"][0];
     assert_eq!(row["store"], 2);

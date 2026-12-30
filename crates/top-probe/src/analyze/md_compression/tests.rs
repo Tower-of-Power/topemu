@@ -50,7 +50,11 @@ const NEM: &[u16] = &[
 
 // Place the logical code far from its physical offset. Emit a consumption
 // record for each byte, including extensions, as in the MD journal.
-fn capture(words: &[u16], edit: impl FnOnce(&mut [EvidenceRecord])) -> MdCompressionReport {
+fn with_cut<T>(
+    words: &[u16],
+    edit: impl FnOnce(&mut [EvidenceRecord]),
+    read: impl FnOnce(&mut MdEdgeCut<'_>) -> T,
+) -> T {
     let bytes: Vec<_> = words.iter().flat_map(|w| w.to_be_bytes()).collect();
     let mut records = Vec::new();
     let mut offset = 0;
@@ -90,7 +94,7 @@ fn capture(words: &[u16], edit: impl FnOnce(&mut [EvidenceRecord])) -> MdCompres
         byte_len: bytes.len() as u64,
     }];
     let view = EvidenceView::new(&PRODUCERS, &stores, &PLANES, &records, 0).unwrap();
-    let cut = MdEdgeCut {
+    let mut cut = MdEdgeCut {
         view,
         cut: Time::md(2 * bytes.len() as u64),
         origins: vec![
@@ -113,11 +117,84 @@ fn capture(words: &[u16], edit: impl FnOnce(&mut [EvidenceRecord])) -> MdCompres
         unavailable: 0,
         access: Weak::new(),
     };
-    detect(&cut, MAIN, None)
+    read(&mut cut)
+}
+
+fn capture(words: &[u16], edit: impl FnOnce(&mut [EvidenceRecord])) -> MdCompressionReport {
+    with_cut(words, edit, |cut| detect(cut, MAIN, None))
 }
 
 fn inspect(words: &[u16]) -> MdCompressionReport {
     capture(words, |_| {})
+}
+
+#[test]
+fn edge_loss_is_independent_of_byte_loss_and_analysis_limits() {
+    let report = with_cut(
+        KOS,
+        |_| {},
+        |cut| {
+            cut.evicted = 3;
+            cut.lost = 5;
+            cut.unavailable = 7;
+            detect(cut, MAIN, None)
+        },
+    );
+    assert_eq!(report.edge_evictions, 3);
+    assert_eq!(report.edge_losses, 5);
+    assert_eq!(report.unavailable_edges, 7);
+    assert_eq!(report.dropped, 0);
+    assert!(!report.truncated);
+    assert_eq!(report.candidates, inspect(KOS).candidates);
+}
+
+fn port_hint(changes: &[u16]) -> Option<&'static str> {
+    let mut words = vec![0x43f9, 0x00c0, 0]; // LEA $C00000,A1
+    words.extend_from_slice(changes);
+    words.push(0x2284); // MOVE.L D4,(A1)
+    with_cut(
+        &words,
+        |_| {},
+        |cut| {
+            let run = instructions(cut, MAIN);
+            let (store, prefix) = run.split_last()?;
+            output_target(prefix, store.dest()?)
+        },
+    )
+}
+
+#[test]
+fn address_changes_invalidate_the_port_hint() {
+    for opcode in [
+        0x5889, // ADDQ.L #4,A1
+        0x5949, // SUBQ.W #4,A1
+        0xc34a, // EXG A1,A2
+        0xc549, // EXG A2,A1
+        0xc189, // EXG D0,A1
+        0x3019, // MOVE.W (A1)+,D0
+        0x3021, // MOVE.W -(A1),D0
+        0x2240, // MOVEA.L D0,A1
+        0xd3c0, // ADDA.L D0,A1
+        0x4e59, // UNLK A1
+        0x4e69, // MOVE USP,A1
+    ] {
+        assert_eq!(port_hint(&[opcode]), Some("indirect"), "{opcode:04x}");
+    }
+    assert_eq!(port_hint(&[0x4cd0, 0x0200]), Some("indirect")); // MOVEM.L (A0),A1
+    assert_eq!(port_hint(&[0x588a, 0x4841]), Some("vdp_data")); // ADDQ.L #4,A2 / SWAP D1
+    assert_eq!(port_hint(&[0x5889, 0x43f9, 0xff, 0]), Some("work_ram"));
+}
+
+#[test]
+fn changed_nemesis_cursor_keeps_the_candidate_at_low_confidence() {
+    let mut words = vec![0x43f9, 0x00c0, 0, 0x5889]; // LEA $C00000,A1 / ADDQ.L #4,A1
+    words.extend_from_slice(&NEM[..15]);
+    words.push(0x2284); // MOVE.L D4,(A1)
+    let report = inspect(&words);
+    let row = &report.candidates[0];
+    assert_eq!(row.family, "nemesis");
+    assert_eq!(row.output_target, "indirect");
+    assert_eq!(row.confidence, "low");
 }
 
 #[test]

@@ -1269,8 +1269,13 @@ disasm.stop           {}
 ```
 
 The `topemu.md.compression/1` response includes the `cut`, number of distinct
-decoded `instructions`, count of `dropped` journal fragments, `dma_available`,
-`truncated` and `candidates`. Only consumed 68000 cartridge instructions with
+decoded `instructions`, count of `dropped` byte-journal fragments, `edges`,
+`dma_available`, `truncated` and `candidates`. The `edges` object reports
+`evicted`, `lost` and `unavailable` as decimal strings. Any nonzero edge
+counter means a call boundary may be missing even when `dropped` is zero
+and `truncated` is false.
+
+Only consumed 68000 cartridge instructions with
 complete, matching frozen bytes qualify. Each run ends at a gap, mapping
 change, observed call entry or instruction without ordinary or conditional
 fallthrough. The detector checks the first 96 instructions per run and
@@ -1290,8 +1295,10 @@ decimal strings. The entry may be inside the routine. Check for an
   reader raise confidence from `low` to `medium`.
 - `nemesis` requires an indexed table-building loop, a lookup with shifted
   input, a masked nibble packed repeatedly into a longword and a row store.
-  A row XOR is reported when present. A resolved VDP data or Work RAM
-  destination raises confidence from `low` to `medium`.
+  A row XOR is reported when present. Confidence rises from `low` to `medium`
+  only when the instructions resolve the destination to VDP data or Work RAM.
+  DMA staging alone can change `output_target` from `indirect` to `work_ram`
+  while confidence stays `low`.
 - `output_target` is a hint (`vdp_data`, `work_ram` or `indirect`).
   `staging` is null unless a retained DMA sample links the exact Work RAM
   byte to a 68000 writer with the output PC. The first such sample supplies

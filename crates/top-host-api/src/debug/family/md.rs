@@ -163,7 +163,11 @@ pub struct MdCompressionCandidate {
 pub struct MdCompressionReport {
     pub cut: Time,
     pub instructions: usize,
+    /// Byte-journal loss is independent of the call edges used to split runs.
     pub dropped: u64,
+    pub edge_evictions: u64,
+    pub edge_losses: u64,
+    pub unavailable_edges: u64,
     pub dma_available: bool,
     pub truncated: bool,
     pub candidates: Vec<MdCompressionCandidate>,

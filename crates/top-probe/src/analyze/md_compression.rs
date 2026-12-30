@@ -11,8 +11,8 @@
 //!    output cursor. Tests for zero (end) and one (resume) add support.
 //! 3. Nemesis hypothesis: populate an indexed table, shift input bits into
 //!    a lookup index, then repeatedly pack a masked nibble into a longword.
-//!    A row may be XORed into an accumulator before the output store.
-//! 4. $C00000/$C00002 select VDP data. $E00000..$FFFFFF aliases Work RAM.
+//!    A decoder may combine a row with an accumulator using XOR before storing it.
+//! 4. `$C00000` and `$C00002` select VDP data. `$E00000..$FFFFFF` aliases Work RAM.
 //!    A sampled DMA writer is supporting evidence only. Its PC lacks the
 //!    code mapping and cannot identify an invocation.
 //!
@@ -20,15 +20,16 @@
 //! codec identity. The rules target compact inline loops. Split helpers,
 //! alternate encodings and paths missing from capture can be missed.
 //!
-//! References: RE-MD-28 (`Tower-of-Power/topemu#4946`), MC68000PRM (MOVE,
-//! ROR, LSR, LSL, DBcc, EOR), `listing/m68k.rs:62-129,427-538`,
+//! References: RE-MD-28 (`Tower-of-Power/topemu#4946`), `MC68000PRM` (`MOVE`,
+//! `ROR`, `LSR`, `LSL`, `DBcc`, `EOR`), `listing/m68k.rs:62-129,410-538`,
+//! `docs/specs/md/m68000.extract.json:1206-1215,1379-1388,1415-1416,1538-1539,1580-1595,1749`,
 //! `top-session/src/debug/md_evidence.rs:524-560`,
 //! `top-session/src/debug/md_dma.rs:218-253`, `top-md/src/decode.rs:598-619`.
 
 use super::{
     BTreeMap, BTreeSet, ControlFlow, InstructionFacts, Isa, ProducerId, StoreId, Target, Vec,
 };
-use crate::flow::{EffectiveAddress as Ea, Register, Update};
+use crate::flow::{AccessRole, EffectiveAddress as Ea, Register, Update};
 use alloc::vec;
 use top_host_api::{
     MdCompressionCandidate as Candidate, MdCompressionReport, MdCompressionSignal as Signal,
@@ -74,6 +75,42 @@ impl Instruction {
 
     fn dest(&self) -> Option<Ea> {
         self.facts.operands.get(1).map(|operand| operand.ea)
+    }
+
+    // Explicit writes include MOVEA and ADDQ/SUBQ. Predecrement and
+    // postincrement also change the base, even on a memory read.
+    fn modifies_address(&self, n: u16) -> bool {
+        let reg = Register::Address(n);
+        if self.facts.operands.iter().any(|operand| match operand.ea {
+            Ea::Register(r) => {
+                r == reg
+                    && matches!(
+                        operand.role,
+                        AccessRole::Write | AccessRole::ReadModifyWrite
+                    )
+            }
+            Ea::Indirect {
+                register, update, ..
+            } => register == reg && update != Update::None,
+            _ => false,
+        }) {
+            return true;
+        }
+
+        // Register fields absent from operand facts. MOVEM loads omit
+        // their register list, so invalidate every tracked address hint.
+        let high = self.op >> 9 & 7;
+        let low = self.op & 7;
+        match self.op & 0xf1f8 {
+            0xc148 => high == n || low == n, // EXG An,Am
+            0xc188 => low == n,              // EXG Dn,Am
+            _ => {
+                let arithmetic =
+                    matches!(self.op & 0xf1c0, 0x41c0 | 0x90c0 | 0x91c0 | 0xd0c0 | 0xd1c0); // LEA, SUBA, ADDA
+                let frame = matches!(self.op & 0xfff8, 0x4e50 | 0x4e58 | 0x4e68); // LINK, UNLK, MOVE USP,An
+                (arithmetic && high == n) || (frame && low == n) || self.op & 0xff80 == 0x4c80
+            }
+        }
     }
 
     fn follows(&self, previous: &Self) -> bool {
@@ -240,6 +277,9 @@ pub fn detect(
         cut: cut.cut,
         instructions: code.len(),
         dropped: cut.view.dropped,
+        edge_evictions: cut.evicted,
+        edge_losses: cut.lost,
+        unavailable_edges: cut.unavailable,
         dma_available: history.is_some(),
         truncated: false,
         candidates: Vec::new(),
@@ -324,19 +364,12 @@ fn output_target(prefix: &[Instruction], dest: Ea) -> Option<&'static str> {
             index: None,
             update: Update::None | Update::PostIncrement,
         } if n != 7 => {
-            let Some(setup) = prefix.iter().rev().find(|ins| {
-                // A later address calculation supersedes a constant base.
-                ins.op >> 9 & 7 == n
-                    && matches!(
-                        ins.op & 0xf1c0,
-                        0x2040 | 0x3040 | 0x41c0 | 0x90c0 | 0x91c0 | 0xd0c0 | 0xd1c0
-                    )
-            }) else {
+            let Some(setup) = prefix.iter().rev().find(|ins| ins.modifies_address(n)) else {
                 return Some("indirect");
             };
-            match (setup.op & 0xf1ff, setup.source()?) {
-                (0x207c, Ea::Immediate(raw)) => raw & 0xff_ffff,
-                (0x41f8 | 0x41f9, Ea::Absolute { address, .. }) => address,
+            match (setup.op & 0xf1ff, setup.source()) {
+                (0x207c, Some(Ea::Immediate(raw))) => raw & 0xff_ffff,
+                (0x41f8 | 0x41f9, Some(Ea::Absolute { address, .. })) => address,
                 _ => return Some("indirect"),
             }
         }
