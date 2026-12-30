@@ -132,7 +132,6 @@ impl State {
         edits: &mut Vec<SettingsEdit>,
     ) {
         let mut edit = |edit| edits.push(SettingsEdit::Folder(edit));
-        ui.label(crate::design::text::title(t!("settings-page-library")));
         ui.label(RichText::new(t!("settings-library-help")).weak());
         if let Some(note) = &model.note {
             let label = ui.label(note);

@@ -91,7 +91,6 @@ fn core_supports_extension(core: &LibretroCoreRow, extension: &str) -> bool {
 }
 
 pub(super) fn draw(ui: &mut Ui, model: &LibretroSettingsPage, edits: &mut Vec<SettingsEdit>) {
-    ui.label(text::title(t!("settings-page-libretro")));
     ui.label(text::help(t!("settings-libretro-intro")));
 
     if let Some(error) = &model.last_error {

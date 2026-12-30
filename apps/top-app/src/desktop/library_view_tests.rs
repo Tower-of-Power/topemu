@@ -1088,8 +1088,8 @@ fn game_settings_show_the_system_the_library_lists_a_game_under() {
         let (frame, _) = pass(&mut app, Vec::new());
         let short = system.info().short;
         assert!(shows(&frame, &format!("{title} · {short}")), "{short}");
-        let tabs = top_i18n::t!("settings-system-tabs", system = short);
-        assert!(shows(&frame, &tabs), "{short}");
+        let categories = top_i18n::t!("settings-system-tabs", system = short);
+        assert!(shows(&frame, &categories), "{short}");
     }
 }
 
@@ -1872,14 +1872,15 @@ fn the_settings_of_a_card_open_from_the_library() {
 
     // A global page suspends edits to the card but retains its title.
     let library = app.bridge.locale().t("settings-page-library");
-    let tab = flow_click(&frame, top_ui::accesskit::Role::Tab, &library);
-    pass(&mut app, vec![tab]);
+    let role = top_ui::accesskit::Role::DisclosureTriangle;
+    let page = flow_click(&frame, role, &library);
+    pass(&mut app, vec![page]);
     assert_eq!(app.settings_window.game(), None);
     assert_eq!(app.settings_window.target(), Some(key.as_str()));
     app.set_language(top_i18n::LanguageSetting::from_config("es"));
     let (frame, _) = pass(&mut app, Vec::new());
-    let tab = flow_click(&frame, top_ui::accesskit::Role::Tab, "Odyssey");
-    pass(&mut app, vec![tab]);
+    let page = flow_click(&frame, role, "Odyssey");
+    pass(&mut app, vec![page]);
     let (frame, _) = pass(&mut app, Vec::new());
     let translated = app.bridge.locale().t(card.name);
     assert_eq!(app.settings_window.game(), Some(key.as_str()));

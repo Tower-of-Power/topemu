@@ -1302,7 +1302,7 @@ const GLOBAL_PAGES: [&str; 6] = [
 ];
 
 #[test]
-fn settings_pages_and_system_tabs_are_translated_in_pseudo_locale() {
+fn settings_pages_and_categories_are_translated_in_pseudo_locale() {
     let xa = pseudo();
     let fixture = SettingsFixture::new();
     let data = fixture.data();
@@ -1311,15 +1311,22 @@ fn settings_pages_and_system_tabs_are_translated_in_pseudo_locale() {
     let mut frame = scene.settle(&fixture, Vec::new());
     frame.node(Role::Pane, &xa.t("settings-title"));
     for id in GLOBAL_PAGES {
-        frame = scene.settle(&fixture, vec![frame.click(Role::Tab, &xa.t(id))]);
+        frame = scene.settle(
+            &fixture,
+            vec![frame.click(Role::DisclosureTriangle, &xa.t(id))],
+        );
         assert_translated(&format!("Settings {id}"), &frame.strings(), &data);
     }
     // The Mega Drive page and its tabs.
     let short = System::MegaDrive.info().short;
-    frame = scene.settle(&fixture, vec![frame.click(Role::Tab, short)]);
+    frame = scene.settle(&fixture, vec![frame.click(Role::DisclosureTriangle, short)]);
     for tab in [SettingsTab::General, SettingsTab::Controls] {
         let label = xa.t(&format!("option-category-{}", tab.category()));
-        frame = scene.settle(&fixture, vec![frame.click(Role::Tab, &label)]);
+        // A console opens on its first category. A click would fold it.
+        if frame.node(Role::DisclosureTriangle, &label).1.is_expanded() != Some(true) {
+            let open = frame.click(Role::DisclosureTriangle, &label);
+            frame = scene.settle(&fixture, vec![open]);
+        }
         assert_translated(
             &format!("Settings Mega Drive {}", tab.label()),
             &frame.strings(),
@@ -1373,49 +1380,39 @@ fn settings_controls_bios_guided_setup_and_conflict_are_translated_in_pseudo_loc
     assert_translated("Settings BIOS", &bios.strings(), &fixture.data());
 }
 
-/// A short, narrow dock keeps both selected tabs above the footer, even
+/// A short, narrow dock keeps the focused header above the footer, even
 /// when long translations wrap and the pages must scroll.
 #[test]
-fn settings_narrow_rail_keeps_both_selections_visible() {
+fn settings_narrow_dock_keeps_the_focused_header_visible() {
     let fixture = SettingsFixture::new();
     let mut scene = SettingsScene::new(Opener::Global);
     scene.script.size = [512, 640];
-    scene.settle(&fixture, Vec::new());
-    scene.pass(&fixture, key(Key::End));
-    for _ in 0..30 {
-        scene.pass(&fixture, Vec::new());
-    }
-    let frame = scene.pass(&fixture, Vec::new());
+    let frame = scene.settle(&fixture, Vec::new());
+    let name = System::MegaDrive.info().short;
     let mut area = window(scene.script.size);
     area.min.x = area.width() * 0.45;
     area.max.y = bounds(frame.node(Role::Button, &pseudo().t("settings-done")).1).top();
-    let selected: Vec<_> = frame
-        .tree
-        .nodes
-        .iter()
-        .filter(|(_, node)| node.role() == Role::Tab && node.is_selected() == Some(true))
-        .map(|(_, node)| (node.label().unwrap().to_owned(), bounds(node)))
-        .collect();
-    assert_eq!(selected.len(), 2);
-    assert_laid_out("Selected tabs in the narrow rail", &selected, area);
 
     // A simultaneous Home must not scroll the clicked last page out of view.
-    let name = System::MegaDrive.info().short;
-    let mut events = key(Key::Home);
-    events.push(frame.click(Role::Tab, name));
-    scene.pass(&fixture, events);
-    for _ in 0..30 {
-        scene.pass(&fixture, Vec::new());
+    let mut both = key(Key::Home);
+    both.push(frame.click(Role::DisclosureTriangle, name));
+    for (events, expanded) in [(key(Key::End), false), (both, true)] {
+        scene.pass(&fixture, events);
+        // Let the scroll animation finish before measuring the header.
+        for _ in 0..30 {
+            scene.pass(&fixture, Vec::new());
+        }
+        let frame = scene.pass(&fixture, Vec::new());
+        let (id, header) = frame.node(Role::DisclosureTriangle, name);
+        assert_eq!(frame.tree.focus, id);
+        assert_eq!(header.is_expanded(), Some(expanded));
+        let laid = [(name.to_owned(), bounds(header))];
+        assert_laid_out("Focused header in the narrow dock", &laid, area);
     }
-    let frame = scene.pass(&fixture, Vec::new());
-    let (id, tab) = frame.node(Role::Tab, name);
-    assert_eq!(frame.tree.focus, id);
-    assert_eq!(tab.is_selected(), Some(true));
-    assert_laid_out("Clicked page", &[(name.to_owned(), bounds(tab))], area);
 }
 
 /// The footer fits beside a game even with expanded translations. The
-/// page list scrolls from the first to the last label without clipping it.
+/// page list scrolls from the first to the last header without clipping it.
 #[test]
 fn settings_footer_and_page_list_fit_in_pseudo_locale() {
     settings_footer_and_page_list_fit(&pseudo());
@@ -1442,15 +1439,14 @@ fn settings_footer_and_page_list_fit(xa: &LocaleSnapshot) {
         (Key::Home, xa.t(GLOBAL_PAGES[0])),
     ] {
         scene.pass(&fixture, key(direction));
-        // Let the scroll animation finish before measuring the selected tab.
+        // Let the scroll animation finish before measuring the header.
         for _ in 0..30 {
             scene.pass(&fixture, Vec::new());
         }
         let frame = scene.pass(&fixture, Vec::new());
-        let (id, tab) = frame.node(Role::Tab, &label);
+        let (id, header) = frame.node(Role::DisclosureTriangle, &label);
         assert_eq!(frame.tree.focus, id);
-        assert_eq!(tab.is_selected(), Some(true));
-        assert_laid_out("Selected settings tab", &[(label, bounds(tab))], dock);
+        assert_laid_out("Focused settings header", &[(label, bounds(header))], dock);
     }
 }
 

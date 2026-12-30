@@ -89,8 +89,8 @@ fn wswan_library_launches_both_extensions_and_follows_the_game_panel() {
 
 fn choose(app: &mut Desktop, time: &mut f64, tab: &str, name: &str, value: &str) {
     let tree = sms_ui(app, time, vec![], None);
-    let click = settings_sidebar::click_system_tab(&tree, tab);
-    sms_ui(app, time, vec![click], None);
+    let open = settings_sidebar::open_category(&tree, tab);
+    sms_ui(app, time, open, None);
     let page = sms_ui(app, time, vec![], None);
     sms_ui(app, time, sms_ui_click(&page, name), None);
     let menu = sms_ui(app, time, vec![], None);

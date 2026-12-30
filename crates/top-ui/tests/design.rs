@@ -541,7 +541,10 @@ fn settings_sidebar_opens_from_the_toolbar() {
     open.dump("settings");
 
     // A schema page: rows of toggles and menus.
-    draw(&mut gallery, vec![open.click(Role::Tab, "Audio")]);
+    draw(
+        &mut gallery,
+        vec![open.click(Role::DisclosureTriangle, "Audio")],
+    );
     draw(&mut gallery, vec![]);
     let audio = draw(gallery.see(), vec![]);
     audio.node(Role::CheckBox, "Mute");
@@ -553,7 +556,10 @@ fn settings_sidebar_opens_from_the_toolbar() {
     audio.dump("settings-audio");
 
     // The renderer is read-only; VSync is a toggle.
-    draw(&mut gallery, vec![audio.click(Role::Tab, "Video")]);
+    draw(
+        &mut gallery,
+        vec![audio.click(Role::DisclosureTriangle, "Video")],
+    );
     draw(&mut gallery, vec![]);
     let shown = draw(gallery.see(), vec![]);
     assert!(shown.find(Role::ComboBox, "Renderer").is_none());
@@ -3121,7 +3127,7 @@ fn atari_2600_settings_page_lists_the_console_rows() {
     };
     draw(&mut gallery, vec![]);
     let state = draw(&mut gallery, vec![]);
-    state.node(Role::Tab, "General");
+    state.node(Role::DisclosureTriangle, "General");
     draw(
         &mut gallery,
         vec![state.click(Role::DisclosureTriangle, "Show advanced options")],
@@ -3220,9 +3226,9 @@ fn atari_2600_controllers_page_offers_the_pointing_devices_and_the_keyboard() {
     draw(&mut gallery, vec![]);
     let state = draw(&mut gallery, vec![]);
     let page = state
-        .find(Role::Tab, "Controls")
+        .find(Role::DisclosureTriangle, "Controls")
         .map(|(id, _)| id)
-        .expect("the Atari 2600 Controls tab");
+        .expect("the Atari 2600 Controls section");
     let click = UiEvent::Accessibility(ActionRequest {
         action: Action::Click,
         target_node: page,
@@ -3665,7 +3671,10 @@ fn the_pocket_lcd_settings_are_on_the_console_page() {
         };
         draw(&mut gallery, vec![]);
         let state = draw(&mut gallery, vec![]);
-        draw(&mut gallery, vec![state.click(Role::Tab, "Video")]);
+        draw(
+            &mut gallery,
+            vec![state.click(Role::DisclosureTriangle, "Video")],
+        );
         let state = draw(&mut gallery, vec![]);
         for label in ["LCD grid", "LCD ghosting", "raw 160\u{00d7}152 picture"] {
             assert!(
