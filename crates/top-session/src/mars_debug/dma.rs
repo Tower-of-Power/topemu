@@ -36,7 +36,7 @@ use top_host_api::{
     DebugError, MdMarsDrain, MdMarsProvenance, MdMarsWriter,
     evidence::{
         ContinuitySegment, EvidencePlane, EvidenceView, PhysicalSpan, ProducerDescriptor,
-        ProducerId, ProducerKind, StoreDescriptor,
+        ProducerId, ProducerKind, StoreDescriptor, StoreId,
     },
     provenance::{
         MAX_PROVENANCE_BYTES, MAX_PROVENANCE_RECORDS, ProvenanceConfig, ProvenanceView,
@@ -143,12 +143,15 @@ struct Strobe {
     beat: Beat,
     pc: Option<u32>,
     order: u64,
+    last_drop: u64,
 }
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Mark {
     len: usize,
     order: u64,
+    // Kept across cuts even after the loss counters have been published.
+    last_drop: u64,
     pc: [Option<u32>; 5],
     loss: TraceLoss,
 }
@@ -158,16 +161,24 @@ struct Sample {
     beat: Beat,
     before: Option<u64>,
     order: u64,
+    last_drop: u64,
 }
 
 #[derive(Clone, Copy)]
 struct Detail {
     order: u64,
-    sdram_start: u32,
-    sdram_len: u8,
+    store: StoreId,
+    start: u32,
+    len: u8,
     sampled: Option<u64>,
     unit: Option<top_core::observe::MarsDmaUnit>,
     data: u32,
+}
+
+impl Detail {
+    fn covers(&self, store: StoreId, offset: u32) -> bool {
+        self.store == store && offset.wrapping_sub(self.start) < u32::from(self.len)
+    }
 }
 
 type Reads = [Option<Sample>; 2];
@@ -184,7 +195,7 @@ struct History {
     details: VecDeque<Detail>,
     drains: VecDeque<MdMarsDrain>,
     drains_evicted: u64,
-    lost_sdram_order: u64,
+    evicted_sdram_order: u64,
     capacity: usize,
 }
 
@@ -239,6 +250,7 @@ impl History {
                 beat,
                 before: Some(before),
                 order: row.order,
+                last_drop: row.last_drop,
             });
         }
     }
@@ -267,10 +279,7 @@ impl History {
         let mut order = 0;
         let mut limit = 0;
         for (index, detail) in self.details.iter().rev().enumerate() {
-            if detail.order < sample.order
-                && detail.order > order
-                && offset.wrapping_sub(detail.sdram_start) < u32::from(detail.sdram_len)
-            {
+            if detail.order < sample.order && detail.order > order && detail.covers(SDRAM, offset) {
                 order = detail.order;
                 limit = next - index as u64;
             }
@@ -287,7 +296,7 @@ impl History {
         }
         // A lost, later-applied peer may have superseded a retained
         // writer. Without that evidence it is unsafe to name the older one.
-        if order <= self.lost_sdram_order {
+        if order <= self.evicted_sdram_order.max(sample.last_drop) {
             return Some(0);
         }
         Some(limit)
@@ -307,9 +316,19 @@ impl History {
             if read.lanes & (1 << index) == 0 {
                 return None;
             }
+            let offset = read.offset + u32::from(index);
             if read.store == SDRAM {
-                sample.before =
-                    self.sdram_limit(&sample, read.offset + u32::from(index), next, pending);
+                sample.before = self.sdram_limit(&sample, offset, next, pending);
+            } else if sample.last_drop != 0 {
+                // Board samples use commit order, including delayed page drains.
+                // Only a writer observed after the loss can restore attribution.
+                let before = sample.before.expect("board sample");
+                let writer = self.details.iter().rev().enumerate().find(|(i, detail)| {
+                    next - *i as u64 <= before && detail.covers(read.store, offset)
+                });
+                if writer.is_none_or(|(_, detail)| detail.order <= sample.last_drop) {
+                    sample.before = Some(0);
+                }
             }
             Some((sample, index))
         })
@@ -365,14 +384,15 @@ impl History {
             .expect("physical 32X writer");
             if self.details.len() == self.capacity {
                 let old = self.details.pop_front().expect("full history");
-                if old.sdram_len != 0 {
-                    self.lost_sdram_order = self.lost_sdram_order.max(old.order);
+                if old.store == SDRAM {
+                    self.evicted_sdram_order = self.evicted_sdram_order.max(old.order);
                 }
             }
             self.details.push_back(Detail {
                 order: row.order,
-                sdram_start: beat.offset + u32::from(lane),
-                sdram_len: if beat.store == SDRAM { len } else { 0 },
+                store: beat.store,
+                start: beat.offset + u32::from(lane),
+                len,
                 sampled: source.map(|(s, _)| s.beat.at),
                 unit: beat.unit,
                 data: (beat.data >> (8 * (beat.size as u8 - lane - len)))
@@ -416,7 +436,7 @@ impl Log {
                 details: VecDeque::with_capacity(config.capacity),
                 drains: VecDeque::with_capacity(config.capacity),
                 drains_evicted: 0,
-                lost_sdram_order: 0,
+                evicted_sdram_order: 0,
             },
         })
     }
@@ -428,7 +448,11 @@ impl Log {
     }
 
     pub(super) fn observe(&mut self, beat: Beat) {
+        // A dropped peer effect can precede a read with an earlier tick.
+        // Stamp each receipt with the last loss in application order.
+        self.cursor.order += 1;
         if self.rows.len() == LIMIT {
+            self.cursor.last_drop = self.cursor.order;
             self.cursor.loss.last = self.cursor.loss.last.max(beat.at);
             self.cursor.loss.count = self.cursor.loss.count.saturating_add(1);
             return;
@@ -439,11 +463,11 @@ impl Log {
             .get(usize::from(beat.master))
             .copied()
             .flatten();
-        self.cursor.order += 1;
         self.rows.push(Strobe {
             beat,
             pc,
             order: self.cursor.order,
+            last_drop: self.cursor.last_drop,
         });
     }
 
@@ -521,8 +545,6 @@ impl Log {
         }
         let dropped = if self.cursor.loss.count != 0 && self.cursor.loss.last < cut.edge {
             pass.note_gap();
-            self.history.samples = [[[None; 2]; 4]; 2];
-            self.history.lost_sdram_order = self.cursor.order;
             core::mem::take(&mut self.cursor.loss).count
         } else {
             0
@@ -550,7 +572,7 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
         log.history.details.clear();
         log.history.drains.clear();
         log.history.drains_evicted = 0;
-        log.history.lost_sdram_order = 0;
+        log.history.evicted_sdram_order = 0;
         log.inherited = None;
     }
 
@@ -933,6 +955,107 @@ mod tests {
     }
 
     #[test]
+    fn deferred_overflow_blocks_pre_loss_writers_in_application_order() {
+        for dropped_at in [258, 260] {
+            let mut log = log();
+            log.observe(sdram_write(1, 0x1111));
+            fill_journal(&mut log, 2);
+            log.observe(sdram_write(dropped_at, 0x2222));
+            log.commit(Time::md(257));
+            assert!(!log.recorder.counters().has_loss());
+
+            // The peer overwrite can have a later tick than this read.
+            log.observe(peer_read(259, 0x2222));
+            log.observe(copy_to_palette(260, 0x2222));
+            log.commit(Time::md(261));
+            let copy = log.recorder.records()[1];
+            assert_eq!(copy.context.source_before_seq, Some(0));
+            let chain = log
+                .recorder
+                .trace_chain(copy.destination.span, None, 3)
+                .unwrap();
+            assert_eq!(chain.hops.len(), 1);
+            assert_eq!(log.recorder.counters().gaps, 1);
+            assert_eq!(log.recorder.counters().dropped, 1);
+        }
+    }
+
+    fn fill_journal(log: &mut Log, start: u64) {
+        // Reads on the other chip consume space without changing the source.
+        for at in start..start + (LIMIT - log.rows.len()) as u64 {
+            log.observe(Beat {
+                master: 5,
+                seq: u32::try_from(at).unwrap(),
+                ..peer_read(at, 0)
+            });
+        }
+    }
+
+    #[test]
+    fn pre_loss_sample_survives_publication_of_the_gap() {
+        let mut log = log();
+        log.observe(sdram_write(1, 0x1111));
+        log.observe(peer_read(2, 0x1111));
+        fill_journal(&mut log, 3);
+        log.observe(sdram_write(258, 0x2222));
+        log.commit(Time::md(259));
+        log.observe(copy_to_palette(260, 0x1111));
+        log.commit(Time::md(261));
+        assert_eq!(log.recorder.records()[1].context.source_before_seq, Some(1));
+        assert_eq!(log.recorder.counters().gaps, 1);
+    }
+
+    #[test]
+    fn fifo_attribution_resumes_after_a_fresh_push() {
+        let mut log = log();
+        log.observe(push(1));
+        fill_journal(&mut log, 2);
+        log.observe(push(258));
+        log.commit(Time::md(257));
+        for at in [259, 262] {
+            log.observe(Beat {
+                store: FIFO,
+                address: 0x2000_4012,
+                ..peer_read(at, 0x5a)
+            });
+            log.observe(copy_to_palette(at + 1, 0x5a));
+            log.observe(push(at + 2));
+        }
+        log.commit(Time::md(265));
+        let records = log.recorder.records();
+        assert_eq!(records[1].context.source_before_seq, Some(0));
+        assert_eq!(records[3].context.source_before_seq, Some(3));
+        assert_eq!(log.recorder.counters().gaps, 1);
+    }
+
+    #[test]
+    fn two_pending_drops_bound_each_sample_independently() {
+        let mut log = log();
+        log.observe(sdram_write(1, 0x1111));
+        fill_journal(&mut log, 2);
+        log.observe(sdram_write(258, 0x2222));
+        log.commit(Time::md(257));
+        log.observe(peer_read(259, 0x2222));
+        log.observe(copy_to_palette(260, 0x2222));
+        log.observe(sdram_write(261, 0x3333));
+        log.observe(peer_read(262, 0x3333));
+        fill_journal(&mut log, 263);
+        log.observe(sdram_write(515, 0x4444));
+        log.commit(Time::md(515));
+        assert_eq!(log.recorder.counters().dropped, 0);
+        log.observe(copy_to_palette(515, 0x3333));
+        log.observe(peer_read(516, 0x4444));
+        log.observe(copy_to_palette(517, 0x4444));
+        log.commit(Time::md(518));
+        let records = log.recorder.records();
+        assert_eq!(records[1].context.source_before_seq, Some(0));
+        assert_eq!(records[3].context.source_before_seq, Some(3));
+        assert_eq!(records[4].context.source_before_seq, Some(0));
+        assert_eq!(log.recorder.counters().dropped, 2);
+        assert_eq!(log.recorder.counters().gaps, 1);
+    }
+
+    #[test]
     fn discovery_and_equality_withdraw_strobes_and_losses() {
         let mut log = log();
         log.observe(push(1));
@@ -942,6 +1065,7 @@ mod tests {
         }
         assert_eq!(log.cursor.loss.count, 2);
         log.rewind(entry);
+        assert_eq!(log.cursor.last_drop, 0);
         log.commit(Time::md(2));
         assert_eq!(log.recorder.records().len(), 1);
         assert!(!log.recorder.counters().has_loss());
