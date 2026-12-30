@@ -1224,6 +1224,31 @@ and graph revision when applicable. Pagination uses only frozen data.
 To read `topemu.cdl/2` and `topemu.disassembly/2` files in Ghidra or IDA, see
 [Importing v2 evidence](disassembly-v2.md).
 
+##### Observed transfers on stand-alone Mega Drive
+
+Call `disasm.start {"edges":true}`, run or step the machine, then call
+`disasm.stop` and `disasm.export {"version":2}`. The optional `cpu` selects
+one processor. Capture defaults to off. To change it while logging, pass
+`clear:true` to start a fresh log. Other systems reject `edges:true`.
+
+Revision zero includes observed xrefs and decimal traversal counts. The
+68000 and Z80 supply the committed action and the destination must consume
+an opcode before the edge appears. A breakpoint before that opcode leaves
+the transfer pending. Cartridge offsets follow the actual fetch through
+SSF2 and Z80 bank windows. Local Work RAM and Sound RAM use physical byte offsets.
+Jumps appear as `branch`, calls and handler entries as `call`, and returns
+as `return`. Use `filter: {"evidence":"observed"}` after
+`disasm.analyze {"version":2}` to exclude static discoveries.
+
+The recorder keeps 256 distinct transitions in insertion order. Repeated
+visits increment the resident count. Eviction or capture overflow adds an
+`overflow` loss, and missing provenance adds an `unmapped` loss. Check
+`snapshot.losses` before treating counts as complete. Edge capture shares
+the physical evidence budget with the cartridge journal. A write to a
+256-byte page already executed in Work RAM or Sound RAM invalidates that
+store’s earlier image. Edges needing the old image are omitted with an
+`unavailable` loss.
+
 ##### Bounded worklist analysis (`disasm.analyze`)
 
 `disasm.analyze` runs a deterministic, bounded static worklist pass (currently

@@ -54,6 +54,9 @@ pub enum Flow {
     Interrupt(QualifiedLocation),
     /// Synchronous exception in the currently executing instruction.
     Exception,
+    /// Exception raised by the last retired instruction before the next
+    /// instruction starts. Supersedes any still unconsumed target.
+    ExceptionAfterRetire,
     /// Loss, unknown qualification, or an unobserved interval on this CPU.
     Gap,
 }

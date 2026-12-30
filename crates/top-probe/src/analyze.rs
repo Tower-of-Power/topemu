@@ -843,7 +843,18 @@ impl<'a> Context<'a> {
                 ),
             ] {
                 let w = MappingWindow::from_scope_with_generation(scope, generation, rev);
-                if ctx.validate_window(w) {
+                // A sampled endpoint can prove just one byte. A matching
+                // wider window already covers it and permits full decoding.
+                let covered = input.windows.iter().any(|outer| {
+                    outer.producer == w.producer
+                        && outer.store == w.store
+                        && outer.generation == w.generation
+                        && outer.mapping_revision == w.mapping_revision
+                        && outer.logical_end >= w.logical_end
+                        && outer.logical_to_physical(w.logical_start) == Some(w.physical_start)
+                        && ctx.validate_window(*outer)
+                });
+                if !covered && ctx.validate_window(w) {
                     unique_windows.insert(w);
                 }
             }

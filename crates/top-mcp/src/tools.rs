@@ -951,8 +951,12 @@ pub(crate) const TOOLS: &[Tool] = &[
     ),
     tool(
         "disasm.start",
-        "Same as cdl.start.",
-        CDL_START,
+        "Start logging disassembly evidence. Stand-alone Mega Drive can also record observed transfers.",
+        &[
+            CPU,
+            Param::new("clear", Kind::Boolean, "Drop what is already logged."),
+            Param::new("edges", Kind::Boolean, "Capture observed MD control flow for version 2. Defaults to false."),
+        ],
         coverage::start,
     ),
     tool("disasm.stop", "Same as cdl.stop.", &[CPU], coverage::stop),
