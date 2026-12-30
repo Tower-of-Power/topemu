@@ -408,6 +408,24 @@ impl<SW: SlotHooks, EW: ExpansionHooks> Devices<3> for Attached<'_, SW, EW> {
         EW::PLAY && self.chips.play_dma_request()
     }
 
+    fn cd_boot(&self) -> Option<Boot> {
+        if SW::ACTIVE {
+            None
+        } else {
+            self.expansion.boot()
+        }
+    }
+
+    fn cart_origins(&self, req: &CycleReq) -> [top_bus::observe::MdCartByte; 2] {
+        self.chips
+            .slot
+            .cart
+            .native()
+            .map_or([top_bus::observe::MdCartByte::Unknown; 2], |cart| {
+                cart.debug_cd_origins(req)
+            })
+    }
+
     // Slot.
     const SNOOPS_MAIN_WRITES: bool = SW::RAW_STROBES;
     /// Only a unit on the cartridge edge alone defers its tail. With an

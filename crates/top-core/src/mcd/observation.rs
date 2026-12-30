@@ -3,7 +3,10 @@
 //! trace uses local slots. Joint inspection reports combined master IDs.
 //! Session source IDs are translated separately at the debugger boundary.
 
-use top_bus::{Apply, Event, Observer, ProbeEvent, Reservation};
+use top_bus::{
+    Apply, CycleKind, CycleReq, CycleStatus, Event, Observer, ProbeEvent, Reservation, Size,
+    observe::{MdCartByte as Byte, MdOrigin},
+};
 use top_time::{DomainTimebase, Time, Timebase};
 
 use super::MegaCdUnit;
@@ -173,10 +176,130 @@ impl<X: Exec> CdEvents<'_, '_, X> {
         }
     }
 
-    pub(super) fn instruction_bytes(&mut self, master: u8, address: u32, bytes: &[u8]) {
+    // Resolve only successful effects. Crossings still carry the original
+    // CPU request, even when the Z80 bridge selected a different MD address.
+    pub(super) fn crossing(
+        &mut self,
+        cd: &super::CdPlayView<'_>,
+        cross: &super::Crossing,
+        at: u64,
+        value: u16,
+    ) {
+        if !X::OBSERVED || !X::Obs::ENABLED || !X::Obs::PHYSICAL_EVIDENCE {
+            return;
+        }
+        let Some(obs) = self
+            .0
+            .exec
+            .observer()
+            .filter(|o| o.wants_physical_evidence())
+        else {
+            return;
+        };
+        let req = *cross.cycle.req();
+        if req.master > 1 {
+            return;
+        }
+        let address = cross.address;
+        let boot = cd.config.boot;
+        let lanes = if boot.is_bios_aperture(address) && address & 2 == 0 && !req.kind.is_write() {
+            [Byte::Bios(0x70 + (address & 1)), Byte::Bios(0x71)]
+        } else if (boot.base()..boot.base() + 0x20_0000).contains(&address)
+            && address & 0x2_0000 != 0
+        {
+            let Some(offset) = cd.c.gate.debug_main_prg_offset(address) else {
+                return;
+            };
+            let first = u32::try_from(offset).expect("512 KiB PRG RAM");
+            [Byte::Prg(first), Byte::Prg(first + 1)]
+        } else {
+            // Gate registers and Word RAM have no plane in this capture.
+            if req.kind == CycleKind::Fetch && req.master == 0 {
+                obs.md_origin(MdOrigin::OtherFetch);
+            }
+            return;
+        };
+        let data = if req.kind.is_write() {
+            req.data
+        } else if req.size == Size::Byte {
+            u32::from(value.to_be_bytes()[(address & 1) as usize])
+        } else {
+            u32::from(value)
+        };
+        obs.md_origin(MdOrigin::Cartridge {
+            req,
+            at,
+            data,
+            status: CycleStatus::Ok,
+            lanes,
+        });
+    }
+
+    pub(super) fn sub_origin(
+        &mut self,
+        island: &super::Island,
+        req: &CycleReq,
+        at: u64,
+        data: u32,
+    ) {
+        if !X::OBSERVED
+            || !X::Obs::ENABLED
+            || !X::Obs::PHYSICAL_EVIDENCE
+            || matches!(req.kind, CycleKind::Pin | CycleKind::Iack)
+        {
+            return;
+        }
+        let Some(obs) = self
+            .0
+            .exec
+            .observer()
+            .filter(|o| o.wants_physical_evidence())
+        else {
+            return;
+        };
+        let address = req.addr & 0xf_ffff;
+        let write = req.kind.is_write();
+        let miss = if write {
+            Byte::IgnoredWrite
+        } else {
+            Byte::Unbacked
+        };
+        let low = |byte| {
+            let mut lanes = [miss; 2];
+            if req.strobes().1 {
+                lanes[usize::from(req.size == Size::Word)] = byte;
+            }
+            lanes
+        };
+        let lanes = match address {
+            0..=0x7_ffff if write && !island.gate.sub_prg_writable(address as usize) => [miss; 2],
+            0..=0x7_ffff => [Byte::Prg(address), Byte::Prg(address + 1)],
+            0xe_0000..=0xe_ffff => low(Byte::Bram((address >> 1) & 0x1fff)),
+            0xf_0000..=0xf_7fff if address & 0x2000 != 0 => low(Byte::Pcm(
+                (u32::from(island.pcm.bank) << 12) | ((address >> 1) & 0xfff),
+            )),
+            _ if req.kind == CycleKind::Fetch => [Byte::Unknown; 2],
+            _ => return,
+        };
+        obs.md_origin(MdOrigin::Cartridge {
+            req: CycleReq {
+                master: super::sub::SUB_ACTIVITY,
+                ..*req
+            },
+            at,
+            data: if write { req.data } else { data },
+            status: CycleStatus::Ok,
+            lanes,
+        });
+    }
+
+    pub(super) fn instruction_bytes(&mut self, master: u8, at: u64, address: u32, bytes: &[u8]) {
         if X::OBSERVED
             && let Some(obs) = self.0.exec.observer()
         {
+            if X::Obs::ENABLED && X::Obs::PHYSICAL_EVIDENCE && obs.wants_physical_evidence() {
+                obs.md_origin(MdOrigin::MainByte { at });
+            }
             obs.md_bytes(master, address, bytes);
         }
     }

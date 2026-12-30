@@ -7,6 +7,27 @@ use super::{APERTURE, Beat, Cartridge, Mapper, ParallelKind, Save, mapper::WINDO
 use top_bus::{CycleReq, Size, observe::MdCartByte as Byte};
 
 impl Cartridge {
+    /// Mega CD slots can also expose a low-lane backup cartridge.
+    #[must_use]
+    pub fn debug_cd_origins(&self, req: &CycleReq) -> [Byte; 2] {
+        if let Mapper::CdBackup(size) = self.config.board.mapper {
+            let write = req.kind.is_write();
+            let miss = if write {
+                Byte::IgnoredWrite
+            } else {
+                Byte::Unbacked
+            };
+            let mut lanes = [miss; 2];
+            if self.selects_save(req) {
+                let index = ((req.addr - 0x60_0000) as usize / 2) % size.bytes();
+                lanes[usize::from(req.size == Size::Word)] =
+                    u32::try_from(index).map_or(Byte::Unknown, Byte::BackupCart);
+            }
+            return lanes;
+        }
+        self.debug_origins(req)
+    }
+
     /// Resolve a CPU beat before its read side effects or write. The first
     /// entry is always the first addressed byte, including odd byte cycles.
     #[must_use]

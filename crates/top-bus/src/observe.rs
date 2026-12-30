@@ -94,12 +94,19 @@ pub fn emit_evidence<O: super::Observer>(observer: &mut O, build: impl FnOnce() 
     }
 }
 
-/// One selected MD cartridge lane. Offsets are physical bytes, before any
+/// One selected MD bus lane. Offsets are physical bytes, before any
 /// debugger table limit. Only banked program storage supplies a trace bank.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MdCartByte {
     Program { offset: u32, bank: Option<u16> },
     Sram(u32),
+    Work(u32),
+    Sound(u32),
+    Bios(u32),
+    Prg(u32),
+    Pcm(u32),
+    Bram(u32),
+    BackupCart(u32),
     IgnoredWrite,
     Unbacked,
     Unknown,
@@ -109,6 +116,8 @@ pub enum MdCartByte {
 /// identifies a receipt only until that CPU's next bus operation.
 #[derive(Clone, Copy, Debug)]
 pub enum MdOrigin {
+    /// A sampled CPU beat. Mega CD also uses this lane protocol for
+    /// on-board storage, retaining the issuing CPU's logical address.
     Cartridge {
         req: CycleReq,
         at: u64,

@@ -87,8 +87,8 @@ struct StagedExtent {
 pub struct OverlayHistory<'a> {
     producers: &'a [ProducerDescriptor],
     stores: Cow<'a, [StoreDescriptor]>,
-    planes: &'a [EvidencePlane],
-    writable: &'a [StoreId],
+    planes: Cow<'a, [EvidencePlane]>,
+    writable: Cow<'a, [StoreId]>,
     segment: ContinuitySegment,
     ordinal: u64,
     lost: bool,
@@ -155,8 +155,8 @@ impl<'a> OverlayHistory<'a> {
         segment: ContinuitySegment,
         producers: &'a [ProducerDescriptor],
         stores: Cow<'a, [StoreDescriptor]>,
-        planes: &'a [EvidencePlane],
-        writable: &'a [StoreId],
+        planes: Cow<'a, [EvidencePlane]>,
+        writable: Cow<'a, [StoreId]>,
     ) -> Self {
         Self {
             producers,
@@ -353,7 +353,7 @@ impl OverlayPass<'_, '_> {
         EvidenceView::new(
             h.producers,
             &h.stores,
-            h.planes,
+            &h.planes,
             core::slice::from_ref(row),
             0,
         )?;

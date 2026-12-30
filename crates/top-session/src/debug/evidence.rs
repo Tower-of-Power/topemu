@@ -556,8 +556,8 @@ struct Page {
 pub struct SparseCdl<'a> {
     producers: &'a [ProducerDescriptor],
     stores: Cow<'a, [StoreDescriptor]>,
-    planes: &'a [EvidencePlane],
-    writable: &'a [StoreId],
+    planes: Cow<'a, [EvidencePlane]>,
+    writable: Cow<'a, [StoreId]>,
     pages: Vec<Page>,
     ram_code_writes: u64,
     dropped: u64,
@@ -598,7 +598,21 @@ impl<'a> SparseCdl<'a> {
         planes: &'a [EvidencePlane],
         writable: &'a [StoreId],
     ) -> Result<Self, DebugError> {
-        EvidenceView::new(producers, &stores, planes, &[], 0)?;
+        Self::with_dictionary(
+            producers,
+            stores,
+            Cow::Borrowed(planes),
+            Cow::Borrowed(writable),
+        )
+    }
+
+    pub(crate) fn with_dictionary(
+        producers: &'a [ProducerDescriptor],
+        stores: Cow<'a, [StoreDescriptor]>,
+        planes: Cow<'a, [EvidencePlane]>,
+        writable: Cow<'a, [StoreId]>,
+    ) -> Result<Self, DebugError> {
+        EvidenceView::new(producers, &stores, &planes, &[], 0)?;
         if writable.len() > stores.len()
             || !writable.is_sorted_by(|a, b| a < b)
             || writable
@@ -623,7 +637,7 @@ impl<'a> SparseCdl<'a> {
         records: &'b [EvidenceRecord],
         dropped: u64,
     ) -> Result<EvidenceView<'b>, DebugError> {
-        EvidenceView::new(self.producers, &self.stores, self.planes, records, dropped)
+        EvidenceView::new(self.producers, &self.stores, &self.planes, records, dropped)
     }
 
     /// Start an independent, opt-in RAM history using the same validated
@@ -637,8 +651,8 @@ impl<'a> SparseCdl<'a> {
             segment,
             self.producers,
             self.stores.clone(),
-            self.planes,
-            self.writable,
+            self.planes.clone(),
+            self.writable.clone(),
         )
     }
 

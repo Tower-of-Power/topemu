@@ -450,6 +450,9 @@ pub(super) trait Devices<const N: usize>: MdExt {
     fn local_decode(&self, _fixture_rom: bool) -> LocalDecode {
         LocalDecode::default()
     }
+    fn cd_boot(&self) -> Option<crate::mcd::Boot> {
+        None
+    }
     fn cart_origins(&self, _req: &CycleReq) -> [obs::MdCartByte; 2] {
         [obs::MdCartByte::Unknown; 2]
     }
@@ -1400,38 +1403,83 @@ fn sample_effect<X: Exec, E: Responses, const N: usize>(
 
 // Scheduled reads all sample before any change on the edge. Writes use the
 // mapping at their own application turn. Inline completions share this hook.
-fn cart_origin<X: Exec>(
+fn cpu_origin<X: Exec, const N: usize>(
     exec: &mut Execution<'_, X>,
+    board: &BoardState<N>,
     ext: &impl Responses,
     route: Route,
     req: &CycleReq,
     at: u64,
     (data, status): (u32, CycleStatus),
 ) {
-    if X::OBSERVED
-        && X::Obs::ENABLED
-        && X::Obs::PHYSICAL_EVIDENCE
-        && matches!(req.master, MAIN | SOUND)
-        && (route.target == Target::Cartridge || req.master == MAIN && req.kind == CycleKind::Fetch)
-        && let Some(observer) = exec.exec.observer()
-        && observer.wants_physical_evidence()
+    use obs::MdCartByte as Byte;
+    if !X::OBSERVED
+        || !X::Obs::ENABLED
+        || !X::Obs::PHYSICAL_EVIDENCE
+        || !matches!(req.master, MAIN | SOUND)
     {
-        if route.target != Target::Cartridge {
-            observer.md_origin(obs::MdOrigin::OtherFetch);
+        return;
+    }
+    let Some(observer) = exec.exec.observer().filter(|o| o.wants_physical_evidence()) else {
+        return;
+    };
+    let address = route.address;
+    let cd = ext.cd_boot();
+    // Crossings were already resolved in the CD island, before either CPU
+    // can change the bank or grant. Do not shift the fetch queue twice.
+    if cd.is_some() && ext.crossing_route(route, req) {
+        return;
+    }
+    let lanes = match route.target {
+        Target::Cartridge => ext.cart_origins(&CycleReq {
+            addr: address,
+            ..*req
+        }),
+        Target::WorkRam if cd.is_some() => {
+            if req.kind == CycleKind::RmwWrite && !board.config.tas_work_ram_write {
+                [Byte::IgnoredWrite; 2]
+            } else {
+                [address, address + 1].map(|a| Byte::Work(a & 0xffff))
+            }
+        }
+        Target::SoundRam if cd.is_some() => {
+            let lane = Byte::Sound(address & 0x1fff);
+            // Word reads duplicate one byte. Only D15..8 reaches RAM on writes.
+            [
+                lane,
+                if req.kind.is_write() {
+                    Byte::IgnoredWrite
+                } else {
+                    lane
+                },
+            ]
+        }
+        _ if cd.is_some_and(|boot| {
+            route
+                .expansion_address(req)
+                .is_some_and(|a| boot.is_bios_aperture(a))
+        }) =>
+        {
+            if req.kind.is_write() {
+                [Byte::IgnoredWrite; 2]
+            } else {
+                [address, address + 1].map(|a| Byte::Bios(a & 0x1_ffff))
+            }
+        }
+        _ => {
+            if req.master == MAIN && req.kind == CycleKind::Fetch {
+                observer.md_origin(obs::MdOrigin::OtherFetch);
+            }
             return;
         }
-        let lanes = ext.cart_origins(&CycleReq {
-            addr: route.address,
-            ..*req
-        });
-        observer.md_origin(obs::MdOrigin::Cartridge {
-            req: *req,
-            at,
-            data,
-            status,
-            lanes,
-        });
-    }
+    };
+    observer.md_origin(obs::MdOrigin::Cartridge {
+        req: *req,
+        at,
+        data,
+        status,
+        lanes,
+    });
 }
 
 fn trace_serial_cart<X: Exec>(
@@ -1575,7 +1623,7 @@ impl Effect {
         );
         let (data, status) = sample_effect(board, ext, route, &req, edge, exec, entry);
         if !req.kind.is_write() {
-            cart_origin(exec, ext, route, &req, edge, (data, status));
+            cpu_origin(exec, board, ext, route, &req, edge, (data, status));
             // A reset can abandon the CPU receipt without cancelling the
             // physical sample. No result or after-probe will follow it.
             if X::OBSERVED
@@ -1607,8 +1655,9 @@ impl Effect {
         edge: u64,
     ) {
         if self.req.kind.is_write() {
-            cart_origin(
+            cpu_origin(
                 exec,
+                board,
                 ext,
                 self.route,
                 &self.req,
@@ -4849,6 +4898,9 @@ trait Responses: MdExt {
         0
     }
     fn route(&self, route: Route, req: &CycleReq) -> Route;
+    fn cd_boot(&self) -> Option<crate::mcd::Boot> {
+        None
+    }
     fn cart_origins(&self, _req: &CycleReq) -> [obs::MdCartByte; 2] {
         [obs::MdCartByte::Unknown; 2]
     }
@@ -4939,6 +4991,9 @@ impl<E: Devices<N>, const N: usize, const PBC: bool> Responses for DeviceRespons
     }
     fn route(&self, route: Route, req: &CycleReq) -> Route {
         self.0.route(route, req)
+    }
+    fn cd_boot(&self) -> Option<crate::mcd::Boot> {
+        self.0.cd_boot()
     }
     fn cart_origins(&self, req: &CycleReq) -> [obs::MdCartByte; 2] {
         self.0.cart_origins(req)
@@ -5294,8 +5349,9 @@ impl<E: PortResponses<N>, X: Exec, const N: usize, const SLOT: usize> Port<'_, '
             )
         };
         let value = if req.kind.is_write() { req.data } else { data };
-        cart_origin(
+        cpu_origin(
             self.exec,
+            self.board,
             &self.extension,
             route,
             req,

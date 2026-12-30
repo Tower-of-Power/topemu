@@ -1925,6 +1925,7 @@ impl CdPlayView<'_> {
                             && (sub_req.addr >> 1) & 7 == 2,
                     )
                     .map_err(|why| (md_time, why.into()))?;
+                exec.cd_events().crossing(self, &cross, md_at, value);
                 observe::<PAC, _>(
                     exec,
                     &CycleReq {

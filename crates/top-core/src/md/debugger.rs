@@ -132,6 +132,10 @@ impl MdMachine {
         Some(self.chips.slot.cart.native()?.debug_rom())
     }
 
+    pub(crate) fn debug_cart_sram(&self) -> Option<&[u8]> {
+        self.chips.slot.cart.native()?.debug_sram()
+    }
+
     fn debug_bus_byte(
         &self,
         route: super::decode::Route,
@@ -357,7 +361,7 @@ impl System<Md> {
     /// The native cartridge's SRAM, when fitted.
     #[must_use]
     pub fn debug_cart_sram(&self) -> Option<&[u8]> {
-        self.machine().chips.slot.cart.native()?.debug_sram()
+        self.machine().debug_cart_sram()
     }
 
     fn debug_sram_offset(&self, master: crate::MasterSlot, address: u32) -> Option<usize> {

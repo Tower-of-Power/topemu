@@ -16,7 +16,7 @@ pub struct MdSh2Trace<'a> {
 
 /// Debugger methods of the Mega Drive, Mega-CD and 32X.
 pub trait MdProbeExt: Probe {
-    /// Read native cartridge coverage, optionally for one producing CPU.
+    /// Read native cartridge or Mega CD physical coverage, optionally for one producing CPU.
     /// Store and producer IDs come from the physical evidence dictionary.
     ///
     /// # Errors
