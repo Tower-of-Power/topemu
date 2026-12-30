@@ -47,6 +47,7 @@ struct Mapping {
     physical_end: u64,
     segment: u64,
     ordinal: u64,
+    bank: Option<u64>,
 }
 
 impl From<LocationScope> for Mapping {
@@ -64,6 +65,7 @@ impl From<LocationScope> for Mapping {
             physical_end: scope.physical_start() + (window.end - window.start) * u64::from(unit),
             segment: scope.occurrence().segment.0,
             ordinal: scope.occurrence().ordinal,
+            bank: None,
         }
     }
 }
@@ -96,6 +98,18 @@ impl QualifiedSymbols {
     /// No named label was imported for this exact window, or the document would
     /// exceed the size that [`Self::load_json`] accepts.
     pub fn export_json(&self, scope: LocationScope) -> Result<String, String> {
+        self.export_json_with_bank(scope, None)
+    }
+
+    /// Include the observed selector when two banks can mirror the same span.
+    ///
+    /// # Errors
+    /// As for [`Self::export_json`].
+    pub fn export_json_with_bank(
+        &self,
+        scope: LocationScope,
+        bank: Option<u64>,
+    ) -> Result<String, String> {
         let lines = self
             .source_lines(scope)
             .ok_or("no symbols loaded for this mapping")?;
@@ -103,7 +117,7 @@ impl QualifiedSymbols {
             return Err("this mapping has only unnamed rows".into());
         }
         let mut out = String::new();
-        write_document(&mut out, self, scope, lines)
+        write_document(&mut out, self, scope, lines, bank)
             .map_err(|_| String::from("could not format the symbols"))?;
         if out.len() > MAX_DOCUMENT_BYTES {
             return Err("symbol document exceeds 16 MiB".into());
@@ -118,11 +132,28 @@ impl QualifiedSymbols {
     /// A malformed document, one for another mapping or occurrence, or any
     /// invalid row leaves every previous binding and source row intact.
     pub fn load_json(&mut self, scope: LocationScope, text: &str) -> Result<usize, String> {
+        self.load_json_with_bank(scope, None, text)
+    }
+
+    /// Require the same selector, including its presence, before replacing names.
+    ///
+    /// # Errors
+    /// As for [`Self::load_json`], also refusing a mismatched or missing bank.
+    pub fn load_json_with_bank(
+        &mut self,
+        scope: LocationScope,
+        bank: Option<u64>,
+        text: &str,
+    ) -> Result<usize, String> {
         if text.len() > MAX_DOCUMENT_BYTES {
             return Err("symbol document exceeds 16 MiB".into());
         }
         let document = Reader { text, at: 0 }.document()?;
-        if document.mapping != Mapping::from(scope) {
+        let expected = Mapping {
+            bank,
+            ..Mapping::from(scope)
+        };
+        if document.mapping != expected {
             return Err("the document describes another mapping or occurrence".into());
         }
         if document.symbols.is_empty() {
@@ -246,6 +277,7 @@ fn write_document(
     symbols: &QualifiedSymbols,
     scope: LocationScope,
     lines: &SourceLines,
+    bank: Option<u64>,
 ) -> fmt::Result {
     let mapping = Mapping::from(scope);
     write!(
@@ -273,6 +305,9 @@ fn write_document(
     {
         let comma = if index == 0 { "" } else { ", " };
         write!(out, "{comma}\"{key}\": \"{value}\"")?;
+    }
+    if let Some(selector) = bank {
+        write!(out, ", \"bank\": \"{selector}\"")?;
     }
     out.write_str("},\n  \"symbols\": [")?;
     let mut comma = "";
@@ -359,6 +394,15 @@ impl Reader<'_> {
     fn object<const N: usize>(
         &mut self,
         keys: [&'static str; N],
+        field: impl FnMut(&mut Self, &'static str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.fields(keys, None, field)
+    }
+
+    fn fields<const N: usize>(
+        &mut self,
+        keys: [&'static str; N],
+        optional: Option<&str>,
         mut field: impl FnMut(&mut Self, &'static str) -> Result<(), String>,
     ) -> Result<(), String> {
         let mut seen = [false; N];
@@ -381,7 +425,7 @@ impl Reader<'_> {
             }
             self.expect(b'}')?;
         }
-        match seen.iter().position(|seen| !seen) {
+        match (0..N).find(|&i| !seen[i] && Some(keys[i]) != optional) {
             Some(index) => Err(self.error(&format!("missing field `{}`", keys[index]))),
             None => Ok(()),
         }
@@ -516,7 +560,7 @@ impl Reader<'_> {
 
     fn mapping(&mut self) -> Result<Mapping, String> {
         let mut mapping = Mapping::default();
-        self.object(
+        self.fields(
             [
                 "producer",
                 "store",
@@ -527,7 +571,9 @@ impl Reader<'_> {
                 "physical_end",
                 "segment",
                 "ordinal",
+                "bank",
             ],
+            Some("bank"),
             |json, key| {
                 match key {
                     "producer" => mapping.producer = json.integer()?,
@@ -538,7 +584,8 @@ impl Reader<'_> {
                     "physical_start" => mapping.physical_start = json.decimal()?,
                     "physical_end" => mapping.physical_end = json.decimal()?,
                     "segment" => mapping.segment = json.decimal()?,
-                    _ => mapping.ordinal = json.decimal()?,
+                    "ordinal" => mapping.ordinal = json.decimal()?,
+                    _ => mapping.bank = Some(json.decimal()?),
                 }
                 Ok(())
             },

@@ -272,6 +272,7 @@ session.close      {"session":"ref"}
 | Transfer provenance | `provenance.control`, `provenance.query`, `provenance.chain` |
 | Mega Drive family | `md.detect_compression`, `md.dump_z80_driver`, `md.dma_provenance`, `md.mars_provenance`, `md.svp_state`, `memory.svp_read`, `disasm.ssp1601` |
 | Neo Geo debugger logs | `debug.events`, `debug.faults`, `debug.profile`, `debug.call_history` |
+| Neo Geo AES/MVS and CD | `neogeo.ghidra` |
 | Neo Geo AES/MVS | `neogeo.banks`, `neogeo.system`, `neogeo.driver_fingerprint` |
 | Hosted libretro | `libretro.cores` |
 | Native ports | `native.inspect` |
@@ -413,6 +414,36 @@ the `watchdog_due` clock edge, Debug DIP pointer and values, and memory card
 status. On MVS it also reports active-low boot and live DIP bytes with switch
 states, RTC date, time and serial state, and backup RAM status. The `dips`,
 `rtc` and `backup_ram` sections are null on AES.
+
+### Neo Geo Ghidra recipes
+
+`neogeo.ghidra` returns a `topemu.neogeo.ghidra/1` JSON memory map for one
+CPU or writes it to `path`. It reads a stopped session without starting
+capture. Recipes contain no memory bytes and are limited to 512 blocks
+and 256 KiB. Use a separate Ghidra program for each language.
+
+```text
+neogeo.ghidra {"cpu":"m68k","path":"main.json"}
+neogeo.ghidra {"cpu":"z80","path":"sound.json"}
+```
+
+- The active AES/MVS slot gets fixed P and M1 blocks, separate overlays for
+  each standard P bank and each of the four M1 windows' selectors, plus
+  BIOS, SM1 and RAM where fitted. Protected or linked P maps use only the
+  decoder's current slices. Check `neogeo.banks` for the live routing.
+- CD adds each retained `ngcd.overlays` installation to the base BIOS and
+  RAM layout. Names include store, segment and generation. Upload-only
+  data uses physical offsets in the main program. A `request_label` records
+  the BIOS request only. Check `history` for loss or a different capture
+  cut. It is null without a capture.
+- Run [ghidra_neogeo.py](../../tools/re/ghidra_neogeo.py) with the recipe
+  in an empty PyGhidra program of the indicated language. It creates
+  uninitialized blocks in one transaction. Supply your own bytes using
+  each block's physical `offset` and `length` at its logical `base`.
+  To import [v2 evidence](disassembly-v2.md) for a single alias, filter
+  the export to that store, generation and physical range, then run e.g.
+  `-postScript ghidra_neogeo.py sound.json M1_8000_B06 evidence.json`.
+  Use the same capture for both files. Only fake hosts have been tested.
 
 ### Neo Geo sound-driver fingerprints
 
@@ -1202,6 +1233,11 @@ out-of-window address rejects the request. The original seven-field scope
 object also works. JSON interchange keeps the verified mapping and logical
 addresses. A second import into the same window replaces its labels.
 
+Other physical selectors are `BIOS:OFFSET`, `SM1:OFFSET`, `WORK:OFFSET`,
+`CART:OFFSET`, `PVC:OFFSET` and `Z80RAM:OFFSET`. Offsets start at zero
+in each store. SM1 must be selected and optional RAM must be installed.
+BIOS uses its canonical $C00000 window.
+
 On CD, take both decimal strings from one `ngcd.overlays` record. Select
 program DRAM with `PRG` (store 2) or sound RAM with `Z80RAM` (store 8).
 A full scope object already contains the segment and ordinal for symbol
@@ -1222,6 +1258,13 @@ physical stores and generations. V2 observed JSON and complete-image
 layout and vasm exports use exact physical labels. Conflicting logical
 aliases are omitted from physical projection. V2 retains labels up to
 256 bytes and up to 32,768 labels per snapshot.
+
+To transfer names to another session, pass the exported `document` as
+`input` to `symbols.load` with `format:"json"` and the same CPU and scope.
+Reproduce the mapping first, including the retained segment and generation
+on CD. Banked windows require the decimal string `mapping.bank` even if
+two selectors mirror identical bytes. Older banked documents without this
+field are refused. Unbanked documents omit it.
 
 #### JSON symbol documents
 
