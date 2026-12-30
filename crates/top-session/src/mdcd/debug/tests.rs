@@ -657,20 +657,38 @@ mod coverage {
         let mut split = three_cpus();
         start(&mut direct);
         start(&mut split);
+        assert!(run(&mut direct).is_none());
         let id = split.set_rule(breakpoint(SUB_68K, SUB_PC)).unwrap();
         let reason = run(&mut split).expect("Sub stop");
-        for row in view(&split).records() {
-            assert!(
-                split
-                    .system
-                    .compare_cd_cuts(row.part.event.at, reason.cut)
-                    .unwrap()
-                    .is_lt()
-            );
-        }
-        assert_eq!(flags(&split, SUB, PRG, u64::from(SUB_PC)), CdlFlags::NONE);
+        let records = view(&direct).records();
+        let end = records.partition_point(|row| {
+            split
+                .system
+                .compare_cd_cuts(row.part.event.at, reason.cut)
+                .unwrap()
+                .is_lt()
+        });
+        assert_eq!(view(&split).records(), &records[..end]);
+
+        // The last reset fetch commits on the first instruction edge. ADR-0013
+        // §3 retains that edge, including the opcode and first extension word.
+        let [stop] = reason.stops.as_slice() else {
+            panic!("expected one Sub breakpoint");
+        };
+        assert!(!stop.pending);
+        let pc = u64::from(SUB_PC);
+        assert!(view(&split).records().iter().any(|row| {
+            row.part.event.producer == SUB
+                && row.part.event.at == stop.at
+                && row.logical == pc
+                && row.part.byte == 0
+                && matches!(row.kind, EvidenceKind::Instruction { fetch: Some(_) })
+        }));
+        assert_eq!(flags(&split, SUB, PRG, pc), CdlFlags::CODE);
+        assert_eq!(flags(&split, SUB, PRG, pc + 2), CdlFlags::OPERAND);
+        assert_eq!(flags(&split, SUB, PRG, pc + 4), CdlFlags::NONE);
         split.clear_rule(id).unwrap();
-        for machine in [&mut plain, &mut direct, &mut split] {
+        for machine in [&mut plain, &mut split] {
             assert!(run(machine).is_none());
         }
         let expected = digests(&mut plain);
@@ -679,6 +697,33 @@ mod coverage {
         assert_eq!(view(&direct).records(), view(&split).records());
         assert_eq!(view(&direct).dropped, view(&split).dropped);
         assert_eq!(direct.cdl_summary().unwrap(), split.cdl_summary().unwrap());
+    }
+
+    #[test]
+    fn pending_sub_breakpoint_keeps_the_fetch_without_marking_code() {
+        // MULU ends on internal clocks, so the prefetched NOP starts at the cut.
+        let mut machine = with_programs(&[0xc0c0, 0x4e71, 0x4e72, 0x2700], &[0x4e72, 0x2700]);
+        start(&mut machine);
+        let pc = SUB_START + 2;
+        let id = machine.set_rule(breakpoint(SUB_68K, pc)).unwrap();
+        let reason = run(&mut machine).expect("Sub stop before NOP");
+        assert!(reason.stops[0].pending);
+        assert_eq!(reason.stops[0].at, reason.cut);
+        assert!(view(&machine).records().iter().any(|row| {
+            row.part.event.producer == SUB
+                && row.logical == u64::from(pc)
+                && matches!(
+                    row.kind,
+                    EvidenceKind::Cycle {
+                        kind: CycleKind::Fetch,
+                        ..
+                    }
+                )
+        }));
+        assert_eq!(flags(&machine, SUB, PRG, u64::from(pc)), CdlFlags::NONE);
+        machine.clear_rule(id).unwrap();
+        assert!(run(&mut machine).is_none());
+        assert_eq!(flags(&machine, SUB, PRG, u64::from(pc)), CdlFlags::CODE);
     }
 
     #[test]
