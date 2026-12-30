@@ -1844,14 +1844,12 @@ fn pixblt_yields_preempts_mid_row_and_between_rows_with_isr_fill() {
     }
 }
 
-#[test]
-fn line_yields_preempts_with_isr_graphics_and_resumes_cleanly() {
+fn interrupted_line(handler: &[u16]) -> (Tms34010, TestBus) {
     let mut bus = TestBus::new();
     bus.set_vector(vector::INT1, 0x0000_5000);
 
     let fb_base = 0x0010_0000u32;
     let conv_512 = (!9u16) & 0x1F;
-    let px_addr = |x: u32, y: u32| fb_base + y * 512 + x * 8;
 
     let mut cpu = cpu_at(0x0000_1000);
     cpu.set_b(b_reg::OFFSET, fb_base);
@@ -1876,17 +1874,7 @@ fn line_yields_preempts_with_isr_graphics_and_resumes_cleanly() {
         ],
     );
 
-    // ISR saves B2, B3, B7, B9, runs a 2x1 FILL L at 0x0040_0000, restores B regs, RETI.
-    let isr_push_b: u16 = (0x8000 >> 2) | (0x8000 >> 3) | (0x8000 >> 7) | (0x8000 >> 9);
-    let isr_pop_b: u16 = (1 << 2) | (1 << 3) | (1 << 7) | (1 << 9);
-    bus.load_program(
-        0x0000_5000,
-        &[
-            0x099F, isr_push_b, 0x09F2, 0x0000, 0x0040, 0x09D3, 16, 0x09F7, 0x0002, 0x0001, 0x09D9,
-            0x0055, 0x0FC0, 0x09BF, isr_pop_b, 0x0940,
-        ],
-    );
-
+    bus.load_program(0x5000, handler);
     for _ in 0..7 {
         cpu.step(&mut bus);
     }
@@ -1907,7 +1895,30 @@ fn line_yields_preempts_with_isr_graphics_and_resumes_cleanly() {
         }
     ));
     cpu.set_int1(false);
+    (cpu, bus)
+}
 
+#[test]
+fn reti_cancels_suspended_line_when_isr_zeroes_count() {
+    let (mut cpu, mut bus) = interrupted_line(&[0x09DA, 0, 0x0940]); // MOVI 0, B10; RETI
+    cpu.step(&mut bus);
+    cpu.step(&mut bus);
+    assert_eq!(cpu.registers().st & ST_PB, 0);
+    assert_eq!(roundtrip(&cpu).snapshot().gfx, GfxContinuation::IDLE);
+}
+
+#[test]
+fn line_yields_preempts_with_isr_graphics_and_resumes_cleanly() {
+    // ISR saves B2, B3, B7, B9, runs a 2x1 FILL L at 0x0040_0000, restores B regs, RETI.
+    let isr_push_b: u16 = (0x8000 >> 2) | (0x8000 >> 3) | (0x8000 >> 7) | (0x8000 >> 9);
+    let isr_pop_b: u16 = (1 << 2) | (1 << 3) | (1 << 7) | (1 << 9);
+    let (mut cpu, mut bus) = interrupted_line(&[
+        0x099F, isr_push_b, 0x09F2, 0x0000, 0x0040, 0x09D3, 16, 0x09F7, 0x0002, 0x0001, 0x09D9,
+        0x0055, 0x0FC0, 0x09BF, isr_pop_b, 0x0940,
+    ]);
+
+    let fb_base = cpu.registers().b[b_reg::OFFSET];
+    let px_addr = |x: u32, y: u32| fb_base + y * 512 + x * 8;
     while cpu.registers().pc != 0x0000_1100 {
         cpu.step(&mut bus);
     }

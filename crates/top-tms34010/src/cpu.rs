@@ -77,14 +77,19 @@ impl Tms34010 {
     pub fn set_b(&mut self, index: usize, value: u32) {
         if index < 15 {
             self.state.regs.b[index] = value;
-            if index == b_reg::COUNT
-                && value as u16 == 0
-                && matches!(self.state.gfx.kind, GfxOpKind::Line0 | GfxOpKind::Line1)
-            {
-                self.set_st(self.state.regs.st & !ST_PB);
+            if index == b_reg::COUNT {
+                self.cancel_empty_line();
             }
         } else if index == 15 {
             self.state.regs.sp = value;
+        }
+    }
+
+    fn cancel_empty_line(&mut self) {
+        if self.state.regs.b[b_reg::COUNT] as u16 == 0
+            && matches!(self.state.gfx.kind, GfxOpKind::Line0 | GfxOpKind::Line1)
+        {
+            self.set_st(self.state.regs.st & !ST_PB);
         }
     }
 
@@ -1025,6 +1030,8 @@ impl Tms34010 {
                     .flatten()
                     .unwrap_or(GfxContinuation::IDLE);
                 self.set_st(new_st);
+                // The handler may have cleared COUNT while LINE was suspended.
+                self.cancel_empty_line();
                 self.advance_cycles(2);
             }
             // MMTM Rd, RegList (bit 15 = R0 .. bit 0 = R15/SP, scanned R0 -> R15)
