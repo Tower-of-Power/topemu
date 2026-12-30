@@ -1807,11 +1807,12 @@ filter by the opcode's original fetch, including across a later overwrite.
 On Mega CD and 32X CD, `mcd.cdc_provenance {"action":"start"}` begins to
 follow each disc byte through the 16 KiB CDC ring to the strobe that takes
 it out. `action: "stop"` freezes the history, which then stays readable
-until the next start or until the session changes timeline (reset, state
-load, disc change). A new start, and any timeline change while it runs,
-begins another `segment` with empty lists. Only the retained pass of a frame is recorded. The
-recorder is separate from `cdl.start`, does not change the machine or its
-savestates, and integrity mode refuses it.
+until the next start or until the session moves to another timeline, as with
+a state load or a rewind. A new start, and any such move while it runs,
+begins another `segment` with empty lists. A reset or a disc change belongs
+to the same timeline and the history continues through it. Only the retained
+pass of a frame is recorded. The recorder is separate from `cdl.start`, does
+not change the machine or its savestates, and integrity mode refuses it.
 
 `stream: "transfers"` (the default) lists what left the ring, oldest first:
 
