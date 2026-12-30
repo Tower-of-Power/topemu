@@ -1063,6 +1063,11 @@ pub(crate) fn cpu_listing(
 }
 
 impl MdProbeExt for NativeSession<MdCd> {
+    fn md_svp(&self) -> Result<top_host_api::MdSvp<'_>, DebugError> {
+        self.admit_debugger()?;
+        crate::debug::svp_view(self.cut(), self.system.debug_svp())
+    }
+
     fn md_sound_ram(&self) -> Result<(Time, &[u8]), DebugError> {
         self.admit_debugger()?;
         Ok((self.cut(), self.system.sound_ram()))
