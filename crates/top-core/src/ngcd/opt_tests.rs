@@ -306,6 +306,12 @@ fn dec_read_pt(m: &mut NgcdMachine) -> u16 {
     lo | (hi << 8)
 }
 
+fn payload_lba(m: &mut NgcdMachine) -> u32 {
+    let pt = dec_read_pt(m);
+    let ram = m.memory.ram[board::DECODER_RAM].bytes();
+    u32::from_be_bytes([4, 5, 6, 7].map(|offset| ram[usize::from(pt.wrapping_add(offset))]))
+}
+
 fn send_obs(m: &mut NgcdMachine, exec: &mut Inspect<Trace>, mut bytes: [u8; 10], at: u64) {
     bytes[9] = !(bytes[..9].iter().sum::<u8>() + 5) & 15;
     for nibble in bytes {
@@ -475,15 +481,7 @@ fn unpaced_overrun_coalesces_pt_and_recovers_on_reread() {
     );
     let latest_lba = *sectors.last().unwrap();
     assert!(latest_lba >= 3);
-    let pt = tamper(&mut sys, dec_read_pt);
-    let dec_ram = sys.machine().memory.ram[super::board::DECODER_RAM].bytes();
-    let payload_lba = u32::from_be_bytes([
-        dec_ram[usize::from(pt.wrapping_add(4))],
-        dec_ram[usize::from(pt.wrapping_add(5))],
-        dec_ram[usize::from(pt.wrapping_add(6))],
-        dec_ram[usize::from(pt.wrapping_add(7))],
-    ]);
-    assert_eq!(payload_lba, latest_lba);
+    assert_eq!(tamper(&mut sys, payload_lba), latest_lba);
 
     // Explicit seek/reread of LBA 0 recovers cleanly.
     tamper(&mut sys, |m| {
@@ -715,6 +713,91 @@ fn fast_interrupt_delivery_requires_an_open_mask_and_finishes_decoder_dma() {
         &mut slot,
     );
     assert_eq!(sys.machine().controls.drive.data_frame(), Some(FIRST + 2));
+}
+
+// Step the drive alone, including any elapsed periods after a command strobe.
+fn service_at(m: &mut NgcdMachine, at: u64) {
+    let mut play = Play;
+    let mut exec = Execution::new_reference(&mut play, Time::ngcd(at + 1), &TABLE);
+    m.service_drive(&mut exec, at).unwrap();
+}
+
+fn consume_sector(m: &mut NgcdMachine, expected: u32) {
+    assert_eq!(m.controls.irq.acknowledge(2), Some(0x15));
+    write(m, 0xff_0101, Size::Byte, 1);
+    assert_eq!(read(m, 0xff_0103, Size::Byte) & 0x20, 0); // Active-low DECI.
+    assert_eq!(payload_lba(m), expected);
+    write(m, 0xff_0101, Size::Byte, 15);
+    read(m, 0xff_0103, Size::Byte); // STAT3
+    write(m, 0xff_000f, Size::Byte, 0x20);
+}
+
+#[test]
+fn cdz_pause_resume_delivers_each_numbered_sector_once_across_ring_wrap() {
+    // Drive §3, #5165. Sweep either side of every data and idle boundary.
+    // Read through the guest's single PT, since even a lost sector appears
+    // in the publication trace.
+    const P: u64 = Grid::CDZ_DATA_SECTOR;
+    const IDLE: u64 = Grid::IDLE_COMM;
+    let disc = OptFixture::new(0x44, 999, &[0; 2048]).build_disc();
+    let mut sys = boot_opt(Board::Cdz, disc, NgcdOptions::default(), false).unwrap();
+    let mut trace = Inspect::trace(Trace::default(), TableKind::Fast);
+    tamper(&mut sys, |m| {
+        let mut command = |m: &mut NgcdMachine, packet, at: u64| {
+            // The serial strobe also gates CD-DA. Align the silent mixer
+            // to this fixture's drive time without running the CPUs.
+            m.audio.mixer = top_audio::NgcdMixer::silent_at(at, at.div_ceil(Grid::OUTPUT_PAIR));
+            send_obs(m, &mut trace, packet, at);
+            service_at(m, at);
+        };
+        write(m, 0xff_0002, Size::Word, 0x0500);
+        dec_write(m, 1, 0x20);
+        dec_write(m, 10, 0x84);
+        command(m, [3, 0, 0, 0, 0, 2, 0, 0, 0, 0], 0);
+        for lba in 0..35 {
+            service_at(m, (u64::from(lba) + 1) * P);
+            consume_sector(m, lba);
+        }
+        let playing = m.controls;
+        for pause in [36 * P - 1, 36 * P, 36 * P + 1] {
+            m.controls = playing;
+            service_at(m, pause); // A due publication precedes a coincident PAUSE.
+            command(m, [6, 0, 0, 0, 0, 0, 0, 0, 0, 0], pause);
+            let first = if pause < 36 * P {
+                35
+            } else {
+                consume_sector(m, 35);
+                36
+            };
+            let idle = m.controls.next_comm;
+            service_at(m, idle);
+            assert_eq!(m.controls.next_data, u64::MAX);
+            let checkpoint = m.controls;
+            for edge in [P, 2 * P, IDLE] {
+                for phase in [edge - 1, edge, edge + 1] {
+                    m.controls = checkpoint;
+                    let resume = idle + phase;
+                    service_at(m, resume);
+                    command(m, [7, 0, 0, 0, 0, 0, 0, 0, 0, 0], resume);
+                    assert!(!m.controls.irq.decoder_pending(), "phase {phase}");
+                    assert_eq!(m.controls.drive.data_frame(), Some(FIRST + first));
+                    let mut due = if phase >= IDLE {
+                        idle + IDLE + P
+                    } else {
+                        idle + (phase / P + 1) * P
+                    };
+                    assert_eq!(m.controls.next_comm, due);
+                    for lba in first..42 {
+                        assert_eq!(m.controls.next_data, due);
+                        service_at(m, due);
+                        consume_sector(m, lba);
+                        due += P;
+                    }
+                    assert_eq!(m.controls.drive.data_frame(), Some(FIRST + 42));
+                }
+            }
+        }
+    });
 }
 
 #[test]

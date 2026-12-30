@@ -415,6 +415,7 @@ fn valid_record(index: usize, record: &Transaction, dma_release: Option<u64>) ->
     clocks == record.charged() && expected == actual
 }
 pub(super) struct FileConfig {
+    release: u32,
     board_region: [u8; 2],
     speed_and_revisions: [u8; 3],
     protection_mode: [u8; 1],
@@ -426,6 +427,7 @@ pub(super) struct FileConfig {
 impl FileConfig {
     pub(super) fn new(machine: &NgcdMachine) -> Self {
         Self {
+            release: super::behaviour_epoch(machine.config.profile.board),
             board_region: [
                 machine.config.profile.board as u8,
                 machine.config.profile.region as u8,
@@ -453,7 +455,7 @@ impl FileConfig {
     pub(super) fn with_identity<T>(&self, f: impl FnOnce(&Identity<'_>) -> T) -> T {
         f(&Identity {
             major: 1,
-            release: super::BEHAVIOUR_EPOCH,
+            release: self.release,
             power: PowerOn {
                 seed: 0,
                 profile: file::FillProfile::Zeros,

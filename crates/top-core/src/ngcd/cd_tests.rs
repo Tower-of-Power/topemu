@@ -1205,6 +1205,35 @@ fn command_on_shortened_cdz_period_drains_elapsed_time_after_the_strobe() {
 }
 
 #[test]
+fn cdz_resume_drains_communication_only_then_publishes_the_retained_sector() {
+    // At the second elapsed slot, the final RESUME nibble must not cause
+    // two publications between 68000 grants. Replay across the strobe.
+    let period = Grid::CDZ_DATA_SECTOR;
+    let t = 2 * period;
+    let unshifted = final_nibble_strobe();
+    let (mut sys, _) = cd_boot(Board::Cdz, &FINAL_NIBBLE, true);
+    tamper(&mut sys, |m| {
+        start_mode1(m, 0);
+        send(m, [6, 0, 0, 0, 0, 0, 0, 0, 0, 0], 0);
+        stage_command(m, [7, 0, 0, 0, 0, 0, 0, 0, 0, 0], t, unshifted);
+    });
+    let next = t + period;
+    assert_eq!(
+        replay_cd_edges(sys, [t - 1, t, t + 1, next + 1]),
+        [
+            Event::NgcdResponse {
+                at: t,
+                packet: [1, 0, 0, 0, 0, 0, 0, 0, 0, 9],
+            },
+            Event::NgcdCommunication { at: t },
+            Event::NgcdCommunication { at: t },
+            Event::NgcdSector { at: next, lba: 0 },
+            Event::NgcdCommunication { at: next },
+        ]
+    );
+}
+
+#[test]
 fn saved_media_identity_must_match_before_a_restore_mutates_the_board() {
     let (original, _) = cd_boot(Board::EarlyTop, &STOP_CPU, false);
     let mut scratch = original.state_scratch();
