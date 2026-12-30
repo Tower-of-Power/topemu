@@ -291,10 +291,14 @@ pub(crate) fn headless(
     rom: &[u8],
     source: &Source,
 ) -> io::Result<IntvSession> {
-    let bios_dir = crate::bios::path(config, crate::bios::FOLDER).unwrap_or(Path::new(""));
+    // The desktop's folder, so that both find the same stock images.
+    let bios_dir = match crate::bios::path(config, crate::bios::FOLDER) {
+        Some(folder) => folder.to_owned(),
+        None => crate::folders::headless_folders()?.path(DataFolder::Bios, config),
+    };
     let description = description(source)?;
     let content = cartridge(rom, description.as_deref()).map_err(io::Error::other)?;
-    let start = IntvStart::new(config, key, bios_dir, description, &content.cartridge)
+    let start = IntvStart::new(config, key, &bios_dir, description, &content.cartridge)
         .map_err(|problem| io::Error::other(problem.summary))?;
     for (name, hash) in &start.firmware.bundled {
         let hash = crate::diagnostic_log::hex(hash);
@@ -361,6 +365,10 @@ mod tests {
     fn homebrew_starts_without_firmware_and_the_status_says_how() {
         let dir = tempfile::tempdir().unwrap();
         let mut config = Config::default();
+        // An empty folder, and never the one of whoever runs the test.
+        let bios = dir.path().join("empty");
+        std::fs::create_dir(&bios).unwrap();
+        crate::bios::set_path(&mut config, crate::bios::FOLDER, bios.to_str());
         // Title at $5014, code after it: DECR R7, a loop.
         let mut words = vec![0_u16; 0x1000];
         words[0xa..0xd].copy_from_slice(&[0x14, 0x50, 0x80]);
@@ -368,7 +376,7 @@ mod tests {
         let homebrew: Vec<u8> = words.into_iter().flat_map(u16::to_be_bytes).collect();
         let open = |config: &Config, bytes: &[u8]| {
             let staged = try_stage(config, dir.path(), bytes.to_vec());
-            let staged = staged.ok().expect("started");
+            let staged = staged.expect("started");
             assert!(staged.board.full.contains("Hardcore"));
             let Launch::Intv(start) = &staged.launch else {
                 panic!("another family");
@@ -453,6 +461,7 @@ mod tests {
     fn intellivoice_is_a_per_game_choice_on_every_console() {
         let dir = tempfile::tempdir().unwrap();
         let mut config = Config::default();
+        crate::bios::set_path(&mut config, crate::bios::FOLDER, dir.path().to_str());
         let slot = Slot::IntvSpeech;
         let digest = image(slot).unwrap().sha1;
         let bytes = vec![0; 0x2000];

@@ -234,15 +234,12 @@ pub fn resolve_firmware<'a>(
     })
 }
 
-/// The answer the stock images give on their own, or `None` if the console's
-/// images are not all there and the open ones may stand in. A chosen file
-/// that is unusable is an answer: the player should hear about it.
-fn stock_first(
-    stock: Result<ResolvedFirmware, FirmwareError>,
-) -> Option<Result<ResolvedFirmware, FirmwareError>> {
-    let console_missing = matches!(&stock, Err(FirmwareError::Missing(missing))
-        if missing.iter().any(|(slot, _)| *slot != Slot::IntvSpeech));
-    (!console_missing).then_some(stock)
+/// Whether the console's stock images are not all there, so that the open ones
+/// may stand in. A chosen file that is unusable is not a missing one: the
+/// player should hear about it.
+fn console_missing(stock: &Result<ResolvedFirmware, FirmwareError>) -> bool {
+    matches!(stock, Err(FirmwareError::Missing(missing))
+        if missing.iter().any(|(slot, _)| *slot != Slot::IntvSpeech))
 }
 
 /// [`resolve_firmware`] for a launch that may run on the open images.
@@ -267,19 +264,23 @@ pub fn resolve_for_cartridge<'a>(
     bios_dir: &Path,
 ) -> Result<ResolvedFirmware, FirmwareError> {
     let automatic = choice == FirmwareChoice::Automatic;
-    let folder = Folder::scan(bios_dir);
-    // The stock images may be in a folder that cannot be read.
-    let unreadable = folder
-        .as_ref()
-        .is_err_and(|error| error.kind() != io::ErrorKind::NotFound);
+    let mut refusal = None;
     if profile.ecs || automatic {
         let stock = resolve_firmware(profile, &explicit, bios_dir);
-        let refused = unreadable || !open_firmware::starts_here(|address| cartridge.read(address));
-        if profile.ecs || refused {
+        if profile.ecs || !console_missing(&stock) {
             return stock;
         }
-        if let Some(answer) = stock_first(stock) {
-            return answer;
+        refusal = Some(stock);
+    }
+    let folder = Folder::scan(bios_dir);
+    if let Some(refusal) = refusal {
+        // The stock images may be in a folder that cannot be read.
+        let unreadable = folder
+            .as_ref()
+            .is_err_and(|error| error.kind() != io::ErrorKind::NotFound);
+        let read = |address| cartridge.read(address);
+        if unreadable || !open_firmware::starts_here(profile.model, read) {
+            return refusal;
         }
     }
     let folder = folder.unwrap_or_default();
@@ -514,8 +515,7 @@ pub(crate) mod tests {
             paths: Vec::new(),
             bundled: Vec::new(),
         };
-        let kept = stock_first(Ok(stock.clone())).unwrap().unwrap();
-        assert_eq!(kept.console, stock.console);
+        assert!(!console_missing(&Ok(stock)));
         let profile = BoardProfile {
             voice: true,
             ..BoardProfile::default()
@@ -532,7 +532,7 @@ pub(crate) mod tests {
                 slots: missing.to_vec(),
                 ecs: Vec::new(),
             });
-            assert_eq!(stock_first(Err(error)).is_none(), open);
+            assert_eq!(console_missing(&Err(error)), open);
         }
 
         // A wrong file that the player chose is reported and not passed over,

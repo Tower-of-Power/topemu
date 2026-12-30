@@ -128,10 +128,13 @@ TopEmu has its own boot firmware and its own graphics ROM
 ([`top-intv::open_firmware`](../../crates/top-intv/src/open_firmware.rs)). They
 stand in when the Executive or the graphics ROM is missing and the cartridge can
 run without the Executive: it has boot ROM at `$7000` or `$4800`, or code after
-its title, and no direct call to an Executive routine. **Boot firmware → Always
-open** in the console settings uses them for any cartridge.
+its title, and no direct jump or call to an Executive routine. **Boot firmware →
+Always open** in the console settings uses them for any cartridge, but not with
+the ECS.
 
-- The original images win whenever both are present.
+- With **Automatic**, the original images win whenever both are present.
+- The check for jumps and calls also reads data, so it can refuse a program that would
+  run. **Always open** starts it.
 - Hardcore, Ranked and Verify are refused with the open firmware. The board
   status and the diagnostic log say that it is in use.
 - Saved states of the original and of the open firmware do not mix.

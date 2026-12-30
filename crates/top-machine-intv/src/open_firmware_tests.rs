@@ -101,7 +101,7 @@ fn homebrew_boots_and_draws_with_the_open_graphics_rom() {
     for model in [Model::MasterComponent, Model::Sears, Model::IntellivisionII] {
         for video in [VideoStandard::Ntsc, VideoStandard::Pal] {
             let cartridge = plug(words());
-            assert!(starts_here(|address| cartridge.read(address)));
+            assert!(starts_here(model, |address| cartridge.read(address)));
             let mut machine = start(profile(model, video), Some(cartridge));
             assert!(machine.board().firmware().is_open());
 
@@ -233,7 +233,9 @@ fn a_reset_in_the_middle_of_a_game_starts_it_again() {
     ]);
     let mut machine = start(BoardProfile::default(), Some(plug(program)));
     run_until(&mut machine, START);
+    let deadline = machine.board().cycles() + 10 * FRAME;
     while machine.board().ram().read_system(0x151) < 3 {
+        assert!(machine.board().cycles() < deadline, "no interrupts");
         machine.step();
     }
     // Back in the loop, with the picture on: the STIC takes no writes until

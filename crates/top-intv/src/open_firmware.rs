@@ -92,6 +92,8 @@
 //!
 //!   All at <http://wiki.intellivision.us/>.
 
+use crate::profile::Model;
+
 /// Words in the Executive's socket.
 const EXECUTIVE_WORDS: usize = 0x1000;
 /// Bytes in the graphics ROM's socket.
@@ -276,29 +278,31 @@ pub static EXECUTIVE: [u16; EXECUTIVE_WORDS] = {
 /// `read` returns the word at an address the cartridge answers.
 ///
 /// The cartridge needs boot ROM or a header with code after the title, and no
-/// `JSR R5` or plain jump into the firmware ROMs other than to the reset and
-/// the interrupt return. The search also covers data, so it can refuse a
-/// program by accident. It does not see computed calls, pages that are not
-/// mapped at power-on, or calls that link through R4 or R6: their words, 4 and
-/// a small number, are common in data. Nor does it see calls into the extension
-/// ROM of an Intellivision II at `$0400`, where other consoles can have
-/// cartridge code.
+/// direct jump or call into the console's firmware ROMs other than to the
+/// reset and the interrupt return. On an Intellivision II they include the
+/// extension ROM at `$0400`, where other consoles can have cartridge code.
+///
+/// The search also covers data, so it can refuse a program by accident. It
+/// does not see computed calls or pages that are not mapped at power-on.
 #[must_use]
-pub fn starts_here(read: impl Fn(u16) -> Option<u16>) -> bool {
+pub fn starts_here(model: Model, read: impl Fn(u16) -> Option<u16>) -> bool {
     let boot_rom = [0x7000, 0x4800]
         .into_iter()
         .any(|address| read(address).is_some_and(|word| (1..0x400).contains(&word)));
     // The processor decodes ten bits of a word.
     let decle = |address| read(address).map(|word| word & 0x3ff);
+    let firmware = |target| match target {
+        0x0400..=0x04ff => model.has_extension(),
+        0x1001..=0x1013 | 0x1015..=0x1fff | 0x3000..=0x37ff => true,
+        _ => false,
+    };
+    // Bits 9:8 of the second word choose the link register and bits 1:0 the
+    // interrupt enable. Neither changes the target.
     let calls_firmware = (0..=0xfffd_u16).any(|address| {
         decle(address) == Some(0x0004)
             && decle(address + 1)
-                .filter(|high| high & 0x0100 != 0)
                 .zip(decle(address + 2))
-                .is_some_and(|(high, low)| {
-                    let target = ((high & 0x00fc) << 8) | low;
-                    matches!(target, 0x1001..=0x1013 | 0x1015..=0x1fff | 0x3000..=0x37ff)
-                })
+                .is_some_and(|(high, low)| firmware(((high & 0x00fc) << 8) | low))
     });
     let title_code = title_code(&read).is_some_and(|word| word & 0x3ff != 0);
     (boot_rom || title_code) && !calls_firmware

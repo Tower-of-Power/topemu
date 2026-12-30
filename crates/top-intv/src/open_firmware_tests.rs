@@ -4,7 +4,10 @@
 
 use alloc::{vec, vec::Vec};
 
-use crate::open_firmware::{EXECUTIVE, GROM, starts_here};
+use crate::{
+    open_firmware::{EXECUTIVE, GROM, starts_here},
+    profile::Model,
+};
 
 fn card(number: usize) -> &'static [u8] {
     &GROM[number * 8..][..8]
@@ -72,22 +75,26 @@ fn shapes_follow_their_description() {
     }
 }
 
+fn starts_on(model: Model, base: u16, image: &[u16]) -> bool {
+    starts_here(model, |address| {
+        let offset = address.checked_sub(base)?;
+        image.get(usize::from(offset)).copied()
+    })
+}
+
+/// A cartridge at `$5000` that starts on the stub, with `code` in it.
+fn header(code: &[u16]) -> Vec<u16> {
+    let mut image = vec![0; 0x40];
+    // An empty title at $5014 and code after it: MOVR R5, R7.
+    image[0xa..0xd].copy_from_slice(&[0x14, 0x50, 0x03c0]);
+    image[0x14..0x17].copy_from_slice(&[126, 0, 0x00af]);
+    image[0x20..0x20 + code.len()].copy_from_slice(code);
+    image
+}
+
 #[test]
 fn only_a_cartridge_that_needs_no_stock_code_starts_here() {
-    let starts = |base: u16, image: &[u16]| {
-        starts_here(|address| {
-            let offset = address.checked_sub(base)?;
-            image.get(usize::from(offset)).copied()
-        })
-    };
-    let header = |code: &[u16]| {
-        let mut image = vec![0; 0x40];
-        // An empty title at $5014 and code after it: MOVR R5, R7.
-        image[0xa..0xd].copy_from_slice(&[0x14, 0x50, 0x03c0]);
-        image[0x14..0x17].copy_from_slice(&[126, 0, 0x00af]);
-        image[0x20..0x20 + code.len()].copy_from_slice(code);
-        image
-    };
+    let starts = |base, image: &[u16]| starts_on(Model::MasterComponent, base, image);
     assert!(!starts(0x5000, &[]));
     assert!(starts(0x5000, &header(&[])));
     // Without code after the title the Executive has to run the game.
@@ -107,34 +114,61 @@ fn only_a_cartridge_that_needs_no_stock_code_starts_here() {
         assert!(!starts(0x5000, &broken), "{at:#x} {words:x?}");
     }
 
-    for (code, starts_on_stub) in [
-        // JSR R5, $1ABC and J $1ABC.
-        ([0x0004, 0x0118, 0x02bc], false),
-        ([0x0004, 0x0318, 0x02bc], false),
-        // JSRE and JSRD set the interrupt enable on the way.
-        ([0x0004, 0x0119, 0x02bc], false),
-        ([0x0004, 0x011a, 0x02bc], false),
-        // The upper bits of a word do not reach the decoder.
-        ([0xfc04, 0xfd18, 0xfebc], false),
-        // JSR R5, $36A8: the graphics ROM also holds Executive code.
-        ([0x0004, 0x0134, 0x02a8], false),
-        // J $1014, the interrupt return, and J $1000, the reset.
-        ([0x0004, 0x0310, 0x0014], true),
-        ([0x0004, 0x0310, 0x0000], true),
-        // JSR R5, $5ABC, JSR R5, $2000 and JSR R5, $3800.
-        ([0x0004, 0x0158, 0x02bc], true),
-        ([0x0004, 0x0120, 0x0000], true),
-        ([0x0004, 0x0138, 0x0000], true),
-    ] {
-        let image = header(&code);
-        assert_eq!(starts(0x5000, &image), starts_on_stub, "{code:x?}");
-    }
-
     // Boot ROM needs no header, but it must hold an instruction.
     for base in [0x7000, 0x4800] {
         assert!(starts(base, &[0x0002, 0x0017]));
         assert!(!starts(base, &[0x0000, 0x0017]));
         assert!(!starts(base, &[0x0400, 0x0017]));
         assert!(!starts(base, &[0x0004, 0x0118, 0x02bc]));
+    }
+}
+
+#[test]
+fn every_direct_jump_into_the_stock_code_counts() {
+    const CONSOLES: [Model; 3] = [Model::MasterComponent, Model::Sears, Model::IntellivisionII];
+    let none: &[Model] = &[];
+    let all = &CONSOLES[..];
+    // Only the Intellivision II has ROM at $0400-$04FF.
+    let others = &CONSOLES[..2];
+    // The link register R4, R5, R6 or none, and the interrupt enable left
+    // alone, set or cleared: JSR, JSRE, JSRD, J, JE and JD.
+    for link in 0..4 {
+        for interrupts in 0..3 {
+            for (target, consoles) in [
+                (0x1001, none),
+                (0x1abc, none),
+                (0x1fff, none),
+                // The graphics ROM also holds Executive code.
+                (0x3000, none),
+                (0x36a8, none),
+                (0x37ff, none),
+                (0x0400, others),
+                (0x0423, others),
+                (0x04ff, others),
+                (0x0500, all),
+                // The reset and the interrupt return.
+                (0x1000, all),
+                (0x1014, all),
+                (0x2000, all),
+                (0x3800, all),
+                (0x5abc, all),
+            ] {
+                let high = (link << 8) | ((target >> 8) & 0xfc) | interrupts;
+                let code = [0x0004, high, target & 0x3ff];
+                for model in CONSOLES {
+                    let starts = starts_on(model, 0x5000, &header(&code));
+                    assert_eq!(starts, consoles.contains(&model), "{model:?} {code:x?}");
+                }
+            }
+        }
+    }
+    // JSR R4, $1ABC and JSR R6, $1ABC as words, and JSR R5, $1ABC with upper
+    // bits, which do not reach the decoder.
+    for code in [
+        [0x0004, 0x0018, 0x02bc],
+        [0x0004, 0x0218, 0x02bc],
+        [0xfc04, 0xfd18, 0xfebc],
+    ] {
+        assert!(!starts_on(Model::MasterComponent, 0x5000, &header(&code)));
     }
 }
