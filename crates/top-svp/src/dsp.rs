@@ -427,6 +427,25 @@ fn countdown(next: u64, before: u64, left: u8) -> (u8, u64) {
 }
 
 impl Svp<'_> {
+    /// The word PC whose fetch starts on the next clock. Sample only after
+    /// same-edge host effects. A grant retry is already inside the instruction.
+    #[must_use]
+    pub const fn instruction_start(&self) -> Option<u16> {
+        let interrupt = self.s.st & IE != 0 && self.s.pending & 7 != 0;
+        match self.s.pipe.phase {
+            Phase::Boundary if !self.s.halted && !interrupt => Some(self.s.pc),
+            Phase::Reset
+            | Phase::Boundary
+            | Phase::Opcode
+            | Phase::Extension
+            | Phase::Speculate
+            | Phase::ProgramData
+            | Phase::Execute
+            | Phase::Write
+            | Phase::Delay => None,
+        }
+    }
+
     /// Service the next DSP edge only if it is before the exclusive MD tick
     /// bound. The grant function arbitrates a physical ROM/DRAM effect on
     /// that edge. On denial the phase retries at the next DSP edge with no

@@ -21,16 +21,22 @@ enum Target<'a> {
     Snes(&'a mut dyn top_core::snes::DebugObserver),
 }
 
-pub(super) struct SharedObserver<'a>(Target<'a>, bool);
+pub(super) struct SharedObserver<'a>(Target<'a>, bool, Option<super::svp::Rules<'a>>);
 
 impl<'a> SharedObserver<'a> {
     pub(super) fn new(base: &'a mut dyn Collectors) -> Self {
         let raster = base.wants_vdp_raster();
-        Self(Target::Md(base), raster)
+        Self(Target::Md(base), raster, None)
+    }
+
+    pub(super) fn with_svp(base: &'a mut dyn Collectors, rules: super::svp::Rules<'a>) -> Self {
+        let mut observer = Self::new(base);
+        observer.2 = Some(rules);
+        observer
     }
 
     pub(super) fn snes(obs: &'a mut dyn top_core::snes::DebugObserver) -> Self {
-        Self(Target::Snes(obs), false)
+        Self(Target::Snes(obs), false, None)
     }
 }
 
@@ -237,7 +243,18 @@ impl Observer for SharedObserver<'_> {
 
     fn apply(&mut self, _: u16, _: &top_core::Apply) {}
     fn event(&mut self, _: u8, _: &top_core::Event) {}
+    fn wants_svp_probes(&self) -> bool {
+        self.2.is_some()
+    }
     fn probe(&mut self, event: &ProbeEvent, resumed: bool) -> Flow<Matches> {
+        if let Some(matches) = self.2.and_then(|rules| {
+            rules.probe(event, |detail| match detail {
+                top_host_api::StopDetail::Instruction { .. } => MdDebugReason::Breakpoint,
+                _ => MdDebugReason::InstructionStep,
+            })
+        }) {
+            return matches;
+        }
         match &mut self.0 {
             Target::Md(base) => base.probe(event, resumed),
             Target::Snes(_) => Flow::Continue,

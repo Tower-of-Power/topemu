@@ -8,6 +8,11 @@ pub use stage::Stage;
 pub trait Hooks: Copy {
     type Guard;
     const OBSERVED: bool = false;
+    /// Only armed inspection can split an SVP clock into instruction probes.
+    /// Play and profiling hooks erase the single-clock path.
+    fn wants_svp_probes(self) -> bool {
+        false
+    }
     /// Compile-time gate for VDP FIFO/DMA telemetry (`vdp_fifo`). Plain
     /// Play instantiates `()` hooks, so every call site is erased.
     const VDP_DMA_FIFO: bool = false;
