@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Opt-in NGCD physical evidence and ordered CPU and DMA writers (ADR-0084).
-//! The provenance control arms both histories. Fetches use a bounded prefix,
+//! CDL, trace, profiling and provenance share the bounded fetch prefix,
 //! while writers keep rolling after that prefix fills. Only the observer's
 //! rewindable journal sees discovery. Fold its accepted writes once at T.
 //! DMA uses the same event time as `CdDma`. One start is atomic. Keep
@@ -9,21 +9,26 @@
 //! Decoder publications use raw stream byte addresses (LBA × 2352) when
 //! known. A buffer clear or audio block has no data-sector address.
 
+mod overlays;
+
 use super::{Grid, debug::STORAGE};
 use crate::{
-    ProvenanceRecorder, ProvenanceSlot,
+    OverlayHistory, ProvenanceRecorder, ProvenanceSlot,
     debug::neo::{NEO_M68K, NEO_M68K_SPACE, NEO_Z80, NEO_Z80_SPACE},
     evidence::{self, Fragment, Sample, Stage},
+    neogeo::mapping,
 };
-use alloc::{boxed::Box, collections::VecDeque};
+use alloc::{boxed::Box, collections::VecDeque, sync::Arc, vec::Vec};
+use core::cell::OnceCell;
 use core::num::NonZeroU8;
 use top_core::{InputKind, ProbeEvent, Rewind, Time, ngcd::NgcdDebugMemory, observe::DecodeEvent};
 use top_host_api::{
-    AddressSpace, DebugError,
+    AddressSpace, CdlConfig, DebugError, NgcdOverlays, TraceCpuMask,
     evidence::{
-        ContinuitySegment, EvidenceBacking, EvidenceKind, EvidencePlane, EvidenceRecord,
-        EvidenceView, InstructionMapping, MAX_BYTES, MAX_RECORDS, OccurrenceId, PhysicalEvidence,
-        PhysicalSpan, ProducerDescriptor, ProducerId, ProducerKind, StoreDescriptor, StoreId,
+        ContinuitySegment, EvidenceBacking, EvidenceCut, EvidenceImage, EvidenceKind,
+        EvidenceOrigin, EvidencePlane, EvidenceRecord, EvidenceView, InstructionMapping, MAX_BYTES,
+        MAX_RECORDS, OccurrenceId, PhysicalEvidence, PhysicalSpan, ProducerDescriptor, ProducerId,
+        ProducerKind, StoreDescriptor, StoreId,
     },
     provenance::{
         MAX_PROVENANCE_RECORDS, ProvenanceConfig, ProvenanceView, TransferContext, TransferInput,
@@ -130,17 +135,26 @@ const PLANES: [EvidencePlane; PLANE_COUNT] = {
 // A full upstream ring covers every queryable writer even after a long
 // field. Budget for the live ring and both ADR-0013 checkpoints.
 const WRITES: usize = MAX_PROVENANCE_RECORDS;
-const ROWS: usize = Stage::MAX_ROWS
-    .saturating_sub(3 * WRITES + MAX_PROVENANCE_RECORDS + ProvenanceRecorder::MAX_PASS_TRANSFERS);
+// Include the filtered freeze, generation sidecar and two CPU start indexes.
+// The immutable system ROM pin belongs to the ADR-0085 interchange budget.
+const ROWS: usize = 14_000;
+const _: () = assert!(ROWS <= Stage::MAX_ROWS);
 const _: () = assert!(
-    3 * WRITES + ROWS + MAX_PROVENANCE_RECORDS + ProvenanceRecorder::MAX_PASS_TRANSFERS + 32
+    3 * WRITES + 2 * ROWS + MAX_PROVENANCE_RECORDS + ProvenanceRecorder::MAX_PASS_TRANSFERS + 32
         <= MAX_RECORDS
 );
 const _: () = assert!(
     3 * WRITES * size_of::<TransferInput>()
-        + ROWS * (size_of::<EvidenceRecord>() + size_of::<evidence::Boundary>())
+        + ROWS
+            * (2 * size_of::<EvidenceRecord>()
+                + size_of::<evidence::Boundary>()
+                + 2 * size_of::<EvidenceOrigin>()
+                + size_of::<overlays::Writer>()
+                + 2 * size_of::<(u64, usize)>()
+                + size_of::<(u64, PhysicalSpan)>())
+        + OverlayHistory::MAX_PAYLOAD_BYTES
         + ProvenanceRecorder::MAX_PAYLOAD_BYTES
-        + 64 * 1024
+        + 512 * 1024
         <= MAX_BYTES
 );
 
@@ -152,7 +166,18 @@ fn range(span: PhysicalSpan, logical: Option<u64>) -> TransferRange {
     }
 }
 
+struct Pins {
+    records: Vec<EvidenceRecord>,
+    origins: Vec<EvidenceOrigin>,
+    rom: [EvidenceImage; 1],
+}
+
 struct Journal {
+    images: overlays::Images,
+    writers: Vec<overlays::Writer>,
+    pins: OnceCell<Pins>,
+    decoder: mapping::Shadow,
+    missed_write: Option<usize>,
     stage: Stage<'static>,
     writes: VecDeque<TransferInput>,
     dropped: u64,
@@ -160,8 +185,13 @@ struct Journal {
 }
 
 impl Journal {
-    fn new() -> Result<Self, DebugError> {
+    fn new(segment: ContinuitySegment, ordinal: u64) -> Result<Self, DebugError> {
         Ok(Self {
+            images: overlays::Images::new(segment, ordinal)?,
+            pins: OnceCell::new(),
+            decoder: mapping::Shadow::default(),
+            missed_write: None,
+            writers: Vec::with_capacity(ROWS),
             stage: Stage::new(&PRODUCERS, &STORES, &PLANES, ROWS)?,
             writes: VecDeque::with_capacity(WRITES),
             evicted: 0,
@@ -175,6 +205,24 @@ impl Journal {
             self.evicted = self.evicted.saturating_add(1);
         }
         self.writes.push_back(*input);
+    }
+
+    fn miss(&mut self, before: usize, key: top_host_api::evidence::EvidenceKey) {
+        if self.missed_write.is_some() {
+            return;
+        }
+        // Invalidate before the entire atomic DMA, including any
+        // strobes that fitted before the journal filled.
+        let partial = self
+            .stage
+            .staged()
+            .iter()
+            .rev()
+            .take_while(|r| {
+                key.producer == DMA && r.part.event.producer == DMA && r.part.event.at == key.at
+            })
+            .count();
+        self.missed_write = Some(before - partial);
     }
 
     fn extend_dma(&mut self, input: &TransferInput) -> bool {
@@ -210,6 +258,14 @@ impl Journal {
         for cpu in [MAIN, SOUND] {
             self.stage.source(cpu).unwrap().finish(cut);
         }
+        self.pins = OnceCell::new();
+        self.images.retain(
+            &self.stage,
+            self.writes.make_contiguous(),
+            &self.writers,
+            self.missed_write.take(),
+        );
+        self.writers.clear();
         slot.account_evicted_prefix(self.evicted, self.writes.len())?;
         slot.begin(slot.cut(), &Grid)?
             .ok_or(DebugError::Unavailable)?
@@ -223,6 +279,9 @@ impl Journal {
 
 #[derive(Clone)]
 pub(crate) struct Mark {
+    writers: usize,
+    decoder: mapping::Shadow,
+    missed_write: Option<usize>,
     stage: evidence::Mark,
     writes: VecDeque<TransferInput>,
     dropped: u64,
@@ -231,6 +290,11 @@ pub(crate) struct Mark {
 
 pub(crate) struct Capture {
     slot: ProvenanceSlot<'static>,
+    ordinal: u64,
+    provenance: bool,
+    analysis: bool,
+    access: Option<Arc<()>>,
+    stopped: Option<Box<NgcdOverlays>>,
     journal: Option<Box<Journal>>,
 }
 
@@ -241,6 +305,11 @@ impl Capture {
         Self {
             slot: ProvenanceSlot::new(view, cut).expect("validated dictionary"),
             journal: None,
+            analysis: false,
+            ordinal: 0,
+            provenance: false,
+            access: None,
+            stopped: None,
         }
     }
 
@@ -251,19 +320,136 @@ impl Capture {
     pub(crate) fn disable(&mut self) {
         self.slot.set_config(None).expect("disable capture");
         self.journal = None;
+        self.analysis = false;
+        self.provenance = false;
+        self.access = None;
+        self.stopped = None;
+    }
+
+    fn attach(&mut self) -> Result<(), DebugError> {
+        let segment = self
+            .slot
+            .recorder()
+            .ok_or(DebugError::Unavailable)?
+            .segment();
+        self.journal = Some(Box::new(Journal::new(segment, self.ordinal)?));
+        self.access = Some(Arc::new(()));
+        self.stopped = None;
+        Ok(())
+    }
+
+    pub(super) fn analysis(
+        &mut self,
+        cut: Time,
+        enabled: bool,
+        restart: bool,
+    ) -> Result<(), DebugError> {
+        self.analysis = enabled;
+        if enabled && !self.enabled() {
+            self.slot.advance_disabled_cut(cut);
+            self.slot.set_config(Some(ProvenanceConfig::default()))?;
+            self.attach()?;
+        } else if restart {
+            self.slot.discontinuity(cut)?;
+            self.attach()?;
+        } else if !enabled && !self.provenance && self.enabled() {
+            // Keep the last immutable selection available after cdl.stop.
+            self.stopped = Some(Box::new(self.overlays()?));
+            self.journal = None;
+            self.slot.set_config(None)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn sync(&mut self, cut: Time) {
-        if self.slot.cut() != cut {
+        if self.enabled() && self.slot.cut() != cut {
             self.reset(cut);
+        } else {
+            self.slot.advance_disabled_cut(cut);
         }
     }
 
     pub(crate) fn reset(&mut self, cut: Time) {
-        if self.slot.discontinuity(cut).is_err() {
+        self.stopped = None;
+        self.access = None;
+        if self.slot.discontinuity(cut).is_err() || (self.enabled() && self.attach().is_err()) {
             self.disable();
-        } else if self.enabled() {
-            self.journal = Some(Box::new(Journal::new().expect("validated dictionary")));
+        }
+    }
+
+    pub(super) fn overlays(&self) -> Result<NgcdOverlays, DebugError> {
+        if let Some(history) = &self.stopped {
+            return Ok((**history).clone());
+        }
+        let journal = self.journal.as_ref().ok_or(DebugError::Unavailable)?;
+        journal
+            .images
+            .snapshot(self.slot.cut(), journal.stage.view()?.dropped)
+    }
+
+    pub(super) fn freeze(
+        &self,
+        config: CdlConfig,
+        rom: &[u8],
+        symbol_revision: u64,
+    ) -> Result<EvidenceCut<'_>, DebugError> {
+        let journal = self.journal.as_ref().ok_or(DebugError::Unavailable)?;
+        let pins = journal.pins.get_or_init(|| {
+            let count = journal.stage.staged().len();
+            let mut records = Vec::with_capacity(count);
+            let mut origins = Vec::with_capacity(count);
+            let selected = journal
+                .stage
+                .staged()
+                .iter()
+                .copied()
+                .zip(journal.images.origins.iter().copied())
+                .filter(|(row, _)| match row.part.event.producer {
+                    MAIN => config.cpus.contains(TraceCpuMask::M68K),
+                    SOUND => config.cpus.contains(TraceCpuMask::Z80),
+                    _ => true,
+                });
+            for (record, origin) in selected {
+                records.push(record);
+                origins.push(origin);
+            }
+            Pins {
+                records,
+                origins,
+                rom: [EvidenceImage {
+                    store: overlays::ROM,
+                    generation: 0,
+                    writable: false,
+                    bytes: Arc::from(rom),
+                    labels: Arc::from([]),
+                }],
+            }
+        });
+        let cut = self.slot.cut();
+        Ok(EvidenceCut {
+            view: EvidenceView::new(
+                &PRODUCERS,
+                &STORES,
+                &PLANES,
+                &pins.records,
+                journal.stage.view()?.dropped,
+            )?,
+            cut,
+            mapping_revision: cut.edge,
+            symbol_revision,
+            origins: &pins.origins,
+            images: &pins.rom,
+            access: Arc::downgrade(self.access.as_ref().ok_or(DebugError::Unavailable)?),
+        })
+    }
+
+    pub(crate) fn decoder(&mut self) -> Option<&mut mapping::Shadow> {
+        Some(&mut self.journal.as_mut()?.decoder)
+    }
+
+    pub(crate) fn qualify(&self, stage: &mut crate::debug::neo_analysis::Stage) {
+        if let Some(journal) = &self.journal {
+            stage.qualify(|cpu, edge| journal.images.mapping(&journal.stage, cpu, edge));
         }
     }
 
@@ -271,6 +457,9 @@ impl Capture {
         let journal = self.journal.as_mut()?;
         Some(Mark {
             stage: journal.stage.mark(),
+            decoder: journal.decoder.clone(),
+            writers: journal.writers.len(),
+            missed_write: journal.missed_write,
             writes: journal.writes.clone(),
             evicted: journal.evicted,
             dropped: journal.dropped,
@@ -280,6 +469,9 @@ impl Capture {
     pub(crate) fn rewind(&mut self, mark: &Mark) {
         let journal = self.journal.as_mut().unwrap();
         journal.stage.rewind(&mark.stage);
+        journal.writers.truncate(mark.writers);
+        journal.decoder.clone_from(&mark.decoder);
+        journal.missed_write = mark.missed_write;
         journal.writes.clear();
         journal.writes.extend(mark.writes.iter().copied());
         journal.evicted = mark.evicted;
@@ -342,6 +534,7 @@ impl Capture {
             return;
         };
         let event = first.part.event;
+        let before = journal.stage.staged().len();
         let mut source = journal.stage.source(event.producer).unwrap();
         let fragment = |row: EvidenceRecord| {
             let EvidenceKind::Cycle { status, .. } = row.kind else {
@@ -381,6 +574,7 @@ impl Capture {
         if dma {
             pc = journal.stage.source(MAIN).unwrap().open_pc();
         }
+        let admitted = journal.stage.staged().len() != before;
         journal.dropped = journal.dropped.saturating_add(skipped);
         for (i, row) in parts.iter().enumerate() {
             let EvidenceBacking::Physical(span) = row.backing else {
@@ -392,6 +586,16 @@ impl Capture {
                 (true, Some(_)) => TransferKind::DmaCopy,
                 (true, None) => TransferKind::DmaFill,
             };
+            if admitted {
+                journal.writers.push(overlays::Writer {
+                    index: before + i,
+                    kind,
+                    pc: pc.map(u64::from),
+                    source: origin.map(|(span, _)| span),
+                });
+            } else {
+                journal.miss(before, key);
+            }
             let input = TransferInput {
                 producer: event.producer,
                 at: event.at,
@@ -453,30 +657,43 @@ impl Capture {
             return;
         };
         // The kernel restores the entry mark on error, so keep the prefix.
-        if retained && journal.retain(&mut self.slot, cut).is_err() {
-            self.reset(cut);
+        if retained {
+            if journal.retain(&mut self.slot, cut).is_err() {
+                self.reset(cut);
+            } else if let Some(last) = journal.images.last_ordinal() {
+                self.ordinal = last;
+            }
         }
     }
 }
 
 impl TransferProvenance for Capture {
     fn config(&self) -> Option<ProvenanceConfig> {
-        self.slot.config()
+        self.slot.config().filter(|_| self.provenance)
     }
 
     fn set_config(&mut self, config: Option<ProvenanceConfig>) -> Result<(), DebugError> {
-        self.slot.set_config(config)?;
-        self.journal = config.map(|_| Journal::new().map(Box::new)).transpose()?;
-        Ok(())
+        if config.is_none() && !self.analysis {
+            self.disable();
+            return Ok(());
+        }
+        self.slot.set_config(Some(config.unwrap_or_default()))?;
+        self.provenance = config.is_some();
+        self.attach()
     }
 
     fn clear(&mut self) -> Result<(), DebugError> {
+        if !self.provenance {
+            return Err(DebugError::Unavailable);
+        }
         self.slot.clear()?;
-        self.journal = Some(Box::new(Journal::new()?));
-        Ok(())
+        self.attach()
     }
 
     fn view(&self) -> Result<ProvenanceView<'_>, DebugError> {
+        if !self.provenance {
+            return Err(DebugError::Unavailable);
+        }
         self.slot.view()
     }
 }

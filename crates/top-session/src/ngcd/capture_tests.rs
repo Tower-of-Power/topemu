@@ -71,6 +71,10 @@ fn provenance(session: &NgcdSession) -> ProvenanceView<'_> {
     session.transfer_provenance().unwrap().view().unwrap()
 }
 
+fn overlays(session: &NgcdSession) -> top_host_api::NgcdOverlays {
+    session.ngcd_ext().unwrap().ngcd_overlays().unwrap()
+}
+
 fn span(id: u16, start: u64, len: u64) -> PhysicalSpan {
     PhysicalSpan {
         store: StoreId(id),
@@ -219,6 +223,7 @@ fn retained_upload_stop_and_resume_match_uninterrupted_capture() {
     split.clear_rule(rule).unwrap();
     assert_eq!(debug_field(&mut split, &mut resumed), RunOutcome::FrameDone);
     assert_eq!(evidence(&split).records(), evidence(&direct).records());
+    assert_eq!(overlays(&split), overlays(&direct));
     assert_eq!(evidence(&split).dropped, evidence(&direct).dropped);
     assert_eq!(provenance(&split).records(), provenance(&direct).records());
     assert_eq!(
@@ -247,12 +252,16 @@ fn load_edit_clear_and_disable_break_capture_continuity() {
         RunOutcome::FrameDone
     );
     let segment = provenance(&session).segment();
+    let previous = overlays(&session);
+    assert_eq!(previous.segment, segment);
+    assert!(!previous.images.is_empty());
     session
         .load_state(StateContext::SameBinary, StateSource::Bytes(&initial))
         .unwrap();
     assert_ne!(provenance(&session).segment(), segment);
     assert!(provenance(&session).records().is_empty());
     assert!(evidence(&session).records().is_empty());
+    assert!(overlays(&session).images.is_empty());
     let segment = provenance(&session).segment();
     session.edit_memory(Z80_RAM, 0x20, &[0x34]).unwrap();
     assert_ne!(provenance(&session).segment(), segment);
@@ -319,6 +328,14 @@ fn writer_ring_keeps_rolling_after_fetch_overflow_and_withdraws_ties() {
     }
     capture.finish(Time::ngcd(40_128), true);
     assert!(capture.read().unwrap().dropped > 0);
+    let images = capture.overlays().unwrap();
+    assert!(images.evicted > 0);
+    assert!(images.lost_continuity);
+    assert!(images.images.iter().all(|i| i.active.is_empty()));
+    assert!(images.images.windows(2).all(|pair| {
+        pair[0].generation.digest == pair[1].generation.digest
+            && pair[0].generation.occurrence.ordinal < pair[1].generation.occurrence.ordinal
+    }));
     let history = capture.view().unwrap();
     assert_eq!(history.counters().total_recorded, 40_129);
     assert_eq!(
@@ -501,6 +518,25 @@ fn dma_stop_retains_only_the_committed_start_then_replays_once() {
         .unwrap();
     let stop = stop_of(debug_field(&mut split, &mut resumed));
     let prefix = provenance(&split);
+    let images = overlays(&split);
+    let dma = images
+        .images
+        .iter()
+        .find(|i| i.event.producer == ProducerId(2))
+        .unwrap();
+    assert_eq!(dma.span, span(2, 0x400, 4));
+    assert_eq!(dma.bytes, [0xab, 0xcd, 0xab, 0xcd]);
+    assert_eq!(dma.writer, Some(TransferKind::DmaFill));
+    assert_eq!(
+        prefix.records()[1].destination.generation,
+        Some(dma.generation.occurrence)
+    );
+    assert!(
+        images
+            .images
+            .iter()
+            .all(|i| i.event.at.edge < split.cut().edge)
+    );
     assert_eq!(prefix.records(), &provenance(&direct).records()[..2]);
     assert_eq!(prefix.records()[1].at, stop.at);
     assert!(stop.at.edge < prefix.cut().edge);
@@ -521,7 +557,14 @@ fn dma_stop_retains_only_the_committed_start_then_replays_once() {
         provenance(&direct).counters()
     );
     assert_eq!(evidence(&split).records(), evidence(&direct).records());
+    assert_eq!(overlays(&split), overlays(&direct));
     assert_eq!(evidence(&split).dropped, evidence(&direct).dropped);
+    let history = overlays(&split);
+    for store in [2, 4, 5, 6, 7, 8] {
+        assert!(history.images.iter().any(|i| i.span.store == StoreId(store)
+            && i.event.producer == ProducerId(2)
+            && i.generation.digest.is_some()));
+    }
     assert_observation_left_the_run_alone(split, &resumed, dma_fixture(), 1);
 }
 
@@ -732,6 +775,14 @@ fn skipped_program_write_blocks_only_the_overwritten_source() {
         [0x12, 0x34, 0x56, 0x78]
     );
 
+    let images = overlays(&session);
+    assert!(images.lost_continuity);
+    assert!(
+        images
+            .images
+            .iter()
+            .all(|i| i.event.producer != ProducerId(2))
+    );
     let history = provenance(&session);
     assert_eq!(history.counters().dropped, 1);
     assert_eq!(history.counters().evicted, 0);
@@ -750,6 +801,90 @@ fn skipped_program_write_blocks_only_the_overwritten_source() {
     assert_eq!(known.hops[1].queried, span(2, 0x8_0002, 2));
     assert_eq!(known.hops[2].queried, span(2, 0x402, 2));
     assert_eq!(known.hops[2].record.kind, TransferKind::CpuWrite);
+}
+
+#[test]
+fn queued_opcode_selects_the_sampled_generation_after_replacement_and_replay() {
+    use super::super::capture::Capture;
+    use top_core::observe::DecodeEvent;
+    use top_host_api::{
+        evidence::{CycleRole, CycleStatus, EvidenceKey, EvidencePart, EvidenceRecord, Size},
+        provenance::TransferProvenance,
+    };
+    let mut capture = Capture::new(Time::ngcd(0));
+    capture
+        .set_config(Some(ProvenanceConfig::default()))
+        .unwrap();
+    let cycle = |edge, kind, address, data| EvidenceRecord {
+        part: EvidencePart {
+            event: EvidenceKey {
+                producer: ProducerId(0),
+                at: Time::ngcd(edge),
+                ordinal: 0,
+            },
+            byte: 0,
+        },
+        logical: address,
+        kind: EvidenceKind::Cycle {
+            kind,
+            status: CycleStatus::Ok,
+            role: if kind == CycleKind::Fetch {
+                CycleRole::Opcode
+            } else {
+                CycleRole::Data
+            },
+        },
+        backing: EvidenceBacking::Physical(span(2, address, 2)),
+        size: Size::Word,
+        data,
+    };
+    capture.cycle(0, &[cycle(1, CycleKind::Fetch, 0x400, 0x0170)]);
+    capture.cycle(1, &[cycle(2, CycleKind::Fetch, 0x402, 0x754e)]);
+    capture.finish(Time::ngcd(3), true);
+    let initial = capture.overlays().unwrap();
+    let first = initial.images[0].generation;
+    let mark = capture.mark().unwrap();
+    let replace = |capture: &mut Capture, value| {
+        capture.cycle(2, &[cycle(3, CycleKind::Write, 0x400, value)]);
+        capture.probe(&top_core::ProbeEvent::Insn {
+            master: 0,
+            pc: 0x400,
+            at: 4,
+        });
+        capture.decode(
+            Time::ngcd(4),
+            DecodeEvent::M68kWord {
+                address: 0x400,
+                word: 0x7001,
+            },
+        );
+    };
+    replace(&mut capture, 0x0370);
+    capture.rewind(&mark);
+    assert_eq!(capture.overlays().unwrap(), initial);
+    replace(&mut capture, 0x0270);
+    capture.finish(Time::ngcd(5), true);
+    let images = capture.overlays().unwrap();
+    assert_eq!(images.images.len(), 3);
+    assert!(images.images[0].active.is_empty());
+    assert_eq!(images.images[2].bytes, [0x70, 2]);
+    assert_eq!(images.images[2].generation.occurrence.ordinal, 3);
+    assert_ne!(images.images[2].generation.digest, first.digest);
+    let frozen = capture.freeze(CdlConfig::default(), &[], 0).unwrap();
+    assert_eq!(
+        frozen.origins.last().unwrap().generation,
+        Some(first.occurrence.ordinal)
+    );
+    assert_eq!(frozen.origins.last().unwrap().mapping_revision, Some(1));
+    let access = frozen.access;
+    capture.clear().unwrap();
+    assert_eq!(access.strong_count(), 0);
+    capture.cycle(3, &[cycle(5, CycleKind::Write, 0x400, 0x0170)]);
+    capture.finish(Time::ngcd(6), true);
+    let after = capture.overlays().unwrap();
+    assert_ne!(after.segment, initial.segment);
+    assert!(after.images[0].generation.occurrence.ordinal > 3);
+    assert_eq!(after.images[0].generation.digest, first.digest);
 }
 
 fn video_guest() -> NgcdSession {

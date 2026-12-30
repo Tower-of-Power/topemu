@@ -745,6 +745,9 @@ impl Observer for NeoObserver {
         }
         if let Some(capture) = &mut self.ngcd {
             capture.decode(at, event);
+            if let Some(part) = capture.decoder().and_then(|decoder| decoder.decode(event)) {
+                self.stage.decoded(at, &part);
+            }
         }
     }
 
@@ -826,13 +829,19 @@ impl Observer for NeoObserver {
                 };
                 let pc = pc & cpu.mask();
                 self.pcs[usize::from(master)] = Some(pc);
-                if let Some(cart) = &mut self.cart {
-                    let profile = self.stage.cart_start(cpu, pc, at);
-                    cart.shadow.start(master, pc, at, profile);
+                // Video attribution can run alongside generation-aware tracing.
+                if let Some(cd) = self.video.as_mut().and_then(|video| video.cd.as_mut()) {
+                    cd.start(master, pc, at, false);
+                }
+                let decoder = self
+                    .cart
+                    .as_mut()
+                    .map(|cart| &mut cart.shadow)
+                    .or_else(|| self.ngcd.as_mut().and_then(capture::Capture::decoder));
+                if let Some(decoder) = decoder {
+                    let profile = self.stage.decoded_start(cpu, pc, at);
+                    decoder.start(master, pc, at, profile);
                 } else {
-                    if let Some(cd) = self.video.as_mut().and_then(|video| video.cd.as_mut()) {
-                        cd.start(master, pc, at, false);
-                    }
                     self.stage.insn(cpu, pc, at, None);
                 }
                 for (&rule_id, rule) in &self.rules {
@@ -927,6 +936,9 @@ impl Observer for NeoObserver {
             ProbeEvent::Accept { master, kind, at } => {
                 if let Some(cart) = &mut self.cart {
                     cart.shadow.accept(master, kind);
+                }
+                if let Some(decoder) = self.ngcd.as_mut().and_then(capture::Capture::decoder) {
+                    decoder.accept(master, kind);
                 }
                 if let Some(cd) = self.video.as_mut().and_then(|video| video.cd.as_mut()) {
                     cd.accept(master, kind);
@@ -1738,6 +1750,9 @@ impl NeoDebugger {
     pub(crate) fn finish_run<B: NeoBoard>(&mut self, board: &B, cut: Time, retained: bool) {
         if let Some(capture) = &mut self.exec.obs.ngcd {
             capture.finish(cut, retained);
+            if retained {
+                capture.qualify(&mut self.exec.obs.stage);
+            }
         }
         let video = self
             .exec

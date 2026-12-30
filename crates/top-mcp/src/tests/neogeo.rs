@@ -242,6 +242,36 @@ fn ngcd_with_program(code: &[u16]) -> NgcdSession {
     NgcdSession::boot(profile, firmware, None, Box::default(), None).unwrap()
 }
 
+fn ngcd_overlay_program() -> NgcdSession {
+    let mut session = ngcd_with_program(&[
+        0x33fc, 0x7001, 0, 0x0400, // MOVEQ #1,D0
+        0x33fc, 0x4e75, 0, 0x0402, // RTS
+        0x4eb9, 0, 0x0400, // JSR into program RAM
+        0x33fc, 0x7002, 0xff, 0x006c, // replace MOVEQ via DMA fill
+        0x33fc, 0, 0xff, 0x0064, 0x33fc, 0x0400, 0xff, 0x0066, 0x33fc, 1, 0xff, 0x0072, 0x33fc,
+        0xffcd, 0xff, 0x007e, 0x13fc, 0x40, 0xff, 0x0061, 0x4eb9, 0, 0x0400, // JSR again
+        0x13fc, 1, 0xff, 0x0183, // release Z80
+        0x60fe,
+    ]);
+    // INC A. Replace the first two instructions with DEC A and HALT.
+    session
+        .probe()
+        .unwrap()
+        .edit_memory(
+            top_host_api::AddressSpace(8),
+            0,
+            &[
+                0x3c, 0x3e, 0x3d, 0x32, 0, 0, 0x3e, 0x76, 0x32, 1, 0, 0xc3, 0, 0,
+            ],
+        )
+        .unwrap();
+    session
+        .symbols()
+        .add_map("overlay.map", "m68k 400 LiveProgram")
+        .unwrap();
+    session
+}
+
 fn synthetic_ngcd_dma() -> NgcdSession {
     let mut code = vec![
         0x13fc, 0x0d, 0xff, 0x0105, // fix upload, low three bits
@@ -331,25 +361,26 @@ impl Opener for NeoOpener {
                     digests_of: NeoGeoSession::digests,
                 }))
             }
-            Some(system @ ("ngcd" | "ngcd-dma" | "ngcd-logs" | "ngcd-writers")) => {
-                Ok(Box::new(NeoMachine {
-                    system: "Neo Geo CD",
-                    core: RefCell::new(match system {
-                        "ngcd-dma" => synthetic_ngcd_dma(),
-                        "ngcd-logs" => ngcd_logs(),
-                        "ngcd-writers" => ngcd_with_program(&[
-                            0x33fc, 0x8501, 0x3c, 0, 0x33fc, 0x6767, 0x3c, 2, 0x13fc, 0x35, 0x40,
-                            3, 0x13fc, 0, 0x3a, 0xf, 0x33fc, 0x40, 0xff, 0x64, 0x33fc, 2, 0xff,
-                            0x66, 0x33fc, 0xabcd, 0xff, 0x6c, 0x33fc, 1, 0xff, 0x72, 0x33fc,
-                            0xffcd, 0xff, 0x7e, 0x13fc, 0x40, 0xff, 0x61, 0x60fe,
-                        ]),
-                        _ => synthetic_ngcd_session(),
-                    }),
-                    audio: Vec::new(),
-                    cut_of: NgcdSession::cut,
-                    digests_of: NgcdSession::digests,
-                }))
-            }
+            Some(
+                system @ ("ngcd" | "ngcd-dma" | "ngcd-logs" | "ngcd-overlays" | "ngcd-writers"),
+            ) => Ok(Box::new(NeoMachine {
+                system: "Neo Geo CD",
+                core: RefCell::new(match system {
+                    "ngcd-dma" => synthetic_ngcd_dma(),
+                    "ngcd-logs" => ngcd_logs(),
+                    "ngcd-overlays" => ngcd_overlay_program(),
+                    "ngcd-writers" => ngcd_with_program(&[
+                        0x33fc, 0x8501, 0x3c, 0, 0x33fc, 0x6767, 0x3c, 2, 0x13fc, 0x35, 0x40, 3,
+                        0x13fc, 0, 0x3a, 0xf, 0x33fc, 0x40, 0xff, 0x64, 0x33fc, 2, 0xff, 0x66,
+                        0x33fc, 0xabcd, 0xff, 0x6c, 0x33fc, 1, 0xff, 0x72, 0x33fc, 0xffcd, 0xff,
+                        0x7e, 0x13fc, 0x40, 0xff, 0x61, 0x60fe,
+                    ]),
+                    _ => synthetic_ngcd_session(),
+                }),
+                audio: Vec::new(),
+                cut_of: NgcdSession::cut,
+                digests_of: NgcdSession::digests,
+            })),
             other => Err(ToolError(format!("Unexpected test system `{other:?}`."))),
         }
     }
@@ -2567,6 +2598,210 @@ fn cartridge_profile_and_events_expose_the_same_instruction_mapping() {
         .unwrap();
     assert_eq!(row["context"], write["producer_context"]);
     assert!(row["context_id"].is_number());
+}
+
+fn check_overlay(server: &mut Server, image: &Value, cpu: &str, address: u32, bytes: &str) {
+    let generation = &image["generation"];
+    let select = json!({"cpu":cpu,"segment":image["segment"],"generation":generation});
+    let trace = call(server, "trace.get", select.clone()).unwrap();
+    let entry = &trace["entries"][0];
+    assert_eq!(entry["opcode"], bytes);
+    assert_eq!(entry["context"]["ordinal"], *generation);
+    assert_eq!(entry["context"]["segment"], image["segment"]);
+    let mut args = select;
+    args["address"] = address.into();
+    let lines = call(server, "cpu.disassemble", args.clone()).unwrap();
+    assert_eq!(lines["instructions"][0]["bytes"], bytes);
+    args["segment"] = "0".into();
+    assert!(call(server, "cpu.disassemble", args).is_err());
+    let filter =
+        json!({"version":2,"cpu":cpu,"filter":{"store":image["store"],"generation":generation}});
+    let cdl = call(server, "cdl.get", filter.clone()).unwrap();
+    assert_eq!(cdl, call(server, "cdl.export", filter.clone()).unwrap());
+    assert!(
+        cdl["ranges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["kind"] == "opcode" && r["location"]["generation"] == *generation)
+    );
+    let graph = call(server, "disasm.export", filter).unwrap();
+    let regions = graph["regions"].as_array().unwrap();
+    for (index, byte) in bytes.as_bytes().chunks_exact(2).enumerate() {
+        let start = (u64::from(address) + index as u64).to_string();
+        assert!(
+            regions.iter().any(|r| r["location"]["start"] == start
+                && r["text"] == std::str::from_utf8(byte).unwrap())
+        );
+    }
+    let profile = call(server, "debug.profile", json!({"cpu":cpu,"limit":64})).unwrap();
+    assert!(
+        profile[cpu]["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["pc"] == address && r["context"]["ordinal"] == *generation)
+    );
+}
+
+fn overlays_at(history: &Value, pc: u32) -> Vec<&Value> {
+    let start = pc.to_string();
+    history["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["start"].as_str() == Some(start.as_str()))
+        .collect()
+}
+
+#[test]
+fn ngcd_cpu_and_dma_replacements_keep_their_executed_bytes() {
+    let mut server = logs_server("ngcd-overlays");
+    assert!(call(&mut server, "ngcd.overlays", json!({})).is_err());
+    assert_eq!(collectors(&mut server), [false; 5]);
+    call(&mut server, "cdl.start", json!({})).unwrap();
+    call(&mut server, "trace.enable", json!({"length":1024})).unwrap();
+    call(&mut server, "debug.profile", json!({"action":"enable"})).unwrap();
+    call(
+        &mut server,
+        "run.step",
+        json!({"cpu":"m68k","mode":"instruction","count":80}),
+    )
+    .unwrap();
+    call(&mut server, "cdl.stop", json!({})).unwrap();
+    let before = call(&mut server, "ngcd.state", json!({})).unwrap();
+    for (store, cpu, pc, old, new, writer) in [
+        (2, "m68k", 0x400, "7001", "7002", "dma_fill"),
+        (8, "z80", 0, "3c", "3d", "cpu_write"),
+    ] {
+        let args = json!({"store":store,"limit":64});
+        let history = call(&mut server, "ngcd.overlays", args.clone()).unwrap();
+        assert_eq!(history, call(&mut server, "ngcd.overlays", args).unwrap());
+        let images = overlays_at(&history, pc);
+        assert_eq!(images.len(), 2, "{history}");
+        assert_eq!(images[0]["status"], "superseded");
+        assert_eq!(images[1]["status"], "active");
+        assert_eq!(images[1]["origin"]["kind"], writer);
+        assert_ne!(images[0]["sha256"], images[1]["sha256"]);
+        check_overlay(&mut server, images[0], cpu, pc, old);
+        check_overlay(&mut server, images[1], cpu, pc, new);
+        let live = call(
+            &mut server,
+            "cpu.disassemble",
+            json!({"cpu":cpu,"address":pc,"count":1}),
+        )
+        .unwrap();
+        assert_eq!(live["instructions"][0]["bytes"], new);
+    }
+    assert_eq!(before, call(&mut server, "ngcd.state", json!({})).unwrap());
+    for args in [json!({"limit":0}), json!({"limit":65}), json!({"store":3})] {
+        assert!(call(&mut server, "ngcd.overlays", args).is_err());
+    }
+    assert!(call(&mut logs_server("mvs"), "ngcd.overlays", json!({})).is_err());
+}
+
+#[test]
+fn ngcd_cdl_marks_the_dma_replacement_of_executed_program_ram() {
+    let mut server = logs_server("ngcd-overlays");
+    call(&mut server, "cdl.start", json!({})).unwrap();
+    call(&mut server, "run.step", json!({"cpu":"m68k","count":20})).unwrap();
+    call(&mut server, "cdl.stop", json!({})).unwrap();
+    let history = call(&mut server, "ngcd.overlays", json!({"store":2,"limit":64})).unwrap();
+    let images = overlays_at(&history, 0x400);
+    assert_eq!(images.len(), 2, "{history}");
+    let original = call(
+        &mut server,
+        "cdl.export",
+        json!({"version":2,"filter":{"store":2,"generation":images[0]["generation"]}}),
+    )
+    .unwrap();
+    let rows = original["ranges"].as_array().unwrap();
+    assert!(
+        rows.iter()
+            .any(|r| r["kind"] == "opcode" && r["location"]["start"] == "1024")
+    );
+    assert!(rows.iter().all(|r| r["kind"] != "modified_code"));
+
+    // The DMA-only export excludes the earlier CPU execution. Both lanes
+    // were overwritten, even though the high byte kept the same value.
+    let generation = &images[1]["generation"];
+    let replacement = call(
+        &mut server,
+        "cdl.export",
+        json!({"version":2,"filter":{"store":2,"generation":generation,"producer":2}}),
+    )
+    .unwrap();
+    let rows = replacement["ranges"].as_array().unwrap();
+    for start in ["1024", "1025"] {
+        let write = rows
+            .iter()
+            .find(|r| r["kind"] == "write" && r["location"]["start"] == start)
+            .unwrap();
+        assert_eq!(write["location"]["generation"], *generation);
+        assert_eq!(write["location"]["producer"], 2);
+        assert!(
+            rows.iter()
+                .any(|r| r["kind"] == "modified_code" && r["location"] == write["location"]),
+            "{replacement}"
+        );
+    }
+}
+
+#[test]
+fn ngcd_stopped_history_pages_without_rearming_and_rejects_stale_selectors() {
+    let mut server = logs_server("ngcd-overlays");
+    call(&mut server, "cdl.start", json!({})).unwrap();
+    call(&mut server, "run.step", json!({"cpu":"m68k","count":20})).unwrap();
+    call(&mut server, "cdl.stop", json!({})).unwrap();
+    let first = call(&mut server, "ngcd.overlays", json!({"store":2,"limit":1})).unwrap();
+    assert_eq!(first["next"], 1);
+    let next = call(
+        &mut server,
+        "ngcd.overlays",
+        json!({"store":2,"limit":1,"from":first["next"]}),
+    )
+    .unwrap();
+    let image = &first["records"][0];
+    assert_ne!(image["generation"], next["records"][0]["generation"]);
+    let selected = json!({"cpu":"m68k","address":1024,"segment":image["segment"],"generation":image["generation"]});
+    let listing = call(&mut server, "cpu.disassemble", selected.clone()).unwrap();
+    assert_eq!(listing["instructions"].as_array().unwrap().len(), 1);
+    assert_eq!(listing["instructions"][0]["bytes"], "7001");
+    let mut annotated = selected.clone();
+    annotated["neo_annotations"] = true.into();
+    let historical = call(&mut server, "cpu.disassemble", annotated).unwrap();
+    assert_eq!(historical["instructions"][0]["bytes"], "7001");
+    assert_eq!(historical["instructions"][0]["annotations"], json!([]));
+    let live = call(
+        &mut server,
+        "cpu.disassemble",
+        json!({"cpu":"m68k","address":1024,"count":1,"neo_annotations":true}),
+    )
+    .unwrap();
+    assert_eq!(live["instructions"][0]["bytes"], "7002");
+    assert_eq!(
+        live["instructions"][0]["annotations"][0]["name"],
+        "LiveProgram"
+    );
+    assert_eq!(collectors(&mut server), [false; 5]);
+    assert!(
+        call(
+            &mut server,
+            "cpu.disassemble",
+            json!({"address":1024,"generation":image["generation"]})
+        )
+        .is_err()
+    );
+    call(&mut server, "cdl.start", json!({})).unwrap();
+    assert!(call(&mut server, "cpu.disassemble", selected).is_err());
+    assert!(
+        call(
+            &mut server,
+            "cdl.get",
+            json!({"version":2,"filter":{"store":2,"generation":image["generation"]}})
+        )
+        .is_err()
+    );
 }
 
 #[test]

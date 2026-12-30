@@ -54,7 +54,10 @@ use top_host_api::{
     SourceId, SourceView, StepUnit, Time, TraceConfig, TraceCpuMask, TraceLogView, TranscriptView,
     Ym2610Debug, Ym2610MixControl, Ym2610ProbeExt, Ym2610VgmCapture, Ym2610VgmPage,
 };
-use top_host_api::{NgcdDecoderView, NgcdProbeExt, NgcdState};
+use top_host_api::{
+    NgcdDecoderView, NgcdOverlays, NgcdProbeExt, NgcdState,
+    evidence::{EvidenceCut, EvidenceView, PhysicalEvidence},
+};
 
 use super::NgcdSession;
 use crate::debug::{
@@ -423,6 +426,17 @@ impl top_host_api::NeoGeoProbeExt for NgcdSession {
 }
 
 impl NgcdProbeExt for NgcdSession {
+    fn ngcd_overlays(&self) -> Result<NgcdOverlays, DebugError> {
+        self.admit_debug()?;
+        self.debug
+            .exec
+            .obs
+            .ngcd
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?
+            .overlays()
+    }
+
     fn call_history_anchored(&self) -> Result<bool, DebugError> {
         self.admit_debug()?;
         Ok(self.debug.history_anchored(self.cut()))
@@ -564,15 +578,60 @@ impl Ym2610ProbeExt for NgcdSession {
     }
 }
 
-impl Probe for NgcdSession {
-    fn physical_evidence(&self) -> Option<&dyn top_host_api::evidence::PhysicalEvidence> {
-        self.admit_debug().ok()?;
+impl NgcdSession {
+    fn update_capture(&mut self, restart: bool) -> Result<(), DebugError> {
+        let cut = self.cut();
+        let tools = &self.debug.analysis;
+        let enabled = tools.cdl_config().is_some()
+            || tools.trace_config().is_some()
+            || tools.profiler_enabled();
+        self.debug
+            .exec
+            .obs
+            .ngcd
+            .as_mut()
+            .ok_or(DebugError::Unavailable)?
+            .analysis(cut, enabled, restart)
+    }
+}
+
+impl PhysicalEvidence for NgcdSession {
+    fn read(&self) -> Result<EvidenceView<'_>, DebugError> {
+        self.admit_debug()?;
         self.debug
             .exec
             .obs
             .ngcd
             .as_ref()
-            .map(|capture| capture as _)
+            .ok_or(DebugError::Unavailable)?
+            .read()
+    }
+
+    fn freeze(&self) -> Result<EvidenceCut<'_>, DebugError> {
+        self.admit_debug()?;
+        let config = self
+            .debug
+            .analysis
+            .cdl_config()
+            .ok_or(DebugError::Unsupported)?;
+        self.debug
+            .exec
+            .obs
+            .ngcd
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?
+            .freeze(
+                config,
+                self.system.ngcd_debug_memory(NgcdDebugMemory::SystemRom),
+                self.debug.symbol_revision,
+            )
+    }
+}
+
+impl Probe for NgcdSession {
+    fn physical_evidence(&self) -> Option<&dyn PhysicalEvidence> {
+        self.admit_debug().ok()?;
+        Some(self)
     }
 
     fn transfer_provenance(&self) -> Option<&dyn top_host_api::provenance::TransferProvenance> {
@@ -790,6 +849,7 @@ impl Probe for NgcdSession {
     fn set_trace_logging(&mut self, config: Option<TraceConfig>) -> Result<(), DebugError> {
         self.admit_debug()?;
         self.debug.analysis.set_trace(config)?;
+        self.update_capture(false)?;
         self.debug.analysis_changed(&self.system);
         Ok(())
     }
@@ -809,6 +869,7 @@ impl Probe for NgcdSession {
     fn set_cdl_logging(&mut self, config: Option<CdlConfig>) -> Result<(), DebugError> {
         self.admit_debug()?;
         self.debug.analysis.set_cdl(&self.system, config)?;
+        self.update_capture(config.is_some())?;
         self.debug.analysis_changed(&self.system);
         Ok(())
     }
@@ -827,7 +888,8 @@ impl Probe for NgcdSession {
     }
     fn clear_cdl(&mut self) -> Result<(), DebugError> {
         self.admit_debug()?;
-        self.debug.analysis.clear_cdl()
+        self.debug.analysis.clear_cdl()?;
+        self.update_capture(true)
     }
     fn cdl_export_source(&self) -> Result<String, DebugError> {
         self.admit_debug()?;
@@ -841,6 +903,7 @@ impl Probe for NgcdSession {
     fn set_md_profiler(&mut self, enabled: bool) -> Result<(), DebugError> {
         self.admit_debug()?;
         self.debug.analysis.set_profiler::<System<Ngcd>>(enabled);
+        self.update_capture(false)?;
         self.debug.analysis_changed(&self.system);
         Ok(())
     }

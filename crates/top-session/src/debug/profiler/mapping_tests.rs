@@ -11,6 +11,19 @@ use top_host_api::{
 };
 
 fn window(first: u64, base: u64, slot: u64) -> InstructionMapping {
+    InstructionMapping {
+        slot: Some(slot),
+        bank: Some(7),
+        ..installation(first, base, 0x1000, 17)
+    }
+}
+
+pub(in crate::debug) fn installation(
+    first: u64,
+    base: u64,
+    length: u64,
+    ordinal: u64,
+) -> InstructionMapping {
     let producer = ProducerId(3);
     let store = StoreId(5);
     let producers = [ProducerDescriptor {
@@ -35,18 +48,18 @@ fn window(first: u64, base: u64, slot: u64) -> InstructionMapping {
             PhysicalSpan {
                 store,
                 start: base,
-                end: base + 0x1000,
+                end: base + length,
             },
             OccurrenceId {
                 segment: ContinuitySegment(2),
-                ordinal: 17,
+                ordinal,
             },
         )
         .unwrap();
     InstructionMapping {
         scope,
-        slot: Some(slot),
-        bank: Some(7),
+        slot: None,
+        bank: None,
     }
 }
 
@@ -371,4 +384,113 @@ fn saved_return_mapping_is_independent_of_call_site_and_destination() {
     assert_eq!(matched.calls.nodes[2].self_cost, cost(1, 4));
     assert_eq!(run(caller).loss.stack_discontinuities, 1);
     assert_eq!(run(destination).loss.stack_discontinuities, 1);
+}
+
+#[test]
+fn repeated_qualification_keeps_the_first_opcode_receipt() {
+    let code = installation(0x400, 0x400, 2, 1);
+    let mut log = Log::with_banking(1, Banking::None);
+    let mut pass = log.begin();
+    let mut start = sample(2, 0x400, code);
+    start.mapping = None;
+    pass.start(0, start);
+    pass.qualify(&|cpu, tick| (cpu == 0 && tick == 2).then_some(code));
+    pass.qualify(&|_, _| None);
+    pass.boundary(0, edge(4, 0x402, 0, StackFlow::Ordinary), None);
+    let first = finish(&mut log, pass, 4);
+    assert_eq!(first.contexts.rows(), &[code]);
+    let mut pass = log.begin();
+    pass.start(0, sample(5, 0x400, code));
+    pass.qualify(&|_, _| None);
+    pass.boundary(0, edge(8, 0x402, 0, StackFlow::Ordinary), None);
+    let second = finish(&mut log, pass, 9);
+    assert_eq!(second.contexts, first.contexts);
+    assert_eq!(second.pcs.len(), 1);
+    assert_eq!(second.pcs[0].cost, cost(2, 5));
+}
+
+#[test]
+fn fixed_map_calls_and_roots_own_consecutive_cpu_installations() {
+    let rom = installation(0xc0_0000, 0, 0x8_0000, 0);
+    let first = installation(0x400, 0x400, 2, 1);
+    let second = installation(0x402, 0x402, 2, 2);
+    let mut log = Log::with_banking(1, Banking::None);
+    let mut pass = log.begin();
+    pass.start(0, sample(0, 0xc0_0100, rom));
+    pass.boundary(
+        0,
+        StackBoundary {
+            pc: 0x400,
+            ..call(3, 1, 0xc0_0106)
+        },
+        None,
+    );
+    pass.start(0, sample(3, 0x400, first));
+    pass.boundary(0, edge(5, 0x402, 1, StackFlow::Ordinary), None);
+    let _ = finish(&mut log, pass, 5);
+    let mut pass = log.begin();
+    pass.start(0, sample(5, 0x402, second));
+    pass.boundary(0, pop(9, 0xc0_0106, 0), None);
+    pass.start(0, sample(9, 0xc0_0106, rom));
+    pass.boundary(0, edge(11, 0xc0_0108, 0, StackFlow::Ordinary), None);
+    let cpu = finish(&mut log, pass, 12);
+    assert_eq!(cpu.loss, ProfileLoss::default());
+    assert_eq!(cpu.contexts.rows(), &[rom, first, second]);
+    assert_eq!(cpu.pcs.len(), 4);
+    assert_eq!(cpu.calls.depths(), [0, 1]);
+    assert_eq!(cpu.calls.nodes[0].self_cost, cost(2, 5));
+    assert_eq!(cpu.calls.nodes[1].entry.pc, 0x400);
+    assert_eq!(cpu.calls.nodes[1].self_cost, cost(2, 6));
+    assert_eq!(cpu.calls.inclusive(), [cost(4, 11), cost(2, 6)]);
+
+    let mut log = Log::with_banking(1, Banking::None);
+    let mut pass = log.begin();
+    pass.start(0, sample(0, 0x400, first));
+    pass.boundary(0, edge(2, 0x402, 0, StackFlow::Ordinary), None);
+    pass.start(0, sample(2, 0x402, second));
+    pass.boundary(0, edge(4, 0x400, 0, StackFlow::Ordinary), None);
+    // Replacing the root opcode itself starts a distinct root.
+    pass.start(0, sample(4, 0x400, installation(0x400, 0x400, 2, 3)));
+    pass.boundary(0, edge(7, 0x402, 0, StackFlow::Ordinary), None);
+    let cpu = finish(&mut log, pass, 8);
+    assert_eq!(cpu.calls.depths(), [0, 0]);
+    assert_eq!(cpu.calls.nodes[0].self_cost, cost(2, 4));
+    assert_eq!(cpu.calls.nodes[1].self_cost, cost(1, 3));
+}
+
+#[test]
+fn interrupt_before_first_opcode_defers_the_committed_call_until_return() {
+    let rom = installation(0, 0, 0x200, 0);
+    let destination = installation(0x200, 0x200, 2, 1);
+    let mut log = Log::with_banking(1, Banking::None);
+    let mut pass = log.begin();
+    pass.start(0, sample(0, 0x100, rom));
+    pass.boundary(0, call(3, 1, 0x102), None);
+    let mut interrupt = edge(4, 0x180, 2, StackFlow::Interrupt);
+    interrupt.interrupt_frame = Some((0x200, level(1)));
+    pass.boundary(0, interrupt, None);
+    pass.start(0, sample(4, 0x180, rom));
+    pass.boundary(0, pop(8, 0x200, 1), None);
+    let before = finish(&mut log, pass, 8);
+    assert_eq!(before.loss, ProfileLoss::default());
+    assert_eq!(before.contexts.rows(), &[rom]);
+    assert_eq!(before.calls.nodes.len(), 2);
+
+    let mut pass = log.begin();
+    pass.start(0, sample(8, 0x200, destination));
+    pass.boundary(0, pop(11, 0x102, 0), None);
+    pass.start(0, sample(11, 0x102, rom));
+    pass.boundary(0, edge(13, 0x104, 0, StackFlow::Ordinary), None);
+    let cpu = finish(&mut log, pass, 14);
+    assert_eq!(cpu.loss, ProfileLoss::default());
+    assert_eq!(cpu.calls.depths(), [0, 1, 1]);
+    let callee = &cpu.calls.nodes[2];
+    assert_eq!(callee.entry.pc, 0x200);
+    assert_eq!(callee.entries, 1);
+    assert_eq!(callee.self_cost, cost(1, 3));
+    assert_eq!(
+        cpu.contexts.get(callee.entry.context.unwrap()),
+        Some(destination)
+    );
+    assert_eq!(cpu.calls.nodes[0].self_cost, cost(2, 5));
 }
