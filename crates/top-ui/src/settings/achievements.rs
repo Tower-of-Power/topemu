@@ -112,7 +112,6 @@ impl State {
         model: &AchievementsSettingsPage,
         edits: &mut Vec<SettingsEdit>,
     ) {
-        ui.label(text::title(t!("settings-page-achievements")));
         ui.label(text::help(t!("settings-ra-intro")));
 
         let mut enabled = model.enabled;

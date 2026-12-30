@@ -149,8 +149,8 @@ fn fast_cartridge_rom_checkbox_persists_only_for_the_selected_32x_game() {
         open_sms_game_settings(app, key);
         app.refresh_cartridge_page();
         sms_ui(app, time, vec![], None);
-        // Game settings opens on the system's General page. The rail
-        // also has an emulator-wide General tab.
+        // Game settings opens on the system's General category. The page
+        // list also has an emulator-wide General page.
         sms_ui(app, time, vec![], None)
     };
     let mut time = 0.;
