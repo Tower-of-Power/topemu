@@ -7,6 +7,7 @@ use super::{
     MAIN, NeoGeoConfig, SOUND, later,
     memory::{Controls, Memory, private_main, private_sound, wait_clocks},
 };
+use crate::ngcd::NeoBusObserve;
 use crate::profile::Hooks;
 use crate::{ArbiterId, Exec, Execution, Resource};
 use top_bus::observe::{NeoMapping, NeoPcContext, RegisterSample};
@@ -348,6 +349,10 @@ impl<X: Exec> Bus for Port<'_, '_, X> {
     fn step(&mut self) {
         self.exec
             .count(|c| c.masters[usize::from(self.master)].steps += 1);
+    }
+
+    fn z80_nmi_accepted(&mut self, sample: u64, edge: u64) {
+        self.exec.accepted_nmi(sample, edge, self.until - 1);
     }
 
     fn interrupt_at(&mut self, accepted: Option<u64>) {

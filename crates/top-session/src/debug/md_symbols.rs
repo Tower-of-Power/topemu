@@ -6,18 +6,23 @@
 //! 1. Ask the same passive decoders as the CPU listing for every lane. Split
 //!    aligned 4 KiB pages until both coordinates advance linearly. This also
 //!    handles single-lane SRAM, interleaved words, cell and dot aliases.
-//! 2. On the combined board retain the cartridge 32X IDs, translating CD
-//!    stores by 32 and assigning producer 5 to the Sub CPU.
+//! 2. Use the same producer and store IDs as physical coverage. The
+//!    combined board keeps CD IDs and appends the adapter stores.
 //! 3. Named device ports have a separate debugger namespace. No storage
 //!    read, evidence claim or disassembly is implied by a port binding.
 //!
 //! References (model contracts): `crates/top-cart/src/origin.rs:36-165`,
 //! `crates/top-mcd/src/word.rs:300-346`, `crates/top-core/src/x32/decode.rs:36-115`,
+//! `crates/top-core/src/x32cd/debugger.rs:36-54`,
 //! `crates/top-host-api/src/debug/family/md.rs:277-288`.
 
-use crate::{M68K, SH_MASTER, SH_SLAVE, SUB_68K, Z80};
+use super::md_evidence::{MAIN, SOUND, SUB};
+use crate::{M68K, SH_MASTER, SH_SLAVE, SUB_68K, Z80, mars_debug::sh_producer};
 use core::num::NonZeroU8;
-use top_core::observe::{MdCartByte as Byte, mars, mcd};
+use top_core::{
+    S32xCd,
+    observe::{MdCartByte as Byte, mars, mcd},
+};
 use top_host_api::{
     DebugError, MD_SSP1601, MdProbeExt, SourceId,
     evidence::{
@@ -29,24 +34,6 @@ use top_probe::md::{Board, PORTS, Processor};
 
 const IRAM: StoreId = StoreId(65);
 const IROM: StoreId = StoreId(66);
-
-// The combined board's CD stores overlap the adapter dictionary. Tag them
-// at the bus select, before a bridged Z80 address loses its destination.
-pub(crate) fn combined(lane: Byte, cd: bool) -> Byte {
-    match lane {
-        Byte::CdBackup(offset) => Byte::Storage(StoreId(mcd::BACKUP.0 + 32), offset),
-        Byte::Storage(store, offset)
-            if cd
-                && matches!(
-                    store,
-                    mcd::BIOS | mcd::PRG | mcd::WORD | mcd::BRAM | mcd::PCM
-                ) =>
-        {
-            Byte::Storage(StoreId(store.0 + 32), offset)
-        }
-        _ => lane,
-    }
-}
 
 fn storage(lane: Byte) -> Option<(StoreId, u32)> {
     match lane {
@@ -69,17 +56,17 @@ fn descriptor(
         .find(|cpu| cpu.source == source)
         .ok_or(DebugError::InvalidTarget)?;
     let (id, processor, master, isa) = match source {
-        M68K => (1, Processor::Main, 0, "m68000"),
-        Z80 => (2, Processor::Sound, 1, "z80"),
-        SUB_68K if board.cd => (if board.mars { 5 } else { 3 }, Processor::Sub, 7, "m68000"),
-        SH_MASTER if board.mars => (3, Processor::Master, 3, "sh2"),
-        SH_SLAVE if board.mars => (4, Processor::Slave, 4, "sh2"),
-        _ if source == MD_SSP1601.source => (6, Processor::Svp, 6, "ssp1601"),
+        M68K => (MAIN, Processor::Main, 0, "m68000"),
+        Z80 => (SOUND, Processor::Sound, 1, "z80"),
+        SUB_68K if board.cd => (SUB, Processor::Sub, 7, "m68000"),
+        SH_MASTER if board.mars => (sh_producer(board.cd, 0), Processor::Master, 3, "sh2"),
+        SH_SLAVE if board.mars => (sh_producer(board.cd, 1), Processor::Slave, 4, "sh2"),
+        _ if source == MD_SSP1601.source => (ProducerId(6), Processor::Svp, 6, "ssp1601"),
         _ => return Err(DebugError::InvalidTarget),
     };
     Ok((
         ProducerDescriptor {
-            id: ProducerId(id),
+            id,
             name: cpu.name,
             source: Some(source),
             space: cpu.space,
@@ -179,11 +166,10 @@ pub(crate) fn trace_byte(
         }
         _ => lane?.0,
     };
-    // Only the combined board needs a namespace translation. SH boot
-    // and SDRAM belong to the adapter. On the host bus, vector ROM
-    // retains its adapter ID and backup RAM has its own cartridge tag.
-    let lane_byte = if board.cd && board.mars {
-        combined(fixed, !matches!(entry.source, SH_MASTER | SH_SLAVE))
+    // The host bus already emits joint IDs, even through the Z80 bridge.
+    // SH fetches and the fixed SDRAM fallback still use adapter-local IDs.
+    let lane_byte = if board.cd && matches!(entry.source, SH_MASTER | SH_SLAVE) {
+        S32xCd::adapter_byte(fixed)
     } else {
         fixed
     };
@@ -218,18 +204,15 @@ fn trace_keeps_adapter_vectors_and_backup_cartridge_in_separate_stores() {
         trace_byte(board, &entry, Some((byte, None))).unwrap().store
     };
     assert_eq!(mars::VECTOR, mcd::BACKUP);
-    let vector = Byte::Storage(mars::VECTOR, 4);
-    assert_eq!(retained(M68K, 4, vector), mars::VECTOR);
-    assert_eq!(retained(Z80, 0x8004, vector), mars::VECTOR);
+    let vector = S32xCd::adapter_byte(Byte::Storage(mars::VECTOR, 4));
+    assert_eq!(retained(M68K, 4, vector), StoreId(19));
+    assert_eq!(retained(Z80, 0x8004, vector), StoreId(19));
     let backup = Byte::CdBackup(4);
-    assert_eq!(retained(Z80, 0x8009, backup), StoreId(45));
+    assert_eq!(retained(Z80, 0x8009, backup), mcd::BACKUP);
     assert_eq!(storage(backup), Some((mcd::BACKUP, 4)));
     assert_eq!(
         retained(SH_MASTER, 4, Byte::Storage(mars::BOOT[0], 4)),
-        mars::BOOT[0]
+        StoreId(20)
     );
-    assert_eq!(
-        retained(SUB_68K, 4, Byte::Storage(mcd::PRG, 4)),
-        StoreId(42)
-    );
+    assert_eq!(retained(SUB_68K, 4, Byte::Storage(mcd::PRG, 4)), mcd::PRG);
 }

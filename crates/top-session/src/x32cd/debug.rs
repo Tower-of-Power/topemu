@@ -108,7 +108,7 @@ impl NativeSession<S32xCd> {
         Ok(())
     }
 
-    fn admit_x32cd_debugger(&self) -> Result<(), DebugError> {
+    pub(crate) fn admit_x32cd_debugger(&self) -> Result<(), DebugError> {
         self.admit_x32cd_inspection()?;
         if self.staging.debugger.is_none() {
             return Err(DebugError::Refused);
@@ -204,10 +204,7 @@ impl MdProbeExt for NativeSession<S32xCd> {
             },
             source,
             pc,
-            |master, at| {
-                let (lane, cd) = self.system.debug_symbol_byte(master, at)?;
-                Some(crate::debug::md_symbols::combined(lane, cd))
-            },
+            |master, at| self.system.debug_symbol_byte(master, at),
         )
     }
 
@@ -220,6 +217,35 @@ impl MdProbeExt for NativeSession<S32xCd> {
                 mars: true,
             },
         )
+    }
+
+    fn md_word_writers(
+        &self,
+        space: AddressSpace,
+        offset: u64,
+    ) -> Result<[Option<top_host_api::MdWordWriter>; 2], DebugError> {
+        self.admit_x32cd_debugger()?;
+        let offset = cd::writers::offset(space, offset)?;
+        Ok(self
+            .staging
+            .debugger
+            .as_ref()
+            .unwrap()
+            .exec
+            .obs
+            .writers
+            .as_ref()
+            .map_or([None; 2], |writers| writers.pixels(offset)))
+    }
+
+    fn md_cartridge_cdl(
+        &self,
+        store: top_host_api::evidence::StoreId,
+        producer: Option<top_host_api::evidence::ProducerId>,
+        offset: u64,
+        out: &mut [top_host_api::CdlFlags],
+    ) -> Result<(), DebugError> {
+        self.joint_flags(store, producer, offset, out)
     }
 
     fn md_sh2_trace(&self) -> Result<top_host_api::MdSh2Trace<'_>, DebugError> {
@@ -250,6 +276,29 @@ impl Probe for NativeSession<S32xCd> {
     fn md_ext_mut(&mut self) -> Option<&mut dyn MdProbeExt> {
         self.admit_x32cd_inspection().ok()?;
         Some(self)
+    }
+
+    fn physical_evidence(&self) -> Option<&dyn top_host_api::evidence::PhysicalEvidence> {
+        self.admit_x32cd_debugger().ok()?;
+        Some(self)
+    }
+
+    fn cdl_config(&self) -> Option<top_host_api::CdlConfig> {
+        self.joint_config()
+    }
+
+    fn set_cdl_logging(
+        &mut self,
+        config: Option<top_host_api::CdlConfig>,
+    ) -> Result<(), DebugError> {
+        self.configure_joint_cdl(config)
+    }
+
+    fn clear_cdl(&mut self) -> Result<(), DebugError> {
+        self.admit_x32cd_debugger()?;
+        self.joint_config().ok_or(DebugError::Unavailable)?;
+        self.staging.debugger.as_mut().unwrap().clear_joint_cdl();
+        Ok(())
     }
 
     fn steps_fields(&self) -> bool {
@@ -314,6 +363,18 @@ impl Probe for NativeSession<S32xCd> {
 
     fn cpus(&self) -> &[DebugCpu] {
         &CPUS
+    }
+
+    fn sources(&self) -> &[(SourceId, &'static str)] {
+        &[
+            (M68K, "Main 68000"),
+            (Z80, "Z80"),
+            (SH_MASTER, "SH-2 master"),
+            (SH_SLAVE, "SH-2 slave"),
+            (SUB_68K, "Sub 68000"),
+            (SourceId(9), "CDC DMA"),
+            (SourceId(10), "Stamp ASIC"),
+        ]
     }
 
     fn address_spaces(&self) -> &[(AddressSpace, &'static str)] {
@@ -549,12 +610,7 @@ impl Probe for NativeSession<S32xCd> {
 
     fn last_writer(&self, space: AddressSpace, offset: u64) -> Result<LastWriter, DebugError> {
         self.admit_x32cd_debugger()?;
-        if space != WORD_RAM_SPACE {
-            return Err(DebugError::Unsupported);
-        }
-        if offset >= 0x40000 {
-            return Err(DebugError::InvalidTarget);
-        }
+        let offset = cd::writers::offset(space, offset)?;
         let cut = self.cut();
         Ok(self
             .staging
@@ -570,7 +626,7 @@ impl Probe for NativeSession<S32xCd> {
                     from: cut,
                     through: cut,
                 },
-                |writers| writers.last_writer(u32::try_from(offset).unwrap(), cut),
+                |writers| writers.latest(offset, cut, &self.system),
             ))
     }
 

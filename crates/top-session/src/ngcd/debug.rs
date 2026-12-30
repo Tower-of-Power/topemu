@@ -52,7 +52,8 @@ use top_host_api::{
     MemorySearchSummary, MutationChange, MutationOrigin, NeoBeamGrid, NeoBusProfile, NeoBusView,
     NeoEventsProfile, NeoEventsView, NeoFaultsView, Probe, Register, RegisterPoke, Rule, RuleId,
     SourceId, SourceView, StepUnit, Time, TraceConfig, TraceCpuMask, TraceLogView, TranscriptView,
-    Ym2610Debug, Ym2610MixControl, Ym2610ProbeExt, Ym2610VgmCapture, Ym2610VgmPage,
+    Ym2610Debug, Ym2610MixControl, Ym2610ProbeExt, Ym2610ProvenancePage, Ym2610ProvenanceQuery,
+    Ym2610VgmCapture, Ym2610VgmPage,
 };
 use top_host_api::{
     NgcdDecoderView, NgcdOverlays, NgcdProbeExt, NgcdState,
@@ -564,8 +565,44 @@ impl Ym2610ProbeExt for NgcdSession {
         self.admit_debug()?;
         self.system.ngcd_debug_reset_sound().map_err(write_error)?;
         self.debug.reset_ngcd_capture(self.cut());
+        let tick = self.cut().edge;
+        if let Some(log) = &mut self.debug.exec.obs.sound {
+            log.host(tick, None);
+        }
         self.cold_boot_invalidated = true;
         Ok(())
+    }
+
+    fn set_ym2610_provenance(&mut self, recording: bool) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        let cut = self.cut();
+        if recording {
+            let snap = self.system.ngcd_ym2610_snapshot();
+            let gate = self.system.ngcd_sound_mailbox().2;
+            self.debug
+                .start_sound_log(cut, gate, (snap.selected_bank, snap.selected_reg))?;
+        } else {
+            self.debug.stop_sound_log(cut);
+        }
+        Ok(())
+    }
+
+    fn clear_ym2610_provenance(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        self.debug.clear_sound_log();
+        Ok(())
+    }
+
+    fn ym2610_provenance(
+        &self,
+        query: &Ym2610ProvenanceQuery,
+    ) -> Result<Ym2610ProvenancePage, DebugError> {
+        self.admit_debug()?;
+        Ok(crate::debug::ym2610::BoardMeta::NGCD.provenance(
+            self.debug.exec.obs.sound.as_deref(),
+            self.cut(),
+            query,
+        ))
     }
 
     fn set_ym2610_vgm_capture(&mut self, recording: bool) -> Result<(), DebugError> {

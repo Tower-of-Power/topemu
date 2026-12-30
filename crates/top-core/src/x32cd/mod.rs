@@ -2052,13 +2052,13 @@ mod tests {
         let mut cart = build(power(Boot::Cartridge, Profile::Exact)).unwrap();
         assert!(matches!(
             cart.debug_symbol_byte(0, 4),
-            Some((Byte::Program { offset: 4, .. }, _))
+            Some(Byte::Program { offset: 4, .. })
         ));
         cart.machine.sys.slot.link.map.aden = true;
         for address in [0, 4, 0x6f, 0x74, 0xff] {
             assert_eq!(
                 cart.debug_symbol_byte(0, address),
-                Some((Byte::Storage(mars::VECTOR, address), false))
+                Some(Byte::Storage(S32xCd::adapter_store(mars::VECTOR), address))
             );
         }
         for address in 0x70..=0x73 {
@@ -2069,7 +2069,7 @@ mod tests {
         disc.machine.sys.slot.link.map.aden = true;
         assert_eq!(
             disc.debug_symbol_byte(0, 4),
-            Some((Byte::Storage(mcd::BIOS, 4), true))
+            Some(Byte::Storage(mcd::BIOS, 4))
         );
     }
 

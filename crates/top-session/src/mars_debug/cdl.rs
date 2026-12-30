@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Cartridge 32X physical coverage. The journal moves into the existing
+//! Cartridge 32X and Exact 32X CD physical coverage. The journal moves into the existing
 //! debugger observer for a pass. Its rows are append-only until all rewind
 //! marks are gone. Only the sorted exclusive prefix reaches the sparse planes.
 //! Neither the queue shadows nor the frozen export enter machine state.
 
-use super::{
-    Arc, Box, CART_CPUS, CPUS, MarsDebugger, NativeSession, Started, trace_cpus, trace_mask,
+use super::{Arc, Box, CART_CPUS, CPUS, MarsDebugger, NativeSession, trace_cpus, trace_mask};
+use crate::{
+    debug::{evidence::SparseCdl, md_evidence},
+    mdcd::debug::cdl as cd,
 };
-use crate::debug::{evidence::SparseCdl, md_evidence};
 use alloc::{borrow::Cow, vec::Vec};
 use core::{cell::OnceCell, num::NonZeroU8};
 use top_core::{
-    ProbeEvent, S32xProfile, System, Time,
+    ProbeEvent, S32xCd, S32xProfile, System, Time,
     observe::{
-        CycleReq, InputKind, MdCartByte as Byte, MdOrigin, Sh2Latch, Sh2Origin, Sh2TraceEvent,
-        Sh2TraceKind,
+        CycleReq, MdCartByte as Byte, MdOrigin, Sh2Latch, Sh2Origin, Sh2TraceEvent, Sh2TraceKind,
         mars::{ARRAY, BOOT, PAGE, PALETTE, PROGRAM, SDRAM, SOUND, SRAM, VECTOR, WORK},
     },
 };
@@ -28,6 +28,8 @@ use top_host_api::{
         StoreId,
     },
 };
+
+mod joint;
 
 type Board<const PEER: bool> = S32xProfile<false, true, PEER>;
 
@@ -48,6 +50,24 @@ pub(super) const SOURCES: [ProducerDescriptor; 4] = [
     sh_cpu(0, 3),
     sh_cpu(1, 4),
 ];
+const JOINT: [ProducerDescriptor; 7] = [
+    md_evidence::CD_PRODUCERS[0],
+    md_evidence::CD_PRODUCERS[1],
+    md_evidence::CD_PRODUCERS[2],
+    md_evidence::CD_PRODUCERS[3],
+    md_evidence::CD_PRODUCERS[4],
+    sh_cpu(0, 6),
+    sh_cpu(1, 7),
+];
+
+pub(crate) fn sh_producer(cd: bool, chip: usize) -> ProducerId {
+    if cd {
+        JOINT[chip + 5].id
+    } else {
+        SOURCES[chip + 2].id
+    }
+}
+
 const STORES: [(StoreId, &str); 13] = [
     (PROGRAM, "Cartridge program"),
     (WORK, "Work RAM"),
@@ -111,6 +131,7 @@ const WITH_SAVE: &[StoreId] = &[
 // images are pinned only on demand under the ADR-0085 export budget.
 const LIMIT: usize = 24 * 1024;
 const _: () = assert!(LIMIT + 256 <= MAX_RECORDS);
+const _: () = assert!(LIMIT <= cd::LIMIT);
 const _: () = assert!(
     SparseCdl::MAX_PAYLOAD_BYTES + MAX_VIEW_BYTES - (MAX_RECORDS - LIMIT) * size_of::<Row>()
         + LIMIT * size_of::<EvidenceOrigin>()
@@ -121,8 +142,20 @@ const _: () = assert!(
 pub(super) struct Log {
     pub(super) config: CdlConfig,
     pub(super) sparse: SparseCdl<'static>,
-    writable: &'static [StoreId],
     capture: Option<Box<Capture>>,
+    history: History,
+}
+
+enum History {
+    Cartridge(Cartridge),
+    Joint {
+        through: Option<Time>,
+        pins: OnceCell<cd::Pins>,
+    },
+}
+
+struct Cartridge {
+    writable: &'static [StoreId],
     retained: usize,
     dropped: u64,
     pending: super::TraceLoss,
@@ -166,40 +199,57 @@ impl Log {
         Ok(Self {
             config,
             sparse,
-            writable,
-            capture: Some(Capture::new(config)),
-            retained: 0,
-            dropped: 0,
-            pending: super::TraceLoss::default(),
-            ranks: [0, 1, 3, 4].map(|master| system.debug_mars_rank(master)),
-            images: OnceCell::new(),
-            origins: Vec::with_capacity(LIMIT),
+            capture: Some(Capture::new(config, false)),
+            history: History::Cartridge(Cartridge {
+                writable,
+                retained: 0,
+                dropped: 0,
+                pending: super::TraceLoss::default(),
+                ranks: [0, 1, 3, 4].map(|master| system.debug_mars_rank(master)),
+                images: OnceCell::new(),
+                origins: Vec::with_capacity(LIMIT),
+            }),
         })
     }
 
     fn clear_prefix(&mut self) {
         self.sparse.clear();
-        self.retained = 0;
-        self.dropped = 0;
-        self.images.take();
-        self.origins.clear();
+        match &mut self.history {
+            History::Cartridge(cart) => {
+                cart.retained = 0;
+                cart.dropped = 0;
+                cart.images.take();
+                cart.origins.clear();
+            }
+            History::Joint { through, pins } => {
+                *through = None;
+                pins.take();
+            }
+        }
     }
 
     fn view(&self) -> Result<EvidenceView<'_>, DebugError> {
-        let pass = &self.capture.as_ref().ok_or(DebugError::Unavailable)?.pass;
+        let capture = self.capture.as_ref().ok_or(DebugError::Unavailable)?;
+        let pass = &capture.run.journal;
+        let History::Cartridge(cart) = &self.history else {
+            return pass.view(&self.sparse);
+        };
         self.sparse.view(
-            &pass.records()[..self.retained],
-            self.dropped.saturating_add(self.sparse.dropped()),
+            &pass.records()[..cart.retained],
+            cart.dropped.saturating_add(self.sparse.dropped()),
         )
     }
 
     fn commit(&mut self, mut capture: Box<Capture>, cut: u64) {
-        let rows = &mut capture.pass.rows()[self.retained..];
+        let History::Cartridge(cart) = &mut self.history else {
+            unreachable!()
+        };
+        let rows = &mut capture.run.journal.rows()[cart.retained..];
         rows.sort_unstable_by_key(|r| {
             let k = r.part.event;
             (
                 k.at.edge,
-                self.ranks[usize::from(k.producer.0 - 1)],
+                cart.ranks[usize::from(k.producer.0 - 1)],
                 k.ordinal,
                 r.part.byte,
             )
@@ -207,23 +257,25 @@ impl Log {
         let count = rows.partition_point(|r| r.part.event.at.edge < cut);
         let prefix = &rows[..count];
         self.sparse.retain(prefix).expect("validated 32X planes");
-        self.origins.extend(prefix.iter().map(origin));
-        self.retained += count;
-        self.images.take();
+        cart.origins.extend(prefix.iter().map(origin));
+        cart.retained += count;
+        cart.images.take();
         // Peer lead stays private. Settle the preceding batch first so
         // continuous overflow cannot indefinitely hide earlier losses.
-        self.dropped = self.dropped.saturating_add(capture.pass.take_losses());
-        if self.pending.last < cut {
-            self.dropped = self
+        cart.dropped = cart
+            .dropped
+            .saturating_add(capture.run.journal.take_losses());
+        if cart.pending.last < cut {
+            cart.dropped = cart
                 .dropped
-                .saturating_add(core::mem::take(&mut self.pending).count);
+                .saturating_add(core::mem::take(&mut cart.pending).count);
         }
         let lost = core::mem::take(&mut capture.shadow.lost);
         if lost.last < cut {
-            self.dropped = self.dropped.saturating_add(lost.count);
+            cart.dropped = cart.dropped.saturating_add(lost.count);
         } else {
-            self.pending.last = self.pending.last.max(lost.last);
-            self.pending.count = self.pending.count.saturating_add(lost.count);
+            cart.pending.last = cart.pending.last.max(lost.last);
+            cart.pending.count = cart.pending.count.saturating_add(lost.count);
         }
         self.capture = Some(capture);
     }
@@ -266,13 +318,16 @@ impl<const PEER: bool> PhysicalEvidence for NativeSession<Board<PEER>> {
     fn freeze(&self) -> Result<EvidenceCut<'_>, DebugError> {
         let log = self.mars_cdl()?;
         let view = log.view()?;
-        let images = log.images.get_or_init(|| {
+        let History::Cartridge(cart) = &log.history else {
+            unreachable!()
+        };
+        let images = cart.images.get_or_init(|| {
             view.stores()
                 .iter()
                 .map(|s| EvidenceImage {
                     store: s.id,
                     generation: 1,
-                    writable: log.writable.contains(&s.id),
+                    writable: cart.writable.contains(&s.id),
                     bytes: Arc::from(self.system.debug_mars_store(s.id).expect("installed store")),
                     labels: Arc::from([]),
                 })
@@ -289,7 +344,7 @@ impl<const PEER: bool> PhysicalEvidence for NativeSession<Board<PEER>> {
             cut: self.system.cut(),
             mapping_revision: 0,
             symbol_revision: 0,
-            origins: &log.origins,
+            origins: &cart.origins,
             images,
             access: Arc::downgrade(access),
         })
@@ -326,7 +381,10 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
             // The peer has already executed this suffix. Keep its receipts
             // and queue state, just as a live trace clear does.
             let capture = log.capture.as_mut().expect("between passes");
-            capture.pass.rows().drain(..log.retained);
+            let History::Cartridge(cart) = &log.history else {
+                unreachable!()
+            };
+            capture.run.journal.rows().drain(..cart.retained);
             log.clear_prefix();
         }
     }
@@ -336,9 +394,11 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
         if let Some(log) = &mut self.cdl {
             self.access = Some(Arc::new(()));
             log.clear_prefix();
-            log.pending = super::TraceLoss::default();
+            if let History::Cartridge(cart) = &mut log.history {
+                cart.pending = super::TraceLoss::default();
+            }
             log.capture = None;
-            log.capture = Some(Capture::new(log.config));
+            log.capture = Some(Capture::new(log.config, CD));
         }
     }
 
@@ -422,7 +482,7 @@ impl Queue {
         }
     }
 
-    pub(super) fn trace_origin(&mut self, chip: usize, event: Sh2Origin) {
+    pub(super) fn trace_origin(&mut self, producer: ProducerId, event: Sh2Origin) {
         let Sh2Origin::Cycle {
             address,
             kind: CycleKind::Fetch,
@@ -440,7 +500,7 @@ impl Queue {
             self.incoming.fill(None);
             return;
         }
-        let event = self.key(chip, at);
+        let event = self.key(producer, at);
         let count = size as usize;
         let bytes = data.to_be_bytes();
         for (i, pair) in bytes[4 - count..].chunks_exact(2).enumerate() {
@@ -474,7 +534,7 @@ impl Queue {
         };
     }
 
-    fn key(&mut self, chip: usize, at: u64) -> Key {
+    fn key(&mut self, producer: ProducerId, at: u64) -> Key {
         let ordinal = self.last.filter(|k| k.at.edge == at).map_or(0, |k| {
             k.ordinal
                 .checked_add(1)
@@ -482,7 +542,7 @@ impl Queue {
         });
         let key = Key {
             at: Time::md(at),
-            producer: SOURCES[chip + 2].id,
+            producer,
             ordinal,
         };
         self.last = Some(key);
@@ -514,36 +574,40 @@ impl Queue {
 #[derive(Default, Clone, Copy)]
 struct Shadow {
     sh: [Queue; 2],
-    open: [Option<Started>; 2],
-    // Redundant index prefixes can extend an instruction beyond the trace buffer.
-    z80_pos: u32,
     video: Option<(u8, u32, [Byte; 2])>,
     lost: super::TraceLoss,
 }
 
-pub(crate) struct Mark(md_evidence::Mark, Shadow);
+pub(crate) struct Mark(cd::Mark, Shadow);
 
 pub(super) struct Capture {
-    pass: md_evidence::Pass,
+    pub(super) run: cd::Run,
+    cd: bool,
     config: CdlConfig,
     shadow: Shadow,
 }
 
 impl Capture {
-    fn new(config: CdlConfig) -> Box<Self> {
+    fn new(config: CdlConfig, cd: bool) -> Box<Self> {
         Box::new(Self {
-            pass: md_evidence::Pass::empty(LIMIT),
+            run: cd::Run::new(
+                config,
+                [crate::M68K, crate::Z80, crate::SUB_68K].map(trace_mask),
+                LIMIT,
+                cd,
+            ),
+            cd,
             config,
             shadow: Shadow::default(),
         })
     }
 
     pub(super) fn mark(&self) -> Box<Mark> {
-        Box::new(Mark(self.pass.mark(), self.shadow))
+        Box::new(Mark(self.run.mark(), self.shadow))
     }
 
     pub(super) fn rewind(&mut self, mark: &Mark) {
-        self.pass.rewind(&mark.0);
+        self.run.rewind(&mark.0);
         self.shadow = mark.1;
     }
 
@@ -553,67 +617,19 @@ impl Capture {
     }
 
     pub(super) fn probe(&mut self, event: &ProbeEvent) {
-        match *event {
-            ProbeEvent::Insn { master, pc, at } if master < 2 && self.wants(master) => {
-                if master == 1 {
-                    self.shadow.z80_pos = 0;
-                }
-                self.shadow.open[usize::from(master)] = Some(Started {
-                    lane: None,
-                    master,
-                    at: Time::md(at),
-                    pc: pc & super::address_mask(master),
-                    len: 0,
-                    expected: None,
-                    bytes: [0; top_host_api::MAX_TRACE_BYTES],
-                });
-            }
-            ProbeEvent::InsnEnd { master, .. } if master < 2 => {
-                self.shadow.open[usize::from(master)] = None;
-            }
-            ProbeEvent::Accept {
-                master,
-                kind: InputKind::Reset | InputKind::Interrupt,
-                ..
-            } if master < 2 => {
-                if master == 1 {
-                    self.md(MdOrigin::SoundEnd);
-                }
-                self.pass.reset_cpu(master);
-                self.shadow.open[usize::from(master)] = None;
-            }
-            _ => {}
-        }
+        self.run.probe(event);
     }
 
     pub(super) fn bytes(&mut self, master: u8, address: u32, bytes: &[u8]) {
-        let Some(open) = self
-            .shadow
-            .open
-            .get_mut(usize::from(master))
-            .and_then(Option::as_mut)
-        else {
-            return;
-        };
-        if master == 1 {
-            // Each Z80 callback consumes one byte, including across a PC wrap.
-            let pos = self.shadow.z80_pos;
-            let mask = super::address_mask(master);
-            if bytes.len() == 1 && address & mask == open.pc.wrapping_add(pos) & mask {
-                self.pass.instruction(master, open.pc, pos, bytes);
-                self.shadow.z80_pos = pos.saturating_add(1);
-            }
-            return;
-        }
-        let pos = open.len;
-        open.append(address, bytes);
-        if open.len > pos {
-            self.pass
-                .instruction(master, open.pc, u32::from(pos), bytes);
-        }
+        self.run.instruction(master, address, bytes);
     }
 
     pub(super) fn video(&mut self, req: &CycleReq, lanes: [Byte; 2]) {
+        let lanes = if self.cd {
+            lanes.map(S32xCd::adapter_byte)
+        } else {
+            lanes
+        };
         self.shadow.video = Some((req.master, req.seq, lanes));
     }
 
@@ -633,13 +649,21 @@ impl Capture {
             MdOrigin::MainByte { .. } | MdOrigin::OtherFetch => 0,
             _ => 1,
         };
-        let enabled = self.wants(master);
-        let _ = self.pass.observe(event, enabled);
+        if self.cd {
+            self.run.origin(event);
+        } else {
+            let enabled = self.wants(master);
+            let _ = self.run.journal.observe(event, enabled);
+        }
     }
 
-    fn admit(&mut self, count: usize, at: u64) -> bool {
-        if self.pass.records().len() + count <= LIMIT {
+    fn admit(&mut self, count: usize, at: u64, writes: &[Byte]) -> bool {
+        if self.run.journal.records().len() + count <= LIMIT {
             return true;
+        }
+        if self.cd {
+            self.run.journal.lose_transfer(count, writes);
+            return false;
         }
         self.shadow.lost.count = self.shadow.lost.count.saturating_add(count as u64);
         self.shadow.lost.last = self.shadow.lost.last.max(at);
@@ -647,7 +671,11 @@ impl Capture {
     }
 
     pub(super) fn sh(&mut self, master: u8, event: Sh2Origin) {
-        if !self.wants(master) {
+        // Filtered writes can still supersede another CPU's code.
+        let replacement = self.cd
+            && matches!(event,
+            Sh2Origin::Cycle {kind, ..} | Sh2Origin::Array {kind, ..} if kind.is_write());
+        if !self.wants(master) && !replacement {
             return;
         }
         let chip = usize::from(master - 3);
@@ -693,9 +721,20 @@ impl Capture {
         lanes: [Byte; 4],
         status: CycleStatus,
     ) {
-        let event = self.shadow.sh[chip].key(chip, at);
+        let producer = sh_producer(self.cd, chip);
+        let event = self.shadow.sh[chip].key(producer, at);
+        let lanes = if self.cd {
+            lanes.map(S32xCd::adapter_byte)
+        } else {
+            lanes
+        };
         let count = size as usize;
-        if !self.admit(count, at) {
+        let writes = if kind.is_write() {
+            &lanes[..count]
+        } else {
+            &[]
+        };
+        if !self.admit(count, at, writes) {
             if kind == CycleKind::Fetch {
                 self.shadow.sh[chip].incoming.fill(None);
             }
@@ -711,7 +750,7 @@ impl Capture {
         for (i, &value) in data.iter().enumerate() {
             let byte = u32::try_from(i).expect("transfer width");
             let part = Part { event, byte };
-            self.pass.rows().push(Row {
+            self.run.journal.rows().push(Row {
                 part,
                 logical: u64::from(address),
                 kind: Kind::Cycle { kind, role, status },
@@ -738,14 +777,16 @@ impl Capture {
         if !self.wants(trace.master) {
             return;
         }
-        let queue = &mut self.shadow.sh[usize::from(trace.master - 3)];
-        let event = queue.key(usize::from(trace.master - 3), trace.at);
+        let chip = usize::from(trace.master - 3);
+        let producer = sh_producer(self.cd, chip);
+        let queue = &mut self.shadow.sh[chip];
+        let event = queue.key(producer, trace.at);
         let source = queue.take(trace.pc, word);
         if trace.slot_target.is_some() {
             queue.pending.fill(None);
             queue.older.fill(None);
         }
-        if !self.admit(2, trace.at) {
+        if !self.admit(2, trace.at, &[]) {
             return;
         }
         for (i, data) in word.to_be_bytes().into_iter().enumerate() {
@@ -754,7 +795,7 @@ impl Capture {
                 byte: s.fetch.byte + byte,
                 ..s.fetch
             });
-            self.pass.rows().push(Row {
+            self.run.journal.rows().push(Row {
                 part: Part { event, byte },
                 logical: u64::from(trace.pc),
                 kind: Kind::Instruction { fetch },
@@ -772,9 +813,12 @@ mod tests {
 
     #[test]
     fn discarded_identical_prefetch_never_replaces_the_original_fetch() {
-        let mut capture = Capture::new(CdlConfig {
-            cpus: super::super::SH_TRACE[0],
-        });
+        let mut capture = Capture::new(
+            CdlConfig {
+                cpus: super::super::SH_TRACE[0],
+            },
+            false,
+        );
         let fetch = |store| Sh2Origin::Cycle {
             address: 0x20,
             kind: CycleKind::Fetch,
@@ -802,7 +846,7 @@ mod tests {
         };
         capture.sh(3, Sh2Origin::Flush);
         capture.execute(execute);
-        assert_eq!(capture.pass.records()[4].backing, Backing::Unknown);
+        assert_eq!(capture.run.journal.records()[4].backing, Backing::Unknown);
         capture.rewind(&mark);
         capture.sh(3, fetch(ARRAY[0]));
         capture.sh(
@@ -816,7 +860,7 @@ mod tests {
             },
         );
         capture.execute(execute);
-        let rows = capture.pass.records();
+        let rows = capture.run.journal.records();
         assert_eq!(rows.len(), 10);
         for i in 0..2 {
             assert_eq!(
@@ -832,9 +876,12 @@ mod tests {
 
     #[test]
     fn rewind_withdraws_overflow_and_the_entire_rejected_transfer() {
-        let mut capture = Capture::new(CdlConfig {
-            cpus: super::super::SH_TRACE[1],
-        });
+        let mut capture = Capture::new(
+            CdlConfig {
+                cpus: super::super::SH_TRACE[1],
+            },
+            false,
+        );
         let sample = |size| Sh2Origin::Array {
             address: 0xc000_0000,
             index: 0,
@@ -844,16 +891,19 @@ mod tests {
             size,
         };
         capture.sh(4, sample(Size::Byte));
-        let row = capture.pass.records()[0];
-        capture.pass.rows().resize(LIMIT - 1, row);
+        let row = capture.run.journal.records()[0];
+        capture.run.journal.rows().resize(LIMIT - 1, row);
         let mark = capture.mark();
         capture.sh(4, sample(Size::Long));
-        assert_eq!(capture.pass.records().len(), LIMIT - 1);
+        assert_eq!(capture.run.journal.records().len(), LIMIT - 1);
         assert_eq!(capture.shadow.lost.count, 4);
         capture.rewind(&mark);
         capture.sh(4, sample(Size::Byte));
-        assert_eq!(capture.pass.records().len(), LIMIT);
+        assert_eq!(capture.run.journal.records().len(), LIMIT);
         assert_eq!(capture.shadow.lost.count, 0);
-        assert_eq!(capture.pass.records()[LIMIT - 1].part.event.ordinal, 1);
+        assert_eq!(
+            capture.run.journal.records()[LIMIT - 1].part.event.ordinal,
+            1
+        );
     }
 }

@@ -46,8 +46,7 @@
 //!
 //! - The 68000's interrupt mask (`SR`) is not sampled; latency runs from pin
 //!   assertion to acknowledge and includes masked time.
-//! - A Z80 write to port `$00` clears the command latch without reading it and
-//!   emits no fact, matching `crates/top-core/src/ngcd/telemetry.rs`.
+//! - A Z80 write to port `$00` reports a command clear to sound provenance.
 //! - A debugger sound-test hold (`hold_68000`) auto-kicks the watchdog silently;
 //!   it is not a guest 68000 kick and emits no `WatchdogKick`.
 //! - A soft reset keeps `regs.irq` flops set (`top-neogeo/src/regs.rs`), so if a
@@ -182,28 +181,38 @@ impl NeoGeoMachine {
                 exec.neo_bus(event);
             }
         } else if master == SOUND {
-            let port = req.addr.to_le_bytes()[0];
-            let event = match req.kind {
-                CycleKind::IoRead if port == 0 => Some(NeoBusEvent::CommandRead {
-                    value: data.to_le_bytes()[0],
+            Self::sound_telemetry(exec, req, data, at);
+        }
+        let edge = self.controls.regs.link.nmi_id();
+        if edge > nmi_before && exec.wants_neo_sound() {
+            exec.neo_bus(NeoBusEvent::NmiRaised { edge, at });
+        }
+    }
+
+    fn sound_telemetry<X: Exec>(exec: &mut Execution<'_, X>, req: &CycleReq, data: u32, at: u64) {
+        let lo = req.data.to_le_bytes()[0];
+        let port = req.addr.to_le_bytes()[0];
+        let event = match req.kind {
+            CycleKind::IoRead if port == 0 => Some(NeoBusEvent::CommandRead {
+                value: data.to_le_bytes()[0],
+                at,
+            }),
+            CycleKind::IoWrite => match port {
+                0 if exec.wants_neo_sound() => Some(NeoBusEvent::CommandClear { port, at }),
+                0x04..=0x07 => Some(NeoBusEvent::YmWrite {
+                    port: port - 4,
+                    value: lo,
                     at,
                 }),
-                CycleKind::IoWrite => match port {
-                    0x04..=0x07 => Some(NeoBusEvent::YmWrite {
-                        port: port - 4,
-                        value: lo,
-                        at,
-                    }),
-                    0x08 => Some(NeoBusEvent::NmiGate { enabled: true, at }),
-                    0x0c => Some(NeoBusEvent::ReplyPost { value: lo, at }),
-                    0x18 => Some(NeoBusEvent::NmiGate { enabled: false, at }),
-                    _ => None,
-                },
+                0x08 => Some(NeoBusEvent::NmiGate { enabled: true, at }),
+                0x0c => Some(NeoBusEvent::ReplyPost { value: lo, at }),
+                0x18 => Some(NeoBusEvent::NmiGate { enabled: false, at }),
                 _ => None,
-            };
-            if let Some(event) = event {
-                exec.neo_bus(event);
-            }
+            },
+            _ => None,
+        };
+        if let Some(event) = event {
+            exec.neo_bus(event);
         }
     }
 

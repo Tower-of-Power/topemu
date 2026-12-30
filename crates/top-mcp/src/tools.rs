@@ -1466,6 +1466,21 @@ pub(crate) const TOOLS: &[Tool] = &[
         ym2610::reset_sound,
     ),
     tool(
+        "ym2610.provenance",
+        "Trace Neo Geo command posts, Z80 NMI acceptance, mailbox traffic and YM2610 writes with sampled producer PCs.",
+        &[
+            Param::new("action", Kind::Text, "start (replace), status, stop (retain), events, writes or clear.").required(),
+            Param::new("after", Kind::Integer, "Only sequences greater than this cursor."),
+            Param::new("offset", Kind::Integer, "Skip this many matching rows, default 0."),
+            Param::new("limit", Kind::Integer, "Default 128, range 1 through 512."),
+            Param::new("command", Kind::Integer, "Posted command byte, 0 through 255."),
+            Param::new("epoch", Kind::Integer, "Sequence of one observed command post."),
+            Param::new("bank", Kind::Integer, "Only register writes to 0 (A) or 1 (B)."),
+            Param::new("reg", Kind::Integer, "Only writes to this register, 0 through 255."),
+        ],
+        ym2610::provenance,
+    ),
+    tool(
         "ym2610.vgm",
         "Control Neo Geo YM2610 register capture, read retained writes or export a local VGM file.",
         &[

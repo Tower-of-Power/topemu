@@ -2,8 +2,8 @@
 //! CPU inspection and debugging for 32X sessions.
 //!
 //! One observer carries the rules, the step and the instruction trace of both
-//! the cartridge 32X and the 32X CD. Cartridge sessions also support physical
-//! CDL and transfer provenance. A field with no active features runs Play.
+//! the cartridge 32X and the 32X CD, including physical CDL. Cartridge
+//! sessions also support transfer provenance. A field with no active features runs Play.
 //!
 //! Watchpoints see every data access of the processor, whether its cache answers
 //! or not. DMA does not trigger CPU watchpoints. The 32X CD runs the serial driver, which also
@@ -19,6 +19,7 @@
 //! the 68000s and the Z80 are those the instruction consumed. One still in
 //! flight at a commit takes the rest from storage. No row holds registers.
 mod cdl;
+pub(crate) use cdl::sh_producer;
 mod dma;
 use crate::{
     NativeSession,
@@ -478,11 +479,6 @@ impl<const CD: bool> Observer for Breakpoints<CD> {
     fn wants_physical_evidence(&self) -> bool {
         self.trace.is_some() || self.capture.borrow().is_some()
     }
-    fn mcd_word(&mut self, access: &top_core::observe::mcd::WordAccess) {
-        if let Some(instructions) = self.instructions() {
-            instructions.origins.word_origin(access);
-        }
-    }
     fn md_origin(&mut self, event: top_core::observe::MdOrigin) {
         if let Some(instructions) = self.instructions() {
             let _ = instructions.origins.observe(event, None);
@@ -503,7 +499,7 @@ impl<const CD: bool> Observer for Breakpoints<CD> {
     fn sh2_origin(&mut self, master: u8, event: top_core::observe::Sh2Origin) {
         if let Some(trace) = &mut self.trace {
             let chip = usize::from(master - 3);
-            trace.sh[chip].trace_origin(chip, event);
+            trace.sh[chip].trace_origin(sh_producer(CD, chip), event);
         }
         if let Some(c) = self.capture.get_mut() {
             c.sh(master, event);
@@ -555,11 +551,21 @@ impl<const CD: bool> Observer for Breakpoints<CD> {
     const RULE_EVENTS: bool = false;
     type Reason = Vec<RuleMatch<StopDetail>>;
     fn event(&mut self, _: u8, _: &top_core::Event) {}
-    fn apply(&mut self, storage: u16, effect: &top_core::Apply) {
-        if storage == top_core::Storage::CdWordRam as u16
-            && let Some(writers) = &mut self.writers
-        {
-            writers.apply(effect);
+    fn apply(&mut self, _: u16, _: &top_core::Apply) {}
+
+    fn wants_mcd_writers(&self) -> bool {
+        self.writers.is_some()
+    }
+
+    fn mcd_word(&mut self, access: &top_core::observe::mcd::WordAccess) {
+        if let Some(instructions) = self.instructions() {
+            instructions.origins.word_origin(access);
+        }
+        if let Some(writers) = &mut self.writers {
+            writers.word(access);
+        }
+        if let Some(c) = self.capture.get_mut() {
+            c.run.word(access);
         }
     }
 
@@ -569,6 +575,9 @@ impl<const CD: bool> Observer for Breakpoints<CD> {
         }
         if let Some(c) = self.capture.get_mut() {
             c.probe(p);
+        }
+        if let Some(writers) = &mut self.writers {
+            writers.boundary(p);
         }
         let matches = match *p {
             ProbeEvent::Insn { master, pc, at } => {

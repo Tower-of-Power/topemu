@@ -62,7 +62,7 @@ pub struct Staging {
     pub(crate) states: crate::state::X32CdStates,
     fired_video_hacks: u16,
     mutations: crate::debug::mutation::MutationLog,
-    debugger: Option<MarsDebugger<S32xCdMachine, true>>,
+    pub(crate) debugger: Option<MarsDebugger<S32xCdMachine, true>>,
     spaces: Vec<(top_host_api::AddressSpace, &'static str)>,
     pending_pcb: BTreeSet<usize>,
     pub(crate) prefix: Option<(FieldInterval, top_core::av::FieldPrefix, bool)>,
@@ -623,6 +623,10 @@ impl NativeSession<S32xCd> {
             false,
         );
         self.retain_pcb_writes(false);
+        // Diagnostic runs use their own observer and leave a coverage gap.
+        if let Some(debug) = &mut self.staging.debugger {
+            debug.unobserved(start);
+        }
         let av = av.map_err(|outcome| X32CdRunError::Stopped {
             cut: self.cut(),
             target: end,
@@ -704,11 +708,7 @@ impl NativeSession<S32xCd> {
             retained,
         );
         let (mut reason, complete) = if debug.active() {
-            debug
-                .exec
-                .obs
-                .writers
-                .get_or_insert_with(|| crate::mdcd::WordWriters::new(start));
+            debug.begin_joint_capture(start, retained);
             let (outcome, complete) = crate::x32_video::debug_x32cd_field(
                 &mut self.system,
                 debug,
@@ -719,6 +719,7 @@ impl NativeSession<S32xCd> {
                 pcm,
                 layers,
             );
+            debug.commit_joint_capture(&self.system, retained);
             let cut = self.system.cut();
             let reason = match outcome {
                 RunOutcome::Stopped { stops, .. } => {
@@ -1283,6 +1284,7 @@ mod tests {
     };
     use top_host_api::{AudioSink as HostAudioSink, Effect, EffectSink};
 
+    mod cdl;
     mod rewind;
 
     fn session() -> NativeSession<S32xCd> {
@@ -1542,19 +1544,28 @@ mod tests {
         let mut live = exact(&debugger_program());
         let cut = live.cut();
         let probe = live.probe().unwrap();
+        let cpus = probe.trace_cpus();
+        probe
+            .set_cdl_logging(Some(top_host_api::CdlConfig { cpus }))
+            .unwrap();
+        let view = probe.physical_evidence().unwrap().read().unwrap();
         let md = probe.md_ext().unwrap();
         let mut symbols = QualifiedSymbols::default();
         let sources = [
-            (crate::M68K, "Main", 41),
+            (crate::M68K, "Main", 9),
             (crate::Z80, "Sound", 4),
-            (crate::SUB_68K, "Sub", 42),
-            (crate::SH_MASTER, "Master", 14),
-            (crate::SH_SLAVE, "Slave", 15),
+            (crate::SUB_68K, "Sub", 10),
+            (crate::SH_MASTER, "Master", 20),
+            (crate::SH_SLAVE, "Slave", 21),
         ];
         for (cpu, name, store) in sources {
             let scope = md.md_symbol_scope(cpu, 4).unwrap();
             assert_eq!(scope.cpu(), Some(cpu));
             assert_eq!(scope.plane().store.0, store);
+            assert!(view.planes().contains(&scope.plane()));
+            assert!(view.producers().iter().any(|producer| {
+                producer.id == scope.plane().producer && producer.source == Some(cpu)
+            }));
             symbols
                 .load(
                     scope,
