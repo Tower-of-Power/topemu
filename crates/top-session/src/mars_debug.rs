@@ -1057,6 +1057,21 @@ pub(crate) fn disassemble(source: SourceId, pc: u32, bytes: &[u8]) -> Option<Str
 }
 
 impl<const PEER: bool> MdProbeExt for NativeSession<top_core::S32xProfile<false, true, PEER>> {
+    fn md_store_len(&self, id: top_host_api::evidence::StoreId) -> Option<u64> {
+        self.admit_s32x_debug().ok()?;
+        if let Some(len) = crate::debug::vdp_store_len(id) {
+            return Some(len);
+        }
+        Some(self.system.debug_mars_store(id)?.len() as u64)
+    }
+
+    fn md_save_window(&self) -> Option<top_host_api::MdSaveWindow> {
+        self.admit_s32x_debug().ok()?;
+        self.system
+            .debug_parallel_save()
+            .map(crate::debug::save_window)
+    }
+
     fn md_cartridge_cdl(
         &self,
         store: top_host_api::evidence::StoreId,

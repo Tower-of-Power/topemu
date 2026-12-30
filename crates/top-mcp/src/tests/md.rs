@@ -12,6 +12,7 @@ use crate::{LoadRequest, Machine, Opener, Result, Server};
 
 #[path = "../../../top-core/tests/support/mod.rs"]
 mod fixture;
+mod interchange;
 
 const TOOL: &str = "md.dump_z80_driver";
 const DRIVER: &[u8] = &[
@@ -44,6 +45,17 @@ impl Opener for DriverOpener {
             );
             rom.resize(0x120, 0);
             fixture::emit(&mut rom, &[0x4e75, 0x4e71, 0x4e71]);
+        } else if request.path == std::path::Path::new("gen") {
+            // A word at the end of Work RAM, one byte on the odd SRAM
+            // lane, then a RAM upload whose first opcode reads its last byte.
+            rom[4..8].copy_from_slice(&0x200_u32.to_be_bytes());
+            rom.resize(0x200, 0);
+            rom[0x1b0..0x1bc].copy_from_slice(b"RA\xf8\x20\x00\x20\x00\x01\x00\x20\x00\x03");
+            fixture::write(&mut rom, 0xa1_30f1, 3, false);
+            fixture::emit(&mut rom, &[0x3039, 0xff, 0xfffe, 0x1039, 0x20, 3]);
+            fixture::sound_boot(&mut rom, &[0x3a, 0xff, 0x1f, 0x76]);
+            fixture::emit(&mut rom, &[0x60fe]);
+            rom.resize(0x400, 0);
         } else if request.path == std::path::Path::new("dma") {
             for word in [
                 0x8154, 0x8f02, 0x9304, 0x9400, 0x9500, 0x9602, 0x9700, 0x4100, 0x0080,

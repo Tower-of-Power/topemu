@@ -1007,7 +1007,8 @@ rows of a Mesen import that lose one or have no name.
 mapping, such as `NesPrgRom`. Its offsets are physical bytes in the store. For
 a type ending in `Memory`, such as `NesMemory`, they are the CPU's logical
 addresses. The short names of older files, such as `P`, also work. A system
-that Mesen does not support can use any name of letters and digits.
+that Mesen does not support can define its own names. The MD family uses
+the profile below.
 
 ```text
 symbols.load   {"cpu":"cpu","scope":{...},"format":"mlb","space":"NesPrgRom","input":"P:0020:Entry:Power-on"}
@@ -1025,6 +1026,37 @@ labels always give the same bytes: rows sorted by address, no duplicates, LF lin
 use only ASCII letters, digits, `_` and `@`, so other names such as `.local`
 count as `omitted`. Aliases stay separate rows, but Mesen keeps one label for
 each address.
+
+##### Mega Drive family physical labels
+
+For a physical MD store give only the numeric `store` in `scope` and omit
+`cpu` and `origin`. These case-sensitive TopEmu memory types extend the MLB
+grammar. Mesen itself has no Mega Drive profile.
+
+```text
+symbols.load   {"format":"mlb","scope":{"store":20},"space":"McdWordRam","input":"McdWordRam:0010-001F:Tiles"}
+symbols.export {"format":"mlb","scope":{"store":20},"space":"McdWordRam"}
+```
+
+| Physical store IDs | MLB memory types in the same order |
+| --- | --- |
+| 2, 3, 4 | `MdPrgRom`, `MdWorkRam`, `MdSoundRam` |
+| 5, 6, 7 | `MdVram`, `MdCram`, `MdVsram` |
+| 8 | `MdSaveRam` |
+| 9, 10, 11, 12 | `MarsSdram`, `MarsFramebuffer0`, `MarsFramebuffer1`, `MarsPalette` |
+| 13, 14, 15 | `MarsVectorRom`, `MarsMasterBootRom`, `MarsSlaveBootRom` |
+| 16, 17 | `MarsMasterDataArray`, `MarsSlaveDataArray` |
+| 18, 19, 20, 21, 22 | `McdBios`, `McdPrgRam`, `McdWordRam`, `McdPcmRam`, `McdBackupRam` |
+| 23, 24, 25, 26, 27 | `SvpIram`, `SvpIrom`, `SvpRam0`, `SvpRam1`, `SvpDram` |
+
+Offsets start at physical byte zero, including each SSP1601 bank. Word RAM
+uses the full physical array, independent of the current bank or owner.
+The 32X CD shares the CD and 32X IDs. A disc boot without a cartridge
+cannot accept program labels. An absent IROM cannot accept IROM labels.
+The session checks the installed storage, domain and inclusive end before
+replacing any rows. Unknown names reject the file. Other known domains
+count as skipped. Physical annotations round-trip separately from CPU
+listings, which still require a verified mapping and image occurrence.
 
 ### Breakpoints and watchpoints
 
@@ -1189,7 +1221,7 @@ Omit `version` or use `1` for the formats above. On a probe that supplies
 `version` to `2` on `cdl.get` or `cdl.export` for a
 [CDL page](cdl-v2.schema.json), or on `disasm.export` for a
 [graph page](disassembly-v2.schema.json). Unsupported probes return an
-error. V2 defaults to JSON. The optional `mesen`, `layout` and `vasm`
+error. V2 defaults to JSON. The optional `mesen`, `bizhawk`, `layout` and `vasm`
 exports are described below. V1 memory, offset, length, gap and region
 options do not apply. The v1 configured range has no effect on v2.
 
@@ -1385,6 +1417,51 @@ lists the format's flags that the log cannot supply: jump targets, subroutine
 entries and the system-specific bits, such as the SNES register widths.
 
 These exports hold bytes and code from the game. Do not commit or publish them.
+
+##### BizHawk GEN file
+
+Use `cdl.export` during logging or after `cdl.stop` on standalone Mega Drive
+(including SVP cartridges) or cartridge 32X. Omit `path` for the report
+alone. As with Mesen, the file is a single selection without pagination.
+
+```json
+{"version":2,"format":"bizhawk","path":"/tmp/game.cdl"}
+```
+
+`topemu.cdl-bizhawk/1` describes a `BIZHAWK-CDL-2` file with subtype `GEN`.
+Filters limit marks while keeping the full block layout. Each `layout.offset`
+is the absolute file offset of the first flag byte. Blocks are `MD CART`
+(store 2), `68K RAM` (3), `Z80 RAM` (4) and optional `SRAM` (8). SRAM covers
+the decoded 8 KiB pages. Multiply a chip offset by `stride` (2 on a single
+lane) for the corresponding flag index. Ambiguous save wiring, missing
+required domains and files over 64 MiB are refused before writing.
+
+| Hex bit | Meaning |
+| --- | --- |
+| 01 | 68000 instruction byte, including operands |
+| 04 | 68000 data read |
+| 08 | Z80 first instruction byte |
+| 10 | Z80 subsequent instruction byte |
+| 20 | Z80 data read |
+| 40 | VDP bus DMA source byte |
+
+The writer ORs flags for the same byte. Writes and modified code have no
+wire bits. `losses` counts them, unmarked claims, collapsed 68000 operands,
+lost mapping and observation detail, merged generations, unsupported stores
+and unsupported producers such as the SH-2s. Selecting an unsupported store
+explicitly fails. A 32X projection covers the shared GEN domains only.
+
+Standalone MD freezes per-CPU coverage planes without image generations.
+Its GEN snapshot is separate from the optional `disasm.start` edge snapshot, so
+exporting coverage leaves graph cursors intact. Generation filters require
+pinned images and are unavailable on standalone GEN exports.
+To include DMA, enable `provenance.control` before `cdl.start`.
+Only retained bus source lanes sampled since start or clear count. Internal
+VDP copy and fill have no GEN source. `snapshot.losses` reports unavailable
+DMA capture, ring loss, unmapped sources and cartridge overflow. Ring loss
+counts cover the current provenance segment, which can predate logging.
+Cartridge 32X has no DMA capture and reports this in `losses`. Mega CD and 32X CD
+support the physical labels above but have no native CDL capture.
 
 ##### Immutable source layout (`topemu.layout/1`)
 

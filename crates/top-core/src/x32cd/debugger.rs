@@ -182,6 +182,20 @@ impl System<S32xCd> {
         self.machine().slot.island.debug_palette()
     }
 
+    /// Physical adapter storage shared with cartridge 32X.
+    #[must_use]
+    pub fn debug_mars_store(&self, id: top_bus::observe::StoreId) -> Option<&[u8]> {
+        use top_bus::observe::mars;
+        match id {
+            mars::VECTOR => Some(self.machine().config.overlay.as_ref()),
+            mars::PROGRAM => self.debug_cart_rom(),
+            mars::WORK => Some(self.work_ram()),
+            mars::SOUND => Some(self.sound_ram()),
+            mars::SRAM => self.machine().md.debug_cart_sram(),
+            _ => self.machine().slot.island.debug_store(id),
+        }
+    }
+
     /// The full Mode 1 image. A disc boot has no cartridge program.
     #[must_use]
     pub fn debug_cart_rom(&self) -> Option<&[u8]> {

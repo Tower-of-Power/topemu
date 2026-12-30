@@ -2,6 +2,8 @@
 //! Immutable ADR-0085 selections. Only freeze touches the probe. Projection,
 //! filtering, pagination and file I/O work on the retained prefix and pins.
 
+mod bizhawk;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroU8,
@@ -100,6 +102,7 @@ pub(crate) struct Frozen {
 
 #[derive(PartialEq)]
 struct Prefix {
+    gen_profile: Option<bizhawk::Profile>,
     cut: Time,
     mapping: u64,
     symbols: u64,
@@ -121,6 +124,10 @@ fn check_access(access: &Weak<()>) -> Result<()> {
         return Err(DebugError::Refused.into());
     }
     Ok(())
+}
+
+pub(crate) fn freeze_gen(probe: &dyn Probe) -> Result<Option<Frozen>> {
+    bizhawk::native(probe)
 }
 
 pub(crate) fn freeze(probe: &dyn Probe) -> Result<Option<Frozen>> {
@@ -194,6 +201,7 @@ pub(crate) fn freeze(probe: &dyn Probe) -> Result<Option<Frozen>> {
         projection: OnceLock::new(),
         analysis: None,
         data: Prefix {
+            gen_profile: probe.md_ext().map(bizhawk::Profile::from_md),
             cut: input.cut,
             mapping: input.mapping_revision,
             symbols: input.symbol_revision,
@@ -265,24 +273,24 @@ pub(crate) fn v2(args: &Args, graph: bool) -> Result<bool> {
             || args.text("format").is_some_and(|format| {
                 !matches!(
                     (graph, format),
-                    (_, "json") | (false, "mesen") | (true, "layout" | "vasm")
+                    (_, "json") | (false, "mesen" | "bizhawk") | (true, "layout" | "vasm")
                 )
             }) =>
         {
             Err(ToolError::new(
-                "Version 2 requires JSON and physical filters. cdl.export also accepts mesen and disasm.export also accepts layout or vasm.",
+                "Version 2 requires JSON and physical filters. cdl.export also accepts mesen or bizhawk and disasm.export also accepts layout or vasm.",
             ))
         }
-        2 if mesen(args) && (args.has("limit") || args.has("cursor")) => Err(ToolError::new(
-            "The mesen format is one whole file. It takes no limit or cursor.",
-        )),
+        2 if matches!(args.text("format"), Some("mesen" | "bizhawk"))
+            && (args.has("limit") || args.has("cursor")) =>
+        {
+            Err(ToolError::new(
+                "Binary CDL export is one whole file. It takes no limit or cursor.",
+            ))
+        }
         2 => Ok(true),
         _ => Err(ToolError::new("Unsupported version. Choose 1 or 2.")),
     }
-}
-
-fn mesen(args: &Args) -> bool {
-    args.text("format") == Some("mesen")
 }
 
 fn decimal(value: &Value) -> Result<u64> {
@@ -659,7 +667,7 @@ struct Projection {
 
 impl Projection {
     fn new(prefix: &Prefix) -> Self {
-        let mut losses = Losses::new();
+        let mut losses = bizhawk::capture_losses(prefix);
         let pages = prefix.pages(&mut losses);
         let mut claims = Vec::new();
         let mut physical_bytes = 0;
@@ -818,13 +826,7 @@ impl Document<'_> {
 }
 
 /// The whole selection as one external file and its loss report.
-fn mesen_file(
-    prefix: &Prefix,
-    projection: &Projection,
-    filter: &Filter,
-    snapshot: Value,
-    effective: Value,
-) -> Result<(Output, Vec<u8>)> {
+fn mesen_file(prefix: &Prefix, projection: &Projection, filter: &Filter) -> cdl_mesen::Projected {
     let stores: Vec<_> = prefix
         .stores
         .iter()
@@ -854,16 +856,9 @@ fn mesen_file(
             flags,
             observations,
         });
-    let cdl_mesen::Projected { file, mut report } = cdl_mesen::project(&stores, &images, claims);
-    report["schema"] = cdl_mesen::SCHEMA.into();
-    report["snapshot"] = snapshot;
-    report["filter"] = effective;
-    if report.to_string().len() > MAX_INLINE {
-        return Err(ToolError::new(
-            "Evidence header exceeds the response budget.",
-        ));
-    }
-    Ok((report.into(), file))
+    let mut result = cdl_mesen::project(&stores, &images, claims);
+    result.report["schema"] = cdl_mesen::SCHEMA.into();
+    result
 }
 
 fn select_layout_image<'a>(
@@ -1711,6 +1706,7 @@ pub(crate) fn export(
 ) -> Result<Output> {
     let limit = usize::try_from(args.count("limit", 256, 1024)?).map_err(|_| invalid_filter())?;
     let cursor = args.any("cursor");
+    let gen_file = args.text("format") == Some("bizhawk");
     let empty = json!({});
     let given = args.any("filter").unwrap_or(&empty);
     let mut filter = Filter::parse(given)?;
@@ -1718,18 +1714,35 @@ pub(crate) fn export(
     // Stage a different live cut until the entire request succeeds. Even a
     // failed file write must leave previously issued continuations usable.
     let unavailable = || ToolError::new("No frozen v2 evidence is available.");
-    let pending = if running && cursor.is_none() {
-        session.evidence.reserve()?;
-        let fresh = session
-            .probe(|probe| freeze(probe))?
-            .ok_or_else(unavailable)?;
-        (!session.evidence.unchanged(&fresh)).then_some(fresh)
+    let fresh = if running && cursor.is_none() {
+        Some(session.probe(move |probe| {
+            if gen_file {
+                if let Some(native) = freeze_gen(probe)? {
+                    return Ok(native);
+                }
+            }
+            freeze(probe)?.ok_or_else(unavailable)
+        })?)
     } else {
         None
     };
+    let native = gen_file
+        && fresh.as_ref().map_or_else(
+            || session.gen_evidence.current().is_some(),
+            |cut| cut.data.native_md(),
+        );
+    let (cache, tag) = if native {
+        (&mut session.gen_evidence, "gen")
+    } else {
+        (&mut session.evidence, "cdl")
+    };
+    let pending = fresh.filter(|cut| !cache.unchanged(cut));
+    if pending.is_some() {
+        cache.reserve()?;
+    }
     let frozen = pending
         .as_ref()
-        .or_else(|| session.evidence.current())
+        .or_else(|| cache.current())
         .ok_or_else(unavailable)?;
     check_access(&frozen.access)?;
     let prefix = &frozen.data;
@@ -1742,14 +1755,25 @@ pub(crate) fn export(
         effective["producer"] = producer.0.into();
     }
     filter.validate(prefix)?;
-    let serial = session.evidence.serial + u64::from(pending.is_some());
-    let id = format!("{}-cdl-{serial}", session.handle);
+    let serial = cache.serial + u64::from(pending.is_some());
+    let id = format!("{}-{tag}-{serial}", session.handle);
     let projection = frozen.projection.get_or_init(|| Projection::new(prefix));
     let snapshot = prefix.header(&id, &session.info.system, &projection.losses);
     let path = args.text("path");
-    let (output, bytes) = if mesen(args) {
-        let (output, bytes) = mesen_file(prefix, projection, &filter, snapshot, effective)?;
-        (output, path.map(|_| bytes))
+    let (output, bytes) = if gen_file || args.text("format") == Some("mesen") {
+        let cdl_mesen::Projected { file, mut report } = if gen_file {
+            bizhawk::project(prefix, projection, &filter)?
+        } else {
+            mesen_file(prefix, projection, &filter)
+        };
+        report["snapshot"] = snapshot;
+        report["filter"] = effective;
+        if report.to_string().len() > MAX_INLINE {
+            return Err(ToolError::new(
+                "Evidence header exceeds the response budget.",
+            ));
+        }
+        (report.into(), path.map(|_| file))
     } else if matches!(args.text("format"), Some("layout" | "vasm")) {
         let (built, image) = build_layout(prefix, projection, &filter)?;
         if args.text("format") == Some("vasm") {
@@ -1835,7 +1859,7 @@ pub(crate) fn export(
     }
     check_access(&frozen.access)?;
     if let Some(new) = pending {
-        session.evidence.replace(new);
+        cache.replace(new);
     }
     Ok(output)
 }

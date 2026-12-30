@@ -885,6 +885,17 @@ impl<'a> SparseCdl<'a> {
         Ok(())
     }
 
+    pub(super) fn populated(&self) -> impl Iterator<Item = top_host_api::MdCdlPlane<'_>> {
+        self.pages.iter().filter_map(|page| {
+            Some(top_host_api::MdCdlPlane {
+                producer: page.key.producer,
+                store: page.key.store,
+                start: page.key.number * PAGE_BYTES as u64,
+                flags: page.flags.as_deref()?,
+            })
+        })
+    }
+
     /// Number of resident producer pages across the composition.
     #[must_use]
     pub fn pages(&self) -> usize {

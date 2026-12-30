@@ -115,6 +115,25 @@ pub struct S32xDebugView {
     pub sh_transaction: top_bus::Transaction,
 }
 impl super::XIsland {
+    pub(crate) fn debug_store(&self, id: top_bus::observe::StoreId) -> Option<&[u8]> {
+        use top_bus::observe::mars;
+        match id {
+            mars::SDRAM => Some(self.debug_sdram()),
+            mars::PALETTE => Some(self.debug_palette()),
+            _ => {
+                let index =
+                    |stores: [top_bus::observe::StoreId; 2]| stores.iter().position(|&s| s == id);
+                if let Some(page) = index(mars::PAGE) {
+                    return self.debug_framebuffer(page);
+                }
+                if let Some(chip) = index(mars::BOOT) {
+                    return Some(self.pair.debug_private(chip, true));
+                }
+                Some(self.pair.debug_private(index(mars::ARRAY)?, false))
+            }
+        }
+    }
+
     pub(crate) fn debug_sdram(&self) -> &[u8] {
         self.pair.sdram()
     }
@@ -232,20 +251,17 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
             mars::WORK => Some(self.work_ram()),
             mars::SOUND => Some(self.sound_ram()),
             mars::SRAM => m.md.debug_cart_sram(),
-            mars::SDRAM => Some(x.debug_sdram()),
-            mars::PALETTE => Some(x.debug_palette()),
             mars::VECTOR => Some(m.slot.harness.overlay.as_ref()),
-            _ => {
-                let index =
-                    |stores: [top_bus::observe::StoreId; 2]| stores.iter().position(|&s| s == id);
-                if let Some(page) = index(mars::PAGE) {
-                    return x.debug_framebuffer(page);
-                }
-                if let Some(chip) = index(mars::BOOT) {
-                    return Some(x.pair.debug_private(chip, true));
-                }
-                Some(x.pair.debug_private(index(mars::ARRAY)?, false))
-            }
+            _ => x.debug_store(id),
+        }
+    }
+
+    /// Parallel save wiring for physical byte interchange.
+    #[must_use]
+    pub fn debug_parallel_save(&self) -> Option<top_cart::ParallelSave> {
+        match self.machine().md.cartridge_board().ok()?.save {
+            top_cart::Save::Parallel(save) => Some(save),
+            _ => None,
         }
     }
 

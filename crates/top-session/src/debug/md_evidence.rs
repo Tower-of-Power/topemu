@@ -70,8 +70,11 @@ const BOTH: [EvidencePlane; 4] = [
 // shadow, retained state, pass and both nested rewind marks. Reserve extra
 // headroom for split lanes and temporary admission.
 const LIMIT: usize = MAX_RECORDS - 128;
-const _: () =
-    assert!(SparseCdl::MAX_PAYLOAD_BYTES + MAX_VIEW_BYTES + 16 * size_of::<Shadow>() <= MAX_BYTES);
+// Both the DMA ring and the CPU-specific RAM planes can coexist with
+// the cartridge journal, with or without optional control-flow capture.
+pub(super) const COVERAGE_BYTES: usize =
+    SparseCdl::MAX_PAYLOAD_BYTES + super::md_dma::MAX_PAYLOAD_BYTES + super::cdl::RAM_PLANE_BYTES;
+const _: () = assert!(COVERAGE_BYTES + MAX_VIEW_BYTES + 16 * size_of::<Shadow>() <= MAX_BYTES);
 
 pub(crate) fn writable_program(mapper: Mapper) -> bool {
     matches!(

@@ -126,3 +126,138 @@ fn cartridge_cdl_v2_freezes_the_four_cpu_cut_before_disable() {
         graph
     );
 }
+
+#[test]
+fn bizhawk_gen_does_not_confuse_sh2_master_with_vdp_dma() {
+    let mut server = open("running");
+    call(&mut server, "cdl.start", json!({})).unwrap();
+    call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    call(&mut server, "cdl.stop", json!({})).unwrap();
+    let args = json!({"version":2, "format":"bizhawk"});
+    let report = call(&mut server, "cdl.export", args.clone()).unwrap();
+    assert_eq!(report["subtype"], "GEN");
+    assert!(
+        report["losses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l["detail"] == "unsupported_store")
+    );
+    let mut filtered = args;
+    filtered["filter"] = json!({"store":9});
+    assert!(call(&mut server, "cdl.export", filtered.clone()).is_err());
+    filtered["filter"] = json!({"producer":3});
+    let master = call(&mut server, "cdl.export", filtered).unwrap();
+    assert_eq!(master["totals"]["code_bytes"], "0");
+    assert_eq!(master["totals"]["data_bytes"], "0");
+    let store = json!({"format":"mlb","space":"MarsSdram","scope":{"store":9}});
+    let mut load = store.clone();
+    load["input"] = json!("MarsSdram:3FFFF:Last");
+    call(&mut server, "symbols.load", load).unwrap();
+    assert_eq!(
+        call(&mut server, "symbols.export", store).unwrap()["text"],
+        "MarsSdram:3FFFF:Last\n"
+    );
+}
+
+struct DiscBoot;
+
+impl Opener for DiscBoot {
+    fn open(&mut self, request: &LoadRequest) -> Result<Box<dyn Machine>> {
+        use std::num::NonZeroU64;
+        use top_core::{CD_BIOS_LEN, CdBios, CdBiosStatus, CdModel, CdRegion, S32xCdFirmware};
+        use top_session::{MdSettings, X32CD_PROFILE_KEY};
+
+        let cd = CdBios::new(
+            vec![0; CD_BIOS_LEN].into(),
+            CdRegion::Usa,
+            CdModel::Model1,
+            CdBiosStatus::Candidate,
+        )
+        .unwrap();
+        let mut settings = MdSettings::default();
+        if request.system.as_deref() == Some("mcd") {
+            let session = settings.load_no_disc(cd, true, NonZeroU64::MIN).unwrap();
+            return Ok(Box::new(TestMachine {
+                system: "Mega CD",
+                core: RefCell::new(session),
+                audio: Vec::new(),
+                cut_of: |s| s.cut(),
+                digests_of: |_| None,
+            }));
+        }
+        settings.add_x32cd_options();
+        settings.select(X32CD_PROFILE_KEY, "exact").unwrap();
+        let session = settings
+            .load_x32cd_disc(
+                S32xCdFirmware {
+                    cd,
+                    adapter: fixture::firmware(),
+                },
+                Vec::new(),
+                None,
+                NonZeroU64::MIN,
+            )
+            .unwrap();
+        Ok(Box::new(TestMachine {
+            system: "32X CD",
+            core: RefCell::new(session),
+            audio: Vec::new(),
+            cut_of: |s| s.cut(),
+            digests_of: |_| None,
+        }))
+    }
+}
+
+#[test]
+fn md_mlb_disc_boot_checks_the_installed_board_and_physical_word_ram() {
+    for system in ["mcd", "32xcd"] {
+        let mut server = Server::new(Box::new(DiscBoot));
+        call(
+            &mut server,
+            "session.load_rom",
+            json!({"path":"disc","system":system}),
+        )
+        .unwrap();
+        for (store, space, last) in [
+            (5, "MdVram", "FFFF"),
+            (6, "MdCram", "007F"),
+            (7, "MdVsram", "004F"),
+            (18, "McdBios", "1FFFF"),
+            (19, "McdPrgRam", "7FFFF"),
+            (20, "McdWordRam", "3FFFF"),
+            (21, "McdPcmRam", "FFFF"),
+            (22, "McdBackupRam", "1FFF"),
+        ] {
+            let export = json!({"format":"mlb","space":space,"scope":{"store":store}});
+            let mut load = export.clone();
+            let text = format!("{space}:{last}:End\n");
+            load["input"] = json!(text);
+            call(&mut server, "symbols.load", load).unwrap();
+            assert_eq!(
+                call(&mut server, "symbols.export", export).unwrap()["text"],
+                text
+            );
+        }
+        for (store, space) in [
+            (9, "MarsSdram"),
+            (11, "MarsFramebuffer1"),
+            (17, "MarsSlaveDataArray"),
+        ] {
+            let export = json!({"format":"mlb","space":space,"scope":{"store":store}});
+            assert_eq!(
+                call(&mut server, "symbols.export", export).is_ok(),
+                system == "32xcd"
+            );
+        }
+        assert!(
+            call(
+                &mut server,
+                "symbols.export",
+                json!({"format":"mlb","space":"MdPrgRom",
+            "scope":{"store":2}})
+            )
+            .is_err()
+        );
+    }
+}

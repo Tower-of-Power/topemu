@@ -1094,6 +1094,27 @@ pub(crate) fn cpu_listing(
 }
 
 impl MdProbeExt for NativeSession<MdCd> {
+    fn md_store_len(&self, id: top_host_api::evidence::StoreId) -> Option<u64> {
+        use top_core::observe::mars;
+        use top_probe::mlb::md;
+        self.admit_debugger().ok()?;
+        if let Some(len) = crate::debug::vdp_store_len(id) {
+            return Some(len);
+        }
+        match id {
+            md::BIOS => Some(0x2_0000),
+            md::PCM => Some(0x1_0000),
+            md::PRG => self.memory_len(PRG_RAM_SPACE),
+            md::WORD => self.memory_len(WORD_RAM_SPACE),
+            md::BRAM => self.memory_len(CD_BRAM_SPACE),
+            mars::PROGRAM => Some(self.system.debug_cart_rom()?.len() as u64),
+            mars::WORK => self.memory_len(WORK_RAM_SPACE),
+            mars::SOUND => self.memory_len(Z80_RAM_SPACE),
+            mars::SRAM => self.memory_len(SRAM_SPACE),
+            _ => crate::debug::svp_store_len(&self.md_svp().ok()?, id),
+        }
+    }
+
     fn md_svp(&self) -> Result<top_host_api::MdSvp<'_>, DebugError> {
         self.admit_debugger()?;
         crate::debug::svp_view(self.cut(), self.system.debug_svp())

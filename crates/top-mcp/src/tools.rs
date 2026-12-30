@@ -528,7 +528,7 @@ pub(crate) const TOOLS: &[Tool] = &[
         &[
             Param::new("input", Kind::Text, "Symbol file contents.").required(),
             Param::new("format", Kind::Text, "map, nm, ld, mlb or json (topemu.symbols/1).").required(),
-            Param::new("cpu", Kind::Text, "Processor id from cpu.list.").required(),
+            Param::new("cpu", Kind::Text, "Processor id from cpu.list. Omit for a physical MD MLB store."),
             symbols::SCOPE.required(),
             symbols::SPACE,
             Param::new("origin", Kind::Text, "Provenance label. Defaults to inline. Not for json."),
@@ -540,7 +540,7 @@ pub(crate) const TOOLS: &[Tool] = &[
         "Export one current mapping's loaded labels in a stable order, for symbols.load.",
         &[
             Param::new("format", Kind::Text, "json (topemu.symbols/1) or mlb. Defaults to json."),
-            Param::new("cpu", Kind::Text, "Processor id from cpu.list.").required(),
+            Param::new("cpu", Kind::Text, "Processor id from cpu.list. Omit for a physical MD MLB store."),
             symbols::SCOPE.required(),
             symbols::SPACE,
             Param::new("path", Kind::Text, "File for the json document. Not for mlb."),
@@ -934,7 +934,7 @@ pub(crate) const TOOLS: &[Tool] = &[
             Param::new(
                 "format",
                 Kind::Text,
-                "V2 only. json (default), or mesen to write a CDLv2 file to `path` and return its loss report.",
+                "V2 only. json (default), mesen (CDLv2) or bizhawk (GEN) to write a CDL file to `path` and return its loss report.",
             ),
         ],
         coverage::export,

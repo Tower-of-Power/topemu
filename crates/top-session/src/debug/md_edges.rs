@@ -6,7 +6,7 @@
 //! feed complete ticks to the shared recorder after retained replay.
 
 use super::{
-    evidence::{EdgeRecorder, SparseCdl},
+    evidence::EdgeRecorder,
     md_evidence::{CPUS, MAIN, PROGRAM, SOUND, SRAM},
 };
 use alloc::{borrow::Cow, sync::Arc, vec::Vec};
@@ -67,7 +67,7 @@ const NO_SRAM: [EvidencePlane; 6] = [
 // Only MD ticks participate. The CD epoch is never consulted.
 const CLOCK: DomainTimebase = DomainTimebase::new(Epoch::NTSC_CD);
 const MAX_PHASES: usize = 65_536;
-const FIXED: usize = SparseCdl::MAX_PAYLOAD_BYTES
+const FIXED: usize = super::md_evidence::COVERAGE_BYTES
     + EdgeRecorder::MAX_PAYLOAD_BYTES
     + (MAX_VIEW_BYTES - MAX_RECORDS * size_of::<EvidenceRecord>())
     + MAX_PHASES * size_of::<Event>()

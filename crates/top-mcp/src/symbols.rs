@@ -24,7 +24,7 @@ pub(crate) const SPACE: Param = Param::new(
 pub(crate) const SCOPE: Param = Param::new(
     "scope",
     Kind::Any,
-    "Current mapping with producer, store, logical_start, physical_start, physical_end (exclusive), segment and ordinal. Requires cpu.",
+    "Current mapping with producer, store, logical_start, physical_start, physical_end (exclusive), segment and ordinal. Requires cpu. MD MLB also accepts just {store} without cpu.",
 );
 
 const FIELDS: &[Param] = &[
@@ -69,7 +69,13 @@ pub(crate) fn checked_scope(session: &mut Session, args: &Args) -> Result<(Locat
         segment: ContinuitySegment(field("segment")?),
         ordinal: field("ordinal")?,
     };
+    let mlb = args.text("space").map(str::to_owned);
     session.probe(move |probe| {
+        if probe.md_ext().is_some() {
+            if let Some(space) = mlb {
+                top_probe::mlb::md::check(span.store, &space).map_err(ToolError)?;
+            }
+        }
         let cpu = catalog::find_cpu(probe, Some(&want))?;
         let evidence = probe
             .physical_evidence()
@@ -90,6 +96,51 @@ pub(crate) fn checked_scope(session: &mut Session, args: &Args) -> Result<(Locat
         }
         Ok((scope, cpu.id))
     })
+}
+
+/// A store alone is a physical annotation, never authority to name a CPU
+/// address. All other scopes must pass the existing live mapping check.
+fn physical_mlb(session: &mut Session, args: &Args, input: Option<&str>) -> Result<Option<Output>> {
+    let Some(scope) = args.any("scope").and_then(serde_json::Value::as_object) else {
+        return Ok(None);
+    };
+    if scope.len() != 1 || !scope.contains_key("store") {
+        return Ok(None);
+    }
+    if args.has("cpu") || args.has("origin") {
+        return Err(ToolError::new(
+            "Physical MD labels take neither cpu nor origin.",
+        ));
+    }
+    let store = StoreId(
+        scope["store"]
+            .as_u64()
+            .and_then(|v| u16::try_from(v).ok())
+            .ok_or_else(|| ToolError::new("Invalid physical store id."))?,
+    );
+    let space = mlb_space(args)?;
+    top_probe::mlb::md::check(store, space).map_err(ToolError)?;
+    let len = session.probe(move |probe| {
+        probe
+            .md_ext()
+            .and_then(|md| md.md_store_len(store))
+            .filter(|&n| n != 0)
+            .ok_or_else(|| ToolError::new("MD store unavailable on this machine."))
+    })?;
+    let result = if let Some(text) = input {
+        let (loaded, skipped) = session
+            .md_labels
+            .load(store, space, len, text)
+            .map_err(ToolError)?;
+        json!({"loaded":loaded, "skipped":skipped, "scope":scope})
+    } else {
+        let (text, rows) = session
+            .md_labels
+            .export(store, space, len)
+            .map_err(ToolError)?;
+        json!({"format":"mlb","text":text,"rows":rows,"omitted":0,"scope":scope})
+    };
+    Ok(Some(result.into()))
 }
 
 fn mlb_space(args: &Args) -> Result<&str> {
@@ -132,6 +183,9 @@ fn export_mlb(server: &mut Server, args: &Args) -> Result<Output> {
     }
     let space = mlb_space(args)?;
     let session = server.session()?;
+    if let Some(output) = physical_mlb(session, args, None)? {
+        return Ok(output);
+    }
     let (scope, cpu) = checked_scope(session, args)?;
     let result = session
         .symbols
@@ -172,6 +226,11 @@ pub(crate) fn load(server: &mut Server, args: &Args) -> Result<Output> {
         .ok_or_else(|| ToolError::new("Missing symbol input."))?;
     let origin = args.text("origin").unwrap_or("inline");
     let session = server.session()?;
+    if matches!(format, Import::Mlb) {
+        if let Some(output) = physical_mlb(session, args, Some(input))? {
+            return Ok(output);
+        }
+    }
     let (scope, cpu) = checked_scope(session, args)?;
     let rows = match format {
         Import::Rows(format) => session.symbols.load(scope, format, origin, input),

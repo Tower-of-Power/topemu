@@ -236,7 +236,7 @@ pub(crate) struct DebugState {
     trace_next_seq: u64,
     cdl: Option<cdl::CdlLog>,
     cdl_epoch: u64,
-    edge_access: Option<Arc<()>>,
+    cdl_access: Option<Arc<()>>,
     dma_fifo: Option<dma_fifo::DmaFifoLog>,
     dma_fifo_epoch: u64,
     dma_segment: u64,
@@ -279,7 +279,7 @@ impl Default for DebugState {
             trace_next_seq: 0,
             cdl: None,
             cdl_epoch: 0,
-            edge_access: None,
+            cdl_access: None,
             dma_fifo: None,
             dma_fifo_epoch: 0,
             dma_segment: 0,
@@ -504,9 +504,9 @@ impl DebugState {
         self.memory_search = None;
     }
     pub(crate) fn invalidate_cart_history(&mut self) {
+        self.cdl_access = self.cdl.as_ref().map(|_| Arc::new(()));
         self.reset_dma_history();
         if let Some(log) = &mut self.cdl {
-            self.edge_access = log.edges.as_ref().map(|_| Arc::new(()));
             log.discontinuity_physical();
         }
         if let Some(trace) = &mut self.trace {
@@ -515,11 +515,7 @@ impl DebugState {
     }
 
     pub(crate) fn loaded(&mut self) {
-        self.edge_access = self
-            .cdl
-            .as_ref()
-            .and_then(|log| log.edges.as_ref())
-            .map(|_| Arc::new(()));
+        self.cdl_access = self.cdl.as_ref().map(|_| Arc::new(()));
         self.reset_dma_history();
         self.clear_memory_search();
         if let Some(console) = &mut self.console {
@@ -584,7 +580,7 @@ impl DebugState {
     }
 
     pub(crate) fn detach(&mut self) {
-        self.edge_access = None;
+        self.cdl_access = None;
         self.clear_memory_search();
         self.writers = None;
         self.console = None;
@@ -2284,6 +2280,42 @@ pub(crate) fn svp_view(
     })
 }
 
+pub(crate) fn save_window(save: top_core::cartridge::ParallelSave) -> top_host_api::MdSaveWindow {
+    top_host_api::MdSaveWindow {
+        start: save.start,
+        end_inclusive: save.end,
+        stride: if save.lane == top_core::cartridge::Lane::Both {
+            1
+        } else {
+            2
+        },
+    }
+}
+
+// The expansion probes expose the same base VDP storage as native MD.
+pub(crate) fn vdp_store_len(id: top_host_api::evidence::StoreId) -> Option<u64> {
+    Some(match AddressSpace(u32::from(id.0)) {
+        VRAM => writers::VRAM_BYTES,
+        CRAM => writers::CRAM_BYTES,
+        VSRAM => writers::VSRAM_BYTES,
+        _ => return None,
+    } as u64)
+}
+
+pub(crate) fn svp_store_len(
+    svp: &top_host_api::MdSvp<'_>,
+    id: top_host_api::evidence::StoreId,
+) -> Option<u64> {
+    use top_probe::mlb::md;
+    Some(match id {
+        md::IRAM => svp.iram.len(),
+        md::IROM => svp.irom?.len(),
+        md::RAM0 | md::RAM1 => svp.data.len() / 2,
+        md::DRAM => svp.dram.len(),
+        _ => return None,
+    } as u64)
+}
+
 impl top_host_api::MdProbeExt for DebugSession {
     fn md_start_edges(&mut self, config: top_host_api::CdlConfig) -> Result<(), DebugError> {
         self.admit_debug()?;
@@ -2300,7 +2332,7 @@ impl top_host_api::MdProbeExt for DebugSession {
             .ok_or(DebugError::QueueFull)?;
         state.cdl = Some(cdl::CdlLog::new(&self.system, config, epoch, true)?);
         state.cdl_epoch = epoch;
-        state.edge_access = Some(Arc::new(()));
+        state.cdl_access = Some(Arc::new(()));
         Ok(())
     }
 
@@ -2309,8 +2341,36 @@ impl top_host_api::MdProbeExt for DebugSession {
         let state = &self.staging.debug;
         let log = state.cdl.as_ref().ok_or(DebugError::Unsupported)?;
         let edges = log.edges.as_ref().ok_or(DebugError::Unsupported)?;
-        let access = state.edge_access.as_ref().ok_or(DebugError::Unavailable)?;
+        let access = state.cdl_access.as_ref().ok_or(DebugError::Unavailable)?;
         edges.freeze(&self.system, log.physical.view()?, access)
+    }
+
+    fn md_store_len(&self, id: top_host_api::evidence::StoreId) -> Option<u64> {
+        if (2..=8).contains(&id.0) {
+            return self.memory_len(AddressSpace(u32::from(id.0)));
+        }
+        svp_store_len(&self.md_svp().ok()?, id)
+    }
+
+    fn md_save_window(&self) -> Option<top_host_api::MdSaveWindow> {
+        self.admit_debug().ok()?;
+        match self.system.cartridge_board().ok()?.save {
+            top_core::cartridge::Save::Parallel(save) => Some(save_window(save)),
+            _ => None,
+        }
+    }
+
+    fn md_cdl_cut(&self) -> Result<top_host_api::MdCdlCut<'_>, DebugError> {
+        let cartridge = self.cartridge_evidence()?.view()?;
+        let debug = &self.staging.debug;
+        let log = debug.cdl.as_ref().ok_or(DebugError::Unavailable)?;
+        Ok(top_host_api::MdCdlCut {
+            cut: self.cut(),
+            cartridge,
+            since: log.since,
+            planes: log.planes(),
+            access: Arc::downgrade(debug.cdl_access.as_ref().ok_or(DebugError::Unavailable)?),
+        })
     }
 
     fn md_dma_provenance(&self) -> Result<top_host_api::MdDmaProvenance, DebugError> {
@@ -3318,12 +3378,13 @@ impl Probe for DebugSession {
                 } else if let Some(existing) = &mut state.cdl {
                     let next_epoch = state.cdl_epoch.wrapping_add(1);
                     if existing.reconfigure(cfg, next_epoch) {
+                        existing.since = system.cut().edge;
                         state.cdl_epoch = next_epoch;
                     }
                 } else {
                     state.cdl = Some(cdl::CdlLog::new(system, cfg, state.cdl_epoch, false)?);
                 }
-                state.edge_access = None;
+                state.cdl_access = Some(Arc::new(()));
                 Ok(())
             }
         }
@@ -3370,7 +3431,8 @@ impl Probe for DebugSession {
         let log = state.cdl.as_mut().ok_or(DebugError::Unavailable)?;
         state.cdl_epoch = state.cdl_epoch.wrapping_add(1);
         log.clear(state.cdl_epoch);
-        state.edge_access = log.edges.as_ref().map(|_| Arc::new(()));
+        state.cdl_access = Some(Arc::new(()));
+        log.since = self.system.cut().edge;
         Ok(())
     }
 }

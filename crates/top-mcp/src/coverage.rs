@@ -326,6 +326,7 @@ pub(crate) fn start(server: &mut Server, args: &Args) -> Result<Output> {
         Ok(())
     })?;
     session.evidence.clear();
+    session.gen_evidence.clear();
     session.coverage = Coverage {
         running: true,
         edges,
@@ -340,8 +341,10 @@ pub(crate) fn stop(server: &mut Server, args: &Args) -> Result<Output> {
     if session.coverage.running {
         let cpus = session.cpus.clone();
         session.evidence.reserve()?;
-        let (maps, source, frozen) = session.probe(move |probe| {
+        session.gen_evidence.reserve()?;
+        let (maps, source, frozen, native) = session.probe(move |probe| {
             let frozen = evidence::freeze(probe)?;
+            let native = evidence::freeze_gen(probe)?;
             let (maps, source) = match probe.cdl_summary() {
                 Err(DebugError::Unsupported) if frozen.is_some() => (Vec::new(), None),
                 summary => {
@@ -351,9 +354,10 @@ pub(crate) fn stop(server: &mut Server, args: &Args) -> Result<Output> {
                 }
             };
             probe.set_cdl_logging(None)?;
-            Ok((maps, source, frozen))
+            Ok((maps, source, frozen, native))
         })?;
         session.evidence.publish(frozen);
+        session.gen_evidence.publish(native);
         session.coverage.running = false;
         session.coverage.maps = maps;
         session.coverage.source = source;
@@ -367,6 +371,7 @@ pub(crate) fn clear(server: &mut Server, _: &Args) -> Result<Output> {
         session.probe(|probe| Ok(probe.clear_cdl()?))?;
     }
     session.evidence.clear();
+    session.gen_evidence.clear();
     session.coverage.maps.clear();
     session.coverage.source = None;
     Ok(json!({"cleared": true}).into())

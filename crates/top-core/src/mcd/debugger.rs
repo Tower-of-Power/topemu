@@ -69,6 +69,15 @@ impl CdMachine {
 }
 
 impl System<MdCd> {
+    /// Physical Mode 1 cartridge program, absent on disc boot.
+    #[must_use]
+    pub fn debug_cart_rom(&self) -> Option<&[u8]> {
+        self.machine()
+            .md
+            .debug_cart_rom()
+            .filter(|rom| !rom.is_empty())
+    }
+
     /// Registers, instruction address and raw program counter of either 68000
     /// at the current cut.
     #[must_use]
