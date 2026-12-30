@@ -271,6 +271,16 @@ pub enum Revision {
 }
 
 impl Revision {
+    /// The bits of a CRAM byte that have storage: six on Master System, twelve
+    /// in each little-endian word on Game Gear.
+    const fn stored_cram(self, address: usize, value: u8) -> u8 {
+        match self {
+            Self::Sms1 | Self::Sms2 => value & 0x3f,
+            Self::GameGear3155377 if address & 1 == 0 => value,
+            Self::GameGear3155377 => value & 0x0f,
+        }
+    }
+
     #[must_use]
     pub const fn boot_registers(self) -> [u8; 11] {
         match self {
@@ -444,6 +454,34 @@ impl Vdp {
         } else {
             let _ = self.cram.set(index, lo & 0x3f);
         }
+    }
+
+    /// Store debugger bytes in physical VRAM, leaving the CPU command/data
+    /// port state and the read buffer alone. Returns `false` and changes
+    /// nothing when the range is outside VRAM.
+    #[must_use]
+    pub fn debug_write_vram(&mut self, at: usize, bytes: &[u8]) -> bool {
+        self.vram.write(at, bytes)
+    }
+
+    /// The byte that physical CRAM keeps of `value` at `address`. Bits without
+    /// storage read back as zero, as after a guest write.
+    #[must_use]
+    pub const fn debug_stored_cram(&self, address: usize, value: u8) -> u8 {
+        self.config.revision.stored_cram(address, value)
+    }
+
+    /// Store debugger bytes in physical CRAM, each as
+    /// [`Self::debug_stored_cram`] gives it. Returns `false` and changes
+    /// nothing when the range is outside CRAM.
+    #[must_use]
+    pub fn debug_write_cram(&mut self, at: usize, bytes: &[u8]) -> bool {
+        let revision = self.config.revision;
+        self.cram.update(at, bytes.len(), |cram| {
+            for ((address, cell), &byte) in (at..).zip(cram).zip(bytes) {
+                *cell = revision.stored_cram(address, byte);
+            }
+        })
     }
 
     /// Apply the direct-boot SMS2 software-start preset (system spec §3.2).

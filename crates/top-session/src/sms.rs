@@ -2513,6 +2513,120 @@ mod tests {
     }
 
     #[test]
+    fn debugger_edits_reach_exactly_the_memories_listed_as_editable() {
+        use top_host_api::{AddressSpace, DebugError, Probe};
+        const ROM: AddressSpace = AddressSpace(3);
+        const VRAM: AddressSpace = AddressSpace(5);
+        const CRAM: AddressSpace = AddressSpace(6);
+        const SRAM: AddressSpace = AddressSpace(7);
+        const RAM: [AddressSpace; 4] = [AddressSpace(4), VRAM, CRAM, SRAM];
+
+        for board in [SMS, GG] {
+            // Without cartridge RAM there is no SRAM to list or to edit.
+            let mut plain = boot(board, &[0x76], 1);
+            assert_eq!(plain.editable_spaces(), RAM[..3]);
+            assert_eq!(
+                plain.edit_memory(SRAM, 0, &[1]),
+                Err(DebugError::Unavailable)
+            );
+
+            let mut session = battery(board, SramSize::KiB8, 0x44, None);
+            capture(&mut session, ExecutionPhase::Retained);
+            assert_eq!(session.editable_spaces(), RAM);
+            assert_eq!(session.searchable_spaces(), [&[ROM][..], &RAM].concat());
+            for (space, _) in session.address_spaces().to_vec() {
+                let editable = RAM.contains(&space);
+                let counted = session.outside_writes();
+                let epoch = session.system.debug_epoch();
+                let result = session.edit_memory(space, 2, &[0x15, 0x0a]);
+                assert_eq!(result.is_ok(), editable, "{space:?}: {result:?}");
+                let changes = u64::from(editable);
+                assert_eq!(session.outside_writes(), counted + changes);
+                assert_eq!(session.system.debug_epoch(), epoch + changes);
+                if !editable {
+                    continue;
+                }
+                let mut back = [0; 2];
+                session.peek(space, 2, &mut back).unwrap();
+                assert_eq!(back, [0x15, 0x0a]);
+
+                // The same bytes again change and count nothing.
+                session.edit_memory(space, 2, &back).unwrap();
+                assert_eq!(session.outside_writes(), counted + 1);
+                assert_eq!(session.system.debug_epoch(), epoch + 1);
+
+                // A range over the end is refused whole.
+                let len = session.memory_len(space).unwrap();
+                let before = bytes(&mut session, StateContext::SameBinary);
+                assert_eq!(
+                    session.edit_memory(space, len - 1, &[0xff; 2]),
+                    Err(DebugError::InvalidTarget)
+                );
+                assert_eq!(bytes(&mut session, StateContext::SameBinary), before);
+            }
+            assert_eq!(session.edit_memory(ROM, 0, &[0]), Err(DebugError::Refused));
+
+            // CRAM keeps the bits that it stores.
+            session.edit_memory(CRAM, 4, &[0xff; 2]).unwrap();
+            let mut back = [0; 2];
+            session.peek(CRAM, 4, &mut back).unwrap();
+            let stored = if board.is_gg() {
+                [0xff, 0x0f]
+            } else {
+                [0x3f; 2]
+            };
+            assert_eq!(back, stored);
+            // Bits that CRAM does not store change nothing.
+            let counted = session.outside_writes();
+            session.edit_memory(CRAM, 4, &[0xff; 2]).unwrap();
+            assert_eq!(session.outside_writes(), counted);
+
+            // A timestamped write takes only the current cut.
+            let cut = session.cut();
+            session.write_bytes(VRAM, 0, &[0x5a], cut).unwrap();
+            assert_eq!(session.sms_vdp().unwrap().vram[0], 0x5a);
+            assert_eq!(
+                session.write_bytes(VRAM, 0, &[1], Time::md(cut.edge - 1)),
+                Err(DebugError::Refused)
+            );
+            assert_eq!(
+                session.write_bytes(VRAM, 0, &[1], Time::md(cut.edge + 1)),
+                Err(DebugError::InvalidTarget)
+            );
+
+            session.set_integrity_mode(true).unwrap();
+            assert!(session.editable_spaces().is_empty());
+            let before = bytes(&mut session, StateContext::SameBinary);
+            for space in RAM {
+                assert_eq!(
+                    session.edit_memory(space, 0, &[0x33]),
+                    Err(DebugError::Refused)
+                );
+                assert_eq!(
+                    session.write_bytes(space, 0, &[0x33], cut),
+                    Err(DebugError::Refused)
+                );
+            }
+            assert_eq!(bytes(&mut session, StateContext::SameBinary), before);
+        }
+    }
+
+    #[test]
+    fn a_running_program_reads_an_edited_work_ram_byte() {
+        use top_host_api::{AddressSpace, Probe};
+        const WRAM: AddressSpace = AddressSpace(4);
+
+        // Copy $C007 to $C008 for ever.
+        let program = [0x3a, 0x07, 0xc0, 0x32, 0x08, 0xc0, 0x18, 0xf8];
+        let mut session = boot(SMS, &program, 1);
+        capture(&mut session, ExecutionPhase::Retained);
+        assert_ne!(session.work_ram()[8], 0x2a);
+        session.edit_memory(WRAM, 7, &[0x2a]).unwrap();
+        capture(&mut session, ExecutionPhase::Retained);
+        assert_eq!(session.work_ram()[8], 0x2a);
+    }
+
+    #[test]
     fn sg_tablet_pointer_tracks_hover_pressure_and_lift_at_the_cut() {
         use top_host_api::GunInput;
 
