@@ -12,7 +12,8 @@
 //!    the new one. It has the same instant in both epochs.
 //! 3. One earlier epoch is kept. The number of an edge says which of the two it
 //!    belongs to, so a stamp from before the change needs no tag. A second
-//!    change is refused while a stamp still needs the epoch it would drop.
+//!    change is refused while a stamp or an input that has not been delivered
+//!    still needs the epoch it would drop.
 //! 4. Products stay below 2^128. An instant has a numerator below 2^96 and a
 //!    denominator below 2^31, the bounds of ADR-0002 §2.3.
 //!
@@ -91,9 +92,14 @@ impl SwitchedClock {
 
     /// Give every period from edge `at` on the length `num / den` ticks.
     ///
-    /// `reached` lists the edges already used: the position of every owner of
-    /// this clock and the latest stamp it produced. A deadline that has not come
-    /// is not among them.
+    /// `live` lists every edge up to the change that something still refers to:
+    ///
+    /// - the position of every owner of this clock;
+    /// - every stamp not yet consumed, the oldest as well as the latest;
+    /// - for an input of another clock that has happened and is not delivered,
+    ///   the last edge not after it, one less than [`Self::first_edge_after`].
+    ///
+    /// A deadline that has not come is not among them.
     ///
     /// # Errors
     /// [`SwitchError`] says why the change cannot be made at `at`.
@@ -101,12 +107,12 @@ impl SwitchedClock {
         &mut self,
         at: u64,
         (num, den): (u64, u64),
-        reached: &[u64],
+        live: &[u64],
     ) -> Result<(), SwitchError> {
-        if reached.iter().any(|&edge| edge < self.now.edge_origin) {
+        if live.iter().any(|&edge| edge < self.now.edge_origin) {
             return Err(SwitchError::HistoryInUse);
         }
-        if at < self.now.edge_origin || reached.iter().any(|&edge| edge > at) {
+        if at < self.now.edge_origin || live.iter().any(|&edge| edge > at) {
             return Err(SwitchError::Passed);
         }
         if self.next_whole_tick(at) != Some(at) {
@@ -240,7 +246,7 @@ mod tests {
         let other = Epoch::new(0, 0, 35, 16, 0).unwrap();
         let rates = [((567, 176), 2_835), ((16, 5), 2_816)];
         let mut clock = clock(567, 176);
-        let (mut rate, mut at, mut changes) = (0, 0, 0);
+        let (mut rate, mut at, mut changes) = (0, 0_u64, 0);
         for edge in 1..20_000_u64 {
             let next = at + rates[rate].1;
             assert_eq!(clock.tick_ceiling(edge), Some(next.div_ceil(TICK)));
@@ -293,11 +299,39 @@ mod tests {
     }
 
     #[test]
+    fn whatever_is_still_live_holds_the_history() {
+        let mut first = clock(2, 1);
+        first.switch(10, (3, 1), &[10]).unwrap();
+
+        // The owner has passed the change, and a record of edge 9 is queued.
+        let mut clock = first;
+        let refused = clock.switch(20, (2, 1), &[20, 9]);
+        assert_eq!(refused, Err(SwitchError::HistoryInUse));
+        assert_eq!(clock.tick_ceiling(9), Some(18));
+        clock.switch(20, (2, 1), &[20]).unwrap();
+        assert_eq!(clock.tick_ceiling(9), None);
+
+        // A line changed at tick 19 and is sampled at edge 10, tick 20.
+        let mut clock = first;
+        let sample = clock.first_edge_after(Epoch::TICKS, 19).unwrap();
+        assert_eq!(sample, 10);
+        let refused = clock.switch(10, (2, 1), &[10, sample - 1]);
+        assert_eq!(refused, Err(SwitchError::HistoryInUse));
+        assert_eq!(clock.first_edge_after(Epoch::TICKS, 19), Some(10));
+
+        // A change of the line on the edge itself needs no earlier length.
+        let sample = clock.first_edge_after(Epoch::TICKS, 20).unwrap();
+        clock.switch(10, (2, 1), &[10, sample - 1]).unwrap();
+        assert_eq!(clock.first_edge_after(Epoch::TICKS, 20), Some(sample));
+        assert_eq!(clock.first_edge_after(Epoch::TICKS, 19), None);
+    }
+
+    #[test]
     fn a_refused_change_leaves_the_clock_alone() {
         let mut clock = clock(567, 176);
         clock.switch(176, (16, 5), &[176, 90]).unwrap();
         let held = clock;
-        for (at, ratio, reached, error) in [
+        for (at, ratio, live, error) in [
             (186, (567, 176), [186, 175], SwitchError::HistoryInUse),
             (186, (567, 176), [187, 176], SwitchError::Passed),
             (175, (567, 176), [176, 176], SwitchError::Passed),
@@ -306,7 +340,7 @@ mod tests {
             (186, (4, 2), [186, 176], SwitchError::Ratio),
             (186, (1 << 31, 1), [186, 176], SwitchError::Ratio),
         ] {
-            assert_eq!(clock.switch(at, ratio, &reached), Err(error));
+            assert_eq!(clock.switch(at, ratio, &live), Err(error));
             assert_eq!(clock, held);
         }
         assert_eq!(clock.next_whole_tick(187), Some(191));

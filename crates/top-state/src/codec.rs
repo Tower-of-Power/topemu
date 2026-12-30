@@ -507,18 +507,19 @@ mod domain_tests {
     }
 
     /// ADR-0099 saves a switched clock as its two epochs and adds no encoding.
+    /// This covers the epochs alone. The request that waits and the positions of
+    /// the owners belong to the state test of the family.
     #[test]
-    fn a_switched_clock_goes_on_the_same_from_its_saved_epochs() {
+    fn a_switched_clock_round_trips_through_the_epoch_codec() {
         let rates = [(567, 176), (16, 5)];
         let first = Epoch::new(0, 0, 567, 176, 0).unwrap();
         let mut clock = SwitchedClock::power_on(first).unwrap();
         let mut edge = 0;
         for change in 1..9 {
-            // The cut is one edge before, on and after the edge of a change.
             let at = clock.next_whole_tick(edge + 200).unwrap();
-            for cut in [at - 1, at, at + 1] {
+            for changed in [false, true] {
                 let mut kept = clock;
-                if cut >= at {
+                if changed {
                     kept.switch(at, rates[change % 2], &[at]).unwrap();
                 }
                 let mut out = VecWriter(Vec::new());
@@ -530,9 +531,9 @@ mod domain_tests {
                 assert!(slice.is_empty());
                 let mut restored = SwitchedClock::restore(epochs).unwrap();
                 assert_eq!(restored, kept);
-                if cut < at {
-                    restored.switch(at, rates[change % 2], &[cut]).unwrap();
-                    kept.switch(at, rates[change % 2], &[cut]).unwrap();
+                if !changed {
+                    restored.switch(at, rates[change % 2], &[at]).unwrap();
+                    kept.switch(at, rates[change % 2], &[at]).unwrap();
                 }
                 for edge in at - 5..at + 200 {
                     assert_eq!(restored.tick_ceiling(edge), kept.tick_ceiling(edge));

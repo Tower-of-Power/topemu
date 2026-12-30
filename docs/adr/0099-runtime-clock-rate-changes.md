@@ -10,7 +10,8 @@
   [ST-V plan §2.2](../research/stv/plan.md),
   [ADR-0056 §2](0056-saturn-family.md),
   [ADR-0094](0094-zeebo-and-ngage-identity-allocation.md) decision 3
-- Amends: [ADR-0002 §2.4](0002-timebase-and-scheduling.md)
+- Amends: [ADR-0002 §2.4](0002-timebase-and-scheduling.md),
+  [ADR-0003 §3.1](0003-state-model.md)
 
 ## Context
 
@@ -32,8 +33,10 @@ needs the same rule, and other families had no shared contract to follow.
 1. **The domain keeps its rate.** A `DomainId` still names one grid with a
    fixed tick. A switched clock is a count of its own edges since power-on,
    placed on that grid by an `Epoch`. It gets no `DomainId`, and its edges
-   never travel as a `Time`. Sound, disc, video and host samples keep their
-   own periods on the grid, so a switch does not touch them.
+   never travel as a `Time`. Sound samples, disc sectors and host samples
+   keep their own periods on the grid, so a switch does not touch them. Video
+   does so only where it has a clock of its own. Dots that are counted in the
+   switched clock, as on the Saturn, change length with it.
    `top_time::SwitchedClock` owns the arithmetic. The family owns the
    command, its duration, the resets around it and the settings it admits.
 
@@ -66,16 +69,21 @@ needs the same rule, and other families had no shared contract to follow.
    the earlier epoch and any other edge to the present one. The number is
    therefore the epoch identity that ADR-0002 §2.4 asks for, and records
    need no tag. A second change would drop the earlier epoch, so it is
-   refused while an owner or a stamp stands before the present origin. The
-   family keeps a refused request as saved state and makes it at the first
+   refused while anything live stands before the present origin. Live means
+   the position of each owner, every stamp not yet consumed, and every input of
+   another clock that has happened and is not yet delivered. Such an input
+   counts as the last edge not after it, because its conversion needs the epoch
+   it falls in. The oldest one decides, not the latest.
+
+   The family keeps a refused request as saved state and makes it at the first
    step that allows it. An owner that is switched off does not hold it up.
 
 5. **Posted work keeps its unit.**
 
    | Work posted before the change | Kept as | After the change |
    | --- | --- | --- |
-   | Deadline or occupancy counted in the switched clock | edge number | The same edge. Periods from the change on have the new length. |
-   | Deadline of the sound, disc, video or host clock | reference tick | The same tick. |
+   | Deadline or occupancy counted in the switched clock or in dots made of it | edge number | The same edge. Periods from the change on have the new length. |
+   | Deadline of a clock with its own period: sound, disc, host, independent video | reference tick | The same tick. |
    | Access or line change already stamped | edge number or tick | The same instant, by decision 4. |
    | Cached tick of a future edge, scheduler frontier | derived | Recompute it from the edge before the next step. |
 
@@ -97,8 +105,17 @@ needs the same rule, and other families had no shared contract to follow.
 
    The change follows from guest state, so movies and rewind record nothing
    new. A family that adopts this in a layout already shipped appends the
-   fields under a new chunk version (ADR-0003). An older state had one rate,
-   so both epochs decode to its power-on epoch.
+   fields under a new chunk version (ADR-0003). An older state had one epoch
+   for the clock, at power-on or rebased, and both epochs decode to it. This
+   holds only for phase 0, which `restore` checks. A clock with a power-on
+   phase is outside this contract. The family tests its migration with a file
+   of the old version, and tests cuts before and after a change and with a
+   request that waits.
+
+   ADR-0003 §3.1 puts the ratio and phase of every epoch in the identity. For a
+   switched clock the identity holds the ratios the board can select and the
+   one it powers on with. The two saved epochs are scalars, so a switch does
+   not change the fingerprint.
 
 8. **A fixed clock pays nothing.** `Timebase`, `ClockDef`, `Time` and the
    existing grids have no new branch or field. Rebase stays off for a switched
@@ -112,11 +129,10 @@ needs the same rule, and other families had no shared contract to follow.
 
 ADR-0002 §2.4 no longer limits a change of ratio to power-on for a clock of
 this kind. ST-V can take the shared type instead of copying the Saturn's
-conversion. No
-`DomainId`, schema, behaviour epoch or saved layout changes. A family with a
-rational length has to wait for a whole tick, up to `den - 1` edges after the
-edge it wanted. It must record that delay as part of its model or choose a finer
-grid.
+conversion. No `DomainId`, schema, behaviour epoch or saved layout changes. A
+family with a rational length has to wait for a whole tick, up to `den - 1`
+edges after the edge it wanted. It must record that delay as part of its model
+or choose a finer grid.
 
 ## Alternatives considered
 
@@ -138,9 +154,11 @@ grid.
   NTSC and PAL Saturn grids, inside lines, compare every sound sample and disc
   sector with integer sums. A walk over rational rates checks order, both
   alignments and monotonic time at every edge against a second rational grid.
-  Refusals leave the clock unchanged, and the widest values do not overflow.
-- In `crates/top-state/src/codec.rs`: a cut before, on and after the edge of a
-  change goes on the same after a save and a load.
+  A queued record and a line change that is not yet sampled each hold off a
+  second change. Refusals leave the clock unchanged, and the widest values do
+  not overflow.
+- In `crates/top-state/src/codec.rs`: the two epochs round-trip through the
+  `Epoch` codec before and after a change, and the clock goes on the same.
 - In `crates/top-machine-saturn/src/processor_tests.rs`: the Saturn's saved
   origin gives the same ticks, edges and refusals as the shared contract.
 
