@@ -1218,7 +1218,12 @@ impl<P: Profile> Cpu<P> {
             self.st.announced = true;
             if B::OBSERVED {
                 if B::RULE_REGISTERS && bus.wants_pc_registers(self.cfg.master, pc) {
-                    bus.pc_registers(self.registers().sample(Some(pc & P::ADDRESS_MASK)));
+                    let regs = self.registers();
+                    bus.m68k_pc_registers(
+                        regs.sample(Some(pc & P::ADDRESS_MASK)),
+                        regs.usp,
+                        regs.ssp,
+                    );
                 }
                 bus.probe(&ProbeEvent::Insn {
                     master: self.cfg.master,

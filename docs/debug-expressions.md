@@ -176,6 +176,30 @@ unavailable. Choose **Stop** or **Mark**, edit the prefilled condition and click
 **Create rule**. Closing the window ends capture. Installed rules keep their
 own lifetime.
 
+## Neo Geo AES and MVS PC conditions
+
+An instruction breakpoint on either CPU can test both CPUs and the active
+cartridge mapping. Values come from the instruction start, including when
+the preceding instruction commits on the same edge. The other CPU contributes
+its registers at that phase of the board scheduler. A false predicate produces
+no hit, resume key or change to the guest.
+
+Names are ASCII case-insensitive. Use decimal, `0x`, `$` or `0b` literals,
+parentheses, `!`, comparisons, `&`, `^`, `|`, `&&` and `||` with the precedence
+above. For example, write `(m68k.d0 & $ff) == 3 && q1`. The limits are 4096
+source bytes, 128 nodes and depth 32. Invalid input reports a zero-based byte
+offset. Memory reads, symbols, device operands and conditional access rules
+are unavailable.
+
+| Name | Value at instruction start |
+|---|---|
+| `m68k.d0`–`d7`, `m68k.a0`–`a7`, `m68k.sr`, `m68k.usp`, `m68k.ssp` | 68000 registers. A7 selects the active stack. |
+| `m68k.pc`, `z80.pc` | 24-bit 68000 debug PC and 16-bit Z80 PC |
+| `z80.a`, `f`, `b`, `c`, `d`, `e`, `h`, `l`, `af`, `bc`, `de`, `hl`, `ix`, `iy`, `sp`, `i`, `r` | Z80 registers. Prefix each name with `z80.` |
+| `p_bank`, `p_bank_base` | P latch and effective byte offset mapped at `$200000`, including protection mapping |
+| `slot`, `q1` | Zero-based active slot and vector selector (0 for BIOS, 1 for cartridge) |
+| `z80_bank0`–`z80_bank3` | Bank numbers for the windows at `$F000`, `$E000`, `$C000`, `$8000`, in that order |
+
 ## Neo Geo Pocket conditions
 
 The Pocket debugger accepts the same language for conditional rules on the

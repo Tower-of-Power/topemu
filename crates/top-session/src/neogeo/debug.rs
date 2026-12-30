@@ -696,11 +696,11 @@ impl Probe for NeoGeoSession {
     }
     fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {
         self.admit_debug()?;
-        self.debug.install(rule, None)
+        self.debug.install_cartridge(rule, None)
     }
     fn replace_rule(&mut self, id: RuleId, rule: Rule) -> Result<RuleId, DebugError> {
         self.admit_debug()?;
-        self.debug.install(rule, Some(id))
+        self.debug.install_cartridge(rule, Some(id))
     }
     fn clear_rule(&mut self, id: RuleId) -> Result<(), DebugError> {
         self.admit_debug()?;

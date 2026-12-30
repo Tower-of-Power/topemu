@@ -1,7 +1,7 @@
 # Actions that only the SCC68070 has: name, continuation revision, comma-separated Cond values
 # The rest are the MC68000's, with the revisions of actions.txt.
 # behaviour_rev <revision> [<new digest> <same-continuation reason>]
-behaviour_rev 4 9a70ba640a9aa30f Two read-only accessors expose existing reset latches for board validation. Execution and saved continuations are unchanged.
+behaviour_rev 4 3724ecfdd701159d RE-NG-18a (#4947) samples registers only for PC breakpoint observers. Execution, timing and saved continuations are unchanged.
 ChkShortFrameIr 1 Next
 ChkShortFramePcLow 1 Next
 ClrAddressFetch 1 Next
