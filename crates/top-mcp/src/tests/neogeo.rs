@@ -2755,3 +2755,159 @@ fn cd_video_writers_expose_the_start_opcode_and_dma_origin() {
         assert!(call(&mut server, "lspc.writes", args).is_err());
     }
 }
+
+#[test]
+fn neo_annotations_are_additive_and_disambiguate_port_io() {
+    let mut server = logs_server("sound");
+    let plain = call(
+        &mut server,
+        "cpu.disassemble",
+        json!({"cpu":"z80","address":5,"count":1}),
+    )
+    .unwrap();
+    let annotated = call(
+        &mut server,
+        "cpu.disassemble",
+        json!({"cpu":"z80","address":5,"count":1,"neo_annotations":true}),
+    )
+    .unwrap();
+    let row = &annotated["instructions"][0];
+    assert!(plain["instructions"][0].get("annotations").is_none());
+    assert_eq!(row["text"], plain["instructions"][0]["text"]);
+    assert_eq!(
+        row["annotations"],
+        json!([{"site":"port","address":4,"name":"YM2610_A0","origin":"builtin"}])
+    );
+    for args in [
+        json!({"cpu":"z80","a6":0}),
+        json!({"neo_annotations":false,"a5":0}),
+        json!({"a5":"0x100000000"}),
+    ] {
+        assert!(call(&mut server, "cpu.disassemble", args).is_err());
+    }
+    for args in [
+        json!({"version":2,"neo_annotations":true}),
+        json!({"format":"json","A6":0}),
+    ] {
+        assert!(
+            call(&mut server, "disasm.export", args)
+                .unwrap_err()
+                .contains("format asm")
+        );
+    }
+}
+
+#[test]
+fn neo_annotations_use_exact_symbols_and_caller_bases_even_after_stop() {
+    let mut core = two_slot(
+        Some(ProtectionKind::Pvc),
+        &[
+            0x302d, 6, // MOVE.W (6,A5),D0
+            0x3239, 0x00c0, 0x045c, // MOVE.W $C0045C.L,D1
+        ],
+    );
+    core.symbols()
+        .add_map("test.map", "m68k 3c0006 Mode\nm68k c0045a Before")
+        .unwrap();
+    let mut server = open_cart(core);
+    let list = json!({"address":"$C00110","count":2,"neo_annotations":true});
+    let direct = call(&mut server, "cpu.disassemble", list.clone()).unwrap();
+    assert_eq!(direct["instructions"][0]["annotations"], json!([]));
+    assert_eq!(
+        direct["instructions"][1]["annotations"][0]["name"],
+        "BIOSF_READ_CALENDAR"
+    );
+    let mut with_base = list;
+    with_base["A5"] = "$3C0000".into();
+    let annotated = call(&mut server, "cpu.disassemble", with_base).unwrap();
+    assert_eq!(
+        annotated["instructions"][0]["annotations"],
+        json!([{
+            "site":"memory","address":0x3c_0006,"name":"Mode","origin":"user",
+            "base":"A5","resolution":"inferred"
+        }])
+    );
+
+    call(&mut server, "cdl.start", json!({})).unwrap();
+    call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    let args = json!({"format":"asm","a5":"$3c0000"});
+    let live = call(&mut server, "disasm.export", args.clone()).unwrap();
+    let text = live["listing"].as_str().unwrap();
+    assert!(text.contains("inferred A5 $3C0006 user Mode"));
+    assert!(text.contains("$C0045C builtin BIOSF_READ_CALENDAR"));
+    call(&mut server, "cdl.stop", json!({})).unwrap();
+    let plain = call(&mut server, "disasm.export", json!({"format":"asm"})).unwrap();
+    assert!(!plain["listing"].as_str().unwrap().contains("inferred"));
+    let other = call(
+        &mut server,
+        "disasm.export",
+        json!({"format":"asm","a5":"$10fd90"}),
+    )
+    .unwrap();
+    assert!(
+        other["listing"]
+            .as_str()
+            .unwrap()
+            .contains("inferred A5 $10FD96 builtin BIOS_P1CURRENT")
+    );
+    assert_eq!(live, call(&mut server, "disasm.export", args).unwrap());
+}
+
+#[test]
+fn cd_names_do_not_leak_into_cartridge_listings() {
+    for system in ["ngcd", "neogeo", "mvs"] {
+        let mut server = logs_server(system);
+        let listing = call(
+            &mut server,
+            "cpu.disassemble",
+            json!({
+                "address":"$C00552", "count":1, "neo_annotations":true
+            }),
+        )
+        .unwrap();
+        let names = &listing["instructions"][0]["annotations"];
+        if system == "ngcd" {
+            assert_eq!(names[0]["name"], "BIOSF_LOADFILE");
+        } else {
+            assert_eq!(names, &json!([]));
+        }
+    }
+}
+
+#[test]
+fn stopped_cd_listing_uses_captured_z80_bytes_after_a_ram_edit() {
+    let mut server = logs_server("ngcd-logs");
+    // Run IN and OUT once, then loop at $0004 (JR -2). A frame can end
+    // mid-instruction, when the Z80's already sampled bytes are not editable.
+    let setup = call(
+        &mut server,
+        "memory.write",
+        json!({"memory":"Z80 RAM","address":5,"bytes":[0xfe]}),
+    )
+    .unwrap();
+    assert_eq!(setup["verified"], true);
+    call(&mut server, "cdl.start", json!({})).unwrap();
+    call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    let options = json!({"format":"asm", "neo_annotations":true});
+    let live = call(&mut server, "disasm.export", options.clone()).unwrap();
+    let listing = live["listing"].as_str().unwrap();
+    assert!(listing.contains("port $00 builtin SOUND_COMMAND"));
+    assert!(listing.contains("port $0C builtin SOUND_REPLY"));
+    assert!(listing.contains("$FF0183 builtin NGCD_SOUND_RESET"));
+    call(&mut server, "cdl.stop", json!({})).unwrap();
+    let edit = call(
+        &mut server,
+        "memory.write",
+        json!({"memory":"Z80 RAM","address":0,"bytes":[0,0,0,0]}),
+    )
+    .unwrap();
+    assert_eq!(edit["verified"], true);
+    let current = call(
+        &mut server,
+        "cpu.disassemble",
+        json!({"cpu":"z80","address":0,"count":1}),
+    )
+    .unwrap();
+    assert_eq!(current["instructions"][0]["mnemonic"], "NOP");
+    assert_eq!(call(&mut server, "disasm.export", options).unwrap(), live);
+}

@@ -1182,6 +1182,37 @@ execution. PC-relative instructions therefore show their bytes and mnemonic
 with an unresolved operand. An absolute address encoded in the instruction
 remains visible.
 
+#### Neo Geo annotations
+
+On AES, MVS and CD, `cpu.disassemble` and v1 `disasm.export` with
+`format: "asm"` accept `neo_annotations: true`. For example:
+
+```json
+{"cpu":"m68k","address":"$122","count":8,"neo_annotations":true,"a5":"$108000"}
+```
+
+CPU rows gain an `annotations` array. Each entry identifies a `site`
+(`instruction`, `memory` or `port`) and a numeric `address`. For Z80 ports
+this is the immediate low byte only. An exact user symbol takes precedence
+over a built-in BIOS, header or hardware name. A named entry has `name`
+and `origin` (`user` or `builtin`). A scoped request checks user symbols
+only inside its verified mapping and preserves the imported label's
+`symbol_provenance` separately from the operand resolution. Memory symbols
+never name I/O ports.
+
+The optional unsigned 32-bit bases `a5` and `a6` (also `A5` and `A6`) apply
+only to the 68000. Supplying a base enables annotations for that call and
+resolves signed 16-bit displacements from that register, wrapping on the
+24-bit bus. Such entries include
+`base` and `resolution: "inferred"` even when no name is known. No live
+register is consulted. Omit all three options for the original output.
+
+The assembly listing appends comments to instructions, preserving physical
+positions and unresolved PC-relative operands. After stop it uses the bytes,
+board and flat sidecar names captured at stop. Bases can change between
+exports. These display annotations never create observed accesses, graph
+edges or labels in the v2 interchange.
+
 #### Physical evidence (version 2)
 
 Omit `version` or use `1` for the formats above. On a probe that supplies

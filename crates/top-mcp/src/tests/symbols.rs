@@ -438,3 +438,37 @@ fn json_and_mlb_exports_share_one_import() {
         "MdPrgRom:0020:@Entry\nMdPrgRom:0030:Table\nMdPrgRom:0040:Plain\n"
     );
 }
+
+#[test]
+fn neo_annotations_preserve_scoped_provenance_separately_from_base_inference() {
+    use top_probe::{
+        neogeo::{Reference, Site},
+        symbols::QualifiedSymbols,
+    };
+
+    let mapping = Fake::new().mapped_scope(CPU, 0).unwrap();
+    let mut symbols = QualifiedSymbols::default();
+    symbols.load_json(mapping, &document().to_string()).unwrap();
+    let operand = |address| {
+        (
+            Reference {
+                site: Site::Memory,
+                address,
+                base: Some(5),
+                builtin: Some("Default"),
+            },
+            Some("Unscoped".into()),
+        )
+    };
+    let rows = crate::neo_annotations::json_rows(
+        &[operand(32), operand(34), operand(35), operand(256)],
+        Some(mapping),
+        &symbols,
+    );
+    assert_eq!(rows[0]["name"], "Entry");
+    assert_eq!(rows[0]["symbol_provenance"], "observed");
+    assert_eq!(rows[0]["resolution"], "inferred");
+    assert_eq!(rows[1]["symbol_provenance"], "inferred");
+    assert_eq!(rows[2]["origin"], "builtin");
+    assert_eq!(rows[3]["origin"], "builtin");
+}
