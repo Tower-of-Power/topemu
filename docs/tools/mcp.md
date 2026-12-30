@@ -1264,10 +1264,10 @@ Numeric live listings use matching imported labels automatically.
 selector or generation. Missing contexts cannot supply a qualified name.
 Load names before `cdl.stop` to freeze them for export. The v1 assembly
 listing adds a section of named instruction starts with observed PCs,
-physical stores and generations. V2 observed JSON and complete-image
-layout and vasm exports use exact physical labels. Conflicting logical
-aliases are omitted from physical projection. V2 retains labels up to
-256 bytes and up to 32,768 labels per snapshot.
+physical stores and generations. V2 observed JSON, layout and vasm exports
+use exact physical labels. Conflicting logical aliases are omitted from
+physical projection. V2 retains up to 32,768 labels per snapshot, each up
+to 256 bytes.
 
 To transfer names to another session, pass the exported `document` as
 `input` to `symbols.load` with `format:"json"` and the same CPU and scope.
@@ -1959,9 +1959,10 @@ snapshot, including its selected banks, even after the machine advances.
 
 - `board` is `aes`, `mvs` or `cd`. Each `roots` entry identifies a
   `site` by producer, logical PC, physical store, generation and offset.
-  Cartridge candidates include mapped 68000 vector targets (excluding
-  the stack word), the four absolute jump slots under a `NEO-GEO`
-  signature, the security pointer, and Z80 reset, RST and NMI addresses.
+  Cartridge candidates include mapped 68000 vector targets in P or BIOS
+  (including BIOS mirrors and excluding the stack word), the four absolute
+  jump slots under a `NEO-GEO` signature, the security pointer, and Z80
+  reset, RST and NMI addresses.
   The eye-catcher fields select a mode and bank. They supply no code PC.
   Missing, odd or truncated 68000 targets are skipped. The worklist tags
   board discoveries `static_reachable`. On CD only consumed opcodes seed
@@ -2067,7 +2068,8 @@ SHA-256 and IEEE CRC-32 digests, and wide integers serialize as canonical
 unsigned decimal strings.
 
 Only `store`, `generation`, and `producer` (or `cpu`) filters apply because a
-layout always covers a full image. Inline responses paginate with `limit`
+layout covers a full image or a single Neo Geo CD installation as described
+below. Inline responses paginate with `limit`
 (1–1024, default 256) and `cursor` within the 256 KiB budget; `path` writes the
 full canonical `topemu.layout/1` manifest (up to 64 MiB). When multiple frozen
 images exist, specify `filter.store` (and `filter.generation` if needed).
@@ -2123,6 +2125,26 @@ from the same frozen cut with the same filter and omit `dialect`.
 {"version":2,"format":"vasm","dialect":"vasmm68k_mot","filter":{"store":1},"path":"/tmp/main.s"}
 {"version":2,"format":"vasm","dialect":"vasmz80_std","filter":{"store":2},"limit":64,"path":"/tmp/sound.s"}
 ```
+
+On Neo Geo AES/MVS, select one normalized P or M1 store from the snapshot
+(slot 0 uses 256 and 257). P is already in big-endian CPU order after the
+loader's word swap. Fixed and banked windows share one physical output.
+Labels mark captured selectors and logical window starts without duplicating
+mirrors or adding gaps. Built-in register and port names appear in comments.
+
+On Neo Geo CD, select **both** the store and the decimal generation from
+`ngcd.overlays` in the same cut. Store 2 uses `vasmm68k_mot` for Program RAM
+and store 8 uses `vasmz80_std` for Z80 RAM. This example selects generation 4.
+
+```json
+{"version":2,"format":"vasm","dialect":"vasmm68k_mot","filter":{"store":2,"generation":"4"}}
+```
+
+The matching layout and source cover exactly that installation, including
+superseded bytes. Offsets start at zero within the unit. The generation
+label and manifest `logical_start` preserve the RAM address. The SHA-256
+matches the overlay record. Modified, overlapping or incomplete instructions
+stay literal, even if a neighboring generation would complete the opcode.
 
 Assemble a complete source file with vasm (tested with 2.0f). Compare the
 binary length, SHA-256 and CRC-32 with the manifest for that store.

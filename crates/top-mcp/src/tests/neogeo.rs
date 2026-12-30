@@ -10,6 +10,7 @@
 
 mod ghidra;
 mod provenance;
+mod vasm;
 
 use std::{
     cell::RefCell,
@@ -107,6 +108,11 @@ fn cartridge_firmware(board: NeoBoard, system: &str) -> NeoFirmware {
 
 fn synthetic_cartridge_session(board: NeoBoard, system: &str) -> NeoGeoSession {
     let firmware = cartridge_firmware(board, system);
+    let cart = synthetic_cartridge(board, system);
+    NeoGeoSession::boot(board, firmware, Some(cart)).unwrap()
+}
+
+fn synthetic_cartridge(board: NeoBoard, system: &str) -> Cartridge {
     let mut p = vec![0; 0x10_0000];
     p[0x100..0x107].copy_from_slice(b"NEO-GEO");
     words(
@@ -176,7 +182,7 @@ fn synthetic_cartridge_session(board: NeoBoard, system: &str) -> NeoGeoSession {
         "aes-fetch" | "mvs-fetch" => vec![0x37; 0x400],
         _ => vec![0; 0x100],
     };
-    let cart = Cartridge {
+    Cartridge {
         p: p.into_boxed_slice(),
         s: vec![0; 0x2_0000].into_boxed_slice(),
         m1: synthetic_z80(system).into_boxed_slice(),
@@ -184,13 +190,13 @@ fn synthetic_cartridge_session(board: NeoBoard, system: &str) -> NeoGeoSession {
         vb: (system != "shared-fetch").then(|| samples.into_boxed_slice()),
         c: sprites.into_boxed_slice(),
         ..Cartridge::default()
-    };
-    NeoGeoSession::boot(board, firmware, Some(cart)).unwrap()
+    }
 }
 
 fn analysis_program(p: &mut [u8]) {
     p.fill(0);
     words(p, 4, &[0, 0x200]);
+    words(p, 8, &[0xc0, 0x100, 0xc2, 0x100]); // BIOS and its first mirror
     words(p, 0xfc, &[0, 0x300]);
     p[0x100..0x107].copy_from_slice(b"NEO-GEO");
     for (slot, target) in [
@@ -384,7 +390,7 @@ fn synthetic_ngcd_session() -> NgcdSession {
     ])
 }
 
-fn ngcd_with_program(code: &[u16]) -> NgcdSession {
+fn ngcd_firmware(code: &[u16]) -> (NgcdProfile, NgcdFirmware) {
     let mut system = vec![0; SYSTEM_ROM_LEN];
     system[..8].copy_from_slice(&[0x00, 0x10, 0xd0, 0x00, 0x00, 0xc0, 0x01, 0x00]);
     words(&mut system, 0x100, code);
@@ -394,6 +400,11 @@ fn ngcd_with_program(code: &[u16]) -> NgcdSession {
         board: NgcdBoard::EarlyTop,
         region: NgcdRegion::Japan,
     };
+    (profile, firmware)
+}
+
+fn ngcd_with_program(code: &[u16]) -> NgcdSession {
+    let (profile, firmware) = ngcd_firmware(code);
     NgcdSession::boot(profile, firmware, None, Box::default(), None).unwrap()
 }
 
@@ -576,7 +587,8 @@ impl Opener for NeoOpener {
             }
             Some(
                 system @ ("ngcd" | "cd-chain" | "cd-adpcm" | "cd-fetch" | "ngcd-dma" | "ngcd-logs"
-                | "ngcd-edges" | "ngcd-load" | "ngcd-overlays" | "ngcd-writers"),
+                | "ngcd-edges" | "ngcd-load" | "ngcd-overlays" | "ngcd-dense"
+                | "ngcd-writers"),
             ) => Ok(Box::new(NeoMachine {
                 system: "Neo Geo CD",
                 core: RefCell::new(match system {
@@ -586,6 +598,12 @@ impl Opener for NeoOpener {
                     "ngcd-dma" => synthetic_ngcd_dma(),
                     "ngcd-logs" => ngcd_logs(),
                     "ngcd-overlays" => ngcd_overlay_program(),
+                    "ngcd-dense" => ngcd_with_program(&[
+                        0x33fc, 0x7002, 0xff, 0x006c, // DMA fill value
+                        0x33fc, 0, 0xff, 0x0064, 0x33fc, 0x0400, 0xff, 0x0066, // PRG:$400
+                        0x33fc, 150, 0xff, 0x0072, // 300 contiguous bytes
+                        0x33fc, 0xffcd, 0xff, 0x007e, 0x13fc, 0x40, 0xff, 0x0061, 0x60fe,
+                    ]),
                     "ngcd-load" => ngcd_load_program(),
                     "ngcd-edges" => ngcd_edge_program(),
                     "ngcd-writers" => ngcd_with_program(&[
@@ -3941,6 +3959,31 @@ fn neo_report(server: &mut Server) -> Value {
     let report = run(server);
     assert_eq!(report, run(server));
     report
+}
+
+#[test]
+fn neo_analysis_follows_the_vector_latch_into_bios_mirrors() {
+    let mut server = open_cart(synthetic_cartridge_session(NeoBoard::Aes, "analysis"));
+    call(&mut server, "cdl.start", json!({})).unwrap();
+    // Before the second BIOS instruction switches Q1, the reset vector
+    // itself lives in the low BIOS overlay. Then P supplies both exceptions.
+    for (count, name, targets) in [
+        (1, "RESET", &[0xc0_0100][..]),
+        (4, "VECTOR", &[0xc0_0100, 0xc2_0100][..]),
+    ] {
+        call(&mut server, "run.step", json!({"cpu":"m68k","count":count})).unwrap();
+        let report = call(&mut server, "disasm.analyze", json!({"version":2})).unwrap();
+        let roots = report["neogeo"]["roots"].as_array().unwrap();
+        for &pc in targets {
+            assert!(
+                roots.iter().any(|r| r["name"] == name
+                    && r["site"]["pc"] == pc
+                    && r["site"]["store"] == 1
+                    && r["site"]["offset"] == "256"),
+                "{roots:?}"
+            );
+        }
+    }
 }
 
 #[test]

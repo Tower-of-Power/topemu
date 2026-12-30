@@ -96,10 +96,15 @@ impl Capture {
             (NeoGeoCpu::Main, PRODUCERS[0].id, 0, 0x10_0000),
             (NeoGeoCpu::Main, PRODUCERS[0].id, 0x20_0000, 0x30_0000),
             (NeoGeoCpu::Sound, PRODUCERS[1].id, 0, 0xf800),
+            (
+                NeoGeoCpu::Main,
+                PRODUCERS[0].id,
+                0xc0_0000,
+                if symbols { 0xc2_0000 } else { 0xd0_0000 },
+            ),
         ];
         let extra = [
             (NeoGeoCpu::Main, PRODUCERS[0].id, 0x10_0000, 0x11_0000),
-            (NeoGeoCpu::Main, PRODUCERS[0].id, 0xc0_0000, 0xc2_0000),
             (NeoGeoCpu::Sound, PRODUCERS[1].id, 0xf800, 0x1_0000),
         ];
         for (cpu, producer, mut address, end) in
@@ -108,7 +113,13 @@ impl Capture {
             while address < end {
                 // Keep BIOS:0 unambiguous. The switchable vector alias is
                 // only a symbol window when it actually selects P.
-                let (window, byte) = if symbols && (cpu == NeoGeoCpu::Sound || address != 0) {
+                let vectors = cpu == NeoGeoCpu::Main && address == 0;
+                let fetch = if symbols {
+                    !vectors
+                } else {
+                    vectors || address >= 0xc0_0000
+                };
+                let (window, byte) = if fetch {
                     board.neogeo_debug_fetch_window(cpu, address)
                 } else {
                     board.neogeo_debug_rom_window(cpu, address)

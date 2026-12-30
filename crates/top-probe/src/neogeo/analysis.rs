@@ -176,6 +176,19 @@ fn cd_write_lane(address: u32, word: bool) -> bool {
     }
 }
 
+// Match read_cd in the CD board map cited above. Word aliases below
+// $104 include the low lane. The other named slots do not drive read data.
+fn cd_read_lane(address: u32, word: bool) -> bool {
+    if !(0xff_0000..=0xff_01ff).contains(&address) {
+        return true;
+    }
+    match address {
+        0xff_0004 | 0xff_000e | 0xff_0060 | 0xff_0102 | 0xff_011c | 0xff_0188 | 0xff_018a => word,
+        0xff_000f | 0xff_0061 | 0xff_0103 | 0xff_0161 => !word,
+        _ => false,
+    }
+}
+
 /// Classify one bus operation, using CPU byte order for the optional payload.
 #[must_use]
 pub fn accesses(
@@ -202,6 +215,7 @@ pub fn accesses(
     if cpu != Cpu::M68k || (width != Width::Byte && address & 1 != 0) {
         return result;
     }
+    let enabled = if write { cd_write_lane } else { cd_read_lane };
     let words = 1 + u32::from(width == Width::Long);
     for n in 0..words {
         let at = canonical(board, address.wrapping_add(2 * n), write);
@@ -223,7 +237,7 @@ pub fn accesses(
                     && !matches!(at, 0xff_011c | 0xff_0188 | 0xff_018a)));
         for lane in 0..=u32::from(split) {
             let address = at + lane;
-            if board == Board::Cd && write && !cd_write_lane(address, word && !split) {
+            if board == Board::Cd && !enabled(address, word && !split) {
                 continue;
             }
             let Some(register) = register(board, address, write) else {
