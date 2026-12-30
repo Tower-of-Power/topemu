@@ -19,6 +19,7 @@
 //! the 68000s and the Z80 are those the instruction consumed. One still in
 //! flight at a commit takes the rest from storage. No row holds registers.
 mod cdl;
+pub(crate) use cdl::sh_producer;
 mod dma;
 use crate::{
     NativeSession,
@@ -237,6 +238,7 @@ impl Timeline for System<S32xCd> {
 /// An instruction of the main 68000, the Z80 or the sub 68000.
 #[derive(Clone, Copy)]
 struct Started {
+    lane: Option<crate::debug::md_evidence::Opcode>,
     master: u8,
     /// In the CPU's own domain, so that a sub 68000 edge keeps its fraction.
     at: Time,
@@ -286,6 +288,7 @@ const fn address_mask(master: u8) -> u32 {
 /// driver commits every three raster lines, which bounds the list.
 #[derive(Default)]
 struct Instructions {
+    origins: crate::debug::md_evidence::Shadow,
     open: [Option<Started>; 3],
     done: Vec<Started>,
 }
@@ -299,6 +302,7 @@ impl Instructions {
         self.end(master);
         if let Some(slot) = Self::slot(master) {
             self.open[slot] = Some(Started {
+                lane: None,
                 master,
                 at: Time {
                     domain: if master == 7 {
@@ -324,6 +328,9 @@ impl Instructions {
 
     fn append(&mut self, master: u8, address: u32, bytes: &[u8]) {
         if let Some(started) = Self::slot(master).and_then(|slot| self.open[slot].as_mut()) {
+            if started.len == 0 && started.pc == address {
+                started.lane = self.origins.opcode(master, address, bytes);
+            }
             started.append(address, bytes);
         }
     }
@@ -350,7 +357,8 @@ impl Instructions {
 struct Journal {
     cpus: TraceCpuMask,
     capacity: usize,
-    staged: Vec<Sh2TraceEvent>,
+    staged: Vec<(Sh2TraceEvent, Option<crate::debug::md_evidence::Opcode>)>,
+    sh: Box<[cdl::Queue; 2]>,
     // The core reports instruction bytes through a shared reference.
     instructions: RefCell<Instructions>,
     lost: TraceLoss,
@@ -469,9 +477,12 @@ impl<const CD: bool> Observer for Breakpoints<CD> {
     }
     const MD_RAM_WRITES: bool = !CD;
     fn wants_physical_evidence(&self) -> bool {
-        self.capture.borrow().is_some()
+        self.trace.is_some() || self.capture.borrow().is_some()
     }
     fn md_origin(&mut self, event: top_core::observe::MdOrigin) {
+        if let Some(instructions) = self.instructions() {
+            let _ = instructions.origins.observe(event, None);
+        }
         if let Some(c) = self.capture.get_mut() {
             c.md(event);
         }
@@ -486,6 +497,10 @@ impl<const CD: bool> Observer for Breakpoints<CD> {
         }
     }
     fn sh2_origin(&mut self, master: u8, event: top_core::observe::Sh2Origin) {
+        if let Some(trace) = &mut self.trace {
+            let chip = usize::from(master - 3);
+            trace.sh[chip].trace_origin(sh_producer(CD, chip), event);
+        }
         if let Some(c) = self.capture.get_mut() {
             c.sh(master, event);
         }
@@ -508,8 +523,11 @@ impl<const CD: bool> Observer for Breakpoints<CD> {
             return;
         }
         if let Some(trace) = &mut self.trace {
+            let lane = trace.sh[usize::from(event.master - 3)]
+                .trace_lane(event)
+                .map(|byte| (byte, None));
             if trace.staged.len() < EVENT_LIMIT {
-                trace.staged.push(event);
+                trace.staged.push((event, lane));
             } else {
                 trace.lost.last = trace.lost.last.max(event.at);
                 trace.lost.count = trace.lost.count.saturating_add(1);
@@ -540,6 +558,9 @@ impl<const CD: bool> Observer for Breakpoints<CD> {
     }
 
     fn mcd_word(&mut self, access: &top_core::observe::mcd::WordAccess) {
+        if let Some(instructions) = self.instructions() {
+            instructions.origins.word_origin(access);
+        }
         if let Some(writers) = &mut self.writers {
             writers.word(access);
         }
@@ -549,6 +570,9 @@ impl<const CD: bool> Observer for Breakpoints<CD> {
     }
 
     fn probe(&mut self, p: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
+        if let Some(instructions) = self.instructions() {
+            instructions.origins.boundary(p);
+        }
         if let Some(c) = self.capture.get_mut() {
             c.probe(p);
         }
@@ -650,6 +674,8 @@ impl<const CD: bool> Observer for Breakpoints<CD> {
 /// Everything a discarded pass can add to the journal.
 #[derive(Default)]
 pub(crate) struct TraceMark {
+    origins: crate::debug::md_evidence::Shadow,
+    sh: Option<Box<[cdl::Queue; 2]>>,
     staged: usize,
     lost: TraceLoss,
     done: usize,
@@ -674,6 +700,8 @@ impl<const CD: bool> Rewind for Breakpoints<CD> {
                     TraceMark {
                         staged: trace.staged.len(),
                         lost: trace.lost,
+                        origins: instructions.origins,
+                        sh: Some(trace.sh.clone()),
                         done: instructions.done.len(),
                         open: instructions.open,
                     }
@@ -697,6 +725,10 @@ impl<const CD: bool> Rewind for Breakpoints<CD> {
             trace.staged.truncate(mark.staged);
             trace.lost = mark.lost;
             let instructions = trace.instructions.get_mut();
+            instructions.origins = mark.origins;
+            if let Some(sh) = &mark.sh {
+                trace.sh.clone_from(sh);
+            }
             instructions.done.truncate(mark.done);
             instructions.open = mark.open;
         }
@@ -706,7 +738,7 @@ impl<const CD: bool> Rewind for Breakpoints<CD> {
 pub(crate) struct MarsDebugger<M: top_state::Stateful, const CD: bool = false> {
     pub(crate) exec: Inspect<Breakpoints<CD>>,
     pub(crate) ceiling: Option<Slot<M>>,
-    trace: Option<TraceBuffer>,
+    pub(crate) trace: Option<TraceBuffer>,
     cdl: Option<cdl::Log>,
     dma: Option<Box<dma::Log>>,
     dma_segment: u64,
@@ -765,6 +797,7 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
         self.reset_cdl();
         if let Some(journal) = &mut self.exec.obs.trace {
             journal.staged.clear();
+            *journal.sh = Default::default();
             journal.lost = TraceLoss::default();
             *journal.instructions.get_mut() = Instructions::default();
         }
@@ -820,6 +853,7 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
             cpus: config.cpus,
             capacity: config.capacity.min(EVENT_LIMIT),
             staged: Vec::new(),
+            sh: Box::default(),
             instructions: RefCell::default(),
             lost: TraceLoss::default(),
             retained: VecDeque::new(),
@@ -874,22 +908,25 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
         };
         let cut = system.cut();
         let before = |at| system.order(Time::md(at), cut).is_lt();
-        let mut record = |master: u8, at, pc, bytes, len| {
+        let mut record = |master: u8, at, pc, bytes, len, lane| {
             let Some(source) = Breakpoints::<CD>::source(master) else {
                 return;
             };
-            trace.record(TraceEntry {
-                context: None,
-                seq: 0,
-                cut: system.md_time(at),
-                source,
-                pc,
-                bank: None,
-                bytes,
-                len,
-                registers: None,
-                snes: None,
-            });
+            trace.record_md(
+                lane,
+                TraceEntry {
+                    context: None,
+                    seq: 0,
+                    cut: system.md_time(at),
+                    source,
+                    pc,
+                    bank: None,
+                    bytes,
+                    len,
+                    registers: None,
+                    snes: None,
+                },
+            );
         };
         let mut others = journal
             .instructions
@@ -898,14 +935,18 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
             .into_iter()
             .peekable();
         // Stable for multiple effects of one producer at the same instant.
-        journal.staged.sort_by_key(|event| (event.at, event.master));
-        let end = journal.staged.partition_point(|event| before(event.at));
+        journal
+            .staged
+            .sort_by_key(|(event, _)| (event.at, event.master));
+        let end = journal
+            .staged
+            .partition_point(|(event, _)| before(event.at));
         if journal.lost.count != 0 && before(journal.lost.last) {
             journal.dropped = journal
                 .dropped
                 .saturating_add(core::mem::take(&mut journal.lost).count);
         }
-        for event in journal.staged.drain(..end) {
+        for (event, lane) in journal.staged.drain(..end) {
             if journal.retained.len() == journal.capacity {
                 journal.retained.pop_front();
                 journal.dropped = journal.dropped.saturating_add(1);
@@ -921,17 +962,31 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
                     .then(other.master.cmp(&event.master))
                     .is_lt()
             }) {
-                record(other.master, other.at, other.pc, other.bytes, other.len);
+                record(
+                    other.master,
+                    other.at,
+                    other.pc,
+                    other.bytes,
+                    other.len,
+                    other.lane,
+                );
             }
             let mut bytes = [0; MAX_TRACE_BYTES];
             if let Some(word) = word {
                 bytes[..2].copy_from_slice(&word.to_be_bytes());
             }
             let len = if word.is_some() { 2 } else { 0 };
-            record(event.master, at, event.pc, bytes, len);
+            record(event.master, at, event.pc, bytes, len, lane);
         }
         for other in others {
-            record(other.master, other.at, other.pc, other.bytes, other.len);
+            record(
+                other.master,
+                other.at,
+                other.pc,
+                other.bytes,
+                other.len,
+                other.lane,
+            );
         }
     }
 
@@ -1101,6 +1156,35 @@ pub(crate) fn disassemble(source: SourceId, pc: u32, bytes: &[u8]) -> Option<Str
 impl<const PEER: bool> MdProbeExt for NativeSession<top_core::S32xProfile<false, true, PEER>> {
     fn md_overlays(&self) -> Result<top_host_api::MdOverlays, DebugError> {
         Ok(self.mars_pins()?.overlays.clone())
+    }
+
+    fn md_symbol_scope(
+        &self,
+        source: SourceId,
+        pc: u32,
+    ) -> Result<top_host_api::evidence::LocationScope, DebugError> {
+        self.admit_s32x_debug()?;
+        crate::debug::md_symbols::scope(
+            self,
+            top_probe::md::Board {
+                cd: false,
+                mars: true,
+            },
+            source,
+            pc,
+            |master, at| self.system.debug_symbol_byte(master, at),
+        )
+    }
+
+    fn md_trace_byte(&self, seq: u64) -> Option<top_host_api::MdTraceByte> {
+        self.admit_s32x_debug().ok()?;
+        self.staging.debugger.trace.as_ref()?.md_byte(
+            seq,
+            top_probe::md::Board {
+                cd: false,
+                mars: true,
+            },
+        )
     }
 
     fn md_mars_provenance(&self) -> Result<top_host_api::MdMarsProvenance, DebugError> {

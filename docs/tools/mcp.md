@@ -266,7 +266,7 @@ session.close      {"session":"ref"}
 | --- | --- |
 | Session | `session.open`, `session.close`, `session.load_rom`, `session.list`, `session.select`, `session.info`, `session.options`, `session.reset`, `session.set_option`, `session.shutdown`, `session.load_module` (does nothing) |
 | Time | `run.step_frames`, `run.step_until`, `run.step`, `run.step_device`, `run.status`, `run.stop` (returns the status), `run.start` (refused) |
-| Symbols | `symbols.load`, `symbols.export` |
+| Symbols | `symbols.scope`, `symbols.load`, `symbols.export` |
 | Processors | `cpu.list`, `cpu.registers`, `cpu.write_registers`, `cpu.read_memory`, `cpu.write_memory`, `cpu.disassemble` |
 | Memory | `mem.spaces`, `mem.read`, `mem.write`, `memory.list`, `memory.read`, `memory.write`, `memory.track_writers`, `memory.last_writer` |
 | Transfer provenance | `provenance.control`, `provenance.query`, `provenance.chain` |
@@ -1053,6 +1053,54 @@ The `gaps` give offset, length, hex and reason for bytes before the first
 entry or an incomplete instruction at a boundary. This listing makes no
 claim about which bytes executed.
 
+### MD-family windows and names
+
+Call `symbols.scope` with `cpu` and `address` to discover the current window.
+The result includes the canonical CPU, bytes per address unit in `unit`,
+and a `scope` object. Copy that object unchanged into subsequent requests.
+For example, use the returned object in place of `<scope>` below.
+
+```text
+symbols.scope   {"cpu":"m68k","address":"$80000"}
+symbols.load    {"cpu":"m68k","scope":<scope>,"format":"map","input":"80000 Entry"}
+cpu.disassemble {"cpu":"m68k","scope":<scope>,"address":"sym:Entry","count":8,"md_annotations":true}
+symbols.export  {"cpu":"m68k","scope":<scope>}
+```
+
+The debugger rechecks every field against the stopped board. Rediscover
+the window after a mapping change. An aligned window covers at most 4096
+bytes and ends before a mapping discontinuity. A 1M packed Word RAM window
+can hold just one word. Two dot pixels backed by one byte get distinct
+logical windows. Physical offsets always count bytes, including for the
+word-addressed `ssp1601`. See [CPU IDs and stores](../debug-symbols.md#scoped-md-family-imports).
+
+A live numeric disassembly automatically shows matching imported labels.
+An explicit scope guards the start address and enables `sym:name` lookup.
+Use `md_annotations: true` on `symbols.scope`, `cpu.disassemble`, `trace.get`
+or a CPU assembly listing to request `annotations`. Each annotation gives
+`site`, numeric `address`, `name` and `origin` (`user` or `builtin`). An imported
+name also carries `symbol_provenance`. For example, query `$C00004` on
+`m68k` for `VDP_CONTROL_STATUS` or `$20004012` on `sh2-master` for
+`MARS_DREQ_FIFO`. A register scope permits a user override without a device
+read. SH-2 listings can also identify the contents of backed literal pools.
+
+`trace.get` resolves imported instruction names from the CPU and captured
+opcode storage, including a prefetched word consumed after a bank switch.
+It leaves uncertain or ambiguous bindings unnamed. An optional `scope`
+limits instruction labels to that window. Operand annotations use decoded
+addresses or retained SH-2 accesses. A later live bank never supplies
+the backing of a historical operand.
+
+For a live assembly listing, use `disasm.export` with `format: "asm"` and
+either `scope` or `md_annotations: true`. The usual `cpu`, `address` and
+`count` select the listing (default 16 rows, maximum 4096). The result is
+readable text with names in comments. With neither option, the ordinary
+coverage export remains available. Version 2 `layout` and `vasm` exports
+accept `cpu` and `scope` together for a frozen physical image. They attach
+exact user labels only where the observed producer, logical address and
+physical byte agree. Reloading names invalidates scoped pagination cursors.
+The usual vasm dialect and image availability limits apply.
+
 ### Scoped symbol maps
 
 `symbols.load` replaces the user labels and source rows of one stopped CPU
@@ -1815,6 +1863,61 @@ optional `cpu`, `memory`, `start`, `end`, and an array of address
 `entry_points`, and refuses v2-only `filter` and `windows`. Unsupported ISAs
 return `analyzed: false` with an `unsupported` loss. V1 `disasm.export` remains
 unchanged.
+
+##### Neo Geo board analysis
+
+On AES, MVS and Neo Geo CD, `disasm.analyze {"version":2}` adds a
+`neogeo` object to the summary. Start with `disasm.start {"edges":true}`,
+run the workload, then call `disasm.stop` and analyze the frozen cut.
+Enable `memory.track_writers` before running to include physical video
+writes. Edge recording is optional. Repeating analysis reads the same
+snapshot, including its selected banks, even after the machine advances.
+
+- `board` is `aes`, `mvs` or `cd`. Each `roots` entry identifies a
+  `site` by producer, logical PC, physical store, generation and offset.
+  Cartridge candidates include mapped 68000 vector targets (excluding
+  the stack word), the four absolute jump slots under a `NEO-GEO`
+  signature, the security pointer, and Z80 reset, RST and NMI addresses.
+  The eye-catcher fields select a mode and bank. They supply no code PC.
+  Missing, odd or truncated 68000 targets are skipped. The worklist tags
+  board discoveries `static_reachable`. On CD only consumed opcodes seed
+  Program RAM and Z80 RAM. A decode stops at the installation boundary,
+  including when another generation supplies the adjacent byte.
+  An explicit entry point with a logical address and mapping revision
+  can establish a flat mapping in a complete image. Existing windows
+  bound that mapping. Sparse CD installations never expand this way.
+- `mmio` groups accesses by producer and register. `direction` is
+  `read`, `write` or `read/write`. `site_count` counts distinct site,
+  canonical address and evidence combinations, independent of loop hits.
+  Each entry in `sites` has its own direction. An `observed` entry comes
+  from a successful bus cycle. A `static_candidate` comes from a complete
+  decoded operand, even when execution of the opcode is known. Unavailable
+  PCs are null and missing mappings omit physical fields. A word read of
+  P1 includes `REG_DIPSW` only on MVS. The 68000 `REG_SOUND` row at
+  `$320000` groups command writes and reply reads. Z80 port `$00` reads
+  appear under `SOUND_COMMAND` and port `$0C` writes under `SOUND_REPLY`.
+  Z80 reads of ports 08–0B select M1
+  banks only on cartridges. Writing 08 enables NMI.
+- `asset_links` includes command writes to `REG_SOUND`, video and YM2610
+  register references, M1 bank reads and retained CD installations with
+  their writer, destination generation and available source span. A CD
+  `request_label` identifies a witnessed BIOS request for that installation.
+  It does not verify the file contents or label a later replacement. Immediate
+  command candidates carry the literal byte. A register access alone
+  cannot establish a particular tile or sample. Physical video rows carry
+  the word index, lanes, palette bank or sprite/FIX map classification
+  and optional DMA beat. `video` reports the writer history's own start,
+  matched count and losses, or null when unavailable. The matched count
+  and inline limit apply after physical filtering across all retained
+  writes. The dropped count covers the entire writer history.
+
+The physical seed filter also scopes the supplement. CD installation
+records use the destination for store and generation filtering. Root rows,
+MMIO site rows and asset links each have a 256-row inline limit. Check
+`neogeo.truncated` and `neogeo.omitted` separately from graph budgets
+and snapshot losses. If frozen labels exceed 32,768 bindings, `cdl.stop`
+reports `omitted_labels` and the snapshot records an `overflow` loss in
+units of `label`. The session's imported symbols remain intact.
 
 ##### Mesen-style `CDLv2` file
 

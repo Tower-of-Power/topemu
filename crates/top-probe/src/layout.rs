@@ -1023,29 +1023,36 @@ fn write_span_json(out: &mut String, span: &PlacedSpan) {
     out.push('}');
 }
 
+impl AttachedLabel {
+    /// Append this label in the same JSON representation as the manifest.
+    pub fn write_json(&self, out: &mut String) {
+        let _ = write!(
+            out,
+            "{{\"offset\":\"{}\",\"name\":{},\"provenance\":\"{}\"",
+            self.offset,
+            Quoted(&self.name),
+            provenance_name(self.provenance),
+        );
+        if let Some(producer) = self.producer {
+            let _ = write!(out, ",\"producer\":{}", producer.0);
+        }
+        if let Some(logical_address) = self.logical_address {
+            let _ = write!(out, ",\"logical_address\":\"{logical_address}\"");
+        }
+        if let Some(origin) = &self.origin {
+            let _ = write!(out, ",\"origin\":{}", Quoted(origin));
+        }
+        out.push('}');
+    }
+}
+
 fn write_labels_json(out: &mut String, labels: &[AttachedLabel]) {
     out.push_str(",\"labels\":[");
     for (idx, label) in labels.iter().enumerate() {
         if idx != 0 {
             out.push(',');
         }
-        let _ = write!(
-            out,
-            "{{\"offset\":\"{}\",\"name\":{},\"provenance\":\"{}\"",
-            label.offset,
-            Quoted(&label.name),
-            provenance_name(label.provenance),
-        );
-        if let Some(producer) = label.producer {
-            let _ = write!(out, ",\"producer\":{}", producer.0);
-        }
-        if let Some(logical_address) = label.logical_address {
-            let _ = write!(out, ",\"logical_address\":\"{logical_address}\"");
-        }
-        if let Some(origin) = &label.origin {
-            let _ = write!(out, ",\"origin\":{}", Quoted(origin));
-        }
-        out.push('}');
+        label.write_json(out);
     }
     out.push(']');
 }

@@ -981,3 +981,32 @@ fn xegs_loads_a_nested_zip_cartridge_and_refuses_a_broken_archive() {
     assert_eq!(loaded.unwrap()["system"], "Atari XEGS");
     assert!(broken.is_err());
 }
+
+#[test]
+fn cd_vector_tables_and_gate_array_are_cpu_specific() {
+    let (mut server, _) = open("mcd");
+    let cpus = [
+        ("m68k", "MAIN_VECTOR_RESET_PC", "Bios"),
+        ("mcd-m68k", "SUB_VECTOR_RESET_PC", "Program"),
+    ];
+    for (cpu, vector, name) in cpus {
+        let args = json!({"cpu":cpu,"address":4,"md_annotations":true});
+        let slot = call(&mut server, "symbols.scope", args).unwrap();
+        assert_eq!(slot["annotations"][0]["name"], vector);
+        let load =
+            json!({"cpu":cpu,"scope":slot["scope"],"format":"map","input":format!("4 {name}")});
+        call(&mut server, "symbols.load", load).unwrap();
+    }
+    for (cpu, _, name) in cpus {
+        let args = json!({"cpu":cpu,"address":4,"md_annotations":true});
+        let slot = call(&mut server, "symbols.scope", args).unwrap();
+        assert_eq!(slot["annotations"][0]["name"], name);
+        let args = json!({"cpu":cpu,"address":0xff_8006,"md_annotations":true});
+        let port = call(&mut server, "symbols.scope", args).unwrap();
+        if cpu == "m68k" {
+            assert_eq!(port["annotations"], json!([]));
+        } else {
+            assert_eq!(port["annotations"][0]["name"], "MCD_CDC_DATA");
+        }
+    }
+}

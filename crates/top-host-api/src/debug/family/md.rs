@@ -316,6 +316,15 @@ pub struct MdOverlays {
     pub lost_continuity: bool,
 }
 
+/// First opcode byte at fetch. Linear and split Word RAM can select the
+/// same byte at the same PC, so retain the observed view as well.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MdTraceByte {
+    pub store: crate::evidence::StoreId,
+    pub offset: u32,
+    pub word_view: Option<MdWordView>,
+}
+
 /// Debugger methods of the Mega Drive, Mega-CD and 32X.
 pub trait MdProbeExt: Probe {
     /// Oldest-first executable RAM history for an active physical CDL.
@@ -325,6 +334,23 @@ pub trait MdProbeExt: Probe {
     /// capture or across a gap, refused under integrity restrictions.
     fn md_overlays(&self) -> Result<MdOverlays, DebugError> {
         Err(DebugError::Unsupported)
+    }
+
+    /// Current contiguous symbol window for this CPU instance.
+    ///
+    /// # Errors
+    /// Unsupported CPU, unavailable mapping or restricted debugger.
+    fn md_symbol_scope(
+        &self,
+        _source: SourceId,
+        _pc: u32,
+    ) -> Result<crate::evidence::LocationScope, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Retained opcode lane. Never consult a later bank for a historic PC.
+    fn md_trace_byte(&self, _seq: u64) -> Option<MdTraceByte> {
+        None
     }
 
     /// Last writers of the high and low nibbles, in that order. A missing
