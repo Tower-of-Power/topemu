@@ -399,6 +399,16 @@ impl Source<'_> {
         }
     }
 
+    /// The ordinal still advances when the journal fills. An independent
+    /// writer ring can therefore retain a key after the cycle row was lost.
+    pub(crate) fn last_key(&self) -> Option<EvidenceKey> {
+        self.shadow.last
+    }
+
+    pub(crate) fn open_pc(&self) -> Option<u32> {
+        self.shadow.open.map(|open| open.pc)
+    }
+
     /// Stage a whole transfer at its effect, including data reads and writes.
     pub fn cycle(&mut self, at: Time, sample: Sample<'_>) {
         self.complete_through(at);
