@@ -30,7 +30,7 @@ enum ControlAction {
     Clear,
 }
 
-fn decimal_str(text: &str) -> Result<u64> {
+pub(crate) fn decimal_str(text: &str) -> Result<u64> {
     text.parse::<u64>()
         .ok()
         .filter(|n| n.to_string() == text)
@@ -55,7 +55,7 @@ fn invalid_filter() -> ToolError {
     ToolError::new("Invalid transfer provenance filter.")
 }
 
-fn cut_json(at: Time) -> Value {
+pub(crate) fn cut_json(at: Time) -> Value {
     json!({
         "domain": at.domain as u8,
         "edge": at.edge.to_string(),
@@ -106,7 +106,7 @@ fn plane_json(plane: EvidencePlane) -> Value {
     })
 }
 
-fn counters_json(counters: ProvenanceCounters, retained: usize) -> Value {
+pub(crate) fn counters_json(counters: ProvenanceCounters, retained: usize) -> Value {
     json!({
         "capacity": counters.capacity.to_string(),
         "retained": retained.to_string(),
@@ -167,7 +167,7 @@ fn context_json(context: TransferContext) -> Value {
     Value::Object(out)
 }
 
-fn record_json(record: &TransferRecord) -> Value {
+pub(crate) fn record_json(record: &TransferRecord) -> Value {
     let mut out = json!({
         "seq": record.seq.to_string(),
         "segment": record.segment.0.to_string(),

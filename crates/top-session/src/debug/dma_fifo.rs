@@ -9,9 +9,9 @@
 //! `Dma { beat }`, and pops resolve the front origin. Entries that were
 //! already queued when tracking started shadow as `Unknown`.
 
-use super::writers::VdpCommit;
 use super::{M68K, VDP, Z80};
-use alloc::{collections::VecDeque, vec::Vec};
+use super::{md_dma, writers::VdpCommit};
+use alloc::{boxed::Box, collections::VecDeque, vec::Vec};
 use core::cell::RefCell;
 use top_core::{
     Apply, Event, Flow, Observer, ProbeEvent, Rewind, Time, VdpDmaKind, VdpFifoEvent, VdpSpace,
@@ -63,6 +63,7 @@ impl ActiveDma {
 
 #[derive(Clone, Default)]
 struct LiveState {
+    history: Option<Box<md_dma::History>>,
     fifo: VecDeque<FifoOrigin>,
     pcs: [Option<u32>; 2],
     active: Option<ActiveDma>,
@@ -70,6 +71,8 @@ struct LiveState {
 }
 
 pub(super) struct Pass {
+    track_writers: bool,
+    view_enabled: bool,
     live: LiveState,
     commits: Vec<(VdpCommit, WriterOrigin, SourceId)>,
     waits: Vec<FifoWaitRecord>,
@@ -87,7 +90,11 @@ impl Pass {
 
     #[allow(clippy::too_many_lines)] // One arm per event kind keeps application order obvious.
     fn record(&mut self, event: VdpFifoEvent) {
+        if let Some(history) = &mut self.live.history {
+            history.observe(event, self.live.pcs, self.live.fifo.len());
+        }
         match event {
+            VdpFifoEvent::DmaSample { .. } | VdpFifoEvent::CopyRead { .. } => {}
             VdpFifoEvent::Enqueue { master, .. } => {
                 if master == DMA_MASTER {
                     let beat = self.live.active.as_mut().map_or(0, |active| {
@@ -128,7 +135,7 @@ impl Pass {
                         source: VDP,
                     })
                 };
-                if let Some(space) = space {
+                if let Some(space) = space.filter(|_| self.track_writers) {
                     self.commits.push((
                         VdpCommit {
                             space,
@@ -151,7 +158,7 @@ impl Pass {
                 at,
                 ..
             } => {
-                if let Some(previous) = self.live.active.take() {
+                if let Some(previous) = self.live.active.take().filter(|_| self.view_enabled) {
                     self.finished.push(previous);
                     self.finished_ends.push((false, None));
                 }
@@ -180,7 +187,7 @@ impl Pass {
                 completed,
                 at,
             } => {
-                if let Some(mut active) = self.live.active.take() {
+                if let Some(mut active) = self.live.active.take().filter(|_| self.view_enabled) {
                     if let Some(start) = self.live.hold_start.take()
                         && active.kind == DmaKind::Bus
                     {
@@ -208,7 +215,7 @@ impl Pass {
                     active.beats_done += 1;
                     beat
                 });
-                if let Some(space) = space.filter(|_| !suppressed) {
+                if let Some(space) = space.filter(|_| self.track_writers && !suppressed) {
                     self.commits.push((
                         VdpCommit {
                             space,
@@ -223,6 +230,9 @@ impl Pass {
                 }
             }
             VdpFifoEvent::FifoWait { master, ticks, at } => {
+                if !self.view_enabled {
+                    return;
+                }
                 self.waits.push(FifoWaitRecord {
                     source: if master == 0 { M68K } else { Z80 },
                     wait_ticks: ticks,
@@ -246,6 +256,8 @@ impl Pass {
 }
 
 pub(super) struct DmaFifoLog {
+    pub(super) provenance: Option<Box<md_dma::Log>>,
+    pub(super) track_writers: bool,
     view_enabled: bool,
     epoch: u64,
     transfers: VecDeque<DmaTransferRecord>,
@@ -263,6 +275,8 @@ pub(super) struct DmaFifoLog {
 impl DmaFifoLog {
     pub(super) fn new(view_enabled: bool) -> Self {
         Self {
+            provenance: None,
+            track_writers: false,
             view_enabled,
             epoch: 0,
             transfers: VecDeque::new(),
@@ -363,8 +377,12 @@ impl DmaFifoLog {
     }
 
     pub(super) fn begin(&mut self) -> Pass {
+        let mut live = self.live.clone();
+        live.history = self.provenance.as_ref().map(|log| log.history.clone());
         Pass {
-            live: self.live.clone(),
+            track_writers: self.track_writers,
+            view_enabled: self.view_enabled,
+            live,
             commits: Vec::new(),
             waits: Vec::new(),
             finished: Vec::new(),
@@ -379,6 +397,9 @@ impl DmaFifoLog {
     /// `pending_commits` for the session to apply to `Writers`.
     pub(super) fn retain(&mut self, pass: Pass) {
         self.live = pass.live;
+        if let (Some(log), Some(history)) = (&mut self.provenance, self.live.history.take()) {
+            log.retain(history);
+        }
         self.pending_commits.extend(pass.commits);
         if !self.view_enabled {
             return;
@@ -553,9 +574,10 @@ impl<O: Observer> Observer for DmaFifoObserver<'_, O> {
         self.base.md_instruction(master, start);
     }
 
-    const PHYSICAL_EVIDENCE: bool = O::PHYSICAL_EVIDENCE;
+    const PHYSICAL_EVIDENCE: bool = true;
     fn wants_physical_evidence(&self) -> bool {
-        self.base.wants_physical_evidence()
+        self.pass.borrow().live.history.is_some()
+            || (O::PHYSICAL_EVIDENCE && self.base.wants_physical_evidence())
     }
     fn md_origin(&mut self, origin: top_core::observe::MdOrigin) {
         self.base.md_origin(origin);
@@ -630,6 +652,7 @@ mod tests {
         let transfer = |log: &mut DmaFifoLog| {
             let mut pass = log.begin();
             pass.record(VdpFifoEvent::DmaStart {
+                master: 0,
                 kind: VdpDmaKind::Bus,
                 source: 0x400,
                 dest_space: Some(VdpSpace::Vram),
@@ -661,6 +684,7 @@ mod tests {
     #[test]
     fn observer_rewind_truncates_staged_commits_and_transfers() {
         let mut log = DmaFifoLog::new(true);
+        log.track_writers = true;
         let mut pass = log.begin();
         let mut mux = Mux::default();
         let mut observer = DmaFifoObserver::new(&mut mux, &mut pass);
@@ -678,6 +702,7 @@ mod tests {
         let mark = observer.mark();
         observer.md_vdp_fifo(pop(3));
         observer.md_vdp_fifo(VdpFifoEvent::DmaStart {
+            master: 0,
             kind: VdpDmaKind::Bus,
             source: 0x400,
             dest_space: Some(VdpSpace::Vram),

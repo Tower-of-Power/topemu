@@ -1092,8 +1092,18 @@ pub enum VdpFifoEvent {
         fifo_count: u8,
         at: Time,
     },
+    /// The one outstanding 68000-bus DMA word sampled its backing.
+    DmaSample {
+        address: u32,
+        work_offset: Option<u16>,
+        cart: [observe::MdCartByte; 2],
+        at: Time,
+    },
+    /// A VRAM copy latched a byte, before its separate write slot.
+    CopyRead { address: u32, offset: u32, at: Time },
     /// A DMA operation was armed by a command word.
     DmaStart {
+        master: u8,
         kind: VdpDmaKind,
         source: u32,
         dest_space: Option<VdpSpace>,

@@ -117,3 +117,108 @@ pub(crate) fn dump_z80_driver(server: &mut Server, args: &Args) -> Result<Output
     }
     Ok(result.into())
 }
+
+fn dma_row(row: &top_host_api::MdDmaRecord) -> Value {
+    use crate::provenance::{cut_json, record_json};
+    use top_host_api::{DmaDestSpace, DmaKind, MdDmaLane};
+
+    let mut value = record_json(&row.transfer);
+    let kind = match row.kind {
+        DmaKind::Bus => "bus",
+        DmaKind::Fill => "fill",
+        DmaKind::Copy => "copy",
+    };
+    let target = match row.target {
+        DmaDestSpace::Vram => "vram",
+        DmaDestSpace::Cram => "cram",
+        DmaDestSpace::Vsram => "vsram",
+    };
+    let lane = match row.lane {
+        MdDmaLane::High => "high",
+        MdDmaLane::Low => "low",
+        MdDmaLane::Byte => "byte",
+    };
+    value["dma"] = json!({
+        "kind":kind, "target":target, "started_at":cut_json(row.started_at),
+        "source_start":row.source_start, "destination_start":row.destination_start,
+        "increment":row.increment, "length_beats":row.length_beats, "beat":row.beat,
+        "source_address":row.source_address, "bank":row.bank,
+        "bus_time":row.bus_time.map(cut_json), "lane":lane, "lanes":row.lanes,
+        "rollover_64k":row.rollover_64k, "rollover_128k":row.rollover_128k,
+    });
+    value
+}
+
+fn dma_cursor(text: &str) -> Result<(u64, u64)> {
+    let (segment, seq) = text
+        .split_once(':')
+        .ok_or_else(|| ToolError::new("Invalid DMA cursor."))?;
+    Ok((
+        crate::provenance::decimal_str(segment)?,
+        crate::provenance::decimal_str(seq)?,
+    ))
+}
+
+pub(crate) fn dma_provenance(server: &mut Server, args: &Args) -> Result<Output> {
+    use crate::provenance::{counters_json, cut_json};
+    use top_host_api::DmaDestSpace;
+
+    let (target, size) = match args.text("target") {
+        None => (None, 0x1_0000),
+        Some("vram") => (Some(DmaDestSpace::Vram), 0x1_0000),
+        Some("cram") => (Some(DmaDestSpace::Cram), 128),
+        Some("vsram") => (Some(DmaDestSpace::Vsram), 80),
+        Some(_) => return Err(ToolError::new("Expected vram, cram or vsram.")),
+    };
+    let range = match (args.int("start"), args.int("end")) {
+        (None, None) => 0..size,
+        (Some(start), Some(end)) if start < end && end <= size => start..end,
+        _ => {
+            return Err(ToolError::new(
+                "Expected a nonempty in-bounds start/end byte range.",
+            ));
+        }
+    };
+    let cursor = args.text("cursor").map(dma_cursor).transpose()?;
+    let limit = usize::try_from(args.count("limit", 64, 128)?)
+        .map_err(|_| ToolError::new("Invalid DMA limit."))?;
+    let result = server.session()?.probe(move |probe| {
+        let view = probe
+            .md_ext()
+            .ok_or(DebugError::Unsupported)?
+            .md_dma_provenance()?;
+        let segment = view.segment.0;
+        let matched = view.records.iter().filter(|r| {
+            target.is_none_or(|t| t == r.target)
+                && range.contains(&r.transfer.destination.span.start)
+        });
+        if cursor.is_some_and(|(epoch, seq)| {
+            epoch != segment || !matched.clone().any(|r| r.transfer.seq == seq)
+        }) {
+            return Err(ToolError::new("Stale or unmatched DMA cursor."));
+        }
+        let from = cursor.map_or(0, |(_, seq)| seq);
+        let mut remaining = matched.skip_while(|r| r.transfer.seq < from);
+        let records = remaining
+            .by_ref()
+            .take(limit)
+            .map(dma_row)
+            .collect::<Vec<_>>();
+        let next = remaining
+            .next()
+            .map(|r| format!("{segment}:{}", r.transfer.seq));
+        let retained = usize::try_from(
+            view.counters
+                .total_recorded
+                .saturating_sub(view.counters.evicted),
+        )
+        .map_err(|_| ToolError::new("Invalid DMA counters."))?;
+        Ok(json!({
+            "schema":"topemu.md.dma-provenance/1", "cut":cut_json(view.cut()),
+            "segment":segment.to_string(), "counters":counters_json(view.counters, retained),
+            "page":{"limit":limit, "returned":records.len(), "next":next},
+            "records":records,
+        }))
+    })?;
+    Ok(result.into())
+}

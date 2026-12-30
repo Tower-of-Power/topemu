@@ -592,6 +592,7 @@ fn speculative_replay_never_duplicates_transfers() {
     // The speculative pass executes the frame (VRAM is written) but must
     // not record it; the following retained frame adds no duplicate.
     let mut session = new_session(&bus_dma_rom(), 2);
+    capture(&mut session, 16);
     session.set_last_writer_tracking(true).unwrap();
     session.set_dma_fifo_tracking(true).unwrap();
     let mut scratch = new_sink();
@@ -612,6 +613,7 @@ fn speculative_replay_never_duplicates_transfers() {
         RunOutcome::FrameDone
     );
     assert_eq!(session.vdp().unwrap().vram[0x100], 0x11);
+    assert!(history(&session).records.is_empty());
     assert!(
         session.dma_fifo_view().unwrap().transfers.is_empty(),
         "speculative pass must not record transfers"
@@ -619,6 +621,7 @@ fn speculative_replay_never_duplicates_transfers() {
     let mut audio = new_sink();
     audio.first = session.system.audio_position();
     assert_eq!(run_frame(&mut session, &mut audio), RunOutcome::FrameDone);
+    assert!(history(&session).records.is_empty());
     assert!(
         session.dma_fifo_view().unwrap().transfers.is_empty(),
         "retained continuation must not duplicate the speculative DMA"
@@ -644,6 +647,7 @@ fn tracking_play_parity_matches_untracked_digests() {
     );
 
     let mut tracked = new_session(&rom, 2);
+    capture(&mut tracked, 16);
     tracked.set_last_writer_tracking(true).unwrap();
     tracked.set_dma_fifo_tracking(true).unwrap();
     let mut audio = new_sink();
@@ -653,6 +657,14 @@ fn tracking_play_parity_matches_untracked_digests() {
     assert_eq!(tracked.digests(), plain.digests());
     assert_eq!(hash(&mut tracked.system), hash(&mut plain.system));
     assert_eq!(audio.frames, plain_audio.frames);
+    let before = history(&tracked);
+    assert_eq!(before.records.len(), 8);
+    let slot = tracked.save_slot("dma").unwrap();
+    assert_eq!(slot, plain.save_slot("dma").unwrap());
+    tracked.load_slot(&slot).unwrap();
+    let after = history(&tracked);
+    assert!(after.segment > before.segment);
+    assert!(after.records.is_empty());
 }
 
 #[test]
@@ -661,7 +673,12 @@ fn integrity_detaches_and_pbc_refuses_dma_fifo_tracking() {
     session.set_last_writer_tracking(true).unwrap();
     session.set_dma_fifo_tracking(true).unwrap();
     assert_eq!(session.dma_fifo_tracking(), Some(true));
+    capture(&mut session, 16);
     session.set_integrity_mode(true).unwrap();
+    assert_eq!(
+        session.md_ext().unwrap().md_dma_provenance(),
+        Err(DebugError::Refused)
+    );
     assert_eq!(session.dma_fifo_tracking(), None);
     assert_eq!(session.last_writer_tracking(), None);
     assert_eq!(
@@ -676,6 +693,7 @@ fn integrity_detaches_and_pbc_refuses_dma_fifo_tracking() {
 
     let mut pbc = pbc_battery();
     assert_eq!(pbc.dma_fifo_tracking(), None);
+    assert!(pbc.transfer_provenance().is_none());
     assert_eq!(
         pbc.last_writer(AddressSpace(5), 0),
         Err(DebugError::Unsupported)
@@ -691,5 +709,263 @@ fn integrity_detaches_and_pbc_refuses_dma_fifo_tracking() {
     assert_eq!(
         pbc.set_last_writer_tracking(true),
         Err(DebugError::Unsupported)
+    );
+}
+
+fn capture(session: &mut DebugSession, capacity: usize) {
+    session
+        .transfer_provenance_mut()
+        .unwrap()
+        .set_config(Some(top_host_api::provenance::ProvenanceConfig {
+            capacity,
+        }))
+        .unwrap();
+}
+
+fn history(session: &DebugSession) -> top_host_api::MdDmaProvenance {
+    session.md_ext().unwrap().md_dma_provenance().unwrap()
+}
+
+fn dma_command(rom: &mut Vec<u8>, source: u32, dest: [u16; 2]) {
+    let [lo, mid, hi, _] = (source >> 1).to_le_bytes();
+    for word in [
+        0x8154,
+        0x8f02,
+        0x9302,
+        0x9400,
+        0x9500 | u16::from(lo),
+        0x9600 | u16::from(mid),
+        0x9700 | u16::from(hi),
+        dest[0],
+        dest[1],
+    ] {
+        fixture::write(rom, 0xc0_0004, word, true);
+    }
+    fixture::emit(rom, &[0x60fe]);
+}
+
+#[test]
+fn dma_history_matches_rom_lanes_writer_order_and_exclusive_cuts() {
+    use top_host_api::{DmaDestSpace, MdDmaLane, Rule, RuleSelector, evidence::StoreId};
+
+    let rom = bus_dma_rom();
+    let mut direct = new_session(&rom, 1);
+    let mut split = new_session(&rom, 2);
+    capture(&mut direct, 16);
+    capture(&mut split, 16);
+    direct.set_last_writer_tracking(true).unwrap();
+    let mut audio = new_sink();
+    assert_eq!(run_frame(&mut direct, &mut audio), RunOutcome::FrameDone);
+    let expected = history(&direct);
+    assert_eq!(expected.records.len(), 8);
+    let vram = space(&direct, "VRAM");
+    let shared = direct.transfer_provenance().unwrap().view().unwrap();
+    for (i, row) in (0_u64..).zip(&expected.records) {
+        let transfer = row.transfer;
+        assert_eq!(row.kind, DmaKind::Bus);
+        assert_eq!(row.target, DmaDestSpace::Vram);
+        assert_eq!(
+            (row.destination_start, row.length_beats, row.increment),
+            (0x100, 4, 2)
+        );
+        assert_eq!(row.source_start, Some(0x400));
+        assert_eq!(u64::from(row.beat), i / 2);
+        assert_eq!(
+            row.lane,
+            if i & 1 == 0 {
+                MdDmaLane::High
+            } else {
+                MdDmaLane::Low
+            }
+        );
+        assert_eq!(transfer.seq, i);
+        assert_eq!(transfer.context.pc, Some(0x140));
+        assert_eq!(transfer.context.channel, Some(row.beat));
+        assert!(row.started_at.edge < row.bus_time.unwrap().edge);
+        assert!(row.bus_time.unwrap().edge <= transfer.at.edge);
+        let source = transfer.source.unwrap().span;
+        assert_eq!((source.store, source.start), (StoreId(2), 0x400 + i));
+        let span = transfer.destination.span;
+        assert_eq!((span.store, span.start), (StoreId(5), (0x100 + i) ^ 1));
+        assert_eq!(
+            shared.latest_writer(span, None, None).unwrap(),
+            Some(&transfer)
+        );
+        assert_eq!(covered(&direct, vram, span.start).at, transfer.at);
+    }
+
+    // Stop on the first instruction after the command. Depending on the
+    // bus hold, some words may still be queued when the CPU resumes.
+    let rule = split
+        .set_rule(Rule {
+            source: M68K,
+            selector: RuleSelector::Instruction { pc: 0x148 },
+        })
+        .unwrap();
+    let mut pcm = new_sink();
+    assert!(matches!(
+        run_frame(&mut split, &mut pcm),
+        RunOutcome::Stopped(_)
+    ));
+    let cut = split.cut();
+    let count = expected
+        .records
+        .partition_point(|r| r.transfer.at.edge < cut.edge);
+    assert_eq!(history(&split).records, expected.records[..count]);
+    split.clear_rule(rule).unwrap();
+    assert_eq!(run_frame(&mut split, &mut pcm), RunOutcome::FrameDone);
+    assert_eq!(history(&split), expected);
+    assert_eq!(pcm.frames, audio.frames);
+    assert_eq!(split.state_hash().unwrap(), direct.state_hash().unwrap());
+}
+
+#[test]
+fn dma_bus_counter_carries_at_64k_and_wraps_within_the_same_128k_bank() {
+    for (start, next, wraps) in [(0x2_fffe, 0x3_0000, false), (0x3_fffe, 0x2_0000, true)] {
+        let mut rom = fixture::header();
+        dma_command(&mut rom, start, [0x4100, 0x0080]);
+        rom.resize(0x4_0000, 0);
+        let mut session = new_session(&rom, 1);
+        capture(&mut session, 16);
+        run_to(&mut session, Time::md(100_000));
+        let rows = history(&session).records;
+        assert_eq!(rows.len(), 4);
+        for row in &rows[..2] {
+            assert!(row.rollover_64k);
+            assert_eq!(row.rollover_128k, wraps);
+            assert_eq!(row.source_address, Some(start));
+        }
+        assert_eq!(rows[2].source_address, Some(next));
+        assert_eq!(rows[2].transfer.source.unwrap().span.start, u64::from(next));
+        assert!(!rows[2].rollover_64k);
+        assert!(!rows[2].rollover_128k);
+    }
+}
+
+#[test]
+fn dma_banked_program_uses_the_mapper_at_the_sample() {
+    let mut rom = fixture::header();
+    rom[4..8].copy_from_slice(&0x200_u32.to_be_bytes());
+    rom.extend_from_slice(b"SEGA SSF        ");
+    rom.resize(0x200, 0);
+    fixture::write(&mut rom, 0xa1_30f3, 3, false);
+    dma_command(&mut rom, 0x8_0020, [0x4100, 0x0080]);
+    rom.resize(0x50_0000, 0);
+    let mut session = new_session(&rom, 1);
+    capture(&mut session, 16);
+    run_to(&mut session, Time::md(100_000));
+    let row = history(&session).records[0];
+    assert_eq!(row.bank, Some(3));
+    let source = row.transfer.source.unwrap();
+    assert_eq!(source.logical, Some(0x8_0020));
+    assert_eq!(source.span.start, 0x18_0020);
+}
+
+#[test]
+fn dma_work_ram_words_reach_colour_and_scroll_ram_and_skip_unpopulated_words() {
+    use top_host_api::{DmaDestSpace, evidence::StoreId};
+    for (command, target, store, offset, count) in [
+        ([0xc010, 0x0080], DmaDestSpace::Cram, StoreId(6), 0x10, 4),
+        ([0x4010, 0x0090], DmaDestSpace::Vsram, StoreId(7), 0x10, 4),
+        ([0x404e, 0x0090], DmaDestSpace::Vsram, StoreId(7), 0x4e, 2),
+    ] {
+        let mut rom = fixture::header();
+        fixture::write(&mut rom, 0xff_0020, 0x02ee, true);
+        dma_command(&mut rom, 0xff_0020, command);
+        let mut session = new_session(&rom, 1);
+        capture(&mut session, 16);
+        run_to(&mut session, Time::md(100_000));
+        let rows = history(&session).records;
+        assert_eq!(rows.len(), count);
+        assert_eq!(
+            rows[0].transfer.context.event,
+            rows[1].transfer.context.event
+        );
+        for (i, row) in (0_u64..).zip(rows) {
+            assert_eq!((row.target, row.lanes), (target, 3));
+            let src = row.transfer.source.unwrap().span;
+            assert_eq!((src.store, src.start), (StoreId(3), 0x20 + i));
+            let dst = row.transfer.destination.span;
+            assert_eq!((dst.store, dst.start), (store, offset + i));
+        }
+    }
+}
+
+#[test]
+fn dma_fill_and_copy_preserve_trigger_and_copy_source_writers() {
+    use top_host_api::provenance::TransferKind;
+    let mut fill = new_session(&fill_rom(), 1);
+    capture(&mut fill, 16);
+    run_to(&mut fill, Time::md(100_000));
+    let rows = history(&fill).records;
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0].transfer.destination.span.start, 0x203);
+    assert_eq!(rows[0].transfer.kind, TransferKind::DmaFill);
+    assert_eq!(rows[0].kind, DmaKind::Fill);
+    assert_eq!(rows[0].transfer.source, None);
+    assert_eq!(rows[0].bus_time, None);
+    let shared = fill.transfer_provenance().unwrap().view().unwrap();
+    assert_eq!(shared.records()[0].kind, TransferKind::CpuWrite);
+    assert_eq!(shared.records()[0].context.pc, Some(0x138));
+
+    let mut copy = new_session(&copy_rom(), 2);
+    capture(&mut copy, 16);
+    run_to(&mut copy, Time::md(100_000));
+    let rows = history(&copy).records;
+    assert_eq!(rows.len(), 4);
+    let shared = copy.transfer_provenance().unwrap().view().unwrap();
+    for (i, row) in (0_u64..).zip(rows) {
+        assert_eq!(row.kind, DmaKind::Copy);
+        assert_eq!(row.increment, 1);
+        assert!(row.bus_time.unwrap().edge < row.transfer.at.edge);
+        assert_eq!(row.transfer.source.unwrap().span.start, (0x300 + i) ^ 1);
+        assert_eq!(row.transfer.destination.span.start, (0x400 + i) ^ 1);
+        let chain = shared
+            .trace_chain(row.transfer.destination.span, None, 4)
+            .unwrap();
+        assert_eq!(chain.hops.len(), 2);
+        assert_eq!(chain.hops[0].record, row.transfer);
+        assert_eq!(chain.hops[1].record.kind, TransferKind::CpuWrite);
+    }
+}
+
+#[test]
+fn dma_ring_splits_at_every_commit_and_survives_other_collectors_detaching() {
+    let rom = bus_dma_rom();
+    let mut direct = new_session(&rom, 1);
+    let mut split = new_session(&rom, 2);
+    capture(&mut direct, 16);
+    capture(&mut split, 3);
+    split.set_dma_fifo_tracking(true).unwrap();
+    split.set_last_writer_tracking(true).unwrap();
+    split.set_dma_fifo_tracking(false).unwrap();
+    split.set_last_writer_tracking(false).unwrap();
+    let end = Time::md(100_000);
+    run_to(&mut direct, end);
+    let rows = history(&direct).records;
+    assert_eq!(rows.len(), 8);
+    for (i, row) in rows.iter().enumerate() {
+        run_to(&mut split, row.transfer.at);
+        let page = history(&split);
+        let first = i.saturating_sub(3);
+        assert_eq!(page.records, rows[first..i]);
+        assert_eq!(page.counters.evicted, first as u64);
+    }
+    run_to(&mut split, end);
+    let page = history(&split);
+    assert_eq!(page.records, rows[5..]);
+    assert_eq!(page.counters.evicted, 5);
+    split.transfer_provenance_mut().unwrap().clear().unwrap();
+    let cleared = history(&split);
+    assert!(cleared.segment > page.segment);
+    assert!(cleared.records.is_empty());
+    split
+        .transfer_provenance_mut()
+        .unwrap()
+        .set_config(None)
+        .unwrap();
+    assert_eq!(
+        split.md_ext().unwrap().md_dma_provenance(),
+        Err(DebugError::Unavailable)
     );
 }

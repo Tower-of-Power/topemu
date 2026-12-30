@@ -559,6 +559,18 @@ pub(crate) const TOOLS: &[Tool] = &[
         inspect::disassemble,
     ),
     tool(
+        "md.dma_provenance",
+        "Read ordered Mega Drive VDP DMA destination bytes and event-time sources. Enable capture with provenance.control.",
+        &[
+            Param::new("target", Kind::Text, "Optional vram, cram or vsram."),
+            Param::new("start", Kind::Integer, "First physical destination byte (inclusive)."),
+            Param::new("end", Kind::Integer, "Exclusive physical destination end. Supply with start."),
+            Param::new("cursor", Kind::Text, "Continuation returned by the previous page."),
+            Param::new("limit", Kind::Integer, "Bytes per page, 1 to 128 (default 64)."),
+        ],
+        crate::md::dma_provenance,
+    ),
+    tool(
         "md.dump_z80_driver",
         "List Z80 code from physical Mega Drive Sound RAM at the stopped cut.",
         &[
