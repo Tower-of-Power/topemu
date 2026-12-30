@@ -1775,6 +1775,22 @@ pub trait Observer {
     }
     /// Consumption on a CPU port whose bus effect precedes decode.
     fn physical_decode(&mut self, _at: Time, _event: observe::DecodeEvent) {}
+    /// One NGCD DMA iteration. Each accepted fragment has a physical and
+    /// logical source if copied. The first surviving iteration reports any
+    /// overwritten prefix in words. Gated like physical evidence.
+    fn ngcd_dma(
+        &mut self,
+        parts: &[observe::EvidenceRecord],
+        _sources: &[Option<(observe::PhysicalSpan, u64)>],
+        _skipped: u64,
+    ) {
+        for part in parts {
+            self.record_evidence(part);
+        }
+    }
+    /// NGCD decoder buffer publication (header position and optional data
+    /// LBA), or a full buffer clear. Gated like physical evidence.
+    fn ngcd_buffer(&mut self, _at: Time, _sector: Option<(u16, Option<u32>)>) {}
     /// MD composition inputs, gated like physical evidence. The collector
     /// assigns event keys and joins queue receipts under its rewind mark.
     fn md_origin(&mut self, _: observe::MdOrigin) {}

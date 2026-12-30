@@ -311,7 +311,7 @@ fn writer_ring_keeps_rolling_after_fetch_overflow_and_withdraws_ties() {
     let mark = capture.mark().unwrap();
     write(&mut capture, 40_000, 1);
     capture.rewind(&mark);
-    // Put the tie across the recorder's 128-row pass boundary.
+    // The tie straddles the ordinary 128-row pass limit.
     write(&mut capture, 40_000, 0);
     write(&mut capture, 40_000, 1);
     for edge in 40_001..40_128 {
@@ -332,4 +332,378 @@ fn writer_ring_keeps_rolling_after_fetch_overflow_and_withdraws_ties() {
     assert_eq!(rows[127].producer, ProducerId(0));
     assert_eq!(rows[128].producer, ProducerId(1));
     assert_eq!(rows[128].seq, 40_001);
+}
+
+#[derive(Default)]
+struct DmaCode(Vec<u16>);
+
+impl DmaCode {
+    fn byte(&mut self, slot: u16, value: u16) {
+        self.0.extend([0x13fc, value, 0xff, slot]);
+    }
+
+    fn word(&mut self, addr: u32, value: u16) {
+        let [a, b, c, d] = addr.to_be_bytes();
+        self.0.extend([
+            0x33fc,
+            value,
+            u16::from_be_bytes([a, b]),
+            u16::from_be_bytes([c, d]),
+        ]);
+    }
+
+    fn start(&mut self, mode: u16, a1: u32, a2: u32, count: u16) {
+        for (addr, value) in [(0xff_0064, a1), (0xff_0068, a2)] {
+            let [a, b, c, d] = value.to_be_bytes();
+            self.word(addr, u16::from_be_bytes([a, b]));
+            self.word(addr + 2, u16::from_be_bytes([c, d]));
+        }
+        self.word(0xff_0072, count);
+        self.word(0xff_007e, mode);
+        self.byte(0x61, 0x40);
+    }
+
+    fn decoder(&mut self, dac: u16, dbc: u16) {
+        self.byte(0x101, 1);
+        let [dl, dh] = dac.to_le_bytes();
+        let [cl, ch] = dbc.to_le_bytes();
+        for value in [2, cl, ch, dl, dh, 0] {
+            self.byte(0x103, u16::from(value));
+        }
+    }
+
+    fn boot(mut self) -> NgcdSession {
+        let mut rom = vec![0; SYSTEM_ROM_LEN];
+        rom[..8].copy_from_slice(&[0, 0x10, 0xd0, 0, 0, 0xc0, 1, 0]);
+        self.0.push(0x60fe);
+        for (dst, word) in rom[0x100..].chunks_exact_mut(2).zip(self.0) {
+            dst.copy_from_slice(&word.to_be_bytes());
+        }
+        session_with(
+            Firmware::from_normalized(rom.into(), vec![0; ZOOM_ROM_LEN].into()).unwrap(),
+            &[],
+        )
+    }
+}
+
+fn dma_fixture() -> NgcdSession {
+    let mut code = DmaCode::default();
+    code.word(0x40, 0x1234); // underlying RAM, with ROM vectors still selected
+    code.word(0xff_006c, 0xabcd);
+    code.start(0xffcd, 0x400, 0, 2);
+    // No CPU bus grants. A wrap stays inside the selected bank.
+    code.byte(0x1a1, 3);
+    code.start(0xfe3d, 0x400, 0xef_fffe, 2);
+    code.byte(0x1a1, 0);
+    code.byte(0x105, 5);
+    code.start(0xe2dd, 0x40, 0xec_0006, 1);
+    code.byte(0x105, 1);
+    code.byte(0x1a3, 1);
+    code.start(0xfe6d, 0x40, 0xef_fffe, 1);
+    code.byte(0x1a3, 0);
+    code.byte(0x105, 4);
+    code.start(0xffdd, 0xee_0020, 0, 2);
+    code.0.extend([0x13fc, 0, 0x3a, 0xf]);
+    code.start(0xfef5, 0x40_1ffe, 0, 1);
+    code.0.extend([0x13fc, 0, 0x3a, 0x1f]);
+    code.word(0x400, 0xabcd); // same-value CPU replacement
+    code.boot()
+}
+
+#[test]
+fn dma_matches_the_bus_start_and_committed_banks_and_lanes() {
+    let mut session = dma_fixture();
+    arm(&mut session);
+    session.set_neo_bus(true).unwrap();
+    let mut pcm = Audio::default();
+    assert_eq!(debug_field(&mut session, &mut pcm), RunOutcome::FrameDone);
+    let bus = session.neo_bus_view().unwrap();
+    assert_eq!(bus.dma.len(), 6);
+    let history = provenance(&session);
+    let view = evidence(&session);
+    let expected = [
+        (0, span(2, 0x400, 4), None, 0xcdab),
+        (1, span(5, 0x3f_fffe, 2), Some(span(2, 0x400, 2)), 0xcdab),
+        (1, span(5, 0x30_0000, 2), Some(span(2, 0x402, 2)), 0xcdab),
+        (2, span(7, 3, 2), Some(span(2, 0x40, 2)), 0x12),
+        (3, span(6, 0xf_ffff, 1), Some(span(2, 0x41, 1)), 0x34),
+        (4, span(8, 0x10, 2), None, 0xcd),
+        (5, span(4, 0x3ffe, 2), None, 0x4000),
+        (5, span(4, 0x2000, 2), None, 0xfe1f),
+    ];
+    let rows = history.records();
+    assert_eq!(rows.len(), expected.len() + 2);
+    for (record, (index, dst, src, data)) in rows[1..].iter().zip(expected) {
+        assert_eq!(record.at, bus.dma[index].at);
+        assert_eq!(record.producer, ProducerId(2));
+        assert_eq!(
+            record.kind,
+            if src.is_some() {
+                TransferKind::DmaCopy
+            } else {
+                TransferKind::DmaFill
+            }
+        );
+        assert_eq!(record.destination.span, dst);
+        assert_eq!(record.source.map(|r| r.span), src);
+        let key = record.context.event.unwrap();
+        let sample = view.records().iter().find(|r| {
+            r.part.event == key && matches!(r.backing, EvidenceBacking::Physical(s) if s.store == dst.store && s.start == dst.start)
+        }).unwrap();
+        assert_eq!(sample.data, data);
+        assert_eq!(Some(sample.logical), record.destination.logical);
+        assert_eq!(key.at, record.at);
+        assert_eq!(key.producer, record.producer);
+    }
+    let chain = history.trace_chain(span(5, 0x3f_ffff, 1), None, 4).unwrap();
+    assert_eq!(chain.hops.len(), 2);
+    assert_eq!(chain.hops[1].record, rows[1]);
+    assert_eq!(chain.hops[1].queried, span(2, 0x401, 1));
+    assert_eq!(
+        history
+            .latest_writer(span(2, 0x400, 2), None, None)
+            .unwrap(),
+        rows.last()
+    );
+    assert_eq!(
+        peek(&mut session, PROGRAM_RAM, 0x400, 4),
+        [0xab, 0xcd, 0xab, 0xcd]
+    );
+    assert_eq!(
+        peek(&mut session, AddressSpace(5), 0x30_0000, 2),
+        [0xab, 0xcd]
+    );
+    assert_eq!(peek(&mut session, AddressSpace(7), 3, 2), [0x12, 0x34]);
+    assert_eq!(peek(&mut session, AddressSpace(6), 0xf_ffff, 1), [0x34]);
+    assert_eq!(peek(&mut session, Z80_RAM, 0x10, 2), [0xcd, 0xcd]);
+    assert_eq!(peek(&mut session, PALETTE_RAM, 0x2000, 2), [0x1f, 0xfe]);
+    assert_observation_left_the_run_alone(session, &pcm, dma_fixture(), 1);
+}
+
+#[test]
+fn dma_stop_retains_only_the_committed_start_then_replays_once() {
+    let mut direct = dma_fixture();
+    let mut split = dma_fixture();
+    arm(&mut direct);
+    arm(&mut split);
+    let mut pcm = Audio::default();
+    let mut resumed = Audio::default();
+    assert_eq!(debug_field(&mut direct, &mut pcm), RunOutcome::FrameDone);
+    let rule = split
+        .set_rule(access(
+            NEO_M68K,
+            NEO_M68K_SPACE,
+            0xff_0061..=0xff_0061,
+            AccessKind::Write,
+            1,
+            None,
+        ))
+        .unwrap();
+    let stop = stop_of(debug_field(&mut split, &mut resumed));
+    let prefix = provenance(&split);
+    assert_eq!(prefix.records(), &provenance(&direct).records()[..2]);
+    assert_eq!(prefix.records()[1].at, stop.at);
+    assert!(stop.at.edge < prefix.cut().edge);
+    assert!(
+        evidence(&split)
+            .records()
+            .iter()
+            .all(|r| r.part.event.at.edge < prefix.cut().edge)
+    );
+    split.clear_rule(rule).unwrap();
+    assert_eq!(debug_field(&mut split, &mut resumed), RunOutcome::FrameDone);
+    assert_eq!(split.cut(), direct.cut());
+    assert_eq!(split.digests(), direct.digests());
+    assert_eq!(resumed, pcm);
+    assert_eq!(provenance(&split).records(), provenance(&direct).records());
+    assert_eq!(
+        provenance(&split).counters(),
+        provenance(&direct).counters()
+    );
+    assert_eq!(evidence(&split).records(), evidence(&direct).records());
+    assert_eq!(evidence(&split).dropped, evidence(&direct).dropped);
+    assert_observation_left_the_run_alone(split, &resumed, dma_fixture(), 1);
+}
+
+#[test]
+fn decoder_uses_pre_completion_dac_and_clamped_count_and_rejects_empty_starts() {
+    let mut code = DmaCode::default();
+    code.start(0xffc5, 0x400, 0, 1); // unarmed
+    code.start(0xffdd, 0x400, 0, 0);
+    code.start(0xdead, 0x400, 0, 1);
+    code.byte(0x105, 2);
+    code.start(0xffdd, 0xe0_0000, 0, 1); // no upload target
+    code.decoder(0xffff, 3);
+    code.start(0xffc5, 0x400, 0, 9);
+    code.byte(0x105, 5);
+    code.decoder(0x1234, 1);
+    code.start(0xfc2d, 0xe0_0000, 0, 9);
+    code.byte(0x101, 15);
+    code.byte(0x103, 0); // decoder reset
+    let mut session = code.boot();
+    arm(&mut session);
+    assert_eq!(
+        debug_field(&mut session, &mut Audio::default()),
+        RunOutcome::FrameDone
+    );
+    let history = provenance(&session);
+    let rows = history.records();
+    assert_eq!(rows.len(), 4);
+    for (record, (source, target)) in rows.iter().zip([
+        (span(11, 0xffff, 1), span(2, 0x400, 1)),
+        (span(11, 0, 3), span(2, 0x401, 3)),
+        (span(11, 0x1234, 2), span(7, 0, 2)),
+    ]) {
+        assert_eq!(record.kind, TransferKind::DmaCopy);
+        assert_eq!(record.source.unwrap().span, source);
+        assert_eq!(record.destination.span, target);
+    }
+    assert_eq!(rows[3].kind, TransferKind::DeviceTransfer);
+    assert_eq!(rows[3].destination.span, span(11, 0, 0x1_0000));
+    assert_eq!(rows[3].destination.logical, None);
+}
+
+#[test]
+fn one_strided_dma_can_fill_the_entire_writer_ring_at_one_edge() {
+    let mut code = DmaCode::default();
+    code.byte(0x105, 1);
+    code.start(0xfe3d, 0x400, 0xe0_0000, 300);
+    let mut session = code.boot();
+    arm(&mut session);
+    assert_eq!(
+        debug_field(&mut session, &mut Audio::default()),
+        RunOutcome::FrameDone
+    );
+    let history = provenance(&session);
+    assert_eq!(history.counters().total_recorded, 300);
+    assert_eq!(history.counters().evicted, 44);
+    assert_eq!(history.counters().dropped, 0);
+    assert_eq!(history.records().len(), 256);
+    for (seq, row) in (44..300).zip(history.records()) {
+        assert_eq!(row.seq, seq);
+        assert_eq!(row.at, history.records()[0].at);
+        assert_eq!(row.destination.span, span(6, seq, 1));
+        assert_eq!(row.source.unwrap().span, span(2, 0x401 + seq * 2, 1));
+    }
+}
+
+#[test]
+fn forward_overlap_preserves_the_intermediate_writer_chain() {
+    let mut code = DmaCode::default();
+    code.word(0x400, 0x1234);
+    code.start(0xfe3d, 0x400, 0x402, 3);
+    code.start(0xe2dd, 0x400, 0x500, 1);
+    code.word(0x600, 0xabcd);
+    code.start(0xf2dd, 0x600, 0x600, 1);
+    code.byte(0x105, 4);
+    code.start(0xcffd, 0xe0_0020, 0, 1);
+    let mut session = code.boot();
+    arm(&mut session);
+    assert_eq!(
+        debug_field(&mut session, &mut Audio::default()),
+        RunOutcome::FrameDone
+    );
+    let history = provenance(&session);
+    let chain = history.trace_chain(span(2, 0x407, 1), None, 6).unwrap();
+    assert_eq!(chain.hops.len(), 4);
+    assert_eq!(chain.hops[3].queried, span(2, 0x401, 1));
+    for (offset, origin) in [(0, 1), (1, 0), (2, 0), (3, 1)] {
+        let chain = history
+            .trace_chain(span(2, 0x500 + offset, 1), None, 3)
+            .unwrap();
+        assert_eq!(chain.hops[1].queried, span(2, 0x400 + origin, 1));
+    }
+    for (offset, origin) in [(0, 1), (1, 0), (2, 0), (3, 1)] {
+        let chain = history
+            .trace_chain(span(2, 0x600 + offset, 1), None, 3)
+            .unwrap();
+        assert_eq!(chain.hops.len(), 2);
+        assert_eq!(chain.hops[1].record.kind, TransferKind::CpuWrite);
+        assert_eq!(chain.hops[1].queried, span(2, 0x600 + origin, 1));
+    }
+    let bytes = history.records().last().unwrap();
+    assert_eq!(bytes.kind, TransferKind::DmaFill);
+    assert_eq!(bytes.destination.span, span(8, 0x10, 4));
+    assert_eq!(peek(&mut session, Z80_RAM, 0x10, 4), [0, 0xe0, 0, 0x20]);
+    assert_eq!(
+        peek(&mut session, PROGRAM_RAM, 0x500, 4),
+        [0x34, 0x12, 0x12, 0x34]
+    );
+}
+
+#[test]
+fn wrapped_sector_and_dma_are_withdrawn_together_at_the_cut() {
+    use super::super::capture::Capture;
+    use top_host_api::{
+        evidence::{
+            CycleRole, CycleStatus, EvidenceKey, EvidencePart, EvidenceRecord, PhysicalEvidence,
+            Size,
+        },
+        provenance::TransferProvenance,
+    };
+    let mut capture = Capture::new(Time::ngcd(0));
+    capture
+        .set_config(Some(ProvenanceConfig::default()))
+        .unwrap();
+    let publish = |capture: &mut Capture, lba| {
+        capture.buffer(Time::ngcd(10), Some((0, Some(lba))));
+        let event = EvidenceKey {
+            producer: ProducerId(2),
+            at: Time::ngcd(11),
+            ordinal: 0,
+        };
+        capture.sample(
+            0,
+            &[EvidenceRecord {
+                part: EvidencePart { event, byte: 0 },
+                logical: 0x400,
+                kind: EvidenceKind::Cycle {
+                    kind: CycleKind::Write,
+                    status: CycleStatus::Ok,
+                    role: CycleRole::Data,
+                },
+                backing: EvidenceBacking::Physical(span(2, 0x400, 2)),
+                size: Size::Word,
+                data: 0x3412,
+            }],
+            &[Some((span(11, 4, 2), 4))],
+            0,
+        );
+    };
+    let mark = capture.mark().unwrap();
+    publish(&mut capture, 99);
+    capture.rewind(&mark);
+    capture.finish(Time::ngcd(10), true);
+    assert!(capture.view().unwrap().records().is_empty());
+    assert!(capture.read().unwrap().records().is_empty());
+    publish(&mut capture, 7);
+    capture.finish(Time::ngcd(12), true);
+    let view = capture.view().unwrap();
+    assert_eq!(view.records().len(), 3);
+    assert_eq!(view.records()[0].destination.span, span(11, 0xfff4, 12));
+    let chain = view.trace_chain(span(2, 0x401, 1), None, 3).unwrap();
+    assert_eq!(chain.hops.len(), 2);
+    let sector = chain.hops[1];
+    assert_eq!(sector.record.kind, TransferKind::DeviceTransfer);
+    assert_eq!(sector.queried, span(11, 5, 1));
+    assert_eq!(sector.record.destination.logical, Some(7 * 2352 + 12));
+    assert_eq!(capture.read().unwrap().records()[0].part.event.ordinal, 0);
+}
+
+#[test]
+fn palette_lap_keeps_the_final_bank_and_reports_the_overwritten_prefix() {
+    let mut code = DmaCode::default();
+    code.word(0xff_006c, 0x5678);
+    code.start(0xffcd, 0x40_0000, 0, 4097);
+    let mut session = code.boot();
+    arm(&mut session);
+    assert_eq!(
+        debug_field(&mut session, &mut Audio::default()),
+        RunOutcome::FrameDone
+    );
+    let history = provenance(&session);
+    assert_eq!(history.counters().dropped, 1);
+    assert_eq!(history.records().len(), 2);
+    assert_eq!(history.records()[0].destination.span, span(4, 2, 8190));
+    assert_eq!(history.records()[1].destination.span, span(4, 0, 2));
 }

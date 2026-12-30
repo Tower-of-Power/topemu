@@ -331,7 +331,14 @@ impl NgcdMachine {
         lba: Option<u32>,
         at: u64,
     ) {
-        if decoder.enabled() && decoder.writes_buffer() && exec.wants_neo_bus() {
+        if !decoder.enabled() || !decoder.writes_buffer() {
+            return;
+        }
+        if super::bus::capturing(exec) {
+            let time = exec.time(at);
+            exec.observe(|obs| obs.ngcd_buffer(time, Some((decoder.header_position(), lba))));
+        }
+        if exec.wants_neo_bus() {
             exec.neo_bus(NeoBusEvent::CdSectorBuffered {
                 lba,
                 position: decoder.header_position(),

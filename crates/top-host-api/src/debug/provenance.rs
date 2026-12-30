@@ -732,7 +732,20 @@ impl<'a> ProvenanceView<'a> {
                 exact_subrange,
                 record: *record,
             });
-            upper_seq = Some(record.seq);
+            // The producer samples once before committing the fragments
+            // of an event. In-place expansion must not follow another
+            // output lane of the same sample as its own input.
+            let mut before = record.seq;
+            if let Some(event) = record.context.event {
+                let index = self.records.partition_point(|row| row.seq < record.seq);
+                for prior in self.records[..index].iter().rev() {
+                    if prior.context.event != Some(event) {
+                        break;
+                    }
+                    before = prior.seq;
+                }
+            }
+            upper_seq = Some(before);
             let Some(source) = record.source else {
                 stop = ChainStopReason::NoSourceRange;
                 break;

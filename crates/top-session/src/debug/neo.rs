@@ -580,6 +580,23 @@ impl Observer for NeoObserver {
         }
     }
 
+    fn ngcd_dma(
+        &mut self,
+        parts: &[top_core::observe::EvidenceRecord],
+        sources: &[Option<(top_core::observe::PhysicalSpan, u64)>],
+        skipped: u64,
+    ) {
+        if let Some(capture) = &mut self.ngcd {
+            capture.sample(0, parts, sources, skipped);
+        }
+    }
+
+    fn ngcd_buffer(&mut self, at: Time, sector: Option<(u16, Option<u32>)>) {
+        if let Some(capture) = &mut self.ngcd {
+            capture.buffer(at, sector);
+        }
+    }
+
     fn record_evidence(&mut self, row: &top_core::observe::EvidenceRecord) {
         if let Some(cycles) = &mut self.cycles {
             cycles.append(row);
