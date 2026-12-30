@@ -62,7 +62,7 @@ pub struct Staging {
     pub(crate) states: crate::state::X32CdStates,
     fired_video_hacks: u16,
     mutations: crate::debug::mutation::MutationLog,
-    debugger: Option<MarsDebugger<S32xCdMachine, true>>,
+    pub(crate) debugger: Option<MarsDebugger<S32xCdMachine, true>>,
     spaces: Vec<(top_host_api::AddressSpace, &'static str)>,
     pending_pcb: BTreeSet<usize>,
     pub(crate) prefix: Option<(FieldInterval, top_core::av::FieldPrefix, bool)>,
@@ -623,6 +623,10 @@ impl NativeSession<S32xCd> {
             false,
         );
         self.retain_pcb_writes(false);
+        // Diagnostic runs use their own observer and leave a coverage gap.
+        if let Some(debug) = &mut self.staging.debugger {
+            debug.unobserved(start);
+        }
         let av = av.map_err(|outcome| X32CdRunError::Stopped {
             cut: self.cut(),
             target: end,
@@ -704,11 +708,7 @@ impl NativeSession<S32xCd> {
             retained,
         );
         let (mut reason, complete) = if debug.active() {
-            debug
-                .exec
-                .obs
-                .writers
-                .get_or_insert_with(|| crate::mdcd::WordWriters::new(start));
+            debug.begin_joint_capture(start, retained);
             let (outcome, complete) = crate::x32_video::debug_x32cd_field(
                 &mut self.system,
                 debug,
@@ -719,6 +719,7 @@ impl NativeSession<S32xCd> {
                 pcm,
                 layers,
             );
+            debug.commit_joint_capture(&self.system, retained);
             let cut = self.system.cut();
             let reason = match outcome {
                 RunOutcome::Stopped { stops, .. } => {
@@ -1283,6 +1284,7 @@ mod tests {
     };
     use top_host_api::{AudioSink as HostAudioSink, Effect, EffectSink};
 
+    mod cdl;
     mod rewind;
 
     fn session() -> NativeSession<S32xCd> {

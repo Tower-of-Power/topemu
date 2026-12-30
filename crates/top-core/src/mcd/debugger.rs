@@ -100,12 +100,12 @@ impl System<MdCd> {
     /// Physical stores for a stopped debugger image, independent of CPU windows.
     #[must_use]
     pub fn debug_cd_bios(&self) -> &[u8] {
-        self.machine().config.bios.bytes()
+        self.machine().config.debug_bios()
     }
 
     #[must_use]
     pub fn debug_pcm_ram(&self) -> &[u8] {
-        self.machine().expansion.island.c.wave.bytes()
+        self.machine().expansion.island.debug_pcm_ram()
     }
 
     #[must_use]

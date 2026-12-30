@@ -2,8 +2,8 @@
 //! CPU inspection and debugging for 32X sessions.
 //!
 //! One observer carries the rules, the step and the instruction trace of both
-//! the cartridge 32X and the 32X CD. Cartridge sessions also support physical
-//! CDL and transfer provenance. A field with no active features runs Play.
+//! the cartridge 32X and the 32X CD, including physical CDL. Cartridge
+//! sessions also support transfer provenance. A field with no active features runs Play.
 //!
 //! Watchpoints see every data access of the processor, whether its cache answers
 //! or not. DMA does not trigger CPU watchpoints. The 32X CD runs the serial driver, which also
@@ -451,8 +451,8 @@ impl<const CD: bool> Observer for Breakpoints<CD> {
     const BUS_PROBES: u8 =
         top_core::bus_probes::READ | top_core::bus_probes::WRITE | top_core::bus_probes::RMW_WRITE;
     const SH2_DATA: bool = true;
-    const PHYSICAL_EVIDENCE: bool = !CD;
-    const MARS_ORIGINS: bool = !CD;
+    const PHYSICAL_EVIDENCE: bool = true;
+    const MARS_ORIGINS: bool = true;
     const MARS_TRANSFERS: bool = !CD;
     fn wants_mars_transfers(&self) -> bool {
         self.dma.is_some()
@@ -533,17 +533,27 @@ impl<const CD: bool> Observer for Breakpoints<CD> {
     const RULE_EVENTS: bool = false;
     type Reason = Vec<RuleMatch<StopDetail>>;
     fn event(&mut self, _: u8, _: &top_core::Event) {}
-    fn apply(&mut self, storage: u16, effect: &top_core::Apply) {
-        if storage == top_core::Storage::CdWordRam as u16
-            && let Some(writers) = &mut self.writers
-        {
-            writers.apply(effect);
+    fn apply(&mut self, _: u16, _: &top_core::Apply) {}
+
+    fn wants_mcd_writers(&self) -> bool {
+        self.writers.is_some()
+    }
+
+    fn mcd_word(&mut self, access: &top_core::observe::mcd::WordAccess) {
+        if let Some(writers) = &mut self.writers {
+            writers.word(access);
+        }
+        if let Some(c) = self.capture.get_mut() {
+            c.run.word(access);
         }
     }
 
     fn probe(&mut self, p: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
         if let Some(c) = self.capture.get_mut() {
             c.probe(p);
+        }
+        if let Some(writers) = &mut self.writers {
+            writers.boundary(p);
         }
         let matches = match *p {
             ProbeEvent::Insn { master, pc, at } => {

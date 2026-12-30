@@ -1521,7 +1521,34 @@ execution. PC-relative instructions therefore show their bytes and mnemonic
 with an unresolved operand. An absolute address encoded in the instruction
 remains visible.
 
-#### Mega CD Word RAM
+#### Exact 32X CD physical coverage
+
+With the Exact profile, `cdl.start {}` collects all five CPUs. Use the
+`cpu` option to select one. The two device producers remain active either
+way. Use `version: 2` for `cdl.get`, `cdl.export` and `disasm.analyze`.
+The capture ends at the debugger's exclusive cut, including when a Sub
+68000 breakpoint falls between MD ticks. `cdl.stop` pins the view for
+later export.
+
+The producer IDs below are local to the combined board. Main 68000, Z80,
+Sub 68000, CDC DMA and stamp ASIC keep their Mega CD IDs 1 through 5.
+Master and slave SH-2 use 6 and 7 respectively.
+
+| Store IDs | Physical bytes |
+|---|---|
+| 2, 8 | Mode 1 cartridge program and parallel SRAM when installed |
+| 3, 4 | Work RAM and Sound RAM |
+| 9, 10, 11, 12 | CD BIOS, PRG RAM, internal BRAM and PCM RAM |
+| 14 | Word RAM in 2M order |
+| 15 | Shared 32X SDRAM |
+| 16, 17, 18 | Framebuffer pages 0 and 1, then palette |
+| 19, 20, 21 | 68000 vector ROM, master and slave SH-2 boot ROMs |
+| 22, 23 | Master and slave SH-2 data arrays |
+
+For example, to inspect master SH-2 accesses to shared SDRAM, use
+`cdl.get {"version":2,"filter":{"producer":6,"store":15}}`.
+
+#### Mega CD and Exact 32X CD Word RAM
 
 Use physical byte offsets from 0 through 262143 for both CDL v2 store 14
 and the memory named `Word RAM (physical)`. The store uses 2M order throughout
@@ -1775,6 +1802,61 @@ optional `cpu`, `memory`, `start`, `end`, and an array of address
 return `analyzed: false` with an `unsupported` loss. V1 `disasm.export` remains
 unchanged.
 
+##### Neo Geo board analysis
+
+On AES, MVS and Neo Geo CD, `disasm.analyze {"version":2}` adds a
+`neogeo` object to the summary. Start with `disasm.start {"edges":true}`,
+run the workload, then call `disasm.stop` and analyze the frozen cut.
+Enable `memory.track_writers` before running to include physical video
+writes. Edge recording is optional. Repeating analysis reads the same
+snapshot, including its selected banks, even after the machine advances.
+
+- `board` is `aes`, `mvs` or `cd`. Each `roots` entry identifies a
+  `site` by producer, logical PC, physical store, generation and offset.
+  Cartridge candidates include mapped 68000 vector targets (excluding
+  the stack word), the four absolute jump slots under a `NEO-GEO`
+  signature, the security pointer, and Z80 reset, RST and NMI addresses.
+  The eye-catcher fields select a mode and bank. They supply no code PC.
+  Missing, odd or truncated 68000 targets are skipped. The worklist tags
+  board discoveries `static_reachable`. On CD only consumed opcodes seed
+  Program RAM and Z80 RAM. A decode stops at the installation boundary,
+  including when another generation supplies the adjacent byte.
+  An explicit entry point with a logical address and mapping revision
+  can establish a flat mapping in a complete image. Existing windows
+  bound that mapping. Sparse CD installations never expand this way.
+- `mmio` groups accesses by producer and register. `direction` is
+  `read`, `write` or `read/write`. `site_count` counts distinct site,
+  canonical address and evidence combinations, independent of loop hits.
+  Each entry in `sites` has its own direction. An `observed` entry comes
+  from a successful bus cycle. A `static_candidate` comes from a complete
+  decoded operand, even when execution of the opcode is known. Unavailable
+  PCs are null and missing mappings omit physical fields. A word read of
+  P1 includes `REG_DIPSW` only on MVS. The 68000 `REG_SOUND` row at
+  `$320000` groups command writes and reply reads. Z80 port `$00` reads
+  appear under `SOUND_COMMAND` and port `$0C` writes under `SOUND_REPLY`.
+  Z80 reads of ports 08–0B select M1
+  banks only on cartridges. Writing 08 enables NMI.
+- `asset_links` includes command writes to `REG_SOUND`, video and YM2610
+  register references, M1 bank reads and retained CD installations with
+  their writer, destination generation and available source span. A CD
+  `request_label` identifies a witnessed BIOS request for that installation.
+  It does not verify the file contents or label a later replacement. Immediate
+  command candidates carry the literal byte. A register access alone
+  cannot establish a particular tile or sample. Physical video rows carry
+  the word index, lanes, palette bank or sprite/FIX map classification
+  and optional DMA beat. `video` reports the writer history's own start,
+  matched count and losses, or null when unavailable. The matched count
+  and inline limit apply after physical filtering across all retained
+  writes. The dropped count covers the entire writer history.
+
+The physical seed filter also scopes the supplement. CD installation
+records use the destination for store and generation filtering. Root rows,
+MMIO site rows and asset links each have a 256-row inline limit. Check
+`neogeo.truncated` and `neogeo.omitted` separately from graph budgets
+and snapshot losses. If frozen labels exceed 32,768 bindings, `cdl.stop`
+reports `omitted_labels` and the snapshot records an `overflow` loss in
+units of `label`. The session's imported symbols remain intact.
+
 ##### Mesen-style `CDLv2` file
 
 `topemu.cdl/2` is the lossless export. For tools that read Mesen's code and
@@ -1976,7 +2058,7 @@ require a game started with Accurate. The available tools depend on the system.
 | Master System, Game Gear, Jaguar | Breakpoints, watchpoints and steps. No trace or code and data log. |
 | Mega CD | Main 68000, Z80 and sub 68000: breakpoints, watchpoints, instruction and field steps, trace and memory writes to RAM. Physical CDL v2 includes Word RAM and its device writers. Mega LD has no debugger. |
 | 32X cartridge | Registers, current instruction, storage reads, disassembly, breakpoints, read and write watchpoints and instruction steps on the Main 68000, Z80 and both SH-2s. Bounded instruction trace on any set of the four. Memory writes to SDRAM and the frame buffer page being drawn. Physical code and data log, DREQ FIFO and SH-2 DMAC provenance. |
-| 32X CD | Breakpoints, read and write watchpoints and steps on the main 68000, Z80, sub 68000 and both SH-2s. Bounded instruction trace on any set of the five. A cache miss can stop on a neighbouring address as the processor fills a 16-byte line. Integrity mode and CartFX-HUR disable the probe. Only physical Sub 68000 PRG RAM accepts writes. No code and data log. |
+| 32X CD | Breakpoints, read and write watchpoints and steps on the main 68000, Z80, sub 68000 and both SH-2s. Bounded instruction trace on any set of the five. A cache miss can stop on a neighbouring address as the processor fills a 16-byte line. Integrity mode and CartFX-HUR disable the probe. Only physical Sub 68000 PRG RAM accepts writes. Exact supports physical CDL v2 on all five CPUs and Word RAM device writers. |
 | SNES | S-CPU and SPC700: breakpoints, watchpoints, steps, trace, code and data log, except `line`, `beam` and `source` steps. Cartridge processors: execution breakpoints on all but the SGB's, steps on the DSP-n, Cx4 and ST018, `run_to` also on the Super FX, and trace on the SA-1. |
 | NES, Famicom Disk System | Breakpoints, watchpoints, steps, trace, code and data log. A memory write needs the processor between instructions, so step one instruction first. |
 | 3DO | The ARM60 and the DSPP: breakpoints, watchpoints, steps, disassembly, trace, code and data log, last writer, memory writes, memory search and freezes. No conditions. DSPP breakpoints and watchpoints take word addresses, and its memory views take byte offsets. |

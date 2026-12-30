@@ -3,13 +3,13 @@
 //! or stamp store preserves the writer of its neighbour.
 
 use super::{
-    AddressSpace, DebugError, LastWriter, MdCd, ProbeEvent, SourceId, System, Time, WORD_RAM_LEN,
-    WORD_RAM_SPACE, WordWriters, slot_of,
+    AddressSpace, DebugError, LastWriter, ProbeEvent, SourceId, Time, WORD_RAM_LEN, WORD_RAM_SPACE,
+    WordWriters, slot_of,
 };
 use top_core::observe::mcd::WordAccess;
 use top_host_api::{AppliedWrite, MdWordWriter, WriterOrigin};
 
-pub(super) fn offset(space: AddressSpace, offset: u64) -> Result<u32, DebugError> {
+pub(crate) fn offset(space: AddressSpace, offset: u64) -> Result<u32, DebugError> {
     if space != WORD_RAM_SPACE {
         return Err(DebugError::Unsupported);
     }
@@ -19,8 +19,8 @@ pub(super) fn offset(space: AddressSpace, offset: u64) -> Result<u32, DebugError
         .ok_or(DebugError::InvalidTarget)
 }
 
-impl WordWriters<MdWordWriter> {
-    pub(super) fn boundary(&mut self, event: &ProbeEvent) {
+impl WordWriters {
+    pub(crate) fn boundary(&mut self, event: &ProbeEvent) {
         let (ProbeEvent::InsnEnd { master, .. }
         | ProbeEvent::Accept {
             master,
@@ -35,7 +35,7 @@ impl WordWriters<MdWordWriter> {
         }
     }
 
-    pub(super) fn word(&mut self, access: &WordAccess) {
+    pub(crate) fn word(&mut self, access: &WordAccess) {
         let req = access.req;
         if !req.kind.is_write() {
             return;
@@ -75,16 +75,21 @@ impl WordWriters<MdWordWriter> {
         }
     }
 
-    pub(super) fn pixels(&self, offset: u32) -> [Option<MdWordWriter>; 2] {
+    pub(crate) fn pixels(&self, offset: u32) -> [Option<MdWordWriter>; 2] {
         [0, 1].map(|i| self.retained.get(&(offset * 2 + i)).copied())
     }
 
-    pub(super) fn latest(&self, offset: u32, through: Time, system: &System<MdCd>) -> LastWriter {
-        let latest = self.pixels(offset).into_iter().flatten().max_by(|a, b| {
-            system
-                .compare_cd_cuts(a.write.at, b.write.at)
-                .expect("MD and CD clocks")
-        });
+    pub(crate) fn latest(
+        &self,
+        offset: u32,
+        through: Time,
+        system: &impl super::cdl::CdBoard,
+    ) -> LastWriter {
+        let latest = self
+            .pixels(offset)
+            .into_iter()
+            .flatten()
+            .max_by(|a, b| system.compare(a.write.at, b.write.at));
         let from = self.from;
         match latest {
             Some(writer) => LastWriter::Covered {
