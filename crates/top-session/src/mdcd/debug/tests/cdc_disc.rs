@@ -118,9 +118,9 @@ fn ram_dma_joins_the_generation_it_installed() {
 fn a_frozen_history_lasts_until_a_restart_or_another_timeline() {
     let mut session = disc();
     assert_eq!(session.md_cdc_provenance(), Err(DebugError::Unavailable));
-    let state = session.save_slot("power on").unwrap();
     session.md_set_cdc_provenance(true).unwrap();
     finish(&mut session);
+    let state = session.save_slot("finished").unwrap();
     session.md_set_cdc_provenance(false).unwrap();
     let frozen = check(&session);
     assert!(!frozen.running);

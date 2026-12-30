@@ -8,13 +8,29 @@ use top_host_api::{CdlConfig, DebugError, MdProbeExt, Rule, RuleSelector, TraceC
 
 type Session = NativeSession<S32xCd>;
 
+/// Both SH-2s run from power-on. They idle here because their stores would
+/// fill the overlay journal, which the 68000 side needs.
+fn idle_adapter() -> S32xFirmware {
+    let mut master = Box::new([0; 2048]);
+    let mut slave = Box::new([0; 1024]);
+    // Reset PC and SP, then BRA to itself and NOP.
+    let boot = [0, 0, 0, 8, 6, 3, 0xff, 0, 0xaf, 0xfe, 0, 9];
+    master[..boot.len()].copy_from_slice(&boot);
+    slave[..boot.len()].copy_from_slice(&boot);
+    S32xFirmware {
+        overlay: Box::new([0; 256]),
+        master,
+        slave,
+    }
+}
+
 fn disc() -> Session {
     let mut settings = MdSettings::default();
     settings.add_x32cd_options();
     settings.select(X32CD_PROFILE_KEY, "exact").unwrap();
     let firmware = S32xCdFirmware {
         cd: fixture::bios(),
-        ..cdl::fixture::firmware()
+        adapter: idle_adapter(),
     };
     settings
         .load_x32cd_disc(firmware, vec![fixture::disc()], Some(0), NonZeroU64::MIN)

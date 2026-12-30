@@ -95,7 +95,8 @@ struct Latch {
 
 struct Replay {
     owners: Box<[Option<MdCdcSource>]>,
-    fifo: VecDeque<Taken>,
+    /// Absent bytes entered the gate before the recording did.
+    fifo: VecDeque<Option<Taken>>,
     /// First byte of a word still in the gate.
     pair: Option<Taken>,
     latch: Latch,
@@ -311,31 +312,27 @@ impl Replay {
     fn strobe(&mut self, destination: u8, fetch: u16, counts: [u8; 2], latched: bool) {
         let [fetched, buffered] = counts.map(u16::from);
         if self.fifo.len() != usize::from(buffered) {
-            // Observation began with the FIFO in use.
+            // Observation began with the FIFO in use. The program may have
+            // moved DAC since, so it does not tell where these bytes were.
             self.fifo.clear();
-            for i in 0..buffered {
-                self.fifo.push_back(Taken {
-                    ring: fetch.wrapping_sub(buffered).wrapping_add(i) & RING,
-                    owner: None,
-                });
-            }
+            self.fifo.resize(usize::from(buffered), None);
         }
         for i in 0..fetched {
             let taken = self.take(fetch.wrapping_add(i) & RING);
-            self.fifo.push_back(taken);
+            self.fifo.push_back(Some(taken));
         }
         let Some(taken) = self.fifo.pop_front() else {
             return;
         };
         if !latched {
-            self.pair = Some(taken);
+            self.pair = taken;
             return;
         }
         self.latch = Latch {
             bytes: if destination == 4 {
-                [Some(taken), None]
+                [taken, None]
             } else {
-                [self.pair.take(), Some(taken)]
+                [self.pair.take(), taken]
             },
             request: self.request,
         };

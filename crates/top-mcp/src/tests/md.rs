@@ -1038,9 +1038,21 @@ fn an_explicit_window_maps_one_retained_installation() {
     let old = &first["records"][0];
     assert_eq!(old["status"], "superseded", "{first}");
     call(&mut server, "cdl.stop", json!({})).unwrap();
+    let args = json!({"version":2,"filter":{"store":3,"generation":old["generation"]}});
+    let cdl = call(&mut server, "cdl.get", args).unwrap();
+    let opcode = cdl["ranges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["kind"] == "opcode" && r["location"]["start"] == "512")
+        .unwrap();
+    // The observed revision keeps a second, inferred window from appearing.
+    let revision = &opcode["location"]["logical"]["mapping_revision"];
+    assert!(revision.is_string(), "{opcode}");
     let window = |start: u32| {
         json!({"version":2, "windows":[{
             "producer":1, "store":3, "generation":old["generation"],
+            "mapping_revision":revision,
             "logical_start":0xff_0000 + start, "logical_end":0xff_0002 + start,
             "physical_start":start,
         }]})

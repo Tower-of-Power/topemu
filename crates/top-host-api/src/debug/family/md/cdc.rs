@@ -195,6 +195,7 @@ pub struct MdCdcTransfer {
     pub first: Time,
     pub last: Time,
     pub bytes: u32,
+    /// Absent when the bytes were already in the gate as recording began.
     pub ring: Option<u16>,
     /// Absent when the bytes entered the ring outside this segment, or the
     /// program never filled that part of the ring.
@@ -229,7 +230,8 @@ pub struct MdCdcGeneration {
     /// First byte within the transfer.
     pub offset: u32,
     pub span: PhysicalSpan,
-    /// Bytes of `span` that no later write has replaced.
+    /// Bytes of `span` known to be current: no later write replaced them and
+    /// the overlay capture lost nothing since.
     pub active: u32,
 }
 

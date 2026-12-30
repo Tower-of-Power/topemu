@@ -294,13 +294,13 @@ fn overflow_counts_and_forgets_the_ring() {
 }
 
 #[test]
-fn a_capture_started_in_a_transfer_knows_the_ring_but_not_the_sector() {
+fn a_capture_started_in_a_transfer_does_not_guess_the_buffered_bytes() {
     let mut rig = Rig::new();
     rig.strobe(PRG, 0x102, [0, 2], false);
     rig.strobe(PRG, 0x102, [0, 1], true);
     rig.commit(mcd::PRG, 0x20, false);
     let row = rig.settle().transfers[0];
-    assert_eq!((row.ring, row.bytes), (Some(0x100), 2));
+    assert_eq!((row.ring, row.bytes), (None, 2));
     assert_eq!((row.source, row.request), (None, None));
 }
 

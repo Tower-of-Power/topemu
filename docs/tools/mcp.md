@@ -1864,7 +1864,7 @@ select rows of an existing history, so `start` does not take them.
 | Field | Meaning |
 |---|---|
 | `kind` | `sub_host`, `main_host`, `pcm_dma`, `prg_dma` or `word_dma` |
-| `first`, `last`, `bytes` | First and last strobe, and the byte count |
+| `first`, `last`, `bytes` | When the first and last byte were delivered (the DMA commit or the CPU's host port read), and the byte count |
 | `request` | The guest's transfer request: `id`, start, ring address and programmed length |
 | `ring` | Ring address and bytes. A sector's span can wrap, a transfer's never does |
 | `source` | `lba`, with a half-open raw offset (`offset`, `end`) in the 2352-byte sector, and the `sector` sequence number |
@@ -1873,8 +1873,9 @@ select rows of an existing history, so `start` does not take them.
 
 A raw offset counts from the sync pattern, so Mode 1 user data starts at 16.
 `source` is null when the recorder did not see the bytes arrive, as after a
-start in the middle of a sector or after a loss. One request gives several
-rows when it crosses a sector, wraps around the ring or changes bank.
+start in the middle of a sector or after a loss. `ring` is null too for the
+few bytes that the gate had already buffered when recording began. One
+request gives several rows when it crosses a sector, wraps around the ring or changes bank.
 PRG RAM is store 10, PCM RAM 12 and Word RAM 14. In 1M mode Word RAM offsets
 stay in 2M order: `interleaved` is true and only every other word of the
 span belongs to the row. A `start`/`end` filter takes this into account.
@@ -1898,7 +1899,9 @@ the ring contents count as unknown until the decoder writes them again.
 To join executable RAM, start `cdl.start` before the transfer. `overlays`
 then names the overlay segment and each PRG or Word RAM row lists its
 generations as runs of consecutive ordinals. `active_bytes` counts the
-bytes that nothing has replaced since. Each DMA word is one installation,
+bytes that nothing has replaced since. It is 0 after a loss in the `cdl.start`
+journal, because later writes are then unknown. CPUs left out by `cpu` still
+use that journal for their RAM writes. Each DMA word is one installation,
 and the overlay history keeps 96 in total, so a longer transfer lists only
 its retained tail. Fetches from RAM that no observed write filled use the
 same history. `cdl.start {"cpu":"m68k"}` leaves out those of the Sub 68000
@@ -2233,9 +2236,12 @@ scope which observed roots seed traversal while keeping all observed snapshot
 facts intact. Optional `windows` (`producer`, `store`, `generation`,
 `logical_start`, `logical_end`, `physical_start`, optional `mapping_revision`)
 declare explicit linear mapping windows; flat unbanked mappings agreed upon by
-observed instructions are synthesized automatically when omitted. On MD-family
-boards a window can also map one retained installation of `mcd.overlays`, and
-must stay inside its bytes. The same limit applies to an entry point there.
+observed instructions are synthesized automatically when omitted. A window
+without `mapping_revision` does not replace a synthesized one, so an entry point
+in both needs `logical` and `mapping_revision`, or the loss is `ambiguous`. On
+MD-family boards a window can also map one retained installation of
+`mcd.overlays`, and must stay inside its bytes. The same limit applies to an
+entry point there.
 A static branch that leaves its installation is not
 followed into another one, and reports an `unmapped` loss. Optional
 `entry_points` take `{producer, store, generation, offset, logical?, mapping_revision?}`.
