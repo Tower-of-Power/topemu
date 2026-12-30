@@ -146,6 +146,12 @@ impl QualifiedSymbols {
             .filter(move |at| scope.is_none_or(|selected| at.scope() == selected))
     }
 
+    /// Windows with session-local imports. Callers must still prove the
+    /// mapping before projecting any of their labels onto a CPU address.
+    pub fn loaded_scopes(&self) -> impl Iterator<Item = LocationScope> + '_ {
+        self.imports.keys().copied()
+    }
+
     /// Exact nm source coordinates in this window. A symbol says nothing
     /// about the instructions between its start and the next symbol.
     #[must_use]

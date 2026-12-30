@@ -59,6 +59,15 @@ const JOINT: [ProducerDescriptor; 7] = [
     sh_cpu(0, 6),
     sh_cpu(1, 7),
 ];
+
+pub(crate) fn sh_producer(cd: bool, chip: usize) -> ProducerId {
+    if cd {
+        JOINT[chip + 5].id
+    } else {
+        SOURCES[chip + 2].id
+    }
+}
+
 const STORES: [(StoreId, &str); 13] = [
     (PROGRAM, "Cartridge program"),
     (WORK, "Work RAM"),
@@ -430,7 +439,7 @@ struct Word {
 type Pair = [Option<Word>; 2];
 
 #[derive(Default, Clone, Copy)]
-struct Queue {
+pub(super) struct Queue {
     // At most one outstanding IF per chip, including eight words of fill.
     incoming: [Option<Word>; 8],
     current: Pair,
@@ -441,6 +450,83 @@ struct Queue {
 }
 
 impl Queue {
+    fn control(&mut self, event: Sh2Origin) {
+        match event {
+            Sh2Origin::Flush => self.flush(),
+            Sh2Origin::Latch {
+                address,
+                destination,
+            } => self.latch(address, destination),
+            Sh2Origin::Select { older, pending } => {
+                if older {
+                    self.current = core::mem::take(&mut self.older);
+                }
+                if pending {
+                    self.current = core::mem::take(&mut self.pending);
+                }
+            }
+            Sh2Origin::Redirect { slot } => {
+                self.current = core::mem::take(&mut self.target);
+                self.older.fill(None);
+                if !slot {
+                    self.pending.fill(None);
+                }
+            }
+            // An array hit did not sample the external mapper. Discard
+            // any old external fetch before the next instruction latch.
+            Sh2Origin::Array {
+                kind: CycleKind::Fetch,
+                ..
+            } => self.incoming.fill(None),
+            Sh2Origin::Array { .. } | Sh2Origin::Cycle { .. } => {}
+        }
+    }
+
+    pub(super) fn trace_origin(&mut self, producer: ProducerId, event: Sh2Origin) {
+        let Sh2Origin::Cycle {
+            address,
+            kind: CycleKind::Fetch,
+            size,
+            data,
+            at,
+            lanes,
+            status,
+        } = event
+        else {
+            self.control(event);
+            return;
+        };
+        if status != CycleStatus::Ok {
+            self.incoming.fill(None);
+            return;
+        }
+        let event = self.key(producer, at);
+        let count = size as usize;
+        let bytes = data.to_be_bytes();
+        for (i, pair) in bytes[4 - count..].chunks_exact(2).enumerate() {
+            let byte = u32::try_from(i * 2).expect("fetch lane");
+            let address = address.wrapping_add(byte);
+            self.incoming[(address as usize >> 1) & 7] = Some(Word {
+                address,
+                data: u16::from_be_bytes([pair[0], pair[1]]),
+                lanes: [lanes[2 * i], lanes[2 * i + 1]],
+                fetch: Part { event, byte },
+            });
+        }
+    }
+
+    pub(super) fn trace_lane(&mut self, trace: Sh2TraceEvent) -> Option<Byte> {
+        let Sh2TraceKind::Instruction { word: Some(word) } = trace.kind else {
+            return None;
+        };
+        let source = self.take(trace.pc, word);
+        if trace.slot_target.is_some() {
+            self.pending.fill(None);
+            self.older.fill(None);
+        }
+        Some(source?.lanes[0])
+    }
+
     fn flush(&mut self) {
         *self = Self {
             last: self.last,
@@ -538,14 +624,6 @@ impl Capture {
         self.run.instruction(master, address, bytes);
     }
 
-    fn sh_producer(&self, chip: usize) -> ProducerId {
-        if self.cd {
-            JOINT[chip + 5].id
-        } else {
-            SOURCES[chip + 2].id
-        }
-    }
-
     pub(super) fn video(&mut self, req: &CycleReq, lanes: [Byte; 2]) {
         let lanes = if self.cd {
             lanes.map(S32xCd::adapter_byte)
@@ -603,26 +681,10 @@ impl Capture {
         let chip = usize::from(master - 3);
         let queue = &mut self.shadow.sh[chip];
         match event {
-            Sh2Origin::Flush => queue.flush(),
-            Sh2Origin::Latch {
-                address,
-                destination,
-            } => queue.latch(address, destination),
-            Sh2Origin::Select { older, pending } => {
-                if older {
-                    queue.current = core::mem::take(&mut queue.older);
-                }
-                if pending {
-                    queue.current = core::mem::take(&mut queue.pending);
-                }
-            }
-            Sh2Origin::Redirect { slot } => {
-                queue.current = core::mem::take(&mut queue.target);
-                queue.older.fill(None);
-                if !slot {
-                    queue.pending.fill(None);
-                }
-            }
+            Sh2Origin::Flush
+            | Sh2Origin::Latch { .. }
+            | Sh2Origin::Select { .. }
+            | Sh2Origin::Redirect { .. } => queue.control(event),
             Sh2Origin::Array {
                 address,
                 kind,
@@ -659,7 +721,7 @@ impl Capture {
         lanes: [Byte; 4],
         status: CycleStatus,
     ) {
-        let producer = self.sh_producer(chip);
+        let producer = sh_producer(self.cd, chip);
         let event = self.shadow.sh[chip].key(producer, at);
         let lanes = if self.cd {
             lanes.map(S32xCd::adapter_byte)
@@ -716,7 +778,7 @@ impl Capture {
             return;
         }
         let chip = usize::from(trace.master - 3);
-        let producer = self.sh_producer(chip);
+        let producer = sh_producer(self.cd, chip);
         let queue = &mut self.shadow.sh[chip];
         let event = queue.key(producer, trace.at);
         let source = queue.take(trace.pc, word);

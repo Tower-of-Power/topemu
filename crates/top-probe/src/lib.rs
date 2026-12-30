@@ -23,6 +23,7 @@ pub mod listing;
 pub mod lspc;
 pub mod lynx_export;
 pub mod m65sc02;
+pub mod md;
 pub mod mlb;
 pub mod mos6502;
 pub mod neogeo;
