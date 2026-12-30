@@ -77,11 +77,87 @@ pub struct LspcHitTest {
     pub winner: usize,
 }
 
+pub use top_bus::observe::neo_video::NeoSpriteFetch as LspcSpriteFetch;
+
+/// Only lanes still contributing at the sample are set in `lanes`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LspcWriter {
+    pub lanes: u8,
+    pub write: crate::NeoGeoVideoWrite,
+    /// Exact consumed opcode, when the CD generation index covers it.
+    pub opcode: Option<crate::evidence::InstructionMapping>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LspcWord {
+    pub index: u16,
+    pub bank: Option<u8>,
+    pub word: u16,
+    pub writers: Vec<LspcWriter>,
+}
+
+/// Byte-level evidence. A single tile row can span several installations.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LspcCdByte {
+    pub store: crate::evidence::StoreId,
+    pub offset: u64,
+    pub generation: Option<crate::evidence::OccurrenceId>,
+    pub transfer: Option<crate::provenance::TransferRecord>,
+    pub opcode: Option<crate::evidence::InstructionMapping>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LspcCdHistory {
+    pub provenance: Option<crate::provenance::ProvenanceCounters>,
+    pub overlay_evicted: u64,
+    pub overlay_dropped: u64,
+    pub lost_continuity: bool,
+    pub graphics: Vec<LspcCdByte>,
+    pub palette: Vec<LspcCdByte>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum LspcLayer {
+    Backdrop,
+    Sprite(LspcSpriteFetch),
+    Fix(LspcFixSource, LspcFixHit),
+    /// The chip consumed a sprite buffer filled before observation.
+    Unknown,
+}
+
+/// Last retained publication of this native pixel. The sprite buffer
+/// can outlive two scanlines when either display gate changes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LspcPublication {
+    pub logical_y: usize,
+    pub preparation: Option<crate::Time>,
+    pub prepared_y: Option<usize>,
+    pub published: crate::Time,
+    pub shadow: bool,
+    pub cartridge: Option<usize>,
+    pub layer: LspcLayer,
+    pub vram: Vec<LspcWord>,
+    pub palette: LspcWord,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LspcHistory {
+    pub tracking: bool,
+    pub from: Option<crate::Time>,
+    pub dropped: u64,
+    pub pixel: Option<LspcPublication>,
+    pub cd: Option<LspcCdHistory>,
+}
+
 /// Debugger methods of the LSPC (shared chip: Neo Geo and Neo Geo CD).
 pub trait LspcProbeExt: Probe {
     /// Passive reconstruction at native output coordinates. Outside the
     /// active aperture or when debugger admission fails, returns `None`.
     fn lspc_hit_test(&self, x: usize, y: usize) -> Option<LspcHitTest>;
+
+    /// Last publication, with preparation and publication writers. Missing
+    /// capture is a diagnostic result. Invalid coordinates return `None`.
+    fn lspc_history(&self, x: usize, y: usize) -> Option<LspcHistory>;
 }
 
 /// Debugger commands of the LSPC (shared chip: Neo Geo and Neo Geo CD).

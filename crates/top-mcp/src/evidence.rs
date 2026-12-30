@@ -151,7 +151,9 @@ fn freeze_overlays(
             let id = image.generation.occurrence;
             bytes = bytes.saturating_add(image.bytes.len());
             if bytes > MAX_IMAGES
-                || id.segment != history.segment
+                // Ordinals remain unique when transfer recording restarts
+                // during the same CDL selection.
+                || id.segment > history.segment
                 || span.start >= span.end
                 || span.end - span.start != image.bytes.len() as u64
                 || !input

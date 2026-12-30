@@ -531,6 +531,15 @@ impl LspcProbeExt for NgcdSession {
         self.admit_debug().ok()?;
         crate::debug::lspc::ngcd_hit(&self.system, x, y)
     }
+
+    fn lspc_history(&self, x: usize, y: usize) -> Option<top_host_api::LspcHistory> {
+        self.admit_debug().ok()?;
+        let surface = self.system.ngcd_video();
+        if x >= top_core::ngcd::VIDEO_WIDTH || y >= surface.height() {
+            return None;
+        }
+        Some(self.debug.lspc_history(x, y, self.cut()))
+    }
 }
 
 impl Ym2610ProbeExt for NgcdSession {
@@ -674,7 +683,7 @@ impl Ym2610ProbeExt for NgcdSession {
 }
 
 impl NgcdSession {
-    fn update_capture(&mut self, restart: bool) -> Result<(), DebugError> {
+    fn update_capture(&mut self, restart_cdl: bool) -> Result<(), DebugError> {
         let cut = self.cut();
         let tools = &self.debug.analysis;
         let enabled = tools.cdl_config().is_some()
@@ -686,7 +695,7 @@ impl NgcdSession {
             .ngcd
             .as_mut()
             .ok_or(DebugError::Unavailable)?
-            .analysis(cut, enabled, restart)
+            .analysis(cut, enabled, restart_cdl)
     }
 }
 

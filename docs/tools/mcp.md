@@ -744,13 +744,12 @@ The video log keeps the newest 8,192 word writes before the exclusive
 one atomic CD DMA transfer. A missing writer means no retained write covers
 that byte. Disabling tracking, loading a state or rewinding clears history.
 
-### Neo Geo video snapshots
+### Neo Geo video snapshots and history
 
-On AES, MVS and Neo Geo CD each call reads one stopped LSPC snapshot. It
-does not advance the machine, switch banks or read MMIO. The projection uses
-current VRAM and latches. It cannot explain earlier writes to a displayed
-frame. Pass the same `session` and avoid stepping between pages to inspect
-one cut. Other systems refuse these tools.
+On AES, MVS and Neo Geo CD these calls read the stopped LSPC or its retained
+history. They do not advance the machine, switch banks or read MMIO. Pass the
+same `session` and avoid stepping between pages to inspect one cut. Other
+systems refuse these tools.
 
 ```text
 lspc.inspect {"line":0}
@@ -791,7 +790,7 @@ positive and fit within the requested map or bank and the page limits.
 #### Resolving a native pixel
 
 `lspc.hit_test` requires `x` (0–319) and `y` (0–223 NTSC, 0–255 PAL).
-The only `mode` is `snapshot` (default). The result identifies the cut with
+The default `mode` is `snapshot`. The result identifies the cut with
 `masterClock` and `clock_domain`. It reconstructs the composition from current
 storage and latches. An already prepared line or the last screenshot may
 differ after a mid-frame write. With `video_enabled` false the reconstruction
@@ -819,6 +818,60 @@ pen's word is for inspection only. The backdrop uses index 4095.
   within each byte. For `s`, `sfix` or CD `fix_ram`, it gives the 32-byte
   tile base, byte and nibble (0 low, 1 high). An absent store or a hole
   beyond the last populated C tile yields null and a transparent pen.
+
+#### Tracing the last displayed pixel
+
+Enable writer tracking before the line is prepared. On CD, enable transfer
+provenance before the uploads as well. Omit the second call on AES and MVS.
+
+```text
+memory.track_writers {"enabled":true}
+provenance.control {"action":"enable"}
+run.step_frames {"frames":1}
+lspc.hit_test {"x":12,"y":0,"mode":"historical"}
+```
+
+`history` is an alias for `historical`. The result describes the last
+publication at that coordinate, including a picture held while video was
+disabled. `masterClock` is the query cut. `publication` is the edge that
+sampled FIX, shadow and palette RAM. `preparation` and `prepared_y` identify
+the sprite buffer consumed there when known. A gate can hold the buffer
+longer than two lines. A write on either sampling edge takes effect after
+that sample. The call never starts capture or substitutes current memory.
+
+- `winner` and `pixel` describe the published layer, colour and physical
+  graphics addresses. `cartridge_slot` identifies the selected cartridge
+  for C and S reads. The full candidate list belongs to snapshot mode.
+- `vram` lists the winning sprite's SCB1 pair, shrink and control words
+  back through its sticky chain and the head's X word, or the FIX map word
+  and consulted bank markers. `palette` uses the displayed bank and index.
+  Each word lists the contributing `lspc.writes` rows, newest first.
+  `contributing_lanes` and `missing_lanes` use bit 1 for high and bit 0
+  for low. `producer_pc` and `producer_context` identify the initiating
+  instruction when captured. Palette DMA also gives `dma_beat`.
+- On CD, `cd.graphics` follows the four sampled sprite planes in pen-bit
+  order or the single packed FIX byte. `cd.palette` follows both colour
+  bytes. Each carries its physical store, offset, installation `generation`
+  and retained `transfer` with segment, sequence and source when available.
+  `opcode` identifies the consumed instruction's mapping, including its
+  Program RAM generation. A later reload never supplies an earlier sample.
+- `status` distinguishes `capture_off`, `no_retained_publication`,
+  `missing_preparation` and `published`. A published colour can have
+  incomplete writer history. Check `covered_from`, `dropped` and each
+  word's status. An uncovered lane may predate capture, be unwritten or
+  have fallen out of the ring. CD reports `overlay_capture` and
+  `provenance_capture` separately, plus eviction, drop and continuity
+  counters. Null generations, transfers and opcodes mean missing proof.
+  Generation IDs can survive eviction of the corresponding image bytes.
+
+Starting or clearing CD code/data logging preserves retained transfer,
+video and sound records. While analysis or sound capture remains active,
+clearing or reconfiguring transfer provenance starts a new transfer segment
+and keeps retained overlay bytes and bindings. Use each image's own
+`segment` and `generation` for lookups, even when the current segment has
+advanced. Stopping the last analysis tool freezes its selection while
+other recorders continue. Disabling writer tracking, loading or rewinding
+clears the display receipts.
 
 ### Neo Geo sound player
 

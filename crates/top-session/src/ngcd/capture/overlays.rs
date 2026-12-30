@@ -5,9 +5,11 @@
 //! A fetch pins its sample before any intervening write. Consumption joins
 //! that exact receipt, including across stops, without consulting the bus.
 
-use super::{DMA, DMA_STORES, MAIN, PLANES, PRODUCERS, ROWS, SOUND, STORES, loader::Name};
+use super::{
+    DMA, DMA_STORES, INSTALLATIONS, MAIN, PLANES, PRODUCERS, ROWS, SOUND, STORES, loader::Name,
+};
 use crate::{
-    OverlayExtent, OverlayHistory, SparseCdl,
+    OverlayExtent, OverlayHistory, OverlayRange, SparseCdl,
     evidence::{Boundary, Stage},
 };
 use alloc::vec::Vec;
@@ -53,15 +55,19 @@ struct Receipt {
 }
 
 pub(super) struct Images {
+    // The immutable ROM installation lasts for the whole observation.
+    first_segment: ContinuitySegment,
     segment: ContinuitySegment,
     history: OverlayHistory<'static>,
     receipts: Vec<Receipt>,
     pub(super) origins: Vec<EvidenceOrigin>,
-    // Bound both indexes by the same append-only Stage prefix. Evicting
-    // image bytes must not retroactively change retained trace or profile
-    // identity. Dropping the segment drops the indexes with its rows.
+    // Within a prefix, eviction must not retroactively change the
+    // mapping of a retained trace or profile entry.
     starts: [Vec<(u64, usize)>; 2],
-    installations: Vec<(u64, PhysicalSpan)>,
+    installations: Vec<(OccurrenceId, PhysicalSpan)>,
+    // Live PCM fragments at the start of this CDL prefix, before any
+    // subsequent writes in the same pass as an ADPCM key-on.
+    initial_pcm: Vec<OverlayRange>,
 }
 
 impl Images {
@@ -70,13 +76,96 @@ impl Images {
         let mut history = cdl.overlays(segment);
         history.advance_ordinal(ordinal);
         Ok(Self {
+            first_segment: segment,
             segment,
             history,
             receipts: Vec::new(),
             origins: Vec::with_capacity(ROWS),
             starts: core::array::from_fn(|_| Vec::with_capacity(ROWS)),
-            installations: Vec::with_capacity(ROWS),
+            installations: Vec::with_capacity(INSTALLATIONS),
+            initial_pcm: Vec::with_capacity(OverlayHistory::MAX_RANGES),
         })
+    }
+
+    pub(super) fn advance_segment(&mut self, segment: ContinuitySegment) -> Result<(), DebugError> {
+        self.history.advance_segment(segment)?;
+        self.segment = segment;
+        Ok(())
+    }
+
+    pub(super) fn segment(&self) -> ContinuitySegment {
+        self.segment
+    }
+
+    pub(super) fn first_segment(&self) -> ContinuitySegment {
+        self.first_segment
+    }
+
+    fn installation(&self, ordinal: u64) -> Option<(OccurrenceId, PhysicalSpan)> {
+        let index = self
+            .installations
+            .binary_search_by_key(&ordinal, |(id, _)| id.ordinal)
+            .ok()?;
+        Some(self.installations[index])
+    }
+
+    pub(super) fn occurrence(&self, index: usize) -> Option<OccurrenceId> {
+        let ordinal = self.origins.get(index)?.generation?;
+        if ordinal == 0 {
+            return Some(OccurrenceId {
+                segment: self.first_segment,
+                ordinal,
+            });
+        }
+        Some(self.installation(ordinal)?.0)
+    }
+
+    pub(super) fn restart_prefix(&mut self) {
+        self.origins.clear();
+        // A fresh fetch can reuse a live generation without installing it
+        // again. Keep its original window even if only a fragment survives.
+        let live = self.history.ranges();
+        self.initial_pcm.clear();
+        self.initial_pcm.extend(
+            live.iter()
+                .filter(|r| r.span.store == NgcdDebugMemory::Pcm.cycle_store())
+                .copied(),
+        );
+        self.installations
+            .retain(|(id, _)| live.iter().any(|range| range.occurrence == *id));
+        for starts in &mut self.starts {
+            starts.clear();
+        }
+    }
+
+    pub(super) fn video_counters(&self) -> (u64, bool) {
+        (self.history.evicted(), self.history.lost_continuity())
+    }
+
+    pub(super) fn video_generation(
+        &self,
+        stage: &Stage<'_>,
+        span: PhysicalSpan,
+        before: Time,
+    ) -> Option<OccurrenceId> {
+        if self.history.lost_continuity() {
+            return None;
+        }
+        // The transfer ring may already have evicted the write. Locate
+        // the last physical strobe first, then check its exact receipt.
+        // Another lane can keep an older, superseded image pinned.
+        let index = stage.staged().iter().rposition(|row| {
+            row.part.event.at.edge < before.edge
+                && matches!(row.kind, EvidenceKind::Cycle {kind,..} if kind.is_write())
+                && matches!(row.backing, EvidenceBacking::Physical(part)
+                    if part.store == span.store && part.start <= span.start && part.end >= span.end)
+        });
+        let id = match index {
+            Some(i) => self.occurrence(i)?,
+            None => self.current(span)?,
+        };
+        let receipt = self.receipts.binary_search_by_key(&id, |r| r.id).ok()?;
+        (self.receipts[receipt].event.at.edge < before.edge).then_some(id)
     }
 
     pub(super) fn last_ordinal(&self) -> Option<u64> {
@@ -120,7 +209,7 @@ impl Images {
                     .is_ok()
             });
         }
-        self.installations.push((id.ordinal, span));
+        self.installations.push((id, span));
         self.receipts.push(Receipt {
             id,
             event,
@@ -322,11 +411,15 @@ impl Images {
                 && matches!(row.backing, EvidenceBacking::Physical(span)
                     if span.store == NgcdDebugMemory::Pcm.cycle_store()
                         && (span.start..span.end).contains(&address))
-        })?;
-        Some(OccurrenceId {
-            segment: self.segment,
-            ordinal: self.origins.get(index)?.generation?,
-        })
+        });
+        match index {
+            Some(i) => self.occurrence(i),
+            None => self
+                .initial_pcm
+                .iter()
+                .find(|r| (r.span.start..r.span.end).contains(&address))
+                .map(|r| r.occurrence),
+        }
     }
 
     pub(super) fn mapping(
@@ -345,7 +438,7 @@ impl Images {
         // System ROM mirrors every 512 KiB, except for the low vector
         // overlay. RAM uses the original installation, even after a
         // partial overwrite. Preserve the logical alias of the fetch.
-        let (first, span) = if span.store == ROM {
+        let (first, span, id) = if span.store == ROM {
             let end = if row.logical < 0x80 {
                 0x80
             } else {
@@ -358,30 +451,19 @@ impl Images {
                     end,
                     ..span
                 },
+                self.occurrence(index)?,
             )
         } else {
-            let position = self
-                .installations
-                .binary_search_by_key(&ordinal, |entry| entry.0)
-                .ok()?;
-            let original = self.installations[position].1;
+            let (id, original) = self.installation(ordinal)?;
             if original.store != span.store || span.end > original.end {
                 return None;
             }
             let offset = span.start.checked_sub(original.start)?;
-            (row.logical.checked_sub(offset)?, original)
+            (row.logical.checked_sub(offset)?, original, id)
         };
         let view = EvidenceView::new(&PRODUCERS, &STORES, &PLANES, &[], 0).ok()?;
         let scope = view
-            .location_scope(
-                row.part.event.producer,
-                first,
-                span,
-                OccurrenceId {
-                    segment: self.segment,
-                    ordinal,
-                },
-            )
+            .location_scope(row.part.event.producer, first, span, id)
             .ok()?;
         Some(InstructionMapping {
             scope,
@@ -558,6 +640,10 @@ mod tests {
         assert_eq!(original.scope.logical(), 0x400..0x404);
         assert_eq!(original.scope.physical_start(), 0x400);
 
+        // The sound observer still needs both the original DMA window
+        // and the queued fetch when the transfer ring starts a new segment.
+        capture.start_sound(Time::ngcd(5)).unwrap();
+        capture.clear().unwrap();
         capture.cycle(4, &[word(MAIN, 5, CycleKind::Write, 0x400, 0x0270)]);
         capture.cycle(5, &[word(MAIN, 6, CycleKind::Fetch, 0x404, 0)]);
         execute(&mut capture, 7, 0x402, 0x4e75);
@@ -574,6 +660,16 @@ mod tests {
         assert_eq!(dictionary.rows(), &[original]);
         let history = capture.overlays().unwrap();
         assert_eq!(history.images[0].active[0].start, 0x402);
+        assert_eq!(
+            history.images[0].generation.occurrence,
+            original.scope.occurrence()
+        );
+        assert!(history.segment > original.scope.occurrence().segment);
+        assert_eq!(
+            history.images[1].generation.occurrence.segment,
+            history.segment
+        );
+        capture.stop_sound();
         capture.clear().unwrap();
         let journal = capture.journal.as_ref().unwrap();
         assert!(journal.images.mapping(&journal.stage, 0, 4).is_none());
