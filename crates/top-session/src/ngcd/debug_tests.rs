@@ -2228,3 +2228,6 @@ fn ym2610_vgm_capture_records_writes_and_adpcm_a_block() {
     s.clear_ym2610_vgm_capture().unwrap();
     assert_eq!(s.ym2610_vgm_capture_take(), Err(DebugError::Unavailable));
 }
+
+#[path = "capture_tests.rs"]
+mod capture_tests;

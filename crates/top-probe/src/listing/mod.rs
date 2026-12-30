@@ -6,6 +6,7 @@ pub use crate::v810;
 pub mod pce;
 pub mod pcfx;
 pub mod sh2;
+pub mod ssp1601;
 use alloc::{format, string::String};
 use core::fmt;
 

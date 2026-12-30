@@ -34,7 +34,7 @@ pub(crate) const IE: u16 = 0x0080;
 
 // tablegen: selector
 #[derive(Clone, Copy)]
-enum Alu {
+pub enum Alu {
     Sub,
     Cmp,
     Add,
@@ -45,7 +45,7 @@ enum Alu {
 
 // tablegen: selector
 #[derive(Clone, Copy)]
-enum Mac {
+pub enum Mac {
     Sub,
     Add,
     Clear,
@@ -53,7 +53,7 @@ enum Mac {
 
 // tablegen: selector
 #[derive(Clone, Copy)]
-enum Modify {
+pub enum Modify {
     Asr,
     Shl,
     Neg,
@@ -62,7 +62,7 @@ enum Modify {
 
 // tablegen: data
 #[derive(Clone, Copy)]
-enum Operand {
+pub enum Operand {
     Reg(u8),
     Pointer(u8),
     Indirect(u8),
@@ -75,7 +75,7 @@ enum Operand {
 
 // tablegen: data
 #[derive(Clone, Copy)]
-enum Destination {
+pub enum Destination {
     Reg(u8),
     Pointer(u8),
     Indirect(u8),
@@ -84,7 +84,7 @@ enum Destination {
 
 // tablegen: selector
 #[derive(Clone, Copy)]
-enum Op {
+pub enum Op {
     Load(Operand, Destination),
     LoadProduct,
     Alu(Alu, Operand),
@@ -96,8 +96,10 @@ enum Op {
 }
 
 impl Op {
+    /// Decode the canonical first word without consulting any machine state.
+    #[must_use]
     #[inline]
-    fn decode(opcode: u16) -> Self {
+    pub fn decode(opcode: u16) -> Self {
         // Decode the fetched word, never its address: writes to IRAM and
         // changes to the cartridge overlay need no invalidation. The same
         // entry also serves retries and restored mid-instruction phases.
@@ -229,6 +231,12 @@ impl Op {
                 Self::Alu(alu, operand)
             }
         }
+    }
+
+    /// Whether this opcode fetches a second instruction word.
+    #[must_use]
+    pub const fn has_extension(self) -> bool {
+        matches!(self.form(), Operand::Extension)
     }
 
     const fn form(self) -> Operand {
@@ -1165,7 +1173,7 @@ impl Svp<'_> {
         self.s.stack[usize::from(index)]
     }
 
-    fn product(&self) -> u32 {
+    pub(crate) fn product(&self) -> u32 {
         let widen = |v: u16| i32::from(i16::from_ne_bytes(v.to_ne_bytes()));
         let product = bits(widen(self.s.x) * widen(self.s.y));
         if self.s.st & 0x0200 == 0 {

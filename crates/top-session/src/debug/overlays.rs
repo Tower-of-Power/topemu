@@ -137,7 +137,8 @@ impl<'a> OverlayHistory<'a> {
     /// Worst case including both Arc counters, every reference charged as a
     /// separate allocation, pass storage, two rollback marks and hash state.
     pub const MAX_PAYLOAD_BYTES: usize = size_of::<Self>()
-        + MAX_STORES * size_of::<StoreDescriptor>()
+        + MAX_STORES * (size_of::<StoreDescriptor>() + size_of::<StoreId>())
+        + top_host_api::evidence::MAX_PLANES * size_of::<EvidencePlane>()
         + LIVE * size_of::<LivePage>()
         + FROZEN * size_of::<FrozenPage>()
         + (LIVE + FROZEN) * (PAGE + 2 * size_of::<usize>())

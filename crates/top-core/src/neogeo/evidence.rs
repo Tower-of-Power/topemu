@@ -13,7 +13,7 @@ use top_bus::{
 use top_time::Time;
 
 impl Memory {
-    /// Stable CPU-visible stores. Board aliases share an ID. Each slot has a
+    /// Stable physical stores. Board aliases share an ID. Each slot has a
     /// separate ID range even if two cartridges contain identical bytes.
     #[must_use]
     pub const fn cycle_store(self, slot: u8) -> Option<StoreId> {
@@ -31,6 +31,9 @@ impl Memory {
             Self::M1 => base + 1,
             Self::CartRam => base + 2,
             Self::PvcRam => base + 3,
+            Self::AdpcmA => base + 4,
+            // A shared B bus uses the A store instead (no separate V_B).
+            Self::AdpcmB => base + 5,
             _ => return None,
         }))
     }

@@ -38,7 +38,7 @@ use crate::{
 
 const MAX_IMAGES: usize = 64 * 1024 * 1024;
 const MAX_INLINE: usize = 256 * 1024;
-const MAX_FILE: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_FILE: usize = 64 * 1024 * 1024;
 const MAX_LABEL: usize = 256;
 
 #[derive(Default)]
@@ -176,6 +176,9 @@ pub(crate) fn freeze(probe: &dyn Probe) -> Result<Option<Frozen>> {
 }
 
 pub(crate) fn v2(args: &Args, graph: bool) -> Result<bool> {
+    if args.has("dialect") && args.text("format") != Some("vasm") {
+        return Err(ToolError::new("dialect requires format vasm."));
+    }
     match args.int("version").unwrap_or(1) {
         1 if ["filter", "limit", "cursor"]
             .iter()
@@ -197,12 +200,12 @@ pub(crate) fn v2(args: &Args, graph: bool) -> Result<bool> {
             || args.text("format").is_some_and(|format| {
                 !matches!(
                     (graph, format),
-                    (_, "json") | (false, "mesen") | (true, "layout")
+                    (_, "json") | (false, "mesen") | (true, "layout" | "vasm")
                 )
             }) =>
         {
             Err(ToolError::new(
-                "Version 2 requires JSON and physical filters. cdl.export also accepts mesen and disasm.export also accepts layout.",
+                "Version 2 requires JSON and physical filters. cdl.export also accepts mesen and disasm.export also accepts layout or vasm.",
             ))
         }
         2 if mesen(args) && (args.has("limit") || args.has("cursor")) => Err(ToolError::new(
@@ -215,10 +218,6 @@ pub(crate) fn v2(args: &Args, graph: bool) -> Result<bool> {
 
 fn mesen(args: &Args) -> bool {
     args.text("format") == Some("mesen")
-}
-
-fn is_layout(args: &Args) -> bool {
-    args.text("format") == Some("layout")
 }
 
 fn decimal(value: &Value) -> Result<u64> {
@@ -830,12 +829,11 @@ fn select_layout_image<'a>(
     Ok((store, image))
 }
 
-fn build_layout_output(
-    prefix: &Prefix,
+fn build_layout<'a>(
+    prefix: &'a Prefix,
     projection: &Projection,
     filter: &Filter,
-    want_file: bool,
-) -> Result<(top_probe::layout::SourceLayout, Option<Vec<u8>>)> {
+) -> Result<(top_probe::layout::SourceLayout, &'a EvidenceImage)> {
     let (store, image) = select_layout_image(prefix, filter)?;
     let (store_id, generation, producer) = (store.id, image.generation, filter.producer);
     let claims = projection
@@ -852,12 +850,7 @@ fn build_layout_output(
             logical: at.logical,
             flags,
         });
-    let built = layout::build(store, image, claims)?;
-    let file = want_file
-        .then(|| built.manifest_json().map(String::into_bytes))
-        .transpose()
-        .map_err(|error| ToolError(error.to_string()))?;
-    Ok((built, file))
+    Ok((layout::build(store, image, claims)?, image))
 }
 
 fn analyzed_losses_json(losses: &BTreeMap<(LossReason, LossUnit), u64>) -> Vec<Value> {
@@ -1676,10 +1669,24 @@ pub(crate) fn export(
     let (output, bytes) = if mesen(args) {
         let (output, bytes) = mesen_file(prefix, projection, &filter, snapshot, effective)?;
         (output, path.map(|_| bytes))
-    } else if is_layout(args) {
-        let (built, file) = build_layout_output(prefix, projection, &filter, path.is_some())?;
-        let output = layout::export_page(&built, &snapshot, &effective, cursor, limit)?;
-        (output, file)
+    } else if matches!(args.text("format"), Some("layout" | "vasm")) {
+        let (built, image) = build_layout(prefix, projection, &filter)?;
+        if args.text("format") == Some("vasm") {
+            let dialect = layout::dialect(args.text("dialect"))?;
+            let source = top_probe::vasm::Source::new(&built, &image.bytes, dialect)
+                .map_err(|error| ToolError(error.to_string()))?
+                .with_producers(&prefix.producers);
+            let output = layout::vasm_page(&source, &snapshot, &effective, cursor, limit)?;
+            let file = path.map(|_| layout::vasm_file(&source)).transpose()?;
+            (output, file)
+        } else {
+            let output = layout::export_page(&built, &snapshot, &effective, cursor, limit)?;
+            let file = path
+                .map(|_| built.manifest_json().map(String::into_bytes))
+                .transpose()
+                .map_err(|error| ToolError(error.to_string()))?;
+            (output, file)
+        }
     } else if graph && let Some(analyzed) = &frozen.analysis {
         let regions: Vec<&AnalyzedRegion> = analyzed
             .result

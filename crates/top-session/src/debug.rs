@@ -2196,7 +2196,52 @@ impl top_host_api::evidence::PhysicalEvidence for DebugSession {
     }
 }
 
+pub(crate) fn svp_view(
+    cut: Time,
+    chip: Option<top_core::SvpInspection<'_>>,
+) -> Result<top_host_api::MdSvp<'_>, DebugError> {
+    let chip = chip.ok_or(DebugError::Unsupported)?;
+    let s = chip.registers;
+    Ok(top_host_api::MdSvp {
+        cut,
+        registers: top_host_api::MdSvpRegisters {
+            pc: s.pc,
+            x: s.x,
+            y: s.y,
+            a: s.a,
+            p: chip.product,
+            st: s.st,
+            pointers: s.pointers,
+            stack: s.stack,
+            depth: s.depth,
+            pipeline: chip.pipeline,
+            opcode: chip.opcode,
+            reads: chip.reads,
+            writes: chip.writes,
+            pmc_phase: chip.pmc_phase,
+            pmc_address: chip.pmc_address,
+            pmc_mode: chip.pmc_mode,
+            displacement: chip.displacement,
+            xst: chip.xst,
+            status: chip.status,
+            halted: chip.halted,
+            inputs: chip.inputs,
+            pending: chip.pending,
+        },
+        data: chip.data,
+        iram: chip.iram,
+        dram: chip.dram,
+        irom: chip.irom,
+        cart: chip.cart,
+    })
+}
+
 impl top_host_api::MdProbeExt for DebugSession {
+    fn md_svp(&self) -> Result<top_host_api::MdSvp<'_>, DebugError> {
+        self.admit_debug()?;
+        svp_view(self.cut(), self.system.debug_svp())
+    }
+
     fn md_sound_ram(&self) -> Result<(Time, &[u8]), DebugError> {
         self.admit_debug()?;
         Ok((self.cut(), self.physical_storage(Z80_RAM)?))

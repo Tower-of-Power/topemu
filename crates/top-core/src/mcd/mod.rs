@@ -3022,6 +3022,12 @@ impl System<MdCd> {
         self.machine().md.video_hacks_at()
     }
 
+    /// Passive DSP state for an SVP cartridge on the MD side.
+    #[must_use]
+    pub fn debug_svp(&self) -> Option<top_svp::Inspection<'_>> {
+        self.machine().md.inspect_svp()
+    }
+
     #[must_use]
     pub fn using_svp_cartridge_boot(&self) -> bool {
         self.machine().md.using_svp_cartridge_boot_at()
