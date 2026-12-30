@@ -523,7 +523,8 @@ impl<SW: SlotHooks, EW: ExpansionHooks> Devices<3> for Attached<'_, SW, EW> {
     }
 
     fn cart_origins(&self, req: &CycleReq, logical: u32) -> [top_bus::observe::MdCartByte; 2] {
-        if self.cd_boot().is_some() {
+        // Mode 1 keeps the SVP board's own ROM and shared DRAM decoder.
+        if self.cd_boot().is_some() && self.chips.slot.svp.is_none() {
             return self
                 .chips
                 .slot
