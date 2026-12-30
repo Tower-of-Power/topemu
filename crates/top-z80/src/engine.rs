@@ -1582,6 +1582,9 @@ impl Z80 {
         r.p = false;
         if inputs.nmi.edge_id != self.st.nmi_accepted {
             self.st.nmi_accepted = inputs.nmi.edge_id;
+            if B::OBSERVED {
+                bus.z80_nmi_accepted(at, inputs.nmi.edge_id);
+            }
             self.set_entry(SPECIAL.nmi);
             return;
         }

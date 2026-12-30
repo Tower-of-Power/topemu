@@ -8,6 +8,8 @@
 //!   `trace.disable`) with and without registers, across stepped execution,
 //!   ring-buffer wrap, and deterministic parity vs an untraced twin.
 
+mod provenance;
+
 use std::{
     cell::RefCell,
     path::{Path, PathBuf},
@@ -71,9 +73,14 @@ fn cartridge_firmware(board: NeoBoard, system: &str) -> NeoFirmware {
     NeoFirmware::new(
         board,
         bios.into_boxed_slice(),
-        board
-            .has_system_pair()
-            .then(|| vec![0; 0x2_0000].into_boxed_slice()),
+        board.has_system_pair().then(|| {
+            if matches!(system, "aes-chain" | "mvs-chain") {
+                provenance::driver()
+            } else {
+                vec![0; 0x2_0000]
+            }
+            .into_boxed_slice()
+        }),
         board
             .has_system_pair()
             .then(|| vec![0; 0x2_0000].into_boxed_slice()),
@@ -107,18 +114,10 @@ fn synthetic_cartridge_session(board: NeoBoard, system: &str) -> NeoGeoSession {
         sprites[60] = 0x80;
         sprites[188] = 0x80;
     }
-    if system == "neo-edges" {
-        words(
-            &mut p,
-            0x120,
-            &[
-                0x41f9, 0, 0x140, 0x4e90, // LEA $140,A0 / JSR (A0)
-                0x4e40, 0x4e72, 0x2700, // TRAP #0 / STOP
-            ],
-        );
-        words(&mut p, 0x140, &[0x4e75]); // RTS
-        words(&mut p, 0x80, &[0, 0x150]); // trap vector
-        words(&mut p, 0x150, &[0x4e73]); // RTE
+    if matches!(system, "aes-chain" | "mvs-chain") {
+        words(&mut p, 0x120, &provenance::MAIN);
+    } else if system == "neo-edges" {
+        program_edges(&mut p);
     }
     if system == "writers" {
         words(
@@ -185,6 +184,20 @@ fn analysis_program(p: &mut [u8]) {
     words(p, 0x300, &[0x4e73]);
 }
 
+fn program_edges(p: &mut [u8]) {
+    words(
+        p,
+        0x120,
+        &[
+            0x41f9, 0, 0x140, 0x4e90, // LEA $140,A0 / JSR (A0)
+            0x4e40, 0x4e72, 0x2700, // TRAP #0 / STOP
+        ],
+    );
+    words(p, 0x140, &[0x4e75]); // RTS
+    words(p, 0x80, &[0, 0x150]); // trap vector
+    words(p, 0x150, &[0x4e73]); // RTE
+}
+
 fn program_banks(p: &mut Vec<u8>) {
     p.resize(0x30_0000, 0);
     words(
@@ -201,6 +214,9 @@ fn program_banks(p: &mut Vec<u8>) {
 }
 
 fn synthetic_z80(system: &str) -> Vec<u8> {
+    if matches!(system, "aes-chain" | "mvs-chain") {
+        return provenance::driver();
+    }
     let mut z80 = vec![0; 0x1_0000];
     z80[..4].copy_from_slice(&[0x3e, 0x00, 0x76, 0x18]);
     if system == "analysis" {
@@ -498,8 +514,11 @@ impl Opener for NeoOpener {
                 cut_of: NeoGeoSession::cut,
                 digests_of: NeoGeoSession::digests,
             })),
-            Some(system @ ("neogeo" | "neo-edges" | "mvs" | "sound" | "vgm" | "claimed")) => {
-                let board = if system == "mvs" {
+            Some(
+                system @ ("neogeo" | "neo-edges" | "mvs" | "sound" | "vgm" | "claimed"
+                | "aes-chain" | "mvs-chain"),
+            ) => {
+                let board = if matches!(system, "mvs" | "mvs-chain") {
                     NeoBoard::Mvs
                 } else {
                     NeoBoard::Aes
@@ -518,11 +537,12 @@ impl Opener for NeoOpener {
                 }))
             }
             Some(
-                system @ ("ngcd" | "ngcd-dma" | "ngcd-logs" | "ngcd-edges" | "ngcd-load"
-                | "ngcd-overlays" | "ngcd-writers"),
+                system @ ("ngcd" | "cd-chain" | "ngcd-dma" | "ngcd-logs" | "ngcd-edges"
+                | "ngcd-load" | "ngcd-overlays" | "ngcd-writers"),
             ) => Ok(Box::new(NeoMachine {
                 system: "Neo Geo CD",
                 core: RefCell::new(match system {
+                    "cd-chain" => provenance::cd(),
                     "ngcd-dma" => synthetic_ngcd_dma(),
                     "ngcd-logs" => ngcd_logs(),
                     "ngcd-overlays" => ngcd_overlay_program(),

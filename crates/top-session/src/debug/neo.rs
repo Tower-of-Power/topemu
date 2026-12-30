@@ -215,7 +215,7 @@ use super::{
     neo_bus::NeoBusLog,
     neo_events::NeoEventsLog,
     source,
-    ym2610::{BoardMeta, Ym2610VgmLog},
+    ym2610::{BoardMeta, Ym2610VgmLog, provenance},
     z80_registers,
 };
 
@@ -499,6 +499,7 @@ pub(crate) struct NeoMark {
     writes: usize,
     video: Option<Box<video::Stage>>,
     bus: usize,
+    sound: Option<provenance::Mark>,
     pcs: [Option<u32>; 2],
     stage: StageMark,
     cycles: Option<<Cycles as Rewind>::Mark>,
@@ -545,6 +546,7 @@ pub(crate) struct NeoObserver {
     events_on: bool,
     /// Whether YM2610 VGM capture is recording `NeoBusEvent::YmWrite` facts.
     vgm_on: bool,
+    pub(crate) sound: Option<Box<provenance::Log>>,
     bus_events: Vec<NeoBusEvent>,
     /// What the trace, the logger, the profiler and the detectors stage (T-NEO-DBG7).
     stage: Stage,
@@ -885,10 +887,24 @@ impl Observer for NeoObserver {
     }
 
     fn wants_neo_bus(&self) -> bool {
-        self.bus_on || self.events_on || self.vgm_on
+        self.bus_on || self.events_on || self.vgm_on || self.wants_neo_sound()
+    }
+
+    fn wants_neo_sound(&self) -> bool {
+        self.sound
+            .as_deref()
+            .is_some_and(provenance::Log::recording)
     }
 
     fn neo_bus(&mut self, event: NeoBusEvent) {
+        if let Some(log) = self.sound.as_mut().filter(|log| log.recording()) {
+            let shadow = self
+                .cart
+                .as_ref()
+                .map(|cart| &cart.shadow)
+                .or_else(|| self.ngcd.as_ref().and_then(capture::Capture::shadow));
+            log.stage(event, shadow);
+        }
         if (self.bus_on && event.feeds_bus())
             || (self.events_on && event.feeds_events())
             || (self.vgm_on && matches!(event, NeoBusEvent::YmWrite { .. }))
@@ -1146,6 +1162,7 @@ impl Rewind for NeoObserver {
             writes: self.writes.len(),
             video: self.video.clone(),
             bus: self.bus_events.len(),
+            sound: self.sound.as_deref().map(provenance::Log::mark),
             pcs: self.pcs,
             stage: self.stage.mark(),
             cycles: self.cycles.as_deref_mut().map(Rewind::mark),
@@ -1164,6 +1181,9 @@ impl Rewind for NeoObserver {
         self.video.clone_from(&mark.video);
         self.bus_events.truncate(mark.bus);
         self.bus_pcs.truncate(mark.bus);
+        if let (Some(log), Some(position)) = (&mut self.sound, mark.sound) {
+            log.rewind(position);
+        }
         if let (Some(cart), Some(shadow)) = (&mut self.cart, &mark.cart) {
             cart.shadow.clone_from(shadow);
         }
@@ -1309,6 +1329,7 @@ impl NeoDebugger {
             || self.analysis.active()
             || self.events.is_some()
             || self.exec.obs.vgm_on
+            || self.exec.obs.wants_neo_sound()
             || self.exec.obs.cycles.is_some()
             || self.exec.obs.decode_logging_enabled()
     }
@@ -1407,6 +1428,7 @@ impl NeoDebugger {
             self.events_epoch = self.events_epoch.wrapping_add(1);
             log.discontinuity(self.events_epoch);
         }
+        self.clear_sound_log();
         self.exec.obs.vgm_on = false;
         self.vgm = None;
     }
@@ -1443,6 +1465,9 @@ impl NeoDebugger {
 
     pub(crate) fn record_sound_command(&mut self, at: Time, command: u8, reply_before: u8) {
         const MAX_COMMANDS: usize = 32;
+        if let Some(log) = &mut self.exec.obs.sound {
+            log.host(at.edge, Some(command));
+        }
         if self.sound_commands.len() >= MAX_COMMANDS {
             self.sound_commands.pop_front();
         }
@@ -1451,6 +1476,35 @@ impl NeoDebugger {
             command,
             reply_before,
         });
+    }
+
+    pub(crate) fn start_sound_log(
+        &mut self,
+        cut: Time,
+        gate: bool,
+        selected: (u8, u8),
+    ) -> Result<(), DebugError> {
+        if let Some(capture) = &mut self.exec.obs.ngcd {
+            capture.start_sound(cut)?;
+        }
+        self.exec.obs.sound = Some(Box::new(provenance::Log::new(cut.edge, gate, selected)));
+        Ok(())
+    }
+
+    pub(crate) fn stop_sound_log(&mut self, cut: Time) {
+        if let Some(log) = &mut self.exec.obs.sound {
+            log.stop(cut.edge);
+        }
+        if let Some(capture) = &mut self.exec.obs.ngcd {
+            capture.stop_sound();
+        }
+    }
+
+    pub(crate) fn clear_sound_log(&mut self) {
+        self.exec.obs.sound = None;
+        if let Some(capture) = &mut self.exec.obs.ngcd {
+            capture.stop_sound();
+        }
     }
 
     pub(crate) fn set_vgm_capture(
@@ -1869,6 +1923,9 @@ impl NeoDebugger {
             if retained {
                 capture.qualify(&mut self.exec.obs.stage);
             }
+        }
+        if let Some(log) = self.exec.obs.sound.as_mut().filter(|log| log.recording()) {
+            log.finish(cut.edge, retained, self.exec.obs.ngcd.as_ref());
         }
         let video = self
             .exec
