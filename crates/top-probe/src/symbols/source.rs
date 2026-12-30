@@ -4,7 +4,7 @@
 
 use super::{DWARF32_TOMBSTONE, DwarfReader, message};
 use alloc::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     format,
     string::{String, ToString},
     vec::Vec,
@@ -20,7 +20,15 @@ const MAX_PATH: usize = 4096;
 const MAX_SOURCE_BYTES: usize = 1024 * 1024;
 const MAX_TOTAL_SOURCE_BYTES: usize = 8 * MAX_SOURCE_BYTES;
 
+/// What one import may still copy into the windows it fills.
+pub(super) struct Budget {
+    pub rows: usize,
+    pub bytes: usize,
+}
+
 type Position = (usize, u32);
+/// A row that shares its address with the next one, as (address, position).
+pub(super) type EmptyRow = (u32, Position);
 type MatrixRow = (u64, Option<Position>);
 
 #[derive(Clone, Debug)]
@@ -39,6 +47,8 @@ struct Span {
     end: u32,
     location: Option<Position>,
     max_end: u32,
+    /// The row began before the window this copy describes.
+    continued: bool,
 }
 
 /// Sidecars bound explicitly to the windows they describe. The same parsed
@@ -469,13 +479,118 @@ impl SourceLines {
         Ok(())
     }
 
-    /// Every located row start, by address. The last one at an address is the
-    /// one [`Self::line_for`] reports.
+    /// Rows charged against the import limits.
+    pub(super) fn row_count(&self) -> usize {
+        self.row_count
+    }
+
+    /// Every row without bytes of its own, by address. It has a breakpoint, but
+    /// no span.
+    pub(super) fn empty_rows(&self) -> Vec<EmptyRow> {
+        let mut rows = Vec::new();
+        for (id, file) in self.files.iter().enumerate() {
+            for (&line, ranges) in &file.code {
+                let empty = ranges.iter().filter(|range| range.is_empty());
+                rows.extend(empty.map(|range| (range.start, (id, line))));
+            }
+        }
+        rows.sort_unstable();
+        rows
+    }
+
+    /// The number of this file in `out`, which pays for a new path.
+    fn copy_file(&self, file: usize, out: &mut Self, left: &mut Budget) -> Result<usize, String> {
+        let path = &self.files[file].path;
+        if !out.paths.contains_key(path) {
+            left.bytes = left
+                .bytes
+                .checked_sub(path.len())
+                .ok_or("source paths exceed 4 MiB")?;
+        }
+        out.file_id(path, None)
+    }
+
+    /// Copy the rows that cover `from` into `out`, with `from.start` at `to`. A
+    /// row that began earlier still describes its bytes here, but gives this
+    /// window no breakpoint. The rows of `self` must be sorted, and `empty`
+    /// comes from [`Self::empty_rows`]. The caller checks that the target range
+    /// ends below 4 GiB, and appends `out` to a new table before any query.
+    pub(super) fn copy_window(
+        &self,
+        from: Range<u32>,
+        to: u32,
+        empty: &[EmptyRow],
+        out: &mut Self,
+        left: &mut Budget,
+    ) -> Result<(), String> {
+        let first = self
+            .spans
+            .partition_point(|span| span.max_end <= from.start);
+        for span in self.spans[first..]
+            .iter()
+            .take_while(|span| span.start < from.end)
+            .filter(|span| span.end > from.start)
+        {
+            left.rows = left.rows.checked_sub(1).ok_or("too many source rows")?;
+            let location = match span.location {
+                Some((file, line)) => Some((self.copy_file(file, out, left)?, line)),
+                None => None,
+            };
+            let start = to + (span.start.max(from.start) - from.start);
+            let end = to + (span.end.min(from.end) - from.start);
+            out.row_count += 1;
+            if span.start >= from.start && span.row_start == span.start {
+                out.push_row(start, end - start, location);
+            } else {
+                out.spans.push(Span {
+                    row_start: start,
+                    start,
+                    end,
+                    location,
+                    max_end: end,
+                    continued: true,
+                });
+            }
+        }
+        let first = empty.partition_point(|(start, _)| *start < from.start);
+        for &(start, (file, line)) in empty[first..]
+            .iter()
+            .take_while(|(start, _)| *start < from.end)
+        {
+            left.rows = left.rows.checked_sub(1).ok_or("too many source rows")?;
+            let file = self.copy_file(file, out, left)?;
+            out.row_count += 1;
+            out.push_row(to + (start - from.start), 0, Some((file, line)));
+        }
+        Ok(())
+    }
+
+    /// Add the number of every `size`-byte page that a row touches. False once
+    /// there are more than `limit`. The rows must be sorted.
+    pub(super) fn add_pages(&self, size: u32, limit: usize, pages: &mut BTreeSet<u32>) -> bool {
+        let mut next = 0;
+        for span in self.spans.iter().filter(|span| span.start < span.end) {
+            // Rows are in start order, so everything below `next` that this
+            // row touches is present already.
+            for page in next.max(span.start / size)..=(span.end - 1) / size {
+                pages.insert(page);
+                if pages.len() > limit {
+                    return false;
+                }
+                next = page + 1;
+            }
+        }
+        true
+    }
+
+    /// Every located row start, in no address order. A row that began before
+    /// its window has none here. Rows without bytes come first, so the last one
+    /// at an address is the one [`Self::line_for`] reports.
     pub(super) fn starts(&self) -> impl Iterator<Item = (u32, &str, u32)> {
-        self.spans.iter().filter_map(move |span| {
-            let (file, line) = span.location?;
-            Some((span.row_start, self.files[file].path.as_str(), line))
-        })
+        let spans = self.spans.iter().filter(|span| !span.continued);
+        let spans = spans.filter_map(|span| Some((span.row_start, span.location?)));
+        let rows = self.empty_rows().into_iter().chain(spans);
+        rows.map(move |(start, (file, line))| (start, self.files[file].path.as_str(), line))
     }
 
     fn push_row(&mut self, address: u32, len: u32, location: Option<Position>) {
@@ -507,6 +622,7 @@ impl SourceLines {
             end,
             location,
             max_end: end,
+            continued: false,
         });
     }
 }
@@ -564,6 +680,46 @@ fn source_path(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_row_that_began_before_the_window_has_no_start_in_it() {
+        let mut linked = SourceLines::linear();
+        linked.add_listing_row("a.c", 7, 0x1ffc, 8).unwrap();
+        linked.add_listing_row("a.c", 9, 0x2004, 4).unwrap();
+        let mut table = SourceLines::linear();
+        table.append(linked).unwrap();
+        let mut left = Budget { rows: 8, bytes: 64 };
+        let mut copy = SourceLines::linear();
+        table
+            .copy_window(0x2000..0x3000, 0x2000, &[], &mut copy, &mut left)
+            .unwrap();
+        let mut window = SourceLines::linear();
+        window.append(copy).unwrap();
+        assert_eq!(window.line_for(0x2000), Some(("a.c", 7)));
+        assert!(window.pcs_for("a.c", 7).is_empty());
+        assert!(window.starts().eq([(0x2004, "a.c", 9)]));
+    }
+
+    #[test]
+    fn a_window_keeps_the_rows_that_share_an_address() {
+        let mut linked = SourceLines::linear();
+        for (line, address, len) in [(10, 0x2000, 0), (11, 0x2000, 2), (12, 0x3000, 0)] {
+            linked.add_listing_row("a.c", line, address, len).unwrap();
+        }
+        let mut table = SourceLines::linear();
+        table.append(linked).unwrap();
+        let mut left = Budget { rows: 2, bytes: 3 };
+        let mut copy = SourceLines::linear();
+        let empty = table.empty_rows();
+        table
+            .copy_window(0x2000..0x3000, 0x6000, &empty, &mut copy, &mut left)
+            .unwrap();
+        assert_eq!((left.rows, left.bytes), (0, 0));
+        assert_eq!(copy.pcs_for("a.c", 10), [0x6000]);
+        assert_eq!(copy.pcs_for("a.c", 11), [0x6000]);
+        assert!(copy.pcs_for("a.c", 12).is_empty());
+        assert_eq!(copy.line_for(0x6000), Some(("a.c", 11)));
+    }
 
     #[test]
     fn discarded_sequences_never_produce_source_breakpoint_addresses() {

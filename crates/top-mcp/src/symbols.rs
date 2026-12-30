@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Session-local import and inspection of names at a stopped cut (ADR-0086).
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::json;
-use std::{collections::BTreeMap, sync::Arc};
+use std::{borrow::Cow, collections::BTreeMap, io::Read, path::Path, sync::Arc};
 use top_host_api::evidence::{
     ContinuitySegment, InstructionMapping, LocationScope, OccurrenceId, PhysicalSpan, ProducerId,
     StoreId,
 };
-use top_probe::symbols::{ProgramFormat, QualifiedSymbols, SymbolFormat};
+use top_probe::symbols::{ProgramFormat, QualifiedSymbols, SymbolFormat, sh2::Sh2Elf};
 
 use crate::{
     Result, Server, ToolError,
@@ -245,6 +246,12 @@ pub(crate) fn discover(server: &mut Server, args: &Args) -> Result<Output> {
             .and_then(|(name, off)| (off == 0).then_some(name));
         Ok((cpu.id, pc, scope, flat, builtin))
     })?;
+    let source = session
+        .symbols
+        .names
+        .source_lines(scope)
+        .and_then(|lines| lines.line_for(pc))
+        .map(|(file, line)| json!({"file": file, "line": line}));
     let mut result = json!({"cpu":cpu, "unit":scope.unit().get(),"scope":{
         "producer":scope.plane().producer.0, "store":scope.plane().store.0,
         "logical_start":scope.logical().start,"physical_start":scope.physical_start(),
@@ -262,6 +269,9 @@ pub(crate) fn discover(server: &mut Server, args: &Args) -> Result<Output> {
                 builtin,
             }],
         );
+        if let Some(source) = source {
+            result["source"] = source;
+        }
     }
     Ok(result.into())
 }
@@ -346,18 +356,127 @@ enum Import {
     Mlb,
 }
 
+/// The bytes of a whole-program symbol file. A binary one arrives as base64,
+/// and encoders may wrap its lines.
+fn contents(format: ProgramFormat, input: &str) -> Result<Cow<'_, [u8]>> {
+    if format != ProgramFormat::ConvSymDeb2 {
+        return Ok(input.as_bytes().into());
+    }
+    let digits = || input.bytes().filter(|byte| !byte.is_ascii_whitespace());
+    // Refuse before the copy. `load_program` checks the exact size.
+    if digits().count() > QualifiedSymbols::MAX_PROGRAM_BYTES.div_ceil(3) * 4 {
+        return Err(ToolError::new("symbol input exceeds 64 MiB"));
+    }
+    STANDARD
+        .decode(digits().collect::<Vec<u8>>())
+        .map(Cow::Owned)
+        .map_err(|error| ToolError(format!("Expected base64 input: {error}")))
+}
+
+/// The bytes of an ELF, from a local file or base64 text.
+fn elf_bytes(args: &Args) -> Result<Vec<u8>> {
+    use top_probe::symbols::sh2::MAX_ELF_BYTES;
+    let too_large = || ToolError::new("The ELF exceeds 16 MiB.");
+    match (args.text("path"), args.text("input")) {
+        (Some(path), None) => {
+            // Opening a pipe could wait forever.
+            if !std::fs::metadata(path)?.is_file() {
+                return Err(ToolError::new("The ELF path is not a regular file."));
+            }
+            let mut bytes = Vec::new();
+            std::fs::File::open(path)?
+                .take(MAX_ELF_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)?;
+            if bytes.len() > MAX_ELF_BYTES {
+                return Err(too_large());
+            }
+            Ok(bytes)
+        }
+        (None, Some(text)) => {
+            // Encoders wrap lines at 76 or 64 characters.
+            let text: Vec<u8> = text.bytes().filter(|c| !c.is_ascii_whitespace()).collect();
+            if text.len() > MAX_ELF_BYTES.div_ceil(3) * 4 {
+                return Err(too_large());
+            }
+            STANDARD
+                .decode(text)
+                .map_err(|_| ToolError::new("Format elf takes base64 input."))
+        }
+        _ => Err(ToolError::new(
+            "Format elf takes either a local path or base64 input.",
+        )),
+    }
+}
+
+/// Bind one linked file to every window of the CPU that shows its storage, or
+/// only to the window in `scope`.
+fn load_elf(server: &mut Server, args: &Args) -> Result<Output> {
+    if crate::ngcd::selection(args)?.is_some() {
+        return Err(ToolError::new("Generation selectors require Neo Geo CD."));
+    }
+    let want = args
+        .text("cpu")
+        .ok_or_else(|| ToolError::new("Format elf requires an explicit CPU."))?
+        .to_owned();
+    let name = args
+        .text("path")
+        .and_then(|path| Path::new(path).file_name()?.to_str());
+    let origin = args.text("origin").or(name).unwrap_or("inline");
+    let session = server.session()?;
+    let elf = Sh2Elf::parse(&elf_bytes(args)?).map_err(ToolError)?;
+    let only = if args.has("scope") {
+        Some(checked_scope(session, args)?.scope)
+    } else {
+        None
+    };
+    let (cpu, elf, windows) = session.probe(move |probe| {
+        let cpu = catalog::find_cpu(probe, Some(&want))?;
+        let sh2 = matches!(cpu.source, top_session::SH_MASTER | top_session::SH_SLAVE);
+        let md = probe
+            .md_ext()
+            .filter(|_| sh2)
+            .ok_or_else(|| ToolError::new("Format elf requires an SH-2 of a 32X session."))?;
+        let windows = elf
+            .windows(only, |pc| {
+                md.md_symbol_scope(cpu.source, pc)
+                    .ok()
+                    .filter(|scope| scope.logical().end - 1 <= cpu.mask)
+            })
+            .map_err(ToolError)?;
+        Ok((cpu.id, elf, windows))
+    })?;
+    let table = Arc::make_mut(&mut session.symbols);
+    let result = table
+        .names
+        .load_elf(&windows, origin, &elf)
+        .map_err(ToolError)?;
+    table.revision = table.revision.wrapping_add(1);
+    Ok(json!({
+        "loaded": result.loaded, "skipped": result.skipped, "windows": result.windows,
+        "source_rows": result.source_rows, "warnings": elf.warnings(),
+        "cpu": cpu, "scope": args.any("scope"),
+    })
+    .into())
+}
+
 pub(crate) fn load(server: &mut Server, args: &Args) -> Result<Output> {
+    if args.has("path") && args.text("format") != Some("elf") {
+        return Err(ToolError::new("Only format elf takes a path."));
+    }
     let format = match args.text("format") {
         Some("map") => Import::Rows(SymbolFormat::Map),
         Some("nm") => Import::Rows(SymbolFormat::Nm),
         Some("ld") => Import::Rows(SymbolFormat::Ld),
         Some("as_lst") => Import::Program(ProgramFormat::AsListing),
         Some("convsym_log") => Import::Program(ProgramFormat::ConvSymLog),
+        Some("convsym_deb2") => Import::Program(ProgramFormat::ConvSymDeb2),
         Some("json") => Import::Json,
         Some("mlb") => Import::Mlb,
+        Some("elf") if !args.has("space") => return load_elf(server, args),
+        Some("elf") => return Err(ToolError::new("Only format mlb takes a space.")),
         _ => {
             return Err(ToolError::new(
-                "Expected format map, nm, ld, as_lst, convsym_log, mlb or json.",
+                "Expected format map, nm, ld, as_lst, convsym_log, convsym_deb2, mlb, json or elf.",
             ));
         }
     };
@@ -394,7 +513,7 @@ pub(crate) fn load(server: &mut Server, args: &Args) -> Result<Output> {
         }
         Import::Program(format) => table
             .names
-            .load_program(scope, format, mask, origin, input)
+            .load_program(scope, format, mask, origin, &contents(format, input)?)
             .map(|result| {
                 skipped = Some(result.skipped);
                 result.loaded

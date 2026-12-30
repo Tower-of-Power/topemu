@@ -6,7 +6,7 @@
 //! "State identity": a layout the cartridge needs appends a profile-selected
 //! chunk version). Every method forwards to the shared chip with the engine
 //! attached, so the FM, SSG and ADPCM-A paths are the same code as on Neo Geo CD.
-use super::{AdpcmB, Opnb, OpnbSnapshot, PcmBus, Stem, StemMask, Stems, YmClock};
+use super::{AdpcmB, Opnb, OpnbSnapshot, PcmFetch, Stem, StemMask, Stems, YmClock};
 use top_state::pod_struct;
 
 /// The cartridge-board chip: the shared [`Opnb`] and its ADPCM-B voice.
@@ -73,17 +73,17 @@ impl CartOpnb {
     }
 
     /// Service the edges due at this tick on a board's input clock and buses.
-    pub fn service_with<P: PcmBus + ?Sized>(&mut self, clock: YmClock, at: u64, pcm: &P) -> Stems {
+    pub fn service_with<F: PcmFetch>(&mut self, clock: YmClock, at: u64, pcm: F) -> Stems {
         self.service_solo_with(clock, at, pcm, None)
     }
 
     /// Like [`CartOpnb::service_with`], but filter the mixed output to one
     /// stem. Chip state is bit-identical whatever the selection (§8.8).
-    pub fn service_solo_with<P: PcmBus + ?Sized>(
+    pub fn service_solo_with<F: PcmFetch>(
         &mut self,
         clock: YmClock,
         at: u64,
-        pcm: &P,
+        pcm: F,
         solo: Option<Stem>,
     ) -> Stems {
         self.chip
@@ -93,11 +93,11 @@ impl CartOpnb {
     /// Service the chip once, returning both the full canonical [`Stems`] and
     /// a presentation-filtered [`Stems`] masked by `preview`. Chip state and
     /// canonical output are bit-identical to [`CartOpnb::service_with`].
-    pub fn service_with_preview<P: PcmBus + ?Sized>(
+    pub fn service_with_preview<F: PcmFetch>(
         &mut self,
         clock: YmClock,
         at: u64,
-        pcm: &P,
+        pcm: F,
         preview: StemMask,
     ) -> (Stems, Stems) {
         self.chip

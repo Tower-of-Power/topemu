@@ -247,6 +247,58 @@ fn adpcm_a_reads_the_a_bus_from_the_start_block_one_byte_per_two_nibbles() {
     assert!(bus.b.borrow().is_empty());
 }
 
+/// Records the voice behind each A fetch and answers like `Recording`.
+#[derive(Default)]
+struct Voices(Vec<(u8, u32)>, Recording);
+
+impl PcmFetch for Voices {
+    fn fetch_a(&mut self, voice: u8, address: u32) -> u8 {
+        self.0.push((voice, address));
+        self.1.read_a(address)
+    }
+
+    fn fetch_b(&mut self, address: u32) -> u8 {
+        self.1.read_b(address)
+    }
+}
+
+/// The bus hears which voice fetches, in voice order, and nothing else
+/// about the chip changes.
+#[test]
+fn adpcm_a_names_the_fetching_voice_without_changing_the_output() {
+    let clock = synthetic();
+    let mut named = Voices::default();
+    let plain = Recording::default();
+    let mut chips = [Opnb::power_on_with(clock, 0); 2];
+    for chip in &mut chips {
+        for (addr, data) in [
+            (1, 0x3f),
+            (8, 0x9f),
+            (0x0d, 0x9f),
+            (0x10, 0x12),
+            (0x20, 0x12),
+            (0x15, 0x34),
+            (0x25, 0x34),
+            (0, 0x21),
+        ] {
+            reg(chip, 1, addr, data);
+        }
+    }
+    let [a, b] = &mut chips;
+    while a.next() <= 4 * 2_160 {
+        let at = a.next();
+        let (heard, reference) = (
+            a.service_with(clock, at, &mut named),
+            b.service_with(clock, at, &plain),
+        );
+        assert_eq!((heard.dac, heard.ssg), (reference.dac, reference.ssg));
+    }
+    assert_eq!(
+        named.0,
+        [(0, 0x1200), (5, 0x3400), (0, 0x1201), (5, 0x3401)]
+    );
+}
+
 /// OPNB §8.5. The end comparator ignores the bank, even for the last
 /// block in a bank. A high nibble of 7 gives predictor 30, then step 37
 /// gives a further 69. Full gain is 15/2 with two low bits discarded.

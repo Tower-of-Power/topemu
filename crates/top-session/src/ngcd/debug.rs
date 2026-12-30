@@ -640,6 +640,14 @@ impl Ym2610ProbeExt for NgcdSession {
         ))
     }
 
+    fn ym2610_read_coverage(&self) -> Result<top_host_api::Ym2610ReadCoverage, DebugError> {
+        self.admit_debug()?;
+        let capture = self.debug.exec.obs.ngcd.as_ref();
+        capture
+            .and_then(super::capture::Capture::read_coverage)
+            .ok_or(DebugError::Unavailable)
+    }
+
     fn set_ym2610_vgm_capture(&mut self, recording: bool) -> Result<(), DebugError> {
         self.admit_debug()?;
         let snap = self.system.ngcd_ym2610_snapshot();

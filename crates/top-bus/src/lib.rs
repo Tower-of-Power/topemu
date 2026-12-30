@@ -1466,6 +1466,24 @@ pub enum NeoBusEvent {
     CdSector { lba: u32, at: u64 },
 }
 
+/// One sample byte the YM2610 of a Neo Geo board fetched (RE-NG-22b).
+///
+/// Emitted only to an observer that compiles in [`Observer::NEO_BUS_TELEMETRY`] and
+/// answers [`Observer::wants_neo_pcm`]. The chip has already received the byte, so
+/// this fact cannot change it. Host-only and never serialized, like [`NeoBusEvent`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NeoPcmRead {
+    /// The ADPCM-A voice (0 to 5). `None` is the ADPCM-B voice.
+    pub voice: Option<u8>,
+    /// The 24-bit address on that engine's sample bus.
+    pub address: u32,
+    /// The physical store that supplied the byte, at the same offset. `None` when
+    /// the address is past the end of the region and the board returned zero.
+    pub store: Option<observe::StoreId>,
+    /// The tick of the fetch. A register write or DMA at the same tick comes later.
+    pub at: u64,
+}
+
 /// What reset a Neo Geo family board (T-NEO-DBG2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NeoResetCause {
@@ -1710,6 +1728,13 @@ pub trait Observer {
     fn wants_neo_sound(&self) -> bool {
         false
     }
+    /// Observe each sample byte the YM2610 fetches (RE-NG-22b). Paired with
+    /// [`Self::NEO_BUS_TELEMETRY`]; while false the board services the chip on
+    /// its own bus, with no wrapper around it.
+    fn wants_neo_pcm(&self) -> bool {
+        false
+    }
+    fn neo_pcm_read(&mut self, _read: NeoPcmRead) {}
     /// Neo Geo instruction sample, immediately before the corresponding
     /// probe. Only conditional rules need to materialize the peer and mapper.
     fn neo_pc_registers(

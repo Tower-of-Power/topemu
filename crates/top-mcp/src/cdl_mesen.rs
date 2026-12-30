@@ -51,6 +51,16 @@ pub(crate) struct Claim {
     pub observations: u64,
 }
 
+/// Bytes `start..end` that one device read, whole. Expanding a sample ROM
+/// into claims would cost many times its size.
+#[derive(Clone, Copy)]
+pub(crate) struct DeviceRead {
+    pub producer: ProducerId,
+    pub store: StoreId,
+    pub start: u64,
+    pub end: u64,
+}
+
 pub(crate) struct Projected {
     pub file: Vec<u8>,
     /// Layout, checksum, totals and losses. The caller adds the snapshot.
@@ -95,12 +105,38 @@ const fn project_flags(flags: CdlFlags) -> u8 {
     out
 }
 
-/// `stores` ascend by ID and `images` by (store, generation). Each claim must
-/// name one of these stores and a byte inside its images.
+/// Set one bit for each reader in every byte it read, until the flags replace
+/// them. Returns the readers in bit order.
+fn mark_readers(
+    file: &mut [u8],
+    offsets: &BTreeMap<StoreId, usize>,
+    reads: &[DeviceRead],
+) -> Vec<ProducerId> {
+    let mut readers = Vec::new();
+    for read in reads {
+        let known = readers.iter().position(|&id| id == read.producer);
+        let bit = known.unwrap_or(readers.len());
+        if known.is_none() {
+            readers.push(read.producer);
+        }
+        let at = |byte: u64| {
+            offsets[&read.store] + usize::try_from(byte).expect("bounded by image length")
+        };
+        for mark in &mut file[at(read.start)..at(read.end)] {
+            *mark |= 1u8 << bit;
+        }
+    }
+    readers
+}
+
+/// `stores` ascend by ID and `images` by (store, generation). Each claim and
+/// read must name one of these stores and bytes inside its images. At most
+/// eight devices can own the reads.
 pub(crate) fn project(
     stores: &[StoreDescriptor],
     images: &[&EvidenceImage],
     claims: impl IntoIterator<Item = Claim>,
+    reads: &[DeviceRead],
 ) -> Projected {
     let mut losses = Losses::default();
     let mut crc = crc32fast::Hasher::new();
@@ -142,10 +178,33 @@ pub(crate) fn project(
         cell.shared |= cell.producer != claim.producer;
     }
 
+    let readers = mark_readers(&mut file, &offsets, reads);
+    // A claim is one byte. Coverage keeps no read count, so no observation is lost.
+    let claimed = reads.iter().map(|read| read.end - read.start).sum();
+    losses.add("producer", "claim", claimed);
+
     let (mut code, mut data, mut both) = (0u64, 0u64, 0u64);
-    for (at, cell) in cells {
+    let mut cells = cells.into_iter().peekable();
+    for (at, byte) in file.iter_mut().enumerate().skip(HEADER) {
+        let read_by = *byte;
+        let mut cell = match cells.next_if(|&(next, _)| next == at) {
+            Some((_, mut cell)) => {
+                let own = readers.iter().position(|&id| id == cell.producer);
+                cell.shared |= read_by & !own.map_or(0, |bit| 1u8 << bit) != 0;
+                cell
+            }
+            None if read_by != 0 => Cell {
+                flags: CdlFlags::NONE,
+                producer: readers[read_by.trailing_zeros() as usize],
+                shared: read_by.count_ones() > 1,
+            },
+            None => continue,
+        };
+        if read_by != 0 {
+            cell.flags |= CdlFlags::DATA_READ;
+        }
         let mark = project_flags(cell.flags);
-        file[at] = mark;
+        *byte = mark;
         code += u64::from(mark & CODE != 0);
         data += u64::from(mark & DATA != 0);
         both += u64::from(mark == CODE | DATA);

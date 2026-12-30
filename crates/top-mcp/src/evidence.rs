@@ -10,7 +10,7 @@ use std::{
 
 use serde_json::{Value, json};
 use top_host_api::{
-    CdlFlags, DebugError, MdEdgeCut, Probe, Time,
+    CdlFlags, DebugError, MdEdgeCut, Probe, Time, Ym2610ReadCoverage,
     evidence::{
         CycleKind, CycleRole, EvidenceBacking, EvidenceCut, EvidenceImage, EvidenceKind,
         EvidenceOrigin, EvidencePlane, EvidenceRecord, MAX_RECORDS, ProducerDescriptor, ProducerId,
@@ -126,6 +126,8 @@ struct Prefix {
     edge_evictions: u64,
     edge_losses: u64,
     unavailable_edges: u64,
+    /// Sample bytes the YM2610 fetched. A union of ranges, never rows.
+    fetched: Ym2610ReadCoverage,
 }
 
 fn check_access(access: &Weak<()>) -> Result<()> {
@@ -174,6 +176,37 @@ fn freeze_overlays(
         }
     }
     Ok(overlays)
+}
+
+fn freeze_fetches(probe: &dyn Probe, input: &EvidenceCut<'_>) -> Result<Ym2610ReadCoverage> {
+    let coverage = match probe
+        .ym2610_ext()
+        .map(top_host_api::Ym2610ProbeExt::ym2610_read_coverage)
+    {
+        Some(Ok(coverage)) => coverage,
+        None | Some(Err(DebugError::Unavailable | DebugError::Unsupported)) => {
+            return Ok(Ym2610ReadCoverage::default());
+        }
+        Some(Err(error)) => return Err(error.into()),
+    };
+    let valid = coverage.ranges.iter().all(|range| {
+        let (producer, span) = (range.producer, range.span);
+        let store = span.store;
+        span.start < span.end
+            && input
+                .view
+                .planes()
+                .contains(&EvidencePlane { producer, store })
+            && input
+                .view
+                .stores()
+                .iter()
+                .any(|s| s.id == store && span.end <= s.byte_len)
+    });
+    if !valid {
+        return Err(DebugError::InvalidTarget.into());
+    }
+    Ok(coverage)
 }
 
 fn md_transitions(cut: &MdEdgeCut<'_>) -> Vec<ObservedTransition> {
@@ -281,6 +314,7 @@ pub(crate) fn freeze(probe: &dyn Probe, symbols: &crate::symbols::Table) -> Resu
         }
     }
     let overlays = freeze_overlays(probe, &input, bytes)?;
+    let fetched = freeze_fetches(probe, &input)?;
     let mut frozen = Frozen {
         access: input.access,
         projection: OnceLock::new(),
@@ -310,6 +344,7 @@ pub(crate) fn freeze(probe: &dyn Probe, symbols: &crate::symbols::Table) -> Resu
             edge_evictions: md.as_ref().map_or(0, |cut| cut.evicted),
             edge_losses: md.as_ref().map_or(0, |cut| cut.lost),
             unavailable_edges: md.as_ref().map_or(0, |cut| cut.unavailable),
+            fetched,
         },
     };
     frozen.data.neo = neo::capture(probe, &frozen.data)?;
@@ -525,6 +560,15 @@ impl Filter {
                 .is_none_or(|(lo, hi)| lo <= location.start && location.start < hi)
             && self.evidence.as_deref().is_none_or(|e| e == "observed")
     }
+
+    /// The selected part of a fetched range.
+    fn clip(&self, range: &Fetched) -> Option<Fetched> {
+        let (lo, hi) = self.window.unwrap_or((0, u64::MAX));
+        let mut part = *range;
+        part.at.start = part.at.start.max(lo);
+        part.end = part.end.min(hi);
+        (part.at.start < part.end && self.includes(&part.at)).then_some(part)
+    }
 }
 
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
@@ -536,6 +580,16 @@ struct Location {
     // Map revision, producer unit index and lane, in ADR-0085 sort order.
     logical: Option<(u64, u64, u8)>,
 }
+
+/// Contiguous sample bytes one YM2610 engine read from one image.
+#[derive(Clone, Copy)]
+struct Fetched {
+    at: Location,
+    end: u64,
+}
+
+/// A selected image, by store and generation.
+type Occurrence = (StoreId, u64);
 
 type Losses = BTreeMap<(&'static str, &'static str), u64>;
 
@@ -754,7 +808,44 @@ impl Prefix {
             .collect()
     }
 
-    fn pages(&self, losses: &mut Losses) -> Pages {
+    // The chip has no CPU address and a tune can read megabytes. Keep the
+    // ranges whole instead of expanding them into the byte pages.
+    fn fetches(&self, losses: &mut Losses, missing: &mut BTreeSet<Occurrence>) -> Vec<Fetched> {
+        let mut found = Vec::new();
+        for range in &self.fetched.ranges {
+            let span = range.span;
+            let known = range
+                .generation
+                .filter(|&generation| self.writable(span, generation).is_some());
+            if let Some(generation) = known {
+                found.push(Fetched {
+                    at: Location {
+                        producer: range.producer,
+                        store: span.store,
+                        generation,
+                        start: span.start,
+                        logical: None,
+                    },
+                    end: span.end,
+                });
+                continue;
+            }
+            if range
+                .generation
+                .is_some_and(|generation| missing.insert((span.store, generation)))
+            {
+                *losses.entry(("unavailable", "image")).or_default() += 1;
+            }
+            *losses.entry(("unavailable", "byte")).or_default() += span.end - span.start;
+        }
+        if self.fetched.lost != 0 {
+            *losses.entry(("overflow", "byte")).or_default() += self.fetched.lost;
+        }
+        found.sort_unstable_by_key(|range| range.at);
+        found
+    }
+
+    fn pages(&self, losses: &mut Losses, missing: &mut BTreeSet<Occurrence>) -> Pages {
         let mut pages = Pages::new();
         if self.omitted_labels != 0 {
             losses.insert(("overflow", "label"), self.omitted_labels);
@@ -773,7 +864,6 @@ impl Prefix {
         }
         // A declared but unused store requires no image. Count each
         // missing referenced occurrence once, independently of lost rows.
-        let mut missing = BTreeSet::new();
         let mut executed = BTreeSet::new();
         for (record, origin) in self.records.iter().zip(&self.origins) {
             let span = match record.backing {
@@ -1045,6 +1135,7 @@ impl Frozen {
 
 struct Row {
     location: Location,
+    end: u64,
     kind: &'static str,
     id: Option<usize>,
 }
@@ -1052,10 +1143,9 @@ struct Row {
 impl Row {
     fn json(&self, data: &Prefix) -> Result<Value> {
         let at = self.location;
-        let end = at.start.checked_add(1).ok_or(DebugError::InvalidTarget)?;
         let mut location = json!({
             "producer":at.producer.0, "store":at.store.0, "generation":at.generation.to_string(),
-            "start":at.start.to_string(), "end":end.to_string(),
+            "start":at.start.to_string(), "end":self.end.to_string(),
         });
         if let Some((revision, index, lane)) = at.logical {
             location["logical"] = json!({"index":index.to_string(), "lane":lane,
@@ -1105,8 +1195,49 @@ const RANGES: &[(CdlFlags, &str)] = &[
 ];
 const REGIONS: &[(CdlFlags, &str)] = &[(EXECUTED, "code"), (DATA, "data")];
 
+/// Bytes of the ranges in each image, less the ones a CPU row already counts.
+fn fetched_bytes(
+    ranges: impl IntoIterator<Item = Fetched>,
+    counted: impl IntoIterator<Item = Location>,
+) -> BTreeMap<Occurrence, u64> {
+    let mut spans: Vec<_> = ranges
+        .into_iter()
+        .map(|r| ((r.at.store, r.at.generation), r.at.start, r.end))
+        .collect();
+    let mut totals = BTreeMap::new();
+    if spans.is_empty() {
+        return totals;
+    }
+    spans.sort_unstable();
+    // Both engines can read the same bytes of a shared store.
+    let mut merged: Vec<(Occurrence, u64, u64)> = Vec::new();
+    for (key, start, end) in spans {
+        match merged.last_mut() {
+            Some(last) if last.0 == key && start <= last.2 => last.2 = last.2.max(end),
+            _ => merged.push((key, start, end)),
+        }
+    }
+    for &(key, start, end) in &merged {
+        *totals.entry(key).or_insert(0) += end - start;
+    }
+    let mut seen = BTreeSet::new();
+    for at in counted {
+        let key = (at.store, at.generation);
+        let next = merged.partition_point(|&(k, start, _)| (k, start) <= (key, at.start));
+        let inside = next
+            .checked_sub(1)
+            .is_some_and(|i| merged[i].0 == key && at.start < merged[i].2);
+        if inside && seen.insert((key, at.start)) {
+            *totals.entry(key).or_insert(0) -= 1;
+        }
+    }
+    totals
+}
+
 struct Projection {
     losses: Losses,
+    /// Fetched ranges, in location order after the claims.
+    fetched: Vec<Fetched>,
     /// Location, roles, physical byte ordinal and retained observations.
     claims: Vec<(Location, CdlFlags, usize, u64)>,
     physical_bytes: usize,
@@ -1116,7 +1247,9 @@ struct Projection {
 impl Projection {
     fn new(prefix: &Prefix) -> Self {
         let mut losses = Losses::new();
-        let pages = prefix.pages(&mut losses);
+        let mut missing = BTreeSet::new();
+        let pages = prefix.pages(&mut losses, &mut missing);
+        let fetched = prefix.fetches(&mut losses, &mut missing);
         let mut claims = Vec::new();
         let mut physical_bytes = 0;
         let mut counts = BTreeMap::new();
@@ -1139,8 +1272,13 @@ impl Projection {
             }
         }
         claims.sort_unstable_by_key(|item| item.0);
+        let extra = fetched_bytes(fetched.iter().copied(), claims.iter().map(|c| c.0));
+        for (image, bytes) in extra {
+            counts.entry(image).or_insert((0, 0)).1 += bytes;
+        }
         Self {
             losses,
+            fetched,
             claims,
             physical_bytes,
             counts,
@@ -1166,6 +1304,7 @@ impl Selection {
                         selected[byte] |= flags;
                         rows.push(Row {
                             location,
+                            end: location.start + 1,
                             kind,
                             id: graph.then_some(index),
                         });
@@ -1181,6 +1320,25 @@ impl Selection {
             } else if flags.intersects(DATA) {
                 data += 1;
             }
+        }
+        // Sample data says nothing about code, so the graph leaves it out.
+        if !graph {
+            let parts: Vec<_> = projection
+                .fetched
+                .iter()
+                .filter_map(|range| filter.clip(range))
+                .collect();
+            let claimed = projection.claims.iter().map(|claim| claim.0);
+            let claimed = claimed.filter(|location| filter.includes(location));
+            data += fetched_bytes(parts.iter().copied(), claimed)
+                .values()
+                .sum::<u64>();
+            rows.extend(parts.into_iter().map(|part| Row {
+                location: part.at,
+                end: part.end,
+                kind: "read",
+                id: None,
+            }));
         }
         Self {
             rows,
@@ -1310,7 +1468,19 @@ fn mesen_file(
             flags,
             observations,
         });
-    let cdl_mesen::Projected { file, mut report } = cdl_mesen::project(&stores, &images, claims);
+    let reads: Vec<_> = projection
+        .fetched
+        .iter()
+        .filter_map(|range| filter.clip(range))
+        .map(|part| cdl_mesen::DeviceRead {
+            producer: part.at.producer,
+            store: part.at.store,
+            start: part.at.start,
+            end: part.end,
+        })
+        .collect();
+    let cdl_mesen::Projected { file, mut report } =
+        cdl_mesen::project(&stores, &images, claims, &reads);
     report["schema"] = cdl_mesen::SCHEMA.into();
     report["snapshot"] = snapshot;
     report["filter"] = effective;

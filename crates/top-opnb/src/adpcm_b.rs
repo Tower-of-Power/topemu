@@ -4,7 +4,7 @@
 //! One variable-rate voice. It advances once per FM update (144 YM clocks) and
 //! reads the cartridge's B bus. The contract is the Geolith column of the §8.4
 //! table; the choices the spec leaves open are listed in §8.8.
-use super::PcmBus;
+use super::PcmFetch;
 use top_state::pod_struct;
 
 const ADDRESS_MASK: u32 = 0xff_ffff;
@@ -187,7 +187,7 @@ impl AdpcmB {
     }
 
     /// One FM update: add Delta-N to the phase and, on a carry, decode a nibble.
-    pub(super) fn clock<P: PcmBus + ?Sized>(&mut self, pcm: &P) {
+    pub(super) fn clock<F: PcmFetch>(&mut self, pcm: &mut F) {
         if !self.active {
             return;
         }
@@ -202,7 +202,7 @@ impl AdpcmB {
     }
 
     /// One nibble event. `false` when the sample ended without repeat.
-    fn nibble<P: PcmBus + ?Sized>(&mut self, pcm: &P) -> bool {
+    fn nibble<F: PcmFetch>(&mut self, pcm: &mut F) -> bool {
         let nibble = if self.low_next {
             if self.address == (u32::from(self.play_end) << 8) | 0xff {
                 // The end block's last byte is spent: its low nibble is dropped.
@@ -217,7 +217,7 @@ impl AdpcmB {
             self.low_next = false;
             self.byte & 15
         } else {
-            self.byte = pcm.read_b(self.address);
+            self.byte = pcm.fetch_b(self.address);
             self.low_next = true;
             self.byte >> 4
         };
@@ -291,7 +291,7 @@ mod tests {
                         step,
                         ..AdpcmB::RESET
                     };
-                    assert!(engine.nibble::<[u8]>(&[nibble << 4]));
+                    assert!(engine.nibble(&mut [nibble << 4].as_slice()));
                     assert_eq!((engine.accum, engine.step), expected);
                 }
             }
@@ -321,7 +321,7 @@ mod tests {
                 let expected = legacy_decode_nibble(accum, step, nibble);
                 (accum, step) = decode_nibble(accum, step, nibble);
                 assert_eq!((accum, step), expected);
-                assert!(engine.nibble::<[u8]>(&stream));
+                assert!(engine.nibble(&mut stream.as_slice()));
                 assert_eq!((engine.accum, engine.step), expected);
             }
         }
