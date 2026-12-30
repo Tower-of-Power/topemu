@@ -15,7 +15,7 @@
 //! - `top-session/src/mars_debug/dma.rs:102-112` (DREQ FIFO and COMM)
 //! - `top-session/src/x32cd/debug.rs:19-44`, `top-mcd/src/bios.rs:10`,
 //!   `top-core/src/mcd/pcm.rs:14,67`
-//! - `top-host-api/src/debug/family/md.rs:211-221` (SVP storage order)
+//! - `top-host-api/src/debug/family/md.rs:260-271` (SVP storage order)
 
 use super::{MlbLabel, parse, write};
 use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
