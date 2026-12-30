@@ -112,8 +112,8 @@ pub use top_neogeo::variant::{
     VariantSpec,
 };
 pub use top_neogeo::{
-    board, card, cart_link, cart_ram, comm, fetch, inspect, irq, latch, link, map, mvs, pcm,
-    peripherals, profile as board_profile, protection, regs, rtc, variant, watchdog,
+    board, card, cart_link, cart_ram, comm, fetch, inspect, irq, latch, link, link_cable, map, mvs,
+    pcm, peripherals, profile as board_profile, protection, regs, rtc, variant, watchdog,
 };
 
 pub use debugger::{

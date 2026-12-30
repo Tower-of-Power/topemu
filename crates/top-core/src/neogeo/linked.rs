@@ -20,8 +20,11 @@ use alloc::{boxed::Box, vec, vec::Vec};
 
 use sha2::{Digest, Sha256};
 use top_cart::neogeo::program_ngh;
-use top_neogeo::comm::{CommMcu, MASTER_PER_CYCLE};
-use top_state::{Form, Pod, Put, Slot, StateError, Stateful, xxh64};
+use top_neogeo::{
+    comm::{self, CommMcu, MASTER_PER_CYCLE},
+    link_cable::LinkCable,
+};
+use top_state::{Form, Pod, Put, Slot, StateError, Stateful, Xxh64, xxh64};
 use top_time::{NeoGeoTimebase, Time};
 
 use super::{
@@ -141,12 +144,16 @@ impl LinkedNeoGeo {
     /// Attach the cable at the power-on cut.
     ///
     /// # Errors
-    /// Refuses a machine that has already run or is provisional, and one that does
-    /// not hold exactly one Riding Hero or League Bowling cartridge.
+    /// Refuses a machine that has already run, is provisional or has inputs waiting:
+    /// [`Self::set_pad`] tracks the Start and Select levels from the first one on.
+    /// Also refuses one that does not hold exactly one Riding Hero or League
+    /// Bowling cartridge.
     pub fn new(mut system: System<NeoGeo>) -> Result<Self, StateError> {
         system.state().canonical()?;
-        let slot = link_slot(&system.machine().config).ok_or(StateError::InvalidScalar)?;
-        if system.cut().edge != 0 || system.machine().comm.is_some() {
+        let machine = system.machine();
+        let slot = link_slot(&machine.config).ok_or(StateError::InvalidScalar)?;
+        let waiting = machine.host.iter().any(Option::is_some);
+        if system.cut().edge != 0 || machine.comm.is_some() || waiting {
             return Err(StateError::InvalidScalar);
         }
         let port = LinkPort {
@@ -206,12 +213,25 @@ impl LinkedNeoGeo {
     /// SHA-256 of everything else that the machine started from.
     #[must_use]
     pub fn options_digest(&self) -> [u8; 32] {
-        Sha256::digest(self.fingerprint()).into()
+        Sha256::digest(self.system.state().configuration_fingerprint()).into()
     }
 
+    /// Digest of the emulation law: behaviour epoch and state schema of the
+    /// machine, and revision and state schema of what the link adds to it.
     #[must_use]
-    pub fn fingerprint(&self) -> [u8; 16] {
-        self.system.state().configuration_fingerprint()
+    pub fn law_digest(&self) -> [u8; 16] {
+        let state = self.system.state();
+        let mut comm_schema = Xxh64::new(0);
+        CommMcu::describe(&mut comm_schema);
+        let mut hash = Sha256::new();
+        hash.update(MAGIC);
+        hash.update(state.behaviour_epoch().to_be_bytes());
+        hash.update(state.schema_digest().to_be_bytes());
+        hash.update(comm::REVISION.to_be_bytes());
+        hash.update(comm_schema.finish().to_be_bytes());
+        hash.update(LinkCable::REVISION.to_be_bytes());
+        let digest: [u8; 32] = hash.finalize().into();
+        core::array::from_fn(|i| digest[i])
     }
 
     /// Set the pad of player 0 or 1 at the cut. `pressed` is as in

@@ -16,7 +16,8 @@
 //! backup RAM indexing) and the uPD4990A chip model to [`rtc`]. I-NG-CARD1
 //! (#883) adds the 2 KiB JEIDA memory-card slot model to [`card`]. I-NG-LINK1
 //! (#1063) adds the cartridge multi-play link window stub to [`cart_link`], and
-//! I-NG-LINK2 (#1065) the microcontroller behind it on a link cable to [`comm`].
+//! I-NG-LINK2 (#1065) the microcontroller behind it on a link cable to [`comm`]
+//! and that cable to [`link_cable`].
 //! I-NG-PROT1 (#910) adds the small cartridge protection devices (`PRO-CT0`,
 //! KOF98 header overlay and Metal Slug X serial) to [`protection`].
 //! I-NG-CARTRAM (#923) adds the `BrezzaSoft` 8 KiB battery RAM address map and
@@ -47,6 +48,7 @@ pub mod inspect;
 pub mod irq;
 pub mod latch;
 pub mod link;
+pub mod link_cable;
 pub mod map;
 pub mod mvs;
 pub mod pcm;

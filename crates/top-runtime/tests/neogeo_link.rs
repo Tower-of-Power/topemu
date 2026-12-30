@@ -10,7 +10,10 @@ use std::num::NonZeroU64;
 
 use top_core::{
     Play, RunOutcome, System,
-    neogeo::{Board, Cartridge, Firmware, LinkProfile, NeoGeo, NeoGeoExt, comm},
+    neogeo::{
+        Board, CabinetBoot, Cartridge, Firmware, Input, LinkProfile, NeoGeo, NeoGeoExt, comm,
+        mvs::{DIP_LINK_ENABLE, DIP_LINK_ID, DIP_PORT},
+    },
 };
 use top_host_api::{EventError, HostEvent, HostEventKind, ResetKind, StateError, Time, VideoOut};
 use top_runtime::bench::{NEOGEO_LINK, NeoGeoLinkSeat, neogeo_link_cable};
@@ -46,9 +49,14 @@ const CLOSE: [u8; 13] = *b"closing line.";
 /// the microcontroller, 8,192 per turn.
 const TURNS: usize = 18;
 
+/// What a program leaves at `DONE`: it reached its end, or found its link switch
+/// off.
+const ENDED: u8 = 0xa5;
+const SWITCHED_OFF: u8 = 0x5a;
+
 /// A payload as the 68000 gets it back: the bytes, then their check.
-fn checked(data: [u8; 13]) -> Vec<u8> {
-    data.into_iter().chain([!data[12]]).collect()
+fn checked<const N: usize>(data: [u8; N]) -> Vec<u8> {
+    data.into_iter().chain([!data[N - 1]]).collect()
 }
 
 fn halves(value: u32) -> [u16; 2] {
@@ -107,6 +115,13 @@ impl Program {
         self.op_address(0x4eb9, ORIGIN); // JSR talk
     }
 
+    /// Send `byte` with the cabinet number of D4 in its low bits.
+    fn say_with_number(&mut self, byte: u8) {
+        self.0.extend([0x123c, u16::from(byte)]); // MOVE.B #byte,D1
+        self.0.push(0x8204); // OR.B D4,D1
+        self.op_address(0x4eb9, ORIGIN); // JSR talk
+    }
+
     /// `LEA offset(work RAM),A0`
     fn store_at(&mut self, offset: usize) {
         self.op_address(0x41f9, ram(offset));
@@ -141,15 +156,33 @@ impl Program {
         self.copy(STATUS, ram(FLAGS));
     }
 
-    /// Read the buffer of `peer` until it starts with `first`.
-    fn read_until(&mut self, peer: u8, first: u8) {
-        let again = self.0.len();
+    /// The per-frame packet of League Bowling (S-NG-MVS quirk 25): five bytes and
+    /// their check behind `A5`, with the buffer of `peer` coming back.
+    fn short_exchange(&mut self, peer: u8, data: [u8; 5]) {
+        self.say(0x20);
+        self.say(0x50 | peer);
+        self.say(0xa5);
+        self.store_at(FIRST);
+        for byte in checked(data) {
+            self.say_and_store(byte);
+        }
+        self.copy(STATUS, ram(FLAGS));
+    }
+
+    /// Read the whole buffer of `peer` and its check.
+    fn read(&mut self, peer: u8) {
         self.say(0x50 | peer);
         self.say(0x4d);
         self.store_at(SECOND);
         for _ in 0..14 {
             self.say_and_store(0);
         }
+    }
+
+    /// Read the buffer of `peer` until it starts with `first`.
+    fn read_until(&mut self, peer: u8, first: u8) {
+        let again = self.0.len();
+        self.read(peer);
         self.0.extend([0x0c39, u16::from(first)]); // CMPI.B #first,SECOND
         self.0.extend(halves(ram(SECOND)));
         self.branch(0x6600, again); // BNE again
@@ -157,7 +190,11 @@ impl Program {
 
     /// Mark the end and keep the watchdog quiet.
     fn finish(&mut self) {
-        self.0.extend([0x13fc, 0x00a5]); // MOVE.B #$A5,DONE
+        self.stop(ENDED);
+    }
+
+    fn stop(&mut self, mark: u8) {
+        self.0.extend([0x13fc, u16::from(mark)]); // MOVE.B #mark,DONE
         self.0.extend(halves(ram(DONE)));
         let idle = self.0.len();
         self.op_address(0x13c0, WATCHDOG);
@@ -192,6 +229,65 @@ fn answerer(delay: u16) -> (Program, u32) {
     (p, entry)
 }
 
+/// Both cabinets run this program. It takes its member number from the DIP
+/// switches as Riding Hero does (S-NG-MVS quirk 23) and sends it in its packet.
+/// Member 0 speaks first.
+fn numbered(peer: u8) -> (Program, u32) {
+    let (mut p, off) = Program::new();
+    let switched_off = p.0.len();
+    p.stop(SWITCHED_OFF);
+    let entry = off + 2 * u32::try_from(p.0.len() - switched_off).unwrap();
+    p.op_address(0x1839, DIP_PORT); // MOVE.B dips,D4
+    p.0.push(0x4604); // NOT.B D4
+    p.0.extend([0x0804, 5]); // BTST #5,D4: the link switch
+    p.branch(0x6700, switched_off); // BEQ switched_off
+    p.0.push(0xe60c); // LSR.B #3,D4
+    p.0.extend([0x0204, 3]); // ANDI.B #3,D4
+    p.delay(8_000);
+    p.say_with_number(0x10);
+    // Its own number counts as heard, so member 0 does not wait here.
+    p.wait_for(0);
+    p.say(0xad);
+    p.say_with_number(b'0');
+    for &byte in &checked(HELLO)[1..] {
+        p.say(byte);
+    }
+    p.copy(STATUS, ram(FLAGS));
+    p.wait_for(peer);
+    p.read(peer);
+    p.finish();
+    (p, entry)
+}
+
+const SHORT_FIRST: [u8; 5] = [0x11, 0x22, 0x33, 0x44, 0x55];
+const SHORT_REPLY: [u8; 5] = [0x61, 0x62, 0x63, 0x64, 0x65];
+const SHORT_LAST: [u8; 5] = [0x91, 0x92, 0x93, 0x94, 0x95];
+
+fn short_caller() -> (Program, u32) {
+    let (mut p, entry) = Program::new();
+    p.delay(8_000);
+    p.say(0x10);
+    p.say(0xa5);
+    for byte in checked(SHORT_FIRST) {
+        p.say(byte);
+    }
+    p.wait_for(1);
+    p.short_exchange(1, SHORT_LAST);
+    p.finish();
+    (p, entry)
+}
+
+fn short_answerer() -> (Program, u32) {
+    let (mut p, entry) = Program::new();
+    p.delay(9_100);
+    p.say(0x11);
+    p.wait_for(0);
+    p.short_exchange(0, SHORT_REPLY);
+    p.read_until(0, SHORT_LAST[0]);
+    p.finish();
+    (p, entry)
+}
+
 fn put_words(out: &mut [u8], at: usize, code: &[u16]) {
     for (place, word) in out[at..].chunks_exact_mut(2).zip(code) {
         place.copy_from_slice(&word.to_be_bytes());
@@ -199,7 +295,11 @@ fn put_words(out: &mut [u8], at: usize, code: &[u16]) {
 }
 
 /// A machine whose BIOS selects the cartridge vectors and jumps to `entry`.
-fn system(board: Board, ngh: u16, (code, entry): &(Program, u32)) -> System<NeoGeo> {
+fn system(board: Board, ngh: u16, program: &(Program, u32)) -> System<NeoGeo> {
+    boot(board, ngh, program, 0xff)
+}
+
+fn boot(board: Board, ngh: u16, (code, entry): &(Program, u32), dips: u8) -> System<NeoGeo> {
     let mut z80 = vec![0; 0x1_0000];
     z80[..3].copy_from_slice(&[0x76, 0x18, 0xfd]); // HALT; JR -3
     let mut bios = vec![0; 0x2_0000];
@@ -229,27 +329,42 @@ fn system(board: Board, ngh: u16, (code, entry): &(Program, u32)) -> System<NeoG
         m1: z80.into(),
         ..Cartridge::default()
     };
-    System::neogeo_boot(board, firmware, Some(cartridge), NonZeroU64::MIN).unwrap()
+    let cabinet = CabinetBoot {
+        dips,
+        ..CabinetBoot::default()
+    };
+    System::neogeo_boot_cabinet(board, firmware, Some(cartridge), &cabinet, NonZeroU64::MIN)
+        .unwrap()
 }
 
 fn seat(board: Board, ngh: u16, program: &(Program, u32)) -> NeoGeoLinkSeat {
     NeoGeoLinkSeat::new(system(board, ngh, program)).unwrap()
 }
 
-/// The two cabinets of the exchange. They do not start in step.
-fn pair(board: Board, ngh: u16, schedule: Schedule) -> Bench<NeoGeoLinkSeat> {
+fn bench(board: Board, left: NeoGeoLinkSeat, right: NeoGeoLinkSeat) -> Bench<NeoGeoLinkSeat> {
     let mut bench = Bench::power_on_with(
-        vec![
-            (seat(board, ngh, &caller(8_000)), 0),
-            (seat(board, ngh, &answerer(9_100)), 0),
-        ],
+        vec![(left, 0), (right, 0)],
         vec![neogeo_link_cable(board, &[LEFT, RIGHT])],
         InputRouter::default(),
     )
     .unwrap();
+    bench.set_schedule(Schedule::Speculative);
+    bench
+}
+
+/// The two cabinets of the exchange. They do not start in step.
+fn pair(board: Board, ngh: u16, schedule: Schedule) -> Bench<NeoGeoLinkSeat> {
+    let left = seat(board, ngh, &caller(8_000));
+    let right = seat(board, ngh, &answerer(9_100));
+    let mut bench = bench(board, left, right);
     bench.set_schedule(schedule);
     bench
 }
+
+const SOFT_RESET: HostEvent = HostEvent {
+    at: None,
+    kind: HostEventKind::Reset(ResetKind::Soft),
+};
 
 #[derive(Default)]
 struct Host {
@@ -334,10 +449,14 @@ fn same(a: &[u8], b: &[u8]) {
     assert_eq!(a.iter().zip(b).position(|(x, y)| x != y), None);
 }
 
+fn both(bench: &Bench<NeoGeoLinkSeat>) -> [&[u8]; 2] {
+    [LEFT, RIGHT].map(|index| work(bench.seat(index).unwrap()))
+}
+
 #[track_caller]
 fn assert_exchanged(bench: &Bench<NeoGeoLinkSeat>) {
-    let [left, right] = [LEFT, RIGHT].map(|index| work(bench.seat(index).unwrap()));
-    assert_eq!((left[DONE], right[DONE]), (0xa5, 0xa5), "both ended");
+    let [left, right] = both(bench);
+    assert_eq!((left[DONE], right[DONE]), (ENDED, ENDED), "both ended");
     assert_eq!(left[FIRST..FIRST + 14], checked(REPLY));
     assert_eq!(right[FIRST..FIRST + 14], checked(HELLO));
     assert_eq!(right[SECOND..SECOND + 14], checked(CLOSE));
@@ -354,6 +473,68 @@ fn neogeo_link_handshake_and_packets_go_both_ways() {
         let mut bench = pair(board, ngh, Schedule::Speculative);
         turns(&mut bench, TURNS);
         assert_exchanged(&bench);
+    }
+}
+
+/// The member number and the link switch come from the DIP byte at `$300001`.
+/// The program is one for both cabinets, so only the switches tell them apart.
+#[test]
+fn neogeo_link_members_come_from_the_dip_switches() {
+    let dips = |number: u8| !(DIP_LINK_ENABLE | (number << DIP_LINK_ID.trailing_zeros()));
+    let cabinet = |peer, dips| {
+        let system = boot(Board::Mvs, RIDING_HERO, &numbered(peer), dips);
+        NeoGeoLinkSeat::new(system).unwrap()
+    };
+    let hello = |number: u8| {
+        let mut data = HELLO;
+        data[0] = b'0' | number;
+        checked(data)
+    };
+    for number in 1..4 {
+        let mut bench = bench(
+            Board::Mvs,
+            cabinet(number, dips(0)),
+            cabinet(0, dips(number)),
+        );
+        turns(&mut bench, TURNS);
+        let [left, right] = both(&bench);
+        assert_eq!((left[DONE], right[DONE]), (ENDED, ENDED), "{number}");
+        assert_eq!(left[SECOND..SECOND + 14], hello(number));
+        assert_eq!(right[SECOND..SECOND + 14], hello(0));
+        assert_eq!((left[FLAGS] & 7, right[FLAGS] & 7), (7, 7));
+    }
+
+    // With its link switch off a cabinet leaves the microcontroller alone.
+    let off = dips(0) | DIP_LINK_ENABLE;
+    let mut bench = bench(Board::Mvs, cabinet(1, off), cabinet(0, dips(1)));
+    turns(&mut bench, TURNS);
+    let [left, right] = both(&bench);
+    assert_eq!((left[DONE], right[DONE]), (SWITCHED_OFF, 0));
+    assert_eq!(bench.seat(LEFT).unwrap().machine().comm().answer(), 0xff);
+}
+
+/// The five-byte transfer of League Bowling. The rest of the buffer that goes out
+/// is what the work area held: the peer's buffer, one position on (S-NG-MVS
+/// quirk 25, `top_neogeo::comm` quirk 4).
+#[test]
+fn neogeo_link_carries_the_short_transfer_of_league_bowling() {
+    for board in [Board::Mvs, Board::Aes] {
+        let mut bench = bench(
+            board,
+            seat(board, LEAGUE_BOWLING, &short_caller()),
+            seat(board, LEAGUE_BOWLING, &short_answerer()),
+        );
+        turns(&mut bench, TURNS);
+        let [left, right] = both(&bench);
+        assert_eq!((left[DONE], right[DONE]), (ENDED, ENDED));
+        assert_eq!(left[FIRST..FIRST + 6], checked(SHORT_REPLY));
+        assert_eq!(right[FIRST..FIRST + 6], checked(SHORT_FIRST));
+        assert_eq!((left[FLAGS] & 7, right[FLAGS] & 7), (7, 7));
+        let mut last = [0_u8; 13];
+        last[..5].copy_from_slice(&SHORT_LAST);
+        last[5] = SHORT_REPLY[4];
+        last[6] = SHORT_FIRST[4];
+        assert_eq!(right[SECOND..SECOND + 14], checked(last));
     }
 }
 
@@ -406,6 +587,51 @@ fn neogeo_link_bench_files_resume_inside_a_packet() {
         resumed.load(&BenchFile::decode(file).unwrap()).unwrap();
         turns(&mut resumed, TURNS - turn);
         same(&resumed.save().unwrap().encode(), &end);
+    }
+}
+
+/// A soft reset through the bench cuts the first packet short. Both schedules and a
+/// bench that loads a file taken right after the reset stay equal at every cut,
+/// and the restarted program completes the exchange.
+#[test]
+fn neogeo_link_bench_reset_survives_files_and_schedules() {
+    let mut benches = [Schedule::Lockstep, Schedule::Speculative]
+        .map(|schedule| pair(Board::Mvs, RIDING_HERO, schedule));
+    let sending =
+        |bench: &Bench<NeoGeoLinkSeat>| bench.seat(LEFT).unwrap().machine().comm().sending();
+    let mut before = 0;
+    while !sending(&benches[0]) {
+        assert!(before < TURNS, "the caller never spoke");
+        for bench in &mut benches {
+            turns(bench, 1);
+        }
+        before += 1;
+    }
+    let files = benches.each_mut().map(|bench| {
+        bench.admit(LEFT, SOFT_RESET).unwrap().unwrap();
+        bench.save().unwrap().encode()
+    });
+    same(&files[0], &files[1]);
+    let mut resumed = pair(Board::Mvs, RIDING_HERO, Schedule::Speculative);
+    resumed
+        .load(&BenchFile::decode(&files[0]).unwrap())
+        .unwrap();
+
+    let [lockstep, speculative] = &mut benches;
+    let mut runs = [lockstep, speculative, &mut resumed];
+    for turn in 0..TURNS {
+        let files = runs.each_mut().map(|bench| {
+            turns(bench, 1);
+            bench.save().unwrap().encode()
+        });
+        same(&files[0], &files[1]);
+        same(&files[0], &files[2]);
+        if turn == 0 {
+            assert!(!sending(runs[0]), "the reset dropped the packet");
+        }
+    }
+    for bench in runs {
+        assert_exchanged(bench);
     }
 }
 
@@ -474,7 +700,11 @@ fn neogeo_link_checkpoints_refuse_damage_and_other_machines() {
     }
     let mut other = seat(board, LEAGUE_BOWLING, &caller(4_000));
     assert_eq!(other.restore(&image), Err(StateError::Incompatible));
-    assert_ne!(other.identity(), console.identity());
+    // The cartridge is media and options, but the law is the same.
+    let (mine, theirs) = (console.identity(), other.identity());
+    assert_ne!(mine.media, theirs.media);
+    assert_ne!(mine.options, theirs.options);
+    assert_eq!(mine.law, theirs.law);
     assert_eq!(console.digest().unwrap(), digest);
 }
 
@@ -490,12 +720,7 @@ fn neogeo_link_reset_releases_the_wire() {
         until(&mut console, at(board, next));
     }
     let cut = console.cut();
-    console
-        .admit(&[HostEvent {
-            at: None,
-            kind: HostEventKind::Reset(ResetKind::Soft),
-        }])
-        .unwrap();
+    console.admit(&[SOFT_RESET]).unwrap();
     assert!(until(&mut console, cut).is_empty());
     let after = until(&mut console, at(board, cut.edge + 1_000 * tick));
     assert_eq!(after, [(cut, 1)]);
@@ -520,12 +745,7 @@ fn neogeo_link_reset_does_not_leave_the_cable_low() {
         assert_eq!(outcome, TurnOutcome::Reached);
     }
     let cut = console.cut();
-    console
-        .admit(&[HostEvent {
-            at: None,
-            kind: HostEventKind::Reset(ResetKind::Soft),
-        }])
-        .unwrap();
+    console.admit(&[SOFT_RESET]).unwrap();
     let after = until(&mut console, at(board, cut.edge + 1_000 * tick));
     assert_eq!(after, [(cut, 1)]);
 }
@@ -585,12 +805,7 @@ fn neogeo_link_refused_pads_change_nothing() {
     for _ in 0..15 {
         console.admit(&[pad(1 << 4)]).unwrap();
     }
-    console
-        .admit(&[HostEvent {
-            at: None,
-            kind: HostEventKind::Reset(ResetKind::Soft),
-        }])
-        .unwrap();
+    console.admit(&[SOFT_RESET]).unwrap();
     let before = console.checkpoint().unwrap();
     assert_eq!(console.admit(&[pad(1 << 3)]), Err(EventError::Refused));
     same(&console.checkpoint().unwrap().0, &before.0);
@@ -634,6 +849,19 @@ fn neogeo_link_refuses_what_it_cannot_carry() {
     let outcome = late.run_until(&mut Play, at(Board::Mvs, 10_000), &mut recovery);
     assert!(matches!(outcome, RunOutcome::Reached(_)));
     assert_eq!(NeoGeoLinkSeat::new(late).err(), Some(EventError::Refused));
+    // An input that waits from before the cable would escape the seat's record of
+    // the held buttons, and the other player's next change would drop it.
+    for input in [
+        Input::StartSelect(1),
+        Input::Pad {
+            port: 0,
+            pressed: 1,
+        },
+    ] {
+        let mut held = system(Board::Mvs, RIDING_HERO, &idle());
+        held.submit_neogeo(held.cut(), input).unwrap();
+        assert_eq!(NeoGeoLinkSeat::new(held).err(), Some(EventError::Refused));
+    }
 
     let clock = |console: &NeoGeoLinkSeat| SeatClock::new(console.rate(), console.cut(), 0);
     let mvs = clock(&seat(Board::Mvs, RIDING_HERO, &idle())).unwrap();

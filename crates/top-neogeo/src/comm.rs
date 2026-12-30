@@ -117,9 +117,9 @@
 //! 1. `NeoGeo` Development Wiki, `HD6301V1` (revision of 2019-03-02) and
 //!    `Multiplayer`: pins, port use, bus, connectors, speed and framing.
 //! 2. `neogeodev/COM-HD6301@716d3e79:RHCOM.ASM`: annotated listing of the
-//!    prototype program (`:85-124` start-up, `:126-155` slot select, `:157-292`
-//!    68000 byte and transfers, `:294-385` reception, `:387-418` silence,
-//!    `:419-510` sending, `:512-697` commands and interrupts).
+//!    prototype program (`:58-101` start-up, `:102-124` slot selection, `:126-255`
+//!    68000 byte and transfers, `:262-358` reception, `:359-391` silence,
+//!    `:392-471` transmission, `:473-676` commands and interrupts).
 //! 3. S-NG-MVS ([`crate::mvs`]) quirks 25 and 26 and reference 15: the 68000 side
 //!    traced in #1064.
 //!
@@ -129,6 +129,9 @@
 
 use top_state::{pod_enum, pod_struct};
 
+/// Revision of the behaviour of [`CommMcu`], part of a linked machine's law.
+/// Raise it with every change that can move a byte or an edge.
+pub const REVISION: u32 = 1;
 /// Cartridges that one cable can join.
 pub const MEMBERS: usize = 4;
 /// Bytes of one member's buffer.
@@ -229,9 +232,10 @@ impl Serial {
             self.bits -= 1;
             self.shifter >>= 1;
         }
-        if self.bits == 0
-            && let Some(byte) = self.holding.take()
-        {
+        if self.bits != 0 {
+            return;
+        }
+        if let Some(byte) = self.holding.take() {
             self.shifter = (1 << 9) | (u16::from(byte) << 1);
             self.bits = FRAME_BITS;
         }
@@ -494,15 +498,13 @@ impl Program {
         self.position = 0;
         *answer = !next;
         let intact = byte == !last;
-        if let Some(own) = self.buffers.get_mut(usize::from(self.member))
-            && intact
-        {
-            own.copy_from_slice(&self.work[..PAYLOAD]);
-            self.fresh[usize::from(self.member)] = true;
-            self.flag(WRITE_FAILED, false);
-            return true;
-        }
         if intact {
+            if let Some(own) = self.buffers.get_mut(usize::from(self.member)) {
+                own.copy_from_slice(&self.work[..PAYLOAD]);
+                self.fresh[usize::from(self.member)] = true;
+                self.flag(WRITE_FAILED, false);
+                return true;
+            }
             *answer = next;
         }
         self.flag(WRITE_FAILED, true);
@@ -777,14 +779,16 @@ impl CommMcu {
 
     fn cycle(&mut self, selected: bool) {
         let at = self.clock;
-        if at.is_multiple_of(BIT_CYCLES) {
+        if at % BIT_CYCLES == 0 {
             self.serial.shift();
         }
         self.serial.watch(self.line(), at);
-        if self.serial.sample != 0
-            && self.serial.due == at
-            && let Some((byte, framed)) = self.serial.take_sample(self.line())
-        {
+        let sampled = if self.serial.sample != 0 && self.serial.due == at {
+            self.serial.take_sample(self.line())
+        } else {
+            None
+        };
+        if let Some((byte, framed)) = sampled {
             self.program.arrived = Some(byte);
             self.program.framed = framed;
             self.program.quiet = 0;

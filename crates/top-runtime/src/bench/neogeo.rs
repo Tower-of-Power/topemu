@@ -5,8 +5,10 @@
 //! The cable belongs to the cartridges. Riding Hero and League Bowling carry a
 //! communications microcontroller, and an ordinary stereo lead joins the
 //! microcontrollers of two to four of them on one serial bus (S-NG-MVS quirks
-//! 21 to 24, `top_neogeo::comm`). Four MVS cabinets or two AES consoles can be
-//! chained (quirk 23).
+//! 21 to 24). Four MVS cabinets or two AES consoles can be chained (quirk 23).
+//! The models are in the family crate: `top_neogeo::comm` is the microcontroller
+//! and `top_neogeo::link_cable` the cable. This module only fits them to the
+//! bench.
 //!
 //! Boot each machine as usual, wrap it in a [`NeoGeoLinkSeat`] and call
 //! `Bench::power_on_with` with one [`neogeo_link_cable`]. The machines must be of
@@ -18,7 +20,7 @@ use std::{collections::VecDeque, mem, num::NonZeroU64};
 
 use top_core::{
     System,
-    neogeo::{Board, LinkedNeoGeo, NeoGeo, comm},
+    neogeo::{Board, LinkedNeoGeo, NeoGeo, link_cable::LinkCable},
 };
 use top_host_api::{
     DevicePath, EventError, HostEvent, HostEventKind, Ratio, ResetKind, StateError, Time,
@@ -33,24 +35,6 @@ use top_workbench::{
 /// The link jacks of the cartridge. Both are on the one bus.
 pub const NEOGEO_LINK: ConnectorName = ConnectorName(*b"neo-link");
 
-/// E cycles of a turn, 8.2 ms: shorter than a field.
-const SLICE_CYCLES: u64 = 8_192;
-
-/// Ticks of one E cycle of the microcontroller: 1 µs on an MVS, 0.993 µs on an
-/// AES. The cable carries a level in that time, a sixteenth of a bit.
-const fn cycle(board: Board) -> NonZeroU64 {
-    NonZeroU64::new(board.grid().master() * comm::MASTER_PER_CYCLE).unwrap()
-}
-
-const fn slice(board: Board) -> NonZeroU64 {
-    NonZeroU64::new(cycle(board).get() * SLICE_CYCLES).unwrap()
-}
-
-const _: () = {
-    assert!(slice(Board::Mvs).get() < Board::Mvs.grid().field());
-    assert!(slice(Board::Aes).get() < Board::Aes.grid().field());
-};
-
 fn rate(board: Board) -> Ratio {
     Ratio {
         numerator: board.grid().ticks_per_second(),
@@ -63,11 +47,7 @@ fn rate(board: Board) -> Ratio {
 #[must_use]
 pub fn neogeo_link_cable(board: Board, seats: &[SeatIndex]) -> Fitting {
     Fitting {
-        cable: Box::new(Bus {
-            board,
-            ends: seats.len(),
-            low: 0,
-        }),
+        cable: Box::new(Lead(LinkCable::new(board, seats.len()))),
         ends: seats
             .iter()
             .map(|&seat| CableEnd::Seat {
@@ -78,49 +58,32 @@ pub fn neogeo_link_cable(board: Board, seats: &[SeatIndex]) -> Fitting {
     }
 }
 
-/// One wire. It is low while any cartridge drives it low.
-struct Bus {
-    board: Board,
-    ends: usize,
-    /// The ends that drive low.
-    low: u8,
-}
+/// The family's cable as the bench drives it.
+struct Lead(LinkCable);
 
-impl Bus {
-    /// Whether an end finds the others high. A cartridge hears its own bytes
-    /// without the cable.
-    fn others_high(&self, end: u8) -> bool {
-        self.low & !(1 << end) == 0
-    }
-}
-
-impl Cable for Bus {
+impl Cable for Lead {
     fn kind(&self) -> [u8; 8] {
-        *b"neo-link"
+        LinkCable::KIND
     }
 
     fn revision(&self) -> u32 {
-        1
+        LinkCable::REVISION
     }
 
     fn latency(&self) -> NonZeroU64 {
-        cycle(self.board)
+        self.0.latency()
     }
 
     fn slice(&self) -> NonZeroU64 {
-        slice(self.board)
+        self.0.slice()
     }
 
     fn accepts(&self, clocks: &[SeatClock]) -> bool {
-        let most = match self.board {
-            Board::Aes => 2,
-            Board::Mvs => comm::MEMBERS,
-        };
-        (2..=most).contains(&self.ends)
-            && clocks.len() == self.ends
-            && clocks.iter().all(|clock| {
-                clock.domain() == self.board.domain() && clock.rate() == rate(self.board)
-            })
+        let board = self.0.board();
+        self.0.joins(clocks.len())
+            && clocks
+                .iter()
+                .all(|clock| clock.domain() == board.domain() && clock.rate() == rate(board))
     }
 
     fn deadline(&self) -> Option<u64> {
@@ -128,33 +91,15 @@ impl Cable for Bus {
     }
 
     fn settle(&mut self, _: u64, driven: &[(u8, u64)], out: &mut Levels) {
-        let before = Self { ..*self };
-        for &(end, level) in driven {
-            self.low &= !(1 << end);
-            if level == 0 {
-                self.low |= 1 << end;
-            }
-        }
-        for end in (0_u8..).take(self.ends) {
-            let high = self.others_high(end);
-            if high != before.others_high(end) {
-                out.push((end, u64::from(high)));
-            }
-        }
+        self.0.settle(driven, |end, level| out.push((end, level)));
     }
 
     fn save(&self) -> Vec<u8> {
-        vec![self.low]
+        self.0.save().into()
     }
 
     fn restore(&mut self, state: &[u8]) -> Result<(), StateError> {
-        match state {
-            &[low] if usize::from(low) < 1 << self.ends => {
-                self.low = low;
-                Ok(())
-            }
-            _ => Err(StateError::Invalid),
-        }
+        self.0.restore(state).map_err(|_| StateError::Invalid)
     }
 }
 
@@ -187,9 +132,9 @@ impl NeoGeoLinkSeat {
     /// Wrap a machine that has not run yet.
     ///
     /// # Errors
-    /// Refuses a machine that has run, and one without exactly one cartridge of the
-    /// two titles. Thrash Rally carries another microcontroller, whose program
-    /// is not known (U-2429).
+    /// Refuses a machine that has run or has inputs waiting, and one without
+    /// exactly one cartridge of the two titles. Thrash Rally carries another
+    /// microcontroller, whose program is not known (U-2429).
     pub fn new(system: System<NeoGeo>) -> Result<Self, EventError> {
         let machine = LinkedNeoGeo::new(system).map_err(|_| EventError::Refused)?;
         let rate = Ratio {
@@ -200,7 +145,7 @@ impl NeoGeoLinkSeat {
             system: "neogeo".into(),
             media: machine.media_digest(),
             options: machine.options_digest(),
-            law: machine.fingerprint(),
+            law: machine.law_digest(),
         };
         Ok(Self {
             machine,
