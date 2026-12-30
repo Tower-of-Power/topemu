@@ -57,8 +57,9 @@ needs the same rule, and other families had no shared contract to follow.
 3. **The edge of the change belongs to both lengths.** It ends the last old
    period and starts the first new one, at one instant. Choose it at or after
    every edge already used: the position of each owner of the clock, each stamp
-   it produced and the instant its devices have reached. No clock is added or
-   lost, and time does not go back.
+   it produced and the first edge not before the instant that each device on
+   another clock has reached. No clock is added or lost, and time does not go
+   back.
 
    At that instant the change keeps the place that the family gives its
    cause in its tie order (ADR-0002 §8). It is made between two steps. Events
@@ -70,10 +71,12 @@ needs the same rule, and other families had no shared contract to follow.
    therefore the epoch identity that ADR-0002 §2.4 asks for, and records
    need no tag. A second change would drop the earlier epoch, so it is
    refused while anything live stands before the present origin. Live means
-   the position of each owner, every stamp not yet consumed, and every input of
-   another clock that has happened and is not yet delivered. Such an input
-   counts as the last edge not after it, because its conversion needs the epoch
-   it falls in. The oldest one decides, not the latest.
+   the position of each owner, every stamp not yet consumed, and, for another
+   clock, the instant each device has reached and every input not yet
+   delivered. An instant of another clock counts as both edges around it
+   (`edges_around`). The earlier edge keeps the epoch that its conversion
+   needs, and the later one keeps the change from coming before it. The oldest
+   edge decides about the history, not the latest.
 
    The family keeps a refused request as saved state and makes it at the first
    step that allows it. An owner that is switched off does not hold it up.
@@ -100,8 +103,10 @@ needs the same rule, and other families had no shared contract to follow.
    `SwitchedClock::epochs()` with the existing `Epoch` codec, oldest first, as
    `[Epoch; 2]`. On load, `restore` checks that the two meet at one instant.
    The family checks that both ratios are settings of the powered board, that
-   the origin lies before the horizon, and that no saved edge lies before the
-   earlier epoch.
+   the origin lies before the horizon, and that no live edge or instant of
+   another clock lies before the earlier epoch. An instant for which
+   `edges_around` gives `None` can never be delivered, so the load is refused
+   before it commits.
 
    The change follows from guest state, so movies and rewind record nothing
    new. A family that adopts this in a layout already shipped appends the
@@ -115,7 +120,12 @@ needs the same rule, and other families had no shared contract to follow.
    ADR-0003 §3.1 puts the ratio and phase of every epoch in the identity. For a
    switched clock the identity holds the ratios the board can select and the
    one it powers on with. The two saved epochs are scalars, so a switch does
-   not change the fingerprint.
+   not change the fingerprint. A load compares the identity before it reads any
+   clock, so a new chunk version cannot repair a changed identity. A family
+   that has shipped files keeps its identity bytes: the ratio field stays and
+   now means the ratio at power-on, and the board already decides the others.
+   If the bytes have to change, the family first defines how an old identity is
+   checked and mapped. The test with an old file covers this path.
 
 8. **A fixed clock pays nothing.** `Timebase`, `ClockDef`, `Time` and the
    existing grids have no new branch or field. Rebase stays off for a switched
@@ -154,8 +164,8 @@ or choose a finer grid.
   NTSC and PAL Saturn grids, inside lines, compare every sound sample and disc
   sector with integer sums. A walk over rational rates checks order, both
   alignments and monotonic time at every edge against a second rational grid.
-  A queued record and a line change that is not yet sampled each hold off a
-  second change. Refusals leave the clock unchanged, and the widest values do
+  A queued record, a line change that is not yet sampled and a device that is
+  ahead each hold off a change. Refusals leave the clock unchanged, and the widest values do
   not overflow.
 - In `crates/top-state/src/codec.rs`: the two epochs round-trip through the
   `Epoch` codec before and after a change, and the clock goes on the same.

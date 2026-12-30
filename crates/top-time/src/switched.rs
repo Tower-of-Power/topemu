@@ -92,12 +92,12 @@ impl SwitchedClock {
 
     /// Give every period from edge `at` on the length `num / den` ticks.
     ///
-    /// `live` lists every edge up to the change that something still refers to:
+    /// `live` lists what still stands on this clock:
     ///
-    /// - the position of every owner of this clock;
+    /// - the position of every owner;
     /// - every stamp not yet consumed, the oldest as well as the latest;
-    /// - for an input of another clock that has happened and is not delivered,
-    ///   the last edge not after it, one less than [`Self::first_edge_after`].
+    /// - both [`Self::edges_around`] the instant that each device on another
+    ///   clock has reached, and each of its inputs not yet delivered.
     ///
     /// A deadline that has not come is not among them.
     ///
@@ -159,6 +159,16 @@ impl SwitchedClock {
     #[must_use]
     pub fn first_edge_after(&self, grid: Epoch, at: u64) -> Option<u64> {
         self.align(grid, at, true)
+    }
+
+    /// The last edge not after edge `at` of `grid` and the first not before it,
+    /// for [`Self::switch`]. The earlier one keeps the length that the instant
+    /// falls in. The later one keeps a change from coming before the instant.
+    /// `None` as in [`Self::first_edge`].
+    #[must_use]
+    pub fn edges_around(&self, grid: Epoch, at: u64) -> Option<[u64; 2]> {
+        let after = self.first_edge_after(grid, at)?;
+        Some([after - 1, self.first_edge(grid, at)?])
     }
 
     fn instant(&self, edge: u64) -> Option<(u128, u128)> {
@@ -313,17 +323,25 @@ mod tests {
 
         // A line changed at tick 19 and is sampled at edge 10, tick 20.
         let mut clock = first;
-        let sample = clock.first_edge_after(Epoch::TICKS, 19).unwrap();
-        assert_eq!(sample, 10);
-        let refused = clock.switch(10, (2, 1), &[10, sample - 1]);
+        let around = clock.edges_around(Epoch::TICKS, 19).unwrap();
+        assert_eq!(around, [9, 10]);
+        let refused = clock.switch(10, (2, 1), &around);
         assert_eq!(refused, Err(SwitchError::HistoryInUse));
         assert_eq!(clock.first_edge_after(Epoch::TICKS, 19), Some(10));
 
+        // Another device has reached tick 21, inside the period from edge 10.
+        let around = clock.edges_around(Epoch::TICKS, 21).unwrap();
+        assert_eq!(around, [10, 11]);
+        let refused = clock.switch(10, (2, 1), &around);
+        assert_eq!(refused, Err(SwitchError::Passed));
+        assert_eq!(clock.tick_ceiling(11), Some(23));
+
         // A change of the line on the edge itself needs no earlier length.
-        let sample = clock.first_edge_after(Epoch::TICKS, 20).unwrap();
-        clock.switch(10, (2, 1), &[10, sample - 1]).unwrap();
-        assert_eq!(clock.first_edge_after(Epoch::TICKS, 20), Some(sample));
-        assert_eq!(clock.first_edge_after(Epoch::TICKS, 19), None);
+        let around = clock.edges_around(Epoch::TICKS, 20).unwrap();
+        assert_eq!(around, [10, 10]);
+        clock.switch(10, (2, 1), &around).unwrap();
+        assert_eq!(clock.first_edge_after(Epoch::TICKS, 20), Some(11));
+        assert_eq!(clock.edges_around(Epoch::TICKS, 19), None);
     }
 
     #[test]
