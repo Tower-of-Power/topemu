@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Midway Digital Compression System, DCS 2K and 8K (ADSP-2105, AD1851).
+//! Midway Digital Compression System, DCS 2K, 8K and ROM DCS2.
 //!
 //! ## Used in
 //! T-Unit MKII and Killer Instinct use 2K, Wolf Unit MK3 and UMK3 use 8K.
@@ -7,7 +7,7 @@
 //! family connects the host controls, DSP bus and serial sink separately.
 //!
 //! ## Overview
-//! The 10 MHz DSP owns internal RAM, bootstrap, clock dividers and SPORT1.
+//! The mono 10 MHz DSP owns internal RAM, bootstrap, clock dividers and SPORT1.
 //! This chip supplies external words and receives completed signed mono
 //! frames (320 clocks at divider 9, 31,250 samples/s). The family drains
 //! samples before resampling. ROM is an immutable little-endian word image
@@ -26,12 +26,21 @@
 //! host status  bit 11 input empty, bit 10 output empty
 //! ```
 //!
+//! ROM DCS2 at 16 MHz has a separate map (single-source \[3]). The
+//! family receives alternating SPORT1 words directly for its two lanes.
+//! DM 0400 command read / ACK write, 0401 reply, 0402 output control,
+//! 0403 status, 0480–0483 SDRC. Bit 11 of 0480 enables PM 0800–3fff
+//! and DM 0800–37ff. Bit 12 removes the first 4K DM window and switches
+//! the second to another 4K. Bit 5 enables ROM, bits 1:0 select the base,
+//! bit 4 selects 1K instead of 4K. 0482 selects the extended page.
+//! Unpopulated bytes read high. U-6360 covers overlay and ACK timing.
+//!
 //! ## Behaviour and quirks
-//! 1. PM and DM see the same three byte lanes. A DM store changes only
+//! 1. On mono boards PM and DM see the same three byte lanes. A DM store changes only
 //!    the upper pair. Neither private DM nor internal DSP PM aliases this
 //!    array. \[1]\[2] (single-source)
 //! 2. A posted command replaces the pending word and holds IRQ2 until
-//!    consumed. The reply latch has its own read acknowledgement. Host
+//!    acknowledged (by a read on mono, a write on DCS2). The reply latch has its own read acknowledgement. Host
 //!    strobes belong to the family. \[1] (single-source)
 //! 3. External reset clears the bank, both full flags and DAC queue.
 //!    A software reboot takes bytes from the selected bank. \[1] (single-source)
@@ -48,11 +57,15 @@
 //!    1456–1596,1866–1887,1960–2094.
 //! 2. Midway MK study §4.4, docs/research/midway-mk/README.md:297–323.
 //!    Zeus comparison, docs/research/midway-zeus/README.md:562–595.
+//! 3. docs/research/midway-zeus/README.md:562–631, MAME
+//!    163c0f30944484b8689670514e2d4e06ffbf1f40,
+//!    src/mame/shared/dcs.cpp:954–1044,1456–1658.
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
 extern crate alloc;
+mod stereo;
 use alloc::sync::Arc;
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError, Stateful};
 
@@ -63,6 +76,7 @@ mod tests;
 pub enum Variant {
     Dcs2K,
     Dcs8K,
+    Dcs2Rom,
 }
 
 pub const INPUT_EMPTY: u16 = 1 << 11;
@@ -118,6 +132,7 @@ pub struct DcsBoard {
 impl Variant {
     const fn ram_bytes(self) -> usize {
         match self {
+            Self::Dcs2Rom => stereo::BYTES,
             Self::Dcs2K => 2048 * 3,
             Self::Dcs8K => 6144 * 3 + 2048 * 2,
         }
@@ -143,6 +158,9 @@ impl DcsBoard {
     pub fn reset_line(&mut self, asserted: bool) {
         if asserted {
             self.state = State::power_on();
+            if self.variant == Variant::Dcs2Rom {
+                self.clear_controls();
+            }
         }
         self.state.reset = asserted;
     }
@@ -176,6 +194,10 @@ impl DcsBoard {
         let output = if self.output_full() { 0 } else { OUTPUT_EMPTY };
         input | output
     }
+    #[must_use]
+    pub const fn peek_reply(&self) -> Option<u16> {
+        self.state.reply
+    }
     pub fn take_reply(&mut self) -> Option<u16> {
         self.state.reply.take()
     }
@@ -194,12 +216,16 @@ impl DcsBoard {
     }
     #[must_use]
     pub fn boot_rom_read(&self, offset: u16) -> u8 {
+        if self.variant == Variant::Dcs2Rom {
+            return self.stereo_rom(4096, offset & 0xfff).to_le_bytes()[0];
+        }
         self.rom_word(offset).to_le_bytes()[0]
     }
 
     fn ram_offset(&self, address: u16) -> usize {
         let a = usize::from(address);
         match self.variant {
+            Variant::Dcs2Rom => unreachable!(),
             Variant::Dcs2K => (a & 0x7ff) * 3,
             Variant::Dcs8K if a < 0x800 => 6144 * 3 + a * 2,
             Variant::Dcs8K => (a - 0x800) * 3,
@@ -217,6 +243,7 @@ impl DcsBoard {
 
     fn latch(&self, a: u16) -> bool {
         match self.variant {
+            Variant::Dcs2Rom => false,
             Variant::Dcs2K => (0x3400..=0x37ff).contains(&a),
             Variant::Dcs8K => (0x3400..=0x3403).contains(&a),
         }
@@ -227,6 +254,9 @@ impl DcsBoard {
     /// Inspect a bus word without acknowledging a command.
     #[must_use]
     pub fn peek_dm(&self, address: u16) -> u16 {
+        if self.variant == Variant::Dcs2Rom {
+            return self.stereo_dm(address & 0x3fff);
+        }
         match address & 0x3fff {
             a @ 0..=0x1fff => self.pair(self.ram_offset(a)),
             a @ 0x2000..=0x2fff => self.rom_word(a),
@@ -246,6 +276,10 @@ impl DcsBoard {
             return;
         }
         let a = address & 0x3fff;
+        if self.variant == Variant::Dcs2Rom {
+            self.stereo_write_dm(a, value);
+            return;
+        }
         if a < 0x2000 {
             self.store(self.ram_offset(a), &value.to_be_bytes());
         } else if a == 0x3000 || (self.variant == Variant::Dcs2K && (0x3000..=0x33ff).contains(&a))
@@ -258,6 +292,9 @@ impl DcsBoard {
 
     #[must_use]
     pub fn peek_pm(&self, address: u16) -> u32 {
+        if self.variant == Variant::Dcs2Rom {
+            return self.stereo_pm(address & 0x3fff);
+        }
         let a = address & 0x3fff;
         if (0x800..=0x1fff).contains(&a) {
             let i = self.ram_offset(a);
@@ -280,6 +317,10 @@ impl DcsBoard {
             return;
         }
         let a = address & 0x3fff;
+        if self.variant == Variant::Dcs2Rom {
+            self.stereo_write_pm(a, value);
+            return;
+        }
         let [_, hi, lo, px] = value.to_be_bytes();
         if (0x800..=0x1fff).contains(&a) {
             self.store(self.ram_offset(a), &[hi, lo, px]);
@@ -347,8 +388,13 @@ impl Stateful for DcsBoard {
     fn load_scalars(&mut self, src: &State) {
         self.state = *src;
     }
-    fn validate(s: &State, _: &Variant) -> Result<(), StateError> {
-        if s.bank > 0x7ff
+    fn validate(s: &State, variant: &Variant) -> Result<(), StateError> {
+        let last_bank = if *variant == Variant::Dcs2Rom {
+            0x1fff
+        } else {
+            0x7ff
+        };
+        if s.bank > last_bank
             || s.head >= FIFO
             || s.count > FIFO
             || (s.reset
