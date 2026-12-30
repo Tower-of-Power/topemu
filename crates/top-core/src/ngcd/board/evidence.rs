@@ -5,8 +5,8 @@
 //! sees the same mapping. DMA has its own request-independent decode.
 
 use super::{
-    BLOCKS, CARD, CARD_LEN, Controls, FIX, Memory, PALETTE_BANK_BYTES, PCM, PROGRAM, SOUND_RAM,
-    SPRITE, SRAM, palette, upload,
+    BLOCKS, CARD_LEN, Controls, FIX, Memory, PALETTE_BANK_BYTES, PCM, PROGRAM, SOUND_RAM, SPRITE,
+    SRAM, palette, upload,
 };
 use crate::ngcd::{NgcdDebugMemory as Store, SOUND, SYSTEM_ROM_LEN};
 use top_bus::{
@@ -92,7 +92,7 @@ impl Memory {
                     PCM => Route::Low(Store::Pcm, u.index),
                     FIX => Route::Low(Store::Fix, u.index),
                     SOUND_RAM => Route::Low(Store::SoundRam, u.index),
-                    _ => unreachable!("upload target"),
+                    _ => Route::Ignored,
                 }
             }
             _ => Route::Port,

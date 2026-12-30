@@ -175,7 +175,7 @@ impl NgcdMachine {
             let time = exec.time(at);
             exec.observe(|obs| {
                 self.memory
-                    .capture(&self.controls, obs, &req, time, (data, status))
+                    .capture(&self.controls, obs, &req, time, (data, status));
             });
         }
         self.telemetry_effect(exec, &req, (data, status), nmi_mark, at);
@@ -487,7 +487,7 @@ impl<X: Exec> Bus for Port<'_, '_, X> {
             let time = self.exec.time(at);
             self.exec.observe(|obs| {
                 self.memory
-                    .capture(self.controls, obs, &req, time, (data, CycleStatus::Ok))
+                    .capture(self.controls, obs, &req, time, (data, CycleStatus::Ok));
             });
         }
         if !self.exec.stopping()
