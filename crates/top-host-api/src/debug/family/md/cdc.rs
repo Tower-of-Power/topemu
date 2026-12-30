@@ -249,7 +249,7 @@ pub struct MdCdcProvenance {
     /// Losses after which the ring contents had to be treated as unknown.
     pub gaps: u64,
     /// Overlay segment of `generations`. `None` without an active physical
-    /// CDL at this cut.
+    /// CDL at this cut. A stopped capture keeps both as they were at the stop.
     pub overlays: Option<ContinuitySegment>,
     /// Ordered by transfer, then by the generation's ordinal.
     pub generations: Vec<MdCdcGeneration>,

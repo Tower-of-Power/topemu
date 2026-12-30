@@ -1301,8 +1301,16 @@ impl NativeSession<MdCd> {
 
 impl MdProbeExt for NativeSession<MdCd> {
     fn md_set_cdc_provenance(&mut self, enabled: bool) -> Result<(), DebugError> {
-        let cut = self.cut();
-        self.debugger()?.cdc.set(enabled, cut);
+        self.admit_debugger()?;
+        if enabled {
+            let cut = self.cut();
+            self.debugger()?.cdc.start(cut);
+            return Ok(());
+        }
+        let overlays = self.cd_pins().ok().map(|pins| &pins.overlays);
+        let debug = self.staging.debug.as_ref();
+        let joins = debug.and_then(|debug| debug.cdc.joins(overlays));
+        self.debugger()?.cdc.stop(joins);
         Ok(())
     }
 

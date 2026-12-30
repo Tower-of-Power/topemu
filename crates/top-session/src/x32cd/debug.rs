@@ -192,9 +192,14 @@ impl NativeSession<S32xCd> {
 impl MdProbeExt for NativeSession<S32xCd> {
     fn md_set_cdc_provenance(&mut self, enabled: bool) -> Result<(), DebugError> {
         self.admit_x32cd_debugger()?;
-        let cut = self.cut();
-        let debug = self.staging.debugger.as_mut().unwrap();
-        debug.cdc.set(enabled, cut);
+        if enabled {
+            let cut = self.cut();
+            self.staging.debugger.as_mut().unwrap().cdc.start(cut);
+            return Ok(());
+        }
+        let overlays = self.joint_pins().ok().map(|pins| &pins.overlays);
+        let joins = self.staging.debugger.as_ref().unwrap().cdc.joins(overlays);
+        self.staging.debugger.as_mut().unwrap().cdc.stop(joins);
         Ok(())
     }
 

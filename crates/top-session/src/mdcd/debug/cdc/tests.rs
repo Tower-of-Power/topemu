@@ -152,6 +152,36 @@ fn a_byte_keeps_the_sector_it_left_the_ring_with() {
 }
 
 #[test]
+fn a_new_request_keeps_the_word_that_waits_for_its_slot() {
+    let mut rig = Rig::new();
+    rig.sector(20, 0, 8);
+    rig.trigger(PRG, 0, 4);
+    rig.word(PRG, 0);
+    rig.commit(mcd::PRG, 0x100, false);
+    rig.word(PRG, 2);
+    rig.trigger(PRG, 4, 2);
+    rig.commit(mcd::PRG, 0x102, false);
+    rig.word(PRG, 4);
+    rig.commit(mcd::PRG, 0x104, false);
+    let view = rig.settle();
+    assert_eq!(sources(&view), [Some((20, 0, 4)), Some((20, 4, 2))]);
+    let ids: Vec<_> = view
+        .transfers
+        .iter()
+        .map(|row| row.request.unwrap().id)
+        .collect();
+    assert_eq!(ids, [1, 2]);
+
+    // An abort discards it.
+    rig.word(PRG, 6);
+    let at = rig.at();
+    rig.push(CdcEvent::Abort { at });
+    rig.commit(mcd::PRG, 0x106, false);
+    let row = rig.settle().transfers[2];
+    assert_eq!((row.request, row.ring, row.source), (None, None, None));
+}
+
+#[test]
 fn wave_ram_takes_bytes_and_the_ports_take_words() {
     let mut rig = Rig::new();
     rig.sector(20, 0, 16);
@@ -303,7 +333,7 @@ fn segments_never_repeat_and_a_frozen_history_stays() {
     rig.sector(20, 0, 4);
     let first = rig.settle();
     let cut = first.cut;
-    rig.recorder.stop();
+    rig.recorder.stop(None);
     assert!(!rig.recorder.running() && rig.recorder.begin(cut).is_none());
     let later = Time::drive(cut.edge + 100);
     let frozen = rig.recorder.view(later, None).unwrap();
@@ -314,7 +344,7 @@ fn segments_never_repeat_and_a_frozen_history_stays() {
             ..first.clone()
         }
     );
-    rig.recorder.set(true, later);
+    rig.recorder.start(later);
     let fresh = rig.recorder.view(later, None).unwrap();
     assert!(fresh.sectors.is_empty() && fresh.segment > first.segment);
     // A field ran without the observer.
@@ -327,7 +357,7 @@ fn segments_never_repeat_and_a_frozen_history_stays() {
     rig.recorder.retain(resumed, pass);
     let after = rig.recorder.view(resumed, None).unwrap();
     assert!(after.segment > fresh.segment);
-    rig.recorder.stop();
+    rig.recorder.stop(None);
     rig.recorder.reset_timeline(resumed);
     assert_eq!(
         rig.recorder.view(resumed, None),

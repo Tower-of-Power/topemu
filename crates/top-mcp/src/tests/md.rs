@@ -1050,6 +1050,19 @@ fn an_explicit_window_maps_one_retained_installation() {
         let refused = call(&mut server, "disasm.analyze", window(outside)).unwrap_err();
         assert!(refused.contains("image bounds"), "{refused}");
     }
+    let entry = |offset: u32| {
+        let mut args = window(0x200);
+        args["entry_points"] = json!([{
+            "producer":1, "store":3, "generation":old["generation"], "offset":offset,
+        }]);
+        args
+    };
+    let seeded = call(&mut server, "disasm.analyze", entry(0x200)).unwrap();
+    assert_eq!(seeded["stats"]["seeds_accepted"], 1, "{seeded}");
+    for outside in [0x1fe, 0x202] {
+        let refused = call(&mut server, "disasm.analyze", entry(outside)).unwrap_err();
+        assert!(refused.contains("image bounds"), "{refused}");
+    }
 }
 
 #[test]

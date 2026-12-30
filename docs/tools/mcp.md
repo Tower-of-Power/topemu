@@ -1856,6 +1856,8 @@ begins another `segment` with empty lists. A reset or a disc change belongs
 to the same timeline and the history continues through it. Only the retained
 pass of a frame is recorded. The recorder is separate from `cdl.start`, does
 not change the machine or its savestates, and integrity mode refuses it.
+A refused request leaves the capture as it was. `cursor` and `generation`
+select rows of an existing history, so `start` does not take them.
 
 `stream: "transfers"` (the default) lists what left the ring, oldest first:
 
@@ -1884,7 +1886,8 @@ subheader, and the raw `status` and `control` registers.
 
 Filters combine: `kind`, `store` with `start`/`end`, `lba_start`/`lba_end`,
 and `segment` with `generation` as returned by `mcd.overlays`. Every end is
-exclusive. The sector stream takes only the LBA range. `limit` is 1 to 128
+exclusive. LBAs are signed: the pregap is negative, and frame 149 is `-1`.
+The sector stream takes only the LBA range. `limit` is 1 to 128
 (default 64). Pass `page.next` back as `cursor` until it is null. A cursor
 from another segment is refused.
 
@@ -1899,7 +1902,8 @@ bytes that nothing has replaced since. Each DMA word is one installation,
 and the overlay history keeps 96 in total, so a longer transfer lists only
 its retained tail. Fetches from RAM that no observed write filled use the
 same history. `cdl.start {"cpu":"m68k"}` leaves out those of the Sub 68000
-and still records the DMA.
+and still records the DMA. A stop also freezes this join, so it no longer
+follows the overlay history.
 
 #### Exact 32X CD physical coverage
 
@@ -2231,7 +2235,8 @@ facts intact. Optional `windows` (`producer`, `store`, `generation`,
 declare explicit linear mapping windows; flat unbanked mappings agreed upon by
 observed instructions are synthesized automatically when omitted. On MD-family
 boards a window can also map one retained installation of `mcd.overlays`, and
-must stay inside its bytes. A static branch that leaves its installation is not
+must stay inside its bytes. The same limit applies to an entry point there.
+A static branch that leaves its installation is not
 followed into another one, and reports an `unmapped` loss. Optional
 `entry_points` take `{producer, store, generation, offset, logical?, mapping_revision?}`.
 Each successful run advances `analysis_revision` monotonically (starting at 1),

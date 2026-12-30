@@ -80,8 +80,17 @@ struct Taken {
 struct Delivery {
     at: Time,
     kind: Kind,
+    request: Option<MdCdcRequest>,
     taken: Option<Taken>,
     destination: Option<MdCdcDestination>,
+}
+
+/// A complete word or PCM byte, in transfer order, that waits for its host
+/// read or gate DMA slot. The next request can arrive before it leaves.
+#[derive(Clone, Copy, Default)]
+struct Latch {
+    bytes: [Option<Taken>; 2],
+    request: Option<MdCdcRequest>,
 }
 
 struct Replay {
@@ -89,8 +98,7 @@ struct Replay {
     fifo: VecDeque<Taken>,
     /// First byte of a word still in the gate.
     pair: Option<Taken>,
-    /// Complete word or PCM byte, in transfer order.
-    latch: [Option<Taken>; 2],
+    latch: Latch,
     requests: u64,
     request: Option<MdCdcRequest>,
     /// The next delivery starts a new row whatever its addresses.
@@ -111,12 +119,7 @@ fn push_bounded<T>(rows: &mut VecDeque<T>, row: T, limit: usize) {
 }
 
 /// Whether `next` continues the last row.
-fn extends(
-    last: &MdCdcTransfer,
-    next: &Delivery,
-    request: Option<&MdCdcRequest>,
-    source: Option<MdCdcSource>,
-) -> bool {
+fn extends(last: &MdCdcTransfer, next: &Delivery, source: Option<MdCdcSource>) -> bool {
     let index = last.bytes;
     let ring = match (last.ring, next.taken) {
         (Some(start), Some(taken)) => u32::from(start) + index == u32::from(taken.ring),
@@ -137,7 +140,7 @@ fn extends(
         (None, None) => true,
         _ => false,
     };
-    last.kind == next.kind && last.request.as_ref() == request && ring && source && destination
+    last.kind == next.kind && last.request == next.request && ring && source && destination
 }
 
 impl Replay {
@@ -146,7 +149,7 @@ impl Replay {
             owners: vec![None; usize::from(RING) + 1].into_boxed_slice(),
             fifo: VecDeque::new(),
             pair: None,
-            latch: [None; 2],
+            latch: Latch::default(),
             requests: 0,
             request: None,
             split: false,
@@ -176,7 +179,7 @@ impl Replay {
     fn release(&mut self) {
         self.fifo.clear();
         self.pair = None;
-        self.latch = [None; 2];
+        self.latch = Latch::default();
         self.request = None;
         self.split = true;
     }
@@ -216,7 +219,9 @@ impl Replay {
             CdcEvent::Trigger {
                 at, ring, length, ..
             } => {
-                self.release();
+                // A staged word keeps its slot, see `top_mcd::cdc`.
+                self.fifo.clear();
+                self.pair = None;
                 self.requests += 1;
                 self.request = Some(MdCdcRequest {
                     id: self.requests,
@@ -242,10 +247,12 @@ impl Replay {
             } => self.commit(at, store, offset, interleaved),
             CdcEvent::HostRead { at, main } => {
                 let kind = if main { Kind::MainHost } else { Kind::SubHost };
-                for taken in core::mem::take(&mut self.latch) {
+                let Latch { bytes, request } = core::mem::take(&mut self.latch);
+                for taken in bytes {
                     self.deliver(&Delivery {
                         at,
                         kind,
+                        request,
                         taken,
                         destination: None,
                     });
@@ -322,11 +329,16 @@ impl Replay {
         };
         if !latched {
             self.pair = Some(taken);
-        } else if destination == 4 {
-            self.latch = [Some(taken), None];
-        } else {
-            self.latch = [self.pair.take(), Some(taken)];
+            return;
         }
+        self.latch = Latch {
+            bytes: if destination == 4 {
+                [Some(taken), None]
+            } else {
+                [self.pair.take(), Some(taken)]
+            },
+            request: self.request,
+        };
     }
 
     fn commit(&mut self, at: Time, store: StoreId, offset: u32, interleaved: bool) {
@@ -336,10 +348,11 @@ impl Replay {
             _ => (Kind::PcmDma, 1),
         };
         let latch = core::mem::take(&mut self.latch);
-        for (taken, start) in latch.into_iter().zip(offset..offset + bytes) {
+        for (taken, start) in latch.bytes.into_iter().zip(offset..offset + bytes) {
             self.deliver(&Delivery {
                 at,
                 kind,
+                request: latch.request,
                 taken,
                 destination: Some(MdCdcDestination {
                     store,
@@ -353,11 +366,10 @@ impl Replay {
     fn deliver(&mut self, next: &Delivery) {
         let source = next.taken.and_then(|taken| taken.owner);
         let split = core::mem::take(&mut self.split);
-        let request = self.request;
         if let Some(last) = self
             .transfers
             .back_mut()
-            .filter(|last| !split && extends(last, next, request.as_ref(), source))
+            .filter(|last| !split && extends(last, next, source))
         {
             last.bytes += 1;
             last.last = next.at;
@@ -366,7 +378,7 @@ impl Replay {
         let row = MdCdcTransfer {
             seq: self.next_transfer,
             kind: next.kind,
-            request,
+            request: next.request,
             first: next.at,
             last: next.at,
             bytes: 1,
@@ -407,7 +419,8 @@ impl Replay {
                         (index < row.bytes).then_some((index, at))
                     })
                 };
-                let (Some((offset, start)), Some((_, last))) = (bytes().next(), bytes().last())
+                let (Some((offset, start)), Some((_, last))) =
+                    (bytes().next(), bytes().next_back())
                 else {
                     continue;
                 };
@@ -431,12 +444,17 @@ impl Replay {
     }
 }
 
+/// Overlay segment and generations of a history. `None` without overlays.
+pub(crate) type Joins = Option<(ContinuitySegment, Vec<MdCdcGeneration>)>;
+
 struct Log {
     running: bool,
     /// Where the history ends.
     through: Time,
     /// Idle between runs. The observer holds it during one.
     pass: Option<Box<Pass>>,
+    /// Taken by the stop. The live overlays move on after it.
+    joins: Joins,
     replay: Replay,
 }
 
@@ -456,6 +474,7 @@ impl Recorder {
             running: true,
             through: cut,
             pass: Some(Box::new(Pass::new(EVENTS))),
+            joins: None,
             replay: Replay::new(),
         });
     }
@@ -464,18 +483,22 @@ impl Recorder {
         self.log.as_ref().is_some_and(|log| log.running)
     }
 
-    pub(crate) fn stop(&mut self) {
-        if let Some(log) = &mut self.log {
-            log.running = false;
-            log.pass = None;
+    /// The generations of a running history in `overlays`, or those a stopped
+    /// one kept.
+    pub(crate) fn joins(&self, overlays: Option<&MdOverlays>) -> Joins {
+        let log = self.log.as_ref()?;
+        if !log.running {
+            return log.joins.clone();
         }
+        overlays.map(|history| (history.segment, log.replay.generations(history)))
     }
 
-    pub(crate) fn set(&mut self, enabled: bool, cut: Time) {
-        if enabled {
-            self.start(cut);
-        } else {
-            self.stop();
+    /// Freeze a running history with its `joins`. A stopped one keeps its own.
+    pub(crate) fn stop(&mut self, joins: Joins) {
+        if let Some(log) = self.log.as_mut().filter(|log| log.running) {
+            log.running = false;
+            log.pass = None;
+            log.joins = joins;
         }
     }
 
@@ -521,6 +544,7 @@ impl Recorder {
             return Err(DebugError::Unavailable);
         }
         let replay = &log.replay;
+        let (overlays, generations) = self.joins(overlays).unzip();
         Ok(MdCdcProvenance {
             segment: ContinuitySegment(self.segment),
             cut: log.through,
@@ -531,8 +555,8 @@ impl Recorder {
             transfers_evicted: replay.next_transfer - replay.transfers.len() as u64,
             dropped: replay.dropped,
             gaps: replay.gaps,
-            overlays: overlays.map(|history| history.segment),
-            generations: overlays.map_or_else(Vec::new, |history| replay.generations(history)),
+            overlays,
+            generations: generations.unwrap_or_default(),
         })
     }
 }

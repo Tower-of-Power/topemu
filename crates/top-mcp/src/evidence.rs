@@ -2038,10 +2038,10 @@ fn parse_v2_seeds(args: &Args, prefix: &Prefix) -> Result<Vec<Seed>> {
         if !prefix.planes.contains(&EvidencePlane { producer, store }) {
             return Err(ToolError::new("Unsupported plane in `entry_points`."));
         }
-        let image = prefix
-            .image(store, generation)
+        let (start, len) = prefix
+            .mapped_extent(store, generation)
             .ok_or_else(|| ToolError::new("Unselected image generation in `entry_points`."))?;
-        if offset >= image.bytes.len() as u64 {
+        if offset < start || offset - start >= len {
             return Err(ToolError::new("Entry point offset exceeds image bounds."));
         }
         let logical = logical_val
@@ -2315,7 +2315,7 @@ fn analysis_summary_json(
 }
 
 // A caller may supply a logical alias for a revision absent from the
-// capture. Only caller seeds in full images can establish a flat mapping.
+// capture. Only caller seeds can establish a flat mapping.
 // Keep the gap containing each seed bounded by any known windows.
 fn add_seed_windows(prefix: &Prefix, seeds: &[Seed], windows: &mut Vec<MappingWindow>) {
     if seeds.is_empty() {

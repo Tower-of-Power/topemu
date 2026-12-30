@@ -7,11 +7,17 @@ use std::ops::Range;
 use serde_json::{Value, json};
 use top_host_api::{
     DebugError, FamilyCommand, MD_CDC_RING_BYTES, MdCdcBlock, MdCdcFormat, MdCdcGeneration,
-    MdCdcProvenance, MdCdcSector, MdCdcTransfer, MdCdcTransferKind, MdCommand, WorkspaceCommand,
+    MdCdcProvenance, MdCdcSector, MdCdcTransfer, MdCdcTransferKind, MdCommand, Probe,
+    WorkspaceCommand,
     evidence::{OccurrenceId, StoreId},
 };
 
-use crate::{Result, Server, ToolError, args::Args, provenance::cut_json, server::Output};
+use crate::{
+    Result, Server, ToolError,
+    args::Args,
+    provenance::{cut_json, decimal_str},
+    server::Output,
+};
 
 /// Generation runs listed for one transfer.
 const RUNS: usize = 16;
@@ -21,12 +27,15 @@ struct Filter {
     kind: Option<MdCdcTransferKind>,
     store: Option<StoreId>,
     range: Option<Range<u64>>,
-    lba: Option<Range<u64>>,
+    lba: Option<Range<i64>>,
     generation: Option<OccurrenceId>,
 }
 
-fn range(args: &Args, first: &str, end: &str) -> Result<Option<Range<u64>>> {
-    match (args.int(first), args.int(end)) {
+fn range<T: PartialOrd>(
+    [first, end]: [&str; 2],
+    value: impl Fn(&str) -> Option<T>,
+) -> Result<Option<Range<T>>> {
+    match (value(first), value(end)) {
         (None, None) => Ok(None),
         (Some(first), Some(end)) if first < end => Ok(Some(first..end)),
         _ => Err(ToolError(format!(
@@ -55,7 +64,7 @@ impl Filter {
             .map(|id| u16::try_from(id).map(StoreId))
             .transpose()
             .map_err(|_| ToolError::new("Expected a 16-bit store ID."))?;
-        let range_bytes = range(args, "start", "end")?;
+        let range_bytes = range(["start", "end"], |name| args.int(name))?;
         if range_bytes.is_some() && store.is_none() {
             return Err(ToolError::new("Select the store of start and end."));
         }
@@ -63,16 +72,15 @@ impl Filter {
             kind,
             store,
             range: range_bytes,
-            lba: range(args, "lba_start", "lba_end")?,
+            lba: range(["lba_start", "lba_end"], |name| args.signed(name))?,
             generation: crate::ngcd::selection(args)?,
         })
     }
 
     fn lba(&self, lba: Option<i32>) -> bool {
-        self.lba.as_ref().is_none_or(|range| {
-            lba.and_then(|lba| u64::try_from(lba).ok())
-                .is_some_and(|lba| range.contains(&lba))
-        })
+        self.lba
+            .as_ref()
+            .is_none_or(|range| lba.is_some_and(|lba| range.contains(&i64::from(lba))))
     }
 
     fn transfer(&self, row: &MdCdcTransfer, view: &MdCdcProvenance) -> bool {
@@ -230,7 +238,7 @@ fn transfer_json(
             "offset": source.offset,
             "end": u32::from(source.offset) + row.bytes,
         })),
-        "destination": row.destination.filter(|_| row.bytes != 0).map(|to| json!({
+        "destination": row.destination.map(|to| json!({
             "store": to.store.0,
             "start": to.start,
             "end": to.offset(row.bytes - 1) + 1,
@@ -263,11 +271,20 @@ fn page<T>(
     Ok((records, next))
 }
 
-fn control(args: &Args) -> Result<Option<MdCommand>> {
+fn cursor(text: &str) -> Result<(u64, u64)> {
+    let parse = || {
+        let (segment, seq) = text.split_once(':')?;
+        Some((decimal_str(segment).ok()?, decimal_str(seq).ok()?))
+    };
+    parse().ok_or_else(|| ToolError::new("Invalid CDC cursor."))
+}
+
+/// Whether to start or stop, or `None` for a plain view.
+fn control(args: &Args) -> Result<Option<bool>> {
     match args.text("action") {
         None | Some("view") => Ok(None),
-        Some("start") => Ok(Some(MdCommand::CdcProvenance(true))),
-        Some("stop") => Ok(Some(MdCommand::CdcProvenance(false))),
+        Some("start") => Ok(Some(true)),
+        Some("stop") => Ok(Some(false)),
         Some(_) => Err(ToolError::new("Expected view, start or stop.")),
     }
 }
@@ -343,27 +360,45 @@ fn view_json(
     }))
 }
 
+fn history(probe: &dyn Probe) -> Result<MdCdcProvenance> {
+    let view = probe
+        .md_ext()
+        .ok_or(DebugError::Unsupported)?
+        .md_cdc_provenance();
+    if view == Err(DebugError::Unavailable) {
+        return Err(ToolError::new(
+            "No CDC history reaches this cut. Capture one with action=start.",
+        ));
+    }
+    Ok(view?)
+}
+
 pub(crate) fn provenance(server: &mut Server, args: &Args) -> Result<Output> {
     let command = control(args)?;
     let sectors = sector_stream(args)?;
     let filter = Filter::parse(args)?;
-    let cursor = args.text("cursor").map(crate::md::dma_cursor).transpose()?;
+    let cursor = args.text("cursor").map(cursor).transpose()?;
+    // Both select rows of a history that exists.
+    let selects = cursor.is_some() || filter.generation.is_some();
+    if command == Some(true) && selects {
+        return Err(ToolError::new(
+            "A start opens an empty history. Omit cursor, segment and generation.",
+        ));
+    }
     let limit = usize::try_from(args.count("limit", 64, 128)?)
         .map_err(|_| ToolError::new("Invalid CDC limit."))?;
     let result = server.session()?.probe(move |probe| {
-        if let Some(command) = command {
-            WorkspaceCommand::Family(FamilyCommand::Md(command)).apply(probe)?;
+        let page = |view: &MdCdcProvenance| view_json(view, &filter, sectors, cursor, limit);
+        if let Some(enabled) = command {
+            // A stop keeps the rows, so a selection that fails now would also
+            // fail after it. Refuse it while the capture still runs.
+            if selects {
+                page(&history(probe)?)?;
+            }
+            let command = FamilyCommand::Md(MdCommand::CdcProvenance(enabled));
+            WorkspaceCommand::Family(command).apply(probe)?;
         }
-        let view = probe
-            .md_ext()
-            .ok_or(DebugError::Unsupported)?
-            .md_cdc_provenance();
-        if view == Err(DebugError::Unavailable) {
-            return Err(ToolError::new(
-                "No CDC history reaches this cut. Capture one with action=start.",
-            ));
-        }
-        view_json(&view?, &filter, sectors, cursor, limit)
+        page(&history(probe)?)
     })?;
     Ok(result.into())
 }

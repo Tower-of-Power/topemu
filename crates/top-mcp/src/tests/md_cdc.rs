@@ -143,6 +143,11 @@ fn both_boards_page_filter_and_join_disc_transfers() {
             // The other bank of split Word RAM is between the bytes.
             (json!({"store":14,"start":0x404,"end":0x406}), vec![]),
             (json!({"lba_start":17,"lba_end":18}), vec!["2"]),
+            (json!({"lba_start":-150,"lba_end":0}), vec![]),
+            (
+                json!({"lba_start":"-1","lba_end":18, "store":14}),
+                vec!["1", "2", "6"],
+            ),
         ] {
             assert_eq!(select(&mut server, filter.clone()), wanted, "{filter}");
         }
@@ -171,6 +176,17 @@ fn sectors_report_validity_and_a_stop_freezes_the_history() {
     assert_eq!(rows(&page)[0]["block"]["header"], "00021601");
 
     let first = call(&mut server, TOOL, json!({"limit":1})).unwrap();
+    for bad in [
+        json!({"action":"start", "cursor":first["page"]["next"]}),
+        json!({"action":"start", "segment":"1", "generation":"1"}),
+        json!({"action":"stop", "cursor":"0:1"}),
+        json!({"action":"stop", "segment":"99", "generation":"1"}),
+        json!({"action":"stop", "limit":0}),
+    ] {
+        assert!(call(&mut server, TOOL, bad.clone()).is_err(), "{bad}");
+        let after = call(&mut server, TOOL, json!({"limit":1})).unwrap();
+        assert_eq!(after, first, "{bad}");
+    }
     let cursor = first["page"]["next"].clone();
     let frozen = call(&mut server, TOOL, json!({"action":"stop"})).unwrap();
     assert_eq!(frozen["running"], false);
@@ -186,13 +202,17 @@ fn sectors_report_validity_and_a_stop_freezes_the_history() {
         json!({"start":0, "end":4}),
         json!({"store":14, "start":4}),
         json!({"lba_start":4, "lba_end":4}),
+        json!({"lba_start":-1, "lba_end":-2}),
         json!({"generation":"1"}),
         json!({"stream":"sectors", "store":14}),
         json!({"limit":0}),
         json!({"limit":129}),
-        json!({"cursor":"nowhere"}),
     ] {
         assert!(call(&mut server, TOOL, bad.clone()).is_err(), "{bad}");
+    }
+    for bad in ["nowhere", "1:x"] {
+        let refused = call(&mut server, TOOL, json!({"cursor":bad})).unwrap_err();
+        assert!(refused.contains("Invalid CDC cursor"), "{refused}");
     }
 
     let fresh = call(&mut server, TOOL, json!({"action":"start"})).unwrap();

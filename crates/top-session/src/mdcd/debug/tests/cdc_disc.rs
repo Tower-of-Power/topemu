@@ -94,6 +94,24 @@ fn ram_dma_joins_the_generation_it_installed() {
     finish(&mut session);
     let view = check(&session);
     fixture::check_generations(&view, &session.md_overlays().unwrap());
+
+    // The stop keeps the generations. A later overlay capture has others.
+    session.md_set_cdc_provenance(false).unwrap();
+    let frozen = MdCdcProvenance {
+        running: false,
+        ..view
+    };
+    assert_eq!(history(&session), frozen);
+    session.set_cdl_logging(None).unwrap();
+    assert_eq!(history(&session), frozen);
+    session.set_cdl_logging(Some(CdlConfig { cpus })).unwrap();
+    assert!(run(&mut session).is_none());
+    assert_ne!(
+        Some(session.md_overlays().unwrap().segment),
+        frozen.overlays
+    );
+    session.md_set_cdc_provenance(false).unwrap();
+    assert_eq!(history(&session), frozen);
 }
 
 #[test]
