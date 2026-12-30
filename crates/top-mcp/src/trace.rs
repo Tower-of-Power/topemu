@@ -235,21 +235,34 @@ fn describe(probe: &dyn Probe, cpus: &[Cpu], entry: &TraceEntry) -> Value {
     })
 }
 
-fn trace_label(
-    symbols: &top_probe::symbols::QualifiedSymbols,
-    window: Option<top_host_api::evidence::LocationScope>,
-    pc: u32,
-) -> Value {
-    let binding = window
-        .and_then(|w| w.at(u64::from(pc)))
-        .and_then(|at| symbols.resolve(at));
-    binding.map_or(Value::Null, |(label, offset)| {
-        if offset == 0 {
-            label.name.as_ref().into()
-        } else {
-            format!("{}+0x{offset:x}", label.name).into()
+fn trace_names(
+    row: &mut Value,
+    probe: &dyn Probe,
+    entry: &TraceEntry,
+    contexts: &ContextDictionary,
+    symbols: &crate::symbols::Table,
+    md: Option<&crate::md_annotations::TraceNames>,
+) {
+    let at = if let Some(md) = md {
+        let (window, refs) = md.references(probe, entry);
+        if md.annotate() {
+            row["annotations"] = crate::md_annotations::annotations(&symbols.names, &refs);
         }
-    })
+        window.and_then(|scope| scope.at(u64::from(entry.pc)))
+    } else {
+        entry
+            .context
+            .and_then(|key| contexts.get(key))
+            .filter(|m| symbols.accepts(m) && m.scope.cpu() == Some(entry.source))
+            .and_then(|m| m.scope.at(u64::from(entry.pc)))
+    };
+    if let Some(at) = at {
+        let name = symbols
+            .names
+            .resolve(at)
+            .and_then(|(label, delta)| Some((label.name.to_string(), u32::try_from(delta).ok()?)));
+        row["label"] = json!(label(name.as_ref()));
+    }
 }
 
 pub(crate) fn get(server: &mut Server, args: &Args) -> Result<Output> {
@@ -266,16 +279,7 @@ pub(crate) fn get(server: &mut Server, args: &Args) -> Result<Output> {
     let md = args.flag("md_annotations", false);
     let symbols = session.symbols.clone();
     let value = session.probe(move |probe| {
-        let board = md
-            .then(|| crate::md_annotations::board(probe))
-            .transpose()?;
-        if scope.is_some() && probe.md_ext().is_none() {
-            return Err(ToolError::new("Scoped trace labels require an MD session."));
-        }
-        let mut windows = crate::md_annotations::Windows::new(&symbols.names);
-        if board.is_some_and(|board| board.mars) {
-            windows.capture_sh(probe);
-        }
+        let names = crate::md_annotations::TraceNames::new(probe, &symbols, md, scope)?;
         let log = probe.trace_log()?;
         if log.config.is_none() {
             return Err(ToolError::new(
@@ -316,25 +320,14 @@ pub(crate) fn get(server: &mut Server, args: &Args) -> Result<Output> {
             .map(|entry| {
                 let mut row = describe(probe, &cpus, entry);
                 annotate(&mut row, entry.context, &log.contexts);
-                if probe.md_ext().is_some() && (md || scope.is_some() || symbols.revision != 0) {
-                    let (window, refs) =
-                        crate::md_annotations::traced(probe, entry, &windows, board, scope);
-                    row["label"] = trace_label(&symbols.names, window, entry.pc);
-                    if md {
-                        row["annotations"] =
-                            crate::md_annotations::annotations(&symbols.names, &refs);
-                    }
-                } else if let Some(at) = entry
-                    .context
-                    .and_then(|key| log.contexts.get(key))
-                    .filter(|m| symbols.accepts(m) && m.scope.cpu() == Some(entry.source))
-                    .and_then(|m| m.scope.at(u64::from(entry.pc)))
-                {
-                    let name = symbols.names.resolve(at).and_then(|(label, delta)| {
-                        Some((label.name.to_string(), u32::try_from(delta).ok()?))
-                    });
-                    row["label"] = json!(label(name.as_ref()));
-                }
+                trace_names(
+                    &mut row,
+                    probe,
+                    entry,
+                    &log.contexts,
+                    &symbols,
+                    names.as_ref(),
+                );
                 row
             })
             .collect();

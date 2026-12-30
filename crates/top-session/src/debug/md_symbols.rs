@@ -165,8 +165,8 @@ pub(crate) fn scope(
 pub(crate) fn trace_byte(
     board: Board,
     entry: &top_host_api::TraceEntry,
-    lane: Option<Byte>,
-) -> Option<(StoreId, u32)> {
+    lane: Option<super::md_evidence::Opcode>,
+) -> Option<top_host_api::MdTraceByte> {
     let pc = entry.pc;
     let fixed = match (entry.source, pc) {
         (M68K, 0xe0_0000..=0xff_ffff) => Byte::Storage(mars::WORK, pc & 0xffff),
@@ -175,12 +175,17 @@ pub(crate) fn trace_byte(
         (SH_MASTER | SH_SLAVE, _) if (0x0600_0000..0x0800_0000).contains(&(pc & !0x2000_0000)) => {
             Byte::Storage(mars::SDRAM, pc & 0x3_ffff)
         }
-        _ => lane?,
+        _ => lane?.0,
     };
     // Adapter page reads through the MD bridge carry Unknown in the
     // observer. Only the SH pair can supply raw adapter storage here.
-    storage(combined(
+    let (store, offset) = storage(combined(
         fixed,
         board.cd && board.mars && !matches!(entry.source, SH_MASTER | SH_SLAVE),
-    ))
+    ))?;
+    Some(top_host_api::MdTraceByte {
+        store,
+        offset,
+        word_view: lane.and_then(|(_, view)| view),
+    })
 }

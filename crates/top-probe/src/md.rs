@@ -10,14 +10,14 @@
 //!    inferred from a later stop or used to manufacture execution evidence.
 //!
 //! References and confidence (official unless marked):
-//! - Motorola M68000 User's Manual, exception vector assignment table.
+//! - Motorola `M68000` User's Manual, exception vector assignment table.
 //! - MD bus: `crates/top-md/src/decode.rs:36-112` (consensus for aliases,
 //!   single-source for debug ports and TMSS decode).
 //! - CD: `crates/top-mcd/src/gate.rs:1069-1191`, `crates/top-mcd/src/cdc.rs:305-362`,
 //!   `crates/top-mcd/src/cdd.rs:480-526`, `crates/top-mcd/src/graphics.rs:562-594`,
 //!   `crates/top-core/src/mcd/pcm.rs:27-39`.
 //! - 32X: `crates/top-core/src/x32/map.rs:20-40,132-182`,
-//!   `crates/top-core/src/x32/video.rs:569-578`. SH7604 peripheral map:
+//!   `crates/top-core/src/x32/video.rs:569-578`. `SH7604` peripheral map:
 //!   `crates/top-sh7604/src/peripherals.rs:1050-1114`,
 //!   `crates/top-sh7604/src/dma.rs:196-230`.
 

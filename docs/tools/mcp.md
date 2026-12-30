@@ -266,7 +266,7 @@ session.close      {"session":"ref"}
 | --- | --- |
 | Session | `session.open`, `session.close`, `session.load_rom`, `session.list`, `session.select`, `session.info`, `session.options`, `session.reset`, `session.set_option`, `session.shutdown`, `session.load_module` (does nothing) |
 | Time | `run.step_frames`, `run.step_until`, `run.step`, `run.step_device`, `run.status`, `run.stop` (returns the status), `run.start` (refused) |
-| Symbols | `symbols.load`, `symbols.export` |
+| Symbols | `symbols.scope`, `symbols.load`, `symbols.export` |
 | Processors | `cpu.list`, `cpu.registers`, `cpu.write_registers`, `cpu.read_memory`, `cpu.write_memory`, `cpu.disassemble` |
 | Memory | `mem.spaces`, `mem.read`, `mem.write`, `memory.list`, `memory.read`, `memory.write`, `memory.track_writers`, `memory.last_writer` |
 | Transfer provenance | `provenance.control`, `provenance.query`, `provenance.chain` |
@@ -996,6 +996,54 @@ the array to start at `offset`. The `rows` give pc, hex and instruction.
 The `gaps` give offset, length, hex and reason for bytes before the first
 entry or an incomplete instruction at a boundary. This listing makes no
 claim about which bytes executed.
+
+### MD-family windows and names
+
+Call `symbols.scope` with `cpu` and `address` to discover the current window.
+The result includes the canonical CPU, bytes per address unit in `unit`,
+and a `scope` object. Copy that object unchanged into subsequent requests.
+For example, use the returned object in place of `<scope>` below.
+
+```text
+symbols.scope   {"cpu":"m68k","address":"$80000"}
+symbols.load    {"cpu":"m68k","scope":<scope>,"format":"map","input":"80000 Entry"}
+cpu.disassemble {"cpu":"m68k","scope":<scope>,"address":"sym:Entry","count":8,"md_annotations":true}
+symbols.export  {"cpu":"m68k","scope":<scope>}
+```
+
+The debugger rechecks every field against the stopped board. Rediscover
+the window after a mapping change. An aligned window covers at most 4096
+bytes and ends before a mapping discontinuity. A 1M packed Word RAM window
+can hold just one word. Two dot pixels backed by one byte get distinct
+logical windows. Physical offsets always count bytes, including for the
+word-addressed `ssp1601`. See [CPU IDs and stores](../debug-symbols.md#scoped-md-family-imports).
+
+A live numeric disassembly automatically shows matching imported labels.
+An explicit scope guards the start address and enables `sym:name` lookup.
+Use `md_annotations: true` on `symbols.scope`, `cpu.disassemble`, `trace.get`
+or a CPU assembly listing to request `annotations`. Each annotation gives
+`site`, numeric `address`, `name` and `origin` (`user` or `builtin`). An imported
+name also carries `symbol_provenance`. For example, query `$C00004` on
+`m68k` for `VDP_CONTROL_STATUS` or `$20004012` on `sh2-master` for
+`MARS_DREQ_FIFO`. A register scope permits a user override without a device
+read. SH-2 listings can also identify the contents of backed literal pools.
+
+`trace.get` resolves imported instruction names from the CPU and captured
+opcode storage, including a prefetched word consumed after a bank switch.
+It leaves uncertain or ambiguous bindings unnamed. An optional `scope`
+limits instruction labels to that window. Operand annotations use decoded
+addresses or retained SH-2 accesses. A later live bank never supplies
+the backing of a historical operand.
+
+For a live assembly listing, use `disasm.export` with `format: "asm"` and
+either `scope` or `md_annotations: true`. The usual `cpu`, `address` and
+`count` select the listing (default 16 rows, maximum 4096). The result is
+readable text with names in comments. With neither option, the ordinary
+coverage export remains available. Version 2 `layout` and `vasm` exports
+accept `cpu` and `scope` together for a frozen physical image. They attach
+exact user labels only where the observed producer, logical address and
+physical byte agree. Reloading names invalidates scoped pagination cursors.
+The usual vasm dialect and image availability limits apply.
 
 ### Scoped symbol maps
 

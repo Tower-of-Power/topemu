@@ -63,6 +63,22 @@ fn compressed_dma(rom: &mut Vec<u8>) {
     rom.extend_from_within(0x104..0x12a);
 }
 
+fn banked_code(rom: &mut Vec<u8>) {
+    rom[4..8].copy_from_slice(&0x200_u32.to_be_bytes());
+    rom.extend_from_slice(b"SEGA SSF        ");
+    rom.resize(0x200, 0);
+    for bank in [2, 3] {
+        fixture::write(rom, 0xa1_30f3, bank, false);
+        fixture::emit(rom, &[0x4eb9, 8, 0]); // JSR $080000
+    }
+    fixture::emit(rom, &[0x4e72, 0x2700]);
+    for bank in [2, 3] {
+        rom.resize(bank * 0x8_0000, 0);
+        fixture::emit(rom, &[0x4e71, 0x4e75]); // Same bytes, different banks.
+    }
+    rom.resize(0x20_0000, 0);
+}
+
 struct DriverOpener;
 
 impl Opener for DriverOpener {
@@ -78,6 +94,8 @@ impl Opener for DriverOpener {
             rom[0x1c8..0x1ca].copy_from_slice(b"SV");
             rom[0x1ce..0x1d0].copy_from_slice(&0x0400_u16.to_be_bytes());
             fixture::emit(&mut rom, &[0x0810, 0x4321, 0x4c00, 0x0402, 0x0810]);
+        } else if request.path == std::path::Path::new("banks") {
+            banked_code(&mut rom);
         } else if request.path == std::path::Path::new("edges") {
             // MOVEA.L #$120,A0 / JSR (A0) twice / STOP
             fixture::emit(
@@ -900,4 +918,70 @@ fn svp_symbols_use_program_words_and_require_backing() {
     assert_eq!(row["instructions"][0]["label"], "Start");
     let missing = json!({"cpu":"ssp1601","address":0xfc00});
     assert!(call(&mut server, "symbols.scope", missing).is_err());
+}
+
+#[test]
+fn identical_ssf_opcodes_use_the_bank_at_fetch_even_after_remapping() {
+    let mut server = open("banks");
+    call(
+        &mut server,
+        "trace.enable",
+        json!({"cpu":"m68k","length":1024}),
+    )
+    .unwrap();
+    let mut first = None;
+    for (stop, offset, name) in [(0x208, 0x10_0000, "First"), (0x216, 0x18_0000, "Second")] {
+        let point = call(
+            &mut server,
+            "breakpoint.create",
+            json!({"cpu":"m68k","address":stop}),
+        )
+        .unwrap();
+        let run = call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+        assert_eq!(run["breakpoint_hit"]["pc"], stop);
+        call(
+            &mut server,
+            "breakpoint.delete",
+            json!({"handle":point["handle"]}),
+        )
+        .unwrap();
+        let args = json!({"cpu":"m68k","address":0x8_0000});
+        let found = call(&mut server, "symbols.scope", args).unwrap();
+        assert_eq!(found["scope"]["physical_start"], offset);
+        let scope = &found["scope"];
+        let load =
+            json!({"cpu":"m68k","scope":scope,"format":"map","input":format!("80000 {name}")});
+        if let Some(stale) = first.take() {
+            assert!(call(&mut server, "symbols.load", stale).is_err());
+        }
+        call(&mut server, "symbols.load", load.clone()).unwrap();
+        first = Some(load);
+        let list = json!({"cpu":"m68k","address":0x8_0000,"count":1});
+        let row = call(&mut server, "cpu.disassemble", list).unwrap();
+        assert_eq!(row["instructions"][0]["label"], name);
+    }
+    call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    let trace = call(&mut server, "trace.get", json!({"cpu":"m68k"})).unwrap();
+    let names: Vec<_> = trace["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["pc"] == 0x8_0000)
+        .map(|row| row["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["First", "Second"]);
+}
+
+#[test]
+fn sound_ram_labels_do_not_replace_main_vectors() {
+    let mut server = open("dma");
+    let args = json!({"cpu":"z80","address":4});
+    let sound = call(&mut server, "symbols.scope", args).unwrap();
+    let load = json!({"cpu":"z80","scope":sound["scope"],"format":"map","input":"4 SoundEntry"});
+    call(&mut server, "symbols.load", load).unwrap();
+    for (cpu, expected) in [("z80", "SoundEntry"), ("m68k", "MAIN_VECTOR_RESET_PC")] {
+        let args = json!({"cpu":cpu,"address":4,"md_annotations":true});
+        let result = call(&mut server, "symbols.scope", args).unwrap();
+        assert_eq!(result["annotations"][0]["name"], expected);
+    }
 }

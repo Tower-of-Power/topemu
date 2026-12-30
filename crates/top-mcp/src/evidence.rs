@@ -2149,6 +2149,18 @@ fn analyzed_document<'a>(
     }
 }
 
+fn check_overlay_format(args: &Args, prefix: &Prefix, filter: &Filter) -> Result<()> {
+    if !matches!(args.text("format"), None | Some("json"))
+        && prefix
+            .overlays
+            .keys()
+            .any(|&(store, _)| filter.store.is_none_or(|s| s == store))
+    {
+        return Err(ToolError::new("Sparse NGCD overlays require JSON export."));
+    }
+    Ok(())
+}
+
 pub(crate) fn export(
     session: &mut Session,
     args: &Args,
@@ -2182,14 +2194,7 @@ pub(crate) fn export(
     check_access(&frozen.access)?;
     let prefix = &frozen.data;
     filter.bind_cpu(prefix, &session.cpus, args, &mut effective)?;
-    if !matches!(args.text("format"), None | Some("json"))
-        && prefix
-            .overlays
-            .keys()
-            .any(|&(store, _)| filter.store.is_none_or(|s| s == store))
-    {
-        return Err(ToolError::new("Sparse NGCD overlays require JSON export."));
-    }
+    check_overlay_format(args, prefix, &filter)?;
     let serial = session.evidence.serial + u64::from(pending.is_some());
     let id = format!("{}-cdl-{serial}", session.handle);
     let projection = frozen.projection.get_or_init(|| Projection::new(prefix));

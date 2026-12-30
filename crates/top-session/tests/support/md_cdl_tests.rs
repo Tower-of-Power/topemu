@@ -1347,9 +1347,17 @@ fn assert_switching_capture(session: &DebugSession) {
     for entry in &trace.entries {
         if entry.source == M68K && (0x8_0000..=0x8_0002).contains(&entry.pc) {
             let offset = u32::from(entry.bank.unwrap()) * 0x8_0000 + (entry.pc & 0x7_ffff);
-            assert_eq!(md.md_trace_byte(entry.seq), Some((store, offset)));
+            assert_eq!(
+                md.md_trace_byte(entry.seq)
+                    .map(|byte| (byte.store, byte.offset)),
+                Some((store, offset))
+            );
         } else if entry.source == Z80 && entry.pc == 0x8300 {
-            assert_eq!(md.md_trace_byte(entry.seq), Some((store, 0x18_0300)));
+            assert_eq!(
+                md.md_trace_byte(entry.seq)
+                    .map(|byte| (byte.store, byte.offset)),
+                Some((store, 0x18_0300))
+            );
         }
     }
     md.md_cartridge_cdl(store, Some(sound), 0x18_0300, &mut flags)

@@ -136,7 +136,7 @@ impl Fetched {
 
 #[derive(Clone, Copy)]
 struct Started {
-    lane: Option<top_core::observe::MdCartByte>,
+    lane: Option<crate::debug::md_evidence::Opcode>,
     at: Time,
     pc: u32,
     registers: Option<TraceRegisters>,
@@ -151,7 +151,7 @@ struct Traced {
 /// Instructions seen since the last commit.
 struct Capture {
     origins: RefCell<crate::debug::md_evidence::Shadow>,
-    lanes: core::cell::Cell<[Option<top_core::observe::MdCartByte>; 3]>,
+    lanes: core::cell::Cell<[Option<crate::debug::md_evidence::Opcode>; 3]>,
     config: TraceConfig,
     fetched: [Fetched; 3],
     open: [Option<Started>; 3],
@@ -481,6 +481,9 @@ impl Observer for McdObserver {
                 return matches;
             }
         }
+        if let Some(capture) = &mut self.capture {
+            capture.origins.get_mut().boundary(event);
+        }
         if let Some(run) = &mut self.cdl {
             run.get_mut().probe(event);
         }
@@ -530,7 +533,7 @@ impl Observer for McdObserver {
 
 pub(crate) struct CaptureMark {
     origins: crate::debug::md_evidence::Shadow,
-    lanes: [Option<top_core::observe::MdCartByte>; 3],
+    lanes: [Option<crate::debug::md_evidence::Opcode>; 3],
     done: usize,
     fetched: [Fetched; 3],
     open: [Option<Started>; 3],
@@ -1230,7 +1233,7 @@ impl MdProbeExt for NativeSession<MdCd> {
         )
     }
 
-    fn md_trace_byte(&self, seq: u64) -> Option<(top_host_api::evidence::StoreId, u32)> {
+    fn md_trace_byte(&self, seq: u64) -> Option<top_host_api::MdTraceByte> {
         self.admit_debugger().ok()?;
         self.staging.debug.as_ref()?.trace.as_ref()?.md_byte(
             seq,

@@ -5,10 +5,10 @@
 //! by default for zero Play overhead, and retained strictly from `ExecutionPhase::Retained`
 //! passes after any provisional discovery or tie-check rewinds.
 
+use super::md_evidence::Opcode as Lane;
 use super::{M68K, Z80, md_evidence::Shadow};
 use alloc::{collections::VecDeque, string::String, vec::Vec};
 use core::cell::RefCell;
-use top_core::observe::MdCartByte as Lane;
 use top_core::{
     Apply, AudioStem, Event, Flow, MasterSlot, Md, MdRamWrite, Observer, ProbeEvent, Reservation,
     Rewind, System, Time,
@@ -214,7 +214,7 @@ pub(crate) struct TraceBuffer {
 
 fn lane_bank(lane: Option<Lane>) -> Option<u16> {
     match lane? {
-        Lane::Program { bank, .. } => bank,
+        (top_core::observe::MdCartByte::Program { bank, .. }, _) => bank,
         _ => None,
     }
 }
@@ -233,7 +233,7 @@ impl TraceBuffer {
         &self,
         seq: u64,
         board: top_probe::md::Board,
-    ) -> Option<(top_host_api::evidence::StoreId, u32)> {
+    ) -> Option<top_host_api::MdTraceByte> {
         let index = usize::try_from(seq.checked_sub(self.entries.front()?.seq)?).ok()?;
         let entry = self.entries.get(index)?;
         if entry.seq != seq {

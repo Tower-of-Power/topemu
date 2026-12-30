@@ -412,6 +412,12 @@ impl Queue {
                     self.pending.fill(None);
                 }
             }
+            // An array hit did not sample the external mapper. Discard
+            // any old external fetch before the next instruction latch.
+            Sh2Origin::Array {
+                kind: CycleKind::Fetch,
+                ..
+            } => self.incoming.fill(None),
             Sh2Origin::Array { .. } | Sh2Origin::Cycle { .. } => {}
         }
     }

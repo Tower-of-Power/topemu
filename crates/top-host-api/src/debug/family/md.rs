@@ -303,6 +303,15 @@ pub struct MdWordWriter {
     pub priority: u8,
 }
 
+/// First opcode byte at fetch. Linear and split Word RAM can select the
+/// same byte at the same PC, so retain the observed view as well.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MdTraceByte {
+    pub store: crate::evidence::StoreId,
+    pub offset: u32,
+    pub word_view: Option<MdWordView>,
+}
+
 /// Debugger methods of the Mega Drive, Mega-CD and 32X.
 pub trait MdProbeExt: Probe {
     /// Current contiguous symbol window for this CPU instance.
@@ -318,7 +327,7 @@ pub trait MdProbeExt: Probe {
     }
 
     /// Retained opcode lane. Never consult a later bank for a historic PC.
-    fn md_trace_byte(&self, _seq: u64) -> Option<(crate::evidence::StoreId, u32)> {
+    fn md_trace_byte(&self, _seq: u64) -> Option<MdTraceByte> {
         None
     }
 

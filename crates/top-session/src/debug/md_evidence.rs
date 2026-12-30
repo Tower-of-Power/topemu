@@ -220,8 +220,11 @@ impl Log {
     }
 }
 
+pub(crate) type Opcode = (Byte, Option<top_host_api::MdWordView>);
+
 #[derive(Clone, Copy)]
 struct Sample {
+    word_view: Option<top_host_api::MdWordView>,
     seq: u32,
     addr: u32,
     data: [u8; 2],
@@ -256,6 +259,18 @@ pub(crate) struct Shadow {
 }
 
 impl Shadow {
+    pub fn boundary(&mut self, event: &top_core::ProbeEvent) {
+        use top_core::observe::InputKind;
+        if let top_core::ProbeEvent::Accept {
+            master,
+            kind: InputKind::Reset | InputKind::Interrupt,
+            ..
+        } = *event
+        {
+            self.reset_cpu(master);
+        }
+    }
+
     pub fn reset_cpu(&mut self, master: u8) {
         if matches!(master, 0 | 7) {
             let slot = usize::from(master == 7);
@@ -308,6 +323,15 @@ impl Shadow {
     }
 
     pub fn observe(&mut self, event: MdOrigin, rows: Option<&mut Vec<Row>>) -> Option<Cycle> {
+        self.sample(event, rows, None)
+    }
+
+    fn sample(
+        &mut self,
+        event: MdOrigin,
+        rows: Option<&mut Vec<Row>>,
+        word_view: Option<top_host_api::MdWordView>,
+    ) -> Option<Cycle> {
         match event {
             MdOrigin::OtherFetch => self.fetch(0, None),
             MdOrigin::MainByte { at } => self.consume = Some(at),
@@ -341,6 +365,7 @@ impl Shadow {
                     [lo, 0]
                 };
                 let mut sample = Sample {
+                    word_view,
                     seq: req.seq,
                     addr: req.addr,
                     data: bytes,
@@ -433,8 +458,9 @@ impl Shadow {
         (sample.addr == addr && sample.data.get(..bytes.len()) == Some(bytes)).then_some(sample)
     }
 
-    pub fn opcode(&mut self, master: u8, addr: u32, bytes: &[u8]) -> Option<Byte> {
-        Some(self.consumed(master, true, addr, bytes)?.lanes[0])
+    pub fn opcode(&mut self, master: u8, addr: u32, bytes: &[u8]) -> Option<Opcode> {
+        let sample = self.consumed(master, true, addr, bytes)?;
+        Some((sample.lanes[0], sample.word_view))
     }
 
     pub fn word_origin(&mut self, access: &top_core::observe::mcd::WordAccess) {
@@ -444,7 +470,7 @@ impl Shadow {
         let lanes = access
             .lanes
             .map(|lane| lane.map_or(Byte::Unbacked, |l| Byte::Storage(WORD, l.offset)));
-        let _ = self.observe(
+        let _ = self.sample(
             MdOrigin::Cartridge {
                 req: access.req,
                 at: access.at.edge,
@@ -453,6 +479,7 @@ impl Shadow {
                 lanes,
             },
             None,
+            Some(access.view),
         );
     }
 
@@ -692,6 +719,7 @@ impl Pass {
         let size = if master == 1 { Size::Byte } else { Size::Word };
         let lanes = sample.map_or(unknown, |s| s.lanes);
         let instruction = Sample {
+            word_view: None,
             addr: pc,
             data: [bytes[0], bytes.get(1).copied().unwrap_or(0)],
             lanes: if fetch.is_some() { lanes } else { unknown },

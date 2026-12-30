@@ -61,8 +61,10 @@ pub(crate) fn annotations(symbols: &QualifiedSymbols, refs: &[Reference]) -> Val
                     .map(|label| label.name.as_ref())
                     .or(r.flat.as_deref());
                 let name = user.or(r.builtin.as_deref())?;
-                let mut row = json!({"site":r.site,"address":r.address,"name":name,
-            "origin":if user.is_some() {"user"} else {"builtin"}});
+                let mut row = json!({
+                    "site": r.site, "address": r.address, "name": name,
+                    "origin": if user.is_some() { "user" } else { "builtin" }
+                });
                 if let Some(label) = scoped {
                     row["symbol_provenance"] =
                         crate::neo_annotations::provenance(label.provenance).into();
@@ -106,7 +108,7 @@ impl Windows {
 
     // Pair each completed SH operand with its retained instruction on
     // that chip. An evicted start or a loss leaves no usable association.
-    pub fn capture_sh(&mut self, probe: &dyn Probe) {
+    fn capture_sh(&mut self, probe: &dyn Probe) {
         use top_host_api::observe::Sh2TraceKind;
         let Some(log) = probe.md_ext().and_then(|md| md.md_sh2_trace().ok()) else {
             return;
@@ -141,11 +143,27 @@ impl Windows {
         &self,
         source: SourceId,
         pc: u32,
-        (store, offset): (StoreId, u32),
+        lane: top_host_api::MdTraceByte,
     ) -> Option<LocationScope> {
+        use top_host_api::MdWordView;
         let pc = u64::from(pc);
+        let top_host_api::MdTraceByte {
+            store,
+            offset,
+            word_view,
+        } = lane;
+        let expected: Option<u64> = match word_view {
+            Some(MdWordView::Linear) => Some(4096),
+            Some(MdWordView::Cell | MdWordView::Packed) => Some(2),
+            Some(MdWordView::Dot) => Some(1),
+            Some(MdWordView::Stamp | MdWordView::Dma) => return None,
+            None => None,
+        };
         let mut matches = (0..=12).filter_map(|shift| {
             let count = 1_u64 << shift;
+            if expected.is_some_and(|len| count != len) {
+                return None;
+            }
             let first = pc & !(count - 1);
             let start = u64::from(offset).checked_sub(pc - first)?;
             self.windows
@@ -261,14 +279,12 @@ pub(crate) fn live(
                 refs.push(reference("memory", address));
             }
             match targets.get(i).copied().flatten() {
-                Some(
-                    Target::Branch(at) | Target::Address(at) | Target::Word { address: at, .. },
-                ) => {
+                Some(Target::Branch(at) | Target::Address(at)) => {
                     refs.push(reference("memory", at));
                 }
-                Some(Target::Long { address, value }) => {
+                Some(Target::Word { address, value } | Target::Long { address, value }) => {
                     refs.push(reference("memory", address));
-                    if let Some(value) = value {
+                    if let Some(value) = value.filter(|v| *v >= 0x100) {
                         refs.push(reference("literal", value));
                     }
                 }
@@ -279,44 +295,87 @@ pub(crate) fn live(
         .collect())
 }
 
-pub(crate) fn traced(
-    probe: &dyn Probe,
-    entry: &TraceEntry,
-    windows: &Windows,
+pub(crate) struct TraceNames {
+    windows: Windows,
     board: Option<Board>,
     guard: Option<LocationScope>,
-) -> (Option<LocationScope>, Vec<Reference>) {
-    let scope = probe
-        .md_ext()
-        .and_then(|md| md.md_trace_byte(entry.seq))
-        .and_then(|lane| windows.trace(entry.source, entry.pc, lane))
-        .filter(|scope| guard.is_none_or(|g| g == *scope));
-    let (Some(board), Ok(cpu)) = (board, processor(entry.source)) else {
-        return (scope, Vec::new());
-    };
-    let mut refs = vec![Reference {
-        site: "instruction",
-        address: entry.pc,
-        scope,
-        flat: None,
-        builtin: board.name(cpu, entry.pc),
-    }];
-    let actual = windows
-        .sh_operands
-        .get(&(entry.source, entry.cut.edge, entry.pc));
-    for address in operands(cpu, entry.pc, entry.instruction_bytes())
-        .into_iter()
-        .chain(actual.into_iter().flatten().copied())
-    {
-        refs.push(Reference {
-            site: "memory",
-            address,
-            scope: windows.trace(entry.source, address, (top_probe::md::PORTS, address)),
-            flat: None,
-            builtin: board.name(cpu, address),
-        });
+}
+
+impl TraceNames {
+    pub fn new(
+        probe: &dyn Probe,
+        table: &crate::symbols::Table,
+        annotate: bool,
+        guard: Option<LocationScope>,
+    ) -> Result<Option<Self>> {
+        let board = annotate.then(|| board(probe)).transpose()?;
+        if guard.is_some() && probe.md_ext().is_none() {
+            return Err(ToolError::new("Scoped trace labels require an MD session."));
+        }
+        if probe.md_ext().is_none() || (!annotate && table.revision == 0) {
+            return Ok(None);
+        }
+        let mut windows = Windows::new(&table.names);
+        if board.is_some_and(|board| board.mars) {
+            windows.capture_sh(probe);
+        }
+        Ok(Some(Self {
+            windows,
+            board,
+            guard,
+        }))
     }
-    (scope, refs)
+
+    pub fn annotate(&self) -> bool {
+        self.board.is_some()
+    }
+
+    pub fn references(
+        &self,
+        probe: &dyn Probe,
+        entry: &TraceEntry,
+    ) -> (Option<LocationScope>, Vec<Reference>) {
+        let windows = &self.windows;
+        let scope = probe
+            .md_ext()
+            .and_then(|md| md.md_trace_byte(entry.seq))
+            .and_then(|lane| windows.trace(entry.source, entry.pc, lane))
+            .filter(|scope| self.guard.is_none_or(|g| g == *scope));
+        let (Some(board), Ok(cpu)) = (self.board, processor(entry.source)) else {
+            return (scope, Vec::new());
+        };
+        let mut refs = vec![Reference {
+            site: "instruction",
+            address: entry.pc,
+            scope,
+            flat: None,
+            builtin: board.name(cpu, entry.pc),
+        }];
+        let actual = windows
+            .sh_operands
+            .get(&(entry.source, entry.cut.edge, entry.pc));
+        for address in operands(cpu, entry.pc, entry.instruction_bytes())
+            .into_iter()
+            .chain(actual.into_iter().flatten().copied())
+        {
+            refs.push(Reference {
+                site: "memory",
+                address,
+                scope: windows.trace(
+                    entry.source,
+                    address,
+                    top_host_api::MdTraceByte {
+                        store: top_probe::md::PORTS,
+                        offset: address,
+                        word_view: None,
+                    },
+                ),
+                flat: None,
+                builtin: board.name(cpu, address),
+            });
+        }
+        (scope, refs)
+    }
 }
 
 /// A live CPU listing is distinct from a physical coverage dump. Keep the

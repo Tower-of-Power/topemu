@@ -237,7 +237,7 @@ impl Timeline for System<S32xCd> {
 /// An instruction of the main 68000, the Z80 or the sub 68000.
 #[derive(Clone, Copy)]
 struct Started {
-    lane: Option<top_core::observe::MdCartByte>,
+    lane: Option<crate::debug::md_evidence::Opcode>,
     master: u8,
     /// In the CPU's own domain, so that a sub 68000 edge keeps its fraction.
     at: Time,
@@ -356,7 +356,7 @@ impl Instructions {
 struct Journal {
     cpus: TraceCpuMask,
     capacity: usize,
-    staged: Vec<(Sh2TraceEvent, Option<top_core::observe::MdCartByte>)>,
+    staged: Vec<(Sh2TraceEvent, Option<crate::debug::md_evidence::Opcode>)>,
     sh: Box<[cdl::Queue; 2]>,
     // The core reports instruction bytes through a shared reference.
     instructions: RefCell<Instructions>,
@@ -527,7 +527,9 @@ impl<const CD: bool> Observer for Breakpoints<CD> {
             return;
         }
         if let Some(trace) = &mut self.trace {
-            let lane = trace.sh[usize::from(event.master - 3)].trace_lane(event);
+            let lane = trace.sh[usize::from(event.master - 3)]
+                .trace_lane(event)
+                .map(|byte| (byte, None));
             if trace.staged.len() < EVENT_LIMIT {
                 trace.staged.push((event, lane));
             } else {
@@ -562,6 +564,9 @@ impl<const CD: bool> Observer for Breakpoints<CD> {
     }
 
     fn probe(&mut self, p: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
+        if let Some(instructions) = self.instructions() {
+            instructions.origins.boundary(p);
+        }
         if let Some(c) = self.capture.get_mut() {
             c.probe(p);
         }
@@ -1156,7 +1161,7 @@ impl<const PEER: bool> MdProbeExt for NativeSession<top_core::S32xProfile<false,
         )
     }
 
-    fn md_trace_byte(&self, seq: u64) -> Option<(top_host_api::evidence::StoreId, u32)> {
+    fn md_trace_byte(&self, seq: u64) -> Option<top_host_api::MdTraceByte> {
         self.admit_s32x_debug().ok()?;
         self.staging.debugger.trace.as_ref()?.md_byte(
             seq,

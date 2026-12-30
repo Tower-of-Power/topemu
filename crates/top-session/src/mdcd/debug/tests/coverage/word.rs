@@ -297,8 +297,22 @@ fn cell_and_packed_fetches_follow_their_interleaved_words() {
             0x4e72, 0x2700,
         ],
     );
+    let config = TraceConfig::for_cpus(machine.trace_cpus());
+    machine.set_trace_logging(Some(config)).unwrap();
     start(&mut machine);
     assert!(run(&mut machine).is_none());
+    let trace = machine.trace_log().unwrap();
+    for (pc, view, offset) in [
+        (0x22_0004, MdWordView::Cell, 0x200),
+        (0x0c_0100, MdWordView::Packed, 0x202),
+    ] {
+        let entry = trace.entries.iter().find(|row| row.pc == pc).unwrap();
+        let byte = machine.md_trace_byte(entry.seq).unwrap();
+        assert_eq!(
+            (byte.store, byte.offset, byte.word_view),
+            (WORD, offset, Some(view))
+        );
+    }
     let cut = machine.physical_evidence().unwrap().freeze().unwrap();
     let mut opcodes = Vec::new();
     for (row, origin) in cut.view.records().iter().zip(cut.origins) {

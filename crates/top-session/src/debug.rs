@@ -2308,7 +2308,7 @@ impl top_host_api::MdProbeExt for DebugSession {
         )
     }
 
-    fn md_trace_byte(&self, seq: u64) -> Option<(top_host_api::evidence::StoreId, u32)> {
+    fn md_trace_byte(&self, seq: u64) -> Option<top_host_api::MdTraceByte> {
         self.admit_debug().ok()?;
         self.staging.debug.trace.as_ref()?.ring.md_byte(
             seq,

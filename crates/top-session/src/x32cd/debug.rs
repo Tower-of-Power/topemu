@@ -211,7 +211,7 @@ impl MdProbeExt for NativeSession<S32xCd> {
         )
     }
 
-    fn md_trace_byte(&self, seq: u64) -> Option<(top_host_api::evidence::StoreId, u32)> {
+    fn md_trace_byte(&self, seq: u64) -> Option<top_host_api::MdTraceByte> {
         self.admit_x32cd_inspection().ok()?;
         self.staging.debugger.as_ref()?.trace.as_ref()?.md_byte(
             seq,
