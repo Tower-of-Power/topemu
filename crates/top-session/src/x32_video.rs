@@ -474,7 +474,7 @@ pub(crate) fn debug_field<const PEER: bool>(
                     )
                 });
                 debug.begin_cdl();
-                debug.begin_dma(sys.cut(), phase);
+                debug.begin_dma(sys.cut(), phase, || sys.inspect_32x().vdp.queue);
                 let ceiling = debug.ceiling.get_or_insert_with(|| sys.slot());
                 let out = sys.run_stoppable_video(
                     &mut debug.exec,

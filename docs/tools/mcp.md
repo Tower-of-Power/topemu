@@ -1134,11 +1134,18 @@ provenance.chain   {"store":9,"start":"256","end":"258"}
   strobes. Buffered writes appear at the drain edge on the latched page.
   Masked bytes and refused writes contribute no writer.
 - `sampled_at` and `context.source_before_seq` tie each copy to the source
-  before later writes, including FIFO slot reuse. The adapter models CPU
-  pushes under 68S. RV selects cartridge mapping and the programmed metadata
-  does not establish a ROM transfer. The DMAC bus cannot access the private
-  CPU cache arrays. A write with an unobserved or unbacked source has no
-  source span and contributes a gap.
+  before later writes, including FIFO slot reuse. On the peer profile the
+  other SH-2 can apply a write ahead of its tick. The chain follows the
+  writer actually sampled per byte. If that writer is still ahead of the
+  destination in tick order, the copy keeps the physical source and reports
+  a gap with an exclusive sequence limit of zero.
+- Starting a segment discards prior admission receipts. Each pre-existing
+  framebuffer write that changes at least one lane contributes a gap when
+  its drain falls before the retained cut.
+- The adapter models CPU pushes under 68S. RV selects cartridge mapping and
+  the programmed metadata does not establish a ROM transfer. The DMAC bus
+  cannot access the private CPU cache arrays. A write with an unobserved
+  or unbacked source has no source span and contributes a gap.
 - `drains` has its own sequence and `drains_evicted` count. Each successful
   read reports `at`, `producer`, optional `channel`, FIFO byte `offset` and
   `word`. Reads leave the physical writer chain intact. Capture excludes

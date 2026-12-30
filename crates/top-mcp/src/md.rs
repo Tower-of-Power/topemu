@@ -232,12 +232,8 @@ fn mars_writer(row: &top_host_api::MdMarsWriter) -> Value {
         value["sampled_at"] = cut_json(at);
     }
     if let Some(control) = row.control {
-        let mode = |shift: u32| match (control >> shift) & 3 {
-            0 => "fixed",
-            1 => "increment",
-            2 => "decrement",
-            _ => "reserved",
-        };
+        let labels = ["fixed", "increment", "decrement", "reserved"];
+        let mode = |shift: u32| labels[usize::from((control >> shift) & 3)];
         let block = control & 0xc00 == 0xc00;
         let request = match row.request {
             _ if control & 0x200 != 0 => "auto",
