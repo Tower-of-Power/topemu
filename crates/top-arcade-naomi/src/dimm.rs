@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-//! # Sega 315-6154 and 315-6322 GD-ROM DIMM board
+//! # Sega 315-6154 and 315-6322 DIMM media boards
 //!
 //! # Used in
 //! NAOMI and NAOMI 2, GD option board with FLEX PCI IDE and PIC16C622A.
+//! See [`NetDimm`] for the optional [Ethernet](net) and [ATA](cf) paths.
 //!
 //! # Overview
 //! A second SH7750 (provisional 200 MHz) runs its own flash program.
@@ -65,8 +66,13 @@
 //!   `crates/top-sh7750/src/intc.rs:33-40` (official chip behaviour).
 
 mod bridge;
+pub mod cf;
 mod ide;
 mod media;
+pub mod net;
+mod options;
+
+pub use options::{Boot, Firmware, MountError, NetDimm, OptionCheckpoint, OptionProfile};
 
 pub use ide::Progress;
 pub use media::{Candidate, Disk, DiskId, Origin, Pic, PicPart, Profile, Slot, resolve};
@@ -274,19 +280,8 @@ impl<P: Pic> Dimm<P> {
     /// Pay the local clock domains up to the scheduler's next horizon.
     /// The caller budgets each domain separately from the main processor.
     pub fn local_clocks(&mut self, core: u32, bus: u32, peripheral: u32, crystal: u32) {
-        use top_sh7750::cpg::Overflow;
-        let mut local = bridge::Local {
-            bridge: &mut self.bridge,
-            ide: &mut self.ide,
-            firmware: &self.firmware,
-            fault: None,
-        };
-        self.cpu.bus_clocks(bus);
-        self.cpu.peripheral_clocks(peripheral, &mut local);
-        self.cpu.crystal_clocks(crystal);
-        if let Some(Overflow::Reset(kind)) = self.cpu.core_clocks(core) {
-            self.cpu.reset(kind);
-        }
+        let (cpu, mut local) = self.local();
+        local.clocks(cpu, core, bus, peripheral, crystal);
         self.lines();
     }
 
@@ -295,19 +290,22 @@ impl<P: Pic> Dimm<P> {
     /// Reports an unmapped access or refused device transaction. This
     /// part has executed and must not be retried.
     pub fn local_part(&mut self) -> Result<Option<Event>, Error> {
-        if !self.cpu.cpu.mid_step() && self.cpu.interrupt().is_some() {
-            return Ok(None);
-        }
-        let mut bus = bridge::Local {
-            bridge: &mut self.bridge,
-            ide: &mut self.ide,
-            firmware: &self.firmware,
-            fault: None,
-        };
-        let event = self.cpu.part(&mut bus);
-        let fault = bus.fault;
+        let (cpu, mut bus) = self.local();
+        let result = bus.part(cpu);
         self.lines();
-        fault.map_or(Ok(event), Err)
+        result
+    }
+
+    fn local(&mut self) -> (&mut Sh7750, bridge::Local<'_>) {
+        (
+            &mut self.cpu,
+            bridge::Local {
+                bridge: &mut self.bridge,
+                devices: bridge::Devices::Gd(&mut self.ide),
+                firmware: &self.firmware,
+                fault: None,
+            },
+        )
     }
 
     /// One aligned physical local bus access, in bytes. Use `None` to read.
@@ -319,13 +317,7 @@ impl<P: Pic> Dimm<P> {
         width: usize,
         write: Option<u32>,
     ) -> Result<u32, Error> {
-        let mut bus = bridge::Local {
-            bridge: &mut self.bridge,
-            ide: &mut self.ide,
-            firmware: &self.firmware,
-            fault: None,
-        };
-        let result = bus.access(address, width, write);
+        let result = self.local().1.access(address, width, write);
         self.lines();
         result
     }

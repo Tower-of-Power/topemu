@@ -2,9 +2,9 @@
 //! Address translation and sparse, copy-on-write PCI memory. See the
 //! parent specification for the two namespaces and aperture selection.
 
-use super::{Density, Error, Ide};
+use super::{Density, Error, Ide, cf, net};
 use alloc::{collections::BTreeMap, sync::Arc};
-use top_sh7750::External;
+use top_sh7750::{Event, External, Sh7750, cpg::Overflow};
 
 pub(super) const GAME: u32 = 0x1000_0000;
 const LOCAL: u32 = 0x7000_0000;
@@ -21,7 +21,7 @@ struct Page {
 pub(super) struct Ram(BTreeMap<u32, Arc<Page>>);
 
 impl Ram {
-    fn read(&self, addr: u32) -> u8 {
+    pub(super) fn read(&self, addr: u32) -> u8 {
         self.0
             .get(&(addr & !MASK))
             .map_or(0, |p| p.bytes[(addr & MASK) as usize])
@@ -65,9 +65,7 @@ impl Ram {
     }
 
     pub(super) fn descriptor(&self, address: u32) -> Result<[u32; 2], Error> {
-        if address & 3 != 0
-            || !matches!(address, 0x7000_0000..=0x70ff_fff8 | 0x7800_0000..=0x783f_fff8)
-        {
+        if address % 4 != 0 || !local_range(address, 8) {
             return Err(Error::Descriptor);
         }
         let word = |base| u32::from_le_bytes([0, 1, 2, 3].map(|i| self.read(base + i)));
@@ -133,6 +131,7 @@ impl Bridge {
                     return match offset {
                         0x1000..=0x1003 => Ok(Target::Id),
                         0x1010..=0x101b => Ok(Target::Bar(((offset - 0x1010) / 4) as usize)),
+                        0x2000..=0x20ff => Ok(Target::NicConfig(offset - 0x2000)),
                         _ => Err(Error::InvalidPort),
                     };
                 }
@@ -148,6 +147,7 @@ impl Bridge {
             GAME..=0x4fff_ffff if self.control & 2 != 0 => Ok(Target::Mode),
             GAME..=0x4fff_ffff => Ok(Target::Memory(pci)),
             _ if local_ram(pci) => Ok(Target::Memory(pci)),
+            0xc100_0000..=0xc1ff_ffff => Ok(Target::Nic(pci)),
             0xc000_0000..=0xc000_ffff => {
                 for (i, &bar) in self.bars.iter().enumerate() {
                     let offset = (pci & 0xffff).wrapping_sub(bar);
@@ -166,7 +166,16 @@ fn bar_mask(index: usize) -> u32 {
     if index != 0 { 0xfff0 } else { 0xffe0 }
 }
 fn local_ram(addr: u32) -> bool {
-    matches!(addr, 0x7000_0000..=0x70ff_ffff | 0x7800_0000..=0x783f_ffff)
+    local_range(addr, 1)
+}
+
+pub(super) fn local_range(addr: u32, length: u32) -> bool {
+    let limit = match addr {
+        LOCAL..=0x70ff_ffff => 0x7100_0000,
+        SHARED..=0x783f_ffff => 0x7840_0000,
+        _ => return false,
+    };
+    length <= limit - addr
 }
 
 enum Target {
@@ -181,18 +190,54 @@ enum Target {
     Id,
     Bar(usize),
     Ide(usize, u32),
+    NicConfig(u32),
+    Nic(u32),
+}
+
+pub(super) enum Devices<'a> {
+    Gd(&'a mut Ide),
+    Options {
+        nic: Option<&'a mut net::Nic>,
+        card: Option<(&'a cf::Image, &'a mut cf::Ata)>,
+    },
+}
+
+impl Devices<'_> {
+    fn nic(&mut self) -> Result<&mut net::Nic, Error> {
+        match self {
+            Self::Options { nic: Some(nic), .. } => Ok(nic),
+            _ => Err(Error::InvalidPort),
+        }
+    }
 }
 
 /// The CPU cannot retry a synchronous external transaction. Capture the
 /// first fault and suppress subsequent strobes in the same part.
 pub(super) struct Local<'a> {
     pub bridge: &'a mut Bridge,
-    pub ide: &'a mut Ide,
+    pub devices: Devices<'a>,
     pub firmware: &'a [u8],
     pub fault: Option<Error>,
 }
 
 impl Local<'_> {
+    pub fn clocks(&mut self, cpu: &mut Sh7750, core: u32, bus: u32, peripheral: u32, crystal: u32) {
+        cpu.bus_clocks(bus);
+        cpu.peripheral_clocks(peripheral, self);
+        cpu.crystal_clocks(crystal);
+        if let Some(Overflow::Reset(kind)) = cpu.core_clocks(core) {
+            cpu.reset(kind);
+        }
+    }
+
+    pub fn part(&mut self, cpu: &mut Sh7750) -> Result<Option<Event>, Error> {
+        if !cpu.cpu.mid_step() && cpu.interrupt().is_some() {
+            return Ok(None);
+        }
+        let event = cpu.part(self);
+        self.fault.map_or(Ok(event), Err)
+    }
+
     pub fn access(&mut self, addr: u32, width: usize, write: Option<u32>) -> Result<u32, Error> {
         if !matches!(width, 1 | 2 | 4) || addr as usize % width != 0 {
             return Err(Error::InvalidPort);
@@ -252,7 +297,18 @@ impl Local<'_> {
                 }
                 return Ok(((b.bars[i] | 1) >> shift) & mask);
             }
-            Target::Ide(i, offset) => return self.ide.access(i, offset, width, write, b),
+            Target::Ide(i, offset) => {
+                return match &mut self.devices {
+                    Devices::Gd(ide) => ide.access(i, offset, width, write, b),
+                    Devices::Options {
+                        card: Some((image, ata)),
+                        ..
+                    } => ata.access(image, i, offset, width, write),
+                    Devices::Options { card: None, .. } => Err(Error::InvalidPort),
+                };
+            }
+            Target::NicConfig(offset) => return self.devices.nic()?.config(offset, width, write),
+            Target::Nic(pci) => return self.devices.nic()?.access(pci, width, write, &b.ram),
         };
         *reg = merge(*reg);
         Ok((*reg >> shift) & mask)
