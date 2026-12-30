@@ -1489,6 +1489,110 @@ fn split_rom_fetches_match_clock() {
     }
 }
 
+/// The two reservations expire independently, including between DSP clocks.
+/// A successful PM read followed by a stalled write must advance only once.
+#[test]
+fn reserved_bus_matches_single_edges_at_every_cut() {
+    let irom = media(&[]);
+    let mut rom = std::vec![0; 0x810];
+    put(&mut rom, 0, 0xabcd);
+    put(&mut rom, 0x400, 0x00cc); // LD PM4,PM4
+    put(&mut rom, 0x401, 0x4c00); // BRA $0400
+    put(&mut rom, 0x402, 0x0400);
+    let build = || {
+        let mut s = start(&irom, &rom, Config::BASELINE);
+        pm_program(&mut s, 0xc, 0, 0x0800, false);
+        pm_program(&mut s, 0xc, 0, 0x0818, true);
+        s.s.pc = 0x0400;
+        s
+    };
+    for split in 1..=34 * DSP_TICKS {
+        let (mut one, mut many) = (build(), build());
+        let start = one.next_edge().edge;
+        let free = |r: Request| match r.resource {
+            Resource::Rom | Resource::RomOverlay => start + 9 * DSP_TICKS + 1,
+            Resource::Dram => start + 20 * DSP_TICKS,
+        };
+        for before in [start + split, start + 35 * DSP_TICKS] {
+            let mut expected = Vec::new();
+            let mut edges = 0;
+            while one.next_edge().edge < before {
+                one.clock(before, |r| {
+                    let granted = r.at.edge >= free(r);
+                    if granted {
+                        expected.push(r);
+                    }
+                    granted
+                });
+                edges += 1;
+            }
+            let mut actual = Vec::new();
+            let batch = many.run_reserved(before, false, |r| {
+                let at = free(r);
+                if r.at.edge >= at {
+                    actual.push(r);
+                }
+                at
+            });
+            assert_eq!(batch.edges, edges, "split {split}");
+            assert_eq!(actual, expected, "split {split}");
+            assert_eq!(
+                std::format!("{:?}", many.scalars()),
+                std::format!("{:?}", one.scalars()),
+                "split {split}"
+            );
+            assert_eq!(many.dram.bytes(), one.dram.bytes(), "split {split}");
+        }
+        assert_eq!(data_dram(&many, 0), 0xabcd);
+    }
+}
+
+/// An open reservation only promises denial until the scheduler cut.
+/// Re-query on resume, even if the previous release was unknown.
+#[test]
+fn reserved_pm_read_rechecks_an_open_wait_after_the_cut() {
+    let irom = media(&[0x001c]); // LD X,PM4
+    let rom = [0x12, 0x34];
+    for clock_multiplier in [
+        crate::ClockMultiplier::Hardware,
+        crate::ClockMultiplier::Double,
+    ] {
+        let config = Config {
+            clock_multiplier,
+            ..Config::BASELINE
+        };
+        let mut one = start(&irom, &rom, config);
+        let mut many = start(&irom, &rom, config);
+        let cut = one.next_edge().edge + 100;
+        let mut edges = 0;
+        while one.next_edge().edge < cut {
+            assert!(matches!(one.clock(cut, |_| false), Event::Waiting(_)));
+            edges += 1;
+        }
+        let mut attempts = 0;
+        let batch = many.run_reserved(cut, false, |_| {
+            attempts += 1;
+            u64::MAX
+        });
+        assert_eq!(batch.edges, edges);
+        let fold = !cfg!(feature = "svp-reference")
+            && clock_multiplier == crate::ClockMultiplier::Hardware;
+        assert_eq!(attempts, if fold { 1 } else { edges });
+        assert_eq!(many.next_edge(), one.next_edge());
+        let before = one.next_edge().edge + 1;
+        assert!(matches!(
+            one.clock(before, |_| true),
+            Event::Instruction { .. }
+        ));
+        assert_eq!(many.run_reserved(before, false, |_| 0).edges, 1);
+        assert_eq!(many.s.x, 0x1234);
+        assert_eq!(
+            std::format!("{:?}", many.scalars()),
+            std::format!("{:?}", one.scalars())
+        );
+    }
+}
+
 /// `run` must equal one `clock` per edge at every cut, with the same requests
 /// in the same order, over random programs, bounds, denials and host beats.
 #[test]

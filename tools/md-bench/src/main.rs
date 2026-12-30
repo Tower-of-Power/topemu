@@ -14,6 +14,8 @@ mod session;
 
 #[path = "../../../crates/top-core/tests/support/mod.rs"]
 mod support;
+#[path = "../../../crates/top-core/tests/support/svp.rs"]
+mod svp;
 #[path = "../../../crates/top-core/tests/support/zex.rs"]
 mod zex;
 
@@ -156,6 +158,9 @@ impl Output<Md> for WithSinks {
 /// under `Play` on the main thread, print `DONE`, and wait for another
 /// line. `tools/md-profile.py` counts and samples the thread in between.
 fn hold(name: &str, seconds: u64) {
+    if name.starts_with("svp-") {
+        return hold_run::<_, Headless>(name, seconds, svp::machine(name, 1));
+    }
     let (rom, _) = workload(name);
     if let Some(mode) = std::env::var_os("TOP_MD_FIXED_DEBUG") {
         hold_fixed(
@@ -381,7 +386,14 @@ fn fixed_protocol(seconds: u64, mut run: impl FnMut(u64)) {
 
 fn hold_run<C: Composition, O: Output<C>>(name: &str, seconds: u64, mut md: System<C>) {
     use std::io::{BufRead, Write};
-    let cuts = |s| Time::md(ticks_per_second(name) * s);
+    // The SVP fixtures keep the NTSC field geometry fixed. Count whole
+    // fields so md-profile can report instructions per field directly.
+    let ticks = if name.starts_with("svp-") {
+        60 * 3 * 3420 * 262
+    } else {
+        ticks_per_second(name)
+    };
+    let cuts = |s| Time::md(ticks * s);
     let mut recovery = md.slot();
     assert_eq!(
         O::run(&mut md, &mut Play, cuts(WARMUP), &mut recovery),
@@ -408,6 +420,9 @@ fn hold_run<C: Composition, O: Output<C>>(name: &str, seconds: u64, mut md: Syst
 }
 
 fn benchmark(name: &str) {
+    if name.starts_with("svp-") {
+        return measure::<_, Headless>(name, 3, |id| svp::machine(name, id));
+    }
     let (rom, seconds) = workload(name);
     if matches!(name, "full-sinks" | "game-sinks") {
         measure::<_, WithSinks>(name, seconds, |id| machine(board(name), &rom, id));

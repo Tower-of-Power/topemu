@@ -1326,10 +1326,11 @@ impl Chips {
         let _scope = hooks.scope(Stage::Svp);
         let hack = VideoHacks::STRICT.with(HackId::SvpCartridgeBoot, true);
         let mut used_hack = false;
-        let grant = |request: top_svp::Request| {
-            let granted = view.svp_available(request.resource, request.at.edge);
-            used_hack |= granted && request.resource == top_svp::Resource::RomOverlay;
-            granted
+        let mut free_at = |request: top_svp::Request| {
+            let release = view.svp_free_at(request.resource);
+            used_hack |=
+                request.at.edge >= release && request.resource == top_svp::Resource::RomOverlay;
+            release
         };
         let words = hooks.wants_svp_words();
         let batch = if words || hooks.wants_svp_probes() {
@@ -1338,6 +1339,7 @@ impl Chips {
             // progress, stalls, reset and halt, including one-clock forms.
             // next_change/semantic_deadline include svp_edge, so observed clocks run only in change().
             debug_assert_eq!(before, next + 1);
+            let grant = |r: top_svp::Request| r.at.edge >= free_at(r);
             let start = svp.instruction_start();
             let mut effects = [None; 3];
             let event = if words {
@@ -1368,7 +1370,7 @@ impl Chips {
             if before - next > 2 * top_svp::DSP_TICKS && SVP_BATCH.get().is_none() {
                 SVP_BATCH.set(Some((next, before)));
             }
-            svp.run(before, overlay, grant)
+            svp.run_reserved(before, overlay, free_at)
         };
         if batch.missing_irom {
             // The DSP stays on the edge that needed the missing word.

@@ -17,6 +17,9 @@ reports the median:
     tools/md-profile.py full --binary target/release/md-bench \\
         --seconds 3 --repeat 9 --cpu 5 --json full.json
 
+The synthetic svp-* workloads count 60 complete NTSC fields per nominal
+second and report instructions per field. No external media is required.
+
 Other tools import the same counter instead of re-implementing it:
 
     spec = importlib.util.spec_from_file_location("md_profile", "tools/md-profile.py")
@@ -75,12 +78,13 @@ WARMUP_SECONDS = 1
 # The 4c-0 gate protocol: counted interval and runs per workload.
 GATE_SECONDS = 3
 GATE_RUNS = 9
-FIELDS_PER_SECOND = 60  # Field-counted session and resolver workloads.
+FIELDS_PER_SECOND = 60  # Field-counted session, resolver and SVP workloads.
 WORKLOADS = ("idle", "main", "both", "both-three", "zexall", "full", "ordinary",
              "game", "game-nosram", "full-sinks", "game-sinks", "full-session",
              "full-field-sinks", "game-session", "game-field-sinks", "h40-resolver", "h32-resolver",
              "full-refill", "full-fresh", "full-chunked", "full-whole", "game-chunked", "game-whole",
-             "dma", "game-h32", "game-pal")
+             "dma", "game-h32", "game-pal", "svp-plain", "svp-halt", "svp-rom",
+             "svp-mac", "svp-load", "svp-pm", "svp-dram")
 MIN_SAMPLE_PERIOD = 10_000
 
 
@@ -550,7 +554,8 @@ def main():
             table = None
             if args.sample:
                 table, missing = attribute(report, args.binary, args.by, args.callchain)
-        if args.workload.endswith(("-resolver", "-refill", "-fresh", "-whole", "-chunked")):
+        if args.workload.startswith("svp-") or args.workload.endswith(
+                ("-resolver", "-refill", "-fresh", "-whole", "-chunked")):
             count = report["median"] if args.repeat > 1 else report["instructions"]
             print(f"{args.workload}: {count / (s * FIELDS_PER_SECOND):,.0f} instructions/field "
                   f"over {args.repeat} runs")
