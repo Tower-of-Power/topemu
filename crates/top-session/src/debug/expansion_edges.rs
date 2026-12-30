@@ -15,7 +15,7 @@
 //! `crates/top-sh7604/src/master.rs:654-663,1663-1690,2604-2629,2756-2786,4212-4218,4265-4269,4529-4572`.
 
 use super::evidence::EdgeRecorder;
-use alloc::vec::Vec;
+use alloc::{vec, vec::Vec};
 use top_core::{
     observe::{StackBoundary, StackFlow},
     sh2_decode::{Instruction, decode},
@@ -24,7 +24,7 @@ use top_host_api::{
     DebugError, MdEdgeCut,
     evidence::{
         ContinuitySegment, EvidenceBacking, EvidenceCut, EvidenceKey, EvidenceKind, EvidenceOrigin,
-        EvidenceRecord, OccurrenceId, QualifiedLocation,
+        EvidenceRecord, EvidenceView, OccurrenceId, ProducerKind, QualifiedLocation,
     },
 };
 use top_probe::flow::{Flow, FlowEvent, Transfer, TransferKind};
@@ -46,6 +46,7 @@ enum Incoming {
     SlotCall,
     SlotReturn,
     Commit,
+    Unavailable,
     Gap,
 }
 
@@ -61,7 +62,7 @@ impl Incoming {
             Self::Return | Self::SlotReturn => TransferKind::Return { expected: None },
             Self::Interrupt => return Flow::Interrupt(from),
             Self::Exception => return Flow::Exception,
-            Self::Gap => return Flow::Gap,
+            Self::Gap | Self::Unavailable => return Flow::Gap,
             Self::Next | Self::Commit => return Flow::Retire(None),
         };
         Flow::Retire(Some(Transfer {
@@ -78,6 +79,7 @@ struct Cpu {
     slot_target: Option<u32>,
     jump: bool,
     prefix: bool,
+    missing_byte: bool,
 }
 
 impl Cpu {
@@ -106,6 +108,7 @@ pub(crate) struct Log {
 // Even after a clear each producer can retain its own allocation.
 pub(crate) const BUDGET: usize = EdgeRecorder::MAX_PAYLOAD_BYTES
     + N * top_host_api::evidence::MAX_RECORDS * size_of::<Incoming>()
+    + top_host_api::evidence::MAX_RECORDS * size_of::<Pin>()
     + 4 * size_of::<Mark>()
     + size_of::<Log>();
 
@@ -115,6 +118,88 @@ fn index(key: EvidenceKey) -> usize {
 
 fn opcode(row: &EvidenceRecord) -> bool {
     row.part.byte == 0 && matches!(row.kind, EvidenceKind::Instruction { .. })
+}
+
+// A stale operand invalidates the outgoing transfer. An incoming edge
+// still has a destination if the opcode itself remains pinned.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Pin {
+    Missing,
+    OpcodeOnly,
+    Complete,
+}
+
+// Each consumed byte can have a different event, mapping or store, with
+// other producers and bus cycles in between. Fold each byte's own pin into
+// its instruction start before replaying starts in cut order.
+fn instruction_pins(view: EvidenceView<'_>, origins: &[EvidenceOrigin]) -> Vec<Pin> {
+    #[derive(Clone, Copy)]
+    struct Open {
+        start: usize,
+        next: u32,
+        opcode_bytes: u32,
+        required: u32,
+    }
+
+    let rows = view.records();
+    let mut pins = vec![Pin::Missing; rows.len()];
+    let mut open: [Option<Open>; N] = [None; N];
+    for (pos, row) in rows.iter().enumerate() {
+        if !matches!(row.kind, EvidenceKind::Instruction { .. }) {
+            continue;
+        }
+        let i = index(row.part.event);
+        if row.part.byte == 0 {
+            let width = if row.part.event.producer == super::md_evidence::SOUND {
+                1
+            } else {
+                2
+            };
+            open[i] = Some(Open {
+                start: pos,
+                next: 0,
+                opcode_bytes: width,
+                required: width,
+            });
+        }
+        // Clear can leave the suffix of an earlier instruction.
+        let Some(current) = &mut open[i] else {
+            continue;
+        };
+        let first = &rows[current.start];
+        let pin = &mut pins[current.start];
+        if first.logical != row.logical
+            || current.next != row.part.byte
+            || !matches!(row.backing, EvidenceBacking::Physical(_))
+            || origins
+                .get(pos)
+                .and_then(|origin| origin.generation)
+                .is_none()
+        {
+            if current.next >= current.opcode_bytes {
+                *pin = Pin::OpcodeOnly;
+            }
+            // No later byte can repair a hole.
+            open[i] = None;
+            continue;
+        }
+        if current.next == 1
+            && matches!(
+                view.producers()[i].kind,
+                ProducerKind::Cpu { isa: "m68000" }
+            )
+        {
+            let word = u16::try_from(first.data << 8 | row.data).expect("two byte records");
+            current.required = u32::from(top_probe::listing::m68k_bytes(word));
+        }
+        current.next += 1;
+        if current.next >= current.required {
+            *pin = Pin::Complete;
+        } else if current.next >= current.opcode_bytes {
+            *pin = Pin::OpcodeOnly;
+        }
+    }
+    pins
 }
 
 impl Log {
@@ -167,6 +252,11 @@ impl Log {
             StackFlow::Ordinary if cpu.jump => Incoming::Jump,
             StackFlow::Ordinary => Incoming::Next,
         };
+        let action = if cpu.missing_byte && action != Incoming::Next {
+            Incoming::Unavailable
+        } else {
+            action
+        };
         cpu.pending = (action != Incoming::Next).then_some((event.pc, action));
         cpu.jump = false;
     }
@@ -179,6 +269,7 @@ impl Log {
                 return;
             };
             let incoming = cpu.take(u32::try_from(row.logical).expect("MD PC"));
+            cpu.missing_byte = false;
             cpu.jump = match *data {
                 [hi, lo] => u16::from_be_bytes([hi, lo]) & 0xffc0 == 0x4ec0,
                 [byte] => byte == 0xe9,
@@ -186,9 +277,14 @@ impl Log {
             };
             cpu.prefix = master == 1 && matches!(data, [0xdd | 0xfd]);
             self.append(row.part.event, incoming);
-        } else if cpu.prefix {
-            cpu.jump = data == [0xe9];
-            cpu.prefix = matches!(data, [0xdd | 0xfd]);
+        } else {
+            // A missing final operand leaves no later offset to expose the
+            // hole at freeze. Remember the failed admission across rewind.
+            cpu.missing_byte |= row.is_none();
+            if cpu.prefix {
+                cpu.jump = data == [0xe9];
+                cpu.prefix = matches!(data, [0xdd | 0xfd]);
+            }
         }
     }
 
@@ -239,6 +335,7 @@ impl Log {
         let mut recorder = EdgeRecorder::new(cut.view, segment, cut.cut, EdgeRecorder::MAX_EDGES)?;
         let mut replay: [Replay; N] = core::array::from_fn(|_| Replay::default());
         let mut unavailable = 0;
+        let pins = instruction_pins(cut.view, &origins);
         for (pos, row) in cut.view.records().iter().enumerate() {
             if !opcode(row) {
                 continue;
@@ -246,31 +343,20 @@ impl Log {
             let key = row.part.event;
             let i = index(key);
             let cpu = &mut replay[i];
-            let action = *self.incoming[i]
+            let mut action = *self.incoming[i]
                 .get(cpu.position)
                 .ok_or(DebugError::InvalidTarget)?;
-            // Both lanes of a 16-bit opcode must still be represented.
-            // A stale low byte can change the transfer even when the high
-            // byte and its mapping survived the write.
-            let width = if key.producer == super::md_evidence::SOUND {
-                1
-            } else {
-                2
-            };
-            let lanes = origins
-                .get(pos..pos + width)
-                .ok_or(DebugError::InvalidTarget)?;
-            let stale = lanes.iter().any(|lane| lane.generation.is_none())
-                && matches!(row.backing, EvidenceBacking::Physical(_));
-            if (cpu.stale || stale)
+            let missing = pins[pos] == Pin::Missing;
+            if (cpu.stale || missing || action == Incoming::Unavailable)
                 && !action.slot()
                 && !matches!(action, Incoming::Next | Incoming::Gap)
             {
                 unavailable += 1;
+                action = Incoming::Unavailable;
             }
-            cpu.stale = stale || (action.slot() && cpu.stale);
-            let location = match (row.backing, lanes[0].generation) {
-                (EvidenceBacking::Physical(span), Some(ordinal)) if !stale => {
+            cpu.stale = pins[pos] != Pin::Complete || (action.slot() && cpu.stale);
+            let location = match (row.backing, origins.get(pos).and_then(|pin| pin.generation)) {
+                (EvidenceBacking::Physical(span), Some(ordinal)) if !missing => {
                     let occurrence = OccurrenceId { segment, ordinal };
                     cut.view
                         .location_scope(key.producer, row.logical, span, occurrence)?

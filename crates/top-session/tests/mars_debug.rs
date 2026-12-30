@@ -1437,6 +1437,37 @@ fn short_history_evicts_old_writers_and_resets_after_edits() {
 }
 
 #[test]
+fn indexed_jump_requires_the_z80_opcode_after_the_prefix() {
+    for (offset, expected) in [(7, true), (5, false)] {
+        let program = [
+            0xdd, 0x21, 8, 0, // LD IX,8
+            0xdd, 0xe9, 0, 0, // JP (IX), padding
+            0x3e, 0, 0x32, offset, 0, 0x76, // Clear padding or E9, then HALT.
+        ];
+        let cart = stops::cartridge_with_z80(&program);
+        let mut session = stops::serial(&cart, stops::firmware());
+        session
+            .probe()
+            .unwrap()
+            .md_ext_mut()
+            .unwrap()
+            .md_start_edges(top_host_api::CdlConfig {
+                cpus: TraceCpuMask::Z80,
+            })
+            .unwrap();
+        assert_eq!(run(&mut session), RunOutcome::FrameDone);
+        let probe = session.probe().unwrap();
+        let cut = probe.md_ext().unwrap().md_edge_cut().unwrap();
+        let observed = cut
+            .edges
+            .iter()
+            .any(|edge| edge.key.origin.logical() == 4 && edge.key.destination.logical() == 8);
+        assert_eq!(observed, expected);
+        assert_eq!(cut.unavailable, u64::from(!expected));
+    }
+}
+
+#[test]
 fn observed_sh_transfers_survive_a_stop_in_the_slot_without_changing_machine_state() {
     use top_host_api::{CdlConfig, MdProbeExt, evidence::EdgeKind};
     let load = || stops::serial(&stops::edge_cartridge(), stops::edge_firmware());

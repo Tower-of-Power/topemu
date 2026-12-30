@@ -329,17 +329,17 @@ fn sub_only_capture_uses_the_combined_mask_and_refuses_invalid_targets() {
     use top_host_api::{DebugError, TraceCpuMask};
 
     let mut s = tower();
-    let config = Some(CdlConfig {
+    let config = CdlConfig {
         cpus: s.trace_cpu_choices()[4].0,
-    });
-    s.set_cdl_logging(config).unwrap();
+    };
+    s.set_cdl_logging(Some(config)).unwrap();
     assert_eq!(
         s.set_cdl_logging(Some(CdlConfig {
             cpus: TraceCpuMask::NONE
         })),
         Err(DebugError::InvalidTarget)
     );
-    assert_eq!(s.cdl_config(), config);
+    assert_eq!(s.cdl_config(), Some(config));
     stop(&mut s, M68K, 0xff_0002);
     assert!(flags(&s, 3, 10, 8).contains(F::CODE));
     assert!(
@@ -353,10 +353,13 @@ fn sub_only_capture_uses_the_combined_mask_and_refuses_invalid_targets() {
     s.set_integrity_mode(true).unwrap();
     assert!(access.upgrade().is_none());
     assert!(s.physical_evidence().is_none());
-    assert_eq!(s.md_start_edges(config.unwrap()), Err(DebugError::Refused));
+    assert_eq!(s.md_start_edges(config), Err(DebugError::Refused));
     assert!(matches!(s.md_edge_cut(), Err(DebugError::Refused)));
-    assert_eq!(s.set_cdl_logging(config), Err(DebugError::Refused));
-    assert_eq!(session().set_cdl_logging(config), Err(DebugError::Refused));
+    assert_eq!(s.set_cdl_logging(Some(config)), Err(DebugError::Refused));
+    assert_eq!(
+        session().set_cdl_logging(Some(config)),
+        Err(DebugError::Refused)
+    );
 }
 
 #[test]

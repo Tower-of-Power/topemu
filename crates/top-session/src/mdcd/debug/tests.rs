@@ -897,6 +897,35 @@ mod coverage {
 }
 
 #[test]
+fn sub_jump_requires_the_displacement_word_in_prg_ram() {
+    for (offset, expected) in [(0x10b, true), (0x109, false)] {
+        let sub = [
+            0x41fa, 4,      // LEA $106(PC),A0
+            0x4ed0, // JMP (A0)
+            0x4ee8, 8, // JMP 8(A0)
+            0, 0, // padding
+            0x13fc, 0, 0, offset, // Clear padding or the displacement low byte.
+            0x4e72, 0x2700, // STOP
+        ];
+        let mut machine = with_programs(&sub, &[0x4e72, 0x2700]);
+        machine
+            .md_start_edges(CdlConfig { cpus: SUB_TRACE })
+            .unwrap();
+        assert!(run(&mut machine).is_none());
+        let cut = machine.md_edge_cut().unwrap();
+        let observed = |from, to| {
+            cut.edges.iter().any(|edge| {
+                edge.key.origin.logical() == from && edge.key.destination.logical() == to
+            })
+        };
+        // Both runs consume the same destination opcode at $106.
+        assert!(observed(0x104, 0x106));
+        assert_eq!(observed(0x106, 0x10e), expected);
+        assert_eq!(cut.unavailable, u64::from(!expected));
+    }
+}
+
+#[test]
 fn edge_ring_reports_evictions_and_capture_loss_and_respects_integrity() {
     // Each LEA loads the address immediately after its own JMP (A0).
     let mut code = [0x41fa, 4, 0x4ed0].repeat(260);

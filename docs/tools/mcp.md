@@ -1751,12 +1751,25 @@ unavailable, the export omits the link and records an `unavailable` loss.
 
 Mega CD, cartridge 32X and Exact 32X CD share the physical CDL journal.
 With edges enabled, the journal holds 20,480 byte records across all producers.
-Main and Sub 68000 and Z80 transfers use the consumed opcode at each end.
-Split Word RAM retains physical offsets without inventing a linear alias.
-Each SH-2 records indirect jumps (JMP, BRAF), calls (JSR, BSRF) and returns
-(RTS, RTE) from the branch instruction to the destination consumed after
-the slot. A fault or interrupt before that consumption cancels the link.
-Boot ROM and cache data array locations stay private to each SH-2.
+Each consumed byte of a transfer must still match its pinned image, including
+Z80 prefixes and 68000 extension words. Split Word RAM retains physical
+offsets without inventing a linear alias.
+
+- Main and Sub 68000 record `JMP` and `JSR`, including indirect forms. The
+  Z80 records `JP (HL)`, `JP (IX)` and `JP (IY)`. Both CPU families also
+  report committed calls, returns (`RTS`, `RTE`, `RET`), interrupts and
+  exception entries where applicable.
+- Each SH-2 records indirect jumps (`JMP`, `BRAF`), calls (`JSR`, `BSRF`) and
+  returns (`RTS`, `RTE`) from the branch instruction to the destination
+  consumed after the slot. A fault or interrupt before that consumption
+  cancels the link. Boot ROM and cache data array locations stay private
+  to each SH-2.
+
+To conserve the 256-edge FIFO, the recorder leaves direct and relative
+branch discovery (`BRA`, `BSR`, `Bcc`, `BT`/`BF`, `JP nn`, `JR`) to static
+analysis. `disasm.analyze` resolves those targets on the 68000 and Z80.
+A committed 68000 `BSR` still appears as a stack call. SH-2 links currently
+come from observations only.
 
 On stand-alone Mega Drive, cartridge offsets follow the actual fetch through SSF2 and
 Z80 bank windows. A write to a 256-byte page already executed in Work RAM
