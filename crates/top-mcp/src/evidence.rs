@@ -455,6 +455,7 @@ impl Prefix {
         // A declared but unused store requires no image. Count each
         // missing referenced occurrence once, independently of lost rows.
         let mut missing = BTreeSet::new();
+        let mut executed = BTreeSet::new();
         for (record, origin) in self.records.iter().zip(&self.origins) {
             let span = match record.backing {
                 EvidenceBacking::Physical(span) => span,
@@ -464,6 +465,11 @@ impl Prefix {
                 }
                 EvidenceBacking::IgnoredWrite | EvidenceBacking::Unbacked => continue,
             };
+            // Execution follows physical bytes across generations, even if the
+            // old image is gone. Only the later write owns the modification.
+            if matches!(record.kind, EvidenceKind::Instruction { .. }) {
+                executed.extend((span.start..span.end).map(|offset| (span.store, offset)));
+            }
             let Some((generation, writable)) = origin
                 .generation
                 .and_then(|g| self.writable(span, g).map(|writable| (g, writable)))
@@ -518,7 +524,10 @@ impl Prefix {
                     .or_default()
                     .entry(start)
                     .or_default();
-                if writable && flags == CdlFlags::DATA_WRITE && byte.flags.intersects(EXECUTED) {
+                if writable
+                    && flags == CdlFlags::DATA_WRITE
+                    && executed.contains(&(span.store, start))
+                {
                     flags |= CdlFlags::MODIFIED_CODE;
                 }
                 byte.flags |= flags;

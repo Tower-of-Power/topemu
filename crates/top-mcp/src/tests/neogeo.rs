@@ -2617,6 +2617,16 @@ fn check_overlay(server: &mut Server, image: &Value, cpu: &str, address: u32, by
     );
 }
 
+fn overlays_at(history: &Value, pc: u32) -> Vec<&Value> {
+    let start = pc.to_string();
+    history["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["start"].as_str() == Some(start.as_str()))
+        .collect()
+}
+
 #[test]
 fn ngcd_cpu_and_dma_replacements_keep_their_executed_bytes() {
     let mut server = logs_server("ngcd-overlays");
@@ -2640,12 +2650,7 @@ fn ngcd_cpu_and_dma_replacements_keep_their_executed_bytes() {
         let args = json!({"store":store,"limit":64});
         let history = call(&mut server, "ngcd.overlays", args.clone()).unwrap();
         assert_eq!(history, call(&mut server, "ngcd.overlays", args).unwrap());
-        let images: Vec<_> = history["records"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|r| r["start"] == pc.to_string())
-            .collect();
+        let images = overlays_at(&history, pc);
         assert_eq!(images.len(), 2, "{history}");
         assert_eq!(images[0]["status"], "superseded");
         assert_eq!(images[1]["status"], "active");
@@ -2666,6 +2671,53 @@ fn ngcd_cpu_and_dma_replacements_keep_their_executed_bytes() {
         assert!(call(&mut server, "ngcd.overlays", args).is_err());
     }
     assert!(call(&mut logs_server("mvs"), "ngcd.overlays", json!({})).is_err());
+}
+
+#[test]
+fn ngcd_cdl_marks_the_dma_replacement_of_executed_program_ram() {
+    let mut server = logs_server("ngcd-overlays");
+    call(&mut server, "cdl.start", json!({})).unwrap();
+    call(&mut server, "run.step", json!({"cpu":"m68k","count":20})).unwrap();
+    call(&mut server, "cdl.stop", json!({})).unwrap();
+    let history = call(&mut server, "ngcd.overlays", json!({"store":2,"limit":64})).unwrap();
+    let images = overlays_at(&history, 0x400);
+    assert_eq!(images.len(), 2, "{history}");
+    let original = call(
+        &mut server,
+        "cdl.export",
+        json!({"version":2,"filter":{"store":2,"generation":images[0]["generation"]}}),
+    )
+    .unwrap();
+    let rows = original["ranges"].as_array().unwrap();
+    assert!(
+        rows.iter()
+            .any(|r| r["kind"] == "opcode" && r["location"]["start"] == "1024")
+    );
+    assert!(rows.iter().all(|r| r["kind"] != "modified_code"));
+
+    // The DMA-only export excludes the earlier CPU execution. Both lanes
+    // were overwritten, even though the high byte kept the same value.
+    let generation = &images[1]["generation"];
+    let replacement = call(
+        &mut server,
+        "cdl.export",
+        json!({"version":2,"filter":{"store":2,"generation":generation,"producer":2}}),
+    )
+    .unwrap();
+    let rows = replacement["ranges"].as_array().unwrap();
+    for start in ["1024", "1025"] {
+        let write = rows
+            .iter()
+            .find(|r| r["kind"] == "write" && r["location"]["start"] == start)
+            .unwrap();
+        assert_eq!(write["location"]["generation"], *generation);
+        assert_eq!(write["location"]["producer"], 2);
+        assert!(
+            rows.iter()
+                .any(|r| r["kind"] == "modified_code" && r["location"] == write["location"]),
+            "{replacement}"
+        );
+    }
 }
 
 #[test]
