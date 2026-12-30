@@ -21,6 +21,24 @@ const DRIVER: &[u8] = &[
     0xdd, 0xcb, 1, // incomplete indexed bit operation
 ];
 
+fn staged_dma(rom: &mut Vec<u8>) {
+    fixture::write(rom, 0xff_0020, 0x1234, true);
+    for layout in [
+        [0x8114, 0x8200, 0x8300, 0x8400, 0x8500, 0x8c00, 0x8d00],
+        [0x8114, 0x8208, 0x8304, 0x8401, 0x8502, 0x8c87, 0x8d01],
+    ] {
+        for word in layout.into_iter().chain([
+            0x9000, 0x8f02, 0x9301, 0x9400, 0x9510, 0x9680, 0x977f, 0x4000, 0x0080,
+        ]) {
+            fixture::write(rom, 0xc0_0004, word, true);
+        }
+        // Drain the FIFO, then replace only the low byte via another mirror.
+        fixture::emit(rom, &[0x4e71; 32]);
+        fixture::write(rom, 0xe0_0021, 0xab, false);
+    }
+    fixture::emit(rom, &[0x60fe]);
+}
+
 struct DriverOpener;
 
 impl Opener for DriverOpener {
@@ -44,6 +62,8 @@ impl Opener for DriverOpener {
             );
             rom.resize(0x120, 0);
             fixture::emit(&mut rom, &[0x4e75, 0x4e71, 0x4e71]);
+        } else if request.path == std::path::Path::new("staged") {
+            staged_dma(&mut rom);
         } else if request.path == std::path::Path::new("dma") {
             for word in [
                 0x8154, 0x8f02, 0x9304, 0x9400, 0x9500, 0x9602, 0x9700, 0x4100, 0x0080,
@@ -368,6 +388,8 @@ fn dma_pages_are_passive_filtered_and_join_the_shared_ring() {
     assert_eq!(row["context"]["pc"], "320");
     assert_eq!(row["dma"]["lane"], "high");
     assert_eq!(row["dma"]["length_beats"], 4);
+    assert_eq!(row["asset"]["tile_candidate"], 8);
+    assert_eq!(row["staging"], Value::Null);
     let mut next = args;
     next["cursor"] = first["page"]["next"].clone();
     assert!(next["cursor"].is_string());
@@ -409,6 +431,57 @@ fn dma_pages_are_passive_filtered_and_join_the_shared_ring() {
     call(&mut server, control, json!({"action":"disable"})).unwrap();
     assert!(call(&mut server, tool, json!({})).is_err());
     assert!(call(&mut open("integrity"), tool, json!({})).is_err());
+}
+
+#[test]
+fn staged_dma_keeps_overlaps_and_writer_links_across_layout_changes() {
+    let mut server = open("staged");
+    call(&mut server, "disasm.start", json!({"edges":true})).unwrap();
+    call(
+        &mut server,
+        "provenance.control",
+        json!({"action":"enable","capacity":16}),
+    )
+    .unwrap();
+    call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    let page = call(&mut server, "md.dma_provenance", json!({})).unwrap();
+    assert_eq!(page["page"]["returned"], 4);
+    let rows = page["records"].as_array().unwrap();
+    assert_eq!(
+        rows[0]["asset"],
+        json!({
+            "plane_a":0, "plane_b":0, "window":0, "sprite":0, "hscroll":0,
+            "tile_candidate":0, "tile_bytes":32, "wide":false, "h40":false, "planes_known":true
+        })
+    );
+    assert_eq!(
+        rows[2]["asset"],
+        json!({
+            "plane_a":null, "plane_b":null, "window":null, "sprite":null, "hscroll":null,
+            "tile_candidate":0, "tile_bytes":64, "wide":false, "h40":true, "planes_known":true
+        })
+    );
+    for (row, seq) in rows.iter().zip(["0", "1", "0", "4"]) {
+        assert_eq!(row["source"]["store"], 3);
+        assert_eq!(row["staging"], json!({"kind":"work_ram", "writer_seq":seq}));
+    }
+    assert_eq!(rows[1]["context"]["source_before_seq"], "2");
+    assert_eq!(rows[3]["context"]["source_before_seq"], "5");
+    let chain = call(
+        &mut server,
+        "provenance.chain",
+        json!({"store":5,"start":"0","end":"1"}),
+    )
+    .unwrap();
+    let writer = &chain["hops"][1]["record"];
+    assert_eq!(writer["seq"], rows[3]["staging"]["writer_seq"]);
+    assert_eq!(writer["destination"]["start"], rows[3]["source"]["start"]);
+    assert_eq!(writer["destination"]["logical"], "14680097");
+    assert_eq!(writer["producer"], 1);
+    assert_eq!(
+        call(&mut server, "md.dma_provenance", json!({})).unwrap(),
+        page
+    );
 }
 
 #[test]

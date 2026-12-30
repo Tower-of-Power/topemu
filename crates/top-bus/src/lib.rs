@@ -1090,6 +1090,8 @@ pub enum VdpFifoEvent {
     /// `space` is `None` for an invalid write or a suppressed VSRAM store:
     /// no byte changes, but the entry still retires in order.
     Pop {
+        /// Live VDP register file immediately before this commit slot.
+        registers: [u8; 24],
         space: Option<VdpSpace>,
         offset: u32,
         lanes: u8,
@@ -1128,6 +1130,8 @@ pub enum VdpFifoEvent {
     /// populated VSRAM words, `suppressed`).
     InternalCommit {
         kind: VdpDmaKind,
+        /// Live VDP register file immediately before this commit slot.
+        registers: [u8; 24],
         space: Option<VdpSpace>,
         offset: u32,
         lanes: u8,

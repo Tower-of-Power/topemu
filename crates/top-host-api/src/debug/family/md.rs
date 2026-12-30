@@ -50,6 +50,42 @@ pub enum MdDmaLane {
     Byte,
 }
 
+/// Register-selected layout of a committed byte. Indices start at zero.
+/// Table membership does not prove that the renderer fetched the byte.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MdVdpAsset {
+    Palette {
+        entry: u32,
+    },
+    VerticalScroll {
+        word: u32,
+    },
+    /// Each matching table has its own entry index. Any addressable pattern
+    /// is a candidate, including bytes shared with tables.
+    Vram {
+        plane_a: Option<u32>,
+        plane_b: Option<u32>,
+        window: Option<u32>,
+        sprite: Option<u32>,
+        hscroll_word: Option<u32>,
+        tile: Option<u32>,
+        tile_bytes: u32,
+        wide: bool,
+        h40: bool,
+        planes_known: bool,
+    },
+    /// No Mode 5 VRAM interpretation at this slot.
+    Unclassified,
+}
+
+/// Work RAM byte sampled by bus DMA. The source span and logical alias
+/// are in `transfer.source`. A missing sequence means no writer survives
+/// before the sample in this segment.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MdWorkRamStage {
+    pub writer_seq: Option<u64>,
+}
+
 /// One retained destination byte. Word commits share an event key and have
 /// separate high and low rows so even split cartridge mappings stay exact.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -57,6 +93,8 @@ pub struct MdDmaRecord {
     pub transfer: crate::provenance::TransferRecord,
     pub kind: crate::DmaKind,
     pub target: crate::DmaDestSpace,
+    pub asset: MdVdpAsset,
+    pub staging: Option<MdWorkRamStage>,
     /// Edge of the control write arming this transfer, shared across beats.
     pub started_at: Time,
     pub source_start: Option<u32>,

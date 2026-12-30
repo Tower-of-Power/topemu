@@ -118,6 +118,33 @@ pub(crate) fn dump_z80_driver(server: &mut Server, args: &Args) -> Result<Output
     Ok(result.into())
 }
 
+fn asset_json(asset: &top_host_api::MdVdpAsset) -> Value {
+    use top_host_api::MdVdpAsset;
+
+    match *asset {
+        MdVdpAsset::Palette { entry } => json!({"palette":entry}),
+        MdVdpAsset::VerticalScroll { word } => json!({"vscroll":word}),
+        MdVdpAsset::Vram {
+            plane_a,
+            plane_b,
+            window,
+            sprite,
+            hscroll_word,
+            tile,
+            tile_bytes,
+            wide,
+            h40,
+            planes_known,
+        } => json!({
+            "plane_a":plane_a, "plane_b":plane_b, "window":window,
+            "sprite":sprite, "hscroll":hscroll_word,
+            "tile_candidate":tile, "tile_bytes":tile_bytes,
+            "wide":wide, "h40":h40, "planes_known":planes_known,
+        }),
+        MdVdpAsset::Unclassified => Value::Null,
+    }
+}
+
 fn dma_row(row: &top_host_api::MdDmaRecord) -> Value {
     use crate::provenance::{cut_json, record_json};
     use top_host_api::{DmaDestSpace, DmaKind, MdDmaLane};
@@ -138,6 +165,12 @@ fn dma_row(row: &top_host_api::MdDmaRecord) -> Value {
         MdDmaLane::Low => "low",
         MdDmaLane::Byte => "byte",
     };
+    value["asset"] = asset_json(&row.asset);
+    value["staging"] = row.staging.map_or(Value::Null, |stage| {
+        json!({
+            "kind":"work_ram", "writer_seq":stage.writer_seq.map(|seq| seq.to_string()),
+        })
+    });
     value["dma"] = json!({
         "kind":kind, "target":target, "started_at":cut_json(row.started_at),
         "source_start":row.source_start, "destination_start":row.destination_start,
