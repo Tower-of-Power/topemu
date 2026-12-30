@@ -1486,7 +1486,13 @@ impl Memory {
         }
     }
 
-    pub(super) fn video_events(&mut self, at: u64, irq: &mut Irq, hooks: impl Hooks) {
+    pub(super) fn video_events<X: crate::Exec>(
+        &mut self,
+        exec: &mut crate::Execution<'_, X>,
+        at: u64,
+        irq: &mut Irq,
+        hooks: impl Hooks,
+    ) {
         let graphics = Graphics {
             sprites: self.ram[SPRITE]
                 .bytes()
@@ -1504,6 +1510,7 @@ impl Memory {
                 hooks.scope(Stage::LspcRender)
             },
         );
+        crate::neo_video::observe(exec, at, &self.video, &graphics, None, false);
         if events.timer {
             irq.timer();
         }

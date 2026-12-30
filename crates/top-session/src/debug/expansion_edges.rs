@@ -24,7 +24,7 @@ use top_host_api::{
     DebugError, MdEdgeCut,
     evidence::{
         ContinuitySegment, EvidenceBacking, EvidenceCut, EvidenceKey, EvidenceKind, EvidenceRecord,
-        EvidenceView, OccurrenceId, ProducerKind, QualifiedLocation,
+        EvidenceView, OccurrenceId, ProducerKind, QualifiedLocation, Size,
     },
 };
 use top_probe::flow::{Flow, FlowEvent, Transfer, TransferKind};
@@ -116,8 +116,14 @@ fn index(key: EvidenceKey) -> usize {
     usize::from(key.producer.0 - 1)
 }
 
+// Only byte records have matching transfer observations. Mode 1 also
+// retains SSP1601 words under the same producer ID as the 32X CD slave.
+fn instruction_byte(row: &EvidenceRecord) -> bool {
+    row.size == Size::Byte && matches!(row.kind, EvidenceKind::Instruction { .. })
+}
+
 fn opcode(row: &EvidenceRecord) -> bool {
-    row.part.byte == 0 && matches!(row.kind, EvidenceKind::Instruction { .. })
+    row.part.byte == 0 && instruction_byte(row)
 }
 
 // A stale operand invalidates the outgoing transfer. An incoming edge
@@ -145,7 +151,7 @@ fn instruction_pins(view: EvidenceView<'_>, current_bytes: &[bool]) -> Vec<Pin> 
     let mut pins = vec![Pin::Missing; rows.len()];
     let mut open: [Option<Open>; N] = [None; N];
     for (pos, row) in rows.iter().enumerate() {
-        if !matches!(row.kind, EvidenceKind::Instruction { .. }) {
+        if !instruction_byte(row) {
             continue;
         }
         let i = index(row.part.event);

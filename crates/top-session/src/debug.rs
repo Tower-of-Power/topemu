@@ -93,6 +93,7 @@ pub(crate) mod snes_symbols;
 mod snes_tools;
 pub(crate) mod source;
 pub(crate) mod svp;
+pub(crate) mod svp_evidence;
 pub(crate) mod tdo_audio;
 pub(crate) mod tdo_portfolio;
 pub(crate) mod tdo_system;
@@ -1252,6 +1253,7 @@ fn run_unarmed_cdl(
     ),
 ) -> top_core::RunOutcome<Vec<top_core::RuleMatch<MdDebugReason>>> {
     let cdl = cdl.map(|log| {
+        log.physical.seed(system.debug_svp());
         let pass = log.begin(system.debug_md_latches());
         (log, pass)
     });
@@ -1728,6 +1730,7 @@ fn run_cdl_armed(
     ),
 ) -> top_core::RunOutcome<top_probe::MdDebugReason> {
     let cdl = cdl.map(|log| {
+        log.physical.seed(system.debug_svp());
         let pass = log.begin(system.debug_md_latches());
         (log, pass)
     });
@@ -2277,6 +2280,7 @@ pub(crate) fn svp_view(
     Ok(top_host_api::MdSvp {
         cut,
         registers: top_host_api::MdSvpRegisters {
+            instruction_pc: chip.instruction_pc,
             pc: s.pc,
             x: s.x,
             y: s.y,
@@ -2350,7 +2354,7 @@ impl top_host_api::MdProbeExt for DebugSession {
         if self.is_pbc() {
             return Err(DebugError::Unsupported);
         }
-        if !config.cpus.is_valid_for(top_host_api::TraceCpuMask::BOTH) {
+        if !config.cpus.is_valid_for(self.trace_cpus()) {
             return Err(DebugError::InvalidTarget);
         }
         let state = &mut self.staging.debug;
@@ -2368,6 +2372,19 @@ impl top_host_api::MdProbeExt for DebugSession {
         self.admit_debug()?;
         let state = &self.staging.debug;
         let log = state.cdl.as_ref().ok_or(DebugError::Unsupported)?;
+        if self.system.debug_svp().is_some() {
+            let access = state.edge_access.as_ref().ok_or(DebugError::Unavailable)?;
+            let mut cut = log.physical.freeze_svp(
+                &self.md_svp()?,
+                access,
+                &state.symbols,
+                self.md_pins()?,
+            )?;
+            if let Some(edges) = &log.edges {
+                edges.extend_svp(&mut cut)?;
+            }
+            return Ok(cut);
+        }
         let edges = log.edges.as_ref().ok_or(DebugError::Unsupported)?;
         let access = state.edge_access.as_ref().ok_or(DebugError::Unavailable)?;
         edges.freeze(
@@ -2608,7 +2625,7 @@ impl Probe for DebugSession {
     fn location(&self, master: SourceId) -> Result<Location, DebugError> {
         self.admit_debug()?;
         if master == MD_SSP1601.source {
-            return Ok(svp::location(&self.md_svp()?));
+            return svp::location(&self.md_svp()?);
         }
         let source = slot(master)?;
         let pc = self
@@ -3302,8 +3319,27 @@ impl Probe for DebugSession {
         if self.is_pbc() || self.admit_debug().is_err() {
             top_host_api::TraceCpuMask::NONE
         } else {
-            top_host_api::TraceCpuMask::BOTH
+            svp::supported(
+                top_host_api::TraceCpuMask::BOTH,
+                self.system.debug_svp().is_some(),
+            )
         }
+    }
+
+    fn trace_cpu_choices(&self) -> Vec<(top_host_api::TraceCpuMask, &'static str)> {
+        let supported = self.trace_cpus();
+        [
+            (top_host_api::TraceCpuMask::M68K, "68000"),
+            (top_host_api::TraceCpuMask::Z80, "Z80"),
+            (top_host_api::MD_SSP1601_TRACE, MD_SSP1601.name),
+        ]
+        .into_iter()
+        .filter(|(mask, _)| supported.contains(*mask))
+        .collect()
+    }
+
+    fn disassemble_trace(&self, entry: &top_host_api::TraceEntry) -> Option<alloc::string::String> {
+        svp::decode(entry)
     }
 
     fn trace_config(&self) -> Option<top_host_api::TraceConfig> {
@@ -3411,6 +3447,7 @@ impl Probe for DebugSession {
         if self.is_pbc() {
             return Err(DebugError::Unsupported);
         }
+        let supported = self.trace_cpus();
         let system = &self.system;
         let state = &mut self.staging.debug;
         match config {
@@ -3421,7 +3458,7 @@ impl Probe for DebugSession {
                 Ok(())
             }
             Some(cfg) => {
-                if !cfg.cpus.is_valid_for(top_host_api::TraceCpuMask::BOTH) {
+                if !cfg.cpus.is_valid_for(supported) {
                     return Err(DebugError::InvalidTarget);
                 }
                 if state.cdl.as_ref().is_some_and(|log| log.edges.is_some()) {

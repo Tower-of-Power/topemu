@@ -5,8 +5,8 @@
 //! the rest (§2.4, \[10] Hardware pp. 4 and 18, official for the count and the overflow
 //! order). Counts use the whole list. A hit test shares the renderer's cutoff,
 //! taps, L0 mapping, tile substitution and board fetches (§§2–4, 9.2–9.5).
-//! It reconstructs a pixel with the current latches, ignoring historical line
-//! buffers and writes between preparation and output.
+//! Snapshot inspection uses current latches. Observers can also record
+//! each serviced slot before the next write, sharing the same fetch rules.
 
 extern crate alloc;
 
@@ -123,50 +123,10 @@ impl Lspc {
             shadow: self.state.shadow,
             word: self.color_word(index | if self.state.bank { BANK } else { 0 }),
         };
-        let controls = |i: usize| [0x8000, 0x8200, 0x8400].map(|base| self.vram_word(base + i));
         let mut sprites = Vec::new();
-        if !self.state.sprite_disabled {
-            for (strip, relative) in self.admitted(logical_y) {
-                let Some((_, tap)) = strip.columns().find(|&(out, _)| out == x) else {
-                    continue;
-                };
-                let tile = self.sprite_row(fetch, strip, relative);
-                let column = tile.column(tap);
-                let sample = fetch.sprite_sample(tile.fetched, tile.row, column);
-                sprites.push(SpriteHit {
-                    index: strip.index,
-                    scb1: tile.scb1,
-                    controls: controls(strip.index),
-                    chain: (strip.index != strip.head).then(|| (strip.head, controls(strip.head))),
-                    x: strip.x,
-                    y: strip.y,
-                    width: strip.width,
-                    height: strip.height,
-                    zoom: strip.zoom,
-                    lookup: tile.lookup,
-                    value: tile.value,
-                    mirrored: tile.mirrored,
-                    slot: tile.slot,
-                    programmed: tile.programmed,
-                    fetched: tile.fetched,
-                    row: tile.row,
-                    column,
-                    sample,
-                    pixel: pixel(tile.palette() | sample.map_or(0, |s| s.pen)),
-                });
-            }
-        }
+        self.visit_sprites(fetch, logical_y, Some(x), |_, hit| sprites.push(hit));
         let fix = (!self.state.fix_disabled).then(|| {
-            let mut markers = Vec::new();
-            let bank = fetch.select_bank(
-                |address| {
-                    let word = self.vram_word(address);
-                    markers.push((address, word));
-                    word
-                },
-                x / 8,
-                logical_y / 8,
-            );
+            let (bank, markers) = self.inspect_bank(fetch, x, logical_y);
             let (cell, sample, index) = self.fix_pixel(fetch, bank, x, logical_y);
             FixHit {
                 cell,
@@ -182,5 +142,139 @@ impl Lspc {
             sprites,
             fix,
         })
+    }
+}
+
+/// One sampled FIX cell in a published row.
+pub struct CellSamples {
+    pub word: u16,
+    pub bank: u8,
+    pub markers: Vec<(usize, u16)>,
+    pub samples: [Option<FixSample>; 8],
+}
+
+/// A just-serviced line slot. The selector advances only on a refill.
+pub struct RenderSlot {
+    pub buffer: usize,
+    pub publication: Option<usize>,
+    pub logical_y: usize,
+    pub prepared_y: usize,
+    pub cleared: bool,
+}
+
+impl Lspc {
+    /// Inspect immediately after service, before any bus effects at this edge.
+    #[must_use]
+    pub fn rendered_slot(&self, at: u64) -> Option<RenderSlot> {
+        let grid = self.grid;
+        if !self.state.video_enabled || at % grid.line() != grid.line_sample() {
+            return None;
+        }
+        let line = super::raster::line(grid, at);
+        let first = grid.first_visible_line();
+        if !(grid.first_render_line()..first + grid.active_height()).contains(&line) {
+            return None;
+        }
+        Some(RenderSlot {
+            buffer: usize::from(self.state.selected ^ !self.state.sprite_disabled),
+            publication: line.checked_sub(first),
+            logical_y: line.saturating_sub(grid.logical_y_offset()),
+            prepared_y: line + 2 - grid.logical_y_offset(),
+            cleared: self.state.sprite_disabled && line >= grid.first_render_line() + 2,
+        })
+    }
+
+    /// The cell and all its sampled columns share one bank traversal.
+    #[must_use]
+    pub fn inspect_cell<F: Fetch + ?Sized>(
+        &self,
+        fetch: &F,
+        x: usize,
+        logical_y: usize,
+    ) -> CellSamples {
+        let (bank, markers) = self.inspect_bank(fetch, x, logical_y);
+        let cell = self.vram_word(0x7000 + x / 8 * 32 + logical_y / 8);
+        let samples = core::array::from_fn(|i| self.fix_pixel(fetch, bank, x + i, logical_y).1);
+        CellSamples {
+            word: cell,
+            bank,
+            markers,
+            samples,
+        }
+    }
+
+    fn inspect_bank<F: Fetch + ?Sized>(
+        &self,
+        fetch: &F,
+        x: usize,
+        logical_y: usize,
+    ) -> (u8, Vec<(usize, u16)>) {
+        let mut markers = Vec::new();
+        let bank = fetch.select_bank(
+            |address| {
+                let word = self.vram_word(address);
+                markers.push((address, word));
+                word
+            },
+            x / 8,
+            logical_y / 8,
+        );
+        (bank, markers)
+    }
+
+    /// Share admission, taps, substitution and physical addressing between
+    /// snapshot inspection and the observer of a freshly prepared buffer.
+    pub fn visit_sprites<F: Fetch + ?Sized>(
+        &self,
+        fetch: &F,
+        logical_y: usize,
+        only: Option<usize>,
+        mut visit: impl FnMut(usize, SpriteHit),
+    ) {
+        if self.state.sprite_disabled {
+            return;
+        }
+        let pixel = |index| Pixel {
+            index,
+            bank: self.state.bank,
+            shadow: self.state.shadow,
+            word: self.color_word(index | if self.state.bank { BANK } else { 0 }),
+        };
+        let controls = |i: usize| [0x8000, 0x8200, 0x8400].map(|base| self.vram_word(base + i));
+        for (strip, relative) in self.admitted(logical_y) {
+            let tile = self.sprite_row(fetch, strip, relative);
+            for (x, tap) in strip
+                .columns()
+                .filter(|(x, _)| only.is_none_or(|want| *x == want))
+            {
+                let column = tile.column(tap);
+                let sample = fetch.sprite_sample(tile.fetched, tile.row, column);
+                visit(
+                    x,
+                    SpriteHit {
+                        index: strip.index,
+                        scb1: tile.scb1,
+                        controls: controls(strip.index),
+                        chain: (strip.index != strip.head)
+                            .then(|| (strip.head, controls(strip.head))),
+                        x: strip.x,
+                        y: strip.y,
+                        width: strip.width,
+                        height: strip.height,
+                        zoom: strip.zoom,
+                        lookup: tile.lookup,
+                        value: tile.value,
+                        mirrored: tile.mirrored,
+                        slot: tile.slot,
+                        programmed: tile.programmed,
+                        fetched: tile.fetched,
+                        row: tile.row,
+                        column,
+                        sample,
+                        pixel: pixel(tile.palette() | sample.map_or(0, |s| s.pen)),
+                    },
+                );
+            }
+        }
     }
 }

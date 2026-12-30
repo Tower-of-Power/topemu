@@ -236,6 +236,13 @@ fn the_sub_steps_and_its_trace_holds_the_bytes_that_ran() {
         ]
     );
     assert!(log.entries.iter().all(|entry| entry.registers.is_some()));
+    for entry in &log.entries {
+        let decoded = session.disassemble_trace(entry).unwrap();
+        assert_eq!(
+            Some(decoded),
+            disassemble(entry.source, entry.pc, entry.instruction_bytes())
+        );
+    }
 }
 
 #[test]

@@ -159,13 +159,14 @@ impl Windows {
             Some(MdWordView::Stamp | MdWordView::Dma) => return None,
             None => None,
         };
+        let unit = if source == MD_SSP1601.source { 2 } else { 1 };
         let mut matches = (0..=12).filter_map(|shift| {
             let count = 1_u64 << shift;
             if expected.is_some_and(|len| count != len) {
                 return None;
             }
             let first = pc & !(count - 1);
-            let start = u64::from(offset).checked_sub(pc - first)?;
+            let start = u64::from(offset).checked_sub((pc - first) * unit)?;
             self.windows
                 .get(&(source, first, first + count, store, start))
                 .copied()

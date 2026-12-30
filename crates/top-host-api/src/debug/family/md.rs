@@ -220,6 +220,9 @@ pub struct MdSh2Trace<'a> {
     pub dropped: u64,
 }
 
+/// MD-family trace and physical CDL selection, distinct from the sub 68000.
+pub const MD_SSP1601_TRACE: crate::TraceCpuMask = crate::TraceCpuMask::from_bits(1 << 5);
+
 /// Word-addressed program counter. Advertised only with an attached SVP.
 /// The program view is read-only. Physical bytes are available via `md_svp`.
 pub const MD_SSP1601: crate::DebugCpu = crate::DebugCpu {
@@ -234,6 +237,8 @@ pub const MD_SSP1601: crate::DebugCpu = crate::DebugCpu {
 /// ST is the stored value. Reading the snapshot never acknowledges a port.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MdSvpRegisters {
+    /// Instruction start when recoverable, distinct from the raw PC cursor.
+    pub instruction_pc: Option<u16>,
     pub pc: u16,
     pub x: u16,
     pub y: u16,
@@ -386,10 +391,10 @@ pub trait MdProbeExt: Probe {
         Err(DebugError::Unsupported)
     }
 
-    /// Pin native MD observations and storage at one retained cut.
+    /// Pin native MD observations or SVP cartridge coverage at one retained cut.
     ///
     /// # Errors
-    /// Unsupported without edge capture. Refused under integrity restrictions.
+    /// Requires edge capture or an SVP cartridge log. Refused under integrity restrictions.
     fn md_edge_cut(&self) -> Result<MdEdgeCut<'_>, DebugError> {
         Err(DebugError::Unsupported)
     }

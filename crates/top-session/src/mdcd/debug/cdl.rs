@@ -17,6 +17,8 @@ use crate::{
             self as md, BACKUP, BIOS, BRAM, CDC, MAIN, PCM, PRG, PROGRAM, SOUND, SRAM, STAMP, SUB,
             WORD, WORK, ZRAM,
         },
+        svp::DSP,
+        svp_evidence,
     },
 };
 use alloc::{boxed::Box, collections::BTreeMap, sync::Arc, vec, vec::Vec};
@@ -64,10 +66,18 @@ pub(crate) trait CdBoard {
     fn rank(&self, master: u8) -> u8;
     fn bytes(&self, store: StoreId) -> Option<&[u8]>;
     fn writable(&self, store: StoreId) -> bool;
+    fn svp(&self) -> Option<top_core::SvpInspection<'_>> {
+        None
+    }
 
     fn order(&self, left: EvidenceKey, right: EvidenceKey) -> core::cmp::Ordering {
         let rank = |producer| {
-            self.rank(match producer {
+            // Producer 7 is the slave SH-2 on 32X CD. On an SVP cartridge
+            // the DSP changes after all CPU applications at a common tick.
+            if producer == DSP.id && self.svp().is_some() {
+                return 256;
+            }
+            u16::from(self.rank(match producer {
                 MAIN => 0,
                 SOUND => 1,
                 SUB => 7,
@@ -76,7 +86,7 @@ pub(crate) trait CdBoard {
                 ProducerId(6) => 3,
                 ProducerId(7) => 4,
                 _ => unreachable!("CD producer"),
-            })
+            }))
         };
         self.compare(left.at, right.at)
             .then_with(|| rank(left.producer).cmp(&rank(right.producer)))
@@ -85,6 +95,9 @@ pub(crate) trait CdBoard {
 }
 
 impl CdBoard for System<MdCd> {
+    fn svp(&self) -> Option<top_core::SvpInspection<'_>> {
+        self.debug_svp()
+    }
     fn compare(&self, a: Time, b: Time) -> core::cmp::Ordering {
         self.compare_cd_cuts(a, b).expect("MD and CD clocks")
     }
@@ -127,11 +140,15 @@ pub(crate) fn dictionary(
     let mut stores = Vec::new();
     let mut planes = Vec::new();
     let mut writes = Vec::new();
+    let chip = system.svp();
     for (store, name) in STORES
         .map(|(id, _, name)| (id, name))
         .into_iter()
         .chain(extra.iter().copied())
     {
+        if store == PROGRAM && chip.is_some() {
+            continue;
+        }
         let Some(image) = system.bytes(store) else {
             continue;
         };
@@ -161,6 +178,14 @@ pub(crate) fn dictionary(
             .iter()
             .filter(|plane| stores.iter().any(|s| s.id == plane.store)),
     );
+    let producers: &'static [_] = if let Some(chip) = chip {
+        md::svp_stores(&chip, &mut stores, &mut planes);
+        writes.extend_from_slice(md::SVP_WRITABLE);
+        stores.sort_unstable_by_key(|store| store.id);
+        &md::CD_WITH_SVP
+    } else {
+        producers
+    };
     planes.sort_unstable();
     SparseCdl::with_dictionary(producers, stores.into(), planes.into(), writes.into())
 }
@@ -345,6 +370,7 @@ impl Run {
 
     pub fn origin(&mut self, event: MdOrigin) {
         let enabled = match event {
+            MdOrigin::SvpWord { .. } => self.config.cpus.contains(top_host_api::MD_SSP1601_TRACE),
             MdOrigin::Cartridge { req, .. } => {
                 if req.master == 1 && !req.kind.is_write() {
                     self.sound_split = false;
@@ -360,7 +386,9 @@ impl Run {
         };
         let before = self.journal.records().len();
         let finish = matches!(event, MdOrigin::SoundByte | MdOrigin::SoundEnd);
-        let _ = self.journal.observe(event, enabled);
+        let _ = self
+            .journal
+            .observe(event, enabled || md::shared_write(event));
         if finish && core::mem::take(&mut self.sound_split) {
             self.remember(before, [0xff; 2], [0; 2]);
         }
@@ -439,6 +467,7 @@ pub(crate) struct Log {
     pub(super) run: Option<Box<Run>>,
     retained_cut: Time,
     frozen: OnceCell<Result<Pins, DebugError>>,
+    initial_iram: Vec<u8>,
 }
 
 impl Log {
@@ -452,7 +481,16 @@ impl Log {
             run: Some(Box::new(Run::new(config, TRACE, LIMIT, true, edges))),
             retained_cut: system.cut(),
             frozen: OnceCell::new(),
+            initial_iram: Vec::new(),
         })
+    }
+
+    pub(super) fn seed(&mut self, system: &System<MdCd>) {
+        if self.initial_iram.is_empty() {
+            if let Some(chip) = system.debug_svp() {
+                self.initial_iram.extend_from_slice(chip.iram);
+            }
+        }
     }
 
     pub(super) fn stopped(&self) -> &Run {
@@ -475,6 +513,7 @@ impl Log {
         self.retained_cut = cut;
         self.frozen.take();
         self.sparse.clear();
+        self.initial_iram.clear();
         let run = self.run.as_deref_mut().expect("stopped");
         if let Some(edges) = &mut run.edges {
             **edges = expansion_edges::Log::default();
@@ -496,6 +535,7 @@ impl Log {
                 MAIN => TRACE[0],
                 SOUND => TRACE[1],
                 SUB => TRACE[2],
+                id if id == DSP.id => top_host_api::MD_SSP1601_TRACE,
                 _ => unreachable!("Mega CD CPU producer"),
             })
         });
@@ -513,7 +553,7 @@ impl Log {
         let store = view
             .stores()
             .iter()
-            .find(|store| space_of(store.id) == space)
+            .find(|store| space_of(store.id) == Some(space))
             .ok_or(DebugError::InvalidTarget)?;
         if offset
             .checked_add(len as u64)
@@ -525,6 +565,8 @@ impl Log {
         let mut scratch = [CdlFlags::NONE; SparseCdl::MAX_READ_BYTES];
         for plane in view.planes().iter().filter(|p| p.store == store.id) {
             let cpu = match plane.producer {
+                // The legacy map has no DSP attribution bit.
+                id if id == DSP.id => continue,
                 SOUND => CdlFlags::Z80,
                 CDC | STAMP => CdlFlags::NONE,
                 _ => CdlFlags::M68K,
@@ -548,7 +590,9 @@ impl Log {
     pub(super) fn summary(&self, epoch: u64) -> Result<CdlSummary, DebugError> {
         let mut spaces = Vec::new();
         for store in self.view()?.stores() {
-            let space = space_of(store.id);
+            let Some(space) = space_of(store.id) else {
+                continue;
+            };
             let len = usize::try_from(store.byte_len).map_err(|_| DebugError::InvalidTarget)?;
             spaces.push(summarize_space(space, &self.read(space, 0, len)?));
         }
@@ -561,12 +605,8 @@ impl Log {
     }
 }
 
-fn space_of(store: StoreId) -> AddressSpace {
-    STORES
-        .iter()
-        .find(|s| s.0 == store)
-        .expect("declared store")
-        .1
+fn space_of(store: StoreId) -> Option<AddressSpace> {
+    STORES.iter().find(|s| s.0 == store).map(|s| s.1)
 }
 
 fn still_current(system: &impl CdBoard, write: EvidenceKey, row: &EvidenceRecord) -> bool {
@@ -591,16 +631,68 @@ fn portions(store: StoreId, mask: u8) -> impl Iterator<Item = u8> {
 }
 
 impl Pins {
-    // Aggregate transfers require the final bytes, including independent
-    // dot lanes. Keep this proof separate from historical fetch receipts.
-    fn snapshot(
+    pub(crate) fn cd(
+        system: &impl CdBoard,
+        input: &Journal<'_>,
+        run: &Run,
+        cartridge: Option<svp_evidence::Pins>,
+    ) -> Result<Self, DebugError> {
+        let attached = cartridge.is_some();
+        let mut snapshot = cartridge.unwrap_or_else(|| {
+            let unknown = EvidenceOrigin {
+                generation: None,
+                mapping_revision: None,
+            };
+            svp_evidence::Pins {
+                images: Vec::new(),
+                origins: vec![unknown; input.view.records().len()],
+            }
+        });
+        run.pin_cd(system, input.view, attached, &mut snapshot);
+        let svp_evidence::Pins {
+            images,
+            mut origins,
+        } = snapshot;
+        let edge_current = if run.edges.is_some() {
+            origins
+                .iter()
+                .map(|origin| origin.generation.is_some())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let overlays = input.resolve(
+            &mut origins,
+            |a, b| system.order(a, b),
+            |a, b| system.compare(a, b),
+            |row| {
+                run.mapping(row)
+                    .and_then(|(mask, packed)| (mask != 0xff).then_some(packed))
+            },
+        )?;
+        Ok(Self {
+            images,
+            origins,
+            overlays,
+            edge_current,
+        })
+    }
+}
+
+impl Run {
+    // Preserve the SVP bindings at their journal positions while applying
+    // Mega CD view and lane masks to the remaining stores.
+    fn pin_cd(
+        &self,
         system: &impl CdBoard,
         view: EvidenceView<'_>,
-        run: &Run,
-    ) -> (Vec<EvidenceImage>, Vec<EvidenceOrigin>) {
-        let journal = &run.journal;
-        let mut images = Vec::new();
-        for store in view.stores() {
+        attached: bool,
+        pins: &mut svp_evidence::Pins,
+    ) {
+        let svp_evidence::Pins { images, origins } = pins;
+        let journal = &self.journal;
+        let cart = |store| attached && svp_evidence::cartridge(store);
+        for store in view.stores().iter().filter(|store| !cart(store.id)) {
             let image = system.bytes(store.id).expect("installed store");
             images.push(EvidenceImage {
                 store: store.id,
@@ -617,9 +709,9 @@ impl Pins {
             else {
                 continue;
             };
-            if kind.is_write() {
+            if kind.is_write() && !cart(span.store) {
                 let event = row.part.event;
-                for lane in portions(span.store, run.mapping(row).map_or(0xff, |m| m.0)) {
+                for lane in portions(span.store, self.mapping(row).map_or(0xff, |m| m.0)) {
                     let last = latest
                         .entry((span.store, span.start, lane))
                         .or_insert(event);
@@ -634,18 +726,16 @@ impl Pins {
                 image.generation += 1;
             }
         }
-        let mut origins = Vec::with_capacity(view.records().len());
-        for row in view.records() {
-            let mut origin = EvidenceOrigin {
-                generation: None,
-                mapping_revision: None,
-            };
+        for (row, origin) in view.records().iter().zip(origins) {
             if let EvidenceBacking::Physical(span) = row.backing {
+                if cart(span.store) {
+                    continue;
+                }
                 let image = images
                     .iter()
                     .find(|im| im.store == span.store)
                     .expect("declared store");
-                let mapping = run.mapping(row).map(|m| m.0);
+                let mapping = self.mapping(row).map(|m| m.0);
                 let mask = mapping.unwrap_or(0xff);
                 let current = journal.complete_writes(span.store)
                     && portions(span.store, mask).all(|lane| {
@@ -675,40 +765,8 @@ impl Pins {
                     Some(_) => None,
                 };
             }
-            origins.push(origin);
         }
-        (images, origins)
-    }
-
-    pub(crate) fn cd(
-        system: &impl CdBoard,
-        input: &Journal<'_>,
-        run: &Run,
-    ) -> Result<Self, DebugError> {
-        let (images, mut origins) = Self::snapshot(system, input.view, run);
-        let edge_current = if run.edges.is_some() {
-            origins
-                .iter()
-                .map(|origin| origin.generation.is_some())
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let overlays = input.resolve(
-            &mut origins,
-            |a, b| system.order(a, b),
-            |a, b| system.compare(a, b),
-            |row| {
-                run.mapping(row)
-                    .and_then(|(mask, packed)| (mask != 0xff).then_some(packed))
-            },
-        )?;
-        Ok(Self {
-            images,
-            origins,
-            overlays,
-            edge_current,
-        })
+        images.sort_unstable_by_key(|image| (image.store, image.generation));
     }
 }
 
@@ -728,6 +786,18 @@ impl NativeSession<MdCd> {
         let run = log.stopped();
         log.frozen
             .get_or_init(|| {
+                let cartridge = if let Some(chip) = self.system.debug_svp() {
+                    let svp = crate::debug::svp_view(self.system.cut(), Some(chip))?;
+                    Some(svp_evidence::pins(
+                        &log.sparse,
+                        view,
+                        &log.initial_iram,
+                        &svp,
+                        run.journal.writes(&self.system),
+                    )?)
+                } else {
+                    None
+                };
                 Pins::cd(
                     &self.system,
                     &Journal {
@@ -740,6 +810,7 @@ impl NativeSession<MdCd> {
                         stores: &[WORK, ZRAM, PRG, WORD],
                     },
                     run,
+                    cartridge,
                 )
             })
             .as_ref()

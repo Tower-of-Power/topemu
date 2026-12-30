@@ -170,6 +170,7 @@ impl NativeSession<S32xCd> {
                     stores: &stores,
                 },
                 &capture.run,
+                None,
             )
         })
         .as_ref()
