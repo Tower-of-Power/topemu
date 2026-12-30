@@ -1,8 +1,46 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Debugger extension of the Mega Drive, Mega-CD and 32X.
 
+use crate::evidence::{EvidenceCut, EvidenceImage, EvidenceOrigin, EvidenceView, ObservedEdge};
 use crate::{DebugError, Probe, SourceId, Time, observe::Sh2TraceEvent};
-use alloc::collections::VecDeque;
+use alloc::{collections::VecDeque, sync::Weak, vec::Vec};
+
+/// Stand-alone MD capture, pinned before detaching the observer. The view
+/// borrows only the retained journal. Images and edge aggregates are owned.
+pub struct MdEdgeCut<'a> {
+    pub view: EvidenceView<'a>,
+    pub cut: Time,
+    pub origins: Vec<EvidenceOrigin>,
+    pub images: Vec<EvidenceImage>,
+    pub edges: Vec<ObservedEdge>,
+    pub evicted: u64,
+    pub lost: u64,
+    pub unavailable: u64,
+    pub access: Weak<()>,
+}
+
+impl MdEdgeCut<'_> {
+    /// Identify the sampled translation of an alias within its producer and
+    /// store. A remap of the same PC to another physical bank changes it.
+    #[must_use]
+    pub const fn translation(logical: u64, physical: u64) -> u64 {
+        logical.wrapping_sub(physical)
+    }
+
+    /// Lend the same frozen inputs as the shared physical evidence adapter.
+    #[must_use]
+    pub fn evidence(&self) -> EvidenceCut<'_> {
+        EvidenceCut {
+            view: self.view,
+            cut: self.cut,
+            mapping_revision: self.cut.edge,
+            symbol_revision: 0,
+            origins: &self.origins,
+            images: &self.images,
+            access: self.access.clone(),
+        }
+    }
+}
 
 /// Execution and logical operands in MD ticks, oldest first. Master IDs 3
 /// and 4 identify the master and slave on both 32X boards. The configured
@@ -16,6 +54,22 @@ pub struct MdSh2Trace<'a> {
 
 /// Debugger methods of the Mega Drive, Mega-CD and 32X.
 pub trait MdProbeExt: Probe {
+    /// Begin a fresh native MD CDL and observed transfer history together.
+    ///
+    /// # Errors
+    /// Unsupported on expansions. Refused under integrity restrictions.
+    fn md_start_edges(&mut self, _config: crate::CdlConfig) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Pin native MD observations and storage at one retained cut.
+    ///
+    /// # Errors
+    /// Unsupported without edge capture. Refused under integrity restrictions.
+    fn md_edge_cut(&self) -> Result<MdEdgeCut<'_>, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Read native cartridge coverage, optionally for one producing CPU.
     /// Store and producer IDs come from the physical evidence dictionary.
     ///

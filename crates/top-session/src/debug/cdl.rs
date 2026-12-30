@@ -10,8 +10,8 @@
 //! and instruction-start bank samples update that snapshot. Cartridge
 //! coverage uses effect-time origins and the CPU fetch shadow exclusively.
 
-use super::{ROM, SRAM, WORK_RAM, Z80_RAM, md_evidence};
-use alloc::{vec, vec::Vec};
+use super::{ROM, SRAM, WORK_RAM, Z80_RAM, md_edges, md_evidence};
+use alloc::{boxed::Box, vec, vec::Vec};
 use core::cell::RefCell;
 use top_core::{
     Apply, AudioStem, CycleKind, CycleStatus, Event, Flow, Md, MdRam, MdRamWrite, Observer,
@@ -108,6 +108,7 @@ struct Z80Active {
 pub(super) struct Pass {
     mask: u8,
     physical: md_evidence::Pass,
+    edges: Option<md_edges::Pass>,
     ops: Vec<StagedOp>,
     active_m68k: Option<M68kActive>,
     active_z80: Option<Z80Active>,
@@ -121,6 +122,11 @@ impl Pass {
             1 => self.mask & TraceCpuMask::Z80.bits() != 0,
             _ => false,
         }
+    }
+
+    fn edges_for(&mut self, master: u8) -> Option<&mut md_edges::Pass> {
+        let enabled = self.wants_master(master);
+        self.edges.as_mut().filter(|_| enabled)
     }
 
     fn origin(&mut self, event: MdOrigin) {
@@ -216,105 +222,120 @@ impl Pass {
 
     fn record_bytes(&mut self, master: u8, addr: u32, bytes: &[u8]) {
         match master {
-            0 => {
-                let Some(mut active) = self.active_m68k else {
-                    return;
-                };
-                let mask = 0x00ff_ffff_u32;
-                if active.len == 0
-                    && (addr & mask) == active.pc
-                    && let [hi, lo] = *bytes
-                {
-                    active.expected =
-                        Some(listing::m68k_bytes(u16::from_be_bytes([hi, lo])).min(M68K_MAX_BYTES));
-                }
-                let cap = active
-                    .expected
-                    .unwrap_or(M68K_MAX_BYTES)
-                    .min(M68K_MAX_BYTES);
-                if active.len >= cap
-                    || (addr & mask) != active.pc.wrapping_add(u32::from(active.len)) & mask
-                {
-                    self.active_m68k = Some(active);
-                    return;
-                }
-                let pos = u32::from(active.len);
-                let start_len = usize::from(active.len);
-                let count = bytes.len().min(usize::from(cap).saturating_sub(start_len));
-                active.len += u8::try_from(count).expect("bounded 68000 instruction bytes");
-                self.active_m68k = Some(active);
-                let lanes = self.physical.instruction(0, active.pc, pos, bytes);
-                for (i, lane) in lanes.into_iter().take(count).enumerate() {
-                    let byte_index = start_len + i;
-                    let byte_addr = active
-                        .pc
-                        .wrapping_add(u32::try_from(byte_index).expect("bounded index"))
-                        & mask;
-                    let flag = if byte_index == 0 {
-                        CdlFlags::CODE
-                    } else {
-                        CdlFlags::OPERAND
-                    } | CdlFlags::M68K;
-                    if let Some((space, offset)) =
-                        cartridge_byte(lane).or_else(|| ram_byte(0, byte_addr))
-                    {
-                        self.push_op(active.insn_at, space, offset, flag, false);
-                    }
-                }
-            }
-            1 => {
-                // If CDL was enabled or cleared mid-instruction, suppress the
-                // paired operand read probe without emitting partial OPERAND bytes.
-                let mut active = self.active_z80.unwrap_or(Z80Active {
-                    pc: 0,
-                    pos: 1,
-                    emit: false,
-                    fetch_state: Z80FetchState::Operand,
-                    suppress_read_addr: None,
-                    insn_at: 0,
-                });
-                let wants = active.emit && self.wants_master(1);
-                for (i, &byte) in bytes.iter().enumerate() {
-                    let masked_addr = addr.wrapping_add(u32::try_from(i).unwrap_or(0)) & 0xffff;
-                    let is_read_cycle = active.fetch_state == Z80FetchState::Operand;
-                    active.fetch_state = match active.fetch_state {
-                        Z80FetchState::M1Base => match byte {
-                            0xdd | 0xfd => Z80FetchState::M1Index,
-                            0xcb | 0xed => Z80FetchState::M1Ext,
-                            _ => Z80FetchState::Operand,
-                        },
-                        Z80FetchState::M1Index => match byte {
-                            0xdd | 0xfd => Z80FetchState::M1Index,
-                            0xed => Z80FetchState::M1Ext,
-                            _ => Z80FetchState::Operand,
-                        },
-                        Z80FetchState::M1Ext | Z80FetchState::Operand => Z80FetchState::Operand,
-                    };
-                    if is_read_cycle {
-                        active.suppress_read_addr = Some(masked_addr);
-                    }
-                    let flag = if active.pos == 0 {
-                        CdlFlags::CODE
-                    } else {
-                        CdlFlags::OPERAND
-                    } | CdlFlags::Z80;
-                    if wants {
-                        let lanes = self.physical.instruction(1, active.pc, active.pos, &[byte]);
-                        if let Some((space, offset)) =
-                            cartridge_byte(lanes[0]).or_else(|| ram_byte(1, masked_addr))
-                        {
-                            self.push_op(active.insn_at, space, offset, flag, false);
-                        }
-                    }
-                    active.pos = active.pos.saturating_add(1);
-                }
-                self.active_z80 = Some(active);
-            }
+            0 => self.main_bytes(addr, bytes),
+            1 => self.sound_bytes(addr, bytes),
             _ => {}
         }
     }
 
+    fn main_bytes(&mut self, addr: u32, bytes: &[u8]) {
+        let Some(mut active) = self.active_m68k else {
+            return;
+        };
+        let mask = 0x00ff_ffff_u32;
+        if let (0, true, [hi, lo]) = (active.len, (addr & mask) == active.pc, bytes) {
+            active.expected =
+                Some(listing::m68k_bytes(u16::from_be_bytes([*hi, *lo])).min(M68K_MAX_BYTES));
+        }
+        let cap = active
+            .expected
+            .unwrap_or(M68K_MAX_BYTES)
+            .min(M68K_MAX_BYTES);
+        if active.len >= cap
+            || (addr & mask) != active.pc.wrapping_add(u32::from(active.len)) & mask
+        {
+            self.active_m68k = Some(active);
+            return;
+        }
+        let pos = u32::from(active.len);
+        let start_len = usize::from(active.len);
+        let count = bytes.len().min(usize::from(cap).saturating_sub(start_len));
+        active.len += u8::try_from(count).expect("bounded 68000 instruction bytes");
+        self.active_m68k = Some(active);
+        let lanes = self.physical.instruction(0, active.pc, pos, bytes);
+        if let (Some(edges), 0, [hi, lo]) = (&mut self.edges, pos, bytes) {
+            let jump = u16::from_be_bytes([*hi, *lo]) & 0xffc0 == 0x4ec0;
+            edges.execute(0, active.insn_at, active.pc, lanes[0], jump);
+        }
+        for (i, lane) in lanes.into_iter().take(count).enumerate() {
+            let byte_index = start_len + i;
+            let byte_addr = active
+                .pc
+                .wrapping_add(u32::try_from(byte_index).expect("bounded index"))
+                & mask;
+            let flag = if byte_index == 0 {
+                CdlFlags::CODE
+            } else {
+                CdlFlags::OPERAND
+            } | CdlFlags::M68K;
+            if let Some((space, offset)) = cartridge_byte(lane).or_else(|| ram_byte(0, byte_addr)) {
+                self.push_op(active.insn_at, space, offset, flag, false);
+            }
+        }
+    }
+
+    fn sound_bytes(&mut self, addr: u32, bytes: &[u8]) {
+        // If CDL was enabled or cleared mid-instruction, suppress the
+        // paired operand read probe without emitting partial OPERAND bytes.
+        let mut active = self.active_z80.unwrap_or(Z80Active {
+            pc: 0,
+            pos: 1,
+            emit: false,
+            fetch_state: Z80FetchState::Operand,
+            suppress_read_addr: None,
+            insn_at: 0,
+        });
+        let wants = active.emit && self.wants_master(1);
+        for (i, &byte) in bytes.iter().enumerate() {
+            let masked_addr = addr.wrapping_add(u32::try_from(i).unwrap_or(0)) & 0xffff;
+            let state = active.fetch_state;
+            let is_read_cycle = state == Z80FetchState::Operand;
+            active.fetch_state = match active.fetch_state {
+                Z80FetchState::M1Base => match byte {
+                    0xdd | 0xfd => Z80FetchState::M1Index,
+                    0xcb | 0xed => Z80FetchState::M1Ext,
+                    _ => Z80FetchState::Operand,
+                },
+                Z80FetchState::M1Index => match byte {
+                    0xdd | 0xfd => Z80FetchState::M1Index,
+                    0xed => Z80FetchState::M1Ext,
+                    _ => Z80FetchState::Operand,
+                },
+                Z80FetchState::M1Ext | Z80FetchState::Operand => Z80FetchState::Operand,
+            };
+            if is_read_cycle {
+                active.suppress_read_addr = Some(masked_addr);
+            }
+            let flag = if active.pos == 0 {
+                CdlFlags::CODE
+            } else {
+                CdlFlags::OPERAND
+            } | CdlFlags::Z80;
+            if wants {
+                let consumed = self.physical.consumption();
+                let lanes = self.physical.instruction(1, active.pc, active.pos, &[byte]);
+                if let (Some(edges), Some(at)) = (&mut self.edges, consumed) {
+                    if active.pos == 0 {
+                        edges.execute(1, at, active.pc, lanes[0], byte == 0xe9);
+                    } else if state == Z80FetchState::M1Index && byte == 0xe9 {
+                        edges.index_jump();
+                    }
+                }
+                if let Some((space, offset)) =
+                    cartridge_byte(lanes[0]).or_else(|| ram_byte(1, masked_addr))
+                {
+                    self.push_op(active.insn_at, space, offset, flag, false);
+                }
+            }
+            active.pos = active.pos.saturating_add(1);
+        }
+        self.active_z80 = Some(active);
+    }
+
     fn record_ram_write(&mut self, write: MdRamWrite) {
+        if let Some(edges) = &mut self.edges {
+            edges.write(write);
+        }
         if !self.wants_master(write.master) {
             return;
         }
@@ -389,6 +410,7 @@ pub(super) struct CdlLog {
     config: CdlConfig,
     epoch: u64,
     pub(super) physical: md_evidence::Log,
+    pub(super) edges: Option<Box<md_edges::Log>>,
     rom: Vec<CdlFlags>,
     work_ram: Vec<CdlFlags>,
     sound_ram: Vec<CdlFlags>,
@@ -404,7 +426,18 @@ impl CdlLog {
         system: &System<Md>,
         config: CdlConfig,
         epoch: u64,
+        edges: bool,
     ) -> Result<Self, DebugError> {
+        let physical = md_evidence::Log::new(system, edges)?;
+        let edges = if edges {
+            Some(Box::new(md_edges::Log::new(
+                system,
+                physical.view()?,
+                epoch,
+            )?))
+        } else {
+            None
+        };
         let rom_len = system
             .debug_cart_rom()
             .map_or(0, <[u8]>::len)
@@ -420,7 +453,8 @@ impl CdlLog {
             work_ram: vec![CdlFlags::NONE; WORK_RAM_BYTES],
             sound_ram: vec![CdlFlags::NONE; SOUND_RAM_BYTES],
             sram: (sram_len > 0).then(|| vec![CdlFlags::NONE; sram_len]),
-            physical: md_evidence::Log::new(system)?,
+            physical,
+            edges,
             ram_code_writes: 0,
             in_flight_m68k: None,
             in_flight_z80: None,
@@ -443,6 +477,9 @@ impl CdlLog {
 
     pub(super) fn clear(&mut self, new_epoch: u64) {
         self.physical.clear();
+        if let Some(edges) = &mut self.edges {
+            edges.clear();
+        }
         self.rom.fill(CdlFlags::NONE);
         self.work_ram.fill(CdlFlags::NONE);
         self.sound_ram.fill(CdlFlags::NONE);
@@ -459,6 +496,9 @@ impl CdlLog {
 
     pub(super) fn discontinuity_physical(&mut self) {
         self.physical.clear();
+        if let Some(edges) = &mut self.edges {
+            edges.clear();
+        }
         self.in_flight_m68k = None;
         self.in_flight_z80 = None;
     }
@@ -510,6 +550,7 @@ impl CdlLog {
         Pass {
             mask: self.config.cpus.bits(),
             physical: self.physical.begin(),
+            edges: self.edges.as_deref_mut().map(md_edges::Log::begin),
             ops,
             active_m68k: self.in_flight_m68k,
             active_z80: self.in_flight_z80,
@@ -518,15 +559,21 @@ impl CdlLog {
     }
 
     pub(super) fn discard(&mut self, mut pass: Pass) {
+        if let (Some(log), Some(events)) = (&mut self.edges, pass.edges) {
+            log.discard(events);
+        }
         self.physical.finish(pass.physical, false);
         pass.ops.clear();
         self.restore_scratch(pass.ops);
     }
 
-    pub(super) fn retain(&mut self, mut pass: Pass) {
+    pub(super) fn retain(&mut self, mut pass: Pass, cut: Time) {
         // A sample belongs to its effect pass, even if its receipt was
         // abandoned. Resolve any remaining bus-only row before sorting.
         pass.origin(MdOrigin::SoundEnd);
+        if let (Some(log), Some(events)) = (&mut self.edges, pass.edges) {
+            log.retain(events, cut);
+        }
         self.physical.finish(pass.physical, true);
         // Sort cross-CPU events chronologically so writes before execution (e.g. RAM/Z80 code load)
         // never spuriously trigger MODIFIED_CODE while writes after execution always do.
@@ -764,6 +811,7 @@ pub(super) struct CdlMark<M> {
     base: M,
     ops_len: usize,
     physical: md_evidence::Mark,
+    edges: Option<md_edges::Mark>,
     active_m68k: Option<M68kActive>,
     active_z80: Option<Z80Active>,
     latches: MdLatches,
@@ -792,6 +840,7 @@ impl<O: Rewind> Rewind for CdlObserver<'_, O> {
             base: self.base.mark(),
             ops_len: pass.ops.len(),
             physical: pass.physical.mark(),
+            edges: pass.edges.as_ref().map(md_edges::Pass::mark),
             active_m68k: pass.active_m68k,
             active_z80: pass.active_z80,
             latches: pass.latches,
@@ -802,6 +851,9 @@ impl<O: Rewind> Rewind for CdlObserver<'_, O> {
         self.base.rewind(&mark.base);
         let pass = self.pass.get_mut();
         pass.physical.rewind(&mark.physical);
+        if let (Some(edges), Some(cursor)) = (&mut pass.edges, mark.edges) {
+            edges.rewind(cursor);
+        }
         pass.ops.truncate(mark.ops_len);
         pass.active_m68k = mark.active_m68k;
         pass.active_z80 = mark.active_z80;
@@ -860,6 +912,10 @@ impl<O: Observer> Observer for CdlObserver<'_, O> {
     }
 
     fn md_stack(&mut self, master: u8, event: StackBoundary, bank: u16) {
+        let pass = self.pass.get_mut();
+        if let Some(edges) = pass.edges_for(master) {
+            edges.boundary(master, event);
+        }
         self.base.md_stack(master, event, bank);
     }
 
@@ -927,7 +983,17 @@ impl<O: Observer> Observer for CdlObserver<'_, O> {
             ProbeEvent::InsnEnd { master, .. } => pass.end_insn(master),
             ProbeEvent::Accept {
                 master,
-                kind: InputKind::Interrupt | InputKind::Reset,
+                kind: InputKind::Reset,
+                at,
+            } => {
+                if let Some(edges) = pass.edges_for(master) {
+                    edges.reset(master, at);
+                }
+                pass.reset_cpu(master);
+            }
+            ProbeEvent::Accept {
+                master,
+                kind: InputKind::Interrupt,
                 ..
             } => pass.reset_cpu(master),
             ProbeEvent::After {
@@ -1021,7 +1087,7 @@ mod tests {
             core::num::NonZeroU64::MIN,
         )
         .unwrap();
-        CdlLog::new(&system, CdlConfig::default(), 0).unwrap()
+        CdlLog::new(&system, CdlConfig::default(), 0, false).unwrap()
     }
 
     #[test]
@@ -1104,7 +1170,7 @@ mod tests {
         pass.origin(MdOrigin::MainByte { at: 3 });
         pass.record_insn(0, 0x100, 3);
         pass.record_bytes(0, 0x100, &[0x4e, 0x71]);
-        log.retain(pass);
+        log.retain(pass, Time::md(4));
         assert_eq!(log.rom[0x100], CdlFlags::CODE | CdlFlags::M68K);
         assert_eq!(log.rom[0x101], CdlFlags::OPERAND | CdlFlags::M68K);
     }
@@ -1136,10 +1202,10 @@ mod tests {
             if reset {
                 pass.reset_cpu(1);
             }
-            log.retain(pass);
+            log.retain(pass, Time::md(16));
             let mut next = log.begin(MdLatches::default());
             next.origin(MdOrigin::SoundEnd);
-            log.retain(next);
+            log.retain(next, Time::md(17));
             let view = log.physical.view().unwrap();
             assert_eq!(view.dropped, 0);
             assert_eq!(view.records().len(), 1);
@@ -1175,7 +1241,7 @@ mod tests {
         pass1.record_insn(1, 0x0003, 10);
         pass1.record_bytes(1, 0x0003, &[0x3a]);
         pass1.record_bus_after(1, 0x0003, 1, CycleStatus::Ok, CycleKind::Fetch, 11);
-        log.retain(pass1);
+        log.retain(pass1, Time::md(12));
         assert!(log.in_flight_z80.is_some());
 
         log.clear(1);
@@ -1184,7 +1250,7 @@ mod tests {
         let mut pass2 = log.begin(MdLatches::default());
         pass2.record_bytes(1, 0x0004, &[0x00]);
         pass2.record_bus_after(1, 0x0004, 1, CycleStatus::Ok, CycleKind::Read, 20);
-        log.retain(pass2);
+        log.retain(pass2, Time::md(21));
         assert_eq!(log.sound_ram[0x0004], CdlFlags::NONE);
 
         // Newly enabled CDL mid-instruction also suppresses the operand read probe.
@@ -1192,7 +1258,7 @@ mod tests {
         let mut pass3 = fresh.begin(MdLatches::default());
         pass3.record_bytes(1, 0x0004, &[0x00]);
         pass3.record_bus_after(1, 0x0004, 1, CycleStatus::Ok, CycleKind::Read, 21);
-        fresh.retain(pass3);
+        fresh.retain(pass3, Time::md(22));
         assert_eq!(fresh.sound_ram[0x0004], CdlFlags::NONE);
     }
 
@@ -1202,7 +1268,7 @@ mod tests {
         log.sram = Some(vec![CdlFlags::NONE; 0x100]);
         let mut pass = log.begin(MdLatches::default());
         pass.push_op(1, CdlSpace::Sram, 0x800, CdlFlags::DATA_READ, false);
-        log.retain(pass);
+        log.retain(pass, Time::md(2));
         assert!(log.rom.iter().all(|f| f.is_empty()));
         assert!(log.sram.unwrap().iter().all(|f| f.is_empty()));
     }
