@@ -165,26 +165,7 @@ pub(crate) fn checked_scope(session: &mut Session, args: &Args) -> Result<Bindin
         }
         if let Some(md) = probe.md_ext() {
             let claim = request.ok_or_else(|| ToolError::new("Expected an MD mapping object."))?;
-            let pc = u32::try_from(claim.first).map_err(|_| ToolError::new("Invalid address."))?;
-            let scope = md.md_symbol_scope(cpu.source, pc)?;
-            if !claim.matches(scope)
-                || scope.cpu() != Some(cpu.source)
-                || scope.space() != cpu.space
-                || scope.logical().end - 1 > cpu.mask
-            {
-                return Err(ToolError::new(
-                    "The MD mapping is stale or belongs to another CPU.",
-                ));
-            }
-            if let Some(space) = mlb {
-                check_mapped_mlb(md, scope.plane().store, &space)?;
-            }
-            return Ok(Binding {
-                scope,
-                cpu: cpu.id,
-                mask: cpu.mask,
-                mapping: None,
-            });
+            return checked_md_scope(md, cpu, &claim, mlb.as_deref());
         }
         let Claim {
             producer,
@@ -215,6 +196,34 @@ pub(crate) fn checked_scope(session: &mut Session, args: &Args) -> Result<Bindin
             mask: cpu.mask,
             mapping: None,
         })
+    })
+}
+
+fn checked_md_scope(
+    md: &dyn top_host_api::MdProbeExt,
+    cpu: catalog::Cpu,
+    claim: &Claim,
+    mlb: Option<&str>,
+) -> Result<Binding> {
+    let pc = u32::try_from(claim.first).map_err(|_| ToolError::new("Invalid address."))?;
+    let scope = md.md_symbol_scope(cpu.source, pc)?;
+    if !claim.matches(scope)
+        || scope.cpu() != Some(cpu.source)
+        || scope.space() != cpu.space
+        || scope.logical().end - 1 > cpu.mask
+    {
+        return Err(ToolError::new(
+            "The MD mapping is stale or belongs to another CPU.",
+        ));
+    }
+    if let Some(space) = mlb {
+        check_mapped_mlb(md, scope.plane().store, space)?;
+    }
+    Ok(Binding {
+        scope,
+        cpu: cpu.id,
+        mask: cpu.mask,
+        mapping: None,
     })
 }
 
