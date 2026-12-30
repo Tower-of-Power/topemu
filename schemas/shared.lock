@@ -147,3 +147,5 @@
 44435330 1 b7aa7273a872b85d
 # Analog Devices ADSP-2105 / ADSP-2115.
 41443231 1 6230a53294a96290
+# IDT 79R4600 processor, primary caches and SysAD transactions.
+52343630 1 c3578f673c19b5e8

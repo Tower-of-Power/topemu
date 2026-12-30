@@ -5308,6 +5308,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-r4600"
+version = "0.1.0"
+dependencies = [
+ "top-softfloat",
+ "top-state",
+]
+
+[[package]]
 name = "top-rcheevos"
 version = "0.1.0"
 dependencies = [
