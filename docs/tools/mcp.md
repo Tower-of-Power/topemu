@@ -1770,7 +1770,7 @@ and graph revision when applicable. Pagination uses only frozen data.
 To read `topemu.cdl/2` and `topemu.disassembly/2` files in Ghidra or IDA, see
 [Importing v2 evidence](disassembly-v2.md).
 
-##### Observed transfers on stand-alone Mega Drive and Neo Geo
+##### Observed transfers on the Mega Drive family and Neo Geo
 
 Call `disasm.start {"edges":true}`, run or step the machine, then call
 `disasm.stop` and `disasm.export {"version":2}`. The optional `cpu` selects
@@ -1792,7 +1792,29 @@ visits increment the resident count. Eviction or capture overflow adds an
 the physical evidence budget with the CDL. If either endpoint’s image is
 unavailable, the export omits the link and records an `unavailable` loss.
 
-On Mega Drive, cartridge offsets follow the actual fetch through SSF2 and
+Mega CD, cartridge 32X and Exact 32X CD share the physical CDL journal.
+With edges enabled, the journal holds 20,480 byte records across all producers.
+Each consumed byte of a transfer must still match its pinned image, including
+Z80 prefixes and 68000 extension words. Split Word RAM retains physical
+offsets without inventing a linear alias.
+
+- Main and Sub 68000 record `JMP` and `JSR`, including indirect forms. The
+  Z80 records `JP (HL)`, `JP (IX)` and `JP (IY)`. Both CPU families also
+  report committed calls, returns (`RTS`, `RTE`, `RET`), interrupts and
+  exception entries where applicable.
+- Each SH-2 records indirect jumps (`JMP`, `BRAF`), calls (`JSR`, `BSRF`) and
+  returns (`RTS`, `RTE`) from the branch instruction to the destination
+  consumed after the slot. A fault or interrupt before that consumption
+  cancels the link. Boot ROM and cache data array locations stay private
+  to each SH-2.
+
+To conserve the 256-edge FIFO, the recorder leaves direct and relative
+branch discovery (`BRA`, `BSR`, `Bcc`, `BT`/`BF`, `JP nn`, `JR`) to static
+analysis. `disasm.analyze` resolves those targets on the 68000 and Z80.
+A committed 68000 `BSR` still appears as a stack call. SH-2 links currently
+come from observations only.
+
+On stand-alone Mega Drive, cartridge offsets follow the actual fetch through SSF2 and
 Z80 bank windows. A write to a 256-byte page already executed in Work RAM
 or Sound RAM invalidates that store’s earlier image.
 
@@ -2147,9 +2169,9 @@ require a game started with Accurate. The available tools depend on the system.
 | Mega Drive, PC Engine, PC-FX, Game Boy, Game Boy Advance, Neo Geo, Neo Geo CD, Neo Geo Pocket, Atari 2600, Atari 5200, Atari Lynx | Breakpoints, watchpoints, steps, trace, code and data log |
 | Atari 7800 | Breakpoints, watchpoints and steps. No generic trace or code and data log. |
 | Master System, Game Gear, Jaguar | Breakpoints, watchpoints and steps. No trace or code and data log. |
-| Mega CD | Main 68000, Z80 and sub 68000: breakpoints, watchpoints, instruction and field steps, trace and memory writes to RAM. Physical CDL v2 includes Word RAM and its device writers. Mega LD has no debugger. |
-| 32X cartridge | Registers, current instruction, storage reads, disassembly, breakpoints, read and write watchpoints and instruction steps on the Main 68000, Z80 and both SH-2s. Bounded instruction trace on any set of the four. Memory writes to SDRAM and the frame buffer page being drawn. Physical code and data log, DREQ FIFO and SH-2 DMAC provenance. |
-| 32X CD | Breakpoints, read and write watchpoints and steps on the main 68000, Z80, sub 68000 and both SH-2s. Bounded instruction trace on any set of the five. A cache miss can stop on a neighbouring address as the processor fills a 16-byte line. Integrity mode and CartFX-HUR disable the probe. Only physical Sub 68000 PRG RAM accepts writes. Exact supports physical CDL v2 on all five CPUs and Word RAM device writers. |
+| Mega CD | Main 68000, Z80 and sub 68000: breakpoints, watchpoints, instruction and field steps, trace and memory writes to RAM. Physical CDL v2 includes Word RAM and its device writers. Observed transfers cover all three CPUs. Mega LD has no debugger. |
+| 32X cartridge | Registers, current instruction, storage reads, disassembly, breakpoints, read and write watchpoints and instruction steps on the Main 68000, Z80 and both SH-2s. Bounded instruction trace on any set of the four. Memory writes to SDRAM and the frame buffer page being drawn. Physical code and data log, observed transfers on all four CPUs, DREQ FIFO and SH-2 DMAC provenance. |
+| 32X CD | Breakpoints, read and write watchpoints and steps on the main 68000, Z80, sub 68000 and both SH-2s. Bounded instruction trace on any set of the five. A cache miss can stop on a neighbouring address as the processor fills a 16-byte line. Integrity mode and CartFX-HUR disable the probe. Only physical Sub 68000 PRG RAM accepts writes. Exact supports physical CDL v2 and observed transfers on all five CPUs, plus Word RAM device writers. |
 | SNES | S-CPU and SPC700: breakpoints, watchpoints, steps, trace, code and data log, except `line`, `beam` and `source` steps. Cartridge processors: execution breakpoints on all but the SGB's, steps on the DSP-n, Cx4 and ST018, `run_to` also on the Super FX, and trace on the SA-1. |
 | NES, Famicom Disk System | Breakpoints, watchpoints, steps, trace, code and data log. A memory write needs the processor between instructions, so step one instruction first. |
 | 3DO | The ARM60 and the DSPP: breakpoints, watchpoints, steps, disassembly, trace, code and data log, last writer, memory writes, memory search and freezes. No conditions. DSPP breakpoints and watchpoints take word addresses, and its memory views take byte offsets. |
