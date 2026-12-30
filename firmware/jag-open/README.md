@@ -1,16 +1,37 @@
 # TopEmu open boot ROM for the Atari Jaguar
 
-An original 128 KiB console ROM that starts cartridges. TopEmu carries it and uses it when the player selects it, and for a cartridge image without its boot header when no development boot ROM is at hand ([ADR-0035](../../docs/adr/0035-atari-jaguar-family.md)). The wave ROM of the DSP is still needed as a file. It cannot start discs ([#2338](https://github.com/Tower-of-Power/topemu/issues/2338)).
+An original 128 KiB console ROM that starts cartridges. TopEmu carries it and uses it when the player selects it, when a library launch on Automatic finds no console boot ROM and Hardcore mode is off, and for a cartridge image without its boot header when no development boot ROM is at hand ([ADR-0035](../../docs/adr/0035-atari-jaguar-family.md)). The wave ROM of the DSP is still needed as a file. It cannot start discs ([#2338](https://github.com/Tower-of-Power/topemu/issues/2338)).
 
 ## What it does
 
 1. Sets the bus, the clocks and the raster for the region of the console, and stops the GPU, the DSP, the timers and all interrupt sources.
 2. Clears DRAM with Tom's blitter (waiting until idle before continuing), then clears GPU RAM and DSP RAM, so that every start is the same.
-3. Reads the cartridge header at the width the cartridge asks for. A blank header has a rule of its own, below.
+3. Reads the width byte at `$800400` on the 8-bit bus, checks for a blank header on a 32-bit bus, and reads the rest of the header at the width the cartridge asks for. A blank header has a rule of its own, below.
 4. Shows the TopEmu tower for 1.5 seconds, unless bit 0 of the header's flags asks for a short start.
 5. Leaves the state below and jumps to the address in the header.
 
 If the entry address is odd, outside the cartridge, or points at a long of `$FFFFFFFF`, the ROM stays on a screen that says why. No message claims that a security check failed, because the ROM runs none.
+
+## Two phases
+
+The width in `MEMCON1` applies to the console ROM and to the cartridge ([bus specification](../../crates/top-core/src/jag/bus.rs)), and the console ROM needs 8 bits. The program therefore runs in two phases:
+
+1. **ROM phase**, `MEMCON1` = `$1861`: setup, screen and decisions. The first `MEMCON1` write ends the overlay that shows the ROM at address 0, so the reset vector points into the copy at `$E00000`.
+2. **DRAM phase**, from the moment `MEMCON1` gets the cartridge's value: only code already copied to DRAM runs. That is the final jump and every handler that a cartridge can reach. A routine in DRAM also reads the header and the entry word at the cartridge's width, then puts `$1861` back and returns to the ROM.
+
+The ROM enables no interrupt for itself. It counts fields by polling the vertical counter, 90 in NTSC and 75 in PAL for the start screen. It rebuilds the bitmap object at the top of each field, not in the vertical blank before it: the Object Processor still runs there, because `VDE` is `$FFFF`, and would take lines from the fresh object.
+
+## What it accepts
+
+| Case | Action |
+|---|---|
+| Entry even, in `$800000–$DFFFFC`, and the long there is not `$FFFFFFFF` | start |
+| First byte and the longs at `$800400`, `$800404` and `$800408` all ones | the blank header below; then the row above decides |
+| Anything else | refusal screen, until reset |
+
+Every value of the width byte is applied as the hand-over specification says. The startup block is never evaluated. Its first byte is read only to recognise a blank header and to choose the text of a refusal. A cartridge whose program is the GPU block itself is refused only when its entry fails the check, and the screen then says that it needs a stock ROM.
+
+The screens use the 200 lines that are safe in both regions (official, *Technical Reference Manual* V10, p. 9). They contain no Atari mark, lettering, picture, sound or colour scheme.
 
 ## A cartridge with a blank header
 
@@ -31,10 +52,10 @@ Without this rule the byte `$FF` would mean a 64-bit bus and the entry would be 
 The values and the evidence for them are in the [hand-over specification](../../docs/specs/jag/cartridge-handoff.md). The ROM adds these choices, which describe TopEmu and not a stock ROM:
 
 - A0 holds the entry address. All other data and address registers and USP are 0. SR is `$2000`, SSP `$4000`.
-- `$400–$7FF` holds the resident handlers, `$1000` the STOP object. All other DRAM above the vectors is 0.
+- `$0–$3FF` holds the vectors, `$400–$7FF` the resident handlers, `$1000` the STOP object. All other DRAM is 0, including the memory that the screen used.
 - `VI` is `$0207`, `VDE` is `$FFFF`, and `HEQ` for PAL is `$0313`.
 - The default interrupt handler clears the pending sources and enables those same sources again, because `INT1` does not say which are enabled. A second enabled source that is not pending at that moment is turned off. A program that uses two sources needs its own handler.
-- A CPU exception that the cartridge does not handle stops the machine on a blue background.
+- A CPU exception that the cartridge does not handle stops the machine on a blue background. Red would look like the refusal of a stock ROM. A `TRAP` returns.
 
 ## Differences from a stock ROM
 
@@ -72,7 +93,9 @@ The image hash is part of the machine identity, so a savestate or movie made wit
 
 ## Checked
 
-In MAME 0.289, NTSC, with small project-written cartridges: 32-bit and 8-bit headers, the short start, the three refusal screens, the registers and memory at the jump, and the default handler over 60 fields (60 services). The PAL path ran on the same NTSC machine with the region bit forced: its register values and picture were checked, its real timing was not. That was version 1. On TopEmu's own core, deterministic media-free unit and session tests (`crates/top-core/src/jag/open_boot/tests.rs` and `crates/top-session/tests/jag_open_boot.rs`) verify the full NTSC/PAL hardware register and memory hand-over contract, all six `MEMCON1` width/speed configurations, alternate entry addresses, blank headers, interrupts (custom and default `$100` handlers), raster/audio setup, the fault handler, all three refusal screens, Exact/Play parity, savestate/movie/peer separation, and integrity-claim refusal. The external J2 test-cartridge suite (`crates/top-core/tests/jag_open_boot.rs`) covers all 14 assembled cartridges from `testroms/jag`. It has not run on a console.
+In MAME 0.289, NTSC, with small project-written cartridges: 32-bit and 8-bit headers, the short start, the three refusal screens, the registers and memory at the jump, and the default handler over 60 fields (60 services). The PAL path ran on the same NTSC machine with the region bit forced: its register values and picture were checked, its real timing was not. That was version 1. Version 3 ran all 14 cartridges of `testroms/jag` in MAME 0.289, NTSC, without a real wave ROM: the nine that start report no failed check, and the five refusals never run the cartridge. On TopEmu's own core, deterministic media-free unit and session tests (`crates/top-core/src/jag/open_boot/tests.rs` and `crates/top-session/tests/jag_open_boot.rs`) verify the full NTSC/PAL hardware register and memory hand-over contract, all six `MEMCON1` width/speed configurations, alternate entry addresses, blank headers, interrupts (custom and default `$100` handlers), raster/audio setup, the fault handler, all three refusal screens, Exact/Play parity, savestate/movie/peer separation, and integrity-claim refusal. The external J2 test-cartridge suite (`crates/top-core/tests/jag_open_boot.rs`) covers all 14 assembled cartridges from `testroms/jag`. It has not run on a console, and no retail or demo cartridge has been compared under it and a stock ROM. A cartridge that starts under a stock ROM and not under this one is a finding: file it by hash against the unknown it belongs to.
+
+**Still open for [#791](https://github.com/Tower-of-Power/topemu/issues/791):** start the demo cartridges of [#785](https://github.com/Tower-of-Power/topemu/issues/785) under this ROM and record each result here, with the SHA-1 of the cartridge and the version of the ROM. The cartridges are not fixtures and are not committed. No result is recorded yet.
 
 ## License
 

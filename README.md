@@ -51,9 +51,11 @@ configure your own file in the app. 3DO requires a user-supplied system BIOS
 for the selected console model. The project includes source for its open TMSS
 replacement.
 
-Atari Jaguar requires the console boot firmware and Jerry waveform ROM. Atari
-Jaguar CD also requires the CD expansion boot firmware. Supply the optional
-Memory Track cartridge firmware to enable Memory Track saves.
+Atari Jaguar requires the Jerry waveform ROM. Cartridges start from a boot ROM
+made by this project if you supply no console boot firmware, except in Hardcore
+mode. Atari Jaguar CD requires the console boot firmware and the CD expansion
+boot firmware. Supply the optional Memory Track cartridge firmware to enable
+Memory Track saves.
 
 ## Downloads
 

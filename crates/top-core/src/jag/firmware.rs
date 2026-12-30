@@ -1,5 +1,19 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Immutable firmware resolution before board construction (ADR-0035).
+//!
+//! The boot ROM that TopEmu carries (`firmware/jag-open`) has its own class.
+//! One image has one class, so it is never accepted as a user's open image:
+//!
+//! | Class | Console bytes given | Result |
+//! |---|---|---|
+//! | `TopEmu` | none, or equal to the carried image | the carried image |
+//! | `TopEmu` | anything else | [`BootError::Image`] with the expected hash |
+//! | `TopEmu` on `cd` | any | [`BootError::Pairing`] |
+//! | `Open` | the carried image or a stock one | [`BootError::Pairing`] |
+//!
+//! The class number and the image hash are part of the machine identity. The
+//! class takes no development upload, because the ROM has no ready point for
+//! one. The wave ROM is required with every class.
 
 use alloc::{boxed::Box, string::String};
 use sha1::{Digest, Sha1};

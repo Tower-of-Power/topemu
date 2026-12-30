@@ -3231,13 +3231,24 @@ impl Staged {
         }
     }
 
-    /// The TopEmu boot ROM starts a Jaguar image that no ROM at hand can.
-    pub(crate) fn jag_boot_fallback(&self) -> bool {
-        matches!(&self.launch, Launch::Jag(start) if start.boot_fallback())
+    /// Why the TopEmu boot ROM starts a Jaguar cartridge without being asked for.
+    pub(crate) fn jag_boot_fallback(&self) -> Option<jag::BootFallback> {
+        match &self.launch {
+            Launch::Jag(start) => start.boot_fallback(),
+            _ => None,
+        }
     }
 
     pub(crate) fn a5200_bios_fallback(&self) -> bool {
         matches!(&self.launch, Launch::A5200(start) if start.bios_fallback())
+    }
+
+    /// The notice for a start on firmware that TopEmu carries and nobody chose.
+    pub(crate) fn firmware_notice(&self) -> Option<String> {
+        if self.a5200_bios_fallback() {
+            return Some(top_i18n::t!("shell-notice-a5200-open-bios"));
+        }
+        self.jag_boot_fallback().map(jag::BootFallback::notice)
     }
 
     pub(crate) fn gba_sensors(&self) -> Option<top_runtime::gba_sensors::GbaSensorHost> {

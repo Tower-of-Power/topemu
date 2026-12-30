@@ -77,6 +77,29 @@ fn opening_an_archive_of_several_games_names_the_one_that_started() {
     app.close().unwrap();
 }
 
+#[test]
+fn an_archive_start_on_carried_firmware_shows_both_notices() {
+    let scratch = Scratch::new("archive-carried-firmware");
+    let mut app = desktop(&scratch.0.join("config"));
+    let first = vec![0; 4096];
+    let mut second = first.clone();
+    second[0] = 1;
+    let pack = scratch.0.join("pack.zip");
+    sms_zip(&pack, &[("first.a52", &first), ("second.a52", &second)]);
+
+    app.open(&pack).unwrap();
+    let source = game(&mut app).locator.file().unwrap().clone();
+    let archive = top_i18n::t!("shell-notice-archive-first", title = source.title());
+    let firmware = top_i18n::t!("shell-notice-a5200-open-bios");
+    let shown = app.notice.take().map(|(text, _)| text);
+    assert_eq!(shown, Some(format!("{archive}\n{firmware}")));
+
+    // From the library, only the firmware needs a word.
+    app.open_source(&source).unwrap();
+    assert_eq!(app.notice.take().map(|(text, _)| text), Some(firmware));
+    app.close().unwrap();
+}
+
 fn sms_zip(path: &Path, entries: &[(&str, &[u8])]) {
     use std::io::Write as _;
     let mut archive = zip::ZipWriter::new(fs::File::create(path).unwrap());

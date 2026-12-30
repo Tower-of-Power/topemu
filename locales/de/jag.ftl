@@ -12,8 +12,12 @@ library-row-no-boot-header = Ohne Boot-Header.
 jaguar-executable = { $format }-Programm
 # Context: Notice when a game starts, shown for a few seconds. Room: ~100 characters.
 shell-notice-jag-open-boot = Diese Moduldatei hat keinen Boot-Header, daher hat das Boot-ROM von TopEmu sie gestartet.
+# Context: Notice when a game starts, shown for a few seconds. Room: ~100 characters.
+shell-notice-jag-no-boot-rom = Es wurde kein Jaguar-Boot-ROM gefunden, daher hat das Boot-ROM von TopEmu dieses Modul gestartet.
 # Context: Launch-failure reason: a program file (ABS, COFF or JagServer) without a development boot ROM. $newer and $older each name a boot ROM and the start of its SHA-1, $folder is a path. Room: a paragraph.
 jaguar-need-development-boot = Das ist eine Programmdatei für den Jaguar, kein Modul. Sie startet nur mit dem Boot-ROM einer Entwicklerkonsole, und es wurde keines gefunden. Lege { $newer } oder { $older } in den BIOS-Ordner: { $folder }. Das Boot-ROM einer normalen Konsole kann sie nicht starten.
+# Context: Launch-failure reason: the game's Boot ROM setting holds a name that this build does not have. $value is that name, not translated. Room: a paragraph.
+jaguar-unknown-boot-rom = Diese Version von { -product-name } kennt die Boot-ROM-Einstellung „{ $value }“ nicht. Wähle in den Einstellungen dieses Spiels ein anderes Boot-ROM.
 
 # Context: Jaguar General tab (advanced), the execution profile. Room: ~24 characters.
 option-jag-execution-profile = Ausführungsprofil

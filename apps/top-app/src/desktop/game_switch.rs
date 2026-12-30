@@ -560,6 +560,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let mounted_span = staged.trace.step("mounted_media");
         let media = self.mounted_media(attachment, core.media, &staged);
         drop(mounted_span);
+        let firmware_notice = staged.firmware_notice();
         let assemble_span = staged.trace.step("assemble_running");
         let running = self.assemble_running(
             staged,
@@ -588,11 +589,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         self.log_launch_started(&trace, &started);
         if let Some(title) = archive_game {
-            // Nothing else says that the archive holds other games.
-            self.notify(
-                top_i18n::t!("shell-notice-archive-first", title = title),
-                8.,
-            );
+            // Nothing else says that the archive holds other games. It takes
+            // the place of the firmware notice, so it repeats that one.
+            let archive = top_i18n::t!("shell-notice-archive-first", title = title);
+            match firmware_notice {
+                Some(firmware) => self.notify(format!("{archive}\n{firmware}"), 12.),
+                None => self.notify(archive, 8.),
+            }
         }
         if let Some(reason) = notice {
             self.notify(format!("CD not attached. {reason}"), 9.);
@@ -708,11 +711,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } else {
             staged.pce_disc_sha1().map(String::from).or(rom_sha1)
         };
-        if staged.a5200_bios_fallback() {
-            self.notify(top_i18n::t!("shell-notice-a5200-open-bios"), 7.);
-        }
-        if staged.jag_boot_fallback() {
-            self.notify(top_i18n::t!("shell-notice-jag-open-boot"), 7.);
+        if let Some(notice) = staged.firmware_notice() {
+            self.notify(notice, 7.);
         }
         let pce_saves = staged.pce_saves();
         let ereader = staged.gba_ereader();
