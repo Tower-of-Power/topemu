@@ -793,7 +793,13 @@ impl NgcdMachine {
                     || inputs.ipl == self.controls.ipl.sample(&Grid, &IPL, self.main.now())
             );
             let _scope = exec.policy().hooks().scope(Stage::M68000);
-            let mut bus = bus::Port::new(exec, until, MAIN, &mut self.controls, &mut self.memory);
+            let mut bus = bus::Port::new(
+                exec,
+                until,
+                crate::neogeo::condition::Peer::Sound(&self.sound, &self.audio.chip),
+                &mut self.controls,
+                &mut self.memory,
+            );
             let stop = self.main.run(&mut bus, &inputs, Limit { until, steps });
             if stop == Stop::Dormant {
                 self.main
@@ -816,7 +822,13 @@ impl NgcdMachine {
         while at < exec.target() && (at..until).contains(&self.next_sound()) {
             debug_assert!(self.sound.now() == at || inputs == self.sound_inputs(self.sound.now()));
             let _scope = exec.policy().hooks().scope(Stage::Z80);
-            let mut bus = bus::Port::new(exec, until, SOUND, &mut self.controls, &mut self.memory);
+            let mut bus = bus::Port::new(
+                exec,
+                until,
+                crate::neogeo::condition::Peer::Main(&self.main, &self.audio.chip),
+                &mut self.controls,
+                &mut self.memory,
+            );
             let stop = self.sound.run(&mut bus, &inputs, Limit { until, steps });
             if stop == Stop::Dormant && self.sound.now() == at {
                 let t_states = if self.sound.busack() { 1 } else { 4 };

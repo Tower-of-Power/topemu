@@ -1225,3 +1225,197 @@ fn peer_cdl_follows_sh_cart_reads_through_private_ram_to_sdram_code() {
         assert!(flags(probe, cpu, SDRAM, offset + 1).contains(F::OPERAND));
     }
 }
+
+#[path = "support/mars_dma.rs"]
+mod dma_fixture;
+
+fn arm_transfers(session: &mut dyn CoreSession, capacity: usize) {
+    let probe = session.probe().unwrap();
+    assert_eq!(
+        probe.md_ext().unwrap().md_mars_provenance(),
+        Err(DebugError::Unavailable)
+    );
+    probe
+        .transfer_provenance_mut()
+        .unwrap()
+        .set_config(Some(top_host_api::provenance::ProvenanceConfig {
+            capacity,
+        }))
+        .unwrap();
+}
+
+fn history(session: &mut dyn CoreSession) -> top_host_api::MdMarsProvenance {
+    session
+        .probe()
+        .unwrap()
+        .md_ext()
+        .unwrap()
+        .md_mars_provenance()
+        .unwrap()
+}
+
+#[test]
+fn dreq_and_auto_request_follow_physical_video_and_sdram_sources() {
+    use top_core::observe::mars::{FIFO, PAGE, PALETTE, SDRAM};
+    use top_host_api::evidence::{PhysicalSpan, ProducerId};
+
+    for (slave, first, second, src, dst, control) in [
+        (false, 0x2600_0100, 0x2400_0100, SDRAM, PAGE[1], 0x5a01),
+        (true, 0x2400_0100, 0x0600_0100, PAGE[1], SDRAM, 0x5a01),
+        (true, 0x2000_4300, 0x2600_0100, PALETTE, SDRAM, 0x5601),
+        (false, 0x0600_0100, 0x2000_4300, SDRAM, PALETTE, 0x5601),
+        (false, 0x2600_0100, 0x0600_0200, SDRAM, SDRAM, 0x5201),
+        (true, 0x0600_0100, 0x2600_0200, SDRAM, SDRAM, 0x6601),
+        (false, 0x0600_0100, 0x2600_0200, SDRAM, SDRAM, 0x5e01),
+    ] {
+        let mut session = stops::serial(
+            &dma_fixture::cartridge(),
+            dma_fixture::receiver(slave, first, second, control),
+        );
+        arm_transfers(&mut session, 64);
+        assert_eq!(run(&mut session), RunOutcome::FrameDone);
+        let log = history(&mut session);
+        assert_eq!(history(&mut session), log);
+        assert!(!log.counters.has_loss(), "{log:?}");
+        let dma = ProducerId(if slave { 6 } else { 5 });
+        assert_eq!(log.drains.len(), 4, "{log:?}");
+        for (i, word) in [0x1101, 0x2202, 0x3303, 0x4404].into_iter().enumerate() {
+            let push = &log.records[i];
+            assert_eq!(push.transfer.producer, ProducerId(1));
+            assert_eq!(push.transfer.destination.span.store, FIFO);
+            assert_eq!(push.data, word);
+            let drain = log.drains[i];
+            assert_eq!(drain.producer, dma);
+            assert_eq!(drain.channel, Some(0));
+            assert_eq!(u32::from(drain.word), word);
+            assert_eq!(usize::from(drain.offset), i * 2);
+            let copy = &log.records[4 + i];
+            assert_eq!(copy.control, Some(0x44e1));
+            assert_eq!(copy.sampled_at, Some(Time::md(drain.edge)));
+            assert_eq!(
+                copy.transfer.source.unwrap().span,
+                push.transfer.destination.span
+            );
+            assert_eq!(copy.transfer.destination.span.store, src);
+            assert_eq!(copy.data, word);
+        }
+        let start = u64::from(second & if dst == PALETTE { 0x1ff } else { 0x3ff });
+        if control == 0x6601 {
+            assert_eq!(log.records[9].transfer.source.unwrap().span.start, 0xfe);
+        }
+        let view = session
+            .probe()
+            .unwrap()
+            .transfer_provenance()
+            .unwrap()
+            .view()
+            .unwrap();
+        let chain = view
+            .trace_chain(
+                PhysicalSpan {
+                    store: dst,
+                    start,
+                    end: start + 1,
+                },
+                None,
+                4,
+            )
+            .unwrap();
+        assert_eq!(chain.hops.len(), 3, "{log:?}");
+        let copy = chain.hops[0].record;
+        assert_eq!(copy.producer, dma);
+        assert_eq!(copy.context.channel, Some(1));
+        assert_eq!(copy.source.unwrap().span.store, src);
+        assert_eq!(copy.destination.logical, Some(u64::from(second)));
+        assert_eq!(chain.hops[1].record.context.channel, Some(0));
+        assert_eq!(chain.hops[2].record.seq, 0);
+        assert!(
+            log.records[8..]
+                .iter()
+                .all(|row| row.control.map(u32::from) == Some(control))
+        );
+    }
+}
+
+fn check_transfer_replay<const PEER: bool>(load: impl Fn() -> Cartridge<PEER>) {
+    let mut plain = load();
+    let mut direct = load();
+    let mut split = load();
+    arm_transfers(&mut direct, 64);
+    arm_transfers(&mut split, 64);
+    // Stop before the fourth FIFO push. The discovery suffix must disappear.
+    let rule = split
+        .probe()
+        .unwrap()
+        .set_rule(pc_rule(M68K, 0xff_0046))
+        .unwrap();
+    let cut = next_stop(&mut split).cut;
+    let prefix = history(&mut split);
+    assert_eq!(prefix.cut, cut);
+    assert_eq!(prefix.records.len(), 3);
+    assert!(prefix.records.iter().all(|r| r.transfer.at.edge < cut.edge));
+    assert!(prefix.drains.is_empty());
+    split.probe().unwrap().clear_rule(rule).unwrap();
+    for _ in 0..2 {
+        assert_eq!(run(&mut plain), RunOutcome::FrameDone);
+        let hash = plain.state_hash().unwrap();
+        assert!(plain.digests().is_some());
+        for session in [&mut direct, &mut split] {
+            assert_eq!(run(session), RunOutcome::FrameDone);
+            assert_eq!(session.state_hash().unwrap(), hash);
+            assert_eq!(session.digests(), plain.digests());
+        }
+        let log = history(&mut direct);
+        assert_eq!(log.drains.len(), 4);
+        assert_eq!(log.records.len(), 12);
+        assert_eq!(history(&mut split), log);
+    }
+}
+
+#[test]
+fn retained_dreq_replay_matches_uninterrupted_execution_and_output() {
+    let cart = dma_fixture::cartridge();
+    let bios = || dma_fixture::receiver(false, 0x2600_0100, 0x0600_0200, 0x5601);
+    check_transfer_replay(|| stops::serial(&cart, bios()));
+    check_transfer_replay(|| {
+        MdSettings::default()
+            .load_s32x_profile::<true>(
+                &cart,
+                Format::Raw,
+                Box::default(),
+                bios(),
+                NonZeroU64::MIN,
+                None,
+            )
+            .unwrap()
+    });
+}
+
+#[test]
+fn short_history_evicts_old_writers_and_resets_after_edits() {
+    use top_host_api::provenance::ChainStopReason;
+    let mut session = stops::serial(
+        &dma_fixture::cartridge(),
+        dma_fixture::receiver(true, 0x2600_0100, 0x0600_0206, 0x9601),
+    );
+    arm_transfers(&mut session, 2);
+    assert_eq!(run(&mut session), RunOutcome::FrameDone);
+    let log = history(&mut session);
+    assert_eq!(log.counters.evicted, 10);
+    assert_eq!(log.drains_evicted, 2);
+    assert_eq!(log.records[0].transfer.destination.span.start, 0x202);
+    assert_eq!(log.records[1].transfer.destination.span.start, 0x200);
+    let probe = session.probe().unwrap();
+    let view = probe.transfer_provenance().unwrap().view().unwrap();
+    let chain = view
+        .trace_chain(log.records[1].transfer.destination.span, None, 4)
+        .unwrap();
+    assert_eq!(chain.stop, ChainStopReason::TruncatedByLoss);
+    probe
+        .edit_memory(SH_MASTER_SPACE, 0x0600_0200, &[0xff])
+        .unwrap();
+    let empty = history(&mut session);
+    assert!(empty.segment > log.segment);
+    assert!(empty.records.is_empty() && empty.drains.is_empty());
+    assert!(!empty.counters.has_loss());
+}

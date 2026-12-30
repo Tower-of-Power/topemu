@@ -207,6 +207,7 @@ impl Pass {
                 value,
                 suppressed,
                 at,
+                ..
             } => {
                 let _ = kind;
                 let beat = self.live.active.as_mut().map_or(0, |active| {
@@ -521,7 +522,7 @@ impl<O: Observer> Observer for DmaFifoObserver<'_, O> {
         self.base.md_vdp_raster(event);
     }
     const BUS_IRQ_TELEMETRY: bool = O::BUS_IRQ_TELEMETRY;
-    const MD_RAM_WRITES: bool = O::MD_RAM_WRITES;
+    const MD_RAM_WRITES: bool = true;
     const STACK_BOUNDARIES: bool = O::STACK_BOUNDARIES;
     const MD_EVENTS: bool = O::MD_EVENTS;
     const RULE_EVENTS: bool = O::RULE_EVENTS;
@@ -542,6 +543,10 @@ impl<O: Observer> Observer for DmaFifoObserver<'_, O> {
     }
 
     fn md_ram_write(&mut self, write: top_core::MdRamWrite) {
+        let live = &mut self.pass.get_mut().live;
+        if let Some(history) = &mut live.history {
+            history.ram_write(write, live.pcs);
+        }
         self.base.md_ram_write(write);
     }
 
@@ -638,6 +643,7 @@ mod tests {
 
     fn pop(at: u64) -> VdpFifoEvent {
         VdpFifoEvent::Pop {
+            registers: [0; 24],
             space: Some(VdpSpace::Vram),
             offset: 0x21,
             lanes: 1,

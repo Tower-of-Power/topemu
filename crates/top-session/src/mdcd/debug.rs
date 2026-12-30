@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Debugger of the live Mega CD session.
 //!
-//! One observer carries rules, steps, trace, cartridge CDL and Word RAM
-//! writers. It runs only while collecting or armed. Otherwise a field
-//! takes the same Play path as a session that never opened the debugger.
+//! One observer carries rules, steps, the instruction trace, Word RAM writers
+//! and CPU coverage. With no active debugger feature the session stays on
+//! the ordinary Play path.
 //!
 //! Debug master IDs are 0 main 68000, 1 Z80, 6 SSP1601 (SVP only), 7 sub
 //! 68000. Access rules match the address the CPU issues, so a mirror needs a
 //! rule of its own. A long access is two word cycles.
 
+mod cdl;
 use alloc::{borrow::Cow, boxed::Box, collections::BTreeMap, string::String, sync::Arc, vec::Vec};
+use cdl::{BIOS_SPACE, PCM_SPACE, ROM_SPACE};
 use core::cell::RefCell;
 use top_core::{
     CdMachine, CycleKind, CycleStatus, DebugWriteMemoryError, Flow, Inspect, MdCd, Observer,
@@ -17,8 +19,8 @@ use top_core::{
     TableKind, Time, observe::RegisterSample,
 };
 use top_host_api::{
-    AccessKind, AccessPhase, AccessSpace, AddressSpace, CdlConfig, DebugCpu, DebugError, DebugStop,
-    LastWriter, ListingLine, Location, MAX_TRACE_BYTES, MD_SSP1601, MD_SSP1601_TRACE, MdProbeExt,
+    AccessKind, AccessPhase, AccessSpace, AddressSpace, CdlConfig, CdlFlags, CdlSummary, DebugCpu,
+    DebugError, DebugStop, LastWriter, ListingLine, Location, MAX_TRACE_BYTES, MdProbeExt,
     MemorySearchPage, MemorySearchRefinement, MemorySearchRequest, MemorySearchRevision,
     MemorySearchSummary, Probe, Register, Rule, RuleAction, RuleId, RuleSelector, SourceId,
     StepUnit, StopDetail, StopReason, TraceConfig, TraceCpuMask, TraceEntry, TraceLogView,
@@ -28,7 +30,7 @@ use top_probe::listing::{self, Cpu};
 
 use super::{SUB_CPU, WORD_RAM_SPACE, WordWriterMark, WordWriters};
 use crate::debug::mutation::{EntryKind, MAX_SINGLE_TXN_BYTES, MutationLog};
-use crate::debug::{cdl, svp};
+use crate::debug::svp;
 use crate::{
     NativeSession,
     debug::{
@@ -40,6 +42,7 @@ use crate::{
     },
     system::{MdCdStaging, cd_outcome, stopped},
 };
+use top_host_api::{MD_SSP1601, MD_SSP1601_TRACE};
 use top_host_api::{MutationChange, MutationOrigin, TranscriptEntry, TranscriptView};
 
 const WORK_RAM_SPACE: AddressSpace = AddressSpace(7);
@@ -48,7 +51,10 @@ pub(crate) const PRG_RAM_SPACE: AddressSpace = AddressSpace(10);
 const CD_BRAM_SPACE: AddressSpace = AddressSpace(11);
 const SRAM_SPACE: AddressSpace = AddressSpace(12);
 
-const SPACES: [(AddressSpace, &str); 6] = [
+const SPACES: [(AddressSpace, &str); 9] = [
+    (ROM_SPACE, "Cartridge ROM"),
+    (BIOS_SPACE, "Mega CD BIOS"),
+    (PCM_SPACE, "PCM RAM"),
     (WORD_RAM_SPACE, "Word RAM (physical)"),
     (WORK_RAM_SPACE, "68000 work RAM"),
     (Z80_RAM_SPACE, "Z80 RAM"),
@@ -153,8 +159,8 @@ struct Capture {
 impl Capture {
     fn new(config: TraceConfig) -> Self {
         Self {
-            config,
             svp: svp::Trace::default(),
+            config,
             fetched: [Fetched::EMPTY; 3],
             open: [None; 3],
             registers: None,
@@ -314,13 +320,13 @@ pub(crate) fn watch_access(
 }
 
 pub(crate) struct McdObserver {
-    cdl: RefCell<Option<cdl::Pass>>,
     probe_svp: bool,
     rules: BTreeMap<RuleId, Rule>,
     step: Option<(RuleId, StepUnit)>,
     next: RuleId,
     writers: Option<WordWriters>,
     capture: Option<Capture>,
+    cdl: Option<RefCell<Box<cdl::Run>>>,
 }
 
 impl McdObserver {
@@ -390,6 +396,36 @@ impl McdObserver {
 impl Observer for McdObserver {
     const ENABLED: bool = true;
     const RULE_EVENTS: bool = true;
+    const MD_BYTES: bool = true;
+    const PHYSICAL_EVIDENCE: bool = true;
+
+    fn wants_physical_evidence(&self) -> bool {
+        self.cdl.is_some()
+            || self
+                .capture
+                .as_ref()
+                .is_some_and(|c| c.config.cpus.contains(MD_SSP1601_TRACE))
+    }
+
+    fn md_origin(&mut self, origin: top_core::observe::MdOrigin) {
+        if let Some(run) = &mut self.cdl {
+            run.get_mut().origin(origin);
+        }
+        if let Some(capture) = self
+            .capture
+            .as_mut()
+            .filter(|c| c.config.cpus.contains(MD_SSP1601_TRACE))
+        {
+            capture.svp.observe(origin);
+        }
+    }
+
+    fn md_bytes(&self, master: u8, address: u32, bytes: &[u8]) {
+        if let Some(run) = &self.cdl {
+            run.borrow_mut().instruction(master, address, bytes);
+        }
+    }
+
     const BUS_PROBES: u8 = top_core::bus_probes::ALL | top_core::bus_probes::READ;
     type Reason = Vec<RuleMatch<StopDetail>>;
 
@@ -416,48 +452,18 @@ impl Observer for McdObserver {
         }
     }
 
-    const MD_BYTES: bool = true;
-    const PHYSICAL_EVIDENCE: bool = true;
-
-    fn wants_physical_evidence(&self) -> bool {
-        self.cdl.borrow().is_some()
-            || self
-                .capture
-                .as_ref()
-                .is_some_and(|c| c.config.cpus.contains(MD_SSP1601_TRACE))
-    }
-
-    fn md_bytes(&self, master: u8, addr: u32, bytes: &[u8]) {
-        if let Some(pass) = self.cdl.borrow_mut().as_mut() {
-            pass.record_bytes(master, addr, bytes);
-        }
-    }
-
-    fn md_origin(&mut self, event: top_core::observe::MdOrigin) {
-        if let Some(pass) = self.cdl.get_mut() {
-            pass.origin(event);
-        }
-        if let Some(capture) = self
-            .capture
-            .as_mut()
-            .filter(|c| c.config.cpus.contains(MD_SSP1601_TRACE))
-        {
-            capture.svp.observe(event);
-        }
-    }
-
     fn wants_svp_probes(&self) -> bool {
         self.probe_svp
     }
 
     fn probe(&mut self, event: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
-        if let Some(pass) = self.cdl.get_mut() {
-            pass.probe(event);
-        }
         if self.probe_svp {
             if let Some(matches) = self.svp_rules().probe(event, |detail| detail) {
                 return matches;
             }
+        }
+        if let Some(run) = &mut self.cdl {
+            run.get_mut().probe(event);
         }
         let matches = match *event {
             ProbeEvent::Insn { master, pc, at } => self.instruction(master, pc, at),
@@ -512,7 +518,7 @@ impl Rewind for McdObserver {
     type Mark = (
         Option<WordWriterMark>,
         Option<CaptureMark>,
-        Option<cdl::CdlMark<()>>,
+        Option<cdl::Mark>,
     );
 
     fn mark(&mut self) -> Self::Mark {
@@ -525,13 +531,13 @@ impl Rewind for McdObserver {
                 open: capture.open,
                 registers: capture.registers,
             }),
-            self.cdl.get_mut().as_ref().map(|pass| pass.mark(())),
+            self.cdl.as_mut().map(|run| run.get_mut().mark()),
         )
     }
 
     fn rewind(&mut self, (writers, capture, cdl): &Self::Mark) {
-        if let Some((pass, mark)) = self.cdl.get_mut().as_mut().zip(cdl.as_ref()) {
-            pass.rewind(mark);
+        if let Some((run, mark)) = self.cdl.as_mut().zip(cdl.as_ref()) {
+            run.get_mut().rewind(mark);
         }
         if let Some((live, mark)) = self.writers.as_mut().zip(writers.as_ref()) {
             live.rewind(mark);
@@ -547,13 +553,14 @@ impl Rewind for McdObserver {
 }
 
 pub(crate) struct McdDebugger {
-    cdl: Option<cdl::CdlLog>,
-    access: Option<Arc<()>>,
     mappings: svp::Mappings,
     mutations: MutationLog,
     exec: Inspect<McdObserver>,
     equality: Option<Slot<CdMachine>>,
     trace: Option<TraceBuffer>,
+    pub(super) cdl: Option<cdl::Log>,
+    cdl_epoch: u64,
+    cdl_access: Option<Arc<()>>,
     trace_epoch: u64,
     trace_seq: u64,
     search: Option<Search>,
@@ -563,13 +570,13 @@ impl Default for McdDebugger {
     fn default() -> Self {
         let mut exec = Inspect::trace(
             McdObserver {
-                cdl: RefCell::new(None),
                 probe_svp: false,
                 rules: BTreeMap::new(),
                 step: None,
                 next: 0,
                 writers: None,
                 capture: None,
+                cdl: None,
             },
             TableKind::Fast,
         );
@@ -577,11 +584,12 @@ impl Default for McdDebugger {
         Self {
             exec,
             mappings: svp::Mappings::default(),
-            cdl: None,
-            access: None,
             mutations: MutationLog::default(),
             equality: None,
             trace: None,
+            cdl: None,
+            cdl_access: None,
+            cdl_epoch: 0,
             trace_epoch: 0,
             trace_seq: 0,
             search: None,
@@ -609,16 +617,21 @@ impl McdDebugger {
     }
 
     /// The machine jumped to another timeline. Rules and the trace setting stay.
-    pub(crate) fn reset_timeline(&mut self) {
+    pub(crate) fn reset_timeline(&mut self, cut: Time) {
         self.clear_search();
         self.exec.obs.step = None;
         self.exec.obs.writers = None;
         self.exec.invalidate_history();
         self.clear_trace();
-        self.access = self.cdl.as_ref().map(|_| Arc::new(()));
-        if let Some(log) = &mut self.cdl {
-            log.clear(0);
-        }
+        self.reset_cdl(cut);
+    }
+
+    pub(super) fn reset_cdl(&mut self, cut: Time) {
+        self.cdl_access = self.cdl.as_mut().map(|log| {
+            self.cdl_epoch = self.cdl_epoch.wrapping_add(1);
+            log.clear(cut);
+            Arc::new(())
+        });
     }
 
     fn clear_trace(&mut self) {
@@ -861,12 +874,19 @@ pub(crate) fn play(
         .obs
         .writers
         .get_or_insert_with(|| WordWriters::new(from));
+    if debug.cdl.as_ref().is_some_and(|log| log.has_gap(from)) {
+        debug.reset_cdl(from);
+    }
     let equality = debug.equality.get_or_insert_with(|| system.slot());
     debug.exec.obs.probe_svp = debug.exec.obs.svp_rules().armed();
     if let Some(log) = &mut debug.cdl {
-        log.physical.seed(system.debug_svp());
-        *debug.exec.obs.cdl.get_mut() = Some(log.begin(top_core::observe::MdLatches::default()));
+        log.seed(system);
     }
+    debug.exec.obs.cdl = debug
+        .cdl
+        .as_mut()
+        .and_then(|log| log.run.take())
+        .map(RefCell::new);
     let outcome = system.run_stoppable(
         &mut debug.exec,
         target,
@@ -879,12 +899,8 @@ pub(crate) fn play(
     if let Some(writers) = &mut debug.exec.obs.writers {
         writers.retain();
     }
-    if let Some((log, pass)) = debug.cdl.as_mut().zip(debug.exec.obs.cdl.get_mut().take()) {
-        if crate::debug::is_retained_outcome(&outcome) {
-            log.retain(pass, system.cut());
-        } else {
-            log.discard(pass);
-        }
+    if let Some((log, run)) = debug.cdl.as_mut().zip(debug.exec.obs.cdl.take()) {
+        log.retain(system, run.into_inner());
     }
     if crate::debug::is_retained_outcome(&outcome) {
         debug.commit_trace(system);
@@ -1072,13 +1088,19 @@ impl NativeSession<MdCd> {
             }
             None
         };
+        let cut = self.cut();
         if let Some(change) = change {
-            let cut = self.cut();
             let epoch = self.system.debug_epoch();
             let debug = self.staging.debug.get_or_insert_with(Box::default);
-            debug.reset_timeline();
+            let stopped = debug.cdl_access.take();
+            debug.reset_timeline(cut);
+            if debug.cdl.is_none() {
+                debug.cdl_access = stopped;
+            }
             record_prg(&mut debug.mutations, cut, epoch, origin, change);
             self.clear_rewind();
+        } else if let Some(debug) = self.staging.debug.as_mut().filter(|d| d.cdl.is_some()) {
+            debug.reset_cdl(cut);
         }
         self.integrity_gate.record_outside_write();
         // The recorded inputs no longer lead to this state.
@@ -1121,6 +1143,9 @@ fn storage(system: &System<MdCd>, space: AddressSpace) -> Result<Cow<'_, [u8]>, 
 
 fn slice_storage(system: &System<MdCd>, space: AddressSpace) -> Result<Option<&[u8]>, DebugError> {
     match space {
+        ROM_SPACE => Ok(system.debug_cart_rom()),
+        BIOS_SPACE => Ok(Some(system.debug_cd_bios())),
+        PCM_SPACE => Ok(Some(system.debug_pcm_ram())),
         WORK_RAM_SPACE => Ok(Some(system.work_ram())),
         Z80_RAM_SPACE => Ok(Some(system.sound_ram())),
         PRG_RAM_SPACE => Ok(Some(system.cd_prg_ram())),
@@ -1176,26 +1201,10 @@ pub(crate) fn cpu_listing(
     lines
 }
 
-impl top_host_api::evidence::PhysicalEvidence for NativeSession<MdCd> {
-    fn read(&self) -> Result<top_host_api::evidence::EvidenceView<'_>, DebugError> {
-        self.admit_debugger()?;
-        self.staging
-            .debug
-            .as_ref()
-            .and_then(|debug| debug.cdl.as_ref())
-            .ok_or(DebugError::Unavailable)?
-            .physical
-            .view()
-    }
-}
-
 impl MdProbeExt for NativeSession<MdCd> {
-    fn md_edge_cut(&self) -> Result<top_host_api::MdEdgeCut<'_>, DebugError> {
-        let chip = self.md_svp()?;
-        let debug = self.staging.debug.as_ref().ok_or(DebugError::Unavailable)?;
-        let log = debug.cdl.as_ref().ok_or(DebugError::Unavailable)?;
-        log.physical
-            .freeze_svp(&chip, debug.access.as_ref().ok_or(DebugError::Unavailable)?)
+    fn md_svp(&self) -> Result<top_host_api::MdSvp<'_>, DebugError> {
+        self.admit_debugger()?;
+        crate::debug::svp_view(self.cut(), self.system.debug_svp())
     }
 
     fn md_cartridge_cdl(
@@ -1203,21 +1212,9 @@ impl MdProbeExt for NativeSession<MdCd> {
         store: top_host_api::evidence::StoreId,
         producer: Option<top_host_api::evidence::ProducerId>,
         offset: u64,
-        out: &mut [top_host_api::CdlFlags],
+        out: &mut [CdlFlags],
     ) -> Result<(), DebugError> {
-        self.md_svp()?;
-        let log = self
-            .staging
-            .debug
-            .as_ref()
-            .and_then(|debug| debug.cdl.as_ref())
-            .ok_or(DebugError::Unavailable)?;
-        log.physical.sparse.read(store, producer, offset, out)
-    }
-
-    fn md_svp(&self) -> Result<top_host_api::MdSvp<'_>, DebugError> {
-        self.admit_debugger()?;
-        crate::debug::svp_view(self.cut(), self.system.debug_svp())
+        self.cd_log()?.sparse.read(store, producer, offset, out)
     }
 
     fn md_sound_ram(&self) -> Result<(Time, &[u8]), DebugError> {
@@ -1235,54 +1232,6 @@ impl MdProbeExt for NativeSession<MdCd> {
 }
 
 impl Probe for NativeSession<MdCd> {
-    fn physical_evidence(&self) -> Option<&dyn top_host_api::evidence::PhysicalEvidence> {
-        self.system.debug_svp().map(|_| self as _)
-    }
-
-    fn cdl_config(&self) -> Option<CdlConfig> {
-        self.admit_debugger().ok()?;
-        self.staging
-            .debug
-            .as_ref()?
-            .cdl
-            .as_ref()
-            .map(cdl::CdlLog::config)
-    }
-
-    fn set_cdl_logging(&mut self, config: Option<CdlConfig>) -> Result<(), DebugError> {
-        self.admit_debugger()?;
-        let chip = self.system.debug_svp().ok_or(DebugError::Unsupported)?;
-        if self.cdl_config() == config {
-            return Ok(());
-        }
-        let log = if let Some(config) = config {
-            if !config.cpus.is_valid_for(self.trace_cpus()) || config.cpus == SUB_TRACE {
-                return Err(DebugError::InvalidTarget);
-            }
-            Some(cdl::CdlLog::mode1(
-                &chip,
-                config,
-                [self.system.debug_md_rank(0), self.system.debug_md_rank(1)],
-            )?)
-        } else {
-            None
-        };
-        let debug = self.debugger()?;
-        if log.is_some() {
-            debug.access = Some(Arc::new(()));
-        }
-        debug.cdl = log;
-        Ok(())
-    }
-
-    fn clear_cdl(&mut self) -> Result<(), DebugError> {
-        self.md_svp()?;
-        let debug = self.debugger()?;
-        debug.cdl.as_mut().ok_or(DebugError::Unavailable)?.clear(0);
-        debug.access = Some(Arc::new(()));
-        Ok(())
-    }
-
     fn md_ext(&self) -> Option<&dyn MdProbeExt> {
         self.admit_debugger().ok()?;
         Some(self)
@@ -1302,15 +1251,16 @@ impl Probe for NativeSession<MdCd> {
     }
 
     fn address_spaces(&self) -> &[(AddressSpace, &'static str)] {
-        if self.system.export_save().is_empty() {
-            &SPACES[..SPACES.len() - 1]
-        } else {
-            &SPACES
-        }
+        let start = usize::from(self.system.debug_cart_rom().is_none());
+        let end = SPACES.len() - usize::from(self.system.export_save().is_empty());
+        &SPACES[start..end]
     }
 
     fn memory_len(&self, space: AddressSpace) -> Option<u64> {
         match space {
+            ROM_SPACE => self.system.debug_cart_rom().map(|rom| rom.len() as u64),
+            BIOS_SPACE => Some(self.system.debug_cd_bios().len() as u64),
+            PCM_SPACE => Some(self.system.debug_pcm_ram().len() as u64),
             WORD_RAM_SPACE => Some(u64::from(WORD_RAM_LEN)),
             WORK_RAM_SPACE => Some(self.system.work_ram().len() as u64),
             Z80_RAM_SPACE => Some(self.system.sound_ram().len() as u64),
@@ -1329,7 +1279,7 @@ impl Probe for NativeSession<MdCd> {
     }
 
     fn searchable_spaces(&self) -> Vec<AddressSpace> {
-        self.address_spaces()
+        SPACES[3..]
             .iter()
             .map(|&(id, _)| id)
             .filter(|&id| self.memory_len(id).is_some_and(|len| len != 0))
@@ -1590,6 +1540,69 @@ impl Probe for NativeSession<MdCd> {
                     debug.mutations.view(self.cut(), self.system.debug_epoch())
                 }),
         )
+    }
+
+    fn physical_evidence(&self) -> Option<&dyn top_host_api::evidence::PhysicalEvidence> {
+        self.staging.ld.is_none().then_some(self)
+    }
+
+    fn cdl_config(&self) -> Option<CdlConfig> {
+        self.cd_log().ok().map(cdl::Log::config)
+    }
+
+    fn set_cdl_logging(&mut self, config: Option<CdlConfig>) -> Result<(), DebugError> {
+        self.admit_debugger()?;
+        if config.is_some_and(|cfg| !cfg.cpus.is_valid_for(self.trace_cpus())) {
+            return Err(DebugError::InvalidTarget);
+        }
+        if self.cdl_config() == config {
+            return Ok(());
+        }
+        let next = config
+            .map(|cfg| cdl::Log::new(&self.system, cfg))
+            .transpose()?;
+        let debug = self.debugger()?;
+        if debug.cdl.is_some() {
+            debug.cdl_epoch = debug.cdl_epoch.wrapping_add(1);
+        }
+        if next.is_some() {
+            debug.cdl_access = Some(Arc::new(()));
+        }
+        debug.cdl = next;
+        Ok(())
+    }
+
+    fn cdl_read(
+        &self,
+        space: AddressSpace,
+        offset: u64,
+        len: usize,
+    ) -> Result<Vec<CdlFlags>, DebugError> {
+        self.cd_log()?.read(space, offset, len)
+    }
+
+    fn cdl_summary(&self) -> Result<CdlSummary, DebugError> {
+        self.admit_debugger()?;
+        let Some(debug) = &self.staging.debug else {
+            return Ok(CdlSummary::default());
+        };
+        match &debug.cdl {
+            Some(log) => log.summary(debug.cdl_epoch),
+            None => Ok(CdlSummary {
+                epoch: debug.cdl_epoch,
+                ..CdlSummary::default()
+            }),
+        }
+    }
+
+    fn clear_cdl(&mut self) -> Result<(), DebugError> {
+        let cut = self.cut();
+        let debug = self.debugger()?;
+        if debug.cdl.is_none() {
+            return Err(DebugError::Unavailable);
+        }
+        debug.reset_cdl(cut);
+        Ok(())
     }
 
     fn trace_cpus(&self) -> TraceCpuMask {

@@ -31,6 +31,23 @@ const fn tool(
     }
 }
 
+const NEO_ANNOTATIONS: Param = Param::new(
+    "neo_annotations",
+    Kind::Boolean,
+    "Add Neo Geo names to CPU rows or the v1 asm listing. Defaults off.",
+);
+const A5: Param = Param::new(
+    "a5",
+    Kind::Integer,
+    "Explicit Neo Geo 68000 A5 base for displacement annotations.",
+)
+.or(&["A5"]);
+const A6: Param = Param::new(
+    "a6",
+    Kind::Integer,
+    "Explicit Neo Geo 68000 A6 base for displacement annotations.",
+)
+.or(&["A6"]);
 const CPU: Param = Param::new(
     "cpu",
     Kind::Text,
@@ -551,6 +568,9 @@ pub(crate) const TOOLS: &[Tool] = &[
         "cpu.disassemble",
         "Disassemble from an address, or from the program counter.",
         &[
+            ngcd::SEGMENT,
+            ngcd::GENERATION,
+            NEO_ANNOTATIONS, A5, A6,
             CPU,
             ADDRESS,
             symbols::SCOPE,
@@ -560,7 +580,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     ),
     tool(
         "md.dma_provenance",
-        "Read ordered Mega Drive VDP DMA destination bytes and event-time sources. Enable capture with provenance.control.",
+        "Read ordered Mega Drive VDP DMA bytes, commit-time asset roles, sampled sources and Work RAM staging writers. Enable capture with provenance.control.",
         &[
             Param::new("target", Kind::Text, "Optional vram, cram or vsram."),
             Param::new("start", Kind::Integer, "First physical destination byte (inclusive)."),
@@ -569,6 +589,16 @@ pub(crate) const TOOLS: &[Tool] = &[
             Param::new("limit", Kind::Integer, "Bytes per page, 1 to 128 (default 64)."),
         ],
         crate::md::dma_provenance,
+    ),
+    tool(
+        "md.mars_provenance",
+        "Read retained 32X cartridge writers or FIFO drains. Enable capture with provenance.control.",
+        &[
+            Param::new("stream", Kind::Text, "writers (default) or drains."),
+            Param::new("cursor", Kind::Text, "Continuation from a page of the same stream."),
+            Param::new("limit", Kind::Integer, "Rows per page, 1 to 128 (default 64)."),
+        ],
+        crate::md::mars_provenance,
     ),
     tool(
         "md.svp_state",
@@ -836,6 +866,8 @@ pub(crate) const TOOLS: &[Tool] = &[
         "trace.get",
         "Recorded instructions with sampled mapping context when available, oldest first. The same entries come as `entries` and `lines`.",
         &[
+            ngcd::SEGMENT,
+            ngcd::GENERATION,
             CPU,
             Param::new(
                 "limit",
@@ -1021,6 +1053,7 @@ pub(crate) const TOOLS: &[Tool] = &[
         "disasm.export",
         "Export logged code and data. json gives regions, text a region table. For asm, check dialect: source assembles, listing is for reading. Neo Geo listings use physical byte offsets and omit unresolved PC-relative targets.",
         &[
+            NEO_ANNOTATIONS, A5, A6,
             VERSION, FILTER, LIMIT, CURSOR, CPU,
             MEMORY,
             Param::new(
@@ -1274,6 +1307,16 @@ pub(crate) const TOOLS: &[Tool] = &[
         "Read one Neo Geo CPU's observed transfer journal. Never starts observation.",
         &[CPU, LOG_FROM, LOG_LIMIT],
         neo_debug::call_history,
+    ),
+    tool(
+        "ngcd.overlays",
+        "Page retained NGCD RAM installations oldest first. Start capture with cdl.start or provenance.control.",
+        &[
+            Param::new("store", Kind::Integer, "Optional physical RAM store ID."),
+            Param::new("from", Kind::Integer, "Offset in the selected history, default 0."),
+            Param::new("limit", Kind::Integer, "Installations per page, default 16, maximum 64."),
+        ],
+        ngcd::overlays,
     ),
     tool(
         "ngcd.state",

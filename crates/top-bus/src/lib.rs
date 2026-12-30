@@ -1090,6 +1090,8 @@ pub enum VdpFifoEvent {
     /// `space` is `None` for an invalid write or a suppressed VSRAM store:
     /// no byte changes, but the entry still retires in order.
     Pop {
+        /// Live VDP register file immediately before this commit slot.
+        registers: [u8; 24],
         space: Option<VdpSpace>,
         offset: u32,
         lanes: u8,
@@ -1128,6 +1130,8 @@ pub enum VdpFifoEvent {
     /// populated VSRAM words, `suppressed`).
     InternalCommit {
         kind: VdpDmaKind,
+        /// Live VDP register file immediately before this commit slot.
+        registers: [u8; 24],
         space: Option<VdpSpace>,
         offset: u32,
         lanes: u8,
@@ -1678,7 +1682,7 @@ pub trait Observer {
         false
     }
     fn neo_bus(&mut self, _event: NeoBusEvent) {}
-    /// AES/MVS instruction sample, immediately before the corresponding
+    /// Neo Geo instruction sample, immediately before the corresponding
     /// probe. Only conditional rules need to materialize the peer and mapper.
     fn neo_pc_registers(
         &mut self,
@@ -1686,6 +1690,14 @@ pub trait Observer {
         _context: impl FnOnce() -> observe::NeoPcContext,
     ) {
         self.md_registers(Some(sample));
+    }
+    /// Immediately precedes the matching After probe. Materialize the
+    /// passive board sample only for a candidate conditional data watch.
+    fn neo_access_registers(
+        &mut self,
+        _event: &ProbeEvent,
+        _context: impl FnOnce() -> observe::NeoPcContext,
+    ) {
     }
 
     /// Under the physical evidence gate, sample the LSPC address before
@@ -1843,6 +1855,13 @@ pub trait Observer {
     const MARS_ORIGINS: bool = false;
     fn sh2_origin(&mut self, _: u8, _: observe::Sh2Origin) {}
     fn mars_video(&mut self, _: &CycleReq, _: [observe::MdCartByte; 2]) {}
+    /// Independent of CDL. Only the cartridge debugger enables this path.
+    const MARS_TRANSFERS: bool = false;
+    fn wants_mars_transfers(&self) -> bool {
+        false
+    }
+    fn mars_transfer(&mut self, _: observe::MarsTransfer) {}
+    fn mars_fill(&mut self, _: observe::MarsFill) {}
 
     /// Whether this observer wants the storage behind each bus cycle of a board that
     /// can say (`cycle_backing`). Default off, so Play and shipping observers pay nothing.

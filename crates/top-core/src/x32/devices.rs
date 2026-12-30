@@ -31,6 +31,17 @@ pub(super) fn access<const GRID: bool>(
     at: u64,
     sampled: Option<[u8; 2]>,
 ) -> Effect {
+    access_with_fills::<GRID>(state, map, req, at, sampled, |_| {})
+}
+
+pub(super) fn access_with_fills<const GRID: bool>(
+    state: &mut State<'_>,
+    map: &mut map::Map,
+    req: &CycleReq,
+    at: u64,
+    sampled: Option<[u8; 2]>,
+    observe: impl FnOnce(top_bus::observe::MarsFill),
+) -> Effect {
     let sh = usize::from(req.master) >= super::M_MASTERS;
     let mut audio = None;
     let (data, observation) = if video::selects(req.addr, sh) {
@@ -40,7 +51,7 @@ pub(super) fn access<const GRID: bool>(
         } else {
             map.irq.fm
         };
-        let result = state.video.access(req, fm, at);
+        let result = state.video.access_with_fills(req, fm, at, observe);
         if GRID && state.video.irq_raster() != old {
             state
                 .receiver
@@ -165,6 +176,18 @@ pub(super) fn advance<const GRID: bool, const RASTER: bool, R>(
     exact: bool,
     md_ready: impl FnOnce(&mut video::Video, &input::Receiver) -> R,
 ) -> Milestone<R> {
+    advance_with_fills::<GRID, RASTER, R>(state, map, record, at, exact, md_ready, |_| {})
+}
+
+pub(super) fn advance_with_fills<const GRID: bool, const RASTER: bool, R>(
+    state: &mut State<'_>,
+    map: &mut map::Map,
+    record: &mut Transaction,
+    at: u64,
+    exact: bool,
+    md_ready: impl FnOnce(&mut video::Video, &input::Receiver) -> R,
+    mut observe: impl FnMut(top_bus::observe::MarsFill),
+) -> Milestone<R> {
     if state.video.drain_edge() == at {
         state.video.drain();
     }
@@ -186,7 +209,7 @@ pub(super) fn advance<const GRID: bool, const RASTER: bool, R>(
             map.irq.fm
         };
         let strict_access = state.video.strict_access(&beat, fm);
-        let effect = access::<GRID>(state, map, &beat, at, None);
+        let effect = access_with_fills::<GRID>(state, map, &beat, at, None, &mut observe);
         let value = effect.data;
         first = Some(FirstBeat {
             req: beat,
@@ -204,7 +227,7 @@ pub(super) fn advance<const GRID: bool, const RASTER: bool, R>(
     };
     let fill = state.video.fill_edge();
     if fill == at {
-        state.video.finish_fill();
+        state.video.finish_fill_with(observe);
     }
     let latch = if !RASTER {
         u64::MAX

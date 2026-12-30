@@ -50,6 +50,42 @@ pub enum MdDmaLane {
     Byte,
 }
 
+/// Register-selected layout of a committed byte. Indices start at zero.
+/// Table membership does not prove that the renderer fetched the byte.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MdVdpAsset {
+    Palette {
+        entry: u32,
+    },
+    VerticalScroll {
+        word: u32,
+    },
+    /// Each matching table has its own entry index. Any addressable pattern
+    /// is a candidate, including bytes shared with tables.
+    Vram {
+        plane_a: Option<u32>,
+        plane_b: Option<u32>,
+        window: Option<u32>,
+        sprite: Option<u32>,
+        hscroll_word: Option<u32>,
+        tile: Option<u32>,
+        tile_bytes: u32,
+        wide: bool,
+        h40: bool,
+        planes_known: bool,
+    },
+    /// No Mode 5 VRAM interpretation at this slot.
+    Unclassified,
+}
+
+/// Work RAM byte sampled by bus DMA. The source span and logical alias
+/// are in `transfer.source`. A missing sequence means no writer survives
+/// before the sample in this segment.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MdWorkRamStage {
+    pub writer_seq: Option<u64>,
+}
+
 /// One retained destination byte. Word commits share an event key and have
 /// separate high and low rows so even split cartridge mappings stay exact.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -57,6 +93,8 @@ pub struct MdDmaRecord {
     pub transfer: crate::provenance::TransferRecord,
     pub kind: crate::DmaKind,
     pub target: crate::DmaDestSpace,
+    pub asset: MdVdpAsset,
+    pub staging: Option<MdWorkRamStage>,
     /// Edge of the control write arming this transfer, shared across beats.
     pub started_at: Time,
     pub source_start: Option<u32>,
@@ -84,6 +122,41 @@ pub struct MdDmaProvenance {
     pub cut: Time,
     pub counters: crate::provenance::ProvenanceCounters,
     pub records: Vec<MdDmaRecord>,
+}
+
+/// Physical 32X writer and the controller state sampled for this beat.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MdMarsWriter {
+    pub transfer: crate::provenance::TransferRecord,
+    /// Latched CHCR. Absent for CPU writes and abandoned units.
+    pub control: Option<u16>,
+    /// Low two bits of the latched request selector (DRCR).
+    pub request: Option<u8>,
+    pub sampled_at: Option<Time>,
+    /// Big-endian accepted bytes in the low bits, or the repeated autofill word.
+    pub data: u32,
+}
+
+/// A successful FIFO read, including CPU reads and drains still awaiting
+/// a DMA destination. Reading a slot does not overwrite its writer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MdMarsDrain {
+    pub edge: u64,
+    pub producer: crate::evidence::ProducerId,
+    pub channel: Option<u8>,
+    pub offset: u8,
+    pub word: u16,
+}
+
+/// Bounded cartridge 32X transfer history at the retained cut.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MdMarsProvenance {
+    pub segment: crate::evidence::ContinuitySegment,
+    pub cut: Time,
+    pub counters: crate::provenance::ProvenanceCounters,
+    pub records: Vec<MdMarsWriter>,
+    pub drains: Vec<MdMarsDrain>,
+    pub drains_evicted: u64,
 }
 
 /// Execution and logical operands in MD ticks, oldest first. Master IDs 3
@@ -173,6 +246,15 @@ impl MdSvp<'_> {
 
 /// Debugger methods of the Mega Drive, Mega-CD and 32X.
 pub trait MdProbeExt: Probe {
+    /// Read cartridge 32X FIFO drains and physical writer history.
+    ///
+    /// # Errors
+    /// Unsupported on other boards, unavailable while disabled or across
+    /// an unobserved gap, refused under integrity restrictions.
+    fn md_mars_provenance(&self) -> Result<MdMarsProvenance, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Begin a fresh native MD CDL and observed transfer history together.
     ///
     /// # Errors
@@ -206,7 +288,7 @@ pub trait MdProbeExt: Probe {
         Err(DebugError::Unsupported)
     }
 
-    /// Read native cartridge coverage, optionally for one producing CPU.
+    /// Read native cartridge or Mega CD physical coverage, optionally for one producing CPU.
     /// Store and producer IDs come from the physical evidence dictionary.
     ///
     /// # Errors

@@ -242,6 +242,36 @@ fn ngcd_with_program(code: &[u16]) -> NgcdSession {
     NgcdSession::boot(profile, firmware, None, Box::default(), None).unwrap()
 }
 
+fn ngcd_overlay_program() -> NgcdSession {
+    let mut session = ngcd_with_program(&[
+        0x33fc, 0x7001, 0, 0x0400, // MOVEQ #1,D0
+        0x33fc, 0x4e75, 0, 0x0402, // RTS
+        0x4eb9, 0, 0x0400, // JSR into program RAM
+        0x33fc, 0x7002, 0xff, 0x006c, // replace MOVEQ via DMA fill
+        0x33fc, 0, 0xff, 0x0064, 0x33fc, 0x0400, 0xff, 0x0066, 0x33fc, 1, 0xff, 0x0072, 0x33fc,
+        0xffcd, 0xff, 0x007e, 0x13fc, 0x40, 0xff, 0x0061, 0x4eb9, 0, 0x0400, // JSR again
+        0x13fc, 1, 0xff, 0x0183, // release Z80
+        0x60fe,
+    ]);
+    // INC A. Replace the first two instructions with DEC A and HALT.
+    session
+        .probe()
+        .unwrap()
+        .edit_memory(
+            top_host_api::AddressSpace(8),
+            0,
+            &[
+                0x3c, 0x3e, 0x3d, 0x32, 0, 0, 0x3e, 0x76, 0x32, 1, 0, 0xc3, 0, 0,
+            ],
+        )
+        .unwrap();
+    session
+        .symbols()
+        .add_map("overlay.map", "m68k 400 LiveProgram")
+        .unwrap();
+    session
+}
+
 fn synthetic_ngcd_dma() -> NgcdSession {
     let mut code = vec![
         0x13fc, 0x0d, 0xff, 0x0105, // fix upload, low three bits
@@ -331,25 +361,26 @@ impl Opener for NeoOpener {
                     digests_of: NeoGeoSession::digests,
                 }))
             }
-            Some(system @ ("ngcd" | "ngcd-dma" | "ngcd-logs" | "ngcd-writers")) => {
-                Ok(Box::new(NeoMachine {
-                    system: "Neo Geo CD",
-                    core: RefCell::new(match system {
-                        "ngcd-dma" => synthetic_ngcd_dma(),
-                        "ngcd-logs" => ngcd_logs(),
-                        "ngcd-writers" => ngcd_with_program(&[
-                            0x33fc, 0x8501, 0x3c, 0, 0x33fc, 0x6767, 0x3c, 2, 0x13fc, 0x35, 0x40,
-                            3, 0x13fc, 0, 0x3a, 0xf, 0x33fc, 0x40, 0xff, 0x64, 0x33fc, 2, 0xff,
-                            0x66, 0x33fc, 0xabcd, 0xff, 0x6c, 0x33fc, 1, 0xff, 0x72, 0x33fc,
-                            0xffcd, 0xff, 0x7e, 0x13fc, 0x40, 0xff, 0x61, 0x60fe,
-                        ]),
-                        _ => synthetic_ngcd_session(),
-                    }),
-                    audio: Vec::new(),
-                    cut_of: NgcdSession::cut,
-                    digests_of: NgcdSession::digests,
-                }))
-            }
+            Some(
+                system @ ("ngcd" | "ngcd-dma" | "ngcd-logs" | "ngcd-overlays" | "ngcd-writers"),
+            ) => Ok(Box::new(NeoMachine {
+                system: "Neo Geo CD",
+                core: RefCell::new(match system {
+                    "ngcd-dma" => synthetic_ngcd_dma(),
+                    "ngcd-logs" => ngcd_logs(),
+                    "ngcd-overlays" => ngcd_overlay_program(),
+                    "ngcd-writers" => ngcd_with_program(&[
+                        0x33fc, 0x8501, 0x3c, 0, 0x33fc, 0x6767, 0x3c, 2, 0x13fc, 0x35, 0x40, 3,
+                        0x13fc, 0, 0x3a, 0xf, 0x33fc, 0x40, 0xff, 0x64, 0x33fc, 2, 0xff, 0x66,
+                        0x33fc, 0xabcd, 0xff, 0x6c, 0x33fc, 1, 0xff, 0x72, 0x33fc, 0xffcd, 0xff,
+                        0x7e, 0x13fc, 0x40, 0xff, 0x61, 0x60fe,
+                    ]),
+                    _ => synthetic_ngcd_session(),
+                }),
+                audio: Vec::new(),
+                cut_of: NgcdSession::cut,
+                digests_of: NgcdSession::digests,
+            })),
             other => Err(ToolError(format!("Unexpected test system `{other:?}`."))),
         }
     }
@@ -2569,6 +2600,210 @@ fn cartridge_profile_and_events_expose_the_same_instruction_mapping() {
     assert!(row["context_id"].is_number());
 }
 
+fn check_overlay(server: &mut Server, image: &Value, cpu: &str, address: u32, bytes: &str) {
+    let generation = &image["generation"];
+    let select = json!({"cpu":cpu,"segment":image["segment"],"generation":generation});
+    let trace = call(server, "trace.get", select.clone()).unwrap();
+    let entry = &trace["entries"][0];
+    assert_eq!(entry["opcode"], bytes);
+    assert_eq!(entry["context"]["ordinal"], *generation);
+    assert_eq!(entry["context"]["segment"], image["segment"]);
+    let mut args = select;
+    args["address"] = address.into();
+    let lines = call(server, "cpu.disassemble", args.clone()).unwrap();
+    assert_eq!(lines["instructions"][0]["bytes"], bytes);
+    args["segment"] = "0".into();
+    assert!(call(server, "cpu.disassemble", args).is_err());
+    let filter =
+        json!({"version":2,"cpu":cpu,"filter":{"store":image["store"],"generation":generation}});
+    let cdl = call(server, "cdl.get", filter.clone()).unwrap();
+    assert_eq!(cdl, call(server, "cdl.export", filter.clone()).unwrap());
+    assert!(
+        cdl["ranges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["kind"] == "opcode" && r["location"]["generation"] == *generation)
+    );
+    let graph = call(server, "disasm.export", filter).unwrap();
+    let regions = graph["regions"].as_array().unwrap();
+    for (index, byte) in bytes.as_bytes().chunks_exact(2).enumerate() {
+        let start = (u64::from(address) + index as u64).to_string();
+        assert!(
+            regions.iter().any(|r| r["location"]["start"] == start
+                && r["text"] == std::str::from_utf8(byte).unwrap())
+        );
+    }
+    let profile = call(server, "debug.profile", json!({"cpu":cpu,"limit":64})).unwrap();
+    assert!(
+        profile[cpu]["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["pc"] == address && r["context"]["ordinal"] == *generation)
+    );
+}
+
+fn overlays_at(history: &Value, pc: u32) -> Vec<&Value> {
+    let start = pc.to_string();
+    history["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["start"].as_str() == Some(start.as_str()))
+        .collect()
+}
+
+#[test]
+fn ngcd_cpu_and_dma_replacements_keep_their_executed_bytes() {
+    let mut server = logs_server("ngcd-overlays");
+    assert!(call(&mut server, "ngcd.overlays", json!({})).is_err());
+    assert_eq!(collectors(&mut server), [false; 5]);
+    call(&mut server, "cdl.start", json!({})).unwrap();
+    call(&mut server, "trace.enable", json!({"length":1024})).unwrap();
+    call(&mut server, "debug.profile", json!({"action":"enable"})).unwrap();
+    call(
+        &mut server,
+        "run.step",
+        json!({"cpu":"m68k","mode":"instruction","count":80}),
+    )
+    .unwrap();
+    call(&mut server, "cdl.stop", json!({})).unwrap();
+    let before = call(&mut server, "ngcd.state", json!({})).unwrap();
+    for (store, cpu, pc, old, new, writer) in [
+        (2, "m68k", 0x400, "7001", "7002", "dma_fill"),
+        (8, "z80", 0, "3c", "3d", "cpu_write"),
+    ] {
+        let args = json!({"store":store,"limit":64});
+        let history = call(&mut server, "ngcd.overlays", args.clone()).unwrap();
+        assert_eq!(history, call(&mut server, "ngcd.overlays", args).unwrap());
+        let images = overlays_at(&history, pc);
+        assert_eq!(images.len(), 2, "{history}");
+        assert_eq!(images[0]["status"], "superseded");
+        assert_eq!(images[1]["status"], "active");
+        assert_eq!(images[1]["origin"]["kind"], writer);
+        assert_ne!(images[0]["sha256"], images[1]["sha256"]);
+        check_overlay(&mut server, images[0], cpu, pc, old);
+        check_overlay(&mut server, images[1], cpu, pc, new);
+        let live = call(
+            &mut server,
+            "cpu.disassemble",
+            json!({"cpu":cpu,"address":pc,"count":1}),
+        )
+        .unwrap();
+        assert_eq!(live["instructions"][0]["bytes"], new);
+    }
+    assert_eq!(before, call(&mut server, "ngcd.state", json!({})).unwrap());
+    for args in [json!({"limit":0}), json!({"limit":65}), json!({"store":3})] {
+        assert!(call(&mut server, "ngcd.overlays", args).is_err());
+    }
+    assert!(call(&mut logs_server("mvs"), "ngcd.overlays", json!({})).is_err());
+}
+
+#[test]
+fn ngcd_cdl_marks_the_dma_replacement_of_executed_program_ram() {
+    let mut server = logs_server("ngcd-overlays");
+    call(&mut server, "cdl.start", json!({})).unwrap();
+    call(&mut server, "run.step", json!({"cpu":"m68k","count":20})).unwrap();
+    call(&mut server, "cdl.stop", json!({})).unwrap();
+    let history = call(&mut server, "ngcd.overlays", json!({"store":2,"limit":64})).unwrap();
+    let images = overlays_at(&history, 0x400);
+    assert_eq!(images.len(), 2, "{history}");
+    let original = call(
+        &mut server,
+        "cdl.export",
+        json!({"version":2,"filter":{"store":2,"generation":images[0]["generation"]}}),
+    )
+    .unwrap();
+    let rows = original["ranges"].as_array().unwrap();
+    assert!(
+        rows.iter()
+            .any(|r| r["kind"] == "opcode" && r["location"]["start"] == "1024")
+    );
+    assert!(rows.iter().all(|r| r["kind"] != "modified_code"));
+
+    // The DMA-only export excludes the earlier CPU execution. Both lanes
+    // were overwritten, even though the high byte kept the same value.
+    let generation = &images[1]["generation"];
+    let replacement = call(
+        &mut server,
+        "cdl.export",
+        json!({"version":2,"filter":{"store":2,"generation":generation,"producer":2}}),
+    )
+    .unwrap();
+    let rows = replacement["ranges"].as_array().unwrap();
+    for start in ["1024", "1025"] {
+        let write = rows
+            .iter()
+            .find(|r| r["kind"] == "write" && r["location"]["start"] == start)
+            .unwrap();
+        assert_eq!(write["location"]["generation"], *generation);
+        assert_eq!(write["location"]["producer"], 2);
+        assert!(
+            rows.iter()
+                .any(|r| r["kind"] == "modified_code" && r["location"] == write["location"]),
+            "{replacement}"
+        );
+    }
+}
+
+#[test]
+fn ngcd_stopped_history_pages_without_rearming_and_rejects_stale_selectors() {
+    let mut server = logs_server("ngcd-overlays");
+    call(&mut server, "cdl.start", json!({})).unwrap();
+    call(&mut server, "run.step", json!({"cpu":"m68k","count":20})).unwrap();
+    call(&mut server, "cdl.stop", json!({})).unwrap();
+    let first = call(&mut server, "ngcd.overlays", json!({"store":2,"limit":1})).unwrap();
+    assert_eq!(first["next"], 1);
+    let next = call(
+        &mut server,
+        "ngcd.overlays",
+        json!({"store":2,"limit":1,"from":first["next"]}),
+    )
+    .unwrap();
+    let image = &first["records"][0];
+    assert_ne!(image["generation"], next["records"][0]["generation"]);
+    let selected = json!({"cpu":"m68k","address":1024,"segment":image["segment"],"generation":image["generation"]});
+    let listing = call(&mut server, "cpu.disassemble", selected.clone()).unwrap();
+    assert_eq!(listing["instructions"].as_array().unwrap().len(), 1);
+    assert_eq!(listing["instructions"][0]["bytes"], "7001");
+    let mut annotated = selected.clone();
+    annotated["neo_annotations"] = true.into();
+    let historical = call(&mut server, "cpu.disassemble", annotated).unwrap();
+    assert_eq!(historical["instructions"][0]["bytes"], "7001");
+    assert_eq!(historical["instructions"][0]["annotations"], json!([]));
+    let live = call(
+        &mut server,
+        "cpu.disassemble",
+        json!({"cpu":"m68k","address":1024,"count":1,"neo_annotations":true}),
+    )
+    .unwrap();
+    assert_eq!(live["instructions"][0]["bytes"], "7002");
+    assert_eq!(
+        live["instructions"][0]["annotations"][0]["name"],
+        "LiveProgram"
+    );
+    assert_eq!(collectors(&mut server), [false; 5]);
+    assert!(
+        call(
+            &mut server,
+            "cpu.disassemble",
+            json!({"address":1024,"generation":image["generation"]})
+        )
+        .is_err()
+    );
+    call(&mut server, "cdl.start", json!({})).unwrap();
+    assert!(call(&mut server, "cpu.disassemble", selected).is_err());
+    assert!(
+        call(
+            &mut server,
+            "cdl.get",
+            json!({"version":2,"filter":{"store":2,"generation":image["generation"]}})
+        )
+        .is_err()
+    );
+}
+
 #[test]
 fn neo_pc_conditions_only_count_matching_instruction_starts() {
     let mut server = open_cart(synthetic_cartridge_session(NeoBoard::Aes, "neogeo"));
@@ -2576,7 +2811,7 @@ fn neo_pc_conditions_only_count_matching_instruction_starts() {
         &mut server,
         "breakpoint.create",
         json!({
-            "cpu": "m68k", "address": "0x134", "condition": "q1 && lspc.line"
+            "cpu": "m68k", "address": "0x134", "condition": "q1 && lspc.unknown"
         }),
     )
     .unwrap_err();
@@ -2586,12 +2821,12 @@ fn neo_pc_conditions_only_count_matching_instruction_starts() {
             &mut server,
             "watchpoint.create",
             json!({
-                "cpu": "m68k", "address": "0x100000", "access": "write", "condition": "q1"
+                "cpu": "m68k", "address": "0x100000", "access": "write", "condition": "cd.upload_area"
             })
         )
         .is_err()
     );
-    let condition = "m68k.d0 == 2 && p_bank == 0 && q1 && z80.a == 0";
+    let condition = "m68k.d0 == 2 && p_bank == 0 && q1 && z80.a == 0 && lspc.auto_anim_speed == 2";
     let main = call(
         &mut server,
         "breakpoint.create",
@@ -2632,6 +2867,77 @@ fn mvs_pc_condition_tracks_slot_and_p_window_at_the_bios_loop() {
     assert_eq!(run["breakpoint_hit"]["handle"], point["handle"]);
     assert_eq!(run["breakpoint_hit"]["pc"], 0xc0_0118);
     assert_eq!(session_view(&mut server).banks.p_bank, 1);
+}
+
+#[test]
+fn neo_device_watches_filter_the_effect_and_count_only_true_hits() {
+    for (board, address, value, condition) in [
+        (
+            "sound",
+            0x10_0000,
+            0x40,
+            "value == $40 && m68k.d0 == value && q1 && sound_cmd == $31 && sound_reply == $cd && ym.reg0 == 8 && ym.reg == 8",
+        ),
+        (
+            "mvs",
+            0x40_0022,
+            0x20f0,
+            "pal_bank && lspc.vram_addr == $70a3 && lspc.vram_mod == 0 && slot == 0",
+        ),
+        (
+            "ngcd",
+            0x10_0000,
+            3,
+            "value == 3 && cd.upload_area == 0 && lspc.auto_anim_speed == 3 && !cd.dma_active",
+        ),
+        (
+            "ngcd-dma",
+            0xff_007e,
+            0xffc5,
+            "cd.dma_mode == value && cd.sprite_bank == 2 && cd.pcm_bank == 1 && cd.upload_area == 5",
+        ),
+    ] {
+        let mut server = logs_server(board);
+        let point = call(&mut server, "watchpoint.create", json!({
+            "cpu":"m68k", "access":"write", "address":address,
+            "condition":format!("address == {address} && width == 2 && lanes == 3 && ({condition})")
+        })).unwrap();
+        let run = call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+        let hit = &run["breakpoint_hit"];
+        assert_eq!(hit["handle"], point["handle"], "{board}: {run}");
+        assert_eq!(hit["address"], address);
+        assert_eq!(hit["value"], value);
+        assert_eq!(hit["hit_count"], 1);
+    }
+}
+
+#[test]
+fn cd_pc_and_read_rules_reject_cartridge_names_and_use_live_devices() {
+    let mut server = logs_server("ngcd-dma");
+    let bad = call(
+        &mut server,
+        "breakpoint.create",
+        json!({
+            "cpu":"m68k", "address":"0xc00118", "condition":"1 || p_bank"
+        }),
+    )
+    .unwrap_err();
+    assert!(bad.contains("character 5"), "{bad}");
+    let point = call(&mut server, "breakpoint.create", json!({
+        "cpu":"m68k", "address":"0xc00118",
+        "condition":"cd.upload_area == 5 && cd.sprite_bank == 2 && cd.pcm_bank == 1 && !cd.dma_active && m68k.pc == $c00118"
+    })).unwrap();
+    let run = call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    assert_eq!(run["breakpoint_hit"]["handle"], point["handle"]);
+
+    let mut server = logs_server("neogeo");
+    let read = call(&mut server, "watchpoint.create", json!({
+        "cpu":"m68k", "address":"0x100004", "access":"read", "value":0,
+        "condition":"!q1 && address == $100004 && width == 2 && value == 0 && !lspc.auto_anim_speed"
+    })).unwrap();
+    let run = call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    assert_eq!(run["breakpoint_hit"]["handle"], read["handle"]);
+    assert_eq!(run["breakpoint_hit"]["value"], 0);
 }
 
 fn last_video_byte(server: &mut Server, memory: &str, address: u64) -> Value {
@@ -2754,4 +3060,160 @@ fn cd_video_writers_expose_the_start_opcode_and_dma_origin() {
     ] {
         assert!(call(&mut server, "lspc.writes", args).is_err());
     }
+}
+
+#[test]
+fn neo_annotations_are_additive_and_disambiguate_port_io() {
+    let mut server = logs_server("sound");
+    let plain = call(
+        &mut server,
+        "cpu.disassemble",
+        json!({"cpu":"z80","address":5,"count":1}),
+    )
+    .unwrap();
+    let annotated = call(
+        &mut server,
+        "cpu.disassemble",
+        json!({"cpu":"z80","address":5,"count":1,"neo_annotations":true}),
+    )
+    .unwrap();
+    let row = &annotated["instructions"][0];
+    assert!(plain["instructions"][0].get("annotations").is_none());
+    assert_eq!(row["text"], plain["instructions"][0]["text"]);
+    assert_eq!(
+        row["annotations"],
+        json!([{"site":"port","address":4,"name":"YM2610_A0","origin":"builtin"}])
+    );
+    for args in [
+        json!({"cpu":"z80","a6":0}),
+        json!({"neo_annotations":false,"a5":0}),
+        json!({"a5":"0x100000000"}),
+    ] {
+        assert!(call(&mut server, "cpu.disassemble", args).is_err());
+    }
+    for args in [
+        json!({"version":2,"neo_annotations":true}),
+        json!({"format":"json","A6":0}),
+    ] {
+        assert!(
+            call(&mut server, "disasm.export", args)
+                .unwrap_err()
+                .contains("format asm")
+        );
+    }
+}
+
+#[test]
+fn neo_annotations_use_exact_symbols_and_caller_bases_even_after_stop() {
+    let mut core = two_slot(
+        Some(ProtectionKind::Pvc),
+        &[
+            0x302d, 6, // MOVE.W (6,A5),D0
+            0x3239, 0x00c0, 0x045c, // MOVE.W $C0045C.L,D1
+        ],
+    );
+    core.symbols()
+        .add_map("test.map", "m68k 3c0006 Mode\nm68k c0045a Before")
+        .unwrap();
+    let mut server = open_cart(core);
+    let list = json!({"address":"$C00110","count":2,"neo_annotations":true});
+    let direct = call(&mut server, "cpu.disassemble", list.clone()).unwrap();
+    assert_eq!(direct["instructions"][0]["annotations"], json!([]));
+    assert_eq!(
+        direct["instructions"][1]["annotations"][0]["name"],
+        "BIOSF_READ_CALENDAR"
+    );
+    let mut with_base = list;
+    with_base["A5"] = "$3C0000".into();
+    let annotated = call(&mut server, "cpu.disassemble", with_base).unwrap();
+    assert_eq!(
+        annotated["instructions"][0]["annotations"],
+        json!([{
+            "site":"memory","address":0x3c_0006,"name":"Mode","origin":"user",
+            "base":"A5","resolution":"inferred"
+        }])
+    );
+
+    call(&mut server, "cdl.start", json!({})).unwrap();
+    call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    let args = json!({"format":"asm","a5":"$3c0000"});
+    let live = call(&mut server, "disasm.export", args.clone()).unwrap();
+    let text = live["listing"].as_str().unwrap();
+    assert!(text.contains("inferred A5 $3C0006 user Mode"));
+    assert!(text.contains("$C0045C builtin BIOSF_READ_CALENDAR"));
+    call(&mut server, "cdl.stop", json!({})).unwrap();
+    let plain = call(&mut server, "disasm.export", json!({"format":"asm"})).unwrap();
+    assert!(!plain["listing"].as_str().unwrap().contains("inferred"));
+    let other = call(
+        &mut server,
+        "disasm.export",
+        json!({"format":"asm","a5":"$10fd90"}),
+    )
+    .unwrap();
+    assert!(
+        other["listing"]
+            .as_str()
+            .unwrap()
+            .contains("inferred A5 $10FD96 builtin BIOS_P1CURRENT")
+    );
+    assert_eq!(live, call(&mut server, "disasm.export", args).unwrap());
+}
+
+#[test]
+fn cd_names_do_not_leak_into_cartridge_listings() {
+    for system in ["ngcd", "neogeo", "mvs"] {
+        let mut server = logs_server(system);
+        let listing = call(
+            &mut server,
+            "cpu.disassemble",
+            json!({
+                "address":"$C00552", "count":1, "neo_annotations":true
+            }),
+        )
+        .unwrap();
+        let names = &listing["instructions"][0]["annotations"];
+        if system == "ngcd" {
+            assert_eq!(names[0]["name"], "BIOSF_LOADFILE");
+        } else {
+            assert_eq!(names, &json!([]));
+        }
+    }
+}
+
+#[test]
+fn stopped_cd_listing_uses_captured_z80_bytes_after_a_ram_edit() {
+    let mut server = logs_server("ngcd-logs");
+    // Run IN and OUT once, then loop at $0004 (JR -2). A frame can end
+    // mid-instruction, when the Z80's already sampled bytes are not editable.
+    let setup = call(
+        &mut server,
+        "memory.write",
+        json!({"memory":"Z80 RAM","address":5,"bytes":[0xfe]}),
+    )
+    .unwrap();
+    assert_eq!(setup["verified"], true);
+    call(&mut server, "cdl.start", json!({})).unwrap();
+    call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    let options = json!({"format":"asm", "neo_annotations":true});
+    let live = call(&mut server, "disasm.export", options.clone()).unwrap();
+    let listing = live["listing"].as_str().unwrap();
+    assert!(listing.contains("port $00 builtin SOUND_COMMAND"));
+    assert!(listing.contains("port $0C builtin SOUND_REPLY"));
+    assert!(listing.contains("$FF0183 builtin NGCD_SOUND_RESET"));
+    call(&mut server, "cdl.stop", json!({})).unwrap();
+    let edit = call(
+        &mut server,
+        "memory.write",
+        json!({"memory":"Z80 RAM","address":0,"bytes":[0,0,0,0]}),
+    )
+    .unwrap();
+    assert_eq!(edit["verified"], true);
+    let current = call(
+        &mut server,
+        "cpu.disassemble",
+        json!({"cpu":"z80","address":0,"count":1}),
+    )
+    .unwrap();
+    assert_eq!(current["instructions"][0]["mnemonic"], "NOP");
+    assert_eq!(call(&mut server, "disasm.export", options).unwrap(), live);
 }

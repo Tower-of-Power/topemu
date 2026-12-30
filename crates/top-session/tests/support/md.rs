@@ -2243,7 +2243,16 @@ fn svp_mixed_mode1(session: &mut dyn CoreSession) {
         assert_eq!(flags, [CdlFlags::DATA_WRITE; 2]);
     }
     assert_eq!(&md.md_svp().unwrap().dram[6..10], &[0xca, 0xfe, 0x55, 0xaa]);
-    assert_eq!(md.md_edge_cut().unwrap().view.dropped, 0);
+    assert_eq!(
+        probe
+            .physical_evidence()
+            .unwrap()
+            .freeze()
+            .unwrap()
+            .view
+            .dropped,
+        0
+    );
 }
 
 const SVP_STEP: top_host_api::StepUnit = top_host_api::StepUnit::Instruction {
