@@ -554,9 +554,9 @@ pub(crate) const TOOLS: &[Tool] = &[
         "symbols.load",
         "Replace verified mappings' user labels and source rows atomically. Text formats fill the mapping in `scope`. Format elf reads a linked SH-2 program and fills every current mapping of its storage, or only `scope`.",
         &[
-            Param::new("input", Kind::Text, "Symbol file contents, in base64 for elf."),
+            Param::new("input", Kind::Text, "Symbol file contents, in base64 for convsym_deb2 and elf."),
             Param::new("path", Kind::Text, "Local file for elf, instead of input."),
-            Param::new("format", Kind::Text, "map, nm, ld, as_lst, convsym_log, mlb, json (topemu.symbols/1) or elf (big-endian SH ELF32).").required(),
+            Param::new("format", Kind::Text, "map, nm, ld, as_lst, convsym_log, convsym_deb2, mlb, json (topemu.symbols/1) or elf (big-endian SH ELF32).").required(),
             Param::new("cpu", Kind::Text, "Processor id from cpu.list. Omit for a physical MD MLB store."),
             symbols::SCOPE,
             ngcd::SEGMENT, ngcd::GENERATION,
