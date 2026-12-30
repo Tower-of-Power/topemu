@@ -451,7 +451,8 @@ impl Capture {
             }
             let name = prefix.stores.iter().find(|s| s.id == store).map(|s| s.name);
             assets.push(json!({"asset":"cd_overlay","evidence":"observed","writer":writer.as_str(),
-                "pc":image.pc,"store":store.0,"name":name,"generation":generation.to_string(),
+                "pc":image.pc,"store":store.0,"name":name,"request_label":image.label,
+                "generation":generation.to_string(),
                 "start":image.span.start.to_string(),"end":image.span.end.to_string(),
                 "edge":image.event.at.edge.to_string(),
                 "source":image.source.map(|s| json!({"store":s.store.0,"start":s.start.to_string(),"end":s.end.to_string()}))}));

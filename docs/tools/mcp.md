@@ -1732,7 +1732,9 @@ snapshot, including its selected banks, even after the machine advances.
   banks only on cartridges. Writing 08 enables NMI.
 - `asset_links` includes command writes to `REG_SOUND`, video and YM2610
   register references, M1 bank reads and retained CD installations with
-  their writer, destination generation and available source span. Immediate
+  their writer, destination generation and available source span. A CD
+  `request_label` identifies a witnessed BIOS request for that installation.
+  It does not verify the file contents or label a later replacement. Immediate
   command candidates carry the literal byte. A register access alone
   cannot establish a particular tile or sample. Physical video rows carry
   the word index, lanes, palette bank or sprite/FIX map classification

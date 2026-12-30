@@ -2826,6 +2826,15 @@ fn ngcd_overlay_label_belongs_only_to_the_bios_upload_after_cdl_stop() {
     assert_eq!(images[0]["status"], "superseded");
     assert_eq!(images[0]["sha256"], images[1]["sha256"]);
     assert_eq!(images[1].get("label"), Some(&Value::Null));
+    let report = call(&mut server, "disasm.analyze", json!({"version":2})).unwrap();
+    let links = report["neogeo"]["asset_links"].as_array().unwrap();
+    for image in images {
+        let link = links
+            .iter()
+            .find(|link| link["store"] == 5 && link["generation"] == image["generation"])
+            .unwrap();
+        assert_eq!(link["request_label"], image["label"]);
+    }
 }
 
 #[test]
