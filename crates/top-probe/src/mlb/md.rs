@@ -11,11 +11,11 @@
 //!
 //! References (local contracts, high confidence):
 //! - `top-bus/src/observe.rs:123-133,169-183`, `top-session/src/debug/md_dma.rs:45-49`
-//! - `top-session/src/mdcd/debug/cdl.rs:44-55` (CD dictionary)
+//! - `top-session/src/mdcd/debug/cdl.rs:45-56` (CD dictionary)
 //! - `top-session/src/mars_debug/dma.rs:102-112` (DREQ FIFO and COMM)
 //! - `top-core/src/x32cd/debugger.rs:36-46,65-95`, `top-mcd/src/bios.rs:10`,
 //!   `top-core/src/mcd/pcm.rs:14,67`
-//! - `top-host-api/src/debug/family/md.rs:260-271` (SVP storage order)
+//! - `top-host-api/src/debug/family/md.rs:262-273` (SVP storage order)
 
 use super::{MlbLabel, parse, write};
 use alloc::{collections::BTreeMap, format, string::String, vec::Vec};

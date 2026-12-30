@@ -281,6 +281,7 @@ impl Opener for Host {
     fn open(&mut self, request: &LoadRequest) -> Result<Box<dyn Machine>> {
         Ok(match request.system.as_deref().unwrap() {
             "mcd" => self.cd_board(MCD_PROGRAM),
+            "mcd-edges" => self.cd_board(&super::mars::cd_edge_program(false)),
             "mcd-split" => self.cd_board(&split_program()),
             "a26" => {
                 let mut blank = vec![2; 4096];
@@ -379,6 +380,10 @@ impl Opener for Host {
             _ => unreachable!(),
         })
     }
+}
+
+pub(super) fn edge_server() -> Server {
+    open("mcd-edges").0
 }
 
 fn open(system: &str) -> (Server, Record) {
@@ -983,6 +988,39 @@ fn xegs_loads_a_nested_zip_cartridge_and_refuses_a_broken_archive() {
 }
 
 #[test]
+fn observed_split_word_ram_call_keeps_its_physical_destination() {
+    let (mut server, _) = open("mcd-split");
+    call(&mut server, "disasm.start", json!({"edges":true})).unwrap();
+    call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    let graph = call(
+        &mut server,
+        "disasm.export",
+        json!({"version":2,"limit":1024,"filter":{"evidence":"observed"}}),
+    )
+    .unwrap();
+    let target = graph["regions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|region| {
+            let location = &region["location"];
+            location["producer"] == 1
+                && location["store"] == 14
+                && location["start"] == "512"
+                && location.get("logical").is_none()
+                && region["kind"] == "code"
+        })
+        .unwrap();
+    assert!(
+        graph["xrefs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|link| link["kind"] == "call" && link["to"]["region"] == target["id"])
+    );
+}
+
+#[test]
 fn cd_vector_tables_and_gate_array_are_cpu_specific() {
     let (mut server, _) = open("mcd");
     let cpus = [
@@ -1008,5 +1046,31 @@ fn cd_vector_tables_and_gate_array_are_cpu_specific() {
         } else {
             assert_eq!(port["annotations"][0]["name"], "MCD_CDC_DATA");
         }
+    }
+}
+
+#[test]
+fn program_symbols_stay_with_the_chosen_cd_processor() {
+    let (mut server, _) = open("mcd");
+    let listing =
+        "Symbol Table (* = unused):\n\nMainStart : 4 C | WordRam : 200000 C |\n\n2 symbols\n";
+    let imports = [
+        ("m68k", "as_lst", listing, "MainStart"),
+        ("mcd-m68k", "convsym_log", "4: SubStart", "SubStart"),
+    ];
+    for (cpu, format, input, _) in imports {
+        let args = json!({"cpu":cpu,"address":4});
+        let found = call(&mut server, "symbols.scope", args).unwrap();
+        let load = json!({"cpu":cpu,"scope":found["scope"],"format":format,"input":input});
+        let result = call(&mut server, "symbols.load", load.clone()).unwrap();
+        assert_eq!(result["loaded"], 1);
+        let mut other = load;
+        other["cpu"] = if cpu == "m68k" { "mcd-m68k" } else { "m68k" }.into();
+        assert!(call(&mut server, "symbols.load", other).is_err());
+    }
+    for (cpu, _, _, name) in imports {
+        let args = json!({"cpu":cpu,"address":4,"md_annotations":true});
+        let found = call(&mut server, "symbols.scope", args).unwrap();
+        assert_eq!(found["annotations"][0]["name"], name);
     }
 }

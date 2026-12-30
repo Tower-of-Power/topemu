@@ -14,7 +14,7 @@
 //! References (model contracts): `crates/top-cart/src/origin.rs:36-165`,
 //! `crates/top-mcd/src/word.rs:300-346`, `crates/top-core/src/x32/decode.rs:36-115`,
 //! `crates/top-core/src/x32cd/debugger.rs:36-54`,
-//! `crates/top-host-api/src/debug/family/md.rs:277-288`.
+//! `crates/top-host-api/src/debug/family/md.rs:279-290`.
 
 use super::md_evidence::{MAIN, SOUND, SUB};
 use crate::{M68K, SH_MASTER, SH_SLAVE, SUB_68K, Z80, mars_debug::sh_producer};

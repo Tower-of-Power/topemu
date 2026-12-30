@@ -221,6 +221,61 @@ fn bizhawk_gen_dma_uses_only_retained_physical_source_lanes_since_start() {
 }
 
 #[test]
+fn md_mlb_bus_addresses_require_a_verified_cpu_window() {
+    let mut server = open("dma");
+    let query = json!({"cpu":"m68k","address":0xff_8000});
+    let window = call(&mut server, "symbols.scope", query).unwrap();
+    let mut export =
+        json!({"cpu":"m68k","scope":window["scope"],"format":"mlb","space":"MdMemory"});
+    let mut load = export.clone();
+    let text = "MdMemory:FF8000:Buffer\n";
+    load["input"] = text.into();
+    call(&mut server, "symbols.load", load.clone()).unwrap();
+    assert_eq!(
+        call(&mut server, "symbols.export", export.clone()).unwrap()["text"],
+        text
+    );
+    export["space"] = "MdWorkRam".into();
+    assert_eq!(
+        call(&mut server, "symbols.export", export.clone()).unwrap()["text"],
+        "MdWorkRam:8000:Buffer\n"
+    );
+    export["space"] = "MdPrgRom".into();
+    assert!(call(&mut server, "symbols.export", export).is_err());
+    load["scope"]["physical_start"] = 0.into();
+    assert!(call(&mut server, "symbols.load", load).is_err());
+    let physical = json!({"scope":{"store":3},"format":"mlb","space":"MdMemory"});
+    assert!(call(&mut server, "symbols.export", physical).is_err());
+}
+
+#[test]
+fn md_mlb_store_only_rejects_generation_selectors_before_replacing_labels() {
+    let mut server = open("dma");
+    let export = json!({"scope":{"store":3},"format":"mlb","space":"MdWorkRam"});
+    let mut load = export.clone();
+    let text = "MdWorkRam:0000:Original\n";
+    load["input"] = text.into();
+    call(&mut server, "symbols.load", load).unwrap();
+    for selectors in [
+        json!({"segment":"1"}),
+        json!({"generation":"2"}),
+        json!({"segment":"1","generation":"2"}),
+    ] {
+        let mut bad = export.clone();
+        bad.as_object_mut()
+            .unwrap()
+            .extend(selectors.as_object().unwrap().clone());
+        assert!(call(&mut server, "symbols.export", bad.clone()).is_err());
+        bad["input"] = "MdWorkRam:0000:Replacement".into();
+        assert!(call(&mut server, "symbols.load", bad).is_err());
+    }
+    assert_eq!(
+        call(&mut server, "symbols.export", export).unwrap()["text"],
+        text
+    );
+}
+
+#[test]
 fn md_mlb_scoped_svp_labels_require_the_matching_program_window() {
     let mut server = open("svp-irom");
     for (address, space) in [(0, "SvpIram"), (0xfc00, "SvpIrom")] {

@@ -7,7 +7,7 @@ use top_host_api::evidence::{
     ContinuitySegment, InstructionMapping, LocationScope, OccurrenceId, PhysicalSpan, ProducerId,
     StoreId,
 };
-use top_probe::symbols::{QualifiedSymbols, SymbolFormat};
+use top_probe::symbols::{ProgramFormat, QualifiedSymbols, SymbolFormat};
 
 use crate::{
     Result, Server, ToolError,
@@ -58,6 +58,7 @@ pub(crate) struct Binding {
     pub scope: LocationScope,
     pub mapping: Option<InstructionMapping>,
     cpu: String,
+    mask: u64,
 }
 
 struct Claim {
@@ -156,6 +157,7 @@ pub(crate) fn checked_scope(session: &mut Session, args: &Args) -> Result<Bindin
                 scope: mapping.scope,
                 mapping: Some(mapping),
                 cpu: cpu.id,
+                mask: cpu.mask,
             });
         }
         if selected.is_some() {
@@ -180,6 +182,7 @@ pub(crate) fn checked_scope(session: &mut Session, args: &Args) -> Result<Bindin
             return Ok(Binding {
                 scope,
                 cpu: cpu.id,
+                mask: cpu.mask,
                 mapping: None,
             });
         }
@@ -209,6 +212,7 @@ pub(crate) fn checked_scope(session: &mut Session, args: &Args) -> Result<Bindin
         Ok(Binding {
             scope,
             cpu: cpu.id,
+            mask: cpu.mask,
             mapping: None,
         })
     })
@@ -220,6 +224,10 @@ fn label_key(md: &dyn top_host_api::MdProbeExt, store: StoreId) -> Result<StoreI
 }
 
 fn check_mapped_mlb(md: &dyn top_host_api::MdProbeExt, store: StoreId, space: &str) -> Result<()> {
+    // The verified CPU window already binds logical addresses to this store.
+    if top_probe::mlb::space_name(space).is_some_and(top_probe::mlb::is_bus) {
+        return Ok(());
+    }
     // SSP1601 program windows have debugger IDs distinct from physical label IDs.
     let key = match store {
         top_probe::md::SVP_IRAM => top_probe::mlb::md::IRAM,
@@ -237,6 +245,9 @@ fn physical_mlb(session: &mut Session, args: &Args, input: Option<&str>) -> Resu
     };
     if scope.len() != 1 || !scope.contains_key("store") {
         return Ok(None);
+    }
+    if args.has("segment") || args.has("generation") {
+        return Err(ToolError::new("Generation selectors require Neo Geo CD."));
     }
     if args.has("cpu") || args.has("origin") {
         return Err(ToolError::new(
@@ -351,6 +362,7 @@ fn export_json(server: &mut Server, args: &Args) -> Result<Output> {
         scope,
         cpu,
         mapping,
+        ..
     } = checked_scope(session, args)?;
     if mapping.is_some_and(|m| !session.symbols.accepts(&m)) {
         return Err(ToolError::new("No symbols for this selector."));
@@ -386,6 +398,7 @@ fn export_mlb(server: &mut Server, args: &Args) -> Result<Output> {
         scope,
         cpu,
         mapping,
+        ..
     } = checked_scope(session, args)?;
     if mapping.is_some_and(|m| !session.symbols.accepts(&m)) {
         return Err(ToolError::new("No symbols for this selector."));
@@ -404,6 +417,7 @@ fn export_mlb(server: &mut Server, args: &Args) -> Result<Output> {
 
 enum Import {
     Rows(SymbolFormat),
+    Program(ProgramFormat),
     Json,
     Mlb,
 }
@@ -413,10 +427,14 @@ pub(crate) fn load(server: &mut Server, args: &Args) -> Result<Output> {
         Some("map") => Import::Rows(SymbolFormat::Map),
         Some("nm") => Import::Rows(SymbolFormat::Nm),
         Some("ld") => Import::Rows(SymbolFormat::Ld),
+        Some("as_lst") => Import::Program(ProgramFormat::AsListing),
+        Some("convsym_log") => Import::Program(ProgramFormat::ConvSymLog),
         Some("json") => Import::Json,
         Some("mlb") => Import::Mlb,
         _ => {
-            return Err(ToolError::new("Expected format map, nm, ld, mlb or json."));
+            return Err(ToolError::new(
+                "Expected format map, nm, ld, as_lst, convsym_log, mlb or json.",
+            ));
         }
     };
     if !matches!(format, Import::Mlb) && args.has("space") {
@@ -439,6 +457,7 @@ pub(crate) fn load(server: &mut Server, args: &Args) -> Result<Output> {
         scope,
         cpu,
         mapping,
+        mask,
     } = checked_scope(session, args)?;
     let table = Arc::make_mut(&mut session.symbols);
     let mut skipped = None;
@@ -454,6 +473,13 @@ pub(crate) fn load(server: &mut Server, args: &Args) -> Result<Output> {
             }
             table.names.load(scope, format, origin, input)
         }
+        Import::Program(format) => table
+            .names
+            .load_program(scope, format, mask, origin, input)
+            .map(|result| {
+                skipped = Some(result.skipped);
+                result.loaded
+            }),
         Import::Json => table
             .names
             .load_json_with_bank(scope, mapping.and_then(|m| m.bank), input),

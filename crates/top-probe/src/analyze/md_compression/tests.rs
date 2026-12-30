@@ -95,6 +95,7 @@ fn with_cut<T>(
     }];
     let view = EvidenceView::new(&PRODUCERS, &stores, &PLANES, &records, 0).unwrap();
     let mut cut = MdEdgeCut {
+        expansion_revision: None,
         view,
         cut: Time::md(2 * bytes.len() as u64),
         origins: vec![
