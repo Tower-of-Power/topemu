@@ -11,6 +11,7 @@ use crate::{
     NativeSession, SparseCdl,
     debug::{
         cdl::summarize_space,
+        expansion_edges,
         md_evidence::{
             self as md, BACKUP, BIOS, BRAM, CDC, MAIN, PCM, PRG, PROGRAM, SOUND, SRAM, STAMP, SUB,
             WORD, WORK, ZRAM,
@@ -216,23 +217,51 @@ pub(crate) const LIMIT: usize = (MAX_RECORDS - 128) * size_of::<EvidenceRecord>(
     / (size_of::<EvidenceRecord>() + size_of::<WordMapping>());
 const _: () = assert!(SparseCdl::MAX_PAYLOAD_BYTES + MAX_VIEW_BYTES <= MAX_BYTES);
 
-pub(crate) struct Mark(md::Mark, [Option<Open>; 3], usize, bool);
+pub(crate) const EDGE_LIMIT: usize = 20 * 1024;
+const _: () = assert!(
+    EDGE_LIMIT <= LIMIT
+        && SparseCdl::MAX_PAYLOAD_BYTES + MAX_VIEW_BYTES
+            - (MAX_RECORDS - EDGE_LIMIT) * size_of::<EvidenceRecord>()
+            + EDGE_LIMIT * (size_of::<WordMapping>() + size_of::<EvidenceOrigin>())
+            + expansion_edges::BUDGET
+            + 64 * 1024
+            <= MAX_BYTES
+);
+
+pub(crate) struct Mark(
+    md::Mark,
+    [Option<Open>; 3],
+    usize,
+    bool,
+    Option<expansion_edges::Mark>,
+);
 
 pub(crate) struct Run {
     masks: [TraceCpuMask; 3],
     config: CdlConfig,
     pub(crate) journal: md::Pass,
+    pub(crate) edges: Option<Box<expansion_edges::Log>>,
+    pub(crate) limit: usize,
     mappings: Vec<WordMapping>,
     sound_split: bool,
     open: [Option<Open>; 3],
 }
 
 impl Run {
-    pub(crate) fn new(config: CdlConfig, masks: [TraceCpuMask; 3], limit: usize, cd: bool) -> Self {
+    pub(crate) fn new(
+        config: CdlConfig,
+        masks: [TraceCpuMask; 3],
+        limit: usize,
+        cd: bool,
+        edges: bool,
+    ) -> Self {
+        let limit = if edges { EDGE_LIMIT } else { limit };
         Self {
             config,
             masks,
             journal: md::Pass::empty(limit),
+            edges: edges.then(Box::default),
+            limit,
             mappings: Vec::with_capacity(if cd { limit } else { 0 }),
             sound_split: false,
             open: [None; 3],
@@ -256,6 +285,7 @@ impl Run {
             self.open,
             self.mappings.len(),
             self.sound_split,
+            self.edges.as_ref().map(|log| log.mark()),
         )
     }
 
@@ -264,6 +294,9 @@ impl Run {
         self.open = mark.1;
         self.mappings.truncate(mark.2);
         self.sound_split = mark.3;
+        if let Some((log, cursor)) = self.edges.as_mut().zip(mark.4) {
+            log.rewind(cursor);
+        }
     }
 
     pub fn word(&mut self, access: &WordAccess) {
@@ -368,6 +401,13 @@ impl Run {
                 if master == 1 {
                     self.origin(MdOrigin::SoundEnd);
                 }
+                if let Some(log) = self
+                    .edges
+                    .as_mut()
+                    .filter(|_| matches!(master, 0 | 1 | 3 | 4 | 7))
+                {
+                    log.reset(master);
+                }
                 self.journal.reset_cpu(master);
                 self.close(master);
             }
@@ -396,7 +436,16 @@ impl Run {
             let [hi, lo] = *data else { return };
             open.limit = u32::from(listing::m68k_bytes(u16::from_be_bytes([hi, lo])));
         }
+        let before = self.journal.records().len();
         self.journal.instruction(master, open.pc, open.pos, data);
+        if let Some(log) = self.edges.as_mut() {
+            log.bytes(
+                master,
+                open.pos == 0,
+                data,
+                self.journal.records().get(before),
+            );
+        }
         open.pos = open.pos.saturating_add(if slot == 1 { 1 } else { 2 });
     }
 }
@@ -410,10 +459,14 @@ pub(crate) struct Log {
 }
 
 impl Log {
-    pub(super) fn new(system: &System<MdCd>, config: CdlConfig) -> Result<Self, DebugError> {
+    pub(super) fn new(
+        system: &System<MdCd>,
+        config: CdlConfig,
+        edges: bool,
+    ) -> Result<Self, DebugError> {
         Ok(Self {
             sparse: dictionary(system, &md::CD_PRODUCERS, &[], &[])?,
-            run: Some(Box::new(Run::new(config, TRACE, LIMIT, true))),
+            run: Some(Box::new(Run::new(config, TRACE, LIMIT, true, edges))),
             retained_cut: system.cut(),
             frozen: OnceCell::new(),
             initial_iram: Vec::new(),
@@ -428,7 +481,7 @@ impl Log {
         }
     }
 
-    fn stopped(&self) -> &Run {
+    pub(super) fn stopped(&self) -> &Run {
         self.run.as_deref().expect("returned observer journal")
     }
 
@@ -450,6 +503,9 @@ impl Log {
         self.sparse.clear();
         self.initial_iram.clear();
         let run = self.run.as_deref_mut().expect("stopped");
+        if let Some(edges) = &mut run.edges {
+            **edges = expansion_edges::Log::default();
+        }
         run.open = [None; 3];
         run.journal.clear();
         run.mappings.clear();

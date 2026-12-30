@@ -622,6 +622,7 @@ impl Log {
             })
             .collect();
         let mut cut = MdEdgeCut {
+            expansion_revision: None,
             view,
             cut: system.cut(),
             origins,

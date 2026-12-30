@@ -2272,7 +2272,11 @@ fn svp_mixed_mode1(session: &mut dyn CoreSession) {
 
     let probe = session.probe().unwrap();
     let cpus = probe.trace_cpus();
-    probe.set_cdl_logging(Some(CdlConfig { cpus })).unwrap();
+    probe
+        .md_ext_mut()
+        .unwrap()
+        .md_start_edges(CdlConfig { cpus })
+        .unwrap();
     probe
         .set_trace_logging(Some(TraceConfig::for_cpus(cpus)))
         .unwrap();
@@ -2305,6 +2309,11 @@ fn svp_mixed_mode1(session: &mut dyn CoreSession) {
     assert_eq!(&md.md_svp().unwrap().dram[6..10], &[0xca, 0xfe, 0x55, 0xaa]);
     let cut = probe.physical_evidence().unwrap().freeze().unwrap();
     assert_eq!(cut.view.dropped, 0);
+    // Edge replay must leave DSP words in the same physical journal.
+    let edges = md.md_edge_cut().unwrap();
+    assert_eq!(edges.expansion_revision, Some(cut.mapping_revision));
+    assert_eq!(edges.view.records(), cut.view.records());
+    assert_eq!(edges.origins, cut.origins);
     // Three CPUs, CDC DMA, the stamp ASIC and the cartridge DSP coexist.
     let producers = cut.view.producers();
     assert_eq!(producers.len(), 6);

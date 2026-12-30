@@ -1006,7 +1006,7 @@ pub(crate) const TOOLS: &[Tool] = &[
         &[
             CPU,
             Param::new("clear", Kind::Boolean, "Drop what is already logged."),
-            Param::new("edges", Kind::Boolean, "Capture observed Mega Drive or Neo Geo control flow for version 2. Defaults to false."),
+            Param::new("edges", Kind::Boolean, "Capture observed Mega Drive family or Neo Geo control flow for version 2. Defaults to false."),
         ],
         coverage::start,
     ),
@@ -1353,6 +1353,15 @@ pub(crate) const TOOLS: &[Tool] = &[
         "Read Neo Geo LSPC auto-animation counters and mode latches without side effects.",
         &[],
         inspect::lspc,
+    ),
+    tool(
+        "neogeo.ghidra",
+        "Export a byte-free Ghidra memory map for one AES, MVS or Neo Geo CD CPU, including banks or retained generations.",
+        &[
+            Param::new("cpu", Kind::Text, "Select m68k or z80.").required(),
+            Param::new("path", Kind::Text, "Write the JSON recipe locally instead of returning it inline."),
+        ],
+        crate::neo_ghidra::export,
     ),
     tool(
         "neogeo.banks",

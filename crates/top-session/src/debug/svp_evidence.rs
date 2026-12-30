@@ -43,6 +43,7 @@ impl Log {
             cart.labels = super::md_edges::cartridge_labels(view.records(), symbols);
         }
         Ok(MdEdgeCut {
+            expansion_revision: None,
             view,
             cut: chip.cut,
             origins,

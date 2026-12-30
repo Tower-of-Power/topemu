@@ -409,6 +409,16 @@ impl Observer for McdObserver {
     const ENABLED: bool = true;
     const RULE_EVENTS: bool = true;
     const MD_BYTES: bool = true;
+    const STACK_BOUNDARIES: bool = true;
+    fn md_stack(&mut self, master: u8, event: top_core::observe::StackBoundary, _: u16) {
+        if let Some(log) = self
+            .cdl
+            .as_mut()
+            .and_then(|run| run.get_mut().edges.as_mut())
+        {
+            log.boundary(master, event);
+        }
+    }
     const PHYSICAL_EVIDENCE: bool = true;
 
     fn wants_physical_evidence(&self) -> bool {
@@ -1236,7 +1246,56 @@ pub(crate) fn cpu_listing(
     lines
 }
 
+impl NativeSession<MdCd> {
+    fn configure_cd_cdl(
+        &mut self,
+        config: Option<CdlConfig>,
+        edges: bool,
+    ) -> Result<(), DebugError> {
+        self.admit_debugger()?;
+        if config.is_some_and(|cfg| !cfg.cpus.is_valid_for(self.trace_cpus())) {
+            return Err(DebugError::InvalidTarget);
+        }
+        if !edges
+            && self.cdl_config() == config
+            && !self.cd_log().is_ok_and(|log| log.stopped().edges.is_some())
+        {
+            return Ok(());
+        }
+        let next = config
+            .map(|cfg| cdl::Log::new(&self.system, cfg, edges))
+            .transpose()?;
+        let debug = self.debugger()?;
+        if debug.cdl.is_some() {
+            debug.cdl_epoch = debug.cdl_epoch.wrapping_add(1);
+        }
+        if next.is_some() {
+            debug.cdl_access = Some(Arc::new(()));
+        }
+        debug.cdl = next;
+        Ok(())
+    }
+}
+
 impl MdProbeExt for NativeSession<MdCd> {
+    fn md_start_edges(&mut self, config: CdlConfig) -> Result<(), DebugError> {
+        self.configure_cd_cdl(Some(config), true)
+    }
+
+    fn md_edge_cut(&self) -> Result<top_host_api::MdEdgeCut<'_>, DebugError> {
+        self.admit_debugger()?;
+        let debug = self.staging.debug.as_ref().ok_or(DebugError::Unsupported)?;
+        let edges = debug
+            .cdl
+            .as_ref()
+            .and_then(|log| log.stopped().edges.as_ref())
+            .ok_or(DebugError::Unsupported)?;
+        edges.freeze(
+            top_host_api::evidence::PhysicalEvidence::freeze(self)?,
+            debug.cdl_epoch,
+        )
+    }
+
     fn md_symbol_scope(
         &self,
         source: SourceId,
@@ -1634,25 +1693,7 @@ impl Probe for NativeSession<MdCd> {
     }
 
     fn set_cdl_logging(&mut self, config: Option<CdlConfig>) -> Result<(), DebugError> {
-        self.admit_debugger()?;
-        if config.is_some_and(|cfg| !cfg.cpus.is_valid_for(self.trace_cpus())) {
-            return Err(DebugError::InvalidTarget);
-        }
-        if self.cdl_config() == config {
-            return Ok(());
-        }
-        let next = config
-            .map(|cfg| cdl::Log::new(&self.system, cfg))
-            .transpose()?;
-        let debug = self.debugger()?;
-        if debug.cdl.is_some() {
-            debug.cdl_epoch = debug.cdl_epoch.wrapping_add(1);
-        }
-        if next.is_some() {
-            debug.cdl_access = Some(Arc::new(()));
-        }
-        debug.cdl = next;
-        Ok(())
+        self.configure_cd_cdl(config, false)
     }
 
     fn cdl_read(

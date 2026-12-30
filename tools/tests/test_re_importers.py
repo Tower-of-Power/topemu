@@ -17,6 +17,7 @@ RE = Path(__file__).resolve().parents[1] / "re"
 sys.path.insert(0, str(RE))
 try:
     import ghidra_import
+    import ghidra_neogeo as neo
     import ida_import
     import topemu_interchange as interchange
 finally:
@@ -598,6 +599,85 @@ class Planning(unittest.TestCase):
         self.assertEqual((options.files, options.maps), (["a", "b"], ["2=0", "3=4"]))
         with self.assertRaises(Refused):
             interchange.arguments(["a"])
+
+
+class NeoGeoRecipes(unittest.TestCase):
+    def setUp(self):
+        self.language = "z80:LE:16:default"
+        self.row = dict(name="M1_8000_B06", store=257, base=0x8000, offset=0x18000,
+                        length=0x4000, bank="6", generation="1", overlay=True)
+
+    def validate(self, rows):
+        recipe = dict(schema="topemu.neogeo.ghidra/1", board="aes",
+                      language=self.language, blocks=rows, cut="42")
+        return neo.validate(json.dumps(recipe).encode(), self.language)
+
+    def test_refuse_collisions_bad_extents_and_script_text(self):
+        for rows in (
+            [self.row, self.row],
+            [dict(self.row, name="bad\nname")],
+            [dict(self.row, name="X'); print(1)")],
+            [dict(self.row, generation="01")],
+            [dict(self.row, base=0xF000)],
+            [dict(self.row, length=True)],
+            [dict(self.row, overlay=False), dict(self.row, name="B", overlay=False)],
+            [self.row] * 513,
+        ):
+            with self.subTest(row=rows[-1]), self.assertRaises(Refused):
+                self.validate(rows)
+        with self.assertRaises(Refused):
+            neo.validate(b" " * (neo.MAX_BYTES + 1), self.language)
+
+    def test_create_distinct_spaces_and_escape_guest_comments(self):
+        program = FakeProgram()
+        comments = {}
+        program.getBlock = comments.get
+
+        def create(name, base, size, overlay):
+            self.assertEqual((base, size, overlay), (("ram", 0), 2, True))
+            space = SimpleNamespace(getName=lambda: name)
+            start = SimpleNamespace(getAddressSpace=lambda: space)
+            return SimpleNamespace(
+                getStart=lambda: start,
+                setComment=lambda text: comments.update({name: text}),
+            )
+
+        program.createUninitializedBlock = create
+        label = 'A"\\\n\x00.S'
+        rows = [dict(name=f"CD_8_S1_G{i}", store=8, base=0, length=2, offset=0,
+                     generation=str(i), segment="1", overlay=True, request_label=label)
+                for i in (1, 2)]
+        neo.create(ghidra(program), self.validate(rows)["blocks"])
+        self.assertEqual(program.transactions, [(5, True)])
+        self.assertEqual(len(comments), 2)
+        for text in comments.values():
+            self.assertNotIn("\n", text)
+            self.assertNotIn("\x00", text)
+            self.assertEqual(json.loads(text.removeprefix("TopEmu "))["request_label"], label)
+        with self.assertRaises(Refused):
+            neo.create(ghidra(program), rows)
+        self.assertEqual(program.transactions[-1], (5, False))
+
+    def test_filtered_v2_rows_use_the_block_origin_even_above_64k(self):
+        page = cdl()
+        page["snapshot"]["stores"][0]["byte_len"] = str(0x40000)
+        for item in page["ranges"]:
+            at = item["location"]
+            for key in ("start", "end"):
+                at[key] = str(int(at[key]) + 0x18000)
+        document = interchange.load([page])
+        row = dict(self.row, store=2, generation="8")
+        recipe = self.validate([row])
+        with self.assertRaisesRegex(Refused, "different cuts"):
+            neo.bind_block(document, recipe, row)
+        recipe["cut"] = page["snapshot"]["cut"]["edge"]
+        work = interchange.plan(document, neo.bind_block(document, recipe, row))
+        self.assertEqual(set(work.notes), {Address(row["name"], 0x8000),
+                                           Address(row["name"], 0x8001)})
+        with self.assertRaises(Refused):
+            neo.bind_block(document, recipe, dict(row, length=1))
+        with self.assertRaises(Refused):
+            neo.bind_block(document, recipe, dict(row, generation="7"))
 
 
 class Hosts(unittest.TestCase):
