@@ -1147,8 +1147,8 @@ impl NeoGeoMachine {
         );
         let bus = pcm::CartridgePcm(regions);
         if exec.wants_neo_pcm() && at == self.audio.chip.next() {
-            let tap = PcmTap::new(&bus);
-            self.audio.service(at, board.ym_clock(), &tap, hooks);
+            let mut tap = PcmTap::new(&bus);
+            self.audio.service(at, board.ym_clock(), &mut tap, hooks);
             tap.report(exec, at, |b, address| {
                 // A shared cartridge answers bus B from the A store.
                 let (memory, bytes) = match regions.b {

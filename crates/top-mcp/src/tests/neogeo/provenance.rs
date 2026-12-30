@@ -530,7 +530,8 @@ fn cartridge_coverage_holds_the_bytes_read_and_not_the_request() {
             assert_eq!(bytes, end - 0xff);
             assert_eq!(observed["unbacked"], 0);
             assert_eq!(observed["omitted"], 0);
-            assert!(observed["first_tick"].as_u64() < observed["last_tick"].as_u64());
+            let tick = |key: &str| observed[key].as_u64().unwrap();
+            assert!(tick("first_tick") < tick("last_tick"));
             total += bytes;
 
             let page = cdl(&mut direct, &json!({"producer":producer}));
@@ -564,6 +565,45 @@ fn cartridge_coverage_holds_the_bytes_read_and_not_the_request() {
             );
         }
     }
+}
+
+/// The V-ROM ends four bytes into both samples and serves both engines.
+#[test]
+fn a_shared_rom_names_both_engines_and_ends_where_its_bytes_do() {
+    let mut server = logs_server("shared-fetch");
+    record_fetches(&mut server);
+    call(&mut server, "run.step_frames", json!({})).unwrap();
+    let keys = key_ons(&mut server);
+    assert_eq!(keys.len(), 2);
+    let mut stores = Vec::new();
+    for (producer, (requested, observed)) in [2, 3].into_iter().zip(&keys) {
+        assert_eq!(requested["spans"], json!([{"start":0x100,"end":0x2ff}]));
+        assert_eq!(
+            observed["spans"],
+            json!([{"start":0x100,"end":0x103,"pcm":null}])
+        );
+        let unbacked = observed["unbacked"].as_u64().unwrap();
+        assert_ne!(unbacked, 0);
+        assert_eq!(observed["bytes"], unbacked + 4);
+
+        let page = cdl(&mut server, &json!({"producer":producer}));
+        let ranges = page["ranges"].as_array().unwrap();
+        assert_eq!(ranges.len(), 1);
+        assert_eq!(ranges[0]["location"]["producer"], producer);
+        assert_eq!(ranges[0]["location"]["start"], "256");
+        assert_eq!(ranges[0]["location"]["end"], "260");
+        let export = json!({"version":2,"filter":{"producer":producer}});
+        let export = call(&mut server, "cdl.export", export).unwrap();
+        assert_eq!(export["ranges"], page["ranges"]);
+        stores.push(ranges[0]["location"]["store"].clone());
+    }
+    assert_eq!(stores[0], stores[1]);
+    // The external file marks the four bytes once and reports both readers.
+    let mesen = json!({"version":2,"format":"mesen","filter":{"store":stores[0]}});
+    let report = call(&mut server, "cdl.export", mesen).unwrap();
+    assert_eq!(report["totals"]["data_bytes"], "4");
+    let shared = json!({"detail":"shared_producers","unit":"byte","count":"4"});
+    assert!(report["losses"].as_array().unwrap().contains(&shared));
 }
 
 #[test]
@@ -643,6 +683,9 @@ fn cd_fetches_name_the_installation_they_read() {
         assert_eq!(range["location"]["end"], "524289");
         assert_eq!(range["location"]["generation"], image["generation"]);
     }
+    let export = json!({"version":2,"filter":{"producer":4}});
+    let export = call(&mut server, "cdl.export", export).unwrap();
+    assert_eq!(export["ranges"], page["ranges"]);
     let losses = page["snapshot"]["losses"].as_array().unwrap();
     let count = (last - 0x8_0000).to_string();
     assert!(losses.contains(&json!({"reason":"unavailable","unit":"byte","count":count})));

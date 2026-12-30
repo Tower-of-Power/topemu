@@ -331,9 +331,14 @@ impl Images {
     }
 
     // The same rule as `pcm_start` for every fetch of a pass, in one sweep.
-    // A pass only appends rows, so the prefixes never go back.
+    // A pass only appends rows, so the prefixes never go back. An upload can
+    // hold far more bytes than a pass reads, so follow only the bytes read.
     pub(super) fn resolve_pcm(&self, rows: &[EvidenceRecord], reads: &mut [Read]) {
-        let mut installed: BTreeMap<u64, Option<u64>> = BTreeMap::new();
+        let mut installed: BTreeMap<u64, Option<u64>> = reads
+            .iter()
+            .filter(|read| read.prefix.is_some())
+            .map(|read| (read.event.address.into(), None))
+            .collect();
         let mut next = 0;
         for read in reads {
             let Some(prefix) = read.prefix.filter(|&n| n <= rows.len()) else {
@@ -346,7 +351,9 @@ impl Images {
                 {
                     if kind.is_write() && span.store == NgcdDebugMemory::Pcm.cycle_store() {
                         let generation = self.origins.get(next).and_then(|o| o.generation);
-                        installed.extend((span.start..span.end).map(|at| (at, generation)));
+                        for (_, current) in installed.range_mut(span.start..span.end) {
+                            *current = generation;
+                        }
                     }
                 }
                 next += 1;

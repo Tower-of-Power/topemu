@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! YM2610 ADPCM-A, OPNB spec §§4 and 8.5.
-use super::PcmBus;
+use super::PcmFetch;
 use top_state::pod_struct;
 
 const OFFSET_MASK: u32 = 0x0f_ffff;
@@ -88,7 +88,7 @@ impl Voice {
         self.step = 0;
     }
 
-    fn clock<P: PcmBus + ?Sized>(&mut self, pcm: &P, banked: bool) -> bool {
+    fn clock<F: PcmFetch>(&mut self, pcm: &mut F, channel: u8, banked: bool) -> bool {
         if !self.active {
             self.predictor = 0;
             return false;
@@ -109,7 +109,7 @@ impl Voice {
             }
             // Cartridges drive all four bank pins. CD has one bounded RAM.
             self.byte = if banked || self.address <= OFFSET_MASK {
-                pcm.read_a(self.address)
+                pcm.fetch_a(channel, self.address)
             } else {
                 0
             };
@@ -151,24 +151,6 @@ pod_struct!(Adpcm {
     1 => voices: [Voice; 6], 2 => master: u8 => 0..64,
     3 => flags: u8 => 0..64, 4 => mask: u8 => 0..64,
 });
-
-/// Names the fetching voice to the board's bus.
-struct VoiceBus<'a, P: ?Sized> {
-    pcm: &'a P,
-    voice: u8,
-}
-
-impl<P: PcmBus + ?Sized> PcmBus for VoiceBus<'_, P> {
-    #[inline]
-    fn read_a(&self, address: u32) -> u8 {
-        self.pcm.read_a_for(self.voice, address)
-    }
-
-    #[inline]
-    fn read_b(&self, address: u32) -> u8 {
-        self.pcm.read_b(address)
-    }
-}
 
 impl Adpcm {
     pub(super) const RESET: Self = Self {
@@ -217,9 +199,9 @@ impl Adpcm {
         self.flags &= !self.mask;
     }
 
-    pub(super) fn clock<P: PcmBus + ?Sized>(&mut self, pcm: &P, banked: bool) {
+    pub(super) fn clock<F: PcmFetch>(&mut self, pcm: &mut F, banked: bool) {
         for (i, voice) in (0_u8..).zip(&mut self.voices) {
-            if voice.clock(&VoiceBus { pcm, voice: i }, banked) {
+            if voice.clock(pcm, i, banked) {
                 self.flags |= 1 << i;
             }
         }

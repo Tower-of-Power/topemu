@@ -42,7 +42,13 @@ fn words(out: &mut [u8], at: usize, code: &[u16]) {
 fn uses_sound_driver(system: &str) -> bool {
     matches!(
         system,
-        "aes-chain" | "mvs-chain" | "aes-adpcm" | "mvs-adpcm" | "aes-fetch" | "mvs-fetch"
+        "aes-chain"
+            | "mvs-chain"
+            | "aes-adpcm"
+            | "mvs-adpcm"
+            | "aes-fetch"
+            | "mvs-fetch"
+            | "shared-fetch"
     )
 }
 
@@ -165,17 +171,17 @@ fn synthetic_cartridge_session(board: NeoBoard, system: &str) -> NeoGeoSession {
     if system == "symbols" {
         program_banks(&mut p);
     }
-    let samples = if system.ends_with("-fetch") {
-        vec![0x37; 0x400]
-    } else {
-        vec![0; 0x100]
+    let samples = match system {
+        "shared-fetch" => vec![0x37; 0x104],
+        "aes-fetch" | "mvs-fetch" => vec![0x37; 0x400],
+        _ => vec![0; 0x100],
     };
     let cart = Cartridge {
         p: p.into_boxed_slice(),
         s: vec![0; 0x2_0000].into_boxed_slice(),
         m1: synthetic_z80(system).into_boxed_slice(),
         va: samples.clone().into_boxed_slice(),
-        vb: Some(samples.into_boxed_slice()),
+        vb: (system != "shared-fetch").then(|| samples.into_boxed_slice()),
         c: sprites.into_boxed_slice(),
         ..Cartridge::default()
     };
@@ -548,7 +554,7 @@ impl Opener for NeoOpener {
             Some(
                 system @ ("neogeo" | "neo-edges" | "mvs" | "sound" | "vgm" | "claimed"
                 | "aes-chain" | "mvs-chain" | "aes-adpcm" | "mvs-adpcm" | "aes-fetch"
-                | "mvs-fetch"),
+                | "mvs-fetch" | "shared-fetch"),
             ) => {
                 let board = if matches!(system, "mvs" | "mvs-chain" | "mvs-adpcm" | "mvs-fetch") {
                     NeoBoard::Mvs

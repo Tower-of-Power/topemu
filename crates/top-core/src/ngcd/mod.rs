@@ -485,8 +485,8 @@ impl NgcdMachine {
     fn audio_service<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64, hooks: impl Hooks) {
         let pcm = self.memory.ram[PCM].bytes();
         if exec.wants_neo_pcm() && at == self.audio.chip.next() {
-            let tap = PcmTap::new(pcm);
-            self.audio.service(at, &tap, hooks);
+            let mut tap = PcmTap::new(pcm);
+            self.audio.service(at, &mut tap, hooks);
             tap.report(exec, at, |_, address| {
                 ((address as usize) < pcm.len()).then_some(NgcdDebugMemory::Pcm.cycle_store())
             });

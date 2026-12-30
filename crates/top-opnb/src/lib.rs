@@ -1551,12 +1551,39 @@ pub trait PcmBus {
 
     /// One byte of the ADPCM-B bus (24-bit address). Only [`CartOpnb`] asks.
     fn read_b(&self, address: u32) -> u8;
+}
 
-    /// The same byte as [`Self::read_a`], for a bus that also wants to know
-    /// which of the six voices fetches it. It must return what `read_a` does.
+/// How the chip fetches one sample byte. Every `&PcmBus` answers directly. A
+/// board that watches the fetches wraps its bus, and returns the same bytes.
+pub trait PcmFetch {
+    /// One byte of the ADPCM-A bus, for voice 0 to 5.
+    fn fetch_a(&mut self, voice: u8, address: u32) -> u8;
+
+    /// One byte of the ADPCM-B bus.
+    fn fetch_b(&mut self, address: u32) -> u8;
+}
+
+impl<P: PcmBus + ?Sized> PcmFetch for &P {
     #[inline]
-    fn read_a_for(&self, _voice: u8, address: u32) -> u8 {
+    fn fetch_a(&mut self, _voice: u8, address: u32) -> u8 {
         self.read_a(address)
+    }
+
+    #[inline]
+    fn fetch_b(&mut self, address: u32) -> u8 {
+        self.read_b(address)
+    }
+}
+
+impl<F: PcmFetch> PcmFetch for &mut F {
+    #[inline]
+    fn fetch_a(&mut self, voice: u8, address: u32) -> u8 {
+        (**self).fetch_a(voice, address)
+    }
+
+    #[inline]
+    fn fetch_b(&mut self, address: u32) -> u8 {
+        (**self).fetch_b(address)
     }
 }
 
@@ -1893,7 +1920,7 @@ impl Opnb {
     }
 
     /// Like [`Opnb::service`], on a board's input clock and sample buses.
-    pub fn service_with<P: PcmBus + ?Sized>(&mut self, clock: YmClock, at: u64, pcm: &P) -> Stems {
+    pub fn service_with<F: PcmFetch>(&mut self, clock: YmClock, at: u64, pcm: F) -> Stems {
         self.service_solo_with(clock, at, pcm, None)
     }
 
@@ -1912,11 +1939,11 @@ impl Opnb {
     }
 
     /// Like [`Opnb::service_solo`], on a board's input clock and sample buses.
-    pub fn service_solo_with<P: PcmBus + ?Sized>(
+    pub fn service_solo_with<F: PcmFetch>(
         &mut self,
         clock: YmClock,
         at: u64,
-        pcm: &P,
+        pcm: F,
         solo: Option<Stem>,
     ) -> Stems {
         self.service_inner(clock, at, pcm, solo, None)
@@ -1925,11 +1952,11 @@ impl Opnb {
     /// Service the chip once, returning both the full canonical [`Stems`] and
     /// a presentation-filtered [`Stems`] masked by `preview`. Chip state and
     /// the canonical output are bit-identical to [`Opnb::service_with`].
-    pub fn service_with_preview<P: PcmBus + ?Sized>(
+    pub fn service_with_preview<F: PcmFetch>(
         &mut self,
         clock: YmClock,
         at: u64,
-        pcm: &P,
+        pcm: F,
         preview: StemMask,
     ) -> (Stems, Stems) {
         self.service_preview_inner(clock, at, pcm, preview, None)
@@ -1974,11 +2001,11 @@ impl Opnb {
         }
     }
 
-    pub(crate) fn service_preview_inner<P: PcmBus + ?Sized>(
+    pub(crate) fn service_preview_inner<F: PcmFetch>(
         &mut self,
         clock: YmClock,
         at: u64,
-        pcm: &P,
+        mut pcm: F,
         preview: StemMask,
         b: Option<&mut AdpcmB>,
     ) -> (Stems, Stems) {
@@ -2001,7 +2028,7 @@ impl Opnb {
         }
         if at == self.next_adpcm {
             self.next_adpcm = at.saturating_add(clock.adpcm_period());
-            self.adpcm.clock(pcm, b.is_some());
+            self.adpcm.clock(&mut pcm, b.is_some());
         }
         if fm_due {
             self.next_fm = at.saturating_add(clock.fm_period());
@@ -2012,7 +2039,7 @@ impl Opnb {
             self.adpcm.mix(&mut canon_stereo);
             self.adpcm.mix_masked(&mut filt_stereo, preview);
             if let Some(b) = b {
-                b.clock(pcm);
+                b.clock(&mut pcm);
                 b.mix(&mut canon_stereo, true);
                 b.mix(&mut filt_stereo, preview.adpcm_b());
             }
@@ -2025,11 +2052,11 @@ impl Opnb {
         (canonical, filtered)
     }
 
-    fn service_inner<P: PcmBus + ?Sized>(
+    fn service_inner<F: PcmFetch>(
         &mut self,
         clock: YmClock,
         at: u64,
-        pcm: &P,
+        mut pcm: F,
         solo: Option<Stem>,
         b: Option<&mut AdpcmB>,
     ) -> Stems {
@@ -2054,7 +2081,7 @@ impl Opnb {
         }
         if at == self.next_adpcm {
             self.next_adpcm = at.saturating_add(clock.adpcm_period());
-            self.adpcm.clock(pcm, b.is_some());
+            self.adpcm.clock(&mut pcm, b.is_some());
         }
         if fm_due {
             self.next_fm = at.saturating_add(clock.fm_period());
@@ -2072,7 +2099,7 @@ impl Opnb {
             }
             // ADPCM-B advances at every update whatever the solo, like the A voices.
             if let Some(b) = b {
-                b.clock(pcm);
+                b.clock(&mut pcm);
                 b.mix(&mut stereo, matches!(solo, None | Some(Stem::AdpcmB)));
             }
             stems.dac = Some(

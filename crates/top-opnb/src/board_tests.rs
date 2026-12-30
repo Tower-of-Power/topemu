@@ -247,22 +247,18 @@ fn adpcm_a_reads_the_a_bus_from_the_start_block_one_byte_per_two_nibbles() {
     assert!(bus.b.borrow().is_empty());
 }
 
-/// A bus that also records the voice behind each A fetch.
+/// Records the voice behind each A fetch and answers like `Recording`.
 #[derive(Default)]
-struct Voices(core::cell::RefCell<Vec<(u8, u32)>>);
+struct Voices(Vec<(u8, u32)>, Recording);
 
-impl PcmBus for Voices {
-    fn read_a(&self, _address: u32) -> u8 {
-        0x77
+impl PcmFetch for Voices {
+    fn fetch_a(&mut self, voice: u8, address: u32) -> u8 {
+        self.0.push((voice, address));
+        self.1.read_a(address)
     }
 
-    fn read_b(&self, _address: u32) -> u8 {
-        0
-    }
-
-    fn read_a_for(&self, voice: u8, address: u32) -> u8 {
-        self.0.borrow_mut().push((voice, address));
-        self.read_a(address)
+    fn fetch_b(&mut self, address: u32) -> u8 {
+        self.1.read_b(address)
     }
 }
 
@@ -271,7 +267,7 @@ impl PcmBus for Voices {
 #[test]
 fn adpcm_a_names_the_fetching_voice_without_changing_the_output() {
     let clock = synthetic();
-    let named = Voices::default();
+    let mut named = Voices::default();
     let plain = Recording::default();
     let mut chips = [Opnb::power_on_with(clock, 0); 2];
     for chip in &mut chips {
@@ -292,13 +288,13 @@ fn adpcm_a_names_the_fetching_voice_without_changing_the_output() {
     while a.next() <= 4 * 2_160 {
         let at = a.next();
         let (heard, reference) = (
-            a.service_with(clock, at, &named),
+            a.service_with(clock, at, &mut named),
             b.service_with(clock, at, &plain),
         );
         assert_eq!((heard.dac, heard.ssg), (reference.dac, reference.ssg));
     }
     assert_eq!(
-        *named.0.borrow(),
+        named.0,
         [(0, 0x1200), (5, 0x3400), (0, 0x1201), (5, 0x3401)]
     );
 }

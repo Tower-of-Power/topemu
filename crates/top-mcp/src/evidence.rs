@@ -1409,21 +1409,20 @@ fn mesen_file(
             mapped: at.logical.is_some(),
             flags,
             observations,
+        });
+    let reads: Vec<_> = projection
+        .fetched
+        .iter()
+        .filter_map(|range| filter.clip(range))
+        .map(|part| cdl_mesen::DeviceRead {
+            producer: part.at.producer,
+            store: part.at.store,
+            start: part.at.start,
+            end: part.end,
         })
-        .chain(projection.fetched.iter().flat_map(|range| {
-            let part = filter.clip(range);
-            part.into_iter().flat_map(|part| {
-                (part.at.start..part.end).map(move |start| cdl_mesen::Claim {
-                    producer: part.at.producer,
-                    store: part.at.store,
-                    start,
-                    mapped: false,
-                    flags: CdlFlags::DATA_READ,
-                    observations: 1,
-                })
-            })
-        }));
-    let cdl_mesen::Projected { file, mut report } = cdl_mesen::project(&stores, &images, claims);
+        .collect();
+    let cdl_mesen::Projected { file, mut report } =
+        cdl_mesen::project(&stores, &images, claims, &reads);
     report["schema"] = cdl_mesen::SCHEMA.into();
     report["snapshot"] = snapshot;
     report["filter"] = effective;

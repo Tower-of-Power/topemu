@@ -3,7 +3,7 @@
 use crate::profile::{Hooks, Stage};
 use alloc::vec::Vec;
 use top_audio::NgcdMixer;
-use top_opnb::{Opnb, PcmBus, StemMask, YmClock};
+use top_opnb::{Opnb, PcmFetch, StemMask, YmClock};
 #[cfg(test)]
 use top_time::NgcdTimebase as Grid;
 
@@ -122,7 +122,7 @@ impl Audio {
         u64::MAX
     }
 
-    pub(super) fn service<P: PcmBus + ?Sized>(&mut self, at: u64, pcm: &P, hooks: impl Hooks) {
+    pub(super) fn service(&mut self, at: u64, pcm: impl PcmFetch, hooks: impl Hooks) {
         if at != self.next() {
             return;
         }

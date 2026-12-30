@@ -1798,7 +1798,9 @@ Use `cdl.get {"version":2,"filter":{"producer":2}}` for one engine. A byte
 window clips the ranges. These rows have no `logical` address. CD bytes whose
 installation the capture did not see, and V-ROM too large to pin within
 64 MiB, count as an `unavailable` loss. The capture keeps 2,048 separate runs.
-Reads beyond that bound count as an `overflow` loss in bytes. The disassembly
+Reads beyond that bound count as an `overflow` loss in bytes. A read past the
+end of the region returns zero from no store. It has no range and is not a
+loss. `observed.unbacked` in `ym2610.provenance` counts it. The disassembly
 graph leaves sample reads out.
 
 ##### Observed transfers on stand-alone Mega Drive and Neo Geo

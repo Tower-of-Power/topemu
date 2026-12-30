@@ -41,7 +41,7 @@ pub(crate) struct Read {
 pub(crate) struct Mark {
     len: usize,
     lost: u64,
-    first_loss: u64,
+    last_loss: (u64, u64),
 }
 
 /// The provisional fetches of one run.
@@ -49,14 +49,16 @@ pub(crate) struct Mark {
 pub(crate) struct Reads {
     pub(crate) rows: Vec<Read>,
     pub(crate) lost: u64,
-    first_loss: u64,
+    /// Tick of the latest loss, and the losses before that tick. A cut only
+    /// takes back its own tick, so this is all a settled count needs.
+    last_loss: (u64, u64),
 }
 
 impl Reads {
     pub(crate) fn push(&mut self, event: NeoPcmRead, order: usize, prefix: Option<usize>) {
         if self.rows.len() == MAX_READS {
-            if self.lost == 0 {
-                self.first_loss = event.at;
+            if self.lost == 0 || self.last_loss.0 != event.at {
+                self.last_loss = (event.at, self.lost);
             }
             self.lost += 1;
             return;
@@ -73,14 +75,14 @@ impl Reads {
         Mark {
             len: self.rows.len(),
             lost: self.lost,
-            first_loss: self.first_loss,
+            last_loss: self.last_loss,
         }
     }
 
     pub(crate) fn rewind(&mut self, mark: Mark) {
         self.rows.truncate(mark.len);
         self.lost = mark.lost;
-        self.first_loss = mark.first_loss;
+        self.last_loss = mark.last_loss;
     }
 
     /// Keep only what the run retained. Fetches from the cut on run again.
@@ -90,8 +92,8 @@ impl Reads {
             return;
         }
         self.rows.retain(|read| read.event.at < cut);
-        if self.first_loss >= cut {
-            self.lost = 0;
+        if self.lost != 0 && self.last_loss.0 >= cut {
+            self.lost = self.last_loss.1;
         }
     }
 
@@ -298,6 +300,25 @@ mod tests {
         coverage.fold(&reads, A, B);
         assert_eq!(spans(&coverage), [(2, 1, 2)]);
         assert_eq!(coverage.view().lost, 0);
+    }
+
+    #[test]
+    fn a_cut_takes_back_only_the_losses_of_its_own_tick() {
+        let mut reads = Reads::default();
+        for _ in 0..MAX_READS + 2 {
+            reads.push(read(Some(0), 0, 9), 0, None);
+        }
+        let mark = reads.mark();
+        for _ in 0..3 {
+            reads.push(read(Some(0), 0, 10), 0, None);
+        }
+        assert_eq!(reads.lost, 5);
+        reads.settle(10, true);
+        assert_eq!((reads.lost, reads.rows.len()), (2, MAX_READS));
+        reads.push(read(Some(0), 0, 10), 0, None);
+        reads.rewind(mark);
+        reads.settle(9, true);
+        assert_eq!((reads.lost, reads.rows.len()), (0, 0));
     }
 
     #[test]
