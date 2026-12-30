@@ -39,6 +39,30 @@ fn staged_dma(rom: &mut Vec<u8>) {
     fixture::emit(rom, &[0x60fe]);
 }
 
+// Two output bytes copied from the preceding Work RAM byte. DMA then
+// samples that same word. Leave a second descriptor in unexecuted data.
+fn compressed_dma(rom: &mut Vec<u8>) {
+    fixture::emit(
+        rom,
+        &[
+            0x4e71, 0x4e71, 0x227c, 0xff, 0x0020, // MOVEA.L #$ff0020,A1
+            0x207c, 0, 0x0400, // MOVEA.L #$400,A0
+            0x720f, 0x3018, 0xe058, // MOVEQ #15,D1 / MOVE.W (A0)+,D0 / ROR.W #8,D0
+            0xe248, 0x6504, 0x51c9, 0xfffa, // LSR.W #1,D0 / BCS.S copy / DBF D1,shift
+            0x74ff, 0x7601, // MOVEQ #-1,D2 / MOVEQ #1,D3
+            0x12f1, 0x2000, 0x51cb, 0xfffa, // MOVE.B (A1,D2.W),(A1)+ / DBF D3,copy
+        ],
+    );
+    for word in [
+        0x8114, 0x8f02, 0x9301, 0x9400, 0x9510, 0x9680, 0x977f, 0x4000, 0x0080,
+    ] {
+        fixture::write(rom, 0xc0_0004, word, true);
+    }
+    fixture::emit(rom, &[0x4e72, 0x2700]);
+    rom.resize(0x402, 0);
+    rom.extend_from_within(0x104..0x12a);
+}
+
 struct DriverOpener;
 
 impl Opener for DriverOpener {
@@ -62,6 +86,8 @@ impl Opener for DriverOpener {
             );
             rom.resize(0x120, 0);
             fixture::emit(&mut rom, &[0x4e75, 0x4e71, 0x4e71]);
+        } else if request.path == std::path::Path::new("compressed") {
+            compressed_dma(&mut rom);
         } else if request.path == std::path::Path::new("staged") {
             staged_dma(&mut rom);
         } else if matches!(request.path.to_str(), Some("dma" | "project")) {
@@ -373,6 +399,73 @@ fn md_observed_edges_survive_stop_export_and_static_analysis() {
     assert_eq!(analyzed["analysis_revision"], "1");
     assert_eq!(analyzed["snapshot"], live["snapshot"]);
     assert_eq!(observed_links(&analyzed), links);
+}
+
+#[test]
+fn compression_candidates_are_passive_and_join_the_sampled_writer() {
+    let tool = "md.detect_compression";
+    let mut server = open("compressed");
+    assert!(call(&mut server, tool, json!({})).is_err());
+    assert!(call(&mut open("integrity"), tool, json!({})).is_err());
+    call(&mut server, "disasm.start", json!({"edges":true})).unwrap();
+    call(
+        &mut server,
+        "provenance.control",
+        json!({"action":"enable","capacity":16}),
+    )
+    .unwrap();
+    call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    let report = call(&mut server, tool, json!({})).unwrap();
+    assert_eq!(report, call(&mut server, tool, json!({})).unwrap());
+    assert_eq!(report["schema"], "topemu.md.compression/1");
+    for key in ["evicted", "lost", "unavailable"] {
+        assert!(
+            report["edges"][key]
+                .as_str()
+                .unwrap()
+                .parse::<u64>()
+                .is_ok()
+        );
+    }
+    assert_eq!(report["candidates"].as_array().unwrap().len(), 1);
+    let row = &report["candidates"][0];
+    assert_eq!(row["store"], 2);
+    assert_eq!(row["family"], "kosinski");
+    assert_eq!(row["output_pc"], 0x122);
+    assert_eq!(row["output_target"], "work_ram");
+    assert_eq!(row["staging"]["target"], "vram");
+    let dma = call(&mut server, "md.dma_provenance", json!({})).unwrap();
+    let byte = &dma["records"][0];
+    assert_eq!(row["staging"]["writer_seq"], byte["staging"]["writer_seq"]);
+    assert_eq!(row["staging"]["dma_seq"], byte["seq"]);
+    assert_eq!(row["staging"]["work_ram_offset"], "32");
+    assert_eq!(report["cut"], dma["cut"]);
+    call(
+        &mut server,
+        "provenance.control",
+        json!({"action":"disable"}),
+    )
+    .unwrap();
+    let bare = call(&mut server, tool, json!({})).unwrap();
+    assert_eq!(bare["dma_available"], false);
+    assert_eq!(bare["candidates"][0]["signals"], row["signals"]);
+    assert!(bare["candidates"][0]["staging"].is_null());
+}
+
+#[test]
+fn dma_staging_alone_does_not_imply_compression() {
+    let mut server = open("staged");
+    call(&mut server, "disasm.start", json!({"edges":true})).unwrap();
+    call(
+        &mut server,
+        "provenance.control",
+        json!({"action":"enable","capacity":16}),
+    )
+    .unwrap();
+    call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    let report = call(&mut server, "md.detect_compression", json!({})).unwrap();
+    assert_eq!(report["dma_available"], true);
+    assert_eq!(report["candidates"], json!([]));
 }
 
 #[test]
