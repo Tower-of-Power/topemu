@@ -34,11 +34,12 @@ const IROM: StoreId = StoreId(66);
 // at the bus select, before a bridged Z80 address loses its destination.
 pub(crate) fn combined(lane: Byte, cd: bool) -> Byte {
     match lane {
+        Byte::CdBackup(offset) => Byte::Storage(StoreId(mcd::BACKUP.0 + 32), offset),
         Byte::Storage(store, offset)
             if cd
                 && matches!(
                     store,
-                    mcd::BIOS | mcd::PRG | mcd::WORD | mcd::BACKUP | mcd::BRAM | mcd::PCM
+                    mcd::BIOS | mcd::PRG | mcd::WORD | mcd::BRAM | mcd::PCM
                 ) =>
         {
             Byte::Storage(StoreId(store.0 + 32), offset)
@@ -51,6 +52,7 @@ fn storage(lane: Byte) -> Option<(StoreId, u32)> {
     match lane {
         Byte::Program { offset, .. } => Some((mars::PROGRAM, offset)),
         Byte::Sram(offset) => Some((mars::SRAM, offset)),
+        Byte::CdBackup(offset) => Some((mcd::BACKUP, offset)),
         Byte::Storage(store, offset) => Some((store, offset)),
         _ => None,
     }
@@ -177,15 +179,57 @@ pub(crate) fn trace_byte(
         }
         _ => lane?.0,
     };
-    // Adapter page reads through the MD bridge carry Unknown in the
-    // observer. Only the SH pair can supply raw adapter storage here.
-    let (store, offset) = storage(combined(
-        fixed,
-        board.cd && board.mars && !matches!(entry.source, SH_MASTER | SH_SLAVE),
-    ))?;
+    // Only the combined board needs a namespace translation. SH boot
+    // and SDRAM belong to the adapter. On the host bus, vector ROM
+    // retains its adapter ID and backup RAM has its own cartridge tag.
+    let lane_byte = if board.cd && board.mars {
+        combined(fixed, !matches!(entry.source, SH_MASTER | SH_SLAVE))
+    } else {
+        fixed
+    };
+    let (store, offset) = storage(lane_byte)?;
     Some(top_host_api::MdTraceByte {
         store,
         offset,
         word_view: lane.and_then(|(_, view)| view),
     })
+}
+
+#[test]
+fn trace_keeps_adapter_vectors_and_backup_cartridge_in_separate_stores() {
+    use top_host_api::{MAX_TRACE_BYTES, Time, TraceEntry};
+    let board = Board {
+        cd: true,
+        mars: true,
+    };
+    let retained = |source, pc, byte| {
+        let entry = TraceEntry {
+            context: None,
+            seq: 0,
+            cut: Time::md(0),
+            source,
+            pc,
+            bank: None,
+            bytes: [0; MAX_TRACE_BYTES],
+            len: 1,
+            registers: None,
+            snes: None,
+        };
+        trace_byte(board, &entry, Some((byte, None))).unwrap().store
+    };
+    assert_eq!(mars::VECTOR, mcd::BACKUP);
+    let vector = Byte::Storage(mars::VECTOR, 4);
+    assert_eq!(retained(M68K, 4, vector), mars::VECTOR);
+    assert_eq!(retained(Z80, 0x8004, vector), mars::VECTOR);
+    let backup = Byte::CdBackup(4);
+    assert_eq!(retained(Z80, 0x8009, backup), StoreId(45));
+    assert_eq!(storage(backup), Some((mcd::BACKUP, 4)));
+    assert_eq!(
+        retained(SH_MASTER, 4, Byte::Storage(mars::BOOT[0], 4)),
+        mars::BOOT[0]
+    );
+    assert_eq!(
+        retained(SUB_68K, 4, Byte::Storage(mcd::PRG, 4)),
+        StoreId(42)
+    );
 }

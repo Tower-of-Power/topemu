@@ -99,7 +99,7 @@ pub(crate) mod trace;
 mod vdp_raster;
 pub(crate) mod ym2610;
 
-use alloc::{boxed::Box, collections::BTreeMap, sync::Arc, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeMap, string::String, sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicU8, Ordering};
 use top_core::observe::StackLevel;
 use top_core::{

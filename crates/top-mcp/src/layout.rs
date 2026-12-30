@@ -22,6 +22,8 @@ use crate::{Result, ToolError, server::Output};
 
 pub(crate) const SCHEMA: &str = top_probe::layout::SCHEMA;
 const MAX_INLINE: usize = 256 * 1024;
+// Leave half a page for the snapshot, filter, cursor and span metadata.
+const MAX_LABEL_JSON: usize = MAX_INLINE / 2;
 const EXECUTED: CdlFlags = CdlFlags::CODE.union(CdlFlags::OPERAND);
 const DATA: CdlFlags = CdlFlags::DATA_READ.union(CdlFlags::DATA_WRITE);
 
@@ -235,9 +237,16 @@ fn attach_labels(
     // excess label so even dense runs preserve every byte and name.
     let mut pieces = Vec::with_capacity(spans.len());
     let mut pending = labels.into_iter().peekable();
+    let mut encoded = String::new();
     for mut span in spans.drain(..) {
+        let mut bytes = 0;
         while let Some(label) = pending.next_if(|item| item.offset < span.end) {
-            if span.labels.len() == top_probe::layout::MAX_LABELS_PER_SPAN {
+            encoded.clear();
+            label.write_json(&mut encoded);
+            let cost = encoded.len() + 1; // Include the separator.
+            if span.labels.len() == top_probe::layout::MAX_LABELS_PER_SPAN
+                || bytes + cost > MAX_LABEL_JSON
+            {
                 let mut next = SpanSpec::new(label.offset, span.end, span.kind, span.provenance);
                 next.producer = span.producer;
                 next.logical_start = cells
@@ -246,7 +255,9 @@ fn attach_labels(
                 span.end = label.offset;
                 pieces.push(span);
                 span = next;
+                bytes = 0;
             }
+            bytes += cost;
             span.labels.push(label);
         }
         pieces.push(span);
@@ -490,4 +501,62 @@ fn dense_labels_split_one_code_span_without_losing_names_or_bytes() {
     let text = String::from_utf8(vasm_file(&source).unwrap()).unwrap();
     assert!(text.contains("Label299"));
     assert!(!text.contains('\0'));
+}
+
+#[test]
+fn long_scoped_labels_page_with_escaped_names_and_origins() {
+    use top_host_api::evidence::StoreId;
+    use top_probe::layout::{MAX_LABEL_NAME_BYTES, MAX_ORIGIN_BYTES};
+
+    let identity = StoreIdentity {
+        store: StoreId(2),
+        name: "Synthetic".into(),
+        generation: 1,
+        byte_len: 512,
+    };
+    let mut spans = vec![SpanSpec::new(0, 512, SpanKind::Code, Provenance::Observed)];
+    spans[0].producer = Some(ProducerId(1));
+    let labels = (0..256)
+        .map(|i| AttachedLabel {
+            offset: 2 * i,
+            name: format!("{i:03}{}", "\"".repeat(MAX_LABEL_NAME_BYTES - 3)),
+            provenance: Provenance::User,
+            producer: Some(ProducerId(1)),
+            logical_address: Some(2 * i),
+            origin: Some("\\".repeat(MAX_ORIGIN_BYTES)),
+        })
+        .collect();
+    attach_labels(&mut spans, labels, &BTreeMap::new()).unwrap();
+    let layout = SourceLayout::new(identity, &[0; 512], spans).unwrap();
+    assert_eq!(layout.totals().code_bytes, 512);
+    assert!(layout.spans().len() > 1);
+    let mut cursor = None;
+    let mut count = 0;
+    for _ in 0..layout.spans().len() {
+        let page = export_page(
+            &layout,
+            &json!({"id":"cut"}),
+            &json!({}),
+            cursor.as_ref(),
+            256,
+        )
+        .unwrap();
+        assert!(page.value.to_string().len() <= MAX_INLINE);
+        for span in page.value["spans"].as_array().unwrap() {
+            let rows = span["labels"].as_array().unwrap();
+            assert!(span["labels"].to_string().len() <= MAX_LABEL_JSON + 2);
+            for row in rows {
+                let offset = row["offset"].as_str().unwrap().parse::<usize>().unwrap();
+                assert_eq!(offset, 2 * count);
+                assert_eq!(row["origin"].as_str().unwrap().len(), MAX_ORIGIN_BYTES);
+                count += 1;
+            }
+        }
+        cursor = page.meta.unwrap().get("topemu/cursor").cloned();
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert!(cursor.is_none());
+    assert_eq!(count, 256);
 }

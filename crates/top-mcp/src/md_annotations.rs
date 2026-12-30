@@ -240,7 +240,7 @@ pub(crate) fn live(
     if let Some(window) = scope {
         cache.insert(window.logical().start, window);
     }
-    let mut reference = |site, address| {
+    let mut reference = |site, address, width| {
         let pc = u64::from(address);
         let mut cached = cache
             .range(..=pc)
@@ -264,28 +264,30 @@ pub(crate) fn live(
             address,
             flat,
             scope: cached.filter(|window| windows.contains(*window)),
-            builtin: annotate.then(|| board.name(cpu, address)).flatten(),
+            builtin: annotate
+                .then(|| board.access_name(cpu, address, width))
+                .flatten(),
         }
     };
     Ok(lines
         .iter()
         .enumerate()
         .map(|(i, line)| {
-            let mut refs = vec![reference("instruction", line.pc)];
+            let mut refs = vec![reference("instruction", line.pc, None)];
             if !annotate {
                 return refs;
             }
-            for address in operands(cpu, line.pc, &line.bytes) {
-                refs.push(reference("memory", address));
+            for (address, width) in operands(cpu, line.pc, &line.bytes) {
+                refs.push(reference("memory", address, width));
             }
             match targets.get(i).copied().flatten() {
                 Some(Target::Branch(at) | Target::Address(at)) => {
-                    refs.push(reference("memory", at));
+                    refs.push(reference("memory", at, None));
                 }
                 Some(Target::Word { address, value } | Target::Long { address, value }) => {
-                    refs.push(reference("memory", address));
+                    refs.push(reference("memory", address, None));
                     if let Some(value) = value.filter(|v| *v >= 0x100) {
-                        refs.push(reference("literal", value));
+                        refs.push(reference("literal", value, None));
                     }
                 }
                 None => {}
@@ -354,9 +356,9 @@ impl TraceNames {
         let actual = windows
             .sh_operands
             .get(&(entry.source, entry.cut.edge, entry.pc));
-        for address in operands(cpu, entry.pc, entry.instruction_bytes())
+        for (address, width) in operands(cpu, entry.pc, entry.instruction_bytes())
             .into_iter()
-            .chain(actual.into_iter().flatten().copied())
+            .chain(actual.into_iter().flatten().map(|&address| (address, None)))
         {
             refs.push(Reference {
                 site: "memory",
@@ -371,7 +373,7 @@ impl TraceNames {
                     },
                 ),
                 flat: None,
-                builtin: board.name(cpu, address),
+                builtin: board.access_name(cpu, address, width),
             });
         }
         (scope, refs)

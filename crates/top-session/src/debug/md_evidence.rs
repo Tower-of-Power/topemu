@@ -545,6 +545,7 @@ pub(crate) fn backing(lane: Byte) -> Backing {
     let (store, offset) = match lane {
         Byte::Program { offset, .. } => (PROGRAM, offset),
         Byte::Sram(offset) => (SRAM, offset),
+        Byte::CdBackup(offset) => (BACKUP, offset),
         Byte::Storage(store, offset) => (store, offset),
         Byte::IgnoredWrite => return Backing::IgnoredWrite,
         Byte::Unbacked => return Backing::Unbacked,

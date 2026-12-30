@@ -13,16 +13,17 @@
 //! - Motorola `M68000` User's Manual, exception vector assignment table.
 //! - MD bus: `crates/top-md/src/decode.rs:36-112` (consensus for aliases,
 //!   single-source for debug ports and TMSS decode).
+//! - Standard SSF: `crates/top-cart/src/mapper.rs:19-26`.
 //! - CD: `crates/top-mcd/src/gate.rs:1069-1191`, `crates/top-mcd/src/cdc.rs:305-362`,
 //!   `crates/top-mcd/src/cdd.rs:480-526`, `crates/top-mcd/src/graphics.rs:562-594`,
-//!   `crates/top-core/src/mcd/pcm.rs:27-39`.
+//!   `crates/top-core/src/mcd/pcm.rs:48-65`.
 //! - 32X: `crates/top-core/src/x32/map.rs:20-40,132-182`,
 //!   `crates/top-core/src/x32/video.rs:569-578`. `SH7604` peripheral map:
 //!   `crates/top-sh7604/src/peripherals.rs:1050-1114`,
 //!   `crates/top-sh7604/src/dma.rs:196-230`.
 
 use crate::{
-    flow::EffectiveAddress,
+    flow::{AccessRole, EffectiveAddress, Width},
     listing::{self, Cpu},
 };
 use alloc::{format, string::String, vec::Vec};
@@ -47,6 +48,23 @@ pub enum Processor {
 }
 
 impl Board {
+    /// Resolve a decoded bus access. A word strobes both lanes, but
+    /// only the low lane selects the PSG or PCM chip. Keep the operand
+    /// address unchanged for display and user symbol lookup.
+    #[must_use]
+    pub fn access_name(self, cpu: Processor, address: u32, width: Option<Width>) -> Option<String> {
+        let low_port = matches!(
+            (cpu, address),
+            (Processor::Main, 0xc0_0010..=0xc0_0017) | (Processor::Sub, 0xff_0000..=0xff_3fff)
+        );
+        let lane = if low_port && width == Some(Width::Word) {
+            address | 1
+        } else {
+            address
+        };
+        self.name(cpu, lane)
+    }
+
     #[must_use]
     pub fn name(self, cpu: Processor, address: u32) -> Option<String> {
         match cpu {
@@ -57,7 +75,8 @@ impl Board {
                 0xa1_5100..=0xa1_5139 if self.mars => system(address & 0xff, false),
                 0xa1_5180..=0xa1_518b if self.mars => video(address & 15),
                 0xa1_5200..=0xa1_53ff if self.mars => Some(cram(address)),
-                0xa1_30f1..=0xa1_30ff if address & 1 != 0 => {
+                0xa1_30f1 => Some("SRAM_CONTROL".into()),
+                0xa1_30f3..=0xa1_30ff if address & 1 != 0 => {
                     Some(format!("SSF2_BANK_{}", (address & 15) / 2))
                 }
                 _ => main_port(address).map(String::from),
@@ -320,8 +339,9 @@ fn sh(address: u32) -> Option<String> {
 
 /// Statically addressed operands of a complete instruction. The caller
 /// handles SH literals separately with the listing's delay-slot context.
+/// Each address retains its bus width, or `None` for a non-access target.
 #[must_use]
-pub fn operands(cpu: Processor, pc: u32, bytes: &[u8]) -> Vec<u32> {
+pub fn operands(cpu: Processor, pc: u32, bytes: &[u8]) -> Vec<(u32, Option<Width>)> {
     let decoder = match cpu {
         Processor::Main | Processor::Sub => Cpu::M68k,
         Processor::Sound => Cpu::Z80,
@@ -333,12 +353,19 @@ pub fn operands(cpu: Processor, pc: u32, bytes: &[u8]) -> Vec<u32> {
     facts
         .operands
         .into_iter()
-        .filter_map(|operand| match operand.ea {
-            EffectiveAddress::Absolute { address, .. } => Some(address),
-            EffectiveAddress::Relative {
-                base, index: None, ..
-            } => Some(base),
-            _ => None,
+        .filter_map(|operand| {
+            let address = match operand.ea {
+                EffectiveAddress::Absolute { address, .. } => address,
+                EffectiveAddress::Relative {
+                    base, index: None, ..
+                } => base,
+                _ => return None,
+            };
+            let width = match operand.role {
+                AccessRole::AddressAnchor | AccessRole::ControlTarget => None,
+                _ => Some(operand.width),
+            };
+            Some((address, width))
         })
         .collect()
 }
@@ -348,7 +375,7 @@ mod tests {
     use super::{
         Board,
         Processor::{Main, Master, Slave, Sound, Sub, Svp},
-        operands,
+        Width, operands,
     };
 
     #[test]
@@ -363,6 +390,8 @@ mod tests {
                     (0xa1_0003, "IO_DATA_1"),
                     (0xa1_1100, "Z80_BUSREQ"),
                     (0xa1_1200, "Z80_RESET"),
+                    (0xa1_30f1, "SRAM_CONTROL"),
+                    (0xa1_30f3, "SSF2_BANK_1"),
                     (0xa1_30ff, "SSF2_BANK_7"),
                     (0xa1_4000, "TMSS_SIGNATURE"),
                     (0xc0_0004, "VDP_CONTROL_STATUS"),
@@ -428,11 +457,39 @@ mod tests {
     }
 
     #[test]
+    fn only_word_accesses_reach_low_byte_ports_at_even_addresses() {
+        let board = Board {
+            cd: true,
+            mars: false,
+        };
+        for (cpu, address, name) in [(Main, 0xc0_0010_u32, "PSG"), (Sub, 0xff_0000, "PCM_ENV")] {
+            for (opcode, width, expected) in
+                [(0x33, Width::Word, Some(name)), (0x13, Width::Byte, None)]
+            {
+                let mut bytes = [opcode, 0xfc, 0, 1, 0, 0, 0, 0]; // MOVE #1,(xxx).L
+                bytes[4..].copy_from_slice(&address.to_be_bytes());
+                let decoded = operands(cpu, 0x100, &bytes);
+                assert_eq!(decoded, [(address, Some(width))]);
+                let (at, access) = decoded[0];
+                assert_eq!(board.access_name(cpu, at, access).as_deref(), expected);
+            }
+            assert_eq!(board.name(cpu, address), None);
+            assert_eq!(board.name(cpu, address + 1).as_deref(), Some(name));
+        }
+    }
+
+    #[test]
     fn only_complete_address_operands_are_named() {
         let store = [0x33, 0xfc, 0, 1, 0, 0xc0, 0, 4];
-        assert_eq!(operands(Main, 0x100, &store), [0xc0_0004]);
+        assert_eq!(
+            operands(Main, 0x100, &store),
+            [(0xc0_0004, Some(Width::Word))]
+        );
         assert!(operands(Main, 0x100, &store[..7]).is_empty());
-        assert_eq!(operands(Sound, 0, &[0x32, 1, 0x40]), [0x4001]);
+        assert_eq!(
+            operands(Sound, 0, &[0x32, 1, 0x40]),
+            [(0x4001, Some(Width::Byte))]
+        );
         assert!(operands(Sound, 0, &[0x21, 1, 0x40]).is_empty());
     }
 }

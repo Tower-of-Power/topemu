@@ -2045,6 +2045,34 @@ mod tests {
         assert_eq!(build(p).err(), Some(CdLoadError::InvalidProfile));
     }
 
+    #[test]
+    fn symbol_overlay_follows_boot_select_and_excludes_the_h_vector_latch() {
+        use top_bus::observe::{MdCartByte as Byte, mars, mcd};
+
+        let mut cart = build(power(Boot::Cartridge, Profile::Exact)).unwrap();
+        assert!(matches!(
+            cart.debug_symbol_byte(0, 4),
+            Some((Byte::Program { offset: 4, .. }, _))
+        ));
+        cart.machine.sys.slot.link.map.aden = true;
+        for address in [0, 4, 0x6f, 0x74, 0xff] {
+            assert_eq!(
+                cart.debug_symbol_byte(0, address),
+                Some((Byte::Storage(mars::VECTOR, address), false))
+            );
+        }
+        for address in 0x70..=0x73 {
+            assert_eq!(cart.debug_symbol_byte(0, address), None);
+        }
+
+        let mut disc = build(power(Boot::Disc, Profile::Exact)).unwrap();
+        disc.machine.sys.slot.link.map.aden = true;
+        assert_eq!(
+            disc.debug_symbol_byte(0, 4),
+            Some((Byte::Storage(mcd::BIOS, 4), true))
+        );
+    }
+
     // Single-source cold adapter levels and CD gate ownership, system.md §§2–3.
     #[test]
     fn cold_pins_follow_the_slot_with_no_disc_inserted() {

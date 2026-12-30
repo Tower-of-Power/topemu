@@ -79,6 +79,12 @@ fn banked_code(rom: &mut Vec<u8>) {
     rom.resize(0x20_0000, 0);
 }
 
+fn psg_code(rom: &mut Vec<u8>) {
+    fixture::write(rom, 0xc0_0010, 0x9f, true);
+    fixture::write(rom, 0xc0_0010, 0x9f, false);
+    fixture::emit(rom, &[0x4e72, 0x2700]);
+}
+
 struct DriverOpener;
 
 impl Opener for DriverOpener {
@@ -94,6 +100,8 @@ impl Opener for DriverOpener {
             rom[0x1c8..0x1ca].copy_from_slice(b"SV");
             rom[0x1ce..0x1d0].copy_from_slice(&0x0400_u16.to_be_bytes());
             fixture::emit(&mut rom, &[0x0810, 0x4321, 0x4c00, 0x0402, 0x0810]);
+        } else if request.path == std::path::Path::new("psg") {
+            psg_code(&mut rom);
         } else if request.path == std::path::Path::new("banks") {
             banked_code(&mut rom);
         } else if request.path == std::path::Path::new("edges") {
@@ -816,6 +824,32 @@ fn sega2asm_exports_the_stopped_cartridge_and_same_cut_dma() {
         let mut bad = args.clone();
         bad[field] = value;
         assert!(call(&mut server, tool, bad).is_err());
+    }
+}
+
+#[test]
+fn listing_and_trace_preserve_the_even_psg_word_address() {
+    let mut server = open("psg");
+    let list = json!({"cpu":"m68k","address":256,"count":2,"md_annotations":true});
+    let listing = call(&mut server, "cpu.disassemble", list).unwrap();
+    call(
+        &mut server,
+        "trace.enable",
+        json!({"cpu":"m68k","length":1024}),
+    )
+    .unwrap();
+    call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    let trace = call(
+        &mut server,
+        "trace.get",
+        json!({"cpu":"m68k","md_annotations":true}),
+    )
+    .unwrap();
+    for rows in [&listing["instructions"], &trace["entries"]] {
+        let word = &rows[0]["annotations"][0];
+        assert_eq!(word["name"], "PSG");
+        assert_eq!(word["address"], 0xc0_0010);
+        assert_eq!(rows[1]["annotations"], json!([]));
     }
 }
 

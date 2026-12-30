@@ -175,11 +175,20 @@ impl super::XIsland {
         self.debug_video_symbol(physical, true)
     }
 
-    pub(crate) fn debug_video_symbol(
+    // Called only after bus selection, so CD boot still takes precedence.
+    pub(crate) fn debug_adapter_symbol(
         &self,
         address: u32,
-        sh: bool,
     ) -> Option<top_bus::observe::MdCartByte> {
+        use top_bus::observe::{MdCartByte as Byte, mars};
+        match address {
+            0x70..=0x73 => None, // Writable H interrupt vector latch.
+            0..=0xff => Some(Byte::Storage(mars::VECTOR, address)),
+            _ => self.debug_video_symbol(address, false),
+        }
+    }
+
+    fn debug_video_symbol(&self, address: u32, sh: bool) -> Option<top_bus::observe::MdCartByte> {
         use top_bus::observe::{MdCartByte as Byte, mars};
         let store = match super::video::storage(address, sh)? {
             crate::Storage::X32DrawPage => {
@@ -277,7 +286,6 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
             decode::MdSelect,
             map::{CartridgeSlot, Select},
         };
-        use top_bus::observe::{MdCartByte as Byte, mars};
         let m = self.machine();
         let island = &m.slot.island;
         if master >= 3 {
@@ -292,11 +300,7 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
                 if select != MdSelect::X32(Select::Adapter) {
                     return None;
                 }
-                match at {
-                    0x70..=0x73 => None,
-                    0..=0xff => Some(Byte::Storage(mars::VECTOR, at)),
-                    _ => island.debug_video_symbol(at, false),
-                }
+                island.debug_adapter_symbol(at)
             },
         )
     }

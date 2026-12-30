@@ -134,7 +134,7 @@ impl System<S32xCd> {
                 }
                 MdSelect::X32(Select::Adapter) => {
                     adapter = true;
-                    island.debug_video_symbol(at, false)
+                    island.debug_adapter_symbol(at)
                 }
                 _ => None,
             },
