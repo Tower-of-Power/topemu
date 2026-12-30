@@ -176,29 +176,58 @@ unavailable. Choose **Stop** or **Mark**, edit the prefilled condition and click
 **Create rule**. Closing the window ends capture. Installed rules keep their
 own lifetime.
 
-## Neo Geo AES and MVS PC conditions
+## Neo Geo PC and access conditions
 
-An instruction breakpoint on either CPU can test both CPUs and the active
-cartridge mapping. Values come from the instruction start, including when
-the preceding instruction commits on the same edge. The other CPU contributes
-its registers at that phase of the board scheduler. A false predicate produces
-no hit, resume key or change to the guest.
+AES, MVS and Neo Geo CD accept a condition on a single 68000 or Z80 PC
+and on post-cycle CPU memory reads and writes, including memory-mapped
+ports. A PC rule samples both CPUs and devices before decode, even when
+the previous instruction commits on the same edge. An access rule samples
+them immediately after the transfer's effect, before the next bus effect.
+For example, a write to `$3C0002` sees the **advanced** VRAM address.
+The CPU registers reflect that phase of the scheduler. A false condition
+creates no hit or resume key and leaves the guest running.
 
 Names are ASCII case-insensitive. Use decimal, `0x`, `$` or `0b` literals,
 parentheses, `!`, comparisons, `&`, `^`, `|`, `&&` and `||` with the precedence
 above. For example, write `(m68k.d0 & $ff) == 3 && q1`. The limits are 4096
 source bytes, 128 nodes and depth 32. Invalid input reports a zero-based byte
-offset. Memory reads, symbols, device operands and conditional access rules
-are unavailable.
+offset. Peeks, symbols, instruction fetch watches with conditions, Z80 I/O
+port watches and DMA watches are unavailable. A name from another board
+or trigger is rejected at installation, even in a short-circuited branch.
 
-| Name | Value at instruction start |
+| Name | Value on all three boards |
 |---|---|
 | `m68k.d0`–`d7`, `m68k.a0`–`a7`, `m68k.sr`, `m68k.usp`, `m68k.ssp` | 68000 registers. A7 selects the active stack. |
 | `m68k.pc`, `z80.pc` | 24-bit 68000 debug PC and 16-bit Z80 PC |
 | `z80.a`, `f`, `b`, `c`, `d`, `e`, `h`, `l`, `af`, `bc`, `de`, `hl`, `ix`, `iy`, `sp`, `i`, `r` | Z80 registers. Prefix each name with `z80.` |
+| `lspc.vram_addr`, `lspc.vram_mod` | Raw 16-bit VRAM word address and modulo |
+| `lspc.line`, `lspc.scanline` | Physical beam line, including blanking, starting at zero |
+| `lspc.auto_anim_counter`, `lspc.auto_anim_speed` | Animation count (0–7) and divider reload (0–255). Aliases are `lspc.animation` and `lspc.animation_speed` |
+| `lspc.irq_control` | Written mode bits 7–4 in place, masked with `$F0` |
+| `pal_bank` | Selected palette bank, 0 or 1 |
+| `ym.bank`, `ym.reg` | Bank (0 for A, 1 for B) and low address byte of the single shared YM2610 selection |
+| `ym.reg0`, `ym.reg1` | Selected address byte for bank A or B respectively. The inactive bank reads −1, so `ym.reg1 == $28` requires bank B |
+| `sound_cmd`, `sound_reply` | Current command and reply bytes. Sampling leaves the mailbox and NMI state untouched |
+
+| Access rules only | Value |
+|---|---|
+| `address` / `addr` | Logical start address of the transfer, even if only the second byte of a word is watched |
+| `value` / `val` | Right-justified sampled read value or write payload |
+| `width` / `size`, `lanes` | Width in bytes (1 or 2) and driven lane mask (68000 upper 2, lower 1, word 3, Z80 1) |
+
+| AES and MVS only | Value |
+|---|---|
 | `p_bank`, `p_bank_base` | P latch and effective byte offset mapped at `$200000`, including protection mapping |
 | `slot`, `q1` | Zero-based active slot and vector selector (0 for BIOS, 1 for cartridge) |
 | `z80_bank0`–`z80_bank3` | Bank numbers for the windows at `$F000`, `$E000`, `$C000`, `$8000`, in that order |
+
+| Neo Geo CD only | Value |
+|---|---|
+| `cd.upload_area`, `cd.sprite_bank`, `cd.pcm_bank` | Effective upload selector and sprite and PCM banks |
+| `cd.requests` | Sprite, PCM, Z80 and fix bus requests in bits 0 through 3 |
+| `cd.dma_mode` | Raw first DMA program word at `$FF007E` |
+| `cd.dma_active`, `cd.dma_status` | Pending bus hold (0 or 1) and raw busy status (0 or `$40`). Zero count can leave busy set without a hold |
+| `cd.irq_mask` / `cd.cd_mask`, `cd.irq_pending`, `cd.irq_status` | CD mask at `$FF0002`, pending source bits and board status as in `ngcd.state` |
 
 ## Neo Geo Pocket conditions
 

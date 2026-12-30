@@ -25,8 +25,8 @@
 //! - An instruction rule names a source and a PC. The 68000 PC is compared
 //!   in 24 bits and the Z80 PC in 16 bits. A rule stops at the instruction's
 //!   decode, before it executes.
-//! - AES/MVS conditional PC rules use both CPUs and the cartridge mapping
-//!   sampled synchronously before that decode. False predicates never enter
+//! - Conditional rules use both CPUs, devices and board latches sampled at
+//!   decode or immediately after a data effect. False predicates never enter
 //!   the ADR-0013 hit set, even on a shared commit and instruction edge.
 //! - An access rule names a CPU's logical map ([`NEO_M68K_SPACE`] or
 //!   [`NEO_Z80_SPACE`], or the same CPU's `AccessSpace::Bus`: neither CPU of
@@ -187,19 +187,20 @@ use alloc::{
 use top_core::{
     DebugRegisterId, Flow, Inspect, M68kRegisters, MasterSlot, NeoBusEvent, Observer, ProbeEvent,
     Rewind, RuleMatch, StopRequest, StopSite, TableKind, Z80Registers,
-    observe::{NeoPcContext, RegisterSample, StackBoundary, StackLevel},
+    observe::{NeoAccess, NeoPcContext, RegisterSample, StackBoundary, StackLevel},
 };
 use top_host_api::NeoGeoProducerPc;
 use top_host_api::{
-    AccessKind, AccessPhase, AccessSpace, AddressSpace, AppliedWrite, CallHistory, DebugCpu,
-    DebugError, DebugStop, FreezeEntry, LastWriter, ListingLine, Location, MAX_MEMORY_SEARCH_BYTES,
-    MAX_MEMORY_SEARCH_PAGE, MemorySearchPage, MemorySearchRefinement, MemorySearchRequest,
-    MemorySearchRevision, MemorySearchRow, MemorySearchSummary, MutationChange, MutationOrigin,
-    NeoBusProfile, NeoBusView, NeoEventsProfile, NeoEventsView, Register, RegisterPoke, Rule,
-    RuleAction, RuleId, RuleSelector, RuleTrigger, SourceId, StepUnit, StopDetail, StopReason,
-    Time, TranscriptEntry, TranscriptView, WriterOrigin, Ym2610CommandLogEntry, Ym2610MixControl,
+    AccessFilter, AccessKind, AccessPhase, AccessSpace, AddressSpace, AppliedWrite, CallHistory,
+    DebugCpu, DebugError, DebugStop, FreezeEntry, LastWriter, ListingLine, Location,
+    MAX_MEMORY_SEARCH_BYTES, MAX_MEMORY_SEARCH_PAGE, MemorySearchPage, MemorySearchRefinement,
+    MemorySearchRequest, MemorySearchRevision, MemorySearchRow, MemorySearchSummary,
+    MutationChange, MutationOrigin, NeoBusProfile, NeoBusView, NeoEventsProfile, NeoEventsView,
+    Register, RegisterPoke, Rule, RuleAction, RuleId, RuleSelector, RuleTrigger, SourceId,
+    StepUnit, StopDetail, StopReason, Time, TranscriptEntry, TranscriptView, WriterOrigin,
+    Ym2610CommandLogEntry, Ym2610MixControl,
 };
-use top_probe::expression::{Context, Expression, Selector};
+use top_probe::expression::{Context, Expression};
 use top_probe::listing::{self, Cpu};
 use top_probe::{Mux, stack::Goal, symbols::Symbols};
 
@@ -506,9 +507,9 @@ pub(crate) struct NeoMark {
     ngcd: Option<capture::Mark>,
 }
 
-struct PcCondition {
+struct Condition {
     cpu: NeoCpu,
-    pc: u32,
+    pc: Option<u32>,
     expression: Expression,
 }
 
@@ -523,10 +524,10 @@ pub(crate) struct NeoObserver {
     pub(crate) cart_cdl: Option<Box<cdl::Log>>,
     pub(crate) ngcd: Option<capture::Capture>,
     rules: BTreeMap<RuleId, Rule>,
-    conditions: BTreeMap<RuleId, PcCondition>,
-    // Lent by the CPU immediately before Insn and consumed there. No
+    conditions: BTreeMap<RuleId, Condition>,
+    // Lent immediately before Insn or After and consumed there. No
     // pending sample crosses an observer mark, replay or resume.
-    pc_context: Option<NeoPcContext>,
+    rule_context: Option<NeoPcContext>,
     /// The addresses of each source-line rule, sorted by the line's code.
     source_pcs: BTreeMap<RuleId, Vec<u32>>,
     step: Option<Step>,
@@ -560,16 +561,25 @@ fn access_lanes(cpu: NeoCpu, address: u32, size: u8) -> u8 {
     }
 }
 
+fn data_kind(kind: top_core::CycleKind) -> Option<AccessKind> {
+    use top_core::CycleKind;
+    match kind {
+        CycleKind::Read | CycleKind::RmwRead => Some(AccessKind::Read),
+        CycleKind::Write | CycleKind::RmwWrite => Some(AccessKind::Write),
+        _ => None,
+    }
+}
+
 impl NeoObserver {
     fn wants_condition(&self, master: u8, pc: u32) -> bool {
         !self.conditions.is_empty()
             && self.conditions.values().any(|condition| {
-                condition.cpu.master() == master && condition.pc == (pc & condition.cpu.mask())
+                condition.cpu.master() == master && condition.pc == Some(pc & condition.cpu.mask())
             })
     }
 
     fn condition_matches(&self, id: RuleId) -> bool {
-        let (Some(condition), Some(sample)) = (self.conditions.get(&id), &self.pc_context) else {
+        let (Some(condition), Some(sample)) = (self.conditions.get(&id), &self.rule_context) else {
             return false;
         };
         condition
@@ -589,6 +599,46 @@ impl NeoObserver {
             AccessSpace::Architectural(space) => space == cpu.space(),
             AccessSpace::Bus(master) => master == u32::from(cpu.master()),
         }
+    }
+
+    fn data_match(
+        rule: &Rule,
+        cpu: NeoCpu,
+        kind: AccessKind,
+        cycle: NeoAccess,
+    ) -> Option<AccessSpace> {
+        if rule.source != cpu.source() {
+            return None;
+        }
+        let (RuleSelector::Access {
+            space,
+            addresses,
+            kind: wanted,
+            lanes,
+            value,
+            ..
+        }
+        | RuleSelector::ConditionalAccess {
+            access:
+                AccessFilter {
+                    space,
+                    addresses,
+                    kind: wanted,
+                    lanes,
+                    value,
+                    ..
+                },
+            ..
+        }) = &rule.selector
+        else {
+            return None;
+        };
+        let mask = if *lanes == 0 { cpu.lanes() } else { *lanes };
+        (*wanted == kind
+            && Self::rule_space_matches(*space, cpu)
+            && value.is_none_or(|v| v == u64::from(cycle.value))
+            && Self::data_hit(addresses, mask, cycle.lanes, cycle.address))
+        .then_some(*space)
     }
 
     /// Whether a data cycle hits an access rule, by the Mega Drive's lane rule:
@@ -745,6 +795,9 @@ impl Observer for NeoObserver {
         }
         if let Some(capture) = &mut self.ngcd {
             capture.decode(at, event);
+            if let Some(part) = capture.decoder().and_then(|decoder| decoder.decode(event)) {
+                self.stage.decoded(at, &part);
+            }
         }
     }
 
@@ -764,7 +817,41 @@ impl Observer for NeoObserver {
             }
         }
         // Without register tracing, only a matching PC requested the sample.
-        self.pc_context = Some(context());
+        self.rule_context = Some(context());
+    }
+
+    fn neo_access_registers(&mut self, event: &ProbeEvent, context: impl FnOnce() -> NeoPcContext) {
+        if self.conditions.is_empty() {
+            return;
+        }
+        let ProbeEvent::After {
+            master,
+            addr,
+            size,
+            data,
+            kind,
+            ..
+        } = *event
+        else {
+            return;
+        };
+        let (Some(cpu), Some(access)) = (NeoCpu::from_master(master), data_kind(kind)) else {
+            return;
+        };
+        let cycle = NeoAccess {
+            address: addr & cpu.mask(),
+            width: size as u8,
+            lanes: access_lanes(cpu, addr, size as u8),
+            value: data,
+        };
+        if self.conditions.iter().any(|(id, condition)| {
+            condition.pc.is_none()
+                && Self::data_match(&self.rules[id], cpu, access, cycle).is_some()
+        }) {
+            let mut sample = context();
+            sample.access = Some(cycle);
+            self.rule_context = Some(sample);
+        }
     }
 
     fn md_registers(&mut self, regs: Option<RegisterSample>) {
@@ -826,13 +913,19 @@ impl Observer for NeoObserver {
                 };
                 let pc = pc & cpu.mask();
                 self.pcs[usize::from(master)] = Some(pc);
-                if let Some(cart) = &mut self.cart {
-                    let profile = self.stage.cart_start(cpu, pc, at);
-                    cart.shadow.start(master, pc, at, profile);
+                // Video attribution can run alongside generation-aware tracing.
+                if let Some(cd) = self.video.as_mut().and_then(|video| video.cd.as_mut()) {
+                    cd.start(master, pc, at, false);
+                }
+                let decoder = self
+                    .cart
+                    .as_mut()
+                    .map(|cart| &mut cart.shadow)
+                    .or_else(|| self.ngcd.as_mut().and_then(capture::Capture::decoder));
+                if let Some(decoder) = decoder {
+                    let profile = self.stage.decoded_start(cpu, pc, at);
+                    decoder.start(master, pc, at, profile);
                 } else {
-                    if let Some(cd) = self.video.as_mut().and_then(|video| video.cd.as_mut()) {
-                        cd.start(master, pc, at, false);
-                    }
                     self.stage.insn(cpu, pc, at, None);
                 }
                 for (&rule_id, rule) in &self.rules {
@@ -891,7 +984,7 @@ impl Observer for NeoObserver {
                         _ => {}
                     }
                 }
-                self.pc_context = None;
+                self.rule_context = None;
                 if let Some(step) = self.step
                     && step.cpu == Some(cpu)
                     && let Nav::RunTo(target) = step.nav
@@ -927,6 +1020,9 @@ impl Observer for NeoObserver {
             ProbeEvent::Accept { master, kind, at } => {
                 if let Some(cart) = &mut self.cart {
                     cart.shadow.accept(master, kind);
+                }
+                if let Some(decoder) = self.ngcd.as_mut().and_then(capture::Capture::decoder) {
+                    decoder.accept(master, kind);
                 }
                 if let Some(cd) = self.video.as_mut().and_then(|video| video.cd.as_mut()) {
                     cd.accept(master, kind);
@@ -968,10 +1064,8 @@ impl Observer for NeoObserver {
                     let pc = origin.or(self.pcs[usize::from(master)]);
                     self.stage.open_read(addr, at, pc);
                 }
-                let access = match kind {
-                    top_core::CycleKind::Read | top_core::CycleKind::RmwRead => AccessKind::Read,
-                    top_core::CycleKind::Write | top_core::CycleKind::RmwWrite => AccessKind::Write,
-                    _ => return Flow::Continue,
+                let Some(access) = data_kind(kind) else {
+                    return Flow::Continue;
                 };
                 let address = addr & cpu.mask();
                 let bytes = size as u8;
@@ -990,27 +1084,21 @@ impl Observer for NeoObserver {
                     });
                 }
                 let lanes = access_lanes(cpu, address, bytes);
+                let cycle = NeoAccess {
+                    address,
+                    width: bytes,
+                    lanes,
+                    value: data,
+                };
                 for (&rule_id, rule) in &self.rules {
-                    if rule.source != cpu.source() {
+                    let Some(space) = Self::data_match(rule, cpu, access, cycle) else {
                         continue;
-                    }
-                    if let RuleSelector::Access {
-                        space,
-                        addresses,
-                        kind: wanted_kind,
-                        lanes: wanted,
-                        value,
-                        ..
-                    } = &rule.selector
-                        && *wanted_kind == access
-                        && Self::rule_space_matches(*space, cpu)
-                        && value.is_none_or(|v| v == u64::from(data))
-                        && Self::data_hit(addresses, *wanted, lanes, address)
-                    {
+                    };
+                    if !self.conditions.contains_key(&rule_id) || self.condition_matches(rule_id) {
                         matches.push(RuleMatch {
                             rule_id,
                             reason: StopDetail::Access {
-                                space: *space,
+                                space,
                                 address: u64::from(address),
                                 kind: access,
                                 lanes,
@@ -1021,6 +1109,7 @@ impl Observer for NeoObserver {
                         });
                     }
                 }
+                self.rule_context = None;
             }
             _ => {}
         }
@@ -1054,7 +1143,7 @@ impl Rewind for NeoObserver {
         if let (Some(capture), Some(position)) = (&mut self.ngcd, &mark.ngcd) {
             capture.rewind(position);
         }
-        self.pc_context = None;
+        self.rule_context = None;
         self.mux.rewind(&mark.stack);
         self.writes.truncate(mark.writes);
         self.video.clone_from(&mark.video);
@@ -1397,7 +1486,7 @@ impl NeoDebugger {
 
     /// Validate an access rule against its CPU and the contract above.
     fn validate_access(rule: &Rule, cpu: NeoCpu) -> Result<(), DebugError> {
-        let RuleSelector::Access {
+        let (RuleSelector::Access {
             space,
             addresses,
             kind,
@@ -1406,7 +1495,20 @@ impl NeoDebugger {
             value,
             status,
             action,
-        } = &rule.selector
+        }
+        | RuleSelector::ConditionalAccess {
+            access:
+                AccessFilter {
+                    space,
+                    addresses,
+                    kind,
+                    lanes,
+                    phase,
+                    value,
+                    status,
+                },
+            options: top_host_api::RuleOptions { action, .. },
+        }) = &rule.selector
         else {
             return Err(DebugError::Unsupported);
         };
@@ -1432,46 +1534,61 @@ impl NeoDebugger {
             NeoCpu::M68k => 0xffff,
             NeoCpu::Z80 => 0xff,
         };
-        if *lanes == 0 || *lanes & !cpu.lanes() != 0 || value.is_some_and(|v| v > widest) {
+        if (*lanes == 0 && matches!(rule.selector, RuleSelector::Access { .. }))
+            || *lanes & !cpu.lanes() != 0
+            || value.is_some_and(|v| v > widest)
+        {
             return Err(DebugError::InvalidTarget);
         }
         Ok(())
     }
 
-    /// Only the cartridge board supplies the mapper and peer CPU sample.
     /// Compile before replacing the old rule or invalidating its resume key.
-    pub(crate) fn install_cartridge(
+    pub(crate) fn install(
         &mut self,
         rule: Rule,
         old: Option<RuleId>,
+        cd: bool,
     ) -> Result<RuleId, DebugError> {
-        let RuleSelector::Conditional {
-            trigger: RuleTrigger::Pc(pc),
-            options,
-        } = &rule.selector
-        else {
-            return self.install(rule, old);
+        let (pc, options) = match &rule.selector {
+            RuleSelector::Conditional {
+                trigger: RuleTrigger::Pc(pc),
+                options,
+            } => (Some(*pc), options),
+            RuleSelector::ConditionalAccess { access, options }
+                if access.kind != AccessKind::Execute =>
+            {
+                (None, options)
+            }
+            _ => return self.install_plain(rule, old),
         };
         let cpu = NeoCpu::from_source(rule.source)?;
-        if *pc > cpu.mask() {
+        if pc.is_some_and(|pc| pc > cpu.mask()) {
             return Err(DebugError::InvalidTarget);
         }
         if options.action != RuleAction::Stop || options.once || options.every.is_some() {
             return Err(DebugError::Unsupported);
         }
+        if pc.is_none() {
+            Self::validate_access(&rule, cpu)?;
+            // Native access filters can also be installed without an expression.
+            if options.condition.is_none() {
+                return self.insert(rule, old);
+            }
+        }
         let text = options
             .condition
             .as_deref()
-            .ok_or(DebugError::Unsupported)?;
-        let expression =
-            Expression::compile_for(text, Selector::NeoGeo, None).map_err(|error| {
-                DebugError::InvalidCondition {
-                    offset: error.offset,
-                }
-            })?;
-        let condition = PcCondition {
+            .filter(|text| !text.trim().is_empty())
+            .ok_or(DebugError::InvalidCondition { offset: 0 })?;
+        let expression = Expression::compile_neo(text, cd, pc.is_none()).map_err(|error| {
+            DebugError::InvalidCondition {
+                offset: error.offset,
+            }
+        })?;
+        let condition = Condition {
             cpu,
-            pc: *pc,
+            pc,
             expression,
         };
         let id = self.insert(rule, old)?;
@@ -1479,11 +1596,7 @@ impl NeoDebugger {
         Ok(id)
     }
 
-    pub(crate) fn install(
-        &mut self,
-        rule: Rule,
-        old: Option<RuleId>,
-    ) -> Result<RuleId, DebugError> {
+    fn install_plain(&mut self, rule: Rule, old: Option<RuleId>) -> Result<RuleId, DebugError> {
         // A field rule belongs to the video source: it is run-to-field.
         if matches!(rule.selector, RuleSelector::Field { .. }) {
             if rule.source != NEO_VIDEO {
@@ -1553,7 +1666,7 @@ impl NeoDebugger {
             Cpu::Z80 => NEO_Z80,
             Cpu::M65sc02 => return Err(DebugError::InvalidTarget),
         };
-        self.install(
+        self.install_plain(
             Rule {
                 source,
                 selector: RuleSelector::Instruction { pc },
@@ -1738,6 +1851,9 @@ impl NeoDebugger {
     pub(crate) fn finish_run<B: NeoBoard>(&mut self, board: &B, cut: Time, retained: bool) {
         if let Some(capture) = &mut self.exec.obs.ngcd {
             capture.finish(cut, retained);
+            if retained {
+                capture.qualify(&mut self.exec.obs.stage);
+            }
         }
         let video = self
             .exec
@@ -2773,4 +2889,57 @@ pub(crate) fn listing_rows<B: NeoBoard>(
         pc = next;
     }
     Ok(lines)
+}
+
+#[cfg(test)]
+pub(crate) mod test_rules {
+    use super::{NEO_M68K, NEO_M68K_SPACE, NEO_Z80_SPACE, SourceId};
+    use top_host_api::{
+        AccessFilter, AccessKind, AccessPhase, AccessSpace, Rule, RuleOptions, RuleSelector,
+        RuleTrigger,
+    };
+
+    pub(crate) fn conditional_pc(source: SourceId, pc: u32, text: &str) -> Rule {
+        Rule {
+            source,
+            selector: RuleSelector::Conditional {
+                trigger: RuleTrigger::Pc(pc),
+                options: RuleOptions {
+                    condition: Some(text.into()),
+                    ..RuleOptions::default()
+                },
+            },
+        }
+    }
+
+    pub(crate) fn conditional_access(
+        source: SourceId,
+        address: u64,
+        kind: AccessKind,
+        text: &str,
+    ) -> Rule {
+        let space = if source == NEO_M68K {
+            NEO_M68K_SPACE
+        } else {
+            NEO_Z80_SPACE
+        };
+        Rule {
+            source,
+            selector: RuleSelector::ConditionalAccess {
+                access: AccessFilter {
+                    space: AccessSpace::Architectural(space),
+                    addresses: address..=address,
+                    kind,
+                    lanes: 0,
+                    phase: AccessPhase::Post,
+                    value: None,
+                    status: None,
+                },
+                options: RuleOptions {
+                    condition: Some(text.into()),
+                    ..RuleOptions::default()
+                },
+            },
+        }
+    }
 }

@@ -151,7 +151,7 @@ impl<'a> Parser<'a> {
             let Some((level, op)) = binary(token).filter(|(level, _)| *level >= precedence) else {
                 break;
             };
-            // PC predicates have no fallible arithmetic or storage reads.
+            // Neo Geo predicates have no fallible arithmetic or storage reads.
             if self.selector == Selector::NeoGeo
                 && !matches!(
                     op,

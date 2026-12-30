@@ -2,13 +2,14 @@
 //! Two independent CPU buses on one board, with shared effects ordered by the
 //! scheduler (ADR-0021 "What happens at one tick").
 
+use super::condition::{Cpus, Peer};
 use super::{
     MAIN, NeoGeoConfig, SOUND, later,
     memory::{Controls, Memory, private_main, private_sound, wait_clocks},
 };
 use crate::profile::Hooks;
 use crate::{ArbiterId, Exec, Execution, Resource};
-use top_bus::observe::{NeoPcContext, RegisterSample};
+use top_bus::observe::{NeoMapping, NeoPcContext, RegisterSample};
 use top_bus::{
     Access, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Event, Finish, Observer, ProbeEvent,
     RecordPhase, Reservation, SampleAt, Timing, Transaction,
@@ -77,12 +78,28 @@ const fn resource(master: u8) -> u16 {
     }
 }
 
-/// Borrow only the other CPU. The running CPU lends its own registers
-/// from inside the instruction boundary, before dispatch.
-#[derive(Clone, Copy)]
-pub(super) enum Peer<'a> {
-    Main(&'a top_m68000::M68000),
-    Sound(&'a top_z80::Z80),
+pub(super) fn rule_context(
+    cpus: &Cpus<'_>,
+    controls: &Controls,
+    memory: &Memory,
+    config: &NeoGeoConfig,
+    at: u64,
+) -> NeoPcContext {
+    let index = controls.active_slot();
+    let cart = &controls.slots[index];
+    let link = controls.regs.link;
+    cpus.context(
+        &memory.video,
+        at,
+        (link.command_byte(), link.reply_byte()),
+        NeoMapping::Cartridge {
+            slot: controls.displays.active_slot(),
+            cartridge_vectors: controls.regs.latch.cartridge_vectors(),
+            p_bank: cart.pwin.bank(),
+            p_bank_base: cart.p_base(config.protection_at(index), config.p_len_at(index)),
+            z80_banks: cart.banks.banks(),
+        },
+    )
 }
 
 pub(super) struct Port<'a, 'e, X: Exec> {
@@ -118,8 +135,8 @@ impl<'a, 'e, X: Exec> Port<'a, 'e, X> {
             exec,
             until,
             master: match peer {
-                Peer::Sound(_) => MAIN,
-                Peer::Main(_) => SOUND,
+                Peer::Sound(..) => MAIN,
+                Peer::Main(..) => SOUND,
             },
             peer,
             grid,
@@ -130,11 +147,7 @@ impl<'a, 'e, X: Exec> Port<'a, 'e, X> {
         }
     }
 
-    fn registers(
-        &mut self,
-        sample: RegisterSample,
-        cpus: impl FnOnce() -> (RegisterSample, RegisterSample, u32, u32),
-    ) {
+    fn registers(&mut self, sample: RegisterSample, usp: u32, ssp: u32) {
         if !Self::RULE_REGISTERS {
             return;
         }
@@ -142,23 +155,13 @@ impl<'a, 'e, X: Exec> Port<'a, 'e, X> {
             return;
         };
         observer.neo_pc_registers(sample, || {
-            let (main, sound, usp, ssp) = cpus();
-            let index = self.controls.active_slot();
-            let cart = &self.controls.slots[index];
-            NeoPcContext {
-                main,
-                sound,
-                usp,
-                ssp,
-                slot: self.controls.displays.active_slot(),
-                cartridge_vectors: self.controls.regs.latch.cartridge_vectors(),
-                p_bank: cart.pwin.bank(),
-                p_bank_base: cart.p_base(
-                    self.config.protection_at(index),
-                    self.config.p_len_at(index),
-                ),
-                z80_banks: cart.banks.banks(),
-            }
+            rule_context(
+                &self.peer.at_start(sample, usp, ssp),
+                self.controls,
+                self.memory,
+                self.config,
+                self.until - 1,
+            )
         });
     }
 
@@ -213,23 +216,11 @@ impl<X: Exec> Bus for Port<'_, '_, X> {
     }
 
     fn m68k_pc_registers(&mut self, sample: RegisterSample, usp: u32, ssp: u32) {
-        let Peer::Sound(sound) = self.peer else {
-            return;
-        };
-        self.registers(sample, || (sample, sound.state().regs.sample(), usp, ssp));
+        self.registers(sample, usp, ssp);
     }
 
     fn pc_registers(&mut self, sample: RegisterSample) {
-        let Peer::Main(main) = self.peer else { return };
-        self.registers(sample, || {
-            let regs = main.registers();
-            (
-                regs.sample(Some(main.debug_pc() & 0xff_ffff)),
-                sample,
-                regs.usp,
-                regs.ssp,
-            )
-        });
+        self.registers(sample, 0, 0);
     }
 
     fn cycle(&mut self, req: &CycleReq) -> Access {

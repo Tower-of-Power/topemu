@@ -270,7 +270,7 @@ session.close      {"session":"ref"}
 | Processors | `cpu.list`, `cpu.registers`, `cpu.write_registers`, `cpu.read_memory`, `cpu.write_memory`, `cpu.disassemble` |
 | Memory | `mem.spaces`, `mem.read`, `mem.write`, `memory.list`, `memory.read`, `memory.write`, `memory.track_writers`, `memory.last_writer` |
 | Transfer provenance | `provenance.control`, `provenance.query`, `provenance.chain` |
-| Mega Drive family | `md.detect_compression`, `md.dump_z80_driver`, `md.dma_provenance`, `md.svp_state`, `memory.svp_read`, `disasm.ssp1601` |
+| Mega Drive family | `md.detect_compression`, `md.dump_z80_driver`, `md.dma_provenance`, `md.mars_provenance`, `md.svp_state`, `memory.svp_read`, `disasm.ssp1601` |
 | Neo Geo debugger logs | `debug.events`, `debug.faults`, `debug.profile`, `debug.call_history` |
 | Neo Geo AES/MVS | `neogeo.banks`, `neogeo.system`, `neogeo.driver_fingerprint` |
 | Hosted libretro | `libretro.cores` |
@@ -283,7 +283,7 @@ session.close      {"session":"ref"}
 | Disassembly | `disasm.configure`, `disasm.start`, `disasm.stop`, `disasm.analyze`, `disasm.status`, `disasm.export` |
 | Input and media | `input.set`, `input.tap`, `input.key`, `input.console`, `input.get`, `media.tray`, `media.insert`, `media.tape` |
 | Picture | `video.screenshot` (PNG, with optional `crop`, `scale`, `grid`), `video.analyze`, `video.export_frame` (PPM), `video.lspc` (passive Neo Geo LSPC counters) |
-| Neo Geo CD | `ngcd.state` (current controller state and recent DMA starts) |
+| Neo Geo CD | `ngcd.state` (controller and DMA starts), `ngcd.overlays` (retained RAM generations) |
 | Neo Geo video | `lspc.inspect`, `lspc.hit_test`, `lspc.sprites`, `lspc.fix`, `lspc.palette`, `lspc.writes` |
 | Neo Geo sound | `ym2610.inspect`, `ym2610.send_command`, `ym2610.hold_68000`, `ym2610.reset_sound`, `ym2610.vgm` |
 | Audio | `audio.status`, `audio.capture`, `audio.clear`, `audio.analyze`, `audio.export_wav` |
@@ -461,6 +461,65 @@ as 64 hex digits each. It contains no ROM bytes. Use trusted local files.
 The tool checks format and revision but cannot verify their contents against
 absent media. Keep signatures local. Matches provide research leads only
 and never change emulation.
+
+### Neo Geo CD RAM generations
+
+Enable CDL before running the code of interest. Enable trace or profiling
+before running if those views are needed too. Each can also capture overlay
+history independently, as can transfer provenance. The read-only
+`ngcd.overlays` query never arms capture or reads live RAM.
+
+```text
+cdl.start {"session":"cd"}
+trace.enable {"session":"cd"}
+debug.profile {"session":"cd","action":"enable"}
+run.step {"session":"cd","cpu":"m68k","mode":"instruction","count":80}
+ngcd.overlays {"session":"cd","store":2,"from":0,"limit":16}
+```
+
+Rows are oldest first. Use `next` as the next `from` at the same stopped
+cut, with the same optional store filter. The limit is 1–64. Store 2 is
+program DRAM, 4 palette, 5 sprite, 6 PCM, 7 fix and 8 Z80 RAM. A row
+describes a half-open physical byte range `[start,end)`. A CPU write, a
+contiguous destination of one DMA start or a first observed program sample
+can establish an image. A sample alone proves neither execution nor a load.
+The origin gives the producer, edge, event ordinal, writer kind, initiating
+PC when known and first source span when available. `label` is reserved for
+loader evidence and currently stays null.
+
+A replacement gets a fresh generation even when its SHA-256 matches.
+`active_ranges` shows which pieces survive at the reported cut. Status is
+`active`, `partial`, `superseded` or `unknown` after loss of continuity.
+History holds up to 96 images and 128 frozen 256-byte page references.
+`evicted` counts removed images and `dropped` counts upstream evidence loss.
+If `lost_continuity` is true, use the historical bytes only. Restart capture
+to track new bindings. A load, debugger edit or capture restart can revoke
+old selections. Stopping the last analysis tool leaves a stopped snapshot.
+
+For example, substitute a row's decimal strings for segment and generation
+and its address for 1024. Trace and profile contexts expose the same pair
+as `context.segment` and `context.ordinal`. Instructions in one DMA range
+share its original mapping window, even after a partial overwrite. A function
+can span several CPU writes. Its profile keeps the entry context while each
+instruction retains its own generation. CDL v2 uses the store and generation
+within the frozen snapshot. System ROM is store 3, generation 0.
+
+```text
+trace.get {"session":"cd","cpu":"m68k","segment":"1","generation":"4"}
+cpu.disassemble {"session":"cd","cpu":"m68k","address":1024,"segment":"1","generation":"4"}
+cdl.get {"session":"cd","version":2,"filter":{"store":2,"generation":"4"}}
+cdl.export {"session":"cd","version":2,"filter":{"store":2,"generation":"4"}}
+disasm.export {"session":"cd","version":2,"filter":{"store":2,"generation":"4"}}
+```
+
+Historical disassembly requires an explicit address and an executable store
+(`m68k` for program DRAM or `z80` for sound RAM). It stops at the first
+incomplete instruction. Bytes outside the selected installation are unknown,
+even when a separate write covered the next address. With `neo_annotations`,
+the listing uses the retained bytes, built-in names and any supplied bases.
+It omits live symbols because they have no generation identity. Omit both
+selectors for live disassembly. Sparse RAM images support observed JSON export only.
+Whole-image formats and static analysis require complete input.
 
 ### Neo Geo CD controller
 
@@ -1038,12 +1097,22 @@ each address.
   for points keep that text in `condition_error`, and `armed` is false if the
   debugger switched the point off. A point that stays on ends a run again each
   time its condition fails, so delete it to run on.
-- On Neo Geo AES and MVS, supply a single PC and a
-  [condition](../debug-expressions.md#neo-geo-aes-and-mvs-pc-conditions)
-  such as `breakpoint.create {"cpu":"m68k","address":"0x200100","condition":"m68k.d0 == 2 && p_bank == 1 && q1"}`
-  or `breakpoint.create {"cpu":"z80","address":"0x8000","condition":"z80_bank3 == 5 && z80.a != 0"}`.
-  Only true instruction starts count toward hits. Conditional reads and writes
-  are unsupported.
+- On Neo Geo AES, MVS and CD, a [condition](../debug-expressions.md#neo-geo-pc-and-access-conditions)
+  can test both CPUs and devices at a single instruction start or after a
+  memory read or write. Only true matches count. The range and optional
+  `value` filter still apply. The following examples stop at a cartridge PC,
+  log palette writes on any board, and stop after a CD upload selector write.
+
+  ```text
+  breakpoint.create {"cpu":"m68k","address":"0x200100","condition":"m68k.d0 == 2 && p_bank == 1 && q1 && ym.reg == 8"}
+  watch.create {"cpu":"m68k","address":"0x400000","length":8192,"access":"write","condition":"pal_bank && lspc.line < 100 && width == 2 && value == $20f0"}
+  watchpoint.create {"cpu":"m68k","address":"0xff0105","access":"write","condition":"cd.upload_area == 5 && (value & 7) == 5"}
+  ```
+
+  `address`, `value`, `width` (bytes) and `lanes` require a data watch.
+  Use `cd.*` only on CD and cartridge mapping names only on AES/MVS.
+  Invalid names fail at installation. Device sampling needs no trace or
+  bus logging. Z80 port I/O and DMA transfers do not trigger data watches.
 - `break_after_hits` passes that many hits before the first stop.
 - On Mega Drive, Mega CD, Neo Geo, Neo Geo CD and PC-FX, a breakpoint can
   land just after the instruction starts. A `memory.write` that changes
@@ -1232,6 +1301,58 @@ decimal strings. The entry may be inside the routine. Check for an
 
 These are structural hypotheses. The detector never decompresses data or
 verifies the format of a stream.
+
+### 32X cartridge transfer provenance
+
+Enable capture before running the transfer. Read the ordered writers or
+inspect FIFO drains independently, including words still in flight at a stop.
+
+```text
+provenance.control {"action":"enable","capacity":256}
+run.step_frames    {"frames":1}
+md.mars_provenance {"stream":"writers","limit":32}
+md.mars_provenance {"stream":"drains"}
+provenance.chain   {"store":9,"start":"256","end":"258"}
+```
+
+- `md.mars_provenance` is read-only. The response schema is
+  `topemu.md.mars-provenance/1`. Each stream keeps up to the configured
+  capacity. Use `limit` from 1 to 128 (default 64) and pass `page.next` as
+  `cursor` on the same stream. A new segment or eviction invalidates old rows.
+- `writers` (default) shares the sequence, cut and counters of
+  `provenance.query`. Producers 1 and 2 are the main 68000 and Z80, 3 and 4
+  the master and slave SH-2 CPUs, 5 and 6 their DMACs, and 7 the 32X VDP.
+  Store IDs are 9 for shared SH-2 SDRAM, 10 and 11 for framebuffer pages
+  0 and 1, 12 for palette, 18 for the eight physical FIFO words and 19 for
+  COMM. Use the shared query to filter by producer, store or range.
+- `data` holds the accepted bytes in big-endian order. For DMA, read
+  `context.channel` and `dmac` for the latched `chcr`, `request` (`auto`,
+  `dreq`, `sci_rx` or `sci_tx`), beat `width` in bytes, four-long `block`
+  flag and `source_mode` and `destination_mode`. A long can span two video
+  strobes. Buffered writes appear at the drain edge on the latched page.
+  Masked bytes and refused writes contribute no writer.
+- `sampled_at` and `context.source_before_seq` tie each copy to the source
+  before later writes, including FIFO slot reuse. On the peer profile the
+  other SH-2 can apply a write ahead of its tick. The chain follows the
+  writer actually sampled per byte. If that writer is still ahead of the
+  destination in tick order, the copy keeps the physical source and reports
+  a gap with an exclusive sequence limit of zero.
+- VDP autofill records use `dma_fill`. Their `data` is the repeated word.
+  A replacement commits only the finished prefix. A wrap in the low byte
+  of the word address splits the fill into two physical ranges.
+- A queued write inherited at segment start records the affected bytes at
+  drain time under the VDP with kind `unknown` and contributes one gap.
+  The original SH-2 identity is unavailable. Fully masked drains are ignored.
+- Clearing live history retains peer effects already applied at or beyond
+  the cut for later publication. Restoring state discards that suffix.
+- The adapter models CPU pushes under 68S. RV selects cartridge mapping and
+  the programmed metadata does not establish a ROM transfer. The DMAC bus
+  cannot access the private CPU cache arrays. A write with an unobserved
+  or unbacked source has no source span and contributes a gap.
+- `drains` has its own sequence and `drains_evicted` count. Each successful
+  read reports `at`, `producer`, optional `channel`, FIFO byte `offset` and
+  `word`. Reads leave the physical writer chain intact. Capture excludes
+  provisional work and resets on timeline changes and debugger edits.
 
 ### Code and data log
 
@@ -1606,7 +1727,7 @@ require a game started with Accurate. The available tools depend on the system.
 | Atari 7800 | Breakpoints, watchpoints and steps. No generic trace or code and data log. |
 | Master System, Game Gear, Jaguar | Breakpoints, watchpoints and steps. No trace or code and data log. |
 | Mega CD | Main 68000, Z80 and sub 68000: breakpoints, watchpoints, instruction and field steps, trace and memory writes to RAM. No code and data log. Mega LD has no debugger. |
-| 32X cartridge | Registers, current instruction, storage reads, disassembly, breakpoints, read and write watchpoints and instruction steps on the Main 68000, Z80 and both SH-2s. Bounded instruction trace on any set of the four. Memory writes to SDRAM and the frame buffer page being drawn. No code and data log. |
+| 32X cartridge | Registers, current instruction, storage reads, disassembly, breakpoints, read and write watchpoints and instruction steps on the Main 68000, Z80 and both SH-2s. Bounded instruction trace on any set of the four. Memory writes to SDRAM and the frame buffer page being drawn. Physical code and data log, DREQ FIFO and SH-2 DMAC provenance. |
 | 32X CD | Breakpoints, read and write watchpoints and steps on the main 68000, Z80, sub 68000 and both SH-2s. Bounded instruction trace on any set of the five. A cache miss can stop on a neighbouring address as the processor fills a 16-byte line. Integrity mode and CartFX-HUR disable the probe. Only physical Sub 68000 PRG RAM accepts writes. No code and data log. |
 | SNES | S-CPU and SPC700: breakpoints, watchpoints, steps, trace, code and data log, except `line`, `beam` and `source` steps. Cartridge processors: execution breakpoints on all but the SGB's, steps on the DSP-n, Cx4 and ST018, `run_to` also on the Super FX, and trace on the SA-1. |
 | NES, Famicom Disk System | Breakpoints, watchpoints, steps, trace, code and data log. A memory write needs the processor between instructions, so step one instruction first. |
