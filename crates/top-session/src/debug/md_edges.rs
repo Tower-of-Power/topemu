@@ -9,7 +9,7 @@ use super::{
     evidence::EdgeRecorder,
     md_evidence::{CPUS, MAIN, PROGRAM, SOUND, SRAM},
 };
-use alloc::{borrow::Cow, sync::Arc, vec::Vec};
+use alloc::{borrow::Cow, collections::BTreeMap, string::String, sync::Arc, vec::Vec};
 use top_core::{
     Md, MdRam, MdRamWrite, System, Time,
     observe::{MdCartByte, StackBoundary, StackFlow},
@@ -23,6 +23,7 @@ use top_host_api::{
     },
 };
 use top_probe::flow::{Flow, FlowEvent, Transfer, TransferKind};
+use top_probe::{listing, symbols::Symbols};
 use top_time::{DomainTimebase, Epoch};
 
 const WORK: StoreId = StoreId(3);
@@ -365,6 +366,44 @@ impl Cpu {
     }
 }
 
+// A flat author label has no bank identity. Pin it only at an observed
+// main CPU fragment start with one physical destination across this cut.
+// The evidence image has room for one display label per physical offset.
+fn cartridge_labels(records: &[EvidenceRecord], symbols: &Symbols) -> Arc<[(u64, String)]> {
+    if symbols.is_empty() {
+        return Arc::from([]);
+    }
+    let mut bindings = BTreeMap::new();
+    for row in records {
+        if row.part.event.producer != MAIN {
+            continue;
+        }
+        let logical = row.logical + u64::from(row.part.byte);
+        let Ok(pc) = u32::try_from(logical) else {
+            continue;
+        };
+        let Some((name, 0)) = symbols.resolve(listing::Cpu::M68k, pc) else {
+            continue;
+        };
+        if name.is_empty() || name.len() > 256 {
+            continue;
+        }
+        let binding = match row.backing {
+            EvidenceBacking::Physical(span) if span.store == PROGRAM => Some((span.start, name)),
+            _ => None,
+        };
+        let prior = bindings.entry(pc).or_insert(binding);
+        if *prior != binding {
+            *prior = None;
+        }
+    }
+    let mut labels = BTreeMap::new();
+    for (offset, name) in bindings.into_values().flatten() {
+        labels.entry(offset).or_insert_with(|| String::from(name));
+    }
+    labels.into_iter().collect::<Vec<_>>().into()
+}
+
 pub(super) struct Log {
     recorder: EdgeRecorder<'static>,
     segment: ContinuitySegment,
@@ -522,6 +561,7 @@ impl Log {
         system: &System<Md>,
         cart: EvidenceView<'a>,
         access: &Arc<()>,
+        symbols: &Symbols,
     ) -> Result<MdEdgeCut<'a>, DebugError> {
         let dict = self.recorder.dictionary();
         let view = EvidenceView::new(
@@ -546,7 +586,11 @@ impl Log {
                 generation: self.images.generation(store.id),
                 writable: store.id != PROGRAM,
                 bytes: Arc::from(bytes),
-                labels: Arc::from([]),
+                labels: if store.id == PROGRAM {
+                    cartridge_labels(view.records(), symbols)
+                } else {
+                    Arc::from([])
+                },
             });
         }
         let origins = view

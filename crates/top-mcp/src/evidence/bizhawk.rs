@@ -206,6 +206,7 @@ pub(super) fn native(probe: &dyn Probe) -> Result<Option<Frozen>> {
         projection: OnceLock::new(),
         analysis: None,
         data: Prefix {
+            md: None,
             gen_profile: Some(Profile {
                 save: md.md_save_window(),
                 native: Some(native),
@@ -481,6 +482,7 @@ mod tests {
 
     fn prefix() -> Prefix {
         Prefix {
+            md: None,
             gen_profile: Some(Profile {
                 save: None,
                 native: None,

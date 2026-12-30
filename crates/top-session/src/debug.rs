@@ -2342,7 +2342,7 @@ impl top_host_api::MdProbeExt for DebugSession {
         let log = state.cdl.as_ref().ok_or(DebugError::Unsupported)?;
         let edges = log.edges.as_ref().ok_or(DebugError::Unsupported)?;
         let access = state.cdl_access.as_ref().ok_or(DebugError::Unavailable)?;
-        edges.freeze(&self.system, log.physical.view()?, access)
+        edges.freeze(&self.system, log.physical.view()?, access, &state.symbols)
     }
 
     fn md_store_len(&self, id: top_host_api::evidence::StoreId) -> Option<u64> {

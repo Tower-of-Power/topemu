@@ -38,6 +38,8 @@ use crate::{
     server::{Output, Session},
 };
 
+mod sega2asm;
+
 const MAX_IMAGES: usize = 64 * 1024 * 1024;
 const MAX_INLINE: usize = 256 * 1024;
 pub(crate) const MAX_FILE: usize = 64 * 1024 * 1024;
@@ -103,6 +105,7 @@ pub(crate) struct Frozen {
 #[derive(PartialEq)]
 struct Prefix {
     gen_profile: Option<bizhawk::Profile>,
+    md: Option<sega2asm::Capture>,
     cut: Time,
     mapping: u64,
     symbols: u64,
@@ -245,6 +248,10 @@ pub(crate) fn freeze(probe: &dyn Probe) -> Result<Option<Frozen>> {
         analysis: None,
         data: Prefix {
             gen_profile: probe.md_ext().map(bizhawk::Profile::from_md),
+            md: md
+                .as_ref()
+                .map(|cut| sega2asm::capture(probe, cut.cut))
+                .transpose()?,
             cut: input.cut,
             mapping: input.mapping_revision,
             symbols: input.symbol_revision,
@@ -317,12 +324,14 @@ pub(crate) fn v2(args: &Args, graph: bool) -> Result<bool> {
             || args.text("format").is_some_and(|format| {
                 !matches!(
                     (graph, format),
-                    (_, "json") | (false, "mesen" | "bizhawk") | (true, "layout" | "vasm")
+                    (_, "json")
+                        | (false, "mesen" | "bizhawk")
+                        | (true, "layout" | "vasm" | "sega2asm")
                 )
             }) =>
         {
             Err(ToolError::new(
-                "Version 2 requires JSON and physical filters. cdl.export also accepts mesen or bizhawk and disasm.export also accepts layout or vasm.",
+                "Version 2 requires JSON and physical filters. cdl.export also accepts mesen or bizhawk and disasm.export also accepts layout, vasm or sega2asm.",
             ))
         }
         2 if matches!(args.text("format"), Some("mesen" | "bizhawk"))
@@ -330,6 +339,13 @@ pub(crate) fn v2(args: &Args, graph: bool) -> Result<bool> {
         {
             Err(ToolError::new(
                 "Binary CDL export is one whole file. It takes no limit or cursor.",
+            ))
+        }
+        2 if args.text("format") == Some("sega2asm")
+            && (args.has("limit") || args.has("cursor")) =>
+        {
+            Err(ToolError::new(
+                "The sega2asm format is one whole file. It takes no limit or cursor.",
             ))
         }
         2 => Ok(true),
@@ -1807,24 +1823,82 @@ pub(crate) fn analyze(session: &mut Session, args: &Args, running: bool) -> Resu
     Ok(summary.into())
 }
 
-#[allow(clippy::too_many_lines)]
-pub(crate) fn export(
+fn analyzed_document<'a>(
+    analyzed: &'a AnalyzedGraph,
+    filter: &Filter,
+    snapshot: &Value,
+    effective: &Value,
+) -> AnalyzedDocument<'a> {
+    let regions: Vec<&AnalyzedRegion> = analyzed
+        .result
+        .regions
+        .iter()
+        .filter(|r| filter.includes_region(r))
+        .collect();
+    let surviving: BTreeSet<u64> = regions.iter().map(|r| r.id).collect();
+    let xrefs: Vec<&AnalyzedXref> = analyzed
+        .result
+        .xrefs
+        .iter()
+        .filter(|x| {
+            surviving.contains(&x.from.region)
+                && surviving.contains(&x.to.region)
+                && filter
+                    .evidence
+                    .as_deref()
+                    .is_none_or(|e| e == x.evidence.as_str())
+        })
+        .collect();
+    let totals = analyzed_totals(&regions);
+    let total_rows = regions.len() + xrefs.len();
+    let header = json!({
+        "schema": "topemu.disassembly/2",
+        "snapshot": snapshot,
+        "analysis_revision": analyzed.revision.to_string(),
+        "filter": effective,
+        "page": {"offset": "0", "total": total_rows.to_string()},
+        "losses": analyzed_losses_json(&analyzed.result.losses),
+    });
+    AnalyzedDocument {
+        header,
+        regions,
+        xrefs,
+        totals,
+    }
+}
+
+fn binary_cdl(
+    prefix: &Prefix,
+    projection: &Projection,
+    filter: &Filter,
+    snapshot: Value,
+    effective: Value,
+    gen_file: bool,
+) -> Result<(Output, Vec<u8>)> {
+    let cdl_mesen::Projected { file, mut report } = if gen_file {
+        bizhawk::project(prefix, projection, filter)?
+    } else {
+        mesen_file(prefix, projection, filter)
+    };
+    report["snapshot"] = snapshot;
+    report["filter"] = effective;
+    if report.to_string().len() > MAX_INLINE {
+        return Err(ToolError::new(
+            "Evidence header exceeds the response budget.",
+        ));
+    }
+    Ok((report.into(), file))
+}
+
+fn export_cut(
     session: &mut Session,
-    args: &Args,
-    graph: bool,
-    running: bool,
-) -> Result<Output> {
-    let limit = usize::try_from(args.count("limit", 256, 1024)?).map_err(|_| invalid_filter())?;
-    let cursor = args.any("cursor");
-    let gen_file = args.text("format") == Some("bizhawk");
-    let empty = json!({});
-    let given = args.any("filter").unwrap_or(&empty);
-    let mut filter = Filter::parse(given)?;
-    let mut effective = given.clone();
+    capture: bool,
+    gen_file: bool,
+) -> Result<(Option<Frozen>, bool)> {
     // Stage a different live cut until the entire request succeeds. Even a
     // failed file write must leave previously issued continuations usable.
     let unavailable = || ToolError::new("No frozen v2 evidence is available.");
-    let fresh = if running && cursor.is_none() {
+    let fresh = if capture {
         Some(session.probe(move |probe| {
             if gen_file {
                 if let Some(native) = freeze_gen(probe)? {
@@ -1841,6 +1915,24 @@ pub(crate) fn export(
             || session.gen_evidence.current().is_some(),
             |cut| cut.data.native_md(),
         );
+    Ok((fresh, native))
+}
+
+pub(crate) fn export(
+    session: &mut Session,
+    args: &Args,
+    graph: bool,
+    running: bool,
+) -> Result<Output> {
+    let limit = usize::try_from(args.count("limit", 256, 1024)?).map_err(|_| invalid_filter())?;
+    let cursor = args.any("cursor");
+    let gen_file = args.text("format") == Some("bizhawk");
+    let empty = json!({});
+    let given = args.any("filter").unwrap_or(&empty);
+    let mut filter = Filter::parse(given)?;
+    let mut effective = given.clone();
+    let (fresh, native) = export_cut(session, running && cursor.is_none(), gen_file)?;
+    let unavailable = || ToolError::new("No frozen v2 evidence is available.");
     let (cache, tag) = if native {
         (&mut session.gen_evidence, "gen")
     } else {
@@ -1871,19 +1963,11 @@ pub(crate) fn export(
     let snapshot = prefix.header(&id, &session.info.system, &projection.losses);
     let path = args.text("path");
     let (output, bytes) = if gen_file || args.text("format") == Some("mesen") {
-        let cdl_mesen::Projected { file, mut report } = if gen_file {
-            bizhawk::project(prefix, projection, &filter)?
-        } else {
-            mesen_file(prefix, projection, &filter)
-        };
-        report["snapshot"] = snapshot;
-        report["filter"] = effective;
-        if report.to_string().len() > MAX_INLINE {
-            return Err(ToolError::new(
-                "Evidence header exceeds the response budget.",
-            ));
-        }
-        (report.into(), path.map(|_| file))
+        let (output, bytes) =
+            binary_cdl(prefix, projection, &filter, snapshot, effective, gen_file)?;
+        (output, path.map(|_| bytes))
+    } else if args.text("format") == Some("sega2asm") {
+        sega2asm::export(frozen, projection, &filter, &snapshot, path.is_some())?
     } else if matches!(args.text("format"), Some("layout" | "vasm")) {
         let (built, image) = build_layout(prefix, projection, &filter)?;
         if args.text("format") == Some("vasm") {
@@ -1902,43 +1986,8 @@ pub(crate) fn export(
                 .map_err(|error| ToolError(error.to_string()))?;
             (output, file)
         }
-    } else if graph && let Some(analyzed) = &frozen.analysis {
-        let regions: Vec<&AnalyzedRegion> = analyzed
-            .result
-            .regions
-            .iter()
-            .filter(|r| filter.includes_region(r))
-            .collect();
-        let surviving: BTreeSet<u64> = regions.iter().map(|r| r.id).collect();
-        let xrefs: Vec<&AnalyzedXref> = analyzed
-            .result
-            .xrefs
-            .iter()
-            .filter(|x| {
-                surviving.contains(&x.from.region)
-                    && surviving.contains(&x.to.region)
-                    && filter
-                        .evidence
-                        .as_deref()
-                        .is_none_or(|e| e == x.evidence.as_str())
-            })
-            .collect();
-        let totals = analyzed_totals(&regions);
-        let total_rows = regions.len() + xrefs.len();
-        let header = json!({
-            "schema": "topemu.disassembly/2",
-            "snapshot": snapshot,
-            "analysis_revision": analyzed.revision.to_string(),
-            "filter": effective,
-            "page": {"offset": "0", "total": total_rows.to_string()},
-            "losses": analyzed_losses_json(&analyzed.result.losses),
-        });
-        let document = AnalyzedDocument {
-            header,
-            regions,
-            xrefs,
-            totals,
-        };
+    } else if let Some(analyzed) = frozen.analysis.as_ref().filter(|_| graph) {
+        let document = analyzed_document(analyzed, &filter, &snapshot, &effective);
         let output = document.page(cursor, limit)?;
         (output, path.map(|_| document.file()).transpose()?)
     } else {
