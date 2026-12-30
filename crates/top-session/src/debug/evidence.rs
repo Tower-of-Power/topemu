@@ -409,6 +409,22 @@ impl Source<'_> {
         self.shadow.open.map(|open| open.pc)
     }
 
+    /// An atomic device operation can discard a prefix of fully overwritten
+    /// strobes. Keep its original iteration numbers and account for the loss.
+    pub(crate) fn skip_prefix(&mut self, first: EvidenceKey, lost: u64) {
+        debug_assert_eq!(first.producer, self.producer);
+        debug_assert!(
+            self.shadow
+                .last
+                .is_none_or(|key| key.at.edge < first.at.edge)
+        );
+        self.shadow.last = Some(EvidenceKey {
+            ordinal: first.ordinal.checked_sub(1).expect("nonempty prefix"),
+            ..first
+        });
+        self.journal.dropped = self.journal.dropped.saturating_add(lost);
+    }
+
     /// Stage a whole transfer at its effect, including data reads and writes.
     pub fn cycle(&mut self, at: Time, sample: Sample<'_>) {
         self.complete_through(at);

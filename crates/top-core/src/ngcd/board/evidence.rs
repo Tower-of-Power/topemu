@@ -5,8 +5,8 @@
 //! sees the same mapping. DMA has its own request-independent decode.
 
 use super::{
-    BLOCKS, CARD_LEN, Controls, FIX, Memory, PALETTE_BANK_BYTES, PCM, PROGRAM, SOUND_RAM, SPRITE,
-    SRAM, palette, upload,
+    BLOCKS, CARD_LEN, Controls, DmaTarget, FIX, Memory, PALETTE_BANK_BYTES, PCM, PROGRAM,
+    SOUND_RAM, SPRITE, SRAM, palette, upload,
 };
 use crate::ngcd::{NgcdDebugMemory as Store, SOUND, SYSTEM_ROM_LEN};
 use top_bus::{
@@ -179,5 +179,27 @@ impl Memory {
             Route::Port => part(0, size, packed, EvidenceBacking::Unbacked),
         };
         observer.physical_cycle(req.seq, &[row]);
+    }
+}
+
+impl DmaTarget {
+    /// Resolve directly from the latched DMA aperture. CPU upload grants
+    /// and vector overlays do not participate in this decode.
+    pub(in crate::ngcd) fn committed(self, memory: &Memory) -> (Store, usize, &[u8]) {
+        let store = match self.block {
+            None => Store::Palette,
+            Some(PROGRAM) => Store::Program,
+            Some(SPRITE) => Store::Sprite,
+            Some(PCM) => Store::Pcm,
+            Some(FIX) => Store::Fix,
+            Some(SOUND_RAM) => Store::SoundRam,
+            Some(_) => unreachable!("invalid DMA block"),
+        };
+        let bytes = match self.block {
+            Some(block) => memory.ram[block].bytes(),
+            None => memory.video.palette_bytes(),
+        };
+        let index = self.base + self.offset;
+        (store, index, &bytes[index..index + self.stride()])
     }
 }
