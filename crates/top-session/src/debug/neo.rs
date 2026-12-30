@@ -25,6 +25,9 @@
 //! - An instruction rule names a source and a PC. The 68000 PC is compared
 //!   in 24 bits and the Z80 PC in 16 bits. A rule stops at the instruction's
 //!   decode, before it executes.
+//! - AES/MVS conditional PC rules use both CPUs and the cartridge mapping
+//!   sampled synchronously before that decode. False predicates never enter
+//!   the ADR-0013 hit set, even on a shared commit and instruction edge.
 //! - An access rule names a CPU's logical map ([`NEO_M68K_SPACE`] or
 //!   [`NEO_Z80_SPACE`], or the same CPU's `AccessSpace::Bus`: neither CPU of
 //!   this family translates its address before the bus, so the two views name
@@ -182,7 +185,7 @@ use alloc::{
 use top_core::{
     DebugRegisterId, Flow, Inspect, M68kRegisters, MasterSlot, NeoBusEvent, Observer, ProbeEvent,
     Rewind, RuleMatch, StopRequest, StopSite, TableKind, Z80Registers,
-    observe::{RegisterSample, StackBoundary, StackLevel},
+    observe::{NeoPcContext, RegisterSample, StackBoundary, StackLevel},
 };
 use top_host_api::NeoGeoProducerPc;
 use top_host_api::{
@@ -191,9 +194,10 @@ use top_host_api::{
     MAX_MEMORY_SEARCH_PAGE, MemorySearchPage, MemorySearchRefinement, MemorySearchRequest,
     MemorySearchRevision, MemorySearchRow, MemorySearchSummary, MutationChange, MutationOrigin,
     NeoBusProfile, NeoBusView, NeoEventsProfile, NeoEventsView, Register, RegisterPoke, Rule,
-    RuleAction, RuleId, RuleSelector, SourceId, StepUnit, StopDetail, StopReason, Time,
-    TranscriptEntry, TranscriptView, WriterOrigin, Ym2610CommandLogEntry, Ym2610MixControl,
+    RuleAction, RuleId, RuleSelector, RuleTrigger, SourceId, StepUnit, StopDetail, StopReason,
+    Time, TranscriptEntry, TranscriptView, WriterOrigin, Ym2610CommandLogEntry, Ym2610MixControl,
 };
+use top_probe::expression::{Context, Expression, Selector};
 use top_probe::listing::{self, Cpu};
 use top_probe::{Mux, stack::Goal, symbols::Symbols};
 
@@ -497,6 +501,12 @@ pub(crate) struct NeoMark {
     ngcd: Option<capture::Mark>,
 }
 
+struct PcCondition {
+    cpu: NeoCpu,
+    pc: u32,
+    expression: Expression,
+}
+
 /// The board-independent rule set: instruction and access rules, one step, the
 /// stack journal and the pass-local write log.
 #[derive(Default)]
@@ -508,6 +518,10 @@ pub(crate) struct NeoObserver {
     pub(crate) cart_cdl: Option<Box<cdl::Log>>,
     pub(crate) ngcd: Option<capture::Capture>,
     rules: BTreeMap<RuleId, Rule>,
+    conditions: BTreeMap<RuleId, PcCondition>,
+    // Lent by the CPU immediately before Insn and consumed there. No
+    // pending sample crosses an observer mark, replay or resume.
+    pc_context: Option<NeoPcContext>,
     /// The addresses of each source-line rule, sorted by the line's code.
     source_pcs: BTreeMap<RuleId, Vec<u32>>,
     step: Option<Step>,
@@ -541,6 +555,23 @@ fn access_lanes(cpu: NeoCpu, address: u32, size: u8) -> u8 {
 }
 
 impl NeoObserver {
+    fn wants_condition(&self, master: u8, pc: u32) -> bool {
+        !self.conditions.is_empty()
+            && self.conditions.values().any(|condition| {
+                condition.cpu.master() == master && condition.pc == (pc & condition.cpu.mask())
+            })
+    }
+
+    fn condition_matches(&self, id: RuleId) -> bool {
+        let (Some(condition), Some(sample)) = (self.conditions.get(&id), &self.pc_context) else {
+            return false;
+        };
+        condition
+            .expression
+            .evaluate(&Context::NeoGeo(sample))
+            .is_ok_and(|value| value != 0)
+    }
+
     // Only explicit subscriptions can arm a run. The cartridge fetch
     // shadow survives between observed runs for call history and replay.
     fn decode_logging_enabled(&self) -> bool {
@@ -675,8 +706,23 @@ impl Observer for NeoObserver {
         }
     }
 
-    fn wants_pc_registers(&self, master: u8, _pc: u32) -> bool {
-        self.stage.wants_registers(master)
+    fn wants_pc_registers(&self, master: u8, pc: u32) -> bool {
+        self.stage.wants_registers(master) || self.wants_condition(master, pc)
+    }
+
+    fn neo_pc_registers(&mut self, sample: RegisterSample, context: impl FnOnce() -> NeoPcContext) {
+        let (master, pc) = match sample {
+            RegisterSample::M68k { pc, .. } => (0, pc),
+            RegisterSample::Z80(regs) => (1, Some(u32::from(regs.pc))),
+        };
+        if self.stage.wants_registers(master) {
+            self.stage.registers(sample);
+            if !pc.is_some_and(|pc| self.wants_condition(master, pc)) {
+                return;
+            }
+        }
+        // Without register tracing, only a matching PC requested the sample.
+        self.pc_context = Some(context());
     }
 
     fn md_registers(&mut self, regs: Option<RegisterSample>) {
@@ -760,6 +806,15 @@ impl Observer for NeoObserver {
                                 reason: StopDetail::Instruction { pc },
                             });
                         }
+                        RuleSelector::Conditional {
+                            trigger: RuleTrigger::Pc(wanted),
+                            ..
+                        } if *wanted == pc && self.condition_matches(rule_id) => {
+                            matches.push(RuleMatch {
+                                rule_id,
+                                reason: StopDetail::Instruction { pc },
+                            });
+                        }
                         RuleSelector::SourceLine { .. }
                             if self
                                 .source_pcs
@@ -796,6 +851,7 @@ impl Observer for NeoObserver {
                         _ => {}
                     }
                 }
+                self.pc_context = None;
                 if let Some(step) = self.step
                     && step.cpu == Some(cpu)
                     && let Nav::RunTo(target) = step.nav
@@ -957,6 +1013,7 @@ impl Rewind for NeoObserver {
         if let (Some(capture), Some(position)) = (&mut self.ngcd, &mark.ngcd) {
             capture.rewind(position);
         }
+        self.pc_context = None;
         self.mux.rewind(&mark.stack);
         self.writes.truncate(mark.writes);
         self.bus_events.truncate(mark.bus);
@@ -1215,6 +1272,7 @@ impl NeoDebugger {
             self.exec.obs.rules.remove(&id);
             self.exec.invalidate_rule(id);
         }
+        self.exec.obs.conditions.clear();
         self.exec.obs.source_pcs.clear();
         self.exec.obs.track = false;
         self.writers = None;
@@ -1329,6 +1387,47 @@ impl NeoDebugger {
         Ok(())
     }
 
+    /// Only the cartridge board supplies the mapper and peer CPU sample.
+    /// Compile before replacing the old rule or invalidating its resume key.
+    pub(crate) fn install_cartridge(
+        &mut self,
+        rule: Rule,
+        old: Option<RuleId>,
+    ) -> Result<RuleId, DebugError> {
+        let RuleSelector::Conditional {
+            trigger: RuleTrigger::Pc(pc),
+            options,
+        } = &rule.selector
+        else {
+            return self.install(rule, old);
+        };
+        let cpu = NeoCpu::from_source(rule.source)?;
+        if *pc > cpu.mask() {
+            return Err(DebugError::InvalidTarget);
+        }
+        if options.action != RuleAction::Stop || options.once || options.every.is_some() {
+            return Err(DebugError::Unsupported);
+        }
+        let text = options
+            .condition
+            .as_deref()
+            .ok_or(DebugError::Unsupported)?;
+        let expression =
+            Expression::compile_for(text, Selector::NeoGeo, None).map_err(|error| {
+                DebugError::InvalidCondition {
+                    offset: error.offset,
+                }
+            })?;
+        let condition = PcCondition {
+            cpu,
+            pc: *pc,
+            expression,
+        };
+        let id = self.insert(rule, old)?;
+        self.exec.obs.conditions.insert(id, condition);
+        Ok(id)
+    }
+
     pub(crate) fn install(
         &mut self,
         rule: Rule,
@@ -1419,6 +1518,7 @@ impl NeoDebugger {
         let id = self.allocate()?;
         if let Some(old) = old {
             self.exec.obs.rules.remove(&old);
+            self.exec.obs.conditions.remove(&old);
             self.exec.obs.source_pcs.remove(&old);
             self.exec.invalidate_rule(old);
         }
@@ -1435,6 +1535,7 @@ impl NeoDebugger {
                 .rules
                 .remove(&id)
                 .ok_or(DebugError::UnknownRule)?;
+            self.exec.obs.conditions.remove(&id);
             self.exec.obs.source_pcs.remove(&id);
             self.exec.invalidate_rule(id);
         }

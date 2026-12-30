@@ -6,6 +6,7 @@ pub mod a8;
 mod context;
 pub mod gb;
 pub mod lynx;
+mod neogeo;
 pub mod nes;
 mod parser;
 pub mod pce;
@@ -61,6 +62,7 @@ pub enum Selector {
     Device,
     Snes(SnesCpu),
     Nes,
+    NeoGeo,
     A5200,
     A8,
     A7800,
@@ -121,6 +123,7 @@ enum Op {
     Register(register::Register),
     SnesRegister(SnesCpu, &'static str),
     NesOperand(NesOperand),
+    NeoGeoOperand(neogeo::Operand),
     A5200Operand(a5200::Operand),
     A8Operand(a8::Operand),
     PceOperand(pce::Operand),
@@ -357,6 +360,10 @@ impl Expression {
                 Context::Pce(ctx) => operand
                     .read(*ctx)
                     .ok_or_else(|| error(Unavailable::NotCaptured)),
+                _ => Err(error(Unavailable::WrongCpu)),
+            },
+            Op::NeoGeoOperand(operand) => match ctx {
+                Context::NeoGeo(sample) => operand.read(sample).map_err(error),
                 _ => Err(error(Unavailable::WrongCpu)),
             },
             Op::NesOperand(operand) => ctx.nes_operand(operand).map_err(error),

@@ -2708,3 +2708,68 @@ fn ngcd_stopped_history_pages_without_rearming_and_rejects_stale_selectors() {
         .is_err()
     );
 }
+
+#[test]
+fn neo_pc_conditions_only_count_matching_instruction_starts() {
+    let mut server = open_cart(synthetic_cartridge_session(NeoBoard::Aes, "neogeo"));
+    let bad = call(
+        &mut server,
+        "breakpoint.create",
+        json!({
+            "cpu": "m68k", "address": "0x134", "condition": "q1 && lspc.line"
+        }),
+    )
+    .unwrap_err();
+    assert!(bad.contains("character 6"), "{bad}");
+    assert!(
+        call(
+            &mut server,
+            "watchpoint.create",
+            json!({
+                "cpu": "m68k", "address": "0x100000", "access": "write", "condition": "q1"
+            })
+        )
+        .is_err()
+    );
+    let condition = "m68k.d0 == 2 && p_bank == 0 && q1 && z80.a == 0";
+    let main = call(
+        &mut server,
+        "breakpoint.create",
+        json!({
+            "cpu": "m68k", "address": "0x134", "condition": condition
+        }),
+    )
+    .unwrap();
+    let sound = call(&mut server, "breakpoint.create", json!({
+        "cpu": "z80", "address": 2,
+        "condition": "z80.a == 0 && z80.pc == 2 && z80_bank0 == 30 && z80_bank1 == 14 && z80_bank2 == 6 && z80_bank3 == 2"
+    })).unwrap();
+    for (point, pc) in [(&sound, 2), (&main, 0x134)] {
+        let run = call(&mut server, "run.step_frames", json!({"frames": 1})).unwrap();
+        assert_eq!(run["breakpoint_hit"]["handle"], point["handle"]);
+        assert_eq!(run["breakpoint_hit"]["pc"], pc);
+        assert_eq!(run["breakpoint_hit"]["hit_count"], 1);
+    }
+    let list = call(&mut server, "breakpoint.list", json!({})).unwrap();
+    let points = list["breakpoints"].as_array().unwrap();
+    assert_eq!(points.len(), 2);
+    assert_eq!(points[0]["condition"], condition);
+    assert_eq!(points[0]["hit_count"], 1);
+    assert_eq!(points[0]["armed"], true);
+}
+
+#[test]
+fn mvs_pc_condition_tracks_slot_and_p_window_at_the_bios_loop() {
+    let mut server = open_cart(two_slot(
+        Some(ProtectionKind::None),
+        &[0x33fc, 1, 0x002f, 0xfff0],
+    ));
+    let point = call(&mut server, "breakpoint.create", json!({
+        "cpu": "m68k", "address": "0xc00118",
+        "condition": "slot == 1 && !q1 && p_bank == 1 && p_bank_base == $200000 && z80_bank0 == 27"
+    })).unwrap();
+    let run = call(&mut server, "run.step_frames", json!({"frames": 1})).unwrap();
+    assert_eq!(run["breakpoint_hit"]["handle"], point["handle"]);
+    assert_eq!(run["breakpoint_hit"]["pc"], 0xc0_0118);
+    assert_eq!(session_view(&mut server).banks.p_bank, 1);
+}
