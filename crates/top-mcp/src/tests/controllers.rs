@@ -258,6 +258,10 @@ fn supercharger() -> A2600Session {
 }
 
 impl Host {
+    fn cd_board(&self, program: &[u16]) -> Box<dyn Machine> {
+        self.board("Mega CD", mega_cd(program), top_session::NativeSession::cut)
+    }
+
     fn board<C: CoreSession + 'static>(
         &self,
         system: &'static str,
@@ -276,7 +280,8 @@ impl Host {
 impl Opener for Host {
     fn open(&mut self, request: &LoadRequest) -> Result<Box<dyn Machine>> {
         Ok(match request.system.as_deref().unwrap() {
-            "mcd" => self.board("Mega CD", mega_cd(), top_session::NativeSession::cut),
+            "mcd" => self.cd_board(MCD_PROGRAM),
+            "mcd-split" => self.cd_board(&split_program()),
             "a26" => {
                 let mut blank = vec![2; 4096];
                 blank[0xffc..0xffe].copy_from_slice(&0xf000_u16.to_le_bytes());
@@ -504,16 +509,49 @@ fn dreamcast_pad_uses_the_declared_buttons_and_centres_the_stick() {
     );
 }
 
-fn mega_cd() -> top_session::NativeSession<top_core::MdCd> {
+// Write work RAM and upper 2M Word RAM, then read the latter through a mirror.
+const MCD_PROGRAM: &[u16] = &[
+    0x33fc, 0x1234, 0x00ff, 0x0100, 0x33fc, 0x5678, 0x0022, 4, 0x3039, 0x0026, 4, 0x4e72, 0x2700,
+];
+
+fn split_program() -> Vec<u16> {
+    // Execute RTS in 2M to supply a flat window for this same producer and image.
+    let mut code = vec![
+        0x33fc, 0x4e75, 0x0020, 0x0080, 0x4eb9, 0x0020, 0x0080, // 2M RTS
+        0x33fc, 0x303c, 0x0020, 0x0200, // bank 0: MOVE.W #$1234,D0
+        0x33fc, 0xbeef, 0x0020, 0x0202, // bank 1: wrong extension
+        0x33fc, 0x1234, 0x0020, 0x0204, // bank 0: real extension
+        0x33fc, 0x4e75, 0x0020, 0x0208, // bank 0: RTS
+    ];
+    // Upload Sub reset vectors and switch to split mode with Main on bank 0.
+    let sub = [0x13fc, 4, 0x00ff, 0x8003, 0x11fc, 1, 0x800f, 0x4e72, 0x2700];
+    let upload = (0u16..)
+        .step_by(2)
+        .zip([7, 0xfff0, 0, 0x0100])
+        .chain((0x100u16..).step_by(2).zip(sub));
+    for (offset, word) in upload {
+        code.extend([0x33fc, word, 2, offset]);
+    }
+    code.extend([
+        0x13fc, 1, 0x00a1, 0x2001, // release Sub
+        0x4a39, 0x00a1, 0x200f, 0x67f8, // wait for Sub
+        0x4eb9, 0x0020, 0x0100, // JSR into packed Word RAM
+        0x4e72, 0x2700,
+    ]);
+    code
+}
+
+fn mega_cd(program: &[u16]) -> top_session::NativeSession<top_core::MdCd> {
     use top_core::{
         Board as MdBoard, CdBios, CdBiosStatus, CdModel, CdRegion, MdOptions, Mode2Config, System,
         WordRamProfile,
     };
     let mut bios = vec![0; top_core::CD_BIOS_LEN];
     bios[..8].copy_from_slice(&[0, 0xff, 0xff, 0xf0, 0, 0, 2, 0]);
-    // MOVE.W #$1234,$FF0100.L followed by STOP #$2700.
-    bios[0x200..0x20c]
-        .copy_from_slice(&[0x33, 0xfc, 0x12, 0x34, 0, 0xff, 1, 0, 0x4e, 0x72, 0x27, 0]);
+    bios[0x70..0x72].fill(0xff);
+    for (bytes, word) in bios[0x200..].chunks_exact_mut(2).zip(program) {
+        bytes.copy_from_slice(&word.to_be_bytes());
+    }
     let system = System::power_on_mode2(
         Mode2Config {
             board: MdBoard::EARLY_NTSC,
@@ -543,9 +581,31 @@ fn mega_cd_exports_the_same_physical_cut_after_stop_and_resume() {
     call(&mut server, "cdl.start", json!({})).unwrap();
     call(&mut server, "run.step_frames", json!({"frames": 1})).unwrap();
     let live = call(&mut server, "cdl.get", json!({"version": 2})).unwrap();
-    assert_eq!(live["snapshot"]["producers"].as_array().unwrap().len(), 3);
+    assert_eq!(live["snapshot"]["producers"].as_array().unwrap().len(), 5);
+    let writer = call(
+        &mut server,
+        "memory.last_writer",
+        json!({
+            "memory": "Word RAM (physical)", "address": "0x20005"
+        }),
+    )
+    .unwrap();
+    assert_eq!(writer["source"], "Main 68000");
+    assert_eq!(writer["pc"], 0x208);
+    assert_eq!(writer["value"], 0x78);
+    let high = &writer["nibbles"][0];
+    assert_eq!(high, &writer["nibbles"][1]);
+    assert_eq!(high["mode"], "2M");
+    assert_eq!(high["view"], "linear");
+    assert_eq!(high["logical"], 0x22_0005);
+    assert_eq!(high["physical"], 0x2_0005);
     let ranges = live["ranges"].as_array().unwrap();
-    for (store, kind, start) in [(9, "opcode", "512"), (3, "write", "256")] {
+    for (store, kind, start) in [
+        (9, "opcode", "512"),
+        (3, "write", "256"),
+        (14, "write", "131076"),
+        (14, "read", "131076"),
+    ] {
         assert!(ranges.iter().any(|row| row["location"]["store"] == store
             && row["location"]["start"] == start
             && row["kind"] == kind));
@@ -559,6 +619,45 @@ fn mega_cd_exports_the_same_physical_cut_after_stop_and_resume() {
     let graph = call(&mut server, "disasm.export", json!({"version": 2})).unwrap();
     assert_eq!(graph["snapshot"], live["snapshot"]);
     assert!(!graph["regions"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn mega_cd_split_opcodes_cannot_borrow_a_linear_word_ram_window() {
+    let (mut server, _) = open("mcd-split");
+    call(&mut server, "cdl.start", json!({})).unwrap();
+    call(&mut server, "run.step_frames", json!({"frames": 1})).unwrap();
+    call(&mut server, "cdl.stop", json!({})).unwrap();
+    let args = json!({"version": 2, "filter": {"producer": 1, "store": 14}});
+    let cdl = call(&mut server, "cdl.get", args.clone()).unwrap();
+    let ranges = cdl["ranges"].as_array().unwrap();
+    for (kind, start) in [
+        ("opcode", "512"),
+        ("operand", "513"),
+        ("operand", "516"),
+        ("operand", "517"),
+    ] {
+        assert!(ranges.iter().any(|row| row["kind"] == kind
+            && row["location"]["start"] == start
+            && row["location"].get("logical").is_none()));
+    }
+    let summary = call(&mut server, "disasm.analyze", args.clone()).unwrap();
+    assert_eq!(summary["stats"]["instructions_decoded"], 1);
+    assert!(
+        summary["losses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|loss| loss["reason"] == "unsupported"
+                && loss["unit"] == "region"
+                && loss["count"] == "2")
+    );
+    let graph = call(&mut server, "disasm.export", args).unwrap();
+    let regions = graph["regions"].as_array().unwrap();
+    for (start, text) in [("128", "RTS"), ("512", "303c"), ("516", "1234")] {
+        assert!(regions.iter().any(|row| row["kind"] == "code"
+            && row["location"]["start"] == start
+            && row["text"] == text));
+    }
 }
 
 #[test]

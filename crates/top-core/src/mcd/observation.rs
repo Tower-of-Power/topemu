@@ -9,7 +9,7 @@ use top_bus::{
 };
 use top_time::{DomainTimebase, Time, Timebase};
 
-use super::MegaCdUnit;
+use super::{MegaCdUnit, gate::Port, word::Mode};
 use crate::run::ObservationBank;
 use crate::x32cd::ids;
 use crate::{AuditDeclaration, AuditError, Exec, Execution, MasterCounters, Resource, Storage};
@@ -188,20 +188,41 @@ impl<X: Exec> CdEvents<'_, '_, X> {
         if !X::OBSERVED || !X::Obs::ENABLED || !X::Obs::PHYSICAL_EVIDENCE {
             return;
         }
-        let Some(obs) = self
-            .0
-            .exec
-            .observer()
-            .filter(|o| o.wants_physical_evidence())
-        else {
+        let req = *cross.cycle.req();
+        let Some(obs) = self.0.exec.observer().filter(|o| {
+            o.wants_physical_evidence()
+                || req.kind.is_write()
+                    && cd.config.boot.word_ram(cross.address)
+                    && o.wants_mcd_writers()
+        }) else {
             return;
         };
-        let req = *cross.cycle.req();
         if req.master > 1 {
             return;
         }
         let address = cross.address;
         let boot = cd.config.boot;
+        if boot.word_ram(address) {
+            let mode = cross.word;
+            let (view, lanes) = mode.observed(
+                Port::Main,
+                &CycleReq {
+                    addr: address,
+                    ..req
+                },
+                value,
+            );
+            obs.mcd_word(&mcd::WordAccess {
+                req,
+                at: Time::md(at),
+                data: bus_data(&req, address, value),
+                view,
+                bank: mode.bank(Port::Main),
+                priority: mode.stamp_priority(),
+                lanes,
+            });
+            return;
+        }
         let lanes = if boot.is_bios_aperture(address) && address & 2 == 0 && !req.kind.is_write() {
             [
                 Byte::Storage(mcd::BIOS, 0x70 + (address & 1)),
@@ -219,19 +240,13 @@ impl<X: Exec> CdEvents<'_, '_, X> {
                 Byte::Storage(mcd::PRG, first + 1),
             ]
         } else {
-            // Gate registers and Word RAM have no plane in this capture.
+            // Gate registers have no storage plane.
             if req.kind == CycleKind::Fetch && req.master == 0 {
                 obs.md_origin(MdOrigin::OtherFetch);
             }
             return;
         };
-        let data = if req.kind.is_write() {
-            req.data
-        } else if req.size == Size::Byte {
-            u32::from(value.to_be_bytes()[(address & 1) as usize])
-        } else {
-            u32::from(value)
-        };
+        let data = bus_data(&req, address, value);
         obs.md_origin(MdOrigin::Cartridge {
             req,
             at,
@@ -247,6 +262,7 @@ impl<X: Exec> CdEvents<'_, '_, X> {
         req: &CycleReq,
         at: u64,
         data: u32,
+        word_sample: Option<u16>,
     ) {
         if !X::OBSERVED
             || !X::Obs::ENABLED
@@ -255,14 +271,29 @@ impl<X: Exec> CdEvents<'_, '_, X> {
         {
             return;
         }
-        let Some(obs) = self
-            .0
-            .exec
-            .observer()
-            .filter(|o| o.wants_physical_evidence())
-        else {
+        let Some(obs) = self.0.exec.observer().filter(|o| {
+            o.wants_physical_evidence()
+                || word_sample.is_some() && req.kind.is_write() && o.wants_mcd_writers()
+        }) else {
             return;
         };
+        if let Some(old) = word_sample {
+            let mode = island.lines.word_mode;
+            let (view, lanes) = mode.observed(Port::Sub, req, old);
+            obs.mcd_word(&mcd::WordAccess {
+                req: CycleReq {
+                    master: super::sub::SUB_ACTIVITY,
+                    ..*req
+                },
+                at: super::cd(at),
+                data: if req.kind.is_write() { req.data } else { data },
+                view,
+                bank: mode.bank(Port::Sub),
+                priority: mode.stamp_priority(),
+                lanes,
+            });
+            return;
+        }
         let address = req.addr & 0xf_ffff;
         let write = req.kind.is_write();
         let miss = if write {
@@ -299,6 +330,70 @@ impl<X: Exec> CdEvents<'_, '_, X> {
             at,
             data: if write { req.data } else { data },
             status: CycleStatus::Ok,
+            lanes,
+        });
+    }
+
+    pub(super) fn cdc_apply(&mut self, mode: Mode, storage: Storage, effect: &Apply) {
+        if storage == Storage::CdWordRam {
+            self.word_device(
+                mode,
+                CycleReq {
+                    master: super::CDC_DMA,
+                    addr: effect.addr,
+                    data: effect.written,
+                    kind: CycleKind::Write,
+                    size: Size::Word,
+                    ..CycleReq::default()
+                },
+                effect.at.edge,
+                u16::MAX,
+            );
+            if self.combined() {
+                let address = effect.addr as usize;
+                let [_, _, hi, lo] = effect.written.to_be_bytes();
+                self.word_write(effect, [(address, hi), (address + 1, lo)]);
+                return;
+            }
+        }
+        self.apply(storage, effect);
+    }
+
+    /// Device addresses are already in physical 2M order. A stamp store
+    /// can leave either byte, or even three of its four pixels, untouched.
+    pub(super) fn word_device(&mut self, mode: Mode, req: CycleReq, edge: u64, mask: u16) {
+        if !X::OBSERVED || !X::Obs::ENABLED || !X::Obs::PHYSICAL_EVIDENCE {
+            return;
+        }
+        let Some(obs) = self.0.exec.observer().filter(|o| {
+            o.wants_physical_evidence() || req.kind.is_write() && o.wants_mcd_writers()
+        }) else {
+            return;
+        };
+        let [_, _, hi, lo] = req.data.to_be_bytes();
+        let masks = mask.to_be_bytes();
+        let lanes = core::array::from_fn(|i| {
+            (masks[i] != 0).then_some(mcd::WordLane {
+                offset: req.addr + u32::from(i != 0),
+                mask: masks[i],
+                packed: [hi, lo][i],
+            })
+        });
+        let view = if req.master == super::CDC_DMA {
+            mcd::WordView::Dma
+        } else {
+            mcd::WordView::Stamp
+        };
+        obs.mcd_word(&mcd::WordAccess {
+            req: CycleReq {
+                master: ids::LocalMaster::Mc(req.master).combined().id(),
+                ..req
+            },
+            at: super::cd(edge),
+            data: req.data,
+            view,
+            bank: mode.bank(Port::Sub),
+            priority: mode.stamp_priority(),
             lanes,
         });
     }
@@ -343,6 +438,16 @@ impl<X: Exec> CdEvents<'_, '_, X> {
         self.0.probe_second(*event, commit, |through| {
             Time::md(time.align_after(&super::MD, through))
         });
+    }
+}
+
+fn bus_data(req: &CycleReq, address: u32, value: u16) -> u32 {
+    if req.kind.is_write() {
+        req.data
+    } else if req.size == Size::Byte {
+        u32::from(value.to_be_bytes()[(address & 1) as usize])
+    } else {
+        u32::from(value)
     }
 }
 

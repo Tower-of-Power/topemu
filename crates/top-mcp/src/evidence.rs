@@ -1558,7 +1558,13 @@ fn prefix_observed_claims(prefix: &Prefix) -> Vec<ObservedClaim> {
         for start in span.start..span.end {
             let position = u64::from(record.part.byte) + (start - span.start);
             let kind = match record.kind {
-                EvidenceKind::Instruction { .. } if position == 0 => ObservedClaimKind::Opcode,
+                EvidenceKind::Instruction { .. } if position == 0 => {
+                    if origin.mapping_revision.is_some() {
+                        ObservedClaimKind::Opcode
+                    } else {
+                        ObservedClaimKind::PhysicalOpcode
+                    }
+                }
                 EvidenceKind::Instruction { .. } => ObservedClaimKind::Operand,
                 EvidenceKind::Cycle { kind, .. } if kind.is_write() => ObservedClaimKind::DataWrite,
                 EvidenceKind::Cycle {

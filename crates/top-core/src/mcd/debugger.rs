@@ -158,17 +158,15 @@ impl System<MdCd> {
         )
     }
 
-    /// Byte offset in physical Word RAM, independent of the current bank and owner.
+    /// Physical Word RAM in 2M order, independent of the current bank and owner.
+    #[must_use]
+    pub fn debug_word_ram(&self) -> &[u8] {
+        self.machine().expansion.island.debug_word_ram()
+    }
+
     #[must_use]
     pub fn debug_word_byte(&self, offset: usize) -> Option<u8> {
-        self.machine()
-            .expansion
-            .island
-            .c
-            .word
-            .bytes()
-            .get(offset)
-            .copied()
+        self.debug_word_ram().get(offset).copied()
     }
 
     /// First MD tick at or after an instant of any CPU.
