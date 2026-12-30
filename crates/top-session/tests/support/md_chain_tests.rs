@@ -12,6 +12,8 @@ use top_host_api::{
 /// First copy, and the write that reuses its buffer.
 const COPY: u32 = 0x100;
 const REUSE: u32 = 0x15c;
+/// One NTSC field in Mega Drive ticks, three to a master clock.
+const FIELD: u64 = 3 * 3420 * 262;
 
 fn rom() -> Vec<u8> {
     let mut rom = fixture::header();
@@ -231,7 +233,7 @@ fn a_scheduled_reset_restarts_a_running_capture_when_it_fires() {
     let before = session.md_transfer_chains(&video).unwrap();
     check(&before);
     // In the middle of the field after the next one.
-    let at = Time::md(session.cut().edge + 1_300_000);
+    let at = Time::md(session.cut().edge + FIELD * 3 / 2);
     session
         .push_event(HostEvent {
             at: Some(at),

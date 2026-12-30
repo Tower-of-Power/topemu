@@ -1618,6 +1618,9 @@ fn only_retained_fields_and_one_reset_period_make_up_a_history() {
 #[test]
 fn a_scheduled_reset_restarts_a_running_history_when_it_fires() {
     use top_host_api::{HostEvent, HostEventKind, MdChainQuery, MdProbeExt, ResetKind};
+    /// One NTSC field in Mega Drive ticks, three to a master clock.
+    const FIELD: u64 = 3 * 3420 * 262;
+
     let query = MdChainQuery::default();
     let mut session = stops::serial(
         &dma_fixture::copying_cartridge(),
@@ -1630,7 +1633,7 @@ fn a_scheduled_reset_restarts_a_running_history_when_it_fires() {
     let before = session.md_transfer_chains(&query).unwrap();
     assert!(before.transfers > 0);
     // In the middle of the field after the next one.
-    let at = Time::md(session.cut().edge + 1_300_000);
+    let at = Time::md(session.cut().edge + FIELD * 3 / 2);
     session
         .push_event(HostEvent {
             at: Some(at),

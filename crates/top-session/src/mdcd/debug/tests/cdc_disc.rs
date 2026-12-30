@@ -10,6 +10,9 @@ use top_host_api::{
 
 type Session = NativeSession<MdCd>;
 
+/// One NTSC field in Mega Drive ticks, three to a master clock.
+const FIELD: u64 = 3 * 3420 * 262;
+
 fn disc() -> Session {
     MdSettings::default()
         .load_disc_set(
@@ -276,7 +279,7 @@ fn a_scheduled_reset_restarts_running_chains_when_it_fires() {
     assert!(run(&mut session).is_none());
     let before = chains(&session);
     // In the middle of the field after the next one.
-    let at = Time::md(session.system.next_md_tick().edge + 1_300_000);
+    let at = Time::md(session.system.next_md_tick().edge + FIELD * 3 / 2);
     session
         .push_event(HostEvent {
             at: Some(at),
