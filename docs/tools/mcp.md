@@ -2471,11 +2471,15 @@ cartridges, Mega CD, 32X and Exact 32X CD. Select a store from the snapshot:
 
 | Store | Unit | Source dialects |
 |---|---|---|
-| 2 | Cartridge program, linear or banked | 68000 |
+| 2 | Cartridge program, linear or banked | 68000, and SH-2 on 32X |
 | 3 | Work RAM | 68000 |
 | 4 | Sound RAM with the Z80 driver | Z80 |
 | 9, 10 | Mega CD BIOS and Sub PRG RAM (with or without a 32X) | 68000 |
 | 14 | Mega CD physical Word RAM | 68000 |
+| 9 (32X), 15 (32X CD) | 32X SDRAM | SH-2 |
+| 14, 15 (32X), 20, 21 (32X CD) | Master and Slave SH-2 boot ROM | SH-2 |
+
+Store numbers depend on the machine, so check the names in the snapshot.
 
 With only `store`, the unit is the whole image at the cut. Add a `generation`
 from `mcd.overlays` to export the bytes of that installation alone,
@@ -2505,10 +2509,16 @@ a single instruction or operand. Its unit starts at offset zero.
   A comment in the first span counts names left out by a limit. Loading or
   clearing names invalidates pagination cursors.
 - Dense names split a span before it exceeds 256 labels.
-- Code of the SH-2 and of the SVP's SSP1601 keeps its span kind and producer
-  where one CPU ran it at one address. The cached and cache-through views of
-  the same SDRAM are two addresses, so code run through both is `raw_fallback`.
-  The 68000 and Z80 dialects write it as literal bytes with an
+- The Master and Slave SH-2 are two producers. Their labels look like
+  `MASTER_PC_000008` and `SLAVE_PC_26000200`, with the address that the CPU
+  used. Add `producer` or `cpu` to the filter to keep the code of one CPU. A
+  byte that both ran is still `raw_fallback`.
+- The cached (`$06000000`) and cache-through (`$26000000`) views of SDRAM are
+  two addresses of the same bytes. Code run through one view has that address.
+  Code run through both is `raw_fallback`.
+- Code of the SVP's SSP1601 keeps its span kind and producer where it ran at
+  one address. No dialect decodes it.
+- A dialect writes the code of every other processor as literal data with an
   `unmatched_producer` loss.
 
 ##### Mega Drive starter project for `sega2asm`
@@ -2664,35 +2674,50 @@ loss:
 ##### Byte-exact GNU `as` source (`topemu.gnu_as/1`)
 
 `format: "gnu_as"` writes the same units for
-[GNU Binutils](https://sourceware.org/binutils/docs/as/). The `dialect` is
-`m68k_elf_as`, for `m68k-elf-as` or another ELF target such as
-`m68k-linux-gnu-as`. Selection, digests, losses, paging, `path` and the size
-limits are the same as for vasm.
+[GNU Binutils](https://sourceware.org/binutils/docs/as/). Selection, digests,
+losses, paging, `path` and the size limits are the same as for vasm. Choose the
+`dialect` by processor:
+
+- `m68k_elf_as` is the 68000, for `m68k-elf-as` or another ELF target such as
+  `m68k-linux-gnu-as`.
+- `sh_elf_as` is the big-endian SH-2 of the 32X, for `sh-elf-as`.
 
 ```json
 {"version":2,"format":"gnu_as","dialect":"m68k_elf_as","filter":{"store":2},"path":"/tmp/main.s"}
 {"version":2,"format":"gnu_as","dialect":"m68k_elf_as","filter":{"store":3,"generation":"1048577"}}
+{"version":2,"format":"gnu_as","dialect":"sh_elf_as","filter":{"store":14},"path":"/tmp/master.s"}
+{"version":2,"format":"gnu_as","dialect":"sh_elf_as","filter":{"store":2,"producer":4}}
 ```
 
 Assemble a complete source file, then compare the binary with the manifest
-of the same unit (tested with Binutils 2.44 and 2.47):
+of the same unit (68000 tested with Binutils 2.44 and 2.47, SH-2 with 2.44):
 
 ```sh
 m68k-elf-as -m68000 -o /tmp/main.o /tmp/main.s
 m68k-elf-objcopy -O binary /tmp/main.o /tmp/main.bin
+sh-elf-as -big -isa=sh2 -o /tmp/master.o /tmp/master.s
+sh-elf-objcopy -O binary /tmp/master.o /tmp/master.bin
 ```
 
-- The source starts with `.arch 68000`, `.text` and `.org 0`. No statement
-  refers to a symbol, so no linker is needed.
-- Instructions are lower case, as in `move.w 0x00A11100:l,%d0`. Registers have
-  the `%` prefix, numbers start with `0x`, and an absolute address ends in
-  `:w` or `:l`. Comments start with `|`.
-- Literal code uses `.word` at even offsets and `.byte` elsewhere. Typed data
-  uses `.word` and `.long` where it is intact and at an even offset.
+- The source starts with `.arch 68000` or `.big`, then `.text` and `.org 0`. No
+  statement refers to a symbol, so no linker is needed.
+- 68000 instructions are lower case, as in `move.w 0x00A11100:l,%d0`.
+  Registers have the `%` prefix, numbers start with `0x`, and an absolute
+  address ends in `:w` or `:l`. Comments start with `|`.
+- SH-2 instructions look like `mov.w r0,@(2,r1)`, with decimal immediates and
+  displacements in bytes. Comments start with `!`.
+- `.word` holds complete words at even offsets. Literal code uses it when the
+  fragment has an even length. A fragment that starts at an odd offset or has
+  an odd length uses `.byte`.
+- Typed data uses `.word` and `.long` where every value is complete and at an
+  even offset, and `.byte` elsewhere. `sh-elf-as` rejects a misaligned `.long`,
+  so `sh_elf_as` also needs an offset that is a multiple of four for it.
 
-The checks that vasm code goes through come first. These encodings also stay
-literal, with the text in a comment and an `unverified_encoding` loss, because
-GNU `as` would relax, rewrite or reject them:
+The checks that vasm code goes through come first. An encoding that is not
+proven to survive the assembler then stays literal, with the text in a comment
+and an `unverified_encoding` loss.
+
+GNU `as` would relax, rewrite or reject these 68000 encodings:
 
 - Branches and other PC-relative operands, zero displacements such as
   `(0,A0)`, set bits that the CPU ignores in an index extension or a byte
@@ -2702,7 +2727,19 @@ GNU `as` would relax, rewrite or reject them:
 - `MOVE.L` of an immediate from -128 to 127 to a data register, which becomes
   `MOVEQ`.
 
-Code of the Z80, SH-2 and SSP1601 is literal with an `unmatched_producer` loss.
+These SH-2 encodings stay literal:
+
+- `MOV.W` and `MOV.L` from `@(disp,PC)`, `MOVA`, `BT`, `BF`, `BT/S`, `BF/S`,
+  `BRA` and `BSR`. They hold a distance from the PC, and the source starts at
+  offset zero, not at the PC.
+- Opcodes that the SH-2 does not define, including those of later SH
+  processors. Their comment shows `.word` and the value.
+
+Every other SH-2 opcode is spelled out, `BRAF` and `BSRF` included.
+
+`m68k_elf_as` writes SH-2 code as literal data and `sh_elf_as` does the same
+with 68000 code. Both do so with the Z80 and the SSP1601. Each of these spans
+has an `unmatched_producer` loss.
 
 ## Scripts
 

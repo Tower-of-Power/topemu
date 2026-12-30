@@ -6,6 +6,7 @@
 
 use top_host_api::evidence::{ProducerId, StoreId};
 use top_probe::{
+    analyze::Isa,
     layout::{AttachedComment, AttachedLabel, SourceLayout, SpanKind, SpanSpec, StoreIdentity},
     listing::Cpu,
     neogeo::{self, Bases, Board},
@@ -201,6 +202,7 @@ impl Unit<'_> {
     ) -> Result<Vec<SpanSpec>> {
         let mut spans = placement.split(partition);
         let cpu = super::cpu(self.producer).ok_or_else(invalid_filter)?;
+        let isa = if cpu == Cpu::Z80 { Isa::Z80 } else { Isa::M68k };
         for span in &mut spans {
             if board == Board::Cd {
                 span.logical_start = Some(self.base + span.start);
@@ -209,7 +211,7 @@ impl Unit<'_> {
                 let start = usize::try_from(span.start).map_err(|_| invalid_filter())?;
                 let end = usize::try_from(span.end).map_err(|_| invalid_filter())?;
                 let bytes = self.bytes.get(start..end).ok_or_else(invalid_filter)?;
-                if let Some(pc) = placement.instruction(span, cpu, bytes) {
+                if let Some(pc) = placement.instruction(span, isa, bytes) {
                     span.logical_start = Some(u64::from(pc));
                     annotate(board, cpu, pc, bytes, span);
                 } else {

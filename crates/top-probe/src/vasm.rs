@@ -12,7 +12,8 @@
 //! comment unless the syntax proves that it assembles to the same bytes. The
 //! vasm dialects accept whole encodings of fixed opcodes only. The `asl`
 //! submodule holds the profiles of Macro Assembler AS and the `gnu` submodule
-//! those of GNU `as`. Their 68000 profiles share the rules in `m68k`.
+//! those of GNU `as`, for the 68000 and the SH-2. The 68000 profiles of both
+//! share the rules in `m68k`.
 //! Rows cover one instruction or up to 16 data bytes, never cross a span,
 //! and carry their placement even when the source needs several lines.
 
@@ -21,9 +22,8 @@ use core::fmt::Write;
 use top_host_api::evidence::{ProducerDescriptor, ProducerKind};
 
 use crate::{
-    analyze::Isa,
+    analyze::{Decoded, Isa},
     layout::{DataType, LayoutError, PlacedSpan, SourceLayout, SpanKind},
-    listing::{self, ListingRow},
 };
 
 mod asl;
@@ -37,6 +37,7 @@ pub enum Dialect {
     AslM68k,
     AslZ80,
     GnuM68k,
+    GnuSh2,
 }
 
 /// One data directive and its notation for a hexadecimal value.
@@ -71,6 +72,8 @@ struct Syntax {
     /// Big-endian units for aligned typed data.
     word: Option<Data>,
     long: Option<Data>,
+    /// `long` is an error at an offset that is not a multiple of four.
+    aligned_long: bool,
     /// Write literal code as words where it is aligned.
     code_words: bool,
     /// Longest unit the target address space holds.
@@ -79,7 +82,7 @@ struct Syntax {
     encode: Encode,
 }
 
-type Encode = fn(&ListingRow<'_>) -> Option<Cow<'static, str>>;
+type Encode = fn(&Decoded<'_>) -> Option<Cow<'static, str>>;
 
 const MOT: Syntax = Syntax {
     name: "vasmm68k_mot",
@@ -90,6 +93,7 @@ const MOT: Syntax = Syntax {
     byte: Data::new("dc.b", "$", ""),
     word: Some(Data::new("dc.w", "$", "")),
     long: Some(Data::new("dc.l", "$", "")),
+    aligned_long: false,
     code_words: false,
     max_image: None,
     encode: |row| {
@@ -115,6 +119,7 @@ const STD: Syntax = Syntax {
     byte: Data::new("db", "0x", ""),
     word: None,
     long: None,
+    aligned_long: false,
     code_words: false,
     max_image: None,
     encode: |row| {
@@ -130,12 +135,13 @@ const STD: Syntax = Syntax {
 };
 
 impl Dialect {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::M68kMot,
         Self::Z80Std,
         Self::AslM68k,
         Self::AslZ80,
         Self::GnuM68k,
+        Self::GnuSh2,
     ];
 
     const fn syntax(self) -> &'static Syntax {
@@ -145,6 +151,7 @@ impl Dialect {
             Self::AslM68k => &asl::M68K,
             Self::AslZ80 => &asl::Z80,
             Self::GnuM68k => &gnu::M68K,
+            Self::GnuSh2 => &gnu::SH2,
         }
     }
 
@@ -294,16 +301,12 @@ impl<'a> Source<'a> {
                 comment = Some("unmatched producer".into());
             }
             SpanKind::Code => {
-                let decoded = self
-                    .dialect
-                    .isa()
-                    .listing_cpu()
-                    .and_then(|cpu| listing::decode(cpu, u32::try_from(start).unwrap(), bytes));
-                if let Some(decoded) = decoded {
+                let isa = self.dialect.isa();
+                if let Some(decoded) = isa.decode(u32::try_from(start).unwrap(), bytes) {
                     row.end = start + decoded.bytes.len() as u64;
                     row.fallback = Some(if next_annotation(span, start) < row.end {
                         Fallback::InteriorAnnotation
-                    } else if start % self.dialect.isa().alignment() != 0 {
+                    } else if start % isa.alignment() != 0 {
                         Fallback::OddAddress
                     } else if let Some(op) = (syntax.encode)(&decoded) {
                         annotations(&mut row.source, syntax, span, start);
@@ -317,7 +320,7 @@ impl<'a> Source<'a> {
                     // A chain of DD/FD prefixes can exceed the decode window.
                     // Leave the last index prefix and its operands together so
                     // a prefixed opcode never becomes a standalone mnemonic.
-                    if self.dialect.isa() == Isa::Z80 && end < span.end() {
+                    if isa == Isa::Z80 && end < span.end() {
                         row.end -= 4;
                     }
                     row.fallback = Some(Fallback::Undecoded);
@@ -383,7 +386,11 @@ fn directive(out: &mut String, syntax: &Syntax, span: &PlacedSpan, at: u64, byte
         at & 1 == 0 && bytes.len() % width == 0 && (at - span.start()) % width as u64 == 0
     };
     let (unit, width) = match (span.data_type(), syntax.word, syntax.long) {
-        (Some(DataType::Long), _, Some(long)) if fits(4) => (long, 4),
+        (Some(DataType::Long), _, Some(long))
+            if fits(4) && (!syntax.aligned_long || at % 4 == 0) =>
+        {
+            (long, 4)
+        }
         (Some(DataType::Word), Some(word), _) if fits(2) => (word, 2),
         (_, Some(word), _) if syntax.code_words && span.kind() == SpanKind::Code && fits(2) => {
             (word, 2)

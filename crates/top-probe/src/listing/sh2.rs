@@ -136,6 +136,23 @@ pub fn instruction(pc: u32, word: u16) -> String {
     format_instruction(word, op, branch_address(pc, word, op))
 }
 
+/// Whether the operand is a distance from the PC. BRAF and BSRF take theirs
+/// from a register, so their text holds at any address.
+pub(crate) fn pc_relative(word: u16) -> bool {
+    matches!(
+        decode(word),
+        Instruction::LoadPcW
+            | Instruction::LoadPcL
+            | Instruction::Mova
+            | Instruction::Bt
+            | Instruction::Bf
+            | Instruction::Bts
+            | Instruction::Bfs
+            | Instruction::Bra
+            | Instruction::Bsr
+    )
+}
+
 #[allow(clippy::too_many_lines)]
 fn format_instruction(word: u16, op: Instruction, branch: Option<u32>) -> String {
     let n = (word >> 8) & 15;

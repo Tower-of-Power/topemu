@@ -15,13 +15,14 @@
 //! 3. The upload and the checksum loop also touch code bytes. At an executed
 //!    byte only the execution counts.
 //! 4. A code span joins whole observed instructions at consecutive PCs.
-//!    Code without this proof becomes a raw span. Code of the SH-2 and the
-//!    SSP1601 keeps its kind and its producer for a later profile, as long as
-//!    one CPU ran each byte at one address.
+//!    Code without this proof becomes a raw span. The proof covers the 68000,
+//!    the Z80 and the SH-2. Code of the SSP1601 has no such decoder. It keeps
+//!    its kind and its producer, as long as one CPU ran each byte at one
+//!    address.
 //! 5. A byte that two CPUs ran, or that one CPU ran at two addresses, stays
-//!    raw for every instruction set. The cached and cache-through views of
-//!    SDRAM are two addresses. Split and cell views of Word RAM have no linear
-//!    mapping, so their code also stays raw.
+//!    raw for every instruction set, also with one CPU selected. The cached
+//!    and cache-through views of SDRAM are two addresses. Split and cell
+//!    views of Word RAM have no linear mapping, so their code also stays raw.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -402,11 +403,11 @@ impl<'a> Unit<'a> {
         let ProducerKind::Cpu { isa } = producer.kind else {
             return Ok(());
         };
-        let Some(listing) = Isa::from_name(isa).and_then(Isa::listing_cpu) else {
+        let Some(isa) = Isa::from_name(isa) else {
             return Ok(());
         };
         let bytes = self.slice(span.start, span.end)?;
-        let Some(pc) = placement.instruction(span, listing, bytes) else {
+        let Some(pc) = placement.instruction(span, isa, bytes) else {
             span.kind = SpanKind::RawFallback;
             span.logical_start = None;
             return Ok(());
