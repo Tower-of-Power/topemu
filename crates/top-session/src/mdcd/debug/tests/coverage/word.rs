@@ -65,6 +65,7 @@ fn sub_installs_code_and_returns_both_banks_to_main() {
         matches!(code.0.backing, EvidenceBacking::Physical(s) if s.store == WORD && s.start == base)
     );
     assert!(code.1.generation.is_some());
+    assert!(code.1.mapping_revision.is_some());
 }
 
 fn swap() -> (NativeSession<MdCd>, u32) {
@@ -140,6 +141,9 @@ fn swap_preserves_cell_and_dot_writers_and_masked_lanes() {
     let mut rejected = Vec::new();
     let mut samples = Vec::new();
     for (row, origin) in cut.view.records().iter().zip(cut.origins) {
+        if matches!(row.backing, EvidenceBacking::Physical(span) if span.store == WORD) {
+            assert_eq!(origin.mapping_revision, None);
+        }
         if row.logical != 0x8_0200 {
             continue;
         }
@@ -209,8 +213,8 @@ fn discovery_and_step_across_ret_publish_only_the_exclusive_prefix() {
     split
         .step(StepUnit::Instruction { master: SUB_68K })
         .unwrap();
-    let step = run(&mut split).expect("step across RET");
-    assert_prefix(&direct, &split, &step);
+    let after_ret = run(&mut split).expect("step across RET");
+    assert_prefix(&direct, &split, &after_ret);
     assert!(run(&mut split).is_none());
     assert_eq!(view(&direct).records(), view(&split).records());
     for offset in 0x200..0x204 {
@@ -273,6 +277,20 @@ fn cell_and_packed_fetches_follow_their_interleaved_words() {
     );
     start(&mut machine);
     assert!(run(&mut machine).is_none());
+    let cut = machine.physical_evidence().unwrap().freeze().unwrap();
+    let mut opcodes = Vec::new();
+    for (row, origin) in cut.view.records().iter().zip(cut.origins) {
+        if row.part.byte == 0
+            && matches!(row.kind, EvidenceKind::Instruction { .. })
+            && matches!(row.backing, EvidenceBacking::Physical(span) if span.store == WORD)
+        {
+            assert!(origin.generation.is_some());
+            assert_eq!(origin.mapping_revision, None);
+            opcodes.push(row.logical);
+        }
+    }
+    opcodes.sort_unstable();
+    assert_eq!(opcodes, [0x0c_0100, 0x0c_0102, 0x22_0004, 0x22_0006]);
     for (cpu, other, offset) in [(MAIN, SUB, 0x200), (SUB, MAIN, 0x202)] {
         for word in [offset, offset + 4] {
             assert_eq!(
@@ -311,6 +329,7 @@ fn dot_fetch_and_extension_each_consume_two_halves_of_one_byte() {
         };
         assert_eq!(span.store, WORD);
         assert!(origin.generation.is_some());
+        assert_eq!(origin.mapping_revision, None);
         assert_eq!(fetch.byte, row.part.byte & 1);
         bytes.push((span.start, row.data));
     }

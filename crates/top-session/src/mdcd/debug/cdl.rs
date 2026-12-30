@@ -31,7 +31,7 @@ use top_host_api::{
     evidence::{
         CycleStatus, EvidenceBacking, EvidenceCut, EvidenceImage, EvidenceKey, EvidenceKind,
         EvidenceOrigin, EvidencePlane, EvidenceRecord, EvidenceView, MAX_BYTES, MAX_RECORDS,
-        MAX_VIEW_BYTES, PhysicalEvidence, StoreDescriptor, StoreId,
+        MAX_VIEW_BYTES, PhysicalEvidence, ProducerId, StoreDescriptor, StoreId,
     },
 };
 use top_probe::listing;
@@ -124,45 +124,52 @@ struct Open {
     limit: u32,
 }
 
-// Keep a compact mask for each admitted pixel transfer. A dot fetch
-// resolves through its original key even if RET changes before decode.
-struct Pixels {
+// Keep split-view transfers and stamp masks by their original cycle key.
+// A fetch can be consumed after RET or even the mode has changed.
+struct WordMapping {
     edge: u64,
     ordinal: u32,
-    stamp: bool,
+    producer: ProducerId,
     masks: [u8; 2],
 }
 
-impl Pixels {
-    fn key(&self) -> (bool, u64, u32) {
-        (self.stamp, self.edge, self.ordinal)
+impl WordMapping {
+    fn key(&self) -> (ProducerId, u64, u32) {
+        (self.producer, self.edge, self.ordinal)
     }
 }
 
-// Reserve space for masks in the same budget as the journal. Keep the
+// Reserve space for mappings in the same budget as the journal. Keep the
 // existing headroom for shadows, marks and the dictionary.
 const LIMIT: usize = (MAX_RECORDS - 128) * size_of::<EvidenceRecord>()
-    / (size_of::<EvidenceRecord>() + size_of::<Pixels>());
+    / (size_of::<EvidenceRecord>() + size_of::<WordMapping>());
 const _: () = assert!(SparseCdl::MAX_PAYLOAD_BYTES + MAX_VIEW_BYTES <= MAX_BYTES);
 
-pub(crate) struct Mark(md::Mark, [Option<Open>; 3], usize);
+pub(crate) struct Mark(md::Mark, [Option<Open>; 3], usize, bool);
 
 pub(super) struct Run {
     config: CdlConfig,
     journal: md::Pass,
-    pixels: Vec<Pixels>,
+    mappings: Vec<WordMapping>,
+    sound_split: bool,
     open: [Option<Open>; 3],
 }
 
 impl Run {
     pub fn mark(&self) -> Mark {
-        Mark(self.journal.mark(), self.open, self.pixels.len())
+        Mark(
+            self.journal.mark(),
+            self.open,
+            self.mappings.len(),
+            self.sound_split,
+        )
     }
 
     pub fn rewind(&mut self, mark: &Mark) {
         self.journal.rewind(&mark.0);
         self.open = mark.1;
-        self.pixels.truncate(mark.2);
+        self.mappings.truncate(mark.2);
+        self.sound_split = mark.3;
     }
 
     pub fn word(&mut self, access: &WordAccess) {
@@ -183,37 +190,51 @@ impl Run {
             status: CycleStatus::Ok,
             lanes,
         });
-        if !matches!(access.view, WordView::Dot | WordView::Stamp) {
+        if matches!(access.view, WordView::Linear | WordView::Dma) {
             return;
         }
+        if req.master == 1 && !req.kind.is_write() {
+            // The bridge appends a Z80 read only when its role is known.
+            self.sound_split = true;
+        } else {
+            self.remember(before, access.lanes.map(|lane| lane.map_or(0, |l| l.mask)));
+        }
+    }
+
+    fn remember(&mut self, before: usize, masks: [u8; 2]) {
         if let Some(first) = self.journal.records().get(before) {
-            self.pixels.push(Pixels {
-                edge: access.at.edge,
-                ordinal: first.part.event.ordinal,
-                stamp: access.view == WordView::Stamp,
-                masks: access.lanes.map(|lane| lane.map_or(0, |l| l.mask)),
+            let key = first.part.event;
+            self.mappings.push(WordMapping {
+                edge: key.at.edge,
+                ordinal: key.ordinal,
+                producer: key.producer,
+                masks,
             });
         }
     }
 
-    fn mask(&self, row: &EvidenceRecord) -> u8 {
+    fn mapping_mask(&self, row: &EvidenceRecord) -> Option<u8> {
+        if !matches!(row.backing, EvidenceBacking::Physical(span) if span.store == WORD) {
+            return None;
+        }
         let part = match row.kind {
             EvidenceKind::Instruction { fetch: Some(fetch) } => fetch,
             _ => row.part,
         };
         let key = part.event;
-        if !matches!(key.producer, SUB | STAMP) {
-            return 0xff;
-        }
-        let lookup = (key.producer == STAMP, key.at.edge, key.ordinal);
-        self.pixels
-            .binary_search_by_key(&lookup, Pixels::key)
-            .map_or(0xff, |i| self.pixels[i].masks[part.byte as usize])
+        let lookup = (key.producer, key.at.edge, key.ordinal);
+        self.mappings
+            .binary_search_by_key(&lookup, WordMapping::key)
+            .ok()
+            .map(|i| self.mappings[i].masks[part.byte as usize])
     }
 
     pub fn origin(&mut self, event: MdOrigin) {
         let enabled = match event {
             MdOrigin::Cartridge { req, .. } => {
+                if req.master == 1 && !req.kind.is_write() {
+                    self.sound_split = false;
+                }
                 // Keep replacement evidence even when the issuing CPU is
                 // filtered. Device planes are independent of CPU selection.
                 req.kind.is_write()
@@ -223,7 +244,12 @@ impl Run {
             }
             _ => true,
         };
+        let before = self.journal.records().len();
+        let finish = matches!(event, MdOrigin::SoundByte | MdOrigin::SoundEnd);
         let _ = self.journal.observe(event, enabled);
+        if finish && core::mem::take(&mut self.sound_split) {
+            self.remember(before, [0xff; 2]);
+        }
     }
 
     pub fn probe(&mut self, event: &ProbeEvent) {
@@ -292,7 +318,8 @@ impl Log {
             run: Some(Box::new(Run {
                 config,
                 journal: md::Pass::empty(LIMIT),
-                pixels: Vec::with_capacity(LIMIT),
+                mappings: Vec::with_capacity(LIMIT),
+                sound_split: false,
                 open: [None; 3],
             })),
             retained_cut: system.cut(),
@@ -323,13 +350,14 @@ impl Log {
         let run = self.run.as_deref_mut().expect("stopped");
         run.open = [None; 3];
         run.journal.clear();
-        run.pixels.clear();
+        run.mappings.clear();
+        run.sound_split = false;
     }
 
     pub(super) fn retain(&mut self, system: &System<MdCd>, mut run: Box<Run>) {
         self.frozen.take();
         let cpus = run.config.cpus;
-        run.pixels.sort_unstable_by_key(Pixels::key);
+        run.mappings.sort_unstable_by_key(WordMapping::key);
         run.journal.retain_cd(system, &mut self.sparse, |producer| {
             if matches!(producer, CDC | STAMP) {
                 return true;
@@ -465,7 +493,7 @@ impl Pins {
             };
             if kind.is_write() {
                 let event = row.part.event;
-                for lane in portions(span.store, run.mask(row)) {
+                for lane in portions(span.store, run.mapping_mask(row).unwrap_or(0xff)) {
                     let last = latest
                         .entry((span.store, span.start, lane))
                         .or_insert(event);
@@ -491,7 +519,8 @@ impl Pins {
                     .iter()
                     .find(|im| im.store == span.store)
                     .expect("declared store");
-                let mask = run.mask(row);
+                let mapping = run.mapping_mask(row);
+                let mask = mapping.unwrap_or(0xff);
                 let current = journal.complete_writes(span.store)
                     && portions(span.store, mask).all(|lane| {
                         latest
@@ -508,15 +537,17 @@ impl Pins {
                 if current && u32::from(image.bytes[index] & mask) == value {
                     origin.generation = Some(image.generation);
                 }
-                // Identify the observed translation within this producer/store.
-                // A remap changes the delta even for identical instruction bytes.
+                // A split bank interleaves words, cell order swizzles them,
+                // and dot addresses expand nibbles. No linear window applies.
                 let logical = row.logical + u64::from(row.part.byte);
                 let delta = span.start.wrapping_sub(logical);
-                origin.mapping_revision = Some(if mask == 0xff {
-                    delta
-                } else {
-                    (delta & 0x00ff_ffff_ffff_ffff) | (u64::from(mask) << 56)
-                });
+                origin.mapping_revision = match mapping {
+                    None => Some(delta),
+                    Some(_) if row.part.event.producer == STAMP => {
+                        Some((delta & 0x00ff_ffff_ffff_ffff) | (u64::from(mask) << 56))
+                    }
+                    Some(_) => None,
+                };
             }
             origins.push(origin);
         }

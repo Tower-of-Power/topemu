@@ -360,8 +360,11 @@ impl Mode {
     fn dot_result(self, old: u16, data: [u8; 2]) -> (u8, [bool; 2]) {
         let before = old.to_be_bytes();
         let pixels = data.map(|byte| byte & 15);
-        let accepted = core::array::from_fn(|i| {
-            !(self.priority == 1 && before[i] != 0 || self.priority == 2 && pixels[i] == 0)
+        let accepted = core::array::from_fn(|i| match self.priority {
+            0 => true,
+            1 => before[i] == 0,
+            2 => pixels[i] != 0,
+            _ => false,
         });
         let result = |i: usize| if accepted[i] { pixels[i] } else { before[i] };
         (result(0) << 4 | result(1), accepted)
@@ -450,6 +453,13 @@ impl WordRamProfile {
 mod tests {
     use super::{Mode, Port, interleave};
     use top_state::{MemBlock, MemClass, MemId};
+
+    #[test]
+    fn reserved_dot_priority_accepts_neither_pixel() {
+        let mut mode = Mode::POWER;
+        mode.command(Port::Sub, 0x1c);
+        assert_eq!(mode.dot_result(0x0a0b, [1, 2]), (0xab, [false; 2]));
+    }
 
     #[test]
     fn peek_main_window_handles_2m_ownership_and_1m_bank_switches() {

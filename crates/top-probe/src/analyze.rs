@@ -440,6 +440,8 @@ impl MappingWindow {
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum ObservedClaimKind {
     Opcode,
+    /// Execution is known, but its mapping cannot seed linear decoding.
+    PhysicalOpcode,
     Operand,
     DataRead,
     DataWrite,
@@ -1120,6 +1122,19 @@ pub fn analyze<'a>(input: &AnalysisInput<'a>) -> AnalysisResult {
                             logical,
                         });
                     }
+                }
+                ObservedClaimKind::PhysicalOpcode => {
+                    // A window from another observation of this image could
+                    // fetch different operands. Keep the raw code claim only.
+                    if !entry.opcode
+                        && offset == claim.start
+                        && input.seed_filter.is_none_or(|f| {
+                            f.matches_point(key.producer, key.store, key.generation, offset)
+                        })
+                    {
+                        ctx.add_loss(LossReason::Unsupported, LossUnit::Region, 1);
+                    }
+                    entry.opcode = true;
                 }
                 ObservedClaimKind::Operand => entry.operand = true,
                 ObservedClaimKind::DataRead => entry.data.read = true,

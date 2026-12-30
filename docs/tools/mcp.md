@@ -1358,6 +1358,12 @@ Sub `$080000`. In 1M Main gets bank RET and Sub the opposite bank. Bank
 | Sub packed | `$0C0000–$0DFFFF` | Linear bytes within the Sub bank |
 | Sub dot | `$080000–$0BFFFF` | Even and odd addresses select the high and low nibbles of one packed byte |
 
+`disasm.analyze` can decode the linear 2M view. For 1M packed, cell and
+dot accesses, CDL v2 keeps the physical bytes without a linear logical
+alias. The snapshot reports unmapped bytes. Analysis retains the raw code
+and reports an `unsupported` region for each selected 1M opcode, even when
+the capture also contains a 2M window over those bytes.
+
 `memory.last_writer` reports the latest accepted write to the byte.
 Its `nibbles` array gives the high and low writers separately. Each records
 the source, instruction PC when known, logical address, physical offset,
