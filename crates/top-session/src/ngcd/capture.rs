@@ -18,13 +18,18 @@ use super::{Grid, debug::STORAGE};
 use crate::{
     OverlayHistory, ProvenanceRecorder, ProvenanceSlot,
     debug::neo::{NEO_M68K, NEO_M68K_SPACE, NEO_Z80, NEO_Z80_SPACE},
+    debug::neo_edges,
     evidence::{self, Fragment, Sample, Stage},
     neogeo::mapping,
 };
-use alloc::{boxed::Box, collections::VecDeque, sync::Arc, vec::Vec};
+use alloc::{borrow::Cow, boxed::Box, collections::VecDeque, sync::Arc, vec::Vec};
 use core::cell::OnceCell;
 use core::num::NonZeroU8;
-use top_core::{InputKind, ProbeEvent, Rewind, Time, ngcd::NgcdDebugMemory, observe::DecodeEvent};
+use top_core::{
+    InputKind, ProbeEvent, Rewind, Time,
+    ngcd::NgcdDebugMemory,
+    observe::{DecodeEvent, StackBoundary},
+};
 use top_host_api::{
     AddressSpace, CdlConfig, DebugError, NgcdOverlays, TraceCpuMask,
     evidence::{
@@ -141,6 +146,11 @@ const WRITES: usize = MAX_PROVENANCE_RECORDS;
 // Include the filtered freeze, generation sidecar and two CPU start indexes.
 // The immutable system ROM pin belongs to the ADR-0085 interchange budget.
 const ROWS: usize = 14_000;
+// Pay for the recorder and phase journal from the two stage allocations.
+// Other consumers retain their usual capacity when edges are off.
+const EDGE_ROWS: usize = ROWS
+    - neo_edges::BUDGET.div_ceil(size_of::<EvidenceRecord>() + size_of::<evidence::Boundary>());
+const _: () = assert!(EDGE_ROWS <= Stage::MAX_ROWS_WITH_EDGES);
 const _: () = assert!(ROWS <= Stage::MAX_ROWS);
 const _: () = assert!(
     3 * WRITES + 2 * ROWS + MAX_PROVENANCE_RECORDS + ProvenanceRecorder::MAX_PASS_TRANSFERS + 32
@@ -177,6 +187,7 @@ struct Pins {
 
 struct Journal {
     loader: loader::Loader,
+    edges: Option<neo_edges::Log>,
     images: overlays::Images,
     writers: Vec<overlays::Writer>,
     pins: OnceCell<Pins>,
@@ -189,7 +200,25 @@ struct Journal {
 }
 
 impl Journal {
-    fn new(segment: ContinuitySegment, ordinal: u64) -> Result<Self, DebugError> {
+    fn new(
+        segment: ContinuitySegment,
+        ordinal: u64,
+        cut: Time,
+        config: Option<CdlConfig>,
+    ) -> Result<Self, DebugError> {
+        let edges = config
+            .map(|cpus| {
+                neo_edges::Log::new(
+                    cpus,
+                    &PRODUCERS,
+                    Cow::Borrowed(&STORES),
+                    Cow::Borrowed(&PLANES),
+                    segment,
+                    cut,
+                )
+            })
+            .transpose()?;
+        let capacity = if edges.is_some() { EDGE_ROWS } else { ROWS };
         Ok(Self {
             loader: loader::Loader::Idle,
             images: overlays::Images::new(segment, ordinal)?,
@@ -197,7 +226,8 @@ impl Journal {
             decoder: mapping::Shadow::default(),
             missed_write: None,
             writers: Vec::with_capacity(ROWS),
-            stage: Stage::new(&PRODUCERS, &STORES, &PLANES, ROWS)?,
+            stage: Stage::new(&PRODUCERS, &STORES, &PLANES, capacity)?,
+            edges,
             writes: VecDeque::with_capacity(WRITES),
             evicted: 0,
             dropped: 0,
@@ -270,6 +300,9 @@ impl Journal {
             &self.writers,
             self.missed_write.take(),
         );
+        if let Some(log) = &mut self.edges {
+            log.retain(self.stage.staged(), Some(&self.images.origins), cut, &Grid);
+        }
         self.writers.clear();
         slot.account_evicted_prefix(self.evicted, self.writes.len())?;
         slot.begin(slot.cut(), &Grid)?
@@ -285,6 +318,7 @@ impl Journal {
 #[derive(Clone)]
 pub(crate) struct Mark {
     loader: loader::Loader,
+    edges: Option<neo_edges::Mark>,
     writers: usize,
     decoder: mapping::Shadow,
     missed_write: Option<usize>,
@@ -295,6 +329,7 @@ pub(crate) struct Mark {
 }
 
 pub(crate) struct Capture {
+    edge_config: Option<CdlConfig>,
     slot: ProvenanceSlot<'static>,
     ordinal: u64,
     provenance: bool,
@@ -311,6 +346,7 @@ impl Capture {
         Self {
             slot: ProvenanceSlot::new(view, cut).expect("validated dictionary"),
             journal: None,
+            edge_config: None,
             analysis: false,
             ordinal: 0,
             provenance: false,
@@ -327,6 +363,7 @@ impl Capture {
         self.slot.set_config(None).expect("disable capture");
         self.journal = None;
         self.analysis = false;
+        self.edge_config = None;
         self.provenance = false;
         self.access = None;
         self.stopped = None;
@@ -338,10 +375,30 @@ impl Capture {
             .recorder()
             .ok_or(DebugError::Unavailable)?
             .segment();
-        self.journal = Some(Box::new(Journal::new(segment, self.ordinal)?));
+        self.journal = Some(Box::new(Journal::new(
+            segment,
+            self.ordinal,
+            self.slot.cut(),
+            self.edge_config,
+        )?));
         self.access = Some(Arc::new(()));
         self.stopped = None;
         Ok(())
+    }
+
+    pub(super) fn configure_edges(&mut self, config: Option<CdlConfig>) {
+        self.edge_config = config;
+        if let Some(journal) = &mut self.journal {
+            journal.edges = None;
+        }
+    }
+
+    pub(super) fn edges(&self) -> Option<top_host_api::NeoGeoEdges> {
+        self.journal
+            .as_ref()?
+            .edges
+            .as_ref()
+            .map(neo_edges::Log::snapshot)
     }
 
     pub(super) fn analysis(
@@ -464,6 +521,7 @@ impl Capture {
         Some(Mark {
             loader: journal.loader,
             stage: journal.stage.mark(),
+            edges: journal.edges.as_ref().map(neo_edges::Log::mark),
             decoder: journal.decoder.clone(),
             writers: journal.writers.len(),
             missed_write: journal.missed_write,
@@ -477,6 +535,9 @@ impl Capture {
         let journal = self.journal.as_mut().unwrap();
         journal.loader = mark.loader;
         journal.stage.rewind(&mark.stage);
+        if let (Some(log), Some(cursor)) = (&mut journal.edges, mark.edges) {
+            log.rewind(cursor);
+        }
         journal.writers.truncate(mark.writers);
         journal.decoder.clone_from(&mark.decoder);
         journal.missed_write = mark.missed_write;
@@ -486,15 +547,21 @@ impl Capture {
         journal.dropped = mark.dropped;
     }
 
-    pub(crate) fn load_boundary(&mut self, event: top_core::observe::StackBoundary) {
-        if let Some(journal) = &mut self.journal {
-            journal.loader.boundary(event);
-        }
-    }
-
     pub(crate) fn load_entry(&mut self, pc: u32, a0: u32, program: &[u8]) {
         if let Some(journal) = &mut self.journal {
             journal.loader.enter(pc, a0, program);
+        }
+    }
+
+    pub(crate) fn boundary(&mut self, master: u8, event: StackBoundary) {
+        let Some(journal) = &mut self.journal else {
+            return;
+        };
+        if master == 0 {
+            journal.loader.boundary(event);
+        }
+        if let Some(log) = &mut journal.edges {
+            log.boundary(master, event, journal.stage.staged());
         }
     }
 
@@ -515,6 +582,9 @@ impl Capture {
                 || matches!(*event, ProbeEvent::Insn { pc, .. } if !(0xc0_0000..=0xcf_ffff).contains(&pc)))
         {
             journal.loader = loader::Loader::Idle;
+        }
+        if let Some(log) = &mut journal.edges {
+            log.probe(event, journal.stage.staged());
         }
         // A board reset announces only MAIN, but replaces both CPUs.
         if matches!(

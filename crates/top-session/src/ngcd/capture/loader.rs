@@ -16,7 +16,7 @@
 //!
 //! References and confidence:
 //! - Single-source: [`OpenNCD-BIOS`, `src/bios.s:239–242,1060–1123`](https://github.com/Imaha486/OpenNCD-BIOS/blob/2d8e8e8db23a6e69705ebae461b07c20186f9ff6/src/bios.s#L1060-L1123).
-//!   Retail variants and multi-file attribution remain open (U-0755).
+//!   Retail variants and multi-file attribution remain open (U-6490).
 //! - Board decode: `crates/top-core/src/ngcd/board/evidence.rs:73-98`.
 //!   The canonical slots always fetch system ROM. Stack and entry order:
 //!   `crates/top-m68000/src/engine.rs:1133-1198,1216-1234,1566-1576`.
@@ -192,7 +192,7 @@ mod tests {
                 .writer(DMA, Some(0xc0_0900), 0x400)
                 .is_some()
         };
-        capture.load_boundary(call);
+        capture.boundary(0, call);
         assert!(!named(&capture));
         let pending = capture.mark().unwrap();
         capture.load_entry(call.pc, 0x80, &ram);
@@ -208,7 +208,7 @@ mod tests {
         assert!(!named(&capture));
         capture.load_entry(call.pc, 0x80, &ram);
         assert!(named(&capture));
-        capture.load_boundary(call);
+        capture.boundary(0, call);
         capture.load_entry(call.pc, u32::MAX, &ram);
         assert!(!named(&capture));
         capture.rewind(&active);

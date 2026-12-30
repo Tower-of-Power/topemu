@@ -94,6 +94,19 @@ fn synthetic_cartridge_session(board: NeoBoard, system: &str) -> NeoGeoSession {
         sprites[60] = 0x80;
         sprites[188] = 0x80;
     }
+    if system == "neo-edges" {
+        words(
+            &mut p,
+            0x120,
+            &[
+                0x41f9, 0, 0x140, 0x4e90, // LEA $140,A0 / JSR (A0)
+                0x4e40, 0x4e72, 0x2700, // TRAP #0 / STOP
+            ],
+        );
+        words(&mut p, 0x140, &[0x4e75]); // RTS
+        words(&mut p, 0x80, &[0, 0x150]); // trap vector
+        words(&mut p, 0x150, &[0x4e73]); // RTE
+    }
     if system == "writers" {
         words(
             &mut p,
@@ -126,6 +139,12 @@ fn synthetic_cartridge_session(board: NeoBoard, system: &str) -> NeoGeoSession {
 fn synthetic_z80(system: &str) -> Vec<u8> {
     let mut z80 = vec![0; 0x1_0000];
     z80[..4].copy_from_slice(&[0x3e, 0x00, 0x76, 0x18]);
+    if system == "neo-edges" {
+        z80[..9].copy_from_slice(&[0x31, 0xfe, 0xff, 0xdd, 0x21, 0x10, 0, 0xdd, 0xe9]); // JP (IX)
+        z80[0x10..0x16].copy_from_slice(&[0xfd, 0x21, 0x20, 0, 0xfd, 0xe9]); // JP (IY)
+        z80[0x20..0x22].copy_from_slice(&[0xff, 0x76]); // RST $38 / HALT
+        z80[0x38] = 0xc9;
+    }
     if system == "sound" {
         z80[..13].copy_from_slice(&[
             0x31, 0xfe, 0xff, // LD SP,$FFFE
@@ -271,6 +290,29 @@ fn ngcd_load_program() -> NgcdSession {
     session
 }
 
+fn ngcd_edge_program() -> NgcdSession {
+    let mut session = ngcd_with_program(&[
+        0x41f9, 0, 0x410, 0x43f9, 0, 0x420, // A0 and A1 target distinct returns
+        0x33fc, 0x4e75, 0, 0x410, 0x33fc, 0x4e75, 0, 0x420, 0x33fc, 0x4ed0, 0, 0x400, 0x4eb9, 0,
+        0x400, // JMP (A0)
+        0x33fc, 0x4ed1, 0, 0x400, 0x4eb9, 0, 0x400, // replace with JMP (A1)
+        0x13fc, 1, 0xff, 0x0183, 0x4e72, 0x2700, // release Z80, STOP
+    ]);
+    let mut sound = [0; 0x21];
+    sound[..4].copy_from_slice(&[0x21, 0x10, 0, 0xe9]); // LD HL,$10 / JP (HL)
+    sound[0x10..0x1b].copy_from_slice(&[
+        0x3e, 0xe9, 0x32, 3, 0, // reinstall identical JP (HL) at $0003
+        0x21, 0x20, 0, 0xc3, 3, 0, // LD HL,$20 / JP $0003
+    ]);
+    sound[0x20] = 0x76;
+    session
+        .probe()
+        .unwrap()
+        .edit_memory(top_host_api::AddressSpace(8), 0, &sound)
+        .unwrap();
+    session
+}
+
 fn ngcd_overlay_program() -> NgcdSession {
     let mut session = ngcd_with_program(&[
         0x33fc, 0x7001, 0, 0x0400, // MOVEQ #1,D0
@@ -371,7 +413,7 @@ impl Opener for NeoOpener {
                 cut_of: NeoGeoSession::cut,
                 digests_of: NeoGeoSession::digests,
             })),
-            Some(system @ ("neogeo" | "mvs" | "sound" | "vgm" | "claimed")) => {
+            Some(system @ ("neogeo" | "neo-edges" | "mvs" | "sound" | "vgm" | "claimed")) => {
                 let board = if system == "mvs" {
                     NeoBoard::Mvs
                 } else {
@@ -391,8 +433,8 @@ impl Opener for NeoOpener {
                 }))
             }
             Some(
-                system @ ("ngcd" | "ngcd-dma" | "ngcd-logs" | "ngcd-overlays" | "ngcd-load"
-                | "ngcd-writers"),
+                system @ ("ngcd" | "ngcd-dma" | "ngcd-logs" | "ngcd-edges" | "ngcd-load"
+                | "ngcd-overlays" | "ngcd-writers"),
             ) => Ok(Box::new(NeoMachine {
                 system: "Neo Geo CD",
                 core: RefCell::new(match system {
@@ -400,6 +442,7 @@ impl Opener for NeoOpener {
                     "ngcd-logs" => ngcd_logs(),
                     "ngcd-overlays" => ngcd_overlay_program(),
                     "ngcd-load" => ngcd_load_program(),
+                    "ngcd-edges" => ngcd_edge_program(),
                     "ngcd-writers" => ngcd_with_program(&[
                         0x33fc, 0x8501, 0x3c, 0, 0x33fc, 0x6767, 0x3c, 2, 0x13fc, 0x35, 0x40, 3,
                         0x13fc, 0, 0x3a, 0xf, 0x33fc, 0x40, 0xff, 0x64, 0x33fc, 2, 0xff, 0x66,
@@ -3262,4 +3305,115 @@ fn stopped_cd_listing_uses_captured_z80_bytes_after_a_ram_edit() {
     .unwrap();
     assert_eq!(current["instructions"][0]["mnemonic"], "NOP");
     assert_eq!(call(&mut server, "disasm.export", options).unwrap(), live);
+}
+
+fn observed_targets<'a>(
+    page: &'a Value,
+    kind: &str,
+    store: u16,
+    offset: u64,
+) -> Vec<(&'a Value, &'a Value)> {
+    let regions = page["regions"].as_array().unwrap();
+    let location = |endpoint: &Value| {
+        let row = regions
+            .iter()
+            .find(|r| r["id"] == endpoint["region"])
+            .unwrap();
+        assert_eq!(row["evidence"], "observed");
+        let loc = &row["location"];
+        assert_eq!(loc["generation"], endpoint["generation"]);
+        assert!(loc["logical"]["mapping_revision"].is_string());
+        loc
+    };
+    let start = offset.to_string();
+    page["xrefs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|x| x["kind"] == kind && x["evidence"] == "observed")
+        .map(|x| {
+            assert_eq!(x["hits"], "1");
+            (location(&x["from"]), location(&x["to"]))
+        })
+        .filter(|(from, _)| from["store"] == store && from["start"] == start)
+        .collect()
+}
+
+fn frozen_transfers(server: &mut Server) -> [Value; 2] {
+    call(server, "disasm.start", json!({"edges":true})).unwrap();
+    call(server, "run.step_frames", json!({"frames":1})).unwrap();
+    let args = json!({"version":2,"filter":{"evidence":"observed"},"limit":1024});
+    let live = call(server, "disasm.export", args.clone()).unwrap();
+    assert_eq!(live["analysis_revision"], "0");
+    call(server, "disasm.stop", json!({})).unwrap();
+    call(server, "run.step_frames", json!({"frames":1})).unwrap();
+    assert_eq!(call(server, "disasm.export", args.clone()).unwrap(), live);
+    let status = call(
+        server,
+        "disasm.analyze",
+        json!({"version":2,"max_instructions":2}),
+    )
+    .unwrap();
+    assert_eq!(
+        status["stats"]["observed_xrefs"],
+        live["xrefs"].as_array().unwrap().len()
+    );
+    let analyzed = call(server, "disasm.export", args).unwrap();
+    assert_eq!(analyzed["analysis_revision"], "1");
+    assert_eq!(live["snapshot"], analyzed["snapshot"]);
+    [live, analyzed]
+}
+
+#[test]
+fn neo_v2_keeps_indirect_calls_vectors_index_jumps_and_returns() {
+    for page in frozen_transfers(&mut logs_server("neo-edges")) {
+        for (kind, store, from, to) in [
+            ("call", 0x100, 0x126, 0x140),
+            ("return", 0x100, 0x140, 0x128),
+            ("call", 0x100, 0x128, 0x150),
+            ("return", 0x100, 0x150, 0x12a),
+            ("branch", 0x101, 7, 0x10),
+            ("branch", 0x101, 0x14, 0x20),
+            ("call", 0x101, 0x20, 0x38),
+            ("return", 0x101, 0x38, 0x21),
+        ] {
+            let links = observed_targets(&page, kind, store, from);
+            assert_eq!(links.len(), 1, "{kind} at {from:x}: {page}");
+            assert_eq!(links[0].1["store"], store);
+            assert_eq!(links[0].1["start"], to.to_string());
+        }
+    }
+}
+
+#[test]
+fn ngcd_v2_joins_both_ends_to_their_own_installations() {
+    let mut server = logs_server("ngcd-edges");
+    let pages = frozen_transfers(&mut server);
+    for (store, source, targets) in [(2, 0x400, [0x410, 0x420]), (8, 3, [0x10, 0x20])] {
+        let history = call(
+            &mut server,
+            "ngcd.overlays",
+            json!({"store":store,"limit":64}),
+        )
+        .unwrap();
+        let images = overlays_at(&history, source);
+        assert_eq!(images.len(), 2);
+        assert_ne!(images[0]["generation"], images[1]["generation"]);
+        for page in &pages {
+            let links = observed_targets(page, "branch", store, u64::from(source));
+            assert_eq!(links.len(), 2, "{page}");
+            for (image, target) in images.iter().zip(targets) {
+                let (_, to) = links
+                    .iter()
+                    .find(|(from, _)| from["generation"] == image["generation"])
+                    .unwrap();
+                assert_eq!(to["store"], store);
+                assert_eq!(to["start"], target.to_string());
+                assert_eq!(
+                    to["generation"],
+                    overlays_at(&history, target)[0]["generation"]
+                );
+            }
+        }
+    }
 }

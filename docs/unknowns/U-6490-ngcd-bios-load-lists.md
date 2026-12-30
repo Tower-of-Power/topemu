@@ -7,7 +7,7 @@ impact_note: "Diagnostic labels for RAM installations"
 filed_from: "[RE-NG-15](../../crates/top-session/src/ngcd/capture/loader.rs) (#4947)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
-# U-0755 — Neo Geo CD file lists
+# U-6490 — Neo Geo CD file lists
 
 ## Question
 
@@ -38,4 +38,7 @@ hashes with the requested records, identifying firmware by hash.
 ## Current implementation choice
 
 Show the original name only for a complete singleton in program RAM at a
-witnessed call. Leave ambiguous requests and interrupted calls unlabeled.
+witnessed call. Leave ambiguous requests unlabeled. A 68000 exception or
+any 68000 `Accept` event (including an interrupt or reset) clears the
+active request for subsequent writes. Each qualifying write committed
+before the interruption keeps its filename in its overlay receipt.
