@@ -1,7 +1,9 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0063 — Video frame contract: views, interlace and unusual rasters
 
-- Status: Accepted, 2026-12-24, by the architecture guardian under the owner's delegation
+- Status: Accepted, 2026-12-24, by the architecture guardian under the owner's delegation.
+  Note of 2026-12-30 in §12.7: shared code and a table of rates in
+  [ADR-0098](0098-guest-posted-frames-and-unusual-rates.md)
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: #3188, #3205, epic #3062; the gaps cd32 3, channelf 5, n64 G8,
@@ -491,6 +493,10 @@ The state holds the last image and its rectangles.
 | D | The WonderSwan session joins short fields | its family's work | C |
 | E | The Zeebo session: grid, last post, repeats | its family's work | B |
 | F | Scaled posts | `top-zeebo`, `top-machine-zeebo` | E |
+
+*Note, 2026-12-30:* the grid of 12.1 and the note of 12.4 have shared code for step E,
+`top_host_api::posted`, and 12.5 has a table of rates:
+[ADR-0098](0098-guest-posted-frames-and-unusual-rates.md). No rule changes.
 
 ## Consequences
 

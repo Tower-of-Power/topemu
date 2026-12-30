@@ -22,6 +22,7 @@ pub mod keys;
 pub mod observe;
 #[path = "debug/pcfx_timing.rs"]
 pub mod pcfx_timing;
+pub mod posted;
 pub mod saves;
 pub mod status;
 pub mod wire;

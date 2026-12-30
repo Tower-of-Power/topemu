@@ -28,6 +28,30 @@
 //! - **Swap does not block.** The shared speed check (`VSYNC_SPEED_LIMIT`)
 //!   still drops the refresh and falls back to the timer.
 //!
+//! # Unusual rates
+//!
+//! No rate is special. A deadline is the ticks since one anchor, divided by
+//! the exact clock of the family, so each one is rounded down by less than a
+//! nanosecond and no error adds up ([`Pacer::due`]). Fields of unequal length
+//! need nothing more. When the declared rate itself changes, the driver takes
+//! a new anchor and clears the cadence window.
+//!
+//! The table gives the displays whose refresh is within 0.2 % of a multiple of
+//! the rate, of those at 59.94, 60, 75, 120, 144 and 150 Hz. That only allows a
+//! lock: the cadence window and the other gates above still apply.
+//!
+//! | Rate of frame steps | Hz | Displays that fit |
+//! | --- | --- | --- |
+//! | Neo Geo MVS, 15625/264 | 59.186 | none |
+//! | Game Boy, 262144/4389 | 59.728 | none |
+//! | Lynx, 200000/3339 | 59.898 | 59.94, 60, 120 Hz |
+//! | Zeebo grid, 60000/1001 | 59.940 | 59.94, 60, 120 Hz |
+//! | Lynx, 200000/2667 | 74.991 | 75, 150 Hz |
+//! | WonderSwan, 4000/53 | 75.472 | none |
+//!
+//! On the timer the display drops or repeats whole pictures, and the guest
+//! keeps its own rate (ADR-0098).
+//!
 //! # Missed refreshes
 //!
 //! A display-paced field waits for its picture to be shown, so a refresh that
@@ -545,6 +569,8 @@ impl SpeedMeter {
 
 #[cfg(test)]
 mod tests {
+    use top_time::NeoGeoTimebase;
+
     use super::*;
 
     const FIELD: Duration = Duration::from_micros(16_667);
@@ -798,6 +824,99 @@ mod tests {
         meter.reset(Duration::ZERO, 0);
         let speed = meter.sample(Duration::from_secs(11), 472_500_000, nes_hz);
         assert!((speed - 1.0).abs() < 1e-9, "got speed {speed}");
+    }
+
+    /// Clock, ticks of a frame step, and a count of steps that takes a whole
+    /// number of seconds. The Neo Geo row is the grid that its cuts carry.
+    const UNUSUAL: [(&str, u64, u64, u64, u64); 6] = [
+        (
+            "Neo Geo MVS",
+            NeoGeoTimebase::MVS.ticks_per_second(),
+            NeoGeoTimebase::MVS.field(),
+            15_625,
+            264,
+        ),
+        ("Game Boy", 16_777_216, 280_896, 262_144, 4_389),
+        ("Lynx, 59.9 Hz", 16_000_000, 267_120, 200_000, 3_339),
+        ("Zeebo", 528_000_000, 8_808_800, 60_000, 1_001),
+        ("Lynx, 75 Hz", 16_000_000, 213_360, 200_000, 2_667),
+        ("WonderSwan", 12_288_000, 162_816, 4_000, 53),
+    ];
+
+    #[test]
+    fn unusual_rates_keep_exact_deadlines() {
+        for (name, hz, ticks, steps, seconds) in UNUSUAL {
+            // Not at zero, so that the anchor counts too.
+            let (start, origin) = (Duration::from_nanos(7), 3 * ticks + 1);
+            let mut pacer = Pacer::new(start, origin, ratio(hz, 1));
+            let mut last = start;
+            for step in 1..=steps {
+                let (due, slip) = pacer.after_run(last, origin + step * ticks);
+                assert_eq!(slip, None, "{name}, step {step}");
+                // Rounded down from the anchor, never from the last deadline.
+                let nanos = u128::from(step * ticks) * 1_000_000_000 / u128::from(hz);
+                let nanos = u64::try_from(nanos).unwrap();
+                let expected = start + Duration::from_nanos(nanos);
+                assert_eq!(due, expected, "{name}, step {step}");
+                last = due;
+            }
+            assert_eq!(last, start + Duration::from_secs(seconds), "{name}");
+        }
+    }
+
+    /// The Lynx program picks the length of its fields. Each deadline follows
+    /// the length that the field had.
+    #[test]
+    fn fields_of_unequal_length_keep_exact_deadlines() {
+        let mut pacer = Pacer::new(Duration::ZERO, 0, ratio(16_000_000, 1));
+        let (mut edge, mut due) = (0, Duration::ZERO);
+        for step in 0..20_000 {
+            let (ticks, micros) = [(213_360, 13_335), (267_120, 16_695)][step % 2];
+            edge += ticks;
+            let expected = due + Duration::from_micros(micros);
+            assert_eq!(pacer.after_run(due, edge), (expected, None), "{step}");
+            due = expected;
+        }
+        assert_eq!(due, Duration::from_millis(300_300));
+    }
+
+    #[test]
+    fn unusual_rates_fit_only_a_display_near_a_multiple() {
+        // The multiple at 59.94, 60, 75, 120, 144 and 150 Hz. 0 is the timer.
+        let displays = [
+            ratio(60_000, 1_001),
+            ratio(60, 1),
+            ratio(75, 1),
+            ratio(120, 1),
+            ratio(144, 1),
+            ratio(150, 1),
+        ];
+        let expected = [
+            [0, 0, 0, 0, 0, 0],
+            [0, 0, 0, 0, 0, 0],
+            [1, 1, 0, 2, 0, 0],
+            [1, 1, 0, 2, 0, 0],
+            [0, 0, 1, 0, 0, 2],
+            [0, 0, 0, 0, 0, 0],
+        ];
+        for ((name, _, _, steps, seconds), row) in UNUSUAL.into_iter().zip(expected) {
+            let content = ratio(steps, seconds);
+            for (display, multiple) in displays.into_iter().zip(row) {
+                assert_eq!(
+                    refresh_multiple(display, content),
+                    NonZeroU32::new(multiple),
+                    "{name} on {display:?}"
+                );
+            }
+            // A display that runs at the rate itself, or at twice the rate.
+            for multiple in [1, 2] {
+                assert_eq!(
+                    refresh_multiple(ratio(steps * multiple, seconds), content),
+                    NonZeroU32::new(u32::try_from(multiple).unwrap()),
+                    "{name}"
+                );
+            }
+        }
     }
 
     const REFRESH: Duration = Duration::from_micros(16_667);

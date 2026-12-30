@@ -12,7 +12,10 @@ use std::{
     num::NonZeroU64,
     sync::atomic::{AtomicU8, Ordering},
 };
-use top_host_api::{CoreSession, FrameRef, PixelFormat, Ratio, StateContext, StateSource, Time};
+use top_host_api::{
+    CoreSession, FrameRef, PixelFormat, Ratio, StateContext, StateSource, Time,
+    posted::{PostedFrames, PostedPicture},
+};
 use top_test_pattern::TestPatternSession;
 
 /// The program posts in one field of four.
@@ -23,8 +26,8 @@ struct Posting {
     fixture: TestPatternSession,
     /// The last picture that the machine posted: one level of grey.
     image: u8,
-    /// The host does not hold the machine's picture.
-    fresh: bool,
+    /// Whether the host holds the machine's picture.
+    posted: PostedFrames,
     /// The picture handed out.
     pixels: [u8; 4],
     ahead: bool,
@@ -56,7 +59,7 @@ impl Posting {
         self.fixture
             .load_state(StateContext::File, StateSource::Bytes(field))?;
         self.image = image;
-        self.fresh = true;
+        self.posted.invalidate();
         Ok(())
     }
 
@@ -122,20 +125,24 @@ impl RuntimeSession for Posting {
         let field = self.fields();
         if let Some(image) = self.post(field) {
             self.image = image;
-            self.fresh = true;
+            self.posted.post();
         }
         // Run-ahead shows the next field and then takes it back.
+        let before = self.posted.posts();
         let predicted = self.post(field + 1).filter(|_| self.ahead);
+        if predicted.is_some() {
+            self.posted.post();
+        }
         let shown = predicted.unwrap_or(self.image);
         self.meant.store(shown, Ordering::Relaxed);
-        out.video = if self.fresh || predicted.is_some() {
-            self.pixels = [shown; 4];
-            // The post that was taken back leaves the host with a picture
-            // that the machine does not have.
-            self.fresh = predicted.is_some();
-            VideoOut::Software(self.frame())
-        } else {
-            VideoOut::Duplicate
+        let picture = self.posted.present();
+        self.posted.roll_back(before);
+        out.video = match picture {
+            PostedPicture::Whole => {
+                self.pixels = [shown; 4];
+                VideoOut::Software(self.frame())
+            }
+            PostedPicture::Repeat => VideoOut::Duplicate,
         };
         outcome
     }
@@ -211,7 +218,7 @@ fn open<'a>(
     let session = Posting {
         fixture: TestPatternSession::new(),
         image: 0,
-        fresh: true,
+        posted: PostedFrames::default(),
         pixels: [0; 4],
         ahead,
         pad: Arc::clone(pad),
