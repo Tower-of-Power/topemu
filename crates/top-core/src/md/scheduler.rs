@@ -453,6 +453,9 @@ pub(super) trait Devices<const N: usize>: MdExt {
     fn cd_boot(&self) -> Option<crate::mcd::Boot> {
         None
     }
+    fn cd_crossing(&self, _route: Route, _req: &CycleReq) -> bool {
+        false
+    }
     fn cart_origins(&self, _req: &CycleReq, _logical: u32) -> [obs::MdCartByte; 2] {
         [obs::MdCartByte::Unknown; 2]
     }
@@ -1578,7 +1581,7 @@ fn cpu_origin<X: Exec, const N: usize>(
         let cd = ext.cd_boot();
         // Crossings were already resolved in the CD island, before either CPU
         // can change the bank or grant. Do not shift the fetch queue twice.
-        if cd.is_some() && ext.crossing_route(route, req) {
+        if cd.is_some() && ext.cd_crossing(route, req) {
             return;
         }
         let mapped = CycleReq {
@@ -1594,7 +1597,11 @@ fn cpu_origin<X: Exec, const N: usize>(
             Target::SoundRam if X::Obs::MARS_ORIGINS && !req.kind.is_write() => {
                 Some([Byte::Storage(mars::SOUND, mapped.addr & 0x1fff); 2])
             }
-            Target::Float if X::Obs::MARS_ORIGINS => ext.adapter_origins(&mapped),
+            // The expansion ROM answers before the adapter. Both use
+            // Float, including when a 32X is installed over a disc boot.
+            Target::Float if X::Obs::MARS_ORIGINS => cd
+                .and_then(|boot| cd_cpu_lanes(boot, route, req, board.config.tas_work_ram_write))
+                .or_else(|| ext.adapter_origins(&mapped)),
             _ => {
                 cd.and_then(|boot| cd_cpu_lanes(boot, route, req, board.config.tas_work_ram_write))
             }
@@ -5040,6 +5047,9 @@ trait Responses: MdExt {
     fn cd_boot(&self) -> Option<crate::mcd::Boot> {
         None
     }
+    fn cd_crossing(&self, _route: Route, _req: &CycleReq) -> bool {
+        false
+    }
     fn cart_origins(&self, _req: &CycleReq, _logical: u32) -> [obs::MdCartByte; 2] {
         [obs::MdCartByte::Unknown; 2]
     }
@@ -5136,6 +5146,9 @@ impl<E: Devices<N>, const N: usize, const PBC: bool> Responses for DeviceRespons
     }
     fn cd_boot(&self) -> Option<crate::mcd::Boot> {
         self.0.cd_boot()
+    }
+    fn cd_crossing(&self, route: Route, req: &CycleReq) -> bool {
+        self.0.cd_crossing(route, req)
     }
     fn cart_origins(&self, req: &CycleReq, logical: u32) -> [obs::MdCartByte; 2] {
         self.0.cart_origins(req, logical)
