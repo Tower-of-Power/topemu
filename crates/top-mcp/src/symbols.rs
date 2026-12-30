@@ -8,7 +8,7 @@ use top_host_api::evidence::{
     ContinuitySegment, InstructionMapping, LocationScope, OccurrenceId, PhysicalSpan, ProducerId,
     StoreId,
 };
-use top_probe::symbols::{QualifiedSymbols, SymbolFormat, sh2::Sh2Elf};
+use top_probe::symbols::{ProgramFormat, QualifiedSymbols, SymbolFormat, sh2::Sh2Elf};
 
 use crate::{
     Result, Server, ToolError,
@@ -59,6 +59,7 @@ pub(crate) struct Binding {
     pub scope: LocationScope,
     pub mapping: Option<InstructionMapping>,
     cpu: String,
+    mask: u64,
 }
 
 struct Claim {
@@ -156,6 +157,7 @@ pub(crate) fn checked_scope(session: &mut Session, args: &Args) -> Result<Bindin
                 scope: mapping.scope,
                 mapping: Some(mapping),
                 cpu: cpu.id,
+                mask: cpu.mask,
             });
         }
         if selected.is_some() {
@@ -177,6 +179,7 @@ pub(crate) fn checked_scope(session: &mut Session, args: &Args) -> Result<Bindin
             return Ok(Binding {
                 scope,
                 cpu: cpu.id,
+                mask: cpu.mask,
                 mapping: None,
             });
         }
@@ -206,6 +209,7 @@ pub(crate) fn checked_scope(session: &mut Session, args: &Args) -> Result<Bindin
         Ok(Binding {
             scope,
             cpu: cpu.id,
+            mask: cpu.mask,
             mapping: None,
         })
     })
@@ -295,6 +299,7 @@ fn export_json(server: &mut Server, args: &Args) -> Result<Output> {
         scope,
         cpu,
         mapping,
+        ..
     } = checked_scope(session, args)?;
     if mapping.is_some_and(|m| !session.symbols.accepts(&m)) {
         return Err(ToolError::new("No symbols for this selector."));
@@ -327,6 +332,7 @@ fn export_mlb(server: &mut Server, args: &Args) -> Result<Output> {
         scope,
         cpu,
         mapping,
+        ..
     } = checked_scope(session, args)?;
     if mapping.is_some_and(|m| !session.symbols.accepts(&m)) {
         return Err(ToolError::new("No symbols for this selector."));
@@ -345,6 +351,7 @@ fn export_mlb(server: &mut Server, args: &Args) -> Result<Output> {
 
 enum Import {
     Rows(SymbolFormat),
+    Program(ProgramFormat),
     Json,
     Mlb,
 }
@@ -443,13 +450,15 @@ pub(crate) fn load(server: &mut Server, args: &Args) -> Result<Output> {
         Some("map") => Import::Rows(SymbolFormat::Map),
         Some("nm") => Import::Rows(SymbolFormat::Nm),
         Some("ld") => Import::Rows(SymbolFormat::Ld),
+        Some("as_lst") => Import::Program(ProgramFormat::AsListing),
+        Some("convsym_log") => Import::Program(ProgramFormat::ConvSymLog),
         Some("json") => Import::Json,
         Some("mlb") => Import::Mlb,
         Some("elf") if !args.has("space") => return load_elf(server, args),
         Some("elf") => return Err(ToolError::new("Only format mlb takes a space.")),
         _ => {
             return Err(ToolError::new(
-                "Expected format map, nm, ld, mlb, json or elf.",
+                "Expected format map, nm, ld, as_lst, convsym_log, mlb, json or elf.",
             ));
         }
     };
@@ -468,6 +477,7 @@ pub(crate) fn load(server: &mut Server, args: &Args) -> Result<Output> {
         scope,
         cpu,
         mapping,
+        mask,
     } = checked_scope(session, args)?;
     let table = Arc::make_mut(&mut session.symbols);
     let mut skipped = None;
@@ -483,6 +493,13 @@ pub(crate) fn load(server: &mut Server, args: &Args) -> Result<Output> {
             }
             table.names.load(scope, format, origin, input)
         }
+        Import::Program(format) => table
+            .names
+            .load_program(scope, format, mask, origin, input)
+            .map(|result| {
+                skipped = Some(result.skipped);
+                result.loaded
+            }),
         Import::Json => table
             .names
             .load_json_with_bank(scope, mapping.and_then(|m| m.bank), input),

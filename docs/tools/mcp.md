@@ -1224,6 +1224,8 @@ alone cannot verify a mapping.
 | `map` | Hex address and name per row, e.g. `0020 Entry`. A `#` starts a comment. The CPU comes from the request. |
 | `nm` | GNU BSD-style defined symbols, e.g. `0020 t .local main.s:9`. Types `AaBbDdGgRrSsTtVW`. An optional whitespace-free `file:line` supplies an exact start only. |
 | `ld` | Optional `Linker script and memory map` heading, then output sections such as `.text 0x20 0x10 load address 0x8000` followed by linked rows such as `0x24 Entry`. Use the section's virtual addresses. The load address never relocates a symbol. Omit script expressions, input objects and unrelated linker output. |
+| `as_lst` | A whole Macro Assembler AS listing (`asl -L`), or just its `Symbol Table` section with the `N symbols` footer. See [Whole-program symbol lists](#whole-program-symbol-lists). |
+| `convsym_log` | `ConvSym` text log (`-output log`), e.g. `200: Entry`. `;` and `#` start a comment. See [Whole-program symbol lists](#whole-program-symbol-lists). |
 | `mlb` | Mesen labels, e.g. `NesPrgRom:0020-002F:Entry:First line\nsecond line`. Needs `space`. See [Mesen label files](#mesen-label-files). |
 | `json` | A [`topemu.symbols/1`](symbols-v1.schema.json) document, as written by `symbols.export`. Refuses `origin`, because each symbol carries its own. |
 | `elf` | A linked big-endian SH ELF32 program, in base64 or from `path`. Its `scope` is optional. See [SH-2 ELF programs](#sh-2-elf-programs). |
@@ -1250,6 +1252,27 @@ saved state.
 `symbols.load`. It takes the same `cpu` and `scope` and checks them the same
 way. `format` is `json` (the default) or `mlb`. Either can export labels that
 came from any import format.
+
+#### Whole-program symbol lists
+
+`as_lst` and `convsym_log` files cover the whole program. An import keeps the
+labels inside the requested window and counts the other entries in `skipped`.
+Load the same file once per window to name more of the program.
+
+```text
+symbols.load {"cpu":"m68k","scope":<scope>,"format":"as_lst","origin":"demo.lst","input":"Symbol Table (* = unused):\n Entry : 200 C | *Buffer : FFFFFFFFFFFF8000 C |\n 2 symbols"}
+```
+
+- Addresses are the CPU's own. On a 24-bit or wider bus, a sign-extended
+  address such as `FFFFFFFFFFFF8000` means `$FF8000`.
+- From an AS listing, only code (`C`) labels are imported. Constants and
+  nameless `+`/`-` labels are skipped. `Loop[Init]` becomes `Init.Loop`.
+- Neither format says which processor a label belongs to. If a listing
+  includes a Z80 driver, its low addresses also match a low `m68k` window.
+- The input can be 64 MiB with 262,144 entries. Only the kept names and the
+  origin count towards the 4 MiB budget.
+- A malformed row, a footer count that does not match, or no label in the
+  window rejects the file. Use a `PAGE` width that keeps table entries whole.
 
 #### Neo Geo symbol windows
 
@@ -1295,10 +1318,10 @@ Numeric live listings use matching imported labels automatically.
 selector or generation. Missing contexts cannot supply a qualified name.
 Load names before `cdl.stop` to freeze them for export. The v1 assembly
 listing adds a section of named instruction starts with observed PCs,
-physical stores and generations. V2 observed JSON and complete-image
-layout and vasm exports use exact physical labels. Conflicting logical
-aliases are omitted from physical projection. V2 retains labels up to
-256 bytes and up to 32,768 labels per snapshot.
+physical stores and generations. V2 observed JSON, layout and vasm exports
+use exact physical labels. Conflicting logical aliases are omitted from
+physical projection. V2 retains up to 32,768 labels per snapshot, each up
+to 256 bytes.
 
 To transfer names to another session, pass the exported `document` as
 `input` to `symbols.load` with `format:"json"` and the same CPU and scope.
@@ -1967,9 +1990,10 @@ snapshot, including its selected banks, even after the machine advances.
 
 - `board` is `aes`, `mvs` or `cd`. Each `roots` entry identifies a
   `site` by producer, logical PC, physical store, generation and offset.
-  Cartridge candidates include mapped 68000 vector targets (excluding
-  the stack word), the four absolute jump slots under a `NEO-GEO`
-  signature, the security pointer, and Z80 reset, RST and NMI addresses.
+  Cartridge candidates include mapped 68000 vector targets in P or BIOS
+  (including BIOS mirrors and excluding the stack word), the four absolute
+  jump slots under a `NEO-GEO` signature, the security pointer, and Z80
+  reset, RST and NMI addresses.
   The eye-catcher fields select a mode and bank. They supply no code PC.
   Missing, odd or truncated 68000 targets are skipped. The worklist tags
   board discoveries `static_reachable`. On CD only consumed opcodes seed
@@ -2075,7 +2099,8 @@ SHA-256 and IEEE CRC-32 digests, and wide integers serialize as canonical
 unsigned decimal strings.
 
 Only `store`, `generation`, and `producer` (or `cpu`) filters apply because a
-layout always covers a full image. Inline responses paginate with `limit`
+layout covers a full image or a single Neo Geo CD installation as described
+below. Inline responses paginate with `limit`
 (1–1024, default 256) and `cursor` within the 256 KiB budget; `path` writes the
 full canonical `topemu.layout/1` manifest (up to 64 MiB). When multiple frozen
 images exist, specify `filter.store` (and `filter.generation` if needed).
@@ -2131,6 +2156,26 @@ from the same frozen cut with the same filter and omit `dialect`.
 {"version":2,"format":"vasm","dialect":"vasmm68k_mot","filter":{"store":1},"path":"/tmp/main.s"}
 {"version":2,"format":"vasm","dialect":"vasmz80_std","filter":{"store":2},"limit":64,"path":"/tmp/sound.s"}
 ```
+
+On Neo Geo AES/MVS, select one normalized P or M1 store from the snapshot
+(slot 0 uses 256 and 257). P is already in big-endian CPU order after the
+loader's word swap. Fixed and banked windows share one physical output.
+Labels mark captured selectors and logical window starts without duplicating
+mirrors or adding gaps. Built-in register and port names appear in comments.
+
+On Neo Geo CD, select **both** the store and the decimal generation from
+`ngcd.overlays` in the same cut. Store 2 uses `vasmm68k_mot` for Program RAM
+and store 8 uses `vasmz80_std` for Z80 RAM. This example selects generation 4.
+
+```json
+{"version":2,"format":"vasm","dialect":"vasmm68k_mot","filter":{"store":2,"generation":"4"}}
+```
+
+The matching layout and source cover exactly that installation, including
+superseded bytes. Offsets start at zero within the unit. The generation
+label and manifest `logical_start` preserve the RAM address. The SHA-256
+matches the overlay record. Modified, overlapping or incomplete instructions
+stay literal, even if a neighboring generation would complete the opcode.
 
 Assemble a complete source file with vasm (tested with 2.0f). Compare the
 binary length, SHA-256 and CRC-32 with the manifest for that store.

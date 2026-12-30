@@ -12,8 +12,10 @@ use core::fmt::Display;
 use elf::{ElfBytes, abi, endian::AnyEndian};
 use gimli::{Dwarf, EndianSlice, RunTimeEndian, Section};
 
+mod asl;
 mod asm68k;
 mod cc65;
+mod convsym;
 pub mod gba;
 mod gnu;
 mod json;
@@ -30,8 +32,8 @@ pub mod v810;
 mod vasm;
 mod z80;
 pub use qualified::{
-    ElfImport, LabelKind, MlbExport, MlbImport, Provenance, QualifiedLabel, QualifiedSymbols,
-    SymbolFormat,
+    ElfImport, LabelKind, MlbExport, MlbImport, ProgramFormat, ProgramImport, Provenance,
+    QualifiedLabel, QualifiedSymbols, SymbolFormat,
 };
 pub use source::{QualifiedSourceLines, SourceLines};
 

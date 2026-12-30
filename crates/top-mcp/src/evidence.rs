@@ -1306,11 +1306,6 @@ fn select_layout_image<'a>(
     prefix: &'a Prefix,
     filter: &Filter,
 ) -> Result<(&'a StoreDescriptor, &'a EvidenceImage)> {
-    if filter.window.is_some() || filter.evidence.is_some() {
-        return Err(ToolError::new(
-            "The layout format partitions a full store image. Filter by store, generation, or producer only.",
-        ));
-    }
     let mut matches = prefix.images.iter().filter(|image| {
         filter.store.is_none_or(|id| id == image.store)
             && filter
@@ -1370,7 +1365,32 @@ fn build_layout<'a>(
     filter: &Filter,
     scope: Option<top_host_api::evidence::LocationScope>,
     symbols: &top_probe::symbols::QualifiedSymbols,
-) -> Result<(top_probe::layout::SourceLayout, &'a EvidenceImage)> {
+) -> Result<(top_probe::layout::SourceLayout, &'a [u8])> {
+    if filter.window.is_some() || filter.evidence.is_some() {
+        return Err(ToolError::new(
+            "The layout format partitions a full store image. Filter by store, generation, or producer only.",
+        ));
+    }
+    if let Some(neo) = &prefix.neo {
+        return neo.layout(prefix, projection, filter);
+    }
+    complete_layout(
+        prefix,
+        projection,
+        filter,
+        scope.map(|window| (window, symbols)),
+    )
+}
+
+fn complete_layout<'a>(
+    prefix: &'a Prefix,
+    projection: &Projection,
+    filter: &Filter,
+    bindings: Option<(
+        top_host_api::evidence::LocationScope,
+        &top_probe::symbols::QualifiedSymbols,
+    )>,
+) -> Result<(top_probe::layout::SourceLayout, &'a [u8])> {
     let (store, image) = select_layout_image(prefix, filter)?;
     let (store_id, generation, producer) = (store.id, image.generation, filter.producer);
     let claims = projection
@@ -1387,11 +1407,12 @@ fn build_layout<'a>(
             logical: at.logical,
             flags,
         });
-    if scope.is_some_and(|s| producer != Some(s.plane().producer) || s.plane().store != store_id) {
+    if bindings
+        .is_some_and(|(s, _)| producer != Some(s.plane().producer) || s.plane().store != store_id)
+    {
         return Err(invalid_filter());
     }
-    let bindings = scope.map(|window| (window, symbols));
-    Ok((layout::build(store, image, claims, bindings)?, image))
+    Ok((layout::build(store, image, claims, bindings)?, &image.bytes))
 }
 
 fn analyzed_losses_json(losses: &BTreeMap<(LossReason, LossUnit), u64>) -> Vec<Value> {
@@ -2302,13 +2323,15 @@ fn analyzed_document<'a>(
 }
 
 fn check_overlay_format(args: &Args, prefix: &Prefix, filter: &Filter) -> Result<()> {
-    if !matches!(args.text("format"), None | Some("json"))
+    if !matches!(args.text("format"), None | Some("json" | "layout" | "vasm"))
         && prefix
             .overlays
             .keys()
             .any(|&(store, _)| filter.store.is_none_or(|s| s == store))
     {
-        return Err(ToolError::new("Sparse NGCD overlays require JSON export."));
+        return Err(ToolError::new(
+            "This format cannot represent sparse NGCD overlays.",
+        ));
     }
     Ok(())
 }
@@ -2362,7 +2385,7 @@ pub(crate) fn export(
             build_layout(prefix, projection, &filter, scope, &session.symbols.names)?;
         if args.text("format") == Some("vasm") {
             let dialect = layout::dialect(args.text("dialect"))?;
-            let source = top_probe::vasm::Source::new(&built, &image.bytes, dialect)
+            let source = top_probe::vasm::Source::new(&built, image, dialect)
                 .map_err(|error| ToolError(error.to_string()))?
                 .with_producers(&prefix.producers);
             let output = layout::vasm_page(&source, &snapshot, &effective, cursor, limit)?;

@@ -13,8 +13,11 @@ use alloc::{
 use top_host_api::evidence::{LocationScope, QualifiedLocation};
 
 mod mlb;
+mod program;
 mod sh_elf;
 pub use mlb::{MlbExport, MlbImport};
+pub(super) use program::{MAX_ENTRIES, Row, address};
+pub use program::{ProgramFormat, ProgramImport};
 pub use sh_elf::ElfImport;
 
 /// Display order at one address. Ties preserve insertion order.

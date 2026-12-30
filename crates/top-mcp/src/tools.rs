@@ -556,7 +556,7 @@ pub(crate) const TOOLS: &[Tool] = &[
         &[
             Param::new("input", Kind::Text, "Symbol file contents, in base64 for elf."),
             Param::new("path", Kind::Text, "Local file for elf, instead of input."),
-            Param::new("format", Kind::Text, "map, nm, ld, mlb, json (topemu.symbols/1) or elf (big-endian SH ELF32).").required(),
+            Param::new("format", Kind::Text, "map, nm, ld, as_lst, convsym_log, mlb, json (topemu.symbols/1) or elf (big-endian SH ELF32).").required(),
             Param::new("cpu", Kind::Text, "Processor id from cpu.list.").required(),
             symbols::SCOPE,
             ngcd::SEGMENT, ngcd::GENERATION,
