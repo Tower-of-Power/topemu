@@ -1,6 +1,6 @@
 # TopEmu open boot ROM for the Atari Jaguar
 
-An original 128 KiB console ROM that starts cartridges. TopEmu carries it and uses it when the player selects it, when no console boot ROM is available, and for a cartridge image without its boot header when no development boot ROM is at hand ([ADR-0035](../../docs/adr/0035-atari-jaguar-family.md)). The wave ROM of the DSP is still needed as a file. It cannot start discs ([#2338](https://github.com/Tower-of-Power/topemu/issues/2338)).
+An original 128 KiB console ROM that starts cartridges. TopEmu carries it and uses it when the player selects it, when a library launch on Automatic finds no console boot ROM and Hardcore mode is off, and for a cartridge image without its boot header when no development boot ROM is at hand ([ADR-0035](../../docs/adr/0035-atari-jaguar-family.md)). The wave ROM of the DSP is still needed as a file. It cannot start discs ([#2338](https://github.com/Tower-of-Power/topemu/issues/2338)).
 
 ## What it does
 

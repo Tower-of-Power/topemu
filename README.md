@@ -52,9 +52,10 @@ for the selected console model. The project includes source for its open TMSS
 replacement.
 
 Atari Jaguar requires the Jerry waveform ROM. Cartridges start from a boot ROM
-made by this project if you supply no console boot firmware. Atari Jaguar CD
-requires the console boot firmware and the CD expansion boot firmware. Supply the optional
-Memory Track cartridge firmware to enable Memory Track saves.
+made by this project if you supply no console boot firmware, except in Hardcore
+mode. Atari Jaguar CD requires the console boot firmware and the CD expansion
+boot firmware. Supply the optional Memory Track cartridge firmware to enable
+Memory Track saves.
 
 ## Downloads
 

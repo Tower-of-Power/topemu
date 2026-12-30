@@ -513,7 +513,7 @@ pub(crate) fn options(cd: bool) -> (Vec<OptionCategory>, Vec<OptionDef>) {
             BOOT,
             "Boot ROM",
             "Automatic uses the file chosen in Settings → BIOS, else Series K, then Model M. \
-             The TopEmu open boot ROM needs no file and starts cartridges only. For a cartridge, Automatic uses it when no boot ROM is found and Hardcore mode is off, and for a file without a boot header, which the original boot ROMs cannot start. Some games may not work with it. Savestates and movies only load with the boot ROM they were made with.",
+             The TopEmu open boot ROM needs no file, skips the original startup check and starts cartridges only. For a cartridge, Automatic uses it when no boot ROM is found and Hardcore mode is off, and for a file without a boot header when no Stubulator is found. Some games may not work with it. Savestates and movies only load with the boot ROM they were made with.",
             &boot,
             "auto",
         ),
