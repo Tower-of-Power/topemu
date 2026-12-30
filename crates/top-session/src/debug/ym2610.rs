@@ -3,6 +3,7 @@
 //! shared by Neo Geo CD and cartridge boards (T-NEO-DBG5).
 
 pub(crate) mod provenance;
+pub(crate) mod samples;
 
 use alloc::vec::Vec;
 

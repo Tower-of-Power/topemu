@@ -215,7 +215,7 @@ use super::{
     neo_bus::NeoBusLog,
     neo_events::NeoEventsLog,
     source,
-    ym2610::{BoardMeta, Ym2610VgmLog, provenance},
+    ym2610::{BoardMeta, Ym2610VgmLog, provenance, samples},
     z80_registers,
 };
 
@@ -500,6 +500,7 @@ pub(crate) struct NeoMark {
     video: Option<Box<video::Stage>>,
     bus: usize,
     sound: Option<provenance::Mark>,
+    reads: samples::Mark,
     pcs: [Option<u32>; 2],
     stage: StageMark,
     cycles: Option<<Cycles as Rewind>::Mark>,
@@ -547,6 +548,8 @@ pub(crate) struct NeoObserver {
     /// Whether YM2610 VGM capture is recording `NeoBusEvent::YmWrite` facts.
     vgm_on: bool,
     pub(crate) sound: Option<Box<provenance::Log>>,
+    /// The YM2610 sample fetches of this pass, for the sound log and the CDL.
+    reads: samples::Reads,
     bus_events: Vec<NeoBusEvent>,
     /// What the trace, the logger, the profiler and the detectors stage (T-NEO-DBG7).
     stage: Stage,
@@ -916,6 +919,18 @@ impl Observer for NeoObserver {
         }
     }
 
+    fn wants_neo_pcm(&self) -> bool {
+        self.wants_neo_sound()
+            || self.cart_cdl.is_some()
+            || self.ngcd.as_ref().is_some_and(capture::Capture::analyzing)
+    }
+
+    fn neo_pcm_read(&mut self, read: top_core::NeoPcmRead) {
+        let order = self.sound.as_deref().map_or(0, provenance::Log::staged);
+        let prefix = self.ngcd.as_ref().and_then(capture::Capture::pcm_prefix);
+        self.reads.push(read, order, prefix);
+    }
+
     fn event(&mut self, _: u8, _: &top_core::Event) {}
     fn apply(&mut self, _: u16, applied: &top_core::Apply) {
         if applied.status == top_core::CycleStatus::OpenBus {
@@ -1163,6 +1178,7 @@ impl Rewind for NeoObserver {
             video: self.video.clone(),
             bus: self.bus_events.len(),
             sound: self.sound.as_deref().map(provenance::Log::mark),
+            reads: self.reads.mark(),
             pcs: self.pcs,
             stage: self.stage.mark(),
             cycles: self.cycles.as_deref_mut().map(Rewind::mark),
@@ -1184,6 +1200,7 @@ impl Rewind for NeoObserver {
         if let (Some(log), Some(position)) = (&mut self.sound, mark.sound) {
             log.rewind(position);
         }
+        self.reads.rewind(mark.reads);
         if let (Some(cart), Some(shadow)) = (&mut self.cart, &mark.cart) {
             cart.shadow.clone_from(shadow);
         }
@@ -1416,6 +1433,7 @@ impl NeoDebugger {
         self.search = None;
         self.exec.obs.bus_events.clear();
         self.exec.obs.bus_pcs.clear();
+        self.exec.obs.reads.clear();
         self.exec.obs.stage.clear();
         self.analysis.discontinuity();
         self.cart_access = None;
@@ -1919,15 +1937,22 @@ impl NeoDebugger {
     /// the writes it retained. `retained` is false for a run that left no
     /// prefix to keep (an error).
     pub(crate) fn finish_run<B: NeoBoard>(&mut self, board: &B, cut: Time, retained: bool) {
+        self.exec.obs.reads.settle(cut.edge, retained);
         if let Some(capture) = &mut self.exec.obs.ngcd {
             capture.finish(cut, retained);
             if retained {
                 capture.qualify(&mut self.exec.obs.stage);
+                capture.fetched(&mut self.exec.obs.reads);
             }
         }
-        if let Some(log) = self.exec.obs.sound.as_mut().filter(|log| log.recording()) {
-            log.finish(cut.edge, retained, self.exec.obs.ngcd.as_ref());
+        if let Some(log) = &mut self.exec.obs.cart_cdl {
+            log.fetched(&self.exec.obs.reads);
         }
+        if let Some(log) = self.exec.obs.sound.as_mut().filter(|log| log.recording()) {
+            let capture = self.exec.obs.ngcd.as_ref();
+            log.finish(cut.edge, retained, capture, &self.exec.obs.reads);
+        }
+        self.exec.obs.reads.clear();
         let video = self
             .exec
             .obs

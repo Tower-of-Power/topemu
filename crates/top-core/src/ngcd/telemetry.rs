@@ -43,6 +43,7 @@
 //! | `PaletteWrite` (T-NEO-DBG4) | the 68000's writes in `$400000`-`$7FFFFF` | the board's lane rule for a byte |
 //! | `YmWrite` (T-NEO-DBG4) | the Z80's port writes `$04`-`$07` | the port and the byte on the bus |
 //! | `Dma` (T-NEO-DBG4) | the commit of a program DMA start | the resolved target, mode and count, and the release edge the commit set |
+//! | `NeoPcmRead` (RE-NG-22b, own channel `neo_pcm_read`) | the YM2610 service of a tick, for both boards | the address the chip put on its sample bus, through [`PcmTap`] |
 //! | `CdSector` (T-NEO-DBG4) | the decoder taking a Mode 1 data sector | the sector's address relative to the first program sector |
 //!
 //! The address decode here restates the board's own (`board.rs`, §1 and §2). It only
@@ -77,10 +78,12 @@
 //! `CdSector`, `CdDma` or `CdSectorBuffered`.
 use super::{MAIN, NgcdMachine, SOUND, decoder::Decoder, dma::Provenance};
 use crate::{Exec, Execution};
+use core::cell::Cell;
 use top_bus::{
-    CycleKind, CycleReq, CycleStatus, NeoBusEvent, NeoDmaOutcome, NeoDmaTarget, NeoResetCause,
-    NeoWaitCause, Observer, RecordPhase, Size,
+    CycleKind, CycleReq, CycleStatus, NeoBusEvent, NeoDmaOutcome, NeoDmaTarget, NeoPcmRead,
+    NeoResetCause, NeoWaitCause, Observer, RecordPhase, Size, observe::StoreId,
 };
+use top_opnb::PcmBus;
 
 /// Delivery of Neo Geo bus and interrupt telemetry, for both Neo Geo boards.
 pub(crate) trait NeoBusObserve {
@@ -90,6 +93,9 @@ pub(crate) trait NeoBusObserve {
     fn wants_neo_bus(&mut self) -> bool;
     fn neo_bus(&mut self, event: NeoBusEvent);
     fn wants_neo_sound(&mut self) -> bool;
+    /// Whether the observer consumes the YM2610's sample fetches.
+    fn wants_neo_pcm(&mut self) -> bool;
+    fn neo_pcm_read(&mut self, read: NeoPcmRead);
 
     fn sound_reset(&mut self, at: u64, enabled: bool) {
         if self.wants_neo_sound() {
@@ -122,10 +128,89 @@ impl<X: Exec> NeoBusObserve for Execution<'_, X> {
     }
 
     #[inline]
+    fn wants_neo_pcm(&mut self) -> bool {
+        X::OBSERVED
+            && <X::Obs as Observer>::NEO_BUS_TELEMETRY
+            && self.observe(|obs| Observer::wants_neo_pcm(obs)) == Some(true)
+    }
+
+    #[inline]
+    fn neo_pcm_read(&mut self, read: NeoPcmRead) {
+        if X::OBSERVED && <X::Obs as Observer>::NEO_BUS_TELEMETRY {
+            self.observe(|obs| Observer::neo_pcm_read(obs, read));
+        }
+    }
+
+    #[inline]
     fn neo_bus(&mut self, event: NeoBusEvent) {
         if X::OBSERVED && <X::Obs as Observer>::NEO_BUS_TELEMETRY {
             self.observe(|obs| Observer::neo_bus(obs, event));
         }
+    }
+}
+
+const VOICE_B: usize = 6;
+
+/// The board's sample bus for one YM2610 service, remembering what it was asked.
+///
+/// A service clocks each engine at most once and a clock fetches at most one byte
+/// for each voice, so one cell per voice holds every fetch. The chip gets the
+/// board's own byte. A board builds a tap only for a subscribed observer.
+pub(crate) struct PcmTap<'a, P: ?Sized> {
+    pcm: &'a P,
+    reads: [Cell<Option<u32>>; VOICE_B + 1],
+}
+
+impl<'a, P: PcmBus + ?Sized> PcmTap<'a, P> {
+    pub(crate) fn new(pcm: &'a P) -> Self {
+        Self {
+            pcm,
+            reads: core::array::from_fn(|_| Cell::new(None)),
+        }
+    }
+
+    fn note(&self, voice: usize, address: u32) {
+        if let Some(cell) = self.reads.get(voice) {
+            debug_assert!(cell.get().is_none(), "one fetch for each voice");
+            cell.set(Some(address & 0xff_ffff));
+        }
+    }
+
+    /// Report the fetches after the service. `store` names the memory behind an
+    /// address of bus A (false) or bus B (true).
+    pub(crate) fn report(
+        &self,
+        exec: &mut impl NeoBusObserve,
+        at: u64,
+        store: impl Fn(bool, u32) -> Option<StoreId>,
+    ) {
+        for (voice, cell) in (0_u8..).zip(&self.reads) {
+            if let Some(address) = cell.get() {
+                let b = usize::from(voice) == VOICE_B;
+                exec.neo_pcm_read(NeoPcmRead {
+                    voice: (!b).then_some(voice),
+                    address,
+                    store: store(b, address),
+                    at,
+                });
+            }
+        }
+    }
+}
+
+impl<P: PcmBus + ?Sized> PcmBus for PcmTap<'_, P> {
+    fn read_a(&self, address: u32) -> u8 {
+        self.pcm.read_a(address)
+    }
+
+    fn read_b(&self, address: u32) -> u8 {
+        self.note(VOICE_B, address);
+        self.pcm.read_b(address)
+    }
+
+    fn read_a_for(&self, voice: u8, address: u32) -> u8 {
+        self.note(usize::from(voice), address);
+        self.pcm.read_a_for(voice, address)
     }
 }
 

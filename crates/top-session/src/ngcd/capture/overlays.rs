@@ -8,9 +8,10 @@
 use super::{DMA, DMA_STORES, MAIN, PLANES, PRODUCERS, ROWS, SOUND, STORES, loader::Name};
 use crate::{
     OverlayExtent, OverlayHistory, SparseCdl,
+    debug::ym2610::samples::Read,
     evidence::{Boundary, Stage},
 };
-use alloc::vec::Vec;
+use alloc::{collections::BTreeMap, vec::Vec};
 use top_core::{Time, ngcd::NgcdDebugMemory};
 use top_host_api::{
     DebugError, NgcdOverlay, NgcdOverlays,
@@ -53,7 +54,7 @@ struct Receipt {
 }
 
 pub(super) struct Images {
-    segment: ContinuitySegment,
+    pub(super) segment: ContinuitySegment,
     history: OverlayHistory<'static>,
     receipts: Vec<Receipt>,
     pub(super) origins: Vec<EvidenceOrigin>,
@@ -327,6 +328,34 @@ impl Images {
             segment: self.segment,
             ordinal: self.origins.get(index)?.generation?,
         })
+    }
+
+    // The same rule as `pcm_start` for every fetch of a pass, in one sweep.
+    // A pass only appends rows, so the prefixes never go back.
+    pub(super) fn resolve_pcm(&self, rows: &[EvidenceRecord], reads: &mut [Read]) {
+        let mut installed: BTreeMap<u64, Option<u64>> = BTreeMap::new();
+        let mut next = 0;
+        for read in reads {
+            let Some(prefix) = read.prefix.filter(|&n| n <= rows.len()) else {
+                continue;
+            };
+            while next < prefix {
+                let row = &rows[next];
+                if let (EvidenceKind::Cycle { kind, .. }, EvidenceBacking::Physical(span)) =
+                    (row.kind, row.backing)
+                {
+                    if kind.is_write() && span.store == NgcdDebugMemory::Pcm.cycle_store() {
+                        let generation = self.origins.get(next).and_then(|o| o.generation);
+                        installed.extend((span.start..span.end).map(|at| (at, generation)));
+                    }
+                }
+                next += 1;
+            }
+            read.generation = installed
+                .get(&u64::from(read.event.address))
+                .copied()
+                .flatten();
+        }
     }
 
     pub(super) fn mapping(

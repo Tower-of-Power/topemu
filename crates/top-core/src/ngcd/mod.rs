@@ -26,7 +26,7 @@ mod options;
 mod protection_catalogue;
 mod state;
 mod telemetry;
-pub(crate) use telemetry::NeoBusObserve;
+pub(crate) use telemetry::{NeoBusObserve, PcmTap};
 
 #[cfg(test)]
 mod tests;
@@ -482,6 +482,19 @@ impl NgcdMachine {
         }
     }
 
+    fn audio_service<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64, hooks: impl Hooks) {
+        let pcm = self.memory.ram[PCM].bytes();
+        if exec.wants_neo_pcm() && at == self.audio.chip.next() {
+            let tap = PcmTap::new(pcm);
+            self.audio.service(at, &tap, hooks);
+            tap.report(exec, at, |_, address| {
+                ((address as usize) < pcm.len()).then_some(NgcdDebugMemory::Pcm.cycle_store())
+            });
+        } else {
+            self.audio.service(at, pcm, hooks);
+        }
+    }
+
     fn step_devices<X: Exec>(
         &mut self,
         exec: &mut Execution<'_, X>,
@@ -519,7 +532,7 @@ impl NgcdMachine {
             self.service_cdda(exec, at)?;
         }
         if board_due || at == deadlines.audio {
-            self.audio.service(at, self.memory.ram[PCM].bytes(), hooks);
+            self.audio_service(exec, at, hooks);
         }
         if board_due {
             let parked = self.telemetry_parked(exec, at);

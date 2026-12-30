@@ -152,6 +152,24 @@ pod_struct!(Adpcm {
     3 => flags: u8 => 0..64, 4 => mask: u8 => 0..64,
 });
 
+/// Names the fetching voice to the board's bus.
+struct VoiceBus<'a, P: ?Sized> {
+    pcm: &'a P,
+    voice: u8,
+}
+
+impl<P: PcmBus + ?Sized> PcmBus for VoiceBus<'_, P> {
+    #[inline]
+    fn read_a(&self, address: u32) -> u8 {
+        self.pcm.read_a_for(self.voice, address)
+    }
+
+    #[inline]
+    fn read_b(&self, address: u32) -> u8 {
+        self.pcm.read_b(address)
+    }
+}
+
 impl Adpcm {
     pub(super) const RESET: Self = Self {
         voices: [Voice::RESET; 6],
@@ -200,8 +218,8 @@ impl Adpcm {
     }
 
     pub(super) fn clock<P: PcmBus + ?Sized>(&mut self, pcm: &P, banked: bool) {
-        for (i, voice) in self.voices.iter_mut().enumerate() {
-            if voice.clock(pcm, banked) {
+        for (i, voice) in (0_u8..).zip(&mut self.voices) {
+            if voice.clock(&VoiceBus { pcm, voice: i }, banked) {
                 self.flags |= 1 << i;
             }
         }

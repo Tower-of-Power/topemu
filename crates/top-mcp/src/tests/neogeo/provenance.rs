@@ -17,9 +17,65 @@ pub(super) const MAIN: [u16; 14] = [
     0x60fe,
 ];
 
+/// Port, register and value. Port 0 waits 832 us in a `DJNZ` loop, enough for
+/// about seven ADPCM-A bytes.
+const WAIT: (u8, u8, u8) = (0, 0, 0);
+
+// Both voices ask for $100-$2FF and stop long before the end.
+const CART_FETCH: &[(u8, u8, u8)] = &[
+    (6, 1, 0x3f),
+    (6, 8, 0xdf),
+    (6, 0x10, 1),
+    (6, 0x20, 2),
+    (6, 0, 1), // key A0
+    WAIT,
+    (6, 0, 0x81), // dump A0
+    (4, 0x11, 0xc0),
+    (4, 0x1b, 0xff),
+    (4, 0x12, 1),
+    (4, 0x14, 2),
+    (4, 0x1a, 0x80),
+    (4, 0x10, 0x80), // start B
+    WAIT,
+    (4, 0x10, 1), // reset B
+];
+
+// Play the first block of the upper PCM half twice.
+const CD_FETCH: &[(u8, u8, u8)] = &[
+    (6, 1, 0x3f),
+    (6, 8, 0xdf),
+    (6, 0x18, 8),
+    (6, 0x28, 8),
+    (6, 0, 1),
+    WAIT,
+    (6, 0, 0x81),
+    WAIT,
+    (6, 0, 1),
+    WAIT,
+    (6, 0, 0x81),
+];
+
 pub(super) fn driver(system: &str) -> Vec<u8> {
     let mut code = vec![0; 0x1_0000];
     code[..7].copy_from_slice(&[0x31, 0xfe, 0xff, 0xd3, 8, 0x18, 0xfe]); // SP, enable, spin
+    if system.ends_with("-fetch") {
+        let steps = if system == "cd-fetch" {
+            CD_FETCH
+        } else {
+            CART_FETCH
+        };
+        let mut handler = vec![0xdb, 0]; // consume the command
+        for &(port, reg, value) in steps {
+            if port == 0 {
+                handler.extend([6, 0, 0x10, 0xfe]); // LD B,0 and DJNZ
+            } else {
+                handler.extend([0x3e, reg, 0xd3, port, 0x3e, value, 0xd3, port + 1]);
+            }
+        }
+        handler.extend([0xed, 0x45]); // RETN
+        code[0x66..0x66 + handler.len()].copy_from_slice(&handler);
+        return code;
+    }
     if system.ends_with("-adpcm") {
         code[0x66..0x68].copy_from_slice(&[0xdb, 0]); // consume the command
         let mut pc = 0x68;
@@ -83,6 +139,32 @@ pub(super) fn cd_adpcm() -> NgcdSession {
             top_host_api::AddressSpace(8),
             0,
             &driver("cd-adpcm")[..0xb2],
+        )
+        .unwrap();
+    session
+}
+
+pub(super) fn cd_fetch() -> NgcdSession {
+    let mut code = vec![
+        0x13fc, 1, 0xff, 0x0105, // select PCM
+        0x13fc, 1, 0xff, 0x0123, // request the upload bus
+        0x13fc, 1, 0xff, 0x01a3, // select upper half
+        0x13fc, 0x55, 0xe0, 1, // install at PCM $80000
+        0x13fc, 1, 0xff, 0x0183, // release Z80
+    ];
+    code.extend_from_slice(&MAIN[..7]);
+    code.extend([
+        0x303c, 0x02ff, 0x51c8, 0xfffe, // 640 us, inside the first wait
+        0x13fc, 0xaa, 0xe0, 1, 0x60fe, // replace the byte already played
+    ]);
+    let mut session = ngcd_with_program(&code);
+    session
+        .probe()
+        .unwrap()
+        .edit_memory(
+            top_host_api::AddressSpace(8),
+            0,
+            &driver("cd-fetch")[..0x100],
         )
         .unwrap();
     session
@@ -383,4 +465,189 @@ fn adpcm_capture_between_setup_and_start_uses_programmed_blocks() {
             assert_eq!(voice["repeat"], true);
         }
     }
+}
+
+/// What each key-on asked for and what the chip read for it.
+fn key_ons(server: &mut Server) -> Vec<(Value, Value)> {
+    let page = control(server, "adpcm");
+    let mut found = Vec::new();
+    for row in page["adpcm"].as_array().unwrap() {
+        for voice in row["voices"].as_array().unwrap() {
+            if voice["action"] == "key_on" {
+                found.push((voice["requested"].clone(), voice["observed"].clone()));
+            } else {
+                assert!(voice["observed"].is_null());
+            }
+        }
+    }
+    found
+}
+
+fn cdl(server: &mut Server, filter: &Value) -> Value {
+    call(server, "cdl.get", json!({"version":2,"filter":filter})).unwrap()
+}
+
+fn record_fetches(server: &mut Server) {
+    call(server, "cdl.start", json!({})).unwrap();
+    control(server, "start");
+}
+
+#[test]
+fn cartridge_coverage_holds_the_bytes_read_and_not_the_request() {
+    for board in ["aes-fetch", "mvs-fetch"] {
+        let mut direct = logs_server(board);
+        let mut split = logs_server(board);
+        let mut plain = logs_server(board);
+        record_fetches(&mut direct);
+        record_fetches(&mut split);
+        // The cut falls in the first wait, while A0 plays.
+        let step = call(
+            &mut split,
+            "run.step",
+            json!({"cpu":"z80","mode":"run_to","address":0x94,"max_frames":1}),
+        )
+        .unwrap();
+        assert_eq!(step["completed"], true);
+        assert_ne!(control(&mut split, "status")["sample_reads"], 0);
+        let traced = call(&mut direct, "run.step_frames", json!({})).unwrap();
+        let reference = call(&mut plain, "run.step_frames", json!({})).unwrap();
+        assert_eq!(traced["digests"], reference["digests"]);
+        call(&mut split, "run.step_frames", json!({})).unwrap();
+
+        let keys = key_ons(&mut direct);
+        assert_eq!(keys, key_ons(&mut split));
+        assert_eq!(keys.len(), 2);
+        let mut total = 0;
+        for (producer, (requested, observed)) in [2, 3].into_iter().zip(&keys) {
+            assert_eq!(requested["spans"], json!([{"start":0x100,"end":0x2ff}]));
+            let spans = observed["spans"].as_array().unwrap();
+            assert_eq!(spans.len(), 1);
+            assert_eq!(spans[0]["start"], 0x100);
+            assert!(spans[0]["pcm"].is_null());
+            let end = spans[0]["end"].as_u64().unwrap();
+            assert!((0x102..0x2ff).contains(&end));
+            let bytes = observed["bytes"].as_u64().unwrap();
+            assert_eq!(bytes, end - 0xff);
+            assert_eq!(observed["unbacked"], 0);
+            assert_eq!(observed["omitted"], 0);
+            assert!(observed["first_tick"].as_u64() < observed["last_tick"].as_u64());
+            total += bytes;
+
+            let page = cdl(&mut direct, &json!({"producer":producer}));
+            let planes = page["snapshot"]["planes"].as_array().unwrap();
+            let plane = planes.iter().find(|p| p["producer"] == producer).unwrap();
+            assert_eq!(
+                page["ranges"],
+                json!([{"kind":"read","evidence":"observed","location":{
+                    "producer":producer, "store":plane["store"], "generation":"1",
+                    "start":"256", "end":(end + 1).to_string()}}])
+            );
+            assert_eq!(
+                cdl(&mut split, &json!({"producer":producer}))["ranges"],
+                page["ranges"]
+            );
+            let window = json!({"producer":producer,"store":plane["store"],
+                "start":"257","end":"259"});
+            let part = &cdl(&mut direct, &window)["ranges"];
+            assert_eq!(part.as_array().unwrap().len(), 1);
+            assert_eq!(part[0]["location"]["start"], "257");
+            assert_eq!(part[0]["location"]["end"], "259");
+        }
+        let status = control(&mut direct, "status");
+        assert_eq!(status["sample_reads"], total);
+        assert_eq!(status["unattributed_reads"], 0);
+        assert_eq!(status["lost_reads"], 0);
+        for server in [&mut direct, &mut split] {
+            assert_same_state(
+                &saved_state(server, "logs"),
+                &saved_state(&mut plain, "logs"),
+            );
+        }
+    }
+}
+
+#[test]
+fn stopped_coverage_is_frozen_and_a_new_capture_starts_empty() {
+    let filter = json!({"producer":2});
+    let mut server = logs_server("aes-fetch");
+    record_fetches(&mut server);
+    call(&mut server, "run.step_frames", json!({})).unwrap();
+    call(&mut server, "cdl.stop", json!({})).unwrap();
+    control(&mut server, "stop");
+    let frozen = cdl(&mut server, &filter);
+    let keys = key_ons(&mut server);
+    assert_eq!(frozen["ranges"].as_array().unwrap().len(), 1);
+    call(&mut server, "run.step_frames", json!({})).unwrap();
+    assert_eq!(cdl(&mut server, &filter), frozen);
+    assert_eq!(key_ons(&mut server), keys);
+
+    record_fetches(&mut server);
+    call(&mut server, "run.step_frames", json!({})).unwrap();
+    assert_eq!(cdl(&mut server, &filter)["ranges"], json!([]));
+    assert_eq!(control(&mut server, "status")["sample_reads"], 0);
+    assert_eq!(control(&mut server, "clear")["available"], false);
+
+    let mut claimed = logs_server("claimed");
+    for (tool, args) in [
+        ("cdl.start", json!({})),
+        ("cdl.get", json!({"version":2,"filter":filter})),
+        (TOOL, json!({"action":"start"})),
+        (TOOL, json!({"action":"adpcm"})),
+    ] {
+        assert!(call(&mut claimed, tool, args).is_err());
+    }
+}
+
+#[test]
+fn cd_fetches_name_the_installation_they_read() {
+    let mut server = logs_server("cd-fetch");
+    let mut plain = logs_server("cd-fetch");
+    record_fetches(&mut server);
+    let traced = call(&mut server, "run.step_frames", json!({})).unwrap();
+    let reference = call(&mut plain, "run.step_frames", json!({})).unwrap();
+    assert_eq!(traced["digests"], reference["digests"]);
+
+    let history = call(&mut server, "ngcd.overlays", json!({"store":6})).unwrap();
+    let images = super::overlays_at(&history, 0x8_0000);
+    assert_eq!(images.len(), 2);
+    let keys = key_ons(&mut server);
+    assert_eq!(keys.len(), 2);
+    let mut last = 0;
+    for ((requested, observed), image) in keys.iter().zip(&images) {
+        assert_eq!(
+            requested["spans"],
+            json!([{"start":0x8_0000,"end":0x8_00ff}])
+        );
+        let spans = observed["spans"].as_array().unwrap();
+        assert_eq!(spans.len(), 2);
+        assert_eq!(spans[0]["start"], 0x8_0000);
+        assert_eq!(spans[0]["end"], 0x8_0000);
+        assert_eq!(spans[0]["pcm"], requested["pcm_start"]);
+        assert_eq!(spans[0]["pcm"]["generation"], image["generation"]);
+        assert_eq!(spans[0]["pcm"]["segment"], image["segment"]);
+        // Nothing installed the next bytes during the capture.
+        assert_eq!(spans[1]["start"], 0x8_0001);
+        assert!(spans[1]["pcm"].is_null());
+        let end = spans[1]["end"].as_u64().unwrap();
+        assert!(end < 0x8_00ff);
+        last = last.max(end);
+    }
+
+    let page = cdl(&mut server, &json!({"producer":4}));
+    let ranges = page["ranges"].as_array().unwrap();
+    assert_eq!(ranges.len(), 2);
+    for (range, image) in ranges.iter().zip(&images) {
+        assert_eq!(range["kind"], "read");
+        assert_eq!(range["location"]["store"], 6);
+        assert_eq!(range["location"]["start"], "524288");
+        assert_eq!(range["location"]["end"], "524289");
+        assert_eq!(range["location"]["generation"], image["generation"]);
+    }
+    let losses = page["snapshot"]["losses"].as_array().unwrap();
+    let count = (last - 0x8_0000).to_string();
+    assert!(losses.contains(&json!({"reason":"unavailable","unit":"byte","count":count})));
+    assert_same_state(
+        &saved_state(&mut server, "logs"),
+        &saved_state(&mut plain, "logs"),
+    );
 }

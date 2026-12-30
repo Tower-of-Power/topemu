@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! YM2610 ADPCM requests from resolved writes. Confidence: single-source
-//! (the local OPNB model). No playback simulation or sample reads.
+//! (the local OPNB model). No playback simulation. The session adds the
+//! observed sample reads.
 //!
 //! 1. Bank 1 selects A voices with bits 0–5 of $00, bit 7 dumps them.
 //!    $01 is master level, $08+n is pan/level. The pairs $10/$18+n and
@@ -13,7 +14,7 @@
 //!    selects repeat. $11 sets pan, $12–15 supply the blocks latched on
 //!    start, $19–1A update the phase increment and $1B sets level. The
 //!    last byte is requested even though its low nibble is discarded.
-//!    $1C masks end flags only. CD ignores B. Actual reads remain unknown.
+//!    $1C masks end flags only. CD ignores B.
 //! 4. A advances once per 432 input clocks. B adds Delta-N every 144
 //!    clocks and advances on overflow of the 16-bit phase accumulator.
 //!
@@ -186,6 +187,7 @@ impl AdpcmDecoder {
                 denominator: 432,
             }),
             requested,
+            observed: None,
         }
     }
 
@@ -217,6 +219,7 @@ impl AdpcmDecoder {
                 denominator: 144 * 65_536,
             }),
             requested,
+            observed: None,
         })
     }
 }

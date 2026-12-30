@@ -6,18 +6,24 @@
 //! The cartridge link can raise an edge long after a post, or overwrite the
 //! latch without another edge. CD can raise several before one acceptance.
 //! Match the hardware edge ID independently of the mailbox consumed later.
+//!
+//! A sample fetch belongs to the voice's latest key-on. The chip runs before
+//! the CPUs in a tick, so a fetch precedes a strobe at its own tick. Both
+//! arrive in board order, and each fetch keeps the count of facts before it.
 //! See `crates/top-neogeo/src/link.rs:62-136`, `crates/top-core/src/ngcd/board.rs:1069-1082`,
 //! `crates/top-z80/src/engine.rs:1566-1590` and `crates/top-opnb/src/lib.rs:1799-1806,1844-1854`.
 
-use super::BoardMeta;
+use super::{BoardMeta, samples};
 use crate::{neogeo::mapping::Shadow, ngcd::capture::Capture};
 use alloc::{collections::VecDeque, vec::Vec};
 use top_core::{NeoBusEvent as Fact, neogeo::OpnbSnapshot};
 use top_host_api::{
     MAX_YM2610_PROVENANCE as CAPACITY, MAX_YM2610_PROVENANCE_PAGE as PAGE, NeoGeoProducerPc as Pc,
-    Time, Ym2610AdpcmRow as Decoded, Ym2610Epoch as Epoch, Ym2610ProvenancePage as Page,
+    Time, Ym2610AdpcmAction as Action, Ym2610AdpcmEvent as Voice, Ym2610AdpcmRow as Decoded,
+    Ym2610Epoch as Epoch, Ym2610ObservedSpan as Observed, Ym2610ProvenancePage as Page,
     Ym2610ProvenanceQuery as Query, Ym2610ProvenanceRow as Row, Ym2610ProvenanceStatus as Status,
-    Ym2610SoundEvent as Event,
+    Ym2610SampleReads as SampleReads, Ym2610SoundEvent as Event,
+    evidence::{ContinuitySegment, OccurrenceId},
 };
 use top_probe::ym2610::AdpcmDecoder;
 
@@ -29,6 +35,9 @@ struct Sample {
 
 // Only new edges compete for space here, never reply polls or YM writes.
 const MAX_OUTSTANDING_NMIS: usize = 64;
+
+/// The ADPCM-B voice, after the six of ADPCM-A.
+const VOICE_B: usize = 6;
 
 struct Raised {
     edge: u64,
@@ -54,6 +63,32 @@ pub(crate) struct Log {
     gate: Option<bool>,
     reply: Option<(u64, u8, Option<Epoch>)>,
     selected: Option<(u8, u8)>,
+    /// Sequence of the key-on that each voice plays.
+    playing: [Option<u64>; VOICE_B + 1],
+}
+
+/// Add one fetch to the runs of its key-on.
+fn extend(reads: &mut SampleReads, address: u32, generation: Option<OccurrenceId>) {
+    let mut spans = reads.spans.iter_mut().flatten();
+    if spans.any(|s| s.generation == generation && (s.start..=s.end).contains(&address)) {
+        return;
+    }
+    let mut spans = reads.spans.iter_mut().flatten();
+    if let Some(span) =
+        spans.find(|s| s.generation == generation && s.end.checked_add(1) == Some(address))
+    {
+        span.end = address;
+        return;
+    }
+    if let Some(free) = reads.spans.iter_mut().find(|slot| slot.is_none()) {
+        *free = Some(Observed {
+            start: address,
+            end: address,
+            generation,
+        });
+    } else {
+        reads.omitted += 1;
+    }
 }
 
 impl Log {
@@ -75,7 +110,13 @@ impl Log {
             gate: Some(gate),
             reply: None,
             selected: Some(selected),
+            playing: [None; VOICE_B + 1],
         }
+    }
+
+    /// Facts of this pass so far, to place a sample fetch among them.
+    pub(crate) fn staged(&self) -> usize {
+        self.pass.len()
     }
 
     pub(crate) fn recording(&self) -> bool {
@@ -136,9 +177,21 @@ impl Log {
         self.mark.len += 1;
     }
 
-    pub(crate) fn finish(&mut self, cut: u64, retained: bool, cd: Option<&Capture>) {
+    /// Fold the retained facts. `reads` holds the settled fetches of the pass.
+    pub(crate) fn finish(
+        &mut self,
+        cut: u64,
+        retained: bool,
+        cd: Option<&Capture>,
+        reads: &samples::Reads,
+    ) {
         if retained {
+            let segment = cd.and_then(Capture::segment);
+            let mut fetched = reads.rows.iter().peekable();
             for index in 0..self.pass.len() {
+                while let Some(read) = fetched.next_if(|read| read.order <= index) {
+                    self.fetch(read, segment);
+                }
                 let sample = &self.pass[index];
                 if sample.fact.at() >= cut {
                     continue;
@@ -160,14 +213,71 @@ impl Log {
                 }
             }
             if self.mark.lost != 0 && self.mark.first_loss < cut {
+                let first_loss = self.mark.first_loss;
+                while let Some(read) = fetched.next_if(|read| read.event.at <= first_loss) {
+                    self.fetch(read, segment);
+                }
                 self.status.lost += self.mark.lost;
                 self.selected = None;
                 self.gate = None;
                 self.break_chain(self.mark.first_loss, Event::Gap);
             }
+            for read in fetched {
+                self.fetch(read, segment);
+            }
+            self.status.lost_reads += reads.lost;
             self.status.end = cut;
         }
         self.rewind(Mark::default());
+    }
+
+    fn fetch(&mut self, read: &samples::Read, segment: Option<ContinuitySegment>) {
+        self.status.sample_reads += 1;
+        let voice = read.event.voice.map_or(VOICE_B, usize::from);
+        let channel = read.event.voice.unwrap_or(0);
+        // Sequences are contiguous, so an evicted key-on is before the front.
+        let front = self.rows.front().map_or(0, |row| row.source.sequence);
+        let index = self.playing[voice]
+            .and_then(|key| key.checked_sub(front))
+            .and_then(|index| usize::try_from(index).ok());
+        let Some(reads) = index
+            .and_then(|index| self.rows.get_mut(index))
+            .and_then(|row| row.voices.iter_mut().find(|v| v.channel == channel))
+            .and_then(|v| v.observed.as_mut())
+        else {
+            self.status.unattributed_reads += 1;
+            return;
+        };
+        reads.bytes += 1;
+        reads.first_tick = reads.first_tick.or(Some(read.event.at));
+        reads.last_tick = Some(read.event.at);
+        if read.event.store.is_none() {
+            reads.unbacked += 1;
+            return;
+        }
+        let generation = segment
+            .zip(read.generation)
+            .map(|(segment, ordinal)| OccurrenceId { segment, ordinal });
+        extend(reads, read.event.address, generation);
+    }
+
+    /// Follow the strobes that begin and end a voice's playback.
+    fn play(&mut self, bank: u8, voices: &mut [Voice]) {
+        for voice in voices {
+            let slot = if bank == 0 {
+                VOICE_B
+            } else {
+                usize::from(voice.channel)
+            };
+            match voice.action {
+                Action::KeyOn => {
+                    voice.observed = Some(SampleReads::default());
+                    self.playing[slot] = Some(self.next);
+                }
+                Action::Dump | Action::Stop | Action::Reset => self.playing[slot] = None,
+                Action::DeltaN => {}
+            }
+        }
     }
 
     fn push(&mut self, tick: u64, producer: Option<Pc>, epoch: Option<Epoch>, event: Event) {
@@ -176,13 +286,19 @@ impl Log {
             self.status.evicted += 1;
         }
         let voices = match event {
-            Event::Write { bank, reg, value } => self.decoder.write(bank, reg, value),
+            Event::Write { bank, reg, value } => {
+                let mut voices = self.decoder.write(bank, reg, value);
+                self.play(bank, &mut voices);
+                voices
+            }
             Event::Reset => {
                 self.decoder.reset();
+                self.playing = [None; VOICE_B + 1];
                 Vec::new()
             }
             Event::Gap => {
                 self.decoder.gap();
+                self.playing = [None; VOICE_B + 1];
                 Vec::new()
             }
             _ => Vec::new(),
@@ -455,7 +571,7 @@ mod tests {
         log.rewind(mark);
         log.stage(write(1, 12), None, None); // wrong bank
         log.stage(write(2, 0), None, None);
-        log.finish(2, true, None);
+        log.finish(2, true, None, &samples::Reads::default());
         for at in 2..CAPACITY as u64 + 2 {
             log.fold(
                 Fact::YmWrite {
@@ -495,6 +611,99 @@ mod tests {
         );
     }
 
+    fn fetch(voice: Option<u8>, address: u32, at: u64) -> top_core::NeoPcmRead {
+        top_core::NeoPcmRead {
+            voice,
+            address,
+            store: (address < 0x1000).then_some(top_core::observe::StoreId(12)),
+            at,
+        }
+    }
+
+    /// Stage key-ons, fetches and stops in board order, then finish.
+    fn play(log: &mut Log, cut: u64, script: &[Result<(u8, u8), top_core::NeoPcmRead>], at: u64) {
+        let mut reads = samples::Reads::default();
+        for step in script {
+            match *step {
+                Ok((port, value)) => log.stage(Fact::YmWrite { port, value, at }, None, None),
+                Err(read) => reads.push(read, log.staged(), None),
+            }
+        }
+        reads.settle(cut, true);
+        log.finish(cut, true, None, &reads);
+    }
+
+    fn observed(log: &Log, sequence: u64, channel: u8) -> SampleReads {
+        let row = log
+            .rows
+            .iter()
+            .find(|row| row.source.sequence == sequence)
+            .unwrap();
+        row.voices
+            .iter()
+            .find(|v| v.channel == channel)
+            .unwrap()
+            .observed
+            .unwrap()
+    }
+
+    #[test]
+    fn fetches_join_the_key_on_in_board_order_until_the_voice_stops() {
+        let mut log = test_log(0, true, (1, 0));
+        // Voice 1 was already playing. A fetch at the tick of a strobe is older.
+        let script = [
+            Err(fetch(Some(1), 7, 1)),
+            Ok((3, 3)),
+            Err(fetch(Some(0), 0, 2)),
+            Err(fetch(Some(1), 0, 2)),
+            Err(fetch(Some(0), 1, 3)),
+            Ok((3, 1)),
+            Err(fetch(Some(0), 0, 4)),
+            Err(fetch(Some(1), 0x1000, 4)),
+            Ok((3, 0x81)),
+            Err(fetch(Some(0), 1, 5)),
+            Err(fetch(None, 1, 5)),
+        ];
+        play(&mut log, 6, &script, 1);
+        let first = observed(&log, 1, 0);
+        assert_eq!((first.bytes, first.first_tick), (2, Some(2)));
+        assert_eq!(first.last_tick, Some(3));
+        let span = first.spans[0].unwrap();
+        assert_eq!((span.start, span.end, span.generation), (0, 1, None));
+        assert_eq!(observed(&log, 2, 0).bytes, 1);
+        let other = observed(&log, 1, 1);
+        assert_eq!((other.bytes, other.unbacked), (2, 1));
+        assert_eq!(log.rows[2].voices[0].observed, None);
+        assert_eq!(log.status.sample_reads, 8);
+        assert_eq!(log.status.unattributed_reads, 3);
+        // The next pass continues voice 1, and a gap ends every attribution.
+        play(&mut log, 8, &[Err(fetch(Some(1), 1, 7))], 7);
+        assert_eq!(observed(&log, 1, 1).bytes, 3);
+        log.break_chain(8, Event::Gap);
+        play(&mut log, 10, &[Err(fetch(Some(1), 2, 9))], 9);
+        assert_eq!(observed(&log, 1, 1).bytes, 3);
+        assert_eq!(log.status.unattributed_reads, 4);
+    }
+
+    #[test]
+    fn repeats_count_again_but_cover_once_and_runs_stay_bounded() {
+        let mut log = test_log(0, true, (0, 0x10));
+        let mut script = alloc::vec![Ok((1, 0x90))];
+        for address in [0, 1, 0, 1, 10, 20, 30, 40, 2] {
+            script.push(Err(fetch(None, address, 2)));
+        }
+        play(&mut log, 3, &script, 1);
+        let reads = observed(&log, 1, 0);
+        assert_eq!((reads.bytes, reads.omitted), (9, 1));
+        let spans: Vec<_> = reads
+            .spans
+            .iter()
+            .flatten()
+            .map(|s| (s.start, s.end))
+            .collect();
+        assert_eq!(spans, [(0, 2), (10, 10), (20, 20), (30, 30)]);
+    }
+
     #[test]
     fn overwritten_edge_and_consumed_byte_have_independent_identities() {
         let mut log = test_log(0, true, (0, 8));
@@ -518,7 +727,7 @@ mod tests {
         ] {
             log.stage(fact, None, None);
         }
-        log.finish(12, true, None);
+        log.finish(12, true, None, &samples::Reads::default());
         let epoch = |i: usize| log.rows[i].source.epoch.map(|e| e.sequence);
         assert_eq!(log.status.overwritten, 1);
         assert_eq!(log.rows[2].source.event, Event::Overwritten);
@@ -580,7 +789,7 @@ mod tests {
         ] {
             log.stage(fact, None, None);
         }
-        log.finish(7, true, None);
+        log.finish(7, true, None, &samples::Reads::default());
         assert_eq!(log.rows[5].source.epoch.unwrap().command, 10);
         assert_eq!(log.rows[7].source.epoch.unwrap().command, 20);
     }
@@ -610,7 +819,7 @@ mod tests {
         ] {
             log.stage(fact, None, None);
         }
-        log.finish(21, true, None);
+        log.finish(21, true, None, &samples::Reads::default());
         assert_eq!(log.status.disabled_posts, 3);
         assert_eq!(log.status.unmatched_reads, 2);
         assert_eq!(log.status.unmatched_writes, 2);
@@ -637,18 +846,18 @@ mod tests {
         log.stage(Fact::CommandRead { value: 10, at: 2 }, None, None);
         log.stage(data(3), None, None);
         log.stage(post(4, 20, true), None, None);
-        log.finish(4, true, None);
+        log.finish(4, true, None, &samples::Reads::default());
         assert_eq!(log.status.lost, 0);
         assert_eq!(log.rows.len(), 3);
         assert_eq!(log.rows[2].source.epoch, log.rows[0].source.epoch);
         assert_eq!(log.status.pending, None);
         log.stage(post(5, 20, true), None, None);
-        log.finish(6, false, None);
+        log.finish(6, false, None, &samples::Reads::default());
         assert_eq!(log.rows.len(), 3);
         for _ in 0..=2 * CAPACITY {
             log.stage(data(7), None, None);
         }
-        log.finish(8, true, None);
+        log.finish(8, true, None, &samples::Reads::default());
         assert_eq!(log.rows.len(), CAPACITY);
         assert_eq!(log.status.evicted, CAPACITY as u64 + 4);
         assert_eq!(log.rows[0].source.epoch.unwrap().sequence, 1);

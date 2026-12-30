@@ -129,7 +129,7 @@ pub mod prelude {
     pub use super::{NeoGeoDebugExt, NeoGeoExt, NeoGeoStateExt};
 }
 
-use crate::ngcd::NeoBusObserve;
+use crate::ngcd::{NeoBusObserve, PcmTap};
 use crate::{
     Composition, Exec, Execution, MachineOwner, Resource, ResourceTable, Rewind, RunFault,
     RunOutcome, Scratch, SubmitError, System, TableKind,
@@ -947,7 +947,7 @@ impl NeoGeoMachine {
         }
         let hooks = exec.policy().hooks();
         self.video_events(at, hooks);
-        self.audio_service(at, hooks);
+        self.audio_service(exec, at, hooks);
 
         // A Z80 fetch already granted sees the ROM source from before this
         // tick's 68000 effect (ADR-0021 Q5 and slot-switch rows). Grants that
@@ -1137,7 +1137,7 @@ impl NeoGeoMachine {
         }
     }
 
-    fn audio_service(&mut self, at: u64, hooks: impl Hooks) {
+    fn audio_service<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64, hooks: impl Hooks) {
         let board = self.config.board;
         let empty = [];
         let active = self.controls.displays.active_slot();
@@ -1145,8 +1145,25 @@ impl NeoGeoMachine {
             top_cart::neogeo::pcm_buses::PcmRegions { a: &empty, b: None },
             |c| c.pcm(),
         );
-        self.audio
-            .service(at, board.ym_clock(), &pcm::CartridgePcm(regions), hooks);
+        let bus = pcm::CartridgePcm(regions);
+        if exec.wants_neo_pcm() && at == self.audio.chip.next() {
+            let tap = PcmTap::new(&bus);
+            self.audio.service(at, board.ym_clock(), &tap, hooks);
+            tap.report(exec, at, |b, address| {
+                // A shared cartridge answers bus B from the A store.
+                let (memory, bytes) = match regions.b {
+                    Some(own) if b => (NeoGeoDebugMemory::AdpcmB, own),
+                    _ => (NeoGeoDebugMemory::AdpcmA, regions.a),
+                };
+                if (address as usize) < bytes.len() {
+                    memory.cycle_store(active)
+                } else {
+                    None
+                }
+            });
+        } else {
+            self.audio.service(at, board.ym_clock(), &bus, hooks);
+        }
     }
 
     fn apply_host<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) -> bool {

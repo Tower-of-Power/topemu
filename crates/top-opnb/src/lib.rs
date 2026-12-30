@@ -1551,6 +1551,13 @@ pub trait PcmBus {
 
     /// One byte of the ADPCM-B bus (24-bit address). Only [`CartOpnb`] asks.
     fn read_b(&self, address: u32) -> u8;
+
+    /// The same byte as [`Self::read_a`], for a bus that also wants to know
+    /// which of the six voices fetches it. It must return what `read_a` does.
+    #[inline]
+    fn read_a_for(&self, _voice: u8, address: u32) -> u8 {
+        self.read_a(address)
+    }
 }
 
 /// One shared region on both buses: the Neo Geo CD adapter, and a cartridge

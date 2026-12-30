@@ -33,6 +33,7 @@
 //! | `ReplyPost` | Z80 `OUT` to port `$0C` | reply byte written |
 //! | `NmiGate` | Z80 `OUT` to port `$08` (enable) or `$18` (disable) | command NMI gate |
 //! | `YmWrite` | Z80 `OUT` to ports `$04`-`$07` | port offset (`0..=3`) and byte written |
+//! | `NeoPcmRead` (own channel `neo_pcm_read`) | the YM2610 service of a tick | the sample-bus address and the active slot's V region ([`PcmTap`](crate::ngcd::PcmTap)) |
 //! | `WatchdogKick` | 68000 odd-byte or word write in `$300000`-`$31FFFF` | watchdog kick |
 //! | `Reset` | watchdog expiry or host reset | `NeoResetCause::Watchdog` or `NeoResetCause::Host` |
 //! | `LspcWrite` | 68000 even-address write in `$3C0000`-`$3DFFFF` | port offset (`0..=14`, even) and 16-bit value handed to LSPC (registers and VRAM port `$3C0002`) |

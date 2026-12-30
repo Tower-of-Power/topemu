@@ -1476,7 +1476,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     ),
     tool(
         "ym2610.provenance",
-        "Trace Neo Geo command posts, Z80 NMI acceptance, mailbox traffic, YM2610 writes and ADPCM requests with sampled producer PCs.",
+        "Trace Neo Geo command posts, Z80 NMI acceptance, mailbox traffic, YM2610 writes, ADPCM requests and the sample bytes the chip read, with sampled producer PCs.",
         &[
             Param::new("action", Kind::Text, "start (replace), status, stop (retain), events, writes, adpcm or clear.").required(),
             Param::new("after", Kind::Integer, "Only sequences greater than this cursor."),

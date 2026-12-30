@@ -581,7 +581,6 @@ impl NeoGeoProbeExt for NeoGeoSession {
             .cart_cdl
             .as_ref()
             .ok_or(DebugError::Unavailable)?
-            .sparse
             .read(store, producer, offset, out)
     }
 
@@ -719,6 +718,12 @@ impl Ym2610ProbeExt for NeoGeoSession {
             self.cut(),
             query,
         ))
+    }
+
+    fn ym2610_read_coverage(&self) -> Result<top_host_api::Ym2610ReadCoverage, DebugError> {
+        self.admit_debug()?;
+        let log = self.debug.exec.obs.cart_cdl.as_ref();
+        Ok(log.ok_or(DebugError::Unavailable)?.coverage())
     }
 
     fn set_ym2610_vgm_capture(&mut self, recording: bool) -> Result<(), DebugError> {

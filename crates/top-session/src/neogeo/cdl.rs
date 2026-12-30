@@ -3,6 +3,8 @@
 //! tick. Keep the two 68000 queue entries and the Z80 result association in
 //! the shared stage, then fold only the retained suffix into sparse pages.
 //! The independent v1 logger continues to use its original spaces and flags.
+//! YM2610 sample fetches (RE-NG-22b) are a union of V-ROM bytes, not rows.
+//! They stay out of the sparse pages, which a long tune would exhaust.
 
 use super::{
     NeoGeoSession,
@@ -11,7 +13,10 @@ use super::{
     mapping::Origins,
 };
 use crate::evidence::{Boundary, Fragment, Mark, Sample, Stage};
-use crate::{SparseCdl, debug::neo_edges};
+use crate::{
+    SparseCdl,
+    debug::{neo_edges, ym2610::samples},
+};
 use alloc::{borrow::Cow, collections::BTreeMap, string::String, sync::Arc, vec::Vec};
 use core::cell::OnceCell;
 use top_core::{
@@ -20,7 +25,7 @@ use top_core::{
     observe::{DecodeEvent, StackBoundary},
 };
 use top_host_api::{
-    CdlConfig, DebugError, TraceCpuMask,
+    CdlConfig, CdlFlags, DebugError, TraceCpuMask, Ym2610ReadCoverage,
     evidence::{
         ContinuitySegment, EvidenceBacking, EvidenceCut, EvidenceImage, EvidenceKind,
         EvidenceOrigin, EvidenceRecord, EvidenceView, MAX_BYTES, MAX_RECORDS, ProducerId, StoreId,
@@ -35,6 +40,7 @@ const FIXED: usize = SparseCdl::MAX_PAYLOAD_BYTES
     + RAW_ROWS * size_of::<EvidenceRecord>()
     + Origins::budget(RAW_ROWS)
     + Origins::budget(0)
+    + samples::BUDGET
     + 128 * 1024;
 const ROW_BYTES: usize = size_of::<EvidenceRecord>()
     + size_of::<Boundary>()
@@ -76,6 +82,7 @@ pub(crate) struct Log {
     // At most two adjacent callbacks before physical_cycle_end.
     lanes: [Option<EvidenceRecord>; 2],
     sound: Option<(u32, usize)>,
+    fetched: samples::Coverage,
     pins: OnceCell<Pins>,
 }
 
@@ -167,6 +174,7 @@ impl Log {
             retained: 0,
             lanes: [None; 2],
             sound: None,
+            fetched: samples::Coverage::default(),
             pins: OnceCell::new(),
         })
     }
@@ -181,6 +189,7 @@ impl Log {
         self.retained = 0;
         self.lanes = [None; 2];
         self.sound = None;
+        self.fetched.clear();
         self.pins = OnceCell::new();
     }
 
@@ -311,6 +320,43 @@ impl Log {
         }
     }
 
+    /// Add the settled sample fetches of a retained run.
+    pub(crate) fn fetched(&mut self, reads: &samples::Reads) {
+        if !reads.rows.is_empty() || reads.lost != 0 {
+            self.fetched.fold(reads, PRODUCERS[2].id, PRODUCERS[3].id);
+            self.pins = OnceCell::new();
+        }
+    }
+
+    /// Sample bytes the YM2610 fetched. A cartridge image never changes, so
+    /// they belong to generation 1, the only one the frozen images use.
+    pub(super) fn coverage(&self) -> Ym2610ReadCoverage {
+        let mut coverage = self.fetched.view();
+        for range in &mut coverage.ranges {
+            range.generation = Some(1);
+        }
+        coverage
+    }
+
+    /// The CPU flags, plus the sample bytes the YM2610 fetched.
+    pub(super) fn read(
+        &self,
+        store: StoreId,
+        producer: Option<ProducerId>,
+        offset: u64,
+        out: &mut [CdlFlags],
+    ) -> Result<(), DebugError> {
+        self.sparse.read(store, producer, offset, out)?;
+        if self.fetched.stores(store) {
+            for (at, flags) in (offset..).zip(out) {
+                if self.fetched.contains(producer, store, at) {
+                    *flags = flags.union(CdlFlags::DATA_READ);
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn view(&self) -> Result<EvidenceView<'_>, DebugError> {
         self.stage.cdl_view(&self.sparse)
     }
@@ -326,7 +372,7 @@ impl Log {
         let view = self.view()?;
         let pins = self
             .pins
-            .get_or_init(|| Pins::new(session, view, self.enabled));
+            .get_or_init(|| Pins::new(session, view, self.enabled, &self.fetched));
         let access = session
             .debug
             .cart_access
@@ -350,7 +396,12 @@ struct Pins {
 }
 
 impl Pins {
-    fn new(session: &NeoGeoSession, view: EvidenceView<'_>, enabled: [bool; 4]) -> Self {
+    fn new(
+        session: &NeoGeoSession,
+        view: EvidenceView<'_>,
+        enabled: [bool; 4],
+        fetched: &samples::Coverage,
+    ) -> Self {
         // A mapping sample is identified by its board tick. Each producer
         // samples at most once per tick. Queued instructions retain that
         // original revision even across Q1, Q5, slot and bank changes.
@@ -428,8 +479,26 @@ impl Pins {
                     });
                 }
             }
-            images.sort_by_key(|image| image.store);
         }
+        // Sample ROMs are large, so the programs above take the room first.
+        for store in view.stores() {
+            if !fetched.stores(store.id) || images.iter().any(|i| i.store == store.id) {
+                continue;
+            }
+            let (slot, memory) = source(session, store.id).expect("installed store");
+            let bytes = session.system.neogeo_debug_memory_at(slot, memory);
+            if bytes.len() <= remaining {
+                remaining -= bytes.len();
+                images.push(EvidenceImage {
+                    store: store.id,
+                    generation: 1,
+                    writable: writable(memory),
+                    bytes: Arc::from(bytes),
+                    labels: Arc::from([]),
+                });
+            }
+        }
+        images.sort_by_key(|image| image.store);
         Self { images, origins }
     }
 }
