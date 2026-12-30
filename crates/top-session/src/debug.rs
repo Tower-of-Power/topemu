@@ -504,9 +504,9 @@ impl DebugState {
         self.memory_search = None;
     }
     pub(crate) fn invalidate_cart_history(&mut self) {
-        self.cdl_access = self.cdl.as_ref().map(|_| Arc::new(()));
         self.reset_dma_history();
         if let Some(log) = &mut self.cdl {
+            self.cdl_access = Some(Arc::new(()));
             log.discontinuity_physical();
         }
         if let Some(trace) = &mut self.trace {

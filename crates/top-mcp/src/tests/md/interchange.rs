@@ -51,6 +51,27 @@ fn bizhawk_gen_preserves_live_and_stopped_edge_snapshots() {
 }
 
 #[test]
+fn bizhawk_gen_and_json_survive_a_ram_edit_after_stop() {
+    let mut server = open("gen");
+    call(&mut server, "disasm.start", json!({"edges":true})).unwrap();
+    call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    call(&mut server, "cdl.stop", json!({})).unwrap();
+    let json = json!({"version":2});
+    let bizhawk = json!({"version":2,"format":"bizhawk"});
+    let page = call(&mut server, "cdl.export", json.clone()).unwrap();
+    let report = call(&mut server, "cdl.export", bizhawk.clone()).unwrap();
+    let edit = call(
+        &mut server,
+        "memory.write",
+        json!({"memory":"Z80 RAM","address":0,"bytes":[0]}),
+    )
+    .unwrap();
+    assert_eq!(edit["verified"], true);
+    assert_eq!(call(&mut server, "cdl.export", json).unwrap(), page);
+    assert_eq!(call(&mut server, "cdl.export", bizhawk).unwrap(), report);
+}
+
+#[test]
 fn bizhawk_gen_separates_upload_from_execution_and_preserves_wire_offsets() {
     let mut server = open("gen");
     call(&mut server, "cdl.start", json!({})).unwrap();
