@@ -130,8 +130,8 @@ impl Log {
         };
         self.pass.push(Sample {
             fact,
-            origin,
             pcm_prefix,
+            origin,
         });
         self.mark.len += 1;
     }

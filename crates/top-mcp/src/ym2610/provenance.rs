@@ -24,7 +24,9 @@ fn byte(args: &Args, name: &str) -> Result<Option<u8>> {
 fn query(args: &Args) -> Result<Query> {
     let bank = byte(args, "bank")?;
     if bank.is_some_and(|b| b > 1) {
-        return Err(ToolError::new("Bank must be 0 (A) or 1 (B)."));
+        return Err(ToolError::new(
+            "Bank must be 0 (port A, ADPCM-B) or 1 (port B, ADPCM-A).",
+        ));
     }
     Ok(Query {
         after: args.int("after").unwrap_or(0),
