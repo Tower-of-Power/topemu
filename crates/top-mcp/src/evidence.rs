@@ -206,22 +206,59 @@ fn freeze_fetches(probe: &dyn Probe, input: &EvidenceCut<'_>) -> Result<Ym2610Re
 }
 
 fn md_transitions(cut: &MdEdgeCut<'_>) -> Vec<ObservedTransition> {
+    // A delayed transfer skips the slot when identifying its source. Match
+    // both endpoints to their own sampled translations. A split Word RAM
+    // view deliberately has no linear alias, even at a matching offset.
+    let mut mappings = BTreeMap::new();
+    if cut.expansion_revision.is_some() {
+        for (row, origin) in cut.view.records().iter().zip(&cut.origins) {
+            if row.part.byte != 0 || !matches!(row.kind, EvidenceKind::Instruction { .. }) {
+                continue;
+            }
+            if let (EvidenceBacking::Physical(span), Some(generation)) =
+                (row.backing, origin.generation)
+            {
+                let key = (
+                    row.part.event.producer,
+                    span.store,
+                    generation,
+                    row.logical,
+                    span.start,
+                );
+                mappings
+                    .entry(key)
+                    .and_modify(|revision| {
+                        if *revision != origin.mapping_revision {
+                            *revision = None;
+                        }
+                    })
+                    .or_insert(origin.mapping_revision);
+            }
+        }
+    }
+    let mapping = |pc: top_host_api::evidence::QualifiedLocation| {
+        if cut.expansion_revision.is_none() {
+            return Some(MdEdgeCut::translation(pc.logical(), pc.physical_offset()));
+        }
+        let scope = pc.scope();
+        let plane = scope.plane();
+        mappings
+            .get(&(
+                plane.producer,
+                plane.store,
+                scope.occurrence().ordinal,
+                pc.logical(),
+                pc.physical_offset(),
+            ))
+            .copied()
+            .flatten()
+    };
     cut.edges
         .iter()
-        .map(|&edge| {
-            let from = edge.key.origin;
-            let to = edge.key.destination;
-            ObservedTransition {
-                origin_mapping_revision: Some(MdEdgeCut::translation(
-                    from.logical(),
-                    from.physical_offset(),
-                )),
-                destination_mapping_revision: Some(MdEdgeCut::translation(
-                    to.logical(),
-                    to.physical_offset(),
-                )),
-                ..ObservedTransition::from_edge(edge, None)
-            }
+        .map(|&edge| ObservedTransition {
+            origin_mapping_revision: mapping(edge.key.origin),
+            destination_mapping_revision: mapping(edge.key.destination),
+            ..ObservedTransition::from_edge(edge, None)
         })
         .collect()
 }
@@ -283,6 +320,7 @@ pub(crate) fn freeze(probe: &dyn Probe, symbols: &crate::symbols::Table) -> Resu
             omitted_labels: 0,
             md: md
                 .as_ref()
+                .filter(|cut| cut.expansion_revision.is_none())
                 .map(|cut| sega2asm::capture(probe, cut.cut))
                 .transpose()?,
             cut: input.cut,
