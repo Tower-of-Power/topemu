@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 use top_core::{NeoPcmRead, observe::StoreId};
 use top_host_api::{
     Ym2610ReadCoverage, Ym2610ReadRange,
-    evidence::{PhysicalSpan, ProducerId},
+    evidence::{OccurrenceId, PhysicalSpan, ProducerId},
 };
 
 /// A run ends at each field end at the latest. The chip fetches at most
@@ -34,7 +34,7 @@ pub(crate) struct Read {
     /// CD evidence rows staged before the fetch, while the capture is whole.
     pub(crate) prefix: Option<usize>,
     /// The installation of the byte, when it is known.
-    pub(crate) generation: Option<u64>,
+    pub(crate) generation: Option<OccurrenceId>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -142,7 +142,7 @@ impl Coverage {
             let byte = Run {
                 producer: if read.event.voice.is_some() { a } else { b },
                 store,
-                generation: read.generation,
+                generation: read.generation.map(|id| id.ordinal),
                 start: read.event.address,
                 end: read.event.address + 1,
             };
@@ -214,6 +214,7 @@ impl Coverage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use top_host_api::evidence::ContinuitySegment;
 
     const A: ProducerId = ProducerId(2);
     const B: ProducerId = ProducerId(3);
@@ -275,7 +276,10 @@ mod tests {
         let mut reads = Reads::default();
         for (address, generation) in [(1, Some(4)), (2, Some(5)), (3, Some(5)), (4, None)] {
             reads.push(read(Some(0), address, 1), 0, None);
-            reads.rows.last_mut().unwrap().generation = generation;
+            reads.rows.last_mut().unwrap().generation = generation.map(|ordinal| OccurrenceId {
+                segment: ContinuitySegment(1),
+                ordinal,
+            });
         }
         fold(&mut coverage, &mut reads, 2);
         assert_eq!(spans(&coverage), [(2, 4, 5), (2, 1, 2), (2, 2, 4)]);

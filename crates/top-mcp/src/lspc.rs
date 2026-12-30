@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Passive Neo Geo cartridge and CD tools. Each call decodes one owned snapshot.
 
+mod history;
+
 use std::ops::Range;
 
 use serde_json::{Value, json};
@@ -256,13 +258,33 @@ fn fix_hit(f: &LspcFixHit, bank: u8, source: LspcFixSource, x: usize, y: usize) 
 }
 
 pub(crate) fn hit_test(server: &mut Server, args: &Args) -> Result<Output> {
-    if args.text("mode").unwrap_or("snapshot") != "snapshot" {
-        return Err(ToolError::new("Only snapshot mode is supported."));
-    }
+    let historical = match args.text("mode").unwrap_or("snapshot") {
+        "snapshot" => false,
+        "historical" | "history" => true,
+        _ => return Err(ToolError::new("Use snapshot, historical or history.")),
+    };
     let x = index(args, "x", 0, &(0..320))?;
     let y = index(args, "y", 0, &(0..256))?;
     let session = server.session()?;
     let cut = session.machine.cut();
+    if historical {
+        return session
+            .probe(move |probe| {
+                let history = probe
+                    .lspc_ext()
+                    .ok_or(DebugError::Unsupported)?
+                    .lspc_history(x, y)
+                    .ok_or_else(|| ToolError::new("Pixel outside the native aperture."))?;
+                Ok(history::describe(
+                    &history,
+                    x,
+                    y,
+                    cut,
+                    probe.ngcd_ext().is_some(),
+                ))
+            })
+            .map(Into::into);
+    }
     let hit = session.probe(move |probe| {
         probe
             .lspc_ext()

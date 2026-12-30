@@ -524,7 +524,7 @@ impl NgcdMachine {
         let c = &mut self.controls;
         let hooks = exec.policy().hooks();
         if !batched::<X>() || at == deadlines.video {
-            self.memory.video_events(at, &mut c.irq, hooks);
+            self.memory.video_events(exec, at, &mut c.irq, hooks);
         }
         devices(c, &self.memory);
         if board_due {

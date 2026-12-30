@@ -22,8 +22,7 @@ use top_host_api::{
     Time, Ym2610AdpcmAction as Action, Ym2610AdpcmEvent as Voice, Ym2610AdpcmRow as Decoded,
     Ym2610Epoch as Epoch, Ym2610ObservedSpan as Observed, Ym2610ProvenancePage as Page,
     Ym2610ProvenanceQuery as Query, Ym2610ProvenanceRow as Row, Ym2610ProvenanceStatus as Status,
-    Ym2610SampleReads as SampleReads, Ym2610SoundEvent as Event,
-    evidence::{ContinuitySegment, OccurrenceId},
+    Ym2610SampleReads as SampleReads, Ym2610SoundEvent as Event, evidence::OccurrenceId,
 };
 use top_probe::ym2610::AdpcmDecoder;
 
@@ -186,11 +185,10 @@ impl Log {
         reads: &samples::Reads,
     ) {
         if retained {
-            let segment = cd.and_then(Capture::segment);
             let mut fetched = reads.rows.iter().peekable();
             for index in 0..self.pass.len() {
                 while let Some(read) = fetched.next_if(|read| read.order <= index) {
-                    self.fetch(read, segment);
+                    self.fetch(read);
                 }
                 let sample = &self.pass[index];
                 if sample.fact.at() >= cut {
@@ -215,7 +213,7 @@ impl Log {
             if self.mark.lost != 0 && self.mark.first_loss < cut {
                 let first_loss = self.mark.first_loss;
                 while let Some(read) = fetched.next_if(|read| read.event.at <= first_loss) {
-                    self.fetch(read, segment);
+                    self.fetch(read);
                 }
                 self.status.lost += self.mark.lost;
                 self.selected = None;
@@ -223,7 +221,7 @@ impl Log {
                 self.break_chain(self.mark.first_loss, Event::Gap);
             }
             for read in fetched {
-                self.fetch(read, segment);
+                self.fetch(read);
             }
             self.status.lost_reads += reads.lost;
             self.status.end = cut;
@@ -231,7 +229,7 @@ impl Log {
         self.rewind(Mark::default());
     }
 
-    fn fetch(&mut self, read: &samples::Read, segment: Option<ContinuitySegment>) {
+    fn fetch(&mut self, read: &samples::Read) {
         self.status.sample_reads += 1;
         let voice = read.event.voice.map_or(VOICE_B, usize::from);
         let channel = read.event.voice.unwrap_or(0);
@@ -255,10 +253,7 @@ impl Log {
             reads.unbacked += 1;
             return;
         }
-        let generation = segment
-            .zip(read.generation)
-            .map(|(segment, ordinal)| OccurrenceId { segment, ordinal });
-        extend(reads, read.event.address, generation);
+        extend(reads, read.event.address, read.generation);
     }
 
     /// Follow the strobes that begin and end a voice's playback.

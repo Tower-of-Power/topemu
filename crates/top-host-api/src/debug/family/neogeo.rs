@@ -62,6 +62,8 @@ pub struct NeoGeoVideoWrite {
     pub lanes: u8,
     /// Word ordinal within an atomic CD DMA start, absent for CPU stores.
     pub dma_beat: Option<u64>,
+    /// Start edge of the initiating instruction, when captured.
+    pub instruction_edge: Option<u64>,
     /// For DMA, the instruction that started the transfer.
     pub producer: Option<NeoGeoProducerPc>,
 }
@@ -286,6 +288,8 @@ pub struct NgcdOverlay {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NgcdOverlays {
     pub cut: Time,
+    /// Segment for new installations. Retained images keep their original
+    /// occurrence IDs across a transfer restart under continuous observation.
     pub segment: crate::evidence::ContinuitySegment,
     pub images: alloc::vec::Vec<NgcdOverlay>,
     pub evicted: u64,

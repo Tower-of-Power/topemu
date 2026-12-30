@@ -306,6 +306,21 @@ fn sound_command_producers_match_across_a_replayed_cut() {
 }
 
 #[test]
+fn cd_sound_producers_survive_cdl_and_transfer_restarts() {
+    let mut server = logs_server("cd-chain");
+    control(&mut server, "start");
+    call(&mut server, "run.step_frames", json!({})).unwrap();
+    let before = control(&mut server, "events");
+    call(&mut server, "cdl.start", json!({})).unwrap();
+    call(&mut server, "cdl.clear", json!({})).unwrap();
+    for action in ["enable", "clear", "disable"] {
+        call(&mut server, "provenance.control", json!({"action":action})).unwrap();
+    }
+    assert_eq!(control(&mut server, "events"), before);
+    check_chain(&mut server, 0xc0_0108, 3, 8);
+}
+
+#[test]
 fn validation_and_state_load_preserve_the_probe_gate() {
     let mut server = logs_server("aes-chain");
     call(&mut server, "state.save", json!({})).unwrap();
@@ -435,6 +450,36 @@ fn adpcm_requests_follow_committed_writes_without_changing_machine_state() {
             &saved_state(&mut observed, "logs"),
             &saved_state(&mut plain, "logs"),
         );
+    }
+}
+
+#[test]
+fn cd_adpcm_keeps_the_upload_generation_across_capture_restarts() {
+    for restart_cdl in [false, true] {
+        let mut server = logs_server("cd-adpcm");
+        control(&mut server, "start");
+        call(
+            &mut server,
+            "provenance.control",
+            json!({"action":"enable"}),
+        )
+        .unwrap();
+        // Stop just after the PCM upload, before releasing the Z80.
+        let step = call(
+            &mut server,
+            "run.step",
+            json!({"cpu":"m68k","mode":"run_to","address":0xc0_0120,"max_frames":1}),
+        )
+        .unwrap();
+        assert_eq!(step["completed"], true);
+        call(&mut server, "provenance.control", json!({"action":"clear"})).unwrap();
+        if restart_cdl {
+            call(&mut server, "cdl.start", json!({})).unwrap();
+            call(&mut server, "cdl.clear", json!({})).unwrap();
+        }
+        // The guest replaces the sample later in this same frame.
+        call(&mut server, "run.step_frames", json!({})).unwrap();
+        check_adpcm_page(&mut server, true);
     }
 }
 
@@ -636,6 +681,55 @@ fn stopped_coverage_is_frozen_and_a_new_capture_starts_empty() {
     ] {
         assert!(call(&mut claimed, tool, args).is_err());
     }
+}
+
+#[test]
+fn cd_fetches_keep_an_installation_older_than_the_cdl_and_its_segment() {
+    let mut server = logs_server("cd-fetch");
+    control(&mut server, "start");
+    let transfers = |server: &mut Server, action: &str| {
+        call(server, "provenance.control", json!({"action":action})).unwrap();
+    };
+    transfers(&mut server, "enable");
+    // Stop just after the PCM upload, before releasing the Z80.
+    let step = call(
+        &mut server,
+        "run.step",
+        json!({"cpu":"m68k","mode":"run_to","address":0xc0_0120,"max_frames":1}),
+    )
+    .unwrap();
+    assert_eq!(step["completed"], true);
+    transfers(&mut server, "clear");
+    call(&mut server, "cdl.start", json!({})).unwrap();
+    call(&mut server, "run.step_frames", json!({})).unwrap();
+
+    let history = call(&mut server, "ngcd.overlays", json!({"store":6})).unwrap();
+    let images = super::overlays_at(&history, 0x8_0000);
+    assert_eq!(images.len(), 2);
+    assert_ne!(images[0]["segment"], images[1]["segment"]);
+    let keys = key_ons(&mut server);
+    assert_eq!(keys.len(), 2);
+    for ((requested, observed), image) in keys.iter().zip(&images) {
+        let pcm = &observed["spans"][0]["pcm"];
+        assert_eq!(pcm, &requested["pcm_start"]);
+        assert_eq!(pcm["generation"], image["generation"]);
+        assert_eq!(pcm["segment"], image["segment"]);
+    }
+    let filter = json!({"producer":4});
+    let before = cdl(&mut server, &filter);
+    let ranges = before["ranges"].as_array().unwrap();
+    assert_eq!(ranges.len(), 2);
+    for (range, image) in ranges.iter().zip(&images) {
+        assert_eq!(range["location"]["generation"], image["generation"]);
+    }
+
+    // Only the transfer ring restarts here. The coverage goes on.
+    transfers(&mut server, "clear");
+    assert_eq!(cdl(&mut server, &filter)["ranges"], before["ranges"]);
+    // A new CDL starts empty, and the sound log keeps what it joined.
+    call(&mut server, "cdl.clear", json!({})).unwrap();
+    assert_eq!(cdl(&mut server, &filter)["ranges"], json!([]));
+    assert_eq!(key_ons(&mut server), keys);
 }
 
 #[test]

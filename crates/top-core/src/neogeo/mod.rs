@@ -946,7 +946,7 @@ impl NeoGeoMachine {
             }
         }
         let hooks = exec.policy().hooks();
-        self.video_events(at, hooks);
+        self.video_events(exec, at, hooks);
         self.audio_service(exec, at, hooks);
 
         // A Z80 fetch already granted sees the ROM source from before this
@@ -1113,13 +1113,13 @@ impl NeoGeoMachine {
         }
     }
 
-    fn video_events(&mut self, at: u64, hooks: impl Hooks) {
+    fn video_events<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64, hooks: impl Hooks) {
         if at != self.memory.video.next(at) {
             return;
         }
         let events = {
             let fetch = memory::fetch(&self.config, &self.controls);
-            self.memory.video.service_with_scopes(
+            let events = self.memory.video.service_with_scopes(
                 at,
                 &fetch,
                 || hooks.scope(Stage::LspcTiming),
@@ -1127,7 +1127,23 @@ impl NeoGeoMachine {
                     hooks.work(Stage::LspcRender, 1);
                     hooks.scope(Stage::LspcRender)
                 },
-            )
+            );
+            if X::OBSERVED {
+                let board_fix = !self
+                    .controls
+                    .regs
+                    .latch
+                    .cartridge_source(self.config.board.has_system_pair());
+                crate::neo_video::observe(
+                    exec,
+                    at,
+                    &self.memory.video,
+                    &fetch,
+                    Some(self.controls.active_slot()),
+                    board_fix,
+                );
+            }
+            events
         };
         if events.timer {
             self.controls.regs.irq.raster();
