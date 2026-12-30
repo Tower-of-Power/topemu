@@ -3,13 +3,18 @@
 //! journal and only appends. Rewind restores its length and the CPU shadows.
 //! Sparse flags change once, after discovery and disposable tie checks.
 
+use super::md_overlays::{Journal, Pins};
 use super::{M68K, M68K_SPACE, Z80, Z80_SPACE, evidence::SparseCdl};
-use alloc::{borrow::Cow, vec, vec::Vec};
+use alloc::{sync::Arc, vec, vec::Vec};
 use core::num::NonZeroU8;
 use top_core::{
     Md, System, Time,
     cartridge::Mapper,
     observe::{MdCartByte as Byte, MdOrigin},
+};
+use top_host_api::{
+    CdlConfig, MdEdgeCut, TraceCpuMask,
+    evidence::{EvidenceImage, EvidenceOrigin},
 };
 use top_host_api::{
     DebugError,
@@ -75,29 +80,6 @@ pub(crate) const CD_PRODUCERS: [ProducerDescriptor; 5] = [
         unit: NonZeroU8::MIN,
     },
 ];
-const ROM_PLANES: [EvidencePlane; 2] = [
-    EvidencePlane {
-        producer: MAIN,
-        store: PROGRAM,
-    },
-    EvidencePlane {
-        producer: SOUND,
-        store: PROGRAM,
-    },
-];
-const BOTH: [EvidencePlane; 4] = [
-    ROM_PLANES[0],
-    EvidencePlane {
-        producer: MAIN,
-        store: SRAM,
-    },
-    ROM_PLANES[1],
-    EvidencePlane {
-        producer: SOUND,
-        store: SRAM,
-    },
-];
-
 // Up to six outstanding samples per shadow, including the trace-only
 // shadow, retained state, pass and both nested rewind marks. Reserve extra
 // headroom for split lanes and temporary admission.
@@ -118,6 +100,8 @@ pub(crate) fn writable_program(mapper: Mapper) -> bool {
 
 pub(super) struct Log {
     pub sparse: SparseCdl<'static>,
+    retained: usize,
+    pins: core::cell::OnceCell<Pins>,
     rows: Vec<Row>,
     shadow: Shadow,
     ranks: [u8; 2],
@@ -142,24 +126,38 @@ impl Log {
                 byte_len: sram as u64,
             });
         }
-        let planes: &'static [EvidencePlane] = match (len, sram) {
-            (0, 0) => &[],
-            (0, _) => &[BOTH[1], BOTH[3]],
-            (_, 0) => &ROM_PLANES,
-            _ => &BOTH,
-        };
-        let writable = len != 0
-            && system
-                .cartridge_board()
-                .is_ok_and(|board| writable_program(board.mapper));
-        let writes: &'static [StoreId] = match (writable, sram != 0) {
-            (true, true) => &[PROGRAM, SRAM],
-            (true, false) => &[PROGRAM],
-            (false, true) => &[SRAM],
-            (false, false) => &[],
-        };
+        for (id, name, len) in [
+            (WORK, "Work RAM", system.work_ram().len()),
+            (ZRAM, "Sound RAM", system.sound_ram().len()),
+        ] {
+            stores.push(StoreDescriptor {
+                id,
+                name,
+                byte_len: len as u64,
+            });
+        }
+        stores.sort_unstable_by_key(|s| s.id);
+        let planes: Vec<_> = CPUS
+            .iter()
+            .flat_map(|cpu| {
+                stores.iter().map(move |s| EvidencePlane {
+                    producer: cpu.id,
+                    store: s.id,
+                })
+            })
+            .collect();
+        let writable = system
+            .cartridge_board()
+            .is_ok_and(|board| writable_program(board.mapper));
+        let writes: Vec<_> = stores
+            .iter()
+            .map(|s| s.id)
+            .filter(|&id| id != PROGRAM || writable)
+            .collect();
         Ok(Self {
-            sparse: SparseCdl::with_stores(&CPUS, Cow::Owned(stores), planes, writes)?,
+            sparse: SparseCdl::with_dictionary(&CPUS, stores.into(), planes.into(), writes.into())?,
+            retained: 0,
+            pins: core::cell::OnceCell::new(),
             rows: Vec::with_capacity(if edges {
                 super::md_edges::ROW_LIMIT
             } else {
@@ -175,6 +173,8 @@ impl Log {
 
     pub fn clear(&mut self) {
         self.rows.clear();
+        self.retained = 0;
+        self.pins.take();
         self.sparse.clear();
         self.shadow = Shadow {
             edges: self.shadow.edges,
@@ -184,7 +184,7 @@ impl Log {
 
     pub fn view(&self) -> Result<EvidenceView<'_>, DebugError> {
         self.sparse.view(
-            &self.rows,
+            &self.rows[..self.retained],
             self.shadow.dropped.saturating_add(self.sparse.dropped()),
         )
     }
@@ -197,21 +197,94 @@ impl Log {
         }
     }
 
-    pub fn finish(&mut self, mut pass: Pass, retain: bool) {
+    pub fn pins(&self, system: &System<Md>, epoch: u64) -> Result<&Pins, DebugError> {
+        let view = self.view()?;
+        Ok(self.pins.get_or_init(|| {
+            let images = view
+                .stores()
+                .iter()
+                .map(|store| {
+                    let bytes = match store.id {
+                        WORK => system.work_ram(),
+                        ZRAM => system.sound_ram(),
+                        SRAM => system.debug_cart_sram().expect("installed SRAM"),
+                        _ => system.debug_cart_rom().expect("installed program"),
+                    };
+                    EvidenceImage {
+                        store: store.id,
+                        generation: u64::from(store.id.0),
+                        writable: store.id != PROGRAM,
+                        bytes: Arc::from(bytes),
+                        labels: Arc::from([]),
+                    }
+                })
+                .collect();
+            let mut origins: Vec<_> = view
+                .records()
+                .iter()
+                .map(|row| {
+                    let physical = match row.backing {
+                        Backing::Physical(span) => Some(span),
+                        _ => None,
+                    };
+                    EvidenceOrigin {
+                        generation: physical.map(|s| u64::from(s.store.0)),
+                        mapping_revision: physical.map(|s| {
+                            MdEdgeCut::translation(row.logical + u64::from(row.part.byte), s.start)
+                        }),
+                    }
+                })
+                .collect();
+            let journal = Journal {
+                view,
+                private: &self.rows[self.retained..],
+                sparse: &self.sparse,
+                cut: system.cut(),
+                epoch,
+                stores: &[WORK, ZRAM],
+            };
+            let overlays = journal.resolve(
+                &mut origins,
+                |a, b| Self::order(self.ranks, a, b),
+                |a, b| a == b,
+                |_| None,
+            );
+            Pins {
+                images,
+                origins,
+                overlays,
+            }
+        }))
+    }
+
+    fn order(ranks: [u8; 2], a: Key, b: Key) -> core::cmp::Ordering {
+        let key = |k: Key| {
+            (
+                k.at.edge,
+                ranks[usize::from(k.producer == SOUND)],
+                k.ordinal,
+            )
+        };
+        key(a).cmp(&key(b))
+    }
+
+    pub fn finish(&mut self, mut pass: Pass, retain: bool, config: CdlConfig) {
         if retain {
-            let suffix = &mut pass.rows[pass.start..];
-            suffix.sort_unstable_by_key(|row| {
-                let key = row.part.event;
-                (
-                    key.at.edge,
-                    self.ranks[usize::from(key.producer == SOUND)],
-                    key.ordinal,
-                    row.part.byte,
-                )
-            });
-            self.sparse
-                .retain(suffix)
-                .expect("validated native cartridge events");
+            self.pins.take();
+            pass.start = self.retained;
+            let ranks = self.ranks;
+            pass.retain_selected(
+                |a, b| Self::order(ranks, a, b),
+                &mut self.sparse,
+                |p| {
+                    config.cpus.contains(if p == SOUND {
+                        TraceCpuMask::Z80
+                    } else {
+                        TraceCpuMask::M68K
+                    })
+                },
+            );
+            self.retained = pass.start;
             self.shadow = pass.shadow;
         } else {
             pass.rows.truncate(pass.start);
@@ -562,7 +635,7 @@ impl Pass {
     // Excluded CPU writes share the journal limit and rollback marks. At
     // commit they stay behind the public prefix, invisible to both CDL planes
     // and the borrowed evidence view. Only freeze needs their physical keys.
-    pub(crate) fn retain_cd(
+    pub(crate) fn retain_selected(
         &mut self,
         order: impl Fn(Key, Key) -> core::cmp::Ordering,
         sparse: &mut SparseCdl<'_>,
@@ -579,7 +652,7 @@ impl Pass {
         let count = suffix.partition_point(|row| !private(row));
         sparse
             .retain(&suffix[..count])
-            .expect("validated Mega CD events");
+            .expect("validated MD-family events");
         self.start += count;
     }
 

@@ -241,8 +241,12 @@ pub(crate) fn get(server: &mut Server, args: &Args) -> Result<Output> {
     let want = args.text("cpu").map(str::to_owned);
     let session = server.session()?;
     let symbols = session.symbols.clone();
+    let md_trace = session.coverage.md_trace.clone();
     let value = session.probe(move |probe| {
-        let log = probe.trace_log()?;
+        let mut log = probe.trace_log()?;
+        if let Some(trace) = md_trace {
+            trace.apply(&mut log);
+        }
         if log.config.is_none() {
             return Err(ToolError::new(
                 "The trace is off. Call trace.enable, then run.",
@@ -252,9 +256,9 @@ pub(crate) fn get(server: &mut Server, args: &Args) -> Result<Output> {
         let only = want
             .map(|want| catalog::find_cpu(probe, Some(&want)))
             .transpose()?;
-        if selected.is_some() && probe.ngcd_ext().is_none() {
+        if selected.is_some() && probe.ngcd_ext().is_none() && probe.md_ext().is_none() {
             return Err(ToolError::new(
-                "This generation selector requires Neo Geo CD.",
+                "This generation selector requires Neo Geo CD or an MD-family session.",
             ));
         }
         let chosen: Vec<&TraceEntry> = log

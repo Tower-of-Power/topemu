@@ -710,6 +710,7 @@ pub(crate) struct MarsDebugger<M: top_state::Stateful, const CD: bool = false> {
     cdl: Option<cdl::Log>,
     dma: Option<Box<dma::Log>>,
     dma_segment: u64,
+    cdl_epoch: u64,
     access: Option<Arc<()>>,
     trace_epoch: u64,
     trace_seq: u64,
@@ -742,6 +743,7 @@ impl<M: top_state::Stateful, const CD: bool> Default for MarsDebugger<M, CD> {
             cdl: None,
             dma: None,
             dma_segment: 0,
+            cdl_epoch: 0,
             access: None,
             trace_epoch: 0,
             trace_seq: 0,
@@ -1097,6 +1099,10 @@ pub(crate) fn disassemble(source: SourceId, pc: u32, bytes: &[u8]) -> Option<Str
 }
 
 impl<const PEER: bool> MdProbeExt for NativeSession<top_core::S32xProfile<false, true, PEER>> {
+    fn md_overlays(&self) -> Result<top_host_api::MdOverlays, DebugError> {
+        Ok(self.mars_pins()?.overlays.clone())
+    }
+
     fn md_mars_provenance(&self) -> Result<top_host_api::MdMarsProvenance, DebugError> {
         self.mars_history()
     }
@@ -1199,7 +1205,14 @@ impl<const PEER: bool> Probe for NativeSession<top_core::S32xProfile<false, true
     }
     fn trace_log(&self) -> Result<TraceLogView, DebugError> {
         self.admit_s32x_debug()?;
-        Ok(self.staging.debugger.trace_log())
+        let trace = self.staging.debugger.trace_log();
+        if !trace.entries.is_empty() {
+            if let Ok(pins) = self.mars_pins() {
+                let view = top_host_api::evidence::PhysicalEvidence::read(self)?;
+                return Ok(crate::debug::md_overlays::qualify(trace, pins, view, |t| t));
+            }
+        }
+        Ok(trace)
     }
     fn clear_trace_log(&mut self) -> Result<(), DebugError> {
         self.admit_s32x_debug()?;

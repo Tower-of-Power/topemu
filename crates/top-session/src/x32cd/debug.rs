@@ -190,6 +190,10 @@ impl NativeSession<S32xCd> {
 }
 
 impl MdProbeExt for NativeSession<S32xCd> {
+    fn md_overlays(&self) -> Result<top_host_api::MdOverlays, DebugError> {
+        Ok(self.joint_pins()?.overlays.clone())
+    }
+
     fn md_word_writers(
         &self,
         space: AddressSpace,
@@ -312,7 +316,16 @@ impl Probe for NativeSession<S32xCd> {
 
     fn trace_log(&self) -> Result<TraceLogView, DebugError> {
         self.admit_x32cd_debugger()?;
-        Ok(self.staging.debugger.as_ref().unwrap().trace_log())
+        let trace = self.staging.debugger.as_ref().unwrap().trace_log();
+        if !trace.entries.is_empty() {
+            if let Ok(pins) = self.joint_pins() {
+                let view = top_host_api::evidence::PhysicalEvidence::read(self)?;
+                return Ok(crate::debug::md_overlays::qualify(trace, pins, view, |t| {
+                    self.system.debug_md_time(t)
+                }));
+            }
+        }
+        Ok(trace)
     }
 
     fn clear_trace_log(&mut self) -> Result<(), DebugError> {

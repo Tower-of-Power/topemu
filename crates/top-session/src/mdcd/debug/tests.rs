@@ -698,6 +698,7 @@ mod coverage {
         assert_eq!(view(&direct).records(), view(&split).records());
         assert_eq!(view(&direct).dropped, view(&split).dropped);
         assert_eq!(direct.cdl_summary().unwrap(), split.cdl_summary().unwrap());
+        assert_eq!(direct.md_overlays().unwrap(), split.md_overlays().unwrap());
     }
 
     #[test]
@@ -735,13 +736,27 @@ mod coverage {
         let cut = machine.physical_evidence().unwrap().freeze().unwrap();
         assert_eq!(cut.cut, machine.cut());
         assert_eq!(cut.origins.len(), cut.view.records().len());
+        let history = machine.md_overlays().unwrap();
         for (producer, store) in [(MAIN, BIOS), (SUB, PRG), (SOUND, ZRAM)] {
             let image = cut.images.iter().find(|im| im.store == store).unwrap();
-            assert!(cut.view.records().iter().zip(cut.origins).any(|(row, origin)| {
-                row.part.event.producer == producer && matches!(row.kind, EvidenceKind::Instruction { .. })
+            let mut rows = cut.view.records().iter().zip(cut.origins);
+            let executed = rows.any(|(row, origin)| {
+                let selected = if store == BIOS {
+                    origin.generation == Some(image.generation)
+                } else {
+                    history.images.iter().any(|i| {
+                        i.span.store == store
+                            && origin.generation == Some(i.generation.occurrence.ordinal)
+                            && i.bytes[0] == row.data.to_le_bytes()[0]
+                    })
+                };
+                selected
+                    && origin.mapping_revision.is_some()
+                    && row.part.event.producer == producer
+                    && matches!(row.kind, EvidenceKind::Instruction { .. })
                     && matches!(row.backing, EvidenceBacking::Physical(span) if span.store == store)
-                    && origin.generation == Some(image.generation) && origin.mapping_revision.is_some()
-            }));
+            });
+            assert!(executed, "missing frozen instruction in {store:?}");
         }
         let prg = cut
             .images
@@ -796,7 +811,7 @@ mod coverage {
     }
 
     #[test]
-    fn excluded_main_replacement_invalidates_sub_execution_even_after_restore() {
+    fn overlays_preserve_sub_execution_across_filtered_reload_and_restore() {
         let mut machine = with_programs(
             &[0x4e71, 0x11fc, 1, 0x800f, 0x60fe], // NOP, signal Main, loop
             &[
@@ -823,11 +838,26 @@ mod coverage {
             }).unwrap();
             cut.origins[index].generation
         };
-        assert!(generation(&machine, 0x100).is_some());
+        let first = generation(&machine, 0x100).unwrap();
         machine.clear_rule(id).unwrap();
         assert!(run(&mut machine).is_none());
         assert_eq!(&machine.system.cd_prg_ram()[0x100..0x102], &[0x4e, 0x71]);
-        assert_eq!(generation(&machine, 0x100), None);
+        assert_eq!(generation(&machine, 0x100), Some(first));
+        let history = machine.md_overlays().unwrap();
+        let versions: Vec<_> = history
+            .images
+            .iter()
+            .filter(|i| i.span.store == PRG && i.span.start == 0x100)
+            .collect();
+        assert_eq!(versions.len(), 3);
+        assert_eq!(versions[0].generation.occurrence.ordinal, first);
+        assert_eq!(versions[0].bytes, [0x4e, 0x71]);
+        assert_eq!(versions[1].bytes, [0x70, 0]);
+        assert_eq!(versions[0].generation.digest, versions[2].generation.digest);
+        assert_ne!(
+            versions[0].generation.occurrence,
+            versions[2].generation.occurrence
+        );
         assert!(generation(&machine, 0x102).is_some());
         assert_eq!(flags(&machine, SUB, PRG, 0x100), CdlFlags::CODE);
         assert_eq!(flags(&machine, MAIN, PRG, 0x100), CdlFlags::NONE);

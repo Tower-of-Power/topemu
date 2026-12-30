@@ -68,6 +68,50 @@ fn sub_installs_code_and_returns_both_banks_to_main() {
     assert!(code.1.mapping_revision.is_some());
 }
 
+#[test]
+fn overlays_keep_executed_word_ram_after_a_mirrored_reload() {
+    let mut machine = with_programs(
+        &[0x4e72, 0x2700],
+        &[
+            0x23fc, 0x7042, 0x4e75, 0x0022, 0x0100, // MOVEQ, RTS
+            0x4eb9, 0x0022, 0x0100, // JSR
+            0x33fc, 0x7043, 0x0026, 0x0100, // replace through the mirror
+            0x4eb9, 0x0022, 0x0100, 0x4e72, 0x2700,
+        ],
+    );
+    start(&mut machine);
+    assert!(run(&mut machine).is_none());
+    let history = machine.md_overlays().unwrap();
+    let images: Vec<_> = history
+        .images
+        .iter()
+        .filter(|i| i.span.store == WORD && i.span.start == 0x2_0100)
+        .collect();
+    assert_eq!(images.len(), 2);
+    assert_eq!(images[0].bytes, [0x70, 0x42]);
+    assert_eq!(images[1].bytes, [0x70, 0x43]);
+    let cut = machine.physical_evidence().unwrap().freeze().unwrap();
+    let executed: Vec<_> = cut
+        .view
+        .records()
+        .iter()
+        .zip(cut.origins)
+        .filter_map(|(row, origin)| {
+            (row.logical == 0x22_0100
+                && row.part.byte == 0
+                && matches!(row.kind, EvidenceKind::Instruction { .. }))
+            .then_some(origin.generation)
+        })
+        .collect();
+    assert_eq!(
+        executed,
+        images
+            .iter()
+            .map(|i| Some(i.generation.occurrence.ordinal))
+            .collect::<Vec<_>>()
+    );
+}
+
 fn swap() -> (NativeSession<MdCd>, u32) {
     // RET=0. Sub owns bank 1. Underwrite can touch only the low pixel,
     // overwrite only the high one. A same-value byte store still counts.

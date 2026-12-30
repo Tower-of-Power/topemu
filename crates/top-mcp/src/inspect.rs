@@ -397,6 +397,39 @@ fn listing_start(
         .map_err(|_| ToolError::new("The address is too large."))
 }
 
+fn md_listing(
+    session: &mut crate::server::Session,
+    id: top_host_api::evidence::OccurrenceId,
+    address: Option<&Address>,
+    cpu: &catalog::Cpu,
+    count: u64,
+) -> Result<Output> {
+    let start = match address {
+        Some(Address::Number(n)) => Some(*n),
+        Some(Address::Text(t)) => crate::args::parse_number(t),
+        None => None,
+    }
+    .and_then(|n| u32::try_from(n).ok())
+    .ok_or(DebugError::InvalidTarget)?;
+    let lines = crate::evidence::md_overlays::listing(
+        session,
+        id,
+        cpu.source,
+        start,
+        usize::try_from(count).unwrap_or(4096),
+    )?;
+    let windows = neo_symbols::Windows::default();
+    let view = ListingSymbols {
+        guard: None,
+        windows: &windows,
+        table: &session.symbols,
+        cpu,
+        historical: true,
+    };
+    let instructions: Vec<_> = lines.iter().map(|line| view.row(line, None)).collect();
+    Ok(json!({"cpu":cpu.id,"instructions":instructions}).into())
+}
+
 pub(crate) fn disassemble(server: &mut Server, args: &Args) -> Result<Output> {
     let selected = crate::ngcd::selection(args)?;
     if selected.is_some() && !args.has("address") {
@@ -415,6 +448,22 @@ pub(crate) fn disassemble(server: &mut Server, args: &Args) -> Result<Output> {
     let address = args.address("address");
     let bases = neo_annotations::options(args)?;
     let table = session.symbols.clone();
+    if let Some(id) = selected {
+        let requested = want.clone();
+        let md = session.probe(move |probe| {
+            if probe.md_ext().is_some() {
+                Ok(Some(catalog::find_cpu(probe, requested.as_deref())?))
+            } else {
+                Ok(None)
+            }
+        })?;
+        if let Some(cpu) = md {
+            if guard.is_some() || bases.is_some() {
+                return Err(DebugError::InvalidTarget.into());
+            }
+            return md_listing(session, id, address.as_ref(), &cpu, count);
+        }
+    }
     let (cpu, lines, annotations, windows) = session.probe(move |probe| {
         let cpu = catalog::find_cpu(probe, want.as_deref())?;
         let qualified = matches!(&address, Some(Address::Text(text)) if text.contains(':'));

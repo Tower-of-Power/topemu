@@ -134,7 +134,10 @@ impl Pass {
             MdOrigin::Cartridge { req, .. } => self.wants_master(req.master),
             _ => true,
         };
-        let Some(cycle) = self.physical.observe(event, enabled) else {
+        let Some(cycle) = self.physical.observe(
+            event,
+            enabled || matches!(event, MdOrigin::Cartridge { req, .. } if req.kind.is_write()),
+        ) else {
             return;
         };
         let Some(cpu) = cpu_flag(cycle.master).filter(|_| enabled) else {
@@ -568,7 +571,7 @@ impl CdlLog {
         if let (Some(log), Some(events)) = (&mut self.edges, pass.edges) {
             log.discard(events);
         }
-        self.physical.finish(pass.physical, false);
+        self.physical.finish(pass.physical, false, self.config);
         pass.ops.clear();
         self.restore_scratch(pass.ops);
     }
@@ -580,7 +583,7 @@ impl CdlLog {
         if let (Some(log), Some(events)) = (&mut self.edges, pass.edges) {
             log.retain(events, cut);
         }
-        self.physical.finish(pass.physical, true);
+        self.physical.finish(pass.physical, true, self.config);
         // Sort cross-CPU events chronologically so writes before execution (e.g. RAM/Z80 code load)
         // never spuriously trigger MODIFIED_CODE while writes after execution always do.
         pass.ops.sort_unstable_by_key(|op| (op.at, op.ord));

@@ -270,7 +270,7 @@ session.close      {"session":"ref"}
 | Processors | `cpu.list`, `cpu.registers`, `cpu.write_registers`, `cpu.read_memory`, `cpu.write_memory`, `cpu.disassemble` |
 | Memory | `mem.spaces`, `mem.read`, `mem.write`, `memory.list`, `memory.read`, `memory.write`, `memory.track_writers`, `memory.last_writer` |
 | Transfer provenance | `provenance.control`, `provenance.query`, `provenance.chain` |
-| Mega Drive family | `md.detect_compression`, `md.dump_z80_driver`, `md.dma_provenance`, `md.mars_provenance`, `md.svp_state`, `memory.svp_read`, `disasm.ssp1601` |
+| Mega Drive family | `mcd.overlays`, `md.detect_compression`, `md.dump_z80_driver`, `md.dma_provenance`, `md.mars_provenance`, `md.svp_state`, `memory.svp_read`, `disasm.ssp1601` |
 | Neo Geo debugger logs | `debug.events`, `debug.faults`, `debug.profile`, `debug.call_history` |
 | Neo Geo AES/MVS | `neogeo.banks`, `neogeo.system`, `neogeo.driver_fingerprint` |
 | Hosted libretro | `libretro.cores` |
@@ -1504,6 +1504,36 @@ execution. PC-relative instructions therefore show their bytes and mnemonic
 with an unresolved operand. An absolute address encoded in the instruction
 remains visible.
 
+#### MD-family executable RAM history
+
+Start `cdl.start` on Mega Drive, Mega CD, 32X or Exact 32X CD. After
+running, `mcd.overlays {"store":3,"from":0,"limit":16}` lists Work RAM
+installations oldest first. Omit `store` for all stores. Follow `next`
+until null (maximum 64 rows per page). Each row gives the physical
+half-open interval, frozen hex bytes, SHA-256, producer, clock domain,
+event, surviving ranges, and decimal-string `segment` and `generation`. Pass both back to
+select one installation. A committed beat counts even on an identical
+reload. An initial fetch without a writer is marked `sample`. Adjacent
+writes do not prove a single load. The history holds up to 96 installations
+across all stores. Check `evicted`, `dropped` and `lost_continuity` before
+relying on current bindings.
+
+| Board | Executable stores in addition to Work RAM (3) and Sound RAM (4) |
+|---|---|
+| Mega Drive | None |
+| Mega CD | Sub PRG RAM (10), physical Word RAM (14) |
+| 32X | SDRAM (9), master and slave SH-2 data arrays (16, 17) |
+| 32X CD | Sub PRG RAM (10), physical Word RAM (14), SDRAM (15), SH-2 arrays (22, 23) |
+
+Use `{"version":2,"filter":{"store":3,"generation":"1048577"}}` with
+`cdl.get`, `cdl.export`, `disasm.analyze` and JSON `disasm.export`,
+substituting the returned ordinal. Sparse images support observed analysis
+only. History and exports stay pinned at `cdl.stop`. For `cpu.disassemble`,
+supply the observed CPU and logical address plus the segment and generation.
+Decoding stops at a hole or installation boundary. Enable `trace.enable`
+alongside CDL and use that same pair in `trace.get` to
+filter by the opcode's original fetch, including across a later overwrite.
+
 #### Exact 32X CD physical coverage
 
 With the Exact profile, `cdl.start {}` collects all five CPUs. Use the
@@ -1546,8 +1576,8 @@ memory.last_writer {"memory":"Word RAM (physical)","address":"0x200"}
 
 The producer IDs are 1 for Main 68000, 2 for Z80, 3 for Sub 68000, 4 for
 CDC DMA and 5 for the stamp ASIC. CPU filters leave the device planes
-enabled. Fetches become code only on consumption. The frozen export pins
-the final physical image and reports superseded occurrences as losses.
+enabled. Fetches become code only on consumption. The frozen export retains
+superseded installations within the bounded RAM history.
 
 Main addresses below are relative to the expansion base, zero for disc
 boot and `$400000` for cartridge boot. The gate repeats the Main aperture
@@ -1685,8 +1715,9 @@ the physical evidence budget with the CDL. If either endpoint’s image is
 unavailable, the export omits the link and records an `unavailable` loss.
 
 On Mega Drive, cartridge offsets follow the actual fetch through SSF2 and
-Z80 bank windows. A write to a 256-byte page already executed in Work RAM
-or Sound RAM invalidates that store’s earlier image.
+Z80 bank windows. For aggregate transfer links, a write to a 256-byte page
+already executed in Work RAM or Sound RAM invalidates that store’s earlier
+image. The sparse installation history remains available separately.
 
 On Neo Geo AES, MVS and CD, each endpoint uses its own opcode fetch.
 The 68000 records `JMP` and `JSR` (including indexed addressing), returns

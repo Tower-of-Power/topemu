@@ -151,8 +151,8 @@ struct Cartridge {
     dropped: u64,
     pending: super::TraceLoss,
     ranks: [u8; 4],
-    images: OnceCell<Vec<EvidenceImage>>,
-    origins: Vec<EvidenceOrigin>,
+    pins: OnceCell<cd::Pins>,
+    settled: usize,
 }
 
 impl Log {
@@ -197,8 +197,8 @@ impl Log {
                 dropped: 0,
                 pending: super::TraceLoss::default(),
                 ranks: [0, 1, 3, 4].map(|master| system.debug_mars_rank(master)),
-                images: OnceCell::new(),
-                origins: Vec::with_capacity(LIMIT),
+                pins: OnceCell::new(),
+                settled: 0,
             }),
         })
     }
@@ -209,8 +209,8 @@ impl Log {
             History::Cartridge(cart) => {
                 cart.retained = 0;
                 cart.dropped = 0;
-                cart.images.take();
-                cart.origins.clear();
+                cart.pins.take();
+                cart.settled = 0;
             }
             History::Joint { through, pins } => {
                 *through = None;
@@ -236,21 +236,36 @@ impl Log {
             unreachable!()
         };
         let rows = &mut capture.run.journal.rows()[cart.retained..];
+        // Filtered writes must retire shared code, but never enter the
+        // selected CPU's coverage. Keep the speculative peer tail last.
+        let group = |r: &Row| {
+            let k = r.part.event;
+            if k.at.edge >= cut {
+                2
+            } else {
+                u8::from(
+                    !SOURCES[usize::from(k.producer.0 - 1)]
+                        .source
+                        .is_some_and(|s| self.config.cpus.contains(trace_mask(s))),
+                )
+            }
+        };
         rows.sort_unstable_by_key(|r| {
             let k = r.part.event;
             (
+                group(r),
                 k.at.edge,
                 cart.ranks[usize::from(k.producer.0 - 1)],
                 k.ordinal,
                 r.part.byte,
             )
         });
-        let count = rows.partition_point(|r| r.part.event.at.edge < cut);
+        cart.settled = cart.retained + rows.partition_point(|r| group(r) < 2);
+        let count = rows.partition_point(|r| group(r) == 0);
         let prefix = &rows[..count];
         self.sparse.retain(prefix).expect("validated 32X planes");
-        cart.origins.extend(prefix.iter().map(origin));
         cart.retained += count;
-        cart.images.take();
+        cart.pins.take();
         // Peer lead stays private. Settle the preceding batch first so
         // continuous overflow cannot indefinitely hide earlier losses.
         cart.dropped = cart
@@ -291,6 +306,54 @@ fn origin(row: &Row) -> EvidenceOrigin {
 }
 
 impl<const PEER: bool> NativeSession<Board<PEER>> {
+    pub(super) fn mars_pins(&self) -> Result<&cd::Pins, DebugError> {
+        let log = self.mars_cdl()?;
+        let view = log.view()?;
+        let History::Cartridge(cart) = &log.history else {
+            unreachable!()
+        };
+        Ok(cart.pins.get_or_init(|| {
+            let images = view
+                .stores()
+                .iter()
+                .map(|s| EvidenceImage {
+                    store: s.id,
+                    generation: 1,
+                    writable: cart.writable.contains(&s.id),
+                    bytes: Arc::from(self.system.debug_mars_store(s.id).expect("installed store")),
+                    labels: Arc::from([]),
+                })
+                .collect();
+            let mut origins: Vec<_> = view.records().iter().map(origin).collect();
+            let rows = log.capture.as_ref().expect("stopped").run.journal.records();
+            let journal = crate::debug::md_overlays::Journal {
+                view,
+                private: &rows[cart.retained..cart.settled],
+                sparse: &log.sparse,
+                cut: self.system.cut(),
+                epoch: self.staging.debugger.cdl_epoch,
+                stores: &[WORK, SOUND, SDRAM, ARRAY[0], ARRAY[1]],
+            };
+            let key = |k: Key| {
+                (
+                    k.at.edge,
+                    cart.ranks[usize::from(k.producer.0 - 1)],
+                    k.ordinal,
+                )
+            };
+            let overlays = journal.resolve(
+                &mut origins,
+                |a, b| key(a).cmp(&key(b)),
+                |a, b| a == b,
+                |_| None,
+            );
+            cd::Pins {
+                images,
+                origins,
+                overlays,
+            }
+        }))
+    }
     pub(super) fn mars_cdl(&self) -> Result<&Log, DebugError> {
         self.admit_s32x_debug()?;
         self.staging
@@ -307,23 +370,8 @@ impl<const PEER: bool> PhysicalEvidence for NativeSession<Board<PEER>> {
     }
 
     fn freeze(&self) -> Result<EvidenceCut<'_>, DebugError> {
-        let log = self.mars_cdl()?;
-        let view = log.view()?;
-        let History::Cartridge(cart) = &log.history else {
-            unreachable!()
-        };
-        let images = cart.images.get_or_init(|| {
-            view.stores()
-                .iter()
-                .map(|s| EvidenceImage {
-                    store: s.id,
-                    generation: 1,
-                    writable: cart.writable.contains(&s.id),
-                    bytes: Arc::from(self.system.debug_mars_store(s.id).expect("installed store")),
-                    labels: Arc::from([]),
-                })
-                .collect()
-        });
+        let view = self.mars_cdl()?.view()?;
+        let pins = self.mars_pins()?;
         let access = self
             .staging
             .debugger
@@ -335,8 +383,8 @@ impl<const PEER: bool> PhysicalEvidence for NativeSession<Board<PEER>> {
             cut: self.system.cut(),
             mapping_revision: 0,
             symbol_revision: 0,
-            origins: &cart.origins,
-            images,
+            origins: &pins.origins,
+            images: &pins.images,
             access: Arc::downgrade(access),
         })
     }
@@ -358,6 +406,7 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
                 return Ok(());
             }
             self.cdl = Some(Log::new(system, config)?);
+            self.cdl_epoch += 1;
             self.access = Some(Arc::new(()));
         } else {
             // Frozen clients keep a weak lease until a new history starts.
@@ -368,6 +417,7 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
 
     pub(super) fn clear_live_cdl(&mut self) {
         if let Some(log) = &mut self.cdl {
+            self.cdl_epoch += 1;
             self.access = Some(Arc::new(()));
             // The peer has already executed this suffix. Keep its receipts
             // and queue state, just as a live trace clear does.
@@ -375,7 +425,7 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
             let History::Cartridge(cart) = &log.history else {
                 unreachable!()
             };
-            capture.run.journal.rows().drain(..cart.retained);
+            capture.run.journal.rows().drain(..cart.settled);
             log.clear_prefix();
         }
     }
@@ -383,6 +433,7 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
     pub(super) fn reset_cdl(&mut self) {
         self.access = None;
         if let Some(log) = &mut self.cdl {
+            self.cdl_epoch += 1;
             self.access = Some(Arc::new(()));
             log.clear_prefix();
             if let History::Cartridge(cart) = &mut log.history {
@@ -574,7 +625,8 @@ impl Capture {
         if self.cd {
             self.run.origin(event);
         } else {
-            let enabled = self.wants(master);
+            let enabled = self.wants(master)
+                || matches!(event, MdOrigin::Cartridge { req, .. } if req.kind.is_write());
             let _ = self.run.journal.observe(event, enabled);
         }
     }
@@ -594,8 +646,7 @@ impl Capture {
 
     pub(super) fn sh(&mut self, master: u8, event: Sh2Origin) {
         // Filtered writes can still supersede another CPU's code.
-        let replacement = self.cd
-            && matches!(event,
+        let replacement = matches!(event,
             Sh2Origin::Cycle {kind, ..} | Sh2Origin::Array {kind, ..} if kind.is_write());
         if !self.wants(master) && !replacement {
             return;

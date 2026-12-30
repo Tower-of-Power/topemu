@@ -36,6 +36,7 @@ use crate::{
     server::{Output, Session},
 };
 
+pub(crate) mod md_overlays;
 mod sega2asm;
 
 const MAX_IMAGES: usize = 64 * 1024 * 1024;
@@ -116,6 +117,7 @@ struct Prefix {
     // Sparse installations may cover only one word at a high physical
     // offset. Never pad them into whole images for static analysis or CRCs.
     overlays: Overlays,
+    md_history: Option<top_host_api::MdOverlays>,
     qualified: BTreeMap<(StoreId, u64, u64), (u64, String)>,
     edges: Vec<ObservedTransition>,
     edge_evictions: u64,
@@ -130,25 +132,33 @@ fn check_access(access: &Weak<()>) -> Result<()> {
     Ok(())
 }
 
-type Overlays = BTreeMap<(StoreId, u64), top_host_api::NgcdOverlay>;
+type Overlays = BTreeMap<(StoreId, u64), top_host_api::evidence::OverlayInstallation>;
 
 fn freeze_overlays(
     probe: &dyn Probe,
     input: &EvidenceCut<'_>,
     mut bytes: usize,
+    md: Option<&top_host_api::MdOverlays>,
 ) -> Result<Overlays> {
     let mut overlays = BTreeMap::new();
-    if let Some(cd) = probe.ngcd_ext() {
-        let history = cd.ngcd_overlays()?;
-        if history.cut != input.cut || history.images.len() > 1024 - input.images.len() {
+    let ngcd = probe
+        .ngcd_ext()
+        .map(top_host_api::NgcdProbeExt::ngcd_overlays)
+        .transpose()?;
+    let history = ngcd
+        .as_ref()
+        .map(|h| (h.cut, h.segment, &h.images))
+        .or_else(|| md.map(|h| (h.cut, h.segment, &h.images)));
+    if let Some((cut, segment, images)) = history {
+        if cut != input.cut || images.len() > 1024 - input.images.len() {
             return Err(DebugError::InvalidTarget.into());
         }
-        for image in history.images {
+        for image in images {
             let span = image.span;
             let id = image.generation.occurrence;
             bytes = bytes.saturating_add(image.bytes.len());
             if bytes > MAX_IMAGES
-                || id.segment != history.segment
+                || id.segment != segment
                 || span.start >= span.end
                 || span.end - span.start != image.bytes.len() as u64
                 || !input
@@ -160,7 +170,9 @@ fn freeze_overlays(
                     .images
                     .binary_search_by_key(&(span.store, id.ordinal), |i| (i.store, i.generation))
                     .is_ok()
-                || overlays.insert((span.store, id.ordinal), image).is_some()
+                || overlays
+                    .insert((span.store, id.ordinal), image.clone())
+                    .is_some()
             {
                 return Err(DebugError::InvalidTarget.into());
             }
@@ -236,7 +248,11 @@ pub(crate) fn freeze(probe: &dyn Probe, symbols: &crate::symbols::Table) -> Resu
             ));
         }
     }
-    let overlays = freeze_overlays(probe, &input, bytes)?;
+    let md_history = probe
+        .md_ext()
+        .map(top_host_api::MdProbeExt::md_overlays)
+        .transpose()?;
+    let overlays = freeze_overlays(probe, &input, bytes, md_history.as_ref())?;
     let mut frozen = Frozen {
         access: input.access,
         projection: OnceLock::new(),
@@ -257,6 +273,7 @@ pub(crate) fn freeze(probe: &dyn Probe, symbols: &crate::symbols::Table) -> Resu
             origins: input.origins.to_vec(),
             images: input.images.to_vec(),
             overlays,
+            md_history,
             qualified: BTreeMap::new(),
             edges: md.as_ref().map_or_else(Vec::new, md_transitions),
             edge_evictions: md.as_ref().map_or(0, |cut| cut.evicted),
@@ -933,22 +950,34 @@ impl Frozen {
         let projection = self.projection.get_or_init(|| Projection::new(&self.data));
         let (mut code, mut data) = (0u64, 0u64);
         let mut memories = Vec::new();
-        for image in &self.data.images {
+        let images = self
+            .data
+            .images
+            .iter()
+            .map(|i| (i.store, i.generation))
+            .chain(
+                self.data
+                    .overlays
+                    .keys()
+                    .copied()
+                    .filter(|_| self.data.md_history.is_some()),
+            );
+        for (id, generation) in images {
             let store = self
                 .data
                 .stores
                 .iter()
-                .find(|s| s.id == image.store)
+                .find(|s| s.id == id)
                 .expect("validated image");
             let (executed, accessed) = projection
                 .counts
-                .get(&(image.store, image.generation))
+                .get(&(id, generation))
                 .copied()
                 .unwrap_or_default();
             code += executed;
             data += accessed;
             memories.push(json!({"name":store.name, "size":store.byte_len,
-                "generation":image.generation.to_string(), "code_bytes":executed, "data_bytes":accessed,
+                "generation":generation.to_string(), "code_bytes":executed, "data_bytes":accessed,
                 "complete":projection.losses.is_empty()}));
         }
         check_access(&self.access)?;
@@ -2150,13 +2179,12 @@ pub(crate) fn export(
     check_access(&frozen.access)?;
     let prefix = &frozen.data;
     filter.bind_cpu(prefix, &session.cpus, args, &mut effective)?;
-    if !matches!(args.text("format"), None | Some("json"))
-        && prefix
-            .overlays
-            .keys()
-            .any(|&(store, _)| filter.store.is_none_or(|s| s == store))
+    if !matches!(args.text("format"), None | Some("json" | "sega2asm"))
+        && prefix.overlays.keys().any(|&(store, g)| {
+            filter.store.is_none_or(|s| s == store) && filter.generation.is_none_or(|id| id == g)
+        })
     {
-        return Err(ToolError::new("Sparse NGCD overlays require JSON export."));
+        return Err(ToolError::new("Sparse overlays require JSON export."));
     }
     let serial = session.evidence.serial + u64::from(pending.is_some());
     let id = format!("{}-cdl-{serial}", session.handle);

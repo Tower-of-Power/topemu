@@ -1179,6 +1179,10 @@ pub(crate) fn cpu_listing(
 }
 
 impl MdProbeExt for NativeSession<MdCd> {
+    fn md_overlays(&self) -> Result<top_host_api::MdOverlays, DebugError> {
+        Ok(self.cd_pins()?.overlays.clone())
+    }
+
     fn md_word_writers(
         &self,
         space: AddressSpace,
@@ -1639,13 +1643,22 @@ impl Probe for NativeSession<MdCd> {
         let Some(debug) = &self.staging.debug else {
             return Ok(TraceLogView::default());
         };
-        Ok(debug.trace.as_ref().map_or_else(
+        let trace = debug.trace.as_ref().map_or_else(
             || TraceLogView {
                 epoch: debug.trace_epoch,
                 ..TraceLogView::default()
             },
             TraceBuffer::view,
-        ))
+        );
+        if !trace.entries.is_empty() {
+            if let Ok(pins) = self.cd_pins() {
+                let view = top_host_api::evidence::PhysicalEvidence::read(self)?;
+                return Ok(crate::debug::md_overlays::qualify(trace, pins, view, |t| {
+                    self.system.debug_md_time(t)
+                }));
+            }
+        }
+        Ok(trace)
     }
 
     fn clear_trace_log(&mut self) -> Result<(), DebugError> {

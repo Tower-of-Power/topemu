@@ -123,6 +123,32 @@ fn five_cpus_share_one_physical_dictionary() {
     assert_eq!(origin.mapping_revision, None);
 }
 
+#[test]
+fn overlays_share_physical_word_ram_and_keep_both_sh_arrays_separate() {
+    let mut s = tower();
+    start(&mut s);
+    stop(&mut s, M68K, 0xff_0002);
+    let history = s.md_overlays().unwrap();
+    for store in [3, 4, 10, 14, 15, 22, 23] {
+        assert!(
+            history
+                .images
+                .iter()
+                .any(|i| i.span.store == StoreId(store)),
+            "missing store {store}"
+        );
+    }
+    let packed: Vec<_> = history
+        .images
+        .iter()
+        .filter(|i| i.span.store == StoreId(14) && i.span.start == 0x202)
+        .collect();
+    assert_eq!(packed[0].bytes, [0xa0, 0]);
+    assert_eq!(packed[1].bytes, [0xab]);
+    assert_ne!(packed[0].generation, packed[1].generation);
+    assert_eq!(packed[0].active[0].start, 0x203);
+}
+
 fn check_prefix(reference: &Session, split: &Session, reason: &StopReason) {
     let rows = view(reference).records();
     let end = rows.partition_point(|r| split.system.debug_cmp(r.part.event.at, reason.cut).is_lt());
@@ -218,6 +244,8 @@ fn discovery_steps_and_rewind_match_the_joint_prefix() {
     }
     let end = stop(&mut split, M68K, 0xff_0002);
     check_prefix(&reference, &split, &end);
+    let history = reference.md_overlays().unwrap();
+    assert_eq!(history, split.md_overlays().unwrap());
     assert_eq!(
         split.x32cd_state_hash().unwrap(),
         reference.x32cd_state_hash().unwrap()
@@ -234,6 +262,7 @@ fn discovery_steps_and_rewind_match_the_joint_prefix() {
     );
     let replay = stop(&mut split, M68K, 0xff_0002);
     check_prefix(&reference, &split, &replay);
+    assert_ne!(history.segment, split.md_overlays().unwrap().segment);
     split.clear_cdl().unwrap();
     assert!(view(&split).records().is_empty());
     split.set_cdl_logging(None).unwrap();

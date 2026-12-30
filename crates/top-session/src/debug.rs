@@ -45,6 +45,7 @@ mod lynx_scb;
 mod md_dma;
 mod md_edges;
 pub(crate) mod md_evidence;
+pub(crate) mod md_overlays;
 pub(crate) mod memory_search;
 pub(crate) mod mutation;
 pub(crate) mod neo;
@@ -507,7 +508,8 @@ impl DebugState {
     pub(crate) fn invalidate_cart_history(&mut self) {
         self.reset_dma_history();
         if let Some(log) = &mut self.cdl {
-            self.edge_access = log.edges.as_ref().map(|_| Arc::new(()));
+            self.edge_access = Some(Arc::new(()));
+            self.cdl_epoch += 1;
             log.discontinuity_physical();
         }
         if let Some(trace) = &mut self.trace {
@@ -516,11 +518,7 @@ impl DebugState {
     }
 
     pub(crate) fn loaded(&mut self) {
-        self.edge_access = self
-            .cdl
-            .as_ref()
-            .and_then(|log| log.edges.as_ref())
-            .map(|_| Arc::new(()));
+        self.edge_access = self.cdl.as_ref().map(|_| Arc::new(()));
         self.reset_dma_history();
         self.clear_memory_search();
         if let Some(console) = &mut self.console {
@@ -2208,6 +2206,10 @@ impl DebugSession {
         physical_storage(&self.system, space)
     }
 
+    fn md_pins(&self) -> Result<&md_overlays::Pins, DebugError> {
+        self.cartridge_evidence()?
+            .pins(&self.system, self.staging.debug.cdl_epoch)
+    }
     fn cartridge_evidence(&self) -> Result<&md_evidence::Log, DebugError> {
         self.admit_debug()?;
         if self.is_pbc() {
@@ -2242,6 +2244,25 @@ fn physical_storage(system: &System<Md>, space: AddressSpace) -> Result<&[u8], D
 impl top_host_api::evidence::PhysicalEvidence for DebugSession {
     fn read(&self) -> Result<top_host_api::evidence::EvidenceView<'_>, DebugError> {
         self.cartridge_evidence()?.view()
+    }
+
+    fn freeze(&self) -> Result<top_host_api::evidence::EvidenceCut<'_>, DebugError> {
+        let pins = self.md_pins()?;
+        let access = self
+            .staging
+            .debug
+            .edge_access
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?;
+        Ok(top_host_api::evidence::EvidenceCut {
+            view: self.cartridge_evidence()?.view()?,
+            cut: self.system.cut(),
+            mapping_revision: self.system.cut().edge,
+            symbol_revision: 0,
+            images: &pins.images,
+            origins: &pins.origins,
+            access: Arc::downgrade(access),
+        })
     }
 }
 
@@ -2286,6 +2307,10 @@ pub(crate) fn svp_view(
 }
 
 impl top_host_api::MdProbeExt for DebugSession {
+    fn md_overlays(&self) -> Result<top_host_api::MdOverlays, DebugError> {
+        Ok(self.md_pins()?.overlays.clone())
+    }
+
     fn md_start_edges(&mut self, config: top_host_api::CdlConfig) -> Result<(), DebugError> {
         self.admit_debug()?;
         if self.is_pbc() {
@@ -2311,7 +2336,13 @@ impl top_host_api::MdProbeExt for DebugSession {
         let log = state.cdl.as_ref().ok_or(DebugError::Unsupported)?;
         let edges = log.edges.as_ref().ok_or(DebugError::Unsupported)?;
         let access = state.edge_access.as_ref().ok_or(DebugError::Unavailable)?;
-        edges.freeze(&self.system, log.physical.view()?, access, &state.symbols)
+        edges.freeze(
+            &self.system,
+            log.physical.view()?,
+            access,
+            &state.symbols,
+            self.md_pins()?,
+        )
     }
 
     fn md_dma_provenance(&self) -> Result<top_host_api::MdDmaProvenance, DebugError> {
@@ -3278,7 +3309,7 @@ impl Probe for DebugSession {
         if self.is_pbc() {
             return Err(DebugError::Unsupported);
         }
-        Ok(self.staging.debug.trace.as_ref().map_or_else(
+        let trace = self.staging.debug.trace.as_ref().map_or_else(
             || top_host_api::TraceLogView {
                 contexts: top_host_api::evidence::ContextDictionary::default(),
                 config: None,
@@ -3288,7 +3319,14 @@ impl Probe for DebugSession {
                 epoch: self.staging.debug.trace_epoch,
             },
             trace::TraceLog::view,
-        ))
+        );
+        if !trace.entries.is_empty() {
+            if let Ok(pins) = self.md_pins() {
+                let view = top_host_api::evidence::PhysicalEvidence::read(self)?;
+                return Ok(crate::debug::md_overlays::qualify(trace, pins, view, |t| t));
+            }
+        }
+        Ok(trace)
     }
     fn clear_trace_log(&mut self) -> Result<(), DebugError> {
         self.admit_debug()?;
@@ -3341,7 +3379,7 @@ impl Probe for DebugSession {
                 } else {
                     state.cdl = Some(cdl::CdlLog::new(system, cfg, state.cdl_epoch, false)?);
                 }
-                state.edge_access = None;
+                state.edge_access = Some(Arc::new(()));
                 Ok(())
             }
         }
@@ -3388,7 +3426,7 @@ impl Probe for DebugSession {
         let log = state.cdl.as_mut().ok_or(DebugError::Unavailable)?;
         state.cdl_epoch = state.cdl_epoch.wrapping_add(1);
         log.clear(state.cdl_epoch);
-        state.edge_access = log.edges.as_ref().map(|_| Arc::new(()));
+        state.edge_access = Some(Arc::new(()));
         Ok(())
     }
 }

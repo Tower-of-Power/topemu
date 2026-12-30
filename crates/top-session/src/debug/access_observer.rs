@@ -192,6 +192,8 @@ impl Observer for SharedObserver<'_> {
     const VDP_DMA_FIFO: bool = true;
     const STACK_BOUNDARIES: bool = true;
     const PHYSICAL_EVIDENCE: bool = true;
+    // Use the shared storage callbacks for physical Work and Sound RAM.
+    const MARS_ORIGINS: bool = true;
     fn wants_physical_evidence(&self) -> bool {
         matches!(&self.0, Target::Md(base) if base.wants_origins())
     }
