@@ -9,8 +9,11 @@
 //! Decoder publications use raw stream byte addresses (LBA × 2352) when
 //! known. A buffer clear or audio block has no data-sector address.
 
+mod loader;
 mod overlays;
 mod pixels;
+
+pub(crate) use loader::vector as load_vector;
 
 use super::{Grid, debug::STORAGE};
 use crate::{
@@ -186,6 +189,7 @@ struct Pins {
 }
 
 struct Journal {
+    loader: loader::Loader,
     edges: Option<neo_edges::Log>,
     images: overlays::Images,
     writers: Vec<overlays::Writer>,
@@ -229,6 +233,7 @@ impl Journal {
     ) -> Result<Self, DebugError> {
         let (stage, edges) = Self::prefix(segment, cut, config)?;
         Ok(Self {
+            loader: loader::Loader::Idle,
             images: overlays::Images::new(segment, ordinal)?,
             pins: OnceCell::new(),
             decoder: mapping::Shadow::default(),
@@ -325,6 +330,7 @@ impl Journal {
 
 #[derive(Clone)]
 pub(crate) struct Mark {
+    loader: loader::Loader,
     edges: Option<neo_edges::Mark>,
     writers: usize,
     decoder: mapping::Shadow,
@@ -408,6 +414,8 @@ impl Capture {
         let mut images = overlays::Images::new(segment, self.ordinal)?;
         core::mem::swap(&mut images.origins, &mut journal.images.origins);
         journal.images = images;
+        // A BIOS request witnessed in the old segment cannot name a new upload.
+        journal.loader = loader::Loader::Idle;
         if let Some(log) = &mut journal.edges {
             log.restart_overlays(segment, self.ordinal, self.slot.cut());
         }
@@ -561,6 +569,7 @@ impl Capture {
     pub(crate) fn mark(&mut self) -> Option<Mark> {
         let journal = self.journal.as_mut()?;
         Some(Mark {
+            loader: journal.loader,
             stage: journal.stage.mark(),
             edges: journal.edges.as_ref().map(neo_edges::Log::mark),
             decoder: journal.decoder.clone(),
@@ -574,6 +583,7 @@ impl Capture {
 
     pub(crate) fn rewind(&mut self, mark: &Mark) {
         let journal = self.journal.as_mut().unwrap();
+        journal.loader = mark.loader;
         journal.stage.rewind(&mark.stage);
         if let (Some(log), Some(cursor)) = (&mut journal.edges, mark.edges) {
             log.rewind(cursor);
@@ -587,10 +597,19 @@ impl Capture {
         journal.dropped = mark.dropped;
     }
 
+    pub(crate) fn load_entry(&mut self, pc: u32, a0: u32, program: &[u8]) {
+        if let Some(journal) = &mut self.journal {
+            journal.loader.enter(pc, a0, program);
+        }
+    }
+
     pub(crate) fn boundary(&mut self, master: u8, event: StackBoundary) {
         let Some(journal) = &mut self.journal else {
             return;
         };
+        if master == 0 {
+            journal.loader.boundary(event);
+        }
         if let Some(log) = &mut journal.edges {
             log.boundary(master, event, journal.stage.staged());
         }
@@ -606,6 +625,14 @@ impl Capture {
         else {
             return;
         };
+        // The register sample masks the PC to 24 bits. Keep the raw
+        // instruction start authoritative even with register tracing on.
+        if master == 0
+            && (matches!(event, ProbeEvent::Accept { .. })
+                || matches!(*event, ProbeEvent::Insn { pc, .. } if !(0xc0_0000..=0xcf_ffff).contains(&pc)))
+        {
+            journal.loader = loader::Loader::Idle;
+        }
         if let Some(log) = &mut journal.edges {
             log.probe(event, journal.stage.staged());
         }
@@ -711,7 +738,8 @@ impl Capture {
                 journal.writers.push(overlays::Writer {
                     index: before + i,
                     kind,
-                    pc: pc.map(u64::from),
+                    pc,
+                    name: journal.loader.writer(event.producer, pc, row.logical),
                     source: origin.map(|(span, _)| span),
                 });
             } else {

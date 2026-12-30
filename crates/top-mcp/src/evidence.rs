@@ -116,6 +116,7 @@ struct Prefix {
     // Sparse installations may cover only one word at a high physical
     // offset. Never pad them into whole images for static analysis or CRCs.
     overlays: Overlays,
+    qualified: BTreeMap<(StoreId, u64, u64), (u64, String)>,
     edges: Vec<ObservedTransition>,
     edge_evictions: u64,
     edge_losses: u64,
@@ -189,7 +190,7 @@ fn md_transitions(cut: &MdEdgeCut<'_>) -> Vec<ObservedTransition> {
         .collect()
 }
 
-pub(crate) fn freeze(probe: &dyn Probe) -> Result<Option<Frozen>> {
+pub(crate) fn freeze(probe: &dyn Probe, symbols: &crate::symbols::Table) -> Result<Option<Frozen>> {
     let Some(adapter) = probe.physical_evidence() else {
         return Ok(None);
     };
@@ -256,6 +257,7 @@ pub(crate) fn freeze(probe: &dyn Probe) -> Result<Option<Frozen>> {
             origins: input.origins.to_vec(),
             images: input.images.to_vec(),
             overlays,
+            qualified: BTreeMap::new(),
             edges: md.as_ref().map_or_else(Vec::new, md_transitions),
             edge_evictions: md.as_ref().map_or(0, |cut| cut.evicted),
             edge_losses: md.as_ref().map_or(0, |cut| cut.lost),
@@ -270,6 +272,9 @@ pub(crate) fn freeze(probe: &dyn Probe) -> Result<Option<Frozen>> {
     {
         frozen.data.attach_neo(log);
     }
+    if !symbols.windows.is_empty() {
+        frozen.data.attach_symbols(probe, symbols)?;
+    }
     if !frozen.data.edges.is_empty() {
         frozen.analysis = Some(observed_graph(&frozen.data));
     }
@@ -279,24 +284,21 @@ pub(crate) fn freeze(probe: &dyn Probe) -> Result<Option<Frozen>> {
 // Reuse the analyzer's endpoint splitting, canonical IDs and aggregation at
 // revision zero. An empty root window excludes all static traversal.
 fn observed_graph(prefix: &Prefix) -> AnalyzedGraph {
-    let result = top_probe::analyze::analyze_with_extents(
-        &AnalysisInput {
-            producers: &prefix.producers,
-            stores: &prefix.stores,
-            planes: &prefix.planes,
-            images: &prefix.images,
-            windows: &[],
-            observed_claims: &prefix_observed_claims(prefix),
-            observed_edges: &prefix.edges,
-            seeds: &[],
-            seed_filter: Some(SeedFilter {
-                window: Some((0, 0)),
-                ..SeedFilter::default()
-            }),
-            limits: AnalysisLimits::default(),
-        },
-        &prefix.extents(),
-    );
+    let result = prefix.analyze(&AnalysisInput {
+        producers: &prefix.producers,
+        stores: &prefix.stores,
+        planes: &prefix.planes,
+        images: &prefix.images,
+        windows: &[],
+        observed_claims: &prefix_observed_claims(prefix),
+        observed_edges: &prefix.edges,
+        seeds: &[],
+        seed_filter: Some(SeedFilter {
+            window: Some((0, 0)),
+            ..SeedFilter::default()
+        }),
+        limits: AnalysisLimits::default(),
+    });
     AnalyzedGraph {
         revision: 0,
         result,
@@ -515,6 +517,97 @@ struct Byte {
 type Pages = BTreeMap<(StoreId, u64, u64), BTreeMap<u64, Byte>>;
 
 impl Prefix {
+    fn attach_symbols(&mut self, probe: &dyn Probe, table: &crate::symbols::Table) -> Result<()> {
+        let segment = if probe.ngcd_ext().is_none() {
+            probe
+                .neogeo_ext()
+                .ok_or(DebugError::Unsupported)?
+                .neogeo_rom_windows()?
+                .first()
+                .map(|w| w.scope.occurrence().segment)
+        } else {
+            None
+        };
+        let mut names = BTreeMap::new();
+        for (at, label) in table.names.display_labels() {
+            let scope = at.scope();
+            let store = scope.plane().store;
+            let id = scope.occurrence();
+            let offset = at.physical_offset();
+            if label.name.len() > MAX_LABEL {
+                continue;
+            }
+            let retained = self
+                .overlays
+                .get(&(store, id.ordinal))
+                .is_some_and(|image| image.scope == Some(scope));
+            if retained || (Some(id.segment) == segment && table.windows.contains_key(&scope)) {
+                names
+                    .entry((store, id.ordinal, offset))
+                    .and_modify(|(_, name): &mut (u64, String)| name.clear())
+                    .or_insert_with(|| (at.logical(), label.name.to_string()));
+            }
+        }
+        names.retain(|_, (_, name)| !name.is_empty());
+        // Different selectors can expose the same physical opcode at the
+        // same PC. A physical export cannot represent competing identities.
+        if segment.is_some() {
+            let cart = probe.neogeo_ext().ok_or(DebugError::Unsupported)?;
+            for (index, record) in self.records.iter().enumerate() {
+                if record.part.byte != 0 || !matches!(record.kind, EvidenceKind::Instruction { .. })
+                {
+                    continue;
+                }
+                let (EvidenceBacking::Physical(span), Some(generation)) =
+                    (record.backing, self.origins[index].generation)
+                else {
+                    continue;
+                };
+                let key = (span.store, generation, span.start);
+                let Some((pc, _)) = names.get(&key) else {
+                    continue;
+                };
+                let mapping = cart.neogeo_cdl_pc(index)?.and_then(|origin| origin.mapping);
+                if record.logical != *pc || !mapping.is_some_and(|m| table.accepts(&m)) {
+                    names.remove(&key);
+                }
+            }
+        }
+        let mut count = names
+            .keys()
+            .filter(|(store, generation, _)| self.overlays.contains_key(&(*store, *generation)))
+            .count();
+        for image in &mut self.images {
+            let mut merged: BTreeMap<_, _> = image.labels.iter().cloned().collect();
+            let key = |offset| (image.store, image.generation, offset);
+            for (&(_, _, offset), (_, name)) in names.range(key(0)..=key(u64::MAX)) {
+                merged.insert(offset, name.clone());
+            }
+            count += merged.len();
+            image.labels = merged.into_iter().collect::<Vec<_>>().into();
+        }
+        self.qualified = names;
+        if count > MAX_RECORDS {
+            return Err(ToolError::new("Too many frozen physical labels."));
+        }
+        Ok(())
+    }
+
+    // Sparse CD installations have no whole-image label table. Match each
+    // observed region start to its own retained installation after analysis.
+    fn analyze(&self, input: &AnalysisInput<'_>) -> AnalysisResult {
+        let mut result = top_probe::analyze::analyze_with_extents(input, &self.extents());
+        if !self.overlays.is_empty() && !self.qualified.is_empty() {
+            for region in &mut result.regions {
+                let at = &region.location;
+                if let Some((_, name)) = self.qualified.get(&(at.store, at.generation, at.start)) {
+                    region.label = Some(name.clone());
+                }
+            }
+        }
+        result
+    }
+
     fn extents(&self) -> top_probe::analyze::ObservedExtents<'_> {
         self.overlays
             .iter()
@@ -746,7 +839,95 @@ impl Prefix {
     }
 }
 
+impl Prefix {
+    // Match only the consumed bytes of this instruction. A bank edge or a
+    // different RAM installation cannot complete a truncated encoding.
+    fn encoding(&self, index: usize, generation: u64) -> Vec<u8> {
+        let start = &self.records[index];
+        let EvidenceBacking::Physical(first) = start.backing else {
+            return Vec::new();
+        };
+        let mut bytes = Vec::new();
+        for (row, origin) in self.records[index..].iter().zip(&self.origins[index..]) {
+            if row.part.event.producer != start.part.event.producer
+                || !matches!(row.kind, EvidenceKind::Instruction { .. })
+            {
+                continue;
+            }
+            let EvidenceBacking::Physical(span) = row.backing else {
+                break;
+            };
+            if row.logical != start.logical
+                || origin.generation != Some(generation)
+                || span.store != first.store
+                || span.start != first.start + bytes.len() as u64
+                || usize::try_from(row.part.byte) != Ok(bytes.len())
+                || bytes.len() + row.size as usize > top_host_api::MAX_TRACE_BYTES
+            {
+                break;
+            }
+            bytes.extend_from_slice(&row.data.to_le_bytes()[..row.size as usize]);
+        }
+        bytes
+    }
+}
+
 impl Frozen {
+    /// The legacy map has no M1 block or occurrence keys. Keep qualified
+    /// starts in their own section, tied to the observed physical opcode.
+    pub fn symbol_listing(&self) -> String {
+        use std::fmt::Write;
+        use top_probe::listing::{self, Cpu as Decoder};
+        let data = &self.data;
+        let mut out = String::new();
+        if data.qualified.is_empty() {
+            return out;
+        }
+        let mut shown = BTreeSet::new();
+        for (index, (record, origin)) in data.records.iter().zip(&data.origins).enumerate() {
+            if record.part.byte != 0 || !matches!(record.kind, EvidenceKind::Instruction { .. }) {
+                continue;
+            }
+            let (EvidenceBacking::Physical(span), Some(generation)) =
+                (record.backing, origin.generation)
+            else {
+                continue;
+            };
+            let key = (span.store, generation, span.start);
+            let Some((pc, name)) = data.qualified.get(&key) else {
+                continue;
+            };
+            if *pc != record.logical || shown.contains(&key) {
+                continue;
+            }
+            let bytes = data.encoding(index, generation);
+            let cpu = match record.part.event.producer {
+                ProducerId(0) => Decoder::M68k,
+                ProducerId(1) => Decoder::Z80,
+                _ => continue,
+            };
+            let Ok(address) = u32::try_from(*pc) else {
+                continue;
+            };
+            let Some(row) = listing::decode(cpu, address, &bytes) else {
+                continue;
+            };
+            shown.insert(key);
+            if out.is_empty() {
+                out.push_str("\n; Named instruction starts by physical store and generation\n");
+            }
+            let _ = writeln!(
+                out,
+                "    ${:06X}  {} ; store {} generation {generation} PC ${pc:X} user {}",
+                span.start,
+                row.instruction,
+                span.store.0,
+                name.escape_debug()
+            );
+        }
+        out
+    }
+
     pub fn status(&self, running: bool) -> Result<Output> {
         check_access(&self.access)?;
         let projection = self.projection.get_or_init(|| Projection::new(&self.data));
@@ -808,6 +989,9 @@ impl Row {
                     .and_then(|index| image.bytes.get(index))
                     .ok_or(DebugError::InvalidTarget)?;
                 row["text"] = format!("{byte:02x}").into();
+                if let Some((_, name)) = data.qualified.get(&(at.store, at.generation, at.start)) {
+                    row["label"] = name.as_str().into();
+                }
                 return Ok(row);
             }
             let image = data
@@ -1558,7 +1742,13 @@ fn prefix_observed_claims(prefix: &Prefix) -> Vec<ObservedClaim> {
         for start in span.start..span.end {
             let position = u64::from(record.part.byte) + (start - span.start);
             let kind = match record.kind {
-                EvidenceKind::Instruction { .. } if position == 0 => ObservedClaimKind::Opcode,
+                EvidenceKind::Instruction { .. } if position == 0 => {
+                    if origin.mapping_revision.is_some() {
+                        ObservedClaimKind::Opcode
+                    } else {
+                        ObservedClaimKind::PhysicalOpcode
+                    }
+                }
                 EvidenceKind::Instruction { .. } => ObservedClaimKind::Operand,
                 EvidenceKind::Cycle { kind, .. } if kind.is_write() => ObservedClaimKind::DataWrite,
                 EvidenceKind::Cycle {
@@ -1799,8 +1989,9 @@ pub(crate) fn analyze(session: &mut Session, args: &Args, running: bool) -> Resu
     let unavailable = || ToolError::new("No frozen v2 evidence is available.");
     let mut pending = if running {
         session.evidence.reserve()?;
+        let symbols = session.symbols.clone();
         let fresh = session
-            .probe(|probe| freeze(probe))?
+            .probe(move |probe| freeze(probe, &symbols))?
             .ok_or_else(unavailable)?;
         (!session.evidence.unchanged(&fresh)).then_some(fresh)
     } else {
@@ -1839,21 +2030,18 @@ pub(crate) fn analyze(session: &mut Session, args: &Args, running: bool) -> Resu
             generation: filter.generation,
             window: filter.window,
         });
-        let result = top_probe::analyze::analyze_with_extents(
-            &AnalysisInput {
-                producers: &prefix.producers,
-                stores: &prefix.stores,
-                planes: &prefix.planes,
-                images: &prefix.images,
-                windows: &windows,
-                observed_claims: &observed_claims,
-                observed_edges: &prefix.edges,
-                seeds: &seeds,
-                seed_filter,
-                limits,
-            },
-            &prefix.extents(),
-        );
+        let result = prefix.analyze(&AnalysisInput {
+            producers: &prefix.producers,
+            stores: &prefix.stores,
+            planes: &prefix.planes,
+            images: &prefix.images,
+            windows: &windows,
+            observed_claims: &observed_claims,
+            observed_edges: &prefix.edges,
+            seeds: &seeds,
+            seed_filter,
+            limits,
+        });
         let projection = frozen.projection.get_or_init(|| Projection::new(prefix));
         check_access(&frozen.access)?;
         let serial = session.evidence.serial + u64::from(pending.is_some());
@@ -1947,8 +2135,9 @@ pub(crate) fn export(
     let unavailable = || ToolError::new("No frozen v2 evidence is available.");
     let pending = if running && cursor.is_none() {
         session.evidence.reserve()?;
+        let symbols = session.symbols.clone();
         let fresh = session
-            .probe(|probe| freeze(probe))?
+            .probe(move |probe| freeze(probe, &symbols))?
             .ok_or_else(unavailable)?;
         (!session.evidence.unchanged(&fresh)).then_some(fresh)
     } else {

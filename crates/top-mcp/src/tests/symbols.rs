@@ -462,7 +462,7 @@ fn neo_annotations_preserve_scoped_provenance_separately_from_base_inference() {
     };
     let rows = crate::neo_annotations::json_rows(
         &[operand(32), operand(34), operand(35), operand(256)],
-        Some(mapping),
+        |_| Some(mapping),
         &symbols,
     );
     assert_eq!(rows[0]["name"], "Entry");

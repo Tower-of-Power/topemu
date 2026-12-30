@@ -552,3 +552,51 @@ fn mlb_offsets_respect_the_producer_address_unit() {
         "WordMemory:0102-0103:pair\n"
     );
 }
+
+#[test]
+fn neo_map_uses_the_verified_span_after_a_mirror_or_partial_last_bank() {
+    use top_probe::{neogeo::SymbolStore, symbols::SymbolFormat};
+
+    let scope = view()
+        .location_scope(
+            LEFT,
+            0xf000,
+            PhysicalSpan {
+                store: RAM,
+                start: 0x800,
+                end: 0x850,
+            },
+            LOAD,
+        )
+        .unwrap();
+    let mut symbols = QualifiedSymbols::default();
+    let format = SymbolFormat::NeoMap {
+        store: SymbolStore::M1,
+        bank: Some(0x21),
+    };
+    symbols
+        .load(scope, format, "driver", "21:F000 Entry\nM1:084F Last")
+        .unwrap();
+    for invalid in [
+        "20:F000",
+        "21:F050",
+        "M1:7ff",
+        "M1:850",
+        "P:800",
+        "PRG:800",
+        "Z80RAM:800",
+    ] {
+        assert!(
+            symbols
+                .load(scope, format, "driver", &format!("{invalid} Wrong"))
+                .is_err()
+        );
+    }
+    assert_eq!(symbols.lookup("Entry", Some(scope)), scope.at(0xf000));
+    assert_eq!(symbols.lookup("Last", Some(scope)), scope.at(0xf04f));
+    assert_eq!(SymbolStore::M1.address(scope, None, "21:F000"), None);
+    assert_eq!(
+        SymbolStore::ProgramRam.address(scope, None, "PRG:800"),
+        Some(0xf000)
+    );
+}

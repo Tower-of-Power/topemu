@@ -112,7 +112,7 @@ pub(crate) struct Session {
     pub pads: BTreeMap<u32, u64>,
     pub states: BTreeMap<String, SavedSlot>,
     pub coverage: Coverage,
-    pub symbols: top_probe::symbols::QualifiedSymbols,
+    pub symbols: std::sync::Arc<crate::symbols::Table>,
     pub evidence: crate::evidence::Cache,
     /// The open `trace.start` window: its handle, frame and clock edge.
     pub window: Option<(String, u64, u64)>,
@@ -130,7 +130,7 @@ impl Session {
     /// mapping-dependent data. Starting a new CDL alone preserves symbols.
     pub fn clear_mapping_history(&mut self) {
         self.evidence.clear();
-        self.symbols = top_probe::symbols::QualifiedSymbols::default();
+        self.symbols = std::sync::Arc::default();
     }
 
     /// Last completed picture, falling back to a checkpoint's captured picture

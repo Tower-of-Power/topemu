@@ -737,6 +737,12 @@ impl Observer for NeoObserver {
         }
     }
 
+    fn ngcd_program(&mut self, pc: u32, a0: u32, program: &[u8]) {
+        if let Some(capture) = &mut self.ngcd {
+            capture.load_entry(pc, a0, program);
+        }
+    }
+
     fn ngcd_buffer(&mut self, at: Time, sector: Option<(u16, Option<u32>)>) {
         if let Some(capture) = &mut self.ngcd {
             capture.buffer(at, sector);
@@ -810,7 +816,11 @@ impl Observer for NeoObserver {
     }
 
     fn wants_pc_registers(&self, master: u8, pc: u32) -> bool {
-        self.stage.wants_registers(master) || self.wants_condition(master, pc)
+        self.stage.wants_registers(master)
+            || self.wants_condition(master, pc)
+            || (master == 0
+                && capture::load_vector(pc)
+                && self.ngcd.as_ref().is_some_and(capture::Capture::enabled))
     }
 
     fn neo_pc_registers(&mut self, sample: RegisterSample, context: impl FnOnce() -> NeoPcContext) {
@@ -820,12 +830,11 @@ impl Observer for NeoObserver {
         };
         if self.stage.wants_registers(master) {
             self.stage.registers(sample);
-            if !pc.is_some_and(|pc| self.wants_condition(master, pc)) {
-                return;
-            }
         }
-        // Without register tracing, only a matching PC requested the sample.
-        self.rule_context = Some(context());
+        // A CD load entry can request A0 independently of trace and rules.
+        if pc.is_some_and(|pc| self.wants_condition(master, pc)) {
+            self.rule_context = Some(context());
+        }
     }
 
     fn neo_access_registers(&mut self, event: &ProbeEvent, context: impl FnOnce() -> NeoPcContext) {

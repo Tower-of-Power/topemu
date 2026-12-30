@@ -13,7 +13,7 @@ use crate::{
     Result, Server, ToolError,
     args::{Address, Args},
     catalog::{self, Space},
-    neo_annotations,
+    neo_annotations, neo_symbols,
     server::{Backend, Output},
 };
 
@@ -356,105 +356,198 @@ pub(crate) fn list_memories(server: &mut Server, _: &Args) -> Result<Output> {
     Ok(json!({"memories": memories}).into())
 }
 
-pub(crate) fn disassemble(server: &mut Server, args: &Args) -> Result<Output> {
-    let selected = crate::ngcd::selection(args)?;
-    if selected.is_some() && (args.has("scope") || !args.has("address")) {
-        return Err(ToolError::new(
-            "Historical disassembly requires an address and no live scope.",
-        ));
-    }
-    let count = args.count("count", 16, 4096)?;
-    let want = args.text("cpu").map(str::to_owned);
-    let session = server.session()?;
-    let scope = args
-        .has("scope")
-        .then(|| crate::symbols::checked_scope(session, args))
-        .transpose()?
-        .map(|(mapping, _)| mapping);
-    let mut address = args.address("address");
-    if let (Some(scope), Some(Address::Text(text))) = (scope, &address) {
+fn listing_start(
+    probe: &dyn Probe,
+    cpu: &catalog::Cpu,
+    address: Option<&Address>,
+    guard: Option<&crate::symbols::Binding>,
+    windows: &neo_symbols::Windows,
+    table: &crate::symbols::Table,
+) -> Result<u32> {
+    let scope = guard
+        .map(|g| g.scope)
+        .or_else(|| windows.image.as_ref()?.scope);
+    let Some(address) = address else {
+        return Ok(probe.location(cpu.source)?.pc);
+    };
+    if let Address::Text(text) = address {
         let text = text.trim();
-        if let Some(name) = text.strip_prefix("sym:") {
-            let at = session
-                .symbols
-                .lookup(name, Some(scope))
+        if let (Some(window), Some(name)) = (scope, text.strip_prefix("sym:")) {
+            let at = table
+                .names
+                .lookup(name, Some(window))
                 .ok_or_else(|| ToolError::new("Unknown or ambiguous scoped symbol."))?;
-            address = Some(Address::Number(at.logical()));
-        } else if crate::args::parse_number(text).is_none() {
+            return u32::try_from(at.logical()).map_err(|_| DebugError::InvalidTarget.into());
+        }
+        if text.contains(':') && probe.neogeo_ext().is_some() {
+            let pc = if let Some(mapping) = guard.and_then(|g| g.mapping) {
+                neo_symbols::address(&mapping, text).ok_or(DebugError::InvalidTarget)?
+            } else {
+                windows.resolve(cpu.source, text)?.1
+            };
+            return u32::try_from(pc).map_err(|_| DebugError::InvalidTarget.into());
+        }
+        if scope.is_some() && crate::args::parse_number(text).is_none() {
             return Err(ToolError::new(
                 "Use a numeric address or sym:name for scoped disassembly.",
             ));
         }
     }
+    u32::try_from(catalog::resolve(probe, cpu.space, address)?)
+        .map_err(|_| ToolError::new("The address is too large."))
+}
+
+pub(crate) fn disassemble(server: &mut Server, args: &Args) -> Result<Output> {
+    let selected = crate::ngcd::selection(args)?;
+    if selected.is_some() && !args.has("address") {
+        return Err(ToolError::new(
+            "Historical disassembly requires an address.",
+        ));
+    }
+    let count = args.count("count", 16, 4096)?;
+    let want = args.text("cpu").map(str::to_owned);
+    let session = server.session()?;
+    let guard = args
+        .has("scope")
+        .then(|| crate::symbols::checked_scope(session, args))
+        .transpose()?;
+    let scope = guard.as_ref().map(|g| g.scope);
+    let address = args.address("address");
     let bases = neo_annotations::options(args)?;
-    let (cpu, lines, annotations) = session.probe(move |probe| {
+    let table = session.symbols.clone();
+    let (cpu, lines, annotations, windows) = session.probe(move |probe| {
         let cpu = catalog::find_cpu(probe, want.as_deref())?;
-        let start = match &address {
-            Some(address) => u32::try_from(catalog::resolve(probe, cpu.space, address)?)
-                .map_err(|_| ToolError::new("The address is too large."))?,
-            None => probe.location(cpu.source)?.pc,
-        };
+        let qualified = matches!(&address, Some(Address::Text(text)) if text.contains(':'));
+        let windows =
+            if qualified || selected.is_some() || guard.is_some() || !table.windows.is_empty() {
+                neo_symbols::Windows::read(probe, selected)?
+            } else {
+                neo_symbols::Windows::default()
+            };
+        let start = listing_start(
+            probe,
+            &cpu,
+            address.as_ref(),
+            guard.as_ref(),
+            &windows,
+            &table,
+        )?;
+        if guard
+            .as_ref()
+            .and_then(|g| g.mapping)
+            .is_some_and(|mapping| {
+                !windows
+                    .rows
+                    .iter()
+                    .any(|w| w.mapping == mapping && w.contains(cpu.source, u64::from(start)))
+                    || (table.windows.contains_key(&mapping.scope) && !table.accepts(&mapping))
+            })
+        {
+            return Err(ToolError::new("Stale selector or generation."));
+        }
         if scope.is_some_and(|mapping| mapping.at(u64::from(start)).is_none()) {
             return Err(ToolError::new("Start address outside symbol mapping."));
         }
         let rows = usize::try_from(count).unwrap_or(usize::MAX);
-        let lines = if let Some(id) = selected {
-            crate::ngcd::listing(probe, cpu.source, id, start, rows)?
+        let lines = if let Some(image) = &windows.image {
+            crate::ngcd::listing(image, cpu.source, start, rows)?
         } else {
             probe.listing(cpu.source, start, rows)?
         };
-        // Flat names cannot identify a mapping or a retained RAM occurrence.
         let skip_flat = scope.is_some() || selected.is_some();
         let annotations = bases
             .map(|bases| neo_annotations::live(probe, cpu.source, &lines, bases, skip_flat))
             .transpose()?;
-        Ok((cpu, lines, annotations))
+        Ok((cpu, lines, annotations, windows))
     })?;
+    let view = ListingSymbols {
+        guard: scope,
+        windows: &windows,
+        table: &session.symbols,
+        cpu: &cpu,
+        historical: selected.is_some(),
+    };
     let instructions: Vec<Value> = lines
         .iter()
         .enumerate()
-        .map(|(index, line)| {
-            let (mnemonic, operands) = split(&line.text);
-            let at = scope.and_then(|mapping| mapping.at(u64::from(line.pc)));
-            // Legacy labels have no mapping or occurrence. A relative target
-            // also lacks a numeric address we could independently qualify.
-            let (name, target) = if scope.is_some() {
-                let binding = at.and_then(|at| session.symbols.resolve(at));
-                let name = binding.and_then(|(label, delta)| {
-                    Some((label.name.to_string(), u32::try_from(delta).ok()?))
-                });
-                (label(name.as_ref()), None)
-            } else {
-                (label(line.label.as_ref()), label(line.target.as_ref()))
-            };
-            let mut row = json!({
-                "address": line.pc,
-                "address_hex": format!("0x{:0width$x}", line.pc, width = cpu.digits),
-                "display": cpu.display(line.pc.into()),
-                "bytes": hex(&line.bytes),
-                "size": line.bytes.len(),
-                "mnemonic": mnemonic,
-                "operands": operands,
-                "text": line.text,
-                "label": name,
-                "target": target,
-            });
-            if let Some(annotations) = &annotations {
-                row["annotations"] =
-                    neo_annotations::json_rows(&annotations[index], scope, &session.symbols);
-            }
-            if let Some(at) = at
-                && let Some((file, number)) = session
-                    .symbols
-                    .source_lines(at.scope())
-                    .and_then(|lines| lines.line_for(line.pc))
-            {
-                row["source"] = json!({"file": file, "line": number});
-            }
-            row
-        })
+        .map(|(i, line)| view.row(line, annotations.as_ref().map(|refs| &refs[i])))
         .collect();
     Ok(json!({"cpu": cpu.id, "instructions": instructions}).into())
+}
+
+struct ListingSymbols<'a> {
+    guard: Option<top_host_api::evidence::LocationScope>,
+    windows: &'a neo_symbols::Windows,
+    table: &'a crate::symbols::Table,
+    cpu: &'a catalog::Cpu,
+    historical: bool,
+}
+
+impl ListingSymbols<'_> {
+    fn window(&self, pc: u64) -> Option<&neo_symbols::Window> {
+        self.windows.rows.iter().find(|w| {
+            w.contains(self.cpu.source, pc)
+                && self.table.accepts(&w.mapping)
+                && self.guard.is_none_or(|scope| scope == w.mapping.scope)
+        })
+    }
+
+    fn row(
+        &self,
+        line: &top_host_api::ListingLine,
+        references: Option<&neo_annotations::RowReferences>,
+    ) -> Value {
+        let cpu = self.cpu;
+        let names = &self.table.names;
+        let (mnemonic, operands) = split(&line.text);
+        let pc = u64::from(line.pc);
+        let window = self.window(pc);
+        let active = if self.windows.rows.is_empty() {
+            self.guard
+        } else {
+            window.map(|w| w.mapping.scope)
+        };
+        let at = active.and_then(|scope| scope.at(pc));
+        let (name, target) = if self.guard.is_some() || self.historical || window.is_some() {
+            let name = at
+                .and_then(|at| names.resolve(at))
+                .and_then(|(label, delta)| {
+                    if window.is_some_and(|w| !w.range.contains(&(pc - delta))) {
+                        return None;
+                    }
+                    Some((label.name.to_string(), u32::try_from(delta).ok()?))
+                });
+            (label(name.as_ref()), None)
+        } else {
+            (label(line.label.as_ref()), label(line.target.as_ref()))
+        };
+        let mut row = json!({
+            "address": line.pc,
+            "address_hex": format!("0x{:0width$x}", line.pc, width = cpu.digits),
+            "display": cpu.display(line.pc.into()),
+            "bytes": hex(&line.bytes),
+            "size": line.bytes.len(),
+            "mnemonic": mnemonic,
+            "operands": operands,
+            "text": line.text,
+            "label": name,
+            "target": target,
+        });
+        if let Some(refs) = references {
+            row["annotations"] = neo_annotations::json_rows(
+                refs,
+                |addr| self.window(addr).map(|w| w.mapping.scope),
+                names,
+            );
+        }
+        if let Some((file, number)) = at
+            .and_then(|at| names.source_lines(at.scope()))
+            .and_then(|lines| lines.line_for(line.pc))
+        {
+            row["source"] = json!({"file": file, "line": number});
+        }
+        row
+    }
 }
 
 pub(crate) fn split(text: &str) -> (&str, &str) {
@@ -527,6 +620,31 @@ pub(crate) fn lspc(server: &mut Server, _: &Args) -> Result<Output> {
     Ok(lspc_json(counters).into())
 }
 
+fn word_pixel(probe: &dyn Probe, writer: &top_host_api::MdWordWriter) -> Value {
+    use top_host_api::MdWordView;
+    let write = writer.write;
+    let view = match writer.view {
+        MdWordView::Linear => "linear",
+        MdWordView::Packed => "packed",
+        MdWordView::Cell => "cell",
+        MdWordView::Dot => "dot",
+        MdWordView::Stamp => "stamp",
+        MdWordView::Dma => "dma",
+    };
+    let pc = match write.origin {
+        WriterOrigin::Instruction { pc } => Some(pc),
+        _ => None,
+    };
+    json!({
+        "source": probe.sources().iter().find(|(id, _)| *id == write.source).map(|(_, name)| *name),
+        "pc": pc, "logical": writer.logical, "physical": writer.offset,
+        "mode": if writer.bank.is_some() { "1M" } else { "2M" },
+        "view": view, "bank": writer.bank, "priority": writer.priority, "mask": writer.mask,
+        "value": write.value, "clock_domain": format!("{:?}", write.at.domain),
+        "masterClock": write.at.edge,
+    })
+}
+
 pub(crate) fn last_writer(server: &mut Server, args: &Args) -> Result<Output> {
     let address = args
         .address("address")
@@ -579,6 +697,17 @@ pub(crate) fn last_writer(server: &mut Server, args: &Args) -> Result<Output> {
                     "covered_from": from.edge,
                     "covered_through": through.edge,
                 });
+                if let Some(family) = probe.md_ext() {
+                    match family.md_word_writers(space, offset) {
+                        Ok(pixels) => {
+                            row["nibbles"] = json!(pixels.each_ref().map(|pixel| {
+                                pixel.as_ref().map(|writer| word_pixel(probe, writer))
+                            }));
+                        }
+                        Err(DebugError::Unsupported) => {}
+                        Err(error) => return Err(error.into()),
+                    }
+                }
                 if let Some(family) = probe.neogeo_ext() {
                     row["lanes"] = json!(write.lanes);
                     row["bus_time"] = json!(write.at.edge);

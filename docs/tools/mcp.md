@@ -484,8 +484,26 @@ describes a half-open physical byte range `[start,end)`. A CPU write, a
 contiguous destination of one DMA start or a first observed program sample
 can establish an image. A sample alone proves neither execution nor a load.
 The origin gives the producer, edge, event ordinal, writer kind, initiating
-PC when known and first source span when available. `label` is reserved for
-loader evidence and currently stays null.
+PC when known and first source span when available.
+
+`label` preserves the filename requested at an observed 68000 call to
+`BIOSF_LOADFILE` ($C00552) or `BIOSF_LOADFILEX` ($C00564). It describes
+the request, without certifying the bytes or their source on disc. Capture
+must see the call and the exact system ROM entry. At entry, A0 must point
+into program RAM above the low vector area to one ASCII 8.3 name (letters,
+digits and underscores), NUL, bank byte, even-aligned four-byte offset
+and a zero list terminator. The original spelling survives later edits
+to the list. This layout comes from replacement firmware
+([U-6490](../unknowns/U-6490-ngcd-bios-load-lists.md)).
+
+Only DMA and committed CPU upload-aperture writes initiated in system
+ROM during that call receive the label. A 68000 exception or any 68000
+`Accept` event (including an interrupt or reset) clears the active request
+for subsequent writes. Earlier qualifying writes keep their captured
+filenames in their overlay receipts. Return, leaving ROM or a capture
+discontinuity also ends attribution. A nested load replaces the old
+request permanently. Unreadable or multi-file lists, direct transfers
+and samples without a writer give `null`.
 
 A replacement gets a fresh generation even when its SHA-256 matches.
 `active_ranges` shows which pieces survive at the reported cut. Status is
@@ -517,8 +535,9 @@ Historical disassembly requires an explicit address and an executable store
 incomplete instruction. Bytes outside the selected installation are unknown,
 even when a separate write covered the next address. With `neo_annotations`,
 the listing uses the retained bytes, built-in names and any supplied bases.
-It omits live symbols because they have no generation identity. Omit both
-selectors for live disassembly. Sparse RAM images support observed JSON export.
+It shows only [symbols bound to that installation](#neo-geo-symbol-windows).
+Flat sidecars have no generation identity. Omit both selectors for live
+disassembly. Sparse RAM images support observed JSON export.
 Version 2 analysis preserves observed RAM regions and transfers, including
 superseded generations. Static decoding, explicit entry points and whole-image
 formats still require a complete image.
@@ -1078,7 +1097,7 @@ Give `cpu.disassemble` the same `cpu` and `scope` and use
 the nearest imported label and exact source coordinates when available.
 The scope is checked again. Scoped listings omit flat names and branch
 target labels because those have no mapping evidence. Use a numeric
-address or `sym:name`. Unscoped calls keep their existing behavior.
+address or `sym:name`. Neo Geo also supports the window selectors below.
 Breakpoint conditions and other address tools cannot enforce the guard
 and refuse `sym:` references. Reset, state restore and accepted media or
 option changes clear the imports. Imports never advance time or enter
@@ -1088,6 +1107,50 @@ saved state.
 `symbols.load`. It takes the same `cpu` and `scope` and checks them the same
 way. `format` is `json` (the default) or `mlb`. Either can export labels that
 came from any import format.
+
+#### Neo Geo symbol windows
+
+On AES and MVS, a string `scope` can select one current CPU window.
+The same hexadecimal syntax works in `map` rows and for the starting
+`address` of `cpu.disassemble`. Use `neogeo.banks` to check selectors.
+The [window table](../debug-symbols.md#banked-cartridge-and-cd-overlay-names)
+lists the Z80 ports and ranges.
+
+```text
+symbols.load {"cpu":"m68k","scope":"0:200000","format":"map","input":"P:100000 First\n0:200002 Return"}
+cpu.disassemble {"cpu":"m68k","scope":"0:200000","address":"sym:First","count":2}
+symbols.export {"cpu":"m68k","scope":"P:100000"}
+symbols.load {"cpu":"z80","scope":"6:8000","format":"map","input":"M1:18000 Driver"}
+cpu.disassemble {"cpu":"z80","address":"6:8000","count":1}
+```
+
+These examples assume a standard 3 MiB P ROM in bank 0 and an M1 ROM
+showing byte $18000 at $8000. Load the next bank's names once the guest
+selects it. A selector never changes the hardware. A missing, ambiguous or
+out-of-window address rejects the request. The original seven-field scope
+object also works. JSON interchange keeps the verified mapping and logical
+addresses. A second import into the same window replaces its labels.
+
+On CD, take both decimal strings from one `ngcd.overlays` record. Select
+program DRAM with `PRG` (store 2) or sound RAM with `Z80RAM` (store 8).
+A full scope object already contains the segment and ordinal for symbol
+import or export. Use the paired selectors for historical disassembly.
+
+```text
+symbols.load {"cpu":"m68k","scope":"PRG:400","segment":"1","generation":"4","format":"map","input":"PRG:400 Intro"}
+cpu.disassemble {"cpu":"m68k","address":"sym:Intro","segment":"1","generation":"4"}
+symbols.export {"cpu":"m68k","scope":"PRG:400","segment":"1","generation":"4"}
+```
+
+Numeric live listings use matching imported labels automatically.
+`trace.get` uses each instruction's sampled mapping, including its original
+selector or generation. Missing contexts cannot supply a qualified name.
+Load names before `cdl.stop` to freeze them for export. The v1 assembly
+listing adds a section of named instruction starts with observed PCs,
+physical stores and generations. V2 observed JSON and complete-image
+layout and vasm exports use exact physical labels. Conflicting logical
+aliases are omitted from physical projection. V2 retains labels up to
+256 bytes and up to 32,768 labels per snapshot.
 
 #### JSON symbol documents
 
@@ -1434,6 +1497,53 @@ within the named storage block. The log does not retain the CPU address of each
 execution. PC-relative instructions therefore show their bytes and mnemonic
 with an unresolved operand. An absolute address encoded in the instruction
 remains visible.
+
+#### Mega CD Word RAM
+
+Use physical byte offsets from 0 through 262143 for both CDL v2 store 14
+and the memory named `Word RAM (physical)`. The store uses 2M order throughout
+the capture. These calls inspect a byte after running one field.
+
+```text
+cdl.start {}
+run.step_frames {"frames":1}
+cdl.get {"version":2,"filter":{"store":14,"start":"512","end":"513"}}
+memory.last_writer {"memory":"Word RAM (physical)","address":"0x200"}
+```
+
+The producer IDs are 1 for Main 68000, 2 for Z80, 3 for Sub 68000, 4 for
+CDC DMA and 5 for the stamp ASIC. CPU filters leave the device planes
+enabled. Fetches become code only on consumption. The frozen export pins
+the final physical image and reports superseded occurrences as losses.
+
+Main addresses below are relative to the expansion base, zero for disc
+boot and `$400000` for cartridge boot. The gate repeats the Main aperture
+every `$40000`. In 2M the owner sees linear memory at Main `$200000` or
+Sub `$080000`. In 1M Main gets bank RET and Sub the opposite bank. Bank
+0 holds the even 2M words and bank 1 the odd words.
+
+| 1M view | CPU window | Backing |
+|---|---|---|
+| Main packed | `$200000–$21FFFF` | Linear bytes within the Main bank |
+| Main cell | `$220000–$23FFFF` | Cell order within the same bank. Cell offset 4 reaches packed offset `$100` |
+| Sub packed | `$0C0000–$0DFFFF` | Linear bytes within the Sub bank |
+| Sub dot | `$080000–$0BFFFF` | Even and odd addresses select the high and low nibbles of one packed byte |
+
+`disasm.analyze` can decode the linear 2M view. For 1M packed, cell and
+dot accesses, CDL v2 keeps the physical bytes without a linear logical
+alias. The snapshot reports unmapped bytes. Analysis retains the raw code
+and reports an `unsupported` region for each selected 1M opcode, even when
+the capture also contains a 2M window over those bytes.
+
+`memory.last_writer` reports the latest accepted write to the byte.
+Its `nibbles` array gives the high and low writers separately. Each records
+the source, instruction PC when known, logical address, physical offset,
+mode, view, bank, priority bits, accepted bit mask, resulting packed byte
+and clock domain and edge. Device addresses are physical. A null entry
+means no retained writer for that pixel. Priority-rejected writes leave
+the previous writer intact. The history covers contiguous observed
+execution and resets on a timeline change or unobserved run. Query it
+before resuming ordinary play after `cdl.stop`.
 
 #### Neo Geo annotations
 
@@ -1841,7 +1951,7 @@ require a game started with Accurate. The available tools depend on the system.
 | Mega Drive, PC Engine, PC-FX, Game Boy, Game Boy Advance, Neo Geo, Neo Geo CD, Neo Geo Pocket, Atari 2600, Atari 5200, Atari Lynx | Breakpoints, watchpoints, steps, trace, code and data log |
 | Atari 7800 | Breakpoints, watchpoints and steps. No generic trace or code and data log. |
 | Master System, Game Gear, Jaguar | Breakpoints, watchpoints and steps. No trace or code and data log. |
-| Mega CD | Main 68000, Z80 and sub 68000: breakpoints, watchpoints, instruction and field steps, trace and memory writes to RAM. No code and data log. Mega LD has no debugger. |
+| Mega CD | Main 68000, Z80 and sub 68000: breakpoints, watchpoints, instruction and field steps, trace and memory writes to RAM. Physical CDL v2 includes Word RAM and its device writers. Mega LD has no debugger. |
 | 32X cartridge | Registers, current instruction, storage reads, disassembly, breakpoints, read and write watchpoints and instruction steps on the Main 68000, Z80 and both SH-2s. Bounded instruction trace on any set of the four. Memory writes to SDRAM and the frame buffer page being drawn. Physical code and data log, DREQ FIFO and SH-2 DMAC provenance. |
 | 32X CD | Breakpoints, read and write watchpoints and steps on the main 68000, Z80, sub 68000 and both SH-2s. Bounded instruction trace on any set of the five. A cache miss can stop on a neighbouring address as the processor fills a 16-byte line. Integrity mode and CartFX-HUR disable the probe. Only physical Sub 68000 PRG RAM accepts writes. No code and data log. |
 | SNES | S-CPU and SPC700: breakpoints, watchpoints, steps, trace, code and data log, except `line`, `beam` and `source` steps. Cartridge processors: execution breakpoints on all but the SGB's, steps on the DSP-n, Cx4 and ST018, `run_to` also on the Super FX, and trace on the SA-1. |

@@ -471,6 +471,8 @@ pod_struct!(Graphics {
 pub struct Effect {
     pub address: Option<u32>,
     pub stored: Option<u16>,
+    /// Destination nibbles accepted after clipping and priority.
+    pub stored_mask: u16,
     pub sampled: u16,
     pub dot: bool,
     pub finished: bool,
@@ -676,6 +678,7 @@ impl Graphics {
             address: address.map(|a| a & !1),
             sampled,
             stored: None,
+            stored_mask: 0,
             dot: false,
             finished: false,
         };
@@ -740,6 +743,7 @@ impl Graphics {
                 let value = sampled & !mask | job.packed & mask;
                 assert!(ram.set16(address.unwrap() as usize, value));
                 result.stored = Some(value);
+                result.stored_mask = mask;
                 job.mask = 0;
                 job.packed = 0;
                 if last {

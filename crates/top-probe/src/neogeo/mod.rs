@@ -10,7 +10,9 @@ use crate::{
 };
 
 mod names;
+mod symbols;
 pub use names::{m68k, port};
+pub use symbols::SymbolStore;
 pub mod physical;
 #[cfg(test)]
 mod tests;
