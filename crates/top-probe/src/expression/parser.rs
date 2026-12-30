@@ -151,6 +151,25 @@ impl<'a> Parser<'a> {
             let Some((level, op)) = binary(token).filter(|(level, _)| *level >= precedence) else {
                 break;
             };
+            // PC predicates have no fallible arithmetic or storage reads.
+            if self.selector == Selector::NeoGeo
+                && !matches!(
+                    op,
+                    Binary::Lt
+                        | Binary::Le
+                        | Binary::Gt
+                        | Binary::Ge
+                        | Binary::Eq
+                        | Binary::Ne
+                        | Binary::And
+                        | Binary::Or
+                        | Binary::Xor
+                        | Binary::LogicalAnd
+                        | Binary::LogicalOr
+                )
+            {
+                return Err(self.error(ParseError::UnexpectedToken));
+            }
             let start = self.offset;
             self.offset += token.len();
             let right = self.expr(level + 1, depth + 1)?;
@@ -168,6 +187,9 @@ impl<'a> Parser<'a> {
             let term = self.expr(1, depth + 1)?;
             self.expect(")")?;
             return Ok(term);
+        }
+        if self.selector == Selector::NeoGeo && token != "!" {
+            return self.atom(token, start);
         }
         let unary = match token {
             "!" => Some(Unary::Not),
@@ -341,6 +363,11 @@ impl<'a> Parser<'a> {
             let n = u64::from_str_radix(digits, radix)
                 .map_err(|_| error(ParseError::InvalidLiteral))?;
             Op::Constant(i64::from_ne_bytes(n.to_ne_bytes()))
+        } else if self.selector == Selector::NeoGeo {
+            Op::NeoGeoOperand(
+                super::neogeo::Operand::parse(token)
+                    .ok_or_else(|| error(ParseError::UnknownName))?,
+            )
         } else if token.starts_with("sym:") {
             self.scoped_label(token, start).map_err(error)?
         } else if self.selector == Selector::A7800 {
