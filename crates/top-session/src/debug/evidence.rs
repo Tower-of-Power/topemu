@@ -732,6 +732,10 @@ impl<'a> SparseCdl<'a> {
         })
     }
 
+    pub(crate) fn is_writable(&self, store: StoreId) -> bool {
+        self.writable.binary_search(&store).is_ok()
+    }
+
     pub(crate) fn view<'b>(
         &'b self,
         records: &'b [EvidenceRecord],
@@ -820,7 +824,7 @@ impl<'a> SparseCdl<'a> {
     }
 
     fn mark(&mut self, row: &EvidenceRecord, span: PhysicalSpan) {
-        let writable = self.writable.binary_search(&span.store).is_ok();
+        let writable = self.is_writable(span.store);
         for offset in span.start..span.end {
             let flags = match row.kind {
                 EvidenceKind::Instruction { .. } if row.part.byte == 0 && offset == span.start => {

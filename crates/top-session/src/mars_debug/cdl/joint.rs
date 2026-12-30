@@ -156,12 +156,13 @@ impl NativeSession<S32xCd> {
             S32xCd::adapter_store(super::ARRAY[0]),
             S32xCd::adapter_store(super::ARRAY[1]),
         ];
-        Ok(pins.get_or_init(|| {
+        pins.get_or_init(|| {
             cd::Pins::cd(
                 &self.system,
                 &crate::debug::md_overlays::Journal {
                     view,
                     private: capture.run.journal.excluded_writes(),
+                    write_gaps: capture.run.journal.write_gaps(),
                     sparse: &log.sparse,
                     cut: self.system.cut(),
                     epoch,
@@ -169,7 +170,9 @@ impl NativeSession<S32xCd> {
                 },
                 &capture.run,
             )
-        }))
+        })
+        .as_ref()
+        .map_err(|&error| error)
     }
 
     fn joint_log(&self) -> Result<&Log, DebugError> {

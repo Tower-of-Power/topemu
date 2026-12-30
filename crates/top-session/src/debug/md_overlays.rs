@@ -9,12 +9,12 @@ use crate::{OverlayExtent, OverlayHistory, SparseCdl};
 use alloc::{collections::BTreeMap, vec::Vec};
 use top_core::Time;
 use top_host_api::{
-    MdOverlays, TraceLogView,
+    DebugError, MdOverlays, TraceEntry,
     evidence::{
-        ContinuitySegment, CycleKind, CycleRole, CycleStatus, EvidenceBacking as Backing,
-        EvidenceImage, EvidenceKey, EvidenceKind as Kind, EvidenceOrigin, EvidencePart,
-        EvidenceRecord as Row, EvidenceView, InstructionMapping, OccurrenceId, OverlayInstallation,
-        PhysicalSpan, ProducerKind, StoreId,
+        ContextDictionary, ContextId, ContinuitySegment, CycleKind, CycleRole, CycleStatus,
+        EvidenceBacking as Backing, EvidenceImage, EvidenceKey, EvidenceKind as Kind,
+        EvidenceOrigin, EvidencePart, EvidenceRecord as Row, EvidenceView, InstructionMapping,
+        OccurrenceId, OverlayInstallation, PhysicalSpan, ProducerKind, StoreId,
     },
     provenance::TransferKind,
 };
@@ -31,6 +31,7 @@ pub(crate) struct Journal<'a> {
     pub private: &'a [Row],
     pub sparse: &'a SparseCdl<'static>,
     pub cut: Time,
+    pub write_gaps: [Option<Time>; 2],
     pub epoch: u64,
     pub stores: &'a [StoreId],
 }
@@ -96,20 +97,23 @@ impl Replay<'_> {
         Some(ordinal)
     }
 
-    fn images(&self) -> Vec<OverlayInstallation> {
+    fn images(&self) -> Result<Vec<OverlayInstallation>, DebugError> {
         self.history
             .images()
             .iter()
             .map(|image| {
                 let id = image.generation.occurrence;
-                let (event, writer) = self.receipts[&id.ordinal];
+                let &(event, writer) = self
+                    .receipts
+                    .get(&id.ordinal)
+                    .ok_or(DebugError::Unavailable)?;
                 let mut pieces = self.history.extents(id);
-                let first = pieces.next().expect("sealed MD beat");
+                let first = pieces.next().ok_or(DebugError::Unavailable)?;
                 let mut span = first.span;
-                let mut bytes = first.bytes.expect("complete sample").to_vec();
+                let mut bytes = first.bytes.ok_or(DebugError::Unavailable)?.to_vec();
                 for piece in pieces {
                     span.end = piece.span.end;
-                    bytes.extend_from_slice(piece.bytes.expect("complete sample"));
+                    bytes.extend_from_slice(piece.bytes.ok_or(DebugError::Unavailable)?);
                 }
                 let active = self
                     .history
@@ -118,7 +122,7 @@ impl Replay<'_> {
                     .filter(|r| r.occurrence == id)
                     .map(|r| r.span)
                     .collect();
-                OverlayInstallation {
+                Ok(OverlayInstallation {
                     generation: image.generation,
                     event,
                     writer,
@@ -129,7 +133,7 @@ impl Replay<'_> {
                     pc: None,
                     source: None,
                     label: None,
-                }
+                })
             })
             .collect()
     }
@@ -171,13 +175,32 @@ impl Journal<'_> {
         rows
     }
 
+    // A shorter transfer can still fit after a lost write. Keep those
+    // records in the CDL, but never let them inherit pre-gap bindings.
+    fn known_prefix<'a>(
+        &self,
+        rows: &'a [usize],
+        origins: &mut [EvidenceOrigin],
+        gap: Option<Time>,
+        compare: impl Fn(Time, Time) -> core::cmp::Ordering,
+    ) -> &'a [usize] {
+        let Some(at) = gap else { return rows };
+        let end = rows.partition_point(|&i| compare(self.row(i).part.event.at, at).is_lt());
+        for &i in &rows[end..] {
+            if let Some(origin) = origins.get_mut(i) {
+                origin.generation = None;
+            }
+        }
+        &rows[..end]
+    }
+
     pub(crate) fn resolve(
         &self,
         origins: &mut [EvidenceOrigin],
         order: impl Fn(EvidenceKey, EvidenceKey) -> core::cmp::Ordering,
-        same_instant: impl Fn(Time, Time) -> bool,
+        compare: impl Fn(Time, Time) -> core::cmp::Ordering,
         packed: impl Fn(&Row) -> Option<u8>,
-    ) -> MdOverlays {
+    ) -> Result<MdOverlays, DebugError> {
         const STRIDE: u64 = 1 << 20;
         let segment = ContinuitySegment(self.epoch);
         let mut history = self.sparse.overlays(segment);
@@ -190,8 +213,14 @@ impl Journal<'_> {
         };
         let records = self.view.records();
         let row_at = |index| self.row(index);
-        let rows = self.ordered_lanes(&order, same_instant);
-        let mut rest = rows.as_slice();
+        let rows = self.ordered_lanes(&order, |a, b| compare(a, b).is_eq());
+        let gap = self
+            .write_gaps
+            .into_iter()
+            .flatten()
+            .min_by(|&a, &b| compare(a, b))
+            .filter(|&t| compare(t, self.cut).is_lt());
+        let mut rest = self.known_prefix(&rows, origins, gap, compare);
         while let Some(&first) = rest.first() {
             let row = row_at(first);
             let Backing::Physical(mut span) = row.backing else {
@@ -245,21 +274,21 @@ impl Journal<'_> {
             }
             rest = &rest[count..];
         }
-        if self.view.dropped != 0 {
+        if self.view.dropped != 0 || gap.is_some() {
             if let Ok(mut pass) = replay.history.begin() {
                 pass.gap();
                 let _ = pass.retain();
             }
         }
-        MdOverlays {
+        Ok(MdOverlays {
             cut: self.cut,
             segment,
             stores: self.stores.to_vec(),
-            images: replay.images(),
+            images: replay.images()?,
             dropped: self.view.dropped,
             evicted: replay.history.evicted(),
             lost_continuity: replay.history.lost_continuity(),
-        }
+        })
     }
 }
 
@@ -280,21 +309,18 @@ fn writer(view: EvidenceView<'_>, event: EvidenceKey) -> TransferKind {
 /// Z80 consumption can follow the instruction start. Locate the start in
 /// the same CPU's trace interval and require the observed PC and first byte.
 /// A missing receipt (including one before attach) never gets a context.
-pub(crate) fn qualify(
-    mut trace: TraceLogView,
+pub(super) fn qualify<'a>(
+    trace: impl Iterator<Item = (&'a TraceEntry, &'a core::cell::Cell<Option<ContextId>>)> + Clone,
+    contexts: &mut ContextDictionary,
     pins: &Pins,
     view: EvidenceView<'_>,
     md_time: impl Fn(Time) -> Time,
-) -> TraceLogView {
+) {
     for producer in view.producers() {
         let Some(source) = producer.source else {
             continue;
         };
-        let mut starts = trace
-            .entries
-            .iter_mut()
-            .filter(|e| e.source == source)
-            .peekable();
+        let mut starts = trace.clone().filter(|(e, _)| e.source == source).peekable();
         let mut current = starts.next();
         for (row, origin) in view.records().iter().zip(&pins.origins) {
             if row.part.event.producer != producer.id
@@ -304,16 +330,17 @@ pub(crate) fn qualify(
                 continue;
             }
             let edge = md_time(row.part.event.at).edge;
-            while starts.peek().is_some_and(|e| e.cut.edge <= edge) {
+            while starts.peek().is_some_and(|(e, _)| e.cut.edge <= edge) {
                 current = starts.next();
             }
-            let Some(entry) = current.as_deref_mut() else {
+            let Some((entry, context)) = current else {
                 break;
             };
             let (Backing::Physical(span), Some(ordinal)) = (row.backing, origin.generation) else {
                 continue;
             };
-            if entry.cut.edge > edge
+            if context.get().is_some()
+                || entry.cut.edge > edge
                 || u64::from(entry.pc) != row.logical
                 || entry.instruction_bytes().first() != Some(&row.data.to_le_bytes()[0])
                 || !pins.overlays.stores.contains(&span.store)
@@ -330,11 +357,10 @@ pub(crate) fn qualify(
                     bank: None,
                     slot: None,
                 };
-                entry.context = trace.contexts.project_mapping(entry.pc, mapping).context;
+                context.set(contexts.project_mapping(entry.pc, mapping).context);
             }
         }
     }
-    trace
 }
 
 #[cfg(test)]
@@ -343,9 +369,8 @@ mod tests {
     use crate::debug::md_evidence::{CPUS, MAIN, SOUND, WORK};
     use top_host_api::evidence::{EvidencePlane, Size, StoreDescriptor};
 
-    #[test]
-    fn queued_fetch_keeps_the_first_installation_through_an_identical_reload() {
-        let sparse = SparseCdl::new(
+    fn work_log() -> SparseCdl<'static> {
+        SparseCdl::new(
             &CPUS,
             &[StoreDescriptor {
                 id: WORK,
@@ -364,8 +389,11 @@ mod tests {
             ],
             &[WORK],
         )
-        .unwrap();
-        let beat = |edge, kind| Row {
+        .unwrap()
+    }
+
+    fn beat(edge: u64, kind: CycleKind) -> Row {
+        Row {
             part: EvidencePart {
                 event: EvidenceKey {
                     producer: MAIN,
@@ -387,7 +415,12 @@ mod tests {
                 status: CycleStatus::Ok,
                 role: CycleRole::Data,
             },
-        };
+        }
+    }
+
+    #[test]
+    fn queued_fetch_keeps_the_first_installation_through_an_identical_reload() {
+        let sparse = work_log();
         let fetch = beat(2, CycleKind::Fetch);
         // The sound CPU ranks first at this edge. Its write still takes
         // effect only after the main CPU has sampled the queued opcode.
@@ -413,12 +446,15 @@ mod tests {
             private: &[],
             sparse: &sparse,
             cut: Time::md(5),
+            write_gaps: [None; 2],
             epoch: 1,
             stores: &[WORK],
         };
         let key = |k: EvidenceKey| (k.at.edge, k.producer == MAIN);
         let order = |a, b| key(a).cmp(&key(b));
-        let history = journal.resolve(&mut origins, order, |a, b| a == b, |_| None);
+        let history = journal
+            .resolve(&mut origins, order, |a, b| a.edge.cmp(&b.edge), |_| None)
+            .unwrap();
         assert_eq!(history.images.len(), 2);
         assert_eq!(origins[0], origins[3]);
         assert_ne!(origins[0], origins[1]);
@@ -429,12 +465,154 @@ mod tests {
         );
         journal.epoch += 1;
         journal.view = sparse.view(&rows, 1).unwrap();
-        let after = journal.resolve(&mut origins, order, |a, b| a == b, |_| None);
+        let after = journal
+            .resolve(&mut origins, order, |a, b| a.edge.cmp(&b.edge), |_| None)
+            .unwrap();
         assert!(after.lost_continuity);
         assert!(after.images.iter().all(|i| i.active.is_empty()));
         assert!(
             after.images[0].generation.occurrence.ordinal
                 > history.images[1].generation.occurrence.ordinal
         );
+    }
+
+    #[test]
+    fn missing_receipt_is_unavailable() {
+        let sparse = work_log();
+        let mut replay = Replay {
+            history: sparse.overlays(ContinuitySegment(1)),
+            receipts: BTreeMap::new(),
+        };
+        let row = beat(1, CycleKind::Fetch);
+        let Backing::Physical(span) = row.backing else {
+            unreachable!()
+        };
+        replay.install(span, &[0x70], row.part.event, None).unwrap();
+        replay.receipts.clear();
+        assert_eq!(replay.images(), Err(DebugError::Unavailable));
+    }
+
+    #[test]
+    fn dropped_wide_write_keeps_a_later_byte_fetch_unqualified() {
+        use crate::debug::md_evidence::Pass;
+        use top_core::observe::{CycleReq, MdCartByte, MdOrigin};
+        let sparse = work_log();
+        let mut pass = Pass::empty(2);
+        let cycle = |at, kind, size| MdOrigin::Cartridge {
+            req: CycleReq {
+                kind,
+                size,
+                addr: 0xff_0000,
+                ..CycleReq::default()
+            },
+            at,
+            data: 0x70,
+            status: CycleStatus::Ok,
+            lanes: [MdCartByte::Storage(WORK, 0), MdCartByte::Storage(WORK, 1)],
+        };
+        let _ = pass.observe(cycle(1, CycleKind::Write, Size::Byte), true);
+        let mark = pass.mark();
+        let _ = pass.observe(cycle(2, CycleKind::Write, Size::Word), true);
+        let _ = pass.observe(cycle(3, CycleKind::Fetch, Size::Byte), true);
+        assert_eq!(pass.records().len(), 2);
+        let journal = Journal {
+            view: sparse.view(pass.records(), 1).unwrap(),
+            private: &[],
+            sparse: &sparse,
+            cut: Time::md(4),
+            write_gaps: pass.write_gaps(),
+            epoch: 1,
+            stores: &[WORK],
+        };
+        let mut origins = [EvidenceOrigin {
+            generation: Some(1),
+            mapping_revision: None,
+        }; 2];
+        let history = journal
+            .resolve(
+                &mut origins,
+                |a, b| a.at.edge.cmp(&b.at.edge),
+                |a, b| a.edge.cmp(&b.edge),
+                |_| None,
+            )
+            .unwrap();
+        assert_eq!(history.images.len(), 1);
+        assert!(history.lost_continuity);
+        assert_eq!(
+            origins[0].generation,
+            Some(history.images[0].generation.occurrence.ordinal)
+        );
+        assert_eq!(origins[1].generation, None);
+        pass.rewind(&mark);
+        assert_eq!(pass.write_gaps(), [None; 2]);
+    }
+
+    #[test]
+    fn trace_context_ids_outlive_ring_eviction_until_clear() {
+        use crate::debug::trace::TraceBuffer;
+        use top_host_api::{TraceConfig, TraceCpuMask};
+        let sparse = work_log();
+        let mut rows = Vec::new();
+        for edge in [1, 3, 5] {
+            let fetch = beat(edge, CycleKind::Fetch);
+            rows.push(fetch);
+            rows.push(Row {
+                kind: Kind::Instruction {
+                    fetch: Some(fetch.part),
+                },
+                ..beat(edge + 1, CycleKind::Read)
+            });
+        }
+        let view = sparse.view(&rows, 0).unwrap();
+        let pins = Pins {
+            images: Vec::new(),
+            origins: [1, 1, 2, 2, 3, 3]
+                .map(|n| EvidenceOrigin {
+                    generation: Some(n),
+                    mapping_revision: None,
+                })
+                .to_vec(),
+            overlays: MdOverlays {
+                cut: Time::md(7),
+                segment: ContinuitySegment(1),
+                stores: alloc::vec![WORK],
+                images: Vec::new(),
+                evicted: 0,
+                dropped: 0,
+                lost_continuity: false,
+            },
+        };
+        let config = TraceConfig {
+            capacity: 2,
+            ..TraceConfig::for_cpus(TraceCpuMask::M68K)
+        };
+        let mut ring = TraceBuffer::new(config, 1, 0);
+        let start = |edge| TraceEntry {
+            context: None,
+            seq: 0,
+            cut: Time::md(edge),
+            source: crate::M68K,
+            pc: 0xff_0000,
+            bank: None,
+            bytes: [0x70; top_host_api::MAX_TRACE_BYTES],
+            len: 1,
+            registers: None,
+            snes: None,
+        };
+        ring.record_md(None, start(2));
+        ring.record_md(None, start(4));
+        ring.bind_md(&pins, view, |t| t);
+        let first = ring.view();
+        assert_eq!(first.contexts.rows().len(), 2);
+        ring.record_md(None, start(6));
+        ring.bind_md(&pins, view, |t| t);
+        let next = ring.view();
+        assert_eq!(next.entries[0].context, first.entries[1].context);
+        assert_eq!(next.contexts.rows().len(), 3);
+        assert!(next.contexts.rows().starts_with(first.contexts.rows()));
+        assert!(!ring.reconfigure(config, 2));
+        assert_eq!(ring.view(), next);
+        ring.clear(2);
+        assert!(ring.view().contexts.rows().is_empty());
     }
 }

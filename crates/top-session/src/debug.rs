@@ -3359,7 +3359,20 @@ impl Probe for DebugSession {
         if self.is_pbc() {
             return Err(DebugError::Unsupported);
         }
-        let trace = self.staging.debug.trace.as_ref().map_or_else(
+        if let Some(ring) = self
+            .staging
+            .debug
+            .trace
+            .as_ref()
+            .map(|log| &log.ring)
+            .filter(|ring| !ring.entries.is_empty())
+        {
+            if let Ok(pins) = self.md_pins() {
+                let view = top_host_api::evidence::PhysicalEvidence::read(self)?;
+                ring.bind_md(pins, view, |t| t);
+            }
+        }
+        Ok(self.staging.debug.trace.as_ref().map_or_else(
             || top_host_api::TraceLogView {
                 contexts: top_host_api::evidence::ContextDictionary::default(),
                 config: None,
@@ -3369,14 +3382,7 @@ impl Probe for DebugSession {
                 epoch: self.staging.debug.trace_epoch,
             },
             trace::TraceLog::view,
-        );
-        if !trace.entries.is_empty() {
-            if let Ok(pins) = self.md_pins() {
-                let view = top_host_api::evidence::PhysicalEvidence::read(self)?;
-                return Ok(crate::debug::md_overlays::qualify(trace, pins, view, |t| t));
-            }
-        }
-        Ok(trace)
+        ))
     }
     fn clear_trace_log(&mut self) -> Result<(), DebugError> {
         self.admit_debug()?;
@@ -3423,9 +3429,10 @@ impl Probe for DebugSession {
                     state.cdl_epoch = epoch;
                 } else if let Some(existing) = &mut state.cdl {
                     let next_epoch = state.cdl_epoch.wrapping_add(1);
-                    if existing.reconfigure(cfg, next_epoch) {
-                        state.cdl_epoch = next_epoch;
+                    if !existing.reconfigure(cfg, next_epoch) {
+                        return Ok(());
                     }
+                    state.cdl_epoch = next_epoch;
                 } else {
                     state.cdl = Some(cdl::CdlLog::new(system, cfg, state.cdl_epoch, false)?);
                 }

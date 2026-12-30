@@ -1708,22 +1708,19 @@ impl Probe for NativeSession<MdCd> {
         let Some(debug) = &self.staging.debug else {
             return Ok(TraceLogView::default());
         };
-        let trace = debug.trace.as_ref().map_or_else(
+        if let Some(ring) = debug.trace.as_ref().filter(|ring| !ring.entries.is_empty()) {
+            if let Ok(pins) = self.cd_pins() {
+                let view = top_host_api::evidence::PhysicalEvidence::read(self)?;
+                ring.bind_md(pins, view, |t| self.system.debug_md_time(t));
+            }
+        }
+        Ok(debug.trace.as_ref().map_or_else(
             || TraceLogView {
                 epoch: debug.trace_epoch,
                 ..TraceLogView::default()
             },
             TraceBuffer::view,
-        );
-        if !trace.entries.is_empty() {
-            if let Ok(pins) = self.cd_pins() {
-                let view = top_host_api::evidence::PhysicalEvidence::read(self)?;
-                return Ok(crate::debug::md_overlays::qualify(trace, pins, view, |t| {
-                    self.system.debug_md_time(t)
-                }));
-            }
-        }
-        Ok(trace)
+        ))
     }
 
     fn clear_trace_log(&mut self) -> Result<(), DebugError> {

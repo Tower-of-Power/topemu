@@ -426,8 +426,7 @@ fn md_listing(
         cpu,
         historical: true,
     };
-    let instructions: Vec<_> = lines.iter().map(|line| view.row(line, None)).collect();
-    Ok(json!({"cpu":cpu.id,"instructions":instructions}).into())
+    Ok(view.output(&lines, None, None, false))
 }
 
 pub(crate) fn disassemble(server: &mut Server, args: &Args) -> Result<Output> {
@@ -528,24 +527,7 @@ pub(crate) fn disassemble(server: &mut Server, args: &Args) -> Result<Output> {
         cpu: &cpu,
         historical: selected.is_some(),
     };
-    let instructions: Vec<Value> = lines
-        .iter()
-        .enumerate()
-        .map(|(i, line)| {
-            let refs = md_rows.as_ref().map(|rows| rows[i].as_slice());
-            let mut row = view.row(
-                line,
-                annotations.as_ref().map(|refs| &refs[i]),
-                refs.and_then(|r| r.first()?.scope),
-            );
-            if let Some(refs) = refs.filter(|_| md) {
-                row["annotations"] =
-                    crate::md_annotations::annotations(&session.symbols.names, refs);
-            }
-            row
-        })
-        .collect();
-    Ok(json!({"cpu": cpu.id, "instructions": instructions}).into())
+    Ok(view.output(&lines, annotations.as_deref(), md_rows.as_deref(), md))
 }
 
 struct ListingSymbols<'a> {
@@ -557,6 +539,33 @@ struct ListingSymbols<'a> {
 }
 
 impl ListingSymbols<'_> {
+    fn output(
+        &self,
+        lines: &[top_host_api::ListingLine],
+        annotations: Option<&[neo_annotations::RowReferences]>,
+        md_rows: Option<&[Vec<crate::md_annotations::Reference>]>,
+        md: bool,
+    ) -> Output {
+        let instructions: Vec<Value> = lines
+            .iter()
+            .enumerate()
+            .map(|(i, line)| {
+                let refs = md_rows.map(|rows| rows[i].as_slice());
+                let mut row = self.row(
+                    line,
+                    annotations.map(|refs| &refs[i]),
+                    refs.and_then(|r| r.first()?.scope),
+                );
+                if let Some(refs) = refs.filter(|_| md) {
+                    row["annotations"] =
+                        crate::md_annotations::annotations(&self.table.names, refs);
+                }
+                row
+            })
+            .collect();
+        json!({"cpu": self.cpu.id, "instructions": instructions}).into()
+    }
+
     fn window(&self, pc: u64) -> Option<&neo_symbols::Window> {
         self.windows.rows.iter().find(|w| {
             w.contains(self.cpu.source, pc)

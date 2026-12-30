@@ -1260,7 +1260,7 @@ impl<const PEER: bool> Probe for NativeSession<top_core::S32xProfile<false, true
     }
     fn clear_cdl(&mut self) -> Result<(), DebugError> {
         self.mars_cdl()?;
-        self.staging.debugger.clear_live_cdl();
+        self.staging.debugger.clear_live_cdl(self.system.cut());
         Ok(())
     }
     fn trace_cpus(&self) -> TraceCpuMask {
@@ -1289,14 +1289,19 @@ impl<const PEER: bool> Probe for NativeSession<top_core::S32xProfile<false, true
     }
     fn trace_log(&self) -> Result<TraceLogView, DebugError> {
         self.admit_s32x_debug()?;
-        let trace = self.staging.debugger.trace_log();
-        if !trace.entries.is_empty() {
+        if let Some(ring) = self
+            .staging
+            .debugger
+            .trace
+            .as_ref()
+            .filter(|ring| !ring.entries.is_empty())
+        {
             if let Ok(pins) = self.mars_pins() {
                 let view = top_host_api::evidence::PhysicalEvidence::read(self)?;
-                return Ok(crate::debug::md_overlays::qualify(trace, pins, view, |t| t));
+                ring.bind_md(pins, view, |t| t);
             }
         }
-        Ok(trace)
+        Ok(self.staging.debugger.trace_log())
     }
     fn clear_trace_log(&mut self) -> Result<(), DebugError> {
         self.admit_s32x_debug()?;

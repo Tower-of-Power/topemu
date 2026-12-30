@@ -803,12 +803,20 @@ fn cdl_lifecycle_clear_reconfigure_load_undo_rewind_detach_and_savestate_purity(
     assert_eq!(sum_f1.ram_code_writes, 2);
     assert!(sum_f1.spaces[0].code_bytes > 0);
 
-    // Same-config reconfigure is a no-op preserving accumulated flags and epoch.
+    // A no-op keeps the lease on the same frozen physical history.
+    let lease = session
+        .physical_evidence()
+        .unwrap()
+        .freeze()
+        .unwrap()
+        .access;
     session.set_cdl_logging(Some(default_cfg)).unwrap();
+    assert!(lease.upgrade().is_some());
     assert_eq!(session.cdl_summary().unwrap(), sum_f1);
 
     // 1. Explicit clear_cdl zeroes flags/ram_code_writes and bumps epoch while staying enabled.
     session.clear_cdl().unwrap();
+    assert!(lease.upgrade().is_none());
     assert_cdl_cleared(&session, sum_f1.epoch + 1, default_cfg);
 
     // Run field 2 so CDL accumulates fresh loop activity.

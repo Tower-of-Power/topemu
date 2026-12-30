@@ -345,16 +345,18 @@ impl Probe for NativeSession<S32xCd> {
 
     fn trace_log(&self) -> Result<TraceLogView, DebugError> {
         self.admit_x32cd_debugger()?;
-        let trace = self.staging.debugger.as_ref().unwrap().trace_log();
-        if !trace.entries.is_empty() {
+        let debug = self
+            .staging
+            .debugger
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?;
+        if let Some(ring) = debug.trace.as_ref().filter(|ring| !ring.entries.is_empty()) {
             if let Ok(pins) = self.joint_pins() {
                 let view = top_host_api::evidence::PhysicalEvidence::read(self)?;
-                return Ok(crate::debug::md_overlays::qualify(trace, pins, view, |t| {
-                    self.system.debug_md_time(t)
-                }));
+                ring.bind_md(pins, view, |t| self.system.debug_md_time(t));
             }
         }
-        Ok(trace)
+        Ok(debug.trace_log())
     }
 
     fn clear_trace_log(&mut self) -> Result<(), DebugError> {

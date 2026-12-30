@@ -69,7 +69,6 @@ struct Map {
 #[derive(Default)]
 pub(crate) struct Coverage {
     pub(crate) running: bool,
-    pub(crate) md_trace: Option<Arc<evidence::md_overlays::Trace>>,
     edges: bool,
     maps: Vec<Map>,
     /// The source or listing as of `cdl.stop`, or why there is none.
@@ -442,7 +441,7 @@ pub(crate) fn stop(server: &mut Server, args: &Args) -> Result<Output> {
         let cpus = session.cpus.clone();
         session.evidence.reserve()?;
         let symbols = session.symbols.clone();
-        let (maps, source, frozen, md_trace) = session.probe(move |probe| {
+        let (maps, source, frozen) = session.probe(move |probe| {
             let frozen = evidence::freeze(probe, &symbols)?;
             let (maps, source) = match probe.cdl_summary() {
                 Err(DebugError::Unsupported) if frozen.is_some() => (Vec::new(), None),
@@ -456,13 +455,15 @@ pub(crate) fn stop(server: &mut Server, args: &Args) -> Result<Output> {
                     (maps, Some(source))
                 }
             };
-            let md_trace = evidence::md_overlays::Trace::pin(probe, frozen.as_ref());
+            // Bind any unqueried trace starts before detaching the RAM journal.
+            if frozen.is_some() && probe.md_ext().is_some() && probe.trace_config().is_some() {
+                probe.trace_log()?;
+            }
             probe.set_cdl_logging(None)?;
-            Ok((maps, source, frozen, md_trace))
+            Ok((maps, source, frozen))
         })?;
         session.evidence.publish(frozen);
         session.coverage.running = false;
-        session.coverage.md_trace = md_trace;
         session.coverage.maps = maps;
         session.coverage.source = source;
     }
@@ -486,7 +487,6 @@ pub(crate) fn clear(server: &mut Server, _: &Args) -> Result<Output> {
     }
     session.evidence.clear();
     session.coverage.maps.clear();
-    session.coverage.md_trace = None;
     session.coverage.source = None;
     Ok(json!({"cleared": true}).into())
 }

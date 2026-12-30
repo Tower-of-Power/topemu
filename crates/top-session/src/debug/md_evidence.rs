@@ -101,7 +101,7 @@ pub(crate) fn writable_program(mapper: Mapper) -> bool {
 pub(super) struct Log {
     pub sparse: SparseCdl<'static>,
     retained: usize,
-    pins: core::cell::OnceCell<Pins>,
+    pins: core::cell::OnceCell<Result<Pins, DebugError>>,
     rows: Vec<Row>,
     shadow: Shadow,
     ranks: [u8; 2],
@@ -199,62 +199,69 @@ impl Log {
 
     pub fn pins(&self, system: &System<Md>, epoch: u64) -> Result<&Pins, DebugError> {
         let view = self.view()?;
-        Ok(self.pins.get_or_init(|| {
-            let images = view
-                .stores()
-                .iter()
-                .map(|store| {
-                    let bytes = match store.id {
-                        WORK => system.work_ram(),
-                        ZRAM => system.sound_ram(),
-                        SRAM => system.debug_cart_sram().expect("installed SRAM"),
-                        _ => system.debug_cart_rom().expect("installed program"),
-                    };
-                    EvidenceImage {
-                        store: store.id,
-                        generation: u64::from(store.id.0),
-                        writable: store.id != PROGRAM,
-                        bytes: Arc::from(bytes),
-                        labels: Arc::from([]),
-                    }
+        self.pins
+            .get_or_init(|| {
+                let images = view
+                    .stores()
+                    .iter()
+                    .map(|store| {
+                        let bytes = match store.id {
+                            WORK => system.work_ram(),
+                            ZRAM => system.sound_ram(),
+                            SRAM => system.debug_cart_sram().expect("installed SRAM"),
+                            _ => system.debug_cart_rom().expect("installed program"),
+                        };
+                        EvidenceImage {
+                            store: store.id,
+                            generation: u64::from(store.id.0),
+                            writable: self.sparse.is_writable(store.id),
+                            bytes: Arc::from(bytes),
+                            labels: Arc::from([]),
+                        }
+                    })
+                    .collect();
+                let mut origins: Vec<_> = view
+                    .records()
+                    .iter()
+                    .map(|row| {
+                        let physical = match row.backing {
+                            Backing::Physical(span) => Some(span),
+                            _ => None,
+                        };
+                        EvidenceOrigin {
+                            generation: physical.map(|s| u64::from(s.store.0)),
+                            mapping_revision: physical.map(|s| {
+                                MdEdgeCut::translation(
+                                    row.logical + u64::from(row.part.byte),
+                                    s.start,
+                                )
+                            }),
+                        }
+                    })
+                    .collect();
+                let journal = Journal {
+                    view,
+                    private: &self.rows[self.retained..],
+                    write_gaps: self.shadow.write_gaps,
+                    sparse: &self.sparse,
+                    cut: system.cut(),
+                    epoch,
+                    stores: &[WORK, ZRAM],
+                };
+                let overlays = journal.resolve(
+                    &mut origins,
+                    |a, b| Self::order(self.ranks, a, b),
+                    |a, b| a.edge.cmp(&b.edge),
+                    |_| None,
+                )?;
+                Ok(Pins {
+                    images,
+                    origins,
+                    overlays,
                 })
-                .collect();
-            let mut origins: Vec<_> = view
-                .records()
-                .iter()
-                .map(|row| {
-                    let physical = match row.backing {
-                        Backing::Physical(span) => Some(span),
-                        _ => None,
-                    };
-                    EvidenceOrigin {
-                        generation: physical.map(|s| u64::from(s.store.0)),
-                        mapping_revision: physical.map(|s| {
-                            MdEdgeCut::translation(row.logical + u64::from(row.part.byte), s.start)
-                        }),
-                    }
-                })
-                .collect();
-            let journal = Journal {
-                view,
-                private: &self.rows[self.retained..],
-                sparse: &self.sparse,
-                cut: system.cut(),
-                epoch,
-                stores: &[WORK, ZRAM],
-            };
-            let overlays = journal.resolve(
-                &mut origins,
-                |a, b| Self::order(self.ranks, a, b),
-                |a, b| a == b,
-                |_| None,
-            );
-            Pins {
-                images,
-                origins,
-                overlays,
-            }
-        }))
+            })
+            .as_ref()
+            .map_err(|&error| error)
     }
 
     fn order(ranks: [u8; 2], a: Key, b: Key) -> core::cmp::Ordering {
@@ -325,6 +332,9 @@ pub(crate) struct Shadow {
     consume: Option<u64>,
     last: [Option<Key>; 5],
     lost_writes: u32,
+    // Earliest missed physical write per native clock. Compare the two
+    // domains only on the owning board, after rollback and peer settlement.
+    write_gaps: [Option<Time>; 2],
     // Expanded boards share the journal with additional processors
     // and capture instructions outside the native cartridge windows.
     expanded_limit: Option<usize>,
@@ -558,11 +568,14 @@ impl Shadow {
 
     // Without a complete write history, matching bytes alone cannot
     // establish that a writable image is still the same occurrence.
-    fn lose_transfer(&mut self, count: usize, writes: &[Byte]) {
-        self.dropped = self.dropped.saturating_add(count as u64);
+    fn miss_writes(&mut self, at: Time, writes: &[Byte]) {
         for &lane in writes {
             if let Backing::Physical(span) = backing(lane) {
                 self.lost_writes |= 1 << span.store.0;
+                let gap = &mut self.write_gaps[usize::from(at.domain == top_time::DomainId::Cd)];
+                if gap.is_none_or(|old| at.edge < old.edge) {
+                    *gap = Some(at);
+                }
             }
         }
     }
@@ -588,7 +601,8 @@ impl Shadow {
             } else {
                 &[]
             };
-            self.lose_transfer(count, writes);
+            self.dropped = self.dropped.saturating_add(count as u64);
+            self.miss_writes(key.at, writes);
             return None;
         }
         for (i, (&lane, &data)) in sample
@@ -727,8 +741,22 @@ impl Pass {
         &mut self.rows
     }
 
-    pub(crate) fn lose_transfer(&mut self, count: usize, writes: &[Byte]) {
-        self.shadow.lose_transfer(count, writes);
+    pub(crate) fn miss_writes(&mut self, at: Time, writes: &[Byte]) {
+        self.shadow.miss_writes(at, writes);
+    }
+
+    pub(crate) fn write_gaps(&self) -> [Option<Time>; 2] {
+        self.shadow.write_gaps
+    }
+
+    pub(crate) fn clear_settled_gap(&mut self, cut: Time) {
+        if self.shadow.write_gaps[0].is_some_and(|at| at.edge < cut.edge) {
+            self.shadow.write_gaps[0] = None;
+        }
+    }
+
+    pub(crate) fn lose_transfer(&mut self, count: usize) {
+        self.shadow.dropped = self.shadow.dropped.saturating_add(count as u64);
     }
 
     pub(crate) fn take_losses(&mut self) -> u64 {
@@ -801,6 +829,42 @@ impl Pass {
 mod tests {
     use super::*;
     use top_core::observe::CycleReq;
+
+    #[test]
+    fn frozen_program_writability_matches_the_mapper() {
+        use top_core::{Board, MdOptions, cartridge};
+        let linear = cartridge::Board::linear(top_core::cartridge_ticks_per_ms(false));
+        for mapper in [
+            linear.mapper,
+            Mapper::MegaSdWritable,
+            Mapper::EverDriveX,
+            Mapper::EverDrivePro,
+            Mapper::EverDriveV2,
+        ] {
+            let options = MdOptions {
+                cartridge_board: Some(cartridge::Board { mapper, ..linear }),
+                ..MdOptions::default()
+            };
+            let system = System::<Md>::load_image(
+                Board::EARLY_NTSC,
+                &[0; 0x400],
+                cartridge::Format::Raw,
+                alloc::boxed::Box::default(),
+                &[],
+                options,
+                core::num::NonZeroU64::MIN,
+            )
+            .unwrap();
+            let log = Log::new(&system, false).unwrap();
+            let pins = log.pins(&system, 0).unwrap();
+            let program = pins
+                .images
+                .iter()
+                .find(|image| image.store == PROGRAM)
+                .unwrap();
+            assert_eq!(program.writable, mapper != linear.mapper, "{mapper:?}");
+        }
+    }
 
     fn fetch(seq: u32) -> MdOrigin {
         MdOrigin::Cartridge {

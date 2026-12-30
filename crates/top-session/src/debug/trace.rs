@@ -8,7 +8,7 @@
 use super::md_evidence::Opcode as Lane;
 use super::{M68K, Z80, md_evidence::Shadow};
 use alloc::{collections::VecDeque, string::String, vec::Vec};
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use top_core::{
     Apply, AudioStem, Event, Flow, MasterSlot, Md, MdRamWrite, Observer, ProbeEvent, Reservation,
     Rewind, System, Time,
@@ -16,7 +16,7 @@ use top_core::{
 };
 use top_host_api::{
     MAX_TRACE_BYTES, SourceId, TraceConfig, TraceCpuMask, TraceEntry, TraceLogView, TraceRegisters,
-    evidence::{ContextDictionary, MappedStart},
+    evidence::{ContextDictionary, ContextId, EvidenceView, MappedStart},
 };
 use top_probe::{
     listing::{self, Cpu},
@@ -205,11 +205,19 @@ pub(super) const PASS_HEADROOM: usize = 64;
 pub(crate) struct TraceBuffer {
     config: TraceConfig,
     pub(crate) entries: VecDeque<TraceEntry>,
-    md_lanes: VecDeque<Option<Lane>>,
+    md_lanes: VecDeque<MdLane>,
+    md_contexts: RefCell<ContextDictionary>,
     total_recorded: u64,
     dropped: u64,
     epoch: u64,
     next_seq: u64,
+}
+
+// The lane leaves with its start. The dictionary lives for the full epoch.
+// Only a retained receipt can fill in the context, including a late Z80 read.
+struct MdLane {
+    opcode: Option<Lane>,
+    context: Cell<Option<ContextId>>,
 }
 
 fn lane_bank(lane: Option<Lane>) -> Option<u16> {
@@ -224,7 +232,10 @@ impl TraceBuffer {
         if self.md_lanes.len() == self.config.capacity {
             self.md_lanes.pop_front();
         }
-        self.md_lanes.push_back(lane);
+        self.md_lanes.push_back(MdLane {
+            opcode: lane,
+            context: Cell::new(None),
+        });
         entry.bank = lane_bank(lane);
         self.record(entry);
     }
@@ -239,7 +250,7 @@ impl TraceBuffer {
         if entry.seq != seq {
             return None;
         }
-        super::md_symbols::trace_byte(board, entry, *self.md_lanes.get(index)?)
+        super::md_symbols::trace_byte(board, entry, self.md_lanes.get(index)?.opcode)
     }
 
     pub(crate) fn new(config: TraceConfig, epoch: u64, next_seq: u64) -> Self {
@@ -247,6 +258,7 @@ impl TraceBuffer {
             config,
             entries: VecDeque::new(),
             md_lanes: VecDeque::new(),
+            md_contexts: RefCell::default(),
             total_recorded: 0,
             dropped: 0,
             epoch,
@@ -267,30 +279,48 @@ impl TraceBuffer {
             return false;
         }
         self.config = config;
-        self.entries.clear();
-        self.md_lanes.clear();
+        self.clear(new_epoch);
         if self.entries.capacity() > config.capacity {
             self.entries.shrink_to(config.capacity);
         }
-        self.total_recorded = 0;
-        self.dropped = 0;
-        self.epoch = new_epoch;
         true
     }
 
     pub(crate) fn clear(&mut self, new_epoch: u64) {
         self.entries.clear();
         self.md_lanes.clear();
+        *self.md_contexts.get_mut() = ContextDictionary::default();
         self.total_recorded = 0;
         self.dropped = 0;
         self.epoch = new_epoch;
     }
 
+    pub(crate) fn bind_md(
+        &self,
+        pins: &super::md_overlays::Pins,
+        view: EvidenceView<'_>,
+        md_time: impl Fn(Time) -> Time,
+    ) {
+        super::md_overlays::qualify(
+            self.entries
+                .iter()
+                .zip(self.md_lanes.iter().map(|lane| &lane.context)),
+            &mut self.md_contexts.borrow_mut(),
+            pins,
+            view,
+            md_time,
+        );
+    }
+
     pub(crate) fn view(&self) -> TraceLogView {
+        let mut entries: Vec<_> = self.entries.iter().copied().collect();
+        for (entry, lane) in entries.iter_mut().zip(&self.md_lanes) {
+            entry.context = lane.context.get();
+        }
         TraceLogView {
-            contexts: ContextDictionary::default(),
+            contexts: self.md_contexts.borrow().clone(),
             config: Some(self.config),
-            entries: self.entries.iter().copied().collect(),
+            entries,
             total_recorded: self.total_recorded,
             dropped: self.dropped,
             epoch: self.epoch,
@@ -636,7 +666,7 @@ impl TraceLog {
             .and_then(|i| usize::try_from(i).ok())
             .and_then(|i| self.ring.md_lanes.get_mut(i))
         {
-            *lane = carry.lane;
+            lane.opcode = carry.lane;
         }
         if let Some(entry) = self.entry_mut(carry.seq) {
             entry.bank = lane_bank(carry.lane);

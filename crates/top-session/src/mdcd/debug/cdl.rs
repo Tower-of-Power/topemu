@@ -388,7 +388,7 @@ pub(crate) struct Log {
     pub(super) sparse: SparseCdl<'static>,
     pub(super) run: Option<Box<Run>>,
     retained_cut: Time,
-    frozen: OnceCell<Pins>,
+    frozen: OnceCell<Result<Pins, DebugError>>,
 }
 
 impl Log {
@@ -526,7 +526,11 @@ fn still_current(system: &impl CdBoard, write: EvidenceKey, row: &EvidenceRecord
 }
 
 impl Pins {
-    pub(crate) fn cd(system: &impl CdBoard, input: &Journal<'_>, run: &Run) -> Self {
+    pub(crate) fn cd(
+        system: &impl CdBoard,
+        input: &Journal<'_>,
+        run: &Run,
+    ) -> Result<Self, DebugError> {
         let view = input.view;
         let journal = &run.journal;
         let mut images = Vec::new();
@@ -602,17 +606,17 @@ impl Pins {
         let overlays = input.resolve(
             &mut origins,
             |a, b| system.order(a, b),
-            |a, b| system.compare(a, b).is_eq(),
+            |a, b| system.compare(a, b),
             |row| {
                 run.mapping(row)
                     .and_then(|(mask, packed)| (mask != 0xff).then_some(packed))
             },
-        );
-        Self {
+        )?;
+        Ok(Self {
             images,
             origins,
             overlays,
-        }
+        })
     }
 }
 
@@ -630,20 +634,24 @@ impl NativeSession<MdCd> {
             .ok_or(DebugError::Unavailable)?
             .cdl_epoch;
         let run = log.stopped();
-        Ok(log.frozen.get_or_init(|| {
-            Pins::cd(
-                &self.system,
-                &Journal {
-                    view,
-                    private: run.journal.excluded_writes(),
-                    sparse: &log.sparse,
-                    cut: self.system.cut(),
-                    epoch,
-                    stores: &[WORK, ZRAM, PRG, WORD],
-                },
-                run,
-            )
-        }))
+        log.frozen
+            .get_or_init(|| {
+                Pins::cd(
+                    &self.system,
+                    &Journal {
+                        view,
+                        private: run.journal.excluded_writes(),
+                        write_gaps: run.journal.write_gaps(),
+                        sparse: &log.sparse,
+                        cut: self.system.cut(),
+                        epoch,
+                        stores: &[WORK, ZRAM, PRG, WORD],
+                    },
+                    run,
+                )
+            })
+            .as_ref()
+            .map_err(|&error| error)
     }
 
     pub(super) fn cd_log(&self) -> Result<&Log, DebugError> {

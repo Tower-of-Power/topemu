@@ -150,7 +150,7 @@ enum History {
     Cartridge(Cartridge),
     Joint {
         through: Option<Time>,
-        pins: OnceCell<cd::Pins>,
+        pins: OnceCell<Result<cd::Pins, DebugError>>,
     },
 }
 
@@ -160,7 +160,7 @@ struct Cartridge {
     dropped: u64,
     pending: super::TraceLoss,
     ranks: [u8; 4],
-    pins: OnceCell<cd::Pins>,
+    pins: OnceCell<Result<cd::Pins, DebugError>>,
     settled: usize,
 }
 
@@ -321,47 +321,59 @@ impl<const PEER: bool> NativeSession<Board<PEER>> {
         let History::Cartridge(cart) = &log.history else {
             unreachable!()
         };
-        Ok(cart.pins.get_or_init(|| {
-            let images = view
-                .stores()
-                .iter()
-                .map(|s| EvidenceImage {
-                    store: s.id,
-                    generation: 1,
-                    writable: cart.writable.contains(&s.id),
-                    bytes: Arc::from(self.system.debug_mars_store(s.id).expect("installed store")),
-                    labels: Arc::from([]),
+        cart.pins
+            .get_or_init(|| {
+                let images = view
+                    .stores()
+                    .iter()
+                    .map(|s| EvidenceImage {
+                        store: s.id,
+                        generation: 1,
+                        writable: cart.writable.contains(&s.id),
+                        bytes: Arc::from(
+                            self.system.debug_mars_store(s.id).expect("installed store"),
+                        ),
+                        labels: Arc::from([]),
+                    })
+                    .collect();
+                let mut origins: Vec<_> = view.records().iter().map(origin).collect();
+                let pass = &log
+                    .capture
+                    .as_ref()
+                    .ok_or(DebugError::Unavailable)?
+                    .run
+                    .journal;
+                let rows = pass.records();
+                let journal = crate::debug::md_overlays::Journal {
+                    view,
+                    private: &rows[cart.retained..cart.settled],
+                    write_gaps: pass.write_gaps(),
+                    sparse: &log.sparse,
+                    cut: self.system.cut(),
+                    epoch: self.staging.debugger.cdl_epoch,
+                    stores: &[WORK, SOUND, SDRAM, ARRAY[0], ARRAY[1]],
+                };
+                let key = |k: Key| {
+                    (
+                        k.at.edge,
+                        cart.ranks[usize::from(k.producer.0 - 1)],
+                        k.ordinal,
+                    )
+                };
+                let overlays = journal.resolve(
+                    &mut origins,
+                    |a, b| key(a).cmp(&key(b)),
+                    |a, b| a.edge.cmp(&b.edge),
+                    |_| None,
+                )?;
+                Ok(cd::Pins {
+                    images,
+                    origins,
+                    overlays,
                 })
-                .collect();
-            let mut origins: Vec<_> = view.records().iter().map(origin).collect();
-            let rows = log.capture.as_ref().expect("stopped").run.journal.records();
-            let journal = crate::debug::md_overlays::Journal {
-                view,
-                private: &rows[cart.retained..cart.settled],
-                sparse: &log.sparse,
-                cut: self.system.cut(),
-                epoch: self.staging.debugger.cdl_epoch,
-                stores: &[WORK, SOUND, SDRAM, ARRAY[0], ARRAY[1]],
-            };
-            let key = |k: Key| {
-                (
-                    k.at.edge,
-                    cart.ranks[usize::from(k.producer.0 - 1)],
-                    k.ordinal,
-                )
-            };
-            let overlays = journal.resolve(
-                &mut origins,
-                |a, b| key(a).cmp(&key(b)),
-                |a, b| a == b,
-                |_| None,
-            );
-            cd::Pins {
-                images,
-                origins,
-                overlays,
-            }
-        }))
+            })
+            .as_ref()
+            .map_err(|&error| error)
     }
     pub(super) fn mars_cdl(&self) -> Result<&Log, DebugError> {
         self.admit_s32x_debug()?;
@@ -424,7 +436,7 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
         Ok(())
     }
 
-    pub(super) fn clear_live_cdl(&mut self) {
+    pub(super) fn clear_live_cdl(&mut self, cut: Time) {
         if let Some(log) = &mut self.cdl {
             self.cdl_epoch += 1;
             self.access = Some(Arc::new(()));
@@ -435,6 +447,7 @@ impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
                 unreachable!()
             };
             capture.run.journal.rows().drain(..cart.settled);
+            capture.run.journal.clear_settled_gap(cut);
             log.clear_prefix();
         }
     }
@@ -713,8 +726,9 @@ impl Capture {
         if self.run.journal.records().len() + count <= LIMIT {
             return true;
         }
+        self.run.journal.miss_writes(Time::md(at), writes);
         if self.cd {
-            self.run.journal.lose_transfer(count, writes);
+            self.run.journal.lose_transfer(count);
             return false;
         }
         self.shadow.lost.count = self.shadow.lost.count.saturating_add(count as u64);

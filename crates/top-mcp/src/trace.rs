@@ -278,13 +278,9 @@ pub(crate) fn get(server: &mut Server, args: &Args) -> Result<Output> {
         .map(|g| g.scope);
     let md = args.flag("md_annotations", false);
     let symbols = session.symbols.clone();
-    let md_trace = session.coverage.md_trace.clone();
     let value = session.probe(move |probe| {
         let names = crate::md_annotations::TraceNames::new(probe, &symbols, md, scope)?;
-        let mut log = probe.trace_log()?;
-        if let Some(trace) = md_trace {
-            trace.apply(&mut log);
-        }
+        let log = probe.trace_log()?;
         if log.config.is_none() {
             return Err(ToolError::new(
                 "The trace is off. Call trace.enable, then run.",
