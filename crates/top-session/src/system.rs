@@ -487,6 +487,7 @@ pub struct MdCdStaging {
     /// Picture recovered by a rewind, shown until the next field runs.
     pub(crate) rewound: Option<crate::HostedRewindPicture>,
     pub(crate) debug: Option<alloc::boxed::Box<crate::mdcd::debug::McdDebugger>>,
+    pub(crate) disc_files: crate::mdcd::debug::cdc::DiscFiles,
 }
 
 impl MdCdStaging {
@@ -584,6 +585,7 @@ impl SessionSystem for System<MdCd> {
             hd: None,
             rewound: None,
             debug: None,
+            disc_files: crate::mdcd::debug::cdc::DiscFiles::default(),
         }
     }
 

@@ -210,9 +210,10 @@ impl Replay {
             CdcEvent::Store {
                 at,
                 lba,
+                user,
                 index,
                 ring,
-            } => self.store(at, lba, index, ring & RING),
+            } => self.store(at, (lba, user), index, ring & RING),
             CdcEvent::Block {
                 at,
                 ring,
@@ -275,7 +276,7 @@ impl Replay {
         }
     }
 
-    fn store(&mut self, at: Time, lba: i32, index: u16, ring: u16) {
+    fn store(&mut self, at: Time, (lba, user): (i32, Option<u16>), index: u16, ring: u16) {
         let disc = self.disc;
         let continues = |row: &&mut MdCdcSector| {
             (row.disc, row.lba) == (disc, lba)
@@ -293,6 +294,7 @@ impl Replay {
                 seq,
                 disc,
                 lba,
+                user,
                 first: at,
                 last: at,
                 ring,
@@ -307,6 +309,7 @@ impl Replay {
             sector: seq,
             disc,
             lba,
+            user,
             offset: index,
         });
     }
@@ -477,9 +480,36 @@ struct Log {
 pub(crate) struct Recorder {
     segment: u64,
     log: Option<Log>,
-    /// Files of each disc asked for. The set and its images never change
-    /// during a session, so this survives every reset of the history.
-    files: RefCell<BTreeMap<u32, Arc<MdDiscFiles>>>,
+}
+
+/// Files of each disc of a session's set that was asked for. The set and its
+/// images never change, so this lies outside the debugger, which a session can
+/// be without, and outside the machine and its states.
+#[derive(Default)]
+pub(crate) struct DiscFiles(RefCell<BTreeMap<u32, Arc<MdDiscFiles>>>);
+
+impl DiscFiles {
+    /// Files of member `disc` of the set `discs` returns.
+    pub(crate) fn of<'a>(
+        &self,
+        disc: u32,
+        discs: impl FnOnce() -> &'a [Arc<CdMedia>],
+    ) -> Result<Arc<MdDiscFiles>, DebugError> {
+        let known = self.0.borrow().get(&disc).cloned();
+        if let Some(files) = known {
+            return Ok(files);
+        }
+        let member = usize::try_from(disc).ok();
+        let media = member
+            .and_then(|member| discs().get(member))
+            .ok_or(DebugError::InvalidTarget)?;
+        let files = Arc::new(files::index(media, files::BLOCKS));
+        // A host read can work the next time.
+        if files.status != MdDiscFilesStatus::Unreadable {
+            self.0.borrow_mut().insert(disc, files.clone());
+        }
+        Ok(files)
+    }
 }
 
 impl Recorder {
@@ -550,28 +580,6 @@ impl Recorder {
         log.replay.retain(&mut pass);
         log.pass = Some(pass);
         log.through = cut;
-    }
-
-    /// Files of member `disc` of the set `discs` returns.
-    pub(crate) fn files<'a>(
-        &self,
-        disc: u32,
-        discs: impl FnOnce() -> &'a [Arc<CdMedia>],
-    ) -> Result<Arc<MdDiscFiles>, DebugError> {
-        let known = self.files.borrow().get(&disc).cloned();
-        if let Some(files) = known {
-            return Ok(files);
-        }
-        let member = usize::try_from(disc).ok();
-        let media = member
-            .and_then(|member| discs().get(member))
-            .ok_or(DebugError::InvalidTarget)?;
-        let files = Arc::new(files::index(media, files::BLOCKS));
-        // A host read can work the next time.
-        if files.status != MdDiscFilesStatus::Unreadable {
-            self.files.borrow_mut().insert(disc, files.clone());
-        }
-        Ok(files)
     }
 
     pub(crate) fn view(

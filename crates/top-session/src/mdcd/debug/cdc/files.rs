@@ -7,10 +7,11 @@
 //! directories and, with at least 34 bytes for each record, the files.
 
 use alloc::{string::String, vec::Vec};
-use core::fmt::Write;
+use core::{fmt::Write, ops::Range};
 use top_core::{
     CdMedia, Frame, SectorKind,
-    iso9660::{self, DataTrack, Error, Record},
+    iso9660::{self, DataTrack, Error, Record, Tree},
+    mode2::{self, SectorFormat},
 };
 use top_host_api::{MdDiscFiles, MdDiscFilesStatus as Status, MdFileExtent};
 
@@ -31,7 +32,14 @@ pub(super) fn index(disc: &CdMedia, budget: u32) -> MdDiscFiles {
     let Some(track) = tracks.first().filter(|track| track.data) else {
         return MdDiscFiles::unavailable(Status::NoDataTrack);
     };
-    let end = tracks.get(1).map_or(disc.lead_out(), |next| next.start);
+    // Between two sessions there are frames that belong to no track.
+    let end = disc
+        .layout()
+        .and_then(|layout| layout.track(1))
+        .map_or_else(
+            || tracks.get(1).map_or(disc.lead_out(), |next| next.start),
+            |track| track.end,
+        );
     let blocks = end.saturating_sub(track.index_one);
     let mut left = budget;
     let mut frame = Frame::default();
@@ -39,7 +47,7 @@ pub(super) fn index(disc: &CdMedia, budget: u32) -> MdDiscFiles {
         left = left.checked_sub(1).ok_or(Stop::Budget)?;
         disc.read_normalized(track.index_one + block, &mut frame)
             .map_err(|_| Stop::Host)?;
-        if frame.kind != SectorKind::Mode1 || frame.raw[15] != 1 {
+        if frame.kind != SectorKind::Mode1 || mode2::format(&frame.raw) != SectorFormat::Mode1 {
             return Err(Stop::NotMode1);
         }
         let mut user = [0; iso9660::BLOCK as usize];
@@ -47,7 +55,7 @@ pub(super) fn index(disc: &CdMedia, budget: u32) -> MdDiscFiles {
         Ok(user)
     };
     match iso9660::tree(&mut DataTrack::new(blocks, &mut read)) {
-        Ok(Some(tree)) => list(&tree.records, blocks),
+        Ok(Some(tree)) => list(&tree, blocks),
         Ok(None) => MdDiscFiles::unavailable(Status::NoVolume),
         Err(Error::Malformed | Error::Read(Stop::NotMode1)) => {
             MdDiscFiles::unavailable(Status::Malformed)
@@ -57,25 +65,75 @@ pub(super) fn index(disc: &CdMedia, budget: u32) -> MdDiscFiles {
     }
 }
 
-fn list(records: &[Record], blocks: u32) -> MdDiscFiles {
+/// Where the contents of a file can lie.
+struct Space {
+    /// Sequence number of the volume.
+    volume: u16,
+    /// End of the volume or, if that comes first, of its track.
+    end: u64,
+    /// The volume's own structures and its directories. Sorted and disjoint.
+    taken: Vec<Range<u64>>,
+}
+
+impl Space {
+    /// `None` if the volume numbers leave open whether this volume holds the
+    /// directories.
+    fn of(tree: &Tree, blocks: u32) -> Option<Self> {
+        let volume = tree.volume?;
+        let directories = || tree.records.iter().filter(|record| record.is_directory());
+        if directories().any(|record| record.volume != Some(volume)) {
+            return None;
+        }
+        let mut taken: Vec<_> = tree
+            .reserved
+            .iter()
+            .cloned()
+            .chain(directories().map(Record::blocks))
+            .filter(|range| !range.is_empty())
+            .collect();
+        taken.sort_unstable_by_key(|range| range.start);
+        taken.dedup_by(|next, last| {
+            let joined = next.start <= last.end;
+            if joined {
+                last.end = last.end.max(next.end);
+            }
+            joined
+        });
+        Some(Self {
+            volume,
+            end: blocks.min(tree.blocks).into(),
+            taken,
+        })
+    }
+
+    fn holds(&self, range: &Range<u64>) -> bool {
+        let next = self.taken.partition_point(|taken| taken.end <= range.start);
+        range.end <= self.end
+            && self
+                .taken
+                .get(next)
+                .is_none_or(|taken| range.end <= taken.start)
+    }
+}
+
+fn list(tree: &Tree, blocks: u32) -> MdDiscFiles {
+    let Some(space) = Space::of(tree, blocks) else {
+        return MdDiscFiles::unavailable(Status::Malformed);
+    };
     let mut index = MdDiscFiles::unavailable(Status::Indexed);
-    let mut rest = records;
+    let mut rest = &tree.records[..];
     while let Some(first) = rest.first() {
         // The sections of a file are successive records of one name.
-        let same = rest
-            .iter()
-            .take_while(|record| record.path == first.path)
+        let more = rest
+            .windows(2)
+            .take_while(|pair| pair[0].continues() && pair[0].path == pair[1].path)
             .count();
-        let more = rest[..same]
-            .iter()
-            .take_while(|record| record.continues())
-            .count();
-        let (sections, next) = rest.split_at((more + 1).min(same));
+        let (sections, next) = rest.split_at(more + 1);
         rest = next;
         if first.is_directory() {
             continue;
         }
-        if let Some(extents) = extents(sections, blocks) {
+        if let Some(extents) = extents(sections, &space) {
             index.files += 1;
             index.extents.extend(extents);
         } else {
@@ -87,8 +145,10 @@ fn list(records: &[Record], blocks: u32) -> MdDiscFiles {
 }
 
 /// The extents of one file. `None` if any of it cannot be placed.
-fn extents(sections: &[Record], blocks: u32) -> Option<Vec<MdFileExtent>> {
-    if sections.last()?.continues() || !sections.iter().all(Record::is_contiguous_file) {
+fn extents(sections: &[Record], space: &Space) -> Option<Vec<MdFileExtent>> {
+    let here =
+        |section: &Record| section.is_contiguous_file() && section.volume == Some(space.volume);
+    if sections.last()?.continues() || !sections.iter().all(here) {
         return None;
     }
     let size = sections
@@ -102,7 +162,7 @@ fn extents(sections: &[Record], blocks: u32) -> Option<Vec<MdFileExtent>> {
         if bytes == 0 {
             continue;
         }
-        if section.blocks().end > u64::from(blocks) {
+        if !space.holds(&section.blocks()) {
             return None;
         }
         extents.push(MdFileExtent {

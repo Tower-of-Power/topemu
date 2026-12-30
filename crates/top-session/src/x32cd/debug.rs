@@ -212,8 +212,8 @@ impl MdProbeExt for NativeSession<S32xCd> {
 
     fn md_disc_files(&self, disc: u32) -> Result<Arc<top_host_api::MdDiscFiles>, DebugError> {
         self.admit_x32cd_debugger()?;
-        let debug = self.staging.debugger.as_ref().unwrap();
-        debug.cdc.files(disc, || self.system.cd_mounts().discs)
+        let discs = || self.system.cd_mounts().discs;
+        self.staging.disc_files.of(disc, discs)
     }
 
     fn md_label_key(

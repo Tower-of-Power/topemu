@@ -41,6 +41,7 @@ struct View {
 struct Origin {
     disc: Option<u32>,
     lba: i32,
+    user: Option<u16>,
     offset: u16,
     bytes: u32,
 }
@@ -50,6 +51,7 @@ impl Origin {
         Self {
             disc: row.disc,
             lba: row.lba,
+            user: row.user,
             offset: row.start,
             bytes: row.bytes.into(),
         }
@@ -59,6 +61,7 @@ impl Origin {
         row.source.map(|source| Self {
             disc: source.disc,
             lba: source.lba,
+            user: source.user,
             offset: source.offset,
             bytes: row.bytes,
         })
@@ -133,13 +136,14 @@ impl Filter {
     }
 
     /// Files of a row that match. `None` when its source or the files of its
-    /// disc are unknown.
+    /// disc are unknown, or its sector has no user data to place in a file.
     fn files<'a>(&self, from: Option<&Origin>, view: &'a View) -> Option<Vec<MdFileSpan<'a>>> {
         let from = from?;
+        let user = from.user?;
         let files = view.discs.get(&from.disc?)?;
         (files.status == MdDiscFilesStatus::Indexed).then(|| {
             files
-                .spans(from.lba, from.offset, from.bytes)
+                .spans(from.lba, user, from.offset, from.bytes)
                 .filter(|span| {
                     let file = self.file.as_ref();
                     file.is_none_or(|path| span.extent.is_under(path))
@@ -241,6 +245,7 @@ fn sector_json(row: &MdCdcSector, view: &View, filter: &Filter) -> Value {
         "seq": row.seq.to_string(),
         "disc": row.disc,
         "lba": row.lba,
+        "user_data": row.user,
         "first": cut_json(row.first),
         "last": cut_json(row.last),
         "offset": row.start,
@@ -333,6 +338,7 @@ fn transfer_json(row: &MdCdcTransfer, view: &View, filter: &Filter) -> Value {
             "sector": source.sector.to_string(),
             "disc": source.disc,
             "lba": source.lba,
+            "user_data": source.user,
             "offset": source.offset,
             "end": u32::from(source.offset) + row.bytes,
         })),

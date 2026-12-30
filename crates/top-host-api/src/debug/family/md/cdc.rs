@@ -82,6 +82,9 @@ pub struct MdCdcSector {
     /// Position in the mounted set of the disc the sector came from.
     pub disc: Option<u32>,
     pub lba: i32,
+    /// Raw offset of the 2,048 bytes of user data, from the sector on the
+    /// disc: 16 in Mode 1, 24 in Mode 2 form 1. `None` in any other format.
+    pub user: Option<u16>,
     /// Drive edges of the first and last stored byte.
     pub first: Time,
     pub last: Time,
@@ -148,6 +151,8 @@ pub struct MdCdcSource {
     /// As in [`MdCdcSector::disc`]. A later disc change does not alter it.
     pub disc: Option<u32>,
     pub lba: i32,
+    /// As in [`MdCdcSector::user`].
+    pub user: Option<u16>,
     pub offset: u16,
 }
 

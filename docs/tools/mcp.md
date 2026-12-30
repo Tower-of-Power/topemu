@@ -1869,12 +1869,14 @@ select rows of an existing history, so `start` does not take them.
 | `first`, `last`, `bytes` | When the first and last byte were delivered (the DMA commit or the CPU's host port read), and the byte count |
 | `request` | The guest's transfer request: `id`, start, ring address and programmed length |
 | `ring` | Ring address and bytes. A sector's span can wrap, a transfer's never does |
-| `source` | `disc` (its position in the mounted set, from 0) and `lba`, with a half-open raw offset (`offset`, `end`) in the 2352-byte sector, and the `sector` sequence number |
+| `source` | `disc` (its position in the mounted set, from 0) and `lba`, with a half-open raw offset (`offset`, `end`) in the 2352-byte sector, `user_data`, and the `sector` sequence number |
 | `destination` | `store` and half-open physical span. `null` for a host read, whose CPU chooses where the word goes |
 | `files` | ISO 9660 files the bytes belong to, see below |
 | `generations` | Overlay installations the bytes became, when CDL runs |
 
-A raw offset counts from the sync pattern, so Mode 1 user data starts at 16.
+A raw offset counts from the sync pattern. `user_data` is the one where the
+2,048 bytes of user data start: 16 in Mode 1 and 24 in Mode 2 form 1. It comes
+from the sector on the disc and is null in any other format, form 2 included.
 `source` is null when the recorder did not see the bytes arrive, as after a
 start in the middle of a sector or after a loss. `ring` is null too for the
 few bytes that the gate had already buffered when recording began. One
@@ -1883,8 +1885,8 @@ PRG RAM is store 10, PCM RAM 12 and Word RAM 14. In 1M mode Word RAM offsets
 stay in 2M order: `interleaved` is true and only every other word of the
 span belongs to the row. A `start`/`end` filter takes this into account.
 
-`stream: "sectors"` lists what the decoder stored: `disc`, `lba`, first and
-last write, raw `offset`, `ring` span, `files` and, once the block ended,
+`stream: "sectors"` lists what the decoder stored: `disc`, `lba`, `user_data`,
+first and last write, raw `offset`, `ring` span, `files` and, once the block ended,
 `block` with `format`, `error_free`, `uncorrectable`, `corrected`, the header
 and subheader, and the raw `status` and `control` registers.
 
@@ -1907,22 +1909,25 @@ error correction, or what follows the last byte of a file. A game that loads
 by sector number can also keep data that no directory record lists.
 
 The index is read from the image of the disc that each row names, so it does
-not involve the drive and a later disc change does not alter it. It covers the
-Mode 1 user data of track 1. `discs` gives the state for each disc in the
-history: `files` counts the files indexed, and `omitted` those left out
-because they are interleaved, associated, incomplete or outside track 1. While
-`omitted` is not 0, a `count` of 0 can also mean one of those. With any
-`status` other than `indexed`, `files` is null in the rows of that disc:
+not involve the drive and a later disc change does not alter it. It covers
+track 1, whose descriptors and directories have to be in Mode 1. `discs` gives
+the state for each disc in the history: `files` counts the files indexed, and
+`omitted` those left out because they are interleaved, associated or
+incomplete, because they lie outside track 1 or the declared volume, because
+they overlap a directory or another structure of the volume, or because their
+volume number names another disc of a volume set. While `omitted` is not 0, a
+`count` of 0 can also mean one of those. With any `status` other than
+`indexed`, `files` is null in the rows of that disc:
 
 | `status` | Meaning |
 |---|---|
 | `no_data_track` | Track 1 is audio |
 | `no_volume` | No ISO 9660 volume |
-| `malformed` | The volume breaks the format, for example with a directory that contains itself |
+| `malformed` | The volume breaks the format, for example with a directory that contains itself or volume numbers that contradict each other |
 | `too_large` | More than 512 sectors of descriptors and directories |
 | `unreadable` | The host could not read the image. The next view tries again |
 
-`files` is null too when `source` is. `file` selects a file or everything below
+`files` is null too when `source` or `user_data` is. `file` selects a file or everything below
 a directory: `DATA/MAP.BIN`, `DATA/MAP.BIN;1` or `DATA`. Use the letter case of
 the disc. Rows without a known file never match it.
 

@@ -79,7 +79,7 @@ fn edc(bytes: &[u8]) -> u32 {
     })
 }
 
-fn both(value: u32) -> [u8; 8] {
+pub fn both(value: u32) -> [u8; 8] {
     let mut bytes = [0; 8];
     bytes[..4].copy_from_slice(&value.to_le_bytes());
     bytes[4..].copy_from_slice(&value.to_be_bytes());
@@ -115,6 +115,7 @@ pub fn volume(lba: i32) -> Option<Vec<u8>> {
             let mut descriptor = vec![0; 2048];
             descriptor[..7].copy_from_slice(b"\x01CD001\x01");
             descriptor[80..88].copy_from_slice(&both(LEAD_OUT - 150));
+            descriptor[120..128].copy_from_slice(&[1, 0, 0, 1, 1, 0, 0, 1]);
             descriptor[128..132].copy_from_slice(&[0, 8, 8, 0]);
             descriptor[156..190].copy_from_slice(&record(&[0], 2, (18, 2048)));
             descriptor
@@ -170,20 +171,50 @@ pub fn disc() -> CdMedia {
     disc_of(true, raw)
 }
 
+/// The disc with the sector at [`LBA`] in Mode 2 form 1 and the next one in
+/// form 2. The volume's own sectors stay in Mode 1.
+pub fn mixed() -> CdMedia {
+    disc_of(true, |lba| {
+        let mut raw = raw(lba);
+        let submode = match lba - LBA {
+            0 => 0,
+            1 => 0x20,
+            _ => return raw,
+        };
+        raw[15] = 2;
+        for copy in [16, 20] {
+            raw[copy..copy + 4].copy_from_slice(&[0, 0, submode, 0]);
+        }
+        raw
+    })
+}
+
+/// The disc without its volume descriptors.
+pub fn unlisted() -> CdMedia {
+    disc_of(true, |lba| {
+        sector(lba, volume(lba).filter(|_| lba > 17).as_deref())
+    })
+}
+
 /// One track of the sectors `raw` gives for each LBA.
 pub fn disc_of(data: bool, raw: impl Fn(i32) -> [u8; 2352]) -> CdMedia {
+    disc_to(LEAD_OUT, data, raw)
+}
+
+/// [`disc_of`] with another frame for the lead-out.
+pub fn disc_to(lead_out: u32, data: bool, raw: impl Fn(i32) -> [u8; 2352]) -> CdMedia {
     let track = CdTrack {
         start: 0,
         index_one: 150,
         data,
     };
-    let sectors: Vec<_> = (0..LEAD_OUT)
+    let sectors: Vec<_> = (0..lead_out)
         .map(|frame| CdSector {
             raw: raw(i32::try_from(frame).unwrap() - 150),
             subcode: [0; 96],
         })
         .collect();
-    CdMedia::new(Box::new([track]), LEAD_OUT)
+    CdMedia::new(Box::new([track]), lead_out)
         .unwrap()
         .with_sectors(sectors.into())
         .unwrap()
@@ -396,9 +427,9 @@ pub fn check_files(view: &MdCdcProvenance, files: &MdDiscFiles) {
     assert_eq!((files.files, files.omitted), (2, 0));
     for (row, wanted) in view.transfers.iter().zip(FILES) {
         let source = row.source.unwrap();
-        assert_eq!(source.disc, Some(0));
+        assert_eq!((source.disc, source.user), (Some(0), Some(16)));
         let spans: Vec<_> = files
-            .spans(source.lba, source.offset, row.bytes)
+            .spans(source.lba, source.user.unwrap(), source.offset, row.bytes)
             .map(|span| {
                 assert_eq!((span.extent.path.as_str(), span.offset), (STAGE, 0));
                 (span.file_offset, span.bytes)
@@ -407,8 +438,8 @@ pub fn check_files(view: &MdCdcProvenance, files: &MdDiscFiles) {
         assert_eq!(spans, wanted.into_iter().collect::<Vec<_>>());
     }
     for (row, (path, bytes)) in view.sectors.iter().zip([(STAGE, 40), (MAIN, 2048)]) {
-        assert_eq!(row.disc, Some(0));
-        let mut spans = files.spans(row.lba, row.start, row.bytes.into());
+        assert_eq!((row.disc, row.user), (Some(0), Some(16)));
+        let mut spans = files.spans(row.lba, 16, row.start, row.bytes.into());
         let span = spans.next().expect("a file in the sector");
         assert_eq!((span.extent.path.as_str(), span.bytes), (path, bytes));
         assert_eq!((span.offset, spans.next()), (16, None));

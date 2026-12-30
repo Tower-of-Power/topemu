@@ -7,9 +7,7 @@
 
 use alloc::{string::String, vec::Vec};
 
-/// Raw offset of the first user data byte of a Mode 1 sector.
-const USER: u32 = 16;
-/// User data bytes of a Mode 1 sector.
+/// File bytes in one sector.
 const BLOCK: u32 = 2048;
 
 /// Whether the files of a disc are known, and if not, why.
@@ -101,8 +99,9 @@ pub struct MdDiscFiles {
     pub status: MdDiscFilesStatus,
     /// Files in the index. An empty one has no extent.
     pub files: u32,
-    /// Files left out: interleaved, associated, with a section missing or
-    /// (partly) outside track 1.
+    /// Files left out: interleaved, associated, with a section missing or on
+    /// another volume of a set, or (partly) outside the volume or track 1 or
+    /// over the volume's own structures.
     pub omitted: u32,
     /// Sorted. Two files can share sectors.
     pub extents: Vec<MdFileExtent>,
@@ -120,13 +119,21 @@ impl MdDiscFiles {
         }
     }
 
-    /// Files in `bytes` bytes from raw offset `offset` of the sector at `lba`.
-    /// The sync pattern, the header, the error correction and what follows the
-    /// last byte of a file belong to none.
-    pub fn spans(&self, lba: i32, offset: u16, bytes: u32) -> impl Iterator<Item = MdFileSpan<'_>> {
-        let raw = u32::from(offset);
-        let first = raw.max(USER);
-        let end = raw.saturating_add(bytes).min(USER + BLOCK);
+    /// Files in `bytes` bytes from raw offset `offset` of the sector at `lba`,
+    /// whose user data starts at raw offset `user`
+    /// ([`MdCdcSector::user`](super::MdCdcSector::user)). The sync pattern,
+    /// the headers, the error correction and what follows the last byte of a
+    /// file belong to none.
+    pub fn spans(
+        &self,
+        lba: i32,
+        user: u16,
+        offset: u16,
+        bytes: u32,
+    ) -> impl Iterator<Item = MdFileSpan<'_>> {
+        let [user, raw] = [user, offset].map(u32::from);
+        let first = raw.max(user);
+        let end = raw.saturating_add(bytes);
         // The pregap has no file.
         let sector = u32::try_from(lba).ok();
         let candidates = sector.map_or(0, |lba| self.extents.partition_point(|row| row.lba <= lba));
@@ -134,11 +141,11 @@ impl MdDiscFiles {
             let block = u64::from(sector? - extent.lba) * u64::from(BLOCK);
             let left = u64::from(extent.bytes).checked_sub(block)?;
             let left = u32::try_from(left).unwrap_or(u32::MAX).min(BLOCK);
-            let bytes = end.min(USER + left).checked_sub(first)?;
+            let bytes = end.min(user + left).checked_sub(first)?;
             (bytes != 0).then(|| MdFileSpan {
                 extent,
                 offset: first - raw,
-                file_offset: extent.file_offset + block + u64::from(first - USER),
+                file_offset: extent.file_offset + block + u64::from(first - user),
                 bytes,
             })
         })
@@ -176,8 +183,12 @@ mod tests {
     }
 
     fn spans(lba: i32, offset: u16, bytes: u32) -> Vec<(char, u32, u64, u32)> {
+        spans_from(16, lba, offset, bytes)
+    }
+
+    fn spans_from(user: u16, lba: i32, offset: u16, bytes: u32) -> Vec<(char, u32, u64, u32)> {
         disc()
-            .spans(lba, offset, bytes)
+            .spans(lba, user, offset, bytes)
             .map(|span| {
                 let name = span.extent.path.chars().next().unwrap();
                 (name, span.offset, span.file_offset, span.bytes)
@@ -205,6 +216,17 @@ mod tests {
             (i32::MAX, 0, u32::MAX),
         ] {
             assert!(spans(lba, offset, bytes).is_empty(), "{lba} {offset}");
+        }
+    }
+
+    #[test]
+    fn a_subheader_moves_the_user_data() {
+        assert_eq!(spans_from(24, 20, 0, 2352), [('A', 24, 0, 2048)]);
+        assert_eq!(spans_from(24, 21, 20, 8), [('A', 4, 2048, 4)]);
+        assert_eq!(spans_from(24, 20, 2068, 8), [('A', 0, 2044, 4)]);
+        assert_eq!(spans_from(24, 22, 24, 200), [('A', 0, 4096, 100)]);
+        for (offset, bytes) in [(16, 8), (2072, 280)] {
+            assert!(spans_from(24, 20, offset, bytes).is_empty(), "{offset}");
         }
     }
 

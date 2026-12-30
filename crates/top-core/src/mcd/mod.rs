@@ -2494,8 +2494,9 @@ impl CdPlayView<'_> {
                 let byte = (self.c.stream.pos, self.c.stream.index);
                 self.stream_tick(md, edge)
                     .map_err(|why| (Time::drive(edge), why.into()))?;
-                if let Some(before) = before {
-                    exec.cd_events().cdc_input(&before, &self.c.cdc, edge, byte);
+                if let Some((before, (_, frame))) = before.zip(self.frame_cache.as_ref()) {
+                    exec.cd_events()
+                        .cdc_input(&before, &self.c.cdc, edge, byte, &frame.raw);
                 }
                 if self.c.stream.audio {
                     self.publish_cdda(exec, edge);

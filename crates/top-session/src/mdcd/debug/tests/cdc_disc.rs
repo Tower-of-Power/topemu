@@ -181,6 +181,16 @@ fn a_disc_change_leaves_a_frozen_history_with_the_files_of_its_disc() {
 }
 
 #[test]
+fn the_files_of_a_disc_are_read_once_with_or_without_a_debugger() {
+    let mut session = disc();
+    let files = session.md_disc_files(0).unwrap();
+    assert!(session.staging.debug.is_none());
+    assert!(Arc::ptr_eq(&files, &session.md_disc_files(0).unwrap()));
+    session.md_set_cdc_provenance(true).unwrap();
+    assert!(Arc::ptr_eq(&files, &session.md_disc_files(0).unwrap()));
+}
+
+#[test]
 fn integrity_mode_refuses_and_discards_the_history() {
     let mut session = disc();
     session.md_set_cdc_provenance(true).unwrap();

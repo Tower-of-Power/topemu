@@ -367,13 +367,15 @@ impl<X: Exec> CdEvents<'_, '_, X> {
         }
     }
 
-    /// Serial byte `index` of the sector at absolute `frame` reached the decoder.
+    /// Serial byte `index` of the sector `raw` at absolute `frame` reached the
+    /// decoder.
     pub(super) fn cdc_input(
         &mut self,
         before: &cdc::View,
         cdc: &Cdc,
         edge: u64,
         (frame, index): (u32, u16),
+        raw: &[u8; 2352],
     ) {
         let after = cdc.view();
         let at = Time::drive(edge);
@@ -381,6 +383,7 @@ impl<X: Exec> CdEvents<'_, '_, X> {
             self.cdc_event(CdcEvent::Store {
                 at,
                 lba: crate::diagnostics::lba(frame),
+                user: top_disc::mode2::format(raw).user_data(),
                 index,
                 ring: before.wa & RING,
             });

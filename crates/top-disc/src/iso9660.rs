@@ -74,6 +74,12 @@ fn both_u32<E>(bytes: &[u8]) -> Result<u32, Error<E>> {
     Ok(le)
 }
 
+/// `None` if the two byte orders differ.
+fn both_u16(bytes: &[u8]) -> Option<u16> {
+    let le = u16::from_le_bytes([bytes[0], bytes[1]]);
+    (le == u16::from_be_bytes([bytes[2], bytes[3]])).then_some(le)
+}
+
 /// The bytes of the directory record at the start of `input`, and its name.
 fn split<E>(input: &[u8]) -> Result<(&[u8], &[u8]), Error<E>> {
     let length = usize::from(input[0]);
@@ -217,6 +223,9 @@ pub struct Record {
     pub extent: Extent,
     /// Blocks of the extended attribute record.
     pub extended: u8,
+    /// Sequence number of the volume that holds the extent, which can be
+    /// another one of a volume set. `None` if its two byte orders differ.
+    pub volume: Option<u16>,
     flags: u8,
     unit: u8,
     gap: u8,
@@ -282,6 +291,11 @@ pub struct Tree {
     /// Volume space size the primary descriptor declares. It may be larger
     /// than the track.
     pub blocks: u32,
+    /// Sequence number of this volume in its set. `None` if the primary
+    /// descriptor contradicts itself: byte orders that differ, a number over
+    /// the size of the set, or a root directory on another volume. That makes
+    /// no difference to a reader that takes every extent from this volume.
+    pub volume: Option<u16>,
     pub records: Vec<Record>,
     /// Blocks of the volume's own structures: everything up to the descriptor
     /// set terminator, the path tables and the root directory.
@@ -297,7 +311,11 @@ pub struct Tree {
 /// Reports a sector provider failure, or a malformed volume: among others a
 /// directory reached twice or nested more than eight levels deep.
 pub fn tree<E>(track: &mut DataTrack<'_, E>) -> Result<Option<Tree>, Error<E>> {
-    if track.blocks <= DESCRIPTORS || track.block(DESCRIPTORS)?[1..6] != *b"CD001" {
+    if track.blocks <= DESCRIPTORS {
+        return Ok(None);
+    }
+    let mut descriptor = track.block(DESCRIPTORS)?;
+    if descriptor[1..6] != *b"CD001" {
         return Ok(None);
     }
     let mut primary = None;
@@ -305,10 +323,6 @@ pub fn tree<E>(track: &mut DataTrack<'_, E>) -> Result<Option<Tree>, Error<E>> {
     let mut lba = DESCRIPTORS;
     // Unlike `primary_volume`, accept the version 2 of enhanced descriptors.
     loop {
-        let descriptor = track.block(lba)?;
-        if descriptor[1..6] != *b"CD001" {
-            return Err(Error::Malformed);
-        }
         match descriptor[0] {
             1 if primary.is_none() => primary = Some(descriptor),
             2 => second_tree = true,
@@ -316,6 +330,10 @@ pub fn tree<E>(track: &mut DataTrack<'_, E>) -> Result<Option<Tree>, Error<E>> {
             _ => {}
         }
         lba += 1;
+        descriptor = track.block(lba)?;
+        if descriptor[1..6] != *b"CD001" {
+            return Err(Error::Malformed);
+        }
     }
     let descriptor = primary.ok_or(Error::Malformed)?;
     let blocks = both_u32(&descriptor[80..88])?;
@@ -327,12 +345,17 @@ pub fn tree<E>(track: &mut DataTrack<'_, E>) -> Result<Option<Tree>, Error<E>> {
     if name != [0] || !root.is_directory() || root.extent.bytes == 0 {
         return Err(Error::Malformed);
     }
+    let volume = both_u16(&descriptor[120..124])
+        .zip(both_u16(&descriptor[124..128]))
+        .filter(|&(size, number)| number <= size && root.volume == Some(number))
+        .map(|(_, number)| number);
     let mut reserved = path_tables(&descriptor)?;
     let descriptors_end = u64::from(lba) + 1;
     reserved.push(0..descriptors_end);
     reserved.push(root.blocks());
     Ok(Some(Tree {
         blocks,
+        volume,
         records: walk(track, &root, blocks.min(track.blocks))?,
         reserved,
         second_tree,
@@ -365,6 +388,7 @@ fn record<E>(bytes: &[u8], path: Vec<u8>, block: u32, offset: usize) -> Result<R
             bytes: both_u32(&bytes[10..18])?,
         },
         extended: bytes[1],
+        volume: both_u16(&bytes[28..32]),
         flags: bytes[25],
         unit: bytes[26],
         gap: bytes[27],

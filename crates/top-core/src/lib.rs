@@ -103,7 +103,7 @@ pub use top_bus::{
 };
 pub use top_disc::{
     CdIndex, CdLayout, CdRawStatus, CdSession, CdTrackExtent, EvidenceHasher, IndexEvidence,
-    MainChannelEvidence, SectorEvidence, SectorEvidenceSource, SubcodeEvidence, iso9660,
+    MainChannelEvidence, SectorEvidence, SectorEvidenceSource, SubcodeEvidence, iso9660, mode2,
     q_position_index,
 };
 pub use top_huc6270::{Port as Huc6270Port, Vdc as Huc6270};

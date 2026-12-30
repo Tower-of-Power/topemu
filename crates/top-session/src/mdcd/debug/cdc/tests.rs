@@ -42,6 +42,7 @@ impl Rig {
             self.push(CdcEvent::Store {
                 at,
                 lba,
+                user: Some(16),
                 index,
                 ring: ring.wrapping_add(index) & RING,
             });
@@ -195,6 +196,7 @@ fn a_row_keeps_the_disc_it_was_read_from() {
         rig.push(CdcEvent::Store {
             at,
             lba: 20,
+            user: Some(16),
             index,
             ring: index,
         });
@@ -217,6 +219,37 @@ fn a_row_keeps_the_disc_it_was_read_from() {
         .map(|row| row.source.map(|from| (from.disc, from.offset)))
         .collect();
     assert_eq!(from, [Some((Some(0), 2)), Some((Some(1), 4))]);
+}
+
+#[test]
+fn rows_keep_where_the_user_data_of_their_sector_starts() {
+    let mut rig = Rig::new();
+    for (lba, user, ring) in [(20, Some(24), 0), (21, None, 2)] {
+        for index in 0..2 {
+            let at = rig.at();
+            rig.push(CdcEvent::Store {
+                at,
+                lba,
+                user,
+                index,
+                ring: ring + index,
+            });
+        }
+    }
+    rig.trigger(PRG, 0, 4);
+    for ring in [0, 2] {
+        rig.word(PRG, ring);
+        rig.commit(mcd::PRG, ring.into(), false);
+    }
+    let view = rig.settle();
+    let sectors: Vec<_> = view.sectors.iter().map(|row| row.user).collect();
+    let sources: Vec<_> = view
+        .transfers
+        .iter()
+        .map(|row| row.source.unwrap().user)
+        .collect();
+    assert_eq!(sectors, [Some(24), None]);
+    assert_eq!(sources, sectors);
 }
 
 #[test]
@@ -302,6 +335,7 @@ fn overflow_counts_and_forgets_the_ring() {
         pass.push(CdcEvent::Store {
             at: Time::drive(index.into()),
             lba: 20,
+            user: Some(16),
             index,
             ring: index,
         });
