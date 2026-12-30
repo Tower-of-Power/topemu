@@ -438,10 +438,10 @@ pub(crate) fn v2(args: &Args, graph: bool) -> Result<bool> {
         .iter()
         .any(|key| args.has(key))
             || args.text("format").is_some_and(|format| {
-                !matches!(
+                !(matches!(
                     (graph, format),
                     (_, "json") | (false, "mesen" | "bizhawk") | (true, "sega2asm")
-                ) && !(graph && layout::is_unit(Some(format)))
+                ) || graph && layout::is_unit(Some(format)))
             }) =>
         {
             Err(ToolError::new(
