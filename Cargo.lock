@@ -3469,6 +3469,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-arcade-midway"
+version = "0.1.0"
+dependencies = [
+ "top-adsp21xx",
+ "top-audio",
+ "top-dcs",
+ "top-m6809",
+ "top-msm6295",
+ "top-pic16c5x",
+ "top-state",
+ "top-time",
+ "top-tms34010",
+ "top-ym2151",
+]
+
+[[package]]
 name = "top-arcade-model1"
 version = "0.1.0"
 dependencies = [
