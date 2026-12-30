@@ -47,8 +47,10 @@
 //!    `BSRF` add a register and are spelled out.
 //! 5. Undefined opcodes stay literal. That includes the opcodes that only
 //!    later SH processors define.
-//! 6. `.word` and `.long` are errors away from their natural alignment, so a
-//!    `.long` needs an offset that is a multiple of four.
+//! 6. `.word` and `.long` are errors away from their natural alignment. They
+//!    also align the section, and `as` then pads its end: a unit of three
+//!    bytes with one `.word` becomes four. `.uaword` and `.ualong` write the
+//!    same big-endian values without either effect.
 //!
 //! Method: the text of all 36,088 defined opcodes without a PC-relative
 //! operand went through `as -big -isa=sh2` and `objcopy -O binary` with every
@@ -58,7 +60,7 @@
 //! - GNU `as` manual, "M680x0 Dependent Features" (`.arch`, Motorola syntax,
 //!   special characters), <https://sourceware.org/binutils/docs/as/>.
 //!   Confidence: high, checked with GNU Binutils 2.44 and 2.47.
-//! - GNU `as` manual, "Renesas / SuperH SH Dependent Features" (options,
+//! - GNU `as` manual, "Renesas / `SuperH` SH Dependent Features" (options,
 //!   syntax, directives), same address. Confidence: high, checked with GNU
 //!   Binutils 2.44.
 //! - The opcode table and its sources are in `crates/top-sh7604/src/decode.rs`.
@@ -67,7 +69,7 @@ use alloc::{borrow::Cow, string::String};
 
 use super::{
     Data, Encode, Syntax,
-    m68k::{statement, word},
+    m68k::{has_immediate_form, statement, word},
 };
 use crate::analyze::{Decoded, Isa};
 
@@ -80,7 +82,8 @@ pub(super) const M68K: Syntax = profile(
 );
 
 pub(super) const SH2: Syntax = Syntax {
-    aligned_long: true,
+    word: Some(Data::new(".uaword", "0x", "")),
+    long: Some(Data::new(".ualong", "0x", "")),
     ..profile(
         "sh_elf_as",
         Isa::Sh2,
@@ -106,7 +109,6 @@ const fn profile(
         byte: Data::new(".byte", "0x", ""),
         word: Some(Data::new(".word", "0x", "")),
         long: Some(Data::new(".long", "0x", "")),
-        aligned_long: false,
         code_words: true,
         max_image: None,
         encode,
@@ -129,16 +131,13 @@ fn shortened(bytes: &[u8]) -> bool {
     let Some(op) = word(bytes, 0) else {
         return false;
     };
-    let arithmetic = matches!(op >> 12, 0x8 | 0x9 | 0xb | 0xc | 0xd)
-        && op & 0x013f == 0x003c
-        && op & 0x00c0 != 0x00c0;
     let quick = op & 0xf1ff == 0x203c
         && match (word(bytes, 1), word(bytes, 2)) {
             (Some(0), Some(low)) => low < 0x80,
             (Some(0xffff), Some(low)) => low >= 0xff80,
             _ => false,
         };
-    arithmetic || quick
+    has_immediate_form(op) || quick
 }
 
 fn m68k_register(name: &str) -> bool {

@@ -11,9 +11,9 @@
 //! normalize widths, ignored bits and redundant prefixes, so its text is a
 //! comment unless the syntax proves that it assembles to the same bytes. The
 //! vasm dialects accept whole encodings of fixed opcodes only. The `asl`
-//! submodule holds the profiles of Macro Assembler AS and the `gnu` submodule
-//! those of GNU `as`, for the 68000 and the SH-2. The 68000 profiles of both
-//! share the rules in `m68k`.
+//! submodule holds the profiles of Macro Assembler AS, `asm68k` the one of
+//! ASM68K and `gnu` those of GNU `as`, for the 68000 and the SH-2. All 68000
+//! profiles share the rules in `m68k`.
 //! Rows cover one instruction or up to 16 data bytes, never cross a span,
 //! and carry their placement even when the source needs several lines.
 
@@ -27,6 +27,7 @@ use crate::{
 };
 
 mod asl;
+mod asm68k;
 mod gnu;
 mod m68k;
 
@@ -36,6 +37,7 @@ pub enum Dialect {
     Z80Std,
     AslM68k,
     AslZ80,
+    Asm68k,
     GnuM68k,
     GnuSh2,
 }
@@ -72,8 +74,6 @@ struct Syntax {
     /// Big-endian units for aligned typed data.
     word: Option<Data>,
     long: Option<Data>,
-    /// `long` is an error at an offset that is not a multiple of four.
-    aligned_long: bool,
     /// Write literal code as words where it is aligned.
     code_words: bool,
     /// Longest unit the target address space holds.
@@ -93,7 +93,6 @@ const MOT: Syntax = Syntax {
     byte: Data::new("dc.b", "$", ""),
     word: Some(Data::new("dc.w", "$", "")),
     long: Some(Data::new("dc.l", "$", "")),
-    aligned_long: false,
     code_words: false,
     max_image: None,
     encode: |row| {
@@ -119,7 +118,6 @@ const STD: Syntax = Syntax {
     byte: Data::new("db", "0x", ""),
     word: None,
     long: None,
-    aligned_long: false,
     code_words: false,
     max_image: None,
     encode: |row| {
@@ -135,11 +133,12 @@ const STD: Syntax = Syntax {
 };
 
 impl Dialect {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::M68kMot,
         Self::Z80Std,
         Self::AslM68k,
         Self::AslZ80,
+        Self::Asm68k,
         Self::GnuM68k,
         Self::GnuSh2,
     ];
@@ -150,6 +149,7 @@ impl Dialect {
             Self::Z80Std => &STD,
             Self::AslM68k => &asl::M68K,
             Self::AslZ80 => &asl::Z80,
+            Self::Asm68k => &asm68k::M68K,
             Self::GnuM68k => &gnu::M68K,
             Self::GnuSh2 => &gnu::SH2,
         }
@@ -386,11 +386,7 @@ fn directive(out: &mut String, syntax: &Syntax, span: &PlacedSpan, at: u64, byte
         at & 1 == 0 && bytes.len() % width == 0 && (at - span.start()) % width as u64 == 0
     };
     let (unit, width) = match (span.data_type(), syntax.word, syntax.long) {
-        (Some(DataType::Long), _, Some(long))
-            if fits(4) && (!syntax.aligned_long || at % 4 == 0) =>
-        {
-            (long, 4)
-        }
+        (Some(DataType::Long), _, Some(long)) if fits(4) => (long, 4),
         (Some(DataType::Word), Some(word), _) if fits(2) => (word, 2),
         (_, Some(word), _) if syntax.code_words && span.kind() == SpanKind::Code && fits(2) => {
             (word, 2)

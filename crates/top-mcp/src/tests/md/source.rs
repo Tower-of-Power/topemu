@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Mega Drive family units through `disasm.export`, all from synthetic
 //! programs. Every unit is rebuilt from its vasm source, checked against the
-//! manifest digests, and compared with its AS and GNU `as` source statement by
-//! statement.
+//! manifest digests, and compared with its AS, ASM68K and GNU `as` sources
+//! statement by statement.
 
 use std::{
+    collections::BTreeSet,
     fs,
     io::ErrorKind,
     path::Path,
@@ -47,16 +48,24 @@ fn import(server: &mut Server, cpu: &str, address: u32, input: &str) {
     call(server, "symbols.load", load).unwrap();
 }
 
+const ASM68K_HEADER: &str = "    opt ae-,op-,os-,ow-,oz-,oaq-,osq-,omq-\n    org 0\n";
 const GNU_HEADER: &str = "    .arch 68000\n    .text\n    .org 0\n";
 const SH2_HEADER: &str = "    .big\n    .text\n    .org 0\n";
+
+const fn asl_dialect(cpu: Cpu) -> &'static str {
+    match cpu {
+        Cpu::M68k => "asl_68000",
+        _ => "asl_z80",
+    }
+}
 
 fn request(cpu: Cpu, format: &str, filter: &Value) -> Value {
     let dialect = match (cpu, format) {
         (Cpu::M68k, "vasm") => "vasmm68k_mot",
         (_, "vasm") => "vasmz80_std",
+        (_, "asm68k") => "asm68k_68000",
         (_, "gnu_as") => "m68k_elf_as",
-        (Cpu::M68k, _) => "asl_68000",
-        _ => "asl_z80",
+        _ => asl_dialect(cpu),
     };
     json!({"version":2, "format":format, "dialect":dialect, "filter":filter})
 }
@@ -156,8 +165,9 @@ fn vasm_bytes(cpu: Cpu, source: &str) -> Vec<u8> {
     bytes
 }
 
-/// The instructions of the fixtures in AS syntax with their encodings, taken
-/// from AS and not from our decoder. `x` and `y` stand for hexadecimal digits.
+/// The instructions of the fixtures with their encodings, taken from AS and
+/// not from our decoder. `x` and `y` stand for hexadecimal digits. ASM68K
+/// spells all of these the same way.
 #[rustfmt::skip]
 const M68K_STATEMENTS: [(&str, &str); 19] = [
     ("NOP", "4E71"),
@@ -276,18 +286,14 @@ fn encoding(table: &[(&str, &str)], line: &str) -> Vec<u8> {
 /// Every statement must stand for the captured bytes at its place, operands
 /// and widths included, even where the assembler is not installed.
 fn check(dialect: &str, source: &str, bytes: &[u8]) {
-    let (header, comment, table) = match dialect {
-        "m68k_elf_as" => (GNU_HEADER, '|', &GNU_STATEMENTS[..]),
-        "sh_elf_as" => (SH2_HEADER, '!', &SH2_STATEMENTS[..]),
-        "asl_68000" => (
-            "    cpu 68000\n    supmode on\n    padding off\n    org 0\n",
-            ';',
-            &M68K_STATEMENTS[..],
-        ),
-        _ => ("    cpu z80\n    org 0\n", ';', &Z80_STATEMENTS[..]),
+    let (comment, table) = match dialect {
+        "m68k_elf_as" => ('|', &GNU_STATEMENTS[..]),
+        "sh_elf_as" => ('!', &SH2_STATEMENTS[..]),
+        "asl_z80" => (';', &Z80_STATEMENTS[..]),
+        _ => (';', &M68K_STATEMENTS[..]),
     };
     let mut at = 0;
-    for line in source.strip_prefix(header).unwrap().lines() {
+    for line in body(dialect, source).lines() {
         let line = statement(line, comment);
         if line.is_empty() {
             continue;
@@ -298,7 +304,9 @@ fn check(dialect: &str, source: &str, bytes: &[u8]) {
         }
         let (name, fields) = line.split_once(' ').unwrap_or((line, ""));
         let value = match name {
-            "db" | "dc.b" | "dc.w" | "dc.l" | ".byte" | ".word" | ".long" => literal(fields),
+            "db" | "dc.b" | "dc.w" | "dc.l" | ".byte" | ".word" | ".long" | ".uaword" => {
+                literal(fields)
+            }
             _ if dialect.ends_with("_elf_as") => {
                 assert!(!line.contains('$'), "{line}");
                 encoding(table, &line.replace("0x", "$"))
@@ -310,6 +318,19 @@ fn check(dialect: &str, source: &str, bytes: &[u8]) {
         at = end;
     }
     assert_eq!(at, bytes.len());
+}
+
+/// The source without the header of its dialect.
+fn body<'a>(dialect: &str, source: &'a str) -> &'a str {
+    let header = match dialect {
+        "m68k_elf_as" => GNU_HEADER,
+        "sh_elf_as" => SH2_HEADER,
+        "asm68k_68000" => ASM68K_HEADER,
+        "asl_68000" => "    cpu 68000\n    supmode on\n    padding off\n    org 0\n",
+        "asl_z80" => "    cpu z80\n    org 0\n",
+        _ => panic!("no header for {dialect}"),
+    };
+    source.strip_prefix(header).unwrap()
 }
 
 /// Run one assembler step. False means that the program is not installed.
@@ -340,9 +361,17 @@ fn assemble_asl(dir: &Path, expected: &[u8]) {
     }
 }
 
+fn assemble_asm68k(dir: &Path, expected: &[u8]) {
+    let args = ["-w", "-i", "unit.s", "-o", "unit.bin"];
+    if run(dir, "clownassembler", &args) {
+        let binary = fs::read(dir.join("unit.bin")).unwrap();
+        assert!(binary == expected, "clownassembler changed the unit");
+    }
+}
+
 fn assemble_gnu(dir: &Path, dialect: &str, expected: &[u8]) {
     let (installed, flags): (&[&str], &[&str]) = if dialect == "sh_elf_as" {
-        (&["sh-elf-"], &["-big", "-isa=sh2"])
+        (&["sh-elf-"], &["-big", "-isa=sh2", "--fatal-warnings"])
     } else {
         (&["m68k-elf-", "m68k-linux-gnu-"], &["-m68000"])
     };
@@ -371,21 +400,32 @@ fn gnu_unit(server: &mut Server, args: Value, manifest: &Value, bytes: &[u8]) ->
     gnu
 }
 
-/// Export one unit in every format and return its AS source.
-fn unit(server: &mut Server, cpu: Cpu, filter: &Value) -> String {
-    let manifest = placements(server, filter);
-    let (vasm, _) = source(server, request(cpu, "vasm", filter), &manifest);
+/// The bytes that the vasm source stands for, checked against the manifest.
+fn unit_bytes(server: &mut Server, cpu: Cpu, filter: &Value, manifest: &Value) -> Vec<u8> {
+    let (vasm, _) = source(server, request(cpu, "vasm", filter), manifest);
     let bytes = vasm_bytes(cpu, &vasm);
     let digests = Digests::compute(&bytes);
     assert_eq!(manifest["digests"]["sha256"], sha256_hex(&digests.sha256));
     assert_eq!(manifest["digests"]["crc32"], crc32_hex(digests.crc32));
     assert_eq!(manifest["store"]["byte_len"], bytes.len().to_string());
-    let args = request(cpu, "asl", filter);
-    let dialect = args["dialect"].as_str().unwrap().to_owned();
-    let (asl, scratch) = source(server, args, &manifest);
-    check(&dialect, &asl, &bytes);
+    bytes
+}
+
+/// Export one unit in every format and return its AS source. The statements of
+/// these fixtures have the same text in ASM68K.
+fn unit(server: &mut Server, cpu: Cpu, filter: &Value) -> String {
+    let manifest = placements(server, filter);
+    let bytes = unit_bytes(server, cpu, filter, &manifest);
+    let (asl, scratch) = source(server, request(cpu, "asl", filter), &manifest);
+    check(asl_dialect(cpu), &asl, &bytes);
     assemble_asl(&scratch.0, &bytes);
     if cpu == Cpu::M68k {
+        let (asm68k, scratch) = source(server, request(cpu, "asm68k", filter), &manifest);
+        assert!(
+            body("asm68k_68000", &asm68k) == body(asl_dialect(cpu), &asl),
+            "ASM68K and AS statements differ"
+        );
+        assemble_asm68k(&scratch.0, &bytes);
         gnu_unit(server, request(cpu, "gnu_as", filter), &manifest, &bytes);
     }
     asl
@@ -395,10 +435,7 @@ fn unit(server: &mut Server, cpu: Cpu, filter: &Value) -> String {
 fn gnu(server: &mut Server, args: Value) -> String {
     let filter = args["filter"].clone();
     let manifest = placements(server, &filter);
-    let (vasm, _) = source(server, request(Cpu::M68k, "vasm", &filter), &manifest);
-    let bytes = vasm_bytes(Cpu::M68k, &vasm);
-    let digests = Digests::compute(&bytes);
-    assert_eq!(manifest["digests"]["sha256"], sha256_hex(&digests.sha256));
+    let bytes = unit_bytes(server, Cpu::M68k, &filter, &manifest);
     gnu_unit(server, args, &manifest, &bytes)
 }
 
@@ -459,7 +496,19 @@ fn linear_cartridge_code_and_names_assemble_without_moving_the_cut() {
         ),
         (
             json!({"version":2, "format":"layout", "dialect":"asl_z80", "filter":filter}),
-            "dialect requires format vasm, asl or gnu_as.",
+            "dialect requires format vasm, asl, asm68k or gnu_as.",
+        ),
+        (
+            json!({"version":2, "format":"asm68k", "filter":filter}),
+            "asm68k requires dialect asm68k_68000.",
+        ),
+        (
+            json!({"version":2, "format":"asm68k", "dialect":"asl_68000", "filter":filter}),
+            "asm68k requires dialect asm68k_68000.",
+        ),
+        (
+            json!({"version":2, "format":"asl", "dialect":"asm68k_68000", "filter":filter}),
+            "asl requires dialect asl_68000 or asl_z80.",
         ),
         (
             json!({"version":2, "format":"gnu_as", "filter":filter}),
@@ -472,6 +521,102 @@ fn linear_cartridge_code_and_names_assemble_without_moving_the_cut() {
     ] {
         let error = call(&mut server, "disasm.export", bad).unwrap_err();
         assert_eq!(error, expected);
+    }
+}
+
+#[test]
+fn asm68k_spells_displacements_and_keeps_its_own_literals() {
+    let mut server = captured("forms");
+    let filter = json!({"store":2});
+    let manifest = placements(&mut server, &filter);
+    let bytes = unit_bytes(&mut server, Cpu::M68k, &filter, &manifest);
+    let mut args = request(Cpu::M68k, "asm68k", &filter);
+    let (text, scratch) = source(&mut server, args.clone(), &manifest);
+    assert!(text.starts_with(ASM68K_HEADER));
+    let expected = [
+        "L00000100_0_MAIN_PC_000100:",
+        "    LEA $00FF0100.L,A0",
+        "    MOVE.W #$8000,4(A0)",
+        "    MOVE.W 4(A0),D1",
+        "    dc.w $3028,$0000 ; MOVE.W (0,A0),D0",
+        "    dc.w $D27C,$0001 ; ADD.W #$0001,D1",
+        "    ADDI.W #$0001,D1",
+        "    MOVE.W D1,-2(A0)",
+        "    MOVE.W #$FFFF,$FFFFFF00.W",
+        "    MOVEM.L D0-D1,-(A7)",
+        "    MOVEM.L (A7)+,D0-D1",
+        "    LSL.W #2,D1",
+        "    STOP #$2700\n",
+    ]
+    .join("\n");
+    assert!(text.contains(&expected), "{text}");
+    assemble_asm68k(&scratch.0, &bytes);
+
+    let page = call(&mut server, "disasm.export", args.clone()).unwrap();
+    let losses: Vec<_> = page["losses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|loss| loss["reason"] != "unclassified")
+        .map(|loss| (&loss["reason"], &loss["start"], &loss["end"]))
+        .collect();
+    let reason = json!("unverified_encoding");
+    let (start, middle, end) = (json!("272"), json!("276"), json!("280"));
+    assert_eq!(
+        losses,
+        [(&reason, &start, &middle), (&reason, &middle, &end)]
+    );
+
+    args["limit"] = 3.into();
+    let (pages, _) = joined(&mut server, args);
+    assert_eq!(pages, text);
+    let (again, _) = source(
+        &mut captured("forms"),
+        request(Cpu::M68k, "asm68k", &filter),
+        &manifest,
+    );
+    assert_eq!(again, text);
+}
+
+/// Code of another CPU has no 68000 statement, only bytes and a loss.
+fn assert_foreign_code_is_literal(server: &mut Server, store: u8, code: &str) {
+    let filter = json!({"store":store});
+    unit(server, Cpu::M68k, &filter);
+    let mut args = request(Cpu::M68k, "asm68k", &filter);
+    args["limit"] = 1024.into();
+    let page = call(server, "disasm.export", args).unwrap();
+    assert!(page["page"].get("next").is_none());
+    let text = page["source"].as_str().unwrap();
+    assert!(text.contains(code), "{text}");
+    for line in text.strip_prefix(ASM68K_HEADER).unwrap().lines() {
+        let line = statement(line, ';');
+        assert!(
+            line.is_empty() || line.ends_with(':') || line.starts_with("dc."),
+            "{line}"
+        );
+    }
+    let at = |value: &Value| value.as_str().unwrap().parse::<u64>().unwrap();
+    let foreign: u64 = page["losses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|loss| loss["reason"] == "unmatched_producer")
+        .map(|loss| at(&loss["end"]) - at(&loss["start"]))
+        .sum();
+    assert!(foreign > 0);
+    assert_eq!(foreign, at(&page["totals"]["code_bytes"]));
+}
+
+#[test]
+fn asm68k_keeps_z80_and_sh2_code_literal() {
+    let mut server = captured("units");
+    // LD A,($0009) / LD ($1000),A / JP $2009
+    let driver = "dc.b $3A,$09,$00,$32,$00,$10,$C3,$09,$20 ; unmatched producer";
+    assert_foreign_code_is_literal(&mut server, 4, driver);
+    let mut server = captured_mars("edges");
+    // Both boot ROMs start with MOV #$20,R1.
+    for store in [14, 15] {
+        assert_foreign_code_is_literal(&mut server, store, "dc.w $E120");
     }
 }
 
@@ -855,9 +1000,9 @@ fn sh2_source_pages_join_and_keep_pc_relative_loads_literal() {
     assert_has(
         &boot,
         &[
-            "_MASTER_PC_000010:\n    .word 0xD10F ! mov.l @(60,pc),r1\n    mov #11,r0\n    \
+            "_MASTER_PC_000010:\n    .uaword 0xD112 ! mov.l @(72,pc),r1\n    mov #11,r0\n    \
              mov.w r0,@(2,r1)\n",
-            "    .word 0x9214 ! mov.w @(40,pc),r2\n    mov.w r2,@r1\n    jsr @r1\n    nop\n",
+            "    .uaword 0x921A ! mov.w @(52,pc),r2\n    mov.w r2,@r1\n    jsr @r1\n    nop\n",
             "    sleep\n",
         ],
     );
@@ -887,7 +1032,7 @@ fn cartridge_source_separates_the_68000_and_both_sh2s() {
     assert_has(
         &program,
         &[
-            "_MAIN_PC_000200:\n    .word 0x33FC,",
+            "_MAIN_PC_000200:\n    .uaword 0x33FC,",
             " ! unmatched producer\n",
             &format!("{master}mov #3,r3\n    rts\n    nop\n"),
             &format!("{slave}mov #4,r3\n    rts\n    nop\n"),
@@ -919,6 +1064,100 @@ fn cartridge_source_separates_the_68000_and_both_sh2s() {
     assert_has(&driver, &["_SOUND_PC_000000:\n    ."]);
     let first = ("0".to_owned(), "unmatched_producer".to_owned());
     assert_eq!(losses(&mut server, &sound)[0], first);
+}
+
+/// The addresses at which one CPU ran the instruction at a physical offset.
+fn executed_at(server: &mut Server, store: u8, producer: u8, start: u32) -> Vec<u32> {
+    let filter = json!({
+        "store":store, "producer":producer,
+        "start":start.to_string(), "end":(start + 1).to_string(),
+    });
+    let cdl = call(server, "cdl.get", json!({"version":2, "filter":filter})).unwrap();
+    let ranges = cdl["ranges"].as_array().unwrap();
+    let pcs: BTreeSet<u32> = ranges
+        .iter()
+        .filter(|range| range["kind"] == "opcode")
+        .map(|range| range["location"]["logical"]["index"].as_str().unwrap())
+        .map(|index| index.parse().unwrap())
+        .collect();
+    pcs.into_iter().collect()
+}
+
+/// The kinds and first PCs of the spans that hold a routine of six bytes.
+fn routine_spans(manifest: &Value, start: u32) -> Vec<(&str, Option<u32>)> {
+    let at = |value: &Value| value.as_str().unwrap().parse::<u32>().unwrap();
+    let spans = manifest["spans"].as_array().unwrap();
+    spans
+        .iter()
+        .filter(|span| at(&span["start"]) < start + 6 && start < at(&span["end"]))
+        .map(|span| {
+            let pc = span.get("logical_start").filter(|pc| !pc.is_null());
+            (span["kind"].as_str().unwrap(), pc.map(at))
+        })
+        .collect()
+}
+
+#[test]
+fn cartridge_routines_with_two_cpus_or_two_addresses_are_raw() {
+    const CACHED: u32 = 0x0200_0000;
+    const THROUGH: u32 = 0x2200_0000;
+    // The views through which the Master and the Slave ran each routine.
+    const RUNS: [(u32, [&[u32]; 2]); 5] = [
+        (0, [&[CACHED], &[]]),
+        (8, [&[], &[CACHED]]),
+        (16, [&[CACHED], &[CACHED]]),
+        (24, [&[CACHED, THROUGH], &[]]),
+        (32, [&[], &[CACHED, THROUGH]]),
+    ];
+    let mut server = captured_mars("sdram");
+    let (_, routines) = mars::sdram_cartridge();
+    for (offset, views) in RUNS {
+        let start = routines + offset;
+        for (producer, views) in [3, 4].into_iter().zip(views) {
+            let expected: Vec<_> = views.iter().map(|view| view + start).collect();
+            assert_eq!(executed_at(&mut server, 2, producer, start), expected);
+        }
+    }
+
+    // Also with the only CPU that ran the routine selected.
+    for producer in [None, Some(3), Some(4)] {
+        let mut filter = json!({"store":2});
+        if let Some(producer) = producer {
+            filter["producer"] = producer.into();
+        }
+        let manifest = placements(&mut server, &filter);
+        for (offset, owner) in [(0, 3), (8, 4)] {
+            if producer.is_none_or(|id| id == owner) {
+                let start = routines + offset;
+                let code = [("code", Some(CACHED + start))];
+                assert_eq!(routine_spans(&manifest, start), code);
+            }
+        }
+        for offset in [16, 24, 32] {
+            let spans = routine_spans(&manifest, routines + offset);
+            assert!(!spans.is_empty());
+            assert!(spans.iter().all(|span| *span == ("raw_fallback", None)));
+        }
+        let source = sh2(&mut server, &filter);
+        assert_has(
+            &source,
+            &[
+                "0xE3,0x05,0x00,0x0B,0x00,0x09",
+                "0xE3,0x06,0x00,0x0B,0x00,0x09",
+                "0xE3,0x07,0x00,0x0B,0x00,0x09",
+            ],
+        );
+        for (cpu, offset) in [("MASTER", 24), ("SLAVE", 32)] {
+            let label = format!(
+                "_{cpu}_PC_{:06X}:\n    .byte 0xE3,",
+                THROUGH + routines + offset
+            );
+            assert_has(&source, &[&label]);
+        }
+        for code in ["mov #5,r3", "mov #6,r3", "mov #7,r3"] {
+            assert!(!source.contains(code), "{code}");
+        }
+    }
 }
 
 #[test]
@@ -971,20 +1210,23 @@ fn integrity_mode_refuses_an_active_capture() {
         .unwrap();
     session.evidence.publish(Some(frozen));
 
-    let args = request(Cpu::M68k, "asl", &json!({"store":2}));
-    let gnu = request(Cpu::M68k, "gnu_as", &json!({"store":2}));
-    let sh2 = sh2_request(&json!({"store":2}));
-    let layout = json!({"version":2, "format":"layout", "filter":{"store":2}});
+    let filter = json!({"store":2});
+    let layout = json!({"version":2, "format":"layout", "filter":filter});
     call(&mut server, "disasm.export", layout.clone()).unwrap();
-    let page = call(&mut server, "disasm.export", args.clone()).unwrap();
-    let text = page["source"].as_str().unwrap();
-    assert!(text.starts_with("    cpu 68000\n"));
-    let page = call(&mut server, "disasm.export", gnu.clone()).unwrap();
-    assert!(page["source"].as_str().unwrap().starts_with(GNU_HEADER));
-    let page = call(&mut server, "disasm.export", sh2.clone()).unwrap();
-    assert!(page["source"].as_str().unwrap().starts_with(SH2_HEADER));
+    let mut requests = vec![layout];
+    for args in [
+        request(Cpu::M68k, "asl", &filter),
+        request(Cpu::M68k, "asm68k", &filter),
+        request(Cpu::M68k, "gnu_as", &filter),
+        sh2_request(&filter),
+    ] {
+        let page = call(&mut server, "disasm.export", args.clone()).unwrap();
+        let dialect = args["dialect"].as_str().unwrap();
+        body(dialect, page["source"].as_str().unwrap());
+        requests.push(args);
+    }
     core.set_integrity_mode(true).unwrap();
-    for args in [args, gnu, sh2, layout] {
+    for args in requests {
         let error = call(&mut server, "disasm.export", args).unwrap_err();
         assert_eq!(error, "The session refused the operation.");
     }

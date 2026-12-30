@@ -127,6 +127,23 @@ fn table_code(rom: &mut Vec<u8>) {
     rom[0x9245] = 0x56;
 }
 
+/// Encodings that ASM68K and AS spell or keep literal in different ways.
+fn forms_code(rom: &mut Vec<u8>) {
+    fixture::emit(
+        rom,
+        &[
+            0x41f9, 0xff, 0x0100, // LEA $ff0100,A0
+            0x317c, 0x8000, 4, 0x3228, 4, // MOVE.W #$8000,4(A0) / MOVE.W 4(A0),D1
+            0x3028, 0, // MOVE.W 0(A0),D0 with its extension word
+            0xd27c, 1, 0x0641, 1, // ADD.W #1,D1 / ADDI.W #1,D1
+            0x3141, 0xfffe, // MOVE.W D1,-2(A0)
+            0x31fc, 0xffff, 0xff00, // MOVE.W #$ffff,$ffffff00.W
+            0x48e7, 0xc000, 0x4cdf, 3, // Push and pop D0-D1.
+            0xe549, 0x4e72, 0x2700, // LSL.W #2,D1 / STOP
+        ],
+    );
+}
+
 fn gen_coverage(rom: &mut Vec<u8>) {
     // A word at the end of Work RAM, one byte on the odd SRAM
     // lane, then a RAM upload whose first opcode reads its last byte.
@@ -196,6 +213,8 @@ impl Opener for DriverOpener {
             );
             rom.resize(0x120, 0);
             fixture::emit(&mut rom, &[0x4e75, 0x4e71, 0x4e71]);
+        } else if request.path == std::path::Path::new("forms") {
+            forms_code(&mut rom);
         } else if request.path == std::path::Path::new("gen") {
             gen_coverage(&mut rom);
         } else if request.path == std::path::Path::new("compressed") {
