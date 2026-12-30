@@ -12,6 +12,8 @@ library-row-no-boot-header = No boot header.
 jaguar-executable = { $format } executable
 # Context: Notice when a game starts, shown for a few seconds. Room: ~100 characters.
 shell-notice-jag-open-boot = This cartridge file has no boot header, so the TopEmu boot ROM started it.
+# Context: Notice when a game starts, shown for a few seconds. Room: ~100 characters.
+shell-notice-jag-no-boot-rom = No Jaguar boot ROM was found, so the TopEmu boot ROM started this cartridge.
 # Context: Launch-failure reason: a program file (ABS, COFF or JagServer) without a development boot ROM. $newer and $older each name a boot ROM and the start of its SHA-1, $folder is a path. Room: a paragraph.
 jaguar-need-development-boot = This is a Jaguar program file, not a cartridge. It only starts from a development console's boot ROM, and none was found. Put { $newer } or { $older } in the BIOS folder: { $folder }. The boot ROM of a normal console cannot start it.
 

@@ -711,8 +711,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if staged.a5200_bios_fallback() {
             self.notify(top_i18n::t!("shell-notice-a5200-open-bios"), 7.);
         }
-        if staged.jag_boot_fallback() {
-            self.notify(top_i18n::t!("shell-notice-jag-open-boot"), 7.);
+        if let Some(fallback) = staged.jag_boot_fallback() {
+            self.notify(fallback.notice(), 7.);
         }
         let pce_saves = staged.pce_saves();
         let ereader = staged.gba_ereader();

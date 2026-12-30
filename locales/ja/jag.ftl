@@ -12,6 +12,8 @@ library-row-no-boot-header = ブートヘッダーなし。
 jaguar-executable = { $format } 実行ファイル
 # Context: Notice when a game starts, shown for a few seconds. Room: ~100 characters.
 shell-notice-jag-open-boot = このカートリッジファイルにはブートヘッダーがないため、TopEmu のブートROMで起動しました。
+# Context: Notice when a game starts, shown for a few seconds. Room: ~100 characters.
+shell-notice-jag-no-boot-rom = Jaguar のブートROMが見つからないため、このカートリッジを TopEmu のブートROMで起動しました。
 # Context: Launch-failure reason: a program file (ABS, COFF or JagServer) without a development boot ROM. $newer and $older each name a boot ROM and the start of its SHA-1, $folder is a path. Room: a paragraph.
 jaguar-need-development-boot = これは Jaguar のプログラムファイルで、カートリッジではありません。開発用本体のブートROMでしか起動できませんが、見つかりませんでした。{ $newer } または { $older } を BIOS フォルダー（{ $folder }）に入れてください。通常の本体のブートROMでは起動できません。
 

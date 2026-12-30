@@ -3231,9 +3231,12 @@ impl Staged {
         }
     }
 
-    /// The TopEmu boot ROM starts a Jaguar image that no ROM at hand can.
-    pub(crate) fn jag_boot_fallback(&self) -> bool {
-        matches!(&self.launch, Launch::Jag(start) if start.boot_fallback())
+    /// Why the TopEmu boot ROM starts a Jaguar cartridge without being asked for.
+    pub(crate) fn jag_boot_fallback(&self) -> Option<jag::BootFallback> {
+        match &self.launch {
+            Launch::Jag(start) => start.boot_fallback(),
+            _ => None,
+        }
     }
 
     pub(crate) fn a5200_bios_fallback(&self) -> bool {

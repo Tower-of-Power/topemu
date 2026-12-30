@@ -12,6 +12,8 @@ library-row-no-boot-header = Sin cabecera de arranque.
 jaguar-executable = Ejecutable { $format }
 # Context: Notice when a game starts, shown for a few seconds. Room: ~100 characters.
 shell-notice-jag-open-boot = Este archivo de cartucho no tiene cabecera de arranque, así que lo inició la ROM de arranque de TopEmu.
+# Context: Notice when a game starts, shown for a few seconds. Room: ~100 characters.
+shell-notice-jag-no-boot-rom = No se encontró ninguna ROM de arranque de Jaguar, así que la de TopEmu inició este cartucho.
 # Context: Launch-failure reason: a program file (ABS, COFF or JagServer) without a development boot ROM. $newer and $older each name a boot ROM and the start of its SHA-1, $folder is a path. Room: a paragraph.
 jaguar-need-development-boot = Este archivo es un programa de Jaguar, no un cartucho. Solo arranca con la ROM de arranque de una consola de desarrollo y no se encontró ninguna. Pon { $newer } o { $older } en la carpeta de BIOS: { $folder }. La ROM de arranque de una consola normal no puede iniciarlo.
 

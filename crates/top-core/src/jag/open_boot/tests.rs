@@ -2,7 +2,7 @@
 //! Deterministic media-free tests for the TopEmu open Jaguar boot ROM
 //! (`firmware/jag-open`), verifying catalogue identity and the full hardware
 //! hand-over contract in `docs/specs/jag/cartridge-handoff.md` and
-//! `docs/specs/jag/open-rom.md`.
+//! `firmware/jag-open/README.md`.
 
 use alloc::{format, sync::Arc, vec};
 use core::num::NonZeroU64;
