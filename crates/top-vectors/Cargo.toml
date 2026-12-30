@@ -23,6 +23,8 @@ top-psg = { path = "../top-psg" }
 top-sm83 = { path = "../top-sm83" }
 
 [dev-dependencies]
+top-adsp21xx = { path = "../top-adsp21xx" }
+top-dcs = { path = "../top-dcs" }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 top-v30mz = { path = "../top-v30mz" }
 top-tlcs900 = { path = "../top-tlcs900" }

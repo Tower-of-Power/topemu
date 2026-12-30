@@ -9,6 +9,11 @@
 //! receive a tightly packed RGBA8 [`ReadbackFrame`]. Host GPU state never enters
 //! `top-core` or `top-state` savestates.
 //!
+//! The optional parallel path partitions the serial `run_tile_pass` model
+//! by output rows. Tile passes read immutable inputs and earlier values of
+//! the same pixel only. Each worker therefore runs all overlapping passes
+//! in order. Immediate draws and the default single worker stay serial.
+//!
 //! ## Conventions
 //!
 //! - **Coordinates:** screen-space pixels with `(0, 0)` at top-left, `+X` right,
@@ -738,7 +743,7 @@ pub struct MipmapParams3d {
 
 /// Read-only texture binding table queried by [`SoftwareFallbackBackend`] when
 /// a [`DrawCommand`] references `texture_id: Some(id)`.
-pub trait TextureBindingLookup {
+pub trait TextureBindingLookup: Sync {
     /// Resolve `texture_id` to an immutable RGBA8 texture and sampler descriptor.
     fn lookup_texture(&self, texture_id: u64) -> Option<BoundTextureRef<'_>>;
 
@@ -2088,6 +2093,7 @@ impl MetalBackendPlan {
 /// or missing fog lookup tables) rather than silently dropping them.
 #[derive(Clone, Copy, Debug)]
 pub struct SoftwareFallbackBackend {
+    tile_workers: usize,
     max_scale: InternalScale,
     max_target_dim: u32,
 }
@@ -2100,9 +2106,18 @@ impl SoftwareFallbackBackend {
     #[must_use]
     pub const fn new(max_scale: InternalScale, max_target_dim: u32) -> Self {
         Self {
+            tile_workers: 1,
             max_scale,
             max_target_dim,
         }
+    }
+
+    /// Split tile passes among up to 64 workers including the calling thread.
+    /// One (the default) and zero both select serial execution.
+    #[must_use]
+    pub fn with_tile_workers(mut self, workers: usize) -> Self {
+        self.tile_workers = workers.clamp(1, 64);
+        self
     }
 
     /// Execute `list` with an optional texture binding table and synchronously
@@ -2132,12 +2147,13 @@ impl SoftwareFallbackBackend {
             height,
             scale_factor: list.target().scale.factor(),
             scale: f64::from(list.target().scale.factor()),
+            first_row: 0,
             perspective_color: textures.is_some() || !list.tile_passes().is_empty(),
         };
         if list.tile_passes().is_empty() {
             execute_immediate(&ctx)
         } else {
-            execute_tile_passes(&ctx)
+            execute_tile_passes(&ctx, self.tile_workers)
         }
     }
 
@@ -2216,6 +2232,7 @@ fn validate_texture_id(
 impl Default for SoftwareFallbackBackend {
     fn default() -> Self {
         Self {
+            tile_workers: 1,
             max_scale: InternalScale(InternalScale::MAX),
             max_target_dim: Self::DEFAULT_MAX_TARGET_DIM,
         }
@@ -2327,7 +2344,9 @@ impl GpuDraw3dBackend for MetalFallbackBridge {
     }
 }
 
+#[derive(Clone, Copy)]
 struct RenderCtx<'a> {
+    first_row: u32,
     list: &'a DrawList,
     textures: Option<&'a dyn TextureBindingLookup>,
     width: u32,
@@ -2494,9 +2513,39 @@ fn execute_immediate_opaque_or_pt(ctx: &RenderCtx<'_>, cmd_idx: usize, bufs: &mu
     }
 }
 
-fn execute_tile_passes(ctx: &RenderCtx<'_>) -> Result<ReadbackFrame, Draw3dError> {
+// Each pixel depends only on earlier passes at the same coordinate. A band
+// owns all four buffers for its rows and visits overlapping/continuation
+// passes in submission order. Only storage indices are local to the band.
+// Sampling, edges and interpolation always use absolute pixel coordinates.
+fn execute_tile_passes(ctx: &RenderCtx<'_>, workers: usize) -> Result<ReadbackFrame, Draw3dError> {
     let mut frame = ReadbackFrame::filled(ctx.width, ctx.height, ctx.list.clear_color())?;
-    let pixel_count = frame.rgba8.len() / 4;
+    let workers = workers.min(ctx.height as usize);
+    if workers == 1 {
+        render_band(ctx, ctx.height, &mut frame.rgba8);
+    } else {
+        std::thread::scope(|scope| {
+            let mut remaining = frame.rgba8.as_mut_slice();
+            let mut first_row = 0;
+            for i in 1..=workers {
+                let end = u32::try_from(ctx.height as usize * i / workers).unwrap_or(ctx.height);
+                let bytes = (end - first_row) as usize * ctx.width as usize * 4;
+                let (pixels, rest) = remaining.split_at_mut(bytes);
+                remaining = rest;
+                let band = RenderCtx { first_row, ..*ctx };
+                if i == workers {
+                    render_band(&band, end, pixels);
+                } else {
+                    scope.spawn(move || render_band(&band, end, pixels));
+                }
+                first_row = end;
+            }
+        });
+    }
+    Ok(frame)
+}
+
+fn render_band(ctx: &RenderCtx<'_>, end: u32, pixels: &mut [u8]) {
+    let pixel_count = pixels.len() / 4;
     let mut bufs = FrameBuffers {
         primary: vec![[0, 0, 0, 0]; pixel_count],
         secondary: vec![[0, 0, 0, 0]; pixel_count],
@@ -2505,18 +2554,21 @@ fn execute_tile_passes(ctx: &RenderCtx<'_>) -> Result<ReadbackFrame, Draw3dError
     };
 
     for &tile_pass in ctx.list.tile_passes() {
-        run_tile_pass(ctx, tile_pass, &mut bufs, &mut frame);
+        let clip = ctx.command_clip(Some(tile_pass.clip));
+        let clip = (clip.0, clip.1.max(ctx.first_row), clip.2, clip.3.min(end));
+        if clip.1 < clip.3 {
+            run_tile_pass(ctx, tile_pass, clip, &mut bufs, pixels);
+        }
     }
-    Ok(frame)
 }
 
 fn run_tile_pass(
     ctx: &RenderCtx<'_>,
     tile_pass: TilePassDesc,
+    tile_clip: (u32, u32, u32, u32),
     bufs: &mut FrameBuffers,
-    frame: &mut ReadbackFrame,
+    frame: &mut [u8],
 ) {
-    let tile_clip = ctx.command_clip(Some(tile_pass.clip));
     let (x0, y0, x1, y1) = tile_clip;
     if x1 <= x0 || y1 <= y0 {
         return;
@@ -2568,7 +2620,7 @@ fn run_tile_pass(
         eval_modifier_volumes(ctx, &opaque_mod_cmds, tile_clip, |local_idx| {
             let lx = local_idx % tw;
             let ly = local_idx / tw;
-            let global_idx = ((y0 as usize) + ly) * stride + (x0 as usize) + lx;
+            let global_idx = ((y0 - ctx.first_row) as usize + ly) * stride + (x0 as usize) + lx;
             Some(bufs.depth[global_idx])
         })
     };
@@ -2595,23 +2647,23 @@ fn run_tile_pass(
     }
 
     if tile_pass.flush {
-        flush_tile_primary(ctx.width, tile_clip, &bufs.primary, frame);
+        flush_tile_primary(ctx, tile_clip, &bufs.primary, frame);
     }
 }
 
 fn flush_tile_primary(
-    width: u32,
+    ctx: &RenderCtx<'_>,
     tile_clip: (u32, u32, u32, u32),
     primary: &[[u8; 4]],
-    frame: &mut ReadbackFrame,
+    frame: &mut [u8],
 ) {
     let (x0, y0, x1, y1) = tile_clip;
-    let stride = width as usize;
+    let stride = ctx.width as usize;
     for py in y0..y1 {
         for px in x0..x1 {
-            let global_idx = (py as usize) * stride + (px as usize);
+            let global_idx = (py - ctx.first_row) as usize * stride + (px as usize);
             let byte_idx = global_idx * 4;
-            frame.rgba8[byte_idx..byte_idx + 4].copy_from_slice(&primary[global_idx]);
+            frame[byte_idx..byte_idx + 4].copy_from_slice(&primary[global_idx]);
         }
     }
 }
@@ -2626,7 +2678,7 @@ fn reset_tile_buffers(
     let stride = ctx.width as usize;
     let clear_depth = ctx.list.clear_depth();
     for py in y0..y1 {
-        let row_base = (py as usize) * stride;
+        let row_base = (py - ctx.first_row) as usize * stride;
         for px in x0..x1 {
             let global_idx = row_base + (px as usize);
             if !tile_pass.keep_accumulators {
@@ -2668,7 +2720,7 @@ fn rasterize_tile_opaque(
             cmd.cull,
             edge_inclusive,
             |px, py, z| {
-                let global_idx = (py as usize) * stride + (px as usize);
+                let global_idx = (py - ctx.first_row) as usize * stride + (px as usize);
                 if cmd.depth_compare.passes(z, depth_buf[global_idx]) {
                     let local_idx = ((py - top) as usize) * tw + ((px - left) as usize);
                     vis[local_idx] = DeferredHit::Triangle {
@@ -2719,7 +2771,7 @@ fn rasterize_tile_punch_through(
                 cmd.cull,
                 edge_inclusive,
                 |px, py, z| {
-                    let global_idx = (py as usize) * stride + (px as usize);
+                    let global_idx = (py - ctx.first_row) as usize * stride + (px as usize);
                     if z >= bufs.depth[global_idx] {
                         let local_idx = ((py - top) as usize) * tw + ((px - left) as usize);
                         buckets[local_idx].push(SortedFragment {
@@ -2747,7 +2799,7 @@ fn rasterize_tile_punch_through(
         });
         let px = left + u32::try_from(local_idx % tw).unwrap_or(0);
         let py = top + u32::try_from(local_idx / tw).unwrap_or(0);
-        let global_idx = (py as usize) * stride + (px as usize);
+        let global_idx = (py - ctx.first_row) as usize * stride + (px as usize);
         for &frag in &*frags {
             let cmd_idx = frag.cmd_idx as usize;
             let tri_offset = frag.tri_offset as usize;
@@ -2851,7 +2903,7 @@ fn shade_tile_deferred(
 
     for py in top..bottom {
         let local_row = ((py - top) as usize) * tw;
-        let global_row = (py as usize) * stride;
+        let global_row = (py - ctx.first_row) as usize * stride;
         for px in left..right {
             let local_idx = local_row + ((px - left) as usize);
             let global_idx = global_row + (px as usize);
@@ -2910,7 +2962,7 @@ fn rasterize_tile_translucent_presort(
             cmd.cull,
             edge_inclusive,
             |px, py, z| {
-                let global_idx = (py as usize) * stride + (px as usize);
+                let global_idx = (py - ctx.first_row) as usize * stride + (px as usize);
                 if !cmd.depth_compare.passes(z, bufs.depth[global_idx]) {
                     return;
                 }
@@ -2955,7 +3007,7 @@ fn rasterize_tile_translucent_autosort(
             };
             let px = left + u32::try_from(local_idx % tw).unwrap_or(0);
             let py = top + u32::try_from(local_idx / tw).unwrap_or(0);
-            let global_idx = (py as usize) * stride + (px as usize);
+            let global_idx = (py - ctx.first_row) as usize * stride + (px as usize);
             let is_inside = layer_inside.get(local_idx).copied().unwrap_or(false);
             let (color, blend) = shade_triangle_at(
                 ctx,
@@ -3009,7 +3061,7 @@ fn collect_sorted_translucent(
                 cmd.cull,
                 edge_inclusive,
                 |px, py, z| {
-                    let global_idx = (py as usize) * stride + (px as usize);
+                    let global_idx = (py - ctx.first_row) as usize * stride + (px as usize);
                     // PowerVR2 quirk 5: translucent at exact depth of a punched pixel is skipped.
                     let visible = if bufs.punched[global_idx] {
                         z > bufs.depth[global_idx]

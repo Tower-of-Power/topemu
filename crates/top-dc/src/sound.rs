@@ -8,6 +8,11 @@
 //! sample the processor gets its clocks first, and then the chip gives the
 //! sample.
 //!
+//! The census uses [`Sound::sample_play`] in place of [`Sound::sample`]
+//! only with an immutable ARM driver, no external memory writes and no
+//! tracing. It retains the model's sample boundary and executes a final
+//! instruction directly when it straddles that boundary.
+//!
 //! ## Behaviour and quirks
 //!
 //! 1. **Reset.** The processor stands still while bit 0 of `2C00` is set. When
@@ -176,6 +181,55 @@ impl Sound {
         memory: &mut M,
     ) -> [i16; 2] {
         self.sample_with_trace(external, memory, 0, &mut Log::default())
+    }
+
+    /// Execute the same 512-clock sample as [`Self::sample`] with the
+    /// transient ARM block cache. The caller must notify the engine of
+    /// external RAM writes and resets, and use Exact when tracing.
+    ///
+    /// # Panics
+    /// If the ARM executor violates the block scheduler contract.
+    pub fn sample_play<M: SoundMemory + ?Sized>(
+        &mut self,
+        external: [i16; 2],
+        memory: &mut M,
+        engine: &mut top_aica::AicaArmPlayEngine,
+        tick: u64,
+    ) -> [i16; 2] {
+        use top_block::BlockBudget;
+        use top_time::{DcTimebase, Time};
+
+        if self.chip.common.arm_reset {
+            engine.reset();
+            self.hold();
+            return self.chip.sample(external, memory);
+        }
+        let mut arm = self.arm_snapshot();
+        let period = core::num::NonZeroU64::new(DcTimebase::AUDIO_CLOCK).unwrap();
+        let mut clocks = u64::from(self.ahead);
+        let mut host = crate::sound_play::DcAicaArmHost::new(&mut arm, &mut self.chip, memory);
+        while clocks < u64::from(CLOCKS) {
+            let start = tick.saturating_sub((u64::from(CLOCKS) - clocks) * period.get());
+            let budget = BlockBudget::new(Time::dc(start), period, u64::from(CLOCKS) - clocks, 64);
+            let step = engine.step(&mut host, budget).expect("ARM block schedule");
+            if step.outcome.cycles_consumed != 0 {
+                clocks += step.outcome.cycles_consumed;
+                continue;
+            }
+            // One instruction straddles the sample. Carry its excess just
+            // as run_arm does, including writes made by the final step.
+            let last = host.step_arm_once();
+            if let Some((addr, len)) = last.arm_ram_write {
+                engine.notify_arm_ram_write(addr, len);
+            }
+            if let Some((addr, len)) = last.dma_ram_write {
+                engine.notify_host_ram_write(addr, len);
+            }
+            clocks += last.cycles;
+        }
+        self.ahead = u32::try_from(clocks - u64::from(CLOCKS)).expect("single ARM instruction");
+        self.arm = *arm.state();
+        self.chip.sample(external, memory)
     }
 
     pub(crate) fn sample_with_trace<M: SoundMemory + ?Sized>(

@@ -131,6 +131,13 @@
 //!    executable `top-z80` [`mie::MieController`] (`single-source` \[1]\[3],
 //!    `U-5860`).
 //!
+//! 8. **Populated media and specialised cabinets.** [`cart::population::Board`]
+//!    keeps socket wiring independent of the archive parent. [`protection::PopulatedCart`]
+//!    qualifies the fitted device and separates consumption from delivery.
+//!    [`cabinets::Cabinet`] qualifies the complete panel before enumeration.
+//!    Their checkpoints are private in-memory continuations independent of
+//!    the machine's existing ANMC and ANMM wire layouts \[2].
+//!
 //! # Known unknowns
 //!
 //! - `U-5840` — NAOMI motherboard clock rates and phase relationships.
@@ -147,7 +154,7 @@
 //!   index (MAME `163c0f30944484b8689670514e2d4e06ffbf1f40`, Flycast
 //!   `fca27f0acddac84e997ecf4bfb2e6e12a8df8ecc`).
 //! - \[2] `docs/research/naomi/plan.md:1–532`, dependency graph, clock grid,
-//!   state layout and M1–M2 acceptance plan.
+//!   state layout and M1–M3 acceptance plan.
 //! - \[3] MAME contributors (`163c0f30944484b8689670514e2d4e06ffbf1f40`),
 //!   `src/mame/sega/naomi.cpp:32–183,1291–1420,1519–1614,2975–3114`,
 //!   `src/mame/sega/naomibd.cpp:7–75,95–205`,
@@ -163,13 +170,18 @@
 
 extern crate alloc;
 
+pub mod cabinets;
 pub mod cart;
+pub mod dimm;
 pub mod io;
 pub mod jvs;
 pub mod memory;
 pub mod mie;
+pub mod protection;
 
 #[cfg(test)]
 mod m2_tests;
+#[cfg(test)]
+mod m3_tests;
 #[cfg(test)]
 mod tests;

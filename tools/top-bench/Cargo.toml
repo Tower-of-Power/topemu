@@ -11,10 +11,12 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
-top-content = { path = "../../crates/top-content" }
+top-gfx = { path = "../../crates/top-gfx" }
+top-jit = { path = "../../crates/top-jit" }
+top-content = { optional = true, path = "../../crates/top-content" }
 top-core = { package = "top-systems", path = "../../crates/top-systems" }
-top-runtime = { path = "../../crates/top-runtime", default-features = false }
-top-session = { path = "../../crates/top-session", features = ["a7800-bench", "rewind-bench"] }
+top-runtime = { optional = true, path = "../../crates/top-runtime", default-features = false }
+top-session = { optional = true, path = "../../crates/top-session", features = ["a7800-bench", "rewind-bench"] }
 top-host-api = { path = "../../crates/top-host-api" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -25,18 +27,37 @@ sha1 = { version = "0.10", default-features = false }
 perf-event = "0.4.9"
 
 [[bin]]
+name = "top-bench"
+path = "src/main.rs"
+required-features = ["sessions"]
+
+[[bin]]
+name = "n64-field"
+path = "src/bin/n64-field.rs"
+required-features = ["sessions"]
+
+[[test]]
+name = "recording"
+required-features = ["sessions"]
+
+[[bin]]
 name = "top-perf"
 path = "src/perf.rs"
+required-features = ["sessions"]
 
 [[bin]]
 name = "a2600-bench"
 path = "src/a2600.rs"
+required-features = ["sessions"]
 
 [dev-dependencies]
 tempfile = "3"
 
 [features]
-x32-bench = ["top-session/x32-bench"]
+# The standalone dc-field workload needs only the assembly facade and host backends.
+default = ["sessions"]
+sessions = ["dep:top-content", "dep:top-runtime", "dep:top-session"]
+x32-bench = ["sessions", "top-session/x32-bench"]
 x32-peer = ["x32-bench"]
 x32-counted = ["x32-bench", "top-session/x32-structural"]
 

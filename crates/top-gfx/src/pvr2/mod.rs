@@ -47,6 +47,7 @@
 #![forbid(unsafe_code)]
 
 pub mod atlas;
+pub mod budget;
 pub mod corpus;
 pub mod options;
 pub mod rtt;
@@ -59,6 +60,7 @@ pub use atlas::{
     AtlasSheet, AtlasStats, DirtyInvalidationKey, GpuTextureAtlas, GpuTextureBinding,
     GpuTextureEntry, decode_texture_level_rgba8, sampler_from_pvr2,
 };
+pub use budget::{RendererBudgetReport, TileScalingReport};
 pub use corpus::{
     CorpusEntry, CorpusFallbackStatus, CorpusReport, run_pvr2_parity_corpus,
     run_pvr2_parity_corpus_with_probe,
@@ -1055,8 +1057,12 @@ mod tests {
         );
 
         // Starting the next frame releases previous-frame pins back to budget.
+        assert_eq!(atlas.stats().rgba_bytes, 512);
+        assert_eq!(atlas.stats().cache_bytes, 256);
         atlas.begin_frame();
-        assert!(atlas.texture_count() <= 1);
+        assert_eq!(atlas.texture_count(), 1);
+        assert_eq!(atlas.stats().evictions, 1);
+        assert_eq!(atlas.stats().rgba_bytes, 256);
     }
 
     #[test]
