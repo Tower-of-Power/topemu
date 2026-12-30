@@ -36,6 +36,14 @@ impl Opener for DriverOpener {
             rom[0x1c8..0x1ca].copy_from_slice(b"SV");
             rom[0x1ce..0x1d0].copy_from_slice(&0x0400_u16.to_be_bytes());
             fixture::emit(&mut rom, &[0x0810, 0x4321, 0x4c00, 0x0402, 0x0810]);
+        } else if request.path == std::path::Path::new("edges") {
+            // MOVEA.L #$120,A0 / JSR (A0) twice / STOP
+            fixture::emit(
+                &mut rom,
+                &[0x207c, 0, 0x120, 0x4e90, 0x4e90, 0x4e72, 0x2700],
+            );
+            rom.resize(0x120, 0);
+            fixture::emit(&mut rom, &[0x4e75, 0x4e71, 0x4e71]);
         } else if request.path == std::path::Path::new("dma") {
             for word in [
                 0x8154, 0x8f02, 0x9304, 0x9400, 0x9500, 0x9602, 0x9700, 0x4100, 0x0080,
@@ -262,6 +270,76 @@ fn sound_driver_rejects_bad_ranges_entries_and_integrity_before_export() {
     assert!(call(&mut locked, TOOL, json!({"path":path})).is_err());
     let bytes = fs::read(path).unwrap();
     assert_eq!(bytes, b"unchanged");
+}
+
+fn observed_links(page: &Value) -> Vec<(u64, u64, String)> {
+    let regions = page["regions"].as_array().unwrap();
+    let endpoint = |reference: &Value| {
+        let row = regions
+            .iter()
+            .find(|row| row["id"] == reference["region"])
+            .unwrap();
+        assert_eq!(row["evidence"], "observed");
+        assert_eq!(row["location"]["generation"], reference["generation"]);
+        row["location"]["start"]
+            .as_str()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+    };
+    page["xrefs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|x| x["evidence"] == "observed")
+        .map(|x| {
+            assert_eq!(x["hits"], "1");
+            (
+                endpoint(&x["from"]),
+                endpoint(&x["to"]),
+                x["kind"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn md_observed_edges_survive_stop_export_and_static_analysis() {
+    let mut server = open("edges");
+    call(&mut server, "disasm.start", json!({"edges":false})).unwrap();
+    assert!(call(&mut server, "disasm.export", json!({"version":2})).is_err());
+    assert!(call(&mut server, "disasm.start", json!({"edges":true})).is_err());
+    call(
+        &mut server,
+        "disasm.start",
+        json!({"edges":true,"clear":true}),
+    )
+    .unwrap();
+    call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    let args = json!({"version":2,"filter":{"evidence":"observed"}});
+    let live = call(&mut server, "disasm.export", args.clone()).unwrap();
+    assert_eq!(live["analysis_revision"], "0");
+    let links = observed_links(&live);
+    assert_eq!(links.len(), 4);
+    assert!(links.contains(&(0x106, 0x120, "call".to_owned())));
+    assert!(links.contains(&(0x120, 0x10a, "return".to_owned())));
+    call(&mut server, "disasm.stop", json!({})).unwrap();
+    call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    assert_eq!(
+        call(&mut server, "disasm.export", args.clone()).unwrap(),
+        live
+    );
+    let status = call(
+        &mut server,
+        "disasm.analyze",
+        json!({"version":2,"max_instructions":1}),
+    )
+    .unwrap();
+    assert_eq!(status["stats"]["observed_xrefs"], 4);
+    let analyzed = call(&mut server, "disasm.export", args).unwrap();
+    assert_eq!(analyzed["analysis_revision"], "1");
+    assert_eq!(analyzed["snapshot"], live["snapshot"]);
+    assert_eq!(observed_links(&analyzed), links);
 }
 
 #[test]

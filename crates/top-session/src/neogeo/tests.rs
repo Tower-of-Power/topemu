@@ -3632,3 +3632,78 @@ fn z80_pc_condition_sees_all_four_bank_changes_and_resumes_once() {
         prior = reason.cut;
     }
 }
+
+#[test]
+fn video_writer_rewind_restores_the_prefix_and_withdraws_ring_loss() {
+    use top_core::{Observer, Rewind};
+    use top_host_api::{NeoGeoVideoQuery, NeoGeoVideoRegion};
+
+    let mut session = boot_aes();
+    let start = session.cut();
+    let debug = &mut session.debug;
+    debug.set_writer_tracking(true);
+    debug.observe_from(&session.system, start);
+    let obs = &mut debug.exec.obs;
+    obs.neo_vram_write(start, 0, 1);
+    let mark = obs.mark();
+    for edge in 1..=8192 {
+        obs.neo_vram_write(Time::ng_aes(start.edge + edge), 0, 2);
+    }
+    obs.rewind(&mark);
+    let cut = Time::ng_aes(start.edge + 2);
+    obs.neo_vram_write(Time::ng_aes(start.edge + 1), 0, 3);
+    obs.neo_vram_write(cut, 0, 4);
+    debug.finish_run(&session.system, cut, true);
+    let page = debug
+        .lspc_writes(
+            &NeoGeoVideoQuery {
+                region: Some(NeoGeoVideoRegion::Vram),
+                bank: None,
+                indices: 0..1,
+                offset: 0,
+                limit: 2,
+            },
+            cut,
+        )
+        .unwrap();
+    assert_eq!(
+        (page.from, page.cut, page.dropped, page.matched),
+        (start, cut, 0, 2)
+    );
+    assert_eq!((page.writes[0].value, page.writes[1].value), (1, 3));
+}
+
+#[test]
+fn unrelated_ram_edit_keeps_the_logical_writer_but_invalidates_live_fetches() {
+    use top_core::{Observer, ProbeEvent};
+    use top_host_api::{LastWriter, WriterOrigin};
+
+    let mut session = boot_aes();
+    let start = session.cut();
+    session.set_last_writer_tracking(true).unwrap();
+    session.debug.observe_from(&session.system, start);
+    session.debug.exec.obs.cart = Some(Box::new(crate::neogeo::mapping::Capture::new(
+        &session.system,
+    )));
+    let _ = session.debug.exec.obs.probe(
+        &ProbeEvent::Insn {
+            master: 0,
+            pc: 0x120,
+            at: start.edge,
+        },
+        false,
+    );
+    session.edit_memory(AddressSpace(2), 4, &[0x55]).unwrap();
+    session.debug.exec.obs.neo_vram_write(start, 0x8001, 0x1234);
+    let cut = Time::ng_aes(start.edge + 1);
+    session.debug.finish_run(&session.system, cut, true);
+    let LastWriter::Covered { write, .. } = session
+        .debug
+        .last_writer(&session.system, AddressSpace(9), 0x1_0002, cut)
+        .unwrap()
+    else {
+        panic!("video write missing after edit");
+    };
+    assert_eq!(write.origin, WriterOrigin::Instruction { pc: 0x120 });
+    assert_eq!(session.debug.writer_pc(write).unwrap().mapping, None);
+}

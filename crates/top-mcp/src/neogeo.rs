@@ -19,11 +19,14 @@ use crate::{
 };
 
 fn cartridge_view(probe: &dyn Probe) -> Result<NeoSystemDebug> {
-    let cart = probe.neogeo_ext().ok_or_else(|| {
-        ToolError::new(
-            "These tools require a Neo Geo AES/MVS cartridge board. Neo Geo CD is unsupported.",
-        )
-    })?;
+    let cart = probe
+        .neogeo_ext()
+        .filter(|_| probe.ngcd_ext().is_none())
+        .ok_or_else(|| {
+            ToolError::new(
+                "These tools require a Neo Geo AES/MVS cartridge board. Neo Geo CD is unsupported.",
+            )
+        })?;
     cart.neogeo_system_view().map_err(Into::into)
 }
 

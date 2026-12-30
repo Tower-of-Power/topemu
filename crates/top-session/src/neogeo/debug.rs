@@ -52,7 +52,11 @@ use crate::debug::{
 pub(super) const STORAGE: [(AddressSpace, &str, NeoGeoDebugMemory); 17] = [
     (AddressSpace(2), "Work RAM", NeoGeoDebugMemory::Work),
     (AddressSpace(3), "Z80 RAM", NeoGeoDebugMemory::SoundRam),
-    (AddressSpace(4), "Palette RAM", NeoGeoDebugMemory::Palette),
+    (
+        neo::video::PALETTE,
+        "Palette RAM",
+        NeoGeoDebugMemory::Palette,
+    ),
     (AddressSpace(5), "Program ROM", NeoGeoDebugMemory::Program),
     (AddressSpace(6), "BIOS ROM", NeoGeoDebugMemory::Bios),
     (AddressSpace(7), "Backup RAM", NeoGeoDebugMemory::Backup),
@@ -242,6 +246,7 @@ impl NeoBoard for System<NeoGeo> {
     /// Program ROM, BIOS ROM and Z80 RAM.
     const CDL_SPACES: &'static [AddressSpace] = &[STORAGE[3].0, STORAGE[4].0, STORAGE[1].0];
     const BANKED: bool = true;
+    const VRAM: AddressSpace = STORAGE[7].0;
 
     fn bus_profile(&self) -> NeoBusProfile {
         NeoBusProfile {
@@ -425,6 +430,14 @@ impl NeoBoard for System<NeoGeo> {
 }
 
 impl NeoGeoProbeExt for NeoGeoSession {
+    fn lspc_writes(
+        &self,
+        query: &top_host_api::NeoGeoVideoQuery,
+    ) -> Result<top_host_api::NeoGeoVideoPage, DebugError> {
+        self.admit_debug()?;
+        self.debug.lspc_writes(query, self.cut())
+    }
+
     fn neogeo_transfer(
         &self,
         source: top_host_api::SourceId,
