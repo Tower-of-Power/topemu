@@ -890,14 +890,21 @@ impl<'a, const N: usize> DeviceView<'a, N> {
         }
     }
 
-    pub(super) fn svp_available(self, resource: top_svp::Resource, at: u64) -> bool {
+    /// Reservations block through their end tick. An open wait or RMW
+    /// lock cannot release until the next scheduler intervention.
+    pub(super) fn svp_free_at(self, resource: top_svp::Resource) -> u64 {
         let i = match resource {
             top_svp::Resource::Rom | top_svp::Resource::RomOverlay => 0,
             top_svp::Resource::Dram => 1,
         };
         let reservation = self.state.svp_buses[i];
-        reservation.owner.is_none()
-            || (!reservation.rmw && reservation.end.is_some_and(|end| end < at))
+        if reservation.owner.is_none() {
+            0
+        } else if reservation.rmw {
+            NEVER
+        } else {
+            reservation.end.map_or(NEVER, |end| end.saturating_add(1))
+        }
     }
 
     #[must_use]

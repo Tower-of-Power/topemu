@@ -552,6 +552,53 @@ impl crate::SmsSession {
         self.integrity_gate.check().map_err(|_| DebugError::Refused)
     }
 
+    /// Apply one physical memory edit at the current cut (docs/debug-mutation.md
+    /// §2). An edit that leaves the memory as it was counts nothing.
+    fn write_storage(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+    ) -> Result<(), DebugError> {
+        self.admit_sms_debug()?;
+        self.system
+            .state()
+            .canonical()
+            .map_err(|_| DebugError::Refused)?;
+        let &(.., memory) = STORAGE
+            .iter()
+            .find(|&&(id, ..)| id == space)
+            .ok_or(DebugError::Unsupported)?;
+        if matches!(memory, SmsDebugMemory::Rom) {
+            return Err(DebugError::Refused);
+        }
+        let len = self.system.sms_debug_memory(memory).len();
+        if len == 0 {
+            return Err(DebugError::Unavailable);
+        }
+        let start = usize::try_from(address)
+            .ok()
+            .filter(|start| {
+                bytes.len() <= super::mutation::MAX_SINGLE_TXN_BYTES
+                    && start.checked_add(bytes.len()).is_some_and(|end| end <= len)
+            })
+            .ok_or(DebugError::InvalidTarget)?;
+        if self
+            .system
+            .sms_debug_write(memory, start, bytes)
+            .map_err(|_| DebugError::Refused)?
+        {
+            self.integrity_gate.record_outside_write();
+            self.staging.debug.cancel_step();
+            self.staging.debug.exec.invalidate_history();
+            // The picture that the host holds shows the old video memory.
+            if matches!(memory, SmsDebugMemory::Vram | SmsDebugMemory::Cram) {
+                self.staging.eyes.forget_shown();
+            }
+        }
+        Ok(())
+    }
+
     fn install_sms_rule(&mut self, rule: Rule, old: Option<RuleId>) -> Result<RuleId, DebugError> {
         self.admit_sms_debug()?;
         let valid = match &rule.selector {
@@ -704,6 +751,22 @@ impl Probe for crate::SmsSession {
     }
     fn memory_len(&self, space: AddressSpace) -> Option<u64> {
         Some(storage(&self.system, space)?.len() as u64)
+    }
+    fn editable_spaces(&self) -> Vec<AddressSpace> {
+        let mut spaces = self.searchable_spaces();
+        spaces.retain(|&space| space != STORAGE[0].0);
+        spaces
+    }
+    /// The search also reads the cartridge ROM, which takes no edit.
+    fn searchable_spaces(&self) -> Vec<AddressSpace> {
+        if self.admit_sms_debug().is_err() {
+            return Vec::new();
+        }
+        STORAGE
+            .iter()
+            .filter(|&&(.., memory)| !self.system.sms_debug_memory(memory).is_empty())
+            .map(|&(id, ..)| id)
+            .collect()
     }
     fn field_info(&self) -> Option<top_host_api::FieldInfo> {
         self.field_info
@@ -905,5 +968,30 @@ impl Probe for crate::SmsSession {
             .map_err(submit_error)?;
         self.integrity_gate.record_outside_write();
         Ok(())
+    }
+    fn write_bytes(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+        at: Time,
+    ) -> Result<(), DebugError> {
+        self.admit_sms_debug()?;
+        let cut = self.cut();
+        if at.domain != cut.domain || at.edge > cut.edge {
+            return Err(DebugError::InvalidTarget);
+        }
+        if at != cut {
+            return Err(DebugError::Refused);
+        }
+        self.write_storage(space, address, bytes)
+    }
+    fn edit_memory(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+    ) -> Result<(), DebugError> {
+        self.write_storage(space, address, bytes)
     }
 }

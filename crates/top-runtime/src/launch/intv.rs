@@ -756,6 +756,42 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn every_key_of_the_panel_reaches_its_own_hand_controller() {
+        use top_session::intv::KEYS;
+
+        let ports = [0, 1].map(DevicePath::port);
+        for (index, path) in ports.into_iter().enumerate() {
+            let mut session = session(false);
+            let mut input = Input::new(Held(Vec::new()), Vec::new());
+            input.observe_declared(&declared_devices(session.ports()));
+            let mut fields = 0..;
+            for key in KEYS.keys {
+                let down = KeySet::EMPTY.with(key.code);
+                // Pressed for one field, then let go for as long as a tap lasts.
+                for held in std::iter::once(down).chain(std::iter::repeat_n(
+                    KeySet::EMPTY,
+                    usize::from(KEYS.tap) + 1,
+                )) {
+                    input.set_panel_keys(path, held);
+                    let cut = session.cut();
+                    input
+                        .latch(fields.next().unwrap(), cut, [None; 2], |event| {
+                            session.push_event(event)
+                        })
+                        .unwrap();
+                    if held == down {
+                        let mut expected = [Some(KeySet::EMPTY); 2];
+                        expected[index] = Some(down);
+                        let states = ports.map(|port| session.ports().key_state(port));
+                        assert_eq!(states, expected, "{}", key.key);
+                    }
+                }
+                assert_eq!(session.ports().key_state(path), Some(KeySet::EMPTY));
+            }
+        }
+    }
+
+    #[test]
     fn jlp_flash_persists_through_adr_0070_save_media() {
         use std::{fs, time::Duration};
 

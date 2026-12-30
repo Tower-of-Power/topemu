@@ -13,6 +13,8 @@ use support::{emit, header, machine, sound_boot, write};
 
 #[path = "support/m68k_clock.rs"]
 mod m68k_clock;
+#[path = "support/svp.rs"]
+mod svp;
 
 #[derive(Default, Debug, PartialEq, Eq)]
 struct Video(Vec<(u16, u64, u64, u32)>);
@@ -1036,6 +1038,21 @@ fn svp_states_do_not_cross_between_internal_rom_and_cartridge_boot() {
 }
 
 #[test]
+fn svp_benchmarks_match_exact_at_scheduler_cuts() {
+    for name in [
+        "svp-halt", "svp-rom", "svp-mac", "svp-load", "svp-pm", "svp-dram",
+    ] {
+        compare_svp_machines(
+            name,
+            |id| svp::machine(name, id),
+            &[
+                7, 8, 84, 85, 1_679, 1_680, 1_681, 9_799, 9_800, 9_801, 100_003,
+            ],
+        );
+    }
+}
+
+#[test]
 fn svp_rom_contention_and_exclusive_cuts_match_single_edges() {
     let mut rom = header();
     // The host fetches from the same ROM while copying XST into work RAM.
@@ -1209,21 +1226,20 @@ fn svp_shared_rom_grants_after_internal_cpu_work_match_exact() {
 }
 
 fn compare_svp_cuts(rom: &[u8], cuts: &[u64]) -> System<top_core::Md> {
-    use top_core::cartridge::Format;
-    let mut irom = [0; 2048];
-    irom[0x7f8..0x7fa].copy_from_slice(&0x0400u16.to_be_bytes());
-    let open = |instance| {
-        System::load_image(
-            Board::EARLY_NTSC,
-            rom,
-            Format::Raw,
-            Box::new([]),
-            &irom,
-            MdOptions::default(),
-            NonZeroU64::new(instance).unwrap(),
-        )
-        .unwrap()
-    };
+    compare_svp_machines("shared ROM", |id| svp::open(rom, id), cuts)
+}
+
+fn compare_svp_machines(
+    name: &str,
+    open: impl Fn(u64) -> System<top_core::Md>,
+    cuts: &[u64],
+) -> System<top_core::Md> {
+    fn image(md: &System<top_core::Md>) -> Vec<u8> {
+        let mut bytes = vec![0; md.positional_len()];
+        md.encode(&mut bytes, &mut md.state_scratch()).unwrap();
+        bytes
+    }
+
     let mut play = open(1);
     let mut exact = open(2);
     let mut reference = Inspect::trace(Silent, TableKind::Exact);
@@ -1239,7 +1255,7 @@ fn compare_svp_cuts(rom: &[u8], cuts: &[u64]) -> System<top_core::Md> {
             exact.run_until(&mut reference, cut, &mut exact_slot),
             RunOutcome::Reached(cut)
         );
-        assert_eq!(machine_hash(&mut play), machine_hash(&mut exact), "at {at}");
+        assert!(image(&play) == image(&exact), "{name} at {at}");
     }
     play
 }

@@ -261,6 +261,20 @@ pub trait SmsDebugExt: Sized {
     #[must_use]
     fn sms_debug_memory(&self, storage: SmsDebugMemory) -> &[u8];
 
+    /// Store debugger bytes in physical memory at the current cut and return
+    /// whether the memory changed. A change is one debug epoch. CRAM drops the
+    /// bits that it does not store.
+    ///
+    /// # Errors
+    /// Refuses ROM, absent memory, a range outside the memory, the discrete
+    /// TI boards and a provisional cut. A refusal changes nothing.
+    fn sms_debug_write(
+        &mut self,
+        storage: SmsDebugMemory,
+        at: usize,
+        bytes: &[u8],
+    ) -> Result<bool, SubmitError>;
+
     #[must_use]
     fn sms_debug_byte(&self, address: u16) -> u8;
 

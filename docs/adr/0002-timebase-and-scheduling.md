@@ -10,6 +10,7 @@
   Clarified in place on 2026-12-03 — §4.1: when a released target readies a waiting cycle (dated note in that section).
   [ADR-0031](0031-wide-timebase-and-video-spans.md) proposes widening
   clock periods and phases to 64 bits.
+  Amended by [ADR-0099](0099-runtime-clock-rate-changes.md) — §2.4: a clock that changes its rate at run time.
 - Date: 2026-11-29
 - Author: fable-5.2 (design sub-agent). Deciders: owner.
 - Independent review (second architecture voice, per

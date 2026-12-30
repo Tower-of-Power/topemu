@@ -49,7 +49,7 @@ mod saves;
 #[cfg(test)]
 mod tests;
 
-pub use input::{CDI_POINTER, POINTER};
+pub use input::{CDI_POINTER, CDI_SCREEN, CDI_TABLET, POINTER, SCREEN, TABLET};
 pub use saves::NVRAM;
 
 use present::{MAX_HEIGHT, MAX_WIDTH, Picture};
@@ -344,6 +344,12 @@ impl CoreSession for CdiSession {
             _ => {}
         }
         match event.kind {
+            HostEventKind::Gun {
+                port,
+                secondary: false,
+                input,
+            } => self.pointer_event(port, input),
+            HostEventKind::Attach { path, device } => self.attach(path, device),
             HostEventKind::Reset(kind) => self.reset(kind),
             HostEventKind::DiscEjected(open) => self.move_tray(open),
             HostEventKind::DiscIndex(index) => self.change_disc(index),

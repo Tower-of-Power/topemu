@@ -9,6 +9,8 @@ use std::{
 
 use super::*;
 
+mod parity;
+
 fn pool(helpers: usize) -> Pool {
     Pool::new(helpers, || true)
 }

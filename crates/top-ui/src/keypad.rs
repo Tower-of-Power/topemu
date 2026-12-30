@@ -67,6 +67,11 @@ const PICKER_KEY: egui::Vec2 = vec2(60., 38.);
 /// The narrowest a normal key gets before the panel scrolls: the target for a
 /// finger of WCAG 2.2 §2.5.5.
 const LEAST_WIDTH: f32 = 44.;
+/// The smallest a key gets on the player's picture: the target of WCAG 2.2
+/// §2.5.8.
+const LEAST_ON_PICTURE: f32 = 24.;
+/// What a key on the player's picture leaves free on each side of its cell.
+const CELL_MARGIN: f32 = 1.5;
 /// The gap between two keys.
 const GAP: f32 = space::XS;
 /// The widest and tallest the player's picture is drawn.
@@ -667,7 +672,8 @@ impl Keypad {
             return;
         }
         if let Some(picture) = model.picture {
-            if let Some(area) = *edited_area {
+            let fits = keys_fit_picture(ui, keys, picture);
+            if let Some(area) = edited_area.filter(|_| fits) {
                 self.caps_on_picture(
                     ui,
                     keys,
@@ -685,7 +691,9 @@ impl Keypad {
                 );
                 self.keys(ui, keys, model.labels, model.key_names, pointer);
             }
-            self.area_controls(ui, edited_area, dragged);
+            if fits {
+                self.area_controls(ui, edited_area, dragged);
+            }
         } else {
             self.keys(ui, keys, model.labels, model.key_names, pointer);
         }
@@ -923,7 +931,7 @@ impl Keypad {
         let size = card_picture_size(ui, keys, picture.size_vec2());
         let (_, outer) = ui.allocate_space(size);
         egui::Image::new((picture.id(), size)).paint_at(ui, outer);
-        let inner = area.rect_in(outer);
+        let inner = with_room(area.rect_in(outer), outer, least_key_area(keys));
         if self.area.open {
             ui.painter().rect_stroke(
                 inner,
@@ -944,10 +952,7 @@ impl Keypad {
             #[allow(clippy::cast_precision_loss)] // A handful of rows.
             let y1 = inner.top() + (place.row + 1) as f32 / rows * inner.height();
             let cell = Rect::from_min_max(pos2(x0, y0), pos2(x1, y1));
-            let inset = 1.5_f32
-                .min((cell.width() - 2.).max(0.) * 0.5)
-                .min((cell.height() - 2.).max(0.) * 0.5);
-            let rect = cell.shrink(inset);
+            let rect = cell.shrink(CELL_MARGIN);
             let at = (place.row, place.column);
             let response = ui.interact(rect, ui.scope_id().with(at), Sense::CLICK);
             let name = cap_card_name(key_names, labels, keys, self.path, place);
@@ -1123,6 +1128,54 @@ fn card_picture_size(ui: &Ui, keys: &DeviceKeys, natural: egui::Vec2) -> egui::V
     let tex_y = natural.y.max(1.);
     let scale = (max_x / tex_x).min(max_y / tex_y);
     vec2(tex_x * scale, tex_y * scale)
+}
+
+/// Whether the whole picture has room for the keys. A picture that is much
+/// wider or taller than the panel does not: it stays above the keys.
+fn keys_fit_picture(ui: &Ui, keys: &'static DeviceKeys, picture: &TextureHandle) -> bool {
+    let size = card_picture_size(ui, keys, picture.size_vec2());
+    let least = least_key_area(keys);
+    size.x >= least.x && size.y >= least.y
+}
+
+/// The smallest key area where the part of every key that takes a click is
+/// [`LEAST_ON_PICTURE`] or more a side.
+fn least_key_area(keys: &'static DeviceKeys) -> egui::Vec2 {
+    let cell = LEAST_ON_PICTURE + 2. * CELL_MARGIN;
+    let narrowest = places(keys).map(|place| place.width).min().unwrap_or(4);
+    let across = f32::from(quarters(keys).max(1)) / f32::from(narrowest.max(1));
+    #[allow(clippy::cast_precision_loss)] // A handful of rows.
+    let rows = keys.rows.len().max(1) as f32;
+    vec2(across * cell, rows * cell)
+}
+
+/// `inner`, made as large as `least` where the insets leave less, around the
+/// same middle as far as `outer` allows.
+fn with_room(inner: Rect, outer: Rect, least: egui::Vec2) -> Rect {
+    let span = |from: f32, to: f32, start: f32, end: f32, least: f32| {
+        if to - from >= least {
+            return (from, to);
+        }
+        let from = (f32::midpoint(from, to) - least / 2.)
+            .min(end - least)
+            .max(start);
+        (from, from + least)
+    };
+    let (left, right) = span(
+        inner.left(),
+        inner.right(),
+        outer.left(),
+        outer.right(),
+        least.x,
+    );
+    let (top, bottom) = span(
+        inner.top(),
+        inner.bottom(),
+        outer.top(),
+        outer.bottom(),
+        least.y,
+    );
+    Rect::from_min_max(pos2(left, top), pos2(right, bottom))
 }
 
 /// Four inset sliders for **Keys on the picture**. Returns whether one is
@@ -1782,6 +1835,26 @@ mod tests {
             "NaN 0 0 0",
         ] {
             assert_eq!(CardArea::read(bad), None, "should reject {bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_key_area_too_small_for_its_keys_grows_inside_the_picture() {
+        let outer = Rect::from_min_max(pos2(10., 20.), pos2(210., 420.));
+        let least = vec2(80., 100.);
+        let rect =
+            |left, top, right, bottom| Rect::from_min_max(pos2(left, top), pos2(right, bottom));
+        for (inner, expected) in [
+            // Enough room: the insets decide.
+            (rect(30., 120., 200., 380.), rect(30., 120., 200., 380.)),
+            // Too narrow, and too low.
+            (rect(100., 120., 120., 380.), rect(70., 120., 150., 380.)),
+            (rect(30., 200., 200., 220.), rect(30., 160., 200., 260.)),
+            // At two corners of the picture.
+            (rect(200., 400., 210., 420.), rect(130., 320., 210., 420.)),
+            (rect(10., 20., 20., 40.), rect(10., 20., 90., 120.)),
+        ] {
+            assert_eq!(with_room(inner, outer, least), expected, "{inner:?}");
         }
     }
 

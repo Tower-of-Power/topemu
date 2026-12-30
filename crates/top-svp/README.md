@@ -45,6 +45,13 @@ the same requests on the same edges as repeated `clock` calls and leaves the
 same state at the bound, so a composition can use either.
 `run_equals_single_edges_at_every_bound` checks this.
 
+When a reservation guarantees denial through a known tick, the composition
+can use `run_reserved` and return the first available tick for each request.
+On the hardware clock, this skips repeated denials of the same access up to
+the exclusive bound. It checks the arbiter again on resume. Use `run` for
+callbacks that must see every attempt. The `svp-reference` feature forces
+both entry points through the single-edge model.
+
 The DSP does not implement `top_bus::Master`. Its ROM and DRAM requests
 go to the cartridge's own arbiter, never to the 68000 bus, so the grant
 callback stands in for `Bus::cycle`. The composition adapts the

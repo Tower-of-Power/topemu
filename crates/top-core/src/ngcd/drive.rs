@@ -290,6 +290,18 @@
 //! geolith@b165a0d:src/geo.c:797-808`, `ref:
 //! neocd_libretro@b1e04c7:src/timergroup.cpp:165-213` (single-source per
 //! model).
+//!
+//! **CDZ data Resume ($70), project policy.** Pause suspends decoding (§1.2,
+//! consensus). At 150/s two data periods fit in one 64 Hz idle exchange.
+//! Publishing both on Resume replaces HEAD/PT before the CPU can observe the
+//! first completion, consistent with the guest-visible gap in \[18]
+//! (single-source, emulator observation). Keep elapsed communication ticks.
+//! The retained LBA uses the first data slot strictly after the strobe.
+//! Whole slots through the strobe belonged to the paused stream. Preserve
+//! the divider remainder and ordinary overwrite behaviour once running.
+//! Play and flow-controlled speeds keep their existing timing. The physical
+//! restart phase is unknown [U-0755].
+//!
 //! ### 3.1 Seek, latency and practical CDZ gains
 //!
 //! ```text
@@ -487,6 +499,7 @@
 //! # Known unknowns
 //!
 //! - [U-0715] — serial handshake timing
+//! - [U-0755] — CDZ data restart phase after Pause
 //! - [U-0716] — mechanism states and boot
 //! - [U-0717] — subq position and cdda edges
 //! - [U-0723] — disc recognition queries
@@ -552,6 +565,9 @@
 //!
 //! 17. chdman, [chdman](https://docs.mamedev.org/tools/chdman.html#createcd)
 //!
+//! 18. [CDZ Pause/Resume reports](https://github.com/Tower-of-Power/topemu/issues/5165).
+//!
+//! [U-0755]: ../../../../docs/unknowns/U-0755-ngcd-cdz-data-resume-phase.md
 //! [U-0715]: archived source
 //! [U-0716]: archived source
 //! [U-0717]: archived source
@@ -1436,6 +1452,22 @@ fn diagnostic_command(
     }
 }
 
+impl super::Controls {
+    fn start_data(&mut self, board: Board, speed: super::CdSpeed, opcode: u8, at: u64) {
+        let interval = self.publication_interval(board, speed);
+        let origin = self.drive.last_service;
+        self.drive.last_data = if speed.flow_controlled() {
+            at
+        } else if board == Board::Cdz && opcode == 7 {
+            // Keep the divider phase, but no decoder slots accrued while paused.
+            at - (at - origin) % interval
+        } else {
+            origin
+        };
+        self.next_data = super::later(self.drive.last_data, interval);
+    }
+}
+
 impl super::NgcdMachine {
     fn note_drive(&mut self) {
         use crate::DiagnosticMachine as _;
@@ -1471,23 +1503,14 @@ impl super::NgcdMachine {
         }
     }
 
-    fn rephase_drive(&mut self, old: u64, was_data: bool, at: u64) {
+    fn rephase_drive(&mut self, old: u64) {
         let board = self.config.profile.board;
-        let speed = self.config.options.speed;
         let c = &mut self.controls;
         let period = c.drive.period(board);
         if period != old {
             c.next_comm = super::later(c.drive.last_service, period);
         }
-        let is_data = c.drive.is_data_playing();
-        if is_data && !was_data {
-            c.drive.last_data = if speed.flow_controlled() {
-                at
-            } else {
-                c.drive.last_service
-            };
-            c.next_data = super::later(c.drive.last_data, c.publication_interval(board, speed));
-        } else if !is_data {
+        if !c.drive.is_data_playing() {
             c.drive.last_data = c.drive.last_service;
             c.next_data = u64::MAX;
         }
@@ -1495,11 +1518,10 @@ impl super::NgcdMachine {
 
     pub(super) fn change_lid(&mut self, open: bool, at: u64) {
         let period = self.controls.drive.period(self.config.profile.board);
-        let was_data = self.controls.drive.is_data_playing();
         self.controls.open = open;
         self.controls.drive.reset_position();
         self.audio.muted_read = false;
-        self.rephase_drive(period, was_data, at);
+        self.rephase_drive(period);
         self.audio.set_cdda(at, [0; 2]);
         self.audio_sector = None;
         self.note_drive();
@@ -1558,6 +1580,9 @@ impl super::NgcdMachine {
                     );
                 }
                 let (mute, report_event) = result?;
+                if !was_data && c.drive.is_data_playing() {
+                    c.start_data(board, self.config.options.speed, cmd[0], at);
+                }
                 // A final Play retry can arrive after decoder teardown but
                 // before Stop. Keep the read muted across retries and
                 // Pause/Resume. Stop, Seek and Move clear the selection.
@@ -1627,7 +1652,7 @@ impl super::NgcdMachine {
             let _scope = hooks.scope(Stage::NgcdMix);
             self.audio.set_cdda(at, [0; 2]);
         }
-        self.rephase_drive(period, was_data, at);
+        self.rephase_drive(period);
         self.note_drive();
         Ok(response)
     }
@@ -1940,13 +1965,12 @@ impl super::NgcdMachine {
         let disc = &self.config.discs[usize::from(id)];
         if frame == disc.end() {
             let old = self.controls.drive.period(self.config.profile.board);
-            let was_data = self.controls.drive.is_data_playing();
             self.controls.drive.audio_end();
             {
                 let _scope = hooks.scope(Stage::NgcdMix);
                 self.audio.set_cdda(at, [0; 2]);
             }
-            self.rephase_drive(old, was_data, at);
+            self.rephase_drive(old);
             self.note_drive();
             return Ok(());
         }

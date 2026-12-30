@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0016 — Neo Geo CD as a native family
-- Status: accepted (2026-12-11, orchestrator under the owner's delegation; opus-5.5 review, one revision round); clean-room note of 2026-12-24 under the first real protection rules
+- Status: accepted (2026-12-11, orchestrator under the owner's delegation; opus-5.5 review, one revision round); clean-room note of 2026-12-24 under the first real protection rules, CDZ Resume clarification of 2026-12-30 under timing
 - Status: proposed
 - Date: 2026-12-11
 - Decider: orchestrator under the owner's delegation, after review
@@ -76,6 +76,15 @@ I-NGCD-CORE1 supplies a single-domain `NgcdTimebase` for `Timebase` comparison, 
 Use a checked tag decoder in `top-bus/src/observe.rs` (`domain_from_u8` and its callers). Decode tags 0–3 explicitly and reject every other byte. In `top-state/src/snapshot.rs::get_cut` accept tag 3 and retain the invalid-scalar error for unknown tags. Expose tag 3 through `top_host_api::DomainId` (currently a re-export of `top_time::DomainId`) and update its consumers' exhaustive conversions. CORE1 round-trips observations, snapshots and public host times for all four tags, rejects tag 4 and 255 and a valid tag in the wrong family, and exercises mixed-domain comparison in both orders. [Observer](../../crates/top-bus/src/observe.rs), [snapshot reader](../../crates/top-state/src/snapshot.rs), [host API](../../crates/top-host-api/src/lib.rs)
 
 At native speed the drive services data then communication on a reading tick, communication at 75/s during audio, and at 64/s while idle. Keep elapsed ticks since the last service across a command or mode change. Compare against the new period, subtract each whole period due and retain the remainder. A shortened period already due at a command strobe is serviced immediately **after** the command commits, before the next grant, once per elapsed period. Cold start and drive reset start a fresh service period. A link pointer reset alone resets nibble positions and preserves elapsed transport time. Enhanced data uses a separate publication counter with the same elapsed-time rule. Audio pairs have a fixed power-on grid. Commands change the stream cursor/gate, never that grid. Seek moves the head immediately and the first block waits for a due read event. Track indexes and MSF retain 75-frame address units at all speeds. CD §§1, 3, U-0715–0717/0724 (`crates/top-core/src/ngcd/drive.rs`)
+
+> **CDZ Resume clarification (2026-12-30).** While a retained data stream is
+> paused, only the communication divider runs. On Resume, service the elapsed
+> communication ticks above. For unpaced CDZ data, the first eligible decoder
+> slot lies strictly after the command on the same divider phase. This keeps
+> two slots from the paused interval from replacing HEAD/PT in one strobe
+> ([#5165](https://github.com/Tower-of-Power/topemu/issues/5165),
+> [U-0755](../unknowns/U-0755-ngcd-cdz-data-resume-phase.md)). Play, front
+> and top loaders, audio and flow-controlled speeds keep their existing rules.
 
 ### What happens at one tick
 

@@ -496,12 +496,51 @@ impl FieldDef {
 mod domain_tests {
     use super::*;
     use alloc::vec::Vec;
+    use top_time::SwitchedClock;
 
     struct VecWriter(Vec<u8>);
 
     impl Put for VecWriter {
         fn put(&mut self, bytes: &[u8]) {
             self.0.extend_from_slice(bytes);
+        }
+    }
+
+    /// ADR-0099 saves a switched clock as its two epochs and adds no encoding.
+    /// This covers the epochs alone. The request that waits and the positions of
+    /// the owners belong to the state test of the family.
+    #[test]
+    fn a_switched_clock_round_trips_through_the_epoch_codec() {
+        let rates = [(567, 176), (16, 5)];
+        let first = Epoch::new(0, 0, 567, 176, 0).unwrap();
+        let mut clock = SwitchedClock::power_on(first).unwrap();
+        let mut edge = 0;
+        for change in 1..9 {
+            let at = clock.next_whole_tick(edge + 200).unwrap();
+            for changed in [false, true] {
+                let mut kept = clock;
+                if changed {
+                    kept.switch(at, rates[change % 2], &[at]).unwrap();
+                }
+                let mut out = VecWriter(Vec::new());
+                kept.epochs().put(&mut out);
+                assert_eq!(out.0.len(), 80);
+                let mut epochs = [Epoch::TICKS; 2];
+                let mut slice = out.0.as_slice();
+                assert_eq!(epochs.get(&mut slice), Ok(()));
+                assert!(slice.is_empty());
+                let mut restored = SwitchedClock::restore(epochs).unwrap();
+                assert_eq!(restored, kept);
+                if !changed {
+                    restored.switch(at, rates[change % 2], &[at]).unwrap();
+                    kept.switch(at, rates[change % 2], &[at]).unwrap();
+                }
+                for edge in at - 5..at + 200 {
+                    assert_eq!(restored.tick_ceiling(edge), kept.tick_ceiling(edge));
+                }
+            }
+            clock.switch(at, rates[change % 2], &[at]).unwrap();
+            edge = at;
         }
     }
 

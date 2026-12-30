@@ -644,6 +644,54 @@ impl SmsDebugExt for System<Sms> {
         }
     }
 
+    fn sms_debug_write(
+        &mut self,
+        storage: SmsDebugMemory,
+        at: usize,
+        bytes: &[u8],
+    ) -> Result<bool, SubmitError> {
+        let before = at
+            .checked_add(bytes.len())
+            .and_then(|end| self.sms_debug_memory(storage).get(at..end))
+            .ok_or(SubmitError::Invalid)?
+            .to_vec();
+        self.access(&KEY).edit_with(
+            |_| SubmitError::Invalid,
+            |machine| {
+                let BoardVideo::Sega(vdp) = &mut machine.vdp else {
+                    return Err(SubmitError::Invalid);
+                };
+                let unchanged = match storage {
+                    SmsDebugMemory::Rom => return Err(SubmitError::Invalid),
+                    SmsDebugMemory::Cram => (at..)
+                        .zip(bytes)
+                        .map(|(address, &byte)| vdp.debug_stored_cram(address, byte))
+                        .eq(before),
+                    _ => before == bytes,
+                };
+                // An unchanged image must not stamp its pages.
+                if unchanged {
+                    return Ok((false, false));
+                }
+                let stored = match storage {
+                    SmsDebugMemory::Rom => false,
+                    SmsDebugMemory::Wram => machine.wram.write(at, bytes),
+                    SmsDebugMemory::Vram => vdp.debug_write_vram(at, bytes),
+                    SmsDebugMemory::Cram => vdp.debug_write_cram(at, bytes),
+                    SmsDebugMemory::Sram => machine
+                        .cartridge
+                        .sram_mut()
+                        .is_some_and(|ram| ram.write(at, bytes)),
+                };
+                if stored {
+                    Ok((true, true))
+                } else {
+                    Err(SubmitError::Invalid)
+                }
+            },
+        )
+    }
+
     fn sms_debug_byte(&self, address: u16) -> u8 {
         let m = self.machine();
         if address >= 0xc000 && !m.wram.is_empty() && m.bus.io.memory_control & 0x10 == 0 {

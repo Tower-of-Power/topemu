@@ -5,9 +5,13 @@ use alloc::sync::Arc;
 
 use top_core::{
     CdMedia, CdSector, CdTrack,
-    cdi::{Config, DiscSet, Launch, PointerPort},
+    cdi::{Config, DeviceClass, DiscSet, Launch, Pointer, PointerPort},
 };
-use top_host_api::{ControlError, DeviceInput, DevicePath, Parity};
+use top_host_api::{
+    ControlError, DeviceInput, DevicePath, Parity, PointerInput,
+    controls::{ControlKind, PointerRole, Surface},
+    wire,
+};
 use top_time::civil::CivilTime;
 
 use super::*;
@@ -154,6 +158,39 @@ fn pointer(port: u32, [x, y]: [i32; 2], actions: u32) -> HostEventKind {
     }
 }
 
+fn over([x, y]: [u16; 2], buttons: u8) -> PointerInput {
+    PointerInput {
+        x,
+        y,
+        offscreen: false,
+        buttons,
+    }
+}
+
+fn gun(port: u32, input: PointerInput) -> HostEventKind {
+    HostEventKind::Gun {
+        port,
+        secondary: false,
+        input,
+    }
+}
+
+fn held(session: &CdiSession) -> Pointer {
+    *session.system().machine().board().pointer(PointerPort::One)
+}
+
+/// Position, pen and buttons of the absolute device in socket one.
+fn sample(session: &CdiSession) -> ([u16; 2], bool, [bool; 2]) {
+    let now = held(session);
+    ([now.x, now.y], now.pen_down(), [now.button_1, now.button_2])
+}
+
+fn with_device(device: u32) -> CdiSession {
+    let mut session = plain();
+    session.set_device(0, device).unwrap();
+    session
+}
+
 #[test]
 fn a_field_has_a_picture_and_its_sound() {
     for (standard, mode, rows, samples) in [
@@ -204,7 +241,6 @@ fn a_pointing_device_moves_and_holds_its_buttons() {
     assert_eq!(POINTER.validate(), Ok(()));
     let mut session = plain();
     run(&mut session);
-    let held = |session: &CdiSession| *session.system().machine().board().pointer(PointerPort::One);
     event(&mut session, pointer(0, [5, -3], 1)).unwrap();
     // Motion adds up until the player looks; buttons are levels.
     event(&mut session, pointer(0, [40_000, -4], 1 << 8)).unwrap();
@@ -259,6 +295,262 @@ fn an_event_that_does_not_fit_changes_nothing() {
         session.set_device(1, CDI_POINTER),
         Err(ControlError::Invalid)
     );
+}
+
+#[test]
+fn a_socket_takes_each_declared_device() {
+    let path = DevicePath::port(0);
+    let mut session = plain();
+    let ids: Vec<u32> = session.devices(0).iter().map(|device| device.id).collect();
+    assert_eq!(ids, [CDI_POINTER, CDI_TABLET, CDI_SCREEN]);
+    for (device, controls, class) in [
+        (CDI_TABLET, &TABLET, DeviceClass::Absolute),
+        (CDI_SCREEN, &SCREEN, DeviceClass::AbsoluteScreen),
+        (CDI_POINTER, &POINTER, DeviceClass::Relative),
+    ] {
+        assert_eq!(controls.validate(), Ok(()));
+        event(&mut session, HostEventKind::Attach { path, device }).unwrap();
+        assert_eq!(session.device(0), Some(device));
+        assert_eq!(session.controls(path), Some(controls));
+        assert_eq!(held(&session), Pointer::plugged(class));
+        // The player asks the new device what it is.
+        settle(&mut session);
+        assert_eq!(held(&session).link.detected_class(), Some(class));
+        // The device that is there already stays as it is.
+        event(&mut session, pointer(0, [0, 0], 1 << 8)).unwrap();
+        let before = session.state_hash().unwrap();
+        session.set_device(0, device).unwrap();
+        event(&mut session, HostEventKind::Attach { path, device }).unwrap();
+        assert_eq!(session.state_hash().unwrap(), before);
+    }
+    for controls in [TABLET, SCREEN] {
+        assert_eq!(
+            controls.controls[0].kind,
+            ControlKind::Pointer {
+                index: 0,
+                role: PointerRole::Position,
+                surface: Surface::Own {
+                    width: 1024,
+                    height: 1024,
+                },
+            }
+        );
+    }
+
+    let before = session.state_hash().unwrap();
+    for (port, device) in [(0, 0), (0, 4), (1, CDI_TABLET), (2, CDI_TABLET)] {
+        assert_eq!(session.set_device(port, device), Err(ControlError::Invalid));
+        let path = DevicePath::port(port);
+        assert_eq!(
+            event(&mut session, HostEventKind::Attach { path, device }),
+            Err(EventError::Unsupported)
+        );
+    }
+    assert_eq!(session.state_hash().unwrap(), before);
+}
+
+#[test]
+fn an_absolute_device_follows_the_host_pointer() {
+    for device in [CDI_TABLET, CDI_SCREEN] {
+        let mut session = with_device(device);
+        for (to, at) in [
+            ([0, 0], [0, 0]),
+            ([1023, 0], [1023, 0]),
+            ([0, 1023], [0, 1023]),
+            ([511, 512], [511, 512]),
+            // More than the device has.
+            ([1024, 7], [1023, 7]),
+            ([7, u16::MAX], [7, 1023]),
+        ] {
+            event(&mut session, gun(0, over(to, 0))).unwrap();
+            assert_eq!(sample(&session), (at, true, [false; 2]));
+        }
+        // A device that stays where it is adds nothing to the state.
+        let before = session.state_hash().unwrap();
+        event(&mut session, gun(0, over([7, u16::MAX], 0))).unwrap();
+        assert_eq!(session.state_hash().unwrap(), before);
+
+        // Off the picture the last position stays, whatever the sample says.
+        let away = PointerInput {
+            offscreen: true,
+            ..over([300, 300], 0)
+        };
+        for input in [away, PointerInput::default()] {
+            event(&mut session, gun(0, input)).unwrap();
+            assert_eq!(sample(&session), ([7, 1023], false, [false; 2]));
+        }
+        event(&mut session, gun(0, over([20, 30], 0))).unwrap();
+        assert_eq!(sample(&session), ([20, 30], true, [false; 2]));
+    }
+}
+
+#[test]
+fn the_buttons_of_an_absolute_device_come_in_two_events() {
+    let path = DevicePath::port(0);
+    let second = |down: bool| pointer(0, [0, 0], u32::from(down) << 8);
+    for device in [CDI_TABLET, CDI_SCREEN] {
+        let mut session = with_device(device);
+        // The first button and no other comes with the pointer.
+        for (bits, down) in [(1, true), (0xfe, false), (0xff, true)] {
+            event(&mut session, gun(0, over([40, 50], bits))).unwrap();
+            assert_eq!(sample(&session), ([40, 50], true, [down, false]));
+        }
+        assert_eq!(session.device_state(path), Some(DeviceInput::default()));
+
+        // Neither event changes what the other one brings.
+        event(&mut session, second(true)).unwrap();
+        assert_eq!(sample(&session), ([40, 50], true, [true, true]));
+        assert_eq!(session.device_state(path).unwrap().actions, 1 << 8);
+        event(&mut session, gun(0, over([41, 50], 0))).unwrap();
+        assert_eq!(sample(&session), ([41, 50], true, [false, true]));
+        event(&mut session, gun(0, PointerInput::default())).unwrap();
+        assert_eq!(sample(&session), ([41, 50], false, [false, true]));
+        event(&mut session, second(false)).unwrap();
+        assert_eq!(sample(&session), ([41, 50], false, [false; 2]));
+    }
+}
+
+#[test]
+fn a_pointer_event_that_does_not_fit_changes_nothing() {
+    let input = over([10, 10], 1);
+    let refused = |session: &mut CdiSession, cases: &[(HostEventKind, EventError)]| {
+        let before = session.state_hash().unwrap();
+        for (kind, error) in cases {
+            assert_eq!(event(session, kind.clone()), Err(*error), "{kind:?}");
+        }
+        assert_eq!(session.state_hash().unwrap(), before);
+    };
+    let mut session = plain();
+    run(&mut session);
+    refused(&mut session, &[(gun(0, input), EventError::Unsupported)]);
+
+    session.set_device(0, CDI_TABLET).unwrap();
+    let secondary = HostEventKind::Gun {
+        port: 0,
+        secondary: true,
+        input,
+    };
+    let pad = HostEventKind::Pad {
+        port: 0,
+        buttons: 1,
+    };
+    refused(
+        &mut session,
+        &[
+            (gun(1, input), EventError::Unsupported),
+            (gun(2, input), EventError::Unsupported),
+            (secondary, EventError::Unsupported),
+            (pad, EventError::Unsupported),
+            (pointer(0, [1, 0], 0), EventError::Refused),
+            (pointer(0, [0, 0], 1), EventError::Refused),
+        ],
+    );
+    let before = session.state_hash().unwrap();
+    let cut = session.cut();
+    for (edge, error) in [
+        (cut.edge - 1, EventError::Past),
+        (cut.edge + 1, EventError::Unsupported),
+    ] {
+        let at = Some(Time { edge, ..cut });
+        let kind = gun(0, input);
+        assert_eq!(session.push_event(HostEvent { at, kind }), Err(error));
+    }
+    assert_eq!(session.state_hash().unwrap(), before);
+}
+
+#[test]
+fn recorded_pointer_events_give_the_same_run() {
+    const SAVED: usize = 9;
+    let attach = |device| HostEventKind::Attach {
+        path: DevicePath::port(0),
+        device,
+    };
+    let script = |field: u16| match field {
+        1 => vec![attach(CDI_TABLET)],
+        11 => vec![attach(CDI_SCREEN), gun(0, over([1023, 0], 1))],
+        5 | 14 => vec![gun(0, PointerInput::default())],
+        6 | 15 => vec![pointer(0, [0, 0], 1 << 8)],
+        0 | 18.. => vec![],
+        _ => vec![gun(0, over([field * 90, 1023 - field * 9], 1))],
+    };
+    // The events go out as a movie keeps them.
+    let mut session = plain();
+    let mut movie = Vec::new();
+    let mut results = Vec::new();
+    let mut saved = Vec::new();
+    for field in 0..20 {
+        let mut bytes = Vec::new();
+        for kind in script(field) {
+            let at = Some(session.cut());
+            let recorded = HostEvent { at, kind };
+            wire::encode_event(&recorded, &mut bytes);
+            session.push_event(recorded).unwrap();
+        }
+        movie.push(bytes);
+        if movie.len() == SAVED {
+            saved = session.save_bytes(StateContext::File).unwrap();
+        }
+        run(&mut session);
+        results.push((session.state_hash().unwrap(), session.digests()));
+    }
+    assert_eq!(session.device(0), Some(CDI_SCREEN));
+
+    let follow = |session: &mut CdiSession, from: usize| {
+        for (field, (bytes, result)) in movie.iter().zip(&results).enumerate().skip(from) {
+            let mut bytes = &bytes[..];
+            while !bytes.is_empty() {
+                let recorded = wire::decode_event(&mut bytes).unwrap();
+                session.push_event(recorded).unwrap();
+            }
+            run(session);
+            let now = (session.state_hash().unwrap(), session.digests());
+            assert_eq!(now, *result, "field {field}");
+        }
+    };
+    follow(&mut plain(), 0);
+
+    // A state brings the device with it. The one here is still a mouse.
+    let mut later = plain();
+    later.load_bytes(StateContext::File, &saved).unwrap();
+    assert_eq!(later.device(0), Some(CDI_TABLET));
+    assert_eq!(sample(&later), ([720, 951], true, [true, true]));
+    run(&mut later);
+    let now = (later.state_hash().unwrap(), later.digests());
+    assert_eq!(now, results[SAVED - 1]);
+    follow(&mut later, SAVED);
+}
+
+#[test]
+fn a_new_device_reports_when_it_has_something_to_say() {
+    let mut session = with_device(CDI_TABLET);
+    settle(&mut session);
+    event(&mut session, gun(0, over([5, 6], 1))).unwrap();
+    settle(&mut session);
+    session.set_device(0, CDI_POINTER).unwrap();
+    settle(&mut session);
+    // It has sent no more than a mouse that nobody has touched since the start.
+    let mut untouched = plain();
+    settle(&mut untouched);
+    assert_eq!(held(&session), held(&untouched));
+    event(&mut session, pointer(0, [1, 0], 0)).unwrap();
+    assert_eq!(held(&session).dx, 1);
+    settle(&mut session);
+    assert_eq!(held(&session).dx, 0);
+}
+
+#[test]
+fn a_reset_keeps_the_absolute_device_and_lets_go_of_it() {
+    for (device, class) in [
+        (CDI_TABLET, DeviceClass::Absolute),
+        (CDI_SCREEN, DeviceClass::AbsoluteScreen),
+    ] {
+        let mut session = with_device(device);
+        settle(&mut session);
+        event(&mut session, gun(0, over([5, 6], 1))).unwrap();
+        session.reset(ResetKind::PowerOn).unwrap();
+        assert_eq!(session.device(0), Some(device));
+        assert_eq!(held(&session), Pointer::plugged(class));
+    }
 }
 
 #[test]

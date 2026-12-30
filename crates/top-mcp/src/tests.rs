@@ -2312,6 +2312,7 @@ mod md_cdc;
 pub(crate) mod native;
 mod neogeo;
 mod provenance;
+mod sms;
 mod symbols;
 mod trace_diff;
 

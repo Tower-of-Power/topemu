@@ -105,7 +105,7 @@ says otherwise. 96 tickets.
 | B4 | KERNEL-GAP 3: processor-internal region in the bus and debugger model | M | — |
 | B5 | KERNEL-GAP 4: restartable bus error in `top-bus` | M | — |
 | B6 | KERNEL-GAP 6: deterministic clock service for timekeeper chips | S | — |
-| B7 | KERNEL-GAP 7: pointer-class input in the host API | M | — |
+| B7 | KERNEL-GAP 7: pointer-class input in the host API (written, ADR-0065; the devices are in `top-session`, `cdi/input.rs`) | M | — |
 | B8 | Importer: plain, Ready and explicitly labelled bridge discs, with lead-in type for the drive (written, `top-content`, `ResidentDisc::cdi_media`) | M | B1, A8 |
 
 ### C. Processor (17)
