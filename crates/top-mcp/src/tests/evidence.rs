@@ -527,6 +527,20 @@ fn v2_rejected_live_request_preserves_the_previous_cut_and_cursor() {
 }
 
 #[test]
+fn bizhawk_gen_requires_an_md_profile_and_preserves_non_md_evidence() {
+    let (mut server, _) = capture();
+    let page = call(&mut server, "cdl.get", json!({"version":2})).unwrap();
+    let args = json!({"version":2,"format":"bizhawk"});
+    assert!(call(&mut server, "cdl.export", args.clone()).is_err());
+    call(&mut server, "cdl.stop", json!({})).unwrap();
+    assert!(call(&mut server, "cdl.export", args).is_err());
+    assert_eq!(
+        call(&mut server, "cdl.get", json!({"version":2})).unwrap(),
+        page
+    );
+}
+
+#[test]
 fn mesen_export_reports_every_loss_and_leaves_the_lossless_export_alone() {
     let (mut server, controls) = capture();
     call(&mut server, "cdl.stop", json!({})).unwrap();

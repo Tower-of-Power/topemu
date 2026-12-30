@@ -557,7 +557,7 @@ pub(crate) const TOOLS: &[Tool] = &[
             Param::new("input", Kind::Text, "Symbol file contents, in base64 for convsym_deb2 and elf."),
             Param::new("path", Kind::Text, "Local file for elf, instead of input."),
             Param::new("format", Kind::Text, "map, nm, ld, as_lst, convsym_log, convsym_deb2, mlb, json (topemu.symbols/1) or elf (big-endian SH ELF32).").required(),
-            Param::new("cpu", Kind::Text, "Processor id from cpu.list.").required(),
+            Param::new("cpu", Kind::Text, "Processor id from cpu.list. Omit for a physical MD MLB store."),
             symbols::SCOPE,
             ngcd::SEGMENT, ngcd::GENERATION,
             symbols::SPACE,
@@ -570,7 +570,7 @@ pub(crate) const TOOLS: &[Tool] = &[
         "Export one verified mapping's loaded labels in a stable order, for symbols.load.",
         &[
             Param::new("format", Kind::Text, "json (topemu.symbols/1) or mlb. Defaults to json."),
-            Param::new("cpu", Kind::Text, "Processor id from cpu.list.").required(),
+            Param::new("cpu", Kind::Text, "Processor id from cpu.list. Omit for a physical MD MLB store."),
             symbols::SCOPE.required(),
             ngcd::SEGMENT, ngcd::GENERATION,
             symbols::SPACE,
@@ -986,7 +986,7 @@ pub(crate) const TOOLS: &[Tool] = &[
             Param::new(
                 "format",
                 Kind::Text,
-                "V2 only. json (default), or mesen to write a CDLv2 file to `path` and return its loss report.",
+                "V2 only. json (default), mesen (CDLv2) or bizhawk (GEN) to write a CDL file to `path` and return its loss report.",
             ),
         ],
         coverage::export,

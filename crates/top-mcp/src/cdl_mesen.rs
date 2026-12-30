@@ -75,16 +75,16 @@ struct Cell {
 
 /// Exact counts by (detail, unit), in report order. Zero is no loss.
 #[derive(Default)]
-struct Losses(BTreeMap<(&'static str, &'static str), u64>);
+pub(crate) struct Losses(BTreeMap<(&'static str, &'static str), u64>);
 
 impl Losses {
-    fn add(&mut self, detail: &'static str, unit: &'static str, count: u64) {
+    pub(crate) fn add(&mut self, detail: &'static str, unit: &'static str, count: u64) {
         if count != 0 {
             *self.0.entry((detail, unit)).or_default() += count;
         }
     }
 
-    fn json(&self) -> Vec<Value> {
+    pub(crate) fn json(&self) -> Vec<Value> {
         self.0
             .iter()
             .map(|(&(detail, unit), count)| {
