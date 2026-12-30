@@ -167,8 +167,10 @@ impl SwitchedClock {
     /// `None` as in [`Self::first_edge`].
     #[must_use]
     pub fn edges_around(&self, grid: Epoch, at: u64) -> Option<[u64; 2]> {
-        let after = self.first_edge_after(grid, at)?;
-        Some([after - 1, self.first_edge(grid, at)?])
+        let first = self.first_edge(grid, at)?;
+        // Only an instant between two edges has an earlier one before it.
+        let between = self.compare(first, grid, at)?.is_gt();
+        Some([first - u64::from(between), first])
     }
 
     fn instant(&self, edge: u64) -> Option<(u128, u128)> {
@@ -402,6 +404,7 @@ mod tests {
         );
         assert_eq!(clock.first_edge(widest, u64::MAX), Some(u64::MAX));
         assert_eq!(clock.first_edge_after(widest, u64::MAX), None);
+        assert_eq!(clock.edges_around(widest, u64::MAX), Some([u64::MAX; 2]));
         assert_eq!(clock.tick_ceiling(u64::MAX), None);
         assert_eq!(clock.next_whole_tick(u64::MAX), None);
         let held = clock;
