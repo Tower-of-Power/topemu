@@ -2244,7 +2244,7 @@ impl Devices<3> for Chips {
         self.slot.linear_rom(route)
     }
 
-    fn cart_origins(&self, req: &CycleReq) -> [top_bus::observe::MdCartByte; 2] {
+    fn cart_origins(&self, req: &CycleReq, _logical: u32) -> [top_bus::observe::MdCartByte; 2] {
         self.slot
             .cart
             .native()

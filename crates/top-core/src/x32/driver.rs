@@ -3,8 +3,8 @@
 #[cfg(feature = "serial-measurement")]
 use crate::measurement::{Bound, Mark};
 use top_bus::{
-    Access, Class, Cycle, CycleReq, CycleStatus, Event, RecordPhase, Reservation, SampleAt, Timing,
-    Transaction,
+    Access, Class, Cycle, CycleReq, CycleStatus, Event, Observer, RecordPhase, Reservation,
+    SampleAt, Timing, Transaction,
 };
 use top_state::{StateError, pod_struct};
 use top_time::Time;
@@ -19,6 +19,21 @@ use super::{Harness, M_MASTERS, MASTERS, S32xMachine, S32xProfile, XIsland, deco
 use decode::{BUS_RESOURCES, CART_BUS, Route};
 
 const NEVER: u64 = u64::MAX;
+
+fn video_origin(
+    req: &CycleReq,
+    at: u64,
+    data: u32,
+    [a, b]: [top_bus::observe::MdCartByte; 2],
+) -> top_bus::observe::Sh2Origin {
+    use top_bus::observe::{MdCartByte, Sh2Origin};
+    Sh2Origin::cycle(
+        req,
+        at,
+        data,
+        [a, b, MdCartByte::Unbacked, MdCartByte::Unbacked],
+    )
+}
 
 /// Count only accepted grants. The cell census also sees provisional posts
 /// and revisits the same record whenever the outer driver returns.
@@ -1550,6 +1565,20 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
             at,
             sampled,
         );
+        if X::OBSERVED && X::Obs::ENABLED && X::Obs::MARS_ORIGINS && X::Obs::PHYSICAL_EVIDENCE {
+            exec.observe(|obs| {
+                if !obs.wants_physical_evidence() {
+                    return;
+                }
+                if let Some(lanes) = self.x.video.debug_lanes(req, fm) {
+                    if req.master < 2 {
+                        obs.mars_video(self.comm_cycle.req(), lanes);
+                    } else if matches!(req.master, 3 | 4) {
+                        obs.sh2_origin(req.master, video_origin(req, at, effect.data, lanes));
+                    }
+                }
+            });
+        }
         self.publish_device_effect(exec, req, at, effect, strict_access)
     }
     fn publish_device_effect<X: Exec>(
@@ -2207,6 +2236,23 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
                     1,
                 ));
             }
+            super::pair::origin(exec, req.master, || {
+                use top_bus::observe::{MdCartByte, Sh2Origin};
+                let lanes = if status == CycleStatus::Ok && !PRO {
+                    self.md.debug_sh_origins(&req)
+                } else {
+                    [MdCartByte::Unbacked; 4]
+                };
+                Sh2Origin::Cycle {
+                    address: req.addr,
+                    kind: req.kind,
+                    size: req.size,
+                    data,
+                    at,
+                    lanes,
+                    status,
+                }
+            });
             self.x.pair.accept_effect(req, data, status);
         }
         if PRO {
@@ -3014,6 +3060,29 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
                     }
                 }
             }
+            // A first longword beat precedes the display swap in advance.
+            let first_lanes = if X::OBSERVED
+                && X::Obs::ENABLED
+                && X::Obs::MARS_ORIGINS
+                && X::Obs::PHYSICAL_EVIDENCE
+            {
+                exec.observe(|obs| {
+                    let req = *self.pair_comm_cycle.req();
+                    if !obs.wants_physical_evidence() || !super::video::long_vdp(&req) {
+                        return None;
+                    }
+                    let beat = super::map::word_beat(req, false);
+                    let owner = if GRID {
+                        self.x.receiver.fm(&beat)
+                    } else {
+                        self.map.irq.fm
+                    };
+                    self.x.video.debug_lanes(&beat, owner)
+                })
+                .flatten()
+            } else {
+                None
+            };
             let service = super::devices::advance::<GRID, true, _>(
                 &mut super::devices::State {
                     video: &mut self.x.video,
@@ -3091,6 +3160,11 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
             let sh_ready = service.ready;
             let fill = service.fill;
             if let Some(first) = service.first {
+                if let Some(lanes) = first_lanes {
+                    super::pair::origin(exec, first.req.master, || {
+                        video_origin(&first.req, from, first.effect.data, lanes)
+                    });
+                }
                 self.publish_device_effect(
                     exec,
                     &first.req,

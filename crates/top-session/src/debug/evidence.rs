@@ -592,7 +592,7 @@ impl<'a> SparseCdl<'a> {
         Self::with_stores(producers, Cow::Borrowed(stores), planes, writable)
     }
 
-    pub(super) fn with_stores(
+    pub(crate) fn with_stores(
         producers: &'a [ProducerDescriptor],
         stores: Cow<'a, [StoreDescriptor]>,
         planes: &'a [EvidencePlane],
@@ -618,7 +618,7 @@ impl<'a> SparseCdl<'a> {
         })
     }
 
-    pub(super) fn view<'b>(
+    pub(crate) fn view<'b>(
         &'b self,
         records: &'b [EvidenceRecord],
         dropped: u64,

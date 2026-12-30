@@ -966,3 +966,240 @@ fn cartridge_z80_in_reset_neither_executes_nor_completes_a_step() {
     probe.clear_rule(step).unwrap();
     assert!(!probe.armed());
 }
+
+fn arm_cdl(session: &mut dyn CoreSession) {
+    let probe = session.probe().unwrap();
+    let cpus = probe.trace_cpus();
+    probe
+        .set_cdl_logging(Some(top_host_api::CdlConfig { cpus }))
+        .unwrap();
+}
+
+fn flags(
+    probe: &dyn top_host_api::Probe,
+    cpu: u16,
+    store: top_host_api::evidence::StoreId,
+    offset: u64,
+) -> top_host_api::CdlFlags {
+    let mut result = [top_host_api::CdlFlags::NONE];
+    probe
+        .md_ext()
+        .unwrap()
+        .md_cartridge_cdl(
+            store,
+            Some(top_host_api::evidence::ProducerId(cpu)),
+            offset,
+            &mut result,
+        )
+        .unwrap();
+    result[0]
+}
+
+#[test]
+fn cartridge_cdl_observes_four_producers_and_both_private_caches() {
+    use top_core::observe::mars::{ARRAY, BOOT, PROGRAM, SDRAM, SOUND, WORK};
+    use top_host_api::{
+        CdlFlags as F,
+        evidence::{EvidenceBacking, EvidenceKind},
+    };
+
+    let cart = stops::cartridge();
+    let mut session = stops::serial(&cart, firmware());
+    let mut plain = stops::serial(&cart, firmware());
+    arm_cdl(&mut session);
+    assert_eq!(run(&mut session), RunOutcome::FrameDone);
+    assert_eq!(run(&mut plain), RunOutcome::FrameDone);
+    assert_eq!(session.state_hash().unwrap(), plain.state_hash().unwrap());
+    assert_eq!(session.digests(), plain.digests());
+    let probe = session.probe().unwrap();
+    assert!(flags(probe, 1, PROGRAM, 0x200).contains(F::CODE));
+    assert!(flags(probe, 1, WORK, 0).contains(F::CODE | F::DATA_WRITE));
+    assert!(flags(probe, 1, WORK, 0x100).contains(F::DATA_READ | F::DATA_WRITE));
+    assert!(flags(probe, 1, SOUND, 0).contains(F::DATA_WRITE));
+    assert!(flags(probe, 2, SOUND, 0).contains(F::CODE));
+    assert!(flags(probe, 2, SOUND, 0x1001).contains(F::DATA_WRITE));
+    let cut = probe.physical_evidence().unwrap().freeze().unwrap();
+    assert_eq!(cut.view.producers().len(), 4);
+    assert_eq!(cut.origins.len(), cut.view.records().len());
+    assert_eq!(cut.images.len(), cut.view.stores().len());
+    for (i, cpu, offset) in [(0, 3, 0x1000), (1, 4, 0x2000)] {
+        assert!(flags(probe, cpu, BOOT[i], 0x10).contains(F::CODE));
+        assert!(flags(probe, cpu, SDRAM, offset + 0x10).contains(F::DATA_READ | F::DATA_WRITE));
+        assert!(
+            cut.view
+                .records()
+                .iter()
+                .any(|r| r.part.event.producer.0 == cpu
+                    && matches!(r.backing, EvidenceBacking::Physical(s) if s.store == ARRAY[i])
+                    && matches!(r.kind, EvidenceKind::Instruction { fetch: Some(_) }))
+        );
+    }
+    let lease = cut.access;
+    probe.set_cdl_logging(None).unwrap();
+    assert_eq!(lease.strong_count(), 1);
+    assert!(matches!(
+        probe.physical_evidence().unwrap().read(),
+        Err(DebugError::Unavailable)
+    ));
+    probe
+        .set_cdl_logging(Some(top_host_api::CdlConfig {
+            cpus: TraceCpuMask::Z80,
+        }))
+        .unwrap();
+    assert_eq!(lease.strong_count(), 0);
+    assert_eq!(run(&mut session), RunOutcome::FrameDone);
+    let probe = session.probe().unwrap();
+    let view = probe.physical_evidence().unwrap().read().unwrap();
+    assert!(!view.records().is_empty());
+    assert!(view.records().iter().all(|r| r.part.event.producer.0 == 2));
+    probe.clear_cdl().unwrap();
+    assert!(
+        probe
+            .physical_evidence()
+            .unwrap()
+            .read()
+            .unwrap()
+            .records()
+            .is_empty()
+    );
+}
+
+#[test]
+fn cartridge_cdl_keeps_bank_rv_overlay_and_masked_draw_page_lanes() {
+    use top_core::observe::mars::{PAGE, PALETTE, PROGRAM, SRAM, VECTOR};
+    use top_host_api::CdlFlags as F;
+
+    let mut cart = fixture::cartridge_with_writer(&[
+        0x13fc, 1, 0xa1, 0x30f1, // Enable SRAM before the adapter takes over.
+        0x33fc, 0xcafe, 0x20, 0, 0x33fc, 1, 0xa1, 0x5100, // ADEN, both SH-2s held.
+        0x3039, 0, 0x20, // Read the vector overlay.
+        0x33fc, 1, 0xa1, 0x5104, // BK=1.
+        0x3039, 0x90, 0x200, 0x33fc, 1, 0xa1, 0x5106, // RV exposes the low window.
+        0x3039, 0, 0x200, 0x33fc, 0x1234, 0x84, 0x200, // Draw on page 1.
+        0x33fc, 0x001f, 0xa1, 0x5202, 0x33fc, 1, 0xa1, 0x518a, // Display page 1 while blank.
+        0x33fc, 0x005a, 0x86, 0x200, // Page 0 overwrite, high lane suppressed.
+        0x60fe,
+    ]);
+    cart.resize(0x18_0000, 0);
+    cart[0x10_0200..0x10_0202].copy_from_slice(&[0x55, 0xaa]);
+    let mut session = stops::serial(&cart, fixture::firmware());
+    arm_cdl(&mut session);
+    assert_eq!(run(&mut session), RunOutcome::FrameDone);
+    let probe = session.probe().unwrap();
+    assert!(flags(probe, 1, SRAM, 0).contains(F::DATA_WRITE));
+    assert!(flags(probe, 1, VECTOR, 0x20).contains(F::DATA_READ));
+    assert!(flags(probe, 1, PROGRAM, 0x10_0200).contains(F::DATA_READ));
+    assert!(flags(probe, 1, PROGRAM, 0x200).contains(F::DATA_READ | F::CODE));
+    assert!(flags(probe, 1, PALETTE, 2).contains(F::DATA_WRITE));
+    assert!(flags(probe, 1, PAGE[1], 0x200).contains(F::DATA_WRITE));
+    assert_eq!(flags(probe, 1, PAGE[0], 0x200), F::NONE);
+    assert!(flags(probe, 1, PAGE[0], 0x201).contains(F::DATA_WRITE));
+}
+
+fn check_cdl_replay<const PEER: bool>(load: impl Fn() -> Cartridge<PEER>) {
+    let capture = |split| {
+        let mut session = load();
+        arm_cdl(&mut session);
+        if split {
+            let rule = session
+                .probe()
+                .unwrap()
+                .set_rule(pc_rule(M68K, 0xff_0000))
+                .unwrap();
+            let cut = next_stop(&mut session).cut;
+            let probe = session.probe().unwrap();
+            let view = probe.physical_evidence().unwrap().read().unwrap();
+            assert!(
+                view.records()
+                    .iter()
+                    .all(|row| row.part.event.at.edge < cut.edge)
+            );
+            probe.clear_rule(rule).unwrap();
+        }
+        session
+            .probe()
+            .unwrap()
+            .set_rule(pc_rule(SH_MASTER, 10))
+            .unwrap();
+        let cut = next_stop(&mut session).cut;
+        let hash = session.state_hash().unwrap();
+        let view = session
+            .probe()
+            .unwrap()
+            .physical_evidence()
+            .unwrap()
+            .read()
+            .unwrap();
+        assert_eq!(view.dropped, 0);
+        assert!(
+            view.records()
+                .iter()
+                .all(|row| row.part.event.at.edge < cut.edge)
+        );
+        (cut, hash, view.records().to_vec())
+    };
+    assert_eq!(capture(false), capture(true));
+}
+
+#[test]
+fn cartridge_cdl_rewinds_discovery_replay_and_equality_checks() {
+    let cart = stops::cartridge();
+    check_cdl_replay(|| stops::serial(&cart, stops::firmware()));
+    check_cdl_replay(|| {
+        MdSettings::default()
+            .load_s32x_profile::<true>(
+                &cart,
+                Format::Raw,
+                Box::default(),
+                stops::firmware(),
+                NonZeroU64::MIN,
+                None,
+            )
+            .unwrap()
+    });
+}
+
+#[test]
+fn peer_cdl_follows_sh_cart_reads_through_private_ram_to_sdram_code() {
+    use top_core::observe::mars::{ARRAY, PROGRAM, SDRAM};
+    use top_host_api::CdlFlags as F;
+
+    let mut bios = fixture::firmware();
+    for (rom, offset) in [
+        (&mut bios.master[..], 0x100_u32),
+        (&mut bios.slave[..], 0x200),
+    ] {
+        let code = [
+            0xd105_u16, 0xd206, // R1 = private array, R2 = cartridge (cache through).
+            0x6322, 0x2132, 0x6412, // Copy a cartridge long to the array and read it back.
+            0xd505, 0xd605, 0x2562, // Copy the loop to this CPU's SDRAM location.
+            0x452b, 0x0009, // JMP @R5 / NOP.
+        ];
+        for (pair, word) in rom[8..].chunks_exact_mut(2).zip(code) {
+            pair.copy_from_slice(&word.to_be_bytes());
+        }
+        rom[0x20..0x24].copy_from_slice(&0xc000_0040_u32.to_be_bytes());
+        rom[0x24..0x28].copy_from_slice(&0x2200_0200_u32.to_be_bytes());
+        rom[0x28..0x2c].copy_from_slice(&(0x2600_0000 + offset).to_be_bytes());
+        rom[0x2c..0x30].copy_from_slice(&0xaffe_0009_u32.to_be_bytes());
+    }
+    let mut session = MdSettings::default()
+        .load_s32x_profile::<true>(
+            &stops::cartridge(),
+            Format::Raw,
+            Box::default(),
+            bios,
+            NonZeroU64::MIN,
+            None,
+        )
+        .unwrap();
+    arm_cdl(&mut session);
+    assert_eq!(run(&mut session), RunOutcome::FrameDone);
+    let probe = session.probe().unwrap();
+    for (i, cpu, offset) in [(0, 3, 0x100), (1, 4, 0x200)] {
+        assert!(flags(probe, cpu, PROGRAM, 0x203).contains(F::DATA_READ));
+        assert!(flags(probe, cpu, ARRAY[i], 0x43).contains(F::DATA_WRITE | F::DATA_READ));
+        assert!(flags(probe, cpu, SDRAM, offset).contains(F::CODE | F::DATA_WRITE));
+        assert!(flags(probe, cpu, SDRAM, offset + 1).contains(F::OPERAND));
+    }
+}

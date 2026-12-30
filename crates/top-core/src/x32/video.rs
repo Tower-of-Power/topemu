@@ -1212,6 +1212,47 @@ impl Video {
         (value, observation)
     }
 
+    /// Resolve accepted lanes with the same owner, draw page and zero
+    /// suppression as access/write_page, before a later display swap.
+    pub(crate) fn debug_lanes(
+        &self,
+        req: &CycleReq,
+        fm: bool,
+    ) -> Option<[top_bus::observe::MdCartByte; 2]> {
+        use top_bus::observe::{MdCartByte as Byte, mars};
+        let sh = req.master >= 3;
+        let port = Port::decode(req.addr, sh)?;
+        let write = req.kind.is_write();
+        let miss = if write {
+            Byte::IgnoredWrite
+        } else {
+            Byte::Unbacked
+        };
+        if sh != fm {
+            return Some([miss; 2]);
+        }
+        match port {
+            Port::Palette(offset) if req.size == Size::Word => {
+                Some([0, 1].map(|i| Byte::Storage(mars::PALETTE, offset + i)))
+            }
+            Port::Page(offset) => {
+                let page = mars::PAGE[usize::from(!self.regs.display)];
+                let byte = req.size == Size::Byte;
+                let data = req.data.to_be_bytes();
+                Some([0_u8, 1].map(|i| {
+                    let lane = usize::from(i) + 2 + usize::from(byte);
+                    if lane >= 4 || write && (byte || offset >= 0x2_0000) && data[lane] == 0 {
+                        miss
+                    } else {
+                        Byte::Storage(page, (offset + u32::from(i)) & 0x1_ffff)
+                    }
+                }))
+            }
+            Port::Register(_) => None,
+            _ => Some([miss; 2]),
+        }
+    }
+
     pub(super) fn page_engaged(&self) -> bool {
         self.regs.fill.is_some()
             || self.regs.line_mode & 3 != 0 && self.regs.requested != self.regs.display

@@ -219,6 +219,52 @@ impl super::XIsland {
 impl<const LINK: bool, const GRID: bool, const PEER: bool>
     System<super::S32xProfile<LINK, GRID, PEER>>
 {
+    /// Physical bytes for the cartridge CDL dictionary and frozen images.
+    #[must_use]
+    pub fn debug_mars_store(&self, id: top_bus::observe::StoreId) -> Option<&[u8]> {
+        use top_bus::observe::mars;
+        let m = self.machine();
+        let x = &m.slot.island;
+        match id {
+            // The PRO board has its own programmable storage. Its host
+            // placeholder must never be published as a native cartridge.
+            mars::PROGRAM if m.md.pro().is_none() => m.md.debug_cart_rom(),
+            mars::WORK => Some(self.work_ram()),
+            mars::SOUND => Some(self.sound_ram()),
+            mars::SRAM => m.md.debug_cart_sram(),
+            mars::SDRAM => Some(x.debug_sdram()),
+            mars::PALETTE => Some(x.debug_palette()),
+            mars::VECTOR => Some(m.slot.harness.overlay.as_ref()),
+            _ => {
+                let index =
+                    |stores: [top_bus::observe::StoreId; 2]| stores.iter().position(|&s| s == id);
+                if let Some(page) = index(mars::PAGE) {
+                    return x.debug_framebuffer(page);
+                }
+                if let Some(chip) = index(mars::BOOT) {
+                    return Some(x.pair.debug_private(chip, true));
+                }
+                Some(x.pair.debug_private(index(mars::ARRAY)?, false))
+            }
+        }
+    }
+
+    /// Native mapper controlling the program image, if present.
+    #[must_use]
+    pub fn debug_mars_mapper(&self) -> Option<top_cart::Mapper> {
+        self.machine()
+            .md
+            .cartridge_board()
+            .ok()
+            .map(|board| board.mapper)
+    }
+
+    /// Same-edge order for the cartridge composition.
+    #[must_use]
+    pub fn debug_mars_rank(&self, master: u8) -> u8 {
+        super::rank(master, self.machine().md.reverse_rank())
+    }
+
     /// Physical Z80 storage at the current cut, independent of the bus grant.
     #[must_use]
     pub fn sound_ram(&self) -> &[u8] {
