@@ -551,6 +551,8 @@ pub(crate) const TOOLS: &[Tool] = &[
         "cpu.disassemble",
         "Disassemble from an address, or from the program counter.",
         &[
+            ngcd::SEGMENT,
+            ngcd::GENERATION,
             CPU,
             ADDRESS,
             symbols::SCOPE,
@@ -836,6 +838,8 @@ pub(crate) const TOOLS: &[Tool] = &[
         "trace.get",
         "Recorded instructions with sampled mapping context when available, oldest first. The same entries come as `entries` and `lines`.",
         &[
+            ngcd::SEGMENT,
+            ngcd::GENERATION,
             CPU,
             Param::new(
                 "limit",
@@ -1270,6 +1274,16 @@ pub(crate) const TOOLS: &[Tool] = &[
         "Read one Neo Geo CPU's observed transfer journal. Never starts observation.",
         &[CPU, LOG_FROM, LOG_LIMIT],
         neo_debug::call_history,
+    ),
+    tool(
+        "ngcd.overlays",
+        "Page retained NGCD RAM installations oldest first. Start capture with cdl.start or provenance.control.",
+        &[
+            Param::new("store", Kind::Integer, "Optional physical RAM store ID."),
+            Param::new("from", Kind::Integer, "Offset in the selected history, default 0."),
+            Param::new("limit", Kind::Integer, "Installations per page, default 16, maximum 64."),
+        ],
+        ngcd::overlays,
     ),
     tool(
         "ngcd.state",

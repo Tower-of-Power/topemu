@@ -669,6 +669,9 @@ impl Observer for NeoObserver {
         }
         if let Some(capture) = &mut self.ngcd {
             capture.decode(at, event);
+            if let Some(part) = capture.decoder().and_then(|decoder| decoder.decode(event)) {
+                self.stage.decoded(at, &part);
+            }
         }
     }
 
@@ -735,9 +738,14 @@ impl Observer for NeoObserver {
                 };
                 let pc = pc & cpu.mask();
                 self.pcs[usize::from(master)] = Some(pc);
-                if let Some(cart) = &mut self.cart {
-                    let profile = self.stage.cart_start(cpu, pc, at);
-                    cart.shadow.start(master, pc, at, profile);
+                let decoder = self
+                    .cart
+                    .as_mut()
+                    .map(|cart| &mut cart.shadow)
+                    .or_else(|| self.ngcd.as_mut().and_then(capture::Capture::decoder));
+                if let Some(decoder) = decoder {
+                    let profile = self.stage.decoded_start(cpu, pc, at);
+                    decoder.start(master, pc, at, profile);
                 } else {
                     self.stage.insn(cpu, pc, at, None);
                 }
@@ -823,6 +831,9 @@ impl Observer for NeoObserver {
             ProbeEvent::Accept { master, kind, at } => {
                 if let Some(cart) = &mut self.cart {
                     cart.shadow.accept(master, kind);
+                }
+                if let Some(decoder) = self.ngcd.as_mut().and_then(capture::Capture::decoder) {
+                    decoder.accept(master, kind);
                 }
                 self.stage.accept(master, kind, at);
                 // An interrupt or reset entry stacks on behalf of no instruction.
@@ -1574,6 +1585,9 @@ impl NeoDebugger {
     pub(crate) fn finish_run<B: NeoBoard>(&mut self, board: &B, cut: Time, retained: bool) {
         if let Some(capture) = &mut self.exec.obs.ngcd {
             capture.finish(cut, retained);
+            if retained {
+                capture.qualify(&mut self.exec.obs.stage);
+            }
         }
         let pending = core::mem::take(&mut self.exec.obs.writes);
         let facts = core::mem::take(&mut self.exec.obs.bus_events);

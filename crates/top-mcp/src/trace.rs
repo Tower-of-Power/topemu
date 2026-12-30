@@ -235,6 +235,7 @@ fn describe(probe: &dyn Probe, cpus: &[Cpu], entry: &TraceEntry) -> Value {
 }
 
 pub(crate) fn get(server: &mut Server, args: &Args) -> Result<Output> {
+    let selected = crate::ngcd::selection(args)?;
     let limit = usize::try_from(args.count("limit", 100, 5000)?).unwrap_or(5000);
     let from = args.int("from");
     let want = args.text("cpu").map(str::to_owned);
@@ -249,10 +250,23 @@ pub(crate) fn get(server: &mut Server, args: &Args) -> Result<Output> {
         let only = want
             .map(|want| catalog::find_cpu(probe, Some(&want)))
             .transpose()?;
+        if selected.is_some() && probe.ngcd_ext().is_none() {
+            return Err(ToolError::new(
+                "This generation selector requires Neo Geo CD.",
+            ));
+        }
         let chosen: Vec<&TraceEntry> = log
             .entries
             .iter()
             .filter(|entry| only.as_ref().is_none_or(|cpu| cpu.source == entry.source))
+            .filter(|entry| {
+                selected.is_none_or(|id| {
+                    entry
+                        .context
+                        .and_then(|key| log.contexts.get(key))
+                        .is_some_and(|m| m.scope.occurrence() == id)
+                })
+            })
             .collect();
         // Without a start, the newest entries are the useful ones.
         let start = from.map_or(chosen.len().saturating_sub(limit), |from| {

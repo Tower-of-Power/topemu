@@ -283,7 +283,7 @@ session.close      {"session":"ref"}
 | Disassembly | `disasm.configure`, `disasm.start`, `disasm.stop`, `disasm.analyze`, `disasm.status`, `disasm.export` |
 | Input and media | `input.set`, `input.tap`, `input.key`, `input.console`, `input.get`, `media.tray`, `media.insert`, `media.tape` |
 | Picture | `video.screenshot` (PNG, with optional `crop`, `scale`, `grid`), `video.analyze`, `video.export_frame` (PPM), `video.lspc` (passive Neo Geo LSPC counters) |
-| Neo Geo CD | `ngcd.state` (current controller state and recent DMA starts) |
+| Neo Geo CD | `ngcd.state` (controller and DMA starts), `ngcd.overlays` (retained RAM generations) |
 | Neo Geo video | `lspc.inspect`, `lspc.hit_test`, `lspc.sprites`, `lspc.fix`, `lspc.palette` |
 | Neo Geo sound | `ym2610.inspect`, `ym2610.send_command`, `ym2610.hold_68000`, `ym2610.reset_sound`, `ym2610.vgm` |
 | Audio | `audio.status`, `audio.capture`, `audio.clear`, `audio.analyze`, `audio.export_wav` |
@@ -461,6 +461,60 @@ as 64 hex digits each. It contains no ROM bytes. Use trusted local files.
 The tool checks format and revision but cannot verify their contents against
 absent media. Keep signatures local. Matches provide research leads only
 and never change emulation.
+
+### Neo Geo CD RAM generations
+
+Enable CDL before running the code of interest. Enable trace or profiling
+before running if those views are needed too. Each can also capture overlay
+history independently, as can transfer provenance. The read-only
+`ngcd.overlays` query never arms capture or reads live RAM.
+
+```text
+cdl.start {"session":"cd"}
+trace.enable {"session":"cd"}
+debug.profile {"session":"cd","action":"enable"}
+run.step {"session":"cd","cpu":"m68k","mode":"instruction","count":80}
+ngcd.overlays {"session":"cd","store":2,"from":0,"limit":16}
+```
+
+Rows are oldest first. Use `next` as the next `from` at the same stopped
+cut, with the same optional store filter. The limit is 1–64. Store 2 is
+program DRAM, 4 palette, 5 sprite, 6 PCM, 7 fix and 8 Z80 RAM. A row
+describes a half-open physical byte range `[start,end)`. A CPU write, a
+contiguous destination of one DMA start or a first observed program sample
+can establish an image. A sample alone proves neither execution nor a load.
+The origin gives the producer, edge, event ordinal, writer kind, initiating
+PC when known and first source span when available. `label` is reserved for
+loader evidence and currently stays null.
+
+A replacement gets a fresh generation even when its SHA-256 matches.
+`active_ranges` shows which pieces survive at the reported cut. Status is
+`active`, `partial`, `superseded` or `unknown` after loss of continuity.
+History holds up to 96 images and 128 frozen 256-byte page references.
+`evicted` counts removed images and `dropped` counts upstream evidence loss.
+If `lost_continuity` is true, use the historical bytes only. Restart capture
+to track new bindings. A load, debugger edit or capture restart can revoke
+old selections. Stopping the last analysis tool leaves a stopped snapshot.
+
+For example, substitute a row's decimal strings for segment and generation
+and its address for 1024. Trace and profile contexts expose the same pair
+as `context.segment` and `context.ordinal`. CDL v2 uses the store and
+generation within the frozen snapshot. System ROM is store 3, generation 0.
+
+```text
+trace.get {"session":"cd","cpu":"m68k","segment":"1","generation":"4"}
+cpu.disassemble {"session":"cd","cpu":"m68k","address":1024,"segment":"1","generation":"4"}
+cdl.get {"session":"cd","version":2,"filter":{"store":2,"generation":"4"}}
+cdl.export {"session":"cd","version":2,"filter":{"store":2,"generation":"4"}}
+disasm.export {"session":"cd","version":2,"filter":{"store":2,"generation":"4"}}
+```
+
+Historical disassembly requires an explicit address and an executable store
+(`m68k` for program DRAM or `z80` for sound RAM). It stops at the first
+incomplete instruction. Bytes outside the selected installation are unknown,
+even when a separate write covered the next address. Omit both selectors
+for live disassembly. Sparse RAM images support observed JSON export only.
+Whole-image formats and static analysis require complete input.
 
 ### Neo Geo CD controller
 

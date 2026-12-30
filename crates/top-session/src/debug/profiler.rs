@@ -25,7 +25,7 @@ pub(super) enum Banking {
     /// symbols resolve through the translated 68000 address.
     #[default]
     Md,
-    /// A board with no banked code (the Neo Geo CD). An address is its CPU's alone.
+    /// Fixed code windows (Neo Geo CD). RAM occurrences can still change.
     None,
     /// Resolve destinations at the next retained start. The stack callback
     /// alone does not identify a cartridge mapping.
@@ -72,6 +72,17 @@ pub(crate) struct Pass([Stream; 2]);
 pub(super) type PassMark = [(usize, u64); 2];
 
 impl Pass {
+    /// Attach identities assigned at retention before any cost is charged.
+    pub(super) fn qualify(&mut self, lookup: &impl Fn(usize, u64) -> Option<InstructionMapping>) {
+        for (cpu, stream) in self.0.iter_mut().enumerate() {
+            for event in &mut stream.events {
+                if let Sample::Start(sample) = event {
+                    sample.mapping = lookup(cpu, sample.start.at.edge);
+                }
+            }
+        }
+    }
+
     /// An instruction started on `master`.
     pub(super) fn start(&mut self, master: u8, start: MappedStart) {
         self.record(master, Sample::Start(start));
@@ -449,7 +460,9 @@ impl CpuLog {
             self.lose_stack();
         }
         if let Some(call) = self.pending_call {
-            if call.destination == pc.pc && (pc.context.is_some() || pc.bank.is_some()) {
+            if call.destination == pc.pc
+                && (self.banking == Banking::None || pc.context.is_some() || pc.bank.is_some())
+            {
                 self.pending_call = None;
                 self.enter(call, pc);
             } else {
@@ -507,10 +520,10 @@ impl CpuLog {
                     return_to,
                     caller,
                 };
-                if self.banking == Banking::Reported {
-                    self.pending_call = Some(call);
-                } else {
+                if self.banking == Banking::Md {
                     self.enter(call, pc);
+                } else {
+                    self.pending_call = Some(call);
                 }
             }
             (Return { popped }, _) => {

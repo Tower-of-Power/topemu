@@ -23,10 +23,10 @@
 //!
 //! # Instruction bytes
 //!
-//! Cartridge trace rows open at the instruction probe. The CPU decode
+//! Neo Geo trace rows open at the instruction probe. The CPU decode
 //! callbacks fill them with consumed bytes, even across a retained cut.
-//! The first byte carries the sampled mapping. Only the legacy logger and
-//! CD trace use the fetch cache and a best-effort peek at the cut.
+//! The first byte carries the sampled mapping. Only the legacy logger uses
+//! the fetch cache and a best-effort peek at the cut.
 //!
 //! # Trace
 //!
@@ -402,10 +402,10 @@ impl Stage {
         }
     }
 
-    // Keep the original trace order and register sample. A cartridge
+    // Keep the original trace order and register sample. A
     // profile starts only when decode confirms the opcode, possibly in the
     // next pass. Charge from the original Insn tick in either case.
-    pub(crate) fn cart_start(&mut self, cpu: NeoCpu, pc: u32, at: u64) -> bool {
+    pub(crate) fn decoded_start(&mut self, cpu: NeoCpu, pc: u32, at: u64) -> bool {
         let Some(cap) = self.cap else {
             return false;
         };
@@ -452,6 +452,25 @@ impl Stage {
             offset: u8::try_from(part.offset).expect("bounded trace"),
             data: part.data,
         });
+    }
+
+    /// Only after withdrawal can a CD opcode have a published occurrence.
+    pub(crate) fn qualify(&mut self, lookup: impl Fn(usize, u64) -> Option<InstructionMapping>) {
+        self.prof.qualify(&lookup);
+        for (index, fact) in self.facts.iter().enumerate() {
+            let Fact::Decoded {
+                cpu,
+                start,
+                offset: 0,
+                ..
+            } = *fact
+            else {
+                continue;
+            };
+            if let Some(mapping) = lookup(usize::from(cpu.master()), start) {
+                self.mappings.push((index, mapping));
+            }
+        }
     }
 
     /// An instruction starts on `cpu`.
@@ -1697,14 +1716,13 @@ impl Analysis {
                     pc,
                     at,
                     mut len,
-                    mut bytes,
                     registers,
+                    ..
                 } => {
-                    if len == 0 && mapping.is_none() && (!B::BANKED || self.cdl.is_some()) {
+                    if len == 0 && mapping.is_none() && self.cdl.is_some() {
                         // Only legacy rows permit a best-effort peek at the cut.
                         let seen = peek(board, cpu, pc);
                         len = instruction_len(cpu, pc, &seen);
-                        bytes[..seen.len()].copy_from_slice(&seen);
                     }
                     current[usize::from(cpu.master())] = Some((pc, len, 0));
                     if let Some(trace) = self
@@ -1717,11 +1735,9 @@ impl Analysis {
                             pc,
                             bank: None,
                         };
-                        let (bytes, len) = if B::BANKED {
-                            ([0; MAX_TRACE_BYTES], 0)
-                        } else {
-                            (bytes, len)
-                        };
+                        // Both boards append only actual decode callbacks to
+                        // trace rows. The fetch cache above serves v1 CDL.
+                        let (bytes, len) = ([0; MAX_TRACE_BYTES], 0);
                         trace.record(
                             cpu.source(),
                             MappedStart { start, mapping },

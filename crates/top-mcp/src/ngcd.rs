@@ -139,3 +139,147 @@ pub(crate) fn target_name(target: NeoDmaTarget) -> &'static str {
         _ => "unknown",
     }
 }
+
+pub(crate) const SEGMENT: crate::args::Param = crate::args::Param::new(
+    "segment",
+    crate::args::Kind::Text,
+    "NGCD continuity segment from ngcd.overlays. Pair with generation.",
+);
+pub(crate) const GENERATION: crate::args::Param = crate::args::Param::new(
+    "generation",
+    crate::args::Kind::Text,
+    "NGCD installation ordinal as a decimal string. Pair with segment.",
+);
+
+pub(crate) fn selection(args: &Args) -> Result<Option<top_host_api::evidence::OccurrenceId>> {
+    use top_host_api::evidence::{ContinuitySegment, OccurrenceId};
+    match (args.any("segment"), args.any("generation")) {
+        (None, None) => Ok(None),
+        (Some(segment), Some(ordinal)) => Ok(Some(OccurrenceId {
+            segment: ContinuitySegment(crate::evidence::decimal(segment)?),
+            ordinal: crate::evidence::decimal(ordinal)?,
+        })),
+        _ => Err(ToolError::new(
+            "Select both segment and generation from ngcd.overlays.",
+        )),
+    }
+}
+
+fn range(span: top_host_api::evidence::PhysicalSpan) -> Value {
+    json!({"store":span.store.0,"start":span.start.to_string(),"end":span.end.to_string()})
+}
+
+fn installation(image: &top_host_api::NgcdOverlay, lost: bool) -> Value {
+    let id = image.generation.occurrence;
+    let mut row = range(image.span);
+    row["segment"] = id.segment.0.to_string().into();
+    row["generation"] = id.ordinal.to_string().into();
+    row["sha256"] = json!(image.generation.digest.map(|d| crate::inspect::hex(&d.0)));
+    row["status"] = match image.active.as_slice() {
+        [] if lost => "unknown",
+        [] => "superseded",
+        [piece] if *piece == image.span => "active",
+        _ => "partial",
+    }
+    .into();
+    row["active_ranges"] = image.active.iter().copied().map(range).collect();
+    row["origin"] = json!({
+        "kind":image.writer.map_or("sample",top_host_api::provenance::TransferKind::as_str),
+        "producer":image.event.producer.0,"at":image.event.at.edge.to_string(),
+        "ordinal":image.event.ordinal,"pc":image.pc,"source":image.source.map(range)
+    });
+    row["label"] = json!(image.label);
+    row
+}
+
+pub(crate) fn overlays(server: &mut Server, args: &Args) -> Result<Output> {
+    let from = usize::try_from(args.int("from").unwrap_or(0))
+        .map_err(|_| ToolError::new("Overlay offset is too large."))?;
+    let limit = usize::try_from(args.count("limit", 16, 64)?).unwrap_or(64);
+    let store = args.int("store");
+    if !matches!(store, None | Some(2 | 4..=8)) {
+        return Err(ToolError::new("Select NGCD RAM store 2 or 4 through 8."));
+    }
+    let history = server.session()?.probe(|probe| {
+        let cd = probe
+            .ngcd_ext()
+            .ok_or_else(|| ToolError::new("ngcd.overlays requires a Neo Geo CD session."))?;
+        Ok(cd.ngcd_overlays()?)
+    })?;
+    let selected: Vec<_> = history
+        .images
+        .iter()
+        .filter(|i| store.is_none_or(|s| s == u64::from(i.span.store.0)))
+        .collect();
+    let records: Vec<_> = selected
+        .iter()
+        .skip(from)
+        .take(limit)
+        .copied()
+        .map(|image| installation(image, history.lost_continuity))
+        .collect();
+    let next = from.saturating_add(records.len());
+    Ok(json!({
+        "cut":history.cut.edge.to_string(),"segment":history.segment.0.to_string(),
+        "retained":selected.len(),"from":from,"next":(next < selected.len()).then_some(next),
+        "dropped":history.dropped.to_string(),"evicted":history.evicted.to_string(),
+        "lost_continuity":history.lost_continuity,"records":records
+    })
+    .into())
+}
+
+pub(crate) fn listing(
+    probe: &dyn top_host_api::Probe,
+    source: top_host_api::SourceId,
+    id: top_host_api::evidence::OccurrenceId,
+    mut pc: u32,
+    count: usize,
+) -> Result<Vec<top_host_api::ListingLine>> {
+    use top_probe::listing::{self, Cpu};
+    let history = probe
+        .ngcd_ext()
+        .ok_or(DebugError::Unsupported)?
+        .ngcd_overlays()?;
+    let image = history
+        .images
+        .iter()
+        .find(|i| i.generation.occurrence == id)
+        .ok_or_else(|| ToolError::new("Unknown or evicted NGCD generation."))?;
+    let cpu = match (source, image.span.store.0) {
+        (top_session::M68K, 2) => Cpu::M68k,
+        (top_session::Z80, 8) => Cpu::Z80,
+        _ => {
+            return Err(ToolError::new(
+                "The selected CPU does not execute this overlay.",
+            ));
+        }
+    };
+    let offset = u64::from(pc)
+        .checked_sub(image.span.start)
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|&n| n < image.bytes.len())
+        .ok_or(DebugError::InvalidTarget)?;
+    let mut bytes = &image.bytes[offset..];
+    let mut lines = Vec::new();
+    for _ in 0..count {
+        let Some(row) = listing::decode(cpu, pc, bytes) else {
+            break;
+        };
+        lines.push(top_host_api::ListingLine {
+            pc,
+            bytes: row.bytes.to_vec(),
+            text: row.instruction,
+            label: None,
+            target: None,
+        });
+        let len = row.bytes.len();
+        bytes = &bytes[len..];
+        pc += u32::try_from(len).map_err(|_| DebugError::InvalidTarget)?;
+    }
+    if lines.is_empty() {
+        return Err(ToolError::new(
+            "The retained extent has no complete instruction at this address.",
+        ));
+    }
+    Ok(lines)
+}

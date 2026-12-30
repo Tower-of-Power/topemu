@@ -356,6 +356,12 @@ pub(crate) fn list_memories(server: &mut Server, _: &Args) -> Result<Output> {
 }
 
 pub(crate) fn disassemble(server: &mut Server, args: &Args) -> Result<Output> {
+    let selected = crate::ngcd::selection(args)?;
+    if selected.is_some() && (args.has("scope") || !args.has("address")) {
+        return Err(ToolError::new(
+            "Historical disassembly requires an address and no live scope.",
+        ));
+    }
     let count = args.count("count", 16, 4096)?;
     let want = args.text("cpu").map(str::to_owned);
     let session = server.session()?;
@@ -390,7 +396,12 @@ pub(crate) fn disassemble(server: &mut Server, args: &Args) -> Result<Output> {
             return Err(ToolError::new("Start address outside symbol mapping."));
         }
         let rows = usize::try_from(count).unwrap_or(usize::MAX);
-        Ok((cpu.clone(), probe.listing(cpu.source, start, rows)?))
+        let lines = if let Some(id) = selected {
+            crate::ngcd::listing(probe, cpu.source, id, start, rows)?
+        } else {
+            probe.listing(cpu.source, start, rows)?
+        };
+        Ok((cpu, lines))
     })?;
     let instructions: Vec<Value> = lines
         .iter()

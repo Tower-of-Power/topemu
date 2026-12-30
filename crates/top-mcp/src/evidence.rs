@@ -110,6 +110,9 @@ struct Prefix {
     dropped: u64,
     origins: Vec<EvidenceOrigin>,
     images: Vec<EvidenceImage>,
+    // Sparse installations may cover only one word at a high physical
+    // offset. Never pad them into whole images for static analysis or CRCs.
+    overlays: BTreeMap<(StoreId, u64), top_host_api::NgcdOverlay>,
 }
 
 fn check_access(access: &Weak<()>) -> Result<()> {
@@ -156,6 +159,34 @@ pub(crate) fn freeze(probe: &dyn Probe) -> Result<Option<Frozen>> {
             ));
         }
     }
+    let mut overlays = BTreeMap::new();
+    if let Some(cd) = probe.ngcd_ext() {
+        let history = cd.ngcd_overlays()?;
+        if history.cut != input.cut || history.images.len() > 1024 - input.images.len() {
+            return Err(DebugError::InvalidTarget.into());
+        }
+        for image in history.images {
+            let span = image.span;
+            let id = image.generation.occurrence;
+            bytes = bytes.saturating_add(image.bytes.len());
+            if bytes > MAX_IMAGES
+                || id.segment != history.segment
+                || span.start >= span.end
+                || span.end - span.start != image.bytes.len() as u64
+                || !view
+                    .stores()
+                    .iter()
+                    .any(|s| s.id == span.store && span.end <= s.byte_len)
+                || input
+                    .images
+                    .binary_search_by_key(&(span.store, id.ordinal), key)
+                    .is_ok()
+                || overlays.insert((span.store, id.ordinal), image).is_some()
+            {
+                return Err(DebugError::InvalidTarget.into());
+            }
+        }
+    }
     Ok(Some(Frozen {
         access: input.access,
         projection: OnceLock::new(),
@@ -171,6 +202,7 @@ pub(crate) fn freeze(probe: &dyn Probe) -> Result<Option<Frozen>> {
             dropped: view.dropped,
             origins: input.origins.to_vec(),
             images: input.images.to_vec(),
+            overlays,
         },
     }))
 }
@@ -220,7 +252,7 @@ fn mesen(args: &Args) -> bool {
     args.text("format") == Some("mesen")
 }
 
-fn decimal(value: &Value) -> Result<u64> {
+pub(crate) fn decimal(value: &Value) -> Result<u64> {
     value
         .as_str()
         .and_then(|s| s.parse::<u64>().ok().filter(|n| n.to_string() == s))
@@ -241,6 +273,24 @@ struct Filter {
 }
 
 impl Filter {
+    fn bind_cpu(
+        &mut self,
+        prefix: &Prefix,
+        cpus: &[Cpu],
+        args: &Args,
+        effective: &mut Value,
+    ) -> Result<()> {
+        if let Some(name) = args.text("cpu") {
+            let producer = prefix.cpu(cpus, name)?;
+            if self.producer.is_some_and(|p| p != producer) {
+                return Err(invalid_filter());
+            }
+            self.producer = Some(producer);
+            effective["producer"] = producer.0.into();
+        }
+        self.validate(prefix)
+    }
+
     fn parse(value: &Value) -> Result<Self> {
         let map = value.as_object().ok_or_else(invalid_filter)?;
         let mut filter = Self::default();
@@ -299,9 +349,9 @@ impl Filter {
                 .find(|s| s.id == store)
                 .ok_or_else(invalid_filter)?;
             if self.window.is_some_and(|(_, hi)| hi > desc.byte_len)
-                || self
-                    .generation
-                    .is_some_and(|g| data.image(store, g).is_none())
+                || self.generation.is_some_and(|g| {
+                    data.image(store, g).is_none() && !data.overlays.contains_key(&(store, g))
+                })
                 || self.producer.is_some_and(|producer| {
                     !data.planes.contains(&EvidencePlane { producer, store })
                 })
@@ -370,6 +420,33 @@ impl Prefix {
         self.images.get(i)
     }
 
+    fn writable(
+        &self,
+        span: top_host_api::evidence::PhysicalSpan,
+        generation: u64,
+    ) -> Option<bool> {
+        if let Some(image) = self.image(span.store, generation) {
+            return Some(image.writable);
+        }
+        let piece = self.overlays.get(&(span.store, generation))?;
+        (piece.span.start <= span.start && piece.span.end >= span.end).then_some(true)
+    }
+
+    fn selected(&self) -> Vec<Value> {
+        let mut keys: Vec<_> = self
+            .images
+            .iter()
+            .map(|i| (i.store, i.generation))
+            .chain(self.overlays.keys().copied())
+            .collect();
+        keys.sort_unstable();
+        keys.into_iter()
+            .map(
+                |(store, generation)| json!({"store":store.0, "generation":generation.to_string()}),
+            )
+            .collect()
+    }
+
     fn pages(&self, losses: &mut Losses) -> Pages {
         let mut pages = Pages::new();
         if self.dropped != 0 {
@@ -387,7 +464,10 @@ impl Prefix {
                 }
                 EvidenceBacking::IgnoredWrite | EvidenceBacking::Unbacked => continue,
             };
-            let Some(image) = origin.generation.and_then(|g| self.image(span.store, g)) else {
+            let Some((generation, writable)) = origin
+                .generation
+                .and_then(|g| self.writable(span, g).map(|writable| (g, writable)))
+            else {
                 if let Some(generation) = origin.generation
                     && missing.insert((span.store, generation))
                 {
@@ -428,20 +508,17 @@ impl Prefix {
                 let location = Location {
                     producer,
                     store: span.store,
-                    generation: image.generation,
+                    generation,
                     start,
                     logical,
                 };
                 let page = start / SparseCdl::MAX_READ_BYTES as u64;
                 let byte = pages
-                    .entry((span.store, image.generation, page))
+                    .entry((span.store, generation, page))
                     .or_default()
                     .entry(start)
                     .or_default();
-                if image.writable
-                    && flags == CdlFlags::DATA_WRITE
-                    && byte.flags.intersects(EXECUTED)
-                {
+                if writable && flags == CdlFlags::DATA_WRITE && byte.flags.intersects(EXECUTED) {
                     flags |= CdlFlags::MODIFIED_CODE;
                 }
                 byte.flags |= flags;
@@ -479,8 +556,7 @@ impl Prefix {
             "stores": self.stores.iter().map(|s| json!({"id":s.id.0,"name":s.name,
                 "byte_len":s.byte_len.to_string()})).collect::<Vec<_>>(),
             "planes": self.planes.iter().map(|p| json!({"producer":p.producer.0,"store":p.store.0})).collect::<Vec<_>>(),
-            "selected": self.images.iter().map(|i| json!({"store":i.store.0,
-                "generation":i.generation.to_string()})).collect::<Vec<_>>(),
+            "selected": self.selected(),
             "complete":losses.is_empty(), "losses":losses_json(losses),
         })
     }
@@ -552,6 +628,11 @@ impl Row {
         let mut row = json!({"location":location,"kind":self.kind,"evidence":"observed"});
         if let Some(id) = self.id {
             row["id"] = id.to_string().into();
+            if let Some(image) = data.overlays.get(&(at.store, at.generation)) {
+                let index = usize::try_from(at.start - image.span.start).expect("validated extent");
+                row["text"] = format!("{:02x}", image.bytes[index]).into();
+                return row;
+            }
             let image = data.image(at.store, at.generation).expect("selected image");
             let index = usize::try_from(at.start).expect("bounded by image length");
             row["text"] = format!("{:02x}", image.bytes[index]).into();
@@ -1547,15 +1628,12 @@ pub(crate) fn analyze(session: &mut Session, args: &Args, running: bool) -> Resu
             .ok_or_else(unavailable)?;
         check_access(&frozen.access)?;
         let prefix = &frozen.data;
-        if let Some(name) = args.text("cpu") {
-            let producer = prefix.cpu(&session.cpus, name)?;
-            if filter.producer.is_some_and(|p| p != producer) {
-                return Err(invalid_filter());
-            }
-            filter.producer = Some(producer);
-            effective["producer"] = producer.0.into();
+        filter.bind_cpu(prefix, &session.cpus, args, &mut effective)?;
+        if !prefix.overlays.is_empty() {
+            return Err(ToolError::new(
+                "Sparse NGCD overlays support observed JSON export only.",
+            ));
         }
-        filter.validate(prefix)?;
         let next_revision = if pending.is_some() {
             1u64
         } else {
@@ -1655,15 +1733,15 @@ pub(crate) fn export(
         .ok_or_else(unavailable)?;
     check_access(&frozen.access)?;
     let prefix = &frozen.data;
-    if let Some(name) = args.text("cpu") {
-        let producer = prefix.cpu(&session.cpus, name)?;
-        if filter.producer.is_some_and(|p| p != producer) {
-            return Err(invalid_filter());
-        }
-        filter.producer = Some(producer);
-        effective["producer"] = producer.0.into();
+    filter.bind_cpu(prefix, &session.cpus, args, &mut effective)?;
+    if !matches!(args.text("format"), None | Some("json"))
+        && prefix
+            .overlays
+            .keys()
+            .any(|&(store, _)| filter.store.is_none_or(|s| s == store))
+    {
+        return Err(ToolError::new("Sparse NGCD overlays require JSON export."));
     }
-    filter.validate(prefix)?;
     let serial = session.evidence.serial + u64::from(pending.is_some());
     let id = format!("{}-cdl-{serial}", session.handle);
     let projection = frozen.projection.get_or_init(|| Projection::new(prefix));
