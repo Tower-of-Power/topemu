@@ -521,7 +521,7 @@
 //!     Neo Geo machines on one scheduler, like the Game Gear pair, so that a
 //!     link is deterministic and movies and savestates cover it. Wire-level
 //!     netplay is outside this spec. **Amended for #1065:** level 2 exists for
-//!     Riding Hero and League Bowling. Two to four machines of one kind, each
+//!     Riding Hero and League Bowling. Two to four MVS or two AES, each
 //!     with [`crate::comm`] in place of the stub, run on the bench of ADR-0040.
 //!     Thrash Rally keeps the stub and cannot be cabled (U-2429). A cable
 //!     between an MVS and an AES is not supported: the bench joins machines of

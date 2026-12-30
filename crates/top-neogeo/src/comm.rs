@@ -696,6 +696,12 @@ impl CommMcu {
         self.program.sender != NOBODY
     }
 
+    /// Whether a byte is on its way out of the serial unit.
+    #[must_use]
+    pub const fn transmitting(&self) -> bool {
+        self.serial.sending()
+    }
+
     /// What this cartridge last put on the wire, high when released.
     #[must_use]
     pub const fn level(&self) -> bool {

@@ -14,7 +14,7 @@
 //! Every MVS cabinet needs its own number on DIP switches 4 and 5. The bench has
 //! no display and no sound device.
 
-use std::{collections::VecDeque, num::NonZeroU64};
+use std::{collections::VecDeque, mem, num::NonZeroU64};
 
 use top_core::{
     System,
@@ -279,7 +279,14 @@ impl Seat for NeoGeoLinkSeat {
             }
             HostEventKind::Reset(ResetKind::Soft) => {
                 self.machine.reset().map_err(|_| EventError::Refused)?;
-                self.connector = Connector::default();
+                // Levels alternate, so a first change to high that the cable did
+                // not take means that it still sees the wire low. If the
+                // reset releases nothing by itself, say it again.
+                let drives = mem::take(&mut self.connector).drives;
+                let low = drives.first().is_some_and(|&(_, level)| level != 0);
+                if low && self.machine.comm().level() {
+                    self.connector.drives.push((self.cut(), 1));
+                }
                 Ok(())
             }
             _ => Err(EventError::Unsupported),

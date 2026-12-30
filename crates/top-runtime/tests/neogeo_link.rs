@@ -437,7 +437,7 @@ fn neogeo_link_cuts_do_not_change_a_machine() {
         let next = (split.cut().edge + 97 * tick + 7).min(end.edge);
         drives.extend(until(&mut split, at(board, next)));
         // The last arrival is past, so the connector has nothing to lose.
-        if !restored && next > 32_000 * tick {
+        if !restored && next > 32_000 * tick && split.machine().comm().transmitting() {
             let image = split.checkpoint().unwrap();
             let digest = split.digest().unwrap();
             until(&mut split, at(board, next + 100 * tick));
@@ -501,6 +501,33 @@ fn neogeo_link_reset_releases_the_wire() {
     assert_eq!(after, [(cut, 1)]);
     assert_eq!(console.machine().comm().status(), 15);
     assert_eq!(console.machine().comm().answer(), 0xff);
+}
+
+/// A release that the cable has not taken yet survives the reset.
+#[test]
+fn neogeo_link_reset_does_not_leave_the_cable_low() {
+    let board = Board::Mvs;
+    let tick = cycle(board);
+    let mut console = seat(board, RIDING_HERO, &caller(4_000));
+    while console.machine().comm().level() {
+        let next = console.cut().edge + 8 * tick;
+        assert!(next < 80_000 * tick, "the machine never spoke");
+        until(&mut console, at(board, next));
+    }
+    while !console.machine().comm().level() {
+        let next = at(board, console.cut().edge + 8 * tick);
+        let outcome = console.turn(TurnBound::Until(next), &mut Host::default());
+        assert_eq!(outcome, TurnOutcome::Reached);
+    }
+    let cut = console.cut();
+    console
+        .admit(&[HostEvent {
+            at: None,
+            kind: HostEventKind::Reset(ResetKind::Soft),
+        }])
+        .unwrap();
+    let after = until(&mut console, at(board, cut.edge + 1_000 * tick));
+    assert_eq!(after, [(cut, 1)]);
 }
 
 /// Each player's buttons reach the program and stay when the other's change.
