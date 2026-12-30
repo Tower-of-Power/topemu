@@ -817,6 +817,17 @@ Use byte offsets from zero through `size - 1` for nonempty views.
 
 ### Mega Drive SVP
 
+On Mega Drive and Mega CD with an SVP cartridge, `cpu.list` includes
+`ssp1601`. Its PC is a 16-bit **word** address. For example,
+`breakpoint.create {"cpu":"ssp1601","address":"$0400"}` stops before
+the first fetch clock at $0400. Continue skips that occurrence once.
+`run.step {"cpu":"ssp1601"}` completes one instruction, including any
+extension word and bus waits, while the other processors keep running.
+If the DSP accepts an interrupt first, the step stops on entry to the
+handler. The returned PC names the next instruction. Only instruction stepping
+and unconditional single-PC execution breakpoints are supported for the
+DSP. Use the calls below for physical memory and the full latch state.
+
 These read-only calls return the accepted `cut` and require an attached SVP
 and debugger access. They never step the DSP or acknowledge a port.
 

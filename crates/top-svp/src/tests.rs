@@ -1610,3 +1610,30 @@ fn run_equals_single_edges_at_every_bound() {
     }
     assert_eq!(reached, [true; 6], "cases reached");
 }
+
+#[test]
+fn instruction_start_excludes_reset_halt_interrupt_and_fetch_retries() {
+    let mut irom = media(&[]);
+    put(&mut irom, 0x3fc, 0x0400);
+    put(&mut irom, 0x3fd, 0xfc10);
+    let mut s = Svp::new(Config::BASELINE, &[0; 0x802], &irom, PATH, 0).unwrap();
+    assert_eq!(s.instruction_start(), None);
+    assert_eq!(tick(&mut s), Event::Reset);
+    write(&mut s, 0xa1_5006, 0x000a);
+    assert_eq!(s.instruction_start(), None);
+    assert_eq!(tick(&mut s), Event::Halted);
+    write(&mut s, 0xa1_5006, 0);
+    assert_eq!(s.instruction_start(), Some(0x0400));
+    for _ in 0..4 {
+        assert_eq!(tick(&mut s), Event::Running);
+        assert_eq!(s.instruction_start(), None);
+    }
+    assert!(matches!(s.clock(u64::MAX, |_| false), Event::Waiting(_)));
+    assert_eq!(s.instruction_start(), None);
+    assert!(matches!(tick(&mut s), Event::Instruction { .. }));
+    s.s.st |= crate::dsp::IE;
+    s.interrupt(1);
+    assert_eq!(s.instruction_start(), None);
+    assert_eq!(tick(&mut s), Event::Interrupt(0));
+    assert_eq!(s.instruction_start(), Some(0xfc10));
+}

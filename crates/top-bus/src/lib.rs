@@ -1707,6 +1707,11 @@ pub trait Observer {
     /// Observe the resulting selects, including changes made by a filtered CPU.
     const MD_LATCHES: bool = false;
     fn md_latches(&mut self, _: observe::MdLatches) {}
+
+    /// Opt in to SSP1601 instruction probes in a stoppable MD pass.
+    fn wants_svp_probes(&self) -> bool {
+        false
+    }
     const MD_RAM_WRITES: bool = false;
     fn md_ram_write(&mut self, _: MdRamWrite) {}
     const STACK_BOUNDARIES: bool = false;

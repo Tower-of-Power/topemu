@@ -2093,7 +2093,7 @@ fn svp_probe_observes_live_latches_without_port_effects() {
     );
     let cut = session.cut();
     let probe: &dyn Probe = &session;
-    assert_eq!(probe.cpus().len(), 2);
+    assert_eq!(probe.cpus().last(), Some(&top_host_api::MD_SSP1601));
     let view = probe.md_ext().unwrap().md_svp().unwrap();
     assert_eq!(view.cut, cut);
     let r = view.registers;
@@ -2120,8 +2120,10 @@ fn svp_probe_observes_live_latches_without_port_effects() {
 fn svp_probe_checks_attachment_integrity_and_program_overlays() {
     use top_host_api::MdProbeExt;
 
-    let plain = NativeSession::new(load(&idle(), false, 1));
+    let mut plain = NativeSession::new(load(&idle(), false, 1));
     assert!(matches!(plain.md_svp(), Err(DebugError::Unsupported)));
+    assert_eq!(plain.set_rule(svp_break(0)), Err(DebugError::Unsupported));
+    assert_eq!(plain.step(SVP_STEP), Err(DebugError::Unsupported));
     let mut rom = idle();
     rom.resize(0x20_000, 0);
     rom[0x1c8..0x1ca].copy_from_slice(b"SV");
@@ -2141,6 +2143,8 @@ fn svp_probe_checks_attachment_integrity_and_program_overlays() {
     assert_eq!(row.instruction, "ldi x,#$1234");
     session.set_integrity_mode(true).unwrap();
     assert!(matches!(session.md_svp(), Err(DebugError::Refused)));
+    assert_eq!(session.step(SVP_STEP), Err(DebugError::Refused));
+    assert_eq!(session.set_rule(svp_break(0)), Err(DebugError::Refused));
 }
 
 #[test]
@@ -2151,39 +2155,200 @@ fn svp_probe_uses_the_cartridge_slot_with_mega_cd_attached() {
     let mut rom = idle();
     for attached in [false, true] {
         if attached {
-            rom[0x1c8..0x1ca].copy_from_slice(b"SV");
+            rom = svp_program();
         }
-        let session = MdSettings::default()
-            .load_mode1(crate::Mode1Content {
-                bytes: &rom,
-                format: Format::Auto,
-                tmss: Box::default(),
-                irom: &[],
-                bios: CdBios::new(
-                    vec![0; top_core::CD_BIOS_LEN].into(),
-                    CdRegion::Usa,
-                    CdModel::Model1,
-                    CdBiosStatus::Candidate,
-                )
-                .unwrap(),
-                toc: top_core::CdToc::try_new(
-                    Box::new([top_core::CdTrack {
-                        start: 0,
-                        index_one: 150,
-                        data: true,
-                    }]),
-                    151,
-                )
+        let load = || {
+            MdSettings::default()
+                .load_mode1(crate::Mode1Content {
+                    bytes: &rom,
+                    format: Format::Auto,
+                    tmss: Box::default(),
+                    irom: &[],
+                    bios: CdBios::new(
+                        vec![0; top_core::CD_BIOS_LEN].into(),
+                        CdRegion::Usa,
+                        CdModel::Model1,
+                        CdBiosStatus::Candidate,
+                    )
+                    .unwrap(),
+                    toc: top_core::CdToc::try_new(
+                        Box::new([top_core::CdTrack {
+                            start: 0,
+                            index_one: 150,
+                            data: true,
+                        }]),
+                        151,
+                    )
+                    .unwrap()
+                    .with_fingerprint([7; 32]),
+                    instance: NonZeroU64::MIN,
+                    save: None,
+                })
                 .unwrap()
-                .with_fingerprint([7; 32]),
-                instance: NonZeroU64::MIN,
-                save: None,
-            })
-            .unwrap();
+        };
+        let mut session = load();
         if attached {
             assert_eq!(session.md_svp().unwrap().cut, session.cut());
+            let mut plain = load();
+            svp_resume(&mut session, &mut plain);
+            assert!(plain.digests().is_some());
+            assert_eq!(session.digests(), plain.digests());
+            assert_eq!(session.state_hash().unwrap(), plain.state_hash().unwrap());
         } else {
+            assert_eq!(session.set_rule(svp_break(0)), Err(DebugError::Unsupported));
+            assert_eq!(session.step(SVP_STEP), Err(DebugError::Unsupported));
             assert!(matches!(session.md_svp(), Err(DebugError::Unsupported)));
         }
     }
+}
+
+const SVP_STEP: top_host_api::StepUnit = top_host_api::StepUnit::Instruction {
+    master: top_host_api::MD_SSP1601.source,
+};
+
+fn svp_break(pc: u32) -> top_host_api::Rule {
+    top_host_api::Rule {
+        source: top_host_api::MD_SSP1601.source,
+        selector: top_host_api::RuleSelector::Instruction { pc },
+    }
+}
+
+fn svp_program() -> Vec<u8> {
+    let mut rom = idle();
+    rom[0x1c8..0x1ca].copy_from_slice(b"SV");
+    rom[0x1ce..0x1d0].copy_from_slice(&0x0400_u16.to_be_bytes());
+    // NOPs until a field prefix with both pixels and samples exists.
+    rom.resize(0x1000, 0);
+    fixture::emit(
+        &mut rom,
+        &[
+            0x0810, 0x4321, 0x08e0, 3, 0x08e0, 0x0818, 0x00c0, 0x08c0,
+            0xcafe, // PM4 writes DRAM[3]
+            0x4c00, 0x0809,
+        ],
+    );
+    rom
+}
+
+fn svp_resume(debug: &mut dyn CoreSession, plain: &mut dyn CoreSession) {
+    use top_host_api::{MD_SSP1601, StopDetail};
+    let mut audio = Sink {
+        first: 0,
+        frames: Vec::new(),
+    };
+    let mut expected = Sink {
+        first: 0,
+        frames: Vec::new(),
+    };
+    let run = |session: &mut dyn CoreSession, out: &mut Sink| {
+        session.run_frame(
+            RUN,
+            &mut FrameOutputs {
+                video: VideoOut::None,
+                audio: out,
+                effects: &mut Effects,
+            },
+        )
+    };
+    let probe = debug.probe().unwrap();
+    assert!(probe.cpus().contains(&MD_SSP1601));
+    assert_eq!(
+        probe.set_rule(svp_break(0x1_0000)),
+        Err(DebugError::InvalidTarget)
+    );
+    let id = probe.set_rule(svp_break(0x0800)).unwrap();
+    let RunOutcome::Stopped(first) = run(debug, &mut audio) else {
+        panic!("missing DSP stop")
+    };
+    assert!(first.cut.edge > 30_000 && !first.field_finalized);
+    assert_eq!(first.stops.len(), 1);
+    let hit = &first.stops[0];
+    assert_eq!(
+        (hit.source, hit.at, hit.rule_id),
+        (MD_SSP1601.source, first.cut, id)
+    );
+    assert!(hit.pending);
+    assert_eq!(
+        hit.location.as_ref().unwrap().bytes,
+        [0x08, 0x10, 0x43, 0x21]
+    );
+    let probe = debug.probe().unwrap();
+    assert_eq!(probe.md_ext().unwrap().md_svp().unwrap().registers.x, 0);
+    // A newly installed rule at the same cut is still eligible. The first
+    // rule's one-use waiver must survive this zero-length stop.
+    let second = probe.set_rule(svp_break(0x0800)).unwrap();
+    let RunOutcome::Stopped(again) = run(debug, &mut audio) else {
+        panic!()
+    };
+    assert_eq!(again.cut, first.cut);
+    assert_eq!(again.stops.len(), 1);
+    assert_eq!(again.stops[0].rule_id, second);
+    let step = debug.probe().unwrap().step(SVP_STEP).unwrap();
+    let RunOutcome::Stopped(done) = run(debug, &mut audio) else {
+        panic!()
+    };
+    assert_eq!(done.stops.len(), 1);
+    let hit = &done.stops[0];
+    assert_eq!(
+        (hit.rule_id, &hit.detail),
+        (step, &StopDetail::Step(SVP_STEP))
+    );
+    assert!(!done.step_pending && !hit.pending);
+    assert_eq!(done.cut.edge, hit.at.edge + 1);
+    let probe = debug.probe().unwrap();
+    let r = probe.md_ext().unwrap().md_svp().unwrap().registers;
+    assert_eq!((r.pc, r.x, r.pipeline), (0x0802, 0x4321, "boundary"));
+    probe.clear_rule(id).unwrap();
+    let last = probe.replace_rule(second, svp_break(0x0807)).unwrap();
+    let RunOutcome::Stopped(write) = run(debug, &mut audio) else {
+        panic!()
+    };
+    assert_eq!(write.stops[0].rule_id, last);
+    let probe = debug.probe().unwrap();
+    assert_eq!(
+        &probe.md_ext().unwrap().md_svp().unwrap().dram[6..8],
+        &[0, 0]
+    );
+    probe.clear_rule(last).unwrap();
+    assert!(!probe.armed());
+    assert_eq!(run(debug, &mut audio), RunOutcome::FrameDone);
+    assert_eq!(run(plain, &mut expected), RunOutcome::FrameDone);
+    assert!(!expected.frames.is_empty());
+    assert_eq!(audio.frames, expected.frames);
+    let a = debug.probe().unwrap().md_ext().unwrap().md_svp().unwrap();
+    let b = plain.probe().unwrap().md_ext().unwrap().md_svp().unwrap();
+    assert_eq!(&a.dram[6..8], &[0xca, 0xfe]);
+    assert_eq!((a.cut, a.registers), (b.cut, b.registers));
+    assert!(a.data == b.data && a.iram == b.iram && a.dram == b.dram);
+}
+
+#[test]
+fn svp_stops_steps_and_clear_preserve_the_entire_md_field() {
+    let rom = svp_program();
+    let load = || {
+        MdSettings::default()
+            .load(&rom, Format::Auto, Box::default(), &[], NonZeroU64::MIN)
+            .unwrap()
+    };
+    let mut debug = load();
+    let mut plain = load();
+    svp_resume(&mut debug, &mut plain);
+    assert!(plain.digests().is_some());
+    assert_eq!(debug.digests(), plain.digests());
+    let state = |md: &mut System<Md>| {
+        let (mut scratch, mut cache) = md.hash_tools();
+        let hash = md.state_hash(&mut scratch, &mut cache).unwrap();
+        let mut bytes = vec![0; md.positional_len()];
+        md.encode(&mut bytes, &mut scratch).unwrap();
+        (hash, bytes)
+    };
+    let (actual_hash, actual) = state(&mut debug.system);
+    let (expected_hash, expected) = state(&mut plain.system);
+    assert_eq!(actual_hash, expected_hash);
+    assert_eq!(actual.len(), expected.len());
+    assert_eq!(
+        actual.iter().zip(&expected).position(|(a, b)| a != b),
+        None,
+        "first differing MD/SVP byte"
+    );
 }

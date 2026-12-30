@@ -948,6 +948,9 @@ impl<O, C: Copy> Clone for CaptureHooks<'_, O, C> {
 }
 impl<O: Observer, C: CaptureCause> crate::profile::Hooks for CaptureHooks<'_, O, C> {
     type Guard = ();
+    fn wants_svp_probes(self) -> bool {
+        O::ENABLED && self.0.wants_svp_probes()
+    }
     const OBSERVED: bool = O::ENABLED && O::MD_EVENTS;
     const VDP_DMA_FIFO: bool = O::ENABLED && O::VDP_DMA_FIFO;
     fn wants_vdp_fifo(self) -> bool {

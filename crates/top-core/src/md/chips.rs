@@ -47,6 +47,15 @@ use super::{
     scheduler::{DeviceEdges, DeviceView, Devices, InterruptLine, align},
 };
 
+#[cfg(test)]
+extern crate std;
+
+#[cfg(test)]
+std::thread_local! {
+    // First batch with an interior clock, for the ADR-0084 §7 differential.
+    pub(super) static SVP_BATCH: core::cell::Cell<Option<(u64, u64)>> = const { core::cell::Cell::new(None) };
+}
+
 pub(super) const DMA: u8 = crate::MasterSlot::MdVdpDma as u8;
 pub(super) const RECEIVERS: [Receiver; 3] = [
     RESETS[0],
@@ -1305,6 +1314,7 @@ impl Chips {
         view: DeviceView<'_, 3>,
         before: u64,
         overlay: bool,
+        probe: &mut Option<super::scheduler::SvpEdge>,
     ) -> u64 {
         let Some(svp) = &mut self.slot.svp else {
             return u64::MAX;
@@ -1316,11 +1326,38 @@ impl Chips {
         let _scope = hooks.scope(Stage::Svp);
         let hack = VideoHacks::STRICT.with(HackId::SvpCartridgeBoot, true);
         let mut used_hack = false;
-        let batch = svp.run(before, overlay, |request| {
+        let grant = |request: top_svp::Request| {
             let granted = view.svp_available(request.resource, request.at.edge);
             used_hack |= granted && request.resource == top_svp::Resource::RomOverlay;
             granted
-        });
+        };
+        let batch = if hooks.wants_svp_probes() {
+            // Observed SVP boards already schedule each DSP edge. Use the
+            // single-edge model to distinguish retirement from pipeline
+            // progress, stalls, reset and halt, including one-clock forms.
+            debug_assert_eq!(before, next + 1);
+            let start = svp.instruction_start();
+            let event = svp.clock_with_irom_overlay(before, overlay, grant);
+            *probe = Some(super::scheduler::SvpEdge {
+                start,
+                retired: matches!(
+                    event,
+                    top_svp::Event::Instruction { .. } | top_svp::Event::Unresolved(_)
+                ),
+                handler: matches!(event, top_svp::Event::Interrupt(_)).then(|| svp.scalars().pc),
+            });
+            top_svp::Batch {
+                edges: 1,
+                reset: matches!(event, top_svp::Event::Reset),
+                missing_irom: matches!(event, top_svp::Event::MissingIrom { .. }),
+            }
+        } else {
+            #[cfg(test)]
+            if before - next > 2 * top_svp::DSP_TICKS && SVP_BATCH.get().is_none() {
+                SVP_BATCH.set(Some((next, before)));
+            }
+            svp.run(before, overlay, grant)
+        };
         if batch.missing_irom {
             // The DSP stays on the edge that needed the missing word.
             let at = svp.next_edge().edge;
@@ -2035,7 +2072,7 @@ impl Devices<3> for Chips {
         if self.console.strict {
             return u64::MAX;
         }
-        self.clock_svp(hooks, view, before, true)
+        self.clock_svp(hooks, view, before, true, &mut None)
     }
 
     fn semantic_deadline(&self, view: DeviceView<'_, 3>, _at: u64) -> u64 {
@@ -2086,7 +2123,15 @@ impl Devices<3> for Chips {
             .as_ref()
             .is_some_and(|svp| svp.next_edge().edge == at)
         {
-            self.clock_svp(hooks, edges.view(), at.saturating_add(1), !edges.exact);
+            let mut probe = None;
+            self.clock_svp(
+                hooks,
+                edges.view(),
+                at.saturating_add(1),
+                !edges.exact,
+                &mut probe,
+            );
+            edges.svp = probe;
             if self.console.error.is_some() {
                 return;
             }
