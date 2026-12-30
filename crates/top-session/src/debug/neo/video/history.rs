@@ -27,6 +27,8 @@ pub(in crate::debug::neo) struct Picture {
 
 impl Picture {
     pub(in crate::debug::neo) fn reset_buffers(&mut self) {
+        // Match Lspc::reset: a warm reset discards prepared buffers but
+        // leaves the published picture visible until each line is replaced.
         self.pending = [None, None];
         self.cleared = [true; 2];
     }
@@ -53,8 +55,7 @@ impl Picture {
 }
 
 impl Log {
-    fn word(&self, before: Time, bank: Option<u8>, index: usize, word: u16) -> LspcWord {
-        let index = u16::try_from(index).expect("LSPC word index");
+    fn word(&self, before: Time, bank: Option<u8>, index: u16, word: u16) -> LspcWord {
         let mut result = LspcWord {
             bank,
             index,
@@ -94,36 +95,40 @@ impl Log {
         result
     }
 
+    fn vram_word(&self, at: Time, index: usize, word: u16) -> Option<LspcWord> {
+        Some(self.word(at, None, u16::try_from(index).ok()?, word))
+    }
+
     fn sprite_words(
         &self,
         at: Time,
         prep: &NeoPreparation,
         sprite: &LspcSpriteFetch,
-    ) -> Vec<LspcWord> {
+    ) -> Option<Vec<LspcWord>> {
         let mut words = Vec::new();
         let base = sprite.strip * 64 + sprite.slot * 2;
         for (i, &word) in sprite.scb1.iter().enumerate() {
-            words.push(self.word(at, None, base + i, word));
+            words.push(self.vram_word(at, base + i, word)?);
         }
         // Every intermediate width and sticky bit contributes to X. Only
         // the head supplies X directly, as well as Y and vertical zoom.
         for strip in (1..=sprite.strip).rev() {
-            let [shrink, control, x] = prep.controls[strip];
-            words.push(self.word(at, None, 0x8000 + strip, shrink));
-            words.push(self.word(at, None, 0x8200 + strip, control));
+            let [shrink, control, x] = *prep.controls.get(strip)?;
+            words.push(self.vram_word(at, 0x8000 + strip, shrink)?);
+            words.push(self.vram_word(at, 0x8200 + strip, control)?);
             if control & 0x40 == 0 {
-                words.push(self.word(at, None, 0x8400 + strip, x));
+                words.push(self.vram_word(at, 0x8400 + strip, x)?);
                 break;
             }
         }
-        words
+        Some(words)
     }
 }
 
 impl Line {
-    fn pixel(&self, x: usize, log: &Log) -> LspcPublication {
+    fn pixel(&self, x: usize, log: &Log) -> Option<LspcPublication> {
         let line = &self.published;
-        let (bank, index, word) = line.colors[x];
+        let (bank, index, word) = *line.colors.get(x)?;
         let mut pixel = LspcPublication {
             logical_y: line.logical_y,
             preparation: self.prepared.as_ref().map(|p| p.0),
@@ -133,7 +138,7 @@ impl Line {
             cartridge: None,
             layer: LspcLayer::Unknown,
             vram: Vec::new(),
-            palette: log.word(self.at, Some(u8::from(bank)), usize::from(index), word),
+            palette: log.word(self.at, Some(u8::from(bank)), index, word),
         };
         let fix = line
             .cells
@@ -141,9 +146,9 @@ impl Line {
             .and_then(|cell| cell.samples[x % 8].map(|sample| (cell, sample)));
         if let Some((cell, physical)) = fix {
             let address = 0x7000 + x / 8 * 32 + line.logical_y / 8;
-            pixel.vram.push(log.word(self.at, None, address, cell.word));
+            pixel.vram.push(log.vram_word(self.at, address, cell.word)?);
             for &(marker, value) in &cell.markers {
-                pixel.vram.push(log.word(self.at, None, marker, value));
+                pixel.vram.push(log.vram_word(self.at, marker, value)?);
             }
             let source = if line.board_fix {
                 LspcFixSource::Board
@@ -163,7 +168,7 @@ impl Line {
                     color: LspcColor { index, word },
                 },
             );
-            return pixel;
+            return Some(pixel);
         }
         let sprite = self.prepared.as_ref().and_then(|(at, prep)| {
             prep.sprites
@@ -175,14 +180,14 @@ impl Line {
             if sprite.index == index && prep.bank == bank {
                 pixel.cartridge = prep.cartridge;
                 pixel.layer = LspcLayer::Sprite(sprite.clone());
-                pixel.vram = log.sprite_words(at, prep, sprite);
+                pixel.vram = log.sprite_words(at, prep, sprite)?;
             }
-            return pixel;
+            return Some(pixel);
         }
         if (self.known_empty || self.prepared.is_some()) && index == 4095 {
             pixel.layer = LspcLayer::Backdrop;
         }
-        pixel
+        Some(pixel)
     }
 }
 
@@ -207,14 +212,14 @@ impl NeoDebugger {
         let log = &writers.video;
         result.from = log.from;
         result.dropped = log.dropped;
-        if let Some(line) = stage
+        if let Some(mut pixel) = stage
             .picture
             .lines
             .get(y)
             .and_then(Option::as_ref)
             .filter(|line| line.at.edge < cut.edge)
+            .and_then(|line| line.pixel(x, log))
         {
-            let mut pixel = line.pixel(x, log);
             result.cd = self
                 .exec
                 .obs

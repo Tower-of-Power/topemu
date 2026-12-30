@@ -79,8 +79,7 @@ fn overlays(cd: &LspcCdHistory) -> Value {
         "palette":cd.palette.iter().map(cd_byte).collect::<Vec<_>>()})
 }
 
-fn winner(pixel: &LspcPublication, x: usize, cd: bool) -> Value {
-    let bank = pixel.palette.bank.unwrap();
+fn winner(pixel: &LspcPublication, x: usize, cd: bool, bank: u8) -> Value {
     let color = hit_color(
         bank,
         LspcColor {
@@ -115,7 +114,11 @@ pub(super) fn describe(history: &LspcHistory, x: usize, y: usize, cut: Time, cd:
         });
         return out;
     };
-    let layer = winner(pixel, x, cd);
+    let Some(bank) = pixel.palette.bank else {
+        out["status"] = json!("missing_palette_bank");
+        return out;
+    };
+    let layer = winner(pixel, x, cd, bank);
     out["winner"] = layer["layer"].clone();
     out["pixel"] = layer;
     out["status"] = json!(if matches!(pixel.layer, LspcLayer::Unknown) {

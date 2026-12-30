@@ -1103,6 +1103,38 @@ fn historical(session: &NgcdSession, x: usize) -> top_host_api::LspcHistory {
 }
 
 #[test]
+fn clearing_cdl_preserves_preloaded_program_ram_for_later_pixel_writers() {
+    let mut session = pixel_guest();
+    arm(&mut session);
+    session.set_last_writer_tracking(true).unwrap();
+    session.set_cdl_logging(Some(CdlConfig::default())).unwrap();
+    // Stop after installing the subroutine, before the JSR fetches it.
+    let rule = session
+        .set_rule(access(
+            NEO_M68K,
+            NEO_M68K_SPACE,
+            0x3c_0000..=0x3c_0000,
+            AccessKind::Write,
+            3,
+            Some(0x40),
+        ))
+        .unwrap();
+    let mut audio = Audio::default();
+    let _ = stop_of(debug_field(&mut session, &mut audio));
+    let installed = provenance(&session).records()[0].destination;
+    assert_eq!(installed.span, span(2, 0x400, 2));
+    session.clear_cdl().unwrap();
+    session.clear_rule(rule).unwrap();
+    assert_eq!(debug_field(&mut session, &mut audio), RunOutcome::FrameDone);
+    let pixel = historical(&session, 0).pixel.unwrap();
+    let writer = &pixel.vram[0].writers[0];
+    assert_eq!(writer.write.producer.unwrap().pc, 0x400);
+    let scope = writer.opcode.unwrap().scope;
+    assert_eq!(scope.logical(), 0x400..0x402);
+    assert_eq!(scope.occurrence(), installed.generation.unwrap());
+}
+
+#[test]
 fn published_pixels_keep_their_program_sprite_fix_and_palette_installations() {
     use top_host_api::LspcLayer;
     let mut direct = pixel_guest();

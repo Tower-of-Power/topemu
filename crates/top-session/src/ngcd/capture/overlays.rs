@@ -5,7 +5,7 @@
 //! A fetch pins its sample before any intervening write. Consumption joins
 //! that exact receipt, including across stops, without consulting the bus.
 
-use super::{DMA, DMA_STORES, MAIN, PLANES, PRODUCERS, ROWS, SOUND, STORES};
+use super::{DMA, DMA_STORES, INSTALLATIONS, MAIN, PLANES, PRODUCERS, ROWS, SOUND, STORES};
 use crate::{
     OverlayExtent, OverlayHistory, SparseCdl,
     evidence::{Boundary, Stage},
@@ -55,9 +55,8 @@ pub(super) struct Images {
     history: OverlayHistory<'static>,
     receipts: Vec<Receipt>,
     pub(super) origins: Vec<EvidenceOrigin>,
-    // Bound both indexes by the same append-only Stage prefix. Evicting
-    // image bytes must not retroactively change retained trace or profile
-    // identity. Dropping the segment drops the indexes with its rows.
+    // Within a prefix, eviction must not retroactively change the
+    // mapping of a retained trace or profile entry.
     starts: [Vec<(u64, usize)>; 2],
     installations: Vec<(u64, PhysicalSpan)>,
 }
@@ -73,13 +72,19 @@ impl Images {
             receipts: Vec::new(),
             origins: Vec::with_capacity(ROWS),
             starts: core::array::from_fn(|_| Vec::with_capacity(ROWS)),
-            installations: Vec::with_capacity(ROWS),
+            installations: Vec::with_capacity(INSTALLATIONS),
         })
     }
 
     pub(super) fn restart_prefix(&mut self) {
         self.origins.clear();
-        self.installations.clear();
+        // A fresh fetch can reuse a live generation without installing it
+        // again. Keep its original window even if only a fragment survives.
+        let live = self.history.ranges();
+        self.installations.retain(|(ordinal, _)| {
+            live.iter()
+                .any(|range| range.occurrence.ordinal == *ordinal)
+        });
         for starts in &mut self.starts {
             starts.clear();
         }

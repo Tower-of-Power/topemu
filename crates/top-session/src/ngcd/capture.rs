@@ -139,6 +139,8 @@ const WRITES: usize = MAX_PROVENANCE_RECORDS;
 // Include the filtered freeze, generation sidecar and two CPU start indexes.
 // The immutable system ROM pin belongs to the ADR-0085 interchange budget.
 const ROWS: usize = 14_000;
+// One new installation per row at most, plus live images carried across CDL clears.
+const INSTALLATIONS: usize = ROWS + OverlayHistory::MAX_IMAGES;
 const _: () = assert!(ROWS <= Stage::MAX_ROWS);
 const _: () = assert!(
     3 * WRITES + 2 * ROWS + MAX_PROVENANCE_RECORDS + ProvenanceRecorder::MAX_PASS_TRANSFERS + 32
@@ -151,8 +153,8 @@ const _: () = assert!(
                 + size_of::<evidence::Boundary>()
                 + 2 * size_of::<EvidenceOrigin>()
                 + size_of::<overlays::Writer>()
-                + 2 * size_of::<(u64, usize)>()
-                + size_of::<(u64, PhysicalSpan)>())
+                + 2 * size_of::<(u64, usize)>())
+        + INSTALLATIONS * size_of::<(u64, PhysicalSpan)>()
         + OverlayHistory::MAX_PAYLOAD_BYTES
         + ProvenanceRecorder::MAX_PAYLOAD_BYTES
         + 512 * 1024

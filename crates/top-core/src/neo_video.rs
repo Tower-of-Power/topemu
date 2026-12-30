@@ -2,7 +2,7 @@
 //! Debugger receipts from the board's live fetch adapter immediately after
 //! the LSPC slot. Both schedulers apply coincident CPU/DMA effects later.
 
-use alloc::vec;
+use alloc::{vec, vec::Vec};
 use top_bus::{
     Observer,
     observe::neo_video::{
@@ -35,12 +35,12 @@ pub(crate) fn observe<X: Exec, F: Fetch>(
         let controls = chip.controls(edge);
         let publish = slot.publication.map(|y| {
             let surface = chip.surface();
+            // Invalidate the whole row on a missing sample. Dropping one
+            // column would shift later pixels or leave a stale publication.
             let colors = (0..WIDTH)
-                .map(|x| {
-                    let pixel = surface.pixel(x, y).expect("just published");
-                    (pixel.bank, pixel.index, pixel.word)
-                })
-                .collect();
+                .map(|x| surface.pixel(x, y).map(|p| (p.bank, p.index, p.word)))
+                .collect::<Option<Vec<_>>>()
+                .unwrap_or_default();
             let columns = if controls.fix_disabled { 0 } else { WIDTH / 8 };
             let cells = (0..columns)
                 .map(|column| {
@@ -117,7 +117,7 @@ fn preparation<F: Fetch>(
             })
         })
         .collect();
-    let mut sprites: alloc::vec::Vec<_> = winners.into_iter().flatten().collect();
+    let mut sprites: Vec<_> = winners.into_iter().flatten().collect();
     sprites.shrink_to_fit();
     NeoPreparation {
         logical_y,
