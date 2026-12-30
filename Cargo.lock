@@ -5794,6 +5794,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-tms320c3x"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-tms9995"
 version = "0.1.0"
 dependencies = [
