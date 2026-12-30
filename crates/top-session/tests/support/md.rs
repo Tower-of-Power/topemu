@@ -2156,6 +2156,9 @@ fn svp_probe_uses_the_cartridge_slot_with_mega_cd_attached() {
     for attached in [false, true] {
         if attached {
             rom = svp_program();
+            // The main 68000 writes a different DRAM word through a mirror.
+            rom[0x200..0x20c]
+                .copy_from_slice(&[0x33, 0xfc, 0x55, 0xaa, 0, 0x32, 0, 8, 0x4e, 0x72, 0x27, 0]);
         }
         let load = || {
             MdSettings::default()
@@ -2194,12 +2197,53 @@ fn svp_probe_uses_the_cartridge_slot_with_mega_cd_attached() {
             assert!(plain.digests().is_some());
             assert_eq!(session.digests(), plain.digests());
             assert_eq!(session.state_hash().unwrap(), plain.state_hash().unwrap());
+            svp_mixed_mode1(&mut load());
         } else {
             assert_eq!(session.set_rule(svp_break(0)), Err(DebugError::Unsupported));
             assert_eq!(session.step(SVP_STEP), Err(DebugError::Unsupported));
             assert!(matches!(session.md_svp(), Err(DebugError::Unsupported)));
         }
     }
+}
+
+fn svp_mixed_mode1(session: &mut dyn CoreSession) {
+    use top_core::observe::svp::DRAM;
+    use top_host_api::{CdlConfig, CdlFlags, MD_SSP1601, TraceConfig, evidence::ProducerId};
+
+    let probe = session.probe().unwrap();
+    let cpus = probe.trace_cpus();
+    probe.set_cdl_logging(Some(CdlConfig { cpus })).unwrap();
+    probe
+        .set_trace_logging(Some(TraceConfig::for_cpus(cpus)))
+        .unwrap();
+    probe.set_rule(svp_break(0x809)).unwrap();
+    let mut audio = Sink {
+        first: 0,
+        frames: Vec::new(),
+    };
+    assert!(matches!(
+        svp_run(session, &mut audio),
+        RunOutcome::Stopped(_)
+    ));
+    let probe = session.probe().unwrap();
+    let entries = probe.trace_log().unwrap().entries;
+    assert!(
+        entries
+            .windows(2)
+            .all(|pair| pair[0].cut.edge <= pair[1].cut.edge)
+    );
+    for source in [crate::M68K, MD_SSP1601.source] {
+        assert!(entries.iter().any(|e| e.source == source));
+    }
+    let md = probe.md_ext().unwrap();
+    for (producer, offset) in [(1, 8), (7, 6)] {
+        let mut flags = [CdlFlags::NONE; 2];
+        md.md_cartridge_cdl(DRAM, Some(ProducerId(producer)), offset, &mut flags)
+            .unwrap();
+        assert_eq!(flags, [CdlFlags::DATA_WRITE; 2]);
+    }
+    assert_eq!(&md.md_svp().unwrap().dram[6..10], &[0xca, 0xfe, 0x55, 0xaa]);
+    assert_eq!(md.md_edge_cut().unwrap().view.dropped, 0);
 }
 
 const SVP_STEP: top_host_api::StepUnit = top_host_api::StepUnit::Instruction {
@@ -2236,28 +2280,15 @@ fn svp_resume(debug: &mut dyn CoreSession, plain: &mut dyn CoreSession) {
         first: 0,
         frames: Vec::new(),
     };
-    let mut expected = Sink {
-        first: 0,
-        frames: Vec::new(),
-    };
-    let run = |session: &mut dyn CoreSession, out: &mut Sink| {
-        session.run_frame(
-            RUN,
-            &mut FrameOutputs {
-                video: VideoOut::None,
-                audio: out,
-                effects: &mut Effects,
-            },
-        )
-    };
     let probe = debug.probe().unwrap();
     assert!(probe.cpus().contains(&MD_SSP1601));
+    svp_capture(probe);
     assert_eq!(
         probe.set_rule(svp_break(0x1_0000)),
         Err(DebugError::InvalidTarget)
     );
     let id = probe.set_rule(svp_break(0x0800)).unwrap();
-    let RunOutcome::Stopped(first) = run(debug, &mut audio) else {
+    let RunOutcome::Stopped(first) = svp_run(debug, &mut audio) else {
         panic!("missing DSP stop")
     };
     assert!(first.cut.edge > 30_000 && !first.field_finalized);
@@ -2276,15 +2307,38 @@ fn svp_resume(debug: &mut dyn CoreSession, plain: &mut dyn CoreSession) {
     assert_eq!(probe.md_ext().unwrap().md_svp().unwrap().registers.x, 0);
     // A newly installed rule at the same cut is still eligible. The first
     // rule's one-use waiver must survive this zero-length stop.
+    let before = probe.trace_log().unwrap();
+    assert_eq!(before.entries.len(), 0x400);
+    assert_eq!(before.entries[0].instruction_bytes(), &[0, 0]);
+    assert!(
+        before
+            .entries
+            .iter()
+            .all(|e| e.source == MD_SSP1601.source && e.cut.edge < first.cut.edge)
+    );
+    let rows = probe
+        .physical_evidence()
+        .unwrap()
+        .read()
+        .unwrap()
+        .records()
+        .to_vec();
+    assert!(rows.iter().all(|r| r.part.event.at.edge < first.cut.edge));
     let second = probe.set_rule(svp_break(0x0800)).unwrap();
-    let RunOutcome::Stopped(again) = run(debug, &mut audio) else {
+    let RunOutcome::Stopped(again) = svp_run(debug, &mut audio) else {
         panic!()
     };
     assert_eq!(again.cut, first.cut);
     assert_eq!(again.stops.len(), 1);
     assert_eq!(again.stops[0].rule_id, second);
-    let step = debug.probe().unwrap().step(SVP_STEP).unwrap();
-    let RunOutcome::Stopped(done) = run(debug, &mut audio) else {
+    let probe = debug.probe().unwrap();
+    assert_eq!(probe.trace_log().unwrap(), before);
+    assert_eq!(
+        probe.physical_evidence().unwrap().read().unwrap().records(),
+        rows
+    );
+    let step = probe.step(SVP_STEP).unwrap();
+    let RunOutcome::Stopped(done) = svp_run(debug, &mut audio) else {
         panic!()
     };
     assert_eq!(done.stops.len(), 1);
@@ -2298,9 +2352,36 @@ fn svp_resume(debug: &mut dyn CoreSession, plain: &mut dyn CoreSession) {
     let probe = debug.probe().unwrap();
     let r = probe.md_ext().unwrap().md_svp().unwrap().registers;
     assert_eq!((r.pc, r.x, r.pipeline), (0x0802, 0x4321, "boundary"));
+    let trace = probe.trace_log().unwrap();
+    assert_eq!(trace.entries.len(), 0x401);
+    let entry = trace.entries.last().unwrap();
+    assert_eq!((entry.pc, entry.cut), (0x800, first.cut));
+    assert_eq!(entry.instruction_bytes(), &[0x08, 0x10, 0x43, 0x21]);
+    let view = probe.physical_evidence().unwrap().read().unwrap();
+    assert_eq!(view.records().len(), rows.len() + 4);
+    assert_eq!(&view.records()[..rows.len()], rows);
+    assert!(
+        view.records()
+            .iter()
+            .all(|r| r.part.event.at.edge < done.cut.edge)
+    );
     probe.clear_rule(id).unwrap();
+    svp_resume_write(debug, plain, audio, second);
+}
+
+fn svp_resume_write(
+    debug: &mut dyn CoreSession,
+    plain: &mut dyn CoreSession,
+    mut audio: Sink,
+    second: top_host_api::RuleId,
+) {
+    let mut expected = Sink {
+        first: 0,
+        frames: Vec::new(),
+    };
+    let probe = debug.probe().unwrap();
     let last = probe.replace_rule(second, svp_break(0x0807)).unwrap();
-    let RunOutcome::Stopped(write) = run(debug, &mut audio) else {
+    let RunOutcome::Stopped(write) = svp_run(debug, &mut audio) else {
         panic!()
     };
     assert_eq!(write.stops[0].rule_id, last);
@@ -2309,10 +2390,18 @@ fn svp_resume(debug: &mut dyn CoreSession, plain: &mut dyn CoreSession) {
         &probe.md_ext().unwrap().md_svp().unwrap().dram[6..8],
         &[0, 0]
     );
+    let mut flags = [top_host_api::CdlFlags::NONE; 2];
+    let dram = top_core::observe::svp::DRAM;
+    probe
+        .md_ext()
+        .unwrap()
+        .md_cartridge_cdl(dram, None, 6, &mut flags)
+        .unwrap();
+    assert_eq!(flags, [top_host_api::CdlFlags::NONE; 2]);
     probe.clear_rule(last).unwrap();
     assert!(!probe.armed());
-    assert_eq!(run(debug, &mut audio), RunOutcome::FrameDone);
-    assert_eq!(run(plain, &mut expected), RunOutcome::FrameDone);
+    assert_eq!(svp_run(debug, &mut audio), RunOutcome::FrameDone);
+    assert_eq!(svp_run(plain, &mut expected), RunOutcome::FrameDone);
     assert!(!expected.frames.is_empty());
     assert_eq!(audio.frames, expected.frames);
     let a = debug.probe().unwrap().md_ext().unwrap().md_svp().unwrap();
@@ -2320,6 +2409,14 @@ fn svp_resume(debug: &mut dyn CoreSession, plain: &mut dyn CoreSession) {
     assert_eq!(&a.dram[6..8], &[0xca, 0xfe]);
     assert_eq!((a.cut, a.registers), (b.cut, b.registers));
     assert!(a.data == b.data && a.iram == b.iram && a.dram == b.dram);
+    let probe = debug.probe().unwrap();
+    probe
+        .md_ext()
+        .unwrap()
+        .md_cartridge_cdl(dram, None, 6, &mut flags)
+        .unwrap();
+    assert_eq!(flags, [top_host_api::CdlFlags::DATA_WRITE; 2]);
+    assert!(probe.trace_log().unwrap().total_recorded > 0x410);
 }
 
 #[test]
@@ -2332,6 +2429,8 @@ fn svp_stops_steps_and_clear_preserve_the_entire_md_field() {
     };
     let mut debug = load();
     let mut plain = load();
+    assert!(debug.enable_rewind(8 * 1024 * 1024));
+    debug.capture_rewind().unwrap().unwrap();
     svp_resume(&mut debug, &mut plain);
     assert!(plain.digests().is_some());
     assert_eq!(debug.digests(), plain.digests());
@@ -2351,4 +2450,282 @@ fn svp_stops_steps_and_clear_preserve_the_entire_md_field() {
         None,
         "first differing MD/SVP byte"
     );
+
+    // Replay the whole field without stops on a new timeline. Sequence
+    // numbers and context epochs advance, but the executed prefix is exact.
+    let samples = |session: &NativeSession<Md>| {
+        let trace = session.trace_log().unwrap();
+        let instructions = trace
+            .entries
+            .iter()
+            .map(|entry| (entry.cut, entry.pc, entry.len, entry.bytes))
+            .collect::<Vec<_>>();
+        let view = session.physical_evidence().unwrap().read().unwrap();
+        (instructions, view.records().to_vec(), view.dropped)
+    };
+    let retained = samples(&debug);
+    let access = top_host_api::MdProbeExt::md_edge_cut(&debug)
+        .unwrap()
+        .access;
+    debug.capture_rewind().unwrap().unwrap();
+    debug.rewind(1).unwrap();
+    assert_eq!(access.strong_count(), 0);
+    assert_eq!(samples(&debug), (Vec::new(), Vec::new(), 0));
+    let mut audio = Sink {
+        first: 0,
+        frames: Vec::new(),
+    };
+    assert_eq!(svp_run(&mut debug, &mut audio), RunOutcome::FrameDone);
+    assert_eq!(samples(&debug), retained);
+}
+
+fn svp_capture(probe: &mut dyn Probe) {
+    use top_host_api::{CdlConfig, MD_SSP1601_TRACE, TraceConfig};
+    assert!(probe.trace_cpus().contains(MD_SSP1601_TRACE));
+    probe
+        .set_trace_logging(Some(TraceConfig::for_cpus(MD_SSP1601_TRACE)))
+        .unwrap();
+    probe
+        .set_cdl_logging(Some(CdlConfig {
+            cpus: MD_SSP1601_TRACE,
+        }))
+        .unwrap();
+}
+
+fn svp_run(session: &mut dyn CoreSession, audio: &mut Sink) -> RunOutcome {
+    session.run_frame(
+        RUN,
+        &mut FrameOutputs {
+            video: VideoOut::None,
+            audio,
+            effects: &mut Effects,
+        },
+    )
+}
+
+#[test]
+fn svp_mid_extension_68000_stop_and_step_match_direct_evidence() {
+    use top_host_api::{MD_SSP1601, MdProbeExt, Rule, RuleSelector};
+    // The main CPU reaches MOVEQ at tick 1050, one DSP clock after the LDI.
+    let mut rom = idle();
+    rom[0x1c8..0x1ca].copy_from_slice(b"SV");
+    rom[0x200..0x208].copy_from_slice(&[0x08, 0, 0, 8, 0x70, 1, 0x60, 0xf8]);
+    let mut irom = [0; 2048];
+    irom[0x7f8..0x7fa].copy_from_slice(&0xfc00_u16.to_be_bytes());
+    irom[0x126..0x12e].copy_from_slice(&[0x08, 0x10, 0xbe, 0xef, 0x4c, 0, 0xfc, 0x95]);
+    let make = || {
+        let mut session = NativeSession::new(
+            System::load_image(
+                Board::EARLY_NTSC,
+                &rom,
+                Format::Raw,
+                Box::default(),
+                &irom,
+                MdOptions::default(),
+                NonZeroU64::MIN,
+            )
+            .unwrap(),
+        );
+        svp_capture(&mut session);
+        session.set_rule(svp_break(0xfc95)).unwrap();
+        session
+    };
+    let mut direct = make();
+    let mut split = make();
+    let mut audio = Sink {
+        first: 0,
+        frames: Vec::new(),
+    };
+    assert!(matches!(
+        svp_run(&mut direct, &mut audio),
+        RunOutcome::Stopped(_)
+    ));
+    let id = split
+        .set_rule(Rule {
+            source: crate::M68K,
+            selector: RuleSelector::Instruction { pc: 0x204 },
+        })
+        .unwrap();
+    let mut audio = Sink {
+        first: 0,
+        frames: Vec::new(),
+    };
+    let RunOutcome::Stopped(stop) = svp_run(&mut split, &mut audio) else {
+        panic!()
+    };
+    let r = split.md_svp().unwrap().registers;
+    assert_eq!((r.pipeline, r.pc), ("extension", 0xfc94));
+    assert_eq!(split.location(MD_SSP1601.source).unwrap().pc, 0xfc93);
+    let trace = split.trace_log().unwrap();
+    let last = trace.entries.last().unwrap();
+    assert_eq!(last.instruction_bytes(), &[8, 16]);
+    assert_eq!(last.cut.edge + 7, stop.cut.edge);
+    let rows = direct.physical_evidence().unwrap().read().unwrap();
+    let end = rows
+        .records()
+        .partition_point(|r| r.part.event.at.edge < stop.cut.edge);
+    assert_eq!(
+        split.physical_evidence().unwrap().read().unwrap().records(),
+        &rows.records()[..end]
+    );
+    split.clear_rule(id).unwrap();
+    split.step(SVP_STEP).unwrap();
+    assert!(matches!(
+        svp_run(&mut split, &mut audio),
+        RunOutcome::Stopped(_)
+    ));
+    assert_eq!(split.trace_log().unwrap(), direct.trace_log().unwrap());
+    assert_eq!(
+        split.physical_evidence().unwrap().read().unwrap().records(),
+        rows.records()
+    );
+    assert_eq!(
+        direct
+            .trace_log()
+            .unwrap()
+            .entries
+            .last()
+            .unwrap()
+            .instruction_bytes(),
+        &[8, 16, 0xbe, 0xef]
+    );
+}
+
+#[test]
+fn svp_cdl_tracks_internal_banks_shared_dram_and_replaced_iram() {
+    use top_core::observe::svp::{DRAM, IRAM, PROGRAM, RAM0, RAM1};
+    use top_host_api::{CdlConfig, CdlFlags as F, MdProbeExt, evidence::ProducerId};
+    let mut rom = idle();
+    rom[0x1c8..0x1ca].copy_from_slice(b"SV");
+    rom[0x1ce..0x1d0].copy_from_slice(&0x400_u16.to_be_bytes());
+    // Host writes a DRAM mirror and reads the same physical word.
+    rom[0x200..0x212].copy_from_slice(&[
+        0x33, 0xfc, 0x55, 0xaa, 0, 0x32, 0, 6, 0x30, 0x39, 0, 0x30, 0, 6, 0x4e, 0x72, 0x27, 0,
+    ]);
+    fixture::emit(
+        &mut rom,
+        &[
+            0x0830, 0x4321, 0x0e01, 0x0f02, 0x0601, 0x0702, // both banks
+            0x001c, // read PM4's cart cursor
+            0x08e0, 3, 0x08e0, 0x0818, 0x00c0, 0x08c0, 0xcafe, 0x08e0, 3, 0x08e0, 0x0818, 0x000c,
+            0x001c, // DRAM read
+            0x08e0, 0x8000, 0x08e0, 0x081c, 0x00c0, 0x08c0, 0x1801, 0x08c0,
+            0x0065, // IRAM subroutine
+            0x4800, 0, 0x08e0, 0x8000, 0x08e0, 0x081c, 0x00c0, 0x08c0, 0x1802, 0x4800, 0,
+        ],
+    );
+    let end = u32::try_from(rom.len() / 2).unwrap();
+    fixture::emit(&mut rom, &[0x4c00, u16::try_from(end).unwrap()]);
+    let mut session = NativeSession::new(load(&rom, false, 1));
+    svp_capture(&mut session);
+    session
+        .set_cdl_logging(Some(CdlConfig {
+            cpus: session.trace_cpus(),
+        }))
+        .unwrap();
+    let mut audio = Sink {
+        first: 0,
+        frames: Vec::new(),
+    };
+    session.set_rule(svp_break(end)).unwrap();
+    assert!(matches!(
+        svp_run(&mut session, &mut audio),
+        RunOutcome::Stopped(_)
+    ));
+    let flags = |store, producer, offset| {
+        let mut flags = [F::NONE; 2];
+        session
+            .md_cartridge_cdl(store, Some(ProducerId(producer)), offset, &mut flags)
+            .unwrap();
+        flags[0]
+    };
+    for (store, offset) in [(RAM0, 2), (RAM1, 4), (DRAM, 6)] {
+        assert_eq!(flags(store, 7, offset), F::DATA_READ | F::DATA_WRITE);
+    }
+    assert_eq!(flags(DRAM, 1, 6), F::DATA_READ | F::DATA_WRITE);
+    assert_eq!(flags(PROGRAM, 7, 0x800), F::CODE);
+    assert_eq!(flags(PROGRAM, 7, 0x802), F::OPERAND);
+    assert_eq!(flags(PROGRAM, 7, 0x1d0), F::DATA_READ);
+    assert_eq!(
+        flags(IRAM, 7, 0),
+        F::CODE | F::DATA_WRITE | F::MODIFIED_CODE
+    );
+    let trace = session.trace_log().unwrap();
+    let calls: Vec<_> = trace.entries.iter().filter(|e| e.pc == 0).collect();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].instruction_bytes(), &[0x18, 1]);
+    assert_eq!(calls[1].instruction_bytes(), &[0x18, 2]);
+    assert_ne!(calls[0].context, calls[1].context);
+    let frozen = session.md_edge_cut().unwrap();
+    let images: Vec<_> = frozen
+        .images
+        .iter()
+        .filter(|image| image.store == IRAM)
+        .map(|image| image.bytes[1])
+        .collect();
+    assert!(images.contains(&1) && images.contains(&2));
+}
+
+#[test]
+fn svp_extension_crosses_cart_to_irom_with_edge_capture() {
+    use top_core::observe::svp::{IROM, PROGRAM};
+    use top_host_api::{CdlConfig, CdlFlags as F, MdProbeExt, evidence::ProducerId};
+    let mut rom = idle();
+    rom[0x1c8..0x1ca].copy_from_slice(b"SV");
+    rom.resize(0x20000, 0);
+    rom[0x1f7fe..0x1f802].copy_from_slice(&[0x08, 0x10, 0x99, 0x99]);
+    let mut irom = [0; 2048];
+    irom[0x7f8..0x7fa].copy_from_slice(&0xfbff_u16.to_be_bytes());
+    irom[..2].copy_from_slice(&0x1234_u16.to_be_bytes());
+    let mut session = NativeSession::new(
+        System::load_image(
+            Board::EARLY_NTSC,
+            &rom,
+            Format::Raw,
+            Box::default(),
+            &irom,
+            MdOptions::default(),
+            NonZeroU64::MIN,
+        )
+        .unwrap(),
+    );
+    svp_capture(&mut session);
+    session
+        .md_start_edges(CdlConfig {
+            cpus: session.trace_cpus(),
+        })
+        .unwrap();
+    session.set_rule(svp_break(0xfc01)).unwrap();
+    let mut audio = Sink {
+        first: 0,
+        frames: Vec::new(),
+    };
+    assert!(matches!(
+        svp_run(&mut session, &mut audio),
+        RunOutcome::Stopped(_)
+    ));
+    let trace = session.trace_log().unwrap();
+    assert_eq!(trace.entries.len(), 1);
+    let entry = &trace.entries[0];
+    assert_eq!(entry.pc, 0xfbff);
+    assert_eq!(entry.instruction_bytes(), &[0x08, 0x10, 0x12, 0x34]);
+    assert_eq!(
+        trace
+            .contexts
+            .get(entry.context.unwrap())
+            .unwrap()
+            .scope
+            .plane()
+            .store,
+        PROGRAM
+    );
+    let mut flags = [F::NONE; 4];
+    session
+        .md_cartridge_cdl(PROGRAM, Some(ProducerId(7)), 0x1f7fe, &mut flags)
+        .unwrap();
+    assert_eq!(flags, [F::CODE, F::OPERAND, F::NONE, F::NONE]);
+    session.md_cartridge_cdl(IROM, None, 0, &mut flags).unwrap();
+    assert_eq!(flags, [F::OPERAND, F::OPERAND, F::NONE, F::NONE]);
+    let cut = session.md_edge_cut().unwrap();
+    assert!(cut.view.stores().iter().any(|s| s.id == IROM));
 }

@@ -580,7 +580,7 @@ pub(crate) const TOOLS: &[Tool] = &[
         "memory.svp_read",
         "Read physical bytes on an SVP cartridge without accessing a port.",
         &[
-            Param::new("store", Kind::Text, "iram, irom, cart, data or dram.").required(),
+            Param::new("store", Kind::Text, "iram, irom, cart, ram0, ram1, data or dram.").required(),
             Param::new("offset", Kind::Integer, "Byte offset from store start, default 0."),
             Param::new("length", Kind::Integer, "Bytes, 1 to 65536 (default 16)."),
         ],

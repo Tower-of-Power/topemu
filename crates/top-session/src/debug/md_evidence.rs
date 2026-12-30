@@ -3,9 +3,11 @@
 //! journal and only appends. Rewind restores its length and the CPU shadows.
 //! Sparse flags change once, after discovery and disposable tie checks.
 
+use super::svp::DSP;
 use super::{M68K, M68K_SPACE, Z80, Z80_SPACE, evidence::SparseCdl};
 use alloc::{borrow::Cow, vec, vec::Vec};
 use core::num::NonZeroU8;
+use top_core::observe::svp::{self, Access};
 use top_core::{
     Md, System, Time,
     cartridge::Mapper,
@@ -84,7 +86,8 @@ pub(crate) fn writable_program(mapper: Mapper) -> bool {
     )
 }
 
-pub(super) struct Log {
+pub(crate) struct Log {
+    pub(super) initial_iram: Vec<u8>,
     pub sparse: SparseCdl<'static>,
     rows: Vec<Row>,
     shadow: Shadow,
@@ -93,6 +96,13 @@ pub(super) struct Log {
 
 impl Log {
     pub fn new(system: &System<Md>, edges: bool) -> Result<Self, DebugError> {
+        if let Some(chip) = system.debug_svp() {
+            return Self::svp(
+                &chip,
+                [system.debug_md_rank(0), system.debug_md_rank(1)],
+                edges,
+            );
+        }
         let len = system.debug_cart_rom().map_or(0, <[u8]>::len);
         let sram = system.debug_cart_sram().map_or(0, <[u8]>::len);
         let mut stores = vec![];
@@ -127,6 +137,7 @@ impl Log {
             (false, false) => &[],
         };
         Ok(Self {
+            initial_iram: Vec::new(),
             sparse: SparseCdl::with_stores(&CPUS, Cow::Owned(stores), planes, writes)?,
             rows: Vec::with_capacity(if edges {
                 super::md_edges::ROW_LIMIT
@@ -141,7 +152,75 @@ impl Log {
         })
     }
 
+    pub fn svp(
+        chip: &top_core::SvpInspection<'_>,
+        ranks: [u8; 2],
+        edges: bool,
+    ) -> Result<Self, DebugError> {
+        let mut stores = Vec::new();
+        let mut planes = Vec::new();
+        for (id, name, len) in [
+            (PROGRAM, "Cartridge program", chip.cart.len()),
+            (svp::IRAM, "SVP IRAM", chip.iram.len()),
+            (svp::IROM, "SVP IROM", chip.irom.map_or(0, <[u8]>::len)),
+            (svp::RAM0, "SSP1601 RAM0", chip.data.len() / 2),
+            (svp::RAM1, "SSP1601 RAM1", chip.data.len() / 2),
+            (svp::DRAM, "SVP shared DRAM", chip.dram.len()),
+        ] {
+            if len == 0 {
+                continue;
+            }
+            stores.push(StoreDescriptor {
+                id,
+                name,
+                byte_len: len as u64,
+            });
+            planes.push(EvidencePlane {
+                producer: DSP.id,
+                store: id,
+            });
+            if matches!(id, PROGRAM | svp::DRAM) {
+                for cpu in CPUS {
+                    planes.push(EvidencePlane {
+                        producer: cpu.id,
+                        store: id,
+                    });
+                }
+            }
+        }
+        planes.sort_unstable();
+        let sparse = SparseCdl::with_dictionary(
+            &[CPUS[0], CPUS[1], DSP],
+            Cow::Owned(stores),
+            Cow::Owned(planes),
+            Cow::Borrowed(&[svp::IRAM, svp::RAM0, svp::RAM1, svp::DRAM]),
+        )?;
+        Ok(Self {
+            sparse,
+            initial_iram: chip.iram.to_vec(),
+            rows: Vec::with_capacity(if edges {
+                super::md_edges::ROW_LIMIT
+            } else {
+                LIMIT
+            }),
+            shadow: Shadow {
+                edges,
+                ..Shadow::default()
+            },
+            ranks,
+        })
+    }
+
+    pub fn seed(&mut self, chip: Option<top_core::SvpInspection<'_>>) {
+        if self.initial_iram.is_empty() {
+            if let Some(chip) = chip {
+                self.initial_iram.extend_from_slice(chip.iram);
+            }
+        }
+    }
+
     pub fn clear(&mut self) {
+        self.initial_iram.clear();
         self.rows.clear();
         self.sparse.clear();
         self.shadow = Shadow {
@@ -172,7 +251,11 @@ impl Log {
                 let key = row.part.event;
                 (
                     key.at.edge,
-                    self.ranks[usize::from(key.producer == SOUND)],
+                    if key.producer == DSP.id {
+                        256
+                    } else {
+                        u16::from(self.ranks[usize::from(key.producer == SOUND)])
+                    },
                     key.ordinal,
                     row.part.byte,
                 )
@@ -215,7 +298,7 @@ pub(super) struct Shadow {
     receipt: Option<(u64, u32)>,
     operand: Option<Sample>,
     consume: Option<u64>,
-    last: [Option<Key>; 2],
+    last: [Option<Key>; 3],
     // The expanded board shares the journal with two more processors
     // and captures instructions outside the native cartridge windows.
     expanded_limit: Option<usize>,
@@ -244,14 +327,18 @@ impl Shadow {
     }
 
     fn key(&mut self, master: u8, at: u64) -> Key {
-        let i = usize::from(master);
+        let i = if master == top_core::SSP1601_MASTER {
+            2
+        } else {
+            usize::from(master)
+        };
         let ordinal = self.last[i].filter(|k| k.at.edge == at).map_or(0, |k| {
             k.ordinal
                 .checked_add(1)
                 .expect("bounded CPU phases per edge")
         });
         let key = Key {
-            producer: CPUS[i].id,
+            producer: if i == 2 { DSP.id } else { CPUS[i].id },
             at: Time::md(at),
             ordinal,
         };
@@ -261,6 +348,12 @@ impl Shadow {
 
     pub fn observe(&mut self, event: MdOrigin, rows: Option<&mut Vec<Row>>) -> Option<Cycle> {
         match event {
+            MdOrigin::SvpStart { .. } => {}
+            MdOrigin::SvpWord { at, word } => {
+                if let Some(rows) = rows {
+                    self.svp_word(rows, at, word);
+                }
+            }
             MdOrigin::OtherFetch => self.fetch(None),
             MdOrigin::MainByte { at } => self.consume = Some(at),
             MdOrigin::SoundReceipt { at, seq } => {
@@ -338,6 +431,64 @@ impl Shadow {
         None
     }
 
+    fn limit(&self) -> usize {
+        if self.edges {
+            super::md_edges::ROW_LIMIT
+        } else {
+            self.expanded_limit.unwrap_or(LIMIT)
+        }
+    }
+
+    fn svp_word(&mut self, rows: &mut Vec<Row>, at: u64, word: svp::Word) {
+        let (kind, role) = match word.access {
+            Access::Opcode => (CycleKind::Fetch, CycleRole::Opcode),
+            Access::Extension => (CycleKind::Fetch, CycleRole::Operand),
+            Access::Read => (CycleKind::Read, CycleRole::Data),
+            Access::Write => (CycleKind::Write, CycleRole::Data),
+        };
+        let fetch = kind == CycleKind::Fetch;
+        let count = if fetch { 2 } else { 1 };
+        if rows.len() + count > self.limit() {
+            self.dropped = self.dropped.saturating_add(count as u64);
+            return;
+        }
+        let event = self.key(top_core::SSP1601_MASTER, at);
+        let start = u64::from(word.offset);
+        let cycle = Row {
+            part: Part { event, byte: 0 },
+            logical: u64::from(word.address),
+            kind: Kind::Cycle {
+                kind,
+                role,
+                status: CycleStatus::Ok,
+            },
+            backing: word.store.map_or(Backing::Unbacked, |store| {
+                Backing::Physical(PhysicalSpan {
+                    store,
+                    start,
+                    end: start + 2,
+                })
+            }),
+            size: Size::Word,
+            data: u32::from(word.data.swap_bytes()),
+        };
+        rows.push(cycle);
+        if fetch {
+            let extension = word.access == Access::Extension;
+            rows.push(Row {
+                part: Part {
+                    event: self.key(top_core::SSP1601_MASTER, at),
+                    byte: if extension { 2 } else { 0 },
+                },
+                logical: u64::from(word.address.wrapping_sub(u32::from(extension)) & 0xffff),
+                kind: Kind::Instruction {
+                    fetch: Some(cycle.part),
+                },
+                ..cycle
+            });
+        }
+    }
+
     // Bridged effect <= sample = end - Z, so Timing::result_first is
     // true. Z80::await_result schedules Finish at effect. take_result
     // reports instruction_bytes and After there, before the later input
@@ -402,12 +553,7 @@ impl Shadow {
         pos: u32,
     ) -> Option<Key> {
         let count = size as usize;
-        let limit = if self.edges {
-            super::md_edges::ROW_LIMIT
-        } else {
-            self.expanded_limit.unwrap_or(LIMIT)
-        };
-        if rows.len() + count > limit {
+        if rows.len() + count > self.limit() {
             self.dropped = self.dropped.saturating_add(count as u64);
             return None;
         }

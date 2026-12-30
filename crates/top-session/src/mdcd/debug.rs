@@ -1,32 +1,34 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Debugger of the live Mega CD session.
 //!
-//! One observer carries rules, steps, the instruction trace and the Word RAM
-//! writers. It runs only while something is armed or traced. Otherwise a field
+//! One observer carries rules, steps, trace, cartridge CDL and Word RAM
+//! writers. It runs only while collecting or armed. Otherwise a field
 //! takes the same Play path as a session that never opened the debugger.
 //!
 //! Debug master IDs are 0 main 68000, 1 Z80, 6 SSP1601 (SVP only), 7 sub
 //! 68000. Access rules match the address the CPU issues, so a mirror needs a
 //! rule of its own. A long access is two word cycles.
 
-use alloc::{borrow::Cow, boxed::Box, collections::BTreeMap, string::String, vec::Vec};
+use alloc::{borrow::Cow, boxed::Box, collections::BTreeMap, string::String, sync::Arc, vec::Vec};
+use core::cell::RefCell;
 use top_core::{
     CdMachine, CycleKind, CycleStatus, DebugWriteMemoryError, Flow, Inspect, MdCd, Observer,
     ProbeEvent, Rewind, RuleMatch, RunOutcome, Size, Slot, StopRequest, StopSite, System,
     TableKind, Time, observe::RegisterSample,
 };
 use top_host_api::{
-    AccessKind, AccessPhase, AccessSpace, AddressSpace, DebugCpu, DebugError, DebugStop,
-    LastWriter, ListingLine, Location, MAX_TRACE_BYTES, MdProbeExt, MemorySearchPage,
-    MemorySearchRefinement, MemorySearchRequest, MemorySearchRevision, MemorySearchSummary, Probe,
-    Register, Rule, RuleAction, RuleId, RuleSelector, SourceId, StepUnit, StopDetail, StopReason,
-    TraceConfig, TraceCpuMask, TraceEntry, TraceLogView, TraceRegisters,
+    AccessKind, AccessPhase, AccessSpace, AddressSpace, CdlConfig, DebugCpu, DebugError, DebugStop,
+    LastWriter, ListingLine, Location, MAX_TRACE_BYTES, MD_SSP1601, MD_SSP1601_TRACE, MdProbeExt,
+    MemorySearchPage, MemorySearchRefinement, MemorySearchRequest, MemorySearchRevision,
+    MemorySearchSummary, Probe, Register, Rule, RuleAction, RuleId, RuleSelector, SourceId,
+    StepUnit, StopDetail, StopReason, TraceConfig, TraceCpuMask, TraceEntry, TraceLogView,
+    TraceRegisters,
 };
 use top_probe::listing::{self, Cpu};
 
 use super::{SUB_CPU, WORD_RAM_SPACE, WordWriterMark, WordWriters};
 use crate::debug::mutation::{EntryKind, MAX_SINGLE_TXN_BYTES, MutationLog};
-use crate::debug::svp;
+use crate::debug::{cdl, svp};
 use crate::{
     NativeSession,
     debug::{
@@ -38,7 +40,6 @@ use crate::{
     },
     system::{MdCdStaging, cd_outcome, stopped},
 };
-use top_host_api::MD_SSP1601;
 use top_host_api::{MutationChange, MutationOrigin, TranscriptEntry, TranscriptView};
 
 const WORK_RAM_SPACE: AddressSpace = AddressSpace(7);
@@ -141,6 +142,7 @@ struct Traced {
 
 /// Instructions seen since the last commit.
 struct Capture {
+    svp: svp::Trace,
     config: TraceConfig,
     fetched: [Fetched; 3],
     open: [Option<Started>; 3],
@@ -149,9 +151,10 @@ struct Capture {
 }
 
 impl Capture {
-    const fn new(config: TraceConfig) -> Self {
+    fn new(config: TraceConfig) -> Self {
         Self {
             config,
+            svp: svp::Trace::default(),
             fetched: [Fetched::EMPTY; 3],
             open: [None; 3],
             registers: None,
@@ -311,6 +314,7 @@ pub(crate) fn watch_access(
 }
 
 pub(crate) struct McdObserver {
+    cdl: RefCell<Option<cdl::Pass>>,
     probe_svp: bool,
     rules: BTreeMap<RuleId, Rule>,
     step: Option<(RuleId, StepUnit)>,
@@ -412,11 +416,44 @@ impl Observer for McdObserver {
         }
     }
 
+    const MD_BYTES: bool = true;
+    const PHYSICAL_EVIDENCE: bool = true;
+
+    fn wants_physical_evidence(&self) -> bool {
+        self.cdl.borrow().is_some()
+            || self
+                .capture
+                .as_ref()
+                .is_some_and(|c| c.config.cpus.contains(MD_SSP1601_TRACE))
+    }
+
+    fn md_bytes(&self, master: u8, addr: u32, bytes: &[u8]) {
+        if let Some(pass) = self.cdl.borrow_mut().as_mut() {
+            pass.record_bytes(master, addr, bytes);
+        }
+    }
+
+    fn md_origin(&mut self, event: top_core::observe::MdOrigin) {
+        if let Some(pass) = self.cdl.get_mut() {
+            pass.origin(event);
+        }
+        if let Some(capture) = self
+            .capture
+            .as_mut()
+            .filter(|c| c.config.cpus.contains(MD_SSP1601_TRACE))
+        {
+            capture.svp.observe(event);
+        }
+    }
+
     fn wants_svp_probes(&self) -> bool {
         self.probe_svp
     }
 
     fn probe(&mut self, event: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
+        if let Some(pass) = self.cdl.get_mut() {
+            pass.probe(event);
+        }
         if self.probe_svp {
             if let Some(matches) = self.svp_rules().probe(event, |detail| detail) {
                 return matches;
@@ -464,6 +501,7 @@ impl Observer for McdObserver {
 }
 
 pub(crate) struct CaptureMark {
+    svp: usize,
     done: usize,
     fetched: [Fetched; 3],
     open: [Option<Started>; 3],
@@ -471,25 +509,35 @@ pub(crate) struct CaptureMark {
 }
 
 impl Rewind for McdObserver {
-    type Mark = (Option<WordWriterMark>, Option<CaptureMark>);
+    type Mark = (
+        Option<WordWriterMark>,
+        Option<CaptureMark>,
+        Option<cdl::CdlMark<()>>,
+    );
 
     fn mark(&mut self) -> Self::Mark {
         (
             self.writers.as_ref().map(WordWriters::mark),
             self.capture.as_ref().map(|capture| CaptureMark {
+                svp: capture.svp.mark(),
                 done: capture.done.len(),
                 fetched: capture.fetched,
                 open: capture.open,
                 registers: capture.registers,
             }),
+            self.cdl.get_mut().as_ref().map(|pass| pass.mark(())),
         )
     }
 
-    fn rewind(&mut self, (writers, capture): &Self::Mark) {
+    fn rewind(&mut self, (writers, capture, cdl): &Self::Mark) {
+        if let Some((pass, mark)) = self.cdl.get_mut().as_mut().zip(cdl.as_ref()) {
+            pass.rewind(mark);
+        }
         if let Some((live, mark)) = self.writers.as_mut().zip(writers.as_ref()) {
             live.rewind(mark);
         }
         if let Some((live, mark)) = self.capture.as_mut().zip(capture.as_ref()) {
+            live.svp.rewind(mark.svp);
             live.done.truncate(mark.done);
             live.fetched = mark.fetched;
             live.open = mark.open;
@@ -499,6 +547,9 @@ impl Rewind for McdObserver {
 }
 
 pub(crate) struct McdDebugger {
+    cdl: Option<cdl::CdlLog>,
+    access: Option<Arc<()>>,
+    mappings: svp::Mappings,
     mutations: MutationLog,
     exec: Inspect<McdObserver>,
     equality: Option<Slot<CdMachine>>,
@@ -512,6 +563,7 @@ impl Default for McdDebugger {
     fn default() -> Self {
         let mut exec = Inspect::trace(
             McdObserver {
+                cdl: RefCell::new(None),
                 probe_svp: false,
                 rules: BTreeMap::new(),
                 step: None,
@@ -524,6 +576,9 @@ impl Default for McdDebugger {
         exec.stopping = true;
         Self {
             exec,
+            mappings: svp::Mappings::default(),
+            cdl: None,
+            access: None,
             mutations: MutationLog::default(),
             equality: None,
             trace: None,
@@ -545,7 +600,7 @@ impl McdDebugger {
 
     /// Whether the next field needs the observed run.
     pub(crate) fn active(&self) -> bool {
-        self.armed() || self.trace.is_some()
+        self.armed() || self.trace.is_some() || self.cdl.is_some()
     }
 
     /// A Play field ran, or is about to: observation has a gap here.
@@ -560,12 +615,17 @@ impl McdDebugger {
         self.exec.obs.writers = None;
         self.exec.invalidate_history();
         self.clear_trace();
+        self.access = self.cdl.as_ref().map(|_| Arc::new(()));
+        if let Some(log) = &mut self.cdl {
+            log.clear(0);
+        }
     }
 
     fn clear_trace(&mut self) {
         if let Some(trace) = &mut self.trace {
             self.trace_epoch = self.trace_epoch.wrapping_add(1);
             trace.clear(self.trace_epoch);
+            self.mappings = svp::Mappings::default();
             self.exec.obs.capture = Some(Capture::new(trace.config()));
         }
     }
@@ -581,6 +641,7 @@ impl McdDebugger {
         }
         self.trace =
             config.map(|config| TraceBuffer::new(config, self.trace_epoch, self.trace_seq));
+        self.mappings = svp::Mappings::default();
         self.exec.obs.capture = config.map(Capture::new);
     }
 
@@ -631,7 +692,13 @@ impl McdDebugger {
             .map(|entry| (system.debug_md_time(entry.start.at), entry))
             .collect();
         entries.sort_by_key(|(at, entry)| (at.edge, entry.slot));
+        let mut merge = capture.svp.merge(
+            &mut self.mappings,
+            self.trace_epoch,
+            system.debug_svp().map_or(0, |chip| chip.cart.len() as u64),
+        );
         for (cut, entry) in entries {
+            merge(trace, Some(cut.edge));
             let (bytes, len) = instruction_bytes(system, &entry);
             trace.record(TraceEntry {
                 context: None,
@@ -646,6 +713,7 @@ impl McdDebugger {
                 snes: None,
             });
         }
+        merge(trace, None);
     }
 
     fn project(
@@ -795,6 +863,10 @@ pub(crate) fn play(
         .get_or_insert_with(|| WordWriters::new(from));
     let equality = debug.equality.get_or_insert_with(|| system.slot());
     debug.exec.obs.probe_svp = debug.exec.obs.svp_rules().armed();
+    if let Some(log) = &mut debug.cdl {
+        log.physical.seed(system.debug_svp());
+        *debug.exec.obs.cdl.get_mut() = Some(log.begin(top_core::observe::MdLatches::default()));
+    }
     let outcome = system.run_stoppable(
         &mut debug.exec,
         target,
@@ -807,7 +879,18 @@ pub(crate) fn play(
     if let Some(writers) = &mut debug.exec.obs.writers {
         writers.retain();
     }
-    debug.commit_trace(system);
+    if let Some((log, pass)) = debug.cdl.as_mut().zip(debug.exec.obs.cdl.get_mut().take()) {
+        if crate::debug::is_retained_outcome(&outcome) {
+            log.retain(pass, system.cut());
+        } else {
+            log.discard(pass);
+        }
+    }
+    if crate::debug::is_retained_outcome(&outcome) {
+        debug.commit_trace(system);
+    } else if let Some(capture) = &mut debug.exec.obs.capture {
+        *capture = Capture::new(capture.config);
+    }
     let cut = system.cut();
     let mut reason = match outcome {
         RunOutcome::Stopped { stops, .. } => {
@@ -1093,7 +1176,45 @@ pub(crate) fn cpu_listing(
     lines
 }
 
+impl top_host_api::evidence::PhysicalEvidence for NativeSession<MdCd> {
+    fn read(&self) -> Result<top_host_api::evidence::EvidenceView<'_>, DebugError> {
+        self.admit_debugger()?;
+        self.staging
+            .debug
+            .as_ref()
+            .and_then(|debug| debug.cdl.as_ref())
+            .ok_or(DebugError::Unavailable)?
+            .physical
+            .view()
+    }
+}
+
 impl MdProbeExt for NativeSession<MdCd> {
+    fn md_edge_cut(&self) -> Result<top_host_api::MdEdgeCut<'_>, DebugError> {
+        let chip = self.md_svp()?;
+        let debug = self.staging.debug.as_ref().ok_or(DebugError::Unavailable)?;
+        let log = debug.cdl.as_ref().ok_or(DebugError::Unavailable)?;
+        log.physical
+            .freeze_svp(&chip, debug.access.as_ref().ok_or(DebugError::Unavailable)?)
+    }
+
+    fn md_cartridge_cdl(
+        &self,
+        store: top_host_api::evidence::StoreId,
+        producer: Option<top_host_api::evidence::ProducerId>,
+        offset: u64,
+        out: &mut [top_host_api::CdlFlags],
+    ) -> Result<(), DebugError> {
+        self.md_svp()?;
+        let log = self
+            .staging
+            .debug
+            .as_ref()
+            .and_then(|debug| debug.cdl.as_ref())
+            .ok_or(DebugError::Unavailable)?;
+        log.physical.sparse.read(store, producer, offset, out)
+    }
+
     fn md_svp(&self) -> Result<top_host_api::MdSvp<'_>, DebugError> {
         self.admit_debugger()?;
         crate::debug::svp_view(self.cut(), self.system.debug_svp())
@@ -1114,6 +1235,54 @@ impl MdProbeExt for NativeSession<MdCd> {
 }
 
 impl Probe for NativeSession<MdCd> {
+    fn physical_evidence(&self) -> Option<&dyn top_host_api::evidence::PhysicalEvidence> {
+        self.system.debug_svp().map(|_| self as _)
+    }
+
+    fn cdl_config(&self) -> Option<CdlConfig> {
+        self.admit_debugger().ok()?;
+        self.staging
+            .debug
+            .as_ref()?
+            .cdl
+            .as_ref()
+            .map(cdl::CdlLog::config)
+    }
+
+    fn set_cdl_logging(&mut self, config: Option<CdlConfig>) -> Result<(), DebugError> {
+        self.admit_debugger()?;
+        let chip = self.system.debug_svp().ok_or(DebugError::Unsupported)?;
+        if self.cdl_config() == config {
+            return Ok(());
+        }
+        let log = if let Some(config) = config {
+            if !config.cpus.is_valid_for(self.trace_cpus()) || config.cpus == SUB_TRACE {
+                return Err(DebugError::InvalidTarget);
+            }
+            Some(cdl::CdlLog::mode1(
+                &chip,
+                config,
+                [self.system.debug_md_rank(0), self.system.debug_md_rank(1)],
+            )?)
+        } else {
+            None
+        };
+        let debug = self.debugger()?;
+        if log.is_some() {
+            debug.access = Some(Arc::new(()));
+        }
+        debug.cdl = log;
+        Ok(())
+    }
+
+    fn clear_cdl(&mut self) -> Result<(), DebugError> {
+        self.md_svp()?;
+        let debug = self.debugger()?;
+        debug.cdl.as_mut().ok_or(DebugError::Unavailable)?.clear(0);
+        debug.access = Some(Arc::new(()));
+        Ok(())
+    }
+
     fn md_ext(&self) -> Option<&dyn MdProbeExt> {
         self.admit_debugger().ok()?;
         Some(self)
@@ -1329,7 +1498,7 @@ impl Probe for NativeSession<MdCd> {
     fn location(&self, source: SourceId) -> Result<Location, DebugError> {
         self.admit_debugger()?;
         if source == MD_SSP1601.source {
-            return Ok(svp::location(&self.md_svp()?));
+            return svp::location(&self.md_svp()?);
         }
         location(&self.system, slot(source)?)
     }
@@ -1425,7 +1594,10 @@ impl Probe for NativeSession<MdCd> {
 
     fn trace_cpus(&self) -> TraceCpuMask {
         if self.debugger_admitted() {
-            TraceCpuMask::BOTH.union(SUB_TRACE)
+            svp::supported(
+                TraceCpuMask::BOTH.union(SUB_TRACE),
+                self.system.debug_svp().is_some(),
+            )
         } else {
             TraceCpuMask::NONE
         }
@@ -1436,9 +1608,14 @@ impl Probe for NativeSession<MdCd> {
         TRACE
             .into_iter()
             .zip(CPUS)
+            .chain([(MD_SSP1601_TRACE, MD_SSP1601)])
             .filter(|&(mask, _)| supported.contains(mask))
             .map(|(mask, cpu)| (mask, cpu.name))
             .collect()
+    }
+
+    fn disassemble_trace(&self, entry: &TraceEntry) -> Option<String> {
+        svp::decode(entry)
     }
 
     fn trace_config(&self) -> Option<TraceConfig> {
@@ -1466,7 +1643,10 @@ impl Probe for NativeSession<MdCd> {
                 epoch: debug.trace_epoch,
                 ..TraceLogView::default()
             },
-            TraceBuffer::view,
+            |ring| TraceLogView {
+                contexts: debug.mappings.contexts.clone(),
+                ..ring.view()
+            },
         ))
     }
 

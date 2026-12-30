@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Opt-in bounded dual-CPU Code/Data Logger (CDL) for stand-alone MD.
+//! Bounded native MD CDL and cartridge coverage shared with Mode 1.
 //!
 //! Host-only session metadata: never serialized into savestates, disabled (`None`)
 //! by default for zero Play overhead, and retained strictly from
@@ -105,8 +105,9 @@ struct Z80Active {
     insn_at: u64,
 }
 
-pub(super) struct Pass {
+pub(crate) struct Pass {
     mask: u8,
+    legacy: bool,
     physical: md_evidence::Pass,
     edges: Option<md_edges::Pass>,
     ops: Vec<StagedOp>,
@@ -129,8 +130,9 @@ impl Pass {
         self.edges.as_mut().filter(|_| enabled)
     }
 
-    fn origin(&mut self, event: MdOrigin) {
+    pub(crate) fn origin(&mut self, event: MdOrigin) {
         let enabled = match event {
+            MdOrigin::SvpWord { .. } => self.mask & top_host_api::MD_SSP1601_TRACE.bits() != 0,
             MdOrigin::Cartridge { req, .. } => self.wants_master(req.master),
             _ => true,
         };
@@ -161,6 +163,9 @@ impl Pass {
         flags: CdlFlags,
         is_write: bool,
     ) {
+        if !self.legacy {
+            return;
+        }
         let Ok(offset) = u32::try_from(offset) else {
             return;
         };
@@ -173,6 +178,52 @@ impl Pass {
             flags,
             is_write,
         });
+    }
+
+    pub(crate) fn probe(&mut self, event: &ProbeEvent) {
+        match *event {
+            ProbeEvent::Insn { master, pc, at } => {
+                self.record_insn(master, pc, at);
+            }
+            ProbeEvent::InsnEnd { master, .. } => self.end_insn(master),
+            ProbeEvent::Accept {
+                master,
+                kind: InputKind::Reset,
+                at,
+            } => {
+                if let Some(edges) = self.edges_for(master) {
+                    edges.reset(master, at);
+                }
+                self.reset_cpu(master);
+            }
+            ProbeEvent::Accept {
+                master,
+                kind: InputKind::Interrupt,
+                ..
+            } => self.reset_cpu(master),
+            ProbeEvent::After {
+                master,
+                addr,
+                size,
+                kind,
+                at,
+                ..
+            } => {
+                self.record_bus_after(master, addr, size as u8, CycleStatus::Ok, kind, at);
+            }
+            ProbeEvent::AfterWithStatus {
+                master,
+                addr,
+                size,
+                status,
+                kind,
+                at,
+                ..
+            } => {
+                self.record_bus_after(master, addr, size as u8, status, kind, at);
+            }
+            _ => {}
+        }
     }
 
     fn record_insn(&mut self, master: u8, pc: u32, at: u64) {
@@ -220,7 +271,7 @@ impl Pass {
         self.end_insn(master);
     }
 
-    fn record_bytes(&mut self, master: u8, addr: u32, bytes: &[u8]) {
+    pub(crate) fn record_bytes(&mut self, master: u8, addr: u32, bytes: &[u8]) {
         match master {
             0 => self.main_bytes(addr, bytes),
             1 => self.sound_bytes(addr, bytes),
@@ -412,10 +463,10 @@ impl Pass {
     }
 }
 
-pub(super) struct CdlLog {
+pub(crate) struct CdlLog {
     config: CdlConfig,
     epoch: u64,
-    pub(super) physical: md_evidence::Log,
+    pub(crate) physical: md_evidence::Log,
     pub(super) edges: Option<Box<md_edges::Log>>,
     rom: Vec<CdlFlags>,
     work_ram: Vec<CdlFlags>,
@@ -428,6 +479,29 @@ pub(super) struct CdlLog {
 }
 
 impl CdlLog {
+    /// Mode 1 shares the cartridge journal and CPU fetch shadows, without
+    /// advertising legacy MD coverage for the expansion address spaces.
+    pub(crate) fn mode1(
+        chip: &top_core::SvpInspection<'_>,
+        config: CdlConfig,
+        ranks: [u8; 2],
+    ) -> Result<Self, DebugError> {
+        Ok(Self {
+            config,
+            epoch: 0,
+            physical: md_evidence::Log::svp(chip, ranks, false)?,
+            edges: None,
+            rom: Vec::new(),
+            work_ram: Vec::new(),
+            sound_ram: Vec::new(),
+            sram: None,
+            ram_code_writes: 0,
+            in_flight_m68k: None,
+            in_flight_z80: None,
+            scratch: Vec::new(),
+        })
+    }
+
     pub(super) fn new(
         system: &System<Md>,
         config: CdlConfig,
@@ -468,7 +542,7 @@ impl CdlLog {
         })
     }
 
-    pub(super) const fn config(&self) -> CdlConfig {
+    pub(crate) const fn config(&self) -> CdlConfig {
         self.config
     }
 
@@ -481,7 +555,7 @@ impl CdlLog {
         true
     }
 
-    pub(super) fn clear(&mut self, new_epoch: u64) {
+    pub(crate) fn clear(&mut self, new_epoch: u64) {
         self.physical.clear();
         if let Some(edges) = &mut self.edges {
             edges.clear();
@@ -550,11 +624,12 @@ impl CdlLog {
     }
 
     // No persistent latch shadow can outlive a load, rewind, reset or clear.
-    pub(super) fn begin(&mut self, latches: MdLatches) -> Pass {
+    pub(crate) fn begin(&mut self, latches: MdLatches) -> Pass {
         let mut ops = core::mem::take(&mut self.scratch);
         ops.clear();
         Pass {
             mask: self.config.cpus.bits(),
+            legacy: !self.work_ram.is_empty(),
             physical: self.physical.begin(),
             edges: self.edges.as_deref_mut().map(md_edges::Log::begin),
             ops,
@@ -564,7 +639,7 @@ impl CdlLog {
         }
     }
 
-    pub(super) fn discard(&mut self, mut pass: Pass) {
+    pub(crate) fn discard(&mut self, mut pass: Pass) {
         if let (Some(log), Some(events)) = (&mut self.edges, pass.edges) {
             log.discard(events);
         }
@@ -573,7 +648,7 @@ impl CdlLog {
         self.restore_scratch(pass.ops);
     }
 
-    pub(super) fn retain(&mut self, mut pass: Pass, cut: Time) {
+    pub(crate) fn retain(&mut self, mut pass: Pass, cut: Time) {
         // A sample belongs to its effect pass, even if its receipt was
         // abandoned. Resolve any remaining bus-only row before sorting.
         pass.origin(MdOrigin::SoundEnd);
@@ -813,7 +888,7 @@ fn summarize_space(space: AddressSpace, table: &[CdlFlags]) -> CdlSpaceSummary {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct CdlMark<M> {
+pub(crate) struct CdlMark<M> {
     base: M,
     ops_len: usize,
     physical: md_evidence::Mark,
@@ -837,13 +912,11 @@ impl<'a, O> CdlObserver<'a, O> {
     }
 }
 
-impl<O: Rewind> Rewind for CdlObserver<'_, O> {
-    type Mark = CdlMark<O::Mark>;
-
-    fn mark(&mut self) -> Self::Mark {
-        let pass = self.pass.get_mut();
+impl Pass {
+    pub(crate) fn mark<M>(&self, base: M) -> CdlMark<M> {
+        let pass = self;
         CdlMark {
-            base: self.base.mark(),
+            base,
             ops_len: pass.ops.len(),
             physical: pass.physical.mark(),
             edges: pass.edges.as_ref().map(md_edges::Pass::mark),
@@ -853,9 +926,8 @@ impl<O: Rewind> Rewind for CdlObserver<'_, O> {
         }
     }
 
-    fn rewind(&mut self, mark: &Self::Mark) {
-        self.base.rewind(&mark.base);
-        let pass = self.pass.get_mut();
+    pub(crate) fn rewind<M>(&mut self, mark: &CdlMark<M>) {
+        let pass = self;
         pass.physical.rewind(&mark.physical);
         if let (Some(edges), Some(cursor)) = (&mut pass.edges, mark.edges) {
             edges.rewind(cursor);
@@ -864,6 +936,19 @@ impl<O: Rewind> Rewind for CdlObserver<'_, O> {
         pass.active_m68k = mark.active_m68k;
         pass.active_z80 = mark.active_z80;
         pass.latches = mark.latches;
+    }
+}
+
+impl<O: Rewind> Rewind for CdlObserver<'_, O> {
+    type Mark = CdlMark<O::Mark>;
+
+    fn mark(&mut self) -> Self::Mark {
+        self.pass.get_mut().mark(self.base.mark())
+    }
+
+    fn rewind(&mut self, mark: &Self::Mark) {
+        self.base.rewind(&mark.base);
+        self.pass.get_mut().rewind(mark);
     }
 }
 
@@ -981,50 +1066,7 @@ impl<O: Observer> Observer for CdlObserver<'_, O> {
     }
 
     fn probe(&mut self, event: &ProbeEvent, resumed: bool) -> Flow<Self::Reason> {
-        let pass = self.pass.get_mut();
-        match *event {
-            ProbeEvent::Insn { master, pc, at } => {
-                pass.record_insn(master, pc, at);
-            }
-            ProbeEvent::InsnEnd { master, .. } => pass.end_insn(master),
-            ProbeEvent::Accept {
-                master,
-                kind: InputKind::Reset,
-                at,
-            } => {
-                if let Some(edges) = pass.edges_for(master) {
-                    edges.reset(master, at);
-                }
-                pass.reset_cpu(master);
-            }
-            ProbeEvent::Accept {
-                master,
-                kind: InputKind::Interrupt,
-                ..
-            } => pass.reset_cpu(master),
-            ProbeEvent::After {
-                master,
-                addr,
-                size,
-                kind,
-                at,
-                ..
-            } => {
-                pass.record_bus_after(master, addr, size as u8, CycleStatus::Ok, kind, at);
-            }
-            ProbeEvent::AfterWithStatus {
-                master,
-                addr,
-                size,
-                status,
-                kind,
-                at,
-                ..
-            } => {
-                pass.record_bus_after(master, addr, size as u8, status, kind, at);
-            }
-            _ => {}
-        }
+        self.pass.get_mut().probe(event);
         // Adding READ to BUS_PROBES causes the scheduler to deliver AfterWithStatus.
         // Inner observers that did not subscribe to READ (such as WriteObserver and
         // WriterObserver) expect plain After, so convert back for them.

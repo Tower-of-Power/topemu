@@ -449,8 +449,10 @@ fn svp_reads_and_listing_preserve_the_cut_and_file_image() {
     assert_eq!(
         listing["rows"],
         json!([
-            {"pc":1024,"hex":"08104321","instruction":"ldi x,#$4321","target":null},
-            {"pc":1026,"hex":"4c000402","instruction":"bra $0402","target":1026},
+            {"pc":1024,"hex":"08104321","instruction":"ldi x,#$4321","target":null,
+             "words":[{"store":"cart","offset":2048},{"store":"cart","offset":2050}]},
+            {"pc":1026,"hex":"4c000402","instruction":"bra $0402","target":1026,
+             "words":[{"store":"cart","offset":2052},{"store":"cart","offset":2054}]},
         ])
     );
     assert_eq!(call(&mut server, "md.svp_state", json!({})).unwrap(), state);
@@ -564,4 +566,49 @@ fn svp_word_breakpoint_resume_and_instruction_step() {
             .is_err()
         );
     }
+}
+
+#[test]
+fn svp_trace_and_cdl_v2_freeze_the_same_executed_words() {
+    let mut server = open("svp");
+    for store in ["ram0", "ram1"] {
+        let read = call(
+            &mut server,
+            "memory.svp_read",
+            json!({"store":store,"offset":510,"length":2}),
+        )
+        .unwrap();
+        assert_eq!(read["hex"], "0000");
+    }
+    call(&mut server, "trace.enable", json!({"cpu":"ssp1601"})).unwrap();
+    call(&mut server, "cdl.start", json!({"cpu":"ssp1601"})).unwrap();
+    call(&mut server, "run.step", json!({"cpu":"ssp1601"})).unwrap();
+    let trace = call(&mut server, "trace.get", json!({"cpu":"ssp1601"})).unwrap();
+    assert_eq!(trace["returned"], 1);
+    let entry = &trace["entries"][0];
+    assert_eq!(entry["opcode"], "08104321");
+    assert_eq!(entry["text"], "ldi x,#$4321");
+    assert_eq!(entry["cycle"], 14);
+    assert_eq!(entry["context"]["store"], 2);
+    assert_eq!(entry["context"]["unit"], 2);
+    let cdl = call(&mut server, "cdl.get", json!({"version":2})).unwrap();
+    let dsp = &cdl["snapshot"]["producers"][2];
+    assert_eq!(dsp["isa"], "ssp1601");
+    assert_eq!(dsp["bytes_per_unit"], 2);
+    let graph = call(
+        &mut server,
+        "disasm.export",
+        json!({"version":2,"cpu":"ssp1601"}),
+    )
+    .unwrap();
+    let rows = graph["regions"].as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0]["location"]["start"], "2048");
+    assert_eq!(rows[2]["location"]["logical"]["index"], "1025");
+    call(&mut server, "cdl.stop", json!({})).unwrap();
+    call(&mut server, "run.step", json!({"cpu":"ssp1601"})).unwrap();
+    assert_eq!(
+        cdl,
+        call(&mut server, "cdl.export", json!({"version":2})).unwrap()
+    );
 }

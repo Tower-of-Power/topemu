@@ -1331,14 +1331,26 @@ impl Chips {
             used_hack |= granted && request.resource == top_svp::Resource::RomOverlay;
             granted
         };
-        let batch = if hooks.wants_svp_probes() {
+        let words = hooks.wants_svp_words();
+        let batch = if words || hooks.wants_svp_probes() {
             // Observed SVP boards already schedule each DSP edge. Use the
             // single-edge model to distinguish retirement from pipeline
             // progress, stalls, reset and halt, including one-clock forms.
+            // next_change/semantic_deadline include svp_edge, so observed clocks run only in change().
             debug_assert_eq!(before, next + 1);
             let start = svp.instruction_start();
-            let event = svp.clock_with_irom_overlay(before, overlay, grant);
+            let mut effects = [None; 3];
+            let event = if words {
+                // At most a fetch and two operands (load or MAC).
+                let mut slots = effects.iter_mut();
+                svp.clock_observed(before, overlay, grant, |word| {
+                    *slots.next().expect("bounded SVP edge") = Some(word);
+                })
+            } else {
+                svp.clock_with_irom_overlay(before, overlay, grant)
+            };
             *probe = Some(super::scheduler::SvpEdge {
+                effects,
                 start,
                 retired: matches!(
                     event,
@@ -2302,8 +2314,12 @@ impl Devices<3> for Chips {
     fn cart_origins(&self, req: &CycleReq, _logical: u32) -> [top_bus::observe::MdCartByte; 2] {
         // The SVP can release its previous word here. The current cartridge
         // mapping cannot prove that latched word's origin.
-        if req.master == DMA && self.slot.svp.is_some() {
-            return [top_bus::observe::MdCartByte::Unknown; 2];
+        if let Some(svp) = &self.slot.svp {
+            return if req.master == DMA {
+                [top_bus::observe::MdCartByte::Unknown; 2]
+            } else {
+                svp.host_origins(req)
+            };
         }
         self.slot
             .cart

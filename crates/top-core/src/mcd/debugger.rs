@@ -141,6 +141,12 @@ impl System<MdCd> {
             .copied()
     }
 
+    /// Application order for equal-edge cartridge bus samples.
+    #[must_use]
+    pub fn debug_md_rank(&self, master: u8) -> u8 {
+        crate::md::application_rank(master, self.machine().md.reverse_rank())
+    }
+
     /// First MD tick at or after an instant of any CPU.
     #[must_use]
     pub fn debug_md_time(&self, at: Time) -> Time {

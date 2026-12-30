@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+use top_bus::observe::svp::{self, Access, Word};
 use top_bus::{CycleKind, CycleReq, Size};
 use top_time::Time;
 
@@ -66,6 +67,40 @@ impl Svp<'_> {
         (matches!(HostTarget::decode(address), HostTarget::Rom)
             && ((address | 1) as usize) < self.rom.len())
         .then_some(self.rom.as_ref())
+    }
+
+    /// Resolve host aliases with the same lane and cell decoder as the effect.
+    #[must_use]
+    pub fn host_origins(&self, req: &CycleReq) -> [top_bus::observe::MdCartByte; 2] {
+        use top_bus::observe::MdCartByte as Byte;
+        let write = req.kind.is_write();
+        let target = HostTarget::decode(req.addr);
+        [0, 1].map(|i| {
+            let addr = req.addr.wrapping_add(i);
+            match target {
+                HostTarget::Rom if !write && self.host_rom(req.addr).is_some() => Byte::Program {
+                    offset: addr,
+                    bank: None,
+                },
+                HostTarget::Dram(_)
+                    if write
+                        && req.size == Size::Byte
+                        && addr & 1 == 0
+                        && !self.config.host_upper_dram_write =>
+                {
+                    Byte::IgnoredWrite
+                }
+                HostTarget::Dram(index) | HostTarget::Cell(index)
+                    if !write || matches!(target, HostTarget::Dram(_)) =>
+                {
+                    u32::try_from(index).map_or(Byte::Unknown, |word| {
+                        Byte::Storage(svp::DRAM, word * 2 + (addr & 1))
+                    })
+                }
+                _ if write => Byte::IgnoredWrite,
+                _ => Byte::Unbacked,
+            }
+        })
     }
 
     /// Side-effect-free decode and data sample. The main bus supplies open
@@ -208,7 +243,7 @@ impl Svp<'_> {
         port: usize,
         blind: bool,
         at: Time,
-        grant: &mut impl FnMut(Request) -> bool,
+        grant: &mut impl crate::dsp::Bus,
     ) -> Result<u16, Request> {
         if self.memory_port(port, false) {
             return self.pm_access(port, blind, None, at, grant);
@@ -241,7 +276,7 @@ impl Svp<'_> {
         blind: bool,
         data: u16,
         at: Time,
-        grant: &mut impl FnMut(Request) -> bool,
+        grant: &mut impl crate::dsp::Bus,
     ) -> Result<(), Request> {
         if self.memory_port(port, true) {
             return self
@@ -336,7 +371,7 @@ impl Svp<'_> {
         blind: bool,
         write: Option<u16>,
         at: Time,
-        grant: &mut impl FnMut(Request) -> bool,
+        grant: &mut impl crate::dsp::Bus,
     ) -> Result<u16, Request> {
         let pmc = self.s.pmc;
         let desc = if write.is_some() {
@@ -358,25 +393,42 @@ impl Svp<'_> {
             0x18_0000..=0x18_ffff => Some(Resource::Dram),
             _ => None,
         };
+        let (kind, access) = if write.is_some() {
+            (CycleKind::Write, Access::Write)
+        } else {
+            (CycleKind::Read, Access::Read)
+        };
         if let Some(resource) = resource {
             admit(
                 grant,
                 Request {
                     resource,
-                    kind: if write.is_some() {
-                        CycleKind::Write
-                    } else {
-                        CycleKind::Read
-                    },
+                    kind,
                     word: address,
                     data: write.unwrap_or(0),
                     at,
                 },
             )?;
         }
+        let mut sample = |store, offset, data| {
+            grant.word(Word {
+                access,
+                address,
+                store: Some(store),
+                offset,
+                data,
+            });
+            data
+        };
         let value = match (resource, write) {
-            (Some(Resource::Rom), None) => word(&self.rom, address as usize),
-            (Some(Resource::Dram), None) => word(self.dram.bytes(), (address & 0xffff) as usize),
+            (Some(Resource::Rom), None) if (address as usize) * 2 + 1 < self.rom.len() => {
+                sample(svp::PROGRAM, address * 2, word(&self.rom, address as usize))
+            }
+            (Some(Resource::Dram), None) => sample(
+                svp::DRAM,
+                (address & 0xffff) * 2,
+                word(self.dram.bytes(), (address & 0xffff) as usize),
+            ),
             (Some(Resource::Dram), Some(data)) => {
                 let index = (address & 0xffff) as usize;
                 let data = if desc.mode & 0x0400 == 0 {
@@ -384,17 +436,23 @@ impl Svp<'_> {
                 } else {
                     overwrite(data, word(self.dram.bytes(), index))
                 };
+                sample(svp::DRAM, (address & 0xffff) * 2, data);
                 let _ = self.dram.set16w(index, data);
                 0xffff
             }
             (None, Some(data)) if (0x1c_8000..=0x1c_83ff).contains(&address) => {
+                sample(svp::IRAM, (address & 0x3ff) * 2, data);
                 let _ = self.iram.set16w((address & 0x3ff) as usize, data);
                 0xffff
             }
             (None, None)
                 if self.config.pm_iram_reads && (0x1c_8000..=0x1c_83ff).contains(&address) =>
             {
-                word(self.iram.bytes(), (address & 0x3ff) as usize)
+                sample(
+                    svp::IRAM,
+                    (address & 0x3ff) * 2,
+                    word(self.iram.bytes(), (address & 0x3ff) as usize),
+                )
             }
             _ => 0xffff,
         };
@@ -427,8 +485,8 @@ impl Halt {
     }
 }
 
-pub(crate) fn admit(grant: &mut impl FnMut(Request) -> bool, req: Request) -> Result<(), Request> {
-    if grant(req) { Ok(()) } else { Err(req) }
+pub(crate) fn admit(grant: &mut impl crate::dsp::Bus, req: Request) -> Result<(), Request> {
+    if grant.grant(req) { Ok(()) } else { Err(req) }
 }
 
 pub(crate) const fn low(value: u32) -> u16 {

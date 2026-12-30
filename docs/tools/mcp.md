@@ -881,18 +881,42 @@ and debugger access. They never step the DSP or acknowledge a port.
 
 - `md.svp_state {}` returns raw registers, stack, pipeline phase, mailbox,
   PMC and per-direction descriptors (PM0–4 then EXT5). PC and cursors count
-  words. PC can already point past a fetched opcode. `store_bytes` gives
+  words. `pc` is the raw fetch cursor. `instruction_pc` is the start of the
+  current instruction, or null if the pipeline no longer identifies it.
+  `store_bytes` gives
   physical sizes with `null` for absent IROM.
 - `memory.svp_read {"store":"cart","offset":"$800","length":4}` reads
   big-endian bytes from `iram`, `irom`, `cart` (external ROM window), `data`
-  (RAM0 then RAM1) or shared `dram`. Byte offset defaults to 0 and length
+  (RAM0 then RAM1), either 512-byte bank (`ram0`, `ram1`) or shared `dram`.
+  Byte offset defaults to 0 and length
   to 16 (1–65536). The whole range must exist.
 - `disasm.ssp1601 {"address":"$0400","count":16}` lists from a 16-bit
   **word** address (default PC), wrapping at $FFFF. Count defaults to 16
   (1–4096). IRAM ends at $03FF, cart starts at byte $800, and IROM starts
   at $FC00. Missing bytes stop the listing with `truncated` or refuse it
   if no complete row exists. Boot substitutions never stand in for IROM.
-  Each row gives `pc`, `hex`, `instruction` and an optional static `target`.
+  Each row gives `pc`, `hex`, `instruction`, an optional static `target` and
+  `words` with the store and byte offset of each word. The default is the
+  instruction start when known, otherwise the raw cursor.
+
+On Mega Drive and Mode 1 Mega CD with an SVP cartridge, select
+`{"cpu":"ssp1601"}` in `trace.enable`, `trace.get` and `cdl.start`. Trace
+timestamps mark the first fetch clock. The PC counts words and the opcode
+string contains big-endian bytes. A cut can leave zero or two bytes until
+the remaining word arrives. The trace context identifies the opcode store.
+Use `md.svp_state` for registers. The trace has no SSP1601 register snapshot.
+
+Use `cdl.get`, `cdl.export` or `disasm.export` with
+`{"version":2,"cpu":"ssp1601"}` to inspect physical coverage. The snapshot
+lists the cartridge, IRAM, supplied IROM, RAM0, RAM1 and shared DRAM.
+Logical addresses for producer 7 count two-byte words. The first opcode
+byte is code and the other instruction bytes are operands. Fetches use
+the actual backing at each word, including instructions spanning stores.
+Synthetic bootstrap constants have no physical ROM backing. Executing
+changed IRAM seals a new generation. An unavailable image is reported as
+loss. For shared DRAM, omit the CPU filter to see both processors or use
+the snapshot's producer IDs to separate main 68000 and DSP accesses.
+Mode 1 logs the cartridge side only. Its sub 68000 can be traced separately.
 
 ### Mega Drive sound driver
 
