@@ -307,7 +307,12 @@ fn malformed_as_tables_change_nothing() {
                 row("A : \"oops - | Ghost : 200 C |"),
                 "bad:3: unterminated text",
             ),
+            (row("\u{b}"), "bad:3: invalid control character"),
+            (row(" symbols"), "bad:3: expected a symbol entry"),
             (row("A\tB : 0 - |"), "bad:3: invalid label"),
+            (row("1A : 0 - |"), "bad:3: invalid label"),
+            (row("A[1B] : 0 - |"), "bad:3: invalid label"),
+            (row("\u{e9}t\u{e9} : 10 P |"), "bad:3: invalid label"),
             (
                 row(&format!("{} : 0 - |", "a".repeat(1025))),
                 "bad:3: invalid label",

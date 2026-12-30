@@ -1073,8 +1073,9 @@ fn as_listing_names_rom_and_work_ram_without_moving_the_cut() {
             asm["format"] = "asm".into();
             let result = call(&mut server, "disasm.export", asm).unwrap();
             assert!(result["listing"].as_str().unwrap().contains("Init.Loop"));
+            // Integrity mode withholds the whole debugger probe.
             let refused = call(&mut open("integrity"), "symbols.load", load).unwrap_err();
-            assert!(refused.contains("refused"), "{refused}");
+            assert!(refused.contains("No debugger probe"), "{refused}");
         }
     }
     let after = call(&mut server, "run.status", json!({})).unwrap();

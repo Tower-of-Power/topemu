@@ -35,7 +35,8 @@
 //! A `$` or `0x` prefix or an `h` suffix is accepted on a code value, although
 //! the builds examined print none. The entry count must agree with the footer,
 //! so a cut-off table is refused. A narrow `PAGE` width breaks entries across
-//! lines, which is refused too. Localized headings are not recognised.
+//! lines, which is refused too, as is any name outside ASCII letters, digits,
+//! `_`, `$` and `.`. Localized headings are not recognised.
 //!
 //! # References
 //!
@@ -74,6 +75,10 @@ pub(super) fn parse<'a>(origin: &str, text: &'a str) -> Result<(Vec<Row<'a>>, us
             header = true;
             continue;
         }
+        // Trimming would also remove some control characters.
+        if raw.chars().any(|c| c.is_control() && c != '\t') {
+            return Err(error("invalid control character"));
+        }
         let line = raw.trim();
         if line.is_empty() {
             header = false;
@@ -81,9 +86,6 @@ pub(super) fn parse<'a>(origin: &str, text: &'a str) -> Result<(Vec<Row<'a>>, us
         }
         if header || line.bytes().all(|c| c == b'-') {
             continue;
-        }
-        if raw.chars().any(|c| c.is_control() && c != '\t') {
-            return Err(error("invalid control character"));
         }
         if let Some(count) = footer(line) {
             if count.parse::<usize>() != Ok(rows.len() + skipped) {
@@ -98,17 +100,15 @@ pub(super) fn parse<'a>(origin: &str, text: &'a str) -> Result<(Vec<Row<'a>>, us
             if rows.len() + skipped == MAX_ENTRIES {
                 return Err(error("too many symbols"));
             }
-            // Also check the names of entries that are not imported.
-            if entry.name.len() > 1024 || entry.name.contains(char::is_control) {
-                return Err(error("invalid label"));
-            }
+            // Entries that are not imported follow the same naming rule.
+            let name = label(entry.name).ok_or_else(|| error("invalid label"))?;
             if entry.segment != b'C' || nameless(entry.name) {
                 skipped += 1;
                 continue;
             }
             rows.push(Row {
                 line: index + 1,
-                name: label(entry.name).ok_or_else(|| error("invalid label"))?,
+                name,
                 address: address(entry.value).map_err(error)?,
             });
         }
@@ -119,8 +119,10 @@ pub(super) fn parse<'a>(origin: &str, text: &'a str) -> Result<(Vec<Row<'a>>, us
 /// The digits of an `N symbols` line.
 fn footer(line: &str) -> Option<&str> {
     let (count, word) = line.split_once(' ')?;
-    (matches!(word, "symbol" | "symbols") && count.bytes().all(|c| c.is_ascii_digit()))
-        .then_some(count)
+    (matches!(word, "symbol" | "symbols")
+        && !count.is_empty()
+        && count.bytes().all(|c| c.is_ascii_digit()))
+    .then_some(count)
 }
 
 /// Split the first entry from the rest of its line.
