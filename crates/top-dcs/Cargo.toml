@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-dcs"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Midway mono DCS 2K and 8K sound board"
+
+[lints]
+workspace = true
+
+[dependencies]
+top-state = { path = "../top-state" }
+
+[package.metadata.top-arch]
+layer = "chip"
