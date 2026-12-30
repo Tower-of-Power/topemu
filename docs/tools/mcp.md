@@ -1052,6 +1052,9 @@ provenance.chain   {"store":5,"start":"257","end":"258"}
 - Each `topemu.md.dma-provenance/1` row carries the same `segment`, `seq`,
   commit `at`, physical ranges and `context` as `provenance.query`. CPU data
   port writes share the ring so a VRAM copy can be traced through them.
+  For VRAM copies, `context.source_before_seq` gives the exclusive sequence
+  limit at the read slot. The chain excludes later writes to the source even
+  if they drained before the copy committed.
   Only DMA rows appear here. Counters include all writers in this ring.
   `context.pc` is the initiating instruction when observed. The destination
   store IDs are 5 (VRAM), 6 (CRAM) and 7 (VSRAM). Source IDs include

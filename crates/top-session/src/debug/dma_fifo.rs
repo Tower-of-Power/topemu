@@ -574,6 +574,7 @@ impl<O: Observer> Observer for DmaFifoObserver<'_, O> {
         self.base.md_instruction(master, start);
     }
 
+    // Call sites must gate on wants_physical_evidence() to keep inactive play free of capture work.
     const PHYSICAL_EVIDENCE: bool = true;
     fn wants_physical_evidence(&self) -> bool {
         self.pass.borrow().live.history.is_some()

@@ -214,7 +214,7 @@ pub(crate) fn dma_provenance(server: &mut Server, args: &Args) -> Result<Output>
         )
         .map_err(|_| ToolError::new("Invalid DMA counters."))?;
         Ok(json!({
-            "schema":"topemu.md.dma-provenance/1", "cut":cut_json(view.cut()),
+            "schema":"topemu.md.dma-provenance/1", "cut":cut_json(view.cut),
             "segment":segment.to_string(), "counters":counters_json(view.counters, retained),
             "page":{"limit":limit, "returned":records.len(), "next":next},
             "records":records,

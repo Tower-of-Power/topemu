@@ -161,6 +161,9 @@ fn context_json(context: TransferContext) -> Value {
             }),
         );
     }
+    if let Some(limit) = context.source_before_seq {
+        out.insert("source_before_seq".into(), limit.to_string().into());
+    }
     if let Some(channel) = context.channel {
         out.insert("channel".into(), channel.into());
     }

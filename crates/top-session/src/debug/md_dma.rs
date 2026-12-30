@@ -104,6 +104,7 @@ struct Sample {
     at: u64,
     address: u32,
     bytes: [Option<Backing>; 2],
+    before_seq: Option<u64>,
 }
 
 #[derive(Clone, Copy)]
@@ -123,6 +124,7 @@ struct Row {
     writer: Writer,
     at: u64,
     sampled: Option<(u64, u32)>,
+    source_before_seq: Option<u64>,
     backing: Option<Backing>,
     space: VdpSpace,
     offset: u32,
@@ -188,6 +190,7 @@ impl Row {
                 }),
                 pc: pc.map(u64::from),
                 channel,
+                source_before_seq: self.source_before_seq,
                 location: None,
             },
         }
@@ -282,6 +285,7 @@ impl History {
                     at: at.edge,
                     address,
                     bytes,
+                    before_seq: None,
                 });
             }
             Event::CopyRead {
@@ -298,6 +302,9 @@ impl History {
                     at: at.edge,
                     address,
                     bytes: [Some(backing), None],
+                    // FIFO writes may drain before CopyWrite. The next sequence
+                    // at CopyRead excludes them even across a pass or eviction.
+                    before_seq: Some(self.counters.total_recorded),
                 });
             }
             _ => {}
@@ -431,6 +438,7 @@ impl History {
                 writer: receipt.writer,
                 at: at.edge,
                 sampled: sample.map(|s| (s.at, s.address)),
+                source_before_seq: sample.and_then(|s| s.before_seq),
                 backing: sample.and_then(|s| s.bytes[usize::from(lane == Lane::Low)]),
                 space,
                 offset: offset + u32::from(i != 0),
@@ -652,5 +660,118 @@ impl TransferProvenance for DebugSession {
 
     fn view(&self) -> Result<ProvenanceView<'_>, DebugError> {
         self.retained_dma_log()?.view(self.cut())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use top_host_api::provenance::ChainStopReason;
+
+    fn cpu_word(history: &mut History, edge: u64, pc: u32, value: u16) {
+        history.observe(
+            Event::Enqueue {
+                master: 0,
+                source: None,
+                dest_space: Some(VdpSpace::Vram),
+                dest_address: 0x300,
+                code: 1,
+                value,
+                fifo_count: 1,
+                at: Time::md(edge),
+            },
+            [Some(pc), None],
+            0,
+        );
+        let [high, low] = value.to_be_bytes();
+        for (offset, data, complete) in [(0x301, high, false), (0x300, low, true)] {
+            history.observe(
+                Event::Pop {
+                    space: Some(VdpSpace::Vram),
+                    offset,
+                    lanes: 1,
+                    value: u16::from(data),
+                    entry_complete: complete,
+                    fifo_count: u8::from(!complete),
+                    at: Time::md(edge + 1 + u64::from(complete)),
+                },
+                [None; 2],
+                1,
+            );
+        }
+    }
+
+    #[test]
+    fn copy_chain_uses_the_writer_at_read_even_if_a_cpu_word_drains_before_commit() {
+        let system = System::<Md>::power_on(
+            top_core::Board::EARLY_NTSC,
+            alloc::vec![0; 0x1000].into(),
+            Box::new([]),
+            core::num::NonZeroU64::MIN,
+        )
+        .unwrap();
+        for capacity in [5, 3] {
+            let mut log = Log::new(&system, ContinuitySegment(1), capacity);
+            let mut pass = log.history.clone();
+            cpu_word(&mut pass, 1, 0x100, 0x1122);
+            pass.observe(
+                Event::DmaStart {
+                    master: 0,
+                    kind: VdpDmaKind::Copy,
+                    source: 0x300,
+                    dest_space: Some(VdpSpace::Vram),
+                    dest_address: 0x400,
+                    length_beats: 1,
+                    increment: 1,
+                    at: Time::md(4),
+                },
+                [Some(0x108), None],
+                0,
+            );
+            pass.observe(
+                Event::CopyRead {
+                    address: 0x300,
+                    offset: 0x301,
+                    at: Time::md(5),
+                },
+                [None; 2],
+                0,
+            );
+            log.retain(pass);
+
+            let mut pass = log.history.clone();
+            cpu_word(&mut pass, 6, 0x110, 0x3344);
+            pass.observe(
+                Event::InternalCommit {
+                    kind: VdpDmaKind::Copy,
+                    space: Some(VdpSpace::Vram),
+                    offset: 0x401,
+                    lanes: 1,
+                    value: 0x11,
+                    suppressed: false,
+                    at: Time::md(9),
+                },
+                [None; 2],
+                0,
+            );
+            log.retain(pass);
+
+            let view = log.view(Time::md(10)).unwrap();
+            let source = byte(VRAM, 0x301, None).span;
+            let latest = view.latest_writer(source, None, None).unwrap().unwrap();
+            assert_eq!(latest.context.pc, Some(0x110));
+            let chain = view
+                .trace_chain(byte(VRAM, 0x401, None).span, None, 4)
+                .unwrap();
+            assert_eq!(chain.hops[0].record.context.source_before_seq, Some(2));
+            if capacity == 5 {
+                assert_eq!(chain.hops.len(), 2);
+                assert_eq!(chain.hops[1].record.context.pc, Some(0x100));
+                assert_eq!(chain.hops[1].record.seq, 0);
+            } else {
+                assert_eq!(chain.hops.len(), 1);
+                assert_eq!(chain.stop, ChainStopReason::TruncatedByLoss);
+            }
+        }
     }
 }
