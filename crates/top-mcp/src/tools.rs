@@ -1351,6 +1351,19 @@ pub(crate) const TOOLS: &[Tool] = &[
         lspc::fix,
     ),
     tool(
+        "lspc.writes",
+        "Read committed Neo Geo video writes. Enable memory.track_writers before running.",
+        &[
+            Param::new("region", Kind::Text, "vram or palette. Defaults to both."),
+            Param::new("bank", Kind::Integer, "Palette bank 0 or 1. Implies palette."),
+            Param::new("start", Kind::Integer, "First word index, default 0."),
+            Param::new("count", Kind::Integer, "Words from start, default through the end."),
+            Param::new("offset", Kind::Integer, "Matches to skip, default 0."),
+            Param::new("limit", Kind::Integer, "Number of matches, default 128, maximum 256."),
+        ],
+        lspc::writes,
+    ),
+    tool(
         "lspc.palette",
         "Read Neo Geo palette words, pens and RGB colours with dark and shadow applied.",
         &[

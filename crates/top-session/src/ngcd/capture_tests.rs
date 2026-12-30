@@ -751,3 +751,124 @@ fn skipped_program_write_blocks_only_the_overwritten_source() {
     assert_eq!(known.hops[2].queried, span(2, 0x402, 2));
     assert_eq!(known.hops[2].record.kind, TransferKind::CpuWrite);
 }
+
+fn video_guest() -> NgcdSession {
+    let mut code = DmaCode::default();
+    code.word(0x3c_0004, 0xfffe); // -2, within the high zone
+    code.word(0x3c_0000, 0x8502);
+    code.word(0x3c_0002, 0xabcd);
+    code.word(0x3c_0002, 0x1234);
+    code.word(0x400, 0x4567);
+    code.0.extend([0x13fc, 0, 0x3a, 0xf]);
+    code.start(0xe2dd, 0x400, 0x40_1ffe, 1); // swapped then straight, across the wrap
+    code.0.extend([0x13fc, 0, 0x3a, 0x1f]);
+    code.0.extend([0x13fc, 0x90, 0x40, 1]); // bank zero, replicated
+    code.boot()
+}
+
+fn video_history(session: &NgcdSession) -> top_host_api::NeoGeoVideoPage {
+    session
+        .neogeo_ext()
+        .unwrap()
+        .lspc_writes(&top_host_api::NeoGeoVideoQuery {
+            region: None,
+            bank: None,
+            indices: 0..0x8800,
+            offset: 0,
+            limit: 32,
+        })
+        .unwrap()
+}
+
+#[test]
+fn video_writers_survive_only_retained_vram_and_dma_effects() {
+    let mut direct = video_guest();
+    let mut split = video_guest();
+    let initial = save(&mut split, StateContext::SameBinary);
+    for session in [&mut direct, &mut split] {
+        session.set_last_writer_tracking(true).unwrap();
+    }
+    let mut pcm = Audio::default();
+    let mut resumed = Audio::default();
+    assert_eq!(debug_field(&mut direct, &mut pcm), RunOutcome::FrameDone);
+    let history = video_history(&direct);
+    assert_eq!((history.matched, history.dropped), (5, 0));
+    let rows = &history.writes;
+    assert_eq!((rows[0].index, rows[1].index), (0x8502, 0x8500));
+    assert_eq!(rows[1].producer.unwrap().pc, 0xc0_0118);
+    assert_eq!((rows[2].index, rows[2].value), (4095, 0x6745));
+    assert_eq!((rows[3].index, rows[3].value), (0, 0x4567));
+    assert_eq!((rows[2].bank, rows[3].bank), (Some(1), Some(1)));
+    assert_eq!((rows[2].dma_beat, rows[3].dma_beat), (Some(0), Some(1)));
+    assert_eq!(rows[2].at, rows[3].at);
+    assert_eq!((rows[4].bank, rows[4].value), (Some(0), 0x9090));
+    assert!(
+        rows.iter()
+            .all(|row| row.producer.unwrap().mapping.is_some())
+    );
+
+    arm(&mut split); // concurrent provenance must not double-publish the DMA
+    for (address, lanes, count) in [(0x3c_0002, 3, 1), (0xff_0061, 1, 4)] {
+        let rule = split
+            .set_rule(access(
+                NEO_M68K,
+                NEO_M68K_SPACE,
+                address..=address,
+                AccessKind::Write,
+                lanes,
+                None,
+            ))
+            .unwrap();
+        let stop = stop_of(debug_field(&mut split, &mut resumed));
+        let prefix = video_history(&split);
+        assert_eq!(prefix.writes, rows[..count]);
+        assert_eq!(prefix.writes[count - 1].at, stop.at);
+        assert!(stop.at.edge < prefix.cut.edge);
+        split.clear_rule(rule).unwrap();
+    }
+    assert_eq!(debug_field(&mut split, &mut resumed), RunOutcome::FrameDone);
+    assert_eq!(video_history(&split), history);
+    assert_eq!(split.digests(), direct.digests());
+    assert_eq!(resumed, pcm);
+    let LastWriter::Covered { write, .. } = split.last_writer(PALETTE_RAM, 0x2001).unwrap() else {
+        panic!("wrapped palette word");
+    };
+    assert_eq!(write.origin, WriterOrigin::Dma { beat: 1 });
+    assert_eq!(write.value, 0x67);
+    assert_eq!(
+        split.neogeo_ext().unwrap().neogeo_writer_pc(write).unwrap(),
+        rows[3].producer
+    );
+    assert_observation_left_the_run_alone(direct, &pcm, video_guest(), 1);
+    split
+        .load_state(StateContext::SameBinary, StateSource::Bytes(&initial))
+        .unwrap();
+    assert_eq!(
+        split.last_writer(PALETTE_RAM, 0x2001),
+        Err(DebugError::Unavailable)
+    );
+}
+
+#[test]
+fn palette_dma_reports_the_overwritten_prefix_and_keeps_final_beat_numbers() {
+    let mut code = DmaCode::default();
+    code.word(0xff_006c, 0xcafe);
+    code.start(0xffcd, 0x40_0000, 0, 4097);
+    let mut session = code.boot();
+    session.set_last_writer_tracking(true).unwrap();
+    assert_eq!(
+        debug_field(&mut session, &mut Audio::default()),
+        RunOutcome::FrameDone
+    );
+    let page = video_history(&session);
+    assert_eq!((page.matched, page.dropped), (4096, 1));
+    assert_eq!(
+        (page.writes[0].index, page.writes[0].dma_beat),
+        (1, Some(1))
+    );
+    let LastWriter::Covered { write, .. } = session.last_writer(PALETTE_RAM, 0).unwrap() else {
+        panic!("final lap missing");
+    };
+    assert_eq!(write.origin, WriterOrigin::Dma { beat: 4096 });
+    assert_eq!(write.value, 0xca);
+}

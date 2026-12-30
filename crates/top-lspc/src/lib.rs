@@ -1843,6 +1843,14 @@ impl Lspc {
         self.palette.bytes()
     }
 
+    /// Physical word selected for the next data-port strobe. An address
+    /// beyond fast VRAM still advances the register but stores nothing.
+    #[must_use]
+    pub fn vram_write_address(&self) -> Option<u16> {
+        let address = self.state.address;
+        (usize::from(address) < VRAM_BYTES / 2).then_some(address)
+    }
+
     /// The chip's VRAM as big-endian words, for a debugger viewer. A peek: it
     /// never moves the address register or the read-ahead.
     #[must_use]

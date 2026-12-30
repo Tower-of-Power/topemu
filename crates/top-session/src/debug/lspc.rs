@@ -95,7 +95,7 @@ pub fn cartridge_lspc_counters(system: &System<NeoGeo>) -> NeoGeoLspcCounters {
     counters(system.neogeo_lspc_controls())
 }
 
-fn counters(controls: LspcControls) -> NeoGeoLspcCounters {
+pub(crate) fn counters(controls: LspcControls) -> NeoGeoLspcCounters {
     NeoGeoLspcCounters {
         animation: controls.animation,
         animation_divider: controls.animation_divider,
