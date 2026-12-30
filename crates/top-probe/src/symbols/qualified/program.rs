@@ -16,6 +16,8 @@ pub enum ProgramFormat {
     AsListing,
     /// Text log of `ConvSym`.
     ConvSymLog,
+    /// Binary `DEB2` table of `ConvSym`.
+    ConvSymDeb2,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -27,6 +29,7 @@ pub struct ProgramImport {
 
 /// A parsed label, not yet bound to a window.
 pub(in crate::symbols) struct Row<'a> {
+    /// Text line, or the number of the entry in a binary table. From 1.
     pub line: usize,
     pub name: Cow<'a, str>,
     pub address: u64,
@@ -72,15 +75,17 @@ impl QualifiedSymbols {
         format: ProgramFormat,
         mask: u64,
         origin: &str,
-        text: &str,
+        input: &[u8],
     ) -> Result<ProgramImport, String> {
         let prior = self.admit(scope, origin, origin.len())?;
-        if text.len() > vasm::MAX_LISTING_BYTES {
+        if input.len() > vasm::MAX_LISTING_BYTES {
             return Err("symbol input exceeds 64 MiB".into());
         }
+        let text = || core::str::from_utf8(input).map_err(|_| format!("{origin}: invalid UTF-8"));
         let (rows, mut skipped) = match format {
-            ProgramFormat::AsListing => asl::parse(origin, text)?,
-            ProgramFormat::ConvSymLog => (convsym::parse_log(origin, text)?, 0),
+            ProgramFormat::AsListing => asl::parse(origin, text()?)?,
+            ProgramFormat::ConvSymLog => (convsym::parse_log(origin, text()?)?, 0),
+            ProgramFormat::ConvSymDeb2 => (convsym::parse_deb2(origin, input)?, 0),
         };
         let mut bytes = origin.len();
         let mut aliases = BTreeMap::new();

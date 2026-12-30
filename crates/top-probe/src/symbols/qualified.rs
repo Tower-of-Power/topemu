@@ -394,8 +394,11 @@ pub(super) fn valid_origin(origin: &str) -> bool {
     !origin.is_empty() && origin.len() <= 256 && !origin.chars().any(char::is_control)
 }
 
+/// Bytes in one name.
+pub(super) const MAX_NAME: usize = 1024;
+
 pub(super) fn valid_name(name: &str) -> bool {
-    name.len() <= 1024
+    name.len() <= MAX_NAME
         && name.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '_' | '.' | '$'))
         && name != "."
         && name

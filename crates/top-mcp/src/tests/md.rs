@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use std::{cell::RefCell, fs};
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use top_core::{Board, Md};
@@ -1102,4 +1103,89 @@ fn convsym_log_keeps_sound_and_main_addresses_apart() {
     let args = json!({"cpu":"m68k","address":4,"md_annotations":true});
     let main = call(&mut server, "symbols.scope", args).unwrap();
     assert_eq!(main["annotations"][0]["name"], "MAIN_VECTOR_RESET_PC");
+}
+
+/// A `DEB2` table with one block per element. Each character is its own 7-bit
+/// code.
+fn deb2(blocks: &[(usize, &[(u16, &str)])]) -> Vec<u8> {
+    let mut table = vec![0xde, 0xb2, 4, 2];
+    table.resize(0x404, 0);
+    for byte in 0..128 {
+        table.extend([0, byte, 7, byte]);
+    }
+    table.extend([0xff, 0xff]);
+    for (block, symbols) in blocks {
+        let (mut entries, mut heap) = (Vec::new(), Vec::new());
+        for (offset, name) in *symbols {
+            entries.extend(offset.to_be_bytes());
+            entries.extend(u16::try_from(heap.len()).unwrap().to_be_bytes());
+            let mut stream: String = name
+                .bytes()
+                .chain([0])
+                .map(|byte| format!("{byte:07b}"))
+                .collect();
+            while stream.len() % 8 != 0 {
+                stream.push('0');
+            }
+            heap.extend(
+                (0..stream.len())
+                    .step_by(8)
+                    .map(|at| u8::from_str_radix(&stream[at..at + 8], 2).unwrap()),
+            );
+        }
+        let start = u32::try_from(table.len() - 4).unwrap().to_be_bytes();
+        table[4 + 4 * block..8 + 4 * block].copy_from_slice(&start);
+        table.extend(u16::try_from(2 + entries.len()).unwrap().to_be_bytes());
+        table.extend(entries);
+        table.extend(heap);
+    }
+    table
+}
+
+#[test]
+fn convsym_deb2_names_rom_and_work_ram_without_moving_the_cut() {
+    let mut server = open("dma");
+    let table = deb2(&[
+        (0, &[(0x100, "Entry"), (0x108, "Entry.loop")]),
+        (0xff, &[(0x8000, "Buffer")]),
+    ]);
+    let mut input = STANDARD.encode(&table);
+    input.insert(76, '\n');
+    let short = STANDARD.encode(&table[..table.len() - 1]);
+    let before = call(&mut server, "run.status", json!({})).unwrap();
+    for (address, loaded, name) in [(0xff_8000, 1, "Buffer"), (0x100, 2, "Entry")] {
+        let args = json!({"cpu":"m68k","address":address,"md_annotations":true});
+        let scope = call(&mut server, "symbols.scope", args.clone()).unwrap()["scope"].clone();
+        let load = json!({"cpu":"m68k","scope":scope,"format":"convsym_deb2",
+            "origin":"demo.deb2","input":input});
+        let result = call(&mut server, "symbols.load", load.clone()).unwrap();
+        assert_eq!(
+            result,
+            json!({"cpu":"m68k","scope":scope,"loaded":loaded,"skipped":3 - loaded})
+        );
+        let found = call(&mut server, "symbols.scope", args).unwrap();
+        assert_eq!(found["annotations"][0]["name"], name);
+
+        let export = json!({"cpu":"m68k","scope":scope});
+        let document = call(&mut server, "symbols.export", export.clone()).unwrap();
+        for (input, message) in [
+            ("100: Entry", "Expected base64 input"),
+            ("3rM=", "demo.deb2: no DEB2 header"),
+            (short.as_str(), "demo.deb2: unterminated name"),
+        ] {
+            let mut bad = load.clone();
+            bad["input"] = input.into();
+            let error = call(&mut server, "symbols.load", bad).unwrap_err();
+            assert!(error.contains(message), "{error}");
+        }
+        assert_eq!(
+            call(&mut server, "symbols.export", export).unwrap(),
+            document
+        );
+        // Integrity mode withholds the whole debugger probe.
+        let refused = call(&mut open("integrity"), "symbols.load", load).unwrap_err();
+        assert!(refused.contains("No debugger probe"), "{refused}");
+    }
+    let after = call(&mut server, "run.status", json!({})).unwrap();
+    assert_eq!(after, before);
 }

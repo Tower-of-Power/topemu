@@ -554,8 +554,8 @@ pub(crate) const TOOLS: &[Tool] = &[
         "symbols.load",
         "Replace one verified mapping's user labels and source rows atomically. Inline text only.",
         &[
-            Param::new("input", Kind::Text, "Symbol file contents.").required(),
-            Param::new("format", Kind::Text, "map, nm, ld, as_lst, convsym_log, mlb or json (topemu.symbols/1).").required(),
+            Param::new("input", Kind::Text, "Symbol file contents, in base64 for convsym_deb2.").required(),
+            Param::new("format", Kind::Text, "map, nm, ld, as_lst, convsym_log, convsym_deb2, mlb or json (topemu.symbols/1).").required(),
             Param::new("cpu", Kind::Text, "Processor id from cpu.list.").required(),
             symbols::SCOPE.required(),
             ngcd::SEGMENT, ngcd::GENERATION,

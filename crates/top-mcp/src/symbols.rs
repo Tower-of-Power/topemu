@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Session-local import and inspection of names at a stopped cut (ADR-0086).
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::json;
-use std::{collections::BTreeMap, sync::Arc};
+use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
 use top_host_api::evidence::{
     ContinuitySegment, InstructionMapping, LocationScope, OccurrenceId, PhysicalSpan, ProducerId,
     StoreId,
@@ -346,6 +347,22 @@ enum Import {
     Mlb,
 }
 
+/// The bytes of a whole-program symbol file. A binary one arrives as base64,
+/// and encoders may wrap its lines.
+fn contents(format: ProgramFormat, input: &str) -> Result<Cow<'_, [u8]>> {
+    if format != ProgramFormat::ConvSymDeb2 {
+        return Ok(input.as_bytes().into());
+    }
+    let digits: Vec<u8> = input
+        .bytes()
+        .filter(|byte| !byte.is_ascii_whitespace())
+        .collect();
+    STANDARD
+        .decode(digits)
+        .map(Cow::Owned)
+        .map_err(|error| ToolError(format!("Expected base64 input: {error}")))
+}
+
 pub(crate) fn load(server: &mut Server, args: &Args) -> Result<Output> {
     let format = match args.text("format") {
         Some("map") => Import::Rows(SymbolFormat::Map),
@@ -353,11 +370,12 @@ pub(crate) fn load(server: &mut Server, args: &Args) -> Result<Output> {
         Some("ld") => Import::Rows(SymbolFormat::Ld),
         Some("as_lst") => Import::Program(ProgramFormat::AsListing),
         Some("convsym_log") => Import::Program(ProgramFormat::ConvSymLog),
+        Some("convsym_deb2") => Import::Program(ProgramFormat::ConvSymDeb2),
         Some("json") => Import::Json,
         Some("mlb") => Import::Mlb,
         _ => {
             return Err(ToolError::new(
-                "Expected format map, nm, ld, as_lst, convsym_log, mlb or json.",
+                "Expected format map, nm, ld, as_lst, convsym_log, convsym_deb2, mlb or json.",
             ));
         }
     };
@@ -394,7 +412,7 @@ pub(crate) fn load(server: &mut Server, args: &Args) -> Result<Output> {
         }
         Import::Program(format) => table
             .names
-            .load_program(scope, format, mask, origin, input)
+            .load_program(scope, format, mask, origin, &contents(format, input)?)
             .map(|result| {
                 skipped = Some(result.skipped);
                 result.loaded
